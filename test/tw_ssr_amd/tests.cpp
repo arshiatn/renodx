@@ -4,7 +4,8 @@
 // P0 the camera: every matrix ssr_amd.hlsli makes against the same in doubles, over a place 2 to 500 m away: on the screen
 //    within 0.01 pixels from this frame's eye and from the kept copy of the last camera (3 km from the map's origin), in the
 //    view within 1e-4 of its distance; a map of 1 and of 0.05 units a metre. A ray's step of a metre away from the eye, 100 to
-//    3,000 m off, in the depth of 32 bits: within 1 % of the same in doubles (the depth with 1 far: 7 % and more off at 1,500 m).
+//    3,000 m off, in the depth of 32 bits: within 1 % of the same in doubles (the depth with 1 far: 7 % and more off at 1,500 m,
+//    the planted fault).
 // P0n the random pairs: the sequence and the table on the processor, every one of 128 x 128 within one step of 8 bits, 3 frames.
 // P0i the inputs: the depth turned round, each level the nearest of 2 x 2 below, bit for bit; the roughness squared in 8 bits, 1 on the sky.
 // P1 the march against AMD's, every pixel with a ray and every pixel it lights: another confidence, another light or a length off
@@ -81,9 +82,20 @@ LevelledTexture Texture(std::array<UINT, 2> size, DXGI_FORMAT format, UINT level
 ID3D11UnorderedAccessView* Out(const LevelledTexture& texture) { return texture.level_uavs[0].Get(); }
 
 // The camera and the settings of the last pass, as ssr_amd.hlsli makes them: InvViewProjection, Projection, InvProjection,
-// ViewMatrix, InvView, PrevViewProjection (rows for a row vector).
-std::array<Matrix, 6> Cameras(ID3D11Buffer* camera, ID3D11Buffer* settings, ID3D11Buffer* last_camera) {
-  static const auto SHADER = Compute(Compile("test/tw_ssr_amd/matrices.cs_5_0.hlsl", "cs_5_0"));
+// ViewMatrix, InvView, PrevViewProjection (rows for a row vector). `far_is_1`: the planted fault, the projection's depth the game's.
+std::array<Matrix, 6> Cameras(ID3D11Buffer* camera, ID3D11Buffer* settings, ID3D11Buffer* last_camera, bool far_is_1 = false) {
+  static const std::string PATH = "test/tw_ssr_amd/matrices.cs_5_0.hlsl";
+  static const auto TURNED = Compute(Compile(PATH, "cs_5_0"));
+  static const auto NOT_TURNED = [] {
+    const auto bytes = ReadFile(repo_root + "/src/games/twattila/ssr_amd.hlsli");
+    std::string text(bytes.begin(), bytes.end());
+    const std::string line = "projection._m03_m13_m23_m33 - projection._m02_m12_m22_m32;";
+    const size_t at = text.find(line);
+    Must(at != std::string::npos ? S_OK : E_FAIL, "the turned projection's line");
+    text.replace(at, line.size(), "projection._m02_m12_m22_m32;");
+    return Compute(Compile(PATH, "cs_5_0", {}, {{"../../src/games/twattila/ssr_amd.hlsli", text}}));
+  }();
+  const auto& SHADER = far_is_1 ? NOT_TURNED : TURNED;
   const Surface rows = Storage(8, 4, DXGI_FORMAT_R32G32B32A32_FLOAT);
   Dispatch(SHADER.Get(), {camera, settings, nullptr, nullptr, last_camera}, {}, {rows.uav.Get()}, 8, 8);
   const auto read = Read<std::array<float, 4>>(rows.srv.Get());
@@ -179,7 +191,6 @@ void TestCamera() {
       double worst_screen = 0.;
       double worst_view = 0.;
       double worst_round = 0.;
-      double worst_step = 0.;
       const auto to_screen = [&](const std::array<double, 4>& clip) { return std::array<double, 2>{clip[0] / clip[3] * W / 2., clip[1] / clip[3] * H / 2.}; };
       const Double view_now = wide(View(now));
       for (const double distance : {2., 20., 100., 500.}) {
@@ -204,16 +215,25 @@ void TestCamera() {
           }
         }
       }
-      const auto& projected = made[1];
-      for (const float distance : {100.f, 500.f, 1500.f, 3000.f}) {
-        const auto depth = [&](float away) -> float { return (away * projected[2][2] + projected[3][2]) / (away * projected[2][3] + projected[3][3]); };
-        const float step = depth(distance + 1.f) - depth(distance);
-        const double truth = 1. / (double{units} * (double{distance} + 1.)) - 1. / (double{units} * double{distance});
-        worst_step = std::max(worst_step, std::abs(step / truth - 1.));
-      }
+      // The worst share a metre's step in the depth is off by, `sign`: the way it grows.
+      const auto step_off = [&](const Matrix& projected, double sign) {
+        double worst = 0.;
+        for (const float distance : {100.f, 500.f, 1500.f, 3000.f}) {
+          const auto depth = [&](float away) -> float { return (away * projected[2][2] + projected[3][2]) / (away * projected[2][3] + projected[3][3]); };
+          const float step = depth(distance + 1.f) - depth(distance);
+          const double truth = 1. / (double{units} * (double{distance} + 1.)) - 1. / (double{units} * double{distance});
+          worst = std::max(worst, std::abs(sign * step / truth - 1.));
+        }
+        return worst;
+      };
+      const double worst_step = step_off(made[1], 1.);
       Bar(worst_screen <= 0.01 && worst_view <= 1e-4 && worst_round <= 1e-4 && worst_step <= 0.01, false,
           std::format("P0 the camera, {} units a metre, {}: the last frame's place off by {:.5f} pixels, the view's by {:.1e} and the world's by {:.1e} of the distance, a metre's step in the depth by {:.1e} of itself",
                       units, from_eye ? "from this eye" : "the kept copy", worst_screen, worst_view, worst_round, worst_step));
+      if (from_eye) {
+        const double far_is_1 = step_off(Cameras(scene.camera.Get(), Constants(settings).Get(), last.camera.Get(), true)[1], -1.);
+        Bar(far_is_1 <= 0.01, true, std::format("P0 the depth with 1 far, {} units a metre: a metre's step in it off by {:.1e} of itself", units, far_is_1));
+      }
     }
   }
 }
@@ -759,6 +779,36 @@ void TestLife() {
   context->Flush();
   Bar(all_ours && none_off && bindings && References(device.Get()) == before, false,
       std::format("P4 20 switches: the row's method every time {}, off every time {}, the game's bindings back {}, references on the device {} before, {} after", all_ours, none_off, bindings, before, References(device.Get())));
+
+  // The denoiser off after frames with it (Ray Reconstruction switched on): its textures and every last frame's go, the rays
+  // stay lit; and back.
+  Start(1, true);
+  for (int frame = 0; frame < 3; ++frame) {
+    NewFrame();
+    DrawReflections(scene, passes[0], false);
+  }
+  const auto held = [] {
+    const auto& objects = Ours();
+    std::array<int, 2> count = {};  // the denoiser's alone, the last frame's of the others
+    for (const auto* texture : {&objects.reprojected, &objects.motion, &objects.variance[0], &objects.variance[1], &objects.samples[0], &objects.samples[1], &objects.average[0], &objects.average[1]}) {
+      count[0] += texture->view ? 1 : 0;
+    }
+    for (const auto* pair : {&objects.depth, &objects.normals, &objects.roughness, &objects.radiance}) count[1] += (*pair)[1].view ? 1 : 0;
+    return count;
+  };
+  const auto with = held();
+  amd_settings = {.samples_per_quad = 4, .denoise = false};
+  NewFrame();
+  const bool drawn_without = DrawReflections(scene, passes[0], false);
+  const auto without = held();
+  const auto rays = Read<std::array<uint16_t, 4>>(Ours().radiance[0].view.Get());
+  const auto lit = std::ranges::count_if(rays, [](const std::array<uint16_t, 4>& texel) { return (texel[0] | texel[1] | texel[2]) != 0; });
+  amd_settings = {.samples_per_quad = 1, .denoise = true};
+  NewFrame();
+  const bool drawn_again = DrawReflections(scene, passes[0], false);
+  Unbind();
+  Bar(drawn_without && drawn_again && with == std::array<int, 2>{8, 4} && without == std::array<int, 2>{0, 0} && held() == with && lit > 1000000, false,
+      std::format("P4 the denoiser off and on again: its textures {} -> {} -> {}, last frame's {} -> {} -> {}, {} pixels lit without it", with[0], without[0], held()[0], with[1], without[1], held()[1], lit));
 
   // What a pass's histories are after it, by a value planted in the last picture that no scene has.
   const auto plant = [] {
