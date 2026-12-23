@@ -141,11 +141,13 @@ void main(uint3 id : SV_DispatchThreadID) {
   const bool squared_lobe = (rrg.flags & RRG_SQUARED_LOBE) != 0u;
   const float3 stored_guide = guide_normals[pixel].xyz;
   const float3 guide = (guides && all(isfinite(stored_guide))) ? stored_guide : 0.f;
+  const float3 eye = sun[uint2(1, 0)].xyz;
+  const float3 surface_normal = SurfaceNormalBy(pixel, int2(width, height), position, LoadNeighbours(pixel), rrg.view_projection, eye);
 #if defined(RRG_TRACE)
   // Turned to the side the camera sees, as the rays were (rt_nrd_front.hlsl).
-  precise float3 normal = NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz);
+  precise float3 normal = NrdNormal(guide, surface_normal, eye - position.xyz);
 #else
-  precise float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position);
+  precise float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : surface_normal;
 #endif
   if (!(dot(normal, normal) > 0.5f) || !all(isfinite(normal))) normal = float3(0.f, 1.f, 0.f);
 #if defined(RRG_REFLECT) || defined(RRG_TORCHES)
