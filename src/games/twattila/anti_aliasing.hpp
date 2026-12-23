@@ -1366,6 +1366,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     if (!temporal) return {};
     runtime.main_camera = camera.Get();
     runtime.scene_depth = texture;
+    object_motion::NoteSceneDepth(texture.Get());
 #if defined(RENODX_TW_TRACED_GI_FORM)
     // The Light Bounce composite's lighting models (this callback runs before the Light Bounce's own on the draw), only where
     // it can take the draw.
@@ -3077,6 +3078,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   if (auto& bridge = dlaa_bridge::bridge; !Upscales(settings.method) && bridge.width != 0 && bridge.shared != nullptr && bridge.shared->ready != 0
       && frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
     dlaa_bridge::Release(true);
+  }
+  if (runtime.display_width != display.texture.width || runtime.display_height != display.texture.height) {
+    object_motion::NoteSceneDepth(nullptr);
   }
   runtime.display_width = display.texture.width;
   runtime.display_height = display.texture.height;

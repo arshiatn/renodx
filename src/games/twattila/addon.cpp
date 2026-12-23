@@ -5042,6 +5042,8 @@ bool AttachAddon() {
   twattila::water_effects::water_shaders = WATER_SHADERS;
   renodx::utils::pipeline::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twattila::grass_fade::Install(GRASS_FADE_SHADERS);
+  // Last of the game's shaders' patches: it knows what each came as (object_motion.hpp takes that code).
+  twattila::drawn_surface::Install();
   // The AO pass before the ray tracing (the rays' AO goes over the pass's own output), both before the Light Bounce (it
   // draws the sun draws itself: no callback after it runs). Its blur hooks before rt_scene's too: a draw one leaves out
   // stops the callbacks after it (command_action.hpp:376-379), and under Path-Traced Ambient it leaves none out.
@@ -5067,6 +5069,9 @@ bool AttachAddon() {
   }
   host.scene_release = true;
   host.keep_placed = ATTILA64;
+  host.drawn_depth = [](ID3D11DeviceContext* native) {
+    return twattila::object_motion::Target(native, twattila::camera_cut::frame_number.load(std::memory_order_relaxed)).drawn_depth;
+  };
 #if defined(RENODX_TW_TRACED_GI_FORM)
   host.light_copy = __rt_light_copy;  // the light buffer's twin for the reflections' hits
 #endif
@@ -5264,6 +5269,7 @@ void DetachAddon() {
   twattila::screen_space_shadows::Uninstall();
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twattila::grass_fade::Uninstall();
+  twattila::drawn_surface::Uninstall();
   twattila::light_bounce::Uninstall();
   twattila::ao_readers::Uninstall();
   twattila::ao_at_sun::Uninstall();

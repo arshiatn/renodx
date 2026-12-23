@@ -128,6 +128,8 @@ constexpr uint32_t MOTION_DEPTH_TARGET = 7;
 constexpr uint32_t FACE_TARGET = 5;
 // Target 7's word of a draw without a motion of its own: its depth's bits with the top two set (-2 or less; a depth of 1: 0, not drawn).
 constexpr uint32_t STANDING_WORD = 0xC0000000u;
+// `plant` below: a plant's shader hands its view depth out below 0, the mark by which a pass tells it from solid matter [NV: RTXPT marks two-sided foliage
+// in the material, isTwoSidedFoliageMaterial, for the one-sided face rule; target 7 has no bit left, a view depth is above 0].
 
 // dcl_constantbuffer cb<slot>[<registers>], immediateIndexed.
 constexpr std::array<uint32_t, 4> ConstantBufferDeclaration(uint32_t slot, uint32_t registers) {
@@ -833,8 +835,8 @@ inline bool ReadPosition(std::vector<uint32_t>* tokens, uint32_t position_regist
 // in one temporary register more. Empty: not patched (not a shader model 4 / 5 pixel shader with ISGN / OSGN, outputs
 // other than targets 0-5, inputs of its own at those registers).
 // `surface`: SV_Target7.x is STANDING_WORD's where the motion's depth is 0, SV_Target7.y the view depth (SV_Position.w) and SV_Target5
-// the triangle's normal, both 0 in a shader without SV_Position (its own outputs: targets 0-4).
-inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint32_t motion_register, bool surface = false) {
+// the triangle's normal, both 0 in a shader without SV_Position (its own outputs: targets 0-4). `plant`: the view depth below 0.
+inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint32_t motion_register, bool surface = false, bool plant = false) {
   Program program = Read(code);
   // The version token: the program type from bit 16 (0: pixel), the major version in bits 4-7.
   if (program.tokens.empty() || (program.tokens[0] >> 16) != 0 || ((program.tokens[0] >> 4) & 0xF) < 4) return {};
@@ -946,8 +948,12 @@ inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint
         OP_NE | (7u << 24), masked(TEMP, 0x4), temp, swizzled(TEMP, 0, 0, 0, 0), temp, IMMEDIATE_SCALAR, 0u,
         OP_MOVC | (9u << 24), masked(OUTPUT, 0x1), MOTION_DEPTH_TARGET, swizzled(TEMP, 2, 2, 2, 2), temp, swizzled(TEMP, 0, 0, 0, 0), temp,
         swizzled(TEMP, 1, 1, 1, 1), temp,
-        OP_MOV | (5u << 24), masked(OUTPUT, 0x2), MOTION_DEPTH_TARGET, swizzled(INPUT, 3, 3, 3, 3), at,
+        OP_MOV | ((plant ? 6u : 5u) << 24), masked(OUTPUT, 0x2), MOTION_DEPTH_TARGET, swizzled(INPUT, 3, 3, 3, 3) | (plant ? NEGATED : 0u),
     });
+    if (plant) {
+      motion.push_back(1u | (1u << 6));
+    }
+    motion.push_back(at);
   }
   if (surface) {
     motion.insert(motion.end(), {OP_MOV | (5u << 24), masked(OUTPUT, 0x1), FACE_TARGET, IMMEDIATE_SCALAR, 0u});
@@ -1090,8 +1096,8 @@ inline std::vector<uint8_t> AddDrawNumbers(std::span<const uint8_t> code, bool v
 // A pixel shader that also writes what it shows: SV_Target6.xy = (record, triangle number) as floats, SV_Target7.x = 2 + its SV_Position.z (the mark of
 // these draws; the cleared target and AddMotionTargets' depths lie below 2). First thing, so that a discard drops them with the rest. Empty: refused
 // (malformed, targets 6 up or registers 12 and 13 in use, an output that is no target, no SV_Position, an SV_PrimitiveID of its own for PRIMITIVE_ID).
-// `surface`: SV_Target7.y the view depth and SV_Target5 0 too (AddMotionTargets; its own outputs: targets 0-4).
-inline std::vector<uint8_t> AddDrawNumbersToPixel(std::span<const uint8_t> code, NumberSource source, bool surface = false) {
+// `surface`: SV_Target7.y the view depth and SV_Target5 0 too (AddMotionTargets; its own outputs: targets 0-4). `plant`: that depth below 0.
+inline std::vector<uint8_t> AddDrawNumbersToPixel(std::span<const uint8_t> code, NumberSource source, bool surface = false, bool plant = false) {
   internal::OpenShader shader;
   if (!internal::Open(code, internal::PIXEL_PROGRAM, &shader)) return {};
   const bool own_number = (source == NumberSource::PRIMITIVE_ID);
@@ -1141,10 +1147,15 @@ inline std::vector<uint8_t> AddDrawNumbersToPixel(std::span<const uint8_t> code,
       OP_UTOF | (5u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x2), MOTION_TARGET, internal::ComponentOperand(internal::OPERAND_INPUT, 0), NUMBER_REGISTER,
       OP_ADD | (7u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x1), MOTION_DEPTH_TARGET, internal::ComponentOperand(internal::OPERAND_INPUT, 2), position_register,
       IMMEDIATE_SCALAR, 0x40000000u};
-  // mov o7.y, v<position>.w; mov o5.x, l(0)
-  const std::array<uint32_t, 10> surface_too = {
-      OP_MOV | (5u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x2), MOTION_DEPTH_TARGET, internal::ComponentOperand(internal::OPERAND_INPUT, 3), position_register,
-      OP_MOV | (5u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x1), FACE_TARGET, IMMEDIATE_SCALAR, 0u};
+  // mov o5.x, l(0); mov o7.y, v<position>.w (a plant's: -v<position>.w)
+  std::vector<uint32_t> surface_too = {
+      OP_MOV | (5u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x1), FACE_TARGET, IMMEDIATE_SCALAR, 0u,
+      OP_MOV | ((plant ? 6u : 5u) << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x2), MOTION_DEPTH_TARGET,
+      internal::ComponentOperand(internal::OPERAND_INPUT, 3) | (plant ? 0x80000000u : 0u)};
+  if (plant) {
+    surface_too.push_back(1u | (1u << 6));  // the operand's modifier: negated
+  }
+  surface_too.push_back(position_register);
   const auto first_instruction = static_cast<std::ptrdiff_t>(shader.first_instruction);
   if (surface) {
     tokens.insert(tokens.begin() + first_instruction, surface_too.begin(), surface_too.end());
@@ -1353,6 +1364,113 @@ inline bool IsFastGeometryShader(std::span<const uint8_t> code) {
     ++input;
   }
   return input == shader.inputs.end() && shader.inputs.back().system_value == internal::VALUE_PRIMITIVE_ID && named_out == copied;
+}
+
+// A pixel shader that also writes the surface it draws: SV_Target7.x = STANDING_WORD's word of its depth ("drawn, no motion of its own"; 0 at a depth
+// of 1), SV_Target7.y the view depth (SV_Position.w), SV_Target5 0 (the triangle's normal: none yet). First thing, so that a discard drops them with the
+// rest. A shader with a depth of its own (one `div oDepth, a, b` outside every block): right behind that division, the word of its depth, `b` the view depth.
+// `plant`: the view depth goes out below 0 (PLANT below). Empty: not patched (malformed, targets 5 up in use, another output than targets, coverage and
+// that depth, no target, no SV_Position).
+inline std::vector<uint8_t> AddSurfaceTargets(std::span<const uint8_t> code, bool plant) {
+  constexpr uint32_t OUTPUT_DEPTH = 0x0000C001u;  // oDepth, one component, no index
+  internal::OpenShader shader;
+  if (!internal::Open(code, internal::PIXEL_PROGRAM, &shader)) return {};
+  size_t targets_end = 0;
+  bool own_depth = false;
+  for (size_t index = 0; index < shader.outputs.size(); ++index) {
+    const internal::Element& output = shader.outputs[index];
+    if (internal::Named(output, "sv_target")) {
+      if (output.reg >= FACE_TARGET) return {};
+      targets_end = index + 1;
+    } else if (internal::Named(output, "sv_depth")) {
+      own_depth = true;
+    } else if (!internal::Named(output, "sv_coverage")) {
+      return {};
+    }
+  }
+  const auto position = std::ranges::find(shader.inputs, internal::VALUE_POSITION, &internal::Element::system_value);
+  if (targets_end == 0 || position == shader.inputs.end()) return {};
+  const uint32_t position_register = position->reg;
+
+  std::vector<uint32_t>& tokens = shader.program.tokens;
+  const uint32_t temp = (shader.temps_at != 0 ? tokens[shader.temps_at] : 0u);
+  size_t surface_at = shader.first_instruction;
+  std::vector<uint32_t> surface;
+  if (own_depth) {
+    // `div oDepth, a, b`, once and outside every block; the game goes on behind it and writes b's register again: the word is made right there.
+    size_t depth_at = 0;
+    int blocks = 0;
+    for (size_t at = shader.first_instruction; at < tokens.size(); at += Length(tokens, at)) {
+      const uint32_t opcode = tokens[at] & 0x7FF;
+      if (opcode == OP_CUSTOMDATA) continue;
+      if (opcode == OP_IF || opcode == OP_LOOP || opcode == OP_SWITCH) {
+        ++blocks;
+      } else if (opcode == OP_ENDIF || opcode == OP_ENDLOOP || opcode == OP_ENDSWITCH) {
+        --blocks;
+      } else if (opcode == OP_RET || opcode == OP_RETC) {
+        if (depth_at == 0) return {};
+      } else if (Length(tokens, at) > 1 && tokens[at + 1] == OUTPUT_DEPTH) {
+        if (depth_at != 0 || blocks != 0) return {};
+        depth_at = at;
+      }
+    }
+    if (depth_at == 0 || tokens[depth_at] != (OP_DIV | (static_cast<uint32_t>(Length(tokens, depth_at)) << 24))) return {};
+    const size_t depth_end = depth_at + Length(tokens, depth_at);
+    Operand clip_z;
+    Operand clip_w;
+    if (ParseOperand(tokens, depth_at + 2, depth_end, &clip_z) == 0) return {};
+    const size_t clip_w_at = depth_at + 2 + clip_z.length;
+    if (ParseOperand(tokens, clip_w_at, depth_end, &clip_w) == 0 || clip_w_at + clip_w.length != depth_end) return {};
+    // mov r.z, b
+    surface = {OP_MOV | ((3u + static_cast<uint32_t>(clip_w.length)) << 24), internal::MaskedOperand(internal::OPERAND_TEMP, 0x4), temp};
+    surface.insert(surface.end(), tokens.begin() + static_cast<std::ptrdiff_t>(clip_w_at), tokens.begin() + static_cast<std::ptrdiff_t>(depth_end));
+    // div r.x, a, b; mov oDepth, r.x
+    const std::array<uint32_t, 2> depth_temp = {internal::MaskedOperand(internal::OPERAND_TEMP, 0x1), temp};
+    tokens[depth_at] += 1u << 24;
+    tokens.erase(tokens.begin() + static_cast<std::ptrdiff_t>(depth_at + 1));
+    tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(depth_at + 1), depth_temp.begin(), depth_temp.end());
+    surface.insert(surface.end(), {OP_MOV | (4u << 24), OUTPUT_DEPTH, internal::ComponentOperand(internal::OPERAND_TEMP, 0), temp});
+    surface_at = depth_end + 1;  // the div is a token longer
+  } else {
+    position->rw_mask |= 0xC;
+    surface = {
+        // mov r.z, v<position>.w; mov r.x, v<position>.z
+        OP_MOV | (5u << 24), internal::MaskedOperand(internal::OPERAND_TEMP, 0x4), temp, internal::ComponentOperand(internal::OPERAND_INPUT, 3), position_register,
+        OP_MOV | (5u << 24), internal::MaskedOperand(internal::OPERAND_TEMP, 0x1), temp, internal::ComponentOperand(internal::OPERAND_INPUT, 2), position_register};
+  }
+  surface.insert(surface.end(), {
+      // lt r.y, r.x, l(1.0); or r.x, r.x, STANDING_WORD; and o7.x, r.x, r.y; mov o5.x, l(0)
+      OP_LT | (7u << 24), internal::MaskedOperand(internal::OPERAND_TEMP, 0x2), temp, internal::ComponentOperand(internal::OPERAND_TEMP, 0), temp, IMMEDIATE_SCALAR, 0x3F800000u,
+      OP_OR | (7u << 24), internal::MaskedOperand(internal::OPERAND_TEMP, 0x1), temp, internal::ComponentOperand(internal::OPERAND_TEMP, 0), temp, IMMEDIATE_SCALAR, STANDING_WORD,
+      OP_AND | (7u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x1), MOTION_DEPTH_TARGET, internal::ComponentOperand(internal::OPERAND_TEMP, 0), temp,
+      internal::ComponentOperand(internal::OPERAND_TEMP, 1), temp,
+      OP_MOV | (5u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x1), FACE_TARGET, IMMEDIATE_SCALAR, 0u});
+  // mov o7.y, r.z; mov o7.y, -r.z
+  surface.insert(surface.end(), {OP_MOV | ((plant ? 6u : 5u) << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x2), MOTION_DEPTH_TARGET,
+                                 internal::ComponentOperand(internal::OPERAND_TEMP, 2) | (plant ? 0x80000000u : 0u)});
+  if (plant) {
+    surface.push_back(1u | (1u << 6));  // the operand's modifier: negated
+  }
+  surface.push_back(temp);
+  // From the back, so that the places found stay.
+  tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(surface_at), surface.begin(), surface.end());
+  if (shader.temps_at != 0) {
+    tokens[shader.temps_at] = temp + 1;
+  } else {
+    tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(shader.first_instruction), {OP_DCL_TEMPS | (2u << 24), 1u});
+  }
+  internal::AddDeclarations(&tokens, OP_DCL_OUTPUT, OP_DCL_OUTPUT_SIV,
+                            {OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x1), FACE_TARGET,
+                             OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x3), MOTION_DEPTH_TARGET});
+  if (!own_depth && !internal::ReadPosition(&tokens, position_register, 0xC)) return {};
+  tokens[1] = static_cast<uint32_t>(tokens.size());
+
+  const internal::Element last = shader.outputs[targets_end - 1];
+  shader.outputs.insert(shader.outputs.begin() + static_cast<std::ptrdiff_t>(targets_end),
+                        {{.name = last.name, .index = FACE_TARGET, .system_value = last.system_value, .component_type = internal::TYPE_UINT, .reg = FACE_TARGET, .mask = 0x1, .rw_mask = 0xE},
+                         {.name = last.name, .index = MOTION_DEPTH_TARGET, .system_value = last.system_value, .component_type = internal::TYPE_FLOAT, .reg = MOTION_DEPTH_TARGET,
+                          .mask = 0x3, .rw_mask = 0xC}});
+  return internal::ReplaceChunks(code, shader.program, shader.input_chunk, shader.output_chunk, shader.inputs, shader.outputs);
 }
 
 // WH3's velocity (twwarhammer3/object_motion.hpp), for a G-buffer pixel shader that writes none: as the game's own (ps 761079CC,
