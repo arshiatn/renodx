@@ -53,6 +53,8 @@ $changes = @(
   @('matrix_jitter_turned', 'words', 'rrg_d3d12.hpp', 'request.jitter[1] - (camera_.shift[1]', 'request.jitter[1] + (camera_.shift[1]'),
   @('motion_with_jitter', 'words', 'rrg_place.hpp', 'rows[line + column] -= shear * rows[12 + column];', 'rows[line + column] -= 0.f * shear;'),
   @('load_forgiven', 'marker', 'rrg_marker.hpp', '    if (LoadStopped()) return;', ''),
+  @('idle_kept', 'host', 'rrg_d3d12.hpp', '    if (!handle_ || frame - asked_frame_ <= RRG_IDLE_FRAMES) return;', '    if (frame == asked_frame_ || frame != asked_frame_) return;'),
+  @('throw_ends', 'errors', 'fsr_create_lock.hpp', '  } catch (...) {', '  } catch (const std::exception&) {'),
   @('kill_counts', 'marker', 'rrg_marker.hpp', '(!perhaps_a_kill || file_->dispatch_ends >= 2)', 'true')
 )
 
@@ -72,7 +74,8 @@ if ($Step -eq 'build') {
   $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/DNOMINMAX', '/D_WINDOWS', "-imsvc$Fsr\api\include", "-imsvc$Fsr\denoisers\include")
   & $clang @flags /W4 -Wno-missing-designated-field-initializers -Wno-deprecated-declarations -ferror-limit=0 /DRENODX_TW_RRG_TEST "$PSScriptRoot\driver.cpp" "/Fo$Out\driver.obj" "/Fe:$Out\driver.exe" /link d3d12.lib dxgi.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'driver.cpp did not compile' }
-  & $clang @flags /LD "$PSScriptRoot\mock.cpp" "/Fo$Out\mock.obj" "/Fe:$Out\amd_fidelityfx_loader_dx12.dll" /link d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib
+  # /EHc-: its extern "C" functions may throw, as AMD's do.
+  & $clang @flags /EHc- /LD "$PSScriptRoot\mock.cpp" "/Fo$Out\mock.obj" "/Fe:$Out\amd_fidelityfx_loader_dx12.dll" /link d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'mock.cpp did not compile' }
   & $clang @flags /DMOCK_WITHOUT_DISPATCH /LD "$PSScriptRoot\mock.cpp" "/Fo$Out\without_dispatch\mock.obj" "/Fe:$Out\without_dispatch\amd_fidelityfx_loader_dx12.dll" /link d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'mock.cpp without ffxDispatch did not compile' }

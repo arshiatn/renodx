@@ -504,7 +504,7 @@ class RrgLibrary {
           .fpMessage = &RrgMessage,
           .debugLevel = FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_VERBOSE,
       };
-      if (const ffxReturnCode_t code = functions_.Configure(nullptr, &debug.header); code != FFX_API_RETURN_OK) {
+      if (const ffxReturnCode_t code = FfxCaught([&] { return functions_.Configure(nullptr, &debug.header); }); code != FFX_API_RETURN_OK) {
         Say(std::format("AMD FSR Ray Regeneration: its messages are not logged (code {})", code));
       }
     }
@@ -521,7 +521,7 @@ class RrgLibrary {
           .device = device,
           .outputCount = &count,
       };
-      if (const ffxReturnCode_t code = functions_.Query(nullptr, &query.header); code != FFX_API_RETURN_OK) {
+      if (const ffxReturnCode_t code = FfxCaught([&] { return functions_.Query(nullptr, &query.header); }); code != FFX_API_RETURN_OK) {
         return std::format("its query failed (code {})", code);
       }
       if (count == 0) return "this graphics card or driver has none (AMD: Radeon RX 9000 or later)";
@@ -529,7 +529,7 @@ class RrgLibrary {
       std::vector<const char*> names(count);
       query.versionIds = ids.data();
       query.versionNames = names.data();
-      if (const ffxReturnCode_t code = functions_.Query(nullptr, &query.header); code != FFX_API_RETURN_OK || count == 0) {
+      if (const ffxReturnCode_t code = FfxCaught([&] { return functions_.Query(nullptr, &query.header); }); code != FFX_API_RETURN_OK || count == 0) {
         return std::format("its versions' query failed (code {})", code);
       }
       // API "Driver-provided versions": the driver's own carry a trailing " *"; without an override the newest runs.
@@ -564,7 +564,7 @@ class RrgLibrary {
       const std::scoped_lock lock(rrg_create_lock);
       const Inside inside(this, RrgStep::CREATE);
       marker_.Flush();
-      code = functions_.CreateContext(&handle->context, &handle->create.header, nullptr);
+      code = FfxCaught([&] { return functions_.CreateContext(&handle->context, &handle->create.header, nullptr); });
       // The default version (the driver's, where it is newer) may refuse what the shipped one takes: once more, pinned to that
       // (API: "pins the application to its own implementation").
       if ((code != FFX_API_RETURN_OK || handle->context == nullptr) && shipped_version_ != 0) {
@@ -572,11 +572,11 @@ class RrgLibrary {
         handle->context = nullptr;
         handle->pinned = {.header = {.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION}, .versionId = shipped_version_};
         handle->backend.header.pNext = &handle->pinned.header;
-        code = functions_.CreateContext(&handle->context, &handle->create.header, nullptr);
+        code = FfxCaught([&] { return functions_.CreateContext(&handle->context, &handle->create.header, nullptr); });
       }
       if (code == FFX_API_RETURN_OK && handle->context != nullptr) {
         ffxQueryGetProviderVersion provider = {.header = {.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION}};
-        if (functions_.Query(&handle->context, &provider.header) == FFX_API_RETURN_OK && provider.versionName != nullptr) {
+        if (FfxCaught([&] { return functions_.Query(&handle->context, &provider.header); }) == FFX_API_RETURN_OK && provider.versionName != nullptr) {
           version = provider.versionName;
         }
         FfxApiEffectMemoryUsage memory = {};
@@ -589,7 +589,7 @@ class RrgLibrary {
             .flags = handle->create.flags,
             .gpuMemoryUsage = &memory,
         };
-        const bool known = functions_.Query(&handle->context, &usage.header) == FFX_API_RETURN_OK;
+        const bool known = FfxCaught([&] { return functions_.Query(&handle->context, &usage.header); }) == FFX_API_RETURN_OK;
         version += (known ? std::format(", {:.0f} MB", static_cast<double>(memory.totalUsageInBytes) / 1048576.) : ", its memory unknown");
         // What it runs with, as nothing is set here (G 2.6; the sample asks too, S:1272-1290). A light above the maximum
         // radiance is cut.
@@ -603,7 +603,7 @@ class RrgLibrary {
           float value = 0.f;
           ffxQueryDescDenoiserGetDefaultKeyValue question = {
               .header = {.type = FFX_API_QUERY_DESC_TYPE_DENOISER_GET_DEFAULT_KEYVALUE}, .key = key, .count = 1, .data = &value};
-          const bool answered = functions_.Query(&handle->context, &question.header) == FFX_API_RETURN_OK;
+          const bool answered = FfxCaught([&] { return functions_.Query(&handle->context, &question.header); }) == FFX_API_RETURN_OK;
           version += (answered ? std::format(", {} {}", name, value) : std::format(", {} unknown", name));
         }
       }
@@ -625,7 +625,7 @@ class RrgLibrary {
     handle->state = RrgHandle::State::GONE;
     if (handle->context != nullptr) {
       const Inside inside(this, RrgStep::DESTROY);
-      if (const ffxReturnCode_t code = functions_.DestroyContext(&handle->context, nullptr); code != FFX_API_RETURN_OK) {
+      if (const ffxReturnCode_t code = FfxCaught([&] { return functions_.DestroyContext(&handle->context, nullptr); }); code != FFX_API_RETURN_OK) {
         Say(std::format("AMD FSR Ray Regeneration: a context did not end cleanly (code {})", code));
       }
       handle->context = nullptr;
@@ -892,8 +892,8 @@ class RrgContext {
       }
       size_ = ask.size;
       signals_ = ask.signals;
-    } else if (handle_ && ask.frame - asked_frame_ > RRG_IDLE_FRAMES) {
-      Release();
+    } else {
+      ReleaseUnused(ask.frame);
     }
     const bool made_none = handle_ && handle_->state == RrgHandle::State::REFUSED;  // read before Refused: its line comes first
     bool refused = asked && library_->Refused(kind_, size_, signals_);
@@ -1181,7 +1181,7 @@ class RrgContext {
     ffxReturnCode_t code = FFX_API_RETURN_OK;
     {
       const RrgLibrary::Inside inside(library_, RrgStep::DISPATCH);
-      code = library_->Functions().Dispatch(&handle_->context, &dispatch.header);
+      code = FfxCaught([&] { return library_->Functions().Dispatch(&handle_->context, &dispatch.header); });
     }
     RrgTestPass("dispatch");
     // AMD leaves its own heap, root signature and pipeline (S:1594): the caller finds ours.
@@ -1347,6 +1347,14 @@ class RrgContext {
     library_->Destroy(handle_, objects, device_, fence, value);
     handle_.reset();
     dispatches_ = 0;
+  }
+
+  // Given back once nobody asked for RRG_IDLE_FRAMES. Each trace calls it for every place: one whose setting went off has no
+  // request left, so no Begin that would see it.
+  void ReleaseUnused(uint32_t frame) {
+    if (!handle_ || frame - asked_frame_ <= RRG_IDLE_FRAMES) return;
+    Release();
+    decision_ = place_.Begin({.frame = frame});  // OFF: what it showed is over
   }
 
   [[nodiscard]] RrgState State() const { return place_.State(); }

@@ -18,4 +18,16 @@ namespace twattila::dlaa_helper {
 inline std::timed_mutex& rrg_create_lock = *new std::timed_mutex;
 inline constexpr std::chrono::seconds RRG_CREATE_WAIT{10};
 
+// A call into AMD's code (`call` gives its ffxReturnCode_t). Its DX12 backend throws where Direct3D refuses it a heap, a resource
+// or a mapping (backend\dx12\ffx_dx12.cpp:437 TIF, `throw 1`: no memory, a removed device) and nothing it publishes catches that:
+// uncaught it ends this helper, and with it every upscaler until the game restarts. A code here.
+template <typename Call>
+auto FfxCaught(const Call& call) -> decltype(call()) {
+  try {
+    return call();
+  } catch (...) {
+    return decltype(call()){3};  // FFX_API_RETURN_ERROR_RUNTIME_ERROR (ffx_api.h; not here: a build may lack AMD's SDK)
+  }
+}
+
 }  // namespace twattila::dlaa_helper

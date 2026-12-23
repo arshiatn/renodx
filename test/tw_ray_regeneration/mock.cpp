@@ -423,6 +423,7 @@ ffxReturnCode_t Dispatch(Context* context, const ffxApiHeader* head) {
                                                           .StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                                                           .StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE}};
     list->ResourceBarrier(1, &turned);
+    if (state.plan.dispatch_code == MOCK_THROWS) throw 1;
     return static_cast<ffxReturnCode_t>(state.plan.dispatch_code);
   }
 
@@ -541,6 +542,7 @@ ffxReturnCode_t ffxCreateContext(ffxContext* context, ffxCreateContextDescHeader
   if (planned) refusal = state.plan.create_code;
   if (state.plan.default_code != 0 && !pinned) refusal = state.plan.default_code;
   if (refusal != 0) {
+    if (refusal == MOCK_THROWS) throw 1;
     *context = &state;  // what it had begun: nobody may use it or hand it in again
     return static_cast<ffxReturnCode_t>(refusal);
   }

@@ -15931,6 +15931,11 @@ class RtScene12 {
       if (!rrg_runs) {
         SetRrgWhiteNoise(false);
       }
+      for (const RrgHost& host : rrg_hosts_) {
+        if (host.context) {
+          host.context->ReleaseUnused(frame);
+        }
+      }
     }
 #endif
 #if defined(RENODX_NRD)

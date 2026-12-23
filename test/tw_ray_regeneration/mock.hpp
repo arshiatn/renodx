@@ -19,6 +19,7 @@ enum class MockPicture : int32_t { GOOD, BLACK, NOT_A_NUMBER, ALL_LIT, FROZEN, B
 
 // What it does wrong; 0: nothing. A child process gets it from RENODX_RRG_MOCK ("name=value name=value"), read as the DLL is
 // loaded; the test writes it through RenodxMockState.
+inline constexpr int32_t MOCK_THROWS = 100;  // as create_code / dispatch_code: `throw 1`, as AMD's DX12 backend's TIF (ffx_dx12.cpp:437)
 struct MockPlan {
   int32_t versions = 2;         // the query's: 2 the driver's own and the kit's, 1 the kit's, 0 none
   int32_t query_code = 0;       // the version query's

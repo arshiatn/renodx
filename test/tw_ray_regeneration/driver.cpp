@@ -1415,7 +1415,7 @@ void PlantedCells(Card* card) {
 // T4: what AMD refuses.
 void ErrorCells(Card* card) {
   const Cell cell = {.name = "errors", .frames = 60};
-  for (const int32_t code : {1, 3, 7}) {
+  for (const int32_t code : {1, 3, 7, MOCK_THROWS}) {
     Ran ran = Run(card, cell, {.versions = 1, .create_at = 1, .create_code = code});
     Line(ran.faults.empty() && ran.shown == 0 && mock.state->creates == 1 && Count(ran.lines, "is off at") == 1, std::format("create gives {}: NRD, one line, no second try ({}; {} creates)", code, Told(ran.faults), mock.state->creates));
     ran = Run(card, cell, {.dispatch_context = 1, .dispatch_at = 1, .dispatch_code = code});
@@ -1914,6 +1914,24 @@ void HostCells(Card* card) {
     helper.Close();
     Line(told && mock.state->creates == 2 && helper.ran.last_shown == helper.frame && helper.ran.faults.empty(),
          std::format("refused while the row was away, asked again when it is back: {} creates, shown {} of 200 ({})", mock.state->creates, helper.ran.shown, Told(helper.ran.faults)));
+  }
+  // A shown place whose requests stop: the host's call each trace gives it back alone; asked again, it is made again.
+  {
+    mock.Start({});
+    Helper helper(card, NewLibrary(card, folder), trace);
+    helper.WaitMade();
+    for (int index = 0; index < 30; ++index) helper.Step();
+    helper.Drain();
+    helper.context->ReleaseUnused(helper.frame + RRG_IDLE_FRAMES);
+    const bool kept = helper.context->State() == RrgState::SHOWN;
+    helper.context->ReleaseUnused(helper.frame + RRG_IDLE_FRAMES + 1);
+    for (int tries = 0; tries < 200 && mock.state->destroyed == 0; ++tries) sleep(5);
+    const bool given_back = mock.state->destroyed == 1 && helper.context->State() == RrgState::OFF;
+    helper.WaitMade();
+    for (int index = 0; index < 30; ++index) helper.Step();
+    helper.Close();
+    Line(kept && given_back && mock.state->creates == 2 && helper.ran.last_shown == helper.frame && helper.ran.faults.empty(),
+         std::format("a place without requests: kept {} frames {}, then given back {}, {} creates ({})", RRG_IDLE_FRAMES, kept, given_back, mock.state->creates, Told(helper.ran.faults)));
   }
   // A request ends between Begin and Record: a frame of a shown place, then the last frame of the first check.
   {
