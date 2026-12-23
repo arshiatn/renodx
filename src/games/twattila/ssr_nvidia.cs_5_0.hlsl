@@ -19,7 +19,9 @@
 // - A ray that ends on the sky has met nothing. Hers stops there at full confidence (past its vanishing point the ray's
 //   1 / depth is below the sky's 0) and lights an empty G-buffer; so AMD (ffx_sssr.h FFX_SSSR_ValidateHit).
 // - Half size (g_buffers_scale): the texel's one full-size pixel (reflection_pixel.hlsli, her HalfToFullRes).
-// - u1, under Ray Reconstruction (ssr_rr_hits_nvidia.cs): how far the ray came, and the confidence.
+// - u1, under Ray Reconstruction (ssr_rr_hits_nvidia.cs): how far the hit is from the surface [NV: DLSS-RR Integration Guide
+//   310.9.16 3.4.9: from the primary surface], and the confidence. The hit: what the depth holds there; the ray's own depth is up
+//   to a pixel's step before or behind it.
 cbuffer camera_VS_PS : register(b0)
 {
   float3 camera_position : packoffset(c0);
@@ -223,7 +225,8 @@ void main(uint2 texel : SV_DispatchThreadID)
   const float confidence = saturate(1.f + 50.f * over) * saturate(10.f * direction.z);
   const float2 hit_uv = start_uv + along * way;
   const uint2 hit_pixel = uint2(hit_uv * g_view_size);
-  if (!(confidence > 0.f) || t_pyramid.Load(int3(hit_pixel, 0)) == 0.f) return;
+  const float hit_inverse_depth = t_pyramid.Load(int3(hit_pixel, 0));
+  if (!(confidence > 0.f) || hit_inverse_depth == 0.f) return;
   const float weight = RayWeight(roughness, saturate(dot(normal, to_eye)), saturate(dot(normal, direction_world)));
   const float3 hit = ViewPosition(hit_uv, lerp(start_inverse_depth, further_inverse_depth, way / line_length));
   float3 light = t_light.Load(int3(hit_pixel, 0)).rgb;
@@ -238,5 +241,5 @@ void main(uint2 texel : SV_DispatchThreadID)
   }
   // max: also a not-a-number of the game's to 0, which the chain would spread.
   t_rw_reflection[texel] = float4(max(light, 0.f) * weight, confidence);
-  t_rw_length[texel] = float2(length(hit - start), confidence);
+  t_rw_length[texel] = float2(length(ViewPosition(hit_uv, hit_inverse_depth) - surface), confidence);
 }
