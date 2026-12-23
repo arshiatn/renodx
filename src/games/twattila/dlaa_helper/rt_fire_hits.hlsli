@@ -51,7 +51,7 @@ float3 FireMet(LightSampler light_sampler, uint4 entry, uint triangle_index, flo
     light_sampler.InsertFeedbackFromBSDF(triangle_light, NeeatNvidiaLuminance(ray.throughput * light), by_ray, NeeatRandom(rng));
     light *= by_ray;
   }
-  return (neeat_firefly_threshold != 0.f) ? FireflyFilter(light, neeat_firefly_threshold, ray.firefly_k) : light;
+  return (neeat_firefly != 0.f) ? FireflyFilter(light, neeat_firefly, ray.firefly_k) : light;
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_FIRE_HITS_HLSLI_

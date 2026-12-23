@@ -186,10 +186,6 @@ RTXDI_DIReservoir DiSpatioTemporalResampling(uint2 pixel, RAB_Surface surface, R
 // reuse pass, then shading.
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
-  DiCurrentClear(index);
-  GroupMemoryBarrierWithGroupSync();
-  DiCurrentBuild(index);
-  GroupMemoryBarrierWithGroupSync();
   SceneRayFlags();
   // rt_di_temporal's order (FullSample's): every thread reaches the boiling filter's barriers, a pixel off the screen or
   // without a DI surface with an empty reservoir.

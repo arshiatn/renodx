@@ -46,6 +46,7 @@
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./light_bounce.hpp"
+#include "./middle_grey.hpp"
 #if defined(RENODX_TW_TRACED_GI_FORM)
 #include "./material_id.hpp"
 #include "./output_bindings.hpp"
@@ -509,6 +510,9 @@ struct Runtime {
   // The exposure's points: the last noted and those before; the tone mapper drew and none were noted (AutoExposure then).
   std::array<ExposurePoints, 2> points;
   bool no_points = false;
+  middle_grey::Readback grey_readback;
+  uint32_t no_grey_frames = 0;  // in a row: the points known, no grey from them
+  bool logged_no_grey = false;
   bool logged_points = false;
   std::optional<UpscalerInput> upscaler_input;  // the last evaluation's
   // The set has the texture for ColorBefore (Update: the settings and the upscaler's place alone, not what the helper answers,
@@ -564,6 +568,8 @@ static std::atomic_bool before_tone_map = false;
 static std::atomic_bool exposure_wanted = false;
 // Runtime::color_before_asked and Ray Reconstruction runs: the frame's copy is made (OnFogDrawn, OnDrawnBeforeTransparency).
 static std::atomic_bool color_before_wanted = false;
+// The tone mapper's points noted for the torches' firefly filter too (middle_grey.hpp): with Path-Traced Torch Light.
+static std::atomic_bool grey_wanted = false;
 // The display's width << 32 | height at the last present (0: no method that reads it), for the settings of the next one.
 static std::atomic<uint64_t> display_size = 0;
 // The host's sharpener (InstallSharpener).
@@ -2448,6 +2454,25 @@ inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, I
   runtime.scene_scaled = scaling.exchange(false);
   main_view.store(false, std::memory_order_relaxed);
   if (runtime.scene_scaled) RestoreGameViewportsAndScissors(native);
+  if (grey_wanted.load(std::memory_order_relaxed)) {
+    const auto& points = FramePoints();
+    ComPtr<ID3D11Resource> resource;
+    if (points.texture) {
+      points.texture->GetResource(&resource);
+    } else if (points.constants) {
+      resource = points.constants;
+    }
+    const float grey = runtime.grey_readback.Update(native, resource.Get());
+    middle_grey::latest.store(grey, std::memory_order_relaxed);
+    // Its first frames have none yet: the readback is three frames late.
+    runtime.no_grey_frames = (resource && grey == 0.f) ? (runtime.no_grey_frames + 1) : 0;
+    if (constexpr uint32_t NO_GREY_FRAMES = 60; runtime.no_grey_frames == NO_GREY_FRAMES && !std::exchange(runtime.logged_no_grey, true)) {
+      D3D11_SHADER_RESOURCE_VIEW_DESC points_desc = {};
+      if (points.texture) points.texture->GetDesc(&points_desc);
+      renodx::utils::log::i(std::format("[Total War] The scene's middle grey is not known (the tone mapper's points: {}): no firefly filter for the torches.",
+                                        (points.texture ? std::format("format {}", static_cast<uint32_t>(points_desc.Format)) : std::string("constants"))));
+    }
+  }
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   const Method method = runtime.settings.method;
@@ -2540,7 +2565,7 @@ inline void NotePoints(ComPtr<ID3D11ShaderResourceView> texture, ComPtr<ID3D11Bu
 
 // A draw that writes the next frame's black and white points (SceneReaders::points_shaders): its 1x1 target noted.
 constexpr auto OnPointsDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (!exposure_wanted.load(std::memory_order_relaxed)) return {};
+  if (!(exposure_wanted.load(std::memory_order_relaxed) || grey_wanted.load(std::memory_order_relaxed))) return {};
   auto* native = ImmediateContext(command.cmd_list);
   if (native == nullptr) return {};
   ComPtr<ID3D11RenderTargetView> target;
@@ -2587,7 +2612,7 @@ inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader)
   }
   const ComPtr<ID3D11Texture2D> scene = MainViewTexture(view.Get(), &desc);
   if (!scene || (desc.Format != DXGI_FORMAT_R11G11B10_FLOAT && !IsRgba16(desc.Format))) return false;
-  if (reader.constant_points && exposure_wanted.load(std::memory_order_relaxed)) {
+  if (reader.constant_points && (exposure_wanted.load(std::memory_order_relaxed) || grey_wanted.load(std::memory_order_relaxed))) {
     ComPtr<ID3D11Buffer> constants;
     native->PSGetConstantBuffers(1, 1, constants.GetAddressOf());
     if (constants) NotePoints(nullptr, constants, true);
@@ -2597,7 +2622,7 @@ inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader)
     if (runtime.objects.late_scene_draws && !reader.tone_mapper) return false;
     EvaluateScene(native, scene.Get(), view.Get());
   }
-  if (reader.points_slot && exposure_wanted.load(std::memory_order_relaxed)) {
+  if (reader.points_slot && (exposure_wanted.load(std::memory_order_relaxed) || grey_wanted.load(std::memory_order_relaxed))) {
     ComPtr<ID3D11ShaderResourceView> points;
     native->PSGetShaderResources(*reader.points_slot, 1, points.GetAddressOf());
     ComPtr<ID3D11Resource> read;
@@ -2900,7 +2925,7 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
     frame_trace::Mark(own_draw ? "tone mapper drawn: the upscaler ran before it" : "tone mapper drawn");
     if (own_draw) {
       // This frame's passes noted no points and neither did one before: this tone mapper has none (AutoExposure).
-      runtime.no_points = internal::exposure_wanted.load(std::memory_order_relaxed) && !runtime.points[0].Known();
+      runtime.no_points = (internal::exposure_wanted.load(std::memory_order_relaxed) || internal::grey_wanted.load(std::memory_order_relaxed)) && !runtime.points[0].Known();
       const uint32_t view = runtime.settings.debug_view;
       if (runtime.upscaled_frame == runtime.frame) {
         if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());
@@ -3042,6 +3067,11 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   internal::color_before_wanted.store(color_before, std::memory_order_relaxed);
   runtime.objects.color_before.source.Reset();
   if (!color_before) runtime.objects.color_before = {};
+  const bool wants_grey = before_tone_map && !internal::scene_readers.exposure_shader.empty() && settings.torch_di;
+  if (internal::grey_wanted.exchange(wants_grey, std::memory_order_relaxed) && !wants_grey) {
+    middle_grey::latest.store(0.f, std::memory_order_relaxed);
+    runtime.grey_readback = {};
+  }
   // An upscaler's render size: the picked share at the display's exact aspect (whole aspect units), DLSS's named modes
   // before the tone mapper NGX's own [NV: DLSS Programming Guide 310.9.16 3.2.1; Ray Reconstruction's: DLSS-RR
   // Integration Guide 3.2].
@@ -3335,6 +3365,7 @@ inline void Uninstall() {
   internal::runtime.scene.Reset();
   internal::runtime.objects.color_before = {};
   internal::runtime.points = {};
+  internal::runtime.grey_readback = {};
   internal::runtime.full_depth_copy = false;
   internal::runtime.guides_gbuffer = {};
   internal::kept_depth.store(0, std::memory_order_relaxed);
@@ -3648,6 +3679,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   internal::runtime.scene.Reset();
   internal::runtime.reader_view.Reset();
   internal::runtime.points = {};
+  internal::runtime.grey_readback = {};
   internal::runtime.upscaler_input.reset();
   internal::runtime.guides_gbuffer = {};
   internal::kept_depth.store(0, std::memory_order_relaxed);

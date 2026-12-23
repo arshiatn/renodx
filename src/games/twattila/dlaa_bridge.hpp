@@ -100,6 +100,8 @@ struct TraceRequest {
   uint32_t scene_flags = 0;  // Shared::rt_scene_flags: RT_SCENE_*
   float leaf_cutoff = 0.f;   // Shared::rt_leaf_cutoff: RT_OWN_CUTOFF's alpha cut-off (0: the helper's 0.5)
   uint32_t di_flags = 0;     // Shared::rt_di_flags: RT_DI_LIGHTS when this frame asks Path-Traced Torch Light
+  std::span<const RtLight> all_lights;  // v46, Torch and Fire Lights "All": RT_LISTED_LIGHTS at most; empty: only `lights`
+  float middle_grey = 0.f;              // Shared::rt_middle_grey
 };
 
 // A ray-traced Light Bounce request (light_bounce.hpp through rt_scene.hpp): the render size, the bounce's size and its
@@ -301,6 +303,9 @@ struct Bridge {
   // The cluster sets' data (v16): the second mapping, RT_CLUSTER_DATA_BYTES.
   HANDLE cluster_mapping = nullptr;
   uint8_t* cluster_data = nullptr;
+  // Torch and Fire Lights "All" (v46): the third mapping, RT_LISTED_LIGHTS lights (RT_LIGHT_LIST's builds alone).
+  HANDLE light_mapping = nullptr;
+  RtLight* light_data = nullptr;
   bool started = false;
   bool failed = false;
   // Fresh helpers started after GPU resets this game session (HELPER_EXIT_RESTART; Shutdown keeps both) and the next
@@ -576,10 +581,13 @@ inline void StopSession() {
   if (bridge.cluster_data != nullptr) {
     UnmapViewOfFile(std::exchange(bridge.cluster_data, nullptr));
   }
+  if (bridge.light_data != nullptr) {
+    UnmapViewOfFile(std::exchange(bridge.light_data, nullptr));
+  }
   if (bridge.shared != nullptr) {
     UnmapViewOfFile(std::exchange(bridge.shared, nullptr));
   }
-  for (HANDLE* handle : {&bridge.watcher_stop, &bridge.process, &bridge.cluster_mapping,
+  for (HANDLE* handle : {&bridge.watcher_stop, &bridge.process, &bridge.cluster_mapping, &bridge.light_mapping,
                          &bridge.done, &bridge.request, &bridge.mapping}) {
     if (*handle != nullptr) {
       CloseHandle(std::exchange(*handle, nullptr));
@@ -633,6 +641,18 @@ inline bool Start(ID3D11Device* device) {
   if (bridge.cluster_mapping != nullptr) {
     bridge.cluster_data = static_cast<uint8_t*>(MapViewOfFile(bridge.cluster_mapping, FILE_MAP_ALL_ACCESS, 0, 0, RT_CLUSTER_DATA_BYTES));
   }
+#if defined(RT_LIGHT_LIST)
+  bridge.light_mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(RtLight) * RT_LISTED_LIGHTS, (name + L"_lights").c_str());
+  if (bridge.light_mapping != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
+    return fail_start("DLAA: light mapping is already in use.");
+  }
+  if (bridge.light_mapping != nullptr) {
+    bridge.light_data = static_cast<RtLight*>(MapViewOfFile(bridge.light_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(RtLight) * RT_LISTED_LIGHTS));
+  }
+  if (bridge.light_data == nullptr) {
+    renodx::utils::log::i("[Total War] No room for the whole list of torches: the nearest 128 alone.");
+  }
+#endif
   ComPtr<IDXGIDevice> dxgi_device;
   ComPtr<IDXGIAdapter> adapter;
   DXGI_ADAPTER_DESC adapter_desc = {};
@@ -1842,6 +1862,13 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       if (light < request.light_colours.size()) std::copy_n(request.light_colours[light].begin(), 4, colour);
       shared->rt_light_kinds[light] = (light < request.light_kinds.size() ? request.light_kinds[light] : RT_LIGHT_SMOOTH);
     }
+    const auto count = static_cast<uint32_t>(std::min<size_t>(request.all_lights.size(), RT_LISTED_LIGHTS));
+    if (bridge.light_data != nullptr) {
+      std::copy_n(request.all_lights.begin(), count, bridge.light_data);
+    }
+    shared->rt_light_total = (bridge.light_data != nullptr) ? count : 0u;
+    shared->rt_light_flags = (bridge.light_data != nullptr) ? RT_LIST_WHOLE : 0u;
+    shared->rt_middle_grey = request.middle_grey;
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->jitter_x = request.jitter[0];
     shared->jitter_y = request.jitter[1];

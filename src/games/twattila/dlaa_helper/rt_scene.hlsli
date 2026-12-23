@@ -142,6 +142,11 @@ RWTexture2D<float4> torch_irradiance : register(u75);
 cbuffer Lights : register(b4) {
   float4 lights[128];
   uint light_count;
+#if defined(PATH_REGIR)
+  uint listed_lights;       // the whole list's torches this trace (lights_all below)
+  uint listed_first;        // where its half begins: 0 or LISTED_ROOM
+  uint listed_lights_last;  // the last trace's torches, in the other half
+#endif
   float4 light_colours[128];  // rgb
   uint4 light_previous[8];    // each light's place in the last trace's list, a byte each (255: new)
   uint4 light_kinds[8];       // each light's falloff, a byte each (bridge v32 RT_LIGHT_*: 0 smooth, 1 linear)
@@ -151,6 +156,34 @@ cbuffer Lights : register(b4) {
 };
 
 static const uint LIGHT_LINEAR = 1u;  // dlaa_bridge.h RT_LIGHT_LINEAR
+
+#if defined(PATH_REGIR)
+// The torches' whole list (R-2536; rt_light_list.hpp): every torch the add-on sends (dlaa_bridge.h RtLight), else b4's 128.
+// Its numbers are not b4's (they are the same only while it is filled from b4's): RTXDI's picks, reservoirs and cells and the
+// reference read this list alone; rt_lights' tiles, LocalLights, the bounce's own torch rays and the fog read b4.
+// This trace's in one half, the last trace's in the other [NV: RTXDI fdbd9b3 FullSample PrepareLightsPass.cpp: one light
+// buffer, the frames take its halves in turns].
+struct ListedLight {
+  float4 place;  // xyz its world position, w its reach
+  float3 colour;
+  uint kind;  // dlaa_bridge.h RT_LIGHT_*
+};
+StructuredBuffer<ListedLight> lights_all : register(t32);
+// Each torch's number in the other trace's list, or NO_LISTED_LIGHT: this trace's to the last one's from 0, back from LISTED_ROOM.
+Buffer<uint> light_maps : register(t33);
+static const uint LISTED_ROOM = 32768u;  // rt_light_list.hpp MAX_LISTED_TORCHES
+static const uint NO_LISTED_LIGHT = 0xFFFFFFFFu;
+
+// Torch `index` of this trace's list, or (`last`) of the last trace's as that trace had it.
+ListedLight ListedLightOf(uint index, bool last) {
+  return lights_all[(last ? LISTED_ROOM - listed_first : listed_first) + index];
+}
+// The number of this trace's torch `index` in the last trace's list (`to_last`), or of that list's torch in this one's.
+uint OtherListed(uint index, bool to_last) {
+  if (index >= (to_last ? listed_lights : listed_lights_last)) return NO_LISTED_LIGHT;
+  return light_maps[(to_last ? 0u : LISTED_ROOM) + index];
+}
+#endif
 
 // Whether light `index` falls off linearly, 1 - distance / reach, as the game's shader that drew it; else squared (smooth;
 // an older addon's lights all). Each site picks between its linear form and its smooth one written as before the kinds, so
@@ -181,23 +214,35 @@ float Luminance(float3 color) {
 // rt_core.hpp Host::local_light_scale).
 static const uint SUN_LIGHT_TEXEL = 2u;
 
-// What local light `index` gives a surface at `surface` facing `normal` (its colour at the game's diffuse scale, its
-// shader's falloff (LightLinear), its angle; 0 out of reach or behind), its direction and distance. Unscaled, the paths'
-// torch light in Attila came out 250 times the game's (walls blown out white, ATN's debug44).
+// What a local light at `place` (its reach w) gives a surface at `surface` facing `normal` (its colour at the game's diffuse
+// scale, its shader's falloff, its angle; 0 out of reach or behind), its direction and distance. Unscaled, the paths'
+// torch light in Attila came out 250 times the game's (walls blown out white, ATN's debug44). A macro, so that b4's builds
+// without the list keep their bytes (rt_light_tiles.hlsli LIGHT_PREVIOUS_WORDS: dxc orders a called function's code anew).
+#define LIGHT_ARRIVING(place, colour, linear_falloff)                                                                   \
+  const float3 to_light = place.xyz - surface;                                                                          \
+  light_distance = length(to_light);                                                                                    \
+  direction = to_light / max(light_distance, 1e-6f);                                                                    \
+  if (light_distance >= place.w || light_distance <= 1e-3f) return 0.f;                                                 \
+  const float n_dot_l = dot(normal, direction);                                                                         \
+  if (n_dot_l <= 0.f) return 0.f;                                                                                       \
+  const float falloff = 1.f - light_distance / place.w;                                                                 \
+  const float diffuse_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;                                                         \
+  if (linear_falloff) {                                                                                                 \
+    return max(colour.rgb, 0.f) * (falloff * n_dot_l) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);                  \
+  }                                                                                                                     \
+  return max(colour.rgb, 0.f) * (falloff * falloff * n_dot_l) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);
+
+// b4's light `index`.
 float3 LightArriving(uint index, float3 surface, float3 normal, out float3 direction, out float light_distance) {
-  const float3 to_light = lights[index].xyz - surface;
-  light_distance = length(to_light);
-  direction = to_light / max(light_distance, 1e-6f);
-  if (light_distance >= lights[index].w || light_distance <= 1e-3f) return 0.f;
-  const float n_dot_l = dot(normal, direction);
-  if (n_dot_l <= 0.f) return 0.f;
-  const float falloff = 1.f - light_distance / lights[index].w;
-  const float diffuse_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
-  if (LightLinear(index)) {
-    return max(light_colours[index].rgb, 0.f) * (falloff * n_dot_l) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);
-  }
-  return max(light_colours[index].rgb, 0.f) * (falloff * falloff * n_dot_l) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);
+  LIGHT_ARRIVING(lights[index], light_colours[index], LightLinear(index))
 }
+#if defined(PATH_REGIR)
+// Torch `index` of the whole list.
+float3 ListedLightArriving(uint index, float3 surface, float3 normal, out float3 direction, out float light_distance) {
+  const ListedLight torch = ListedLightOf(index, false);
+  LIGHT_ARRIVING(torch.place, torch.colour, torch.kind == LIGHT_LINEAR)
+}
+#endif
 
 
 #if defined(OPACITY_MICROMAPS)

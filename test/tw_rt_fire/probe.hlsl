@@ -6,6 +6,10 @@
 // tests.cpp's own shaders. Light: what NVIDIA's sampler and triangle light give an open floor from the list the fire passes
 // wrote. Rays: what a path's rays that meet the fire bring there, alone or weighed against light samples. Glow: a triangle's
 // mean weight from very many points. Weigh: the fire formula at a point, for the game's own shaders beside it.
+cbuffer Paths : register(b3) {  // rt_camera.hlsli's last two
+  float neeat_firefly_threshold;
+  float neeat_firefly_training;
+};
 #include "../../src/games/twattila/dlaa_helper/rt_neeat.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_fire_hits.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_fire_inputs.hlsli"

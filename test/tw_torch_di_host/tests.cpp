@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#define RT_LIGHT_LIST 1  // Attila 64's: Torch and Fire Lights "All"
 #include "src/games/twattila/torch_di_host.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -105,7 +106,7 @@ static bridge_api::Texture MakeTexture(ID3D11Device* device, DXGI_FORMAT format,
 }
 
 // One light draw's callbacks as the dispatch runs them: every registration of its shader in their order, then what the draw
-// itself would read (the mask at t42, the lights at b9), then their post callbacks.
+// itself would read (the mask at t42, the lights at b9, the place table at t60), then their post callbacks.
 struct LightDraw {
   uint32_t hash = SLM;
   bool main_view = true;
@@ -116,6 +117,8 @@ struct Seen {
   bool mask = false;
   bool lights = false;
   bool mask_after = false;
+  bool table = false;
+  bool table_after = false;
 };
 static Seen RunLightDraw(Scene* scene, const LightDraw& light) {
   auto* context = scene->context.Get();
@@ -139,19 +142,22 @@ static Seen RunLightDraw(Scene* scene, const LightDraw& light) {
   });
   const auto bound = [&] {
     ComPtr<ID3D11ShaderResourceView> mask;
+    ComPtr<ID3D11ShaderResourceView> table;
+    context->PSGetShaderResources(60, 1, &table);
     ComPtr<ID3D11Buffer> lights;
     context->PSGetShaderResources(42, 1, &mask);
     context->PSGetConstantBuffers(9, 1, &lights);
-    return std::pair{mask != nullptr && mask == bridge_api::bridge.rt_light_mask.srv,
-                     lights != nullptr && lights == core::internal::runtime.objects.light_constants};
+    return std::array{mask != nullptr && mask == bridge_api::bridge.rt_light_mask.srv,
+                      lights != nullptr && lights == core::internal::runtime.objects.light_constants, table != nullptr};
   };
   Seen seen;
-  std::tie(seen.mask, seen.lights) = bound();
+  std::tie(seen.mask, seen.lights, seen.table) = std::tuple_cat(bound());
   for (const auto& [result, data] : posts) {
     draw.callback_data = data;
     result.post_callback(draw, result.post_data);
   }
-  seen.mask_after = bound().first;
+  seen.mask_after = bound()[0];
+  seen.table_after = bound()[2];
   return seen;
 }
 
@@ -165,6 +171,8 @@ struct FrameIn {
   bool reconstruction_ends = false;  // Ray Reconstruction off between the trace and the lights
   uint32_t refuse = 0;            // the request kind the helper answers without a result
   std::vector<core::LocalLight> lights = {};  // drawn this frame, the next one's list; none: LIGHTS of them, 1 m apart
+  bool all = false;               // Torch and Fire Lights "All": the last frame's lights are the whole list too
+  bool all_mapped = true;         // its mapping is there
 };
 struct FrameOut {
   uint32_t words = 0;   // b9's word of the mask's kind
@@ -172,6 +180,7 @@ struct FrameOut {
   std::array<std::array<float, 4>, bridge_api::RT_ALL_LIGHTS> list = {};  // b9's places and reaches
   std::vector<Request> asked;
   std::vector<Seen> seen;
+  std::vector<uint32_t> table;  // the place table's words, where one was made
   bool fog_lights = false;
   bool smoke_lights = false;
   bool composited = false;
@@ -188,6 +197,9 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   scene->settings.light_bounce = in.ratio;
   scene->settings.path_tracing = in.ratio;
   scene->settings.light_ratio = in.ratio;
+  scene->settings.all_lights = in.all;
+  static std::vector<bridge_api::RtLight> mapping(bridge_api::RT_LISTED_LIGHTS);
+  bridge.light_data = (in.all && in.all_mapped) ? mapping.data() : nullptr;
   for (uint32_t light = 0; light < LIGHTS && in.lights.empty(); ++light) {
     core::AddLocalLight({.light = {static_cast<float>(light), 0.f, 0.f, 4.f}, .colour = {1.f, 1.f, 1.f, 0.f}});
   }
@@ -203,9 +215,26 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   {
     const std::unique_lock lock(runtime.mutex);
     if (in.ratio) runtime.applied_bounce_frame = runtime.frame;
+    if (in.all) runtime.light_history.TakeIn(runtime.lights_last, runtime.light_history.BeginFrame(runtime.frame, true));
     core::internal::Trace(context, (in.copies_depth ? scene->depth_copy_srv : scene->depth_srv).Get(), scene->camera.Get());
     if (runtime.objects.light_constants) {
       context->CopyResource(scene->constants_read.Get(), runtime.objects.light_constants.Get());
+    }
+    if (runtime.objects.light_table_buffer) {
+      D3D11_BUFFER_DESC desc = {};
+      runtime.objects.light_table_buffer->GetDesc(&desc);
+      desc.Usage = D3D11_USAGE_STAGING;
+      desc.BindFlags = 0;
+      desc.MiscFlags = 0;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      ComPtr<ID3D11Buffer> table_read;
+      if (SUCCEEDED(scene->device->CreateBuffer(&desc, nullptr, &table_read))) {
+        context->CopyResource(table_read.Get(), runtime.objects.light_table_buffer.Get());
+        if (D3D11_MAPPED_SUBRESOURCE mapped = {}; SUCCEEDED(context->Map(table_read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+          out.table.assign(static_cast<const uint32_t*>(mapped.pData), static_cast<const uint32_t*>(mapped.pData) + (desc.ByteWidth / 4));
+          context->Unmap(table_read.Get(), 0);
+        }
+      }
     }
   }
   if (D3D11_MAPPED_SUBRESOURCE mapped = {}; SUCCEEDED(context->Map(scene->constants_read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
@@ -240,6 +269,7 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   }
   context->ClearState();
   refused_kind.store(0);
+  bridge.light_data = nullptr;
   {
     const std::shared_lock lock(host::internal::state.mutex);
     out.composited = host::internal::state.composited_frame == runtime.frame;
@@ -550,7 +580,38 @@ static bool Mapping(Scene* /*scene*/) {
   return !in_bounce(1.f, 1.f) && in_bounce(1.f, 0.f) && in_bounce(0.f, 1.f);
 }
 
-static constexpr std::array<Gate, 17> GATES = {{
+// Torch and Fire Lights "All": b9's bit 4, the place table with every torch at t60 for each light draw alone; the bit only with the
+// list's mapping, none of it in a frame whose light request is refused.
+static bool WholeList(Scene* scene) {
+  {
+    // A new buffer gets the whole table, whatever its maker held.
+    auto& runtime = core::internal::runtime;
+    const std::unique_lock lock(runtime.mutex);
+    runtime.objects.light_table_srv.Reset();
+    runtime.objects.light_table_buffer.Reset();
+  }
+  // At another height each time: a new buffer can lie where the last run's table was.
+  static float height = 0.f;
+  height += 1.f;
+  std::vector<core::LocalLight> lights;
+  for (uint32_t light = 0; light < LIGHTS; ++light) {
+    lights.push_back({.light = {static_cast<float>(light), height, 0.f, 4.f}, .colour = {1.f, 1.f, 1.f, 0.f}});
+  }
+  RunFrame(scene, {.lights = lights, .all = true});
+  const FrameOut whole = RunFrame(scene, {.lights = lights, .all = true});
+  bool ok = whole.words == 6u && AllBound(whole) && std::ranges::all_of(whole.seen, [](const Seen& seen) { return seen.table && !seen.table_after; })
+            && whole.table.size() > 4 && whole.table[1] == LIGHTS && whole.table[0] % 4 == 0 && (whole.table[0] / 4) + (LIGHTS * 4) <= whole.table.size();
+  for (uint32_t light = 0; ok && light < LIGHTS; ++light) {
+    const uint32_t* torch = whole.table.data() + (whole.table[0] / 4) + (size_t{light} * 4);
+    ok = std::bit_cast<float>(torch[0]) == static_cast<float>(light) && std::bit_cast<float>(torch[1]) == height && torch[2] == 0u && std::bit_cast<float>(torch[3]) == 4.f;
+  }
+  const FrameOut unmapped = RunFrame(scene, {.all = true, .all_mapped = false});
+  const FrameOut refused = RunFrame(scene, {.refuse = 4, .all = true});
+  const bool left_out = NoneBound(refused) && std::ranges::none_of(refused.seen, [](const Seen& seen) { return seen.table || seen.table_after; });
+  return ok && unmapped.words == 2u && left_out && Lit(RunFrame(scene, {}));
+}
+
+static constexpr std::array<Gate, 18> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -568,6 +629,7 @@ static constexpr std::array<Gate, 17> GATES = {{
     {"no copy of the game's: our own copy", NoCopy},
     {"a burning house at the list's end: whole or not at all", StacksWhole},
     {"the bounce's torch light gives way to the row", Mapping},
+    {"the whole list: its bit, its place table", WholeList},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.

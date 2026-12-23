@@ -60,8 +60,17 @@
   GroupMemoryBarrierWithGroupSync();
 #endif
   const uint parity_written = (path_flags & PATH_AMBIENT_PARITY) != 0u ? 0u : 1u;
+#if defined(LIGHTS_DI)
+  // Torch and Fire Lights "All": every surface's torches are the DI passes' picks from the whole list. The game's light
+  // shaders know it by the marker in the lists' first texel (rt_local_lights.hlsli); the history keeps that tile's list.
+  const bool whole_list = tiled && (lights_in_bounce & LIGHTS_ALL) != 0u && DiShadedFrame();
+#endif
   if (tiled && index < 8u) {
+#if defined(LIGHTS_DI)
+    light_mask[TileWord(group.xy, index)] = (whole_list && all(id.xy == 0u)) ? RT_LIGHT_LIST_MARKER : tile_list[index];
+#else
     light_mask[TileWord(group.xy, index)] = tile_list[index];
+#endif
     light_history[parity_written][TileWord(group.xy, index)] = tile_list[index];
   }
 #if defined(LIGHTS_DI)
@@ -99,8 +108,9 @@
   // and Fire Shadows from the Light Bounce (rt_lights_di_bounce) the word 0 is the ratio 0 for the listed lights alike
   // (rt_local_lights.hlsli: the unlisted keep the game's shadow maps); that bounce leaves these lights out.
   // [OURS: exact: a pixel reaching at most LIGHT_RAYS_ALWAYS listed lights has a ray for each, so nothing is left to pick
-  // or reuse; RTXDI samples such a pixel too (ATN 12-20, Q13).]
-  if (countbits(reached_slots) > LIGHT_RAYS_ALWAYS && DiShadedFrame()) {
+  // or reuse; RTXDI samples such a pixel too (ATN 12-20, Q13). With the whole list every pixel is a DI pixel: a tile's list
+  // does not hold all the torches that reach it.]
+  if (whole_list || (countbits(reached_slots) > LIGHT_RAYS_ALWAYS && DiShadedFrame())) {
     light_mask[id.xy] = 0u;
     light_history[parity_written][id.xy] = DI_PIXEL_WORD;
 #if defined(TORCH_IRRADIANCE)
