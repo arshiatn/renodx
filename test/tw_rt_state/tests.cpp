@@ -42,8 +42,10 @@
 //    v. a grass mesh's doubled triangles go (KeepTrianglesOnce, R-2797): Falcor 2's rule on made cases, and on recorded meshes where
 //    RENODX_TW_GRASS_MESHES names files of them (';' between; a number of meshes, then each one's corners, instances and float4 corners);
 //    w. the same through the game's own layout, index and vertex buffers, in both formats 28 bytes hold, and not where the bytes are not
-//    the drawn vertices, the layout is not known or the buffer is dynamic; a write into the vertices makes the set again.
-//    x. the mesh's still copy captured once more with the set's list, one time, in a frame with room for it.
+//    the drawn vertices, the layout is not known or the card may write the buffer; a write into the vertices makes the set again.
+//    x. the mesh's still copy captured once more with the set's list, one time, in a frame with room for it, and anew after other grass was
+//    written into its vertices; y. in the frame it is captured in, the mesh's other draws are placed, none rests; z. the same where the grass
+//    does not sway (its row off, a helper without compact draws).
 //    CONTROLS (run.ps1): a wrong rt_core.hpp (or dlaa_bridge.hpp) for each.
 // 12. Capture's own copy of a moved UV's registers (R-2774): two draws, two buffers bound at an offset, each entry its own places.
 //    CONTROLS (run.ps1): the register's index, the entry's stride, the second buffer left out, the entry added before its copies.
@@ -1316,12 +1318,10 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
   const auto vertex_of = [](float x, float y, float z, float u, float v, uint32_t weight) {
     return bridge_api::VertexContent{std::bit_cast<uint32_t>(x), std::bit_cast<uint32_t>(y), std::bit_cast<uint32_t>(z), std::bit_cast<uint32_t>(u), std::bit_cast<uint32_t>(v), weight};
   };
-  const auto once = [](const Indices& indices, const Indices& mesh_indices, const Content& vertex, uint32_t* same_winding) {
+  const auto once = [](Indices* indices, std::vector<std::array<float, 4>>* corners, const Content& vertex) {
     Content content;
-    for (const uint32_t index : mesh_indices) content.push_back(vertex[index]);
-    Indices kept = indices;
-    *same_winding = bridge_api::KeepTrianglesOnce(&kept, mesh_indices, content);
-    return kept;
+    for (const uint32_t index : *indices) content.push_back(vertex[index]);
+    return bridge_api::KeepTrianglesOnce(indices, corners, content);
   };
   {
     const Content vertex = {vertex_of(0, 0, 0, 0, 0, 0), vertex_of(1, 0, 0, 0, 0, 0), vertex_of(0, 1, 0, 0, 0, 0),
@@ -1345,8 +1345,12 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     };
     std::string wrong;
     for (const Case& each : cases) {
-      uint32_t same_winding = 0;
-      if (once(each.indices, each.indices, vertex, &same_winding) != each.kept || same_winding != each.same_winding) wrong += std::format("; {}", each.name);
+      Indices kept = each.indices;
+      std::vector<std::array<float, 4>> corners;
+      for (const uint32_t index : kept) corners.push_back({static_cast<float>(index)});
+      const uint32_t same_winding = once(&kept, &corners, vertex);
+      const bool together = std::ranges::equal(kept, corners, {}, {}, [](const std::array<float, 4>& corner) { return static_cast<uint32_t>(corner[0]); });
+      if (kept != each.kept || !together || same_winding != each.same_winding) wrong += std::format("; {}", each.name);
     }
     expect('v', wrong.empty(), std::format("each triangle once, {} made cases, wrong: {}", cases.size(), wrong.empty() ? "none" : wrong.substr(2)));
 
@@ -1378,8 +1382,11 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         for (const auto& [x, y, z, uv] : corners) content.push_back(vertex_of(x + 0.f, y + 0.f, z + 0.f, uv, 0.f, 0));
         Indices sorted = list;
         bridge_api::SortTriangles(sorted, corners);
-        uint32_t same_winding = 0;
-        const std::array made_sets = {bridge_api::MakeClusterSet(sorted), bridge_api::MakeClusterSet(once(sorted, list, content, &same_winding))};
+        Indices kept = list;
+        auto kept_corners = corners;
+        const uint32_t same_winding = once(&kept, &kept_corners, content);
+        bridge_api::SortTriangles(kept, kept_corners);
+        const std::array made_sets = {bridge_api::MakeClusterSet(sorted), bridge_api::MakeClusterSet(kept)};
         half = half && made_sets[1].triangles * 2 == made_sets[0].triangles && same_winding == 0;
         for (size_t form = 0; form < made_sets.size(); ++form) {
           const auto& set = made_sets[form];
@@ -1535,10 +1542,12 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     const auto kept_of = [&](const Field& field, bool all) {
       std::vector<std::array<float, 4>> corners;
       for (const uint32_t index : field.mesh.indices) corners.push_back(field.corners[index]);
-      Indices sorted = field.mesh.indices;
-      bridge_api::SortTriangles(sorted, corners);
-      uint32_t same_winding = 0;
-      return all ? sorted : once(sorted, field.mesh.indices, field.content, &same_winding);
+      Indices kept = field.mesh.indices;
+      if (!all) {
+        once(&kept, &corners, field.content);
+      }
+      bridge_api::SortTriangles(kept, corners);
+      return kept;
     };
     const auto set_of = [&](const Field& field, bool all) {
       std::vector<std::array<float, 3>> places;
@@ -1696,6 +1705,76 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       expect('x', whole == 1 && once_captured == 1 && held_back == 6 && corners_right && swaying,
              std::format("a still grass copy of {} corners: captured {} times whole, {} times with its {} kept ones (right {}), {} frames without room placed as before, "
                          "swaying at the end {}", field.mesh.indices.size(), whole, once_captured, kept.size(), corners_right, held_back, swaying));
+    }
+    // y, z. A mesh of two draws a frame, the camera at rest, y: no room for its swaying copies: the instances of both in the rays in every frame
+    // (as the helper has them: a mesh captured anew leaves what it kept of its other draws behind). z: with the grass's sway off, and with a
+    // helper that takes no compact draws.
+    for (const auto& [letter, sway, compact_draws] : {std::tuple{'y', true, 1u}, std::tuple{'z', false, 1u}, std::tuple{'z', true, 0u}}) {
+      const Field field = grow(true, false, 91);
+      settings.grass_sway = sway;
+      shared->rt_compact_ok = compact_draws;
+      fresh();
+      std::array<uint32_t, 2> captured = {};  // whole, with the kept list
+      uint32_t missing = 0;                   // frames without the second draw's instances
+      bool second_in = false;
+      bool swayed = false;
+      for (uint32_t frame = 0; frame < PLACE_TURNS * 20; ++frame) {
+        if (letter == 'y') {
+          runtime.grass_vertices = runtime.grass_share;
+        }
+        draw_field(field, 6);
+        draw_field(field, 4);
+        const bool placed_now = std::ranges::find(runtime.placements, 4u, &bridge_api::RtPlacement::instances) != runtime.placements.end();
+        second_in = placed_now || (second_in && runtime.captures.empty());
+        missing += (second_in ? 0u : 1u);
+        for (const auto& capture : runtime.captures) ++captured[capture.vertex_count == field.mesh.indices.size() ? 0 : 1];
+        swayed = swayed || !runtime.compact.empty();
+        take();
+        present();
+      }
+      settings.grass_sway = true;
+      shared->rt_compact_ok = 1;
+      expect(letter, captured == std::array{1u, 1u} && missing == 0 && !swayed,
+             std::format("still grass (sway {}, compact draws {}), the camera at rest: captured {} times whole, {} times with each triangle once, {} frames without its second "
+                         "draw's instances", sway, compact_draws, captured[0], captured[1], missing));
+    }
+    // x. Other grass written over the same indices: the still copy is captured whole again, then once more with the new list.
+    for (const bool moving_camera : {true, false}) {
+      const Field field = grow(true, false, 92);
+      const Field later = grow(true, false, 93);
+      Field mixed = field;
+      mixed.content = later.content;
+      mixed.corners = later.corners;
+      fresh();
+      std::vector<std::array<float, 4>> last;
+      std::array<uint32_t, 2> captured = {};
+      const auto run = [&](uint32_t frames) {
+        for (uint32_t frame = 0; frame < frames; ++frame) {
+          runtime.camera_moving = moving_camera;
+          draw_field(field, 6);
+          for (const auto& capture : runtime.captures) {
+            ++captured[capture.vertex_count == field.mesh.indices.size() ? 0 : 1];
+            last = read(runtime.objects.captured.Get(), capture.first_vertex, capture.vertex_count);
+          }
+          take();
+          present();
+        }
+      };
+      const auto same = [&](const Field& wanted) {
+        const Indices kept = kept_of(wanted, false);
+        bool right = last.size() == kept.size();
+        for (size_t corner = 0; right && corner < kept.size(); ++corner) right = std::memcmp(&last[corner], &wanted.corners[kept[corner]], 16) == 0;
+        return right;
+      };
+      run(60);
+      const bool before = same(field);
+      immediate->UpdateSubresource(field.vertices.Get(), 0, nullptr, later.bytes.data(), 0, 0);
+      OnUpdateIndicesCommand(cmd_list, nullptr, {reinterpret_cast<uint64_t>(field.vertices.Get())}, 0, UINT64_MAX);
+      run(60);
+      runtime.camera_moving = false;
+      expect('x', before && same(mixed) && is_set(field.mesh, set_of(mixed, false)),
+             std::format("camera moving {}: still copy right before {}, after other grass was written {}, its set {}; captures whole {}, once {}", moving_camera, before, same(mixed),
+                         is_set(field.mesh, set_of(mixed, false)), captured[0], captured[1]));
     }
     immediate->IASetInputLayout(layout.Get());
     immediate->IASetVertexBuffers(0, 1, vertices.GetAddressOf(), &STRIDE, &OFFSET);

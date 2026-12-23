@@ -1967,28 +1967,28 @@ inline void SortTriangles(std::span<uint32_t> indices, std::span<const std::arra
 using VertexContent = std::array<uint32_t, 6>;
 
 // Each triangle once: a grass mesh holds every blade twice, front and back, for a raster that culls; no ray of ours culls, and a hit
-// turns the normal to its ray. Of the triangles over the same three corners the first stays with all others of its winding, those of
+// turns the normal to its ray. Of the triangles over the same three corners the first authored stays with all others of its winding, those of
 // the other winding go; degenerate and non-finite ones stay as they are. The weight is in the corner: where it differs, two corners
-// part in the wind (why Falcor 2 leaves skinned meshes alone). `content`: each index's vertex, in the order of the unsorted
-// `mesh_indices`. After SortTriangles, whose corners are the whole list's. Returns how many same-winding doubles stayed.
+// part in the wind (why Falcor 2 leaves skinned meshes alone). `corners` (SortTriangles', which comes after) and `content`: each index's.
+// Returns how many same-winding doubles stayed.
 // [NV: Falcor 2 897e64223 src/falcor2/importers/importer_types.cpp:992-1022, 1057-1154]
-inline uint32_t KeepTrianglesOnce(std::vector<uint32_t>* indices, std::span<const uint32_t> mesh_indices, std::span<const VertexContent> content) {
+inline uint32_t KeepTrianglesOnce(std::vector<uint32_t>* indices, std::vector<std::array<float, 4>>* corners, std::span<const VertexContent> content) {
   std::map<VertexContent, uint32_t> numbers;
-  std::unordered_map<uint32_t, uint32_t> number_of;
+  std::vector<uint32_t> number_of;  // each index's
   std::vector<bool> finite;
-  for (size_t corner = 0; corner < mesh_indices.size(); ++corner) {
-    const auto [entry, added] = numbers.try_emplace(content[corner], static_cast<uint32_t>(numbers.size()));
+  number_of.reserve(content.size());
+  for (const VertexContent& vertex : content) {
+    const auto [entry, added] = numbers.try_emplace(vertex, static_cast<uint32_t>(numbers.size()));
     if (added) {
-      finite.push_back(std::ranges::all_of(std::span(content[corner]).first(3), [](uint32_t bits) { return std::isfinite(std::bit_cast<float>(bits)); }));
+      finite.push_back(std::ranges::all_of(std::span(vertex).first(3), [](uint32_t bits) { return std::isfinite(std::bit_cast<float>(bits)); }));
     }
-    number_of.try_emplace(mesh_indices[corner], entry->second);
+    number_of.push_back(entry->second);
   }
   std::map<std::array<uint32_t, 3>, bool> met;  // the winding a key was first met with
   uint32_t same_winding = 0;
   size_t kept = 0;
   for (size_t at = 0; at + 2 < indices->size(); at += 3) {
-    const std::array<uint32_t, 3> triangle = {(*indices)[at], (*indices)[at + 1], (*indices)[at + 2]};
-    std::array<uint32_t, 3> key = {number_of.at(triangle[0]), number_of.at(triangle[1]), number_of.at(triangle[2])};
+    std::array<uint32_t, 3> key = {number_of[at], number_of[at + 1], number_of[at + 2]};
     const bool odd = ((key[0] > key[1]) != (key[0] > key[2])) != (key[1] > key[2]);
     std::ranges::sort(key);
     if (key[0] != key[1] && key[1] != key[2] && finite[key[0]] && finite[key[1]] && finite[key[2]]) {
@@ -1998,10 +1998,14 @@ inline uint32_t KeepTrianglesOnce(std::vector<uint32_t>* indices, std::span<cons
         ++same_winding;
       }
     }
-    std::ranges::copy(triangle, indices->begin() + static_cast<ptrdiff_t>(kept));
+    for (size_t corner = 0; corner < 3; ++corner) {
+      (*indices)[kept + corner] = (*indices)[at + corner];
+      (*corners)[kept + corner] = (*corners)[at + corner];
+    }
     kept += 3;
   }
   indices->resize(kept);
+  corners->resize(kept);
   return same_winding;
 }
 

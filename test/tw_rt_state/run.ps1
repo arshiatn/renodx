@@ -63,7 +63,7 @@ $Controls = @(
     'sway_answer = MISSING_TREE_SHARE;', 'sway_answer = SCENE_IN;') },
   # q: the first pose read after the sort, which moves the triangles and not their corners.
   @{ Name = 'pose_after_sort'; Cases = 'q'; Texts = @('    std::vector<std::array<float, 3>> positions;', '    dlaa_bridge::SortTriangles(indices, corners); std::vector<std::array<float, 3>> positions;',
-    "      dlaa_bridge::SortTriangles(indices, corners);`n      if (made.once", '      if (made.once') },
+    "      dlaa_bridge::SortTriangles(indices, corners);`n      made.set", '      made.set') },
   # p: a mesh's set told apart by its index range alone, a still mesh by its mask's view alone.
   @{ Name = 'set_any_mask'; Cases = 'p'; Texts = @('      set_key = (set_key ^ mask_key) * 1099511628211ull;', '', '        mix(mask_key);', '') },
   # r: each pass's draw of a tile in again; s: the cards' corners not counted; t: the card's texture input left empty; u: the share of the
@@ -86,9 +86,13 @@ $Controls = @(
   @{ Name = 'vertices_unwatched'; Cases = 'w'; Texts = @('watch(grass->buffer);', '') },
   # x: the still copy left as it was captured first.
   @{ Name = 'still_twice'; Cases = 'x'; Texts = @('      place = !corners_wanted && !once_wanted;', '      place = !corners_wanted;') },
-  # w: the triangles told once before the sort, whose corners are the whole list's.
-  @{ Name = 'once_before_sort'; Cases = 'w'; Texts = @(
-    'const std::vector<uint32_t> mesh_indices = (made.once == ONCE_DONE ? indices : std::vector<uint32_t>());', 'const std::vector<uint32_t> mesh_indices = indices; if (made.once == ONCE_DONE) dlaa_bridge::KeepTrianglesOnce(&indices, mesh_indices, content);') },
+  # y: the mesh's other draws rest in the frame that captures it once more.
+  @{ Name = 'others_rest'; Cases = 'y'; Texts = @(' && !runtime.captured_keys.contains(key)) {', ') {') },
+  # z: only what may sway gets its list of kept triangles; a helper without compact draws is given them.
+  @{ Name = 'sways_uncompact'; Cases = 'z'; Texts = @('      blocks = dlaa_bridge::CompactState() != 0', '      blocks = true') },
+  @{ Name = 'still_not_once'; Cases = 'z'; Texts = @(' && (dlaa_bridge::CompactState() != 0 || (shader.grass && placed));', ' && dlaa_bridge::CompactState() != 0;') },
+  # v, w: the corners left behind when their triangles go, so the sort takes others'.
+  @{ Name = 'corners_left'; Cases = 'vw'; File = 'dlaa_bridge.hpp'; Texts = @('      (*corners)[kept + corner] = (*corners)[at + corner];', '') },
   # r: the passes not told apart by what they draw into.
   @{ Name = 'one_pass'; Cases = 'r'; Texts = @(
     'for (const uint64_t value : {uint64_t{reinterpret_cast<uintptr_t>(colour_target.Get())}, uint64_t{reinterpret_cast<uintptr_t>(depth_target.Get())}}) {', 'for (const uint64_t value : {uint64_t{1}}) {') }
