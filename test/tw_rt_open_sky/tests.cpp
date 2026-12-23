@@ -2467,8 +2467,10 @@ int main(int argc, char** argv) {
       size_t lists = 0;
       for (const char* scene : {"(ROOT_SCENE, scene_address);", "(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());",
                                 "(ROOT_SCENE, decided.scene);"}) {
-        const size_t at = text.find(scene);
-        if (at != std::string::npos && text.find(scene, at + 1) == std::string::npos && text.find(corners, at) < at + 500) ++lists;
+        size_t at = text.find(scene);
+        bool everywhere = at != std::string::npos;
+        for (; at != std::string::npos; at = text.find(scene, at + 1)) everywhere = everywhere && text.find(corners, at) < at + 500;
+        if (everywhere) ++lists;
       }
       return lists;
     };
