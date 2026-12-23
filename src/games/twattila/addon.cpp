@@ -253,6 +253,12 @@ void ApplyRecommendedPreset() {
   ApplyHDRPreset(3.f, 1.f, 1.00f, 0.35f, 0.f, AUTO_EXPOSURE_HEADROOM_DEFAULT, 1.f, 1.f, 1.f, 2.f, 0.2f);
 }
 
+void OnToneMapperDrawn(reshade::api::command_list* cmd_list) {
+  twattila::screen_space_shadows::OnTonemapDrawn(cmd_list);
+  twattila::anti_aliasing::OnTonemapDrawn(cmd_list);
+  twattila::rt_scene::OnTonemapDrawn(cmd_list);
+}
+
 #define UpgradeRTVReplaceShader(value)                                                                \
   {                                                                                                   \
       value,                                                                                          \
@@ -275,10 +281,7 @@ void ApplyRecommendedPreset() {
               renodx::mods::swapchain::RewriteRenderTargets(cmd_list, rtvs.size(), rtvs.data(), {0}); \
             }                                                                                         \
             return true; },                                                                           \
-          .on_drawn = [](auto* cmd_list) {                                                            \
-            twattila::screen_space_shadows::OnTonemapDrawn(cmd_list);                                 \
-            twattila::anti_aliasing::OnTonemapDrawn(cmd_list);                                        \
-            twattila::rt_scene::OnTonemapDrawn(cmd_list); },                                          \
+          .on_drawn = OnToneMapperDrawn,                                                              \
       },                                                                                              \
   }
 
@@ -300,6 +303,13 @@ void BuildRuntimeData() {
       UpgradeRTVReplaceShader(0x6E20B0EF),  // t10 constant tone mapper
       __ALL_CUSTOM_SHADERS,
   };
+  // Those with the game's Distortion: the haze that bends the picture goes to frame generation too.
+  for (const uint32_t haze_shader : {0xFEA9F9E2, 0xB7FBF3E2, 0xCC79C76F, 0xF42FDDC6}) {
+    custom_shaders[haze_shader].on_drawn = [](auto* cmd_list) {
+      OnToneMapperDrawn(cmd_list);
+      twattila::anti_aliasing::OnHazeDrawn(cmd_list);
+    };
+  }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // The tone mappers of the light buffer's twin: its light at least 0 and its alpha 1, as R11G11B10F reads (the same picture there).
   custom_shaders[0x8BF6B657].code = __light_twin_tone_mapper_t00;
@@ -5148,6 +5158,7 @@ bool AttachAddon() {
   twattila::frame_generation::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &shader_injection,
                                       sizeof(shader_injection), __fg_hdr10, twattila::frame_generation::internal::INJECTION_SLOT, __fg_sdr,
                                       &shader_injection.sdr_linear_output);
+  twattila::frame_generation::InstallHaze({.code = __fg_haze, .strength = &shader_injection.uvdistort});
   // Ray tracing's sun draw hooks first: the screen-space shadows read its trace.
   // Their lighting buffer's ambient cube at c2 (lighting_VS_PS): the paths' sky; its sun_colour at c1 (B6DA03C5, C64DB947,
   // 9ECED7F8: N.L x the G-buffer's albedo^2 x (1 - its reflectivity) x c1 x 0.004 with c11.x, the shadow): their sun.

@@ -36,7 +36,8 @@ namespace twattila::dlaa_bridge {
 // v69 (R-2671): FSR's masks for what is see-through, at the block's end (fsr_masks).
 // v70 (no bytes in the block, R-2514): a new cluster set's data ends with its first pose (RT_SET_POSES_VERSION). An older helper
 // would read a set's end short.
-constexpr uint32_t VERSION = 70;
+// v71: the finished picture's distortion field for frame generation, at the block's end (fg_haze).
+constexpr uint32_t VERSION = 71;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -1035,6 +1036,13 @@ struct Shared {
   uint64_t fsr_masks[FSR_MASKS] = {};
   uint32_t fsr_masks_written = 0;
   uint32_t fsr_inputs = 0;
+  // v71, frame generation. The addon's: the finished picture's distortion field (fg_haze.cs_5_0.hlsl: RGBA16F at half the
+  // textures' size; made and opened with the others, 0: none) where an output pass bends it after the depth and the motion were
+  // taken, and whether it is this frame's [AMD: frame-interpolation-api.md "Distortion Field"; NV: SL
+  // ProgrammingGuideDLSS_G.md 5.1 :270]. XeSS has no input for it.
+  uint64_t fg_haze = 0;
+  uint32_t fg_haze_written = 0;
+  uint32_t fg_haze_end = 0;  // 0 (the block ends on 8 bytes)
 };
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -1042,7 +1050,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 69) return sizeof(Shared);
+  if (version >= 71) return sizeof(Shared);
+  if (version >= 69) return offsetof(Shared, fg_haze);  // v70: no bytes
   if (version >= 68) return offsetof(Shared, fsr_masks);
   if (version >= 67) return offsetof(Shared, rt_smoke_map);
   if (version >= 65) return offsetof(Shared, rt_sun_share);  // v66: no bytes
@@ -1107,7 +1116,9 @@ static_assert(SharedBytes(67) == offsetof(Shared, rt_sun_share_tint) + sizeof(ui
               "v68 starts right after v67's block in both builds");
 static_assert(SharedBytes(68) == offsetof(Shared, rt_smoke_views) + sizeof(uint64_t),
               "v69 starts right after v68's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, fsr_inputs) + sizeof(uint32_t),
+static_assert(SharedBytes(69) == offsetof(Shared, fsr_inputs) + sizeof(uint32_t),
+              "v71 starts right after v69's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, fg_haze_end) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

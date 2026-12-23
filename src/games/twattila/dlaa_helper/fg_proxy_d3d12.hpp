@@ -172,6 +172,7 @@ class ProxyFrameGeneration12 {
         || !open(shared.depth, IID_PPV_ARGS(depth_.GetAddressOf())) || !open(shared.motion, IID_PPV_ARGS(motion_.GetAddressOf()))
         || (version >= 36 && shared.fg_motion != 0
             && !open(shared.fg_motion, IID_PPV_ARGS(own_motion_.GetAddressOf())))
+        || (version >= 71 && shared.fg_haze != 0 && !open(shared.fg_haze, IID_PPV_ARGS(haze_.GetAddressOf())))
         || !open(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf()))) {
       Close();
       // The addon stops asking: the game's own image shows, not the window's last frame.
@@ -180,6 +181,7 @@ class ProxyFrameGeneration12 {
     }
     motion_xy_.Open(device_.Get(), motion_.Get());
     own_motion_xy_.Open(device_.Get(), own_motion_.Get());
+    haze_xy_.Open(device_.Get(), haze_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, "distortion field's");
     const D3D12_RESOURCE_DESC frame_desc = frame_->GetDesc();
     width_ = static_cast<UINT>(frame_desc.Width);
     height_ = frame_desc.Height;
@@ -214,8 +216,10 @@ class ProxyFrameGeneration12 {
     depth_.Reset();
     motion_xy_.Close();
     own_motion_xy_.Close();
+    haze_xy_.Close();
     motion_.Reset();
     own_motion_.Reset();
+    haze_.Reset();
     fence_.Reset();
   }
 
@@ -378,9 +382,20 @@ class ProxyFrameGeneration12 {
 #if defined(RENODX_FSR_FG)
     if (backend_ == dlaa_bridge::FG_BACKEND_FSR) {
       if (hudless_valid) slot.list->CopyResource(hudless_copy_.Get(), hudless_.Get());
+      // The heat haze bent the finished picture: where each of its pixels stands in the depth and the motion [AMD:
+      // frame-interpolation-api.md "Distortion Field", "2-component (R,G) texture"]. In a copy of the helper's own, as the HUD-less
+      // image: it is read at the present. COMMON after its list, so it is a shader's to read there without a barrier.
+      ffxConfigureDescFrameGenerationRegisterDistortionFieldResource distortion = {
+          .header = {.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION_REGISTERDISTORTIONRESOURCE}};
+      if (haze_ && hudless_valid && shared->fg_haze_written != 0) {
+        if (ID3D12Resource* xy = haze_xy_.Record(slot.list.Get(), MotionXy::WHOLE, MotionXy::WHOLE); xy != haze_.Get()) {
+          distortion.distortionField = ffxApiGetResourceDX12(xy, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+        }
+      }
       // Its order: configured, prepared, then the present dispatches. The ID goes up by one each present, else it resets.
       const ffxConfigureDescFrameGeneration configure = {
-          .header = {.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION},
+          .header = {.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION,
+                     .pNext = (distortion.distortionField.resource != nullptr ? &distortion.header : nullptr)},
           .swapChain = chain_.Get(),
           .frameGenerationCallback = [](ffxDispatchDescFrameGeneration* params, void* self) -> ffxReturnCode_t {
             auto* generation = static_cast<ProxyFrameGeneration12*>(self);
@@ -620,6 +635,7 @@ class ProxyFrameGeneration12 {
     DestroyChain();
     motion_xy_.Release();
     own_motion_xy_.Release();
+    haze_xy_.Release();
     window_.Close();
   }
 
@@ -860,8 +876,10 @@ class ProxyFrameGeneration12 {
   ComPtr<ID3D12Resource> depth_;
   ComPtr<ID3D12Resource> motion_;
   ComPtr<ID3D12Resource> own_motion_;  // Shared::fg_motion (null: none)
+  ComPtr<ID3D12Resource> haze_;        // Shared::fg_haze (null: none)
   MotionXy motion_xy_;      // motion_ as frame generation takes it
   MotionXy own_motion_xy_;  // own_motion_ likewise
+  MotionXy haze_xy_;        // haze_ as FSR takes it
   ComPtr<ID3D12Fence> fence_;
   UINT width_ = 0;
   UINT height_ = 0;

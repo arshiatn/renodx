@@ -1937,6 +1937,7 @@ inline bool PrepareBridge(ID3D11Device* device) {
       {.motion_format = formats.upscaler,
        .depth_format = formats.depth,
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
+       .fg_haze = frame_generation::HazeInstalled(),
        .torch_di = settings.torch_di,
        .fog_smoke = settings.fog_smoke,
        .fsr_masks = settings.method == Method::FSR && !fsr_masks_shader.empty()});
@@ -3054,6 +3055,18 @@ inline void OnOutputEffectDrawn(reshade::api::command_list* cmd_list) {
   target_view->GetResource(resource.GetAddressOf());
   ComPtr<ID3D11Texture2D> target;
   if (SUCCEEDED(resource.As(&target))) frame_generation::KeepOutput(native, target.Get());
+}
+
+// The main view's output pass drew with the heat haze (its shader's on_drawn, after OnTonemapDrawn, which keeps the HUD-less image).
+inline void OnHazeDrawn(reshade::api::command_list* cmd_list) {
+  auto* native = internal::ImmediateContext(cmd_list);
+  if (native == nullptr || !frame_generation::Wanted()) return;
+  ComPtr<ID3D11RenderTargetView> target;
+  native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+  const std::unique_lock lock(internal::runtime.mutex);
+  if (D3D11_TEXTURE2D_DESC desc = {}; internal::MainViewTexture(target.Get(), &desc)) {
+    frame_generation::KeepHaze(native);
+  }
 }
 
 // The sun disc's jitter (sun00_0x72799792.vs_4_0.hlsl register(b9)). [OURS] b9: no vertex shader of the game's packs
