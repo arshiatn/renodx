@@ -527,7 +527,7 @@ void KeptLight() {
     const Float4 fresh = stored(nullptr, {}), held = stored(&same, {});
     Say("kept light, scale " + std::to_string(scale) + ", a texel without a number: " + std::to_string(fresh[0]) + " with no history, else " + std::to_string(held[0]) + ", "
             + std::to_string(held[1]) + " of " + std::to_string(column) + ", " + std::to_string(row),
-        fresh[0] == 0.f && std::fabs(held[0] - static_cast<float>(column)) < 0.02f && std::fabs(held[1] - static_cast<float>(row)) < 0.02f);
+        fresh[0] == 0.f && fresh[3] == 0.f && held[3] == 1.f && std::fabs(held[0] - static_cast<float>(column)) < 0.02f && std::fabs(held[1] - static_cast<float>(row)) < 0.02f);
     Say("CONTROL kept light, scale " + std::to_string(scale) + ", taken as it comes: no number stored",
         !std::isfinite(stored(nullptr, {{"rt_bounce_resolve.hlsli", "all(isfinite(traced[id.xy].rgb))", "true"}})[0]));
   }
