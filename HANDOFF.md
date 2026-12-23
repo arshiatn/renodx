@@ -1845,6 +1845,7 @@
 - [x] 12-23 17:3x: R-854: reviewed: yes, ready to merge with one small guard; water, ropes, nets and sails read the smoke map at the merge with late_light Owner: coord.
 - [x] 12-23 17:3x: R-2520: briefs whole (N\last_scene_rev4): step 1 is being coded, the memory rule uses RTX Remix's numbers Owner: coord.
 - [x] 12-23 17:3x: R-2756: reviewed with the bounce's part: yes; four small patches go in now, then it merges; one night value .9978 against .998 is decided by 8 more seeds; R-2904: reviewed: yes, NVIDIA's drawn point lights the surface; merges together with the real torch light Owner: coord.
+- [x] 12-23 17:4x: R-2653: two blind reviews: yes with changes (shadow toward the sun was mirrored: RTX Remix's own rule cures it; the soldier's own card belongs to the surface a ray starts on); one text round, then the coder Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
