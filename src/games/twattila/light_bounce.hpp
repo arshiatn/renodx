@@ -250,7 +250,7 @@ constexpr UINT CONSTANTS_COUNT = 4;
 constexpr size_t LIGHTING_CONSTANTS = 0;
 constexpr size_t CAMERA_CONSTANTS = 2;
 constexpr float HISTORY_SHARE = 0.95f;  // at most (about the last 20 frames; fewer where newly seen; none under RR: Update)
-constexpr UINT PREPARED_LEVELS = 6;     // the prepared textures' own size and 1/2 to 1/32 of it
+constexpr UINT PREPARED_LEVELS = 6;     // the prepared textures' own size and 1/2 to 1/32 of it (1/64 too: Prepare)
 // Directional Light Bounce's views at t56-t59: a bounce target's (g, w) and zonal amplitude (t56-t57: the trace's for the
 // resolve, the resolve's for the denoiser, the apply's), the last history's (t58-t59: the trace's Checkerboard, the
 // resolve).
@@ -273,8 +273,8 @@ struct ShTargets {
 // reads every level.
 struct PreparedTarget {
   ComPtr<ID3D11Texture2D> texture;
-  std::array<ComPtr<ID3D11RenderTargetView>, PREPARED_LEVELS> level_rtvs;
-  std::array<ComPtr<ID3D11ShaderResourceView>, PREPARED_LEVELS> level_srvs;
+  std::array<ComPtr<ID3D11RenderTargetView>, PREPARED_LEVELS + 1> level_rtvs;
+  std::array<ComPtr<ID3D11ShaderResourceView>, PREPARED_LEVELS + 1> level_srvs;
   ComPtr<ID3D11ShaderResourceView> srv;  // every level
 };
 
@@ -611,7 +611,11 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   };
   const UINT width = (light_desc.Width + scale - 1) / scale;
   const UINT height = (light_desc.Height + scale - 1) / scale;
-  objects.prepared_levels = std::min<UINT>(PREPARED_LEVELS, std::bit_width(std::max(width, height)));
+  // The published reach's samples cover their level's texel (light_bounce_trace.hlsli), which grows with the distance to the last level:
+  // NVIDIA's own ends at 32 pixels at 1920 x 1080 (Mara, McGuire, Nowrouzezahrai and Luebke 2016, section 3.4, its MAX_MIP_LEVEL 5), so 64
+  // at 3840 x 2160. Six levels have that at Half and more at Quarter; at Full they end at 32, and the far samples left gaps between them (a
+  // plain room got 0.94 of its light, at Quarter 0.98): one level more there.
+  objects.prepared_levels = std::min<UINT>(PREPARED_LEVELS + ((PLANES_BUILT && scale == 1u) ? 1u : 0u), std::bit_width(std::max(width, height)));
   const auto make_prepared = [&](DXGI_FORMAT format, PreparedTarget* prepared) {
     const D3D11_TEXTURE2D_DESC desc = {
         .Width = width,
