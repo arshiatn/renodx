@@ -114,7 +114,10 @@ constexpr double PI = std::numbers::pi;
 constexpr double FOV_TAN = 0.57735;  // tan(30 degrees): a 60-degree vertical field of view (tw_bounce_sh's)
 constexpr UINT WIDTH = 3840;
 constexpr UINT HEIGHT = 2160;
-constexpr UINT SCALE = 4;  // Quarter (the shipped light_bounce_resolution 2)
+#if !defined(BOUNCE_SCALE)
+#define BOUNCE_SCALE 4
+#endif
+constexpr UINT SCALE = BOUNCE_SCALE;  // Quarter (the shipped light_bounce_resolution 2); --shipped --frame alone at 2 and 1 too
 constexpr UINT REFERENCE_STRIDE = 16;  // every 16th trace texel each way
 constexpr int RAYS = 4096;
 constexpr float THICKNESS = 0.15f;  // the test's second thickness: the Sliders' default (light_bounce.hpp:105)
@@ -1162,6 +1165,11 @@ const std::vector<Mutation> NVIDIA_QUESTION = {
      "          float visibility_weight;\n"
      "          iiValueFromPositionsAndNormalsAndLambertian(sample_texel, center.position, normal, source.position, source.normal, 1.f, irradiance, weight, visibility_weight);\n"
      "          if (LB.backface > 0.f && weight == 0.f) fresh = 0u;"}};
+// The shipped samples as points again, as the snapshot's forms have them; and their patches without the test where the surface ends.
+const std::vector<Mutation> SAMPLE_POINTS = {
+    {"light_bounce_trace.hlsli", "const float3 place = goes_on ? (ray * place_depth) : source.position;", "const float3 place = source.position;"},
+    {"light_bounce_trace.hlsli", "const float3 end_front = normalize(to_end);", "const float3 end_front = front;"}};
+const std::vector<Mutation> TORN_PATCHES = {{"light_bounce_trace.hlsli", " && abs(next_ratio - 1.f) * length(next) <= thickness", ""}};
 const std::vector<Mutation> TURNED_QUESTION = {{"light_bounce_trace.hlsli", "dot(-front, source.normal) > 0.01f", "dot(front, source.normal) > 0.01f"}};
 const std::vector<Mutation> NVIDIA_PLANES = {{"light_bounce_planes.hlsli", "#include \"./depth_normal.hlsli\"", "#include \"../../../test/nvidia_viewnormal.hlsli\""}};
 const std::vector<Mutation> WORSE_SIDE = {{"depth_normal.hlsli", "(plus <= minus) ? after : before", "(plus <= minus) ? before : after"}};
@@ -3095,12 +3103,18 @@ int main(int argc, char** argv) {
     passes.shipped_planes = PixelShader(Compile("light_bounce_planes.ps_5_0.hlsl", "ps_5_0"));
     passes.shipped_levels = PixelShader(Compile("light_bounce_levels_texel.ps_5_0.hlsl", "ps_5_0"));
     if (!passes.shipped_planes || !passes.shipped_levels) return 3;
-    std::array<bool, 4> texts_found = {true, true, true, true};
+    std::array<bool, 6> texts_found = {true, true, true, true, true, true};
     const auto nvidia_question = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", NVIDIA_QUESTION, &texts_found[0]));
     const auto turned_question = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", TURNED_QUESTION, &texts_found[1]));
     passes.other_planes = {PixelShader(Compile("light_bounce_planes.ps_5_0.hlsl", "ps_5_0", NVIDIA_PLANES, &texts_found[2])),
                            PixelShader(Compile("light_bounce_planes.ps_5_0.hlsl", "ps_5_0", WORSE_SIDE, &texts_found[3]))};
-    if (!nvidia_question || !turned_question || !passes.other_planes[0] || !passes.other_planes[1] || std::ranges::count(texts_found, true) != 4) return 3;
+    // What the snapshot's forms are compared with: the shipped entry with points for its samples. That proves nothing else moved.
+    const auto shipped_points = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", SAMPLE_POINTS, &texts_found[4]));
+    const auto torn_patches = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", TORN_PATCHES, &texts_found[5]));
+    if (!nvidia_question || !turned_question || !shipped_points || !torn_patches || !passes.other_planes[0] || !passes.other_planes[1]
+        || std::ranges::count(texts_found, false) != 0) {
+      return 3;
+    }
     if (compile_only) {
       std::printf("COMPILED: %d INVALID  [%.0f s]\n", invalid, elapsed());
       return (invalid == 0) ? 0 : 1;
@@ -3190,7 +3204,10 @@ int main(int argc, char** argv) {
         std::printf("%s, radius 20 m, %s:\n", recorded.c_str(), SHIPPED_BACKFACE.name);
         conforms(prepared, 20);
         if (!pictures.empty()) {
-          keep(Trace(prepared, passes, shipped_published.Get(), Inputs::SHIPPED_PLANES, Settings(20, SHIPPED_BACKFACE.thickness, 32, SHIPPED_BACKFACE.auto_thickness, true), every), "nvidia");
+          // As Attila draws it, and the two planted faults the judges must refuse (the points in a room, the torn patches at a bush).
+          for (const auto& [name, shader] : {std::pair{"nvidia", shipped_published.Get()}, std::pair{"point", shipped_points.Get()}, std::pair{"torn", torn_patches.Get()}}) {
+            keep(Trace(prepared, passes, shader, Inputs::SHIPPED_PLANES, Settings(20, SHIPPED_BACKFACE.thickness, 32, SHIPPED_BACKFACE.auto_thickness, true), every), name);
+          }
         }
       }
       if (dense && timed_rounds > 0) {
@@ -3225,6 +3242,7 @@ int main(int argc, char** argv) {
         shipped_trace("shipped, rejection off", Inputs::SHIPPED_LEVELS, false);
         shipped_trace("shipped, by the G-buffer", Inputs::SHIPPED_LEVELS, true);
         shipped_trace("shipped, by the planes", Inputs::SHIPPED_PLANES, true);
+        timed.push_back({"its samples as points", shipped_points.Get(), TraceViews(prepared, Inputs::SHIPPED_PLANES), 32, true, prepared.traced.rtvs[0].Get()});
         const Texture planes_target = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32G32_UINT);
         timed.push_back({"the planes' own pass", passes.shipped_planes.Get(), {{40, light.srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}}, 32, true, planes_target.rtvs[0].Get()});
         for (int round = -8; round < timed_rounds; ++round) {
@@ -3362,23 +3380,25 @@ int main(int argc, char** argv) {
           }
           return count;
         };
-        const size_t reach = differing(published, shipped_published, lb);
+        const size_t reach = differing(published, shipped_points, lb);
         const size_t old = differing(today, shipped_today, lb);
-        const size_t control = differing(today, shipped_published, lb);
+        const size_t control = differing(today, shipped_points, lb);
+        const size_t patches = differing(published, shipped_published, lb);
         std::printf("%s, %s:\n", room.name.c_str(), config.name);
-        Invalid(reach == 0, "   the shipped screen reach against F1 + P with the step count that grows with the reach: %zu texels differ", reach);
+        Invalid(reach == 0, "   the shipped screen reach, its samples as points, against F1 + P with the step count that grows with the reach: %zu texels differ", reach);
+        Invalid(patches > 0, "   CONTROL with their patches it must differ: %zu texels", patches);
         Invalid(old == 0, "   the shipped trace without it against C0: %zu texels differ", old);
         Invalid(control > 0, "   CONTROL the shipped screen reach against C0 must differ: %zu texels", control);
         if (room.lean > 0) {
           const size_t old_turned = differing(today_turned, shipped_today, lb);
-          const size_t reach_turned = differing(published_turned, shipped_published, lb);
+          const size_t reach_turned = differing(published_turned, shipped_points, lb);
           Invalid(old_turned > 0 && reach_turned > 0, "   CONTROL both against the snapshot's receiver, its normal turned to the camera, must differ: %zu and %zu texels", old_turned, reach_turned);
         }
-        const size_t fixed_count = differing(without_density, shipped_published, lb);
+        const size_t fixed_count = differing(without_density, shipped_points, lb);
         Invalid(fixed_count > 0, "   CONTROL the shipped screen reach against F1 + P with a fixed count must differ: %zu texels", fixed_count);
         // A room without leaning normals has every surface facing every other one: both tests let all of its light through there.
         if (room.lean > 0) {
-          const size_t sectors = differing(by_sectors, shipped_published, lb);
+          const size_t sectors = differing(by_sectors, shipped_points, lb);
           Invalid((sectors > 0) == config.backface, "   CONTROL it against the question asked sector by sector: %zu texels differ (with the rejection it must, without it none may)", sectors);
         }
         // At 128 samples the near surfaces ask for more than the 256 a side may take (at the default 32 none here does).
@@ -3387,7 +3407,7 @@ int main(int argc, char** argv) {
         size_t at_cap = 0;
         for (UINT frame = 0; frame < 4; ++frame) {
           const auto one = trace_frame(prepared, published.Get(), Inputs::TODAY, most, frame);
-          const auto other = trace_frame(prepared, shipped_published.Get(), Inputs::TODAY, most, frame);
+          const auto other = trace_frame(prepared, shipped_points.Get(), Inputs::TODAY, most, frame);
           for (size_t i = 0; i < one.size(); ++i) at_cap += (one[i] != other[i]) ? 1 : 0;
         }
         Invalid(at_cap == 0, "   the same at 128 samples, where the count reaches its cap: %zu texels differ", at_cap);
@@ -3409,21 +3429,21 @@ int main(int argc, char** argv) {
           return count;
         };
         double largest = 0;
-        const size_t drawn = against(published, Inputs::TODAY, shipped_published, Inputs::SHIPPED_LEVELS, lb, &largest);
+        const size_t drawn = against(published, Inputs::TODAY, shipped_points, Inputs::SHIPPED_LEVELS, lb, &largest);
         Invalid(drawn == 0, "   the shipped screen reach with its levels against F1 + P, density with one texel's light: %zu texels differ, by %.6f at most", drawn, largest);
-        const size_t mean_levels = against(published, Inputs::TODAY, shipped_published, Inputs::TODAY, lb, &largest);
+        const size_t mean_levels = against(published, Inputs::TODAY, shipped_points, Inputs::TODAY, lb, &largest);
         Invalid(mean_levels > 0, "   CONTROL it with today's levels must differ: %zu texels", mean_levels);
         const auto test_planes = ReadBack(prepared.plane_geometry);
         const auto shipped_planes = ReadBack(prepared.shipped_planes);
         size_t planes_apart = 0;
         for (size_t i = 0; i < test_planes.size(); ++i) planes_apart += (test_planes[i] != shipped_planes[i]) ? 1 : 0;
         std::printf("   (information) the planes themselves, the shipped against the test's own: %zu texels differ\n", planes_apart);
-        // Back-Face Rejection by the planes (light_bounce.hpp's default form), and by the G-buffer's normals, NVIDIA's own (its test arm:
-        // SHIPPED_LEVELS above, with it on in one of these settings).
-        const size_t faces = against(by_planes, Inputs::PLANE, shipped_published, Inputs::SHIPPED_PLANES, lb, &largest);
+        // Back-Face Rejection by the planes (light_bounce.hpp's form), and by the G-buffer's normals (SHIPPED_LEVELS above, with it on in one
+        // of these settings).
+        const size_t faces = against(by_planes, Inputs::PLANE, shipped_points, Inputs::SHIPPED_PLANES, lb, &largest);
         Invalid(faces == 0, "   the shipped screen reach on the planes against F1 + P, density with a sample's normal its plane's: %zu texels differ, by %.6f at most", faces, largest);
         if (room.lean > 0) {
-          const size_t stored = against(published, Inputs::TODAY, shipped_published, Inputs::SHIPPED_PLANES, lb, &largest);
+          const size_t stored = against(published, Inputs::TODAY, shipped_points, Inputs::SHIPPED_PLANES, lb, &largest);
           Invalid((stored > 0) == config.backface, "   CONTROL it against the G-buffer's normals: %zu texels differ (with the rejection it must, without it none may)", stored);
         }
       }
@@ -3450,11 +3470,11 @@ int main(int argc, char** argv) {
       {
         const std::vector<double> front = Values(all, DISK_VIS, true, NORMAL_LUMINANCE);
         const LightBounceConstants lb = Settings(room.radius, SHIPPED_BACKFACE.thickness, 32, SHIPPED_BACKFACE.auto_thickness, true);
-        const auto score = [&](Inputs inputs) {
-          return Compare(Lum(Trace(prepared, passes, shipped_published.Get(), inputs, lb, all.texels).mean), front, all.surface);
+        const auto score = [&](const ComPtr<ID3D11PixelShader>& shader, Inputs inputs) {
+          return Compare(Lum(Trace(prepared, passes, shader.Get(), inputs, lb, all.texels).mean), front, all.surface);
         };
-        const Score planes = score(Inputs::SHIPPED_PLANES);
-        const Score stored = score(Inputs::SHIPPED_LEVELS);
+        const Score planes = score(shipped_published, Inputs::SHIPPED_PLANES);
+        const Score stored = score(shipped_points, Inputs::SHIPPED_LEVELS);
         Invalid(planes.error < stored.error, "   %s: Back-Face Rejection by the planes: error %.4f (bias %+.4f), under the G-buffer's normals' %.4f (%+.4f)", room.name.c_str(),
                 planes.error, planes.bias, stored.error, stored.bias);
       }
@@ -3491,7 +3511,7 @@ int main(int argc, char** argv) {
           Score turned;
         };
         for (const Entry& entry : {Entry{"today's form", against_right(shipped_today, Inputs::TODAY, LightForm::MEAN), against_right(today_turned, Inputs::TODAY, LightForm::MEAN)},
-                                   Entry{"the screen reach", against_right(shipped_published, Inputs::SHIPPED_LEVELS, LightForm::MEAN), against_right(published_turned, Inputs::TODAY, LightForm::LEVELS_PICKED)}}) {
+                                   Entry{"the screen reach", against_right(shipped_published, Inputs::SHIPPED_PLANES, LightForm::MEAN), against_right(published_turned, Inputs::TODAY, LightForm::LEVELS_PICKED)}}) {
           Invalid(entry.shipped.error < 0.5 * entry.turned.error, "   %s, %s: error %.4f (bias %+.4f), under half of it with the normal turned to the camera, %.4f (%+.4f)", entry.name,
                   config.name, entry.shipped.error, entry.shipped.bias, entry.turned.error, entry.turned.bias);
         }
@@ -3514,7 +3534,7 @@ int main(int argc, char** argv) {
       for (const Config& config : {SHIPPED, OFF_OFF}) {
         const LightBounceConstants lb = Settings(metres.radius, config.thickness, 32, config.auto_thickness, config.backface);
         for (const Entry& entry : {Entry{"today's reach", shipped_today.Get(), Inputs::TODAY}, Entry{"the screen reach", shipped_published.Get(), Inputs::SHIPPED_LEVELS},
-                                   Entry{"the planes", shipped_pieces.Get(), Inputs::SHIPPED_PLANES}}) {
+                                   Entry{"the planes", shipped_published.Get(), Inputs::SHIPPED_PLANES}}) {
           // Texels whose light differs over frames 0-3, the map's field at `units_per_metre`.
           const auto apart = [&](float units_per_metre) {
             LightBounceConstants scaled = lb;

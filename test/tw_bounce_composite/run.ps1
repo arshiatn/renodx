@@ -58,12 +58,11 @@ $faults = @(
   @('M31', 13, 'aa_rr_guides.cs_5_0.hlsl', "  const bool water = !sky && !skin && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;`n  const float3 diffuse = skin ? colour.rgb :",
     "  const bool water = !sky && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;`n  const float3 diffuse = (skin && !water) ? colour.rgb :", 'aa_rr_guides_models'),
   @('M32', 13, 'aa_rr_guides.cs_5_0.hlsl', '(skin ? (float3)1.f : material.rgb)', 'material.rgb', 'aa_rr_guides_models'),
-  # Back-Face Rejection's directions: the trace's own normal from the planes, the planes without levels of their own, the test arm's
-  # switch ignored, the planes drawn with it off.
+  # The samples' planes: the trace's own normal from the planes, the planes without levels of their own, no planes without Back-Face
+  # Rejection.
   @('M33', 14, $bounce, 'inputs[internal::RECEIVER_VIEW] = objects.prepared_geometry.srv.Get();', 'inputs[internal::RECEIVER_VIEW] = sampled_geometry.srv.Get();'),
   @('M34', 14, $bounce, 'sampled_geometry.level_rtvs[level].Get()};', 'objects.prepared_geometry.level_rtvs[level].Get()};'),
-  @('M35', 14, $bounce, ' && !runtime.stored_faces;', ';'),
-  @('M36', 14, $bounce, 'const bool planes = PLANES_BUILT && runtime.settings.backface != 0.f;', 'const bool planes = PLANES_BUILT;'),
+  @('M35', 14, $bounce, 'internal::PLANES_BUILT && !rays;', 'internal::PLANES_BUILT && !rays && runtime.settings.backface != 0.f;'),
   # NVIDIA's question whether a sample's surface faces the texel, turned round in the trace.
   @('M37', 14, 'light_bounce_trace.hlsli', 'dot(-front, source.normal) > 0.01f', 'dot(front, source.normal) > 0.01f', 'light_bounce_trace_screen_reach'),
   # The twin's device from its texture again: ReShade's proxy.

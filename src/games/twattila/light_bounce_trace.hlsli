@@ -24,15 +24,25 @@
 // LIGHT_BOUNCE_SCREEN_REACH (an entry that defines it first, with BOUNCE_SKY_DEPTH, the depth buffer value where nothing is
 // drawn): the reach as published, the whole radius on screen, no cut by a sample's distance, and more steps where the
 // radius is wider on screen. Without it: at most a quarter of the view's height, nothing farther than the radius.
-// There the texel's own normal is the prepared geometry's at t48; the samples' come with their places at t47: with LB.backface
-// light_bounce_planes' output (light_bounce_levels_texel its levels), the direction of the depth buffer's own surface. The rule is
-// NVIDIA's, asked once a sample (it lights only what faces it and what its surface faces: Mara, McGuire, Nowrouzezahrai and Luebke
-// 2016, equation 5; DeepGBufferRadiosity.pix:260-266). NVIDIA reads that direction from the G-buffer's normal, which its own
-// G-buffers turn to the side seen (Donut's gbuffer_ps.hlsl:73); Attila gives every blade of grass the ground's, whichever way it
-// stands, so a field's own light would not reach its ground. So the direction is taken from the depth, as NVIDIA's ambient occlusion
-// takes it (light_bounce_planes).
+// There the texel's own normal is the prepared geometry's at t48; the samples' come with their places at t47: light_bounce_planes'
+// output (light_bounce_levels_texel its levels), the direction of the depth buffer's own surface.
+// There a sample is the patch of its surface that its texel shows, not a point: "the intersection of the surface plane through the
+// pixel with the frustum of the pixel" (Mara, McGuire and Luebke, NVIDIA 2013, "Lighting Deep G-Buffers", NVR-2013-004, sec. 4.2).
+// It covers the sectors between that patch's two ends on the slice's line, as Embark's kajiya (Stachowiak, assets/shaders/ssgi/ssgi.hlsl,
+// process_sample) lets a sample light the arc its plane spans back to the previous sample. [OURS OP-097: that arc in the bitmask's
+// sectors: its paper has no width; Abou Dan and Jensen, Chalmers 2025, sec. 6.2.1, propose one and built none. As points, neighbouring
+// samples on a wall left sectors open between them: a plain room got 0.85 of its light, with the patches 0.98.]
+// A patch ends where the depth buffer's surface does: Bend Studio's rule, a sample reaches to its neighbour only where the step in
+// depth is small against the thickness, else it is a point (bend_sss_gpu.hlsli:1108-1138, Apache-2.0; W. R. Mark, UNC 1999, sec. 4.3).
+// [OURS OP-221: the measure alone: how far the next texel lies off the sample's plane along its own camera ray, against the constant
+// thickness the paper gives every surface. Without the test a pixel's plane between a twig and what lies behind it filled half a slice:
+// bare bushes with known light got 3 to 5 times theirs, with it 0.5 to 0.7.]
+// With LB.backface the rule is NVIDIA's, asked once a sample (it lights only what faces it and what its surface faces: Mara, McGuire,
+// Nowrouzezahrai and Luebke 2016, equation 5; DeepGBufferRadiosity.pix:260-266). NVIDIA reads that direction from the G-buffer's
+// normal, which its own G-buffers turn to the side seen (Donut's gbuffer_ps.hlsl:73); Attila gives every blade of grass the ground's,
+// whichever way it stands, so a field's own light would not reach its ground. So the direction is taken from the depth, as NVIDIA's
+// ambient occlusion takes it (light_bounce_planes).
 // SSRT3 has a switch for a normal from the depth too (NORMAL_APPROXIMATION, sample to sample): farther from the exact light here.
-// The test arm binds the prepared geometry at both: NVIDIA's own form (light_bounce.hpp, RENODX_TW_BOUNCE_STORED_FACES).
 #include "./bitmask.hlsli"
 #include "./bitmask_sh.hlsli"
 #include "./light_bounce.h"
@@ -132,6 +142,16 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
 #endif
     const uint slices = max((uint)LB.slices, 1u);
     const float jitter = noises.z;
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+    // The camera's rays at view depth 1, straight lines on screen: the texel's own and its change over one texel to the right and down.
+    const int2 center_pixel = int2(v0.xy) * (int)LB.scale;
+    const float center_depth = asfloat(t_receiver_geometry.Load(int3(v0.xy, 0)).x);
+    const float3 right = BounceViewPositionAt(center_pixel + int2(1024, 0), center_depth);
+    const float3 below = BounceViewPositionAt(center_pixel + int2(0, 1024), center_depth);
+    const float3 center_ray = center.position / center.position.z;
+    const float3 ray_right = (right / right.z - center_ray) * (LB.scale / 1024.f);
+    const float3 ray_below = (below / below.z - center_ray) * (LB.scale / 1024.f);
+#endif
     uint2 prepared_size;
     uint prepared_levels;
     t_prepared_geometry.GetDimensions(0, prepared_size.x, prepared_size.y, prepared_levels);
@@ -195,15 +215,52 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           if (!(delta_length > 1e-4f) || delta_length > LB.radius) continue;
 #endif
           const float3 front = delta / delta_length;
-          // Its thickness along its own camera ray (auto thickness: its occluder's).
-          float3 back;
+          // The arc it covers, from its front to its back: its thickness along its own camera ray (auto thickness: its occluder's).
+          float3 arc_front = front;
+          float3 arc_back;
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+          // The patch: where the slice's line enters and leaves the texel read, in texels from this one (a texel the line misses, at the
+          // view's edge where a level has no texel of its own: no patch).
+          const float2 way = side * slice_info.screen_direction;
+          const float2 low_edge = float2(sample_texel << level) - v0.xy;
+          const float2 to_low = low_edge / way;
+          const float2 to_high = (low_edge + float(1u << level)) / way;
+          const float2 ends = float2(max(min(to_low.x, to_high.x), min(to_low.y, to_high.y)), min(max(to_low.x, to_high.x), max(to_low.y, to_high.y)));
+          const float plane = dot(source.normal, source.position);
+          arc_back = front;
+          [unroll]
+          for (uint end = 0; end < 2; ++end) {
+            // Each end on the sample's plane where the surface goes on that way: the level's next texel lies on the plane, along its own
+            // camera ray, within the constant thickness a surface has here. Else the sample's own place, as published.
+            const float2 beyond = v0.xy + (ends[end] + ((end == 0u) ? -0.5f : 0.5f)) * way;
+            const float3 next = LoadGeometry(int2(min(uint2(clamp(beyond, 0.f, viewport - 1.f)) >> level, level_last)), level, prepared_size).position;
+            const float next_ratio = plane / dot(source.normal, next);
+            const float3 ray = center_ray + ends[end] * (way.x * ray_right + way.y * ray_below);
+            const float place_depth = plane / dot(source.normal, ray);
+            const bool goes_on = ends.x < ends.y && next_ratio > 0.f && abs(next_ratio - 1.f) * length(next) <= thickness
+                                 && place_depth * source.position.z > 0.f;
+            const float3 place = goes_on ? (ray * place_depth) : source.position;
+            const float3 to_end = place - center.position;
+            const float3 end_front = normalize(to_end);
+            float3 end_back;
+            [branch]
+            if (LB.auto_thickness > 0.f) {
+              end_back = BitmaskOccluderBack(occluder, to_end, center.position, view_direction, sample_thickness);
+            } else {
+              end_back = normalize(to_end + normalize(place) * thickness);
+            }
+            if (end == 0u || dot(end_front, view_direction) > dot(arc_front, view_direction)) arc_front = end_front;
+            if (end == 0u || dot(end_back, view_direction) < dot(arc_back, view_direction)) arc_back = end_back;
+          }
+#else
           [branch]
           if (LB.auto_thickness > 0.f) {
-            back = BitmaskOccluderBack(occluder, delta, center.position, view_direction, sample_thickness);
+            arc_back = BitmaskOccluderBack(occluder, delta, center.position, view_direction, sample_thickness);
           } else {
-            back = normalize(delta + normalize(source.position) * thickness);
+            arc_back = normalize(delta + normalize(source.position) * thickness);
           }
-          const uint covered = BitmaskSectors(front, back, view_direction, side, slice_info, slice_jitter);
+#endif
+          const uint covered = BitmaskSectors(arc_front, arc_back, view_direction, side, slice_info, slice_jitter);
           uint fresh = covered & ~occluded;
 #if defined(LIGHT_BOUNCE_SCREEN_REACH)
           // Back-face rejection, NVIDIA's "backface check" (DeepGBufferRadiosity.pix:262-266, its 0.01): one question a sample, at the
@@ -237,7 +294,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
             // are partly fresh).
             [branch]
             if (directional) {
-              slice_moments += BitmaskShArc(front, back, view_direction, side, slice_info.normal_angle)
+              slice_moments += BitmaskShArc(arc_front, arc_back, view_direction, side, slice_info.normal_angle)
                                * (dot(light, BITMASK_SH_LUMINANCE) * countbits(fresh) / countbits(covered));
             }
           }

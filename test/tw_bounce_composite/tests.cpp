@@ -47,12 +47,11 @@
 //     has its colour as the diffuse albedo, the specular albedo of a grey F0 (channel 2's alpha) and its own roughness, whatever
 //     channel 3 holds; another pixel its own model's colour, or with the flag 4 water's (none); each to its 8 bits. Without the
 //     stencil most skin pixels miss.
-// 14. (12-22, R-1959; written before its data) Back-Face Rejection's directions, through OnSunDraw: with it on, the planes' first level has
+// 14. (12-22, R-1959; written before its data) The samples' planes, through OnSunDraw: with Back-Face Rejection on, the planes' first level has
 //     every texel's own depth and the made surface's plane (where it is flat, within 0.01), its levels the depths the geometry's levels
 //     have; the trace is the module's trace shader on them with the prepared geometry at t48, bit for bit, and not the one with either
-//     of the two at both places; with RENODX_TW_BOUNCE_STORED_FACES' switch (NVIDIA's own form) it is the one on the geometry alone.
-//     Off: no planes are made or drawn, and the trace is the one on the geometry alone. With it on, the scene's farther part is dark: its
-//     own plane lights nothing of itself, the nearer part faces away from it.
+//     of the two at both places. Off (12-23): the same, for the samples' patches lie on the planes. With it on, the scene's farther part is
+//     dark: its own plane lights nothing of itself, the nearer part faces away from it.
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
 // tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
 
@@ -1559,7 +1558,7 @@ void Prepared() {
   module::runtime.settings.bounces = 0.f;
 }
 
-// ---- 14. Back-Face Rejection's directions ----
+// ---- 14. The samples' planes ----
 void Faces() {
   const Scene scene = MakeScene({.width = 1024, .height = 768, .scale = 2});
   auto& runtime = module::runtime;
@@ -1579,7 +1578,7 @@ void Faces() {
     return Read<Words>(one.texture.Get());
   };
   // The game's first standard draw of a frame, the module's trace after it.
-  const auto traced = [&](bool backface, bool stored) {
+  const auto traced = [&](bool backface) {
     ++runtime.frame;
     runtime.settings.radius = 1.f;
     runtime.settings.units_per_metre = 1.f;
@@ -1588,7 +1587,6 @@ void Faces() {
     runtime.settings.slices = 1.f;
     runtime.settings.frame = 5.f;
     runtime.settings.backface = backface ? 1.f : 0.f;
-    runtime.stored_faces = stored;
     twattila::material_id::state = {};
     SetForm(&light, module::FORM_PER_DRAW);
     SetFrame(scene, light);
@@ -1625,16 +1623,30 @@ void Faces() {
   };
   const auto lit = [](const std::vector<Half4>& texels) { return std::ranges::count_if(texels, [](const Half4& texel) { return Un(texel[0]) > 0.f; }); };
 
-  const auto off = traced(false, false);
-  const bool none = !objects.prepared_planes.texture;
-  std::vector<std::vector<Words>> geometry_levels;
-  for (UINT level = 0; level < objects.prepared_levels; ++level) geometry_levels.push_back(level_of(objects.prepared_geometry, level));
-  const size_t off_apart = differ(off, drawn(objects.prepared_geometry, objects.prepared_geometry));
-  Bar(14, none && off_apart == 0 && lit(off) * 2 > static_cast<ptrdiff_t>(off.size()),
-      Text("off: %s planes, %zu texels off the trace on the geometry alone, %zd of %zu lit", none ? "no" : "MADE", off_apart, static_cast<size_t>(lit(off)), off.size()));
-
-  const auto on = traced(true, false);
+  const auto off = traced(false);
   Need(objects.prepared_planes.texture != nullptr, "the planes");
+  // The geometry's levels by light_bounce_levels' rule (one of the four texels above, in turns): the module makes the planes' alone.
+  std::vector<std::vector<Words>> geometry_levels = {level_of(objects.prepared_geometry, 0)};
+  D3D11_TEXTURE2D_DESC first;
+  objects.prepared_geometry.texture->GetDesc(&first);
+  for (UINT level = 1; level < objects.prepared_levels; ++level) {
+    const UINT above_width = std::max(1u, first.Width >> (level - 1));
+    const UINT last_x = std::min(above_width, ((static_cast<UINT>(runtime.settings.region_width) - 1) >> (level - 1)) + 1) - 1;
+    const UINT last_y = std::min(std::max(1u, first.Height >> (level - 1)), ((static_cast<UINT>(runtime.settings.region_height) - 1) >> (level - 1)) + 1) - 1;
+    const UINT level_width = std::max(1u, first.Width >> level);
+    std::vector<Words> words(size_t{level_width} * std::max(1u, first.Height >> level));
+    for (size_t index = 0; index < words.size(); ++index) {
+      const auto x = static_cast<UINT>(index % level_width);
+      const auto y = static_cast<UINT>(index / level_width);
+      words[index] = geometry_levels.back()[(size_t{std::min((y * 2) + (x & 1), last_y)} * above_width) + std::min((x * 2) + (y & 1), last_x)];
+    }
+    geometry_levels.push_back(std::move(words));
+  }
+  const size_t off_apart = differ(off, drawn(objects.prepared_planes, objects.prepared_geometry));
+  Bar(14, off_apart == 0 && lit(off) * 2 > static_cast<ptrdiff_t>(off.size()),
+      Text("off: %zu texels off the trace on the planes with the geometry's own normals, %zd of %zu lit", off_apart, static_cast<size_t>(lit(off)), off.size()));
+
+  const auto on = traced(true);
   size_t depths_apart = 0;
   size_t flat = 0;
   size_t right = 0;
@@ -1688,13 +1700,7 @@ void Faces() {
   const size_t apart = differ(on, drawn(objects.prepared_planes, objects.prepared_geometry));
   const size_t both_planes = differ(on, drawn(objects.prepared_planes, objects.prepared_planes));
   Bar(14, apart == 0 && both_planes > 0, Text("on: %zu texels off the trace on the planes with the geometry's own normals (%zu with the planes' at t48 too)", apart, both_planes));
-
-  const auto stored = traced(true, true);
-  const size_t stored_apart = differ(stored, drawn(objects.prepared_geometry, objects.prepared_geometry));
-  Bar(14, stored_apart == 0 && differ(on, stored) > 0,
-      Text("the test arm: %zu texels off the trace on the geometry alone; %zu differ from the planes' form", stored_apart, differ(on, stored)));
   runtime.settings.backface = 0.f;
-  runtime.stored_faces = false;
 }
 
 // ---- 10. Each lighting model's diffuse colour against the game's own shaders ----
