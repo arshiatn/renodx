@@ -113,9 +113,9 @@ void Descriptions() {
   CheckReadable("D3D11 staging buffer", false, resource_type::buffer, memory_heap::gpu_to_cpu);
 
   // At creation (no object yet, OnCreateResource's in-place rules): where only the object would tell, CPU-readable.
-  CheckReadable("D3D11 default memory with a CPU access flag, at creation", true, resource_type::texture_2d, memory_heap::custom,
+  CheckReadable("D3D11 default memory with a CPU access flag, at creation", true, resource_type::texture_2d, memory_heap::gpu_upload,
                 resource_usage::shader_resource, resource_flags::none, 0u);
-  CheckReadable("D3D11 3D, default memory with a CPU access flag, at creation", true, resource_type::texture_3d, memory_heap::custom,
+  CheckReadable("D3D11 3D, default memory with a CPU access flag, at creation", true, resource_type::texture_3d, memory_heap::gpu_upload,
                 resource_usage::shader_resource, resource_flags::none, 0u);
   CheckReadable("D3D11 staging, read, at creation", true, resource_type::texture_2d, memory_heap::gpu_to_cpu, resource_usage::copy_source,
                 resource_flags::none, 0u);
@@ -127,7 +127,9 @@ void Descriptions() {
   device.api = device_api::d3d12;
   CheckReadable("D3D12 custom heap, at creation", true, resource_type::texture_2d, memory_heap::custom, resource_usage::copy_dest,
                 resource_flags::none, 0u);
-  CheckReadable("D3D12 GPU upload heap or reserved texture, at creation", true, resource_type::texture_2d, memory_heap::unknown,
+  CheckReadable("D3D12 GPU upload heap, at creation", true, resource_type::texture_2d, memory_heap::gpu_upload, resource_usage::copy_dest,
+                resource_flags::none, 0u);
+  CheckReadable("D3D12 reserved texture, at creation", false, resource_type::texture_2d, memory_heap::unknown,
                 resource_usage::copy_dest, resource_flags::sparse_binding, 0u);
   CheckReadable("D3D12 default heap, at creation", false, resource_type::texture_2d, memory_heap::gpu_only, TARGET, resource_flags::none, 0u);
   device.api = device_api::d3d9;
@@ -170,7 +172,7 @@ void Direct3D11DefaultMemory() {
     };
     ComPtr<ID3D11Texture2D> flat;
     Require(native->CreateTexture2D(&flat_desc, nullptr, &flat), "D3D11 mappable 2D texture");
-    CheckReadable((name + "2D").c_str(), reads, resource_type::texture_2d, memory_heap::custom, resource_usage::shader_resource,
+    CheckReadable((name + "2D").c_str(), reads, resource_type::texture_2d, memory_heap::gpu_upload, resource_usage::shader_resource,
                   resource_flags::none, reinterpret_cast<uintptr_t>(flat.Get()));
     const D3D11_TEXTURE3D_DESC volume_desc = {
         .Width = 64u,
@@ -184,7 +186,7 @@ void Direct3D11DefaultMemory() {
     };
     ComPtr<ID3D11Texture3D> volume;
     Require(native->CreateTexture3D(&volume_desc, nullptr, &volume), "D3D11 mappable 3D texture");
-    CheckReadable((name + "3D").c_str(), reads, resource_type::texture_3d, memory_heap::custom, resource_usage::shader_resource,
+    CheckReadable((name + "3D").c_str(), reads, resource_type::texture_3d, memory_heap::gpu_upload, resource_usage::shader_resource,
                   resource_flags::none, reinterpret_cast<uintptr_t>(volume.Get()));
   }
 }
@@ -225,7 +227,7 @@ void Direct3D12CustomHeaps() {
     CheckReadable(label, expected, resource_type::texture_2d, memory_heap::custom, resource_usage::copy_dest, resource_flags::none,
                   reinterpret_cast<uintptr_t>(texture.Get()));
   }
-  // D3D12's named GPU upload heap: ReShade's answer for it is memory_heap::unknown.
+  // D3D12's named GPU upload heap.
   D3D12_FEATURE_DATA_D3D12_OPTIONS16 options = {};
   if (FAILED(native->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &options, sizeof(options))) || options.GPUUploadHeapSupported == FALSE) {
     std::printf("SKIP D3D12 GPU upload heap: not supported here\n");
@@ -235,7 +237,7 @@ void Direct3D12CustomHeaps() {
   ComPtr<ID3D12Resource> texture;
   Require(native->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&texture)),
           "texture in the GPU upload heap");
-  CheckReadable("D3D12 GPU upload heap", true, resource_type::texture_2d, memory_heap::unknown, resource_usage::copy_dest, resource_flags::none,
+  CheckReadable("D3D12 GPU upload heap", true, resource_type::texture_2d, memory_heap::gpu_upload, resource_usage::copy_dest, resource_flags::none,
                 reinterpret_cast<uintptr_t>(texture.Get()));
 }
 

@@ -28,9 +28,10 @@ namespace internal {
 // costs one relaxed load a command; the flag keeps it exact should a ReShade version raise the event there.
 static std::atomic_bool render_pass_begun = false;
 
-inline void OnBeginRenderPass(reshade::api::command_list*, uint32_t, const reshade::api::render_pass_render_target_desc*,
-                              const reshade::api::render_pass_depth_stencil_desc*) {
+inline bool OnBeginRenderPass(reshade::api::command_list*, uint32_t, const reshade::api::render_pass_render_target_desc*,
+                              const reshade::api::render_pass_depth_stencil_desc*, reshade::api::render_pass_flags) {
   render_pass_begun.store(true, std::memory_order_relaxed);
+  return false;
 }
 
 }  // namespace internal

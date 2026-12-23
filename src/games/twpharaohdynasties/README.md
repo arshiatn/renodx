@@ -1,5 +1,7 @@
 # Total War: PHARAOH DYNASTIES (RenoDX HDR, ATN)
 
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on). Remove RenoDX add-ons made for older ReShade versions from the game folder first: never mix old and new RenoDX add-ons.
+
 ### Parked fixes (2026-12-22; built only, not run in game)
 
 - Fixed: **VFX Brightness and Fire Brightness** work on every build of the lit particles and of the point and spot lights
