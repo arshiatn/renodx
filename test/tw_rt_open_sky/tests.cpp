@@ -30,8 +30,9 @@
 //    and a reservoir at every pixel nearer than the roof: its light joins, both distances stay the rays' own. CONTROL
 //    CONTROL_REFLECT_REUSE_DISTANCE (the reservoir's distance joins, as before): both are wrong wherever its light joined.
 //    On the open ground its light joins too, and both stay 65504 (no ray met anything).
-// 8. The learned lighting's fixed point (R-2340b:S2): rt_path.hlsli's LIGHT_FIT_* hold an 8K screen at scale 1 (the source's
-//    constants read; that one texel in eight adds is written here, no fill runs).
+// 8. The learned lighting's fixed point (R-2340b:S2): rt_path.hlsli's LIGHT_FIT_* hold an 8K screen at scale 1 (y: a 4K
+//    screen all at the limit, 8K up to a mean of 30) and don't cut Attila's day light, 50 to 60 over the base colour (the
+//    source's constants read; that one texel in eight adds is written here, no fill runs).
 // 9. White noise under Ray Reconstruction (R-2015): 1 AO ray a pixel beside a tall wall (open or not by the ray's turn
 //    alone), and which torches a pixel traces, by turns and by importance (all of them behind the wall, their kept bits lit:
 //    a dark bit is a traced one). With RECONSTRUCTED no correlation between neighbours and frames; without it the gradient
@@ -2081,7 +2082,7 @@ int main(int argc, char** argv) {
   }
 
   // 8. The source's constants alone: one bounce texel in eight adds to each 32-bit sum (rt_cache_fill.cs_6_5.hlsl; the 8.0
-  // below, not read from it: a fill with another share still passes here). x as fine as y's room allows.
+  // below, not read from it: a fill with another share still passes here). The brightest recording's mean y is 21.
   {
     std::ifstream file(repository + "\\src\\games\\twattila\\dlaa_helper\\rt_path.hlsli");
     const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
@@ -2090,11 +2091,14 @@ int main(int argc, char** argv) {
       return (at != std::string::npos) ? std::strtod(source.c_str() + at + 22 + name.size(), nullptr) : 0.0;
     };
     const double x = constant("LIGHT_FIT_X");
-    const double y = constant("LIGHT_FIT_Y") * constant("LIGHT_FIT_MAX_Y");
-    const double room = 4294967296.0 / std::max(x, y) * 8.0;
-    const bool holds = x > 0.0 && x == y && room >= 7680.0 * 4320.0;
-    std::printf("%s 8 the learned lighting's sums: a texel adds at most %.0f (x), %.0f (y): room for %.1f million bounce texels (8K: 33.2)\n",
-                holds ? "PASS" : "FAIL", x, y, room / 1.0e6);
+    const double most_y = constant("LIGHT_FIT_MAX_Y");
+    const double y = constant("LIGHT_FIT_Y") * most_y;
+    const double room_x = 4294967296.0 / std::max(x, 1.0) * 8.0;
+    const double room_y = 4294967296.0 / std::max(y, 1.0) * 8.0;
+    const double mean_y = room_y * most_y / (7680.0 * 4320.0);  // the mean y an 8K screen's sums hold
+    const bool holds = x > 0.0 && room_x >= 7680.0 * 4320.0 && room_y >= 3840.0 * 2160.0 && mean_y >= 30.0 && most_y >= 60.0;
+    std::printf("%s 8 the learned lighting's sums: room for %.1f million bounce texels of x (8K: 33.2), %.1f of y all at its limit %.0f (4K: 8.3); 8K "
+                "up to a mean y of %.1f\n", holds ? "PASS" : "FAIL", room_x / 1.0e6, room_y / 1.0e6, most_y, mean_y);
     if (!holds) ++failures;
   }
 

@@ -89,25 +89,30 @@ void main(uint3 id : SV_DispatchThreadID) {
   if ((path_flags & PATH_GUIDES) == 0u) return;
   if (claimed) cache_owners.InterlockedMax(entry * 4u, ~(cell.x + cell.y * bounce_width));
 
-  // With the game's sun light the learned lighting stays as learned (rt_cache_resolve.cs_6_5.hlsl).
-  if (sun_light_given) return;
   if (((id.x ^ id.y ^ (frame >> 2u)) & 1u) != 0u) return;
   if (dot(base, float3(0.2126f, 0.7152f, 0.0722f)) < 0.040005647f) return;
+  // The mean base colour in every mode; with the game's sun light the learned lighting stays as learned
+  // (rt_cache_resolve.cs_6_5.hlsl).
+  const uint count = WaveActiveCountBits(true);
+  const uint3 sum_base = WaveActiveSum((uint3)(saturate(base) * LIGHT_FIT_X + 0.5f));
+  if (WaveIsFirstLane()) {
+    InterlockedAdd(light_fit[0], count);
+    InterlockedAdd(light_fit[9], sum_base.r);
+    InterlockedAdd(light_fit[10], sum_base.g);
+    InterlockedAdd(light_fit[11], sum_base.b);
+  }
+  if (sun_light_given) return;
   const float4 toward_sun = sun[uint2(0, 0)];
   const float visibility = ((path_flags & PATH_SUN_TRACED) != 0u) ? traced_visibility[pixel] : 1.f;
   const float x = (toward_sun.w != 0.f) ? visibility * saturate(dot(normal, toward_sun.xyz)) : 0.f;
   const float3 y = min(light_there / max(base, 0.04999349f), LIGHT_FIT_MAX_Y);
   const uint3 fixed_y = (uint3)(y * LIGHT_FIT_Y + 0.5f);
   const uint3 fixed_xy = (uint3)(x * y * LIGHT_FIT_Y + 0.5f);
-  const uint3 fixed_base = (uint3)(saturate(base) * LIGHT_FIT_X + 0.5f);
   const uint2 fixed_x = uint2((uint)(x * LIGHT_FIT_X + 0.5f), (uint)(x * x * LIGHT_FIT_X + 0.5f));
-  const uint count = WaveActiveCountBits(true);
   const uint2 sum_x = WaveActiveSum(fixed_x);
   const uint3 sum_y = WaveActiveSum(fixed_y);
   const uint3 sum_xy = WaveActiveSum(fixed_xy);
-  const uint3 sum_base = WaveActiveSum(fixed_base);
   if (!WaveIsFirstLane()) return;
-  InterlockedAdd(light_fit[0], count);
   InterlockedAdd(light_fit[1], sum_x.x);
   InterlockedAdd(light_fit[2], sum_x.y);
   InterlockedAdd(light_fit[3], sum_y.r);
@@ -116,7 +121,4 @@ void main(uint3 id : SV_DispatchThreadID) {
   InterlockedAdd(light_fit[6], sum_xy.r);
   InterlockedAdd(light_fit[7], sum_xy.g);
   InterlockedAdd(light_fit[8], sum_xy.b);
-  InterlockedAdd(light_fit[9], sum_base.r);
-  InterlockedAdd(light_fit[10], sum_base.g);
-  InterlockedAdd(light_fit[11], sum_base.b);
 }

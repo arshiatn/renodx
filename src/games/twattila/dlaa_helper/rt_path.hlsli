@@ -461,11 +461,14 @@ static const float CACHE_RELEARN = 0.f;
 static const float CACHE_RELEARN = 0.125f;  // the share of the paths that leaves the cache out (PathRadiance)
 #endif
 // The learned lighting's 32-bit sums (rt_cache_fill: one bounce texel in eight adds x, x^2 and a base colour of 0 to 1, and
-// y up to LIGHT_FIT_MAX_Y): at most 1024 an add for each, 2^32 / 1024 = 4.2 M adds, 33.5 M bounce texels, just over an 8K
-// screen at scale 1. At 4096 x and the base colour wrapped past 8.4 M texels, the 4K screen's 8.3 M just under it.
+// y, the light over the base colour, up to LIGHT_FIT_MAX_Y). x and the base colour: at most 1024 an add, 2^32 / 1024 = 4.2 M
+// adds, 33.5 M bounce texels, just over an 8K screen at scale 1. y: at most 2048 an add, 16.8 M bounce texels all at the
+// limit, so never at 4K, and at 8K scale 1 only past a mean y of 32 (21 in the brightest recording, the sea by day).
+// Attila's day sun is 50 / 30 / 17 there: with y cut at 16 the sun learned from the screen came out 37 to 63 % too dark in one
+// channel, the shade too bright.
 static const float LIGHT_FIT_X = 1024.f;
-static const float LIGHT_FIT_Y = 64.f;
-static const float LIGHT_FIT_MAX_Y = 16.f;
+static const float LIGHT_FIT_Y = 32.f;
+static const float LIGHT_FIT_MAX_Y = 64.f;
 static const float LIGHT_FIT_BLEND = 0.1f;
 static const float UNSEEN_ALBEDO = 0.35f;
 static const float CONTACT_RANGE = 0.3f;  // metres (ContactShade)
