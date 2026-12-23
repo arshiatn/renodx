@@ -451,8 +451,8 @@ float SmokeReach(float opacity) {
 // counts as `faint`: right on average, noise of at most `faint`. 1: stochastic transparency [NVIDIA: Enderton et al., I3D 2010;
 // Falcor 2 897e642 render/intersector.slang:75-86, :227-238; vk_gltf_renderer ec55fd4 gltf_pathtrace.slang:1593-1595]. `chance` is
 // one random number a ray: it ends at the puff that takes the light below faint x chance, which has the same odds as a number a
-// puff (what the puff takes of what was left), and at the same light whatever the order of the puffs [OURS OP-271: pbrt draws a
-// number a step along the ray; DXR hands the puffs over in no order]. 0: no roulette.
+// puff (what the puff takes of what was left), and at the same light whatever the order of the puffs [Novak et al., SIGGRAPH 2018
+// course, regular tracking: one number a ray says where it stops; pbrt-v4 integrators.cpp:1358 the 0.05]. 0: no roulette.
 float SmokeTransmittance(float3 origin, float3 direction, float range, bool nearest, uint3 ray_key, out float stopped_at,
                          float faint = 0.f, float chance = 0.f) {
   stopped_at = 0.f;
