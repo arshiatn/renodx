@@ -6300,7 +6300,19 @@ class RtScene12 {
 #endif
             // On one compiler thread: at the lowest priority, for the game draws beside it.
             OnCompilerThreads(1, [&](size_t) {
-              for (size_t index = 0; index < kernels.size() && !unified_stop_; ++index) {
+#if defined(RENODX_RECORDER)
+              // Tests only: RENODX_TW_TEST_UNIFIED_EACH_DELAY_MS=<ms>, every pipeline that much slower;
+              // RENODX_TW_TEST_UNIFIED_NO_STOP=1 (a planted fault), the scene's end waits for all of them.
+              std::array<wchar_t, 16> each = {};
+              GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_EACH_DELAY_MS", each.data(), static_cast<DWORD>(each.size()));
+              const DWORD each_delay = std::wcstoul(each.data(), nullptr, 10);
+              const bool no_stop = GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_NO_STOP", nullptr, 0) != 0;
+#else
+              constexpr DWORD each_delay = 0;
+              constexpr bool no_stop = false;
+#endif
+              for (size_t index = 0; index < kernels.size() && (no_stop || !unified_stop_); ++index) {
+                if (each_delay != 0) Sleep(each_delay);
                 const std::span<const uint8_t> code = ((traced_twins && !kernels[index].code_omm.empty()) ? kernels[index].code_omm : kernels[index].code);
 #if defined(RENODX_UNIFIED_PT_MODULE) && (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE))
                 if (index >= unified_module_first_ && PtPieceRefused(L"pipeline")) break;
