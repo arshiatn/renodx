@@ -1661,6 +1661,7 @@
 - [x] 12-22 01:0x:  Owner: coord.
 - [x] 12-22 01:1x:  Owner: coord.
 - [x] 12-22 01:2x:  Owner: coord.
+- [x] 12-22 01:2x: R-2803: 12-23: read by two: place right for Ryse, Rome Remastered, Warhammer III; corrections being joined into the coder briefs; Warhammer III's second step split off as R-2816 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
