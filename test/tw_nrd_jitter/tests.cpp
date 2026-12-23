@@ -607,7 +607,11 @@ bool RunTrail(Card* card, TrailArm arm, uint32_t seed, const std::vector<Truth>&
     DrawScene(*card, constants, denoisers.get());
     card->To(card->motion.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     nrd::ReblurSettings reblur = twattila::NrdOcclusionSettings(FPS, denoisers->ambient.FramesSinceReset(frame, false), 1.f, false);
-    if (arm == TrailArm::ALIKE) reblur.minMaterialForDiffuse = nrd::ReblurSettings().minMaterialForDiffuse;
+    if (arm == TrailArm::ALIKE) {
+      // Both: the history's test takes the smaller one [NV: REBLUR_TemporalAccumulation.cs.hlsl:279].
+      reblur.minMaterialForDiffuse = nrd::ReblurSettings().minMaterialForDiffuse;
+      reblur.minMaterialForSpecular = nrd::ReblurSettings().minMaterialForSpecular;
+    }
     if (!denoisers->ambient.Run(card->list.Get(), 0, constants.now_rows, {}, DrawnJitter(frame), frame, false, WIDTH, HEIGHT, 1.f, &reblur, card->motion.Get())) return false;
     denoisers->ambient.Finish(card->list.Get(), nrd::ResourceType::OUT_DIFF_HITDIST, nullptr, {}, card->outputs[1].Get(), OUTPUT_FORMAT);
     card->To(card->motion.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);

@@ -133,7 +133,7 @@ if ($NoLock) {
   'The GPU runs under the caller''s lock (-NoLock).'
 } else {
   Import-Module $lockModule -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_trace_guides (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_trace_guides (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 3 -Lock $Lock
 }
 $failed = @()
 try {
@@ -174,7 +174,7 @@ try {
       $run = Invoke-Test $exe @()
       $kills = @($mutant.Kills -split ' ')
       $killed = @($run.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
-      Remove-Item -LiteralPath $exe -Force
+      Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue  # a virus scan may still hold it
       if ($run.Code -eq 0 -or $killed -eq 0) { $failed += "$($mutant.Name): NOT KILLED (by $($mutant.Kills))" } else { "$($mutant.Name): killed by $($mutant.Kills)" }
     }
   }

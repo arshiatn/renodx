@@ -705,11 +705,11 @@ int main(int argc, char** argv) {
     };
     using Arguments = renodx::utils::command_action::DrawArguments;
     using Context = renodx::utils::command_action::CommandContext<Arguments>;
-    Depth target;
-    target.texture = Texture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
+    // The scene's draws write its depth; the sun draws bind the read-only view beside its shader view, which D3D11 drops beside `written`.
+    const Depth target = MakeDepth(W, H);
+    ComPtr<ID3D11DepthStencilView> written;
     const D3D11_DEPTH_STENCIL_VIEW_DESC written_desc = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
-    device->CreateDepthStencilView(target.texture.Get(), &written_desc, target.dsv.GetAddressOf());
-    target.srv = View(target.texture.Get(), DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
+    device->CreateDepthStencilView(target.texture.Get(), &written_desc, written.GetAddressOf());
     // A draw as command_action runs it: the callbacks, the draw, their finalizers from the last.
     const auto draw = [&](const Draw& one, bool drawn) {
       context->OMSetDepthStencilState(one.state, one.reference);
@@ -737,8 +737,8 @@ int main(int argc, char** argv) {
       ClearBridge();
       marks::SetMarks(wanted);
       context->ClearState();
-      context->ClearDepthStencilView(target.dsv.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 129);
-      context->OMSetRenderTargets(0, nullptr, target.dsv.Get());
+      context->ClearDepthStencilView(written.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 129);
+      context->OMSetRenderTargets(0, nullptr, written.Get());
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       context->VSSetShader(vertex_shader.Get(), nullptr, 0);
       context->RSSetState(both_sides.Get());
