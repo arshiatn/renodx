@@ -88,6 +88,7 @@
 #define RENODX_AFTERMATH 1
 #endif
 #include "./nrd_d3d12.hpp"
+#include "./rrg_d3d12.hpp"
 #if defined(RENODX_NRD)
 #include "rt_nrd_finish_AMBIENT.h"         // dxc -Fh (build.ps1)
 #include "rt_nrd_finish_AMBIENT_VIEW_Z.h"  // dxc -Fh (build.ps1)
@@ -222,6 +223,17 @@
 #include "rt_trace_omm.h"         // dxc -Fh (build.ps1)
 #include "rt_trace_ao_hit.h"      // dxc -Fh (build.ps1)
 #include "rt_trace_ao_hit_omm.h"  // dxc -Fh (build.ps1)
+#include "rt_trace_ao_hit_white.h"      // dxc -Fh (build.ps1)
+#include "rt_trace_ao_hit_white_omm.h"  // dxc -Fh (build.ps1)
+#include "rt_bounce_far.h"          // dxc -Fh (build.ps1)
+#include "rt_bounce_far_omm.h"      // dxc -Fh (build.ps1)
+#include "rt_rrg_check.h"           // dxc -Fh (build.ps1)
+#include "rt_rrg_finish_bounce.h"   // dxc -Fh (build.ps1)
+#include "rt_rrg_finish_reflect.h"  // dxc -Fh (build.ps1)
+#include "rt_rrg_finish_trace.h"    // dxc -Fh (build.ps1)
+#include "rt_rrg_pack_bounce.h"     // dxc -Fh (build.ps1)
+#include "rt_rrg_pack_reflect.h"    // dxc -Fh (build.ps1)
+#include "rt_rrg_pack_trace.h"      // dxc -Fh (build.ps1)
 #include "rt_ao_half.h"           // dxc -Fh (build.ps1)
 #include "rt_ao_half_omm.h"       // dxc -Fh (build.ps1)
 #include "rt_ao_spatial.h"        // dxc -Fh (build.ps1)
@@ -700,16 +712,21 @@ enum class AoDenoiser : uint8_t {
   BUILT_IN,
   REBLUR,
   HALF,
+  RAY_REGENERATION,
 };
 struct AoDenoising {
   AoDenoiser denoiser = AoDenoiser::OFF;
   bool reconstructed = false;
   bool operator==(const AoDenoising&) const = default;
 };
-inline AoDenoising AoDenoisingOf(const dlaa_bridge::Shared& shared) {
+// `ray_regeneration`: AMD FSR Ray Regeneration's picture is what the trace gives (its sun and AO together: one place), which
+// the request alone does not say.
+inline AoDenoising AoDenoisingOf(const dlaa_bridge::Shared& shared, bool ray_regeneration) {
   const bool reconstructed = (shared.rt_flags & dlaa_bridge::RT_RECONSTRUCTED) != 0;
   AoDenoiser denoiser = AoDenoiser::BUILT_IN;
-  if ((shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0) {
+  if (ray_regeneration) {
+    denoiser = AoDenoiser::RAY_REGENERATION;
+  } else if ((shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0) {
     denoiser = AoDenoiser::OFF;
   } else if ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HALF) != 0) {
     denoiser = AoDenoiser::HALF;
@@ -1108,6 +1125,22 @@ class RtScene12 {
     }
     event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (event_ == nullptr) return Fail(std::format("Ray tracing: no completion event (error {})", GetLastError()));
+#if defined(RENODX_RRG)
+    if (rrg_library_ != nullptr) {
+      rrg_library_->Ask(device_, adapter);
+      // Two words nobody could try on an AMD card before a release (rrg_place.hpp RrgJitter, rrg_d3d12.hpp RrgRequest::view_down_z), for
+      // whoever has one: ReShade.ini beside the helper, [Total War].
+      const auto word = [&](const wchar_t* key, uint32_t most, uint32_t otherwise) {
+        std::array<wchar_t, 16> text = {};
+        GetPrivateProfileStringW(L"Total War", key, std::to_wstring(otherwise).c_str(), text.data(), static_cast<DWORD>(text.size()), (folder_ / L"ReShade.ini").c_str());
+        if (text[0] >= L'0' && text[0] <= static_cast<wchar_t>(L'0' + most) && text[1] == L'\0') return static_cast<uint32_t>(text[0] - L'0');
+        rrg_library_->Say(std::format("ReShade.ini [Total War] {} is not a number from 0 to {}: {} is used.", std::filesystem::path(key).string(), most, otherwise));
+        return otherwise;
+      };
+      rrg_jitter_mode_ = static_cast<RrgJitter>(word(L"RayRegenerationJitter", 2u, static_cast<uint32_t>(RrgJitter::PIXELS)));
+      rrg_view_down_z_ = word(L"RayRegenerationView", 1u, 0u) != 0;
+    }
+#endif
     for (Slot& slot : slots_) {
       slot.instances = Buffer(uint64_t{MAX_INSTANCES} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_HEAP_TYPE_UPLOAD,
                               D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -1307,13 +1340,21 @@ class RtScene12 {
           .maxTotalVertexCount = TRANSFER_VERTICES,
           .minPositionTruncateBitCount = 0,
       };
+      // The test's limit after the operations' own (their maxGeometryIndexValue, the template bytes) are set by the GPU's.
+      cluster_limit_ = std::min(cluster_limit_, TestClusterLimit());
       // Grass micromaps: every cluster operation allows them (templates, instantiations and the BLAS from them read them);
       // without the driver's support for that, none.
       const auto allow_micromaps = [&](bool allowed) {
-        const auto operation_flags = allowed ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_ALLOW_OMM
-                                             : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_NONE;
-        for (auto* inputs : {&clas_inputs_, &cluster_blas_inputs_, &template_inputs_, &instantiate_inputs_}) {
-          inputs->flags = operation_flags;
+        // Templates and clusters from triangles for fast traces, instantiation and the BLASes for fast builds [NV:
+        // vk_animated_clusters animatedclusters.hpp:101-104]. RENODX_TW_TEST_CLUSTER_FLAGS_OFF (tests): none, as before.
+        static const bool sample_flags = GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_FLAGS_OFF", nullptr, 0) == 0;
+        const uint32_t micromaps = allowed ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_ALLOW_OMM
+                                           : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_NONE;
+        for (const auto [inputs, fast] : {std::pair{&clas_inputs_, NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_TRACE},
+                                          std::pair{&template_inputs_, NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_TRACE},
+                                          std::pair{&instantiate_inputs_, NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_BUILD},
+                                          std::pair{&cluster_blas_inputs_, NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_BUILD}}) {
+          inputs->flags = static_cast<decltype(inputs->flags)>(micromaps | (sample_flags ? static_cast<uint32_t>(fast) : 0u));
         }
         cluster_micromaps_ = allowed;
       };
@@ -1353,7 +1394,8 @@ class RtScene12 {
           most.bytes[3] = uint64_t{cluster_limit_} * 64;
           const std::array<ComPtr<ID3D12Resource>*, 4 + CLUSTER_BLASES> members = ClusterRoomMembers();
           for (size_t index = 0; index < members.size(); ++index) {
-            const uint64_t bytes = Align(std::max<uint64_t>(most.bytes[index], 256), POOL_TILE_BYTES);
+            // Whole map steps: the next reserved buffer then starts on one where the driver places them one behind the other.
+            const uint64_t bytes = Align(std::max<uint64_t>(most.bytes[index], 256), POOL_MAP_STEP_BYTES);
             *members[index] = pool_buffer(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, CLUSTER_ROOM_STATES[index]);
             if (!*members[index]) return false;
             pool_regions_[POOL_ROOM + index] = {.buffer = members[index]->Get(), .room = bytes};
@@ -1376,6 +1418,21 @@ class RtScene12 {
       if (clusters_) {
         template_bytes_ = static_cast<uint32_t>(Align(template_info.resultDataMaxSizeInBytes, NVAPI_D3D12_RAYTRACING_CLUSTER_TEMPLATE_BYTE_ALIGNMENT));
         cluster_destination_ = ClusterBuffer(8, D3D12_RESOURCE_STATE_COMMON);
+        // RENODX_TW_TEST_CLUSTER_SIZES=1 (GPU harness and plays): the bytes NvAPI wrote of each cluster and template, a log line a request.
+        if (std::array<wchar_t, 4> value = {};
+            GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_SIZES", value.data(), static_cast<DWORD>(value.size())) != 0 && value[0] == L'1') {
+          // Its own limit: cluster_limit_ falls live and is the recording's in a play.
+          cluster_sizes_room_ = cluster_limit_;
+          const uint64_t sizes_bytes = (uint64_t{cluster_sizes_room_} + TEMPLATE_BUILDS) * 4;
+          cluster_sizes_ = ClusterBuffer(sizes_bytes, D3D12_RESOURCE_STATE_COMMON);
+          for (Slot& slot : slots_) {
+            slot.sizes_written = Buffer(sizes_bytes + 8, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+            if (!slot.sizes_written || FAILED(slot.sizes_written->Map(0, nullptr, reinterpret_cast<void**>(&slot.sizes_data)))) {
+              cluster_sizes_.Reset();
+              break;
+            }
+          }
+        }
         cluster_indices_ = Buffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
         set_pool_ = pool_buffer(uint64_t{SET_POOL_BYTES} + 16, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
         // A reserved buffer may hold acceleration structures (DXR spec Raytracing.md :2338-2352; GF13: NVAPI's cluster
@@ -1619,11 +1676,18 @@ class RtScene12 {
         add_ahead(dxr12_ ? code_omm : code);
       };
       for (const std::span<const unsigned char> code : std::initializer_list<std::span<const unsigned char>>{
-               RT_SOFT, RT_SCENE_DATA, RT_PLACE, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL, RT_GI_SPATIAL}) {
+               RT_SOFT, RT_SCENE_DATA, RT_PLACE, RT_KEPT_BOXES, RT_TLAS_INSTANCES, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
+               RT_GI_SPATIAL}) {
         add_ahead(code);
       }
       add_query_ahead(RT_TRACE, RT_TRACE_OMM);
       add_query_ahead(RT_TRACE_AO_HIT, RT_TRACE_AO_HIT_OMM);
+#if defined(RENODX_RRG)
+      if (rrg_library_ != nullptr) {
+        add_query_ahead(RT_TRACE_AO_HIT_WHITE, RT_TRACE_AO_HIT_WHITE_OMM);
+        add_query_ahead(RT_BOUNCE_FAR, RT_BOUNCE_FAR_OMM);
+      }
+#endif
       add_query_ahead(RT_BOUNCE, RT_BOUNCE_OMM);
       add_query_ahead(RT_PATH, RT_PATH_OMM);
       add_query_ahead(RT_REFLECT, RT_REFLECT_OMM);
@@ -1747,6 +1811,20 @@ class RtScene12 {
         make_ahead();  // the DXR 1.1 builds of all of them
       }
     }
+#if defined(RENODX_RRG)
+    // White noise for AMD FSR Ray Regeneration's trace. Without it NRD keeps the sun and the AO.
+    if (rrg_library_ != nullptr
+        && !(dxr12_ ? MakePso(RT_TRACE_AO_HIT_WHITE_OMM, sizeof(RT_TRACE_AO_HIT_WHITE_OMM), &trace_ao_hit_white_pipeline_)
+                    : MakePso(RT_TRACE_AO_HIT_WHITE, sizeof(RT_TRACE_AO_HIT_WHITE), &trace_ao_hit_white_pipeline_))) {
+      rrg_library_->Say("AMD FSR Ray Regeneration: our white noise trace failed: the sun and the ambient occlusion stay with NRD.");
+    }
+    // Light Bounce without paths, its rays' own lengths (a miss NRD's reach counts 3 m + 0.1 z would be a near hit to AMD).
+    if (rrg_library_ != nullptr
+        && !(dxr12_ ? MakePso(RT_BOUNCE_FAR_OMM, sizeof(RT_BOUNCE_FAR_OMM), &bounce_far_pipeline_)
+                    : MakePso(RT_BOUNCE_FAR, sizeof(RT_BOUNCE_FAR), &bounce_far_pipeline_))) {
+      rrg_library_->Say("AMD FSR Ray Regeneration: our Light Bounce for it failed: without path tracing Light Bounce stays with NRD.");
+    }
+#endif
     if ((!trace_pipeline_ && !MakePso(RT_TRACE, sizeof(RT_TRACE), &trace_pipeline_))
         || (!trace_ao_hit_pipeline_ && !MakePso(RT_TRACE_AO_HIT, sizeof(RT_TRACE_AO_HIT), &trace_ao_hit_pipeline_))
         || (!bounce_pipeline_ && !MakePso(RT_BOUNCE, sizeof(RT_BOUNCE), &bounce_pipeline_)) || !MakePso(RT_SOFT, sizeof(RT_SOFT), &soft_pipeline_)
@@ -2397,6 +2475,9 @@ class RtScene12 {
     if (TestNoSetMicromaps()) {
       slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_NO_SET_MICROMAPS=1";
     }
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_FLAGS_OFF", nullptr, 0) != 0) {
+      slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_CLUSTER_FLAGS_OFF";
+    }
     sdk_ = sdk;
 #if defined(RENODX_REFERENCE)
     slow_report_ += reference_.note;
@@ -2437,7 +2518,7 @@ class RtScene12 {
     }
 #endif
     if (const std::string pools = PoolsLine("the last set's end"); !pools.empty()) {
-      slow_report_ += std::format("{}{}\n{}", slow_report_.empty() ? "" : "\n", pools,
+      slow_report_ += std::format("{}{}\n{}\n{}", slow_report_.empty() ? "" : "\n", pools, NeedLine("the last set's end"),
                                   MemoryLine(memory_adapter_.Get(), "ray tracing's next open"));
     }
     Close();
@@ -2577,6 +2658,14 @@ class RtScene12 {
 
   void Close() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, FENCE_TIMEOUT, "ray tracing");
+#if defined(RENODX_RRG)
+    // Before the shared textures: AMD's contexts and what they read go to its library, which ends them (the card is done with them).
+    rrg_hosts_ = {};
+    rrg_sun_light_ = {1.f, 1.f, 1.f};
+    rrg_trace_shows_ = false;
+    rrg_reflect_light_.Reset();
+    rrg_trace_runs_ = false;
+#endif
     di_ok_ = 0;
     vertices_.Reset();
     positions_.Reset();
@@ -2721,6 +2810,55 @@ class RtScene12 {
         (uint64_t{NORMAL_POOL} * 36) / MB, static_positions / MB, (uint64_t{dynamic_triangles_peak_} * 36) / MB, mapped);
   }
 
+  // A trace request's need (SceneNeed): `event` says why the line is written.
+  [[nodiscard]] std::string NeedLine(std::string_view event) const {
+    constexpr double MB = 1024.0 * 1024.0;
+    std::string asked;
+    NeedSum missing;
+    for (size_t kind = 0; kind < NEED_KINDS.size(); ++kind) {
+      asked += std::format("{}{} {}", asked.empty() ? "" : "; ", NEED_KINDS[kind], need_.asked[kind].Text());
+      missing += need_.missing[kind];
+    }
+    std::string why;
+    for (size_t reason = 0; reason < NEED_REASONS.size(); ++reason) {
+      if (need_.why[reason].draws + need_.why[reason].triangles == 0) continue;
+      why += std::format("{}{}: {}", why.empty() ? " (" : "; ", NEED_REASONS[reason], need_.why[reason].Text());
+    }
+    if (!why.empty()) {
+      why += ")";
+    }
+    std::string memory;
+    for (const auto& [name, need, held] : NeedParts()) {
+      memory += std::format("{}{} {:.1f} / {:.1f}", memory.empty() ? "" : ", ", name, static_cast<double>(need) / MB, static_cast<double>(held) / MB);
+    }
+    // A pool's used share in percent.
+    const auto used = [](const Ranges& ranges, uint64_t room) {
+      const uint64_t free = std::accumulate(ranges.free.begin(), ranges.free.end(), uint64_t{0},
+                                            [](uint64_t sum, const auto& range) { return sum + range.second; });
+      return ((room != 0) ? 100.0 * static_cast<double>(room - free) / static_cast<double>(room) : 0.0);
+    };
+    const auto range = [](float metres) { return ((metres > 0.f) ? std::format("{:g} m", metres) : std::string("none")); };
+    DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
+    if (memory_adapter_) {
+      memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video);
+    }
+    return std::format(
+        "[TW ray tracing] Need at {} (request {}): asked {}. Missing {}{}. Standing still {}; {} captures without their mask. {} of {} sets without a first "
+        "pose ({} of the clusters asked). Ranges: units {}, grass {}, "
+        "sway {}. {} of {} compact draws, {} of {} captures. Clusters {} from templates, {} built; room {} ({} of it built), at most {}. Need / held MB: {}. "
+        "Heaps {} MB, {} MB of it not mapped. Sets {:.1f} %, templates {:.1f} % of their pools. Placed things {} written, {:.1f} % of the limit {}, room {}. "
+        "Helper {} of {} MB video memory.",
+        event, own_value_ + 1, asked, missing.Text(), why, need_.standing.Text(), need_.solid_captures,
+        std::ranges::count_if(sets_, [](const auto& entry) { return entry.second.positions == UINT64_MAX; }), sets_.size(), need_.unposed_clusters,
+        range(need_.units_range), range(need_.grass_range),
+        range(need_.sway_range), need_.compact_draws, dlaa_bridge::RT_COMPACT_DRAWS, need_.captures, dlaa_bridge::RT_CAPTURES, need_.templated_clusters,
+        need_.built_clusters, cluster_room_, built_limit_, cluster_limit_, memory, (pool_heaps_.size() * POOL_HEAP_TILES * POOL_TILE_BYTES) >> 20,
+        (FreePoolTiles() * POOL_TILE_BYTES) >> 20, used(free_set_units_, SET_POOL_BYTES / 16),
+        used(free_templates_, clusters_ ? TEMPLATE_POOL_BYTES / template_bytes_ : 0), placed_written_,
+        100.0 * static_cast<double>(placed_written_) / static_cast<double>(std::max(placed_limit_, 1u)), placed_limit_, placed_capacity_,
+        video.CurrentUsage >> 20, video.Budget >> 20);
+  }
+
   [[nodiscard]] std::string Status() const {
     // The GPU times right after the label: the bridge's line holds 255 characters, a battle's counts run past them.
     const size_t label = status_.find("): ");
@@ -2744,6 +2882,32 @@ class RtScene12 {
   // behind): main.cpp keeps the scene until Idle instead of freeing it under that work (the destructor's wait would end
   // the helper), and does not count it as a failed request.
   [[nodiscard]] bool TimedOut() const { return timed_out_; }
+#if defined(RENODX_RRG)
+  // Once, before the first Initialize (null: a card without it). It outlives the scene.
+  void UseRayRegeneration(RrgLibrary* library) { rrg_library_ = library; }
+  // Whether the next trace's sun and AO come from it as far as is known now (main.cpp's AoDenoisingOf). From any thread.
+  [[nodiscard]] bool RayRegenerationShows() const { return rrg_trace_shows_; }
+  // This scene is lost (Lost, TimedOut), no request in flight: its library is told when a dispatch of AMD's was in the work that
+  // failed or never ended. The device, for its DropDevice after this object's end.
+  ID3D12Device* TellRayRegenerationLost() {
+    if (rrg_library_ == nullptr) return device_.Get();
+    const uint64_t done = (timed_out_ ? stall_.completed : rrg_fence_seen_);
+    bool dispatch_lost = false;
+    bool first_frame_lost = false;
+    for (const RrgHost& host : rrg_hosts_) {
+      if (!host.context) continue;
+      dispatch_lost = dispatch_lost || host.context->LastDispatch() > done;
+      first_frame_lost = first_frame_lost || host.context->LastFirstFrame() > done;
+    }
+    if (dispatch_lost) {
+      const HRESULT reason = RemovedReason();
+      rrg_library_->SceneLost(device_.Get(),
+                              (FAILED(reason) ? "the graphics card was reset" : (timed_out_ ? "the graphics card stood still" : "a request could not be recorded")),
+                              first_frame_lost, static_cast<uint32_t>(reason), FAILED(reason) || !timed_out_);
+    }
+    return device_.Get();
+  }
+#endif
   // The last wait that timed out: this queue's fence then and the value it waited for.
   struct Stall {
     uint64_t completed = 0;
@@ -2855,6 +3019,11 @@ class RtScene12 {
     if (const std::string messages = DrainMessages(); !messages.empty()) {
       reports += (reports.empty() ? "" : "\n") + messages;
     }
+#if defined(RENODX_RRG)
+    if (rrg_library_ != nullptr) {
+      for (const std::string& line : rrg_library_->TakeReport()) reports += (reports.empty() ? "[TW ray tracing] " : "\n[TW ray tracing] ") + line;
+    }
+#endif
     if (TestBuffers()) {
       reports += std::format("{}[TW ray tracing] Test: {} buffers made since the last report.", (reports.empty() ? "" : "\n"),
                              buffers_made_.exchange(0, std::memory_order_relaxed));
@@ -3461,6 +3630,10 @@ class RtScene12 {
     recorded("placed_capacity", &recorded_capacity);
     recorded("cluster_room", &recorded_room);
     recorded("built_limit", &recorded_built);
+    if (recorded_room > TestClusterLimit()) {
+      recorded_room = TestClusterLimit();
+      recorded_built = std::min(recorded_built, recorded_room / 4);
+    }
     if (recorded_clusters != clusters_ || recorded_dxr12 != dxr12_ || recorded_template_bytes != template_bytes_ || recorded_uvs != dynamic_uvs_) {
       *why = std::format("recorded on another device: Mega Geometry {} / {}, DXR 1.2 {} / {}, template bytes {} / {}, alpha-tested corners {} / {} (recording / here)",
                          recorded_clusters, clusters_, recorded_dxr12, dxr12_, recorded_template_bytes, template_bytes_, recorded_uvs, dynamic_uvs_);
@@ -3549,6 +3722,13 @@ class RtScene12 {
       if (recorded_bytes != value.size()) {
         layout_report += (layout_report.empty() ? "; not recorded, start at their first value: " : ", ") + recording::FirstValueText(name, value, recorded_bytes);
       }
+    }
+    // The room as it was made above, its limit never past what this scene reserved: the recording's numbers over a smaller room
+    // would build clusters into tiles never mapped.
+    if (clusters_) {
+      cluster_room_ = recorded_room;
+      built_limit_ = recorded_built;
+      cluster_limit_ = std::min({cluster_limit_, TestClusterLimit(), tiled_pools_ ? cluster_reserved_ : UINT32_MAX});
     }
     if (!unread.empty()) {
       layout_report += "; recorded, not read by this helper: " + unread;
@@ -4116,6 +4296,65 @@ class RtScene12 {
         *why = "a cluster set's micromaps could not be built";
       }
     }
+    // RENODX_TW_PLAY_POSES=<file> (test\tw_recut writes it): the sets' first poses, which a recording does not hold: for each its key
+    // (8 bytes), its vertices (4), 0 (4) and their places in its block's order (12 each). They go into set_pool_ at units of their own (a
+    // set freed in the play leaves its pose there) before the templates read them. A corner not known has x NaN, y and z 0 [DXR
+    // Raytracing2.md:263: a NaN x takes the vertex out, a NaN y or z beside a good x is undefined]. RENODX_TW_TEST_TEMPLATE_HINT: 0 the
+    // poses are put there, the templates not told; nan every third corner not known; check what the templates were told to read is
+    // compared with the file's.
+    std::array<wchar_t, 8> hint_value = {};
+    GetEnvironmentVariableW(L"RENODX_TW_TEST_TEMPLATE_HINT", hint_value.data(), static_cast<DWORD>(hint_value.size()));
+    const std::wstring_view hint = hint_value.data();
+    std::unordered_map<uint64_t, std::vector<std::array<float, 3>>> play_poses;  // by the set's key
+    if (std::array<wchar_t, 1024> poses_file = {};
+        list != nullptr && why->empty() && GetEnvironmentVariableW(L"RENODX_TW_PLAY_POSES", poses_file.data(), static_cast<DWORD>(poses_file.size())) != 0) {
+      std::ifstream file(poses_file.data(), std::ios::binary);
+      const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+      ComPtr<ID3D12Resource> upload =
+          LoadBuffer(std::max<uint64_t>(bytes.size(), 256), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, LOAD_LIST);
+      char* mapped = nullptr;
+      if (bytes.empty() || !upload || FAILED(upload->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
+        *why = "RENODX_TW_PLAY_POSES: no such file, or no memory for it";
+      }
+      const auto to_copy = Transition(set_pool_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+      list->ResourceBarrier(1, &to_copy);
+      for (size_t at = 0; why->empty() && at < bytes.size();) {
+        uint64_t key = 0;
+        uint32_t vertices = 0;
+        const bool headed = bytes.size() - at >= 16;
+        if (headed) {
+          std::memcpy(&key, bytes.data() + at, sizeof(key));
+          std::memcpy(&vertices, bytes.data() + at + sizeof(key), sizeof(vertices));
+          at += 16;
+        }
+        const auto found = sets_.find(key);
+        const uint64_t pose_bytes = uint64_t{vertices} * 12;
+        uint32_t offset = 0;
+        if (!headed || found == sets_.end() || found->second.vertices != vertices || bytes.size() - at < pose_bytes) {
+          *why = std::format("RENODX_TW_PLAY_POSES: set {:016X} with {} vertices is not in this recording, or the file ends early", key, vertices);
+        } else if (!free_set_units_.Take(static_cast<uint32_t>(Align(pose_bytes, 16) / 16), &offset)) {
+          *why = "RENODX_TW_PLAY_POSES: no room in the sets' pool";
+        } else {
+          std::vector<std::array<float, 3>>& pose = play_poses[key];
+          pose.resize(vertices);
+          std::memcpy(pose.data(), bytes.data() + at, pose_bytes);
+          for (size_t corner = 0; corner < pose.size(); ++corner) {
+            if ((hint == L"nan" && corner % 3 == 0) || !std::ranges::all_of(pose[corner], [](float value) { return std::isfinite(value); })) {
+              pose[corner] = {std::numeric_limits<float>::quiet_NaN(), 0.f, 0.f};
+            }
+          }
+          std::memcpy(mapped + at, pose.data(), pose_bytes);
+          list->CopyBufferRegion(set_pool_.Get(), uint64_t{offset} * 16, upload.Get(), at, pose_bytes);
+          found->second.positions = ((hint == L"0") ? UINT64_MAX : uint64_t{offset} * 16);
+          at += pose_bytes;
+        }
+      }
+      const auto copied = Transition(set_pool_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      list->ResourceBarrier(1, &copied);
+      uploads.push_back(std::move(upload));
+      slow_report_ += std::format("{}[TW ray tracing] Test: first poses for {} of the recording's {} cluster sets{}.", slow_report_.empty() ? "" : "\n",
+                                  play_poses.size(), sets_.size(), (hint == L"0") ? ", the templates not told" : "");
+    }
 #if defined(RENODX_NVAPI_CLUSTERS)
     // The sets' templates at their recorded places, built as Record builds them (its arguments' fields; TEMPLATE_BUILDS
     // a list, from the first slot's upload before any request), after their micromaps. Templates off (R-058): none (routing
@@ -4127,6 +4366,14 @@ class RtScene12 {
           reinterpret_cast<NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS*>(upload_slot.compact_data + COMPACT_TEMPLATE_ARGS_OFFSET);
       auto* template_destinations = reinterpret_cast<uint64_t*>(upload_slot.compact_data + COMPACT_TEMPLATE_DESTINATIONS_OFFSET);
       uint32_t template_builds = 0;
+      // What each template was told to read (RENODX_TW_TEST_TEMPLATE_HINT=check).
+      struct ToldPose {
+        D3D12_GPU_VIRTUAL_ADDRESS places = 0;
+        uint32_t stride = 0;
+        uint32_t vertices = 0;
+        const std::array<float, 3>* file = nullptr;
+      };
+      std::vector<ToldPose> told;
       const auto build_templates = [&] {
         std::memcpy(upload_slot.compact_data + COMPACT_TEMPLATE_COUNT_OFFSET, &template_builds, sizeof(template_builds));
         const auto to_copy = Transition(template_destinations_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -4141,7 +4388,7 @@ class RtScene12 {
             .batchResultData = 0,
             .batchScratchData = cluster_scratch_->GetGPUVirtualAddress(),
             .destinationAddressArray = {.StartAddress = template_destinations_->GetGPUVirtualAddress(), .StrideInBytes = 8},
-            .resultSizeArray = {},
+            .resultSizeArray = ClusterSizes(cluster_sizes_room_),
             .indirectArgArray = {.StartAddress = upload + COMPACT_TEMPLATE_ARGS_OFFSET,
                                  .StrideInBytes = sizeof(NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS)},
             .indirectArgCount = upload + COMPACT_TEMPLATE_COUNT_OFFSET,
@@ -4150,11 +4397,18 @@ class RtScene12 {
             .version = NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS_VER, .pDesc = &templates_desc};
         const NvAPI_Status built = NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation(list, &templates_params);
         list->ResourceBarrier(1, &uav_barrier);
-        template_builds = 0;
         if (built != NVAPI_OK) {
           *why = std::format("the sets' templates could not be built (NvAPI {})", static_cast<int>(built));
         }
-        return built == NVAPI_OK && flush();
+        if (cluster_sizes_) {
+          CopyClusterSizes(list, &upload_slot, {.templates = template_builds});
+        }
+        template_builds = 0;
+        const bool done = built == NVAPI_OK && flush();
+        if (done) {
+          ReadClusterSizes(&upload_slot);
+        }
+        return done;
       };
       for (const auto& [key, set] : sets_) {
         if (set.template_first == UINT32_MAX) continue;
@@ -4171,8 +4425,10 @@ class RtScene12 {
                   set.template_masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
                                       : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
               .indexBufferStride = 1,
+              .vertexBufferStride = static_cast<NvU16>((set.positions != UINT64_MAX) ? 12 : 0),
               .geometryIndexAndFlagsBufferStride = 4,
               .indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3),
+              .vertexBuffer = (set.positions != UINT64_MAX) ? set_pool_->GetGPUVirtualAddress() + set.positions + (uint64_t{desc_vertex} * 12) : 0,
               .geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress(),
           };
           if (set.micromaps) {
@@ -4181,12 +4437,46 @@ class RtScene12 {
             arg.opacityMicromapArray = set.micromaps->GetGPUVirtualAddress();
             arg.opacityMicromapIndexBuffer = set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices + (uint64_t{desc_triangle} * 4);
           }
+          if (hint == L"check" && arg.vertexBuffer != 0) {
+            told.push_back({.places = arg.vertexBuffer, .stride = arg.vertexBufferStride, .vertices = desc_vertices, .file = play_poses.at(key).data() + desc_vertex});
+          }
           template_args[template_builds] = arg;
           template_destinations[template_builds] = templates_->GetGPUVirtualAddress() + (uint64_t{set.template_first + cluster} * template_bytes_);
           ++template_builds;
         }
       }
       if (template_builds != 0 && why->empty()) build_templates();
+      // Each told corner as the card finds it in set_pool_, bit for bit the file's: a wrong pose changes no hit, so no picture shows it.
+      if (hint == L"check" && why->empty() && list != nullptr) {
+        constexpr uint64_t POOL_BYTES = uint64_t{SET_POOL_BYTES} + 16;
+        const ComPtr<ID3D12Resource> readback = Buffer(POOL_BYTES, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+        uint8_t* pool = nullptr;
+        if (readback) {
+          const auto to_read = Transition(set_pool_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+          list->ResourceBarrier(1, &to_read);
+          list->CopyBufferRegion(readback.Get(), 0, set_pool_.Get(), 0, POOL_BYTES);
+          const auto read = Transition(set_pool_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          list->ResourceBarrier(1, &read);
+        }
+        if (!readback || !flush() || FAILED(readback->Map(0, nullptr, reinterpret_cast<void**>(&pool)))) {
+          *why = "RENODX_TW_TEST_TEMPLATE_HINT=check: the sets' pool could not be read back";
+        } else {
+          uint64_t corners = 0;
+          uint64_t wrong = 0;
+          for (const ToldPose& pose : told) {
+            for (uint32_t corner = 0; corner < pose.vertices; ++corner) {
+              const uint64_t at = pose.places - set_pool_->GetGPUVirtualAddress() + (uint64_t{corner} * pose.stride);
+              wrong += (at + 12 > POOL_BYTES || std::memcmp(pool + at, pose.file + corner, 12) != 0) ? 1u : 0u;
+              ++corners;
+            }
+          }
+          const std::string checked = std::format("the templates' first poses: {} templates, {} corners, {} wrong", told.size(), corners, wrong);
+          slow_report_ += std::format("{}[TW ray tracing] Test: {}.", slow_report_.empty() ? "" : "\n", checked);
+          if (corners == 0 || wrong != 0) {
+            *why = std::format("RENODX_TW_TEST_TEMPLATE_HINT=check FAIL: {}", checked);
+          }
+        }
+      }
     }
 #endif
     PlayStamp("sets queued");
@@ -4676,6 +4966,10 @@ class RtScene12 {
     }
     const std::string loaded_report = *report;
     const auto [first_frame, last_frame] = PlaybackFrames();
+    // RENODX_TW_PLAY_SPECULAR_ALBEDO=<0 to 255> (tests): the specular albedo guide, one grey, in a take without it (PlantSpecularAlbedo).
+    std::optional<uint32_t> specular_albedo;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_SPECULAR_ALBEDO", &specular_albedo, report)) return false;
+    if (specular_albedo.has_value() && !PlantSpecularAlbedo(*specular_albedo, report)) return false;
     // RENODX_TW_PLAY_TRACE_FLAGS / RENODX_TW_PLAY_PATH_FLAGS / RENODX_TW_PLAY_DI_FLAGS / RENODX_TW_PLAY_RESTIR_FLAGS /
     // RENODX_TW_PLAY_REFLECTION_FLAGS / RENODX_TW_PLAY_SCENE_FLAGS=<set>[,<clear>] (tests; 0x for hex): every request's
     // rt_flags / rt_path_flags / rt_di_flags / rt_restir_flags / rt_reflection_flags / rt_scene_flags with `clear`'s bits off, then `set`'s on, as the addon's settings
@@ -6106,7 +6400,8 @@ class RtScene12 {
       profile_ << "request,frame,kind,cpu_wait_ms,cpu_record_ms,cpu_submit_ms,dynamic_mtriangles,terrain_mtriangles,grass_mtriangles,"
                   "drawn_grass,clusters,templated,compact_draws,sets,new_sets,template_builds,meshes,new_blases,micromaps_built,micromaps_waiting,"
                   "instances,placed,cluster_room,static_blas_mb,gpu_scene_ms,gpu_clusters_ms,gpu_tlas_ms,gpu_trace_ms,gpu_paths_ms,"
-                  "gpu_a_ms,gpu_b_ms,gpu_c_ms,gpu_d_ms,gpu_bakes,gpu_bakes_ms,cpu_record_parts\n";
+                  "gpu_a_ms,gpu_b_ms,gpu_c_ms,gpu_d_ms,gpu_bakes,gpu_bakes_ms,cpu_record_parts,"
+                  "asked_mtriangles,missing_mtriangles,asked_mcorners,missing_mcorners,missing_clusters,missing_draws,need_mb,held_mb,video_mb\n";
     }
     profiling_ = profiling;
     details_ = profiling || (shared.rt_flags & dlaa_bridge::RT_DETAILS) != 0;
@@ -6280,6 +6575,12 @@ class RtScene12 {
       if (slot.sun_data[3] != 0.f) {
         sun_toward_ = {slot.sun_data[0], slot.sun_data[1], slot.sun_data[2]};
       }
+#if defined(RENODX_RRG)
+      // Texel 2: the sun's light where the add-on knows it (w), AMD's `emission`.
+      if (std::exchange(slot.sun_light_copied, false) && slot.sun_data[11] != 0.f) {
+        rrg_sun_light_ = {slot.sun_data[8], slot.sun_data[9], slot.sun_data[10]};
+      }
+#endif
     }
 #endif
     // R-062's census: each tile's list size (its bytes not NO_LIGHT, rt_light_tiles.hlsli TileList: the first TILE_LIGHTS
@@ -6308,6 +6609,11 @@ class RtScene12 {
       }
     }
     // (Not after a timed-out wait: the GPU may still write them.)
+#if defined(RENODX_NVAPI_CLUSTERS)
+    if (!timed_out_) {
+      ReadClusterSizes(&slot);
+    }
+#endif
     if (!slot.capture_keys.empty() && !timed_out_) {
       const uint32_t* found = slot.left_out_data;
       left_out_.far_off += found[0];
@@ -6337,6 +6643,9 @@ class RtScene12 {
       WaitFor(own_value_);
     }
     const uint64_t completed = own_fence_->GetCompletedValue();
+#if defined(RENODX_RRG)
+    SeeFence();
+#endif
     // The newest finished trace's placed instances (after the lock step's wait: the last trace's there, as before R-948).
     TakePlacedCount(completed);
 #if defined(TRACE_WAIT_OFF)
@@ -6430,6 +6739,11 @@ class RtScene12 {
     }
     slot.value = own_value_;
     trace_value_ = own_value_;
+#if defined(RENODX_RRG)
+    EndRrg(RrgPlaceKind::TRACE);
+    const std::unique_ptr<RrgContext>& rrg_context = rrg_hosts_[static_cast<size_t>(RrgPlaceKind::TRACE)].context;
+    rrg_trace_shows_ = rrg_context && rrg_context->State() == RrgState::SHOWN;
+#endif
 #if defined(RENODX_RTXDI_DI)
     // The DI record is of a list that runs (d_s8h_1207 10.3 d): its fence value, or no record.
     if (recorded) {
@@ -6463,6 +6777,9 @@ class RtScene12 {
         part.assign(pass, pass + std::wcslen(pass));
         part_start = marked;
       }
+    }
+    if (profiling_ && recorded) {
+      slot.profile_need = profile_need_;
     }
     slot.profile = profiling_ ? std::format("{},{},trace,{:.3f},{:.3f},{:.3f}{}", own_value_, shared.rt_frame, CpuMs(cpu_start, cpu_waited),
                                             CpuMs(cpu_waited, cpu_recorded), CpuMs(submit_start, submit_end),
@@ -6502,6 +6819,9 @@ class RtScene12 {
     next_slot_ = (next_slot_ + 1) % SLOTS;
     LARGE_INTEGER cpu_start;
     QueryPerformanceCounter(&cpu_start);
+#if defined(RENODX_RRG)
+    SeeFence();
+#endif
     WaitFor(slot.value);
     LARGE_INTEGER cpu_waited;
     QueryPerformanceCounter(&cpu_waited);
@@ -6675,6 +6995,59 @@ class RtScene12 {
       // neither: where one is refused the own history and filter clean both.
       bool nrd_light = false;
       bool nrd_light_ran = false;
+      // AMD FSR Ray Regeneration (R-2413), as in Record: `rrg_runs`, it denoises this request's light, unseen beside NRD or
+      // (`rrg_shows`) in its place.
+      [[maybe_unused]] uint32_t rrg_signals = 0;
+      bool rrg_runs = false;
+      bool rrg_shows = false;
+      [[maybe_unused]] float rrg_first_range = bounce_range;  // the Light Bounce's rays' reach, what a miss counts in their hit distance
+#if defined(RENODX_RRG)
+      ID3D12Resource* rrg_light = nullptr;  // the reflections' raw light: NRD's input where there is one, else a texture of its own
+      if (rrg_library_ != nullptr) {
+        const RrgPlaceKind place = (reflections ? RrgPlaceKind::REFLECT : RrgPlaceKind::BOUNCE);
+        if (reflections) {
+          rrg_squared_lobe_ = (requested & dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE) != 0;
+        }
+        // The specular occlusion with the game's environment in the rays' light alone, as NRD's: without it no pixel is marked as
+        // left out, and the occlusion would be lost (rt_rrg_constants.h).
+        rrg_signals = (reflections ? (((requested & dlaa_bridge::RT_REFLECTIONS) != 0 ? RRG_SIGNAL_INDIRECT_SPECULAR : 0u)
+                                      | ((environment && (requested & dlaa_bridge::RT_SPECULAR_OCCLUSION) != 0) ? RRG_SIGNAL_SPECULAR_OCCLUSION : 0u))
+                                   : RRG_SIGNAL_INDIRECT_DIFFUSE);
+        // The unified mode's light is not its yet.
+        const bool unified = (restir_flags & (dlaa_bridge::RT_RESTIR_UNIFIED | dlaa_bridge::RT_RESTIR_UNIFIED_HYBRID)) == dlaa_bridge::RT_RESTIR_UNIFIED;
+        const RrgDecision decision = BeginRrg(
+            place, shared, version,
+            {.asked = (requested & dlaa_bridge::RT_PATH_NRD) != 0 && rrg_signals != 0 && !raw && !unified && (path_traced || reflections || bounce_far_pipeline_),
+             .on_nrd = !guide_normals_ || !guide_specular_albedo_ || version < 8 || shared.rt_guides == 0,
+             .cut = reflections && nrd_reflections_whole_.has_value() && *nrd_reflections_whole_ != environment,  // the light's form (below)
+             .size = (reflections ? std::array{shared.rt_width, shared.rt_height} : std::array{shared.rt_bounce_width, shared.rt_bounce_height}),
+             .signals = rrg_signals});
+        rrg_runs = decision.dispatch;
+        rrg_shows = decision.show;
+        if (rrg_runs && reflections && (rrg_signals & RRG_SIGNAL_INDIRECT_SPECULAR) != 0 && !nrd_reflections_.denoiser && !rrg_reflect_light_) {
+          // Every list that names the descriptor is done first: one table serves all slots.
+          if (WaitFor(own_value_) && Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &rrg_reflect_light_)) {
+            Written(rrg_reflect_light_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_REFLECT_SIGNAL);
+          } else {
+            rrg_runs = false;
+            rrg_shows = false;
+          }
+        }
+        if (rrg_runs && !reflections && !nrd_bounce_hit_distance_) {
+          if (Texture(DXGI_FORMAT_R16_FLOAT, &nrd_bounce_hit_distance_)) {
+            Written(nrd_bounce_hit_distance_.Get(), DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
+          } else {
+            rrg_runs = false;
+            rrg_shows = false;
+          }
+        }
+        // White noise for the occlusion's rays too [denoising.md:944-955]: without the blue noise masks (t17) they take it
+        // (rt_path.hlsli OcclusionNoise). While the trace is AMD's as well: NRD SIGMA's needs the masks.
+        if (reflections) {
+          SetRrgWhiteNoise(rrg_runs && (rrg_signals & RRG_SIGNAL_SPECULAR_OCCLUSION) != 0 && rrg_trace_runs_);
+        }
+      }
+#endif
 #if defined(RENODX_NRD)
       NrdSignal* nrd_signal = nullptr;
       NrdSignal* nrd_occlusion = nullptr;
@@ -6715,8 +7088,13 @@ class RtScene12 {
                                     {RT_NRD_FINISH_BOUNCE, sizeof(RT_NRD_FINISH_BOUNCE)}, shared.rt_bounce_width, shared.rt_bounce_height, TEXTURES, frame);
         return made ? &nrd_bounce_ : nullptr;
       };
-      if ((requested & dlaa_bridge::RT_PATH_NRD) != 0) {
+      // Made for this request, but not while AMD draws it, unless its dispatch fails (below).
+      const auto make_nrd = [&] {
         if (reflections) {
+#if defined(RENODX_RRG)
+          // Its input takes the place of the light's own texture in the table (WaitFor: as there).
+          if (rrg_reflect_light_ && !nrd_reflections_.denoiser && !WaitFor(own_value_)) return;
+#endif
           static constexpr std::array<NrdTexture, 4> TEXTURES = {{
               {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_REFLECT_VIEW_Z},
               {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_REFLECT_NORMAL_ROUGHNESS},
@@ -6748,6 +7126,11 @@ class RtScene12 {
             nrd_signal = (light_asked ? &nrd_reflections_ : nullptr);
             nrd_occlusion = (occlusion_asked ? &nrd_specular_occlusion_ : nullptr);
           }
+#if defined(RENODX_RRG)
+          if (rrg_reflect_light_ && nrd_reflections_.denoiser) {
+            releases_.push_back({.value = own_value_ + 1, .resource = std::move(rrg_reflect_light_)});
+          }
+#endif
         } else {
           if (!nrd_bounce_hit_distance_ && Texture(DXGI_FORMAT_R16_FLOAT, &nrd_bounce_hit_distance_)) {
             Written(nrd_bounce_hit_distance_.Get(), DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
@@ -6762,7 +7145,8 @@ class RtScene12 {
             nrd_lights_frame_ = frame;
           }
           lights_carried = nrd_lights_frame_ != UINT32_MAX && nrd_lights_frame_ + HISTORY_FRAMES >= frame;
-          bounce_sh = path_traced && !lights_carried && guide_normals_ && version >= 8 && shared.rt_guides != 0 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_BOUNCE_SH) != 0
+          // AMD's rays leave no direction (the paths' own builds, below).
+          bounce_sh = path_traced && !rrg_runs && !lights_carried && guide_normals_ && version >= 8 && shared.rt_guides != 0 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_BOUNCE_SH) != 0
                       && shared.rt_bounce_scale > 1 && nrd_direction_written_ && !nrd_bounce_sh_.failed;
           if (NrdSignal& other = (bounce_sh ? nrd_bounce_ : nrd_bounce_sh_); other.denoiser && WaitFor(own_value_)) {
             other.denoiser.reset();
@@ -6777,18 +7161,39 @@ class RtScene12 {
           }
         }
         nrd_light = nrd_signal != nullptr || nrd_occlusion != nullptr;
+      };
+      if ((requested & dlaa_bridge::RT_PATH_NRD) != 0 && !rrg_shows) {
+        make_nrd();
       }
 #endif
+#if defined(RENODX_RRG)
+      if (rrg_runs && reflections && (rrg_signals & RRG_SIGNAL_INDIRECT_SPECULAR) != 0) {
+        rrg_light = (nrd_reflections_.denoiser ? nrd_reflections_.denoiser->Added(nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST) : rrg_reflect_light_.Get());
+      }
+      // The textures NRD's release leaves to AMD, once neither draws these requests.
+      if (rrg_library_ != nullptr && !nrd_light && !rrg_runs) {
+        if (reflections && rrg_reflect_light_ && WaitFor(own_value_)) {
+          rrg_reflect_light_.Reset();
+          Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_REFLECT_SIGNAL);
+        }
+        if (!reflections && nrd_bounce_hit_distance_ && !nrd_bounce_.denoiser && !nrd_bounce_sh_.denoiser && WaitFor(own_value_)) {
+          nrd_bounce_hit_distance_.Reset();
+          Written(nullptr, DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
+        }
+      }
+#endif
+      // What this request's rays are traced for: NRD or AMD's.
+      bool denoised_light = nrd_light || rrg_runs;
       // The pass's outputs are this frame's samples: no own history before them, no filter after (PATH_REFLECT_WHOLE). Ray
       // Reconstruction's, or with the environment NRD's; without memory for the history too (raw samples: said once, below).
-      const bool history_refused = reflections && !rr_sole_denoiser && !(environment && nrd_light) && !EnsureHistory(HISTORY_SPECULAR, frame);
-      const bool whole_outputs = reflections && (rr_sole_denoiser || (environment && nrd_light) || history_refused);
+      const bool history_refused = reflections && !rr_sole_denoiser && !(environment && denoised_light) && !EnsureHistory(HISTORY_SPECULAR, frame);
+      const bool whole_outputs = reflections && (rr_sole_denoiser || (environment && denoised_light) || history_refused);
       // NRD's hit distances' constant part in world units, both ends' (0 without NRD: that word is 0 as before).
       const float units_per_metre = UnitsPerMetre(shared, version);
-      const float nrd_reach = nrd_light ? NRD_HIT_DISTANCE_METRES * units_per_metre : 0.f;
+      const float nrd_reach = denoised_light ? NRD_HIT_DISTANCE_METRES * units_per_metre : 0.f;
       const std::array<uint32_t, 12> settings = {
           frame,
-          ((!reflections && nrd_light) ? TRACE_NRD_BOUNCE : 0u) | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u),
+          ((!reflections && denoised_light) ? TRACE_NRD_BOUNCE : 0u) | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u),
           std::bit_cast<uint32_t>(bounce_range),
           std::clamp(shared.rt_bounce_rays, 1u, 32u),
           shared.rt_width,
@@ -6842,7 +7247,7 @@ class RtScene12 {
       // REBLUR's IN_MV, surface motion with the objects' [NV: NRD README.md:437-442]: the reflections' REBLUR is over the
       // render pixels (NrdMotion's texture). No motion this frame: none to Run, the camera's alone (a zero texture would pin
       // the history to the screen).
-      ID3D12Resource* const render_motion = (nrd_light ? NrdMotion(shared) : nullptr);
+      ID3D12Resource* const render_motion = (denoised_light ? NrdMotion(shared) : nullptr);
       ID3D12Resource* nrd_motion = (reflections ? render_motion : nullptr);
       if (nrd_motion != nullptr) {
         textures.emplace_back(render_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -6894,6 +7299,12 @@ class RtScene12 {
         device_->CreateShaderResourceView(gi_motion, nullptr, Descriptor(RENDER_MOTION));
         bounce_motion_views_[0] = gi_motion;
       }
+#if defined(RENODX_RRG)
+      if (ID3D12Resource* const moved = (rrg_runs ? NrdMotion(shared) : nullptr);
+          moved != nullptr && std::ranges::find(textures, moved, &std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>::first) == textures.end()) {
+        textures.emplace_back(moved, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      }
+#endif
       std::vector<D3D12_RESOURCE_BARRIER> barriers;
       for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
@@ -6902,12 +7313,24 @@ class RtScene12 {
         if (signal != nullptr) signal->denoiser->ToWritten(list);
       }
 #endif
+#if defined(RENODX_RRG)
+      // The rays write into NRD's input while it is kept, whoever draws.
+      if (rrg_light != nullptr && nrd_signal == nullptr && nrd_reflections_.denoiser) {
+        nrd_reflections_.denoiser->ToWritten(list);
+      }
+#endif
 
+      ID3D12PipelineState* bounce_pipeline = bounce_pipeline_.Get();
+#if defined(RENODX_RRG)
+      if (rrg_runs) {
+        bounce_pipeline = bounce_far_pipeline_.Get();
+      }
+#endif
       if (!uses_paths) {
         Mark(list, L"bounce");
         std::memcpy(slot.paths_data + offsetof(PathConstants, eye), &eye_, sizeof(eye_));  // all rt_bounce reads of b3
         list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
-        list->SetPipelineState(bounce_pipeline_.Get());
+        list->SetPipelineState(bounce_pipeline);
         list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         for (const size_t part : {size_t{0}, size_t{1}, size_t{2}}) ProfileStamp(list, slot_index, part);
       } else {
@@ -7035,7 +7458,7 @@ class RtScene12 {
         if (reflections && (requested & dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE) != 0) flags |= PATH_SQUARED_LOBE;
         if (reflections && (requested & dlaa_bridge::RT_REFLECTIONS_FOG) != 0) flags |= PATH_REFLECT_FOG;
         if (reflections && !whole_outputs && (requested & dlaa_bridge::RT_REFLECTIONS_STEADY) != 0) flags |= PATH_REFLECT_STEADY;
-        if (nrd_light) flags |= PATH_NRD;
+        if (denoised_light) flags |= PATH_NRD;
         if (reflections && !whole_outputs && specular_history_valid_ && specular_frame_ + 1 == frame) flags |= PATH_SPECULAR_HISTORY;
         // Reflection Reuse from ReSTIR GI (v19): this frame's reservoirs (the Light Bounce's request before this one used set
         // reuse_parity_ then and turned it).
@@ -8416,7 +8839,9 @@ class RtScene12 {
         const SerPaths* ser_paths = std::addressof(path_ser_);
 #if defined(RENODX_NRD)
         // NRD's Light Bounce takes the paths' NRD builds (with SER its own library alone: not made, their compute twins).
-        const bool nrd_paths = nrd_light && !unified_gi && !test_rows;
+        // Not beside AMD, which takes a ray's own distance: theirs ends at REBLUR's normalization, a few metres, a miss's too
+        // (rt_path.hlsli NRD_HIT_CLAMP). The own builds' ends at the rays' reach.
+        const bool nrd_paths = nrd_light && !rrg_runs && !unified_gi && !test_rows;
         if (nrd_paths) {
           ser_paths = std::addressof(nrd_path_ser_);
         }
@@ -8472,6 +8897,7 @@ class RtScene12 {
             bounce_sh = false;
             nrd_signal = (WaitFor(own_value_) ? bounce_denoiser(false) : nullptr);
             nrd_light = nrd_signal != nullptr;
+            denoised_light = nrd_light;
             if (nrd_light) {
               nrd_signal->denoiser->ToWritten(list);
             }
@@ -8564,7 +8990,7 @@ class RtScene12 {
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (fills_cache) {
           Mark(list, L"bounce");
-          list->SetPipelineState(bounce_pipeline_.Get());
+          list->SetPipelineState(bounce_pipeline);
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         }
         if (sky_written) {
@@ -9032,7 +9458,60 @@ class RtScene12 {
 #endif
         std::swap(to_previous.Transition.StateBefore, to_previous.Transition.StateAfter);
         list->ResourceBarrier(1, &to_previous);
+        rrg_first_range = (((constants.flags & PATH_AMBIENT) != 0) ? std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range);
       }
+#if defined(RENODX_RRG)
+      // Before NRD's: the reflections' front packs their light in place, and the occlusion's finish writes over what AMD reads.
+      if (rrg_runs) {
+        Mark(list, L"AMD Ray Regeneration");
+        const D3D12_RESOURCE_STATES guide_state = (uses_paths ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON);
+        RrgRequest request = RrgRequestOf(shared, version, list, static_cast<UINT>(slot_index), {guide_state, guide_state, guide_state, guide_state},
+                                          D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (reflections) {
+          if (rrg_light != nullptr) {
+            request.inputs[5] = {.resource = rrg_light, .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
+            request.written[0] = {.resource = reflection_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
+          }
+          if ((rrg_signals & RRG_SIGNAL_SPECULAR_OCCLUSION) != 0) {
+            request.inputs[6] = {.resource = specular_.Get(), .format = DXGI_FORMAT_R16_FLOAT};
+            request.written[1] = {.resource = specular_.Get(), .format = DXGI_FORMAT_R16_FLOAT};
+          }
+        } else {
+          request.scale = std::max(shared.rt_bounce_scale, 1u);
+          request.first_range = rrg_first_range;
+          request.inputs[5] = {.resource = bounce_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
+          request.inputs[6] = {.resource = nrd_bounce_hit_distance_.Get(), .format = DXGI_FORMAT_R16_FLOAT};
+          request.written[0] = {.resource = bounce_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
+        }
+        if (!rrg_hosts_[static_cast<size_t>(reflections ? RrgPlaceKind::REFLECT : RrgPlaceKind::BOUNCE)].context->Record(request)) {
+          rrg_runs = false;
+          // NRD draws this request after all: made here where its memory was given back.
+          if (std::exchange(rrg_shows, false)) {
+            make_nrd();
+            for (const NrdSignal* signal : {nrd_signal, nrd_occlusion}) {
+              if (signal != nullptr) signal->denoiser->ToWritten(list);
+            }
+          }
+        }
+        // Its passes left theirs: this list's again.
+        list->SetDescriptorHeaps(1, heaps);
+        list->SetComputeRootSignature(root_signature_.Get());
+        list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
+        list->SetComputeRootShaderResourceView(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(ROOT_SMOKE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot.table->GetGPUVirtualAddress());
+        for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
+          list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
+        }
+        list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);
+        list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(bounce.size()), bounce.data(), 0);
+        if (uses_paths) {
+          list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot.lights->GetGPUVirtualAddress());
+          list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
+        }
+      }
+#endif
 #if defined(RENODX_NRD)
       const uint32_t nrd_width = reflections ? std::max(shared.rt_width, 1u) : shared.rt_bounce_width;
       const uint32_t nrd_height = reflections ? std::max(shared.rt_height, 1u) : shared.rt_bounce_height;
@@ -9043,9 +9522,9 @@ class RtScene12 {
 #if defined(CONTROL_REFLECT_FORM_NO_RESET)
       const bool form_reset = false;
 #else
-      const bool form_reset = reflections && nrd_light && nrd_reflections_whole_.has_value() && *nrd_reflections_whole_ != environment;
+      const bool form_reset = reflections && (nrd_light || rrg_shows) && nrd_reflections_whole_.has_value() && *nrd_reflections_whole_ != environment;
 #endif
-      if (reflections && nrd_light) {
+      if (reflections && (nrd_light || rrg_shows)) {
         nrd_reflections_whole_ = environment;
       }
       if (nrd_light) {
@@ -9117,6 +9596,8 @@ class RtScene12 {
         }
         nrd_light_ran = nrd_light_ran && ran;
       }
+      // The add-on's own filters stay off for a light AMD denoised, as for NRD's.
+      nrd_light_ran = nrd_light_ran || rrg_shows;
       if (!reflections && (requested & dlaa_bridge::RT_PATH_NRD) != 0) {
         // Whether SH mode could take the next request like this one, asked or not (RT_NRD_OFF_BOUNCE_SH): the add-on asks by it.
         const bool sh_possible = nrd_light_ran && path_traced && guide_normals_ && shared.rt_guides != 0 && nrd_direction_written_ && !lights_carried
@@ -9124,7 +9605,7 @@ class RtScene12 {
         if (version >= 40) {
           NoteNrd(dlaa_bridge::RT_NRD_OFF_BOUNCE_SH, sh_possible);
         }
-        const std::string_view form = (!nrd_light_ran ? "off" : (bounce_sh ? "SH mode" : (nrd_direction_written_ ? "NORMAL mode" : "NORMAL mode (no light direction)")));
+        const std::string_view form = (!nrd_light_ran ? "off" : rrg_shows ? "AMD FSR Ray Regeneration in its place" : (bounce_sh ? "SH mode" : (nrd_direction_written_ ? "NORMAL mode" : "NORMAL mode (no light direction)")));
         if (form != nrd_bounce_form_said_) {
           nrd_bounce_form_said_ = form;
           slow_report_ += std::format("{}[TW ray tracing] NRD Light Bounce at frame {}: {}.", (slow_report_.empty() ? "" : "\n"), frame, form);
@@ -9196,6 +9677,9 @@ class RtScene12 {
       WaitFor(own_value_);
     }
     slot.value = own_value_;
+#if defined(RENODX_RRG)
+    EndRrg(reflections ? RrgPlaceKind::REFLECT : RrgPlaceKind::BOUNCE);
+#endif
     LARGE_INTEGER submit_end;
     QueryPerformanceCounter(&submit_end);
 #if defined(NRD_INPUT_HASH)
@@ -9215,6 +9699,9 @@ class RtScene12 {
   // decision, rt_di_flags 0 (no pass; H2's copy still runs), a build without RTXDI. False only when its list could not be
   // recorded or the device is lost.
   bool Di(const dlaa_bridge::Shared& shared) {
+#if defined(RENODX_RRG)
+    SeeFence();
+#endif
     // RT_DI_OK_LIGHTS is this request's alone (set below when its passes ran); the trace's other values stay.
     di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_LIGHTS);
     // The trace's slot when this request recorded a list there (null: nothing to run).
@@ -9445,6 +9932,9 @@ class RtScene12 {
       {D3D12_AUTO_BREADCRUMB_OP_EXECUTEEXTENSIONCOMMAND, "ExtensionCommand"},
   }};
   static constexpr size_t SLOTS = 3;
+#if defined(RENODX_RRG)
+  static_assert(SLOTS <= RrgContext::SLOTS);
+#endif
   // A slot's GPU timestamps: a trace's start, scene, TLAS, end, its clusters' start and end (a paths request's start and
   // end at 4, 5), then the profile's (RT_PROFILE) parts' ends: a trace's sun, AO, local lights (fog after); a paths
   // request's radiance cache (or the Light Bounce's rays), paths, reuse (reflections after).
@@ -9527,7 +10017,7 @@ class RtScene12 {
   // a slot's upload buffer for its draws' table (four uint4 each: rt_compact.cs_6_5.hlsl), then its new sets' data.
   static constexpr uint32_t SET_POOL_BYTES = 64u << 20;
   // Cluster templates (Mega Geometry): an opaque compact draw's clusters instantiated each frame from templates built once
-  // per set (its triangles, no positions), a request's template builds at most (their arguments, 72 bytes each, and
+  // per set (its triangles, its first pose as a hint), a request's template builds at most (their arguments, 72 bytes each, and
   // destinations after the new sets' data), the templates' pool.
   static constexpr uint32_t TEMPLATE_BUILDS = 16384;
   static constexpr uint64_t TEMPLATE_POOL_BYTES = 128ull << 20;  // ~43,000 templates of 3 KB (a battle: ~700 sets)
@@ -9536,7 +10026,7 @@ class RtScene12 {
   static constexpr uint64_t POOL_TILE_BYTES = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
   static constexpr uint32_t POOL_HEAP_TILES = 1024;
   static constexpr uint32_t FIRST_POOL_HEAPS = 5;
-  static constexpr uint64_t POOL_MAP_STEP_BYTES = uint64_t{1} << 20;  // ours: a region grows by 16 tiles at least
+  static constexpr uint64_t POOL_MAP_STEP_BYTES = uint64_t{2} << 20;  // 2 MB [NV: Advanced API Performance, Memory and Resources]
   enum PoolRegionIndex : size_t {
     POOL_VERTICES,
     POOL_STATIC_NORMALS,
@@ -9555,6 +10045,108 @@ class RtScene12 {
     size_t region = 0;  // PoolRegionIndex
     uint64_t end = 0;   // bytes from its base
   };
+  // What a trace request asked for in the rays, what of it is missing there and why, and the memory it needs (R-2542), in the log and
+  // the profile [NV: RTXMG's VRAM window, each pool's use against its room, docs/ClusterLOD.md:206-233; RTX Remix logs a passed limit,
+  // rtx_accel_manager.cpp:1472-1480].
+  struct NeedSum {
+    uint64_t draws = 0;
+    uint64_t triangles = 0;
+    uint64_t corners = 0;  // a compact draw's set's vertices an instance, a capture's 3 a triangle
+    uint64_t clusters = 0;
+
+    NeedSum& operator+=(const NeedSum& other) {
+      draws += other.draws;
+      triangles += other.triangles;
+      corners += other.corners;
+      clusters += other.clusters;
+      return *this;
+    }
+    [[nodiscard]] std::string Text() const {
+      return std::format("{} draws, {:.3f} M triangles, {:.3f} M corners, {} clusters", draws, static_cast<double>(triangles) / 1.0e6,
+                         static_cast<double>(corners) / 1.0e6, clusters);
+    }
+  };
+  static constexpr std::array<std::string_view, 3> NEED_KINDS = {"soldiers", "grass", "the rest"};
+  enum NeedReason : size_t {
+    NEED_NO_SET,
+    NEED_VERTICES,
+    NEED_CLUSTER_ROOM,
+    NEED_CLUSTER_ROOM_MOST,
+    NEED_TRIANGLES,
+    NEED_UVS,
+    NEED_SMOKE_UVS,
+    NEED_STILL_POOLS,
+    NEED_BUILT_ROOM,
+    NEED_REFUSED,
+    NEED_NOT_TRACED,
+  };
+  static constexpr std::array<std::string_view, NEED_NOT_TRACED + 1> NEED_REASONS = {
+      "no set here", "corners past the vertex buffer", "cluster room", "cluster room, its most reached", "triangles", "UVs", "smoke without its UVs",
+      "still meshes' pools", "built room", "a Mega Geometry call refused", "request not traced"};
+  struct SceneNeed {
+    std::array<NeedSum, NEED_KINDS.size()> asked;
+    std::array<NeedSum, NEED_KINDS.size()> missing;
+    // In as clusters, by their cluster BLAS (CLUSTER_BLASES' first three): missing too when Mega Geometry refuses the build.
+    std::array<std::array<NeedSum, NEED_KINDS.size()>, 3> clustered;
+    std::array<NeedSum, NEED_REASONS.size()> why;
+    NeedSum standing;  // swaying draws whose still copy shows in their place: neither in nor missing
+    uint32_t solid_captures = 0;  // no room for their UVs, drawn without their mask
+    uint64_t unposed_clusters = 0;  // asked by draws of sets without a first pose
+    uint32_t compact_draws = 0;
+    uint32_t captures = 0;
+    uint64_t templated_clusters = 0;
+    uint64_t built_clusters = 0;
+    float units_range = 0.f;  // metres, 0: none (cut on the GPU, not counted here)
+    float grass_range = 0.f;
+    float sway_range = 0.f;
+    std::array<PoolWant, 9> pools;
+  };
+  struct NeedPart {
+    std::string_view name;
+    uint64_t need = 0;  // bytes
+    uint64_t held = 0;
+  };
+  // The last request's need and what is held, a pool and a part of Mega Geometry's room each.
+  [[nodiscard]] std::array<NeedPart, 11> NeedParts() const {
+    std::array<NeedPart, 11> parts = {{{"vertices"}, {"normals"}, {"UVs"}, {"positions"}, {"templates"}, {"sets"}, {"CLASes"}, {"cluster scratch"},
+                                       {"cluster addresses"}, {"cluster arguments"}, {"cluster structures"}}};
+    // The pools' static parts and, NO_SHARES or not, the first of the slots' shares: a request's need is every slot's.
+    constexpr size_t NO_SHARES = POOL_REGIONS;
+    constexpr std::array<std::pair<size_t, size_t>, 6> POOLS = {{{POOL_VERTICES, NO_SHARES}, {POOL_STATIC_NORMALS, POOL_DYNAMIC_NORMALS},
+                                                                 {POOL_STATIC_UVS, POOL_DYNAMIC_UVS}, {POOL_STATIC_POSITIONS, POOL_DYNAMIC_POSITIONS},
+                                                                 {POOL_TEMPLATES, NO_SHARES}, {POOL_SETS, NO_SHARES}}};
+    for (size_t index = 0; index < POOLS.size(); ++index) {
+      const auto [whole, shares] = POOLS[index];
+      const auto held = [&](size_t region) { return tiled_pools_ ? pool_regions_[region].mapped : pool_regions_[region].room; };
+      parts[index].held = held(whole);
+      for (size_t slot = 0; shares != NO_SHARES && slot < SLOTS; ++slot) {
+        parts[index].held += held(shares + slot);
+      }
+      for (const auto& [region, end] : need_.pools) {
+        if (region == whole) {
+          parts[index].need += end;
+        } else if (shares != NO_SHARES && region >= shares && region < shares + SLOTS) {
+          parts[index].need += end * SLOTS;
+        }
+      }
+    }
+    if (!clusters_) return parts;
+    const uint64_t clusters = need_.templated_clusters + need_.built_clusters;
+    const uint64_t templated_room = cluster_room_ - built_limit_;
+    parts[6].need = ((templated_room != 0) ? instantiated_bytes_ * need_.templated_clusters / templated_room : 0)
+                    + ((built_limit_ != 0) ? (cluster_room_bytes_[0] - instantiated_bytes_) * need_.built_clusters / built_limit_ : 0);
+    parts[7].need = cluster_room_bytes_[1] * clusters / cluster_room_;
+    parts[8].need = clusters * 8;
+    parts[9].need = (need_.templated_clusters * 32) + (need_.built_clusters * 64);
+    for (size_t index = 0; index < cluster_room_bytes_.size(); ++index) {
+      NeedPart& part = parts[6 + std::min<size_t>(index, 4)];
+      part.held += tiled_pools_ ? pool_regions_[POOL_ROOM + index].mapped : cluster_room_bytes_[index];
+      if (index >= 4) {
+        part.need += cluster_room_bytes_[index] * clusters / cluster_room_;
+      }
+    }
+    return parts;
+  }
   // The static BLASes' pools (BlasPlace): chunks of 32 MB in 256-byte units; a BLAS past 8 MB takes a buffer of its own.
   static constexpr uint64_t BLAS_CHUNK_BYTES = 32ull << 20;
   static constexpr uint32_t BLAS_CHUNK_UNITS = static_cast<uint32_t>(BLAS_CHUNK_BYTES / D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
@@ -9920,6 +10512,8 @@ class RtScene12 {
   static constexpr uint32_t PATH_AO_NRD_PARAMETERS = 128;  // rt_trace.cs_6_5.hlsl, the trace's (the paths' words elsewhere)
   static constexpr uint32_t PATH_AO_SIGNAL = 256;          // rt_trace.cs_6_5.hlsl, the trace's
   static constexpr uint32_t PATH_AO_OPEN_SHARE = 512;      // rt_trace.cs_6_5.hlsl, the trace's
+  static constexpr uint32_t PATH_AO_CHECKERBOARD = 1024;      // rt_trace.cs_6_5.hlsl, the trace's
+  static constexpr uint32_t PATH_AO_CHECKERBOARD_ODD = 2048;  // rt_trace.cs_6_5.hlsl, the trace's
   static constexpr uint32_t PATH_LIGHT = 256;
   static constexpr uint32_t PATH_REUSE = 1024;
   static constexpr uint32_t PATH_REUSE_HISTORY = 2048;
@@ -10320,6 +10914,16 @@ class RtScene12 {
     std::memcpy(data + LIGHT_COUNT_OFFSET, &count, sizeof(count));
   }
 
+  // RENODX_TW_TEST_CLUSTER_SIZES: how many sizes a list wrote: the instantiated clusters' from word 0, those built from triangles after
+  // them, the templates' from word cluster_sizes_room_.
+  struct ClusterSizeCounts {
+    uint32_t templated = 0;
+    uint32_t built = 0;
+    uint32_t templates = 0;
+    bool swayed = false;  // sway_counts_ holds how many of them were kept
+    bool written = false;
+  };
+
   struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList4> list;
@@ -10345,12 +10949,16 @@ class RtScene12 {
     ComPtr<ID3D12Resource> nrd_sampler;  // its request's R-1931 lab sampler constants (b5: BindNrdSampler)
     NrdSamplerConstants* nrd_sampler_data = nullptr;
 #endif
-    std::string profile_parts;  // the profile line's last field (a trace's record by pass)
+    std::string profile_parts;  // the profile line's field after the GPU's (a trace's record by pass)
+    std::string profile_need = std::string(PROFILE_NEEDS - 1, ',');  // and its last ones (a trace's: Record)
     ComPtr<ID3D12Resource> lights;  // its trace's local lights (b4: rt_trace.cs_6_5.hlsl)
     // The scene data pass's garbage left out (far off, stretched parts, stretched others, the first such capture's
     // index), read when the slot comes round, with that request's capture keys.
     ComPtr<ID3D12Resource> left_out;
     ComPtr<ID3D12Resource> left_out_readback;
+    ComPtr<ID3D12Resource> sizes_written;  // RENODX_TW_TEST_CLUSTER_SIZES: cluster_sizes_' words, then sway_counts_' two
+    uint32_t* sizes_data = nullptr;
+    ClusterSizeCounts size_counts;
     uint32_t* left_out_data = nullptr;
     // own_fence_'s value of the trace whose placed instances' counter left_out_readback holds, not read yet (0: none),
     // and the placed instances that trace drew (place_end's slack while the counter is unread).
@@ -10365,6 +10973,9 @@ class RtScene12 {
     ComPtr<ID3D12Resource> sun_readback;
     float* sun_data = nullptr;
     bool sun_copied = false;
+#if defined(RENODX_RRG)
+    bool sun_light_copied = false;  // sun_readback holds the sun texture's three texels, not the first alone
+#endif
 #endif
     // RENODX_TW_PROFILE_LIGHT_TILES (R-062, profile plays only): the local lights' tile lists' rows of a trace, read when
     // the slot comes round; tiles across, down and the rows' pitch in words (tiles_copied[0] 0: none copied).
@@ -10871,6 +11482,7 @@ class RtScene12 {
     uint32_t clusters = 0;
     uint32_t triangles = 0;
     std::vector<std::array<uint32_t, 4>> descs;
+    uint64_t positions = UINT64_MAX;  // its first pose in set_pool_ (bytes; 12 a vertex in the block's order), UINT64_MAX: none
     uint64_t bytes_hash = 0;  // its sent data's HashBytes (0: loaded from a recording)
     uint32_t template_first = UINT32_MAX;
     bool template_masked = false;
@@ -11157,6 +11769,7 @@ class RtScene12 {
   struct PoolTileRun {
     uint32_t first = 0;  // in the buffer
     uint32_t tiles = 0;
+    uint32_t taken = 0;  // of the heaps: whole steps, so that the next run starts on one too
   };
   // The tiles MapPools maps for a region (PoolRegionIndex) up to `end` (bytes from its base): from the first past its
   // mapped prefix to the end in steps of POOL_MAP_STEP_BYTES (a growing share, units coming into view, maps every few
@@ -11168,7 +11781,8 @@ class RtScene12 {
     const uint64_t stepped = std::min(Align(end, POOL_MAP_STEP_BYTES), region.room);
     const uint64_t first = (region.base + region.mapped) / POOL_TILE_BYTES;
     const uint64_t last = (region.base + stepped + POOL_TILE_BYTES - 1) / POOL_TILE_BYTES;
-    return {.first = static_cast<uint32_t>(first), .tiles = static_cast<uint32_t>(last - first)};
+    return {.first = static_cast<uint32_t>(first), .tiles = static_cast<uint32_t>(last - first),
+            .taken = static_cast<uint32_t>(Align(last - first, POOL_MAP_STEP_BYTES / POOL_TILE_BYTES))};
   }
 
   // PKG-F F2: maps each `wanted` region (pool_regions_) up to its end (bytes from its start), the tiles not mapped yet, on
@@ -11188,9 +11802,9 @@ class RtScene12 {
     std::vector<Run> runs;
     uint64_t tiles = 0;
     for (const auto& [index, end] : wanted) {
-      if (const auto [first, count] = PoolTilesFor(index, end); count != 0) {
+      if (const auto [first, count, taken] = PoolTilesFor(index, end); count != 0) {
         runs.push_back({.region = &pool_regions_[index], .first = first, .tiles = count});
-        tiles += count;
+        tiles += taken;
       }
     }
     if (runs.empty()) return true;
@@ -11237,6 +11851,7 @@ class RtScene12 {
       call_tiles = 0;
     };
     for (auto [region, first, count] : runs) {
+      assert(pool_tiles_ % (POOL_MAP_STEP_BYTES / POOL_TILE_BYTES) == 0);
       while (count != 0) {
         const uint64_t heap = pool_tiles_ / POOL_HEAP_TILES;
         const auto at = static_cast<UINT>(pool_tiles_ % POOL_HEAP_TILES);
@@ -11255,6 +11870,12 @@ class RtScene12 {
         count -= piece;
       }
       region->mapped = (uint64_t{first} * POOL_TILE_BYTES) - region->base;
+      // A region's part step at its end: the rest of the heap's step stays free, and a call's tiles are one heap range.
+      if (const uint64_t next = Align(pool_tiles_, POOL_MAP_STEP_BYTES / POOL_TILE_BYTES); next != pool_tiles_) {
+        map();
+        call_buffer = nullptr;
+        pool_tiles_ = next;
+      }
     }
     map();
     // One heap ahead on the worker while less than a heap's tiles are left (ours: the rooms' worker pattern, ATN 10-29).
@@ -11284,6 +11905,18 @@ class RtScene12 {
     static const uint32_t limit = [] {
       std::array<wchar_t, 16> value = {};
       return (GetEnvironmentVariableW(L"RENODX_TW_TEST_ROOM", value.data(), static_cast<DWORD>(value.size())) != 0) ? static_cast<uint32_t>(_wtoi(value.data())) : UINT32_MAX;
+    }();
+    return limit;
+  }
+
+  // RENODX_TW_TEST_CLUSTER_LIMIT=<clusters> (GPU harness and plays): Mega Geometry's most clusters a frame, where that is less than
+  // the GPU's (CLUSTER_TIERS); a played recording's room is cut to it. Unset, 0 or no number: the GPU's.
+  static uint32_t TestClusterLimit() {
+    static const uint32_t limit = [] {
+      std::array<wchar_t, 16> value = {};
+      const int clusters =
+          (GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_LIMIT", value.data(), static_cast<DWORD>(value.size())) != 0) ? _wtoi(value.data()) : 0;
+      return (clusters > 0) ? static_cast<uint32_t>(clusters) : UINT32_MAX;
     }();
     return limit;
   }
@@ -11401,6 +12034,62 @@ class RtScene12 {
   // A buffer for Mega Geometry's operations (written by them: unordered access).
   ComPtr<ID3D12Resource> ClusterBuffer(uint64_t bytes, D3D12_RESOURCE_STATES state, std::source_location where = std::source_location::current()) const {
     return Buffer(std::max<uint64_t>(bytes, 256), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, state, where);
+  }
+
+  // RENODX_TW_TEST_CLUSTER_SIZES: where an operation writes its results' sizes from the `first` word on (nvapi.h:21281, allowed in every
+  // mode); none without the test, or with a room past the one the words were made for.
+  [[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE ClusterSizes(uint32_t first) const {
+    if (!cluster_sizes_ || cluster_room_ > cluster_sizes_room_) return {};
+    return {.StartAddress = cluster_sizes_->GetGPUVirtualAddress() + (uint64_t{first} * 4), .StrideInBytes = 4};
+  }
+  // The operations' words into the slot's (Slot::size_counts), read once its list is done (ReadClusterSizes).
+  void CopyClusterSizes(ID3D12GraphicsCommandList* list, Slot* slot, ClusterSizeCounts counts) {
+    counts.written = cluster_room_ <= cluster_sizes_room_;
+    slot->size_counts = counts;
+    if (!counts.written) return;
+    const auto to_copy = Transition(cluster_sizes_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->ResourceBarrier(1, &to_copy);
+    if (const uint32_t clusters = counts.templated + counts.built; clusters != 0) {
+      list->CopyBufferRegion(slot->sizes_written.Get(), 0, cluster_sizes_.Get(), 0, uint64_t{clusters} * 4);
+    }
+    if (counts.templates != 0) {
+      list->CopyBufferRegion(slot->sizes_written.Get(), uint64_t{cluster_sizes_room_} * 4, cluster_sizes_.Get(), uint64_t{cluster_sizes_room_} * 4,
+                             uint64_t{counts.templates} * 4);
+    }
+    const auto copied = Transition(cluster_sizes_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    list->ResourceBarrier(1, &copied);
+    if (counts.swayed) {
+      const auto to_read = Transition(sway_counts_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+      list->ResourceBarrier(1, &to_read);
+      list->CopyBufferRegion(slot->sizes_written.Get(), (uint64_t{cluster_sizes_room_} + TEMPLATE_BUILDS) * 4, sway_counts_.Get(), CLUSTER_BLASES * 16, 8);
+      const auto read = Transition(sway_counts_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      list->ResourceBarrier(1, &read);
+    }
+  }
+  void ReadClusterSizes(Slot* slot) {
+    const ClusterSizeCounts counts = std::exchange(slot->size_counts, {});
+    if (counts.templated + counts.built + counts.templates == 0) return;
+    slow_report_ += (slow_report_.empty() ? "" : "\n");
+    if (!counts.written) {
+      slow_report_ += std::format("[TW ray tracing] Test: no cluster sizes, a room of {} is past the {} they were made for.", cluster_room_, cluster_sizes_room_);
+      return;
+    }
+    const uint32_t* kept = slot->sizes_data + cluster_sizes_room_ + TEMPLATE_BUILDS;  // built from triangles, instantiated
+    bool past = false;
+    const auto text = [&](uint32_t first, uint32_t count, uint32_t most) {
+      const std::span<const uint32_t> sizes(slot->sizes_data + first, count);
+      if (sizes.empty()) return std::string("none");
+      const auto [smallest, largest] = std::ranges::minmax_element(sizes);
+      past = past || *largest > most;
+      const std::string over = ((*largest > most) ? std::format(", number {} past {} FAIL", largest - sizes.begin(), most) : std::string());
+      return std::format("{} of {} bytes ({} to {}{})", count, std::accumulate(sizes.begin(), sizes.end(), uint64_t{0}), *smallest, *largest, over);
+    };
+    constexpr uint32_t CLUSTER_MOST = 8960;  // what NvAPI asks room for by instantiation of 128 triangles and vertices (a triangle build: 9,088)
+    const std::string templated = text(0, counts.swayed ? std::min(kept[1], counts.templated) : counts.templated, CLUSTER_MOST);
+    const std::string built = text(counts.templated, counts.swayed ? std::min(kept[0], counts.built) : counts.built, CLUSTER_MOST);
+    const std::string templates = text(cluster_sizes_room_, counts.templates, template_bytes_);
+    slow_report_ += std::format("[TW ray tracing] Test: cluster sizes {}: from templates {}; from triangles {}; templates {}; {} MB mapped.", past ? "FAIL" : "ok",
+                                templated, built, templates, (pool_tiles_ * POOL_TILE_BYTES) >> 20);
   }
 
   bool ClusterRequirements(const NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS& inputs,
@@ -11679,6 +12368,9 @@ class RtScene12 {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
     }
     device_->CreateShaderResourceView(sun_blue_noise_.Get(), &SUN_BLUE_NOISE_VIEW, Descriptor(SUN_BLUE_NOISE));
+#if defined(RENODX_RRG)
+    rrg_white_noise_ = false;
+#endif
     device_->CreateShaderResourceView(nullptr, &ENVIRONMENT_VIEW, Descriptor(ENVIRONMENT));
     device_->CreateShaderResourceView(nullptr, &LOBE_WEIGHT_VIEW, Descriptor(LOBE_WEIGHT));
     device_->CreateShaderResourceView(nullptr, &LIGHT_PDF_VIEW, Descriptor(LIGHT_PDF));
@@ -12632,6 +13324,105 @@ class RtScene12 {
     return (version >= 33 && shared.metres_per_unit > 0.f) ? 1.f / shared.metres_per_unit : 1.f;
   }
 
+#if defined(RENODX_RRG)
+  // At each request's start.
+  void SeeFence() {
+    if (const uint64_t completed = own_fence_->GetCompletedValue(); completed != UINT64_MAX) {
+      rrg_fence_seen_ = completed;
+    }
+  }
+
+  // Once a request for each of its places, before the rays: who draws `place`. `ask`: asked, on_nrd, cut, size, signals.
+  RrgDecision BeginRrg(RrgPlaceKind place, const dlaa_bridge::Shared& shared, uint32_t version, RrgAsk ask) {
+    if (rrg_library_ == nullptr) return {};
+    // The player's row alone: a request that asks AMD for nothing says nothing about it.
+    ask.row_moved = place == RrgPlaceKind::TRACE && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_RAY_REGENERATION) == 0;
+    ask.asked = ask.asked && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_RAY_REGENERATION) != 0;
+#if defined(CONTROL_RRG_ROW_MOVED)
+    ask.row_moved = !ask.asked;  // tests: what must not be, a place that asks for nothing forgives a refusal
+#endif
+    RrgHost& host = rrg_hosts_[static_cast<size_t>(place)];
+    if (!host.context) {
+      if (ask.row_moved) {
+        rrg_library_->Forgive();
+      }
+      if (!ask.asked || host.failed || !rrg_library_->CanRun()) return {};
+      const RrgShaders shaders = {
+          .pack = (place == RrgPlaceKind::TRACE)    ? D3D12_SHADER_BYTECODE{RT_RRG_PACK_TRACE, sizeof(RT_RRG_PACK_TRACE)}
+                  : (place == RrgPlaceKind::BOUNCE) ? D3D12_SHADER_BYTECODE{RT_RRG_PACK_BOUNCE, sizeof(RT_RRG_PACK_BOUNCE)}
+                                                    : D3D12_SHADER_BYTECODE{RT_RRG_PACK_REFLECT, sizeof(RT_RRG_PACK_REFLECT)},
+          .finish = (place == RrgPlaceKind::TRACE)    ? D3D12_SHADER_BYTECODE{RT_RRG_FINISH_TRACE, sizeof(RT_RRG_FINISH_TRACE)}
+                    : (place == RrgPlaceKind::BOUNCE) ? D3D12_SHADER_BYTECODE{RT_RRG_FINISH_BOUNCE, sizeof(RT_RRG_FINISH_BOUNCE)}
+                                                      : D3D12_SHADER_BYTECODE{RT_RRG_FINISH_REFLECT, sizeof(RT_RRG_FINISH_REFLECT)},
+          .check = {RT_RRG_CHECK, sizeof(RT_RRG_CHECK)},
+      };
+      auto context = std::make_unique<RrgContext>();
+      if (std::string error; !context->Create(rrg_library_, &rrg_sets_, device_, place, shaders, &error)) {
+        host.failed = true;
+        rrg_library_->Refuse(place, error);
+        return {};
+      }
+      host.context = std::move(context);
+    }
+    ask.frame = shared.rt_frame;
+    // R-2381 step M: once an add-on sends RT_SCENE_RESET it is a cut here too, and with RT_SCENE_MOTION_DEPTH a moving thing's
+    // depth change is the game motion's z in rt_rrg_pack.hlsl (`motion.z`, today the camera's part alone).
+    ask.cut = ask.cut || (version >= 32 && (shared.rt_di_flags & dlaa_bridge::RT_DI_RESET) != 0);
+    ask.view_projection = shared.rt_view_projection;
+    const std::array<float, 16> last_view_projection = host.last_view_projection;
+    ask.previous_view_projection = ((host.last_frame != UINT32_MAX && host.last_frame + 1 == shared.rt_frame) ? last_view_projection.data() : nullptr);
+    ask.eye = eye_;
+    ask.metres_per_unit = 1.f / UnitsPerMetre(shared, version);
+    host.last_frame = shared.rt_frame;
+    std::copy_n(shared.rt_view_projection, host.last_view_projection.size(), host.last_view_projection.begin());
+    return host.context->Begin(ask);
+  }
+
+  // What each place's Record takes alike. The guides' and the motion's states as they are on `list` now.
+  RrgRequest RrgRequestOf(const dlaa_bridge::Shared& shared, uint32_t version, ID3D12GraphicsCommandList* list, UINT slot, const std::array<D3D12_RESOURCE_STATES, 4>& guides,
+                          D3D12_RESOURCE_STATES motion) const {
+    const bool lobe_guide = version >= 33 && (shared.rt_reflection_flags & dlaa_bridge::RT_REFLECTION_LOBE_GUIDE) != 0;
+    ID3D12Resource* const moved = NrdMotion(shared);
+    RrgRequest request = {
+        .list = list,
+        .slot = slot,
+        .fence = own_fence_,
+        .value = own_value_ + 1,
+        .render_size = {shared.rt_width, shared.rt_height},
+        .jitter_mode = rrg_jitter_mode_,
+        .view_down_z = rrg_view_down_z_,
+        .flags = RRG_GUIDES | (moved != nullptr ? RRG_GAME_MOTION : 0u) | (lobe_guide ? RRG_LOBE_GUIDE : 0u) | (rrg_squared_lobe_ ? RRG_SQUARED_LOBE : 0u),
+        .positions = {.resource = positions_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE},
+        .sun = {.resource = sun_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE},
+    };
+    if ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_JITTER) != 0) {
+      request.jitter = {shared.jitter_x, shared.jitter_y};
+    }
+    request.inputs[0] = {.resource = guide_normals_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT, .state = guides[0]};
+    request.inputs[1] = {.resource = guide_roughness_.Get(), .format = DXGI_FORMAT_R8_UNORM, .state = guides[1]};
+    request.inputs[2] = {.resource = guide_albedo_.Get(), .format = DXGI_FORMAT_R8G8B8A8_UNORM, .state = guides[2]};
+    request.inputs[3] = {.resource = guide_specular_albedo_.Get(), .format = DXGI_FORMAT_R8G8B8A8_UNORM, .state = guides[3]};
+    if (moved != nullptr) {
+      request.inputs[4] = {.resource = moved, .format = moved->GetDesc().Format, .state = motion};
+    }
+    return request;
+  }
+
+  // The occlusion's rays' masks (t17) away or back. One table serves every slot, so only a change writes it, once no list reads it.
+  void SetRrgWhiteNoise(bool white) {
+    if (white == rrg_white_noise_ || !WaitFor(own_value_)) return;
+    device_->CreateShaderResourceView((white ? nullptr : sun_blue_noise_.Get()), &SUN_BLUE_NOISE_VIEW, Descriptor(SUN_BLUE_NOISE));
+    rrg_white_noise_ = white;
+  }
+
+  // At the end of each request of the place, once its list is submitted.
+  void EndRrg(RrgPlaceKind place) {
+    if (const std::unique_ptr<RrgContext>& context = rrg_hosts_[static_cast<size_t>(place)].context) {
+      context->End();
+    }
+  }
+#endif
+
   // NRD's IN_MV for a denoiser over the render pixels (R-1022): the shared motion texture when the addon wrote this
   // frame's into it before the request (RT_SCENE_TRACE_MOTION); null: none but the camera's. Test switch
   // RENODX_TW_TEST_NRD_CAMERA_MOTION: null always (an A/B's camera-only arm on one build).
@@ -13358,9 +14149,17 @@ class RtScene12 {
     auto* list = slot->list.Get();
     // A request that cannot be recorded: its list closed, a new scene next (Lost; unlike Fail: ATN's debug32, one bad request
     // then left ray tracing off once the textures were made again).
+    need_ = {};
     const auto skip = [&](std::string why) {
       list->Close();
       request_failed_ = true;
+      need_.missing = need_.asked;
+      need_.why = {};
+      need_.standing = {};
+      for (const NeedSum& sum : need_.asked) {
+        need_.why[NEED_NOT_TRACED] += sum;
+      }
+      slow_report_ += std::format("{}{}", slow_report_.empty() ? "" : "\n", NeedLine(std::format("a request not traced ({})", why)));
       status_ = std::move(why);
       return false;
     };
@@ -13420,6 +14219,7 @@ class RtScene12 {
         // PKG-F F0: always (before: with details only), the old room still held until the GPU is past this request.
         slow_report_ += std::format("{}[TW ray tracing] Room for {} placed instances now ({} written; {}).\n{}", (slow_report_.empty() ? "" : "\n"),
                                     placed_capacity_, placed_written_, PlacedRoomBuffers(), MemoryLine(memory_adapter_.Get(), "a placed room growth"));
+        need_event_ = "a placed room growth";
       } else {
         placed_limit_ = std::max(placed_capacity_, placed_limit_ / 2);
         room_note_ = std::format("No memory: {} placed instances at most | ", placed_limit_);
@@ -13454,9 +14254,9 @@ class RtScene12 {
           std::ofstream hits(written_hits, std::ios::trunc);
           for (size_t index = 0; index < probe_labels_.size(); ++index) {
             const std::array<uint32_t, 8>& answer = answers[index];
-            hits << std::format("frame {} {} {} {} id {} index {} place {} t {:.4f} geometry {} primitive {} front {}\n", slot->probe_frame,
+            hits << std::format("frame {} {} {} {} id {} index {} place {} t {:.4f} geometry {} primitive {} front {} bits {:08X}\n", slot->probe_frame,
                                 (ptlas_ != nullptr) ? "PTLAS" : "TLAS", probe_labels_[index], (answer[0] == 1) ? "hit" : "miss", answer[1],
-                                answer[2], answer[3], std::bit_cast<float>(answer[4]), answer[5], answer[6], answer[7]);
+                                answer[2], answer[3], std::bit_cast<float>(answer[4]), answer[5], answer[6], answer[7], answer[4]);
           }
         }
         std::error_code renamed;
@@ -13648,6 +14448,7 @@ class RtScene12 {
                                   (slow_report_.empty() ? "" : "\n"), cluster_room_, how,
                                   (cluster_bytes_ + TEMPLATE_POOL_BYTES) >> 20, ClusterRoomBuffers(),
                                   MemoryLine(memory_adapter_.Get(), "a Mega Geometry room growth"));
+      need_event_ = "a Mega Geometry room growth";
     };
     if (cluster_growing_.valid() && cluster_growing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
       const std::unique_ptr<ClusterRoom> made = cluster_growing_.get();
@@ -13670,7 +14471,7 @@ class RtScene12 {
     const auto room_tiles = [&](const ClusterRoom& made) {
       uint64_t tiles = 0;
       for (size_t index = 0; index < made.bytes.size(); ++index) {
-        tiles += PoolTilesFor(POOL_ROOM + index, made.bytes[index]).tiles;
+        tiles += PoolTilesFor(POOL_ROOM + index, made.bytes[index]).taken;
       }
       return tiles;
     };
@@ -13739,6 +14540,16 @@ class RtScene12 {
     templated_wanted_ = 0;
     built_wanted_ = 0;
 #endif
+    need_.compact_draws = compact_count;
+    need_.captures = capture_count;
+    const auto need_kind = [](uint32_t flags) {
+      if ((flags & dlaa_bridge::RT_UNIT) != 0) return size_t{0};
+      return ((flags & dlaa_bridge::RT_GRASS) != 0) ? size_t{1} : size_t{2};
+    };
+    const auto need_missing = [&](uint32_t flags, NeedReason reason, const NeedSum& sum) {
+      need_.missing[need_kind(flags)] += sum;
+      need_.why[reason] += sum;
+    };
     uint32_t dynamic_triangles_used = 0;  // this slot's turn of the normal and UV pools
     uint32_t dynamic_uvs_used = 0;
     uint64_t cluster_vertices = 0;  // the units' CLASes' (at most TRANSFER_VERTICES: clas_inputs_)
@@ -13791,6 +14602,9 @@ class RtScene12 {
         && GrowBuffer(std::addressof(sway_lists_), cluster_room_bytes_[2])
         && GrowBuffer(std::addressof(sway_counts_), SWAY_COUNTS_BYTES)) {
       sway_flags = SWAY_CUT | (((shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0) ? SWAY_IN_VIEW : 0u);
+      need_.units_range = DirectX::PackedVector::XMConvertHalfToFloat(static_cast<DirectX::PackedVector::HALF>(units_range));
+      need_.grass_range = grass_range;
+      need_.sway_range = shared.rt_sway_range;
     }
     // The swaying draws with a still copy here (a placed mesh, hidden while its swaying copy is in the scene), by their rows.
     std::unordered_set<uint32_t> sway_rows;
@@ -13905,7 +14719,14 @@ class RtScene12 {
       for (uint32_t index = 0; index < compact_count; ++index) {
         const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
         const auto found = sets_.find(draw.set);
-        if (found == sets_.end() || draw.instances == 0) continue;
+        if (found == sets_.end() || draw.instances == 0) {
+          if (templated_run && !grass_run && draw.instances != 0) {  // once, not in each of the four runs
+            const NeedSum unknown = {.draws = 1};
+            need_.asked[need_kind(draw.flags)] += unknown;
+            need_missing(draw.flags, NEED_NO_SET, unknown);
+          }
+          continue;
+        }
         ClusterSet& set = found->second;
         const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0 && atlas_;
         if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run) continue;
@@ -13928,8 +14749,12 @@ class RtScene12 {
                       masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
                              : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
                   .indexBufferStride = 1,
+                  .vertexBufferStride = static_cast<NvU16>((set.positions != UINT64_MAX) ? 12 : 0),
                   .geometryIndexAndFlagsBufferStride = 4,
                   .indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3),
+                  // Its first pose as a hint for the template [NV: vk_animated_clusters renderer_raytrace_clusters.cpp:659-660]; it is not
+                  // stored (nvapi.h:21220).
+                  .vertexBuffer = (set.positions != UINT64_MAX) ? set_pool_->GetGPUVirtualAddress() + set.positions + (uint64_t{desc_vertex} * 12) : 0,
                   .geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress(),
               };
               if (set.micromaps) {
@@ -13958,6 +14783,11 @@ class RtScene12 {
         const uint64_t clusters = uint64_t{set.clusters} * draw.instances;
         const uint64_t triangles = uint64_t{set.triangles} * draw.instances;
         const uint64_t block_end = uint64_t{draw.first_vertex} + (uint64_t{set.vertices} * draw.instances);
+        const NeedSum need = {.draws = 1, .triangles = triangles, .corners = uint64_t{set.vertices} * draw.instances, .clusters = clusters};
+        need_.asked[need_kind(draw.flags)] += need;
+        if (set.positions == UINT64_MAX) {
+          need_.unposed_clusters += clusters;
+        }
         const bool still_copy = has_still_copy(draw, set);
         if (!still_copy && !grass_run) {
           owed_clusters -= clusters;
@@ -14012,9 +14842,20 @@ class RtScene12 {
           if (still_copy) {
             still_sets_[draw.set] = mesh->roomy_requests;
             ++standing_still;
+            need_.standing += need;
+          } else if (block_end > TRANSFER_VERTICES) {
+            need_missing(draw.flags, NEED_VERTICES, need);
+          } else if (!cluster_room) {
+            need_missing(draw.flags, (cluster_room_ < cluster_limit_) ? NEED_CLUSTER_ROOM : NEED_CLUSTER_ROOM_MOST, need);
+          } else if (dynamic_triangles_used + triangles > DYNAMIC_TRIANGLES) {
+            need_missing(draw.flags, NEED_TRIANGLES, need);
+          } else {
+            need_missing(draw.flags, (masked && dynamic_uvs_used + (triangles * 3) > dynamic_uvs_) ? NEED_UVS : NEED_VERTICES, need);
           }
           continue;
         }
+        const size_t rest_blas = (templated_run ? 0 : 2);
+        need_.clustered[grass_run ? 1 : rest_blas][need_kind(draw.flags)] += need;
         if (still_copy) {
           swaying_rows.insert(static_cast<uint32_t>(block_end));
         }
@@ -14078,7 +14919,7 @@ class RtScene12 {
           .batchResultData = 0,
           .batchScratchData = cluster_scratch_->GetGPUVirtualAddress(),
           .destinationAddressArray = {.StartAddress = template_destinations_->GetGPUVirtualAddress(), .StrideInBytes = 8},
-          .resultSizeArray = {},
+          .resultSizeArray = ClusterSizes(cluster_sizes_room_),
           .indirectArgArray = {.StartAddress = upload + COMPACT_TEMPLATE_ARGS_OFFSET,
                                .StrideInBytes = sizeof(NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS)},
           .indirectArgCount = upload + COMPACT_TEMPLATE_COUNT_OFFSET,
@@ -14199,7 +15040,14 @@ class RtScene12 {
         const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
         auto& placement = placements[index];
         const uint32_t triangles = capture.vertex_count / 3;
-        if (triangles == 0 || capture.first_vertex + capture.vertex_count > TRANSFER_VERTICES) continue;
+        const bool dynamic = (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0;
+        // Its clusters where it is cut into them (below): swaying grass, smoke and still meshes have none.
+        const NeedSum need = {.draws = (triangles != 0) ? 1u : 0u, .triangles = triangles, .corners = uint64_t{triangles} * 3};
+        need_.asked[need_kind(capture.flags)] += need;
+        if (triangles == 0 || capture.first_vertex + capture.vertex_count > TRANSFER_VERTICES) {
+          need_missing(capture.flags, NEED_VERTICES, need);
+          continue;
+        }
 #if defined(RENODX_RECORDER)
         if (drops_far && drop_.metres == 0.f && (capture.flags & dlaa_bridge::RT_SUN_ONLY) != 0) {
           ++drop_.cards;
@@ -14209,14 +15057,22 @@ class RtScene12 {
         placement.masked = (capture.flags & dlaa_bridge::RT_FOLIAGE) != 0 && version >= 6 && atlas_;
         // The frame's units in this slot's turn of the records and pools (grass alpha-tested: its UVs at its triangles'
         // place in the slot's UVs, ATN 2026-10-28: blocky grass shadows).
-        if ((capture.flags & dlaa_bridge::RT_DYNAMIC) != 0) {
+        if (dynamic) {
+          const bool mask_asked = placement.masked;
           placement.masked = placement.masked && dynamic_uvs_used + triangles * 3 <= dynamic_uvs_;
           // Smoke without its UVs would be opaque squares among the units: left out.
           if (!placement.masked && (capture.flags & dlaa_bridge::RT_SMOKE) != 0) {
             placement = {};
+            need_missing(capture.flags, NEED_SMOKE_UVS, need);
             continue;
           }
-          if (dynamic_triangles_used + triangles > DYNAMIC_TRIANGLES || cluster_vertices + (triangles * 3) > TRANSFER_VERTICES) continue;
+          if (dynamic_triangles_used + triangles > DYNAMIC_TRIANGLES || cluster_vertices + (triangles * 3) > TRANSFER_VERTICES) {
+            need_missing(capture.flags, (dynamic_triangles_used + triangles > DYNAMIC_TRIANGLES) ? NEED_TRIANGLES : NEED_VERTICES, need);
+            continue;
+          }
+          if (mask_asked && !placement.masked) {
+            ++need_.solid_captures;
+          }
           cluster_vertices += triangles * 3;
           placement.record = STATIC_RECORDS + static_cast<uint32_t>(slot_index) * dlaa_bridge::RT_CAPTURES + dynamic_records++;
           placement.normal_offset = STATIC_TRIANGLES + static_cast<uint32_t>(slot_index) * DYNAMIC_TRIANGLES + dynamic_triangles_used;
@@ -14229,11 +15085,13 @@ class RtScene12 {
         }
         if (free_records_.empty() || !free_triangles_.Take(triangles, &placement.normal_offset)) {
           placement = {};
+          need_missing(capture.flags, NEED_STILL_POOLS, need);
           continue;
         }
         if (placement.masked && !free_uvs_.Take(triangles * 3, &placement.uv_offset)) {
           free_triangles_.Give(placement.normal_offset, triangles);
           placement = {};
+          need_missing(capture.flags, NEED_STILL_POOLS, need);
           continue;
         }
         placement.record = free_records_.back();
@@ -14959,6 +15817,7 @@ class RtScene12 {
           const auto& [first_vertex, unit_triangles, normal_offset, record_flags, uv_offset, slice, capture_flags] = unit_sources[source];
           const bool masked = (record_flags & RECORD_MASKED) != 0;
           const uint32_t cluster_triangles = cluster_triangles_of(capture_flags);
+          const uint32_t source_clusters = cluster_count;
           for (uint32_t first = 0; first < unit_triangles && cluster_count - templated_clusters < built_limit_; first += cluster_triangles) {
             const uint32_t count = std::min(cluster_triangles, unit_triangles - first);
             assert(cluster_count - compact_clusters < slot->cluster_captures);
@@ -14982,7 +15841,18 @@ class RtScene12 {
                                                                  (masked ? std::bit_cast<uint32_t>(cutoff_of(capture_flags)) : 0u)};
             ++cluster_count;
           }
+          // The built room full: the capture ends at the clusters written (as a draw it counts where it is in, if any of it is).
+          const uint32_t written = cluster_count - source_clusters;
+          const uint32_t in = std::min(written * cluster_triangles, unit_triangles);
+          need_.asked[need_kind(capture_flags)].clusters += (unit_triangles + cluster_triangles - 1) / cluster_triangles;
+          need_.clustered[2][need_kind(capture_flags)] += {.draws = (written != 0) ? 1u : 0u, .triangles = in, .corners = uint64_t{in} * 3, .clusters = written};
+          if (const uint32_t left = unit_triangles - in; left != 0) {
+            need_missing(capture_flags, NEED_BUILT_ROOM, {.draws = (written != 0) ? 0u : 1u, .triangles = left, .corners = uint64_t{left} * 3,
+                                                          .clusters = (left + cluster_triangles - 1) / cluster_triangles});
+          }
         }
+        need_.templated_clusters = templated_clusters;
+        need_.built_clusters = cluster_count - templated_clusters;
         const uint32_t units_end = cluster_count;  // the smoke's run stays empty (its own BLAS)
         if ((cluster_count - templated_clusters) * 4 >= built_limit_ * 3) {
           clusters_crowded_ = true;
@@ -14992,6 +15862,9 @@ class RtScene12 {
         if (grass_first == grass_end) {
           grass_first = units_end;
           grass_end = units_end;
+          for (size_t kind = 0; kind < NEED_KINDS.size(); ++kind) {
+            need_.clustered[0][kind] += std::exchange(need_.clustered[2][kind], {});
+          }
         }
         const std::array<std::pair<uint32_t, uint32_t>, CLUSTER_BLASES> blas_runs = {
             {{0u, grass_first}, {grass_first, grass_end}, {grass_end, units_end}, {units_end, cluster_count}}};
@@ -15083,7 +15956,7 @@ class RtScene12 {
             .batchResultData = clas_->GetGPUVirtualAddress(),
             .batchScratchData = cluster_scratch_->GetGPUVirtualAddress(),
             .destinationAddressArray = {.StartAddress = clas_addresses_->GetGPUVirtualAddress(), .StrideInBytes = 8},
-            .resultSizeArray = {},
+            .resultSizeArray = ClusterSizes(0),
             .indirectArgArray = {.StartAddress = arguments,
                                  .StrideInBytes = sizeof(NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_INSTANTIATE_TEMPLATE_ARGS)},
             .indirectArgCount = counts + 4,
@@ -15095,7 +15968,7 @@ class RtScene12 {
             .batchScratchData = cluster_scratch_->GetGPUVirtualAddress(),
             .destinationAddressArray = {.StartAddress = clas_addresses_->GetGPUVirtualAddress() + (uint64_t{sway ? templated_room : templated_clusters} * 8),
                                         .StrideInBytes = 8},
-            .resultSizeArray = {},
+            .resultSizeArray = ClusterSizes(templated_clusters),
             .indirectArgArray = {.StartAddress = arguments + (uint64_t{templated_room} * 32),
                                  .StrideInBytes = sizeof(NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_CLUSTER_ARGS)},
             .indirectArgCount = counts,
@@ -15157,6 +16030,9 @@ class RtScene12 {
             list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
           }
         }
+        if (cluster_sizes_ && clas_built) {
+          CopyClusterSizes(list, slot, {.templated = templated_clusters, .built = cluster_count - templated_clusters, .templates = template_builds, .swayed = sway});
+        }
         // The cluster BLASes in one call, an argument each: one call a BLAS with a barrier after each made a battle's grass
         // and units wait for each other (4K harness, units + a grass field: clusters 2.55 -> 2.33 ms). If a driver refuses
         // the batch, one call an argument from then on (once in the log). An empty run's BLAS is never instanced.
@@ -15191,6 +16067,14 @@ class RtScene12 {
               say_refused(8, std::format("a cluster BLAS's build was refused (NvAPI {}; cluster BLAS {} of {}): its units or grass not traced.",
                                          static_cast<int>(blas_status), arg_blases[arg], CLUSTER_BLASES));
             }
+          }
+        }
+        // Refused as clusters (then no cluster BLAS is built), or a cluster BLAS from them: its run stays out.
+        for (size_t blas = 0; blas < need_.clustered.size(); ++blas) {
+          if (cluster_built[blas]) continue;
+          for (size_t kind = 0; kind < NEED_KINDS.size(); ++kind) {
+            need_.missing[kind] += need_.clustered[blas][kind];
+            need_.why[NEED_REFUSED] += need_.clustered[blas][kind];
           }
         }
         list->ResourceBarrier(1, &uav_barrier);
@@ -16092,13 +16976,54 @@ class RtScene12 {
         {.region = POOL_STATIC_POSITIONS, .end = uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * 36},
         {.region = POOL_DYNAMIC_POSITIONS + slot_index, .end = uint64_t{dynamic_triangles_used} * 36},
     }};
+    need_.pools = pools_used;
     if (!MapPools(pools_used, "the pools")) return skip("Ray tracing: no memory for its pools");
     vertex_peak_ = std::max(vertex_peak_, vertex_end);
     dynamic_triangles_peak_ = std::max(dynamic_triangles_peak_, dynamic_triangles_used);
     dynamic_uvs_peak_ = std::max(dynamic_uvs_peak_, dynamic_uvs_used);
+    uint32_t need_reasons = 0;
+    for (size_t reason = 0; reason < need_.why.size(); ++reason) {
+      need_reasons |= (need_.why[reason].draws + need_.why[reason].triangles != 0) ? 1u << reason : 0u;
+    }
+    if (!pools_said_) {
+      need_event_ = "the set's first trace";
+    } else if (details_ && need_event_.empty()) {
+      if ((need_reasons & ~need_reasons_said_) != 0) {
+        need_event_ = "a request with something missing";
+      } else if (need_reasons == 0 && need_reasons_said_ != 0) {
+        need_event_ = "a request with nothing missing again";
+      } else if (std::chrono::steady_clock::now() - need_said_ >= std::chrono::seconds(10)) {
+        need_event_ = "Log Details";
+      }
+    }
+    need_reasons_said_ = (need_reasons != 0) ? need_reasons_said_ | need_reasons : 0u;
+    if (!need_event_.empty()) {
+      slow_report_ += std::format("{}{}", slow_report_.empty() ? "" : "\n", NeedLine(std::exchange(need_event_, {})));
+      need_said_ = std::chrono::steady_clock::now();
+    }
     if (!std::exchange(pools_said_, true)) {
       slow_report_ += std::format("{}{}\n{}", slow_report_.empty() ? "" : "\n", PoolsLine("the set's first trace"),
                                   MemoryLine(memory_adapter_.Get(), "the set's first trace"));
+      if (tiled_pools_) {
+        // D3D12 promises a reserved buffer 64 KB only: one off a 2 MB address gains nothing from POOL_MAP_STEP_BYTES.
+        std::string off;
+        const auto check = [&](size_t region, std::string_view name) {
+          ID3D12Resource* const buffer = pool_regions_[region].buffer;
+          if (buffer != nullptr && buffer->GetGPUVirtualAddress() % POOL_MAP_STEP_BYTES != 0) {
+            off += std::format("{}{}", off.empty() ? "" : ", ", name);
+          }
+        };
+        check(POOL_VERTICES, "vertices");
+        check(POOL_STATIC_NORMALS, "normals");
+        check(POOL_STATIC_UVS, "UVs");
+        check(POOL_STATIC_POSITIONS, "positions");
+        check(POOL_TEMPLATES, "templates");
+        check(POOL_SETS, "sets");
+        for (size_t region = POOL_ROOM; region < POOL_REGIONS; ++region) {
+          check(region, std::format("cluster room {}", region - POOL_ROOM));
+        }
+        slow_report_ += std::format("\n[TW ray tracing] Pools off a 2 MB address: {}.", off.empty() ? "none" : off);
+      }
     }
     const bool ambient_by_nrd = (shared.rt_flags & (reconstructed ? dlaa_bridge::RT_AO_REBLUR : dlaa_bridge::RT_NRD)) != 0;
     // A camera NRD refuses (Nrd12::Run's RigidView) is said once: the built-in filters stand in for it, so nothing else shows it. All zeros: no camera yet.
@@ -16113,6 +17038,63 @@ class RtScene12 {
     // signal unused for a while gives its memory back.
     bool nrd_sun = false;
     bool nrd_ambient = false;
+    // AMD FSR Ray Regeneration (R-2413): what it takes of this trace; `rrg_runs`: it denoises this frame's rays, unseen beside NRD or
+    // (`rrg_shows`) in its place. The rays are white noise then, for NRD beside it too; the AO keeps
+    // NRD's form and reach (`ao_hit_distance`).
+    [[maybe_unused]] bool rrg_asked = false;
+    [[maybe_unused]] uint32_t rrg_signals = 0;
+    bool rrg_runs = false;
+    bool rrg_shows = false;
+    // RT AO at Half Resolution while AMD runs: AMD's own half rate, the checkerboard (denoising.md 2.5.1), in the place of NVIDIA's
+    // chain, whose half-size picture is denoised already. Traced so once AMD's is shown; until then every pixel is, for NRD. That
+    // REBLUR starts without a history (its last run was not the frame before: Nrd12::FramesSinceReset), and so does the chain when
+    // it comes back (ao_half_frame_). AoDenoisingOf says HALF until AMD's is shown: the other denoisers keep theirs till then.
+    bool ao_checkerboard = false;
+    uint32_t ao_checkerboard_flags = 0;
+#if defined(RENODX_RRG)
+    if (rrg_library_ != nullptr) {
+      rrg_signals = ((soft && !reconstructed) ? RRG_SIGNAL_DOMINANT_LIGHT : 0u)
+                    | (((rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !(ao_half && ao_test.truth)) ? RRG_SIGNAL_AMBIENT_OCCLUSION : 0u);
+      // AO Rate Quarter: a grid that turns each frame, which it can't take [OURS: then NRD keeps the sun too: a place is one's
+      // whole]. Half sends that bit too, for a helper without its passes. The unified mode's trace is not its yet.
+      rrg_asked = ambient_by_nrd && !reconstructed && trace_ao_hit_white_pipeline_ && rrg_signals != 0
+                  && ((rrg_signals & RRG_SIGNAL_AMBIENT_OCCLUSION) == 0 || ao_half || (rt_flags & dlaa_bridge::RT_AMBIENT_QUARTER) == 0)
+                  && (version < 32 || (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) == 0);
+      const bool no_sun_yet = (rrg_signals & RRG_SIGNAL_DOMINANT_LIGHT) != 0 && sun_toward_ == std::array<float, 3>{};
+      const RrgDecision decision = BeginRrg(RrgPlaceKind::TRACE, shared, version,
+                                            {.asked = rrg_asked,
+                                             .on_nrd = no_sun_yet || !nrd_guides || !guide_specular_albedo_,
+                                             .size = {shared.rt_width, shared.rt_height},
+                                             .signals = rrg_signals,
+                                             .checkerboard = (ao_half ? (rrg_signals & RRG_SIGNAL_AMBIENT_OCCLUSION) : 0u)});
+      rrg_asked = rrg_asked && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_RAY_REGENERATION) != 0;
+      rrg_runs = decision.dispatch;
+      rrg_shows = decision.show;
+      rrg_trace_runs_ = rrg_runs;
+      if (rrg_runs && ao_half && (rrg_signals & RRG_SIGNAL_AMBIENT_OCCLUSION) != 0) {
+        ao_half = false;
+        ao_checkerboard = true;
+        if (rrg_shows) {
+#if defined(CONTROL_RRG_PARITY)
+          // Tests: the rays go to the pixels AMD is not told of.
+          const bool odd = rrg_hosts_[static_cast<size_t>(RrgPlaceKind::TRACE)].context->CheckerboardOrigin() == 0;
+#else
+          const bool odd = rrg_hosts_[static_cast<size_t>(RrgPlaceKind::TRACE)].context->CheckerboardOrigin() != 0;
+#endif
+          ao_checkerboard_flags = PATH_AO_CHECKERBOARD | (odd ? PATH_AO_CHECKERBOARD_ODD : 0u);
+        }
+      }
+      // SIGMA draws the sun of rays that need the masks.
+      if (!rrg_runs) {
+        SetRrgWhiteNoise(false);
+      }
+      for (const RrgHost& host : rrg_hosts_) {
+        if (host.context) {
+          host.context->ReleaseUnused(frame);
+        }
+      }
+    }
+#endif
 #if defined(RENODX_NRD)
     // R-876 (bit-identical, faster): one front dispatch for SIGMA and the AO REBLUR (rt_nrd_front_SUN_AMBIENT), and their
     // finishes' sky from the front's R32F view depth, not the RGBA32F positions. Test switches (A/B arms on one helper):
@@ -16128,8 +17110,16 @@ class RtScene12 {
         if (signal == &nrd_bounce_sh_) Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
         if (signal == &nrd_bounce_ || signal == &nrd_bounce_sh_) {
           // The two textures the Light Bounce's REBLUR alone reads go with it.
-          nrd_bounce_hit_distance_.Reset();
-          Written(nullptr, DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
+#if defined(RENODX_RRG)
+          const std::unique_ptr<RrgContext>& bounced = rrg_hosts_[static_cast<size_t>(RrgPlaceKind::BOUNCE)].context;
+          const bool distance_read = bounced && bounced->State() == RrgState::SHOWN;  // AMD's too: Paths gives it back
+#else
+          constexpr bool distance_read = false;
+#endif
+          if (!distance_read) {
+            nrd_bounce_hit_distance_.Reset();
+            Written(nullptr, DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
+          }
           nrd_bounce_motion_.Reset();
           device_->CreateUnorderedAccessView(nullptr, nullptr, &BOUNCE_MOTION_VIEW, Descriptor(BOUNCE_MOTION));
           bounce_motion_views_[1] = nullptr;
@@ -16138,7 +17128,8 @@ class RtScene12 {
                                     MemoryLine(memory_adapter_.Get(), "an NRD release"));
       }
     }
-    if (ambient_by_nrd) {
+    // Made for this request, but not while AMD draws the place, unless its dispatch fails (below).
+    const auto make_nrd = [&] {
       const auto nrd_width = static_cast<uint32_t>(visibility_->GetDesc().Width);
       const uint32_t nrd_height = visibility_->GetDesc().Height;
       static constexpr std::array<NrdTexture, 5> SUN_TEXTURES = {{
@@ -16180,8 +17171,14 @@ class RtScene12 {
         }
 #endif
       }
+    };
+    if (ambient_by_nrd && !rrg_shows) {
+      make_nrd();
     }
 #endif
+    // What the rays are traced for: a denoiser of the frame, NRD or AMD's.
+    const bool denoised_sun = nrd_sun || (rrg_runs && (rrg_signals & RRG_SIGNAL_DOMINANT_LIGHT) != 0);
+    const bool denoised_ambient = nrd_ambient || (rrg_runs && (rrg_signals & RRG_SIGNAL_AMBIENT_OCCLUSION) != 0);
     // Torch and Fire Light in the Light Bounce (helper111): the paths take the first 32 lights; rt_lights leaves them dark
     // (only after a bounce that carried them), or with RT_LIGHT_RATIO (Torch and Fire Shadows from the Light Bounce) writes
     // the last bounce's shadow ratio (whenever asked: the game's light shaders read the words as ratios; 1 until one is kept).
@@ -16202,20 +17199,23 @@ class RtScene12 {
     // NRD Hit Distance AO (RT_SCENE_AO_HIT_DISTANCE, under NRD's AO): rt_trace_ao_hit, NRD's hit-distance input. Its reach
     // (R-2378 N20): the player's own range, or NVIDIA's hit distance parameters where the add-on asks for them
     // (RT_SCENE_AO_NRD_RANGE; not with a test's range, nor with REBLUR's AO under Ray Reconstruction, which NVIDIA does not run).
-    const bool ao_hit_distance = nrd_ambient && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE) != 0;
+    // AMD FSR Ray Regeneration gets the same number: its sample's AO is saturate(hit distance / (A + B x the pixel's distance)) too
+    // (PathTracing.cs.hlsl:508; its A is 0.5 m, NVIDIA's 3 m stays).
+    const bool ao_hit_distance = denoised_ambient && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE) != 0;
     const bool ao_nrd_parameters = ao_hit_distance && !reconstructed && ao_test.range <= 0.f && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_NRD_RANGE) != 0;
     const float units_per_metre = UnitsPerMetre(shared, version);
     // v18: rays a pixel toward the sun and each light, the lights' radius for soft shadows (rt_lights: under RR).
     const std::array<uint32_t, 12> settings = {
         frame,
         (rt_flags & ~(dlaa_bridge::RT_LOCAL_LIGHTS | dlaa_bridge::RT_NRD | dlaa_bridge::RT_AO_REBLUR | dlaa_bridge::RT_START_PAST | dlaa_bridge::RT_LIGHTS_IN_BOUNCE
-                             | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_ONE_AT_A_PLACE))
+                             | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_ONE_AT_A_PLACE
+                             | (ao_checkerboard ? dlaa_bridge::RT_AMBIENT_QUARTER : 0u)))
             | grass_blocker_cap
             | ((!grass_blocker_nearest && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER) == 0) ? TRACE_GRASS_BLOCKER_FIRST : 0u)
             | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
             | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
             | (smoke_scene ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u)
-            | (nrd_sun ? dlaa_bridge::RT_NRD : 0u) | (nrd_ambient ? TRACE_NRD_AMBIENT : 0u),
+            | (denoised_sun ? dlaa_bridge::RT_NRD : 0u) | (denoised_ambient ? TRACE_NRD_AMBIENT : 0u),
         std::bit_cast<uint32_t>(ao_nrd_parameters ? NRD_HIT_DISTANCE_METRES * units_per_metre : std::clamp(ambient_range, 0.1f * std::min(units_per_metre, 1.f), AMBIENT_RANGE_MAX)),
         std::clamp(ambient_rays, 1u, 16u),
         shared.rt_width,
@@ -16236,7 +17236,7 @@ class RtScene12 {
     // was the frame before (its positions and camera kept for the projection; the lights' bits also with the same Torch and
     // Fire Light in the Light Bounce: its lights' kept bits were never traced). Its constants bound every trace.
     const bool lights_kept = local_lights && version >= 11 && EnsureHistory(HISTORY_LIGHTS, frame);
-    const bool ambient_kept = version >= 11 && (((rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !nrd_ambient && !ao_half) || lights_kept)
+    const bool ambient_kept = version >= 11 && (((rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !denoised_ambient && !ao_half) || lights_kept)
                               && EnsureHistory(HISTORY_AMBIENT, frame);
     // A change of the AO's denoiser or of Ray Reconstruction (AoDenoisingOf) resets every denoiser's history this frame,
     // NRD-Sample's global reset (R-1994 Q13, ATN 12-18): the AO's history (PATH_AMBIENT_HISTORY below, which the Light
@@ -16246,7 +17246,7 @@ class RtScene12 {
     // the DI passes' history stay: RTXDI's FullSample keeps its reservoirs on a denoiser change [NV: UserInterface.cpp:1679-1681
     // sets only resetAccumulation]. None known (Close, a play's RestoreObjects; not recorded, [OURS-H1R]): no reset, each
     // history's own frame test decides.
-    const AoDenoising ao_denoising = AoDenoisingOf(shared);
+    const AoDenoising ao_denoising = AoDenoisingOf(shared, rrg_shows);
     const bool ao_denoiser_changed = ao_denoising_.has_value() && *ao_denoising_ != ao_denoising;
     ao_denoising_ = ao_denoising;
     if (ao_denoiser_changed) {
@@ -16571,9 +17571,10 @@ class RtScene12 {
                                           | (ambient_parity_ != 0 ? PATH_AMBIENT_PARITY : 0u) | (tint ? PATH_TINT : 0u)
                                           | (tint_guides ? PATH_TINT_GUIDES : 0u) | (history_kept ? PATH_AMBIENT_KEPT : 0u)
                                           // NRD's normal is the one the AO's rays took: rt_trace's own builds (Faster AO) take the depth's.
-                                          | ((nrd_guides && (ao_hit_distance || (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0)) ? PATH_GUIDES : 0u)
+                                          | ((nrd_guides && (ao_hit_distance || rrg_runs || (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0)) ? PATH_GUIDES : 0u)
                                           | (ao_nrd_parameters ? PATH_AO_NRD_PARAMETERS : 0u)
-                                          | (ao_hit_distance ? PATH_AO_SIGNAL : (nrd_ambient ? PATH_AO_OPEN_SHARE : 0u)),
+                                          | (ao_hit_distance ? (nrd_ambient ? PATH_AO_SIGNAL : 0u) : (denoised_ambient ? PATH_AO_OPEN_SHARE : 0u))
+                                          | ao_checkerboard_flags,
                                  .previous_positions_slice = history_kept ? trace_positions_slice_ : 0u,
                                  // The last bounce's shadow ratio: its texels, the set it wrote.
                                  .lights_in_bounce = (light_ratio ? (3u | ((ratio_parity_ == 0) ? 16u : 0u) | (ratio_kept ? 32u : 0u) | (ratio_bits ? LIGHTS_RATIO_BITS : 0u)) : 0u)};
@@ -16700,12 +17701,17 @@ class RtScene12 {
     } else {
       Mark(list, L"trace");
 #if defined(RENODX_NRD)
-      if (ao_hit_distance) {
+      if (ao_hit_distance && nrd_ambient) {
         nrd_ambient_.denoiser->ToWritten(list);  // the trace writes REBLUR's input (PATH_AO_SIGNAL)
       }
 #endif
       // SIGMA takes this build with or without NRD's AO: its grass ray is one nearest-hit ray (rt_sun_pixel.hlsli).
       list->SetPipelineState(((ao_hit_distance || nrd_sun) ? trace_ao_hit_pipeline_ : trace_pipeline_).Get());
+#if defined(RENODX_RRG)
+      if (rrg_runs) {
+        list->SetPipelineState(trace_ao_hit_white_pipeline_.Get());
+      }
+#endif
       if (profiling_ || ao_half) {
         // The profile's split: the sun's part, then the ambient's (rt_trace's PART_*), timed apart. RT AO at Half Resolution
         // (NVIDIA): the sun's part alone, then its chain in the ambient's place (the profile's ambient time).
@@ -16864,6 +17870,45 @@ class RtScene12 {
       list->Dispatch((shared.rt_width + 31) / 32, (shared.rt_height + 31) / 32, 1);
     }
     bool nrd_denoised = false;
+#if defined(RENODX_RRG)
+    // Before NRD's: its finish writes over the ambient, which AMD reads.
+    if (rrg_runs) {
+      Mark(list, L"AMD Ray Regeneration");
+      constexpr D3D12_RESOURCE_STATES READ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+      RrgRequest request = RrgRequestOf(shared, version, list, static_cast<UINT>(slot_index),
+                                        {READ, D3D12_RESOURCE_STATE_COMMON, (tint_guides ? READ : D3D12_RESOURCE_STATE_COMMON), D3D12_RESOURCE_STATE_COMMON}, D3D12_RESOURCE_STATE_COMMON);
+      if ((rrg_signals & RRG_SIGNAL_DOMINANT_LIGHT) != 0) {
+        request.toward_sun = sun_toward_;
+        request.sun_light = rrg_sun_light_;
+        request.sun_cone = std::bit_cast<float>(settings[6]);
+        request.inputs[5] = {.resource = sun_rays_.Get(), .format = SUN_RAYS_VIEW.Format};
+        request.written[0] = {.resource = visibility_.Get(), .format = DXGI_FORMAT_R8_UNORM};
+      }
+      if ((rrg_signals & RRG_SIGNAL_AMBIENT_OCCLUSION) != 0) {
+        request.inputs[6] = {.resource = ambient_.Get(), .format = DXGI_FORMAT_R8_UNORM};
+        request.written[1] = {.resource = ambient_.Get(), .format = DXGI_FORMAT_R8_UNORM};
+      }
+      if (!rrg_hosts_[static_cast<size_t>(RrgPlaceKind::TRACE)].context->Record(request)) {
+        rrg_runs = false;
+        // NRD draws this request after all: made here where its memory was given back.
+        if (std::exchange(rrg_shows, false)) {
+          make_nrd();
+        }
+      }
+      // Its passes left theirs: this list's again.
+      list->SetDescriptorHeaps(1, heaps);
+      list->SetComputeRootSignature(root_signature_.Get());
+      list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
+      list->SetComputeRootShaderResourceView(ROOT_SCENE, scene_address);
+      list->SetComputeRootShaderResourceView(ROOT_SMOKE, smoke_address);
+      list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
+      list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);
+      list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot->lights->GetGPUVirtualAddress());
+      list->SetComputeRootConstantBufferView(ROOT_PATHS, slot->paths->GetGPUVirtualAddress());
+      nrd_denoised = rrg_shows && (rrg_signals & RRG_SIGNAL_DOMINANT_LIGHT) != 0;
+    }
+#endif
 #if defined(RENODX_NRD)
     // NRD's inputs on this list's bindings; SIGMA and REBLUR take theirs (before the built-in filter only when one failed
     // before touching the list: a camera it cannot take apart, no such frame known).
@@ -16891,22 +17936,28 @@ class RtScene12 {
       motion_read = Transition(nrd_motion, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       list->ResourceBarrier(1, &motion_read);
     }
-    if (nrd_sun) {
-      // SIGMA's light direction (toward the sun, world space; else an isotropic blur, softer and blotchier from a low sun):
+    if (nrd_sun || (rrg_asked && (rrg_signals & RRG_SIGNAL_DOMINANT_LIGHT) != 0)) {
+      // SIGMA's and AMD's light direction (toward the sun, world space; else an isotropic blur, softer and blotchier from a low sun):
       // the sun texture's for a later trace.
       auto to_copy = Transition(sun_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
       list->ResourceBarrier(1, &to_copy);
+      const UINT sun_texels = ((rrg_asked && sun_->GetDesc().Width >= 3) ? 3u : 1u);  // AMD takes the light's colour too
       const D3D12_TEXTURE_COPY_LOCATION sun_copy = {
           .pResource = slot->sun_readback.Get(),
           .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-          .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .Width = 1, .Height = 1, .Depth = 1, .RowPitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT}},
+          .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .Width = sun_texels, .Height = 1, .Depth = 1, .RowPitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT}},
       };
       const D3D12_TEXTURE_COPY_LOCATION sun_texture = {.pResource = sun_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-      const D3D12_BOX toward_texel = {.left = 0, .top = 0, .front = 0, .right = 1, .bottom = 1, .back = 1};
+      const D3D12_BOX toward_texel = {.left = 0, .top = 0, .front = 0, .right = sun_texels, .bottom = 1, .back = 1};
       list->CopyTextureRegion(&sun_copy, 0, 0, 0, &sun_texture, &toward_texel);
       std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
       list->ResourceBarrier(1, &to_copy);
       slot->sun_copied = true;
+#if defined(RENODX_RRG)
+      slot->sun_light_copied = sun_texels == 3;
+#endif
+    }
+    if (nrd_sun) {
       Mark(list, L"NRD SIGMA");
       const nrd::SigmaSettings sigma = NrdShadowSettings(nrd_sun_.denoiser->Fps(nrd_clock_), {sun_toward_[0], sun_toward_[1], sun_toward_[2]});
 #if defined(NRD_INPUT_HASH)
@@ -16926,7 +17977,7 @@ class RtScene12 {
       list->SetPipelineState(soft_pipeline_.Get());
       list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
     }
-    bool nrd_ambient_ran = false;
+    bool nrd_ambient_ran = rrg_shows && (rrg_signals & RRG_SIGNAL_AMBIENT_OCCLUSION) != 0;
 #if defined(RENODX_NRD)
     // RENODX_TW_TEST_NRD_AO_RAW (recorder / reference builds and NRD_AO_RAW's, tests only: B1's truth route, many rays over
     // held frames; R-1931's references on `refw`, design 10.1): no AO REBLUR, the ambient keeps rt_trace's raw mean
@@ -16953,7 +18004,7 @@ class RtScene12 {
       // "(> 0)": nothing divides by it (Reblur.cpp:334, NRD.hlsli:601).]
       nrd::ReblurSettings reblur = NrdOcclusionSettings(nrd_ambient_.denoiser->Fps(nrd_clock_),
                                                         nrd_ambient_.denoiser->FramesSinceReset(frame, frame == denoisers_reset_frame_), units_per_metre,
-                                                        (shared.rt_flags & dlaa_bridge::RT_AMBIENT_QUARTER) != 0);
+                                                        (shared.rt_flags & dlaa_bridge::RT_AMBIENT_QUARTER) != 0 && !ao_checkerboard);
       if (!ao_nrd_parameters) {
         reblur.hitDistanceParameters = {.A = std::clamp(ambient_range, 0.1f * std::min(units_per_metre, 1.f), AMBIENT_RANGE_MAX), .B = 0.f, .C = 1.f};
       }
@@ -17135,7 +18186,7 @@ class RtScene12 {
     if (!details_) return true;
     std::string denoisers;
 #if defined(RENODX_NRD)
-    denoisers = std::format("{}{}{}{}", nrd_denoised ? ", NRD SIGMA" : "", nrd_ambient_ran ? ", NRD AO" : "", nrd_bounce_sh_.denoiser ? ", NRD SH Light Bounce" : (nrd_bounce_.denoiser ? ", NRD Light Bounce" : ""),
+    denoisers = std::format("{}{}{}{}", nrd_denoised ? (rrg_shows ? ", AMD FSR Ray Regeneration sun" : ", NRD SIGMA") : "", nrd_ambient_ran ? (rrg_shows ? ", AMD FSR Ray Regeneration AO" : ", NRD AO") : "", nrd_bounce_sh_.denoiser ? ", NRD SH Light Bounce" : (nrd_bounce_.denoiser ? ", NRD Light Bounce" : ""),
                             nrd_specular_occlusion_.denoiser ? (nrd_reflections_.denoiser ? ", NRD reflections and their occlusion" : ", NRD specular occlusion")
                                                              : (nrd_reflections_.denoiser ? ", NRD reflections" : ""));
 #endif
@@ -17161,6 +18212,28 @@ class RtScene12 {
                                   templated_built, compact_drawn, sets_.size(), new_set_count, template_builds, meshes_.size(), built, micromaps_built,
                                   micromap_reads_.size() + micromap_queue_.size() + micromaps_baked_.size(), instance_count, placed_drawn,
                                   cluster_room_, bytes >> 20);
+    if (profiling_) {
+      NeedSum asked;
+      NeedSum missing;
+      for (size_t kind = 0; kind < NEED_KINDS.size(); ++kind) {
+        asked += need_.asked[kind];
+        missing += need_.missing[kind];
+      }
+      uint64_t need = 0;
+      uint64_t held = 0;
+      for (const NeedPart& part : NeedParts()) {
+        need += part.need;
+        held += part.held;
+      }
+      if (memory_adapter_ && (profile_video_mb_ == 0 || own_value_ % PROFILE_VIDEO_REQUESTS == 0)) {
+        DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
+        memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video);
+        profile_video_mb_ = video.CurrentUsage >> 20;
+      }
+      profile_need_ = std::format("{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{}", static_cast<double>(asked.triangles) / 1.0e6,
+                                  static_cast<double>(missing.triangles) / 1.0e6, static_cast<double>(asked.corners) / 1.0e6,
+                                  static_cast<double>(missing.corners) / 1.0e6, missing.clusters, missing.draws, need >> 20, held >> 20, profile_video_mb_);
+    }
     if (slot->stamped) {
       gpu_timings_ = std::format("GPU ms: scene {:.2f} (clusters {:.2f}), TLAS {:.2f}, trace {:.2f}, bounce {:.2f}, reflections {:.2f}, DI {:.2f}",
                                  gpu_ms_[0], gpu_ms_[5], gpu_ms_[1], gpu_ms_[2], gpu_ms_[3], gpu_ms_[4], gpu_ms_[6]);
@@ -17181,10 +18254,11 @@ class RtScene12 {
     std::string& line = slots_[slot_index].profile;
     if (line.empty()) return;
     if (profile_.is_open()) {
-      profile_ << line << gpu_times << ',' << slots_[slot_index].profile_parts << '\n';
+      profile_ << line << gpu_times << ',' << slots_[slot_index].profile_parts << ',' << slots_[slot_index].profile_need << '\n';
       if (!profiling_) profile_.flush();
     }
     line.clear();
+    slots_[slot_index].profile_need.assign(PROFILE_NEEDS - 1, ',');
   }
 
   // GPU times (with Log Details or the profile, but with RENODX_TW_NO_GPU_TIMES): a timestamp at `index`, a slot's resolved
@@ -19210,6 +20284,40 @@ class RtScene12 {
     return block;
   }
 
+  // Tests: `grey` as every pixel's specular albedo in a take recorded without that guide, which AMD FSR Ray Regeneration needs. A take
+  // that holds its own is refused. False: `report` says why.
+  bool PlantSpecularAlbedo(uint32_t grey, std::string* report) {
+    const D3D12_RESOURCE_DESC size = positions_->GetDesc();
+    const UINT pitch = (static_cast<UINT>(size.Width) * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+    const ComPtr<ID3D12Resource> upload = Buffer(uint64_t{pitch} * size.Height, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* bytes = nullptr;
+    ID3D12GraphicsCommandList4* list = RecorderList();
+    if (grey > 255 || guide_specular_albedo_ || list == nullptr || !upload || FAILED(upload->Map(0, nullptr, &bytes))
+        || !Texture(DXGI_FORMAT_R8G8B8A8_UNORM, &guide_specular_albedo_, D3D12_RESOURCE_STATE_COMMON)) {
+      *report = std::format("RENODX_TW_PLAY_SPECULAR_ALBEDO: {} is above 255, or the take has the guide, or no memory", grey);
+      return false;
+    }
+    std::memset(bytes, static_cast<int>(grey), size_t{pitch} * size.Height);
+    upload->Unmap(0, nullptr);
+    const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = guide_specular_albedo_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
+    const D3D12_TEXTURE_COPY_LOCATION from = {
+        .pResource = upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        .PlacedFootprint = {.Offset = 0,
+                            .Footprint = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .Width = static_cast<UINT>(size.Width), .Height = size.Height, .Depth = 1, .RowPitch = pitch}}};
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    // As PlantEnvironment's.
+    const auto copied = Transition(guide_specular_albedo_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+    list->ResourceBarrier(1, &copied);
+    if (!RunRecorderList(list)) {
+      *report = "RENODX_TW_PLAY_SPECULAR_ALBEDO: its copy failed";
+      return false;
+    }
+    const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                  .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+    device_->CreateShaderResourceView(guide_specular_albedo_.Get(), &view, Descriptor(GUIDE_SPECULAR_ALBEDO));
+    return true;
+  }
+
   // Tests: `file` (six N x N faces of RGBA16F texels, nothing else) in place of the add-on's environment for a take recorded
   // without one, and the specular occlusion in the format that comes with it (its R8 one let go); RT_REFLECTION_WHOLE is the
   // play's to set. A take that holds its own cube is refused. False: `report` says why.
@@ -20631,6 +21739,8 @@ class RtScene12 {
   // template built with them (without, the instantiated triangles' geometry index, their record, came out wrong).
   ComPtr<ID3D12Resource> template_geometry_;
   uint32_t template_bytes_ = 0;
+  ComPtr<ID3D12Resource> cluster_sizes_;  // RENODX_TW_TEST_CLUSTER_SIZES: a word a cluster, then a word a template built
+  uint32_t cluster_sizes_room_ = 0;       // the clusters it has words for
   uint64_t instantiated_bytes_ = 0;
   Ranges free_templates_;
   std::unordered_map<uint64_t, ClusterSet> sets_;
@@ -20672,7 +21782,7 @@ class RtScene12 {
   bool ptlas_built_ = false;
   // The first-hit probe (RENODX_TW_PROBE): its file prefix, its rays' labels, their rays (32 bytes each, rt_probe.cs_6_5.hlsl)
   // and the dispatch's answers (32 bytes each) before a slot's copy.
-  static constexpr size_t PROBE_RAYS = 256;
+  static constexpr size_t PROBE_RAYS = 131072;
   static constexpr uint64_t PROBE_RAY_BYTES = 32;  // a ray's two float4 and an answer's two uint4 (rt_probe.cs_6_5.hlsl)
   std::string probe_prefix_;
   std::vector<std::string> probe_labels_;
@@ -20691,6 +21801,29 @@ class RtScene12 {
   std::vector<MadeAhead> made_ahead_;
   ComPtr<ID3D12PipelineState> trace_pipeline_;
   ComPtr<ID3D12PipelineState> trace_ao_hit_pipeline_;  // NRD Hit Distance AO's (rt_trace_ao_hit)
+#if defined(RENODX_RRG)
+  // AMD FSR Ray Regeneration (R-2413; null: a card without it). A place's context and the camera of its last request.
+  struct RrgHost {
+    std::unique_ptr<RrgContext> context;
+    bool failed = false;
+    uint32_t last_frame = UINT32_MAX;
+    std::array<float, 16> last_view_projection = {};
+  };
+  RrgLibrary* rrg_library_ = nullptr;
+  RrgSets rrg_sets_;  // before the contexts, which it outlives
+  std::array<RrgHost, 3> rrg_hosts_;  // by RrgPlaceKind (TORCHES has none yet)
+  RrgJitter rrg_jitter_mode_ = RrgJitter::PIXELS;
+  bool rrg_view_down_z_ = false;
+  uint64_t rrg_fence_seen_ = 0;  // own_fence_'s newest value read before a loss: a removed device's reads all ones
+  std::array<float, 3> rrg_sun_light_ = {1.f, 1.f, 1.f};
+  std::atomic<bool> rrg_trace_shows_ = false;
+  bool rrg_trace_runs_ = false;               // the last trace's rays were AMD's form
+  bool rrg_white_noise_ = false;              // t17 is null (SetRrgWhiteNoise)
+  bool rrg_squared_lobe_ = false;             // the last reflections request's: the trace's and the Light Bounce's have no word for it
+  ComPtr<ID3D12Resource> rrg_reflect_light_;  // the reflections' rays' light while NRD's input is not there (NRD_REFLECT_SIGNAL)
+  ComPtr<ID3D12PipelineState> trace_ao_hit_white_pipeline_;  // rt_trace_ao_hit_white
+  ComPtr<ID3D12PipelineState> bounce_far_pipeline_;          // rt_bounce_far
+#endif
   ComPtr<ID3D12PipelineState> soft_pipeline_;
 #if defined(RENODX_NRD)
   NrdSignal nrd_sun_;
@@ -21459,12 +22592,22 @@ class RtScene12 {
   // tw_rt_profile_helper.csv in the helper's folder (made again at a recording's first trace), the last Record's counts
   // (PROFILE_COUNTS fields).
   static constexpr size_t PROFILE_COUNTS = 18;
+  static constexpr size_t PROFILE_NEEDS = 9;  // a line's last fields: asked, missing and memory (NeedLine's sums)
   std::filesystem::path folder_;
   std::ofstream profile_;
   bool profiling_ = false;
   // A recording's trace being recorded: its passes' marks and when the CPU reached them.
   std::vector<std::pair<const wchar_t*, LARGE_INTEGER>> cpu_marks_;
   std::string profile_counts_;
+  std::string profile_need_;
+  uint64_t profile_video_mb_ = 0;  // read once every PROFILE_VIDEO_REQUESTS
+  static constexpr uint64_t PROFILE_VIDEO_REQUESTS = 60;
+  // The last trace request's need (NeedLine); why its line is due (a room grew), when Log Details last wrote it, and the reasons
+  // it named since nothing was missing (NEED_REASONS' bits: something always missing hides no new reason).
+  SceneNeed need_;
+  std::string_view need_event_;
+  std::chrono::steady_clock::time_point need_said_;
+  uint32_t need_reasons_said_ = 0;
 #if defined(RENODX_RECORDER)
 
  public:
