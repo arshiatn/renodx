@@ -6,8 +6,9 @@
 // The sun's part of a render pixel (rt_trace.cs_6_5.hlsl's main had it): its visibility toward the sun (visibility, or
 // sun_rays for the filtered soft shadows) and Coloured Shadows' tint. Two callers: rt_trace (the hybrid) and
 // rt_pt_primary (the unified path tracing mode's primary kernel), the same code in both.
-// ours: the hybrid's sun block, moved unchanged (G1-C included). Plain Monte Carlo over the sun's disk; leaf factors and
-// tint are ATN's look values. No resampling: [V21 section 3.3], one light.
+// ours: the hybrid's sun block, moved unchanged (G1-C included). Plain Monte Carlo over the sun's disk; the share a
+// sheet of cloth lets through (OP-003) and its colour from the screen (OP-060) stand until the hits read their material
+// (R-2386). No resampling: [V21 section 3.3], one light.
 // rt_sun_pixel.hlsli is the block itself (text in main's body: W0). Its includer has rt_scene.hlsli and rt_camera.hlsli
 // first. The trace's UAVs are all declared here, the ambient's too (rt_trace's AO; the mode writes ambient 1), in
 // rt_trace's old order: DXC numbers the UAV ranges in declaration order, so that order keeps the hybrid's bytes (W0;

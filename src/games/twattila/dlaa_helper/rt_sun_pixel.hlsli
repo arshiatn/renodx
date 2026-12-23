@@ -47,7 +47,7 @@
   const bool sheets = sun_part && (unselfed || ((flags & SHEETS_MET) != 0u && dot(normal, toward_sun.xyz) <= 0.f));
 #else
   // Before the rays only for SIGMA's facing test below. Else after a ray that met cloth near its start (the rays' loop): the
-  // same picture, no search where no cloth stands in the way. Interim: it goes with the soft shadow edge of R-2638.
+  // same picture, no search where no cloth stands in the way. Interim (OP-058): it goes with the soft shadow edge of R-2638.
   const bool sheets = sun_part && unselfed && (flags & SHEETS_MET) != 0u && (flags & NRD_SUN) != 0u;
 #endif
   // Both ask the triangle the pixel shows (the surface the camera's way meets at it; none there: a blade of grass) with
