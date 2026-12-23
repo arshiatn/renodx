@@ -71,6 +71,12 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*)
 extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, reshade::api::effect_runtime*, const char*, const char*, char*, size_t*) {
   return false;
 }
+// What InstallScene registers for new pipelines.
+static std::vector<void*> pipeline_listeners;
+extern "C" __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event event, void* callback) {
+  if (event == reshade::addon_event::init_pipeline) pipeline_listeners.push_back(callback);
+}
+extern "C" __declspec(dllexport) void ReShadeRegisterEventForAddon(void*, reshade::addon_event event, void* callback) { ReShadeRegisterEvent(event, callback); }
 
 namespace core = twattila::rt_scene::internal;
 using twattila::rt_scene::Host;
@@ -874,14 +880,21 @@ int main(int argc, char** argv) {
   CHECK(masked && coverage.coverage == core::Coverage::MASKED && coverage.uv_semantic == "TEXCOORD" && coverage.uv_index == 0);
 
   // 1. Host::leaf_cutoff.
+  bool samplers_noted = true;
   for (const bool replayed : {false, true}) {
-    const auto install = [replayed](const Host& host, std::span<const SceneShader> shaders) {
+    const auto install = [replayed, &samplers_noted](const Host& host, std::span<const SceneShader> shaders) {
       if (replayed) {
         twattila::rt_scene::InstallReplayedScene(host);
       } else {
+        // Every host's pixel shaders' samplers are noted: a listed shader has no mask_sampler (MaskAddressModes).
+        pipeline_listeners.clear();
         twattila::rt_scene::InstallScene(shaders, host);
+        const bool noted = std::ranges::find(pipeline_listeners, reinterpret_cast<void*>(&core::OnInitPixelShader)) != pipeline_listeners.end();
+        std::printf("part 1: a host %s: its pixel shaders' samplers noted %d\n", host.scene_draw != nullptr ? "that classifies its draws" : "with a table alone", noted);
+        samplers_noted = samplers_noted && noted;
       }
     };
+    if (!replayed) install(Host{}, {});
     install(Host{.scene_draw = NoDraw, .leaf_cutoff = 0.333f}, {});
     SceneShader shader;
     CHECK(twattila::rt_scene::SceneCoverage(context.Get(), &shader));
@@ -895,6 +908,7 @@ int main(int argc, char** argv) {
     std::printf("part 1 (%s): host 0.333: draw %.3f; default: draw %.3f / own %.3f kept\n", replayed ? "InstallReplayedScene" : "InstallScene", shader.alpha_cutoff,
                 plain.alpha_cutoff, own.alpha_cutoff);
   }
+  CHECK(samplers_noted);
 
   // 2. ClassifyCoverage.
   struct Shape {
@@ -1462,7 +1476,23 @@ void main(float4 position : SV_Position, float2 uv : TEXCOORD0, out float4 colou
     std::printf("part 10: written before its first capture: %s; after it: captured again %d, the word's bit %d (another mask's %d), once %d\n",
                 (!first && !first_other && still_known) ? "nothing" : "CAPTURED AGAIN", seen, again, again_other, once);
     CHECK(!first && !first_other && still_known && seen && again && !again_other && once);
+
+    // The first frame a helper is there: its draws are captured before Write sees the device.
     core::ForgetScene();
+    pages.Reset();
+    const auto first_view = new_mask();
+    const auto first_mask = mask_of(first_view);
+    twattila::dlaa_bridge::bridge.process = GetCurrentProcess();
+    pages.Write(context.Get());
+    twattila::dlaa_bridge::bridge.process = nullptr;
+    const auto next_view = new_mask();
+    const auto next_mask = mask_of(next_view);
+    const bool first_stays = first_mask.word != 0 && pages.Holds(first_mask.texture) && mask_of(first_view).word == first_mask.word;
+    std::printf("part 10: the first frame's mask: id %u, still its own after the first Write %d, the next frame's new mask: id %u\n",
+                first_mask.word & twattila::dlaa_bridge::RT_MASK_ID, first_stays, next_mask.word & twattila::dlaa_bridge::RT_MASK_ID);
+    CHECK(first_stays && next_mask.word != 0 && next_mask.word != first_mask.word);
+    core::ForgetScene();
+    pages.Reset();
   }
 
   // 6. Tales' dumped masks against the scanner's table (its scale: (slot, register, 'uv components') or None).

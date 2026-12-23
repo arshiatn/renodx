@@ -651,9 +651,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     light_data = static_cast<const twattila::dlaa_bridge::RtLight*>(MapViewOfFile(lights, FILE_MAP_READ, 0, 0, sizeof(twattila::dlaa_bridge::RtLight) * twattila::dlaa_bridge::RT_LISTED_LIGHTS));
     CloseHandle(lights);
   }
-  // The placed draws' materials (v68; null: a host without them).
+  // The placed draws' materials (v71; null: a host without them).
   const twattila::dlaa_bridge::RtMaterialData* material_data = nullptr;
-  if (HANDLE materials = (version >= 68) ? OpenFileMappingW(FILE_MAP_READ, FALSE, (name + L"_materials").c_str()) : nullptr; materials != nullptr) {
+  if (HANDLE materials = (version >= twattila::dlaa_bridge::MATERIALS_VERSION) ? OpenFileMappingW(FILE_MAP_READ, FALSE, (name + L"_materials").c_str()) : nullptr; materials != nullptr) {
     material_data = static_cast<const twattila::dlaa_bridge::RtMaterialData*>(MapViewOfFile(materials, FILE_MAP_READ, 0, 0, sizeof(twattila::dlaa_bridge::RtMaterialData)));
     CloseHandle(materials);
   }
@@ -780,7 +780,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     return twattila::dlaa_helper::RayReconstruction12::Key{shared->width, shared->height, shared->output_width, shared->output_height,
                                                            shared->ray_reconstruction_preset};
   };
-  // Before v67 an add-on sent its opacity masks as slices of an atlas: no ray tracing for it.
+  // Before v70 an add-on sent its opacity masks as slices of an atlas: no ray tracing for it.
   const auto scene_too_old = [&] { return version < twattila::dlaa_bridge::MASKS_VERSION; };
   const auto scene_wanted = [&] { return !scene_too_old() && shared->rt_vertices != 0; };
   std::array<uint32_t, 7> upscale_said = {};
@@ -1234,7 +1234,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (version >= 23) shared->rt_nrd_off = scene->NrdOff();
     if (version >= 32) {
-      uint32_t answer = scene->DiOk();
+      uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
 #if defined(RENODX_RRG)
       if (ray_regeneration != nullptr) {
         answer |= ray_regeneration->Bits();
@@ -1813,8 +1813,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         reconstruction_idle = true;
       }
     }
-    // The worker's scene goes only with the worker idle (checked above; only this thread gives it work).
-    if (!worker_busy && scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE && !held_for_first_use(twattila::dlaa_bridge::WARM_RAY_TRACING)) {
+    // The worker's scene goes only with the worker idle (checked above; only this thread gives it work). ReSTIR PT's pipelines still being
+    // made: at a later wake, once made. Its end would wait for them, and the next request for its end, past the add-on's wait.
+#if defined(RENODX_UNIFIED_PT_MODULE)
+    const bool unified_making = !worker_busy && scene_live && scene->MakingUnified();
+#else
+    constexpr bool unified_making = false;
+#endif
+    if (!worker_busy && scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE && !unified_making
+        && !held_for_first_use(twattila::dlaa_bridge::WARM_RAY_TRACING)) {
       // Its pools' high-water marks at the end (PKG-F F0: a battle's peak), its memory line with the release's.
       if (const std::string pools = scene->PoolsLine("the idle release"); !pools.empty()) {
         LogWithTime(pools.c_str());

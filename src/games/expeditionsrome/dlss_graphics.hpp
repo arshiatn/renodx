@@ -991,6 +991,8 @@ inline bool Evaluate(Frame* frame, bool replace) {
         .view_projection = view_projection,
         .previous_view_projection = previous,
         .camera = {position[0], position[1], position[2], right[0], right[1], right[2], up[0], up[1], up[2], forward[0], forward[1], forward[2]},
+        // UE's translated world is the world moved by PreViewTranslation.
+        .world = {-pre_view_translation[0], -pre_view_translation[1], -pre_view_translation[2]},
         // UE's reversed infinite projection: its near plane at [14].
         .near_plane = frame->view[VIEW_VIEW_TO_CLIP_NO_AA + 3][2] * talesofarise::dlss::METRES_PER_UNIT,
         .far_plane = FAR_PLANE,

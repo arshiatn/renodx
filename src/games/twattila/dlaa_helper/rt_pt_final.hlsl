@@ -26,11 +26,20 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     return;
   }
   RTXDI_PTReservoir reservoir = RTXDI_LoadPTReservoir(g_Const.restirPT.reservoirBuffer, pixel, slot);
+#if defined(PT_COLOUR)
+  const float swap_odds =
+#endif
   RTXDI_PTApplyDecorrelation(pixel, pixel, reservoir, g_Const.restirPT.decorrelation, g_Const.restirPT.bufferIndices,
                              g_Const.restirPT.reservoirBuffer, g_Const.runtime.frameIndex);
   // [OURS] 35: a pixel without a base colour shows no light, and its w 0 keeps it out of the Light Bounce apply's gather,
   // which would spread its 0 over its neighbours (the add-on's light_bounce_apply.hlsli).
   const float3 colour = PtLobeColour(surface);
+#if defined(PT_COLOUR)
+  // The pick left the light of all the paths it weighed here (R-2562). Only where NVIDIA's decorrelation took the pixel's own new
+  // path is that one shown instead: its dice, thrown again (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Decorrelation.hlsli:116-120).
+  RTXDI_RandomSamplerState dice = RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_FINAL_SHADING_RANDOM_SEED);
+  if (RTXDI_GetNextRandom(dice) < swap_odds)
+#endif
   bounce[pixel] = any(colour > 0.f) ? float4(PtDemodulate(reservoir.weightSum * reservoir.targetFunction, colour), positions[pixel].w) : 0.f;
 #if defined(MUTANT_SKY_TWICE)
   bounce[pixel] += float4(own_sky[((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u][pixel].rgb, 0.f);  // tests only

@@ -182,10 +182,8 @@ struct Settings {
   uint32_t light_count = dlaa_bridge::RT_MAX_LIGHTS;
   float light_range = 0.f;
   bool all_lights = false;  // Torch and Fire Lights "All": light_count is 128, the helper gets the whole list too
-  // Light through leaves (bridge v11): the sun's rays pass each leaf at a share (else leaves block it).
-  bool leaf_light = false;
-  // Coloured Shadows (bridge v19, with leaf_light): the sun's light through cloth and sails takes their colour (the sun
-  // light draws' t50: Occlusion).
+  // Coloured Shadows (bridge v19): a share of the sun's light passes cloth and sails, in their colour (the sun light draws'
+  // t50: Occlusion).
   bool coloured_shadows = false;
   // Placed grass (Attila) sways within its share (its swaying copies traced; off: all of it placed still).
   bool grass_sway = true;
@@ -1200,7 +1198,7 @@ struct PositionConstants {
 constexpr uint32_t POSITIONS_GROUND_LIFTED = 1;  // size's w: the ground is drawn off the captured one
 
 // How long after its first ask Path-Traced (ReSTIR PT) counts as getting ready (the helper makes its pipelines on a thread
-// of its own; cold, 42 to 75 s measured), not as fallen back to ReSTIR GI. Ours: the page's line and one log line read it.
+// of its own; cold, 6.5 s measured with no game beside it), not as fallen back to ReSTIR GI. Ours: the page's line and one log line read it.
 constexpr uint64_t UNIFIED_READY_MS = 120000;
 
 // MaskSteps as rt_steps.hlsli reads them: each its operation, left step << 8, right step << 16, then a number's bits.
@@ -1237,6 +1235,8 @@ struct Runtime {
   // ready (0: not asked; UNIFIED_READY_MS). Whether the log has that it does not run after all.
   uint64_t unified_ask_frame = UINT64_MAX;
   bool unified_runs = false;
+  bool unified_no_room = false;  // at that answer: too little free video memory for it
+  bool unified_paused = false;   // at that answer: off until the game restarts, after a GPU reset
   uint64_t unified_ready_tick = 0;
   bool unified_late_logged = false;
   // The frame whose DI light does not come after its ask: its light draws keep the game's own light, no mask bound.
@@ -1672,7 +1672,7 @@ static std::unordered_map<uint32_t, bool> skinned_code;
 // thread threw (Expeditions' first rays, 2026-11-15).
 static std::shared_mutex pixel_coverage_mutex;
 static std::unordered_map<uint64_t, PixelCoverage> pixel_coverage;
-// The samplers of each pixel shader of a host with a table of scene shaders (SamplersOf), as pixel_coverage: for MaskAddressModes.
+// The samplers of each pixel shader (SamplersOf), as pixel_coverage: for MaskAddressModes.
 static std::unordered_map<uint64_t, std::vector<std::array<uint8_t, 2>>> pixel_samplers;
 static bool clip_captures = false;  // the scene shaders stream out their SV_Position
 static bool world_captures = false;  // and some are placed (or SceneShader::cascade_world, or sun cards): those in world space (WORLD_BASE)
@@ -2412,7 +2412,7 @@ inline uint32_t MaskAddressModes(ID3D11DeviceContext* native, const SceneShader&
     if (const auto known = pixel_samplers.find(reinterpret_cast<uint64_t>(pixel_shader.Get())); known != pixel_samplers.end()) {
       const auto read = std::ranges::find(known->second, mask_slot, [](const auto& pair) -> UINT { return pair[0]; });
       if (read != known->second.end()) sampler_slot = (*read)[1];
-    } else if (host.scene_draw == nullptr && pixel_shader && !std::exchange(runtime.unknown_sampler_logged, true)) {
+    } else if (pixel_shader && !std::exchange(runtime.unknown_sampler_logged, true)) {
       renodx::utils::log::w(std::format("[Total War] Ray tracing: vs {:08X}: its pixel shader was made unseen, its mask's sampler taken from the texture's slot (said once).", shader.hash));
     }
   }
@@ -2731,6 +2731,16 @@ inline void FlushBatch(ID3D11DeviceContext* native) {
   runtime.batch_instances = 0;
 }
 
+// The cull mode of the rasterizer state bound now (none bound: D3D11's default).
+inline D3D11_CULL_MODE BoundCullMode(ID3D11DeviceContext* native) {
+  ComPtr<ID3D11RasterizerState> rasterizer;
+  native->RSGetState(rasterizer.GetAddressOf());
+  if (!rasterizer) return D3D11_CULL_BACK;
+  D3D11_RASTERIZER_DESC desc = {};
+  rasterizer->GetDesc(&desc);
+  return desc.CullMode;
+}
+
 // After a scene draw of the main view: a draw not yet in the scene is drawn once more into the stream-output buffer.
 // A cascade's draw before it (OnSceneDraw), and a host's (host.scene_draw: OnAnyDraw): it needs nothing the draw does, and
 // a later callback's skip of that draw would drop a post callback.
@@ -2811,13 +2821,10 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   if (!thin && dynamic && !cascade_draw && shader.thin_sheets_row != nullptr && (*shader.thin_sheets_row != 0.f || runtime.settings.debug_log)) {
-    ComPtr<ID3D11RasterizerState> rasterizer;
-    native->RSGetState(rasterizer.GetAddressOf());
-    D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_BACK};  // none bound: D3D11's default
-    if (rasterizer) rasterizer->GetDesc(&rasterizer_desc);
+    const D3D11_CULL_MODE culled = BoundCullMode(native);
     const uint32_t pixel_shader =
         renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache);
-    const bool both_sides = rasterizer_desc.CullMode == D3D11_CULL_NONE;
+    const bool both_sides = culled == D3D11_CULL_NONE;
     const bool listed = std::ranges::find(shader.thin_sheets_pixel_shaders, pixel_shader) != shader.thin_sheets_pixel_shaders.end();
     // Log Details: each kind of these draws once (its shaders, its t0's size, its culling), with the row on or off: whether a
     // flag or banner comes from a dynamic vertex buffer, and how it is culled.
@@ -2832,7 +2839,7 @@ void Capture(Context& command, const SceneShader& shader) {
       const std::string line = std::format(
           "[Total War] Ray tracing: the banners' row's vs {:08X} from a dynamic vertex buffer with ps {:08X}, t0 {} x {}, culled {}.", shader.hash,
           pixel_shader, texture_desc.Width, texture_desc.Height,
-          both_sides ? "none" : ((rasterizer_desc.CullMode == D3D11_CULL_FRONT) ? "front" : "back"));
+          both_sides ? "none" : ((culled == D3D11_CULL_FRONT) ? "front" : "back"));
       const std::unique_lock lock(runtime.mutex);
       if (runtime.thin_sheets_logged.insert(line).second) renodx::utils::log::i(line);
     }
@@ -2980,7 +2987,7 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   // A leaf's opacity mask: its pixel shader's diffuse map; a rigid mesh's, when the game's shadow pass alpha-tests it.
   ComPtr<ID3D11ShaderResourceView> mask;
-  // A sheet made thin by its row stays whole: cut out, it would block the sun as a fence does.
+  // A sheet made thin by its row stays whole (its holes let a sheet's share through) until the hits read its material (R-2386).
   const bool sheet_by_row = thin && !shader.thin && shader.thin_row == nullptr;
   if ((shader.foliage || !shader.cut_out_shader.empty()) && !shader.clip_cut_outs && !sheet_by_row) native->PSGetShaderResources(shader.mask_slot, 1, mask.GetAddressOf());
   // The mask's texture, read once for every use (no reference kept: the view holds it while `mask` does).
@@ -3621,12 +3628,12 @@ void Capture(Context& command, const SceneShader& shader) {
   // frame's RT_CAPTURES ran out with the terrain, units and grass all captured every frame).
   const uint32_t flags = (shader.terrain ? dlaa_bridge::RT_TERRAIN : 0u) | (dynamic ? dlaa_bridge::RT_DYNAMIC : 0u)
                          | (foliage ? dlaa_bridge::RT_FOLIAGE : 0u) | (placed ? dlaa_bridge::RT_INSTANCED : 0u)
-                         | (thin ? dlaa_bridge::RT_THIN : 0u)
-                         // Sprite soldiers and far trees block the sun's rays as grass does (leaves let some through).
+                         | (thin ? dlaa_bridge::RT_THIN : 0u) | ((thin && BoundCullMode(native) != D3D11_CULL_NONE) ? dlaa_bridge::RT_THIN_TWICE : 0u)
+                         // Sprite soldiers and far trees let no light through where a path meets them, as grass.
                          | ((shader.grass || shader.sun_facing) ? dlaa_bridge::RT_GRASS : 0u)
                          | (shader.sun_facing ? dlaa_bridge::RT_SUN_ONLY : 0u) | (shader.far_tree ? dlaa_bridge::RT_SCATTERED : 0u)
                          // A rigid mesh the game's shadow pass alpha-tests too (a fence, a thatched house): as leaves a house let a
-                         // quarter of the sun through under Light Through Leaves.
+                         // quarter of the sun through.
                          | (cut_out ? dlaa_bridge::RT_SOLID_CUT_OUT : 0u);
   // A clip-space game's card with a capture version turned to the sun (Warhammer III's far trees): that version, in world space. The
   // game's own shader turns the card to the camera: its shadow changed with the view, and its place shook with each frame's jitter.
@@ -4390,7 +4397,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // after), more of its instances; its set sent with this frame's trace when the helper lacks it.
   const auto add_blocks = [&] {
     // A placed draw's swaying copy marked (its rows follow its blocks: never joined to another draw's).
-    const uint32_t compact_flags = (flags & (dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_THIN | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT))
+    const uint32_t compact_flags = (flags & (dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT))
                                    | (place ? dlaa_bridge::RT_INSTANCED : 0u) | (unit ? dlaa_bridge::RT_UNIT : 0u);
     if (auto* last = (runtime.compact.empty() ? nullptr : &runtime.compact.back());
         last != nullptr && last->set == set_key && last->flags == compact_flags && last->slice == opacity.word
@@ -5393,8 +5400,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                // Half with Quarter's bit: older helpers ignore RT_SCENE_AO_HALF and run Quarter [OURS-11].
                | ((runtime.settings.ambient_quarter || runtime.settings.ambient_half) ? dlaa_bridge::RT_AMBIENT_QUARTER : 0u)
                | (lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u)
-               | (runtime.settings.leaf_light ? dlaa_bridge::RT_LEAF_LIGHT : 0u)
-               | (runtime.settings.coloured_shadows ? dlaa_bridge::RT_COLOURED_SHADOWS : 0u)
+               | (runtime.settings.coloured_shadows ? (dlaa_bridge::RT_LEAF_LIGHT | dlaa_bridge::RT_COLOURED_SHADOWS) : 0u)
                | (runtime.settings.fog_shadows ? dlaa_bridge::RT_FOG_SHADOWS : 0u)
                | ((runtime.settings.fog_shadows && lights && runtime.settings.light_glow > 0.f) ? dlaa_bridge::RT_FOG_LIGHTS : 0u)
                | (runtime.settings.micromaps ? dlaa_bridge::RT_MICROMAPS : 0u)
@@ -5474,9 +5480,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   };
   part_done(3);
   // The last Light Bounce request's answer, before this frame's requests.
-  const bool unified_runs = unified_ask
-                            && (std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire)
-                                & dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;
+  const uint32_t unified_answer = (unified_ask ? std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire) : 0u);
+  const bool unified_runs = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;
+  runtime.unified_no_room = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM) != 0u;
+  runtime.unified_paused = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED) != 0u;
   if (unified_runs != std::exchange(runtime.unified_runs, unified_runs)) {
     renodx::utils::log::i("[Total War] Unified Path Tracing (ReSTIR PT): ", (unified_runs ? "running." : "not running."));
     runtime.unified_late_logged = !unified_runs;
@@ -5832,8 +5839,8 @@ inline ComPtr<ID3D11ShaderResourceView> ResolvedBounce() {
   return runtime.bounce_resolved ? runtime.objects.resolved_bounce.srv : nullptr;
 }
 
-// A new pixel shader of a host with a table of scene shaders: which sampler it reads each texture with (MaskAddressModes; its code is
-// kept nowhere).
+// A new pixel shader: which sampler it reads each texture with (MaskAddressModes; its code is kept nowhere). Also of a host whose
+// draws are classified (Host::scene_draw): Shogun 2 and Divinity: Original Sin also list shaders with a mask and no mask_sampler.
 inline void OnInitPixelShader(reshade::api::device* device, reshade::api::pipeline_layout, uint32_t subobject_count, const reshade::api::pipeline_subobject* subobjects,
                               reshade::api::pipeline pipeline) {
   if (device->get_api() != reshade::api::device_api::d3d11) return;
@@ -6428,13 +6435,16 @@ inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) 
 }
 
 // What Path-Traced (ReSTIR PT) does now, for its line on the page: not asked in the last frame (a menu, no Ray
-// Reconstruction), its pipelines on their way, running, or path tracing without it.
-enum class UnifiedState : uint8_t { NOT_ASKED, GETTING_READY, RUNS, FALLS_BACK };
+// Reconstruction), its pipelines on their way, running, off after a GPU reset, too little free video memory for it, or path
+// tracing without it.
+enum class UnifiedState : uint8_t { NOT_ASKED, GETTING_READY, RUNS, PAUSED, NO_ROOM, FALLS_BACK };
 inline UnifiedState UnifiedStateNow() {
   const auto& runtime = internal::runtime;
   const std::shared_lock lock(internal::runtime.mutex);
   if (runtime.unified_ask_frame == UINT64_MAX || runtime.unified_ask_frame + 1 < runtime.frame) return UnifiedState::NOT_ASKED;
   if (runtime.unified_runs) return UnifiedState::RUNS;
+  if (runtime.unified_paused) return UnifiedState::PAUSED;
+  if (runtime.unified_no_room) return UnifiedState::NO_ROOM;
   return (GetTickCount64() < runtime.unified_ready_tick) ? UnifiedState::GETTING_READY : UnifiedState::FALLS_BACK;
 }
 
@@ -7473,7 +7483,7 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
       host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });
   hit_textures::Install();
   if (internal::clip_captures) reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
-  if (host.scene_draw == nullptr) reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPixelShader);
+  reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPixelShader);
   reshade::register_event<reshade::addon_event::destroy_pipeline>(internal::OnDestroyPipeline);
   reshade::register_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateIndices);
   reshade::register_event<reshade::addon_event::update_buffer_region_command>(internal::OnUpdateIndicesCommand);
@@ -7506,7 +7516,7 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
 inline void UninstallScene() {
   hit_textures::Uninstall();
   if (internal::clip_captures) reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
-  if (internal::host.scene_draw == nullptr) reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPixelShader);
+  reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPixelShader);
   reshade::unregister_event<reshade::addon_event::destroy_pipeline>(internal::OnDestroyPipeline);
   reshade::unregister_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateIndices);
   reshade::unregister_event<reshade::addon_event::update_buffer_region_command>(internal::OnUpdateIndicesCommand);

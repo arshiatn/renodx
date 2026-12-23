@@ -56,6 +56,7 @@ RWTexture2D<float> view_z : register(u40);
 RWTexture2D<unorm float4> normal_roughness : register(u41);
 RWTexture2D<float> penumbra : register(u42);
 RWTexture2D<unorm float4> translucency : register(u43);
+RWTexture2D<unorm float4> tint : register(u35);  // Coloured Shadows (PATH_TINT): 1 - the sun light's filter, as rt_trace wrote it
 static const float LIT_FROM = 0.999f;
 #elif defined(NRD_FRONT_BOUNCE)
 RWTexture2D<float4> bounce : register(u9);
@@ -180,8 +181,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, 0.f);
   // The matte light's distance: the two mixed by the torch's share of the light, at most half [NV: NRD README.md:856-863
   // "COMBINED DENOISING OF DIRECT AND INDIRECT LIGHTING"]; one of them unknown: the other's [NV: ShadingHelpers.hlsli:148,
-  // "lightDistance == 0"]. [OURS OP-246: mixed after the compression, as REBLUR blurs that one: a sky path's 65504 m would
-  // outweigh any torch in metres.]
+  // "lightDistance == 0"]. Both are compressed before they are mixed [NV: NRD .agents/skills/nrd-integration-review/SKILL.md:230;
+  // README.md:333-344]: in metres a sky path's 65504 m would outweigh any torch.
   const float torch_hit = PairHit(torch.w, depth, 1.f);
   const float paths_hit = compressed ? paths.w : PairHit(paths.w, depth, 1.f);
   const float share = min(Luminance(torch.rgb) / max(Luminance(torch.rgb) + Luminance(paths.rgb), 1e-6f), 0.5f);
@@ -284,7 +285,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float2 ray = sun_rays[id.xy];
   const float occluder = (ray.x >= LIT_FROM) ? NRD_FP16_MAX : ray.y;
   penumbra[id.xy] = SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone);
-  translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, ray.x);
+  // The light that came through, with its colour [NV: NRD.hlsli SIGMA_FrontEnd_PackTranslucency's float3; NRD-Sample
+  // Composition.cs.hlsl:58-66 multiplies the sun by the denoised yzw].
+  translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, ((path_flags & PATH_TINT) != 0u) ? ray.x * (1.f - tint[id.xy].rgb) : ray.x);
 #elif defined(NRD_FRONT_BOUNCE)
   // The sky's part rides in it, as NRD-Sample's misses [OFFICIAL: NRD-Sample RaytracingShared.hlsli:337-339,
   // TraceOpaque.cs.hlsl:265, :354-355, :845].

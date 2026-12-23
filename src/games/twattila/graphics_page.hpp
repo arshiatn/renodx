@@ -756,7 +756,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .tooltip = "NVIDIA's denoiser for ray tracing in place of DLSS's usual model: much less noise in everything\n"
                           "ray-traced. Runs only while something is ray-traced. Needs nvngx_dlssd.dll next to nvngx_dlss.dll."});
     page.Take({.match = "FrameGeneration", .section = section, .shown = upscaling, .label = "Frame Generation (Experimental)",
-               .tooltip = "Frames shown per rendered frame. Turn the game's VSync off. Needs a windowed or borderless game.\n"
+               .tooltip = "Frames shown per rendered frame. V-Sync works with it; off: less input lag.\n"
+                          "Needs a windowed or borderless game.\n"
                           "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc."});
     page.Add(new Setting{
         .key = "FrameGenerationMethod",
@@ -802,7 +803,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .shown = [nvidia] { return nvidia() || dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS; },
                .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                           "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                          "Needs Reflex or frame generation on. 0: off."});
+                          "0: off."});
     const auto cmaa = [b] { return b.aa->method == 2.f; };
     page.Add(MoreOptions(section, &more_aa, [b] { return feature_settings::Upscaling(*b.aa) || b.aa->method == 2.f; }));
     const auto more_rays = more(&more_aa, extra_rays);
@@ -905,6 +906,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       });
     }
     page.Take({.match = "FrameGenerationHudRecomposition", .section = section, .shown = more(&more_aa, composing_generation)});
+    page.Take({.match = "FrameGenerationHudRecompositionXess", .section = section, .shown = more(&more_aa, composing_generation)});
     page.Take({.match = "FrameGenerationPreset", .section = section, .shown = more(&more_aa, dlss_generation)});
     page.Keep("RayReconstructionBeforeToneMap");
     // With Ray Reconstruction, or by a row's own condition (WH3's FSR Reactive Particles).
@@ -1529,7 +1531,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     gi_methods.insert(gi_methods.end(), {GI_RAYS, GI_PATHS});
     if (b.unified) gi_methods.push_back(GI_UNIFIED);
     const std::array<std::string, 5> gi_labels = {"Off", screen_space_label("GT-VBGI"), rays_label("Ray-Traced (One Bounce)"),
-                                                  rays_label("Path-Traced (ReSTIR GI)"), rays_label("Path-Traced (ReSTIR PT)")};
+                                                  rays_label("Path-Traced (ReSTIR GI)"), "Path-Traced (ReSTIR PT, Experimental)"};
     std::vector<std::string> gi_places;
     for (const int method : gi_methods) gi_places.push_back(gi_labels[method]);
     page.Add(MethodSlider(section,
@@ -1540,8 +1542,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                               : "One Bounce: DXR rays through the scene, nothing guessed behind what the camera sees.\n"
                                                 "ReSTIR GI: path tracing, several bounces, also from off screen, its samples reused over frames\n"
                                                 "and between neighbours. Heavy. Both need an upscaler.")
-                              + (b.unified ? "\nReSTIR PT: NVIDIA's newest path tracer. It also takes over the torches and the sky's light. Needs Ray\n"
-                                             "Reconstruction; at DLAA also more video memory."
+                              + (b.unified ? "\nReSTIR PT (Experimental): NVIDIA's newest path tracer does bounced light, torches and sky in one (needs\n"
+                                             "Ray Reconstruction and up to 1.8 GB more video memory). Reflections and water stay as they are."
                                            : "")
                               + b.texts->gi_tooltip_end,
                           std::move(gi_places),
@@ -1567,9 +1569,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                     [able] { return able() && screen_space_shadows::AmbientNotAsExpected(); }));
       status("ReSTIR PT is running.", rt_scene::UnifiedState::RUNS);
       status("ReSTIR PT is getting ready.", rt_scene::UnifiedState::GETTING_READY);
+      status("ReSTIR PT is off until the game restarts: the graphics card was reset. ReSTIR GI runs.", rt_scene::UnifiedState::PAUSED);
+      status("ReSTIR PT needs more free video memory. ReSTIR GI runs: lower the render scale or free some, then choose it again.",
+             rt_scene::UnifiedState::NO_ROOM);
       status("ReSTIR PT does not run (Log Details says why).", rt_scene::UnifiedState::FALLS_BACK);
-      page.Add(Note("Torches keep the game's light: Shadows is not Ray-Traced.", section, MORE_TINT,
-                    [able, b] { return able() && ShadowMethodOf(b) != SHADOW_RAYS; }));
       settings->push_back(new Setting{
           .key = "PathTracedUnified",
           .binding = &b.rt->unified,
