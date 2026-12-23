@@ -28,8 +28,7 @@
 // `--scene N`: only the block's N-th scene, so a stopped run loses one scene; gate.py joins the parts' logs (their lines
 // that start with @), names the official candidates and reads W1-W3 (sec. 6.5).
 // `--shipped <twattila folder>`: no gate; that folder's entries against the snapshot's, bit for bit on the rooms of block A:
-// light_bounce_trace_screen_reach is "F1 + P, density", light_bounce_trace is C0 and light_bounce_trace_planes with its planes
-// and levels is `--own C`'s form (exit 0), so the gate's numbers are the shipped shaders'. Then a room whose normals lean 20 degrees away
+// light_bounce_trace_screen_reach is "F1 + P, density" and light_bounce_trace is C0 (exit 0). Then a room whose normals lean 20 degrees away
 // from the camera, past it on surfaces seen flatter than that: the same bits, and on those texels the exact light found both ways and by formula, and each
 // form against it. CONTROLS there: the snapshot's receiver, its normal turned toward the camera, and an exact light with that turn.
 // `--trim`: the gate for the arms still in question: today, the published reach (F1 + P) with a fixed count and with the one that
@@ -1296,7 +1295,7 @@ const Mutation S_RAYS = {"light_bounce_trace.hlsli", "    const float jitter = n
 // plane falls away from it covers nothing: what rises above the receiver's plane is its plane drawn on past the ridge between them, where
 // the camera sees the receiver's surface), 16 a piece whose plane faces away from the receiver starts at its sample (drawn on nearer it
 // passes a ridge and rises above what the camera sees there).
-// 17: the shipped shader's (light_bounce_trace_planes), 0: before the dark lines beside edges were found.
+// 17: `--own C`'s, 0: before the dark lines beside edges were found.
 int fix = 17;
 Mutation Element(const char* reach, const char* width, bool own_place = false, bool texel = false, int beside = -1) {
   const bool ridge = texel && (((beside < 0) ? fix : beside) & 1) != 0;
@@ -3048,25 +3047,20 @@ int main(int argc, char** argv) {
     const auto published = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P, DENSITY}));
     const auto without_density = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P}));
     const auto ending = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P, DENSITY, ENDS}));
-    const auto pieces = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", OwnForm({F1, reach, DENSITY}, Element(DISK_REACH, "1.f", false, true))));
-    const auto narrow_pieces = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", OwnForm({F1, reach, DENSITY}, Element(DISK_REACH, "1.f"))));
     const auto by_planes = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P, DENSITY, S_RECEIVER_VIEW, S_RECEIVER}));
     if (!by_planes) return 3;
     turned_receiver = true;
     const auto today_turned = PixelShader(Compile(TRACE_ENTRY, "ps_5_0"));
     const auto published_turned = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P, DENSITY}));
-    const auto pieces_turned = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", OwnForm({F1, reach, DENSITY}, Element(DISK_REACH, "1.f", false, true))));
     turned_receiver = false;
-    if (!today_turned || !published_turned || !pieces_turned) return 3;
+    if (!today_turned || !published_turned) return 3;
     shader_folder = shipped;
     const auto shipped_today = PixelShader(Compile(TRACE_ENTRY, "ps_5_0"));
     const auto shipped_published = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0"));
     const auto shipped_directional = PixelShader(Compile("light_bounce_trace_screen_reach_sh.ps_5_0.hlsl", "ps_5_0"));
-    const auto shipped_pieces = PixelShader(Compile("light_bounce_trace_planes.ps_5_0.hlsl", "ps_5_0"));
-    const auto shipped_pieces_directional = PixelShader(Compile("light_bounce_trace_planes_sh.ps_5_0.hlsl", "ps_5_0"));
     passes.shipped_planes = PixelShader(Compile("light_bounce_planes.ps_5_0.hlsl", "ps_5_0"));
     passes.shipped_levels = PixelShader(Compile("light_bounce_levels_texel.ps_5_0.hlsl", "ps_5_0"));
-    if (!pieces || !narrow_pieces || !shipped_pieces || !shipped_pieces_directional || !passes.shipped_planes || !passes.shipped_levels) return 3;
+    if (!passes.shipped_planes || !passes.shipped_levels) return 3;
     if (!today || !published || !without_density || !ending || !shipped_today || !shipped_published || !shipped_directional) return 3;
     if (!recorded.empty()) {
       bool found = true;
@@ -3324,12 +3318,6 @@ int main(int argc, char** argv) {
           const size_t stored = against(published, Inputs::TODAY, shipped_published, Inputs::SHIPPED_PLANES, lb, &largest);
           Invalid((stored > 0) == config.backface, "   CONTROL it against the G-buffer's normals: %zu texels differ (with the rejection it must, without it none may)", stored);
         }
-        const size_t apart = against(pieces, Inputs::PLANE, shipped_pieces, Inputs::SHIPPED_PLANES, lb, &largest);
-        Invalid(apart == 0, "   the shipped planes' trace against the test's own form C: %zu texels differ, by %.6f at most", apart, largest);
-        const size_t narrow = against(narrow_pieces, Inputs::PLANE, shipped_pieces, Inputs::SHIPPED_PLANES, lb, &largest);
-        Invalid(narrow > 0, "   CONTROL it against the form without the texel's width must differ: %zu texels", narrow);
-        const size_t beside = against(pieces, Inputs::PLANE, shipped_pieces_directional, Inputs::SHIPPED_PLANES, directional, &largest);
-        std::printf("   (information) its directional entry's bounce against it: %zu texels differ, by %.6f at most\n", beside, largest);
       }
       if (room.lean == 0) continue;
       // The texels whose normal faces away from the camera. The exact light there: from the room's planes, that against Lambert's formula
@@ -3394,8 +3382,7 @@ int main(int argc, char** argv) {
           Score turned;
         };
         for (const Entry& entry : {Entry{"today's form", against_right(shipped_today, Inputs::TODAY, LightForm::MEAN), against_right(today_turned, Inputs::TODAY, LightForm::MEAN)},
-                                   Entry{"the screen reach", against_right(shipped_published, Inputs::SHIPPED_LEVELS, LightForm::MEAN), against_right(published_turned, Inputs::TODAY, LightForm::LEVELS_PICKED)},
-                                   Entry{"the planes", against_right(shipped_pieces, Inputs::SHIPPED_PLANES, LightForm::MEAN), against_right(pieces_turned, Inputs::PLANE, LightForm::LEVELS_PICKED)}}) {
+                                   Entry{"the screen reach", against_right(shipped_published, Inputs::SHIPPED_LEVELS, LightForm::MEAN), against_right(published_turned, Inputs::TODAY, LightForm::LEVELS_PICKED)}}) {
           Invalid(entry.shipped.error < 0.5 * entry.turned.error, "   %s, %s: error %.4f (bias %+.4f), under half of it with the normal turned to the camera, %.4f (%+.4f)", entry.name,
                   config.name, entry.shipped.error, entry.shipped.bias, entry.turned.error, entry.turned.bias);
         }
