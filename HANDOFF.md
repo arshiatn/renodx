@@ -1700,6 +1700,7 @@
 - [x] 12-23 06:2x: R-2814: reported to Microsoft: github.com/microsoft/DirectXShaderCompiler/issues/9237 (from Claude); not tested with DXC 1.10.2611 yet; R-851: ATN 12-23: the two CUReT files may be fetched for test M3b only; hybrid keeps the plain form until then, unified Frostbite Owner: coord.
 - [x] 12-23 06:2x: restart rehearsal; then readers and designers, then the batch Owner: coord.
 - [x] 12-23 06:5x: R-851: M3b done: not decided (vMF 4.9 % behind Frostbite, range -1.4 to 11.0); hybrid stays plain, unified Frostbite; ATN asked whether vMF is parked; R-110: 65 % is void; 40 % if vMF is built at all; R-2671: read: ready with cures, the reader's shader and patch count (N/fsr_reactive_read); R-1849: closed: that look is gone, nothing of the old branch is needed; R-903: 25 lines saved as N/old_branches_proof/r903.patch; R-2867: restart works, the message does not: the app asks a person every time; holiday: one restart right before he leaves Owner: coord.
+- [x] 12-23 06:5x: R-324: design N/ruse_scale (12-23): brief 1 = four faults, always on; brief 2 = the Upscaling Mode row; next free coder after the batch; R-1623: brief ready (N/store_nearest), two patches; the one composite was off by default; R-2385: CORRECTION: the one composite is OFF by default in the code; goes on with R-1623 after its cost run K6 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
