@@ -319,36 +319,61 @@ int RunCase(std::string_view name) {
     std::printf("  the longest Release while it warmed: %.1f ms\n", longest);
     return end();
   }
-  if (name == "never_ends") {
-    // A warm-up that never ends: off after the opening's time, said, the helper ended (RENODX_TW_TEST_WARM_DELAY_MS=30000).
+  if (name == "never_ends" || name == "never_ends_off") {
+    // A warm-up far past the time a slow start is said after (RENODX_TW_TEST_WARM_DELAY_MS=30000): waited for, said in the log
+    // and the status, then DLSS runs. `never_ends_off`: everything turned off meanwhile, then on again.
+    const bool off = name == "never_ends_off";
     OPEN_BUDGET_MS = 4000;
+    SLOW_START_MS = 4000;
+    SLOW_START_AGAIN_MS = 3000;
     menus.features = WARM_DLSS;
-    const auto started = Clock::now();
-    Check(menus.PresentUntil([&] { return bridge.failed; }, 20000), "given up");
-    Check(MsSince(started) >= 4000.0 && bridge.status.find("did not start in 4 s") != std::string::npos, "after its time, and said so");
-    Check(WaitForSingleObject(bridge.process, helper_ended_wait) == WAIT_OBJECT_0, "the helper ended by the watcher");
+    menus.PresentFor(2000);
+    if (off) menus.features = 0;
+    menus.PresentFor(18000);
+    Check(!bridge.failed && WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT && bridge.shared->ready == READY_WARMING, "not given up after 20 s");
+    Check(bridge.status.find("still starting") != std::string::npos && slow_start_lines.load() >= 3, "said in the status and again and again in the log");
+    Check(menus.PresentUntil([&] { return bridge.shared->ready == READY_WARMED; }), "ready in the end");
+    menus.features = WARM_DLSS;
+    menus.Present();
+    Check(bridge.status.find("still starting") == std::string::npos, "the status says it no longer");
+    menus.EvaluateSoon(false, "DLSS answers");
+    return end();
+  }
+  if (name == "slow_start_time") {
+    // The slow start's line has the helper's processor time, not the game's: 3 s burnt here while the helper sleeps
+    // (RENODX_TW_TEST_WARM_DELAY_MS=30000).
+    SLOW_START_MS = 8000;
+    menus.features = WARM_DLSS;
+    menus.PresentFor(1000);
+    const auto burnt = [] {
+      FILETIME created = {};
+      FILETIME exited = {};
+      FILETIME kernel = {};
+      FILETIME user = {};
+      GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user);
+      return (uint64_t{user.dwHighDateTime} << 32) | user.dwLowDateTime;
+    };
+    for (const uint64_t from = burnt(); burnt() - from < 30'000'000;) {}
+    Check(menus.PresentUntil([] { return slow_start_lines.load() != 0; }, 20000), "the slow start said");
+    std::string line;
+    {
+      const std::unique_lock lock(exit_line_mutex);
+      line = last_slow_start_line;
+    }
+    std::printf("  %s\n", line.c_str());
+    const size_t open = line.find(" s (");
+    Check(open != std::string::npos && std::strtoul(line.c_str() + open + 4, nullptr, 10) < 2, "the sleeping helper's processor time");
     return end();
   }
   if (name == "rays_turned_off") {
-    // Rays turned off while they are still made (RENODX_TW_TEST_WARM_DELAY_MS=8000): their longer time (5 x 4 s) holds to the
-    // warm-up's end; the helper is not ended by the shorter one.
-    OPEN_BUDGET_MS = 4000;
+    // Rays turned off while their programs are made (RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000): DLSS answers, the helper lives,
+    // the scene goes once it is made and idle.
     menus.features = WARM_DLSS | WARM_RAY_TRACING;
-    menus.PresentFor(5000);
-    Check(!bridge.failed && bridge.shared->ready == READY_WARMING, "still warming past the time without rays");
+    Check(menus.PresentUntil([&] { return Lines(RAYS_STARTED) == 1 && bridge.shared->ready == READY_WARMED; }) && RaysMade() == 0, "the rays started");
     menus.features = WARM_DLSS;
-    Check(menus.PresentUntil([&] { return bridge.failed || bridge.shared->ready == READY_WARMED; }, 20000) && !bridge.failed,
-          "the longer time holds after the rays are turned off");
-    return end();
-  }
-  if (name == "never_ends_off") {
-    // The same as never_ends, everything turned off meanwhile: still given up (RENODX_TW_TEST_WARM_DELAY_MS=30000).
-    OPEN_BUDGET_MS = 4000;
-    menus.features = WARM_DLSS;
-    menus.PresentFor(2000);
-    menus.features = 0;
-    Check(menus.PresentUntil([&] { return bridge.failed; }, 20000), "given up with everything off");
-    Check(WaitForSingleObject(bridge.process, helper_ended_wait) == WAIT_OBJECT_0, "the helper ended by the watcher");
+    menus.EvaluateSoon(false, "DLSS answers beside their making");
+    Check(menus.PresentUntil([] { return RaysMade() == 1; }) && Lines(RAYS_RELEASED) == 0, "their making goes on to its end");
+    Check(menus.PresentUntil([] { return Lines(RAYS_RELEASED) == 1; }, 20000) && !bridge.failed, "then the scene goes");
     return end();
   }
   if (name == "unload") {
@@ -448,7 +473,7 @@ int RunCase(std::string_view name) {
     unsigned not_traced = 0;
     double longest_before = 0.0;
     double opening_frame = 0.0;
-    std::string progress;
+    std::string status;
     constexpr unsigned FRAMES_WITH_RAYS = 120;
     constexpr unsigned SKIPPED_TRACE = 60;  // one frame without its trace: no second reset
     while (frames_with < FRAMES_WITH_RAYS && MsSince(started) < END_LIMIT) {
@@ -473,8 +498,7 @@ int RunCase(std::string_view name) {
       if (Lines(RAYS_OPENED) == 0) {
         ++frames_before;
         longest_before = std::max(longest_before, longest_request);
-        progress = TraceStatus();
-        Check(progress.starts_with("Ray tracing starts: "), "the row says that the rays start");
+        status = TraceStatus();
       } else {
         if (frames_with == 0) opening_frame = longest_request;
         if (!traced && frames_with != SKIPPED_TRACE) ++not_traced;
@@ -483,9 +507,10 @@ int RunCase(std::string_view name) {
     }
     std::printf("RESULT rays_late: %u frames before the rays (the longest request %.1f ms, the last status '%s'), %u with them (the opening one %.1f ms), "
                 "%u without DLSS, %u without their trace; history restarts %u\n",
-                frames_before, longest_before, progress.c_str(), frames_with, opening_frame, skipped, not_traced, Lines(HISTORY_RESTARTED));
-    Check(frames_before > 100 && skipped == 0, "DLSS answers from the first request on");
+                frames_before, longest_before, status.c_str(), frames_with, opening_frame, skipped, not_traced, Lines(HISTORY_RESTARTED));
     Check(longest_before <= 500.0, "no request before the rays held up");
+    Check(frames_before > 100 && skipped == 0, "DLSS answers from the first request on");
+    Check(status.starts_with("Ray tracing starts: "), "the row says that the rays start");
     Check(frames_with == FRAMES_WITH_RAYS && Lines(RAYS_OPENED) == 1 && not_traced == 0, "ray tracing opened once, every trace since answered");
     Check(Lines(HISTORY_RESTARTED) == 1, "the upscaler's history started again once");
     for (const std::string_view word : {"failed", "refused", "lost"}) Check(Lines(word) == 0, "nothing failed");

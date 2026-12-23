@@ -99,6 +99,8 @@ std::string last_exit_line;
 std::string last_rescue_line;
 std::string last_no_answer_line;
 std::atomic<unsigned> still_waits_lines = 0;
+std::atomic<unsigned> slow_start_lines = 0;  // WarmAhead's "still starts"
+std::string last_slow_start_line;
 std::atomic<unsigned> stuck_lines = 0;  // the watcher ended the helper for GPU work that did not move for 30 s
 std::atomic<unsigned> outside_job_lines = 0;
 std::atomic<unsigned> still_ending_lines = 0;  // StopSession's "the helper is still ending": its 5 s wait ran out (R-2322 Y29)
@@ -114,6 +116,10 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int level, const 
   }
   if (std::strstr(message, "the helper did not answer") != nullptr) {
     last_no_answer_line = message;
+  }
+  if (std::strstr(message, "the helper still starts after") != nullptr) {
+    last_slow_start_line = message;
+    ++slow_start_lines;
   }
   if (std::strstr(message, "its rescue still waits for the game's GPU") != nullptr) {
     ++still_waits_lines;
