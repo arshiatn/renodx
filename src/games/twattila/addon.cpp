@@ -2106,8 +2106,9 @@ constexpr std::array<uint32_t, 173> UNIT_CUT_OUT_PIXEL_SHADERS = {
 constexpr auto RIVER_BEND = (ATTILA64 ? twattila::water_effects::Bend::RIVER : twattila::water_effects::Bend::NONE);
 constexpr auto SEA_BEND = (ATTILA64 ? twattila::water_effects::Bend::SEA : twattila::water_effects::Bend::NONE);
 
-// Water Caustics is the light through the game's own waves (water_light.hpp), as bright as it is.
-constexpr bool WATER_LIGHT_SHOWN = ATTILA64 && twattila::water_light::SHOWN;
+// Water Caustics is the light through the game's own waves (water_light.hpp), as bright as it is: SHOWN, or a start with
+// RENODX_TW_WATER_LIGHT in its environment.
+const bool water_light_shown = ATTILA64 && (twattila::water_light::SHOWN || GetEnvironmentVariableW(L"RENODX_TW_WATER_LIGHT", nullptr, 0) != 0);
 
 // The campaign's rivers (1B25BD46) are no water in the view: painted into a map overlay, nothing under them to see.
 constexpr std::array<twattila::water_effects::WaterShader, 15> WATER_SHADERS = {{
@@ -3649,10 +3650,10 @@ void ConfigureAddon() {
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "WaterCaustics",
       .binding = &twattila::water_effects::water_caustics,
-      .default_value = (WATER_LIGHT_SHOWN ? 1.f : 0.5f),
+      .default_value = (water_light_shown ? 1.f : 0.5f),
       .label = "Water Caustics (Experimental)",
       .section = twattila::feature_settings::AA_SECTION,
-      .tooltip = (WATER_LIGHT_SHOWN ? "Sunlight bent by the waves onto the beds of rivers, lakes and shallow seas in battles.\n1: as in nature. 0: off."
+      .tooltip = (water_light_shown ? "Sunlight bent by the waves onto the beds of rivers, lakes and shallow seas in battles.\n1: as in nature. 0: off."
                                     : "Rippling light on river, lake and shallow sea beds in battles. 0: off."),
       .max = 2.f,
       .format = "%.2f",
@@ -3789,7 +3790,7 @@ void ConfigureAddon() {
                                              .keep_seen_casters = ATTILA64,
                                              .texts = &PAGE_TEXTS,
                                              .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true,
-                                             .water_caustics_preset = (WATER_LIGHT_SHOWN ? 1.f : 0.5f)});
+                                             .water_caustics_preset = (water_light_shown ? 1.f : 0.5f)});
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
     // The game-code rows wait for the 64-bit engine plugin: wrapped (never replaced) before AssignPages wraps them in
@@ -4937,9 +4938,10 @@ bool AttachAddon() {
     float saved = 0.f;
     return reshade::get_config_value(nullptr, preset.c_str(), "WaterCaustics", saved) && saved != 1.f;
   });
-  // 2, with the light through the game's own waves: a saved 0.5, the tile's default, becomes 1, the light as it is.
-  if constexpr (WATER_LIGHT_SHOWN) {
-    twattila::graphics_page::ClearSavedRows(2, {"WaterCaustics"}, "WaterCausticsRevision", [](const std::string& preset) {
+  // 2, with the light through the game's own waves: a saved 0.5, the tile's default, becomes 1, the light as it is. A start that
+  // shows it by its environment alone has a revision of its own: the tile's 0.5 may be saved again after it.
+  if (water_light_shown) {
+    twattila::graphics_page::ClearSavedRows(2, {"WaterCaustics"}, (twattila::water_light::SHOWN ? "WaterCausticsRevision" : "WaterCausticsTestRevision"), [](const std::string& preset) {
       float saved = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), "WaterCaustics", saved) && saved != 0.5f;
     });
@@ -5090,9 +5092,7 @@ bool AttachAddon() {
   // The G-buffer's colour squared (gamma 2).
   twattila::screen_space_shadows::InstallThin(THIN_SHADERS, 2.f);
   twattila::water_effects::water_shaders = WATER_SHADERS;
-  if constexpr (ATTILA64) {
-    twattila::water_effects::light_from_waves = twattila::water_light::SHOWN || GetEnvironmentVariableW(L"RENODX_TW_WATER_LIGHT", nullptr, 0) != 0;
-  }
+  twattila::water_effects::light_from_waves = water_light_shown;
   renodx::utils::pipeline::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twattila::grass_fade::Install(GRASS_FADE_SHADERS);
   // The AO pass before the ray tracing (the rays' AO goes over the pass's own output), both before the Light Bounce (it
