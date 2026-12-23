@@ -355,6 +355,19 @@ bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, ou
 }
 
 #if defined(BODIES)
+// The key's slot in the table + 1 (Claim's word; 0: this frame put nothing at it).
+uint SlotWord(uint key) {
+  uint slot = key & (table_entries - 1u);
+  [loop]
+  for (uint probe = 0u; probe < 32u; ++probe) {
+    const uint found = state.Load(STATE_TABLE + slot * 4u);
+    if (found == key) return slot + 1u;
+    if (found == 0u) return 0u;
+    slot = (slot + 1u) & (table_entries - 1u);
+  }
+  return 0u;
+}
+
 // Where the count pass put the desc of the item `lane` of `group`, as MODE_WRITE finds its own (there in place: as a call it changed
 // the bytes of the build without BODIES). False: it is no owner, or past the room.
 bool WrittenPlace(uint group, uint lane, out uint written) {
@@ -551,11 +564,23 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(BODIES)
   // An item that owns no desc is the thing its key's owner stands for: a second draw at one place, or last frame's desc of a thing
   // drawn again now. So a drawn one says where its record's thing is, a kept one links last frame's place to this one's.
-  const uint slot_word = scratch.Load(ScratchItems() + item * 4u);
+  uint slot_word = scratch.Load(ScratchItems() + item * 4u);
+  const uint cpu_before = state.Load(STATE_CPU_BEFORE);
+  const uint last = cpu_before + (item - instance_count);  // a kept one's
+  if (slot_word == 0u && item >= instance_count && last < min(state.Load(STATE_BEFORE), max_instances)) {
+    // Not kept (KeptInstance: in view while its mesh is drawn whole), but it is there where this frame drew it again. Of a mesh drawn
+    // moving the add-on's answers alone speak.
+    const uint mesh = instances_before.Load(last * 64u + 48u) & FRAME_MASK;
+    const uint2 blas = (mesh < record_count) ? table.Load2(mesh * 8u) : uint2(0u, 0u);
+    if ((blas.x | blas.y) != 0u && (blas.x & 1u) == 0u) {
+      const float3 stood = asfloat(uint3(instances_before.Load(last * 64u + 12u), instances_before.Load(last * 64u + 28u), instances_before.Load(last * 64u + 44u)));
+      slot_word = SlotWord(PlaceKey(mesh, stood, (blas.x & 2u) != 0u));
+    }
+  }
   if (slot_word != 0u) {
     const uint owner = (slot_word == ITEM_UNSLOTTED) ? item : ~scratch.Load(SCRATCH_OWNERS + (slot_word - 1u) * 4u);
     uint place;
-    if (WrittenPlace(owner / 64u, owner & 63u, place)) {
+    if (owner < item_count && WrittenPlace(owner / 64u, owner & 63u, place)) {  // not at a key of another kind (MovedKey, ThingKey)
       const uint jobs = record_count * 8u;
       if (item < instance_count) {
         const uint job = jobs + DrawnJob(jobs, item) * 32u;
@@ -565,8 +590,6 @@ void main(uint3 id : SV_DispatchThreadID) {
           body_map_out.Store(BodyRigidAt(body.z, record), place | body.y);
         }
       } else {
-        const uint cpu_before = state.Load(STATE_CPU_BEFORE);
-        const uint last = cpu_before + (item - instance_count);
         uint owner_mesh = BODY_NONE;
         if (owner >= instance_count) {
           owner_mesh = instances_before.Load((cpu_before + (owner - instance_count)) * 64u + 48u) & FRAME_MASK;

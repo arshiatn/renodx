@@ -73,6 +73,7 @@ struct RigidDraw {
   std::vector<Thing> things;
   bool built = false;     // its mesh captured in this request
   bool answered = true;   // false: the add-on has no records of it (grass)
+  bool whole = true;      // false: some of its mesh's may stand undrawn
 };
 struct GroundMesh {
   uint32_t mesh;
@@ -206,7 +207,7 @@ class Scene {
       if (!std::ranges::contains(released_, record)) table[record * 2] = (record + 1) << 16;
     }
     for (const RigidDraw& draw : frame.rigid) {
-      table[draw.mesh * 2] |= 4;
+      table[draw.mesh * 2] |= draw.whole ? 12 : 4;
       jobs.push_back({drawn, static_cast<uint32_t>(draw.things.size()), static_cast<uint32_t>(rows.size()), 0, draw.mesh,
                       draw.answered ? static_cast<uint32_t>(now.thing_records.size()) + ((fault_ == Fault::FIRST_RECORD_ONE_ON) ? 1u : 0u) : BODY_NONE,
                       draw.built ? BODY_RIGID_NEW : 0u, list});
@@ -287,7 +288,9 @@ class Scene {
         {"body_map_out", MapView()},
         {"body_answers", {.resource = answers_.Get(), .format = DXGI_FORMAT_R32_UINT}},
     };
-    std::array<uint32_t, 20> camera = {};  // no view: nothing is left out of it
+    std::array<uint32_t, 20> camera = {};  // in view: 25 metres to every side; there a thing of a mesh drawn whole is not kept
+    camera[0] = camera[5] = std::bit_cast<uint32_t>(1.f);
+    camera[15] = std::bit_cast<uint32_t>(25.f);
     camera[16] = 8;  // PLACE_OWN_MOTION, as the add-on asks: no guess by a thing's neighbours that it moved
     camera[18] = ENTRIES;
     const uint32_t items = drawn + CAPACITY;
@@ -406,9 +409,9 @@ class Scene {
 inline std::vector<Frame> Frames() {
   const Frame first = {
       .units = {{0, true, {{1}, {2}, {3}, {4}, {5}, {6, true}}}, {1, true, {{7}, {8}, {9}, {10}, {11}, {12}}}, {1, false, {{0}, {0}}}},
-      .rigid = {{10, {{1, 0.f}, {2, 5.f}, {3, 10.f}}}, {11, {{4, 0.f}, {5, 1.f}, {6, 2.f}, {7, 3.f}}}, {12, {{8, 0.f}, {9, 20.f}}}, {13, {{10, 7.f}}}, {13, {{11, 7.f}}},
-                {14, {{12, 0.f}}}, {15, {{13, 0.f}}}, {17, {{14, 0.f}, {15, 4.f}}}, {19, {{16, 0.f}}},
-                {20, {{0, 30.f}, {0, 40.f}}, false, false}},
+      .rigid = {{10, {{1, 0.f}, {2, 5.f}, {3, 10.f}}}, {11, {{4, 0.f}, {5, 1.f}, {6, 2.f}, {7, 3.f}}}, {12, {{8, 0.f}, {9, 20.f}}, false, true, false}, {13, {{10, 7.f}}}, {13, {{11, 7.f}}},
+                {14, {{12, 0.f}}}, {15, {{13, 0.f}}}, {17, {{14, 100.f}, {15, 104.f}}}, {19, {{16, 0.f}}},
+                {20, {{0, 30.f}, {0, 40.f}, {0, 12.f}}, false, false}},
       .ground = {{1, 1, 40, 900}, {2, 3, 41, 20}, {3, 1, 42, 30}, {4, 1, 43, 50}, {5, 3, 44, 60}},
   };
   // The processor's: mesh 2 is gone, 6 is new, 3 has other triangles, 4 was built again; mesh 5's stood where the plants stand now, whom no
@@ -416,7 +419,7 @@ inline std::vector<Frame> Frames() {
   const Frame second = {
       .units = {{1, true, {{20}, {9}, {7}, {8, true}}}, {1, false, {{0}, {0}}}, {2, true, {{2}, {21}, {10}}},
                 {0, true, {{22, false, 0, MOVED | 3}, {5}, {1}, {3}, {6}}}, {1, true, {{30, false, 7}}}},
-      .rigid = {{20, {{0, 40.f}, {0, 30.f}}, false, false}, {12, {{9, 21.f}, {8, 2.f}}}, {10, {{3, 10.f}, {1, 0.f}, {2, 5.f}}}, {18, {{17, 0.f}}}, {11, {{4, 1.f}, {7, 4.f}, {5, 2.f}, {6, 3.f}}}, {13, {{11, 7.f}}},
+      .rigid = {{20, {{0, 40.f}, {0, 30.f}, {0, 12.f}}, false, false}, {12, {{9, 21.f}, {8, 2.f}}, false, true, false}, {10, {{3, 10.f}, {1, 0.f}, {2, 5.f}}}, {18, {{17, 0.f}}}, {11, {{4, 1.f}, {7, 4.f}, {5, 2.f}, {6, 3.f}}}, {13, {{11, 7.f}}},
                 {13, {{10, 7.f}}}, {14, {{12, 0.f}}, true}, {16, {{13, 0.f}}, true}},
       .ground = {{6, 1, 45, 70}, {1, 1, 40, 900}, {5, 3, 44, 60}, {3, 1, 42, 31}, {4, 1, 46, 50}},
       .cloth = true,
@@ -510,10 +513,11 @@ int main(int count, char** arguments) {
     Scene scene(&gpu, &kernels, Fault::NONE);
     const std::vector<Frame> frames = Frames();
     // Counted by hand. Clusters: frame 2: soldiers 9 and 7 (2 each; 30 has 7's past too), 5, 1 and 3 (3 each), the cloth's 4; frame 4: the
-    // 11 in the rays but 30, 3 of 2 clusters and 8 of 3. The TLAS: frame 2: 4 of the processor's, 2 plants, 2 carts, 3 fences, 4 stakes,
-    // the one drawn twice, 2 walls; frames 3 and 4: the processor's 7, and all 20 that are placed (the carts' and the last stake's old places too).
+    // 11 in the rays but 30, 3 of 2 clusters and 8 of 3. The TLAS: frame 2: 4 of the processor's, 3 plants (one in view), 2 carts,
+    // 3 fences, 4 stakes, the one drawn twice, 2 walls out of view; frames 3 and 4: the processor's 7, and all 20 that are placed (the carts' old
+    // places too).
     constexpr std::array<uint32_t, 4> CLUSTERS_KNOWN = {0, 17, 0, 30};
-    constexpr std::array<uint32_t, 4> THINGS_KNOWN = {0, 18, 27, 27};
+    constexpr std::array<uint32_t, 4> THINGS_KNOWN = {0, 19, 27, 27};
     for (size_t index = 0; index < frames.size(); ++index) {
       if (index == 1) scene.Release({15, 19});
       const auto tables = scene.Play(frames[index]);
@@ -535,10 +539,12 @@ int main(int count, char** arguments) {
   Faulty(&gpu, kernels, "wiring: the processor's pairs copied after rt_place", Fault::PAIRS_AFTER_PLACE);
   Faulty(&gpu, kernels, "wiring: the links by place not taken back before the answers'", Fault::NO_UNLINK);
   Faulty(&gpu, kernels, "wiring: this frame's list and last frame's swapped", Fault::LISTS_SWAPPED);
-  for (const auto& [name, from, to] : {std::array<std::string, 3>{"set", "there.x != BODY_NONE && there.y == body.y", "there.x != BODY_NONE"},
-                                       std::array<std::string, 3>{"left_out", "if (!left_out && record < BODY_SOLDIER_ROOM)", "if (record < BODY_SOLDIER_ROOM)"}}) {
+  for (const auto& [name, file, from, to] :
+       {std::array<std::string, 4>{"set", "rt_compact.cs_6_5.hlsl", "there.x != BODY_NONE && there.y == body.y", "there.x != BODY_NONE"},
+        std::array<std::string, 4>{"left_out", "rt_compact.cs_6_5.hlsl", "if (!left_out && record < BODY_SOLDIER_ROOM)", "if (record < BODY_SOLDIER_ROOM)"},
+        std::array<std::string, 4>{"in_view", "rt_place.cs_6_5.hlsl", "if (slot_word == 0u && item >= instance_count", "if (false && item >= instance_count"}}) {
     Kernels changed;
-    if (!CompileAll(&gpu, Changed(sources, name, "rt_compact.cs_6_5.hlsl", from, to), &changed)) {
+    if (!CompileAll(&gpu, Changed(sources, name, file, from, to), &changed)) {
       Check(false, "the planted fault '" + name + "' compiles");
       continue;
     }

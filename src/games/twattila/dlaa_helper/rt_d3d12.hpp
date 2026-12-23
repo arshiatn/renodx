@@ -20351,23 +20351,25 @@ class RtScene12 {
       soldiers[1] += (last == now[0]) ? 1u : 0u;
     }
     const uint32_t first_placed = std::min(map[BODY_MAP_FIRST_PLACED / 4], instances);
-    std::array<std::array<uint32_t, 3>, 2> things = {};  // the processor's, the placed ones: all, known, with the same number
+    std::array<std::array<uint32_t, 3>, 3> things = {};  // the processor's, the placed ones, the clusters' structures: all, known, with the same number
     for (uint32_t number = 0; number < instances; ++number) {
-      auto& counted = things[(number >= first_placed) ? 1 : 0];
+      const uint32_t* desc = &words[2][size_t{number} * 16];
+      if ((desc[14] | desc[15]) == 0) continue;  // no structure: the room's end
+      auto& counted = things[(number >= first_placed) ? 1 : (((desc[12] & 0xFFFFFF) == map[BODY_MAP_FIRST_CLUSTER_RECORD / 4]) ? 2 : 0)];
       const uint32_t last = last_of(number);
       ++counted[0];
       counted[1] += (last != BODY_NONE) ? 1u : 0u;
       counted[2] += (last == number) ? 1u : 0u;
     }
-    // A soldier, cloth, a plant, a placed thing that moved, one that stands, a new one, the processor's; a place in the world.
-    std::array<uint64_t, 8> points = {};
+    // A soldier, cloth, a plant, a placed thing that moved, one that stands, a new one, the processor's; a place in the world; the sky or a lamp.
+    std::array<uint64_t, 9> points = {};
     using Words = std::array<uint32_t, PT_RESERVOIR_BYTES / sizeof(uint32_t)>;
     // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Reservoir.hlsli:255-297 (the packed words), with rt_pt_reservoir.hlsli's body.
     for (const Words& kept : std::span(reinterpret_cast<const Words*>(words[4].data()), words[4].size_bytes() / sizeof(Words))) {
       if (!(DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(kept[5] >> 16)) > 0.f) || !(std::bit_cast<float>(kept[3]) > 0.f)) continue;
       const uint32_t number = kept[0];
       if (((kept[11] >> 5) & 1u) == 0) {
-        ++points[7];
+        ++points[(((kept[11] >> 8) & 255u) == ((kept[11] >> 16) & 255u)) ? 8 : 7];
       } else if ((number & BODY_CLUSTER) != 0) {
         const auto after = std::ranges::upper_bound(draws, number & ~BODY_CLUSTER, {}, [](const auto& draw) { return draw[0]; });
         const uint32_t flags = (after != draws.begin()) ? (*std::prev(after))[10] : 0u;
@@ -20380,10 +20382,10 @@ class RtScene12 {
       }
     }
     std::ofstream(path) << std::format(
-        "scene {}: soldiers known {} (same number {}), another set {}, new {}; the processor's instances {}: known {} (same number {}); placed {}: known {} (same number {})\n"
-        "bounce points on: soldiers {}, cloth {}, plants {}, placed things that moved {}, that stand {}, that are new {}, the processor's {}, places in the world {}\n",
+        "scene {}: soldiers known {} (same number {}), another set {}, new {}; the processor's instances {}: known {} (same number {}); placed {}: known {} (same number {}); the clusters' structures {}: known {}\n"
+        "bounce points on: soldiers {}, cloth {}, plants {}, placed things that moved {}, that stand {}, that are new {}, the processor's {}, places in the world {}; the sky or a lamp {}\n",
         map[BODY_MAP_SCENE / 4], soldiers[0], soldiers[1], soldiers[2], soldiers[3], things[0][0], things[0][1], things[0][2], things[1][0], things[1][1], things[1][2],
-        points[0], points[1], points[2], points[3], points[4], points[5], points[6], points[7]);
+        things[2][0], things[2][1], points[0], points[1], points[2], points[3], points[4], points[5], points[6], points[7], points[8]);
   }
 #endif
   // The output files (a play's RENODX_TW_PLAY_OUTPUTS / _RAW / _COMPARE, ReadOutputForm; d_r1966_1217.md 6.4): `on`
