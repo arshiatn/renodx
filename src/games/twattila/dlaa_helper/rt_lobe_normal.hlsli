@@ -14,6 +14,8 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_LOBE_NORMAL_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_LOBE_NORMAL_HLSLI_
 
+#include "rt_nrd_normal.hlsli"
+
 #if defined(CONTROL_REFLECT_TURN_001)
 static const float LOBE_TURN = 0.001f;
 #else
@@ -66,12 +68,17 @@ float3 BentNormal(float3 plane, float3 normal, float3 view) {
 float3 LobeNormal(float3 normal, float3 plane, float3 view) {
   if (any(plane != 0.f)) {
     // The other side of a sail or a leaf, its normal turned before the bend as every NVIDIA caller does [NV: Remix
-    // surface_interaction.slangh:494-497; Donut utils.hlsli:141-146; RTXPT IntroPathTracer.hlsl:421]: the same mirror ray. [OURS,
-    // forced, until R-2725 brings the draw's own face normal: only where it faces away from the eye too. The G-buffer has no
-    // front-face bit, and by the plane alone the ground's normal on upright grass would turn over; NrdNormal's rule.]
+    // surface_interaction.slangh:494-497; Donut utils.hlsli:141-146; RTXPT IntroPathTracer.hlsl:421]. [OURS, forced, until R-2725
+    // brings the draw's own face normal: the G-buffer has no front-face bit, so by NrdNormal's rule, which AO and NRD take too.]
 #if !defined(MUTANT_REFLECT_NO_TURN)
-    if (dot(normal, plane) < 0.f && dot(normal, view) < 0.f) {
-      normal = -normal;
+    normal = NrdNormal(normal, plane, view);
+#endif
+    // Still past the plane: grass, which holds the ground's normal. It comes just onto the plane's side, its direction along the
+    // plane kept, and is bent from there [NV: Falcor 2 surface_material_common.slang:71-86; the formula].
+#if !defined(MUTANT_REFLECT_NO_LIFT)
+    const float height = dot(normal, plane);
+    if (height < 0.f) {
+      normal = normalize(normal + plane * (0.001f - height));
     }
 #endif
     return BentNormal(plane, normal, view);

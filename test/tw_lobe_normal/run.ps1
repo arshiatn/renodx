@@ -1,5 +1,5 @@
 # The reflections' lobe normal and width on the card (R-2538, H2; tests.cpp has the bars and the planted faults). amd64.
-# -Step build: the probe's six builds and the exe (the build queue's part: build_lock.py run -- ... -Step build); -Step run: one
+# -Step build: the probe's seven builds and the exe (the build queue's part: build_lock.py run -- ... -Step build); -Step run: one
 # dispatch each, under a shared ticket of tools/tw's GPU lock, stopped after -LimitSeconds. -Dxc: another dxc.exe than bin's.
 param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Dxc = '', [double]$NeedVramGb = 1, [double]$NeedRamGb = 1, [int]$LimitSeconds = 60)
 $ErrorActionPreference = 'Stop'
@@ -9,7 +9,7 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 if ($Step -eq 'build') {
   if ($Dxc -eq '') { $Dxc = Join-Path $root 'bin\dxc.exe' }
   $ErrorActionPreference = 'Continue'
-  $builds = [ordered]@{shipped = ''; bend_sign = 'MUTANT_REFLECT_BEND_SIGN'; turn_001 = 'CONTROL_REFLECT_TURN_001'; narrow_lobe = 'MUTANT_NARROW_LOBE'; bend_donut = 'CONTROL_REFLECT_BEND_DONUT'; no_turn = 'MUTANT_REFLECT_NO_TURN'}
+  $builds = [ordered]@{shipped = ''; bend_sign = 'MUTANT_REFLECT_BEND_SIGN'; turn_001 = 'CONTROL_REFLECT_TURN_001'; narrow_lobe = 'MUTANT_NARROW_LOBE'; bend_donut = 'CONTROL_REFLECT_BEND_DONUT'; no_turn = 'MUTANT_REFLECT_NO_TURN'; no_lift = 'MUTANT_REFLECT_NO_LIFT'}
   foreach ($name in $builds.Keys) {
     $define = $(if ($builds[$name]) { @('-D', $builds[$name]) } else { @() })
     & $Dxc -nologo -T cs_6_5 -E main -O3 -WX @define -Fo "$out\$name.dxil" "$PSScriptRoot\probe.hlsl"

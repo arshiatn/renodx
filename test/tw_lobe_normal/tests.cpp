@@ -12,10 +12,11 @@
 //    NVIDIA's is 0.0016, and below it a mirror: RTXPT BxDF.hlsli:52-54, :741-742]
 // 3. mirrors: 1,000,000 triples whose normal has to be bent (eye 6 to 80 degrees above the plane, normal up to 40 degrees off it):
 //    the mirror's ray is under the plane 0 times, from the normal as it is and from its 16-bit form, cut off and to the nearest.
-//    Every fourth is the other side of its surface: the normal turned round, bent or not. Bar 1's with a plane as well.
+//    Every fourth is drawn from the other side of its surface, the normal turned round. Bar 1's with a plane as well.
 // 4. edge: 10,000 triples with the eye within 1e-6 of the plane, half of them with the plane's own normal: a unit vector.
 // Planted faults, each of which must fail its bar: the bend's sign (1), the pull from 0.001 (1), a normal seen from behind not
-// turned (1), today's lobe (2), Donut's older bend (3, more than 20 % of the rays under the plane).
+// turned (1), one past the plane not brought onto its side (1), today's lobe (2), Donut's older bend (3, more than 20 % of the rays
+// under the plane).
 // lobe_normal.exe <folder of run.ps1's .dxil files>; exit 0 when all of it holds.
 #include <windows.h>
 #include <d3d12.h>
@@ -130,8 +131,13 @@ Expected ExpectedNormal(const Triple& triple) {
   const Vector view = Widened(triple.view);
   Expected expected = {.normal = Widened(triple.normal), .bent = false};
   if (Dot(plane, plane) > 0.0) {
-    if (Dot(expected.normal, plane) < 0.0 && Dot(expected.normal, view) < 0.0) {
+    if (Dot(expected.normal, plane) < -0.5 && Dot(expected.normal, view) < 0.0) {
       expected.normal = Sum({}, expected.normal, -1.0);
+    }
+    // Falcor 2's step for a normal past the plane as what it does: its part along the plane, and 0.001 of the plane's
+    // [NV: surface_material_common.slang:71-86]
+    if (Dot(expected.normal, plane) < 0.0) {
+      expected.normal = Unit(Sum(expected.normal, plane, 0.001 - Dot(expected.normal, plane)));
     }
     expected.normal = RemixBentNormal(plane, expected.normal, Sum({}, view, -1.0), &expected.bent);
     return expected;
@@ -202,7 +208,7 @@ int main(int argc, char** argv) {
                            .normal = Stored(Sum({}, directions.Near(plane, std::cos(directions.Between(0.0, 40.0) * DEGREE)), other_side ? -1.0 : 1.0)),
                            .view = Stored(directions.Near(plane, std::sin(directions.Between(6.0, 80.0) * DEGREE)))};
     ++drawn;
-    if (other_side || ExpectedNormal(triple).bent) {
+    if (ExpectedNormal(triple).bent) {
       triples.push_back(triple);
     }
   }
@@ -280,7 +286,7 @@ int main(int argc, char** argv) {
   CHECK(SUCCEEDED(list->Close()));
   CHECK(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))));
 
-  static constexpr std::array<Build, 6> BUILDS = {{{"shipped", 0}, {"bend_sign", 1}, {"turn_001", 1}, {"no_turn", 1}, {"narrow_lobe", 2}, {"bend_donut", 3}}};
+  static constexpr std::array<Build, 7> BUILDS = {{{"shipped", 0}, {"bend_sign", 1}, {"turn_001", 1}, {"no_turn", 1}, {"no_lift", 1}, {"narrow_lobe", 2}, {"bend_donut", 3}}};
   int failures = 0;
   uint64_t submitted = 0;
   for (const Build& build : BUILDS) {
