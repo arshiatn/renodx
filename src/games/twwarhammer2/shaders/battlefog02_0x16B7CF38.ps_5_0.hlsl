@@ -1,7 +1,13 @@
-// battlefog ps40_main_inscattering (hardware PCF shadows): in no trace of ATN's settings; the game's, with Fog Strength (SI.fog_strength), 1: the game's.
-// Decompiled from the game's 16B7CF38 by 3Dmigoto v1.3.16 (tools/tw/wh2/par_w2_make_perms.py); WARP
-// tools/tw/warp_tests/par_w2/run_perms.sh.
-#include "../shared.h"
+// battlefog in-scattering 16B7CF38, with the PCF and the software shadow maps: its own march compares no map, lit all along; the game's with the rays' sun visibility over the
+// camera ray's first 400 m (Fog Shadows) and Fog Strength, as battlefog00 (492B87C7). Runs only with t43 bound or Fog Strength off 1
+// (addon.cpp RaysShader).
+// Decompiled from the game's 16B7CF38 by 3Dmigoto v1.3.16 (tools/tw/wh2/par_w2_make_perms.py); test/tw_warhammer_shaders part 40.
+// No light left in full shadow, as the game's own high fog (492B87C7) has it. [OURS: 400 m, the reach of the helper's fog rays (FOG_RANGE); no SDK shades a game's own fog.]
+cbuffer rt_fog_strength : register(b8) {
+  float rt_fog_strength_above_one;
+};
+#define RT_FOG_SHADE 0.f
+#include "../../twattila/rt_fog.hlsli"
 
 cbuffer camera : register(b0)
 {
@@ -146,6 +152,13 @@ void main(
   r0.zw = uiDest.xy;
   r1.xy = (uint2)r0.zw;
   r1.xy = r1.xy * r0.xy;
+  const float2 rt_fog_pixel = r1.xy;  // the render pixel, whatever size this pass draws at
+  uint rt_fog_width, rt_fog_height;
+  t_rt_fog.GetDimensions(rt_fog_width, rt_fog_height);
+  const bool rt_fog_bound = rt_fog_width != 0u;
+  const float rt_fog_sun = RtFogSun(rt_fog_pixel);
+  const float rt_fog_start = min(g_height_fog_clear_distance, g_fog_clear_distance);
+  float rt_fog_lit = 16.f;  // the march's lit steps
   r1.xy = floor(r1.xy);
   r1.xy = (int2)r1.xy;
   r0.zw = (int2)r0.zw + int2(-1,-1);
@@ -214,13 +227,15 @@ void main(
     r4.w = 0;
     r7.xyzw = float4(0,0,0,0);
     r8.xyzw = float4(0,0,0,0);
-    while (true) {
+    rt_fog_lit = 0.f;
+    [loop] while (true) {  // a loop as the game's
       r9.z = cmp((int)r8.w >= 16);
       if (r9.z != 0) break;
       r9.z = (int)r8.w;
       r9.z = r9.z + r1.y;
       r9.z = r2.y * r9.z + r2.w;
       r9.z = min(r9.z, r0.y);
+      rt_fog_lit += (rt_fog_start + r9.z < 400.f) ? rt_fog_sun : 1.f;
       r5.xyz = r3.xyz * r9.zzz + r4.xyz;
       r9.w = dot(r5.xyzw, view_projection._m03_m13_m23_m33);
       r10.xy = cmp(r9.zz < float2(1000,400));
@@ -520,9 +535,10 @@ void main(
     r0.xyz = ambient_cube_tb[0].xyz;
   }
   r0.xyz = sun_colour.xyz * float3(7.61524207e-005,7.61524207e-005,7.61524207e-005) + r0.xyz;
+  if (rt_fog_bound) r0.xyz = r0.xyz * (0.0625 * rt_fog_lit) + RtFogLights(rt_fog_pixel);
   r0.xyz = r2.xyz * r0.xyz;
   o0.xyz = g_fog_lerp * r0.xyz;
-  o0.xyz *= SI.fog_strength;  // RenoDX: Fog Strength
+  o0.xyz *= 1.f + rt_fog_strength_above_one;  // RenoDX: Fog Strength
   o0.w = g_fog_lerp;
   return;
 }

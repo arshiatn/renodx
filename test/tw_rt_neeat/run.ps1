@@ -3,7 +3,8 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll. -Rtxdi: RTXDI-Library's root. -Rtxpt: RTXPT 303b408's root, -Donut: the
 # Donut e50042f4 it pins (both the maintainer's local copies, never in this repository). -Out: the test program's folder.
 # On the graphics card, under a shared ticket of tools/tw's GPU lock. -Step build (inside build_lock), then -Step run, so no
-# build slot waits for the card; without it both. -Parts: some of the five parts alone, e.g. 24.
+# build slot waits for the card; without it both. -Parts: some of the five parts alone, e.g. 24. Part 5 has a process and a
+# log of its own, each with the whole test's limit: beside other jobs the five in one passed it.
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Rtxpt = '', [string]$Donut = '', [string]$Out = '',
       [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Parts = '12345')
 $ErrorActionPreference = 'Stop'
@@ -23,22 +24,22 @@ if ($Step -ne 'run') {
   if ($LASTEXITCODE -ne 0) { throw 'NEE-AT test compile failed' }
 }
 if ($Step -eq 'build') { return }
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$env:RENODX_TW_TEST_WARP = $null
 Import-Module (Join-Path $tools 'tw\lab\GpuLock.psm1') -Force
 $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_rt_neeat (GPU)' -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
 try {
-  $arguments = @($repairRoot, $Bin, "$Rtxdi\Include", $Rtxpt, "$Donut\include", $Out, $Parts) | ForEach-Object { "`"$_`"" }
-  $log = Join-Path $Out 'last_run.txt'
-  $test = Start-Process -FilePath (Join-Path $Out 'rt_neeat.exe') -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log
-  $null = $test.Handle
-  $stopped = -not $test.WaitForExit(190000)  # its measured run: 102 s
-  if ($stopped) { $test.Kill() }
-  Get-Content -LiteralPath $log
-  if ($stopped) { throw 'NEE-AT test stopped after 3 minutes' }
-  if ($test.ExitCode -eq 3) { throw 'NEE-AT test: rows without a verdict (UNJUDGED)' }
-  if ($test.ExitCode -ne 0) { throw 'NEE-AT test failed' }
+  foreach ($group in @(($Parts -replace '5', ''), ($Parts -replace '[^5]', ''))) {
+    if ($group -eq '') { continue }
+    $arguments = @($repairRoot, $Bin, "$Rtxdi\Include", $Rtxpt, "$Donut\include", $Out, $group) | ForEach-Object { "`"$_`"" }
+    $log = Join-Path $Out "last_run_$group.txt"
+    $test = Start-Process -FilePath (Join-Path $Out 'rt_neeat.exe') -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log
+    $null = $test.Handle
+    $stopped = -not $test.WaitForExit(190000)  # the five together, measured alone: 102 s
+    if ($stopped) { $test.Kill() }
+    Get-Content -LiteralPath $log
+    if ($stopped) { throw "NEE-AT test, parts $group, stopped after 3 minutes" }
+    if ($test.ExitCode -eq 3) { throw "NEE-AT test, parts ${group}: rows without a verdict (UNJUDGED)" }
+    if ($test.ExitCode -ne 0) { throw "NEE-AT test, parts $group, failed" }
+  }
 } finally {
   Exit-GpuLock -Record $record
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

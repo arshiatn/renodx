@@ -47,12 +47,14 @@ RWByteAddressBuffer pt_selection : register(u112);
 
 #include "Rtxdi/Utils/Math.hlsli"
 
-// The path tracer's three values of the constants, each a macro so that the lab's kernels, which no pass of the module
+// The path tracer's five values of the constants, each a macro so that the lab's kernels, which no pass of the module
 // feeds (rt_pt_bridge_lab.hlsl), give theirs.
 #if !defined(PT_REACH)
 #define PT_REACH g_Const.reach
+#define PT_EYE g_Const.eye.xyz
 #define PT_MINIMUM_THROUGHPUT g_Const.minimum_throughput
 #define PT_ROULETTE_CONTINUE g_Const.roulette_continue
+#define PT_FIRST_SKY ((g_Const.flags & PT_SKY_FIRST) != 0u)
 #endif
 
 // The three eyes the library's footprint rule takes, into a pass's runtime parameters.
@@ -61,9 +63,16 @@ RWByteAddressBuffer pt_selection : register(u112);
 #if defined(MUTANT_PREV_EYE_NOW)
 #define PT_PREVIOUS_EYE        g_Const.eye.xyz
 #define PT_SECOND_PREVIOUS_EYE g_Const.eye.xyz
-#else
+#elif defined(CONTROL_PREV_EYE_MOVED)
+// Tests only: NVIDIA's sample gives its last two eyes and the library moves the last one on by the camera's last step
+// (PathReconnectibility.hlsli:34), on an even pan this frame's eye: paths that have just become joinable then lose light.
 #define PT_PREVIOUS_EYE        g_Const.previous_eye.xyz
 #define PT_SECOND_PREVIOUS_EYE g_Const.second_previous_eye.xyz
+#else
+// Last frame's own eye, given twice so that the library adds no step: the threshold's x0 is the path's own camera point
+// (Lin et al. 2026, ReSTIR PT Enhanced, eq. 5).
+#define PT_PREVIOUS_EYE        g_Const.previous_eye.xyz
+#define PT_SECOND_PREVIOUS_EYE g_Const.previous_eye.xyz
 #endif
 #define PT_SET_EYES(parameters)               \
   parameters.cameraPos = g_Const.eye.xyz;     \

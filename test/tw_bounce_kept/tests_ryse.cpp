@@ -1,6 +1,6 @@
 // Ryse's Light Bounce caller (rysesonofrome/light_bounce.hpp Apply) and rt_core TraceLightBounce's `held` (R-907:
 // d_r907_1209 10.4 P3): its `held` input (its history holds its traces since its targets were made) and the held frame's
-// apply of the last frame's history under that history's texel_centre. On the GPU at 4K (-Warp in run.ps1: WARP); a
+// apply of the last frame's history under that history's texel_centre. On the GPU at 4K; a
 // second exe beside tests.cpp because Ryse's embedded shaders share twattila's names (build\rysesonofrome.include).
 // Apply over a CS-bound G-buffer (t0 linear depth 0.5, t1 normals (0, 0, 1), t3 albedo 0.25), a 3840 x 2160 RGBA16F scene
 // at u1 (cleared to 0.25 before each Apply) and a camera at b0 (the far plane's corners: every pixel 1 m straight ahead,
@@ -149,7 +149,7 @@ int main() {
     context->CSSetUnorderedAccessViews(1, 1, scene_view.GetAddressOf(), nullptr);
     context->CSSetConstantBuffers(0, 1, camera.GetAddressOf());
     const LightBounceConstants constants = {.strength = 1.f, .radius = 1.f, .thickness = 0.5f, .steps = 8.f, .slices = 2.f,
-                                            .scale = 2.f, .history = 0.95f};
+                                            .scale = 2.f, .history = 0.95f, .units_per_metre = 1.f};
     bounce::Apply(context.Get(), constants, call >= 7);
     const std::array<ID3D11UnorderedAccessView*, 1> no_view = {};
     context->CSSetUnorderedAccessViews(1, 1, no_view.data(), nullptr);

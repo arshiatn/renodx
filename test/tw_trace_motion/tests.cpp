@@ -1,4 +1,4 @@
-// aa_dlaa_prepare's motion (src/games/twattila) on the GPU or WARP: R-875 (gbf_ F5) and R-872 (critic X24).
+// aa_dlaa_prepare's motion (src/games/twattila) on the GPU: R-875 (gbf_ F5) and R-872 (critic X24).
 // A 64 x 48 render, the bridge's motion target as in game (R16G16_FLOAT), the depth an R32_FLOAT texture, the cameras in
 // the game's registers (rows on column vectors). Expected motion on the CPU (double). Bars set before any data:
 // 1. F5: frame N's first trace request reads frame N's motion. NEW ORDER (WriteTraceMotion: the motion target alone

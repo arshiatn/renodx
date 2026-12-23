@@ -55,7 +55,7 @@ if ($rtxdi_found) { "RTXDI b67f61cd: found ($rtxdi)" } else { $sdk_missing += "R
 $regir = if ($rtxdi_found) { @('-D', 'PATH_REGIR', '-I', "$rtxdi\Include") } else { @() }
 # The .cpp files relative to the tree, as main.cpp below (the exe's anonymous namespaces).
 $rtxdi_source = "$($rtxdi.Substring("$root".Length + 1))\Source"
-$regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi_source\ReGIR.cpp", "$rtxdi_source\RISBufferSegmentAllocator.cpp", "$rtxdi_source\RtxdiUtils.cpp", "$rtxdi_source\ReSTIRGI.cpp") } else { @() }
+$regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi_source\ReGIR.cpp", "$rtxdi_source\RISBufferSegmentAllocator.cpp", "$rtxdi_source\RtxdiUtils.cpp", "$rtxdi_source\ReSTIRGI.cpp", "$rtxdi_source\ReSTIRPT.cpp") } else { @() }
 # The 32-bit motion's copy into R32G32_FLOAT (motion_xy.hpp): DXIL for the D3D12 consumers, DXBC (bin\fxc.exe) for DLSS's
 # D3D11 device.
 Dxc -nologo -T cs_6_0 -E main -O3 -D MOTION_XY_ROOT -Fh "$out\motion_xy.h" -Vn MOTION_XY "$PSScriptRoot\motion_xy.hlsl"
@@ -183,6 +183,22 @@ if ($rtxdi_found) {
     Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\$($pt[0])_omm.h" -Vn "$($pt[0].ToUpper())_OMM" "$PSScriptRoot\rt_pt_primary.cs_6_5.hlsl"
   }
 }
+# The unified mode's ReSTIR PT module (R-1865): its passes as rt_pt_host.hpp PtPassesOf names them, those that trace rays with
+# their OMM twin. PT_MATCHED: Matched ReSTIR Neighbours' choice and the spatial pass that reads it. The spatial pass's test arm
+# is PT_NEIGHBOURS_BY_HISTORY=0 (rt_pt_spatial.hlsl). uint16_t in the bridge's lobes: 16-bit types.
+$module_passes = @(@('rt_pt_initial', '', 'rt_pt_initial', $true), @('rt_pt_temporal', '', 'rt_pt_temporal', $true), @('rt_pt_spatial', '', 'rt_pt_spatial', $true),
+                   @('rt_pt_spatial', 'PT_MATCHED', 'rt_pt_spatial_matched', $true), @('rt_pt_select', 'PT_MATCHED', 'rt_pt_select', $false),
+                   @('rt_pt_dupmap', '', 'rt_pt_dupmap', $false), @('rt_pt_dupmap_smooth', '', 'rt_pt_dupmap_smooth', $false), @('rt_pt_final', '', 'rt_pt_final', $false))
+foreach ($module in $module_passes) { Remove-Item "$out\$($module[2]).h", "$out\$($module[2])_omm.h" -ErrorAction SilentlyContinue }
+if ($rtxdi_found) {
+  foreach ($module in $module_passes) {
+    $defines = $module[1].Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
+    Dxc -nologo -T cs_6_5 -E main -O3 -enable-16bit-types @regir -D UNIFIED_PT @defines -Fh "$out\$($module[2]).h" -Vn $module[2].ToUpper() "$PSScriptRoot\$($module[0]).hlsl"
+    if ($module[3]) {
+      Dxc -nologo -T cs_6_9 -E main -O3 -enable-16bit-types @regir -D UNIFIED_PT @defines -D OPACITY_MICROMAPS -Fh "$out\$($module[2])_omm.h" -Vn "$($module[2].ToUpper())_OMM" "$PSScriptRoot\$($module[0]).hlsl"
+    }
+  }
+}
 # RENODX_TW_REFERENCE_BUILD set: the reference build's passes too (rt_reference.hlsli, tests only; a player's helper has none).
 $reference_passes = @('accumulate', 'census', 'digest', 'group', 'paths', 'reflect', 'state')
 foreach ($pass in $reference_passes) { Remove-Item "$out\rt_reference_$pass.h" -ErrorAction SilentlyContinue }
@@ -230,7 +246,7 @@ if (-not (Test-Path "$sharc\include\SharcCommon.h")) {
     "SHaRC 1.8.3 could not be fetched ($_)"
   }
 }
-Remove-Item "$out\rt_path_sharc*.h", "$out\rt_sharc_*.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_path_sharc*.h", "$out\rt_sharc_*.h", "$out\rt_reflect*_sharc*.h" -ErrorAction SilentlyContinue
 if (Test-Path "$sharc\include\SharcCommon.h") {
   $sharc_version = (Select-String -Path "$sharc\include\SharcCommon.h" -Pattern '#define SHARC_VERSION_(MAJOR|MINOR|BUILD)\s+(\d+)' |
                     ForEach-Object { $_.Matches[0].Groups[2].Value }) -join '.'
@@ -245,7 +261,17 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
   # propagation depth 3 with cache resampling from depth 2, RTXPT 1.9.0's pair [NV: RTXPT Rtxpt\Shaders\Bindings\SharcBindings.hlsli
   # :23-26]; SHaRC's default depth 2 stays rt_sharc_update's [NV: SHARC include\SharcCommon.h:94-99].
   $sharc_depth_3 = 'SHARC_PROPAGATION_DEPTH=3 SHARC_ENABLE_CACHE_RESAMPLING=1 SHARC_RESAMPLING_DEPTH_MIN=2'
-  foreach ($sharc_shader in @(@('rt_path.cs_6_5', 'SHARC_QUERY=1', 'rt_path_sharc', 'RT_PATH_SHARC'), @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE', 'rt_path_sharc_one', 'RT_PATH_SHARC_ONE'),
+  # The reflections that read it: a twin of every build above but the test rows' (rt_d3d12.hpp reflect_sharc_twins_).
+  $sharc_reflect = foreach ($reflect in @(@('REFLECT', 'rt_reflect'), @('REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one'))) {
+    foreach ($graze in @(@('', ''), @(' BACK_FACING_COSINE=0.05f', '_graze'))) {
+      foreach ($whole in @(@('', ''), @(' REFLECT_WHOLE_FORM', '_whole'))) {
+        , @('rt_path.cs_6_5', "SHARC_QUERY=1 $($reflect[0])$($graze[0])$($whole[0])", "$($reflect[1])$($graze[1])$($whole[1])_sharc", "$($reflect[1])$($graze[1])$($whole[1])_sharc".ToUpper())
+      }
+    }
+  }
+  $sharc_reflect += @(@('rt_path.cs_6_5', 'SHARC_QUERY=1 REFLECT_RESERVOIR', 'rt_reflect_reservoir_sharc', 'RT_REFLECT_RESERVOIR_SHARC'),
+                      @('rt_path.cs_6_5', 'SHARC_QUERY=1 REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f', 'rt_reflect_reservoir_graze_sharc', 'RT_REFLECT_RESERVOIR_GRAZE_SHARC'))
+  foreach ($sharc_shader in $sharc_reflect + @(@('rt_path.cs_6_5', 'SHARC_QUERY=1', 'rt_path_sharc', 'RT_PATH_SHARC'), @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE', 'rt_path_sharc_one', 'RT_PATH_SHARC_ONE'),
                               @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_TEST_ROWS', 'rt_path_sharc_rows', 'RT_PATH_SHARC_ROWS'),
                               @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE PATH_TEST_ROWS', 'rt_path_sharc_one_rows', 'RT_PATH_SHARC_ONE_ROWS'),
                               @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE GI_RTXDI', 'rt_path_sharc_gi', 'RT_PATH_SHARC_GI'),
@@ -261,10 +287,10 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
   $sdk_missing += "SHaRC 1.8.3 4e21b585 ($sharc)"
 }
 # RTXDI's builds (old outputs removed first): ReSTIR GI's boiling filter (REUSE_BOIL, rt_path.hlsli BoilTexel) and
-# Torch Light in Path-Traced GI's ReGIR build (rt_light_pdf, its LIGHT_POWER_TILES build, rt_regir_presample), rt_lights'
+# Torch Light in Path-Traced GI's ReGIR build (rt_light_pdf, its LIGHT_POWER_MIPS and LIGHT_POWER_TILES builds, rt_regir_presample), rt_lights'
 # twins with its T1 (TORCH_IRRADIANCE) and rt_sharc_update's with its T2 (PATH_REGIR: in rt_sharc_update it took local
 # memory from every SHaRC update).
-Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_tiles.h", "$out\rt_regir_presample.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_*.h", "$out\rt_regir_presample.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE_BOIL -Fh "$out\rt_reuse_boil.h" -Vn RT_REUSE_BOIL "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   # ReSTIR GI in RTXDI's own form (rt_gi_bridge.hlsli): its temporal and spatial passes trace nothing (no micromap twin) but for
@@ -278,6 +304,8 @@ if ($rtxdi_found) {
     Dxc -nologo -T cs_6_9 -E main -O3 -I "$rtxdi\Include" -D GI_BIAS_RAYTRACED -D OPACITY_MICROMAPS -Fh "$out\rt_gi_${pass}_raytraced_omm.h" -Vn "RT_GI_$($pass.ToUpper())_RAYTRACED_OMM" "$PSScriptRoot\rt_gi_$pass.hlsl"
   }
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_light_pdf.h" -Vn RT_LIGHT_PDF "$PSScriptRoot\rt_light_pdf.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_POWER_MIPS=0 -Fh "$out\rt_light_power_mips.h" -Vn RT_LIGHT_POWER_MIPS "$PSScriptRoot\rt_light_pdf.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_POWER_MIPS=5 -Fh "$out\rt_light_power_mips_5.h" -Vn RT_LIGHT_POWER_MIPS_5 "$PSScriptRoot\rt_light_pdf.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_POWER_TILES -Fh "$out\rt_light_power_tiles.h" -Vn RT_LIGHT_POWER_TILES "$PSScriptRoot\rt_light_pdf.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_regir_presample.h" -Vn RT_REGIR_PRESAMPLE "$PSScriptRoot\rt_regir_presample.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D TORCH_IRRADIANCE -Fh "$out\rt_lights_torch.h" -Vn RT_LIGHTS_TORCH "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
@@ -335,14 +363,16 @@ if ($rtxdi_found) {
 # each with its OMM twin. The passes' files are plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here,
 # without RTXDI's include path (rt_path_ser.lib_6_9.hlsl's way). The initial samples' and the reuse passes' rays are RTXDI's
 # conservative ones, the shading's exact (DI_CONSERVATIVE, rt_di_surface.hlsli) [NV: RTXDI FullSample
-# RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:37, :82].
+# RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:37, :82]. rt_di_shade_pair (DI_PAIR): the shading for NVIDIA's NRD, the
+# light in two parts without the material's colours (R-2412).
 $di_builds = @(@('rt_lights.cs_6_5', 'LIGHTS_DI', 'rt_lights_di', 'RT_LIGHTS_DI'), @('rt_lights.cs_6_5', 'LIGHTS_DI TORCH_IRRADIANCE', 'rt_lights_di_torch', 'RT_LIGHTS_DI_TORCH'),
                @('rt_lights.cs_6_5', 'LIGHTS_DI TORCHES_IN_BOUNCE', 'rt_lights_di_bounce', 'RT_LIGHTS_DI_BOUNCE'),
                @('rt_lights.cs_6_5', 'LIGHTS_DI TORCHES_IN_BOUNCE TORCH_IRRADIANCE', 'rt_lights_di_bounce_torch', 'RT_LIGHTS_DI_BOUNCE_TORCH'),
                @('rt_di_initial', 'PATH_DI DI_CONSERVATIVE', 'rt_di_initial', 'RT_DI_INITIAL'),
                @('rt_di_temporal', 'PATH_DI DI_CONSERVATIVE', 'rt_di_temporal', 'RT_DI_TEMPORAL'),
                @('rt_di_spatial', 'PATH_DI DI_CONSERVATIVE', 'rt_di_spatial', 'RT_DI_SPATIAL'),
-               @('rt_di_shade', 'PATH_DI', 'rt_di_shade', 'RT_DI_SHADE'))
+               @('rt_di_shade', 'PATH_DI', 'rt_di_shade', 'RT_DI_SHADE'),
+               @('rt_di_shade', 'PATH_DI DI_PAIR', 'rt_di_shade_pair', 'RT_DI_SHADE_PAIR'))
 foreach ($di in $di_builds) { Remove-Item "$out\$($di[2]).h", "$out\$($di[2])_omm.h" -ErrorAction SilentlyContinue }
 if ($rtxdi_found) {
   foreach ($di in $di_builds) {
@@ -368,10 +398,12 @@ if ($rtxdi_found -and $env:RENODX_TW_REFERENCE_BUILD) {
   Dxc -nologo -T cs_6_5 -E main -O3 -D REUSE -D REUSE_TESTS -D REUSE_RTXDI -I "$rtxdi\Include" -Fh "$out\rt_reuse_rtxdi.h" -Vn RT_REUSE_RTXDI "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 -D REUSE -D REUSE_TESTS -D REUSE_RTXDI -D OPACITY_MICROMAPS -I "$rtxdi\Include" -Fh "$out\rt_reuse_rtxdi_omm.h" -Vn RT_REUSE_RTXDI_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
-foreach ($shader in @(@('rt_soft', 'RT_SOFT'), @('rt_scene_data', 'RT_SCENE_DATA'), @('rt_compact', 'RT_COMPACT'), @('rt_place', 'RT_PLACE'),
+foreach ($shader in @(@('rt_soft', 'RT_SOFT'), @('rt_scene_data', 'RT_SCENE_DATA'), @('rt_compact', 'RT_COMPACT'), @('rt_place', 'RT_PLACE'), @('rt_kept_boxes', 'RT_KEPT_BOXES'),
                       @('rt_omm_uvs', 'RT_OMM_UVS'), @('rt_sway', 'RT_SWAY'), @('rt_probe', 'RT_PROBE'))) {
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
 }
+# A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
+Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_tlas_instances.h" -Vn RT_TLAS_INSTANCES "$PSScriptRoot\rt_tlas_instances.hlsl"
 foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve', 'RT_CACHE_RESOLVE'), @('rt_reflect_filter', 'RT_REFLECT_FILTER'))) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
 }
@@ -466,7 +498,7 @@ $nrd_library = @()
 $nrd_defines = @()
 $nrd_signals = @('SUN', 'AMBIENT', 'BOUNCE', 'REFLECT', 'REFLECT_OCCLUSION')
 foreach ($signal in $nrd_signals) { Remove-Item "$out\rt_nrd_front_$signal.h", "$out\rt_nrd_finish_$signal.h" -ErrorAction SilentlyContinue }
-Remove-Item "$out\rt_nrd_front_SUN_AMBIENT.h", "$out\rt_nrd_finish_SUN_VIEW_Z.h", "$out\rt_nrd_finish_AMBIENT_VIEW_Z.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_nrd_front_PAIR.h", "$out\rt_nrd_finish_PAIR.h", "$out\rt_nrd_front_SUN_AMBIENT.h", "$out\rt_nrd_finish_SUN_VIEW_Z.h", "$out\rt_nrd_finish_AMBIENT_VIEW_Z.h" -ErrorAction SilentlyContinue
 if (Test-Path "$nrd\_Bin\NRD.lib") {
   "NRD: $nrd"
   $nrd_include = @("-imsvc$nrd\Include")
@@ -483,6 +515,9 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
   # pixels, and ReSTIR GI's final shading with the light's direction.
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FRONT_BOUNCE -D NRD_BOUNCE_MOTION -D NRD_SH -Fh "$out\rt_nrd_front_BOUNCE_SH.h" -Vn RT_NRD_FRONT_BOUNCE_SH "$PSScriptRoot\rt_nrd_front.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -Fh "$out\rt_nrd_finish_BOUNCE_SH.h" -Vn RT_NRD_FINISH_BOUNCE_SH "$PSScriptRoot\rt_nrd_finish_sh.hlsl"
+  # The torches and the paths in one denoiser (R-2412, REBLUR_DIFFUSE_SPECULAR): no host runs it yet.
+  Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FRONT_PAIR -Fh "$out\rt_nrd_front_PAIR.h" -Vn RT_NRD_FRONT_PAIR "$PSScriptRoot\rt_nrd_front.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FINISH_PAIR -Fh "$out\rt_nrd_finish_PAIR.h" -Vn RT_NRD_FINISH_PAIR "$PSScriptRoot\rt_nrd_finish.hlsl"
   if ($env:RENODX_TW_RECORDER_BUILD) {
     # The test arms of its resolve (RENODX_TW_TEST_NRD_SH_ARM).
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D SH_OWN_WINDOW -Fh "$out\rt_nrd_finish_BOUNCE_SH_WINDOW.h" -Vn RT_NRD_FINISH_BOUNCE_SH_WINDOW "$PSScriptRoot\rt_nrd_finish_sh.hlsl"

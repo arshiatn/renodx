@@ -2,14 +2,15 @@
 # test/tw_tales_unit): each compiled with clang-cl as its header says (the add-on's generated headers from
 # build\<Game>.include: configure and build the add-on first) and run with the add-on's source folder (the shader tests
 # read it). -OutDir: where the exes are built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else
-# build\. -Tests: a subset (file names without .cpp, A,B). Each Tales GPU test holds a shared ticket of tools/tw's GPU
-# lock (-Lock: another lock file; '' = the default gpu_job.lock); Tales' sdr_ramp runs its WARP arm and, with --gpu,
-# its GPU arm (R-368) under that ticket. Rome's tests run on WARP, no lock. -Warp (or RENODX_TW_TEST_WARP=1): on WARP
-# (CPU), no lock, sdr_ramp's WARP arm only. -NoLock: the caller already holds the GPU lock (gpu_lock.py has no
+# build\. -Tests: a subset (file names without .cpp, A,B). Each test holds a shared ticket of tools/tw's GPU
+# lock (-Lock: another lock file; '' = the default gpu_job.lock).
+# -CompileOnly / -RunOnly: the two halves apart (the first
+# inside the build lock, which must not wait for the GPU's). -Extra: more arguments for the tests (A,B). -NoLock: the caller already holds the GPU lock (gpu_lock.py has no
 # re-entry: it would wait on itself).
-param([string]$OutDir = '', [string]$Tests = '', [string]$Game = 'expeditionsrome', [string]$Lock = '', [switch]$Warp,
-      [switch]$NoLock)
+param([string]$OutDir = '', [string]$Tests = '', [string]$Game = 'expeditionsrome', [string]$Lock = '',
+      [switch]$NoLock, [switch]$CompileOnly, [switch]$RunOnly, [string]$Extra = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $source = Join-Path $repairRoot "src\games\$Game"
 $testBuild = Join-Path $(if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build' }) "tw_${Game}_unit"
@@ -28,41 +29,36 @@ $detours = Join-Path $external 'Detours\lib.X64\detours.lib'
 if (-not (Test-Path -LiteralPath $detours)) { throw "No ${detours}: build the $Game target first" }
 $libraries = @('d3d11.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib', 'user32.lib', 'advapi32.lib', 'ole32.lib', 'shell32.lib', $detours)
 $names = Get-ChildItem -LiteralPath (Join-Path $source 'tests') -Filter '*.cpp' | ForEach-Object { $_.BaseName }
-if ($Tests) { $names = $names | Where-Object { ($Tests -split ',') -contains $_ } }
+if ($Tests) { $names = Get-PartNames $Tests $names } else { $names = $names | Where-Object { $_ -ne 'nrd_runs' } }  # needs the helper beside its exe: by hand (its header)
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-$lockLoaded = -not $Warp -and -not $NoLock -and $Game -eq 'talesofarise' -and (Test-Path -LiteralPath $lockModule)
+$lockLoaded = -not $NoLock -and -not $CompileOnly -and (Test-Path -LiteralPath $lockModule)
 if ($lockLoaded) { Import-Module $lockModule -Force }
 $failed = @()
 foreach ($name in $names) {
   $exe = Join-Path $testBuild "$name.exe"
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' /nologo /std:c++20 /EHsc /MTd /DWIN32=1 /D_WINDOWS /D_DEBUG /D_ITERATOR_DEBUG_LEVEL=0 `
-      /DNOMINMAX /w @includes (Join-Path $source "tests\$name.cpp") "/Fo$testBuild\$name.obj" "/Fe$exe" /link @libraries
-  if ($LASTEXITCODE -ne 0) { "COMPILE FAIL $name"; $failed += $name; continue }
+  if (-not $RunOnly) {
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' /nologo /std:c++20 /EHsc /MTd /DWIN32=1 /D_WINDOWS /D_DEBUG /D_ITERATOR_DEBUG_LEVEL=0 `
+        /DNOMINMAX /w @includes (Join-Path $source "tests\$name.cpp") "/Fo$testBuild\$name.obj" "/Fe$exe" /link @libraries
+    if ($LASTEXITCODE -ne 0) { "COMPILE FAIL $name"; $failed += $name; continue }
+  }
+  if ($CompileOnly) { "Compiled $name"; continue }
   $record = $null
-  $arguments = @($source)
-  if ($Warp) {
-    $env:RENODX_TW_TEST_WARP = '1'
-  } elseif ($Game -ne 'talesofarise') {
-    # Expeditions: Rome's tests still create WARP devices themselves.
-    "The WARP run of $name`: no lock."
-  } elseif ($NoLock) {
+  $arguments = @($source) + @($Extra -split ',' | Where-Object { $_ })
+  if ($NoLock) {
     "The GPU run of $name under the caller's lock (-NoLock)."
   } elseif ($lockLoaded) {
     # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-    $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_${Game}_unit $name (GPU)" -Kind shared -SettleS 0 -Lock $Lock
+    $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_${Game}_unit $name (GPU)" -Kind shared -SettleS 0 -Lock $Lock -NeedVramGb 1 -NeedRamGb 1
   } else {
     "No $lockModule`: the GPU run without the lock."
   }
-  if ($Game -eq 'talesofarise' -and $name -eq 'sdr_ramp' -and -not $Warp) { $arguments += '--gpu' }
+  if ($Game -eq 'talesofarise' -and $name -eq 'sdr_ramp') { $arguments += '--gpu' }
   Push-Location -LiteralPath $testBuild
   try {
     & $exe @arguments
     if ($LASTEXITCODE -ne 0) { "FAIL $name (exit $LASTEXITCODE)"; $failed += $name } else { "PASS $name" }
   } finally {
     Pop-Location
-    $env:RENODX_TW_TEST_WARP = $callerWarp
     if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
   }
 }

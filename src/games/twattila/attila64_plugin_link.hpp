@@ -33,6 +33,7 @@
 #include "../twrome2/engine_tweaks.hpp"
 #include "./attila64_plugin/plugin_block.h"
 #include "./attila64_plugin/tweaks.h"
+#include "./camera_cut.hpp"
 #include "./object_motion.hpp"
 #include "./rt_scene.hpp"
 #include "./shadow_pass.hpp"
@@ -452,11 +453,17 @@ static void OnSoldierMoves(uint32_t frame, const plugin::SoldierKeySlot* keys, u
   }
 }
 
+// ROW_CAMERA_CUT's jumps, before the frame's draw calls. No lock, no log: NoteCamera (anti_aliasing.hpp) takes it.
+static void OnCameraCut(const plugin::CameraCut& cut) noexcept {
+  camera_cut::NoteEngineCut(cut.thread, {.serial = cut.serial, .place = cut.place, .target = cut.target});
+}
+
 static constexpr plugin::Callbacks CALLBACKS = {.before_pack = &BeforePack,
                                                 .pass_begin = &PassBegin,
                                                 .pass_end = &PassEnd,
                                                 .light_row = &OnLightRow,
-                                                .soldier_moves = &OnSoldierMoves};
+                                                .soldier_moves = &OnSoldierMoves,
+                                                .camera_cut = &OnCameraCut};
 
 // Under the mutex. The hooks see no callback after this returns, unless the wait ran out (then this add-on stays
 // loaded). Never from a callback, or under a lock a callback takes (object_motion's, rt_core's): the wait would count
@@ -843,7 +850,9 @@ inline void Update(uint32_t rows_wanted, bool battle_core, bool render_core, uin
         "[Total War] 64-bit Attila: unit flush offered {:d}, registered {:d}, on the draw thread {:d}", flush_offered,
         flush_registered, flush_here));
   }
-  const uint32_t rows = (rows_wanted | internal::test_wanted) & RowsOffered();
+  // The camera cut's row is wanted wherever the plugin offers it (its CameraCut key): its reader is always there.
+  const uint32_t rows =
+      (rows_wanted | internal::test_wanted | plugin::RowBit(plugin::ROW_CAMERA_CUT)) & RowsOffered();
   if (rows == internal::wanted) return;
   if (rows == 0) {
     internal::Unregister();

@@ -25,7 +25,8 @@
   float4 v15 : TEXCOORD7, \
   uint v16 : SV_InstanceID0,
 
-// The game's world position without wind or the branch simulation: a tree out of view at rest.
+// The game's world position without wind or the branch simulation: a tree out of view at rest [OURS: the game simulates no branch out of
+// its view, so there is no pose to take].
 #define RT_TREE_REST_WORLD \
   (v6.x * float3(dot(float4(v0.xyz, 1.f), v8), dot(float4(v0.xyz, 1.f), v9), dot(float4(v0.xyz, 1.f), v10)) \
    + (1.f - v6.x) * float3(dot(float4(v1.xyz, 1.f), v11), dot(float4(v1.xyz, 1.f), v12), dot(float4(v1.xyz, 1.f), v13)))

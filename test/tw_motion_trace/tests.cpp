@@ -1,6 +1,6 @@
 // The trace motion bit (dlaa_bridge::RT_SCENE_TRACE_MOTION; the motion design's 3.10, R-1022, R-1814): the real
 // anti_aliasing Update / OnSunDraw / WriteTraceMotion and dlaa_bridge TraceScene / TraceBounce / TraceReflections / TraceDi
-// over a mock command list and a fake helper thread, at 3840 x 2160, on WARP (run.ps1 -Warp) or the GPU.
+// over a mock command list and a fake helper thread, at 3840 x 2160, on the GPU.
 // 60 frames, each with its own camera (a whole number of pixels in x and y from the last one's, never the same twice in a
 // row), so a motion of another frame is told from this frame's by its value. SEQUENCE has their kinds:
 //   P a frame with DLSS: the sun light draws (depth and camera), then its trace requests, then the upscaler runs
@@ -287,7 +287,7 @@ int main() {
             .written = runtime.objects.trace_motion_frame == runtime.frame,
             .right = MotionIs(motion.Get(), texel.Get(), expected_motion),
             .others = shared.rt_scene_flags & ~bridge_ns::RT_SCENE_TRACE_MOTION,
-            .scene_flags = scene_flags,
+            .scene_flags = scene_flags | bridge_ns::RT_SCENE_JITTER,  // every scene request carries its frame's jitter
         });
       };
 
@@ -380,7 +380,7 @@ int main() {
     ComPtr<ID3D11RenderTargetView> motion_target;
     ComPtr<ID3D11RenderTargetView> depth_target;
     auto& object_state = twattila::object_motion::internal::state;
-    const auto kept_objects = object_state.objects;
+    const std::array<ComPtr<ID3D11ShaderResourceView>, 2> kept_views = {object_state.objects.drawn_motion_srv, object_state.objects.drawn_depth_srv};
     CHECK("setup", drawn_motion && drawn_depth && SUCCEEDED(device->CreateRenderTargetView(drawn_motion.Get(), nullptr, motion_target.GetAddressOf()))
                        && SUCCEEDED(device->CreateRenderTargetView(drawn_depth.Get(), nullptr, depth_target.GetAddressOf()))
                        && SUCCEEDED(device->CreateShaderResourceView(drawn_motion.Get(), nullptr, object_state.objects.drawn_motion_srv.ReleaseAndGetAddressOf()))
@@ -416,7 +416,8 @@ int main() {
     std::printf("T5 after the sun light draws: the patch's own motion and the camera's round it %d; a third request writes nothing again %d\n",
                 second ? 1 : 0, once ? 1 : 0);
     CHECK("T5", second && once);
-    object_state.objects = kept_objects;
+    object_state.objects.drawn_motion_srv = kept_views[0];
+    object_state.objects.drawn_depth_srv = kept_views[1];
     object_state.objects.motion_frame = UINT64_MAX;
     const std::unique_lock lock(runtime.mutex);
     runtime.applied_frame = runtime.frame;

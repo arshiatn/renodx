@@ -35,6 +35,9 @@ struct BridgeUse {
   bool reflection_distance_hint = false;
   DXGI_FORMAT frame_format = DXGI_FORMAT_UNKNOWN;
   uint32_t frame_backend = twattila::dlaa_bridge::FG_BACKEND_DLSS;
+  // The motion DLSS gets (Motion Vector Precision): R32G32_FLOAT or R16G16_FLOAT; FSR and XeSS take 16-bit motion
+  // (twattila/anti_aliasing.hpp MotionFormatsFor).
+  DXGI_FORMAT motion_format = DXGI_FORMAT_R16G16_FLOAT;
 };
 
 namespace internal {
@@ -87,7 +90,8 @@ inline bool PrepareBridge(ID3D11Device* device, UINT width, UINT height) {
   const uint32_t upscaler = (use.upscaler != 0) ? use.upscaler - 1 : twattila::dlaa_bridge::UPSCALER_DLSS;
   return twattila::dlaa_bridge::Prepare(device, width, height, use.guides, use.ray_tracing, use.frame_format, use.reflections,
                                         upscaler, use.frame_backend, 0u,
-                                        use.ray_reconstruction != 0 && use.reflection_distance_hint);
+                                        use.ray_reconstruction != 0 && use.reflection_distance_hint,
+                                        {.motion_format = use.motion_format});
 }
 
 }  // namespace rysesonofrome::upscaling

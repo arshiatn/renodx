@@ -1,27 +1,30 @@
 # R.U.S.E.'s D3D9 bridge on the GPU (tests.cpp: H1 the shared textures, INTZ, the 10-bit round trip, the motion and the
-# jitter; H2 the helper's anti-aliasing through Evaluate) and its Scene Replay (replay.cpp, -Replay: H3 on WARP, then the
-# GPU, against the game's vs_3_0 in tools\nontw\ruse\scripts\ru_replay_check.py's SM3 interpreter). Build
+# jitter; H2 the helper's anti-aliasing through Evaluate) and its Scene Replay (replay.cpp, -Replay: H3 on the GPU,
+# first under the D3D11 debug layer, then without, each against the game's vs_3_0 in tools\nontw\ruse\scripts\ru_replay_check.py's SM3 interpreter). Build
 # renodx-ruse.addon64 first (its shaders in build\ruse.include) and, for H2, the helper (src\games\twattila\dlaa_helper\
 # build.ps1, or -Helper: its folder's exe and DLLs are copied beside the test, NVIDIA's from -Ngx where it has none;
 # without the helper H2 is skipped). Each GPU job holds a ticket of tools/tw's GPU lock (gpu_lock.py): the bridge run
-# the whole lock (its frame generation is paced), H3's GPU replay and -V35 a shared one. -Lock: another lock file ('' =
+# the whole lock (its frame generation is paced; -Shared: a shared one, for a run without the helper), -Replay and -V35 a shared one. -Lock: another lock file ('' =
 # the default gpu_job.lock ticket); -NoLock: the caller already holds the GPU lock (an exclusive ticket for the bridge
 # run: a shared one lets a second GPU job run beside its frame-generation pacing). -Census: the census cso folder (the
-# ground VS 0xF01502EA); -Upscaler dlss / fsr / xess for H2; -CompileOnly builds the exes alone. -V35: the V35 fit
-# (v35_fit.cpp) alone; -Warp (or RENODX_TW_TEST_WARP=1): the fit on WARP (CPU), no lock. The game is 64-bit: amd64 only.
+# ground VS 0xF01502EA); -Upscaler dlss / fsr / xess for H2, -AntiAliasing H2 alone; -CompileOnly builds the exes alone. -V35: the V35 fit
+# (v35_fit.cpp) alone. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
   [string]$Ngx = 'C:\Users\arshi\Documents\Nvidia(myself)\streamline-sdk-v2.14.16\bin\x64',
   [ValidateSet('dlss', 'fsr', 'xess')][string]$Upscaler = 'dlss',
   [switch]$Replay,
+  # H2's anti-aliasing alone (tests 1 to 5 and 7): a shared ticket, no frame generation.
+  [switch]$AntiAliasing,
   [switch]$CompileOnly,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
   [switch]$V35,
-  # The GPU lock: -Lock another lock file, -NoLock under the caller's; -Warp (-V35 only) on WARP, no lock.
+  # The GPU lock: -Lock another lock file, -NoLock under the caller's.
   [string]$Lock = '',
-  [switch]$Warp,
   [switch]$NoLock,
+  # The bridge run under a shared ticket: only without the helper (nothing paced or timed then).
+  [switch]$Shared,
   # Test exes go to the folder Bitdefender leaves alone (tools\tw\testbin).
   [string]$Build = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ruse_bridge'
 )
@@ -42,14 +45,15 @@ Set-Location -LiteralPath $testBuild
 # beside it. -SettleS 0 only for shared: the settle re-checks against takers that skip the queue. Each job checks its
 # own exit code: after it, Exit-GpuLock's release (python) overwrites $LASTEXITCODE.
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-function Invoke-GpuJob([string]$Note, [ValidateSet('exclusive', 'shared')][string]$Kind, [scriptblock]$Job) {
+function Invoke-GpuJob([string]$Note, [ValidateSet('exclusive', 'shared')][string]$Kind, [scriptblock]$Job, [double]$NeedVramGb = 0, [double]$NeedRamGb = 0) {
   $record = $null
   if ($NoLock) {
     'The GPU run under the caller''s lock (-NoLock).'
   } elseif (Test-Path -LiteralPath $lockModule) {
     Import-Module $lockModule -Force
     $settle = @{}
-    if ($Kind -eq 'shared') { $settle.SettleS = 0 }
+    if ($Kind -eq 'shared') { $settle = @{ SettleS = 0; NeedVramGb = 4; NeedRamGb = 3 } }
+    if ($NeedVramGb -gt 0) { $settle.NeedVramGb = $NeedVramGb; $settle.NeedRamGb = $NeedRamGb }
     $record = Enter-GpuLock -Script $PSCommandPath -Note $Note -Kind $Kind -Lock $Lock @settle
   } else {
     "No $lockModule`: the GPU run without the lock."
@@ -76,17 +80,7 @@ if ($V35) {
     & (Join-Path $testBuild 'ruse_v35_fit.exe') $testBuild
     if ($LASTEXITCODE -ne 0) { throw 'R.U.S.E. V35 fit failed' }
   }
-  $callerWarp = $env:RENODX_TW_TEST_WARP
-  try {
-    if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') {
-      $env:RENODX_TW_TEST_WARP = '1'
-      & $fit
-    } else {
-      Invoke-GpuJob 'tw_ruse_bridge V35 (GPU)' shared $fit
-    }
-  } finally {
-    $env:RENODX_TW_TEST_WARP = $callerWarp
-  }
+  Invoke-GpuJob 'tw_ruse_bridge V35 (GPU)' shared $fit
   return
 }
 foreach ($test in @(@('tests.cpp', 'ruse_bridge.exe'), @('replay.cpp', 'ruse_replay.exe'))) {
@@ -100,7 +94,7 @@ if ($Replay) {
   $described = Join-Path $testBuild 'replay_cases.json'
   & py -I (Join-Path $scripts 'ru_replay_check.py') prepare $cases $described
   if ($LASTEXITCODE -ne 0) { throw 'H3 cases not made' }
-  foreach ($driver in 'warp', 'gpu') {
+  foreach ($driver in 'debug', 'gpu') {
     $positions = Join-Path $testBuild "replay_$driver.bin"
     # An earlier run's positions never pass: the check reads only what this run wrote.
     Remove-Item -LiteralPath $positions -Force -ErrorAction SilentlyContinue
@@ -108,7 +102,7 @@ if ($Replay) {
       & (Join-Path $testBuild 'ruse_replay.exe') $cases $positions $driver
       if ($LASTEXITCODE -ne 0) { throw "H3 replay on $driver failed (exit $LASTEXITCODE)" }
     }
-    if ($driver -eq 'gpu') { Invoke-GpuJob 'tw_ruse_bridge H3 replay (GPU)' shared $run } else { & $run }
+    Invoke-GpuJob "tw_ruse_bridge H3 replay ($driver)" shared $run -NeedVramGb 1 -NeedRamGb 1
     & py -I (Join-Path $scripts 'ru_replay_check.py') check $described $positions
     if ($LASTEXITCODE -ne 0) { throw "H3 on $driver failed" }
   }
@@ -135,7 +129,20 @@ if (Test-Path -LiteralPath (Join-Path $testBuild 'renodx-tw-dlaa64.exe')) {
     if (-not (Test-Path -LiteralPath (Join-Path $Helper $name))) { Copy-Item -LiteralPath (Join-Path $Ngx $name) -Destination $testBuild -Force }
   }
 }
-Invoke-GpuJob 'tw_ruse_bridge (GPU, FG paced)' exclusive {
+if ($AntiAliasing) {
+  Invoke-GpuJob 'tw_ruse_bridge H2 anti-aliasing (GPU)' shared {
+    & (Join-Path $testBuild 'ruse_bridge.exe') $Census $Upscaler aa
+    if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. anti-aliasing test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  }
+  return
+}
+$bridge = {
   & (Join-Path $testBuild 'ruse_bridge.exe') $Census $Upscaler
   if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. bridge test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+}
+if ($Shared) {
+  if (Test-Path -LiteralPath (Join-Path $testBuild 'renodx-tw-dlaa64.exe')) { throw '-Shared runs without the helper: pass a -Helper folder without one.' }
+  Invoke-GpuJob 'tw_ruse_bridge (GPU, no helper)' shared $bridge -NeedVramGb 4 -NeedRamGb 4
+} else {
+  Invoke-GpuJob 'tw_ruse_bridge (GPU, FG paced)' exclusive $bridge
 }

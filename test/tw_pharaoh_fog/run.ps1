@@ -1,10 +1,10 @@
 # Pharaoh's battle fog below 100 % on the GPU (tests.cpp: the game's bytes against the add-on's 99164788 / 0CB1C821 /
 # DB53BDDC). Build renodx-twpharaohdynasties.addon64 first (its csos: build\twpharaohdynasties.include\embed). -OutDir:
 # where the test exe is built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\. amd64 only.
-# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock. -GamePack: the
+# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock).
+# -NoLock: the caller already holds the GPU lock. -GamePack: the
 # folder with the game's own csos (the Pharaoh pack's dump).
-param([string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
+param([string]$OutDir = '', [string]$Lock = '', [switch]$NoLock,
       [string]$GamePack = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twpharaohdynasties_pack\cso')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -18,11 +18,7 @@ Set-Location -LiteralPath $testBuild
 if ($LASTEXITCODE -ne 0) { throw 'Pharaoh fog test compile failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -36,5 +32,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Pharaoh fog test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

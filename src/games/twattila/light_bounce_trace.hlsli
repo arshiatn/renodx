@@ -21,6 +21,18 @@
 // Directional Light Bounce (LB.directional): beside the bounce each fresh arc's L1 moments in luminance
 // (bitmask_sh.hlsli BitmaskShArc), then the texel's stored form at its normal: SV_Target1 (g, w), SV_Target2 the zonal
 // amplitude (Checkerboard texels: the history's, as the bounce).
+// LIGHT_BOUNCE_SCREEN_REACH (an entry that defines it first, with BOUNCE_SKY_DEPTH, the depth buffer value where nothing is
+// drawn): the reach as published, the whole radius on screen, no cut by a sample's distance, and more steps where the
+// radius is wider on screen. Without it: at most a quarter of the view's height, nothing farther than the radius.
+// There the texel's own normal is the prepared geometry's at t48; the samples' come with their places at t47: with LB.backface
+// light_bounce_planes' output (light_bounce_levels_texel its levels), the direction of the depth buffer's own surface. The rule is
+// NVIDIA's, asked once a sample (it lights only what faces it and what its surface faces: Mara, McGuire, Nowrouzezahrai and Luebke
+// 2016, equation 5; DeepGBufferRadiosity.pix:260-266). NVIDIA reads that direction from the G-buffer's normal, which its own
+// G-buffers turn to the side seen (Donut's gbuffer_ps.hlsl:73); Attila gives every blade of grass the ground's, whichever way it
+// stands, so a field's own light would not reach its ground. So the direction is taken from the depth, as NVIDIA's ambient occlusion
+// takes it (light_bounce_planes).
+// SSRT3 has a switch for a normal from the depth too (NORMAL_APPROXIMATION, sample to sample): farther from the exact light here.
+// The test arm binds the prepared geometry at both: NVIDIA's own form (light_bounce.hpp, RENODX_TW_BOUNCE_STORED_FACES).
 #include "./bitmask.hlsli"
 #include "./bitmask_sh.hlsli"
 #include "./light_bounce.h"
@@ -29,6 +41,18 @@
 
 // With its levels (light_bounce_levels).
 Texture2D<float4> t_prepared_light : register(t46);
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+Texture2D<uint2> t_receiver_geometry : register(t48);  // the prepared geometry: the G-buffer's normal
+
+// LoadGeometry's decode (shared with it, the other passes' and add-ons' compiled code moved).
+float3 ReceiverNormal(int2 texel) {
+  const uint packed = t_receiver_geometry.Load(int3(texel, 0)).y;
+  const float2 octahedron = float2(packed & 0xFFFFu, packed >> 16) / 65535.f * 2.f - 1.f;
+  float3 normal = float3(octahedron, 1.f - abs(octahedron.x) - abs(octahedron.y));
+  normal.xy += (normal.xy >= 0.f) ? -saturate(-normal.z) : saturate(-normal.z);
+  return normalize(normal);
+}
+#endif
 
 void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
 #if defined(LIGHT_BOUNCE_DIRECTIONAL)
@@ -42,7 +66,12 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   o1 = 0.f;
   o2 = 0.f;
   const bool directional = BOUNCE_DIRECTIONAL;
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+  BounceGeometry center = LoadGeometry(int2(v0.xy), 0u, 0u);
+  center.normal = ReceiverNormal(int2(v0.xy));
+#else
   const BounceGeometry center = LoadGeometry(int2(v0.xy), 0u, 0u);
+#endif
   const float distance = length(center.position);
   // The sky (also a reversed infinite far plane): nothing.
   if (!(distance > 1e-3f && distance < 1e5f)) return;
@@ -65,23 +94,42 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   }
 
   const float2 viewport = BounceViewportSize() / LB.scale;
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+  // The radius on screen in texels at the texel's view depth (Therrien, Levesque and Gilet 2023, Algorithm 1 line 5: no cap; SSRT3's
+  // SSRTCS.compute:239; NVIDIA's DeepGBufferRadiosity.pix:384).
+  const float radius_texels = LB.radius * BouncePixelsPerMetre(abs(center.position.z)) / LB.scale;
+#else
   // The radius on screen in texels, at most a quarter of its height (the samples' cache misses).
   const float radius_texels = min(LB.radius * BouncePixelsPerMetre(distance) / LB.scale, 0.25f * viewport.y);
+#endif
   float3 bounce = 0.f;
   [branch]
   if (radius_texels >= 1.f) {
     const float3 view_direction = -center.position / distance;
-    const float3 normal = (dot(center.normal, view_direction) < 0.f) ? -center.normal : center.normal;
+    // The G-buffer's normal as it is, also where it leans away from the camera (a normal map on a surface seen at a flat angle): as
+    // Therrien, Levesque and Gilet 2023, Algorithm 1, SSRT3's SSRTCS.compute:328 and NVIDIA's DeepGBufferRadiosity.pix:379. Turned round
+    // it points into the surface, whose own pixels then light it: about 9 times the right light there.
+    const float3 normal = center.normal;
     // A constant thickness behind each sample, growing with distance [OURS: the ambient occlusion's 0.02 per metre
     // (bitmask_ssao.hlsli), so a surface is about as thick in both passes: there per metre of depth (position.z), here of
-    // distance from the camera (length(position)): the same in the view's middle, thicker here towards its corners].
-    const float thickness = LB.thickness * (1.f + 0.02f * distance);
+    // distance from the camera (length(position)): the same in the view's middle, thicker here towards its corners]. The
+    // metres in the view's units: t x units_per_metre x (1 + 0.02 x metres away), as bitmask_ssao.hlsli's.
+    const float thickness = LB.thickness * (LB.units_per_metre + 0.02f * distance);
     // The slices' rotation, the steps' offsets and the sectors' edges (jittered per slice), moved every frame with
     // history.
     const float3 noises = BitmaskNoise(uint2(v0.xy), (uint)LB.frame);
     const float noise = noises.x;
     // At most one step per texel of the radius (more would read the same texels).
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+    // More steps for a wider reach, to keep the samples' density on screen: "it's typical to increase sample count for a
+    // wider radius" (Therrien, Levesque and Gilet 2023, sec. 4.1, no formula). [OURS: the density kept is LB.steps' at a
+    // quarter of the view's height; with the t x t spacing below it goes with steps / sqrt(radius_texels); at most 256, the
+    // setting's own largest: without an end the highest settings near the ground take about four times as long in one draw, and Windows
+    // resets a card whose draw takes 2 s.]
+    const uint steps = min(clamp((uint)ceil(LB.steps * sqrt(max(1.f, radius_texels / (0.25f * viewport.y)))), 1u, 256u), max(4u, (uint)radius_texels));
+#else
     const uint steps = min(max((uint)LB.steps, 1u), max(4u, (uint)radius_texels));
+#endif
     const uint slices = max((uint)LB.slices, 1u);
     const float jitter = noises.z;
     uint2 prepared_size;
@@ -137,7 +185,15 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           }
           const float3 delta = source.position - center.position;
           const float delta_length = length(delta);
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+          // Every surface in the radius on screen counts, however far behind or before the texel (the paper's hemisphere
+          // aligned to the screen; SSRT3's SSRTCS.compute tests no distance either). Not the sky, which the light buffer
+          // holds too: the paper's samples are the G-buffer's direct light (Algorithm 1 lines 20-23), its ambient light
+          // comes through the sectors left open (3.2), as the game's own ambient does.
+          if (!(delta_length > 1e-4f) || asfloat(t_prepared_geometry.Load(int3(sample_texel, level)).x) == BOUNCE_SKY_DEPTH) continue;
+#else
           if (!(delta_length > 1e-4f) || delta_length > LB.radius) continue;
+#endif
           const float3 front = delta / delta_length;
           // Its thickness along its own camera ray (auto thickness: its occluder's).
           float3 back;
@@ -149,6 +205,13 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           }
           const uint covered = BitmaskSectors(front, back, view_direction, side, slice_info, slice_jitter);
           uint fresh = covered & ~occluded;
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+          // Back-face rejection, NVIDIA's "backface check" (DeepGBufferRadiosity.pix:262-266, its 0.01): one question a sample, at the
+          // direction to it. Asked of each sector instead, a surface lit itself: the sectors of a sample's body under their common
+          // surface counted as its front (nine tenths of the light on a blade of grass). A refused sample still covers its sectors
+          // (Therrien, Levesque and Gilet 2023, Algorithm 1: what a sample hides doesn't depend on its light).
+          if (LB.backface > 0.f && !(dot(front, normal) > 0.f && dot(-front, source.normal) > 0.01f)) fresh = 0u;
+#else
           // Back-face rejection: only the sectors from which the sample's front side faces this texel.
           [branch]
           if (fresh != 0u && LB.backface > 0.f) {
@@ -165,6 +228,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
               fresh &= flip ? facing : ~facing;
             }
           }
+#endif
           if (fresh != 0u) {
             const float share = countbits(fresh) / (float)BITMASK_SECTORS;
             const float3 light = t_prepared_light.Load(int3(sample_texel, level)).rgb;

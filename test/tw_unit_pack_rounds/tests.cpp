@@ -27,7 +27,7 @@
 // With RENODX_TW_MOTION_DUMP=<file> every read frame's motion targets go into <file> byte for byte (old vs new builds;
 // /DBEFORE_RINGS leaves out the rings' checks for the header before them).
 // Then the fix's cost timed: on the game's thread the texture write check and the pack hook, and a pack round's records on
-// 10 pages on the CPU and the GPU (timestamps: real numbers on the GPU, not with RENODX_TW_TEST_WARP=1).
+// 10 pages on the CPU and the GPU (timestamps).
 // Built with /DGAME_CALLS_ONLY the game's calls alone reach the addon (no write event, no pack hook), as before the fix.
 // tests.exe <the built shaders' folder (motion_unit_*.cso)> <the game's shaders' folder (0x5F9CD405.vs_4_0.cso)>
 #include <windows.h>

@@ -32,6 +32,7 @@ namespace twattila::dlaa_helper::recording {
 
 constexpr uint32_t MAGIC = 0x43525754;  // "TWRC"
 // The files' own layout; the snapshot's fields are checked one by one by their names and sizes (FileHeader::layout).
+// (Since 12-22 a state.bin names them itself: CHUNK_LAYOUT.)
 // Format 2 (recdi_1213): Path-Traced Torch Light's DI request (request 4, request_<frame>_<index>_di.bin) and, while the
 // addon asks it (RT_DI_LIGHTS), the light surface and the two DI textures (rt_d3d12.hpp RecordRequest), so a player opens
 // them as the addon's and the unified mode's primary runs as live. A format-1 player refuses format 2 (it would play a DI
@@ -107,7 +108,13 @@ enum ChunkKind : uint32_t {
   // A compare-mode play's chunk (RENODX_TW_PLAY_COMPARE=<base play>; 6.4): a WordCount against the base play's raw chunk
   // of this name in its file of this name (rec_compare.py's words over the whole payload), under the chunk's name.
   CHUNK_COUNT,
+  // state.bin's own fields, resources and records by name: text (rt_recording_layout.h). A helper before 12-22 skips it.
+  CHUNK_LAYOUT,
+  // Torch and Fire Lights "All" (bridge v46): the frame's whole list of torches as sent, dlaa_bridge.h RtLight after RtLight, in the
+  // file of the frame's first request. Without it a play has the block's 128 alone.
+  CHUNK_LIGHTS,
 };
+static_assert(CHUNK_LAYOUT == 12 && CHUNK_LIGHTS == 13);  // the recordings' numbers
 
 constexpr uint64_t HASH_BYTES = 32;
 using Digest = std::array<uint8_t, HASH_BYTES>;  // a SHA-256: a CHUNK_HASH's bytes

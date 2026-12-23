@@ -24,7 +24,8 @@ THE SOFTWARE.
 // intrinsics), the low-occupancy exit of FFX_SSSR_HierarchicalRaymarch is off. Modified (2026-11-26): its valid_hit is
 // true only for rays that found an intersection, not for those that ran out of steps (X26). Modified (2026-12-04,
 // R-690): a test-only hook in FFX_SSSR_ValidateHit, FFX_SSSR_VALIDATE_AT_MIP0, measures the hit's distance against its
-// own texel (mip 0) instead of the 2 x 2's nearest (mip 1); undefined (every shipped shader), AMD's line.
+// own texel (mip 0) instead of the 2 x 2's nearest (mip 1); undefined (every shipped shader), AMD's line. Modified
+// (2026-12-23): FFX_SSSR_ValidateHit refuses a distance that is no number.
 
 #ifndef FFX_SSSR
 #define FFX_SSSR
@@ -175,6 +176,14 @@ float FFX_SSSR_ValidateHit(float3 hit, float2 uv, float3 world_space_ray_directi
     // RenoDX: test-only hook (R-690's G1): the distance against the hit's own texel; the sky test above stays at mip 1.
 #ifdef FFX_SSSR_VALIDATE_AT_MIP0
     float distance_z = FFX_SSSR_LoadDepth(texel_coords, 0);
+    // The sky in the hit's own texel is no hit either (NVIDIA's march, RTXPT SSRPasses.hlsl SSRCS, never stops on it).
+#ifdef FFX_SSSR_INVERTED_DEPTH_RANGE
+    if (distance_z == 0.0) {
+#else
+    if (distance_z == 1.0) {
+#endif
+        return 0;
+    }
 #else
     float distance_z = surface_z;
 #endif
@@ -183,6 +192,13 @@ float FFX_SSSR_ValidateHit(float3 hit, float2 uv, float3 world_space_ray_directi
     float distance = length(view_space_surface - view_space_hit);
 
     // RenoDX [OURS: no fade near the screen's borders (FidelityFX's 5%): water's reflections stopped short of its sides].
+
+    // RenoDX [OURS: a distance that is no number, or as endless as the thickness, is no hit; AMD's smoothstep leaves it to the
+    // compiler, none or full confidence (it changed when the thickness was no longer a constant plus a share)]. Every number keeps
+    // AMD's confidence: 0 from the thickness on.
+    if (!(distance < depth_buffer_thickness)) {
+        return 0;
+    }
 
     // We accept all hits that are within a reasonable minimum distance below the surface.
     // Add constant in linear space to avoid growing of the reflections toward the reflected objects.

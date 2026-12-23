@@ -14,6 +14,8 @@
 // nothing (the game's own sky light covers it); from an unseen surface the learned shade light stands for the sky.
 // Accumulated over frames here (by world position), filtered after (0x7A1E0D14 the bounce light, 0x7A1E0D1E the
 // reflections). World units: UE's centimetres.
+// [OURS] This path tracer, for the learned lighting above. Official: RTXPT.
+// ATN keeps the in-process rays as an off alternative (12-18); the helper's official form is meant to be the default.
 #ifndef SRC_GAMES_TALESOFARISE_DLSS_RT_PATH_HLSLI_
 #define SRC_GAMES_TALESOFARISE_DLSS_RT_PATH_HLSLI_
 
@@ -54,9 +56,9 @@ float3 Camera() {
 
 // A running average's value as its f16 texture keeps it: the nearest half, stored exactly. A typed f16 store rounds toward
 // zero on the 5090 (as f32tof16, D3D11.3 3.2.2), so each frame's lerp toward a steady value stopped short below it (a
-// dark bias). Attila's F32ToF16Nearest (twattila/dlaa_helper/rt_scene.hlsli:355-363) per component, its own copy (this
-// port's rt_scene has none): the nearer of the truncated half and the next one away from zero, from 65504 on as
-// f32tof16 gives it. CONTROL_F16_STORE_RAW: the plain store.
+// dark bias). Per component as Attila's helper before 12-22, its own copy (this port's rt_scene has none): the nearer of
+// the truncated half and the next one away from zero, from 65504 on as f32tof16 gives it. CONTROL_F16_STORE_RAW: the plain
+// store.
 float4 StoredHalf(float4 value) {
 #if defined(CONTROL_F16_STORE_RAW)
   return value;

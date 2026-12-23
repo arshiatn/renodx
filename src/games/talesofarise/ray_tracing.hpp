@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <mutex>
 #include <span>
+#include <unordered_set>
 
 #include <include/reshade.hpp>
 
@@ -28,6 +29,7 @@
 #include "../talesofarise_dlss/upscaling.hpp"
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/rt_core.hpp"
+#include "../twattila/unreal_meshes.hpp"
 
 // Ray Tracing in the Helper (Experimental; off: rt_shadows.hpp's rays on the add-on's own D3D12 device): Tales of
 // Arise's scene through the Total War helper (twattila/rt_core.hpp; renodx-tw-dlaa64.exe, its own D3D12 device), in
@@ -91,6 +93,8 @@ struct State {
   uint64_t frame = 0;
   uint64_t guides_frame = UINT64_MAX;
   uint64_t lit_frame = UINT64_MAX;  // the first lighting draw's (Reflections)
+  uint64_t traced_frame = UINT64_MAX;  // the helper's last trace (TracedRecently)
+  std::unordered_set<uint32_t> unplaced_logged;  // instanced vertex shaders captured as drawn
   Kept ambient;
   Kept reflection;
   Kept specular;
@@ -121,16 +125,37 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     const std::unique_lock lock(state.mutex);
     if (depth_resource.Get() != state.scene_depth) return false;
   }
+  // An instanced mesh goes in once with a row an instance; one that other constants shape too stays captured as drawn, each group of
+  // it by its start. False: that start isn't known this frame (asked again in the next).
+  const auto by_instances = [&] {
+    const auto* layout = twattila::unreal_meshes::Find(shader->hash);
+    if (shader->dynamic || layout == nullptr || layout->offset_row == 0) return true;
+    if (layout->Placed()) {
+      shader->layout = layout;
+      return true;
+    }
+    {
+      const std::unique_lock lock(state.mutex);
+      if (state.unplaced_logged.insert(shader->hash).second) {
+        renodx::utils::log::i(std::format("[Unreal] Left as before: vs {:08X}, {}; b0 c{}'s start in its key.", shader->hash,
+                                          layout->instanced ? "other constants shape it too" : "its instances' buffers not recognised", layout->offset_row));
+      }
+    }
+    uint32_t start = 0;
+    if (!rt_shadows::GroupStart(native, *layout, &start)) return false;
+    shader->key_family = shader->hash ^ (start * 0x9E3779B1u);
+    return true;
+  };
   const auto depth_shader = std::ranges::find(rt_shadows::DEPTH_SHADERS, shader->hash, &rt_shadows::DepthShader::hash);
   if (depth_shader != rt_shadows::DEPTH_SHADERS.end()) {
     shader->dynamic = depth_shader->dynamic;
-    return true;
+    return by_instances();
   }
   ComPtr<ID3D11PixelShader> pixel_shader;
   native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
   if (!pixel_shader || !twattila::rt_scene::SceneCoverage(native, shader)) return false;
   shader->dynamic = std::ranges::find(rt_shadows::SKINNED_MASKED_SHADERS, shader->hash) != rt_shadows::SKINNED_MASKED_SHADERS.end();
-  return true;
+  return by_instances();
 }
 
 // The direction toward the sun (unit length) from the shadow map's ScreenToShadow rows and the View's ScreenToWorld
@@ -165,18 +190,11 @@ inline bool TowardSun(std::span<const std::array<float, 4>, 3> screen_to_shadow,
 }
 
 // The camera from the View's TranslatedWorldToClip (rows c0-c3, row vectors on centimetres) and PreViewTranslation
-// (c62): rows acting on metres.
+// (c62): rows acting on metres. Clip w is the view depth, so in metres too (row 3's xyz of unit length): NRD refuses
+// another one (twattila/dlaa_helper/nrd_d3d12.hpp RigidView).
 inline twattila::rt_scene::Camera ViewCamera(std::span<const std::array<float, 4>> view) {
   const auto& translation = view[VIEW_PRE_VIEW_TRANSLATION];
-  std::array<float, 16> view_projection = {};
-  for (size_t row = 0; row < 4; ++row) {
-    double offset = view[3][row];
-    for (size_t column = 0; column < 3; ++column) {
-      view_projection[(row * 4) + column] = static_cast<float>(view[column][row] * CENTIMETRES);
-      offset += static_cast<double>(translation[column]) * view[column][row];
-    }
-    view_projection[(row * 4) + 3] = static_cast<float>(offset);
-  }
+  const auto view_projection = talesofarise::dlss::ViewProjectionInMetres(view.first<4>(), translation);
   return {
       .view_projection = view_projection,
       .inverse_view_projection = talesofarise::frame_generation::Inverse(view_projection),
@@ -228,6 +246,13 @@ inline ComPtr<ID3D11ShaderResourceView> ThisFrame(const Kept& kept, uint64_t fra
 
 }  // namespace internal
 
+// Its instanced meshes (trees, grass, rocks; unreal_meshes.hpp) each once, a row an instance.
+inline const twattila::rt_scene::Unreal UNREAL = {
+    .time_row = rt_shadows::VIEW_TIME,
+    .rest_shader = __rt_unreal_rest,
+    .rows_shader = __rt_unreal_rows,
+};
+
 inline const twattila::rt_scene::Host HOST = {
     .render_size = [] {
       const std::unique_lock lock(internal::state.mutex);
@@ -244,6 +269,9 @@ inline const twattila::rt_scene::Host HOST = {
     .leaf_cutoff = 0.3333f,
     .mask_uv_scales = true,
     .characters_dynamic = true,
+    // What was seen stays until it is seen gone (dlss_graphics.hpp Graphics::hidden_culling: the game then draws all that is in view).
+    .keep_placed = true,
+    .unreal = &UNREAL,
 };
 
 // Every present: the settings and a new frame.
@@ -342,6 +370,10 @@ inline bool Trace(ID3D11DeviceContext* context) {
   }
   twattila::rt_scene::WriteSun(context, toward_sun);
   if (!twattila::rt_scene::Trace(context, depth.Get(), internal::ViewCamera(view))) return false;
+  {
+    const std::unique_lock lock(state.mutex);
+    state.traced_frame = frame;
+  }
   const auto [sun, ambient] = twattila::rt_scene::Visibilities();
   if (settings.sun_shadows && sun != nullptr) context->CSSetShaderResources(rt_shadows::VISIBILITY_SLOT, 1, &sun);
   if (settings.ambient_occlusion) internal::Keep(context, ambient, frame, &state.ambient);
@@ -426,9 +458,18 @@ inline twattila::rt_scene::Settings CurrentSettings() {
   return internal::state.settings;
 }
 
+// Half a second at 60 frames a second.
+constexpr uint64_t RECENT_FRAMES = 30;
+
+// The helper traced within the last half second. Its settings alone don't say so: without the sun's shadows or the ambient occlusion
+// nothing is traced (Trace), nor while the helper is gone.
+inline bool TracedRecently() {
+  const std::unique_lock lock(internal::state.mutex);
+  return internal::state.traced_frame != UINT64_MAX && internal::state.traced_frame + RECENT_FRAMES >= internal::state.frame;
+}
+
 // The traced reflections reached the lighting within the last half second: the game's screen-space reflections stay off.
 inline bool ReflectingRecently() {
-  constexpr uint64_t RECENT_FRAMES = 30;
   const std::unique_lock lock(internal::state.mutex);
   const uint64_t reflected = internal::state.reflection.frame;
   return internal::state.settings.reflections && reflected != UINT64_MAX && reflected + RECENT_FRAMES >= internal::state.frame;

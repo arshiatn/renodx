@@ -5,7 +5,7 @@
 // Fixes:
 //  - Render scale (DLSS mod): the frame only fills the viewport part of these full-size
 //    textures. Stock used the full size, so the tilt-shift centre sat outside the picture.
-//  - Resolution: tilt-shift was in pixels (2x stronger at 4K than 1080p) -> 1080p pixels.
+// The tilt-shift stays in the game's own pixels, the whole texture's, so a picture below 100% has the one of 100%.
 
 struct Focal_info
 {
@@ -121,10 +121,9 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
   const float mboit_depth = LinearDepth(ndc, t_mboit_depth_buffer_srv.Load(int3(pixel, 0)).x);
   depth = g_using_mboit_depth_buffer ? min(depth, mboit_depth) : depth;
 
-  // Tilt-shift: centred on the picture, in 1080p pixels (stock: full texture, native pixels).
+  // Tilt-shift: centred on the picture (stock: on the full texture), in the full texture's pixels (stock).
   const float2 centered = ((float2)pixel - 0.5f * rect) / rect;
-  const float2 half_size_1080p = 0.5f * rect * (1080.f / rect.y);
-  const float2 tilt = centered * sin(g_dof_tilt_shift_angles.xy) * half_size_1080p;
+  const float2 tilt = centered * sin(g_dof_tilt_shift_angles.xy) * (0.5f * image_size);
   const float depth_plus = depth + tilt.x + tilt.y;
   const float depth_minus = depth - tilt.x - tilt.y;
 

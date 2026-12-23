@@ -17,6 +17,7 @@
 
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
+#include "../../utils/log.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../twattila/light_bounce.hpp"
 
@@ -105,6 +106,7 @@ inline bool PrepareObjects(ID3D11DeviceContext* native, UINT width, UINT height)
                    || FAILED(device->CreateComputeShader(__sss_foliage_cascades.data(), __sss_foliage_cascades.size(), nullptr,
                                                          state.cascades_pass.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__sss_foliage.data(), __sss_foliage.size(), nullptr, state.plain_pass.GetAddressOf()));
+    if (state.failed) renodx::utils::log::e("[Shogun 2] Light Through Foliage is off: its shaders could not be created.");
   }
   if (state.failed) return false;
   if (state.width == width && state.height == height && state.texture) return true;

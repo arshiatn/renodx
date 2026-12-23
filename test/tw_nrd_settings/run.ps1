@@ -2,11 +2,12 @@
 # pass; then each of $mutants, one changed copy of the header a row, must fail in that row. No NRD.lib (stubs), no pass
 # runs, but the device is the graphics card's: a shared ticket of tools/tw's GPU lock around the runs (-NoLock: the caller
 # holds it). amd64.
+# -Out: the test programs' folder (default: testbin\tw_nrd_settings).
 # -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the runs.
 # -Nrd: NRD's Include folder. -Sample: a clone of NVIDIA-RTX/NRD-Sample holding $sampleCommit: the lines the test's
 # numbers come from are looked up in it ('' or no such folder: said, not checked).
 param([string]$Nrd = '', [string]$Sample = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nvsdk\newest_1221\NRD-Sample'),
-      [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile)
+      [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $sampleCommit = '515d0d5'
@@ -67,7 +68,7 @@ $mutants = @(
   @('cameraJitterPrev_y', 'first ? jitter[1] : last_jitter_[1]', 'jitter[1]'),
   @('matrices', '0.f, y_scale, 0.f, 0.f,', '0.f, x_scale, 0.f, 0.f,'),
   @('matricesPrev', '(first ? view_to_clip : last_view_to_clip_).data()', 'view_to_clip.data()'),
-  @('matricesPrev', '(first ? world_to_view : last_world_to_view_).data()', 'world_to_view.data()'),
+  @('matricesPrev', 'first ? world_to_view : last_world_to_view_;', 'world_to_view;'),
   @('common.motionVectorScale', '1.f / static_cast<float>(std::max(width, 1u))', '1.f'),
   @('common.motionVectorScale', 'common.motionVectorScale[2] = 0.f;', 'common.motionVectorScale[2] = 1.f;'),
   @('common.isMotionVectorInWorldSpace', 'common.isMotionVectorInWorldSpace = !screen_space;', 'common.isMotionVectorInWorldSpace = true;'),
@@ -109,10 +110,10 @@ $mutants = @(
   @('radiance.maxStabilizedFrameNum', "      .maxStabilizedFrameNum = frames,`n", ''),
   @('occlusion.maxStabilizedFrameNum', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.maxStabilizedFrameNum = 63;'),
   @('radiance.hitDistanceParameters.A', 'NRD_HIT_DISTANCE_METRES = 3.f', 'NRD_HIT_DISTANCE_METRES = 1.f'),
-  @('occlusion.hitDistanceParameters.A', 'NRD_HIT_DISTANCE_METRES * units_per_metre', 'NRD_HIT_DISTANCE_METRES'),
-  @('radiance.hitDistanceParameters.B', '.A = NRD_HIT_DISTANCE_METRES * units_per_metre', '.A = NRD_HIT_DISTANCE_METRES * units_per_metre, .B = 0.f'),
+  @('occlusion.hitDistanceParameters.A', "NRD_HIT_DISTANCE_METRES * units_per_metre},`n      .antilagSettings", "NRD_HIT_DISTANCE_METRES},`n      .antilagSettings"),
+  @('radiance.hitDistanceParameters.B', "NRD_HIT_DISTANCE_METRES * units_per_metre},`n      .antilagSettings", "NRD_HIT_DISTANCE_METRES * units_per_metre, .B = 0.f},`n      .antilagSettings"),
   @('occlusion.hitDistanceParameters.B', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.hitDistanceParameters.B = 0.f;'),
-  @('radiance.hitDistanceParameters.C', '.A = NRD_HIT_DISTANCE_METRES * units_per_metre', '.A = NRD_HIT_DISTANCE_METRES * units_per_metre, .C = 1.f'),
+  @('radiance.hitDistanceParameters.C', "NRD_HIT_DISTANCE_METRES * units_per_metre},`n      .antilagSettings", "NRD_HIT_DISTANCE_METRES * units_per_metre, .C = 1.f},`n      .antilagSettings"),
   @('occlusion.hitDistanceParameters.C', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.hitDistanceParameters.C = 1.f;'),
   @('radiance.enableAntiFirefly', '.fastHistoryClampingSigmaScale = 1.5f,', '.fastHistoryClampingSigmaScale = 1.5f, .enableAntiFirefly = false,'),
   @('occlusion.enableAntiFirefly', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.enableAntiFirefly = false;'),
@@ -149,11 +150,11 @@ $mutants = @(
   @('radiance.minMaterialForDiffuse', '.minMaterialForDiffuse = 0.f,', '.minMaterialForDiffuse = 2.f,'),
   @('radiance.minMaterialForSpecular', '.minMaterialForSpecular = 1.f,', ''),
   @('radiance.fireflySuppressorMinRelativeScale', '.minMaterialForDiffuse = 0.f,', '.fireflySuppressorMinRelativeScale = 3.f, .minMaterialForDiffuse = 0.f,'),
-  @('radiance.hitDistanceParameters.A', 'NRD_HIT_DISTANCE_METRES * units_per_metre', 'NRD_HIT_DISTANCE_METRES'),
+  @('radiance.hitDistanceParameters.A', "NRD_HIT_DISTANCE_METRES * units_per_metre},`n      .antilagSettings", "NRD_HIT_DISTANCE_METRES},`n      .antilagSettings"),
   @('common.motionVectorBias', 'common.frameIndex = frame_index_;', 'common.frameIndex = frame_index_; common.motionVectorBias[0] = 0.01f;'),
   @('common.timeDeltaBetweenFrames', "common.timeDeltaBetweenFrames = fixed_frame_ms;`n    if", "common.timeDeltaBetweenFrames = 16.f;`n    if"),
   @('common.disocclusionThresholdAlternate', 'common.disocclusionThresholdAlternate = 0.1f;', ''),
-  @('first.worldToViewMatrixPrev', '(first ? world_to_view : last_world_to_view_).data()', 'last_world_to_view_.data()'),
+  @('first.worldToViewMatrixPrev', 'first ? world_to_view : last_world_to_view_;', 'last_world_to_view_;'),
   @('first.viewToClipMatrixPrev', '(first ? view_to_clip : last_view_to_clip_).data()', 'last_view_to_clip_.data()'),
   @('first.cameraJitterPrev', 'first ? jitter[0] : last_jitter_[0]', 'last_jitter_[0]'),
   @('first.rectSizePrev', 'first ? width : last_width_)', 'last_width_)'),
@@ -163,13 +164,29 @@ $mutants = @(
   @('still.denoisingRange', 'denoising_range = 1.0000831e6f', 'denoising_range = 2.0e7f'),
   @('restored_since', 'frames_since_reset_ = std::max(kept.frame_index, 1u) - 1;', 'frames_since_reset_ = 0;'),
   @('restored.worldToViewMatrixPrev', 'last_world_to_view_ = kept.last_world_to_view;', ''),
-  @('restored.frameIndex', 'frame_index_ = kept.frame_index;', 'frame_index_ = kept.frame_index + 1;')
+  @('restored.frameIndex', 'frame_index_ = kept.frame_index;', 'frame_index_ = kept.frame_index + 1;'),
+  @('restored.worldToViewMatrixPrev', 'last_eye_ = kept.last_eye;', ''),
+  # The eye's.
+  @('eyed.matricesPrev', 'eye != last_eye_', 'false'),
+  @('eyed.matricesPrev', 'double{eye[axis]} - double{last_eye_[axis]}', 'double{last_eye_[axis]} - double{eye[axis]}'),
+  @('J2e', '(x_shear * 0.5f) + drawn_jitter[0]', '(x_shear * 0.5f) + 0.f'),
+  @('J2e', '(x_shear * 0.5f) + drawn_jitter[0]', '(x_shear * 0.5f) - drawn_jitter[0]'),
+  # The pair's (R-2412).
+  @('resampled.maxAccumulatedFrameNum', '(0.334f * fps)', '(NRD_ACCUMULATION_SECONDS * fps)'),  # NRD-Sample's history
+  @('resampled.maxAccumulatedFrameNum', '+ 0.5f), 40u)', '+ 0.5f), 63u)'),
+  @('resampled.maxFastAccumulatedFrameNum', 'std::max(history / 6, 2u)', 'history / 6'),
+  @('resampled.maxFastAccumulatedFrameNum', 'std::max(history / 6, 2u)', 'std::max(history / 5, 2u)'),
+  @('resampled.maxStabilizedFrameNum', "      .maxStabilizedFrameNum = history,`n", ''),
+  @('resampled.hitDistanceReconstructionMode', "      .hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3,`n", ''),
+  @('resampled.enableAntiFirefly', '.enableAntiFirefly = true,', '.enableAntiFirefly = false,'),
+  @('resampled.hitDistanceParameters.A', "units_per_metre},`n      .maxAccumulatedFrameNum", "1.f},`n      .maxAccumulatedFrameNum"),
+  @('resampled.fastHistoryClampingSigmaScale', '.enableAntiFirefly = true,', '.fastHistoryClampingSigmaScale = 1.5f, .enableAntiFirefly = true,')
 )
 
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder.
-$testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_settings'
+$testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_settings' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 # The recorder's Saved / Restore too (build.ps1 writes this file for the builds that hold them).
@@ -179,7 +196,7 @@ $text = [IO.File]::ReadAllText($header).Replace("`r`n", "`n")
 # The test over `source` as the header, as `name`.exe.
 function Build-Header([string]$source, [string]$name) {
   [IO.File]::WriteAllText((Join-Path $testBuild 'nrd_d3d12.hpp'), $source)
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /Od /MT /DNOMINMAX -I $testBuild -I (Split-Path $PSScriptRoot) "-imsvc$Nrd" "$PSScriptRoot\tests.cpp" "/Fe:$name.exe" /link d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /Od /MT /DNOMINMAX -I $testBuild -I (Split-Path $header) -I (Split-Path $PSScriptRoot) "-imsvc$Nrd" "$PSScriptRoot\tests.cpp" "/Fe:$name.exe" /link d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'NRD settings test compile failed' }
 }
 
@@ -210,12 +227,12 @@ try {
   $missed = 0
   for ($i = 0; $i -lt $mutants.Count; ++$i) {
     $row, $before, $after = $mutants[$i]
-    $out = @(& (Join-Path $testBuild "mutant_$i.exe"))
-    $caught = $LASTEXITCODE -eq 1 -and @($out | Where-Object { $_.StartsWith("FAIL ${row}:") }).Count -eq 1
+    $said = @(& (Join-Path $testBuild "mutant_$i.exe"))
+    $caught = $LASTEXITCODE -eq 1 -and @($said | Where-Object { $_.StartsWith("FAIL ${row}:") }).Count -eq 1
     if (-not $caught) {
       ++$missed
       "MUTANT NOT CAUGHT by $row`: $before -> $after"
-      $out
+      $said
     }
   }
   "$($mutants.Count) mutants, $missed not caught by their row"

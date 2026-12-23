@@ -54,6 +54,7 @@
 #include <string>
 #include <vector>
 
+#include "../part_names.hpp"
 #include "../tw_device.hpp"
 #include "src/games/twattila/shared.h"
 
@@ -418,6 +419,7 @@ void SetFrame(const Size& size, const Frame& frame, float ssao_frame = 1.f) {
   settings.ssao_mode = 1.f;
   settings.ssao_strength = 1.f;
   settings.ssao_radius = 12.5f;
+  settings.units_per_metre = 1.f;
   settings.ssao_thickness = 0.1f;
   settings.ssao_quality = 2.f;
   settings.ssao_auto_thickness = 1.f;
@@ -2134,8 +2136,11 @@ Output main(uint id : SV_VertexID) {
       {"motion", TestMotion}, {"still", TestStillTexel}, {"moving", TestMovingCamera}, {"body", TestOneBody}, {"raw", TestRaw}, {"bias", TestBias},
       {"eye", [&] { TestFromEye(repository); }},
   };
+  std::vector<std::string> names;
+  for (const auto& [name, test] : tests) names.emplace_back(name);
+  if (!only.empty()) names = renodx_test::PartNames(only, names);
   for (const auto& [name, test] : tests) {
-    if (!only.empty() && only != name) continue;
+    if (std::ranges::find(names, name) == names.end()) continue;
     const ULONGLONG start = GetTickCount64();
     test();
     context->ClearState();

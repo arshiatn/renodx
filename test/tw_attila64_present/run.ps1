@@ -1,6 +1,6 @@
 # F7: the 64-bit Attila loader's present path (tests.cpp as attila64.exe) under ReShade (dxgi.dll) with the add-on and
 # zz_capture.addon64 (capture.cpp), one folder per case under testbin\attila64_present\run, on the GPU (the exe's
-# default; only inside a GPU window: testbin\attila64_present\f7_gpu.sh; -Gpu is accepted, changes nothing). -Warp stops:
+# default; only inside a GPU window: testbin\attila64_present\f7_gpu.sh; -Gpu is accepted, changes nothing).
 # ReShade leaves Microsoft Basic Render Driver devices alone, so no add-on would load. Each case: the exe's own result
 # (image-freed asserts, captures against the swap chain proxy's reference), then ReShade.log (load order, the add-on's
 # lines, the output color space per runtime, unloads without warnings). -Addon: the add-on under test (default: this
@@ -11,9 +11,8 @@
 # compare sources C4_d3d12_plain / C6_opengl_plain and every failed case keep theirs). -BuildOnly: the exe and zz_capture, no case;
 # -NoBuild: the cases with the binaries built before. -Stage: another staging folder for bin\ and run\ (an agent's own
 # test folder; the controls stay in the default one).
-param([string]$Addon = '', [string[]]$Cases = @(), [switch]$Gpu, [switch]$Warp, [switch]$NoBuild, [switch]$BuildOnly, [string]$Stage = '')
+param([string]$Addon = '', [string[]]$Cases = @(), [switch]$Gpu, [switch]$NoBuild, [switch]$BuildOnly, [string]$Stage = '')
 $ErrorActionPreference = 'Stop'
-if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') { throw 'F7 on WARP loads no add-on (ReShade skips Microsoft Basic Render Driver devices): run it on the GPU (f7_gpu.sh)' }
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_attila64_present'
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'

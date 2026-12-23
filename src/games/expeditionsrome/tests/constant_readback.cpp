@@ -19,6 +19,8 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
+#include "../../../../test/tw_device.hpp"
+
 #if defined(__clang__)
 #pragma clang diagnostic push
 // The readback transitively includes unrelated private DirectX entry points.
@@ -47,7 +49,7 @@ int main() {
   try {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> immediate;
-    Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+    Check(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                             device.GetAddressOf(), nullptr, immediate.GetAddressOf()));
     ComPtr<ID3D11DeviceContext1> immediate1;
     Check(immediate.As(&immediate1));
@@ -257,7 +259,7 @@ int main() {
 
     ComPtr<ID3D11Device> second_device;
     ComPtr<ID3D11DeviceContext> second_context;
-    Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+    Check(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                             second_device.GetAddressOf(), nullptr, second_context.GetAddressOf()));
     const auto foreign = create_buffer(second_device.Get(), 2048, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, pattern(2048, 171));
     expect_rejected(immediate.Get(), {foreign, buffers[1]}, {0, 0}, constant_counts, destinations, "foreign-device source");
@@ -273,7 +275,7 @@ int main() {
     Expect(readback.device.Get() == second_device.Get(), "readback device did not change");
     immediate->ClearState();
     second_context->ClearState();
-    std::cout << "PASS: D3D11 WARP constant readback; real deferred Map/Unmap/Finish/Execute ordering, "
+    std::cout << "PASS: D3D11 constant readback; real deferred Map/Unmap/Finish/Execute ordering, "
                  "no premature execution, shared-resource CPU/GPU version separation, ranged offsets/counts, "
                  "bounds and deferred rejection, staging reuse/resize, GPU-copy freshness, CS-state preservation, "
                  "foreign-device rejection and device migration.\n";

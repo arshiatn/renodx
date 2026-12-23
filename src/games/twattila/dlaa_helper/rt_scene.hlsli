@@ -11,8 +11,15 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_
 
+#include "../torch_falloff.hlsli"
+
 RaytracingAccelerationStructure scene : register(t0);
 RaytracingAccelerationStructure smoke_scene : register(t15);  // the smoke alone (SMOKE_MET: built)
+// The passes that ask the last trace's scene (LAST_SCENE_PASS; none of them reads smoke): the host binds it at the smoke's
+// root address. A hit in it answers only whether something is there: its records, normals and UVs may be gone. Its bottom
+// levels, clusters and micromap arrays live as long as it is asked (rays read the arrays: DXR Raytracing.md:4478); vertex
+// and index buffers need not.
+#define scene_previous smoke_scene
 Texture2D<float4> positions : register(t1);  // world position, its distance from the camera (rt_positions; 0: sky)
 Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid), [1] the camera
 // Per record: UV offset in uv_pool, normal offset in normal_pool, atlas slice | flags << 16, the alpha threshold (asfloat).
@@ -61,7 +68,7 @@ static const uint FOG_LIGHTS = 512u;     // the local lights' light in the fog t
 // micromapped leaves' unknown states as known (no alpha tests for them: SceneRayFlags).
 static const uint FAST_LEAVES = 8192u;
 // The leaves have their opacity micromaps (dlaa_bridge.h RT_MICROMAPS, the player's Opacity Micromaps (Leaves), while the
-// helper bakes them: rt_d3d12.hpp leaf_micromaps_); without, CULL_NON_OPAQUE culls every leaf whole (TRACE_SURFACE).
+// helper bakes them: rt_d3d12.hpp leaf_micromaps_). No kernel asks since R-2609 (TraceSurface); the bit stays the host's.
 static const uint LEAF_MICROMAPS = 128u;
 // Importance-Sampled Torch Shadows (v18, dlaa_bridge.h RT_LIGHT_IMPORTANCE): rt_lights traces a few lights a pixel, picked
 // by what they give it (ReSTIR's candidates), the others keep their bits.
@@ -137,9 +144,14 @@ RWTexture2D<float4> torch_irradiance : register(u75);
 cbuffer Lights : register(b4) {
   float4 lights[128];
   uint light_count;
+#if defined(PATH_REGIR)
+  uint listed_lights;       // the whole list's torches this trace (lights_all below)
+  uint listed_first;        // where its half begins: 0 or LISTED_ROOM
+  uint listed_lights_last;  // the last trace's torches, in the other half
+#endif
   float4 light_colours[128];  // rgb
   uint4 light_previous[8];    // each light's place in the last trace's list, a byte each (255: new)
-  uint4 light_kinds[8];       // each light's falloff, a byte each (bridge v32 RT_LIGHT_*: 0 smooth, 1 linear)
+  uint4 light_kinds[8];       // each light's falloff, a byte each (bridge v32 RT_LIGHT_*: 0 smooth, 1 linear; + 8 a real light)
 #if defined(PATH_REGIR)
   ReGIR_Parameters regir;  // a paths request's onion around the camera (rt_d3d12.hpp REGIR_OFFSET)
 #endif
@@ -147,21 +159,56 @@ cbuffer Lights : register(b4) {
 
 static const uint LIGHT_LINEAR = 1u;  // dlaa_bridge.h RT_LIGHT_LINEAR
 
+#if defined(PATH_REGIR)
+// The torches' whole list (R-2536; rt_light_list.hpp): every torch the add-on sends (dlaa_bridge.h RtLight), else b4's 128.
+// Its numbers are not b4's (they are the same only while it is filled from b4's): RTXDI's picks, reservoirs and cells and the
+// reference read this list alone; rt_lights' tiles, LocalLights, the bounce's own torch rays and the fog read b4.
+// This trace's in one half, the last trace's in the other [NV: RTXDI fdbd9b3 FullSample PrepareLightsPass.cpp: one light
+// buffer, the frames take its halves in turns].
+struct ListedLight {
+  float4 place;  // xyz its place, from its own trace's eye as that trace's surfaces, w its reach
+  float3 colour;
+  uint kind;  // dlaa_bridge.h RT_LIGHT_*
+};
+StructuredBuffer<ListedLight> lights_all : register(t32);
+// Each torch's number in the other trace's list, or NO_LISTED_LIGHT: this trace's to the last one's from 0, back from LISTED_ROOM.
+Buffer<uint> light_maps : register(t33);
+static const uint LISTED_ROOM = 32768u;  // rt_light_list.hpp MAX_LISTED_TORCHES
+static const uint NO_LISTED_LIGHT = 0xFFFFFFFFu;
+
+// Torch `index` of this trace's list, or (`last`) of the last trace's as that trace had it.
+ListedLight ListedLightOf(uint index, bool last) {
+  return lights_all[(last ? LISTED_ROOM - listed_first : listed_first) + index];
+}
+// The number of this trace's torch `index` in the last trace's list (`to_last`), or of that list's torch in this one's.
+uint OtherListed(uint index, bool to_last) {
+  if (index >= (to_last ? listed_lights : listed_lights_last)) return NO_LISTED_LIGHT;
+  return light_maps[(to_last ? 0u : LISTED_ROOM) + index];
+}
+#endif
+
+// Light `index`'s kind byte (its word selected, not indexed).
+uint LightKind(uint index) {
+  const uint4 words = light_kinds[index >> 4u];
+  const uint lane = (index >> 2u) & 3u;
+  return (((lane == 0u) ? words.x : (lane == 1u) ? words.y : (lane == 2u) ? words.z : words.w) >> ((index & 3u) * 8u)) & 0xFFu;
+}
+
 // Whether light `index` falls off linearly, 1 - distance / reach, as the game's shader that drew it; else squared (smooth;
 // an older addon's lights all). Each site picks between its linear form and its smooth one written as before the kinds, so
 // the compiler orders the smooth lights' products as it did and their bytes stay.
-bool LightLinear(uint index) {
-  // Its byte (selected, not indexed).
-  const uint4 words = light_kinds[index >> 4u];
-  const uint lane = (index >> 2u) & 3u;
-  const uint kind = (((lane == 0u) ? words.x : (lane == 1u) ? words.y : (lane == 2u) ? words.z : words.w)
-                     >> ((index & 3u) * 8u))
-                    & 0xFFu;
-  return kind == LIGHT_LINEAR;
-}
+bool LightLinear(uint index) { return (LightKind(index) & LIGHT_LINEAR) != 0u; }
 
-// Where the rays toward a local light stop before it (metres; at most half the way): its lamp, torch or fire's wood.
-static const float LIGHT_CLEARANCE = 0.5f;
+// Whether light `index` is a real one (torch_falloff.hlsli): that falloff is then the one its brightness was fitted to.
+bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
+
+// Where a ray toward a point `reach` away ends, a light's point too: two offsets short of it, so the wall a torch hangs on
+// blocks its light [NV: RTXDI FullSample RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:25]. Attila's torches stand in
+// no mesh of their own (their stand ends 0.64 m below the lamp, what is nearer is a wall); one to three lamps in a hundred of a town
+// sit inside a beam or wall of their house and lose most of their light (8,381 places in two recordings).
+static const float SHADE_RAY_OFFSET = 0.01f;   // a ray that shades [NV: the same, :84]
+static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse [NV: the same, :19, :34] or at a path's hit [NV: RAB_PathTracer.hlsli:365]
+float VisibilityReach(float reach, float offset) { return max(offset, reach - 2.f * offset); }
 // ours: the nearest a light's point may be to a ray's origin and still get a ray (metres; nearer, or a NaN distance, the ray
 // has no direction): rt_lights' reach test leaves such a light its bit and DiVisible reads it visible, one value for both.
 static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;
@@ -176,24 +223,78 @@ float Luminance(float3 color) {
 // rt_core.hpp Host::local_light_scale).
 static const uint SUN_LIGHT_TEXEL = 2u;
 
-// What local light `index` gives a surface at `surface` facing `normal` (its colour at the game's diffuse scale, its
-// shader's falloff (LightLinear), its angle; 0 out of reach or behind), its direction and distance. Unscaled, the paths'
-// torch light in Attila came out 250 times the game's (walls blown out white, ATN's debug44).
-float3 LightArriving(uint index, float3 surface, float3 normal, out float3 direction, out float light_distance) {
-  const float3 to_light = lights[index].xyz - surface;
-  light_distance = length(to_light);
-  direction = to_light / max(light_distance, 1e-6f);
-  if (light_distance >= lights[index].w || light_distance <= 1e-3f) return 0.f;
-  const float n_dot_l = dot(normal, direction);
-  if (n_dot_l <= 0.f) return 0.f;
-  const float falloff = 1.f - light_distance / lights[index].w;
-  const float diffuse_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
-  if (LightLinear(index)) {
-    return max(light_colours[index].rgb, 0.f) * (falloff * n_dot_l) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);
-  }
-  return max(light_colours[index].rgb, 0.f) * (falloff * falloff * n_dot_l) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);
+// A real light's falloff at `surface` toward `light_point`: a point LightPoint picked on its sphere, or its centre for no picked
+// point (the two are the same where LightPoint gives the centre). `place` its centre and reach, `colour` with the diffuse scale.
+float RealLightFalloff(float4 place, float3 colour, bool linear_falloff, float3 surface, float3 light_point) {
+  if (!TorchGivesLight(colour)) return 0.f;
+  const float center_distance = distance(place.xyz, surface);
+  return all(light_point == place.xyz) ? TorchFalloff(linear_falloff, center_distance, place.w)
+                                       : TorchFalloffAtPoint(linear_falloff, center_distance, place.w, light_size);
 }
 
+// LIGHT_ARRIVING's light of a real light, aimed at `light_point` as RealLightFalloff takes it.
+float3 RealLightArriving(float4 place, float3 light_colour, bool linear_falloff, float3 surface, float3 normal, float3 light_point, out float3 direction, out float light_distance) {
+  const float3 to_light = light_point - surface;
+  light_distance = length(to_light);
+  direction = to_light / max(light_distance, 1e-6f);
+  const float n_dot_l = dot(normal, direction);
+  if (n_dot_l <= 0.f) return 0.f;
+  const float diffuse_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
+  const float3 colour = max(light_colour, 0.f) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);
+  return colour * (RealLightFalloff(place, colour, linear_falloff, surface, light_point) * n_dot_l);
+}
+
+// What a local light at `place` (its reach w) gives a surface at `surface` facing `normal` (its colour at the game's diffuse
+// scale, its shader's falloff, its angle; 0 out of reach or behind), its direction and distance. Unscaled, the paths'
+// torch light in Attila came out 250 times the game's (walls blown out white, ATN's debug44). A real light has no reach
+// (RealLightArriving). A macro, so that b4's builds without the list keep their bytes (rt_light_tiles.hlsli
+// LIGHT_PREVIOUS_WORDS: dxc orders a called function's code anew).
+#define LIGHT_ARRIVING(place, colour, linear_falloff)                                                                   \
+  const float3 to_light = place.xyz - surface;                                                                          \
+  light_distance = length(to_light);                                                                                    \
+  direction = to_light / max(light_distance, 1e-6f);                                                                    \
+  if (light_distance >= place.w || light_distance <= 1e-3f) return 0.f;                                                 \
+  const float n_dot_l = dot(normal, direction);                                                                         \
+  if (n_dot_l <= 0.f) return 0.f;                                                                                       \
+  const float falloff = 1.f - light_distance / place.w;                                                                 \
+  const float diffuse_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;                                                         \
+  if (linear_falloff) {                                                                                                 \
+    return max(colour.rgb, 0.f) * (falloff * n_dot_l) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);                  \
+  }                                                                                                                     \
+  return max(colour.rgb, 0.f) * (falloff * falloff * n_dot_l) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);
+
+// b4's light `index`.
+float3 LightArriving(uint index, float3 surface, float3 normal, out float3 direction, out float light_distance) {
+  if (LightReal(index)) {
+    return RealLightArriving(lights[index], light_colours[index].rgb, LightLinear(index), surface, normal, lights[index].xyz, direction,
+                             light_distance);
+  }
+  LIGHT_ARRIVING(lights[index], light_colours[index], LightLinear(index))
+}
+#if defined(PATH_REGIR)
+// Torch `index` of the whole list.
+float3 ListedLightArriving(uint index, float3 surface, float3 normal, out float3 direction, out float light_distance) {
+  const ListedLight torch = ListedLightOf(index, false);
+  const bool linear_falloff = (torch.kind & LIGHT_LINEAR) != 0u;
+  if ((torch.kind & TORCH_REAL) != 0u) {
+    return RealLightArriving(torch.place, torch.colour, linear_falloff, surface, normal, torch.place.xyz, direction, light_distance);
+  }
+  LIGHT_ARRIVING(torch.place, torch.colour, linear_falloff)
+}
+#endif
+
+// The same with the direction and the distance toward `light_point`, a point of its sphere (rt_light_point.hlsli LightPoint).
+// The game's light stays the centre's; a real light is the point's, over its chance.
+float3 LightArriving(uint index, float3 surface, float3 normal, float3 light_point, out float3 direction, out float light_distance) {
+  if (LightReal(index)) {
+    return RealLightArriving(lights[index], light_colours[index].rgb, LightLinear(index), surface, normal, light_point, direction, light_distance);
+  }
+  const float3 arriving = LightArriving(index, surface, normal, direction, light_distance);
+  const float3 to_point = light_point - surface;
+  light_distance = length(to_point);
+  direction = to_point / max(light_distance, 1e-6f);
+  return arriving;
+}
 
 #if defined(OPACITY_MICROMAPS)
 #define SCENE_QUERY(query_flags) RayQuery<(query_flags), RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS>
@@ -502,10 +603,11 @@ static bool OccludedReaching(float3 origin, float3 direction, float range, uint 
 #define OCCLUDED_KIND_A(origin, direction, range, instances) Occluded(origin, direction, range, instances)
 #endif
 
-// Whether a solid surface lies along a ray: alpha-tested ones are culled in the hardware (the solid parts of leaves with
+// The old rays' (CONTROL_SURFACE_LEAVES_CULLED, CONTROL_SUN_START_TWO_STEPS), no player's since R-2609:
+// whether a solid surface lies along a ray: alpha-tested ones are culled in the hardware (the solid parts of leaves with
 // opacity micromaps stay), the smoke's and the grass's instances left out (a culled blade blocks nothing, and the ray
 // walked every field it crossed). A ray goes on through every culled one (through a canopy 5x the cost of alpha tests
-// ending at the first leaf), so only from surfaces facing away from the sun. Solid cut-outs (CUT_OUTS: a fence, a thatched
+// ending at the first leaf), so the sun's only from surfaces facing away from it. Solid cut-outs (CUT_OUTS: a fence, a thatched
 // house) block where their alpha test passes, in a query of their own: culled with the leaves, every part of a building
 // without a known micromap state (its bake on its way; a wall's triangle over more than a texture's width is unknown
 // opaque, rt_omm_uvs) let the sun through onto what faces away in its shadow (ATN's debug41). Told apart from leaves'
@@ -522,7 +624,7 @@ bool OccludedSolid(float3 origin, float3 direction, float range) {
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS);
 }
 
-// TRACE_SURFACE's alpha-tested query (no micromaps, or LEAF_MICROMAPS off): uncapped by default, NVIDIA's way (P14,
+// TRACE_SURFACE's alpha-tested query: uncapped by default, NVIDIA's way (P14,
 // ATN 12-11: audit_ours_designs_1211 #29). Every candidate is alpha-tested and every pass committed, so the call keeps
 // the nearest pass, as RTXPT's scatter ray (src: RTXPT Rtxpt\Shaders\PathTracerBridgeDonut.hlsli :156-182,
 // traceScatterRay's `while (rayQuery.Proceed())`) and RTXDI's final visibility (src: RTXDI
@@ -569,7 +671,7 @@ static const bool SURFACE_CONTINUES = true;
                 query##_cap, query##_cap, SURFACE_CONTINUES)
 #endif
 
-// Whether kind B's alpha-tested scene blocks a ray (no micromaps, or LEAF_MICROMAPS off): TRACE_SURFACE_TESTED's rule
+// Whether kind B's alpha-tested scene blocks a ray: TRACE_SURFACE_TESTED's rule
 // as an accept-first query, so a sample is validated under the rule that made it (X09, Lin et al. 2022). Uncapped, it
 // is RTXPT's visibility ray (src: RTXPT Rtxpt\Shaders\PathTracerBridgeDonut.hlsli :119-142, traceVisibilityRay:
 // accept-first, no cap) and tests every candidate up to the sample, as the sample's ray did. Under SURFACE_CAPPED one
@@ -601,21 +703,12 @@ static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, 
 // Whether TRACE_SURFACE's surfaces block a ray (the smoke and the grass left out): the visibility of the samples its rays
 // found, the paths' and the reflections' (their validation, reuse, shift and final rays). src: Lin et al. 2022, "Generalized
 // Resampled Importance Sampling" (one target function in every domain: a sample tested by another visibility than the one
-// that made it biases its reuse; critic X09, fidelity rt_core F8 / B1). With opacity micromaps OccludedSolid (TRACE_SURFACE's
-// culled query and its cut-outs' alpha test, X10: the leaves' solid micro-triangles block, their unknown ones not), where
-// Occluded's alpha test let every leaf block: under canopies a reused sample's light went dark that the paths saw lit.
-// Else SurfaceTestedOccluded (TRACE_SURFACE's alpha test, uncapped as its rays; under SURFACE_CAPPED their cap and
-// re-trace too, d_p14_1205), also where the leaves have no micromaps (LEAF_MICROMAPS off), as TRACE_SURFACE
-// alpha-tests them there. CONTROL_VISIBILITY_ALPHA_TESTED: Occluded in every build, as before X10;
-// CONTROL_SURFACE_LEAVES_CULLED: OccludedSolid without leaf micromaps too. A macro where it is one call: the call each
-// site made before, so the controls compile to the same bytes.
-#if defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED) && !defined(CONTROL_SURFACE_LEAVES_CULLED)
-bool SurfaceOccluded(float3 origin, float3 direction, float range) {
-  if ((flags & LEAF_MICROMAPS) == 0u) return SurfaceTestedOccluded(origin, direction, range, NO_GRASS_SMOKE);
-  return OccludedSolid(origin, direction, range);
-}
-#define SURFACE_OCCLUDED(origin, direction, range) SurfaceOccluded((origin), (direction), (range))
-#elif defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED)
+// that made it biases its reuse; critic X09, fidelity rt_core F8 / B1): SurfaceTestedOccluded, TRACE_SURFACE's alpha test,
+// uncapped as its rays (under SURFACE_CAPPED their cap and re-trace too, d_p14_1205). Until R-2609 OccludedSolid with opacity
+// micromaps, as TRACE_SURFACE culled the leaves then. CONTROL_VISIBILITY_ALPHA_TESTED: Occluded in every build, as before X10;
+// CONTROL_SURFACE_LEAVES_CULLED: OccludedSolid. A macro where it is one call: the call each site made before, so the controls
+// compile to the same bytes.
+#if defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED) && defined(CONTROL_SURFACE_LEAVES_CULLED)
 #define SURFACE_OCCLUDED(origin, direction, range) OccludedSolid((origin), (direction), (range))
 #elif defined(CONTROL_VISIBILITY_ALPHA_TESTED)
 #define SURFACE_OCCLUDED(origin, direction, range) Occluded((origin), (direction), (range), NO_GRASS_SMOKE)
@@ -624,10 +717,9 @@ bool SurfaceOccluded(float3 origin, float3 direction, float range) {
 #endif
 
 // The nearest surface along a ray of the Light Bounce, its paths or the reflections (its query, committed:
-// CommittedStatus says whether one was; the smoke left out). With opacity micromaps solid surfaces only, the leaves'
-// solid parts among them (an alpha test for every candidate nearer than the hit, grass by the dozen, made them cost up
-// to 30 ms a frame, ATN 2026-10-29), and the solid cut-outs where their alpha test passes (X10, below); else
-// alpha-tested, uncapped (TRACE_SURFACE_TESTED; with micromaps too where the leaves have none).
+// CommittedStatus says whether one was; the smoke and the grass left out): alpha-tested, uncapped (TRACE_SURFACE_TESTED), in
+// every build. R-2609: with opacity micromaps it was solid surfaces only, for the cost of the alpha tests (up to 30 ms a frame,
+// ATN 2026-10-29, with the grass still in this query).
 #if defined(OPACITY_MICROMAPS) && !defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
 // TRACE_SURFACE's hit with opacity micromaps, read as a RayQuery's committed one (its callers' query.Committed*()).
 struct SurfaceHit {
@@ -680,17 +772,14 @@ struct SurfaceHit {
   SURFACE_TAKE_CENSUS(hit, query)                               \
   SURFACE_TAKE_HIT_OBJECT(query)
 
-// The culled query's nearest solid hit, then the solid cut-outs (CUT_OUTS) up to it, alpha-tested as TRACE_NEAREST (as
-// Occluded, the sun's and the lights' rays, and OccludedSolid's second query see them), the nearer kept. ours (X10, critic
-// rt_core B2): culled with the leaves, a cut-out's micro-triangles of no known state (its bake on its way; a wall's
-// triangle over more than a texture's width is unknown opaque, rt_omm_uvs) were holes to the paths, the bounce, SHaRC and
-// the reflections: light through thatched houses, fences, palisades; PathRadiance's sky test covered its misses only.
-// The leaves stay culled (their alpha tests' cost above); the cut-outs' own query keeps the alpha tests to them (2-state
-// where SceneRayFlags ran: rt_trace's shown ray under Fast Leaf Shadows, as its sun rays). Where the leaves have no
-// micromaps (LEAF_MICROMAPS off: the player's Opacity Micromaps (Leaves) off) the culled query lost every leaf: ours, the
-// alpha-tested query instead, as a GPU without DXR 1.2 traces (review rfx4b_ MUST 2). CONTROL_SURFACE_LEAVES_CULLED: culled
-// there too, as before. CONTROL_SURFACE_CUT_OUTS_CULLED: the culled query alone (and PathRadiance's sky test), today's macro
-// to the byte.
+// R-2609: every candidate the micromaps do not decide is alpha-tested, the leaves' too [NV: RTXPT PathTracerBridgeDonut.hlsli
+// :156-182 traceScatterRay, :119-154 traceVisibilityRay: mask 0xff, no cull; NRD-Sample RaytracingShared.hlsli CastRay]. Culled
+// as non-opaque, the paths' rays passed 99.95 % of the leaves they met first (a leaf without a micromap, or with its solid
+// parts unknown opaque, is a candidate): the bounce light 5.4 % too bright over the picture and twice as bright on leaves
+// (Attila day1, 4K), the trees' crowns missing in the reflections.
+// CONTROL_SURFACE_LEAVES_CULLED (tests): the culled query's nearest solid hit, then the solid cut-outs (CUT_OUTS) up to it,
+// alpha-tested as TRACE_NEAREST, the nearer kept (X10, critic rt_core B2). CONTROL_SURFACE_CUT_OUTS_CULLED (tests): the culled
+// query alone (and PathRadiance's sky test), today's macro to the byte.
 #if defined(SURFACE_HIT_OBJECT)
 SurfaceHit TraceSurface(RayDesc ray, out dx::HitObject hit_object) {
   hit_object = dx::HitObject::MakeNop();  // no hit
@@ -699,14 +788,11 @@ SurfaceHit TraceSurface(RayDesc ray) {
 #endif
   SurfaceHit hit = (SurfaceHit)0;
 #if !defined(CONTROL_SURFACE_LEAVES_CULLED)
-  if ((flags & LEAF_MICROMAPS) == 0u) {
-    TRACE_SURFACE_TESTED(tested, ray)
-    if (tested.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-      SURFACE_TAKE(hit, tested)
-    }
-    return hit;
+  TRACE_SURFACE_TESTED(tested, ray)
+  if (tested.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    SURFACE_TAKE(hit, tested)
   }
-#endif
+#else
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) solid;
   solid.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
   solid.Proceed();
@@ -718,6 +804,7 @@ SurfaceHit TraceSurface(RayDesc ray) {
   if (cut_out.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
     SURFACE_TAKE(hit, cut_out)
   }
+#endif
   return hit;
 }
 #if defined(SURFACE_HIT_OBJECT)
@@ -760,20 +847,45 @@ float3 OctahedralDecode(uint packed) {
   return normalize(normal);
 }
 
-// f32tof16 rounds toward zero (D3D11.3 3.2.2), so a value stored again each frame would drift toward 0. This returns
-// the nearer of the truncated half and the next one away from zero (a tie keeps the truncated one, not the even one).
-// From 65504 on, inf and NaN come back as f32tof16 gives them, and the result stays within 16 bits.
-uint F32ToF16Nearest(float value) {
-  const uint truncated = f32tof16(value);
-  if ((truncated & 0x7FFFu) >= 0x7BFFu) return truncated;
-  const float magnitude = abs(value);
-  return (magnitude - abs(f16tof32(truncated)) > abs(f16tof32(truncated + 1u)) - magnitude) ? truncated + 1u : truncated;
+// The nearest half-precision value, ties to the even one (IEEE 754-2019 4.3.1 roundTiesToEven); NaN, infinity and what is
+// past 65504 stay as they are (D3D's store makes 65504 of the last, D3D11.3 3.2.2). Up to 65504 a store of the result into
+// a 16-bit float loses nothing, whatever its own rounding. [OURS, ATN 12-17 (R-970, cf367f70a): NVIDIA does no rounding of
+// her own, her values take the plain conversion, and f32tof16 and typed stores cut off: SHARC SharcCommon.h:349-352, RTXPT
+// Packing.hlsli:222-237, RTXDI PT/Reservoir.hlsli:273, NRD's stores. Here that cut is a dark bias. Measured on the 5090
+// (pdi5_'s f16store 11-26; tw_rt_open_sky part 5: 4096 of 4096 stores of k + 0.75 read back k): the cut. Calculated from
+// it: an average kept over frames stops 0.5 to 1 half step / blend share low, AO's 0.12 to 0.24 %, the torch ratio's 0.3
+// to 1.2 % (fidelity rt_core.md B3); one frame's value half a step. Her form for the textures: CONTROL_F16_STORE_RAW.]
+float4 NearestHalf(float4 value) {
+  const uint4 bits = asuint(value);
+  const uint4 magnitude = bits & 0x7FFFFFFFu;
+  return select(magnitude < 0x38800000u, round(value * 16777216.f) * 5.9604645e-8f,
+                select(magnitude <= 0x477FE000u, asfloat((bits + 0x0FFFu + ((bits >> 13) & 1u)) & 0xFFFFE000u), value));
 }
 
-// A hit triangle's normal (the record's pool, in its BLAS's space: turned by the instance's transform), facing back
-// along the ray.
+// A running average's value as an f16 texture (R16F / RGBA16F) keeps it: the nearest half (X11), stored exactly. A
+// typed store of the float rounds toward zero on the 5090 (pdi5_ 11-26, testbin\scratch\pdi5_\f16store: typed R16_FLOAT
+// and R16G16B16A16_FLOAT, as f32tof16, D3D11.3 3.2.2), so each frame's lerp toward a steady value stopped short below
+// it: a dark bias of ~0.5-1 f16 ULP / blend share (fidelity rt_core.md B3). CONTROL_F16_STORE_RAW: the plain store.
+float4 StoredHalf(float4 value) {
+#if defined(CONTROL_F16_STORE_RAW)
+  return value;
+#else
+  return NearestHalf(value);
+#endif
+}
+
+// A normal of the BLAS's space in the world, not of unit length: by the cofactors of the instance's transform (its inverse transpose
+// times its determinant). By the transform itself, RTXPT's way (DonutGeometryHelpers.hlsli:216, :235), it is right only for one scale
+// on all axes: Unreal's instances are stretched, up to 58 degrees off at 0.5 to 1.8 [NV: dxvk-remix rtx_instance_manager.cpp:301,
+// falcor2 triangle_geometry.slang:477-485]. A mirrored one's sign turns: both callers face it back along the ray.
+float3 WorldNormal(float3 normal, float3x4 object_to_world) {
+  const float3x3 turn = (float3x3)object_to_world;
+  return mul(float3x3(cross(turn[1], turn[2]), cross(turn[2], turn[0]), cross(turn[0], turn[1])), normal);
+}
+
+// A hit triangle's normal (the record's pool, in its BLAS's space: WorldNormal), facing back along the ray.
 float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 object_to_world) {
-  const float3 normal = normalize(mul((float3x3)object_to_world, OctahedralDecode(normal_pool[records[record_index].y + primitive])));
+  const float3 normal = normalize(WorldNormal(OctahedralDecode(normal_pool[records[record_index].y + primitive]), object_to_world));
   return (dot(normal, direction) > 0.f) ? -normal : normal;
 }
 
@@ -781,8 +893,8 @@ float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 o
 // pool's, at HitNormal's slot: the BLAS / CLAS inputs, in its vertex order) and the hit's barycentrics. src: RTXPT 1.9.0
 // Rtxpt/Shaders: the object-space vertices interpolated with (1 - u - v, u, v) (DonutGeometryHelpers.hlsli:153-155,
 // :161-164) through the instance's transform (PathTracerSurfaceBridgeDonut.hlsli:303); the error scale max(max |posW|,
-// the vertices' per-axis max |v| through |M|) (:306-308); the face normal SafeNormalize(cross) in object space, through
-// the transform, SafeNormalize again (DonutGeometryHelpers.hlsli:61-65, :193, :235), turned by its own dot with the ray
+// the vertices' per-axis max |v| through |M|) (:306-308); the face normal SafeNormalize(cross) in object space, into
+// the world (WorldNormal), SafeNormalize again (DonutGeometryHelpers.hlsli:61-65, :193, :235), turned by its own dot with the ray
 // (:237, PathTracerSurfaceBridgeDonut.hlsli:360). A degenerate triangle's zero cross stays zero (SafeNormalize): its
 // starts are posW itself, as RTXPT's.
 struct SurfacePoint {
@@ -804,7 +916,7 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
                                   max(extent.x, max(extent.y, extent.z)));
   const float3 object_cross = cross(v1 - v0, v2 - v0);
   const float3 object_normal = object_cross * rsqrt(max(1.175494351e-38f, dot(object_cross, object_cross)));
-  const float3 world_normal = mul((float3x3)object_to_world, object_normal);
+  const float3 world_normal = WorldNormal(object_normal, object_to_world);
   const float3 flat_normal = world_normal * rsqrt(max(1.175494351e-38f, dot(world_normal, world_normal)));
   surface_point.face_normal = (dot(-direction, flat_normal) >= 0.f) ? flat_normal : -flat_normal;
   return surface_point;
@@ -830,7 +942,8 @@ Neighbours LoadNeighbours(int2 pixel) {
   return neighbours;
 }
 
-// The surface's normal from the neighbour nearer in depth on each axis (none across depth edges), facing the camera.
+// The surface's normal from the neighbour nearer in depth on each axis (none across depth edges), facing the camera. The sky has no
+// place (rt_positions writes 0: the map's origin, or the camera with places from the eye), so no step is taken toward it.
 float3 SurfaceNormalOf(int2 pixel, float4 position, Neighbours neighbours) {
   const int2 last = int2(width, height) - 1;
   const float4 left = neighbours.left;
@@ -839,8 +952,12 @@ float3 SurfaceNormalOf(int2 pixel, float4 position, Neighbours neighbours) {
   const float4 below = neighbours.below;
   // At the screen's edge the neighbour past it is the pixel itself: the one inside (else no normal, and a reflection's ray turned
   // back toward the camera: a black line down each side of the water, ATN 2026-11-03).
-  const float3 along_x = (pixel.x == 0 || (pixel.x != last.x && abs(right.w - position.w) < abs(left.w - position.w))) ? right.xyz - position.xyz : position.xyz - left.xyz;
-  const float3 along_y = (pixel.y == 0 || (pixel.y != last.y && abs(below.w - position.w) < abs(above.w - position.w))) ? below.xyz - position.xyz : position.xyz - above.xyz;
+  const float3 along_x = (pixel.x == 0 || (pixel.x != last.x && abs(right.w - position.w) < abs(left.w - position.w)))
+                             ? ((right.w > 0.f) ? right.xyz - position.xyz : 0.f)
+                             : ((left.w > 0.f) ? position.xyz - left.xyz : 0.f);
+  const float3 along_y = (pixel.y == 0 || (pixel.y != last.y && abs(below.w - position.w) < abs(above.w - position.w)))
+                             ? ((below.w > 0.f) ? below.xyz - position.xyz : 0.f)
+                             : ((above.w > 0.f) ? position.xyz - above.xyz : 0.f);
   const float3 to_camera = sun[uint2(1, 0)].xyz - position.xyz;
   float3 normal = cross(along_y, along_x);
   const float normal_length = length(normal);

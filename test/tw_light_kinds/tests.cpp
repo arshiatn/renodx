@@ -9,8 +9,8 @@
 //   lowdef   LightLowDef(light, model) = bit 1 at slm, bit 2 at skinlm, for kinds 0..7 (W_L3_LOWDEF).
 //   surface  TwSurfaceModel(w) = w & 3 and TwSurfaceSsao(w) the packed SSAO bit for bit, for the models 0..3 x s in
 //            {0, the smallest denormal, 0.25, 0.5, 0.7, 1, 1.9999999}, w = (asuint(s) << 2) | model (W_L3_SURFACE).
-// A form that does not build is its gate's failure (before R-1639's helper code: lowdef and surface do not build, and
-// the falloff gate fails at kinds 3, 5 and 7: the gate fires on today's code, its own control).
+// A form that does not build is its gate's failure (before R-1639's helper code: lowdef and surface do not build. The falloff
+// gate failed at kinds 3, 5 and 7 until LightLinear read bit 0 alone, its own control).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll>; exit 0 when every gate passes.
 #include <windows.h>
 #include <d3d12.h>

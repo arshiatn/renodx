@@ -1,14 +1,14 @@
 # Texture LOD Bias on the GPU (tests.cpp): the sample ops and the samplers the clones replace; part 3 the push_descriptors
 # gate's 1,920 cases against the oracle (T-F1, d_r1592_1209). Run as x86 and amd64.
-# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
+# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
+# -NoLock: the caller already holds the GPU lock.
 # -Configuration Debug: /Od /MTd (std::array's bounds checks on). -Mutants: after the tree's test, part 3 alone on each arm,
 # each its own build and process with the arm's copy of texture_lod_bias.hpp first on the include path: -Base <git ref>
 # (the change's parent: must equal the oracle, 0 differing cases) and the mutants MU-F1a..d of the tree's header (each
 # must differ in exactly its enumerated cases, 8 / 6 / 6 / 4, of the table's 1,920; without its GATE line only Debug's
 # bounds-check fail fast counts as killed); then part 4 alone (the clones kept per slot): the base must pass it with this
 # tree's digest and Report() line, and the mutants MU-M6*, each without one thing that ends a kept clone, must fail it. -OutDir: where the exes go.
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$Lock = '', [switch]$NoLock,
   [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release', [switch]$Mutants, [string]$Base = '', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -79,11 +79,7 @@ if ($Mutants) {
 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -139,5 +135,4 @@ try {
   if ($failed) { throw "Texture LOD Bias arms failed: $($failed -join ', ')" }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

@@ -1,0 +1,130 @@
+RenoDX for Total War: ATTILA - credits
+======================================
+
+This mod is by ATN. It is built on the work of the people and companies below. Thank you to all of them.
+Being named here does not mean that anyone below made, checked or endorses this mod.
+The license texts are in the files named in [brackets], next to this one.
+The HDR-only download holds only the files for the parts that are in it.
+
+
+HDR and tone mapping
+- RenoDX, PsychoV30, PsychoV31, PsychoV35 and Hue Clip Emulation: ShortFuse (Carlos Lopez), MIT License.
+  [RENODX_LICENSE.txt]
+- Custom PsychoV31 and PsychoV35: Musa Haji, MIT License. [PSYCHOV_LICENSE.txt]
+- Oklab color space: Bjorn Ottosson.
+
+
+Ambient occlusion, light bounce, shadows and reflections on the screen
+- GT-VBAO and GT-VBGI: Mirko Salm (2024), CC0. Auto Thickness: Bjorn Ottosson, CC0.
+- Noise pattern of the light bounce: after XeGTAO, Copyright (C) 2016-2021 Intel Corporation, MIT License.
+  [XEGTAO_LICENSE.txt]
+- Screen-space shadows: Bend Studio, Copyright 2023 Sony Interactive Entertainment, Apache License 2.0.
+  Changed by this mod. [APACHE_LICENSE-2.0.txt]
+- Joint bilateral upsampling of those shadows: Toru, from a RenoDX mod, Copyright (c) 2025 Carlos Lopez Jr., MIT License.
+  [SVGF_LICENSE.txt]
+- The nested maps of the smoke's shadows without rays: after NVIDIA's Donut, Copyright (c) 2014-2021 NVIDIA CORPORATION,
+  MIT License. Changed by this mod. [RTX_REMIX_DONUT_LICENSE.txt]
+- Ray march of the screen-space reflections: AMD FidelityFX SSSR, Copyright (c) 2021 Advanced Micro Devices, Inc.,
+  MIT License. Changed by this mod. [FFX_SSSR_LICENSE.txt]
+
+
+Anti-aliasing and sharpening
+- SMAA: Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez, Copyright (C) 2013,
+  MIT License. [SMAA_LICENSE.txt]
+- CMAA2: Filip Strugar, Copyright (c) 2018 Intel Corporation, Apache License 2.0. Changed by this mod.
+  [APACHE_LICENSE-2.0.txt] It uses a part of Microsoft's MiniEngine, MIT License. [CMAA2_LICENSE_MINIENGINE.txt]
+- DLSS Sharpness: NVIDIA Image Scaling 1.0.3, Copyright (c) 2022-2023 NVIDIA CORPORATION & AFFILIATES, MIT License.
+  [NIS_LICENSE.txt]
+
+
+Upscaling, frame generation and ray tracing (the full download)
+- NVIDIA DLSS Super Resolution, Ray Reconstruction and Frame Generation, and NVIDIA Reflex: NVIDIA Corporation.
+  [NVIDIA_DLSS_LICENSE.txt, NVIDIA_REFLEX_LICENSE.txt, NVIDIA_NOTICE.txt]
+- NVIDIA Streamline [STREAMLINE_LICENSE.txt, STREAMLINE_3RD_PARTY_LICENSES.md] and NVAPI [NVAPI_LICENSE.txt], MIT License.
+- NVIDIA RTXDI (its library runs the torch light and the light reuse), SHaRC, NRD and the Opacity Micro-Map SDK,
+  NVIDIA RTX SDKs License.
+  [RTXDI_LICENSE.txt, SHARC_LICENSE.txt, NRD_LICENSE.txt, OMM_SDK_LICENSE.txt] The Opacity Micro-Map SDK's file holds
+  xxHash and LZ4 (Yann Collet, BSD 2-Clause License) and GLM (G-Truc Creation, MIT License).
+  [OMM_THIRD_PARTY_LICENSES.txt]
+- NVIDIA MathLib (its sampling sequence also in this mod's shaders) and ShaderMake, which are part of NRD, MIT License.
+  [MATHLIB_LICENSE.txt, SHADERMAKE_LICENSE.txt]
+- NVIDIA Falcor: the neighbor patterns for sharing light between pixels and the blue-noise masks of the sun
+  shadows and Ray-Traced AO, Copyright (c) 2020
+  NVIDIA Corporation, BSD 3-Clause License. [FALCOR_PAIRING_LICENSE.md]
+- NVIDIA Nsight Graphics SDK, Apache License 2.0. [NSIGHT_GRAPHICS_SDK_LICENSE.txt]
+- NVIDIA's RTXPT, NRD and RTX Remix projects showed how to put many of these parts together.
+- AMD FSR: Advanced Micro Devices, Inc., MIT License. [FSR_SDK_LICENSE.md, FSR_3RDPARTY_NOTICE.md]
+- Intel XeSS, XeSS Frame Generation and Xe Low Latency: Copyright (C) 2025 Intel Corporation, Intel Simplified Software
+  License. [XESS_SDK_LICENSE.txt, XESS_THIRD_PARTY_PROGRAMS.txt]
+- DirectX 12 Agility SDK: Microsoft Corporation. [AGILITY_SDK_LICENSE.txt]
+- The way DLSS Frame Generation is added to a DirectX 11 game: Phantom FX by Bustanity, Copyright (c) 2026, MIT License.
+  [PHANTOM_FX_LICENSE.txt]
+- Compression of the helper's test pictures: stb_image_write by Sean Barrett, public domain.
+- Checking old light samples against the light now: after kajiya by Embark Studios, MIT License. [KAJIYA_LICENSE-MIT.txt]
+- Turning the game's shine into metalness: after Khronos' glTF examples, Copyright (c) 2016-2017 Gary Hsu, by way of
+  NVIDIA's Donut, Copyright (c) 2014-2021 NVIDIA CORPORATION, both MIT License.
+  [GLTF_SPECULAR_GLOSSINESS_LICENSE.txt]
+
+This software contains source code provided by NVIDIA Corporation.
+NVIDIA, NVIDIA RTX, NVIDIA GeForce RTX, DLSS and Reflex are trademarks and/or registered trademarks of NVIDIA Corporation
+in the U.S. and other countries. Other names belong to their owners.
+
+
+The 64-bit version's CPU plugin
+- Faster Scenery List Sort follows the sort of the 64-bit Attila loader 1.3.28, Copyright (c) 2026 Sol Invictus,
+  MIT License. [ATTILA64_LOADER_SORT_LICENSE.txt]
+- atan2: CORE-MATH, Copyright (c) 2022-2026 Alexei Sibidanov and Paul Zimmermann, MIT License. [CORE_MATH_LICENSE.txt]
+- MurmurHash3: Austin Appleby, public domain. FNV-1a: Glenn Fowler, Landon Curt Noll and Kiem-Phong Vo, public domain.
+
+
+Libraries inside the add-on
+- ReShade's add-on API: Patrick Mours, BSD 3-Clause License. [RESHADE_LICENSE.md]
+- Dear ImGui: Omar Cornut, MIT License. [IMGUI_LICENSE.txt]
+- Detours: Microsoft Corporation, MIT License. [DETOURS_LICENSE.md]
+- frozen, Apache License 2.0 [FROZEN_LICENSE.txt] and gtl, Apache License 2.0
+  [GTL_LICENSE.txt, GTL_LICENSE_FOLLY.txt, GTL_LICENSE_LAMERMAN.txt].
+
+
+Papers and talks whose methods are used
+Screen effects:
+- Therrien, Levesque, Gilet 2023: Screen Space Indirect Lighting with Visibility Bitmask
+- Jimenez, Wu, Pesce, Jarabo 2016: Practical Real-Time Strategies for Accurate Indirect Occlusion (GTAO)
+- Roughton, Sloan, Silvennoinen, Iwanicki, Shirley 2024: ZH3: Quadratic Zonal Harmonics
+- Roughton, Sloan, Silvennoinen, Shirley 2024: Hemispherical Lighting Insights
+- Ramamoorthi, Hanrahan 2001: An Efficient Representation for Irradiance Environment Maps
+- Schied et al. 2017: Spatiotemporal Variance-Guided Filtering: Real-Time Reconstruction for Path-Traced Global
+  Illumination (SVGF)
+- Salvi 2016: An Excursion in Temporal Supersampling (variance clipping)
+- Fernando 2005: Percentage-Closer Soft Shadows
+- Bavoil, Jansen 2013: Particle Shadow Mapping and Cache-Efficient Post-Processing (GDC 2013)
+- Cantlay 2007: High-Speed, Off-Screen Particles (GPU Gems 3)
+- McGuire, Mara, Luebke 2012: Scalable Ambient Obscurance
+- McGuire, Mara 2014: Efficient GPU Screen-Space Ray Tracing
+- Tevs, Ihrke, Seidel 2008: Maximum Mipmaps for Fast, Accurate, and Scalable Dynamic Height Field Rendering
+- Jimenez 2014: Next Generation Post Processing in Call of Duty: Advanced Warfare (gradient noise)
+- Jarzynski, Olano 2020: Hash Functions for GPU Rendering
+- Ouellette, Xu, Bodenschatz 2006: A quantitative study of three-dimensional Lagrangian particle tracking algorithms
+  (finding a moving object again in the next frame)
+Ray tracing:
+- Ouyang, Liu, Kettunen, Pharr, Pantaleoni 2021: ReSTIR GI: Path Resampling for Real-Time Path Tracing
+- Lin, Kettunen, Bitterli, Pantaleoni, Yuksel, Wyman 2022: Generalized Resampled Importance Sampling: Foundations of
+  ReSTIR
+- Lin, Kettunen, Wyman 2026: ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path Tracing
+- Bitterli 2022: Correlations and Reuse for Fast and Accurate Physically Based Light Transport (doctoral thesis; pairwise
+  multiple importance sampling)
+- Mueller, Rousselle, Novak, Keller 2021: Real-time Neural Radiance Caching for Path Tracing (when a light cache may be read)
+- Zeng, Liu, Yang, Wang, Yan 2021: Temporally Reliable Motion Vectors for Real-time Ray Tracing
+- Dupuy, Benyoub 2023: Sampling Visible GGX Normals with Spherical Caps
+- Eto, Tokuyoshi 2023: Bounded VNDF Sampling for Smith-GGX Reflections
+- Turquin 2019: Practical multiple scattering compensation for microfacet models
+- Waechter, Binder 2019: A Fast and Robust Method for Avoiding Self-Intersection (Ray Tracing Gems)
+- Hillaire 2015: Physically Based and Unified Volumetric Rendering in Frostbite
+- Akenine-Moller et al. 2019: Strategies for Texture Level-of-Detail for Real-Time Ray Tracing (Ray Tracing Gems)
+- Akenine-Moller et al. 2021: Improved Shader and Texture Level-of-Detail using Ray Cones
+- Cigolle et al. 2014: A Survey of Efficient Representations for Independent Unit Vectors
+- Wolfe et al. 2022: Spatiotemporal Blue Noise Masks
+CPU work in the 64-bit version:
+- Berger et al. 2000: Hoard: A Scalable Memory Allocator for Multithreaded Applications, and Leijen, Zorn, de Moura 2019:
+  Mimalloc: Free List Sharding in Action (memory pools for many threads)
+- Collins, Wang, Tullsen, Hughes, Lee, Lavery, Shen 2001: Speculative Precomputation: Long-range Prefetching of Delinquent
+  Loads (loading data early on a helper thread)

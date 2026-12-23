@@ -5,8 +5,8 @@
 
 // Ray-traced local light shadows in the games' light passes (rt_core.hpp BindLocalLights; the helper's rt_trace traces
 // them at the render pixels): t42 the lit bits of this frame's traced lights, b9 their world positions and count (b12 is
-// the render scale's: render_scale.hlsli). Up to 128 lights (bridge v31): each 8 x 8 tile of t42 traces its own 32 (its
-// list in t42's rows from b9's z down: tile (x, y)'s 8 words at column x * 4 + (word & 3), row z + y * 2 + (word >> 2),
+// the render scale's: render_scale.hlsli), t60 the place table of the whole list (RT_LIGHT_LIST).
+// Up to 128 lights (bridge v31): each 8 x 8 tile of t42 traces its own 32 (its list in t42's rows from b9's z down: tile (x, y)'s 8 words at column x * 4 + (word & 3), row z + y * 2 + (word >> 2),
 // a light's index a byte each in the list's order, 0xFF past its end) and the pixel's bits are the list's order. z 0
 // (screen-space torch shadows): the bits are the first 32 lights' own. A light not traced at the pixel, or nothing
 // bound, stays as the game draws it.
@@ -27,6 +27,14 @@ cbuffer rt_local_lights : register(b9) {
 // (elsewhere at most 4 of its list's lights reach a pixel, so without RATIO no other word is 0).
 static const uint RT_LIGHT_WORDS_RATIO = 1u;
 static const uint RT_LIGHT_WORDS_DI = 2u;
+#if defined(RT_LIGHT_LIST)
+// The frame asked for a picker over the whole list of torches (Torch and Fire Lights "All"; Attila's light shaders alone
+// define RT_LIGHT_LIST). The helper's answer is in the mask: RT_LIGHT_LIST_MARKER at the tile lists' first
+// texel; without it (it fell back) the frame's words are the other two bits'.
+static const uint RT_LIGHT_WORDS_ALL = 4u;
+#include "./rt_light_table.h"
+ByteAddressBuffer t_rt_light_table : register(t60);
+#endif
 
 // The local lights' light reaching a world point (no shadows): each one's colour times its shader's falloff (smooth
 // (1 - distance / reach)^2 or linear 1 - distance / reach), times the glow setting. Torches and fires lighting the smoke
@@ -98,6 +106,31 @@ bool RtLocalLightTraced(int2 render_pixel, float4 light, out float visibility) {
   const uint count = min(rt_light_count.x, 128u);
   const uint tile_row = rt_light_count.z;
   const int2 tile = render_pixel >> 3;
+#if defined(RT_LIGHT_LIST)
+  if ((rt_light_count.w & RT_LIGHT_WORDS_ALL) != 0u && tile_row != 0u && t_rt_light_mask.Load(int3(0, tile_row, 0)) == RT_LIGHT_LIST_MARKER) {
+    // The word 0: the picker lights this pixel, with every torch of its list. A torch the list does not hold yet (the records
+    // are 3 to 4 frames old) keeps the game's own light until it does.
+    if (t_rt_light_mask.Load(int3(render_pixel, 0)) != 0u) return true;
+    const int3 cell = int3(floor(light.xyz));
+    const uint bucket = t_rt_light_table.Load(RT_LIGHT_TABLE_HEADER_BYTES + (RtLightTableBucket(cell.x, cell.y, cell.z) * 4u));
+    const uint first_entry = RT_LIGHT_TABLE_HEADER_BYTES + ((RT_LIGHT_TABLE_BUCKETS + (bucket & RT_LIGHT_TABLE_FIRST_MASK)) * 4u);
+    const uint first_light = t_rt_light_table.Load(0u);
+    [loop]
+    for (uint entry = 0u; entry < (bucket >> RT_LIGHT_TABLE_COUNT_SHIFT); ++entry) {
+      const float4 torch = asfloat(t_rt_light_table.Load4(first_light + (t_rt_light_table.Load(first_entry + (entry * 4u)) * 16u)));
+      const float3 offset = torch.xyz - light.xyz;
+      if (dot(offset, offset) < RT_LIGHT_MATCH_DISTANCE * RT_LIGHT_MATCH_DISTANCE
+          && abs(torch.w - light.w) <= max(torch.w, light.w) * RT_LIGHT_MATCH_REACH) {
+        visibility = 0.f;
+        return true;
+      }
+    }
+    return false;
+  }
+  const uint words = rt_light_count.w & (RT_LIGHT_WORDS_RATIO | RT_LIGHT_WORDS_DI);
+#else
+  const uint words = rt_light_count.w;
+#endif
   uint own = 32u;
   uint placed = 32u;  // the nearest of any reach
   float own_distance = RT_LIGHT_MATCH_DISTANCE * RT_LIGHT_MATCH_DISTANCE;
@@ -127,7 +160,7 @@ bool RtLocalLightTraced(int2 render_pixel, float4 light, out float visibility) {
   if (own >= 32u) {
     // With RATIO too, the word 0 may be the ratio 0: the light at its place decides, as in every other pixel (the pick then
     // lists every light at one place or none, so none goes dark by it).
-    if (rt_light_count.w == RT_LIGHT_WORDS_DI && pixel_word == 0u) return false;
+    if (words == RT_LIGHT_WORDS_DI && pixel_word == 0u) return false;
     own = placed;
   }
   visibility = ((rt_light_count.w & RT_LIGHT_WORDS_RATIO) != 0u && pixel_word < 0x80000000u) ? saturate(asfloat(pixel_word))

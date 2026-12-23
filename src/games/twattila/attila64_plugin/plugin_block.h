@@ -25,7 +25,8 @@
 // `bytes` covers it. Layout version 1 (the first 40 bytes) is frozen (2026-11-25), version 2 too (2026-11-27): later
 // changes append Row values, core_wanted bits and the default constant only; a field that fits nowhere in v2 needs v3.
 // The add-on reads a v2 field only when `version >= 2 && bytes >= BlockBytes(2)`. Version 3 (2026-12-17) appends
-// Callbacks::light_row, version 4 (2026-12-20) Callbacks::soldier_moves; the block's own layout is v2's.
+// Callbacks::light_row, version 4 (2026-12-20) Callbacks::soldier_moves, version 5 (2026-12-22) Callbacks::camera_cut;
+// the block's own layout is v2's.
 //
 // The add-on's side of the callback protocol (the plugin's side is hooks.hpp's CallbackScope):
 // - Register: take a load reference on the add-on's own module, compare_exchange `callbacks` nullptr -> its Callbacks
@@ -54,7 +55,7 @@
 // change does.
 namespace twattila::attila64_plugin {
 
-inline constexpr uint32_t VERSION = 4;
+inline constexpr uint32_t VERSION = 5;
 inline constexpr uint32_t OLDEST_VERSION = 1;  // the oldest block the add-on reads
 
 inline constexpr wchar_t MODULE_NAME[] = L"renodx_attila64.dll";
@@ -133,7 +134,9 @@ enum Row : uint32_t {
   // Step Pieces First: the battle step's last loop waits for its own pieces with them at the head of the game's task
   // queue, before the drawing's (step_pieces.hpp). One patch site, restart-only; the same battle results.
   ROW_STEP_PIECES_FIRST,
-  // 28 is kept for the camera cut (R-972): it has no site in this build.
+  // Camera cut: an entry hook at the update of the battle camera's change from one camera to another; while wanted, each
+  // jump of an instant or a stopped change goes to the add-on's camera_cut, in the frame that draws it (hooks.hpp
+  // CameraChangeEntry). Data, no player row; its install key is off by default (ROWS_OFF_BY_DEFAULT).
   ROW_CAMERA_CUT,
   // Steady Shadow Maps: the sun shadow maps' texels stay where they are in the world while the camera turns and moves
   // (steady_shadows.hpp; core_wanted CORE_STEADY_SHADOWS, live). Two entry hooks; without the bit the game's own maps.
@@ -200,6 +203,15 @@ struct SoldierMove {
 inline constexpr uint32_t SOLDIER_KEY_SLOTS_MAX = 1u << 19;
 inline constexpr uint32_t SOLDIER_COUNT_MAX = 1u << 17;
 
+// ROW_CAMERA_CUT: one jump of the battle's camera. `place` and `target` are where the view stands and looks after the
+// update that jumped, for a log; the camera the frame draws with may already be the next one.
+struct CameraCut {
+  uint32_t serial = 0;  // the jumps so far, this one included
+  std::array<float, 3> place = {};
+  std::array<float, 3> target = {};
+  uint32_t thread = 0;  // the thread the update ran on: the one that draws
+};
+
 // The add-on's, immutable while published. Called from the game's threads; none may throw.
 struct Callbacks {
   uint32_t version = VERSION;  // VERSION the add-on was built with
@@ -216,6 +228,9 @@ struct Callbacks {
   // call in a frame, the frame has no table: the one before must not be read for it.
   void (*soldier_moves)(uint32_t frame, const SoldierKeySlot* keys, uint32_t key_slots, const SoldierMove* moves,
                         uint32_t count) noexcept = nullptr;
+  // v5. ROW_CAMERA_CUT's jumps, called only when `bytes` covers it: on the thread that draws, before the draw calls of
+  // the frame that shows the jump.
+  void (*camera_cut)(const CameraCut& cut) noexcept = nullptr;
 };
 
 // core_wanted, per bit. The plugin tests each part's bit (`& CORE_BATTLE`, `& CORE_RENDER`) and ignores bits it does
@@ -489,8 +504,10 @@ inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // on by default only after E-ID0's ID-1 and ID-2 pass (d_r1942_1216 10.1), so a player's game keeps no hook of it
 // until then [OURS: the hooks stay out, not only unwanted, until a run has shown them; reason: new hooks on the
 // game's light submits, seen in no run yet (A5.12, A5.15)]. ROW_SOLDIER_ID the same, until a run's log has proven
-// its facts (d_motion.md 8, T-ID).
-inline constexpr uint32_t ROWS_OFF_BY_DEFAULT = RowBit(ROW_LIGHT_ID) | RowBit(ROW_SOLDIER_ID);
+// its facts (d_motion.md 8, T-ID). ROW_CAMERA_CUT the same, until a run has shown each jump of the game's camera
+// changes on the very frame that jumps and none on its smooth ones (d_v16_eye_1220 9, C1b).
+inline constexpr uint32_t ROWS_OFF_BY_DEFAULT =
+    RowBit(ROW_LIGHT_ID) | RowBit(ROW_SOLDIER_ID) | RowBit(ROW_CAMERA_CUT);
 // A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1, with ROW_LIGHT_ID in, has the light
 // identity's hooks keep every row they hand the add-on (each submit and each frame clear while the add-on wants the
 // row: its E-ID0 window) and write them, when the add-on stops wanting the row, to LIGHT_ID_LOG_FILE_FORMAT's file
@@ -857,7 +874,10 @@ static_assert(sizeof(void*) != 8
                   && offsetof(TweakSlot, reserved) == 28 && sizeof(TweakSlot) == 32));
 static_assert(sizeof(void*) != 8 || (offsetof(Callbacks, before_pack) == 8 && offsetof(Callbacks, pass_begin) == 16
                                      && offsetof(Callbacks, pass_end) == 24 && offsetof(Callbacks, light_row) == 32
-                                     && offsetof(Callbacks, soldier_moves) == 40 && sizeof(Callbacks) == 48));
+                                     && offsetof(Callbacks, soldier_moves) == 40 && offsetof(Callbacks, camera_cut) == 48
+                                     && sizeof(Callbacks) == 56));
+static_assert(std::is_standard_layout_v<CameraCut> && offsetof(CameraCut, place) == 4 && offsetof(CameraCut, target) == 16
+              && offsetof(CameraCut, thread) == 28 && sizeof(CameraCut) == 32);
 static_assert(std::is_standard_layout_v<LightIdRow> && std::is_standard_layout_v<LightLogHeader>);
 static_assert(offsetof(LightIdRow, entry) == 0 && offsetof(LightIdRow, submit_frame) == 4 && offsetof(LightIdRow, tag) == 8
               && offsetof(LightIdRow, place_bits) == 16 && offsetof(LightIdRow, reach_bits) == 28

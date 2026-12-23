@@ -101,6 +101,9 @@ struct GenerationSliders {
 UINT host_frame_latency = 3u;  // IDirect3DDevice9Ex's default
 // Whether the helper presents the frames (frame generation), and its changes logged this start (a few, never a line a frame).
 bool generation_presenting = false;
+// The DX11 proxy stopped for good (its device removed, or not made: utils/device_proxy.hpp), until the game's next swap chain.
+bool proxy_stopped = false;
+bool replay_before_stop = false;  // the replay's row then
 uint32_t generation_changes_logged = 0;
 
 void OnLogResource(reshade::api::device* device, const reshade::api::resource_desc& desc, const reshade::api::subresource_data*,
@@ -152,9 +155,6 @@ void OnBridgePushDescriptors(reshade::api::command_list*, reshade::api::shader_s
 void OnBridgePushConstants(reshade::api::command_list*, reshade::api::shader_stage, reshade::api::pipeline_layout,
                            uint32_t layout_param, uint32_t first, uint32_t count, const void* values) {
   ruse::bridge::OnPushConstants(layout_param, first, count, values);
-  if (ruse::replay::state.enabled) {
-    ruse::replay::OnPushConstants(layout_param, first, count, values);
-  }
 }
 
 bool OnBridgeDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_count, uint32_t, uint32_t first_index, int32_t vertex_offset,
@@ -164,15 +164,26 @@ bool OnBridgeDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_co
   if (ruse::bridge::state.post_surface) {
     ruse::bridge::KeepHudless(reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native()));
   }
+  ruse::ray_tracing::BindUntraced(reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native()));
   if (ruse::ray_tracing::Shading() && ruse::bridge::IsSceneDraw()) {
     ruse::ray_tracing::OnSceneDraw(cmd_list);
   }
   if (ruse::ray_tracing::state.guides) {
     ruse::ray_tracing::OnGuideDraw(cmd_list);
   }
-  ruse::bridge::OnDraw(cmd_list);
-  if (ruse::replay::state.enabled && ruse::bridge::IsSceneDraw()) {
-    ruse::replay::Record(cmd_list, index_count, first_index, vertex_offset);
+  // A scene draw's vertex shader in the replay's table: where its camera is (c0 for one the table doesn't hold).
+  const bool scene_draw = ruse::bridge::IsSceneDraw();
+  const ruse::replay::ReplayShader* shader = nullptr;
+  if (scene_draw) {
+    const uint32_t hash = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader);
+    const auto found = std::ranges::lower_bound(ruse::replay::SHADERS, hash, {}, &ruse::replay::ReplayShader::hash);
+    if (found != ruse::replay::SHADERS.end() && found->hash == hash) {
+      shader = &*found;
+    }
+  }
+  ruse::bridge::OnDraw(cmd_list, (shader != nullptr) ? shader->clip : 0);
+  if (ruse::replay::state.enabled && scene_draw) {
+    ruse::replay::Record(shader, index_count, first_index, vertex_offset);
   }
   return false;
 }
@@ -251,19 +262,25 @@ constexpr char REFLECTIONS_SECTION[] = "Reflections and Water";
 constexpr std::array<std::string_view, 6> GRAPHICS_1_SECTIONS = {RAYS_SECTION, AA_SECTION, SHADOWS_SECTION, AO_SECTION, GI_SECTION,
                                                                  REFLECTIONS_SECTION};
 
-// The ray tracing presets (R.U.S.E. has no path tracing): RT/PT every ray-traced row on, No RT/PT every one off.
-const std::vector<std::pair<std::string, float>> RAYS_ON = {
-    {"RuseRayTracedGroundShadows", 1.f}, {"RuseRayTracedObjectShadows", 1.f}, {"RuseRayTracedGroundOcclusion", 1.f}};
-const std::vector<std::pair<std::string, float>> RAYS_OFF = {
-    {"RuseRayTracedGroundShadows", 0.f}, {"RuseRayTracedObjectShadows", 0.f}, {"RuseRayTracedGroundOcclusion", 0.f}};
+// The ray tracing presets: RT/PT every ray-traced row on (the bounce and the water at Ray-Traced; Path-Traced stays the
+// player's choice), No RT/PT every one off.
+const std::vector<std::pair<std::string, float>> RAYS_ON = {{"RuseRayTracedGroundShadows", 1.f},
+                                                            {"RuseRayTracedObjectShadows", 1.f},
+                                                            {"RuseRayTracedGroundOcclusion", 1.f},
+                                                            {"RuseGroundLightBounce", 2.f},
+                                                            {"RuseWaterReflections", 2.f},
+                                                            {"RayTracingDenoiser", 1.f}};
+const std::vector<std::pair<std::string, float>> RAYS_OFF = {{"RuseRayTracedGroundShadows", 0.f},
+                                                             {"RuseRayTracedObjectShadows", 0.f},
+                                                             {"RuseRayTracedGroundOcclusion", 0.f},
+                                                             {"RuseGroundLightBounce", 0.f},
+                                                             {"RuseWaterReflections", 0.f}};
 constexpr char OPTION_INI_CONFIG[] = "RUSE Option.ini";
 struct GameOption {
   std::vector<std::string> option_keys;  // [advanced_video]
   std::vector<float> values;             // one per label after Game's
   bool factors = false;                  // the values scale the game's own
   bool needs_helper = false;             // the game's own value while the helper isn't beside the add-on
-  bool (*replaced)() = nullptr;          // while it answers true, `replacement` in place of the row's value
-  float replacement = 0.f;
 };
 std::vector<std::pair<renodx::utils::settings::Setting*, GameOption>> game_options;
 
@@ -306,9 +323,12 @@ void ApplyGameOption(const GameOption& option, int choice) {
     text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
   }
   const size_t section = text.find("[advanced_video]");
-  if (section == std::string::npos) return;
+  if (section == std::string::npos) {
+    reshade::log::message(reshade::log::level::warning, "[R.U.S.E.] Option.ini has no [advanced_video] section: the game's settings weren't changed");
+    return;
+  }
   const size_t section_end = std::min(text.find("\n[", section), text.size());
-  bool changed = false;
+  std::string changes;
   for (const std::string& name : option.option_keys) {
     const std::string needle = "\t" + name + " = ";
     const size_t at = text.find(needle, section);
@@ -328,9 +348,7 @@ void ApplyGameOption(const GameOption& option, int choice) {
       reshade::get_config_value(nullptr, OPTION_INI_CONFIG, game_key.c_str(), game);
     }
     float wanted = game;
-    if (option.replaced != nullptr && option.replaced()) {
-      wanted = option.replacement;
-    } else if (choice > 0 && choice <= static_cast<int>(option.values.size())) {
+    if (choice > 0 && choice <= static_cast<int>(option.values.size())) {
       wanted = (option.factors ? game * option.values[choice - 1] : option.values[choice - 1]);
     }
     const std::string wanted_text = std::format("{:g}", wanted);
@@ -343,33 +361,29 @@ void ApplyGameOption(const GameOption& option, int choice) {
     }
     if (wanted_text == current_text) continue;
     text.replace(value_at, value_end - value_at, wanted_text);
-    changed = true;
-    reshade::log::message(reshade::log::level::info,
-                          std::format("[R.U.S.E.] Option.ini {} {} -> {} (the game reads it at its next start)", name, current_text, wanted_text).c_str());
+    changes += std::format("{}{} {} -> {}", (changes.empty() ? "" : ", "), name, current_text, wanted_text);
   }
-  if (!changed) return;
+  if (changes.empty()) return;
   auto temporary = OPTION_INI;
   temporary += L".renodx";
   {
     std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
     file.write(text.data(), static_cast<std::streamsize>(text.size()));
-    if (!file) return;
+    file.close();
+    if (!file) {
+      reshade::log::message(reshade::log::level::error, std::format("[R.U.S.E.] Option.ini not changed ({}): its copy couldn't be written", changes).c_str());
+      DeleteFileW(temporary.c_str());
+      return;
+    }
   }
-  MoveFileExW(temporary.c_str(), OPTION_INI.c_str(), MOVEFILE_REPLACE_EXISTING);
-}
-
-// Rays Replace Shadow Maps with both ray-traced shadow rows and the anti-aliasing's helper at the next start: the rays
-// stand in for every reader of the game's sun shadow map (ray_tracing.hpp SkipsShadowMapDraw), so the game makes it at
-// 1024 (Option.ini ShadowRTSize: its render target, MSAA depth and two filtered copies, about 75 MiB against 299 MiB at
-// 2048). Its fallback frames (a failed trace, Rays Off Above) sample it as at any size: every reader maps light-space
-// UVs to it, no texel size in their constants (tw_ruse_bridge 6d).
-bool ShadowMapReplaced() {
-  const auto on = [](const char* key) {
-    const auto* setting = renodx::utils::settings::FindSetting(key);
-    return setting != nullptr && setting->GetValue() != 0.f;
-  };
-  return twattila::dlaa_bridge::HelperInstalled() && on("RuseAntiAliasing") && on("RuseRayTracedGroundShadows")
-         && on("RuseRayTracedObjectShadows") && on("RuseRaysReplaceShadowMaps");
+  if (MoveFileExW(temporary.c_str(), OPTION_INI.c_str(), MOVEFILE_REPLACE_EXISTING) == FALSE) {
+    reshade::log::message(reshade::log::level::error,
+                          std::format("[R.U.S.E.] Option.ini not changed ({}): the file couldn't be replaced (error {})", changes, GetLastError()).c_str());
+    DeleteFileW(temporary.c_str());
+    return;
+  }
+  reshade::log::message(reshade::log::level::info,
+                        std::format("[R.U.S.E.] Option.ini {} (the game reads it at its next start)", changes).c_str());
 }
 
 // Every row that writes the game's Option.ini at its current value (at each start, and after a preset set them).
@@ -412,16 +426,19 @@ using D3D9PresentExFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9Ex*, const R
 using D3D9SwapchainPresentFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DSwapChain9*, const RECT*, const RECT*, HWND, const RGNDATA*, DWORD);
 using DXGIPresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 using D3D9DrawIndexedFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT);
+using D3D9SetSamplerStateFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, D3DSAMPLERSTATETYPE, DWORD);
 D3D9PresentFn original_present = nullptr;
 D3D9PresentExFn original_present_ex = nullptr;
 D3D9SwapchainPresentFn original_swapchain_present = nullptr;
 DXGIPresentFn original_proxy_present = nullptr;
 D3D9DrawIndexedFn original_draw_indexed = nullptr;
+D3D9SetSamplerStateFn original_set_sampler_state = nullptr;
 renodx::utils::vtable::Slot<D3D9PresentFn> present_slot;
 renodx::utils::vtable::Slot<D3D9PresentExFn> present_ex_slot;
 renodx::utils::vtable::Slot<D3D9SwapchainPresentFn> swapchain_present_slot;
 renodx::utils::vtable::Slot<DXGIPresentFn> proxy_present_slot;
 renodx::utils::vtable::Slot<D3D9DrawIndexedFn> gui_draw_slot;
+renodx::utils::vtable::Slot<D3D9SetSamplerStateFn> sampler_state_slot;
 IDirect3DDevice9* hooked_device = nullptr;
 IDirect3DDevice9Ex* hooked_device_ex = nullptr;
 IDirect3DSwapChain9* hooked_swapchain = nullptr;
@@ -484,6 +501,14 @@ HRESULT STDMETHODCALLTYPE DrawNativeIndexed(
   return original_draw_indexed(native, type, vertex_offset, first_vertex, vertex_count, first_index, primitive_count);
 }
 
+// The upscaler's texture bias over the game's own (bridge.hpp SamplerBias), which it sets by material between the draws.
+HRESULT STDMETHODCALLTYPE SetNativeSamplerState(IDirect3DDevice9* native, DWORD sampler, D3DSAMPLERSTATETYPE type, DWORD value) {
+  if (type == D3DSAMP_MIPMAPLODBIAS && native == hooked_device) {
+    value = ruse::bridge::SamplerBias(sampler, value);
+  }
+  return original_set_sampler_state(native, sampler, type, value);
+}
+
 HRESULT STDMETHODCALLTYPE PresentHost(
     IDirect3DDevice9* native, const RECT* source, const RECT* dest, HWND window, const RGNDATA* dirty) {
   if (native == hooked_device && ConsumeHostPresentSkip()) return D3D_OK;
@@ -535,6 +560,11 @@ void UninstallPresentHooks() {
     }
   };
   uninstall(&proxy_present_slot);
+  if (sampler_state_slot.installed_address != nullptr) {
+    ruse::bridge::BiasSamplers(hooked_device, false);
+  }
+  uninstall(&sampler_state_slot);
+  ruse::bridge::state.sampler_hook = sampler_state_slot.installed_address != nullptr;
   uninstall(&gui_draw_slot);
   uninstall(&swapchain_present_slot);
   uninstall(&present_ex_slot);
@@ -543,6 +573,7 @@ void UninstallPresentHooks() {
       && present_ex_slot.installed_address == nullptr
       && swapchain_present_slot.installed_address == nullptr
       && proxy_present_slot.installed_address == nullptr
+      && sampler_state_slot.installed_address == nullptr
       && gui_draw_slot.installed_address == nullptr) {
     hooked_device = nullptr;
     hooked_device_ex = nullptr;
@@ -622,10 +653,15 @@ bool IsHdrOutput() {
 constexpr float HUE_CLIP_DEFAULT = 100.f;
 
 // The controls a host frame draws with. SDR output: Peak, Paper White and UI all the display's white (the back buffer's
-// 203-nit reference), so the game's picture reaches the display as it is.
+// 203-nit reference), so the game's picture reaches the display as it is. So too once the DX11 proxy stopped for good
+// (`proxy_stopped`): the game presents its own 8-bit back buffer then, in the game's own look.
 void LatchFrameInjection() {
   frame_injection = shader_injection;
-  if (!IsHdrOutput()) {
+  if (proxy_stopped) {
+    frame_injection.hdr = 0.f;
+    frame_injection.swap_chain_encoding = static_cast<float>(twattila::output_encoding::SDR);
+  }
+  if (!IsHdrOutput() || proxy_stopped) {
     frame_injection.peak_white_nits = RUSE_REFERENCE_WHITE;
     frame_injection.diffuse_white_nits = RUSE_REFERENCE_WHITE;
     frame_injection.graphics_white_nits = RUSE_REFERENCE_WHITE;
@@ -678,14 +714,34 @@ void OnPresentFrame(
     return;
   }
   presenting_host = reinterpret_cast<IDirect3DDevice9*>(device->get_native());
+  // The proxy stopped: everything of ours on its device goes, and the bridge, the rays and the replay stop with it.
+  if (const bool stopped = renodx::utils::device_proxy::device_proxy_creation_failed; stopped != proxy_stopped) {
+    proxy_stopped = stopped;
+    if (stopped) {
+      replay_before_stop = std::exchange(ruse::replay::state.enabled, false);
+      if (auto* proxy = renodx::utils::device_proxy::proxy_device_reshade; proxy != nullptr) {
+        OnDestroyGenerationDevice(proxy);
+        ruse::replay::OnDestroyDevice(proxy);
+        ruse::ray_tracing::OnDestroyDevice(proxy);
+        ruse::bridge::OnDestroyDevice(proxy);
+      }
+      ruse::bridge::BiasSamplers(presenting_host, false);
+      ruse::bridge::state.failed = true;
+      ruse::ray_tracing::state.failed = true;
+      reshade::log::message(reshade::log::level::warning,
+                            "[R.U.S.E.] The HDR output stopped (its DirectX 11 device is gone): the game's own SDR picture until a restart");
+    } else {
+      ruse::replay::state.enabled = replay_before_stop;
+    }
+  }
   ruse::bridge::OnPresent(presenting_host);
   const float multiplier = generation_sliders.frame_generation;
   twattila::frame_generation::Update({
       // 2-6 frames shown per rendered frame, 1 Dynamic, 0 off (twattila/feature_settings.hpp AaSettings).
-      .multiplier = (!ruse::bridge::state.enabled ? 0u
-                     : multiplier >= 6.f          ? 1u
-                     : multiplier >= 1.f          ? static_cast<uint32_t>(multiplier) + 1u
-                                                  : 0u),
+      .multiplier = ((!ruse::bridge::state.enabled || proxy_stopped) ? 0u
+                     : multiplier >= 6.f                             ? 1u
+                     : multiplier >= 1.f                             ? static_cast<uint32_t>(multiplier) + 1u
+                                                                     : 0u),
       .reflex_boost = generation_sliders.reflex == 2.f,
       .frame_limit = static_cast<uint32_t>(generation_sliders.frame_limit),
       .preset = static_cast<uint32_t>(generation_sliders.preset),
@@ -792,6 +848,21 @@ void OnPresentFrame(
       } catch (const std::exception& error) {
         // Keep the established Present guard if the optional GUI test hook fails.
         reshade::log::message(reshade::log::level::warning, error.what());
+      }
+      if (ruse::bridge::state.enabled) {
+        sampler_state_slot = {
+            .object = hooked_device,
+            .index = 69u,
+            .original = &original_set_sampler_state,
+            .replacement = &SetNativeSamplerState,
+        };
+        try {
+          renodx::utils::vtable::Install(&sampler_state_slot);
+          ruse::bridge::state.sampler_hook = true;
+        } catch (const std::exception& error) {
+          reshade::log::message(reshade::log::level::warning,
+                                (std::string("[R.U.S.E.] Anti-aliasing: the textures keep the game's sharpness (") + error.what() + ")").c_str());
+        }
       }
     } catch (const std::exception& error) {
       reshade::log::message(reshade::log::level::warning, error.what());
@@ -950,11 +1021,11 @@ void BuildRuntimeData() {
           .is_visible = IsHdrOutput,
       },
       new renodx::utils::settings::Setting{
-          // ATN 2026-11-15: PsychoV35 (the Recommended mode) is the default for new players; Reset stays Extended.
+          // ATN 2026-12-18 (R-2351): a new player starts with Extended, as Reset gives; PsychoV35 by the Recommended button.
           .key = "rendering_mode",
           .binding = &shader_injection.hdr,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 3.f,
+          .default_value = 4.f,
           .label = "Rendering Mode",
           .section = "General",
           .tooltip = "Needs the in-game HDR setting on.\n"
@@ -1148,7 +1219,7 @@ void BuildRuntimeData() {
           .default_value = 1.f,
           .label = "Depth of Field",
           .section = "Extra",
-          .tooltip = "0 = off, 1 = the game's strength. Values between soften the blur and its reach.\n"
+          .tooltip = "0 = off, 1 = the game's strength. Values between soften the blur.\n"
                      "Works in every Rendering Mode, where the game applies depth of field.",
           .min = 0.f,
           .max = 1.f,
@@ -1344,7 +1415,7 @@ void ConfigureAddon() {
           .label = "RT/PT",
           .section = RAYS_SECTION,
           .group = "rays-presets",
-          .tooltip = "Ray-traced ground and object shadows and ground ambient occlusion on (restart the game).\n"
+          .tooltip = "Ray-traced shadows, ambient occlusion, light bounce and water reflections on (restart the game).\n"
                      "The rays need Anti-Aliasing: the game's becomes DLAA (XeSS Native AA on Intel, FSR Native AA on AMD).",
           .on_change = [] {
             renodx::utils::settings::UpdateSettings(RAYS_ON);
@@ -1360,10 +1431,9 @@ void ConfigureAddon() {
           .label = "No RT/PT (Recommended)",
           .section = RAYS_SECTION,
           .group = "rays-presets",
-          .tooltip = "Ray-traced ground and object shadows and ground ambient occlusion off (restart the game).",
+          .tooltip = "Ray-traced shadows, ambient occlusion, light bounce and water reflections off (restart the game).",
           .on_change = [] {
             renodx::utils::settings::UpdateSettings(RAYS_OFF);
-            ApplyGameOptions();  // the game's own shadow map size again (ShadowMapReplaced)
           },
       },
   });
@@ -1392,13 +1462,37 @@ void ConfigureAddon() {
         .label = "Anti-Aliasing (Experimental)",
         .section = AA_SECTION,
         .tooltip = "NVIDIA DLAA, AMD FSR or Intel XeSS at native resolution instead of the game's anti-aliasing\n"
-                   "(it sets the in-game anti-aliasing to 1x). Needs the full download. Restart after changing this setting.",
+                   "(it sets the in-game anti-aliasing to 1x). Needs the full download and the in-game HDR setting on.\n"
+                   "Restart after changing this setting.",
         .labels = {"Game's", "DLAA", "FSR Native AA", "XeSS Native AA"},
         .is_global = true,
         .is_visible = [] { return twattila::dlaa_bridge::OnNvidia(); },
     };
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
     settings.push_back(setting);
+    auto* dlss_preset = new renodx::utils::settings::Setting{
+        .key = "RuseDlssPreset",
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = 2.f,
+        .label = "DLSS Preset",
+        .section = AA_SECTION,
+        .tooltip = "NVIDIA's models: K the first transformer, M the second, L the sharpest (default).\n"
+                   "NVIDIA's: its own choice for DLAA (K).",
+        .labels = {"K", "M", "L", "NVIDIA's"},
+        .is_global = true,
+        .is_enabled = [] {
+          return ruse::bridge::state.enabled && ruse::bridge::state.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS;
+        },
+        .is_visible = [] { return twattila::dlaa_bridge::OnNvidia(); },
+    };
+    const auto take_preset = [](float value) {
+      ruse::bridge::state.dlss_preset = std::array<uint32_t, 4>{
+          twattila::upscaler_feed::PRESET_K, twattila::upscaler_feed::PRESET_M, twattila::upscaler_feed::PRESET_L,
+          twattila::upscaler_feed::PRESET_DEFAULT}[std::clamp(static_cast<int>(value), 0, 3)];
+    };
+    dlss_preset->on_change_value = [take_preset](float, float value) { take_preset(value); };
+    renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, dlss_preset);
+    take_preset(dlss_preset->GetValue());
     // Off NVIDIA's GPUs the list without DLAA (Attila's): the slider's places past Game's are one lower than the values.
     settings.push_back(new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::CUSTOM,
@@ -1418,18 +1512,34 @@ void ConfigureAddon() {
         },
         .is_visible = [] { return !twattila::dlaa_bridge::OnNvidia(); },
     });
+    settings.push_back(dlss_preset);
     // The game's MSAA off under ours (Option.ini MainRTAA: RUSE.exe's anti-aliasing list at rva 0x1083AFC pairs 1, 2, 4,
     // 8, 8.5, 16, 16.5 with "1x", "2x", "4x", "8x CSAA", "8x MSAA", "16x CSAA", "16x MSAA"), for the game's next start
     // (it reads the file before its device); its value back with Game's.
-    // With it the shadow map's size (ShadowMapReplaced): every row's value.
     setting->on_change_value = [](float, float) { ApplyGameOptions(); };
     game_options.emplace_back(setting, GameOption{.option_keys = {"MainRTAA"}, .values = {1.f, 1.f, 1.f}, .needs_helper = true});
+    settings.push_back(new renodx::utils::settings::Setting{
+        .value_type = renodx::utils::settings::SettingValueType::TEXT,
+        .label = "No anti-aliasing and no ray tracing now: turn on the in-game HDR setting.",
+        .section = AA_SECTION,
+        .tint = 0xFF5050,
+        .is_visible = [] { return ruse::bridge::state.enabled && ruse::bridge::state.frames_without_bloom >= 60; },
+    });
     settings.push_back(new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
         .label = "The in-game anti-aliasing was on at this start (now 1x): restart the game.",
         .section = AA_SECTION,
         .tint = 0xFF5050,
         .is_visible = [] { return ruse::bridge::state.enabled && ruse::bridge::state.game_samples != 0; },
+    });
+    settings.push_back(new renodx::utils::settings::Setting{
+        .value_type = renodx::utils::settings::SettingValueType::TEXT,
+        .label = "The in-game anti-aliasing is on: set it to 1x and restart the game for the ambient occlusion.",
+        .section = AO_SECTION,
+        .tint = 0xFF5050,
+        .is_visible = [] {
+          return ruse::ray_tracing::state.vbao && !ruse::bridge::state.enabled && ruse::bridge::state.game_samples != 0;
+        },
     });
     const int choice = static_cast<int>(setting->GetValue());
     ruse::bridge::state.enabled = choice != 0 && twattila::dlaa_bridge::HelperInstalled();
@@ -1588,7 +1698,6 @@ void ConfigureAddon() {
         .is_global = true,
     };
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
-    setting->on_change_value = [](float, float) { ApplyGameOptions(); };  // the shadow map's size (ShadowMapReplaced)
     settings.push_back(setting);
     // The rays trace the scene the replay captured, in the helper the anti-aliasing starts.
     ruse::ray_tracing::state.ground = ruse::bridge::state.enabled && setting->GetValue() != 0.f;
@@ -1610,7 +1719,6 @@ void ConfigureAddon() {
         .is_global = true,
     };
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
-    setting->on_change_value = [](float, float) { ApplyGameOptions(); };  // the shadow map's size (ShadowMapReplaced)
     settings.push_back(setting);
     // The object shaders with the rays' visibility in place of their shadow-map factor (each proved the game's with its
     // alpha at 0, and free of the shadow map at 1).
@@ -1629,11 +1737,10 @@ void ConfigureAddon() {
       .default_value = 0.f,
       .label = "Rays Replace Shadow Maps (Experimental)",
       .section = SHADOWS_SECTION,
-      .tooltip = "On: the ray-traced shadows alone, in place of the game's shadow maps (their pass skipped: less GPU time;\n"
-                 "a smaller shadow map from the next start: less video memory).\n"
+      .tooltip = "On: the ray-traced shadows in place of the game's shadow maps (less GPU time).\n"
+                 "The game's shadow maps still draw the forests' shadows.\n"
                  "Off: both, the darker of the two (no shadow of the game's is lost).",
       .is_enabled = [] { return ruse::ray_tracing::state.ground; },
-      .on_change_value = [](float, float) { ApplyGameOptions(); },
   });
   // The map table: over this eye height the game's shadows (ATN reads the table's height from ReShade.log).
   settings.push_back(new renodx::utils::settings::Setting{
@@ -1671,7 +1778,7 @@ void ConfigureAddon() {
       .is_enabled = [] { return ruse::ray_tracing::Shading(); },
   });
   // Attila's row (live): the helper leaves out the moving replayed draws (the replay's compact ones, rt_core's units)
-  // past the range (metres: ray_tracing.hpp HELPER_METRES).
+  // past the range (metres: bridge.hpp HELPER_METRES).
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "RayTracedUnitsRange",
       .binding = &ruse::ray_tracing::state.units_range,
@@ -1683,6 +1790,19 @@ void ConfigureAddon() {
       .min = 0.f,
       .max = 600.f,
       .format = "%.0f m",
+      .is_enabled = [] { return ruse::ray_tracing::state.ground; },
+  });
+  // The other games' row (live). The rays need the helper's anti-aliasing, whose set NRD uses; no Ray Reconstruction here.
+  settings.push_back(new renodx::utils::settings::Setting{
+      .key = "RayTracingDenoiser",
+      .binding = &ruse::ray_tracing::state.denoiser,
+      .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+      .default_value = 1.f,
+      .label = "Ray Tracing Denoiser (Experimental)",
+      .section = RAYS_SECTION,
+      .tooltip = "Cleans the ray-traced shadows, ambient occlusion, light bounce and reflections.\n"
+                 "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory.",
+      .labels = {"Built-in", "NRD"},
       .is_enabled = [] { return ruse::ray_tracing::state.ground; },
   });
   {
@@ -1699,6 +1819,19 @@ void ConfigureAddon() {
     };
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
     settings.push_back(setting);
+    settings.push_back(new renodx::utils::settings::Setting{
+        .key = "RayTracedAORange",
+        .binding = &ruse::ray_tracing::state.ambient_range,
+        .default_value = ruse::ray_tracing::AMBIENT_RANGE_DEFAULT,
+        .label = "Ray-Traced AO Range (Experimental)",
+        .section = AO_SECTION,
+        .tooltip = "How far its rays look for something in the way.",
+        .min = 0.5f,
+        // NVIDIA's slider's top, the helper's clamp [NV: RTXPT 1.9.0 IntroSample/IntroSampleUI.cpp:405].
+        .max = 200.f,
+        .format = "%.1f m",
+        .is_enabled = [] { return ruse::ray_tracing::state.ambient; },
+    });
     // The terrain shaders with the rays' occlusion in their ambient (each proved the game's with it at 1).
     ruse::ray_tracing::state.ambient = ruse::ray_tracing::state.ground && setting->GetValue() != 0.f;
     if (ruse::ray_tracing::state.ambient) {
@@ -1760,9 +1893,12 @@ void ConfigureAddon() {
       .default_value = 0.f,
       .label = "Exact Depth Samples (Experimental)",
       .section = AO_SECTION,
-      .tooltip = "Each ground sample takes the depth at its own spot between pixels (also the screen-space light bounce):\n"
-                 "open ground seen at a low angle no longer shades itself. Off: the nearest pixel's depth.",
-      .is_enabled = [] { return ruse::ray_tracing::state.vbao || ruse::ray_tracing::state.bounce; },
+      .tooltip = "Each ground sample takes the depth at its own spot between pixels:\n"
+                 "open ground seen at a low angle no longer shades itself. Off: the nearest pixel's depth.\n"
+                 "Always on with the Screen-Space Ground Light Bounce.",
+      .is_enabled = [] {
+        return ruse::ray_tracing::state.vbao && (!ruse::ray_tracing::state.bounce || ruse::ray_tracing::state.traced_bounce != 0);
+      },
   });
   {
     auto* setting = new renodx::utils::settings::Setting{
@@ -1870,11 +2006,11 @@ void ConfigureAddon() {
                    .default_value = 0.f,
                    .label = "Shadow Map Size",
                    .section = GRAPHICS_2_SECTION,
-                   .tooltip = "Sharper sun shadows. More video memory.\n1024 while Rays Replace Shadow Maps is on.",
+                   .tooltip = "Sharper sun shadows. More video memory.",
                    .labels = {"Game's", "4096", "8192"},
                    .is_global = true,
                },
-               GameOption{.option_keys = {"ShadowRTSize"}, .values = {4096.f, 8192.f}, .replaced = ShadowMapReplaced, .replacement = 1024.f},
+               GameOption{.option_keys = {"ShadowRTSize"}, .values = {4096.f, 8192.f}},
            },
            std::pair{
                new renodx::utils::settings::Setting{
@@ -2113,8 +2249,6 @@ bool AttachAddon() {
   // Frame generation (the helper presents; the HUD-less image through the proxy's swap chain shader, the frame's
   // controls at b13) with the bridge; Reflex on the proxy's presents.
   if (ruse::bridge::state.enabled) {
-    // A world unit is a centimetre (ray_tracing.hpp HELPER_METRES): FSR's depth thresholds are metres.
-    twattila::dlaa_bridge::bridge.metres_per_unit = static_cast<float>(ruse::ray_tracing::HELPER_METRES);
     reshade::register_event<reshade::addon_event::draw>(OnBridgeDraw);
     twattila::frame_generation::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &frame_injection,
                                         sizeof(frame_injection), __fg_hdr10);

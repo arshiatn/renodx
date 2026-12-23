@@ -1,6 +1,6 @@
 // R-1994 A1 (d_r1994_rtao_1217 rev 2.3: 4.2 step 0, S5, S6; 9 G-1): anti_aliasing.hpp's kept G-buffer, the guides at the
 // trace point (TraceGuides), the sun light draws' write after it, G-1, and dlaa_bridge TraceScene leaving rt_guides as it
-// was. On WARP (run.ps1 -Warp) or the GPU (a shared ticket of tools\tw's GPU lock) at 3840 x 2160: the real
+// was. On the GPU (a shared ticket of tools\tw's GPU lock) at 3840 x 2160: the real
 // anti_aliasing Update / OnSunDraw / OnCopyResource / TraceGuides / ArmGuidesCheck and dlaa_bridge TraceScene over a mock
 // command list, the bridge's guides as plain textures and a fake helper thread. run.ps1 builds it twice: this tree
 // (TW_TRACE_GUIDES_NEW: every part) and the base's src (634f4893e: part T5 alone). Bars set before any data (12-18 09:4x):
@@ -43,6 +43,9 @@
 // R1 (R-1994 H1 read MUST-1): a TraceScene request leaves rt_guides as it was (0 and 1: Coloured Shadows read the last
 //    bounce / reflections request's value) and carries RT_SCENE_AO_HALF | RT_SCENE_AO_GUIDES in rt_scene_flags as sent
 //    (run.ps1's static bar: rt_core sets RT_SCENE_AO_GUIDES only with Half and this frame's guides).
+// N1 (12-23) the session's first 3D frame, before anything prepared anti_aliasing's device: a sun light draw the Light Bounce's
+//    composite takes writes that frame's lighting models (material_id.hpp) with the game's device; one it does not take
+//    writes none.
 // tests.exe [control]: the exit code is the failures' count (0: all passed).
 #include <windows.h>
 
@@ -341,6 +344,27 @@ int main(int argc, char** argv) {
   };
   const aa::Settings dlaa = {.method = aa::Method::DLAA};
   present(dlaa);
+#ifdef TW_TRACE_GUIDES_NEW
+  // N1.
+  CHECK("N1", runtime.objects.device == nullptr);
+  sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+  CHECK("N1", twattila::material_id::View() == nullptr);
+  present(dlaa);
+  auto& takes_runs = twattila::light_bounce::internal::takes_runs;
+  takes_runs.store(true);
+  // A null device ends the program there: named, so that run.ps1 reads which bar it was.
+  const auto stop_filter = SetUnhandledExceptionFilter([](EXCEPTION_POINTERS*) -> LONG {
+    std::printf("FAIL N1 line %d: the program stopped at the first frame's sun draw\n", __LINE__);
+    std::fflush(stdout);
+    TerminateProcess(GetCurrentProcess(), 1);
+    return EXCEPTION_EXECUTE_HANDLER;
+  });
+  sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+  SetUnhandledExceptionFilter(stop_filter);
+  takes_runs.store(false);
+  CHECK("N1", runtime.objects.device == nullptr && twattila::material_id::View() != nullptr);
+  present(dlaa);
+#endif
   if (!aa::internal::PrepareDevice(device.Get())) {
     std::printf("FAIL setup: anti_aliasing's objects\n");
     return 1;
@@ -649,7 +673,7 @@ int main(int argc, char** argv) {
       for (const uint32_t flags : {0u, HALF_FLAGS}) {
         shared.rt_guides = before;
         const bool answered = bridge_ns::TraceScene(context.Get(), {.scene_flags = flags});
-        CHECK("R1", answered && shared.rt_guides == before && shared.rt_scene_flags == flags);
+        CHECK("R1", answered && shared.rt_guides == before && shared.rt_scene_flags == (flags | bridge_ns::RT_SCENE_JITTER));  // TraceScene's own
         std::printf("  R1 rt_guides before %u, scene flags 0x%X: rt_guides %u, rt_scene_flags 0x%X (answered %d)\n", before, flags,
                     shared.rt_guides, shared.rt_scene_flags, answered ? 1 : 0);
       }

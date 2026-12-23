@@ -31,11 +31,15 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     return;
   }
   const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
-  const float3 position = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
-                                          query.CommittedObjectToWorld3x4(), ray.Direction).position;
+  const SurfacePoint surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
+                                                     query.CommittedObjectToWorld3x4(), ray.Direction);
+  const float3 position = surface_point.position;
   picture_positions[pixel] = float4(position, distance(position, Camera()));
   // The place on its object: the picture's objects are moved, never turned.
   const float3 place = position - mul(query.CommittedObjectToWorld3x4(), float4(0.f, 0.f, 0.f, 1.f));
+#if defined(PICTURE_FLAT)
+  picture_normals[pixel] = float4(surface_point.face_normal, 0.f);
+#else
   // Tilted like a normal map's, up to ~17 degrees.
 #if defined(PICTURE_OBJECT_NORMALS)
   const float3 bumps = place;  // they move with their object
@@ -44,17 +48,28 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #endif
   picture_normals[pixel] = float4(normalize(HitNormal(record_index, query.CommittedPrimitiveIndex(), ray.Direction, query.CommittedObjectToWorld3x4())
                                             + 0.2f * sin(bumps.yzx * float3(7.f, 5.f, 3.f) + bumps.zxy)), 0.f);
+#endif
   // A colour a 2 m tile of the object, one tile in 16 without any, one in 16 darker than PtBaseColour's least.
   const uint3 tile = uint3(int3(floor(place * 0.5f + 0.01f)) + 1024);
+#if !defined(PICTURE_ONE_MATERIAL)
   const uint number = (tile.x * 73u ^ tile.y * 151u ^ tile.z * 283u) & 15u;
+#else
+  const uint number = 13u;
+#endif
   const float3 colour = (number == 0u) ? 0.f : (number == 1u) ? 3.f / 255.f : float3((uint3(number, number * 7u, number * 13u) & 15u) * 16u + 15u) / 255.f;
   picture_albedo[pixel] = float4(colour, 1.f);
+#if defined(PICTURE_ONE_COLOUR)
+  picture_albedo[pixel] = 0.5f;  // with one roughness: NVIDIA's material test keeps no two pixels apart
+#endif
 #if defined(PICTURE_EVEN_HITS)
   // A path's hit past the screen's edge has the base colour of the edge's pixel (HitAlbedo), which changes with the camera:
   // every edge pixel the mean, the one of the hits on the screen.
   if (any(pixel == 0u) || any(pixel + 1u == uint2(width, height))) picture_albedo[pixel] = float4(light_kept[3].rgb, 1.f);
 #endif
   picture_roughness[pixel] = float(number * 16u + 15u) / 255.f;
+#if defined(PICTURE_ONE_COLOUR)
+  picture_roughness[pixel] = 0.5f;
+#endif
 #elif defined(PICTURE_PLANT)
   RTXDI_PTReservoir reservoir = RTXDI_EmptyPTReservoir();
   reservoir.weightSum = 1.f;

@@ -10,6 +10,10 @@
 //    buffer, a read-only map, every row off. A 256-byte buffer is PerView too. UpdateSubresource: the jittered camera
 //    uploaded instead (its last 16 bytes the game's), true returned; CONTROL: an orthographic one, false.
 // 3. The jitter: 0 unless DLAA ran the frame presented; then Halton (2, 3) over 8 frames, centred, all distinct.
+//    3b. A camera cut: told at the main view's first upload of a frame that jumped 60 m, kept for the frame, cleared at the
+//    present (CONTROLS: 0.1 m a frame, the frame after the jump, a jump after a frame without the view: none).
+//    3c. The textures' bias while results come: -1 under DLSS, -2 at Sharpest, 0 under XeSS, with the row off and without
+//    a result; the main view's depth takes it (CONTROLS: the shadow atlas' size, no depth).
 // 4. aa_dlaa_prepare / finish (TW_AA_FRAME_LINEAR: PPApplyLUT's input is the linear scene): a ground 15 m below the eye
 //    drawn with the jittered camera, the camera 0.3 m away the frame before: the camera's motion against the CPU's
 //    reprojection; the colour into BT.2020 as it is (CONTROL: not its square, Attila's 2.0 frame); finish(prepare) gives
@@ -22,7 +26,9 @@
 //    reading that AO texture gives 1 - visibility in alpha (CONTROL: the texture before the write gives the game's AO);
 //    rt_frame_sun takes PerFrame's column-major row 0 (CONTROL: its registers' first three floats point elsewhere).
 // 7. The overlays (decals, the ground's surfaces, water) left out of the rays' scene by their shipped pixel shaders'
-//    bytes (CONTROL: an opaque material's shader).
+//    bytes (CONTROL: an opaque material's shader). Walls that open around a hidden character and the terrain's paint layers
+//    (WHOLE_PIXEL_SHADERS, each a shipped pixel shader's CRC32) are taken into it whole, each draw anew (CONTROLS: without
+//    their note rt_core's test leaves every one out; a surface stays out, a cut-out at t0 (0x197366AF) stays cut out).
 // 8. Skip the Game's Shadow Maps: the draws into the cascades' atlas (learned at the replaced mask's draw) skipped under
 //    the rays' sun (CONTROLS: another depth target, the row off, no trace this frame).
 // 9. Path-Traced Ambient and Global Illumination against the game's DeferredSky (0x518005B9, the census's bytes): the
@@ -31,10 +37,11 @@
 //    game's draw with the black cube gives no diffuse and the same specular bit for bit, its own cube bound again after
 //    (CONTROL: Path-Traced Ambient off, the game's diffuse); rt_bounce_apply adds the resolved light times the game's own
 //    diffuse factor (its o1 under a white cube: 0 on the sky and unlit pixels) and the strength, alpha kept, its
-//    neighbours weighed in the world normal's plane (CONTROL: the view's rows transposed); the sun at the lighting's
+//    neighbours weighed in the world normal's plane (CONTROL: the view's rows transposed), under a denoiser its own texel
+//    alone at Full (CONTROL: the 3 x 3 gather is another picture) and the gather at Half; the sun at the lighting's
 //    display-size target (CONTROL: another size, nothing written); the G-buffer guides at the lighting draw: its diffuse
 //    and specular colours the game's own o1 / o0 under white cubes (a per-pixel camera ray, a LUT ramp), the world normal
-//    and roughness it lights with, none on the sky / unlit, once a frame (CONTROLS: F0 without the LUT, the rotation
+//    and roughness it lights with, NVIDIA's on the sky (diffuse 0.5, the rest 0), none (roughness 1) on unlit, once a frame (CONTROLS: F0 without the LUT, the rotation
 //    instead of its transpose); the rays' reflections over the game's own IBL specular (o0) at the lighting draw: met
 //    everywhere at the game's light gives o0 again, a share a of light 2 gives o0 x (1 + a), share 0 leaves it bit for
 //    bit, Specular Occlusion alone dims it by the open share (CONTROL: the rotation transposed); DeferredSSR not drawn and
@@ -57,28 +64,49 @@
 //    ue_sss_setup) on that scene's device depth, PerView and PerFrame's sun: the sun behind the wall shadows the ground
 //    by it in the mask, multiplied into the game's mask (half lit keeps half) (CONTROLS: the sun behind the camera
 //    shadows nothing there, Bend off leaves the mask alone).
+// 13. Through OnApplyLut and LightBounce, a helper of the test's own answering the bridge: the upscaler is told to start its
+//    history again on the frame the camera jumped 60 m (CONTROLS: the first frame, a still camera, the frame after); NRD's
+//    bounce goes on screen as it is (CONTROL: without NRD the average of two frames). The colour DLSS gets: the scene's
+//    light as it is for every preset and Ray Reconstruction, its square root only for L and M with DLSS Square Root on.
+// 14. Bloom (bloom.hpp and bloom00): the row multiplies the glow once, in the chain's last draw, onto that chain's scene
+//    (CONTROLS: another chain's scene, the row in every pass).
+// 15. Fog (fog.hpp): the row in the game's PerFrame upload, read by the game's DeferredFog (0xBEB56048) and a particle's
+//    vertex shader (0xD25E3352): 1 - strength x (1 - the game's term) in both (CONTROLS: the game's numbers, the row at 1,
+//    another buffer).
+// 16. In-game Shadows or SSAO off (OnLighting, game_switches.hpp): the game's ClusteredLightingWithSSAO (0xA6E6A660) with its
+//    switches off and nothing at t8 / t9 gives the light of the same pass handed the rays' sun and AO with its switches on,
+//    the sky's light times the AO where PPApplyAO wasn't drawn; each alone; its b0, t8 and t9 bound again (CONTROLS: the
+//    pass without the fix, a level without sun shadows and AO of its own, the rows off).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <mutex>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
 #include "../tw_tiles.hpp"
+#include "src/games/divinity2originalsindefinitive/bloom.hpp"
 #include "src/games/divinity2originalsindefinitive/dlaa.hpp"
+#include "src/games/divinity2originalsindefinitive/fog.hpp"
 #include "src/games/divinity2originalsindefinitive/ray_tracing.hpp"
 #include "src/games/divinity2originalsindefinitive/screen_space.hpp"
+#include "src/games/divinity2originalsindefinitive/shared.h"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
 // utils/settings.hpp's (the graphics page's modules through dlaa.hpp)
@@ -170,6 +198,25 @@ static std::array<double, 4> Apply(const Matrix& m, const std::array<double, 4>&
 
 static mock::Device mock_device;
 static mock::CommandList mock_list;
+
+// The queue a present comes with: its device and immediate command list the mocks'.
+struct TestQueue : reshade::api::command_queue {
+  uint64_t get_native() const override { return mock_list.get_native(); }
+  void get_private_data(const uint8_t[16], uint64_t* data) const override { *data = 0; }
+  void set_private_data(const uint8_t[16], const uint64_t) override {}
+  reshade::api::device* get_device() override { return &mock_device; }
+  reshade::api::command_queue_type get_type() const override { return reshade::api::command_queue_type::graphics; }
+  void wait_idle() const override {}
+  void flush_immediate_command_list() const override {}
+  reshade::api::command_list* get_immediate_command_list() override { return &mock_list; }
+  void begin_debug_event(const char*, const float[4]) override {}
+  void end_debug_event() override {}
+  void insert_debug_marker(const char*, const float[4]) override {}
+  bool wait(reshade::api::fence, uint64_t) override { return false; }
+  bool signal(reshade::api::fence, uint64_t) override { return false; }
+  uint64_t get_timestamp_frequency() const override { return 0; }
+};
+static TestQueue test_queue;
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 
@@ -336,6 +383,13 @@ static WallScene BuildWallScene(const Matrix& to_world, UINT width, UINT height)
   return scene;
 }
 
+// Each part's line in the log; a PASS needs all of them.
+static int parts = 0;
+static void begin_part(int number) {
+  std::printf("== part %d\n", number);
+  CHECK(number == ++parts);
+}
+
 int main(int argc, char** argv) {
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                       context.GetAddressOf())));
@@ -350,6 +404,7 @@ int main(int argc, char** argv) {
   const auto camera_buffer = MakeBuffer(240, D3D11_USAGE_DYNAMIC);
 
   // 1. The main camera.
+  begin_part(1);
   {
     PerView upload = CITY;
     state.camera = {};
@@ -402,6 +457,7 @@ int main(int argc, char** argv) {
   }
 
   // 2. Left alone.
+  begin_part(2);
   PerView orthographic = CITY;  // a shadow cascade's: its projection's row 3 is 0, 0, 0, 1
   {
     const auto unchanged = [&](PerView upload, const char* what) {
@@ -477,21 +533,22 @@ int main(int argc, char** argv) {
   }
 
   // 3. The jitter.
+  begin_part(3);
   {
     state.evaluated_frame = 0;
-    dlaa::internal::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+    dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
     CHECK(state.jitter[0] == 0.f && state.jitter[1] == 0.f);
     std::vector<std::array<float, 2>> seen;
     for (int frame = 0; frame < 8; ++frame) {
       state.evaluated_frame = state.frame;
-      dlaa::internal::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+      dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
       CHECK(std::abs(state.jitter[0]) < 0.5f && std::abs(state.jitter[1]) < 0.5f);
       CHECK(std::ranges::find(seen, state.jitter) == seen.end());
       seen.push_back(state.jitter);
     }
     // Ray Reconstruction off: the 9th position is the 1st again (8 phases).
     state.evaluated_frame = state.frame;
-    dlaa::internal::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+    dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
     CHECK(state.jitter == seen[0]);
     // X35: Ray Reconstruction with the rays: 32 distinct positions, the 33rd the 1st again (RRG 3.6); CONTROL: the 8
     // phases before X35 repeat at the 9th.
@@ -501,7 +558,7 @@ int main(int argc, char** argv) {
       std::vector<std::array<float, 2>> reconstructed;
       for (int frame = 0; frame <= 32; ++frame) {
         state.evaluated_frame = state.frame;
-        dlaa::internal::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+        dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
         reconstructed.push_back(state.jitter);
       }
       CHECK(reconstructed[32] == reconstructed[0]);
@@ -512,13 +569,85 @@ int main(int argc, char** argv) {
     }
     dlaa::sliders.method = 0.f;
     state.evaluated_frame = state.frame;
-    dlaa::internal::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+    dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
     CHECK(state.jitter[0] == 0.f && state.jitter[1] == 0.f);
     dlaa::sliders.method = 5.f;
   }
 
+  // The main camera `metres` along x from CITY's, uploaded; whether the frame is a cut (3b and 13).
+  const auto upload_moved = [&](float metres) {
+    PerView moved = CITY;
+    moved[48] += metres;
+    for (int row = 0; row < 3; ++row) moved[(row * 4) + 3] -= CITY[row * 4] * metres;
+    const Matrix moved_vp = Multiply(Rows(moved.data() + 16), Rows(moved.data()));
+    for (int index = 0; index < 16; ++index) moved[32 + index] = static_cast<float>(moved_vp[index]);
+    Sleep(10);
+    Upload(camera_buffer.Get(), &moved);
+    CHECK(state.camera.frame == state.frame);
+    return twattila::camera_cut::frame_cut.load();
+  };
+
+  // 3b. The camera cut.
+  {
+    const auto& cut = twattila::camera_cut::frame_cut;
+    const auto next_frame = [&] { dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr); };
+    next_frame();
+    next_frame();
+    const bool from_rest = upload_moved(0.f);
+    next_frame();
+    const bool walked = upload_moved(.1f);
+    next_frame();
+    const bool jumped = upload_moved(60.f);
+    const bool kept = upload_moved(60.f);
+    next_frame();
+    const bool cleared = !cut.load();
+    const bool after = upload_moved(60.1f);
+    next_frame();
+    next_frame();
+    const bool gap = upload_moved(0.f);
+    std::printf("camera cut: a 60 m jump %d, for the whole frame %d, cleared at the present %d; CONTROLS from rest %d, 0.1 m %d, the frame after %d, "
+                "over a gap %d\n",
+                jumped, kept, cleared, from_rest, walked, after, gap);
+    CHECK(jumped && kept && cleared);
+    CHECK(!from_rest && !walked && !after && !gap);
+  }
+
+  // 3c. The textures' bias.
+  {
+    const auto bias_after = [&](float method, float choice, bool resulted) {
+      dlaa::sliders.method = method;
+      dlaa::sliders.texture_lod_bias = choice;
+      state.evaluated_frame = resulted ? state.frame : 0;
+      dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
+      return twattila::texture_lod_bias::Bias();
+    };
+    CHECK(bias_after(7.f, 2.f, true) == 0.f);
+    CHECK(bias_after(5.f, 3.f, true) == -2.f);
+    CHECK(bias_after(5.f, 0.f, true) == 0.f);
+    CHECK(bias_after(5.f, 2.f, false) == 0.f);
+    CHECK(bias_after(5.f, 2.f, true) == -1.f);
+    const auto bound = [&](UINT width, UINT height) {
+      ComPtr<ID3D11DepthStencilView> view;
+      if (width != 0) {
+        const auto depth_texture = MakeTexture(width, height, DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_BIND_DEPTH_STENCIL);
+        REQUIRE(SUCCEEDED(device->CreateDepthStencilView(depth_texture.Get(), nullptr, view.GetAddressOf())));
+      }
+      dlaa::internal::OnBindTargets(&mock_list, 0, nullptr, {reinterpret_cast<uint64_t>(view.Get())});
+      return dlaa::internal::scene_bound.load();
+    };
+    const bool main_view = bound(WIDTH, HEIGHT);
+    const bool atlas = bound(4096, 4096);
+    const bool none = bound(0, 0);
+    std::printf("texture LOD bias: DLSS -1, Sharpest -2, XeSS 0; the main view's depth %d; CONTROLS the shadow atlas %d, no depth %d\n", main_view, atlas, none);
+    CHECK(main_view && !atlas && !none);
+    state.evaluated_frame = 0;
+    dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
+    CHECK(twattila::texture_lod_bias::Bias() == 0.f);
+  }
+
   // 4. The shaders: a ground 15 m below the eye drawn with the jittered camera (points past it or past 90 m: 90 m along
   // the ray; the far plane is 100 m), the camera 0.3 m away the frame before.
+  begin_part(4);
   state.jitter = jitter;
   PerView upload = CITY;
   Upload(camera_buffer.Get(), &upload);
@@ -697,6 +826,7 @@ int main(int argc, char** argv) {
   CHECK(std::ranges::all_of(reset_motion, [](const std::array<float, 2>& value) { return value[0] == 0.f && value[1] == 0.f; }));
 
   // 5. The game's SMAA and FXAA under DLAA.
+  begin_part(5);
   {
     const auto target = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
     const auto other = MakeTexture(WIDTH * 2, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
@@ -745,6 +875,7 @@ int main(int argc, char** argv) {
   }
 
   // 6. Ray tracing's writes.
+  begin_part(6);
   {
     REQUIRE(rays::internal::MakeObjects(device.Get()));
     std::vector<uint8_t> visibility(static_cast<size_t>(WIDTH) * HEIGHT);
@@ -857,6 +988,7 @@ int main(int argc, char** argv) {
   // 7. The overlays left out of the rays' scene: every OVERLAY_PIXEL_SHADERS hash is a shipped pixel shader whose bytes'
   //    CRC32 it is; the game's surface (RS3_Surface_Source3, 141 of the city's G-buffer draws) and decal shaders made on
   //    the device are noted by init_pipeline and let go by destroy_pipeline (CONTROL: Base_GM_PBR's, an opaque wall's, not noted).
+  begin_part(7);
   {
     const std::string census = std::string(argv[1]).substr(0, std::string(argv[1]).find_last_of("\\/") + 1);
     const auto read = [&](uint32_t hash) {
@@ -897,11 +1029,80 @@ int main(int argc, char** argv) {
     CHECK(shipped == static_cast<int>(rays::internal::OVERLAY_PIXEL_SHADERS.size()));
     CHECK(surface_noted && decal_noted && surface_let_go);
     CHECK(!wall_noted);
+
+    // Through SceneDraw with the G-buffer bound, rt_core's own test told of each shader as in the game.
+    namespace core = twattila::rt_scene::internal;
+    const auto kept_host = core::host;
+    const bool kept_clip = core::clip_captures;
+    const bool kept_world = core::world_captures;
+    const auto kept_scene = core::scene_shaders;
+    const float kept_cutoff = core::leaf_cutoff;
+    auto& scene_size = dlaa::internal::state.depth_size;
+    const auto kept_size = scene_size;
+    twattila::rt_scene::InstallReplayedScene(rays::HOST);
+    scene_size = {WIDTH, HEIGHT};
+    std::array<ComPtr<ID3D11RenderTargetView>, 4> gbuffer;
+    std::array<ID3D11RenderTargetView*, 4> gbuffer_views = {};
+    for (size_t i = 0; i < gbuffer.size(); ++i) {
+      gbuffer[i] = Rtv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET).Get());
+      gbuffer_views[i] = gbuffer[i].Get();
+    }
+    ComPtr<ID3D11DepthStencilView> scene_depth;
+    REQUIRE(SUCCEEDED(device->CreateDepthStencilView(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_BIND_DEPTH_STENCIL).Get(), nullptr,
+                                                     scene_depth.GetAddressOf())));
+    context->OMSetRenderTargets(4, gbuffer_views.data(), scene_depth.Get());
+    struct Drawn {
+      bool in = false;
+      bool without_note = false;
+      twattila::rt_scene::SceneShader shader;
+    };
+    const auto drawn = [&](uint32_t hash) {
+      const auto shader = made(hash);
+      REQUIRE(shader);
+      const auto code = read(hash);
+      const reshade::api::shader_desc desc = {.code = code.data(), .code_size = code.size()};
+      const reshade::api::pipeline_subobject subobject = {.type = reshade::api::pipeline_subobject_type::pixel_shader, .count = 1, .data = const_cast<reshade::api::shader_desc*>(&desc)};
+      core::OnInitPipeline(&mock_device, {}, 1, &subobject, {reinterpret_cast<uint64_t>(shader.Get())});
+      context->PSSetShader(shader.Get(), nullptr, 0);
+      Drawn result;
+      result.in = rays::internal::SceneDraw(context.Get(), &result.shader);
+      rays::internal::OnDestroyPipeline(&mock_device, {reinterpret_cast<uint64_t>(shader.Get())});
+      twattila::rt_scene::SceneShader unnoted;
+      result.without_note = rays::internal::SceneDraw(context.Get(), &unnoted) && !unnoted.foliage;
+      context->PSSetShader(nullptr, nullptr, 0);
+      return result;
+    };
+    size_t whole = 0;
+    size_t whole_without_note = 0;
+    for (const uint32_t hash : rays::internal::WHOLE_PIXEL_SHADERS) {
+      const auto code = read(hash);
+      CHECK(!code.empty() && renodx::utils::hash::ComputeCRC32(code.data(), code.size()) == hash);
+      const Drawn draw = drawn(hash);
+      whole += (draw.in && !draw.shader.foliage && draw.shader.dynamic && draw.shader.every_draw) ? 1 : 0;
+      whole_without_note += draw.without_note ? 1 : 0;
+    }
+    const Drawn blood = drawn(0x77C8D237);
+    const Drawn cut_out = drawn(0x197366AF);
+    std::printf("whole for the rays: %zu of %zu walls and paint layers in the scene; CONTROLS whole without their note %zu, a surface %d, a cut-out at t0 %d (cut %d)\n",
+                whole, rays::internal::WHOLE_PIXEL_SHADERS.size(), whole_without_note, blood.in, cut_out.in, cut_out.shader.foliage);
+    CHECK(whole == rays::internal::WHOLE_PIXEL_SHADERS.size());
+    // rt_core's own reader gives the 24 walls whole; the six paint layers and the dissolving character need the list.
+    CHECK(whole_without_note == rays::internal::WHOLE_PIXEL_SHADERS.size() - 7);
+    CHECK(!blood.in);
+    CHECK(cut_out.in && cut_out.shader.foliage);
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    core::host = kept_host;
+    core::clip_captures = kept_clip;
+    core::world_captures = kept_world;
+    core::scene_shaders = kept_scene;
+    core::leaf_cutoff = kept_cutoff;
+    scene_size = kept_size;
   }
 
   // 8. Skip the Game's Shadow Maps: the mask's draw (the cascades' atlas at its t1) under the rays' sun writes the
   //    visibility and notes the atlas; then binding the atlas as the depth target skips the draws into it (an indirect
   //    dispatch not). CONTROLS: the scene's depth bound, the row off, no trace this frame: drawn.
+  begin_part(8);
   {
     auto& runtime = twattila::rt_scene::internal::runtime;
     auto& bridge = twattila::dlaa_bridge::bridge;
@@ -968,7 +1169,16 @@ int main(int argc, char** argv) {
     dlaa::rays = false;
   }
 
+  // A game shader's bytes from the census.
+  const auto game_code = [census = std::string(argv[1]).substr(0, std::string(argv[1]).find_last_of("\\/") + 1)](const std::string& name, uint32_t hash) {
+    std::ifstream file(census + name, std::ios::binary);
+    std::vector<uint8_t> code(std::istreambuf_iterator<char>(file), {});
+    REQUIRE(!code.empty() && renodx::utils::hash::ComputeCRC32(code.data(), code.size()) == hash);
+    return code;
+  };
+
   // 9. Path-Traced Ambient and Global Illumination against the game's DeferredSky.
+  begin_part(9);
   {
     auto& runtime = twattila::rt_scene::internal::runtime;
     auto& bridge = twattila::dlaa_bridge::bridge;
@@ -976,13 +1186,7 @@ int main(int argc, char** argv) {
     const auto& objects = ray_state.objects;
     dlaa::rays = true;
     state.depth_size = {WIDTH, HEIGHT};
-    const std::string census = std::string(argv[1]).substr(0, std::string(argv[1]).find_last_of("\\/") + 1);
-    std::vector<uint8_t> sky_code;
-    {
-      std::ifstream file(census + "0x518005B9.ps_5_0.cso", std::ios::binary);
-      sky_code.assign(std::istreambuf_iterator<char>(file), {});
-    }
-    REQUIRE(!sky_code.empty() && renodx::utils::hash::ComputeCRC32(sky_code.data(), sky_code.size()) == 0x518005B9);
+    const auto sky_code = game_code("0x518005B9.ps_5_0.cso", 0x518005B9);
     ComPtr<ID3D11PixelShader> sky;
     REQUIRE(SUCCEEDED(device->CreatePixelShader(sky_code.data(), sky_code.size(), nullptr, sky.GetAddressOf())));
     // The view's rotation (world to view, rows acting on column vectors): 45 degrees about x, then 30 about z. DeferredSky's
@@ -1269,8 +1473,8 @@ int main(int argc, char** argv) {
       std::array<float, 4> settings;
       std::array<float, 16> rows;
     };
-    const auto apply = [&](bool transposed) {
-      ApplyConstants constants = {.sizes = {WIDTH, HEIGHT, WIDTH, HEIGHT}, .settings = {STRENGTH, 1.f}};
+    const auto apply = [&](bool transposed, float denoised = 0.f, float scale = 1.f) {
+      ApplyConstants constants = {.sizes = {WIDTH, HEIGHT, WIDTH, HEIGHT}, .settings = {STRENGTH, scale, denoised}};
       for (int row = 0; row < 3; ++row) {
         for (int column = 0; column < 3; ++column) {
           constants.rows[(row * 4) + column] = static_cast<float>(transposed ? rotation[column][row] : rotation[row][column]);
@@ -1284,7 +1488,7 @@ int main(int argc, char** argv) {
                                  objects.add.Get());
       return ReadBack<Texel>(scene.Get(), WIDTH, HEIGHT);
     };
-    const auto compare = [&](const std::vector<Texel>& out, bool* alpha_kept) {
+    const auto compare = [&](const std::vector<Texel>& out, bool* alpha_kept, int reach = 1) {
       double worst = 0.;
       *alpha_kept = true;
       for (UINT y = 0; y < HEIGHT; ++y) {
@@ -1292,8 +1496,8 @@ int main(int argc, char** argv) {
           const size_t at = (static_cast<size_t>(y) * WIDTH) + x;
           std::array<double, 3> light = {};
           double weights = 0.;
-          for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
+          for (int dy = -reach; dy <= reach; ++dy) {
+            for (int dx = -reach; dx <= reach; ++dx) {
               const int tx = static_cast<int>(x) + dx;
               const int ty = static_cast<int>(y) + dy;
               if (tx < 0 || ty < 0 || tx >= static_cast<int>(WIDTH) || ty >= static_cast<int>(HEIGHT)) continue;
@@ -1325,6 +1529,20 @@ int main(int argc, char** argv) {
                 unlit, pixels, STRENGTH, apply_worst, (alpha_kept ? "kept" : "CHANGED"), transposed_worst);
     CHECK(apply_worst < 1e-4 && alpha_kept && unlit > pixels / 10);
     CHECK(transposed_worst > .05);
+    bool own_alpha = false;
+    const double own_worst = compare(apply(false, 1.f), &own_alpha, 0);
+    bool gathered_alpha = false;
+    const double gathered_worst = compare(apply(false), &gathered_alpha, 0);
+    std::printf("GI apply under a denoiser: the pixel's own texel within %.2e, alpha %s; CONTROL the gather: %.3f off\n", own_worst,
+                (own_alpha ? "kept" : "CHANGED"), gathered_worst);
+    CHECK(own_worst < 1e-4 && own_alpha);
+    CHECK(gathered_worst > .05);
+    const auto half_plain = apply(false, 0.f, 2.f);
+    const bool half_same = apply(false, 1.f, 2.f) == half_plain;
+    const bool full_same = apply(false, 1.f) == half_plain;
+    std::printf("GI apply at Half under a denoiser: the gather, %s; CONTROL Full's own texel: %s\n", (half_same ? "bit for bit" : "ANOTHER PICTURE"),
+                (full_same ? "THE SAME" : "another picture"));
+    CHECK(half_same && !full_same);
 
     // d. KeepSun at the lighting draw: its target the display's size (its t0 the 1 x 1 exposure); CONTROL: another size.
     std::array<float, 32> per_frame = {};
@@ -1437,10 +1655,19 @@ int main(int argc, char** argv) {
     double f0_worst = 0.;
     double turned_nearest = 1e30;
     bool unlit_zero = true;
+    bool sky_nvidia = true;
+    size_t sky_pixels = 0;
     size_t lit_pixels = 0;
     for (size_t at = 0; at < pixels; ++at) {
       const uint32_t bits = surface[at] >> 24;
       const bool lit = depth[at] != 1.f && ((bits >> 1) & 3u) != 1u;
+      if (depth[at] == 1.f) {
+        ++sky_pixels;
+        bool half = (diffuse_guide[at] >> 24) == 255u;
+        for (int channel = 0; channel < 3; ++channel) half = half && std::abs(unorm(diffuse_guide[at], channel) - .5) <= .6 / 255.;
+        sky_nvidia = sky_nvidia && half && (specular_guide[at] & 0xFFFFFFu) == 0u && roughness_guide[at] == 0u && normal_guide[at] == std::array<uint16_t, 4>{};
+        continue;
+      }
       if (!lit) {
         unlit_zero = unlit_zero && diffuse_guide[at] == 0u && specular_guide[at] == 0u && roughness_guide[at] == 255u
                      && normal_guide[at] == std::array<uint16_t, 4>{};
@@ -1472,11 +1699,11 @@ int main(int argc, char** argv) {
     lighting();
     const bool once = ReadBack<uint32_t>(bridge.diffuse_albedo.texture.Get(), WIDTH, HEIGHT)[0] == 0xFF0000FFu;
     std::printf("guides: %zu lit pixels; diffuse within %.4f of the game's o1, specular within %.4f of its o0 (a unorm step %.4f), normal within "
-                "%.2e, roughness within %.4f, sky / unlit %s, noted %d, once a frame %d; CONTROLS F0 without the LUT %.3f off at the worst, "
+                "%.2e, roughness within %.4f, unlit %s, NVIDIA's sky in %zu pixels %d, noted %d, once a frame %d; CONTROLS F0 without the LUT %.3f off at the worst, "
                 "the rotation instead of its transpose %.3f\n",
                 lit_pixels, guide_diffuse_worst, guide_specular_worst, 1. / 255., guide_normal_worst, guide_roughness_worst,
-                (unlit_zero ? "none" : "WRITTEN"), noted, once, f0_worst, turned_nearest);
-    CHECK(lit_pixels > pixels / 2 && unlit_zero && noted && once);
+                (unlit_zero ? "none" : "WRITTEN"), sky_pixels, sky_nvidia, noted, once, f0_worst, turned_nearest);
+    CHECK(lit_pixels > pixels / 2 && unlit_zero && sky_nvidia && sky_pixels > pixels / 20 && noted && once);
     // The diffuse guide is 8-bit: within 0.6 of a step (the 5090's rounding reaches 0.56).
     CHECK(guide_diffuse_worst <= .6 / 255. + 1e-4 && guide_specular_worst <= 1. / 255. && guide_normal_worst < 2e-3 && guide_roughness_worst <= .5 / 255. + 1e-6);
     CHECK(f0_worst > .05 && turned_nearest > .1);
@@ -1560,12 +1787,7 @@ int main(int argc, char** argv) {
     // g. DeferredSSR and DeferredSSRCombine (0x0FA22D5A, the census's bytes) under the rays' reflections: the march not
     //    drawn, the combine's scene into its target bit for bit in its place. CONTROLS: the game's combine changes the
     //    scene; Ray-Traced Reflections off: both the game's.
-    std::vector<uint8_t> combine_code;
-    {
-      std::ifstream file(census + "0x0FA22D5A.ps_5_0.cso", std::ios::binary);
-      combine_code.assign(std::istreambuf_iterator<char>(file), {});
-    }
-    REQUIRE(!combine_code.empty() && renodx::utils::hash::ComputeCRC32(combine_code.data(), combine_code.size()) == 0x0FA22D5A);
+    const auto combine_code = game_code("0x0FA22D5A.ps_5_0.cso", 0x0FA22D5A);
     ComPtr<ID3D11PixelShader> combine;
     REQUIRE(SUCCEEDED(device->CreatePixelShader(combine_code.data(), combine_code.size(), nullptr, combine.GetAddressOf())));
     std::vector<Texel> scene_texels(pixels);
@@ -1646,19 +1868,14 @@ int main(int argc, char** argv) {
   }
 
   // 10. GT-VBAO in the game's SSAO's place.
+  begin_part(10);
   {
     namespace screen = divinity2::screen_space;
     constexpr UINT AO_WIDTH = WIDTH;
     constexpr UINT AO_HEIGHT = HEIGHT;
     constexpr size_t AO_PIXELS = static_cast<size_t>(AO_WIDTH) * AO_HEIGHT;
-    const std::string census = std::string(argv[1]).substr(0, std::string(argv[1]).find_last_of("\\/") + 1);
     const auto game_shader = [&](const std::string& name, uint32_t hash) {
-      std::vector<uint8_t> code;
-      {
-        std::ifstream file(census + name, std::ios::binary);
-        code.assign(std::istreambuf_iterator<char>(file), {});
-      }
-      REQUIRE(!code.empty() && renodx::utils::hash::ComputeCRC32(code.data(), code.size()) == hash);
+      const auto code = game_code(name, hash);
       ComPtr<ID3D11PixelShader> shader;
       REQUIRE(SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf())));
       return shader;
@@ -1787,6 +2004,23 @@ int main(int argc, char** argv) {
     };
     rays::lighting_rows = {.ssao_radius = 2.f, .ssao_thickness = .1f, .ssao_quality = 1.f, .ssao_directions = 1.f};
     const AoRun ours = run_chain(normals.Get(), 1.f);
+    // The noise's frame: the main view's under an upscaler, 0 for a picture of another size (the inventory's portrait).
+    {
+      const auto kept_size = state.depth_size;
+      const float kept_method = std::exchange(dlaa::sliders.method, 5.f);
+      const uint64_t kept_frame = std::exchange(screen::internal::state.frame, 5);
+      state.depth_size = {AO_WIDTH, AO_HEIGHT};
+      run_chain(normals.Get(), 1.f);
+      const float main_noise = screen::internal::state.uploaded.frame;
+      state.depth_size = {AO_WIDTH / 2, AO_HEIGHT / 2};
+      run_chain(normals.Get(), 1.f);
+      const float portrait_noise = screen::internal::state.uploaded.frame;
+      std::printf("GT-VBAO's noise under an upscaler: frame %.0f in the main view, %.0f in another picture\n", main_noise, portrait_noise);
+      CHECK(main_noise == 5.f && portrait_noise == 0.f);
+      state.depth_size = kept_size;
+      dlaa::sliders.method = kept_method;
+      screen::internal::state.frame = kept_frame;
+    }
     const AoRun game = run_chain(normals.Get(), 0.f);
     const AoRun wrong_frame = run_chain(world_normals.Get(), 1.f);
     size_t depth_differs = 0;
@@ -1833,6 +2067,7 @@ int main(int argc, char** argv) {
   }
 
   // 11. GT-VBGI at ClusteredLightingWithSSAO's draw.
+  begin_part(11);
   {
     namespace screen = divinity2::screen_space;
     constexpr UINT GI_WIDTH = WIDTH;
@@ -2093,10 +2328,12 @@ int main(int argc, char** argv) {
     talesofarise::ue_light_bounce::Release(device.Get());
     screen::internal::state.device.Reset();
     screen::internal::state.bounce_view.Reset();
-    screen::internal::state.scene_views.clear();
+    screen::internal::state.scene.Reset();
+    screen::internal::state.scene_view.Reset();
   }
 
   // 12. Bend's screen-space shadows into the sun's mask.
+  begin_part(12);
   {
     namespace screen = divinity2::screen_space;
     constexpr UINT SSS_WIDTH = WIDTH;
@@ -2199,6 +2436,816 @@ int main(int argc, char** argv) {
     screen::internal::state.private_state.Reset();
   }
 
-  std::printf("%s: %d failure(s)\n", (failures == 0 ? "PASS" : "FAIL"), failures);
+  // 13. The upscaler's reset and the rays' bounce under NRD through the module's own passes, a helper of the test's own
+  // answering the bridge.
+  begin_part(13);
+  {
+    auto& bridge = twattila::dlaa_bridge::bridge;
+    auto& runtime = twattila::rt_scene::internal::runtime;
+    auto& ray_state = rays::internal::state;
+    static twattila::dlaa_bridge::Shared shared = {};
+    shared.ready = twattila::dlaa_bridge::READY_UP;
+    bridge.started = true;
+    bridge.failed = false;
+    bridge.shared = &shared;
+    bridge.request = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    bridge.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);  // never set: the helper never ends
+    REQUIRE(bridge.request != nullptr && bridge.done != nullptr && bridge.process != nullptr);
+    REQUIRE(SUCCEEDED(device.As(&bridge.device)));
+    REQUIRE(SUCCEEDED(bridge.device->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(bridge.fence.ReleaseAndGetAddressOf()))));
+    std::atomic<bool> stop = false;
+    std::thread helper([&] {
+      while (!stop.load()) {
+        if (WaitForSingleObject(bridge.request, 50) != WAIT_OBJECT_0) continue;
+        shared.evaluated = 1u;
+        shared.done_value = shared.value;  // no value of its own: every request waits for its answer
+        SetEvent(bridge.done);
+      }
+    });
+    constexpr UINT IN_AND_OUT = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    const auto shared_texture = [&](DXGI_FORMAT format) {
+      twattila::dlaa_bridge::Texture made = {.texture = MakeTexture(WIDTH, HEIGHT, format, IN_AND_OUT)};
+      made.srv = Srv(made.texture.Get());
+      made.uav = Uav(made.texture.Get());
+      return made;
+    };
+
+    // a. The upscaler: its history starts again on the frame the camera jumped (Shared::reset), goes on after it.
+    dlaa::sliders = {.method = 5.f};
+    dlaa::rays = false;
+    const auto aa = twattila::feature_settings::AaSettings(dlaa::sliders);
+    bridge.width = WIDTH;
+    bridge.height = HEIGHT;
+    bridge.guides = false;
+    bridge.ray_tracing = false;
+    bridge.reflections = false;
+    bridge.fg_format = twattila::frame_generation::Format();
+    bridge.fg_backend = aa.frame_backend;
+    bridge.upscaler = twattila::anti_aliasing::UpscalerOf(aa.method);
+    bridge.color = shared_texture(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    bridge.depth = shared_texture(DXGI_FORMAT_R32_FLOAT);
+    bridge.motion = shared_texture(DXGI_FORMAT_R16G16_FLOAT);
+    bridge.output = shared_texture(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const auto lut_input = shared_texture(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const auto lut_target = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R10G10B10A2_UNORM, D3D11_BIND_RENDER_TARGET);
+    const auto lut_rtv = Rtv(lut_target.Get());
+    const auto next_frame = [&] { dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr); };
+    const auto reset_sent = [&](float metres) {
+      next_frame();
+      upload_moved(metres);
+      state.depth = bridge.depth.srv;
+      state.depth_size = {WIDTH, HEIGHT};
+      state.depth_frame = state.frame;
+      context->OMSetRenderTargets(1, lut_rtv.GetAddressOf(), nullptr);
+      context->PSSetShaderResources(0, 1, lut_input.srv.GetAddressOf());
+      shared.reset = 7u;
+      dlaa::OnApplyLut(&mock_list);
+      dlaa::OnApplyLutDrawn(&mock_list);
+      ID3D11ShaderResourceView* no_view = nullptr;
+      context->PSSetShaderResources(0, 1, &no_view);
+      context->OMSetRenderTargets(0, nullptr, nullptr);
+      CHECK(state.evaluated_frame == state.frame);
+      return shared.reset;
+    };
+    state.evaluated_frame = 0;  // no upscaled frame before the first
+    const uint32_t first = reset_sent(0.f);
+    const uint32_t still = reset_sent(0.f);
+    const uint32_t jumped = reset_sent(60.f);
+    const uint32_t after = reset_sent(60.1f);
+    std::printf("the upscaler's reset: a 60 m jump %u; CONTROLS the first frame %u, a still camera %u, the frame after the jump %u\n", jumped, first, still,
+                after);
+    CHECK(jumped == 1u);
+    CHECK(first == 1u && still == 0u && after == 0u);
+
+    // Another encoding than the last frame's starts the upscaler's history again; the root is squared back.
+    {
+      dlaa::sliders.dlaa_preset = 2.f;
+      reset_sent(60.1f);
+      const auto result_red = [&](float answer) {
+        const std::array<float, 4> value = {answer, answer, answer, 1.f};
+        context->ClearUnorderedAccessViewFloat(bridge.output.uav.Get(), value.data());
+        const uint32_t sent = reset_sent(60.1f);
+        const double got = Half(ReadBack<std::array<uint16_t, 4>>(dlaa::internal::objects.result.Get(), WIDTH, HEIGHT)[0][0]);
+        return std::pair<uint32_t, double>(sent, got);
+      };
+      const auto plain = result_red(.5f);
+      dlaa::dlss_square_root = 1.f;
+      const auto on = result_red(.5f);
+      const auto on_next = result_red(.5f);
+      dlaa::dlss_square_root = 0.f;
+      const auto off = result_red(.5f);
+      const auto negative = result_red(-.5f);
+      std::printf("DLSS Square Root: the reset as the row goes on %u (want 1), the next frame %u (want 0), off again %u (want 1); an answer of 0.5 comes back as %.4f off, %.4f on "
+                  "(want 0.50, 0.25); -0.5 as %.4f\n", on.first, on_next.first, off.first, plain.second, on.second, negative.second);
+      CHECK(on.first == 1u && on_next.first == 0u && off.first == 1u);
+      CHECK(std::abs(plain.second - .5) < 2e-3 && std::abs(on.second - .25) < 2e-3 && std::abs(off.second - .5) < 2e-3);
+      dlaa::sliders = {.method = 5.f};
+    }
+
+    // The colour DLSS gets of a grey 0.25, and what the bridge says of it (RT_PATH_COLOR_SQUARE_ROOT for the paths).
+    {
+      constexpr std::array<float, 4> GREY = {.25f, .25f, .25f, 1.f};
+      context->ClearUnorderedAccessViewFloat(lut_input.uav.Get(), GREY.data());
+      struct Feed {
+        const char* name;
+        float method;
+        float preset;  // the row's: K, M, L, NVIDIA's
+        bool reconstruct;
+        bool root_with_row;
+      };
+      constexpr std::array<Feed, 6> FEEDS = {{
+          {"DLSS K", 5.f, 0.f, false, false},
+          {"DLSS M", 5.f, 1.f, false, true},
+          {"DLSS L", 5.f, 2.f, false, true},
+          {"DLSS NVIDIA's (K at 100%)", 5.f, 3.f, false, false},
+          {"Ray Reconstruction, L picked", 5.f, 2.f, true, false},
+          {"FSR, L picked", 6.f, 2.f, false, false},
+      }};
+      for (const Feed& feed : FEEDS) {
+        for (const float row : {0.f, 1.f}) {
+          dlaa::sliders = {.method = feed.method, .dlaa_preset = feed.preset, .ray_reconstruction = (feed.reconstruct ? 1.f : 0.f), .reflection_distance_hint = 0.f};
+          dlaa::dlss_square_root = row;
+          dlaa::rays = feed.reconstruct;
+          dlaa::guides = feed.reconstruct;
+          bridge.guides = feed.reconstruct;
+          bridge.ray_tracing = feed.reconstruct;
+          bridge.upscaler = twattila::anti_aliasing::UpscalerOf(twattila::feature_settings::AaSettings(dlaa::sliders).method);
+          next_frame();
+          if (feed.reconstruct) dlaa::NoteGuides();
+          upload_moved(60.1f);
+          state.depth = bridge.depth.srv;
+          state.depth_size = {WIDTH, HEIGHT};
+          state.depth_frame = state.frame;
+          context->OMSetRenderTargets(1, lut_rtv.GetAddressOf(), nullptr);
+          context->PSSetShaderResources(0, 1, lut_input.srv.GetAddressOf());
+          dlaa::OnApplyLut(&mock_list);
+          dlaa::OnApplyLutDrawn(&mock_list);
+          ID3D11ShaderResourceView* no_view = nullptr;
+          context->PSSetShaderResources(0, 1, &no_view);
+          context->OMSetRenderTargets(0, nullptr, nullptr);
+          CHECK(state.evaluated_frame == state.frame);
+          const double got = Half(ReadBack<std::array<uint16_t, 4>>(bridge.color.texture.Get(), WIDTH, HEIGHT)[0][0]);
+          const bool root = row != 0.f && feed.root_with_row;
+          std::printf("%s, DLSS Square Root %s: grey 0.25 reaches it as %.4f (want %.2f), Ray Reconstruction asked %u, the bridge says root %d\n", feed.name,
+                      (row != 0.f ? "on" : "off"), got, (root ? .5 : .25), shared.ray_reconstruction, bridge.color_square_root ? 1 : 0);
+          CHECK(std::abs(got - (root ? .5 : .25)) < 2e-3);
+          CHECK(bridge.color_square_root == root);
+          CHECK((shared.ray_reconstruction != 0u) == feed.reconstruct);
+        }
+      }
+      dlaa::sliders = {.method = 5.f};
+      dlaa::dlss_square_root = 0.f;
+      dlaa::rays = false;
+      dlaa::guides = false;
+      bridge.guides = false;
+      bridge.ray_tracing = false;
+      bridge.color_square_root = false;
+      bridge.upscaler = twattila::anti_aliasing::UpscalerOf(aa.method);
+    }
+
+    // b. LightBounce at Full, a still camera, the light 1 and then 3: NRD's result as it is (one frame, the apply's own
+    //    texel); CONTROL without NRD: the two frames' average, the apply's gather.
+    dlaa::rays = true;
+    bridge.ray_tracing = true;
+    bridge.rt_light.texture = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+    bridge.rt_bounce = shared_texture(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    twattila::rt_scene::internal::host.guides_written = [] { return false; };
+    runtime.settings.light_bounce = true;
+    runtime.traced_size = {WIDTH, HEIGHT};
+    ray_state.settings = {};
+    ray_state.settings.light_bounce = true;
+    ray_state.settings.light_bounce_resolution = 0;
+    rays::lighting_rows.light_bounce_strength = 1.f;
+    // Every pixel's surface 10 m deep, where the camera drew it.
+    const size_t pixels = static_cast<size_t>(WIDTH) * HEIGHT;
+    std::vector<std::array<float, 4>> surfaces(pixels);
+    const Matrix to_world = Inverse(Rows(CITY.data() + 32));
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      for (UINT x = 0; x < WIDTH; ++x) {
+        const auto world = Apply(to_world, {((((x + .5) / WIDTH) * 2.) - 1.) * 10., (1. - (((y + .5) / HEIGHT) * 2.)) * 10., (CITY[26] * 10.) + CITY[27], 10.});
+        surfaces[(static_cast<size_t>(y) * WIDTH) + x] = {static_cast<float>(world[0]), static_cast<float>(world[1]), static_cast<float>(world[2]), 10.f};
+      }
+    }
+    bridge.rt_positions.srv =
+        Srv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, surfaces.data(), WIDTH * 16).Get());
+    const std::vector<uint32_t> flat_normals(pixels, (static_cast<uint32_t>(ToHalf(.5f)) << 16) | ToHalf(.5f));
+    const std::vector<uint32_t> white(pixels, 0xFFFFFFFFu);
+    const std::vector<uint32_t> plain(pixels, 0x00008080u);
+    const std::vector<float> near_depth(pixels, .5f);
+    const auto read_only = [&](DXGI_FORMAT format, const void* data) {
+      return Srv(MakeTexture(WIDTH, HEIGHT, format, D3D11_BIND_SHADER_RESOURCE, data, WIDTH * 4).Get());
+    };
+    const std::array<ComPtr<ID3D11ShaderResourceView>, 3> gbuffer = {read_only(DXGI_FORMAT_R16G16_FLOAT, flat_normals.data()),
+                                                                     read_only(DXGI_FORMAT_R8G8B8A8_UNORM, white.data()),
+                                                                     read_only(DXGI_FORMAT_R8G8B8A8_UNORM, plain.data())};
+    const auto linear_depth = read_only(DXGI_FORMAT_R32_FLOAT, near_depth.data());
+    const auto lit = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    const auto lit_rtv = Rtv(lit.Get());
+    const auto& objects = ray_state.objects;
+    REQUIRE(objects.bounce_apply);
+    const auto bounce_frame = [&](float light) {
+      next_frame();
+      ++ray_state.frame;
+      ++runtime.frame;
+      runtime.traced_frame = runtime.frame;
+      upload_moved(0.f);
+      const std::array<float, 4> colour = {light, light, light, 0.f};
+      context->ClearUnorderedAccessViewFloat(bridge.rt_bounce.uav.Get(), colour.data());
+      constexpr std::array<float, 4> BLACK = {};
+      context->ClearRenderTargetView(lit_rtv.Get(), BLACK.data());
+      for (UINT slot = 0; slot < 3; ++slot) context->PSSetShaderResources(slot + 2, 1, gbuffer[slot].GetAddressOf());
+      context->PSSetShaderResources(6, 1, linear_depth.GetAddressOf());
+      context->OMSetRenderTargets(1, lit_rtv.GetAddressOf(), nullptr);
+      rays::LightBounce(&mock_list);
+      context->OMSetRenderTargets(0, nullptr, nullptr);
+      CHECK(ray_state.bounce.resolved_frame == ray_state.frame);
+    };
+    struct Resolved {
+      double worst = 0.;        // the added light against `expected`, the most
+      float own_texel = -1.f;   // the apply's settings.z
+    };
+    const auto two_frames = [&](bool nrd, double expected) {
+      bridge.nrd_bounce = nrd;
+      ray_state.bounce.resolved_frame = UINT64_MAX;
+      bounce_frame(1.f);
+      bounce_frame(3.f);
+      Resolved result;
+      // The base colour is white and the strength 1: the scene got the resolved light as it is.
+      for (const auto& texel : ReadBack<std::array<uint16_t, 4>>(lit.Get(), WIDTH, HEIGHT)) {
+        result.worst = std::max(result.worst, std::abs(Half(texel[0]) - expected));
+      }
+      D3D11_BUFFER_DESC desc = {};
+      objects.bounce_constants->GetDesc(&desc);
+      desc.Usage = D3D11_USAGE_STAGING;
+      desc.BindFlags = 0;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      ComPtr<ID3D11Buffer> staging;
+      REQUIRE(SUCCEEDED(device->CreateBuffer(&desc, nullptr, staging.GetAddressOf())));
+      context->CopyResource(staging.Get(), objects.bounce_constants.Get());
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      REQUIRE(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+      result.own_texel = static_cast<const float*>(mapped.pData)[6];
+      context->Unmap(staging.Get(), 0);
+      return result;
+    };
+    const Resolved denoised = two_frames(true, 3.);
+    const Resolved averaged = two_frames(false, 2.);
+    std::printf("LightBounce, the light 1 then 3: under NRD the second frame's alone within %.2e, its own texel %.0f; CONTROL without a denoiser the "
+                "two frames' average within %.2e, own texel %.0f\n",
+                denoised.worst, denoised.own_texel, averaged.worst, averaged.own_texel);
+    CHECK(denoised.worst < 2e-3 && denoised.own_texel == 1.f);
+    CHECK(averaged.worst < 5e-2 && averaged.own_texel == 0.f);
+
+    stop.store(true);
+    helper.join();
+    CloseHandle(bridge.request);
+    CloseHandle(bridge.done);
+    CloseHandle(bridge.process);
+    bridge.request = nullptr;
+    bridge.done = nullptr;
+    bridge.process = nullptr;
+    bridge.shared = nullptr;
+    bridge.started = false;
+    bridge.width = 0;
+    bridge.height = 0;
+    bridge.nrd_bounce = false;
+    bridge.ray_tracing = false;
+    for (auto* texture : {&bridge.color, &bridge.depth, &bridge.motion, &bridge.output, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_positions}) {
+      *texture = {};
+    }
+    bridge.fence.Reset();
+    bridge.device.Reset();
+    runtime.settings = {};
+    ray_state.settings = {};
+    ray_state.bounce = {};
+    rays::lighting_rows = {};
+    state.depth.Reset();
+    dlaa::rays = false;
+  }
+
+  // The full-screen draws below: the vertex outputs as the game's pixel shaders read them (SV_Position, TexCoord0, TexCoord1:
+  // the pixel's ray).
+  const auto vertex_shader = [&] {
+    constexpr const char* SOURCE =
+        "void main(uint id : SV_VertexID, out float4 position : SV_Position0, out float2 uv : TexCoord0, out float3 ray : TexCoord1) {"
+        " uv = float2((id << 1) & 2, id & 2); position = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); ray = float3(position.xy * .4, 1); }";
+    ComPtr<ID3DBlob> blob;
+    REQUIRE(SUCCEEDED(D3DCompile(SOURCE, std::strlen(SOURCE), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, blob.GetAddressOf(), nullptr)));
+    ComPtr<ID3D11VertexShader> shader;
+    REQUIRE(SUCCEEDED(device->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, shader.GetAddressOf())));
+    return shader;
+  }();
+  const auto draw_over = [&](ID3D11PixelShader* shader, ID3D11RenderTargetView* target, UINT width, UINT height) {
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(width), .Height = static_cast<float>(height), .MaxDepth = 1.f};
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->IASetInputLayout(nullptr);
+    context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+    context->PSSetShader(shader, nullptr, 0);
+    context->RSSetState(nullptr);
+    context->RSSetViewports(1, &viewport);
+    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    context->OMSetDepthStencilState(nullptr, 0);
+    context->OMSetRenderTargets(1, &target, nullptr);
+    context->Draw(3, 0);
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+  };
+  const auto constants_of = [&](const void* data, UINT bytes) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data};
+    ComPtr<ID3D11Buffer> buffer;
+    REQUIRE(SUCCEEDED(device->CreateBuffer(&desc, &initial, buffer.GetAddressOf())));
+    return buffer;
+  };
+  using Colour = std::array<float, 4>;
+
+  // 14. Bloom once: the portrait's chain, then the main view's, each five bloom00 draws with the last onto its own scene.
+  begin_part(14);
+  {
+    namespace bloom = divinity2::bloom;
+    constexpr UINT SIZE = 16;
+    constexpr float ROW = .44f;
+    constexpr float SCENE = .5f;
+    const auto filled = [&](float value) {
+      const std::vector<Colour> texels(static_cast<size_t>(SIZE) * SIZE, Colour{value, value, value, value});
+      return MakeTexture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, texels.data(), SIZE * 16);
+    };
+    ComPtr<ID3D11PixelShader> shader;
+    REQUIRE(SUCCEEDED(device->CreatePixelShader(__0xB2119AB1.data(), __0xB2119AB1.size(), nullptr, shader.GetAddressOf())));
+    const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                             .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+    ComPtr<ID3D11SamplerState> sampler;
+    REQUIRE(SUCCEEDED(device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf())));
+    constexpr std::array<float, 4> AMOUNT = {1.f, 0.f, 0.f, 0.f};
+    const auto amount = constants_of(AMOUNT.data(), sizeof(AMOUNT));
+    PerView view = CITY;
+    view[54] = SIZE;
+    view[55] = SIZE;
+    const auto per_view = constants_of(view.data(), sizeof(view));
+    context->PSSetConstantBuffers(0, 1, amount.GetAddressOf());
+    context->PSSetConstantBuffers(12, 1, per_view.GetAddressOf());
+    context->PSSetSamplers(0, 1, sampler.GetAddressOf());
+    ID3D11ShaderResourceView* no_views[2] = {};
+    // A chain from `start`: its glow 1 through four empty levels and onto `last`; how many draws took the row, the scene after.
+    const auto chain = [&](ID3D11Texture2D* start, ID3D11Texture2D* last, bool every_pass) {
+      context->PSSetShaderResources(0, 1, Srv(start).GetAddressOf());
+      bloom::KeepScene(&mock_list);
+      ComPtr<ID3D11Texture2D> glow = filled(1.f);
+      int taken = 0;
+      for (int pass = 0; pass < 5; ++pass) {
+        const auto base = Srv(pass == 4 ? last : filled(0.f).Get());
+        const auto below = Srv(glow.Get());
+        context->PSSetShaderResources(0, 1, base.GetAddressOf());
+        context->PSSetShaderResources(1, 1, below.GetAddressOf());
+        const bool onto_scene = bloom::OntoScene(&mock_list);
+        taken += onto_scene ? 1 : 0;
+        ShaderInjectData injection = {};
+        injection.bloom = ROW;
+        injection.bloom_onto_scene = (onto_scene || every_pass) ? 1.f : 0.f;
+        // A constant buffer is whole registers.
+        std::array<std::byte, (sizeof(ShaderInjectData) + 15) / 16 * 16> registers = {};
+        std::memcpy(registers.data(), &injection, sizeof(injection));
+        const auto injected = constants_of(registers.data(), sizeof(registers));
+        context->PSSetConstantBuffers(10, 1, injected.GetAddressOf());
+        glow = filled(0.f);
+        draw_over(shader.Get(), Rtv(glow.Get()).Get(), SIZE, SIZE);
+        context->PSSetShaderResources(0, 2, no_views);
+      }
+      return std::pair{taken, ReadBack<Colour>(glow.Get(), SIZE, SIZE)[0][0]};
+    };
+    const auto portrait_scene = filled(SCENE);
+    const auto main_scene = filled(SCENE);
+    const auto portrait = chain(portrait_scene.Get(), portrait_scene.Get(), false);
+    const auto main_view = chain(main_scene.Get(), main_scene.Get(), false);
+    const auto stranger = chain(main_scene.Get(), portrait_scene.Get(), false);
+    const auto every = chain(main_scene.Get(), main_scene.Get(), true);
+    std::printf("Bloom %.2f on a glow of 1 over %.1f: %.4f, %d of 5 draws took it (the portrait's chain %.4f, %d); CONTROLS onto another chain's scene %d, "
+                "in every pass %.4f\n",
+                ROW, SCENE, main_view.second, main_view.first, portrait.second, portrait.first, stranger.first, every.second);
+    CHECK(main_view.first == 1 && portrait.first == 1 && stranger.first == 0);
+    CHECK(std::abs(main_view.second - (SCENE + ROW)) < 1e-5f && std::abs(portrait.second - (SCENE + ROW)) < 1e-5f);
+    CHECK(std::abs(every.second - (SCENE + ROW)) > .1f);
+  }
+
+  // 15. Fog: the numbers the row changes in the game's upload, through the game's own DeferredFog and a particle's vertex
+  // shader (it hands its pixel shader the two shares), against 1 - strength x (1 - the game's term).
+  begin_part(15);
+  {
+    namespace fog = divinity2::fog;
+    constexpr UINT FOG_WIDTH = 960;
+    constexpr UINT FOG_HEIGHT = 540;
+    constexpr double START = 20.;
+    constexpr double END = 120.;
+    constexpr double HEIGHT_START = 5.;
+    constexpr double HEIGHT_END = 60.;
+    constexpr double BASE = 9.;
+    constexpr double RANGE = 12.;
+    constexpr std::array<double, 3> DISTANCE_COLOUR = {.2, .3, .5};
+    constexpr std::array<double, 3> HEIGHT_COLOUR = {.6, .5, .4};
+    constexpr std::array<double, 3> SCENE = {1., 2., .5};
+    using PerFrame = std::array<float, 36>;
+    const PerFrame game = [&] {
+      PerFrame values = {};
+      for (int channel = 0; channel < 3; ++channel) {
+        values[16 + (channel * 4)] = static_cast<float>(DISTANCE_COLOUR[channel]);
+        values[17 + (channel * 4)] = static_cast<float>(HEIGHT_COLOUR[channel]);
+      }
+      values[18] = static_cast<float>(START);
+      values[22] = static_cast<float>(END);
+      values[26] = static_cast<float>(BASE);
+      values[19] = static_cast<float>(HEIGHT_START);
+      values[23] = static_cast<float>(HEIGHT_END);
+      values[27] = static_cast<float>(RANGE);
+      values[28] = 123.f;  // the clock
+      values[32] = static_cast<float>(1. / (END - START));
+      values[33] = static_cast<float>(END / (END - START));
+      values[34] = static_cast<float>(1. / (HEIGHT_END - HEIGHT_START));
+      values[35] = static_cast<float>(HEIGHT_END / (HEIGHT_END - HEIGHT_START));
+      return values;
+    }();
+    // The two shares left (1: no fog) at a distance and a height, the row at `strength`: {height fog, distance fog}.
+    const auto shares = [&](double distance, double height, double strength) {
+      const auto scaled = [&](double term) { return 1. - (strength * (1. - term)); };
+      const double distance_share = std::clamp(scaled((END - distance) / (END - START)), 0., 1.);
+      const double near_share = std::clamp(scaled((HEIGHT_END - distance) / (HEIGHT_END - HEIGHT_START)), 0., 1.);
+      return std::array<double, 2>{std::min(1., std::max(near_share, scaled((height - BASE) / RANGE))), distance_share};
+    };
+    const auto per_frame = MakeBuffer(sizeof(PerFrame), D3D11_USAGE_DYNAMIC);
+    const auto stranger = MakeBuffer(sizeof(PerFrame), D3D11_USAGE_DYNAMIC);
+    context->PSSetConstantBuffers(13, 1, per_frame.GetAddressOf());
+    const auto upload = [&](ID3D11Buffer* buffer, float strength) {
+      fog::strength = strength;
+      PerFrame values = game;
+      void* data = values.data();
+      const reshade::api::resource resource = {reinterpret_cast<uint64_t>(buffer)};
+      fog::internal::OnMapBufferRegion(&mock_device, resource, 0, UINT64_MAX, reshade::api::map_access::write_discard, &data);
+      fog::internal::OnUnmapBufferRegion(&mock_device, resource);
+      return values;
+    };
+    const bool before_the_fog = upload(per_frame.Get(), .5f) == game;
+    fog::KeepPerFrame(&mock_list);
+    const bool other_buffer = upload(stranger.Get(), .5f) == game;
+    const bool at_one = upload(per_frame.Get(), 1.f) == game;
+    const PerFrame half = upload(per_frame.Get(), .5f);
+    bool rest_kept = true;
+    for (const size_t index : {16, 17, 18, 19, 20, 21, 24, 25, 28}) rest_kept = rest_kept && half[index] == game[index];
+
+    // DeferredFog: every pixel its own distance.
+    const auto fog_code = game_code("0xBEB56048.ps_5_0.cso", 0xBEB56048);
+    ComPtr<ID3D11PixelShader> deferred_fog;
+    REQUIRE(SUCCEEDED(device->CreatePixelShader(fog_code.data(), fog_code.size(), nullptr, deferred_fog.GetAddressOf())));
+    constexpr size_t FOG_PIXELS = static_cast<size_t>(FOG_WIDTH) * FOG_HEIGHT;
+    std::vector<float> depths(FOG_PIXELS);
+    for (size_t at = 0; at < FOG_PIXELS; ++at) depths[at] = static_cast<float>((at * 7919) % 16001) * .01f;
+    const std::vector<Colour> lit(FOG_PIXELS, Colour{static_cast<float>(SCENE[0]), static_cast<float>(SCENE[1]), static_cast<float>(SCENE[2]), .25f});
+    const auto depth_view = Srv(MakeTexture(FOG_WIDTH, FOG_HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, depths.data(), FOG_WIDTH * 4).Get());
+    const auto lit_view = Srv(MakeTexture(FOG_WIDTH, FOG_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, lit.data(), FOG_WIDTH * 16).Get());
+    const auto fogged = MakeTexture(FOG_WIDTH, FOG_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
+    const auto fogged_rtv = Rtv(fogged.Get());
+    const auto per_view = constants_of(CITY.data(), sizeof(CITY));
+    const auto deferred_worst = [&](const PerFrame& values, double strength) {
+      const auto constants = constants_of(values.data(), sizeof(values));
+      context->PSSetConstantBuffers(13, 1, constants.GetAddressOf());
+      context->PSSetConstantBuffers(12, 1, per_view.GetAddressOf());
+      context->PSSetShaderResources(0, 1, depth_view.GetAddressOf());
+      context->PSSetShaderResources(1, 1, lit_view.GetAddressOf());
+      draw_over(deferred_fog.Get(), fogged_rtv.Get(), FOG_WIDTH, FOG_HEIGHT);
+      const auto drawn = ReadBack<Colour>(fogged.Get(), FOG_WIDTH, FOG_HEIGHT);
+      double worst = 0.;
+      for (UINT y = 0; y < FOG_HEIGHT; ++y) {
+        for (UINT x = 0; x < FOG_WIDTH; ++x) {
+          const size_t at = (static_cast<size_t>(y) * FOG_WIDTH) + x;
+          const double ray_x = ((((x + .5) / FOG_WIDTH) * 2.) - 1.) * .4;
+          const double ray_y = (1. - (((y + .5) / FOG_HEIGHT) * 2.)) * .4;
+          const auto [height_share, distance_share] =
+              shares(std::sqrt((ray_x * ray_x) + (ray_y * ray_y) + 1.) * depths[at], (ray_y * depths[at]) + CITY[49], strength);
+          for (int channel = 0; channel < 3; ++channel) {
+            const double after_height = std::lerp(HEIGHT_COLOUR[channel], SCENE[channel], height_share);
+            worst = std::max(worst, std::abs(drawn[at][channel] - std::lerp(DISTANCE_COLOUR[channel], after_height, distance_share)));
+          }
+        }
+      }
+      return worst;
+    };
+
+    // The particles' vertex shader (RS3_FX_PBR_Particles_EmissiveFX_01, 28 draws in the city's frame), its shares streamed out.
+    const auto particle_code = game_code("0xD25E3352.vs_4_0.cso", 0xD25E3352);
+    ComPtr<ID3D11VertexShader> particle;
+    REQUIRE(SUCCEEDED(device->CreateVertexShader(particle_code.data(), particle_code.size(), nullptr, particle.GetAddressOf())));
+    constexpr std::array<D3D11_INPUT_ELEMENT_DESC, 3> ELEMENTS = {{{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                                                                   {"COLOR", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                                                                   {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0}}};
+    ComPtr<ID3D11InputLayout> layout;
+    REQUIRE(SUCCEEDED(device->CreateInputLayout(ELEMENTS.data(), static_cast<UINT>(ELEMENTS.size()), particle_code.data(), particle_code.size(), layout.GetAddressOf())));
+    constexpr std::array<D3D11_SO_DECLARATION_ENTRY, 2> OUTPUTS = {{{0, "TEXCOORD", 2, 0, 1, 0}, {0, "TEXCOORD", 3, 0, 1, 0}}};
+    constexpr UINT OUTPUT_STRIDE = 8;
+    ComPtr<ID3D11GeometryShader> stream;
+    REQUIRE(SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(particle_code.data(), particle_code.size(), OUTPUTS.data(), static_cast<UINT>(OUTPUTS.size()),
+                                                                   &OUTPUT_STRIDE, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr, stream.GetAddressOf())));
+    constexpr UINT VERTICES = 4096;
+    std::vector<std::array<float, 3>> positions(VERTICES);
+    for (UINT index = 0; index < VERTICES; ++index) {
+      positions[index] = {CITY[48] + (static_cast<float>((index * 37) % 2003) * .07f), static_cast<float>((index * 101) % 397) * .1f,
+                          CITY[50] + (static_cast<float>((index * 59) % 1009) * .02f)};
+    }
+    const D3D11_BUFFER_DESC vertex_desc = {.ByteWidth = VERTICES * 12, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+    const D3D11_SUBRESOURCE_DATA vertex_data = {.pSysMem = positions.data()};
+    ComPtr<ID3D11Buffer> vertices;
+    REQUIRE(SUCCEEDED(device->CreateBuffer(&vertex_desc, &vertex_data, vertices.GetAddressOf())));
+    D3D11_BUFFER_DESC stream_desc = {.ByteWidth = VERTICES * OUTPUT_STRIDE, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT};
+    ComPtr<ID3D11Buffer> streamed;
+    REQUIRE(SUCCEEDED(device->CreateBuffer(&stream_desc, nullptr, streamed.GetAddressOf())));
+    stream_desc.Usage = D3D11_USAGE_STAGING;
+    stream_desc.BindFlags = 0;
+    stream_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Buffer> stream_staging;
+    REQUIRE(SUCCEEDED(device->CreateBuffer(&stream_desc, nullptr, stream_staging.GetAddressOf())));
+    constexpr std::array<float, 16> IDENTITY = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+    const auto world_matrix = constants_of(IDENTITY.data(), sizeof(IDENTITY));
+    const auto particle_worst = [&](const PerFrame& values, double strength) {
+      const auto constants = constants_of(values.data(), sizeof(values));
+      constexpr UINT STRIDE = 12;
+      constexpr UINT OFFSET = 0;
+      context->IASetInputLayout(layout.Get());
+      context->IASetVertexBuffers(0, 1, vertices.GetAddressOf(), &STRIDE, &OFFSET);
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+      context->VSSetShader(particle.Get(), nullptr, 0);
+      context->VSSetConstantBuffers(0, 1, world_matrix.GetAddressOf());
+      context->VSSetConstantBuffers(12, 1, per_view.GetAddressOf());
+      context->VSSetConstantBuffers(13, 1, constants.GetAddressOf());
+      context->GSSetShader(stream.Get(), nullptr, 0);
+      context->PSSetShader(nullptr, nullptr, 0);
+      context->SOSetTargets(1, streamed.GetAddressOf(), &OFFSET);
+      context->Draw(VERTICES, 0);
+      context->SOSetTargets(0, nullptr, nullptr);
+      context->GSSetShader(nullptr, nullptr, 0);
+      context->IASetInputLayout(nullptr);
+      context->CopyResource(stream_staging.Get(), streamed.Get());
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      REQUIRE(SUCCEEDED(context->Map(stream_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+      const auto* out = static_cast<const std::array<float, 2>*>(mapped.pData);
+      double worst = 0.;
+      for (UINT index = 0; index < VERTICES; ++index) {
+        double squared = 0.;
+        for (int axis = 0; axis < 3; ++axis) squared += std::pow(static_cast<double>(CITY[48 + axis]) - positions[index][axis], 2.);
+        const auto expected = shares(std::sqrt(squared), positions[index][1], strength);
+        worst = std::max({worst, std::abs(out[index][0] - expected[0]), std::abs(out[index][1] - expected[1])});
+      }
+      context->Unmap(stream_staging.Get(), 0);
+      return worst;
+    };
+
+    double deferred = 0.;
+    double particles = 0.;
+    for (const float strength : {0.f, .5f, 1.f, 2.f}) {
+      const PerFrame values = upload(per_frame.Get(), strength);
+      deferred = std::max(deferred, deferred_worst(values, strength));
+      particles = std::max(particles, particle_worst(values, strength));
+    }
+    const double deferred_game = deferred_worst(game, .5);
+    const double particles_game = particle_worst(game, .5);
+    fog::internal::OnDestroyDevice(&mock_device);
+    const bool device_gone = upload(per_frame.Get(), .5f) == game;
+    fog::strength = 1.f;
+    std::printf("Fog at 0, 0.5, 1 and 2: DeferredFog within %.2e, a particle's shares within %.2e; CONTROLS the game's numbers at 0.5 %.3f and %.3f off; the "
+                "upload left alone at 1 (%d), before the first fog draw (%d), another buffer's (%d), after the device went (%d)\n",
+                deferred, particles, deferred_game, particles_game, at_one, before_the_fog, other_buffer, device_gone);
+    CHECK(deferred < 1e-3 && particles < 1e-3);
+    CHECK(deferred_game > .1 && particles_game > .1);
+    CHECK(at_one && before_the_fog && other_buffer && device_gone && rest_kept && half != game);
+  }
+
+  // 16. In-game Shadows or SSAO off.
+  begin_part(16);
+  {
+    namespace switches = divinity::game_switches;
+    auto& runtime = twattila::rt_scene::internal::runtime;
+    auto& bridge = twattila::dlaa_bridge::bridge;
+    auto& ray_state = rays::internal::state;
+    const size_t pixels = static_cast<size_t>(WIDTH) * HEIGHT;
+    dlaa::rays = true;
+    dlaa::guides = false;
+    rays::sliders.sun_shadows = 1.f;
+    rays::sliders.ambient_occlusion = 1.f;
+    state.display = {WIDTH, HEIGHT};
+    state.depth_size = {WIDTH, HEIGHT};
+    bridge.width = WIDTH;
+    bridge.height = HEIGHT;
+    REQUIRE(rays::internal::MakeObjects(device.Get()));
+    std::vector<uint8_t> sun(pixels);
+    std::vector<uint8_t> open(pixels);
+    for (size_t at = 0; at < pixels; ++at) {
+      sun[at] = static_cast<uint8_t>((at * 37) % 256);
+      open[at] = static_cast<uint8_t>(64 + ((at * 11) % 192));
+    }
+    bridge.rt_visibility.srv = Srv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE, sun.data(), WIDTH).Get());
+    bridge.rt_ambient.srv = Srv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE, open.data(), WIDTH).Get());
+    // The game's lighting pass on a random G-buffer (no lamps: its cluster lists unbound), added onto the sky's light.
+    const auto lighting_code = game_code("0xA6E6A660.ps_5_0.cso", 0xA6E6A660);
+    ComPtr<ID3D11PixelShader> lighting;
+    REQUIRE(SUCCEEDED(device->CreatePixelShader(lighting_code.data(), lighting_code.size(), nullptr, lighting.GetAddressOf())));
+    const char* vertex_source =
+        "struct V { float4 position : SV_Position0; float2 uv : TexCoord0; float3 ray : TexCoord1; };\n"
+        "V main(uint id : SV_VertexID) { V v; v.uv = float2((id << 1) & 2, id & 2);\n"
+        "  v.position = float4(v.uv * float2(2, -2) + float2(-1, 1), 0, 1); v.ray = float3(v.uv - .5f, 1.f); return v; }\n";
+    ComPtr<ID3DBlob> vertex_blob;
+    REQUIRE(SUCCEEDED(D3DCompile(vertex_source, std::strlen(vertex_source), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, vertex_blob.GetAddressOf(), nullptr)));
+    ComPtr<ID3D11VertexShader> vertex;
+    REQUIRE(SUCCEEDED(device->CreateVertexShader(vertex_blob->GetBufferPointer(), vertex_blob->GetBufferSize(), nullptr, vertex.GetAddressOf())));
+    uint32_t random_state = 12345u;
+    const auto random = [&] {
+      random_state = (random_state * 1664525u) + 1013904223u;
+      return static_cast<float>(random_state >> 8) / 16777216.f;
+    };
+    // t1-t7: GBuffer0-4, LinearDepth, the IBL specular (none: the reflections' part is another test's).
+    std::array<ComPtr<ID3D11ShaderResourceView>, 6> surfaces;
+    for (size_t index = 0; index < surfaces.size(); ++index) {
+      std::vector<std::array<uint8_t, 4>> texels(pixels);
+      for (auto& texel : texels) texel = {static_cast<uint8_t>(random() * 255.f), static_cast<uint8_t>(random() * 255.f), static_cast<uint8_t>(random() * 255.f), 0};
+      if (index == 5) {
+        for (auto& texel : texels) texel[0] = std::min<uint8_t>(texel[0], 250);  // the distance: 255 is the sky
+      }
+      surfaces[index] = Srv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, texels.data(), WIDTH * 4).Get());
+    }
+    constexpr float one = 1.f;
+    const auto exposure = Srv(MakeTexture(1, 1, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, &one, 4).Get());
+    const auto constants_of = [&](const auto& values) {
+      const auto buffer = MakeBuffer(sizeof(values), D3D11_USAGE_DEFAULT);
+      context->UpdateSubresource(buffer.Get(), 0, nullptr, values.data(), 0, 0);
+      return buffer;
+    };
+    PerView view = CITY;
+    view[54] = static_cast<float>(WIDTH);
+    view[55] = static_cast<float>(HEIGHT);
+    const auto per_view = constants_of(view);
+    // PerFrame: toward the sun in c0-c2's x, the sun's colour in their z and w.
+    std::array<float, 36> frame_values = {};
+    const std::array<float, 3> toward = {-.4f, .8f, -.45f};
+    for (size_t axis = 0; axis < 3; ++axis) {
+      frame_values[axis * 4] = toward[axis];
+      frame_values[(axis * 4) + 2] = frame_values[(axis * 4) + 3] = 1.f;
+    }
+    const auto per_frame = constants_of(frame_values);
+    const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                             .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+    ComPtr<ID3D11SamplerState> sampler;
+    REQUIRE(SUCCEEDED(device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf())));
+    using Texel = std::array<float, 4>;
+    const auto scene = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
+    const auto scene_target = Rtv(scene.Get());
+    constexpr float SKY = .25f;
+    bool put_back = true;
+    // The pass as the game draws it: shaderProperties (c2) `properties`, t8 and t9 as given, the sky's light in its target;
+    // `hooked` with the add-on's callbacks around it.
+    const auto draw = [&](const std::array<float, 4>& properties, float sky, ID3D11ShaderResourceView* occlusion, ID3D11ShaderResourceView* shadow, bool hooked) {
+      std::array<float, 24> values = {};
+      std::ranges::copy(properties, values.begin() + 8);
+      values[12] = values[17] = values[22] = 1.f;  // invViewMatrix
+      const auto globals = constants_of(values);
+      const std::array<ID3D11ShaderResourceView*, 10> views = {exposure.Get(), surfaces[0].Get(), surfaces[1].Get(), surfaces[2].Get(), surfaces[3].Get(),
+                                                               surfaces[4].Get(), surfaces[5].Get(), nullptr, occlusion, shadow};
+      const std::array<float, 4> clear = {sky, sky, sky, 0.f};
+      const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(WIDTH), .Height = static_cast<float>(HEIGHT), .MaxDepth = 1.f};
+      context->ClearState();
+      context->ClearRenderTargetView(scene_target.Get(), clear.data());
+      context->OMSetRenderTargets(1, scene_target.GetAddressOf(), nullptr);
+      context->OMSetBlendState(ray_state.objects.add.Get(), nullptr, 0xFFFFFFFF);
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context->VSSetShader(vertex.Get(), nullptr, 0);
+      context->PSSetShader(lighting.Get(), nullptr, 0);
+      context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+      context->PSSetConstantBuffers(0, 1, globals.GetAddressOf());
+      context->PSSetConstantBuffers(12, 1, per_view.GetAddressOf());
+      context->PSSetConstantBuffers(13, 1, per_frame.GetAddressOf());
+      context->PSSetSamplers(0, 1, sampler.GetAddressOf());
+      context->RSSetViewports(1, &viewport);
+      if (hooked) rays::OnLighting(&mock_list);
+      context->Draw(3, 0);
+      if (hooked) {
+        rays::OnLightingDrawn(&mock_list);
+        ComPtr<ID3D11Buffer> bound_constants;
+        std::array<ComPtr<ID3D11ShaderResourceView>, 2> bound;
+        context->PSGetConstantBuffers(0, 1, bound_constants.GetAddressOf());
+        context->PSGetShaderResources(8, 1, bound[0].GetAddressOf());
+        context->PSGetShaderResources(9, 1, bound[1].GetAddressOf());
+        put_back = put_back && bound_constants == globals && bound[0].Get() == occlusion && bound[1].Get() == shadow;
+      }
+      context->ClearState();
+      return ReadBack<Texel>(scene.Get(), WIDTH, HEIGHT);
+    };
+    const auto next_frame = [&](bool rows) {
+      ray_state.settings = {.sun_shadows = rows, .ambient_occlusion = rows};
+      ++ray_state.frame;
+      ++runtime.frame;
+      runtime.traced_frame = runtime.frame;
+    };
+    // The largest of |a - (b + sky x AO)|; `sky` 0: of |a - b|.
+    const auto largest = [&](const std::vector<Texel>& a, const std::vector<Texel>& b, float sky) {
+      float worst = 0.f;
+      for (size_t at = 0; at < pixels; ++at) {
+        for (size_t channel = 0; channel < 3; ++channel) {
+          const float difference = std::abs(a[at][channel] - b[at][channel] - (sky * static_cast<float>(open[at]) / 255.f));
+          if (std::isnan(difference)) return difference;
+          // The driver's versions of one shader round a little apart: 4e-6 of the light is allowed.
+          worst = std::max(worst, difference - (4e-6f * std::abs(b[at][channel])));
+        }
+      }
+      return worst;
+    };
+    const auto settings_file = std::filesystem::path(argv[0]).parent_path() / "graphicSettings_test.lsx";
+    // In-game Shadows and SSAO both `value`.
+    const auto shadows_in_file = [&](int value) {
+      {
+        std::ofstream file(settings_file, std::ios::binary);
+        for (const char* key : {"SSAOEnabled", "ShadowsEnabled"}) {
+          file << "<attribute id=\"MapKey\" value=\"" << key << "\" type=\"22\" />\r\n<attribute id=\"Type\" value=\"0\" type=\"5\" />\r\n<attribute id=\"Value\" value=\""
+               << value << "\" type=\"4\" />\r\n";
+        }
+      }
+      switches::state.file = settings_file;
+      switches::state.written = {};
+      switches::state.checked = 0;
+    };
+    constexpr float BAR = 1e-3f;
+    auto* rays_open = bridge.rt_ambient.srv.Get();
+    auto* rays_sun = bridge.rt_visibility.srv.Get();
+    shadows_in_file(0);
+    // a. Both off, PPApplyAO not drawn: the rays' sun and AO in the lights' part, the AO on the sky's light too.
+    const auto expected = draw({1.f, .5f, .7f, 1.f}, 0.f, rays_open, rays_sun, false);
+    const auto without = draw({0.f, .5f, .7f, 0.f}, SKY, nullptr, nullptr, false);
+    next_frame(true);
+    const float both = largest(draw({0.f, .5f, .7f, 0.f}, SKY, nullptr, nullptr, true), expected, SKY);
+    const float both_today = largest(without, expected, SKY);
+    // b. PPApplyAO drawn by the game: the sky's light is left to it.
+    next_frame(true);
+    context->OMSetRenderTargets(1, scene_target.GetAddressOf(), nullptr);
+    rays::NoteAppliedAo(&mock_list);
+    const float applied = largest(draw({0.f, .5f, .7f, 0.f}, 0.f, nullptr, nullptr, true), expected, 0.f);
+    next_frame(true);
+    context->OMSetRenderTargets(1, scene_target.GetAddressOf(), nullptr);
+    rays::NoteAppliedAo(&mock_list);
+    const float applied_twice = largest(draw({0.f, .5f, .7f, 0.f}, SKY, nullptr, nullptr, true), expected, SKY);
+    // c. Shadows off alone (the AO's blur drawn): the AO at t8 stays the game's, its sky's light too.
+    next_frame(true);
+    {
+      const auto blur_target = Rtv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R10G10B10A2_UNORM, D3D11_BIND_RENDER_TARGET).Get());
+      context->PSSetShaderResources(0, 1, surfaces[0].GetAddressOf());
+      context->OMSetRenderTargets(1, blur_target.GetAddressOf(), nullptr);
+      REQUIRE(rays::ReplaceAmbientBlur(&mock_list));
+    }
+    const float shadows_alone = largest(draw({1.f, .5f, .7f, 0.f}, 0.f, rays_open, nullptr, true), expected, 0.f);
+    // d. SSAO off alone (the sun's mask drawn): t9 stays the game's.
+    next_frame(true);
+    {
+      const auto mask_target = Rtv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_RENDER_TARGET).Get());
+      context->OMSetRenderTargets(1, mask_target.GetAddressOf(), nullptr);
+      REQUIRE(rays::ReplaceSunMask(&mock_list));
+    }
+    const float occlusion_alone = largest(draw({0.f, .5f, .7f, 1.f}, SKY, nullptr, rays_sun, true), expected, SKY);
+    // e. The rays' rows off; a level without sun shadows and AO of its own (both on in the file, no mask and no blur).
+    next_frame(false);
+    const float rows_off = largest(draw({0.f, .5f, .7f, 0.f}, SKY, nullptr, nullptr, true), without, 0.f);
+    shadows_in_file(1);
+    next_frame(true);
+    const float no_sun_shadow = largest(draw({0.f, .5f, .7f, 0.f}, SKY, nullptr, nullptr, true), without, 0.f);
+    std::printf("in-game Shadows and SSAO off: the light against the rays' sun and AO %.2g (CONTROL without the fix %.3f); PPApplyAO drawn: the lights' part %.2g "
+                "(CONTROL the sky's light left alone %.3f); Shadows off alone %.2g; SSAO off alone %.2g; the rows off %.2g and a level without sun "
+                "shadows and AO %.2g off the game's light; the game's b0, t8, t9 bound again %d\n",
+                both, both_today, applied, applied_twice, shadows_alone, occlusion_alone, rows_off, no_sun_shadow, put_back);
+    CHECK(both < BAR && both_today > .1f);
+    CHECK(applied < BAR && applied_twice > .1f);
+    CHECK(shadows_alone < BAR && occlusion_alone < BAR);
+    CHECK(rows_off < BAR && no_sun_shadow < BAR);
+    CHECK(put_back);
+    // A PPApplyAO of another size (the portrait's) does not count; the settings file is read again when written.
+    {
+      shadows_in_file(0);
+      next_frame(true);
+      const auto portrait_target = Rtv(MakeTexture(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET).Get());
+      context->OMSetRenderTargets(1, portrait_target.GetAddressOf(), nullptr);
+      rays::NoteAppliedAo(&mock_list);
+      const float portrait = largest(draw({0.f, .5f, .7f, 0.f}, SKY, nullptr, nullptr, true), expected, SKY);
+      shadows_in_file(1);
+      const bool on = !switches::ShadowsOff(L"x");
+      std::ofstream(settings_file, std::ios::binary) << "<attribute id=\"MapKey\" value=\"ShadowsEnabled\" type=\"22\" />\r\n<attribute id=\"Value\" value=\"0\" type=\"4\" />\r\n";
+      // Both writes can fall into one tick of the file system's clock; the game's Apply comes later than the last look.
+      std::filesystem::last_write_time(settings_file, switches::state.written + std::chrono::seconds(1));
+      const bool soon = !switches::ShadowsOff(L"x");
+      Sleep(1100);
+      const bool later = switches::ShadowsOff(L"x");
+      std::printf("the portrait's PPApplyAO first: %.2g off; the file: on %d, within the second %d, read again %d\n", portrait, on, soon,
+                  later);
+      CHECK(portrait < BAR);
+      CHECK(on && soon && later);
+    }
+    std::error_code error;
+    std::filesystem::remove(settings_file, error);
+    bridge.rt_visibility.srv.Reset();
+    bridge.rt_ambient.srv.Reset();
+    dlaa::rays = false;
+  }
+
+  CHECK(parts == 16);
+  std::printf("%s: %d failure(s), %d of 16 parts\n", (failures == 0 ? "PASS" : "FAIL"), failures, parts);
   return failures == 0 ? 0 : 1;
 }

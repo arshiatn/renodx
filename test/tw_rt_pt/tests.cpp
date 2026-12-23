@@ -8,10 +8,11 @@
 //   a material, the motion without the cameras' jitter.
 // G-3 (b)'s own tests, on the card: the identity test's bounds and its rule for a Jacobian of 0 (rt_pt_identity.hlsli) at the
 //   cases R-1947 wrote for its judge (B1, Z1-Z11, S1-S6), and the triangle's error scale against its formula in doubles.
+// R-2801 (design H-1), on the card: the sky at the first surface against closed forms (sky.hpp).
 // The passes over a small picture on the card: initial and final here (CheckPicture), temporal in temporal.hpp (T-0 to T-13), spatial,
 //   duplication maps and neighbour choice in spatial.hpp (S-1 to S-11), leaves with holes and a box that comes nearer in scenes.hpp.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light |
-// uncovered | still | holes | nearing]: all, or that part (settings: G-2, the only one without the card). A program built with
+// uncovered | still | holes | nearing | sky]: all, or that part (settings: G-2, the only one without the card). A program built with
 // PICTURE_ODD has settings and one part more, `odd`: every rule a pixel at the size 251 x 141.
 // Whether the bridge's paths carry a whole scene's light is not tested here: the harness compares them with the helper's own
 // paths (its cells `torch` and `open`).
@@ -32,10 +33,12 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
+#include "../part_names.hpp"
 #include "./check.hpp"
 #include "./gpu.hpp"
 #include "./picture.hpp"
 #include "./scenes.hpp"
+#include "./sky.hpp"
 #include "./spatial.hpp"
 #include "./temporal.hpp"
 
@@ -237,6 +240,55 @@ void CheckSettings() {
   }
 }
 
+// The player's three presets at his two Bounces (rt_pt_host.hpp SetPtQuality) as literals. UI:367-383 Fast, :385-401 Medium, :403-426
+// Ultra; its depths 3, 3, 4 are Bounces 1.
+void CheckPresets() {
+  struct Preset {
+    PtQuality quality;
+    const char* name;
+    float minimum_throughput;
+    float roulette_continue;
+    uint32_t depth;
+    uint32_t boost;
+    std::array<bool, 3> passes;  // select, temporal, spatial
+  };
+  constexpr std::array<Preset, 3> PRESETS = {{{PtQuality::FAST, "Fast", 0.1f, 0.8f, 3, 2, {false, true, false}},
+                                              {PtQuality::MEDIUM, "Medium", 0.05f, 0.8f, 3, 4, {false, true, true}},
+                                              {PtQuality::ULTRA, "Ultra", 0.02f, 1.f, 4, 8, {true, true, true}}}};
+  // With the first ray's sky (PT_SKY_FIRST): Fast ends paths at Medium's 0.05, and the temporal pass asks the kept sample's
+  // shade, but in arm k.
+  for (const Preset& preset : PRESETS) {
+    PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true, .sky_first = true};
+    SetPtQuality(preset.quality, 1, &frame);
+    const PtConstants with_sky = MakePtConstants(frame);
+    frame.arm = PtArm::SKY_UNCHECKED;
+    const PtConstants unchecked = MakePtConstants(frame);
+    Check(with_sky.flags == PT_SKY_FIRST && with_sky.minimum_throughput == std::min(preset.minimum_throughput, 0.05f)
+              && with_sky.restirPT.temporalResampling.enableVisibilityBeforeCombine == 1
+              && DifferentFields(unchecked, with_sky) == std::set<std::string>{"restirPT.temporalResampling.enableVisibilityBeforeCombine"},
+          std::format("R-2801: {} with the first ray's sky: flags {}, paths end below {}, shadow check {}, in arm k {}", preset.name, with_sky.flags,
+                      with_sky.minimum_throughput, with_sky.restirPT.temporalResampling.enableVisibilityBeforeCombine,
+                      unchecked.restirPT.temporalResampling.enableVisibilityBeforeCombine));
+  }
+  for (const Preset& preset : PRESETS) {
+    for (const uint32_t row : {1u, 2u}) {
+      PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true};
+      SetPtQuality(preset.quality, row, &frame);
+      const PtConstants constants = MakePtConstants(frame);
+      const PtPasses passes = PtPassesOf(constants.restirPT);
+      const uint32_t depth = preset.depth + row - 1;
+      const auto right = [&](float throughput) {
+        return constants.minimum_throughput == throughput && constants.roulette_continue == preset.roulette_continue && constants.restirPT.initialSampling.maxBounceDepth == depth
+               && constants.restirPT.hybridShift.maxBounceDepth == depth && frame.bounces + 3 == depth
+               && constants.restirPT.spatialResampling.numDisocclusionBoostSamples == preset.boost && std::array{passes.select, passes.temporal, passes.spatial} == preset.passes;
+      };
+      Check(right(preset.minimum_throughput) && !right(preset.minimum_throughput * 0.5f),
+            std::format("T8 (c): {} at Bounces {}: depth {}, paths end below {}, {} neighbours without history", preset.name, row, constants.restirPT.initialSampling.maxBounceDepth,
+                        constants.minimum_throughput, constants.restirPT.spatialResampling.numDisocclusionBoostSamples));
+    }
+  }
+}
+
 struct ArmCase {
   PtArm arm;
   std::set<std::string> fields;
@@ -275,6 +327,7 @@ void CheckArms() {
         decorrelation + "fireflyReplacementBiasReduction"},
        {false, true, true, true, false}},
       {PtArm::PERMUTATION, {temporal + "enablePermutationSampling"}, {false, true, true, true, true}},
+      {PtArm::SKY_UNCHECKED, {}, {false, true, true, true, true}},  // without the first ray's sky there is no check to leave out
   };
   PtFrame frame = FrameOf(ROWS[0], true, 1, 3);
   const PtConstants shipped = MakePtConstants(frame);
@@ -932,35 +985,45 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | odd]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | odd]\n");
     return 2;
   }
-  const std::string part = (argc > 4) ? argv[4] : "";
-  if (part.empty() || part == "settings") CheckSettings();
+#if defined(CONTROL_PT_PARAMS_NONRR)
+  const std::vector<std::string> known = {"settings"};
+#elif defined(PICTURE_ODD)
+  const std::vector<std::string> known = {"settings", "odd"};
+#else
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky"};
+#endif
+  const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
+  const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
+  if (wanted("settings")) CheckSettings();
 #if !defined(CONTROL_PT_PARAMS_NONRR)
-  if (part.empty() || part == "settings") CheckArms();
-  if (part != "settings") {
+  if (wanted("settings")) CheckArms();
+  if (wanted("settings")) CheckPresets();
+  if (std::ranges::any_of(parts, [](const std::string& part) { return part != "settings"; })) {
     Gpu gpu;
     if (gpu.Create(argv[2])) {
 #if defined(PICTURE_ODD)
-      if (part.empty() || part == "odd") {
+      if (wanted("odd")) {
         CheckPicture(&gpu, argv[1], argv[3]);
         CheckTemporal(&gpu, argv[1], argv[3]);
         CheckSpatial(&gpu, argv[1], argv[3], "spatial");
       }
 #else
-      if (part.empty() || part == "module") {
+      if (wanted("module")) {
         CheckFunctions(&gpu, argv[1], argv[3]);
         CheckIdentity(&gpu, argv[1], argv[3]);
         CheckPicture(&gpu, argv[1], argv[3]);
         CheckFarCorners(&gpu, argv[1], argv[3]);
       }
-      if (part.empty() || part == "temporal") CheckTemporal(&gpu, argv[1], argv[3]);
+      if (wanted("temporal")) CheckTemporal(&gpu, argv[1], argv[3]);
       for (const std::string spatial : {"spatial", "light", "uncovered", "still"}) {
-        if (part.empty() || part == spatial) CheckSpatial(&gpu, argv[1], argv[3], spatial);
+        if (wanted(spatial)) CheckSpatial(&gpu, argv[1], argv[3], spatial);
       }
+      if (wanted("sky")) SkyTest(&gpu, argv[1], argv[3]).Run();
       for (const std::string scene : {"holes", "nearing"}) {
-        if (part.empty() || part == scene) {
+        if (wanted(scene)) {
           Picture picture(&gpu, argv[1], argv[3]);
           SceneTest test(&gpu, &picture);
           if (scene == "holes") {

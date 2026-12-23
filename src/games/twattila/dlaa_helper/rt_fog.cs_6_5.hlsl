@@ -46,7 +46,7 @@ float3 FogLightAt(float3 at, float u) {
   if (picked == 32u) return 0.f;
   const float3 to_light = lights[picked].xyz - at;
   const float light_distance = length(to_light);
-  const float reach = light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance);
+  const float reach = VisibilityReach(light_distance, SHADE_RAY_OFFSET);
   if (light_distance <= 1e-3f || OCCLUDED_KIND_A(at, to_light / light_distance, reach, NO_GRASS_SMOKE)) {
     return 0.f;
   }
@@ -124,5 +124,5 @@ void main(uint3 id : SV_DispatchThreadID) {
     weights += along;
   }
   fog[id.xy] = (weights > 0.f && toward_sun.w != 0.f) ? lit / weights : 1.f;
-  if (glowing) fog_lights[id.xy] = float4((weights > 0.f) ? glow / weights : 0.f, 0.f);
+  if (glowing) fog_lights[id.xy] = float4(StoredHalf(float4((weights > 0.f) ? glow / weights : 0.f, 0.f)).rgb, 0.f);
 }

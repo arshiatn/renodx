@@ -41,6 +41,7 @@ std::atomic<bool> fail_exit_read = false;
 std::atomic<unsigned> processes_created = 0;
 std::atomic<unsigned> warnings = 0;
 HANDLE child_witness = nullptr;
+std::wstring helper_copy;  // the helper started from this copy instead (tw_battle_start's cold_start)
 // The rescue's (the watcher's thread makes it): read by the test's thread; whether it was in the helper's job as
 // CreateProcessW returned (a job close then ends it even if it never ran).
 std::atomic<HANDLE> rescue_witness = nullptr;
@@ -62,6 +63,7 @@ BOOL WINAPI TestGetExitCodeProcess(HANDLE process, LPDWORD code);
 #define CreateEventW TestCreateEventW
 #define CreateProcessW TestCreateProcessW
 #define GetExitCodeProcess TestGetExitCodeProcess
+#define RT_LIGHT_LIST 1  // Attila 64's bridge: the torches' mapping too
 #include "src/games/twattila/dlaa_bridge.hpp"
 #undef AssignProcessToJobObject
 #undef ResumeThread
@@ -331,7 +333,7 @@ BOOL WINAPI TestCreateProcessW(LPCWSTR application, LPWSTR command, LPSECURITY_A
     return FALSE;
   }
   ++processes_created;
-  const BOOL created = CreateProcessW(application, command, process_attributes, thread_attributes, inherit, flags, environment,
+  const BOOL created = CreateProcessW((helper_copy.empty() || rescue) ? application : helper_copy.c_str(), command, process_attributes, thread_attributes, inherit, flags, environment,
                                       directory, startup, information);
   if (created && rescue) {
     HANDLE witness = nullptr;
@@ -362,6 +364,7 @@ BOOL WINAPI TestGetExitCodeProcess(HANDLE process, LPDWORD code) {
 void CheckClosed() {
   const auto& bridge = bridge_api::bridge;
   Check(bridge.mapping == nullptr && bridge.shared == nullptr && bridge.cluster_mapping == nullptr && bridge.cluster_data == nullptr
+            && bridge.light_mapping == nullptr && bridge.light_data == nullptr
             && bridge.request == nullptr && bridge.done == nullptr && bridge.process == nullptr && bridge.job == nullptr
             && bridge.watcher == nullptr && bridge.watcher_stop == nullptr && bridge.watchdog.recovery == nullptr
             && bridge.watchdog.retired.empty() && bridge.watchdog.waited.load() == 0 && !bridge.fence,
@@ -386,20 +389,15 @@ void CheckClosed() {
   }
 }
 
-// Every device's adapter: the fastest hardware one (ATN 2026-12-01, 12-22: what is the graphics card's runs there), the
-// software one only with RENODX_TW_TEST_WARP set (a PC without a GPU).
+// Every device's adapter: the fastest hardware one (ATN 2026-12-01, 12-22: what is the graphics card's runs there).
 ComPtr<IDXGIAdapter1> TestAdapter() {
   ComPtr<IDXGIFactory6> factory;
   ComPtr<IDXGIAdapter1> adapter;
   Check(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))), "DXGI factory");
-  if (GetEnvironmentVariableW(L"RENODX_TW_TEST_WARP", nullptr, 0) != 0) {
-    Check(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))), "WARP adapter");
-    return adapter;
-  }
   DXGI_ADAPTER_DESC1 description = {};
   Check(SUCCEEDED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)))
             && SUCCEEDED(adapter->GetDesc1(&description)) && (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0,
-        "a hardware adapter (RENODX_TW_TEST_WARP=1 for the software one)");
+        "a hardware adapter");
   return adapter;
 }
 
@@ -465,6 +463,11 @@ int HelperStub(char** argv) {
   if (GetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_DIES", nullptr, 0) != 0) {
     strcpy_s(shared->status, "stub: no device");
     return static_cast<int>(bridge_api::HELPER_EXIT_NO_D3D11);
+  }
+  // A helper of an older bridge: a block newer than it is refused before any other field is read (main.cpp).
+  if (wchar_t version[8] = {}; GetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_VERSION", version, static_cast<DWORD>(std::size(version))) != 0
+                               && shared->version > std::wcstoul(version, nullptr, 10)) {
+    return static_cast<int>(bridge_api::HELPER_EXIT_VERSION);
   }
   ComPtr<ID3D12Device> device;
   ComPtr<ID3D12CommandQueue> queue;
@@ -687,6 +690,21 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     Check(bridge_api::Prepare(game.device.Get(), 3840, 2160, first_guides, first_ray_tracing, DXGI_FORMAT_UNKNOWN, first_ray_tracing, start.upscaler,
                               bridge_api::FG_BACKEND_DLSS, 0, false, {.environment = start.cube || start.bridge_version != 0}),
           "the set published (the helper started)");
+    const auto read_log = [&] {
+      std::string log;
+      if (const HANDLE file = CreateFileW(log_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+          file != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER size = {};
+        DWORD got = 0;
+        GetFileSizeEx(file, &size);
+        log.resize(static_cast<size_t>(size.QuadPart));
+        ReadFile(file, log.data(), static_cast<DWORD>(log.size()), &got, nullptr);
+        log.resize(got);
+        CloseHandle(file);
+      }
+      return log;
+    };
     if (start.second_set) {
       Check(bridge_api::Prepare(game.device.Get(), width, height, start.guides, start.ray_tracing, DXGI_FORMAT_UNKNOWN, start.ray_tracing, start.upscaler),
             "a second set at once");
@@ -706,7 +724,8 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       // Ray tracing's release counts its device (rt_device), in the same idle wake as Ray Reconstruction's, after it.
       Reached([&] { return bridge.shared->rt_device != device_before; }, bridge.process);
       released_ms = ms_since(ready);
-      Sleep(1500);
+      Reached([&] { return read_log().find("Off for 10 s: its memory released") != std::string::npos; }, bridge.process);
+      Sleep(500);
     }
     Sleep(start.lead_ms);
     long block_ms = -1;
@@ -771,6 +790,16 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
               "off after the bridge's whole wait");
       } else if (start.warm_delay_ms != 0 && start.first_answer_ms != 0) {
         Check(block_ms > 20000, "a harness's first answer waits for the late warm-ahead, past the answers' 20 s");
+      }
+      if (start.upgrade) {
+        // A request waits at most 3 s for the rays' making (R-748): a trace opens them once they are made.
+        const bridge_api::TraceRequest trace = {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height};
+        Check(Reached([&] {
+                bridge_api::TraceScene(game.context.Get(), trace);
+                get_past();
+                return read_log().find("Ray tracing opened in") != std::string::npos;
+              }, bridge.process),
+              "the rays opened once made");
       }
       if (start.idle_trace) {
         // An empty scene's trace: its answer (traced or not) is what counts, the log says the rest.
@@ -852,18 +881,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                   block_ms);
       return;
     }
-    std::string log;
-    if (const HANDLE file = CreateFileW(log_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        file != INVALID_HANDLE_VALUE) {
-      LARGE_INTEGER size = {};
-      DWORD got = 0;
-      GetFileSizeEx(file, &size);
-      log.resize(static_cast<size_t>(size.QuadPart));
-      ReadFile(file, log.data(), static_cast<DWORD>(log.size()), &got, nullptr);
-      log.resize(got);
-      CloseHandle(file);
-    }
+    const std::string log = read_log();
     const auto has = [&](const char* text) { return log.find(text) != std::string::npos; };
     const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
     for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "could not be", "removed", "Fault ",
@@ -1043,7 +1061,12 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     run({.name = "an older addon's block (v36)", .bridge_version = 36});
     run({.name = "an older addon's block (v37)", .bridge_version = 37});
     run({.name = "an older addon's block (v38)", .bridge_version = 38});
-    run({.name = "this addon's block (v39)", .bridge_version = 39});
+    run({.name = "an older addon's block (v39)", .bridge_version = 39});
+    run({.name = "an older addon's block (v40)", .bridge_version = 40});
+    run({.name = "an older addon's block (v41)", .bridge_version = 41});
+    run({.name = "an older addon's block (v42)", .bridge_version = 42});
+    run({.name = "an older addon's block (v43)", .bridge_version = 43});
+    run({.name = "this addon's block (v46)", .bridge_version = 46});
     run({.name = "this addon's block with the game's environment", .cube = true});
     run({.name = "this addon's block without the environment, RT_REFLECTION_WHOLE asked", .r8_whole = true});
     std::puts("PASS: real helper, older addons' blocks: their trace and paths requests answered, nothing past a view but zeros; the cube's "
@@ -1365,9 +1388,9 @@ int main(int argc, char** argv) {
   bridge_api::Shutdown();
   UnmapViewOfFile(old_shared);
   CloseHandle(occupied);
-  for (const wchar_t* suffix : {L"_request", L"_done", L"_clusters"}) {
+  for (const wchar_t* suffix : {L"_request", L"_done", L"_clusters", L"_lights"}) {
     const std::wstring object_name = name + suffix;
-    occupied = (suffix == std::wstring(L"_clusters"))
+    occupied = (suffix == std::wstring(L"_clusters") || suffix == std::wstring(L"_lights"))
                    ? CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 4096, object_name.c_str())
                    : CreateEventW(nullptr, FALSE, FALSE, object_name.c_str());
     Check(occupied != nullptr, "occupy old session object");
@@ -1567,6 +1590,32 @@ int main(int argc, char** argv) {
   bridge_api::Shutdown();
   CheckClosed();
   std::puts("PASS: a helper that stops at start shows its own reason; 100 more frames log nothing");
+
+  // R-2381 H1: this add-on beside the helper of the bridge before it: the block refused, said once, DLSS and ray tracing off.
+  // Control: a helper that takes this version reads the same block and is ready.
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_VERSION", std::to_wstring(bridge_api::VERSION - 1).c_str());
+  const unsigned exits_before_refusal = exit_lines.load();
+  Check(bridge_api::internal::Start(device), "start a helper of the bridge before this one");
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_VERSION", nullptr);
+  Check(WaitForSingleObject(bridge.process, END_LIMIT) == WAIT_OBJECT_0, "the older helper refused the block");
+  Reached([&] { return bridge.watchdog.failed.load(); });
+  Check(ExitLogged(exits_before_refusal, "exit code 0x00000003: another bridge version", false), "the refusal logged with its meaning");
+  warnings_before = warnings.load();
+  for (int frame = 0; frame < 100; ++frame) {
+    Check(!bridge_api::Prepare(device, 16, 16, true, true) && !RequestAs(game, bridge_api::EVALUATE, HEALTHY)
+              && !bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = 16, .height = 16}),
+          "DLSS and ray tracing off beside an older helper");
+    bridge_api::BeforeSharedWrites(game.context.Get());
+  }
+  Check(bridge.failed && warnings.load() == warnings_before + 1, "an older helper is said once, not at every call");
+  bridge_api::Shutdown();
+  CheckClosed();
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_VERSION", std::to_wstring(bridge_api::VERSION).c_str());
+  StartReady(game, "start a helper of this bridge (control)");
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_VERSION", nullptr);
+  bridge_api::Shutdown();
+  CheckClosed();
+  std::puts("PASS: an older helper refuses this bridge's block: one line, DLSS and ray tracing off for 100 frames, no crash");
 
   // Healthy: the answer first, the GPU work 100 ms later; then half a minute with nothing asked. Nothing may end the helper.
   StartReady(game, "start healthy control", WITH_DEVICE);

@@ -20,17 +20,17 @@ void Truth(uint3 id : SV_DispatchThreadID) {
   RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, 12345u + frame, DIM_DI_INITIAL));
   const uint side = (light_size > 0.f) ? 16u : 1u;
   float3 light = 0.f;
-  for (uint torch = 0u; torch < light_count; ++torch) {
+  for (uint torch = 0u; torch < listed_lights; ++torch) {
     const float3 arriving = first.LightAt(torch);
     if (!any(arriving > 0.f)) continue;
     SphereLight sphere = (SphereLight)0;
-    sphere.position = lights[torch].xyz;
+    sphere.position = ListedLightOf(torch, false).place.xyz;
     sphere.radius = light_size;
     const float2 turn = float2(NeeatRandom(rng), NeeatRandom(rng));
     float seen = 0.f;
     for (uint ray = 0u; ray < side * side; ++ray) {
       const float2 random = (float2(ray % side, ray / side) + turn) / (float)side;
-      const float3 aim = (light_size > 0.f) ? sphere.CalcSample(random, origin).Position : lights[torch].xyz;
+      const float3 aim = (light_size > 0.f) ? sphere.CalcSample(random, origin).Position : ListedLightOf(torch, false).place.xyz;
       seen += DiVisible(origin, aim) ? 1.f : 0.f;
     }
     light += arriving * (seen / (float)(side * side));
@@ -43,6 +43,6 @@ RWStructuredBuffer<float4> light_points : register(u4, space2);
 [numthreads(8, 8, 1)]
 void Points(uint3 id : SV_DispatchThreadID) {
   float chance;
-  const float3 light_point = LightPoint(float3(1.f, 0.f, 2.f), lights[0].xyz, light_size, (float2(id.xy) + 0.5f) / 64.f, chance);
+  const float3 light_point = LightPoint(float3(1.f, 0.f, 2.f), ListedLightOf(0u, false).place.xyz, light_size, (float2(id.xy) + 0.5f) / 64.f, false, chance);
   light_points[id.y * 64u + id.x] = float4(light_point, chance);
 }

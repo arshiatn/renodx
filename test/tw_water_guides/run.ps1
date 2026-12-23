@@ -1,5 +1,5 @@
 # What Ray Reconstruction gets for Attila's water (R-2405, R-2420; tests.cpp: its bars B1-B19 and must-fail arms M1-M20).
-# Builds tests.cpp twice: against this tree, and against -Base (the src folders of 215aaff25: git archive of
+# Builds tests.cpp twice: against this tree, and against -Base (the src folders of 253518fd9: git archive of
 # src\games\twattila, src\utils, src\shaders, src\mods) for "off" mode alone, whose digests (the denoiser over 4 frames,
 # both marches, no Ray Reconstruction) must be equal.
 # Needs a twattila build's include folder (-Include, by default build\twattila.include) and the game's own shaders
@@ -11,7 +11,7 @@ param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
-if ($Base -eq '') { $Base = Join-Path $tools 'testbin\scratch\coord_1218\night_1221\water_guides\base_src' }
+if ($Base -eq '') { $Base = Join-Path $tools 'testbin\scratch\coord_1218\night_1221\water_guides\base_src_253518fd9' }
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_water_guides' }
 $external = Join-Path $repairRoot 'external'
@@ -37,7 +37,8 @@ $newExe = Join-Path $OutDir 'water_guides.exe'
 $baseExe = Join-Path $OutDir 'water_guides_base.exe'
 if (-not $NoBuild) {
   $held = @(Select-String -LiteralPath (Join-Path $repairRoot 'src\games\twattila\anti_aliasing.hpp') -Pattern 'inline void KeepWaterBed\(').Count
-  Build-Test $repairRoot $newExe $(if ($held) { @('/DTW_WATER_GUIDES_HELD=1') } else { @() })
+  if (-not $held) { throw 'anti_aliasing.hpp has no KeepWaterBed: B3, B6, B9-B12, B14, B15 can not run' }
+  Build-Test $repairRoot $newExe @('/DTW_WATER_GUIDES_HELD=1')
   Build-Test $Base $baseExe @('/DTW_WATER_GUIDES_BASE=1')
   foreach ($shader in 'ssr00_0x66006BEA', 'ssr01_0x47D75349') {
     $cso = Join-Path $OutDir "base_cso\$($shader.Substring(6)).cso"
@@ -49,7 +50,6 @@ if (-not $NoBuild) {
 
 $record = $null
 $failed = @()
-if ($env:RENODX_TW_TEST_WARP -eq '1') { throw 'not on WARP: this test runs on the graphics card' }
 if (-not $NoLock) {
   Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force
   $record = $(if ($Time) { Enter-GpuLock -Script $PSCommandPath -Note 'tw_water_guides (GPU time)' }

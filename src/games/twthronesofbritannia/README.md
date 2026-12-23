@@ -2,7 +2,50 @@
 
 Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on). Remove RenoDX add-ons made for older ReShade versions from the game folder first: never mix old and new RenoDX add-ons.
 
-## Dev, Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not stamped, not installed, not run in game)
+## Next release: notes draft
+
+- Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
+  units) follow the map's scale: one map unit counts as 25 m.
+- Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
+  Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: **Balanced ReSTIR Light** is Ray Traced by default, with Reset and with **RT/PT**, as RTX Remix at its High and
+  Ultra quality: bounce light right beside objects is no longer a little dark. A little heavier than Basic. A preset saved at
+  Basic, the old default, takes it once; pick Basic again under Global Illumination's More Options if you want it. Off stays.
+- Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
+  (ReSTIR GI): they need it.
+- Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
+  light there.
+- Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
+  foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
+- Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
+  what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
+- Fixed: on the campaign map screen-space reflections stretch less behind trees and coasts. (Not run in game.)
+
+## Dev, review fixes (2026-12-22; built only, not run in game)
+
+- Changed: a new install starts in **HDR (PsychoV35)**, as Reset and Recommended set it. A saved mode stays.
+- Changed: Peak goes down to 100 nits. Preset **Off** shows the game's own look on the HDR & Effects page; ray tracing, DLSS and
+  the Graphics pages stay as set.
+- Fixed: **the flat far trees and far soldiers had no sun shadow under Ray-Traced Shadows**: Far Tree Shadows and Sprite Soldier
+  Shadows are on by default now, and so is Rarer Objects in the Rays (ropes, objects under the game's Tessellation). A saved Off is
+  cleared once.
+- Fixed: Fog Shadows and Specular Occlusion saved at their old defaults are cleared once; a value chosen later stays.
+- Fixed: ray tracing: a black circle on the ground under the camera, and ground shadows that changed while the camera moved.
+- Fixed: skin under Ray-Traced Global Illumination and Light Bounce was too dark.
+- Fixed: below 100 % render scale the bloom sits on its light, and no thin wrong band at the right and bottom edge.
+- Fixed: **Ray-Traced AO and GT-VBAO work with the in-game SSAO off** (every graphics preset but the top one); they did nothing
+  there. The reflections of armour and metal take them too.
+- Fixed: fences, nets and tents have their holes in ray-traced shadows, AO, bounce light and reflections also where the game draws no
+  shadow of them (they were solid boards).
+- Fixed: PsychoV31's Gamut Compression moves smoothly between 0 and 1. Graphics 2 of 2's Reset resets its tests too.
+- Fixed: the memory of the rays' scene is given back at a loading screen. Under ray-traced AO the game's own AO is no longer
+  computed.
+- Test (ATN): a battle at DLSS Performance with Depth of Field and heat haze: clean edges, bloom on its light; far trees and far soldiers
+  cast shadows under Ray-Traced Shadows; two battles in a row with ray tracing: memory falls between them.
+
+## Dev, Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
   ray-traced AO (RTXPT), one ray for every 2 x 2 pixels from the scene's own surface directions, cleaned over
@@ -15,12 +58,12 @@ Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do n
   less stay on the row) and goes up to NVIDIA's 200 m (was 10 m; older helpers stop at 100 m). Path-Traced AO looks
   as far for what blocks its sky (at most the Light Bounce's range).
 
-## Dev, Balanced ReSTIR Light Basic by default (2026-12-11; built only, not stamped, not installed, not run in game)
+## Dev, Balanced ReSTIR Light Basic by default (2026-12-11; built only, not installed, not run in game)
 
 - Changed: Balanced ReSTIR Light (Experimental) is now Basic by default and in the RT/PT preset: Path Tracing's
   ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier. A row saved at Off is cleared once; a saved Raytraced stays.
 
-## Dev, torch shadows under Ray Reconstruction (2026-11-28; built only, not stamped, not installed, not run in game)
+## Dev, torch shadows under Ray Reconstruction (2026-11-28; built only, not installed, not run in game)
 
 - Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use
   white noise, as NVIDIA's Ray Reconstruction guide asks, instead of a screen-space pattern. At 1 ray a pixel and
@@ -36,7 +79,7 @@ Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do n
   below white (grey x1.000 at 0.05 - 100 nits, colour x1.000 at 1 - 30 nits; the fit's best is Musa's own, 0.04 %), so its
   defaults stay. Ray Reconstruction's specular guide already takes Fresnel (aa_rr_guides includes Attila's rr_specular).
 
-## Dev, Model Detail Distance at any time (2026-11-18; built only, not stamped, not installed, not run in game)
+## Dev, Model Detail Distance at any time (2026-11-18; built only, not installed, not run in game)
 
 - Faster: at **Model Detail Distance 1x** (the default) the game runs its own LOD code (the hook shared with Attila and Rome II
   cost 0.3-0.9 ms summed over the worker threads from its call count alone).
@@ -46,14 +89,14 @@ Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do n
   ("object detail: not hooked yet" while a write waits for a game thread).
 - Checked in `test/tw_engine_code` part 22 (see Attila's entry).
 
-## Dev, Specular Occlusion with other rays (2026-11-18; built only, not stamped, not installed, not run in game)
+## Dev, Specular Occlusion with other rays (2026-11-18; built only, not installed, not run in game)
 
 - Changed: **Ray-Traced Specular Occlusion** works only with another ray-traced effect on, as Attila's; alone it is off
   and greyed out, the game's look as with the row off (alone it started the whole ray tracing for itself: in Attila
   ~3 ms of render CPU and the helper's scene build for a 0.35 ms pass). With another effect on, and in the RT/PT preset:
   unchanged.
 
-## Dev, Faster Game CPU Code covers more routines here (2026-11-18; offline only, not stamped, not installed, not run in game)
+## Dev, Faster Game CPU Code covers more routines here (2026-11-18; offline only, not installed, not run in game)
 
 - **Faster Game CPU Code (Experimental, off)** is the shared engine code's row (`twattila/engine_code.hpp`), and this build has
   every routine of it, not only the three of the Round 3 and later notes below (half floats, the soldier draw's rounding,
@@ -62,7 +105,7 @@ Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do n
   against this game's DLL in `test/tw_engine_code` (full length). The row is still off by default here. The prefetch rows
   (Faster Effect, Emitter, Particle and Sweep Prefetch) are not in this add-on.
 
-## Dev, tw1_ and shared rounds (2026-11-17; built only, not stamped, not installed, not run in game)
+## Dev, tw1_ and shared rounds (2026-11-17; built only, not installed, not run in game)
 
 - New: **Path-Traced Reflection Occlusion** (on, slider 0..1): with Path-Traced Ambient, reflections darken where
   something blocks the sky, so there's no bright sky in dark corners. 0: off. Part I: 1 = the reflection x the rays'
@@ -78,7 +121,7 @@ Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do n
   (ATN: the LOD bias for everything on in every game; on by default already). The bias's level (Matched / Sharper /
   Sharpest) stays yours; the row set off by hand stays off until a preset is pressed.
 
-## Dev, tw1_ round (2026-11-16; built only, not stamped, not installed, not run in game)
+## Dev, tw1_ round (2026-11-16; built only, not installed, not run in game)
 
 - Fixed: **Grass Height Distance** with its constants not bound gives the game's 100 m fade (it gave none), Attila's code.
   WARP (tools/tw/tw1_1116/grass_fade): Thrones' 13 grass shaders + the prefill, unbound and at 1 the game's bits; CONTROLS the
@@ -93,7 +136,7 @@ Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do n
   look, also in Reset and every preset. `tw_thrones_ssr` part H: off the build before's bits (0 apart); on the 9 taps reach
   +-0.9 texels in place of +-1.8 (up to +-5.6), a checkerboard through the game's blur 26 % closer to sharp.
 
-## Dev, fix round (2026-11-16; built only, not stamped, not installed, not run in game)
+## Dev, fix round (2026-11-16; built only, not installed, not run in game)
 
 - New: **Time Each Pass (One Frame)**, as Attila's: the GPU time of every pass of the next frame into
   `thrones_pass_timing.txt` next to the exe.
@@ -113,7 +156,7 @@ Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do n
 - Test (ATN): 1. in-game MSAA on, Fog Strength 0.5 in a battle: thinner fog. 2. Specular Occlusion on, a sunny battle:
   armour creases a little brighter than in r8, no glowing edges. 3. Time Each Pass: the file appears next to the exe.
 
-## r8 (2026-11-16 05:0x; stamped and installed with renodx-tw-dlaa64.exe helper115, not run in game)
+## r8 (2026-11-16 05:0x; installed with renodx-tw-dlaa64.exe helper115, not run in game)
 
 - New: **Gamma Correction in every Rendering Mode** (the same row, on by default), as Attila's: the HDR modes show the
   game's gamma 2.0 picture as a gamma 2.2 display does; lens flares are drawn in the frame's gamma. Saturated highlights
@@ -127,18 +170,18 @@ Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do n
   / Ray Reconstruction objects safely; frame generation turns off when the helper is gone; the game's LOD and grass
   values are no longer scaled again; a refused swap chain falls back to the game's own.
 
-## r7 (2026-11-15 13:5x; stamped and installed with renodx-tw-dlaa64.exe helper114, not run in game)
+## r7 (2026-11-15 13:5x; installed with renodx-tw-dlaa64.exe helper114, not run in game)
 
 - Install: Streamline 2.14.16 next to the helper; without it DLSS Frame Generation fell back to FSR's.
 - Tests only: `renodx_test_hooks.txt` next to the exe gives scripted runs their test settings when the game restarts
   itself through Steam; it is deleted at the first frame. Players: nothing changes.
 
-## r6 (2026-11-15 12:10; stamped and installed with renodx-tw-dlaa64.exe helper114, not run in game)
+## r6 (2026-11-15 12:10; installed with renodx-tw-dlaa64.exe helper114, not run in game)
 
 - **Batched Unit Capture** and **Faster Render Lists** are on by default and no longer Experimental (Attila's bench:
   -1.0 to -2.1 ms and -0.10 to -0.73 ms a frame, the same picture). A saved Off stays Off.
 
-## r5 (2026-11-15 08:00; stamped and installed with renodx-tw-dlaa64.exe helper114, not run in game)
+## r5 (2026-11-15 08:00; installed with renodx-tw-dlaa64.exe helper114, not run in game)
 
 The Attila gaps and parity round sections below, and:
 - New: **Rays Replace Point Light Shadows (Experimental, off)**, as Attila's: with the game's point light shadows on,
@@ -205,11 +248,11 @@ Test (ATN):
 
 Build: `cmake --build build32 --config Release --target renodx-twthronesofbritannia.addon32`.
 
-### r4 (2026-11-14: RT/PT as Attila's; "thrones r4", stamped and installed 10:45 with renodx-tw-dlaa64.exe helper112, not run in game)
+### r4 (2026-11-14: RT/PT as Attila's; "thrones r4", installed 10:45 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 - **RT/PT now matches Attila's preset** (ATN 2026-11-14; page dump against Attila's): Light Through All Banners, Far Tree, Smoke and Sprite Soldier Shadows and Water Caustics on, Light Through Foliage 0.5 and the smoke's shadows without rays 1 (both rest under the rays). Their defaults, labels and No RT/PT stay as they were.
 
-### Round 3 (2026-11-14, grass, banners, CPU code; "thrones r3", stamped and installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
+### Round 3 (2026-11-14, grass, banners, CPU code; "thrones r3", installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 New:
 - **Grass Height Distance (Experimental, 1 = the game's)** in Grass & Trees, as Attila's: grass keeps its full height farther away (the game flattens it into the ground by 100 m). The rays' grass and the grass's motion vectors follow it.

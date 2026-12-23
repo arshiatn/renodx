@@ -1,13 +1,13 @@
 # dlaa_bridge.h's flag words and the helper's TRACE_* / LIGHTS_* bits (d_lanei_1207 12.2, 12.6, 13.4; R-1032, R-157 lane I).
 # Every constexpr uint32_t of the bridge is placed in a word by the table below (prefix, the non-flag list, then the region it
 # sits in); an unplaced constant fails. In a flag word each value is one bit (or a field of its width), no two names on one
-# bit; rt_di_ok also holds its comment's reserved values. The helper's TRACE_* / LIGHTS_* constants each have a word too
+# bit; rt_di_ok, rt_di_flags and rt_nrd_off also hold the reserved values below. The helper's TRACE_* / LIGHTS_* constants each have a word too
 # (rt_flags for the trace request's b0 word 1), so a bridge rt_flags bit on a helper bit fails unless the pair is on the
 # baseline, and a baseline pair is kept only while its reason stands in the helper's code.
 # Out of scope (J-N1): the helper's PATH_* (its own path-constant word, translated from the bridge's, never passed raw) and
 # lights_in_bounce's unnamed literals (rt_d3d12.hpp carried_mode, 16, 32, 64): a new LIGHTS_* constant re-reads those lines.
 # Usage: bits.py <repo root> [git refs...]: the worktree's files, or each ref's (git show). Each tree must PASS and each of
-# the 10 controls applied to it must FAIL for its reason. Exit 0 PASS, 1 FAIL, 2 INVALID (a control did not fail as meant).
+# the 11 controls applied to it must FAIL for its reason. Exit 0 PASS, 1 FAIL, 2 INVALID (a control did not fail as meant).
 import re
 import subprocess
 import sys
@@ -16,18 +16,23 @@ BRIDGE = "src/games/twattila/dlaa_bridge.h"
 HELPER = "src/games/twattila/dlaa_helper/rt_d3d12.hpp"
 PREFIX = [("RT_DI_OK_", "rt_di_ok"), ("RT_DI_", "rt_di_flags"), ("RT_RESTIR_", "rt_restir_flags"),
           ("RT_PLACE_", "placement_flags"), ("RT_REFLECTION_", "rt_reflection_flags"), ("RT_SCENE_", "rt_scene_flags"),
-          ("RT_NRD_OFF_", "rt_nrd_off"), ("UPSCALER_", "enum:upscaler"), ("FG_BACKEND_", "enum:fg_backend"),
-          ("HELPER_EXIT_", "enum:helper_exit"), ("READY_", "enum:ready")]
+          ("RT_NRD_OFF_", "rt_nrd_off"), ("RT_LIST_", "rt_light_flags"), ("UPSCALER_", "enum:upscaler"), ("FG_BACKEND_", "enum:fg_backend"),
+          ("HELPER_EXIT_", "enum:helper_exit"), ("READY_", "enum:ready"), ("WARM_", "warm_features")]
 REGIONS = [("struct RtCapture", "capture_flags"), ("// Request flags.", "rt_flags"), ("// Path flags (v8).", "rt_path_flags"),
            ("// Reflection flags", None)]
 NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIGHT", "RT_CAPTURES", "RT_DRAWN",
-             "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT",
+             "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LISTED_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT",
              "RT_PLACEMENTS", "RT_COMPACT_DRAWS", "RT_NEW_SETS", "RT_CLUSTER_DATA_BYTES", "RT_CLUSTER_TRIANGLES",
              "RT_CLUSTER_VERTICES", "RT_DYNAMIC_TRIANGLES", "RT_DYNAMIC_CLUSTERS", "RT_CAPTURE_CLUSTER_TRIANGLES",
              "RT_DYNAMIC_UVS", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS"}
 FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_RANGE_SHIFT": 2}  # a shift and its field's width in bits
-RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 16: "FSR RR", 32: "DI pair", 64: "guided paths",
-                         1 << 31: "control"}}  # dlaa_bridge.h's rt_di_ok comment, until their constants land
+# Values that waiting branches and written designs have taken; each goes when its constant lands (R-2412, coordinator 12-22).
+RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 16: "FSR RR", 64: "guided paths", 256: "FSR RR inside",
+                         512: "FSR RR stopped", 1024: "sun in the memory", 2048: "short history", 4096: "fog volume",
+                         8192: "fog volume array", 1 << 31: "control"},
+            "rt_di_flags": {256: "smoke fallback", 512: "sun in the memory", 1024: "fog smoke", 2048: "before the bounce",
+                            4096: "NRD torches", 8192: "fog volume"},
+            "rt_nrd_off": {16: "reflections whole", 32: "pair"}}
 HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRACE_PART_SUN": "rt_flags",
                 "TRACE_PART_AMBIENT": "rt_flags", "LIGHTS_GRADIENT_NOISE": "rt_flags", "TRACE_SHEETS": "rt_flags",
                 "TRACE_TEST_GRASS_BLOCKER_CAP": "rt_flags", "TRACE_GRASS_BLOCKER_FIRST": "rt_flags",
@@ -35,7 +40,7 @@ HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRA
                 "LIGHTS_RATIO_BITS": "lights_in_bounce", "LIGHTS_REGIR": "lights_in_bounce",
                 "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce", "LIGHTS_TAIL_SKY": "lights_in_bounce",
                 "LIGHTS_SHORT_RANGE": "lights_in_bounce", "LIGHTS_RECONSTRUCTED": "lights_in_bounce",
-                "LIGHTS_LOBE_GUIDE": "lights_in_bounce"}
+                "LIGHTS_LOBE_GUIDE": "lights_in_bounce", "LIGHTS_ALL": "lights_in_bounce"}
 # The baseline (12.6): bit, the two names, the helper's code that gives the reason, the reason. Added only with that code.
 BASELINE = [
   (25, "RT_START_PAST", "TRACE_SHEETS", r"static_assert\(TRACE_SHEETS == dlaa_bridge::RT_START_PAST\)",
@@ -138,10 +143,10 @@ def sheets_pair(helper):
     "  static_assert(TRACE_SHEETS == dlaa_bridge::RT_START_PAST);  // its bit, masked out of the trace's flags")
 
 
-# The 10 controls (12.2's six, the re-check's three, J-N2; j: the unify review's U-4): name, edit (bridge, helper) -> (bridge, helper), expected reason.
+# The 11 controls (12.2's six, the re-check's three, J-N2; j: the unify review's U-4; k: R-2412's reserved request bits): name, edit (bridge, helper) -> (bridge, helper), expected reason.
 CONTROLS = [
   ("a: a second RT_SCENE_* on the last one's value (the merge case, hab's 8 and w1_hcp's 16 moved onto 8)",
-   lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_SCENE_\w+ = \d+;(?![\s\S]*^constexpr uint32_t RT_SCENE_)",
+   lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_SCENE_\w+ = (?:1u << )?\d+;(?![\s\S]*^constexpr uint32_t RT_SCENE_)",
                                 "constexpr uint32_t RT_SCENE_MERGED_CONTROL = "
                                 + str(max(v for _, v in check(br, he)[1]["rt_scene_flags"])) + ";"), he),
    r"rt_scene_flags: bit \d+ RT_SCENE_\w+ and RT_SCENE_MERGED_CONTROL"),
@@ -177,6 +182,9 @@ CONTROLS = [
   ("j: hab's pair with RT_START_PAST taken out of the trace word's mask",
    lambda br, he: (br, sheets_pair(he).replace("dlaa_bridge::RT_START_PAST | ", "", 1)),
    r"baseline \(25, RT_START_PAST, TRACE_SHEETS\): RT_START_PAST is not masked out"),
+  ("k: RT_DI_NEW = 4096 (a reserved request value)",
+   lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_START_PAST = .*$", "constexpr uint32_t RT_DI_NEW = 4096;"), he),
+   r"rt_di_flags: bit 12 (reserved:NRD torches and RT_DI_NEW|\w+ and RT_DI_NEW|RT_DI_NEW and \w+)"),
 ]
 
 

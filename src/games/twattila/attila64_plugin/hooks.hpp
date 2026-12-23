@@ -135,6 +135,8 @@ static NearCodeWatch near_code_watch;
 // above either site catches (gates 30b5e20 and 33f9840).
 // The formation sort's hook keeps one around the game's position and bearing functions, and in its check mode around the
 // game's sort; none of them throws, and no frame above its site catches (gate 7453c0).
+// The camera cut row's hook keeps one around the game's update while the add-on wants the row, and no frame above its
+// site catches (gate b6c190).
 // The steady shadow maps' two hooks keep one around the game's own functions, and no frame above either site catches
 // (gates 30e5130 and 30e65e0).
 using PackFn = pack_rows::PackFn;
@@ -2454,6 +2456,55 @@ static ATTILA64_GAME_CALL bool FormationSortEntry(const formation_sort::EmptyCos
   [[clang::musttail]] return original(empty_costs, first, last, calculator, passes, limit);
 }
 
+// ROW_CAMERA_CUT: one update of the battle camera's change from one camera to another, on the thread that draws, before
+// the frame's draw calls. It moves the view a step on its way, or onto the target at once (the instant method), and
+// answers whether it is still running; after a no its caller takes the target camera in the same frame. So the view
+// jumps in
+// - the object's first update (its time is still the 0 of its constructor) with the instant method; and in
+// - an update of a stopped object, which moves nothing and answers no, unless the instant method's first update has put
+//   the view on the target before.
+// A smooth change that runs to its end raises none (where it starts from another camera than the last view, as the
+// tactical map's can, the add-on's limit decides), nor does one its first step ends: a replay with a recorded camera
+// starts a short one every tick, and a slow frame would end each at once; the limit decides there too. [REF: Unity
+// Cinemachine 3 CameraCutEvent: a cut is a camera change without a blend] is the instant method; [OURS: the stopped
+// change; reason: this game takes the target at once there, read in its code; no source has a blend that is stopped].
+// The add-on gets each jump in the frame that shows it: NVIDIA's form, the application says that the frame before has no
+// connection to this one [NV: Streamline ProgrammingGuide.md:1207-1208 Constants::reset; DLSS Programming Guide 310.9.16
+// 3.13]. The object's state is read as whole numbers, so no floating-point flag changes, and the game's answer goes on
+// as it came.
+// Not told here, so the limit decides (camera_cut.hpp): the end of the camera that follows a projectile and a script's
+// camera track change the current camera without such an object.
+using CameraChangeFn = bool(ATTILA64_GAME_CALL*)(uint8_t* change, float seconds, float other) noexcept;
+inline constexpr size_t CAMERA_CHANGE_PLACE = 0x10;     // three floats, the view's place
+inline constexpr size_t CAMERA_CHANGE_TARGET = 0x1c;    // three floats, the point it looks at
+inline constexpr size_t CAMERA_CHANGE_STOPPED = 0x16c;  // a byte
+inline constexpr size_t CAMERA_CHANGE_METHOD = 0x1d8;   // a dword; 0: instant
+inline constexpr size_t CAMERA_CHANGE_TIME = 0x1e0;     // a float, the seconds so far
+static std::atomic<uint32_t> camera_jumps = 0;
+static ATTILA64_GAME_CALL bool CameraChangeEntry(uint8_t* change, float seconds, float other) {
+  LogFirstCall(LABEL_CAMERA_CHANGE_ENTRY);
+  const auto original = reinterpret_cast<CameraChangeFn>(originals[LABEL_CAMERA_CHANGE_ENTRY]);
+  if ((block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_CAMERA_CUT)) == 0) {
+    [[clang::musttail]] return original(change, seconds, other);
+  }
+  const bool stopped = change[CAMERA_CHANGE_STOPPED] != 0;
+  const bool instant = *reinterpret_cast<const uint32_t*>(change + CAMERA_CHANGE_METHOD) == 0;
+  const bool first = *reinterpret_cast<const uint32_t*>(change + CAMERA_CHANGE_TIME) == 0;
+  const bool running = original(change, seconds, other);
+  const bool jumped = (stopped ? (!instant || first) : (first && instant));
+  if (jumped) {
+    CameraCut cut = {.serial = camera_jumps.fetch_add(1, std::memory_order_relaxed) + 1, .thread = GetCurrentThreadId()};
+    std::memcpy(cut.place.data(), change + CAMERA_CHANGE_PLACE, sizeof(cut.place));
+    std::memcpy(cut.target.data(), change + CAMERA_CHANGE_TARGET, sizeof(cut.target));
+    CallbackScope scope;
+    if (scope.callbacks != nullptr
+        && scope.callbacks->bytes >= offsetof(Callbacks, camera_cut) + sizeof(scope.callbacks->camera_cut)) {
+      scope.callbacks->camera_cut(cut);
+    }
+  }
+  return running;
+}
+
 // ROW_STEADY_SHADOWS: the sun shadow maps' splits, and the light's camera of one map (steady_shadows.hpp). The row reads
 // core_wanted itself and ignores hooks_wanted.
 static ATTILA64_GAME_CALL void SteadySplitsEntry(uint8_t* view) {
@@ -2500,6 +2551,7 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_LIGHT_PLAIN_ENTRY] = reinterpret_cast<void*>(&LightPlainEntry);
   hooks[LABEL_LIGHT_ANIMATED_ENTRY] = reinterpret_cast<void*>(&LightAnimatedEntry);
   hooks[LABEL_LIGHT_DEFINITION_ENTRY] = reinterpret_cast<void*>(&LightDefinitionEntry);
+  hooks[LABEL_CAMERA_CHANGE_ENTRY] = reinterpret_cast<void*>(&CameraChangeEntry);
   hooks[LABEL_SOLDIER_SUBMIT_ENTRY] = reinterpret_cast<void*>(&SoldierSubmitEntry);
   hooks[LABEL_SKINNED_ADD_ENTRY] = reinterpret_cast<void*>(&SkinnedAddEntry);
   hooks[LABEL_RIGID_PART_ADD_1] = reinterpret_cast<void*>(&RigidPartHandler<LABEL_RIGID_PART_ADD_1>);

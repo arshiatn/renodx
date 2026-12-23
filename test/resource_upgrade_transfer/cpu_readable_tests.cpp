@@ -1,8 +1,8 @@
 // Which textures count as CPU-readable (resource_upgrade.hpp, IsCpuReadableTexture: they never get a clone, nor an in-place
 // format change), API by API, from the descriptions ReShade makes of them, and what is logged when a copy of one has no
-// conversion. The D3D9 and D3D10 rows need the description alone; D3D11's default memory (where the GPU shares its memory
-// with the CPU, else skipped) and D3D12's custom heaps are real textures, and description rows at creation (a null
-// object). Exit code 0 when every check holds.
+// conversion. The D3D9 and D3D10 rows need the description alone; D3D11's default memory and D3D12's custom heaps are real
+// textures on the graphics card (tw_device.hpp; made and described, nothing is drawn), and description rows at creation
+// (a null object). Exit code 0 when every check holds.
 
 #include <windows.h>
 
@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "src/utils/resource_upgrade.hpp"
+#include "test/tw_device.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
 static std::vector<std::string> warnings;
@@ -142,15 +143,18 @@ void Descriptions() {
   device.api = device_api::d3d11;
 }
 
-// Default memory with a CPU access flag (D3D11.3): made where the device shares its memory with the CPU.
+// Default memory with a CPU access flag (D3D11.3): made where the device maps it (MapOnDefaultTextures). A card with its
+// own memory does not: a staging texture with the same access flag stands for it there. ReShade's description says
+// default memory in both, and the object's CPUAccessFlags is the one field the answer is read from.
 void Direct3D11DefaultMemory() {
   ComPtr<ID3D11Device> native;
-  Require(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0u, nullptr, 0u, D3D11_SDK_VERSION, &native, nullptr, nullptr), "D3D11 device");
+  Require(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0u, nullptr, 0u, D3D11_SDK_VERSION, &native, nullptr, nullptr), "D3D11 device");
   D3D11_FEATURE_DATA_D3D11_OPTIONS2 options = {};
-  if (FAILED(native->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS2, &options, sizeof(options))) || options.MapOnDefaultTextures == FALSE) {
-    std::printf("SKIP D3D11 default memory the CPU maps: not supported here\n");
-    return;
-  }
+  const bool maps_default = SUCCEEDED(native->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS2, &options, sizeof(options)))
+                            && options.MapOnDefaultTextures != FALSE;
+  const D3D11_USAGE usage = (maps_default ? D3D11_USAGE_DEFAULT : D3D11_USAGE_STAGING);
+  const UINT bind_flags = (maps_default ? UINT{D3D11_BIND_SHADER_RESOURCE} : 0u);
+  std::printf("D3D11 default memory the CPU maps: %s\n", maps_default ? "made by this device" : "not on this device, staging textures stand for it");
   device.api = device_api::d3d11;
   for (const UINT access : {UINT{D3D11_CPU_ACCESS_READ}, UINT{D3D11_CPU_ACCESS_WRITE}}) {
     const bool reads = (access == D3D11_CPU_ACCESS_READ);
@@ -162,7 +166,8 @@ void Direct3D11DefaultMemory() {
         .ArraySize = 1u,
         .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
         .SampleDesc = {.Count = 1u},
-        .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+        .Usage = usage,
+        .BindFlags = bind_flags,
         .CPUAccessFlags = access,
     };
     ComPtr<ID3D11Texture2D> flat;
@@ -175,7 +180,8 @@ void Direct3D11DefaultMemory() {
         .Depth = 4u,
         .MipLevels = 1u,
         .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
-        .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+        .Usage = usage,
+        .BindFlags = bind_flags,
         .CPUAccessFlags = access,
     };
     ComPtr<ID3D11Texture3D> volume;
@@ -186,8 +192,11 @@ void Direct3D11DefaultMemory() {
 }
 
 void Direct3D12CustomHeaps() {
+  const auto adapter = tw_test::Adapter();
+  // D3D12 takes the default adapter for a null one.
+  if (adapter == nullptr) throw std::runtime_error("no graphics card");
   ComPtr<ID3D12Device> native;
-  Require(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&native)), "D3D12 device");
+  Require(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&native)), "D3D12 device");
   device.api = device_api::d3d12;
   const D3D12_RESOURCE_DESC desc = {
       .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,

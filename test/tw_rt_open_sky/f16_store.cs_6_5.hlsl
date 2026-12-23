@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp part 5 (X11): the helper's StoredHalf (dlaa_helper/rt_path.hlsli) through a typed R16_FLOAT store, the 5090's
+// tests.cpp part 5 (X11): the helper's StoredHalf (dlaa_helper/rt_scene.hlsli) through a typed R16_FLOAT store, the 5090's
 // typed store emulated (f32tof16: toward zero) as the control, and WARP's own typed store of the float (reported only).
 #include "../../src/games/twattila/dlaa_helper/rt_path.hlsli"
 

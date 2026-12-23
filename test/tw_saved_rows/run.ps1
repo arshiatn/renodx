@@ -1,19 +1,32 @@
-# Saved rows moved once to a list's new places (tests.cpp: settings_pages.hpp MoveSavedRayReconstruction). CPU only.
+# Saved rows moved once to a list's new places (tests.cpp: settings_pages.hpp MoveSavedRayReconstruction), and Rarer Objects in the Rays on once
+# (rarer_rows.cpp; its control without the clear must fail). CPU only.
+# -Include: the embedded shaders of a twattila build (build\twattila.include).
 # The compile goes through tools\tw's build queue (lab\build_lock.py). The exe in tools\tw\testbin\tw_saved_rows.
+param([string]$Include = '', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 $external = Join-Path $repairRoot 'external'
-$testBuild = Join-Path $tools 'testbin\tw_saved_rows'
+$testBuild = $(if ($OutDir) { $OutDir } else { Join-Path $tools 'testbin\tw_saved_rows' })
+if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
+if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed'))) { throw "no embedded shaders in $Include (build twattila first, or -Include)" }
 $env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
-& python -I -B (Join-Path $tools 'lab\build_lock.py') run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc `
-  /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I "$external\reshade" `
-  /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" /Fe:saved_rows.exe `
-  /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib dxgi.lib dxguid.lib
-if ($LASTEXITCODE -ne 0) { throw 'Saved rows test compile failed' }
-& (Join-Path $testBuild 'saved_rows.exe')
-if ($LASTEXITCODE -ne 0) { throw 'Saved rows test failed' }
+foreach ($build in @(@{ Exe = 'saved_rows'; Source = 'tests.cpp'; Define = @() }, @{ Exe = 'rarer_rows'; Source = 'rarer_rows.cpp'; Define = @() },
+    @{ Exe = 'rarer_rows_no_clear'; Source = 'rarer_rows.cpp'; Define = @('/DFAULT_NO_CLEAR') })) {
+  & python -I -B (Join-Path $tools 'lab\build_lock.py') run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc `
+    /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 @($build.Define) -Wno-deprecated-declarations /I $repairRoot /I $Include /I "$external\reshade" `
+    /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\$($build.Source)" "/Fe:$($build.Exe).exe" `
+    /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw "$($build.Source) did not build" }
+}
+foreach ($exe in 'saved_rows', 'rarer_rows') {
+  & (Join-Path $testBuild "$exe.exe")
+  if ($LASTEXITCODE -ne 0) { throw "$exe failed" }
+}
+& (Join-Path $testBuild 'rarer_rows_no_clear.exe') | Select-Object -Last 1
+if ($LASTEXITCODE -eq 0) { throw 'the control without the clear passed' }
+'SAVED ROWS: every test PASS, the control caught'

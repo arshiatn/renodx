@@ -5,7 +5,7 @@
 // Fixes:
 //  - Render scale (DLSS mod): focus points (0-1) were scaled by the full texture size, but the
 //    frame only fills the viewport part of it -> focus read stale depth. Now the viewport.
-//  - Resolution: the cross radius is in pixels -> 1080p pixels, like the tilt-shift.
+//  - The cross radius is in the full texture's pixels (stock): below 100% as many of the picture's as cover the same part.
 
 struct Focal_info
 {
@@ -96,7 +96,7 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
 
     const float2 focus_point = floor(g_focal_points[vThreadID.x] * rect);
     const int2 center = (int2)focus_point;
-    const int radius = (int)round((float)g_focal_cross_radius * (rect.y / 1080.f));
+    const int radius = (int)round((float)g_focal_cross_radius * (rect.y / (float)height));
     const int2 start = center - radius;
     const float2 end = min(rect - 1.f, (float2)(uint2)(center + radius));
 

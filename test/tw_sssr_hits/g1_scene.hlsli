@@ -22,6 +22,11 @@ cbuffer g1 : register(b0)
   float4 g_camera;      // world position, pitch down (radians)
 }
 
+// The march's world: this many units a metre (g1_march.cs's P3; the scenes stay in metres), the same depth values.
+#ifndef G1_UNITS
+#define G1_UNITS 1.f
+#endif
+
 static const uint ID_SKY = 0;
 static const uint ID_WATER = 1;  // the reflecting surface (kind 0: the ground)
 static const uint ID_GROUND = 2;
@@ -140,11 +145,11 @@ float3 ViewRay(float2 uv)
   return float3((uv.x * 2.f - 1.f) * g_projection.x, (1.f - uv.y * 2.f) * g_projection.y, 1.f);
 }
 
-// A view-space point's screen position: uv and depth.
+// A view-space point's (in G1_UNITS) screen position: uv and depth.
 float3 ViewToScreen(float3 view)
 {
   return float3(0.5f + 0.5f * view.x / (view.z * g_projection.x), 0.5f - 0.5f * view.y / (view.z * g_projection.y),
-                g_projection.z + g_projection.w / view.z);
+                g_projection.z + (g_projection.w * G1_UNITS) / view.z);
 }
 
 #endif  // TEST_TW_SSSR_HITS_G1_SCENE_HLSLI_

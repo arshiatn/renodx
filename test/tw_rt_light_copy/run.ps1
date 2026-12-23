@@ -2,7 +2,6 @@
 # light into the R11G11B10F rt_light, at 3840 x 2160, every finite non-negative half per channel). Each game's
 # rt_light_copy.cs_5_0.hlsl (all three include twattila's) is compiled from this tree with the build's flags (fxc cs_5_0,
 # CMakeLists.txt's general fxc branch: __SHADER_TARGET_MAJOR / MINOR, NDEBUG, /Gec, /O3).
-#
 # Bars (set 12-11 before any data; never loosened):
 #  B0 every stored channel = its input rounded to nearest even on the float11 / float10 grid (over-range: the largest
 #     finite value, D3D11.3 3.2.2): 0 off.
@@ -13,13 +12,12 @@
 #  B3 A == A2: a second dispatch stores the same bytes; the three games' runs store the same bytes (one FNV-1a).
 #  MUTANT: the plain store (twattila/rt_light_copy.cs_5_0.hlsl at 2d20e3cc3, before R-1808) must FAIL.
 #  Exit 0 only with all of them.
-#
 # -OutDir: where the csos and the exe are built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else
 # build\. -CMakeCache: another tree's, for a worktree without a build (its FXC_BIN). amd64 only. -CompileOnly: build the
 # csos and the exe, run nothing (the dry run). The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock
-# file; '' = the default gpu_job.lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller
+# file; '' = the default gpu_job.lock). -NoLock: the caller
 # already holds the GPU lock.
-param([string]$OutDir = '', [string]$CMakeCache = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$CompileOnly)
+param([string]$OutDir = '', [string]$CMakeCache = '', [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_light_copy'
@@ -67,11 +65,7 @@ if ($CompileOnly) {
 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -98,7 +92,6 @@ try {
   if ($games.Count -ne 1) { $failed += "B3: the games' runs stored different bytes ($($games -join ', '))" }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 if ($failed.Count -ne 0) {
   "FAIL: $($failed -join '; ')"

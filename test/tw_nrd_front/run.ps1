@@ -4,10 +4,12 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_lean_conf\Shaders, as build.ps1's).
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
-# ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
+# ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-# -NoMutants: the shader as it is only. -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
-param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile)
+# -Out: the test program's folder (default: testbin\tw_nrd_front).
+# -NoMutants: the shader as it is only. -From <n>: the mutants from the n-th on (0 first), to go on after a run that was ended.
+# -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
+param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '', [int]$From = 0)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_nrd_front'
@@ -16,7 +18,7 @@ if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_lean_co
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder.
-$testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_front'
+$testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_front' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 if (-not $NoCompile) {
@@ -38,8 +40,8 @@ $mutants = @(
   @('SUN.penumbra', '    penumbra[id.xy] = NRD_FP16_MAX;', '    penumbra[id.xy] = 0.f;'),
   @('SUN.translucency', 'SIGMA_FrontEnd_PackTranslucency(occluder, ray.x)', 'SIGMA_FrontEnd_PackTranslucency(occluder, 1.f - ray.x)'),
   @('SUN_AMBIENT.translucency', '    translucency[id.xy] = 1.f;', '    translucency[id.xy] = 0.f;'),
-  @('REFLECT.hit_distance', 'ReblurHitDistanceParameters(), roughness)', 'ReblurHitDistanceParameters(), 1.f)'),
-  @('REFLECT.hit_distance', 'ReblurHitDistanceParameters(), roughness)', 'REBLUR_HIT_DISTANCE_PARAMETERS, roughness)'),
+  @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, ReblurHitDistanceParameters(), 1.f)'),
+  @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness)'),
   @('REFLECT.radiance', 'REBLUR_FrontEnd_PackRadianceAndNormHitDist(traced.rgb, reflect_hit, true)', 'float4(traced.rgb, reflect_hit)'),
   @('BOUNCE.hit_distance', 'ReblurHitDistanceParameters(), 1.f)', 'REBLUR_HIT_DISTANCE_PARAMETERS, 1.f)'),
   @('no flags BOUNCE.hit_distance', 'ReblurHitDistanceParameters(), 1.f)', 'float3(1.f, 0.1f, 20.f), 1.f)'),
@@ -48,7 +50,7 @@ $mutants = @(
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'NrdNormal(guide, SurfaceNormal(pixel, position), -SurfaceNormal(pixel, position))'),  # turned by the depth's normal alone
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'SurfaceNormal(pixel, position)'),
   @('SUN_AMBIENT.ambient_normal', 'ambient_normal_roughness[id.xy] = packed_normal_roughness;', 'ambient_normal_roughness[id.xy] = NRD_FrontEnd_PackNormalAndRoughness(-normal, 1.f, 0.f);'),
-  @('no flags AMBIENT.normal', 'const float3 guide = GuidesHeld() ? guide_normals[pixel].xyz : 0.f;', 'const float3 guide = guide_normals[pixel].xyz;'),
+  @('no flags AMBIENT.normal', "  view_z[id.xy] = depth;`n  const float3 guide = GuidesHeld() ? guide_normals[pixel].xyz : 0.f;", "  view_z[id.xy] = depth;`n  const float3 guide = guide_normals[pixel].xyz;"),
   @('BOUNCE.normal', 'defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
   const float3 normal', '1
   const float3 normal'),
@@ -64,15 +66,43 @@ $mutants = @(
   @('SH_FINISH.scale2', '(float2(pixel) + 0.5f) / float(scale) - 0.5f', 'float2(pixel) / float(scale)', 'rt_nrd_finish_sh.hlsl'),
   @('SH_FINISH.scale2', 'if (apart) return nearest;', '', 'rt_nrd_finish_sh.hlsl'),
   @('SH_FINISH.scale4', 'if (delta < nearest_delta) {', 'if (index == 0) {', 'rt_nrd_finish_sh.hlsl'),
-  @('SUN.view_z', 'const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);', 'const float depth = position.w;')
+  @('SUN.view_z', "  const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);`n#endif", "  const float depth = position.w;`n#endif"),
+  # The pair (R-2412); F<n>: the brief's planted faults.
+  @('PAIR.both.view_z', 'const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);  //', 'const float depth = position.w;  //'),
+  @('PAIR.both.matte_distance', 'lerp(paths_hit, torch_hit, share)', 'lerp(torch_hit, paths_hit, share)'),  # F4
+  @('PAIR.both.matte_distance', '1e-6f), 0.5f);', '1e-6f), 1.f);'),  # F5
+  @('PAIR.both_four.matte', 'paths.rgb + torch.rgb;', 'paths.rgb + torch.rgb * pair_strength;'),  # F6
+  @('PAIR.both.matte', 'REBLUR_FrontEnd_PackRadianceAndNormHitDist(matte, hit, true)', 'REBLUR_FrontEnd_PackRadianceAndNormHitDist(paths.rgb, hit, true) + float4(torch.rgb, 0.f)'),  # F7
+  @('PAIR.both.shine_distance', 'paths.w : shine.w, depth, roughness)', 'paths.w : shine.w, depth, 1.f)'),  # F8
+  @('PAIR.no_guides.roughness', 'GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA)) : 1.f', 'max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA))'),  # F21
+  @('PAIR.both.roughness', 'max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA))', 'saturate(guide_roughness[pixel])'),
+  @('PAIR.torches_no_pack.matte_distance', '(paths.w > 0.f) ? paths.w : torch.w', 'paths.w'),
+  @('PAIR.no_add.shine', '(added || (pair_flags & PAIR_PATHS_SHINE) != 0u)', '((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u)'),
+  @('PAIR.rect.matte', 'id.x >= pair_width || id.y >= pair_height', 'id.x >= pair_height || id.y >= pair_height'),
+  @('PAIR.both.matte_distance', '(torch_hit == 0.f) ? paths_hit : ((paths_hit == 0.f) ? torch_hit : lerp(paths_hit, torch_hit, share))', 'lerp(paths_hit, torch_hit, share)'),  # F22
+  @('PAIR.both.matte', 'select(isfinite(paths.rgb), max(paths.rgb, 0.f), 0.f)', 'max(paths.rgb, 0.f)'),
+  @('PAIR.both.matte', 'select(isfinite(paths.rgb), max(paths.rgb, 0.f), 0.f)', 'all(isfinite(paths.rgb)) ? max(paths.rgb, 0.f) : 0.f'),  # the whole colour for one channel
+  @('PAIR.both.matte', 'max(paths.rgb, 0.f)', 'paths.rgb'),  # below 0
+  @('PAIR.no_pack.matte_distance', '    if (!isfinite(paths.w)) paths.w = 0.f;', ''),
+  @('PAIR.no_add.matte', '((pair_flags & (PAIR_TORCHES | PAIR_ADD)) == (PAIR_TORCHES | PAIR_ADD))', '((pair_flags & PAIR_TORCHES) != 0u)'),
+  @('PAIR.no_pack.view_untouched', '    if (pack) {', '    {'),
+  @('PAIR.paths_shine.shine_distance', '(pair_flags & PAIR_PATHS_SHINE) != 0u && paths.w > 0.f', 'false'),
+  @('PAIR.both_half.matte_distance', 'GetNormHitDist(metres, depth, ReblurHitDistanceParameters(), roughness)', 'GetNormHitDist(metres, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness)'),
+  @('PAIR.apart.raw_diffuse', 'pair_out_diffuse[pixel] = REBLUR', 'pair_diffuse[pixel] = pair_out_diffuse[pixel] = REBLUR'),
+  @('PAIR_FINISH.torches.torch_light', '* TwPointLightShineColour(surface);', '* (surface.channel_2.w * ((surface.model == TW_POINT_LIGHT_SKIN) ? 1.f : surface.channel_3.rgb));', 'rt_nrd_finish.hlsl'),  # F3
+  @('PAIR_FINISH.both.torch_light', 'DiRounded(DiKept(light)', 'DiRounded(DiKept(light * 0.9f)', 'rt_nrd_finish.hlsl'),  # F15
+  @('PAIR_FINISH.paths_half.torch_light', '  if (torch_light_written) {', '  {', 'rt_nrd_finish.hlsl'),  # F20
+  @('PAIR_FINISH.both.torch_light', 'if (surface.model == TW_POINT_LIGHT_SLM || surface.model == TW_POINT_LIGHT_SKIN) {', '{', 'rt_nrd_finish.hlsl'),  # F23
+  @('PAIR_FINISH.paths_four.bounce', 'matte * one_over_strength', 'matte', 'rt_nrd_finish.hlsl'),
+  @('PAIR_FINISH.both.bounce_w', '(before == 0.f && (pair_flags & PAIR_TORCHES) != 0u) ? positions[id.xy].w : before', 'before', 'rt_nrd_finish.hlsl'),
+  @('PAIR_FINISH.both.torch_light', 'if ((pair_flags & PAIR_PATHS) == 0u) light +=', 'light +=', 'rt_nrd_finish.hlsl'),
+  @('PAIR_FINISH.torches_r11g11b10.torch_light', '    if (torch_light_written) torch_light[id.xy] = 0.f;', '', 'rt_nrd_finish.hlsl'),
+  @('PAIR_FINISH.paths_shine_alone.torch_light', '(pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u', '(pair_flags & PAIR_TORCHES) != 0u', 'rt_nrd_finish.hlsl'),
+  @('PAIR_FINISH.layout', "cbuffer Pair : register(b0, space1)", "cbuffer Pair : register(b0)", 'rt_nrd_finish.hlsl')
 )
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -95,7 +125,8 @@ try {
       Copy-Item -LiteralPath $file.FullName -Destination $target -Force
     }
     $missed = 0
-    foreach ($mutant in $mutants) {
+    for ($i = $From; $i -lt $mutants.Count; ++$i) {
+      $mutant = $mutants[$i]
       $row = $mutant[0]
       $shader = if ($mutant.Count -gt 3) { $mutant[3] } else { 'rt_nrd_front.hlsl' }
       $text = [IO.File]::ReadAllText((Join-Path $source "dlaa_helper\$shader")).Replace("`r`n", "`n")
@@ -104,21 +135,20 @@ try {
       $changed = $text.Replace($before, $mutant[2].Replace("`r`n", "`n"))
       if ($mutant.Count -gt 5) { $changed = $changed.Replace($mutant[4], $mutant[5]) }  # a second place of the same mutant
       [IO.File]::WriteAllText((Join-Path $copy "dlaa_helper\$shader"), $changed)
-      $out = @(& (Join-Path $testBuild 'nrd_front.exe') $tree $Bin $Nrd values)
+      $said = @(& (Join-Path $testBuild 'nrd_front.exe') $tree $Bin $Nrd $(if ($row -like 'PAIR*') { 'pair' } else { 'values' }))
       $code = $LASTEXITCODE
       [IO.File]::WriteAllText((Join-Path $copy "dlaa_helper\$shader"), $text)
-      if ($code -ne 1 -or @($out | Where-Object { $_.StartsWith("FAIL ${row}:") }).Count -ne 1) {
+      if ($code -ne 1 -or @($said | Where-Object { $_.StartsWith("FAIL ${row}:") }).Count -ne 1) {
         ++$missed
         "MUTANT NOT CAUGHT by $row`: $before -> $($mutant[2])"
-        $out
+        $said
       }
     }
-    "$($mutants.Count) mutants, $missed not caught by their row"
+    "$($mutants.Count - $From) mutants, $missed not caught by their row"
     if ($missed -ne 0) { throw 'NRD front: a mutant passed' }
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 # The last mutant ended the exe with 1.
 $global:LASTEXITCODE = 0

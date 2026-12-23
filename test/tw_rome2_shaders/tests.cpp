@@ -322,6 +322,7 @@ static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path 
   ShaderInjectData injection = {};
   injection.ssr_quality = quality;
   injection.ssr_hierarchical = (path == Path::HIERARCHICAL) ? 1.f : 0.f;
+  injection.units_per_metre = 1.f;
   const std::array<uint32_t, 4> flags = {path == Path::RAYS ? 1u : 0u, 0u, 0u, 0u};
   const auto params_buffer = ConstantBuffer(params.data(), sizeof(params));
   const auto flags_buffer = ConstantBuffer(flags.data(), sizeof(flags));

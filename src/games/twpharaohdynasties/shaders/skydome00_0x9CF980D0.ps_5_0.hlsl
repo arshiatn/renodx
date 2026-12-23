@@ -1,7 +1,7 @@
 #include "../shared.h"
 
 // Total War: Pharaoh -- sky debanding for 0x9CF980D0.
-// Intended target: main / ps_5_0. Not compiled or tested in the game here.
+// Intended target: main / ps_5_0.
 // SI.sky_deband == 0: stock sampling and grading.
 // SI.sky_deband == 1: low, with a 6-code filter threshold.
 // SI.sky_deband == 2: medium, with an 11-code filter threshold.

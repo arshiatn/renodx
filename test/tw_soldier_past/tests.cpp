@@ -294,6 +294,7 @@ struct Machine {
   uint32_t now = 0;
   uint32_t past_blocks = 0;
   uint32_t listed_cap = OPEN;  // a planted fault: last frame's records beyond this have no room
+  bool least_once = false;     // a planted fault: the least distances cleared in the frame's first part alone
 
   void Bind(const Shaders& shaders, bool lists, bool writes_arguments) {
     const std::array<ID3D11UnorderedAccessView*, 8> none = {};
@@ -383,10 +384,11 @@ struct Machine {
     const std::array<UINT, 4> nobody = {OPEN, OPEN, OPEN, OPEN};
     if (first_block == 0) {
       context->ClearUnorderedAccessViewUint(taken_by.uav.Get(), nobody.data());
-      context->ClearUnorderedAccessViewUint(least.uav.Get(), nobody.data());
       context->ClearUnorderedAccessViewUint(number_cells.uav.Get(), zero.data());
       context->ClearUnorderedAccessViewUint(counts[now].uav.Get(), zero.data());
     }
+    // In every part: an ask of an earlier one that got nothing would stand before the record's own man.
+    if (first_block == 0 || !least_once) context->ClearUnorderedAccessViewUint(least.uav.Get(), nobody.data());
     context->ClearUnorderedAccessViewUint(cells.uav.Get(), zero.data());
     context->ClearUnorderedAccessViewUint(sibling_cells.uav.Get(), zero.data());
     if (timed) context->End(stamps[1].Get());
@@ -597,6 +599,7 @@ struct Case {
   bool one_unit_moves = false;         // while the others stand: a halt, not a pause
   float late = 0.f;                    // the share whose movement the plugin has not written yet
   bool two_parts = false;              // the test frame is looked up in two parts
+  bool least_once = false;             // Machine's
   uint32_t seed = 2397;
   bool horses = false;                 // a second part at the soldier's place, a little turned, in another pose
   bool twice = false;                  // every instance drawn twice
@@ -828,6 +831,7 @@ Score Judge(const Case& test, const Play& play, const Result& result) {
 Score PlayCase(const Shaders& shaders, const Battle& battle, const Case& test, uint32_t listed_cap = OPEN) {
   Play play;
   play.machine.listed_cap = listed_cap;
+  play.machine.least_once = test.least_once;
   Prepare(shaders, battle, test, &play);
   const Frame& frame = play.frames[play.machine.now];
   const auto half = static_cast<uint32_t>(frame.blocks.size() / 2);
@@ -1297,6 +1301,13 @@ int PlayBars(const Battle& scene, const std::vector<Battle>& recorded) {
   bars.Row("B-ONE", crowded, brake_two_parts, one_taker);
   bars.Row("B-ONE", crowded, brake_two_parts, one_taker, SECOND_PART_CLEARS);
   bars.Row("B-ONE", crowded, brake_two_parts, one_taker, NO_CLAIMS);
+  // The least distances of a first part that got nothing keep nobody of the second from his record: more are known than with
+  // them left standing. Men who brake and turn round: many ask in vain (straight on, nobody does).
+  const auto known = [](const Score& score) { return std::accumulate(score.known.begin(), score.known.end(), 0u); };
+  const Case turn_two_parts = With(brake_two_parts, ", turned round", [](Case* to) { to->turn = std::numbers::pi_v<float>; });
+  const uint32_t least_left = known(PlayCase(bars.shaders[NO_FAULT], crowded, With(turn_two_parts, "", [](Case* to) { to->least_once = true; })));
+  std::printf("     known in two parts with the first one's least distances left standing: %u\n", least_left);
+  bars.Row("B-ONE", crowded, turn_two_parts, [&](const Score& score) { return one_taker(score) && known(score) > least_left; });
 
   const Battle larger = Larger(scene, 300000);
   bars.Row("B-ALL", scene, run, [&](const Score& score) { return Within(99., 0.32)(score) && std::accumulate(score.drawn.begin(), score.drawn.end(), 0u) == 173725; });

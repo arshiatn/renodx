@@ -36,7 +36,10 @@
 //    turn; l. placed plants' swaying copies the same; m. the frames to a mesh's first small draw, the report, the profile's columns;
 //    n. counting off and on again: no old frame in the profile's first row; o. the report's mean over the counted frames alone.
 //    CONTROLS (run.ps1): a wrong rt_core.hpp for each.
-// tests.exe [left_out: part 10 alone] [control: its difference must be found]; small [letters: those cases must fail]; or cpu (R-2372:
+// 12. Capture's own copy of a moved UV's registers (R-2774): two draws, two buffers bound at an offset, each entry its own places.
+//    CONTROLS (run.ps1): the register's index, the entry's stride, the second buffer left out, the entry added before its copies.
+// tests.exe [left_out: part 10 alone] [control: its difference must be found]; uv_copy [control]: part 12 alone; small [letters: those cases
+// must fail]; or cpu (R-2372:
 // the left-out draws' CPU time, a number; and draws that all fit)
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -976,7 +979,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         runtime.atlas_generation = bridge_api::bridge.rt_atlas_generation;
         runtime.free_slices.clear();
         runtime.atlas_slices.clear();
-        runtime.atlas_slices.emplace(mask_resource.Get(), std::pair{mask_resource, 5u});
+        runtime.atlas_slices.emplace(twattila::rt_scene::internal::AtlasKey(mask_resource.Get(), 3), std::pair{mask_resource, 5u});
       };
       for (uint32_t frame = 0; frame < PLACE_TURNS * 8; ++frame) {  // its set is looked after in its turns alone
         slice();
@@ -1219,6 +1222,133 @@ static void TimeLeftOut(ID3D11Device* device, ID3D11DeviceContext* immediate, mo
   }
 }
 
+// 12. Capture's own copy of a moved UV's registers: two draws, two buffers bound at an offset, each entry its own six places.
+static bool CopiesRegisters(ID3D11Device* device, ID3D11DeviceContext* immediate, mock::CommandList* cmd_list) {
+  using twattila::rt_scene::MaskSteps;
+  using twattila::rt_scene::MaskTransform;
+  auto& runtime = core::internal::runtime;
+  const auto host_before = core::internal::host;
+  const bool clip_before = std::exchange(core::internal::clip_captures, true);
+  const bool ray_tracing_before = std::exchange(bridge_api::bridge.ray_tracing, true);
+  core::internal::host = {.camera = [](ID3D11Buffer*, core::Camera*) { return true; },
+                          .render_size = [] { return std::array<UINT, 2>{SIDE, SIDE}; },
+                          .mask_uv_scales = true};
+  constexpr uint32_t LEAF_HASH = 0x5EED0030;
+  constexpr UINT CORNERS = 36;
+  const auto buffer = [device](const void* data, size_t bytes, UINT bind, D3D11_USAGE usage) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(bytes), .Usage = usage, .BindFlags = bind};
+    const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data};
+    ComPtr<ID3D11Buffer> made;
+    device->CreateBuffer(&desc, &initial, &made);
+    return made;
+  };
+  const auto code = Compile("float4 main(float4 p : POSITION, out float2 uv : TEXCOORD0) : SV_Position { uv = p.xy; return p; }", "vs_5_0");
+  ComPtr<ID3D11VertexShader> vertex_shader;
+  ComPtr<ID3D11InputLayout> layout;
+  constexpr D3D11_INPUT_ELEMENT_DESC ELEMENT = {"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0};
+  device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &vertex_shader);
+  device->CreateInputLayout(&ELEMENT, 1, code->GetBufferPointer(), code->GetBufferSize(), &layout);
+  const auto vertices = buffer(std::vector<float>(CORNERS * 4, 0.5f).data(), CORNERS * 16, D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DEFAULT);
+  const auto camera = buffer(std::array<float, 64>{}.data(), 256, D3D11_BIND_CONSTANT_BUFFER, D3D11_USAGE_DEFAULT);
+  const D3D11_TEXTURE2D_DESC depth_desc = {SIDE, SIDE, 1, 1, DXGI_FORMAT_D32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL, 0, 0};
+  ComPtr<ID3D11Texture2D> depth;
+  ComPtr<ID3D11DepthStencilView> depth_view;
+  device->CreateTexture2D(&depth_desc, nullptr, &depth);
+  device->CreateDepthStencilView(depth.Get(), nullptr, &depth_view);
+  const auto mask = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM, 1.f);
+  bridge_api::bridge.rt_atlas = MakeTexture(device, DXGI_FORMAT_R32_FLOAT);
+  ++bridge_api::bridge.rt_atlas_generation;
+  constexpr UINT STRIDE = 16;
+  constexpr UINT OFFSET = 0;
+  immediate->ClearState();
+  immediate->IASetInputLayout(layout.Get());
+  immediate->IASetVertexBuffers(0, 1, vertices.GetAddressOf(), &STRIDE, &OFFSET);
+  immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  immediate->VSSetShader(vertex_shader.Get(), nullptr, 0);
+  immediate->VSSetConstantBuffers(0, 1, camera.GetAddressOf());
+  immediate->PSSetShaderResources(0, 1, mask.srv.GetAddressOf());
+  immediate->OMSetRenderTargets(0, nullptr, depth_view.Get());
+  ComPtr<ID3D11DeviceContext1> context1;
+  immediate->QueryInterface(IID_PPV_ARGS(&context1));
+  bool made = false;
+  {
+    const std::unique_lock lock(runtime.mutex);
+    const auto* bytes = static_cast<const uint8_t*>(code->GetBufferPointer());
+    core::internal::game_code[LEAF_HASH].assign(bytes, bytes + code->GetBufferSize());
+    runtime.objects = {};
+    made = core::internal::PrepareDevice(device);
+    runtime.objects.context = immediate;
+    runtime.settings = {.sun_shadows = true};
+    core::internal::ForgetScene();
+    runtime.captures.clear();
+    runtime.captured_keys.clear();
+    runtime.captured_vertices = 0;
+    runtime.dynamic_vertices = 0;
+    runtime.dynamic_triangles = 0;
+    runtime.dynamic_clusters = 0;
+    runtime.uv_scales.clear();
+  }
+
+  std::array<std::array<float, 4>, 64> low;
+  std::array<std::array<float, 4>, 64> high;
+  for (size_t i = 0; i < low.size(); ++i) {
+    low[i].fill(static_cast<float>(i));
+    high[i].fill(static_cast<float>(100 + i));
+  }
+  const auto b2 = buffer(low.data(), sizeof(low), D3D11_BIND_CONSTANT_BUFFER, D3D11_USAGE_DEFAULT);
+  const auto b5 = buffer(high.data(), sizeof(high), D3D11_BIND_CONSTANT_BUFFER, D3D11_USAGE_DEFAULT);
+  MaskTransform moved;
+  moved.registers = {{.slot = 2, .index = 7}, {.slot = 5, .index = 3}};
+  moved.steps = {{.operation = MaskSteps::Operation::CONSTANT, .left = 0}, {.operation = MaskSteps::Operation::CONSTANT, .left = 4}, {}};
+  moved.matrix = {0, 2, 2, 2, 1, 2};
+  const core::SceneShader leaf = {.hash = LEAF_HASH, .dynamic = true, .foliage = true, .uv_semantic = "TEXCOORD", .mask_transform = &moved, .every_draw = true};
+  constexpr UINT COUNT = 16;
+  action::CommandContext<action::DrawArguments> command = {.cmd_list = cmd_list, .arguments = {.vertex_count = CORNERS, .instance_count = 1}};
+  for (const auto& [first2, first5] : {std::pair{16u, 32u}, std::pair{32u, 16u}}) {
+    context1->PSSetConstantBuffers1(2, 1, b2.GetAddressOf(), &first2, &COUNT);
+    context1->PSSetConstantBuffers1(5, 1, b5.GetAddressOf(), &first5, &COUNT);
+    core::internal::Capture(command, leaf);
+  }
+  std::array<std::array<float, 4>, 12> copied = {};
+  const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = sizeof(copied), .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  ComPtr<ID3D11Buffer> staging;
+  if (runtime.objects.uv_scales && SUCCEEDED(device->CreateBuffer(&staging_desc, nullptr, &staging))) {
+    const D3D11_BOX range = {.left = 0, .top = 0, .front = 0, .right = sizeof(copied), .bottom = 1, .back = 1};
+    immediate->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, runtime.objects.uv_scales.Get(), 0, &range);
+    if (D3D11_MAPPED_SUBRESOURCE mapped = {}; SUCCEEDED(immediate->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+      std::memcpy(copied.data(), mapped.pData, sizeof(copied));
+      immediate->Unmap(staging.Get(), 0);
+    }
+  }
+  const bool both = runtime.uv_scales.size() == 2;
+  const bool good = made && both && copied[0][0] == 23.f && copied[1][0] == 135.f && copied[6][0] == 39.f && copied[7][0] == 119.f;
+  std::printf("12 %s: a moved UV's registers of two draws: %zu entries, %.0f %.0f and %.0f %.0f (23 135 and 39 119)\n", good ? "ok" : (both ? "FAIL" : "NO ENTRIES"),
+              runtime.uv_scales.size(), copied[0][0], copied[1][0], copied[6][0], copied[7][0]);
+
+  immediate->ClearState();
+  {
+    const std::unique_lock lock(runtime.mutex);
+    core::internal::game_code.erase(LEAF_HASH);
+    core::internal::ForgetScene();
+    runtime.captures.clear();
+    runtime.captured_keys.clear();
+    runtime.captured_vertices = 0;
+    runtime.dynamic_vertices = 0;
+    runtime.dynamic_triangles = 0;
+    runtime.dynamic_clusters = 0;
+    runtime.uv_scales.clear();
+    runtime.atlas_slices.clear();
+    runtime.settings = {};
+    runtime.objects = {};
+    core::internal::PrepareDevice(device);
+  }
+  bridge_api::bridge.rt_atlas = {};
+  bridge_api::bridge.ray_tracing = ray_tracing_before;
+  core::internal::clip_captures = clip_before;
+  core::internal::host = host_before;
+  return good;
+}
+
 int main(int argc, char** argv) {
   const bool left_out_alone = argc > 1 && std::strcmp(argv[1], "left_out") == 0;
   const bool control = argc > 2 && std::strcmp(argv[2], "control") == 0;
@@ -1263,6 +1393,13 @@ int main(int argc, char** argv) {
     std::_Exit(good ? 0 : 1);
   }
 
+  if (argc > 1 && std::strcmp(argv[1], "uv_copy") == 0) {
+    const bool good = CopiesRegisters(device.Get(), immediate.Get(), &cmd_list) != control;
+    std::printf("%s\n", good ? "uv_copy: as expected" : "uv_copy: NOT as expected");
+    std::fflush(stdout);
+    std::_Exit(good ? 0 : 1);
+  }
+
   // 10. Draws past a full share.
   {
     const auto host = core::internal::host;
@@ -1303,6 +1440,7 @@ int main(int argc, char** argv) {
   }
 
   CHECK(SmallForms(device.Get(), immediate.Get(), &cmd_list, shared.get()).empty());
+  CHECK(CopiesRegisters(device.Get(), immediate.Get(), &cmd_list));
 
   // 1. The game's compute bindings round Reflections.
   {

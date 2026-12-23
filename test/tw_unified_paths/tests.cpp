@@ -8,8 +8,8 @@
 //    frame's trace, nor with Ray Reconstruction not running; and back after a gap. Left after 200 frames: the 150 frames
 //    without the paths' sky unless they were before it; frames without Ray Reconstruction inside it keep the game's cube.
 // T4 A camera jump is in that frame's trace word at both places a trace starts (the ambient occlusion pass, the sun draw),
-//    once; none in steady frames; with the mode and the torch light off nothing notes the camera there.
-// T5 What the page's line reads: getting ready, running, ReSTIR GI in its place, not asked; and the log's one line once its
+//    once; none in steady frames; with the mode and the torch light off the camera is noted there too (SHaRC's cache starts again).
+// T5 What the page's line reads: getting ready, running, path tracing without it, not asked; and the log's one line once its
 //    time to get ready is over.
 // T6 Every move between the Global Illumination slider's places, after every ambient occlusion method: the place asked for,
 //    path-traced AO with ReSTIR PT, its key 0 elsewhere; another AO method falls back to ReSTIR GI; a game without the place.
@@ -21,6 +21,8 @@
 //    helper that reads it.
 // T10 The ray-traced ambient occlusion's NVIDIA Reach and Range rows: over the denoiser x Ray Reconstruction x Rate x Faster AO x
 //    Reach, each clickable exactly where the helper reads it (rt_d3d12.hpp `ao_nrd_parameters`), one of the two always.
+// T11 The Light Bounce's samples shared (ReSTIR GI): never while Ray Reconstruction denoises them, turned with it in one frame, but
+//    in ReSTIR PT and for the rows that read the samples; T8 looks at the page's rows of it.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -67,7 +69,7 @@ extern "C" {
 __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
 __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* text) {
-  late_lines += (std::string_view(text).find("ReSTIR GI runs in its place") != std::string_view::npos ? 1 : 0);
+  late_lines += (std::string_view(text).find("path tracing goes on without it") != std::string_view::npos ? 1 : 0);
 }
 __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
 __declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}
@@ -242,7 +244,7 @@ static bool TraceWords(Scene* scene) {
     const auto trace = Asked(1);
     EXPECT(trace.has_value());
     if (tw_unified_mutant == 0) std::printf("  torches %u, mode %u, cut %u: rt_di_flags 0x%X\n", input & 1, (input >> 1) & 1, input >> 2, trace->di);
-    EXPECT(trace->di == (mode | ((cut && mode != 0u) ? bridge_api::RT_DI_RESET : 0u)));
+    EXPECT(trace->di == (mode | (cut ? bridge_api::RT_DI_RESET : 0u)));
   }
   return true;
 }
@@ -396,7 +398,15 @@ static bool CameraCuts(Scene* scene, Place place) {
   for (int frame = 0; frame < 600; ++frame) EXPECT(!reset(0.f));
   EXPECT(reset(5000.f));
   EXPECT(!reset(5000.f));
-  // The mode and the torch light off: the camera not noted there.
+  // A cut whose trace was refused goes with the next one, once.
+  for (int frame = 0; frame < 10; ++frame) EXPECT(!reset(5000.f));
+  refused_kind.store(1);
+  const bool asked_refused = reset(0.f);
+  refused_kind.store(0);
+  EXPECT(asked_refused);
+  EXPECT(reset(0.f));
+  EXPECT(!reset(0.f));
+  // The mode and the torch light off: the camera noted there all the same.
   scene->settings.unified = false;
   scene->settings.torch_di = false;
   Present(scene, 0.f);
@@ -405,7 +415,7 @@ static bool CameraCuts(Scene* scene, Place place) {
     return aa::internal::runtime.camera_frame == aa::internal::runtime.frame;
   };
   TraceAt(scene, place);
-  EXPECT(Asked(1).has_value() && !noted());
+  EXPECT(Asked(1).has_value() && noted());
   scene->settings.torch_di = true;
   Present(scene, 0.f);
   TraceAt(scene, place);
@@ -575,6 +585,84 @@ static bool PageInTheMode(Scene* /*scene*/) {
   return without_reconstruction && without_helper;
 }
 
+// The rows of ReSTIR GI's sharing: greyed exactly where the request asks for none.
+static bool SharingRows() {
+  constexpr std::array SHARING = {"RayTracedReuseLean", "RayTracedReuseNear", "RayTracedReuseBalanced", "RayTracedBounceHistory"};
+  PageRows& rows = Page();
+  const auto all = [&](bool clickable) {
+    return std::ranges::all_of(SHARING, [&](const char* key) {
+      return (*std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key))->is_enabled() == clickable;
+    });
+  };
+  page::ChooseGi(rows.bindings, page::GI_PATHS);
+  rows.aa.ray_reconstruction = 1.f;
+  EXPECT(all(false));
+  rows.rays.reflections = 1.f;
+  rows.rays.reflection_reuse = 1.f;
+  const bool read_by_reflections = all(true);
+  rows.rays.reflection_reuse = 2.f;
+  const bool own_reflections = all(false);
+  rows.rays.reflection_reuse = 0.f;
+  page::ChooseGi(rows.bindings, page::GI_UNIFIED);
+  const bool in_the_mode = all(true);
+  page::ChooseGi(rows.bindings, page::GI_PATHS);
+  rows.aa.ray_reconstruction = 0.f;
+  const bool without = all(true);
+  rows.aa.ray_reconstruction = 1.f;
+  return read_by_reflections && own_reflections && in_the_mode && without;
+}
+
+// The Light Bounce's samples shared (RT_PATH_REUSE) without Ray Reconstruction and in ReSTIR PT, never else under Ray
+// Reconstruction but for a row that reads them; turned with it from one frame to the next.
+static bool Sharing(Scene* scene) {
+  constexpr uint32_t REUSE = bridge_api::RT_PATH_REUSE;
+  constexpr uint32_t RECONSTRUCTED = bridge_api::RT_PATH_RECONSTRUCTED;
+  Restart(scene);
+  scene->settings.unified = false;
+  scene->settings.ray_reconstruction = true;
+  scene->settings.reuse_balanced = 1;  // Basic: the paths' sky apart from the shared samples
+  const auto word = [&](bool reconstructing) {
+    const Bounced frame = BounceFrame(scene, {.reconstructing = reconstructing});
+    return frame.bounce.has_value() ? frame.bounce->paths : UINT32_MAX;
+  };
+  for (int frame = 0; frame < 160; ++frame) word(true);
+  for (const bool reconstructing : {true, false, true, true, false, false, true}) {
+    const uint32_t paths = word(reconstructing);
+    EXPECT((paths & (REUSE | RECONSTRUCTED)) == (reconstructing ? RECONSTRUCTED : REUSE));
+    EXPECT((paths & bridge_api::RT_PATH_AMBIENT) != 0u && ((paths & bridge_api::RT_PATH_SKY_APART) != 0u) == !reconstructing);
+  }
+  // A set's first frame: Ray Reconstruction chosen, not answered yet.
+  bridge_api::bridge.reconstruction_answered = false;
+  const uint32_t first = word(false);
+  scene->settings.ray_reconstruction = false;
+  const uint32_t first_without = word(false);
+  bridge_api::bridge.reconstruction_answered = true;
+  scene->settings.ray_reconstruction = true;
+  EXPECT((first & (REUSE | RECONSTRUCTED)) == 0u && (first_without & (REUSE | RECONSTRUCTED)) == REUSE);
+  // Answered, then an evaluation without an answer: the choice stands for it again.
+  bridge_api::bridge.failed = true;
+  const bool missed = !bridge_api::Evaluate(scene->context.Get(), WIDTH, HEIGHT, 0.f, 0.f, false, 0);
+  bridge_api::bridge.failed = false;
+  const uint32_t after_missed = word(false);
+  bridge_api::bridge.reconstruction_answered = true;
+  EXPECT(missed && (after_missed & (REUSE | RECONSTRUCTED)) == 0u);
+  // The rows that read the shared samples.
+  for (bool core::Settings::* const row : {&core::Settings::lights_in_bounce, &core::Settings::light_ratio, &core::Settings::reflection_reuse}) {
+    scene->settings.reflections = true;
+    scene->settings.*row = true;
+    const uint32_t read = word(true);
+    scene->settings.reflections = false;
+    const uint32_t without_reflections = word(true);
+    scene->settings.*row = false;
+    EXPECT((read & REUSE) != 0u && ((without_reflections & REUSE) != 0u) == (row != &core::Settings::reflection_reuse));
+  }
+  scene->settings.unified = true;
+  EXPECT((word(true) & (REUSE | RECONSTRUCTED)) == (REUSE | RECONSTRUCTED));
+  scene->settings.unified = false;
+  EXPECT((word(true) & REUSE) == 0u);
+  return true;
+}
+
 static bool ReuseCheck(Scene* scene) {
   constexpr uint32_t BASIC = bridge_api::RT_PATH_REUSE_BALANCED;
   constexpr uint32_t RAY_TRACED = BASIC | bridge_api::RT_PATH_REUSE_BALANCED_RAYTRACED;
@@ -589,12 +677,14 @@ static bool ReuseCheck(Scene* scene) {
     const Bounced frame = BounceFrame(scene, {});
     EXPECT(frame.bounce.has_value() && (frame.bounce->paths & RAY_TRACED) == word);
   }
+  EXPECT(SharingRows());
   PageRows& rows = Page();
   const auto press = [&](const char* label) {
     const auto button = std::ranges::find_if(rows.settings, [label](const renodx::utils::settings::Setting* setting) {
       return setting->value_type == renodx::utils::settings::SettingValueType::BUTTON && setting->label == label;
     });
     if (button == rows.settings.end()) return -1.f;
+    rows.rays.reuse_balanced = 1.f;  // from Basic each time: Ray Traced is the row's default and the preset's
     (*button)->on_change();
     return rows.rays.reuse_balanced;
   };
@@ -603,7 +693,7 @@ static bool ReuseCheck(Scene* scene) {
   const float rays_again = press("RT/PT");
   const float reset = press("Reset");
   if (tw_unified_mutant == 0) std::printf("  RT/PT %g, No RT/PT %g, RT/PT %g, Reset %g\n", rays, no_rays, rays_again, reset);
-  return rays == 2.f && no_rays == 1.f && rays_again == 2.f && reset == 1.f;
+  return rays == 2.f && no_rays == 2.f && rays_again == 2.f && reset == 2.f;
 }
 
 static bool RiverMirror(Scene* scene) {
@@ -669,7 +759,7 @@ struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
 };
-static constexpr std::array<Gate, 12> GATES = {{
+static constexpr std::array<Gate, 13> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -682,6 +772,7 @@ static constexpr std::array<Gate, 12> GATES = {{
     {"T8 the reuse's check", ReuseCheck},
     {"T9 the river's mirror", RiverMirror},
     {"T10 the ambient occlusion's reach rows", AoRows},
+    {"T11 the bounce's samples shared or not", Sharing},
 }};
 
 int main() {

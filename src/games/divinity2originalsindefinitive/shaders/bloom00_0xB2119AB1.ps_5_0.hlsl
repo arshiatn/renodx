@@ -69,7 +69,8 @@ void main(
   r0.xyzw = r1.xyzw * float4(0.125,0.125,0.125,0.125) + r0.xyzw;
   r1.xyzw = Base.SampleLevel(LinearClampSampler_s, v1.xy, 0).xyzw;
 
-  //add bloom slider
-  o0.xyzw = (r0.xyzw * Amount * SI.bloom) + r1.xyzw;
+  // Bloom: once, where the whole chain's glow goes onto the scene (each pass x it would shrink the widest glow five times).
+  const float bloom = (SI.bloom_onto_scene != 0.f) ? SI.bloom : 1.f;
+  o0.xyzw = (r0.xyzw * Amount * bloom) + r1.xyzw;
   return;
 }

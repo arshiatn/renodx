@@ -22,7 +22,8 @@
 //     after its last, skips neither the camera's copy, material_id nor the composite, and still skips the game's next draw.
 //  6. (G6 (f)) OnRunEnd before a command whose own callback copies the light; a copy command that the resource upgrade makes in
 //     its own callback (registered after InstallRunEnds, called after it) holds the composite's light, and InstallRunEnds after
-//     the resource upgrade leaves the light per draw (review b S2); the camera's constants written after the run's
+//     the resource upgrade leaves the light per draw (review b S2); without RENODX_TW_COMPOSITE the form is the composite, with 0
+//     per draw and no listener; the camera's constants written after the run's
 //     last draw change nothing; written inside the run (CameraUploaded) they end it at the next draw.
 //  7. (G6 (g)) Each ending command gives one composite, the next one none; a sun draw gives none. Draws that cannot join (a
 //     ninth, an overlapping stencil value, two stencil tests with nothing culled, blending, a depth test, another camera, a
@@ -47,6 +48,12 @@
 //     has its colour as the diffuse albedo, the specular albedo of a grey F0 (channel 2's alpha) and its own roughness, whatever
 //     channel 3 holds; another pixel its own model's colour, or with the flag 4 water's (none); each to its 8 bits. Without the
 //     stencil most skin pixels miss.
+// 14. (12-22, R-1959; written before its data) Back-Face Rejection's directions, through OnSunDraw: with it on, the planes' first level has
+//     every texel's own depth and the made surface's plane (where it is flat, within 0.01), its levels the depths the geometry's levels
+//     have; the trace is the module's trace shader on them with the prepared geometry at t48, bit for bit, and not the one with either
+//     of the two at both places; with RENODX_TW_BOUNCE_STORED_FACES' switch (NVIDIA's own form) it is the one on the geometry alone.
+//     Off: no planes are made or drawn, and the trace is the one on the geometry alone. With it on, the scene's farther part is dark: its
+//     own plane lights nothing of itself, the nearer part faces away from it.
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
 // tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
 
@@ -217,10 +224,8 @@ float4 main(float4 v0 : SV_Position) : SV_Target0 {
   float3 light = t_bounce.Load(int3(p, 0)).rgb;
   float gain = 1.f;
   if (LB.directional > 0.5f) {
-    const float3 position = BounceViewPosition(p);
-    const float3 view = -position / length(position);
-    const float3 n = BitmaskShFacing(BounceViewNormal(p), view);
-    const float3 traced = BitmaskShFacing(LoadGeometry(p, 0u, 0u).normal, view);
+    const float3 n = BounceViewNormal(p);
+    const float3 traced = LoadGeometry(p, 0u, 0u).normal;
     if (dot(traced, n) > 0.f) {
       const float y0 = dot(light, BITMASK_SH_LUMINANCE);
       const float4 g_w = t_sh.Load(int3(p, 0));
@@ -1114,11 +1119,21 @@ void OrderAndCamera() {
   reshade::unregister_event<reshade::addon_event::copy_resource>(upgrade);
   module::RunEnds::Unregister();
   module::composite_form.store(module::FORM_PER_DRAW);
+  SetEnvironmentVariableA("RENODX_TW_COMPOSITE", nullptr);
+  bounce::InstallRunEnds();
+  Bar(6, module::composite_form.load() == module::FORM_COMPOSITE && !listeners[reshade::addon_event::copy_resource].empty(),
+      "without RENODX_TW_COMPOSITE: the composite, with its run ends");
+  module::RunEnds::Unregister();
+  module::composite_form.store(module::FORM_PER_DRAW);
+  SetEnvironmentVariableA("RENODX_TW_COMPOSITE", "0");
+  bounce::InstallRunEnds();
+  Bar(6, module::composite_form.load() == module::FORM_PER_DRAW && listeners[reshade::addon_event::copy_resource].empty(),
+      "RENODX_TW_COMPOSITE 0: per draw, without run ends");
+  SetEnvironmentVariableA("RENODX_TW_COMPOSITE", nullptr);
   renodx::utils::resource::upgrade::shared.RegisterModule();
   bounce::InstallRunEnds();
   Bar(6, module::composite_form.load() == module::FORM_PER_DRAW && listeners[reshade::addon_event::copy_resource].empty(),
       "the run ends installed after the resource upgrade: per draw");
-  SetEnvironmentVariableA("RENODX_TW_COMPOSITE", nullptr);
 }
 
 // ---- 7. What ends a run ----
@@ -1400,6 +1415,10 @@ void Twin() {
   bounce::OnDestroySwapchain(&swapchain, true);
   present(light.texture.Get());
   Bar(8, !runtime.twin.refused && runtime.twin.texture == clone.texture && clone_on() == 3, "a refusal does not outlive a resize");
+  Bar(8, !module::takes_runs.load(), "the Light Bounce off: its sun draws are not asked for the lighting models");
+  bounce::Update(&swapchain, {.strength = 1.f});
+  Bar(8, module::takes_runs.load() && runtime.twin.texture == clone.texture, "the Light Bounce on and the clone there: they are");
+  present(nullptr);
 
   // A blend that reads the target's alpha, made after the switch: the twin back at the next present, its light with it.
   for (const bool as_target : {true, false}) {
@@ -1510,6 +1529,7 @@ void Prepared() {
   const auto current = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
   module::runtime.settings.bounces = 1.f;
   module::runtime.settings.radius = 1.f;
+  module::runtime.settings.units_per_metre = 1.f;
   module::runtime.settings.steps = 2.f;
   module::runtime.settings.slices = 1.f;
   objects.traced_frame = module::runtime.frame - 1;
@@ -1552,6 +1572,144 @@ void Prepared() {
            right[0], pixels[0], right[1], pixels[1], other[0], other[1]));
   Bar(11, twattila::material_id::state.stencil && !twattila::material_id::state.uav, "the prepare reads the game's stencil, no copy of it");
   module::runtime.settings.bounces = 0.f;
+}
+
+// ---- 14. Back-Face Rejection's directions ----
+void Faces() {
+  const Scene scene = MakeScene({.width = 1024, .height = 768, .scale = 2});
+  auto& runtime = module::runtime;
+  auto& objects = runtime.objects;
+  std::vector<float> camera = scene.camera_values;
+  camera[6 * 4 + 1] = 1.f;  // the reach on screen
+  const auto current = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
+  Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+  using Words = std::array<uint32_t, 2>;
+  const auto level_of = [&](const module::PreparedTarget& target, UINT level) {
+    D3D11_TEXTURE2D_DESC desc;
+    target.texture->GetDesc(&desc);
+    const UINT width = std::max(1u, desc.Width >> level);
+    const UINT height = std::max(1u, desc.Height >> level);
+    const Texture one = Make(width, height, desc.Format, D3D11_BIND_SHADER_RESOURCE);
+    context->CopySubresourceRegion(one.texture.Get(), 0, 0, 0, 0, target.texture.Get(), level, nullptr);
+    return Read<Words>(one.texture.Get());
+  };
+  // The game's first standard draw of a frame, the module's trace after it.
+  const auto traced = [&](bool backface, bool stored) {
+    ++runtime.frame;
+    runtime.settings.radius = 1.f;
+    runtime.settings.units_per_metre = 1.f;
+    runtime.settings.thickness = 0.1f;
+    runtime.settings.steps = 16.f;
+    runtime.settings.slices = 1.f;
+    runtime.settings.frame = 5.f;
+    runtime.settings.backface = backface ? 1.f : 0.f;
+    runtime.stored_faces = stored;
+    twattila::material_id::state = {};
+    SetForm(&light, module::FORM_PER_DRAW);
+    SetFrame(scene, light);
+    Sun sun = ALL;
+    sun.standard = true;
+    sun.black = false;
+    sun.camera = current.Get();
+    DrawSun(scene, light, sun);
+    return Read<Half4>(objects.traced.texture.Get());
+  };
+  // The module's trace shader over its own prepared light, a sample's geometry at t47, the texel's own at t48.
+  const auto drawn = [&](const module::PreparedTarget& samples, const module::PreparedTarget& own) {
+    D3D11_TEXTURE2D_DESC desc;
+    objects.traced.texture->GetDesc(&desc);
+    const Texture target = Make(desc.Width, desc.Height, desc.Format, ALL_BINDS);
+    SetFrame(scene, target);
+    context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), nullptr);
+    const D3D11_VIEWPORT viewport = {0.f, 0.f, runtime.settings.region_width, runtime.settings.region_height, 0.f, 1.f};
+    context->RSSetViewports(1, &viewport);
+    const std::array<ID3D11ShaderResourceView*, 3> views = {objects.prepared_light.srv.Get(), samples.srv.Get(), own.srv.Get()};
+    context->PSSetShaderResources(module::VIEWS_SLOT + module::PREPARED_VIEW, 3, views.data());
+    const std::array<ID3D11Buffer*, 2> constants = {current.Get(), objects.constants.Get()};
+    context->PSSetConstantBuffers(module::CONSTANTS_SLOT + module::CAMERA_CONSTANTS, 2, constants.data());
+    context->PSSetShader(objects.trace.Get(), nullptr, 0);
+    context->Draw(3, 0);
+    const auto texels = Read<Half4>(target.texture.Get());
+    context->ClearState();
+    return texels;
+  };
+  const auto differ = [&](const std::vector<Half4>& one, const std::vector<Half4>& other) {
+    size_t count = 0;
+    for (size_t index = 0; index < one.size(); ++index) count += one[index] != other[index] ? 1 : 0;
+    return count;
+  };
+  const auto lit = [](const std::vector<Half4>& texels) { return std::ranges::count_if(texels, [](const Half4& texel) { return Un(texel[0]) > 0.f; }); };
+
+  const auto off = traced(false, false);
+  const bool none = !objects.prepared_planes.texture;
+  std::vector<std::vector<Words>> geometry_levels;
+  for (UINT level = 0; level < objects.prepared_levels; ++level) geometry_levels.push_back(level_of(objects.prepared_geometry, level));
+  const size_t off_apart = differ(off, drawn(objects.prepared_geometry, objects.prepared_geometry));
+  Bar(14, none && off_apart == 0 && lit(off) * 2 > static_cast<ptrdiff_t>(off.size()),
+      Text("off: %s planes, %zu texels off the trace on the geometry alone, %zd of %zu lit", none ? "no" : "MADE", off_apart, static_cast<size_t>(lit(off)), off.size()));
+
+  const auto on = traced(true, false);
+  Need(objects.prepared_planes.texture != nullptr, "the planes");
+  size_t depths_apart = 0;
+  size_t flat = 0;
+  size_t right = 0;
+  const auto planes = level_of(objects.prepared_planes, 0);
+  for (UINT level = 0; level < objects.prepared_levels; ++level) {
+    const auto words = level_of(objects.prepared_planes, level);
+    for (size_t index = 0; index < words.size(); ++index) depths_apart += words[index][0] != geometry_levels[level][index][0] ? 1 : 0;
+  }
+  const UINT width = (scene.width + 1) / 2;
+  const auto position = [&](double x, double y) {
+    // MakeScene's surface: depth 0.5 + 0.0001 x, its step after the first third of the rows.
+    const double w = 1.0 / (0.2 * (0.5 + 0.0001 * x + (y > scene.height / 3 ? 0.1 : 0.0)) + 0.1);
+    return std::array<double, 3>{((x + 0.5) / scene.view_width * 2.0 - 1.0) * w, ((y + 0.5) / scene.view_height * -2.0 + 1.0) * w, w};
+  };
+  for (size_t index = 0; index < planes.size(); ++index) {
+    const double x = static_cast<double>((index % width) * 2);
+    const double y = static_cast<double>((index / width) * 2);
+    if (x < 8 || y < 8 || x + 8 >= scene.view_width || y + 8 >= scene.view_height || std::abs(y - scene.height / 3) < 8) continue;
+    const auto middle = position(x, y);
+    const auto across = position(x + 4, y);
+    const auto down = position(x, y + 4);
+    std::array<double, 3> normal;
+    for (size_t axis = 0; axis < 3; ++axis) {
+      const size_t second = (axis + 1) % 3;
+      const size_t third = (axis + 2) % 3;
+      normal[axis] = (across[second] - middle[second]) * (down[third] - middle[third]) - (across[third] - middle[third]) * (down[second] - middle[second]);
+    }
+    const double length = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+    const double side = (normal[0] * middle[0] + normal[1] * middle[1] + normal[2] * middle[2]) > 0 ? -1.0 : 1.0;  // toward the camera
+    std::array<double, 3> read = {(planes[index][1] & 0xFFFF) / 65535.0 * 2 - 1, (planes[index][1] >> 16) / 65535.0 * 2 - 1};
+    read[2] = 1 - std::abs(read[0]) - std::abs(read[1]);
+    const double fold = std::max(-read[2], 0.0);
+    for (size_t axis = 0; axis < 2; ++axis) read[axis] += read[axis] >= 0 ? -fold : fold;
+    const double read_length = std::sqrt(read[0] * read[0] + read[1] * read[1] + read[2] * read[2]);
+    double apart = 0;
+    for (size_t axis = 0; axis < 3; ++axis) apart = std::max(apart, std::abs(read[axis] / read_length - side * normal[axis] / length));
+    ++flat;
+    right += apart <= 0.01 ? 1 : 0;
+  }
+  Bar(14, depths_apart == 0 && flat > 100000 && right == flat,
+      Text("the planes: %zu depths of all levels apart from the geometry's; %zu of %zu flat texels hold the surface's own plane", depths_apart, right, flat));
+  size_t far_lit = 0;
+  size_t far_texels = 0;
+  for (size_t index = 0; index < on.size(); ++index) {
+    if ((index / width) * 2 + 8 >= scene.height / 3) continue;
+    ++far_texels;
+    far_lit += Un(on[index][0]) > 0.f ? 1 : 0;
+  }
+  Bar(14, far_texels > 10000 && far_lit == 0,
+      Text("on: %zu of %zu texels of the farther part get light (its own front and the nearer part's back give none)", far_lit, far_texels));
+  const size_t apart = differ(on, drawn(objects.prepared_planes, objects.prepared_geometry));
+  const size_t both_planes = differ(on, drawn(objects.prepared_planes, objects.prepared_planes));
+  Bar(14, apart == 0 && both_planes > 0, Text("on: %zu texels off the trace on the planes with the geometry's own normals (%zu with the planes' at t48 too)", apart, both_planes));
+
+  const auto stored = traced(true, true);
+  const size_t stored_apart = differ(stored, drawn(objects.prepared_geometry, objects.prepared_geometry));
+  Bar(14, stored_apart == 0 && differ(on, stored) > 0,
+      Text("the test arm: %zu texels off the trace on the geometry alone; %zu differ from the planes' form", stored_apart, differ(on, stored)));
+  runtime.settings.backface = 0.f;
+  runtime.stored_faces = false;
 }
 
 // ---- 10. Each lighting model's diffuse colour against the game's own shaders ----
@@ -1878,6 +2036,7 @@ int main(int argc, char** argv) {
   Ends();
   Twin();
   Prepared();
+  Faces();
   Models(root, argv[2]);
   Guides();
   // ---- 9. The bounce rays' reach ----

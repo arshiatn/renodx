@@ -510,6 +510,7 @@ void MakeShared() {
 ComPtr<ID3D11Buffer> Settings(bool hierarchical, float traced = 0.f, int frame = 0) {
   ShaderInjectData data = {};
   data.ssr_hierarchical = hierarchical ? 1.f : 0.f;
+  data.units_per_metre = 1.f;  // the base's program too: it draws with this tree's shaders
   data.ssr_quality = 1.f;
   data.ssr_traced = traced;
   data.ssr_frame = static_cast<float>(frame);
@@ -2336,7 +2337,9 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   // B11: below 100 %. B21: after a frame at 100 %.
   frame({.settings = settings});
   const Guides whole = sun_guides;
+  const ComPtr<ID3D11Buffer> bed_lighting = runtime.objects.water_bed.lighting;  // held: no other buffer comes to its address
   frame({.settings = settings, .scaled = true});
+  Bar(bed_lighting && runtime.objects.water_bed.lighting == bed_lighting, false, "B23 the water's lighting constants kept in the same buffer from frame to frame");
   {
     const auto& kept = runtime.objects.water_bed.textures;
     const auto diffuse = Read<uint32_t>(kept[1].texture.Get());

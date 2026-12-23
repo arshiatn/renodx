@@ -20,6 +20,7 @@
 #include <embed/shaders.h>
 
 #include "../talesofarise_dlss/native_state.hpp"
+#include "./create_failed.hpp"
 #include "../twattila/frame_history.hpp"
 #include "../twattila/light_bounce.h"
 
@@ -100,11 +101,6 @@ inline bool CreateShaders(ID3D11Device* device) {
   if (objects.device.Get() == device) return !objects.failed;
   objects = {};
   objects.device = device;
-  ComPtr<ID3D11Device1> device1;
-  const auto feature_level = device->GetFeatureLevel();
-  const UINT state_flags = ((device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0)
-                               ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED
-                               : 0;
   D3D11_BLEND_DESC add_desc = {};
   add_desc.RenderTarget[0] = {
       .BlendEnable = TRUE,
@@ -119,20 +115,19 @@ inline bool CreateShaders(ID3D11Device* device) {
   const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE};
   const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = sizeof(LightBounceConstants), .Usage = D3D11_USAGE_DEFAULT,
                                             .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-  const auto pixel = [&](std::span<const uint8_t> code, ComPtr<ID3D11PixelShader>* shader) {
-    return SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader->GetAddressOf()));
+  const auto failed = [](HRESULT result, const char* object) { return CreateFailed(result, "Light Bounce", object); };
+  const auto pixel = [&](std::span<const uint8_t> code, ComPtr<ID3D11PixelShader>* shader, const char* object) {
+    return !failed(device->CreatePixelShader(code.data(), code.size(), nullptr, shader->GetAddressOf()), object);
   };
   objects.failed =
-      FAILED(device->QueryInterface(IID_PPV_ARGS(device1.GetAddressOf())))
-      || FAILED(device1->CreateDeviceContextState(state_flags, &feature_level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1),
-                                                  nullptr, objects.private_state.GetAddressOf()))
-      || FAILED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, objects.full_screen.GetAddressOf()))
-      || !pixel(__light_bounce_prepare, &objects.prepare) || !pixel(__light_bounce_levels, &objects.levels)
-      || !pixel(__light_bounce_trace, &objects.trace) || !pixel(__light_bounce_resolve, &objects.resolve)
-      || !pixel(__light_bounce_denoise, &objects.denoise) || !pixel(__light_bounce_apply, &objects.apply)
-      || FAILED(device->CreateBlendState(&add_desc, objects.add_blend.GetAddressOf()))
-      || FAILED(device->CreateRasterizerState(&rasterizer_desc, objects.rasterizer.GetAddressOf()))
-      || FAILED(device->CreateBuffer(&constants_desc, nullptr, objects.constants.GetAddressOf()));
+      failed(talesofarise::dlss::MakeContextState(device, &objects.private_state) ? S_OK : E_FAIL, "private_state")
+      || failed(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, objects.full_screen.GetAddressOf()), "full_screen")
+      || !pixel(__light_bounce_prepare, &objects.prepare, "prepare") || !pixel(__light_bounce_levels, &objects.levels, "levels")
+      || !pixel(__light_bounce_trace, &objects.trace, "trace") || !pixel(__light_bounce_resolve, &objects.resolve, "resolve")
+      || !pixel(__light_bounce_denoise, &objects.denoise, "denoise") || !pixel(__light_bounce_apply, &objects.apply, "apply")
+      || failed(device->CreateBlendState(&add_desc, objects.add_blend.GetAddressOf()), "add_blend")
+      || failed(device->CreateRasterizerState(&rasterizer_desc, objects.rasterizer.GetAddressOf()), "rasterizer")
+      || failed(device->CreateBuffer(&constants_desc, nullptr, objects.constants.GetAddressOf()), "constants");
   return !objects.failed;
 }
 
@@ -201,6 +196,7 @@ inline bool CreateTextures(ID3D11DeviceContext* context, ID3D11Resource* scene, 
       || !MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[1])
       || !MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.denoised)) {
     objects.scene_target.Reset();
+    renodx::utils::log::e("[Ryse] Light Bounce: no textures of ", width, "x", height, ", off.");
     return false;
   }
   // No bounce and no history until the first trace.
@@ -228,9 +224,12 @@ inline bool (*ray_traced_trace)(ID3D11DeviceContext* context, ID3D11Texture2D* p
 inline void Apply(ID3D11DeviceContext* context, const LightBounceConstants& constants, bool denoise) {
   using internal::objects;
   ComPtr<ID3D11DeviceContext1> context1;
-  if (!(constants.strength > 0.f) || context == nullptr || FAILED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) {
+  if (!(constants.strength > 0.f)) {
+    // Off: its textures go.
+    if (objects.device) objects = {};
     return;
   }
+  if (context == nullptr || FAILED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return;
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;  // depth, normals, specular, albedo (t0-t3)
   {
     std::array<ID3D11ShaderResourceView*, 4> pointers = {};

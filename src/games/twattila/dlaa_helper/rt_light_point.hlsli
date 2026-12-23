@@ -14,12 +14,14 @@
 // [NV: RTXPT Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107 SphereLight::CalcSample; a radius of 0: :278
 // PointLight::CalcSample, the centre.]
 // `chance`: the point's, over the solid angle (RTXPT's SolidAnglePdf; 1 for the centre, as there).
-// [OURS: from inside the sphere the centre: RTXPT gives no light there, the game lights such a surface.]
-float3 LightPoint(float3 origin, float3 center, float radius, float2 random, out float chance) {
+// From inside the sphere: its centre [NV: the forest sample's shaders/scene/light_sampling.h:44-46, "Inside (or on) the sphere
+// there is no silhouette: light from its center."; RTXPT gives none there]. A `real` light's sphere shrinks there instead, so
+// `origin` is never in it (torch_falloff.hlsli TorchSeenRadiusSquared). `origin`: the place the light is taken at.
+float3 LightPoint(float3 origin, float3 center, float radius, float2 random, bool real, out float chance) {
   chance = 1.f;
   const float3 to_center = center - origin;
   const float distance_squared = dot(to_center, to_center);
-  const float radius_squared = radius * radius;
+  const float radius_squared = (real ? TorchSeenRadiusSquared(distance_squared, radius) : (radius * radius));
   if (!(radius > 0.f) || !(distance_squared > radius_squared)) return center;
   const float center_distance = sqrt(distance_squared);
   const float3 axis = to_center / center_distance;

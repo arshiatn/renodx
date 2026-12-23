@@ -25,6 +25,9 @@ RT_SHARC_BIT SHARC_LAST_RAY = 2u;
 RT_SHARC_BIT SHARC_WHOLE_LIGHT = 4u;
 // The surface's colour taken out of the voxel's light [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:37].
 RT_SHARC_BIT SHARC_DEMODULATED = 8u;
+// The paths take the screen's light first at every hit the screen shows [OURS: a test arm; NVIDIA's programs ask the cache first with
+// Ray Reconstruction].
+RT_SHARC_BIT SHARC_SCREEN_FIRST = 16u;
 #undef RT_SHARC_BIT
 #if defined(__cplusplus)
 }  // namespace twattila::dlaa_helper

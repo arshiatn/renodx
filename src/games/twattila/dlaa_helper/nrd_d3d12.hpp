@@ -12,12 +12,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <map>
 #include <string>
 #include <vector>
+
+#include "rt_nrd_pair.h"
 
 // NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, 5a28bc7, its DXIL shaders in a static library;
 // build.ps1 adds it when build\downloads\nrd holds it, built by its comment there; without it, the built-in denoisers).
@@ -108,6 +111,21 @@ inline nrd::ReblurSettings NrdOcclusionSettings(float fps, uint32_t frames_since
   settings.minBlurRadius = 5.f;
   settings.lobeAngleFraction = 0.5f;
   return settings;
+}
+
+// REBLUR's for light a resampler gave (the torches' RTXDI, ReSTIR PT's paths), the pair's alone (R-2412): RTXDI FullSample's
+// own [NV: fdbd9b3 UserInterface.h:237 (its 0.334 s), UserInterface.cpp:462-464, :1730-1743], the rest the library's. Not held
+// back after a reset: that is NRD-Sample's, NRD restarts by itself.
+inline nrd::ReblurSettings NrdResampledSettings(float fps, float units_per_metre) {
+  const uint32_t history = std::min(static_cast<uint32_t>((0.334f * fps) + 0.5f), 40u);
+  return {
+      .hitDistanceParameters = {.A = NRD_HIT_DISTANCE_METRES * units_per_metre},
+      .maxAccumulatedFrameNum = history,
+      .maxFastAccumulatedFrameNum = std::max(history / 6, 2u),
+      .maxStabilizedFrameNum = history,
+      .hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3,
+      .enableAntiFirefly = true,
+  };
 }
 
 // SIGMA's (:2215-2217, :4204-4206); its history is not held back after a reset. `toward_sun`: world space.
@@ -250,7 +268,8 @@ class Nrd12 {
   }
 
   // This frame's dispatches on `list`, once a frame (they take its descriptor heap and root signature: the caller sets
-  // its own again). `view_projection`: the camera's registers (clip = dot(position, row)); `drawn_jitter`: how far the picture
+  // its own again). `view_projection`: the camera's registers (clip = dot(position, row)) for places from `eye` (0: from the
+  // map's origin); `drawn_jitter`: how far the picture
   // was drawn beside it, over the rect, x right, y down (0: not at all, or its rows hold it); `settings`: the denoiser's.
   // `Add`ed inputs hold this frame's data, in UAV or SRV state as this object last left them (all textures start as
   // UAVs). `screen_motion`: the caller's IN_MV in place of the `Add`ed one (RG16F, RG32F or RGBA32F with xy [NV: NRDDescs.h
@@ -261,13 +280,14 @@ class Nrd12 {
   // `restart`: this frame resets every denoiser's history (NRD-Sample's global reset, CLEAR_AND_RESTART [NV:
   // NRDSample.cpp:3951]). A new rect size continues it: NRD reprojects from rectSizePrev [NV: NRDSample.cpp:3940-3941,
   // :3951].
-  bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, const std::array<float, 2>& drawn_jitter, uint32_t frame,
+  bool Run(ID3D12GraphicsCommandList* list, UINT slot, const std::array<float, 16>& view_projection, const std::array<float, 4>& eye,
+           const std::array<float, 2>& drawn_jitter, uint32_t frame,
            bool restart, uint32_t width, uint32_t height, const void* settings, ID3D12Resource* screen_motion) {
     const auto row = [&](size_t index) { return std::array<float, 4>{view_projection[index * 4], view_projection[index * 4 + 1], view_projection[index * 4 + 2], view_projection[index * 4 + 3]}; };
     const auto dot3 = [](const std::array<float, 4>& a, const std::array<float, 4>& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
     // clip.w is the view's z (a rigid view, column vectors: the rows' xyz are the view's axes times the projection's
     // scales), what clip.x and y hold of it is the jitter's shear.
-    if (!RigidView(view_projection)) return false;
+    if (!RigidView(view_projection.data())) return false;
     const std::array<float, 4> forward = row(3);
     const auto axis = [&](const std::array<float, 4>& line, float* scale, float* shear, float* to_view_translation, std::array<float, 3>* direction) {
       *shear = dot3(line, forward);
@@ -298,11 +318,19 @@ class Nrd12 {
                                                 0.f, 0.f, depth_scale, 1.f,  //
                                                 0.f, 0.f, depth_row[3] - depth_scale * forward[3], 0.f};
     const bool first = frame_index_ == 0;
+    // Last frame's view for places from this frame's eye: x = R (p - last eye) + t is R (p - eye) + t + R (eye - last eye), in doubles
+    // [NV: NRDSample.cpp:3925-3926, both views moved by the current camera's place].
+    std::array<float, 16> world_to_view_before = first ? world_to_view : last_world_to_view_;
+    for (size_t row = 0; !first && eye != last_eye_ && row < 3; ++row) {
+      double along = world_to_view_before[12 + row];
+      for (size_t axis = 0; axis < 3; ++axis) along += double{world_to_view_before[(axis * 4) + row]} * (double{eye[axis]} - double{last_eye_[axis]});
+      world_to_view_before[12 + row] = static_cast<float>(along);
+    }
     const uint32_t frames_since_reset = FramesSinceReset(frame, restart);
     std::memcpy(common.viewToClipMatrix, view_to_clip.data(), sizeof(common.viewToClipMatrix));
     std::memcpy(common.worldToViewMatrix, world_to_view.data(), sizeof(common.worldToViewMatrix));
     std::memcpy(common.viewToClipMatrixPrev, (first ? view_to_clip : last_view_to_clip_).data(), sizeof(common.viewToClipMatrixPrev));
-    std::memcpy(common.worldToViewMatrixPrev, (first ? world_to_view : last_world_to_view_).data(), sizeof(common.worldToViewMatrixPrev));
+    std::memcpy(common.worldToViewMatrixPrev, world_to_view_before.data(), sizeof(common.worldToViewMatrixPrev));
     // Where a pixel's sample lies from its middle [NV: NRDSettings.h:124 "sampleUv = pixelUv + cameraJitter"; NRDSample.cpp:
     // 3930-3933]: against the picture's own shift, which the rows hold as a shear (clip units, two across the rect, y up) or
     // the caller names. In pixels of the rect ([-0.5, 0.5]; NRD's SetCommonSettings refuses more).
@@ -364,6 +392,7 @@ class Nrd12 {
     last_height_ = height;
     last_view_to_clip_ = view_to_clip;
     last_world_to_view_ = world_to_view;
+    last_eye_ = eye;
     last_jitter_ = jitter;
     next_table_ = first_table;
     slot_ = slot;
@@ -418,7 +447,7 @@ class Nrd12 {
     // would (its tables and constants after these, on the same list).
     if (!second_call_) {
       second_call_ = true;
-      const bool again = Run(list, slot, view_projection, drawn_jitter, frame, restart, width, height, settings, screen_motion);
+      const bool again = Run(list, slot, view_projection, eye, drawn_jitter, frame, restart, width, height, settings, screen_motion);
       second_call_ = false;
       return again;
     }
@@ -506,6 +535,55 @@ class Nrd12 {
     list->ResourceBarrier(1, &uav_barrier);
   }
 
+  // The finishing pass of the pair (rt_nrd_finish.hlsl NRD_FINISH_PAIR; REBLUR_DIFFUSE_SPECULAR), width x height: t0 / t1 this
+  // object's two outputs (`denoised` off, or a Run that refused: its packed inputs), t2 its IN_VIEWZ, t3 `light_surface`
+  // (RGBA32_UINT) and t4 `positions` (as `positions_view` says), both readable now; u0 `bounce` (R16G16B16A16_FLOAT) and u1
+  // `light` (as `light_format`), UAVs now; null for what `flags` leave out. `ran`: this frame's Run on `list` returned true; if
+  // not, this pass sets the heap, the root signature and `slot`'s first table, which Run sets only when it goes through. `flags`:
+  // rt_nrd_pair.h PAIR_*. `strength`: read with PAIR_PATHS alone, above 0 then (at 0 no light gets through the bounce: the
+  // caller leaves PAIR_PATHS out and the torches come finished in `light`).
+  void FinishPair(ID3D12GraphicsCommandList* list, UINT slot, bool ran, bool denoised, ID3D12Resource* light_surface, ID3D12Resource* positions,
+                  const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* bounce, ID3D12Resource* light, DXGI_FORMAT light_format,
+                  uint32_t width, uint32_t height, float strength, uint32_t flags) {
+    assert(srv_count_ >= 5 && uav_count_ >= 2 && ((flags & PAIR_PATHS) == 0 || strength > 0.f));
+    if (!ran) {
+      slot_ = slot;
+      next_table_ = 0;
+      ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+      list->SetDescriptorHeaps(1, heaps);
+      list->SetComputeRootSignature(root_.Get());
+    }
+    const UINT table = TableStart();
+    std::vector<D3D12_RESOURCE_BARRIER> barriers;
+    Shown(&own_[(ran && denoised) ? nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST : nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST], table, 0, &barriers);
+    Shown(&own_[(ran && denoised) ? nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST : nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST], table, 1, &barriers);
+    Shown(&own_[nrd::ResourceType::IN_VIEWZ], table, 2, &barriers);
+    const D3D12_SHADER_RESOURCE_VIEW_DESC surface_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT,
+                                                          .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                          .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                          .Texture2D = {.MipLevels = 1}};
+    device_->CreateShaderResourceView(light_surface, &surface_view, Cpu(table + 3));
+    device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 4));
+    if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC bounce_view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+    device_->CreateUnorderedAccessView(bounce, nullptr, &bounce_view, Cpu(table + srv_count_));
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC light_view = {.Format = light_format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+    device_->CreateUnorderedAccessView(light, nullptr, &light_view, Cpu(table + srv_count_ + 1));
+    const struct {  // rt_nrd_finish.hlsl Pair
+      std::array<uint32_t, 2> size;
+      float one_over_strength;
+      uint32_t flags;
+    } pair = {.size = {width, height}, .one_over_strength = (strength > 0.f) ? 1.f / strength : 0.f, .flags = flags};
+    const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;
+    std::memcpy(constants_data_ + offset, &pair, sizeof(pair));
+    list->SetComputeRootConstantBufferView(0, constants_->GetGPUVirtualAddress() + offset);
+    list->SetComputeRootDescriptorTable(1, Gpu(table));
+    list->SetPipelineState(finish_.Get());
+    list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+    list->ResourceBarrier(1, &uav_barrier);
+  }
+
   // The inputs (and output: its contents stay) back to UAVs for the caller's passes before the next Run.
   void ToWritten(ID3D12GraphicsCommandList* list) {
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
@@ -551,6 +629,7 @@ class Nrd12 {
     std::array<float, 16> last_view_to_clip = {};
     std::array<float, 16> last_world_to_view = {};
     std::array<float, 2> last_jitter = {};
+    std::array<float, 4> last_eye = {};  // the last: older recordings end before it
   };
   std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> History() const {
     std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> history;
@@ -559,7 +638,7 @@ class Nrd12 {
   }
   Kept Saved() const {
     return {.frame_index = frame_index_, .last_frame = last_frame_, .last_width = last_width_, .last_height = last_height_,
-            .last_view_to_clip = last_view_to_clip_, .last_world_to_view = last_world_to_view_, .last_jitter = last_jitter_};
+            .last_view_to_clip = last_view_to_clip_, .last_world_to_view = last_world_to_view_, .last_jitter = last_jitter_, .last_eye = last_eye_};
   }
   void Restore(const Kept& kept) {
     frame_index_ = kept.frame_index;
@@ -572,6 +651,7 @@ class Nrd12 {
     last_view_to_clip_ = kept.last_view_to_clip;
     last_world_to_view_ = kept.last_world_to_view;
     last_jitter_ = kept.last_jitter;
+    last_eye_ = kept.last_eye;
     nrd::CommonSettings common = {};
     common.resourceSize[0] = common.resourceSizePrev[0] = common.rectSize[0] = common.rectSizePrev[0] = static_cast<uint16_t>(width_);
     common.resourceSize[1] = common.resourceSizePrev[1] = common.rectSize[1] = common.rectSizePrev[1] = static_cast<uint16_t>(height_);
@@ -679,6 +759,7 @@ class Nrd12 {
   std::array<float, 16> last_view_to_clip_ = {};
   std::array<float, 16> last_world_to_view_ = {};
   std::array<float, 2> last_jitter_ = {};
+  std::array<float, 4> last_eye_ = {};  // the eye last_world_to_view_'s places are from
 #if defined(CONTROL_NRD_TWICE)
   bool second_call_ = false;
 #endif

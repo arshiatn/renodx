@@ -23,7 +23,7 @@
  *     the frame returned 0 before, an edge against black: a flat 0.18 corner became 0.152); the margin (1.0) is bright
  *     enough that such an edge passes every preset's threshold, on all four sides;
  *  CONTROL: B1 against the other feed's working copy must fail on every preset.
- * Argument: the folder with the six csos (run.ps1's). GPU by default; WARP with RENODX_TW_TEST_WARP=1 (tw_device.hpp).
+ * Argument: the folder with the six csos (run.ps1's). On the GPU (tw_device.hpp).
  */
 
 #include <windows.h>

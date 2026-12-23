@@ -1,4 +1,4 @@
-// talesofarise_dlss/constant_mirror.hpp's Texture LOD bias (ViewMipBias) on a View upload as the game maps it: a WARP
+// talesofarise_dlss/constant_mirror.hpp's Texture LOD bias (ViewMipBias) on a View upload as the game maps it: a
 // device's dynamic constant buffer (its desc only; the mapped bytes are this test's page, as ReShade hands the game's
 // pointer to map_buffer_region), watched as Tales' TAA watches its View (ViewSizeAndInvSize at c122,
 // MaterialTextureMipBias at c133).
@@ -18,6 +18,7 @@
 #include <cstring>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "constant_mirror.hpp"  // run.ps1: this tree's talesofarise_dlss folder, or the control's, first on the include path
 
 using Microsoft::WRL::ComPtr;
@@ -33,9 +34,8 @@ constexpr UINT VIEW_BYTES = 4096;
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   ComPtr<ID3D11Device> device;
-  // The software device (WARP): one buffer's description alone, no shader and no draw, so nothing of the graphics card's.
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, nullptr))) {
-    std::printf("FAIL: no WARP device\n");
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, nullptr))) {
+    std::printf("FAIL: no device\n");
     return 1;
   }
   const D3D11_BUFFER_DESC desc = {.ByteWidth = VIEW_BYTES, .Usage = D3D11_USAGE_DYNAMIC, .BindFlags = D3D11_BIND_CONSTANT_BUFFER,

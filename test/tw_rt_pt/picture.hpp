@@ -10,6 +10,7 @@
 // own, so that it can move between two frames. HangSheet: a sheet of cloth (or sail) or of leaves, 1.2 m high along the
 // view between the two halves of the ground, through which a share of the paths passes; or leaves with holes, squares of
 // 0.3 m, solid or clear, which the kernels find by their alpha test or, in their _omm form, as known micromap states.
+// CreateUnderSky: the scenes whose light from the sky alone has a known answer (sky.hpp).
 
 #pragma once
 
@@ -24,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -88,13 +90,30 @@ enum class LeafForm : uint8_t { ALPHA_TESTED,
                                 MICROMAPS,
                                 MICROMAPS_SOLID };
 
+// CreateUnderSky's scenes. WALL: a wall 4 m high along z at x 0 on the ground. HOUSE: the corner of two walls 12 m high at
+// x 0 (z above 0) and z 0 (x under 0), on the ground. RIDGE: two roof planes that meet at 45 degrees along z, no ground.
+enum class SkyScene : uint8_t { OPEN,
+                                WALL,
+                                HOUSE,
+                                RIDGE };
+
 struct LightConstants {
   std::array<Row4, 128> lights = {};
   uint32_t light_count = 0;
-  std::array<uint32_t, 3> padding = {};
+  uint32_t listed_lights = 0;
+  uint32_t listed_first = 0;
+  uint32_t listed_lights_last = 0;
   std::array<Row4, 128> light_colours = {};
   std::array<uint8_t, 128> light_previous = {};
 };
+
+// A torch of the whole list (rt_scene.hlsli ListedLight) and the room of a trace's half of it.
+struct ListedTorch {
+  Row4 place = {};
+  std::array<float, 3> colour = {};
+  uint32_t kind = 0;
+};
+inline constexpr uint32_t LISTED_ROOM = 32768;
 
 // A stored path (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Reservoir.hlsli:253-281 RTXDI_PackPTReservoir's words).
 struct Stored {
@@ -159,6 +178,16 @@ class Picture {
   // This frame's lamps in the order opposite to the last frame's, and b4's map from one list to the other.
   bool lamps_turned = false;
   bool lamps_mapped = true;
+  // What each lamp's light is multiplied by, and a test's own buffers by their shader names (they go before the picture's).
+  std::array<float, 3> lamp_power = {1.f, 1.f, 1.f};
+  std::map<std::string, Bound> added;
+  bool lamps_lit = true;
+  bool sun_up = true;
+  // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
+  // it the sky is the learned shade.
+  std::optional<std::array<float, 6>> sky_cube;
+  std::vector<std::string> more_defines;               // every kernel's, on top of its own
+  Row4 hit_colour = {0.40f, 0.36f, 0.30f, 1.f};        // the base colour of the paths' hits off the screen; before Create*
 
   Picture(Gpu* gpu, std::string repository, std::string include)
       : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {}
@@ -199,8 +228,39 @@ class Picture {
     return Fill();
   }
 
+  // A floor with a soft shadow edge along x, near z 2 to 3.5: its light comes from a panel in the sun (z 0, 1.5 to 3.5 m up,
+  // long along x), and the box is a slab between them, 0.9 m up, whose edge lies at z 1.5. Or, `overhead`, the box is a board
+  // 1.5 m wide at 4.5 m, whose shadow falls on the panel alone.
+  bool CreateSoftEdge(bool overhead) {
+    Quad({-60.f, 0.f, -60.f}, {0.f, 0.f, 120.f}, {120.f, 0.f, 0.f});
+    Quad({-20.f, 1.5f, 0.f}, {0.f, 2.f, 0.f}, {40.f, 0.f, 0.f});
+    box_triangle_ = static_cast<uint32_t>(packed_normals_.size());
+    const float half = overhead ? 0.75f : 20.f;
+    Quad({-half, overhead ? 4.5f : 0.9f, overhead ? 0.5f : 0.1f}, {0.f, 0.f, 1.4f}, {2.f * half, 0.f, 0.f});
+    sheet_triangle_ = holed_triangle_ = static_cast<uint32_t>(packed_normals_.size());
+    return Fill();
+  }
+
+  bool CreateUnderSky(SkyScene scene) {
+    constexpr float FAR_AWAY = 3000.f;
+    if (scene == SkyScene::RIDGE) {
+      constexpr Vector DOWN = {0.92387953f * 60.f, -0.38268343f * 60.f, 0.f};
+      for (const float side : {1.f, -1.f}) Quad({0.f, 0.f, -60.f}, {0.f, 0.f, 120.f}, {DOWN[0] * side, DOWN[1], 0.f});
+      return Fill();
+    }
+    Quad({-FAR_AWAY, 0.f, -FAR_AWAY}, {0.f, 0.f, 2.f * FAR_AWAY}, {2.f * FAR_AWAY, 0.f, 0.f});
+    if (scene == SkyScene::WALL) {
+      Quad({0.f, 0.f, -FAR_AWAY}, {0.f, 4.f, 0.f}, {0.f, 0.f, 2.f * FAR_AWAY});
+    } else if (scene == SkyScene::HOUSE) {
+      Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {0.f, 0.f, 60.f});
+      Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {-60.f, 0.f, 0.f});
+    }
+    return Fill();
+  }
+
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
   bool Run(const std::string& file, std::vector<std::string> defines, const twattila::dlaa_helper::PtConstants& constants, const PictureCamera& now, const PictureCamera& before) {
+    defines.insert(defines.end(), more_defines.begin(), more_defines.end());
     defines.insert(defines.end(), shared_defines_.begin(), shared_defines_.end());
     const bool micromaps = form_ != LeafForm::ALPHA_TESTED;
     if (micromaps) {
@@ -215,9 +275,12 @@ class Picture {
       kernel = kernels_.emplace(name, std::move(compiled)).first;
     }
     std::array<Row4, 16> sun = {};
-    sun[0] = {0.36f, 0.8f, 0.48f, 1.f};
+    sun[0] = {0.36f, 0.8f, 0.48f, sun_up ? 1.f : 0.f};
     sun[1] = now.eye;
     if (game_sun_given) sun[2] = {3.f, 2.8f, 2.4f, 1.f};
+    if (sky_cube) {
+      for (size_t side = 0; side < 6; ++side) sun[3 + side] = {(*sky_cube)[side], (*sky_cube)[side], (*sky_cube)[side], 1.f};  // w: known (3), the scale (4), Attila's normal (6)
+    }
     gpu_->Fill(sun_.Get(), 0, sun.data(), 16);
     constexpr uint32_t PATH_TRACING = 1;
     constexpr uint32_t PATH_GUIDES = 64;
@@ -232,13 +295,25 @@ class Picture {
                                  .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u),
                                  .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u};
     LightConstants lights;
-    lights.light_count = 3;
+    lights.light_count = lamps_lit ? 3 : 0;
     lights.lights = {{{-6.f, 2.5f, 6.f, 14.f}, {3.f, 4.f, -2.f, 12.f}, {-20.f, 3.f, 20.f, 18.f}}};
     lights.light_colours = {{{9.f, 5.f, 2.f, 0.f}, {2.f, 5.f, 9.f, 0.f}, {6.f, 6.f, 6.f, 0.f}}};
+    for (size_t lamp = 0; lamp < lamp_power.size(); ++lamp) {
+      for (float& channel : lights.light_colours[lamp]) channel *= lamp_power[lamp];
+    }
     lights.light_previous.fill(255);
     lights.light_previous[0] = 0;
     lights.light_previous[1] = 1;
     lights.light_previous[2] = 2;
+    // The whole list: the last frame's lamps in the second half, this frame's in the first, and their numbers there and back.
+    lights.listed_lights = lights.listed_lights_last = lights.light_count;
+    const auto list_lamps = [&](uint32_t half) {
+      for (uint32_t lamp = 0; lamp < lights.light_count; ++lamp) {
+        const Row4& colour = lights.light_colours[lamp];
+        listed_written_[half + lamp] = {.place = lights.lights[lamp], .colour = {colour[0], colour[1], colour[2]}};
+      }
+    };
+    list_lamps(LISTED_ROOM);
     if (lamps_turned) {
       std::swap(lights.lights[0], lights.lights[2]);
       std::swap(lights.light_colours[0], lights.light_colours[2]);
@@ -246,10 +321,15 @@ class Picture {
         std::swap(lights.light_previous[0], lights.light_previous[2]);
       }
     }
+    list_lamps(0);
+    for (uint32_t lamp = 0; lamp < lights.light_count; ++lamp) {
+      maps_written_[lamp] = lights.light_previous[lamp];
+      maps_written_[LISTED_ROOM + lights.light_previous[lamp]] = lamp;
+    }
     constexpr uint32_t LEAF_MICROMAPS = 128;  // rt_scene.hlsli
     const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT};
     const auto texture = [](const ComPtr<ID3D12Resource>& resource) { return Bound{.resource = resource.Get(), .format = resource->GetDesc().Format}; };
-    const std::map<std::string, Bound> bound = {
+    std::map<std::string, Bound> bound = {
         {"scene", {.resource = top_.Get()}},
         {"positions", texture(positions_)},
         {"picture_positions", texture(positions_)},
@@ -274,6 +354,8 @@ class Picture {
         {"pt_dup_map", texture(duplication_map_)},
         {"pt_smoothed[0]", texture(smoothed_[0])},
         {"pt_smoothed[1]", texture(smoothed_[1])},
+        {"lights_all", {.resource = torch_list_.Get(), .elements = LISTED_ROOM * 2, .stride = sizeof(ListedTorch)}},
+        {"light_maps", {.resource = torch_maps_.Get(), .format = DXGI_FORMAT_R32_UINT, .elements = LISTED_ROOM * 2}},
         {"pt_neighbour_offsets", {.resource = offsets_buffer_.Get(), .format = DXGI_FORMAT_R8G8_SNORM, .elements = twattila::dlaa_helper::PT_NEIGHBOUR_OFFSETS}},
         {"pt_selection", {.resource = selection_.Get(), .elements = slice_ * 4}},
         {"render_motion", texture(motion_)},
@@ -281,6 +363,7 @@ class Picture {
         {"pt_previous_base_colour", texture(previous_[1])},
         {"pt_previous_specular_rough", texture(previous_[2])},
         {"picture_rows", {.resource = rows_.Get(), .elements = PICTURE_PIXELS * 6, .stride = 16}}};
+    for (const auto& [name, view] : added) bound[name] = view;
     UINT group_x = 1;
     UINT group_y = 1;
     UINT group_z = 1;
@@ -344,6 +427,10 @@ class Picture {
   void SetOffsets(const std::vector<std::array<int8_t, 2>>& offsets) {
     offsets_ = offsets;
     offsets_buffer_ = gpu_->Upload(offsets_.data(), offsets_.size() * 2);
+    torch_list_ = gpu_->Buffer(sizeof(ListedTorch) * LISTED_ROOM * 2, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    torch_maps_ = gpu_->Buffer(sizeof(uint32_t) * LISTED_ROOM * 2, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    torch_list_->Map(0, nullptr, reinterpret_cast<void**>(&listed_written_));
+    torch_maps_->Map(0, nullptr, reinterpret_cast<void**>(&maps_written_));
   }
   std::vector<uint32_t> Picks() { return As<uint32_t>(gpu_->ReadBuffer(selection_.Get(), uint64_t{PICTURE_PIXELS} * 16)); }
   std::vector<uint32_t> SampleIds() { return As<uint32_t>(gpu_->ReadTexture(sample_ids_.Get(), 4)); }
@@ -405,7 +492,7 @@ class Picture {
     alpha_ = gpu_->Texture(ALPHA_SIZE, ALPHA_SIZE, DXGI_FORMAT_R8_UNORM);
     gpu_->Fill(alpha_.Get(), 0, alpha.data(), 1);
     // light_kept: the light in shade, the sun's (known), and the mean base colour.
-    const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, {3.f, 2.8f, 2.4f, 1.f}, {}, {0.40f, 0.36f, 0.30f, 1.f}}};
+    const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, {3.f, 2.8f, 2.4f, 1.f}, {}, hit_colour}};
     kept_light_ = gpu_->Writable(sizeof(kept));
     const ComPtr<ID3D12Resource> kept_upload = gpu_->Upload(kept.data(), sizeof(kept));
     gpu_->List()->CopyBufferRegion(kept_light_.Get(), 0, kept_upload.Get(), 0, sizeof(kept));
@@ -520,7 +607,9 @@ class Picture {
   ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
-  ComPtr<ID3D12Resource> offsets_buffer_, selection_, uv_pool_, alpha_;
+  ComPtr<ID3D12Resource> offsets_buffer_, selection_, uv_pool_, alpha_, torch_list_, torch_maps_;
+  ListedTorch* listed_written_ = nullptr;
+  uint32_t* maps_written_ = nullptr;
   std::vector<std::array<int8_t, 2>> offsets_;
 };
 
