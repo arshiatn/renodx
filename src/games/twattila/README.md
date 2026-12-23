@@ -33,8 +33,6 @@
   picture's right and bottom edge.
 - Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
   light there.
-- Changed: **Ambient Occlusion** (GT-VBAO) keeps its size on screen past 100 m instead of fading: far units, trees and buildings
-  get contact shade again (its Radius and Thickness grow with the distance there, NVIDIA's way).
 - Changed: **SMAA** at Low and Medium leaves corners as they are, like SMAA's own Low and Medium (they were rounded a little).
 - Changed: **Half-Size Particles**: at an edge (smoke behind a soldier) a pixel takes the one smoke texel nearest in depth, NVIDIA's
   way, instead of a mix: less smoke bleeds over edges.

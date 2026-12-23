@@ -30,9 +30,6 @@
 // pixel a sample falls on, read there, its centre the place: vk_animated_clusters hbao_calc.comp.glsl:119-131). Pass, frozen before the
 // first run: no pixel over half a sector apart, and the planted fault, that pixel's depth at the sample's own place, over 100 pixels under
 // the white noise at full size.
-// `--radius` (R-2833; run.ps1 -Radius): the radius and the thickness of every pixel of flat ground out to 1000 m, battle's units and a
-// campaign's (0.04 a metre), against Donut's line written here (radius x max(1, depth / 100 m)): within 4 float32 steps, the sky at 1. The
-// planted fault, 50 m for 100, has to miss it.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -311,11 +308,11 @@ class Pass {
   }
 
   // Frame `frame`'s AO into `values` (W x H; `scale` 2: at half size, in the corner; 4 / 3: at 3/4).
-  void Draw(ID3D11PixelShader* ps, int frame, bool auto_thickness, std::vector<float>* values, float scale = 1.f, float units_per_metre = 1.f) {
+  void Draw(ID3D11PixelShader* ps, int frame, bool auto_thickness, std::vector<float>* values, float scale = 1.f) {
     attila::ShaderInjectData injection = {};
     injection.ssao_strength = 1.f;
     injection.ssao_radius = 1.f;
-    injection.units_per_metre = units_per_metre;
+    injection.units_per_metre = 1.f;
     injection.ssao_thickness = THICKNESS;
     injection.ssao_quality = 2.f;
     injection.ssao_directions = 2.f;
@@ -483,61 +480,6 @@ int main(int argc, char** argv) {
       }
     }
     std::printf(failures == 0 ? "DIRECTION PASSED\n" : "DIRECTION: %d FAILED\n", failures);
-    return failures == 0 ? 0 : 1;
-  }
-
-  if (argc > 4 && std::string(argv[4]) == "--radius") {
-    const std::string metre = "const float metre = max(SI.units_per_metre, position.z / 100.f);";
-    const std::string rest = "\n#else\n  const float metre = SI.units_per_metre;\n#endif\n  const float radius = SI.ssao_radius * metre;";
-    const auto shown = [&](const std::string& factor, const std::string& value) {
-      return Compile(tree, {}, 0, {"bitmask_ssao.hlsli", metre + rest, factor + rest + "\n  return " + value + ";"}, D3DCOMPILE_IEEE_STRICTNESS);
-    };
-    const std::string fault = "const float metre = max(SI.units_per_metre, position.z / 50.f);";
-    const std::array<std::vector<uint8_t>, 5> forms = {
-        shown(metre, "position.z"), shown(metre, "radius"), Compile(tree, {}, 0, {"bitmask_ssao.hlsli", "const float noise = noises.x;", "const float noise = noises.x;\n    return thickness;"}, D3DCOMPILE_IEEE_STRICTNESS),
-        shown(fault, "radius"), Compile(tree, {}, 0)};
-    std::array<ComPtr<ID3D11PixelShader>, 5> passes;
-    for (size_t form = 0; form < passes.size(); ++form) {
-      if (forms[form].empty() || FAILED(device->CreatePixelShader(forms[form].data(), forms[form].size(), nullptr, &passes[form]))) {
-        std::printf("RADIUS: FAILED (form %zu not compiled)\n", form);
-        return 1;
-      }
-    }
-    Scene scene = MakeScene(5.f);
-    for (float& depth : scene.depth) depth = 1.f - depth;
-    Pass pass(scene, true);
-    std::array<std::vector<float>, 5> drawn;
-    for (const float units_per_metre : {1.f, 0.04f}) {
-      for (size_t form = 0; form < passes.size(); ++form) pass.Draw(passes[form].Get(), 1, false, &drawn[form], 1.f, units_per_metre);
-      // The scene's distances are world units: a campaign's 1000 of them are 25 km.
-      const float inverse_background_depth = 1.f / (100.f * units_per_metre);
-      std::array<uint64_t, 3> apart = {};  // radius, thickness, the planted fault's radius
-      uint64_t sky = 0, sky_dark = 0, near_pixels = 0, far_pixels = 0;
-      for (size_t at = 0; at < drawn[0].size(); ++at) {
-        if (scene.depth[at] == 1.f) {
-          ++sky;
-          sky_dark += (drawn[4][at] != 1.f) ? 1 : 0;
-          continue;
-        }
-        const float depth = drawn[0][at];
-        // [NV: Donut ssao_compute_cs.hlsl:119] radiusWorld = g_Ssao.radiusWorld * max(1.0, pixelViewDepth * g_Ssao.invBackgroundViewDepth);
-        const float grown = units_per_metre * std::max(1.f, depth * inverse_background_depth);
-        ++((depth * inverse_background_depth > 1.f) ? far_pixels : near_pixels);
-        const auto unlike = [](float value, float wanted) { return std::fabs(value - wanted) > 4.f * 1.1920929e-7f * wanted; };
-        apart[0] += unlike(drawn[1][at], grown) ? 1 : 0;
-        apart[1] += unlike(drawn[2][at], THICKNESS * grown) ? 1 : 0;
-        apart[2] += unlike(drawn[3][at], grown) ? 1 : 0;
-      }
-      const bool ok = apart[0] == 0 && apart[1] == 0 && sky_dark == 0 && sky > 0 && far_pixels > 10000 && near_pixels > ((units_per_metre == 1.f) ? 10000u : 0u);
-      const bool caught = apart[2] > 10000;
-      std::printf("%.2f units a metre: %llu pixels nearer than 100 m, %llu farther: radius %llu, thickness %llu over 4 steps from Donut's; sky %llu, not at 1 %llu: %s; "
-                  "CONTROL 50 m for 100: %llu: %s\n",
-                  units_per_metre, static_cast<unsigned long long>(near_pixels), static_cast<unsigned long long>(far_pixels), static_cast<unsigned long long>(apart[0]),
-                  static_cast<unsigned long long>(apart[1]), static_cast<unsigned long long>(sky), static_cast<unsigned long long>(sky_dark), ok ? "ok" : "FAIL",
-                  static_cast<unsigned long long>(apart[2]), caught ? "ok" : "FAIL");
-      failures += (ok ? 0 : 1) + (caught ? 0 : 1);
-    }
-    std::printf(failures == 0 ? "RADIUS PASSED\n" : "RADIUS: %d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }
 

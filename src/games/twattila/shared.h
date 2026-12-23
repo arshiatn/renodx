@@ -77,7 +77,7 @@ struct ShaderInjectData {
   float ssao_mode;              // 0 the game's HBAO, 1 RenoDX's (visibility bitmask)
   float ssao_strength;          // RenoDX's: x the game's strength
   float ssao_radius;            // RenoDX's: x the game's radius
-  float ssao_thickness;         // RenoDX's: metres behind each depth sample (more past 100 m, bitmask_ssao.hlsli)
+  float ssao_thickness;         // RenoDX's: metres behind each depth sample (more far away)
   float ssr_quality;            // x the SSR's ray samples (stencil 1: shiny surfaces such as armour)
 
   // Appended.

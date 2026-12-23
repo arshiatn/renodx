@@ -205,16 +205,8 @@ float4 BitmaskAmbientOcclusion(float4 v0)
   const float3 position = AoViewPosition(uv, tan_half_fov);
   // The radius (metres) in the world's own units [NV: RTXPT GTAOPass.hlsl:72, SampleUI.h:365: a world-space radius; nvpro
   // hbao_pass.cpp:327 radiusWorld]: a campaign map has fewer units a metre than a battle.
-#if defined(AO_NVIDIA_NORMAL)
-  // Past 100 metres the radius grows with the distance, so the occlusion keeps its size on screen instead of fading [NV: Donut
-  // ssao_compute_cs.hlsl:119 radiusWorld x max(1, depth x invBackgroundViewDepth), SsaoPass.h:44 backgroundViewDepth 100; the
-  // same line in vk_animated_clusters hbao_calc.comp.glsl:98].
-  const float metre = max(SI.units_per_metre, position.z / 100.f);
-#else
-  const float metre = SI.units_per_metre;
-#endif
-  const float radius = SI.ssao_radius * metre;
-  // The radius on screen (texture uv), as the game's: below one AO pixel nothing to sample.
+  const float radius = SI.ssao_radius * SI.units_per_metre;
+  // The radius on screen (texture uv), as the game's: below one AO pixel nothing to sample (also the sky).
   const float2 radius_uv = 0.5f * radius / (max(position.z, 1e-6f) * tan_half_fov) / AoViewScale();
   const float2 texel = 1.f / g_AOResolution;
   const float radius_pixels = min(radius_uv.x * g_AOResolution.x, radius_uv.y * g_AOResolution.y);
@@ -233,14 +225,8 @@ float4 BitmaskAmbientOcclusion(float4 v0)
   float receiver_reach = 0.f;
   bool record_lane = false;
 #endif
-#if defined(AO_NVIDIA_NORMAL)
-  // The sky has no surface (its radius on screen does not shrink to nothing any more).
-  const bool drawn = DEPTH_NORMAL_DEPTH(AoPixelOf(uint2(v0.xy), AoScale(), ao_view_pixels)) != DEPTH_NORMAL_SKY;
-#else
-  const bool drawn = true;
-#endif
   [branch]
-  if (drawn && position.z > 0.f && radius_pixels >= 1.f) {
+  if (position.z > 0.f && radius_pixels >= 1.f) {
 #if defined(AO_NVIDIA_NORMAL)
     const float3 view = normalize(-position);
     const int2 pixel = AoPixelOf(uint2(v0.xy), AoScale(), ao_view_pixels);
@@ -261,19 +247,12 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     if (dot(normal, view) < 0.f) normal = -normal;
 #endif
 
-#if defined(AO_NVIDIA_NORMAL)
-    // Thin surfaces: a thickness behind each depth sample that grows with the radius, so past 100 metres the pass keeps one shape
-    // (NVIDIA's ambient occlusion has none) [REF: Therrien et al. 2023, arXiv 2301.11376: a constant world-space thickness, or one that
-    // grows linearly with the distance; their SSRT3 (github.com/unitycoder/SSRT3) has it as Linear Thickness].
-    const float thickness = SI.ssao_thickness * metre;
-#else
     // Thin surfaces: a constant thickness behind each depth sample, growing with distance (the paper's option against
     // occlusion fading far away) [REF: Therrien et al. 2023: one constant world-space thickness, or one that grows linearly
     // with the distance, no number; the authors' code (SSRTCS.compute:259) grows it alone: t x 100 x depth / far plane].
     // [OURS: 0.02 a metre beside the constant (twice the thickness at 50 m): not measured; it stays as players have it.] The
     // thickness (metres) in the world's units: t x units_per_metre x (1 + 0.02 x metres away).
     const float thickness = SI.ssao_thickness * (SI.units_per_metre + 0.02f * position.z);
-#endif
     // The slices' rotation, the steps' offsets and the sectors' edges (jittered per slice).
 #if AO_TEST_NOISE_OFFSET
     const float3 noises = AmbientNoise(uint2(v0.xy) + ao_test_noise_offset, SI.ssao_frame);
