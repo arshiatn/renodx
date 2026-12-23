@@ -173,6 +173,7 @@ struct FrameIn {
   std::vector<core::LocalLight> lights = {};  // drawn this frame, the next one's list; none: LIGHTS of them, 1 m apart
   bool all = false;               // Torch and Fire Lights "All": the last frame's lights are the whole list too
   bool all_mapped = true;         // its mapping is there
+  ID3D11Predicate* predicate = nullptr;  // the game's at its light draws: skip where it is FALSE
 };
 struct FrameOut {
   uint32_t words = 0;   // b9's word of the mask's kind
@@ -184,6 +185,7 @@ struct FrameOut {
   bool fog_lights = false;
   bool smoke_lights = false;
   bool composited = false;
+  bool predicate_stands = false;  // the game's predicate as it was after the light draws
 };
 static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   auto& runtime = core::internal::runtime;
@@ -249,7 +251,15 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     aa::internal::OnCopyResource(&scene->cmd_list, {reinterpret_cast<uint64_t>(scene->other.Get())}, {reinterpret_cast<uint64_t>(scene->depth_copy.Get())});
   }
   if (in.reconstruction_ends) bridge.reconstructing = false;
+  if (in.predicate != nullptr) context->SetPredication(in.predicate, FALSE);
   for (const LightDraw& light : in.draws) out.seen.push_back(RunLightDraw(scene, light));
+  if (in.predicate != nullptr) {
+    ComPtr<ID3D11Predicate> stands;
+    BOOL value = TRUE;
+    context->GetPredication(&stands, &value);
+    out.predicate_stands = stands.Get() == in.predicate && value == FALSE;
+    context->SetPredication(nullptr, FALSE);
+  }
   if (in.reconstruction_ends) bridge.reconstructing = true;
   // The lights in fog (t44, b9) and in smoke (b9).
   if (core::BindFogShadows(context)) {
@@ -611,7 +621,36 @@ static bool WholeList(Scene* scene) {
   return ok && unmapped.words == 2u && left_out && Lit(RunFrame(scene, {}));
 }
 
-static constexpr std::array<Gate, 18> GATES = {{
+// The game's predicate says skip at the light draws: D3D11 would drop our copy, clears, pack and composite while the torches are
+// dark already. The pack writes the light surface all the same, and the game's predicate stands again behind it.
+static bool SkippingPredicate(Scene* scene) {
+  auto* context = scene->context.Get();
+  const auto& surface = bridge_api::bridge.rt_light_surface;
+  constexpr std::array<UINT, 4> UNWRITTEN = {0xDEADBEEFu, 0xDEADBEEFu, 0xDEADBEEFu, 0xDEADBEEFu};
+  constexpr D3D11_QUERY_DESC NOTHING_SEEN = {.Query = D3D11_QUERY_OCCLUSION_PREDICATE};
+  ComPtr<ID3D11Predicate> predicate;
+  if (FAILED(scene->device->CreatePredicate(&NOTHING_SEEN, &predicate))) return false;
+  context->Begin(predicate.Get());
+  context->End(predicate.Get());
+  RunFrame(scene, {});
+  context->ClearUnorderedAccessViewUint(surface.uav.Get(), UNWRITTEN.data());
+  const FrameOut lit = RunFrame(scene, {.predicate = predicate.Get()});
+  D3D11_TEXTURE2D_DESC desc = {};
+  surface.texture->GetDesc(&desc);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> read;
+  if (FAILED(scene->device->CreateTexture2D(&desc, nullptr, &read))) return false;
+  context->CopyResource(read.Get(), surface.texture.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+  const bool written = std::memcmp(mapped.pData, UNWRITTEN.data(), sizeof(UNWRITTEN)) != 0;
+  context->Unmap(read.Get(), 0);
+  return Lit(lit) && lit.predicate_stands && written;
+}
+
+static constexpr std::array<Gate, 19> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -630,6 +669,7 @@ static constexpr std::array<Gate, 18> GATES = {{
     {"a burning house at the list's end: whole or not at all", StacksWhole},
     {"the bounce's torch light gives way to the row", Mapping},
     {"the whole list: its bit, its place table", WholeList},
+    {"the game's predicate says skip: our passes run", SkippingPredicate},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.

@@ -1,18 +1,18 @@
 # Path-Traced Torch Light's host half (tests.cpp): the light draws' callbacks, the asks and what is bound, frame by frame, amd64.
 # Needs a twattila build's include folder (the add-on's embedded shaders): -Include, by default build\twattila.include.
-# -External: a checkout's external folder (a worktree's submodules can be empty). -BuildOnly: compile, do not run.
+# -External: a checkout's external folder (a worktree's submodules can be empty). -BuildOnly: compile, do not run. -OutDir: the program's folder.
 # The headers it tests are copied with each mutant's line edited in place (found exactly once, else the run stops): the line as
 # it ships unless tw_host_mutant names that mutant, so one program holds them all.
 # The run is on the GPU, under a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it), never on the
 # software device.
-param([string]$Include = '', [string]$External = '', [switch]$NoLock, [switch]$BuildOnly)
+param([string]$Include = '', [string]$External = '', [switch]$NoLock, [switch]$BuildOnly, [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($External -eq '') { $External = Join-Path $repairRoot 'external' }
 $twattila = Join-Path $repairRoot 'src\games\twattila'
 # Test programs only in the maintainer's excluded folder.
-$testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_torch_di_host'
+$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_torch_di_host' }
 $copies = Join-Path $testBuild 'copies\src\games\twattila'
 New-Item -ItemType Directory -Force -Path $copies | Out-Null
 
@@ -98,7 +98,10 @@ $mutants = @(
   @{ N = 37; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not bound'; Anchor = 'native->PSSetShaderResources(60, 1, &table);'
      Edit = 'if (tw_host_mutant != 37) native->PSSetShaderResources(60, 1, &table);' },
   @{ N = 38; Gate = 17; File = 'rt_core.hpp'; What = 'the bit without the list''s mapping'; Anchor = '&& dlaa_bridge::bridge.light_data != nullptr;'
-     Edit = '&& (dlaa_bridge::bridge.light_data != nullptr || tw_host_mutant == 38);' }
+     Edit = '&& (dlaa_bridge::bridge.light_data != nullptr || tw_host_mutant == 38);' },
+  @{ N = 39; Gate = 18; File = 'torch_di_host.hpp'; What = 'our passes under the game''s predicate'
+     Anchor = "(as RecordSurface below).`n        const PredicateOff predicate_off(native);"
+     Edit = "(as RecordSurface below).`n        std::optional<PredicateOff> predicate_off;`n        if (tw_host_mutant != 39) predicate_off.emplace(native);" }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
