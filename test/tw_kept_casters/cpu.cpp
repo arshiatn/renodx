@@ -30,6 +30,8 @@
 //   C20 the row turned off in mid-battle: no slice stays held. Fault: they stay.
 //   C21 houses unseen for 1,000 frames come into view in a frame that is not traced: none known here that the helper let go. Fault: they
 //       keep the last traced frame.
+//   C22 six standing trees drawn once, then only marked (MarkDrawn: R.U.S.E.'s replay) for 5,000 frames, while 256 other textures ask for a
+//       slice: each tree's slice still its own. Fault: the same trees not marked.
 //   age every frame of every bar above: no mesh known past its time (the walk is left out while none can be). Fault: that
 //       frame found too late.
 //   wire Trace's and AtlasSlice's lines that this test copies stand in rt_core.hpp as copied.
@@ -142,10 +144,10 @@ static uint32_t Frame(Runtime& runtime) {
   return sent;
 }
 
-static ID3D11Resource* Texture(size_t number) { return reinterpret_cast<ID3D11Resource*>((number + 1) * 0x1000); }
+static uint64_t Texture(size_t number) { return core::internal::AtlasKey(reinterpret_cast<ID3D11Resource*>((number + 1) * 0x1000), 3); }
 
 // AtlasSlice's choice of a slice for `texture` without its copy (it needs the card): the same free list, the same reuse rule.
-static bool TakeSlice(Runtime& runtime, ID3D11Resource* texture, uint32_t* slice) {
+static bool TakeSlice(Runtime& runtime, uint64_t texture, uint32_t* slice) {
   if (runtime.free_slices.empty()) {
     const auto last_used = [&](const auto& entry) {
       return runtime.kept_slices.test(entry.second.second) ? runtime.frame : runtime.slice_used[entry.second.second];
@@ -200,6 +202,34 @@ int main(int argc, char** argv) {
   const size_t held = kept_slices_hold(true);
   const size_t held_off = kept_slices_hold(false);
   Bar("C5", held == 6, held_off != 6, std::format("{} of 6 slices their own, {} with the row off", held, held_off));
+
+  // C22.
+  const auto marked_slices_hold = [](bool mark) {
+    Runtime& runtime = Fresh(false, false);
+    FillAtlas(runtime);
+    std::array<uint32_t, 6> slices = {};
+    for (size_t tree = 0; tree < slices.size(); ++tree) {
+      TakeSlice(runtime, Texture(tree), &slices[tree]);
+      Draw(runtime, 1 + tree, 100, slices[tree]);
+      runtime.known[1 + tree].placed_mesh = false;
+    }
+    for (int frame = 0; frame < 5000; ++frame) {
+      if (frame % 1000 == 0) runtime.new_static_time = 0;  // the report's walks
+      Frame(runtime);
+      for (size_t tree = 0; mark && tree < slices.size(); ++tree) core::MarkDrawn(1 + tree);
+    }
+    for (size_t other = 0; other < 256; ++other) {
+      uint32_t slice = 0;
+      TakeSlice(runtime, Texture(100 + other), &slice);
+    }
+    return static_cast<size_t>(std::ranges::count_if(slices, [&](const uint32_t& slice) {
+      const auto found = runtime.atlas_slices.find(Texture(static_cast<size_t>(&slice - slices.data())));
+      return found != runtime.atlas_slices.end() && found->second.second == slice;
+    }));
+  };
+  const size_t marked = marked_slices_hold(true);
+  const size_t unmarked = marked_slices_hold(false);
+  Bar("C22", marked == 6, unmarked != 6, std::format("{} of 6 standing trees' slices their own, {} of those nobody marks", marked, unmarked));
 
   // C6: the walk's limits, 1500 meshes of 2000 triangles, one a frame.
   const auto most_corners = [](const kept::Limits& limits, bool* oldest_first) {

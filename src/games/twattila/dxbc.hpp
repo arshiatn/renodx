@@ -50,10 +50,14 @@ constexpr uint32_t OP_ENDLOOP = 22;
 constexpr uint32_t OP_ENDSWITCH = 23;
 constexpr uint32_t OP_EQ = 24;
 constexpr uint32_t OP_FRC = 26;
+constexpr uint32_t OP_FTOI = 27;
 constexpr uint32_t OP_FTOU = 28;
+constexpr uint32_t OP_GE = 29;
 constexpr uint32_t OP_IADD = 30;
 constexpr uint32_t OP_IF = 31;
+constexpr uint32_t OP_IEQ = 32;
 constexpr uint32_t OP_IMUL = 38;
+constexpr uint32_t OP_INE = 39;
 constexpr uint32_t OP_ITOF = 43;
 constexpr uint32_t OP_LABEL = 44;
 constexpr uint32_t OP_LD = 45;
@@ -67,10 +71,14 @@ constexpr uint32_t OP_CUSTOMDATA = 53;
 constexpr uint32_t OP_MOV = 54;
 constexpr uint32_t OP_MOVC = 55;
 constexpr uint32_t OP_MUL = 56;
+constexpr uint32_t OP_NE = 57;
+constexpr uint32_t OP_NOT = 59;
 constexpr uint32_t OP_RESINFO = 61;
 constexpr uint32_t OP_RET = 62;
 constexpr uint32_t OP_RETC = 63;
+constexpr uint32_t OP_ROUND_NE = 64;
 constexpr uint32_t OP_ROUND_NI = 65;
+constexpr uint32_t OP_RSQ = 68;
 constexpr uint32_t OP_SAMPLE = 69;
 constexpr uint32_t OP_SAMPLE_C = 70;
 constexpr uint32_t OP_SAMPLE_C_LZ = 71;
@@ -104,6 +112,7 @@ constexpr uint32_t OP_EMIT_STREAM = 117;
 constexpr uint32_t OP_GATHER4_C = 126;
 constexpr uint32_t OP_GATHER4_PO = 127;
 constexpr uint32_t OP_GATHER4_PO_C = 128;
+constexpr uint32_t OP_RCP = 129;
 constexpr uint32_t OP_UADDC = 132;
 constexpr uint32_t OP_USUBB = 133;
 constexpr uint32_t OP_SWAPC = 142;
@@ -624,7 +633,7 @@ inline size_t FirstInstruction(const std::vector<uint32_t>& tokens, size_t* temp
   while (first_instruction < tokens.size()) {
     const uint32_t opcode = tokens[first_instruction] & 0x7FF;
     const bool declaration = (opcode >= 88 && opcode <= 106) || (opcode >= 143 && opcode <= 162) || opcode == 206
-                             || (opcode == OP_CUSTOMDATA && (tokens[first_instruction] >> 11) == 3);
+                             || opcode == OP_CUSTOMDATA;  // an immediate constant buffer; a comment or debug data (Divinity 2's)
     if (!declaration) break;
     const size_t length = Length(tokens, first_instruction);
     if (length == 0) return 0;

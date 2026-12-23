@@ -62,6 +62,7 @@
 #include "./middle_grey.hpp"
 #include "./nvapi.hpp"
 #include "./pass_dump.hpp"
+#include "./pixel_coverage.hpp"
 #include "./rays_preset.hpp"
 #include "./reflex.hpp"
 #include "./rt_light_table.hpp"
@@ -409,9 +410,6 @@ struct SmokeVertexShader {
   bool behaviours_at_cb3 = false;
 };
 
-// SceneShader::uv_scale_slot: none.
-constexpr UINT NO_UV_SCALE = UINT_MAX;
-
 struct SceneShader {
   uint32_t hash = 0;
   std::span<const uint8_t> capture_shader;
@@ -484,11 +482,14 @@ struct SceneShader {
   bool indirect = false;  // its indirect draws too (the game's GPU-culled grass): CaptureIndirect
   const char* uv_semantic = nullptr;
   UINT uv_semantic_index = 0;
-  // A mask read at the UV times a material register (SceneCoverage with Host::mask_uv_scales): that register's pixel shader
-  // constant buffer slot (NO_UV_SCALE: none), the register and its components for u and v (u's, v's << 2).
-  UINT uv_scale_slot = NO_UV_SCALE;
-  UINT uv_scale_register = 0;
-  UINT uv_scale_components = 0;
+  // The mask's UV as the pixel shader makes it of `uv_semantic`'s (SceneCoverage with Host::mask_uv_scales; null: as it comes), that
+  // UV's first component there, and the mask's channel.
+  const MaskTransform* mask_transform = nullptr;
+  UINT uv_component = 0;
+  UINT mask_channel = 3;
+  // Its material's own cut-off (SceneCoverage; a table or a constant known on the CPU: LimitAt): the atlas holds the mask moved so that
+  // it lies at the helper's 0.5. With it no alpha_cutoff. Null: alpha_cutoff, or 0.5. It must live as long as the draw.
+  const MaskLimit* mask_limit = nullptr;
   UINT mask_slot = 0;
   std::span<const PixelMask> pixel_masks;
   std::span<const uint8_t> tessellated_keep;
@@ -570,17 +571,13 @@ struct Host {
   UINT camera_slot = 0;
   bool (*capture_camera)(ID3D11DeviceContext* native, Camera* camera) = nullptr;
   bool (*scene_draw)(ID3D11DeviceContext* native, SceneShader* shader) = nullptr;
-  // The alpha test's cut-off of the masked draws SceneCoverage finds (their SceneShader::alpha_cutoff, the bridge's
-  // rt_leaf_cutoff; Tales of Arise: 0.333). 0: the helper's 0.5.
+  // The alpha test's cut-off of the masked draws SceneCoverage finds whose own it can't tell (no SceneShader::mask_limit: their
+  // SceneShader::alpha_cutoff, the bridge's rt_leaf_cutoff; Tales of Arise: 0.333). 0: the helper's 0.5.
   float leaf_cutoff = 0.f;
-  // SceneCoverage also takes masks read at the UV times a material register (Tales' masked prepass): the register copied at
-  // each draw, its UVs scaled in rt_vertices (the add-on's rt_vertices built with RT_VERTICES_UV_SCALES). False: such draws
-  // stay out of the scene, as before.
+  // SceneCoverage also takes masks read at the UV scaled, turned or moved (MaskTransform; Tales' masked prepass): its constants
+  // copied at each draw, the UVs made in rt_vertices (the add-on's rt_vertices built with RT_VERTICES_UV_SCALES). False: such
+  // draws stay out of the scene.
   bool mask_uv_scales = false;
-  // The pixel shaders' masks followed through their program (TraceMask): a mask read where the shader shifts an input's UV
-  // along the view (parallax) is taken at that input, and a discard no surface texture reaches (a fade between detail levels)
-  // makes no mask. False: such masks stay out of the scene, such fades are masks (every other game, unchanged).
-  bool trace_masks = false;
   // Whether a vertex shader's code has bone inputs (null: BLENDINDICES in its input signature).
   bool (*skinned_code)(std::span<const uint8_t> code) = nullptr;
   // scene_draw marks only its characters' draws dynamic (skinned; Expeditions: Rome), or the others rigid too: the helper's RT_UNIT draws, which
@@ -698,7 +695,7 @@ constexpr UINT MAX_DYNAMIC_VERTICES = 29u << 20;
 constexpr UINT WORLD_TEXELS = 8u << 20;
 constexpr UINT WORLD_BASE = MAX_VERTICES - WORLD_TEXELS;
 constexpr UINT MAX_TREE_VERTICES = 3u << 20;
-// Host::mask_uv_scales: a frame's scaled masks at most (past them, such draws stay out of that frame's scene).
+// Host::mask_uv_scales: a frame's masks at a moved UV at most (past them, such draws stay out of that frame's scene).
 constexpr UINT MAX_UV_SCALES = 16384;
 // As the helper's: meshes unseen this long are released there, and forgotten here.
 constexpr uint64_t RELEASE_FRAMES = 3600;
@@ -842,7 +839,8 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> indirect_probe;  // the indirect draws' numbers of an earlier frame (CaptureIndirect)
   ComPtr<ID3D11Buffer> indirect_probe_source;  // and the game's buffer they are copied from (let go with the scene: ForgetScene)
   ComPtr<ID3D11ShaderResourceView> captured_uv_srv;
-  // Host::mask_uv_scales: the frame's scaled masks (Runtime::uv_scales) and each one's material register, for rt_vertices.
+  // Host::mask_uv_scales: the frame's masks at a moved UV (Runtime::uv_scales) and each one's MaskTransform::MAX_REGISTERS constants,
+  // for rt_vertices.
   ComPtr<ID3D11Buffer> uv_scale_ranges;
   ComPtr<ID3D11ShaderResourceView> uv_scale_ranges_srv;
   ComPtr<ID3D11Buffer> uv_scales;
@@ -860,6 +858,8 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> sun_shader;
   ComPtr<ID3D11ComputeShader> occlusion_shader;
   ComPtr<ID3D11ComputeShader> atlas_shader;
+  ComPtr<ID3D11Buffer> atlas_limit;  // a mask's cut-off for rt_atlas (AtlasLimit, then its constants)
+  ComPtr<ID3D11ShaderResourceView> atlas_limit_srv;
   ComPtr<ID3D11SamplerState> linear_wrap;
   ComPtr<ID3D11VertexShader> fullscreen_shader;
   ComPtr<ID3D11PixelShader> ambient_shader;
@@ -1159,6 +1159,23 @@ struct PositionConstants {
 // of its own; cold, 42 to 75 s measured), not as fallen back to ReSTIR GI. Ours: the page's line and one log line read it.
 constexpr uint64_t UNIFIED_READY_MS = 120000;
 
+// MaskSteps as rt_steps.hlsli reads them: each its operation, left step << 8, right step << 16, then a number's bits.
+using PackedSteps = std::array<std::array<uint32_t, 2>, MaskSteps::MAX_STEPS>;
+inline PackedSteps PackSteps(const MaskSteps& from) {
+  PackedSteps packed = {};
+  for (size_t index = 0; index < from.steps.size(); ++index) {
+    const MaskSteps::Step& step = from.steps[index];
+    packed[index] = {static_cast<uint32_t>(step.operation) | (uint32_t{step.left} << 8) | (uint32_t{step.right} << 16), step.number};
+  }
+  return packed;
+}
+
+// rt_atlas' `limit`: a MaskLimit's steps, factor and offset; its constants behind.
+struct AtlasLimit {
+  std::array<uint32_t, 4> counts = {};  // its steps, those that give its factor and offset, the cut-off without them (a number's bits)
+  PackedSteps steps = {};
+};
+
 struct Runtime {
   std::shared_mutex mutex;
   Costs costs;  // the render thread's (as `frame`)
@@ -1187,9 +1204,21 @@ struct Runtime {
   std::vector<dlaa_bridge::RtCapture> captures;
   // Flat: its clear keeps its room, so a frame's inserts allocate nothing once a frame as large was seen.
   gtl::flat_hash_set<uint64_t> captured_keys;
-  // Host::mask_uv_scales: this frame's scaled masks by first captured vertex (first vertex, vertices, the register's components for
-  // u and v), their registers in DeviceObjects::uv_scales in this order.
-  std::vector<std::array<uint32_t, 4>> uv_scales;
+  // Host::mask_uv_scales: this frame's masks at a moved UV by first captured vertex, as rt_vertices reads them (their constants in
+  // DeviceObjects::uv_scales in this order).
+  struct UvScale {
+    uint32_t first_vertex = 0;
+    uint32_t vertices = 0;
+    std::array<uint32_t, 2> matrix = {};  // MaskTransform::matrix, 8 bits each: u' and v'
+    PackedSteps steps = {};
+    UvScale() = default;
+    UvScale(const MaskTransform& transform, uint32_t first_vertex, uint32_t vertices)
+        : first_vertex(first_vertex), vertices(vertices), steps(PackSteps(transform)) {
+      for (size_t entry = 0; entry < transform.matrix.size(); ++entry) matrix[entry / 3] |= uint32_t{transform.matrix[entry]} << (8 * (entry % 3));
+      matrix[0] |= static_cast<uint32_t>(transform.steps.size()) << 24;
+    }
+  };
+  std::vector<UvScale> uv_scales;
   std::array<float, 16> main_view_projection = {};  // from this frame's main-view captures, for the cascades' (they come later)
   uint64_t main_view_frame = 0;
   // The last frame a scene draw reached Capture or MarkDrawn (main_view_frame only moves with a main-view capture: a known
@@ -1377,7 +1406,7 @@ struct Runtime {
   size_t kept_cut_most = 0;  // the most meshes a limit let go in one walk since the last report
   // The atlas slices of placed meshes that stay: not reused however long nobody drew them.
   std::bitset<dlaa_bridge::RT_ATLAS_SLICES> kept_slices;
-  std::unordered_set<const ID3D11Resource*> slices_wanted;  // this frame's masks that found no slice (compared only)
+  std::unordered_set<uint64_t> slices_wanted;  // this frame's masks that found no slice, by AtlasKey
   // With slices_wanted: those of meshes placed once, as captured (the helper has them RECENT_FRAMES).
   std::bitset<dlaa_bridge::RT_ATLAS_SLICES> fixed_slices;
   // A static draw's short key (its shader, arguments, first vertex buffer and index buffer) and the full key it stood
@@ -1522,15 +1551,16 @@ struct Runtime {
   std::array<float, 3> traced_position = {};          // its camera's place
   bool camera_moving = false;                         // it moved at the last trace: every placed mesh is placed every frame
   int logged_bounce = 0;  // the ray-traced Light Bounce's last state, as logged: 0 screen-space, 1 kept, 2 traced
-  // The atlas's textures (kept alive while they have a slice; for the bridge's atlas `atlas_generation`), its free
+  // The atlas's textures by AtlasKey (kept alive while they have a slice; for the bridge's atlas `atlas_generation`), its free
   // slices and the frame each was last used.
-  std::unordered_map<ID3D11Resource*, std::pair<ComPtr<ID3D11Resource>, uint32_t>> atlas_slices;
+  std::unordered_map<uint64_t, std::pair<ComPtr<ID3D11Resource>, uint32_t>> atlas_slices;
   // The diffuse maps of the meshes the game alpha-tests (InstallCutOuts): each carries this number (CUT_OUT_TEXTURE), so the
   // note goes with its texture (kept by address here, another texture made there was cut out by mistake); how many do.
   uint32_t cut_out_scene = 1;
   size_t cut_out_textures = 0;
   std::vector<uint32_t> free_slices;
   std::array<uint64_t, dlaa_bridge::RT_ATLAS_SLICES> slice_used = {};
+  bool atlas_full_logged = false;
   uint32_t atlas_generation = 0;
   DeviceObjects objects;
   // The depth-stencil view Capture last tested this frame (held to the frame's end, any device's: no other view takes its
@@ -1568,23 +1598,7 @@ static std::unordered_map<uint32_t, std::vector<uint8_t>> game_code;
 static std::span<const SmokeVertexShader> smoke_vertex_shaders;
 static std::span<const SmokePixelShader> smoke_pixel_shaders;
 static std::unordered_map<uint32_t, bool> skinned_code;
-// A scene draw's pixel shader (host.scene_draw: SceneCoverage): solid (none, or its discards dither only), alpha-tested
-// against its t0 at the input `uv_semantic` (xy: an opacity mask), or left out (t0 read otherwise: a tiled or computed
-// mask); by the native shader (ReShade's pipeline handle; runtime.mutex).
-enum class Coverage : uint8_t {
-  SOLID,
-  MASKED,
-  LEFT_OUT,
-};
-struct PixelCoverage {
-  Coverage coverage = Coverage::SOLID;
-  std::string uv_semantic;
-  UINT uv_index = 0;
-  // MASKED at the UV times a constant buffer register (SceneShader::uv_scale_slot's).
-  UINT uv_scale_slot = NO_UV_SCALE;
-  UINT uv_scale_register = 0;
-  UINT uv_scale_components = 0;
-};
+// Each pixel shader's coverage (pixel_coverage.hpp), by the native shader (ReShade's pipeline handle), for SceneCoverage.
 // Its own lock, never runtime.mutex: destroy_pipeline (OnDestroyPipeline) also fires inside the D3D11 calls CaptureDraw
 // makes under runtime.mutex (D3D11 deletes a released shader at a later draw), and a second lock of runtime.mutex on that
 // thread threw (Expeditions' first rays, 2026-11-15).
@@ -2160,17 +2174,27 @@ inline bool PrepareDevice(ID3D11Device* device) {
          && created(device->CreateDepthStencilState(&depth_desc, objects.no_depth.GetAddressOf()), "the depth state")
          && created(device->CreateBuffer(&constants_desc, nullptr, objects.constants.GetAddressOf()), "the passes' constants")
          && created(device->CreateBuffer(&sun_desc, nullptr, objects.sun_constants.GetAddressOf()), "the sun's constants");
+  if (made) {
+    // Without it masks keep the game's one cut-off.
+    const D3D11_BUFFER_DESC limit_desc = {.ByteWidth = sizeof(AtlasLimit) + (MaskSteps::MAX_REGISTERS * 16), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    D3D11_SHADER_RESOURCE_VIEW_DESC limit_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+    limit_view.Buffer.NumElements = limit_desc.ByteWidth / 16;
+    if (SUCCEEDED(device->CreateBuffer(&limit_desc, nullptr, objects.atlas_limit.GetAddressOf()))) {
+      device->CreateShaderResourceView(objects.atlas_limit.Get(), &limit_view, objects.atlas_limit_srv.GetAddressOf());
+    }
+  }
   if (made && host.mask_uv_scales) {
-    const D3D11_BUFFER_DESC uv_scales_desc = {.ByteWidth = MAX_UV_SCALES * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_BUFFER_DESC ranges_desc = {.ByteWidth = MAX_UV_SCALES * sizeof(Runtime::UvScale), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_BUFFER_DESC registers_desc = {.ByteWidth = MAX_UV_SCALES * MaskTransform::MAX_REGISTERS * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     D3D11_SHADER_RESOURCE_VIEW_DESC ranges_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
-    ranges_view.Buffer.NumElements = MAX_UV_SCALES;
-    D3D11_SHADER_RESOURCE_VIEW_DESC registers_view = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
-    registers_view.Buffer.NumElements = MAX_UV_SCALES;
-    if (FAILED(device->CreateBuffer(&uv_scales_desc, nullptr, objects.uv_scale_ranges.GetAddressOf()))
+    ranges_view.Buffer.NumElements = MAX_UV_SCALES * (sizeof(Runtime::UvScale) / 16);
+    D3D11_SHADER_RESOURCE_VIEW_DESC registers_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+    registers_view.Buffer.NumElements = MAX_UV_SCALES * MaskTransform::MAX_REGISTERS;
+    if (FAILED(device->CreateBuffer(&ranges_desc, nullptr, objects.uv_scale_ranges.GetAddressOf()))
         || FAILED(device->CreateShaderResourceView(objects.uv_scale_ranges.Get(), &ranges_view, objects.uv_scale_ranges_srv.GetAddressOf()))
-        || FAILED(device->CreateBuffer(&uv_scales_desc, nullptr, objects.uv_scales.GetAddressOf()))
+        || FAILED(device->CreateBuffer(&registers_desc, nullptr, objects.uv_scales.GetAddressOf()))
         || FAILED(device->CreateShaderResourceView(objects.uv_scales.Get(), &registers_view, objects.uv_scales_srv.GetAddressOf()))) {
-      objects.uv_scales.Reset();  // the scaled masks then stay out of the scene
+      objects.uv_scales.Reset();  // the masks at a moved UV then stay out of the scene
     }
   }
   if (std::ranges::any_of(scene_shaders, &SceneShader::tessellated)) {
@@ -2254,6 +2278,39 @@ inline void Dispatch(ID3D11DeviceContext* native, ID3D11ComputeShader* shader, s
   native->Dispatch(groups_x, groups_y, 1);
 }
 
+// Runtime::atlas_slices' key: the texture's address, the mask's channel in the bits its alignment leaves free, its cut-off in an
+// address' free upper bits: a texture two materials cut elsewhere has two slices.
+// [OURS: by the test's code, not by its constants' values, which only the GPU knows: a texture and a shader make a material.]
+inline uint64_t AtlasKey(ID3D11Resource* texture, UINT channel, const MaskLimit* limit = nullptr) {
+  uint64_t key = reinterpret_cast<uintptr_t>(texture) | channel;
+  if (limit != nullptr) {
+    key ^= uint64_t{limit->key} << 48;
+  }
+  return key;
+}
+
+// A constant buffer register the game's pixel (or vertex) shader has bound (16 bytes of `buffer`); false: none there.
+inline bool BoundConstant(ID3D11DeviceContext* native, uint32_t hash, const MaskSteps::Register& constant, ComPtr<ID3D11Buffer>* buffer, D3D11_BOX* bytes) {
+  UINT first_constant = 0;
+  UINT constant_count = D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT;
+  auto* const context1 = Context1(native, hash);
+  if (context1 != nullptr && constant.vertex) {
+    context1->VSGetConstantBuffers1(constant.slot, 1, buffer->ReleaseAndGetAddressOf(), &first_constant, &constant_count);
+  } else if (context1 != nullptr) {
+    context1->PSGetConstantBuffers1(constant.slot, 1, buffer->ReleaseAndGetAddressOf(), &first_constant, &constant_count);
+  } else if (constant.vertex) {
+    native->VSGetConstantBuffers(constant.slot, 1, buffer->ReleaseAndGetAddressOf());
+  } else {
+    native->PSGetConstantBuffers(constant.slot, 1, buffer->ReleaseAndGetAddressOf());
+  }
+  if (!*buffer) return false;
+  D3D11_BUFFER_DESC desc = {};
+  (*buffer)->GetDesc(&desc);
+  const UINT at = (first_constant + constant.index) * 16;
+  *bytes = {.left = at, .top = 0, .front = 0, .right = at + 16, .bottom = 1, .back = 1};
+  return constant.index < constant_count && at + 16 <= desc.ByteWidth;
+}
+
 // The slices the known placed meshes hold (Settings::keep_seen_casters). runtime.mutex held.
 inline void HoldKeptSlices() {
   runtime.kept_slices.reset();
@@ -2294,24 +2351,24 @@ inline void FreeKeptSlices(uint32_t kept_frames) {
   });
   HoldKeptSlices();
   // As many as were asked for, the longest unused first: the rest keep their textures' copies.
-  std::vector<std::pair<uint64_t, ID3D11Resource*>> idle;
-  for (const auto& [texture, entry] : runtime.atlas_slices) {
+  std::vector<std::pair<uint64_t, uint64_t>> idle;
+  for (const auto& [key, entry] : runtime.atlas_slices) {
     const uint32_t slice = entry.second;
     if (!runtime.kept_slices.test(slice) && !runtime.fixed_slices.test(slice) && runtime.slice_used[slice] + kept_casters::UNSEEN_FRAMES < runtime.frame) {
-      idle.emplace_back(runtime.slice_used[slice], texture);
+      idle.emplace_back(runtime.slice_used[slice], key);
     }
   }
   std::ranges::sort(idle);
-  for (const auto& [used, texture] : idle | std::views::take(runtime.slices_wanted.size())) {
-    const auto found = runtime.atlas_slices.find(texture);
+  for (const auto& [used, key] : idle | std::views::take(runtime.slices_wanted.size())) {
+    const auto found = runtime.atlas_slices.find(key);
     runtime.free_slices.push_back(found->second.second);
     runtime.atlas_slices.erase(found);
   }
 }
 
-// The atlas slice holding the opacity mask `texture` (copied into a free slice when new; the least recently used one
-// unused for RELEASE_FRAMES, and no kept mesh's, reused); false: none free, or no atlas.
-inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* texture, uint32_t* slice) {
+// The atlas slice holding the opacity mask, `channel` of `texture` (copied into a free slice when new; the least recently used
+// one unused for RELEASE_FRAMES, and no kept mesh's, reused); false: none free, or no atlas.
+inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* texture, const SceneShader& shader, uint32_t* slice) {
   auto& objects = runtime.objects;
   auto& atlas = dlaa_bridge::bridge.rt_atlas;
   if (!atlas.uav) return false;
@@ -2324,7 +2381,8 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
   }
   ComPtr<ID3D11Resource> resource;
   texture->GetResource(resource.GetAddressOf());
-  if (const auto found = runtime.atlas_slices.find(resource.Get()); found != runtime.atlas_slices.end()) {
+  const uint64_t key = AtlasKey(resource.Get(), shader.mask_channel, shader.mask_limit);
+  if (const auto found = runtime.atlas_slices.find(key); found != runtime.atlas_slices.end()) {
     *slice = found->second.second;
     runtime.slice_used[*slice] = runtime.frame;
     return true;
@@ -2337,7 +2395,7 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
     const auto oldest = std::ranges::min_element(runtime.atlas_slices, {}, last_used);
     if (oldest == runtime.atlas_slices.end() || last_used(*oldest) + RELEASE_FRAMES >= runtime.frame) {
       if (runtime.keep_seen) {
-        runtime.slices_wanted.insert(resource.Get());
+        runtime.slices_wanted.insert(key);
       }
       return false;
     }
@@ -2346,7 +2404,7 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
   }
   *slice = runtime.free_slices.back();
   runtime.free_slices.pop_back();
-  runtime.atlas_slices.emplace(resource.Get(), std::pair{resource, *slice});
+  runtime.atlas_slices.emplace(key, std::pair{resource, *slice});
   runtime.slice_used[*slice] = runtime.frame;
   float mip = 0.f;
   if (ComPtr<ID3D11Texture2D> texture2d; SUCCEEDED(resource.As(&texture2d))) {
@@ -2358,8 +2416,28 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
   ComPtr<ID3D11SamplerState> game_sampler;
   native->CSGetSamplers(0, 1, game_sampler.GetAddressOf());
   native->CSSetSamplers(0, 1, objects.linear_wrap.GetAddressOf());
-  const std::array<uint32_t, 4> copy = {*slice, std::bit_cast<uint32_t>(mip), dlaa_bridge::RT_ATLAS_SIZE, 0};
-  Dispatch(native, objects.atlas_shader.Get(), {texture, nullptr}, {atlas.uav.Get(), nullptr}, copy.data(), sizeof(copy),
+  const bool limited = shader.mask_limit != nullptr && objects.atlas_limit_srv;
+  if (limited) {
+    AtlasLimit limit = {
+        .counts = {static_cast<uint32_t>(shader.mask_limit->steps.size()), shader.mask_limit->factor, shader.mask_limit->offset,
+                   std::bit_cast<uint32_t>(host.leaf_cutoff != 0.f ? host.leaf_cutoff : 0.5f)},
+        .steps = PackSteps(*shader.mask_limit),
+    };
+    for (size_t index = 0; index < shader.mask_limit->registers.size(); ++index) {
+      ComPtr<ID3D11Buffer> buffer;
+      D3D11_BOX bytes = {};
+      if (!BoundConstant(native, shader.hash, shader.mask_limit->registers[index], &buffer, &bytes)) {
+        limit.counts[0] = 0;  // no steps: the game's one cut-off
+        break;
+      }
+      native->CopySubresourceRegion(objects.atlas_limit.Get(), 0, static_cast<UINT>(sizeof(limit) + (index * 16)), 0, 0, buffer.Get(), 0, &bytes);
+    }
+    const D3D11_BOX steps = {.left = 0, .top = 0, .front = 0, .right = sizeof(limit), .bottom = 1, .back = 1};
+    native->UpdateSubresource(objects.atlas_limit.Get(), 0, &steps, &limit, 0, 0);
+  }
+  constexpr uint32_t HAS_LIMIT = 4;  // rt_atlas' `channel`
+  const std::array<uint32_t, 4> copy = {*slice, std::bit_cast<uint32_t>(mip), dlaa_bridge::RT_ATLAS_SIZE, shader.mask_channel | (limited ? HAS_LIMIT : 0u)};
+  Dispatch(native, objects.atlas_shader.Get(), {texture, limited ? objects.atlas_limit_srv.Get() : nullptr}, {atlas.uav.Get(), nullptr}, copy.data(), sizeof(copy),
            dlaa_bridge::RT_ATLAS_SIZE / 8, dlaa_bridge::RT_ATLAS_SIZE / 8);
   native->CSSetSamplers(0, 1, game_sampler.GetAddressOf());
   return true;
@@ -3129,7 +3207,7 @@ void Capture(Context& command, const SceneShader& shader) {
       }
       // A leaf's slice stays in use while it is drawn.
       if (kept_mask != nullptr) {
-        if (const auto found = runtime.atlas_slices.find(read_mask_resource()); found != runtime.atlas_slices.end()) {
+        if (const auto found = runtime.atlas_slices.find(AtlasKey(read_mask_resource(), shader.mask_channel, shader.mask_limit)); found != runtime.atlas_slices.end()) {
           runtime.slice_used[found->second.second] = runtime.frame;
         }
       }
@@ -3372,8 +3450,8 @@ void Capture(Context& command, const SceneShader& shader) {
   // in use is never reused; without one they leave the scene). Slices only unseen things hold do not count: they give way.
   if (cut_out && (shader.dynamic || shader.clip_cut_outs)) {
     if (!runtime.settings.micromaps || runtime.tree_corners + (triangles * 3) > runtime.alpha_corners - (runtime.alpha_corners / 2)
-        || (!runtime.atlas_slices.contains(read_mask_resource()) && runtime.atlas_slices.size() >= (dlaa_bridge::RT_ATLAS_SLICES / 4 * 3) + runtime.kept.unseen_slices)
-        || !AtlasSlice(native, mask.Get(), &slice)) {
+        || (!runtime.atlas_slices.contains(AtlasKey(read_mask_resource(), shader.mask_channel, shader.mask_limit)) && runtime.atlas_slices.size() >= (dlaa_bridge::RT_ATLAS_SLICES / 4 * 3) + runtime.kept.unseen_slices)
+        || !AtlasSlice(native, mask.Get(), shader, &slice)) {
       cut_out = false;
       foliage = false;
       mask.Reset();
@@ -3485,34 +3563,35 @@ void Capture(Context& command, const SceneShader& shader) {
   // (clip-space games take that path already).
   const bool clip_space = shader.capture_shader.empty() || ((clip_captures || (cascade_draw && shader.cascade_world)) && !placed && !sun_card);
   const bool clip_uv = clip_space && foliage && shader.uv_semantic != nullptr;
-  // SceneShader::uv_scale_slot: its material register (16 bytes of the bound buffer) copied beside its vertices for rt_vertices.
-  // Out of this frame's scene when that register isn't bound or the frame's room is full.
-  ComPtr<ID3D11Buffer> material;
-  D3D11_BOX material_register = {};
-  if (clip_uv && shader.uv_scale_slot != NO_UV_SCALE) {
-    UINT first_constant = 0;
-    UINT constant_count = 0;
-    if (auto* context1 = Context1(native, shader.hash); context1 != nullptr) {
-      context1->PSGetConstantBuffers1(shader.uv_scale_slot, 1, material.GetAddressOf(), &first_constant, &constant_count);
-    } else {
-      native->PSGetConstantBuffers(shader.uv_scale_slot, 1, material.GetAddressOf());
+  // SceneShader::mask_transform: its constants (16 bytes of a bound buffer each) copied beside its vertices for
+  // rt_vertices. Out of this frame's scene when one isn't bound or the frame's room is full.
+  struct MaterialRegister {
+    ComPtr<ID3D11Buffer> buffer;
+    D3D11_BOX bytes = {};
+  };
+  std::array<MaterialRegister, MaskTransform::MAX_REGISTERS> material_registers;
+  const bool uv_scaled = clip_uv && shader.mask_transform != nullptr;
+  if (uv_scaled) {
+    if (!objects.uv_scales || runtime.uv_scales.size() >= MAX_UV_SCALES) return;
+    const std::vector<MaskTransform::Register>& asked = shader.mask_transform->registers;
+    for (size_t index = 0; index < asked.size(); ++index) {
+      if (!BoundConstant(native, shader.hash, asked[index], &material_registers[index].buffer, &material_registers[index].bytes)) return;
     }
-    D3D11_BUFFER_DESC material_desc = {};
-    if (material) material->GetDesc(&material_desc);
-    const UINT at = (first_constant + shader.uv_scale_register) * 16;
-    if (!material || at + 16 > material_desc.ByteWidth || !objects.uv_scales || runtime.uv_scales.size() >= MAX_UV_SCALES) return;
-    material_register = {.left = at, .top = 0, .front = 0, .right = at + 16, .bottom = 1, .back = 1};
   }
   const size_t index = ((placed || !clip_space) ? listed_index : 0u);
   if ((placed && index >= objects.rows_shaders.size()) || (!clip_space && index >= objects.capture_shaders.size())) return;
   // Leaves wait for a slice of the atlas (none: not in the scene this frame).
-  if (!place && foliage && (!mask || !AtlasSlice(native, mask.Get(), &slice))) {
+  if (!place && foliage && (!mask || !AtlasSlice(native, mask.Get(), shader, &slice))) {
     if (dynamic) {
       count_scene(MISSING_MASK);
     }
+    if (mask && runtime.free_slices.empty() && runtime.atlas_slices.size() == dlaa_bridge::RT_ATLAS_SLICES && !std::exchange(runtime.atlas_full_logged, true)) {
+      renodx::utils::log::w(std::format("[Total War] Ray tracing: all {} opacity masks are in use: further leaves and cloths stay out of the rays (vs {:08X}; said once).",
+                                        dlaa_bridge::RT_ATLAS_SLICES, shader.hash));
+    }
     return;
   }
-  if (sway && (!mask || !AtlasSlice(native, mask.Get(), &slice))) {
+  if (sway && (!mask || !AtlasSlice(native, mask.Get(), shader, &slice))) {
     sway = false;
     sway_answer = MISSING_MASK;
   }
@@ -3614,12 +3693,15 @@ void Capture(Context& command, const SceneShader& shader) {
     const uint32_t streamed_shader =
         shader.tessellated ? renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::domain_shader, &command.bound_state_cache)
                            : shader.hash;
-    const auto [made, first] = (clip_uv ? objects.game_uv_outputs : objects.game_outputs).try_emplace(streamed_shader);
+    // One vertex shader serves pixel shaders that read their masks at different outputs: a stream output for each.
+    const uint32_t streamed = streamed_shader ^ (clip_uv ? (static_cast<uint32_t>(std::hash<std::string_view>{}(shader.uv_semantic)) + (shader.uv_semantic_index * 4) + shader.uv_component) * 0x9E3779B1u : 0u);
+    const auto [made, first] = (clip_uv ? objects.game_uv_outputs : objects.game_outputs).try_emplace(streamed);
     if (first) {
       const auto code = game_code.find(streamed_shader);
       const std::array<D3D11_SO_DECLARATION_ENTRY, 2> entries = {{
           {.SemanticName = "SV_POSITION", .SemanticIndex = 0, .ComponentCount = 4},
-          {.SemanticName = shader.uv_semantic, .SemanticIndex = shader.uv_semantic_index, .ComponentCount = 2, .OutputSlot = 1},
+          {.SemanticName = shader.uv_semantic, .SemanticIndex = shader.uv_semantic_index, .StartComponent = static_cast<BYTE>(shader.uv_component),
+           .ComponentCount = 2, .OutputSlot = 1},
       }};
       constexpr std::array<UINT, 2> STRIDES = {16, 8};
       const UINT outputs = clip_uv ? 2 : 1;
@@ -4135,10 +4217,13 @@ void Capture(Context& command, const SceneShader& shader) {
   if (traced && cascade_draw) {
     Count(CENSUS_SUN_KEPT);
   }
-  if (material) {
-    native->CopySubresourceRegion(objects.uv_scales.Get(), 0, static_cast<UINT>(runtime.uv_scales.size()) * 16, 0, 0, material.Get(), 0,
-                                  &material_register);
-    runtime.uv_scales.push_back({next_vertex, texels, shader.uv_scale_components & 3u, shader.uv_scale_components >> 2});
+  if (uv_scaled) {
+    for (size_t index = 0; index < shader.mask_transform->registers.size(); ++index) {
+      const auto& [buffer, bytes] = material_registers[index];
+      const auto to = static_cast<UINT>(((runtime.uv_scales.size() * MaskTransform::MAX_REGISTERS) + index) * 16);
+      native->CopySubresourceRegion(objects.uv_scales.Get(), 0, to, 0, 0, buffer.Get(), 0, &bytes);
+    }
+    runtime.uv_scales.emplace_back(*shader.mask_transform, next_vertex, texels);
   }
   next_vertex += texels + row_texels;
   if (dynamic) {
@@ -4660,10 +4745,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
           .world_part = {WORLD_BASE, static_cast<uint32_t>(runtime.uv_scales.size()), 0, 0},
       };
       const UINT vertex_groups = (runtime.captured_vertices + 255) / 256;
-      // Host::mask_uv_scales: the frame's scaled masks at t2 / t3 (the game's views there put back).
+      // Host::mask_uv_scales: the frame's masks at a moved UV at t2 / t3 (the game's views there put back).
       BoundSlots<ID3D11ShaderResourceView, 2> game_views;
       if (!runtime.uv_scales.empty()) {
-        const D3D11_BOX ranges = {.left = 0, .top = 0, .front = 0, .right = static_cast<UINT>(runtime.uv_scales.size()) * 16, .bottom = 1, .back = 1};
+        const D3D11_BOX ranges = {.left = 0, .top = 0, .front = 0, .right = static_cast<UINT>(runtime.uv_scales.size() * sizeof(Runtime::UvScale)), .bottom = 1, .back = 1};
         native->UpdateSubresource(objects.uv_scale_ranges.Get(), 0, &ranges, runtime.uv_scales.data(), 0, 0);
         native->CSGetShaderResources(2, 2, game_views.data());
         const std::array<ID3D11ShaderResourceView*, 2> scale_views = {objects.uv_scale_ranges_srv.Get(), objects.uv_scales_srv.Get()};
@@ -5405,374 +5490,6 @@ inline ComPtr<ID3D11ShaderResourceView> ResolvedBounce() {
   return runtime.bounce_resolved ? runtime.objects.resolved_bounce.srv : nullptr;
 }
 
-// What a pixel shader's discards read, and where it samples t0 (Host::trace_masks).
-struct MaskTrace {
-  bool cut_by_t0 = false;
-  bool cut_by_other_texture = false;
-  // Each sample of t0 (its first token): the input components (register * 4 + component) its u and v are, moved along
-  // the view at most; -1: something else.
-  std::unordered_map<size_t, std::array<int, 2>> samples;
-};
-
-// Follows each temporary's component through a pixel shader's program: the inputs and textures it depends on and the one
-// input component it is but for a shift. A shift is a sum with a value that depends on another input than the UV (parallax:
-// the view direction's); a UV plus constants alone (a scroll) is not one. In a branch or loop a write joins what was
-// there (loops until nothing changes), so what can't be told stays a mask or left out. None: malformed.
-// NVIDIA's form for the mask of such a surface is the UV before the shift: RTX Remix's visibility rays ("Parallax
-// displacement of the hit surface is not needed to evaluate its opacity for visibility", dxvk-remix
-// src/dxvk/shaders/rtx/algorithm/visibility.slangh:161, enablePom false) and its opacity micromaps
-// (rtx/pass/opacity_micromap/bake_opacity_micromap.comp.slang:84-86: the vertices' texture coordinates).
-inline std::optional<MaskTrace> TraceMask(const std::vector<uint32_t>& tokens) {
-  constexpr uint32_t OPERAND_TEMP = 0, OPERAND_INPUT = 1, OPERAND_INDEXABLE_TEMP = 3, OPERAND_RESOURCE = 7;
-  constexpr uint32_t READS_T0 = 1, READS_OTHER = 2;
-  constexpr uint32_t MAX_TEMPS = 4096;
-  struct Value {
-    uint64_t inputs = 0;
-    uint32_t textures = 0;
-    int shifted = -1;
-    bool operator==(const Value&) const = default;
-  };
-  size_t temps_at = 0;
-  const size_t start = dxbc::internal::FirstInstruction(tokens, &temps_at);
-  if (start == 0) return {};
-  const uint32_t temp_count = (temps_at == 0) ? 0 : tokens[temps_at];
-  if (temp_count > MAX_TEMPS) return {};
-  // The pixel's place on the screen: another texture read there alone (a fade's noise) is no cut-out's.
-  uint64_t screen_position = 0;
-  for (size_t at = 2; at < start; at += dxbc::Length(tokens, at)) {
-    dxbc::Operand operand;
-    if ((tokens[at] & 0x7FF) != dxbc::OP_DCL_INPUT_PS_SIV) continue;
-    const size_t name = at + 1 + dxbc::ParseOperand(tokens, at + 1, start, &operand);
-    if (name < start && (tokens[name] & 0xFFFF) == dxbc::internal::VALUE_POSITION) screen_position |= 1ull << (operand.index[0] & 63);
-  }
-  std::vector<std::array<Value, 4>> temps(temp_count);
-  Value indexable;                   // every indexable temporary as one
-  std::vector<uint32_t> conditions;  // what each open branch's or loop's condition reads
-  size_t loop = 0;                   // the outermost open loop's instruction, and the branches open around it
-  size_t loop_depth = 0;
-  uint32_t loop_reads = 0;
-  bool changed = false;
-  bool malformed = false;
-  MaskTrace trace;
-
-  const auto join = [](Value value, const Value& other) {
-    value.inputs |= other.inputs;
-    value.textures |= other.textures;
-    value.shifted = (value.shifted == other.shifted) ? value.shifted : -1;
-    return value;
-  };
-  const auto read = [&](const dxbc::Operand& operand, uint32_t component) -> Value {
-    const uint32_t from = (operand.mode == 1) ? ((operand.select >> (2 * component)) & 3) : ((operand.mode == 2) ? (operand.select & 3) : component);
-    Value value;
-    if (operand.type == OPERAND_TEMP) {
-      if (operand.index[0] >= temps.size()) {
-        malformed = true;
-        return {};
-      }
-      value = temps[operand.index[0]][from];
-    } else if (operand.type == OPERAND_INPUT) {
-      value.inputs = operand.relative ? UINT64_MAX : (1ull << (operand.index[0] & 63));
-      value.shifted = operand.relative ? -1 : static_cast<int>((operand.index[0] * 4) + from);
-    } else if (operand.type == OPERAND_INDEXABLE_TEMP) {
-      value = indexable;
-    }
-    if (operand.modified) {
-      value.shifted = -1;
-    }
-    return value;
-  };
-  const auto sum = [&](const Value& left, const Value& right) {
-    Value value = join(left, right);
-    const Value& base = (left.shifted >= 0) ? left : right;
-    const Value& shift = (left.shifted >= 0) ? right : left;
-    const bool along_view = base.shifted >= 0 && shift.shifted < 0 && (shift.inputs & ~(1ull << ((base.shifted / 4) & 63))) != 0;
-    value.shifted = along_view ? base.shifted : -1;
-    return value;
-  };
-
-  for (size_t at = start; at < tokens.size();) {
-    const uint32_t opcode = tokens[at] & 0x7FF;
-    const size_t length = dxbc::Length(tokens, at);
-    if (length == 0) return {};
-    const size_t end = at + length;
-    if (opcode == dxbc::OP_CUSTOMDATA) {
-      at = end;
-      continue;
-    }
-    std::vector<dxbc::Operand> operands;
-    for (size_t next = dxbc::internal::FirstOperand(tokens, at); next < end;) {
-      dxbc::Operand operand;
-      if (dxbc::ParseOperand(tokens, next, end, &operand) == 0) return {};
-      next += operand.length;
-      operands.push_back(operand);
-    }
-    uint32_t reads = 0;
-    for (const uint32_t condition : conditions) reads |= condition;
-    size_t destinations = 1;
-    switch (opcode) {
-      case dxbc::OP_DISCARD:
-      case dxbc::OP_IF:
-      case dxbc::OP_SWITCH:
-      case dxbc::OP_BREAKC:
-      case dxbc::OP_CONTINUEC:
-        if (operands.empty()) return {};
-        reads |= read(operands[0], 0).textures;
-        [[fallthrough]];
-      case dxbc::OP_BREAK:
-      case dxbc::OP_CONTINUE:
-      case dxbc::OP_LOOP:
-      case dxbc::OP_ELSE:
-      case dxbc::OP_ENDIF:
-      case dxbc::OP_ENDLOOP:
-      case dxbc::OP_ENDSWITCH:
-      case dxbc::OP_CASE:
-      case dxbc::OP_CALLC:
-      case dxbc::OP_RETC:
-        destinations = 0;
-        break;
-      case dxbc::OP_SINCOS:
-      case dxbc::OP_UDIV:
-      case dxbc::OP_UMUL:
-      case dxbc::OP_IMUL:
-      case dxbc::OP_SWAPC:
-      case dxbc::OP_UADDC:
-      case dxbc::OP_USUBB:
-        destinations = 2;
-        break;
-      default:
-        break;
-    }
-    if (opcode == dxbc::OP_DISCARD) {
-      trace.cut_by_t0 = trace.cut_by_t0 || (reads & READS_T0) != 0;
-      trace.cut_by_other_texture = trace.cut_by_other_texture || (reads & READS_OTHER) != 0;
-    } else if (opcode == dxbc::OP_IF || opcode == dxbc::OP_SWITCH) {
-      conditions.push_back(reads);
-    } else if (opcode == dxbc::OP_LOOP) {
-      if (loop == 0) {
-        loop = at;
-        loop_depth = conditions.size();
-        changed = false;
-      }
-      conditions.push_back(loop_reads);
-    } else if (opcode == dxbc::OP_BREAK || opcode == dxbc::OP_BREAKC || opcode == dxbc::OP_CONTINUE || opcode == dxbc::OP_CONTINUEC) {
-      // What runs after it in this loop, and in its next turns, depends on it too.
-      for (uint32_t& condition : conditions) condition |= reads;
-      changed = changed || (reads & ~loop_reads) != 0;
-      loop_reads |= reads;
-    } else if (opcode == dxbc::OP_ENDIF || opcode == dxbc::OP_ENDSWITCH || opcode == dxbc::OP_ENDLOOP) {
-      if (conditions.empty()) return {};
-      conditions.pop_back();
-      // The outermost loop again until its values stay (they only join: it ends).
-      if (opcode == dxbc::OP_ENDLOOP && loop != 0 && conditions.size() == loop_depth) {
-        if (changed) {
-          at = std::exchange(loop, 0);
-          continue;
-        }
-        loop = 0;
-        loop_reads = 0;
-      }
-    }
-    if (destinations == 0 || operands.size() <= destinations) {
-      at = end;
-      continue;
-    }
-
-    const std::span<const dxbc::Operand> sources = std::span(operands).subspan(destinations);
-    std::array<Value, 4> results;
-    if (const auto resource = std::ranges::find(sources, OPERAND_RESOURCE, &dxbc::Operand::type); resource != sources.end()) {
-      Value value;
-      for (const dxbc::Operand& source : sources) {
-        for (uint32_t component = 0; component < 4; ++component) value = join(value, read(source, component));
-      }
-      const bool first = !resource->relative && resource->index[0] == 0;
-      const bool sampled = (opcode >= dxbc::OP_SAMPLE && opcode <= dxbc::OP_SAMPLE_B);
-      if (first) {
-        value.textures |= READS_T0;
-      } else if ((value.inputs & ~screen_position) != 0
-                 && (sampled || opcode == dxbc::OP_LD || opcode == dxbc::OP_LD_MS || opcode == dxbc::OP_GATHER4)) {
-        value.textures |= READS_OTHER;
-      }
-      if (first && sampled) {
-        trace.samples[at] = {read(sources[0], 0).shifted, read(sources[0], 1).shifted};
-      }
-      value.shifted = -1;
-      results.fill(value);
-    } else if (opcode == dxbc::OP_DP2 || opcode == dxbc::OP_DP3 || opcode == dxbc::OP_DP4) {
-      Value value;
-      for (const dxbc::Operand& source : sources) {
-        for (uint32_t component = 0; component <= opcode - dxbc::OP_DP2 + 1; ++component) value = join(value, read(source, component));
-      }
-      value.shifted = -1;
-      results.fill(value);
-    } else {
-      for (uint32_t component = 0; component < 4; ++component) {
-        Value value = read(sources[0], component);
-        for (const dxbc::Operand& source : sources.subspan(1)) value = join(value, read(source, component));
-        value.shifted = -1;
-        if (((tokens[at] >> 13) & 1) == 0) {
-          if (opcode == dxbc::OP_MOV) {
-            value = read(sources[0], component);
-          } else if (opcode == dxbc::OP_ADD && sources.size() == 2) {
-            value = sum(read(sources[0], component), read(sources[1], component));
-          } else if (opcode == dxbc::OP_MAD && sources.size() == 3) {
-            Value product = join(read(sources[0], component), read(sources[1], component));
-            product.shifted = -1;
-            value = sum(product, read(sources[2], component));
-          } else if (opcode == dxbc::OP_MOVC && sources.size() == 3) {
-            value.shifted = join(read(sources[1], component), read(sources[2], component)).shifted;
-          }
-        }
-        results[component] = value;
-      }
-    }
-    for (const dxbc::Operand& destination : std::span(operands).first(destinations)) {
-      for (uint32_t component = 0; component < 4; ++component) {
-        if (((destination.select >> component) & 1) == 0) continue;
-        results[component].textures |= reads;
-        if (destination.type == OPERAND_INDEXABLE_TEMP) {
-          const Value joined = join(indexable, results[component]);
-          changed = changed || joined != indexable;
-          indexable = joined;
-        } else if (destination.type == OPERAND_TEMP) {
-          if (destination.index[0] >= temps.size()) return {};
-          Value& temp = temps[destination.index[0]][component];
-          const Value written = conditions.empty() ? results[component] : join(temp, results[component]);
-          changed = changed || written != temp;
-          temp = written;
-        }
-      }
-    }
-    if (malformed) return {};
-    at = end;
-  }
-  return trace;
-}
-
-// A pixel shader's coverage: whether it discards, and where it samples t0: at an input (MASKED), at an input times a constant
-// buffer register (the instruction right before the sample `mul rN.xy, vM.xy, cbS[R].xy`, either order: MASKED with that
-// register; Tales' masked prepass), else left out. `follow` (Host::trace_masks): also at an input shifted along the view, and
-// only a discard that t0 reaches makes a mask; one that only another texture reaches: left out.
-inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code, bool follow = false) {
-  constexpr uint32_t OP_DISCARD = 13, OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_B = 74;
-  constexpr uint32_t OPERAND_TEMP = 0, OPERAND_INPUT = 1, OPERAND_RESOURCE = 7, OPERAND_CONSTANT_BUFFER = 8;
-  constexpr uint32_t SWIZZLE_MODE = 1;
-  const dxbc::Program program = dxbc::Read(code);
-  const auto& tokens = program.tokens;
-  if (tokens.empty()) return {.coverage = Coverage::LEFT_OUT};
-  // An operand's tokens at `at` (0: relative indexing, which these operands do not use, or malformed).
-  const auto operand_length = [&](size_t at) -> size_t {
-    if (at >= tokens.size()) return 0;
-    const uint32_t token = tokens[at];
-    size_t length = 1 + (token >> 31);
-    if (((token >> 12) & 0xFF) == 4) return length + (((token & 3) == 2) ? 4 : 1);  // immediate32
-    for (uint32_t dimension = 0; dimension < ((token >> 20) & 3); ++dimension) {
-      if (((token >> (22 + (3 * dimension))) & 7) != 0) return 0;
-      ++length;
-    }
-    return length;
-  };
-  const auto type = [&](size_t at) { return (tokens[at] >> 12) & 0xFF; };
-  const auto first_index = [&](size_t at) { return tokens[at + 1 + (tokens[at] >> 31)]; };
-  const std::optional<MaskTrace> trace = follow ? TraceMask(tokens) : std::nullopt;
-  if (follow && !trace.has_value()) return {.coverage = Coverage::LEFT_OUT};
-  bool discards = false;
-  bool sampled_elsewhere = false;
-  bool shifted = false;
-  uint32_t uv_register = UINT32_MAX;
-  PixelCoverage scaled = {.coverage = Coverage::MASKED};
-  std::array<uint32_t, 2> uv_components = {0, 1};  // the input's components the UV's u and v are (a scaled one's)
-  // The mul at `mul` (an instruction's start) writes the temp the sample's `address` reads, its u and v components from an input
-  // times a constant buffer register (no saturate, no modifiers): that into `scaled`, the input's register and components.
-  const auto scaled_uv = [&](size_t mul, size_t address) -> bool {
-    if (mul == 0 || (tokens[mul] & 0x7FF) != OP_MUL || ((tokens[mul] >> 13) & 1) != 0 || (tokens[mul] >> 31) != 0) return false;
-    const size_t destination = mul + 1;
-    const size_t first = destination + operand_length(destination);
-    const size_t second = first + operand_length(first);
-    if (first == destination || second == first || second + operand_length(second) != mul + dxbc::Length(tokens, mul)) return false;
-    if (type(destination) != OPERAND_TEMP || ((tokens[destination] >> 2) & 3) != 0 || first_index(destination) != first_index(address)
-        || ((tokens[address] >> 2) & 3) != SWIZZLE_MODE) {
-      return false;
-    }
-    const size_t input = (type(first) == OPERAND_CONSTANT_BUFFER) ? second : first;
-    const size_t constants = (input == first) ? second : first;
-    if (type(input) != OPERAND_INPUT || type(constants) != OPERAND_CONSTANT_BUFFER || ((tokens[constants] >> 20) & 3) != 2
-        || ((tokens[input] | tokens[constants]) >> 31) != 0 || ((tokens[input] >> 2) & 3) != SWIZZLE_MODE
-        || ((tokens[constants] >> 2) & 3) != SWIZZLE_MODE) {
-      return false;
-    }
-    const uint32_t written = (tokens[destination] >> 4) & 0xF;
-    const uint32_t read = (tokens[address] >> 4) & 0xFF;
-    const uint32_t u = read & 3;
-    const uint32_t v = (read >> 2) & 3;
-    if (((written >> u) & 1) == 0 || ((written >> v) & 1) == 0) return false;
-    const uint32_t input_swizzle = (tokens[input] >> 4) & 0xFF;
-    const uint32_t constant_swizzle = (tokens[constants] >> 4) & 0xFF;
-    uv_register = first_index(input);
-    uv_components = {(input_swizzle >> (2 * u)) & 3, (input_swizzle >> (2 * v)) & 3};
-    scaled.uv_scale_slot = tokens[constants + 1];
-    scaled.uv_scale_register = tokens[constants + 2];
-    scaled.uv_scale_components = ((constant_swizzle >> (2 * u)) & 3) | (((constant_swizzle >> (2 * v)) & 3) << 2);
-    return true;
-  };
-  // The sample at `sample` (its instruction's start) reads t0 at one input's two components, shifted along the view: those.
-  const auto shifted_uv = [&](size_t sample) -> bool {
-    if (!trace.has_value() || scaled.uv_scale_slot != NO_UV_SCALE) return false;
-    const auto found = trace->samples.find(sample);
-    if (found == trace->samples.end()) return false;
-    const auto [u, v] = found->second;
-    if (u < 0 || v < 0 || u / 4 != v / 4 || (uv_register != UINT32_MAX && uv_register != static_cast<uint32_t>(u / 4))) return false;
-    uv_register = static_cast<uint32_t>(u / 4);
-    uv_components = {static_cast<uint32_t>(u % 4), static_cast<uint32_t>(v % 4)};
-    shifted = true;
-    return true;
-  };
-  size_t previous = 0;
-  for (size_t at = 2; at < tokens.size();) {
-    const uint32_t opcode = tokens[at] & 0x7FF;
-    const size_t length = dxbc::Length(tokens, at);
-    if (length == 0) return {.coverage = Coverage::LEFT_OUT};
-    discards = discards || opcode == OP_DISCARD;
-    if (opcode >= OP_SAMPLE && opcode <= OP_SAMPLE_B) {
-      // Past the extended opcode tokens: the destination, the address, the resource.
-      size_t operand = at + 1;
-      for (bool extended = (tokens[at] >> 31) != 0; extended && operand < at + length; ++operand) extended = (tokens[operand] >> 31) != 0;
-      const size_t address = operand + operand_length(operand);
-      const size_t resource = address + operand_length(address);
-      if (address > operand && resource > address && resource + 1 < at + length && type(resource) == OPERAND_RESOURCE
-          && tokens[resource + 1 + (tokens[resource] >> 31)] == 0) {
-        const bool input = type(address) == OPERAND_INPUT;
-        if (input && uv_register == UINT32_MAX) {
-          uv_register = first_index(address);
-        } else if (!input && !(type(address) == OPERAND_TEMP && uv_register == UINT32_MAX && scaled_uv(previous, address))
-                   && !shifted_uv(at)) {
-          sampled_elsewhere = true;
-        }
-      }
-    }
-    previous = at;
-    at += length;
-  }
-  if (trace.has_value()) {
-    if (trace->cut_by_other_texture && !trace->cut_by_t0) return {.coverage = Coverage::LEFT_OUT};
-    discards = trace->cut_by_t0;
-  }
-  if (!discards || (uv_register == UINT32_MAX && !sampled_elsewhere)) return {};
-  const bool components_checked = shifted || scaled.uv_scale_slot != NO_UV_SCALE;
-  // The UV's element: a scaled or shifted one's u and v its first two components (as its stream output takes them).
-  dxbc::SignatureElement uv;
-  if (sampled_elsewhere || uv_register == UINT32_MAX
-      || !dxbc::FindSignatureElement(code, program, "ISGN", [&](const dxbc::SignatureElement& element, uint32_t found) {
-           return found == uv_register && (!components_checked || ((element.mask >> uv_components[0]) & 1) != 0);
-         }, &uv)
-      || (components_checked
-          && (uv_components[0] != static_cast<uint32_t>(std::countr_zero(uv.mask)) || uv_components[1] != uv_components[0] + 1))) {
-    return {.coverage = Coverage::LEFT_OUT};
-  }
-  scaled.uv_semantic = std::string(uv.name);
-  scaled.uv_index = uv.index;
-  return scaled;
-}
-
 // A pipeline going away: its pixel shader's coverage with it (its handle may come back).
 inline void OnDestroyPipeline(reshade::api::device*, reshade::api::pipeline pipeline) {
   const std::unique_lock lock(pixel_coverage_mutex);
@@ -5788,7 +5505,7 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     if (desc == nullptr || desc->code == nullptr || desc->code_size == 0) continue;
     const auto* code = static_cast<const uint8_t*>(desc->code);
     if (subobjects[index].type == reshade::api::pipeline_subobject_type::pixel_shader && host.scene_draw != nullptr) {
-      PixelCoverage coverage = ClassifyCoverage({code, desc->code_size}, host.trace_masks);
+      PixelCoverage coverage = ClassifyCoverage({code, desc->code_size});
       const std::unique_lock lock(pixel_coverage_mutex);
       pixel_coverage[pipeline.handle] = std::move(coverage);
       continue;
@@ -7253,7 +6970,7 @@ bool TorchDiLightDraw(reshade::api::command_list* cmd_list, const LightDraw& lig
 }
 
 // A scene draw's pixel shader (the one bound; host.scene_draw's): its alpha test into `shader` (foliage: the UV's
-// input, Host::leaf_cutoff's cut-off); false: left out of the scene (a mask read some other way).
+// input, its own cut-off or Host::leaf_cutoff's); false: left out of the scene (a mask read some other way).
 inline bool SceneCoverage(ID3D11DeviceContext* native, SceneShader* shader) {
   ComPtr<ID3D11PixelShader> pixel_shader;
   native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
@@ -7261,16 +6978,22 @@ inline bool SceneCoverage(ID3D11DeviceContext* native, SceneShader* shader) {
   const std::shared_lock lock(internal::pixel_coverage_mutex);
   const auto found = internal::pixel_coverage.find(reinterpret_cast<uint64_t>(pixel_shader.Get()));
   if (found == internal::pixel_coverage.end() || found->second.coverage == internal::Coverage::LEFT_OUT) return false;
-  // A mask at a scaled UV: in the scene only where the host scales its UVs.
-  if (found->second.uv_scale_slot != NO_UV_SCALE && !internal::host.mask_uv_scales) return false;
+  // A mask at a moved UV: in the scene only where the host's rt_vertices makes it.
+  if (!found->second.transform.steps.empty() && !internal::host.mask_uv_scales) return false;
   if (found->second.coverage == internal::Coverage::MASKED) {
     shader->foliage = true;
     shader->uv_semantic = found->second.uv_semantic.c_str();
     shader->uv_semantic_index = found->second.uv_index;
-    shader->uv_scale_slot = found->second.uv_scale_slot;
-    shader->uv_scale_register = found->second.uv_scale_register;
-    shader->uv_scale_components = found->second.uv_scale_components;
-    if (internal::host.leaf_cutoff != 0.f) shader->alpha_cutoff = internal::host.leaf_cutoff;
+    shader->uv_component = found->second.uv_component;
+    shader->mask_slot = found->second.mask_slot;
+    shader->mask_channel = found->second.mask_channel;
+    shader->mask_transform = found->second.transform.steps.empty() ? nullptr : &found->second.transform;
+    if (!found->second.limit.steps.empty()) {
+      shader->mask_limit = &found->second.limit;
+      shader->alpha_cutoff = 0.f;
+    } else if (internal::host.leaf_cutoff != 0.f) {
+      shader->alpha_cutoff = internal::host.leaf_cutoff;
+    }
   }
   return true;
 }
@@ -7338,6 +7061,10 @@ inline bool MarkDrawn(uint64_t key) {
   // The scene drawn (Update's loading-screen test): a replayed frame may mark every mesh without a capture.
   runtime.scene_frame = runtime.frame;
   if (known->second.Drawn(runtime.frame)) {
+    // Its mask's slice stays its own while it is drawn, as Capture keeps a known mesh's.
+    if (known->second.slice != kept_casters::NO_SLICE) {
+      runtime.slice_used[known->second.slice] = runtime.frame;
+    }
     internal::AddDrawn(key);
   }
   return true;

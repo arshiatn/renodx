@@ -312,6 +312,7 @@ inline const twattila::rt_scene::Host HOST = {
     // The captures' clip positions go back to the world with the trace's camera (the prepass's: one camera a frame).
     .capture_camera = [](ID3D11DeviceContext*, twattila::rt_scene::Camera*) { return true; },
     .scene_draw = internal::SceneDraw,
+    .mask_uv_scales = true,
     .depth_at_render_size = true,
     // The captures' clip positions as offsets from the eye (rt_vertices with RT_VERTICES_RELATIVE: RelativeInverse).
     .clip_relative = true,

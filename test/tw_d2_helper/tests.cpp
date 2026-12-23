@@ -1068,7 +1068,7 @@ int main(int argc, char** argv) {
       result.in = rays::internal::SceneDraw(context.Get(), &result.shader);
       rays::internal::OnDestroyPipeline(&mock_device, {reinterpret_cast<uint64_t>(shader.Get())});
       twattila::rt_scene::SceneShader unnoted;
-      result.without_note = rays::internal::SceneDraw(context.Get(), &unnoted);
+      result.without_note = rays::internal::SceneDraw(context.Get(), &unnoted) && !unnoted.foliage;
       context->PSSetShader(nullptr, nullptr, 0);
       return result;
     };
@@ -1083,10 +1083,11 @@ int main(int argc, char** argv) {
     }
     const Drawn blood = drawn(0x77C8D237);
     const Drawn cut_out = drawn(0x197366AF);
-    std::printf("whole for the rays: %zu of %zu walls and paint layers in the scene; CONTROLS without their note %zu, a surface %d, a cut-out at t0 %d (cut %d)\n",
+    std::printf("whole for the rays: %zu of %zu walls and paint layers in the scene; CONTROLS whole without their note %zu, a surface %d, a cut-out at t0 %d (cut %d)\n",
                 whole, rays::internal::WHOLE_PIXEL_SHADERS.size(), whole_without_note, blood.in, cut_out.in, cut_out.shader.foliage);
     CHECK(whole == rays::internal::WHOLE_PIXEL_SHADERS.size());
-    CHECK(whole_without_note == 0);
+    // rt_core's own reader gives the 24 walls whole; the six paint layers and the dissolving character need the list.
+    CHECK(whole_without_note == rays::internal::WHOLE_PIXEL_SHADERS.size() - 7);
     CHECK(!blood.in);
     CHECK(cut_out.in && cut_out.shader.foliage);
     context->OMSetRenderTargets(0, nullptr, nullptr);
