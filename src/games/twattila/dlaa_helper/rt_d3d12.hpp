@@ -461,6 +461,8 @@
 #include "rt_pt_dupmap_smooth.h"
 #include "rt_pt_final.h"
 #include "rt_pt_initial.h"
+#include "rt_pt_initial_nrd.h"
+#include "rt_pt_initial_nrd_omm.h"
 #include "rt_pt_initial_omm.h"
 #include "rt_pt_select.h"
 #include "rt_pt_spatial.h"
@@ -2758,6 +2760,7 @@ class RtScene12 {
     ao_denoising_ = std::nullopt;
     denoisers_reset_frame_ = UINT32_MAX;
     nrd_reflections_whole_ = std::nullopt;
+    nrd_bounce_resampled_ = std::nullopt;
     light_history_ = {};
     previous_color_.Reset();
     guide_normals_.Reset();
@@ -6342,10 +6345,10 @@ class RtScene12 {
   // ReSTIR PT's (R-1865), a list of its own (pt_set_), for the unified mode and the hybrid's Light Bounce, so no request waits for them.
   // src: spec:rtxpt@303b408:Rtxpt/SampleCommon/PTPipelineBaker.cpp:571, :725-740.
 #if defined(RENODX_PT_REUSE_TESTS)
-  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL,
+  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_INITIAL_NRD,
                            PT_PAIR_SHIFT, PT_PAIR_SPATIAL, PT_PAIR_SPATIAL_COLOUR, PT_FINAL_COLOUR, PT_TRUTH_SUM, PT_KERNEL_COUNT };
 #else
-  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_KERNEL_COUNT };
+  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_INITIAL_NRD, PT_KERNEL_COUNT };
 #endif
   static inline const std::array<UnifiedKernel, PT_KERNEL_COUNT> PT_KERNELS = {{
       {.stem = "rt_pt_initial", .code = RT_PT_INITIAL, .code_omm = RT_PT_INITIAL_OMM},
@@ -6356,6 +6359,7 @@ class RtScene12 {
       {.stem = "rt_pt_dupmap", .code = RT_PT_DUPMAP},
       {.stem = "rt_pt_dupmap_smooth", .code = RT_PT_DUPMAP_SMOOTH},
       {.stem = "rt_pt_final", .code = RT_PT_FINAL},
+      {.stem = "rt_pt_initial_nrd", .code = RT_PT_INITIAL_NRD, .code_omm = RT_PT_INITIAL_NRD_OMM},
 #if defined(RENODX_PT_REUSE_TESTS)
       {.stem = "rt_pt_pair_shift", .code = RT_PT_PAIR_SHIFT, .code_omm = RT_PT_PAIR_SHIFT_OMM},
       {.stem = "rt_pt_pair_spatial", .code = RT_PT_PAIR_SPATIAL},
@@ -6517,8 +6521,13 @@ class RtScene12 {
     // answer's publish reads the word between requests.
     // ReSTIR PT's answer is the last Light Bounce request's too, unless this trace does not ask the mode; the hybrid's Light Bounce
     // (R-2801) asks it by itself: pt_asked_hybrid_, which goes below once two traces in a row had none before them.
+#if defined(CONTROL_PT_ANSWER_CLEARED)  // tests only: the hybrid's answer cleared by every trace
+    const bool pt_answer_stands = (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0;
+#else
+    const bool pt_answer_stands = (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0 || pt_asked_hybrid_;
+#endif
     di_ok_.fetch_and(dlaa_bridge::RT_DI_OK_LIGHTS | dlaa_bridge::RT_DI_OK_SUN
-                     | ((version >= 32 && ((shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0 || pt_asked_hybrid_))
+                     | ((version >= 32 && pt_answer_stands)
                             ? (dlaa_bridge::RT_DI_OK_UNIFIED_PATHS | dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM)
                             : 0u));
 #if defined(RENODX_RTXDI_DI)
@@ -9102,8 +9111,13 @@ class RtScene12 {
         const SerPaths* ser_paths = std::addressof(path_ser_);
 #if defined(RENODX_NRD)
         // NRD's Light Bounce takes the paths' NRD builds (with SER its own library alone: not made, their compute twins).
-        // Not beside AMD, which takes a ray's own distance: theirs is compressed for REBLUR (rt_path.hlsli NRD_HIT_CLAMP).
+        // Not beside AMD, which takes a ray's own distance: theirs is compressed for REBLUR (rt_path.hlsli NRD_HIT_CLAMP). ReSTIR PT
+        // leaves its own first ray's, uncompressed (PT_NRD).
+#if defined(CONTROL_PT_NRD_COMPRESSED)  // tests only: its metres read as compressed numbers
         const bool nrd_paths = nrd_light && !rrg_runs && !unified_gi && !test_rows;
+#else
+        const bool nrd_paths = nrd_light && !rrg_runs && !unified_gi && !test_rows && !pt_module;
+#endif
         if (nrd_paths) {
           ser_paths = std::addressof(nrd_path_ser_);
         }
@@ -9177,9 +9191,10 @@ class RtScene12 {
             uint32_t group;  // its thread group's width and height
           };
           list->ResourceBarrier(1, &uav_barrier);
+          const PtKernel initial = (((constants.flags & PATH_NRD) != 0) ? PT_INITIAL_NRD : PT_INITIAL);
 #if defined(RENODX_PT_REUSE_TESTS)
           const bool paired = pt_passes.spatial && pt_frame.reuse.partners != 0;
-          for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", PT_INITIAL, 8},
+          for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", initial, 8},
                                                               {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
                                                               {pt_passes.temporal, L"ReSTIR PT temporal", PT_TEMPORAL, 8},
                                                               {pt_passes.spatial && !paired, L"ReSTIR PT spatial", (pt_passes.select ? PT_SPATIAL_MATCHED : PT_SPATIAL), 8},
@@ -9191,7 +9206,7 @@ class RtScene12 {
                                                               // The held frames alone: one request, so one sub-pixel offset.
                                                               {pt_truth_ && playback_.held_frames != 0, L"ReSTIR PT truth", PT_TRUTH_SUM, 8}}) {
 #else
-          for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", PT_INITIAL, 8},
+          for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", initial, 8},
                                                               {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
                                                               {pt_passes.temporal, L"ReSTIR PT temporal", PT_TEMPORAL, 8},
                                                               {pt_passes.spatial, L"ReSTIR PT spatial", (pt_passes.select ? PT_SPATIAL_MATCHED : PT_SPATIAL), 8},
@@ -9819,13 +9834,20 @@ class RtScene12 {
       }
       if (nrd_signal != nullptr) {
         Mark(list, L"NRD REBLUR");
-        const bool restart = frame == denoisers_reset_frame_ || form_reset;
+        // ReSTIR PT's light (RTXDI FullSample's settings for it), and the history starts again where it comes in or goes: other light.
+        const bool resampled = !reflections && pt_frame_ == frame;
+        const bool restart = frame == denoisers_reset_frame_ || form_reset || (!reflections && nrd_bounce_resampled_.value_or(resampled) != resampled);
+        if (!reflections) {
+          nrd_bounce_resampled_ = resampled;
+        }
         // Its hit distance parameters equal the front's (rt_scene.hlsli ReblurHitDistanceParameters: nrd_reach, 3 m, 0.12 units
         // on the campaign). A Light Bounce grid of two render pixels or more is NVIDIA's quarter rate. DIAGNOSTIC_REBLUR_HISTORY
         // (lab, R-2322 Y8, untimed): the reflections' without anti-firefly and with the fast history as long as the whole
         // (NRDSettings.h: ">= maxAccumulatedFrameNum disable fast history").
-        nrd::ReblurSettings reblur = NrdRadianceSettings(nrd_signal->denoiser->Fps(nrd_clock_), nrd_signal->denoiser->FramesSinceReset(frame, restart), units_per_metre,
-                                                         !reflections && shared.rt_bounce_scale > 1, NRD_LIGHT_SECONDS, bounce_sh ? NRD_RESOLVED_LOBE_FACTOR : 1.f);
+        nrd::ReblurSettings reblur =
+            resampled ? NrdResampledSettings(nrd_signal->denoiser->Fps(nrd_clock_), units_per_metre)
+                      : NrdRadianceSettings(nrd_signal->denoiser->Fps(nrd_clock_), nrd_signal->denoiser->FramesSinceReset(frame, restart), units_per_metre,
+                                            !reflections && shared.rt_bounce_scale > 1, NRD_LIGHT_SECONDS, bounce_sh ? NRD_RESOLVED_LOBE_FACTOR : 1.f);
         if (!reflections && !path_traced) {
           // The Light Bounce's Rays step brings light only where a ray's hit is on the screen, a texel in ten: NVIDIA's own
           // switch for light that sparse [NV: NRD 8f54396 NRDSettings.h:338-343 "Diffuse pre-pass can be just disabled"]. A
@@ -14903,7 +14925,7 @@ class RtScene12 {
       DropPt();
       WritePtViews();
       slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT's memory given back.\n{}", (slow_report_.empty() ? "" : "\n"),
-                                  MemoryLine(memory_adapter_.Get(), "ReSTIR PT's memory given back"));
+                                  MemoryLine(memory_adapter_.Get(), std::format("ReSTIR PT's memory given back at frame {}", frame)));
     }
 #endif
     const auto unused = [&](History kind) { return history_used_[kind] + HISTORY_FRAMES < frame; };
@@ -22643,6 +22665,17 @@ class RtScene12 {
       }
     }
 #endif
+#if defined(RENODX_NRD)
+    // RENODX_TW_PLAY_NRD_INPUTS=1 (tests): with each kept Light Bounce that NRD took, the distance its passes left, its view depth and
+    // what REBLUR was given.
+    static const bool nrd_inputs = GetEnvironmentVariableW(L"RENODX_TW_PLAY_NRD_INPUTS", nullptr, 0) != 0;
+    if (nrd_inputs && outputs_kept && request == 2 && nrd_bounce_.denoiser && nrd_bounce_.used_frame == frame && nrd_bounce_hit_distance_) {
+      CopyToReadback(list, "nrd_bounce_hit_distance", nrd_bounce_hit_distance_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outputs.get());
+      for (const auto& [name, type] : {std::pair{"nrd_bounce_view_z", nrd::ResourceType::IN_VIEWZ}, std::pair{"nrd_bounce_signal", nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST}}) {
+        CopyToReadback(list, name, nrd_bounce_.denoiser->Added(type), nrd_bounce_.denoiser->StateOf(type), outputs.get());
+      }
+    }
+#endif
 #if defined(RENODX_UNIFIED_PT_MODULE)
     // RENODX_TW_PLAY_PT_LENGTH=1 (tests): beside each kept Light Bounce of ReSTIR PT, length_<stem>.txt: its shown reservoirs' mean
     // history length and their classes. No output of its own: its slice alone is up to 531 MB.
@@ -23177,6 +23210,7 @@ class RtScene12 {
   // The form (whole: true) of the last reflections request REBLUR denoised: a change restarts both reflections' histories
   // (Paths). Not recorded, as ao_denoising_.
   std::optional<bool> nrd_reflections_whole_;
+  std::optional<bool> nrd_bounce_resampled_;  // the Light Bounce REBLUR's last run took ReSTIR PT's light
   bool nrd_camera_said_ = false;  // Trace's line: a camera NRD refuses (once a helper)
   bool raw_reflections_said_ = false;  // Paths' line: the reflections' raw samples sent unfiltered (once a helper)
   bool paths_refused_said_ = false;    // Paths' line: no memory for the paths' textures (once a helper)
@@ -24025,6 +24059,7 @@ class RtScene12 {
     ao_denoising_ = std::nullopt;
     denoisers_reset_frame_ = UINT32_MAX;
     nrd_reflections_whole_ = std::nullopt;
+    nrd_bounce_resampled_ = std::nullopt;
     room_requests_ = objects.room_requests;
 #if defined(RENODX_RTXDI_DI)
     di_frame_ = shifted(objects.di_frame);
