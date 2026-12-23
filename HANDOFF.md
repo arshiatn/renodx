@@ -1837,6 +1837,7 @@
 - [x] 12-23 16:3x: R-2803: Ryse and Rome reviewed: right; Rome's bloom at 50 % gets a cure, then both merge with Warhammer III's Owner: coord.
 - [x] 12-23 16:3x: R-2858: NRD's newest library is merged (aa9ca2cf8); the ray lengths for Ray Reconstruction are built (398bafedd), one reader left Owner: coord.
 - [x] 12-23 16:3x: R-2858: built as ruled (398bafedd): the real ray length at every roughness, NVIDIA's own value for a miss; one reader left, then merge Owner: coord.
+- [x] 12-23 16:5x: R-870: RTX Remix's rule for backs of walls opens none of the 15 window pixels and leaks sky into city walls: parked; today's form is NVIDIA's samples' own Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
