@@ -2340,6 +2340,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::rt_scene::multi_bounce_ao = shader_injection.light_bounce_strength == 0.f;
 #endif
   twattila::particle_layer::Update(swapchain);
+  if constexpr (ATTILA64) {
+    twattila::water_light::OnPresent();
+  }
   // Before any setting is read this frame: DLSS never starts on another vendor's GPU, a saved DLSS or a preset's is XeSS
   // on Intel's, else FSR.
   twattila::dlaa_bridge::ReadGpuVendor(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));

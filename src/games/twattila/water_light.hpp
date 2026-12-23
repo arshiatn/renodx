@@ -5,7 +5,7 @@
 
 // Water Caustics from the waves of the game's own battle waters (water_light.hlsli: the method and its sources). The addon sets
 // water_effects::light_from_waves before the game makes its shaders, registers OnWaterLightDraw at the battle waters behind
-// water_effects::OnWaterDraw and forwards OnDestroyDevice; the row is water_effects::water_caustics. Each water draw is drawn again from
+// water_effects::OnWaterDraw and forwards OnPresent and OnDestroyDevice; the row is water_effects::water_caustics. Each water draw is drawn again from
 // straight above into the maps of the waves; a frame's first one makes the light of the last frame's maps (all water is needed for it)
 // and lays it on this frame's bed, which every water draw then reads at t51 (water_effects::PatchWaterLight).
 #ifndef SRC_GAMES_TWATTILA_WATER_LIGHT_HPP_
@@ -103,8 +103,8 @@ struct Level {
 
 struct Objects {
   ComPtr<ID3D11Device> device;
+  UINT refused = 0;      // the fewest levels `device` refused, not asked again; 0: none
   UINT level_count = 0;  // 0: not made
-  bool failed = false;   // asked once a device and level count
   bool slices_at_once = false;
   ComPtr<ID3D11ComputeShader> bend;
   ComPtr<ID3D11ComputeShader> marks;
@@ -227,11 +227,14 @@ class DrawBindings {
   D3D11_PRIMITIVE_TOPOLOGY topology_ = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
 };
 
-// The objects of `level_count` levels on `device`; false: the device refused one (asked once).
+// The objects of `level_count` levels on `device`; false: it refused them, or as many or fewer before.
 inline bool MakeObjects(ID3D11Device* device, UINT level_count) {
   auto& objects = runtime.objects;
-  if (objects.device.Get() == device && (objects.failed || objects.level_count >= level_count)) return !objects.failed;
-  objects = {.device = device};
+  const bool same_device = objects.device.Get() == device;
+  if (same_device && objects.level_count >= level_count) return true;
+  const UINT refused = (same_device ? objects.refused : 0u);
+  if (refused != 0 && refused <= level_count) return false;
+  objects = {.device = device, .refused = refused};
   for (Level& level : runtime.levels) level.frame = UINT64_MAX;
   D3D11_FEATURE_DATA_D3D11_OPTIONS3 options = {};
   objects.slices_at_once = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &options, sizeof(options)))
@@ -349,8 +352,8 @@ inline bool MakeObjects(ID3D11Device* device, UINT level_count) {
     }
   }
   if (FAILED(made)) {
-    renodx::utils::log::w(std::format("[Total War] Water Caustics: the graphics card refused their textures (0x{:08X}): none.", static_cast<uint32_t>(made)));
-    objects = {.device = device, .failed = true};
+    renodx::utils::log::w(std::format("[Total War] Water Caustics: the graphics card refused the textures of {} maps (0x{:08X}).", level_count, static_cast<uint32_t>(made)));
+    objects = {.device = device, .refused = level_count};
     return false;
   }
   objects.level_count = level_count;
@@ -383,7 +386,8 @@ inline ID3D11ShaderResourceView* DrawWaves(ID3D11DeviceContext* native, const wa
     runtime.frame = frame;
     return nullptr;
   }
-  if (first && !MakeObjects(device.Get(), strips ? MAX_LEVELS : MAX_LEVELS - 1)) return nullptr;
+  // Four maps refused: three, without the finest.
+  if (first && !MakeObjects(device.Get(), strips ? MAX_LEVELS : MAX_LEVELS - 1) && !MakeObjects(device.Get(), MAX_LEVELS - 1)) return nullptr;
   auto& objects = runtime.objects;
   if (objects.level_count == 0) return nullptr;
 
@@ -588,7 +592,7 @@ inline ID3D11ShaderResourceView* DrawWaves(ID3D11DeviceContext* native, const wa
     }
 
     // This frame's maps: empty, their squares ahead of the eye (clip w's row: the view's direction), on whole cells or the light swims.
-    runtime.level_count = (strips ? MAX_LEVELS : MAX_LEVELS - 1);
+    runtime.level_count = std::min(strips ? MAX_LEVELS : MAX_LEVELS - 1, objects.level_count);
     std::array<std::array<float, 16>, MAX_LEVELS> rows = {};
     D3D11_BUFFER_DESC camera_desc = {};
     kept.camera->GetDesc(&camera_desc);
@@ -671,6 +675,16 @@ constexpr auto OnWaterLightDraw = []<typename Context>(Context& command) -> reno
     }};
   }
 };
+
+// At each present: the maps (107 to 134 MB) and the game's own G-buffer normal, held for the light, are let go once no battle water was drawn for
+// 3600 frames: the campaign, a battle on dry land, another size of the picture. The next water draw makes them again.
+inline void OnPresent() {
+  constexpr uint64_t UNUSED_FRAMES = 3600;
+  auto& runtime = internal::runtime;
+  if (runtime.objects.level_count != 0 && runtime.frame + UNUSED_FRAMES < anti_aliasing::CameraOf(nullptr).frame) {
+    runtime = {};
+  }
+}
 
 // The game's device is going away: the objects on it with it (the next water draw makes them again).
 inline void OnDestroyDevice(reshade::api::device* device) {

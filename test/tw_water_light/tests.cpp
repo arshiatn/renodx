@@ -3,14 +3,21 @@
 // W1 the map of the waves, all 10 battle waters: >= 99.9 % of the texels within 0.0045 of the normal the uncut shader itself writes to the
 //    G-buffer from the same place (0.004 + its 16-bit colour); the water's height within 1 mm.
 // W2 the patched shader, 10 waters, the refraction whole and half as large: with a picture X on the bed it draws what the game's own shader
-//    draws over the refraction x (1 + X): >= 99.9 % of the pixels within 0.3 %. With nothing laid >= 99.9 % have the game's bits. Arm: X two texels to the side.
+//    draws over the refraction x (1 + X): >= 99.9 % of the pixels within 0.3 %. With nothing laid >= 99.9 % have the bits of one of two drawings of the
+//    game's own shader (up to 0.15 % of the pixels differ between those two on this card, now and then). Arm: X two texels to the side.
 // W3 everything the draw had bound is bound after it; the objects freed (the row at 0) are held by nothing; no water in any map: nothing laid.
 // W4 the bed picture with the rays' sun shadow, the game's shadow map, the game's MSAA, one slice a draw: exactly 0 in full shadow, else the
-//    plain picture's light x the sun's share, >= 99.9 % of the pixels within 0.004.
-// W5 the bed picture by the listed footprints alone against that by all of them, both from the same maps of the waves: every pixel's light within
-//    2 half-float steps, in six views. (First run: all of them drawn twice miss that as often, their order of adding is not fixed.) So once more
-//    with 1 for each footprint's light, whole numbers that add up exactly: the same bits in every pixel, all of them twice too. Arm: the marks'
-//    reach without the mips' texels, must differ there in at least one view.
+//    plain picture's light x the sun's share, >= 99.9 % of the pixels within 0.004. Four maps refused: a river strip's light from three.
+// W5 the bed picture by the listed footprints alone against that by all of them, both from the same maps of the waves, in seven views, with 1 for
+//    each footprint's light, whole numbers that add up exactly: the same bits in every pixel, all of them twice too. Arms, must differ there: the
+//    shallower slice's tiles not marked (more than 100,000 pixels of a view); the marks' reach without the mips' texels (a pixel at least: it shows
+//    at the rim of what the view sees alone, elsewhere the next pixel marks the tile).
+//    With their own light only a report of the pixels over 2 half-float steps. It was the first bar and a wrong one: the picture holds light - 1 in
+//    16 bits, so where the light is under 0.25 one code of it is 4 to 16 steps of the light; and the list's order is not fixed, so the half-float
+//    sums round another way each time (all footprints drawn twice are over it as often).
+// W6 the maps are the last frame's, the eye and the bed this one's. The eye 5 m on: its bed has the light it has when the eye stands there (the maps
+//    stand on whole cells of the world), off on the mean by less than a quarter of what the maps moved with the eye are (arm). The eye 300 m on:
+//    nothing laid, and light again the frame after.
 // The rest is written into <out> for judge.py (its bars stand there): slices over still, leaning and recorded waves, a sine, half the map
 // without water, planted faults, a bed over all levels, and a recorded river (the game's camera, depth and normals) against exact light.
 // tests.exe <src\games\twattila> <the game's .cso folder> <river_normal.dds> <the recorded river's folder, "-": none> <out> [time]
@@ -602,12 +609,12 @@ void ShaderTests(const fs::path& game_shaders) {
         right += near_to(ours) ? 1 : 0;
         arm_right += near_to(arm) ? 1 : 0;
         seen += near_to(dark) ? 0 : 1;
-        same += (off[at] == dark[at]) ? 1 : 0;
+        same += (off[at] == dark[at] || off[at] == again[at]) ? 1 : 0;
         itself += (again[at] == dark[at]) ? 1 : 0;
       }
       const double count = static_cast<double>(std::max<size_t>(drawn, 1));
       Bar(drawn > 1000000 && right >= 0.999 * count && same >= 0.999 * count && seen >= 0.5 * count && arm_right <= 0.5 * count,
-          std::format("W2 {:08X}, refraction 1 / {}: {:.3f} % of {} pixels as the game's shader over the lit bed; nothing laid: {:.3f} % the game's bits (the game's own shader drawn twice: {:.3f} %); the light shows in {:.0f} %; "
+          std::format("W2 {:08X}, refraction 1 / {}: {:.3f} % of {} pixels as the game's shader over the lit bed; nothing laid: {:.3f} % the bits of one of two drawings of the game's (those two alike: {:.3f} %); the light shows in {:.0f} %; "
                       "arm two texels aside: {:.1f} % right (must be under 50)", shader.hash, divided, 100. * right / count, drawn, 100. * same / count, 100. * itself / count, 100. * seen / count, 100. * arm_right / count));
     }
   }
@@ -838,6 +845,15 @@ void BedTests() {
   }
   objects.slices_at_once = false;
   judge("one slice a draw", Draw(PLANE), all);
+
+  // Four maps refused by the graphics card before: a river strip has its light from three.
+  light::internal::runtime = {};
+  light::internal::runtime.objects = {.device = device, .refused = light::internal::MAX_LEVELS};
+  light::internal::runtime.strip_frame = aa::internal::runtime.frame;
+  Draw(0x2E9F5935);
+  auto* strip = Draw(0x2E9F5935);
+  Bar(strip != nullptr && light::internal::runtime.objects.level_count == light::internal::MAX_LEVELS - 1,
+      std::format("W4 four maps refused, a river strip: {} maps, light {}", light::internal::runtime.objects.level_count, strip != nullptr ? "laid" : "MISSING"));
   light::internal::runtime = {};
 }
 
@@ -884,6 +900,10 @@ void ListTests(const fs::path& source_folder) {
   const auto code = Plant(source_folder / "water_light_bed.cs_5_0.hlsl", "cs_5_0", "#define WATER_LIGHT_MARKS\n", "", "0.5f * longer + exp2(ceil(log2(shorter)) + 2.f) + 1.f", "0.5f * longer");
   ComPtr<ID3D11ComputeShader> short_reach;
   Must(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, short_reach.GetAddressOf()), "a planted shader");
+  const auto one_slice_code = Plant(source_folder / "water_light_bed.cs_5_0.hlsl", "cs_5_0", "#define WATER_LIGHT_MARKS\n", "",
+                                    "if (slice > 0u) marks[uint3(x, y, level * WATER_LIGHT_SLICES + slice - 1u)] = 1u;", "");
+  ComPtr<ID3D11ComputeShader> one_slice;
+  Must(device->CreateComputeShader(one_slice_code->GetBufferPointer(), one_slice_code->GetBufferSize(), nullptr, one_slice.GetAddressOf()), "a planted shader");
   constexpr std::array<double, 3> LOW = {0.81, -0.36, -0.47};
   constexpr std::array<double, 3> DOWN = {0.5, -0.8, 0.2};
   struct View {
@@ -895,13 +915,14 @@ void ListTests(const fs::path& source_folder) {
     double fall = 0.;
     UINT divided = 1;
   };
-  constexpr std::array<View, 6> VIEWS = {{
+  constexpr std::array<View, 7> VIEWS = {{
       {.name = "a lake 1.5 m deep, soldier height", .hash = PLANE, .eye_over_water = EYE[1] - SURFACE, .look = LOW, .depth = 1.5},
       {.name = "a shore down to 12 m, soldier height", .hash = PLANE, .eye_over_water = EYE[1] - SURFACE, .look = LOW, .depth = 0., .fall = 0.2},
       {.name = "40 m deep, 40 m up", .hash = PLANE, .eye_over_water = 40., .look = DOWN, .depth = 40.},
       {.name = "1.5 m deep, 150 m up", .hash = PLANE, .eye_over_water = 150., .look = DOWN, .depth = 1.5},
       {.name = "a river strip, four maps", .hash = 0x2E9F5935, .eye_over_water = EYE[1] - SURFACE, .look = LOW, .depth = 1.5},
       {.name = "the lake at a render scale of 50 %", .hash = PLANE, .eye_over_water = EYE[1] - SURFACE, .look = LOW, .depth = 1.5, .divided = 2},
+      {.name = "the sea, a shore down to 12 m, soldier height", .hash = 0x2BD86A89, .eye_over_water = EYE[1] - SURFACE, .look = LOW, .depth = 0., .fall = 0.2},
   }};
   const auto one_code = Compile("float main() : SV_Target { return 1; }", "ps_5_0");
   ComPtr<ID3D11PixelShader> one_each;
@@ -909,6 +930,7 @@ void ListTests(const fs::path& source_folder) {
   scene.SetSun(45., 40.);
   SetNormal(-scene.lighting[1], -scene.lighting[2], -scene.lighting[3]);
   size_t arm_apart = 0;
+  size_t most_apart = 0;
   for (const View& view : VIEWS) {
     LookFrom({EYE[0], SURFACE + view.eye_over_water, EYE[2]}, view.look, SURFACE - view.depth, view.fall, view.divided);
     light::internal::runtime = {};
@@ -952,8 +974,8 @@ void ListTests(const fs::path& source_folder) {
     const auto lit_pixels = std::ranges::count_if(all, [](const Half4& texel) { return Half(texel[0]) != 0.f; });
     const auto [wrong, farthest] = apart(ours);
     const auto [again_wrong, again_farthest] = apart(all_again);
-    Bar(wrong == 0 && lit_pixels > 100000 && drawn > 0.,
-        std::format("W5 {}: {:.1f} % of the footprints drawn; {} pixels over 2 steps from all footprints' light, the farthest {:.2f} (all footprints twice: {}, {:.2f}), {} pixels lit",
+    Bar(lit_pixels > 100000 && drawn > 0.,
+        std::format("W5 {}: {:.1f} % of the footprints drawn; a report: {} pixels over 2 steps from all footprints' light, the farthest {:.2f} (all footprints twice: {}, {:.2f}), {} pixels lit",
                     view.name, drawn, wrong, farthest, again_wrong, again_farthest, lit_pixels));
     objects.footprint_light = one_each;
     const auto count_all = lit(all_read);
@@ -966,9 +988,56 @@ void ListTests(const fs::path& source_folder) {
     const size_t left_out = differ(lit(listed));
     const size_t arm = differ(lit(short_reach));
     arm_apart += arm;
-    Bar(left_out == 0 && twice == 0, std::format("W5 {}, 1 for each footprint: {} pixels without the bits of all footprints (all of them twice: {}); the short reach: {}", view.name, left_out, twice, arm));
+    const size_t unmarked = differ(lit(one_slice));
+    most_apart = std::max(most_apart, unmarked);
+    Bar(left_out == 0 && twice == 0, std::format("W5 {}, 1 for each footprint: {} pixels without the bits of all footprints (all of them twice: {}); the short reach: {}; the shallower slice not marked: {}",
+                                                 view.name, left_out, twice, arm, unmarked));
   }
+  Bar(most_apart > 100000, std::format("W5 planted fault, the shallower slice's tiles not marked, must differ: {} pixels of a view", most_apart));
   Bar(arm_apart != 0, std::format("W5 planted fault, the marks' reach without the mips' texels, must differ: {} pixels", arm_apart));
+  light::internal::runtime = {};
+  LookFrom(EYE, LOW, SURFACE - 1.5);
+}
+
+// W6.
+void MoveTests() {
+  constexpr std::array<double, 3> LOW = {0.81, -0.36, -0.47};
+  constexpr std::array<double, 3> STEP = {4., 0.5, -3.};
+  constexpr std::array<double, 3> THERE = {EYE[0] + STEP[0], EYE[1] + STEP[1], EYE[2] + STEP[2]};
+  scene.SetSun(45., 40.);
+  SetNormal(-scene.lighting[1], -scene.lighting[2], -scene.lighting[3]);
+  light::internal::runtime = {};
+  LookFrom(THERE, LOW, SURFACE - 1.5);
+  Draw(PLANE);
+  const auto standing = Read<Half4>(Draw(PLANE));
+  // The mean difference from the standing eye's picture; `with_eye`: the last frame's maps moved with the eye.
+  const auto step = [&](bool with_eye) {
+    LookFrom(EYE, LOW, SURFACE - 1.5);
+    Draw(PLANE);
+    if (with_eye) {
+      for (auto& level : light::internal::runtime.levels) level.corner = {level.corner[0] + STEP[0], level.corner[1] + STEP[2]};
+    }
+    LookFrom(THERE, LOW, SURFACE - 1.5);
+    const auto picture = Read<Half4>(Draw(PLANE));
+    double apart = 0.;
+    size_t lit = 0;
+    for (size_t at = 0; at < picture.size(); ++at) {
+      if (Half(standing[at][0]) == 0.f) continue;
+      apart += std::abs(Half(picture[at][0]) - Half(standing[at][0]));
+      ++lit;
+    }
+    return apart / static_cast<double>(std::max<size_t>(lit, 1));
+  };
+  const double moved = step(false);
+  const double arm = step(true);
+  Bar(arm > 0.05 && moved < 0.25 * arm, std::format("W6 the eye 5 m on: off the standing eye's light by {:.4f} on the mean; the maps moved with the eye: {:.4f} (four times as much at least)", moved, arm));
+  const auto lit_pixels = [](ID3D11ShaderResourceView* bed) {
+    return bed == nullptr ? 0 : std::ranges::count_if(Read<Half4>(bed), [](const Half4& texel) { return Half(texel[0]) != 0.f; });
+  };
+  LookFrom({EYE[0] + 300., EYE[1], EYE[2]}, LOW, SURFACE - 1.5);
+  const auto jumped = lit_pixels(Draw(PLANE));
+  const auto after = lit_pixels(Draw(PLANE));
+  Bar(jumped == 0 && after > 100000, std::format("W6 the eye 300 m on: {} pixels with light, the frame after {}", jumped, after));
   light::internal::runtime = {};
   LookFrom(EYE, LOW, SURFACE - 1.5);
 }
@@ -1086,6 +1155,7 @@ int main(int argc, char** argv) {
 
   BedTests();
   ListTests(source);
+  MoveTests();
 
   // A flat bed over all three maps: the picture's own light, by the distance.
   for (const double sun : {23.4, 60.}) {
