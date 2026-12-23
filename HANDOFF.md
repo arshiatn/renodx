@@ -1757,6 +1757,7 @@
 - [x] 12-23 12:4x: R-2757: T2 read by B: MUST for T3: reflections pick from all torches (reflect_all_torches.patch + RT_PATH_TORCH_LIGHT in their request); needs a night view with water or armour Owner: coord.
 - [x] 12-23 12:5x: R-2878: CORRECTION: the +30 % was the test (sun on at frame 5); steady state with history 7.7 % DARKER than without (one seed, harness); which part loses it is being searched Owner: coord.
 - [x] 12-23 12:5x: R-2435: FINAL steady_shadows_1223b 21651e382: readers' cures in, far trees' shadows steady; merges right after the ride Owner: coord.
+- [x] 12-23 12:5x: R-2411: read by two: YES WITH CHANGES; the comparison was void (6 m sky range in old takes); dark walls lose 6 to 10 % of their bounce by the path cut 0.05, NVIDIA's default goes in; UNI2 works; R-2878: explained: the harness's 1 m boxes are traced but not drawn; one proof left (OM3) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
