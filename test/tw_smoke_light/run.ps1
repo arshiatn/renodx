@@ -1,5 +1,5 @@
 # Torch light for smoke, the store of light in space (tests.cpp): the grid, the store against the processor's own sum, a turning camera,
-# no store, the same bytes twice; every planted fault must be caught. amd64, on the graphics card (4K, about 1 minute).
+# no store, the same bytes twice; every planted fault must be caught. amd64, on the graphics card (4K, about 2 minutes, most of it the sum).
 # -Bin: the folder of dxcompiler.dll and dxil.dll. -Rtxdi: RTXDI-Library's root. -Out: the test program's folder.
 # -Torches: a town's own torches, 8 floats each (place, reach, colour, falloff); '' = 300 of the test's own.
 # -Step build (inside build_lock), then -Step run, so no build slot waits for the card; without it both.
