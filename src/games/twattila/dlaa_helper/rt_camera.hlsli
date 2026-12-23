@@ -162,6 +162,12 @@ float4 ClipOf(float3 world, float4 registers[4]) {
   return float4(dot(position, registers[0]), dot(position, registers[1]), dot(position, registers[2]), dot(position, registers[3]));
 }
 
+// What this frame's picture is moved by past `view_projection`, at view depth `view_z` (of 1 across the picture): the pixel of a
+// place is where `view_projection` puts it plus this.
+float2 PictureShift(float view_z) {
+  return (jitter_words.xy + jitter.zw / view_z) / float2(width, height);
+}
+
 // What last frame's picture was moved by past `previous_view_projection`, at view depth `view_z` (of 1 across the picture).
 float2 LastPictureShift(float view_z) {
   return (jitter_words.zw + last_jitter.zw / view_z) / float2(width, height);

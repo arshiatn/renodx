@@ -642,7 +642,7 @@ bool SeenNow(float3 world, float3 normal, out uint2 pixel) {
   pixel = 0u;
   const float4 clip = ClipOf(world, view_projection);
   if (clip.w <= 0.f) return false;
-  const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+  const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f + PictureShift(clip.w);
   if (any(uv < 0.f) || any(uv >= 1.f)) return false;
   pixel = min(uint2(uv * float2(width, height)), uint2(width, height) - 1u);
   const float4 seen = positions[pixel];
@@ -671,7 +671,7 @@ float3 HitAlbedo(float3 hit, float3 hit_normal) {
   if (CacheAlbedo(hit, hit_normal, albedo)) return albedo;
   const float4 clip = ClipOf(hit, view_projection);
   if ((path_flags & PATH_GUIDES) != 0u && clip.w > 0.f) {
-    const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+    const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f + PictureShift(clip.w);
     const uint2 edge = min(uint2(saturate(uv) * float2(width, height)), uint2(width, height) - 1u);
     if (any(uv != saturate(uv)) && positions[edge].w > 0.f) return guide_albedo[edge].rgb;
   }
