@@ -26,9 +26,10 @@ inline const twattila::rt_scene::MaskLimit PROP_SHADOW_LIMIT = twattila::rt_scen
 // (rt_capture_rigid_standard_cut_out; every G-buffer build with that test, 12-22). A96ACBCB's two: t_diffuse at t1, the same
 // UV (rt_capture_rigid_default_cut_out). Pharaoh's CUT_OUT_MASKS' twins; 8A83B40C 472 of session 3's captures.
 // The soldiers' and branches' (12-22; weighted* and rigidbranch_v3): the G-buffer, z-prefill and directional shadow shaders that cut by a
-// texture's alpha at TEXCOORD1.xy, every build in the shader packs; twattila/pixel_coverage.hpp's ClassifyCoverage over the games'
-// bytes gives this list and test\tw_cut_outs holds the two against each other. Not listed: the point lights' shadow shaders (another
-// vertex shader), the game's MSAA (no rays under it), overlays and the UI's (no G-buffer draws). A branch's own test blends its
+// texture's alpha at TEXCOORD1.xy; twattila/pixel_coverage.hpp's ClassifyCoverage over the games' bytes gives this list and
+// test\tw_cut_outs holds the two against each other, both ways. Not listed, each read: 719AFA63 (no material has it), 303DBB2C (one effect's coin), the ropes 51A44E48 (at TEXCOORD3), 5395F751 (pixel selection),
+// the point lights' shadow shaders (another vertex shader), the game's MSAA (no rays under it), the forward passes, overlays and the
+// UI's (no G-buffer draws). A branch's own test blends its
 // diffuse map toward the burnt one's as its tree burns; the rays read the diffuse map alone: a burning tree keeps its unburnt outline.
 inline constexpr std::array<twattila::rt_scene::PixelMask, 127> CUT_OUT_MASKS = {{
     {.pixel_shader = 0x05EAFAA6, .limit = &SOLDIER_LIMIT},  // weightedwithdecaldirt ps40_gbuffer_no_faction_colour

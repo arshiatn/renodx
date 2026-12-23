@@ -1,7 +1,7 @@
 // Pharaoh's and Troy's (/DTROY) soldiers' and branches' cut-outs in the rays (rt_cut_outs.hpp), on the games' own bytes:
 // 1. CUT_OUT_MASKS against twattila/pixel_coverage.hpp's ClassifyCoverage over every listed pixel shader: masked by that slot's
 //    alpha at TEXCOORD1.xy as it comes, its cut-off 0.5 or 128 / 255 (or none it can tell: its row's 0.5), and the row's
-//    own limit the same number. PLANTED FAULTS, each to be found: every row with the next slot, against another UV, with a
+//    own limit the same number; and no deferred pixel shader of the packs that cuts so is missing (TestPacks). PLANTED FAULTS, each to be found: every row with the next slot, against another UV, with a
 //    limit of 0.3333; a solid shader's row.
 // 2. The capture versions with a UV (rt_capture_unit*_cut_out, rt_capture_branch_cut_out) and the shadow pass's geometry shaders
 //    (rt_outside_view_*_uv) streamed out from random vertices, against the game's vertex shaders: the capture's world x the camera is
@@ -17,9 +17,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -82,6 +84,33 @@ double Cutoff(const twattila::rt_scene::MaskLimit& limit) {
 // 0, 0: the UV as it comes.
 constexpr uint32_t CLOTH = 0x5277CF9F;
 
+// The deferred pixel shaders that cut by an alpha at TEXCOORD1.xy and are no row of CUT_OUT_MASKS, each read.
+constexpr auto NOT_LISTED = std::to_array<uint32_t>({
+#ifdef TROY
+    // Leaves, grass, far trees, campaign trees and vegetation, sprite soldiers: their vertex shaders' own rows have the mask, or
+    // they are in no scene row.
+    0x07295514, 0x07430F8F, 0x3372DE0B, 0x39FCF63B, 0x3A2BF49B, 0x41F9FEED, 0x4D82DBF1, 0x56EFB193, 0x5C9E5D24, 0x6B93F8A7, 0x6DA297BD, 0x9F6D9081,
+    0xA50259E4, 0xA6D82BAF, 0xAC2D3299, 0xC7FDC209, 0xFCE1EAEC,
+    0x719AFA63,              // rigid_default_alpha_blood: no material has it
+    0x303DBB2C,              // rigid_building_emissive_alpha: one effect's coin
+    0x5395F751, 0xABF3E670,  // the pixel selection's
+    0x15D5B5FF, 0x77BE10A8,  // the editor's geometry's depth, the sails' (a rip mask beside it)
+    0x7AAC6864, 0xD1E0B3B2,  // the sky's cylinder, a UI sprite
+#else
+    0x1BBF01F1, 0x3DE66666, 0x5FC6C4AF, 0x6622ADC5, 0x6CA31B12, 0x845A60CB, 0xA1024B69, 0xB97AD7BC, 0xC7350ED5, 0xE3063445, 0xE4D479E4, 0xE924C902,
+    0xEF14ED18,                          // leaves, grass, far trees, campaign trees and vegetation, sprite soldiers: as Troy's
+    0x44F3A60F,                          // rigid_default_alpha_blood: no material has it
+    0xD2F425C0,                          // rigid_building_emissive_alpha: one effect's coin
+    0x513B20B4,                          // rigid_default_alpha_colorise_2uv: every material's alpha is all white
+    0xB15713D0,                          // banners_standard_dynamic: no shadow in the game
+    0x3FB5C1AF, 0x3B89397B,              // battle_cloth_wind: its vertex shader is in no scene row
+    0x0842DFD4, 0x538067F6,              // terrain blends (the ground)
+    0xEC9B35CB, 0x5FB207E8,              // the pixel selection's
+    0x15D5B5FF, 0xADFB28F5,              // the editor's geometry's depth, the sails' (a rip mask beside it)
+    0xA5E84270, 0x57092D5B,              // the sky's cylinder, a UI sprite
+#endif
+});
+
 // What is wrong with a row for the shader it names ("": nothing).
 std::string Fault(const twattila::rt_scene::PixelMask& mask, const core::PixelCoverage& coverage, UINT uv_index, double limit) {
   if (coverage.coverage != core::Coverage::MASKED) return coverage.coverage == core::Coverage::SOLID ? "solid" : "left out";
@@ -94,6 +123,46 @@ std::string Fault(const twattila::rt_scene::PixelMask& mask, const core::PixelCo
   // A float's rounding.
   if (!(std::abs(own - limit) <= 1e-6)) return std::format("cut at {}, not {}", own, limit);
   return {};
+}
+
+// Every deferred pixel shader of the packs that cuts by a texture's alpha at TEXCOORD1.xy is in the table or in NOT_LISTED, and
+// nothing of NOT_LISTED is gone or in the table too. Deferred: a shader model 5 build whose name in names.tsv (beside the csos: hash,
+// pack, file, number) is no forward light, overlay, MSAA or UI one. PLANTED FAULT: the table without its first row.
+void TestPacks(const std::string& game_folder) {
+  const std::span masks = game::rt_cut_outs::CUT_OUT_MASKS;
+  const auto has_row = [](std::span<const twattila::rt_scene::PixelMask> rows, uint32_t hash) {
+    return std::ranges::find(rows, hash, &twattila::rt_scene::PixelMask::pixel_shader) != rows.end();
+  };
+  int listed = 0;
+  int left_out = 0;
+  std::set<uint32_t> shaders;
+  constexpr std::string_view ENTRY = "_sm_5_0__ps_";
+  constexpr std::array<std::string_view, 7> OTHERS = {"forward_lighting", "overlay", "_ms.fxc", "main_ui", "ps40_main", "ps_main.fxc", "ps40_alpha_test.fxc"};
+  std::ifstream names(std::filesystem::path(game_folder).parent_path() / "names.tsv");
+  for (std::string line; std::getline(names, line);) {
+    const size_t entry = line.find(ENTRY);
+    if (entry == std::string::npos) continue;
+    const std::string_view name = std::string_view(line).substr(entry);
+    if (std::ranges::any_of(OTHERS, [&](std::string_view other) { return name.find(other) != std::string_view::npos; })) continue;
+    shaders.insert(std::stoul(line.substr(2, 8), nullptr, 16));
+  }
+  CHECK(shaders.size() > 500, "%zu deferred pixel shaders named", shaders.size());
+  std::vector<uint32_t> first_row_gone;
+  for (const uint32_t hash : shaders) {
+    const std::vector<uint8_t> code = ReadFile(std::format("{}\\0x{:08X}.ps_5_0.cso", game_folder, hash));
+    if (code.empty()) continue;  // named and in no pack folder
+    const core::PixelCoverage coverage = core::ClassifyCoverage(code);
+    if (coverage.coverage != core::Coverage::MASKED || coverage.mask_channel != 3 || coverage.uv_semantic != "TEXCOORD" || coverage.uv_index != 1 || coverage.uv_component != 0) continue;
+    const bool in_table = has_row(masks, hash);
+    const bool named = std::ranges::find(NOT_LISTED, hash) != NOT_LISTED.end();
+    CHECK(in_table != named, "%08X: %s", hash, in_table ? "in the table and in NOT_LISTED" : "cuts at TEXCOORD1.xy and is in no list");
+    listed += in_table ? 1 : 0;
+    left_out += named ? 1 : 0;
+    if (!named && !has_row(masks.subspan(1), hash)) first_row_gone.push_back(hash);
+  }
+  CHECK(left_out == static_cast<int>(NOT_LISTED.size()), "%d of NOT_LISTED's %zu cut at TEXCOORD1.xy", left_out, NOT_LISTED.size());
+  CHECK(first_row_gone == std::vector{masks.front().pixel_shader}, "PLANTED: %zu found without the first row", first_row_gone.size());
+  std::printf("1b %zu deferred pixel shaders in the packs: %d that cut at TEXCOORD1.xy in the table, %d not listed by name; PLANTED without the first row found\n", shaders.size(), listed, left_out);
 }
 
 void TestTable(const std::string& game_folder) {
@@ -458,6 +527,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   TestTable(argv[1]);
+  TestPacks(argv[1]);
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) {
     std::printf("no device\n");
