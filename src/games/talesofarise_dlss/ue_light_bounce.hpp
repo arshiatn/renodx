@@ -114,7 +114,7 @@ inline LightBounceConstants ConstantsOf(const twattila::light_bounce::Sliders& s
   const bool keeps_history = temporal && !twattila::dlaa_bridge::bridge.reconstructing;
   return {
       .strength = sliders.strength,
-      .radius = sliders.radius,
+      .radius = sliders.radius * sliders.units_per_metre,
       .thickness = sliders.thickness,
       .steps = 8.f * PowerOfTwo(sliders.quality, 5.f),
       .slices = PowerOfTwo(sliders.directions, 4.f),
@@ -125,6 +125,7 @@ inline LightBounceConstants ConstantsOf(const twattila::light_bounce::Sliders& s
       .checkerboard = ((keeps_history && sliders.checkerboard != 0.f) ? 1.f : 0.f),
       .backface = ((sliders.backface != 0.f) ? 1.f : 0.f),
       .auto_thickness = ((sliders.auto_thickness != 0.f) ? 1.f : 0.f),
+      .units_per_metre = sliders.units_per_metre,
   };
 }
 

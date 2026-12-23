@@ -2115,6 +2115,7 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
   if (constants.size() != sizeof(LightBounceConstants)) return {.why = size_changed("bounce.constants", constants.size())};
   LightBounceConstants settings = {};
   std::memcpy(&settings, constants.data(), sizeof(settings));
+  if (settings.units_per_metre == 0.f) settings.units_per_metre = 1.f;  // recorded before the field
   const float dumped_scale = settings.scale;
   // --case (3.5): LightBounceConstants' fields by name, and the runtime's branch keys denoise / apply_per_pixel (M4).
   const json* values = CaseOf("bounce.sun_draw");
@@ -2129,7 +2130,8 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
       {"level0_width", &settings.level0_width}, {"diffuse_rule", &settings.diffuse_rule},
       {"texel_centre", &settings.texel_centre}, {"directional", &settings.directional},
       {"directional_form", &settings.directional_form}, {"transport", &settings.transport},
-      {"diffuse_light", &settings.diffuse_light}, {"sun_direction_first", &settings.sun_direction_first}};
+      {"diffuse_light", &settings.diffuse_light}, {"sun_direction_first", &settings.sun_direction_first},
+      {"units_per_metre", &settings.units_per_metre}};
   const json no_values = json::object();
   for (const auto& [key, value] : (values == nullptr ? no_values : *values).items()) {
     if (const auto field = fields.find(key); field != fields.end()) {
@@ -3598,7 +3600,7 @@ static void RunSynthetic(const Synthetic& s, int frame) {
 
   auto& bounce_runtime = bounce::internal::runtime;
   bounce_runtime.settings = {.strength = 1.f, .radius = 3.f, .thickness = 0.5f, .steps = 4.f, .slices = 2.f, .scale = 2.f, .history = 0.9f,
-                             .frame = static_cast<float>(frame % 64)};
+                             .frame = static_cast<float>(frame % 64), .units_per_metre = 1.f};
   ++bounce_runtime.frame;
   bounce_runtime.display_width = s.width;
   bounce_runtime.display_height = s.height;
