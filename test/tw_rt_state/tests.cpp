@@ -1198,7 +1198,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       fresh();
       for (int repeat = 0; repeat < 6; ++repeat) {  // in its small form too, once the set is made
         for (size_t index = 0; index < frame.passes.size(); ++index) {
-          if (frame.full_first) {
+          if (frame.full_first && index < 2) {  // the third pass finds what the second one left
             runtime.dynamic_triangles = (index == 0) ? bridge_api::RT_DYNAMIC_TRIANGLES : 0u;
           }
           pass(frame.passes[index].first, frame.shader, frame.passes[index].second);
