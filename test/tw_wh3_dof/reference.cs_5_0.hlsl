@@ -33,7 +33,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float bottom = min(min(row + 1.f, size.y) - centre.y, radius);
       if (bottom <= top) continue;
       const float3 distances = float3(top, 0.5f * (top + bottom), bottom);
-      const float3 widths = sqrt(max(radius * radius - distances * distances, 0.f));
+      const float3 widths = sqrt(max((radius - distances) * (radius + distances), 0.f));
       const float half_width = (widths.x + 4.f * widths.y + widths.z) / 6.f;
       precise float4 row_sum = 0.f;
       precise float row_width = 0.f;

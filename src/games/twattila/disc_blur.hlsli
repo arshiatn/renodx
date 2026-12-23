@@ -42,10 +42,11 @@
 #define DISC_TABLE_RADIUS 4.f
 
 // Half the disc's mean width in the part t0 to t1 of a row (from the disc's centre), by Simpson's rule: the width at the part's middle
-// alone is up to 10% off below 1 pixel.
+// alone is up to 10% off below 1 pixel. As a product: radius^2 - t^2 is not 0 at the rim (a fused multiply-add keeps one square's
+// rounding), its root 0.001 pixels: 3% beside a spark.
 float DiscHalfWidth(float radius, float t0, float t1) {
   const float3 t = float3(t0, 0.5f * (t0 + t1), t1);
-  return dot(sqrt(max(radius * radius - t * t, 0.f)), float3(1.f, 4.f, 1.f) / 6.f);
+  return dot(sqrt(max((radius - t) * (radius + t), 0.f)), float3(1.f, 4.f, 1.f) / 6.f);
 }
 
 // rgb and a: means over the disc's part inside `size`. `centre`, `radius`, `size` in picture pixels.

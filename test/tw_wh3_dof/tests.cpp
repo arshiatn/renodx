@@ -3,7 +3,7 @@
 // Every dispatch of ours goes through the add-on's own OnDispatch / OnDispatched. The picture: 1024 x 576 RGBA16F, dark ground, a
 // quarter of leaves (every pixel another value), a bright sky with 2 px poles before it, 60 sparks of 20 to 2000 on the ground.
 // B1 right sum: ours = reference.cs_5_0.hlsl (every texel of the disc's rows added, no table) within 0.1 % of (local light + 0.01) at
-//    every pixel (one over it is judged against the same sum in 64 bits, ExactMean): both shaders, the whole picture and a corner of 683 x 384, slider 0.5 / 1 / 2, the interface's blur on half the picture.
+//    every pixel (one over it, and every 997th, is judged against the same sum in 64 bits, ExactMean): both shaders, the whole picture and a corner of 683 x 384, slider 0.5 / 1 / 2, the interface's blur on half the picture.
 // B2 the game's disc: ours against the mean of 1024 frames of the game's own bytes, |ours - mean| / (mean + 0.02), rms on the leaves:
 //    foreground at most 3 % at 0.3 px, 7 % at 1, 4 % from 1.5, 2 % from 8; background (coverage at least 0.2) 3, 8, 6, 3 %; the mean of
 //    all pixels at least 24 px from the border within 0.3 %. 0.6 px is a report.
@@ -385,7 +385,7 @@ struct WorstPixel {
   double error = 0.0;
   size_t over = 0;
   size_t judged = 0;
-  size_t recomputed = 0;         // over the bar against the 32-bit reference: judged against ExactMean
+  size_t recomputed = 0;         // judged against ExactMean: over the bar against the 32-bit reference, and one pixel in 997
   double reference_error = 0.0;  // the 32-bit reference's own worst error there
   UINT x = 0;
   UINT y = 0;
@@ -416,7 +416,8 @@ WorstPixel AgainstReference(const Pixels& ours, const Pixels& right, const Input
             channel = c;
           }
         }
-        if (!(error <= 0.001)) {
+        // Over the bar, and one pixel in 997: the two could share an error.
+        if (!(error <= 0.001) || ((size_t{y} * width) + x) % 997 == 0) {
           const auto exact = ExactMean(inputs, picture, layer, x, y);
           ++worst.recomputed;
           error = 0.0;
@@ -425,7 +426,7 @@ WorstPixel AgainstReference(const Pixels& ours, const Pixels& right, const Input
             if (!(off <= error)) error = off;
             worst.reference_error = std::max(worst.reference_error, std::abs(b[c] - exact[c]) / (exact[c] + 0.01));
           }
-          if (worst.recomputed <= 2) {
+          if (error > 0.001 && worst.over < 2) {
             std::printf("  64-bit at (%u, %u): %.7g; ours %.7g, the 32-bit reference %.7g\n", x, y, exact[channel], a[channel], b[channel]);
           }
         }
