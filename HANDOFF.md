@@ -1826,6 +1826,7 @@
 - [x] 12-23 16:2x: R-2514: first read of the core file's front half: sums and limits right for a 32 GB card Owner: coord.
 - [x] 12-23 16:2x: R-2909: second half read too: three more small cures (soft edges at spears and poles with the built-in denoiser, a dark last column in Divinity and Expeditions, wording) Owner: coord.
 - [x] 12-23 16:2x: R-324: last review done: ready, one small patch comes in with the merge; R-2869: its cure is in the same branch, reviewed Owner: coord.
+- [x] 12-23 16:2x: R-2911: ready Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
