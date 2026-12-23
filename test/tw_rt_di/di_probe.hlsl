@@ -8,6 +8,8 @@
 #if defined(PROBE_LAST_SCENE)
 #define LAST_SCENE_PASS
 #define PROBE_BIAS_RAY
+#elif defined(PROBE_MOVED)
+#define LAST_SCENE_PASS
 #endif
 #if defined(PROBE_TORCH)
 #include "../../src/games/twattila/dlaa_helper/rt_path.hlsli"
@@ -210,12 +212,13 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   probe_out[id.x] = RAB_GetTemporalConservativeVisibility(current, previous, light_sample) ? 1.f : 0.f;
 #elif defined(PROBE_MOVED)
-  // (a pixel).
+  // (a pixel): the last trace's surface there.
   const uint2 pixel = uint2(first.xy);
   RAB_Surface surface = RAB_EmptySurface();
-  surface.position = positions[pixel].xyz;
-  surface.depth = positions[pixel].w;
-  probe_out[id.x] = DiMoved(pixel, surface) ? 1.f : 0.f;
+  const float4 seen = LastTracePosition(pixel);
+  surface.position = seen.xyz;
+  surface.depth = seen.w;
+  probe_out[id.x] = DiMoved(surface) ? 1.f : 0.f;
 #elif defined(PROBE_LAST_LIGHT)
   // A light of the last trace's: its place and reach, or its colour and falloff.
   const DiLocalLight last = DiLightOf((uint)first.x, true);

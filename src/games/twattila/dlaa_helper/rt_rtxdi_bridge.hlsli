@@ -36,7 +36,6 @@ struct RAB_Surface {
   uint4 texel;
   uint4 members;
   float3 sun_origin;  // its sun rays' start (DI_SUN: di_sun_origin)
-  bool moved;         // DiMoved; the temporal pass's own surface alone
 #endif
 };
 struct RAB_LightInfo {
@@ -362,6 +361,32 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
   return (int)OtherListed(index, current_to_previous);  // NO_LISTED_LIGHT is -1
 }
 
+#if defined(LAST_SCENE_PASS)
+// Whether the history's surface moved by itself since the last trace, what Remix has from its objects (hasStaticObjectMotion).
+// [OURS OP-010: the test for it; no object is known here (R-2381).] Where that surface was, this trace's picture must still show it: one
+// of the four pixels around the place has it on its plane, within half its rays' offset (the smaller one of the torches' and the sun's).
+// A place off this picture says nothing: still, as Remix's objects without a motion. (Asked of the pixel's own surface at its last
+// place instead, every place just uncovered counts as moved: 0.8 % of the torches' light lost there under a moving camera.)
+bool DiMoved(RAB_Surface previous) {
+  const float4 clip = ClipOf(previous.position, view_projection);
+  if (!(clip.w > 0.f)) return false;
+  const float2 place = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f;
+  const int2 last = int2(width, height) - 1;
+  if (any(place < 0.f) || any(place > (float2)last)) return false;
+  float offset = SurfaceOffset(previous.depth);
+  if ((di_flags & DI_SUN) != 0u) offset = min(offset, length(previous.sun_origin - previous.position));
+  const int2 nearest = int2(place + 0.5f);
+  const int2 beside = select(place > (float2)nearest, 1, -1);
+  for (int corner = 0; corner < 4; ++corner) {
+    const int2 at = clamp(nearest + int2(corner & 1, corner >> 1) * beside, 0, last);
+    const float4 now = positions[at];
+    if (!(now.w > 0.f)) continue;
+    if (abs(dot(now.xyz - previous.position, SurfaceNormal(at, now))) <= 0.5f * offset) return false;  // the depth's normal, no normal map in it
+  }
+  return true;
+}
+#endif
+
 // The temporal pass's bias ray: from the history's surface (its own stored ray origin) toward the sample.
 // - DI_LAST_SCENE: in the last trace's scene, for every surface, moving or not: RTXDI's first choice [NV: RTXDI FullSample
 //   RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:71-77; RTX Remix with its kept scene,
@@ -380,12 +405,12 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface prev
   return DiVisible(current.origin, light_sample.position);
 #elif defined(LAST_SCENE_PASS)
   const bool last_scene = (di_flags & DI_LAST_SCENE) != 0u;
-  const bool last_place = last_scene || !current.moved;
+  const bool last_place = last_scene || !DiMoved(previous);
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, last_scene);
   return DiVisible(last_place ? previous.origin : current.origin, light_sample.position, last_scene);
 #else
-  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(current.moved ? current.sun_origin : previous.sun_origin, light_sample.direction);
-  return DiVisible(current.moved ? current.origin : previous.origin, light_sample.position);
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(previous.sun_origin, light_sample.direction);
+  return DiVisible(previous.origin, light_sample.position);
 #endif
 }
 
@@ -501,26 +526,6 @@ float3 DiMotion(uint2 pixel, RAB_Surface surface) {
   return float3(seen - float2(pixel), clip.w - ClipOf(surface.position, view_projection).w);
 }
 
-// Whether the pixel's surface moved by itself since the last trace, what Remix has from its objects (hasStaticObjectMotion). [OURS OP-010:
-// the test for it, rt_gi_bridge.hlsli GiMoved's: no object is known here (R-2381).] Where a still surface was on the last trace's
-// screen (the four positions around that place blended) the scene lay off this surface's plane by over half its rays' offset, the
-// smaller one of the torches' and the sun's. A place without the last trace's surface counts as moved.
-bool DiMoved(uint2 pixel, RAB_Surface surface) {
-  const float4 clip = ClipOf(surface.position, previous_view_projection);
-  if (!(clip.w > 0.f)) return true;
-  const float2 place = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f;
-  const uint2 last = uint2(width, height) - 1u;
-  if (any(place < 0.f) || any(place > (float2)last)) return true;
-  const uint2 low = uint2(place);
-  const uint2 high = min(low + 1u, last);
-  const float2 part = frac(place);
-  const float3 above = lerp(LastTracePosition(low).xyz, LastTracePosition(uint2(high.x, low.y)).xyz, part.x);
-  const float3 below = lerp(LastTracePosition(uint2(low.x, high.y)).xyz, LastTracePosition(high).xyz, part.x);
-  float offset = SurfaceOffset(surface.depth);
-  if ((di_flags & DI_SUN) != 0u) offset = min(offset, length(surface.sun_origin - surface.position));
-  const float3 normal = SurfaceNormal(int2(pixel), float4(surface.position, surface.depth));  // the depth's, no normal map in it
-  return !(abs(dot(lerp(above, below, part.y) - surface.position, normal)) <= 0.5f * offset);
-}
 #endif
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_RTXDI_BRIDGE_HLSLI_

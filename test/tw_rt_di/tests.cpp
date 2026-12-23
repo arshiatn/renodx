@@ -2476,7 +2476,7 @@ int main(int argc, char** argv) {
               set_bytes(&steps[step], "Lights", "di_settings", &settings, sizeof(settings));
               set_bytes(&steps[step], "Settings", "sun_cone", &WIDE_CONE, sizeof(WIDE_CONE));
             }
-            // (Without a camera every surface counts as moved: DiMoved.)
+            // (A pass finds its history by the camera.)
             if (has(steps[step], "Paths", "previous_view_projection")) {
               set_bytes(&steps[step], "Paths", "view_projection", WIDE_CAMERA.data(), sizeof(WIDE_CAMERA));
               set_bytes(&steps[step], "Paths", "previous_view_projection", WIDE_CAMERA.data(), sizeof(WIDE_CAMERA));
@@ -2961,7 +2961,7 @@ int main(int argc, char** argv) {
           }
         }
         std::vector<Float4> results;
-        if (!probe(probe_shader({L"PROBE_MOVED"}), asked, RECONSTRUCTED, &results, 0, LOOKING_DOWN)) return false;
+        if (!probe(probe_shader({L"PROBE_MOVED", L"DI_CONSERVATIVE"}), asked, RECONSTRUCTED, &results, 0, LOOKING_DOWN)) return false;
         *moved = static_cast<uint32_t>(std::ranges::count_if(results, [](const Float4& result) { return result[0] != 0.f; }));
         return true;
       };

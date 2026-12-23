@@ -32,13 +32,12 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   SceneRayFlags();
   // FullSample's order (TemporalResampling.hlsl:56-84): every thread reaches the boiling filter's barriers, a pixel off
   // the screen or without a DI surface (RAB_GetGBufferSurface's empty one) with an empty reservoir.
-  RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
   const RTXDI_ReservoirBufferParameters reservoirs = DiReservoirParameters();
   RTXDI_DIReservoir reservoir = RTXDI_EmptyDIReservoir();
   if (RAB_IsSurfaceValid(surface)) {
     reservoir = RTXDI_LoadDIReservoir(reservoirs, id.xy, DI_INITIAL_ARRAY);
     if ((di_flags & (DI_HISTORY | DI_NO_TEMPORAL)) == DI_HISTORY) {
-      surface.moved = DiMoved(id.xy, surface);
       RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_TEMPORAL));
       const RTXDI_DITemporalResamplingParameters history = DiTemporalParameters(id.xy, surface, rng);
       int2 temporal_pixel;
