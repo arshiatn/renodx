@@ -452,7 +452,12 @@ void End() {
 bool OnDrawBright(reshade::api::command_list* cmd_list) {
   End();
   viewport_swapped = false;
-  if (!upscaled) return true;
+  // Ours before the tone mapper: its share is known, no sky or fog draw is needed for it.
+  const auto own_share = twwarhammer3::taa_dlss::WholePictureShare();
+  const bool own = own_share[0] < 1.f || own_share[1] < 1.f;
+  shader_injection.whole_picture_share_x = own ? own_share[0] : 0.f;
+  shader_injection.whole_picture_share_y = own ? own_share[1] : 0.f;
+  if (!upscaled && !own) return true;
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return true;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
 
@@ -470,9 +475,9 @@ bool OnDrawBright(reshade::api::command_list* cmd_list) {
   // Render fraction: scene capture (sky / fogs) or this viewport, the smaller one.
   const float captured_x = shader_injection.render_scale_x > 0.f ? shader_injection.render_scale_x : 1.f;
   const float captured_y = shader_injection.render_scale_y > 0.f ? shader_injection.render_scale_y : 1.f;
-  const float x = std::min(captured_x, viewport.Width / static_cast<float>(width));
-  const float y = std::min(captured_y, viewport.Height / static_cast<float>(height));
-  if ((x >= 0.99f && y >= 0.99f) || x < 0.05f || y < 0.049996793f) return true;
+  const float x = own ? own_share[0] : std::min(captured_x, viewport.Width / static_cast<float>(width));
+  const float y = own ? own_share[1] : std::min(captured_y, viewport.Height / static_cast<float>(height));
+  if (!own && ((x >= 0.99f && y >= 0.99f) || x < 0.05f || y < 0.049996793f)) return true;
 
   scale_x = x;
   scale_y = y;
@@ -562,6 +567,7 @@ thread_local ID3D11DepthStencilView* saved_dsv = nullptr;
 thread_local UINT saved_rtv_count = 0;
 thread_local bool rt_swapped = false;
 thread_local ID3D11ShaderResourceView* saved_srv = nullptr;
+thread_local Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> saved_flags;
 thread_local bool srv_swapped = false;
 
 bool IsEightBit(DXGI_FORMAT format) {
@@ -791,7 +797,7 @@ bool OnDrawResolve(reshade::api::command_list* cmd_list) {
     srv->Release();
     return true;
   }
-  // Below 100%: the picture went whole through the upscaler; FXAA would read its flags at display pixels (their data is the render
+  // Below 100% after the tone mapper: the picture went whole through the upscaler; FXAA would read its flags at display pixels (their data is the render
   // size's corner) and mix misaligned. Our texture instead of the draw; no copy possible: the draw as ever.
   if (twwarhammer3::taa_dlss::ScaledThisFrame()) {
     ID3D11RenderTargetView* target_view = nullptr;
@@ -807,6 +813,13 @@ bool OnDrawResolve(reshade::api::command_list* cmd_list) {
   saved_srv = srv;  // ref kept until restored
   context->PSSetShaderResources(0, 1, &ours);
   srv_swapped = true;
+  // Below 100% before the tone mapper FXAA runs as at 100%, on the G-buffer's flags at the display's size.
+  context->PSGetShaderResources(1, 1, saved_flags.ReleaseAndGetAddressOf());
+  if (const auto flags = twwarhammer3::taa_dlss::WholeFlags(saved_flags.Get())) {
+    context->PSSetShaderResources(1, 1, flags.GetAddressOf());
+  } else {
+    saved_flags.Reset();
+  }
   return true;
 }
 
@@ -817,6 +830,8 @@ void OnDrawnResolve(reshade::api::command_list* cmd_list) {
   context->PSSetShaderResources(0, 1, &saved_srv);
   if (saved_srv != nullptr) saved_srv->Release();
   saved_srv = nullptr;
+  if (saved_flags) context->PSSetShaderResources(1, 1, saved_flags.GetAddressOf());
+  saved_flags.Reset();
   {
     const std::scoped_lock lock(mutex);
     valid = false;  // frame consumed
@@ -1544,6 +1559,7 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
             twattila::rt_scene::OnTonemapDrawn(cmd_list);          \
             twwarhammer3::taa_dlss::OnTonemapDrawn(cmd_list);      \
             twwarhammer3::taa_dlss::KeepFrame(cmd_list);           \
+            twwarhammer3::taa_dlss::OnTonemapEnd(cmd_list);        \
             aa_target::OnDrawnRestore(cmd_list); },                \
       },                                                           \
   }
@@ -1838,6 +1854,9 @@ void BuildRuntimeData() {
         }
       }
     }
+    const auto whole_share = twwarhammer3::taa_dlss::WholePictureShare();
+    shader_injection.whole_picture_share_x = whole_share[0] < 1.f ? whole_share[0] : 0.f;
+    shader_injection.whole_picture_share_y = whole_share[0] < 1.f ? whole_share[1] : 0.f;
     const bool draw = aa_target::OnDrawTonemap(cmd_list);
     // Before the mod pushes the constants to this draw.
     shader_injection.tonemap_at_render_size = twwarhammer3::taa_dlss::OnTonemapDraw(cmd_list, native, aa_target::rt_swapped, aa_target::data.width, aa_target::data.height) ? 1.f : 0.f;
@@ -1847,7 +1866,7 @@ void BuildRuntimeData() {
   // upscale, and would land on the upscaler's result.
   custom_shaders[0x9D3602F2].on_draw = [](auto* cmd_list) {
     shader_injection.sharpening_term =
-        twwarhammer3::taa_dlss::ScaledThisFrame() ? std::clamp((1.f - twwarhammer3::taa_dlss::RenderShare()) * 1.5f, 0.f, 1.f) : 0.f;
+        twwarhammer3::taa_dlss::UpscaledThisFrame() ? std::clamp((1.f - twwarhammer3::taa_dlss::RenderShare()) * 1.5f, 0.f, 1.f) : 0.f;
     static std::atomic<float> logged_term = -1.f;
     if (rt_sliders.debug_log != 0.f && logged_term.load(std::memory_order_relaxed) != shader_injection.sharpening_term) {
       logged_term.store(shader_injection.sharpening_term, std::memory_order_relaxed);
@@ -2446,7 +2465,7 @@ constexpr std::array<twattila::water_effects::WaterShader, 16> WATER_SHADERS = {
     {.hash = 0x182ADF39, .lighting_slot = 2, .world_input = 2, .refraction_slot = 4, .caustics = false},
 }};
 // The upscaler in place of the game's TAA (taa_dlss.hpp): 0 the game's TAA, 5 DLSS, 6 FSR, 7 XeSS.
-twattila::feature_settings::AaSliders aa_sliders;
+twattila::feature_settings::AaSliders aa_sliders = {.dlss_input = 0.f};
 constexpr std::array<int, 4> AA_METHODS = {0, 5, 6, 7};
 float upscaling_mode_row = 0.f;  // 0 the game's Resolution Scale, 1 to 6 feature_settings::DLSS_MODE_SCALES, 7 Custom
 float below_100_detail_row = 1.f;
@@ -3809,25 +3828,14 @@ void ConfigureAddon() {
                                              .aa_methods = AA_METHODS,
                                              .upscaler_status = twwarhammer3::taa_dlss::Status,
                                              .has_scale_rows = false,
+                                             .has_dlss_input = true,
                                              .has_object_motion = true,
                                              .has_foliage_light = true,
                                              .lights_own_row = true});
-  // Under the page's DLSS Preset row, whose presets it is for; the presets' buttons leave it.
-  const auto preset_row = std::ranges::find(settings, "AntiAliasingDlaaPreset", &renodx::utils::settings::Setting::key);
-  settings.insert(std::next(preset_row), new renodx::utils::settings::Setting{
-                                             .key = "DlssSquareRoot",
-                                             .binding = &twwarhammer3::taa_dlss::dlss_square_root_row,
-                                             .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-                                             .default_value = 0.f,
-                                             .label = "DLSS Square Root (Experimental)",
-                                             .section = twattila::graphics_page::AA_SECTION,
-                                             .tooltip = "Presets L and M, below 100% Ray Reconstruction too: steadier blacks, a little less fine detail. Off: NVIDIA's way.",
-                                             .labels = {"Off", "On"},
-                                             .is_visible = [] { return aa_sliders.method == 5.f; },
-                                         });
   // The page names Reflection Quality "Quality"; here it is untested in game.
   for (auto* setting : settings) {
     if (setting->key == "ssr_quality") setting->label = "Quality (Experimental)";
+    if (setting->key == "AntiAliasingDlssInput") setting->tooltip += "\nBelow 100% only: at 100% it always runs before.";
   }
   twattila::feature_settings::AssignPages(&settings, &current_settings_mode, engine_sections, twattila::graphics_page::Sections());
 
