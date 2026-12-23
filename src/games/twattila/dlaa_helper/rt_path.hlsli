@@ -4026,7 +4026,7 @@ void ReuseTexel(uint2 id) {
   // from the reservoir (in it the sun's bounce outweighed the torches: their samples seldom chosen). Each candidate is a
   // point of its light's sphere (light_size: the helper sets it under Ray Reconstruction and for real torches), and the
   // light, the pick and the shadow ray are all of that point [NV: RTXDI-Library DI\InitialSampling.hlsli:272-284, a point and a
-  // number a candidate; RTXPT PathTracer\PathTracerNEE.hlsli:118-122] [OURS: the game's light stays its shader's, the
+  // number a candidate; RTXPT PathTracer\PathTracerNEE.hlsli:118-122] [OURS OP-034: the game's light stays its shader's, the
   // centre's, as HitTorchLight's]; the ray stops short of its lamp.
   const uint lights_mode = lights_in_bounce & LIGHTS_MODE;
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u && lights_mode != 2u) ? bounce[id].rgb : 0.f;

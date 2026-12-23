@@ -70,7 +70,7 @@ void main(float4 at : SV_Position, out float4 slices[MAX_SLICES] : SV_Target) {
   const uint reached_bits = t_rt_light_mask.Load(int3(pixel, 0));
 
   // The surface as the helper sees it (rt_surface_normal.hlsli, rt_scene.hlsli PlanarOf): a lamp a planar one is turned
-  // away from is not asked here. [OURS: NVIDIA counts such a place as blocked; Ryse lights skin, leaves and
+  // away from is not asked here. [OURS OP-189: NVIDIA counts such a place as blocked; Ryse lights skin, leaves and
   // cloth from behind, so the game's shadow stays.]
   const int2 last = int2(render_size) - 1;
   Neighbours neighbours;
