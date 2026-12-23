@@ -1810,6 +1810,7 @@
 - [x] 12-23 14:4x: R-870: join_1220 1f44cee70 holds all cures so far; the tower wall's shader is still missing Owner: coord.
 - [x] 12-23 14:4x: R-2671: on by default (ATN 12-23); R-2841: ATN leans to ours: same cost as NVIDIA's read-out, one factor; second search first Owner: coord.
 - [x] 12-23 14:5x: R-2841: decided 12-23: ours is the default (.035 off exact rays, NVIDIA's read-out .28); a blind second search follows Owner: coord.
+- [x] 12-23 14:5x: R-2517: built and tested on the card 12-23 (a814e98fc): .92 of the exact picture, 74 of 74 checks; 2.6 to 3.9 ms is too much: three savings first, then ATN's look; R-2888: its test recording exists: the 10,000 archers battle, up to 14,100 puffs; R-1542: the game's log shows the light buffer line the ride asks for; R-2896: also wanted: a river or lake at soldier height and a coast, day, sun Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
