@@ -113,6 +113,7 @@ struct Objects {
   ComPtr<ID3D11DepthStencilState> highest;
   ComPtr<ID3D11BlendState> add;
   ComPtr<ID3D11SamplerState> anisotropic_clamp;
+  ComPtr<ID3D11SamplerState> compare;  // where the water has no shadow map: the shader names one
   ComPtr<ID3D11Buffer> constants;
   ComPtr<ID3D11Buffer> rows;  // the levels' view_projection
   ComPtr<ID3D11Buffer> arguments;
@@ -250,7 +251,11 @@ inline bool MakeObjects(ID3D11Device* device, UINT level_count) {
   make([&] { return device->CreateDepthStencilState(&NO_DEPTH, objects.no_depth.GetAddressOf()); });
   make([&] { return device->CreateDepthStencilState(&HIGHEST, objects.highest.GetAddressOf()); });
   make([&] { return device->CreateBlendState(&ADD, objects.add.GetAddressOf()); });
+  constexpr D3D11_SAMPLER_DESC COMPARE = {.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                          .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                          .ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL};
   make([&] { return device->CreateSamplerState(&ANISOTROPIC, objects.anisotropic_clamp.GetAddressOf()); });
+  make([&] { return device->CreateSamplerState(&COMPARE, objects.compare.GetAddressOf()); });
   constexpr D3D11_BUFFER_DESC CONSTANTS = {.ByteWidth = sizeof(Constants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   constexpr D3D11_BUFFER_DESC ROWS = {.ByteWidth = 64 * MAX_LEVELS, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   constexpr D3D11_BUFFER_DESC ARGUMENTS = {.ByteWidth = 16 * MAX_LEVELS, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
@@ -486,7 +491,7 @@ inline ID3D11ShaderResourceView* DrawWaves(ID3D11DeviceContext* native, const wa
         upload();
         const std::array<ID3D11ShaderResourceView*, 7> views = {bed_depth.Get(),    objects.normal.Get(), objects.waves.Get(), objects.heights.Get(),
                                                                 objects.light.Get(), sun_occlusion,        game_map.Get()};
-        const std::array<ID3D11SamplerState*, 2> samplers = {objects.anisotropic_clamp.Get(), game_sampler.Get()};
+        const std::array<ID3D11SamplerState*, 2> samplers = {objects.anisotropic_clamp.Get(), (game_sampler ? game_sampler : objects.compare).Get()};
         const std::array<ID3D11UnorderedAccessView*, 2> outputs = {objects.bed_light_write.Get(), nullptr};
         native->CSSetShader(objects.bed.Get(), nullptr, 0);
         native->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), KEEP_COUNTS.data());

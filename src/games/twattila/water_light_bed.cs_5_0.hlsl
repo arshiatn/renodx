@@ -22,8 +22,9 @@ cbuffer shadowmap_PS : register(b2) {
 };
 RWTexture2D<float4> bed_light : register(u0);
 
+// A half-size picture's pixel has its middle on a border of texels: a little over it, or its rounding picks a side by the pixel.
 int2 SceneTexel(int2 pixel) {
-  return int2(min((float2(pixel) + 0.5f) * inverse_bed_size * view_texels, view_texels - 1.f));
+  return int2(min((float2(pixel) + 0.5f) * inverse_bed_size * view_texels + 0.01f, view_texels - 1.f));
 }
 
 // xyz: the bed's place from the eye; w: its depth along the view (0: the sky).
