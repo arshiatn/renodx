@@ -12,7 +12,10 @@
 // R1 The frame at 67 % (2572x1446) and 50 % is the frame of the game's own passes at 100 % on that picture with the same nearest
 //    depth and the bloom's levels of that render size: every value within 1 / 1023. With and without the heat haze (both of its shaders), each of the 12 tone mappers, SDR and
 //    HDR, SMAA and FXAA.
-// R2 The scene through an upscaler that changes nothing comes back within 1 step of its own format, 0 and 1e-4 to 60.
+// R2 The scene through an upscaler that changes nothing comes back within 1 step of its own format, 0 and 1e-4 to 60, and what the
+//    half float it is handed over in (DLSS Programming Guide 310.9.16 3.1.2) makes of its light: 2^-24 at the least, 1 / 1024 of it, as
+//    the way back from BT.2020 spreads that. (The first run's bar was the step alone: missed below 0.0027, light of 2.2e-6; the same
+//    numbers come out of a half float's rounding alone, to the last digit.)
 // R3 The adapted exposure after 1 and after 200 frames is the game's at 100 % within 0.1 %, its counts sum to the picture's pixels, for
 //    both of its counting passes.
 // R4 One evaluation a frame, at the first pass that reads the finished scene (the haze, the bright pass, the counts, the tone mapper),
@@ -1020,21 +1023,29 @@ int main(int argc, char** argv) {
     once();
     const auto back = Halves(place::objects.result.Get());
     answer_known();
+    constexpr std::array<double, 3> SPREAD = {2.321, 1.266, 1.238};  // the sizes of the numbers in each row of BT.2020 to BT.709
     std::array<uint32_t, 3> worst = {};
-    double held_from = 0.;  // the brightness above which every value holds the bar
+    std::array<uint32_t, 3> steps = {};
+    double held_from = 0.;  // the brightness above which every value is within a step
     for (size_t index = 0; index < 4096; ++index) {
       const std::array<uint32_t, 3> want = {ramp[index] & 0x7FFu, (ramp[index] >> 11u) & 0x7FFu, ramp[index] >> 22u};
+      const double half_step = std::max(std::exp2(-24.), std::pow(double{FromHalf(static_cast<uint16_t>(want[0] << 4u))}, 2.2) / 1024.);
       for (size_t channel = 0; channel < 3; ++channel) {
         const uint32_t shift = (channel == 2) ? 5u : 4u;
         const double value = FromHalf(back[index][channel]);
         const double exact = FromHalf(static_cast<uint16_t>(want[channel] << shift));
         const double step = FromHalf(static_cast<uint16_t>((want[channel] + 1) << shift)) - exact;
+        const double light = std::pow(exact, 2.2);
+        const double room = half_step * SPREAD[channel];
+        const double rounding = (value > exact) ? std::pow(light + room, 1. / 2.2) - exact : exact - std::pow(std::max(light - room, 0.), 1. / 2.2);
         const auto off = static_cast<uint32_t>(std::ceil(std::abs(value - exact) / step * 1000.));
-        worst[channel] = std::max(worst[channel], off);
+        steps[channel] = std::max(steps[channel], off);
+        worst[channel] = std::max(worst[channel], static_cast<uint32_t>(std::ceil(std::abs(value - exact) / (step + rounding) * 1000.)));
         if (off > 1000) held_from = std::max(held_from, exact);
       }
     }
-    std::printf("R2 the worst is %u, %u and %u thousandths of a step of the scene's format (bar 1000); the last value past it %.6f\n", worst[0], worst[1], worst[2], held_from);
+    std::printf("R2 the worst is %u, %u and %u thousandths of a step and the half float's rounding (bar 1000); of a step alone %u, %u and %u, the last value past one %.6f\n", worst[0], worst[1], worst[2],
+                steps[0], steps[1], steps[2], held_from);
     CHECK("R2", std::ranges::max(worst) <= 1000);
   }
 
