@@ -27,7 +27,7 @@ $mutants = @(
 )
 
 if (-not $NoCompile) {
-  foreach ($entry in @('main', 'finish')) {
+  foreach ($entry in @('main', 'mark', 'finish')) {
     $name = if ($entry -eq 'main') { 'scene' } else { $entry }
     & (Join-Path $Bin 'fxc.exe') /nologo /O3 /WX /T cs_5_0 /E $entry /I "$Nrd\Shaders" /Fo "$testBuild\$name.cso" "$PSScriptRoot\scene.hlsl" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "$name failed" }

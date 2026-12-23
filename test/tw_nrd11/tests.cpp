@@ -4,9 +4,13 @@
  */
 
 // NVIDIA's NRD inside the add-on (nrd_d3d11.hpp, class Nrd11) on a D3D11 device of feature level 11_0 alone, over scene.hlsl's picture
-// (one ray a pixel). Bars set before the first run.
+// (one ray a pixel). Bars set before the first run, but for the two marked CHANGED.
 // D1 REBLUR_DIFFUSE_SH, REBLUR_SPECULAR and REBLUR_SPECULAR_SH, 64 frames with a reset at frame 20, 640 x 360 and 3840 x 2160: no message
-//    of the debug layer, no pass over 8 write views, only the stabilization needs a typed read, every number finite, not black.
+//    of the debug layer, no pass over 8 write views, every number finite, not black.
+//    CHANGED after the first run (12-23): one message is counted by itself, NRD's own: REBLUR_TemporalAccumulation.cs.hlsl:269 gathers
+//    from its R16_UINT history, which D3D11 lists for no UINT format (D3D11.3 functional spec 19.1.4, the format list's "Shader gather4")
+//    and D3D12 does. The release runtime passes it to the driver; D2 is the proof that this card reads it right. And the validation pass,
+//    never dispatched here, has a typed read too: which shaders do is said, what is made without the option is D6's.
 // D2 the proof: the same picture through Nrd12 (helper.cpp: D3D12, the helper's own library) and through Nrd11, 32 frames of 16.66 ms, three
 //    cameras (still; moving, no texture of motion; moving, a walker and his motion): mean luminance within 1 %, 99 % of the pixels within
 //    5 % (of the pixel or of the picture's mean, the larger), after frame 3 and after frame 31. NRD's DXIL shaders use quads, its DXBC ones
@@ -21,6 +25,8 @@
 //    before.
 // D8 a rect of 2227 x 1253 in 3840 x 2160, then the whole, without a reset; beside the rect the inputs and the outputs hold a loud light:
 //    every output pixel as with black there, and beside the rect nothing written.
+//    CHANGED after the first runs: judged where a surface is. NRD writes nothing where the sky is (its passes return there), so the light
+//    the test itself put into the output stayed in those pixels. And it is put beside the rect alone, no longer into the whole output.
 // T  a report for a quiet card (part t alone): ms of a Run on each side at 1920 x 1080 and 3840 x 2160.
 // tests.exe <folder of scene.cso, finish.cso, helper.dll> <parts, such as 123678 or t> [small: D2 at 640 x 360 alone]
 #include <windows.h>
@@ -82,6 +88,8 @@ using scene::Play;
 using scene::Signal;
 using twattila::Nrd11;
 
+extern "C" __declspec(dllexport) const char* const NAME = "NRD on Direct3D 11 test";
+
 namespace {
 
 constexpr DXGI_FORMAT SIGNAL_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -108,19 +116,26 @@ struct Card {
   ComPtr<ID3D11DeviceContext> context;
   ComPtr<ID3D11InfoQueue> messages;
   ComPtr<ID3D11ComputeShader> scene;
+  ComPtr<ID3D11ComputeShader> mark;
   ComPtr<ID3D11Buffer> constants;
 
-  // Messages of the debug layer but for the plain information, printed (the first ones) and taken off.
+  // Messages of the debug layer but for the plain information and NRD's own gather (D1), printed (the first ones) and taken off.
   size_t Messages() const {
     size_t count = 0;
+    size_t gathers = 0;
     for (UINT64 index = 0; messages && index < messages->GetNumStoredMessages(); ++index) {
       SIZE_T bytes = 0;
       messages->GetMessage(index, nullptr, &bytes);
       std::vector<uint8_t> data(bytes);
       auto* const message = reinterpret_cast<D3D11_MESSAGE*>(data.data());
       if (FAILED(messages->GetMessage(index, message, &bytes)) || message->Severity == D3D11_MESSAGE_SEVERITY_INFO) continue;
+      if (message->ID == D3D11_MESSAGE_ID_DEVICE_DRAW_RESOURCE_FORMAT_GATHER_UNSUPPORTED && std::strstr(message->pDescription, "(R16_UINT)") != nullptr) {
+        ++gathers;
+        continue;
+      }
       if (++count <= 5) std::printf("  debug layer: %s\n", message->pDescription);
     }
+    if (gathers != 0) std::printf("  debug layer, NRD's own: %zu gathers from its R16_UINT history\n", gathers);
     if (messages) messages->ClearStoredMessages();
     return count;
   }
@@ -130,13 +145,16 @@ std::optional<Card> MakeCard(bool debug) {
   Card card;
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;  // the Total War games' own
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
-  std::ifstream file(folder + "\\scene.cso", std::ios::binary);
-  const std::vector<char> code(std::istreambuf_iterator<char>(file), {});
+  const auto shader = [&](const char* name, ComPtr<ID3D11ComputeShader>* made) {
+    std::ifstream file(folder + "\\" + name + ".cso", std::ios::binary);
+    const std::vector<char> code(std::istreambuf_iterator<char>(file), {});
+    return SUCCEEDED(card.device->CreateComputeShader(code.data(), code.size(), nullptr, made->GetAddressOf()));
+  };
   const D3D11_BUFFER_DESC constants = {.ByteWidth = sizeof(scene::Constants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   if (!adapter
       || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, debug ? D3D11_CREATE_DEVICE_DEBUG : 0, &LEVEL, 1, D3D11_SDK_VERSION, card.device.GetAddressOf(),
                                   nullptr, card.context.GetAddressOf()))
-      || FAILED(card.device->CreateComputeShader(code.data(), code.size(), nullptr, card.scene.GetAddressOf()))
+      || !shader("scene", &card.scene) || !shader("mark", &card.mark)
       || FAILED(card.device->CreateBuffer(&constants, nullptr, card.constants.GetAddressOf())) || (debug && FAILED(card.device.As(&card.messages)))) {
     return std::nullopt;
   }
@@ -199,8 +217,9 @@ bool RunFrame(const Card& card, Denoiser* denoiser, const Play& play, uint32_t f
                            scene::Settings(play.signal, denoiser->nrd.FramesSinceReset(frame, restart)), error);
 }
 
-// A texture's RGBA16F.
-std::vector<uint16_t> ReadBack(const Card& card, ID3D11View* view) {
+// A texture's values, `CHANNELS` of them a pixel.
+template <typename Value = uint16_t, size_t CHANNELS = 4>
+std::vector<Value> ReadBack(const Card& card, ID3D11View* view) {
   ComPtr<ID3D11Resource> resource;
   view->GetResource(resource.GetAddressOf());
   ComPtr<ID3D11Texture2D> texture;
@@ -215,9 +234,9 @@ std::vector<uint16_t> ReadBack(const Card& card, ID3D11View* view) {
   if (FAILED(card.device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return {};
   card.context->CopyResource(staging.Get(), texture.Get());
   if (FAILED(card.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
-  std::vector<uint16_t> pixels(size_t{desc.Width} * desc.Height * 4);
+  std::vector<Value> pixels(size_t{desc.Width} * desc.Height * CHANNELS);
   for (size_t y = 0; y < desc.Height; ++y) {
-    std::memcpy(pixels.data() + (y * desc.Width * 4), static_cast<const uint8_t*>(mapped.pData) + (y * mapped.RowPitch), size_t{desc.Width} * 8);
+    std::memcpy(pixels.data() + (y * desc.Width * CHANNELS), static_cast<const uint8_t*>(mapped.pData) + (y * mapped.RowPitch), desc.Width * CHANNELS * sizeof(Value));
   }
   card.context->Unmap(staging.Get(), 0);
   return pixels;
@@ -232,19 +251,24 @@ struct Difference {
   size_t not_finite = 0;   // in either, any channel
 };
 
-// Two outputs over `rect` of a texture `width` wide: the first channel is NRD's luminance (YCoCg).
-Difference Compare(const uint16_t* a, const uint16_t* b, uint32_t width, const std::array<uint32_t, 2>& rect) {
+// Two outputs over `rect` of a texture `width` wide: the first channel is NRD's luminance (YCoCg). With `view_z` the surfaces alone.
+Difference Compare(const uint16_t* a, const uint16_t* b, uint32_t width, const std::array<uint32_t, 2>& rect, const float* view_z = nullptr) {
   Difference made;
   const auto row_of = [&](const uint16_t* pixels, size_t y, std::vector<float>* row) {
     DirectX::PackedVector::XMConvertHalfToFloatStream(row->data(), sizeof(float), pixels + (y * width * 4), sizeof(uint16_t), row->size());
   };
   std::vector<float> row_a(size_t{rect[0]} * 4);
   std::vector<float> row_b(size_t{rect[0]} * 4);
-  const double count = static_cast<double>(rect[0]) * rect[1];
+  const auto judged = [&](size_t x, size_t y) { return view_z == nullptr || view_z[(y * width) + x] < twattila::NRD_DENOISING_RANGE; };
+  double count = 0.0;
+  for (size_t y = 0; y < rect[1]; ++y) {
+    for (size_t x = 0; x < rect[0]; ++x) count += judged(x, y) ? 1.0 : 0.0;
+  }
   for (size_t y = 0; y < rect[1]; ++y) {
     row_of(a, y, &row_a);
     row_of(b, y, &row_b);
     for (size_t x = 0; x < row_a.size(); ++x) {
+      if (!judged(x / 4, y)) continue;
       made.not_finite += (std::isfinite(row_a[x]) && std::isfinite(row_b[x])) ? 0 : 1;
       if ((x % 4) != 0) continue;
       made.mean += row_a[x] / count;
@@ -256,6 +280,7 @@ Difference Compare(const uint16_t* a, const uint16_t* b, uint32_t width, const s
     row_of(a, y, &row_a);
     row_of(b, y, &row_b);
     for (size_t x = 0; x < row_a.size(); x += 4) {
+      if (!judged(x / 4, y)) continue;
       const double bar = 0.05 * std::max(std::abs(double{row_b[x]}), made.mean_other);
       made.beyond += (std::abs(double{row_a[x]} - double{row_b[x]}) <= bar) ? 0 : 1;
     }
@@ -300,9 +325,9 @@ void D1() {
       most_writes = std::max(most_writes, writes);
       if (NeedsTypedReads(pipeline.computeShaderDXBC.bytecode)) typed.insert(pipeline.shaderIdentifier);
     }
-    const bool only_stabilization = std::ranges::all_of(typed, [](const std::string& shader) { return shader.find("TemporalStabilization") != std::string::npos; });
-    Judge("D1 " + name + " needs", most_writes <= 8 && only_stabilization && !typed.empty(),
-          Text("%u shaders, at most %u write views, %zu with typed reads (the stabilization alone: %s)", desc.pipelinesNum, most_writes, typed.size(), only_stabilization ? "yes" : "no"));
+    std::string typed_names;
+    for (const std::string& shader : typed) typed_names += " " + shader.substr(0, shader.find('.'));
+    Judge("D1 " + name + " needs", most_writes <= 8, Text("%u shaders, at most %u write views, typed reads:", desc.pipelinesNum, most_writes) + typed_names);
     nrd::DestroyInstance(*instance);
     for (const auto& size : {SMALL, LARGE}) {
       const Play play = {.signal = static_cast<Signal>(index), .textures = size, .moves = true, .screen_motion = true, .frames = 64};
@@ -684,6 +709,7 @@ void D8() {
   for (size_t index = 0; index < scene::DENOISERS.size(); ++index) {
     const Play play = {.signal = static_cast<Signal>(index), .textures = LARGE, .moves = true, .screen_motion = true, .frames = 20};
     std::array<std::vector<std::vector<uint16_t>>, 2> pictures;
+    std::array<std::vector<float>, JUDGED.size()> view_z;
     for (const bool loud : {false, true}) {
       Denoiser denoiser;
       std::string error;
@@ -692,17 +718,22 @@ void D8() {
         const std::array<uint32_t, 2>& rect = (frame < GROWS) ? PART : LARGE;
         const float beside = loud ? LOUD : 0.f;
         DrawScene(*card, denoiser, play, frame, rect, beside);
-        const std::array<float, 4> colour = {beside, beside, beside, beside};
-        for (const Nrd11::Texture* output : denoiser.outputs) {
-          if (output != nullptr) card->context->ClearUnorderedAccessViewFloat(output->write.Get(), colour.data());
-        }
+        std::array<ID3D11UnorderedAccessView*, 2> marked = {denoiser.outputs[0]->write.Get(), (denoiser.outputs[1] != nullptr) ? denoiser.outputs[1]->write.Get() : nullptr};
+        card->context->CSSetShader(card->mark.Get(), nullptr, 0);  // DrawScene's constants
+        card->context->CSSetUnorderedAccessViews(3, static_cast<UINT>(marked.size()), marked.data(), nullptr);
+        card->context->Dispatch((LARGE[0] + 7) / 8, (LARGE[1] + 7) / 8, 1);
+        marked = {};
+        card->context->CSSetUnorderedAccessViews(3, static_cast<UINT>(marked.size()), marked.data(), nullptr);
         if (!RunFrame(*card, &denoiser, play, frame, false, rect, (frame <= GROWS) ? PART : LARGE, &error)) return Judge("D8", false, "did not run " + error);
-        if (std::ranges::find(JUDGED, frame) != JUDGED.end()) pictures[loud ? 1 : 0].push_back(ReadBack(*card, denoiser.outputs[0]->read.Get()));
+        const auto judged = std::ranges::find(JUDGED, frame);
+        if (judged == JUDGED.end()) continue;
+        pictures[loud ? 1 : 0].push_back(ReadBack(*card, denoiser.outputs[0]->read.Get()));
+        view_z[static_cast<size_t>(judged - JUDGED.begin())] = ReadBack<float, 1>(*card, denoiser.inputs[0]->read.Get());
       }
     }
     for (size_t at = 0; at < JUDGED.size(); ++at) {
       const std::array<uint32_t, 2>& rect = (JUDGED[at] < GROWS) ? PART : LARGE;
-      const Difference seen = Compare(pictures[1][at].data(), pictures[0][at].data(), LARGE[0], rect);
+      const Difference seen = Compare(pictures[1][at].data(), pictures[0][at].data(), LARGE[0], rect, view_z[at].data());
       Judge(Text("D8 %s, frame %u, %ux%u", scene::SIGNAL_NAMES[index], JUDGED[at], rect[0], rect[1]), seen.beyond == 0 && seen.not_finite == 0 && seen.mean > 0.01 && seen.largest < 100.0,
             Text("%zu pixels differ from black beside the rect, brightest %.2f, mean %.4f / %.4f", seen.beyond, seen.largest, seen.mean, seen.mean_other));
     }

@@ -170,6 +170,14 @@ void main(uint3 id : SV_DispatchThreadID) {
   signal_1[id.xy] = second;
 }
 
+// `fill` beside the rect of the denoiser's outputs, bound as the signals.
+[numthreads(8, 8, 1)]
+void mark(uint3 id : SV_DispatchThreadID) {
+  if (all(id.xy < rect) || any(id.xy >= textures)) return;
+  signal_0[id.xy] = fill;
+  signal_1[id.xy] = fill;
+}
+
 // Nrd12 wants a finishing pass (its caller's): none here.
 [numthreads(8, 8, 1)]
 void finish() {}
