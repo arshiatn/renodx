@@ -78,9 +78,9 @@ struct Built {
 
 namespace internal {
 
-// AMD's 0.015 metres is for a room; [OURS] what leaves the least holes and streaks in Attila's recorded frames
-// (tw_sssr_hits --g1, 100 % and 50 %).
-constexpr float THICKNESS = 0.25f;
+// Metres. [OURS OP-253: AMD's sample's 0.015 is for a room; of 0.015 to 2 this left the least holes and streaks in six of
+// Attila's recorded views (tw_sssr_hits --whole)]
+constexpr float THICKNESS = 2.f;
 constexpr UINT LEVELS = 7;     // the march goes no higher [ffx_sssr_intersect.h SSSR_DEPTH_HIERARCHY_MAX_MIP 6]
 constexpr UINT NOISE = 128;    // texels a side
 constexpr UINT TILE = 8;       // pixels a side

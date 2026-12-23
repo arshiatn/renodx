@@ -21,7 +21,8 @@
 //    the device; a camera cut: the histories empty.
 // P6 Ray Reconstruction's distance on a mirror: within 0.5 % of the true length on 99 % of the hits 20 to 60 m away; 1 and 0.05
 //    units a metre.
-// Must fail (one): P1 with the march's valid_hit as Attila's older one has it (a ray whose steps end counts as none).
+// Must fail, each printed as "arm": P1 with the march's valid_hit as Attila's older one has it (a ray whose steps end counts as
+// none); P1 with a wrong wire: the campaign map's units told as metres.
 // tests.exe <repo root> <the SDK's ffx_sssr_intersect.h> <the 1.3 sample's Common.hlsl> <the game's .cso folder> [time]
 // time: no bar; the GPU time of each pass and the memory (a report, beside whatever else runs).
 #include "../tw_ssr_nvidia/pass.hpp"
@@ -276,14 +277,16 @@ struct MarchCell {
   float quality = 1.f;
 };
 
-// Ours and AMD's over the pass's own inputs, into 32 bits. `planted`: ours with the older valid_hit.
-void TestMarch(const MarchCell& cell, bool planted) {
+enum class Planted { NONE, VALID_HIT, UNITS };
+
+// Ours and AMD's over the pass's own inputs, into 32 bits. `planted`: ours with the older valid_hit, or told 1 unit a metre.
+void TestMarch(const MarchCell& cell, Planted planted) {
   static const auto OURS = Compute(__ssr_amd_intersect.data(), __ssr_amd_intersect.size());
   static const auto AMDS = Amd(0, true);
   static const auto AMDS_STRICT = Amd(0, false);
   static const auto SKIES = SixSkies();
   auto ours = OURS;
-  if (planted) {
+  if (planted == Planted::VALID_HIT) {
     const auto bytes = ReadFile(repo_root + "/src/games/twattila/ffx_sssr/ffx_sssr_intersect.h");
     std::string text(bytes.begin(), bytes.end());
     const std::string line = "valid_hit = (i <= max_traversal_intersections);";
@@ -315,7 +318,9 @@ void TestMarch(const MarchCell& cell, bool planted) {
     Dispatch(shader, constants, views, {Out(light), Out(length)}, size[0], size[1]);
     return Result{Read<std::array<float, 4>>(light.view.Get()), Read<std::array<float, 2>>(length.view.Get())};
   };
-  const Result mine = run(ours.Get(), {scene.camera.Get(), objects.settings.Get(), lighting.Get(), pass.constants.Get()});
+  const auto wrong_units = Constants(amd::internal::ShaderSettings{.view_size = cell.shot.view, .size = size, .buffers_scale = cell.half_size ? 0.5f : 1.f,
+                                                                   .steps = nv::internal::runtime.steps, .samples_per_quad = cell.rays, .denoise = 1});
+  const Result mine = run(ours.Get(), {scene.camera.Get(), (planted == Planted::UNITS) ? wrong_units.Get() : objects.settings.Get(), lighting.Get(), pass.constants.Get()});
   const Result amds = run(AMDS.Get(), {amd_constants.Get()});
   const Result strict = run(AMDS_STRICT.Get(), {amd_constants.Get()});
   size_t lit = 0;
@@ -338,13 +343,13 @@ void TestMarch(const MarchCell& cell, bool planted) {
   const size_t self = different(strict, amds);
   const std::string text = std::format("P1 {} at roughness {}, {} size, {} rays a quad, {} units a metre, {} steps{}: {} of {} lit pixels differ from AMD's ({:.4f} %), {} ({:.4f} %) of AMD's own without the optimizer; {:.1f} % met something",
                                        cell.shot.name, cell.shot.roughness, cell.half_size ? "half" : "full", cell.rays, cell.units, nv::internal::runtime.steps,
-                                       planted ? ", the older valid_hit" : "", other, lit, 100. * other / std::max<size_t>(lit, 1), self, 100. * self / std::max<size_t>(lit, 1), 100. * met / amds.light.size());
+                                       (planted == Planted::NONE) ? "" : ((planted == Planted::UNITS) ? ", told 1 unit a metre" : ", the older valid_hit"), other, lit, 100. * other / std::max<size_t>(lit, 1), self, 100. * self / std::max<size_t>(lit, 1), 100. * met / amds.light.size());
   if (met < amds.light.size() / 100) {
     std::printf("VOID %s\n", text.c_str());
     ++failures;
     return;
   }
-  Bar(static_cast<double>(other) <= 1.1 * self, planted, text);
+  Bar(static_cast<double>(other) <= 1.1 * self, planted != Planted::NONE, text);
 }
 
 // Which pixels trace, by the rule.
@@ -934,8 +939,9 @@ int main(int argc, char** argv) {
       {.shot = {.name = "campaign", .roughness = 0.35f}, .units = 0.05f},
       {.shot = {.name = "few steps", .roughness = 0.35f}, .quality = 0.25f},
   }};
-  for (const auto& cell : cells) TestMarch(cell, false);
-  TestMarch(cells.back(), true);
+  for (const auto& cell : cells) TestMarch(cell, Planted::NONE);
+  TestMarch(cells.back(), Planted::VALID_HIT);
+  TestMarch(cells[cells.size() - 2], Planted::UNITS);
   TestClassify({.shot = {.name = "city", .view = {3837, 2155}, .roughness = 0.35f}, .rays = 1});
   TestClassify({.shot = {.name = "city", .roughness = 0.35f}, .half_size = true, .rays = 2});
   TestClassify({.shot = {.name = "city", .roughness = 0.35f}, .rays = 4});
