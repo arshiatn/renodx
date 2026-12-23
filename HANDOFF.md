@@ -1716,6 +1716,7 @@
 - [x] 12-23 09:2x: R-2813: built 12-23 (smoke_map_1223b dd4752d14): 0.016 off the rays in the burning siege, before 0.122; 0.19 ms at 4K; being read Owner: coord.
 - [x] 12-23 09:3x: R-2873: design + brief ready 12-23 (sea_motion), two readers; Thrones, Rome 2, Pharaoh, Troy, WH1 and WH2 list their old oceans as wind too: look with their ports Owner: coord.
 - [x] 12-23 09:3x: R-2813: read 12-23: yes with two small changes (no counting each frame, NVIDIA's notice for the sample code); merge ordered Owner: coord.
+- [x] 12-23 09:4x: R-1623: read 12-23: would have crashed in the first 3D frame (never merged, never installed); cure + a test row that catches it under way Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
