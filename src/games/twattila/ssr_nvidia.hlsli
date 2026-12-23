@@ -1,0 +1,38 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// NVIDIA's screen-space reflections in Attila (ssr_nvidia.hpp, R-2815), after the method of her RTXPT's intro sample (1.9.0,
+// Rtxpt/Shaders/IntroSample/SSRPasses.hlsl:343-667, DeferredLightingCombine.hlsl:82-91): one ray a pixel over a depth
+// pyramid (ssr_nvidia.cs), its light and confidence in a chain of blurs (ssr_nvidia_blur.cs), of which the roughness picks
+// the level (SsrNvidiaChain, in the game's second blur). No history, no denoiser.
+#ifndef SRC_GAMES_TWATTILA_SSR_NVIDIA_HLSLI_
+#define SRC_GAMES_TWATTILA_SSR_NVIDIA_HLSLI_
+
+// Whether the G-buffer's third target (`material`: its w) marks water.
+bool SsrNvidiaWater(float material) {
+  return ((uint)floor(material * 255.f + 0.5f) & 4u) != 0u;
+}
+
+// Water's gloss is no roughness: the game writes one constant on all of it. Its roughness: what Ray Reconstruction's guide
+// gives it (aa_rr_guides.cs).
+static const float SSR_NVIDIA_WATER_ROUGHNESS = 0.0300061f;
+
+// A surface's roughness from its gloss.
+float SsrNvidiaRoughness(float gloss, float material) {
+  return SsrNvidiaWater(material) ? SSR_NVIDIA_WATER_ROUGHNESS : (1.f - gloss);
+}
+
+// The chain (ssr_nvidia.hpp binds it at the game's second blur): light, and its confidence in a.
+Texture2D<float4> t_ssr_chain : register(t49);
+SamplerState s_ssr_chain : register(s8);  // linear, between the levels too, clamped
+
+// The chain's light at `uv` of the view, blurred as wide as `roughness` asks: level roughness x `last_level`, the full-size
+// view's last one [NV: DeferredLightingCombine.hlsl:86, IntroSample.cpp:1166]. `half_size`: the chain begins at half size, so
+// its levels are one lower.
+float4 SsrNvidiaChain(float2 uv, float roughness, uint last_level, bool half_size) {
+  return t_ssr_chain.SampleLevel(s_ssr_chain, uv, max(roughness * last_level - (half_size ? 1.f : 0.f), 0.f));
+}
+
+#endif  // SRC_GAMES_TWATTILA_SSR_NVIDIA_HLSLI_
