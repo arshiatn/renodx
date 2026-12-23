@@ -164,7 +164,8 @@ $table = [ordered]@{
   # tenth of the depth's range (g_dof_tilt_shift_angles, in pixels x half the picture), both depth buffers and the far cut-off on and
   # Shogun2CS's focal info, the heat haze under a pixel (more reads past the picture's edge: 0 in the game, the edge's texel here, on purpose); doffocus00 with eight focus points, a cross of five pixels, no reset and no average with the frame before (every
   # group of the test's full-screen dispatch writes the one focal info).
-  'WH3PS'       = @{ Folder = 'twwarhammer3'; Dump = 'dump_shader_twwarhammer3_pack\cso'; Shaders = '^(sky00|dofcoc00|doffocus00|dof00|dofbg00)_'; Target = 'float'
+  # dof00 and dofbg00 take the mean of the game's random taps: test/tw_wh3_dof.
+  'WH3PS'       = @{ Folder = 'twwarhammer3'; Dump = 'dump_shader_twwarhammer3_pack\cso'; Shaders = '^(sky00|dofcoc00|doffocus00)_'; Target = 'float'
                      Settings = 'dof=1'
                      Registers = @{ '^sky00_' = 'cb_environment[5]=13131.5'
                                     '^dofcoc00_' = 'camera[26]=1,0,0,0;camera[27]=0,1,0,0;camera[28]=0,0,1,0;camera[29]=0,0,0,1;Depth_of_field_cb[3]=0.0002,0.0003,u8;Depth_of_field_cb[36]=0.1,u0,0.02,u1;Depth_of_field_cb[37]=u1'
