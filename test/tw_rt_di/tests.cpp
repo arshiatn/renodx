@@ -2692,11 +2692,14 @@ int main(int argc, char** argv) {
     constexpr const wchar_t* TORCH_BITS = L"rt_lights.cs_6_5.hlsl";
     const Shader bits_shader = {.file = TORCH_BITS, .defines = {}};
     const std::vector<uint32_t> unwritten(size_t{WIDTH} * MASK_ROWS, 0u);
-    // The bit of `lamp` in a pixel's word by its tile's list; -1: not listed.
+    // The bit of `lamp` in a pixel's word by its tile's list; one a list with room leaves out is lit in the game (1); -1: left out of a
+    // full list.
     const auto bit_of = [&](const std::vector<uint32_t>& words, uint32_t x, uint32_t y, uint32_t lamp) {
       for (uint32_t slot = 0; slot < 32; ++slot) {
         const uint32_t word = words[(size_t{HEIGHT + ((y / TILE) * 2) + (slot >> 4)} * WIDTH) + ((x / TILE) * 4) + ((slot >> 2) & 3)];
-        if (((word >> ((slot & 3) * 8)) & 0xFFu) == lamp) return static_cast<int>((words[(size_t{y} * WIDTH) + x] >> slot) & 1u);
+        const uint32_t listed = (word >> ((slot & 3) * 8)) & 0xFFu;
+        if (listed == lamp) return static_cast<int>((words[(size_t{y} * WIDTH) + x] >> slot) & 1u);
+        if (listed == 0xFFu) return 1;
       }
       return -1;
     };
@@ -2729,7 +2732,7 @@ int main(int argc, char** argv) {
       fill(positions_texture.Get(), flat.data(), 16);
       CHECK(execute());
       struct Bits {
-        size_t under = 0, under_wrong = 0;  // torches under the floor, asked at its pixels: dark
+        size_t under = 0, under_wrong = 0;  // torches under the floor, whose ray meets it: dark
         size_t open = 0, open_wrong = 0;    // the same where nothing stands between: lit
         size_t over = 0, over_wrong = 0;    // torches over it: the wall's shadow
         size_t tiles = 0, lists_wrong = 0;  // tiles whose list is not its torches over the plane, then those under it
@@ -2781,16 +2784,20 @@ int main(int argc, char** argv) {
         for (uint32_t y = 3; y < HEIGHT; y += 7) {
           for (uint32_t x = 3; x < WIDTH; x += 7) {
             const Float4& at = flat[(size_t{y} * WIDTH) + x];
-            if (std::abs(at[0] - FLOOR_END) < 0.05f) continue;
+            const float lifted = 0.0029994224f + (at[3] * 0.001f);  // rt_scene.hlsli SurfaceOffset: where the ray starts over the plane
             for (uint32_t torch = 0; torch < TORCHES; ++torch) {
               const float distance = away(lights[torch], at);
               const int walled = behind_wall(at, lights[torch], WALL);
               const int bit = bit_of(words, x, y, torch);
-              if (bit < 0 || walled == 2 || distance > lights[torch][3] - 0.02f) continue;
+              // A ray ends 0.5 m before its lamp (rt_scene.hlsli): nearer ones tell nothing.
+              if (bit < 0 || walled == 2 || distance > lights[torch][3] - 0.02f || distance < 0.6f) continue;
+              const float floor_met = at[0] + ((lights[torch][0] - at[0]) * lifted / (lifted - lights[torch][1]));
               if (lights[torch][1] > 0.f) {
                 ++found->over;
                 found->over_wrong += (bit == 1 - walled) ? 0 : 1;
-              } else if (at[0] < FLOOR_END) {
+              } else if (std::abs(floor_met - FLOOR_END) < 0.05f) {
+                continue;
+              } else if (floor_met < FLOOR_END) {
                 ++found->under;
                 found->under_wrong += (bit == 0) ? 0 : 1;
               } else {
