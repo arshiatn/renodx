@@ -212,7 +212,7 @@ struct Settings {
   // River Mirror in Rays (Experimental; bridge RT_SCENE_RIVER_REAL_WATER): battle rivers and lakes at a ray's hit mirror as
   // real water, not as the game's material.
   bool river_real_water = false;
-  // Path Tracing SER (Experimental): the paths' and reflections' rays with DXR 1.2's shader execution reordering.
+  // Path Tracing SER (Experimental): the paths' rays with DXR 1.2's shader execution reordering.
   bool path_ser = false;
   // SHaRC Radiance Cache (Experimental, with Path Tracing): NVIDIA's SHaRC for what the screen does not know.
   bool sharc = false;
@@ -6020,7 +6020,6 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  | (runtime.settings.specular_occlusion ? dlaa_bridge::RT_SPECULAR_OCCLUSION : 0u)
                  | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_REFLECTIONS_RAW : 0u)
                  | (dlaa_bridge::bridge.nrd_ask_reflections ? dlaa_bridge::RT_PATH_NRD : 0u)
-                 | (runtime.settings.path_ser ? dlaa_bridge::RT_PATH_SER : 0u)
                  | (runtime.settings.reflection_reuse ? dlaa_bridge::RT_REFLECTIONS_REUSE : 0u)
                  | (runtime.settings.reflection_own ? dlaa_bridge::RT_REFLECTIONS_OWN : 0u)
                  | (runtime.settings.water_steady ? dlaa_bridge::RT_REFLECTIONS_STEADY : 0u)

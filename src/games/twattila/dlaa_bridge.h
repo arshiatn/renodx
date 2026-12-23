@@ -376,7 +376,7 @@ constexpr uint32_t RT_PATH_AMBIENT = 64;
 // light (dlaa_helper rt_d3d12.hpp PATH_KEEP_LIGHT, its `path_ambient_frame_ + 2 >= frame`: test/tw_bounce_kept pins
 // that literal to this). The add-on's kept Light Bounce ends within it (rt_core.hpp PATHS_KEPT_FRAMES).
 constexpr uint32_t PATH_KEEP_LIGHT_FRAMES = 2;
-// Path Tracing SER (v18, with the paths or the reflections): DXR 1.2's shader execution reordering for their rays.
+// Path Tracing SER (v18, with the paths): DXR 1.2's shader execution reordering for their rays.
 constexpr uint32_t RT_PATH_SER = 128;
 // SHaRC Radiance Cache (v18, with the paths): NVIDIA's SHaRC in place of the helper's own world radiance cache for what
 // the screen does not know. A reflections request's too (this year's helpers before it ignore it there): they read what the paths filled.
