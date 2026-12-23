@@ -159,6 +159,34 @@ int wmain(int argc, wchar_t** argv) {
                          "sound guard range, a step pieces range or the grass draw's hashed code");
     std::printf("  sqrt sites: %zu calls, %zu tail jumps\n", SQRT_CALLS.size(), SQRT_TAIL_JUMPS.size());
   }
+  // The camera cut row's facts (hooks.hpp CameraChangeEntry), read from the game's file: the bytes at each place the hook
+  // stands on.
+  {
+    const auto holds = [&](uint32_t address, std::initializer_list<uint8_t> bytes) {
+      return std::equal(bytes.begin(), bytes.end(), at(address));
+    };
+    Expect(SITES[LABEL_CAMERA_CHANGE_ENTRY].address == 0xb6c190 && word_at(0x383cde0 + 0x2f8) == 0xb6c190,
+           "camera cut, K1: the site is the update in the change object's own table");
+    // cmp byte [rbx + 0x16c], 0; je +7; xor eax, eax; jmp to the end; the stop: mov byte [rdi + 0x16c], 1; ret.
+    Expect(holds(0xb6c1eb, {0x80, 0xbb, 0x6c, 0x01, 0x00, 0x00, 0x00, 0x74, 0x07, 0x31, 0xc0, 0xe9})
+               && 0xb6c1f6 + 5 + word_at(0xb6c1f7) == 0xb6c95f
+               && holds(0xbad300, {0xc6, 0x87, 0x6c, 0x01, 0x00, 0x00, 0x01, 0xc3}) && CAMERA_CHANGE_STOPPED == 0x16c,
+           "camera cut, K2: a stopped object answers no before it moves");
+    // mov eax, [rbx + 0x1d8]; test eax, eax. The time: 0 from the constructor, added to at the end, below the duration
+    // = still running (seta al).
+    Expect(holds(0xb6c217, {0x8b, 0x83, 0xd8, 0x01, 0x00, 0x00, 0x85, 0xc0}) && CAMERA_CHANGE_METHOD == 0x1d8
+               && holds(0xb6ba7d, {0xc7, 0x83, 0xe0, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00})
+               && holds(0xb6c941, {0xf3, 0x0f, 0x58, 0x83, 0xe0, 0x01, 0x00, 0x00, 0xf3, 0x0f, 0x11, 0x83, 0xe0, 0x01, 0x00, 0x00})
+               && holds(0xb6c951, {0xf3, 0x0f, 0x10, 0x8b, 0xdc, 0x01, 0x00, 0x00, 0x0f, 0x2e, 0xc8, 0x0f, 0x97, 0xc0})
+               && CAMERA_CHANGE_TIME == 0x1e0,
+           "camera cut, K3: the method, and a time that is 0 before the first update alone");
+    // movss [rbx + 0x1c], xmm0; the caller: call [rax + 0x2f8]; test al, al; jne past the target camera's taking.
+    Expect(holds(0xb6c911, {0xf3, 0x0f, 0x11, 0x43, 0x1c}) && holds(0xb6c8f0, {0xf3, 0x0f, 0x10, 0x43, 0x10})
+               && CAMERA_CHANGE_PLACE == 0x10 && CAMERA_CHANGE_TARGET == 0x1c
+               && holds(0xb82784, {0xff, 0x90, 0xf8, 0x02, 0x00, 0x00, 0x84, 0xc0, 0x0f, 0x85})
+               && 0xb8278c + 6 + word_at(0xb8278e) == 0xb82851,
+           "camera cut, K4: the place and the target, and a caller that takes the target camera after a no");
+  }
   // The formation sort row's facts (formation_sort.hpp), read from the game's file.
   {
     const uint32_t entry = SITES[LABEL_FORMATION_SORT_ENTRY].address;
