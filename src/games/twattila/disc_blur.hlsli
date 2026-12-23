@@ -70,13 +70,6 @@ float4 DiscMeanPicture(Texture2D<float4> picture, float2 centre, float radius, f
   return sum / max(area, 0.000001f);
 }
 
-// The sum from the block's start to `offset` (0 to 32 texels). Two loads: a linear sampler's 8-bit weights show beside a spark.
-float4 DiscTableAt(Texture2D<float4> table, float block, float offset, float row) {
-  const float texel = min(floor(offset), DISC_BLOCK - 1.f);
-  const int3 first = int3(block * DISC_COLUMNS + texel, row, 0);
-  return lerp(table.Load(first), table.Load(first + int3(1, 0, 0)), offset - texel);
-}
-
 // The same off the table. `centre`, `radius`, `size` in table texels (half the picture's); `block_count`: blocks in a row.
 float4 DiscMeanTable(Texture2D<float4> table, float2 centre, float radius, float2 size, float block_count) {
   float4 sum = 0.f;
@@ -88,10 +81,28 @@ float4 DiscMeanTable(Texture2D<float4> table, float2 centre, float radius, float
     const float t1 = min(min(row + 1.f, size.y) - centre.y, radius);  // `size` may end inside a row
     const float half_width = DiscHalfWidth(radius, t0, t1);
     const float2 x = float2(max(centre.x - half_width, 0.f), min(centre.x + half_width, size.x));
-    const float2 block = min(floor(x / DISC_BLOCK), block_count - 1.f);
-    float4 span = DiscTableAt(table, block.y, x.y - block.y * DISC_BLOCK, row) - DiscTableAt(table, block.x, x.x - block.x * DISC_BLOCK, row);
+    const float2 block = min(floor(x * (1.f / DISC_BLOCK)), block_count - 1.f);
+    // Each end lies between two sums of its block. Two loads: a linear sampler's 8-bit weights show beside a spark.
+    const float2 offset = x - block * DISC_BLOCK;  // 0 to 32 texels
+    const float2 texel = min(floor(offset), DISC_BLOCK - 1.f);
+    const float2 part = offset - texel;
+    const int2 column = block * DISC_COLUMNS + texel;
+    const float4 start = table.Load(int3(column.x, row, 0));
+    const float4 end = table.Load(int3(column.y, row, 0));
+    const float4 start_step = table.Load(int3(column.x + 1, row, 0)) - start;
+    const float4 end_step = table.Load(int3(column.y + 1, row, 0)) - end;
+    // The whole sums' difference first, it is exact: a spark before the span is in all of them, and a rounding of its size shows where the
+    // coverage is thin (0.14 %).
+    const bool crosses = block.x < block.y;
+    precise float4 span = end;
+    [branch]
+    if (crosses) span = table.Load(int3(block.x * DISC_COLUMNS + DISC_BLOCK, row, 0));
+    span -= start;
+    span -= start_step * part.x;
+    span += end_step * part.y;
+    if (crosses) span += end;
     [loop]
-    for (float between = block.x; between < block.y; ++between) {
+    for (float between = block.x + 1.f; between < block.y; ++between) {
       span += table.Load(int3(between * DISC_COLUMNS + DISC_BLOCK, row, 0));
     }
     sum += span * (t1 - t0);

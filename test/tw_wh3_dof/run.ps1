@@ -15,8 +15,8 @@ $faults = Join-Path $OutDir 'faults'
 
 # Old = New once in File; the bar that must see it.
 $faultList = @(
-  @{ Name = 'block_totals_left_out'; Bar = 'B1'; File = 'twattila\disc_blur.hlsli'; Old = 'span += table.Load(int3(between * DISC_COLUMNS + DISC_BLOCK, row, 0));'; New = 'span += 0.f;' }
-  @{ Name = 'table_read_half_a_texel_off'; Bar = 'B1'; File = 'twattila\disc_blur.hlsli'; Old = 'offset - texel);'; New = 'offset - texel + 0.5f);' }
+  @{ Name = 'block_totals_left_out'; Bar = 'B1'; File = 'twattila\disc_blur.hlsli'; Old = 'if (crosses) span = table.Load(int3(block.x * DISC_COLUMNS + DISC_BLOCK, row, 0));'; New = 'if (crosses) span = 0.f;' }
+  @{ Name = 'table_read_half_a_texel_off'; Bar = 'B1'; File = 'twattila\disc_blur.hlsli'; Old = 'part = offset - texel;'; New = 'part = offset - texel + 0.5f;' }
   @{ Name = 'coverage_not_divided'; Bar = 'B1'; File = 'twwarhammer3\shaders\dofbg00_0xC7EBC4DD.cs_5_0.hlsl'; Old = 'background.rgb / background.a'; New = 'background.rgb' }
   @{ Name = 'first_column_not_zero'; Bar = 'B1'; File = 'twattila\disc_table.hlsli'; Old = 'u_table[column] = 0.f;'; New = 'u_table[column] = 0.5f;' }
   @{ Name = 'radius_without_the_half'; Bar = 'B2'; File = 'twwarhammer3\dof_radius.hlsli'; Old = '0.5f * blur * output_size.y'; New = 'blur * output_size.y' }
