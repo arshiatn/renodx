@@ -14,8 +14,10 @@
 //    last frame's light clears the bridge's flag every frame).
 // L4 The upscaler's 0.5 comes back as 0.5 with the row off and as 0.25 (its square) with it on.
 // L5 Warhammer III's particle layer: layer.rgb + (1 - layer.a) x colour (what NVIDIA blends) is the picture with its particles, in the
-//    colour's own encoding: at 50 % what the pass without particle rows writes, at 100 % light + T x colour. Per value within
-//    0.2 % of the picture + 0.00002. Picture Before Particles alone: the colour is that pass's to the bit.
+//    colour's own encoding: at 50 % what the pass without particle rows writes, at 100 % light + T x colour. No value further off
+//    than one step of each half float in that sum (layer, its alpha, colour, picture). Picture Before Particles alone: the colour is
+//    that pass's to the bit.
+//    (Until 12-22: 0.2 % of the picture + 0.00002, finer than half floats hold: the 100 % shader, not touched here, missed it too.)
 
 #include <d3d11_4.h>
 #include <wrl/client.h>
@@ -391,7 +393,6 @@ static void Particles() {
       const std::vector<Texel> colour = run(true, false, row, half);
       const std::vector<Texel> layer = ReadBack(bridge.rr_extra_textures[twattila::dlaa_bridge::RR_EXTRA_PARTICLE_LAYER].texture.Get(), width, height);
       const std::vector<Texel> particles = ReadBack(light.texture.Get(), width, height);
-      size_t wrong = 0;
       size_t changed = 0;
       size_t past_rounding = 0;
       double worst = 0.;
@@ -404,8 +405,7 @@ static void Particles() {
                                    : FromHalf(particles[index][channel]) + (double{FromHalf(particles[index][3])} * FromHalf(whole[index][channel]));
           const double off = std::abs(blended - want);
           worst = std::max(worst, off / (want + .01));
-          if (off > (.002 * want) + 2e-5) ++wrong;
-          // No bar, the cause of L5's: what the half floats of the layer, its alpha, the colour and the picture can add up to.
+          // The bar: what the half floats of the layer, its alpha, the colour and the picture can add up to.
           const double without = FromHalf(colour[index][channel]);
           const double rounding = step(FromHalf(layer[index][channel])) + (step(FromHalf(layer[index][3])) * without)
                                   + (half ? ((1. - FromHalf(layer[index][3])) * step(without)) + step(want) : 0.);
@@ -413,9 +413,9 @@ static void Particles() {
           if (colour[index][channel] != whole[index][channel]) ++changed;
         }
       }
-      std::printf("L5 particle layer at %s, DLSS Square Root %s: %zu of %zu values off (want 0), the worst %.5f of the picture, %zu past the half floats' own rounding; the colour is without particles in %zu\n",
-                  (half ? "50 %" : "100 %"), (row ? "on" : "off"), wrong, whole.size() * 3, worst, past_rounding, changed);
-      CHECK("L5", wrong == 0);
+      std::printf("L5 particle layer at %s, DLSS Square Root %s: %zu of %zu values past the half floats' own rounding (want 0), the worst %.5f of the picture; the colour is without particles in %zu\n",
+                  (half ? "50 %" : "100 %"), (row ? "on" : "off"), past_rounding, whole.size() * 3, worst, changed);
+      CHECK("L5", past_rounding == 0);
       if (half) {
         CHECK("L5", changed > whole.size());  // the layer row does something: most texels have a particle
         CHECK("L5", run(false, true, row, half) == whole);
