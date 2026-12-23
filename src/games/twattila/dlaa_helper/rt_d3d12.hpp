@@ -1619,7 +1619,8 @@ class RtScene12 {
         add_ahead(dxr12_ ? code_omm : code);
       };
       for (const std::span<const unsigned char> code : std::initializer_list<std::span<const unsigned char>>{
-               RT_SOFT, RT_SCENE_DATA, RT_PLACE, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL, RT_GI_SPATIAL}) {
+               RT_SOFT, RT_SCENE_DATA, RT_PLACE, RT_KEPT_BOXES, RT_TLAS_INSTANCES, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
+               RT_GI_SPATIAL}) {
         add_ahead(code);
       }
       add_query_ahead(RT_TRACE, RT_TRACE_OMM);
