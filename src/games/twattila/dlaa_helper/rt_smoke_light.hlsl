@@ -1,0 +1,123 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// Torch light for smoke, a store of light in space (bridge v73; rt_d3d12.hpp RecordSmokeLight): a thread a cell. In each frame the
+// light at one random point of the cell, with one shadow ray, averaged over 128 frames [NV: RTX Remix a437ee8 volumetrics/
+// volume_integrate.slangh:80-127 the point, and its volume integrator's weight, move and limit]. Every torch that reaches the point's
+// piece of ground is added up, none is left to chance [NV: dx12_forest_ray_tracing 86e32b7 froxel_sampling.h:141-191: a pick there
+// reads as salt and pepper]; the ray goes to one of them, picked by its share of the sum, whose answer stands for all [Lin, Wyman,
+// Yuksel 2021, "Fast Volume Rendering with Spatiotemporal Reservoir Resampling": the visibility alone is sampled].
+// The game's smoke reads the set written here at a puff's own place (../rt_smoke_light.hlsli).
+// Build (build.ps1, with its RTXDI copy: the torches' list is its builds'): dxc -T cs_6_5 -D PATH_REGIR -Fh rt_smoke_light.h
+// -Vn RT_SMOKE_LIGHT; with -T cs_6_9 -D OPACITY_MICROMAPS RT_SMOKE_LIGHT_OMM. A plain .hlsl: the add-on's CMake glob builds every
+// *.cs_6_5.hlsl here, without RTXDI's include path.
+#include "./rt_scene.hlsli"
+#include "./rt_camera.hlsli"
+#include "./rt_smoke_light.hlsli"
+
+// rt_d3d12.hpp SmokeLightPass (b1, the dispatch's root constants).
+cbuffer SmokeLightPass : register(b1) {
+  uint3 smoke_cells;        // across, down, slices
+  uint smoke_pass;          // bit 0 the set written, bit 1 the other one is last frame's
+  float2 torch_grid_eye;    // the eye from the torch grid's first corner, x and z (metres)
+  float smoke_near;         // the camera's near plane (metres)
+  float smoke_range;        // metres behind it
+};
+// The last frame's (b2): rows 0, 1 and 3 of its view-projection for places from this frame's eye, and its near plane.
+cbuffer SmokeLightLast : register(b2) {
+  float4 smoke_last_rows[3];
+  float smoke_last_near;
+};
+
+RWTexture2DArray<float4> smoke_light[2] : register(u0, space4);
+RWTexture2DArray<unorm float> smoke_age[2] : register(u2, space4);
+// The torches by the ground they reach (rt_light_list.hpp TorchGrid): cell n's are entries starts[n] to starts[n + 1] of the
+// other buffer, each a torch's number in the frame's list, in the list's order.
+Buffer<uint> torch_grid_starts : register(t4, space4);
+Buffer<uint> torch_grid_torches : register(t5, space4);
+
+static const uint TORCH_GRID_CELLS = 160u;    // rt_light_list.hpp
+static const float TORCH_GRID_CELL = 16.f;    // metres
+
+static const uint SMOKE_HISTORY_FRAMES = 128u;     // [NV: RTX Remix rtx_global_volumetrics.h maxAccumulationFrames]
+static const float SMOKE_HISTORY_OFFSET = 5.f;     // [NV: its volume_integrator historyAgeOffset]
+static const float SMOKE_HISTORY_MOVE = 0.05f;     // cells [NV: the same, calculateJitteredFroxelUvw]
+static const float SMOKE_BRIGHTEST = 1000.f;       // [NV: rtx_global_volumetrics.h froxelFireflyFilteringLuminanceThreshold]
+
+static const uint DIM_SMOKE_LIGHT_POINT = 51u << 12;
+static const uint DIM_SMOKE_LIGHT_PICK = 52u << 12;
+static const uint DIM_SMOKE_LIGHT_LAST = 53u << 12;
+
+// The game's own light of `torch` at `distance` metres, without a surface's angle.
+float TorchFalloff(ListedLight torch, float light_distance) {
+  const float falloff = saturate(1.f - (light_distance / max(torch.place.w, 1e-3f)));
+  return ((torch.kind & LIGHT_LINEAR) != 0u) ? falloff : (falloff * falloff);
+}
+
+[numthreads(16, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  if (any(id >= smoke_cells)) return;
+  const float3 cells = (float3)smoke_cells;
+  const float3 camera = sun[uint2(1, 0)].xyz;
+  const uint2 cell_seed = uint2(id.x, id.y + id.z * smoke_cells.y);
+  const uint3 point_random = Pcg4d(uint4(cell_seed, frame, DIM_SMOKE_LIGHT_POINT)).xyz >> 8u;
+  const float3 at = SmokeCellPlace((float3(id) + (float3)point_random * exp2(-24.f)) / cells, camera, view_projection[0], view_projection[1],
+                                   view_projection[3], smoke_near, smoke_range);
+  float3 light = 0.f;
+  const float2 ground = floor((at.xz + torch_grid_eye) / TORCH_GRID_CELL);
+  if (all(ground >= 0.f) && all(ground < (float)TORCH_GRID_CELLS)) {
+    const uint ground_cell = (uint)ground.y * TORCH_GRID_CELLS + (uint)ground.x;
+    const uint end = torch_grid_starts[ground_cell + 1u];
+    float u = Random(uint4(cell_seed, frame, DIM_SMOKE_LIGHT_PICK));
+    float total = 0.f;
+    float picked_weight = 0.f;
+    float3 picked_light = 0.f;
+    float3 picked_way = 0.f;
+    [loop]
+    for (uint entry = torch_grid_starts[ground_cell]; entry < end; ++entry) {
+      const ListedLight torch = ListedLightOf(torch_grid_torches[entry], false);
+      const float3 way = torch.place.xyz - at;
+      const float3 torch_light = torch.colour * TorchFalloff(torch, length(way));
+      const float weight = dot(torch_light, float3(0.2126f, 0.7152f, 0.0722f));
+      if (weight <= 0.f) continue;
+      total += weight;
+      const float keep = weight / total;
+      if (u < keep) {
+        picked_weight = weight;
+        picked_light = torch_light;
+        picked_way = way;
+        u /= keep;
+      } else {
+        u = (u - keep) / (1.f - keep);
+      }
+    }
+    if (picked_weight > 0.f) {
+      const float light_distance = length(picked_way);
+      // As the fog's own ray to a torch (rt_fog.cs_6_5.hlsl FogLightAt): nothing of grass or smoke stops it.
+      if (light_distance > 1e-3f && !OCCLUDED_KIND_A(at, picked_way / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE)) {
+        light = picked_light * (total / picked_weight);
+        const float wall_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
+        const float brightness = total * ((wall_scale > 0.f) ? wall_scale : 1.f);
+        light *= min(brightness, SMOKE_BRIGHTEST) / max(brightness, 1e-30f);
+      }
+    }
+  }
+  const uint set = smoke_pass & 1u;
+  float age = 0.f;
+  if ((smoke_pass & 2u) != 0u) {
+    // Where the cell's middle was in the last frame's store, moved a little at random so no pattern of the picks stays.
+    const uint2 last_random = Pcg4d(uint4(cell_seed, frame, DIM_SMOKE_LIGHT_LAST)).xy >> 8u;
+    float3 last = SmokeCellOf(SmokeCellPlace((float3(id) + 0.5f) / cells, camera, view_projection[0], view_projection[1], view_projection[3], smoke_near, smoke_range),
+                              smoke_last_rows[0], smoke_last_rows[1], smoke_last_rows[2], smoke_last_near, smoke_range);
+    last.xy += ((float2)last_random * exp2(-24.f) - 0.5f) * SMOKE_HISTORY_MOVE / cells.xy;
+    if (all(last > 0.f) && all(last < 1.f)) {
+      const float3 kept = SmokeLightOf(1u - set, last, cells.z, age).rgb;
+      age = min(age + 1.f, (float)SMOKE_HISTORY_FRAMES);
+      if (age > 1.f) light = lerp(kept, light, 1.f / (age + SMOKE_HISTORY_OFFSET));
+    }
+  }
+  smoke_light[set][id] = StoredHalf(float4(light, 1.f));
+  smoke_age[set][id] = age / 255.f;
+}

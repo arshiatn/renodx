@@ -32,7 +32,8 @@ namespace twattila::dlaa_bridge {
 // v66 (a placeholder until the merge; no bytes): lights of the kind RT_LIGHT_REAL. An older helper would light them by the game's curve
 // or lose those out of reach: refused.
 // v71 (a placeholder until the merge): the smoke's maps for the fog, at the block's end (rt_smoke_map).
-constexpr uint32_t VERSION = 71;
+// v73 (a placeholder until the merge; R-2522): the store of torch light in space for smoke, at the block's end (rt_volume_light).
+constexpr uint32_t VERSION = 73;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -134,6 +135,43 @@ constexpr uint32_t RT_DI_UNIFIED_FRR = 16;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_PRIMARY = 32;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_DI = 64;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
+// Torch light for smoke, the store of light in space (v73, a trace request's; R-2522): the helper writes one of the two sets of
+// Shared::rt_volume_light, the one `rt_frame` & 1 names, and answers that frame's number in rt_volume_frame. Its answer to a
+// steady request comes after the add-on draws with it, so the add-on takes the last frame's for a promise; a promise broken once
+// reads the light of two frames before.
+constexpr uint32_t RT_DI_LIGHT_VOLUME_SMOKE = 1024;
+// Shared::rt_volume_quality and rt_volume_auto: RTX Remix's four steps and its choice by the graphics card [NV: dxvk-remix a437ee8
+// rtx_global_volumetrics.cpp:202-208, rtx_gpu_profile.cpp:176-233].
+constexpr uint32_t RT_VOLUME_AUTO = 0;
+constexpr uint32_t RT_VOLUME_LOW = 1;
+constexpr uint32_t RT_VOLUME_MEDIUM = 2;
+constexpr uint32_t RT_VOLUME_HIGH = 3;
+constexpr uint32_t RT_VOLUME_ULTRA = 4;
+// The store's slices [NV: the same .h:95, the option's own number; its presets take 48] and its reach behind the near plane in
+// metres [NV: a setting of each game (.h:106), to be raised where the store ends inside the picture; 800: Attila's smoke].
+constexpr uint32_t RT_VOLUME_SLICES = 64;
+constexpr float RT_VOLUME_RANGE = 800.f;
+// The store's cells across and down at `quality` (not Auto): one for 32, 16, 8 or 4 render pixels each way.
+constexpr std::array<uint32_t, 2> VolumeCells(uint32_t quality, uint32_t width, uint32_t height) {
+  const uint32_t pixels = 64u >> quality;
+  return {(width + pixels - 1) / pixels, (height + pixels - 1) / pixels};
+}
+// Where the store begins, for the helper and the add-on alike: the near plane of a camera's registers (rows 0 to 3), the view depth
+// at which clip z = slope x w + offset reaches the near end of the depth range (0; reversed: 1). 0: none inside the store.
+constexpr float VolumeNear(const float* view_projection) {
+  const auto at = [&](size_t row, size_t column) { return double{view_projection[(row * 4) + column]}; };
+  const double axis = (at(3, 0) * at(3, 0)) + (at(3, 1) * at(3, 1)) + (at(3, 2) * at(3, 2));
+  if (axis <= 0.0) return 0.f;
+  const double slope = ((at(2, 0) * at(3, 0)) + (at(2, 1) * at(3, 1)) + (at(2, 2) * at(3, 2))) / axis;
+  const double offset = at(2, 3) - (slope * at(3, 3));
+  double near_plane = 0.0;
+  if (offset > 0.0 && slope < 1.0) {
+    near_plane = offset / (1.0 - slope);
+  } else if (offset < 0.0 && slope > 0.0) {
+    near_plane = -offset / slope;
+  }
+  return (near_plane < RT_VOLUME_RANGE) ? static_cast<float>(near_plane) : 0.f;
+}
 // Shared::rt_di_ok (the helper's): a set of values, each reader tests its own with & (never rt_di_ok != 0). The trace request
 // clears its own values at its start and sets them; the Light Bounce and reflections requests only OR theirs in, never clear
 // (a plain store from either request would clear the other's bits). Close clears every value.
@@ -994,6 +1032,17 @@ struct Shared {
   // sun through.
   uint64_t rt_smoke_map = 0;
   uint64_t rt_smoke_views = 0;
+  // v73, torch light for smoke (RT_DI_LIGHT_VOLUME_SMOKE; dlaa_helper/rt_smoke_light.hlsl). The addon's: the two sets, texture arrays
+  // of VolumeCells x RT_VOLUME_SLICES: the light (RGBA16F: rgb the torches' as a white wall facing them shows it, a the sun's
+  // share), its age in frames (R8_UNORM, / 255); 0: none. And the step asked (RT_VOLUME_*).
+  uint64_t rt_volume_light[2] = {};
+  uint64_t rt_volume_age[2] = {};
+  uint32_t rt_volume_quality = 0;
+  // The helper's: what Auto is on this graphics card (RT_VOLUME_LOW to _ULTRA; 0: not known yet), and the last frame it wrote a set
+  // in (0: none).
+  uint32_t rt_volume_auto = 0;
+  uint32_t rt_volume_frame = 0;
+  uint32_t rt_volume_fill = 0;
 };
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -1001,7 +1050,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 71) return sizeof(Shared);
+  if (version >= 73) return sizeof(Shared);
+  if (version >= 71) return offsetof(Shared, rt_volume_light);
   if (version >= 65) return offsetof(Shared, rt_smoke_map);
   if (version >= 46) return offsetof(Shared, fg_world);  // v64: no bytes
   if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes
@@ -1060,7 +1110,9 @@ static_assert(SharedBytes(46) == offsetof(Shared, rt_light_fill) + sizeof(uint32
               "v65 starts right after v46's block in both builds");
 static_assert(offsetof(Shared, rt_smoke_map) == offsetof(Shared, fg_world) + sizeof(Shared::fg_world),
               "no padding before v71's 64-bit handles in the 32- and 64-bit builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_smoke_views) + sizeof(uint64_t),
+static_assert(SharedBytes(71) == offsetof(Shared, rt_smoke_views) + sizeof(uint64_t),
+              "v73 starts right after v71's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_volume_fill) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

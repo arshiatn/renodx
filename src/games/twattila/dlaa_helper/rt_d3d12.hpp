@@ -320,6 +320,8 @@
 #include "rt_lights_torch.h"
 #include "rt_lights_torch_omm.h"
 #include "rt_regir_presample.h"
+#include "rt_smoke_light.h"
+#include "rt_smoke_light_omm.h"
 #if defined(RENODX_SHARC)
 #include "rt_sharc_update_d3r2_regir.h"
 #include "rt_sharc_update_d3r2_regir_omm.h"
@@ -1229,6 +1231,55 @@ class RtScene12 {
                     : (video_memory > (size_t{12} << 30)) ? (1u << 23)
                                                           : (1u << 22);
     uv_pool_ = STATIC_UVS + (SLOTS * dynamic_uvs_);
+    // What Smoke Light's Auto is here, RTX Remix's choice by the graphics card [NV: dxvk-remix a437ee8 rtx_gpu_profile.cpp:84-155 (the
+    // adapter's NVAPI GPU by LUID, else the only one's architecture), :157-233]: an RTX Spark (an integrated NVIDIA GPU of exactly
+    // GB200) Medium; else Blackwell Ultra, Ada High, Ampere Medium, Turing, older and unknown ones and other vendors Low; at 8 GB
+    // or less one step lower, at most Medium. D3D12's UMA flag stands for Vulkan's integrated device.
+    smoke_light_auto_ = dlaa_bridge::RT_VOLUME_LOW;
+    bool rtx_spark = false;
+#if defined(RENODX_NVAPI_CLUSTERS)
+    if (std::array<NvPhysicalGpuHandle, NVAPI_MAX_PHYSICAL_GPUS> gpus = {}; adapter_identity.VendorId == 0x10DE && NvAPI_Initialize() == NVAPI_OK) {
+      NvU32 gpu_count = 0;
+      if (NvAPI_EnumPhysicalGPUs(gpus.data(), &gpu_count) != NVAPI_OK) {
+        gpu_count = 0;
+      }
+      std::optional<NvPhysicalGpuHandle> matched;
+      for (NvU32 index = 0; index < gpu_count && !matched; ++index) {
+        NvLogicalGpuHandle logical_gpu = nullptr;
+        LUID luid = {};
+        NV_LOGICAL_GPU_DATA logical = {.version = NV_LOGICAL_GPU_DATA_VER, .pOSAdapterId = &luid};
+        if (NvAPI_GetLogicalGPUFromPhysicalGPU(gpus[index], &logical_gpu) == NVAPI_OK && NvAPI_GPU_GetLogicalGpuInfo(logical_gpu, &logical) == NVAPI_OK
+            && luid.LowPart == adapter_identity.AdapterLuid.LowPart && luid.HighPart == adapter_identity.AdapterLuid.HighPart) {
+          matched = gpus[index];
+        }
+      }
+      NV_GPU_TYPE gpu_type = NV_SYSTEM_TYPE_GPU_UNKNOWN;
+      if (matched && NvAPI_GPU_GetGPUType(*matched, &gpu_type) != NVAPI_OK) {
+        gpu_type = NV_SYSTEM_TYPE_GPU_UNKNOWN;
+      }
+      // No LUID match: the only GPU's architecture still counts, never its type.
+      const std::optional<NvPhysicalGpuHandle> measured = (matched ? matched : ((gpu_count == 1) ? std::optional{gpus[0]} : std::nullopt));
+      NV_GPU_ARCH_INFO architecture = {.version = NV_GPU_ARCH_INFO_VER};
+      const NV_GPU_ARCHITECTURE_ID architecture_id = ((measured && NvAPI_GPU_GetArchInfo(*measured, &architecture) == NVAPI_OK) ? architecture.architecture_id
+                                                                                                                                  : NV_GPU_ARCHITECTURE_TU100);
+      D3D12_FEATURE_DATA_ARCHITECTURE1 memory_architecture = {};
+      rtx_spark = gpu_type == NV_SYSTEM_TYPE_IGPU && architecture_id == NV_GPU_ARCHITECTURE_GB200
+                  && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, &memory_architecture, sizeof(memory_architecture)))
+                  && memory_architecture.UMA;
+      if (rtx_spark) {
+        smoke_light_auto_ = dlaa_bridge::RT_VOLUME_MEDIUM;
+      } else if (architecture_id >= NV_GPU_ARCHITECTURE_GB200) {
+        smoke_light_auto_ = dlaa_bridge::RT_VOLUME_ULTRA;
+      } else if (architecture_id >= NV_GPU_ARCHITECTURE_AD100) {
+        smoke_light_auto_ = dlaa_bridge::RT_VOLUME_HIGH;
+      } else if (architecture_id >= NV_GPU_ARCHITECTURE_GA100) {
+        smoke_light_auto_ = dlaa_bridge::RT_VOLUME_MEDIUM;
+      }
+    }
+#endif
+    if (!rtx_spark && video_memory <= (size_t{8} << 30)) {
+      smoke_light_auto_ = std::min(std::max(smoke_light_auto_ - 1, dlaa_bridge::RT_VOLUME_LOW), dlaa_bridge::RT_VOLUME_MEDIUM);
+    }
     records_ = Buffer(uint64_t{RECORD_COUNT} * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                       D3D12_RESOURCE_STATE_COMMON);
     uvs_ = pool_buffer(uint64_t{uv_pool_} * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -1563,6 +1614,11 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 28, .OffsetInDescriptorsFromTableStart = GUIDE_SPECULAR_ALBEDO},
         // The smoke's maps and their places: t50, t51.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 50, .OffsetInDescriptorsFromTableStart = SMOKE_SLICES},
+        // Torch light for smoke, the two sets as read and the torches' grid, then the sets as written: t0 to t5 and u0 to u3 of space 4.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = SMOKE_LIGHT_WRITTEN - SMOKE_LIGHT_READ, .BaseShaderRegister = 0, .RegisterSpace = 4,
+         .OffsetInDescriptorsFromTableStart = SMOKE_LIGHT_READ},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = PT_NEIGHBOUR_PAIRS - SMOKE_LIGHT_WRITTEN, .BaseShaderRegister = 0, .RegisterSpace = 4,
+         .OffsetInDescriptorsFromTableStart = SMOKE_LIGHT_WRITTEN},
         // ReSTIR PT's neighbour offsets: t27.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 27, .OffsetInDescriptorsFromTableStart = PT_NEIGHBOUR_PAIRS},
         // The torches' powers (R-2379): t23 as read, u114-u118 and u165-u168 as written; u113 kept free. Their whole list and its
@@ -2641,6 +2697,32 @@ class RtScene12 {
     };
     device_->CreateShaderResourceView(smoke_map_.Get(), &smoke_slices_view, Descriptor(SMOKE_SLICES));
     device_->CreateShaderResourceView(smoke_views_.Get(), &float4_view, Descriptor(SMOKE_VIEWS));
+    // The two sets of torch light for smoke (v73): all four arrays or none.
+    if (version >= 73) {
+      for (size_t set = 0; set < 2; ++set) {
+        if (shared.rt_volume_light[set] != 0) open(shared.rt_volume_light[set], &smoke_light_[set]);
+        if (shared.rt_volume_age[set] != 0) open(shared.rt_volume_age[set], &smoke_age_[set]);
+      }
+    }
+    if (!smoke_light_[0] || !smoke_light_[1] || !smoke_age_[0] || !smoke_age_[1]) {
+      smoke_light_ = {};
+      smoke_age_ = {};
+    }
+    for (UINT set = 0; set < 2; ++set) {
+      const auto views = [&](ID3D12Resource* sets, DXGI_FORMAT format, UINT read, UINT written) {
+        const D3D12_SHADER_RESOURCE_VIEW_DESC read_view = {.Format = format,
+                                                           .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+                                                           .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                           .Texture2DArray = {.MipLevels = 1, .ArraySize = dlaa_bridge::RT_VOLUME_SLICES}};
+        const D3D12_UNORDERED_ACCESS_VIEW_DESC written_view = {.Format = format,
+                                                               .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY,
+                                                               .Texture2DArray = {.ArraySize = dlaa_bridge::RT_VOLUME_SLICES}};
+        device_->CreateShaderResourceView(sets, &read_view, Descriptor(read + set));
+        device_->CreateUnorderedAccessView(sets, nullptr, &written_view, Descriptor(written + set));
+      };
+      views(smoke_light_[set].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, SMOKE_LIGHT_READ, SMOKE_LIGHT_WRITTEN);
+      views(smoke_age_[set].Get(), DXGI_FORMAT_R8_UNORM, SMOKE_AGE_READ, SMOKE_AGE_WRITTEN);
+    }
     device_->CreateUnorderedAccessView(visibility_.Get(), nullptr, &unorm_view, Descriptor(VISIBILITY));
     device_->CreateUnorderedAccessView(ambient_.Get(), nullptr, &unorm_view, Descriptor(AMBIENT));
     // The soft shadows' rays are made at their first use (EnsureSunRays): a null view until then, so the descriptor is valid.
@@ -2668,6 +2750,9 @@ class RtScene12 {
     smoke_map_.Reset();
     smoke_views_.Reset();
     sun_rays_.Reset();
+    smoke_light_ = {};
+    smoke_age_ = {};
+    smoke_light_frame_ = 0;
     sun_rays_refused_ = false;
 #if defined(RENODX_NRD)
     for (NrdSignal* signal : NrdSignals()) {
@@ -2747,6 +2832,8 @@ class RtScene12 {
     lights_all_.Reset();
     light_maps_.Reset();
     listed_frame_ = UINT32_MAX;
+    torch_grid_.Reset();
+    torch_grid_made_.clear();
 #if defined(RENODX_RTXDI_DI)
     light_surface_.Reset();
     light_surface_previous_.Reset();
@@ -2767,6 +2854,9 @@ class RtScene12 {
   [[nodiscard]] uint32_t NrdOff() const { return nrd_off_.load(); }
   // rt_di_ok after this frame's last request (dlaa_bridge.h RT_DI_OK_*: what its trace request ran, the other requests' ORed in).
   [[nodiscard]] uint32_t DiOk() const { return di_ok_.load(); }
+  // Shared::rt_volume_auto and rt_volume_frame.
+  [[nodiscard]] uint32_t SmokeLightAuto() const { return smoke_light_auto_; }
+  [[nodiscard]] uint32_t SmokeLightFrame() const { return smoke_light_frame_; }
   // The profile's rows so far to its file (the game's end: main.cpp leaks the scene, so the stream's buffer would be lost).
   void FlushProfile() { profile_.flush(); }
   // PKG-F F0 (ours): the pools' high-water marks so far at `event` (what F2 maps): the vertex copy, the static normals,
@@ -3239,6 +3329,10 @@ class RtScene12 {
         UseName{"normals", NORMALS_WRITTEN, [](RtScene12* scene) { return std::addressof(scene->normals_); }},
         UseName{"smoke_map", SMOKE_SLICES, [](RtScene12* scene) { return std::addressof(scene->smoke_map_); }},
         UseName{"smoke_views", SMOKE_VIEWS, [](RtScene12* scene) { return std::addressof(scene->smoke_views_); }},
+        UseName{"smoke_light", SMOKE_LIGHT_READ, [](RtScene12* scene) { return scene->smoke_light_.data(); }, 2},
+        UseName{"smoke_age", SMOKE_AGE_READ, [](RtScene12* scene) { return scene->smoke_age_.data(); }, 2},
+        UseName{"smoke_light", SMOKE_LIGHT_WRITTEN, [](RtScene12* scene) { return scene->smoke_light_.data(); }, 2},
+        UseName{"smoke_age", SMOKE_AGE_WRITTEN, [](RtScene12* scene) { return scene->smoke_age_.data(); }, 2},
         UseName{"light", LIGHT, [](RtScene12* scene) { return std::addressof(scene->light_); }},
         UseName{"bounce", BOUNCE, [](RtScene12* scene) { return std::addressof(scene->bounce_); }},
         UseName{"previous_color", PREVIOUS_COLOR, [](RtScene12* scene) { return std::addressof(scene->previous_color_); }},
@@ -10582,8 +10676,16 @@ class RtScene12 {
     // t50, t51, an SRV range of their own: the smoke's maps for the fog and their places (rt_smoke_map.hlsli; null without them).
     SMOKE_SLICES,
     SMOKE_VIEWS,
+    // Space 4, two ranges: torch light for smoke (rt_smoke_light.hlsl): its two sets' light, their age, the torches' grid; the sets as
+    // written. Null without them.
+    SMOKE_LIGHT_READ,
+    SMOKE_AGE_READ = SMOKE_LIGHT_READ + 2,
+    TORCH_GRID_STARTS = SMOKE_AGE_READ + 2,
+    TORCH_GRID_TORCHES,
+    SMOKE_LIGHT_WRITTEN,
+    SMOKE_AGE_WRITTEN = SMOKE_LIGHT_WRITTEN + 2,
     // t27, an SRV range of its own: ReSTIR PT's neighbour offsets (rt_pt_common.hlsli pt_neighbour_offsets; EnsurePt).
-    PT_NEIGHBOUR_PAIRS,
+    PT_NEIGHBOUR_PAIRS = SMOKE_AGE_WRITTEN + 2,
     // t23, an SRV range of its own (t21, t22 and t24 are the sky map's, u104-u112 other passes'): the local lights' powers (R-2379,
     // rt_light_pdf.hlsl light_pdf; null without a request with Torch Light in Path-Traced GI).
     LIGHT_PDF,
@@ -10639,9 +10741,9 @@ class RtScene12 {
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC BOUNCE_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 18;
+  static constexpr size_t TABLE_RANGES = 20;
 #else
-  static constexpr size_t TABLE_RANGES = 16;
+  static constexpr size_t TABLE_RANGES = 18;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -11152,6 +11254,8 @@ class RtScene12 {
     uint8_t* light_data = nullptr;
     ComPtr<ID3D12Resource> listed;  // its frame's whole list of torches, then its two maps (KeepListedLights)
     uint8_t* listed_data = nullptr;
+    ComPtr<ID3D12Resource> torch_grid;  // its frame's grid of the torches (rt_smoke_light.hlsl): the starts, then the entries
+    uint8_t* torch_grid_data = nullptr;
     ComPtr<ID3D12Resource> clusters;  // Mega Geometry's arguments and records (CLUSTER_*_OFFSET; MakeClusterUpload's)
     uint8_t* cluster_data = nullptr;
     uint32_t cluster_captures = 0;  // the captured clusters it holds (ClusterUploadBytes)
@@ -11373,12 +11477,23 @@ class RtScene12 {
       }
       if (listed_frame_ == UINT32_MAX || listed_frame_ + 1 != frame) listed_places_.clear();
       std::vector<LightPlace> places(count);
+      grid_torches_.clear();
+      const bool gridded = eye_[3] != 0.f && smoke_light_[0] && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE) != 0;
+      const std::array<double, 2> grid_corner = {TorchGridCorner(eye_[0]), TorchGridCorner(eye_[2])};
       if (count != 0) {
         // Kept from this frame's eye, as CopyLights' (rt_di_surface.hlsli DiLightOf moves the last trace's half); matched as sent.
         const auto keep = [&](uint32_t light, dlaa_bridge::RtLight torch) {
           places[light] = {.place = {torch.place[0], torch.place[1], torch.place[2]}, .reach = torch.reach};
           for (size_t axis = 0; eye_[3] != 0.f && axis < 3; ++axis) torch.place[axis] = static_cast<float>(double{torch.place[axis]} - double{eye_[axis]});
           std::memcpy(slot->listed_data + (light * sizeof(torch)), &torch, sizeof(torch));
+          // A real torch's light has no end: it stands in no cell.
+          if (gridded && torch.reach > 0.f && std::isfinite(torch.reach) && torch.colour[0] + torch.colour[1] + torch.colour[2] > 0.f
+              && (torch.kind & dlaa_bridge::RT_LIGHT_REAL) == 0) {
+            grid_torches_.push_back({.x = static_cast<float>(places[light].place[0] - grid_corner[0]),
+                                     .z = static_cast<float>(places[light].place[2] - grid_corner[1]),
+                                     .reach = torch.reach,
+                                     .number = light});
+          }
         };
         if (sent.empty()) {
           for (uint32_t light = 0; light < count; ++light) {
@@ -12559,6 +12674,8 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(UNUSED_U113));
     device_->CreateShaderResourceView(nullptr, &NO_LISTED_LIGHTS, Descriptor(TORCH_LIST));
     device_->CreateShaderResourceView(nullptr, &NO_LIGHT_MAPS, Descriptor(TORCH_MAPS));
+    device_->CreateShaderResourceView(nullptr, &NO_LIGHT_MAPS, Descriptor(TORCH_GRID_STARTS));
+    device_->CreateShaderResourceView(nullptr, &NO_LIGHT_MAPS, Descriptor(TORCH_GRID_TORCHES));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_PAIRING, Descriptor(PAIRING));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_RESERVOIRS, Descriptor(GI_RESERVOIRS));
@@ -17210,6 +17327,23 @@ class RtScene12 {
     if (fog && fog_lights_ && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0) {
       textures.emplace_back(fog_lights_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
+#if defined(RENODX_REGIR)
+    // Torch light for smoke (v73), into arrays of the size asked.
+    const uint32_t smoke_light_quality = ((version >= 73 && shared.rt_volume_quality >= dlaa_bridge::RT_VOLUME_LOW
+                                           && shared.rt_volume_quality <= dlaa_bridge::RT_VOLUME_ULTRA)
+                                              ? shared.rt_volume_quality
+                                              : smoke_light_auto_);
+    const std::array<uint32_t, 2> smoke_light_cells = dlaa_bridge::VolumeCells(smoke_light_quality, shared.rt_width, shared.rt_height);
+    const uint32_t smoke_light_set = frame & 1u;
+    const bool smoke_light = local_lights && smoke_light_[0] && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE) != 0
+                             && smoke_light_[0]->GetDesc().Width == smoke_light_cells[0] && smoke_light_[0]->GetDesc().Height == smoke_light_cells[1];
+    if (smoke_light) {
+      textures.emplace_back(smoke_light_[smoke_light_set].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      textures.emplace_back(smoke_age_[smoke_light_set].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      textures.emplace_back(smoke_light_[1u - smoke_light_set].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      textures.emplace_back(smoke_age_[1u - smoke_light_set].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+#endif
     // Coloured Shadows (v19): the sun's filter through cloth and sails, their colour from Ray
     // Reconstruction's diffuse albedo guide where the screen shows them: last frame's (written at its sun draws, after its
     // decals), or this frame's before its decals where the add-on wrote the guides at the trace point (RT AO at Half
@@ -18251,6 +18385,92 @@ class RtScene12 {
       lights_frame_ = frame;
       lights_mode_traced_ = traced_mode;
     }
+#if defined(RENODX_REGIR)
+    if (smoke_light && !grid_torches_.empty()) {
+      if (!smoke_light_pipeline_ && !smoke_light_failed_) {
+        smoke_light_failed_ = !(dxr12_ ? MakePso(RT_SMOKE_LIGHT_OMM, sizeof(RT_SMOKE_LIGHT_OMM), &smoke_light_pipeline_)
+                                       : MakePso(RT_SMOKE_LIGHT, sizeof(RT_SMOKE_LIGHT), &smoke_light_pipeline_));
+      }
+      const bool goes_on = smoke_light_frame_ != 0 && smoke_light_frame_ + 1 == frame;
+      constexpr uint32_t STARTS = (TORCH_GRID_CELLS * TORCH_GRID_CELLS) + 1;
+      // The torches where they were: last frame's grid still holds.
+      bool grid = goes_on && torch_grid_ && grid_torches_ == torch_grid_made_;
+      if (!grid) {
+        std::vector<uint32_t> starts;
+        std::vector<uint32_t> entries;
+        grid = MakeTorchGrid(grid_torches_, (size_t{1} << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP) - STARTS, &starts, &entries);
+        const uint64_t bytes = (uint64_t{STARTS} + entries.size()) * sizeof(uint32_t);
+        const uint64_t room = std::bit_ceil(std::max(bytes, uint64_t{1} << 20));
+        if (grid && (!torch_grid_ || torch_grid_->GetDesc().Width < bytes)) {
+          // Its views are written over the old ones: no list on the GPU may still read those.
+          torch_grid_.Reset();
+          if (WaitFor(own_value_)) {
+            torch_grid_ = Buffer(room, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+          }
+          D3D12_SHADER_RESOURCE_VIEW_DESC view = NO_LIGHT_MAPS;
+          if (torch_grid_) {
+            view.Buffer.NumElements = STARTS;
+            device_->CreateShaderResourceView(torch_grid_.Get(), &view, Descriptor(TORCH_GRID_STARTS));
+            view.Buffer.FirstElement = STARTS;
+            view.Buffer.NumElements = static_cast<UINT>(room / sizeof(uint32_t)) - STARTS;
+            device_->CreateShaderResourceView(torch_grid_.Get(), &view, Descriptor(TORCH_GRID_TORCHES));
+          }
+        }
+        if (grid && (!slot->torch_grid || slot->torch_grid->GetDesc().Width < bytes)) {
+          slot->torch_grid = Buffer(room, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+          if (!slot->torch_grid || FAILED(slot->torch_grid->Map(0, nullptr, reinterpret_cast<void**>(&slot->torch_grid_data)))) {
+            slot->torch_grid.Reset();
+          }
+        }
+        grid = grid && torch_grid_ && slot->torch_grid;
+        if (grid) {
+          std::memcpy(slot->torch_grid_data, starts.data(), starts.size() * sizeof(uint32_t));
+          std::memcpy(slot->torch_grid_data + (uint64_t{STARTS} * sizeof(uint32_t)), entries.data(), entries.size() * sizeof(uint32_t));
+          list->CopyBufferRegion(torch_grid_.Get(), 0, slot->torch_grid.Get(), 0, bytes);
+          const D3D12_RESOURCE_BARRIER read = Transition(torch_grid_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          list->ResourceBarrier(1, &read);
+          torch_grid_made_ = grid_torches_;
+          if (!goes_on) {
+            uint32_t most = 0;
+            for (size_t cell = 1; cell < starts.size(); ++cell) most = std::max(most, starts[cell] - starts[cell - 1]);
+            const std::array<D3D12_RESOURCE_DESC, 2> made = {smoke_light_[0]->GetDesc(), smoke_age_[0]->GetDesc()};
+            const std::string line = std::format("{} x {} x {} cells, {} m, {} MB, {} = {}", smoke_light_cells[0], smoke_light_cells[1], dlaa_bridge::RT_VOLUME_SLICES,
+                                                 dlaa_bridge::RT_VOLUME_RANGE, (device_->GetResourceAllocationInfo(0, 2, made.data()).SizeInBytes * 2) >> 20,
+                                                 (shared.rt_volume_quality == dlaa_bridge::RT_VOLUME_AUTO) ? "Auto" : "asked",
+                                                 std::array{"", "Low", "Medium", "High", "Ultra"}[smoke_light_quality]);
+            if (std::exchange(smoke_light_said_, line) != line) {
+              slow_report_ += std::format("{}[TW ray tracing] Smoke light: {}, {} torches, {} places in the grid (most {}).", (slow_report_.empty() ? "" : "\n"), line,
+                                          grid_torches_.size(), entries.size(), most);
+            }
+          }
+        } else if (!std::exchange(torch_grid_refused_, true)) {
+          slow_report_ += std::format("{}[TW ray tracing] Smoke light: no memory for the torches' grid ({} places): the smoke keeps the brightest torches.",
+                                      (slow_report_.empty() ? "" : "\n"), entries.size());
+        }
+      }
+      if (grid && smoke_light_pipeline_) {
+        const float near_plane = dlaa_bridge::VolumeNear(shared.rt_view_projection);
+        const std::array<uint32_t, 8> pass = {
+            smoke_light_cells[0], smoke_light_cells[1], dlaa_bridge::RT_VOLUME_SLICES,
+            smoke_light_set | ((goes_on && (shared.rt_di_flags & dlaa_bridge::RT_DI_RESET) == 0) ? 2u : 0u),
+            std::bit_cast<uint32_t>(static_cast<float>(eye_[0] - TorchGridCorner(eye_[0]))), std::bit_cast<uint32_t>(static_cast<float>(eye_[2] - TorchGridCorner(eye_[2]))),
+            std::bit_cast<uint32_t>(near_plane), std::bit_cast<uint32_t>(dlaa_bridge::RT_VOLUME_RANGE)};
+        // Rows 0, 1 and 3 of the camera it was written with last, for places from this frame's eye, and that camera's near plane.
+        const std::array<float, 16> last_rows = EyeRows(smoke_light_rows_);
+        std::array<float, 13> last = {};
+        std::copy_n(last_rows.begin(), 8, last.begin());
+        std::copy_n(last_rows.begin() + 12, 4, last.begin() + 8);
+        last[12] = dlaa_bridge::VolumeNear(smoke_light_rows_.data());
+        Mark(list, L"smoke light");
+        list->SetPipelineState(smoke_light_pipeline_.Get());
+        list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(pass.size()), pass.data(), 0);
+        list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(last.size()), last.data(), 0);
+        list->Dispatch((smoke_light_cells[0] + 15) / 16, (smoke_light_cells[1] + 7) / 8, dlaa_bridge::RT_VOLUME_SLICES);
+        std::copy_n(shared.rt_view_projection, 16, smoke_light_rows_.begin());
+        smoke_light_frame_ = frame;
+      }
+    }
+#endif
     if (fog) {
       Mark(list, L"fog");
       list->SetPipelineState(fog_pipeline_.Get());
@@ -20675,6 +20895,11 @@ class RtScene12 {
     // Nor are the smoke's maps recorded: without them the take's fog has no smoke (the truth by rays: a request at RT_SMOKE_QUALITY_SHIFT's highest value).
     block->rt_smoke_map = 0;
     block->rt_smoke_views = 0;
+    // The torch light for smoke is written for the game's smoke alone, which a take does not draw.
+    for (size_t set = 0; set < 2; ++set) {
+      block->rt_volume_light[set] = 0;
+      block->rt_volume_age[set] = 0;
+    }
     block->rt_frame += frame_offset;
     if (request.eye[3] != 0.f) {
       block->version = std::max(block->version, 43u);
@@ -22358,6 +22583,15 @@ class RtScene12 {
   std::array<uint8_t, dlaa_bridge::RT_ALL_LIGHTS> light_previous_ = {};
   uint32_t light_previous_frame_ = UINT32_MAX;
   ComPtr<ID3D12PipelineState> fog_pipeline_;
+  // Torch light for smoke (v73): the add-on's two sets, the last frame that wrote one (0: none), its camera, Auto's step here.
+  std::array<ComPtr<ID3D12Resource>, 2> smoke_light_;
+  std::array<ComPtr<ID3D12Resource>, 2> smoke_age_;
+  uint32_t smoke_light_frame_ = 0;
+  std::array<float, 16> smoke_light_rows_ = {};
+  uint32_t smoke_light_auto_ = 0;
+  std::string smoke_light_said_;
+  ComPtr<ID3D12PipelineState> smoke_light_pipeline_;
+  bool smoke_light_failed_ = false;
   ComPtr<ID3D12PipelineState> lights_pipeline_;
   // Torch and Fire Light in the Light Bounce (TORCHES_IN_BOUNCE builds): the local lights' trace, the reuse.
   ComPtr<ID3D12PipelineState> lights_bounce_pipeline_;
@@ -22689,6 +22923,11 @@ class RtScene12 {
   uint32_t listed_lights_last_ = 0;
   std::vector<LightPlace> listed_places_;
   bool listed_whole_ = false;
+  // The list's torches with an end, for the grid of the smoke's light; the grid (its starts, then its entries), what it was made of.
+  std::vector<GridTorch> grid_torches_;
+  std::vector<GridTorch> torch_grid_made_;
+  ComPtr<ID3D12Resource> torch_grid_;
+  bool torch_grid_refused_ = false;  // said once
   std::shared_ptr<const std::vector<dlaa_bridge::RtLight>> light_list_;
   ComPtr<ID3D12Resource> torch_irradiance_;
   uint32_t torch_light_frame_ = UINT32_MAX;
