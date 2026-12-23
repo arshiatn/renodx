@@ -1728,6 +1728,7 @@
 - [x] 12-23 10:2x: R-1542: runner without S2 / N5, counter start in, monitor on, dry run 32 ok 0 failed 12-23; list = ride_freeze\freeze.md; being read; needs Windows Update paused until 12-29 and one Attila start Owner: coord.
 - [x] 12-23 10:2x: R-2815: S1 built and proven 12-23 (reflect_s1_1223b aa9b18828): 0.48 to 0.57 ms, half size 0.31 to 0.33; one more rule for wavy water; being read Owner: coord.
 - [x] 12-23 10:3x: R-2826: built 12-23 (ao_small_1223b 6f34324c6): AO 5 to 6.5 % closer to the truth behind Ray Reconstruction, 1.3 to 4.3 % denoised; being read Owner: coord.
+- [x] 12-23 10:3x: R-2514: G1 built 12-23 (ray_scene_1223b 7ef1b7bb3): cluster memory -6.0 % stress, -9.7 % siege, same hits; clusters straight from triangles take 32 % less than from templates where no micromaps are (for G2 / G5b); R-2700: G3 built 12-23 (04ef6a44e); R-2542: C0-B built 12-23 (a14a1da5d): missing clusters are counted and named Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
