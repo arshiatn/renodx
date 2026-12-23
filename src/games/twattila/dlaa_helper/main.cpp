@@ -70,6 +70,7 @@
 #include "./fg_proxy_d3d12.hpp"
 #include "./motion_xy.hpp"
 #include "./rr_d3d12.hpp"
+#include "./rrg_d3d12.hpp"
 #include "./rt_d3d12.hpp"
 #if defined(RENODX_RECORDER)
 #include "./rt_serve.h"
@@ -130,6 +131,7 @@ static bool WriteDump(EXCEPTION_POINTERS* fault) {
 [[noreturn]] static void StopOnCrtEnd(const char* why, uint32_t exit_code) {
   static std::atomic<bool> stopping = false;
   if (stopping.exchange(true)) Sleep(INFINITE);
+  twattila::dlaa_helper::RrgMarker::Faulted();
   std::array<char, 512> line = {};
   std::snprintf(line.data(), line.size(), "[TW DLAA helper] Stopped: %s (exit code 0x%08X).", why, exit_code);
   try {
@@ -152,6 +154,7 @@ static bool WriteDump(EXCEPTION_POINTERS* fault) {
 // A fault nothing handled: a line in the log and a small dump beside it. A later faulting thread logs its line and waits:
 // the first one's return ends the process once its dump is written.
 static LONG WINAPI OnUnhandledFault(EXCEPTION_POINTERS* fault) {
+  twattila::dlaa_helper::RrgMarker::Faulted();
   const bool writes_dump = ClaimDump();
   const bool dumped = writes_dump && WriteDump(fault);
   HMODULE module = nullptr;
@@ -169,6 +172,32 @@ static LONG WINAPI OnUnhandledFault(EXCEPTION_POINTERS* fault) {
   }
   return EXCEPTION_CONTINUE_SEARCH;
 }
+
+#if defined(RENODX_RRG)
+// AMD FSR Ray Regeneration for ray tracing's scenes (R-2413): one a process, never deleted (its thread may be in AMD's code when
+// the process ends). `game`: the process whose run the marker file's words belong to, the same for each helper it starts.
+// `word`: Shared::rt_di_ok (null: no add-on reads it).
+static twattila::dlaa_helper::RrgLibrary* NewRayRegeneration(const std::filesystem::path& folder, HANDLE game, bool details, volatile LONG* word) {
+  FILETIME created = {};
+  FILETIME exited = {};
+  FILETIME kernel = {};
+  FILETIME user = {};
+  if (!GetProcessTimes(game, &created, &exited, &kernel, &user)) {
+    GetSystemTimeAsFileTime(&created);  // refused: each helper counts as another run's
+  }
+  const auto* module = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+  const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS64*>(module + reinterpret_cast<const IMAGE_DOS_HEADER*>(module)->e_lfanew);
+  return new twattila::dlaa_helper::RrgLibrary(
+      {
+          .folder = folder,
+          .marker = folder / twattila::dlaa_helper::RrgMarker::FILE_NAME,
+          .helper_version = headers->FileHeader.TimeDateStamp,  // build.ps1 /Brepro: a hash of this helper's code
+          .session = (uint64_t{created.dwHighDateTime} << 32) | created.dwLowDateTime,
+          .details = details,
+      },
+      word);
+}
+#endif
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Windows' own DXGI and Direct3D before anything calls them (build.ps1 delay-loads them): ReShade's dxgi.dll / d3d11.dll
@@ -368,6 +397,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     ComPtr<IDXGIFactory4> play_factory;
     ComPtr<IDXGIAdapter1> play_adapter;
     auto player = std::make_unique<twattila::dlaa_helper::RtScene12>();
+#if defined(RENODX_RRG)
+    // RENODX_TW_FAKE_VENDOR=1002 (tests): AMD FSR Ray Regeneration beside the player, with no add-on's block to answer in.
+    if (std::array<wchar_t, 16> fake = {}; GetEnvironmentVariableW(L"RENODX_TW_FAKE_VENDOR", fake.data(), static_cast<DWORD>(fake.size())) != 0
+                                           && std::wcstoul(fake.data(), nullptr, 16) == twattila::dlaa_helper::RRG_AMD_VENDOR) {
+      player->UseRayRegeneration(NewRayRegeneration(folder, GetCurrentProcess(), dred, nullptr));
+    }
+#endif
     player->ReadAhead(recording);
     player->UsePipelineList(folder + L"\\renodx-tw-player-pipelines.txt");
     std::string report;
@@ -549,7 +585,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     LogWithTime(std::format("[TW DLAA helper] The game's {} was not found (error {}).", what, GetLastError()).c_str());
     return static_cast<int>(twattila::dlaa_bridge::HELPER_EXIT_NOT_FOUND);
   };
-  HANDLE game = OpenProcess(SYNCHRONIZE, FALSE, game_id);
+  HANDLE game = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, game_id);
+  if (game == nullptr) {
+    game = OpenProcess(SYNCHRONIZE, FALSE, game_id);
+  }
   if (game == nullptr) return not_found("process");
   HANDLE mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name.c_str());
   if (mapping == nullptr) return not_found("shared memory");
@@ -756,6 +795,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // refused the helper new devices: frame generation's too). A request that could not be recorded takes a new scene too,
   // nothing paused; the fourth leaves it off (whatever made it fail would come back each time).
   auto scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
+#if defined(RENODX_RRG)
+  // AMD FSR Ray Regeneration (R-2413): made with the first scene's device, on a card of AMD's alone, for the process; null on
+  // every other card, where nothing of AMD's denoiser is loaded.
+  twattila::dlaa_helper::RrgLibrary* ray_regeneration = nullptr;
+  // AMD's code did not give up a removed device in time: no new one can be made here (`restartable`: the next request ends this helper).
+  bool ray_regeneration_stuck = false;
+#endif
   bool scene_open = false;
   // A scene whose own GPU work a request could not wait out on a live device (TimedOut: the game's GPU seconds behind):
   // kept until that work is done, since freeing it under the work would have to end the helper (and with it everything
@@ -851,8 +897,27 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto scene_status = [&]() -> std::string {
     if (scene_off()) return RT_OFF;
     if (scene_making.valid()) return "Ray tracing starts: its device and pipelines are being made";
-    return stalled_scene ? "Ray tracing waits for the GPU to finish its last requests" : scene->Status();
+    std::string status = (stalled_scene ? "Ray tracing waits for the GPU to finish its last requests" : scene->Status());
+#if defined(RENODX_RRG)
+    // Why AMD FSR Ray Regeneration does not run, on an AMD card: at the line's end, the counts before it cut short for it.
+    if (const std::string reason = (ray_regeneration != nullptr ? ray_regeneration->Reason() : std::string()); !reason.empty()) {
+      constexpr size_t ROOM = sizeof(shared->rt_status) - 1;
+      status.resize(std::min(status.size(), ROOM - std::min(ROOM, reason.size() + 3)));
+      status += " | " + reason;
+    }
+#endif
+    return status;
   };
+#if defined(RENODX_RRG)
+  // Before a scene's Initialize.
+  const auto give_ray_regeneration = [&](twattila::dlaa_helper::RtScene12* to) {
+    if (ray_regeneration == nullptr && adapter_description.VendorId == twattila::dlaa_helper::RRG_AMD_VENDOR) {
+      ray_regeneration = NewRayRegeneration(folder, game, (shared->rt_flags & twattila::dlaa_bridge::RT_DETAILS) != 0,
+                                            (version >= 32 ? reinterpret_cast<volatile LONG*>(&shared->rt_di_ok) : nullptr));
+    }
+    to->UseRayRegeneration(ray_regeneration);
+  };
+#endif
   // The handles the addon shared for the open set (its textures and fence, duplicated into this process), kept until the
   // next set: a new ray tracing device opens them again.
   std::vector<HANDLE> set_handles;
@@ -1124,7 +1189,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       shared->rt_dynamic_uvs = scene->DynamicUvs();
     }
     if (version >= 23) shared->rt_nrd_off = scene->NrdOff();
-    if (version >= 32) shared->rt_di_ok = scene->DiOk();
+    if (version >= 32) {
+      uint32_t answer = scene->DiOk();
+#if defined(RENODX_RRG)
+      if (ray_regeneration != nullptr) {
+        answer |= ray_regeneration->Bits();
+      }
+#endif
+      // RT_DI_OK_RAY_REGENERATION_INSIDE comes and goes from AMD's library's threads: kept as it stands.
+      std::atomic_ref word(shared->rt_di_ok);
+      uint32_t before = word.load();
+      while (!word.compare_exchange_weak(before, answer | (before & twattila::dlaa_bridge::RT_DI_OK_RAY_REGENERATION_INSIDE))) {
+      }
+    }
   };
   std::thread rt_worker([&] {
     std::unique_lock lock(rt_work.mutex);
@@ -1174,10 +1251,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     const bool stalled = !removed && scene->TimedOut();
     const auto stall = scene->LastStall();
+#if defined(RENODX_RRG)
+    ID3D12Device* const lost_device = scene->TellRayRegenerationLost();
+#endif
     if (stalled) {
       stalled_scene = std::move(scene);
     }
     scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
+#if defined(RENODX_RRG)
+    // The old scene is gone: with AMD's contexts gone too nothing holds the removed device, and a new one can be made.
+    if (removed && ray_regeneration != nullptr && !ray_regeneration->DropDevice(lost_device)) {
+      ray_regeneration_stuck = true;
+      LogWithTime("[TW DLAA helper] AMD FSR Ray Regeneration did not let go of the removed device in time.");
+    }
+#endif
     scene_tried = false;
     scene_open = false;
     {
@@ -1244,6 +1331,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       LogWithTime(std::format("[TW DLAA helper] Test: ray tracing's making held {} ms (RENODX_TW_TEST_SCENE_MAKING_DELAY_MS).", delay_ms).c_str());
     }
     making_scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
+#if defined(RENODX_RRG)
+    give_ray_regeneration(making_scene.get());
+#endif
     scene_making_started = std::chrono::steady_clock::now();
     scene_making = std::async(std::launch::async, [making = making_scene.get(), on = adapter.Get(), &folder,
                                                    details = (shared->rt_flags & twattila::dlaa_bridge::RT_DETAILS) != 0,
@@ -1298,6 +1388,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       rt_used = std::chrono::steady_clock::now();
       return;
     }
+#if defined(RENODX_RRG)
+    give_ray_regeneration(scene.get());
+#endif
     const bool initialized = scene_live && !stalled_scene && scene->Initialize(adapter.Get(), folder, details, other_upscaler());
     const auto initialize_ms = ms_since(started);
     scene_open = initialized && scene->Open(*shared, version, replayable);
@@ -2074,6 +2167,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (helper_restarting) {
       end_for_fresh_helper("frame generation's");
     }
+#if defined(RENODX_RRG)
+    if (ray_regeneration_stuck && restartable) {
+      end_for_fresh_helper("Ray Regeneration's");
+    }
+#endif
     log_removed_devices();
     last_request = std::chrono::steady_clock::now();
     // The first request ends the hold of what was made ahead, and its idle time starts here (it may be minutes old).
@@ -2387,7 +2485,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
       }
       if (kind(*shared) == 0) {
-        const twattila::dlaa_helper::AoDenoising asked = twattila::dlaa_helper::AoDenoisingOf(*shared);
+        const twattila::dlaa_helper::AoDenoising asked = twattila::dlaa_helper::AoDenoisingOf(
+            *shared, (shared->rt_scene_flags & twattila::dlaa_bridge::RT_SCENE_RAY_REGENERATION) != 0 && scene->RayRegenerationShows());
         ao_denoiser_reset = ao_denoising.has_value() && *ao_denoising != asked;
         ao_denoising = asked;
       }
@@ -2630,6 +2729,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   rt_work.changed.notify_all();
   rt_worker.join();
+#if defined(RENODX_RRG)
+  // Not with the card lost: the game may have gone with it, in AMD's first frames, before a request here could tell.
+  if (ray_regeneration != nullptr && exit_code == twattila::dlaa_bridge::HELPER_EXIT_DONE && !(scene && scene->Removed())) {
+    ray_regeneration->EndsOrdinarily();
+  }
+#endif
   wait_release(&scene_release);
   wait_release(&reconstruction_release);
   // The game and its window are gone: nothing to wait for on FSR's or XeSS's swap chain, nor for a parked one's making.

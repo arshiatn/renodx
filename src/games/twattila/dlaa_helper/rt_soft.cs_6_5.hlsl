@@ -13,6 +13,7 @@
 // the row's default is NRD, whose shadow denoiser is SIGMA (NV: NRD README.md:16), and Ray Reconstruction gets one raw ray.]
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_soft.h -Vn RT_SOFT.
 #include "./rt_scene.hlsli"
+#include "./rt_camera.hlsli"
 
 RWTexture2D<unorm float> visibility : register(u0);
 RWTexture2D<float2> sun_rays : register(u2);

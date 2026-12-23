@@ -12,6 +12,7 @@
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_
 
 #include "../torch_falloff.hlsli"
+#include "./rt_surface_normal.hlsli"
 
 RaytracingAccelerationStructure scene : register(t0);
 RaytracingAccelerationStructure smoke_scene : register(t15);  // the smoke alone (SMOKE_MET: built)
@@ -944,16 +945,6 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
   return surface_point;
 }
 
-// A pixel's four neighbours' positions (clamped to the screen): what SurfaceNormal and Planar read. Loaded with the pixel's
-// own position, they cost one wait, not one after each test (Nsight at 4K: the paths' and the reflections' starts waited
-// for their screen loads two and three times over, 17% and 22% of the passes).
-struct Neighbours {
-  float4 left;
-  float4 right;
-  float4 above;
-  float4 below;
-};
-
 Neighbours LoadNeighbours(int2 pixel) {
   const int2 last = int2(width, height) - 1;
   Neighbours neighbours;
@@ -961,34 +952,11 @@ Neighbours LoadNeighbours(int2 pixel) {
   neighbours.right = positions[clamp(pixel + int2(1, 0), 0, last)];
   neighbours.above = positions[clamp(pixel - int2(0, 1), 0, last)];
   neighbours.below = positions[clamp(pixel + int2(0, 1), 0, last)];
+  neighbours.left_2 = positions[clamp(pixel - int2(2, 0), 0, last)];
+  neighbours.right_2 = positions[clamp(pixel + int2(2, 0), 0, last)];
+  neighbours.above_2 = positions[clamp(pixel - int2(0, 2), 0, last)];
+  neighbours.below_2 = positions[clamp(pixel + int2(0, 2), 0, last)];
   return neighbours;
-}
-
-// The surface's normal from the neighbour nearer in depth on each axis (none across depth edges), facing the camera. The sky has no
-// place (rt_positions writes 0: the map's origin, or the camera with places from the eye), so no step is taken toward it.
-float3 SurfaceNormalOf(int2 pixel, float4 position, Neighbours neighbours) {
-  const int2 last = int2(width, height) - 1;
-  const float4 left = neighbours.left;
-  const float4 right = neighbours.right;
-  const float4 above = neighbours.above;
-  const float4 below = neighbours.below;
-  // At the screen's edge the neighbour past it is the pixel itself: the one inside (else no normal, and a reflection's ray turned
-  // back toward the camera: a black line down each side of the water, ATN 2026-11-03).
-  const float3 along_x = (pixel.x == 0 || (pixel.x != last.x && abs(right.w - position.w) < abs(left.w - position.w)))
-                             ? ((right.w > 0.f) ? right.xyz - position.xyz : 0.f)
-                             : ((left.w > 0.f) ? position.xyz - left.xyz : 0.f);
-  const float3 along_y = (pixel.y == 0 || (pixel.y != last.y && abs(below.w - position.w) < abs(above.w - position.w)))
-                             ? ((below.w > 0.f) ? below.xyz - position.xyz : 0.f)
-                             : ((above.w > 0.f) ? position.xyz - above.xyz : 0.f);
-  const float3 to_camera = sun[uint2(1, 0)].xyz - position.xyz;
-  float3 normal = cross(along_y, along_x);
-  const float normal_length = length(normal);
-  normal = (normal_length > 0.f) ? normal / normal_length : normalize(to_camera);
-  return (dot(normal, to_camera) < 0.f) ? -normal : normal;
-}
-
-float3 SurfaceNormal(int2 pixel, float4 position) {
-  return SurfaceNormalOf(pixel, position, LoadNeighbours(pixel));
 }
 
 // Off a surface by 3 mm plus 0.1% of the depth (depth precision and coarser far geometry grow with distance). The rays leave

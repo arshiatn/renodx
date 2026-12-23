@@ -426,10 +426,10 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
 // [OURS] 45, until R-2381's rt_geo_normal: NVIDIA's G-buffer holds the triangle's own normal
 // (spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Surface.hlsli:130), the game's
 // none, only the normal map's.
-float3 PtFaceNormal(int2 pixel, float4 position, float3 eye, Neighbours neighbours) {
-  const float3 face_normal = SurfaceNormalOf(pixel, position, neighbours);
-  if (!PlanarOf(position, face_normal, neighbours)) return 0.f;
-  return (dot(face_normal, eye - position.xyz) < 0.f) ? -face_normal : face_normal;
+float3 PtFaceNormal(int2 pixel, float4 position, float3 eye, Neighbours neighbours, bool previous) {
+  const float3 face_normal = previous ? SurfaceNormalBy(pixel, int2(width, height), position, neighbours, previous_view_projection, eye)
+                                      : SurfaceNormalBy(pixel, int2(width, height), position, neighbours, view_projection, eye);
+  return PlanarOf(position, face_normal, neighbours) ? face_normal : 0.f;
 }
 
 // The primary surface at render pixel `pixel` (the module runs at a texel a pixel), or the last trace's there (`previous`:
@@ -449,12 +449,8 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   bool planar;
   Neighbours neighbours;
   if (previous) {
-    const int2 last = int2(width, height) - 1;
     position = KeptPosition(at);
-    neighbours.left = KeptPosition(clamp(pixel - int2(1, 0), 0, last));
-    neighbours.right = KeptPosition(clamp(pixel + int2(1, 0), 0, last));
-    neighbours.above = KeptPosition(clamp(pixel - int2(0, 1), 0, last));
-    neighbours.below = KeptPosition(clamp(pixel + int2(0, 1), 0, last));
+    neighbours = KeptNeighbours(pixel);
     eye = EyePlace(PT_PREVIOUS_EYE);
     surface.normal = OctahedralDecode(pt_previous_normals[at]);
     const uint2 words = uint2(pt_previous_base_colour[at], pt_previous_specular_rough[at]);
@@ -480,7 +476,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   const float4 start_place = StartPlaceFrom(position, eye);
   surface.position = start_place.xyz;  // on drawn ground the traced ground's, as NVIDIA's G-buffer holds the traced hit
 #if defined(CONTROL_FIRST_FACE_RULE)
-  surface.face_normal = PtFaceNormal(pixel, position, eye, neighbours);  // tests only: NVIDIA's rule at the primary surface too
+  surface.face_normal = PtFaceNormal(pixel, position, eye, neighbours, previous);  // tests only: NVIDIA's rule at the primary surface too
 #endif
   // [OURS] 45: no face rule at the primary surface until its reflection strength is known here (step P-1: then where it is
   // not 0). NVIDIA's own (RAB_Surface.hlsli:316) asks every surface, with the triangle's normal in its G-buffer. The game

@@ -145,13 +145,18 @@ constexpr uint32_t RT_DI_SUN = 512;
 //   request without RT_DI_UNIFIED clears it too).
 // - RT_DI_OK_SUN (v62): the last DI request wrote rt_sun_share; cleared, set and kept as RT_DI_OK_LIGHTS. Only then K may stand in
 //   the game's sun draw.
-// The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 16 can run FSR
-// Ray Regeneration, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
+// - RT_DI_OK_RAY_REGENERATION, _INSIDE and _STOPPED are AMD FSR Ray Regeneration's (R-2413), the helper's library's and no
+//   request's: neither the trace request's clear nor Close touches them. _INSIDE is written into the block around each call into
+//   AMD's code, from any thread, so every other writer keeps it as it finds it. On another card none is ever set.
+// The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
 // test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
 constexpr uint32_t RT_DI_OK_UNIFIED = 2;
 constexpr uint32_t RT_DI_OK_UNIFIED_PATHS = 128;
 constexpr uint32_t RT_DI_OK_SUN = 1024;
+constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver
+constexpr uint32_t RT_DI_OK_RAY_REGENERATION_INSIDE = 256;   // AMD's code is running now: a helper that ends with it stopped there
+constexpr uint32_t RT_DI_OK_RAY_REGENERATION_STOPPED = 512;  // it stopped an earlier helper or the graphics card: NRD, until the row moves
 // Shared::rt_restir_flags (v32, a Light Bounce request's; helpers read RT_RESTIR_COMPATIBLE alone): ReSTIR GI's neighbours by
 // compatibility, Ray Reconstruction's decorrelation; the unified mode's GI stream (helpers from U1 on), and that stream alone
 // back to the hybrid. 8 is path guiding's (RT_RESTIR_GUIDE, restir_pg.md): kept free.
@@ -551,8 +556,13 @@ constexpr uint32_t RT_SCENE_CAMERA_CUT = 1u << 22;
 constexpr bool RT_WATER_HITS = false;
 // `jitter_x` / `jitter_y` are this frame's in the trace, Light Bounce and reflections requests too: what the depth was drawn
 // with and `rt_view_projection` does not hold, for NRD's cameraJitter (R-2633). Without it (older add-ons and recordings) they
-// still hold the last upscale's, a frame old, and are not read. 4096 is kept free (R-2413); older helpers ignore the bit.
+// still hold the last upscale's, a frame old, and are not read. Older helpers ignore the bit.
 constexpr uint32_t RT_SCENE_JITTER = 8192;
+// Ray Tracing Denoiser at AMD FSR Ray Regeneration (R-2413), from an add-on on an AMD card: in every ray tracing request while
+// the row stands there, whatever rt_di_ok answers (a trace request without it says that the player moved the row, which makes
+// the helper forget what it had refused). RT_NRD's bits stay beside it: NRD draws until AMD's picture may be shown, and where
+// AMD's code can not run. It takes RT_SCENE_AO_GUIDES, RT_SCENE_TRACE_MOTION and RT_SCENE_JITTER too. Older helpers ignore it.
+constexpr uint32_t RT_SCENE_RAY_REGENERATION = 4096;
 // The shared `motion` has four channels and its z is viewZprev - viewZ [NV: NRD README.md:442]: with RT_SCENE_TRACE_MOTION, from
 // the made texture's format and a finished write, never from a setting. No add-on sends it and no helper reads it before R-2381's
 // step M.

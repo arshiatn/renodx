@@ -9,6 +9,7 @@
 // "skip" below leaves the game's own shadow: the lamp lights no more than the game's map lets through there.
 // [NV: one ray per lamp, each lamp its own visibility: NRD README:944 "applied per light"; the rays: dlaa_helper
 // rt_lights_pixel.hlsli.]
+#include "../twattila/dlaa_helper/rt_surface_normal.hlsli"
 #include "../twattila/rt_local_lights.hlsli"
 
 static const uint MAX_SLICES = 8u;
@@ -68,22 +69,25 @@ void main(float4 at : SV_Position, out float4 slices[MAX_SLICES] : SV_Target) {
   }
   const uint reached_bits = t_rt_light_mask.Load(int3(pixel, 0));
 
-  // The surface as the helper sees it (rt_scene.hlsli SurfaceNormalOf, PlanarOf): it sends no ray where a planar one is
+  // The surface as the helper sees it (rt_surface_normal.hlsli, rt_scene.hlsli PlanarOf): it sends no ray where a planar one is
   // turned away from the lamp and calls it lit. [OURS: NVIDIA counts such a place as blocked; Ryse lights skin, leaves and
   // cloth from behind, so the game's shadow stays. Not the G-buffer's normal: only this rule tells where no ray went.]
   const int2 last = int2(render_size) - 1;
-  const float4 left = positions.Load(int3(max(pixel.x - 1, 0), pixel.y, 0));
-  const float4 right = positions.Load(int3(min(pixel.x + 1, last.x), pixel.y, 0));
-  const float4 above = positions.Load(int3(pixel.x, max(pixel.y - 1, 0), 0));
-  const float4 below = positions.Load(int3(pixel.x, min(pixel.y + 1, last.y), 0));
-  const float3 along_x = (pixel.x == 0 || (pixel.x != last.x && abs(right.w - position.w) < abs(left.w - position.w))) ? right.xyz - position.xyz : position.xyz - left.xyz;
-  const float3 along_y = (pixel.y == 0 || (pixel.y != last.y && abs(below.w - position.w) < abs(above.w - position.w))) ? below.xyz - position.xyz : position.xyz - above.xyz;
-  const float3 to_camera = camera_position.xyz - position.xyz;
-  float3 normal = cross(along_y, along_x);
-  const float normal_length = length(normal);
-  normal = (normal_length > 0.f) ? normal / normal_length : normalize(to_camera);
-  if (dot(normal, to_camera) < 0.f) normal = -normal;
-  const float4 sides[4] = {left, right, above, below};
+  Neighbours neighbours;
+  neighbours.left = positions.Load(int3(max(pixel.x - 1, 0), pixel.y, 0));
+  neighbours.right = positions.Load(int3(min(pixel.x + 1, last.x), pixel.y, 0));
+  neighbours.above = positions.Load(int3(pixel.x, max(pixel.y - 1, 0), 0));
+  neighbours.below = positions.Load(int3(pixel.x, min(pixel.y + 1, last.y), 0));
+  neighbours.left_2 = positions.Load(int3(max(pixel.x - 2, 0), pixel.y, 0));
+  neighbours.right_2 = positions.Load(int3(min(pixel.x + 2, last.x), pixel.y, 0));
+  neighbours.above_2 = positions.Load(int3(pixel.x, max(pixel.y - 2, 0), 0));
+  neighbours.below_2 = positions.Load(int3(pixel.x, min(pixel.y + 2, last.y), 0));
+  // The world along the picture, from a pixel to the next, and into it.
+  const float3 across = (frustum_top_right.xyz - frustum_top_left.xyz) * screen_size.z;
+  const float3 down = (frustum_bottom_left.xyz - frustum_top_left.xyz) * screen_size.w;
+  const float4 camera_rows[4] = {float4(across, 0.f), float4(down, 0.f), (float4)0.f, float4(normalize(cross(across, down)), 0.f)};
+  const float3 normal = SurfaceNormalBy(pixel, int2(render_size), position, neighbours, camera_rows, camera_position.xyz);
+  const float4 sides[4] = {neighbours.left, neighbours.right, neighbours.above, neighbours.below};
   bool planar = true;
   [unroll]
   for (uint side = 0u; side < 4u; ++side) {
@@ -93,8 +97,6 @@ void main(float4 at : SV_Position, out float4 slices[MAX_SLICES] : SV_Target) {
   // The game's lighting takes a pixel's place at its top-left corner (0x897232B5: x / width, no half), the rays at its middle:
   // the lamp's own cuts below are made where the game makes them, or a cone's and a face's last pixels differ. From the
   // camera as there: a world place rounds to 0.1 mm 2 km from the zero point.
-  const float3 across = (frustum_top_right.xyz - frustum_top_left.xyz) * screen_size.z;
-  const float3 down = (frustum_bottom_left.xyz - frustum_top_left.xyz) * screen_size.w;
   const float depth = position.w / length(frustum_top_left.xyz + (at.x * across) + (at.y * down));
   const float3 from_camera = (frustum_top_left.xyz + ((at.x - 0.5f) * across) + ((at.y - 0.5f) * down)) * depth;
   const float4 game_place = float4(camera_position.xyz + from_camera, 1.f);
