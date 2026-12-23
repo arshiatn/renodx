@@ -19,7 +19,7 @@ $source = @('#include <algorithm>', '#include <cstdio>', '#include <span>') + ($
 [IO.File]::WriteAllLines("$Helper\kernels_test.cpp", $source)
 Push-Location $Helper
 try {
-  & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /Od /MT /EHsc -D_ITERATOR_DEBUG_LEVEL=0 "/I$Helper" kernels_test.cpp kernels.obj /Fo:kernels_test.obj /Fe:kernels_test.exe
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /Od /MT /EHsc -D_ITERATOR_DEBUG_LEVEL=0 "/I$Helper" kernels_test.cpp kernels.obj /Fe:kernels_test.exe
   if ($LASTEXITCODE -ne 0) { throw "kernels_test.cpp failed to build (clang-cl exit $LASTEXITCODE)" }
   & .\kernels_test.exe
   exit $LASTEXITCODE
