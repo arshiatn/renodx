@@ -4285,7 +4285,7 @@ class RtScene12 {
     }
     // RENODX_TW_PLAY_POSES=<file> (test\tw_recut writes it): the sets' first poses, which a recording older than v63 does not hold: for each its key
     // (8 bytes), its vertices (4), 0 (4) and their places in its block's order (12 each). They go into set_pool_ at units of their own (a
-    // set freed in the play leaves its pose there) before the templates read them; one with a corner that is not finite is not told, as in Record.
+    // set freed in the play leaves its pose there) before the templates read them; one with a corner PoseCorner refuses is not told, as in Record.
     if (std::array<wchar_t, 1024> poses_file = {};
         list != nullptr && why->empty() && GetEnvironmentVariableW(L"RENODX_TW_PLAY_POSES", poses_file.data(), static_cast<DWORD>(poses_file.size())) != 0) {
       std::ifstream file(poses_file.data(), std::ios::binary);
@@ -4318,7 +4318,7 @@ class RtScene12 {
         } else {
           std::vector<std::array<float, 3>> pose(vertices);
           std::memcpy(pose.data(), bytes.data() + at, pose_bytes);
-          const bool posed = std::ranges::all_of(pose, FiniteCorner) && TestTemplateHint() != TemplateHint::OFF;
+          const bool posed = std::ranges::all_of(pose, PoseCorner) && TestTemplateHint() != TemplateHint::OFF;
           for (size_t corner = 0; TestTemplateHint() == TemplateHint::NAN_CORNERS && corner < pose.size(); corner += 3) {
             pose[corner] = {std::numeric_limits<float>::quiet_NaN(), 0.f, 0.f};
           }
@@ -11480,11 +11480,14 @@ class RtScene12 {
     uint64_t micromap_indices = 0;
     bool micromaps_tried = false;
   };
-  // A corner a first pose may hold: a pose with one that is not finite is not told to the templates. DXR allows an x that is not a
-  // number there (Raytracing2.md:263); on this driver one such corner took 29 of a cluster's 30 triangles away.
+  // A corner a first pose may hold: a pose with another one is not told to the templates. DXR allows an x that is not a number there
+  // (Raytracing2.md:263); on this driver one such corner took 29 of a cluster's 30 triangles away. The scene's own limit
+  // (rt_scene_data.hlsli MAX_COORDINATE, 200 km) too: such a corner is left out of its own frame as garbage, but the template told
+  // of it would stay for as long as its set. Not a number and infinity are not within it.
   // [OURS OP-244]
-  static bool FiniteCorner(const std::array<float, 3>& corner) {
-    return std::ranges::all_of(corner, [](float part) { return std::isfinite(part); });
+  static bool PoseCorner(const std::array<float, 3>& corner) {
+    constexpr float MAX_COORDINATE = 2.0e5f;
+    return std::ranges::all_of(corner, [](float part) { return std::abs(part) <= MAX_COORDINATE; });
   }
 #if defined(RENODX_RECORDER)
   // RENODX_TW_TEST_TEMPLATE_HINT (GPU harness and plays): 0 no template is told its set's first pose; check what the templates were told
@@ -14415,10 +14418,10 @@ class RtScene12 {
         block += vertices;
       }
       if (!valid || block != sent.vertices) continue;
-      // Its first pose, kept for the template builds (one after a bake too).
+      // Its first pose: judged here, the template builds (one after a bake too) read the pool's copy.
       std::vector<std::array<float, 3>> pose((sent_bytes != bytes) ? sent.vertices : 0u);
       std::memcpy(pose.data(), data + sent_bytes - (pose.size() * 12), pose.size() * 12);
-      bool posed = !pose.empty() && std::ranges::all_of(pose, FiniteCorner);
+      bool posed = !pose.empty() && std::ranges::all_of(pose, PoseCorner);
 #if defined(RENODX_RECORDER)
       posed = posed && TestTemplateHint() != TemplateHint::OFF;
 #endif

@@ -252,7 +252,7 @@ struct RtCompactDraw {
 // block, its vertices, its first triangle in the set, its triangles), then its triangles (three bytes each: vertices of
 // their cluster). From RT_SET_POSES_VERSION on, at the next multiple of 4 behind them, its first pose: three floats a vertex
 // of the block, where the first captured instance had it, a hint for its cluster templates. A pose with one part that is not finite
-// (a vertex not captured is NaN) is no pose: the helper builds the templates without it.
+// (a vertex not captured is NaN) or past 200 km is no pose: the helper builds the templates without it.
 constexpr uint32_t RT_SET_POSES_VERSION = 63;
 static_assert(VERSION >= RT_SET_POSES_VERSION);
 struct RtClusterSet {
