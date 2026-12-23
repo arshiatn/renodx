@@ -45,7 +45,10 @@ float ReflectRoughnessOf(float guide, bool lobe_guide, bool squared_lobe) {
 
 // Ray Reconstruction's specular hit distance of a pixel whose roughness guide is `roughness_guide`: from 0.25 on 0, the
 // reflection moves with its surface [NV: RTXPT PathTracer.hlsli:24, DenoisingGuidesBaker.hlsl:541-553], else `hit_distance`,
-// 65504 (dlaa_bridge.h RR_SKY_HIT_DISTANCE) for a miss or the sky [NV: DLSS-RR Integration Guide 310.9.16 3.4.9].
+// 65504 (dlaa_bridge.h RR_SKY_HIT_DISTANCE) for a miss or the sky [NV: DLSS-RR Integration Guide 310.9.16 3.4.9]. Every writer's:
+// the guides' passes, the screen-space march's and the helper's rays. Smooth and nothing traced: the game shows its environment
+// cube there, 65504 [OURS OP-240: NVIDIA's programs trace every smooth pixel, so none names this case; the cube is a picture of
+// what is infinitely far, and an environment hit gets the far distance from them (RTXPT PathTracer/Config.h:93)].
 float RrHitDistance(float roughness_guide, float hit_distance) {
   return (roughness_guide < 0.25f) ? hit_distance : 0.f;
 }

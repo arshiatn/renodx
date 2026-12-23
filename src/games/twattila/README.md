@@ -14,6 +14,9 @@
   (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
 - Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m (32-bit: 50 m), Resolution Full and
   Path Tracing Bounces 1.
+- Changed: **Ray Reconstruction** is told that the shine of rough surfaces moves with them (from a roughness of 0.25 on), as
+  NVIDIA's own programs do: for less smearing of ground, cloth and grass in a pan. 64-bit: without ray tracing too; in the other
+  games for the ray-traced reflections. (Not run in game.)
 - New (64-bit): **Reflection Method** is **NVIDIA**, the default: the screen's reflections as NVIDIA's RTXPT makes them, one
   ray a pixel without history. Rough things reflect softly, smooth ones sharply. Game's: the original. Reflection Rays and
   Reflection Denoiser are gone with the method they belonged to. (Not run in game.)

@@ -30,7 +30,10 @@
 //    bit the base build's in both marches (ssr00's half size is new: B18); "off" mode's digests (the denoiser over 4 frames) the base tree's (run.ps1 compares).
 // B9 B6 with the game's own water shaders: the bed's share is what their light changes by with the bed's colour; the share
 //    spans < 0.1 to > 0.6; the draws' constants are overwritten after them. addon.cpp's table against their bindings.
-// B10 what is drawn after the reflection pass: a matte surface of its own and no hit distance, at every pixel.
+// B10 what is drawn after the reflection pass: a matte surface of its own and no hit distance (0), at every pixel.
+// B24 (12-23) every texel's hit distance by the roughness guide it goes with (rr_specular.hlsli RrHitDistance), armour in five
+//    glosses (0.97, 0.5, 0.33: under 0.25; 0.31, 0: over it): the sky 65504; under 0.25 65504 without a reflection pass, some
+//    distance with it; over it 0; the water 65504 without, some distance with. 0 texels off.
 // B11 B6 at DLSS 50 %. B11b (12-22) the same with waves of 0.1 and the refraction as it is drawn there, whole, its alpha 1 in the
 //    view's left half and 0 in the right: B16's bar, the bend at alpha 1 >= 2 pixels (median). B12 Faded with a moving camera: B6 with the fade's formula.
 // B13 rays on armour and the march on water in one pass (through rt_scene's hooks; full and half size): no armour pixel
@@ -57,6 +60,7 @@
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
 // Fresnel in its share (B9), M11 what was drawn since left out (B10), M12 the rays' texels left out (B13), M13 a texel's
 // depth of pixel 2t + 1 (B13), M14 the bed at the pixel itself, M15 without the alpha (B16),
+// M23 the distance at every roughness, M24 the sky 0 (B24), M25 the guides' distances over the rays' (B13),
 // M16 the alpha read where the picture would stand in a texture of the screen's size (B11b), M17 the half-size
 // rays from the corner of 4 pixels, as the game has them, M18 that with the depth a quarter pixel on (B18), M19 the
 // wave's normal not read, M20 the folded ray's Fresnel whole (B16), M21 ssr_resolve.cs at half size, the depth at the
@@ -1678,6 +1682,18 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
                   .normals = Read<uint64_t>(bridge.normals.texture.Get()), .roughness = Read<uint8_t>(bridge.roughness.texture.Get())};
   };
   Guides sun_guides;
+  // B24: what is not the sky in five upright stripes, each a gloss.
+  constexpr std::array<double, 5> GLOSSES = {0.97, 0.5, 0.33, 0.31, 0.};
+  const auto stripe = [](size_t at) { return std::min<size_t>((at % W) * 5 / W, 4); };
+  FrameScene striped = full;
+  for (const bool bed : {false, true}) {
+    auto texels = bed ? scene.bed_normal : Read<uint32_t>(full.water[0].Get());
+    for (size_t at = 0; at < texels.size(); ++at) {
+      if (scene.kind[at] == SKY || (!bed && scene.kind[at] == WATER)) continue;
+      texels[at] = (texels[at] & 0xFFFFFFu) | (static_cast<uint32_t>(GLOSSES[stripe(at)] * 255. + 0.5) << 24);
+    }
+    (bed ? striped.bed : striped.water)[0] = Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, texels.data());
+  }
   struct Options {
     aa::Settings settings;
     bool reflection_pass = true;           // Screen Space Reflections on
@@ -1686,10 +1702,11 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     std::function<void()> middle;          // between the hooks after the reflection draw and the rest of the frame
     std::function<void()> after;           // drawn since
     bool scaled = false;                   // DLSS 50 %
+    bool glosses = false;                  // B24's armour
     Vec eye = EYE;
   };
   const auto frame = [&](const Options& options) {
-    FrameScene& drawn = options.scaled ? half : full;
+    FrameScene& drawn = options.glosses ? striped : (options.scaled ? half : full);
     aa::Update(&swapchain, options.settings);
     ssr::Update(true, false, 0);
     {
@@ -1795,7 +1812,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
         const Vec to_eye = Normal(Add({}, ray, -1.));
         if (x >= expected.since[0] && x < expected.since[2] && y >= expected.since[1] && y < expected.since[3]) {
           row.wrong[5] += ((guides.diffuse[at] & 0xFFu) >= 127u && (guides.diffuse[at] & 0xFFu) <= 128u && (guides.specular[at] & 0xFFFFFFu) == 0u
-                           && guides.roughness[at] == 255u && Dot(given_normal, to_eye) >= 0.999 && hits[at] == 0x7BFFu)
+                           && guides.roughness[at] == 255u && Dot(given_normal, to_eye) >= 0.999 && hits[at] == 0u)
                               ? 0
                               : 1;
           continue;
@@ -1881,9 +1898,10 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
                     "{:.3f}, form off the truth by > 0.01 at {}; {}",
                     name, j.water, allowed, j.wrong[0], j.wrong[1], j.wrong[2], j.wrong[3], j.wrong[4], j.wrong[5], j.least, j.most, j.wrong[6], extra_text));
   };
+  // The texels that hold a length: neither 65504 nor a rough surface's 0.
   const auto finite_hits = [&] {
     const auto texels = Read<uint16_t>(bridge.rr_hit_distance.texture.Get());
-    return static_cast<size_t>(std::ranges::count_if(texels, [](uint16_t texel) { return texel != 0x7BFF; }));
+    return static_cast<size_t>(std::ranges::count_if(texels, [](uint16_t texel) { return texel != 0x7BFF && texel != 0; }));
   };
   aa::Update(&swapchain, settings);
   if (!aa::internal::PrepareDevice(device.Get())) {
@@ -1892,7 +1910,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   }
   const auto late_shader = runtime.objects.rr_late_guides;
   const auto late_mutant = [&](const std::string& old_text, const std::string& new_text) {
-    const auto code = Mutant("aa_rr_guides.cs_5_0.hlsl", "cs_5_0", old_text, new_text, "#define TW_RR_LATE\n");
+    const auto code = Mutant("aa_rr_guides.cs_5_0.hlsl", "cs_5_0", old_text, new_text, "#define TW_RR_LATE\n#define TW_RR_MODELS\n");
     Must(device->CreateComputeShader(code.data(), code.size(), nullptr, runtime.objects.rr_late_guides.ReleaseAndGetAddressOf()), "a mutant");
   };
   if (rounds > 0) {
@@ -1976,6 +1994,37 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
              }
            }});
     report("B6 after RewriteGuides", judge(read_guides(), planted), blended == 0, std::format("water pixels blended before the rays {}", blended), false);
+  }
+
+  // B24
+  {
+    const auto rule = [&](const std::string& name, bool pass, bool must_fail) {
+      frame({.settings = settings, .reflection_pass = pass, .glosses = true});
+      const auto hits = Read<uint16_t>(bridge.rr_hit_distance.texture.Get());
+      std::array<size_t, 4> count = {};  // the sky, smooth, rough, water
+      std::array<size_t, 4> wrong = {};
+      size_t lengths = 0;
+      for (size_t at = 0; at < hits.size(); ++at) {
+        const size_t kind = scene.kind[at] == SKY ? 0 : scene.kind[at] == WATER ? 3 : stripe(at) < 3 ? 1 : 2;
+        ++count[kind];
+        const bool right = kind == 0 ? hits[at] == 0x7BFF : kind == 2 ? hits[at] == 0 : pass ? hits[at] != 0 : hits[at] == 0x7BFF;
+        wrong[kind] += right ? 0 : 1;
+        lengths += (hits[at] != 0 && hits[at] != 0x7BFF) ? 1 : 0;
+      }
+      Bar(std::ranges::all_of(count, [](size_t texels) { return texels > 10000; }) && wrong == std::array<size_t, 4>{} && (lengths > 100000) == pass, must_fail,
+          std::format("{}{}: off: the sky {} of {}, armour under 0.25 {} of {}, over it {} of {}, water {} of {}; lengths {}", name, pass ? "" : ", no reflection pass",
+                      wrong[0], count[0], wrong[1], count[1], wrong[2], count[2], wrong[3], count[3], lengths));
+    };
+    rule("B24 the hit distance by the roughness", false, false);
+    rule("B24 the hit distance by the roughness", true, false);
+    const auto shipped = runtime.objects.rr_guides;
+    for (const auto& [name, text] : std::array<std::pair<const char*, const char*>, 2>{
+             {{"M23 the distance at every roughness (B24)", "SKY_HIT_DISTANCE"}, {"M24 the sky's 0 (B24)", "sky ? 0.f : RrHitDistance(given_roughness, SKY_HIT_DISTANCE)"}}}) {
+      const auto code = Mutant("aa_rr_guides.cs_5_0.hlsl", "cs_5_0", "RrHitDistance(given_roughness, SKY_HIT_DISTANCE)", text, "#define TW_RR_MODELS\n");
+      Must(device->CreateComputeShader(code.data(), code.size(), nullptr, runtime.objects.rr_guides.ReleaseAndGetAddressOf()), "a mutant");
+      rule(name, false, true);
+    }
+    runtime.objects.rr_guides = shipped;
   }
 
   // B9: the game's own water shaders.
@@ -2276,7 +2325,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
                          wet_count, wet_seen, wet_black), must_fail);
     };
     skin_row("K1 bare skin, dry and under the water", false);
-    late_mutant("depth != pass_depth[id.xy]", "(depth != pass_depth[id.xy])");
+    late_mutant("(game_stencil[id.xy].g & 3u) == 3u", "false");
     skin_row("K1 arm: the late pass without the models' stencil", true);
     runtime.objects.rr_late_guides = late_shader;
     std::swap(full, skinny);
@@ -2321,14 +2370,14 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
           const uint32_t red = given.diffuse[at] & 0xFFu;
           const bool own = red >= 101u && red <= 103u && (given.normals[at] & 0xFFFFFFFFull) == 0x3C00ull && given.roughness[at] < 255u && (given.specular[at] & 0xFFu) > 20u;
           ++count[rope ? (own ? 0 : grey ? 1 : 2) : (grey ? 3 : 4)];
-          count[5] += hits[at] == 0x7BFF ? 0 : 1;
+          count[5] += hits[at] == ((rope && own_surface) ? 0x7BFF : 0) ? 0 : 1;  // the rope's lobe 0.16; matte 0
         }
       }
       return count;
     };
     const auto own = rope_row(true);
     Bar(own[0] > 900000 && own[1] == 0 && own[2] == 0 && own[3] > 900000 && own[4] == 0 && own[5] == 0, false,
-        std::format("K2 ropes after the late guides: own surface {}, grey {}, else {}; drawn since without one: grey {}, else {}; a hit distance left {}", own[0], own[1], own[2], own[3], own[4], own[5]));
+        std::format("K2 ropes after the late guides: own surface {}, grey {}, else {}; drawn since without one: grey {}, else {}; another hit distance than its surface's {}", own[0], own[1], own[2], own[3], own[4], own[5]));
     const auto none = rope_row(false);
     Bar(none[0] == 0 && none[1] > 900000, false, std::format("K2 the same ropes without a surface: own {}, grey {}", none[0], none[1]));
     surface = {};
@@ -2442,7 +2491,22 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     };
     bridge.rt_reflection = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
     uint64_t deferred_after = 1;
-    frame({.settings = settings, .before_pass = [&] { plant(false); }, .middle = [&] { deferred_after = bridge.deferred; }});
+    // The guides are written again between the rays and the pass (rt_core.hpp Reflections): their distances stay off the rays'.
+    for (const bool over_rays : {true, false}) {
+      frame({.settings = settings, .before_pass = [&] {
+               plant(false);
+               bridge.hit_distance_written = !over_rays;
+               aa::RewriteGuides(context.Get());
+               bridge.hit_distance_written = true;
+               bridge.hit_distance_filled = false;
+             }, .middle = [&] { deferred_after = bridge.deferred; }});
+      if (!over_rays) break;
+      const auto spoilt = Read<uint16_t>(bridge.rr_hit_distance.texture.Get());
+      size_t gone = 0;
+      for (size_t at = 0; at < spoilt.size(); ++at) gone += (scene.kind[at] == SOLID && Half(spoilt[at]) != 7.f) ? 1 : 0;
+      Bar(gone == 0, true, std::format("M25 the guides' distances over the rays' (B13): {} solid pixels lost theirs", gone));
+      deferred_after = 1;
+    }
     const auto mixed = Read<uint16_t>(bridge.rr_hit_distance.texture.Get());
     size_t solid = 0, lost = 0, marched = 0, stale = 0;
     for (size_t at = 0; at < mixed.size(); ++at) {

@@ -19,6 +19,7 @@ RWTexture2D<unorm float4> diffuse_albedo : register(u0);
 RWTexture2D<unorm float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
 RWTexture2D<unorm float> roughness : register(u3);
+RWTexture2D<float> specular_hit_distance : register(u4);  // unbound: none kept this frame
 cbuffer guides_camera : register(b0) {  // anti_aliasing.hpp GuidesCamera
   float4x4 g_inverse_view_projection;
   float3 g_camera_position;
@@ -48,4 +49,5 @@ void main(uint3 id : SV_DispatchThreadID)
   specular_albedo[id.xy] = float4(RrSpecularAlbedo(albedo.a * t_specular[id.xy].rgb, linear_roughness, n_dot_v), 1.f);
   normals[id.xy] = float4(world_normal, 0.f);
   roughness[id.xy] = linear_roughness;
+  specular_hit_distance[id.xy] = RrHitDistance(linear_roughness, 65504.f);  // no ray left it: dlaa_bridge.h RR_SKY_HIT_DISTANCE
 }
