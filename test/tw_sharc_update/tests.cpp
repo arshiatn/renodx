@@ -1046,9 +1046,9 @@ int main(int argc, char** argv) {
   }
 
   if (parts.find('5') != std::string::npos) {
-    // The shipped reader, with `changes`.
-    const auto reader_of = [&](const Changes& changes, bool wide, bool reflection = false) {
-      const std::string folder = copy_of({{"rt_sharc_path.hlsli", changes}, {"rt_path.hlsli", {}}});
+    // The shipped reader, with `changes`; `cone_changes`: in the file of its cones.
+    const auto reader_of = [&](const Changes& changes, bool wide, bool reflection = false, const Changes& cone_changes = {}) {
+      const std::string folder = copy_of({{"rt_sharc_path.hlsli", changes}, {"rt_path.hlsli", cone_changes}});
       CopyFileA((own + "\\reader.hlsl").c_str(), (folder + "\\reader.hlsl").c_str(), FALSE);
       std::vector<std::string> arguments = {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", wide ? sharc_wide : sharc, "-I", own, "-D", "SHARC", "-D", "SHARC_QUERY=1"};
       if (reflection) arguments.insert(arguments.end(), {"-D", "REFLECT"});
@@ -1200,7 +1200,7 @@ int main(int argc, char** argv) {
     const Room two = {.colour = 0.8f, .colour_2 = 0.1f};
     wide_closed.Start(&wide_update, &wide_resolve, two, demodulated);
     settle(&wide_closed, REMIX.settle);
-    const Changes coloured = also(lit, {{"struct PathCone {", "#include \"room.hlsli\"\nstruct PathCone {"}, {"HitColour(position, normal)", "RoomColour(position)"}});
+    const Changes coloured = also(lit, {{"// The light a voxel at a path's hit knows", "#include \"room.hlsli\"\n// The light a voxel at a path's hit knows"}, {"HitColour(position, normal)", "RoomColour(position)"}});
     for (const bool without : {false, true}) {
       gpu::Pass reader = reader_of(without ? also(coloured, {{"SharcDemodulation(colour), light_there)", "1.f, light_there)"}}) : coloured, true);
       judge(&wide_closed, &reader, {.bounces = 2, .sky = 0.f, .numbers = demodulated, .frames = 8, .room = two}, 1.0 / 0.55, 0.02, without ? "the reader's colour factor left out" : "", "two colours in each voxel");
@@ -1215,9 +1215,9 @@ int main(int argc, char** argv) {
       return std::min(length / std::numbers::sqrt3, reach) / voxel;  // over 1: it may read
     };
     const Changes answers = {{own_call, "0.f"}, {lookup, "  light_there = 1.f;\n  return true;\n"}};
-    const std::string before = "  return ScatteredCone(cone, density, roughness);\n";
+    const Changes unscattered = {{"  return ScatteredCone(cone, density, roughness, 1.f);\n", "  return cone;\n"}};
     for (const bool late : {false, true}) {
-      gpu::Pass reader = reader_of(late ? also(answers, {{before, "  return cone;\n"}}) : answers, false);
+      gpu::Pass reader = reader_of(answers, false, false, late ? unscattered : Changes{});
       for (const bool by_cone : {true, false}) {
         for (const bool lobes : {false, true}) {
           read_light(&closed_cache, &reader, {.sky = 0.f, .cone = by_cone ? 3.5f : 0.f, .lobes = lobes, .frames = 1});
