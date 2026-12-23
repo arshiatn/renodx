@@ -146,6 +146,20 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     count += uint4(1u, joined ? 1u : 0u, (!joined && abs(dot(ray.Direction, across)) < 0.1f) ? 1u : 0u, (abs(dot(vertex - from.position, across)) < 1.5f) ? 1u : 0u);
   }
   picture_rows[first] = float4(count);
+#elif defined(PICTURE_FIRST_RAYS)
+  // The surface, its rays' start and the first ray of each of the pixel's first four paths, as long as the ones before met nothing (the
+  // library goes on with the same random numbers: PT/InitialSampling.hlsli GenerateInitialSamples; a path that leaves at its first ray
+  // takes no further one of `replay`).
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
+  RTXDI_PathTracerRandomContext random = RTXDI_InitializePathTracerRandomContext(
+      pixel, g_Const.runtime.frameIndex, RTXDI_PT_GENERATE_INITIAL_SAMPLES_RANDOM_SEED, RTXDI_PT_GENERATE_INITIAL_SAMPLES_REPLAY_RANDOM_SEED);
+  picture_rows[first * 6u] = float4(surface.position, surface.view_depth);
+  picture_rows[first * 6u + 1u] = float4(surface.origin, 0.f);
+  for (uint path = 0u; path < 4u; ++path) {
+    float3 direction;
+    RAB_SurfaceImportanceSampleBrdf(surface, random.replayRandomSamplerState, direction);
+    picture_rows[first * 6u + 2u + path] = float4(direction, 0.f);
+  }
 #elif defined(PICTURE_SURFACE)
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), (g_Const.flags & PT_HISTORY) != 0u);
   picture_rows[first * 6u] = float4(surface.position, surface.view_depth);
