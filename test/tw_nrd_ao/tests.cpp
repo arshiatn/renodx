@@ -737,8 +737,10 @@ int main(int argc, char** argv) {
     fill(ambient_signal.Get(), before.data(), 2);
     CHECK(execute());
     Pass* const pass = run.amd ? &amd_trace : &trace;
-    bind_pass(pass, {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"guide_normals", guide_normals.Get()}, {"ambient", ambient.Get()},
-                       {"ambient_signal", ambient_signal.Get()}, {"sun_blue_noise", run.mask ? mask.Get() : nullptr}});
+    std::map<std::string, ID3D12Resource*> bound = {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()},
+                                                    {"guide_normals", guide_normals.Get()}, {"ambient", ambient.Get()}, {"ambient_signal", ambient_signal.Get()}};
+    if (!run.amd) bound["sun_blue_noise"] = run.mask ? mask.Get() : nullptr;  // AMD's build reads none: its rays are white
+    bind_pass(pass, bound);
     set_uint(pass, "Settings", "frame", FRAME);
     set_uint(pass, "Settings", "flags", AMBIENT_OCCLUSION | NRD_AMBIENT | run.flags);
     set_float(pass, "Settings", "ambient_range", run.range);
