@@ -370,11 +370,9 @@
 #include "rt_path_probe_unified.h"
 #include "rt_path_probe_unified_omm.h"
 #define RENODX_PATH_PROBE_UNIFIED 1
-#if __has_include("rt_pt_bridge_lab.h")  // U9-0's lab kernel (the same builds): RENODX_TW_PT_BRIDGE
-#include "rt_pt_bridge_lab.h"
+#if __has_include("rt_pt_bridge_lab_identity.h")  // U9-0's lab kernel (the same builds): RENODX_TW_PT_BRIDGE
 #include "rt_pt_bridge_lab_identity.h"
 #include "rt_pt_bridge_lab_identity_omm.h"
-#include "rt_pt_bridge_lab_omm.h"
 #define RENODX_PT_BRIDGE_LAB 1
 #endif
 #endif
@@ -2089,25 +2087,22 @@ class RtScene12 {
       path_probe_unified_pipeline_.Reset();
     }
 #if defined(RENODX_PT_BRIDGE_LAB)
-    // RENODX_TW_PT_BRIDGE=<1 | 2> (tests; U9-0, b_u3d_1215 5.4 K-U9-0): the probe frame, the mode's GI or not, runs the
-    // ReSTIR PT bridge's lab kernel (rt_pt_bridge_lab.hlsl) in the probe's own place: 1 its K stream, 2 the identity
+    // RENODX_TW_PT_BRIDGE=2 (tests; U9-0, b_u3d_1215 5.4 K-U9-0): the probe frame, the mode's GI or not, runs the ReSTIR PT
+    // bridge's lab kernel (rt_pt_bridge_lab.hlsl) in the probe's own place: the identity
     // shift. Other values or unset: none made. A lab kernel asked but not made says so once (the job then sees no
     // " rt_pt_bridge_lab" in the kernels line: the run is not the lab's).
     if (std::array<wchar_t, 8> asked = {};
         path_probe_unified_pipeline_
         && GetEnvironmentVariableW(L"RENODX_TW_PT_BRIDGE", asked.data(), static_cast<DWORD>(asked.size())) != 0
-        && (asked[0] == L'1' || asked[0] == L'2')) {
-      const bool identity = asked[0] == L'2';
-      const std::span<const uint8_t> lab_code = identity ? (dxr12_ ? std::span<const uint8_t>(RT_PT_BRIDGE_LAB_IDENTITY_OMM)
-                                                                   : std::span<const uint8_t>(RT_PT_BRIDGE_LAB_IDENTITY))
-                                                         : (dxr12_ ? std::span<const uint8_t>(RT_PT_BRIDGE_LAB_OMM)
-                                                                   : std::span<const uint8_t>(RT_PT_BRIDGE_LAB));
+        && asked[0] == L'2') {
+      const std::span<const uint8_t> lab_code = (dxr12_ ? std::span<const uint8_t>(RT_PT_BRIDGE_LAB_IDENTITY_OMM)
+                                                        : std::span<const uint8_t>(RT_PT_BRIDGE_LAB_IDENTITY));
       if (!MakePso(lab_code.data(), lab_code.size(), &pt_bridge_pipeline_)) {
         pt_bridge_pipeline_.Reset();
         probe_note += std::format(
-            "\n[TW ray tracing] Test: RENODX_TW_PT_BRIDGE={}: its lab kernel{} could not be made; the probe "
+            "\n[TW ray tracing] Test: RENODX_TW_PT_BRIDGE=2: its lab kernel{} could not be made; the probe "
             "runs rt_path_probe_unified.",
-            identity ? 2 : 1, dxr12_ ? " (_omm)" : "");
+            dxr12_ ? " (_omm)" : "");
       }
     }
 #endif
@@ -5009,6 +5004,15 @@ class RtScene12 {
     // Unset: as recorded.
     std::optional<uint32_t> path_bounces;
     if (!ReadWholeNumber("RENODX_TW_PLAY_PATH_BOUNCES", &path_bounces, report)) return false;
+    // RENODX_TW_PLAY_BOUNCE_RANGE=<1 to 1000 metres> (tests, R-2801): every Light Bounce request's reach and its first rays' for the
+    // sky (rt_path.hlsli FirstRange), one number, as the add-on sends them with Path-Traced Ambient and no RT AO of its own (its
+    // rt_core.hpp .ambient_range). The exact picture's first ray ends there too. Unset: as recorded.
+    std::optional<uint32_t> bounce_range;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_BOUNCE_RANGE", &bounce_range, report)) return false;
+    if (bounce_range.has_value() && (*bounce_range < 1 || *bounce_range > 1000)) {
+      *report = std::format("RENODX_TW_PLAY_BOUNCE_RANGE is not 1 to 1000 metres: {}", *bounce_range);
+      return false;
+    }
     // RENODX_TW_PLAY_LIFT=<version> (tests: the unified mode's words on older recordings): every request read as that bridge
     // version's where its own is older, the fields past its block at their defaults. Unset: as recorded.
     std::optional<uint32_t> lift;
@@ -5264,6 +5268,14 @@ class RtScene12 {
           if (new_scene_frame == playback_.requests[index].header.frame + frame_offset + offset) {
             flags += std::format("; {} at frame {}: kept frames {} -> 1 (a new scene)", playback_.requests[index].path.filename().string(),
                                  *new_scene_frame, std::exchange(block->rt_kept_frames, 1u));
+          }
+          if (bounce_range.has_value() && playback_.requests[index].header.request == 2) {
+            const float recorded_range = std::exchange(block->rt_bounce_range, static_cast<float>(*bounce_range));
+            const float recorded_sky_range = std::exchange(block->rt_ambient_range, static_cast<float>(*bounce_range));
+            if (loop == 0) {
+              flags += std::format("; {}: bounce range {} m -> {} m, its sky's {} m -> {} m", playback_.requests[index].path.filename().string(),
+                                   recorded_range, *bounce_range, recorded_sky_range, *bounce_range);
+            }
           }
           if (path_bounces.has_value()) {
             const uint32_t recorded_bounces = std::exchange(block->rt_path_bounces, *path_bounces);
@@ -6289,7 +6301,9 @@ class RtScene12 {
     // answer's publish reads the word between requests.
     // ReSTIR PT's answer is the last Light Bounce request's too, unless this trace does not ask the mode.
     di_ok_.fetch_and(dlaa_bridge::RT_DI_OK_LIGHTS
-                     | ((version >= 32 && (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0) ? dlaa_bridge::RT_DI_OK_UNIFIED_PATHS : 0u));
+                     | ((version >= 32 && (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0)
+                            ? (dlaa_bridge::RT_DI_OK_UNIFIED_PATHS | dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM)
+                            : 0u));
 #if defined(RENODX_RTXDI_DI)
     // A DI record never outlives the next trace (Record writes it again when this one decides DI).
     di_trace_ = {};
@@ -6306,6 +6320,7 @@ class RtScene12 {
     // slice out again, and the new scene's meshes come as new captures (here, not in Record: not every marked request
     // reaches it).
     if (version >= 24 && shared.rt_kept_frames == 1) {
+      pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now
       for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
         if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
       }
@@ -6389,8 +6404,8 @@ class RtScene12 {
           // All or none: a route runs only with every pipeline of it (the worker stops at the first it could not make).
           const auto failed = std::ranges::find_if(unified_pipelines_, [](const ComPtr<ID3D12PipelineState>& pipeline) { return pipeline == nullptr; });
           if (failed == unified_pipelines_.end()) {
-            slow_report_ += std::format("{}[TW ray tracing] The unified mode's {} pipelines are ready.", (slow_report_.empty() ? "" : "\n"),
-                                        unified_pipelines_.size());
+            slow_report_ += std::format("{}[TW ray tracing] The unified mode's {} pipelines are ready ({} ms after it was asked).",
+                                        (slow_report_.empty() ? "" : "\n"), unified_pipelines_.size(), GetTickCount64() - unified_started_tick_);
           } else {
             slow_report_ += std::format("{}[TW ray tracing] The unified mode's pipeline {} could not be made (0x{:08X}): the hybrid runs.",
                                         (slow_report_.empty() ? "" : "\n"), unified_kernels_[failed - unified_pipelines_.begin()].stem,
@@ -6400,6 +6415,7 @@ class RtScene12 {
         }
         if (unified_asked && !unified_started_) {
           unified_started_ = true;
+          unified_started_tick_ = GetTickCount64();
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
           // The arm is the bridge's (d_s8h_1211 2.3): v35's A, its light surface packed after the trace request (a fused
           // initial would read last frame's); an older block's F (it decides no DI in this helper: the mode never runs). The
@@ -6427,13 +6443,35 @@ class RtScene12 {
           unified_making_ = std::async(std::launch::async, [this, kernels = unified_kernels_]() -> std::vector<ComPtr<ID3D12PipelineState>> {
             std::vector<ComPtr<ID3D12PipelineState>> made(kernels.size());
             const bool traced_twins = dxr12_ && QUERY_TWINS;
-            for (size_t index = 0; index < kernels.size(); ++index) {
-              const std::span<const uint8_t> code = ((traced_twins && !kernels[index].code_omm.empty()) ? kernels[index].code_omm : kernels[index].code);
-#if defined(RENODX_UNIFIED_PT_MODULE) && (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE))
-              if (index >= unified_module_first_ && PtPieceRefused(L"pipeline")) break;
-#endif
-              if (!MakePso(code.data(), code.size(), &made[index], &unified_failure_)) break;
+#if defined(RENODX_RECORDER)
+            // RENODX_TW_TEST_UNIFIED_MAKING_DELAY_MS=<ms> (tests only): a cold driver's making, held that long before its first.
+            if (std::array<wchar_t, 16> value = {};
+                GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_MAKING_DELAY_MS", value.data(), static_cast<DWORD>(value.size())) != 0) {
+              Sleep(std::wcstoul(value.data(), nullptr, 10));
             }
+#endif
+            // On one compiler thread: at the lowest priority, for the game draws beside it.
+            OnCompilerThreads(1, [&](size_t) {
+#if defined(RENODX_RECORDER)
+              // Tests only: RENODX_TW_TEST_UNIFIED_EACH_DELAY_MS=<ms>, every pipeline that much slower;
+              // RENODX_TW_TEST_UNIFIED_NO_STOP=1 (a planted fault), the scene's end waits for all of them.
+              std::array<wchar_t, 16> each = {};
+              GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_EACH_DELAY_MS", each.data(), static_cast<DWORD>(each.size()));
+              const DWORD each_delay = std::wcstoul(each.data(), nullptr, 10);
+              const bool no_stop = GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_NO_STOP", nullptr, 0) != 0;
+#else
+              constexpr DWORD each_delay = 0;
+              constexpr bool no_stop = false;
+#endif
+              for (size_t index = 0; index < kernels.size() && (no_stop || !unified_stop_); ++index) {
+                if (each_delay != 0) Sleep(each_delay);
+                const std::span<const uint8_t> code = ((traced_twins && !kernels[index].code_omm.empty()) ? kernels[index].code_omm : kernels[index].code);
+#if defined(RENODX_UNIFIED_PT_MODULE) && (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE))
+                if (index >= unified_module_first_ && PtPieceRefused(L"pipeline")) break;
+#endif
+                if (!MakePso(code.data(), code.size(), &made[index], &unified_failure_)) break;
+              }
+            });
             return made;
           });
         }
@@ -6483,6 +6521,9 @@ class RtScene12 {
                                     UnifiedEventNames(unified_events_));
       }
       pt_unasked_ = ((unified_asked && pt_bounce_asked_) ? 0u : pt_unasked_ + 1);
+      if (pt_unasked_ >= 2) {
+        pt_refused_bytes_ = UINT64_MAX;  // chosen again, it is tried again
+      }
       unified_last_ = {.frame = shared.rt_frame, .width = shared.rt_width, .height = shared.rt_height, .asked = unified_asked,
                        .route = unified_route_, .stream = stream, .scene = scene};
     }
@@ -6759,6 +6800,15 @@ class RtScene12 {
       pt_from_frame_ = shared.rt_frame + (on ? 0u : PT_WAITS);
     }
     return on ? (1u | (shared.rt_restir_flags & ROWS) | (std::min(shared.rt_path_bounces, 8u) << 16)) : 0u;
+  }
+  // Its pipelines are being made (on a cold driver many seconds): the scene's end would wait for the one being made. Under the caller's
+  // hold of the scene, its worker idle.
+  [[nodiscard]] bool MakingUnified() const {
+#if defined(RENODX_RECORDER)
+    // RENODX_TW_TEST_UNIFIED_IDLE_GOES=1 (tests only, a planted fault): the idle scene goes all the same.
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_IDLE_GOES", nullptr, 0) != 0) return false;
+#endif
+    return unified_making_.valid() && unified_making_.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
   }
   static bool AsksPt(uint32_t restir_flags) {
     return !GiTwinTest() && (restir_flags & UNIFIED_RESTIR_MODE_FLAGS) == dlaa_bridge::RT_RESTIR_UNIFIED;
@@ -7543,10 +7593,19 @@ class RtScene12 {
         const bool lights_need_reuse = light_count != 0 && (lights_asked >= 2u || (lights_asked == 1u && lights_dark_frame_ == frame));
         // ReSTIR PT (R-1865, NVIDIA RTXDI's): decided before the reuse, for on its frames no part of the other GI runs, nor does its
         // memory stay. The terms that keep it out, each with its word in the log.
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+        // RENODX_TW_TEST_PT_MODULE=1 (tests only): it runs without the first surface's sky.
+        static const bool pt_no_sky = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_MODULE", nullptr, 0) != 0;
+#else
+        constexpr bool pt_no_sky = false;
+#endif
+        // With Path-Traced Ambient the game's own ambient is off and no direct light here brings the sky in its place (NVIDIA's split
+        // gives it to the direct light: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:359-360), so its paths do.
         PtFrame pt_frame = {.width = width,
                             .height = height,
                             .index = frame,
-                            .reconstructed = (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0};
+                            .reconstructed = (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0,
+                            .sky_first = !pt_no_sky && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0};
         const auto pt_quality = PtQuality{(restir_flags >> dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT) & 3u};
         const uint32_t pt_reach_row = (restir_flags >> dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT) & 3u;
         SetPtQuality(pt_quality, shared.rt_path_bounces, &pt_frame);
@@ -7571,11 +7630,8 @@ class RtScene12 {
         pt_frame.minimum_throughput = pt_cut.value_or(pt_frame.minimum_throughput);
         pt_frame.disocclusion_samples = static_cast<uint32_t>(pt_boost.value_or(static_cast<float>(pt_frame.disocclusion_samples)));
         static const bool pt_probe = GetEnvironmentVariableW(L"RENODX_TW_PATH_PROBE", nullptr, 0) != 0;
-        // RENODX_TW_TEST_PT_MODULE=1 (tests only): it runs without that sky light.
-        static const bool pt_sky = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_MODULE", nullptr, 0) != 0;
 #else
         constexpr bool pt_probe = false;
-        constexpr bool pt_sky = false;
 #endif
         bool pt_module = false;
         if (!reflections) {
@@ -7591,9 +7647,6 @@ class RtScene12 {
                    {lights_need_reuse, " lights"},
                    {pt_probe, " probe"},
                    {test_rows, " rows"},
-                   // The sky's light on what the camera sees is the direct light's in NVIDIA's split (spec:rtxdi@fdbd9b3:Samples/FullSample/
-                   // Source/UserInterface.cpp:359-360), and no direct light here brings it yet (R-1942): the frame would lack it.
-                   {!pt_sky && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0, " no sky light"},
                    {!pt_formats_, " formats"}}) {
             if (off) {
               words += word;
@@ -7610,8 +7663,9 @@ class RtScene12 {
           if (pt_module) {
             constexpr std::array<const char*, 4> QUALITIES = {"medium", "fast", "ultra", "medium"};
             constexpr std::array<const char*, 4> REACHES = {"none", "100", "50", "25"};
-            words = std::format("on: +pt_module set={} row={} bounces={} arm={} reach={}", (pt_frame.reconstructed ? "rr" : "nonrr"),
-                                QUALITIES[static_cast<uint32_t>(pt_quality)], pt_frame.bounces, static_cast<char>(pt_frame.arm), REACHES[pt_reach_row]);
+            words = std::format("on: +pt_module set={} row={} bounces={} arm={} reach={}{}", (pt_frame.reconstructed ? "rr" : "nonrr"),
+                                QUALITIES[static_cast<uint32_t>(pt_quality)], pt_frame.bounces, static_cast<char>(pt_frame.arm), REACHES[pt_reach_row],
+                                (pt_frame.sky_first ? " sky" : ""));
           } else {
             words.insert(0, "off:");
           }
@@ -8279,8 +8333,22 @@ class RtScene12 {
         PtPasses pt_passes = {};
         if (pt_module) {
           // The chain starts empty after a frame it did not run, a cut, another size, a frame gap or a new scene; never on a changed
-          // setting (NVIDIA's sample clears no reservoir).
-          pt_frame.history = history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame
+          // setting (NVIDIA's sample clears no reservoir), but where the first surface's sky comes in or goes: a chain kept from before
+          // holds none, though the weights count it as if it could, so the sky would come in over 14 frames to its half. The torches'
+          // form the same (Real or Game's Look, one a frame; a frame without a torch keeps the last one's).
+#if defined(RENODX_RECORDER)
+          // RENODX_TW_TEST_PT_KEEP_SKY=1 (tests only, a planted fault): the chain goes on over that change.
+          static const bool keep_sky = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_KEEP_SKY", nullptr, 0) != 0;
+#else
+          constexpr bool keep_sky = false;
+#endif
+          bool torches_real = pt_torches_real_;
+          if (light_count != 0 && version >= 32) {
+            const auto sent = SentLights(shared, version);
+            torches_real = ((sent.empty() ? shared.rt_light_kinds[0] : sent[0].kind) & dlaa_bridge::RT_LIGHT_REAL) != 0;
+          }
+          pt_frame.history = history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
+                             && torches_real == std::exchange(pt_torches_real_, torches_real)
                              && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) == 0;
           pt_frame.game_motion = gi_motion != nullptr && bounce_motion_views_[0] == gi_motion;
           pt_frame.smoothed_set = pt_smoothed_set_;
@@ -8889,6 +8957,7 @@ class RtScene12 {
           }
           pt_run_ = ((pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame) ? pt_run_ + 1 : 1u);
           pt_frame_ = frame;
+          pt_sky_first_ = pt_frame.sky_first;
           pt_smoothed_set_ ^= 1u;
           pt_eyes_ = {pt_frame.eye, pt_eyes_[0]};
         } else
@@ -9619,6 +9688,11 @@ class RtScene12 {
       } else {
         di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_UNIFIED_PATHS);
       }
+      if (!pt_ready_ && pt_refused_bytes_ != UINT64_MAX) {
+        di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM);
+      } else {
+        di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM);
+      }
     }
 #endif
     LARGE_INTEGER submit_start;
@@ -9858,6 +9932,7 @@ class RtScene12 {
 #endif
     // The unified mode's pipeline worker uses the device: done before the scene's device goes (a removed device held by a
     // running worker would block the next scene's, A10.2).
+    unified_stop_ = true;
     if (unified_making_.valid()) {
       unified_making_.wait();
     }
@@ -13845,7 +13920,8 @@ class RtScene12 {
 
   // ReSTIR PT's memory for a frame of `width` x `height` render pixels that runs `passes`, with its views, all at the render size as
   // NVIDIA's (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RtxdiResources.cpp:126, :167, :176); what only other passes use is let go
-  // of. Another size: made again, without a history. False: no memory (said, tried again for less or a new set).
+  // of. Another size: made again, without a history. False: no memory or too little of it free (said, tried again for less, a new
+  // set, a new scene or the mode chosen again).
   bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, uint32_t frame) {
     static_assert(sizeof(RTXDI_PackedPTReservoir) == PT_RESERVOIR_BYTES);
     pt_used_ = frame;
@@ -13888,10 +13964,51 @@ class RtScene12 {
              && (!maps || (texture(std::addressof(pt_sample_ids_), DXGI_FORMAT_R32_UINT) && texture(std::addressof(pt_dup_map_), PT_DUP_MAP_FORMAT)
                            && std::ranges::all_of(pt_smoothed_, [&](auto& map) { return texture(std::addressof(map), PT_SMOOTHED_FORMAT); })));
     };
-    bool made = make();
+    // Made only where the card holds it, else everything on the card would page. RTX Remix's rule for its own optional ray tracing
+    // memory: nothing new from the last 512 + 384 MiB, one line in the log [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209,
+    // .h:57-62]. Remix asks Windows' budget alone, for it is the only big process; here the game's memory is another process's and
+    // that budget does not see it (20,958 MB "left" with 7,297 MB free on the card, RTX 5090), so the card's own number counts too
+    // [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. A card without NVAPI has no Ray Reconstruction, so no ReSTIR PT.
+    const uint64_t pixels = uint64_t{width} * height;
+    const uint64_t needed = (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
+                            + (pt_previous_surface_[0] ? 0u : pixels * 12)      // three R32
+                            + ((maps && !pt_dup_map_) ? pixels * 10 : 0u);      // R32, R8G8, two R16
+    constexpr uint64_t KEPT_FREE = uint64_t{512 + 384} << 20;
+    uint64_t room = UINT64_MAX;  // as last read
+    const auto fits = [&] {
+      room = UINT64_MAX;
+      if (DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
+          memory_adapter_ && SUCCEEDED(memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video))) {
+        room = video.Budget - std::min(video.CurrentUsage, video.Budget);
+      }
+#if defined(RENODX_NVAPI_CLUSTERS)
+      std::array<NvLogicalGpuHandle, NVAPI_MAX_LOGICAL_GPUS> gpus = {};
+      if (NvU32 count = 0; NvAPI_Initialize() == NVAPI_OK && NvAPI_EnumLogicalGPUs(gpus.data(), &count) == NVAPI_OK) {
+        const LUID own_adapter = device_->GetAdapterLuid();
+        for (const NvLogicalGpuHandle gpu : std::span(gpus).first(count)) {
+          LUID adapter = {};
+          NV_LOGICAL_GPU_DATA data = {.version = NV_LOGICAL_GPU_DATA_VER, .pOSAdapterId = &adapter};
+          NV_GPU_MEMORY_INFO_EX card = {.version = NV_GPU_MEMORY_INFO_EX_VER};
+          if (NvAPI_GPU_GetLogicalGpuInfo(gpu, &data) == NVAPI_OK && adapter.LowPart == own_adapter.LowPart && adapter.HighPart == own_adapter.HighPart
+              && NvAPI_GPU_GetMemoryInfoEx(data.physicalGpuHandles[0], &card) == NVAPI_OK) {
+            room = std::min<uint64_t>(room, card.curAvailableDedicatedVideoMemory);
+          }
+        }
+      }
+#endif
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      // RENODX_TW_TEST_VIDEO_ROOM_MB=<MB> (tests only): no more than that free on the card.
+      if (std::array<wchar_t, 16> value = {};
+          GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
+        room = std::min(room, uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 20);
+      }
+#endif
+      return room >= needed + KEPT_FREE;
+    };
+    bool made = fits() && make();
     if (!made && (reuse_samples_[0] || gi_surfaces_[0])) {
       DropGi();
-      made = make();
+      made = fits() && make();
     }
     // Last, for its copy is in the list then: nothing after it can fail and free what the list names.
     // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RtxdiResources.cpp:108-120, :200-214.
@@ -13912,11 +14029,14 @@ class RtScene12 {
     }
     if (made) {
       pt_size_ = {width, height};
+      slow_report_ += std::format("{}{}", (slow_report_.empty() ? "" : "\n"),
+                                  MemoryLine(memory_adapter_.Get(), std::format("ReSTIR PT's memory made for {} x {}", width, height)));
     } else {
       DropPt();
       pt_refused_bytes_ = bytes;
-      slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT has no memory ({} MB of reservoirs): path tracing goes on without it.",
-                                  (slow_report_.empty() ? "" : "\n"), bytes >> 20);
+      slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT has no memory (it needs {} MB of video memory with {} MB more left free, {} MB are "
+                                  "free): path tracing goes on without it.",
+                                  (slow_report_.empty() ? "" : "\n"), needed >> 20, KEPT_FREE >> 20, room >> 20);
     }
     WritePtViews();
     return made;
@@ -13984,7 +14104,8 @@ class RtScene12 {
     if (pt_reservoirs_ && (pt_unasked_ >= 2 || pt_used_ + HISTORY_FRAMES < frame) && WaitFor(own_value_)) {
       DropPt();
       WritePtViews();
-      slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT's memory given back.", (slow_report_.empty() ? "" : "\n"));
+      slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT's memory given back.\n{}", (slow_report_.empty() ? "" : "\n"),
+                                  MemoryLine(memory_adapter_.Get(), "ReSTIR PT's memory given back"));
     }
 #endif
     const auto unused = [&](History kind) { return history_used_[kind] + HISTORY_FRAMES < frame; };
@@ -21998,13 +22119,15 @@ class RtScene12 {
   std::array<ComPtr<ID3D12Resource>, 2> pt_smoothed_;
   std::array<ComPtr<ID3D12Resource>, 3> pt_previous_surface_;
   std::array<uint32_t, 2> pt_size_ = {};    // the render size they were made for ({}: none)
-  uint64_t pt_refused_bytes_ = UINT64_MAX;  // the buffers there was no memory for (Close: tried again)
+  uint64_t pt_refused_bytes_ = UINT64_MAX;  // the buffers there was no memory for (EnsurePt; UINT64_MAX: none refused)
   bool pt_formats_ = false;                 // the GPU reads its maps' formats as UAVs
   uint32_t pt_used_ = 0;                    // the frame its memory was last asked for
   bool pt_bounce_asked_ = true;             // the last Light Bounce request asked it
   uint32_t pt_unasked_ = 0;                 // the traces in a row that did not ask it, or whose last Light Bounce request did not
   uint32_t pt_frame_ = UINT32_MAX;          // the last frame it ran (UINT32_MAX: none, no history)
   uint32_t pt_run_ = 0;                     // the frames in a row it ran
+  bool pt_sky_first_ = false;               // its last frame's PtFrame::sky_first
+  bool pt_torches_real_ = false;            // its last frame with torches: Real ones (RT_LIGHT_REAL)
 #if defined(RENODX_RECORDER)
   uint32_t pt_shown_slice_ = 0;  // the reservoirs' slice its last final pass read (RENODX_TW_PLAY_PT_LENGTH)
   uint32_t pt_temporal_slice_ = 0;  // the slice its last temporal pass wrote, for the same
@@ -22531,6 +22654,8 @@ class RtScene12 {
   // asks for the mode; once: a failure leaves the hybrid), adopted by the request thread (empty: none, the hybrid runs).
   // Joined in the destructor, before the device goes.
   std::future<std::vector<ComPtr<ID3D12PipelineState>>> unified_making_;
+  std::atomic<bool> unified_stop_ = false;  // the scene ends: the worker makes no further one
+  uint64_t unified_started_tick_ = 0;       // GetTickCount64 at the worker's start
   HRESULT unified_failure_ = S_OK;  // the worker's last CreateComputePipelineState result (read after its future: ordered)
   std::vector<ComPtr<ID3D12PipelineState>> unified_pipelines_;
   bool unified_started_ = false;

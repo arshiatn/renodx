@@ -21,14 +21,14 @@ namespace twattila::dlaa_bridge {
 // v39 (R-2382): NGX's Ultra Quality sizes, at the block's end (render_sizes_ultra_quality).
 // v40 (no bytes, as v38): RT_SCENE_BOUNCE_SH asked. An older helper would leave the bounce at its texels and say nothing.
 // v41 (R-2647): what the settings will ask for, at the block's end (warm_features), made by the helper in the menus.
-// v42: no block has it (it was kept for RT_UNIFIED_PATHS); v44 and v45: neither (other branches' numbers).
+// v42, v44, v45 and v47 to v63: no block has them (other branches' numbers).
 // v43 (R-2381): the camera's place that the positions are relative to, the rest of the picture's jitter and the drawn triangles'
 // own normals, at the block's end (rt_eye). An older helper would take places from the eye for places in the world: refused.
 // v46 (R-2536): the whole list of torches in its own mapping, its length and the scene's middle grey at the block's end
 // (rt_light_total).
-// VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
-// bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 46;
+// v64 (R-2411; no bytes, as v38): NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS). A helper before it is refused, it would run
+// the older unified GI. (The number is a placeholder until the merge: the next free one then.)
+constexpr uint32_t VERSION = 64;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -136,6 +136,10 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 // - RT_DI_OK_UNIFIED: the trace request ran the unified primary (its route's pipelines ready): never without listed torches.
 // - RT_DI_OK_UNIFIED_PATHS: the last Light Bounce request ran ReSTIR PT; that request alone sets and clears it (a trace
 //   request without RT_DI_UNIFIED clears it too).
+// - RT_DI_OK_UNIFIED_NO_ROOM: ReSTIR PT was asked and the card had too little free video memory for it; set and cleared where
+//   _PATHS is. It is looked at again at a new set, in a new scene and when the mode is chosen again.
+// - RT_DI_OK_UNIFIED_PAUSED: a GPU reset removed ray tracing's device in this game session: ReSTIR PT stays off until the game
+//   restarts. The helper adds it to every request's answer.
 // - RT_DI_OK_RAY_REGENERATION, _INSIDE and _STOPPED are AMD FSR Ray Regeneration's (R-2413), the helper's library's and no
 //   request's: neither the trace request's clear nor Close touches them. _INSIDE is written into the block around each call into
 //   AMD's code, from any thread, so every other writer keeps it as it finds it. On another card none is ever set.
@@ -144,6 +148,8 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
 constexpr uint32_t RT_DI_OK_UNIFIED = 2;
 constexpr uint32_t RT_DI_OK_UNIFIED_PATHS = 128;
+constexpr uint32_t RT_DI_OK_UNIFIED_NO_ROOM = 16384;
+constexpr uint32_t RT_DI_OK_UNIFIED_PAUSED = 32768;
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_INSIDE = 256;   // AMD's code is running now: a helper that ends with it stopped there
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_STOPPED = 512;  // it stopped an earlier helper or the graphics card: NRD, until the row moves
@@ -169,9 +175,9 @@ constexpr uint32_t RT_RESTIR_SHARC_DEPTH_3 = 128;
 // limit, NVIDIA's; 1 100 m, 2 50 m, 3 25 m). [OURS: the numbers and the three shorter reaches]
 constexpr uint32_t RT_RESTIR_UNIFIED_QUALITY_SHIFT = 8;
 constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
-// The helper this header is built with has ReSTIR PT (R-1865's host commit turns it on with VERSION <N>). Off, the add-on
-// asks for none of the unified mode: its helper would run the older unified GI.
-constexpr bool RT_UNIFIED_PATHS = false;
+// The helper this header is built with has ReSTIR PT (R-1865). Off, the add-on asks for none of the unified mode: its helper would
+// run the older unified GI.
+constexpr bool RT_UNIFIED_PATHS = true;
 static_assert(!RT_UNIFIED_PATHS || VERSION > 46, "ReSTIR PT needs a VERSION of its own: a v46 helper would run the older unified GI");
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
@@ -970,7 +976,7 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 46) return sizeof(Shared);
+  if (version >= 46) return sizeof(Shared);  // v64: no bytes
   if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes
   if (version >= 41) return offsetof(Shared, rt_eye);  // v42: no bytes
   if (version >= 39) return offsetof(Shared, warm_features);

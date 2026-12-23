@@ -12,7 +12,8 @@
 // spec:rtxdi@fdbd9b3:Doc/ShaderAPI-RestirPT.md:85-90 (the bridge contract); the bridge's layout and loop as RTXDI
 // FullSample's RtxdiApplicationBridge\PathTracer\RAB_PathTracer.hlsli:499-559 (RAB_PathTrace), written for our scene,
 // not copied.
-// It feeds no radiance cache (FullSample's paths feed none): R-2380's own update pass has to be there before a frame runs it.
+// It feeds no radiance cache (FullSample's paths feed none): until R-2380's own update pass only the screen and the reflections' paths
+// (rt_path.hlsli AddUnseenLight) fill it, for the reflections that read it.
 // The path is FullSample's: at every surface the sun and the local lights (NEE), then the next ray, to the last bounce or a
 // miss; no light of the screen or of a cache ends it; its rays have no end; FullSample's minimum throughput and Russian
 // roulette; the primary surface's real base colour in the throughput and the target; the primary's own sky is a path's only
