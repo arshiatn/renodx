@@ -6,7 +6,8 @@
 // Where an instance of an Unreal draw stands, in metres (rt_core Host::unreal; one point an instance, TEXCOORD0-3 as every
 // rows shader's): its own transform and origin times the object's rows, as the game's vertex shader makes them (UE 4.21 and
 // 4.23, LocalVertexFactory.ush). Its fade between two levels of detail is a pixel pattern there: kept is the level drawn by
-// more than half, exactly one at every point of a fade.
+// more than half, exactly one at every point of a fade [NV: dx12_forest_ray_tracing forest_3_register_plants.comp.hlsl:124-190, one
+// selected level a plant. OURS: where it changes, the middle of the game's own fade: a draw brings no level ranges of its own].
 cbuffer unreal_vertex_factory : register(b0)
 {
   float4 factory[32];  // the game's: the fade's rows, then at `offset_row` where the draw's instances start

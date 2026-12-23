@@ -25,11 +25,12 @@
 //    by the shipped gates, both gates ray by ray.
 // 6. The frames a voxel keeps and lasts, the light it takes over when the camera has moved, a turned, moved, off-axis camera at
 //    another picture size, the voxels' places and levels by the scene scale.
+// 7. A hit's normals under turned, stretched and mirrored instances (turned.hlsl).
 // 0. (alone) Two frames of both loops, the resolve and the reader in the box, under D3D12's debug layer with GPU-based validation: the first
 //    run of a changed shader. No message.
 // Each of `faults` must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <scratch folder> [part 3's triangles, nine
-// floats each; -: made up over a battlefield's size] [parts, all: 123456]
+// floats each; -: made up over a battlefield's size] [parts, all: 1234567]
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -567,7 +568,7 @@ int main(int argc, char** argv) {
   const std::string sharc = argv[4];
   const std::string scratch = argv[5];
   const std::string triangles_file = (argc > 6) ? argv[6] : "-";
-  const std::string parts = (argc > 7) ? argv[7] : "123456";
+  const std::string parts = (argc > 7) ? argv[7] : "1234567";
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
   renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6"});
@@ -1494,6 +1495,65 @@ int main(int argc, char** argv) {
     }
     closed_cache.Show({});
     std::printf("[%.1f s]\n", seconds());
+  }
+  if (parts.find('7') != std::string::npos) {
+    // turned.hlsl: both normals of a hit under 10,000 turned instances, a third of them mirrored, against the normal of the
+    // triangle's corners in the world. Bar: at most 0.05 degrees (the pool's 16 bits: about 0.01). Fault: the transform itself.
+    std::mt19937 random(11);
+    std::uniform_real_distribution<float> near_by(-1.f, 1.f);
+    std::vector<Triangle> triangles(10000);
+    for (Triangle& triangle : triangles) {
+      for (Vector& corner : triangle) corner = {near_by(random), near_by(random), near_by(random)};
+    }
+    const auto count = static_cast<uint32_t>(triangles.size());
+    const ComPtr<ID3D12Resource> pool = gpu.Buffer(count * sizeof(Triangle));
+    gpu.Write(pool.Get(), triangles.data(), count * sizeof(Triangle));
+    const ComPtr<ID3D12Resource> records = gpu.Buffer(16);
+    const std::array<uint32_t, 4> record = {};
+    gpu.Write(records.Get(), record.data(), sizeof(record));
+    const ComPtr<ID3D12Resource> normals = gpu.Buffer(count * sizeof(uint32_t));
+    const ComPtr<ID3D12Resource> angles = gpu.Buffer(count * sizeof(std::array<float, 2>));
+    gpu.Finish();
+    const auto worst_of = [&](const Changes& changes, bool even) {
+      const std::string folder = copy_of({{"rt_scene.hlsli", changes}});
+      CopyFileA((own + "\\turned.hlsl").c_str(), (folder + "\\turned.hlsl").c_str(), FALSE);
+      std::vector<std::string> flags = {"-T", "cs_6_6", "-I", helper};
+      if (even) flags.insert(flags.end(), {"-D", "EVEN"});
+      gpu::Pass turned = gpu.Compile(folder + "\\turned.hlsl", "main", flags);
+      flags.insert(flags.end(), {"-D", "ENCODE"});
+      gpu::Pass encode = gpu.Compile(folder + "\\turned.hlsl", "main", flags);
+      gpu.Bind(&encode, {{"position_pool", {.resource = pool.Get(), .elements = count * 9}},
+                         {"encoded_normals", {.resource = normals.Get(), .format = DXGI_FORMAT_R32_UINT, .elements = count}}});
+      gpu.Set(&encode, "Settings", "width", count);
+      gpu.Dispatch(&encode, (count + 63) / 64, 1, 1);
+      gpu.Finish();
+      gpu.Bind(&turned, {{"position_pool", {.resource = pool.Get(), .elements = count * 9}},
+                         {"records", {.resource = records.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT}},
+                         {"normal_pool", {.resource = normals.Get(), .format = DXGI_FORMAT_R32_UINT, .elements = count}},
+                         {"angles", {.resource = angles.Get(), .elements = count, .stride = 8}}});
+      gpu.Set(&turned, "Settings", "width", count);
+      gpu.Dispatch(&turned, (count + 63) / 64, 1, 1);
+      gpu.Finish();
+      std::array<float, 2> worst = {};
+      size_t judged = 0;
+      for (const auto& [pool_angle, corner_angle] : gpu.Read<std::array<float, 2>>(angles.Get(), count)) {
+        if (pool_angle < 0.f) continue;
+        ++judged;
+        worst = {std::max(worst[0], pool_angle), std::max(worst[1], corner_angle)};
+      }
+      if (judged < 9000) gpu::Fail(std::format("only {} triangles judged", judged));
+      return worst;
+    };
+    const Changes by_transform = {{"return mul(float3x3(cross(turn[1], turn[2]), cross(turn[2], turn[0]), cross(turn[0], turn[1])), normal);",
+                                   "return mul(turn, normal);"}};
+    constexpr float DEGREES = 0.05f;
+    for (const bool even : {false, true}) {
+      const auto worst = worst_of({}, even);
+      Report(worst[0] <= DEGREES && worst[1] <= DEGREES,
+             std::format("a hit's normal, instances {}: the pool's at most {:.4f} degrees off, the corners' {:.4f}", even ? "of one scale" : "stretched 0.5 to 1.8", worst[0], worst[1]));
+    }
+    const auto worst = worst_of(by_transform, false);
+    Report(worst[0] > DEGREES && worst[1] > DEGREES, std::format("fault \"by the transform itself\" caught: {:.1f} and {:.1f} degrees off", worst[0], worst[1]));
   }
   std::printf("%d failure(s), %.1f s\n", failures, seconds());
   return (failures == 0) ? 0 : 1;
