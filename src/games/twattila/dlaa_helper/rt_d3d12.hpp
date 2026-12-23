@@ -11592,16 +11592,16 @@ class RtScene12 {
     const HitTextures::WholeTexture mask = hit_textures_.Whole(bake.mask & dlaa_bridge::RT_MASK_ID);
     return bake.triangles * std::max<uint64_t>(((uint64_t{mask.width} * mask.height) + (512 * 512) - 1) / (512 * 512), 1);
   }
-  // The CPU baker's masks (rt_omm_mask.cs_6_5.hlsl): the tested channel of mip 0, a byte a texel, a row up to a multiple of four.
+  // The CPU baker's masks (rt_omm_mask.cs_6_5.hlsl): the tested channel of mip 0, a float a texel.
   // By the word's id and channel, their places in one read-back.
   static constexpr uint32_t MASK_READ = dlaa_bridge::RT_MASK_ID | (3u << dlaa_bridge::RT_MASK_CHANNEL_SHIFT);
   using MaskPlaces = std::map<uint32_t, MaskPlace>;
-  static constexpr uint32_t MaskRow(uint32_t width) { return (width + 3u) & ~3u; }
+  static constexpr uint64_t MaskBytes(uint32_t width, uint32_t height) { return uint64_t{width} * height * sizeof(float); }
   // Null: the mask is not whole, or the read-back is full (`limit`; the first one always fits).
   const MaskPlace* PlaceMask(uint32_t mask, uint64_t limit, MaskPlaces* places, uint64_t* bytes) const {
     if (const auto found = places->find(mask & MASK_READ); found != places->end()) return std::addressof(found->second);
     const HitTextures::WholeTexture whole = hit_textures_.Whole(mask & dlaa_bridge::RT_MASK_ID);
-    const uint64_t size = uint64_t{MaskRow(whole.width)} * whole.height;
+    const uint64_t size = MaskBytes(whole.width, whole.height);
     if (whole.resource == nullptr || (*bytes != 0 && *bytes + size > limit)) return nullptr;
     const auto placed = places->try_emplace(mask & MASK_READ, MaskPlace{.offset = *bytes, .width = whole.width, .height = whole.height}).first;
     *bytes = Align(*bytes + size, 256);
@@ -11615,10 +11615,10 @@ class RtScene12 {
     if (!texels || !readback) return nullptr;
     list->SetPipelineState(omm_mask_pipeline_.Get());
     for (const auto& [mask, place] : places) {
-      const std::array<uint32_t, 5> dispatch = {mask & dlaa_bridge::RT_MASK_ID, mask >> dlaa_bridge::RT_MASK_CHANNEL_SHIFT, place.width, place.height, MaskRow(place.width)};
+      const std::array<uint32_t, 4> dispatch = {mask & dlaa_bridge::RT_MASK_ID, mask >> dlaa_bridge::RT_MASK_CHANNEL_SHIFT, place.width, place.height};
       list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(dispatch.size()), dispatch.data(), 0);
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, texels->GetGPUVirtualAddress() + place.offset);
-      list->Dispatch((place.width + 31) / 32, (place.height + 7) / 8, 1);
+      list->Dispatch((place.width + 7) / 8, (place.height + 7) / 8, 1);
     }
     const auto to_copy = Transition(texels.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     list->ResourceBarrier(1, &to_copy);
@@ -18537,7 +18537,7 @@ class RtScene12 {
       // Its places in its request's read-backs (Map points at a buffer's start).
       const D3D12_RANGE uv_range = {.Begin = read->uvs_offset, .End = read->uvs_offset + (uint64_t{read->triangles} * 12)};
       const D3D12_RANGE mask_range = {.Begin = read->mask_place.offset,
-                                      .End = read->mask_place.offset + (uint64_t{MaskRow(read->mask_place.width)} * read->mask_place.height)};
+                                      .End = read->mask_place.offset + MaskBytes(read->mask_place.width, read->mask_place.height)};
       const D3D12_RANGE written = {};
       const uint8_t* uvs = nullptr;
       const uint8_t* mask = nullptr;
@@ -19348,10 +19348,10 @@ class RtScene12 {
     ommCpuTextureMipDesc mip = ommCpuTextureMipDescDefault();
     mip.width = bake->mask_place.width;
     mip.height = bake->mask_place.height;
-    mip.rowPitch = MaskRow(bake->mask_place.width);
+    mip.rowPitch = bake->mask_place.width;  // in texels (the SDK's texture_impl.cpp)
     mip.textureData = bake->mask_data;
     ommCpuTextureDesc texture_desc = ommCpuTextureDescDefault();
-    texture_desc.format = ommCpuTextureFormat_UNORM8;
+    texture_desc.format = ommCpuTextureFormat_FP32;
     texture_desc.mips = &mip;
     texture_desc.mipCount = 1;
     texture_desc.alphaCutoff = input.alphaCutoff;  // omm.h:369 asks the same value
