@@ -237,6 +237,8 @@ class Nrd11 {
   static constexpr UINT WRITES = D3D11_PS_CS_UAV_REGISTER_COUNT;  // feature level 11_0's
   static constexpr UINT SAMPLERS = 2;
 
+  // Zeros at first, as D3D12's committed textures have (the helper's): D3D11 promises nothing, and REBLUR's specular history reads past
+  // the rect, where its own clear at a restart does not reach (NRD: InstanceImpl.cpp GetComputeDispatches).
   bool Make(DXGI_FORMAT format, uint32_t downsample, Texture* texture) const {
     *texture = {};
     const D3D11_TEXTURE2D_DESC desc = {
@@ -250,9 +252,17 @@ class Nrd11 {
         .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
     };
     ComPtr<ID3D11Texture2D> made;
-    return SUCCEEDED(device_->CreateTexture2D(&desc, nullptr, made.GetAddressOf()))
-           && SUCCEEDED(device_->CreateShaderResourceView(made.Get(), nullptr, texture->read.GetAddressOf()))
-           && SUCCEEDED(device_->CreateUnorderedAccessView(made.Get(), nullptr, texture->write.GetAddressOf()));
+    if (FAILED(device_->CreateTexture2D(&desc, nullptr, made.GetAddressOf()))
+        || FAILED(device_->CreateShaderResourceView(made.Get(), nullptr, texture->read.GetAddressOf()))
+        || FAILED(device_->CreateUnorderedAccessView(made.Get(), nullptr, texture->write.GetAddressOf()))) {
+      return false;
+    }
+    ComPtr<ID3D11DeviceContext> context;
+    device_->GetImmediateContext(context.GetAddressOf());
+    const PredicateOff predicate_off(context.Get());
+    constexpr UINT ZEROS[4] = {};
+    context->ClearUnorderedAccessViewUint(texture->write.Get(), ZEROS);
+    return true;
   }
 
   ComPtr<ID3D11Device> device_;

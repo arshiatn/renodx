@@ -23,7 +23,8 @@ $mutants = @(
   @('3', 'D3', 'const PredicateOff predicate_off(context);', ''),
   @('3', 'D3', 'const ComputeBindings<VIEWS, 1, WRITES, SAMPLERS> game_bindings(context);', 'const ComputeBindings<VIEWS, 1, WRITES> game_bindings(context);'),  # one sampler put back
   @('6', 'D6', 'settings.maxStabilizedFrameNum = 0;', ''),
-  @('6', 'D6', 'restart || failed_', 'restart')
+  @('6', 'D6', 'restart || failed_', 'restart'),
+  @('8', 'D8', 'constexpr UINT ZEROS[4] = {};', 'static UINT start = 0; start = (start + 0x1100) % 0x7B00; const UINT ZEROS[4] = {start, start, start, start};')  # memory as it comes
 )
 
 if (-not $NoCompile) {
