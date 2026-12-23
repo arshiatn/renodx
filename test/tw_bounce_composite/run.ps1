@@ -45,6 +45,8 @@ $faults = @(
   @('M19', 1, $bounce, ' && objects.traced_frame == runtime.frame && !held', ''),
   @('M20', 6, $bounce, '  internal::RunEnds::Register();', ''),
   @('M21', 6, $bounce, 'if (renodx::utils::resource::upgrade::shared.data != nullptr)', 'if (false)'),
+  # The composite only where RENODX_TW_COMPOSITE asks for it (the default before 12-23).
+  @('M38', 6, $bounce, "form[0] - '0' : internal::FORM_COMPOSITE;", "form[0] - '0' : internal::FORM_PER_DRAW;"),
   @('M22', 8, $bounce, '  internal::alpha_reader.compare_exchange_strong(reader, nullptr);', ''),
   @('M23', 8, $bounce, '!(internal::runtime.twin.refused && internal::runtime.twin.original == light)', '!internal::runtime.twin.refused'),
   @('M24', 8, $bounce, '    if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through', '    if (false && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through'),
