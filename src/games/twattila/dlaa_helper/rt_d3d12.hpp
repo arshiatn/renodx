@@ -9505,7 +9505,7 @@ class RtScene12 {
         // Its passes left theirs: this list's again.
         list->SetDescriptorHeaps(1, heaps);
         list->SetComputeRootSignature(root_signature_.Get());
-        list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
+        BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
         list->SetComputeRootShaderResourceView(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(ROOT_SMOKE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
@@ -15624,7 +15624,8 @@ class RtScene12 {
           built_placed.push_back({.key = capture.key, .first_vertex = capture.first_vertex + capture.vertex_count, .instances = capture.instances});
         }
         if (const uint32_t mask = shared.rt_capture_slices[index]; placement.masked && bake_micromaps_ && dxr12_ && mesh.triangles <= MICROMAP_TRIANGLES
-                                                                   && SameAddressing(mask) && (micromap_room != 0 || !defer_drop)) {
+                                                                   && (mask & dlaa_bridge::RT_MASK_ID) != 0 && SameAddressing(mask)
+                                                                   && (micromap_room != 0 || !defer_drop)) {
           const bool bakes_now = micromap_room != 0 && MaskBakes(mask);
           micromap_reads.push_back({.key = capture.key, .build = mesh.build, .first_vertex = capture.first_vertex, .triangles = mesh.triangles,
                                     .uv_offset = placement.uv_offset, .mask = mask, .grass = mesh.grass, .cutoff = cutoff_of(shared.rt_capture_cutoffs[index]),
@@ -17945,7 +17946,7 @@ class RtScene12 {
       // Its passes left theirs: this list's again.
       list->SetDescriptorHeaps(1, heaps);
       list->SetComputeRootSignature(root_signature_.Get());
-      list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
+      BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
       list->SetComputeRootShaderResourceView(ROOT_SCENE, scene_address);
       list->SetComputeRootShaderResourceView(ROOT_SMOKE, smoke_address);
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());
@@ -18079,7 +18080,7 @@ class RtScene12 {
     // digest and the first-hit probe below, which bind the rest they read.
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(root_signature_.Get());
-    list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
+    BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
 #if defined(RENODX_REFERENCE)
     ReferenceRequest(list, {.kind = ReferenceKind::TRACE, .frame = frame, .settings = &settings, .capture_table = slot->table->GetGPUVirtualAddress(),
                             .instance_descs = instance_descs, .instances = tlas_instances});
