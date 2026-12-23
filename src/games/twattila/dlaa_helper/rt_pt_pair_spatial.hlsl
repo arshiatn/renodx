@@ -120,7 +120,14 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
   if (inside) {
     // rt_pt_final.hlsl's own lines, with the sum in the kept path's place.
     const float3 base_colour = PtLobeColour(surface);
-    bounce[pixel] = (RAB_IsSurfaceValid(surface) && any(base_colour > 0.f)) ? float4(PtDemodulate(colour, base_colour), positions[pixel].w) : 0.f;
+#if defined(PT_RESTCV)
+    // F is below 0 where what is taken away is more than what is there, and is right on average only with those: the authors show them as
+    // they are (ReSTCV SpatialReuse.cs.slang:568, :706), where PtDemodulate would make them 0.
+    const float3 light = PtRestcvFinite(colour / base_colour);
+#else
+    const float3 light = PtDemodulate(colour, base_colour);
+#endif
+    bounce[pixel] = (RAB_IsSurfaceValid(surface) && any(base_colour > 0.f)) ? float4(light, positions[pixel].w) : 0.f;
 #if defined(PT_COLOUR_TEST)
     pt_pair_colour[pixel.y * bounce_width + pixel.x] = float4(colour, kept.weightSum * RTXDI_Luminance(kept.targetFunction));
 #endif
