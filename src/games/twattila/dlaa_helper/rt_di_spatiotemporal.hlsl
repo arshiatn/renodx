@@ -160,7 +160,7 @@ RTXDI_DIReservoir DiSpatioTemporalResampling(uint2 pixel, RAB_Surface surface, R
         float ps = RAB_GetLightSampleTargetPdfForSurface(at_neighbour, neighbour);
 #if RTXDI_ALLOWED_BIAS_CORRECTION >= RTXDI_BIAS_CORRECTION_RAY_TRACED
         // Each merged sample's ray from its own last-trace surface (the temporal sample's too, as the split temporal
-        // pass). A neighbour whose surface moved asks from this pixel's place of today, not from its own: no form of NVIDIA's, for
+        // pass). A neighbour whose surface moved is weighed at this pixel's place of today, not at its own: no form of NVIDIA's, for
         // this build is a test's alone (RTXDI's own ones ask last frame's scene, and RTX Remix has no fused pass).
         if (temporal.biasCorrectionMode == RTXDI_BIAS_CORRECTION_RAY_TRACED && ps > 0.f
             && !RAB_GetTemporalConservativeVisibility(surface, neighbour, at_neighbour)) {
@@ -191,6 +191,7 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   // rt_di_temporal's order (FullSample's): every thread reaches the boiling filter's barriers, a pixel off the screen or
   // without a DI surface with an empty reservoir.
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
+  di_today = surface;
   const RTXDI_ReservoirBufferParameters reservoirs = DiReservoirParameters();
   RTXDI_DIReservoir reservoir = RTXDI_EmptyDIReservoir();
   if (RAB_IsSurfaceValid(surface)) {

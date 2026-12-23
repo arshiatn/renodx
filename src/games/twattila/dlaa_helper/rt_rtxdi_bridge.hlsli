@@ -52,6 +52,9 @@ struct RAB_LightSample {
   float solid_angle_pdf;  // the cone's (tw_rt_di 13 reads it; RTXDI skips an analytic light's, and every light here is one)
   float3 direction;       // SUN_LIGHT: the way toward its point (it has no position)
 #endif
+#if defined(LAST_SCENE_PASS)
+  bool moved;  // asked for a history whose surface moved: DiMovedSurface's
+#endif
 };
 
 #include "Rtxdi/Utils/RandomSamplerState.hlsli"
@@ -112,6 +115,26 @@ RAB_LightSample RAB_EmptyLightSample() {
   light_sample.light = RTXDI_InvalidLightIndex;
   return light_sample;
 }
+#if defined(LAST_SCENE_PASS)
+static RAB_Surface di_today;  // the pass's own pixel's, set by its main
+// Whether the history's surface is gone from its last place (rt_camera.hlsli SurfaceGone, each light by its own start). With the last
+// trace's scene never: it is still there.
+bool DiHistoryMoved(RAB_Surface history, uint light) {
+  return (di_flags & DI_LAST_SCENE) == 0u
+         && SurfaceGone(float4(history.position, history.depth), (light == SUN_LIGHT) ? history.sun_origin : history.origin);
+}
+// The surface such a history is weighed at, its light sample, its target and its ray: this pixel's place and material of today, the
+// history's shading normal [NV: RTX Remix RtxdiApplicationBridge.slangh:1026-1068, which NVIDIA's reuse asks for all three: its RTXDI's
+// ResamplingFunctions.slangh:716-752]. [OURS: and the history's tile list, the torches it could pick; every pixel of Remix's picks from
+// all of them.]
+RAB_Surface DiMovedSurface(RAB_Surface history) {
+  RAB_Surface surface = di_today;
+  surface.normal = history.normal;
+  surface.texel.x = (di_today.texel.x & 0xFF000000u) | (history.texel.x & 0xFFFFFFu);  // the game's light reads the normal there
+  surface.members = history.members;
+  return surface;
+}
+#endif
 // A point of the light seen from the surface's ray origin, `uv` in 0-1 each: under Ray Reconstruction of a sphere of
 // radius light_size, even over the solid angle it covers there (its near side), else its centre.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight. [NV: RTXPT
@@ -123,6 +146,11 @@ RAB_LightSample RAB_EmptyLightSample() {
 // PolymorphicLight.hlsli DirectionalLight::calcSample].
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
   RAB_LightSample light_sample = RAB_EmptyLightSample();
+#if defined(LAST_SCENE_PASS)
+  // (A light of the last list is asked for at a history's surface alone, RTXDI's bias correction.)
+  light_sample.moved = light.last && DiHistoryMoved(surface, light.index);
+  if (light_sample.moved) surface = DiMovedSurface(surface);  // the light's point
+#endif
   if (light.index == SUN_LIGHT) {
     if ((di_flags & DI_SUN) != 0u) {
       light_sample.direction = SunLightPoint(DiSunOf(light.last).toward.xyz, uv);
@@ -179,6 +207,9 @@ bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamp
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148 RAB_GetLightSampleTargetPdfForSurface.
 float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Surface surface) {
   if (light_sample.light == RTXDI_InvalidLightIndex) return 0.f;
+#if defined(LAST_SCENE_PASS)
+  if (light_sample.moved) surface = DiMovedSurface(surface);  // the target
+#endif
   if (light_sample.light == SUN_LIGHT) {
     // What the game's sun shader adds with the whole sun, by its own unscaled colour and the way the light travels
     // (tw_sun_light.hlsli SunLightWeight).
@@ -366,7 +397,7 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
 //   RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:71-77; RTX Remix with its kept scene,
 //   shaders\rtx\algorithm\rtxdi\RtxdiApplicationBridge.slangh:1026-1050].
 // - Else in this trace's scene [NV: RTX Remix without the kept scene, the same function], a still surface from its last place, one
-//   that moved (rt_camera.hlsli SurfaceGone, each light by its own start) from this trace's: at its last place its own body now
+//   that moved from this trace's, as its light sample and its target (DiMovedSurface): at its last place its own body now
 //   blocks the ray, and a sunlit body that comes toward the sun would flicker between 0 and 5 times its light (test/tw_rt_di part 28).
 // The ray and the history's length are one pair: DiTemporalParameters.
 // - The sun's ray asks the same scene, there by the last trace's records: cloth and swaying leaves let it pass (SunSeenConservative).
@@ -379,8 +410,7 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface prev
   return DiVisible(current.origin, light_sample.position);
 #elif defined(LAST_SCENE_PASS)
   const bool last_scene = (di_flags & DI_LAST_SCENE) != 0u;
-  const bool last_place = last_scene || !SurfaceGone(float4(previous.position, previous.depth),
-                                                     (light_sample.light == SUN_LIGHT) ? previous.sun_origin : previous.origin);
+  const bool last_place = !light_sample.moved;
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, last_scene);
   return DiVisible(last_place ? previous.origin : current.origin, light_sample.position, last_scene);
 #else

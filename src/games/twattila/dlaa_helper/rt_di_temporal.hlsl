@@ -33,6 +33,7 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   // FullSample's order (TemporalResampling.hlsl:56-84): every thread reaches the boiling filter's barriers, a pixel off
   // the screen or without a DI surface (RAB_GetGBufferSurface's empty one) with an empty reservoir.
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
+  di_today = surface;
   const RTXDI_ReservoirBufferParameters reservoirs = DiReservoirParameters();
   RTXDI_DIReservoir reservoir = RTXDI_EmptyDIReservoir();
   if (RAB_IsSurfaceValid(surface)) {

@@ -212,23 +212,36 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   probe_out[id.x] = RAB_GetTemporalConservativeVisibility(current, previous, light_sample) ? 1.f : 0.f;
 #elif defined(PROBE_MOVED)
-  // (a pixel, how far from the vertical its rays' start leans: sine, cosine): whether the last trace's surface there moved, and
-  // whether its history sees a torch half a metre over today's.
+  // (a pixel, how far from the vertical its rays' start leans: sine, cosine): whether the last trace's surface there moved, whether
+  // its history sees a torch half a metre over today's, and the last list's torch 0 for that history against today's surface: the
+  // target's share of today's, how far its point is from today's (metres).
   const uint2 pixel = uint2(first.xy);
   SceneRayFlags();
   const float4 now = positions[pixel];
   const float4 seen = LastTracePosition(pixel);
   RAB_Surface current = RAB_EmptySurface();
   RAB_Surface previous = RAB_EmptySurface();
+  current.position = now.xyz;
+  current.depth = now.w;
+  current.normal = float3(0.f, 1.f, 0.f);
+  current.texel = uint4(0x80FF80u, 0x808080u, 0u, TW_POINT_LIGHT_SLM);
+  current.members = 0xFFFFFFFFu;
+  previous = current;
   current.origin = now.xyz + float3(0.f, SurfaceOffset(now.w), 0.f);
+  di_today = current;
   previous.position = seen.xyz;
   previous.depth = seen.w;
   previous.origin = seen.xyz + SurfaceOffset(seen.w) * float3(first.zw, 0.f);
   RAB_LightSample light_sample = RAB_EmptyLightSample();
   light_sample.position = now.xyz + float3(0.f, 0.5f, 0.f);
   light_sample.light = 0u;
-  probe_out[id.x] = float4(SurfaceGone(seen, previous.origin) ? 1.f : 0.f,
-                           RAB_GetTemporalConservativeVisibility(current, previous, light_sample) ? 1.f : 0.f, 0.f, 0.f);
+  light_sample.moved = DiHistoryMoved(previous, 0u);
+  const RAB_LightInfo torch = RAB_LoadLightInfo(0u, true);
+  const RAB_LightSample of_history = RAB_SamplePolymorphicLight(torch, previous, 0.25f);
+  const RAB_LightSample of_today = RAB_SamplePolymorphicLight(torch, current, 0.25f);
+  probe_out[id.x] = float4(light_sample.moved ? 1.f : 0.f, RAB_GetTemporalConservativeVisibility(current, previous, light_sample) ? 1.f : 0.f,
+                           RAB_GetLightSampleTargetPdfForSurface(of_history, previous) / RAB_GetLightSampleTargetPdfForSurface(of_today, current),
+                           distance(of_history.position, of_today.position));
 #elif defined(PROBE_LAST_LIGHT)
   // A light of the last trace's: its place and reach, or its colour and falloff.
   const DiLocalLight last = DiLightOf((uint)first.x, true);

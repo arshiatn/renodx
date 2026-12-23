@@ -2970,7 +2970,7 @@ int main(int argc, char** argv) {
       };
       // The pixels SurfaceGone calls moved, their rays' starts leaning `lean` off the normal: the floor's under 9 x 9 of the picture's.
       const Shader moved_shader = probe_shader({L"PROBE_MOVED", L"DI_CONSERVATIVE"});
-      const auto moved_pixels = [&](const Shader& shader, float lean, uint32_t* moved, uint32_t* seeing = nullptr) {
+      const auto moved_pixels = [&](const Shader& shader, float lean, uint32_t* moved, uint32_t* seeing = nullptr, uint32_t* as_today = nullptr) {
         std::vector<Float4> asked;
         for (uint32_t y = 1; y <= 9; ++y) {
           for (uint32_t x = 1; x <= 9; ++x) {
@@ -2982,8 +2982,17 @@ int main(int argc, char** argv) {
         if (!probe(shader, asked, RECONSTRUCTED, &results, 0, LOOKING_DOWN)) return false;
         *moved = static_cast<uint32_t>(std::ranges::count_if(results, [](const Float4& result) { return result[0] != 0.f; }));
         if (seeing != nullptr) *seeing = static_cast<uint32_t>(std::ranges::count_if(results, [](const Float4& result) { return result[1] != 0.f; }));
+        if (as_today != nullptr) {
+          *as_today = static_cast<uint32_t>(std::ranges::count_if(results, [](const Float4& result) { return std::abs(result[2] - 1.f) <= 1e-6f && result[3] <= 1e-6f; }));
+        }
         return true;
       };
+      uint32_t weighed_still = 0;
+      uint32_t weighed_coming = 0;
+      uint32_t weighed_last = 0;
+      uint32_t placed_last = 0;
+      light_size = 0.1f;  // the torch's sphere: its point goes with the surface it is asked for
+      listed_last = LIGHTS;
       uint32_t moved_still = 0;
       uint32_t moved_still_low = 0;
       uint32_t moved_coming = 0;
@@ -2993,13 +3002,16 @@ int main(int argc, char** argv) {
       uint32_t torch_still = 0;
       uint32_t torch_coming = 0;
       uint32_t torch_blind = 0;
-      CHECK(moved_pixels(moved_shader, 0.f, &moved_still, &torch_still));
+      CHECK(moved_pixels(moved_shader, 0.f, &moved_still, &torch_still, &weighed_still));
       CHECK(moved_pixels(moved_shader, LOW, &moved_still_low));
       CHECK(lower(CREEPS));
       CHECK(moved_pixels(moved_shader, LOW, &moved_creeping));
       CHECK(moved_pixels(with_mutant(moved_shader, L"rt_camera.hlsli", "abs(dot(start - place.xyz, normal))", "length(start - place.xyz)"), LOW, &moved_by_length));
       CHECK(lower(COMES));
-      CHECK(moved_pixels(moved_shader, 0.f, &moved_coming, &torch_coming));
+      CHECK(moved_pixels(moved_shader, 0.f, &moved_coming, &torch_coming, &weighed_coming));
+      uint32_t ignored = 0;
+      CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "surface = DiMovedSurface(surface);  // the target", "{}"), 0.f, &ignored, nullptr, &weighed_last));
+      CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "surface = DiMovedSurface(surface);  // the light's point", "{}"), 0.f, &ignored, nullptr, &placed_last));
       CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "return DiVisible(last_place ? previous.origin : current.origin, light_sample.position, last_scene);",
                                      "return DiVisible(previous.origin, light_sample.position, last_scene);"),
                          0.f, &moved_blind, &torch_blind));
@@ -3011,12 +3023,19 @@ int main(int argc, char** argv) {
       part28 = part28 && torches_seen;
       std::printf("%s 28 a torch over it: seen by the history of %u of 81 pixels still, %u coming (81); mutant (the last trace's start) %u (0)\n",
                   torches_seen ? "PASS" : "FAIL", torch_still, torch_coming, torch_blind);
+      light_size = 0.f;
+      const bool weighed_today = weighed_still == 81 && weighed_coming == 81 && weighed_last == 0 && placed_last == 0;
+      part28 = part28 && weighed_today;
+      std::printf("%s 28 the history's torch weighed at today's place: %u of 81 pixels still, %u coming (81); mutants: the target at the last place %u, the torch's point "
+                  "%u (0 each)\n",
+                  weighed_today ? "PASS" : "FAIL", weighed_still, weighed_coming, weighed_last, placed_last);
       for (const uint32_t torches : {0u, 29u}) {
         Found now;
         CHECK(measure(torches, shipped, set_for(torches), &now));
         const bool passed = now.unpromised == 0 && now.pixels[OPEN] >= 300 && !off(torches, now, OPEN) && (torches != 0 || now.noise[OPEN] <= 0.02);
         part28 = part28 && passed;
-        std::printf("%s 28 a body that comes toward the sun, %u torches%s\n", passed ? "PASS" : "FAIL", torches, say(now).c_str());
+        std::printf("%s 28 a body that comes toward the sun, %u torches (judged: the open sun; told: its soft edge, "
+                    "whose loss is RTXPT's and Remix's without last frame's scene)%s\n", passed ? "PASS" : "FAIL", torches, say(now).c_str());
       }
       std::array<Shader, 4> last_start = shipped;
       last_start[1] = with_mutant(shipped[1], BRIDGE, SOLID_LAST, "return SunSeenConservative(previous.sun_origin, light_sample.direction);");
