@@ -103,6 +103,9 @@ struct PtFrame {
   bool history = false;             // PT_HISTORY
   bool game_motion = false;         // PT_GAME_MOTION
   bool sky_first = false;           // PT_SKY_FIRST; set before SetPtQuality, whose Fast preset asks it
+  bool lobes = false;               // PT_LOBES
+  bool shine_whole = false;         // PT_SHINE_WHOLE
+  uint32_t mirror_bounces = 4;      // PtConstants::extra_mirror_bounces
   uint32_t smoothed_set = 0;        // this frame's of the two smoothed duplication maps
   std::array<float, 4> eye = {};    // PtConstants' three
   std::array<float, 4> previous_eye = {};
@@ -129,16 +132,19 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
   frame->minimum_throughput = 0.05f;
   frame->roulette_continue = 0.8f;
   frame->disocclusion_samples = 4;
+  frame->mirror_bounces = 4;
   if (quality == PtQuality::FAST) {
     frame->lean = true;
     frame->minimum_throughput = 0.1f;
     frame->disocclusion_samples = 2;
+    frame->mirror_bounces = 1;
   } else if (quality == PtQuality::ULTRA) {
     ++frame->bounces;
     frame->matched = true;
     frame->minimum_throughput = 0.02f;
     frame->roulette_continue = 1.f;
     frame->disocclusion_samples = 8;
+    frame->mirror_bounces = 16;
   }
   // The presets' numbers are for paths whose surfaces take the sky as a light sample: there the cut only ends what comes after it.
   // With the first ray's sky here the second surface's sky comes with the second ray, and the first surface's colour is in the
@@ -285,7 +291,8 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
       .roulette_continue = frame.roulette_continue,
       .reach = frame.reach,
       .flags = (frame.history ? PT_HISTORY : 0u) | (frame.smoothed_set != 0 ? PT_SMOOTHED_SET : 0u) | (frame.game_motion ? PT_GAME_MOTION : 0u)
-               | (frame.sky_first ? PT_SKY_FIRST : 0u),
+               | (frame.sky_first ? PT_SKY_FIRST : 0u) | (frame.lobes ? PT_LOBES : 0u) | (frame.shine_whole ? PT_SHINE_WHOLE : 0u),
+      .extra_mirror_bounces = frame.mirror_bounces,
   };
 }
 

@@ -2299,6 +2299,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         shared->fsr_inputs = 0;  // FSR's own answer with its next request, if it is this set's upscaler
       }
       if (version >= 71) keep({shared->fg_haze});
+      if (version >= 76) keep({shared->specular_f0});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);

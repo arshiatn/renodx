@@ -60,6 +60,9 @@ RWTexture2D<float4> nrd_reflection : register(u50);        // out (PATH_NRD, the
 // PATH_REFLECT_ENVIRONMENT: the cube the game's reflection pass reads, this frame's copy, and the mean weight of a lobe's
 // samples (rt_lobe_weight.py).
 TextureCube<float3> environment : register(t19);
+#if !defined(UNIFIED_PT)  // rt_pt_common.hlsli's there
+Texture2D<unorm float4> specular_f0_guide : register(t35);  // dlaa_bridge.h Shared::specular_f0
+#endif
 Texture2D<unorm float> reflect_lobe_weight : register(t20);
 #if !defined(NRD_SAMPLER_ARMS)  // rt_nrd_sampler.hlsli's there
 Texture2DArray<float2> sun_blue_noise : register(t17);     // rt_sun.hlsli's masks (OcclusionNoise)
@@ -4385,6 +4388,10 @@ void ReflectReservoirTexel(uint2 id) {
 // Reflections and specular occlusion of a render pixel (accumulated by world position).
 void ReflectPixel(uint2 id) {
   if (id.x >= width || id.y >= height) return;
+#if !defined(UNIFIED_PT)
+  // Until the water's own pass (step W): the paths' pixels are done, the sky's too; the water's mark is specular_f0's alpha.
+  if ((lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u && specular_f0_guide[id].a < 0.5f) return;
+#endif
   // Its screen loads at once (LoadNeighbours).
   const float4 position = positions[id];
   const float3 guide = GuideNormal(id);
