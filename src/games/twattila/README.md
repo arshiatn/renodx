@@ -1839,6 +1839,8 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
 - **Torch and fire light in fog and smoke**: with Ray-Traced Fog Shadows, torches and fires light the fog around them
   (their shafts and shadows in it); smoke and dust near them are lit too. Torch and Fire Light in Fog and Smoke (0-2,
   default 1; ~0.1 ms).
+- **Stronger Torch Light on Smoke (Experimental)**, off: torches and fires light smoke and dust at the level of NVIDIA's RTX
+  Remix (0.886 of what a wall facing the torch gets; before 0.08 on most smoke, 1 on some). 64-bit Attila.
 - **Ray Tracing at Output Resolution**: below 100% render scale, as many shadow, AO and reflection rays as at DLAA (up
   to 4 a pixel): less noise and finer shadow edges at DLAA's ray tracing cost.
 - **Water Clarity**: see further into rivers and lakes (1: the game's).
