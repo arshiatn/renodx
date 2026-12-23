@@ -54,6 +54,8 @@ constexpr UINT MAX_LEVELS = 4;
 constexpr UINT POINTS = 512;
 constexpr UINT TEXELS = 1024;
 constexpr UINT SLICES = 8;
+constexpr UINT TILES = 64;
+constexpr UINT MOST_FOOTPRINTS = SLICES * POINTS * POINTS;
 constexpr UINT POINT_MIPS = 10;
 constexpr UINT TEXEL_MIPS = 11;
 constexpr std::array<float, SLICES> DEPTHS = {0.25f, 0.5f, 1.f, 1.5f, 2.f, 3.f, 4.f, 6.f};
@@ -105,6 +107,8 @@ struct Objects {
   bool failed = false;   // asked once a device and level count
   bool slices_at_once = false;
   ComPtr<ID3D11ComputeShader> bend;
+  ComPtr<ID3D11ComputeShader> marks;
+  ComPtr<ID3D11ComputeShader> list;
   ComPtr<ID3D11ComputeShader> bed;
   ComPtr<ID3D11VertexShader> footprint;
   ComPtr<ID3D11PixelShader> footprint_light;
@@ -118,6 +122,10 @@ struct Objects {
   ComPtr<ID3D11Buffer> rows;  // the levels' view_projection
   ComPtr<ID3D11Buffer> arguments;
   ComPtr<ID3D11UnorderedAccessView> arguments_write;
+  ComPtr<ID3D11ShaderResourceView> tiles;  // the slices' tiles this frame's bed reads
+  ComPtr<ID3D11UnorderedAccessView> tiles_write;
+  ComPtr<ID3D11ShaderResourceView> footprints;  // the drawn ones of a level, one level after the other
+  ComPtr<ID3D11UnorderedAccessView> footprints_write;
   ComPtr<ID3D11ShaderResourceView> waves;
   ComPtr<ID3D11ShaderResourceView> heights;
   ComPtr<ID3D11ShaderResourceView> bends;
@@ -133,8 +141,9 @@ struct Objects {
   std::array<UINT, 2> bed_size = {};
   ComPtr<ID3D11ShaderResourceView> bed_light;
   ComPtr<ID3D11UnorderedAccessView> bed_light_write;
-  // The G-buffer's normal.
+  // The G-buffer's normal; under the game's MSAA a copy of it with one sample a pixel.
   ComPtr<ID3D11Resource> normal_source;
+  ComPtr<ID3D11Texture2D> normal_resolved;
   ComPtr<ID3D11ShaderResourceView> normal;
   std::unordered_map<uint32_t, ComPtr<ID3D11PixelShader>> wave_shaders;  // null: none for that water
 };
@@ -163,7 +172,7 @@ class DrawBindings {
     native->RSGetViewports(&viewport_count_, viewports_.data());
     native->VSGetShader(vertex_shader_.GetAddressOf(), nullptr, nullptr);
     native->VSGetConstantBuffers(0, 1, camera.GetAddressOf());
-    native->VSGetShaderResources(0, 1, vertex_view_.GetAddressOf());
+    for (UINT slot = 0; slot < vertex_views_.size(); ++slot) native->VSGetShaderResources(slot, 1, vertex_views_[slot].GetAddressOf());
     native->GSGetShader(geometry_shader_.GetAddressOf(), nullptr, nullptr);
     native->PSGetShader(pixel_shader_.GetAddressOf(), nullptr, nullptr);
     native->IAGetInputLayout(layout_.GetAddressOf());
@@ -188,7 +197,7 @@ class DrawBindings {
   void DrawFromHere() {
     native_->VSSetShader(vertex_shader_.Get(), nullptr, 0);
     native_->VSSetConstantBuffers(0, 1, camera.GetAddressOf());
-    native_->VSSetShaderResources(0, 1, vertex_view_.GetAddressOf());
+    for (UINT slot = 0; slot < vertex_views_.size(); ++slot) native_->VSSetShaderResources(slot, 1, vertex_views_[slot].GetAddressOf());
     native_->IASetInputLayout(layout_.Get());
     native_->IASetPrimitiveTopology(topology_);
   }
@@ -211,7 +220,7 @@ class DrawBindings {
   std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> viewports_ = {};
   UINT viewport_count_ = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
   ComPtr<ID3D11VertexShader> vertex_shader_;
-  ComPtr<ID3D11ShaderResourceView> vertex_view_;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> vertex_views_;
   ComPtr<ID3D11GeometryShader> geometry_shader_;
   ComPtr<ID3D11PixelShader> pixel_shader_;
   ComPtr<ID3D11InputLayout> layout_;
@@ -235,6 +244,8 @@ inline bool MakeObjects(ID3D11Device* device, UINT level_count) {
   };
   const auto& footprint = (objects.slices_at_once ? __water_light_footprint : __water_light_footprint_slice);
   make([&] { return device->CreateComputeShader(__water_light_bend.data(), __water_light_bend.size(), nullptr, objects.bend.GetAddressOf()); });
+  make([&] { return device->CreateComputeShader(__water_light_marks.data(), __water_light_marks.size(), nullptr, objects.marks.GetAddressOf()); });
+  make([&] { return device->CreateComputeShader(__water_light_list.data(), __water_light_list.size(), nullptr, objects.list.GetAddressOf()); });
   make([&] { return device->CreateComputeShader(__water_light_bed.data(), __water_light_bed.size(), nullptr, objects.bed.GetAddressOf()); });
   make([&] { return device->CreateVertexShader(footprint.data(), footprint.size(), nullptr, objects.footprint.GetAddressOf()); });
   make([&] { return device->CreatePixelShader(__water_light_footprint_light.data(), __water_light_footprint_light.size(), nullptr, objects.footprint_light.GetAddressOf()); });
@@ -266,11 +277,22 @@ inline bool MakeObjects(ID3D11Device* device, UINT level_count) {
   make([&] { return device->CreateBuffer(&ROWS, nullptr, objects.rows.GetAddressOf()); });
   make([&] { return device->CreateBuffer(&ARGUMENTS, nullptr, objects.arguments.GetAddressOf()); });
   make([&] { return device->CreateUnorderedAccessView(objects.arguments.Get(), &RAW, objects.arguments_write.GetAddressOf()); });
+  constexpr D3D11_BUFFER_DESC FOOTPRINTS = {.ByteWidth = 4 * MOST_FOOTPRINTS, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+                                            .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
+  constexpr D3D11_SHADER_RESOURCE_VIEW_DESC FOOTPRINTS_READ = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX,
+                                                               .BufferEx = {.NumElements = MOST_FOOTPRINTS, .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW}};
+  constexpr D3D11_UNORDERED_ACCESS_VIEW_DESC FOOTPRINTS_WRITE = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+                                                                 .Buffer = {.NumElements = MOST_FOOTPRINTS, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+  ComPtr<ID3D11Buffer> footprints;
+  make([&] { return device->CreateBuffer(&FOOTPRINTS, nullptr, footprints.GetAddressOf()); });
+  make([&] { return device->CreateShaderResourceView(footprints.Get(), &FOOTPRINTS_READ, objects.footprints.GetAddressOf()); });
+  make([&] { return device->CreateUnorderedAccessView(footprints.Get(), &FOOTPRINTS_WRITE, objects.footprints_write.GetAddressOf()); });
 
   ComPtr<ID3D11Texture2D> waves;
   ComPtr<ID3D11Texture2D> heights;
   ComPtr<ID3D11Texture2D> bends;
   ComPtr<ID3D11Texture2D> light;
+  ComPtr<ID3D11Texture2D> tiles;
   D3D11_TEXTURE2D_DESC desc = {.Width = POINTS, .Height = POINTS, .MipLevels = POINT_MIPS, .ArraySize = level_count, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
                                .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
                                .MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS};
@@ -284,6 +306,9 @@ inline bool MakeObjects(ID3D11Device* device, UINT level_count) {
   desc = {.Width = POINTS, .Height = POINTS, .MipLevels = 1, .ArraySize = level_count, .Format = DXGI_FORMAT_R32_TYPELESS,
           .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_DEPTH_STENCIL};
   make([&] { return device->CreateTexture2D(&desc, nullptr, heights.GetAddressOf()); });
+  desc = {.Width = TILES, .Height = TILES, .MipLevels = 1, .ArraySize = level_count * SLICES, .Format = DXGI_FORMAT_R8_UINT,
+          .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
+  make([&] { return device->CreateTexture2D(&desc, nullptr, tiles.GetAddressOf()); });
   // Arrays whatever their count: a level alone would be no Texture2DArray by a null description.
   const auto view_of = [](DXGI_FORMAT format, UINT mips, UINT first, UINT count) {
     return D3D11_SHADER_RESOURCE_VIEW_DESC{.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
@@ -296,13 +321,18 @@ inline bool MakeObjects(ID3D11Device* device, UINT level_count) {
   const auto waves_view = view_of(DXGI_FORMAT_R16G16B16A16_FLOAT, POINT_MIPS, 0, level_count);
   const auto heights_view = view_of(DXGI_FORMAT_R32_FLOAT, 1, 0, level_count);
   const auto light_view = view_of(DXGI_FORMAT_R16_FLOAT, TEXEL_MIPS, 0, level_count * SLICES);
+  const auto tiles_view = view_of(DXGI_FORMAT_R8_UINT, 1, 0, level_count * SLICES);
   const D3D11_UNORDERED_ACCESS_VIEW_DESC bends_write = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY,
                                                         .Texture2DArray = {.ArraySize = level_count}};
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC tiles_write = {.Format = DXGI_FORMAT_R8_UINT, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY,
+                                                        .Texture2DArray = {.ArraySize = level_count * SLICES}};
   make([&] { return device->CreateShaderResourceView(waves.Get(), &waves_view, objects.waves.GetAddressOf()); });
   make([&] { return device->CreateShaderResourceView(heights.Get(), &heights_view, objects.heights.GetAddressOf()); });
   make([&] { return device->CreateShaderResourceView(bends.Get(), &waves_view, objects.bends.GetAddressOf()); });
   make([&] { return device->CreateUnorderedAccessView(bends.Get(), &bends_write, objects.bends_write.GetAddressOf()); });
   make([&] { return device->CreateShaderResourceView(light.Get(), &light_view, objects.light.GetAddressOf()); });
+  make([&] { return device->CreateShaderResourceView(tiles.Get(), &tiles_view, objects.tiles.GetAddressOf()); });
+  make([&] { return device->CreateUnorderedAccessView(tiles.Get(), &tiles_write, objects.tiles_write.GetAddressOf()); });
   for (UINT level = 0; level < level_count; ++level) {
     const auto waves_target = target_of(DXGI_FORMAT_R16G16B16A16_FLOAT, level, 1);
     const D3D11_DEPTH_STENCIL_VIEW_DESC heights_target = {.Format = DXGI_FORMAT_D32_FLOAT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY,
@@ -346,6 +376,13 @@ inline ID3D11ShaderResourceView* DrawWaves(ID3D11DeviceContext* native, const wa
   native->GetDevice(device.GetAddressOf());
   const bool strips = runtime.strip_frame != UINT64_MAX && runtime.strip_frame + 1 >= frame;
   if (std::ranges::find(RIVER_STRIPS, water.hash) != RIVER_STRIPS.end()) runtime.strip_frame = frame;
+  // A device's first frame with water only notes whether it holds river strips: else a river's battle makes 99 MB for three levels and
+  // throws them away a frame later for four.
+  if (first && runtime.objects.device != device) {
+    runtime.objects = {.device = device};
+    runtime.frame = frame;
+    return nullptr;
+  }
   if (first && !MakeObjects(device.Get(), strips ? MAX_LEVELS : MAX_LEVELS - 1)) return nullptr;
   auto& objects = runtime.objects;
   if (objects.level_count == 0) return nullptr;
@@ -381,63 +418,6 @@ inline ID3D11ShaderResourceView* DrawWaves(ID3D11DeviceContext* native, const wa
     const auto clip_to_eye = frame_history::Inverse(frame_history::UploadedRowsFromEye(*camera));
     if (waves && clip_to_eye && bed_depth && refraction && lighting && normal_target) {
       constants.clip_to_eye = frame_history::Stored(*clip_to_eye);
-      const auto upload = [&] { native->UpdateSubresource(objects.constants.Get(), 0, nullptr, &constants, 0, 0); };
-      const std::array<ID3D11Buffer*, 2> buffers = {objects.constants.Get(), lighting.Get()};
-      constexpr std::array<ID3D11ShaderResourceView*, 7> NO_VIEWS = {};
-      constexpr std::array<ID3D11UnorderedAccessView*, 2> NO_UAVS = {};
-      native->CSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
-      {
-        const pass_timing::OwnPass mark(native, "water_light_bend", pass_timing::Stage::COMPUTE);
-        native->GenerateMips(objects.waves.Get());
-        const std::array<ID3D11UnorderedAccessView*, 2> outputs = {objects.bends_write.Get(), objects.arguments_write.Get()};
-        native->CSSetShader(objects.bend.Get(), nullptr, 0);
-        native->CSSetShaderResources(0, 1, objects.waves.GetAddressOf());
-        native->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), KEEP_COUNTS.data());
-        constants.light_slice = (objects.slices_at_once ? SLICES : 1);
-        for (UINT index = 0; index < runtime.level_count; ++index) {
-          if (constants.levels[index][3] == 0.f) continue;
-          constants.light_level = index;
-          upload();
-          native->Dispatch(POINTS / 8, POINTS / 8, 1);
-        }
-        native->CSSetUnorderedAccessViews(0, static_cast<UINT>(NO_UAVS.size()), NO_UAVS.data(), KEEP_COUNTS.data());
-        native->GenerateMips(objects.bends.Get());
-      }
-      {
-        const pass_timing::OwnPass mark(native, "water_light_footprints", pass_timing::Stage::PIXEL);
-        constexpr D3D11_VIEWPORT SLICE = {.Width = TEXELS, .Height = TEXELS, .MaxDepth = 1.f};
-        constexpr std::array<FLOAT, 4> DARK = {};
-        native->IASetInputLayout(nullptr);
-        native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        native->VSSetShader(objects.footprint.Get(), nullptr, 0);
-        native->VSSetConstantBuffers(0, 1, objects.constants.GetAddressOf());
-        native->VSSetShaderResources(0, 1, objects.bends.GetAddressOf());
-        native->PSSetShader(objects.footprint_light.Get(), nullptr, 0);
-        native->RSSetViewports(1, &SLICE);
-        native->OMSetBlendState(objects.add.Get(), nullptr, 0xFFFFFFFF);
-        native->OMSetDepthStencilState(objects.no_depth.Get(), 0);
-        for (UINT index = 0; index < runtime.level_count; ++index) {
-          if (constants.levels[index][3] == 0.f) continue;
-          constants.light_level = index;
-          native->ClearRenderTargetView(objects.level_target[index].Get(), DARK.data());
-          if (objects.slices_at_once) {
-            upload();
-            native->OMSetRenderTargets(1, objects.level_target[index].GetAddressOf(), nullptr);
-            native->DrawInstancedIndirect(objects.arguments.Get(), 16 * index);
-          } else {
-            for (UINT slice = 0; slice < SLICES; ++slice) {
-              constants.light_slice = slice;
-              upload();
-              native->OMSetRenderTargets(1, objects.slice_target[index][slice].GetAddressOf(), nullptr);
-              native->DrawInstancedIndirect(objects.arguments.Get(), 16 * index);
-            }
-          }
-          native->OMSetRenderTargets(0, nullptr, nullptr);
-          native->GenerateMips(objects.level_light[index].Get());
-        }
-        kept.DrawFromHere();
-      }
-
       const auto texture_of = [](ID3D11View* view) {
         ComPtr<ID3D11Resource> resource;
         view->GetResource(resource.GetAddressOf());
@@ -463,15 +443,33 @@ inline ID3D11ShaderResourceView* DrawWaves(ID3D11DeviceContext* native, const wa
         objects.bed_size = {bed_desc.Width, bed_desc.Height};
       }
       const auto normal_texture = texture_of(normal_target.Get());
+      D3D11_RENDER_TARGET_VIEW_DESC target_desc = {};
+      normal_target->GetDesc(&target_desc);
       if (objects.normal_source != normal_texture) {
         objects.normal_source = normal_texture;
-        D3D11_RENDER_TARGET_VIEW_DESC target_desc = {};
-        normal_target->GetDesc(&target_desc);
-        const D3D11_SHADER_RESOURCE_VIEW_DESC desc = {.Format = target_desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
-        device->CreateShaderResourceView(normal_texture.Get(), &desc, objects.normal.ReleaseAndGetAddressOf());
+        objects.normal_resolved.Reset();
+        objects.normal.Reset();
+        ComPtr<ID3D11Texture2D> read = normal_texture;
+        D3D11_TEXTURE2D_DESC normal_desc = {};
+        if (normal_texture) {
+          normal_texture->GetDesc(&normal_desc);
+        }
+        if (normal_desc.SampleDesc.Count > 1) {
+          const D3D11_TEXTURE2D_DESC resolved_desc = {.Width = normal_desc.Width, .Height = normal_desc.Height, .MipLevels = 1, .ArraySize = 1,
+                                                      .Format = target_desc.Format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                                      .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+          device->CreateTexture2D(&resolved_desc, nullptr, objects.normal_resolved.GetAddressOf());
+          read = objects.normal_resolved;
+        }
+        if (read) {
+          const D3D11_SHADER_RESOURCE_VIEW_DESC desc = {.Format = target_desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+          device->CreateShaderResourceView(read.Get(), &desc, objects.normal.GetAddressOf());
+        }
+      }
+      if (objects.normal_resolved) {
+        native->ResolveSubresource(objects.normal_resolved.Get(), 0, normal_texture.Get(), 0, target_desc.Format);
       }
       if (objects.bed_light_write && objects.normal) {
-        const pass_timing::OwnPass mark(native, "water_light_bed", pass_timing::Stage::COMPUTE);
         ComPtr<ID3D11ShaderResourceView> game_map;
         ComPtr<ID3D11SamplerState> game_sampler;
         ComPtr<ID3D11Buffer> game_shadow;
@@ -488,27 +486,105 @@ inline ID3D11ShaderResourceView* DrawWaves(ID3D11DeviceContext* native, const wa
         const auto view_size = frame_history::RenderSize(depth_desc.Width, depth_desc.Height);
         constants.view_texels = {static_cast<float>(view_size[0]), static_cast<float>(view_size[1])};
         constants.inverse_bed_size = {1.f / static_cast<float>(bed_desc.Width), 1.f / static_cast<float>(bed_desc.Height)};
-        upload();
-        const std::array<ID3D11ShaderResourceView*, 7> views = {bed_depth.Get(),    objects.normal.Get(), objects.waves.Get(), objects.heights.Get(),
-                                                                objects.light.Get(), sun_occlusion,        game_map.Get()};
-        const std::array<ID3D11SamplerState*, 2> samplers = {objects.anisotropic_clamp.Get(), (game_sampler ? game_sampler : objects.compare).Get()};
-        const std::array<ID3D11UnorderedAccessView*, 2> outputs = {objects.bed_light_write.Get(), nullptr};
-        native->CSSetShader(objects.bed.Get(), nullptr, 0);
-        native->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), KEEP_COUNTS.data());
-        native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
-        native->CSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
-        native->CSSetConstantBuffers(2, 1, game_shadow.GetAddressOf());
-        native->Dispatch((bed_desc.Width + 7) / 8, (bed_desc.Height + 7) / 8, 1);
-        native->CSSetUnorderedAccessViews(0, static_cast<UINT>(NO_UAVS.size()), NO_UAVS.data(), KEEP_COUNTS.data());
+        const auto upload = [&] { native->UpdateSubresource(objects.constants.Get(), 0, nullptr, &constants, 0, 0); };
+        const auto write_into = [&](const std::array<ID3D11UnorderedAccessView*, 2>& outputs) {
+          native->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), KEEP_COUNTS.data());
+        };
+        const std::array<ID3D11Buffer*, 3> buffers = {objects.constants.Get(), lighting.Get(), game_shadow.Get()};
+        native->CSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+        {
+          const pass_timing::OwnPass mark(native, "water_light_bend", pass_timing::Stage::COMPUTE);
+          native->GenerateMips(objects.waves.Get());
+          native->CSSetShader(objects.bend.Get(), nullptr, 0);
+          native->CSSetShaderResources(0, 1, objects.waves.GetAddressOf());
+          write_into({objects.bends_write.Get(), objects.arguments_write.Get()});
+          for (UINT index = 0; index < runtime.level_count; ++index) {
+            if (constants.levels[index][3] == 0.f) continue;
+            constants.light_level = index;
+            upload();
+            native->Dispatch(POINTS / 8, POINTS / 8, 1);
+          }
+          write_into({});
+          native->GenerateMips(objects.bends.Get());
+        }
+        // What the bed pass reads, for the marks too: the light is drawn between the two.
+        std::array<ID3D11ShaderResourceView*, 7> views = {bed_depth.Get(), objects.normal.Get(), objects.waves.Get(), objects.heights.Get(),
+                                                          nullptr,         sun_occlusion,        game_map.Get()};
+        {
+          const pass_timing::OwnPass mark(native, "water_light_marks", pass_timing::Stage::COMPUTE);
+          constexpr std::array<UINT, 4> UNREAD = {};
+          native->ClearUnorderedAccessViewUint(objects.tiles_write.Get(), UNREAD.data());
+          native->CSSetShader(objects.marks.Get(), nullptr, 0);
+          native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+          write_into({objects.tiles_write.Get(), nullptr});
+          native->Dispatch((bed_desc.Width + 7) / 8, (bed_desc.Height + 7) / 8, 1);
+          write_into({});
+        }
+        {
+          const pass_timing::OwnPass mark(native, "water_light_footprints", pass_timing::Stage::PIXEL);
+          constexpr D3D11_VIEWPORT SLICE = {.Width = TEXELS, .Height = TEXELS, .MaxDepth = 1.f};
+          constexpr std::array<FLOAT, 4> DARK = {};
+          const std::array<ID3D11ShaderResourceView*, 2> listed_from = {objects.bends.Get(), objects.tiles.Get()};
+          native->CSSetShader(objects.list.Get(), nullptr, 0);
+          native->CSSetShaderResources(0, static_cast<UINT>(listed_from.size()), listed_from.data());
+          native->IASetInputLayout(nullptr);
+          native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+          native->VSSetShader(objects.footprint.Get(), nullptr, 0);
+          native->VSSetConstantBuffers(0, 1, objects.constants.GetAddressOf());
+          native->PSSetShader(objects.footprint_light.Get(), nullptr, 0);
+          native->RSSetViewports(1, &SLICE);
+          native->OMSetBlendState(objects.add.Get(), nullptr, 0xFFFFFFFF);
+          native->OMSetDepthStencilState(objects.no_depth.Get(), 0);
+          for (UINT index = 0; index < runtime.level_count; ++index) {
+            if (constants.levels[index][3] == 0.f) continue;
+            constants.light_level = index;
+            upload();
+            std::array<ID3D11ShaderResourceView*, 2> drawn_from = {objects.bends.Get(), nullptr};
+            native->VSSetShaderResources(0, static_cast<UINT>(drawn_from.size()), drawn_from.data());
+            write_into({objects.arguments_write.Get(), objects.footprints_write.Get()});
+            native->Dispatch(POINTS / 8, POINTS / 8, 1);
+            write_into({});
+            drawn_from[1] = objects.footprints.Get();
+            native->VSSetShaderResources(0, static_cast<UINT>(drawn_from.size()), drawn_from.data());
+            native->ClearRenderTargetView(objects.level_target[index].Get(), DARK.data());
+            if (objects.slices_at_once) {
+              native->OMSetRenderTargets(1, objects.level_target[index].GetAddressOf(), nullptr);
+              native->DrawInstancedIndirect(objects.arguments.Get(), 16 * index);
+            } else {
+              for (UINT slice = 0; slice < SLICES; ++slice) {
+                constants.light_slice = slice;
+                upload();
+                native->OMSetRenderTargets(1, objects.slice_target[index][slice].GetAddressOf(), nullptr);
+                native->DrawInstancedIndirect(objects.arguments.Get(), 16 * index);
+              }
+            }
+            native->OMSetRenderTargets(0, nullptr, nullptr);
+            native->GenerateMips(objects.level_light[index].Get());
+          }
+          kept.DrawFromHere();
+        }
+        {
+          const pass_timing::OwnPass mark(native, "water_light_bed", pass_timing::Stage::COMPUTE);
+          const auto& compare = (game_sampler ? game_sampler : objects.compare);
+          const std::array<ID3D11SamplerState*, 2> samplers = {objects.anisotropic_clamp.Get(), compare.Get()};
+          views[4] = objects.light.Get();
+          native->CSSetShader(objects.bed.Get(), nullptr, 0);
+          native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+          native->CSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
+          write_into({objects.bed_light_write.Get(), nullptr});
+          native->Dispatch((bed_desc.Width + 7) / 8, (bed_desc.Height + 7) / 8, 1);
+          write_into({});
+          constexpr std::array<ID3D11ShaderResourceView*, 7> NO_VIEWS = {};
+          native->CSSetShaderResources(0, static_cast<UINT>(NO_VIEWS.size()), NO_VIEWS.data());
+        }
         runtime.lit = true;
         if (!std::exchange(runtime.logged, true)) {
           const auto chain = [](double side, double texel_bytes) { return side * side * texel_bytes * 4. / 3.; };
           const double bytes = (objects.level_count * ((SLICES * chain(TEXELS, 2.)) + (2. * chain(POINTS, 8.)) + (POINTS * POINTS * 4.)))
-                               + (static_cast<double>(bed_desc.Width) * bed_desc.Height * 8.);
+                               + (static_cast<double>(bed_desc.Width) * bed_desc.Height * 8.) + (4. * MOST_FOOTPRINTS);
           renodx::utils::log::i(std::format("[Total War] Water Caustics: {} maps of the waves, {:.0f} MB of video memory.", objects.level_count, bytes / 1048576.));
         }
       }
-      native->CSSetShaderResources(0, static_cast<UINT>(NO_VIEWS.size()), NO_VIEWS.data());
     }
 
     // This frame's maps: empty, their squares ahead of the eye (clip w's row: the view's direction), on whole cells or the light swims.

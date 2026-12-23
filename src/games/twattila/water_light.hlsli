@@ -19,6 +19,8 @@ static const uint WATER_LIGHT_POINTS = 512u;   // a side of a level's wave map
 static const uint WATER_LIGHT_LAST_MIP = 9u;   // of the wave map
 static const uint WATER_LIGHT_TEXELS = 1024u;  // a side of a slice
 static const uint WATER_LIGHT_SLICES = 8u;
+static const uint WATER_LIGHT_TILE = 16u;      // texels a side of a slice's tile, read this frame or not (water_light_marks.cs)
+static const uint WATER_LIGHT_TILES = WATER_LIGHT_TEXELS / WATER_LIGHT_TILE;
 static const float WATER_LIGHT_HEIGHTS = 2000.f;  // metres the wave map's depth spans
 static const float WATER_LIGHT_ETA = 1.f / 1.333f;
 
@@ -32,7 +34,7 @@ cbuffer WaterLight : register(b0) {
   float height_base;          // the wave map's depth 0.5, metres over the eye (the eye it was drawn from less this frame's)
   float strength;             // the row
   uint light_level;           // the level the bend and the footprints are made for
-  uint light_slice;           // WATER_LIGHT_ONE_SLICE: the slice; for the bend: how many slices one draw fills (8, there 1)
+  uint light_slice;           // WATER_LIGHT_ONE_SLICE: the slice
   uint sun_visibility;        // 0: none known, 1: the rays' occlusion, 2: the game's shadow map
 };
 

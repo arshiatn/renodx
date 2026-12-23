@@ -5,6 +5,11 @@
 // W2 the patched shader, 10 waters, the refraction whole and half as large: with a picture X on the bed it draws what the game's own shader
 //    draws over the refraction x (1 + X): >= 99.9 % of the pixels within 0.3 %. With nothing laid >= 99.9 % have the game's bits. Arm: X two texels to the side.
 // W3 everything the draw had bound is bound after it; the objects freed (the row at 0) are held by nothing; no water in any map: nothing laid.
+// W4 the bed picture with the rays' sun shadow, the game's shadow map, the game's MSAA, one slice a draw: exactly 0 in full shadow, else the
+//    plain picture's light x the sun's share, >= 99.9 % of the pixels within 0.004.
+// W5 the bed picture by the listed footprints alone against that by all of them, both from the same maps of the waves: every pixel's light within
+//    2 half-float steps, in six views (the order they are added in is not fixed, so not the same bits). Arm: the marks' reach without the
+//    mips' texels, must differ in at least one view.
 // The rest is written into <out> for judge.py (its bars stand there): slices over still, leaning and recorded waves, a sine, half the map
 // without water, planted faults, a bed over all levels, and a recorded river (the game's camera, depth and normals) against exact light.
 // tests.exe <src\games\twattila> <the game's .cso folder> <river_normal.dds> <the recorded river's folder, "-": none> <out> [time]
@@ -30,6 +35,7 @@
 #include <numbers>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -69,10 +75,14 @@ constexpr std::array<water::WaterShader, 11> WATERS = {{
 }};
 constexpr uint32_t PLANE = 0xC9FBACCB;
 constexpr uint32_t OWN = 1;
+// The recorded river's place on the map, so the numbers are as large as the game's.
+constexpr std::array<double, 3> EYE = {-526.05, 6.32, 383.15};
+constexpr double SURFACE = 2.642;
 
 int failures = 0;
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
+ComPtr<ID3D11ComputeShader> all_read;  // in place of the marks: every tile of every slice is read, so every footprint is drawn
 fs::path out;
 
 void Bar(bool passed, const std::string& text) {
@@ -405,8 +415,12 @@ constexpr renodx::utils::command_action::DrawArguments QUAD = {.vertex_count = 6
 // The add-on's work before one water draw of a new frame (`same`: of this one still).
 ID3D11ShaderResourceView* Draw(uint32_t hash, ID3D11ShaderResourceView* occlusion = nullptr, bool same = false) {
   auto& runtime = aa::internal::runtime;
-  if (!same) ++runtime.frame;
-  runtime.uploads = {{.buffer = scene.camera_constants.Get(), .held = scene.camera_constants, .frame = runtime.frame, .camera = scene.seen}};
+  // A device's first frame only notes which waters it holds.
+  for (int notes = ((light::internal::runtime.objects.level_count == 0 && !same) ? 1 : 0); notes >= 0; --notes) {
+    if (!same) ++runtime.frame;
+    runtime.uploads = {{.buffer = scene.camera_constants.Get(), .held = scene.camera_constants, .frame = runtime.frame, .camera = scene.seen}};
+    if (notes > 0) light::DrawWaves(context.Get(), Bind(hash), QUAD, occlusion);
+  }
   return light::DrawWaves(context.Get(), Bind(hash), QUAD, occlusion);
 }
 
@@ -414,6 +428,7 @@ ID3D11ShaderResourceView* Draw(uint32_t hash, ID3D11ShaderResourceView* occlusio
 void Case(const std::string& name, uint32_t hash, int levels = 1, std::vector<UINT> slices = {0, 1, 2, 3, 4, 5, 6, 7}) {
   light::internal::runtime.levels = {};
   Draw(hash);
+  light::internal::runtime.objects.marks = all_read;
   const auto drawn = light::internal::runtime.levels;
   const auto* bed = Draw(hash);
   Bar(bed != nullptr, std::format("{}: the second frame has light on its bed", name));
@@ -430,21 +445,26 @@ void Case(const std::string& name, uint32_t hash, int levels = 1, std::vector<UI
   Save(name + "_places.bin", places);
 }
 
-// The still bed picture for the cases that judge slices alone: a flat bed far below.
-void FlatBed(double height) {
+// The view of an eye that looks along `look`, W / `divided` pixels wide in the depth picture's corner, over a bed `height` high under the eye that
+// falls by `fall` a metre of x.
+void LookFrom(const std::array<double, 3>& eye, const std::array<double, 3>& look, double height, double fall = 0., UINT divided = 1) {
+  scene.SetCamera(Rows(eye, look), {static_cast<float>(eye[0]), static_cast<float>(eye[1]), static_cast<float>(eye[2])}, 270.5f);
+  twattila::frame_history::render_width = W / divided;
+  twattila::frame_history::render_height = H / divided;
   std::vector<uint32_t> depth(size_t{W} * H, 0x00FFFFFF);
   std::array<double, 16> rows;
   std::ranges::copy(scene.seen.view_projection, rows.begin());
   const auto inverse = *twattila::frame_history::Inverse(twattila::frame_history::RowsFromEye(scene.seen.view_projection, scene.seen.position));
   const double below = height - scene.seen.position[1];
-  for (UINT y = 0; y < H; ++y) {
-    for (UINT x = 0; x < W; ++x) {
+  for (UINT y = 0; y < H / divided; ++y) {
+    for (UINT x = 0; x < W / divided; ++x) {
       // The pixel's ray: two places of it, met with the bed.
-      const std::array<double, 2> ndc = {((x + 0.5) / W * 2.) - 1., 1. - ((y + 0.5) / H * 2.)};
+      const std::array<double, 2> ndc = {((x + 0.5) * divided / W * 2.) - 1., 1. - ((y + 0.5) * divided / H * 2.)};
       std::array<double, 3> ray;
       for (int axis = 0; axis < 3; ++axis) ray[axis] = (inverse[axis * 4] * ndc[0]) + (inverse[(axis * 4) + 1] * ndc[1]) + (inverse[(axis * 4) + 3]) + (inverse[(axis * 4) + 2] * 1.);
-      if (ray[1] >= -1e-6) continue;
-      const double far_by = below / ray[1];
+      const double down = ray[1] + (fall * ray[0]);
+      if (down >= -1e-6) continue;
+      const double far_by = below / down;
       const double view = far_by * ((rows[12] * ray[0]) + (rows[13] * ray[1]) + (rows[14] * ray[2]));
       if (view > 1.) depth[(size_t{y} * W) + x] = static_cast<uint32_t>(std::lround((1. - (1. / view)) * 16777215.));
     }
@@ -685,9 +705,9 @@ void StateTests() {
   constexpr std::array<FLOAT, 4> FACTOR = {0.25f, 0.5f, 0.75f, 1.f};
   light::internal::runtime = {};
   size_t apart = 0;
-  for (int draw = 0; draw < 4; ++draw) {
+  for (int draw = 0; draw < 5; ++draw) {
     auto& runtime = aa::internal::runtime;
-    if (draw != 3) ++runtime.frame;  // the last one: a frame's second draw
+    if (draw != 4) ++runtime.frame;  // the last one: a frame's second draw
     runtime.uploads = {{.buffer = scene.camera_constants.Get(), .held = scene.camera_constants, .frame = runtime.frame, .camera = scene.seen}};
     const auto& shader = Bind(PLANE);
     std::array<ID3D11RenderTargetView*, 4> targets;
@@ -696,7 +716,7 @@ void StateTests() {
     context->OMSetDepthStencilState(depth_state.Get(), 7);
     context->RSSetState(rasterizer.Get());
     context->OMSetBlendState(blend.Get(), FACTOR.data(), 0xFFFF);
-    context->VSSetShaderResources(0, 1, scene.white.GetAddressOf());
+    for (UINT slot = 0; slot < 2; ++slot) context->VSSetShaderResources(slot, 1, scene.white.GetAddressOf());
     context->CSSetShader(compute.Get(), nullptr, 0);
     for (UINT slot = 0; slot < 8; ++slot) {
       context->CSSetShaderResources(slot, 1, scene.white.GetAddressOf());
@@ -709,7 +729,7 @@ void StateTests() {
     const auto after = Bound();
     for (size_t at = 0; at < before.size(); ++at) apart += (before[at] != after[at]) ? 1 : 0;
   }
-  Bar(apart == 0, std::format("W3 the game's bindings: {} apart after four draws (first frame, two with light, a frame's second)", apart));
+  Bar(apart == 0, std::format("W3 the game's bindings: {} apart after five draws (a first frame that only notes, one that makes, two with light, a frame's second)", apart));
   scene.SetWater(scene.seen.position[0] + 300., scene.seen.position[2], 2.642, 100., 100.);
   Draw(PLANE);
   auto* bed = Draw(PLANE);
@@ -723,19 +743,221 @@ void StateTests() {
   Bar(held->Release() == 0, "W3 the freed objects are held by nothing");
 }
 
-// The footprints' vertex shader from its source with one line changed: a planted fault.
-void Plant(const fs::path& source_folder, const std::string& old_text, const std::string& new_text) {
-  const auto file = source_folder / "water_light_footprint.vs_5_0.hlsl";
+// W4: the bed picture once more with one thing handed over another way. In full shadow it is exactly 0; elsewhere the plain picture's light x
+// what the sun keeps, 99.9 % of the pixels within 0.004 (the waves drawn twice differ in a few texels on this card: W2).
+void BedTests() {
+  light::internal::runtime = {};
+  SetNormal(-scene.lighting[1], -scene.lighting[2], -scene.lighting[3]);
+  Draw(PLANE);
+  const auto plain = Read<Half4>(Draw(PLANE));
+  constexpr UINT WIDE = W / 2;  // the refraction's, so the bed picture's
+  size_t lit = 0;
+  for (const auto& texel : plain) lit += (std::abs(Half(texel[0])) > 0.02f) ? 1 : 0;
+  // `shadow`: a bed pixel's column to how much of the sun it must keep; negative: not judged.
+  const auto judge = [&](const char* name, ID3D11ShaderResourceView* bed, auto shadow) {
+    if (bed == nullptr) {
+      Bar(false, std::format("W4 {}: nothing on the bed", name));
+      return;
+    }
+    const auto picture = Read<Half4>(bed);
+    size_t wrong = 0;
+    size_t judged = 0;
+    size_t dark_wrong = 0;
+    for (size_t at = 0; at < picture.size(); ++at) {
+      const float keeps = shadow(static_cast<UINT>(at % WIDE));
+      if (keeps < 0.f) continue;
+      ++judged;
+      wrong += (std::abs(Half(picture[at][0]) - (keeps * Half(plain[at][0]))) > 0.004f) ? 1 : 0;
+      dark_wrong += (keeps == 0.f && Half(picture[at][0]) != 0.f) ? 1 : 0;
+    }
+    Bar(1000 * wrong <= judged && dark_wrong == 0 && judged > picture.size() / 2 && lit > 100000,
+        std::format("W4 {}: {} of {} pixels off (a thousandth allowed), {} lit in full shadow ({} with light)", name, wrong, judged, dark_wrong, lit));
+  };
+  const auto all = [](UINT) { return 1.f; };
+  judge("the same frame again", Draw(PLANE), all);
+
+  // The rays' occlusion: a third of the picture in shadow, a third half in it, a third in the sun.
+  const auto third = [](UINT x) { return (x < WIDE / 3) ? 0.f : ((x < WIDE * 2 / 3) ? 0.5f : 1.f); };
+  std::vector<float> occlusion(size_t{W} * H);
+  for (size_t at = 0; at < occlusion.size(); ++at) occlusion[at] = 1.f - third(static_cast<UINT>(at % W) / 2);
+  judge("the rays' sun shadow", Draw(PLANE, ViewOf(Texture(W, H, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, occlusion.data(), W * 4).Get()).Get()), third);
+
+  // The game's shadow map, its one cascade laid over the picture: its left half in shadow (the plane's: t4, s1, b1).
+  constexpr UINT MAP = 64;
+  std::array<float, MAP> depths = {};
+  std::fill(depths.begin() + (MAP / 2), depths.end(), 1.f);
+  const auto map = ViewOf(Texture(MAP, 1, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, depths.data(), MAP * 4).Get());
+  constexpr D3D11_SAMPLER_DESC LESS = {.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                       .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL};
+  ComPtr<ID3D11SamplerState> less;
+  Must(device->CreateSamplerState(&LESS, less.GetAddressOf()), "a sampler");
+  std::array<float, 45 * 4> shadow = {};
+  for (int axis = 0; axis < 4; ++axis) {
+    const float across = scene.seen.view_projection[axis];
+    const float deep = scene.seen.view_projection[12 + axis];
+    shadow[(2 * 4) + axis] = 0.5f * (across + deep);
+    shadow[(3 * 4) + axis] = shadow[(4 * 4) + axis] = 0.5f * deep;
+    shadow[(5 * 4) + axis] = deep;
+    shadow[(37 + axis) * 4] = 1e9f;
+  }
+  shadow[(34 * 4) + 3] = 1.f;  // one cascade
+  shadow[(41 * 4) + 2] = shadow[(41 * 4) + 3] = 1.f;
+  const auto shadow_constants = Constants(shadow.data(), sizeof(shadow));
+  ++aa::internal::runtime.frame;
+  aa::internal::runtime.uploads = {{.buffer = scene.camera_constants.Get(), .held = scene.camera_constants, .frame = aa::internal::runtime.frame, .camera = scene.seen}};
+  const auto& plane = Bind(PLANE);
+  context->PSSetShaderResources(4, 1, map.GetAddressOf());
+  context->PSSetSamplers(1, 1, less.GetAddressOf());
+  context->PSSetConstantBuffers(1, 1, shadow_constants.GetAddressOf());
+  judge("the game's shadow map", light::DrawWaves(context.Get(), plane, QUAD, nullptr),
+        [](UINT x) { return (std::abs(static_cast<int>(x) - static_cast<int>(WIDE / 2)) <= static_cast<int>(WIDE / MAP)) ? -1.f : ((x < WIDE / 2) ? 0.f : 1.f); });
+
+  // The game's MSAA: a G-buffer of four samples a pixel.
+  const auto one_sample = scene.targets;
+  for (size_t index = 0; index < scene.targets.size(); ++index) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = (index == 0 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8_UNORM),
+                                       .SampleDesc = {.Count = 4}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+    ComPtr<ID3D11Texture2D> texture;
+    Must(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()), "a texture of four samples");
+    Must(device->CreateRenderTargetView(texture.Get(), nullptr, scene.targets[index].ReleaseAndGetAddressOf()), "a target of four samples");
+  }
+  SetNormal(-scene.lighting[1], -scene.lighting[2], -scene.lighting[3]);
+  judge("the game's MSAA", Draw(PLANE), all);
+  scene.targets = one_sample;
+
+  // A graphics card whose vertex shaders cannot choose the slice: one draw a slice.
+  auto& objects = light::internal::runtime.objects;
+  Must(device->CreateVertexShader(__water_light_footprint_slice.data(), __water_light_footprint_slice.size(), nullptr, objects.footprint.ReleaseAndGetAddressOf()), "the slices' shader");
+  ComPtr<ID3D11Resource> slices;
+  objects.light->GetResource(slices.GetAddressOf());
+  for (UINT slice = 0; slice < objects.level_count * SLICES; ++slice) {
+    const D3D11_RENDER_TARGET_VIEW_DESC desc = {.Format = DXGI_FORMAT_R16_FLOAT, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY,
+                                                .Texture2DArray = {.FirstArraySlice = slice, .ArraySize = 1}};
+    Must(device->CreateRenderTargetView(slices.Get(), &desc, objects.slice_target[slice / SLICES][slice % SLICES].ReleaseAndGetAddressOf()), "a slice");
+  }
+  objects.slices_at_once = false;
+  judge("one slice a draw", Draw(PLANE), all);
+  light::internal::runtime = {};
+}
+
+// A shader's source, `prefix` before it and the file `include` names in it in its place, with one line changed: a planted fault.
+ComPtr<ID3DBlob> Plant(const fs::path& file, const char* target, const std::string& prefix, const std::string& include, const std::string& old_text, const std::string& new_text) {
   const auto bytes = Load<char>(file);
-  std::string source(bytes.begin(), bytes.end());
+  std::string source = prefix + std::string(bytes.begin(), bytes.end());
+  const std::string line = "#include \"./" + include + "\"";
+  if (const size_t at = source.find(line); at != std::string::npos) {
+    const auto included = Load<char>(file.parent_path() / include);
+    source.replace(at, line.size(), std::string(included.begin(), included.end()));
+  }
   const size_t at = source.find(old_text);
   if (at == std::string::npos) {
-    Bar(false, "the planted fault's line is not in the shader: " + old_text);
-    return;
+    std::printf("FAIL setup: the planted fault's line is not in the shader: %s\n", old_text.c_str());
+    std::exit(1);
   }
   source.replace(at, old_text.size(), new_text);
-  const auto code = Compile(source, "vs_5_0", file.string().c_str());
+  return Compile(source, target, file.string().c_str());
+}
+
+void PlantFootprint(const fs::path& source_folder, const std::string& old_text, const std::string& new_text) {
+  const auto code = Plant(source_folder / "water_light_footprint.vs_5_0.hlsl", "vs_5_0", "", "water_light_quad.hlsli", old_text, new_text);
   Must(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, light::internal::runtime.objects.footprint.ReleaseAndGetAddressOf()), "a planted shader");
+}
+
+// The share of all footprints that the last frame's draws held, in per cent.
+double Drawn() {
+  auto& objects = light::internal::runtime.objects;
+  constexpr D3D11_BUFFER_DESC DESC = {.ByteWidth = 16 * light::internal::MAX_LEVELS, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  ComPtr<ID3D11Buffer> staging;
+  Must(device->CreateBuffer(&DESC, nullptr, staging.GetAddressOf()), "a staging buffer");
+  context->CopyResource(staging.Get(), objects.arguments.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  Must(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "a read");
+  double vertices = 0.;
+  for (UINT level = 0; level < objects.level_count; ++level) vertices += static_cast<const uint32_t*>(mapped.pData)[level * 4];
+  context->Unmap(staging.Get(), 0);
+  return 100. * vertices / (6. * light::internal::MOST_FOOTPRINTS * objects.level_count);
+}
+
+// W5.
+void ListTests(const fs::path& source_folder) {
+  const auto code = Plant(source_folder / "water_light_bed.cs_5_0.hlsl", "cs_5_0", "#define WATER_LIGHT_MARKS\n", "", "0.5f * longer + exp2(ceil(log2(shorter)) + 2.f) + 1.f", "0.5f * longer");
+  ComPtr<ID3D11ComputeShader> short_reach;
+  Must(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, short_reach.GetAddressOf()), "a planted shader");
+  constexpr std::array<double, 3> LOW = {0.81, -0.36, -0.47};
+  constexpr std::array<double, 3> DOWN = {0.5, -0.8, 0.2};
+  struct View {
+    const char* name;
+    uint32_t hash;
+    double eye_over_water;
+    std::array<double, 3> look;
+    double depth;
+    double fall = 0.;
+    UINT divided = 1;
+  };
+  constexpr std::array<View, 6> VIEWS = {{
+      {.name = "a lake 1.5 m deep, soldier height", .hash = PLANE, .eye_over_water = EYE[1] - SURFACE, .look = LOW, .depth = 1.5},
+      {.name = "a shore down to 12 m, soldier height", .hash = PLANE, .eye_over_water = EYE[1] - SURFACE, .look = LOW, .depth = 0., .fall = 0.2},
+      {.name = "40 m deep, 40 m up", .hash = PLANE, .eye_over_water = 40., .look = DOWN, .depth = 40.},
+      {.name = "1.5 m deep, 150 m up", .hash = PLANE, .eye_over_water = 150., .look = DOWN, .depth = 1.5},
+      {.name = "a river strip, four maps", .hash = 0x2E9F5935, .eye_over_water = EYE[1] - SURFACE, .look = LOW, .depth = 1.5},
+      {.name = "the lake at a render scale of 50 %", .hash = PLANE, .eye_over_water = EYE[1] - SURFACE, .look = LOW, .depth = 1.5, .divided = 2},
+  }};
+  scene.SetSun(45., 40.);
+  SetNormal(-scene.lighting[1], -scene.lighting[2], -scene.lighting[3]);
+  size_t arm_apart = 0;
+  for (const View& view : VIEWS) {
+    LookFrom({EYE[0], SURFACE + view.eye_over_water, EYE[2]}, view.look, SURFACE - view.depth, view.fall, view.divided);
+    light::internal::runtime = {};
+    Draw(view.hash);
+    auto& objects = light::internal::runtime.objects;
+    std::array<ComPtr<ID3D11Resource>, 2> maps;
+    std::array<ComPtr<ID3D11Texture2D>, 2> kept;
+    objects.waves->GetResource(maps[0].GetAddressOf());
+    objects.heights->GetResource(maps[1].GetAddressOf());
+    for (size_t index = 0; index < maps.size(); ++index) {
+      ComPtr<ID3D11Texture2D> texture;
+      maps[index].As(&texture);
+      D3D11_TEXTURE2D_DESC desc = {};
+      texture->GetDesc(&desc);
+      Must(device->CreateTexture2D(&desc, nullptr, kept[index].GetAddressOf()), "a map's copy");
+      context->CopyResource(kept[index].Get(), maps[index].Get());
+    }
+    const auto listed = objects.marks;
+    // The next frame's light from the kept maps, the tiles marked by `marks`.
+    const auto lit = [&](const ComPtr<ID3D11ComputeShader>& marks) {
+      objects.marks = marks;
+      for (size_t index = 0; index < maps.size(); ++index) context->CopyResource(maps[index].Get(), kept[index].Get());
+      return Read<Half4>(Draw(view.hash));
+    };
+    const auto all = lit(all_read);
+    const auto all_again = lit(all_read);
+    const auto ours = lit(listed);
+    const double drawn = Drawn();
+    const auto arm = lit(short_reach);
+    // How many pixels' light is farther apart than 2 half-float steps, and the farthest.
+    const auto apart = [&](const std::vector<Half4>& picture) {
+      size_t wrong = 0;
+      float farthest = 0.f;
+      for (size_t at = 0; at < all.size(); ++at) {
+        const float truth = 1.f + Half(all[at][0]);
+        const float steps = std::abs(1.f + Half(picture[at][0]) - truth) / std::exp2(std::floor(std::log2(std::max(truth, 1e-4f))) - 10.f);
+        farthest = std::max(farthest, steps);
+        wrong += (steps > 2.f) ? 1 : 0;
+      }
+      return std::pair(wrong, farthest);
+    };
+    const auto lit_pixels = std::ranges::count_if(all, [](const Half4& texel) { return Half(texel[0]) != 0.f; });
+    const auto [wrong, farthest] = apart(ours);
+    const auto [again_wrong, again_farthest] = apart(all_again);
+    const auto [arm_wrong, arm_farthest] = apart(arm);
+    arm_apart += arm_wrong;
+    Bar(wrong == 0 && lit_pixels > 100000 && drawn > 0.,
+        std::format("W5 {}: {:.1f} % of the footprints drawn; {} pixels over 2 steps from all footprints' light, the farthest {:.2f} (all footprints twice: {}, {:.2f}), {} pixels lit; the short reach: {}, {:.2f}",
+                    view.name, drawn, wrong, farthest, again_wrong, again_farthest, lit_pixels, arm_wrong, arm_farthest));
+  }
+  Bar(arm_apart != 0, std::format("W5 planted fault, the marks' reach without the mips' texels, must differ: {} pixels", arm_apart));
+  light::internal::runtime = {};
+  LookFrom(EYE, LOW, SURFACE - 1.5);
 }
 
 }  // namespace
@@ -761,15 +983,12 @@ int main(int argc, char** argv) {
   water::light_from_waves = true;
   water::water_caustics = 1.f;
   MakeScene(game_shaders, argv[3]);
+  const auto all_code = Compile("RWTexture2DArray<uint> marks : register(u0);"
+                                "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {"
+                                " if (any(id.xy >= 64)) return; for (uint slice = 0; slice < 32; ++slice) marks[uint3(id.xy, slice)] = 1; }", "cs_5_0");
+  Must(device->CreateComputeShader(all_code->GetBufferPointer(), all_code->GetBufferSize(), nullptr, all_read.GetAddressOf()), "the test's marks");
   scene.refraction = ViewOf(Texture(W / 2, H / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE).Get());
-  // The recorded river's place on the map, so the numbers are as large as the game's.
-  constexpr std::array<double, 3> EYE = {-526.05, 6.32, 383.15};
-  constexpr double SURFACE = 2.642;
-  const auto look_from = [&](const std::array<double, 3>& eye, const std::array<double, 3>& look, double bed) {
-    scene.SetCamera(Rows(eye, look), {static_cast<float>(eye[0]), static_cast<float>(eye[1]), static_cast<float>(eye[2])}, 270.5f);
-    FlatBed(bed);
-  };
-  look_from(EYE, {0.81, -0.36, -0.47}, SURFACE - 1.5);
+  LookFrom(EYE, {0.81, -0.36, -0.47}, SURFACE - 1.5);
   scene.SetWater(EYE[0], EYE[2], SURFACE);
   scene.SetSun(45., 40.);
 
@@ -813,9 +1032,12 @@ int main(int argc, char** argv) {
     time("a river strip, 33 draws, four maps", 0x2E9F5935, 33);
     light::internal::runtime = {};
     Draw(PLANE);
-    Plant(source, "float2(-1.f, 1.f), 0.5f, 1.f)", "float2(-1.f, 1.f), 2.f, 1.f)");
+    const auto listed = std::exchange(light::internal::runtime.objects.marks, all_read);
+    time("a lake, all footprints drawn", PLANE, 1);
+    light::internal::runtime.objects.marks = listed;
+    PlantFootprint(source, "float2(-1.f, 1.f), 0.5f, 1.f)", "float2(-1.f, 1.f), 2.f, 1.f)");
     time("a lake, the footprints' corners worked out, none drawn", PLANE, 1);
-    Plant(source, "float2(-1.f, 1.f), 0.5f, 1.f)", "float2(-1.f, 1.f), 0.5f, 1.f)");
+    PlantFootprint(source, "float2(-1.f, 1.f), 0.5f, 1.f)", "float2(-1.f, 1.f), 0.5f, 1.f)");
     scene.SetWater(EYE[0] + 300., EYE[2], SURFACE, 100., 100.);
     time("no water in any map", PLANE, 1);
     return 0;
@@ -843,16 +1065,19 @@ int main(int argc, char** argv) {
   Case("half", OWN, 1, {3});
   scene.SetWater(EYE[0], EYE[2], SURFACE);
   Draw(PLANE);
-  Plant(source, "TEXELS_A_POINT * TEXELS_A_POINT / (wide * abs(thin))", "TEXELS_A_POINT * TEXELS_A_POINT / (wide * thin)");
+  PlantFootprint(source, "quad.area = wide * abs(thin);", "quad.area = wide * thin;");
   Case("fault_sign", PLANE, 3);
-  Plant(source, "const float thin = max(abs(turned - mirrored), 1.f)", "const float thin = max(abs(turned - mirrored), 1e-3f)");
+  PlantFootprint(source, "const float thin = max(abs(turned - mirrored), 1.f)", "const float thin = max(abs(turned - mirrored), 1e-3f)");
   Case("fault_thin", PLANE, 3);
   light::internal::runtime = {};
+
+  BedTests();
+  ListTests(source);
 
   // A flat bed over all three maps: the picture's own light, by the distance.
   for (const double sun : {23.4, 60.}) {
     scene.SetSun(sun, 40.);
-    look_from({EYE[0], SURFACE + 12., EYE[2]}, {0.81, -0.2, -0.47}, SURFACE - 1.5);
+    LookFrom({EYE[0], SURFACE + 12., EYE[2]}, {0.81, -0.2, -0.47}, SURFACE - 1.5);
     const auto name = std::format("far_{}", static_cast<int>(sun));
     Case(name, PLANE, 3, {3});
     // Straight at the sun: all of the bed's light is the sun's.
@@ -860,6 +1085,8 @@ int main(int argc, char** argv) {
     Save(name + ".bin", Read<Half4>(Draw(PLANE)));
     Save("far_rows.bin", std::vector<float>(scene.seen.view_projection.begin(), scene.seen.view_projection.end()));
   }
+
+  light::internal::runtime = {};
 
   // The recorded river: its camera, the bed's depth and normals, the plane at its height; the sun its day's, and at 45 degrees.
   if (recorded != "-") {
@@ -924,9 +1151,9 @@ int main(int argc, char** argv) {
     scene.refraction = test_refraction;
   }
 
-  look_from({EYE[0], 200., EYE[2]}, {0.5, -0.8, 0.2}, SURFACE - 1.5);
+  LookFrom({EYE[0], 200., EYE[2]}, {0.5, -0.8, 0.2}, SURFACE - 1.5);
   MapTests();
-  look_from(EYE, {0.81, -0.36, -0.47}, SURFACE - 1.5);
+  LookFrom(EYE, {0.81, -0.36, -0.47}, SURFACE - 1.5);
   StateTests();
   scene.SetWater(EYE[0], EYE[2], SURFACE);
   ShaderTests(game_shaders);

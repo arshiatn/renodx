@@ -20,7 +20,11 @@ SamplerComparisonState game_shadow_sampler : register(s1);
 cbuffer shadowmap_PS : register(b2) {
   float4 game_shadow[45];
 };
+#ifdef WATER_LIGHT_MARKS
+RWTexture2DArray<uint> marks : register(u0);  // a texel a tile of a slice (level x 8 + slice), cleared to 0 each frame; 1: read below
+#else
 RWTexture2D<float4> bed_light : register(u0);
+#endif
 
 // A half-size picture's pixel has its middle on a border of texels: a little over it, or its rounding picks a side by the pixel.
 int2 SceneTexel(int2 pixel) {
@@ -77,7 +81,9 @@ float SunVisibility(int2 texel, float4 bed) {
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+#ifndef WATER_LIGHT_MARKS
   bed_light[id.xy] = (float4)0.f;
+#endif
   const int2 pixel = int2(id.xy);
   const float4 bed = BedAt(pixel);
   const float3 to_sun = -lighting[0].yzw;
@@ -105,12 +111,30 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float2 gradient_y = (step_y.xz + step_y.y * way) / levels[level].z;
     uint slice = 0u;
     [loop] while (slice < WATER_LIGHT_SLICES - 1u && depth > WaterDepthOf(slice)) ++slice;
+#ifdef WATER_LIGHT_MARKS
+    // The texels the two reads take: half the pixel's longer side to each side, and those of the coarser mip (one more: the graphics card
+    // rounds its choice).
+    const float2x2 sides = float2x2(gradient_x, gradient_y) * float(WATER_LIGHT_TEXELS);
+    const float longer = max(length(sides[0]), length(sides[1]));
+    const float shorter = max(max(abs(determinant(sides)) / max(longer, 1e-6f), longer / 16.f), 1.f);
+    const float reach = 0.5f * longer + exp2(ceil(log2(shorter)) + 2.f) + 1.f;
+    const int2 low = int2(clamp((uv * float(WATER_LIGHT_TEXELS) - reach) / float(WATER_LIGHT_TILE), 0.f, float(WATER_LIGHT_TILES - 1u)));
+    const int2 high = int2(clamp((uv * float(WATER_LIGHT_TEXELS) + reach) / float(WATER_LIGHT_TILE), 0.f, float(WATER_LIGHT_TILES - 1u)));
+    [loop] for (int y = low.y; y <= high.y; ++y) {
+      [loop] for (int x = low.x; x <= high.x; ++x) {
+        marks[uint3(x, y, level * WATER_LIGHT_SLICES + slice)] = 1u;
+        if (slice > 0u) marks[uint3(x, y, level * WATER_LIGHT_SLICES + slice - 1u)] = 1u;
+      }
+    }
+#else
     const float first = (slice == 0u) ? 0.f : WaterDepthOf(slice - 1u);
     const float shallow = (slice == 0u) ? 1.f : light_slices.SampleGrad(anisotropic_clamp, float3(uv, level * WATER_LIGHT_SLICES + slice - 1u), gradient_x, gradient_y);
     const float deep = light_slices.SampleGrad(anisotropic_clamp, float3(uv, level * WATER_LIGHT_SLICES + slice), gradient_x, gradient_y);
     caustics += share * lerp(shallow, deep, saturate((depth - first) / (WaterDepthOf(slice) - first)));
+#endif
     left -= share;
   }
+#ifndef WATER_LIGHT_MARKS
   caustics += left;  // outside every level: level water
 
   // The sun's share of the bed's light as the game's sun light draw has it (light_bounce.hlsli BounceDiffuseBound, without the albedo).
@@ -123,4 +147,5 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 sky = scales.y * (weights.x * lighting[(cube_normal.x < 0.f) ? 3 : 2].xyz + weights.y * lighting[(cube_normal.y < 0.f) ? 5 : 4].xyz
                                  + weights.z * lighting[(cube_normal.z < 0.f) ? 7 : 6].xyz);
   bed_light[id.xy] = float4(max(strength * (caustics - 1.f) * SunVisibility(texel, bed) * sun / max(sun + sky, 1e-6f), -1.f), 0.f);
+#endif
 }

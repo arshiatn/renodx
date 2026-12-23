@@ -61,7 +61,7 @@
 
 - New: **Water Caustics** can be the sunlight bent by the waves the game really draws, instead of a moving pattern: battle rivers,
   lakes and seas, down to 6 m deep and up to about 100 m away, only where the sun reaches the bed. NVIDIA's photon footprints
-  ("Ray Tracing Gems II", chapter 30), at fixed depths (Iwasaki 2003) instead of by rays. About 100 MB of video memory, 125 MB
+  ("Ray Tracing Gems II", chapter 30), at fixed depths (Iwasaki 2003) instead of by rays. About 110 MB of video memory, 135 MB
   near rivers.
 - Off until its look in the game is settled: `water_light.hpp` `SHOWN`. A start with `RENODX_TW_WATER_LIGHT=1` in the environment
   shows it. With `SHOWN` on, the row's default becomes 1 (the light as it is), and a saved 0.5 becomes 1 once.

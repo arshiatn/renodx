@@ -4,7 +4,7 @@
  */
 
 // Water Caustics, step 2 a: what each point of level `light_level`'s wave map does to the sun's light, and the
-// footprints' draw (no instance where the level holds no water).
+// footprints' draw, empty (water_light_list.cs counts them).
 #include "./water_light.hlsli"
 
 Texture2DArray<float4> wave_map : register(t0);
@@ -16,7 +16,7 @@ RWByteAddressBuffer draw_arguments : register(u1);
 void main(uint3 id : SV_DispatchThreadID) {
   const float4 mean = wave_map.Load(int4(0, 0, light_level, WATER_LIGHT_LAST_MIP));
   if (all(id.xy == 0u)) {
-    draw_arguments.Store4(16u * light_level, uint4(6u * WATER_LIGHT_POINTS * WATER_LIGHT_POINTS, (mean.w > 0.f) ? light_slice : 0u, 0u, 0u));
+    draw_arguments.Store4(16u * light_level, uint4(0u, 1u, 0u, 0u));
   }
   const float4 wave = wave_map.Load(int4(id.xy, light_level, 0));
   // No water drawn there: level water, so nothing beside the drawn water turns dark.
