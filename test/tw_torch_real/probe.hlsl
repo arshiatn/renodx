@@ -24,7 +24,8 @@
 #include SURFACE_FILE
 #include POINT_FILE
 
-// Two a case: the surface's place and its light; its normal. A case's radius is light_size (a dispatch a radius).
+// Two a case: the surface's place and its light; its normal and, for Wall, how far off it the rays start. A case's radius is
+// light_size (a dispatch a radius).
 StructuredBuffer<float4> cases : register(t0, space9);
 StructuredBuffer<uint4> texels : register(t1, space9);  // a case's light surface: matte, half glossy, skin
 RWStructuredBuffer<float4> results : register(u0, space9);  // three a case
@@ -97,11 +98,12 @@ void Kinds(uint3 id : SV_DispatchThreadID) {
 void Wall(uint3 id : SV_DispatchThreadID) {
   const float3 surface = cases[id.x * 2u].xyz;
   const uint index = (uint)cases[id.x * 2u].w;
+  const float3 origin = surface + cases[id.x * 2u + 1u].xyz * cases[id.x * 2u + 1u].w;
   float seen = 0.f;
   float chance;
   [loop]
   for (uint ray = 0u; ray < 256u; ++ray) {
-    seen += DiVisible(surface, LightPoint(surface, lights[index].xyz, light_size, (float2(ray % 16u, ray / 16u) + 0.5f) / 16.f, true, chance)) ? 1.f : 0.f;
+    seen += DiVisible(origin, LightPoint(surface, lights[index].xyz, light_size, (float2(ray % 16u, ray / 16u) + 0.5f) / 16.f, true, chance)) ? 1.f : 0.f;
   }
   float3 direction;
   float light_distance;

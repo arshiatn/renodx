@@ -209,7 +209,10 @@ bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
 // sit inside a beam or wall of their house and lose most of their light (8,381 places in two recordings).
 static const float SHADE_RAY_OFFSET = 0.01f;   // a ray that shades [NV: the same, :84]
 static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse [NV: the same, :19, :34] or at a path's hit [NV: RAB_PathTracer.hlsli:365]
-float VisibilityReach(float reach, float offset) { return max(offset, reach - 2.f * offset); }
+// A light nearer than two offsets gets a ray of no length and is seen: NVIDIA's same text holds the end at the offset, where its
+// rays begin (:24-25), so its ray is empty too; ours begin at 0. (Ended at the offset, they went past a near lamp's point into
+// the lit wall itself: a wall 3 to 5 m from the eye lost 9/10 of the light of a 0.25 m torch less than that before it.)
+float VisibilityReach(float reach, float offset) { return max(0.f, reach - 2.f * offset); }
 // ours: the nearest a light's point may be to a ray's origin and still get a ray (metres; nearer, or a NaN distance, the ray
 // has no direction): rt_lights' reach test leaves such a light its bit and DiVisible reads it visible, one value for both.
 static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;
