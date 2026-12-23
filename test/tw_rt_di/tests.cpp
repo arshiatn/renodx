@@ -14,8 +14,8 @@
 //    trace's, t15: the pixel's ray origin is rt_di_initial's, di_origin, so no StartPast of its own; none when
 //    RTXDI_ALLOWED_BIAS_CORRECTION is left undefined and the pass compiles 1/M alone); so does the fused pass; no other
 //    pass asks t15.
-// 4. The temporal pass (DI_HISTORY, spatial off) over a last trace whose surface no light reaches (100 m below; the light
-//    places the same; its reservoirs empty with M 20, as after a disocclusion's fallback, which count as RTX Remix's 4):
+// 4. The temporal pass (DI_HISTORY, spatial off) over a last trace whose surface no light reaches (10 km beside the
+//    picture, so a still one, not a body that moved: SurfaceGone; the light places the same; its reservoirs empty with M 20, as after a disocclusion's fallback, which count as RTX Remix's 4):
 //    ray traced and basic bias correction keep the one-frame light (within 1 %); CONTROL: OFF (1/M) divides it by 5
 //    (within 1 % of the light; a history of 20 by 21).
 // 5. Light colours with a negative channel (the addon sends the game's unclamped: fa1_ B2, fa9_ U3): every pixel's slm
@@ -569,7 +569,7 @@ int main(int argc, char** argv) {
   fill(positions_texture.Get(), positions.data(), 16);
   std::vector<std::array<float, 4>> last_positions = positions;
   for (auto& last : last_positions) {
-    last[1] = -100.f;
+    last[0] += 10000.f;
     last[3] *= 3.f;
   }
   fill(last_positions_texture.Get(), last_positions.data(), 16);
@@ -867,7 +867,7 @@ int main(int argc, char** argv) {
   const float across = camera[1] / camera[0];
   const float down = camera[1] / camera[2];
   const std::array<float, 16> FLOOR_ROWS = {across, 0.f, 0.f, -camera[1], 0.f, 0.f, -down, camera[1], 0.f, 0.f, 0.f, 0.f, 0.f, -1.f, 0.f, camera[1]};
-  // The last trace's: the same picture, every place as deep as the floor (some parts put the last trace's surfaces far below it).
+  // The last trace's: the same picture, every place as deep as the floor.
   const std::array<float, 16> LAST_ROWS = {across, 0.f, 0.f, -camera[1], 0.f, 0.f, -down, camera[1], 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, camera[1]};
   // The constants a pass reads (set_bytes leaves out a cbuffer it does not).
   const auto set_constants = [&](Pass* pass, uint32_t frame, uint32_t di_flags, uint32_t flags) {
