@@ -82,6 +82,24 @@ static const float EDGE_ON_PER_METRE = 0.002000572f;
 static const uint NO_SHEET = 0xFFFFFFFFu;
 // How far along a sun ray a sheet's own triangles are passed (metres): a banner's height and its folds.
 static const float SHEET_SELF_REACH = 3.f;
+// Whether the last SunRay without a `sheet` met cloth or a sail within SHEET_SELF_REACH: alone then can the pixel's own
+// sheet have dimmed or stopped it.
+static bool sun_sheet_near = false;
+
+// The cloth or sail a pixel shows (its record), or NO_SHEET: the surface the camera's way meets at the pixel's place.
+uint ShownSheet(float4 position) {
+  const float offset = SurfaceOffset(position.w);
+  const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
+  RayDesc shown;
+  shown.Origin = position.xyz + to_camera * (2.f * offset);
+  shown.Direction = -to_camera;
+  shown.TMin = 0.f;
+  shown.TMax = 4.f * offset;
+  TRACE_SURFACE(query, shown)
+  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return NO_SHEET;
+  const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+  return (((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) ? record : NO_SHEET;
+}
 
 // For NRD's SIGMA the nearest surface of `instances` along the sun's ray within [t_min, accepted] (an accept-first
 // query's blocker, any one met: SIGMA takes its penumbra's width from the distance); else `accepted`. Past `candidates`
@@ -107,6 +125,10 @@ float NearestBlocker(float3 origin, float3 direction, uint instances, float t_mi
 // From cloth or a sail (`sheet`: the record it shows) with Banners Without Self-Shadows: its own triangles within
 // SHEET_SELF_REACH are passed. The game lights a banner from both sides by its smooth normal; its coarse triangles, each
 // turned to the sun or away, shaded it triangle by triangle (ATN's debug8: blocky, rectangly shadows on a unit banner).
+#define SUN_SHEET_NEAR(query)                                                                                                   \
+  sun_sheet_near = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT && query.CommittedRayT() < SHEET_SELF_REACH                 \
+                   && ((records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16)                           \
+                       & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
 float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   RayDesc ray;
   ray.Origin = origin;
@@ -114,12 +136,15 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   ray.TMin = 0.f;
   ray.TMax = 1.0e4f;
   const bool nearest = sun_cone != 0.f && (flags & RECONSTRUCTED) == 0u;
+  sun_sheet_near = false;
   if ((flags & SHEETS_MET) == 0u || ((flags & CLOTH_LIGHT) == 0u && sheet == NO_SHEET)) {
     if (!nearest) {
       OCCLUDED_REACHING(sun_query, ray, instances)
+      SUN_SHEET_NEAR(sun_query)
       return float2((sun_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.f : 1.f, 0.f);
     }
     TRACE_NEAREST_REACHING(query, ray, instances)
+    SUN_SHEET_NEAR(query)
     return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? float2(0.f, query.CommittedRayT()) : float2(1.f, 0.f);
   }
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
@@ -133,6 +158,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
     if (record == sheet && met < SHEET_SELF_REACH) continue;
     if (!CANDIDATE_PASSES(query)) continue;
     if ((flags & CLOTH_LIGHT) != 0u && (record_flags & RECORD_THIN) != 0u) {
+      if (sheet == NO_SHEET && met < SHEET_SELF_REACH) sun_sheet_near = true;
       light *= ThinFilter(record_flags, ThinColour(origin + direction * met));
       first = min(first, met);
       if (any(light > LEAST_LIGHT)) continue;

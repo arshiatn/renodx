@@ -46,7 +46,9 @@
 #if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool sheets = sun_part && (unselfed || ((flags & SHEETS_MET) != 0u && dot(normal, toward_sun.xyz) <= 0.f));
 #else
-  const bool sheets = sun_part && unselfed;
+  // Before the rays only for SIGMA's facing test below. Else after a ray that met cloth near its start (the rays' loop): the
+  // same picture, no search where no cloth stands in the way. Interim: it goes with the soft shadow edge of R-2638.
+  const bool sheets = sun_part && unselfed && (flags & SHEETS_MET) != 0u && (flags & NRD_SUN) != 0u;
 #endif
   // Both ask the triangle the pixel shows (the surface the camera's way meets at it; none there: a blade of grass) with
   // one ray: its normal, facing the camera, for an edge-on surface; its record for the sheet.
@@ -148,6 +150,9 @@
 #endif
     float2 sum = 0.f;
     float3 tint_sum = 0.f;
+#if !defined(CONTROL_SUN_START_TWO_STEPS)
+    bool sheet_asked = false;  // once a pixel
+#endif
     [loop]
     for (uint ray = 0u; ray < rays; ++ray) {
       sun_tint = 1.f;
@@ -225,6 +230,11 @@
                                                               : PixelSunStart(start_place, depth_normal, toward) + spot;
 #endif
       float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
+      if (unselfed && !sheets && sun_sheet_near) {
+        if (!sheet_asked) sheet = ShownSheet(position);
+        sheet_asked = true;
+        if (sheet != NO_SHEET) result = SunRay(start, toward, NO_GRASS_SMOKE, sheet);
+      }
 #endif
       if (asks && near_grass && result.x > 0.f) {
         RayDesc grass_ray;

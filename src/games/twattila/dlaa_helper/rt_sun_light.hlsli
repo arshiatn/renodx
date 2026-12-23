@@ -34,20 +34,7 @@ SunPixel SunPixelAt(int2 pixel, float4 position, bool near_grass) {
   result.normal = SurfaceNormal(pixel, position);
   result.sheet = NO_SHEET;
   result.near_grass = near_grass;
-  if ((flags & SHEETS_UNSELFED) != 0u) {
-    const float offset = SurfaceOffset(position.w);
-    const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
-    RayDesc shown;
-    shown.Origin = position.xyz + to_camera * (2.f * offset);
-    shown.Direction = -to_camera;
-    shown.TMin = 0.f;
-    shown.TMax = 4.f * offset;
-    TRACE_SURFACE(query, shown)
-    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-      const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
-      if (((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) result.sheet = record;
-    }
-  }
+  if ((flags & SHEETS_UNSELFED) != 0u && (flags & SHEETS_MET) != 0u) result.sheet = ShownSheet(position);
   return result;
 }
 
