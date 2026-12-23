@@ -29,7 +29,8 @@ namespace twattila::dlaa_bridge {
 // v64 (R-2411; no bytes, as v38): NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS). A helper before it is refused, it would run
 // the older unified GI.
 // v65: the world place of the origin that frame generation's camera is given around, at the block's end (fg_world).
-constexpr uint32_t VERSION = 65;
+// v66 (R-2735): which of last frame's bodies each soldier and each moving thing is, at the block's end (rt_bodies_texture).
+constexpr uint32_t VERSION = 66;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -980,14 +981,30 @@ struct Shared {
   // rtx_ngx_wrapper.cpp:1087-1102, the motion between the clips apart from cameraPos; AMD: frame-interpolation-ml.md "Camera
   // data"]. In world matrices float32 would lose up to 0.2 pixel at 1 km from the middle, 3 m away, 4K, near plane 0.1 m.
   float fg_world[4] = {};  // xyz, w 0 (the block ends on 8 bytes)
+  // v66, the light that bounces off a moving body. The addon's: its answers which of last frame's bodies is which of this one's (a
+  // shared R32_UINT texture, dlaa_helper/rt_body_map.h BODY_ANSWERS_*; 0: none); its own number of the frame they are for, one higher
+  // each frame (0: none); the records its soldiers and its rigid things took in that frame and in the one before; and by placement,
+  // capture and compact draw above, its first instance's record (RT_NO_BODY: none).
+  uint64_t rt_bodies_texture = 0;
+  uint32_t rt_bodies_frame = 0;
+  uint32_t rt_soldier_records_now = 0;
+  uint32_t rt_soldier_records_last = 0;
+  uint32_t rt_rigid_records_now = 0;
+  uint32_t rt_rigid_records_last = 0;
+  uint32_t rt_placement_bodies[RT_PLACEMENTS] = {};
+  uint32_t rt_capture_bodies[RT_CAPTURES] = {};
+  uint32_t rt_compact_bodies[RT_COMPACT_DRAWS] = {};
+  uint32_t rt_bodies_end = 0;  // the block ends on 8 bytes
 };
+constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
 constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 65) return sizeof(Shared);
+  if (version >= 66) return sizeof(Shared);
+  if (version == 65) return offsetof(Shared, rt_bodies_texture);
   if (version >= 46) return offsetof(Shared, fg_world);  // v64: no bytes
   if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes
   if (version >= 41) return offsetof(Shared, rt_eye);  // v42: no bytes
@@ -1043,7 +1060,9 @@ static_assert(SharedBytes(45) == offsetof(Shared, rt_geo_normal) + sizeof(uint64
               "v46 starts right after v43's block in both builds");
 static_assert(SharedBytes(46) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
               "v65 starts right after v46's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, fg_world) + sizeof(Shared::fg_world),
+static_assert(SharedBytes(65) == offsetof(Shared, fg_world) + sizeof(Shared::fg_world),
+              "v66 starts right after v65's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_bodies_end) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.
