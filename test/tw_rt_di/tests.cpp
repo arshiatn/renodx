@@ -15,9 +15,10 @@
 //    RTXDI_ALLOWED_BIAS_CORRECTION is left undefined and the pass compiles 1/M alone); so does the fused pass; no other
 //    pass asks t15.
 // 4. The temporal pass (DI_HISTORY, spatial off) over a last trace whose surface no light reaches (10 km beside the
-//    picture, so a still one, not a body that moved: SurfaceGone; the light places the same; its reservoirs empty with M 20, as after a disocclusion's fallback, which count as RTX Remix's 4):
-//    ray traced and basic bias correction keep the one-frame light (within 1 %); CONTROL: OFF (1/M) divides it by 5
-//    (within 1 % of the light; a history of 20 by 21).
+//    picture, so a still one, not a body that moved: SurfaceGone; the light places the same; its reservoirs empty with
+//    M 20, as after a disocclusion's fallback, which count as RTX Remix's 4): ray traced and basic bias correction keep
+//    the one-frame light (within 1 %); CONTROL: OFF (1/M) divides it by 5 (within 1 % of the light; a history of 20 by
+//    21).
 // 5. Light colours with a negative channel (the addon sends the game's unclamped: fa1_ B2, fa9_ U3): every pixel's slm
 //    light finite and > 0, its green 0 (DiLight takes the colour at 0 and up, as LightArriving). CONTROL: a build before
 //    the fix (DiStore zeroed a pixel with any negative channel) fails every pixel.

@@ -125,8 +125,8 @@ bool DiHistoryMoved(RAB_Surface history, uint light) {
 }
 // The surface such a history is weighed at, its light sample, its target and its ray: this pixel's place and material of today, the
 // history's shading normal [NV: RTX Remix RtxdiApplicationBridge.slangh:1026-1068, which NVIDIA's reuse asks for all three: its RTXDI's
-// ResamplingFunctions.slangh:716-752]. [OURS: and the history's tile list, the torches it could pick; every pixel of Remix's picks from
-// all of them.]
+// ResamplingFunctions.slangh:716-752]. [OURS OP-263: and the history's tile list, the torches it could pick; every pixel of Remix's picks
+// from all of them.]
 RAB_Surface DiMovedSurface(RAB_Surface history) {
   RAB_Surface surface = di_today;
   surface.normal = history.normal;
