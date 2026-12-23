@@ -1711,6 +1711,7 @@
 - [x] 12-23 09:1x: R-2379: coded and proven 12-23 (torch_wall_1223b 5b2b7c50c): no ray gets through the wall any more, both looks; read before the merge Owner: coord.
 - [x] 12-23 09:1x: R-2815: step S1 being coded 12-23 (reflect_s1_1223b) Owner: coord.
 - [x] 12-23 09:2x: R-2379: read 12-23: yes, no fault; merge of acaafab2b ordered. About 1 to 3 of 100 lamps stand inside a house's mesh and go dark there (NVIDIA's rule kept, ATN told) Owner: coord.
+- [x] 12-23 09:2x: R-2379: MERGED 12-23 (join_1220 1d112f035) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
