@@ -253,11 +253,11 @@ void CheckPresets() {
     uint32_t boost;
     std::array<bool, 3> passes;  // select, temporal, spatial
   };
-  constexpr std::array<Preset, 3> PRESETS = {{{PtQuality::FAST, "Fast", 0.1f, 0.8f, 3, 2, {false, true, false}},
-                                              {PtQuality::MEDIUM, "Medium", 0.05f, 0.8f, 3, 4, {false, true, true}},
-                                              {PtQuality::ULTRA, "Ultra", 0.02f, 1.f, 4, 8, {true, true, true}}}};
-  // With the first ray's sky (PT_SKY_FIRST): every preset ends paths at RTXDI's own 0.01, and the temporal pass asks the kept sample's
-  // shade, but in arm k.
+  constexpr std::array<Preset, 3> PRESETS = {{{PtQuality::FAST, "Fast", 0.01f, 0.8f, 3, 2, {false, true, false}},
+                                              {PtQuality::MEDIUM, "Medium", 0.01f, 0.8f, 3, 4, {false, true, true}},
+                                              {PtQuality::ULTRA, "Ultra", 0.01f, 1.f, 4, 8, {true, true, true}}}};
+  // Every preset ends paths at RTXDI's own 0.01, with the first ray's sky and without (the second surface's comes with a ray in both).
+  // With it (PT_SKY_FIRST) the temporal pass asks the kept sample's shade, but in arm k.
   for (const Preset& preset : PRESETS) {
     PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true, .sky_first = true};
     SetPtQuality(preset.quality, 1, &frame);

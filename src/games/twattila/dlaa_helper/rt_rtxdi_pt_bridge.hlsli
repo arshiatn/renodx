@@ -169,7 +169,7 @@ struct RAB_PathTracerUserData {
 #endif
 };
 #if defined(PT_NRD)
-static const float PT_NRD_FAR = 65504.f;  // no first ray met anything: the light is the sky's, as NRD-Sample's misses (R16_FLOAT's largest)
+static const float PT_NRD_FAR = 65504.f;  // no first ray met anything (rt_pt_initial.hlsl); R16_FLOAT's largest
 #endif
 
 void RAB_PathTracerUserDataSetPathType(inout RAB_PathTracerUserData user_data, uint path_type) {

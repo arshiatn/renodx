@@ -4,7 +4,7 @@
  */
 
 // The distance NRD is told of ReSTIR PT's light (R-2801, rt_pt_initial.hlsl PT_NRD): the pixel's own first ray's length, of its first
-// path whose first ray met something, 65504 where none did. In the corner of two walls on the ground, open to the sky on the other
+// path whose first ray met something; where none did 65504 with the first ray's sky, else 0. In the corner of two walls on the ground, open to the sky on the other
 // side (picture.hpp HOUSE). Expected: the first rays by the library's own random numbers (picture.hlsl PICTURE_FIRST_RAYS), each cut
 // here with the three planes in doubles. The reservoirs and the kept sky must be the plain kernel's, byte for byte.
 
@@ -21,6 +21,7 @@
 #include <format>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
@@ -74,8 +75,9 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
   const ComPtr<ID3D12Resource> told = gpu->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R16_FLOAT);  // as the helper's
   picture.added["nrd_hit_distance"] = {.resource = told.Get(), .format = DXGI_FORMAT_R16_FLOAT};
   if (!picture.CreateUnderSky(SkyScene::HOUSE)) return Check(false, "N-1: the corner");
-  for (const uint32_t paths : {1u, 4u}) {
-    PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = 700, .reconstructed = false, .sky_first = true, .eye = camera.eye, .previous_eye = camera.eye, .second_previous_eye = camera.eye};
+  for (const auto& [paths, sky_first] : {std::pair{1u, true}, std::pair{4u, true}, std::pair{1u, false}}) {
+    const double met_nothing_told = sky_first ? MET_NOTHING : 0.;
+    PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = 700, .reconstructed = false, .sky_first = sky_first, .eye = camera.eye, .previous_eye = camera.eye, .second_previous_eye = camera.eye};
     twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &frame);
     PtConstants constants = MakePtConstants(frame);
     constants.restirPT.initialSampling.numInitialSamples = paths;
@@ -87,7 +89,7 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
     if (!run("rt_pt_initial.hlsl", {})) return Check(false, "N-1: the plain pass");
     const std::vector<Stored> plain = picture.Reservoirs(slot);
     const std::vector<Row4> plain_sky = picture.OwnSky();
-    for (const std::string mutant : {"", "MUTANT_LAST_DISTANCE"}) {
+    for (const std::string mutant : {"", sky_first ? "MUTANT_LAST_DISTANCE" : "MUTANT_MISS_FAR"}) {
       const std::vector<std::string> defines = mutant.empty() ? std::vector<std::string>{"PT_NRD"} : std::vector<std::string>{"PT_NRD", mutant};
       if (!run("rt_pt_initial.hlsl", defines)) return Check(false, "N-1: the pass for NRD");
       const std::vector<Stored> stored = picture.Reservoirs(slot);
@@ -121,17 +123,17 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
         const double error = std::abs(read - expected);
         ++judged;
         nothing += (expected == MET_NOTHING) ? 1 : 0;
-        const bool right = (expected == MET_NOTHING || read == MET_NOTHING) ? (read == expected) : (error <= std::max(1e-3, step));
+        const bool right = (expected == MET_NOTHING) ? (read == met_nothing_told) : (read != MET_NOTHING && error <= std::max(1e-3, step));
         off += right ? 0 : 1;
-        if (right) worst = std::max(worst, error);
+        if (right && expected != MET_NOTHING) worst = std::max(worst, error);
       }
-      const std::string text = std::format("{} first path{}: {} of {} pixels told another distance than their first ray's (the right ones within {:.4f} m; {} met nothing, {} took a later path's, {} at an edge left out)",
-                                           paths, (paths == 1) ? "" : "s", off, judged, worst, nothing, by_later_path, skipped);
+      const std::string text = std::format("{}{} first path{}: {} of {} pixels told another distance than their first ray's (the right ones within {:.4f} m; {} met nothing, {} took a later path's, {} at an edge left out)",
+                                           sky_first ? "" : "without its first ray's sky, ", paths, (paths == 1) ? "" : "s", off, judged, worst, nothing, by_later_path, skipped);
       if (mutant.empty()) {
         Check(off == 0 && judged >= 20000 && nothing >= 500 && skipped * 50 <= judged && (paths == 1 || by_later_path >= 500), "N-1: " + text);
         Check(same, std::format("N-2: {} first path{}: the reservoirs and the kept sky are the plain kernel's, byte for byte", paths, (paths == 1) ? "" : "s"));
-      } else if (paths != 1) {
-        Check(off * 10 >= judged, "N-1 control, the last path's distance: " + text);
+      } else if (paths != 1 || !sky_first) {
+        Check(off * 10 >= judged, std::format("N-1 control, {}: ", sky_first ? "the last path's distance" : "the farthest where nothing was met") + text);
       }
     }
   }
