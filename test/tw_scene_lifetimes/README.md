@@ -10,6 +10,9 @@ One line each, in the order things happen. Everything before `[life ` and every 
 the scene object's own number, from a counter of the process. A helper makes a new object after 10 s without a request, after
 a lost device and for a new set; the old one may end on another thread while the new one runs, so its lines may stand between
 the new one's. Each object is judged alone. A line is written whole, under one lock.
+The helper's recorder and reference builds append them to the file `RENODX_TW_TEST_LIFETIMES` names (rt_d3d12.hpp `LifeLog`);
+delete an old file first, its objects count from 1 again. A cluster set's micromap indices have no lines: a bake on the card shares
+one buffer among its sets, and they go in the same statement as their array.
 
 | Line after `[life <object>] ` | Written |
 |---|---|
