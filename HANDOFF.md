@@ -1692,6 +1692,7 @@
 - [x] 12-23 06:0x: R-2435: 12-23: cause to be read in the game's code first (designer, first round after the batch); R-2703: 12-23: check whether the cut-outs step K2 already does it; R-1948: 12-23: check whether R-2386 S4a already carries the drawn normals Owner: coord.
 - [x] 12-23 06:0x: R-2814: 12-23: searched in all helper, NRD and Tales shaders and five branches: no second place; rule and a one-minute check for every shader lane; the report to Microsoft waits for ATN's yes Owner: coord.
 - [x] 12-23 06:0x: R-2553: 12-23: our round puff is 3 to 4 times thicker than the game's own smoke pictures; one-line cure first (brief_0), then the game's real pictures (N/smoke_all_rays brief_1); R-2813: 12-23: MUST: the thinner puff (N/smoke_all_rays/code/stopgap_map.patch), then a new picture pair for ATN; R-2825: 12-23: designed (N/smoke_all_rays brief_2), after brief_1; R-2827: 12-23: designed (brief_3): shade and the smoke's own light together, after fog_fold step 7; AO never meets smoke; R-854: 12-23: MUST: the thinner puff (N/smoke_all_rays/code/stopgap_rays.patch) with step 1; R-2828: 12-23: outlook, ATN's eye decides, after R-2813 Owner: coord.
+- [x] 12-23 06:0x: R-2859: ATN 12-23: ships are in the sea1 replay, siege engines (few) in the siege battles, carts never seen; answer it from the game's code and those recordings, no new start Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
