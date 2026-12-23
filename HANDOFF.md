@@ -1714,6 +1714,7 @@
 - [x] 12-23 09:2x: R-2379: MERGED 12-23 (join_1220 1d112f035) Owner: coord.
 - [x] 12-23 09:2x: R-1623: step 1 built 12-23 (store_nearest_1223b c32380e1b, 0 failed), being read; cost run K6 in the quiet window; R-1542: block version cured in the ride's script 12-23; the counter's start takes S2's place; runner without S2 and N5 and the pair's trial merge are being made (ride_freeze) Owner: coord.
 - [x] 12-23 09:2x: R-2813: built 12-23 (smoke_map_1223b dd4752d14): 0.016 off the rays in the burning siege, before 0.122; 0.19 ms at 4K; being read Owner: coord.
+- [x] 12-23 09:3x: R-2873: design + brief ready 12-23 (sea_motion), two readers; Thrones, Rome 2, Pharaoh, Troy, WH1 and WH2 list their old oceans as wind too: look with their ports Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
