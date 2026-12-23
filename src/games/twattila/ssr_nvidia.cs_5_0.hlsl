@@ -13,8 +13,6 @@
 //   (KickstartRT README.md:18-19).
 // - A ray that ends on the sky has met nothing. Hers stops there at full confidence (past its vanishing point the ray's
 //   1 / depth is below the sky's 0) and lights an empty G-buffer; so AMD (ffx_sssr.h FFX_SSSR_ValidateHit).
-// - A hit under 2 pixels away, across and down, is none: a wave's or a bump's normal tips the ray into the very surface it
-//   left, whose light has no reflection yet. The environment shows there [AMD: FidelityFX SSSR ffx_sssr.h:153-157].
 // - Half size (g_buffers_scale): the texel's one full-size pixel (reflection_pixel.hlsli, her HalfToFullRes).
 // - u1, under Ray Reconstruction (ssr_rr_hits_nvidia.cs): how far the ray came, and the confidence.
 cbuffer camera_VS_PS : register(b0)
@@ -176,7 +174,6 @@ void main(uint2 texel : SV_DispatchThreadID)
   if (level >= 0) return;
   // Full on the surface, none 2 % of the depth behind it; none for a ray that hardly leaves the eye's distance.
   const float confidence = saturate(1.f + 50.f * over) * saturate(10.f * direction.z);
-  if (all(abs(along * way) * g_view_size < 2.f)) return;
   const float2 hit_uv = start_uv + along * way;
   const uint2 hit_pixel = uint2(hit_uv * g_view_size);
   if (!(confidence > 0.f) || t_pyramid.Load(int3(hit_pixel, 0)) == 0.f) return;

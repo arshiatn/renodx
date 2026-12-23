@@ -10,9 +10,6 @@
 //    size, roughness 0 / 0.1 / 0.4 / 0.8, four frames; a turned camera; water. A cell under 1 % shown is void.
 // P1j the same with DLSS's jitter in the projection (hers with it in her two projection lines); and a mirror floor before a
 //    wall: the hit within 1 pixel of the exact reflection for 99.9 % of what meets the wall.
-// P1n no hit beside the start (AMD's rule, in hers too): waves on water before a wall at 600 m, the mirror floor, a battle's
-//    objects. Against the same march without the rule: no hit left within 1 pixel (5 % of the wavy water at least had one),
-//    every hit 3 pixels or more away the same bit for bit, none new. And the waves among P1's cells.
 // P2 the chain against her blur, level by level on its own input: within 1e-4 of its size (at least 1), light x 1 and x 64;
 //    the host's own chain the same within its format (2e-3).
 // P3 the second blur, full and half size, 100 % and 67 %, no ray tracing objects: over a chain whose levels are numbered and
@@ -23,7 +20,7 @@
 //    made: the game's march, one log line, no try again until the row is switched. The game's bindings as they were.
 // P6 Ray Reconstruction's distance: within 0.5 % of the true length on 99 % of the hits 20 to 60 m away; 0 where its
 //    roughness guide is 0.25 or more; 65504 on the sky and where the confidence is under 0.01. Full and half size.
-// Must fail, each printed as "arm": P1 the ray's depth at the cell's near edge; P1n the rule across or down; P3 the pass's occlusion on the reflection.
+// Must fail, each printed as "arm": P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection.
 // tests.exe <repo root> <reference.py's out folder> <the game's .cso folder> [time]
 // time: no bar; the GPU time of the three passes and their shares (a report, beside whatever else runs).
 #define RENODX_TW_TRACED_GI_FORM  // as the 64-bit add-on
@@ -594,7 +591,6 @@ void TestMarch() {
   shots.push_back({.name = "eye 8 m, water", .roughness = 0.6f, .water = true});
   shots.push_back({.name = "eye 8 m, jitter", .roughness = 0.1f, .jitter = {0.4f, -0.3f}});
   shots.push_back({.name = "eye 8 m, jitter", .roughness = 0.4f, .jitter = {0.4f, -0.3f}});
-  shots.push_back({.name = "waves", .kind = 3, .eye = {0.f, 10.f, 0.f}, .roughness = 0.6f, .water = true});
   for (const Shot& shot : shots) {
     const Scene scene = MakeScene(shot);
     NewFrame();
@@ -666,69 +662,6 @@ void TestMarch() {
   Bar(meets > 100000 && found >= 0.99 * meets && near_enough >= 0.999 * found, false,
       std::format("P1j mirror floor before a wall: {} of {} rays found it, {:.4f} % within a pixel of the exact reflection, the worst {:.2f}", found, meets,
                   100. * near_enough / std::max<size_t>(found, 1), worst));
-}
-
-void TestNear() {
-  constexpr char RULE[] = "if (all(abs(along * way) * g_view_size < 2.f)) return;";
-  constexpr char SHADER[] = "src/games/twattila/ssr_nvidia.cs_5_0.hlsl";
-  const auto without = Compute(Compile(SHADER, "cs_5_0", {{RULE, ""}}));
-  const auto either = Compute(Compile(SHADER, "cs_5_0", {{RULE, "if (any(abs(along * way) * g_view_size < 2.f)) return;"}}));
-  const auto ours = Compute(__ssr_nvidia.data(), __ssr_nvidia.size());
-  const Surface light = Storage(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT);
-  const Surface length = Storage(W, H, DXGI_FORMAT_R32G32_FLOAT);
-  const auto judge = [&](const Scene& scene, bool half_size, ID3D11ComputeShader* shader, bool must_fail) {
-    March(scene, without.Get(), half_size, 0, light, length);
-    const auto before = Read<std::array<float, 4>>(light.srv.Get());
-    March(scene, shader, half_size, 0, light, length);
-    const auto after = Read<std::array<float, 4>>(light.srv.Get());
-    const auto depth = Read<float>(scene.depth.srv.Get());
-    // Pixels from the texel's own one to its hit, the larger of across and down; -1: no hit.
-    const auto apart = [](const std::array<float, 4>& hit, UINT x, UINT y) {
-      if (hit[3] <= 0.f || hit[2] <= 0.f) return -1.;
-      return std::max(std::abs(std::round(hit[0] / hit[2]) - 1. - x), std::abs(std::round(hit[1] / hit[2]) - 1. - y));
-    };
-    const UINT by = half_size ? 2 : 1;
-    size_t surfaces = 0;
-    size_t near_before = 0;
-    size_t near_after = 0;
-    size_t gone = 0;
-    size_t far_hits = 0;
-    size_t far_changed = 0;
-    size_t added = 0;
-    for (UINT y = 0; y < H / by; ++y) {
-      for (UINT x = 0; x < W / by; ++x) {
-        const size_t index = size_t{y} * W + x;
-        // reflection_pixel.hlsli: a half-size texel's one pixel.
-        const UINT pixel_x = half_size ? (x * 2 + (y & 1)) : x;
-        const UINT pixel_y = half_size ? (y * 2 + (x & 1)) : y;
-        surfaces += (depth[size_t{pixel_y} * W + pixel_x] < 1.f) ? 1 : 0;
-        const double was = apart(before[index], pixel_x, pixel_y);
-        const double is = apart(after[index], pixel_x, pixel_y);
-        near_before += (was >= 0. && was <= 1.) ? 1 : 0;
-        near_after += (is >= 0. && is <= 1.) ? 1 : 0;
-        gone += (was >= 0. && is < 0.) ? 1 : 0;
-        added += (was < 0. && is >= 0.) ? 1 : 0;
-        if (was >= 3.) {
-          ++far_hits;
-          far_changed += (std::memcmp(&before[index], &after[index], sizeof(before[index])) != 0) ? 1 : 0;
-        }
-      }
-    }
-    const bool enough = scene.shot.kind != 3 || near_before >= 0.05 * surfaces;
-    Bar(enough && near_after == 0 && added == 0 && far_hits > 10000 && far_changed == 0, must_fail,
-        std::format("P1n {}, {} size: a hit within 1 pixel on {:.3f} % of {} surface pixels without the rule, {:.3f} % with it; {:.3f} % lost theirs; of {} hits 3 pixels or more away {} changed; {} new",
-                    scene.shot.name, half_size ? "half" : "full", 100. * near_before / surfaces, surfaces, 100. * near_after / surfaces, 100. * gone / surfaces, far_hits, far_changed, added));
-  };
-  for (const Shot& shot : {Shot{.name = "waves", .kind = 3, .eye = {0.f, 10.f, 0.f}, .water = true},
-                           Shot{.name = "mirror floor and wall", .kind = 2, .eye = {0.f, 10.f, 0.f}, .roughness = 0.1f},
-                           Shot{.name = "eye 8 m", .roughness = 0.1f}, Shot{.name = "eye 8 m, roughness 0.4", .roughness = 0.4f}}) {
-    const Scene scene = MakeScene(shot);
-    NewFrame();
-    DrawReflections(scene, MakePass(scene, false), false);
-    Unbind();
-    for (const bool half_size : {false, true}) judge(scene, half_size, ours.Get(), false);
-    if (shot.kind == 3) judge(scene, false, either.Get(), true);
-  }
 }
 
 void TestChain() {
@@ -1283,7 +1216,6 @@ int main(int argc, char** argv) {
   }
   TestPyramid();
   TestMarch();
-  TestNear();
   TestChain();
   TestBlurs();
   TestLife();

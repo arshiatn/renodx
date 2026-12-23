@@ -6,7 +6,7 @@ usage: python -I reference.py <RTXPT's Rtxpt folder> <Donut's include folder> <o
 Patches, each found exactly once:
   the push constants a constant buffer (cs_5_0 has none); the one two-way choice as ?: (no HLSL 2021 there);
   the light at the hit: one read of the light texture in place of her lighting of the G-buffer;
-  no confidence where the hit's pixel is the sky (depth 0) [F9], and none under 2 pixels from the start (AMD's ffx_sssr.h:153-157);
+  no confidence where the hit's pixel is the sky (depth 0) [F9];
   hers_jitter alone: the projection's offset, which she leaves out, in her two projections (in two words she does not read);
   the blur: her cut of the light to 0 .. 1 is at least 0 alone [F4].
 """
@@ -65,7 +65,7 @@ blur = passes[blur_start:passes.index('#endif', blur_start)]
 march = once(march, r'ConstantBuffer<SSRPushConstants>\s*g_SSR\s*:[^;]*;', 'cbuffer push : register(b0) { SSRPushConstants g_SSR; };')
 march = once(march, r'select\((\w+ > 0), 1, 0\)', '(dir > 0 ? 1 : 0)')
 march = once(march, r'packedNormal = t_SSR_Normal\[hitPixel\];.*?reflectionColor = diffuse \+ specular;',
-             'reflectionColor = t_SSR_BaseColor[hitPixel].xyz;\nif (t_SSR_Depth[hitPixel] <= 0 || all(abs(rayDir2D * t) * float2(screenSize.xy) < 2)) confidence = 0;')
+             'reflectionColor = t_SSR_BaseColor[hitPixel].xyz;\nif (t_SSR_Depth[hitPixel] <= 0) confidence = 0;')
 blur = once(blur, r'ConstantBuffer<SSRBlurConstants>\s*g_SSRBlurConst\s*:[^;]*;', 'cbuffer push : register(b0) { SSRBlurConstants g_SSRBlurConst; };')
 blur = once(blur, r'saturate\(sample\.xyz\)', 'max(sample.xyz, 0)')
 
