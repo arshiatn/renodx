@@ -1770,6 +1770,7 @@
 - [x] 12-23 13:3x: R-2880: second wiring table: V-Sync with frame generation, 29 rows, none wrong in Attila; one for Divinity 2 waits for its build Owner: coord.
 - [x] 12-23 13:3x: R-2879: OC1 read too: the paths are right, two faults in what is learned from the screen (R-2886, R-2887) Owner: coord.
 - [x] 12-23 13:3x: R-2828: smoke shading needs R-2888's point 1 first; row text in smap design section 6 Owner: coord.
+- [x] 12-23 13:3x: R-2880: third wiring table: frame generation and Reflex, 72 rows, 3 small ones wrong (R-2889) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
