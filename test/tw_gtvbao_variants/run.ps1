@@ -4,15 +4,16 @@
 # ticket). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 # -Direction: tests.cpp --direction instead (the pass's surface direction against NVIDIA's own text; -Base isn't used).
+# -Radius: tests.cpp --radius instead (the radius past 100 m against Donut's line).
 # -OutDir: where the program is built and run. -Step build / run: one half (the build queue's part, the GPU lock's part).
-param([string]$Base = 'atn-mods', [string]$Png = '', [string]$Lock = '', [switch]$NoLock, [switch]$Direction, [string]$OutDir = '',
+param([string]$Base = 'atn-mods', [string]$Png = '', [string]$Lock = '', [switch]$NoLock, [switch]$Direction, [switch]$Radius, [string]$OutDir = '',
       [ValidateSet('both', 'build', 'run')][string]$Step = 'both')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_gtvbao_variants'
 # Test programs only in the maintainer's excluded folder.
 $testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_gtvbao_variants' }
-$mode = @(if ($Direction) { '--direction' })
+$mode = @(if ($Direction) { '--direction' } elseif ($Radius) { '--radius' })
 if ($Png -eq '') { $Png = Join-Path $testBuild 'png' }
 $baseCopies = Join-Path $testBuild 'base'
 New-Item -ItemType Directory -Force -Path $baseCopies | Out-Null
@@ -44,7 +45,7 @@ if ($NoLock) {
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
   # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_gtvbao_variants (GPU)' -Kind 'shared' -SettleS 0 -Lock $Lock
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_gtvbao_variants (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 3 -NeedRamGb 3 -Lock $Lock
 } else {
   "No $lockModule`: the GPU run without the lock."
 }
