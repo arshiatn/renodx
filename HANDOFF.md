@@ -1783,6 +1783,7 @@
 - [x] 12-23 13:4x: R-2843: SHaRC's fade rule stays off as NVIDIA ships it; a test part guards it; R-2872: the double builds and two small cures are on chi2_1223b; R-1596: the tool rule is written (N\chi2_test\group_census.py), to be placed Owner: coord.
 - [x] 12-23 13:4x: R-973: closed: Ray Reconstruction gets the sea's own depth on the campaign map; R-992: closed: no NaN and nothing infinite before the tone mapper in 14 recorded frames; R-965: one card run queued (how full the light cache's table gets) Owner: coord.
 - [x] 12-23 13:4x: R-2811: briefs cured (N\scene_forms_join_read2\cured): G2 first, G5b after step 5 of the memory order; R-2713: today a 12 GB card leaves out about 115,000 of 246,610 clusters in the stress battle; step 5 holds all of them Owner: coord.
+- [x] 12-23 13:4x: R-2797: briefs ready (N\grass_copy_join): the doubled back sides fall, about a third fewer clusters; R-2520: design whole (N\last_scene_rev3): two top levels as NVIDIA's FullSample, Remix's memory rule; two readers before K1 commit 2; R-2605: parked: the sun reads last frame's records as Remix does, no split needed Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
