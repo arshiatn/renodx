@@ -8347,8 +8347,8 @@ class RtScene12 {
             const auto sent = SentLights(shared, version);
             torches_real = ((sent.empty() ? shared.rt_light_kinds[0] : sent[0].kind) & dlaa_bridge::RT_LIGHT_REAL) != 0;
           }
-          pt_frame.history = history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
-                             && torches_real == std::exchange(pt_torches_real_, torches_real)
+          const bool torches_same = std::exchange(pt_torches_real_, torches_real) == torches_real;  // kept in every frame, whatever else says
+          pt_frame.history = torches_same && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
                              && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) == 0;
           pt_frame.game_motion = gi_motion != nullptr && bounce_motion_views_[0] == gi_motion;
           pt_frame.smoothed_set = pt_smoothed_set_;
