@@ -64,7 +64,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
 }
 #else
-#if defined(NRD_FINISH_REFLECT) || defined(NRD_FINISH_REFLECT_OCCLUSION)
+// CONTROL_REFLECT_OLD_FINISH (tests): NRD's light on them too, what an older frame left there.
+#if (defined(NRD_FINISH_REFLECT) && !defined(CONTROL_REFLECT_OLD_FINISH)) || defined(NRD_FINISH_REFLECT_OCCLUSION)
 #define NRD_FINISH_VIEW_Z  // the pixels left out are the front's: the sky, and those without a ray (their own values stay)
 #endif
 #if defined(NRD_FINISH_VIEW_Z)

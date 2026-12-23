@@ -86,6 +86,9 @@
 //    bent normal that lies over the plane, both worked out here in doubles (the bend by halving, not by its formula). A pixel
 //    whose material does not shine: light 0, share 1, REBLUR's distance -1. CONTROL CONTROL_REFLECT_LIMIT (no ray past roughness 0.75),
 //    CONTROL_REFLECT_FOLD (no bend, a draw under the plane folded up).
+// 16. The normals the denoiser gets (rt_reflect_normal.cs_6_5.hlsl) on part 15's ground: each pixel's, from its own eye direction, bent
+//    as part 15 bends it, within 2/1024, its alpha kept, also where the material does not shine. CONTROL
+//    CONTROL_REFLECT_NORMAL_SHINING (only where it shines), and the normals as they came (the pass left out).
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -1418,6 +1421,24 @@ int main(int argc, char** argv) {
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_FOLD"}, &reflect_fold));
       const auto mix = [](const Vec3& a, double x, const Vec3& b, double y) { return Vec3{a.x * x + b.x * y, a.y * x + b.y * y, a.z * x + b.z * y}; };
       const Vec3 up = {0.0, 1.0, 0.0};
+      // `normal` bent toward the plane's by halving until its mirror stands `clearance` over the plane [NV: dxvk-remix
+      // math.slangh:528-599: 0.01, or 0.98 of the eye's own height over it].
+      const auto bend = [&](const Vec3& normal, const Vec3& view) {
+        const double clearance = std::min(0.98 * view.y, 0.01);
+        const auto mirror_height = [&](const Vec3& n) { return 2.0 * Dot(n, view) * n.y - view.y; };
+        if (mirror_height(normal) >= clearance) return normal;
+        double least = 0.0;  // the normal's share against the plane's
+        double most = 1.0;
+        for (int step = 0; step < 60; ++step) {
+          const double half = 0.5 * (least + most);
+          ((mirror_height(Normalize(mix(up, 1.0 - half, normal, half))) >= clearance) ? least : most) = half;
+        }
+        return Normalize(mix(up, 1.0 - least, normal, least));
+      };
+      Pass normals_pass;
+      Pass normals_shining;
+      CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM"}, &normals_pass));
+      CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_NORMAL_SHINING"}, &normals_shining));
       for (const bool sideways : {false, true}) {
         // Away from the eye, or across the view; every fourth tile's material does not shine (alpha 1).
         std::vector<std::array<float, 4>> tilted(normals.size());
@@ -1435,20 +1456,7 @@ int main(int argc, char** argv) {
               }
             }
             const Vec3 view = mix(up, view_cosines[row], radial, -std::sqrt(1.0 - view_cosines[row] * view_cosines[row]));
-            // Bent toward the plane's normal by halving until its mirror stands `clearance` over the plane [NV: dxvk-remix
-            // math.slangh:528-599: 0.01, or 0.98 of the eye's own height over it].
-            const double clearance = std::min(0.98 * view.y, 0.01);
-            const auto mirror_height = [&](const Vec3& n) { return 2.0 * Dot(n, view) * n.y - view.y; };
-            Vec3 bent = normal;
-            if (mirror_height(normal) < clearance) {
-              double least = 0.0;
-              double most = std::tan(PI / 6.0);
-              for (int step = 0; step < 60; ++step) {
-                const double slope = 0.5 * (least + most);
-                ((mirror_height(Normalize(mix(up, 1.0, across, slope))) >= clearance) ? least : most) = slope;
-              }
-              bent = Normalize(mix(up, 1.0, across, least));
-            }
+            const Vec3 bent = bend(normal, view);
             const double n_dot_v = Dot(bent, view);
             const Vec3 x_axis = Normalize(mix(view, 1.0, bent, -n_dot_v));
             const Vec3 y_axis = Cross(bent, x_axis);
@@ -1525,6 +1533,47 @@ int main(int argc, char** argv) {
                       passed ? "PASS" : "FAIL", sideways ? "across the view" : "away from the eye", (arm.control != nullptr) ? ", CONTROL " : "", (arm.control != nullptr) ? arm.control : "",
                       holds ? "every cell within 4 standard errors + 0.002" : "NOT every cell within 4 standard errors + 0.002", worst, roughnesses[at[0]], view_cosines[at[1]],
                       cells[at[0]][at[1]].Mean(), share[at[0]][at[1]], dull_wrong);
+          if (!passed) ++failures;
+        }
+        // 16: what the pass leaves in the guides' normals; the normals as they came first (nullptr).
+        for (Pass* const pass : {static_cast<Pass*>(nullptr), &normals_pass, &normals_shining}) {
+          ComPtr<ID3D12Resource> written_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+          fill(written_texture.Get(), tilted.data(), 16);
+          CHECK(execute());
+          if (pass != nullptr) {
+            bind_pass(pass, {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"guide_normals_written", written_texture.Get()}});
+            set_uint(pass, "Settings", "width", WIDTH);
+            set_uint(pass, "Settings", "height", HEIGHT);
+            set_constant(pass, "Paths", "view_projection", from_above.data(), sizeof(from_above));
+            CHECK(dispatch(pass, WIDTH, HEIGHT));
+          }
+          const std::vector<uint8_t> written = read(written_texture.Get(), 16);
+          std::array<double, 2> worst = {};    // where the material shines, where not
+          std::array<size_t, 2> off = {};      // over 2/1024
+          std::array<size_t, 2> turned = {};   // of the pixels the bend moves
+          size_t alpha_wrong = 0;
+          for (uint32_t y = 0; y < HEIGHT; ++y) {
+            for (uint32_t x = 0; x < WIDTH; ++x) {
+              if (x % cell_width == 0 || x % cell_width == cell_width - 1 || y % cell_height == 0 || y % cell_height == cell_height - 1) continue;
+              if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
+              const size_t index = size_t{y} * WIDTH + x;
+              std::array<float, 4> got = {};
+              std::memcpy(got.data(), written.data() + (index * 16), 16);
+              const Vec3 normal = Normalize({tilted[index][0], tilted[index][1], tilted[index][2]});
+              const Vec3 expected = bend(normal, Normalize({camera.x - positions[index][0], camera.y - positions[index][1], camera.z - positions[index][2]}));
+              const double distance = std::max({std::abs(got[0] - expected.x), std::abs(got[1] - expected.y), std::abs(got[2] - expected.z)});
+              const size_t kind = dull(x, y) ? 1 : 0;
+              worst[kind] = std::max(worst[kind], std::isfinite(distance) ? distance : 1.0e9);
+              off[kind] += (distance <= 2.0 / 1024.0) ? 0 : 1;
+              turned[kind] += (Dot(normal, expected) < 0.9999) ? 1 : 0;
+              alpha_wrong += (got[3] != tilted[index][3]) ? 1 : 0;
+            }
+          }
+          const bool holds = off[0] == 0 && off[1] == 0 && alpha_wrong == 0;
+          const bool passed = holds == (pass == &normals_pass) && turned[0] > 1000 && turned[1] > 1000;
+          std::printf("%s 16 the denoiser's normals, %s%s: %zu / %zu pixels off (with / without shine; the bend moves %zu / %zu), worst %.6f / %.6f, %zu alphas changed\n", passed ? "PASS" : "FAIL",
+                      sideways ? "across the view" : "away from the eye",
+                      (pass == nullptr) ? ", CONTROL the pass left out" : ((pass == &normals_shining) ? ", CONTROL CONTROL_REFLECT_NORMAL_SHINING" : ""), off[0], off[1], turned[0], turned[1], worst[0], worst[1], alpha_wrong);
           if (!passed) ++failures;
         }
       }
