@@ -1,5 +1,8 @@
 // Rome Remastered's auto exposure (Feral's 6A1D2178, one thread over the 64-bin histogram of log luminance) against the
-// add-on's replacement (src/games/twromeremastered/shaders/autoexposure00_0x6A1D2178.cs_5_0.hlsl) on WARP until R-623.
+// add-on's replacement (src/games/twromeremastered/shaders/autoexposure00_0x6A1D2178.cs_5_0.hlsl) on the graphics
+// card. Both programs run as written: dcl_globalFlags' refactoringAllowed cleared (as R-626, test/tw_point_light), since
+// the driver may join or reorder the operations of one and not of the other (as shipped, the exposure is up to 11 ulp
+// apart on an RTX 5090).
 // 1. Off (Modded Auto Exposure 0, every Rendering Mode) and SDR with it on: the add-on's u2 equals the game's to the bit
 //    on random histograms (summing to the pixels the game counts), three constant sets and a first frame (u2.z 0) as well
 //    as a running one. CONTROL: a tenth of the middle bin's pixels a bin up changes the game's output.
@@ -30,6 +33,7 @@
 
 #include "../tw_device.hpp"
 
+#include "src/games/twattila/dxbc.hpp"
 #include "src/games/twromeremastered/shared.h"
 #undef SI
 #undef HDR
@@ -51,6 +55,16 @@ static ComPtr<ID3D11DeviceContext> context;
 static std::vector<uint8_t> ReadFile(const std::filesystem::path& path) {
   std::ifstream file(path, std::ios::binary);
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+// A shader's bytecode with refactoringAllowed (bit 11 of dcl_globalFlags) cleared.
+static std::vector<uint8_t> ReadAsWritten(const std::filesystem::path& path) {
+  const std::vector<uint8_t> bytes = ReadFile(path);
+  REQUIRE(!bytes.empty());
+  twattila::dxbc::Program program = twattila::dxbc::Read(bytes);
+  REQUIRE(program.tokens.size() >= 3 && (program.tokens[2] & 0x7FF) == twattila::dxbc::OP_DCL_GLOBAL_FLAGS);
+  program.tokens[2] &= ~(uint32_t{1} << 11);
+  return twattila::dxbc::Write(bytes, program);
 }
 
 struct Constants {
@@ -213,16 +227,18 @@ static bool Same(const std::array<float, 4>& a, const std::array<float, 4>& b) {
 
 int main(int argc, char** argv) {
   REQUIRE(argc == 3);
-  const auto game_bytes = ReadFile(argv[1]);
-  const auto addon_bytes = ReadFile(argv[2]);
-  REQUIRE(!game_bytes.empty() && !addon_bytes.empty());
-  // WARP until R-623: on the 5090 the add-on's 6A1D2178 is not the game's to the bit (off, mode 0: x 11 ulp, y 142).
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
+  const auto game_bytes = ReadAsWritten(argv[1]);
+  const auto addon_bytes = ReadAsWritten(argv[2]);
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
                                       nullptr, context.GetAddressOf())));
   ComPtr<ID3D11ComputeShader> game;
   ComPtr<ID3D11ComputeShader> addon;
   REQUIRE(SUCCEEDED(device->CreateComputeShader(game_bytes.data(), game_bytes.size(), nullptr, game.GetAddressOf())));
   REQUIRE(SUCCEEDED(device->CreateComputeShader(addon_bytes.data(), addon_bytes.size(), nullptr, addon.GetAddressOf())));
+  // What a player runs: the add-on's bytes as shipped. No bit bar (the driver joins their operations): the walk's own bar.
+  const auto shipped_bytes = ReadFile(argv[2]);
+  ComPtr<ID3D11ComputeShader> shipped;
+  REQUIRE(SUCCEEDED(device->CreateComputeShader(shipped_bytes.data(), shipped_bytes.size(), nullptr, shipped.GetAddressOf())));
 
   const std::array<Constants, 3> constant_sets = {
       MakeConstants(2.7725887f, -6.9314718f, 0.4f, 0.95f, 0.0166667f, 3.f, 1.5f, 11.f),
@@ -236,6 +252,7 @@ int main(int argc, char** argv) {
   int runs = 0;
   double worst_x = 0.0;
   double worst_z = 0.0;
+  double worst_shipped = 0.0;
   int control_moved = 0;
   int control_model = 0;
   for (int round = 0; round < 200; ++round) {
@@ -272,6 +289,7 @@ int main(int argc, char** argv) {
     // 2. The model.
     const Walk walk = Model(constants, histogram, INFINITY);
     worst_x = std::max(worst_x, std::abs(Exposure(walk.mean) / stock[0] - 1.0));
+    worst_shipped = std::max(worst_shipped, std::abs(Exposure(walk.mean) / Run(shipped.Get(), constants, histogram, previous, Injection(4.f, 0.f, 2.f))[0] - 1.0));
     if (previous[2] == 0.f) worst_z = std::max(worst_z, std::abs(walk.bright / stock[2] - 1.0));
     const Walk misread = Model(constants, histogram, INFINITY, false);
     if (std::abs(Exposure(misread.mean) / stock[0] - 1.0) > 1e-5) ++control_model;
@@ -280,6 +298,8 @@ int main(int argc, char** argv) {
               "middle bin a bin up: the game's output changed in %d of 200\n", runs, control_moved);
   REQUIRE(control_moved >= 190);
   REQUIRE(worst_x < 1e-5 && worst_z < 1e-5);
+  std::printf("   the add-on's bytes as shipped: x within %.2g of the walk\n", worst_shipped);
+  REQUIRE(worst_shipped < 1e-5);
   std::printf("2. the walk read from the assembly (double): x within %.2g, the first frame's z within %.2g of the game's; CONTROL "
               "the low share's bin whole: x off by more than 1e-5 in %d of 200\n", worst_x, worst_z, control_model);
   REQUIRE(control_model >= 100);

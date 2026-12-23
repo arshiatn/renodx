@@ -24,8 +24,8 @@ $mutants = @(
   @{ N = 2; Gate = 0; File = 'anti_aliasing.hpp'; What = 'any texture taken for the depth copy'
      Anchor = 'if (copy == nullptr || reinterpret_cast<uintptr_t>(copy) != internal::depth_copy.load(std::memory_order_relaxed)) return nullptr;'
      Edit = 'if (copy == nullptr || (reinterpret_cast<uintptr_t>(copy) != internal::depth_copy.load(std::memory_order_relaxed) && tw_host_mutant != 2)) return nullptr;' },
-  @{ N = 3; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the DI bit'; Anchor = '| (di_ask ? 2u : 0u))};'
-     Edit = '| ((di_ask && tw_host_mutant != 3) ? 2u : 0u))};' },
+  @{ N = 3; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the DI bit'; Anchor = '| (di_ask ? 2u : 0u) |'
+     Edit = '| ((di_ask && tw_host_mutant != 3) ? 2u : 0u) |' },
   @{ N = 4; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the ratio bit'; Anchor = 'std::bit_cast<float>((light_ratio ? 1u : 0u)'
      Edit = 'std::bit_cast<float>(((light_ratio && tw_host_mutant != 4) ? 1u : 0u)' },
   @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the trace request without the flag'; Anchor = '.di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)'
@@ -33,8 +33,8 @@ $mutants = @(
   @{ N = 6; Gate = 5; File = 'rt_core.hpp'; What = 'a refused trace counted as asked'; Anchor = 'runtime.di_frame = ((traced && di_ask) ?'
      Edit = 'runtime.di_frame = (((traced || tw_host_mutant == 6) && di_ask) ?' },
   @{ N = 7; Gate = 3; File = 'rt_core.hpp'; What = 'the later light draws of a refused frame bound'
-     Anchor = '|| internal::runtime.lights_back_frame == internal::runtime.frame) {'
-     Edit = '|| (internal::runtime.lights_back_frame == internal::runtime.frame && tw_host_mutant != 7)) {' },
+     Anchor = 'if (runtime.lights_back_frame == runtime.frame) return false;'
+     Edit = 'if (runtime.lights_back_frame == runtime.frame && tw_host_mutant != 7) return false;' },
   @{ N = 8; Gate = 4; File = 'rt_core.hpp'; What = 'the refused draw''s mask left bound'
      Anchor = "runtime.lights_back_frame = runtime.frame;`n    UnbindLocalLights(native);"
      Edit = "runtime.lights_back_frame = runtime.frame;`n    if (tw_host_mutant != 8) UnbindLocalLights(native);" },
@@ -88,7 +88,17 @@ $mutants = @(
   @{ N = 32; Gate = 15; File = 'rt_core.hpp'; What = 'an ask without a list'; Anchor = 'di_ask = !picked.empty();'; Edit = 'di_ask = !picked.empty() || tw_host_mutant == 32;' },
   @{ N = 33; Gate = 16; File = 'rt_scene.hpp'; What = 'both torch lights at once'
      Anchor = '!TorchDiOn(sliders, ray_reconstruction)'
-     Edit = '(tw_host_mutant == 33 || !TorchDiOn(sliders, ray_reconstruction))' }
+     Edit = '(tw_host_mutant == 33 || !TorchDiOn(sliders, ray_reconstruction))' },
+  @{ N = 34; Gate = 17; File = 'rt_core.hpp'; What = 'b9 without the whole list''s bit'; Anchor = '| (all_ask ? 4u : 0u))};'
+     Edit = '| ((all_ask && tw_host_mutant != 34) ? 4u : 0u))};' },
+  @{ N = 35; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not sent'; Anchor = 'native->UpdateSubresource(objects.light_table_buffer.Get(), 0, &box, words.data(), 0, 0);'
+     Edit = 'if (tw_host_mutant != 35) native->UpdateSubresource(objects.light_table_buffer.Get(), 0, &box, words.data(), 0, 0);' },
+  @{ N = 36; Gate = 17; File = 'rt_core.hpp'; What = 'the place table left bound'; Anchor = 'native->PSSetShaderResources(60, 1, &no_mask);'
+     Edit = 'if (tw_host_mutant != 36) native->PSSetShaderResources(60, 1, &no_mask);' },
+  @{ N = 37; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not bound'; Anchor = 'native->PSSetShaderResources(60, 1, &table);'
+     Edit = 'if (tw_host_mutant != 37) native->PSSetShaderResources(60, 1, &table);' },
+  @{ N = 38; Gate = 17; File = 'rt_core.hpp'; What = 'the bit without the list''s mapping'; Anchor = '&& dlaa_bridge::bridge.light_data != nullptr;'
+     Edit = '&& (dlaa_bridge::bridge.light_data != nullptr || tw_host_mutant == 38);' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
@@ -115,7 +125,6 @@ Set-Location -LiteralPath $testBuild
 if ($LASTEXITCODE -ne 0) { throw 'Torch DI host test compile failed' }
 if ($BuildOnly) { return }
 $record = $null
-$env:RENODX_TW_TEST_WARP = $null
 if (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_torch_di_host (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 3 -NeedRamGb 3

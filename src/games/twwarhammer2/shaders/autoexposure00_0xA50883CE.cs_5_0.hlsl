@@ -10,10 +10,9 @@
 // Off (or nothing at t1): the game's bits (test/tw_warhammer_shaders part 25, Warhammer II's run); the add-on runs the
 // game's own bytes then (R-642).
 //
-// RenoDX, Exposure Meter Fix (Experimental, off): the game's has no barrier after every thread's set of g_luma_stats, so where
-// a group runs as two waves (NVIDIA's 2 warps) a late set wipes the other's atomics and the sum changes run to run. Ours:
-// AUTO_EXPOSURE_METER_FIX, defined by ../autoexposure00_meter_fix (the add-on's shader in this one's place while the row
-// is on). Without it this file's code is the one above: a barrier in a branch, even skipped, changes how the race runs.
+// RenoDX, always here (Modded Auto Exposure and the Exposure Meter Fix): the game's has no barrier after every thread's set of g_luma_stats, so where
+// a group runs as two waves (NVIDIA's 2 warps) a late set wipes the other's atomics and the sum changes run to run. With it
+// they are the true ones, the same every run.
 
 cbuffer camera : register(b0)
 {
@@ -58,13 +57,11 @@ void main(uint3 vThreadID : SV_DispatchThreadID, uint3 vThreadIDInGroup : SV_Gro
 {
   float4 r0,r1,r2,r3,r4,r5;
 
-  // The game's: every thread sets them, no barrier before the atomics.
+  // The game's: every thread sets them. The barrier is ours (above).
   g_luma_stats[0] = 0xFFFFFFFFu;
   g_luma_stats[1] = 0u;
   g_luma_stats[2] = 0u;
-#ifdef AUTO_EXPOSURE_METER_FIX
   GroupMemoryBarrierWithGroupSync();
-#endif
   r0.xyzw = (int4)vThreadID.xyxy;
   r0.xyzw = float4(0.5,0.5,0.5,0.5) + r0.xyzw;
   r0.xyzw = float4(0.001953125,0.001953125,0.001953125,0.001953125) * r0.xyzw;

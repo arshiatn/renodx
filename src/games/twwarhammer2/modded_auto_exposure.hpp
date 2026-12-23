@@ -27,8 +27,7 @@
 // frame of a device). With the row on, the sum it still holds at the clear (last frame's) is copied into `sum` first, and
 // our compute_luma_stats (shaders/autoexposure00) reads it at t1 to cap the metered maximum.
 // Exposure Meter Fix (Experimental, off; Warhammer, Warhammer II, Pharaoh, Troy): the add-on's autoexposure00_meter_fix
-// (the luma statistics with a barrier after the groupshared set) in the game's place; a separate shader, since a skipped
-// barrier in ours would change how the race runs.
+// (the luma statistics with a barrier after the groupshared set) in the game's place. Modded Auto Exposure's has the barrier too.
 // With both rows off the game's own bytes run (R-642): our recompile of them met another minimum far more often on the
 // 5090 (test/tw_warhammer_shaders part 25). mods::shader gives a hash one runtime replacement, but the luma statistics have
 // two codes (ours and the fix), so both come through get_replacement_pipeline (LumaStatsPipeline) as add-on-owned shaders
@@ -42,6 +41,7 @@ struct LumaLastSum {
   ID3D11Device* device = nullptr;  // its buffer's (compared only)
   Microsoft::WRL::ComPtr<ID3D11Buffer> sum;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> game_view;  // the game's t1 while ours is bound (BindLastSum)
   bool logged = false;
 };
 static LumaLastSum luma_last_sum;
@@ -140,14 +140,20 @@ inline void OnClear(reshade::api::command_list* cmd_list) {
   }
 }
 
-// Around our compute_luma_stats (row on): last frame's sum bound at its t1 (nothing there in ATN's traces), unbound after.
+// Around our compute_luma_stats (row on): last frame's sum bound at its t1 (nothing there in ATN's traces), the game's own
+// put back after.
 inline void BindLastSum(reshade::api::command_list* cmd_list, bool bind) {
   auto* native = twattila::rt_scene::internal::NativeContext(cmd_list);
   if (native == nullptr) return;
   auto& state = internal::luma_last_sum;
-  const std::shared_lock lock(state.mutex);
-  ID3D11ShaderResourceView* view = bind ? state.view.Get() : nullptr;
-  native->CSSetShaderResources(1, 1, &view);  // t1: t_luma_last_sum
+  const std::unique_lock lock(state.mutex);
+  if (bind) {
+    native->CSGetShaderResources(1, 1, state.game_view.ReleaseAndGetAddressOf());
+    native->CSSetShaderResources(1, 1, state.view.GetAddressOf());  // t1: t_luma_last_sum
+  } else {
+    native->CSSetShaderResources(1, 1, state.game_view.GetAddressOf());
+    state.game_view.Reset();
+  }
 }
 
 // Their buffer's and shaders' device (nullptr: the addon's end, DetachAddon).
@@ -159,6 +165,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     const std::unique_lock lock(state.mutex);
     if (device == nullptr || state.device == native_device) {
       state.view.Reset();
+      state.game_view.Reset();
       state.sum.Reset();
       state.device = nullptr;
     }

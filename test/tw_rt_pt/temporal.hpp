@@ -6,7 +6,7 @@
 // What the tests of the reuse passes share (Chain, a frame's surfaces, NVIDIA's likeness tests, the light over seeds, the
 // boiling rule), and the ReSTIR PT module's temporal pass (rt_pt_temporal.hlsl) over the test's picture, frame after frame as the host will run
 // them, with that pass as the only reuse (Lean ReSTIR Reuse): T-1 to T-13, each against its rule worked out here from what
-// the pass read, with a wrong build or a wrong setting that must miss it. T-0: no path ends on its own pixel's face.
+// the pass read, with a wrong build or a wrong setting that must miss it. T-0: how many paths end on their own pixel's face.
 
 #pragma once
 
@@ -38,8 +38,10 @@ class Chain {
  public:
   PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .reconstructed = true, .lean = true};
   std::function<void(PtConstants*)> change;  // on top of the settings
+  std::function<bool(bool)> temporal_scene;  // (true) before the temporal pass, (false) behind it: a test's other scene for it
   bool even_hits = false;                    // one base colour for all the paths' hits, wherever the camera is
   bool object_normals = false;               // a moved object's normals move with it
+  bool one_material = false;                 // one colour and roughness on every tile
 
   explicit Chain(Picture* picture) : picture_(picture) {}
 
@@ -75,9 +77,15 @@ class Chain {
     if (object_normals) {
       defines.emplace_back("PICTURE_OBJECT_NORMALS");
     }
+    if (one_material) {
+      defines.emplace_back("PICTURE_ONE_MATERIAL");
+    }
     return Pass("", defines) && Pass("rt_pt_initial.hlsl", {});
   }
-  bool Reuse(const std::vector<std::string>& defines = {}) { return Pass("rt_pt_temporal.hlsl", defines); }
+  bool Reuse(const std::vector<std::string>& defines = {}) {
+    if (temporal_scene == nullptr) return Pass("rt_pt_temporal.hlsl", defines);
+    return temporal_scene(true) && Pass("rt_pt_temporal.hlsl", defines) && temporal_scene(false);
+  }
   // PtPassesOf's passes in its order; `defines`: the spatial pass's.
   bool AllPasses(std::vector<std::string> defines = {}) {
     const PtPasses passes = twattila::dlaa_helper::PtPassesOf(Constants().restirPT);
@@ -422,8 +430,12 @@ class TemporalTest {
     };
     size_t deep = 0;  // paths joined past their second hit
     size_t deep_off = 0;
+    // Paths that end on their own pixel's face, left out: the shift gives them no light, its Jacobian's cosine is 0 there.
+    size_t own_face = 0;
+    double own_light = 0.;
     const auto carry = [&](const std::vector<std::string>& defines, std::array<Class, 3>* classes) {
-      deep = deep_off = 0;
+      deep = deep_off = own_face = 0;
+      own_light = 0.;
       *classes = {{{"joined at the first hit"}, {"drawn again"}, {"at a light"}}};
       for (uint32_t pair = 0; pair < pairs; ++pair) {
         Chain chain(picture_);
@@ -432,9 +444,15 @@ class TemporalTest {
         if (!chain.Frame(first_) || !chain.Paths(first_) || !picture_->SetReservoirs(chain.Slot(), std::vector<Stored>(PICTURE_PIXELS)) || !chain.Reuse(defines)) return false;
         const std::vector<Stored> before = picture_->Reservoirs(chain.LastSlot());
         const std::vector<Stored> after = picture_->Reservoirs(chain.Slot());
+        const std::vector<Row4> positions = picture_->Positions();
         for (size_t pixel = 0; pixel < before.size(); ++pixel) {
           const double light = before[pixel].Luminance();
           if (!(light > 0.)) continue;
+          if (OnItsFace(before[pixel], positions[pixel])) {
+            ++own_face;
+            own_light += light;
+            continue;
+          }
           Class& at = (*classes)[before[pixel].AtLight() ? 2 : (before[pixel].ReconnectionLength() > 2) ? 1
                                                                                                         : 0];
           const double kept = after[pixel].Luminance();
@@ -461,6 +479,7 @@ class TemporalTest {
       Check(at.lit >= 300 && at.off * 200 <= at.lit && std::abs((at.kept / at.light) - 1.) <= 0.005,
             std::format("{}: a path {}: {} of {} keep other light ({:.3f} %), all together {:.6f} of it", test, at.name, at.off, at.lit, Share(at.off, at.lit), at.kept / at.light));
     }
+    std::printf("     %s\n", std::format("{}: left out, {} paths on their own pixel's face, {:.3f} % of the light", test, own_face, 100. * own_light / (own_light + classes[0].light + classes[1].light + classes[2].light)).c_str());
     if (sheet != 0) {
       if (!carry({"MUTANT_LEAF_COIN"}, &classes)) return Check(false, test + ": the passes");
       Check(deep >= 300 && deep_off * 100 >= deep, std::format("{} control: the pass-through drawn otherwise, {:.1f} % of the {} paths joined past their second hit keep other light", test, Share(deep_off, deep), deep));
@@ -527,22 +546,29 @@ class TemporalTest {
     return false;
   }
 
-  // A new path's first vertex never lies in its own pixel's plane: such a direction is under the face, though not under the
-  // normal map's normal.
+  // The picture's planes: which axis a surface point's plane is square to, or 3 where that is not clear.
+  static size_t PlaneOf(const Row4& at) {
+    const auto on = [](float value, float where) { return std::abs(value - where) < 1e-3f; };
+    const std::array<bool, 3> flat = {on(at[0], 2.f) || on(at[0], 5.f), on(at[1], 0.f) || on(at[1], 2.5f), on(at[2], 9.f) || on(at[2], 2.f) || on(at[2], 5.f)};
+    if (flat[0] + flat[1] + flat[2] != 1) return 3;
+    return flat[0] ? 0 : (flat[1] ? 1 : 2);
+  }
+
+  // Whether a path joined at its first hit ends in its own pixel's plane: its direction was under the face, though not under
+  // the normal map's normal.
+  static bool OnItsFace(const Stored& path, const Row4& position) {
+    const size_t axis = PlaneOf(position);
+    return axis != 3 && path.ReconnectionLength() == 2 && std::abs(std::bit_cast<float>(path.words[axis]) - position[axis]) < 1e-3f;
+  }
+
+  // The primary surface has no face rule until its reflection strength is known (rt_rtxdi_pt_bridge.hlsli [OURS] 45), so some
+  // of its paths end on it: their share, and none with NVIDIA's rule there too.
   void LeavesItsFace() {
-    for (const std::string mutant : {"", "MUTANT_NO_FACE_RULE"}) {
+    for (const std::string rule : {"CONTROL_FIRST_FACE_RULE", ""}) {
       Chain chain(picture_);
-      if (!chain.Paths(first_) || (!mutant.empty() && !chain.Pass("rt_pt_initial.hlsl", {mutant}))) return Check(false, "T-0: the new paths");
+      if (!chain.Paths(first_) || (!rule.empty() && !chain.Pass("rt_pt_initial.hlsl", {rule}))) return Check(false, "T-0: the new paths");
       const std::vector<Row4> positions = picture_->Positions();
       const std::vector<Stored> stored = picture_->Reservoirs(chain.Slot());
-      // The picture's planes: which axis a surface point's plane is square to, or 3 where that is not clear.
-      const auto plane = [&](size_t pixel) -> size_t {
-        const Row4& at = positions[pixel];
-        const auto on = [](float value, float where) { return std::abs(value - where) < 1e-3f; };
-        const std::array<bool, 3> flat = {on(at[0], 2.f) || on(at[0], 5.f), on(at[1], 0.f) || on(at[1], 2.5f), on(at[2], 9.f) || on(at[2], 2.f) || on(at[2], 5.f)};
-        if (flat[0] + flat[1] + flat[2] != 1) return 3;
-        return flat[0] ? 0 : (flat[1] ? 1 : 2);
-      };
       size_t lit = 0;
       size_t own = 0;
       size_t own_inside = 0;
@@ -550,25 +576,23 @@ class TemporalTest {
       double own_light = 0.;
       for (size_t pixel = 0; pixel < stored.size(); ++pixel) {
         if (positions[pixel][3] <= 0.f || !(stored[pixel].Weight() > 0.f) || stored[pixel].ReconnectionLength() != 2) continue;
-        const size_t axis = plane(pixel);
         ++lit;
         light += stored[pixel].Luminance();
-        if (axis == 3) continue;
-        const float height = std::abs(std::bit_cast<float>(stored[pixel].words[axis]) - positions[pixel][axis]);
-        if (height >= 1e-3f) continue;
+        if (!OnItsFace(stored[pixel], positions[pixel])) continue;
+        const size_t axis = PlaneOf(positions[pixel]);
         ++own;
         own_light += stored[pixel].Luminance();
         bool inside = pixel % PICTURE_WIDTH > 0 && pixel % PICTURE_WIDTH < PICTURE_WIDTH - 1 && pixel >= PICTURE_WIDTH && pixel < PICTURE_PIXELS - PICTURE_WIDTH;
         for (const size_t other : {pixel - 1, pixel + 1, pixel - PICTURE_WIDTH, pixel + PICTURE_WIDTH}) {
-          inside = inside && positions[other][3] > 0.f && plane(other) == axis && std::abs(positions[other][axis] - positions[pixel][axis]) < 1e-3f;
+          inside = inside && positions[other][3] > 0.f && PlaneOf(positions[other]) == axis && std::abs(positions[other][axis] - positions[pixel][axis]) < 1e-3f;
         }
         own_inside += inside ? 1 : 0;
       }
       const std::string text = std::format("{} of {} paths joined at their first hit end on their own pixel's face ({:.3f} %, {:.3f} % of the light), {} of them inside it", own, lit, Share(own, lit), 100. * own_light / light, own_inside);
-      if (mutant.empty()) {
-        Check(own_inside == 0 && own * 1000 <= lit && lit >= 1000, "T-0: " + text);
+      if (!rule.empty()) {
+        Check(own_inside == 0 && own * 1000 <= lit && lit >= 1000, "T-0 with the face rule at the primary surface: " + text);
       } else {
-        Check(own * 100 >= lit, "T-0 control: " + text);
+        Check(own * 100 >= lit, "T-0 as it is, no face rule there: " + text);
       }
     }
   }

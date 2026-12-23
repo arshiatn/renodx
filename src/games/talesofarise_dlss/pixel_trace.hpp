@@ -612,7 +612,6 @@ inline void Stop() {
   state.latest.clear();
 }
 
-// At each Present (before it): starts a requested trace for the next frame, or ends the running one and saves it.
 // The row of a settings page (CUSTOM): position, button and status; its marker only while it is open. `position` in % of
 // the screen's width and height.
 inline bool DrawRow(std::array<float, 2>* position, const std::string& hint) {

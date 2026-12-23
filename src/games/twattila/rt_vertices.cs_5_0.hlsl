@@ -10,10 +10,16 @@ Buffer<float4> captured : register(t0);
 Buffer<float2> captured_uv : register(t1);
 RWTexture2D<float4> vertices : register(u0);
 #if defined(RT_VERTICES_UV_SCALES)
-// rt_core Host::mask_uv_scales: the frame's masks read at the UV times a material register, by first vertex (first vertex,
-// vertices, the register's components for u and v), and each one's register as its draw had it.
+// rt_core Host::mask_uv_scales: the frame's masks read at a moved UV, by first vertex (Runtime::UvScale), and each one's constants
+// as its draw had them.
 Buffer<uint4> uv_scale_ranges : register(t2);
-Buffer<float4> uv_scales : register(t3);
+Buffer<uint4> uv_scales : register(t3);
+#include "./rt_steps.hlsli"
+static const uint RANGE_TEXELS = 1u + MAX_STEPS / 2u;
+#endif
+#if defined(RT_VERTICES_WORLD_UV)
+// rt_core Host::unreal: the same of the still copies of the world part whose masks are read, their UV streamed beside them.
+Buffer<uint4> world_uv_ranges : register(t4);
 #endif
 
 cbuffer rt_vertices : register(b0)
@@ -21,32 +27,50 @@ cbuffer rt_vertices : register(b0)
   uint4 rt_vertices;  // x the vertices, y the texture's width, z 1: clip-space positions (the game's own shaders)
   float4 inverse_view_projection[4];  // their camera's (rows acting on column vectors)
 #if defined(RT_VERTICES_WORLD_AFTER) || defined(RT_VERTICES_UV_SCALES)
-  uint4 rt_vertices_world;  // x where the world-space part lies in the captured buffer; y the scaled masks (RT_VERTICES_UV_SCALES)
+  // x where the world-space part lies in the captured buffer; y the clip-space part's masks at a moved UV, w the last constants' place
+  // (RT_VERTICES_UV_SCALES); z the world part's masks (RT_VERTICES_WORLD_UV)
+  uint4 rt_vertices_world;
 #endif
 }
 
-// Captured vertex `id`'s UV (a clip-space capture's foliage); with RT_VERTICES_UV_SCALES times its draw's register where it is
-// a scaled mask's.
-float2 CapturedUv(uint id)
-{
-  float2 uv = captured_uv[id];
 #if defined(RT_VERTICES_UV_SCALES)
+// `uv` moved as the pixel shader of captured vertex `id`'s draw does (MaskTransform: its steps, then its matrix), by the first `count`
+// of `ranges`; their constants lie in uv_scales in their order from its start, or down from the last place. False: in none of them.
+bool MoveUv(Buffer<uint4> ranges, uint count, bool from_last, uint id, inout float2 uv)
+{
   uint low = 0u;
-  uint high = rt_vertices_world.y;
+  uint high = count;
   [loop]
   while (low < high) {
     const uint middle = (low + high) / 2u;
-    if (uv_scale_ranges[middle].x <= id) {
+    if (ranges[middle * RANGE_TEXELS].x <= id) {
       low = middle + 1u;
     } else {
       high = middle;
     }
   }
-  if (low != 0u) {
-    const uint4 range = uv_scale_ranges[low - 1u];
-    const float4 scale = uv_scales[low - 1u];
-    if (id - range.x < range.y) uv *= float2(scale[range.z], scale[range.w]);
+  if (low == 0u) return false;
+  const uint index = low - 1u;
+  const uint first = index * RANGE_TEXELS;
+  const uint4 range = ranges[first];  // first vertex, vertices, the matrix (from bit 24 on: the steps, none: the UV as it is)
+  if (id - range.x >= range.y) return false;
+  if ((range.z >> 24u) != 0u) {
+    float values[MAX_STEPS];
+    TakeSteps(ranges, first + 1u, range.z >> 24u, uv_scales, (from_last ? (rt_vertices_world.w - index) : index) * MAX_REGISTERS, values);
+    const uint3 u = (range.zzz >> uint3(0u, 8u, 16u)) & 0xFFu;
+    const uint3 v = (range.www >> uint3(0u, 8u, 16u)) & 0xFFu;
+    uv = float2(values[u.x] * uv.x + values[u.y] * uv.y + values[u.z], values[v.x] * uv.x + values[v.y] * uv.y + values[v.z]);
   }
+  return true;
+}
+#endif
+
+// Captured vertex `id`'s UV (a clip-space capture's foliage); with RT_VERTICES_UV_SCALES moved as its draw's pixel shader does.
+float2 CapturedUv(uint id)
+{
+  float2 uv = captured_uv[id];
+#if defined(RT_VERTICES_UV_SCALES)
+  MoveUv(uv_scale_ranges, rt_vertices_world.y, false, id, uv);
 #endif
   return uv;
 }
@@ -82,5 +106,13 @@ void main(uint3 dispatch_id : SV_DispatchThreadID)
     position = float4(world.xyz / world.w, asfloat(f32tof16(uv.x) | (f32tof16(uv.y) << 16)));
 #endif
   }
+#if defined(RT_VERTICES_WORLD_UV)
+  else if (rt_vertices.z != 0u) {
+    float2 uv = captured_uv[id - rt_vertices.w + rt_vertices_world.x];
+    if (MoveUv(world_uv_ranges, rt_vertices_world.z, true, id, uv)) {
+      position.w = asfloat(f32tof16(uv.x) | (f32tof16(uv.y) << 16));
+    }
+  }
+#endif
   vertices[uint2(id % rt_vertices.y, id / rt_vertices.y)] = float4(all(isfinite(position.xyz)) ? position.xyz : asfloat(0x7FC00000u).xxx, position.w);
 }

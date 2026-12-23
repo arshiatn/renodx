@@ -17,7 +17,7 @@
 // - every call reaches the game's functions with its arguments, and the hooks change no byte of the game's memory nor
 //   a register of the rigid model add; its rigid parts are keyed like the skinned ones (a crew's two of one mesh are
 //   parts 0 and 1), but for a class that changes the rows, a part outside a submit and the parts' group out;
-// - the key on the CPU is the key in the shader: 100 % of 100,000 rows, -0 and denormals among them (WARP, in software).
+// - the key on the CPU is the key in the shader: 100 % of 100,000 rows, -0 and denormals among them (on the graphics card).
 // Controls, each must fail: the index shifted by one; the part counted per add; a table read without its stamp; the
 // movement read from the game's record (the form before this round); a hand-over that waits for the main view.
 // soldier_id_test.exe; exit code = failures. `-log` keeps the test arm's file (for the log's checker). `-bench` times the
@@ -49,6 +49,7 @@
 #include <thread>
 #include <vector>
 
+#include "../../../../../test/tw_device.hpp"
 #include "../hooks.hpp"
 #include "fake_loader.hpp"
 
@@ -605,7 +606,7 @@ std::vector<uint8_t> GameMemory() {
   return bytes;
 }
 
-// T-KEY: soldier_key.h compiled as a shader, on WARP: the keys of 100,000 rows and the look-up in a table of `who`s.
+// T-KEY: soldier_key.h compiled as a shader, on the graphics card: the keys of 100,000 rows and the look-up in a table of `who`s.
 void RunShaderChecks() {
   constexpr uint32_t ROWS = 100000;
   const std::filesystem::path header = std::filesystem::path(__FILE__).parent_path().parent_path() / "soldier_key.h";
@@ -695,11 +696,11 @@ float4 main(float4 x : X, float4 y : Y, float4 z : Z) : SV_Position {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   ComPtr<ID3D11ComputeShader> compute_shader;
-  const bool made = SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+  const bool made = SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                                 &device, nullptr, &context))
                     && SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
                                                              &compute_shader));
-  Expect(made, "a WARP device and the key shader");
+  Expect(made, "the graphics card's device and the key shader");
   if (!made) return;
   const auto structured = [&](const void* data, uint32_t stride, uint32_t count, uint32_t bind, D3D11_USAGE usage,
                               uint32_t access) {
@@ -969,7 +970,7 @@ int wmain(int argc, wchar_t** argv) {
                   && soldier_id::Unpack(soldier_id::Pack({.number = 7, .tag = 1, .slots = 1u << 19, .gap = true})).slots
                          == 1u << 19
                   && !soldier_id::Unpack(soldier_id::Pack({.number = 7, .tag = soldier_id::TAG_MASK, .slots = 1u << 19})).gap);
-    Expect(ROW_SOLDIER_ID == 24 && ROW_COUNT == 28 && std::wstring_view(ROW_INI_KEYS[ROW_SOLDIER_ID]) == L"SoldierId"
+    Expect(ROW_SOLDIER_ID == 24 && ROW_COUNT == 29 && std::wstring_view(ROW_INI_KEYS[ROW_SOLDIER_ID]) == L"SoldierId"
                && (ROWS_OFF_BY_DEFAULT & RowBit(ROW_SOLDIER_ID)) != 0 && SITES[LABEL_SOLDIER_SUBMIT_ENTRY].address == 0xa56ad0
                && SITES[LABEL_SKINNED_ADD_ENTRY].address == 0x34185f0
                && SITES[LABEL_SKINNED_ADD_ENTRY].group == LABEL_SOLDIER_SUBMIT_ENTRY

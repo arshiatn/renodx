@@ -2,7 +2,7 @@
 # given as the first argument). It is not a CMake target (the repository's targets are addons); ship it next to the addon
 # with nvngx_dlss.dll (and nvngx_dlssd.dll for Ray Reconstruction; for frame generation Streamline's sl.interposer.dll,
 # sl.common.dll, sl.dlss_g.dll, sl.reflex.dll, sl.pcl.dll and nvngx_dlssg.dll; for DXR 1.2 the Agility SDK's
-# D3D12\D3D12Core.dll; for FSR amd_fidelityfx_loader_dx12.dll, amd_fidelityfx_upscaler_dx12.dll and amd_fidelityfx_framegeneration_dx12.dll; for XeSS libxess.dll, libxess_fg.dll and libxell.dll). The ray tracing shaders (rt_*.cs_6_5.hlsl; rt_trace also for shader model 6.9 with opacity
+# D3D12\D3D12Core.dll; for FSR amd_fidelityfx_loader_dx12.dll, amd_fidelityfx_upscaler_dx12.dll, amd_fidelityfx_framegeneration_dx12.dll and amd_fidelityfx_denoiser_dx12.dll; for XeSS libxess.dll, libxess_fg.dll and libxell.dll). The ray tracing shaders (rt_*.cs_6_5.hlsl; rt_trace also for shader model 6.9 with opacity
 # micromaps) are compiled with bin\dxc.exe (DXC 1.9.2609.5, Microsoft's v1.9.2609 release: its dxc.exe, dxcompiler.dll
 # and dxil.dll) into headers in that folder.
 $root = Resolve-Path "$PSScriptRoot\..\..\..\.."
@@ -55,7 +55,7 @@ if ($rtxdi_found) { "RTXDI b67f61cd: found ($rtxdi)" } else { $sdk_missing += "R
 $regir = if ($rtxdi_found) { @('-D', 'PATH_REGIR', '-I', "$rtxdi\Include") } else { @() }
 # The .cpp files relative to the tree, as main.cpp below (the exe's anonymous namespaces).
 $rtxdi_source = "$($rtxdi.Substring("$root".Length + 1))\Source"
-$regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi_source\ReGIR.cpp", "$rtxdi_source\RISBufferSegmentAllocator.cpp", "$rtxdi_source\RtxdiUtils.cpp", "$rtxdi_source\ReSTIRGI.cpp") } else { @() }
+$regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi_source\ReGIR.cpp", "$rtxdi_source\RISBufferSegmentAllocator.cpp", "$rtxdi_source\RtxdiUtils.cpp", "$rtxdi_source\ReSTIRGI.cpp", "$rtxdi_source\ReSTIRPT.cpp") } else { @() }
 # The 32-bit motion's copy into R32G32_FLOAT (motion_xy.hpp): DXIL for the D3D12 consumers, DXBC (bin\fxc.exe) for DLSS's
 # D3D11 device.
 Dxc -nologo -T cs_6_0 -E main -O3 -D MOTION_XY_ROOT -Fh "$out\motion_xy.h" -Vn MOTION_XY "$PSScriptRoot\motion_xy.hlsl"
@@ -67,6 +67,15 @@ Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_trace_omm.h"
 # own, so rt_trace stays the open share to the byte (Faster AO, and older add-ons without the bit).
 Dxc -nologo -T cs_6_5 -E main -O3 -D NRD_AO_HIT_DISTANCE -Fh "$out\rt_trace_ao_hit.h" -Vn RT_TRACE_AO_HIT "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -D NRD_AO_HIT_DISTANCE -Fh "$out\rt_trace_ao_hit_omm.h" -Vn RT_TRACE_AO_HIT_OMM "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
+# The same with white noise, for AMD FSR Ray Regeneration (R-2413; its guide asks for it), and that route's own passes.
+Dxc -nologo -T cs_6_5 -E main -O3 -D NRD_AO_HIT_DISTANCE -D WHITE_NOISE_SITES -Fh "$out\rt_trace_ao_hit_white.h" -Vn RT_TRACE_AO_HIT_WHITE "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -D NRD_AO_HIT_DISTANCE -D WHITE_NOISE_SITES -Fh "$out\rt_trace_ao_hit_white_omm.h" -Vn RT_TRACE_AO_HIT_WHITE_OMM "$PSScriptRoot\rt_trace.cs_6_5.hlsl"
+foreach ($pass in 'pack', 'finish') {
+  foreach ($place in 'trace', 'bounce', 'reflect', 'torches') {
+    Dxc -nologo -T cs_6_5 -E main -O3 -D "RRG_$($place.ToUpper())" -Fh "$out\rt_rrg_${pass}_$place.h" -Vn "RT_RRG_$($pass.ToUpper())_$($place.ToUpper())" "$PSScriptRoot\rt_rrg_$pass.hlsl"
+  }
+}
+Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_rrg_check.h" -Vn RT_RRG_CHECK "$PSScriptRoot\rt_rrg_check.hlsl"
 # RT AO at Half Resolution (NVIDIA) (R-1994; dlaa_bridge.h RT_SCENE_AO_HALF): RTXPT's three passes, the trace with its OMM
 # twin. Plain .hlsl files: the add-on's CMake glob builds every *.cs_6_5.hlsl here (rt_ao_filter needs a define).
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_ao_half.h" -Vn RT_AO_HALF "$PSScriptRoot\rt_ao_half.hlsl"
@@ -79,6 +88,8 @@ Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_fog.h" -Vn RT_FOG "$PSScriptRoot\
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_fog_omm.h" -Vn RT_FOG_OMM "$PSScriptRoot\rt_fog.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_bounce.h" -Vn RT_BOUNCE "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_omm.h" -Vn RT_BOUNCE_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 -D CONTROL_NRD_HIT_UNCLAMPED -Fh "$out\rt_bounce_far.h" -Vn RT_BOUNCE_FAR "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_9 -E main -O3 -D CONTROL_NRD_HIT_UNCLAMPED -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_far_omm.h" -Vn RT_BOUNCE_FAR_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_path.h" -Vn RT_PATH "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 @regir -D OPACITY_MICROMAPS -Fh "$out\rt_path_omm.h" -Vn RT_PATH_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT -Fh "$out\rt_reflect.h" -Vn RT_REFLECT "$PSScriptRoot\rt_path.cs_6_5.hlsl"
@@ -183,6 +194,22 @@ if ($rtxdi_found) {
     Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\$($pt[0])_omm.h" -Vn "$($pt[0].ToUpper())_OMM" "$PSScriptRoot\rt_pt_primary.cs_6_5.hlsl"
   }
 }
+# The unified mode's ReSTIR PT module (R-1865): its passes as rt_pt_host.hpp PtPassesOf names them, those that trace rays with
+# their OMM twin. PT_MATCHED: Matched ReSTIR Neighbours' choice and the spatial pass that reads it. The spatial pass's test arm
+# is PT_NEIGHBOURS_BY_HISTORY=0 (rt_pt_spatial.hlsl). uint16_t in the bridge's lobes: 16-bit types.
+$module_passes = @(@('rt_pt_initial', '', 'rt_pt_initial', $true), @('rt_pt_temporal', '', 'rt_pt_temporal', $true), @('rt_pt_spatial', '', 'rt_pt_spatial', $true),
+                   @('rt_pt_spatial', 'PT_MATCHED', 'rt_pt_spatial_matched', $true), @('rt_pt_select', 'PT_MATCHED', 'rt_pt_select', $false),
+                   @('rt_pt_dupmap', '', 'rt_pt_dupmap', $false), @('rt_pt_dupmap_smooth', '', 'rt_pt_dupmap_smooth', $false), @('rt_pt_final', '', 'rt_pt_final', $false))
+foreach ($module in $module_passes) { Remove-Item "$out\$($module[2]).h", "$out\$($module[2])_omm.h" -ErrorAction SilentlyContinue }
+if ($rtxdi_found) {
+  foreach ($module in $module_passes) {
+    $defines = $module[1].Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
+    Dxc -nologo -T cs_6_5 -E main -O3 -enable-16bit-types @regir -D UNIFIED_PT @defines -Fh "$out\$($module[2]).h" -Vn $module[2].ToUpper() "$PSScriptRoot\$($module[0]).hlsl"
+    if ($module[3]) {
+      Dxc -nologo -T cs_6_9 -E main -O3 -enable-16bit-types @regir -D UNIFIED_PT @defines -D OPACITY_MICROMAPS -Fh "$out\$($module[2])_omm.h" -Vn "$($module[2].ToUpper())_OMM" "$PSScriptRoot\$($module[0]).hlsl"
+    }
+  }
+}
 # RENODX_TW_REFERENCE_BUILD set: the reference build's passes too (rt_reference.hlsli, tests only; a player's helper has none).
 $reference_passes = @('accumulate', 'census', 'digest', 'group', 'paths', 'reflect', 'state')
 foreach ($pass in $reference_passes) { Remove-Item "$out\rt_reference_$pass.h" -ErrorAction SilentlyContinue }
@@ -198,13 +225,16 @@ if ($env:RENODX_TW_REFERENCE_BUILD) {
   }
 }
 # RENODX_TW_RECORDER_BUILD set: the bridge recorder and its player too (rt_d3d12.hpp RENODX_RECORDER, tests only; a released helper has none).
-Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_compact_drop.h" -ErrorAction SilentlyContinue
 $recorder_include = @()
 if ($env:RENODX_TW_RECORDER_BUILD) {
   Set-Content -Path "$out\rt_recorder_build.h" -Value '#pragma once' -Encoding ascii
   # The resident's (rt_serve.h): its burn and moments passes, nlohmann's JSON for its control files.
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_burn.h" -Vn RT_BURN "$PSScriptRoot\rt_burn.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_moments.h" -Vn RT_MOMENTS "$PSScriptRoot\rt_moments.hlsl"
+  # The drop tool (RENODX_TW_REF_DROP): its pass, and the compact draws' with its distance.
+  Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_drop.h" -Vn RT_DROP "$PSScriptRoot\rt_drop.cs_6_5.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 -D SCENE_DROP -Fh "$out\rt_compact_drop.h" -Vn RT_COMPACT_DROP "$PSScriptRoot\rt_compact.cs_6_5.hlsl"
   $recorder_include = @("-imsvc$root\external\json\single_include")
 }
 Dxc -nologo -T cs_6_0 -E main -O3 -Fh "$out\fg_ui.h" -Vn FG_UI "$PSScriptRoot\fg_ui.cs_6_0.hlsl"
@@ -271,10 +301,10 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
   $sdk_missing += "SHaRC 1.8.3 4e21b585 ($sharc)"
 }
 # RTXDI's builds (old outputs removed first): ReSTIR GI's boiling filter (REUSE_BOIL, rt_path.hlsli BoilTexel) and
-# Torch Light in Path-Traced GI's ReGIR build (rt_light_pdf, its LIGHT_POWER_TILES build, rt_regir_presample), rt_lights'
+# Torch Light in Path-Traced GI's ReGIR build (rt_light_pdf, its LIGHT_POWER_MIPS and LIGHT_POWER_TILES builds, rt_regir_presample), rt_lights'
 # twins with its T1 (TORCH_IRRADIANCE) and rt_sharc_update's with its T2 (PATH_REGIR: in rt_sharc_update it took local
 # memory from every SHaRC update).
-Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_tiles.h", "$out\rt_regir_presample.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_*.h", "$out\rt_regir_presample.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE_BOIL -Fh "$out\rt_reuse_boil.h" -Vn RT_REUSE_BOIL "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   # ReSTIR GI in RTXDI's own form (rt_gi_bridge.hlsli): its temporal and spatial passes trace nothing (no micromap twin) but for
@@ -288,6 +318,8 @@ if ($rtxdi_found) {
     Dxc -nologo -T cs_6_9 -E main -O3 -I "$rtxdi\Include" -D GI_BIAS_RAYTRACED -D OPACITY_MICROMAPS -Fh "$out\rt_gi_${pass}_raytraced_omm.h" -Vn "RT_GI_$($pass.ToUpper())_RAYTRACED_OMM" "$PSScriptRoot\rt_gi_$pass.hlsl"
   }
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_light_pdf.h" -Vn RT_LIGHT_PDF "$PSScriptRoot\rt_light_pdf.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_POWER_MIPS=0 -Fh "$out\rt_light_power_mips.h" -Vn RT_LIGHT_POWER_MIPS "$PSScriptRoot\rt_light_pdf.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_POWER_MIPS=5 -Fh "$out\rt_light_power_mips_5.h" -Vn RT_LIGHT_POWER_MIPS_5 "$PSScriptRoot\rt_light_pdf.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_POWER_TILES -Fh "$out\rt_light_power_tiles.h" -Vn RT_LIGHT_POWER_TILES "$PSScriptRoot\rt_light_pdf.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_regir_presample.h" -Vn RT_REGIR_PRESAMPLE "$PSScriptRoot\rt_regir_presample.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D TORCH_IRRADIANCE -Fh "$out\rt_lights_torch.h" -Vn RT_LIGHTS_TORCH "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
@@ -384,6 +416,8 @@ foreach ($shader in @(@('rt_soft', 'RT_SOFT'), @('rt_scene_data', 'RT_SCENE_DATA
                       @('rt_omm_uvs', 'RT_OMM_UVS'), @('rt_sway', 'RT_SWAY'), @('rt_probe', 'RT_PROBE'))) {
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
 }
+# A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
+Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_tlas_instances.h" -Vn RT_TLAS_INSTANCES "$PSScriptRoot\rt_tlas_instances.hlsl"
 foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve', 'RT_CACHE_RESOLVE'), @('rt_reflect_filter', 'RT_REFLECT_FILTER'))) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
 }
@@ -436,16 +470,16 @@ if (Test-Path "$aftermath\include\GFSDK_Aftermath.h") {
 }
 # AMD's FSR SDK (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK: tag v2.4.0) when it sits in build\downloads\fsr\extracted:
 # loaded at run time, its DLLs next to the helper (else the build fails). Its Kits\FidelityFX\docs\license.md
-# names the files under MIT (its notice ships with them), among them the signedbin DLLs used here and the api, upscalers and
-# framegeneration include headers; the files it does not name are under AMD's binary-only licence (no reverse engineering).
+# names the files under MIT (its notice ships with them), among them the signedbin DLLs used here and the api, upscalers,
+# framegeneration and denoisers include headers; the files it does not name are under AMD's binary-only licence (no reverse engineering).
 $fsr = Join-Path $root "build\downloads\fsr\extracted\FidelityFX-SDK-2.4.0\Kits\FidelityFX"
 $fsr_include = @()
-$fsr_dlls = 'loader', 'upscaler', 'framegeneration' | ForEach-Object { "$fsr\signedbin\amd_fidelityfx_$($_)_dx12.dll" }
-if ((Test-Path "$fsr\api\include\ffx_api.h") -and ((Test-Path $fsr_dlls) -notcontains $false)) {
-  $fsr_include = @("-imsvc$fsr\api\include", "-imsvc$fsr\upscalers\include", "-imsvc$fsr\framegeneration\include")
+$fsr_dlls = 'loader', 'upscaler', 'framegeneration', 'denoiser' | ForEach-Object { "$fsr\signedbin\amd_fidelityfx_$($_)_dx12.dll" }
+if ((Test-Path "$fsr\api\include\ffx_api.h") -and (Test-Path "$fsr\denoisers\include\ffx_denoiser.h") -and ((Test-Path $fsr_dlls) -notcontains $false)) {
+  $fsr_include = @("-imsvc$fsr\api\include", "-imsvc$fsr\upscalers\include", "-imsvc$fsr\framegeneration\include", "-imsvc$fsr\denoisers\include")
   Copy-Item $fsr_dlls $out -Force -ErrorAction Stop
 } else {
-  $sdk_missing += "FSR SDK 2.4.0, ffx_api.h and its three signedbin DLLs ($fsr)"
+  $sdk_missing += "FSR SDK 2.4.0, ffx_api.h, ffx_denoiser.h and its four signedbin DLLs ($fsr)"
 }
 # Intel's XeSS SDK (Intel Simplified Software License, github.com/intel/xess: its 3.0.2 release) when it sits in
 # build\downloads\xess\extracted: loaded at run time, its libxess.dll, libxess_fg.dll and libxell.dll next to the helper

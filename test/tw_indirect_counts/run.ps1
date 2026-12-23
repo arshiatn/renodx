@@ -1,11 +1,11 @@
 # Warhammer III's GPU-culled grass numbers for the rays on the GPU (tests.cpp): CaptureIndirect with Grass Without Waiting off
 # (this frame's numbers, a waiting read) and on (an earlier frame's, no wait). rt_core.hpp includes the addons' embedded
 # shaders: build renodx-twattila.addon32 in build32 first (build32\twattila.include; amd64: build\twattila.include). Run as x86 and amd64.
-# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
+# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
+# -NoLock: the caller already holds the GPU lock.
 # -OutDir: where the test program is built and run (test programs only in the maintainer's excluded folder: testbin by
 # default).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Lock = '', [switch]$NoLock,
       [string]$OutDir = (Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_indirect_counts_$Architecture"))
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -22,11 +22,7 @@ $detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
 if ($LASTEXITCODE -ne 0) { throw 'Indirect counts test compile failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -40,5 +36,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Indirect counts test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

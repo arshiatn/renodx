@@ -18,6 +18,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
+#include "../../../../test/tw_device.hpp"
 #include "../../talesofarise_dlss/performance.hpp"
 
 namespace {
@@ -61,7 +62,7 @@ int main() {
 
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> immediate;
-    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+    check(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                             device.GetAddressOf(), nullptr, immediate.GetAddressOf()));
     ComPtr<ID3D11DeviceContext> deferred;
     check(device->CreateDeferredContext(0, deferred.GetAddressOf()));
@@ -114,7 +115,7 @@ int main() {
       target->End(immediate.Get());
     };
     const auto drain = [&](Performance* target) {
-      // Only the fixture submits queued WARP work. Production Poll never flushes
+      // Only the fixture submits queued work. Production Poll never flushes
       // or waits; every invocation below still returns on not-ready query data.
       immediate->Flush();
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -122,7 +123,7 @@ int main() {
         target->Poll(immediate.Get());
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       }
-      expect(target->Snapshot().pending == 0, "WARP query completion bounded to ten seconds");
+      expect(target->Snapshot().pending == 0, "query completion bounded to ten seconds");
     };
     capture(&performance);
     expect(performance.Snapshot().pending == 1 && performance.Snapshot().available, "real query enqueued");
@@ -192,7 +193,7 @@ int main() {
 
     ComPtr<ID3D11Device> other_device;
     ComPtr<ID3D11DeviceContext> other_context;
-    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+    check(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                             other_device.GetAddressOf(), nullptr, other_context.GetAddressOf()));
     const auto before_wrong_poll = assigned.Snapshot();
     assigned.Poll(other_context.Get());
@@ -203,7 +204,7 @@ int main() {
     assigned.End(nullptr);
     other_context->Flush();
 
-    std::cout << "PASS: deterministic GPU/CPU averages; malformed/disjoint samples; WARP query execution; "
+    std::cout << "PASS: deterministic GPU/CPU averages; malformed/disjoint samples; query execution; "
                  "eight-slot pressure; partial/overmarked/wrong-context/abandoned captures; active moves; "
                  "device changes; CS bindings unchanged. Production polls use DONOTFLUSH without waits.\n";
     return 0;

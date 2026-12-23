@@ -2,6 +2,24 @@
 // (twpharaohdynasties/addon.cpp fog_shadows; twattila/rt_fog.hlsli). Runs only with t43 bound; otherwise the game's own
 // bytes do. The sky's light stays apart here, so the sun alone goes dark in shadow.
 #define RT_FOG_SHADE 0.f
+// The same pass at the other shadow settings (battlefog04 / 05) binds these at other slots. Those copies hold no shadow map
+// march (the rays are always bound for them): its maps go to slots nothing has, and the compiler drops them.
+#ifndef FOG_BUILD_SLOTS
+#define FOG_SHADOW_MAP_MARCH 1
+#define FOG_CB_SHADOW b1
+#define FOG_CB_LIGHTING b2
+#define FOG_CB_FOG b3
+#define FOG_S_SHADOW s0
+#define FOG_S_NOISE s1
+#define FOG_T_BAKED t0
+#define FOG_T_BAKED_DIRECTIONS t1
+#define FOG_T_SHADOW t2
+#define FOG_T_DEPTH_MS t3
+#define FOG_T_DEPTH t4
+#define FOG_T_NOISE t5
+#define FOG_T_DISTANCE t6
+#define FOG_T_SUN_POSITION t7
+#endif
 #include "../../twattila/rt_fog.hlsli"
 
 cbuffer camera : register(b0)
@@ -45,7 +63,7 @@ cbuffer camera : register(b0)
   float4 g_spec_gloss_tweaker : packoffset(c52);
 }
 
-cbuffer shadowmap_PS : register(b1)
+cbuffer shadowmap_PS : register(FOG_CB_SHADOW)
 {
   float4 g_vHardShadowBufferSize : packoffset(c0);
   float4x4 g_amHardSplit[4] : packoffset(c1);
@@ -63,7 +81,7 @@ cbuffer shadowmap_PS : register(b1)
   float4 g_vBakedShadowmapParams : packoffset(c48);
 }
 
-cbuffer lighting_VS_PS : register(b2)
+cbuffer lighting_VS_PS : register(FOG_CB_LIGHTING)
 {
   bool g_apply_environment_specular : packoffset(c0);
   bool g_contact_shadows : packoffset(c0.y);
@@ -142,7 +160,7 @@ cbuffer lighting_VS_PS : register(b2)
   float2 g_nile_map_offset : packoffset(c52);
 }
 
-cbuffer fog : register(b3)
+cbuffer fog : register(FOG_CB_FOG)
 {
   float g_fog_density_constant : packoffset(c0);
   float g_fog_density_height : packoffset(c0.y);
@@ -180,16 +198,16 @@ cbuffer fog : register(b3)
   float g_skybox_size : packoffset(c11.z);
 }
 
-SamplerState s_volume_noise_s : register(s1);
-SamplerComparisonState sBakedShadowBuffer_s : register(s0);
-Texture2D<float4> g_tBakedShadowBuffer : register(t0);
-Texture2D<float4> g_tBakedShadowDirs : register(t1);
-Texture2D<float4> g_tShadowBuffer_SM50 : register(t2);
-Texture2DMS<float4> gbuffer_channel_4_texture_ms : register(t3);
-Texture2D<float4> gbuffer_channel_4_texture : register(t4);
-Texture3D<float4> t_volume_noise : register(t5);
-Texture2D<float2> t_distance_buffer : register(t6);
-Buffer<float4> b_SunPositionBuffer : register(t7);
+SamplerState s_volume_noise_s : register(FOG_S_NOISE);
+SamplerComparisonState sBakedShadowBuffer_s : register(FOG_S_SHADOW);
+Texture2D<float4> g_tBakedShadowBuffer : register(FOG_T_BAKED);
+Texture2D<float4> g_tBakedShadowDirs : register(FOG_T_BAKED_DIRECTIONS);
+Texture2D<float4> g_tShadowBuffer_SM50 : register(FOG_T_SHADOW);
+Texture2DMS<float4> gbuffer_channel_4_texture_ms : register(FOG_T_DEPTH_MS);
+Texture2D<float4> gbuffer_channel_4_texture : register(FOG_T_DEPTH);
+Texture3D<float4> t_volume_noise : register(FOG_T_NOISE);
+Texture2D<float2> t_distance_buffer : register(FOG_T_DISTANCE);
+Buffer<float4> b_SunPositionBuffer : register(FOG_T_SUN_POSITION);
 
 
 // 3Dmigoto declarations
@@ -403,7 +421,11 @@ void main(
     r20.xw = -r19.wx * r18.yx + float2(1,1);
     uint rt_fog_width, rt_fog_height;
   t_rt_fog.GetDimensions(rt_fog_width, rt_fog_height);
+#ifdef FOG_SHADOW_MAP_MARCH
   r5.y = cmp(0 < g_fog_shadow_strength.y) & cmp(rt_fog_width == 0u);
+#else
+  r5.y = 0;
+#endif
     r11.x = max(0, r2.z);
     r13.y = cmp(0 < g_fog_noise);
     r15.z = cmp(g_vBakedShadowmapParams.x < 0);

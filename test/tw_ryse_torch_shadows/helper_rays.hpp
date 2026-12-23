@@ -35,6 +35,10 @@ struct Request {
   uint32_t mask_width = 0;
   uint32_t mask_height = 0;
   uint32_t tile_row = 0;
+  std::vector<LPCWSTR> defines;      // of another build of the shader ("LIGHTS_DI")
+  float hdr_state = 0.f;             // the sun texture's texel 2 w (DiShadedFrame)
+  uint32_t lights_in_bounce = 0;     // b3's word, where the build reads it
+  std::array<float, 16> view_projection = {};  // b3's camera, for the surfaces' normals: the picture's axes and the view's in rows 0, 1 and 3
 };
 
 inline void Need(HRESULT result, const char* what) {
@@ -43,8 +47,8 @@ inline void Need(HRESULT result, const char* what) {
   throw std::runtime_error(what);
 }
 
-// The light mask's texels, mask_width x mask_height.
-inline std::vector<uint32_t> Trace(const std::string& repository, const std::string& dxc_folder, const Request& request) {
+// The light mask's texels, mask_width x mask_height; `kept_words`: the light history's too.
+inline std::vector<uint32_t> Trace(const std::string& repository, const std::string& dxc_folder, const Request& request, std::vector<uint32_t>* kept_words = nullptr) {
   // The compiler: dxil.dll first, so dxcompiler.dll signs with the copy beside it.
   LoadLibraryA((dxc_folder + "\\dxil.dll").c_str());
   const HMODULE module = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
@@ -60,6 +64,7 @@ inline std::vector<uint32_t> Trace(const std::string& repository, const std::str
   ComPtr<IDxcBlobEncoding> source;
   Need(utils->LoadFile(path.c_str(), nullptr, &source), "rt_lights.cs_6_5.hlsl");
   std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3"};
+  for (const LPCWSTR define : request.defines) arguments.insert(arguments.end(), {L"-D", define});
   const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
   ComPtr<IDxcResult> result;
   Need(compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result)), "compile");
@@ -180,10 +185,12 @@ inline std::vector<uint32_t> Trace(const std::string& repository, const std::str
   const auto history = texture(request.mask_width, request.mask_height, DXGI_FORMAT_R32_UINT);
   std::array<std::array<float, 4>, 16> sun_texels = {};
   sun_texels[1] = {request.camera[0], request.camera[1], request.camera[2], 1.f};
+  sun_texels[2][3] = request.hdr_state;
   const std::vector<uint32_t> untouched(size_t{request.mask_width} * request.mask_height, 0x5A5A5A5Au);
   fill(positions.Get(), request.positions.data(), 16);
   fill(sun.Get(), sun_texels.data(), 16);
   fill(mask.Get(), untouched.data(), 4);
+  fill(history.Get(), untouched.data(), 4);
   execute();
 
   // The pass: a table of all it binds.
@@ -244,6 +251,11 @@ inline std::vector<uint32_t> Trace(const std::string& repository, const std::str
   set("Lights", "lights", request.lights.data(), request.lights.size() * 16);
   set("Lights", "light_previous", all_new.data(), all_new.size());
   set_uint("Lights", "light_count", static_cast<uint32_t>(request.lights.size()));
+
+  set("Paths", "view_projection", request.view_projection.data(), sizeof(request.view_projection));
+  if (request.lights_in_bounce != 0) {
+    set_uint("Paths", "lights_in_bounce", request.lights_in_bounce);
+  }
 
   size_t matched = 0;
   D3D12_CPU_DESCRIPTOR_HANDLE handle = heap->GetCPUDescriptorHandleForHeapStart();
@@ -308,23 +320,29 @@ inline std::vector<uint32_t> Trace(const std::string& repository, const std::str
   list->Dispatch((request.width + 7) / 8, (request.height + 7) / 8, 1);
   execute();
 
-  const D3D12_RESOURCE_DESC desc = mask->GetDesc();
-  D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
-  uint64_t total = 0;
-  device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
-  const auto readback = buffer(total, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
-  const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
-  const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = mask.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-  list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-  execute();
-  std::vector<uint32_t> texels(size_t{request.mask_width} * request.mask_height);
-  void* mapped = nullptr;
-  Need(readback->Map(0, nullptr, &mapped), "map");
-  for (uint32_t y = 0; y < request.mask_height; ++y) {
-    std::memcpy(texels.data() + (size_t{y} * request.mask_width), static_cast<const uint8_t*>(mapped) + (size_t{y} * footprint.Footprint.RowPitch), size_t{request.mask_width} * 4);
+  const auto read = [&](ID3D12Resource* source) {
+    const D3D12_RESOURCE_DESC desc = source->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
+    uint64_t total = 0;
+    device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+    const auto readback = buffer(total, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+    const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = source, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    execute();
+    std::vector<uint32_t> texels(size_t{request.mask_width} * request.mask_height);
+    void* mapped = nullptr;
+    Need(readback->Map(0, nullptr, &mapped), "map");
+    for (uint32_t y = 0; y < request.mask_height; ++y) {
+      std::memcpy(texels.data() + (size_t{y} * request.mask_width), static_cast<const uint8_t*>(mapped) + (size_t{y} * footprint.Footprint.RowPitch), size_t{request.mask_width} * 4);
+    }
+    readback->Unmap(0, nullptr);
+    return texels;
+  };
+  if (kept_words != nullptr) {
+    *kept_words = read(history.Get());
   }
-  readback->Unmap(0, nullptr);
-  return texels;
+  return read(mask.Get());
 }
 
 }  // namespace helper_rays

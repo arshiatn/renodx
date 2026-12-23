@@ -115,6 +115,7 @@ class PageWriter {
                      .view_format = static_cast<uint32_t>(view_desc.Format), .flags = flags},
           .state = State::NEW,
           .last_used = frame_,
+          .version = textures_[id + layer].version,
       };
       changed_.push_back(id + layer);
     }
@@ -122,6 +123,24 @@ class PageWriter {
     by_resource_.emplace(texture.Get(), id);
     views_.emplace(view, id);
     return id;
+  }
+
+  // `id` stays although no draw uses it: a mesh in the rays that the game does not draw now has it. Asked with the mesh's capture (a
+  // texture the game lets go of before the first walk would go at once, LetGo) and again within KEPT_FRAMES. A texture the game
+  // itself let go of stays too: its last views are this class's. False: `id` is nobody's texture any more, or on its way to
+  // another's; the mesh is to be captured again. [RX rtx_texture_manager.cpp:1130 retainTexture: each live instance holds its own.]
+  [[nodiscard]] bool Keep(uint32_t id) {
+    const std::shared_lock lock(mutex_);
+    if (id < FIRST_ID || id >= textures_.size() || (textures_[id].state != State::NEW && textures_[id].state != State::LIVE)) return false;
+    std::atomic_ref(textures_[id - textures_[id].layer].kept).store(frame_, std::memory_order_relaxed);
+    return true;
+  }
+
+  // One more with every write of the game's into it: what was baked from an older one is out of date. No id has a version twice, not
+  // even for another texture (Free), until Reset.
+  [[nodiscard]] uint32_t Version(uint32_t id) const {
+    const std::shared_lock lock(mutex_);
+    return id < textures_.size() ? textures_[id].version : 0;
   }
 
   // A material reads `related` where it reads `sampled`: a sample of the one asks for the other's mips too. Remix says it with
@@ -268,6 +287,7 @@ class PageWriter {
     input.relation_count = static_cast<uint32_t>(std::min<size_t>(new_relations_.size(), MAX_RELATIONS));
     std::copy_n(new_relations_.begin(), input.relation_count, input.relations.begin());
     sent_ = std::move(list_);
+    sent_.pages_serial = pages_serial_;
     sent_.relations.assign(new_relations_.begin(), new_relations_.begin() + input.relation_count);
     new_relations_.erase(new_relations_.begin(), new_relations_.begin() + input.relation_count);
     list_ = {};
@@ -299,6 +319,7 @@ class PageWriter {
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
   bool test_no_wait_ = false;  // the pages written without BeforeSharedWrites
   uint32_t test_refused_route_ = ROUTE_NONE;
+  uint32_t test_wrong_probe_ = PAGE_KINDS;  // route (b)'s probe of this kind goes with one wrong byte
   std::function<bool()> test_late_;  // whether a hash is not there yet: the test's word in place of the card's
   uint64_t test_game_bytes_ = 0;  // 0: this process's
   [[nodiscard]] uint64_t TestMerged() const { return merged_; }
@@ -335,6 +356,7 @@ class PageWriter {
     Define define;
     State state = State::FREE;
     uint32_t last_used = 0;
+    uint32_t kept = 0;     // the frame Keep was last asked for it (the first layer's); 0: never
     uint32_t version = 1;  // of its bytes
     bool held = false;     // the helper knows it and has its mips from `first` on (or was promised them)
     uint32_t first = 0;
@@ -355,6 +377,7 @@ class PageWriter {
     std::vector<uint32_t> releases;
     std::vector<Relation> relations;
     bool probes = false;
+    uint32_t pages_serial = 0;  // of the pages there when it went out
   };
   struct Shelf {
     uint32_t x = 0;
@@ -370,6 +393,7 @@ class PageWriter {
   };
 
   static constexpr uint32_t HASH_SLOTS = 64;
+  static constexpr uint32_t KEPT_FRAMES = 128;  // twice the 64 frames between two walks of Keep's caller
 
   // Atomic: Use's callers share the lock (every other reader has it alone).
   void MarkUsed(uint32_t id) {
@@ -462,7 +486,8 @@ class PageWriter {
                                          .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
                                          .BindFlags = D3D11_BIND_SHADER_RESOURCE | (decoded ? static_cast<UINT>(D3D11_BIND_UNORDERED_ACCESS) : 0u),
                                          .MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED};
-      const DXGI_FORMAT read_format = (!decoded ? desc.Format : (kind == PAGE_DECODED_R8 ? DXGI_FORMAT_R8_UINT : DXGI_FORMAT_R8G8B8A8_UINT));
+      // The two typeless pages by their own format on either route: a view of a typeless one can't be made.
+      const DXGI_FORMAT read_format = (kind == PAGE_DECODED_R8 ? DXGI_FORMAT_R8_UINT : (kind == PAGE_DECODED_RGBA8 ? DXGI_FORMAT_R8G8B8A8_UINT : desc.Format));
       const CD3D11_SHADER_RESOURCE_VIEW_DESC srv(D3D11_SRV_DIMENSION_TEXTURE2D, read_format, 0, 1);
       const CD3D11_UNORDERED_ACCESS_VIEW_DESC uav(D3D11_UAV_DIMENSION_TEXTURE2D, read_format);
       Page& page = pages_[kind];
@@ -522,7 +547,8 @@ class PageWriter {
       if (!OnRoute(kind, route_)) continue;
       const bool decoded = route_ == ROUTE_DECODED;
       constexpr std::array<DXGI_FORMAT, PAGE_KINDS> FORMATS = {DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM,
-                                                               DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM};
+                                                               DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8_UNORM};
+      const DXGI_FORMAT format = (decoded ? DXGI_FORMAT_B8G8R8A8_UNORM : FORMATS[kind]);
       const uint32_t unit_texels = (decoded ? 1 : PAGES[kind].unit_texels);
       const uint32_t unit_bytes = (decoded ? 4 : PAGES[kind].unit_bytes);
       std::array<std::vector<uint8_t>, PROBE_MIPS> bytes;
@@ -531,9 +557,12 @@ class PageWriter {
         const uint32_t side = Units(Side(PROBE_SIZE, mip), unit_texels);
         bytes[mip].resize(size_t{side} * side * unit_bytes);
         for (uint32_t offset = 0; offset < bytes[mip].size(); ++offset) bytes[mip][offset] = ProbeByte(kind, mip, offset);
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+        if (decoded && kind == test_wrong_probe_ && mip == 0) bytes[mip][1] ^= 0x80;
+#endif
         data[mip] = {.pSysMem = bytes[mip].data(), .SysMemPitch = side * unit_bytes};
       }
-      const D3D11_TEXTURE2D_DESC desc = {.Width = PROBE_SIZE, .Height = PROBE_SIZE, .MipLevels = PROBE_MIPS, .ArraySize = 1, .Format = FORMATS[kind],
+      const D3D11_TEXTURE2D_DESC desc = {.Width = PROBE_SIZE, .Height = PROBE_SIZE, .MipLevels = PROBE_MIPS, .ArraySize = 1, .Format = format,
                                          .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
       Texture probe;
       Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
@@ -544,7 +573,7 @@ class PageWriter {
         return;
       }
       probe.views.push_back(view);
-      probe.define = {.id = 1 + kind, .size = PROBE_SIZE | (PROBE_SIZE << 16u), .mips = PROBE_MIPS, .view_format = static_cast<uint32_t>(FORMATS[kind]),
+      probe.define = {.id = 1 + kind, .size = PROBE_SIZE | (PROBE_SIZE << 16u), .mips = PROBE_MIPS, .view_format = static_cast<uint32_t>(format),
                       .flags = (kind == PAGE_DECODED_R8 ? DEFINE_ONE_CHANNEL : 0u)};
       Send(&probe, 0, 0, PROBE_MIPS);
       list_.defines.push_back(probe.define);
@@ -919,7 +948,7 @@ class PageWriter {
       relations_.erase((uint64_t{partner} << 32u) | id);
       std::erase(textures_[partner].partners, id);
     }
-    texture = {};
+    texture = {.version = texture.version + 1};
     free_ids_.emplace_back(id, frame_);
   }
 
@@ -942,6 +971,7 @@ class PageWriter {
         return view->Release() == texture.layers;
       });
       if (!only_ours && frame_ - texture.last_used <= RECENT_FRAMES) continue;
+      if (texture.kept != 0 && frame_ - texture.kept <= KEPT_FRAMES) continue;
       for (uint32_t layer = texture.layers; layer-- > 0;) Release(next_looked_at_ + layer);
     }
   }
@@ -953,12 +983,19 @@ class PageWriter {
     }
     for (const Define& define : list.defines) {
       if (define.id < FIRST_ID || textures_[define.id].state != State::LIVE) continue;
-      textures_[define.id].state = State::NEW;
-      changed_.push_back(define.id);
+      Texture& texture = textures_[define.id];
+      texture.state = State::NEW;
+      // Whole, also where `list` had none of its bytes (no room on the pages): the list after it, written before this one was
+      // known to be lost, may have had them, and the helper takes no bytes for an id it does not know.
+      Send(&texture, texture.first, texture.first, texture.define.mips);
     }
     for (const Run& run : list.runs) {
-      if (run.id < FIRST_ID || textures_[run.id].views.empty()) continue;
+      if (run.id < FIRST_ID) continue;
       Texture& texture = textures_[run.id];
+      if (texture.views.empty()) {
+        ForgetContent(&texture);  // nobody has these bytes to send again: the helper's copy is of older ones
+        continue;
+      }
       Send(&texture, texture.first, texture.first, texture.define.mips);
     }
     releases_.insert(releases_.end(), list.releases.begin(), list.releases.end());
@@ -1002,6 +1039,7 @@ class PageWriter {
     budget_bytes_ = output.budget_bytes;
     used_bytes_ = output.used_bytes;
     if (probing_) {
+      if (sent.pages_serial != pages_serial_) return;  // an answer about the route before: RGBA8 and R8 are probed on both
       uint32_t asked = 0;
       for (uint32_t kind = 0; kind < PAGE_KINDS; ++kind) asked |= (OnRoute(kind, route_) ? 1u << kind : 0u);
       uint32_t passed = output.probe_passed;

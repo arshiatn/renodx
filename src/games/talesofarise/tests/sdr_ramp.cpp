@@ -8,13 +8,11 @@
  * frame to its 8-bit back buffer, so every texel must be the game's value clamped to 0 - 1 within the 10-bit conversion's
  * limit, and within half an 8-bit step plus that limit of the game's own 8-bit output. CONTROL: the same ramp through the
  * HDR10 branch (PQ of UI white) is caught.
- * The 10-bit limit per arm (R-368): WARP converts float to UNORM exactly (round to nearest): 0.5 step. A GPU may convert
- * within D3D's tolerance, 0.6 ULP on the integer side (D3D11.3 functional spec 3.2.3.6 FLOAT -> UNORM): 0.6 step. Both
- * plus 1e-3 step for the shader's saturate path (it is exact; the slack is the old WARP bar's). The WARP arm always runs;
- * --gpu (second argument; any other is refused) adds the GPU arm (tw_test::Adapter), whose caller holds the GPU
- * ticket.
- * Run by test/tw_tales_unit (after the talesofarise target) with the add-on's source folder and --gpu (-Warp: the WARP
- * arm only).
+ * The 10-bit limit (R-368): a GPU may convert float to UNORM within D3D's tolerance, 0.6 ULP on the integer side (D3D11.3
+ * functional spec 3.2.3.6 FLOAT -> UNORM): 0.6 step,
+ * plus 1e-3 step for the shader's saturate path (it is exact). Run on the graphics card by
+ * test/tw_tales_unit (after the talesofarise target), which holds the GPU ticket, with the add-on's source folder; --gpu
+ * (its second argument; any other is refused) asks for what is the default now.
  */
 
 #include <algorithm>
@@ -44,8 +42,7 @@ int wmain(int argc, wchar_t** argv) {
   try {
     if (argc < 2) throw std::runtime_error("the add-on's source folder as the first argument");
     const std::filesystem::path source = argv[1];
-    const bool gpu_arm = (argc > 2 && std::wstring(argv[2]) == L"--gpu");
-    if (argc > 3 || (argc > 2 && !gpu_arm)) throw std::runtime_error("the only second argument is --gpu");
+    if (argc > 3 || (argc > 2 && std::wstring(argv[2]) != L"--gpu")) throw std::runtime_error("the only second argument is --gpu");
 
     // IEEE half from a float, rounded to nearest through its bits (normal range only: |value| in [2^-14, 65504] or 0).
     const auto float_to_half = [](float value) -> uint16_t {
@@ -81,11 +78,11 @@ int wmain(int argc, wchar_t** argv) {
       frame.push_back(held);
     }
 
-    // One arm: the ramp drawn with Output SDR and with the HDR10 control on `use_warp`'s device, judged with its 10-bit
+    // One arm: the ramp drawn with Output SDR and with the HDR10 control, judged with its 10-bit
     // limit (in 10-bit steps).
-    const auto run_arm = [&](const char* arm, bool use_warp, float ten_bit_limit) {
+    const auto run_arm = [&](const char* arm, float ten_bit_limit) {
       ComPtr<ID3D11DeviceContext> context;
-      const auto device = warp::Device(&context, use_warp);
+      const auto device = warp::Device(&context);
       const auto vertex_code = warp::Compile(source / "swap_chain_proxy_vertex_shader.vs_5_x.hlsl", "vs_5_0");
       const auto pixel_code = warp::Compile(source / "swap_chain_proxy_pixel_shader.ps_5_x.hlsl", "ps_5_0");
       ComPtr<ID3D11VertexShader> vertex_shader;
@@ -181,11 +178,8 @@ int wmain(int argc, wchar_t** argv) {
       if (!(sdr.eight_bit <= eight_bit_bound)) throw std::runtime_error(std::string(arm) + ": the SDR output is off the game's 8-bit output");
       if (!(hdr10.ten_bit > 0.05f)) throw std::runtime_error(std::string(arm) + ": the control was not caught");
     };
-    run_arm("WARP", /*use_warp=*/true, 0.5f);
-    if (gpu_arm) {
-      run_arm("GPU", /*use_warp=*/false, 0.6f);
-    }
-    std::cout << "PASS sdr_ramp" << (gpu_arm ? " (WARP + GPU)" : " (WARP)") << '\n';
+    run_arm("GPU", 0.6f);
+    std::cout << "PASS sdr_ramp\n";
     return 0;
   } catch (const std::exception& error) {
     std::cerr << "FAIL sdr_ramp: " << error.what() << '\n';

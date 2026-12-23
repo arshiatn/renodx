@@ -105,7 +105,29 @@ $mutants = @(
   @{ N = 41; Gate = 11; File = 'rt_scene.hpp'; What = 'NVIDIA Reach clickable at Half Resolution'; Anchor = '&& sliders->ambient_quarter != 2.f && '
      Edit = '&& (sliders->ambient_quarter != 2.f || tw_unified_mutant == 41) && ' },
   @{ N = 42; Gate = 11; File = 'rt_scene.hpp'; What = 'NVIDIA Reach clickable with Faster AO'; Anchor = 'sliders->faster_ao == 0.f'
-     Edit = '(sliders->faster_ao == 0.f || tw_unified_mutant == 42)' }
+     Edit = '(sliders->faster_ao == 0.f || tw_unified_mutant == 42)' },
+  @{ N = 53; Gate = 12; File = 'rt_core.hpp'; What = 'the samples shared under Ray Reconstruction'; Anchor = '(shares ? dlaa_bridge::RT_PATH_REUSE : 0u)'
+     Edit = '((shares || tw_unified_mutant == 53) ? dlaa_bridge::RT_PATH_REUSE : 0u)' },
+  @{ N = 44; Gate = 12; File = 'rt_core.hpp'; What = 'nothing shared without Ray Reconstruction'
+     Anchor = 'return !reconstructed || unified || settings.lights_in_bounce || settings.light_ratio || (settings.reflections && settings.reflection_reuse);'
+     Edit = 'return (!reconstructed && tw_unified_mutant != 44) || (unified && tw_unified_mutant != 45) || (settings.lights_in_bounce && tw_unified_mutant != 46) || (settings.light_ratio && tw_unified_mutant != 47) || ((settings.reflections || tw_unified_mutant == 49) && settings.reflection_reuse && tw_unified_mutant != 48);' },
+  # 45 to 49: their edit is mutant 44's line.
+  @{ N = 45; Gate = 12; File = 'rt_core.hpp'; What = 'ReSTIR PT without its reuse'; Anchor = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {'
+     Edit = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {' },
+  @{ N = 46; Gate = 12; File = 'rt_core.hpp'; What = 'the torches in the bounce without the shared samples'; Anchor = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {'
+     Edit = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {' },
+  @{ N = 47; Gate = 12; File = 'rt_core.hpp'; What = 'the torches'' shadows without them'; Anchor = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {'
+     Edit = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {' },
+  @{ N = 48; Gate = 12; File = 'rt_core.hpp'; What = 'the reflections without them'; Anchor = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {'
+     Edit = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {' },
+  @{ N = 49; Gate = 12; File = 'rt_core.hpp'; What = 'shared for reflections that are off'; Anchor = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {'
+     Edit = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {' },
+  @{ N = 51; Gate = 12; File = 'rt_core.hpp'; What = 'a set''s first frame shares'; Anchor = 'SharesSamples(runtime.settings, ReconstructionExpected(runtime.settings),'
+     Edit = 'SharesSamples(runtime.settings, (tw_unified_mutant == 51 ? dlaa_bridge::bridge.reconstructing : ReconstructionExpected(runtime.settings)),' },
+  @{ N = 52; Gate = 9; File = 'rt_scene.hpp'; What = 'the sharing''s rows clickable under Ray Reconstruction'; Anchor = 'SharesSamples(asked, asked.ray_reconstruction && !dlaa_bridge::bridge.rr_refused, asked.unified)'
+     Edit = 'SharesSamples(asked, asked.ray_reconstruction && !dlaa_bridge::bridge.rr_refused && tw_unified_mutant != 52, asked.unified)' },
+  @{ N = 54; Gate = 12; File = 'dlaa_bridge.hpp'; What = 'a missed evaluation leaves its answer standing'; Anchor = 'bridge.reconstruction_answered = evaluated;'
+     Edit = 'bridge.reconstruction_answered = (tw_unified_mutant == 54 && bridge.reconstruction_answered) || evaluated;' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
@@ -132,7 +154,6 @@ Set-Location -LiteralPath $testBuild
 if ($LASTEXITCODE -ne 0) { throw 'ReSTIR PT request test compile failed' }
 if ($BuildOnly) { return }
 $record = $null
-$env:RENODX_TW_TEST_WARP = $null
 if (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_unified_paths (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 1 -NeedRamGb 1

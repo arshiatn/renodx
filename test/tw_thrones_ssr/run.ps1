@@ -7,8 +7,8 @@
 # -Older: an older build's compiled shaders, part F's CONTROL (else the game's). -OutDir: where the test exe is built
 # and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\. amd64 at 3840 x 2160 (R-631; the games are
 # 32-bit, the shaders the same either way).
-# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
+# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
+# -NoLock: the caller already holds the GPU lock.
 # -Reference: the build before Sharp Ray-Traced Reflections (part H: the row off must give its bits; default
 # tools\tw\testbin\tw1_1116\older_<game>, built before 40271c78a). -Today: the build before Path-Traced Reflection
 # Occlusion (part I: its strength 1 must give its bits; default tools\tw\testbin\tw1_1116\today_<game>).
@@ -20,7 +20,7 @@
 # running, run what stands in -OutDir (so no build slot is held while the run waits for the GPU). -Fxc / -ClangCl: the
 # compilers (the build cache's). On the GPU 17 s, peak private bytes 7.3 GB (12-22).
 param([string]$Game = 'twthronesofbritannia', [string]$GameShaders = '', [string]$Built = '', [string]$Older = '', [string]$OutDir = '',
-      [string]$Lock = '', [string]$Reference = '', [string]$Today = '', [switch]$Warp, [switch]$NoLock,
+      [string]$Lock = '', [string]$Reference = '', [string]$Today = '', [switch]$NoLock,
       [switch]$Whole, [switch]$CompileOnly, [switch]$RunOnly, [string]$Fxc = 'D:\Dev\renodx\bin\fxc.exe',
       [string]$ClangCl = 'C:\Program Files\LLVM\bin\clang-cl.exe')
 # SSR Quality's, Effects at Output Resolution's, Sharp Ray-Traced Reflections' and the reflections' occlusion floats in b13
@@ -123,11 +123,7 @@ $arguments += @($Reference, $Today)
 if ($Whole) { $arguments += $wholeShaders }
 $lockModule = Join-Path $twTools 'lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -142,5 +138,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Thrones SSR test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

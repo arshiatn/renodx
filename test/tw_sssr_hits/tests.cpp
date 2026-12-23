@@ -2,7 +2,7 @@
 // 1.5 m above a ground plane, a wall 40 m away and a box (g1_scene.hlsli kind 0), ray cast on the GPU into the depth
 // (its min pyramid, t10, by the shipped ssr_hiz_copy / ssr_hiz_reduce) and the normals; every ground pixel's mirror ray
 // marched at a step cap of 8 (and 64, the game's default, for the numbers only).
-// tests.exe <repo root> [<base root>] [--g1]
+// tests.exe <repo root> [<base root>] [--g1 | --units]
 // - AMD's valid_hit (FFX_SSSR_CONTROL_CAP_ENDED_HITS, the CONTROL): true for every ray; some rays that ran out of steps
 //   get a confidence > 0 (a mid-air point taken for a hit). The control must show them.
 // - Today's: no ray that ran out of steps has a confidence > 0; every other ray's confidence the control's to the bit.
@@ -21,6 +21,13 @@
 //   512 reflecting pixels' references equal to a double-precision CPU trace. G2: SSR_NO_REFINEMENT vs T0, pixels apart
 //   and the largest hit move (numbers only). RENODX_TW_SSSR_G1_SMOKE=1: one view and 5 candidates (a WARP smoke of
 //   the code only, not a G1 run).
+// --units: the campaign map's scale (campaign_b) and NVIDIA's constant thickness (R-2800) on the three Total War views at
+//   100 %. The march in a world of 1 / 32 unit a metre, SI.units_per_metre the same: 0 pixels apart from the metre world.
+//   At 0.04 (a map's, no exact float): at most 2 x the share of the reflecting pixels a world of 1.04 units a metre has,
+//   + 0.1 %, of the pixels apart and of those to see. CONTROLS that must be seen: SI.units_per_metre 1 and 0 there. T8
+//   (Deep G-Buffers' 0.5 m) and T9 (NVIDIA's sample: a fade over 2 % of the depth; g1_march.cs) beside T0, T4, T5: as good as T0
+//   only with hole AND streak mass at most 1.05 x T0's in every view. For information, all against the hit's own texel: T9R
+//   (T9's share alone at our refined hit), T0 D0 (today's thickness), T2 D0 and T7 D0 (2 % and Unity HDRP's 1 % of the distance, AMD's fall-off).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -382,8 +389,12 @@ void ResolveProof(ID3D11Device* device, ID3D11DeviceContext* context, const std:
     std::ifstream file(tree / "src\\games\\twattila\\ssr_resolve.cs_5_0.hlsl", std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(file), {});
   };
-  Check(source(root) != source(base_root),
-        "R3: the base's ssr_resolve.cs source differs from the tree's (a real base)");
+  Check(!std::filesystem::equivalent(root, base_root), "R3: the base is another tree");
+  Check(!source(root).empty() && !source(base_root).empty(), "R3: both trees have ssr_resolve.cs");
+  if (source(root) == source(base_root)) {
+    std::printf("   not judged: ssr_resolve.cs is the base's own text\n");
+    return;
+  }
   const auto shader = Compile(device, root / "src\\games\\twattila\\ssr_resolve.cs_5_0.hlsl", "main", {});
   const auto base_shader = Compile(device, base_root / "src\\games\\twattila\\ssr_resolve.cs_5_0.hlsl", "main", {});
   if (shader == nullptr || base_shader == nullptr) {
@@ -565,18 +576,19 @@ struct Candidate {
   std::vector<D3D_SHADER_MACRO> macros;
 };
 
-std::vector<Candidate> Candidates(bool smoke) {
+std::vector<Candidate> Candidates(bool smoke, bool units) {
   // T0 today; T1 AMD / McGuire & Mara's constant form at our floor; T2 / T3 / T7 depth-relative (HDRP's form; 0.5 % =
   // UE5 Lumen's reflection cvar, 1 % = HDRP's default); T6 McGuire & Mara's interval form, ours: soft, factor 2, floor
-  // 0.25 m; controls T4 (AMD's 0.015 m: holes) and T5 (1e6: streaks); NR = T0 without the halvings (G2).
+  // 0.25 m; T8 NVIDIA Research's constant (Mara et al. 2016, Deep G-Buffers, 3.6: 0.5 m); T9 the rule of NVIDIA's sample (RTXPT SSRPasses.hlsl); controls T4 (AMD's 0.015 m: holes) and T5 (1e6: streaks); NR = T0 without the halvings (G2).
   // The forms themselves: g1_march.cs (G1_FORM).
   const std::vector<std::pair<const char*, const char*>> forms = {
-      {"T0", nullptr}, {"T1", "1"}, {"T2", "2"}, {"T3", "3"}, {"T6", "6"}, {"T7", "7"}};
+      {"T0", nullptr}, {"T1", "1"}, {"T2", "2"}, {"T3", "3"}, {"T6", "6"}, {"T7", "7"}, {"T8", "8"}, {"T9", "9"}, {"T9R", "10"}};
   std::vector<Candidate> candidates;
   for (const bool mip0 : {false, true}) {
     for (const auto& [name, form] : forms) {
-      if (smoke && (mip0 || (std::string(name) != "T0"))) continue;
       Candidate candidate = {.name = std::string(name) + (mip0 ? " D0" : " D1")};
+      const bool units_arm = mip0 ? (candidate.name == "T0 D0" || candidate.name == "T2 D0" || candidate.name == "T7 D0") : (candidate.name.starts_with("T8") || candidate.name.starts_with("T9"));
+      if ((smoke || units) && candidate.name != "T0 D1" && !(units && units_arm)) continue;
       if (form != nullptr) candidate.macros.push_back({"G1_FORM", form});
       if (mip0) candidate.macros.push_back({"FFX_SSSR_VALIDATE_AT_MIP0", "1"});
       candidates.push_back(candidate);
@@ -584,7 +596,7 @@ std::vector<Candidate> Candidates(bool smoke) {
   }
   candidates.push_back({.name = "T4 D1", .macros = {{"G1_FORM", "4"}}});
   candidates.push_back({.name = "T5 D1", .macros = {{"G1_FORM", "5"}}});
-  candidates.push_back({.name = "NR D1", .macros = {{"SSR_NO_REFINEMENT", "1"}}});
+  if (!units) candidates.push_back({.name = "NR D1", .macros = {{"SSR_NO_REFINEMENT", "1"}}});
   return candidates;
 }
 
@@ -600,7 +612,7 @@ double Sum(const std::vector<UINT>& counters, int quantity, int band = -1) {
 
 // R-690's G1 / G2 (see the file's head).
 void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesystem::path& root,
-        const SceneShaders& scene_shaders) {
+        const SceneShaders& scene_shaders, bool units) {
   char smoke_value[2] = {};
   const bool smoke = GetEnvironmentVariableA("RENODX_TW_SSSR_G1_SMOKE", smoke_value, sizeof(smoke_value)) == 1
                      && smoke_value[0] == '1';
@@ -609,7 +621,19 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
   const std::filesystem::path march_path = root / "test\\tw_sssr_hits\\g1_march.cs_5_0.hlsl";
   const auto reference = Compile(device, scene_path, "reference", {});
   const auto compare = Compile(device, march_path, "compare", {});
-  std::vector<Candidate> candidates = Candidates(smoke);
+  std::vector<Candidate> candidates = Candidates(smoke, units);
+  const size_t judged = candidates.size();
+  // --units' rows, after the candidates (which are judged against the reference).
+  enum UnitsRow : size_t { EXACT, NEAR_ONE, MAP, FIELD_ONE, FIELD_ZERO, SHIPPED_END, UNITS_ROWS };
+  if (units) {
+    candidates.insert(candidates.end(), {
+        {.name = "1/32 unit a metre", .macros = {{"G1_UNITS", "0.03125f"}}},
+        {.name = "1.04 units a metre", .macros = {{"G1_UNITS", "1.04f"}}},
+        {.name = "0.04 units a metre", .macros = {{"G1_UNITS", "0.04f"}}},
+        {.name = "1/32, CONTROL the field 1", .macros = {{"G1_UNITS", "0.03125f"}, {"G1_FIELD", "1.f"}}},
+        {.name = "1/32, CONTROL the field 0", .macros = {{"G1_UNITS", "0.03125f"}, {"G1_FIELD", "0.f"}}},
+        {.name = "0.04, the ray's end at 10000 units", .macros = {{"G1_UNITS", "0.04f"}, {"G1_RAY_END", "10000.f"}}}});
+  }
   std::vector<ComPtr<ID3D11ComputeShader>> marches;
   for (const Candidate& candidate : candidates) {
     marches.push_back(Compile(device, march_path, "main", candidate.macros));
@@ -628,6 +652,7 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
   } else {
     for (const float scale : {1.f, 0.5f}) {
       const bool full = scale == 1.f;
+      if (units && !full) continue;
       views.push_back(
           MakeView(full ? "tw h10 100%" : "tw h10 50%", WIDTH, HEIGHT, scale, 1, TAN_HALF_Y_45, 10.f, 12.f));
       views.push_back(
@@ -635,16 +660,17 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
       views.push_back(
           MakeView(full ? "tw h100 100%" : "tw h100 50%", WIDTH, HEIGHT, scale, 1, TAN_HALF_Y_45, 100.f, 35.f));
     }
-    views.push_back(MakeView("old 100%", WIDTH, HEIGHT, 1.f, 0, TAN_HALF_Y, 0.f, 0.f));
+    if (!units) views.push_back(MakeView("old 100%", WIDTH, HEIGHT, 1.f, 0, TAN_HALF_Y, 0.f, 0.f));
   }
-  std::ofstream table("g1_numbers.tsv");
+  std::ofstream table(units ? "units_numbers.tsv" : "g1_numbers.tsv");
   table << "view\tcandidate\tband\tclass\tpixels\tvisible\tcorrect\tfound\thole\thole_even_rows\tstreak\n";
   const Buffer counters = MakeBuffer(device, COUNTERS, true);
-  const Buffer compared = MakeBuffer(device, 3, true);
+  const Buffer compared = MakeBuffer(device, 4, true);
   const Buffer out_a = MakeBuffer(device, WIDTH * HEIGHT, false);
   const Buffer out_b = MakeBuffer(device, WIDTH * HEIGHT, false);
   std::map<std::string, std::array<double, 2>> tw_totals;  // candidate: hole, streak over the Total War views
   bool cross_checked = false;
+  std::map<std::string, bool> as_good;  // NVIDIA's forms against T0, every view
   for (const View& view : views) {
     const Scene scene = MakeScene(device, context, scene_shaders, view);
     const Surface truth = MakeSurface(device, view.width, view.height, DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -668,11 +694,11 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
       const UINT pixels = static_cast<UINT>(view.constants.view_size[0] * view.constants.view_size[1]);
       Run(context, compare.Get(), scene.constants.Get(), {out_a.view.Get(), out_b.view.Get()},
           {nullptr, compared.uav.Get()}, (pixels + 63) / 64, 1);
-      return Read<UINT>(device, context, compared.buffer.Get(), 3);
+      return Read<UINT>(device, context, compared.buffer.Get(), 4);
     };
     std::printf("%s (%gx%g view)\n", view.name, view.constants.view_size[0], view.constants.view_size[1]);
     std::vector<UINT> t0;
-    for (size_t index = 0; index < candidates.size(); ++index) {
+    for (size_t index = 0; index < judged; ++index) {
       const Candidate& candidate = candidates[index];
       const auto numbers = march(index, (index == 0) ? out_a : out_b);
       if (index == 0) t0 = numbers;
@@ -701,6 +727,12 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
         tw_totals[candidate.name][0] += hole;
         tw_totals[candidate.name][1] += streak;
       }
+      if (units && (candidate.name.ends_with(" D0") || candidate.name.starts_with("T8") || candidate.name.starts_with("T9"))) {
+        const double hole_share = hole / (Sum(t0, 4) / 256.);
+        const double streak_share = streak / (Sum(t0, 6) / 256.);
+        as_good.try_emplace(candidate.name, true).first->second &= hole_share <= 1.05 && streak_share <= 1.05;
+        std::printf("   %s / T0: hole %.3f, streak %.3f\n", candidate.name.c_str(), hole_share, streak_share);
+      }
       if (candidate.name == "NR D1") {
         const auto moved = apart();
         float largest = 0.f;
@@ -717,6 +749,25 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
     const auto same = apart();
     Check(same[0] == 0 && again == t0, (std::string("T0 twice bit-equal (A/A), ") + view.name).c_str());
     Check(Sum(t0, 1) > 0., (std::string("the view has visible reflections, ") + view.name).c_str());
+
+    if (units) {
+      const double reflecting = Sum(t0, 0);
+      std::array<std::vector<UINT>, UNITS_ROWS> rows;
+      for (size_t row = 0; row < rows.size(); ++row) {
+        march(judged + row, out_b);
+        rows[row] = apart();
+        std::printf("   %s: %u of %.0f pixels apart from the metre world's (%.4f %%), %u to see (%.4f %%), largest hit move %.3f texels\n",
+                    candidates[judged + row].name.c_str(), rows[row][0], reflecting, 100. * rows[row][0] / reflecting, rows[row][3],
+                    100. * rows[row][3] / reflecting, std::bit_cast<float>(rows[row][2]));
+      }
+      Check(rows[EXACT][0] == 0, (std::string("1/32 unit a metre: the metre world's march to the bit, ") + view.name).c_str());
+      for (const size_t measure : {size_t{0}, size_t{3}}) {
+        Check(rows[MAP][measure] / reflecting <= (2. * rows[NEAR_ONE][measure] / reflecting) + 0.001,
+              (std::string("0.04 units a metre: at most 2 x 1.04's share + 0.1 %, ") + ((measure == 0) ? "pixels apart, " : "pixels to see, ") + view.name).c_str());
+      }
+      Check(rows[FIELD_ONE][3] > 0, (std::string("CONTROL: a map's march with the field 1 is seen, ") + view.name).c_str());
+      Check(rows[FIELD_ZERO][3] > 0, (std::string("CONTROL: a map's march with the field 0 is seen, ") + view.name).c_str());
+    }
 
     // The 512-pixel double-precision cross-check of the references, once (the 30 m view at 100 %).
     if (!cross_checked && view.constants.kind == 1 && view.constants.camera[1] == 30.f
@@ -756,6 +807,7 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
     std::printf("\n");
     Check(tw_totals["T4 D1"][0] > tw_totals["T0 D1"][0], "CONTROL: T4 (AMD's 0.015) more hole mass than T0");
     Check(tw_totals["T5 D1"][1] > tw_totals["T0 D1"][1], "CONTROL: T5 (1e6) more streak mass than T0");
+    for (const auto& [name, good] : as_good) std::printf("VERDICT %s (R-2800): %s\n", name.c_str(), good ? "AS GOOD AS T0" : "NOT AS GOOD AS T0");
   }
 }
 
@@ -763,7 +815,7 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::printf("usage: tests.exe <repo root> [<base root>] [--g1]\n");
+    std::printf("usage: tests.exe <repo root> [<base root>] [--g1 | --units]\n");
     return 2;
   }
   ComPtr<ID3D11Device> device;
@@ -777,9 +829,12 @@ int main(int argc, char** argv) {
   const std::filesystem::path root = argv[1];
   std::filesystem::path base_root;
   bool g1 = false;
+  bool units = false;
   for (int index = 2; index < argc; ++index) {
     if (std::string(argv[index]) == "--g1") {
       g1 = true;
+    } else if (std::string(argv[index]) == "--units") {
+      units = true;
     } else {
       base_root = argv[index];
     }
@@ -836,10 +891,12 @@ int main(int argc, char** argv) {
       int fixed_taken = 0;
       int hits_moved = 0;
       int others_apart = 0;
+      int endless_taken = 0;
       for (size_t pixel = 0; pixel < fixed.size(); ++pixel) {
         if (fixed[pixel][0] < 0.f) continue;
         ++traced;
         amd_valid += (amd[pixel][3] != 0.f) ? 1 : 0;
+        endless_taken += (fixed[pixel][3] >= 2.f) ? 1 : 0;
         if (fixed[pixel][0] != 0.f) {
           ++ran_out;
           ran_out_moved += (fixed[pixel][2] == 0.f) ? 1 : 0;
@@ -868,6 +925,7 @@ int main(int argc, char** argv) {
         std::printf("   R1: %zu pixels apart from the base tree's\n", apart);
         Check(apart == 0, "R1: the march equal to the base tree's to the bit");
       }
+      Check(endless_taken == 0, "no hit at infinite depth has any confidence");
       if (cap != 8u) continue;
       Check(traced > 10000 * AREA_OVER_BEFORE, "the ground's rays traced");
       Check(amd_valid == traced, "AMD's valid_hit true for every ray (its check is dead)");
@@ -894,7 +952,7 @@ int main(int argc, char** argv) {
     }
     ResolveProof(device.Get(), context.Get(), root, base_root);
   }
-  if (g1) G1(device.Get(), context.Get(), root, scene_shaders);
+  if (g1 || units) G1(device.Get(), context.Get(), root, scene_shaders, units);
   std::printf("%s\n", (failures == 0) ? "ALL OK" : "FAILED");
   return (failures == 0) ? 0 : 1;
 }

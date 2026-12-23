@@ -21,6 +21,15 @@
 // bit-equal to V0's, in parts 2 and 3. CONTROL: V0 against itself, 0 apart (else
 // the frames aren't deterministic and the counts say nothing).
 // tests.exe <tree> <base copies folder or -> <png folder>
+// `--direction` (R-2784; run.ps1 -Direction): no gate of the variants; the pass's surface direction (depth_normal.hlsli) against NVIDIA's
+// own text in its place (test/nvidia_viewnormal.hlsli), in part 2's scene with a depth buffer cleared to 1 as the game's, at full,
+// 3/4, half and quarter size, with the tile's noise and Ray Reconstruction's white one, 4 frames each. Pass, frozen before the first run: at most 10 of a
+// million pixels over half a sector of one slice apart (both compiled without reordering), and the planted fault, the tangent from the
+// side that misses more, over 100 pixels.
+// And (R-2826) a near sample's place, at the same sizes: the same pass with NVIDIA's two lines in the shipped one's place (the
+// pixel a sample falls on, read there, its centre the place: vk_animated_clusters hbao_calc.comp.glsl:119-131). Pass, frozen before the
+// first run: no pixel over half a sector apart, and the planted fault, that pixel's depth at the sample's own place, over 100 pixels under
+// the white noise at full size.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -74,10 +83,15 @@ bool BitEqual(const std::vector<float>& a, const std::vector<float>& b) {
   return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
 }
 
-// The tree's includes, with bitmask.hlsli / bitmask_ssao.hlsli from `base` when set.
+// One text of an included file in place of another (it stands there once).
+struct Change {
+  std::string file, from, to;
+};
+
+// The tree's includes, with bitmask.hlsli / bitmask_ssao.hlsli from `base` when set, and `change`.
 class Includes : public ID3DInclude {
  public:
-  Includes(std::filesystem::path root, std::filesystem::path base) : root_(std::move(root)), base_(std::move(base)) {}
+  Includes(std::filesystem::path root, std::filesystem::path base, Change change) : root_(std::move(root)), base_(std::move(base)), change_(std::move(change)) {}
   HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) noexcept override {
     const auto from = (parent != nullptr && folders_.contains(parent)) ? folders_[parent] : root_;
     auto path = (from / name).lexically_normal();
@@ -85,6 +99,13 @@ class Includes : public ID3DInclude {
     if (!base_.empty() && (file == "bitmask.hlsli" || file == "bitmask_ssao.hlsli")) path = base_ / file;
     auto text = std::make_unique<std::vector<char>>(ReadAll(path));
     if (text->empty()) return E_FAIL;
+    if (file == change_.file) {
+      std::string changed(text->begin(), text->end());
+      const size_t at = changed.find(change_.from);
+      if (at == std::string::npos || changed.find(change_.from, at + 1) != std::string::npos) return E_FAIL;
+      changed.replace(at, change_.from.size(), change_.to);
+      text->assign(changed.begin(), changed.end());
+    }
     *data = text->data();
     *bytes = static_cast<UINT>(text->size());
     folders_[text->data()] = (from / name).lexically_normal().parent_path();
@@ -95,19 +116,20 @@ class Includes : public ID3DInclude {
 
  private:
   std::filesystem::path root_, base_;
+  Change change_;
   std::map<LPCVOID, std::filesystem::path> folders_;
   std::vector<std::unique_ptr<std::vector<char>>> texts_;
 };
 
-std::vector<uint8_t> Compile(const std::filesystem::path& tree, const std::filesystem::path& base, int variant) {
+std::vector<uint8_t> Compile(const std::filesystem::path& tree, const std::filesystem::path& base, int variant, const Change& change = {}, UINT flags = 0) {
   const auto shader = tree / "src/games/twattila/ao_bitmask.ps_5_0.hlsl";
   const auto source = ReadAll(shader);
   const std::string value = std::to_string(variant);
   const D3D_SHADER_MACRO defines[] = {{"BITMASK_VARIANT", value.c_str()}, {nullptr, nullptr}};
-  Includes includes(shader.parent_path(), base);
+  Includes includes(shader.parent_path(), base, change);
   ComPtr<ID3DBlob> code, errors;
   if (FAILED(D3DCompile(source.data(), source.size(), shader.string().c_str(), (variant == 0) ? nullptr : defines, &includes, "main", "ps_5_0",
-                        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
+                        D3DCOMPILE_OPTIMIZATION_LEVEL3 | flags, 0, &code, &errors))) {
     std::printf("compile V%d%s failed: %s\n", variant, base.empty() ? "" : " (base)",
                 errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
     return {};
@@ -139,6 +161,7 @@ V3 Normalize(V3 a) { return a * (1.f / std::sqrt(Dot(a, a))); }
 struct Scene {
   float tan_half_x = 0.f, tan_half_y = 0.f;
   std::vector<float> depth;  // 0.1 / z, 0 the sky
+  std::vector<uint8_t> surface;  // 0 the sky, 1 the ground, 2 a front (part 2's scene): its direction for Reference
   float SurfaceZ(int x, int y) const {
     if (x < 0 || y < 0 || x >= static_cast<int>(W) || y >= static_cast<int>(H)) return 0.f;
     const float d = depth[static_cast<size_t>(y) * W + x];
@@ -155,6 +178,7 @@ Scene MakeScene(float pitch) {
   scene.tan_half_y = std::tan(0.5f * fov);
   scene.tan_half_x = scene.tan_half_y * W / H;
   scene.depth.assign(static_cast<size_t>(W) * H, 0.f);
+  scene.surface.assign(static_cast<size_t>(W) * H, 0);
   const float down = pitch * 3.14159265f / 180.f;
   for (UINT y = 0; y < H; ++y) {
     for (UINT x = 0; x < W; ++x) {
@@ -167,12 +191,14 @@ Scene MakeScene(float pitch) {
         if (z > 1e3f) z = 1e9f;
       } else {
         if (dy < 0.f) z = 2.f / -dy;
+        const float ground = z;
         if (dx * 9.f <= -1.2f && 9.f < z) z = 9.f;
         if (dx * 7.f >= 0.f && dx * 7.f <= 1.5f && dy * 7.f >= -2.f && dy * 7.f <= -0.8f && 7.f < z) z = 7.f;
         for (int p = 0; p < 3; ++p) {
           const float px = -0.6f + 0.5f * p;
           if (dx * 5.f >= px && dx * 5.f <= px + 0.05f && dy * 5.f >= -2.f && dy * 5.f <= 0.5f && 5.f < z) z = 5.f;
         }
+        if (z < 1e8f) scene.surface[static_cast<size_t>(y) * W + x] = (z == ground) ? 1 : 2;
       }
       scene.depth[static_cast<size_t>(y) * W + x] = (z < 1e8f) ? (0.1f / z) : 0.f;
     }
@@ -183,7 +209,7 @@ Scene MakeScene(float pitch) {
 bool IsReferencePixel(UINT x, UINT y) { return x % REFERENCE_STRIDE == REFERENCE_STRIDE / 2 && y % REFERENCE_STRIDE == REFERENCE_STRIDE / 2; }
 
 // gtvbao_test.cpp's CPU reference: 512 cosine-weighted rays per pixel, marched to the radius against the depth, on the
-// reference pixels (IsReferencePixel; each pixel's own random sequence, so the threads' order does not matter).
+// reference pixels (IsReferencePixel; each pixel's own random sequence, so the threads' order does not matter), about the surface's own direction.
 std::vector<double> Reference(const Scene& scene) {
   std::vector<double> reference(static_cast<size_t>(W) * H, 1.0);
   const auto rows = [&](UINT first, UINT step) {
@@ -194,15 +220,7 @@ std::vector<double> Reference(const Scene& scene) {
         if (z <= 0.f) continue;
         std::mt19937 rng(7u + y * W + x);
         const V3 p = scene.Position(x + 0.5f, y + 0.5f, z);
-        const auto at = [&](int px, int py) {
-          const float sz = scene.SurfaceZ(px, py);
-          return scene.Position(px + 0.5f, py + 0.5f, (sz > 0.f) ? sz : 1e6f);
-        };
-        const V3 r = at(x + 1, y), l = at(x - 1, y), d = at(x, y + 1), u = at(x, y - 1);
-        const V3 tx = (std::fabs(r.z - p.z) < std::fabs(p.z - l.z)) ? (r - p) : (p - l);
-        const V3 ty = (std::fabs(d.z - p.z) < std::fabs(p.z - u.z)) ? (d - p) : (p - u);
-        V3 n = Normalize(Cross(tx, ty));
-        if (Dot(n, Normalize(p * -1.f)) < 0.f) n = n * -1.f;
+        const V3 n = (scene.surface[static_cast<size_t>(y) * W + x] == 1) ? V3{0, 1, 0} : V3{0, 0, -1};
         const V3 a = (std::fabs(n.x) < 0.9f) ? V3{1, 0, 0} : V3{0, 1, 0};
         const V3 t = Normalize(Cross(a, n));
         const V3 b = Cross(n, t);
@@ -242,7 +260,8 @@ std::vector<double> Reference(const Scene& scene) {
 // A scene's depth, constants and target on the device: Draw gives one frame's AO.
 class Pass {
  public:
-  explicit Pass(const Scene& scene) {
+  // `cleared_to_1`: the scene's depth is 1 - 0.1 / z, 1 the sky.
+  explicit Pass(const Scene& scene, bool cleared_to_1 = false) {
     const D3D11_TEXTURE2D_DESC depth_desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
                                              .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     const D3D11_SUBRESOURCE_DATA depth_data = {.pSysMem = scene.depth.data(), .SysMemPitch = W * 4};
@@ -252,7 +271,8 @@ class Pass {
     // camera_VS_PS: inv_projection (c17-c20) z = 1 / (0.1 x depth), g_screen_size, g_viewport_dimensions.
     std::array<float, 36 * 4> camera = {};
     camera[19 * 4 + 3] = 0.1f;
-    camera[20 * 4 + 2] = 1.f;
+    camera[20 * 4 + 2] = cleared_to_1 ? -1.f : 1.f;
+    camera[20 * 4 + 3] = cleared_to_1 ? 1.f : 0.f;
     for (const int reg : {27, 29}) {
       camera[reg * 4 + 0] = W;
       camera[reg * 4 + 1] = H;
@@ -287,22 +307,26 @@ class Pass {
     device->CreateTexture2D(&target_desc, nullptr, &staging_);
   }
 
-  // Frame `frame`'s AO into `values` (W x H).
-  void Draw(ID3D11PixelShader* ps, int frame, bool auto_thickness, std::vector<float>* values) {
+  // Frame `frame`'s AO into `values` (W x H; `scale` 2: at half size, in the corner; 4 / 3: at 3/4).
+  void Draw(ID3D11PixelShader* ps, int frame, bool auto_thickness, std::vector<float>* values, float scale = 1.f) {
     attila::ShaderInjectData injection = {};
     injection.ssao_strength = 1.f;
     injection.ssao_radius = 1.f;
+    injection.units_per_metre = 1.f;
     injection.ssao_thickness = THICKNESS;
     injection.ssao_quality = 2.f;
     injection.ssao_directions = 2.f;
     injection.ssao_auto_thickness = auto_thickness ? 1.f : 0.f;
     injection.ssao_frame = static_cast<float>(frame);
+    injection.ssao_scale = scale;
     const auto injection_buffer = Constants(&injection, sizeof(injection));
     // b11 (bitmask_ssao.hlsli ao_history_motion, ao_pass.hpp HistoryConstants): the view's pixels and the AO's texels at
     // c9, which AoPointOf reads (AoPixelOf, d_ao_noise.md 3.3).
     std::array<uint32_t, 15 * 4> history = {};
-    history[9 * 4 + 0] = history[9 * 4 + 2] = W;
-    history[9 * 4 + 1] = history[9 * 4 + 3] = H;
+    history[9 * 4 + 0] = W;
+    history[9 * 4 + 1] = H;
+    history[9 * 4 + 2] = static_cast<UINT>(std::lround(W / scale));
+    history[9 * 4 + 3] = static_cast<UINT>(std::lround(H / scale));
     const auto history_buffer = Constants(history.data(), sizeof(history));
     context->VSSetShader(vs_.Get(), nullptr, 0);
     context->PSSetShader(ps, nullptr, 0);
@@ -313,7 +337,7 @@ class Pass {
     context->PSSetConstantBuffers(13, 1, injection_buffer.GetAddressOf());
     context->PSSetShaderResources(0, 1, depth_view_.GetAddressOf());
     context->PSSetSamplers(0, 1, sampler_.GetAddressOf());
-    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(W), .Height = static_cast<float>(H), .MaxDepth = 1.f};
+    const D3D11_VIEWPORT viewport = {.Width = std::round(W / scale), .Height = std::round(H / scale), .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
     context->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
     context->Draw(3, 0);
@@ -397,6 +421,67 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::filesystem::create_directories(pngs);
+
+  if (argc > 4 && std::string(argv[4]) == "--direction") {
+    constexpr const char* OWN = "./depth_normal.hlsli";
+    constexpr const char* NVIDIA = "../../../test/nvidia_viewnormal.hlsli";
+    constexpr const char* PLACE = "AoViewPosition((floor(sample_uv * depth_size) + 0.5f) / depth_size, tan_half_fov);";
+    constexpr const char* NVIDIA_PLACE = "AoViewPositionOf(AoPixelUv(int2(floor(sample_uv * depth_size))), "
+                                         "gbuffer_channel_4_sampler.Load(int3(floor(sample_uv * depth_size), 0)).x, tan_half_fov);";
+    const std::array<std::vector<uint8_t>, 5> forms = {
+        Compile(tree, {}, 0, {}, D3DCOMPILE_IEEE_STRICTNESS), Compile(tree, {}, 0, {"bitmask_ssao.hlsli", OWN, NVIDIA}, D3DCOMPILE_IEEE_STRICTNESS),
+        Compile(tree, {}, 0, {"depth_normal.hlsli", "(plus <= minus) ? after : before", "(plus <= minus) ? before : after"}, D3DCOMPILE_IEEE_STRICTNESS),
+        Compile(tree, {}, 0, {"bitmask_ssao.hlsli", PLACE, NVIDIA_PLACE}, D3DCOMPILE_IEEE_STRICTNESS),
+        Compile(tree, {}, 0, {"bitmask_ssao.hlsli", PLACE, "AoViewPosition(sample_uv, tan_half_fov);"}, D3DCOMPILE_IEEE_STRICTNESS)};
+    if (std::ranges::any_of(forms, [](const auto& code) { return code.empty(); }) || std::ranges::count(forms, forms[0]) != 1) {
+      std::printf("DIRECTION: FAILED (a shader not compiled, or two the same)\n");
+      return 1;
+    }
+    std::array<ComPtr<ID3D11PixelShader>, 5> passes;
+    for (size_t form = 0; form < passes.size(); ++form) {
+      if (FAILED(device->CreatePixelShader(forms[form].data(), forms[form].size(), nullptr, &passes[form]))) return 1;
+    }
+    Scene scene = MakeScene(0.f);
+    for (float& depth : scene.depth) depth = 1.f - depth;
+    Pass pass(scene, true);
+    std::array<std::vector<float>, 5> drawn;
+    constexpr float SECTOR = 1.f / (32.f * 4.f);  // one sector of one slice
+    for (const auto& [scale, size] : {std::pair{1.f, "full size"}, std::pair{4.f / 3.f, "3/4 size"}, std::pair{2.f, "half size"}, std::pair{4.f, "quarter size"}}) {
+      for (const int noise : {1, -1}) {
+        std::array<uint64_t, 4> apart = {};
+        uint64_t bits = 0;
+        uint64_t pixels = 0;
+        double sum = 0.0;
+        for (int frame = 1; frame <= 4; ++frame) {
+          for (size_t form = 0; form < passes.size(); ++form) pass.Draw(passes[form].Get(), noise * frame, true, &drawn[form], scale);
+          for (UINT y = 0; y < std::lround(H / scale); ++y) {
+            for (UINT x = 0; x < std::lround(W / scale); ++x) {
+              const size_t at = size_t{y} * W + x;
+              ++pixels;
+              sum += drawn[0][at];
+              bits += (std::memcmp(&drawn[0][at], &drawn[1][at], sizeof(float)) != 0) ? 1 : 0;
+              for (size_t other = 0; other < apart.size(); ++other) apart[other] += (std::fabs(drawn[0][at] - drawn[other + 1][at]) <= 0.5f * SECTOR) ? 0 : 1;
+            }
+          }
+        }
+        const double mean = sum / static_cast<double>(pixels);
+        const bool same = apart[0] * 100000 <= pixels && mean > 0.05 && mean < 0.999;
+        const bool caught = apart[1] > 100;
+        std::printf("%s, %s noise: %llu of %llu pixels over half a sector from NVIDIA's own text (%llu not the same bits), mean %.4f: %s; CONTROL the side that misses more: %llu: %s\n",
+                    size, (noise == 1) ? "the tile's" : "white", static_cast<unsigned long long>(apart[0]),
+                    static_cast<unsigned long long>(pixels), static_cast<unsigned long long>(bits), mean, same ? "ok" : "FAIL",
+                    static_cast<unsigned long long>(apart[1]), caught ? "ok" : "FAIL");
+        const bool near_same = apart[2] == 0;
+        const bool near_caught = apart[3] > 100;
+        const bool near_judged = scale == 1.f && noise == -1;
+        std::printf("  near samples: %llu pixels over half a sector from NVIDIA's lines: %s; CONTROL the sample's own place: %llu: %s\n", static_cast<unsigned long long>(apart[2]),
+                    near_same ? "ok" : "FAIL", static_cast<unsigned long long>(apart[3]), near_judged ? (near_caught ? "ok" : "FAIL") : "not judged");
+        failures += (same ? 0 : 1) + (caught ? 0 : 1) + (near_same ? 0 : 1) + ((near_judged && !near_caught) ? 1 : 0);
+      }
+    }
+    std::printf(failures == 0 ? "DIRECTION PASSED\n" : "DIRECTION: %d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
 
   // 1.
   const std::array<std::vector<uint8_t>, VARIANTS> codes = {Compile(tree, {}, 0), Compile(tree, {}, 1), Compile(tree, {}, 2), Compile(tree, {}, 3)};

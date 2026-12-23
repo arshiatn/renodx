@@ -8,7 +8,8 @@
 // the same two textures. No reuse between pixels or frames [NV: RTXPT uses NEE-AT without ReSTIR DI at the first surface,
 // SampleCommon\CommandLine.h:45-46]. This software contains source code provided by NVIDIA Corporation.
 // Build: as rt_di_shade (-D PATH_DI -D PATH_REGIR, RTXDI's -I) and rt_neeat.hlsli's, its three pairs of picks.
-// DiStore lives in the shading pass's file, under its main: that name is set aside here.
+// PATH_NEEAT: rt_camera.hlsli's constants for it. DiStore lives in the shading pass's file, under its main: that name is set aside here.
+#define PATH_NEEAT
 #define main DiShadeMain
 #include "./rt_di_shade.hlsl"
 #undef main
@@ -17,11 +18,13 @@
 
 struct NeeatFirstSurface {
   RAB_Surface surface;
-  // A torch the pixel's tile does not list keeps the game's own unshadowed light, so it is not to be picked. [OURS until step
-  // W: a pick of such a torch, or of one past number 128, is thrown away; right on average, noisier with thousands of them.]
+  // Without LIGHTS_ALL a torch the pixel's tile does not list keeps the game's own unshadowed light, so it is not to be
+  // picked. [OURS: a pick of such a torch is thrown away; right on average.]
   float3 LightAt(uint light) {
-    if (light >= 128u || SetBit(surface.members, light) == 0u) return 0.f;
-    return DiLight(surface.texel, surface.position, DiLightOf(light, false));
+    if (light >= listed_lights) return 0.f;
+    if ((lights_in_bounce & LIGHTS_ALL) == 0u && (light >= 128u || SetBit(surface.members, light) == 0u)) return 0.f;
+    const DiLocalLight torch = DiLightOf(light, false);
+    return DiLight(surface.texel, surface.position, torch, torch.place.xyz);
   }
 };
 
@@ -36,7 +39,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     // Its rays start where rt_lights' do (rt_di_initial; no other pixel needs the place, so it is not stored).
     const float4 position = float4(first.surface.position, first.surface.depth);
     const float3 normal = SurfaceNormal(int2(id.xy), position);
-    const float3 origin = StartPast(RayOrigin(position, normal, Planar(int2(id.xy), position, normal)), position);
+    const float4 start_place = StartPlace(position);
+    const float3 origin = StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place);
     RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL));
     const LightSampler light_sampler = NeeatSampler(id.xy, true);
     const NeeatPath path = {float3(1.f, 1.f, 1.f), 1.f, 1.f};
@@ -48,7 +52,8 @@ void main(uint3 id : SV_DispatchThreadID) {
       // aim at the centre without it (rt_rtxdi_bridge.hlsli RAB_SamplePolymorphicLight).
       const float2 random = float2(NeeatRandom(rng), NeeatRandom(rng));
       float point_chance;
-      if (!DiVisible(origin, LightPoint(origin, lights[pick.light].xyz, light_size, random, point_chance))) continue;
+      const DiLocalLight torch = DiLightOf(pick.light, false);
+      if (!DiVisible(origin, LightPoint(origin, torch.place.xyz, light_size, random, torch.real, point_chance))) continue;
       light += NeeatLight(light_sampler, pick, point_chance, path, rng);
     }
   }

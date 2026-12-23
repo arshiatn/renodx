@@ -1,11 +1,11 @@
 // The D3D11 pass speed round's replay (d3d11_pass_speed.md 3.3): a pass dump's frame (pass_dump.hpp's folder: manifest.json,
 // blobs\, done.txt) replayed through the modules' own internal entry points, each event from its own dumped inputs, on
-// the hardware GPU (--warp: WARP).
-//   replay.exe --self-test <folder> [--warp] [--race-map <csos>]   dumps its own frames (3840 x 2160) through
+// the hardware GPU.
+//   replay.exe --self-test <folder> [--race-map <csos>]   dumps its own frames (3840 x 2160) through
 //              pass_dump into <folder>\self\, replays them, then its controls (each must fail); its runs of this exe
 //              again (each event alone in a new process, --time, unknown names) and its doctored copies stay there
 //   replay.exe --exact <frame> [--race-map <csos>] [--out <dir>] [--against <dir>] [--skip <event>[,<event>]]
-//              [--only <event>[,<event>]] [--warp]   (--only: these events alone, the others "not asked"; a name that
+//              [--only <event>[,<event>]]   (--only: these events alone, the others "not asked"; a name that
 //              is no event's exits 2, one the frame lacks is printed)
 //     --race-map <csos>: run.ps1's race-map csos, its race_map_s<N> or race_map_s<N>_all folder (N: this build's
 //     BEND_SSS_RACE_SLOTS; _all: compiled with BEND_SSS_ALL_WRITES, every thread writes its pixel, run.ps1's choice; any
@@ -13,7 +13,7 @@
 //     Each replayed event ends with one "verdict" line: PASS, or FAIL and the rules it broke (the dump's afters, the
 //     callback's checks, --against, the second replay, the race-map build).
 //   replay.exe --time <n> <frame> --out <block.json> [--settings <matrix.json>] [--only <event>[,<event>]] [--resident]
-//              [--settle] [--warp]
+//              [--settle]
 //     (--settings: its first case, so no constant-byte check, as --settings' own runs; an event whose constant bytes
 //     differ from the dump's is void: no row, never the time of a pass that returned early; a draw-hosted event's row
 //     from before its callback to after it, with a row for each own pass and "<event>/host" (d3d11_draw_replay.md 6.1,
@@ -22,7 +22,7 @@
 //     the GPU idle before each sample; every sample with its clocks also in <block.json>.raw.tsv)
 //   --synthetic-ao: the self test's own runs of this exe (--exact, --time) on its frames: the pre-check's one exemption
 //   (N5), its synthetic AO shader's CRC in place of ssao00's; a real dump's AO event is then refused
-//   replay.exe --settings <matrix.json> <frame> --out <dir> [--warp]
+//   replay.exe --settings <matrix.json> <frame> --out <dir>
 //   --case <file.json | {json}> (--exact, --time): one --settings item (d3d11_draw_replay.md 3.5): "sss" / "lights" sss
 //     Settings names, "ao" ShaderInjectData names (ssao_directions, _quality, _radius, _exact_depth, _auto_thickness,
 //     _resolution, _temporal, _denoise), "bounce" LightBounceConstants names plus denoise / apply_per_pixel; the branch
@@ -36,9 +36,11 @@
 //     the open OwnPass (3.6, S6)
 //   --crumbs (--exact, never --time): each draw-hosted replay's passes one at a time, a "crumb" line as each finishes
 //     (Crumb); --debug-layer (never --time): the D3D11 debug layer on, its errors and warnings printed ("debug" lines)
-//   replay.exe --arms <n> <frame> --out <file.json> --composite <cso> [--direct <cso>] [--settle] [--warp]
+//   replay.exe --arms <n> <frame> --out <file.json> --composite <cso> [--direct <cso>] [--settle]
 //     (replay_arms.hpp, R-2385: the Light Bounce's composite against its per-draw apply on the frame's sun draws, each
 //     arm's light compared and, n > 0, timed; the game's AO draw with the rays' beside theirs alone)
+//   replay.exe --draws <frame>               a "draws" frame (pass_dump.hpp), every draw and dispatch again in order
+//     (replay_draws.hpp); --draws-self-test <folder>: its own small frames, their controls (1 minute)
 //   replay.exe --profile [<exe name> ...]                            the driver profile's filtering keys (NVAPI DRS, read only)
 // Replayed: sss.compute (screen_space_shadows' Compute), ssr.build / ssr.resolve (ssr_hiz), ao_filter.filter, and the
 // draw-hosted ones (d3d11_draw_replay.md 3): ao.draw and bounce.sun_draw through the modules' own callbacks (the tests'
@@ -141,7 +143,6 @@ namespace action = renodx::utils::command_action;
 
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
-static bool warp_device = false;  // --warp (the self test's runs of this exe take it too)
 // --resident: the compute events' befores set again from GPU-resident initial copies (6.1, 6.4; the draw-hosted events'
 // always are); --settle: the GPU idle (Flush, then an event query waited on) before each sample's first stamp.
 static bool resident_compute = false;
@@ -168,6 +169,7 @@ struct Subresource {
   UINT row_bytes = 0;
   UINT rows = 1;
   std::vector<uint8_t> data;
+  std::string blob;  // its file in blobs
 };
 
 struct Copy {
@@ -176,6 +178,7 @@ struct Copy {
   json desc;
   bool multisampled = false;
   std::vector<Subresource> subresources;
+  std::string reason;  // a "draws" frame's (pass_dump.hpp): first, changed, drawn or again
 };
 
 // A copy's GPU-resident initial resource (made once with its bytes) and, for a host resource, the live one each run
@@ -203,8 +206,34 @@ static std::vector<uint8_t> ReadFile(const fs::path& path) {
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
-// A frame folder (void without done.txt).
-static bool LoadFrame(const fs::path& folder, Frame* frame) {
+// A subresource's blob into its data; a missing or short one: false (printed).
+static bool ReadBlob(const fs::path& folder, Subresource* subresource) {
+  const std::string& blob = subresource->blob;
+  const size_t want = size_t{subresource->row_bytes} * subresource->rows * subresource->depth;
+  subresource->data = ReadFile(folder / "blobs" / blob);
+  // pass_dump's "<hash>_<size>.bin": a name without its size refuses the frame (R-076: stoull threw on one).
+  constexpr std::string_view BIN = ".bin";
+  const size_t mark = blob.rfind('_');
+  const std::string_view digits = ((mark == std::string::npos || !blob.ends_with(BIN))
+                                       ? std::string_view()
+                                       : std::string_view(blob).substr(mark + 1, blob.size() - mark - 1 - BIN.size()));
+  size_t named = 0;
+  const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), named);
+  if (digits.empty() || parsed.ec != std::errc() || parsed.ptr != digits.data() + digits.size()) {
+    std::printf("%s: blob %s has no size in its name: refused\n", folder.string().c_str(), blob.c_str());
+    return false;
+  }
+  if (subresource->data.size() != named || subresource->data.size() != want) {
+    std::printf("%s: blob %s is %zu bytes (its name %zu, its rows %zu): refused\n", folder.string().c_str(), blob.c_str(), subresource->data.size(), named,
+                want);
+    return false;
+  }
+  return true;
+}
+
+// A frame folder (void without done.txt). `by_need`: a resource's bytes stay on the disk until ReadBlob (a "draws" frame's
+// copies are more than the memory holds).
+static bool LoadFrame(const fs::path& folder, Frame* frame, bool by_need = false) {
   if (!fs::exists(folder / "done.txt") || !fs::exists(folder / "manifest.json")) {
     std::printf("%s: no done.txt (void)\n", folder.string().c_str());
     return false;
@@ -212,36 +241,18 @@ static bool LoadFrame(const fs::path& folder, Frame* frame) {
   frame->folder = folder;
   frame->manifest = json::parse(std::ifstream(folder / "manifest.json"));
   for (const auto& entry : frame->manifest["copies"]) {
-    Copy copy = {.id = entry["id"], .kind = entry["kind"], .desc = entry["desc"], .multisampled = entry["multisampled"]};
+    Copy copy = {.id = entry["id"], .kind = entry["kind"], .desc = entry["desc"], .multisampled = entry["multisampled"],
+                 .reason = entry.value("reason", std::string())};
     for (const auto& sub : entry["subresources"]) {
       Subresource subresource = {.index = sub["index"], .width = sub["width"], .height = sub["height"], .depth = sub["depth"],
-                                 .row_bytes = sub["row_bytes"], .rows = sub["rows"]};
-      const std::string blob = sub["blob"];
+                                 .row_bytes = sub["row_bytes"], .rows = sub["rows"], .blob = sub["blob"]};
       const size_t want = size_t{subresource.row_bytes} * subresource.rows * subresource.depth;
-      if (blob.empty() && want != 0) {
+      if (subresource.blob.empty() && want != 0) {
         std::printf("%s: a subresource of copy %zu has no blob (refused)\n", folder.string().c_str(), frame->copies.size());
         return false;
       }
-      if (!blob.empty()) {
-        subresource.data = ReadFile(folder / "blobs" / blob);
-        // pass_dump's "<hash>_<size>.bin": a name without its size refuses the frame (R-076: stoull threw on one).
-        constexpr std::string_view BIN = ".bin";
-        const size_t mark = blob.rfind('_');
-        const std::string_view digits = ((mark == std::string::npos || !blob.ends_with(BIN))
-                                             ? std::string_view()
-                                             : std::string_view(blob).substr(mark + 1, blob.size() - mark - 1 - BIN.size()));
-        size_t named = 0;
-        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), named);
-        if (digits.empty() || parsed.ec != std::errc() || parsed.ptr != digits.data() + digits.size()) {
-          std::printf("%s: blob %s has no size in its name: refused\n", folder.string().c_str(), blob.c_str());
-          return false;
-        }
-        if (subresource.data.size() != named || subresource.data.size() != want) {
-          std::printf("%s: blob %s is %zu bytes (its name %zu, its rows %zu): refused\n", folder.string().c_str(), blob.c_str(),
-                      subresource.data.size(), named, want);
-          return false;
-        }
-      }
+      const bool later = by_need && copy.kind != "shader" && copy.kind != "bytes";
+      if (!subresource.blob.empty() && !later && !ReadBlob(folder, &subresource)) return false;
       copy.subresources.push_back(std::move(subresource));
     }
     frame->copies.push_back(std::move(copy));
@@ -399,17 +410,24 @@ static ComPtr<ID3D11Resource> Make(const Copy& copy, bool bound = false) {
                                     .StructureByteStride = d["StructureByteStride"]};
     ComPtr<ID3D11Buffer> buffer;
     if (SUCCEEDED(device->CreateBuffer(&desc, initial.data(), buffer.GetAddressOf()))) made = buffer;
+  } else if (copy.kind == "texture1d") {
+    const D3D11_TEXTURE1D_DESC desc = {.Width = d["Width"], .MipLevels = d["MipLevels"], .ArraySize = d["ArraySize"],
+                                       .Format = static_cast<DXGI_FORMAT>(d["Format"].get<int>()), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = d["BindFlags"]};
+    ComPtr<ID3D11Texture1D> texture;
+    if (SUCCEEDED(device->CreateTexture1D(&desc, initial.data(), texture.GetAddressOf()))) made = texture;
   } else if (copy.kind == "texture2d") {
     if (copy.multisampled) return nullptr;
     UINT bind = d["BindFlags"];
+    auto format = static_cast<DXGI_FORMAT>(d["Format"].get<int>());
     const bool depth_stencil = (bind & D3D11_BIND_DEPTH_STENCIL) != 0;
     const bool filled_by_restore = bound && depth_stencil;
     if (depth_stencil && !bound) {
       bind = (bind & ~static_cast<UINT>(D3D11_BIND_DEPTH_STENCIL)) | D3D11_BIND_SHADER_RESOURCE;
+      // A depth format can not be a shader resource; its typeless one can, and is copied into it.
+      format = static_cast<DXGI_FORMAT>(reshade::api::format_to_typeless(static_cast<reshade::api::format>(format)));
     }
     const D3D11_TEXTURE2D_DESC desc = {.Width = d["Width"], .Height = d["Height"], .MipLevels = d["MipLevels"], .ArraySize = d["ArraySize"],
-                                       .Format = static_cast<DXGI_FORMAT>(d["Format"].get<int>()), .SampleDesc = {.Count = 1},
-                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind,
+                                       .Format = format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind,
                                        .MiscFlags = d["MiscFlags"].get<UINT>() & D3D11_RESOURCE_MISC_TEXTURECUBE};
     ComPtr<ID3D11Texture2D> texture;
     if (SUCCEEDED(device->CreateTexture2D(&desc, filled_by_restore ? nullptr : initial.data(), texture.GetAddressOf()))) {
@@ -1579,7 +1597,9 @@ using HostResources = std::map<std::string, std::pair<ID3D11Resource*, const Cop
 // 7): the game keeps them across frames, so a later run (the second replay, D2's timed runs) creates nothing, no first-use
 // shader compile inside a timed window, and D2's create hooks (3.6, S6) see each create once. Keyed by what made each one
 // too (its bytes' CRC, its resource, its desc words): a self-test control's changed copy of the frame makes its own.
-static std::string BindHost(const Frame& frame, const json& event, HostResources* resources) {
+// `of_frame` (replay_draws.hpp): the frame's own resource a copy is of, instead of `resources`; any command then.
+static std::string BindHost(const Frame& frame, const json& event, HostResources* resources,
+                            const std::function<ID3D11Resource*(const Copy&)>& of_frame = {}) {
   const json& host = event["host"];
   context->ClearState();
   ComPtr<ID3D11DeviceContext1> context1;
@@ -1590,7 +1610,7 @@ static std::string BindHost(const Frame& frame, const json& event, HostResources
       refused = std::move(why);
     }
   };
-  const std::string event_label = std::format("{}#{}", event["name"].get<std::string>(), event["index"].get<int>());
+  const std::string event_label = (of_frame ? std::string("frame") : std::format("{}#{}", event["name"].get<std::string>(), event["index"].get<int>()));
   const auto keep = [&]<typename T>(const std::string& site, const std::string& made_from, ComPtr<T>* object,
                                     const auto& create) {
     auto& kept = frame.host_objects[std::format("{} {} {}", event_label, site, made_from)];
@@ -1615,6 +1635,13 @@ static std::string BindHost(const Frame& frame, const json& event, HostResources
   };
   const auto resource = [&](const json& index) -> ID3D11Resource* {
     const Copy& copy = frame.copies[index.get<size_t>()];
+    if (of_frame) {
+      ID3D11Resource* const own = of_frame(copy);
+      if (own == nullptr) {
+        refuse(std::format("{} ({}) could not be made", copy.id, copy.kind));
+      }
+      return own;
+    }
     if (const auto found = resources->find(copy.id); found != resources->end()) {
       const auto& [made, made_from] = found->second;
       if (!SameBytes(*made_from, copy)) {
@@ -1819,7 +1846,7 @@ static std::string BindHost(const Frame& frame, const json& event, HostResources
   if (!ia["ib"].is_null()) {
     context->IASetIndexBuffer(static_cast<ID3D11Buffer*>(resource(ia["ib"][0])), static_cast<DXGI_FORMAT>(ia["ib"][1].get<int>()), ia["ib"][2].get<UINT>());
   }
-  if (host["draw"].is_null() || (host["draw"]["kind"] != "draw" && host["draw"]["kind"] != "indexed")) {
+  if (!of_frame && (host["draw"].is_null() || (host["draw"]["kind"] != "draw" && host["draw"]["kind"] != "indexed"))) {
     refuse("its host command is not a draw");
   }
   return refused;
@@ -2088,6 +2115,7 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
   if (constants.size() != sizeof(LightBounceConstants)) return {.why = size_changed("bounce.constants", constants.size())};
   LightBounceConstants settings = {};
   std::memcpy(&settings, constants.data(), sizeof(settings));
+  if (settings.units_per_metre == 0.f) settings.units_per_metre = 1.f;  // recorded before the field
   const float dumped_scale = settings.scale;
   // --case (3.5): LightBounceConstants' fields by name, and the runtime's branch keys denoise / apply_per_pixel (M4).
   const json* values = CaseOf("bounce.sun_draw");
@@ -2102,7 +2130,8 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
       {"level0_width", &settings.level0_width}, {"diffuse_rule", &settings.diffuse_rule},
       {"texel_centre", &settings.texel_centre}, {"directional", &settings.directional},
       {"directional_form", &settings.directional_form}, {"transport", &settings.transport},
-      {"diffuse_light", &settings.diffuse_light}, {"sun_direction_first", &settings.sun_direction_first}};
+      {"diffuse_light", &settings.diffuse_light}, {"sun_direction_first", &settings.sun_direction_first},
+      {"units_per_metre", &settings.units_per_metre}};
   const json no_values = json::object();
   for (const auto& [key, value] : (values == nullptr ? no_values : *values).items()) {
     if (const auto field = fields.find(key); field != fields.end()) {
@@ -2234,6 +2263,9 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
   if (sun_draw.standard && traced_before != runtime.frame) {
     out.expected_passes = {"light_bounce_light_copy", "light_bounce_prepare" + sh, "light_bounce_levels", "light_bounce_trace" + sh,
                            "light_bounce_resolve" + sh};
+    if (bounce::internal::PLANES_BUILT) {
+      out.expected_passes.insert(out.expected_passes.begin() + 2, "light_bounce_planes");
+    }
     if (runtime.denoise) {
       out.expected_passes.push_back("light_bounce_denoise" + sh);
     }
@@ -3540,6 +3572,7 @@ static void RunSynthetic(const Synthetic& s, int frame) {
   injection.ssao_mode = 1.f;
   injection.ssao_strength = 1.f;
   injection.ssao_radius = 1.f;
+  injection.units_per_metre = 1.f;
   injection.ssao_thickness = 0.5f;
   injection.ssao_directions = 1.f;
   injection.ssao_denoise = 1.f;
@@ -3567,7 +3600,7 @@ static void RunSynthetic(const Synthetic& s, int frame) {
 
   auto& bounce_runtime = bounce::internal::runtime;
   bounce_runtime.settings = {.strength = 1.f, .radius = 3.f, .thickness = 0.5f, .steps = 4.f, .slices = 2.f, .scale = 2.f, .history = 0.9f,
-                             .frame = static_cast<float>(frame % 64)};
+                             .frame = static_cast<float>(frame % 64), .units_per_metre = 1.f};
   ++bounce_runtime.frame;
   bounce_runtime.display_width = s.width;
   bounce_runtime.display_height = s.height;
@@ -3649,9 +3682,6 @@ static bool SelfTest(const fs::path& folder) {
   const auto run = [](std::vector<std::string> arguments, const fs::path& log) {
     const bool debug_layer = info_queue && arguments[0] != "--time";
     arguments.emplace_back("--synthetic-ao");
-    if (warp_device) {
-      arguments.emplace_back("--warp");
-    }
     if (debug_layer) {
       arguments.emplace_back("--debug-layer");
     }
@@ -4065,7 +4095,7 @@ static bool SelfTest(const fs::path& folder) {
 
   // The shader log's control (5.3, S6): each of its 12 hooked calls seen with every bound shader's CRC known (this test
   // issues each draw and dispatch kind itself, each right after a Flush and again after a draw: both body versions,
-  // each call logged exactly once), the same objects installed again write nothing, and a second device (WARP) adds no
+  // each call logged exactly once), the same objects installed again write nothing, and a second device adds no
   // detour (the same d3d11.dll bodies), its calls not recursing. Every call valid under the debug layer and of no work
   // (no vertices, no indirect counts: the log needs the calls, not their output): the vertex shader reads no input
   // layout, DrawAuto reads a stream-output buffer never written (0 bytes filled), bound for it alone (d2rc3_1208: the
@@ -4147,7 +4177,7 @@ static bool SelfTest(const fs::path& folder) {
     constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
     // Under --debug-layer the second device has it too: the debug layer's bodies are other functions than d3d11's
     // (the control's "no new detour" holds for the same kind of device), and its messages count as the first's.
-    CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (info_queue ? D3D11_CREATE_DEVICE_DEBUG : 0), &LEVEL, 1,
+    CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (info_queue ? D3D11_CREATE_DEVICE_DEBUG : 0), &LEVEL, 1,
                                       D3D11_SDK_VERSION, second.GetAddressOf(), nullptr, second_context.GetAddressOf())));
     if (second) {
       const ComPtr<ID3D11InfoQueue> first_queue = info_queue;
@@ -4270,8 +4300,8 @@ static bool SelfTest(const fs::path& folder) {
   }
   debug_messages("its last checks");
   if (info_queue) {
-    // g1_d2_job.ps1 reads this line: a hardware self test needs a WARP run of the same exe with 0 here.
-    std::printf("self test: debug layer (%s): %zu ERROR / CORRUPTION (this process and its runs)\n", warp_device ? "WARP" : "hardware", debug_errors);
+    // g1_d2_job.ps1 reads this line.
+    std::printf("self test: debug layer (hardware): %zu ERROR / CORRUPTION (this process and its runs)\n", debug_errors);
     CHECK(debug_errors == 0);
   }
   CHECK(all);
@@ -4281,6 +4311,7 @@ static bool SelfTest(const fs::path& folder) {
 // ---- Main -------------------------------------------------------------------------------------------------------------
 
 #include "./replay_arms.hpp"
+#include "./replay_draws.hpp"
 
 int main(int argc, char** argv) {
   std::vector<std::string> arguments(argv + 1, argv + argc);
@@ -4288,7 +4319,6 @@ int main(int argc, char** argv) {
     const auto found = std::ranges::find(arguments, name);
     return (found == arguments.end() || found + 1 == arguments.end()) ? std::string() : *(found + 1);
   };
-  const bool warp = std::ranges::find(arguments, "--warp") != arguments.end();
   if (std::ranges::find(arguments, "--profile") != arguments.end()) {
     std::vector<std::wstring> exes = {L"attila64.exe", L"Attila.exe"};
     for (auto name = std::ranges::find(arguments, "--profile") + 1; name != arguments.end() && !name->starts_with("--"); ++name) {
@@ -4314,7 +4344,6 @@ int main(int argc, char** argv) {
       list = ((comma == std::string::npos) ? std::string() : list.substr(comma + 1));
     }
   }
-  warp_device = warp;
   resident_compute = std::ranges::find(arguments, "--resident") != arguments.end();
   if (const auto chain = option("--chain"); !chain.empty()) {
     if (chain != "2") {
@@ -4344,7 +4373,7 @@ int main(int argc, char** argv) {
     }
   }
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (debug_layer ? D3D11_CREATE_DEVICE_DEBUG : 0), &LEVEL, 1,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (debug_layer ? D3D11_CREATE_DEVICE_DEBUG : 0), &LEVEL, 1,
                                D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
     std::printf("no D3D11 device%s\n", (debug_layer ? " (--debug-layer: the Graphics Tools' SDK layers installed?)" : ""));
     return 2;
@@ -4380,6 +4409,16 @@ int main(int argc, char** argv) {
     const bool passed = SelfTest(folder);
     std::printf("%s (%d failures)\n", passed ? "PASS" : "FAILED", failures);
     return passed ? 0 : 1;
+  }
+  if (const auto folder = option("--draws-self-test"); !folder.empty()) {
+    const bool passed = draws::SelfTest(folder);
+    std::printf("%s (%d failures)\n", passed ? "PASS" : "FAILED", failures);
+    return passed ? 0 : 1;
+  }
+  if (const auto path = option("--draws"); !path.empty()) {
+    Frame frame;
+    if (!LoadFrame(path, &frame, true)) return 1;
+    return draws::Judge(frame) ? 0 : 1;
   }
   if (const auto path = option("--exact"); !path.empty()) {
     Frame frame;
@@ -4421,7 +4460,7 @@ int main(int argc, char** argv) {
     return all ? 0 : 1;
   }
   std::printf("usage: replay.exe --self-test <folder: its own dumps go there> | --exact <frame> | --time <n> <frame> --out <file>"
-              " | --settings <matrix> <frame> --out <dir> | --profile; each but --profile with [--warp] [--race-map <race_map_s%u>]"
+              " | --settings <matrix> <frame> --out <dir> | --profile; each but --profile with [--race-map <race_map_s%u>]"
               " (the header has every option)\n", RACE_SLOTS);
   return 2;
 }

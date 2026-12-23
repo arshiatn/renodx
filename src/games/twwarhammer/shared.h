@@ -139,6 +139,8 @@ struct ShaderInjectData {
   float auto_exposure_highlight_headroom_stops;
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
   float reflection_game_ao;  // ssr00: the game's AO's share beside t46 (Path-Traced Reflection Occlusion: 1 - its strength; 0: t46 whole)
+
+  float units_per_metre;  // GT-VBAO: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
 };
 
 #define SI shader_injection

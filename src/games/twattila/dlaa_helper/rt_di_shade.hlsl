@@ -13,6 +13,7 @@
 // [NV: RTXDI FullSample ShadeSamples.hlsl:53-88, ShadingHelpers.hlsli:54-122 (ShadeSurfaceWithLightSample)].
 // Build (build.ps1, RTXDI builds): dxc -T cs_6_5 -D PATH_DI -D PATH_REGIR -I <RTXDI>\Include -Fh rt_di_shade.h
 // -Vn RT_DI_SHADE; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_DI_SHADE_OMM; both with -D DI_PAIR: RT_DI_SHADE_PAIR.
+#define SMOKE_READ  // this pass's rays may meet the smoke: never beside LAST_SCENE_PASS
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
 #include "./rt_light_tiles.hlsli"
@@ -55,14 +56,14 @@ void main(uint3 id : SV_DispatchThreadID) {
       const RAB_LightInfo picked = RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false);
       const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(picked, surface, RTXDI_GetDIReservoirSampleUV(reservoir));
       const float weight = RTXDI_GetDIReservoirInvPdf(reservoir);
-      if (light_sample.light < 128u && weight > 0.f && RAB_GetConservativeVisibility(surface, light_sample)) {
+      if (light_sample.light != RTXDI_InvalidLightIndex && weight > 0.f && RAB_GetConservativeVisibility(surface, light_sample)) {
 #if defined(DI_PAIR)
-        DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false), matte.rgb, shine.rgb);
+        DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false), light_sample.position, matte.rgb, shine.rgb);
         const float light_distance = distance(surface.position, light_sample.position);
         matte = float4(DiKept(matte.rgb * weight), light_distance);
         shine = float4(DiKept(shine.rgb * weight / TwPointLightShineColour(DiLightSurface(surface.texel, surface.position))), light_distance);
 #else
-        light = DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false)) * weight;
+        light = DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false), light_sample.position) * weight;
 #endif
       }
     }

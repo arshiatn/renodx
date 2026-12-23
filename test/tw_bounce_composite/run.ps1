@@ -1,12 +1,11 @@
 # The Light Bounce's apply at the render resolution and its composite (tests.cpp: G4 and G6 of R-2385), light_bounce.hpp itself on
 # a D3D11 device. Needs a twattila build's include folder (the embedded shaders): -Include, by default build\twattila.include.
-# The run holds a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it); -Warp (or RENODX_TW_TEST_WARP=1):
-# on the processor, only on the coordinator's word (ATN 12-22). -Step build / run: one half (the build queue's part, the GPU lock's part).
+# The run holds a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it). -Step build / run: one half (the build queue's part, the GPU lock's part).
 # -Mutants: the planted faults instead, each a build of its own with one place of the module changed (clang's file overlay; no
 # file of this tree is written); each must fail its bar. -Only M3,M5: those alone. -OutDir: where the programs are built and run.
 # -Dump: the game's shader files (0x<hash>.<target>.cso). -ReShade: a ReShade64.dll for bar 12 (proxy.cpp), copied beside it as
 # d3d11.dll; without one bar 12 is left out, with a line.
-param([string]$Include = '', [switch]$Warp, [switch]$NoLock, [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants,
+param([string]$Include = '', [switch]$NoLock, [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants,
       [string[]]$Only = @(), [string]$OutDir = '', [string]$Dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
       [string]$ReShade = '')
 $ErrorActionPreference = 'Stop'
@@ -46,6 +45,9 @@ $faults = @(
   @('M19', 1, $bounce, ' && objects.traced_frame == runtime.frame && !held', ''),
   @('M20', 6, $bounce, '  internal::RunEnds::Register();', ''),
   @('M21', 6, $bounce, 'if (renodx::utils::resource::upgrade::shared.data != nullptr)', 'if (false)'),
+  # The composite only where RENODX_TW_COMPOSITE asks for it (the default before 12-23).
+  @('M38', 6, $bounce, "form[0] - '0' : internal::FORM_COMPOSITE;", "form[0] - '0' : internal::FORM_PER_DRAW;"),
+  @('M39', 8, $bounce, '&& sliders.strength > 0.f && internal::runtime.twin.texture,', '&& internal::runtime.twin.texture,'),
   @('M22', 8, $bounce, '  internal::alpha_reader.compare_exchange_strong(reader, nullptr);', ''),
   @('M23', 8, $bounce, '!(internal::runtime.twin.refused && internal::runtime.twin.original == light)', '!internal::runtime.twin.refused'),
   @('M24', 8, $bounce, '    if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through', '    if (false && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through'),
@@ -59,6 +61,13 @@ $faults = @(
   @('M31', 13, 'aa_rr_guides.cs_5_0.hlsl', "  const bool water = !sky && !skin && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;`n  const float3 diffuse = skin ? colour.rgb :",
     "  const bool water = !sky && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;`n  const float3 diffuse = (skin && !water) ? colour.rgb :", 'aa_rr_guides_models'),
   @('M32', 13, 'aa_rr_guides.cs_5_0.hlsl', '(skin ? (float3)1.f : material.rgb)', 'material.rgb', 'aa_rr_guides_models'),
+  # The samples' planes: the trace's own normal from the planes, the planes without levels of their own, no planes without Back-Face
+  # Rejection.
+  @('M33', 14, $bounce, 'inputs[internal::RECEIVER_VIEW] = objects.prepared_geometry.srv.Get();', 'inputs[internal::RECEIVER_VIEW] = sampled_geometry.srv.Get();'),
+  @('M34', 14, $bounce, 'sampled_geometry.level_rtvs[level].Get()};', 'objects.prepared_geometry.level_rtvs[level].Get()};'),
+  @('M35', 14, $bounce, 'internal::PLANES_BUILT && !rays;', 'internal::PLANES_BUILT && !rays && runtime.settings.backface != 0.f;'),
+  # NVIDIA's question whether a sample's surface faces the texel, turned round in the trace.
+  @('M37', 14, 'light_bounce_trace.hlsli', 'dot(-front, source.normal) > 0.01f', 'dot(front, source.normal) > 0.01f', 'light_bounce_trace_screen_reach'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
@@ -93,7 +102,8 @@ if ($Step -ne 'run') {
         New-Item -ItemType Directory -Force -Path $folder | Out-Null
         Copy-Item -Force -Path (Join-Path $repairRoot 'src\games\twattila\light_bounce*.hlsl*'), (Join-Path $repairRoot 'src\games\twattila\aa_rr_guides*.hlsl') -Destination $folder
         [IO.File]::WriteAllText((Join-Path $folder $file), $text.Replace($from, $to))
-        & $fxc /nologo /O3 /T cs_5_0 /E main /I (Split-Path -Parent $source) /Fo (Join-Path $OutDir "$name.cso") (Join-Path $folder "$shader.cs_5_0.hlsl") | Out-Null
+        $target = if (Test-Path -LiteralPath (Join-Path $folder "$shader.ps_5_0.hlsl")) { 'ps_5_0' } else { 'cs_5_0' }
+        & $fxc /nologo /O3 /T $target /E main /I (Split-Path -Parent $source) /Fo (Join-Path $OutDir "$name.cso") (Join-Path $folder "$shader.$target.hlsl") | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "$name`: fxc failed" }
         $source = Join-Path $Include "embed\$shader.h"
         $code = [IO.File]::ReadAllBytes((Join-Path $OutDir "$name.cso")) -join ', '
@@ -114,10 +124,7 @@ if ($Step -ne 'run') {
 }
 
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif (-not $NoLock) {
+if (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_bounce_composite (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 1 -NeedRamGb 1
 }
@@ -153,5 +160,4 @@ try {
   if ($missed -ne 0) { throw "$missed planted fault(s) not caught" }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

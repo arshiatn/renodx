@@ -30,7 +30,7 @@ struct ShaderInjectData {
   float saturation;
   float cone_response_exponent;
 
-  //TODO: ONLY FOR DEBUG DELETE LATER:
+  // Not read by any shader; kept for the layout.
   // float current_adaptive_state_bt709;
   // float current_background_state_bt709;
 
@@ -146,12 +146,13 @@ struct ShaderInjectData {
   float rays_sharp_reflections;    // ssr00 / ssr01: 1 the reflections blur's roughness step 0 where the rays reflect (Experimental)
   float reflection_occlusion;      // ssr00 / ssr01: the specular occlusion's (t46) strength (Path-Traced Reflection Occlusion; 1 whole)
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
+
+  float units_per_metre;  // GT-VBAO, the bounce, the reflections: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
 };
 
 #define SI shader_injection
-#define HDR_PEAK max(SI.peak_white_nits, SI.diffuse_white_nits) / max(SI.diffuse_white_nits, 0.00009998806f) //added guard
-#define HDR_INTSCALING SI.diffuse_white_nits / SI.graphics_white_nits
-#define HDR_STOPS log2(HDR_MAXEXPECTED / HDR_PEAK)
+#define HDR_PEAK (max(SI.peak_white_nits, SI.diffuse_white_nits) / max(SI.diffuse_white_nits, 0.00009998806f))
+#define HDR_INTSCALING (SI.diffuse_white_nits / SI.graphics_white_nits)
 
 // PsychoV30 keeps a fixed 1.0 exposure, 0.18 input/output anchors, full target
 // gamut projection, BT.2020 target volume (BT.709 on Output SDR), and automatic compression. The

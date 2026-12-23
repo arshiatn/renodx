@@ -36,7 +36,7 @@ Whole-dump verdicts per vertex shader (family from names.tsv's source file, pass
                        depth prepass; Feral's names, Unit.hlsl_p<n>_sm_5_0__vs_VSMain, read as file and entry point)
   in view only         a shadow, depth or point-light pass VS whose family's main pass is held: out of view needs a cascade_keep row
   NOT HELD             a caster family's world-space geometry the rays never get, ranked by family; in no trace = level B (one
-                       trace, or a WARP check of its capture, before it ships); "addon names it": the addon mentions the hash
+                       trace, or its capture drawn offline on the card, before it ships); "addon names it": the addon mentions the hash
                        elsewhere (a skip list, a comment saying why it stays out)
   not a caster         UI, full-screen and post, lights, sky and fog, water, decals and overlays, effects and particles (smoke
                        tables aside), debug and editor, input-layout stubs (no output)
@@ -437,7 +437,7 @@ out += ['',
         'which pixel shaders pair (pixel_masks, cut-outs, a VS shared with water or effects), dynamic buffers, instance data and settings',
         'or modes that select a permutation come only from traces. A scene_draw host holds every main-pass caster here; at run time',
         'only its opaque G-buffer draws. Only overridden packs count as dead: other unused shaders look live, so NOT HELD in no trace',
-        'is level B until one trace or a WARP check of its capture. "addon names it": read why it stays out before calling it a gap.']
+        'is level B until one trace or its capture drawn offline on the card. "addon names it": read why it stays out before calling it a gap.']
 text = '\n'.join(out) + '\n'
 if args.out:
     open(args.out, 'w', encoding='utf-8').write(text)

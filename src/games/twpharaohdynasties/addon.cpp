@@ -66,14 +66,16 @@
 #include "../twwarhammer2/modded_auto_exposure.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twtroy/rt_particle_lights_gs.h"
-#include "./rt_outside_view_branch_gs.h"
+#include "./rt_cut_outs.hpp"
+#include "./rt_outside_view_branch_uv_gs.h"
 #include "./rt_outside_view_card_gs.h"
 #include "./rt_outside_view_leaf_gs.h"
-#include "./rt_outside_view_unit_gs.h"
+#include "./rt_outside_view_unit_uv_gs.h"
 #include "./rt_outside_view_world_gs.h"
 #include "../twwarhammer2/rt_outside_view_world_uv_gs.h"
 #include "../twtroy/rt_outside_view_colour_world_uv_gs.h"
 #include "./fog_strength.hpp"
+#include "./vfx_brightness.hpp"
 #include "./rt_particle_quads_gs.h"
 #include "./shared.h"
 
@@ -121,7 +123,7 @@ bool IsModdedAutoExposureEnabled() {
   return shader_injection.auto_exposure_highlight_protection == 1.f && IsHDRMode();
 }
 
-float auto_exposure_meter_fix = 0.f;  // Exposure Meter Fix (Experimental): 1 autoexposure00_meter_fix in BAF987B3's place
+float auto_exposure_meter_fix = 1.f;  // Exposure Meter Fix: 1 autoexposure00_meter_fix in BAF987B3's place
 
 void ApplyResetPreset() {
   // Reset only controls that are currently active in this addon.
@@ -162,7 +164,7 @@ void ApplyResetPreset() {
       {"sky_smooth_strength", 1.f},
       {"distortion", 1.f},
       {"chromaticaberration", 1.f},
-      {"sharpening", 1.f},
+      {"sharpening", 0.f},
       {"some_indicators", 1.f},
       {"v31_exposure", 1.f},
       {"v31_highlights", 1.f},
@@ -183,11 +185,11 @@ void ApplyResetPreset() {
       // Active experimental controls
       {"auto_exposure_highlight_protection", 0.f},
       {"auto_exposure_highlight_headroom_stops", 2.f},
-      {"auto_exposure_meter_fix", 0.f},
+      {"auto_exposure_meter_fix", 1.f},
       {"vfx_fire_brightness", 1.f},
       {"vfx_base_brightness", 1.f},
       {"sky_deband", 0.f},
-      {"filmgrain", 0.f},
+      {"filmgrain", 1.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
   renodx::utils::settings::UpdateSettings(V35_GAME_RESPONSE);
@@ -199,102 +201,18 @@ void ApplySdrPreset() {
   renodx::utils::settings::UpdateSettings({{"tonemapper", 0.f}});
 }
 
-void ApplyPsychoRecommendedNoVFXBoost() {
-  // ATN 2026-11-12: every recommended preset in PsychoV35 (its sliders at their defaults), Video AutoHDR 0.20.
+// ATN 2026-11-12: every recommended preset in PsychoV35 (its sliders at their defaults), Video AutoHDR 0.20; what else Reset
+// writes stays at it.
+void ApplyRecommended(float fire_brightness, float particle_brightness) {
   ApplyResetPreset();
   renodx::utils::settings::UpdateSettings({
       {"tonemapper", 4.f},
       {"video_autohdr", 0.2f},
-      {"exposure", 1.f},
-      {"highlights", 1.f},
-      {"shadows", 1.f},
-      {"contrast", 1.f},
-      {"purity_scale", 1.f},
-      {"cone_response_exponent", 1.f},
       {"hue_shift", 2.f},
-      // {"current_adaptive_state_bt709", 0.18f},
-      // {"current_background_state_bt709", 0.18f},
-
-      {"bloom", 1.f},
-      {"lensflare", 1.f},
-      {"godrays", 1.f},
-      {"vignette", 1.f},
-      {"distortion", 1.f},
-      {"chromaticaberration", 1.f},
-
-      {"auto_exposure_highlight_protection", 0.f},
-      {"auto_exposure_highlight_headroom_stops", 2.f},
-      {"vfx_fire_brightness", 1.f},
-      {"vfx_base_brightness", 1.f},
-      {"sky_deband", 0.f},
-      {"filmgrain", 0.f},
+      {"vfx_fire_brightness", fire_brightness},
+      {"vfx_base_brightness", particle_brightness},
   });
 }
-
-void ApplyPsychoRecommendedVFXBoost2500() {
-  // ATN 2026-11-12: every recommended preset in PsychoV35 (its sliders at their defaults), Video AutoHDR 0.20.
-  ApplyResetPreset();
-  renodx::utils::settings::UpdateSettings({
-      {"tonemapper", 4.f},
-      {"video_autohdr", 0.2f},
-      {"exposure", 1.f},
-      {"highlights", 1.f},
-      {"shadows", 1.f},
-      {"contrast", 1.f},
-      {"purity_scale", 1.f},
-      {"cone_response_exponent", 1.f},
-      {"hue_shift", 2.f},
-      // {"current_adaptive_state_bt709", 0.18f},
-      // {"current_background_state_bt709", 0.18f},
-
-      {"bloom", 1.f},
-      {"lensflare", 1.f},
-      {"godrays", 1.f},
-      {"vignette", 1.f},
-      {"distortion", 1.f},
-      {"chromaticaberration", 1.f},
-
-      {"auto_exposure_highlight_protection", 0.f},
-      {"auto_exposure_highlight_headroom_stops", 2.0f},
-      {"vfx_fire_brightness", 6.f},
-      {"vfx_base_brightness", 4.5f},
-      {"sky_deband", 0.f},
-      {"filmgrain", 0.f},
-  });
-}
-
-void ApplyPsychoRecommendedVFXBoost1000() {
-  // ATN 2026-11-12: every recommended preset in PsychoV35 (its sliders at their defaults), Video AutoHDR 0.20.
-  ApplyResetPreset();
-  renodx::utils::settings::UpdateSettings({
-      {"tonemapper", 4.f},
-      {"video_autohdr", 0.2f},
-      {"exposure", 1.f},
-      {"highlights", 1.f},
-      {"shadows", 1.f},
-      {"contrast", 1.f},
-      {"purity_scale", 1.f},
-      {"cone_response_exponent", 1.f},
-      {"hue_shift", 2.f},
-      // {"current_adaptive_state_bt709", 0.18f},
-      // {"current_background_state_bt709", 0.18f},
-
-      {"bloom", 1.f},
-      {"lensflare", 1.f},
-      {"godrays", 1.f},
-      {"vignette", 1.f},
-      {"distortion", 1.f},
-      {"chromaticaberration", 1.f},
-
-      {"auto_exposure_highlight_protection", 0.f},
-      {"auto_exposure_highlight_headroom_stops", 2.0f},
-      {"vfx_fire_brightness", 4.f},
-      {"vfx_base_brightness", 2.4f},
-      {"sky_deband", 0.f},
-      {"filmgrain", 0.f},
-  });
-}
-
 
 // Frame copy for sharpening / CA ///////////////////////////////////////////////////////
 // The game copies the frame into an 8-bit texture (dropped in HDR -> black scene).
@@ -309,7 +227,7 @@ struct Data {
 };
 
 Data data;
-std::mutex mutex;
+std::shared_mutex mutex;
 thread_local ID3D11ShaderResourceView* game_srv = nullptr;
 thread_local bool swapped = false;
 
@@ -328,7 +246,7 @@ reshade::api::resource_view CopyFrame(reshade::api::command_list* cmd_list, resh
   const auto frame_desc = device->get_resource_desc(frame);
   if (frame_desc.type != reshade::api::resource_type::texture_2d || frame_desc.texture.samples != 1) return {0u};
 
-  const std::scoped_lock lock(mutex);
+  const std::unique_lock lock(mutex);
   if (data.device != device
       || data.desc.texture.width != frame_desc.texture.width
       || data.desc.texture.height != frame_desc.texture.height
@@ -347,11 +265,13 @@ reshade::api::resource_view CopyFrame(reshade::api::command_list* cmd_list, resh
         reshade::api::memory_heap::gpu_only,
         reshade::api::resource_usage::shader_resource | reshade::api::resource_usage::copy_dest);
     if (!device->create_resource(data.desc, nullptr, reshade::api::resource_usage::shader_resource, &data.texture)) {
+      renodx::utils::log::e("[Total War] Sharpening and Chromatic Aberration: the frame's copy could not be created, the game's draws.");
       data.texture = {0u};
       return {0u};
     }
     const reshade::api::resource_view_desc view_desc(reshade::api::format_to_default_typed(frame_desc.texture.format));
     if (!device->create_resource_view(data.texture, reshade::api::resource_usage::shader_resource, view_desc, &data.srv)) {
+      renodx::utils::log::e("[Total War] Sharpening and Chromatic Aberration: the frame copy's view could not be created, the game's draws.");
       data.srv = {0u};
       return {0u};
     }
@@ -400,12 +320,105 @@ void OnDrawn(reshade::api::command_list* cmd_list) {
   }
 }
 
+// nullptr: the addon's end (DetachAddon).
 void OnDestroyDevice(reshade::api::device* device) {
-  const std::scoped_lock lock(mutex);
-  if (data.device == device) Destroy();
+  const std::unique_lock lock(mutex);
+  if (device == nullptr || data.device == device) Destroy();
 }
 
 }  // namespace frame_copy
+
+// The tone mapper's constants (t00 976C1C74's b1: brightness, burn, adaptation, average luminance, the crossfade; 32 bytes in
+// 23 of 23 traces), for the shaders after it that make its display value again (display_mask.hlsli, b11).
+namespace tone_mapping_constants {
+
+constexpr UINT GAME_SLOT = 1;
+constexpr UINT SLOT = 11;  // free in the six
+constexpr uint32_t SIZE = 32;
+constexpr std::array<uint32_t, 6> READERS = {0x769869A4, 0xDC7D89CD, 0x60683951, 0x504E6093, 0x65E7201C, 0x961DAF27};
+
+struct Data {
+  std::shared_mutex mutex;
+  reshade::api::device* device = nullptr;
+  reshade::api::resource buffer = {0u};
+  bool logged_size = false;
+  bool logged_copy = false;
+};
+
+Data data;
+thread_local ID3D11Buffer* game_buffer = nullptr;
+
+// Caller holds the mutex.
+void Destroy() {
+  if (data.buffer.handle != 0u) data.device->destroy_resource(data.buffer);
+  data.buffer = {0u};
+  data.device = nullptr;
+}
+
+// t00's draw: its constants into our buffer.
+void Keep(reshade::api::command_list* cmd_list) {
+  auto* device = cmd_list->get_device();
+  if (device->get_api() != reshade::api::device_api::d3d11) return;
+  ID3D11Buffer* source = nullptr;
+  reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSGetConstantBuffers(GAME_SLOT, 1, &source);
+  if (source == nullptr) return;
+  {
+    const std::unique_lock lock(data.mutex);
+    if (data.device != device) {
+      Destroy();
+      data.device = device;
+      // Until the first copy: the traced burn.
+      std::array<float, 8> traced = {1.f, 0.2f, 1.f, 0.5f};
+      const reshade::api::subresource_data initial = {.data = traced.data(), .row_pitch = SIZE, .slice_pitch = SIZE};
+      if (!device->create_resource(
+              reshade::api::resource_desc(SIZE, reshade::api::memory_heap::gpu_only,
+                                          reshade::api::resource_usage::constant_buffer | reshade::api::resource_usage::copy_dest),
+              &initial, reshade::api::resource_usage::constant_buffer, &data.buffer)) {
+        data.buffer = {0u};
+        renodx::utils::log::e("[Total War] God rays and glow: no copy of the tone mapper's constants (their mask reads burn 0).");
+      }
+    }
+    D3D11_BUFFER_DESC desc = {};
+    source->GetDesc(&desc);
+    if (desc.ByteWidth != SIZE) {
+      if (!data.logged_size) {
+        data.logged_size = true;
+        renodx::utils::log::e("[Total War] God rays and glow: the tone mapper's constants are ", desc.ByteWidth, " bytes, not 32: not copied.");
+      }
+    } else if (data.buffer.handle != 0u) {
+      cmd_list->copy_resource({reinterpret_cast<uintptr_t>(source)}, data.buffer);
+      if (!data.logged_copy) {
+        data.logged_copy = true;
+        renodx::utils::log::i("[Total War] God rays and glow: the tone mapper's constants kept.");
+      }
+    }
+  }
+  source->Release();
+}
+
+// A reader's draw: ours at b11 for it, what was there back after it.
+void Bind(reshade::api::command_list* cmd_list) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  const std::shared_lock lock(data.mutex);
+  auto* buffer = reinterpret_cast<ID3D11Buffer*>(data.device == cmd_list->get_device() ? data.buffer.handle : 0u);
+  context->PSGetConstantBuffers(SLOT, 1, &game_buffer);
+  context->PSSetConstantBuffers(SLOT, 1, &buffer);
+}
+
+void Restore(reshade::api::command_list* cmd_list) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
+  reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSSetConstantBuffers(SLOT, 1, &game_buffer);
+  if (game_buffer != nullptr) game_buffer->Release();
+  game_buffer = nullptr;
+}
+
+void OnDestroyDevice(reshade::api::device* device) {
+  const std::unique_lock lock(data.mutex);
+  if (data.device == device) Destroy();
+}
+
+}  // namespace tone_mapping_constants
 
 #define FrameCopyShader(value)              \
   {                                         \
@@ -428,7 +441,7 @@ void OnDestroyDevice(reshade::api::device* device) {
             auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);                         \
             bool changed = false;                                                                     \
             for (auto rtv : rtvs) {                                                                   \
-              changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);   \
+              changed |= renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);  \
             }                                                                                         \
             if (changed) {                                                                            \
               renodx::mods::swapchain::FlushDescriptors(cmd_list);                                    \
@@ -444,9 +457,9 @@ void OnDestroyDevice(reshade::api::device* device) {
 
 // The fog's in-scattering (battlefog inscattering_transmittance, shadows_hardware_gather_5_0; the only fog light shader in the
 // data run's battle, siege and SSAO-off traces, a quarter of the render) marches the sun's shadow maps (the atlas t2, the kept
-// baked map t0): Fog Shadows' (OnFogShadowsDraw). The other permutations (fetch4, gather 4.1, pcf, baked shadows only) were
-// drawn in no trace: left as the game's. WARP on the game's bytes: tools\tw\warp_tests\pharaoh\fog_v54.
-constexpr std::array<uint32_t, 1> FOG_SHADERS = {0x598C59F3};
+// baked map t0): Fog Shadows' (OnFogShadowsDraw). Then the same pass at the other shadow settings (in no trace): fetch4, pcf
+// and software; baked shadows only and none; gather 4.1. Against the game's bytes: test/tw_pharaoh part 11.
+constexpr std::array<uint32_t, 4> FOG_SHADERS = {0x598C59F3, 0x3041D79C, 0x14F6BAC1, 0xE2BCC579};
 // Fog & Sky Smoothing: the legacy fog (dx11_battlefog main, dx11_legacybattlefog main_ms; in no trace), the only fog passes that read
 // the sky cube (shaders/legacyfog00 / 01, OnSkySmoothDraw).
 constexpr std::array<uint32_t, 2> SKY_SMOOTH_SHADERS = {0xD9F9A6C9, 0x51EC7FE0};
@@ -476,11 +489,30 @@ void BuildRuntimeData() {
       UpgradeRTVReplaceShader(0x63E7B6D1),
       UpgradeRTVReplaceShader(0x9F49A50F),
       UpgradeRTVReplaceShader(0xBD868B0A),
-      // UpgradeRTVReplaceShader(EMPTY),
+      UpgradeRTVReplaceShader(0xA6756C1F), //FXAA
       __ALL_CUSTOM_SHADERS,
   };
+  // The god rays' and the glow's mask (display_mask.hlsli): the tone mapper's constants kept at its draw, bound at theirs.
+  custom_shaders.at(0x976C1C74).on_draw = [replace = custom_shaders.at(0x976C1C74).on_draw](auto* cmd_list) {
+    tone_mapping_constants::Keep(cmd_list);
+    return replace(cmd_list);
+  };
+  for (const uint32_t hash : tone_mapping_constants::READERS) {
+    auto& reader = custom_shaders.at(hash);
+    reader.on_draw = [on_draw = reader.on_draw](auto* cmd_list) {
+      if (on_draw && !on_draw(cmd_list)) return false;
+      tone_mapping_constants::Bind(cmd_list);
+      return true;
+    };
+    reader.on_drawn = [on_drawn = reader.on_drawn](auto* cmd_list) {
+      tone_mapping_constants::Restore(cmd_list);
+      if (on_drawn) {
+        on_drawn(cmd_list);
+      }
+    };
+  }
   // The fog's in-scattering stays the game's: our copy is bound only for Fog Shadows' draws (OnFogShadowsDraw).
-  custom_shaders.erase(FOG_SHADERS[0]);
+  for (const uint32_t hash : FOG_SHADERS) custom_shaders.erase(hash);
   // The legacy fog: ours only with Fog & Sky Smoothing on (OnSkySmoothDraw).
   for (const uint32_t hash : SKY_SMOOTH_SHADERS) custom_shaders.erase(hash);
   // So does the water's reflection apply: ours only where the rays left from the water or below 100%
@@ -694,7 +726,7 @@ void BuildRuntimeData() {
         .group = "preset-line-1",
         .tooltip = "HDR (PsychoV35) and Video AutoHDR 0.20, the rest at its default.\nPeak, Paper White, UI brightness, Settings Mode and output settings are kept.",
         .on_change = []() {
-          ApplyPsychoRecommendedNoVFXBoost();
+          ApplyRecommended(1.f, 1.f);
         },
     },
     new renodx::utils::settings::Setting{
@@ -704,7 +736,7 @@ void BuildRuntimeData() {
         .group = "preset-line-2",
         .tooltip = "As Recommended, with brighter fire and effects for ~1000 nit displays.\nPeak, Paper White, UI brightness, Settings Mode and output settings are kept.",
         .on_change = []() {
-          ApplyPsychoRecommendedVFXBoost1000();
+          ApplyRecommended(4.f, 2.4f);
         },
     },
     new renodx::utils::settings::Setting{
@@ -714,7 +746,7 @@ void BuildRuntimeData() {
         .group = "preset-line-2",
         .tooltip = "As Recommended, with brighter fire and effects for ~2500 nit displays.\nPeak, Paper White, UI brightness, Settings Mode and output settings are kept.",
         .on_change = []() {
-          ApplyPsychoRecommendedVFXBoost2500();
+          ApplyRecommended(6.f, 4.5f);
         },
     },
     new renodx::utils::settings::Setting{
@@ -925,12 +957,9 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Highlight Expansion",
         .section = "User Grading",
-        .tooltip = "On: the highlights ACES squeezed into the top of its curve are\n"
-           "stretched back out into HDR headroom - the bright end Troy\n"
-           "compressed away comes back.\n\n"
-           "Off: unclipped SDR. Only what the game actually clipped expands,\n"
-           "which is very little.\n\n"
-           "Below that point it is the SDR image either way.",
+        .tooltip = "On: from about two thirds of SDR white up, highlights open up into HDR.\n"
+                   "Off: only what the game clips goes brighter.\n"
+                   "Everything darker is the game's SDR picture.",
         .labels = {"Off (Unclipped SDR)", "On"},
         .is_enabled = IsExtendedMode,
         .is_visible = IsExtendedMode,
@@ -1120,7 +1149,7 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Depth of Field",
         .section = "Extra",
-        .tooltip = "Multiplier on depth of field blur. Needs in-game Depth of Field on.",
+        .tooltip = "Multiplier on depth of field blur. Needs in-game Depth of Field on. Photo mode has its own control.",
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",
@@ -1184,10 +1213,10 @@ void BuildRuntimeData() {
     new renodx::utils::settings::Setting{
         .key = "sharpening",
         .binding = &shader_injection.sharpening,
-        .default_value = 1.f,
+        .default_value = 0.f,
         .label = "Sharpening",
         .section = "Extra",
-        .tooltip = "RenoDX's own sharpening (the game has none). 0 = off, 1 = default.",
+        .tooltip = "RenoDX's own sharpening (the game has none). 0 = off, 1 = light.",
         .min = 0.f,
         .max = 4.f,
         .format = "%.2f",
@@ -1232,8 +1261,18 @@ void BuildRuntimeData() {
         .labels = {"Off", "On"},
         .is_enabled = [] { return IsHDRMode() && shader_injection.video_autohdr > 0.f; },
     },
-
-
+    // Exposure Meter Fix (on, as Troy's; Warhammer's, R-646): the luma statistics with a barrier after their groupshared
+    // set (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the game's own bytes.
+    new renodx::utils::settings::Setting{
+        .key = "auto_exposure_meter_fix",
+        .binding = &auto_exposure_meter_fix,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "Exposure Meter Fix",
+        .section = "Extra",
+        .tooltip = "Fixes the game's light meter on NVIDIA GPUs: the same view gets the same exposure every time.",
+        .labels = {"Off", "On"},
+    },
     // EXTRA EXPERIMENTAL//////////
     // Auto Exposure //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
@@ -1260,18 +1299,6 @@ void BuildRuntimeData() {
         .format = "%.1f",
         .is_enabled = IsModdedAutoExposureEnabled,
     },
-    // Exposure Meter Fix (Experimental, off; Warhammer's, R-646): the luma statistics with a barrier after their groupshared
-    // set (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the game's own bytes.
-    new renodx::utils::settings::Setting{
-        .key = "auto_exposure_meter_fix",
-        .binding = &auto_exposure_meter_fix,
-        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-        .default_value = 0.0f,
-        .label = "Exposure Meter Fix",
-        .section = "Extra (Experimental)",
-        .tooltip = "Fixes the game's light meter on some GPUs. Changes the exposure.",
-        .labels = {"Off", "On"},
-    },
     new renodx::utils::settings::Setting{
         .key = "vfx_fire_brightness",
         .binding = &shader_injection.vfxfirebrightness,
@@ -1293,7 +1320,7 @@ void BuildRuntimeData() {
         .label = "VFX Brightness",
         .section = "Extra (Experimental)",
         .tooltip = "Brightness of every particle effect: smoke, dust, sand storms, fire, sparks. 1: the game's.\n"
-                   "About 2.5 at 1000 nits, 6 at 2500 nits; sand storms brighten with it.",
+                   "About 2.4 at 1000 nits, 4.5 at 2500 nits.",
         .min = 1.0f,
         .max = 20.0f,
         .format = "%.1f",
@@ -1349,7 +1376,7 @@ void BuildRuntimeData() {
     new renodx::utils::settings::Setting{
         .key = "filmgrain",
         .binding = &shader_injection.filmgrain,
-        .default_value = 0.f,
+        .default_value = 1.f,
         .label = "Filmgrain",
         .section = "Extra (Experimental)",
         .tooltip = "Multiplier on the game's film grain. The game draws it only after its High or Ultra preset.",
@@ -1654,17 +1681,25 @@ float lod_bias_trilinear_row = 0.f;
 // Effects quality 0-2 draw vfxlowmedhigh00 E8524BB1 (ps_main, no shadow maps) in its place: the same input signature,
 // EMITTER_CONSTANTS_PS (stride 80) and alpha (texture alpha at both cells, the sRGB decode with 0x3F72A76F, x COLOR.w,
 // the alpha crush), its diffuse array t3 / s1 and constants t5 three view and two sampler slots below 3F1B86E1's t6 / s3 / t8
-// (fxc -dumpbin of both; in no trace: ATN plays at 4). 3F1B86E1's MSAA twin ps_main_high_quality_ms 740B2536 stays out:
-// no rays under the game's MSAA.
+// (fxc -dumpbin of both; in no trace: ATN plays at 4). The other builds (shader model 4.1, the game's MSAA,
+// baked shadows alone, none) differ in their slots only; MSAA's serve Smoke Shadows without rays.
 // 109B79CE binds cb0 (camera) and cb1 (cb_vfx) only (fxc -dumpbin): its cb3 slot holds another draw's buffer, no emitter
 // behaviours for smoke_map_list's weather test (the quad shader already drops unlit emitters and what stays around the camera).
 constexpr std::array<twattila::rt_scene::SmokeVertexShader, 1> SMOKE_VERTEX_SHADERS = {{{.hash = 0x109B79CE, .quad_shader = __rt_particle_quads}}};
 // Smoke Shadows without rays (twattila/smoke_map.hpp; Experimental, off): last frame's lit particles from the same stream,
 // splatted into a map seen from the sun, dimming the sun draws' t49 (Bend's, the rays' or none).
 twattila::smoke_map::Sliders smoke_map_sliders;
-constexpr std::array<twattila::rt_scene::SmokePixelShader, 2> SMOKE_PIXEL_SHADERS = {{
-    {.hash = 0x3F1B86E1},
-    {.hash = 0xE8524BB1, .view_shift = 3, .sampler_shift = 2},
+constexpr std::array<twattila::rt_scene::SmokePixelShader, 10> SMOKE_PIXEL_SHADERS = {{
+    {.hash = 0x3F1B86E1},                                       // ps_main_high_quality
+    {.hash = 0xC33E3C68},                                       // shader model 4.1
+    {.hash = 0x740B2536},                                       // the game's MSAA
+    {.hash = 0xC4CBFC2D},                                       // the game's MSAA, shader model 4.1
+    {.hash = 0x9DB92B1E, .view_shift = 1, .sampler_shift = 1},  // baked shadows alone
+    {.hash = 0x9D4E637C, .view_shift = 1, .sampler_shift = 1},  // baked shadows alone, the game's MSAA
+    {.hash = 0xC5037D2E, .view_shift = 3, .sampler_shift = 2},  // no shadows
+    {.hash = 0x2E620275, .view_shift = 3, .sampler_shift = 2},  // no shadows, the game's MSAA
+    {.hash = 0xE8524BB1, .view_shift = 3, .sampler_shift = 2},  // ps_main
+    {.hash = 0xD631B8D4, .view_shift = 3, .sampler_shift = 2},  // ps_main, shader model 4.1
 }};
 // Particle Resolution (twattila/particle_layer.hpp, Troy's Options): Pharaoh's lit particles are one instanced draw a frame (VS
 // 109B79CE with 3F1B86E1 in all 23 traced frames with particles), blended over (one / inverse source alpha) into
@@ -1690,7 +1725,7 @@ constexpr std::array<uint32_t, 1> PARTICLE_LAYER_DISPATCH_READERS = {0xBAF987B3}
 constexpr twattila::rt_scene::LightInstances PARTICLE_LIGHTS = {.stream_shader = __rt_particle_lights, .enabled = &particle_light_shadows_row};
 
 // Ray Reconstruction's guides again after the water (water_troy 833E7963 writes the G-buffer after the sun draws, and the
-// sky dome 9CF980D0 draws after it, once a frame in every data-run trace): from the first sun draw's channels.
+// sky dome draws after it, once a frame in every data-run trace: 9CF980D0 in battle, 0EB1D26A on the campaign map): from the first sun draw's channels.
 constexpr auto OnSkyDomeGuides = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
@@ -1702,31 +1737,50 @@ constexpr auto OnSkyDomeGuides = []<typename Context>(Context& command) -> renod
 
 // The rays replace the per-frame shadow maps' sun shadow, always (one method: ATN 2026-11-16, no Multiply row; sun_test V54
 // below: P1-P3 0 of 2,752,512 values, CONTROL P3c 1,486,680): the sun draws reading the per-frame atlas (g_tShadowBuffer_SM50 t3 through
-// sShadowBuffer_SM50 s2, its only reads of s2; the other 13 sun shaders read the kept baked map alone or no map, and all
-// of them sample another texture with s2) take every comparison there as lit (an ALWAYS sampler) where the rays' shadow is
+// sShadowBuffer_SM50 s2, its only reads of s2; six others read the kept baked map alone; the rest read no map and sample another texture with s2) take every comparison there as lit (an ALWAYS sampler) where the rays' shadow is
 // bound at t49, so their patched comparisons (screen_space_shadows.hpp Patch, each x the rays' visibility) give the rays'
-// shadow alone. The kept baked map (t1 by s1: what the game baked for the map, from about 200 m) stays the game's, and so do
-// the atlas's other readers (water, rivers, particles, the fog without Fog Shadows). The game's sampler is bound again after
+// shadow alone. The kept baked map (t1 by s1: what the game baked for the map, from about 200 m) goes the same way (ATN #30); the
+// game's stay the atlas's other readers (water, rivers, particles, the fog without Fog Shadows). The game's sampler is bound again after
 // the draw (finalize: the Light Bounce draws the sun draw itself and bypasses). Skip the Shadow Maps: rt_scene's
 // Ray-Traced Shadows Only skips the atlas's draws (its learned map is Host::cascade_target's, so never the baked one). WARP on
 // the game's bytes with the traces' constants: tools\tw\pharaoh\sun_test (P). The hook: twattila/sun_replace_maps.hpp.
-constexpr std::array<uint32_t, 12> ATLAS_SUN_SHADERS = {0xF883F5B2, 0xFA856110, 0x1549C88A, 0xE238D4C7, 0x24FD1318, 0x6AFC2ACA,
-                                                        0xC701CDD0, 0xE5A6A379, 0x3323BDCC, 0x47DDD6EE, 0x955658C3, 0xF4E19A48};
+constexpr std::array<twattila::sun_replace_maps::AtlasSunShader, 18> ATLAS_SUN_SHADERS = {{
+    {.hash = 0xF883F5B2, .baked_sampler_slot = 1},
+    {.hash = 0xFA856110, .baked_sampler_slot = 1},
+    {.hash = 0x1549C88A, .baked_sampler_slot = 1},
+    {.hash = 0xE238D4C7, .baked_sampler_slot = 1},
+    {.hash = 0x24FD1318, .baked_sampler_slot = 1},
+    {.hash = 0x6AFC2ACA, .baked_sampler_slot = 1},
+    {.hash = 0xC701CDD0, .baked_sampler_slot = 1},
+    {.hash = 0xE5A6A379, .baked_sampler_slot = 1},
+    {.hash = 0x3323BDCC, .baked_sampler_slot = 1},
+    {.hash = 0x47DDD6EE, .baked_sampler_slot = 1},
+    {.hash = 0x955658C3, .baked_sampler_slot = 1},
+    {.hash = 0xF4E19A48, .baked_sampler_slot = 1},
+    // Baked shadows alone (a lower in-game Shadows; no atlas): their only comparisons are the baked map's, by s1.
+    {.hash = 0x5FF8081D, .sampler_slot = 1},
+    {.hash = 0x6C317272, .sampler_slot = 1},
+    {.hash = 0x8213B16B, .sampler_slot = 1},
+    {.hash = 0xC69A7EEB, .sampler_slot = 1},
+    {.hash = 0x0F955270, .sampler_slot = 1},
+    {.hash = 0x64FD79C8, .sampler_slot = 1},
+}};
 constexpr float RAYS_REPLACE_MAPS = 1.f;  // sun_replace_maps' row, always on
 float rays_skip_cascades_row = 0.f;
-// Rarer Objects in the Rays (Experimental, as Attila's): families drawn in no trace (SCENE_SHADERS' held_row).
-float rays_untraced_casters_row = 0.f;
+// Rarer Objects in the Rays (on, AttachAddon): families drawn in no trace (SCENE_SHADERS' held_row).
+float rays_untraced_casters_row = 1.f;
 // Fog Shadows (FOG_SHADERS): in a draw where rt_scene's fog hook (InstallFogShadows, registered before this) bound this frame's
-// rays at t43, our copy (shaders/battlefog00: the march's gate false, the sun's light in the fog x the rays) draws in its place
-// and the game's shader is bound again after it (finalize); otherwise the game's own bytes.
+// rays at t43, our copy (shaders/battlefog00, 04, 05: no march through the shadow maps, the sun's light in the fog x the
+// rays) draws in its place and the game's shader is bound again after it (finalize); otherwise the game's own bytes.
 struct FogShadows {
   std::shared_mutex mutex;
   ID3D11Device* device = nullptr;  // ours' (compared only)
-  Microsoft::WRL::ComPtr<ID3D11PixelShader> ours;
+  std::array<Microsoft::WRL::ComPtr<ID3D11PixelShader>, FOG_SHADERS.size()> ours;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> game_shader;  // bound again after the draw
   bool logged = false;
 };
 FogShadows fog_shadows;
+// Its data: the FOG_SHADERS entry.
 constexpr auto OnFogShadowsDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
@@ -1740,15 +1794,21 @@ constexpr auto OnFogShadowsDraw = []<typename Context>(Context& command) -> reno
   auto& state = fog_shadows;
   const std::unique_lock lock(state.mutex);
   if (state.device != device.Get()) {
-    state.ours.Reset();
-    state.device = nullptr;
-    if (FAILED(device->CreatePixelShader(__0x598C59F3.data(), __0x598C59F3.size(), nullptr, state.ours.GetAddressOf()))) return {};
     state.device = device.Get();
+    // E2BCC579 binds what 3041D79C does.
+    const std::array<std::span<const uint8_t>, FOG_SHADERS.size()> codes = {__0x598C59F3, __0x3041D79C, __0x14F6BAC1, __0x3041D79C};
+    for (size_t shader = 0; shader < codes.size(); ++shader) {
+      if (FAILED(device->CreatePixelShader(codes[shader].data(), codes[shader].size(), nullptr, state.ours[shader].ReleaseAndGetAddressOf()))) {
+        renodx::utils::log::e(std::format("[Total War] Fog Shadows: shader {:08X} could not be created, the game's draws.", FOG_SHADERS[shader]));
+      }
+    }
   }
+  const size_t index = &command.template GetCallbackData<uint32_t>() - FOG_SHADERS.data();
+  if (!state.ours[index]) return {};
   native->PSGetShader(state.game_shader.ReleaseAndGetAddressOf(), nullptr, nullptr);
-  native->PSSetShader(state.ours.Get(), nullptr, 0);
+  native->PSSetShader(state.ours[index].Get(), nullptr, 0);
   if (!std::exchange(state.logged, true)) {
-    renodx::utils::log::i("[Total War] First run: Fog Shadows: the fog's in-scattering 598C59F3 drawn with the rays.");
+    renodx::utils::log::i(std::format("[Total War] First run: Fog Shadows: the fog's in-scattering {:08X} drawn with the rays.", FOG_SHADERS[index]));
   }
   return {.finalize_callback = [](Context& drawn, const void*) {
     auto* drawn_native = reinterpret_cast<ID3D11DeviceContext*>(drawn.cmd_list->get_native());
@@ -1762,31 +1822,75 @@ constexpr auto OnFogShadowsDraw = []<typename Context>(Context& command) -> reno
   }};
 };
 
+// The fog's in-scattering in its other passes (without the transmittance, the low spec, the new fog): the game's own under Fog
+// Shadows, said once in the log.
+constexpr std::array<uint32_t, 10> OTHER_FOG_SHADERS = {0xA405C54B, 0xFB05A88A, 0x0945ADC5, 0xE9734D45, 0x7E7BE619,
+                                                        0xCC1B200A, 0xC42BE764, 0x2349AA2B, 0xB9671779, 0x906F52CF};
+constexpr auto OnOtherFogDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  static std::atomic<bool> logged = false;
+  if (rt_sliders.fog_shadows != 0.f && !logged.load(std::memory_order_relaxed) && !logged.exchange(true)) {
+    renodx::utils::log::w("[Total War] Fog Shadows: at these in-game fog settings the fog keeps the game's own shadows.");
+  }
+  return {};
+};
+
 // Only our shader's device (nullptr: the addon's end, DetachAddon).
 void OnDestroyFogShadowsDevice(reshade::api::device* device) {
   if (device != nullptr && device->get_api() != reshade::api::device_api::d3d11) return;
   auto& state = fog_shadows;
   const std::unique_lock lock(state.mutex);
   if (device != nullptr && state.device != reinterpret_cast<ID3D11Device*>(device->get_native())) return;
-  state.ours.Reset();
+  for (auto& shader : state.ours) shader.Reset();
   state.device = nullptr;
 }
 
-// Fog Strength (fog_strength.hpp): the fog's last passes, every permutation, patched as the game creates them (after the
-// render scale's patch: its hash still the game's); each of their draws gets the strength above one at cb8 (0 at 1: the
-// game's bits, WARP: tools\tw\warp_tests\pharaoh\fog_v54 strength), the draw's own cb8 back after it.
-struct FogStrength {
-  std::mutex mutex;
-  std::unordered_map<uint32_t, std::vector<uint8_t>> patched;  // by the game's hash; kept for the pipelines made from it
+// A slider on the game's own shaders: each patched as the game creates it (after the render scale's patch: its hash still the
+// game's), each of its draws given the slider's constants, the draw's own buffer back after it.
+struct PatchedShaders {
+  std::shared_mutex mutex;
+  const char* name = "";
+  uint32_t slot = 0;  // the constants'
+  // All 0: the game's own bits.
+  std::array<float, 4> (*constants)() = nullptr;
+  // By the game's hash: its patched code, made at its first pipeline and kept for the ones made from it.
+  std::unordered_map<uint32_t, std::vector<uint8_t>> patched;
+  // Empty: not patched. Nothing: none of these shaders.
+  std::optional<std::vector<uint8_t>> (*patch)(uint32_t hash, std::span<const uint8_t> code) = nullptr;
   ID3D11Device* device = nullptr;  // the buffer's (compared only)
-  Microsoft::WRL::ComPtr<ID3D11Buffer> above_one;
-  float uploaded = 0.f;
+  Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
+  std::array<float, 4> uploaded = {};
   Microsoft::WRL::ComPtr<ID3D11Buffer> game_buffer;
 };
-FogStrength fog_strength_state;
 
-bool OnCreateFogStrengthPipeline(reshade::api::device* device, reshade::api::pipeline_layout, uint32_t subobject_count,
-                                 const reshade::api::pipeline_subobject* subobjects) {
+// `SHADERS`' (hash, kind) entry of `hash` through `PATCH`.
+template <const auto& SHADERS, auto PATCH>
+std::optional<std::vector<uint8_t>> PatchOwn(uint32_t hash, std::span<const uint8_t> code) {
+  const auto shader = std::ranges::find_if(SHADERS, [hash](const auto& entry) { return entry.hash == hash; });
+  if (shader == SHADERS.end()) return std::nullopt;
+  return PATCH(code, shader->kind);
+}
+
+// Fog Strength (fog_strength.hpp): the fog's last passes, every permutation.
+PatchedShaders fog_strength_state = {
+    .name = "Fog Strength",
+    .slot = twpharaohdynasties::fog_strength::SLOT,
+    .constants = [] -> std::array<float, 4> { return {shader_injection.fog_strength - 1.f, 0.f, 0.f, 0.f}; },
+    .patch = &PatchOwn<twpharaohdynasties::fog_strength::SHADERS, twpharaohdynasties::fog_strength::Patch>,
+};
+// VFX Brightness and Fire Brightness (vfx_brightness.hpp): the lit particles and the point lights our own files don't replace.
+PatchedShaders vfx_brightness_state = {
+    .name = "VFX and Fire Brightness",
+    .slot = twpharaohdynasties::vfx_brightness::SLOT,
+    .constants = [] -> std::array<float, 4> {
+      if (!IsHDRMode()) return {};
+      return {shader_injection.vfxbasebrightness - 1.f, shader_injection.vfxfirebrightness - 1.f, 0.f, 0.f};
+    },
+    .patch = &PatchOwn<twpharaohdynasties::vfx_brightness::SHADERS, twpharaohdynasties::vfx_brightness::Patch>,
+};
+constexpr std::array<PatchedShaders*, 2> PATCHED_SHADERS = {&fog_strength_state, &vfx_brightness_state};
+
+bool OnCreatePatchedPipeline(reshade::api::device* device, reshade::api::pipeline_layout, uint32_t subobject_count,
+                             const reshade::api::pipeline_subobject* subobjects) {
   if (device->get_api() != reshade::api::device_api::d3d11) return false;
   bool modified = false;
   for (uint32_t index = 0; index < subobject_count; ++index) {
@@ -1795,70 +1899,82 @@ bool OnCreateFogStrengthPipeline(reshade::api::device* device, reshade::api::pip
     if (desc == nullptr || desc->code == nullptr || desc->code_size == 0) continue;
     const std::span<const uint8_t> code(static_cast<const uint8_t*>(desc->code), desc->code_size);
     const uint32_t hash = twattila::view_share::OriginalHash(desc->code).value_or(renodx::utils::hash::ComputeCRC32(code.data(), code.size()));
-    const auto shader = std::ranges::find(fog_strength::SHADERS, hash, &fog_strength::Shader::hash);
-    if (shader == fog_strength::SHADERS.end()) continue;
-    const std::unique_lock lock(fog_strength_state.mutex);
-    auto [entry, added] = fog_strength_state.patched.try_emplace(hash);
-    if (added) {
-      entry->second = fog_strength::Patch(code, shader->kind);
-      renodx::utils::log::i(std::format("[Total War] Fog Strength: fog shader {:08X} {}.", hash, entry->second.empty() ? "not patched" : "patched"));
+    for (PatchedShaders* state : PATCHED_SHADERS) {
+      const std::unique_lock lock(state->mutex);
+      auto entry = state->patched.find(hash);
+      if (entry == state->patched.end()) {
+        auto patched = state->patch(hash, code);
+        if (!patched.has_value()) continue;
+        entry = state->patched.emplace(hash, std::move(*patched)).first;
+        renodx::utils::log::i(std::format("[Total War] {}: shader {:08X} {}.", state->name, hash, (entry->second.empty() ? "not patched" : "patched")));
+      }
+      if (entry->second.empty()) break;
+      twattila::view_share::Repatched(desc->code, entry->second.data(), hash);
+      desc->code = entry->second.data();
+      desc->code_size = entry->second.size();
+      modified = true;
+      break;
     }
-    if (entry->second.empty()) continue;
-    twattila::view_share::Repatched(desc->code, entry->second.data(), hash);
-    desc->code = entry->second.data();
-    desc->code_size = entry->second.size();
-    modified = true;
   }
   return modified;
 }
 
-constexpr auto OnFogStrengthDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+// Its data: the PATCHED_SHADERS entry.
+constexpr auto OnPatchedDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr) return {};
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
-  auto& state = fog_strength_state;
+  auto& state = *command.template GetCallbackData<PatchedShaders*>();
   const std::unique_lock lock(state.mutex);
-  const std::array<float, 4> above_one = {shader_injection.fog_strength - 1.f, 0.f, 0.f, 0.f};
+  const std::array<float, 4> constants = state.constants();
   if (state.device != device.Get()) {
-    state.above_one.Reset();
-    state.device = nullptr;
-    const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(above_one), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = above_one.data()};
-    if (FAILED(device->CreateBuffer(&desc, &data, state.above_one.GetAddressOf()))) return {};
     state.device = device.Get();
-    state.uploaded = above_one[0];
-  } else if (state.uploaded != above_one[0]) {
-    native->UpdateSubresource(state.above_one.Get(), 0, nullptr, above_one.data(), 0, 0);
-    state.uploaded = above_one[0];
+    state.buffer.Reset();
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(constants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = constants.data()};
+    if (FAILED(device->CreateBuffer(&desc, &data, state.buffer.GetAddressOf()))) {
+      renodx::utils::log::e(std::format("[Total War] {}: its buffer could not be created, the game's look stays.", state.name));
+    }
+    state.uploaded = constants;
+  } else if (state.buffer != nullptr && state.uploaded != constants) {
+    native->UpdateSubresource(state.buffer.Get(), 0, nullptr, constants.data(), 0, 0);
+    state.uploaded = constants;
   }
-  native->PSGetConstantBuffers(fog_strength::SLOT, 1, state.game_buffer.ReleaseAndGetAddressOf());
-  native->PSSetConstantBuffers(fog_strength::SLOT, 1, state.above_one.GetAddressOf());
-  return {.post_callback = [](Context& post, const void*) {
-    auto* post_native = reinterpret_cast<ID3D11DeviceContext*>(post.cmd_list->get_native());
-    renodx::utils::directx::TryNativeFromReShadeProxy(&post_native);
-    const std::unique_lock post_lock(fog_strength_state.mutex);
-    if (post_native != nullptr) post_native->PSSetConstantBuffers(fog_strength::SLOT, 1, fog_strength_state.game_buffer.GetAddressOf());
-    fog_strength_state.game_buffer.Reset();
+  // Without our buffer the slot is empty for the draw (it reads 0), never another draw's.
+  native->PSGetConstantBuffers(state.slot, 1, state.game_buffer.ReleaseAndGetAddressOf());
+  native->PSSetConstantBuffers(state.slot, 1, state.buffer.GetAddressOf());
+  // In finalize: a skipped draw runs it too, and Particle Resolution's (registered later) has drawn its edges again before it.
+  return {.finalize_callback = [](Context& drawn, const void*) {
+    auto* drawn_native = reinterpret_cast<ID3D11DeviceContext*>(drawn.cmd_list->get_native());
+    renodx::utils::directx::TryNativeFromReShadeProxy(&drawn_native);
+    auto& drawn_state = *drawn.template GetCallbackData<PatchedShaders*>();
+    const std::unique_lock drawn_lock(drawn_state.mutex);
+    if (drawn_native != nullptr) {
+      drawn_native->PSSetConstantBuffers(drawn_state.slot, 1, drawn_state.game_buffer.GetAddressOf());
+    }
+    drawn_state.game_buffer.Reset();
   }};
 };
 
-// Its buffer's device (nullptr: the addon's end, DetachAddon).
-void OnDestroyFogStrengthDevice(reshade::api::device* device) {
+// Their buffers' device (nullptr: the addon's end, DetachAddon).
+void OnDestroyPatchedShadersDevice(reshade::api::device* device) {
   if (device != nullptr && device->get_api() != reshade::api::device_api::d3d11) return;
-  const std::unique_lock lock(fog_strength_state.mutex);
-  if (device != nullptr && fog_strength_state.device != reinterpret_cast<ID3D11Device*>(device->get_native())) return;
-  fog_strength_state.above_one.Reset();
-  fog_strength_state.game_buffer.Reset();
-  fog_strength_state.device = nullptr;
+  for (PatchedShaders* state : PATCHED_SHADERS) {
+    const std::unique_lock lock(state->mutex);
+    if (device != nullptr && state->device != reinterpret_cast<ID3D11Device*>(device->get_native())) continue;
+    state->buffer.Reset();
+    state->game_buffer.Reset();
+    state->device = nullptr;
+  }
 }
 
 // Fog & Sky Smoothing (SKY_SMOOTH_SHADERS): with the row on, our copy of the legacy fog (its sky cube smoothed, Fog Strength
 // from the same cb8) draws in place of the game's, which is bound again after it; off, the game's own bytes.
 struct SkySmoothing {
-  std::mutex mutex;
+  std::shared_mutex mutex;
   ID3D11Device* device = nullptr;  // ours' (compared only)
   std::array<Microsoft::WRL::ComPtr<ID3D11PixelShader>, SKY_SMOOTH_SHADERS.size()> ours;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> game_shader;
@@ -1876,19 +1992,23 @@ constexpr auto OnSkySmoothDraw = []<typename Context>(Context& command) -> renod
   auto& state = sky_smoothing;
   const std::unique_lock lock(state.mutex);
   if (state.device != device.Get()) {
-    for (auto& shader : state.ours) shader.Reset();
     state.device = device.Get();
+    for (size_t shader = 0; shader < codes.size(); ++shader) {
+      if (FAILED(device->CreatePixelShader(codes[shader].data(), codes[shader].size(), nullptr, state.ours[shader].ReleaseAndGetAddressOf()))) {
+        renodx::utils::log::e(std::format("[Total War] Fog & Sky Smoothing: shader {:08X} could not be created, the game's draws.", SKY_SMOOTH_SHADERS[shader]));
+      }
+    }
   }
-  if (!state.ours[index] && FAILED(device->CreatePixelShader(codes[index].data(), codes[index].size(), nullptr, state.ours[index].GetAddressOf()))) {
-    return {};
-  }
+  if (!state.ours[index]) return {};
   native->PSGetShader(state.game_shader.ReleaseAndGetAddressOf(), nullptr, nullptr);
   native->PSSetShader(state.ours[index].Get(), nullptr, 0);
-  return {.post_callback = [](Context& post, const void*) {
-    auto* post_native = reinterpret_cast<ID3D11DeviceContext*>(post.cmd_list->get_native());
-    renodx::utils::directx::TryNativeFromReShadeProxy(&post_native);
-    const std::unique_lock post_lock(sky_smoothing.mutex);
-    if (post_native != nullptr) post_native->PSSetShader(sky_smoothing.game_shader.Get(), nullptr, 0);
+  return {.finalize_callback = [](Context& drawn, const void*) {
+    auto* drawn_native = reinterpret_cast<ID3D11DeviceContext*>(drawn.cmd_list->get_native());
+    renodx::utils::directx::TryNativeFromReShadeProxy(&drawn_native);
+    const std::unique_lock drawn_lock(sky_smoothing.mutex);
+    if (drawn_native != nullptr) {
+      drawn_native->PSSetShader(sky_smoothing.game_shader.Get(), nullptr, 0);
+    }
     sky_smoothing.game_shader.Reset();
   }};
 };
@@ -1944,10 +2064,27 @@ constexpr std::array<twattila::ao_pass::AmbientOcclusionDraw, 1> AO_DRAWS = {{
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 26> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 38> MOTION_SHADERS = {{
+    // The rigid_default family (walls, gates, props, arrows): 6A599241's vertex layout and position to the instruction.
+    {.hash = 0x1ACBD907, .motion_shader = __motion_rigid_rigidambientmapground_6a59, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidambientmapground_6a59},
     {.hash = 0x07936F02, .motion_shader = __motion_unit_weighted_0793, .kind = MotionKind::UNIT},
     {.hash = 0x15389925, .motion_shader = __motion_unit_weighted_standard_4_feat_1538, .kind = MotionKind::UNIT},
     {.hash = 0x2A6B49A6, .motion_shader = __motion_grass_vfx_phar_grass_flame_ti_2a6b},
+    // The campaign's palms and trees (rigidstandard vs40_main_campaign_trees): their sway at last frame's time.
+    {.hash = 0x1C4B8681, .motion_shader = __motion_tree_rigidstandard_campaign_trees_1c4b},
+    // Moved by the time and in no trace (12-22, the shader map): the pushed rigid objects, the four oceans (as Troy's), two flames.
+    {.hash = 0x513D52B1, .motion_shader = __motion_rigid_vertexpush_513d, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vertexpush_513d},
+    {.hash = 0x1FEF98F9, .motion_shader = __motion_oldocean_ocean_1fef},
+    {.hash = 0x5C5A5D8A, .motion_shader = __motion_ocean_deep_ocean2_5c5a, .kind = MotionKind::HISTORY, .history_textures = 0b1},
+    {.hash = 0xE383E0D4, .motion_shader = __motion_ocean_shallow_ocean2_e383, .kind = MotionKind::HISTORY, .history_textures = 0b101},
+    {.hash = 0xD23C2625, .motion_shader = __motion_ocean_coast_ocean2_d23c, .kind = MotionKind::HISTORY, .history_textures = 0b10101},
+    {.hash = 0x2455E363, .motion_shader = __motion_grass_vfx_phar_fire_base_2455},
+    {.hash = 0x80AFAC64, .motion_shader = __motion_grass_vfx_phar_house_flame_80af},
+    // The standards on poles (phar_standard_dynamic, phar_banners_ and phar_cinematic_banners_standard_dynamic; in no trace):
+    // their rows, time and wind last frame, as the flags.
+    {.hash = 0x281A331A, .motion_shader = __motion_rigid_phar_standard_dynamic_281a, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_phar_standard_dynamic_281a},
+    {.hash = 0x2C00FCA9, .motion_shader = __motion_rigid_phar_banners_standard_dynamic_2c00, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_phar_banners_standard_dynamic_2c00},
+    {.hash = 0xAF88E0A3, .motion_shader = __motion_rigid_phar_cinematic_banners_af88, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_phar_cinematic_banners_af88},
     {.hash = 0x2C5A6427, .motion_shader = __motion_unit_weighted_standard_2_feat_2c5a, .kind = MotionKind::UNIT},
     // Cloth (phar_rigid_battle_cloth_wind) and flags (rigid_default_flag): their rows, time and wind last frame.
     {.hash = 0x2F2A0E7E, .motion_shader = __motion_rigid_cloth_wind_2f2a, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_cloth_wind_2f2a},
@@ -1981,51 +2118,55 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 26> MOTION_SHADERS =
 // draws and 15.9 M indices in the six traces as 5BB18374's), the sea (water_troy 833E7963) and effects (vfx_spline_border 0051B762,
 // ash 1B1F50CA). Only its G-buffer pixel shaders below are in the scene: the 26 the battle, siege and campaign traces drew
 // (v58: the campaign's settlements and cliffs, D24616D0, 0.33 M triangles a frame, and 4 from the 2026-10-27 trace; tools\tw\pharaoh\v58\
-// coverage.tsv). Cut out: CUT_OUT_MASKS; the others solid (no discard; a dither, t_dither.x; or a blend mask's test that can't
+// coverage.tsv), and the 18 other materials of the game's models that have a G-buffer (12-22, from the models in the packs; in no trace).
+// Left out: skies and water. Cut out: CUT_OUT_MASKS; the others solid (no discard; a dither, t_dither.x; or a blend mask's test that can't
 // fire: the three walls and terrain blends discard where 1 - mask.w x (1 - fade) or fade x mask.y is below 0, never for a
 // texture's 0-1 values).
-constexpr std::array<twattila::rt_scene::PixelMask, 26> BUILDING_MASKS = {{
+constexpr std::array<twattila::rt_scene::PixelMask, 44> BUILDING_MASKS = {{
+    {.pixel_shader = 0x0119F5B9},  // rigid_default_alpha_test (t_diffuse.w, t1)
     {.pixel_shader = 0x0842DFD4},  // phar_rigid_battle_blendmask_3tex_walls_sett (t_mask_texture.w, can't fire)
+    {.pixel_shader = 0x14C2986C},  // phar_rigid_battle_blendmask_4tex
     {.pixel_shader = 0x1ABDA979},  // phar_rigid_battle_blendmask_4tex_walls_uv2
+    {.pixel_shader = 0x2296AAB0},  // rigid_building_emissive (all discarded where g_dynamic_light_scale <= 0.2; as Troy's D64BE263)
     {.pixel_shader = 0x23D56657},  // clutter_default
     {.pixel_shader = 0x246D4945},  // rigid_default_alpha_colorise (t_diffuse.w)
     {.pixel_shader = 0x2B2C6C82},  // rigid_default_colorize (t0 dither)
+    {.pixel_shader = 0x2C625B86},  // phar_rigid_battle_blendmask_4tex_walls_sett
     {.pixel_shader = 0x3907635C},  // phar_rigid_battle_blendmask_3tex_statue
+    {.pixel_shader = 0x48F4F02D},  // ice_test
+    {.pixel_shader = 0x4E4C1961},  // rigid_emissive (t6 dither)
     {.pixel_shader = 0x509F97FB},  // phar_rigid_battle_blendmask_3tex_terrain
     {.pixel_shader = 0x538067F6},  // phar_rigid_battle_blendmask_3tex_walls (t_mask_texture.w, can't fire)
+    {.pixel_shader = 0x59F0B843},  // phar_only_terrainblend
     {.pixel_shader = 0x5BB18374},  // phar_rigid_battle_blendmask_2tex_terrain (t_mask_texture.y, can't fire)
+    {.pixel_shader = 0x5D8BE3B3},  // phar_rigid_battle_blendmask_1tex_color
     {.pixel_shader = 0x5F579E7F},  // rigid_default (t0 dither)
     {.pixel_shader = 0x730C5322},  // phar_rigid_battle_1tex (terrain blend)
     {.pixel_shader = 0x7758E0D6},  // rigid_building_default
+    {.pixel_shader = 0x7B738C3C},  // rigid_building_terrain_blend (the vertex's COLOR.w, can't fire)
+    {.pixel_shader = 0x80CDFC62},  // phar_rigid_battle_2blendmask_4tex_walls
     {.pixel_shader = 0x81DC17E9},  // phar_rigid_battle_blendmask_3tex_floor_sett
     {.pixel_shader = 0x85E52BED},  // phar_rigid_battle_blendmask_2tex
     {.pixel_shader = 0x8EFA45A0},  // phar_rigid_battle_blendmask_3tex_uv2_noise_sand
     {.pixel_shader = 0x97572547},  // phar_rigid_battle_blendmask_3tex
+    {.pixel_shader = 0xA1FDD509},  // rigid_ethereal_standard (t_diffuse.w, t1)
     {.pixel_shader = 0xA5A850D3},  // phar_rigid_battle_blendmask_3tex_uv2
     {.pixel_shader = 0xA6C653E1},  // phar_rigid_building_default_colorise
     {.pixel_shader = 0xAC279A1B},  // phar_rigid_default_alpha (t_diffuse.w)
     {.pixel_shader = 0xB50D4F41},  // phar_rigid_default_alpha_colorize (t_diffuse.w)
+    {.pixel_shader = 0xB70A6D8E},  // phar_rigid_battle_blendmask_2by2_walls_sett
     {.pixel_shader = 0xB87E0393},  // rigid_default_alpha (t_diffuse.w)
+    {.pixel_shader = 0xBD9607C9},  // phar_rigid_battle_blendmask_3tex_terrain_uv2 (t_mask_texture.y, can't fire)
     {.pixel_shader = 0xC4349867},  // phar_rigid_battle_blendmask_2tex_walls
     {.pixel_shader = 0xC835A077},  // phar_rigid_building_default
     {.pixel_shader = 0xD24616D0},  // phar_rigid_campaign_blendmask_2tex_terrain (the campaign's settlements, cliffs)
+    {.pixel_shader = 0xD3F10060},  // basic
+    {.pixel_shader = 0xDA463103},  // phar_rigid_battle_1tex_ambient
     {.pixel_shader = 0xE25FD05C},  // phar_rigid_battle_blendmask_3tex_sand
+    {.pixel_shader = 0xE613DD2C},  // phar_rigid_battle_2blendmask_4tex_walls_sett
     {.pixel_shader = 0xEA4AF236},  // phar_rigid_battle_blendmask_4tex_walls
-}};
-
-// 1ACBD907's and 6A599241's alpha-tested materials (sorted): each discards where t_diffuse (t0).w is below 0.5 at TEXCOORD1.xy
-// (the vertex's TEXCOORD0.xy, the VS's o2) without the game's MSAA, the helper's cut-out (LEAF_ALPHA_CUTOFF 0.5); captured with
-// that UV (rt_capture_rigid_default_cut_out, rt_capture_rigid_standard_cut_out). WARP on the game's bytes:
-// tools\tw\warp_tests\pharaoh\cut_out_v52, trees_v58.
-constexpr std::array<twattila::rt_scene::PixelMask, 8> CUT_OUT_MASKS = {{
-    {.pixel_shader = 0x246D4945},  // rigid_default_alpha_colorise
-    {.pixel_shader = 0x4B9BDD76},  // fx__rigidstandard gbuffer_alpha_test (6A599241)
-    {.pixel_shader = 0x7550C192},  // rigidambientmapmesh gbuffer_alpha_test (6A599241)
-    {.pixel_shader = 0x81931C18},  // rigidstandard gbuffer_alpha_test_shroud_fizzle_oblique_tris (6A599241)
-    {.pixel_shader = 0xAC279A1B},  // phar_rigid_default_alpha
-    {.pixel_shader = 0xB50D4F41},  // phar_rigid_default_alpha_colorize
-    {.pixel_shader = 0xB87E0393},  // rigid_default_alpha
-    {.pixel_shader = 0xBD6C63DE},  // rigidstandard gbuffer_shroud (6A599241)
+    {.pixel_shader = 0xF69D906C},  // phar_rigid_battle_blendmask_2tex_uv2
+    {.pixel_shader = 0xF7040CEE},  // phar_rigid_battle_1tex_sett
 }};
 
 // Light Bounce (twattila/light_bounce.hpp): directionallight.hlsl's sun light draws (standard and skin lighting
@@ -2046,11 +2187,15 @@ constexpr std::array<twattila::rt_scene::PixelMask, 1> CAMPAIGN_TREE_MASKS = {{{
 // of its diffuse map's alpha (t2.w at (TEXCOORD0.w, TEXCOORD1.w)), Troy's 74B2E609's test; its MSAA G-buffer 191C5CCD stays
 // out (no rays under the game's MSAA), and so does its z-prefill B39D02A5 (the same draw again).
 constexpr std::array<twattila::rt_scene::PixelMask, 1> VEGETATION_MASKS = {{{.pixel_shader = 0xEB0089B4, .slot = 2}}};
-constexpr std::array<twattila::rt_scene::SceneShader, 38> SCENE_SHADERS = {{
+constexpr std::array<twattila::rt_scene::SceneShader, 59> SCENE_SHADERS = {{
     {.hash = 0x377DE0D5, .capture_shader = __rt_capture_terrain_geom_new, .terrain = true},
     {.hash = 0xDCC840AF, .capture_shader = __rt_capture_terrain_custom_material, .terrain = true},
     {.hash = 0xFAB7BA95, .capture_shader = __rt_capture_terrain_custom, .terrain = true},
-    {.hash = 0x1ACBD907, .capture_shader = __rt_capture_rigid_default, .cut_out_shader = __rt_capture_rigid_default_cut_out, .clip_cut_outs = true, .pixel_masks = BUILDING_MASKS},
+    // The campaign's ground meshes that take no height map (geometry_41_global, its pixel shader 1E864815), up to 43 draws a frame in
+    // all 13 traces with it.
+    {.hash = 0x026CBC61, .capture_shader = __rt_capture_terrain_global, .terrain = true},
+    {.hash = 0x1ACBD907, .capture_shader = __rt_capture_rigid_default, .rows_shader = __motion_record_rigid_rigidambientmapground_6a59,
+     .cut_out_shader = __rt_capture_rigid_default_cut_out, .clip_cut_outs = true, .pixel_masks = BUILDING_MASKS},
     {.hash = 0x6A599241, .capture_shader = __rt_capture_rigid_standard, .rows_shader = __motion_record_rigid_rigidambientmapground_6a59,
      .cut_out_shader = __rt_capture_rigid_standard_cut_out, .clip_cut_outs = true},
     // The campaign's palms and trees (rigidstandard vs40_main_campaign_trees): 6A599241's vertex shader and instance rows, then
@@ -2061,7 +2206,8 @@ constexpr std::array<twattila::rt_scene::SceneShader, 38> SCENE_SHADERS = {{
     {.hash = 0xCB04CFA7, .capture_shader = __rt_capture_rigid_blend_wind, .rows_shader = __motion_record_rigid_rigidtextureblendwind_cb04},
     {.hash = 0x513D52B1, .capture_shader = __rt_capture_rigid_vertexpush},
     // Branches blend two sets of instance rows (v8-v10, v11-v13 by v6.xy): every frame as drawn, never placed.
-    {.hash = 0x4A82B8C2, .capture_shader = __rt_capture_branch, .dynamic = true},
+    {.hash = 0x4A82B8C2, .capture_shader = __rt_capture_branch, .cut_out_shader = __rt_capture_branch_cut_out, .clip_cut_outs = true,
+     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
     {.hash = 0xF704C8EC, .capture_shader = __rt_capture_leaf, .foliage = true},
     // Far trees' cards (rigidtreebillboard vs40_main): turned to the sun, their alpha at t3 (t0 dissolve, t1 dither).
     {.hash = 0x97C53219, .capture_shader = __rt_capture_far_tree, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 3},
@@ -2076,8 +2222,17 @@ constexpr std::array<twattila::rt_scene::SceneShader, 38> SCENE_SHADERS = {{
     // code, the wind constants at other offsets). Out of view: their shadow pass 3368E9E7 below. WARP: test\tw_pharaoh.
     {.hash = 0xE7792B60, .capture_shader = __rt_capture_campaign_vegetation, .dynamic = true, .foliage = true, .pixel_masks = VEGETATION_MASKS},
     // Cloth (phar_rigid_battle_cloth_wind) and flags (rigid_default_flag): sheets moved by the time and the wind, every frame.
-    {.hash = 0x2F2A0E7E, .capture_shader = __rt_capture_cloth_wind, .dynamic = true, .thin = true},
+    // The cloth's 5277CF9F is cut out by its t0 (CUT_OUT_MASKS); its other G-buffer 97850C83 cuts by a mask's red channel: solid.
+    {.hash = 0x2F2A0E7E, .capture_shader = __rt_capture_cloth_wind, .dynamic = true, .thin = true,
+     .cut_out_shader = __rt_capture_cloth_wind_cut_out, .clip_cut_outs = true},
     {.hash = 0x8DE94E2F, .capture_shader = __rt_capture_flag, .dynamic = true, .thin = true},
+    // The dynamic standards (phar_standard_dynamic 281A331A; in no trace, level B): as the flags, their cloth cut out by B34D7EDD's t2.
+    // Their twins 2C00FCA9 and AF88E0A3 stay out: the game gives them no shadow draw. Card test: test\tw_pharaoh.
+    {.hash = 0x281A331A, .capture_shader = __rt_capture_standard_dynamic, .dynamic = true, .thin = true,
+     .cut_out_shader = __rt_capture_standard_dynamic_cut_out, .clip_cut_outs = true},
+    // The campaign's mountains (phar_rigid_campaign_blendmask_3tex_terrain 58733DB8, pixel shaders BB549180 and the snow's
+    // 800F8905; 10 draws a frame at most in the traces): each stands on the height map under it, so every frame as drawn.
+    {.hash = 0x58733DB8, .capture_shader = __rt_capture_campaign_mountain, .dynamic = true},
     // Sails (sail vs40_main) and ropes (rope vs40_main): moved by the CPU, captured every frame as Attila's sails (their world
     // positions from the game's code, make_wind_motion_vs.py :world; WARP: motion_warp, warp_tests\pharaoh\par_p\run_sail_rope).
     // In no trace (level B): the sail symbols (88A29130, a decal on the sail) stay out.
@@ -2087,27 +2242,68 @@ constexpr std::array<twattila::rt_scene::SceneShader, 38> SCENE_SHADERS = {{
     // space and projected; captured as Attila's 3926A823 (make_wind_motion_vs.py :world_view: that view-space point back to the
     // world through inv_view), solid, every frame as drawn, under Rarer Objects in the Rays. WARP: test\tw_pharaoh.
     {.hash = 0x655AB38D, .capture_shader = __rt_capture_rope_rigid, .dynamic = true, .held_row = &rays_untraced_casters_row},
-    {.hash = 0xFF969484, .capture_shader = __rt_capture_unit, .dynamic = true},
-    {.hash = 0x4A716936, .capture_shader = __rt_capture_unit_4_bones, .dynamic = true},
-    {.hash = 0x475A8CDF, .capture_shader = __rt_capture_unit_dismember, .dynamic = true},
-    {.hash = 0x07936F02, .capture_shader = __rt_capture_unit_4_bones_dismember, .dynamic = true},
+    {.hash = 0xFF969484, .capture_shader = __rt_capture_unit, .cut_out_shader = __rt_capture_unit_cut_out, .clip_cut_outs = true,
+     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
+    {.hash = 0x4A716936, .capture_shader = __rt_capture_unit_4_bones, .cut_out_shader = __rt_capture_unit_4_bones_cut_out, .clip_cut_outs = true,
+     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
+    {.hash = 0x475A8CDF, .capture_shader = __rt_capture_unit_dismember, .cut_out_shader = __rt_capture_unit_dismember_cut_out, .clip_cut_outs = true,
+     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
+    {.hash = 0x07936F02, .capture_shader = __rt_capture_unit_4_bones_dismember, .cut_out_shader = __rt_capture_unit_4_bones_dismember_cut_out, .clip_cut_outs = true,
+     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
     // The fur-clad units (weighted4_fur_alpha vs40_main_4_bones_fur 621E86DD: the 4-bone skinning plus the fur's sway; in no
     // trace, level B), as Troy's EE95696C: solid, as the other units. WARP: test\tw_pharaoh.
-    {.hash = 0x621E86DD, .capture_shader = __rt_capture_unit_4_bones_fur, .dynamic = true},
+    {.hash = 0x621E86DD, .capture_shader = __rt_capture_unit_4_bones_fur, .cut_out_shader = __rt_capture_unit_4_bones_fur_cut_out, .clip_cut_outs = true,
+     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
+    // The feathered helmets, horse armour and chariots (weighted_standard_2 / _4_feather_helmets, weighted_standard_2_feather, whole and
+    // dismembered; in no trace, level B): the game's skinning, their cards cut out as their G-buffers clip (CUT_OUT_MASKS). Card
+    // test: test\tw_pharaoh.
+    {.hash = 0x2C5A6427, .capture_shader = __rt_capture_unit_feather_helmets, .dynamic = true,
+     .cut_out_shader = __rt_capture_unit_feather_helmets_cut_out, .clip_cut_outs = true},
+    {.hash = 0x5CE17813, .capture_shader = __rt_capture_unit_feather_helmets_dismember, .dynamic = true,
+     .cut_out_shader = __rt_capture_unit_feather_helmets_dismember_cut_out, .clip_cut_outs = true},
+    {.hash = 0x72BD9CFD, .capture_shader = __rt_capture_unit_feather_helmets_4_bones, .dynamic = true,
+     .cut_out_shader = __rt_capture_unit_feather_helmets_4_bones_cut_out, .clip_cut_outs = true},
+    {.hash = 0x15389925, .capture_shader = __rt_capture_unit_feather_helmets_4_bones_dismember, .dynamic = true,
+     .cut_out_shader = __rt_capture_unit_feather_helmets_4_bones_dismember_cut_out, .clip_cut_outs = true},
+    {.hash = 0xDB1EC9BA, .capture_shader = __rt_capture_unit_feather, .dynamic = true,
+     .cut_out_shader = __rt_capture_unit_feather_cut_out, .clip_cut_outs = true},
+    {.hash = 0xF8FFE639, .capture_shader = __rt_capture_unit_feather_dismember, .dynamic = true,
+     .cut_out_shader = __rt_capture_unit_feather_dismember_cut_out, .clip_cut_outs = true},
     // The 8-bone models (weightedcommon vs40_main_8_bones F81881EB: 8 bone indices packed two to a uint; in no trace, level B):
     // solid, as the other units. WARP: test\tw_pharaoh.
-    {.hash = 0xF81881EB, .capture_shader = __rt_capture_unit_8_bones, .dynamic = true},
+    {.hash = 0xF81881EB, .capture_shader = __rt_capture_unit_8_bones, .cut_out_shader = __rt_capture_unit_8_bones_cut_out, .clip_cut_outs = true,
+     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
     {.hash = 0xE710D4E7, .capture_shader = __rt_capture_grass_e710, .dynamic = true, .foliage = true, .grass = true},
     // The shadow pass's casters (pass 6 of tools\tw\pharaoh\phase2.md, into the 2 x 2 atlas): what is out of the main view still casts
     // there (rt_outside_view.gs_5_0.hlsl: the game's own draws, world positions from their vertex shaders' outputs). Every frame as drawn;
-    // solid (buildings too: DC5FE525's alpha-tested shadow draws, PS 985F8494, aren't cut out), leaves and far cards cut out by their
+    // solid but for their alpha-tested materials (props and campaign trees: DC5FE525 with PS 985F8494), leaves and far cards cut out by their
     // shadow pixel shaders' masks (6CA31B12 t0, 31718466 t2). No sprite soldiers: none drawn in any trace.
+    // The cut-out ones carry [OURS OP-234: no opacity micromaps for now: they are streamed out through a geometry shader; NVIDIA bakes them for
+    // moving meshes too (dxvk-remix rtx_opacity_micromap_manager.cpp:1106: only sprite sheets and scrolling textures are left out)].
     {.hash = 0x67E28AF9, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world},
-    {.hash = 0xDC5FE525, .dynamic = true, .cascade_keep = __rt_outside_view_world},
-    {.hash = 0xBC8DA38B, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
-    {.hash = 0x731EF7DD, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
-    {.hash = 0x039A9620, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
-    {.hash = 0x5AFB107C, .dynamic = true, .cascade_keep = __rt_outside_view_branch},
+    // The campaign's ground in the shadow pass (in 12 to 13 of 13 traces), Troy's 0D70D820, 38232691 and 86308DEA: the tiles write the world
+    // at TEXCOORD0; the tiles with a mesh of their own (FAB7BA95's formula to the letter) and the meshes without a height map (026CBC61's)
+    // write SV_Position alone, so their main pass's capture version runs in their place.
+    {.hash = 0x0B28E4BC, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world},
+    {.hash = 0xBDC503B1, .capture_shader = __rt_capture_terrain_custom, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
+    {.hash = 0x35D229C0, .capture_shader = __rt_capture_terrain_global, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
+    {.hash = 0xDC5FE525, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_world_uv},
+    // The campaign's mountains and the dynamic standards (their outputs DC5FE525's).
+    {.hash = 0x5DC7A874, .dynamic = true, .cascade_keep = __rt_outside_view_world},
+    {.hash = 0x85086BAE, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_world_uv},
+    {.hash = 0xBC8DA38B, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    // weighted vs40_shadow_4_bones: the campaign's characters (its outputs BC8DA38B's).
+    {.hash = 0xABD5FCB0, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0x731EF7DD, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0x039A9620, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    // The feathered units' shadow draws (its outputs BC8DA38B's); their limit 0.5, as their main pass's.
+    {.hash = 0x6EBC9C88, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0xA418E122, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0x89730241, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0x7C4E83E6, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0x8607E8D6, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0x3AEBF04A, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0x5AFB107C, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_branch_uv},
     {.hash = 0xA709F459, .dynamic = true, .foliage = true, .cascade_keep = __rt_outside_view_leaf},
     {.hash = 0xEB2A56A1, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 2, .cascade_keep = __rt_outside_view_card},
     // The campaign's trees and plants in the shadow pass (rigidcampaignvegetation vs40_shadow; ATN's 2026-11-14 campaign trace
@@ -2122,7 +2318,7 @@ constexpr std::array<twattila::rt_scene::SceneShader, 38> SCENE_SHADERS = {{
     // twattila/rt_capture_imposter_gs in place of gs_main (SceneShader::capture_geometry_shader), the card turned to the sun; only
     // the G-buffer draw (ps40_main_gbuffer 03D4B559: its t0's alpha the cut-out, from 0.376), as Sprite Soldier Shadows
     // (Experimental, off). WARP against the game's bytes: test/tw_rays_captures (370A7440 + 27A16995).
-    {.hash = 0x370A7440, .dynamic = true, .foliage = true, .sun_facing = true, .capture_geometry_shader = __rt_capture_imposter_gs, .pixel_masks = IMPOSTER_MASKS},
+    {.hash = 0x370A7440, .dynamic = true, .foliage = true, .sun_facing = true, .capture_geometry_shader = __rt_capture_imposter_gs, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT, .pixel_masks = IMPOSTER_MASKS},
 }};
 
 // The screen-space shadows' Light Through Banners: the siege's cloth (phar_rigid_battle_cloth_wind, PS 5277CF9F and 97850C83)
@@ -2292,31 +2488,39 @@ constexpr std::array<twattila::view_share::RegionRead, 50> RENDER_SCALE_READS = 
 // against the scene's depth (battle f07e0, siege 3aa60) and, in the battle, its copy (ec5e0): both stretched below 100%.
 constexpr std::array<uint32_t, 1> FULL_DEPTH_SHADERS = {0x45A3B2DF};
 
+// `shadowless`: the builds the game draws with its Shadows Off read no shadow map, so the rays' and Bend's shadow go on their sun
+// colour. Their skins once, as their shadowed twins (E238D4C7: the shadow scales the whole sum at the end), unlike Attila's (no lobe reads).
+// Each also reads the sun's colour once for the game's screen-space bounce, the light of the surface that one hits: no shadow of this
+// pixel's there, as in the twins (BOUNCE_FIRST the standard ones' first read, BOUNCE_LAST the skins' last).
+constexpr std::array<uint32_t, 3> SHADOWLESS_STANDARD = {0x40BE26E9, 0x4CA2F7BA, 0xA3EA9117};
+constexpr std::array<uint32_t, 3> SHADOWLESS_SKIN = {0x46B411BB, 0x4F5B587C, 0x7B122E81};
+constexpr std::array<twattila::screen_space_shadows::SunRead, 5> BOUNCE_FIRST = {{{uint8_t{0}, 0.f}, {uint8_t{1}, 0.f}, {uint8_t{1}, 0.f}, {uint8_t{1}, 0.f}, {uint8_t{1}, 0.f}}};
+constexpr std::array<twattila::screen_space_shadows::SunRead, 3> BOUNCE_LAST = {{{uint8_t{1}, 0.f}, {uint8_t{1}, 0.f}, {uint8_t{0}, 0.f}}};
 constexpr std::array<twattila::light_bounce::SunDraw, 25> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0xF883F5B2, .standard = true, .gbuffer_slot = 8, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 12},
     {.shader_hash = 0xFA856110, .standard = true, .gbuffer_slot = 8, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 12},
-    {.shader_hash = 0x40BE26E9, .standard = true, .gbuffer_slot = 5, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 9},
+    {.shader_hash = 0x40BE26E9, .standard = true, .gbuffer_slot = 5, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 9, .shadowless = true},
     {.shader_hash = 0x5FF8081D, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 11},
     {.shader_hash = 0xFFD99CCD, .standard = true, .gbuffer_slot = 5, .camera_slot = 1, .sun_direction = 4},
     {.shader_hash = 0x1549C88A, .gbuffer_slot = 8, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 12},
     {.shader_hash = 0xE238D4C7, .gbuffer_slot = 8, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 12},
-    {.shader_hash = 0x46B411BB, .gbuffer_slot = 5, .camera_slot = 1, .sun_direction = 4, .ao_slot = 9},
+    {.shader_hash = 0x46B411BB, .gbuffer_slot = 5, .camera_slot = 1, .sun_direction = 4, .ao_slot = 9, .shadowless = true},
     {.shader_hash = 0x6C317272, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 11},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
     {.shader_hash = 0x24FD1318, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 12},  // slm_interior
-    {.shader_hash = 0x4CA2F7BA, .standard = true, .gbuffer_slot = 1, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 9},  // slm_interior
+    {.shader_hash = 0x4CA2F7BA, .standard = true, .gbuffer_slot = 1, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 9, .shadowless = true},  // slm_interior
     {.shader_hash = 0x6AFC2ACA, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 12},  // slm_edges
     {.shader_hash = 0x8213B16B, .standard = true, .gbuffer_slot = 3, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 11},  // slm_interior
-    {.shader_hash = 0xA3EA9117, .standard = true, .gbuffer_slot = 1, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 9},  // slm_edges
+    {.shader_hash = 0xA3EA9117, .standard = true, .gbuffer_slot = 1, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 9, .shadowless = true},  // slm_edges
     {.shader_hash = 0xC69A7EEB, .standard = true, .gbuffer_slot = 3, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 11},  // slm_edges
     {.shader_hash = 0xC701CDD0, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 12},  // slm_interior
     {.shader_hash = 0xE5A6A379, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 12},  // slm_edges
     {.shader_hash = 0x0F955270, .gbuffer_slot = 3, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 11},  // skinlm_edges
     {.shader_hash = 0x3323BDCC, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 12},  // skinlm_edges
     {.shader_hash = 0x47DDD6EE, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 12},  // skinlm_edges
-    {.shader_hash = 0x4F5B587C, .gbuffer_slot = 1, .camera_slot = 1, .sun_direction = 4, .ao_slot = 9},  // skinlm_edges
+    {.shader_hash = 0x4F5B587C, .gbuffer_slot = 1, .camera_slot = 1, .sun_direction = 4, .ao_slot = 9, .shadowless = true},  // skinlm_edges
     {.shader_hash = 0x64FD79C8, .gbuffer_slot = 3, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 11},  // skinlm_interior
-    {.shader_hash = 0x7B122E81, .gbuffer_slot = 1, .camera_slot = 1, .sun_direction = 4, .ao_slot = 9},  // skinlm_interior
+    {.shader_hash = 0x7B122E81, .gbuffer_slot = 1, .camera_slot = 1, .sun_direction = 4, .ao_slot = 9, .shadowless = true},  // skinlm_interior
     {.shader_hash = 0x955658C3, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 12},  // skinlm_interior
     {.shader_hash = 0xF4E19A48, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 12},  // skinlm_interior
 }};
@@ -2331,14 +2535,34 @@ constexpr std::array<twattila::ao_readers::AoReader, 4> AO_READERS = {{
 
 // The shadow map size and cascades, before the game builds its shadows.
 void OnInitDevice(reshade::api::device*) {
-  tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
+  // After the at-start tests' thread (one writer at a time), as at present.
+  if (at_start_done.load()) {
+    tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
+  }
   twpharaohdynasties::shadow_map::Install(
       SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
       shadow_cascades_row != 0.f && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows);
 }
 
+// What only the campaign map draws: its ground (rigidterrain's; both in all 14 of ATN's campaign traces, in no battle's)
+// and its sea in each of its 16 pixel shaders (campaign_sea low to ultra, by the shadow setting: the water table's). Their
+// frames take the map's world scale (frame_history::campaign_frames).
+constexpr std::array<uint32_t, 17> CAMPAIGN_SHADERS = {
+    0x1E864815, 0x9CDEAD46, 0xCF051012, 0x6DB6D751, 0x87BEF758, 0xBF868CB7, 0x68C9F797, 0xD3E14854, 0x762EFE50, 0xF64DBB81,
+    0xC0804990, 0x3CD00F55, 0x66E7C0C3, 0x18794243, 0x88927D58, 0x9DC3974A, 0x61417411,
+};
+constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  twattila::frame_history::campaign_frames.store(2, std::memory_order_relaxed);
+  return {};
+};
+
 void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
+  if (auto& campaign_frames = twattila::frame_history::campaign_frames; campaign_frames.load(std::memory_order_relaxed) != 0) {
+    campaign_frames.fetch_sub(1, std::memory_order_relaxed);
+  }
+  // FSR's view-space unit (Shared::metres_per_unit), as Attila's: a campaign unit is 1 / campaign_metre metres.
+  twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::RangeScale();
   // Before any setting is read this frame (as Attila's): DLSS never starts on another vendor's GPU, a saved DLSS or a
   // preset's is XeSS on Intel's, else FSR.
   twattila::dlaa_bridge::ReadGpuVendor(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));
@@ -2353,6 +2577,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   // The HBAO setting's Visibility Bitmask (ssao01): its Depth Levels (twattila/ao_pass.hpp; no Temporal Smoothing).
   twattila::ao_pass::Update(bitmask_ao, false, (shader_injection.ssao_resolution != 0.f) ? 2.f : 1.f,
                             false);
+  shader_injection.units_per_metre = twattila::rt_scene::RangeScale();
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
   twattila::particle_layer::Update(swapchain);
   // As Warhammer III's rows (the rays replace the game's shadow maps, so behind the camera only these casters shadow).
@@ -2397,7 +2622,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
 }
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX";
-extern "C" __declspec(dllexport) constexpr const char* DESCRIPTION = "RenoDX - Total War: PHARAOH DYNASTIES by ATN";  // TODO: change me!
+extern "C" __declspec(dllexport) constexpr const char* DESCRIPTION = "RenoDX - Total War: PHARAOH DYNASTIES by ATN";
 
 namespace {
 
@@ -2415,7 +2640,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                     "settings. The rest of this page at its default. Needs an upscaler (Anti-Aliasing above).\n"
                     "On NVIDIA also turns DLSS Ray Reconstruction on. Elsewhere Experimental, slower: its own denoisers.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine contact shadows from\n"
-                      "what is on screen (Bend Studio's; soldiers, weapons, grass; needs in-game shadows on).\n"
+                      "what is on screen (Bend Studio's; soldiers, weapons, grass).\n"
                       "DXR: DirectX Raytracing, the sun's shadow from rays in place of the game's shadow maps and of Bend's.\n"
                       "Needs an upscaler.",
     .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep in-game SSAO on for all of these.\n"
@@ -2483,7 +2708,7 @@ void ConfigureAddon() {
           .old_format = reshade::api::format::r8g8b8a8_unorm,
           .new_format = reshade::api::format::r16g16b16a16_float,
           .ignore_size = false,
-          .use_resource_view_cloning = true,  // TODO: needed?
+          .use_resource_view_cloning = true,
           .use_resource_view_hot_swap = true,
           .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
           .usage_include = reshade::api::resource_usage::render_target,
@@ -2499,7 +2724,7 @@ void ConfigureAddon() {
     //       .new_format = reshade::api::format::r16g16b16a16_float,
     //       .ignore_size = false,
     //       .shader_hash = 0x6F09FC39,
-    //       // .use_resource_view_cloning = true,  // TODO: needed?
+    //       // .use_resource_view_cloning = true,
     //       .use_resource_view_hot_swap = true,
     //       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
     //       .usage_include = reshade::api::resource_usage::copy_source
@@ -2516,7 +2741,7 @@ void ConfigureAddon() {
     //       .old_format = reshade::api::format::r8g8b8a8_unorm,
     //       .new_format = reshade::api::format::r16g16b16a16_float,
     //       .ignore_size = false,
-    //       .use_resource_view_cloning = true,  // TODO: needed?
+    //       .use_resource_view_cloning = true,
     //       .use_resource_view_hot_swap = true,
     //       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
     //       .usage_include = reshade::api::resource_usage::copy_dest,
@@ -2530,7 +2755,7 @@ void ConfigureAddon() {
     //       .old_format = reshade::api::format::r8g8b8a8_unorm,
     //       .new_format = reshade::api::format::r16g16b16a16_float,
     //       .ignore_size = false,
-    //       .use_resource_view_cloning = true,  // TODO: needed?
+    //       .use_resource_view_cloning = true,
     //       .use_resource_view_hot_swap = true,
     //       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
     //       .usage_include = reshade::api::resource_usage::shader_resource,
@@ -2910,7 +3135,7 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = value,
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = &ApplyPsychoRecommendedNoVFXBoost,
+        .recommended_preset = [] { ApplyRecommended(1.f, 1.f); },
     });
     settings.push_back(setting);
   }
@@ -2972,8 +3197,8 @@ void ConfigureAddon() {
   twattila::graphics_page::SetRaysPresetDefaults(&settings);
   // Fog Shadows and the torches' light in it start off too (Experimental: no game run has shown them here yet); RT/PT turns them
   // on, as ATN's list does. Bend's Light Through Banners and Coloured Shadows (v55: the cloth and flags, InstallThin) also start
-  // off, Experimental, before the page reads its defaults (the presets write them). Sprite Soldier Shadows too (Experimental and
-  // left out of RT/PT: sprites_tested).
+  // off, Experimental, before the page reads its defaults (the presets write them). Sprite Soldier Shadows too
+  // (Experimental); RT/PT turns it on, as Attila's (rays_preset_as_attila).
   for (auto* setting : settings) {
     if (setting->key == "RayTracedFogShadows" || setting->key == "RayTracedLightGlow" || setting->key == "RayTracedSpriteShadows") {
       setting->default_value = 0.f;
@@ -2985,11 +3210,8 @@ void ConfigureAddon() {
       setting->default_value = 0.f;
       setting->label = "Coloured Shadows (Experimental)";
       setting->tooltip = "The sun through cloth and flags takes their colour.";
-    } else if (setting->key == "WaterCaustics") {
-      // Experimental, off (v58: no game run has shown the caustics yet); RT/PT turns them on, as ATN's list does.
-      setting->default_value = 0.f;
     } else if (setting->key == "RayTracedSmokeShadows") {
-      // Experimental, off (v57: no game run has shown the particles' records yet); RT/PT leaves it off (smoke_shadows_tested).
+      // Experimental, off (v57: no game run has shown the particles' records yet); RT/PT turns it on, as Attila's (rays_preset_as_attila).
       setting->default_value = 0.f;
     }
   }
@@ -3006,6 +3228,7 @@ void ConfigureAddon() {
       .max = 16.f,
       .format = "%.2f",
   });
+  // Off (v58: no game run has shown the caustics yet); RT/PT turns them on, as ATN's list does.
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "WaterCaustics",
       .binding = &twattila::water_effects::water_caustics,
@@ -3044,7 +3267,7 @@ void ConfigureAddon() {
   twattila::graphics_page::Apply(&settings, {.aa = &aa_sliders, .sss = &sss_sliders, .rt = &rt_sliders, .ssao_mode = &shader_injection.ssao_mode,
                                              .light_bounce_strength = &shader_injection.light_bounce_strength,
                                              .smoke_strength = &smoke_map_sliders.strength,
-                                             .smoke_softness = &smoke_map_sliders.softness,
+                                             .smoke_quality = &smoke_map_sliders.quality,
                                              .lod_bias_trilinear = &lod_bias_trilinear_row,
                                              // Shadow Casters Out of View: on (ATN 2026-11-22), in the defaults and RT/PT.
                                              .rays_units_out_of_view = &rays_units_out_of_view_row,
@@ -3062,6 +3285,7 @@ void ConfigureAddon() {
                                              .smoke_map_tested = false,
                                              .smoke_shadows_tested = false,
                                              .sprites_tested = false,
+                                             .rays_preset_as_attila = true,
                                              .lights_own_row = true,
                                              // Fog Shadows / Specular Occlusion defaulted to 1 here before f41f04fd0.
                                              .fog_shadows_defaulted_on = true});
@@ -3086,6 +3310,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::present>(OnPresent);
   twattila::test_hooks::Install(&settings, true);
   reshade::register_event<reshade::addon_event::destroy_device>(frame_copy::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(tone_mapping_constants::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_filter::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
@@ -3096,20 +3321,35 @@ bool AttachAddon() {
   // Water Clarity and Caustics: every row a material water (the patched copy swapped in at the draw).
   twattila::water_effects::water_shaders = WATER_SHADERS;
   renodx::utils::pipeline::RegisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
+  for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   for (const auto& water : WATER_SHADERS) {
     renodx::utils::command_action::Register(
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
 
+  // Rarer Objects in the Rays on: the rays always replace the game's shadow maps here, so its ropes would have no shadow.
+  for (auto* setting : settings) {
+    if (setting->key == "RayTracedUntracedCasters") {
+      setting->default_value = 1.f;
+      setting->label = "Rarer Objects in the Rays";
+    }
+  }
+
   // Rows saved at an old default, cleared once: Smoke Shadows and Sprite Soldier Shadows were saved hidden at RT/PT's 1
   // (SetRaysPresetDefaults) until they showed, Experimental and off. Rays Replace Shadow Maps was saved at its old
-  // Experimental 0; the row is gone since (the rays always replace) and nothing reads the key. Sky Debanding was saved at its old Medium (default, Reset and every Recommended);
-  // now off in every preset, as Attila's. Shadow Casters Out of View was saved at its old 0 (on since 545b99ced, ATN 31).
+  // Experimental 0; the row is gone since (the rays always replace) and nothing reads the key. Sky Debanding was saved at
+  // its old Medium (default, Reset and every Recommended); now off in every preset, as Attila's. Shadow Casters Out of View
+  // was saved at its old 0 (on since 545b99ced, ATN 31). Filmgrain (1 is the game's), Exposure Meter Fix and Rarer
+  // Objects in the Rays were saved at their old 0.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracedSmokeShadows"});
   twattila::graphics_page::ClearSavedRows(2, {"RayTracedSpriteShadows"});
   twattila::graphics_page::ClearSavedRows(3, {"RayTracedReplaceShadowMaps"});
   twattila::graphics_page::ClearSavedRows(4, {"sky_deband"});
   twattila::graphics_page::ClearSavedRows(5, {"RayTracedUnitsOutOfView"});
+  twattila::graphics_page::ClearSavedRows(6, {"filmgrain", "auto_exposure_meter_fix", "RayTracedUntracedCasters"});
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
@@ -3140,6 +3380,8 @@ bool AttachAddon() {
   // sun_direction), in all 25 sun shaders' RDEF.
   twattila::screen_space_shadows::sun_colour_register = 3;
   twattila::screen_space_shadows::Install(LIGHT_BOUNCE_DRAWS);
+  twattila::screen_space_shadows::SetForwardSunReads(SHADOWLESS_STANDARD, BOUNCE_FIRST);
+  twattila::screen_space_shadows::SetForwardSunReads(SHADOWLESS_SKIN, BOUNCE_LAST);
   // Light Through Foliage: the G-buffer's channel 3 alpha byte, bit 128: leaves (5FC6C4AF), far tree cards (3DE66666) and
   // the far forest's blocks (6622ADC5) write 128, grass (12A15935) 160, no other drawn G-buffer shader sets it; the bit the
   // sun shader's own contact march lets half the sun through.
@@ -3153,7 +3395,7 @@ bool AttachAddon() {
   // Shadow Maps through Ray-Traced Shadows Only (rt_settings.shadows_only, OnPresent).
   // The baked far map too (s1 sBakedShadowBuffer: in all 12 sun draws only its 10 comparisons of t1; ATN #30, "ours
   // replaces the game's").
-  twattila::sun_replace_maps::Install(ATLAS_SUN_SHADERS, &RAYS_REPLACE_MAPS, 2, 1);
+  twattila::sun_replace_maps::Install(ATLAS_SUN_SHADERS, &RAYS_REPLACE_MAPS);
   twattila::rt_scene::InstallShadowsOnly();
   // The frame trace (the data run): renodx_trace_now next to the exe traces the next frame, and FrameTrace's frame also
   // at 100% (twattila/frame_trace.hpp). The sun light draws' (standard and skin) and the tone mapper's constants once
@@ -3216,10 +3458,17 @@ bool AttachAddon() {
   // since (TW_HOST's RewriteGuides reads PS slots 0-2, stale at backward_ssr's dispatch), and its R16G16B16A16F light copied.
   rt_host.rewrite_guides = twattila::anti_aliasing::RewriteSunGuides;
   rt_host.light_copy = __rt_light_copy;
+  // The campaign map's scale: the game's own. Its ambient occlusion takes every length at a tenth there (radii 1 and 3.4,
+  // distance 10; a battle's 9.96, 33.9 and 99.6; all 14 of ATN's campaign traces). The 48 objects that have a campaign and a
+  // battle model of one shape agree (median 0.096 units a metre as placed; pyramids and walls 0.013 to 0.022, rocks and
+  // cliffs 0.06 to 0.19: the map has no one scale).
+  rt_host.campaign_metre = 0.1f;
+  rt_host.campaign_sea_level = false;
   // No ambient occlusion pass: ssao01 D42C3523 binds only its own constants (ssao2_PS at b0, the linear depth at t0), no
   // camera, so the trace and the rays' AO stay at the sun draws (their t_ssao at ao_slot).
   twattila::rt_scene::Install(SCENE_SHADERS, {}, rt_host);
-  twattila::rt_scene::InstallCutOutMasks(CUT_OUT_MASKS);
+  reshade::get_config_value(nullptr, "renodx", "RayTracedCutOutsTest", twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row);
+  twattila::rt_scene::InstallCutOutMasks(twpharaohdynasties::rt_cut_outs::CUT_OUT_MASKS);
   // The point lights (siege trace: one instanced draw, VS E19549A1 with PS E318CE77, after the sun draw F883F5B2; fire02 reads
   // the rays' bits). Log Details' light count also counts the particle lights (5AD46115). The game's other 7 builds of it
   // (names.tsv: smooth / linear falloff, slm / skinlm, with and without the point shadow map; level B, in no trace) the same,
@@ -3238,14 +3487,25 @@ bool AttachAddon() {
   // Fog Shadows: rt_scene's fog hook binds the rays, then ours swaps the fog's shader where they are bound (registration order).
   twattila::rt_scene::InstallFogShadows(FOG_SHADERS);
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyFogShadowsDevice);
-  renodx::utils::command_action::Register(
-      OnFogShadowsDraw, {.shader_hash = FOG_SHADERS[0], .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
-  // Fog Strength: after the render scale's create callback (view_share), so its patch goes on top of that one.
-  renodx::utils::pipeline::RegisterOnCreateCallback(OnCreateFogStrengthPipeline);
-  reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyFogStrengthDevice);
-  for (const auto& shader : fog_strength::SHADERS) {
+  for (const uint32_t& hash : FOG_SHADERS) {
     renodx::utils::command_action::Register(
-        OnFogStrengthDraw, {.shader_hash = shader.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+        OnFogShadowsDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &hash);
+  }
+  for (const uint32_t hash : OTHER_FOG_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnOtherFogDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  // Fog Strength, VFX and Fire Brightness: after the render scale's create callback (view_share), so their patches go on top
+  // of that one; before Particle Resolution's (their finalize after its).
+  renodx::utils::pipeline::RegisterOnCreateCallback(OnCreatePatchedPipeline);
+  reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyPatchedShadersDevice);
+  for (const auto& shader : twpharaohdynasties::fog_strength::SHADERS) {
+    renodx::utils::command_action::Register(
+        OnPatchedDraw, {.shader_hash = shader.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &PATCHED_SHADERS[0]);
+  }
+  for (const auto& shader : twpharaohdynasties::vfx_brightness::SHADERS) {
+    renodx::utils::command_action::Register(
+        OnPatchedDraw, {.shader_hash = shader.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &PATCHED_SHADERS[1]);
   }
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroySkySmoothDevice);
   for (const uint32_t& hash : SKY_SMOOTH_SHADERS) {
@@ -3257,8 +3517,10 @@ bool AttachAddon() {
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
   twattila::screen_space_shadows::SetSmokeOcclusion(&twattila::smoke_map::Occlusion);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
-  renodx::utils::command_action::Register(
-      OnSkyDomeGuides, {.shader_hash = 0x9CF980D0, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  for (const uint32_t sky_dome : {0x9CF980D0u, 0x0EB1D26Au}) {
+    renodx::utils::command_action::Register(
+        OnSkyDomeGuides, {.shader_hash = sky_dome, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   // Last on the particle draws: the smoke's capture and the fires' lights see the game's targets and camera; the camera's
   // target size at c31 (as Troy's).
   twattila::particle_layer::Install(PARTICLE_LAYER_SHADERS, PARTICLE_LAYER_READERS,
@@ -3280,6 +3542,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(tw::modded_auto_exposure::OnDestroyDevice);
   tw::modded_auto_exposure::OnDestroyDevice(nullptr);
   reshade::unregister_event<reshade::addon_event::destroy_device>(tw::line_sweep_ao::OnDestroyDevice);
+  tw::line_sweep_ao::internal::ReleaseObjects();
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
@@ -3289,6 +3552,12 @@ void DetachAddon() {
   twpharaohdynasties::dead_units::Uninstall();
   twpharaohdynasties::shadow_map::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(frame_copy::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(tone_mapping_constants::OnDestroyDevice);
+  {
+    const std::unique_lock lock(tone_mapping_constants::data.mutex);
+    tone_mapping_constants::Destroy();
+  }
+  frame_copy::OnDestroyDevice(nullptr);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_filter::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
@@ -3297,6 +3566,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
+  renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::pipeline::UnregisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
   twattila::engine_tests::StopAtStart(&at_start_stop);
   twattila::anti_aliasing::Uninstall();
@@ -3308,12 +3578,13 @@ void DetachAddon() {
   twattila::ao_readers::Uninstall();
   twattila::rt_scene::Uninstall();
   renodx::utils::command_action::Unregister(OnFogShadowsDraw);
+  renodx::utils::command_action::Unregister(OnOtherFogDraw);
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyFogShadowsDevice);
   OnDestroyFogShadowsDevice(nullptr);
-  renodx::utils::pipeline::UnregisterOnCreateCallback(OnCreateFogStrengthPipeline);
-  renodx::utils::command_action::Unregister(OnFogStrengthDraw);
-  reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyFogStrengthDevice);
-  OnDestroyFogStrengthDevice(nullptr);
+  renodx::utils::pipeline::UnregisterOnCreateCallback(OnCreatePatchedPipeline);
+  renodx::utils::command_action::Unregister(OnPatchedDraw);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyPatchedShadersDevice);
+  OnDestroyPatchedShadersDevice(nullptr);
   renodx::utils::command_action::Unregister(OnSkySmoothDraw);
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroySkySmoothDevice);
   OnDestroySkySmoothDevice(nullptr);

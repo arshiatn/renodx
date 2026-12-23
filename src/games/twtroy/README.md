@@ -1,16 +1,69 @@
 # A Total War Saga: TROY (RenoDX HDR, ATN)
 
+### Review fixes: HDR picture, smoke, photo mode, sky (2026-12-22; built only, not run in game)
+
+- Fixed: **HDR (Extended)** changed the normal tones too. Up to about two thirds of SDR white (Highlight Expansion on) or
+  up to where the game clips (off) it is now the game's SDR picture exactly; brighter parts go on into HDR. Bright parts
+  just above that are up to 20 % (on) or 31 % (off) darker than in the last version, which had them too bright; the
+  brightest are as before.
+- Fixed: god rays and glow faded where the HDR picture was bright instead of where the game's picture is (every HDR mode).
+- Fixed: the game's colour grading was read at a slightly wrong brightness in the HDR modes (a small tint in normal tones).
+- Fixed: **Smoke Shadows** work for all ten kinds of smoke, also with the game's MSAA and lower effect settings (were two).
+- Fixed: the scene behind menus keeps its colours' brightness: each colour rolls off on its own, the whole is no longer dimmed.
+- Fixed: lens flares follow Paper White and Lens Flare in Rendering Mode SDR too.
+- Fixed: **Depth of Field** (Extra) works in photo mode.
+- Fixed: the sky under DLSS Ray Reconstruction gets the values NVIDIA's guide asks for.
+- Fixed: Sky Debanding works on the battle sky's shader model 4.1 version; PsychoV31's Gamut Compression moves smoothly from
+  0 to 1; the unit markers' highlight is no longer cut at white by the add-on.
+- Changed: **Exposure Meter Fix** is on by default (Extra; a saved Off is cleared once): the same view gets the same
+  exposure every time on NVIDIA cards.
+- Changed: **Recommended** sets PsychoV30's Highlight Hue Shift to 1 (was 2). PsychoV35, which Recommended uses, ignores
+  it: you only see it if you switch to PsychoV30 afterwards.
+- Changed: **Shadow Map Size** (Experimental) also works at the second highest Shadows setting (the game's: 4096).
+- Fixed: **falling walls and gates, moving props and arrows** no longer smear with DLSS, FSR, XeSS and frame generation, and
+  their ray-traced shadow moves with them.
+- Fixed: **cliffs, a palace, a balcony and campaign settlements missing from the rays** (4 materials) cast ray-traced shadows.
+- Fixed: **cut-out props in the rays**: fences, nets and leaves on rigid props let the light through their holes at every dirt,
+  blood, fire and fog-of-war variant (they were solid there); so do props and campaign trees outside the picture.
+- New: **soldiers and trees with the game's own holes in the rays**: hair, beards, fringes, fur and shield edges, and the
+  cut-out cards on tree branches, let the light through where the game cuts them (they were solid there). Look at soldiers'
+  shadows on the ground at a low sun, and at the light under trees. A burning tree keeps its unburnt outline in the rays.
+- Fixed: **campaign trees and banners** no longer smear as they sway with DLSS, FSR, XeSS and frame generation.
+- Fixed: **ray-traced sun shadows and contact shadows with in-game Shadows Off** did nothing (the sun lit everything), in every MSAA setting too.
+- Changed: **Rarer Objects in the Rays** is on by default (a saved Off is cleared once): ropes had no shadow without it, as the
+  rays replace the game's.
+- Fixed: **campaign ground outside the picture casts ray-traced shadows where it is made of its own pieces** (cliffs, coasts:
+  38232691 in the shadow pass) with **Hills Out of View** (Experimental, off) on; look at a low sun near the picture's edge.
+- Fixed: **parts of the campaign's ground missing from the rays** (meshes of the map's own, 347B13ED): it blocks the
+  ray-traced light and shadows now.
+- Fixed: **lower in-game Shadows with ray-traced shadows**: one sun shadow instead of the game's baked one on top.
+- Fixed: **some soldiers' ray-traced shadows** (26A41B7D, the models with four bones a vertex) had parts metres away: the rays now
+  see them as the game draws them.
+
+To check in game: god rays and glow against a bright sky in HDR (Extended) and PsychoV35, DOF off and on; HDR (Extended)
+against Rendering Mode SDR; Smoke Shadows in a burning siege with MSAA; photo mode with Depth of Field 0 and 2; Shadow Map
+Size 16384 at the second highest Shadows setting (log: "shadow map size found").
+
 ## Next release: notes draft
 
+- Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
+  units) follow the map's scale: one map unit counts as 10 m.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
-  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: **Balanced ReSTIR Light** is Ray Traced by default, with Reset and with **RT/PT**, as RTX Remix at its High and
+  Ultra quality: bounce light right beside objects is no longer a little dark. A little heavier than Basic. A preset saved at
+  Basic, the old default, takes it once; pick Basic again under Global Illumination's More Options if you want it. Off stays.
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
   (ReSTIR GI): they need it.
 - Fixed: Fog Shadows and Specular Occlusion that an older version had saved as on, without any ray-traced effect, are cleared once.
 - Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
   light there.
+- Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
+  foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
+- Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
+  what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
@@ -708,7 +761,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twtroy.addon64`
 - Shader packs (dump `bin\cmd_Decompiler-1.3.16\dump_shader_twtroy_pack`): photo01-04 = hdr_to_screen
   ps40_main_photo / ps50_main_photo_ms with and without distortion (photo mode had no HDR before), with the Film Grain
   and Distortion sliders; dof01 = dof00 for MSAA (ps50_dof_preprocess_ms: god rays / glow sliders, finite depth).
-- Not needed: the god ray blurs' wide / rgba permutations (the mod's blurs are stock), hdr_tone_mapper's basic /
+- Not needed: the god ray blurs' wide / rgba permutations (the game's own blurs run), hdr_tone_mapper's basic /
   constant / reinhard / passthrough tone mappers (Troy uses the ACES one, t00).
 - About: credits, ATN's Ko-fi.
 

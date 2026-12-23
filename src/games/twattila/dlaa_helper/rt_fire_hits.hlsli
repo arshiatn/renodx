@@ -13,7 +13,7 @@
 #include "./rt_neeat.hlsli"
 
 // The part of the way to FireArriving's `place` that its shadow ray goes, so that it does not end on the fire's own wall
-// [NV: NEE:173-188]. Not the torches' 0.5 m, which would let light through thin walls.
+// [NV: NEE:173-188].
 static const float FIRE_SHADOW_RAY = 0.9985f;
 
 // What triangle `light` gives a surface unshadowed: a point on it, its radiance x N.L / (pi x the point's chance over solid
@@ -51,7 +51,7 @@ float3 FireMet(LightSampler light_sampler, uint4 entry, uint triangle_index, flo
     light_sampler.InsertFeedbackFromBSDF(triangle_light, NeeatNvidiaLuminance(ray.throughput * light), by_ray, NeeatRandom(rng));
     light *= by_ray;
   }
-  return (neeat_firefly_threshold != 0.f) ? FireflyFilter(light, neeat_firefly_threshold, ray.firefly_k) : light;
+  return (neeat_firefly != 0.f) ? FireflyFilter(light, neeat_firefly, ray.firefly_k) : light;
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_FIRE_HITS_HLSLI_

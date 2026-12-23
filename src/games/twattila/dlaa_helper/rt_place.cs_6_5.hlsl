@@ -18,7 +18,8 @@
 // instances (swaying leaves, their compact copy traced instead) go in with mask 0 (no ray meets them; grass's: only the
 // short ambient rays, GRASS_STILL_INSTANCE), kept ones shown.
 // Grass outside the view or past Grass Ray Tracing Range (drawn or kept) stays out: GrassInScene. A hidden draw's instance
-// SwayTraced turns down (its swaying copy left out: rt_sway.hlsli) is shown.
+// SwayTraced turns down (its swaying copy left out: rt_sway.hlsli) is shown. A draw whose swaying copy found no room does not
+// come here hidden (rt_d3d12.hpp swaying_rows).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_place.h -Vn RT_PLACE.
 #include "./rt_kept_view.hlsli"
 #include "./rt_sway.hlsli"

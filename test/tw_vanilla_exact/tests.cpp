@@ -1,6 +1,6 @@
 // R13 (hdr-review-rules.md, "Vanilla exact first"): every replaced shader's Vanilla path (Rendering Mode SDR; Off where
 // a mod's Vanilla is its own) on the GPU against the game's own bytes, on the same inputs, every draw over the 3840 x 2160
-// screen (R-631; R-622: WARP only by RENODX_TW_TEST_WARP=1). Every comparison runs on the GPU (Compare).
+// screen (R-631). Every comparison runs on the GPU (Compare).
 // vanilla_exact.exe <manifest> [--no-mutants] [--dump <part of a name>]: one shader a line, tab-separated: game, shader,
 // the game's cso, the add-on's cso (the build's flags, its reflection kept), settings (name=value,...: the add-on's
 // shader_injection members on top of BASE_SETTINGS), constant registers (GameConstants). run.ps1 writes it from its table

@@ -1,4 +1,4 @@
-# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, L1-L3, R1; R1's static bar here).
+# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, L1-L3, N1, R1; R1's static bar here).
 # Builds tests.cpp twice:
 # against this tree (TW_TRACE_GUIDES_NEW: every part; then once more in "control" mode, C5) and against -Base, the base's
 # src folders (git archive of R-1994 A1's base: src\games\twattila, src\utils, src\shaders, src\mods), part T5 alone.
@@ -9,10 +9,10 @@
 # not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those alone.
 # Needs a twattila build's include folder (-Include, by default build\twattila.include). The programs in -OutDir (by
 # default the maintainer's excluded folder tools\tw\testbin\tw_trace_guides). On the GPU under a shared ticket of
-# tools\tw's GPU lock at 3840 x 2160; -Warp (or RENODX_TW_TEST_WARP=1): WARP, no ticket; -NoLock: the caller holds it.
+# tools\tw's GPU lock at 3840 x 2160; -NoLock: the caller holds it.
 # Each build goes through tools\tw's build queue (lab\build_lock.py: one build on the PC at a time; at once inside a
 # queue hold); runs wait for 7 GB free RAM (polled each 60 s, 30 min at most).
-param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
+param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock,
       [switch]$Mutants, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
@@ -118,17 +118,16 @@ static ComPtr<ID3D11Texture2D> first;
     runtime.objects.device->CreateShaderResourceView(first.Get(), &view_desc, first_view.ReleaseAndGetAddressOf());
   }
   ID3D11ShaderResourceView* const stencil = first_view.Get();
-'@ }
+'@ },
+  # The lighting models at the sun draw with anti_aliasing's own device, which the first 3D frame has not got yet.
+  @{ Name = 'M12'; File = 'anti_aliasing.hpp'; Kills = 'N1'; Old = 'material_id::Write(native, device.Get(), '
+     New = 'material_id::Write(native, runtime.objects.device.Get(), ' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU runs under the caller''s lock (-NoLock).'
 } else {
   Import-Module $lockModule -Force
@@ -179,7 +178,6 @@ try {
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 if ($failed.Count) {
   $failed | ForEach-Object { "FAIL $_" }

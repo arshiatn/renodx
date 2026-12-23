@@ -35,11 +35,13 @@
   float3 normal = 0.f;
   bool planar = false;
   float3 light_origin = 0.f;
+  float4 start_place = position;
   uint4 reached = 0u;
   if (surface) {
     normal = SurfaceNormal(int2(id.xy), position);
     planar = Planar(int2(id.xy), position, normal);
-    light_origin = StartPast(RayOrigin(position, normal, planar), position);
+    start_place = StartPlace(position);
+    light_origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
     [loop]
     for (uint light = 0u; light < count; ++light) {
       const float3 to_light = lights[light].xyz - light_origin;
@@ -60,8 +62,17 @@
   GroupMemoryBarrierWithGroupSync();
 #endif
   const uint parity_written = (path_flags & PATH_AMBIENT_PARITY) != 0u ? 0u : 1u;
+#if defined(LIGHTS_DI)
+  // Torch and Fire Lights "All": every surface's torches are the DI passes' picks from the whole list. The game's light
+  // shaders know it by the marker in the lists' first texel (rt_local_lights.hlsli); the history keeps that tile's list.
+  const bool whole_list = tiled && (lights_in_bounce & LIGHTS_ALL) != 0u && DiShadedFrame();
+#endif
   if (tiled && index < 8u) {
+#if defined(LIGHTS_DI)
+    light_mask[TileWord(group.xy, index)] = (whole_list && all(id.xy == 0u)) ? RT_LIGHT_LIST_MARKER : tile_list[index];
+#else
     light_mask[TileWord(group.xy, index)] = tile_list[index];
+#endif
     light_history[parity_written][TileWord(group.xy, index)] = tile_list[index];
   }
 #if defined(LIGHTS_DI)
@@ -99,8 +110,9 @@
   // and Fire Shadows from the Light Bounce (rt_lights_di_bounce) the word 0 is the ratio 0 for the listed lights alike
   // (rt_local_lights.hlsli: the unlisted keep the game's shadow maps); that bounce leaves these lights out.
   // [OURS: exact: a pixel reaching at most LIGHT_RAYS_ALWAYS listed lights has a ray for each, so nothing is left to pick
-  // or reuse; RTXDI samples such a pixel too (ATN 12-20, Q13).]
-  if (countbits(reached_slots) > LIGHT_RAYS_ALWAYS && DiShadedFrame()) {
+  // or reuse; RTXDI samples such a pixel too (ATN 12-20, Q13). With the whole list every pixel is a DI pixel: a tile's list
+  // does not hold all the torches that reach it.]
+  if (whole_list || (countbits(reached_slots) > LIGHT_RAYS_ALWAYS && DiShadedFrame())) {
     light_mask[id.xy] = 0u;
     light_history[parity_written][id.xy] = DI_PIXEL_WORD;
 #if defined(TORCH_IRRADIANCE)
@@ -114,7 +126,9 @@
     // pixel's light_origin: rt_di_initial's own StartPast(RayOrigin(...)) from the same position, normal and planar.
     RAB_Surface di_surface = RAB_GetGBufferSurface(int2(id.xy), false);
     if (RAB_IsSurfaceValid(di_surface)) {
-      const float3 di_offset = f16tof32(f32tof16(light_origin - position.xyz));
+      float3 di_start = light_origin;
+      if (OnTracedGround(start_place)) di_start += normal * (length(light_origin - position.xyz) * (1.f / 1024.f));  // rt_di_initial.hlsl's
+      const float3 di_offset = f16tof32(f32tof16(di_start - position.xyz));
       di_origin[DiParity()][id.xy] = float4(di_offset, 0.f);
       di_surface.origin = position.xyz + di_offset;
 #if defined(CONTROL_PT_DI_SEED)

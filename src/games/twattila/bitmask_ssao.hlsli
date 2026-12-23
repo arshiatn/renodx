@@ -22,6 +22,9 @@
 // inv_projection, inv_view_projection, g_screen_size, g_vpos_texel_offset, g_viewport_dimensions; ssao_resolve_PS with
 // g_AOResolution and g_VerticalFieldOfView; gbuffer_channel_4_sampler and its sampler); the camera's view_projection at c9
 // in every one of them. AO_TEST_NOISE_OFFSET (test builds alone): b9 moves the noise's pixel (the comparison's replicates).
+// AO_NVIDIA_NORMAL (Attila's builds, R-2784): the surface's direction as NVIDIA's ambient occlusion finds it (depth_normal.hlsli), not
+// from the nearer neighbour, which Rome II's and Thrones of Britannia's still take until their next round. The same numbers as NVIDIA's own
+// text: tw_gtvbao_variants --direction.
 #include "./bitmask.hlsli"
 #include "./depth_levels.hlsli"
 #include "./noise.hlsli"
@@ -153,6 +156,21 @@ float2 AoPointOf(uint2 texel)
   return AoPixelOf(texel, AoScale(), ao_view_pixels) + 0.5f;
 }
 
+#if defined(AO_NVIDIA_NORMAL)
+// The texture uv of a full-size pixel's centre.
+float2 AoPixelUv(int2 pixel)
+{
+  return g_screen_size.zw * (pixel + 0.5f + g_vpos_texel_offset);
+}
+
+// The depth buffer is cleared to 1 (standard z).
+#define DEPTH_NORMAL_DEPTH(texel) gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, AoPixelUv(texel), 0).x
+#define DEPTH_NORMAL_POSITION(texel, depth) AoViewPositionOf(AoPixelUv(texel), depth, AoTanHalfFov())
+#define DEPTH_NORMAL_SIZE int2(ao_view_pixels)
+#define DEPTH_NORMAL_SKY 1.f
+#include "./depth_normal.hlsli"
+#endif
+
 // The pass's noise (BitmaskNoise's three numbers) as SI.ssao_frame asks (ao_pass.hpp Update): n < 0 white, of frame -n, for
 // Ray Reconstruction [NV: DLSS-RR Integration Guide 3.5 Sampling and Noise: white noise or a high-quality hash, no sampling
 // pattern shared across the screen]; 0 the tile, still; n > 0 the tile at turn n - 1 [NV: RTXPT IntroSampleCommon.hlsli:158-174,
@@ -185,7 +203,9 @@ float4 BitmaskAmbientOcclusion(float4 v0)
   const float2 uv = g_screen_size.zw * (AoPointOf(uint2(v0.xy)) + g_vpos_texel_offset);
   const float2 tan_half_fov = AoTanHalfFov();
   const float3 position = AoViewPosition(uv, tan_half_fov);
-  const float radius = SI.ssao_radius;
+  // The radius (metres) in the world's own units [NV: RTXPT GTAOPass.hlsl:72, SampleUI.h:365: a world-space radius; nvpro
+  // hbao_pass.cpp:327 radiusWorld]: a campaign map has fewer units a metre than a battle.
+  const float radius = SI.ssao_radius * SI.units_per_metre;
   // The radius on screen (texture uv), as the game's: below one AO pixel nothing to sample (also the sky).
   const float2 radius_uv = 0.5f * radius / (max(position.z, 1e-6f) * tan_half_fov) / AoViewScale();
   const float2 texel = 1.f / g_AOResolution;
@@ -207,6 +227,11 @@ float4 BitmaskAmbientOcclusion(float4 v0)
 #endif
   [branch]
   if (position.z > 0.f && radius_pixels >= 1.f) {
+#if defined(AO_NVIDIA_NORMAL)
+    const float3 view = normalize(-position);
+    const int2 pixel = AoPixelOf(uint2(v0.xy), AoScale(), ao_view_pixels);
+    const float3 normal = NvidiaPlaneNormal(pixel, DEPTH_NORMAL_DEPTH(pixel), position);
+#else
     // The normal from the nearer neighbour on each axis (no normals bound here, as the game's); at the view's edge the one
     // inside (past it the depth is no neighbour's: at 100% this pixel's again, by the sampler's clamp).
     const float2 view_before = (uv - texel) * AoViewScale();
@@ -220,12 +245,14 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     const float3 view = normalize(-position);
     float3 normal = normalize(cross(tangent_x, tangent_y));
     if (dot(normal, view) < 0.f) normal = -normal;
+#endif
 
     // Thin surfaces: a constant thickness behind each depth sample, growing with distance (the paper's option against
-    // occlusion fading far away) [REF: Therrien et al. 2023: one constant thickness, or one that grows linearly with the
-    // distance, no number]. [OURS: 0.02 a metre (twice the thickness at 50 m): no source has a number, none measured; it
-    // stays as players have it.]
-    const float thickness = SI.ssao_thickness * (1.f + 0.02f * position.z);
+    // occlusion fading far away) [REF: Therrien et al. 2023: one constant world-space thickness, or one that grows linearly
+    // with the distance, no number; the authors' code (SSRTCS.compute:259) grows it alone: t x 100 x depth / far plane].
+    // [OURS: 0.02 a metre beside the constant (twice the thickness at 50 m): not measured; it stays as players have it.] The
+    // thickness (metres) in the world's units: t x units_per_metre x (1 + 0.02 x metres away).
+    const float thickness = SI.ssao_thickness * (SI.units_per_metre + 0.02f * position.z);
     // The slices' rotation, the steps' offsets and the sectors' edges (jittered per slice).
 #if AO_TEST_NOISE_OFFSET
     const float3 noises = AmbientNoise(uint2(v0.xy) + ao_test_noise_offset, SI.ssao_frame);
@@ -246,7 +273,7 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     // The GI's screen reach here (light_bounce_trace.hlsli: its radius, at most a quarter of the view's height) and the
     // AO's, in display pixels. The AO's steps inside the GI's reach are ~steps x sqrt(their ratio) (the steps' t^2
     // spacing); fewer than SI.gtvb_near_min: no records, the GI pass traces the texel itself (sec. 3.3, M1).
-    const float gi_reach = min(SI.light_bounce_radius * 0.5f * g_viewport_dimensions.y * projection._m11 / length(position),
+    const float gi_reach = min((SI.light_bounce_radius * SI.units_per_metre) * 0.5f * g_viewport_dimensions.y * projection._m11 / length(position),
                                0.25f * g_viewport_dimensions.y);
     const float ao_reach = radius_uv.y * depth_size.y;
     const bool near_field = steps * sqrt(saturate(gi_reach / ao_reach)) < SI.gtvb_near_min;
@@ -328,7 +355,15 @@ float4 BitmaskAmbientOcclusion(float4 v0)
                                            gbuffer_channel_4_sampler.Load(int3(clamp(base + 1, 0, last), 0)).x);
               exact = BitmaskPlaneDepth(depths, place - base, plane_depth);
             }
+#if defined(AO_NVIDIA_NORMAL)
+            // Else the pixel it falls on, at that pixel's centre, as NVIDIA's place of a sample and the levels' below [NV:
+            // vk_animated_clusters hbao_calc.comp.glsl:119-131; RTXPT GTAOPass.hlsl:101-110]: that pixel's depth at the sample's own
+            // place lies beside the surface, and white noise's first steps, one to four pixels away, darkened open ground by it.
+            sample_position = exact ? AoViewPositionOf(sample_uv, plane_depth, tan_half_fov)
+                                    : AoViewPosition((floor(sample_uv * depth_size) + 0.5f) / depth_size, tan_half_fov);
+#else
             sample_position = exact ? AoViewPositionOf(sample_uv, plane_depth, tan_half_fov) : AoViewPosition(sample_uv, tan_half_fov);
+#endif
           } else {
             // Its depth texel's own position (on the surface, not moved to the sample's).
             float depth;
@@ -353,7 +388,7 @@ float4 BitmaskAmbientOcclusion(float4 v0)
           // A GI sample: within the GI's radius and its screen reach (the AO's: within the AO's radius, as below).
           const float screen = length(offset * depth_size);
           const bool ao_sample = delta_length > 1e-4f && delta_length <= radius;
-          const bool gi_sample = record_lane && delta_length > 1e-4f && delta_length <= SI.light_bounce_radius
+          const bool gi_sample = record_lane && delta_length > 1e-4f && delta_length <= (SI.light_bounce_radius * SI.units_per_metre)
                                  && screen <= gi_reach;
           if (!ao_sample && !gi_sample) continue;
 #else

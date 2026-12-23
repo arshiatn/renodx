@@ -4,10 +4,9 @@
 # renodx-twromeremastered.addon64 first (their csos: build\<game>.include\embed). -OutDir: where the test exe is built
 # and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\. Both games are 64-bit: amd64 only.
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
-# ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
+# ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-# -Warp at 3840 x 2160 (R-631: every draw over the 4K screen) takes hours: the GPU run is the one to use.
-param([string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+param([string]$OutDir = '', [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_shogun2_romer_toe'
@@ -20,11 +19,7 @@ Set-Location -LiteralPath $testBuild
 if ($LASTEXITCODE -ne 0) { throw 'Shogun 2 / Rome Remastered toe test compile failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -38,5 +33,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Shogun 2 / Rome Remastered toe test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

@@ -85,6 +85,8 @@ struct TraceRequest {
   std::span<const uint8_t> light_kinds;                  // v32: as `lights`, RT_LIGHT_* (none: smooth)
   std::array<float, 16> view_projection = {};            // v11: the camera's registers (the ambient's history)
   std::array<float, 2> jitter = {};                      // RT_SCENE_JITTER: pixels, x right, y down
+  std::array<float, 4> eye = {};                         // v43: rt_eye
+  std::array<float, 4> drawn_jitter = {};                // v43: rt_jitter
   std::span<const RtPlacement> placements;               // v14: the known placed draws (RT_PLACEMENTS at most)
   // v16: the compact draws and the cluster sets new to the helper, each one's data as `new_set_data` (copied into the
   // second mapping, the offsets packed there; once the helper answered the last request it no longer reads it).
@@ -100,6 +102,8 @@ struct TraceRequest {
   uint32_t scene_flags = 0;  // Shared::rt_scene_flags: RT_SCENE_*
   float leaf_cutoff = 0.f;   // Shared::rt_leaf_cutoff: RT_OWN_CUTOFF's alpha cut-off (0: the helper's 0.5)
   uint32_t di_flags = 0;     // Shared::rt_di_flags: RT_DI_LIGHTS when this frame asks Path-Traced Torch Light
+  std::span<const RtLight> all_lights;  // v46, Torch and Fire Lights "All": RT_LISTED_LIGHTS at most; empty: only `lights`
+  float middle_grey = 0.f;              // Shared::rt_middle_grey
 };
 
 // A ray-traced Light Bounce request (light_bounce.hpp through rt_scene.hpp): the render size, the bounce's size and its
@@ -116,6 +120,8 @@ struct BounceRequest {
   float range = 10.f;
   std::array<float, 16> view_projection = {};
   std::array<float, 2> jitter = {};  // as TraceRequest's
+  std::array<float, 4> eye = {};
+  std::array<float, 4> drawn_jitter = {};
   // v8: path tracing (RT_PATH_TRACING), its surfaces past the first and paths a texel; the guides written this frame.
   uint32_t path_flags = 0;
   uint32_t path_bounces = 2;
@@ -149,6 +155,8 @@ struct ReflectRequest {
   float reflection_range = 10.f;
   std::array<float, 16> view_projection = {};
   std::array<float, 2> jitter = {};  // as TraceRequest's
+  std::array<float, 4> eye = {};
+  std::array<float, 4> drawn_jitter = {};
   bool guides = false;
   // The faces' size in `bridge.rt_environment` and how many times they were written (PrepareOptions::environment; 0: none).
   uint32_t environment_size = 0;
@@ -264,8 +272,7 @@ struct Bridge {
   // that leaves the helper (the game's) reaches no evaluation: the addon takes it down then, by Release or, where the set
   // stays, by DropReconstruction.
   bool reconstructing = false;
-  // An evaluation answered since the set was made (Release / Prepare) or DropReconstruction: `reconstructing` is known
-  // (until then rt_core.hpp NrdAsked goes by the chosen upscaler).
+  // The last evaluation answered: `reconstructing` is known (else rt_core.hpp ReconstructionExpected goes by the chosen upscaler).
   bool reconstruction_answered = false;
   bool rr_refused = false;  // the helper's last word on it (logged when it changes)
   // DLSS could not start on this GPU (the helper's dlss_refused): FSR in its place until the game restarts (DlssRefused;
@@ -302,6 +309,9 @@ struct Bridge {
   // The cluster sets' data (v16): the second mapping, RT_CLUSTER_DATA_BYTES.
   HANDLE cluster_mapping = nullptr;
   uint8_t* cluster_data = nullptr;
+  // Torch and Fire Lights "All" (v46): the third mapping, RT_LISTED_LIGHTS lights (RT_LIGHT_LIST's builds alone).
+  HANDLE light_mapping = nullptr;
+  RtLight* light_data = nullptr;
   bool started = false;
   bool failed = false;
   // Fresh helpers started after GPU resets this game session (HELPER_EXIT_RESTART; Shutdown keeps both) and the next
@@ -379,6 +389,8 @@ struct Bridge {
   ComPtr<ID3D11Fence> fence;
   uint64_t value = 0;
   bool answered = false;  // the helper's first answer came (NVIDIA's set-up: up to seconds)
+  uint64_t warming_since = 0;  // QueryUnbiasedInterruptTime when WarmAhead first saw the helper start or warm (0: it does not)
+  bool warming_rays = false;   // ray tracing asked for since then (turned off meanwhile, its making goes on)
   // R-863 (grs_first_frame v6): a request that may open the helper's devices (a set's first, a kind's first or one idle
   // past STEADY_GAP_MS) unanswered in OPEN_FIRST_MS, as on a cold shader cache (NVIDIA's DXCache empty after an update, a
   // new driver or a cleared cache). Frames go on without the helper until its late answer (PollOpening), OPEN_BUDGET_MS
@@ -493,6 +505,13 @@ inline void ReadGpuVendor(ID3D11Device* device) {
 // for that warm-ahead (20.1-20.7 s on a cold driver, hs2_1204 T2, past the answers' 20 s); harnesses set 65000.
 inline DWORD first_answer_ms = 0;
 
+// A recording is made this session (RENODX_TW_RECORD set for the recorder build's helper, dlaa_helper/main.cpp; tests only):
+// what a later mode needs of a frame is written whatever the rows are.
+inline bool RecorderAsked() {
+  static const bool asked = GetEnvironmentVariableW(L"RENODX_TW_RECORD", nullptr, 0) != 0;
+  return asked;
+}
+
 namespace internal {
 
 // renodx-tw-dlaa64.exe next to this addon.
@@ -575,10 +594,13 @@ inline void StopSession() {
   if (bridge.cluster_data != nullptr) {
     UnmapViewOfFile(std::exchange(bridge.cluster_data, nullptr));
   }
+  if (bridge.light_data != nullptr) {
+    UnmapViewOfFile(std::exchange(bridge.light_data, nullptr));
+  }
   if (bridge.shared != nullptr) {
     UnmapViewOfFile(std::exchange(bridge.shared, nullptr));
   }
-  for (HANDLE* handle : {&bridge.watcher_stop, &bridge.process, &bridge.cluster_mapping,
+  for (HANDLE* handle : {&bridge.watcher_stop, &bridge.process, &bridge.cluster_mapping, &bridge.light_mapping,
                          &bridge.done, &bridge.request, &bridge.mapping}) {
     if (*handle != nullptr) {
       CloseHandle(std::exchange(*handle, nullptr));
@@ -632,6 +654,18 @@ inline bool Start(ID3D11Device* device) {
   if (bridge.cluster_mapping != nullptr) {
     bridge.cluster_data = static_cast<uint8_t*>(MapViewOfFile(bridge.cluster_mapping, FILE_MAP_ALL_ACCESS, 0, 0, RT_CLUSTER_DATA_BYTES));
   }
+#if defined(RT_LIGHT_LIST)
+  bridge.light_mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(RtLight) * RT_LISTED_LIGHTS, (name + L"_lights").c_str());
+  if (bridge.light_mapping != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
+    return fail_start("DLAA: light mapping is already in use.");
+  }
+  if (bridge.light_mapping != nullptr) {
+    bridge.light_data = static_cast<RtLight*>(MapViewOfFile(bridge.light_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(RtLight) * RT_LISTED_LIGHTS));
+  }
+  if (bridge.light_data == nullptr) {
+    renodx::utils::log::i("[Total War] No room for the whole list of torches: the nearest 128 alone.");
+  }
+#endif
   ComPtr<IDXGIDevice> dxgi_device;
   ComPtr<IDXGIAdapter> adapter;
   DXGI_ADAPTER_DESC adapter_desc = {};
@@ -1030,8 +1064,9 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
 
 // An empty set for the helper, read at once: the last set's handles and what it opened of them go there (DLSS's feature
 // too, the rest with its idle release). Nothing when the last set was empty or the helper is gone. While the helper
-// warms ahead, the game's goes unanswered: no request of the game's came yet (Request), so the helper opened nothing of
-// any set, and its answer would wait for the warm (an AA switch, a failed Prepare: 20 s, then off, on a cold driver).
+// warms ahead, the game's goes unanswered: no request of the game's came yet (Request; after one, Release waits for the
+// warm-up's end), so the helper opened nothing of any set, and its answer would wait for the warm (an AA switch, a failed
+// Prepare: 20 s, then off, on a cold driver).
 inline void PublishEmptySet() {
   if (bridge.shared == nullptr || bridge.shared->color == 0 || bridge.watchdog.failed.load()
       || WaitForSingleObject(bridge.process, 0) == WAIT_OBJECT_0) {
@@ -1055,7 +1090,11 @@ inline void PublishEmptySet() {
 // grs_first_frame v6 section 5 (ffr_'s tuning): the first block never above 5 s; the budget 180 s until a logged cold
 // open passes 60 s (then 3 x the slowest, never below 120 s).
 constexpr DWORD OPEN_FIRST_MS = 5000;
+#if defined(RENODX_TW_TEST_OPEN_BUDGET)
+inline uint64_t OPEN_BUDGET_MS = 180000;  // tw_battle_start sets it
+#else
 constexpr uint64_t OPEN_BUDGET_MS = 180000;
+#endif
 
 // The helper is still opening what a request asked for (Bridge::opening): DLAA, Ray Reconstruction, ray tracing and
 // frame generation wait for it.
@@ -1113,8 +1152,14 @@ inline bool PollOpening(bool set_follows = false) {
 // at once, the rest with its idle release); the device and the leaves' atlas stay for a quick return, its meshes still point
 // there (rt_scene frees it).
 // While the helper is still opening, its request is orphaned instead (Bridge::opening): no wait for it, and the empty set
-// (which would write `shared` under the busy helper) goes after its late answer.
+// (which would write `shared` under the busy helper) goes after its late answer. `tell_helper` while a helper that had a set
+// warms ahead again (WarmAhead): nothing yet, it would not read the empty set and keep the last one's feature and textures
+// for the session; the callers ask each present while a set is there.
 inline void Release(bool tell_helper = false) {
+  if (tell_helper && bridge.answered && bridge.shared != nullptr && first_answer_ms == 0 && !bridge.watchdog.failed.load()
+      && std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire) == READY_WARMING) {
+    return;
+  }
   if (tell_helper) {
     PollOpening();
   }
@@ -1194,6 +1239,7 @@ inline void Shutdown() {
   bridge.pending = false;
   bridge.value = 0;
   bridge.answered = false;
+  bridge.warming_since = 0;
   bridge.opening = {};
   bridge.reset_next = {};
   bridge.last_open_ms = 0;
@@ -1250,7 +1296,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   options.environment = options.environment && reflections;
-  options.torch_di = options.torch_di && ray_tracing;
+  options.torch_di = (options.torch_di || RecorderAsked()) && ray_tracing;
   // The motion's share: R32G32_FLOAT motion goes as R32G32B32A32_FLOAT (xy written) where D3D11 does not share R32G32_FLOAT
   // by NT handle (FORMAT_SUPPORT2_SHAREABLE 0 on an RTX 5090 12-21, its CreateTexture2D E_INVALIDARG), the helper copying xy
   // into an R32G32_FLOAT of its own for the upscalers (dlaa_helper/motion_xy.hpp) [OURS: D3D11 cannot share RG32F]; neither
@@ -1619,6 +1665,55 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   return true;
 }
 
+// The helper started and told what the settings will ask for (`features`: WARM_*), before there is a set: it makes them while
+// the menus and the loading screen are drawn, so the first battle picture finds them [NV: RTX Remix a437ee8
+// rtx_ngx_wrapper.cpp:347 starts NGX on a thread of its own from the device's creation, "so the game can present its loading
+// screen while it completes"; rtx_initializer.h:58 its pipelines in "the initial loading screen of a game"]. Each present;
+// written when it changes. [OURS] Nothing to make: no helper started for it (Remix starts NGX always): memory for players who
+// never use it.
+inline void WarmAhead(ID3D11Device* device, uint32_t features, uint32_t upscaler, UINT width, UINT height) {
+  if (width == 0 || height == 0
+      || (features == 0 && (bridge.shared == nullptr || (bridge.shared->warm_features == 0 && bridge.warming_since == 0)))
+      || internal::HelperLost() || !internal::Start(device)) {
+    return;
+  }
+  auto& shared = *bridge.shared;
+  // A start or a warm-up that never ends is given up after an opening's time, as inside a request (PollOpening), also when
+  // nothing is left to make meanwhile (another anti-aliasing picked): until its end was seen.
+  if (const uint32_t ready = std::atomic_ref(shared.ready).load(std::memory_order_acquire); ready != 0 && ready != READY_WARMING) {
+    bridge.warming_since = 0;
+  } else {
+    ULONGLONG now = 0;
+    QueryUnbiasedInterruptTime(&now);
+    if (bridge.warming_since == 0) {
+      bridge.warming_since = now;
+      bridge.warming_rays = false;
+    }
+    bridge.warming_rays = bridge.warming_rays || (features & WARM_RAY_TRACING) != 0;
+    // Ray tracing's pipelines after a new driver come from threads of the lowest priority (R-2595: over 40 s on 32 processors,
+    // minutes on 4 cores beside a loading game): five times the time [OURS: not measured on a slow processor; Remix waits without
+    // a limit, which hides a hanging start].
+    if ((now - bridge.warming_since) / 10000 >= OPEN_BUDGET_MS * (bridge.warming_rays ? 5 : 1)) {
+      // The watcher ends the helper.
+      bridge.watchdog.failed.store(true);
+      internal::Fail(std::format("DLAA: the helper did not start in {} s (off).", (now - bridge.warming_since) / 10000000));
+      return;
+    }
+  }
+  // The helper reads the block inside the request that opens: told at a later present.
+  if (bridge.opening.active) return;
+  if (shared.warm_features == features && shared.warm_output_width == width && shared.warm_output_height == height) return;
+  // Ray tracing's device is made for its Log Details and the upscaler's GPUs (Prepare writes both with a set).
+  if (bridge.width == 0) {
+    shared.rt_flags = (bridge.details ? RT_DETAILS : 0u);
+    shared.upscaler = upscaler;
+  }
+  shared.warm_features = features;
+  shared.warm_output_width = width;
+  shared.warm_output_height = height;
+  std::atomic_ref(shared.warm_serial).fetch_add(1, std::memory_order_release);
+}
+
 namespace internal {
 
 // One request (its fields written by `fill` after the fence's signal) and the game's GPU then waiting for the helper's
@@ -1780,9 +1875,18 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       if (light < request.light_colours.size()) std::copy_n(request.light_colours[light].begin(), 4, colour);
       shared->rt_light_kinds[light] = (light < request.light_kinds.size() ? request.light_kinds[light] : RT_LIGHT_SMOOTH);
     }
+    const auto count = static_cast<uint32_t>(std::min<size_t>(request.all_lights.size(), RT_LISTED_LIGHTS));
+    if (bridge.light_data != nullptr) {
+      std::copy_n(request.all_lights.begin(), count, bridge.light_data);
+    }
+    shared->rt_light_total = (bridge.light_data != nullptr) ? count : 0u;
+    shared->rt_light_flags = (bridge.light_data != nullptr) ? RT_LIST_WHOLE : 0u;
+    shared->rt_middle_grey = request.middle_grey;
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->jitter_x = request.jitter[0];
     shared->jitter_y = request.jitter[1];
+    std::ranges::copy(request.eye, shared->rt_eye);
+    std::ranges::copy(request.drawn_jitter, shared->rt_jitter);
     shared->rt_placement_count = static_cast<uint32_t>(std::min<size_t>(request.placements.size(), RT_PLACEMENTS));
     std::copy_n(request.placements.begin(), shared->rt_placement_count, shared->rt_placements);
     shared->rt_compact_count = static_cast<uint32_t>(std::min<size_t>(request.compact.size(), RT_COMPACT_DRAWS));
@@ -1921,6 +2025,8 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->jitter_x = request.jitter[0];
     shared->jitter_y = request.jitter[1];
+    std::ranges::copy(request.eye, shared->rt_eye);
+    std::ranges::copy(request.drawn_jitter, shared->rt_jitter);
     shared->rt_path_flags = request.path_flags | (bridge.color_square_root ? RT_PATH_COLOR_SQUARE_ROOT : 0u);
     shared->rt_path_bounces = request.path_bounces;
     shared->rt_path_samples = request.path_samples;
@@ -1951,6 +2057,8 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->jitter_x = request.jitter[0];
     shared->jitter_y = request.jitter[1];
+    std::ranges::copy(request.eye, shared->rt_eye);
+    std::ranges::copy(request.drawn_jitter, shared->rt_jitter);
     shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
   });
   constexpr uint32_t RAW_REFLECTIONS = RT_REFLECTIONS | RT_REFLECTIONS_RAW;
@@ -2057,7 +2165,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     }
   }
   bridge.reconstructing = evaluated && ray_reconstruction != nullptr && bridge.guides && !refused;
-  bridge.reconstruction_answered = bridge.reconstruction_answered || evaluated;
+  bridge.reconstruction_answered = evaluated;
   // DLSS could not start (helpers that write it; older ones leave 0): latched, as nothing brings the DLL back while the
   // game runs.
   if (bridge.shared != nullptr && bridge.shared->dlss_refused != 0 && !bridge.dlss_refused.exchange(true)) {
@@ -2093,11 +2201,12 @@ inline bool AskRenderSizes(ID3D11DeviceContext* context, uint32_t features) {
   });
 }
 
-// NGX's render sizes of `feature` for the set's output size, by RenderSizesMode (none: not known yet, AskRenderSizes; a
-// mode's width 0: NGX gives none for it).
+// NGX's render sizes of `feature` for the set's output size, by RenderSizesMode (none: not known yet, AskRenderSizes or the
+// helper's warm-up, WarmAhead; a mode's width 0: NGX gives none for it).
 inline std::optional<std::array<RenderSizes, RENDER_SIZES_MODES>> NgxRenderSizes(RenderSizesFeature feature) {
-  const Shared* shared = bridge.shared;
-  if (shared == nullptr || bridge.width == 0 || (shared->render_sizes_known & (1u << feature)) == 0
+  Shared* shared = bridge.shared;
+  if (shared == nullptr || bridge.width == 0
+      || (std::atomic_ref(shared->render_sizes_known).load(std::memory_order_acquire) & (1u << feature)) == 0
       || shared->render_sizes_output_width != bridge.width || shared->render_sizes_output_height != bridge.height) {
     return std::nullopt;
   }

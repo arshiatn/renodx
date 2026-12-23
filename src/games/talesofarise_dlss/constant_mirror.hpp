@@ -63,7 +63,7 @@ inline std::unordered_map<ID3D11Buffer*, Snapshot> buffers;
 // Watched buffers: ByteWidth (bits 0-31), D3D11_USAGE (32-39) and bytes read
 // from the start (40-63). Usage keeps UpdateSubresource buffers apart from
 // Map-written ones of the same size.
-inline std::array<std::atomic<uint64_t>, 4> watched = {};
+inline std::array<std::atomic<uint64_t>, 8> watched = {};
 // Any entry in `watched`: until then every event returns at once (no GetDesc, no lock).
 inline std::atomic_bool watching = false;
 // Upscaling Details' counts (CopiedBytes, BiasedUploads), counted only while `counting` (SetCounting: the panel drawn).
@@ -250,6 +250,11 @@ inline void Watch(ID3D11Buffer* buffer, uint32_t needed_bytes) {
         return;
       }
     }
+  }
+  static std::atomic_bool full_logged = false;
+  if (!full_logged.exchange(true, std::memory_order_relaxed)) {
+    renodx::utils::log::w(log_tag, " All ", internal::watched.size(), " places are taken: ", desc.ByteWidth, "-byte constant buffers (usage ",
+                          static_cast<uint32_t>(desc.Usage), ") are not copied.");
   }
 }
 

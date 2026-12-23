@@ -674,10 +674,10 @@ int wmain(int argc, wchar_t** argv) {
 
   // Block v2's size, and the per-site tables: one label per site, each label with its own hook (a swapped pair would
   // put a hook with another signature at a game site).
-  Expect(VERSION == 4 && BlockBytes(0) == 0 && BlockBytes(1) == 40 && BlockBytes(2) == 216 && BlockBytes(3) == 216
-             && BlockBytes(4) == 216 && sizeof(Block) == 216 && offsetof(Callbacks, soldier_moves) == 40
-             && sizeof(Callbacks) == 48,
-         "block: v1 is 40 bytes, v2 to v4 216; v3's Callbacks 40, v4's 48");
+  Expect(VERSION == 5 && BlockBytes(0) == 0 && BlockBytes(1) == 40 && BlockBytes(2) == 216 && BlockBytes(3) == 216
+             && BlockBytes(4) == 216 && BlockBytes(5) == 216 && sizeof(Block) == 216
+             && offsetof(Callbacks, soldier_moves) == 40 && offsetof(Callbacks, camera_cut) == 48 && sizeof(Callbacks) == 56,
+         "block: v1 is 40 bytes, v2 to v5 216; v3's Callbacks 40, v4's 48, v5's 56");
   {
     bool labels_ok = true;
     for (size_t index = 0; index < SITES.size(); ++index) {
@@ -725,6 +725,7 @@ int wmain(int argc, wchar_t** argv) {
                && REPLACEMENTS[LABEL_LIGHT_PLAIN_ENTRY] == reinterpret_cast<void*>(&LightPlainEntry)
                && REPLACEMENTS[LABEL_LIGHT_ANIMATED_ENTRY] == reinterpret_cast<void*>(&LightAnimatedEntry)
                && REPLACEMENTS[LABEL_LIGHT_DEFINITION_ENTRY] == reinterpret_cast<void*>(&LightDefinitionEntry)
+               && REPLACEMENTS[LABEL_CAMERA_CHANGE_ENTRY] == reinterpret_cast<void*>(&CameraChangeEntry)
                && REPLACEMENTS[LABEL_SOLDIER_SUBMIT_ENTRY] == reinterpret_cast<void*>(&SoldierSubmitEntry)
                && REPLACEMENTS[LABEL_SKINNED_ADD_ENTRY] == reinterpret_cast<void*>(&SkinnedAddEntry)
                && REPLACEMENTS[LABEL_FORMATION_SORT_ENTRY] == reinterpret_cast<void*>(&FormationSortEntry),
@@ -2799,6 +2800,31 @@ int wmain(int argc, wchar_t** argv) {
     Expect(Logged("renodx_attila64: render thread ") == built
                && plugin.block->render_core_status.load() == (built ? (uint32_t{CORE_WAITING} << CORE_STATE_SHIFT) : 0),
            "dll: the render thread is captured only with the CPU row applied");
+  }
+  set_ini_key_off(nullptr);
+
+  // The camera cut row, off by default (every case above: its site the game's): in by its key 1 alone, its one site
+  // hooked and unchanged at the game's start; with another party's byte there it is out, the byte kept, named once.
+  for (const bool taken : {false, true}) {
+    const Site& site = SITES[LABEL_CAMERA_CHANGE_ENTRY];
+    constexpr uint32_t CUT = RowBit(ROW_CAMERA_CUT);
+    set_ini_key_off(nullptr);
+    WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[ROW_CAMERA_CUT], L"1", ini_path.c_str());
+    write_game();
+    if (taken) {
+      *at(site.address) = 0xe9;
+    }
+    const auto [plugin, result] = init_copy((taken ? L"camera_cut_taken" : L"camera_cut"), MODULE_NAME, api);
+    Expect(result == 0 && plugin.block->rows_applied == (taken ? ALL_ROWS : (ALL_ROWS | CUT))
+               && plugin.block->rows_refused == (taken ? OFF_ROWS : (OFF_ROWS & ~CUT))
+               && plugin.block->rows_tried == (ALL_ROWS | CUT) && *at(site.address) == 0xe9
+               && (!taken || *at(site.address + 1) == site.window[SITE_MARGIN + 1])
+               && Logged("renodx_attila64: site CAMERA_CHANGE_ENTRY 0xb6c190: applied") == !taken
+               && Logged("renodx_attila64: site CAMERA_CHANGE_ENTRY 0xb6c190: skipped (DIFFERS)") == taken
+               && Logged(", camera cut on") == !taken && Logged(", camera cut off") == taken,
+           "camera cut: its key 1 puts the row in, its hook written; another party's byte keeps it out");
+    plugin.game_started(&api);
+    Expect(plugin.block->rows_changed.load() == 0, "camera cut: the game's start finds the hook unchanged");
   }
   set_ini_key_off(nullptr);
 

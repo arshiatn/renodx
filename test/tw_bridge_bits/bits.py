@@ -16,19 +16,19 @@ BRIDGE = "src/games/twattila/dlaa_bridge.h"
 HELPER = "src/games/twattila/dlaa_helper/rt_d3d12.hpp"
 PREFIX = [("RT_DI_OK_", "rt_di_ok"), ("RT_DI_", "rt_di_flags"), ("RT_RESTIR_", "rt_restir_flags"),
           ("RT_PLACE_", "placement_flags"), ("RT_REFLECTION_", "rt_reflection_flags"), ("RT_SCENE_", "rt_scene_flags"),
-          ("RT_NRD_OFF_", "rt_nrd_off"), ("UPSCALER_", "enum:upscaler"), ("FG_BACKEND_", "enum:fg_backend"),
-          ("HELPER_EXIT_", "enum:helper_exit"), ("READY_", "enum:ready")]
+          ("RT_NRD_OFF_", "rt_nrd_off"), ("RT_LIST_", "rt_light_flags"), ("UPSCALER_", "enum:upscaler"), ("FG_BACKEND_", "enum:fg_backend"),
+          ("HELPER_EXIT_", "enum:helper_exit"), ("READY_", "enum:ready"), ("WARM_", "warm_features")]
 REGIONS = [("struct RtCapture", "capture_flags"), ("// Request flags.", "rt_flags"), ("// Path flags (v8).", "rt_path_flags"),
            ("// Reflection flags", None)]
 NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIGHT", "RT_CAPTURES", "RT_DRAWN",
-             "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT",
+             "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LISTED_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT",
              "RT_PLACEMENTS", "RT_COMPACT_DRAWS", "RT_NEW_SETS", "RT_CLUSTER_DATA_BYTES", "RT_CLUSTER_TRIANGLES",
              "RT_CLUSTER_VERTICES", "RT_DYNAMIC_TRIANGLES", "RT_DYNAMIC_CLUSTERS", "RT_CAPTURE_CLUSTER_TRIANGLES",
              "RT_DYNAMIC_UVS", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS"}
 FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_RANGE_SHIFT": 2}  # a shift and its field's width in bits
 # Values that waiting branches and written designs have taken; each goes when its constant lands (R-2412, coordinator 12-22).
-RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 16: "FSR RR", 64: "guided paths", 256: "FSR RR inside",
-                         512: "FSR RR stopped", 1024: "sun in the memory", 2048: "short history", 4096: "fog volume",
+RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 64: "guided paths",
+                         1024: "sun in the memory", 2048: "short history", 4096: "fog volume",
                          8192: "fog volume array", 1 << 31: "control"},
             "rt_di_flags": {256: "smoke fallback", 512: "sun in the memory", 1024: "fog smoke", 2048: "before the bounce",
                             4096: "NRD torches", 8192: "fog volume"},
@@ -40,7 +40,7 @@ HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRA
                 "LIGHTS_RATIO_BITS": "lights_in_bounce", "LIGHTS_REGIR": "lights_in_bounce",
                 "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce", "LIGHTS_TAIL_SKY": "lights_in_bounce",
                 "LIGHTS_SHORT_RANGE": "lights_in_bounce", "LIGHTS_RECONSTRUCTED": "lights_in_bounce",
-                "LIGHTS_LOBE_GUIDE": "lights_in_bounce"}
+                "LIGHTS_LOBE_GUIDE": "lights_in_bounce", "LIGHTS_ALL": "lights_in_bounce"}
 # The baseline (12.6): bit, the two names, the helper's code that gives the reason, the reason. Added only with that code.
 BASELINE = [
   (25, "RT_START_PAST", "TRACE_SHEETS", r"static_assert\(TRACE_SHEETS == dlaa_bridge::RT_START_PAST\)",
@@ -52,7 +52,7 @@ BASELINE = [
   (30, "TRACE_PART_SUN", "LIGHTS_GRADIENT_NOISE", r"on the local lights' dispatch alone \(rt_trace's PART_SUN there\)",
    "helper vs helper: PART_SUN on rt_trace's dispatch, GRADIENT_NOISE on rt_lights'; the bridge never claims bit 30")]
 # The trace's b0 word 1: the bridge's rt_flags without these.
-TRACE_MASK = re.compile(r"\brt_flags & ~\(([^()]*)\)")
+TRACE_MASK = re.compile(r"\brt_flags & ~\(((?:[^()]|\([^()]*\))*)\)")
 CONST = re.compile(r"^\s*(?:static\s+)?constexpr uint32_t (\w+) = ([0-9xXa-fA-F]+u?(?: << \d+)?);")
 
 

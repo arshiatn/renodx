@@ -2,14 +2,64 @@
 
 ## Next release: notes draft
 
+- Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
+  units) follow the map's scale: one map unit counts as 25 m.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
-  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: **Balanced ReSTIR Light** is Ray Traced by default, with Reset and with **RT/PT**, as RTX Remix at its High and
+  Ultra quality: bounce light right beside objects is no longer a little dark. A little heavier than Basic. A preset saved at
+  Basic, the old default, takes it once; pick Basic again under Global Illumination's More Options if you want it. Off stays.
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
   (ReSTIR GI): they need it.
 - Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
   light there.
+- Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
+  foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
+- Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
+  what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
+- Fixed: on the campaign map screen-space reflections stretch less behind trees and coasts. (Not run in game.)
+
+### Review fixes (2026-12-22; built only, not run in game)
+
+Changed:
+- **Ray-traced sun shadows replace the game's shadow maps** (they were multiplied): Softness shows in full, no blocky second
+  shadow. The baked far shadows from about 200 m, smoke, clouds and the water's shadows stay the game's.
+- **The flat far trees and far soldiers cast ray-traced shadows by default** (Far Tree Shadows, Sprite Soldier Shadows), and so do
+  the ground and objects under the game's Tessellation (Rarer Objects in the Rays): the replaced shadow maps held them. A saved Off
+  is cleared once.
+- A new install starts in **HDR (PsychoV35)**, as Reset and Recommended set it. A saved mode stays.
+- One big fire (fire_5s_timed) is drawn at the game's brightness at VFX Fire Brightness 1; it was at a fifth.
+- Peak goes down to 100 nits. Preset **Off** shows the game's own look on the HDR & Effects page; ray
+  tracing, DLSS, Water Clarity and the Graphics pages stay as set.
+- More Tests: no rows that change the game's rules (fog of war, unit sight, animals, fire durations) and none that a slider of
+  Graphics already moves. A changed rigid_campaign_tree_lod moves to Campaign Tree Detail Distance (now 0.25x to 8x); a switched
+  vegetation_create_default_soft_collision keeps its row.
+
+Fixed:
+- Ray tracing: a black circle on the ground under the camera, and ground shadows that changed while the camera moved.
+- Skin under Ray-Traced Global Illumination and Light Bounce was too dark.
+- VFX Brightness reaches 15 more kinds of fire, smoke, blood and arrows (shader model 3.0 / 4.1 and lower qualities); the
+  Lens Flare slider reaches the ghosts of the game's HDR flare.
+- **Blood Splash brightness** moves every blood effect: stabs, slashes, punches, wounds and big hits stayed darker than arrow blood.
+- **Ray-Traced AO and GT-VBAO work with the in-game SSAO off** (every graphics preset but the top one); they did nothing there.
+- Fuller ray-traced shadows of trees, grass, far trees and far soldiers: they are cut where the game cuts them (they were a
+  little thin).
+- With the game's own shadows off, fences, nets and tents have their holes in ray-traced shadows, AO, bounce light and reflections
+  (they were solid boards).
+- The army flags on the campaign map and the banner poles in battle cast their shadow again with ray-traced shadows (with the
+  in-game shadows on; off, the game draws no shadow of them).
+- Below 100 % render scale the bloom sits on its light and the vignette on the middle of the screen.
+- Rendering Mode SDR: the Vignette slider works on the tone mapper's vignette; bright light is no longer cut early in
+  the main output pass (one rarer pass, 32F67EF7, still cuts it).
+- PsychoV31's Gamut Compression moves smoothly between 0 and 1. Graphics 2 of 2's Reset resets its tests too.
+- The memory of the rays' scene is given back at a loading screen. Under ray-traced AO the game's own AO is no longer computed.
+
+Checked: the 16 newly replaced effect shaders against the game's own bytes on the card (equal at slider 1, all different at 0.99).
+
+In game: a battle with RT shadows at each in-game Shadows setting (no lit band where the shadow maps ended, far shadows from about
+200 m as before, far trees and far soldiers cast shadows); a burning siege with VFX Brightness 1 and 2; two battles in a row with ray tracing (memory falls between them).
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
@@ -38,7 +88,7 @@
 
 ### Open items G01 (2026-11-22; built only, not run in game)
 
-New (off until the Rome II trace pass: `RAYS_REPLACE_MAPS` 0, the rays multiply the maps as before):
+New (then off, `RAYS_REPLACE_MAPS` 0; on since the review fixes of 2026-12-22 above):
 - Ray-traced sun shadows can **replace** the game's per-frame shadow maps (one method, as Warhammer II's, Troy's and
   Pharaoh's; ATN 2026-11-22: Replace by default once the proof and a trace pass are in): Softness shows in full, no
   double shadow where the game's map and the rays disagree. The baked far map (from about 200 m), smoke, clouds and the water's shadows stay the game's. Shadow Map

@@ -205,6 +205,7 @@ class HitTextures {
           std::ranges::move(made, std::back_inserter(made_));
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
           test_worker_busy_ = false;
+          test_worker_rests_.notify_all();
 #endif
         }
       });
@@ -317,7 +318,7 @@ class HitTextures {
     for (const Pool& pool : pools_) ahead += (pool.asked ? pool.chunk_bytes : 0);
     for (uint32_t kind = 0; kind < POOLS; ++kind) {
       const Pool& pool = pools_[kind];
-      if (pool.asked || pool.free_bytes >= pool.spare_bytes || ShortWith(ahead + pool.chunk_bytes)) continue;
+      if (!pool.ahead || pool.asked || pool.free_bytes >= pool.spare_bytes || ShortWith(ahead + pool.chunk_bytes)) continue;
       AskForHeap(kind, 0);
       ahead += pool.chunk_bytes;
     }
@@ -367,6 +368,23 @@ class HitTextures {
 #endif
     return used;
   }
+  // What a bake reads of `id` in a list this class has recorded into (Record): the texture as it is in that list, with all of its
+  // mips and nothing of it on its way; null: not yet. Asked again in the list that dispatches the bake: the memory of an older
+  // texture is another's once the fence has passed (Retire), which a ComPtr does not stop.
+  struct WholeTexture {
+    ID3D12Resource* resource = nullptr;
+    DXGI_FORMAT view = DXGI_FORMAT_UNKNOWN;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t version = 0;
+  };
+  [[nodiscard]] WholeTexture Whole(uint32_t id) const {
+    if (id < hit_textures::FIRST_ID || id >= textures_.size()) return {};
+    const Texture& texture = textures_[id];
+    if (!texture.now.resource || texture.now.first != 0 || texture.load.resource || texture.awaited) return {};
+    return {.resource = texture.now.resource.Get(), .view = texture.view, .width = texture.width, .height = texture.height, .version = texture.version};
+  }
+
   // What is really taken on the card: the heaps whole, so also the room in them that no texture has now.
   [[nodiscard]] uint64_t HeldBytes() const { return fixed_bytes_ + other_bytes_ + heaps_bytes_; }
   [[nodiscard]] uint64_t BudgetBytes() const { return budget_; }
@@ -401,10 +419,19 @@ class HitTextures {
   // Until the worker did all it was asked so far, so that the same calls always find the same: no test's result hangs on how
   // long a heap took.
   bool test_worker_busy_ = false;           // (worker_mutex_)
+  std::condition_variable test_worker_rests_;
   void TestWorkerIdle() {
-    for (bool idle = false; !idle; std::this_thread::yield()) {
-      const std::scoped_lock lock(worker_mutex_);
-      idle = !worker_.joinable() || (buffers_there_ && orders_.empty() && let_go_.empty() && !page_order_ && !test_worker_busy_);
+    if (!worker_.joinable()) return;
+    std::unique_lock lock(worker_mutex_);
+    // Awake at first (most of its work is short), then asleep, so that a full PC lets the worker run.
+    for (uint32_t tries = 0; !buffers_there_ || !orders_.empty() || !let_go_.empty() || page_order_ || test_worker_busy_; ++tries) {
+      if (tries < 2000) {
+        lock.unlock();
+        std::this_thread::yield();
+        lock.lock();
+      } else {
+        test_worker_rests_.wait_for(lock, std::chrono::milliseconds(5));
+      }
     }
   }
   std::optional<double> test_seconds_;      // the policy's clock
@@ -497,6 +524,10 @@ class HitTextures {
     std::vector<std::unique_ptr<Heap>> heaps;
     uint64_t free_bytes = 0;  // in its chunks
     bool asked = false;       // one is being made
+    // Whether a chunk may be asked for before a texture needs it. Not after one came smaller or not at all, or went without a
+    // texture ever in it: the next one is a texture's own asking (Make) [RX dxvk_memory.cpp:651-674, the only way there], and
+    // one that comes whole allows it again.
+    bool ahead = true;
     // The texture the heap on its way is for, until it has its place. In Remix both come in one call, so no chunk is ever let go
     // of before its first texture is in it [RX dxvk_memory.cpp:651-674; :816-834 only a texture's end asks whether a chunk
     // goes]. Here the heap comes with a later list: it stays for that texture, whose change counts as begun from the asking.
@@ -565,6 +596,7 @@ class HitTextures {
   };
   struct Probe {
     uint32_t kind = 0;
+    bool decoded = false;  // of route (b)
     uint64_t value = 0;
     ComPtr<ID3D12Resource> buffer;
     std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, hit_textures::PROBE_MIPS> places = {};
@@ -620,6 +652,7 @@ class HitTextures {
           --empty;
           pool.free_bytes -= bytes;
         }
+        pool.ahead = pool.ahead && heap->used;
         heaps_bytes_ -= bytes;
         let_go.push_back(heap->heap);
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
@@ -645,6 +678,7 @@ class HitTextures {
     for (auto& [order, heap] : made) {
       Pool& pool = pools_[order.kind];
       pool.asked = false;
+      pool.ahead = heap && heap->GetDesc().SizeInBytes >= order.bytes;
       if (!heap) continue;  // no memory: asked for again while it is needed
       const uint64_t bytes = heap->GetDesc().SizeInBytes;
       const auto units = static_cast<uint32_t>(bytes / UNIT);
@@ -831,10 +865,7 @@ class HitTextures {
     wants_.clear();
     for (Readback& readback : readbacks_) readback.count = 0;  // its samples are of the ids before
     for (Pool& pool : pools_) pool.waiting.reset();
-    probes_wanted_.clear();
-    for (Probe& probe : probes_) retired_.push_back({.resource = std::move(probe.buffer), .value = probe.value});  // a list may still write it
-    probes_.clear();
-    probe_done_ = probe_passed_ = 0;
+    ForgetProbes();
     forgotten_.clear();
     rows_reset_ = true;
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
@@ -843,6 +874,14 @@ class HitTextures {
     }
 #endif
     block_->to_addon.session = ++session_;
+  }
+
+  // No probe has an answer: of ids that are gone, or of another route's pages (RGBA8 and R8 are probed on both).
+  void ForgetProbes() {
+    probes_wanted_.clear();
+    for (Probe& probe : probes_) retired_.push_back({.resource = std::move(probe.buffer), .value = probe.value});  // a list may still write it
+    probes_.clear();
+    probe_done_ = probe_passed_ = 0;
   }
 
   // The places of what no list can read any more go back to their heaps; empty heaps, and memory that was no place, to the
@@ -929,6 +968,7 @@ class HitTextures {
       return false;
     }
     pages_serial_ = opened->serial;
+    ForgetProbes();
     for (uint32_t kind = 0; kind < hit_textures::PAGE_KINDS; ++kind) {
       if (pages_[kind]) {
         retired_.push_back({.resource = std::move(pages_[kind]), .value = value_});  // the lists before this one read it
@@ -995,7 +1035,7 @@ class HitTextures {
         related_.resize(std::max<size_t>(related_.size(), define.id + 1));
       }
       Texture& texture = textures_[define.id];
-      if (texture.kind == hit_textures::PAGE_DECODED_R8 && (define.flags & hit_textures::DEFINE_ONE_CHANNEL) == 0) {
+      if (input.route == hit_textures::ROUTE_DECODED && texture.kind == hit_textures::PAGE_DECODED_R8 && (define.flags & hit_textures::DEFINE_ONE_CHANNEL) == 0) {
         // One of its roles reads more than one channel now: from nothing, its first mips come with this list.
         RetireBoth(&texture);
         texture = {};
@@ -1093,6 +1133,9 @@ class HitTextures {
       if (in_place) {
         texture.version = run.version;
         Transition(&texture.now, D3D12_RESOURCE_STATE_COPY_DEST);
+        if (texture.load.resource && texture.load.first == texture.now.first) {
+          RetireStored(&texture.load);  // an older change of these bytes that takes more lists: its others do not come any more
+        }
       } else {
         if (at_size && run.version == texture.version) continue;  // there already: the rest of a texture sent whole again
         const bool for_load = texture.load.resource && run.target_first == texture.load.first;
@@ -1278,9 +1321,9 @@ class HitTextures {
   // samples of its own would run it twice on the same ones]. Remix counts the larger of a texture's old and new size and may
   // pass its budget; here both are counted, by their own bytes, and it is not passed (W2, check M2). At most MAX_LOADS on their
   // way at once, the cuts among them until their larger textures are gone. A texture that waits for a heap is one of them, with
-  // its bytes, so that nothing that begins after it keeps it out of the heap made for it; also one whose first bytes wait. The
-  // others whose first bytes found no room are none: they have nothing yet, and up to 32 a list would hold up the cuts that
-  // give memory back.
+  // its bytes, so that nothing that begins after it keeps it out of the heap made for it; the bytes of one whose first ones wait
+  // are held too, but it is none of the 16, nor are the others whose first bytes found no room: they have nothing yet, and up to
+  // 32 a list would hold up the cuts that give memory back.
   void Change() {
     auto changes = static_cast<uint32_t>(
         std::ranges::count_if(textures_, [this](const Texture& texture) { return (texture.now.resource || texture.load.resource) && Changing(texture); }));
@@ -1300,7 +1343,7 @@ class HitTextures {
         if (Used() <= budget_ || first <= texture.load.first) continue;
         // The budget fell while it was on its way.
         DropLoad(id);
-        --changes;
+        changes -= (Changing(texture) ? 0u : 1u);  // a cut of it may still be on its way
       } else if (texture.awaited) {
         continue;  // as Remix leaves a texture that is queued for upload [RX rtx_texture_manager.cpp:1004-1008]
       }
@@ -1557,7 +1600,7 @@ class HitTextures {
   void RecordProbes(ID3D12GraphicsCommandList2* list) {
     for (const uint32_t id : std::exchange(probes_wanted_, {})) {
       Texture& texture = textures_[id];
-      Probe probe = {.kind = id - 1, .value = value_};
+      Probe probe = {.kind = id - 1, .decoded = id - 1 >= hit_textures::PAGE_DECODED_RGBA8 && block_->to_helper.route == hit_textures::ROUTE_DECODED, .value = value_};
       const D3D12_RESOURCE_DESC desc = texture.now.resource->GetDesc();
       UINT64 bytes = 0;
       device_->GetCopyableFootprints(&desc, 0, desc.MipLevels, 0, probe.places.data(), nullptr, nullptr, &bytes);
@@ -1585,8 +1628,6 @@ class HitTextures {
       if (FAILED(buffer->Map(0, nullptr, &mapped))) return true;
       const auto* data = static_cast<const uint8_t*>(mapped);
       const auto& shape = hit_textures::PAGES[probe.kind];
-      // A decoded page is made from a BGRA8 texture of these bytes: its red is their third.
-      const bool decoded = probe.kind >= hit_textures::PAGE_DECODED_RGBA8;
       size_t wrong = 0;
       for (uint32_t mip = 0; mip < hit_textures::PROBE_MIPS; ++mip) {
         const uint32_t side = hit_textures::Units(hit_textures::Side(hit_textures::PROBE_SIZE, mip), shape.unit_texels);
@@ -1596,7 +1637,8 @@ class HitTextures {
             if (probe.kind == hit_textures::PAGE_BGRX8 && offset % 4 == 3) continue;  // the X byte means nothing
             constexpr std::array<uint32_t, 4> RGBA_IN_BGRA = {2, 1, 0, 3};
             const uint32_t texel = (y * side) + (offset / shape.unit_bytes);
-            const uint32_t source = (decoded ? (texel * 4) + RGBA_IN_BGRA[offset % shape.unit_bytes] : (y * side * shape.unit_bytes) + offset);
+            // A decoded page is made from a BGRA8 texture of these bytes: its red is their third.
+            const uint32_t source = (probe.decoded ? (texel * 4) + RGBA_IN_BGRA[offset % shape.unit_bytes] : (y * side * shape.unit_bytes) + offset);
             wrong += (row[offset] != hit_textures::ProbeByte(probe.kind, mip, source) ? 1 : 0);
           }
         }

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -113,7 +114,7 @@ inline LightBounceConstants ConstantsOf(const twattila::light_bounce::Sliders& s
   const bool keeps_history = temporal && !twattila::dlaa_bridge::bridge.reconstructing;
   return {
       .strength = sliders.strength,
-      .radius = sliders.radius,
+      .radius = sliders.radius * sliders.units_per_metre,
       .thickness = sliders.thickness,
       .steps = 8.f * PowerOfTwo(sliders.quality, 5.f),
       .slices = PowerOfTwo(sliders.directions, 4.f),
@@ -124,6 +125,7 @@ inline LightBounceConstants ConstantsOf(const twattila::light_bounce::Sliders& s
       .checkerboard = ((keeps_history && sliders.checkerboard != 0.f) ? 1.f : 0.f),
       .backface = ((sliders.backface != 0.f) ? 1.f : 0.f),
       .auto_thickness = ((sliders.auto_thickness != 0.f) ? 1.f : 0.f),
+      .units_per_metre = sliders.units_per_metre,
   };
 }
 
@@ -135,6 +137,9 @@ struct Inputs {
   ID3D11ShaderResourceView* gbuffer_c = nullptr;  // base colour
   dlss::ConstantBinding view;                     // the View uniform buffer
   std::array<UINT, 2> render_size = {};           // the view's pixels (the textures' top-left)
+  // The game's apply that takes the pixel's own texel (LIGHT_BOUNCE_DIRECT), for the rays' bounce NRD denoised; empty: the
+  // apply's window over the texels around it.
+  std::span<const uint8_t> apply_direct;
 };
 
 namespace internal {
@@ -168,6 +173,7 @@ struct Objects {
   ComPtr<ID3D11PixelShader> resolve;
   ComPtr<ID3D11PixelShader> denoise;
   ComPtr<ID3D11PixelShader> apply;
+  ComPtr<ID3D11PixelShader> apply_direct;
   ComPtr<ID3D11BlendState> add_blend;
   ComPtr<ID3D11RasterizerState> rasterizer;
   ComPtr<ID3D11Buffer> constants;
@@ -371,6 +377,13 @@ inline ID3D11ShaderResourceView* Apply(ID3D11DeviceContext* context, const Input
   // the rays' bounce came out 0.6 px toward the top-left at Half, 0.8 at Quarter).
   objects.texel_centre = rays ? static_cast<float>(scale / 2) : 0.f;
   settings.texel_centre = objects.texel_centre;
+  // NRD denoised the rays' bounce over frames and pixels: this frame's alone, without our history or denoiser, and at Full
+  // the pixel's own texel [NV: NRD-Sample Composition.cs.hlsl:75-76 reads its output at the pixel, nothing after it].
+  // `nrd_bounce` alone is also set while the rays gave nothing and the screen-space trace stands in.
+  const bool nrd_denoised = rays && twattila::dlaa_bridge::bridge.nrd_bounce;
+  if (nrd_denoised) {
+    settings.history = 0.f;
+  }
   upload();
   D3D11_TEXTURE2D_DESC prepared_desc = {};
   objects.prepared_light.texture->GetDesc(&prepared_desc);
@@ -414,7 +427,7 @@ inline ID3D11ShaderResourceView* Apply(ID3D11DeviceContext* context, const Input
   views[internal::FRAMES_VIEW] = nullptr;
   // Ray Reconstruction denoises it, as Attila's (twattila/light_bounce.hpp Update): no denoiser of ours under RR [NV:
   // DLSS-RR Integration Guide 3.5 Sampling and Noise, printed p22: RR "allows turning off other denoising passes"].
-  const bool denoised = denoise && !twattila::dlaa_bridge::bridge.reconstructing;
+  const bool denoised = denoise && !twattila::dlaa_bridge::bridge.reconstructing && !nrd_denoised;
   if (denoised) {
     views[internal::LIGHT_VIEW] = objects.history[objects.history_index].srv.Get();
     views[internal::HISTORY_VIEW] = nullptr;
@@ -432,7 +445,15 @@ inline ID3D11ShaderResourceView* Apply(ID3D11DeviceContext* context, const Input
     context1->OMSetBlendState(objects.add_blend.Get(), nullptr, 0xFFFFFFFF);
   }
   context1->PSSetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, views.data());
-  context1->PSSetShader(objects.apply.Get(), nullptr, 0);
+  ID3D11PixelShader* apply = objects.apply.Get();
+  if (nrd_denoised && scale == 1 && !inputs.apply_direct.empty()) {
+    if (!objects.apply_direct
+        && FAILED(device->CreatePixelShader(inputs.apply_direct.data(), inputs.apply_direct.size(), nullptr, objects.apply_direct.GetAddressOf()))) {
+      objects.apply_direct = objects.apply;
+    }
+    apply = objects.apply_direct.Get();
+  }
+  context1->PSSetShader(apply, nullptr, 0);
   const D3D11_VIEWPORT render_viewport = {
       .Width = static_cast<float>(inputs.render_size[0]),
       .Height = static_cast<float>(inputs.render_size[1]),

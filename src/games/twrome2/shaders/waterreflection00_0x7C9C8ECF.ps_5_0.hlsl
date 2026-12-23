@@ -122,7 +122,7 @@ void main(
     // Its end in front of the near plane (clip z 0): the screen-space line is then the projection of the straight one.
     const float start_z = dot(float4(r1.xyz, 1.f), view_projection_matrix._m02_m12_m22_m32);
     const float z_step = dot(water_ray_direction, view_projection_matrix._m02_m12_m22_m32.xyz);
-    float ray_length = 10000.f;
+    float ray_length = 10000.f * SI.units_per_metre;
     if (z_step < 0.f) ray_length = min(ray_length, 0.99015796f * start_z / -z_step);
     const float3 origin = WaterProject(r1.xyz);
     // Reflection Quality: x the most steps over the whole slider (0.25x - 16x: 32 - 2048), as Attila's ssr_hiz.hlsli

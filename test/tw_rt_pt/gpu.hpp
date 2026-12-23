@@ -48,6 +48,9 @@ struct Kernel {
 
 // The kernels' _omm form (build.ps1): shader model 6.9, rays that read opacity micromaps.
 inline constexpr const char* MICROMAPS_DEFINE = "OPACITY_MICROMAPS";
+// A test's build whose sums and products are done one by one as written (dxc -Gis): the driver fuses none, so two sources that do
+// the same sums give the same bits.
+inline constexpr const char* STRICT_DEFINE = "TEST_STRICT_SUMS";
 
 class Gpu {
  public:
@@ -179,6 +182,11 @@ class Gpu {
     const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = target, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = slice};
     const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = kept_.back().Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
     list_->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    // The next pass is recorded in the same list (Picture::Run's sun, with the camera's eye): without this it reads, now and
+    // then, what the texture held before.
+    D3D12_RESOURCE_BARRIER filled = Transition(target, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+    filled.Transition.Subresource = slice;
+    list_->ResourceBarrier(1, &filled);
   }
 
   std::vector<uint8_t> ReadTexture(ID3D12Resource* source, uint32_t texel_size) {
@@ -227,6 +235,10 @@ class Gpu {
     std::vector<std::wstring> wide_defines;
     for (const std::string& define : defines) wide_defines.emplace_back(define.begin(), define.end());
     std::vector<LPCWSTR> arguments = {wide_path.c_str(), L"-T", micromaps ? L"cs_6_9" : L"cs_6_5", L"-E", L"main", L"-O3", L"-enable-16bit-types", L"-I", wide_include.c_str()};
+    const bool strict = std::ranges::find(defines, STRICT_DEFINE) != defines.end();
+    if (strict) {
+      arguments.push_back(L"-Gis");
+    }
     for (const std::wstring& define : wide_defines) {
       arguments.push_back(L"-D");
       arguments.push_back(define.c_str());
@@ -255,7 +267,7 @@ class Gpu {
     if (preprocessed == nullptr || FAILED(preprocessed->GetOutput(DXC_OUT_HLSL, IID_PPV_ARGS(&text), nullptr))) return false;
     uint64_t hash = 14695981039346656037ull;  // FNV-1a
     for (const char byte : std::span(static_cast<const char*>(text->GetBufferPointer()), text->GetBufferSize())) hash = (hash ^ static_cast<uint8_t>(byte)) * 1099511628211ull;
-    const std::wstring kept = std::format(L"kernels\\{:016x}_{}{}", hash, text->GetBufferSize(), micromaps ? L"_69" : L"");
+    const std::wstring kept = std::format(L"kernels\\{:016x}_{}{}{}", hash, text->GetBufferSize(), micromaps ? L"_69" : L"", strict ? L"_strict" : L"");
     const auto load = [&](const wchar_t* extension) {
       ComPtr<IDxcBlobEncoding> file;
       utils_->LoadFile((kept + extension).c_str(), nullptr, &file);

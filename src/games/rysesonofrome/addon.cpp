@@ -524,6 +524,7 @@ void BuildRuntimeData() {
                                            .checkerboard = ((keeps_history && !traced && shader_injection.light_bounce_checkerboard != 0.f) ? 1.f : 0.f),
                                            .backface = ((shader_injection.light_bounce_backface != 0.f) ? 1.f : 0.f),
                                            .auto_thickness = ((shader_injection.light_bounce_auto_thickness != 0.f) ? 1.f : 0.f),
+                                           .units_per_metre = 1.f,
                                        },
                                        shader_injection.light_bounce_denoise != 0.f && !reconstructing);
   };

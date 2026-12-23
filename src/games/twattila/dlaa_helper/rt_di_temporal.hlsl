@@ -5,12 +5,14 @@
 
 // Path-Traced Torch Light's temporal pass (PT DI step 4c): each DI pixel's initial reservoir merged with the last
 // trace's shading reservoir where that trace saw the same surface (RTXDI's DITemporalResampling: the pixel reprojected
-// by the last trace's camera, nine tries around it and a fallback, the light indices by b4's light_previous; the bias
-// correction's ray from the history's surface in this trace's scene), into DI_TEMPORAL_ARRAY; without history
-// (DI_HISTORY) the initial one as it is. NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License; rt_rtxdi_bridge.hlsli).
+// by the last trace's camera, nine tries around it and a fallback, the light indices by light_maps; the bias
+// correction's ray from the history's surface, in the last trace's scene where the host keeps it), into
+// DI_TEMPORAL_ARRAY; without history (DI_HISTORY) the initial one as it is. NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs
+// License; rt_rtxdi_bridge.hlsli).
 // This software contains source code provided by NVIDIA Corporation.
 // Build (build.ps1, RTXDI builds): dxc -T cs_6_5 -D PATH_DI -D PATH_REGIR -I <RTXDI>\Include -Fh rt_di_temporal.h
 // -Vn RT_DI_TEMPORAL; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_DI_TEMPORAL_OMM.
+#define LAST_SCENE_PASS
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
 #include "./rt_light_tiles.hlsli"
@@ -27,10 +29,6 @@
 // the initial reservoir resampled with the last trace's.
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
-  DiCurrentClear(index);
-  GroupMemoryBarrierWithGroupSync();
-  DiCurrentBuild(index);
-  GroupMemoryBarrierWithGroupSync();
   SceneRayFlags();
   // FullSample's order (TemporalResampling.hlsl:56-84): every thread reaches the boiling filter's barriers, a pixel off
   // the screen or without a DI surface (RAB_GetGBufferSurface's empty one) with an empty reservoir.
@@ -44,7 +42,7 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
       int2 temporal_pixel;
       RAB_LightSample picked = RAB_EmptyLightSample();
       reservoir = RTXDI_DITemporalResampling(id.xy, surface, reservoir, rng, DiRuntimeParameters(), reservoirs, DiMotion(id.xy, surface),
-                                             DI_HISTORY_ARRAY, DiTemporalParameters(), temporal_pixel, picked);
+                                             DI_HISTORY_ARRAY, DiTemporalParameters(id.xy, surface), temporal_pixel, picked);
     }
   }
   // In every temporal-pass frame, history or not (FullSample filters each frame its temporal pass runs; its spatial-only

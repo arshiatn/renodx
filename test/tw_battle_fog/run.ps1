@@ -23,7 +23,6 @@ if ($Step -ne 'run') {
   if ($LASTEXITCODE -ne 0) { throw 'battle fog test compile failed' }
 }
 if ($Step -eq 'build') { return }
-if ($env:RENODX_TW_TEST_WARP -eq '1') { throw 'not on WARP: this test runs on the graphics card' }
 Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force
 $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_battle_fog (GPU)' -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
 try {

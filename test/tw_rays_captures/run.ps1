@@ -9,13 +9,13 @@
 # renodx-twwarhammer3.addon64); -Built32 the same for the 32-bit games (default this tree's build32, after
 # renodx-twrome2.addon32 and renodx-twattila.addon32). -OutDir:
 # where the test exe is built and run (ATN's antivirus-excluded test folder, tools\tw\testbin).
-# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock. -Cuts: a ';' list of
+# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock).
+# -NoLock: the caller already holds the GPU lock. -Cuts: a ';' list of
 # .cso folders for part L's shaders no dump holds (blood.pack: the pack cuts). -Parts: RAYS_CAPTURES_PARTS (tests.cpp).
 # -Step build: the exe alone (the build queue's part: build_lock.py run -- ... -Step build); -Step run: the exe -Step
 # build made, run alone; default both.
 param([Parameter(Mandatory = $true)][string]$OutDir, [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Built = '',
-      [string]$Built32 = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [string]$Cuts = '', [string]$Parts = '',
+      [string]$Built32 = '', [string]$Lock = '', [switch]$NoLock, [string]$Cuts = '', [string]$Parts = '',
       [ValidateSet('both', 'build', 'run')][string]$Step = 'both')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -34,13 +34,9 @@ if ($Step -ne 'run') {
 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
 $callerParts = $env:RAYS_CAPTURES_PARTS
 if ($Parts) { $env:RAYS_CAPTURES_PARTS = $Parts }
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -57,6 +53,5 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Rays captures test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
   $env:RAYS_CAPTURES_PARTS = $callerParts
 }

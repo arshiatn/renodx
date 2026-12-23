@@ -64,19 +64,22 @@ void main(
   uint4 bitmask, uiDest;
   float4 fDest;
 
+  // Below 100% render scale the view is its corner of the scene's texture: the bloom and the vignette take the display's place.
+  const float2 share = CameraRenderShare(g_screen_size, g_viewport_dimensions);
+
   // HDR: tone_mapper.hlsli, with the constant points.
   if (HDR >= 1.f) {
     const float2 texcoord = g_screen_size.zw * (g_vpos_texel_offset + v0.xy);
     o0 = ToneMapperHdr(g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, texcoord, 0),
-                       SampleBloomSmooth(g_hdr_rgb_bloom_texture_sampler, (texcoord) / DrawRenderShare()),
-                       float4(g_log_Y_black_point, g_black_point, g_log_Y_white_point, g_white_point), v0.xy);
+                       SampleBloomSmooth(g_hdr_rgb_bloom_texture_sampler, texcoord / share),
+                       float4(g_log_Y_black_point, g_black_point, g_log_Y_white_point, g_white_point), v0.xy / share);
     return;
   }
 
   r0.xy = g_vpos_texel_offset + v0.xy;
   r0.xy = g_screen_size.zw * r0.xy;
   r1.xyzw = g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, r0.xy, 0).xyzw;
-  r0.xyzw = SampleBloomSmooth(g_hdr_rgb_bloom_texture_sampler, (r0.xy) / DrawRenderShare()).xyzw;
+  r0.xyzw = SampleBloomSmooth(g_hdr_rgb_bloom_texture_sampler, r0.xy / share).xyzw;
   r0.xyz *= SI.bloom;
   r2.x = dot(float3(0.0193000007,0.119199999,0.950500011), r1.xyz);
   r2.y = dot(float3(0.412400007,0.357600003,0.180500001), r1.xyz);
@@ -89,7 +92,7 @@ void main(
   r2.w = 1 + -r2.y;
   r2.w = r2.w + -r2.x;
   r2.x = max(0.00100000005, r2.x);
-  r3.xy = -g_screen_size.xy * float2(0.5,0.5) + v0.xy;
+  r3.xy = -g_screen_size.xy * float2(0.5,0.5) + v0.xy / share;
   r3.x = dot(r3.xy, r3.xy);
   r3.x = sqrt(r3.x);
   r3.x = g_recip_half_screen_diag * r3.x;
@@ -97,7 +100,8 @@ void main(
   r3.z = r3.w * r3.w;
   r3.xy = r3.zz * r3.zw;
   r3.x = dot(r3.xyzw, float4(1.60193861,-3.24679637,1.24311411,-0.219172657));
-  r3.x = 1 + r3.x;
+  // Vignette slider: scales the darkening (1: the game's).
+  r3.x = max(0, 1 + r3.x * SI.vignette);
   r2.z = r3.x * r2.z;
   r3.y = min(g_white_point, r2.z);
   r2.yz = r3.yy * r2.yw;

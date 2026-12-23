@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <mutex>
+#include <shared_mutex>
 #include <span>
 #include <sstream>
 #include <type_traits>
@@ -102,7 +103,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code) {
 namespace internal {
 
 struct Runtime {
-  std::mutex mutex;
+  std::shared_mutex mutex;
   float brightness = 1.f;
   std::unordered_map<uint32_t, std::vector<uint8_t>> patched;  // by the game's hash (kept: it may create them again)
   ComPtr<ID3D11Device> device;
@@ -166,7 +167,12 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
       runtime.buffer.Reset();
       runtime.uploaded = -1.f;
       const D3D11_BUFFER_DESC desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-      device->CreateBuffer(&desc, nullptr, runtime.buffer.GetAddressOf());
+      const HRESULT created = device->CreateBuffer(&desc, nullptr, runtime.buffer.GetAddressOf());
+      if (FAILED(created)) {
+        std::stringstream s;
+        s << "[Total War] VFX Brightness: no constant buffer (" << PRINT_CRC32(static_cast<uint32_t>(created)) << "): the game's colour.";
+        reshade::log::message(reshade::log::level::error, s.str().c_str());
+      }
     }
     // Without our buffer cb7 is bound null, never left at another draw's: the patched shaders read 0, the game's colour.
     if (runtime.buffer && runtime.uploaded != runtime.brightness) {

@@ -17,6 +17,7 @@
 #include <format>
 #include <fstream>
 #include <mutex>
+#include <iterator>
 #include <string>
 #include <utility>
 
@@ -27,6 +28,8 @@
 #include "../../utils/mutex.hpp"
 #include "../../utils/settings.hpp"
 #include "./device_end.hpp"
+#include "./dlaa_bridge.hpp"
+#include "./pass_dump.hpp"
 // RENODX_TW_PROFILE's action: Record Ray Tracing Profile, unless the add-on (one without the Total War ray-tracing
 // scene) defines its own before including this.
 #ifndef RENODX_TEST_HOOKS_PROFILE
@@ -42,11 +45,19 @@
 // button's label as the key presses it (every button with that label: several pages have a Reset), "<group>/<label>"
 // only that group's (page-presets/Reset); the key "shot" takes a screenshot, the key "trace" writes renodx_trace_now
 // next to the exe (the frame traces' on-demand marker), the key "pass_dump" writes its value ("<frames>[ <label>]") into
-// renodx_pass_dump_now next to the exe (pass_dump.hpp's trigger: a temp file renamed), the key "memory" logs the address space (free, the largest free
-// block: one walk) and, when the add-on defines RENODX_TEST_HOOKS_MEMORY (a function returning text) before including
-// this, its own reservations (Attila: the constant buffer ring's).
+// renodx_pass_dump_now next to the exe (pass_dump.hpp's trigger: a temp file renamed), the key "record" (its value the
+// same words) starts the helper's recording, the pass dump, the light records' log and the frame trace at one ray tracing
+// frame, RECORD_LEAD ahead, by their markers with its number (each but the frame trace's, which has no switch, only where
+// its own switch is set; the light records'
+// log takes no number: with RENODX_TW_LIGHT_ID_LOG at 200 frames or more it holds that frame), the key "record_frames"
+// (its value: how many) does the same but the helper records that many frames in a row and the dump only holds the game's
+// clock over them (a moving camera's take: every frame steps the battle alike), the key "memory" logs the
+// address space (free, the largest free block: one walk) and, when the add-on defines RENODX_TEST_HOOKS_MEMORY (a
+// function returning text) before including this, its own reservations (Attila: the constant buffer ring's).
 // RENODX_TW_SET_FILE=<path>: the same entries from a file, one "<seconds>:<key>=<value>;" per line in time order, without
-// RENODX_TW_SET's 8 KB limit (with both set, neither is used). Two keys need the add-on's LiveHooks: "env.<NAME>" sets
+// RENODX_TW_SET's 8 KB limit (with both set, neither is used). While a helper is asked to record (RENODX_TW_RECORD), the
+// file renodx_set_now next to the exe (renamed there when complete) is read, removed and its entries go first: a runner
+// that follows the battle's clock writes "0:record=2 p1 draws;". Two keys need the add-on's LiveHooks: "env.<NAME>" sets
 // that process variable (an empty value clears it) and bumps the add-on's env generation, "mt_trace" opens one trace
 // window of that many presents.
 // A game that restarts itself through Steam (Tales of Arise's SteamStub) doesn't inherit the launching shell's
@@ -183,6 +194,16 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     RENODX_TEST_HOOKS_PROFILE();
     profiled = true;
   }
+  if (dlaa_bridge::RecorderAsked()) {
+    if (std::ifstream now_file(exe_folder / L"renodx_set_now", std::ios::binary); now_file) {
+      const std::string entries(std::istreambuf_iterator<char>(now_file), {});
+      now_file.close();
+      // Only once: a file that can not be removed would act again at every present.
+      if (std::error_code ignored; std::filesystem::remove(exe_folder / L"renodx_set_now", ignored)) {
+        changes.insert(0, entries);
+      }
+    }
+  }
   for (size_t colon = changes.find(':'), equals = changes.find('=');
        colon != std::string::npos && equals > colon && equals != std::string::npos
        && now >= started + (std::strtoull(changes.c_str(), nullptr, 10) * 1000ull);
@@ -195,16 +216,37 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     } else if (key == "trace") {
       std::ofstream(exe_folder / L"renodx_trace_now", std::ios::binary | std::ios::trunc);
       renodx::utils::log::i(std::format("{} Test: renodx_trace_now written.", log_name));
-    } else if (key == "pass_dump") {
-      // pass_dump.hpp reads the marker every 30 presents, maybe while this writes it: a temp file renamed over it.
-      std::error_code error;
-      const bool replaced = std::filesystem::exists(exe_folder / L"renodx_pass_dump_now", error);
-      std::ofstream(exe_folder / L"renodx_pass_dump_now.tmp", std::ios::binary | std::ios::trunc) << value;
-      std::filesystem::rename(exe_folder / L"renodx_pass_dump_now.tmp", exe_folder / L"renodx_pass_dump_now", error);
-      if (error) {
-        renodx::utils::log::w(std::format("{} Test: renodx_pass_dump_now could not be written ({}).", log_name, error.message()));
+    } else if (key == "pass_dump" || key == "record" || key == "record_frames") {
+      // A marker's reader may look while this writes it: a temp file renamed over it.
+      const auto mark = [&](const std::filesystem::path& folder, const std::string& name, const std::string& text) {
+        std::error_code error;
+        const bool replaced = std::filesystem::exists(folder / name, error);
+        std::ofstream(folder / (name + ".tmp"), std::ios::binary | std::ios::trunc) << text;
+        std::filesystem::rename(folder / (name + ".tmp"), folder / name, error);
+        if (error) {
+          renodx::utils::log::w(std::format("{} Test: {} could not be written ({}).", log_name, name, error.message()));
+        } else {
+          renodx::utils::log::i(std::format("{} Test: {} written ({}){}.", log_name, name, text, (replaced ? ", over one not read yet" : "")));
+        }
+      };
+      if (key == "pass_dump") {
+        mark(exe_folder, "renodx_pass_dump_now", value);
       } else {
-        renodx::utils::log::i(std::format("{} Test: renodx_pass_dump_now written ({}){}.", log_name, value, (replaced ? ", over one not read yet" : "")));
+        // Past every reader's poll (60 presents at most) and the light log's own lead.
+        constexpr uint64_t RECORD_LEAD = 150;
+        const std::string from = std::to_string(pass_dump::LastTraceFrame() + RECORD_LEAD);
+        const auto set = [](const wchar_t* name) { return GetEnvironmentVariableW(name, nullptr, 0) != 0; };
+        if (dlaa_bridge::RecorderAsked()) {
+          mark(std::filesystem::path(dlaa_bridge::internal::HelperPath()).parent_path(), "renodx_record_now",
+               (key == "record_frames" ? std::format("{} {}", from, value) : from));
+        }
+        if (set(L"RENODX_TW_PASS_DUMP")) {
+          mark(exe_folder, "renodx_pass_dump_now", value + (key == "record_frames" ? " clock @" : " @") + from);
+        }
+        if (set(L"RENODX_TW_LIGHT_ID_LOG")) {
+          mark(exe_folder, "renodx_light_id_now", from);
+        }
+        mark(exe_folder, "renodx_trace_now", from);
       }
     } else if (key == "memory") {
       std::string line = std::format("{} Test: memory: {}", log_name, device_end::AddressSpace());

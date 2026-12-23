@@ -17,6 +17,8 @@
 #include <exception>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <numeric>
 #include <shared_mutex>
 #include <span>
 #include <string>
@@ -26,6 +28,7 @@
 #include "../../utils/log.hpp"
 #include "../../utils/vtable.hpp"
 #include "./dxbc.hpp"
+#include "./vertex_fetch.hpp"
 
 // The soldiers' draws (Attila, R-2397): what a draw records of its instances for the passes that make their motion after the
 // draws (soldier_lists.cs, soldier_past.cs) [OURS: NVIDIA writes the motion in the draw's own pixel shader, from SV_PrimitiveID
@@ -45,12 +48,30 @@ struct Bindings {
   UINT count = 0;
 };
 
+// The passes that make the soldiers' motion of the numbers (soldier_passes.hpp); `pixels` empty: the numbers stay in the targets.
+struct PassShaders {
+  std::span<const uint8_t> lists;    // soldier_lists.cs
+  std::span<const uint8_t> past;     // soldier_past.cs
+  std::span<const uint8_t> corners;  // soldier_corners.cs
+  std::span<const uint8_t> pixels;   // soldier_pixels.cs
+};
+
 // A host's soldiers whose triangles a geometry shader numbers where it can (fast_geometry_shader.hpp's Ask and Find; none: the
 // vertex shader numbers all): the pattern of a version's shaders, asked once from its bytes on any thread, and that pattern's
-// geometry shader, asked at every draw (null: the vertex number).
+// geometry shader, asked at every draw (null: `primitive_id_first`); `gone`: whether that one can't be had any more on this device, then
+// the pixel shader reads SV_PrimitiveID. `step`: every present, after the frame's last draw, whether it
+// drew soldiers; `refuse`: that shader's numbers named other triangles than the drawn ones. `primitive_id`: where the pixel shader
+// reads SV_PrimitiveID itself instead, as NVIDIA's do (vk_lod_clusters render_raster.frag.glsl:198, gl_PrimitiveID).
+enum class PrimitiveId : uint8_t { NEVER, OTHER_CARDS, EVERY_CARD };
 struct GeometryNumbers {
+  PrimitiveId primitive_id = PrimitiveId::NEVER;
+  bool primitive_id_first = false;  // SV_PrimitiveID also while `find` has no answer yet (the add-on's default), not the vertex number
   uint32_t (*ask)(std::span<const uint8_t> vertex_shader) = nullptr;
   ID3D11GeometryShader* (*find)(uint32_t pattern) = nullptr;
+  bool (*gone)(uint32_t pattern) = nullptr;
+  void (*step)(ID3D11Device* device, ID3D11DeviceContext* native, bool drew) = nullptr;
+  void (*refuse)() = nullptr;
+  PassShaders passes;
 };
 
 // A draw's records start at a multiple of BLOCK (soldier_past.hlsli SOLDIER_BLOCK); a record's bytes (motion_unit_point.vs) and
@@ -274,18 +295,19 @@ inline HRESULT TakePage(ID3D11Device* device, ID3D11DeviceContext* native, uint6
   return S_OK;
 }
 
-// A soldier's draw as the passes after it read it (the game's mesh read directly, as RTXDI's RasterizedGBuffer.hlsl:109-120
-// reads its geometry): where its records and its triangles are, how the vertices hold their bones, what it is looked for by
-// next frame (soldier_past.hlsli). It holds both buffers until the passes ran. `page` NO_SLOT: its triangles or its bones can not
-// be read (another vertex layout, no list of triangles, no page), its soldiers' motion is not known.
-// The triangle's number: its own as NVIDIA's, or its first vertex' [OURS: where the card's fast geometry shader can not be had:
-// SV_PrimitiveID without it made the game's draw take 2.7 x as long on NVIDIA's cards (R-2397)].
+// The triangle's number: its own as NVIDIA's, or its first vertex' [OURS: only behind a pixel shader that can not take SV_PrimitiveID
+// (none known) and with SoldierNumber=vertex, a test. Triangles may share that vertex; the published form without that, meshoptimizer
+// 1.3's meshopt_generateProvokingIndexBuffer (meshoptimizer.h:187-198), needs an index buffer of our own for each of the game's meshes].
 enum class NumberForm : uint8_t { VERTEX, PRIMITIVE };
 struct VertexLayout {
   UINT position = 0;  // four halves
   UINT bones = 0;     // B8G8R8A8_UNORM, as the weights
   UINT weights = 0;
 };
+// A soldier's draw as the passes after it read it (the game's mesh read directly, as RTXDI's RasterizedGBuffer.hlsl:109-120
+// reads its geometry): where its records and its triangles are, how the vertices hold their bones, what it is looked for by
+// next frame (soldier_past.hlsli). It holds both buffers until the passes ran. `page` NO_SLOT: its triangles or its bones can not
+// be read (another vertex layout, no list of triangles, no page), its soldiers' motion is not known.
 struct Draw {
   UINT first_record = 0;
   UINT records = 0;
@@ -301,9 +323,10 @@ struct Draw {
   VertexLayout layout;
   bool four_bones = false;
   NumberForm number = NumberForm::VERTEX;
+  bool by_geometry = false;  // `number` is a geometry shader's
   UINT page = NO_SLOT;
   UINT page_width = 0;
-  D3D11_CULL_MODE cull = D3D11_CULL_BACK;
+  D3D11_CULL_MODE cull = D3D11_CULL_BACK;  // as if clockwise were the front
   uint32_t mesh = 0;
   uint32_t material = 0;
 };
@@ -319,8 +342,32 @@ constexpr dxbc::PartMasks EVERY_PART = [] {
 }();
 constexpr size_t SHADERS_A_FRAME = 8;
 
+// One of the game's input layouts of soldiers' meshes, by what it says: two that say the same are one object.
+struct InputLayout {
+  struct Element {
+    std::string name;  // in capitals
+    UINT index = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    UINT slot = 0;
+    UINT offset = 0;
+    UINT step = 0;  // 0: a vertex' own
+    bool operator==(const Element&) const = default;
+  };
+  std::vector<Element> elements;
+};
+
 struct NumberShaders {
   enum class State : uint8_t { WANTED, READY, REFUSED };
+  // A version that reads its vertices itself (vertex_fetch.hpp FetchInputs, R-2603), for the layout and both strides of its first draw:
+  // another one's draw goes the game's way.
+  struct Fetch {
+    std::shared_ptr<const InputLayout> layout;
+    UINT vertex_stride = 0;
+    UINT row_stride = 0;
+    ComPtr<ID3D11VertexShader> with_vertex_number;
+    ComPtr<ID3D11VertexShader> with_record;
+    std::atomic<State> state = State::WANTED;
+  };
   struct Version {
     size_t vertex_shader = 0;  // in `codes`
     const std::vector<uint8_t>* code = nullptr;
@@ -330,16 +377,19 @@ struct NumberShaders {
     ComPtr<ID3D11VertexShader> with_record;  // the triangle's number from a geometry shader or the pixel shader
     uint32_t pattern = 0;                    // `ask`'s answer
     std::atomic<State> state = State::WANTED;
+    std::unique_ptr<Fetch> fetch;  // set by the game's thread before its job is asked for
   };
   ComPtr<ID3D11Device> device;
   uint32_t (*ask)(std::span<const uint8_t> vertex_shader) = nullptr;  // GeometryNumbers'
   // The game's thread alone: the vertex shaders as the game made them, each one's untrimmed version, and all versions by their
   // vertex shader and parts (asked at every draw).
   std::vector<std::unique_ptr<std::vector<uint8_t>>> codes;
-  std::vector<const Version*> untrimmed;
+  std::vector<Version*> untrimmed;
   std::map<std::pair<size_t, dxbc::PartMasks>, std::unique_ptr<Version>> versions;
   std::shared_mutex mutex;
   std::vector<Version*> wanted;  // under `mutex`
+  std::vector<Version*> fetches_wanted;       // likewise, made after them
+  ComPtr<ID3D11InputLayout> fetch_layout;     // likewise: vertex_fetch::NUMBER_LAYOUT, one for all; read once a Fetch is READY
   PTP_WORK worker = nullptr;     // none: made on the game's thread
 
   NumberShaders() = default;
@@ -354,10 +404,18 @@ struct NumberShaders {
 
 namespace internal {
 
+struct NumberedCodes {
+  std::vector<uint8_t> with_vertex_number;
+  std::vector<uint8_t> with_record;
+};
+
+inline NumberedCodes WriteNumberedCodes(const NumberShaders::Version& version) {
+  const std::vector<uint8_t> trimmed = (version.parts == EVERY_PART ? *version.code : dxbc::TrimOutputs(*version.code, version.parts));
+  return {.with_vertex_number = dxbc::AddDrawNumbers(trimmed, true), .with_record = dxbc::AddDrawNumbers(trimmed, false)};
+}
+
 inline void MakeVersion(const NumberShaders& shaders, NumberShaders::Version* version) {
-  const std::vector<uint8_t> trimmed = (version->parts == EVERY_PART ? *version->code : dxbc::TrimOutputs(*version->code, version->parts));
-  const std::vector<uint8_t> with_vertex_number = dxbc::AddDrawNumbers(trimmed, true);
-  const std::vector<uint8_t> with_record = dxbc::AddDrawNumbers(trimmed, false);
+  const auto [with_vertex_number, with_record] = WriteNumberedCodes(*version);
   const auto make = [&shaders](const std::vector<uint8_t>& bytes, ComPtr<ID3D11VertexShader>* shader) {
     return !bytes.empty() && SUCCEEDED(shaders.device->CreateVertexShader(bytes.data(), bytes.size(), nullptr, shader->GetAddressOf()));
   };
@@ -368,19 +426,44 @@ inline void MakeVersion(const NumberShaders& shaders, NumberShaders::Version* ve
   version->state.store((made ? NumberShaders::State::READY : NumberShaders::State::REFUSED), std::memory_order_release);
 }
 
-// The next wanted version made; false: none was left.
+// The next wanted version or fetch made; false: none was left.
 inline bool MakeWanted(NumberShaders* shaders) {
   NumberShaders::Version* version = nullptr;
+  bool fetches = false;
   {
     const std::unique_lock lock(shaders->mutex);
-    if (shaders->wanted.empty()) return false;
-    version = shaders->wanted.back();
-    shaders->wanted.pop_back();
+    fetches = shaders->wanted.empty();
+    auto& wanted = (fetches ? shaders->fetches_wanted : shaders->wanted);
+    if (wanted.empty()) return false;
+    version = wanted.back();
+    wanted.pop_back();
   }
+  auto& state = (fetches ? version->fetch->state : version->state);
   try {
-    MakeVersion(*shaders, version);
+    if (!fetches) {
+      MakeVersion(*shaders, version);
+      return true;
+    }
+    auto& fetch = *version->fetch;
+    std::vector<D3D11_INPUT_ELEMENT_DESC> elements;
+    for (const auto& element : fetch.layout->elements) {
+      elements.push_back({.SemanticName = element.name.c_str(), .SemanticIndex = element.index, .Format = element.format, .InputSlot = element.slot,
+                          .AlignedByteOffset = element.offset, .InputSlotClass = (element.step != 0 ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA),
+                          .InstanceDataStepRate = element.step});
+    }
+    const auto [with_vertex_number, with_record] = WriteNumberedCodes(*version);
+    const auto make = [&](const std::vector<uint8_t>& numbered, ComPtr<ID3D11VertexShader>* shader) {
+      const std::vector<uint8_t> code = vertex_fetch::FetchInputs(numbered, elements, fetch.vertex_stride, fetch.row_stride);
+      if (code.empty() || FAILED(shaders->device->CreateVertexShader(code.data(), code.size(), nullptr, shader->GetAddressOf()))) return false;
+      const std::unique_lock lock(shaders->mutex);
+      return shaders->fetch_layout
+             || SUCCEEDED(shaders->device->CreateInputLayout(vertex_fetch::NUMBER_LAYOUT.data(), static_cast<UINT>(vertex_fetch::NUMBER_LAYOUT.size()), code.data(), code.size(),
+                                                             shaders->fetch_layout.GetAddressOf()));
+    };
+    const bool made = make(with_vertex_number, &fetch.with_vertex_number) && make(with_record, &fetch.with_record);
+    state.store((made ? NumberShaders::State::READY : NumberShaders::State::REFUSED), std::memory_order_release);
   } catch (...) {  // no memory; nothing thrown may leave a thread pool's callback
-    version->state.store(NumberShaders::State::REFUSED, std::memory_order_release);
+    state.store(NumberShaders::State::REFUSED, std::memory_order_release);
   }
   return true;
 }
@@ -410,7 +493,7 @@ inline size_t AddNumberShader(std::span<const uint8_t> code, NumberShaders* shad
 
 // The version a draw of vertex shader `vertex_shader` (in `codes`) takes with a pixel shader that reads `parts`: that one, or the
 // untrimmed one while it is being made (asked for now) or where it was refused.
-inline const NumberShaders::Version& TakeVersion(size_t vertex_shader, const dxbc::PartMasks& parts, NumberShaders* shaders) {
+inline NumberShaders::Version& TakeVersion(size_t vertex_shader, const dxbc::PartMasks& parts, NumberShaders* shaders) {
   auto& known = shaders->versions[{vertex_shader, parts}];
   if (!known) {
     known = std::make_unique<NumberShaders::Version>();
@@ -429,6 +512,34 @@ inline const NumberShaders::Version& TakeVersion(size_t vertex_shader, const dxb
     return *known;
   }
   return *shaders->untrimmed[vertex_shader];
+}
+
+// Why a soldier's draw goes the game's way, its vertices through the input assembler (NONE: its shader reads them itself).
+enum class GameWay : uint8_t { NONE, NOT_READY, REFUSED, OTHER_LAYOUT, FIRST_INSTANCE, OFFSET, BEFORE_BUFFER, NOT_READABLE, NO_LAYOUT, WAYS };
+
+// Whether `version` reads the vertices of such a draw itself; asked for at its first one.
+inline GameWay AskFetch(const std::shared_ptr<const InputLayout>& layout, UINT vertex_stride, UINT row_stride, NumberShaders* shaders, NumberShaders::Version* version) {
+  if (!version->fetch) {
+    version->fetch = std::make_unique<NumberShaders::Fetch>();
+    version->fetch->layout = layout;
+    version->fetch->vertex_stride = vertex_stride;
+    version->fetch->row_stride = row_stride;
+    {
+      const std::unique_lock lock(shaders->mutex);
+      shaders->fetches_wanted.push_back(version);
+    }
+    if (shaders->worker != nullptr) {
+      SubmitThreadpoolWork(shaders->worker);
+    }
+    return GameWay::NOT_READY;
+  }
+  const auto& fetch = *version->fetch;
+  if (fetch.layout != layout || fetch.vertex_stride != vertex_stride || fetch.row_stride != row_stride) return GameWay::OTHER_LAYOUT;
+  switch (fetch.state.load(std::memory_order_acquire)) {
+    case NumberShaders::State::READY:   return GameWay::NONE;
+    case NumberShaders::State::REFUSED: return GameWay::REFUSED;
+    default:                            return GameWay::NOT_READY;
+  }
 }
 
 // Once a frame, on the game's thread.
@@ -471,6 +582,64 @@ inline void ReleaseMeshViews(uint64_t frame, MeshViews* views) {
   std::erase_if(views->views, [frame](const auto& entry) { return entry.second.asked + MESH_KEPT_FRAMES < frame; });
 }
 
+// The game's vertex buffers as those shaders read them, kept as MeshViews (each holds its buffer), and the numbers 0, 1, 2 .. their draws'
+// places are chosen from (vertex_fetch.hpp PlaceNumbers).
+struct FetchBuffers {
+  struct Buffer {
+    ComPtr<ID3D11Buffer> buffer;
+    ComPtr<ID3D11ShaderResourceView> raw;    // none: made before the hook, or refused with its flags
+    ComPtr<ID3D11ShaderResourceView> bytes;  // R8G8B8A8_UNORM
+    UINT numbers = 0;                        // its size in units of vertex_fetch::UNIT_BYTES
+    uint64_t asked = 0;
+  };
+  std::map<ID3D11Buffer*, Buffer> buffers;
+  ComPtr<ID3D11Buffer> numbers;
+  UINT count = 0;
+  std::array<ID3D11ShaderResourceView*, 3> bound = {};  // at RAW_VERTICES to RAW_ROWS as set last (compared only)
+  uint64_t presents = 0;  // the clock of Buffer::asked: it goes on in frames without soldiers
+  uint64_t frame = UINT64_MAX;
+  // The soldiers' draws of `frame`, how many of them read their vertices themselves, frames with soldiers so far, the reasons told.
+  UINT draws = 0;
+  UINT fetched = 0;
+  UINT frames = 0;
+  uint32_t told = 0;
+};
+
+inline const FetchBuffers::Buffer& TakeFetchBuffer(ID3D11Device* device, ID3D11Buffer* buffer, FetchBuffers* buffers) {
+  auto& known = buffers->buffers[buffer];
+  if (!known.buffer) {
+    known.buffer = buffer;
+    D3D11_BUFFER_DESC desc = {};
+    buffer->GetDesc(&desc);
+    known.numbers = desc.ByteWidth / vertex_fetch::UNIT_BYTES;
+    if ((desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0 && (desc.MiscFlags & D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS) != 0) {
+      D3D11_SHADER_RESOURCE_VIEW_DESC raw = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX};
+      raw.BufferEx = {.FirstElement = 0, .NumElements = known.numbers, .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW};
+      D3D11_SHADER_RESOURCE_VIEW_DESC bytes = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+      bytes.Buffer.NumElements = known.numbers;
+      if (FAILED(device->CreateShaderResourceView(buffer, &raw, known.raw.GetAddressOf())) || FAILED(device->CreateShaderResourceView(buffer, &bytes, known.bytes.GetAddressOf()))) {
+        known.raw.Reset();
+      }
+    }
+  }
+  known.asked = buffers->presents;
+  return known;
+}
+
+// Room for `count` numbers.
+inline HRESULT TakeFetchNumbers(ID3D11Device* device, UINT count, FetchBuffers* buffers) {
+  if (count <= buffers->count) return S_OK;
+  std::vector<uint32_t> numbers(count);
+  std::iota(numbers.begin(), numbers.end(), 0u);
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = count * vertex_fetch::NUMBER_BYTES, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = numbers.data()};
+  ComPtr<ID3D11Buffer> made;
+  if (const HRESULT result = device->CreateBuffer(&desc, &data, made.GetAddressOf()); FAILED(result)) return result;
+  buffers->numbers = std::move(made);
+  buffers->count = count;
+  return S_OK;
+}
+
 // The frame's copies of mesh buffers the passes can not read, by the game's buffer (held: no other one comes to its address).
 struct MeshCopies {
   struct Copy {
@@ -487,7 +656,8 @@ inline HRESULT TakeMeshBuffer(ID3D11Device* device, ID3D11DeviceContext* native,
                               ComPtr<ID3D11Buffer>* readable, UINT* copied) {
   D3D11_BUFFER_DESC desc = {};
   buffer->GetDesc(&desc);
-  if ((desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0) {
+  const bool dynamic = desc.Usage == D3D11_USAGE_DYNAMIC;  // the game writes it on before the passes read it, readable (HookMeshBuffers) or not
+  if (!dynamic && (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0) {
     *readable = buffer;
     return S_OK;
   }
@@ -499,7 +669,6 @@ inline HRESULT TakeMeshBuffer(ID3D11Device* device, ID3D11DeviceContext* native,
     *readable = known->second.copy;
     return S_OK;
   }
-  const bool dynamic = desc.Usage == D3D11_USAGE_DYNAMIC;
   desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
   ComPtr<ID3D11Buffer> copy;
   if (const HRESULT result = device->CreateBuffer(&desc, nullptr, copy.GetAddressOf()); FAILED(result)) return result;
@@ -521,6 +690,8 @@ namespace internal {
 using CreateBufferFunction = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_BUFFER_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Buffer**);
 constexpr size_t CREATE_BUFFER_SLOT = 3;
 static std::atomic<ID3D11Device*> mesh_device = nullptr;  // the game's; null: nothing is changed
+// The vertex buffers as raw bytes too, the dynamic ones with them (vertex_fetch.hpp): NVIDIA's cards alone (HookMeshBuffers).
+static std::atomic_bool raw_vertices = false;
 static CreateBufferFunction original_create_buffer = nullptr;  // the slot's own
 // The same, there before the slot is changed and never taken away: other threads may be inside CreateMeshBuffer.
 static std::atomic<CreateBufferFunction> create_buffer = nullptr;
@@ -530,9 +701,12 @@ static HRESULT STDMETHODCALLTYPE CreateMeshBuffer(ID3D11Device* device, const D3
                                                   ID3D11Buffer** buffer) {
   const auto create = create_buffer.load(std::memory_order_acquire);
   if (desc != nullptr && mesh_device.load(std::memory_order_relaxed) != nullptr
-      && (desc->Usage == D3D11_USAGE_DEFAULT || desc->Usage == D3D11_USAGE_IMMUTABLE)
-      && (desc->BindFlags == D3D11_BIND_INDEX_BUFFER || desc->BindFlags == D3D11_BIND_VERTEX_BUFFER)) {
+      && (desc->BindFlags == D3D11_BIND_INDEX_BUFFER || desc->BindFlags == D3D11_BIND_VERTEX_BUFFER)
+      && (desc->Usage != D3D11_USAGE_DYNAMIC || (raw_vertices.load(std::memory_order_relaxed) && desc->BindFlags == D3D11_BIND_VERTEX_BUFFER))) {
     D3D11_BUFFER_DESC readable = *desc;
+    if (raw_vertices.load(std::memory_order_relaxed) && desc->BindFlags == D3D11_BIND_VERTEX_BUFFER && desc->MiscFlags == 0 && desc->ByteWidth % vertex_fetch::UNIT_BYTES == 0) {
+      readable.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    }
     readable.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
     if (const HRESULT result = create(device, &readable, data, buffer); SUCCEEDED(result)) return result;
   }
@@ -552,7 +726,9 @@ inline void UnhookMeshBuffers() {
 }
 
 // The buffers `device` (the driver's own, not ReShade's proxy) makes from now on; at the device's start, before the game loads.
-inline void HookMeshBuffers(ID3D11Device* device) {
+// `raw_vertices`: its vertex buffers for vertex_fetch.hpp too.
+inline void HookMeshBuffers(ID3D11Device* device, bool raw_vertices = false) {
+  internal::raw_vertices.store(raw_vertices, std::memory_order_relaxed);
   void** const address = *reinterpret_cast<void***>(device) + internal::CREATE_BUFFER_SLOT;
   if (internal::create_buffer_slot.installed_address != address) {
     UnhookMeshBuffers();

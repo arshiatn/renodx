@@ -7,13 +7,13 @@
 # -NoMutants: skip the constant mutants' report. -Dump <part of a name>: that shader's worst texels. -Architecture: the
 # test exe's (x86: the 32-bit games' add-ons' architecture).
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
-# -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock: at 4K it takes hours. -NoLock: the caller holds the GPU lock.
+# -NoLock: the caller holds the GPU lock.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64',
       [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
       [string]$Divinity1 = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity1\census\cso'),
       [string]$Divinity2 = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity2\shader_dump\dxbc'),
       [string]$Games = '', [string]$Fxc = '', [string]$OutDir = '', [switch]$NoMutants, [string]$Dump = '',
-      [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+      [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -158,21 +158,36 @@ $table = [ordered]@{
   # DOF, auto exposure: tests 2, 3, 6, 7 or none).
   'WH3'         = @{ Folder = 'twwarhammer3'; Dump = 'dump_shader_twwarhammer3_pack\cso'; Shaders = '^(t|bloom|lensflare|lensblood|battlefog|indicator|sharpening|vignette)\d+_'
                      NoGamma = '^sharpening\d+_'; FrameGamma = '2'; Modes = '0,1,2,3,4' }
+  # Warhammer III's sky and depth of field with their own inputs (fix round 12-22): sky00 with the sun colour's scale at 1 / 7.61524207e-05
+  # (g_cubemap_sun_colour_scale: at noise the whole output is under 1e-4, its control not caught); the depth of field's compute passes at
+  # Depth of Field 1 (their images are floats): dofcoc00 with inv_projection the identity (the view depth = the raw depth), a tilt shift of a
+  # tenth of the depth's range (g_dof_tilt_shift_angles, in pixels x half the picture), both depth buffers and the far cut-off on and
+  # Shogun2CS's focal info, the heat haze under a pixel (more reads past the picture's edge: 0 in the game, the edge's texel here, on purpose); doffocus00 with eight focus points, a cross of five pixels, no reset and no average with the frame before (every
+  # group of the test's full-screen dispatch writes the one focal info).
+  'WH3PS'       = @{ Folder = 'twwarhammer3'; Dump = 'dump_shader_twwarhammer3_pack\cso'; Shaders = '^(sky00|dofcoc00|doffocus00|dof00|dofbg00)_'; Target = 'float'
+                     Settings = 'dof=1'
+                     Registers = @{ '^sky00_' = 'cb_environment[5]=13131.5'
+                                    '^dofcoc00_' = 'camera[26]=1,0,0,0;camera[27]=0,1,0,0;camera[28]=0,0,1,0;camera[29]=0,0,0,1;Depth_of_field_cb[3]=0.0002,0.0003,u8;Depth_of_field_cb[36]=0.1,u0,0.02,u1;Depth_of_field_cb[37]=u1'
+                                    '^doffocus00_' = 'Depth_of_field_cb[3]=0,0,u8;Depth_of_field_cb[35]=0,0,u5,1;Depth_of_field_cb[36]=1.5,u0,0.02,u1' }
+                     Textures = @{ '^dofcoc00_' = 't_distortion_srv=0.9;t_focal_depth=0.5,0.25,0.35,0.15,0.6,0.85' } }
   # Troy and Pharaoh: their tone mappers, bloom and flares, and the other replaced screen passes that pass here with their
   # control caught (fix round 2026-11-16: tools/tw/troy/vanilla_exact_tp_1116.txt; Troy fxaa00 and menuvideo01 since tw2_ 11-16:
   # the decompile's (int) casts on fxaa00's end-of-edge mask, menuvideo01's sRGB decode the game doesn't do; menuvideo01 without
   # the Gamma Correction check, as menuvideo00: its control isn't caught in Rendering Mode SDR). Left out, each with
-  # its reason there: Pharaoh highlightindicator00 / 03 (their stock 10x overbright saturated and its division by 0 made safe, on purpose);
+  # its reason there:
   # the UI, cinematics and fire02 (their control not caught: outputs the inputs here don't move); sharpening, chromatic
   # aberration, menuvideo00, Troy's ui03 and photo02 / 04 (the Gamma Correction check, made for the tone mappers, on a pass
   # that takes the tone mapper's output); compute shaders (autoexposure00); passes with their own WARP tests (fog, AO, SSR).
   # Pharaoh's DOF composite (dof00 / 01, R-210): a pixel shader that reads the frame from a RWTexture2D and writes it back
   # (tests.cpp: the texture's copy is the draw's output).
+  # PharaohLight: its unit indicators, drawn into the light buffer before the tone mapper.
   'Troy'        = @{ Folder = 'twtroy'; Dump = 'dump_shader_twtroy_pack\cso'; FrameGamma = '2'; Modes = '0,1,2,3,4'
                      Shaders = '^(t|bloom|lensflare|chromatic|godrays|vignette|skydome|markershighlight|fxaa)\d+_|^(photo0[13]|menuvideo01)_'
                      NoGamma = '^menuvideo01_' }
   'Pharaoh'     = @{ Folder = 'twpharaohdynasties'; Dump = 'dump_shader_twpharaohdynasties_pack\cso'; FrameGamma = '2'; Modes = '0,1,2,3,4'
-                     Shaders = '^(t|bloom|lensflare|lensblood|godrays|vignette|skydome)\d+_|^(fire0[01]|highlightindicator0[12]|photo0[1-4]|dof0[01])_' }
+                     Shaders = '^(t|bloom|lensflare|lensblood|godrays|vignette|skydome|fxaa)\d+_|^(fire0[01]|photo0[1-4]|dof0[01])_'
+                     StockBloom = '^(t0[1-4]|bloom0[01]|dof0[01])_' }
+  'PharaohLight' = @{ Folder = 'twpharaohdynasties'; Dump = 'dump_shader_twpharaohdynasties_pack\cso'; Shaders = '^highlightindicator\d+_'; Target = 'float' }
   # Rome Remastered (Feral's port, no names): the resolve (resolve.hlsli: screen size, luma off, brightness 1; gamma 2.2,
   # white scale, exposure, shadow boost; its falloff, the vignette's ellipse and power; its scale and strength; tint, LUT
   # strength), the bright pass (threshold, scale, cap; texel size; its source is a 0 - 1 mask here: no names), the flare
@@ -347,11 +362,7 @@ if ($NoMutants) { $arguments += '--no-mutants' }
 if ($Dump) { $arguments += @('--dump', $Dump) }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -365,5 +376,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Vanilla-exact test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

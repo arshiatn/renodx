@@ -68,7 +68,7 @@ $mutants = @(
   @('cameraJitterPrev_y', 'first ? jitter[1] : last_jitter_[1]', 'jitter[1]'),
   @('matrices', '0.f, y_scale, 0.f, 0.f,', '0.f, x_scale, 0.f, 0.f,'),
   @('matricesPrev', '(first ? view_to_clip : last_view_to_clip_).data()', 'view_to_clip.data()'),
-  @('matricesPrev', '(first ? world_to_view : last_world_to_view_).data()', 'world_to_view.data()'),
+  @('matricesPrev', 'first ? world_to_view : last_world_to_view_;', 'world_to_view;'),
   @('common.motionVectorScale', '1.f / static_cast<float>(std::max(width, 1u))', '1.f'),
   @('common.motionVectorScale', 'common.motionVectorScale[2] = 0.f;', 'common.motionVectorScale[2] = 1.f;'),
   @('common.isMotionVectorInWorldSpace', 'common.isMotionVectorInWorldSpace = !screen_space;', 'common.isMotionVectorInWorldSpace = true;'),
@@ -154,7 +154,7 @@ $mutants = @(
   @('common.motionVectorBias', 'common.frameIndex = frame_index_;', 'common.frameIndex = frame_index_; common.motionVectorBias[0] = 0.01f;'),
   @('common.timeDeltaBetweenFrames', "common.timeDeltaBetweenFrames = fixed_frame_ms;`n    if", "common.timeDeltaBetweenFrames = 16.f;`n    if"),
   @('common.disocclusionThresholdAlternate', 'common.disocclusionThresholdAlternate = 0.1f;', ''),
-  @('first.worldToViewMatrixPrev', '(first ? world_to_view : last_world_to_view_).data()', 'last_world_to_view_.data()'),
+  @('first.worldToViewMatrixPrev', 'first ? world_to_view : last_world_to_view_;', 'last_world_to_view_;'),
   @('first.viewToClipMatrixPrev', '(first ? view_to_clip : last_view_to_clip_).data()', 'last_view_to_clip_.data()'),
   @('first.cameraJitterPrev', 'first ? jitter[0] : last_jitter_[0]', 'last_jitter_[0]'),
   @('first.rectSizePrev', 'first ? width : last_width_)', 'last_width_)'),
@@ -165,6 +165,12 @@ $mutants = @(
   @('restored_since', 'frames_since_reset_ = std::max(kept.frame_index, 1u) - 1;', 'frames_since_reset_ = 0;'),
   @('restored.worldToViewMatrixPrev', 'last_world_to_view_ = kept.last_world_to_view;', ''),
   @('restored.frameIndex', 'frame_index_ = kept.frame_index;', 'frame_index_ = kept.frame_index + 1;'),
+  @('restored.worldToViewMatrixPrev', 'last_eye_ = kept.last_eye;', ''),
+  # The eye's.
+  @('eyed.matricesPrev', 'eye != last_eye_', 'false'),
+  @('eyed.matricesPrev', 'double{eye[axis]} - double{last_eye_[axis]}', 'double{last_eye_[axis]} - double{eye[axis]}'),
+  @('J2e', '(x_shear * 0.5f) + drawn_jitter[0]', '(x_shear * 0.5f) + 0.f'),
+  @('J2e', '(x_shear * 0.5f) + drawn_jitter[0]', '(x_shear * 0.5f) - drawn_jitter[0]'),
   # The pair's (R-2412).
   @('resampled.maxAccumulatedFrameNum', '(0.334f * fps)', '(NRD_ACCUMULATION_SECONDS * fps)'),  # NRD-Sample's history
   @('resampled.maxAccumulatedFrameNum', '+ 0.5f), 40u)', '+ 0.5f), 63u)'),

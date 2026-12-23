@@ -34,7 +34,6 @@
 #include "../talesofarise_dlss/upscaling.hpp"
 #include "./contact_shadows.hpp"
 #include "./sun_light.hpp"
-#include "./view_matrix.hpp"
 
 // Ray tracing (Experimental): Expeditions: Rome's scene through the Total War helper (twattila/rt_core.hpp;
 // renodx-tw-dlaa64.exe next to the addon, its own D3D12 device with DXR), in metres (Unreal's centimetres / 100).
@@ -68,6 +67,8 @@ using Microsoft::WRL::ComPtr;
 constexpr std::array<uint32_t, 4> REFLECTION_SHADERS = {0x4CCD02E0, 0xE36ED33E, 0x6C3D599C, 0xE2036976};
 
 namespace internal {
+
+constexpr double CENTIMETRES = 100.0;
 
 // Unreal 4.23's View: WorldToClip (rows 4-7), TranslatedWorldToView (12-14), ViewToClip without jitter (32-33),
 // WorldCameraOrigin (63), the scale the light pass's output takes (129.y: the
@@ -233,16 +234,16 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   if (!twattila::rt_scene::SceneCoverage(native, shader)) return false;
   // Masks at a tiled UV leave a quarter of the opacity atlas to the plain ones (soldiers' clothing, leaves), as rt_core's cut-out
   // units do: a masked mesh without a slice is out of the rays, without any sun shadow. One view of the camp has 160 masks.
-  if (shader->uv_scale_slot != twattila::rt_scene::NO_UV_SCALE) {
+  if (shader->mask_transform != nullptr) {
     ComPtr<ID3D11ShaderResourceView> mask;
     ComPtr<ID3D11Resource> mask_texture;
-    native->PSGetShaderResources(0, 1, mask.GetAddressOf());
+    native->PSGetShaderResources(shader->mask_slot, 1, mask.GetAddressOf());
     if (mask) {
       mask->GetResource(mask_texture.GetAddressOf());
     }
     auto& runtime = twattila::rt_scene::internal::runtime;
     const std::shared_lock lock(runtime.mutex);
-    if (runtime.atlas_slices.size() >= twattila::dlaa_bridge::RT_ATLAS_SLICES / 4 * 3 && !runtime.atlas_slices.contains(mask_texture.Get())) return false;
+    if (runtime.atlas_slices.size() >= twattila::dlaa_bridge::RT_ATLAS_SLICES / 4 * 3 && !runtime.atlas_slices.contains(twattila::rt_scene::internal::AtlasKey(mask_texture.Get(), shader->mask_channel, shader->mask_limit))) return false;
   }
   // Skinned: bone indices, or a vertex buffer compute writes (the skin cache).
   ComPtr<ID3D11Buffer> vertices;
@@ -363,7 +364,7 @@ inline UINT ReadView(ID3D11Buffer* buffer, UINT first, UINT count, std::array<st
 // G-buffer A - C, the trace from the scene depth (`inputs`: the depth, then A - C); false: not traced.
 inline bool TraceScene(ID3D11DeviceContext1* context, std::span<const std::array<float, 4>> view, const Sun& sun,
                        const std::array<ID3D11ShaderResourceView*, 4>& inputs, const twattila::rt_scene::Settings& settings, uint64_t frame) {
-  const std::array<float, 16> view_projection = ViewProjectionInMetres(view.subspan<VIEW_WORLD_TO_CLIP, 4>());
+  const std::array<float, 16> view_projection = talesofarise::dlss::ViewProjectionInMetres(view.subspan<VIEW_WORLD_TO_CLIP, 4>());
   const auto& origin = view[VIEW_WORLD_CAMERA_ORIGIN];
   const twattila::rt_scene::Camera camera = {
       .view_projection = view_projection,
@@ -862,8 +863,8 @@ inline const twattila::rt_scene::Host HOST = {
     .capture_camera = [](ID3D11DeviceContext*, twattila::rt_scene::Camera*) { return true; },
     .scene_draw = internal::SceneDraw,
     // The masked prepass shaders that dither (134 of the packs' 290 at a plain UV, 457 of 465 at a tiled one) discard where
-    // alpha + dither / 6 - 0.5 < 0.3333, the dither 0 to 5 over a few frames: half covered at this alpha, its mean. The others cut
-    // at 0.3333 itself; the rays have one cut-off a game. Masks at a tiled UV are in the scene.
+    // alpha + dither / 6 - 0.5 < 0.3333, the dither 0 to 5 over a few frames: half covered at this alpha, its mean. The others'
+    // own cut-off is read from their code (SceneShader::mask_limit). Masks at a tiled UV are in the scene.
     .leaf_cutoff = 0.4167f,
     .mask_uv_scales = true,
     .skinned_code = internal::Skinned,

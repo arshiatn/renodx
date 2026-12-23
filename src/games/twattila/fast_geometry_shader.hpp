@@ -41,14 +41,14 @@
 // The triangle's number behind the soldiers' draws from NVIDIA's fast geometry shader (R-2397): whether this PC's card may use it. A wrong one can
 // crash the graphics driver, and NVIDIA's function answers "made" for one that does. So, from cheap to sure: NVIDIA's card, NVIDIA's support query, the
 // mark on disk, the finished bytes read back (dxbc::IsFastGeometryShader), then every shader drawn once into a private target and compared with
-// SV_PrimitiveID, and what the whole one hands on (colours, coordinates) with the draw without a geometry shader. Until all of them are right, and for
-// good after one wrong pixel, the draws use the add-on's own vertex number.
+// SV_PrimitiveID, and what the whole one hands on (colours, coordinates) with the draw without a geometry shader. Until all of them are right
+// and where one is wrong or can't be had, for good (Gone), the pixel shader reads SV_PrimitiveID.
 //
 // The mark, renodx-soldier-numbers.txt beside the game's exe, keeps a crash from coming back at every start: the shaders being tried stand in it, on the
 // disk, before the driver is given the first of them, and only a clean end, or 600 frames of soldiers, takes them out. A start that finds some there locks them.
 // SoldierNumber=nvidia lifts a lock once; left in the file it lifts no second one.
 // Its known fault, accepted: a foreign crash, a kill, or an end on another thread than the frame's in the first 600 soldier frames locks out a good card
-// until the next driver (or the key). The add-on's own number is right all the same and costs 0.83 x the draw.
+// until the next driver (or the key). SV_PrimitiveID is right all the same and costs 2.7 x the draw.
 //
 // Every function belongs to the frame's thread, but Ask and NoteDeviceLoss (any thread).
 namespace twattila::fast_geometry_shader {
@@ -531,28 +531,28 @@ inline uint64_t Hash(std::span<const uint8_t> code) {
   return hash;
 }
 
-// The add-on's number for the rest of this device.
+// SV_PrimitiveID for the rest of this device.
 inline void Stop(std::string_view reason) {
   if (state.phase == Phase::STOPPED) return;
   state.phase = Phase::STOPPED;
   state.stopped_by = reason;
   state.work.reset();
   state.check = {};
-  renodx::utils::log::i("[Total War] The soldiers' triangle numbers: our vertex number, not NVIDIA's fast geometry shader (", state.stopped_by, ").");
+  renodx::utils::log::i("[Total War] The soldiers' triangle numbers: SV_PrimitiveID, not NVIDIA's fast geometry shader (", state.stopped_by, ").");
 }
 
 }  // namespace internal
 
-// The form in use, for the log: NVIDIA's with its function, the shaders checked, the driver, or ours with the reason.
+// The form in use, for the log: NVIDIA's with its function, the shaders checked, the driver, or another with the reason.
 inline std::string Name() {
   const internal::State& state = internal::state;
-  if (state.device == nullptr) return "our vertex number (NVIDIA's fast geometry shader not asked)";
-  if (state.phase == internal::Phase::STOPPED) return std::format("our vertex number ({})", state.stopped_by);
-  if (state.checked == 0) return "our vertex number (NVIDIA's fast geometry shader is being checked)";
+  if (state.device == nullptr) return "SV_PrimitiveID (NVIDIA's fast geometry shader not asked)";
+  if (state.phase == internal::Phase::STOPPED) return std::format("SV_PrimitiveID ({})", state.stopped_by);
+  if (state.checked == 0) return "SV_PrimitiveID (none of NVIDIA's fast geometry shaders is checked)";
   return std::format("NVIDIA's fast geometry shader ({}, form {}, {} shaders checked, driver {})", FUNCTION_NAME, FORM_NUMBER, state.checked, state.card.driver);
 }
 
-// Wrong numbers (the live check's word, or the self-check's): ours from now on, and at every later start on this driver.
+// Wrong numbers (the live check's word, or the self-check's): SV_PrimitiveID from now on, and at every later start on this driver.
 inline void Refuse(std::string_view reason) {
   if (internal::state.device == nullptr || internal::state.phase == internal::Phase::STOPPED) return;
   internal::LockAll(&internal::mark);
@@ -587,7 +587,7 @@ inline uint32_t Ask(std::span<const uint8_t> vertex_shader) {
   return number;
 }
 
-// NVIDIA's geometry shader for a soldier draw's pattern (Ask), asked at EVERY draw that would use it: an answer counts as drawn. Null: our vertex number (not
+// NVIDIA's geometry shader for a soldier draw's pattern (Ask), asked at EVERY draw that would use it: an answer counts as drawn. Null: SV_PrimitiveID (not
 // checked yet, locked, refused, or its mark is not on the disk yet).
 inline ID3D11GeometryShader* Find(uint32_t pattern_number) {
   internal::State& state = internal::state;
@@ -605,6 +605,15 @@ inline ID3D11GeometryShader* Find(uint32_t pattern_number) {
   pattern->drawn = true;
   internal::last_draw_frame.store(internal::frame.load(std::memory_order_relaxed));
   return pattern->shader.Get();
+}
+
+// Whether Find has no answer for this pattern any more on this device: none fits, it is locked or was refused, or all are stopped.
+inline bool Gone(uint32_t pattern_number) {
+  const internal::State& state = internal::state;
+  if (pattern_number == 0 || state.phase == internal::Phase::STOPPED) return true;
+  if (pattern_number > state.pattern_of.size()) return false;
+  const uint32_t at = state.pattern_of[pattern_number - 1];
+  return at < state.round_begin && !state.patterns[at].checked;  // its round is over
 }
 
 // This frame drew soldiers.

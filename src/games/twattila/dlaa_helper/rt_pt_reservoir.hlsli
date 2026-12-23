@@ -1,0 +1,198 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// RTXDI-Library 3.2's path reservoir whose reconnection point is a triangle of its body (R-2735; rt_body_place.hlsli). The library's
+// file is included as it is (NVIDIA RTX SDKs License; build\downloads; not part of this file): its type takes three members more
+// where it names maxM, and the functions that have to know the body come under other names; below stand their forms with it, each
+// over the library's own. The 64 bytes stay.
+// This software contains source code provided by NVIDIA Corporation.
+// Falcor's reservoir (the ReSTIR PT paper's code) keeps the hit and the light ARRIVING at it with its direction:
+// Source\Modules\ReSTIRPathTracing\PathReservoir.slang:254-297, :309-338, :580; its place, normal and lobe are taken anew by every
+// reader (Shift.slang:288, :307-385). The changed area of its triangle: Reservoir Splatting 2025 (the Jacobian's area ratio).
+//   word        a place in the world (the library's)   a triangle of a body
+//   Data2.w     bits 5, 6: 0                           bit 5; bit 6: the normal is turned against the corners' order
+//   Data0.xyz   the place                              the body's number, the triangle in its mesh, the barycentrics
+//   Data1.x     the normal                             the arriving light's direction, octahedral
+//   Data1.z     distance^2 / cosine                    the same / the triangle's area
+#ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_RESERVOIR_HLSLI_
+#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_RESERVOIR_HLSLI_
+
+#if defined(RTXDI_PT_RESERVOIR_HLSLI)
+#error "RTXDI's PT\Reservoir.hlsli comes in through rt_pt_reservoir.hlsli"
+#endif
+
+// body: {number, triangle, barycentrics, PT_BODY_*}; 0: a place in the world. arriving: the light's direction at the point, as
+// stored: never decoded and encoded again. body_area: the triangle's in the world, today's.
+#define maxM \
+  maxM = 0xffff; uint4 body; uint arriving; float body_area; static const uint maxM_again
+#define RTXDI_InternalSimplePTResample PtLibraryResample
+#define RTXDI_CombinePTReservoirs      PtLibraryCombine
+#define RTXDI_MakePTReservoir          PtLibraryMakeReservoir
+#define RTXDI_PackPTReservoir          PtLibraryPackReservoir
+#define RTXDI_UnpackPTReservoir        PtLibraryUnpackReservoir
+#define RTXDI_StorePTReservoir         PtLibraryStoreReservoir
+#define RTXDI_LoadPTReservoir          PtLibraryLoadReservoir
+#include "Rtxdi/PT/Reservoir.hlsli"
+#undef maxM
+#undef RTXDI_InternalSimplePTResample
+#undef RTXDI_CombinePTReservoirs
+#undef RTXDI_MakePTReservoir
+#undef RTXDI_PackPTReservoir
+#undef RTXDI_UnpackPTReservoir
+#undef RTXDI_StorePTReservoir
+#undef RTXDI_LoadPTReservoir
+
+bool RTXDI_InternalSimplePTResample(inout RTXDI_PTReservoir reservoir, const RTXDI_PTReservoir added, float random, float3 target, float normalization, float samples) {
+  const bool taken = PtLibraryResample(reservoir, added, random, target, normalization, samples);
+  if (taken) {
+    reservoir.body = added.body;
+    reservoir.arriving = added.arriving;
+    reservoir.body_area = added.body_area;
+    pt_chosen_body = added.body.w;
+  }
+  return taken;
+}
+bool RTXDI_CombinePTReservoirs(inout RTXDI_PTReservoir reservoir, RTXDI_PTReservoir added, float random, float3 target) {
+  return RTXDI_InternalSimplePTResample(reservoir, added, random, target, added.weightSum * added.M, added.M);
+}
+
+// Where the point ends the path (rcVertexLength == pathLength) it is the sky or a numbered light, never a body.
+RTXDI_PTReservoir RTXDI_MakePTReservoir(const float3 target, const uint seed, const uint index, const uint rc_vertex_length, const uint path_length,
+                                        const float partial_jacobian, const float rc_wi_pdf, const float3 position, const float3 normal, const float3 radiance,
+                                        const float pdf) {
+  RTXDI_PTReservoir reservoir = PtLibraryMakeReservoir(target, seed, index, rc_vertex_length, path_length, partial_jacobian, rc_wi_pdf, position, normal, radiance, pdf);
+#if defined(MUTANT_BODY_OF_THE_SKY)
+  if (rc_vertex_length <= path_length && pt_named_body.w != 0u) {  // tests only: the sky's point keeps the number of the surface its ray left
+#else
+  if (rc_vertex_length < path_length && pt_named_body.w != 0u) {
+#endif
+    float3 place;
+    float3 face;
+    uint record;
+    if (BodyPlace(pt_named_body.xyz, (pt_named_body.w & PT_BODY_BACK) != 0u, place, face, reservoir.body_area, record)) {
+      reservoir.body = pt_named_body;
+      reservoir.arriving = pt_named_arriving;
+      reservoir.rcWiPdf = pt_named_share;
+    }
+  }
+  return reservoir;
+}
+
+RTXDI_PackedPTReservoir RTXDI_PackPTReservoir(RTXDI_PTReservoir reservoir) {
+  RTXDI_PackedPTReservoir packed = PtLibraryPackReservoir(reservoir);
+  if (reservoir.body.w != 0u) {
+    packed.Data0.xyz = reservoir.body.xyz;
+    packed.Data1.x = reservoir.arriving;
+    packed.Data1.y &= 0xFFFF0000u;
+    packed.Data1.z = asuint(reservoir.partialJacobian / reservoir.body_area);
+    packed.Data2.w |= (reservoir.body.w & (PT_BODY_MOVES | PT_BODY_BACK)) << 5;
+  }
+  return packed;
+}
+
+// A point whose body is gone: no light and no way there, but its pixel's paths still count (Falcor adds M whatever the move
+// gave: PathReservoir.slang:456-459).
+void PtLoseBody(inout RTXDI_PTReservoir reservoir) {
+  reservoir.translatedWorldPosition = 0.f;
+  reservoir.worldNormal = float3(0.f, 1.f, 0.f);
+  reservoir.weightSum = 0.f;
+  reservoir.radiance = 0.f;
+  reservoir.rcVertexLength = 0u;
+  reservoir.pathLength = 0u;
+  reservoir.body = 0u;
+#if defined(MUTANT_BODY_GONE_M_0)
+  reservoir.M = 0.f;  // tests only
+#endif
+}
+
+RTXDI_PTReservoir RTXDI_UnpackPTReservoir(const RTXDI_PackedPTReservoir packed) {
+  RTXDI_PTReservoir reservoir = PtLibraryUnpackReservoir(packed);
+  reservoir.body.w = (packed.Data2.w >> 5) & (PT_BODY_MOVES | PT_BODY_BACK);
+  if (reservoir.body.w == 0u) return reservoir;
+  reservoir.body.xyz = packed.Data0.xyz;
+  reservoir.arriving = packed.Data1.x;
+  uint record;
+  if (!BodyPlace(reservoir.body.xyz, (reservoir.body.w & PT_BODY_BACK) != 0u, reservoir.translatedWorldPosition, reservoir.worldNormal, reservoir.body_area, record)) {
+    PtLoseBody(reservoir);
+    return reservoir;
+  }
+#if defined(MUTANT_BODY_NO_AREA)
+  reservoir.body_area = 1.f;  // tests only
+#endif
+  reservoir.partialJacobian *= reservoir.body_area;
+#if !defined(MUTANT_BODY_LIGHT_LEAVING)
+  // The point's response to the light that arrives, today's over the kept one (Falcor's f_k for a Lambert surface, whose colour
+  // does not turn). Only where it differs, so that a second reader of the same frame changes no bit.
+  RAB_Surface surface = RAB_EmptySurface();
+  surface.normal = reservoir.worldNormal;
+  surface.transmittance = SurfaceTransmittance(records[record].z >> 16);
+  precise const float share = RAB_SurfaceEvaluateBrdfPdf(surface, OctahedralDecode(reservoir.arriving));
+  if (share != reservoir.rcWiPdf) {
+    reservoir.radiance *= (reservoir.rcWiPdf > 0.f) ? share / reservoir.rcWiPdf : 0.f;
+#if !defined(MUTANT_BODY_SHARE_KEPT)
+    reservoir.rcWiPdf = share;
+#endif
+  }
+#endif
+  return reservoir;
+}
+
+void RTXDI_StorePTReservoir(const RTXDI_PTReservoir reservoir, RTXDI_ReservoirBufferParameters parameters, uint2 pixel, uint slot) {
+  RTXDI_StorePackedPTReservoir(RTXDI_PackPTReservoir(reservoir), parameters, pixel, slot);
+}
+
+RTXDI_PTReservoir RTXDI_LoadPTReservoir(RTXDI_ReservoirBufferParameters parameters, uint2 pixel, uint slot) {
+  RTXDI_PackedPTReservoir packed = RTXDI_LoadPackedPTReservoir(parameters, pixel, slot);
+#if defined(PT_LAST_NUMBERS)
+  // The temporal pass: last frame's paths come with last frame's numbers; of this frame's new ones it asks whether last frame
+  // could have made them.
+  const bool on_body = ((packed.Data2.w >> 5) & PT_BODY_MOVES) != 0u;
+  if (on_body && slot == g_Const.restirPT.bufferIndices.temporalResamplingInputBufferIndex) {
+#if defined(MUTANT_BODY_NO_HISTORY)
+    const uint now = BODY_NONE;  // tests only
+#else
+    const uint now = BodyNow(packed.Data0.x);
+#endif
+    if (now == BODY_NONE) {
+      // Bits 5 and 6 go: no body is looked up.
+      packed.Data2.w &= ~((PT_BODY_MOVES | PT_BODY_BACK) << 5);
+      RTXDI_PTReservoir lost = RTXDI_UnpackPTReservoir(packed);
+      PtLoseBody(lost);
+      return lost;
+    }
+    packed.Data0.x = now;
+  }
+#endif
+  RTXDI_PTReservoir reservoir = RTXDI_UnpackPTReservoir(packed);
+#if defined(PT_LAST_NUMBERS) && !defined(MUTANT_BODY_NEW_IGNORED)
+  if (reservoir.body.w != 0u && slot == g_Const.restirPT.bufferIndices.initialPathTracerOutputBufferIndex) {
+    const uint last = BodyLast(reservoir.body.x);
+    if (last != BODY_STILL && (last == BODY_NONE || BodyNow(last) != reservoir.body.x)) reservoir.body.w |= PT_BODY_NEW;
+  }
+#endif
+#if defined(PT_LAST_NUMBERS) && defined(CONTROL_LIGHT_ANEW)
+  // tests only: a kept path that ends at the sky or the sun, straight from its kept point: whether that way is still open.
+  if (reservoir.body.w != 0u && reservoir.pathLength == reservoir.rcVertexLength + 1u && slot == g_Const.restirPT.bufferIndices.temporalResamplingInputBufferIndex) {
+    const float3 direction = OctahedralDecode(reservoir.arriving);
+    const float3 leaving = (dot(reservoir.worldNormal, direction) >= 0.f) ? reservoir.worldNormal : -reservoir.worldNormal;
+    if (SURFACE_OCCLUDED(LeavingOrigin(EyePlace(reservoir.translatedWorldPosition), leaving, 64.f), direction, PT_REACH)) reservoir.radiance = 0.f;
+  }
+#endif
+#if defined(PT_LAST_NUMBERS) && (defined(MUTANT_BODY_JACOBIAN_1) || defined(MUTANT_BODY_JACOBIAN_TURNED))
+  // tests only: the move's factor 1, or upside down, where the point is joined to the pixel's own surface.
+  if (reservoir.body.w != 0u && reservoir.rcVertexLength == 2u && slot == g_Const.restirPT.bufferIndices.temporalResamplingInputBufferIndex) {
+    const float3 way = GlobalPlace(pt_today.position) - reservoir.translatedWorldPosition;
+    const float today = saturate(dot(reservoir.worldNormal, normalize(way))) / dot(way, way);
+#if defined(MUTANT_BODY_JACOBIAN_1)
+    reservoir.partialJacobian = 1.f / today;
+#else
+    reservoir.partialJacobian = 1.f / (today * today * reservoir.partialJacobian);
+#endif
+  }
+#endif
+  return reservoir;
+}
+
+#endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_RESERVOIR_HLSLI_

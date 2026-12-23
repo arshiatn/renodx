@@ -4,12 +4,13 @@
  */
 
 // ReSTIR GI in RTXDI's own form (R-2377): the bridge between RTXDI-Library's GI passes and the Light Bounce's texels, for
-// rt_gi_temporal, rt_gi_spatial and rt_gi_final. The passes and their settings are RTXPT 1.9.0's [REF Rtxpt\RTXDI\
-// GITemporalResampling.hlsl, GISpatialResampling.hlsl, GIFinalShading.hlsl, RtxdiApplicationSettings.cpp:80-112]:
+// rt_gi_temporal, rt_gi_spatial and rt_gi_final. The passes and their settings are RTXPT 1.9.0's, but for the bright spots (RTX
+// Remix's filter in rt_gi_final) [REF Rtxpt\RTXDI\GITemporalResampling.hlsl, GISpatialResampling.hlsl, GIFinalShading.hlsl,
+// RtxdiApplicationSettings.cpp:80-112]:
 //   paths (rt_path.hlsli PathTraceTexel, GI_RTXDI) -> each texel's initial sample (reuse_samples / reuse_data, set 1 - REUSE_SET)
-//   temporal -> array 0 (with last frame's array 1; the boiling filter), and Reflection Reuse's reservoirs (set REUSE_SET)
+//   temporal -> array 0 (with last frame's array 1), and Reflection Reuse's reservoirs (set REUSE_SET)
 //   spatial  -> array 1 (next frame's history)
-//   final    -> the bounce: a visibility ray, the initial sample back in by MIS
+//   final    -> the bounce: a visibility ray, the bright spots' filter, the initial sample back in by MIS
 // The other picks of the ReSTIR rows run rt_path.hlsli's fused reuse as before. NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs
 // License), included unmodified. This software contains source code provided by NVIDIA Corporation.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_GI_BRIDGE_HLSLI_
@@ -46,7 +47,7 @@ cbuffer GiPass : register(b2) {
   RTXDI_GISpatialResamplingParameters gi_spatial;  // samplingRadius in bounce texels
   uint gi_block_row_pitch;
   uint gi_array_pitch;
-  float gi_boil_strength;  // 0: no boiling filter
+  float gi_boil_strength;  // on the bounce's reservoirs; 0: none (the player's; tests alone bring RTXPT's)
   uint gi_roles;           // rt_reuse_bits.h GI_*; the neighbour offsets' mask from bit 16
 };
 #define GI_ARRAY(role) (((gi_roles & (role)) != 0u) ? 1u : 0u)
@@ -66,7 +67,8 @@ struct RAB_Surface {
   float3 albedo;  // diffuse
   float specular;  // the specular albedo's luminance
 #if defined(GI_BIAS_RAYTRACED)
-  bool moved;  // GiMoved; this frame's surface alone
+  bool moved;  // SurfaceMoved; this frame's surface alone
+  float4 place;  // where last frame showed it (its distance in w); last frame's surface alone
 #endif
 };
 typedef RAB_Surface RAB_Material;
@@ -84,7 +86,7 @@ float RAB_GetSurfaceLinearDepth(RAB_Surface surface) {
   return surface.depth;
 }
 float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) {
-  return surface.position;
+  return GlobalPlace(surface.position);  // the reservoirs' frame
 }
 RAB_Material RAB_GetMaterial(RAB_Surface surface) {
   return surface;
@@ -114,7 +116,12 @@ RAB_Surface GiSurface(float4 start, uint2 packed, bool previous) {
 RAB_Surface RAB_GetGBufferSurface(int2 texel, bool previous) {
   if (any(texel < 0) || any(texel >= int2(bounce_width, bounce_height))) return RAB_EmptySurface();
   const uint set = previous ? 1u - REUSE_SET : REUSE_SET;
-  return GiSurface(surface_origins[set][texel], gi_surfaces[set][texel], previous);
+  const float4 start = surface_origins[set][texel];
+  RAB_Surface surface = GiSurface(previous ? MovedPlace(start, history_step) : start, gi_surfaces[set][texel], previous);
+#if defined(GI_BIAS_RAYTRACED)
+  if (previous) surface.place = KeptPosition(min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u));
+#endif
+  return surface;
 }
 
 int2 RAB_ClampSamplePositionIntoView(int2 texel, bool previous) {
@@ -156,16 +163,18 @@ float3 GiLightAt(RAB_Surface surface, float3 light, float sample_distance) {
 // (test/tw_rt_gi part 2: 6 % of the light lost under a 3 km ceiling).
 static const float GI_VISIBILITY_END = 0.02f;
 
-// Whether the light of a sample reaches a surface: as the paths that found it, no surface before it, for the sky no surface within
-// reach and no grass beside the start.
-bool GiSampleVisible(RAB_Surface surface, float3 sample_position) {
-  const float3 to_sample = sample_position - surface.position;
-  const float sample_distance = length(to_sample);
-  const float3 direction = to_sample / sample_distance;
+// Whether the light of a sample `sample_distance` away reaches a surface: as the paths that found it, no surface before it, for the
+// sky no surface within reach and no grass beside the start.
+bool GiSampleVisible(RAB_Surface surface, float3 direction, float sample_distance) {
   if (GiSampleIsSky(sample_distance)) {
     return !SURFACE_OCCLUDED(surface.position, direction, FirstRange()) && FirstSkyOpen(surface.position, direction, FirstRange());
   }
   return !SURFACE_OCCLUDED(surface.position, direction, max(0.f, sample_distance - GI_VISIBILITY_END));
+}
+bool GiSampleVisible(RAB_Surface surface, float3 sample_position) {
+  const float3 to_sample = EyePlace(sample_position) - surface.position;
+  const float sample_distance = length(to_sample);
+  return GiSampleVisible(surface, to_sample / sample_distance, sample_distance);
 }
 #if defined(GI_BIAS_RAYTRACED)
 bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) {
@@ -176,16 +185,17 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) 
 // sets hasStaticObjectMotion, its GI pass, restir_gi_temporal_reuse.comp.slang, does not]: a still surface asks from last frame's
 // position, a moving one from this frame's, for at its last position its own body now blocks the ray (test/tw_rt_gi part 15). From
 // this frame's position for every surface (RTXPT's, RtxdiApplicationBridge.hlsli:814-819) a tenth of the light beside a plate stays
-// lost (part 14: 0.88 at its edge).
+// lost (part 14: 0.88 at its edge). Moved: across the view (SurfaceMoved, this pixel's), or gone from its place (SurfaceGone, the
+// history's own surface: a place just uncovered has not moved).
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface previous_surface, float3 sample_position) {
-  if (surface.moved) return GiSampleVisible(surface, sample_position);
+  if (surface.moved || SurfaceGone(previous_surface.place, previous_surface.position)) return GiSampleVisible(surface, sample_position);
   return GiSampleVisible(previous_surface, sample_position);
 }
 #endif
 
 // [REF RtxdiApplicationBridge.hlsli:797-803: the luminance of the reflected light.]
 float RAB_GetGISampleTargetPdfForSurface(float3 sample_position, float3 sample_radiance, RAB_Surface surface) {
-  const float3 to_sample = sample_position - surface.position;
+  const float3 to_sample = EyePlace(sample_position) - surface.position;
   const float sample_distance = length(to_sample);
   return max(0.f, Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightAt(surface, sample_radiance, sample_distance)));
 }
@@ -212,28 +222,8 @@ float3 GiMotion(uint2 texel, RAB_Surface surface) {
 }
 
 #if defined(GI_BIAS_RAYTRACED)
-// Whether the texel's surface moved by itself since last frame, what Remix has from its objects (hasStaticObjectMotion, the motion
-// vector in the world). [OURS: the test for it. No object is known here, and the shared motion has no depth yet (R-2381).] Across
-// the view: the shared motion is over a quarter texel off the camera's. Along it: where a still surface was on last frame's screen
-// (the four positions around that place blended) the scene lay off this surface's plane by over half the rays' offset, the way
-// from the surface to its rays' start. A place without last frame's surface counts as moved.
-bool GiMoved(uint2 texel, RAB_Surface surface) {
-  const uint2 pixel = min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
-  const float2 camera_motion = UnshearedScreen(surface.position, previous_view_projection) - UnshearedScreen(surface.position, view_projection);
-  if ((gi_roles & GI_OBJECT_MOTION) != 0u && any(abs(render_motion[pixel] - camera_motion) > 0.25f * (float)bounce_scale)) return true;
-  const float4 position = positions[pixel];
-  const float4 clip = ClipOf(position.xyz, previous_view_projection);
-  if (clip.w <= 0.f) return true;
-  const float2 place = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f;
-  const uint2 last = uint2(width, height) - 1u;
-  if (any(place < 0.f) || any(place > (float2)last)) return true;
-  const uint2 low = uint2(place);
-  const uint2 high = min(low + 1u, last);
-  const float2 part = frac(place);
-  const float3 above = lerp(previous_positions[uint3(low, previous_positions_slice)].xyz, previous_positions[uint3(high.x, low.y, previous_positions_slice)].xyz, part.x);
-  const float3 below = lerp(previous_positions[uint3(low.x, high.y, previous_positions_slice)].xyz, previous_positions[uint3(high, previous_positions_slice)].xyz, part.x);
-  return !(abs(dot(lerp(above, below, part.y) - position.xyz, surface.normal)) <= 0.5f * SurfaceOffset(position.w));
-}
+#define SURFACE_GAME_MOTION ((gi_roles & GI_OBJECT_MOTION) != 0u)
+#include "./rt_surface_moved.hlsli"
 #endif
 
 RTXDI_ReservoirBufferParameters GiReservoirParameters() {

@@ -27,7 +27,7 @@
 // turned farther from 1 than that (else the test does not see where the history lands). First run with it (12-22, both
 // seeds): right 1.006 and 1.004, none 0.14, turned -0.20; every bar holds.
 // tests.exe <folder of scene.cso, finish_sun.cso, finish_ambient.cso> <folder for the pictures>
-// On the graphics card only, never WARP.
+// On the graphics card.
 #include <windows.h>
 
 #include <d3d12.h>
@@ -211,7 +211,7 @@ std::vector<uint8_t> FileOf(const std::string& path) {
 
 bool Setup(const std::string& folder, Card* card) {
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
-  if (!adapter || tw_test::Warp()) return false;
+  if (!adapter) return false;
   ComPtr<ID3D12Debug> debug;
   if (GetEnvironmentVariableA("RENODX_TW_TEST_D3D12_DEBUG", nullptr, 0) != 0 && SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(debug.GetAddressOf())))) {
     debug->EnableDebugLayer();
@@ -445,9 +445,9 @@ bool RunArm(Card* card, View view, Arm arm, uint32_t seed, const std::vector<Tru
     const nrd::SigmaSettings sigma =
         twattila::dlaa_helper::NrdShadowSettings(FPS, {constants.toward_sun[0], constants.toward_sun[1], constants.toward_sun[2]});
     const nrd::ReblurSettings reblur = twattila::dlaa_helper::NrdOcclusionSettings(FPS, denoisers->ambient.FramesSinceReset(frame, arm == Arm::FRESH), 1.f, false);
-    if (!denoisers->sun.Run(card->list.Get(), 0, constants.now_rows.data(), named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, &sigma, card->motion.Get())) return false;
+    if (!denoisers->sun.Run(card->list.Get(), 0, constants.now_rows, {}, named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, &sigma, card->motion.Get())) return false;
     denoisers->sun.Finish(card->list.Get(), nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, {}, card->outputs[0].Get(), OUTPUT_FORMAT);
-    if (!denoisers->ambient.Run(card->list.Get(), 0, constants.now_rows.data(), named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, &reblur, card->motion.Get())) return false;
+    if (!denoisers->ambient.Run(card->list.Get(), 0, constants.now_rows, {}, named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, &reblur, card->motion.Get())) return false;
     denoisers->ambient.Finish(card->list.Get(), nrd::ResourceType::OUT_DIFF_HITDIST, nullptr, {}, card->outputs[1].Get(), OUTPUT_FORMAT);
     card->To(card->motion.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     constexpr uint64_t SECOND = uint64_t{OUTPUT_PITCH} * HEIGHT;

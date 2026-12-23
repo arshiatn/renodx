@@ -67,6 +67,11 @@ Texture2D<float4> s_fog_of_war_mask : register(t3);
 
 // 3Dmigoto declarations
 #define cmp -
+// fxc dropped PsychoV30's shortcut at h = 1 here (the pow differs in its last bits only), but keeps it once an instruction
+// is added: off by name, so the picture's bits stay. The 64-bit add-on's copy (edge_hold_tone_mapper_t04) has kept it.
+#ifndef TW_EDGE_HOLD
+#define PSYCHO30_UNIFORM_RESPONSE(h) false
+#endif
 #include "../hdr_to_screen.hlsli"
 #include "../psycho_test30.hlsli"
 #include "../render_scale.hlsli"

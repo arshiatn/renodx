@@ -30,7 +30,9 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
-// Exercise the actual pre/post/finalize callback with real WARP resources.
+#include "../../../../test/tw_device.hpp"
+
+// Exercise the actual pre/post/finalize callback with real resources on the graphics card.
 // ReShade interfaces below are typed mocks, not fabricated vtables. This host
 // never attaches the addon, runs a game shader, or initializes NVIDIA.
 #if defined(__clang__)
@@ -75,7 +77,7 @@ int main() {
     mock::Device device;
     mock::CommandList command_list;
     command_list.owner = &device;
-    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+    check(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                             device.native.GetAddressOf(), nullptr, command_list.native.GetAddressOf()));
     ComPtr<ID3D11DeviceContext1> context;
     check(command_list.native.As(&context));
@@ -309,7 +311,7 @@ int main() {
     state.device = nullptr;
     requested_mode.store(AAMode::OFF);
     std::cout << "PASS: " << checked
-              << " actual OnCommand WARP adapter cases; no game interception or NVIDIA evaluation\n";
+              << " actual OnCommand adapter cases on the graphics card; no game interception or NVIDIA evaluation\n";
     return 0;
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << '\n';

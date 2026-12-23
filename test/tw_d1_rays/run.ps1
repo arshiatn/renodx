@@ -2,13 +2,13 @@
 # compiled with the build's flags, the game's own sun pass (0xCCCB7253 DeferredDirectionalWithSSAO) reading what they
 # write. The game's bytes stay out of the repo: -Census names the d1_ census's cso folder. amd64 (the game is 64-bit).
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
-# ticket). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock
+# ticket). -NoLock: the caller already holds the GPU lock
 # (gpu_lock.py has no re-entry: it would wait on itself).
 # Then the rays' scene (capture_tests.cpp: ray_tracing.hpp through the real rt_core with the game's own shaders) and the rays' shadows and
 # AO with the in-game ones off (switch_tests.cpp), with the add-on's
 # embedded shaders (build\divinityoriginalsinenhanced.include: build divinityoriginalsinenhanced first).
 param([string]$Census = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity1\census\cso'),
-      [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+      [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_d1_rays'
@@ -50,11 +50,7 @@ foreach ($name in @('capture', 'switch')) {
 New-Item -ItemType File -Force -Path (Join-Path $testBuild 'renodx-tw-dlaa64.exe') | Out-Null
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -72,5 +68,4 @@ try {
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

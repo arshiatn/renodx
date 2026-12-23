@@ -20,9 +20,15 @@ namespace twattila::dlaa_bridge {
 // this block instead ("another bridge version"). A v38 helper takes older blocks' RG16F as before.
 // v39 (R-2382): NGX's Ultra Quality sizes, at the block's end (render_sizes_ultra_quality).
 // v40 (no bytes, as v38): RT_SCENE_BOUNCE_SH asked. An older helper would leave the bounce at its texels and say nothing.
+// v41 (R-2647): what the settings will ask for, at the block's end (warm_features), made by the helper in the menus.
+// v42: no block has it (it was kept for RT_UNIFIED_PATHS); v44 and v45: neither (other branches' numbers).
+// v43 (R-2381): the camera's place that the positions are relative to, the rest of the picture's jitter and the drawn triangles'
+// own normals, at the block's end (rt_eye). An older helper would take places from the eye for places in the world: refused.
+// v46 (R-2536): the whole list of torches in its own mapping, its length and the scene's middle grey at the block's end
+// (rt_light_total).
 // VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
 // bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 40;
+constexpr uint32_t VERSION = 46;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -46,6 +52,17 @@ constexpr uint32_t RT_ENVIRONMENT_SIZE = 512;
 // 8 x 8 tile of the mask its own RT_MAX_LIGHTS (their list in the mask's rows from rt_light_tile_row on).
 constexpr uint32_t RT_MAX_LIGHTS = 32;
 constexpr uint32_t RT_ALL_LIGHTS = 128;
+// Torch and Fire Lights "All" (v46): every torch the game drew and those it left out behind the camera (kept_lights.hpp), in the
+// mapping <name>_lights; `rt_light_flags`: the list is whole (false: the mapping is missing).
+constexpr uint32_t RT_LISTED_LIGHTS = 32768;
+constexpr uint32_t RT_LIST_WHOLE = 1;
+struct RtLight {
+  float place[3];
+  float reach;
+  float colour[3];
+  uint32_t kind;  // RT_LIGHT_SMOOTH, RT_LIGHT_LINEAR, beside it RT_LIGHT_REAL
+};
+static_assert(sizeof(RtLight) == 32);
 // The lit mask's tiles (v31): a tile's RT_MAX_LIGHTS lights a byte each (RT_NO_LIGHT past the last), its eight words at
 // column tile x * 4 + (word & 3), row rt_light_tile_row + tile y * 2 + (word >> 2); the mask that many rows taller.
 constexpr uint32_t RT_LIGHT_TILE = 8;
@@ -55,6 +72,9 @@ constexpr uint32_t LightTileRows(uint32_t height) { return ((height + RT_LIGHT_T
 // d and reach r.
 constexpr uint8_t RT_LIGHT_SMOOTH = 0;  // (1 - d / r)^2 (older addons: every light)
 constexpr uint8_t RT_LIGHT_LINEAR = 1;  // 1 - d / r
+// A bit beside the falloff's (kinds 8 and 9; bits 1 and 2 are R-1639's): the light is a real one, RTX Remix's sphere light fitted
+// to that falloff (torch_falloff.hlsli).
+constexpr uint8_t RT_LIGHT_REAL = 8;
 // Shared::rt_di_flags (v32, the addon's; helpers from PT DI step 4c on): Path-Traced Torch Light, NVIDIA's RTXDI lighting
 // the listed torches of each pixel that reaches more than four; their mask words 0, the addon adds the helper's light at
 // the point lights' draw. The addon's rules with it:
@@ -116,12 +136,17 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 // - RT_DI_OK_UNIFIED: the trace request ran the unified primary (its route's pipelines ready): never without listed torches.
 // - RT_DI_OK_UNIFIED_PATHS: the last Light Bounce request ran ReSTIR PT; that request alone sets and clears it (a trace
 //   request without RT_DI_UNIFIED clears it too).
-// The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 16 can run FSR
-// Ray Regeneration, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
+// - RT_DI_OK_RAY_REGENERATION, _INSIDE and _STOPPED are AMD FSR Ray Regeneration's (R-2413), the helper's library's and no
+//   request's: neither the trace request's clear nor Close touches them. _INSIDE is written into the block around each call into
+//   AMD's code, from any thread, so every other writer keeps it as it finds it. On another card none is ever set.
+// The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
 // test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
 constexpr uint32_t RT_DI_OK_UNIFIED = 2;
 constexpr uint32_t RT_DI_OK_UNIFIED_PATHS = 128;
+constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver
+constexpr uint32_t RT_DI_OK_RAY_REGENERATION_INSIDE = 256;   // AMD's code is running now: a helper that ends with it stopped there
+constexpr uint32_t RT_DI_OK_RAY_REGENERATION_STOPPED = 512;  // it stopped an earlier helper or the graphics card: NRD, until the row moves
 // Shared::rt_restir_flags (v32, a Light Bounce request's; helpers read RT_RESTIR_COMPATIBLE alone): ReSTIR GI's neighbours by
 // compatibility, Ray Reconstruction's decorrelation; the unified mode's GI stream (helpers from U1 on), and that stream alone
 // back to the hybrid. 8 is path guiding's (RT_RESTIR_GUIDE, restir_pg.md): kept free.
@@ -147,7 +172,7 @@ constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
 // The helper this header is built with has ReSTIR PT (R-1865's host commit turns it on with VERSION <N>). Off, the add-on
 // asks for none of the unified mode: its helper would run the older unified GI.
 constexpr bool RT_UNIFIED_PATHS = false;
-static_assert(!RT_UNIFIED_PATHS || VERSION > 40, "ReSTIR PT needs a VERSION of its own: a v40 helper would run the older unified GI");
+static_assert(!RT_UNIFIED_PATHS || VERSION > 46, "ReSTIR PT needs a VERSION of its own: a v46 helper would run the older unified GI");
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
 
@@ -512,13 +537,29 @@ constexpr uint32_t RT_SCENE_RIVER_REAL_WATER = 2048;
 // too, NVIDIA's at once (:563). At a jump of the camera everything stays, where NVIDIA drops all it does not see (:549, :565):
 // it is the same battle; a new one is told by the loading screen.] Without it (Warhammer III's kept meshes) the old rules.
 constexpr uint32_t RT_SCENE_OWN_MOTION = 1u << 20;
+// The camera moved more than 3 m since the last traced frame in a host of Unreal's (rt_core Host::unreal; older helpers ignore it):
+// a placed instance this frame does not draw is gone, seen or not, where the Total War games keep it (RT_SCENE_OWN_MOTION) [NV:
+// dxvk-remix rtx_draw_call_tracker.cpp:549, its cut rtx_camera.cpp:126-128]. A mesh captured as drawn stays its 300 frames.
+constexpr uint32_t RT_SCENE_CAMERA_CUT = 1u << 22;
 // The helper this header is built with gives water at a ray's hit its own mirror (R-2386 S4 and its water part turn it on
 // and read RT_SCENE_RIVER_REAL_WATER). Off, the add-on has no row for it.
 constexpr bool RT_WATER_HITS = false;
 // `jitter_x` / `jitter_y` are this frame's in the trace, Light Bounce and reflections requests too: what the depth was drawn
 // with and `rt_view_projection` does not hold, for NRD's cameraJitter (R-2633). Without it (older add-ons and recordings) they
-// still hold the last upscale's, a frame old, and are not read. 4096 is kept free (R-2413); older helpers ignore the bit.
+// still hold the last upscale's, a frame old, and are not read. Older helpers ignore the bit.
 constexpr uint32_t RT_SCENE_JITTER = 8192;
+// Ray Tracing Denoiser at AMD FSR Ray Regeneration (R-2413), from an add-on on an AMD card: in every ray tracing request while
+// the row stands there, whatever rt_di_ok answers (a trace request without it says that the player moved the row, which makes
+// the helper forget what it had refused). RT_NRD's bits stay beside it: NRD draws until AMD's picture may be shown, and where
+// AMD's code can not run. It takes RT_SCENE_AO_GUIDES, RT_SCENE_TRACE_MOTION and RT_SCENE_JITTER too. Older helpers ignore it.
+constexpr uint32_t RT_SCENE_RAY_REGENERATION = 4096;
+// The shared `motion` has four channels and its z is viewZprev - viewZ [NV: NRD README.md:442]: with RT_SCENE_TRACE_MOTION, from
+// the made texture's format and a finished write, never from a setting. No add-on sends it and no helper reads it before R-2381's
+// step M.
+constexpr uint32_t RT_SCENE_MOTION_DEPTH = 16384;
+// This frame has no last one (a camera cut, or the first frame after a gap): the event RT_DI_RESET names for the lights'
+// reservoirs alone. No add-on sends it and no helper reads it before R-2381's step M.
+constexpr uint32_t RT_SCENE_RESET = 32768;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
@@ -558,6 +599,11 @@ struct RenderSizes {
   uint32_t max_width = 0;
   uint32_t max_height = 0;
 };
+// What the settings will ask the helper for (Shared::warm_features).
+constexpr uint32_t WARM_DLSS = 1u << 0;
+constexpr uint32_t WARM_RECONSTRUCTION = 1u << 1;
+constexpr uint32_t WARM_RAY_TRACING = 1u << 2;
+constexpr uint32_t WARM_FRAME_GENERATION = 1u << 3;  // DLSS's (Streamline)
 enum RenderSizesFeature : uint32_t { RENDER_SIZES_DLSS, RENDER_SIZES_RR, RENDER_SIZES_FEATURES };
 enum RenderSizesMode : uint32_t {
   RENDER_SIZES_DLAA,
@@ -739,7 +785,7 @@ struct Shared {
   uint32_t fg_debug = 0;
   // The helper's (in v13's padding; a helper before 102 leaves it 0: unknown): what its frame generation backend last really did.
   // Bits 0-7: frames presented per rendered frame (0: none generated); bits 8-15: the most it presents here (FSR 2, XeSS and
-  // DLSS by the GPU and driver; 0: not known yet).
+  // DLSS by the GPU and driver; 0: not known yet); bit 16: the last present went out with V-Sync (an older helper: never).
   uint32_t fg_presented = 0;
   // The addon's (v14): a trace request's placed draws of known BLASes (RT_INSTANCED's every frame they are drawn).
   uint32_t rt_placement_count = 0;
@@ -838,8 +884,8 @@ struct Shared {
   uint64_t rt_di_light[2] = {};
   // The addon's (v33, at the start and with every request; older addons: none, 1): the game's view-space unit in
   // metres, FSR's viewSpaceToMetersFactor (src: FSR SDK 2.4.0 ffx_upscale.h:110, ffx_framegeneration.h:241, "The scale
-  // factor to convert view space units to meters"): 1 for the games in metres, 0.01 for Unreal's and R.U.S.E.'s
-  // centimetres, WH3's campaign map 1 / its metre.
+  // factor to convert view space units to meters"): 1 for the games in metres (the Unreal games send metres too), 0.01 for
+  // R.U.S.E.'s centimetres, WH3's campaign map 1 / its metre.
   float metres_per_unit = 1.f;
   // The addon's (in v33's padding; an older v33 addon leaves it 0: none): RT_REFLECTION_* in a reflections request.
   uint32_t rt_reflection_flags = 0;
@@ -889,6 +935,29 @@ struct Shared {
   // v39 (R-2382). The helper's, with `render_sizes`: each feature's sizes for NGX's Ultra Quality mode
   // [NV: nvsdk_ngx_defs.h:258 NVSDK_NGX_PerfQuality_Value_UltraQuality], all 0 where NGX gives none.
   RenderSizes render_sizes_ultra_quality[RENDER_SIZES_FEATURES] = {};
+  // v41 (R-2647). The addon's: what its settings will ask for (WARM_*) at the display's size, written before any set and at
+  // each change, then `warm_serial`; the helper makes it while nothing is asked of it (`ready` is READY_WARMING meanwhile).
+  uint32_t warm_features = 0;
+  uint32_t warm_output_width = 0;
+  uint32_t warm_output_height = 0;
+  uint32_t warm_serial = 0;
+  // v43 (R-2381). The addon's, in every ray tracing request: the camera's place the shared positions are relative to
+  // [NV: NRD-Sample NRDSample.cpp:33 CAMERA_RELATIVE] (xyz, w 1), or 0: they are from the map's origin. `rt_view_projection`, the
+  // lights, the captures and frame generation's rows stay in the world.
+  float rt_eye[4] = {};
+  // The addon's: how far this frame's picture is moved past what `rt_view_projection` holds. xy: `jitter_x` / `jitter_y` under
+  // RT_SCENE_JITTER, render pixels (x right, y down); zw: the rest of the game's own float32 sum, pixels x view depth, so a surface
+  // at view depth z is moved by xy + zw / z. A place projected by `rt_view_projection` takes these alone: a game that keeps its
+  // jitter in that matrix has its share there already.
+  float rt_jitter[4] = {};
+  // The addon's: the drawn triangles' own normals (R32_UINT, NVIDIA's ndirToOctUnorm32; 0 no normal), or 0: none (step N).
+  uint64_t rt_geo_normal = 0;
+  // v46, Torch and Fire Lights "All" (Attila 64): the lights in the mapping <name>_lights (0: only the 128 above), RT_LIST_*,
+  // the scene's middle grey (middle_grey.hpp; 0: none).
+  uint32_t rt_light_total = 0;
+  uint32_t rt_light_flags = 0;
+  float rt_middle_grey = 0.f;
+  uint32_t rt_light_fill = 0;
 };
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -896,7 +965,10 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 39) return sizeof(Shared);
+  if (version >= 46) return sizeof(Shared);
+  if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes
+  if (version >= 41) return offsetof(Shared, rt_eye);  // v42: no bytes
+  if (version >= 39) return offsetof(Shared, warm_features);
   if (version >= 37) return offsetof(Shared, render_sizes_ultra_quality);  // v38: no bytes
   if (version == 36) return offsetof(Shared, rt_environment);
   if (version >= 34) return offsetof(Shared, dlss_exposure_texture);
@@ -938,9 +1010,20 @@ static_assert(SharedBytes(36) == offsetof(Shared, render_sizes) + sizeof(Shared:
               "v37 starts right after v36's block in both builds");
 static_assert(SharedBytes(38) == offsetof(Shared, reflect_denoise_off) + sizeof(uint32_t),
               "v39 starts right after v37's and v38's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, render_sizes_ultra_quality) + sizeof(Shared::render_sizes_ultra_quality),
+static_assert(SharedBytes(39) == offsetof(Shared, render_sizes_ultra_quality) + sizeof(Shared::render_sizes_ultra_quality),
+              "v41 starts right after v39's block in both builds");
+static_assert(SharedBytes(42) == offsetof(Shared, warm_serial) + sizeof(uint32_t),
+              "v43 starts right after v41's block in both builds");
+static_assert(offsetof(Shared, rt_geo_normal) == offsetof(Shared, rt_jitter) + sizeof(Shared::rt_jitter),
+              "no padding before v43's 64-bit handle in the 32- and 64-bit builds");
+static_assert(SharedBytes(45) == offsetof(Shared, rt_geo_normal) + sizeof(uint64_t),
+              "v46 starts right after v43's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
+// The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.
+static_assert(offsetof(Shared, rt_eye) == 964936 && offsetof(Shared, rt_light_total) == 964976 && SharedBytes(46) == 964992,
+              "version 46's recordings could not be read");
 
 // The helper's exit codes (not in the block: no version), each end of its own (dlaa_helper/main.cpp) and the addon's
 // TerminateProcess; the addon logs them with HelperExitMeaning. Any other code is Windows' for a crash.

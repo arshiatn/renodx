@@ -14,8 +14,8 @@ The helper's own decode of a light's bridge v38 kind word and of the light surfa
 - Run: `powershell -File test\tw_light_kinds\run.ps1 -Bin D:\Dev\renodx\bin` (builds with clang-cl into
   `tools\tw\testbin\tw_light_kinds`, `-Out` for another folder); exit 0 only when every gate passes.
 
-The controls are today's code: the whole-byte `kind == LIGHT_LINEAR`, no `LightLowDef`, and the `w & 0xFFu` model read
-with no SSAO decode.
+The controls are today's code: no `LightLowDef`, and the `w & 0xFFu` model read with no SSAO decode. (`LightLinear` reads bit 0
+alone since the real lights' bit 3, 2026-12-22: its gate passes now.)
 
 ## Results (2026-12-17, dry run of R-1639)
 

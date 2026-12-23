@@ -336,7 +336,7 @@ bool TiledCutOuts(ID3D11VertexShader* vertex) {
   const std::array<const char*, 5> names = {"0x2E7005B4.ps_5_0.cso", "0xCF081D1C.ps_5_0.cso", "0x318F9937.ps_5_0.cso", "0x47F0D2EF.ps_5_0.cso",
                                             "0x42CD0278.ps_5_0.cso"};
   uint32_t left_out_before = 0;
-  twattila::rt_scene::SceneShader drawn;
+  twattila::rt_scene::MaskTransform drawn_transform;
   for (const char* name : names) {
     const auto code = Game(name);
     const auto shader = PixelShader(code);
@@ -345,13 +345,13 @@ bool TiledCutOuts(ID3D11VertexShader* vertex) {
     twattila::rt_scene::SceneShader found;
     core::host = rays::HOST;
     const bool in = twattila::rt_scene::SceneCoverage(Context(), &found);
-    part.Expect(in && found.foliage && found.uv_scale_slot != twattila::rt_scene::NO_UV_SCALE && found.alpha_cutoff == rays::HOST.leaf_cutoff,
+    part.Expect(in && found.foliage && found.mask_transform != nullptr && (found.mask_limit != nullptr || found.alpha_cutoff == rays::HOST.leaf_cutoff),
                 std::string(name) + " is in the scene as a tiled mask");
     core::host.mask_uv_scales = false;
     twattila::rt_scene::SceneShader before;
     left_out_before += static_cast<uint32_t>(!twattila::rt_scene::SceneCoverage(Context(), &before));
     core::host = rays::HOST;
-    if (std::string_view(name).starts_with("0xCF081D1C")) drawn = found;
+    if (in && std::string_view(name).starts_with("0xCF081D1C")) drawn_transform = *found.mask_transform;
     Context()->ClearState();
   }
   part.Expect(left_out_before == names.size(), "without Host::mask_uv_scales all five are left out");
@@ -396,8 +396,9 @@ bool TiledCutOuts(ID3D11VertexShader* vertex) {
     std::vector<Float4> positions(WIDTH, Float4{0.f, 0.f, 0.5f, 1.f});
     std::vector<std::array<float, 2>> uvs(WIDTH);
     for (UINT column = 0; column < WIDTH; ++column) uvs[column] = {(static_cast<float>(column) + 0.5f) / WIDTH, 0.5f};
-    const std::array<std::array<uint32_t, 4>, 1> ranges = {{{0, WIDTH, drawn.uv_scale_components & 3u, drawn.uv_scale_components >> 2}}};
-    const std::array<Float4, 1> registers = {material[drawn.uv_scale_register]};
+    const core::Runtime::UvScale range(drawn_transform, 0u, WIDTH);
+    std::array<Float4, twattila::rt_scene::MaskSteps::MAX_REGISTERS> registers = {};
+    for (size_t i = 0; i < drawn_transform.registers.size(); ++i) registers[i] = material.at(drawn_transform.registers[i].index);
     const auto typed = [](const void* data, UINT bytes, DXGI_FORMAT format, UINT elements) {
       const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
       const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data};
@@ -411,8 +412,8 @@ bool TiledCutOuts(ID3D11VertexShader* vertex) {
     };
     const auto position_view = typed(positions.data(), WIDTH * 16, DXGI_FORMAT_R32G32B32A32_FLOAT, WIDTH);
     const auto uv_view = typed(uvs.data(), WIDTH * 8, DXGI_FORMAT_R32G32_FLOAT, WIDTH);
-    const auto range_view = typed(ranges.data(), 16, DXGI_FORMAT_R32G32B32A32_UINT, 1);
-    const auto register_view = typed(registers.data(), 16, DXGI_FORMAT_R32G32B32A32_FLOAT, 1);
+    const auto range_view = typed(&range, sizeof(range), DXGI_FORMAT_R32G32B32A32_UINT, sizeof(range) / 16);
+    const auto register_view = typed(registers.data(), sizeof(registers), DXGI_FORMAT_R32G32B32A32_UINT, twattila::rt_scene::MaskSteps::MAX_REGISTERS);
     struct VertexConstants {
       std::array<uint32_t, 4> counts = {WIDTH, WIDTH, 1u, 0u};
       std::array<float, 16> inverse_view_projection = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -682,7 +683,7 @@ bool AtlasShare() {
   const auto fresh = mask();
   runtime.atlas_slices.clear();
   const auto add = [&](const ComPtr<ID3D11Texture2D>& texture) {
-    runtime.atlas_slices.emplace(texture.Get(), std::pair{ComPtr<ID3D11Resource>(texture), static_cast<uint32_t>(runtime.atlas_slices.size())});
+    runtime.atlas_slices.emplace(core::AtlasKey(texture.Get(), 3), std::pair{ComPtr<ID3D11Resource>(texture), static_cast<uint32_t>(runtime.atlas_slices.size())});
   };
   add(known);
   constexpr size_t SHARE = twattila::dlaa_bridge::RT_ATLAS_SLICES / 4 * 3;

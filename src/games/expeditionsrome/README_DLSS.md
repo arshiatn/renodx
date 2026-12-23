@@ -730,17 +730,17 @@ The D3D11 debug layer is not installed here, so hazard diagnostics are unverifie
 bound offsets/ranges, buffer reuse/resizing and unchanged state. The old
 device-wide CPU-upload mirror was replaced by the checked CPU copy at the top.
 
-`tests/performance.cpp` passes on WARP: independent GPU intervals exclude
+`tests/performance.cpp` passes on the graphics card: independent GPU intervals exclude
 interphase/CB-wait gaps, invalid samples are rejected, ring pressure drops
 measurements, and partial captures/moves/device changes preserve safety and
 pipeline state. `tests/addon_scheduling.cpp` invokes the actual addon post/finalize
-callbacks on WARP: a rejected candidate releases its same-frame claim, a valid
+callbacks on the graphics card: a rejected candidate releases its same-frame claim, a valid
 later candidate retains it, and advanced Present, expired generation, or disabled
 callbacks cancel pending snapshots without replacing newer state. It does not
 attach ReShade or initialize NVIDIA. Quality coverage includes the captured
 2573x1448 active / 2576x1448 allocation, wrong-scale and excessive-padding
 rejection, and a mode change between pre/post callbacks.
-`tests/temporal_capture_smoke.cpp` passes on WARP for all twelve targets, each
+`tests/temporal_capture_smoke.cpp` passes on the graphics card for all sixteen targets, each
 individually queued with exact CB/exposure snapshots checked after source-buffer
 reuse. It also checks duplicate suppression, the eight-pending-slot bound and reset/requeue;
 the real ReShade presentation-driven asynchronous drain still needs the
@@ -797,8 +797,8 @@ frames), using the captured `0x29C140B2`/`0x201C3D3D` high-scale identities,
 plus the six-entry registration mapping. Twenty-four additional same-hash
 100%/85% transitions verify that stale initial flags cannot override the CB-derived
 preparation convention. It constructs frames directly.
-`tests/addon_on_command.cpp` additionally passes 21 cases through the actual
-pre/post/finalize callbacks with typed ReShade API mocks and real WARP texture
+`tests/addon_on_command.cpp` additionally passes 42 cases through the actual
+pre/post/finalize callbacks with typed ReShade API mocks and real texture
 bindings and CB snapshots. It reproduces 29/201 at 71/85/99/100%, verifies
 mode-scale rejection and malformed-resource/CB/dispatch fallback, and checks
 claim/runtime ownership. It does not initialize NVIDIA or intercept a game;

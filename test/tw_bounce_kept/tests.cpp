@@ -4,7 +4,7 @@
 // the last trace counts as the paths' (applied_bounce_frame); where the paths' sky starts while this frame's readers kept
 // the game's ambient, a caller whose history was resolved last frame at this layout and holds no paths' sky for
 // HELD_AFTER_SKY_FRAMES shows that history again (`held`), the sky with the readers at the next present. On the GPU at
-// 4K (render 3840 x 2160, a Half bounce 1920 x 1080 RGBA16F; -Warp in run.ps1: WARP).
+// 4K (render 3840 x 2160, a Half bounce 1920 x 1080 RGBA16F).
 // Part 1: the real rt_scene::Update, TraceLightBounce, PathsReplaceAmbientNow, RaysBounceLately, ao_skip::GameSsaoOut
 // and rt_scene::AmbientReplaced (RENODX_TW_STATE_CHECK=1) over a fake helper on this process's own thread: TRACE clears
 // rt_bounce to the frame's number and answers evaluated 1, REFUSE clears it to the poison 4096 (exact in fp16) and

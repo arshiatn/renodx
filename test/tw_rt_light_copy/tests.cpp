@@ -16,7 +16,7 @@
  *  B2 inf stays inf, NaN / -1 / -0 store 0;
  *  B3 A == A2: a second dispatch stores the same bytes.
  * Argument: the cso. Exit 0 only with all of them; run.ps1 runs the mutant (the plain store) and needs it to fail.
- * GPU by default; WARP with RENODX_TW_TEST_WARP=1 (tw_device.hpp).
+ * On the GPU (tw_device.hpp).
  */
 
 #include <windows.h>
