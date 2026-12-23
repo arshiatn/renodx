@@ -8,23 +8,24 @@
 //   case=soft  the same surface as the ground's own (its places) and as the late one, the sun 1 degree wide, 32 still frames. The bar
 //              (H8): the two pictures within 1/255 (built-in, no filter under Ray Reconstruction) or 4/255 (NRD) on >= 99 % of
 //              the penumbra.
+//   Where the late surface's denoiser and the ground's are not at the same frame of theirs (bed, start, idle), the truth is made first:
+//              the same frames with the ground at the late surface's own place and no late request. NRD turns its blur by each denoiser's
+//              own frame count: so both are at the same turn, with the same rays, and one bar holds for every row.
 //   bed=1 (case=soft with route=nrd or builtin): the ground 2 m under the late surface, so a filter that read the bed's depths,
-//              normals or rays shows. The truth is made first: the same 33 frames with the ground at the late surface's own place and no
-//              late request, so that both denoisers (NRD turns its blur by each one's own frame count) are at the same frame of theirs,
-//              with the same rays. The bar: as above.
+//              normals or rays shows. The bar: as above.
 //   move=1 (with bed=1 route=nrd): the camera goes 6.7 cm and turns 0.25 degrees a frame, and the shared motion holds each surface's own
 //              as the add-on writes it: the ground's for the trace, the late surface's before the late request (anti_aliasing.hpp
 //              WriteLateGuides, WriteTraceMotion). The bar: as above.
-//   start=apart (case=soft route=nrd): the late request begins one frame after the trace, as water that comes into view. The bar:
-//              the same shadow on the mean (within 0.1/255), no pixel more than 16/255 away.
-//   idle=1 (case=soft route=nrd): 610 traces without a late request in between. The bar: the helper's log has the water's denoiser made
-//              twice and given back once, the late rays given back once and no denoiser of the ropes; the shadow after it on the mean
-//              within 0.1/255 of the ground's, >= 99 % within 16/255 (the new denoiser's turns are others).
+//   start=apart (case=soft route=nrd): the late request begins one frame after the trace, as water that comes into view. The truth has
+//              one frame fewer. The bar: as above.
+//   idle=1 (case=soft route=nrd): 735 traces without a late request in between. The bar: the helper's log has the water's denoiser made
+//              twice and given back once, the late rays given back once and no denoiser of the ropes; the shadow after it as above.
 // route=rr | nrd | builtin   view=2560 (the render size in the textures' corner; else 3840)   far=1 (1.5 km from the map's origin)
 //              And the ground under the late surface keeps the sun that comes through it: >= 99.5 % of its own shadow and light right.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
+// fault=lost (start=apart): every second late request is missing, so its history begins again each time. It must fail.
 // fault=rows: the wiring's planted fault, the add-on's older rows (the world's, for the depth and not depth - 1). It must fail.
 #define main LifetimeMain
 #include "test/tw_helper_lifetime/tests.cpp"
@@ -95,9 +96,11 @@ int main(int argc, char** argv) {
   const bool ground_motion_only = HasWord(argc, argv, "fault=motion");
   const bool apart_start = HasWord(argc, argv, "start=apart");
   const bool idle = HasWord(argc, argv, "idle=1");
+  const bool losing = HasWord(argc, argv, "fault=lost");
+  const bool truth_first = bed || apart_start || idle;
   const Vector eye = {(far_away ? 1500.0 : 0.0), EYE_Y, (far_away ? -1200.0 : 0.0)};  // the first frame's
   // The helper's lock step: NRD's frame time 16.66 ms, else the clock of this test's frames sets SIGMA's history.
-  if (bed || idle) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
+  if (truth_first) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
 
   Game game;
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, game.device.GetAddressOf(),
@@ -305,28 +308,31 @@ int main(int argc, char** argv) {
   };
   const uint32_t settling = (soft ? 32u : 4u);
   // From the first frame on: NRD turns its blur by each denoiser's own frame count, so the two compared start together.
-  const auto settle = [&](double ground_y, bool with_late) {
-    for (uint32_t step = 0; step <= settling; ++step) {
-      if (moving || step == 0) look(step, ground_y);
-      Check(step == 0 ? Reached(trace) : trace(), "a frame traced");
-      if (with_late && !(apart_start && step == 0)) Check(late(frame, width), "the late request answered");
+  const auto settle = [&](double ground_y, bool with_late, uint32_t first_step = 0) {
+    for (uint32_t step = first_step; step <= settling; ++step) {
+      if (moving || step == first_step) look(step, ground_y);
+      Check(step == first_step ? Reached(trace) : trace(), "a frame traced");
+      const bool left_out = (apart_start && step == 0) || (losing && step % 2 != 0);
+      if (with_late && !left_out) Check(late(frame, width), "the late request answered");
     }
   };
   std::vector<uint8_t> truth;
-  if (bed) {
-    settle(PLATE_Y, false);
+  if (truth_first) {
+    settle(PLATE_Y, false, apart_start ? 1u : 0u);
     truth = ReadBack(game, bridge.rt_visibility.texture.Get(), 1);
-    // 256 frames after the first: the same points of the sun again (rt_sun.hlsli SUN_NOISE_FRAMES), and every history starts anew.
+    // The late surface's first frame is 256 after the truth's: the same points of the sun again (rt_sun.hlsli SUN_NOISE_FRAMES), and
+    // every history starts anew.
     frame += 255 - settling;
   }
   const double ground_y = ((soft && !bed) ? PLATE_Y : 0.0);
   settle(ground_y, true);
   if (idle) {
-    for (uint32_t unused = 0; unused < 610; ++unused) Check(trace(), "a frame traced without a late request");
+    // More than the 600 it is kept, and the frames after them 3 x 256 from the ones before: the same points of the sun again.
+    for (uint32_t unused = settling + 1; unused < 3 * 256; ++unused) Check(trace(), "a frame traced without a late request");
     settle(ground_y, true);
   }
   const std::vector<uint8_t> traced_ground = ReadBack(game, bridge.rt_visibility.texture.Get(), 1);
-  const std::vector<uint8_t>& ground = (bed ? truth : traced_ground);
+  const std::vector<uint8_t>& ground = (truth_first ? truth : traced_ground);
   const std::vector<uint8_t> visibility = ReadBack(game, bridge.rt_late_visibility.texture.Get(), 1);
   if (bed) {
     size_t apart = 0;
@@ -377,11 +383,6 @@ int main(int argc, char** argv) {
       std::printf("  one ray: %.4f %% of %zu the same, %.1f %% dark\n", 100.0 * static_cast<double>(same) / static_cast<double>(surface), surface,
                   100.0 * static_cast<double>(dark) / static_cast<double>(surface));
       Check(dark > surface / 100 && same * 1000 >= surface * 999, "the late surface's rays are the ground's own at its place");
-    } else if (idle) {
-      Check(penumbra > 10000 && (penumbra - apart[3]) * 100 >= penumbra * 99 && std::abs(sum) * 10 <= static_cast<int64_t>(penumbra),
-            "made again: the same shadow but for noise");
-    } else if (apart_start) {
-      Check(penumbra > 10000 && apart[3] == 0 && std::abs(sum) * 10 <= static_cast<int64_t>(penumbra), "started a frame later: the same shadow but for noise");
     } else {
       Check(penumbra > 10000 && close * 100 >= penumbra * 99, "the late surface's soft shadow is the ground's own at its place");
     }
