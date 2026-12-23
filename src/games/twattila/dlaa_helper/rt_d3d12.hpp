@@ -9463,7 +9463,7 @@ class RtScene12 {
   static constexpr uint64_t POOL_TILE_BYTES = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
   static constexpr uint32_t POOL_HEAP_TILES = 1024;
   static constexpr uint32_t FIRST_POOL_HEAPS = 5;
-  static constexpr uint64_t POOL_MAP_STEP_BYTES = uint64_t{1} << 20;  // ours: a region grows by 16 tiles at least
+  static constexpr uint64_t POOL_MAP_STEP_BYTES = uint64_t{2} << 20;  // 2 MB [NV: Advanced API Performance, Memory and Resources]
   enum PoolRegionIndex : size_t {
     POOL_VERTICES,
     POOL_STATIC_NORMALS,
@@ -11074,6 +11074,7 @@ class RtScene12 {
   struct PoolTileRun {
     uint32_t first = 0;  // in the buffer
     uint32_t tiles = 0;
+    uint32_t taken = 0;  // of the heaps: whole steps, so that the next run starts on one too
   };
   // The tiles MapPools maps for a region (PoolRegionIndex) up to `end` (bytes from its base): from the first past its
   // mapped prefix to the end in steps of POOL_MAP_STEP_BYTES (a growing share, units coming into view, maps every few
@@ -11085,7 +11086,8 @@ class RtScene12 {
     const uint64_t stepped = std::min(Align(end, POOL_MAP_STEP_BYTES), region.room);
     const uint64_t first = (region.base + region.mapped) / POOL_TILE_BYTES;
     const uint64_t last = (region.base + stepped + POOL_TILE_BYTES - 1) / POOL_TILE_BYTES;
-    return {.first = static_cast<uint32_t>(first), .tiles = static_cast<uint32_t>(last - first)};
+    return {.first = static_cast<uint32_t>(first), .tiles = static_cast<uint32_t>(last - first),
+            .taken = static_cast<uint32_t>(Align(last - first, POOL_MAP_STEP_BYTES / POOL_TILE_BYTES))};
   }
 
   // PKG-F F2: maps each `wanted` region (pool_regions_) up to its end (bytes from its start), the tiles not mapped yet, on
@@ -11105,9 +11107,9 @@ class RtScene12 {
     std::vector<Run> runs;
     uint64_t tiles = 0;
     for (const auto& [index, end] : wanted) {
-      if (const auto [first, count] = PoolTilesFor(index, end); count != 0) {
+      if (const auto [first, count, taken] = PoolTilesFor(index, end); count != 0) {
         runs.push_back({.region = &pool_regions_[index], .first = first, .tiles = count});
-        tiles += count;
+        tiles += taken;
       }
     }
     if (runs.empty()) return true;
@@ -11154,6 +11156,7 @@ class RtScene12 {
       call_tiles = 0;
     };
     for (auto [region, first, count] : runs) {
+      assert(pool_tiles_ % (POOL_MAP_STEP_BYTES / POOL_TILE_BYTES) == 0);
       while (count != 0) {
         const uint64_t heap = pool_tiles_ / POOL_HEAP_TILES;
         const auto at = static_cast<UINT>(pool_tiles_ % POOL_HEAP_TILES);
@@ -11172,6 +11175,12 @@ class RtScene12 {
         count -= piece;
       }
       region->mapped = (uint64_t{first} * POOL_TILE_BYTES) - region->base;
+      // A region's part step at its end: the rest of the heap's step stays free, and a call's tiles are one heap range.
+      if (const uint64_t next = Align(pool_tiles_, POOL_MAP_STEP_BYTES / POOL_TILE_BYTES); next != pool_tiles_) {
+        map();
+        call_buffer = nullptr;
+        pool_tiles_ = next;
+      }
     }
     map();
     // One heap ahead on the worker while less than a heap's tiles are left (ours: the rooms' worker pattern, ATN 10-29).
@@ -13534,7 +13543,7 @@ class RtScene12 {
     const auto room_tiles = [&](const ClusterRoom& made) {
       uint64_t tiles = 0;
       for (size_t index = 0; index < made.bytes.size(); ++index) {
-        tiles += PoolTilesFor(POOL_ROOM + index, made.bytes[index]).tiles;
+        tiles += PoolTilesFor(POOL_ROOM + index, made.bytes[index]).taken;
       }
       return tiles;
     };
@@ -15880,6 +15889,26 @@ class RtScene12 {
     if (!std::exchange(pools_said_, true)) {
       slow_report_ += std::format("{}{}\n{}", slow_report_.empty() ? "" : "\n", PoolsLine("the set's first trace"),
                                   MemoryLine(memory_adapter_.Get(), "the set's first trace"));
+      if (tiled_pools_) {
+        // D3D12 promises a reserved buffer 64 KB only: one off a 2 MB address gains nothing from POOL_MAP_STEP_BYTES.
+        std::string off;
+        const auto check = [&](size_t region, std::string_view name) {
+          ID3D12Resource* const buffer = pool_regions_[region].buffer;
+          if (buffer != nullptr && buffer->GetGPUVirtualAddress() % POOL_MAP_STEP_BYTES != 0) {
+            off += std::format("{}{}", off.empty() ? "" : ", ", name);
+          }
+        };
+        check(POOL_VERTICES, "vertices");
+        check(POOL_STATIC_NORMALS, "normals");
+        check(POOL_STATIC_UVS, "UVs");
+        check(POOL_STATIC_POSITIONS, "positions");
+        check(POOL_TEMPLATES, "templates");
+        check(POOL_SETS, "sets");
+        for (size_t region = POOL_ROOM; region < POOL_REGIONS; ++region) {
+          check(region, std::format("cluster room {}", region - POOL_ROOM));
+        }
+        slow_report_ += std::format("\n[TW ray tracing] Pools off a 2 MB address: {}.", off.empty() ? "none" : off);
+      }
     }
     const bool ambient_by_nrd = (shared.rt_flags & (reconstructed ? dlaa_bridge::RT_AO_REBLUR : dlaa_bridge::RT_NRD)) != 0;
     // A camera NRD refuses (Nrd12::Run's RigidView) is said once: the built-in filters stand in for it, so nothing else shows it. All zeros: no camera yet.
