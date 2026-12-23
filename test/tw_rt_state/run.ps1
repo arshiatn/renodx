@@ -24,12 +24,12 @@ $Controls = @(
   @{ Name = 'keep_untold'; Texts = @('host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });', 'host.scene_draw != nullptr;') },
   @{ Name = 'scene_draw_untold'; Texts = @('host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });', 'std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });') },
   # Part 12.
-  @{ Name = 'uv_index'; Part = 'uv_copy'; Texts = @('((runtime.uv_scales.size() * MaskTransform::MAX_REGISTERS) + index) * 16);', '(runtime.uv_scales.size() * MaskTransform::MAX_REGISTERS) * 16);') },
-  @{ Name = 'uv_stride'; Part = 'uv_copy'; Texts = @('((runtime.uv_scales.size() * MaskTransform::MAX_REGISTERS) + index) * 16);', '(runtime.uv_scales.size() + index) * 16);') },
+  @{ Name = 'uv_index'; Part = 'uv_copy'; Texts = @('((block * MaskTransform::MAX_REGISTERS) + index) * 16);', '(block * MaskTransform::MAX_REGISTERS) * 16);') },
+  @{ Name = 'uv_stride'; Part = 'uv_copy'; Texts = @('((block * MaskTransform::MAX_REGISTERS) + index) * 16);', '(block + index) * 16);') },
   @{ Name = 'uv_one_buffer'; Part = 'uv_copy'; Texts = @('const auto& [buffer, bytes] = material_registers[index];', 'const auto& [buffer, bytes] = material_registers[0];') },
   @{ Name = 'uv_entry_first'; Part = 'uv_copy'; Texts = @(
-    "  if (uv_scaled) {`n    for (size_t index = 0; index < shader.mask_transform->registers.size(); ++index) {", "  if (uv_scaled) {`n    runtime.uv_scales.emplace_back(*shader.mask_transform, next_vertex, texels);`n    for (size_t index = 0; index < shader.mask_transform->registers.size(); ++index) {",
-    "    }`n    runtime.uv_scales.emplace_back(*shader.mask_transform, next_vertex, texels);", "    }") },
+    "  if (uv_scaled) {`n    const size_t block =", "  if (uv_scaled) {`n    if (!world_uv) runtime.uv_scales.emplace_back(*shader.mask_transform, next_vertex, texels);`n    const size_t block =",
+    "  } else if (uv_scaled) {`n    runtime.uv_scales.emplace_back(*shader.mask_transform, next_vertex, texels);`n  }", "  }") },
   # Part 11. A build may hold several faults where each reaches cases of its own.
   # d, a: today's order (R-2512), no set for a draw left out; k: a draw's numbers counted twice.
   @{ Name = 'set_after_share_twice'; Cases = 'adk'; Texts = @(
@@ -45,7 +45,7 @@ $Controls = @(
     'log_scene("a frame", costs.scene, costs.scene_frames);', 'log_scene("a frame", costs.scene, costs.frames);',
     'static bool clip_captures = false;', 'static std::function<void()> late_copy; static bool clip_captures = false;',
     'copy_corners(&mesh, runtime.captured_vertices);', 'late_copy = [native, late = &mesh, first = runtime.captured_vertices, count = arguments.index_count] { const D3D11_BUFFER_DESC desc = {.ByteWidth = count * 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ}; runtime.objects.device->CreateBuffer(&desc, nullptr, late->corners.ReleaseAndGetAddressOf()); const D3D11_BOX range = {first * 16, 0, 0, (first + count) * 16, 1, 1}; native->CopySubresourceRegion(late->corners.Get(), 0, 0, 0, 0, runtime.objects.captured.Get(), 0, &range); };',
-    '  next_vertex += texels + row_texels;', '  if (late_copy) std::exchange(late_copy, nullptr)(); next_vertex += texels + row_texels;',
+    '  next_vertex += texels + build_texels + row_texels;', '  if (late_copy) std::exchange(late_copy, nullptr)(); next_vertex += texels + build_texels + row_texels;',
     'sum.triangles = (placed ? block_triangles : triangles);', 'sum.triangles = (placed ? block_triangles : triangles / draw_instances);') },
   # e: no limit of new meshes a frame; f: a set without its corners after 30 frames; j: sprite soldiers in the units' share; m: the
   # frames counted from the set's making.
