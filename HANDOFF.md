@@ -1745,6 +1745,7 @@
 - [x] 12-23 12:2x: R-2815: S1 finished on reflect_s1_1223b 11eb290a2: start off the surface + the hit's own shine; full size 0.48 / 0.88 / 1.21 ms at roughness 0.03 / 0.4 / 0.8; merge after reader RS2 Owner: coord.
 - [x] 12-23 12:2x: R-2435: both cures in steady_shadows_1223b fe5916765; two readers; merges after the ride Owner: coord.
 - [x] 12-23 12:2x: R-2873: coded: sea_motion_1223b 9e0aba4af, 6,584,471 of 6,584,473 right, 0.14 to 0.19 ms where sea is drawn; reader, then merge; a naval take with a moving camera on the next start's list Owner: coord.
+- [x] 12-23 12:2x: R-2849: GPU errors of 10:32 explained: test mix of two trees, cured in the test; K2's own kernels: 0 addresses outside; GPU-based validation run due before the merge Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
