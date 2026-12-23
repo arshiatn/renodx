@@ -30,6 +30,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   Count(2u, traced != RTXDI_IsActiveCheckerboardPixel(pixel, false, field));
   Count(3u, any(CheckerboardPlace(pixel, field) != RTXDI_PixelPosToReservoirPos(pixel, field)));
   if (traced) Count(4u, any(CheckerboardPixel(CheckerboardPlace(pixel, field), field) != pixel));
+  // A reader of an untraced pixel goes to a traced one beside it, of a traced one stays.
+  const uint2 active = CheckerboardActive(pixel, field);
+  Count(7u, !RTXDI_IsActiveCheckerboardPixel(active, false, field) || active.y != pixel.y || abs((int)active.x - (int)pixel.x) != (traced ? 0 : 1));
   if (pixel.x >= (width + 1u) / 2u) return;
   RTXDI_ReservoirBufferParameters parameters = (RTXDI_ReservoirBufferParameters)0;
   parameters.reservoirBlockRowPitch = block_row_pitch;

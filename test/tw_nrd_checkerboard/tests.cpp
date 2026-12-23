@@ -23,9 +23,9 @@
 
 using Microsoft::WRL::ComPtr;
 
-static constexpr uint32_t ROWS = 7;
+static constexpr uint32_t ROWS = 8;
 static constexpr std::array<const char*, ROWS> NAMES = {"traced", "unlike NRD's", "unlike RTXDI's", "place unlike RTXDI's", "place and back", "pixel unlike RTXDI's",
-                                                        "outside the reservoirs"};
+                                                        "outside the reservoirs", "no traced neighbour"};
 
 struct Case {
   uint32_t width = 0;

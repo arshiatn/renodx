@@ -2575,14 +2575,12 @@ void PathTraceTexel(uint2 id) {
   const bool sky_kept = (path_flags & (PATH_AMBIENT | PATH_SUN_LIGHT)) == (PATH_AMBIENT | PATH_SUN_LIGHT);
   const uint sky_set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u;
   Reservoir reservoir = (Reservoir)0;
-  if (sky_kept && bounce_field != 0u) {  // its pair's other pixel: no light, a surface's mark kept (as RTXPT's untraced ones, this pixel's sky x 2)
-    const uint2 other = uint2(id.x ^ 1u, id.y);
-    if (other.x < bounce_width) own_sky[sky_set][other] = float4(0.f, 0.f, 0.f, (positions[other].w > 0.f) ? 1.f : 0.f);
-  }
+  const uint2 untraced = uint2(id.x ^ 1u, id.y);  // with a checkerboard: its readers find this pixel's (rt_checkerboard.hlsli CheckerboardActive)
   if (position.w <= 0.f) {
     bounce[packed_id] = 0.f;
     if (reuse) StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, 0.f);
     if (sky_kept) own_sky[sky_set][id] = 0.f;
+    if (sky_kept && bounce_field != 0u) own_sky[sky_set][untraced] = 0.f;
     return;
   }
 #if defined(CONTROL_SUBSAMPLE)
@@ -2785,7 +2783,8 @@ void PathTraceTexel(uint2 id) {
 #endif
 #endif
 #undef REBLUR_PATH_HIT
-  if (sky_kept) own_sky[sky_set][id] = float4(sky / samples * subsample_scale * ((bounce_field != 0u) ? 2.f : 1.f), 1.f);
+  if (sky_kept) own_sky[sky_set][id] = float4(sky / samples * subsample_scale, 1.f);
+  if (sky_kept && bounce_field != 0u) own_sky[sky_set][untraced] = (positions[untraced].w > 0.f) ? float4(sky / samples * subsample_scale, 1.f) : 0.f;
   // REBLUR's hit distance: this texel's own rays' mean, with ReSTIR GI too (X23), not the reservoir's chosen sample's (a
   // pick by the target, which src: NRD README.md:523 says "cannot be simply passed"). CONTROL_NRD_CHOSEN_HIT: today's (the
   // reuse writes the chosen sample's, ReuseTexel).
@@ -4571,7 +4570,7 @@ void ReflectPixel(uint2 id) {
   // must-fail).
   if ((path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA) {
     const uint set = REUSE_SET;
-    const uint2 bounce_texel = min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
+    const uint2 bounce_texel = CheckerboardActive(min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u), bounce_field);
     const Reservoir bounce = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], bounce_texel);
     const float3 start = THIS_SURFACE_ORIGIN[bounce_texel].xyz;
     const float3 hit = EyePlace(bounce.hit);

@@ -8380,7 +8380,7 @@ class RtScene12 {
         if ((reuse && !gi_rtxdi) || probe_frame || pt_module) {
           bounce_field = 0;
         }
-        constants.bounce_field = bounce_field;
+        constants.bounce_field = ((reflections && gi_frame_ == frame) ? gi_field_ : bounce_field);
         light_field = bounce_field;
         const uint32_t paths_width = (bounce_field != 0) ? (shared.rt_bounce_width + 1) / 2 : shared.rt_bounce_width;
         if (gi_rtxdi) {

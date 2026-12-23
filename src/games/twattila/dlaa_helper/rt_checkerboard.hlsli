@@ -15,4 +15,8 @@ uint2 CheckerboardPlace(uint2 pixel, uint field) { return uint2((field == 0u) ? 
 
 bool CheckerboardTraced(uint2 pixel, uint field) { return field == 0u || ((pixel.x + pixel.y) & 1u) == (field & 1u); }
 
+// The traced pixel a reader of the untraced `pixel` goes to, its pair in the row [NV: RTXDI-Library Checkerboard.hlsli:27-36
+// RTXDI_ActivateCheckerboardPixel, a neighbour in the row]. Past an odd width's edge: outside, nothing is read there.
+uint2 CheckerboardActive(uint2 pixel, uint field) { return CheckerboardPixel(CheckerboardPlace(pixel, field), field); }
+
 #endif  // TW_RT_CHECKERBOARD_HLSLI_

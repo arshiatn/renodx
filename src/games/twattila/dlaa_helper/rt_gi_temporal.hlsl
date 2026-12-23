@@ -69,8 +69,4 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
     shown.count = (float)filtered.M;
   }
   StoreReservoir(reuse_samples[REUSE_SET], reuse_data[REUSE_SET], texel, shown, surface.normal);
-  // The pair's other pixel has none this frame: the reflections there keep their own rays alone.
-  if (bounce_field != 0u && (texel.x ^ 1u) < bounce_width) {
-    StoreReservoir(reuse_samples[REUSE_SET], reuse_data[REUSE_SET], uint2(texel.x ^ 1u, texel.y), (Reservoir)0, 0.f);
-  }
 }
