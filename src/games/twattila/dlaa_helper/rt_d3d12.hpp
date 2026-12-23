@@ -449,6 +449,15 @@
 // Its ReSTIR PT module (R-1865): NVIDIA's passes and their host half. Not in the lab build NRD_SAMPLER_ARMS, whose root signature
 // has no words left for their constants.
 #if defined(RENODX_UNIFIED_PT_PRIMARY) && !defined(NRD_SAMPLER_ARMS)
+#if defined(RENODX_RECORDER)  // the path reuse forms tests play against NVIDIA's shipped one (rt_pt_host.hpp PtReuse)
+#include "rt_pt_final_colour.h"
+#include "rt_pt_pair_shift.h"
+#include "rt_pt_pair_shift_omm.h"
+#include "rt_pt_pair_spatial.h"
+#include "rt_pt_pair_spatial_colour.h"
+#include "rt_pt_truth.h"
+#define RENODX_PT_REUSE_TESTS 1
+#endif
 #include "./rt_pt_host.hpp"
 #include "rt_pt_dupmap.h"
 #include "rt_pt_dupmap_smooth.h"
@@ -1581,6 +1590,13 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = UNUSED_U113},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = LIGHT_PDF_MIPS - LIGHT_PDF_LARGE_MIPS, .BaseShaderRegister = 165,
          .OffsetInDescriptorsFromTableStart = LIGHT_PDF_WRITTEN_SMALL},
+#if defined(RENODX_PT_REUSE_TESTS)
+        // Path reuse in pairs: u152 to u154. The truth's sum: u161, with u162 and u163 kept null.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = PT_TRUTH - PT_PAIR_SLOTS, .BaseShaderRegister = 152,
+         .OffsetInDescriptorsFromTableStart = PT_PAIR_SLOTS},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = DESCRIPTOR_COUNT - PT_TRUTH, .BaseShaderRegister = 161,
+         .OffsetInDescriptorsFromTableStart = PT_TRUTH},
+#endif
     }};
     // 11 root descriptors x 2 + the table + 40 constants: 63 of the 64 DWORDs. The 11th is ReSTIR PT's constants, or in the
     // lab build NRD_SAMPLER_ARMS (which has no ReSTIR PT) R-1931's sampler constants.
@@ -3317,6 +3333,12 @@ class RtScene12 {
         UseName{"pt_previous_surface", PT_PREVIOUS_SURFACE, [](RtScene12* scene) { return scene->pt_previous_surface_.data(); }, 3},
         UseName{"pt_selection", PT_SELECTION, [](RtScene12* scene) { return std::addressof(scene->pt_selection_); }},
         UseName{"pt_neighbour_offsets", PT_NEIGHBOUR_PAIRS, [](RtScene12* scene) { return std::addressof(scene->pt_offsets_); }},
+#if defined(RENODX_PT_REUSE_TESTS)
+        UseName{"pt_pair_slots", PT_PAIR_SLOTS, [](RtScene12* scene) { return std::addressof(scene->pt_pair_slots_); }},
+        UseName{"pt_pair_words", PT_PAIR_WORDS, [](RtScene12* scene) { return std::addressof(scene->pt_pair_words_); }},
+        UseName{"pt_pair_steps", PT_PAIR_STEPS, [](RtScene12* scene) { return std::addressof(scene->pt_pair_steps_); }},
+        UseName{"pt_truth", PT_TRUTH, [](RtScene12* scene) { return std::addressof(scene->pt_truth_); }},
+#endif
         UseName{"motion", RENDER_MOTION, [](RtScene12* scene) { return std::addressof(scene->motion_); }},
         UseName{"sun_blue_noise", SUN_BLUE_NOISE, [](RtScene12* scene) { return std::addressof(scene->sun_blue_noise_); }},
         UseName{"environment_cube", ENVIRONMENT, [](RtScene12* scene) { return std::addressof(scene->environment_cube_); }},
@@ -6230,7 +6252,12 @@ class RtScene12 {
 #if defined(RENODX_UNIFIED_PT_MODULE)
   // ReSTIR PT's (R-1865), made with the arm's: one all-or-none list, so no request waits for them.
   // src: spec:rtxpt@303b408:Rtxpt/SampleCommon/PTPipelineBaker.cpp:571, :725-740.
+#if defined(RENODX_PT_REUSE_TESTS)
+  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL,
+                           PT_PAIR_SHIFT, PT_PAIR_SPATIAL, PT_PAIR_SPATIAL_COLOUR, PT_FINAL_COLOUR, PT_TRUTH_SUM, PT_KERNEL_COUNT };
+#else
   enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_KERNEL_COUNT };
+#endif
   static constexpr std::array<UnifiedKernel, PT_KERNEL_COUNT> PT_KERNELS = {{
       {.stem = "rt_pt_initial", .code = RT_PT_INITIAL, .code_omm = RT_PT_INITIAL_OMM},
       {.stem = "rt_pt_temporal", .code = RT_PT_TEMPORAL, .code_omm = RT_PT_TEMPORAL_OMM},
@@ -6240,6 +6267,13 @@ class RtScene12 {
       {.stem = "rt_pt_dupmap", .code = RT_PT_DUPMAP},
       {.stem = "rt_pt_dupmap_smooth", .code = RT_PT_DUPMAP_SMOOTH},
       {.stem = "rt_pt_final", .code = RT_PT_FINAL},
+#if defined(RENODX_PT_REUSE_TESTS)
+      {.stem = "rt_pt_pair_shift", .code = RT_PT_PAIR_SHIFT, .code_omm = RT_PT_PAIR_SHIFT_OMM},
+      {.stem = "rt_pt_pair_spatial", .code = RT_PT_PAIR_SPATIAL},
+      {.stem = "rt_pt_pair_spatial_colour", .code = RT_PT_PAIR_SPATIAL_COLOUR},
+      {.stem = "rt_pt_final_colour", .code = RT_PT_FINAL_COLOUR},
+      {.stem = "rt_pt_truth", .code = RT_PT_TRUTH},
+#endif
   }};
 #endif
 #elif defined(UNIFIED_PT_CONTROL)
@@ -7602,6 +7636,13 @@ class RtScene12 {
         static const bool pt_probe = GetEnvironmentVariableW(L"RENODX_TW_PATH_PROBE", nullptr, 0) != 0;
         // RENODX_TW_TEST_PT_MODULE=1 (tests only): it runs without that sky light.
         static const bool pt_sky = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_MODULE", nullptr, 0) != 0;
+#if defined(RENODX_PT_REUSE_TESTS)
+        pt_frame.reuse = TestPtReuse().reuse;
+        if (!TestPtReuse().refused.empty() && !std::exchange(pt_reuse_said_, true)) {
+          slow_report_ += std::format("{}[TW ray tracing] Test: RENODX_TW_TEST_PT_REUSE={}: unknown reuse word: this run is INVALID.",
+                                      (slow_report_.empty() ? "" : "\n"), TestPtReuse().refused);
+        }
+#endif
 #else
         constexpr bool pt_probe = false;
         constexpr bool pt_sky = false;
@@ -7641,6 +7682,11 @@ class RtScene12 {
             constexpr std::array<const char*, 4> REACHES = {"none", "100", "50", "25"};
             words = std::format("on: +pt_module set={} row={} bounces={} arm={} reach={}", (pt_frame.reconstructed ? "rr" : "nonrr"),
                                 QUALITIES[static_cast<uint32_t>(pt_quality)], pt_frame.bounces, static_cast<char>(pt_frame.arm), REACHES[pt_reach_row]);
+#if defined(RENODX_PT_REUSE_TESTS)
+            if (!pt_frame.reuse.word.empty()) {
+              words += std::format(" reuse={} swap={}", pt_frame.reuse.word, pt_frame.reuse.none ? 0.f : pt_frame.decorrelation_factor);
+            }
+#endif
           } else {
             words.insert(0, "off:");
           }
@@ -8908,6 +8954,20 @@ class RtScene12 {
             uint32_t group;  // its thread group's width and height
           };
           list->ResourceBarrier(1, &uav_barrier);
+#if defined(RENODX_PT_REUSE_TESTS)
+          const bool paired = pt_passes.spatial && pt_frame.reuse.partners != 0;
+          for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", PT_INITIAL, 8},
+                                                              {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
+                                                              {pt_passes.temporal, L"ReSTIR PT temporal", PT_TEMPORAL, 8},
+                                                              {pt_passes.spatial && !paired, L"ReSTIR PT spatial", (pt_passes.select ? PT_SPATIAL_MATCHED : PT_SPATIAL), 8},
+                                                              {paired, L"ReSTIR PT pairs moved", PT_PAIR_SHIFT, 8},
+                                                              {paired, L"ReSTIR PT pairs weighed", (pt_frame.reuse.colour ? PT_PAIR_SPATIAL_COLOUR : PT_PAIR_SPATIAL), 8},
+                                                              {pt_passes.duplication_map, L"ReSTIR PT duplicates", PT_DUP_COUNT, 16},
+                                                              {pt_passes.smoothed_map, L"ReSTIR PT duplicates smoothed", PT_DUP_SMOOTH, 16},
+                                                              {true, L"ReSTIR PT final", ((paired && pt_frame.reuse.colour) ? PT_FINAL_COLOUR : PT_FINAL), 8},
+                                                              // The held frames alone: one request, so one sub-pixel offset.
+                                                              {pt_truth_ && playback_.held_frames != 0, L"ReSTIR PT truth", PT_TRUTH_SUM, 8}}) {
+#else
           for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", PT_INITIAL, 8},
                                                               {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
                                                               {pt_passes.temporal, L"ReSTIR PT temporal", PT_TEMPORAL, 8},
@@ -8915,6 +8975,7 @@ class RtScene12 {
                                                               {pt_passes.duplication_map, L"ReSTIR PT duplicates", PT_DUP_COUNT, 16},
                                                               {pt_passes.smoothed_map, L"ReSTIR PT duplicates smoothed", PT_DUP_SMOOTH, 16},
                                                               {true, L"ReSTIR PT final", PT_FINAL, 8}}) {
+#endif
             if (!pass.runs) continue;
             Mark(list, pass.name);
             list->SetPipelineState(unified_pipelines_[unified_module_first_ + pass.kernel].Get());
@@ -10442,7 +10503,16 @@ class RtScene12 {
     NRD_BOUNCE_DIRECTION = LIGHT_PDF_WRITTEN + LIGHT_PDF_LARGE_MIPS,
     // u165-u168: light_pdf's MIPs 5 to 8 as written.
     LIGHT_PDF_WRITTEN_SMALL,
+#if defined(RENODX_PT_REUSE_TESTS)
+    // u152-u154 (rt_pt_pair.hlsli), u161 (rt_pt_truth.hlsl), u162 and u163, null.
+    PT_PAIR_SLOTS = LIGHT_PDF_WRITTEN_SMALL + LIGHT_PDF_MIPS - LIGHT_PDF_LARGE_MIPS,
+    PT_PAIR_WORDS,
+    PT_PAIR_STEPS,
+    PT_TRUTH,
+    DESCRIPTOR_COUNT = PT_TRUTH + 3,
+#else
     DESCRIPTOR_COUNT = LIGHT_PDF_WRITTEN_SMALL + LIGHT_PDF_MIPS - LIGHT_PDF_LARGE_MIPS,
+#endif
   };
   // The registers (the last UAV range starts at u10 with CACHE_KEYS).
   static_assert(REF_CANDIDATE_BATCH - CACHE_KEYS + 10 == 60 && REF_STATE - CACHE_KEYS + 10 == 72);
@@ -10474,7 +10544,11 @@ class RtScene12 {
                                                                          .Texture2D = {.MipLevels = 1}};
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC BOUNCE_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
+#if defined(RENODX_PT_REUSE_TESTS)
+  static constexpr size_t TABLE_RANGES = 17;
+#else
   static constexpr size_t TABLE_RANGES = 15;
+#endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
 #else
@@ -12326,6 +12400,21 @@ class RtScene12 {
     for (UINT plane = 0; plane < pt_previous_surface_.size(); ++plane) {
       Written(pt_previous_surface_[plane].Get(), DXGI_FORMAT_R32_UINT, PT_PREVIOUS_SURFACE + plane);
     }
+#if defined(RENODX_PT_REUSE_TESTS)
+    const auto structured = [&](const ComPtr<ID3D12Resource>& buffer, UINT bytes, UINT descriptor) {
+      const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                     .Buffer = {.NumElements = elements(buffer, bytes), .StructureByteStride = bytes}};
+      device_->CreateUnorderedAccessView(buffer.Get(), nullptr, &view, Descriptor(descriptor));
+    };
+    structured(pt_pair_slots_, PT_PAIR_SLOT_BYTES, PT_PAIR_SLOTS);
+    structured(pt_pair_words_, 8, PT_PAIR_WORDS);
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC steps_view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                         .Buffer = {.NumElements = elements(pt_pair_steps_, 4), .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
+    device_->CreateUnorderedAccessView(pt_pair_steps_.Get(), nullptr, &steps_view, Descriptor(PT_PAIR_STEPS));
+    structured(pt_truth_, 16, PT_TRUTH);
+    structured(nullptr, 16, PT_TRUTH + 1);
+    structured(nullptr, 12, PT_TRUTH + 2);
+#endif
   }
   // The paths' textures not shared (yet): null views, so their descriptors are always valid (the cache's too until
   // EnsureCache makes it).
@@ -13849,6 +13938,12 @@ class RtScene12 {
     pt_dup_map_.Reset();
     pt_smoothed_ = {};
     pt_previous_surface_ = {};
+#if defined(RENODX_PT_REUSE_TESTS)
+    pt_pair_slots_.Reset();
+    pt_pair_words_.Reset();
+    pt_pair_steps_.Reset();
+    pt_truth_.Reset();
+#endif
     pt_size_ = {};
     pt_frame_ = UINT32_MAX;
   }
@@ -13879,7 +13974,31 @@ class RtScene12 {
     static_assert(sizeof(RTXDI_PackedPTReservoir) == PT_RESERVOIR_BYTES);
     pt_used_ = frame;
     const PtSizes sizes = PtSizesOf(width, height);
+#if defined(RENODX_PT_REUSE_TESTS)
+    const PtReuseTest& test = TestPtReuse();
+    // rt_pairing_patterns.h's set as rt_pt_pair.hlsli reads it: each picture's first step, its size, then the steps two a word.
+    std::vector<uint32_t> steps;
+    if (test.reuse.partners != 0 && !pt_pair_steps_) {
+      const std::span<const uint32_t> pictures = (test.reuse.near_pictures ? std::span<const uint32_t>(pairing::PT_PAIR3R_SIZES) : std::span<const uint32_t>(pairing::PT_PAIR3_SIZES));
+      const std::span<const uint16_t> deltas = (test.reuse.near_pictures ? std::span<const uint16_t>(pairing::PT_PAIR3R_DELTAS) : std::span<const uint16_t>(pairing::PT_PAIR3_DELTAS));
+      steps.resize(8 + ((deltas.size() + 1) / 2));
+      uint32_t first = 0;
+      for (size_t picture = 0; picture < pictures.size(); ++picture) {
+        steps[picture] = first;
+        steps[4 + picture] = pictures[picture];
+        first += pictures[picture] * pictures[picture];
+      }
+      for (size_t index = 0; index < deltas.size(); ++index) {
+        steps[8 + (index / 2)] |= uint32_t{deltas[index]} << ((index % 2) * 16);
+      }
+    }
+    const uint64_t slot_bytes = uint64_t{sizes.slice_reservoirs} * test.reuse.partners * PT_PAIR_SLOT_BYTES;
+    const uint64_t word_bytes = (test.reuse.partners != 0) ? uint64_t{sizes.slice_reservoirs} * 8 : 0u;
+    const uint64_t truth_bytes = test.truth ? uint64_t{width} * height * 32 : 0u;
+    const uint64_t bytes = sizes.reservoir_bytes + (passes.select ? sizes.selection_bytes : 0u) + slot_bytes + word_bytes + truth_bytes;
+#else
     const uint64_t bytes = sizes.reservoir_bytes + (passes.select ? sizes.selection_bytes : 0u);
+#endif
     if (bytes >= pt_refused_bytes_) return false;
     const bool maps = passes.duplication_map || passes.smoothed_map;
     const bool sized = pt_size_ == std::array{width, height};
@@ -13915,13 +14034,33 @@ class RtScene12 {
              && (!passes.select || buffer(std::addressof(pt_selection_), sizes.selection_bytes))
              && std::ranges::all_of(pt_previous_surface_, [&](auto& plane) { return texture(std::addressof(plane), DXGI_FORMAT_R32_UINT); })
              && (!maps || (texture(std::addressof(pt_sample_ids_), DXGI_FORMAT_R32_UINT) && texture(std::addressof(pt_dup_map_), PT_DUP_MAP_FORMAT)
-                           && std::ranges::all_of(pt_smoothed_, [&](auto& map) { return texture(std::addressof(map), PT_SMOOTHED_FORMAT); })));
+                           && std::ranges::all_of(pt_smoothed_, [&](auto& map) { return texture(std::addressof(map), PT_SMOOTHED_FORMAT); })))
+#if defined(RENODX_PT_REUSE_TESTS)
+             // A new buffer holds zeros (no D3D12_HEAP_FLAG_CREATE_NOT_ZEROED): the truth's sum starts there.
+             && (test.reuse.partners == 0
+                 || (buffer(std::addressof(pt_pair_slots_), slot_bytes) && buffer(std::addressof(pt_pair_words_), word_bytes)
+                     && buffer(std::addressof(pt_pair_steps_), std::max<uint64_t>(steps.size() * 4, 4))))
+             && (!test.truth || buffer(std::addressof(pt_truth_), truth_bytes))
+#endif
+          ;
     };
     bool made = make();
     if (!made && (reuse_samples_[0] || gi_surfaces_[0])) {
       DropGi();
       made = make();
     }
+#if defined(RENODX_PT_REUSE_TESTS)
+    ComPtr<ID3D12Resource> steps_upload;
+    if (made && !steps.empty()) {
+      steps_upload = Buffer(steps.size() * 4, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      void* mapped = nullptr;
+      made = steps_upload && SUCCEEDED(steps_upload->Map(0, nullptr, &mapped));
+      if (made) {
+        std::memcpy(mapped, steps.data(), steps.size() * 4);
+        steps_upload->Unmap(0, nullptr);
+      }
+    }
+#endif
     // Last, for its copy is in the list then: nothing after it can fail and free what the list names.
     // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RtxdiResources.cpp:108-120, :200-214.
     if (made && !pt_offsets_) {
@@ -13939,6 +14078,18 @@ class RtScene12 {
         releases_.push_back({.value = own_value_ + 1, .resource = std::move(upload)});
       }
     }
+#if defined(RENODX_PT_REUSE_TESTS)
+    if (made && steps_upload) {
+      list->CopyBufferRegion(pt_pair_steps_.Get(), 0, steps_upload.Get(), 0, steps.size() * 4);
+      const D3D12_RESOURCE_BARRIER to_read = Transition(pt_pair_steps_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      list->ResourceBarrier(1, &to_read);
+      releases_.push_back({.value = own_value_ + 1, .resource = std::move(steps_upload)});
+    }
+    if (made && bytes > sizes.reservoir_bytes) {
+      slow_report_ += std::format("{}[TW ray tracing] Test: ReSTIR PT's memory: {} bytes at {} x {} (pairs {}, truth {}).", (slow_report_.empty() ? "" : "\n"),
+                                  bytes, width, height, slot_bytes + word_bytes, truth_bytes);
+    }
+#endif
     if (made) {
       pt_size_ = {width, height};
     } else {
@@ -13950,6 +14101,28 @@ class RtScene12 {
     WritePtViews();
     return made;
   }
+#if defined(RENODX_PT_REUSE_TESTS)
+  // RENODX_TW_TEST_PT_REUSE=<word of PT_REUSES> (tests only): that form of path reuse, for the whole run. RENODX_TW_TEST_PT_TRUTH=1:
+  // the held frames' light is summed on the card (rt_pt_truth.hlsl) and written beside each kept Light Bounce, truth_<stem>.bin.
+  struct PtReuseTest {
+    PtReuse reuse = PT_REUSES[0];
+    std::string refused;
+    bool truth = false;
+  };
+  static const PtReuseTest& TestPtReuse() {
+    static const PtReuseTest test = [] {
+      std::array<wchar_t, 16> value = {};
+      const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_REUSE", value.data(), static_cast<DWORD>(value.size()));
+      const std::wstring_view asked(value.data(), std::min<size_t>(length, value.size() - 1));
+      const auto* const found = std::ranges::find_if(PT_REUSES, [&](const PtReuse& reuse) { return std::ranges::equal(reuse.word, asked); });
+      const bool known = found != PT_REUSES.end();
+      return PtReuseTest{.reuse = (known ? *found : PT_REUSES[0]),
+                         .refused = (known ? std::string() : std::filesystem::path(asked).string()),
+                         .truth = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_TRUTH", nullptr, 0) != 0};
+    }();
+    return test;
+  }
+#endif
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
   // RENODX_TW_TEST_NO_PT_MODULE=<piece> (tests only): that piece of ReSTIR PT ("buffer", "pipeline") can not be made; "buffers":
   // nor ReSTIR GI's.
@@ -21402,6 +21575,11 @@ class RtScene12 {
       CopyToReadback(list, "pt_reservoirs", pt_reservoirs_.Get(), COMMON, digest_reads.get(), slice * pt_shown_slice_, slice);
       CopyToReadback(list, "pt_temporal_reservoirs", pt_reservoirs_.Get(), COMMON, digest_reads.get(), slice * pt_temporal_slice_, slice);
     }
+#if defined(RENODX_PT_REUSE_TESTS)
+    if (outputs_kept && request == 2 && pt_frame_ == frame && pt_truth_ && playback_.held_frames != 0) {
+      CopyToReadback(list, "pt_truth", pt_truth_.Get(), COMMON, digest_reads.get());
+    }
+#endif
 #endif
     std::vector<D3D12_RAYTRACING_INSTANCE_DESC> descs;
     std::unordered_map<uint64_t, uint64_t> blas_names;
@@ -21455,6 +21633,14 @@ class RtScene12 {
 #if defined(RENODX_UNIFIED_PT_MODULE)
       for (const Readback& read : *digest_reads) {
         uint8_t* mapped = nullptr;
+#if defined(RENODX_PT_REUSE_TESTS)
+        if (read.name == "pt_truth" && SUCCEEDED(read.buffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
+          std::ofstream(folder / ("truth_" + stem + ".bin"), std::ios::binary).write(reinterpret_cast<const char*>(mapped), static_cast<std::streamsize>(read.bytes));
+          const D3D12_RANGE none = {};
+          read.buffer->Unmap(0, &none);
+          continue;
+        }
+#endif
         if ((read.name != "pt_reservoirs" && read.name != "pt_temporal_reservoirs") || FAILED(read.buffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) continue;
         // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Reservoir.hlsli:255-297 (the packed words).
         using Words = std::array<uint32_t, PT_RESERVOIR_BYTES / sizeof(uint32_t)>;
@@ -21999,6 +22185,13 @@ class RtScene12 {
   ComPtr<ID3D12Resource> pt_dup_map_;
   std::array<ComPtr<ID3D12Resource>, 2> pt_smoothed_;
   std::array<ComPtr<ID3D12Resource>, 3> pt_previous_surface_;
+#if defined(RENODX_PT_REUSE_TESTS)
+  ComPtr<ID3D12Resource> pt_pair_slots_;  // rt_pt_pair.hlsli's three
+  ComPtr<ID3D12Resource> pt_pair_words_;
+  ComPtr<ID3D12Resource> pt_pair_steps_;
+  ComPtr<ID3D12Resource> pt_truth_;  // rt_pt_truth.hlsl's sum
+  bool pt_reuse_said_ = false;       // an unknown RENODX_TW_TEST_PT_REUSE was said
+#endif
   std::array<uint32_t, 2> pt_size_ = {};    // the render size they were made for ({}: none)
   uint64_t pt_refused_bytes_ = UINT64_MAX;  // the buffers there was no memory for (Close: tried again)
   bool pt_formats_ = false;                 // the GPU reads its maps' formats as UAVs

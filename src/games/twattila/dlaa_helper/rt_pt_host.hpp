@@ -17,6 +17,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#if defined(RENODX_PT_REUSE_TESTS)
+#include <string_view>
+#endif
 
 #include <Rtxdi/PT/ReSTIRPT.h>
 
@@ -52,6 +55,38 @@ enum class PtArm : char {
 // NVIDIA's three presets, by the request's values (dlaa_bridge.h RT_RESTIR_UNIFIED_QUALITY_SHIFT).
 enum class PtQuality : uint32_t { MEDIUM = 0, FAST = 1, ULTRA = 2 };
 
+#if defined(RENODX_PT_REUSE_TESTS)
+// The forms of path reuse that tests play against each other (RENODX_TW_TEST_PT_REUSE; R-2549, R-2560, R-2562): RTXDI's own
+// neighbours by their number, no reuse as NVIDIA's RTXPT under Ray Reconstruction, and the 2026 paper's neighbours in pairs
+// (rt_pt_pair.hlsli) with Falcor's released pictures (pair3) or the reach the paper's text asks for (pair3r); c: the pixel shows
+// the light of all the paths it weighed. "": the shipped passes as they are.
+struct PtReuse {
+  std::string_view word;
+  uint32_t neighbours = 0;  // RTXDI's spatial samples (0: the preset's)
+  bool matched = false;
+  bool none = false;
+  uint32_t partners = 0;  // 0: RTXDI's spatial pass runs
+  bool near_pictures = false;
+  bool colour = false;
+};
+inline constexpr std::array<PtReuse, 13> PT_REUSES = {{
+    {.word = ""},
+    {.word = "near1", .neighbours = 1},
+    {.word = "near2", .neighbours = 2},
+    {.word = "near3", .neighbours = 3},
+    {.word = "near4", .neighbours = 4},
+    {.word = "near6", .neighbours = 6},
+    {.word = "near8", .neighbours = 8},
+    {.word = "match1", .neighbours = 1, .matched = true},
+    {.word = "none", .none = true},
+    {.word = "pair3", .neighbours = 1, .partners = 3},
+    {.word = "pair3r", .neighbours = 1, .partners = 3, .near_pictures = true},
+    {.word = "pair3c", .neighbours = 1, .partners = 3, .colour = true},
+    {.word = "pair3rc", .neighbours = 1, .partners = 3, .near_pictures = true, .colour = true},
+}};
+inline constexpr uint32_t PT_PAIR_SLOT_BYTES = 20;  // rt_pt_pair.hlsli PtPairSlot
+#endif
+
 struct PtFrame {
   uint32_t width = 0;  // render pixels
   uint32_t height = 0;
@@ -79,6 +114,9 @@ struct PtFrame {
   float minimum_throughput = 0.05f;
   float roulette_continue = 0.8f;
   uint32_t disocclusion_samples = 4;
+#if defined(RENODX_PT_REUSE_TESTS)
+  PtReuse reuse = PT_REUSES[0];
+#endif
 };
 
 // The preset's values for the player's Bounces (1 or 2: NVIDIA's own depth, and one more).
@@ -183,6 +221,28 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
       temporal.enableVisibilityBeforeCombine = 0;
       break;
   }
+
+#if defined(RENODX_PT_REUSE_TESTS)
+  if (frame.reuse.none) {
+    // src: spec:rtxpt@303b408:Rtxpt/SampleUI.h:162-165 (both ReSTIRs off under Ray Reconstruction). The factor too: it alone decides
+    // whether the initial pass keeps a second copy (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Decorrelation.hlsli).
+    mode = rtxdi::ReSTIRPT_ResamplingMode::None;
+    decorrelation.decorrelationMode = RTXDI_PTDecorrelationMode::None;
+    decorrelation.decorrelationFactor = 0.f;
+    decorrelation.fireflyReplacementFilterEnable = 0;
+    temporal.duplicationBasedHistoryReduction = 0;
+    spatial.duplicationBasedHistoryReduction = 0;
+  } else if (frame.reuse.neighbours != 0) {
+    // The library takes the larger of this count and the uncovered places'.
+    spatial.numSpatialSamples = frame.reuse.neighbours;
+    spatial.enableSpatialHeuristicMode = (frame.reuse.matched ? 1 : 0);
+    // Pairs: the mode stays, for it gives the spatial pass a slot to read and another to write; the host runs the pairs' two passes
+    // there. Their weights ask both ways, so the way back over time asks its shade too.
+    if (frame.reuse.partners != 0 && frame.arm != PtArm::NO_SHADOW_CHECK) {
+      temporal.enableVisibilityBeforeCombine = 1;
+    }
+  }
+#endif
 
   // The reservoir's one age field is the duplication map's stagnancy too, so its age limit is off whenever the map runs.
   // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:992-997.
