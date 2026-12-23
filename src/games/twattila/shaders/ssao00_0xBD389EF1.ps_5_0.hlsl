@@ -375,6 +375,7 @@ float4 GameAmbientOcclusion(float4 v0)
 #define g_AOResolution g_screen_size.xy
 #define g_VerticalFieldOfView g_vertical_fov
 #endif
+#define AO_NVIDIA_NORMAL
 #include "../bitmask_ssao.hlsli"
 
 // Its later passes (twattila/ao_pass.hpp): AO_RESOLVE Temporal Smoothing (ao_resolve*.ps_5_0.hlsl), AO_DENOISE the
