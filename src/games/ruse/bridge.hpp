@@ -169,6 +169,14 @@ struct State {
   ComPtr<IDirect3DTexture9> display_scene;
   uint64_t upscaled_scene = 0;
   uint32_t upscaled_frame = UINT32_MAX;
+  // The final post at the display's size (OnFinalPostDrawn): the back buffer as the device holds it (the swap chain mod's
+  // HDR copy; addon.cpp learns it each frame), its quad's layout, the size of the game's own small picture whose copy to
+  // the back buffer is not to be drawn this frame (0: none), and whether a frame passed without that copy: off then.
+  ComPtr<IDirect3DSurface9> display_target;
+  ComPtr<IDirect3DVertexDeclaration9> post_layout;
+  std::array<UINT, 2> skip_copy = {};
+  bool redirect_failed = false;
+  bool redirect_logged = false;
   // Frame generation: the final post's target until its HUD-less image is copied (at the next draw or the present), the
   // copy (made with the first), the frames it and Evaluate's inputs are of, and whether the proxy's present takes them.
   ComPtr<IDirect3DSurface9> post_surface;
@@ -264,30 +272,33 @@ inline void HandToHost(ID3D11Device* proxy, ID3D11DeviceContext* context, IDirec
   WaitProxy(proxy, context);
 }
 
-// One full-screen D3D9 pass (W2) over the first target's size: the game's state kept as ReShade's own D3D9 passes keep it
-// (a state block plus the targets, depth and viewport, which it doesn't hold); `states` after the pass's own (a blend).
-inline void DrawQuad(IDirect3DDevice9* host, std::span<IDirect3DSurface9* const> targets, IDirect3DPixelShader9* shader,
-                     std::span<IDirect3DBaseTexture9* const> textures, std::span<const float> pixel_constants,
-                     std::initializer_list<std::pair<D3DRENDERSTATETYPE, DWORD>> states = {}) {
-  D3DSURFACE_DESC target_desc = {};
-  if (targets.empty() || FAILED(targets[0]->GetDesc(&target_desc))) return;
-  ComPtr<IDirect3DStateBlock9> saved;
-  if (FAILED(host->CreateStateBlock(D3DSBT_ALL, saved.GetAddressOf()))) return;
-  saved->Capture();
-  std::array<ComPtr<IDirect3DSurface9>, 3> saved_targets;
-  for (DWORD i = 0; i < saved_targets.size(); ++i) {
-    host->GetRenderTarget(i, saved_targets[i].GetAddressOf());
-  }
-  ComPtr<IDirect3DSurface9> saved_depth;
-  host->GetDepthStencilSurface(saved_depth.GetAddressOf());
-  D3DVIEWPORT9 saved_viewport = {};
-  host->GetViewport(&saved_viewport);
+// The game's state while a full-screen pass of ours draws, kept as ReShade's own D3D9 passes keep it: a state block plus
+// the targets, depth and viewport, which it doesn't hold.
+struct KeptState {
+  ComPtr<IDirect3DStateBlock9> block;
+  std::array<ComPtr<IDirect3DSurface9>, 4> targets;
+  ComPtr<IDirect3DSurface9> depth;
+  D3DVIEWPORT9 viewport = {};
+};
 
-  for (DWORD i = 0; i < saved_targets.size(); ++i) {
+// A full-screen pass (W2) over all of `targets`, the first's size (`target_desc`): no depth, no blend. False: nothing changed.
+inline bool BeginPass(IDirect3DDevice9* host, std::span<IDirect3DSurface9* const> targets, D3DSURFACE_DESC* target_desc, KeptState* kept) {
+  if (targets.empty() || FAILED(targets[0]->GetDesc(target_desc))
+      || FAILED(host->CreateStateBlock(D3DSBT_ALL, kept->block.GetAddressOf()))) {
+    return false;
+  }
+  kept->block->Capture();
+  for (DWORD i = 0; i < kept->targets.size(); ++i) {
+    host->GetRenderTarget(i, kept->targets[i].GetAddressOf());
+  }
+  host->GetDepthStencilSurface(kept->depth.GetAddressOf());
+  host->GetViewport(&kept->viewport);
+
+  for (DWORD i = 0; i < kept->targets.size(); ++i) {
     host->SetRenderTarget(i, (i < targets.size()) ? targets[i] : nullptr);
   }
   host->SetDepthStencilSurface(nullptr);
-  const D3DVIEWPORT9 viewport = {.X = 0, .Y = 0, .Width = target_desc.Width, .Height = target_desc.Height, .MinZ = 0.f, .MaxZ = 1.f};
+  const D3DVIEWPORT9 viewport = {.X = 0, .Y = 0, .Width = target_desc->Width, .Height = target_desc->Height, .MinZ = 0.f, .MaxZ = 1.f};
   host->SetViewport(&viewport);
   for (const auto [render_state, value] : std::initializer_list<std::pair<D3DRENDERSTATETYPE, DWORD>>{
            {D3DRS_ZENABLE, FALSE}, {D3DRS_ZWRITEENABLE, FALSE}, {D3DRS_ALPHABLENDENABLE, FALSE}, {D3DRS_ALPHATESTENABLE, FALSE},
@@ -296,6 +307,25 @@ inline void DrawQuad(IDirect3DDevice9* host, std::span<IDirect3DSurface9* const>
            {D3DRS_COLORWRITEENABLE2, 0xF}}) {
     host->SetRenderState(render_state, value);
   }
+  return true;
+}
+
+inline void EndPass(IDirect3DDevice9* host, const KeptState& kept) {
+  kept.block->Apply();
+  for (DWORD i = 0; i < kept.targets.size(); ++i) {
+    host->SetRenderTarget(i, kept.targets[i].Get());
+  }
+  host->SetDepthStencilSurface(kept.depth.Get());
+  host->SetViewport(&kept.viewport);
+}
+
+// One full-screen D3D9 pass of ours; `states` after the pass's own (a blend).
+inline void DrawQuad(IDirect3DDevice9* host, std::span<IDirect3DSurface9* const> targets, IDirect3DPixelShader9* shader,
+                     std::span<IDirect3DBaseTexture9* const> textures, std::span<const float> pixel_constants,
+                     std::initializer_list<std::pair<D3DRENDERSTATETYPE, DWORD>> states = {}) {
+  D3DSURFACE_DESC target_desc = {};
+  KeptState kept;
+  if (!BeginPass(host, targets, &target_desc, &kept)) return;
   for (const auto [render_state, value] : states) {
     host->SetRenderState(render_state, value);
   }
@@ -316,13 +346,7 @@ inline void DrawQuad(IDirect3DDevice9* host, std::span<IDirect3DSurface9* const>
   host->SetVertexDeclaration(state.quad_layout.Get());
   constexpr std::array<float, 8> STRIP = {-1.f, 1.f, 1.f, 1.f, -1.f, -1.f, 1.f, -1.f};
   host->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, STRIP.data(), 2 * sizeof(float));
-
-  saved->Apply();
-  for (DWORD i = 0; i < saved_targets.size(); ++i) {
-    host->SetRenderTarget(i, saved_targets[i].Get());
-  }
-  host->SetDepthStencilSurface(saved_depth.Get());
-  host->SetViewport(&saved_viewport);
+  EndPass(host, kept);
 }
 
 // Whether the game draws the scene below the back buffer's size (its Render size reduction): the upscaler scales.
@@ -867,19 +891,93 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     state.intz_depths.clear();
     state.game_samples = 0;
     state.samplers_biased = false;
+    state.display_target.Reset();
+    state.post_layout.Reset();
   }
 }
 
 // The final post's draw: its depth (unless the scene's own); with frame generation its target, the back buffer's clone
-// the swap chain mod binds in the game's back buffer's place, as the device holds it.
-inline void OnFinalPost(reshade::api::command_list* cmd_list) {
+// the swap chain mod binds in the game's back buffer's place, as the device holds it. Under the Render size reduction it
+// draws into a small target of the game's instead, which has no depth: the main pass's is still bound, and must stay a
+// scene depth (OnFinalPostDrawn gives frame generation its picture then).
+inline void OnFinalPost(reshade::api::command_list* cmd_list, bool on_back_buffer) {
   StampPass(reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native()), FINAL_POST);
+  if (!on_back_buffer) return;
   if (state.depth_stencil != state.scene_depth) {
     state.post_depth = state.depth_stencil;
   }
   if (!state.ready || state.hudless_failed || !twattila::frame_generation::Wanted()) return;
   state.post_surface.Reset();
   reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native())->GetRenderTarget(0, state.post_surface.GetAddressOf());
+}
+
+// The final post drawn, its shaders and constants still bound. Under the Render size reduction the game's own goes into an
+// 8-bit target of the small size, clipped at 1, and a copy stretches it over the back buffer: here the same post once more,
+// over the whole back buffer (its HDR copy), reading the upscaler's result when there is one [NV: DLSS Programming Guide
+// 310.9.16 3.1.1]; the game's copy is not drawn then (SkipsCopy). At 100 % nothing.
+inline void OnFinalPostDrawn(reshade::api::command_list* cmd_list, bool on_back_buffer, uint32_t vertex_shader) {
+  const bool upscaled = state.upscaled_frame == state.frame;
+  if ((on_back_buffer && !upscaled) || state.redirect_failed) return;
+  auto* host = reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native());
+  // The texture is asked of the device: it answers GetTexture though it is pure.
+  ComPtr<IDirect3DBaseTexture9> bound;
+  ComPtr<IDirect3DTexture9> scene;
+  D3DSURFACE_DESC scene_desc = {};
+  constexpr uint32_t POST_VERTEX_SHADER = 0x52CEF0A9u;  // every final post's: c1.xy half a pixel, the uv as it comes
+  if (state.display_target == nullptr || vertex_shader != POST_VERTEX_SHADER || FAILED(host->GetTexture(0, bound.GetAddressOf()))
+      || bound == nullptr || FAILED(bound.As(&scene)) || FAILED(scene->GetLevelDesc(0, &scene_desc))) {
+    if (!state.redirect_logged) {
+      state.redirect_logged = true;
+      reshade::log::message(reshade::log::level::warning,
+                            std::format("[R.U.S.E.] Render size reduction: the final picture stays the game's this frame (back buffer {}, vertex shader "
+                                        "0x{:08X})",
+                                        (state.display_target != nullptr ? "known" : "not seen yet"), vertex_shader)
+                                .c_str());
+    }
+    return;
+  }
+  if (state.post_layout == nullptr) {
+    constexpr std::array<D3DVERTEXELEMENT9, 3> LAYOUT = {{{0, 0, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
+                                                          {0, 8, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0},
+                                                          D3DDECL_END()}};
+    if (FAILED(host->CreateVertexDeclaration(LAYOUT.data(), state.post_layout.GetAddressOf()))) return;
+  }
+  const std::array<IDirect3DSurface9*, 1> target = {state.display_target.Get()};
+  D3DSURFACE_DESC target_desc = {};
+  KeptState kept;
+  if (!BeginPass(host, target, &target_desc, &kept)) return;
+  if (upscaled && reinterpret_cast<uint64_t>(scene.Get()) == state.upscaled_scene) {
+    host->SetTexture(0, state.display_scene.Get());
+  } else {
+    host->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+    host->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+  }
+  const std::array<float, 4> half_pixel = {-1.f / static_cast<float>(target_desc.Width), 1.f / static_cast<float>(target_desc.Height), 0.f, 0.f};
+  host->SetVertexShaderConstantF(1, half_pixel.data(), 1);
+  host->SetVertexDeclaration(state.post_layout.Get());
+  constexpr std::array<float, 16> STRIP = {-1.f, 1.f, 0.f, 0.f, 1.f, 1.f, 1.f, 0.f, -1.f, -1.f, 0.f, 1.f, 1.f, -1.f, 1.f, 1.f};
+  host->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, STRIP.data(), 4 * sizeof(float));
+  EndPass(host, kept);
+  if (state.ready && !state.hudless_failed && twattila::frame_generation::Wanted()) {
+    state.post_surface = state.display_target;
+  }
+  if (!on_back_buffer) {
+    state.skip_copy = {scene_desc.Width, scene_desc.Height};  // the small target's size is the scene's
+  }
+}
+
+// Whether a draw is the game's copy of its small picture over the back buffer (OnFinalPostDrawn): not to be drawn, once.
+inline bool SkipsCopy(IDirect3DDevice9* host) {
+  ComPtr<IDirect3DBaseTexture9> bound;
+  ComPtr<IDirect3DTexture9> picture;
+  D3DSURFACE_DESC desc = {};
+  if (FAILED(host->GetTexture(0, bound.GetAddressOf())) || bound == nullptr || FAILED(bound.As(&picture))
+      || FAILED(picture->GetLevelDesc(0, &desc)) || desc.Format != D3DFMT_A8R8G8B8
+      || std::array<UINT, 2>{desc.Width, desc.Height} != state.skip_copy) {
+    return false;
+  }
+  state.skip_copy = {};
+  return true;
 }
 
 // The first draw after the final post (the UI's), or the present: the post's picture into the shared HUD-less texture
@@ -924,6 +1022,13 @@ inline void OnPresent(IDirect3DDevice9* host) {
   state.generation_ready = state.hudless_frame == state.frame && state.generation_frame == state.frame;
   if (state.scene_depth != 0) {
     state.frames_without_bloom = state.scene_closed ? 0 : (state.frames_without_bloom + 1);
+  }
+  if (state.skip_copy[0] != 0) {
+    state.skip_copy = {};
+    state.redirect_failed = true;
+    reshade::log::message(reshade::log::level::warning,
+                          "[R.U.S.E.] Render size reduction: the game's copy to the screen wasn't found, the final picture stays the game's until a "
+                          "restart (highlights clipped)");
   }
   state.scene_closed = false;
   state.scene_depth = 0;  // this frame's: the next Evaluate takes the next frame's scene draws' (none in a menu)

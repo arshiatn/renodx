@@ -72,6 +72,7 @@ static_assert(sizeof(ShaderInjectData) == 11 * 4 * sizeof(float), "Keep the DX9 
 // uses a fixed nit reference, so UI changes cannot rescale an older scene frame.
 ShaderInjectData frame_injection;
 bool frame_latched = false;
+bool display_target_known = false;  // this frame's (OnFrameShaderDraw)
 float current_settings_mode = 0.f;
 
 // Frame Trace (a restart row: utils/trace.hpp's events stay registered while it is on): one host frame's binds,
@@ -189,6 +190,23 @@ bool OnBridgeDraw(reshade::api::command_list* cmd_list, uint32_t, uint32_t, uint
     ruse::ray_tracing::OnGuideDraw(cmd_list);
   }
   return false;
+}
+
+// The game's copy of its small picture (its Render size reduction) over the final post drawn at the display's size: not
+// drawn. After the bridge's draw events (the HUD-less image is taken before the first draw after the post), before the
+// shader mod's.
+bool SkipsGameCopy(reshade::api::command_list* cmd_list) {
+  return ruse::bridge::state.skip_copy[0] != 0 && cmd_list->get_device()->get_api() == reshade::api::device_api::d3d9
+         && renodx::utils::swapchain::HasBackBufferRenderTarget(cmd_list)
+         && ruse::bridge::SkipsCopy(reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native()));
+}
+
+bool OnCopyDraw(reshade::api::command_list* cmd_list, uint32_t, uint32_t, uint32_t, uint32_t) {
+  return SkipsGameCopy(cmd_list);
+}
+
+bool OnCopyDrawIndexed(reshade::api::command_list* cmd_list, uint32_t, uint32_t, uint32_t, int32_t, uint32_t) {
+  return SkipsGameCopy(cmd_list);
 }
 
 // The proxy's device going: frame generation's and Reflex's objects on it with it; the game's: the next one starts at
@@ -590,6 +608,11 @@ void OnDestroyGameSwapchain(reshade::api::swapchain* swapchain, bool) {
     ruse::bridge::state.game_samples = 0;  // its depths are made again after the Reset
   }
   UninstallPresentHooks();
+  if (swapchain->get_device()->get_api() == reshade::api::device_api::d3d9) {
+    // Also without the bridge (`host_device` is its): a Reset fails while a back buffer is held.
+    ruse::bridge::state.display_target.Reset();
+    ruse::bridge::state.post_layout.Reset();
+  }
   if (game_ends) {
     // The Reset puts the samplers back to D3D9's defaults; the hooks' end has just given the game its own values.
     ruse::bridge::state.game_sampler_bias = {};
@@ -678,7 +701,14 @@ bool OnFrameShaderDraw(reshade::api::command_list* cmd_list) {
   }
   // UI and video shaders can also draw into offscreen textures. Scale only
   // their final backbuffer draw, avoiding double scaling upstream.
-  frame_injection.ui_draw = (renodx::utils::swapchain::HasBackBufferRenderTarget(cmd_list) ? 1.f : 0.f);
+  const bool on_back_buffer = renodx::utils::swapchain::HasBackBufferRenderTarget(cmd_list);
+  frame_injection.ui_draw = (on_back_buffer ? 1.f : 0.f);
+  // Learned again each frame: the back buffer's HDR copy is made again inside a session, and gone when the DX11 output stops.
+  if (on_back_buffer && !display_target_known) {
+    display_target_known = true;
+    reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native())
+        ->GetRenderTarget(0, ruse::bridge::state.display_target.ReleaseAndGetAddressOf());
+  }
   return true;
 }
 
@@ -718,6 +748,7 @@ void OnPresentFrame(
   if (const bool stopped = renodx::utils::device_proxy::device_proxy_creation_failed; stopped != proxy_stopped) {
     proxy_stopped = stopped;
     if (stopped) {
+      ruse::bridge::state.display_target.Reset();  // the HDR copy
       replay_before_stop = std::exchange(ruse::replay::state.enabled, false);
       if (auto* proxy = renodx::utils::device_proxy::proxy_device_reshade; proxy != nullptr) {
         OnDestroyGenerationDevice(proxy);
@@ -898,6 +929,7 @@ void OnPresentFrame(
     LatchFrameInjection();
   }
   frame_latched = false;
+  display_target_known = false;
 }
 
 // Reset (Extended) and SDR: every look control at its default.
@@ -965,12 +997,17 @@ void BuildRuntimeData() {
     shader.on_draw = OnFrameShaderDraw;
   }
   // The bridge (bridge.hpp): the final post's HDRParam (c11.x) for the next frame's write-back, its depth (no scene
-  // depth), its target for frame generation's HUD-less image.
+  // depth), its target for frame generation's HUD-less image; under the game's Render size reduction the post once more at
+  // the display's size.
   for (const uint32_t post : {0x232EB5DFu, 0x2D5EFDE2u, 0x44550114u, 0x7E93D12Fu, 0xC3EBA3CAu, 0xFB692F37u, 0x0106B253u}) {
     custom_shaders[post].on_draw = [](reshade::api::command_list* cmd_list) {
       ruse::bridge::state.hdr_param = ruse::bridge::state.pixel_registers[44];
-      ruse::bridge::OnFinalPost(cmd_list);
+      ruse::bridge::OnFinalPost(cmd_list, renodx::utils::swapchain::HasBackBufferRenderTarget(cmd_list));
       return OnFrameShaderDraw(cmd_list);
+    };
+    custom_shaders[post].on_drawn = [](reshade::api::command_list* cmd_list) {
+      ruse::bridge::OnFinalPostDrawn(cmd_list, renodx::utils::swapchain::HasBackBufferRenderTarget(cmd_list),
+                                     renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader));
     };
   }
 
@@ -2256,6 +2293,8 @@ bool AttachAddon() {
     twattila::frame_generation::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &frame_injection,
                                         sizeof(frame_injection), __fg_hdr10);
   }
+  reshade::register_event<reshade::addon_event::draw>(OnCopyDraw);
+  reshade::register_event<reshade::addon_event::draw_indexed>(OnCopyDrawIndexed);
   twattila::reflex::Install();
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyGenerationDevice);
 
@@ -2308,6 +2347,8 @@ void DetachAddon() {
     renodx::utils::gpu_fence::Use(DLL_PROCESS_DETACH);
   }
   reshade::unregister_event<reshade::addon_event::draw>(OnBridgeDraw);
+  reshade::unregister_event<reshade::addon_event::draw>(OnCopyDraw);
+  reshade::unregister_event<reshade::addon_event::draw_indexed>(OnCopyDrawIndexed);
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyGenerationDevice);
   twattila::reflex::Uninstall();
   if (ruse::bridge::state.enabled) {

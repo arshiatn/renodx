@@ -432,10 +432,10 @@ int main(int argc, char** argv) {
                           {POST_DEPTH});
   bridge::OnDraw(&command_list, 0);
   state.depth_stencil = POST_DEPTH;
-  bridge::OnFinalPost(&command_list);
+  bridge::OnFinalPost(&command_list, true);
   CHECK(!bridge::IsSceneDraw());
   state.depth_stencil = scene_depth_handle;
-  bridge::OnFinalPost(&command_list);
+  bridge::OnFinalPost(&command_list, true);
   CHECK(state.post_depth == POST_DEPTH && bridge::IsSceneDraw());
   bridge::OnDestroyDepthView(&host_device, {POST_DEPTH});
   CHECK(state.post_depth == 0);
@@ -1821,7 +1821,7 @@ int main(int argc, char** argv) {
     };
     stamp_after(bridge::CAMERA_PASS);
     stamp_after(bridge::BLOOM);
-    bridge::OnFinalPost(&command_list);
+    bridge::OnFinalPost(&command_list, true);
     int presents = 0;
     while (!state.pass_timing.answered && presents < 200) {
       bridge::WaitHost(host);  // the frame's work submitted, as a present would
@@ -2070,7 +2070,7 @@ int main(int argc, char** argv) {
         host->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_COLORVALUE(0.5f, 0.5f, 0.5f, 1.f), 1.f, 0);
         // In the game both run inside its scene (the UI draw's event): StretchRect there.
         host->BeginScene();
-        bridge::OnFinalPost(&command_list);
+        bridge::OnFinalPost(&command_list, true);
         bridge::KeepHudless(host);
         host->EndScene();
         bridge::OnPresent(host);
