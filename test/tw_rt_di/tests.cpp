@@ -1553,7 +1553,7 @@ int main(int argc, char** argv) {
                                    "return origin + direction * (center_distance * cosine - sqrt(max(radius_squared - distance_squared * sine_squared, 0.f)));",
                                    "return center + DiskPoint(axis, radius, random);"),
                        RECONSTRUCTED, &disk[0], &disk[1], &disk[2]));
-    CHECK(place_points(with_mutant(sphere, LIGHT_POINT, "lerp(edge_cosine, 1.f, random.y)", "lerp(edge_cosine, 1.f, random.y * random.y)"), RECONSTRUCTED, &uneven[0], &uneven[1],
+    CHECK(place_points(with_mutant(sphere, LIGHT_POINT, "edge_share * (1.f - random.y)", "edge_share * (1.f - random.y * random.y)"), RECONSTRUCTED, &uneven[0], &uneven[1],
                        &uneven[2]));
     const bool part13 = lit == std::array<uint32_t, 3>{} && centre == std::array<uint32_t, 3>{} && disk[0] > 0 && uneven[1] > 0;
     std::printf("%s 13 the lights' spheres: %u points off their near side, %u of 4 distances uneven, %u pdfs wrong; without Ray Reconstruction %u off "
