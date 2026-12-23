@@ -2,15 +2,18 @@
 // the add-on's own host code. AMD's own files (reference.cs: the FidelityFX SDK's march as it came, its denoiser over
 // textures of the test's) are the truth; nothing here compares AMD's method with NVIDIA's. Bars, written before the first run:
 // P0 the camera: every matrix ssr_amd.hlsli makes against the same in doubles, over a place 2 to 500 m away: on the screen
-//    within 0.01 pixels from this frame's eye, 0.1 from the kept copy of the last camera (3 km from the map's origin), in the
+//    within 0.01 pixels from this frame's eye and from the kept copy of the last camera (3 km from the map's origin), in the
 //    view within 1e-4 of its distance; a map of 1 and of 0.05 units a metre.
 // P0n the random pairs: the sequence and the table on the processor, every one of 128 x 128 within one step of 8 bits, 3 frames.
 // P0i the inputs: each level of the depth the nearest of 2 x 2 below, bit for bit; the roughness squared in 8 bits, 1 on the sky.
 // P1 the march against AMD's, every pixel with a ray and every pixel it lights: another confidence, another light or a length off
 //    by more than 1e-5 of its size on no pixel, or, where AMD's own compiled without the optimizer differs from itself, on at
-//    most 1.1 x that share. Two scenes, full and half size, roughness 0 / 0.2 / 0.35 / 0.44, 1, 2 and 4 rays a quad, a turned
+//    most 1.1 x that share; the same again by more than a step of 16 bits (1/1024 of its size), where the optimizer's noise is
+//    small (added after the first run: at 1e-5 it is half the picture and hides a fault), and once more of the light alone (added
+//    after the second: a ray that finds nothing ends anywhere near the sky's depth, and its length tells nothing). Two scenes, full and half size, roughness 0 / 0.2 / 0.35 / 0.44, 1, 2 and 4 rays a quad, a turned
 //    camera, waves, 0.05 units a metre, 32 steps. A cell under 1 % met is void.
-// P1c which pixels have a ray and whose light it is too: the rule on the processor, every pixel.
+// P1c which pixels have a ray and whose light it is too: the rule on the processor, every pixel. AMD counts a tile's pixels
+//    outside the view as something to denoise (they read 0).
 // P2 the denoiser over 32 frames of a moving camera, full size and half: the picture within one step of its 16 bits on every
 //    pixel AMD's own (same rays, AMD's order of passes) shows, or on all but 1.1 x the share by which AMD's own without the
 //    optimizer differs from itself; its fourth value 1 on every pixel smoother than the threshold and 0 on every other.
@@ -199,7 +202,7 @@ void TestCamera() {
           }
         }
       }
-      Bar(worst_screen <= (from_eye ? 0.01 : 0.1) && worst_view <= 1e-4 && worst_round <= 1e-4, false,
+      Bar(worst_screen <= 0.01 && worst_view <= 1e-4 && worst_round <= 1e-4, false,
           std::format("P0 the camera, {} units a metre, {}: the last frame's place off by {:.5f} pixels, the view's by {:.1e} and the world's by {:.1e} of the distance",
                       units, from_eye ? "from this eye" : "the kept copy", worst_screen, worst_view, worst_round));
     }
@@ -326,11 +329,11 @@ void TestMarch(const MarchCell& cell, Planted planted) {
   size_t lit = 0;
   size_t met = 0;
   // AMD's untouched text stores no confidence: the light, whose sky and scene differ, and the length tell it.
-  const auto different = [&](const Result& a, const Result& b) {
+  const auto different = [&](const Result& a, const Result& b, double step, int parts = 4) {
     size_t count = 0;
     for (size_t index = 0; index < a.light.size(); ++index) {
       bool same = true;
-      for (int k = 0; k < 4; ++k) same = same && std::abs(double{a.light[index][k]} - b.light[index][k]) <= 1e-5 * std::max(std::abs(double{b.light[index][k]}), 1e-3);
+      for (int k = 0; k < parts; ++k) same = same && std::abs(double{a.light[index][k]} - b.light[index][k]) <= step * std::max(std::abs(double{b.light[index][k]}), 1e-3);
       count += same ? 0 : 1;
     }
     return count;
@@ -339,17 +342,21 @@ void TestMarch(const MarchCell& cell, Planted planted) {
     lit += (amds.light[index][3] > 0.f) ? 1 : 0;
     met += (amds.light[index][0] > 1.5f || amds.light[index][1] > 1.5f) ? 1 : 0;
   }
-  const size_t other = different(mine, amds);
-  const size_t self = different(strict, amds);
-  const std::string text = std::format("P1 {} at roughness {}, {} size, {} rays a quad, {} units a metre, {} steps{}: {} of {} lit pixels differ from AMD's ({:.4f} %), {} ({:.4f} %) of AMD's own without the optimizer; {:.1f} % met something",
+  const size_t other = different(mine, amds, 1e-5);
+  const size_t self = different(strict, amds, 1e-5);
+  const size_t other_steps = different(mine, amds, 1. / 1024.);
+  const size_t self_steps = different(strict, amds, 1. / 1024.);
+  const size_t other_light = different(mine, amds, 1. / 1024., 3);
+  const size_t self_light = different(strict, amds, 1. / 1024., 3);
+  const std::string text = std::format("P1 {} at roughness {}, {} size, {} rays a quad, {} units a metre, {} steps{}: {} of {} lit pixels differ from AMD's ({:.4f} %), {} ({:.4f} %) of AMD's own without the optimizer; by a step of 16 bits {} and {}, the light alone {} and {}; {:.1f} % met something",
                                        cell.shot.name, cell.shot.roughness, cell.half_size ? "half" : "full", cell.rays, cell.units, nv::internal::runtime.steps,
-                                       (planted == Planted::NONE) ? "" : ((planted == Planted::UNITS) ? ", told 1 unit a metre" : ", the older valid_hit"), other, lit, 100. * other / std::max<size_t>(lit, 1), self, 100. * self / std::max<size_t>(lit, 1), 100. * met / amds.light.size());
+                                       (planted == Planted::NONE) ? "" : ((planted == Planted::UNITS) ? ", told 1 unit a metre" : ", the older valid_hit"), other, lit, 100. * other / std::max<size_t>(lit, 1), self, 100. * self / std::max<size_t>(lit, 1), other_steps, self_steps, other_light, self_light, 100. * met / amds.light.size());
   if (met < amds.light.size() / 100) {
     std::printf("VOID %s\n", text.c_str());
     ++failures;
     return;
   }
-  Bar(static_cast<double>(other) <= 1.1 * self, planted != Planted::NONE, text);
+  Bar(static_cast<double>(other) <= 1.1 * self && static_cast<double>(other_steps) <= 1.1 * self_steps && static_cast<double>(other_light) <= 1.1 * self_light, planted != Planted::NONE, text);
 }
 
 // Which pixels trace, by the rule.
@@ -401,7 +408,7 @@ void TestClassify(const MarchCell& cell) {
       if (x % 8 == 0 && y % 8 == 0) {
         bool any = false;
         for (UINT down = 0; down < 8; ++down) {
-          for (UINT across = 0; across < 8; ++across) any = any || denoised(x + across, y + down);
+          for (UINT across = 0; across < 8; ++across) any = any || x + across >= size[0] || y + down >= size[1] || denoised(x + across, y + down);
         }
         wrong_tiles += (tiles[size_t{y / 8} * ((size[0] + 7) / 8) + x / 8] != (any ? 1 : 0)) ? 1 : 0;
       }
@@ -546,7 +553,7 @@ void TestDenoiser(bool half_size) {
   const auto size = host.radiance[now].size;
   const Scene scene = MakeScene({.name = "walk", .eye = {0.12f * (FRAMES - 1), 8.f + 0.01f * (FRAMES - 1), 0.2f * (FRAMES - 1)}, .yaw = 0.15f * (FRAMES - 1), .roughness = 0.35f});
   const Scene before = MakeScene({.name = "walk", .eye = {0.12f * (FRAMES - 2), 8.f + 0.01f * (FRAMES - 2), 0.2f * (FRAMES - 2)}, .yaw = 0.15f * (FRAMES - 2), .roughness = 0.35f});
-  constexpr char MOTION[] = "cbuffer a : register(b0) { float4 s[9]; float4x4 now : packoffset(c21); } cbuffer b : register(b1) { float4 t[9]; float4x4 last : packoffset(c9); }"
+  constexpr char MOTION[] = "cbuffer a : register(b0) { float4x4 now : packoffset(c21); } cbuffer b : register(b1) { float4x4 last : packoffset(c9); }"
                             "Texture2D<float> depth : register(t0); RWTexture2D<float2> motion : register(u0);"
                             "[numthreads(8, 8, 1)] void main(uint2 p : SV_DispatchThreadID) { float2 uv = (p + 0.5f) / float2(3840, 2160);"
                             "float4 w = mul(float4(uv * float2(2, -2) + float2(-1, 1), depth.Load(int3(p, 0)), 1), now); float4 c = mul(w / w.w, last);"
@@ -666,8 +673,8 @@ void TestOverlay() {
       const size_t index = size_t{y} * W + x;
       std::array<double, 3> expected = {without[index][0], without[index][1], without[index][2]};
       if (stencil[index][1] == 1u && stripe != 1) {
-        const double across = (x + 0.5) / scene.shot.view[0] * width - 0.5;
-        const double down = (y + 0.5) / scene.shot.view[1] * height - 0.5;
+        const double across = (x + 0.5) / 2. - 0.5;
+        const double down = (y + 0.5) / 2. - 0.5;
         const double part_x = across - std::floor(across);
         const double part_y = down - std::floor(down);
         std::array<double, 4> sum = {};
@@ -680,12 +687,11 @@ void TestOverlay() {
           for (int k = 0; k < 3; ++k) sum[k] += weight * Half(texel[k]);
           sum[3] += weight;
         }
-        if (sum[3] > 1e-3) {
+        if (sum[3] > 0.) {
           for (int k = 0; k < 3; ++k) expected[k] = sum[k] / sum[3] * factor[index][k];
           ++judged[stripe];
         } else {
           ++none;
-          if (sum[3] > 0.) continue;
         }
       }
       bool close = true;
@@ -929,15 +935,15 @@ int main(int argc, char** argv) {
   const std::array<MarchCell, 11> cells = {{
       {.shot = {.name = "city", .roughness = 0.f}},
       {.shot = {.name = "city", .roughness = 0.2f}},
-      {.shot = {.name = "city", .roughness = 0.35f}, .rays = 2},
-      {.shot = {.name = "city", .roughness = 0.44f}, .rays = 4},
-      {.shot = {.name = "city", .roughness = 0.35f}, .half_size = true},
+      {.shot = {.name = "field", .kind = 0, .roughness = 0.35f}, .rays = 2},
+      {.shot = {.name = "field", .kind = 0, .roughness = 0.44f}, .rays = 4},
+      {.shot = {.name = "field", .kind = 0, .roughness = 0.35f}, .half_size = true},
       {.shot = {.name = "field", .kind = 0, .roughness = 0.35f}},
       {.shot = {.name = "field", .kind = 0, .roughness = 0.f}, .half_size = true},
-      {.shot = {.name = "turned", .eye = {40.f, 12.f, -30.f}, .yaw = 130.f, .pitch = 12.f, .roughness = 0.2f}},
+      {.shot = {.name = "turned", .yaw = 30.f, .roughness = 0.f}},
       {.shot = {.name = "waves", .kind = 3, .eye = {0.f, 10.f, 0.f}, .water = true}},
-      {.shot = {.name = "campaign", .roughness = 0.35f}, .units = 0.05f},
-      {.shot = {.name = "few steps", .roughness = 0.35f}, .quality = 0.25f},
+      {.shot = {.name = "campaign", .kind = 0, .roughness = 0.35f}, .units = 0.05f},
+      {.shot = {.name = "few steps", .kind = 0, .roughness = 0.35f}, .quality = 0.25f},
   }};
   for (const auto& cell : cells) TestMarch(cell, Planted::NONE);
   TestMarch(cells.back(), Planted::VALID_HIT);

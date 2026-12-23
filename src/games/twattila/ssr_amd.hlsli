@@ -46,7 +46,9 @@ cbuffer ssr_amd : register(b1)
 // The last frame's camera_VS_PS (a copy).
 cbuffer previous_camera : register(b4)
 {
-  float4x4 previous_view_projection : packoffset(c9);
+  float3 previous_camera_position : packoffset(c0);
+  float4x4 previous_view : packoffset(c1);
+  float4x4 previous_projection : packoffset(c5);
 }
 
 // AMD's defaults [FidelityFX SSSR 1.3 sample, UI.cpp Initialize; the SDK 1.1.4 sample has the same].
@@ -87,8 +89,10 @@ float4x4 PrevViewProjection()
   float4x4 before = g_previous_view_projection;
   if (g_from_eye == 0u)
   {
-    before = previous_view_projection;
-    before[3] = mul(float4(camera_position, 1.f), previous_view_projection);
+    // From the two eyes' difference: the whole matrix loses the digits of a place far from the map's origin.
+    before = previous_view;
+    before[3] = float4(mul(camera_position - previous_camera_position, (float3x3)previous_view), 1.f);
+    before = mul(before, previous_projection);
   }
   return float4x4(before[0] * g_units_per_metre, before[1] * g_units_per_metre, before[2] * g_units_per_metre, before[3]);
 }

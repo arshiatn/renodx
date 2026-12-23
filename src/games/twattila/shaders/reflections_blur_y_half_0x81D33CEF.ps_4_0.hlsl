@@ -180,13 +180,12 @@ void main(
   if (SsrNvidiaBound() && (t_ssr_stencil.Load(int3(v0.xy, 0)).y & 15u) == 1u
       && !(RtReflectionsBound() && (!SsrNvidiaWater(material) || RtWaterReflections()) && !RtWholeBarred(g_flags))) {
     const float roughness = SsrNvidiaRoughness(gbuffer_channel_1_sampler.Load(int3(v0.xy, 0)).w, material);
-    const float2 uv = v0.xy * g_viewport_dimensions.zw;
     float4 chain;
     [branch]
     if (rt_reflection_flags.w == 0u) {
-      chain = SsrAmdHalfSize(uv, roughness);
+      chain = SsrAmdHalfSize(v0.xy, roughness);
     } else {
-      chain = SsrNvidiaChain(uv, roughness, rt_reflection_flags.w, true);
+      chain = SsrNvidiaChain(v0.xy * g_viewport_dimensions.zw, roughness, rt_reflection_flags.w, true);
     }
     o0.xyz = lerp(o0.xyz, chain.rgb * (fresnel * r2.xyz), chain.a);
   }
