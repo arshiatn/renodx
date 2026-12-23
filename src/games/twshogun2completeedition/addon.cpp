@@ -44,6 +44,7 @@
 #include "../twattila/device_loss.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/lighting_settings.hpp"
+#include "../twattila/noise.h"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/rays_preset.hpp"
 #include "../twattila/rt_core.hpp"
@@ -477,12 +478,11 @@ twattila::rt_scene::Settings RaySettings() {
 float sss_coloured = 0.f;
 // Between the reflections' HiZ and their resolve (the generic mip passes there are theirs; render thread).
 bool reflection_passes = false;
-// GT-VBAO's Temporal Smoothing, Temporal Edge Fix and Denoiser (Experimental; Attila's keys ssao_temporal / ssao_edge_fix
-// / ssao_denoise): twattila/ao_filter.hpp on the AO the sun light draws read, as Warhammer II's.
+// GT-VBAO's Temporal Smoothing and Denoiser (Attila's keys ssao_temporal / ssao_denoise): NVIDIA's filter and history
+// (twattila/ao_filter.hpp with a TileAo) on the AO the sun light draws read.
 struct AoFilterRows {
-  float temporal = 0.f;
-  float edge_fix = 0.f;
-  float denoise = 0.f;
+  float temporal = 1.f;
+  float denoise = 1.f;
 } ao_filter_rows;
 std::atomic_bool ao_filter_on = false;  // a row on with GT-VBAO (present thread; the sun draws read it)
 // renodx-twshogun2completeedition_dlss.addon64 (the DLSS add-on, part of this one now) still next to this one: it would
@@ -493,7 +493,7 @@ bool game_hooks_attached = false;  // the game's DLSS, render scale and engine v
 // The AO filter at the sun light draws: their AO at gbuffer_slot - 2 (t_ssao: t5, the campaign map's t7), the G-buffer depth at
 // gbuffer_slot + 3 (t10, t12) and camera_VS_PS at b0, read from the game's bytes (camera_position at 0, view_projection at 160,
 // inv_view_projection at 480; shaders/sss.hlsli's layout), copied into Attila's layout for the filter's shaders.
-constexpr std::array<twattila::frame_history::CameraRun, 8> CAMERA_LAYOUT = {{
+constexpr std::array<twattila::frame_history::CameraRun, 9> CAMERA_LAYOUT = {{
     {.destination = 0, .source = 0, .bytes = 12},       // camera_position
     {.destination = 16, .source = 32, .bytes = 192},    // view, projection, view_projection (c2-c13)
     {.destination = 208, .source = 288, .bytes = 64},   // inv_view (c18)
@@ -501,6 +501,7 @@ constexpr std::array<twattila::frame_history::CameraRun, 8> CAMERA_LAYOUT = {{
     {.destination = 420, .source = 576, .bytes = 12},   // g_inverse_focal_length, g_vertical_fov (c36)
     {.destination = 432, .source = 592, .bytes = 16},   // screen_size (c37)
     {.destination = 448, .source = 568, .bytes = 4},    // g_texel_offset (c35.z)
+    {.destination = 452, .source = 680, .bytes = 8},    // g_camera_jitter (c42.zw; ao_filter.hlsli camera_jitter)
     {.destination = 464, .source = 608, .bytes = 16},   // g_viewport_dimensions (c38)
 }};
 constexpr auto AO_FILTER_DRAWS = [] {
@@ -641,8 +642,7 @@ const Values GRAPHICS_RESET = {
 const Values AO_DEFAULTS = {
     {"AmbientOcclusion", 1.f}, {"AmbientOcclusionStrength", 1.f}, {"AmbientOcclusionRadius", 12.5f}, {"AmbientOcclusionThickness", 0.1f},
     {"AmbientOcclusionQuality", 2.f}, {"AmbientOcclusionDirections", 0.f}, {"AmbientOcclusionResolution", 0.f},
-    {"AmbientOcclusionAutoThickness", 1.f}, {"AmbientOcclusionExactDepth", 0.f}, {"ssao_temporal", 0.f}, {"ssao_edge_fix", 0.f},
-    {"ssao_denoise", 0.f},
+    {"AmbientOcclusionAutoThickness", 1.f}, {"AmbientOcclusionExactDepth", 0.f}, {"ssao_temporal", 1.f}, {"ssao_denoise", 1.f},
 };
 const Values GI_DEFAULTS = {
     {"LightBounceStrength", 0.f}, {"LightBounceRadius", 20.f}, {"LightBounceResolution", 2.f}, {"LightBounceQuality", 3.f},
@@ -831,7 +831,8 @@ void BuildRuntimeData() {
     if (!bitmask_ao) return true;
     if (!tw::line_sweep_ao::OnCollect(cmd_list, true, false, 0, 0)) return false;
     tw::line_sweep_ao::DispatchInstead(cmd_list, __ao_bitmask_collect, &shader_injection, sizeof(shader_injection), false,
-                                       __ao_upsample_collect, shader_injection.ssao_resolution != 0.f);
+                                       __ao_upsample_collect, shader_injection.ssao_resolution != 0.f, 13,
+                                       ao_filter_on.load(std::memory_order_relaxed));
     tw::line_sweep_ao::OnCollectDone(cmd_list);
     return false;
   };
@@ -2064,16 +2065,10 @@ void BuildRuntimeData() {
              off_on, ao_on),
       choice("AmbientOcclusionExactDepth", &shader_injection.ssao_exact_depth, 0.f, "Exact Depth Samples (Experimental)", ao_section,
              twattila::lighting_settings::EXACT_DEPTH_TOOLTIP, off_on, ao_on),
-      choice("ssao_temporal", &ao_filter_rows.temporal, 0.f, "Temporal Smoothing (Experimental)", ao_section,
-             "Averages the last frames: much less noise. Off: the noise stands still.", off_on, ao_on),
-      choice("ssao_edge_fix", &ao_filter_rows.edge_fix, 0.f, "Temporal Edge Fix (Experimental)", ao_section,
-             "Keeps Temporal Smoothing's old shading off outlines (no thin halos).\n"
-             "Outlines can shimmer a little more.",
-             off_on, [] { return shader_injection.ssao_mode != 0.f && ao_filter_rows.temporal != 0.f; }),
-      choice("ssao_denoise", &ao_filter_rows.denoise, 0.f, "Denoiser (Experimental)", ao_section,
-             "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.\n"
-             "Not used under Ray Reconstruction.",
-             off_on, ao_on),
+      choice("ssao_temporal", &ao_filter_rows.temporal, 1.f, "Temporal Smoothing", ao_section,
+             "Averages the last frames: less noise.\nNot used under Ray Reconstruction at Full resolution.", off_on, ao_on),
+      choice("ssao_denoise", &ao_filter_rows.denoise, 1.f, "Denoiser", ao_section,
+             "Smooths the noise along surfaces, never across edges.\nNot used under Ray Reconstruction at Full resolution.", off_on, ao_on),
       twattila::graphics_page::EmptyLine(ao_section),
       new Setting{
           .value_type = SettingValueType::BUTTON,
@@ -2514,20 +2509,31 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
   // GT-VBAO not under the rays' AO or Path-Traced AO, where they run (one AO method, as Attila's rt_ambient_alone: the sun
   // draws read the rays' AO in place of the game's, rt_sun.hlsli RtInPlace; the paths' blocked rays are the occlusion of
-  // the ambient they replace). The game's own AO stays the fallback while nothing is traced. Its Temporal Smoothing (its
-  // noise moving each frame) and Denoiser (twattila/ao_filter.hpp), as Warhammer II's.
+  // the ambient they replace). The game's own AO stays the fallback while nothing is traced. Its Temporal Smoothing and
+  // Denoiser (twattila/ao_filter.hpp) and their noise as Attila's (twattila/ao_pass.hpp Update, its sources there): white noise
+  // for Ray Reconstruction at Full resolution, without a filter or history of ours; else the 4 x 4 tile, its turns while the
+  // history settles them.
   auto rays = RaySettings();
   bitmask_ao = shader_injection.ssao_mode >= 1.f && !(ray_tracing_installed && (rays.ambient_occlusion || rays.path_ambient));
-  const bool ao_temporal = bitmask_ao && ao_filter_rows.temporal != 0.f;
-  const bool ao_denoise = bitmask_ao && ao_filter_rows.denoise != 0.f;
+  const bool ao_white_noise =
+      bitmask_ao && twattila::dlaa_bridge::bridge.reconstructing && shader_injection.ssao_resolution == 0.f;
+  const bool ao_temporal = bitmask_ao && !ao_white_noise && ao_filter_rows.temporal != 0.f;
+  const bool ao_denoise = bitmask_ao && !ao_white_noise && ao_filter_rows.denoise != 0.f;
   static uint32_t ao_frame = 0;
-  shader_injection.ssao_frame = ao_temporal ? static_cast<float>(++ao_frame % 64) : 0.f;
+  ++ao_frame;
+  shader_injection.ssao_frame = 0.f;
+  if (ao_white_noise) {
+    shader_injection.ssao_frame = -static_cast<float>(1u + (ao_frame % (1u << 20)));
+  } else if (ao_temporal) {
+    shader_injection.ssao_frame = static_cast<float>(1u + (ao_frame % TILE_TURNS));
+  }
   ao_filter_on.store(ao_temporal || ao_denoise, std::memory_order_relaxed);
   if (!ao_temporal && !ao_denoise) {
     twattila::frame_history::render_width.store(0u, std::memory_order_relaxed);
     twattila::frame_history::render_height.store(0u, std::memory_order_relaxed);
   }
-  twattila::ao_filter::Update(swapchain, {.temporal = ao_temporal, .edge_fix = ao_filter_rows.edge_fix != 0.f, .denoise = ao_denoise});
+  twattila::ao_filter::Update(swapchain, {.temporal = ao_temporal, .denoise = ao_denoise},
+                              {.take = tw::line_sweep_ao::TakeResult, .scale = (shader_injection.ssao_resolution != 0.f ? 2.f : 1.f)});
   // The helper's frame generation and upscaler (the bridge: what it serves this frame, upscaling.hpp), Reflex; Ray
   // Reconstruction with a ray-traced effect only. Without the helper (the HDR-only download): the game's DLSS alone.
   const bool helper = twattila::dlaa_bridge::HelperInstalled();
@@ -2874,6 +2880,7 @@ void ConfigureAddon() {
   // Rows saved at an old default cleared once (SettingsRevision 2): Auto Thickness on by default (ATN 2026-11-22) and
   // Texture LOD bias on all textures (on since 2026-11-16, decision 11). 3: the denoiser Built-in (NRD since R-1820).
   // 4: NVIDIA Reflex On (R-2016). 5: the rays in place of the shadow maps and the casters they then need (ATN 12-18).
+  // 6: the ambient occlusion's Temporal Smoothing and Denoiser on (NVIDIA's filter in place of a fixed average).
   // Kept after the [Shogun 2 DLSS] copy above: these raise SettingsRevision past 1, which would skip that copy, and they
   // clear what it brings in at an old default.
   twattila::graphics_page::ClearSavedRows(2, {"AmbientOcclusionAutoThickness", "LightBounceAutoThickness", "AntiAliasingTextureLodBiasTrilinear"});
@@ -2881,6 +2888,7 @@ void ConfigureAddon() {
   twattila::graphics_page::ClearSavedRows(4, {"Reflex"});
   twattila::graphics_page::ClearSavedRows(5, {"RayTracedReplaceShadowMaps", "RayTracedSpriteShadows", "RayTracedFarTreeShadows",
                                               "RayTracedUnitsOutOfView", "RayTracedUntracedCasters"});
+  twattila::graphics_page::ClearSavedRows(6, {"ssao_temporal", "ssao_denoise"});
   // DLSS preset L (ATN 12-18): a saved K (the old default) or E (gone) cleared once; L and M were never a default, so a saved
   // one is the player's choice.
   twattila::graphics_page::ClearSavedRows(1, {"Preset"}, "DlssPresetRevision", [](const std::string& preset) {
@@ -2957,10 +2965,10 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twshogun2::upscaling::OnDestroyDevice);
   // One line for a run's log (2026-11-14 data run): the options the shaders and the ray tracing read.
   renodx::utils::log::i(std::format(
-      "[Shogun 2] Options: AO mode {} (temporal {}, edge fix {}, denoiser {}), Light Bounce strength {}, SSR resolution {}, SSS "
+      "[Shogun 2] Options: AO mode {} (temporal {}, denoiser {}), Light Bounce strength {}, SSR resolution {}, SSS "
       "samples {} stability {}, shadow map stability {}, sun shadow softness {}; ray tracing {} (sun {}, AO {}, GI {}, reflections "
       "{}, point lights {}, paths {})",
-      shader_injection.ssao_mode, ao_filter_rows.temporal != 0.f, ao_filter_rows.edge_fix != 0.f, ao_filter_rows.denoise != 0.f,
+      shader_injection.ssao_mode, ao_filter_rows.temporal != 0.f, ao_filter_rows.denoise != 0.f,
       shader_injection.light_bounce_strength, shader_injection.ssr_resolution, shader_injection.sss_samples, shader_injection.sss_stability,
       shader_injection.shadow_map_stability, shader_injection.sun_shadow_softness, (ray_tracing_installed ? "installed" : "not installed"),
       rays.sun_shadows, rays.ambient_occlusion, rays.light_bounce, rays.reflections, rays.local_lights, rays.path_tracing));

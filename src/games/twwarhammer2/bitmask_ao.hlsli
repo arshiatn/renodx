@@ -17,10 +17,15 @@
 // SI.ssao_directions, SI.ssao_auto_thickness and SI.ssao_exact_depth):
 //   float AoDepth(float2 uv)                       the depth there (any kind AoViewPosition takes)
 //   float3 AoViewPosition(float2 uv, float depth)  the view-space position
+// AO_TILE_NOISE (Shogun 2): the noise and the steps NVIDIA's 4 x 4 filter and history are made for (twattila/ambient_noise.hlsli,
+// ao_denoise.hlsli); else the older noise, until the game's port.
 #ifndef AO_NOISE_FRAME
 #define AO_NOISE_FRAME 0.f
 #endif
 
+#ifdef AO_TILE_NOISE
+#include "../twattila/ambient_noise.hlsli"
+#endif
 #include "../twattila/ao_upsample.hlsli"
 #include "../twattila/bitmask.hlsli"
 #include "../twattila/depth_levels.hlsli"
@@ -85,6 +90,11 @@ float BitmaskVisibility(float2 pixel_uv, uint2 pixel, float2 region_texel, float
   // Thin surfaces: a constant thickness behind each depth sample, growing with distance (the paper's option against
   // occlusion fading far away), in the world's units (twattila/bitmask_ssao.hlsli's, its sources there).
   const float thickness = SI.ssao_thickness * (SI.units_per_metre + 0.02f * distance);
+#ifdef AO_TILE_NOISE
+  const float3 noises = AmbientNoise(pixel, AO_NOISE_FRAME);
+  const float noise = noises.x;
+  const float jitter = noises.z;
+#else
   // Interleaved gradient noise: the slices' rotation and the steps' offsets per pixel (the game's blur smooths it),
   // moved each frame with Temporal Smoothing (the includer's AO_NOISE_FRAME, 0-63: Jimenez's 5.588238 pixels a frame).
   const float2 noise_pixel = float2(pixel) + 5.588238f * AO_NOISE_FRAME;
@@ -92,6 +102,7 @@ float BitmaskVisibility(float2 pixel_uv, uint2 pixel, float2 region_texel, float
   // The sectors' edges jittered per slice by a second noise.
   const float jitter =
       frac(52.9829189f * frac(dot(noise_pixel + float2(47.f, 17.f), float2(0.06711056f, 0.00583715f))));
+#endif
   // Samples per side of a slice: 8 x 2^Quality (8 to 256; more catch thin objects at a large radius), at most one per
   // AO pixel of the radius (more would read the same pixels).
   const uint steps = min(8u << (uint)clamp(SI.ssao_quality, 0.f, 5.f), max(4u, (uint)radius_pixels));
@@ -118,9 +129,13 @@ float BitmaskVisibility(float2 pixel_uv, uint2 pixel, float2 region_texel, float
     // Until every sector is covered (nothing farther can change it).
     [loop]
     for (uint step = 0; step < steps && occluded != 0xFFFFFFFFu; ++step) {
+#ifdef AO_TILE_NOISE
+      const float t = max(AmbientStepAt(step, steps, slice, noises.y), 1.f / radius_pixels);
+#else
       float t = (step + frac(noise + 0.618034f * (step + slice * steps))) / steps;
       // Denser near the pixel; at least one AO pixel away (the centre itself is no occluder).
       t = max(t * t, 1.f / radius_pixels);
+#endif
       const float2 offset = step_uv * (t * radius_pixels);
       const uint level = BitmaskSampleLevel(length(offset / depth_texel), levels.count);
       [unroll]
