@@ -745,9 +745,10 @@ int wmain(int argc, wchar_t** argv) {
     for (const Site& site : SITES) {
       Expect((site.kind == SITE_PATCH)
                  == (site.row == ROW_SHADOW_MAP || site.row == ROW_SOUND_GUARD || site.row == ROW_STEP_PIECES_FIRST
+                     || site.label == LABEL_SHADOW_LENGTH_UNDER
                      || std::ranges::count(CODE_PATCHES, site.label, &CodePatch::label) != 0),
-             "kinds: the patches are the shadow row's sites, the sound guard row's, the step pieces row's and the game "
-             "code row's rewrites in place");
+             "kinds: the patches are the shadow row's sites, the sound guard row's, the step pieces row's, the "
+             "shadow length's and the game code row's rewrites in place");
       shadow_sites += (site.row == ROW_SHADOW_MAP) ? 1 : 0;
     }
     Expect(shadow_sites == 7 && SITES[LABEL_SPRITE_DISTANCE].kind == SITE_MID

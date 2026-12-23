@@ -59,6 +59,8 @@ The 64-bit version requires ReShade 6.9.0 or newer with add-on support (older Re
   saved 4096 or 8192 stays; a saved 2048 was the old default and becomes Automatic: pick 2048 (Game's) again to keep it.
 - Changed: 4096 and 8192 are the maps' size at every Shadows level now; Medium got half of it before (4096: 64 MB instead
   of 16, 8192: 256 MB instead of 64).
+- Fixed: a big building whose base lies deep in the ground no longer loses its sun shadow where that shadow reaches into
+  another shadow map. In with the Steady Shadow Maps part of the 64-bit plug-in, also while the row itself is Off.
 - ReShade.ini, for tests: [Attila64Plugin.Values] SteadyShadowSplits=1 takes the game's distances for the maps' ends.
 
 ## Dev, plants on cards with less memory (2026-12-22; 64-bit helper; built only, not installed, not run in game)

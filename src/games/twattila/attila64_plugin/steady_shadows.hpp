@@ -16,6 +16,7 @@
 #include "battle_step.hpp"
 #include "loader_api.h"
 #include "plugin_block.h"
+#include "sites.h"
 
 // ROW_STEADY_SHADOWS: sun shadow maps whose texels stay where they are in the world while the camera turns and moves.
 //
@@ -48,6 +49,15 @@
 // from the ground than its shadow range reaches, so a range from the eye would leave the ground without shadows. NVIDIA's
 // form for that is Donut's SetupForCubemapView (CascadedShadowMap.cpp:228-281), all maps round one given place, not built.
 // The interface's 3D portraits have a light camera of their own class and never come here.
+//
+// Beside them a patch of one instruction, in from the init on: when a battle starts, the game gives each building, tree and
+// siege engine one length, how far its shadow reaches: the longest of some rays along the sun, from points on the upper
+// edge of its bounding ball to the ground. A caster is drawn only into the maps whose piece of the view the ball reaches
+// when it is drawn out by that length. A point that lies under the ground writes 0.1 m over the longest so far, and the
+// outermost points come last: a big part whose middle lies deep in the ground lost its shadow in every map but its own.
+// [OURS OP-226: a point under the ground is skipped; reason: no published form has such a length, Donut tests each caster's
+// box against each map's (DrawStrategy.cpp:80, 105; View.cpp:82), and the game's saves draws]. The length is the longest of
+// the other points; with none left it stays 0, for which the game makes Donut's test itself.
 namespace twattila::attila64_plugin::steady_shadows {
 
 inline constexpr size_t MAP_LIMIT = 4;
@@ -159,8 +169,11 @@ inline constexpr uint32_t LEVEL_COUNT = 3;
 // What the reasoning is about, as FNV-1a (64 bits): the splits function and the light camera's behind the hooks' bytes,
 // their one caller, and the widths' table (data). Without the square roots' calls, which the game code row writes, and
 // the 16 bytes on each side that the site generator keeps clear of hashed code. The caller's first five bytes are left
-// out: the loader's shadow refresh puts its jump there.
-inline constexpr std::array<battle_step::CodeRange, 16> CODE_RANGES = {{
+// out: the loader's shadow refresh puts its jump there. The first two are the shadow length's: from where a point is found to
+// lie under the ground to its store, and from the next point to the loop's end.
+inline constexpr std::array<battle_step::CodeRange, 18> CODE_RANGES = {{
+    {.address = 0xa97d18, .length = 0x208, .hash = 0x6c746eba561ec4bc},
+    {.address = 0xa97f47, .length = 0x109, .hash = 0x593434522c2b6d93},
     {.address = 0x30e5135, .length = 0x1ff, .hash = 0x69958a9143f2b89d},
     {.address = 0x30e5345, .length = 0x712, .hash = 0x9091175a95cbf200},
     {.address = 0x30e5a7c, .length = 0x274, .hash = 0x3656d91f6fa11490},
@@ -182,6 +195,10 @@ inline constexpr std::array<battle_step::CodeRange, 16> CODE_RANGES = {{
   return battle_step::CheckCodeRanges(CODE_RANGES, {}, "renodx_attila64: steady shadow maps: game code differs (%#x+%#x)",
                                       loader);
 }
+
+// What the site of a point under the ground gets in place of its store: a no-op of the same seven bytes.
+inline constexpr std::array<uint8_t, 7> POINT_SKIPPED = {0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00};
+static_assert(SITES[LABEL_SHADOW_LENGTH_UNDER].length == POINT_SKIPPED.size());
 
 struct State {
   bool game_widths = false;                 // the test arm INI_STEADY_SHADOW_SPLITS, written at init

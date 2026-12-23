@@ -29,6 +29,7 @@
 #include "../loader_api.h"
 #include "../plugin_block.h"
 #include "../sites.h"
+#include "../steady_shadows.hpp"
 #include "../tweaks.h"
 #include "../tweaks.hpp"
 
@@ -732,8 +733,9 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     const bool rewritten = code_patch != CODE_PATCHES.end();
     // Without a key nothing is written at these kinds: the site is in with the game's bytes.
     const bool relay_site = (site.row == ROW_SOUND_GUARD && sound_guard_in);
+    const bool shadow_length = (site.label == LABEL_SHADOW_LENGTH_UNDER);
     const bool only_checked =
-        ((site.kind == SITE_PATCH && !rewritten && !relay_site) || site.kind == SITE_CHECK || site.kind == SITE_DATA);
+        ((site.kind == SITE_PATCH && !rewritten && !relay_site && !shadow_length) || site.kind == SITE_CHECK || site.kind == SITE_DATA);
     char applied_line[96];
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
                   site.address, (only_checked ? " (game's bytes kept)" : ""));
@@ -790,6 +792,9 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     } else if (rewritten) {
       Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), code_patch->bytes.data(), site.length) == 0,
              "each rewrite in place holds its bytes");
+    } else if (shadow_length) {
+      Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), steady_shadows::POINT_SKIPPED.data(), site.length) == 0,
+             "the shadow length's site is a no-op");
     } else if (relay_site) {
       int32_t rel32 = 0;
       std::memcpy(&rel32, reinterpret_cast<const void*>(uintptr_t{site.address}), sizeof(rel32));

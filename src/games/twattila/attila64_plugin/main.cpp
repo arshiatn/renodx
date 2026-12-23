@@ -798,17 +798,20 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       check.refusal = (((block.rows_refused & RowBit(row)) != 0) ? REFUSAL_ROW : REFUSAL_GROUP);
     }
     // A size site's two floats become the key's size at every level, a cascade site's number Medium's (2 cascades, 0), as
-    // the 32-bit add-on writes them (graphics_hooks.hpp shadow_map::Set; its sizes keep Medium at half). A site whose key asks for nothing is only
-    // checked: the row is in once all of its sites are the game's, so a later key applies at the next start.
+    // the 32-bit add-on writes them (graphics_hooks.hpp shadow_map::Set; its sizes keep Medium at half), the shadow
+    // length's a no-op (steady_shadows.hpp). A site whose key asks for nothing is only checked: the row is in once all of its sites are the game's, so a later key applies at the next start.
     const bool size_rewritten = (shadow_sizes_written && IsShadowSizeSite(site));
     // The four cascade sites by name: another patch site of the row would not get a cascade number.
-    const uint8_t* cascade_number = nullptr;
+    const uint8_t* own_bytes = nullptr;
+    if (site.label == LABEL_SHADOW_LENGTH_UNDER) {
+      own_bytes = steady_shadows::POINT_SKIPPED.data();
+    }
     if (shadow_cascades_written) {
       switch (site.label) {
         case LABEL_SHADOW_COUNT_HIGH:
-        case LABEL_SHADOW_COUNT_MAX:  cascade_number = MEDIUM_CASCADES.data() + MEDIUM_COUNT_OFFSET; break;
+        case LABEL_SHADOW_COUNT_MAX:  own_bytes = MEDIUM_CASCADES.data() + MEDIUM_COUNT_OFFSET; break;
         case LABEL_SHADOW_EXTRA_HIGH:
-        case LABEL_SHADOW_EXTRA_MAX:  cascade_number = MEDIUM_CASCADES.data() + MEDIUM_EXTRA_OFFSET; break;
+        case LABEL_SHADOW_EXTRA_MAX:  own_bytes = MEDIUM_CASCADES.data() + MEDIUM_EXTRA_OFFSET; break;
         default:                      break;
       }
     }
@@ -843,10 +846,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         size[0] *= static_cast<float>(1 << step);
         size[1] *= static_cast<float>(1 << step);
         std::memcpy(written.data(), size.data(), sizeof(size));
-      } else if (cascade_number != nullptr) {
-        std::memcpy(written.data(), cascade_number, site.length);
+      } else if (own_bytes != nullptr) {
+        std::memcpy(written.data(), own_bytes, site.length);
       }
-      check.refusal = ApplyPatch(*api, site, ((size_rewritten || cascade_number != nullptr) ? written.data() : nullptr),
+      check.refusal = ApplyPatch(*api, site, ((size_rewritten || own_bytes != nullptr) ? written.data() : nullptr),
                                  &applied_sites[index]);
     }
     if (check.refusal == REFUSAL_NONE) {
@@ -854,7 +857,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       block.rows_applied |= RowBit(row);
       // A patch site that was only checked is in too (the game-start count is the sites in), with its own words; a
       // check site is only ever checked. A data site with nothing to store the same.
-      if (((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr)
+      if (((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && own_bytes == nullptr)
           || (site.kind == SITE_DATA && !animation_pages_written) || checked_only) {
         // Two whole lines, each as one string in the file (the tests read them there).
         loader->log((other_guard_sites[index] ? "renodx_attila64: site %s %#x: applied (another guard's bytes kept)"

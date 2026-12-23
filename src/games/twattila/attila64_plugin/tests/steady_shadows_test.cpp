@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -654,6 +655,234 @@ void TestReader() {
   Expect(worst <= WHOLE_TEXELS_FLOAT, "the matrices the game hands to its shaders are the light cameras' as this test reads them");
 }
 
+// --- How far a caster's shadow reaches: the game's own loop over the points of one caster, entered at its first point and
+// left behind its last. The ground is a function of this test, as is the ray along the sun to it.
+
+constexpr uintptr_t LENGTH_LOOP = 0xa97b25;
+constexpr uintptr_t LENGTH_LOOP_END = 0xa98050;
+constexpr uintptr_t GROUND_FUNCTION = 0x773b90;
+constexpr uintptr_t GROUND_RAY_FUNCTION = 0x5e1710;
+constexpr size_t LENGTH_FRAME_BYTES = 0x1d8;
+
+struct LengthCall {
+  alignas(16) std::array<uint8_t, LENGTH_FRAME_BYTES + 8> stack = {};  // the loop's own locals
+  void* angles = nullptr;                                             // its rbx
+  float* length = nullptr;                                            // its r14
+};
+extern "C" uintptr_t steady_test_loop = LENGTH_LOOP;
+extern "C" uintptr_t steady_test_stack = 0;
+// The loop keeps its locals on the stack and calls out from there: they are copied onto ours, and copied back is nothing.
+__attribute__((naked)) ATTILA64_GAME_CALL void EnterLengthLoop(LengthCall*) {
+  asm(R"(
+    pushq %rbx
+    pushq %rbp
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    movq %rsp, steady_test_stack(%rip)
+    subq $0x1d8, %rsp
+    movq 0x1e0(%rdi), %rbx
+    movq 0x1e8(%rdi), %r14
+    movq %rdi, %rsi
+    movq %rsp, %rdi
+    movl $0x3b, %ecx
+    cld
+    rep movsq
+    xorl %r15d, %r15d
+    jmpq *steady_test_loop(%rip)
+  )");
+}
+__attribute__((naked)) void LeaveLengthLoop() {
+  asm(R"(
+    movq steady_test_stack(%rip), %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbp
+    popq %rbx
+    retq
+  )");
+}
+
+// Hills: a sum of six waves whose steepest slope is about `slope` degrees; none for 0.
+struct Ground {
+  std::array<std::array<double, 4>, 6> waves = {};  // height, across, along, phase
+  [[nodiscard]] double Height(double x, double z) const {
+    double height = 0.;
+    for (const auto& [size, across, along, phase] : waves) height += size * std::sin((across * x) + (along * z) + phase);
+    return height;
+  }
+};
+Ground MakeGround(double slope, std::mt19937* random) {
+  Ground ground;
+  std::uniform_real_distribution<double> share(0., 1.);
+  for (auto& [size, across, along, phase] : ground.waves) {
+    const double number = std::lerp(2. * PI / 400., 2. * PI / 90., share(*random));
+    const double way = 2. * PI * share(*random);
+    size = std::tan(slope * PI / 180.) / number / std::sqrt(3.);
+    across = number * std::cos(way);
+    along = number * std::sin(way);
+    phase = 2. * PI * share(*random);
+  }
+  return ground;
+}
+// How far along `way` the ground is; 0 where the ray meets none, -1 where it starts under it.
+double RayToGround(const Ground& ground, const Vector& from, const Vector& way) {
+  if (from[1] <= ground.Height(from[0], from[2])) return -1.;
+  const auto under = [&](double along) {
+    return from[1] + (way[1] * along) <= ground.Height(from[0] + (way[0] * along), from[2] + (way[2] * along));
+  };
+  for (double along = .5; along < 600.; along += .5) {
+    if (!under(along)) continue;
+    // The half metre is halved until it is a millimetre: lengths here are as short as 6 m.
+    double open = along - .5;
+    for (double step = .25; step > .001; step *= .5) open += (under(open + step) ? 0. : step);
+    return open;
+  }
+  return 0.;
+}
+
+Ground test_ground;
+ATTILA64_GAME_CALL float FakeGround(void*, const float* place) noexcept { return static_cast<float>(test_ground.Height(place[0], place[1])); }
+std::array<float, 8> ray_hit = {};
+ATTILA64_GAME_CALL void FakeGroundRay(void*, uint8_t* hits, const float* ray) noexcept {
+  const double along = RayToGround(test_ground, {ray[1], ray[2], ray[3]}, {double{ray[4]} - ray[1], double{ray[5]} - ray[2], double{ray[6]} - ray[3]});
+  ray_hit[5] = static_cast<float>(along);  // the hit's distance, at +0x14
+  At<uint32_t>(hits, 4) = ((along > 0.) ? 1 : 0);
+  At<void*>(hits, 8) = ray_hit.data();
+}
+
+struct Caster {
+  Vector centre = {};
+  double radius = 0.;
+};
+// The game's length of a caster: its points stand at sin a = 0, +1/n, -1/n, +2/n, ... with n = radius / 2, rounded up.
+float GameLength(const Caster& caster, const Vector& sun, const Vector& across, const Vector& upper, bool* any_under) {
+  const int count = static_cast<int>(std::ceil(.5 * caster.radius));
+  std::vector<float> angles = {0.f};
+  for (int index = 1; index < count; ++index) {
+    for (const double sign : {1., -1.}) angles.push_back(static_cast<float>(sign * std::asin(static_cast<double>(index) / count)));
+  }
+  *any_under = false;
+  for (const float angle : angles) {
+    Vector point = caster.centre;
+    for (size_t axis = 0; axis < 3; ++axis) point[axis] += caster.radius * ((across[axis] * std::sin(angle)) + (upper[axis] * std::cos(angle)));
+    *any_under = *any_under || point[1] <= test_ground.Height(point[0], point[2]);
+  }
+  alignas(16) static std::array<uint8_t, 0x400> battle = {};
+  alignas(16) static std::array<uint8_t, 0x100> world = {};
+  alignas(16) static std::array<uint8_t, 0x200> physics = {};
+  alignas(16) static std::array<uint8_t, 0x80> grid = {};
+  At<void*>(battle.data(), 0x20) = world.data();
+  At<void*>(world.data(), 0x68) = physics.data();
+  At<void*>(physics.data(), 0xf8) = grid.data();
+  At<void*>(physics.data(), 0x128) = grid.data();
+  At<float>(grid.data(), 0x24) = 1e6f;  // half the map's side
+  for (size_t axis = 0; axis < 3; ++axis) {
+    At<float>(battle.data(), 0x2cc + (4 * axis)) = static_cast<float>(sun[axis]);
+    At<float>(battle.data(), 0x2d8 + (4 * axis)) = static_cast<float>(across[axis]);
+    At<float>(battle.data(), 0x2e4 + (4 * axis)) = static_cast<float>(upper[axis]);
+  }
+  struct AngleList {
+    uint32_t capacity = 0;
+    uint32_t count = 0;
+    const float* values = nullptr;
+  } list = {.count = static_cast<uint32_t>(angles.size()), .values = angles.data()};
+  std::array<uint64_t, 2> hits = {};
+  uint8_t shown = 0;  // the game's debug lines
+  std::array<const void*, 3> closure = {nullptr, battle.data(), &shown};
+  float length = 0.f;
+  LengthCall call = {.angles = &list, .length = &length};
+  uint8_t* const stack = call.stack.data();
+  At<void*>(stack, 0x60) = reinterpret_cast<uint8_t*>(hits.data()) + 4;
+  At<float>(stack, 0x74) = static_cast<float>(caster.centre[1]);
+  At<float>(stack, 0x78) = static_cast<float>(caster.centre[2]);
+  At<float>(stack, 0x7c) = static_cast<float>(caster.centre[0]);
+  At<void*>(stack, 0x80) = &list.count;
+  At<void*>(stack, 0x88) = hits.data();
+  At<float>(stack, 0x94) = static_cast<float>(caster.radius);
+  At<void*>(stack, 0x98) = closure.data();
+  At<void*>(stack, 0xa0) = battle.data();
+  EnterLengthLoop(&call);
+  return length;
+}
+
+void TestLengths() {
+  WriteJump(GROUND_FUNCTION, reinterpret_cast<void*>(&FakeGround));
+  WriteJump(GROUND_RAY_FUNCTION, reinterpret_cast<void*>(&FakeGroundRay));
+  WriteJump(LENGTH_LOOP_END, reinterpret_cast<void*>(&LeaveLengthLoop));
+  auto* const site = reinterpret_cast<uint8_t*>(uintptr_t{SITES[LABEL_SHADOW_LENGTH_UNDER].address});
+  std::array<uint8_t, 7> game_bytes = {};
+  std::copy_n(site, game_bytes.size(), game_bytes.data());
+  Expect(std::equal(game_bytes.begin(), game_bytes.end(), SITES[LABEL_SHADOW_LENGTH_UNDER].window.data() + SITE_MARGIN), "the site holds the game's store");
+  constexpr double HEIGHT = 23.4 * PI / 180.;
+  const Vector sun = {-std::cos(HEIGHT), -std::sin(HEIGHT), 0.};
+  const Vector across = {0., 0., 1.};
+  const Vector upper = {-std::sin(HEIGHT), std::cos(HEIGHT), 0.};
+  std::mt19937 random(1221);
+  std::uniform_real_distribution<double> unit(-1., 1.);
+  int casters = 0;
+  int deep = 0;         // casters whose middle lies far enough under flat ground that the outermost points do too
+  int deep_lost = 0;    //   of them with 0.1 m as the game leaves them
+  int kept = 0;         // casters without a point under the ground
+  int boxes = 0;        // casters without a length: the game tests their box
+  double least = 1e9;   // the new length as a share of the longest ray of the whole ball's face
+  bool same = true;
+  for (const double slope : {0., 10.}) {
+    for (const auto& [radius, depths] : {std::pair{8., std::array{0., .5, .8}}, std::pair{15., std::array{0., .4, .6}}, std::pair{40., std::array{0., .3, .5}}}) {
+      for (const double depth : depths) {
+        for (int index = 0; index < 40; ++index) {
+          test_ground = MakeGround(slope, &random);
+          Caster caster = {.centre = {500. * unit(random), 0., 500. * unit(random)}, .radius = radius};
+          caster.centre[1] = test_ground.Height(caster.centre[0], caster.centre[2]) - (depth * radius);
+          double needed = 0.;
+          for (int ray = 0; ray < 400; ++ray) {
+            const std::array<double, 2> place = {unit(random), unit(random)};
+            if (std::hypot(place[0], place[1]) >= 1.) continue;
+            Vector point = caster.centre;
+            for (size_t axis = 0; axis < 3; ++axis) point[axis] += radius * ((across[axis] * place[0]) + (upper[axis] * place[1]));
+            needed = std::max(needed, RayToGround(test_ground, point, sun));
+          }
+          bool any_under = false;
+          const float before = GameLength(caster, sun, across, upper, &any_under);
+          std::ranges::copy(steady_shadows::POINT_SKIPPED, site);
+          const float after = GameLength(caster, sun, across, upper, &any_under);
+          std::ranges::copy(game_bytes, site);
+          ++casters;
+          if (slope == 0. && depth >= .5 * ((radius == 8.) ? 1.6 : (radius == 15.) ? 1.2 : .6)) {
+            ++deep;
+            deep_lost += ((before == .1f) ? 1 : 0);
+          }
+          if (!any_under) {
+            ++kept;
+            same = same && std::bit_cast<uint32_t>(before) == std::bit_cast<uint32_t>(after);
+          }
+          if (after == 0.f) {
+            ++boxes;
+          } else if (needed > 0.) {
+            least = std::min(least, after / needed);
+          }
+        }
+      }
+    }
+  }
+  std::printf("  shadow lengths by the game's own loop: %d casters, %d without a point under the ground, %d by their box; at least %.3f of the longest ray\n",
+              casters, kept, boxes, least);
+  Expect(kept > 0 && same, "L1: without a point under the ground the length is the game's, bit for bit");
+  Expect(least >= .95, "L2: a point under the ground skipped, a caster's length is 95 % of its longest ray or more");
+  std::printf("  %s (planted fault: the game's store back in: 0.1 m for %d of %d deep casters on flat ground)\n", ((deep_lost == deep && deep > 0) ? "CAUGHT" : "MISSED"),
+              deep_lost, deep);
+  test_ground = {};
+  bool any_under = false;
+  std::ranges::copy(steady_shadows::POINT_SKIPPED, site);
+  Expect(GameLength({.centre = {0., -20., 0.}, .radius = 15.}, sun, across, upper, &any_under) == 0.f && any_under,
+         "L4: a caster wholly under the ground keeps length 0: the game tests its box");
+  std::ranges::copy(game_bytes, site);
+  Expect(deep > 0 && deep_lost == deep, "L3: with the game's store every deep caster on flat ground gets 0.1 m");
+}
+
 void TestCode() {
   const LoaderApi api = MakeApi("", GAME_HI_MIN);
   Expect(steady_shadows::CheckGameCode(api), "the game's code and widths are the ones read, with both hooks in");
@@ -873,7 +1102,7 @@ struct DllCase {
   bool steady = true;
   bool widths = false;  // the test arm's key
 };
-constexpr std::array<DllCase, 16> DLL_CASES = {{
+constexpr std::array<DllCase, 18> DLL_CASES = {{
     {.name = L"first-start"},
     {.name = L"first-start-rays", .rays = true, .size = 2048.f, .automatic = false},
     {.name = L"no-addon", .addon_file = false, .size = 2048.f, .automatic = false},
@@ -890,6 +1119,8 @@ constexpr std::array<DllCase, 16> DLL_CASES = {{
     {.name = L"code-late", .changed_late = 0x30e8000, .steady = false},
     {.name = L"loader-refresh", .changed_byte = 0x30e5340},
     {.name = L"widths", .widths = true},
+    {.name = L"length-code", .changed_byte = 0xa97d25, .size = 2048.f, .automatic = false, .steady = false},
+    {.name = L"length-site", .changed_byte = 0xa97f33, .size = 2048.f, .automatic = false, .steady = false},
 }};
 
 int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
@@ -928,11 +1159,16 @@ int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
   const int result = plugin.init(&api);
   DeleteFileW(ini.c_str());
   DeleteFileW(addon.c_str());
-  const bool row_in = !test.row_off && test.changed_byte != 0x30e65e1 && test.changed_byte != 0x30e8000;
+  const bool row_in = !test.row_off && (test.changed_byte == 0 || test.changed_byte == 0x30e5340);
   Expect(result == 0 && ((plugin.block->rows_applied & RowBit(ROW_STEADY_SHADOWS)) != 0) == row_in
              && ((plugin.block->rows_refused & RowBit(ROW_STEADY_SHADOWS)) != 0) == !row_in
              && (plugin.block->rows_applied & RowBit(ROW_SHADOW_MAP)) != 0,
          "DLL: the row is in, or refused");
+  const Site& length_site = SITES[LABEL_SHADOW_LENGTH_UNDER];
+  if (test.changed_byte == length_site.address + 3) *reinterpret_cast<uint8_t*>(uintptr_t{test.changed_byte}) ^= 1;
+  Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{length_site.address}),
+                     (row_in ? steady_shadows::POINT_SKIPPED.data() : length_site.window.data() + SITE_MARGIN), length_site.length) == 0,
+         "DLL: a point under the ground is skipped, or its site stays the game's");
   for (const SiteLabel label : {LABEL_STEADY_SPLITS, LABEL_STEADY_LIGHT_CAMERA}) {
     const Site& site = SITES[label];
     std::array<uint8_t, 5> game_bytes = {};
@@ -953,7 +1189,7 @@ int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
   if (test.changed_late != 0) *reinterpret_cast<uint8_t*>(uintptr_t{test.changed_late}) ^= 1;
   plugin.game_started(&api);
   for (const uint32_t changed : {test.changed_byte, test.changed_late}) {
-    if (changed != 0) *reinterpret_cast<uint8_t*>(uintptr_t{changed}) ^= 1;
+    if (changed != 0 && changed != length_site.address + 3) *reinterpret_cast<uint8_t*>(uintptr_t{changed}) ^= 1;
   }
   game_widths = test.widths;
   Expect(Logged("renodx_attila64: steady shadow maps: ready") == test.steady && Logged("ready, the game's split widths (test)") == test.widths
@@ -1013,6 +1249,7 @@ int wmain(int argc, wchar_t** argv) {
   if (const int mapped = MapGameElf(argv[1], &image); mapped != 0) return mapped;
   if (argc > 4 && std::wstring_view(argv[2]) == L"dll") return TestDll(argv[3], argv[4]);
   MakeGame();
+  TestLengths();
   TestGame({reinterpret_cast<uint8_t*>(uintptr_t{SITES[LABEL_STEADY_SPLITS].address}),
             reinterpret_cast<uint8_t*>(uintptr_t{SITES[LABEL_STEADY_LIGHT_CAMERA].address})});
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);

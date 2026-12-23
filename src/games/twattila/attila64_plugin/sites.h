@@ -198,6 +198,7 @@ enum SiteLabel : uint8_t {
   LABEL_STEP_PIECES_FETCH,
   LABEL_STEADY_SPLITS,
   LABEL_STEADY_LIGHT_CAMERA,
+  LABEL_SHADOW_LENGTH_UNDER,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -242,8 +243,7 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "LIGHT_FRAME_ENTRY", "LIGHT_PLAIN_ENTRY", "LIGHT_ANIMATED_ENTRY", "LIGHT_DEFINITION_ENTRY",
     "CAMERA_CHANGE_ENTRY", "SOLDIER_SUBMIT_ENTRY", "SKINNED_ADD_ENTRY", "RIGID_PART_ADD_1",
     "RIGID_PART_ADD_2", "SOLDIER_COLOUR_LOOP", "SOLDIER_DEPTH_LOOP", "FORMATION_SORT_ENTRY",
-    "STEP_PIECES_FETCH",
-    "STEADY_SPLITS", "STEADY_LIGHT_CAMERA",
+    "STEP_PIECES_FETCH", "STEADY_SPLITS", "STEADY_LIGHT_CAMERA", "SHADOW_LENGTH_UNDER",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -286,7 +286,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 167> SITES = {{
+inline constexpr std::array<Site, 168> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -2456,6 +2456,19 @@ inline constexpr std::array<Site, 167> SITES = {{
             0x00, 0x00, 0x5b, 0x41, 0x5c, 0x41, 0x5d, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3, 0x0f, 0x1f, 0x00,
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x28, 0x07, 0x00,
             0x00, 0x4c, 0x89, 0xc3, 0xf3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0xa97f30,
+        .length = 7,
+        .row = ROW_STEADY_SHADOWS,
+        .label = LABEL_SHADOW_LENGTH_UNDER,
+        .kind = SITE_PATCH,
+        .group = LABEL_STEADY_SPLITS,
+        .window = {
+            0x00, 0x48, 0x8d, 0x8c, 0x24, 0x00, 0x01, 0x00, 0x00, 0xe8, 0x42, 0x2d, 0x1c, 0x01, 0xeb, 0x07,
+            0x41, 0xc7, 0x06, 0xcd, 0xcc, 0xcc, 0x3d, 0xff, 0xc5, 0x48, 0x8b, 0x84, 0x24, 0x80, 0x00, 0x00,
+            0x00, 0x3b, 0x28, 0xf3, 0x0f, 0x10, 0x74, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         },
     },
 }};

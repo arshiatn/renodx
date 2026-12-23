@@ -139,7 +139,8 @@ enum Row : uint32_t {
   // CameraChangeEntry). Data, no player row; its install key is off by default (ROWS_OFF_BY_DEFAULT).
   ROW_CAMERA_CUT,
   // Steady Shadow Maps: the sun shadow maps' texels stay where they are in the world while the camera turns and moves
-  // (steady_shadows.hpp; core_wanted CORE_STEADY_SHADOWS, live). Two entry hooks; without the bit the game's own maps.
+  // (steady_shadows.hpp; core_wanted CORE_STEADY_SHADOWS, live). Two entry hooks; without the bit the game's own maps. And
+  // one patch site, in whatever the bit says: a point under the ground no longer ends a caster's shadow after 0.1 m.
   ROW_STEADY_SHADOWS,
   ROW_COUNT
 };

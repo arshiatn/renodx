@@ -351,11 +351,11 @@ if ($Elf) {
     }
   }
 } else { $elf_results += 'formation_sort_test SKIPPED' }
-# The steady sun shadow maps: the form alone, then with the game's own per-frame function of its shadow view, then the DLL
+# The steady sun shadow maps: the form alone, then a caster's shadow length by the game's own loop, then with the game's own per-frame function of its shadow view, then the DLL
 # once per case of the keys, files and code its start can find (the test's DLL_CASES).
 $steady_skipped = $false
 foreach ($variant in @('', 'first-start', 'first-start-rays', 'no-addon', 'zero-steady', 'zero-not-steady', 'size-1', 'size-2',
-                       'size-game', 'size-past', 'not-dx11', 'row-off', 'code', 'site', 'code-late', 'loader-refresh', 'widths')) {
+                       'size-game', 'size-past', 'not-dx11', 'row-off', 'code', 'site', 'code-late', 'loader-refresh', 'widths', 'length-code', 'length-site')) {
   if ($variant -and -not $Elf) { continue }
   $steady_arguments = @(if ($Elf) { $Elf })
   if ($variant) { $steady_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
