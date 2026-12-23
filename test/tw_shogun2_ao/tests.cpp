@@ -321,7 +321,8 @@ struct Picture {
   std::vector<double> view_depth;
 };
 
-// Ground 2 m under the camera's first height up to 11 m from the first camera, upright cards at 15, 25 and 60 m, the sky.
+// Ground 2 m under the camera's first height up to 11 m from the first camera, a corner of two walls on it at 8 m, upright cards at 15, 25 and
+// 60 m, the sky.
 Picture Draw(const Camera& camera, const std::array<UINT, 2>& view) {
   Picture picture = {.depth = std::vector<float>(size_t{WIDTH} * HEIGHT, 0.7f)};  // past the view: old texels
   picture.reversed.resize(size_t{view[0]} * view[1]);
@@ -338,12 +339,17 @@ Picture Draw(const Camera& camera, const std::array<UINT, 2>& view) {
       double nearest = 1e30;
       if (const double along = -camera.eye[1] / ray[1]; along > 0. && camera.eye[2] + ray[2] * along < 311.) nearest = along;
       // z, x from, x to, the top
-      constexpr std::array<std::array<double, 4>, 4> CARDS = {{{315., 92., 97., 5.}, {315., 101., 101.4, 6.}, {325., 95., 112., 7.}, {360., 60., 130., 9.}}};
+      constexpr std::array<std::array<double, 4>, 5> CARDS = {{{308., 97., 100., 4.}, {315., 92., 97., 5.}, {315., 101., 101.4, 6.}, {325., 95., 112., 7.}, {360., 60., 130., 9.}}};
       for (const auto& card : CARDS) {
         const double along = (card[0] - camera.eye[2]) / ray[2];
         const double at_x = camera.eye[0] + ray[0] * along;
         const double at_y = camera.eye[1] + ray[1] * along;
         if (along > 0. && at_x > card[1] && at_x < card[2] && at_y > -20. && at_y < card[3]) nearest = std::min(nearest, along);
+      }
+      // The corner's other wall: x 97, from z 304 to the first card.
+      if (const double along = (97. - camera.eye[0]) / ray[0]; along > 0.) {
+        const double at_z = camera.eye[2] + ray[2] * along;
+        if (at_z > 304. && at_z < 308. && camera.eye[1] + ray[1] * along < 4.) nearest = std::min(nearest, along);
       }
       const size_t index = size_t{y} * view[0] + x;
       float* depth = &picture.depth[size_t{y} * WIDTH + x];
