@@ -438,8 +438,8 @@ struct SampleFrames {
 nrd::ReblurSettings SampleReblur(const SampleFrames& rate, uint32_t frames_since, float units_per_metre, bool occlusion, bool quarter) {
   nrd::ReblurSettings expected = {};
   expected.checkerboardMode = nrd::CheckerboardMode::OFF;  // :549
-  expected.minMaterialForDiffuse = 2.f;   // the helper's own (OP-260): ids 0 and 2 mix, 3, soldiers, with neither; the sample's
-  expected.minMaterialForSpecular = 2.f;  // table has metal: 0 and 1 (:550-551)
+  expected.minMaterialForDiffuse = 0.f;   // :550; vk_denoise_nrd nrd_sample.cpp:786-807
+  expected.minMaterialForSpecular = 2.f;  // the same lines (this sample's 1 keeps metal apart, :551: the guide has none)
   expected.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::OFF;  // the helper's; the sample's lobes are drawn by chance (:552)
   const uint32_t whole = occlusion ? rate.occlusion : rate.whole;
   const uint32_t frames = (frames_since < whole) ? frames_since : whole;
@@ -514,7 +514,7 @@ bool TestSettings(const Helper& helper) {
       expected.maxStabilizedFrameNum = rate.whole;
       expected.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;
       expected.enableAntiFirefly = true;
-      expected.minMaterialForDiffuse = 2.f;  // the helper's own (OP-260), as the radiance's
+      expected.minMaterialForDiffuse = 0.f;  // as the radiance's
       expected.minMaterialForSpecular = 2.f;
       expected.hitDistanceParameters.A = 3.f * units_per_metre;  // the front's packing
       ExpectSame("resampled", twattila::NrdResampledSettings(rate.fps, units_per_metre), expected);

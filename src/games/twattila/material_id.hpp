@@ -45,11 +45,13 @@ struct State {
 // Only on the thread of the game's sun draws (the immediate context's), as anti_aliasing.hpp's guides.
 static State state;
 
-// The marks. Attila's own tests never see them: they read bits 0 and 1 alone, or ask the whole byte for 129 (the ground and
-// buildings, which take decals) or 0, and a marked draw writes neither (eight frames' draws: battles by day, by night and at sea,
-// a siege, the campaign).
-constexpr UINT MARK_STRAND = 0x04;  // grass, leaves, branches, far trees, cloth: NRD's strandMaterialID
-constexpr UINT MARK_UNIT = 0x08;    // soldiers and animals
+// The marks, above the low four bits, which the game keeps for its lighting model: its reflections' pass asks them for 1 in its
+// shader (environment_specular_light.hlsl ps40_standard_lighting_model, `stencil & 15`, else discard; the ray-traced reflections go
+// through that draw too), as reflections_blur_y_half does here. Its stencil tests read bits 0 and 1 alone, or ask the whole byte for
+// 129 (the ground and buildings, which take decals) or 0, and a marked draw writes neither (eight frames' draws: battles by day, by
+// night and at sea, a siege, the campaign).
+constexpr UINT MARK_STRAND = 0x10;  // grass, leaves, branches, far trees, cloth: NRD's strandMaterialID
+constexpr UINT MARK_UNIT = 0x20;    // soldiers and animals
 constexpr UINT TAKES_DECALS = 0x80;
 // Draws are marked (SetMarks): only NRD reads them.
 static std::atomic_bool marks_wanted = false;

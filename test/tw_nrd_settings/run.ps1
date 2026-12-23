@@ -159,9 +159,9 @@ $mutants = @(
   @('radiance.responsiveAccumulationSettings.roughnessThreshold', '.maxAccumulatedFrameNum = frames,', '.responsiveAccumulationSettings = {.roughnessThreshold = 0.5f}, .maxAccumulatedFrameNum = frames,'),
   @('radiance.antilagSettings.luminanceSigmaScale', 'quarter ? NRD_QUARTER_SIGMA_SCALE : nrd::ReblurAntilagSettings{}.luminanceSigmaScale', 'NRD_QUARTER_SIGMA_SCALE'),
   @('radiance.antilagSettings.luminanceSigmaScale', 'NRD_QUARTER_SIGMA_SCALE = 4.f', 'NRD_QUARTER_SIGMA_SCALE = 2.f'),
-  @('radiance.minMaterialForDiffuse', "wide one.]`n      .minMaterialForDiffuse = NRD_STRAND_MATERIAL,", "wide one.]`n"),  # the library's 4: a soldier passes as grass
+  @('radiance.minMaterialForDiffuse', "wide one.`n      .minMaterialForDiffuse = 0.f,", "wide one.`n"),  # the library's 4: a soldier passes as grass
   @('radiance.minMaterialForSpecular', ".minMaterialForSpecular = NRD_STRAND_MATERIAL,`n  };", ".minMaterialForSpecular = 1.f,`n  };"),
-  @('radiance.fireflySuppressorMinRelativeScale', "wide one.]`n", "wide one.]`n      .fireflySuppressorMinRelativeScale = 3.f,`n"),
+  @('radiance.fireflySuppressorMinRelativeScale', "wide one.`n", "wide one.`n      .fireflySuppressorMinRelativeScale = 3.f,`n"),
   @('radiance.hitDistanceParameters.A', "NRD_HIT_DISTANCE_METRES * units_per_metre},`n      .antilagSettings", "NRD_HIT_DISTANCE_METRES},`n      .antilagSettings"),
   @('common.motionVectorBias', 'common.frameIndex = frame_index_;', 'common.frameIndex = frame_index_; common.motionVectorBias[0] = 0.01f;'),
   @('common.timeDeltaBetweenFrames', "common.timeDeltaBetweenFrames = fixed_frame_ms;`n    if", "common.timeDeltaBetweenFrames = 16.f;`n    if"),
@@ -190,7 +190,7 @@ $mutants = @(
   @('resampled.maxFastAccumulatedFrameNum', 'std::max(history / 6, 2u)', 'std::max(history / 5, 2u)'),
   @('resampled.maxStabilizedFrameNum', "      .maxStabilizedFrameNum = history,`n", ''),
   @('resampled.hitDistanceReconstructionMode', "      .hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3,`n", ''),
-  @('resampled.minMaterialForDiffuse', '.minMaterialForDiffuse = NRD_STRAND_MATERIAL,  // the same guides: as above', ''),
+  @('resampled.minMaterialForDiffuse', '.minMaterialForDiffuse = 0.f,  // the same guides: as above', ''),
   @('resampled.minMaterialForSpecular', ".minMaterialForSpecular = NRD_STRAND_MATERIAL,`n      .hit", '.hit'),
   @('resampled.enableAntiFirefly', '.enableAntiFirefly = true,', '.enableAntiFirefly = false,'),
   @('resampled.hitDistanceParameters.A', "units_per_metre},`n      .maxAccumulatedFrameNum", "1.f},`n      .maxAccumulatedFrameNum"),

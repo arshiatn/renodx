@@ -94,11 +94,11 @@ inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_
       .maxStabilizedFrameNum = frames,
       .fastHistoryClampingSigmaScale = 1.5f,
       .lobeAngleFraction = nrd::ReblurSettings{}.lobeAngleFraction * lobe_factor,
-      // The guide's ids are 0, NRD_STRAND_MATERIAL and 3, soldiers (aa_rr_guides.cs MaterialId). [OURS OP-260: 2, the least id
-      // compared, an app's to choose with its table (NRDSettings.h:326-327; the sample's has metal: 0 and 1, main :550-551): the
-      // ground and what grows on it share their history, a soldier's light never stays on the grass he leaves, whose depth test
-      // is the wide one.]
-      .minMaterialForDiffuse = NRD_STRAND_MATERIAL,
+      // The guide's ids are 0, NRD_STRAND_MATERIAL and 3, soldiers (aa_rr_guides.cs MaterialId): diffuse light keeps every id apart,
+      // reflections share 0 to 2 [NV: vk_denoise_nrd 67f28c7c6 nrd_sample.cpp:786-807; diffuse 0 also main :550]. The history's test
+      // takes the smaller of the two (REBLUR_TemporalAccumulation.cs.hlsl:279), so a soldier's light never stays on the grass he
+      // leaves, whose depth test is the wide one.
+      .minMaterialForDiffuse = 0.f,
       .minMaterialForSpecular = NRD_STRAND_MATERIAL,
   };
 }
@@ -123,7 +123,7 @@ inline nrd::ReblurSettings NrdResampledSettings(float fps, float units_per_metre
       .maxAccumulatedFrameNum = history,
       .maxFastAccumulatedFrameNum = std::max(history / 6, 2u),
       .maxStabilizedFrameNum = history,
-      .minMaterialForDiffuse = NRD_STRAND_MATERIAL,  // the same guides: as above
+      .minMaterialForDiffuse = 0.f,  // the same guides: as above
       .minMaterialForSpecular = NRD_STRAND_MATERIAL,
       .hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3,
       .enableAntiFirefly = true,

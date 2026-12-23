@@ -28,11 +28,12 @@
 // seeds): right 1.006 and 1.004, none 0.14, turned -0.20; every bar holds.
 // The trail (12-23, R-2809; bars set before the first run): the still camera, a soldier walks along the wall, 0.25 m before it, on the
 // ground: the wall is a sail and the ground grass (id 2, NRD's strand: a looser disocclusion threshold), they are 3. `before`: every id 0,
-// as it was; `ids`: as the helper sends them; `alike`: the ids with NRD's own minMaterial 4, which tells no two apart, the planted fault.
+// as it was; `ids`: as the helper sends them; `alike`: the ids with NRD's own minMaterial 4, which tells no two apart, the planted fault;
+// `shared`: a report alone, minMaterial 2 for the diffuse too, as until 12-23 (OP-260): the ids 0 (merlons, thin poles) and 2 mix.
 // Judged on the pixels they uncovered, by the frames since: the occlusion's mean error is what is left of them. The trail's
-// length is the number of those ages at which it is over 0.02.
+// length is the number of frames until it is first within 0.02 (later ages keep a standing error of -0.021 to -0.028 in every arm: no trail).
 // J10 the trail: ids no longer than before (each seed). J11 the root mean square error over the first 8 ages: ids below alike's (else the
-// test does not see whose history a pixel takes).
+// test does not see whose history a pixel takes). `rest`: the same over every pixel the walker never covered, a report.
 // tests.exe <folder of scene.cso, finish_sun.cso, finish_ambient.cso> <folder for the pictures>
 // On the graphics card.
 #include <windows.h>
@@ -567,18 +568,20 @@ bool RunArm(Card* card, View view, Arm arm, uint32_t seed, const std::vector<Tru
   return true;
 }
 
-enum class TrailArm : uint8_t { BEFORE, IDS, ALIKE };
-constexpr std::array<const char*, 3> TRAIL_ARM_NAMES = {"before", "ids", "alike"};
+enum class TrailArm : uint8_t { BEFORE, IDS, ALIKE, SHARED };
+constexpr std::array<const char*, 4> TRAIL_ARM_NAMES = {"before", "ids", "alike", "shared"};
 constexpr size_t TRAIL_AGES = 24;
 
 struct Trail {
   std::array<double, TRAIL_AGES> sum = {};  // of denoised - truth, by the frames since the walker left the pixel
   std::array<double, TRAIL_AGES> squares = {};
   std::array<double, TRAIL_AGES> count = {};
+  double rest_squares = 0.0;
+  double rest_count = 0.0;
 
   size_t Length() const {
     size_t length = 0;
-    for (size_t age = 0; age < TRAIL_AGES; ++age) length += (std::abs(sum[age] / count[age]) > 0.02) ? 1 : 0;
+    while (length < TRAIL_AGES && std::abs(sum[length] / count[length]) > 0.02) ++length;
     return length;
   }
   double EarlyError() const {
@@ -611,6 +614,8 @@ bool RunTrail(Card* card, TrailArm arm, uint32_t seed, const std::vector<Truth>&
       // Both: the history's test takes the smaller one [NV: REBLUR_TemporalAccumulation.cs.hlsl:279].
       reblur.minMaterialForDiffuse = nrd::ReblurSettings().minMaterialForDiffuse;
       reblur.minMaterialForSpecular = nrd::ReblurSettings().minMaterialForSpecular;
+    } else if (arm == TrailArm::SHARED) {
+      reblur.minMaterialForDiffuse = twattila::NRD_STRAND_MATERIAL;
     }
     if (!denoisers->ambient.Run(card->list.Get(), 0, constants.now_rows, {}, DrawnJitter(frame), frame, false, WIDTH, HEIGHT, 1.f, &reblur, card->motion.Get())) return false;
     denoisers->ambient.Finish(card->list.Get(), nrd::ResourceType::OUT_DIFF_HITDIST, nullptr, {}, card->outputs[1].Get(), OUTPUT_FORMAT);
@@ -623,10 +628,14 @@ bool RunTrail(Card* card, TrailArm arm, uint32_t seed, const std::vector<Truth>&
       const auto* row = reinterpret_cast<const uint16_t*>(card->read_data + (y * OUTPUT_PITCH));
       for (size_t x = 0; x < WIDTH; ++x) {
         const size_t pixel = (y * WIDTH) + x;
+        const double error = (static_cast<double>(row[x]) / 65535.0) - truth.ambient[pixel];
         if (truth.sun[pixel] >= 4.f) {
           age[pixel] = 0;
-        } else if (age[pixel] < TRAIL_AGES) {
-          const double error = (static_cast<double>(row[x]) / 65535.0) - truth.ambient[pixel];
+        } else if (age[pixel] == TRAIL_AGES) {
+          if (truth.sun[pixel] < 0.f) continue;  // the sky
+          trail->rest_squares += error * error;
+          trail->rest_count += 1.0;
+        } else {
           trail->sum[age[pixel]] += error;
           trail->squares[age[pixel]] += error * error;
           trail->count[age[pixel]] += 1.0;
@@ -707,11 +716,12 @@ int main(int argc, char** argv) {
     if (!TruthOf(&card, View::TRAIL, WARM_FRAMES + frame, &truths[frame])) return 2;
   }
   for (uint32_t seed = 0; seed < SEEDS; ++seed) {
-    std::array<Trail, 3> trails;
+    std::array<Trail, TRAIL_ARM_NAMES.size()> trails;
     for (uint32_t arm = 0; arm < trails.size(); ++arm) {
       Trail& trail = trails[arm];
       if (!RunTrail(&card, static_cast<TrailArm>(arm), seed, truths, &trail)) return 2;
-      std::printf("trail %-6s seed %u: %zu frames long, early error %.6f; mean error (pixels) at age", TRAIL_ARM_NAMES[arm], seed, trail.Length(), trail.EarlyError());
+      std::printf("trail %-6s seed %u: %zu frames long, early error %.6f, rest %.6f; mean error (pixels) at age", TRAIL_ARM_NAMES[arm], seed, trail.Length(), trail.EarlyError(),
+                  std::sqrt(trail.rest_squares / trail.rest_count));
       for (const size_t age : {0, 1, 2, 4, 8, 16, 23}) std::printf(" %zu: %+.4f (%.0f)", age, trail.sum[age] / trail.count[age], trail.count[age]);
       std::printf("\n");
     }

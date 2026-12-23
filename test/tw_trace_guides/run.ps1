@@ -123,7 +123,9 @@ static ComPtr<ID3D11Texture2D> first;
   @{ Name = 'M12'; File = 'anti_aliasing.hpp'; Kills = 'N1'; Old = 'material_id::Write(native, device.Get(), '
      New = 'material_id::Write(native, runtime.objects.device.Get(), ' },
   # The mark left bound after its draw: the next solid is a plant.
-  @{ Name = 'M13'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'marked_reference & ~drawn.template GetCallbackData<T>().mark'; New = 'marked_reference' }
+  @{ Name = 'M13'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'marked_reference & ~drawn.template GetCallbackData<T>().mark'; New = 'marked_reference' },
+  # A mark in the four bits the game's reflections ask for 1.
+  @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 

@@ -42,7 +42,7 @@
 //    reflection pass (RewriteGuides) all of that half is water (no diffuse albedo), the other half's skin as before.
 // S1 the materials NRD reads (12-23, R-2809; bars before their data): real draws through material_id.hpp's own callback, a column
 //    each, over the ground's reference 129: every pixel's id in the guide's fourth channel is its last draw's (a leaf, grass and a
-//    ship's skinned sail 2, a soldier 3, a solid 0, also over a leaf), the game's bits 0, 1, 6 and 7 of the stencil are what its own
+//    ship's skinned sail 2, a soldier 3, a solid 0, also over a leaf), the game's bits 0 to 3, 6 and 7 of the stencil are what its own
 //    draws leave without the marks, and after each draw the game's reference is bound again.
 // S2 never marked: a reference that takes decals (0x80), a stencil test that asks the reference, every draw while NRD is off
 //    (all ids 0 then, as before). Report: what one marked draw costs the processor.
@@ -778,7 +778,7 @@ int main(int argc, char** argv) {
             uint16_t id = 0;
             std::memcpy(&id, &normals[((y * W) + x) * 8 + 6], 2);
             misses += (id != expected_half) ? 1 : 0;
-            changed += (((stencils[wanted ? 1 : 0][(((y * W) + x) * 4) + 3] ^ stencils[0][(((y * W) + x) * 4) + 3]) & 0xC3) != 0) ? 1 : 0;
+            changed += (((stencils[wanted ? 1 : 0][(((y * W) + x) * 4) + 3] ^ stencils[0][(((y * W) + x) * 4) + 3]) & 0xCF) != 0) ? 1 : 0;
           }
         }
         std::printf("  %s %s, %s: id %.0f, %zu pixels miss, %zu with the game's bits changed\n", wanted ? columns[index].bar : "S2", columns[index].name,
