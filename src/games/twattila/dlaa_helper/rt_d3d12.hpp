@@ -14003,7 +14003,8 @@ class RtScene12 {
         room = std::min(room, uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 20);
       }
 #endif
-      return room >= needed + KEPT_FREE;
+      // Nothing new to make (a lower quality only lets memory go): no room asked for.
+      return needed == 0 || room >= needed + KEPT_FREE;
     };
     bool made = fits() && make();
     if (!made && (reuse_samples_[0] || gi_surfaces_[0])) {
