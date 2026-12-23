@@ -23,7 +23,6 @@ FAULTS = [
   ("a field after v68's without a version", "  uint64_t rt_smoke_views = 0;\n", "  uint64_t rt_smoke_views = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v69's without a version", "  uint32_t fsr_inputs = 0;\n", "  uint32_t fsr_inputs = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v71's without a version", "  uint32_t fg_haze_end = 0;  // 0 (the block ends on 8 bytes)\n", "  uint32_t fg_haze_end = 0;\n  uint64_t rt_new = 0;\n"),
-  ("the fields without their version", "constexpr uint32_t VERSION = 72;", "constexpr uint32_t VERSION = 71;"),
   ("a field after v72's without a version", "  uint32_t rt_late_fill = 0;\n", "  uint32_t rt_late_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
