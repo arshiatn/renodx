@@ -3503,6 +3503,8 @@ static void TestSoldierNumbers() {
     size_t last_by_primitive_id = 0;  // the last frame's draws whose pixel shader read SV_PrimitiveID
     bool meshes_let_go = true;        // with `pages_let_go`: the passes' views of the game's meshes
     UINT most_refused = 0;            // frames in a row whose triangles the live check refused
+    size_t view_depths = 0;           // the last frame's pixels with a view depth beside the word (`view_depth`)
+    size_t view_depths_apart = 0;     // more than 1 mm from the drawn depth's, or one where nothing with motion was drawn
   };
 
   const auto run = [&](const Run& arm) {
@@ -3927,11 +3929,22 @@ static void TestSoldierNumbers() {
       seen.pictures.push_back(ReadTexture(objects.drawn_motion.Get(), (seen.format == DXGI_FORMAT_R16G16_FLOAT ? 4u : 8u)));
       seen.pictures.back().resize(size_t{WIDTH} * HEIGHT * 8);  // read as 32 bits below; 16 bits are a failure of their own (seen.format)
       if (arm.view_depth) {
-        // The words alone, as the pictures of the other arms.
+        // The words alone, as the pictures of the other arms; the view depths against the drawn depth's (Camera: near 1, far 1000; its step at 20 m: 0.02 mm).
         const auto both = ReadTexture(objects.drawn_depth.Get(), 8);
         auto& words = seen.pictures.emplace_back(both.size() / 2);
+        const auto& depths = seen.pictures[3];
+        seen.view_depths = 0;
+        seen.view_depths_apart = 0;
         for (size_t at = 0; at < words.size(); at += 4) {
-          std::memcpy(&words[at], &both[at * 2], 4);
+          std::array<float, 2> texel = {};
+          std::memcpy(texel.data(), &both[at * 2], 8);
+          std::memcpy(&words[at], texel.data(), 4);
+          uint32_t depth = 0;
+          std::memcpy(&depth, &depths[at], 4);
+          constexpr double SCALE = 1000.0 / 999.0;
+          const double truth = (texel[0] == 0.f ? 0.0 : SCALE / (SCALE - (static_cast<double>(depth & 0xFFFFFF) / 16777215.0)));
+          seen.view_depths += (texel[0] != 0.f ? 1u : 0u);
+          seen.view_depths_apart += (std::fabs(texel[1] - truth) <= 1e-3 ? 0u : 1u);
         }
       } else {
         seen.pictures.push_back(ReadTexture(objects.drawn_depth.Get(), 4));
@@ -4305,6 +4318,10 @@ static void TestSoldierNumbers() {
                         "{} wrong bindings, {} left bound, {} kept slots wrong, {} objects left",
                         picture_text(seen, game), pixels, not_known, untrue, most_untrue, apart, worst, today_unknown, marks, others, others_apart, seen.bindings_apart, seen.resolves, resolves,
                         seen.views_apart, seen.wrong_bindings, seen.left, seen.kept_wrong, seen.objects_left));
+      if (arm.view_depth) {
+        Check(seen.view_depths > pixels && seen.view_depths_apart == 0, "T-PASSES the view depth of every moving draw's pixels",
+              std::format("{} pixels ({} soldiers'), {} more than 1 mm from the drawn depth's", seen.view_depths, pixels, seen.view_depths_apart));
+      }
       if (!control_header.empty() && failures != failures_before) break;
     }
     // The battle sea among them (sea.hpp): every pixel has the bits it has where the soldiers, or the sea, are drawn alone. In front of the sea a
