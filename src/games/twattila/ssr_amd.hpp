@@ -184,10 +184,17 @@ inline bool PrepareDevice(ID3D11Device* device) {
          && SUCCEEDED(device->CreateShaderResourceView(table.Get(), nullptr, objects.scrambling.GetAddressOf()));
 }
 
-// The textures for a view of `view`, the normals' in the game's own `normal_format`; false: not all of them.
+// The textures for a view of `view`, the normals' in the game's own `normal_format`; false: not all of them. One frame's rays
+// alone have no last frame: the first of each pair, and nothing of the denoiser's.
 inline bool PrepareTextures(const View& view, DXGI_FORMAT normal_format, bool denoise) {
   auto& objects = state.objects;
   auto* device = objects.device.Get();
+  if (!denoise) {
+    objects.reprojected = {};
+    objects.motion = {};
+    for (auto* pair : {&objects.depth, &objects.normals, &objects.roughness, &objects.radiance}) (*pair)[1] = {};
+    for (auto* pair : {&objects.variance, &objects.samples, &objects.average}) *pair = {};
+  }
   const std::array<UINT, 2> tiles = {(view.size[0] + TILE - 1) / TILE, (view.size[1] + TILE - 1) / TILE};
   const UINT levels = std::min<UINT>(LEVELS, std::bit_width(std::max(view.size[0], view.size[1])));
   bool made = MakeLevels(device, {NOISE, NOISE}, 1, DXGI_FORMAT_R8G8_UNORM, &objects.noise)
@@ -197,14 +204,15 @@ inline bool PrepareTextures(const View& view, DXGI_FORMAT normal_format, bool de
               && (!denoise
                   || (MakeLevels(device, view.size, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.reprojected)
                       && MakeLevels(device, view.view_size, 1, DXGI_FORMAT_R16G16_FLOAT, &objects.motion)));
-  for (size_t index = 0; index < 2; ++index) {
+  for (size_t index = 0; index < (denoise ? 2 : 1); ++index) {
     made = made && MakeLevels(device, view.size, levels, DXGI_FORMAT_R32_FLOAT, &objects.depth[index])
            && MakeLevels(device, view.size, 1, normal_format, &objects.normals[index])
            && MakeLevels(device, view.size, 1, DXGI_FORMAT_R8_UNORM, &objects.roughness[index])
            && MakeLevels(device, view.size, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.radiance[index])
-           && MakeLevels(device, view.size, 1, DXGI_FORMAT_R16_FLOAT, &objects.variance[index])
-           && MakeLevels(device, view.size, 1, DXGI_FORMAT_R16_FLOAT, &objects.samples[index])
-           && MakeLevels(device, tiles, 1, DXGI_FORMAT_R11G11B10_FLOAT, &objects.average[index]);
+           && (!denoise
+               || (MakeLevels(device, view.size, 1, DXGI_FORMAT_R16_FLOAT, &objects.variance[index])
+                   && MakeLevels(device, view.size, 1, DXGI_FORMAT_R16_FLOAT, &objects.samples[index])
+                   && MakeLevels(device, tiles, 1, DXGI_FORMAT_R11G11B10_FLOAT, &objects.average[index])));
   }
   return made;
 }
@@ -245,7 +253,7 @@ inline Built Build(ID3D11DeviceContext* native, ID3D11Device* device, const Inpu
   if (cameras) state.eye_frame = view.frame;
   state.built_frame = view.frame;
   state.history = asked.denoise && !second_view;
-  state.now ^= 1;
+  state.now = asked.denoise ? (state.now ^ 1) : 0;
   const size_t now = state.now;
   const size_t last = now ^ 1;
   if (asked.denoise && !joined) {
