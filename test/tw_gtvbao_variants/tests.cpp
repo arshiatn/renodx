@@ -26,6 +26,10 @@
 // half size, with the tile's noise and Ray Reconstruction's white one, 4 frames each. Pass, frozen before the first run: at most 10 of a
 // million pixels over half a sector of one slice apart (both compiled without reordering), and the planted fault, the tangent from the
 // side that misses more, over 100 pixels.
+// And (R-2826) a near sample's place, at full and at half size: the same pass with NVIDIA's two lines in the shipped one's place (the
+// pixel a sample falls on, read there, its centre the place: vk_animated_clusters hbao_calc.comp.glsl:119-131). Pass, frozen before the
+// first run: no pixel over half a sector apart, and the planted fault, that pixel's depth at the sample's own place, over 100 pixels under
+// the white noise at full size.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -421,25 +425,30 @@ int main(int argc, char** argv) {
   if (argc > 4 && std::string(argv[4]) == "--direction") {
     constexpr const char* OWN = "./depth_normal.hlsli";
     constexpr const char* NVIDIA = "../../../test/nvidia_viewnormal.hlsli";
-    const std::array<std::vector<uint8_t>, 3> forms = {
+    constexpr const char* PLACE = "AoViewPosition((floor(sample_uv * depth_size) + 0.5f) / depth_size, tan_half_fov);";
+    constexpr const char* NVIDIA_PLACE = "AoViewPositionOf(AoPixelUv(int2(floor(sample_uv * depth_size))), "
+                                         "gbuffer_channel_4_sampler.Load(int3(floor(sample_uv * depth_size), 0)).x, tan_half_fov);";
+    const std::array<std::vector<uint8_t>, 5> forms = {
         Compile(tree, {}, 0, {}, D3DCOMPILE_IEEE_STRICTNESS), Compile(tree, {}, 0, {"bitmask_ssao.hlsli", OWN, NVIDIA}, D3DCOMPILE_IEEE_STRICTNESS),
-        Compile(tree, {}, 0, {"depth_normal.hlsli", "(plus <= minus) ? after : before", "(plus <= minus) ? before : after"}, D3DCOMPILE_IEEE_STRICTNESS)};
-    if (std::ranges::any_of(forms, [](const auto& code) { return code.empty(); }) || forms[0] == forms[1] || forms[0] == forms[2]) {
+        Compile(tree, {}, 0, {"depth_normal.hlsli", "(plus <= minus) ? after : before", "(plus <= minus) ? before : after"}, D3DCOMPILE_IEEE_STRICTNESS),
+        Compile(tree, {}, 0, {"bitmask_ssao.hlsli", PLACE, NVIDIA_PLACE}, D3DCOMPILE_IEEE_STRICTNESS),
+        Compile(tree, {}, 0, {"bitmask_ssao.hlsli", PLACE, "AoViewPosition(sample_uv, tan_half_fov);"}, D3DCOMPILE_IEEE_STRICTNESS)};
+    if (std::ranges::any_of(forms, [](const auto& code) { return code.empty(); }) || std::ranges::count(forms, forms[0]) != 1) {
       std::printf("DIRECTION: FAILED (a shader not compiled, or two the same)\n");
       return 1;
     }
-    std::array<ComPtr<ID3D11PixelShader>, 3> passes;
+    std::array<ComPtr<ID3D11PixelShader>, 5> passes;
     for (size_t form = 0; form < passes.size(); ++form) {
       if (FAILED(device->CreatePixelShader(forms[form].data(), forms[form].size(), nullptr, &passes[form]))) return 1;
     }
     Scene scene = MakeScene(0.f);
     for (float& depth : scene.depth) depth = 1.f - depth;
     Pass pass(scene, true);
-    std::array<std::vector<float>, 3> drawn;
+    std::array<std::vector<float>, 5> drawn;
     constexpr float SECTOR = 1.f / (32.f * 4.f);  // one sector of one slice
     for (const UINT scale : {1u, 2u}) {
       for (const int noise : {1, -1}) {
-        std::array<uint64_t, 2> apart = {};
+        std::array<uint64_t, 4> apart = {};
         uint64_t bits = 0;
         uint64_t pixels = 0;
         double sum = 0.0;
@@ -462,7 +471,12 @@ int main(int argc, char** argv) {
                     (scale == 1) ? "full size" : "half size", (noise == 1) ? "the tile's" : "white", static_cast<unsigned long long>(apart[0]),
                     static_cast<unsigned long long>(pixels), static_cast<unsigned long long>(bits), mean, same ? "ok" : "FAIL",
                     static_cast<unsigned long long>(apart[1]), caught ? "ok" : "FAIL");
-        failures += (same ? 0 : 1) + (caught ? 0 : 1);
+        const bool near_same = apart[2] == 0;
+        const bool near_caught = apart[3] > 100;
+        const bool near_judged = scale == 1 && noise == -1;
+        std::printf("  near samples: %llu pixels over half a sector from NVIDIA's lines: %s; CONTROL the sample's own place: %llu: %s\n", static_cast<unsigned long long>(apart[2]),
+                    near_same ? "ok" : "FAIL", static_cast<unsigned long long>(apart[3]), near_judged ? (near_caught ? "ok" : "FAIL") : "not judged");
+        failures += (same ? 0 : 1) + (caught ? 0 : 1) + (near_same ? 0 : 1) + ((near_judged && !near_caught) ? 1 : 0);
       }
     }
     std::printf(failures == 0 ? "DIRECTION PASSED\n" : "DIRECTION: %d FAILED\n", failures);
