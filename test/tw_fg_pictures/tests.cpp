@@ -19,9 +19,12 @@
 //   the hidden desktop it may show no generated picture, which is said and not judged; "screen" as the second argument (only on the
 //   maintainer's word) runs the parts on the player's own desktop.
 // 7 Streamline: a camera place left out gives its warning in the helper's log.
+// 8 every picture asked for comes, but the first generated one after a cut with its reset; the helper runs to the part's end, with no
+//   fault in its log (12-23: it had crashed, its last three pictures were missing, and the test passed).
 // Reported: which inputs change nothing (jitter, near / far, camera place, axes, frame time), XeSS's middle between two flat SDR
 // greys, the marker with composition on, the field's cost.
-// tests.exe [<parts of fxd> [screen]] | [child <f | x | d>]: exit code = the parts that failed as bits (f 1, x 2, d 4), 16 not run.
+// tests.exe [<parts of fxd> [screen]] | [child <f | x | d> [screen]]: exit code = the parts that failed as bits (f 1, x 2, d 4), 16 not
+// run.
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -60,6 +63,7 @@ namespace {
 constexpr UINT WIDTH = 3840;
 constexpr UINT HEIGHT = 2160;
 constexpr int NOT_RUN = 16;
+constexpr int NOT_JUDGED = 8;  // a child's: passed, but no picture was judged (bar 6)
 constexpr int FRAMES = 10;
 constexpr float WALL_STEP = -12.f;
 constexpr float FOCAL = 2.f;
@@ -118,7 +122,7 @@ double Difference(uint32_t a, uint32_t b) {
   return sum / (3. * 1023.);
 }
 
-int Child(char part) {
+int Child(char part, bool screen) {
   const WNDCLASSW window_class = {.lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = L"TwFgPictures"};
   RegisterClassW(&window_class);
   const HWND window = CreateWindowExW(0, window_class.lpszClassName, L"", WS_POPUP | WS_VISIBLE, 0, 0, WIDTH, HEIGHT, nullptr, nullptr, window_class.hInstance, nullptr);
@@ -135,6 +139,17 @@ int Child(char part) {
   const auto check = [&](bool passed, const std::string& what) {
     std::printf("%s: %c %s\n", (passed ? "PASS" : "FAIL"), part, what.c_str());
     if (!passed) ++failures;
+  };
+  const auto helper_runs = [] {
+    DWORD code = 0;
+    return bridge_api::bridge.process != nullptr && GetExitCodeProcess(bridge_api::bridge.process, &code) != FALSE && code == STILL_ACTIVE;
+  };
+  // Bar 8, then the helper's and the window's end. `judged`: the part's code when nothing failed.
+  const auto finish = [&](int judged) {
+    check(helper_runs(), "the helper runs to the part's end");
+    bridge_api::Shutdown();
+    DestroyWindow(window);
+    return (failures == 0 ? judged : 1);
   };
 
   ComPtr<ID3D11ComputeShader> draw_picture, draw_guides, draw_misses;
@@ -354,7 +369,7 @@ int Child(char part) {
       // The first frame waits for a new chain (SDR and HDR10 have one each).
       const ULONGLONG begun = GetTickCount64();
       while (!present(cell, at(static_cast<float>(frame)), half, frame, frame == 0 || (last && cell.cut_reset), last)) {
-        if (frame != 0 || GetTickCount64() - begun > 15000) return answer;
+        if (frame != 0 || !helper_runs() || GetTickCount64() - begun > 15000) return answer;
         Sleep(30);
       }
       Sleep(cell.slow ? 120 : 45);
@@ -471,6 +486,7 @@ int Child(char part) {
       std::printf("  %-18s whole %.5f box %.5f%s\n", cell.name, answer.whole, answer.box, (answer.shown ? "" : " (no generated picture)"));
       return answer;
     };
+    int judged = 0;
     run(plain, 0);
     if (const Answer right = row(plain); right.shown) {
       const Answer turned_motion = row({.name = "motion turned", .motion_scale = -1.f});
@@ -478,22 +494,28 @@ int Child(char part) {
       const Answer bare = row({.name = "haze, no field", .haze = 1.f});
       const Answer kept = row({.name = "haze, field", .haze = 1.f, .haze_field = 1.f});
       const Answer turned = row({.name = "haze, field turned", .haze = 1.f, .haze_field = -1.f});
-      check(kept.shown && kept.box < bare.box && kept.box < turned.box && kept.whole <= WHOLE_WITH_FIELD * bare.whole,
+      check(turned_motion.shown && bare.shown && kept.shown && turned.shown, "every picture asked for came");
+      check(kept.box < bare.box && kept.box < turned.box && kept.whole <= WHOLE_WITH_FIELD * bare.whole,
             "haze: around the box " + std::to_string(kept.box) + " with the field, " + std::to_string(bare.box) + " without, " + std::to_string(turned.box) + " turned; the whole picture "
                 + std::to_string(kept.whole / bare.whole) + " x without (1.25)");
     } else {
-      std::printf("  NOT JUDGED: DLSS Frame Generation showed no generated picture here (foreground window: %s)\n", (GetForegroundWindow() == window ? "this one" : "another"));
+      const std::string why = std::string("DLSS Frame Generation showed no generated picture here (foreground window: ") + (GetForegroundWindow() == window ? "this one)" : "another)");
+      if (screen) {
+        check(false, why);
+      } else {
+        std::printf("  NOT JUDGED: %s\n", why.c_str());
+        judged = NOT_JUDGED;
+      }
     }
     std::printf("  status: %s\n", bridge_api::FrameGenerationStatus().c_str());
-    bridge_api::Shutdown();
-    DestroyWindow(window);
-    return (failures == 0) ? 0 : 1;  // main reads the helper's log once the helper has ended
+    return finish(judged);  // main reads the helper's log once the helper has ended
   }
   for (int half = 0; half < 2; ++half) {
     const char* scale = (half != 0 ? "50 %" : "100 %");
     const auto row = [&](const Cell& cell) {
       Answer answer = run(cell, half);
       std::printf("  %s %-18s whole %.5f box %.5f%s\n", scale, cell.name, answer.whole, answer.box, (answer.shown ? "" : (" (no generated picture; " + bridge_api::FrameGenerationStatus() + ")").c_str()));
+      if (!answer.shown && !cell.cut_reset) check(false, std::string(scale) + " " + cell.name + ": no generated picture");
       return answer;
     };
     const auto say = [&](const char* format, auto... values) {
@@ -564,16 +586,14 @@ int Child(char part) {
     }
   }
   std::printf("  status: %s\n", bridge_api::FrameGenerationStatus().c_str());
-  bridge_api::Shutdown();
-  DestroyWindow(window);
-  return (failures == 0) ? 0 : 1;
+  return finish(0);
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
-  if (argc > 2 && std::strcmp(argv[1], "child") == 0) return Child(argv[2][0]);
+  if (argc > 2 && std::strcmp(argv[1], "child") == 0) return Child(argv[2][0], argc > 3 && std::strcmp(argv[3], "screen") == 0);
   wchar_t desktop_name[] = L"renodx_tw_fg_pictures";
   const HDESK desktop = CreateDesktopW(desktop_name, nullptr, nullptr, 0, GENERIC_ALL, nullptr);
   const HANDLE copying = CreateEventW(nullptr, TRUE, FALSE, L"Local\\renodx_tw_fg_pictures");
@@ -587,6 +607,7 @@ int main(int argc, char** argv) {
   const std::string wanted = (argc > 1 ? argv[1] : "fxd");
   const bool screen = argc > 2 && std::strcmp(argv[2], "screen") == 0;
   int failed = 0;
+  bool judged = true;
   for (size_t index = 0; index < 3; ++index) {
     const char part = "fxd"[index];
     if (wanted.find(part) == std::string::npos) continue;
@@ -595,7 +616,7 @@ int main(int argc, char** argv) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_PRESENTS", presents.c_str());
     SetEnvironmentVariableW(L"RENODX_TW_TEST_PRESENTS_EVENT", L"Local\\renodx_tw_fg_pictures");
     ResetEvent(copying);
-    std::wstring command = L"\"" + path + L"\" child " + static_cast<wchar_t>(part);
+    std::wstring command = L"\"" + path + L"\" child " + static_cast<wchar_t>(part) + (screen ? L" screen" : L"");
     STARTUPINFOW startup = {.cb = sizeof(startup), .lpDesktop = (screen ? nullptr : desktop_name), .dwFlags = STARTF_USESTDHANDLES,
                             .hStdInput = GetStdHandle(STD_INPUT_HANDLE), .hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE), .hStdError = GetStdHandle(STD_ERROR_HANDLE)};
     PROCESS_INFORMATION child = {};
@@ -615,11 +636,16 @@ int main(int argc, char** argv) {
     CloseHandle(child.hProcess);
     // The next helper opens the same log: this one's must have let go of it.
     Sleep(3000);
-    CopyFileW((folder + L"renodx-tw-dlaa64.log").c_str(), (folder + L"helper_" + static_cast<wchar_t>(part) + L".log").c_str(), FALSE);
+    const std::wstring log = folder + L"helper_" + static_cast<wchar_t>(part) + L".log";
+    CopyFileW((folder + L"renodx-tw-dlaa64.log").c_str(), log.c_str(), FALSE);
+    std::ifstream file(log);
+    std::stringstream text;
+    text << file.rdbuf();
+    if (text.str().find("] Fault ") != std::string::npos) {
+      std::printf("FAIL: %c the helper crashed (helper_%c.log's last line)\n", part, part);
+      code = 1;
+    }
     if (part == 'd' && code != NOT_RUN) {
-      std::ifstream file(folder + L"helper_d.log");
-      std::stringstream text;
-      text << file.rdbuf();
       size_t lines = 0, left_out = 0;
       for (std::string line; std::getline(text, line);) {
         if (line.find("[streamline][warn]") == std::string::npos) continue;
@@ -632,11 +658,14 @@ int main(int argc, char** argv) {
     }
     if (code == NOT_RUN) {
       failed |= NOT_RUN;
+    } else if (code == NOT_JUDGED) {
+      judged = false;
     } else if (code != 0) {
       failed |= 1 << index;
     }
   }
   CloseDesktop(desktop);
-  std::printf("FG PICTURES: %s\n", (failed == 0) ? "ALL PASSED" : ("parts not passed, as bits: " + std::to_string(failed)).c_str());
+  std::printf("FG PICTURES: %s%s\n", (failed == 0) ? "ALL PASSED" : ("parts not passed, as bits: " + std::to_string(failed)).c_str(),
+              (judged ? "" : " (DLSS's pictures NOT JUDGED: none was generated)"));
   return failed;
 }
