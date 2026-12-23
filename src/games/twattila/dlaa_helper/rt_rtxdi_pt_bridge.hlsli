@@ -643,6 +643,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     ctx.RecordPathIntersection(surface);
     if (ctx.IsPathTerminated()) break;
     if (ctx.ShouldSampleNee()) {
+      // The context's copy, its normal normalized once more: the surface a shift reads back for the same light.
+      // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:407.
+      surface = ctx.GetIntersectionSurface();
       PtSampleLight(ctx, surface, PT_SUN_LIGHT, 1.f, random.initialRandomSamplerState);
       // The local lights at every surface, wherever the trace has their list (FullSample's NEE draws from every light of its
       // scene: RAB_PathTracer.hlsli:305-321, :345-376). Not UnseenLocalLights: it leaves them out where the light of the screen
