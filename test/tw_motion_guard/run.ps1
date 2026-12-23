@@ -8,7 +8,7 @@
 # Byte gate H first (R-1969's, its base moved to each change's parent: R-1969's run against 86de0f28d passed with its four
 # shaders, S\coord_1217\r1969\run_2.log; R-1973's against d40a14e07 with aa_taa_resolve; the join of atn-mods and the helper
 # branch, R-2348, against its atn-mods parent with rt_debug; lane S04-upscale's against 52651d034; the motion lane's first
-# step, R-2322a M8, against 535bd2a47; now the draws' own view depth, R-2381, against the join before it, 1f44cee70): every add-on shader the build
+# step, R-2322a M8, against 535bd2a47; now the draws' own view depth, R-2381, and the far soldiers' cards, R-2654, against the join before both, b747092ed): every add-on shader the build
 # compiles (src\games\<add-on>\**\<name>.<p|c|v>s_<major>_<minor>.hlsl, CMakeLists.txt build_shader_target) whose
 # includes reach an HLSL file changed since $GateBase, compiled by bin\fxc.exe with the build's Release flags from this
 # tree and from $GateBase's files: the ones whose bytes differ are exactly those named in $IntendedShaders, every one of
@@ -37,7 +37,7 @@ $ErrorActionPreference = 'Stop'
 $DrawBase = 'fac8913cf'
 $PathBase = '86de0f28d'
 $TaaBase = 'd40a14e07'
-$GateBase = '1f44cee70'
+$GateBase = 'b747092ed'
 # The readers of the depth target that ask for more than MotionDepthMatches: the debug view and the battle sea's pass.
 $IntendedShaders = @('aa_dlaa_finish.cs_5_0.hlsl', 'motion_sea_pixels.cs_5_0.hlsl')
 # No comparable base: none.
@@ -73,7 +73,7 @@ if ($Step -eq 'run') {
   return
 }
 if (Test-Path -LiteralPath $builtStamp) { Remove-Item -LiteralPath $builtStamp -Force -Confirm:$false }
-$NewShaders = @('soldier_pixels_depth.cs_5_0.hlsl')
+$NewShaders = @('motion_draw_imposter_sm3_past.vs_4_0.hlsl', 'motion_draw_imposter_sm41_past.vs_4_1.hlsl', 'soldier_pixels_depth.cs_5_0.hlsl')
 $text = (& git -C $repairRoot show "${DrawBase}:src/games/twattila/dxbc.hpp") -join "`n"
 if ($LASTEXITCODE -ne 0) { throw "git show ${DrawBase}:dxbc.hpp failed" }
 $opening = 'namespace twattila::dxbc {'
