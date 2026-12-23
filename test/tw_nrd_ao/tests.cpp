@@ -16,6 +16,12 @@
 // mask, and under Ray Reconstruction (the pass's own noise there: the means alone); AMD FSR Ray Regeneration's build (`amd`, its
 // own noise): `ambient` min(t, f) / f as before NRD's change, the signal NRD's of the same rays. The signal must hold values
 // the R8 `ambient` has not.
+// The half-size pass (dlaa_helper/rt_ao_half.hlsl, 64 rays a texel, 10 m), the same surfaces, each before a camera of its own, so a
+// ray starts 13 mm off them and not 0.8 m:
+// - every ray traced from the one start before the surface, also where it points below it [NV: RTXPT RTAOTrace.hlsl:80-93];
+// - a blade's or leaf's ray below it from the card's other side [NV: dx12_forest_ray_tracing raytrace_beauty_gi.rgen.hlsl:472-473];
+// - the normal turned as above. Run "half", and "half_no_grass": the blades in the picture, but not among what the rays see
+//   (grass past its range rows): traced like a solid's pixel. The solids' bytes are those of the pass without the cards' rule.
 // Prints FAIL <run>/<patch>: a line each. run.ps1 also runs it over changed copies of the shaders (its mutants).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [a run's name: that one alone, on the small picture]
 // On the graphics card.
@@ -35,6 +41,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
@@ -113,7 +120,8 @@ const std::vector<Patch>& Patches() {
       {.name = "blade_leaning_over_ground", .mask = PLACED_GRASS, .side = Turned(-10.0), .guide = UP, .planes = {{.normal = {0.0, -1.0, 0.0}, .away = 1.0}}},
       {.name = "leaf_from_behind", .mask = LEAVES, .side = BACK, .guide = {0.0, 0.0, 1.0}, .planes = {{.normal = {0.0, 0.0, 1.0}, .away = 0.5}}},
       {.name = "no_guide", .side = BACK, .guide = {}, .planes = {{.normal = BACK, .away = 1.0}}},
-      {.name = "sail_from_behind", .side = BACK, .guide = {0.0, 0.0, 1.0}},
+      // The wall is what its front would see.
+      {.name = "sail_from_behind", .side = BACK, .guide = {0.0, 0.0, 1.0}, .planes = {{.normal = {0.0, 0.0, 1.0}, .away = 2.0}}},
       {.name = "solid_at_90", .side = BACK, .guide = UP},
       {.name = "solid_at_60", .side = BACK, .guide = Turned(60.0)},
       {.name = "hit_at_10_metres", .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 1.0}}},
@@ -279,6 +287,40 @@ double Expected(const Patch& patch, const Vec3& normal, Form form, double reach,
     }
   }
   return sum / (double{GRID} * GRID);
+}
+
+// The half-size pass: the share of a patch's rays around `normal` that meet nothing within `range`, from places all over its
+// texels. `grass`: the blades are among what the rays see.
+double ExpectedHalf(const Patch& patch, const Vec3& normal, double range, bool grass) {
+  constexpr int GRID = 1024;
+  const Vec3 u = Across(patch.side);
+  const Vec3 v = Cross(patch.side, u);
+  const bool planar = std::max(std::abs(Dot(normal, u)), std::abs(Dot(normal, v))) <= 0.2;  // rt_scene.hlsli Planar
+  const bool in_scene = grass || patch.mask != PLACED_GRASS;
+  const auto reach = [range](uint8_t mask) { return (mask == PLACED_GRASS) ? GRASS_REACH : range; };
+  const auto part = [](double value) { return value - std::floor(value); };
+  uint64_t open = 0;
+  for (int index = 0; index < GRID * GRID; ++index) {
+    const Vec3 at = Add(Scale(u, (part(index * 0.7548776662466927) - 0.5) * PATCH_HALF), Scale(v, (part(index * 0.5698402909980532) - 0.5) * PATCH_HALF));
+    const Vec3 to_camera = Add({0.0, 0.0, -patch.depth}, Scale(at, -1.0));
+    const double offset = SurfaceOffset(std::sqrt(Dot(to_camera, to_camera)));
+    const Vec3 direction = Direction(normal, (index % GRID + 0.5) / GRID, (index / GRID + 0.5) / GRID);
+    const double rising = Dot(direction, patch.side);
+    const bool other_side = rising < 0.0 && in_scene && patch.mask != SOLIDS;
+    const Vec3 start = Add(at, other_side ? Scale(patch.side, -offset) : Scale(planar ? normal : Normalize(to_camera), offset));
+    // The surface itself, then what stands around it.
+    bool met = false;
+    if (const double distance = -Dot(start, patch.side) / rising; in_scene && distance > 0.0 && distance <= reach(patch.mask)) {
+      const Vec3 place = Add(start, Scale(direction, distance));
+      met = std::abs(Dot(place, u)) <= PATCH_HALF && std::abs(Dot(place, v)) <= PATCH_HALF;
+    }
+    for (const Plane& plane : patch.planes) {
+      const double distance = (plane.away - Dot(start, plane.normal)) / Dot(direction, plane.normal);
+      met = met || ((grass || plane.mask != PLACED_GRASS) && distance > 0.0 && distance <= reach(plane.mask));
+    }
+    open += met ? 0u : 1u;
+  }
+  return static_cast<double>(open) / (double{GRID} * GRID);
 }
 
 }  // namespace
@@ -888,6 +930,94 @@ int main(int argc, char** argv) {
                   ok ? "ok  " : "FAIL", patches[index].name.c_str(), lit / static_cast<double>(count), distance / static_cast<double>(count),
                   static_cast<unsigned long long>(lit_unlike), static_cast<unsigned long long>(distance_unlike), static_cast<unsigned long long>(off),
                   static_cast<unsigned long long>(first_unlike), static_cast<unsigned long long>(count));
+      failures += ok ? 0u : 1u;
+    }
+  }
+  // The half-size pass.
+  constexpr double HALF_RANGE = 10.0;
+  constexpr uint32_t HALF_RAYS = 64;
+  constexpr uint32_t AO_GUIDES = 4u;  // rt_ao_half.hlsli
+  Pass half;
+  Pass half_one_start;
+  for (const bool grass : {true, false}) {
+    const std::string run = grass ? "half" : "half_no_grass";
+    if (argc > 3 && run != argv[3]) continue;
+    if (half.pipeline == nullptr) {
+      CHECK(make_pass(L"rt_ao_half.hlsl", {}, &half));
+      CHECK(make_pass(L"rt_ao_half.hlsl", {L"MUTANT_AO_HALF_ONE_START"}, &half_one_start));
+      // Each patch's distances from its own camera.
+      std::vector<std::array<float, 4>> own = position_texels;
+      for (size_t texel = 0; texel < own.size(); ++texel) {
+        const Vec3 at = {own[texel][0] - centre(texel % WIDTH / column).x, own[texel][1], own[texel][2]};
+        own[texel][3] = static_cast<float>(std::sqrt(Dot(at, at)));
+      }
+      fill(positions.Get(), own.data(), 16);
+      CHECK(execute());
+    }
+    std::vector<D3D12_RAYTRACING_INSTANCE_DESC> seen;
+    std::copy_if(instances.begin(), instances.end(), std::back_inserter(seen), [&](const auto& instance) { return grass || instance.InstanceMask != PLACED_GRASS; });
+    kept.push_back(upload(seen.data(), seen.size() * sizeof(seen.front())));
+    const ComPtr<ID3D12Resource> half_scene = structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+                                                         .NumDescs = static_cast<UINT>(seen.size()),
+                                                         .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+                                                         .InstanceDescs = kept.back()->GetGPUVirtualAddress()});
+    const uint32_t half_width = WIDTH / 2;
+    const uint32_t half_height = HEIGHT / 2;
+    const ComPtr<ID3D12Resource> ao_raw = texture(half_width, half_height, DXGI_FORMAT_R16_UNORM);
+    for (size_t index = 0; index < patches.size(); ++index) {
+      const Patch& patch = patches[index];
+      if (patch.sun_alone) continue;
+      const std::array<std::array<float, 4>, 3> camera = {{{}, {static_cast<float>(centre(index).x), 0.f, 0.f, 1.f}, {}}};
+      const auto texels = [&](Pass* pass) {
+        fill(sun.Get(), camera.data(), 16);
+        execute();
+        bind_pass(pass, {{"scene", half_scene.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"guide_normals", guide_normals.Get()}, {"ao_raw", ao_raw.Get()}});
+        set_uint(pass, "Settings", "frame", FRAME);
+        set_float(pass, "Settings", "ambient_range", static_cast<float>(HALF_RANGE));
+        set_uint(pass, "Settings", "ambient_rays", HALF_RAYS);
+        set_uint(pass, "Settings", "width", WIDTH);
+        set_uint(pass, "Settings", "height", HEIGHT);
+        set_constant(pass, "Paths", "view_projection", VIEW_PROJECTION.data(), sizeof(VIEW_PROJECTION));
+        set_uint(pass, "AoHalf", "half_width", half_width);
+        set_uint(pass, "AoHalf", "half_height", half_height);
+        set_uint(pass, "AoHalf", "ao_form", AO_GUIDES);
+        dispatch(pass, half_width, half_height);
+        const std::vector<uint8_t> bytes = read(ao_raw.Get(), 2);
+        std::vector<uint16_t> values(size_t{half_width} * half_height);
+        std::memcpy(values.data(), bytes.data(), bytes.size());
+        return values;
+      };
+      const std::vector<uint16_t> shown = texels(&half);
+      const std::vector<uint16_t> one_start = texels(&half_one_start);
+      CHECK(device->GetDeviceRemovedReason() == S_OK);
+      double sum = 0.0;
+      double one_start_sum = 0.0;
+      uint64_t count = 0;
+      uint64_t unlike = 0;
+      for (uint32_t y = 2; y < half_height - 2; ++y) {
+        for (uint32_t x = (static_cast<uint32_t>(index) * column / 2) + 2; x < (index + 1) * column / 2 - 2; ++x) {
+          const size_t texel = (size_t{y} * half_width) + x;
+          sum += shown[texel] / 65535.0;
+          one_start_sum += one_start[texel] / 65535.0;
+          unlike += (shown[texel] != one_start[texel]) ? 1u : 0u;
+          ++count;
+        }
+      }
+      const double mean = sum / static_cast<double>(count);
+      double expected = ExpectedHalf(patch, Hemisphere(patch, true, BACK), HALF_RANGE, grass);
+      if (patch.name == "blade_before_wall" && grass) {
+        // In closed form: the far half's rays from `c` ranges before an endless wall, the near half's all open.
+        const double c = (patch.planes.front().away - SurfaceOffset(patch.depth)) / HALF_RANGE;
+        const double closed = 1.0 - (std::acos(c) - c * std::sqrt(1.0 - c * c)) / PI;
+        CHECK(std::abs(expected - closed) < 0.001);
+        expected = closed;
+      }
+      // Three standard errors, and the grid's own 0.001.
+      const double tolerance = 0.001 + 3.0 * std::sqrt(expected * (1.0 - expected) / static_cast<double>(count * HALF_RAYS));
+      const bool card = patch.mask != SOLIDS && (grass || patch.mask != PLACED_GRASS);
+      const bool ok = std::abs(mean - expected) <= tolerance && (card || unlike == 0);
+      std::printf("%s %s/%s: open %.4f, expected %.4f +- %.4f; from one start %.4f, %llu of %llu texels unlike\n", ok ? "ok  " : "FAIL", run.c_str(), patch.name.c_str(), mean,
+                  expected, tolerance, one_start_sum / static_cast<double>(count), static_cast<unsigned long long>(unlike), static_cast<unsigned long long>(count));
       failures += ok ? 0u : 1u;
     }
   }

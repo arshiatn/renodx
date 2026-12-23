@@ -42,22 +42,6 @@ Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none)
 RWTexture2D<float> ambient_signal : register(u53);
 // The share of a leaf's diffuse draws that leave from its other side [NV: NRD-Sample Shared.hlsli:108 PT_LEAF_TRANSLUCENCY].
 static const float LEAF_THROUGH_SHARE = 0.25f;
-// Whether a pixel shows a thin card of `instances` (grass, a tree's leaves): one of theirs crosses the camera's way within
-// the surface's offsets of the pixel's place (rt_sun.hlsli ShowsGrass).
-bool ShowsCard(float4 position, uint instances) {
-  const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
-  const float reach = 2.f * SurfaceOffset(position.w);
-  RayDesc ray;
-  ray.Origin = position.xyz + to_camera * reach;
-  ray.Direction = -to_camera;
-  ray.TMin = 0.f;
-  ray.TMax = 2.f * reach;
-  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
-  // A card there is enough, no alpha test: the pixel passed the game's own.
-  if (query.Proceed()) query.CommitNonOpaqueTriangleHit();
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-}
 #endif
 // The ambient visibility at a pixel kept over frames: the last trace's history where it saw the same surface. Also
 // under Ray Reconstruction [OURS: NVIDIA's guide gives it the raw signal, but RR alone left ~20% of the noise (ATN's
@@ -193,9 +177,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     // TraceOpaque.cs.hlsl:518, RaytracingShared.hlsli:1243-1245, its throughput 0 ends the path before its first hit].
     // Leaves: one draw in four, by a white-noise number of its own, goes through the leaf: turned round, from past its
     // thickness, traced wherever it points [NV: RaytracingShared.hlsli:1043, :1071, :1203-1206, :1244].
-    // [OURS: grass: every draw below a blade leaves from its other side. NVIDIA has no rule for one: its settings' "hair
-    // (grass)" (NRDSettings.h strandMaterialID) has no diffuse draws there (TraceOpaque.cs.hlsl:656, :664-665), and the games'
-    // blades hold the ground's up normal, so half of an upright blade's draws would count as blocked by the blade itself.]
+    // Grass: every draw below a blade leaves from its other side [NV: dx12_forest_ray_tracing raytrace_beauty_gi.rgen.hlsl
+    // :472-473, the start on the side of the card the ray points to; :654-660, two-sided foliage's rays spread round the
+    // world's up, which is the normal the games' blades hold].
     // [OURS: a leaf's or a blade's pixel is known by a ray across it, asked once and only at the first draw that needs the
     // answer: NVIDIA reads its material's flag, the G-buffer holds none. The start past the card is this one's start mirrored
     // at the pixel's place: the cards have no thickness of their own.]
