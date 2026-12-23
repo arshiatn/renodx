@@ -1707,6 +1707,7 @@
 - [x] 12-23 07:2x: R-1542: 12-23 (from R-055): the ride's checks start the Aftermath monitor; R-2872: 12-23 (from R-1596): the same small coder puts the tool rule for the five store-forward pairs into the next plug-in commit Owner: coord.
 - [x] 12-23 07:2x: R-1980: 12-23 (from C6): the paths request also needs corners by (record, triangle); the game may overwrite its shared piece only after that request; R-2542: 12-23 (from C6): the paths request also needs corners by (record, triangle); the game may overwrite its shared piece only after that request Owner: coord.
 - [x] 12-23 07:4x: R-1542: 12-23: MUST before the new pins: the smoke check's pattern for the plug-in's block knows versions 2 and 3 only, ours is 4 now (cure as in the recordings' script, N/round_0650/fix_block4.py): else the ride stops at its first start Owner: coord.
+- [x] 12-23 08:5x: R-972: PASSED in the game 12-23 08:56: 8 of 8 stopped flights told on exactly the landing frame, none of 16 others; the row can be switched on with the next build after the ordinary defaults check; R-2759: the 12-23 start ran with frame generation off (the live switch is only read while recording): its three checks go into the one start with the next build, switched on by a timed entry Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
