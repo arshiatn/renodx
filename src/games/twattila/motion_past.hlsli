@@ -7,10 +7,10 @@
 // its motion is known (motion.hlsli MOTION_WORD), and a rigid object's past is found by its place, every frame. The
 // generated motion shaders are the shared ones (motion_*.vs, motion_draw_*.vs), each included after this file by its
 // `_past` version.
-// The past by place [OURS: the D3D11 stream names no object from one frame to the next, NVIDIA's samples and Falcor keep
-// the transform per instance and have no form without one. Source: particle tracking with a predicted place and the least
-// cost, Ouellette, Xu, Bodenschatz 2006, doi 10.1007/s00348-005-0068-7; ours differs in the own reach, the guesses and the
-// axes]. A record per object (MOTION_RECORD_TEXELS): its rows, mesh, whether its past was its own (trusted) and its
+// The past by place (OP-140): the D3D11 stream names no object from one frame to the next. RTX Remix pairs by the same rule, the
+// same mesh and place first, then the nearest one [NV: rtx_draw_call_tracker.cpp:232-345, :651-801]; here with a predicted
+// place [Ouellette, Xu, Bodenschatz 2006, doi 10.1007/s00348-005-0068-7]. Different from both: the reach, the guesses, the
+// axes, and no answer at a tie. A record per object (MOTION_RECORD_TEXELS): its rows, mesh, whether its past was its own (trusted) and its
 // velocity per second. A trusted record is looked for where its velocity puts it now, and by a second entry where it
 // stood; one that is not trusted only where it stood. motion_past.cs finishes the frame's records after the draws: two
 // objects that ask for one record have both drawn with it by then, so the one that loses it has that frame's motion wrong,

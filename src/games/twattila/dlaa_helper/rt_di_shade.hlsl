@@ -11,8 +11,14 @@
 // DI_PAIR (R-2412, NVIDIA's NRD cleans the torches with the paths): the light in two parts without the material's colours
 // into the denoiser's own two inputs, raw, with the metres to the picked point; rt_nrd_front.hlsl NRD_FRONT_PAIR packs them
 // [NV: RTXDI FullSample ShadeSamples.hlsl:53-88, ShadingHelpers.hlsli:54-122 (ShadeSurfaceWithLightSample)].
+// With the sun in the memory (DI_SUN) its share of each pixel into sun_share, for the game's own sun draw: K = the exact ray of
+// the picked point of its disk times RTXDI's weight, a ratio estimator [Heitz, Hill, McGuire, "Combining Analytic Direct
+// Illumination and Stochastic Shadows", I3D 2018 (NVIDIA Research); NV: NRD README.md, shadows of many lights: sum(L x S) /
+// sum(L)]. The two together are the pixel's one pick, so K is 0 where a torch was
+// kept, and above 1 where the sun was.
 // Build (build.ps1, RTXDI builds): dxc -T cs_6_5 -D PATH_DI -D PATH_REGIR -I <RTXDI>\Include -Fh rt_di_shade.h
 // -Vn RT_DI_SHADE; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_DI_SHADE_OMM; both with -D DI_PAIR: RT_DI_SHADE_PAIR.
+#define TW_POINT_LIGHT_PARTS
 #define SMOKE_READ  // this pass's rays may meet the smoke: never beside LAST_SCENE_PASS
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
@@ -24,6 +30,41 @@
 RWTexture2D<float4> pair_diffuse : register(u120);   // the matte light, metres to the light's picked point (0: no light)
 RWTexture2D<float4> pair_specular : register(u121);  // the shine over its colour, the same metres
 #else
+// x K, the game's sun light's factor in place of its shadow; y V, how much of the sun arrives (sky: both 1).
+RWTexture2D<float2> sun_share : register(u128);
+// K's colour with Coloured Shadows, 1 - the filter as rt_sun.hlsli `tint` has it [NV: NRD NRD.hlsli:1015
+// SIGMA_FrontEnd_PackTranslucency, a sun shadow with its colour] [OURS OP-233: a texture of its own: a share above 1 does not fit
+// theirs, and `tint` is the trace's ray's, which went to another point of the disk].
+RWTexture2D<unorm float4> sun_share_tint : register(u132);
+
+// The sun's share of a pixel. `kept`: the memory's pick, `weight` its own, 0: a torch's or none.
+void StoreSun(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weight) {
+  const float4 position = positions[pixel];
+  float2 share = 1.f;
+  float3 colour = 1.f;
+  if (position.w > 0.f) {
+    const bool in_memory = RAB_IsSurfaceValid(surface);
+    // Nothing of the sun here: V is the trace's own ray's, for the shaders that read it beside K.
+    share = float2(0.f, visibility[pixel]);
+    if (!in_memory || (kept.light == SUN_LIGHT && weight > 0.f)) {
+      const SunPixel seen_from = SunPixelAt(int2(pixel), position, grass_shadow_range <= 0.f || position.w <= grass_shadow_range);
+      float3 start = surface.sun_origin;
+      float3 direction = kept.direction;
+      if (!in_memory) {
+        // A surface without a memory (no light model, no normal, no HDR state yet) takes its own pick and one exact ray: the
+        // game's sun draw lights it too [NV: RTX Remix shaders\rtx\algorithm\integrator_direct.slangh:501-520].
+        direction = SunLightPoint(sun[uint2(0, 0)].xyz, float2(Random(uint4(pixel, frame, DIM_SUN_DISK)), Random(uint4(pixel, frame, DIM_SUN_DISK + 1u))));
+        start = PixelSunStart(seen_from.position, seen_from.normal, direction);
+      }
+      float smoke;
+      const float seen = SunSeen(seen_from, start, direction, colour, smoke);
+      share = float2(in_memory ? min(seen * weight, 65504.f) : seen, seen);
+    }
+  }
+  sun_share[pixel] = DiRounded(float3(share, 0.f), false).xy;
+  if ((path_flags & PATH_TINT) != 0u) sun_share_tint[pixel] = float4(1.f - colour, 0.f);
+}
+
 // The pixel's DI light into the addon's textures, the one place they are written (DI_PAIR leaves this
 // function out): slm, skinlm: the game's two light models, the other 0; no ambient occlusion on either (R-2412).
 // ours: the one writer of the addon's two DI textures, the pixel's light by its model.
@@ -44,11 +85,18 @@ void DiStore(uint2 pixel, uint model, float3 light) {
 void main(uint3 id : SV_DispatchThreadID) {
   SceneRayFlags();
   if (id.x >= width || id.y >= height) return;
+  if (all(id.xy == 0u)) {
+    // This sun for the next request's temporal pass, colour 0 without it (never an older one's).
+    di_last_sun[2u * DiParity()] = sun[uint2(0, 0)];
+    di_last_sun[2u * DiParity() + 1u] = ((di_flags & DI_SUN) != 0u) ? sun[uint2(SUN_LIGHT_TEXEL, 0)] : 0.f;
+  }
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
 #if defined(DI_PAIR)
   float4 matte = 0.f, shine = 0.f;
 #else
   float3 light = 0.f;
+  RAB_LightSample kept = RAB_EmptyLightSample();
+  float kept_weight = 0.f;
 #endif
   if (RAB_IsSurfaceValid(surface)) {
     const RTXDI_DIReservoir reservoir = RTXDI_LoadDIReservoir(DiReservoirParameters(), id.xy, DI_SHADE_ARRAY);
@@ -56,14 +104,34 @@ void main(uint3 id : SV_DispatchThreadID) {
       const RAB_LightInfo picked = RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false);
       const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(picked, surface, RTXDI_GetDIReservoirSampleUV(reservoir));
       const float weight = RTXDI_GetDIReservoirInvPdf(reservoir);
-      if (light_sample.light != RTXDI_InvalidLightIndex && weight > 0.f && RAB_GetConservativeVisibility(surface, light_sample)) {
+#if !defined(DI_PAIR)
+      kept = light_sample;
+      kept_weight = weight;
+#endif
+      if (light_sample.light != RTXDI_InvalidLightIndex && light_sample.light != SUN_LIGHT && weight > 0.f
+          && RAB_GetConservativeVisibility(surface, light_sample)) {
 #if defined(DI_PAIR)
-        DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false), light_sample.position, matte.rgb, shine.rgb);
+        const DiLocalLight torch = DiLightOf(light_sample.light, false);
+        DiLight(surface.texel, surface.position, torch, light_sample.position, matte.rgb, shine.rgb);
+        if (torch.real) {
+          // Each lobe as the picture gets it, the material's colour in it, is cut to TORCH_SAMPLE_MOST [NV: dxvk-remix
+          // integrator_direct.slangh:556-559].
+          matte.rgb *= TorchSampleShare(matte.rgb * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * weight);
+          shine.rgb *= TorchSampleShare(shine.rgb * weight);
+        }
         const float light_distance = distance(surface.position, light_sample.position);
         matte = float4(DiKept(matte.rgb * weight), light_distance);
         shine = float4(DiKept(shine.rgb * weight / TwPointLightShineColour(DiLightSurface(surface.texel, surface.position))), light_distance);
 #else
-        light = DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false), light_sample.position) * weight;
+        const DiLocalLight torch = DiLightOf(light_sample.light, false);
+        if (torch.real) {
+          // Each lobe is cut alone [NV: dxvk-remix integrator_direct.slangh:556-559].
+          float3 matte, shine;
+          DiLight(surface.texel, surface.position, torch, light_sample.position, matte, shine);
+          light = TorchSampleKept(matte * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * weight) + TorchSampleKept(shine * weight);
+        } else {
+          light = DiLight(surface.texel, surface.position, torch, light_sample.position) * weight;
+        }
 #endif
       }
     }
@@ -73,5 +141,6 @@ void main(uint3 id : SV_DispatchThreadID) {
   pair_specular[id.xy] = shine;
 #else
   DiStore(id.xy, surface.texel.w & 0xFFu, light);
+  if ((di_flags & DI_SUN) != 0u) StoreSun(id.xy, surface, kept, kept_weight);
 #endif
 }

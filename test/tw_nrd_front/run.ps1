@@ -37,9 +37,12 @@ $mutants = @(
   @('no flags SUN_AMBIENT.signal', '  if ((path_flags & PATH_AO_SIGNAL) == 0u) ambient_signal[id.xy] = 2.f * ambient[id.xy];', ''),
   @('SUN_AMBIENT.signal', '    ambient_signal[id.xy] = 0.f;', ''),
   @('SUN.penumbra', 'SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone)', 'SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone * 2.f)'),
-  @('SUN.penumbra', '(ray.x >= LIT_FROM) ? NRD_FP16_MAX : ray.y', '(ray.x >= LIT_FROM || ray.y <= 0.f) ? NRD_FP16_MAX : ray.y'),
+  @('SUN.penumbra', 'const bool open = ray.x >= LIT_FROM || (ray.x > 0.f && !(ray.y > 0.f));', 'const bool open = ray.x >= LIT_FROM || !(ray.y > 0.f);'),  # a side turned away taken for lit
+  @('SUN.penumbra', 'const bool open = ray.x >= LIT_FROM || (ray.x > 0.f && !(ray.y > 0.f));', 'const bool open = ray.x >= LIT_FROM;'),  # through smoke alone taken for turned away (R-854)
   @('SUN.penumbra', '    penumbra[id.xy] = NRD_FP16_MAX;', '    penumbra[id.xy] = 0.f;'),
-  @('SUN.translucency', 'SIGMA_FrontEnd_PackTranslucency(occluder, ray.x)', 'SIGMA_FrontEnd_PackTranslucency(occluder, 1.f - ray.x)'),
+  @('SUN.translucency', '(1.f - tint[id.xy].rgb) : ray.x)', '(1.f - tint[id.xy].rgb) : 1.f - ray.x)'),
+  @('SUN.translucency', '((path_flags & PATH_TINT) != 0u) ? ray.x', '(true) ? ray.x'),  # the filter of a trace that wrote none
+  @('SUN.tinted.translucency', 'ray.x * (1.f - tint[id.xy].rgb)', 'ray.x'),  # the colour lost
   @('SUN_AMBIENT.translucency', '    translucency[id.xy] = 1.f;', '    translucency[id.xy] = 0.f;'),
   @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, ReblurHitDistanceParameters(), 1.f)'),
   @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness)'),
@@ -53,7 +56,8 @@ $mutants = @(
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'NrdNormal(guide, SurfaceNormal(pixel, position), -SurfaceNormal(pixel, position))'),  # turned by the depth's normal alone
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'SurfaceNormal(pixel, position)'),
   @('SUN_AMBIENT.ambient_normal', 'ambient_normal_roughness[id.xy] = packed_normal_roughness;', 'ambient_normal_roughness[id.xy] = NRD_FrontEnd_PackNormalAndRoughness(-normal, 1.f, 0.f);'),
-  @('no flags AMBIENT.normal', "  view_z[id.xy] = depth;`n  const float3 guide = GuidesHeld() ? guide_normals[pixel].xyz : 0.f;", "  view_z[id.xy] = depth;`n  const float3 guide = guide_normals[pixel].xyz;"),
+  @('no flags AMBIENT.normal', "  view_z[id.xy] = depth;`n  const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;", "  view_z[id.xy] = depth;`n  const float4 guide_texel = guide_normals[pixel];"),
+  @('BOUNCE.normal_id', '(normal, roughness, guide_texel.a)', '(normal, roughness, 0.f)'),  # no pixel says what it is
   @('BOUNCE.normal', '  const float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide)', '  const float3 normal = (dot(guide, guide) > 0.5f) ? NrdNormal(guide, -guide, sun[uint2(1, 0)].xyz - position.xyz)'),  # turned to the camera
   @('REFLECT.roughness', 'const float roughness = sqrt(ReflectAlpha(', 'const float roughness = (ReflectAlpha('),
   @('BOUNCE_SH.direction', '  signal_direction[id.xy] = packed_direction;', ''),

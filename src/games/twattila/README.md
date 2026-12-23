@@ -32,6 +32,8 @@
   a banner's emblem casts a darker shadow. **Light Through Leaves** is gone: leaves block the sun's rays, so the shade under
   trees is darker. (Not run in game.)
 - Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
+- New (64-bit): **FSR** is told where smoke, dust, fire and the glowing borders are, the way AMD does it, so that it keeps less of
+  its older pictures there. Always on with FSR; the other upscalers do not change. (Not run in game.)
 - Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
 - Fixed: a new building or tree could keep the ray-traced shadow of one that was gone. Torches no longer blink, or light
   twice, for a frame when a trace is late.
@@ -39,6 +41,18 @@
   its rays end 2 cm before the flame, NVIDIA's ray end (they ended half a metre before it). What is left comes from **Torch and
   Fire Shadow Softness** (0.25 m: the flame reaches through the wall; 0.04 m: almost nothing). A few lamps the game put inside a
   wall or beam get darker. (Not run in game.)
+- Fixed: **Ray-Traced Smoke Shadows** count every puff of smoke and dust on a ray, as many as Ray-Traced Smoke Shadow Quality has
+  room for (they stopped after 8 to 64 puffs, in fog after 2: holes and flicker in thick smoke). Fog takes the smoke's shade too. One
+  puff's shadow is as thin as its picture now; it was three to four times too thick. Smoke no longer dims the glow of fires in
+  fog. (Not run in game.)
+- New: **Ray-Traced Smoke Shadow Quality** starts at Shadow Map, NVIDIA's shadow map of the smoke: fast at any amount of smoke, a
+  little coarser close to it, none past 1 km. Rays are exact, but slower in thick smoke; Rays: Maximum also in the fog. A value
+  saved at the old default (Medium, or Ultra from the RT/PT preset) goes to Shadow Map once. (Not run in game.)
+- Fixed: **Smoke Shadows** without rays, and at the step Shadow Map: a puff darkens what stands inside it bit by bit, as rays do.
+  Its shade ended in a straight line where smoke stands on the ground. No lighter seam across the shade with a zoomed camera.
+  Campaign map: small smoke casts a shadow too, and the sea takes the shade at the water. **Smoke Shadow Map Quality** also
+  shows with rays at the step Shadow Map. (Not run in game.)
+- Fixed: without Ray Reconstruction, soft shadow edges in smoke are smoothed as they are in clear air. (Not run in game.)
 - Fixed (64-bit): parts of soldiers could leave the ray tracing at the edge of Units Ray Tracing Range; the sun's disc is now
   smoothed like the rest.
 - Fixed (64-bit): with DLSS, FSR or XeSS below 100%, the fog of war, the depth blur and heat haze no longer read past the
@@ -68,6 +82,29 @@
 - Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
   what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
 - Fixed: on the campaign map screen-space reflections stretch less behind trees and coasts. (Not run in game.)
+
+## Dev, torches as real lights (2026-12-23; 64-bit; built only, not installed, not run in game)
+
+- New: **Torch Light** (Ray Tracing, More Options): Real or Game's Look (the default). Real: torches, fires and lamps light
+  like a real flame, very bright close by and fading naturally, also from outside the picture and in reflections. NVIDIA's
+  way (RTX Remix). Needs Path-Traced Torch Light, or Global Illumination at ReSTIR PT, and Ray Reconstruction.
+- New: **Torch Brightness**, 25 to 400% (100%: NVIDIA's own), shown with Torch Light at Real.
+- Changed: **Torch and Fire Shadow Softness** starts at 0.04 m, a flame's size (was 0.25 m). A saved 0.25 moves to it once.
+- Fixed: a wall right behind a torch no longer loses the torch's light with ray-traced or path-traced torch and fire shadows.
+- Path-Traced Torch Light without Ray-Traced Light Bounce now adds up in finer steps too: about 66 MB more video memory at 4K.
+- Fixed: with ray-traced torch and fire shadows, torches behind a wall no longer light the bumps, grass and skin on this side of it.
+- Fixed: with Importance-Sampled Torch Shadows, a passing soldier's shadow or light no longer stays on edges of walls, roofs and leaves.
+- Changed: Path-Traced Torch Light shares light between pixels along the picture's edges in NVIDIA's way too.
+
+## Dev, water caustics from the game's own waves (2026-12-23; 64-bit; built and tested on the graphics card, not run in game, off)
+
+- New: **Water Caustics** can be the sunlight bent by the waves the game really draws, instead of a moving pattern: battle rivers,
+  lakes and seas, down to 6 m deep and up to about 100 m away, only where the sun reaches the bed. NVIDIA's photon footprints
+  ("Ray Tracing Gems II", chapter 30), at fixed depths (Iwasaki 2003) instead of by rays. About 110 MB of video memory, 135 MB
+  near rivers, given back about a minute after the last battle water.
+- Off until its look in the game is settled: `water_light.hpp` `SHOWN`. A start with `RENODX_TW_WATER_LIGHT=1` in the environment
+  shows it. Where it is shown the row's default is 1 (the light as it is), and a saved 0.5 becomes 1 once.
+- Test: `test/tw_water_light`.
 
 ## Dev, plants on cards with less memory (2026-12-22; 64-bit helper; built only, not installed, not run in game)
 
@@ -214,6 +251,8 @@
   why; if that fails too, the game goes on without it.
 - Changed: warnings of NVIDIA's frame generation are in renodx-tw-dlaa64.log too.
 - Frame generation works with V-Sync; the tooltips no longer ask to turn it off.
+- Improved: with the game's **Distortion** on, NVIDIA's and AMD's frame generation know how the heat haze bends the picture, so
+  things seen through it should smear less in the generated frames (Intel's has no input for it).
 - Tales of Arise and Expeditions Rome: frame generation gets the camera's real place in the world (it always got 0). FSR 4 and
   XeSS need it. Their add-ons get it with their next build.
 

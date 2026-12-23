@@ -37,7 +37,7 @@
 // sun's screen position). Softer Away from the Caster as Attila's: the extended march (sss_bend_extended_find) finds each
 // shadowed pixel's caster (the depth's view positions by the jittered projection's inverse at c17) and writes its penumbra,
 // sss_soft widens the shadow by it. Below 100% Resolution Scale the march takes Attila's steps form (sss_bend_steps: one
-// sample a screen pixel [OURS, Attila's O-SS5: Bend counts depth texels, so Length would reach further on screen the lower
+// sample a screen pixel [as Community Shaders' DynamicRes; Bend counts depth texels, so Length would reach further on screen the lower
 // the render scale]). That form reads the render in the corner of a depth of the screen's size (sss_depth's copy: this
 // game's depth is only as large as its render). The Debug View (sss_debug) over the tone mapper's output (addon.cpp's tone mapper
 // hook, with the rays'). In the addon's own context state; the game's is put back after.

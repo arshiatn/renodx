@@ -51,6 +51,11 @@
 // pixels (x right, y down), the formula AMD and Intel both document (a shear of +2 x / width, -2 y / height in clip space).
 namespace twattila::dlaa_helper {
 
+#if defined(RENODX_FSR_SDK)
+static_assert(dlaa_bridge::FSR_INPUT_REACTIVE == FFX_API_QUERY_RESOURCE_INPUT_REACTIVEMASK
+              && dlaa_bridge::FSR_INPUT_COMPOSITION == FFX_API_QUERY_RESOURCE_INPUT_TRANSPARENCYCOMPOSITION);
+#endif
+
 class Upscaler12 {
  public:
   // A D3D12 device on the game's GPU and `backend`'s DLL (dlaa_bridge::UPSCALER_*) from `folder`; false: unavailable (the
@@ -120,9 +125,10 @@ class Upscaler12 {
     return true;
   }
 
-  // The addon's textures (handles still open), fence and 1x1 exposure texture (0: none; it may stay closed); false: not all
-  // could be opened.
-  bool Open(const std::array<uint64_t, UPSCALE_INPUTS>& textures, uint64_t fence, uint64_t exposure) {
+  // The addon's textures (handles still open), fence, 1x1 exposure texture and FSR's masks (by FSR_MASK_*; these 0: none; they
+  // may stay closed); false: not all could be opened.
+  bool Open(const std::array<uint64_t, UPSCALE_INPUTS>& textures, uint64_t fence, uint64_t exposure,
+            const std::array<uint64_t, dlaa_bridge::FSR_MASKS>& masks = {}) {
     Close();
     if (!device_) return false;
     for (size_t index = 0; index < UPSCALE_INPUTS; ++index) {
@@ -136,6 +142,9 @@ class Upscaler12 {
       return false;
     }
     if (exposure != 0) device_->OpenSharedHandle(reinterpret_cast<HANDLE>(exposure), IID_PPV_ARGS(exposure_.GetAddressOf()));
+    for (size_t index = 0; index < masks.size(); ++index) {
+      if (masks[index] != 0) device_->OpenSharedHandle(reinterpret_cast<HANDLE>(masks[index]), IID_PPV_ARGS(masks_[index].GetAddressOf()));
+    }
     first_frame_ = true;
     return true;
   }
@@ -145,6 +154,7 @@ class Upscaler12 {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "FSR / XeSS upscaling");
     inputs_ = {};
     exposure_.Reset();
+    masks_ = {};
     fence_.Reset();
   }
 
@@ -176,6 +186,15 @@ class Upscaler12 {
           fsr_.Query(&fsr_context_, &provider.header);
           status_ = std::format("AMD FSR Upscaling {} active{} (started in {:.1f} s)", (provider.versionName != nullptr ? provider.versionName : "?"),
                                 (made_infinite_far_ ? ", infinite depth" : ""), make_seconds_);
+          // Which inputs this version takes [AMD's sample: fsrapirendermodule.cpp:436-462]. Only FFX_API_RETURN_OK counts: an old
+          // driver's provider answers "no support" with every bit set (ffx_query_fallback.cpp:216-222), as AMD's Unreal plugin asks.
+          ffxQueryDescUpscaleGetResourceRequirements requirements = {
+              .header = {.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GET_RESOURCE_REQUIREMENTS}};
+          if (const ffxReturnCode_t asked = FfxCaught([&] { return fsr_.Query(&fsr_context_, &requirements.header); }); asked == FFX_API_RETURN_OK) {
+            fsr_inputs_ = static_cast<uint32_t>(requirements.required_resources | requirements.optional_resources);
+          } else {
+            status_ += std::format(", no masks (it does not say what it takes, code {})", asked);
+          }
         }
 #endif
         first_frame_ = true;
@@ -287,19 +306,29 @@ class Upscaler12 {
 #if defined(RENODX_XESS_SDK)
       if (backend_ == dlaa_bridge::UPSCALER_XESS && xess_flags_ == XESS_INIT_FLAG_EXPOSURE_SCALE_TEXTURE) exposure = exposure_.Get();
 #endif
-      std::array<D3D12_RESOURCE_BARRIER, UPSCALE_INPUTS + 1> barriers;
-      const UINT barrier_count = static_cast<UINT>(UPSCALE_INPUTS) + (exposure != nullptr ? 1u : 0u);
-      for (size_t index = 0; index < barrier_count; ++index) {
-        barriers[index] = {
+      const auto mask = [&](dlaa_bridge::FsrMask index, uint32_t bit) {
+        return (request.fsr_masks && (fsr_inputs_ & bit) != 0u) ? masks_[index].Get() : nullptr;
+      };
+      ID3D12Resource* reactive = mask(dlaa_bridge::FSR_MASK_REACTIVE, dlaa_bridge::FSR_INPUT_REACTIVE);
+      ID3D12Resource* composition = mask(dlaa_bridge::FSR_MASK_COMPOSITION, dlaa_bridge::FSR_INPUT_COMPOSITION);
+      std::array<D3D12_RESOURCE_BARRIER, UPSCALE_INPUTS + 3> barriers;
+      UINT barrier_count = 0;
+      const auto use = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES state) {
+        if (resource == nullptr) return;
+        barriers[barrier_count++] = {
             .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
             .Transition = {
-                .pResource = (index < UPSCALE_INPUTS ? inputs_[index].Get() : exposure),
+                .pResource = resource,
                 .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
                 .StateBefore = D3D12_RESOURCE_STATE_COMMON,
-                .StateAfter = (index == OUTPUT ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                .StateAfter = state,
             },
         };
+      };
+      for (size_t index = 0; index < UPSCALE_INPUTS; ++index) {
+        use(inputs_[index].Get(), (index == OUTPUT ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
       }
+      for (ID3D12Resource* optional : {exposure, reactive, composition}) use(optional, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       list->ResourceBarrier(barrier_count, barriers.data());
       // Not at a new render size: both keep their history at the output's size and ask for a reset only where the scene or
       // the camera jumps (AMD's super-resolution-upscaler.md "Camera jump cuts"; Intel's xess_sr_developer_guide_english.md
@@ -336,6 +365,9 @@ class Upscaler12 {
           .color = ffxApiGetResourceDX12(inputs_[COLOR].Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .depth = ffxApiGetResourceDX12(inputs_[DEPTH].Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .motionVectors = ffxApiGetResourceDX12(inputs_[MOTION].Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          // None (null): not written for this frame, or this version takes none [AMD: super-resolution-upscaler.md:156-166].
+          .reactive = ffxApiGetResourceDX12(reactive, FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          .transparencyAndComposition = ffxApiGetResourceDX12(composition, FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .output = ffxApiGetResourceDX12(inputs_[OUTPUT].Get(), FFX_API_RESOURCE_STATE_UNORDERED_ACCESS),
           .jitterOffset = {.x = request.jitter_x, .y = request.jitter_y},
           .motionVectorScale = {.x = 1.f, .y = 1.f},
@@ -390,6 +422,8 @@ class Upscaler12 {
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
   [[nodiscard]] bool Lost() const { return FAILED(RemovedReason()); }
   [[nodiscard]] uint32_t Backend() const { return backend_; }
+  // FSR's inputs as Shared::fsr_inputs has them (0: no FSR context, or it did not say).
+  [[nodiscard]] uint32_t FsrInputs() const { return fsr_inputs_; }
   [[nodiscard]] const std::string& Status() const { return status_; }
   // Its context still being made on its own thread: the destructor would wait for it.
   [[nodiscard]] bool Making() const { return making_.load(); }
@@ -416,6 +450,7 @@ class Upscaler12 {
   }
 
   void DestroyContext() {
+    fsr_inputs_ = 0;
 #if defined(RENODX_FSR_SDK)
     if (fsr_context_ != nullptr) FfxCaught([&] { return fsr_.DestroyContext(&fsr_context_, nullptr); });
     fsr_context_ = nullptr;
@@ -435,6 +470,8 @@ class Upscaler12 {
   HANDLE event_ = nullptr;
   std::array<ComPtr<ID3D12Resource>, UPSCALE_INPUTS> inputs_;
   ComPtr<ID3D12Resource> exposure_;  // the addon's 1x1 exposure (null: none)
+  std::array<ComPtr<ID3D12Resource>, dlaa_bridge::FSR_MASKS> masks_;  // the addon's masks for FSR (null: none)
+  uint32_t fsr_inputs_ = 0;
   ComPtr<ID3D12Fence> fence_;  // the addon's
   uint32_t backend_ = dlaa_bridge::UPSCALER_DLSS;
   HMODULE library_ = nullptr;

@@ -8,6 +8,8 @@
 //   fsr       FSR under the row's 32-bit
 //   identity  DLSS's and Ray Reconstruction's output with the whole-texture copy and with the render-rect copy
 //   direct    both with the four-channel share itself (RENODX_TW_TEST_MOTION_DIRECT, R-2381 D) and with the copy
+//   masks     FSR's masks for what is see-through (R-2671) reach FSR 3.1: its debug view shows them (check 7)
+//   puff      a report, no bar: what is left of a moving puff of smoke, with its masks and without
 //   directtime  the same forms' GPU time, the copy and NVIDIA's evaluation together (a timing helper, in a quiet window)
 // Checks:
 // 1. The formats: MotionFormatsFor and Update's in-draw format for each kind of host and method (nohost, fsr); the set's
@@ -46,6 +48,10 @@
 //    median of its requests after the first 8; Ray Reconstruction's holds the copy, DLSS's gets the copy's own time added
 //    (this test's, at that size). The direct form loses a cell when it is slower by more than the largest difference
 //    between two runs of one form (the noise), or when that noise is above the copy's own time (nothing decided).
+// 7. masks (bars set 12-23 before the run): a still picture, the composition mask 0.8 and the reactive mask 0.4 in one square. FSR's
+//    debug view (ffx_fsr3upscaler_debug_view.h, a 3 x 3 grid) shows bottom right (the composition mask, or where motion parts) 0.8 and
+//    bottom middle (the reactive mask, or a change of shading) at least 0.4 in the square, both 0 beside it, within 0.02; the
+//    helper says that FSR takes both. CONTROLS: the two masks swapped miss it; not said to be written, both views are 0.
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -1172,13 +1178,185 @@ void TimeDirect(Gpu* gpu) {
   }
 }
 
+// A camera of 1 m to 10 km, 90 degrees high, for FSR.
+constexpr std::array<float, 16> FSR_VIEW_TO_CLIP = {1.f / 1.7777778f, 0, 0, 0, 0, 1.f, 0, 0, 0, 0, 10000.f / 9999.f, 1.f, 0, 0, -10000.f / 9999.f, 0};
+
+// A texture's texels out of the mapped copy, `bytes` each, row after row.
+std::vector<uint8_t> Texels(Gpu* gpu, ID3D11Texture2D* texture, UINT bytes) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  desc.MiscFlags = 0;
+  ComPtr<ID3D11Texture2D> staging;
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(gpu->device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return {};
+  gpu->context->CopyResource(staging.Get(), texture);
+  if (FAILED(gpu->context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
+  std::vector<uint8_t> texels(size_t{desc.Width} * desc.Height * bytes);
+  for (UINT y = 0; y < desc.Height; ++y) {
+    std::memcpy(texels.data() + (size_t{y} * desc.Width * bytes), static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch), size_t{desc.Width} * bytes);
+  }
+  gpu->context->Unmap(staging.Get(), 0);
+  return texels;
+}
+
+// Both masks: `composition` and `reactive` in the square 0.25-0.5 of the picture, 0 beside it.
+constexpr D3D11_BOX MASK_SQUARE = {.left = W / 4, .top = H / 4, .front = 0, .right = W / 2, .bottom = H / 2, .back = 1};
+void WriteSquare(Gpu* gpu, float composition, float reactive) {
+  auto& masks = bridge_api::bridge.fsr_masks;
+  constexpr std::array<float, 4> NONE = {};
+  for (const auto& [mask, value] : {std::pair{bridge_api::FSR_MASK_COMPOSITION, composition}, std::pair{bridge_api::FSR_MASK_REACTIVE, reactive}}) {
+    gpu->context->ClearUnorderedAccessViewFloat(masks[mask].uav.Get(), NONE.data());
+    const std::vector<uint8_t> square(size_t{MASK_SQUARE.right - MASK_SQUARE.left} * (MASK_SQUARE.bottom - MASK_SQUARE.top),
+                                      static_cast<uint8_t>(std::lround(value * 255.f)));
+    gpu->context->UpdateSubresource(masks[mask].texture.Get(), 0, &MASK_SQUARE, square.data(), MASK_SQUARE.right - MASK_SQUARE.left, 0);
+  }
+}
+
+// One FSR evaluation of what the shared textures hold, the game's GPU done with it.
+bool EvaluateFsr(Gpu* gpu, bool reset, bool masks_written) {
+  const bool evaluated = bridge_api::Evaluate(gpu->context.Get(), W, H, 0.f, 0.f, reset, 0, nullptr, &FSR_VIEW_TO_CLIP, {.fsr_masks_written = masks_written});
+  return gpu->Finish() && evaluated;
+}
+
+// FSR running and what it says it takes known, within 60 s.
+bool FsrStarted(Gpu* gpu) {
+  uint32_t in_a_row = 0;
+  for (const ULONGLONG until = GetTickCount64() + 60000; in_a_row < 4 && GetTickCount64() < until;) {
+    in_a_row = EvaluateFsr(gpu, true, false) ? in_a_row + 1 : 0;
+  }
+  return in_a_row == 4;
+}
+
+void CheckMasks(Gpu* gpu) {
+  auto& bridge = bridge_api::bridge;
+  constexpr std::array<float, 4> GREY = {0.5f, 0.5f, 0.5f, 1.f};
+  constexpr std::array<float, 4> STILL = {};
+  bridge_api::BeforeSharedWrites(gpu->context.Get());
+  gpu->context->ClearUnorderedAccessViewFloat(bridge.color.uav.Get(), GREY.data());
+  gpu->context->ClearUnorderedAccessViewFloat(bridge.depth.uav.Get(), GREY.data());
+  gpu->context->ClearUnorderedAccessViewFloat(bridge.motion.uav.Get(), STILL.data());
+  Check(FsrStarted(gpu), "FSR runs");
+  const uint32_t inputs = bridge.shared->fsr_inputs;
+  std::printf("  the helper says FSR takes 0x%X; status: %s\n", inputs, bridge.status.c_str());
+  Check((inputs & bridge_api::FSR_INPUT_REACTIVE) != 0 && (inputs & bridge_api::FSR_INPUT_COMPOSITION) != 0, "FSR takes both masks");
+  struct Shown {
+    std::array<float, 2> reactive = {};  // in the square, beside it
+    std::array<float, 2> composition = {};
+  };
+  const auto shown = [&](float composition, float reactive, bool written) {
+    bridge_api::BeforeSharedWrites(gpu->context.Get());
+    WriteSquare(gpu, composition, reactive);
+    for (uint32_t frame = 0; frame < 12; ++frame) EvaluateFsr(gpu, frame == 0, written);
+    const std::vector<uint8_t> output = Texels(gpu, bridge.output.texture.Get(), 8);
+    const auto green = [&](UINT column, float u, float v) {  // a place in the grid's bottom row
+      const size_t x = (column * (W / 3)) + static_cast<size_t>(u * (W / 3));
+      const size_t y = (2 * (H / 3)) + static_cast<size_t>(v * (H / 3));
+      DirectX::PackedVector::HALF value = 0;
+      std::memcpy(&value, output.data() + (((y * W) + x) * 8) + 2, 2);
+      return DirectX::PackedVector::XMConvertHalfToFloat(value);
+    };
+    Shown result;
+    if (output.empty()) return result;
+    result.reactive = {green(1, 0.375f, 0.375f), green(1, 0.75f, 0.75f)};
+    result.composition = {green(2, 0.375f, 0.375f), green(2, 0.75f, 0.75f)};
+    std::printf("  composition %.2f, reactive %.2f, written %d: bottom middle %.4f in the square, %.4f beside; bottom right %.4f, %.4f\n", composition,
+                reactive, written, result.reactive[0], result.reactive[1], result.composition[0], result.composition[1]);
+    return result;
+  };
+  const auto right = [](const Shown& view) {
+    return std::abs(view.composition[0] - 0.8f) <= 0.02f && view.composition[1] <= 0.02f && view.reactive[0] >= 0.38f && view.reactive[1] <= 0.02f;
+  };
+  Check(right(shown(0.8f, 0.4f, true)), "both masks arrive where FSR reads them");
+  Check(!right(shown(0.4f, 0.8f, true)), "CONTROL: the two masks swapped are told");
+  const Shown unwritten = shown(0.8f, 0.4f, false);
+  Check(unwritten.composition[0] <= 0.02f && unwritten.reactive[0] <= 0.02f, "CONTROL: not written this frame, FSR gets none");
+}
+
+// A puff (cover 0.6, 400 pixels wide) crossing a still ground 16 pixels a frame, its motion the ground's, as the game's particles have
+// none: the mean error to the exact picture where it was within the last 8 frames and is not any more, and under it.
+void ReportPuff(Gpu* gpu) {
+  auto& bridge = bridge_api::bridge;
+  constexpr std::array<float, 4> FAR_AWAY = {0.95f, 0.f, 0.f, 0.f};
+  constexpr std::array<float, 4> STILL = {};
+  bridge_api::BeforeSharedWrites(gpu->context.Get());
+  gpu->context->ClearUnorderedAccessViewFloat(bridge.depth.uav.Get(), FAR_AWAY.data());
+  gpu->context->ClearUnorderedAccessViewFloat(bridge.motion.uav.Get(), STILL.data());
+  Check(FsrStarted(gpu), "FSR runs");
+  constexpr UINT RADIUS = 200;
+  constexpr UINT STEP = 16;
+  constexpr uint32_t FRAMES = 40;
+  constexpr float COVER = 0.6f;
+  const auto centre = [](uint32_t frame) { return 1200 + (frame * STEP); };
+  const auto inside = [&](UINT x, UINT y, uint32_t frame) {
+    const float dx = static_cast<float>(x) - static_cast<float>(centre(frame));
+    const float dy = static_cast<float>(y) - 1080.f;
+    return (dx * dx) + (dy * dy) < float(RADIUS * RADIUS);
+  };
+  // A ground of soft 24-pixel patches, its light 0.3 to 1.1 of `light`.
+  const auto ground = [](UINT x, UINT y, float light) { return light * (0.7f + (0.4f * std::sin(float(x) * 0.26f) * std::sin(float(y) * 0.26f))); };
+  for (const auto& [name, light, smoke] : {std::tuple{"day, dark smoke", 1.f, 0.1f}, std::tuple{"day, bright smoke", 1.f, 2.f},
+                                           std::tuple{"night, dark smoke", 0.02f, 0.001f}, std::tuple{"night, lit smoke", 0.02f, 0.2f}}) {
+    std::array<std::array<double, 2>, 2> errors = {};
+    std::vector<DirectX::PackedVector::HALF> bare(size_t{W} * H * 4);
+    for (size_t at = 0; at < size_t{W} * H; ++at) {
+      std::fill_n(bare.data() + (at * 4), 3, DirectX::PackedVector::XMConvertFloatToHalf(ground(static_cast<UINT>(at % W), static_cast<UINT>(at / W), light)));
+      bare[(at * 4) + 3] = 0x3C00;
+    }
+    for (const bool masks : {false, true}) {
+      for (uint32_t frame = 0; frame < FRAMES; ++frame) {
+        std::vector<DirectX::PackedVector::HALF> colour = bare;
+        std::vector<uint8_t> composition(size_t{W} * H);
+        std::vector<uint8_t> reactive(size_t{W} * H);
+        for (UINT y = 1080 - RADIUS; y < 1080 + RADIUS; ++y) {
+          for (UINT x = centre(frame) - RADIUS; x < centre(frame) + RADIUS; ++x) {
+            if (!inside(x, y, frame)) continue;
+            const size_t at = (size_t{y} * W) + x;
+            std::fill_n(colour.data() + (at * 4), 3,
+                        DirectX::PackedVector::XMConvertFloatToHalf((ground(x, y, light) * (1.f - COVER)) + (smoke * COVER)));
+            composition[at] = 153;  // the cover, and half of it
+            reactive[at] = 77;
+          }
+        }
+        bridge_api::BeforeSharedWrites(gpu->context.Get());
+        gpu->context->UpdateSubresource(bridge.color.texture.Get(), 0, nullptr, colour.data(), W * 8, 0);
+        gpu->context->UpdateSubresource(bridge.fsr_masks[bridge_api::FSR_MASK_COMPOSITION].texture.Get(), 0, nullptr, composition.data(), W, 0);
+        gpu->context->UpdateSubresource(bridge.fsr_masks[bridge_api::FSR_MASK_REACTIVE].texture.Get(), 0, nullptr, reactive.data(), W, 0);
+        EvaluateFsr(gpu, frame == 0, masks);
+        if (frame + 1 != FRAMES) continue;
+        const std::vector<uint8_t> output = Texels(gpu, bridge.output.texture.Get(), 8);
+        std::array<double, 2> sums = {};
+        std::array<size_t, 2> counts = {};
+        for (UINT y = 1080 - RADIUS; !output.empty() && y < 1080 + RADIUS; ++y) {
+          for (UINT x = centre(0); x < centre(frame) + RADIUS; ++x) {
+            const bool now = inside(x, y, frame);
+            if (!now && !inside(x, y, frame - 8)) continue;
+            const size_t at = (size_t{y} * W) + x;
+            DirectX::PackedVector::HALF value = 0;
+            std::memcpy(&value, output.data() + (at * 8), 2);
+            sums[now ? 1 : 0] += std::abs(double{DirectX::PackedVector::XMConvertHalfToFloat(value)} - double{DirectX::PackedVector::XMConvertHalfToFloat(colour[at * 4])});
+            ++counts[now ? 1 : 0];
+          }
+        }
+        for (size_t place = 0; place < 2; ++place) errors[masks ? 1 : 0][place] = sums[place] / static_cast<double>(std::max<size_t>(counts[place], 1)) / light;
+      }
+    }
+    std::printf("  REPORT %s: behind the puff (left within 8 frames) the error is %.4f of the ground's light without masks, %.4f with; under it %.4f, %.4f\n", name,
+                errors[0][0], errors[1][0], errors[0][1], errors[1][1]);
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   const std::string arm = (argc > 1) ? argv[1] : "";
   const bool direct_arm = arm == "direct" || arm == "directtime";
-  if (arm != "32" && arm != "16" && arm != "switch" && arm != "nohost" && arm != "fsr" && arm != "identity" && !direct_arm) {
-    std::fputs("usage: motion_precision.exe 32 | 16 | switch | nohost | fsr | identity | direct | directtime\n", stderr);
+  const bool masks_arm = arm == "masks" || arm == "puff";
+  if (arm == "masks") SetEnvironmentVariableW(L"RENODX_TW_FSR_DEBUG_VIEW", L"1");
+  if (arm != "32" && arm != "16" && arm != "switch" && arm != "nohost" && arm != "fsr" && arm != "identity" && !masks_arm && !direct_arm) {
+    std::fputs("usage: motion_precision.exe 32 | 16 | switch | nohost | fsr | identity | masks | puff | direct | directtime\n", stderr);
     return 2;
   }
   // This process's copies (TestCopies) neither probe nor copy the whole texture: their switches read here, before the
@@ -1285,6 +1463,19 @@ int main(int argc, char** argv) {
       CheckDirect(&gpu);
     } else {
       TimeDirect(&gpu);
+    }
+    std::printf("%s: arm %s, %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", arm.c_str(), failures);
+    return failures == 0 ? 0 : 1;
+  }
+
+  if (masks_arm) {
+    Check(PrepareSet(&gpu, {.fsr_masks = true}, false, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R32_FLOAT, bridge_api::UPSCALER_FSR)
+              && bridge_api::bridge.fsr_masks[0].uav && bridge_api::bridge.fsr_masks[1].uav && HelperReady(),
+          "the set with FSR's masks made, the real helper ready");
+    if (failures == 0 && arm == "masks") {
+      CheckMasks(&gpu);
+    } else if (failures == 0) {
+      ReportPuff(&gpu);
     }
     std::printf("%s: arm %s, %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", arm.c_str(), failures);
     return failures == 0 ? 0 : 1;

@@ -357,8 +357,8 @@ struct Buffers {
     make("fire_entries", MAX_SLOTS, 16);
     make("probe_floor", MAX_FLOOR, 16);
     make("probe_light", MAX_FLOOR, 16);
-    // NVIDIA's own (rt_neeat_host.hpp), at the smallest size: no pass of the screen runs here.
-    for (const NeeatResource& resource : NeeatResources(8, 8)) {
+    // NVIDIA's own (rt_neeat_host.hpp), at the smallest size: no pass of the screen runs here; room for the fires behind the torches.
+    for (const NeeatResource& resource : NeeatResources(8, 8, NEEAT_MAX_LIGHTS)) {
       if (resource.kind == NeeatResource::Kind::TEXTURE) {
         made[resource.name] = gpu->Texture(resource.width, resource.height, resource.format);
       } else {

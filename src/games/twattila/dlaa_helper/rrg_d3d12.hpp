@@ -1288,25 +1288,18 @@ class RrgContext {
     }
     if (decision_.show) {
       show_results(FINISH);
-      std::vector<RrgView> rays;
-      if (kind_ == RrgPlaceKind::TRACE && request.inputs[5].resource != nullptr) {  // t45: the sun's rays, for their smoke
-        rays.push_back(request.inputs[5]);
-        show_read(rays[0].resource, rays[0].format, table(FINISH) + T40 + 5);
-      }
       const std::vector<RrgView> written(request.written.begin(), request.written.end());
       for (size_t part = 0; part < written.size(); ++part) {
         if (written[part].resource != nullptr) {
           show_written(written[part].resource, written[part].format, cpu(table(FINISH) + U0 + part));
         }
       }
-      borrow(rays, READ, true);
       borrow(written, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
       bind(FINISH, finish_.Get());
       list->Dispatch(groups[0], groups[1], 1);
       RrgTestPass("finish");
       uav_barrier();
       borrow(written, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, false);
-      borrow(rays, READ, false);
     }
     turn(denoised, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     return true;

@@ -72,7 +72,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
       const bool masked = ((placement.y >> 16) & RECORD_MASKED) != 0u;
       const bool updated = (placement.w & CAPTURE_UPDATED) != 0u;
       vertex = capture.x + local * 3u + uint3(0u, 1u, 2u);
-      // [OURS: DXR leaves the place to us.] The camera's: no ray hits a point, and it is within the structure's box or near it.
+      // [OURS OP-279: DXR leaves the place to us; NVIDIA: not all at the origin, which spoils the boxes (developer.nvidia.com/blog/
+      // creating-optimal-meshes-for-ray-tracing, "Be careful with degenerate triangles").] The camera's: no ray hits a point, and it is
+      // within the structure's box or near it.
       // Garbage at its own vertex could lie 200 km out and spread the box, which this pass is there to prevent.
       if (updated) {
         left_out_at = asuint(camera);
@@ -93,6 +95,18 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
                                && (((placement.y >> 16) & RECORD_SMOKE) != 0u || (placement.w & CAPTURE_SUN_ONLY) != 0u);
         left_out_triangle = WriteTriangle(thread.x, vertex, (placement.w & (CAPTURE_DYNAMIC | CAPTURE_TERRAIN)) == CAPTURE_DYNAMIC, low,
                                           capture.z + local, masked ? capture.w + local * 3u : NO_UVS, !sun_alone);
+        // A puff's square (rt_smoke's CORNERS: its middle halves the side its two triangles share) as large as its disc gives
+        // shade (SmokeReach); its corners keep their UVs.
+        if (((placement.y >> 16) & RECORD_SMOKE) != 0u && !left_out_triangle) {
+          const float3 middle = 0.5f * (asfloat(vertices_written.Load3(vertex.x * 16u))
+                                        + asfloat(vertices_written.Load3((((local & 1u) == 0u) ? vertex.z : vertex.y) * 16u)));
+          const float reach = SmokeReach(abs(UnpackUv(vertices_written.Load(vertex.x * 16u + 12u))).x - 1.f);
+          [unroll]
+          for (uint corner = 0u; corner < 3u; ++corner) {
+            const uint place = vertex[corner] * 16u;
+            vertices_written.Store3(place, asuint(lerp(middle, asfloat(vertices_written.Load3(place)), reach)));
+          }
+        }
         // One that came empty (the add-on's, under strips and tessellated terrain) is no garbage, but no triangle for an update.
         if (updated) {
           const uint staged = thread.x * 9u;

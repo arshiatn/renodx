@@ -158,7 +158,9 @@ bool HoldsTorch(FireSlot slot, float3 place) {
   return all(in_mesh >= slot.box_low) && all(in_mesh <= slot.box_high);
 }
 
-// F: the light a torch gives in all, as pi x radiance x area. Not positive where a value is not finite.
+// F: the light a torch gives in all, as pi x radiance x area. Not positive where a value is not finite. (A real torch's,
+// torch_falloff.hlsli, once a list brings them here: TORCH_FIT_LINEAR for the 1 / 12, TORCH_FIT_SMOOTH for the 1 / 30, and
+// `falls_linearly` the kind's LIGHT_LINEAR bit alone.)
 float3 TorchFlux(FireTorch torch) {
   static const float PI = 3.14159265f;
   const float3 flux = max(torch.colour, 0.f) * (4.f * PI * PI * torch.reach * torch.reach * ((torch.falls_linearly != 0u) ? 1.f / 12.f : 1.f / 30.f));

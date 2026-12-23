@@ -62,9 +62,10 @@ float3 BentNormal(float3 plane, float3 normal, float3 view) {
 }
 
 // The normal a lobe is drawn about. `plane`: the surface's own normal, toward the eye; 0 where it is not known.
-// [OURS: which of NVIDIA's two repairs a pixel gets; no NVIDIA program runs both. With a known plane the bend alone, as Remix and
-// RTXDI's FullSample: it leaves no normal away from the eye, and a flat surface's own normal as it is, which the pull turns by up
-// to 2.7 degrees. Without one the pull alone, as RTXPT. Ends with the exact face normal (R-2381): then the bend everywhere.]
+// Which of NVIDIA's two repairs a pixel gets (OP-102) [NV: Falcor 2 surface_material_common.slang:71-86 lifts a normal past the plane
+// back onto its side, then bends it]. With a known plane the bend alone, as Remix and RTXDI's FullSample: it leaves no normal away
+// from the eye, and a flat surface's own normal as it is, which the pull turns by up
+// to 2.7 degrees. Without one the pull alone, as RTXPT. Ends with the exact face normal (R-2381): then the bend everywhere.
 float3 LobeNormal(float3 normal, float3 plane, float3 view) {
   if (any(plane != 0.f)) {
     // The other side of a sail or a leaf, its normal turned before the bend as every NVIDIA caller does [NV: Remix

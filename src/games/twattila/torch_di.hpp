@@ -57,6 +57,9 @@ inline constexpr std::array<uint32_t, 10> SLM_HIGHDEF_SHADERS = {0x6426B042, 0x5
 inline constexpr std::array<uint32_t, 20> LOWDEF_SHADERS = {
     0x89FF812E, 0xFD3BF1A8, 0xB8F368CF, 0xC9E4E52D, 0x80A99678, 0xC499C463, 0x3DD3CC25, 0xEA5A7C4F, 0x27D78FB0, 0xA932AFD8,
     0x0CF2D4D9, 0xA7D5B0B1, 0xBB678513, 0x194C988B, 0x819D9051, 0xB5C224DF, 0xA2EDBD29, 0x490DFC4B, 0x134C5AA8, 0x5C3798EA};
+// The slm ones among them, and the composite's draws too with real torches, whose lowdef light has no such limit.
+inline constexpr std::array<uint32_t, 10> SLM_LOWDEF_SHADERS = {0x89FF812E, 0xB8F368CF, 0xC499C463, 0xEA5A7C4F, 0xA932AFD8,
+                                                                0xA7D5B0B1, 0x194C988B, 0xB5C224DF, 0x490DFC4B, 0x5C3798EA};
 // Frames after a lowdef draw without an ask: the lights' lag + 1 (designs d_d16_1205.md 1.1 "Lag": a light drawn at
 // frame F-3 is picked at F+1's trace, 4 frames), so no light a lowdef draw drew can still be in a DI request's list.
 inline constexpr uint64_t LOWDEF_FRAMES = 5;
@@ -78,6 +81,10 @@ struct LightDraw {
   uint64_t frame = 0;
   bool main_view = false;
   bool asked = false;  // this frame's scene request carried RT_DI_LIGHTS
+  bool torch_real = false;  // Settings::torch_real in effect
+  // Not a light draw: the end of the main view's sun draws, with the last one's targets, viewport and G-buffer views bound. Real
+  // torches light the picture also where the game draws none of them, so the frame's pass and its composite run here.
+  bool sun_end = false;
   uint32_t render_width = 0;
   uint32_t render_height = 0;
   // [OURS: this D3D11 game keeps its light model in the stencil; RTXDI's surface comes from the renderer's own G-buffer]
@@ -146,10 +153,12 @@ inline void Release(State* state) {
   state->slm_frame = NO_FRAME;
 }
 
-[[nodiscard]] inline Refusal AskRefusal(const State& state, uint64_t frame) {
+// `torch_real`: needs no torch in the view (the checks are run at every frame's sun draws' end) and has no lowdef limit.
+[[nodiscard]] inline Refusal AskRefusal(const State& state, uint64_t frame, bool torch_real = false) {
   std::shared_lock lock(state.mutex);
-  if (state.slm_frame == NO_FRAME || state.slm_frame + 1 != frame) return Refusal::NO_LIGHT_DRAW;
+  if (!torch_real && (state.slm_frame == NO_FRAME || state.slm_frame + 1 != frame)) return Refusal::NO_LIGHT_DRAW;
   if (!state.checks_ok) return Refusal::CHECKS_FAILED;
+  if (torch_real) return Refusal::NONE;
   // A lowdef draw seen in frame m (after m's own ask): no ask at m+1 .. m+LOWDEF_FRAMES.
   if (state.lowdef_frame != NO_FRAME && frame - state.lowdef_frame <= LOWDEF_FRAMES) return Refusal::LOWDEF;
   return Refusal::NONE;
@@ -168,7 +177,8 @@ inline void Release(State* state) {
 template <typename RequestDi, typename MarkPass>
 [[nodiscard]] bool OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& draw, const SetViews& set,
                                const RequestDi& request_di, const MarkPass& mark_pass) {
-  const bool slm = std::ranges::find(SLM_HIGHDEF_SHADERS, draw.shader_hash) != SLM_HIGHDEF_SHADERS.end();
+  const bool slm = std::ranges::find(SLM_HIGHDEF_SHADERS, draw.shader_hash) != SLM_HIGHDEF_SHADERS.end()
+                   || (draw.torch_real && std::ranges::find(SLM_LOWDEF_SHADERS, draw.shader_hash) != SLM_LOWDEF_SHADERS.end());
   std::optional<uint32_t> di_flags;
   bool lights_back = false;
   {
@@ -435,7 +445,7 @@ template <typename RequestDi, typename MarkPass>
     }
   }
 
-  if (!slm) return lights_back;
+  if (!slm && !draw.sun_end) return lights_back;
   std::unique_lock lock(state->mutex);
   if (state->composite_frame != draw.frame) return lights_back;
   if (state->composited_frame == draw.frame) return false;

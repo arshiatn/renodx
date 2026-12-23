@@ -946,7 +946,8 @@ void TestFaceNormals(const fs::path& here, const fs::path& twattila_folder, cons
   constexpr std::array<const char*, 4> HEIGHTS = {"12 pixels and more", "3 to 12", "1.5 to 3", "under 1.5 (no limit)"};
   constexpr std::array<double, 2> SHAPES = {1.0, 0.05};
   constexpr std::array<std::array<double, 2>, 2> TILTS = {{{0.0, 80.0}, {80.0, 89.99}}};
-  constexpr int DRAWN_FRAMES = 2;
+  // A triangle's pixels share its error, so the 99.9 % hang on how many triangles there are, and 1 : 20 ones cover a twentieth of the pixels.
+  constexpr std::array<int, 2> DRAWN_FRAMES = {2, 8};
   size_t same_texel = 0;
   size_t packed_pixels = 0;
   std::array<std::vector<double>, 2> planted;  // TURNED's cosines to the camera, OLD_ROWS' angles
@@ -957,7 +958,7 @@ void TestFaceNormals(const fs::path& here, const fs::path& twattila_folder, cons
         for (size_t tilts = 0; tilts < TILTS.size(); ++tilts) {
           size_t pixels = 0, missing = 0, away = 0, behind = 0;
           double farthest = 1.0;
-          for (int frame = 0; frame < DRAWN_FRAMES; ++frame) {
+          for (int frame = 0; frame < DRAWN_FRAMES[shape]; ++frame) {
             const Pose pose = PoseAt(metres, frame);
             Pose turned_pose = pose;
             turned_pose.yaw -= 0.017453292519943295;

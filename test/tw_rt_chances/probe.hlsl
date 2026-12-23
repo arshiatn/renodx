@@ -133,7 +133,7 @@ void DrawMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
   drawn.chance = (drawn.place.z > 0.f) ? Claim(drawn.place) : -1.f;  // below the horizon: counted with nothing (rt_path.hlsli)
   drawn.weight = (drawn.place.z > 0.f) ? GgxSampleWeight(view.z, drawn.place.z, a) * cap_share : 0.f;
 #elif defined(CASE_SUN)
-  drawn.place = SunLightPoint(random);
+  drawn.place = SunLightPoint(sun[uint2(0, 0)].xyz, random);
   drawn.chance = 1.f;
   drawn.weight = 1.f;
 #elif defined(CASE_LAMP)

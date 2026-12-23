@@ -219,6 +219,7 @@ struct Bindings {
   bool far_cards_tested = true;  // false: Sprite Soldier and Far Tree Shadows the same (their defaults the game's to set)
   bool sprites_tested = true;  // false: Sprite Soldier Shadows Experimental and left out of RT/PT (its default the game's to set)
   bool water_caustics_tested = true;  // false: Water Caustics left out of RT/PT (its default the game's to set)
+  float water_caustics_preset = 0.5f;  // Water Caustics in RT/PT
   bool banner_light_tested = true;  // false: Light Through All Banners left out of RT/PT (its default the game's to set)
   // RT/PT as Attila's whatever the *_tested flags above say (ATN 2026-11-14): the rows they leave out in it, Light Through
   // Foliage and the smoke's shadows without rays at Attila's defaults (both rest under the rays' sun shadows), Shadow
@@ -505,7 +506,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     });
   }
 
-  // Faster Smoke Shadow Build, every game's (shown where Smoke Shadows are installed): placed under Smoke Shadow Quality below.
+  // Faster Smoke Shadow Build, every game's (shown where Smoke Shadows are installed): placed under Ray-Traced Smoke Shadow Quality below.
   settings->push_back(rt_scene::SmokeFastBuildRow(b.rt, b.aa));
   const auto always = [] { return true; };
   const auto upscaling = [b] { return feature_settings::Upscaling(*b.aa); };
@@ -974,6 +975,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                || (key == "RayTracedBannerLight" && !banners);
       });
     }
+    for (auto& [key, value] : rays_values) {
+      if (key == "WaterCaustics") value = b.water_caustics_preset;
+    }
     auto* rays_preset = preset_button("RT/PT", b.texts->rays_tooltip, rays_values);
     // Ray Reconstruction where it was off: the presets leave the rest of the upscaler alone, and without it the rays have
     // only the built-in denoisers (ATN 2026-11-01: grass shadows flickering when moving). 2: F, as ATN plays. It follows the
@@ -1040,6 +1044,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     if (b.smoke_strength != nullptr) {
       const auto more_no_rays = more(&more_shadows, [b] { return ShadowMethodOf(b) != SHADOW_RAYS; });
+      const auto more_ray_map = more(&more_shadows, [b, rays] { return rays() && b.rt->smoke_shadows != 0.f && b.rt->smoke_quality == 0.f; });
       page.Add(new Setting{
           .key = "SmokeShadowMapStrength",
           .binding = b.smoke_strength,
@@ -1057,12 +1062,13 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .binding = b.smoke_quality,
           .value_type = SettingValueType::INTEGER,
           .default_value = 0.f,
-          .label = "Smoke Shadow Quality",
+          .label = "Smoke Shadow Map Quality",
           .section = section,
           .tooltip = "How fine the smoke's shadows are. Low, High and Ultra use 70, 270 and 540 MB of graphics memory.\n"
                      "Auto: Low with 8 GB or less, else High.",
           .labels = {"Auto", "Low", "High", "Ultra"},
-          .is_visible = [b, more_no_rays] { return more_no_rays() && *b.smoke_strength > 0.f; },
+          // Under rays the map is Ray-Traced Smoke Shadow Quality's first step (rt_scene.hpp SmokeMapStrength), of this size too.
+          .is_visible = [b, more_no_rays, more_ray_map] { return more_ray_map() || (more_no_rays() && *b.smoke_strength > 0.f); },
       });
     }
     const auto more_rays = more(&more_shadows, rays);
@@ -1160,13 +1166,45 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .label = "Path-Traced Torch Light (Experimental)",
             .section = section,
             .tooltip = "Torches and fires lit NVIDIA's way (RTXDI) where many overlap: a few rays, picked among all of them.\n"
-                       "Set Torch and Fire Shadow Lights to 128: at 32 it hardly changes the picture. Torch light then has\n"
-                       "no ambient occlusion, so corners near torches are lighter. A little grain where fires crowd.\n"
+                       "Set Torch and Fire Shadow Lights to 128 or All: at 32 it hardly changes the picture. Torch light then\n"
+                       "has no ambient occlusion, so corners near torches are lighter. A little grain where fires crowd.\n"
                        "Needs Ray Reconstruction."
                        + part_of_unified,
             .labels = {"Off", "On"},
             .is_enabled = [ray_reconstruction, unified_on] { return ray_reconstruction() && !unified_on(); },
             .is_visible = more_lights,
+        });
+        // The helper lights the torches then (rt_scene.hpp SettingsOf: torch_real).
+        const auto real_possible = [b, path_gi, torch_di_on, unified_on] {
+          return torch_di_on() && !(*b.light_ratio != 0.f && path_gi() && !unified_on());
+        };
+        page.Add(new Setting{
+            .key = "RayTracedTorchLight",
+            .binding = &b.rt->torch_light,
+            .value_type = SettingValueType::INTEGER,
+            .default_value = TORCH_LIGHT_DEFAULT,
+            .label = "Torch Light",
+            .section = section,
+            .tooltip = "How torches, fires and lamps light the world. Real: like a real flame, very bright close by and fading\n"
+                       "naturally (NVIDIA RTX Remix). Game's Look: the game's softer, wider glow.\n"
+                       "Needs Path-Traced Torch Light, or Global Illumination at ReSTIR PT. Without them the game lights its\n"
+                       "torches itself. Not used with Torch and Fire Shadows from Path Tracing on.",
+            .labels = {"Real", "Game's Look"},
+            .is_enabled = real_possible,
+            .is_visible = more_lights,
+        });
+        page.Add(new Setting{
+            .key = "RayTracedTorchBrightness",
+            .binding = &b.rt->torch_brightness,
+            .default_value = TORCH_BRIGHTNESS_DEFAULT,
+            .label = "Torch Brightness",
+            .section = section,
+            .tooltip = "How bright real torches, fires and lamps are. 100 %: NVIDIA's own brightness (RTX Remix).",
+            .min = 25.f,
+            .max = 400.f,
+            .format = "%.0f%%",
+            .is_enabled = real_possible,
+            .is_visible = [b, more_lights] { return more_lights() && b.rt->torch_light == 0.f; },
         });
       }
     }
@@ -1621,10 +1659,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "GlobalIlluminationGameSky", .section = section, .shown = more_on, .only_some_games = true});
     const auto more_paths = more(&more_gi, path_gi);
     const auto more_reuse = more(&more_gi, unless_unified(path_gi));
-    page.Take({.match = "RayTracedPathSer", .section = section, .shown = more_paths, .label = "Shader Execution Reordering",
-               .tooltip = (b.has_reflections ? "" : "Shader execution reordering for Path Tracing (DXR 1.2, RTX 40 / 50 series). Faster in forests, about the same elsewhere."),
-               .more_tooltip = (b.unified ? "\nWith ReSTIR PT: reflections only." : ""),
-               .dxr12 = true});
+    // Not with ReSTIR PT: its passes and the reflections are compute shaders, which nothing reorders.
+    page.Take({.match = "RayTracedPathSer", .section = section, .shown = more_reuse, .label = "Shader Execution Reordering", .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail", .dxr12 = true});

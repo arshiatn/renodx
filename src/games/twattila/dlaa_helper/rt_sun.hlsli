@@ -14,6 +14,9 @@
 // rt_trace's old order: DXC numbers the UAV ranges in declaration order, so that order keeps the hybrid's bytes (W0;
 // ambient u1 declared in rt_trace instead renumbered U2..U5).
 
+#ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SUN_HLSLI_
+#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SUN_HLSLI_
+
 RWTexture2D<unorm float> visibility : register(u0);
 RWTexture2D<unorm float> ambient : register(u1);
 RWTexture2D<float2> sun_rays : register(u2);  // soft shadows: lit, blocker distance
@@ -48,7 +51,7 @@ static float3 sun_tint = 1.f;
 float3 ThinColour(float3 world) {
   if ((path_flags & PATH_TINT_GUIDES) == 0u) return 1.f;
   const float4 clip = ClipOf(world, view_projection);
-  const float2 uv = clip.xy / max(clip.w, 9.998521e-7f) * float2(0.5f, -0.5f) + 0.5f;
+  const float2 uv = clip.xy / max(clip.w, 9.998521e-7f) * float2(0.5f, -0.5f) + 0.5f + PictureShift(max(clip.w, 9.998521e-7f));
   if (clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) return 1.f;
   const uint2 pixel = min(uint2(uv * float2(width, height)), uint2(width, height) - 1u);
   const float4 seen = positions[pixel];
@@ -180,3 +183,5 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
 bool ShowsGrass(float4 position) {
   return ShowsCard(position, GRASS | GRASS_STILL);
 }
+
+#endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SUN_HLSLI_

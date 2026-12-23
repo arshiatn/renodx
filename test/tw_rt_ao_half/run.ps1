@@ -9,8 +9,9 @@ $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_ao_half'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
-# Test programs only in the maintainer's excluded folder.
+# Test programs only in the maintainer's excluded folder, one a worktree: two lanes may build this test at once.
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_ao_half'
+$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 
 # Not seen: a line the helper adds behind a cut-out piece (or between two), which would change the rule after it.

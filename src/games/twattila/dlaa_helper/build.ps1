@@ -31,10 +31,14 @@ if ($control_defines) {
   Write-Warning "CONTROL BUILD (tests only, never a player's): $env:RENODX_TW_CONTROL_DEFINES"
   Set-Content -Path "$out\CONTROL_BUILD.txt" -Value "CONTROL BUILD (tests only): $env:RENODX_TW_CONTROL_DEFINES"
 }
-# A shader that fails to compile fails the build (no helper with an older shader header).
+# A shader that fails to compile fails the build (no helper with an older shader header). Each -Fh header's array name (-Vn)
+# is kept by its file name for kernels.cpp below. RENODX_SHADER_CACHE set (lab builds only, never a release): the folder of
+# a caching dxc.exe that gives the compiler's own bytes.
+$kernels = [ordered]@{}
 function Dxc {
-  & "$root\bin\dxc.exe" @args @control_defines
+  & $(if ($env:RENODX_SHADER_CACHE) { "$env:RENODX_SHADER_CACHE\dxc.exe" } else { "$root\bin\dxc.exe" }) @args @control_defines
   if ($LASTEXITCODE -ne 0) { throw "dxc failed (exit $LASTEXITCODE): $($args -join ' ')" }
+  $kernels[[IO.Path]::GetFileName($args[[Array]::IndexOf($args, '-Fh') + 1])] = $args[[Array]::IndexOf($args, '-Vn') + 1]
 }
 # NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/RTXDI-Library: commit
 # b67f61cd0bfa6792acbf5429bb29a68ee5cdd808) for ReSTIR GI's boiling filter and PT DI when it sits unmodified in
@@ -393,6 +397,49 @@ if ($rtxdi_found) {
     Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\$($di[2])_omm.h" -Vn "$($di[3])_OMM" "$PSScriptRoot\$($di[0]).hlsl"
   }
 }
+# NVIDIA's adaptive light sampling (NEE-AT) for the torches: RTXPT 1.9.0 (github.com/NVIDIA-RTX/RTXPT: commit
+# 303b408a, its Rtxpt\Shaders) and the Donut commit it pins (e50042f4, its include folder), both unmodified in build\downloads with
+# their licences (NVIDIA RTX SDKs License; MIT), never committed here. NVIDIA's own passes (its LightsBaker.hlsl, one build an
+# entry point, its default defines), the late passes' inputs (rt_neeat_inputs) and the pass that picks (rt_neeat_first, rt_neeat.hlsli's
+# Build: torches looked at and rays compiled in, a build for each pair of rt_neeat_host.hpp NEEAT_PICKS). Without them, or with
+# another version of a file read here, the build fails.
+$rtxpt = Join-Path $root "build\downloads\rtxpt\extracted\RTXPT-303b408a"
+$donut = Join-Path $root "build\downloads\donut\extracted\Donut-e50042f4"
+$neeat_files = @{
+  "$rtxpt\Rtxpt\Shaders\Libraries\LightsBaker\LightsBaker.hlsl"        = '0CEEFE9CDFD51C3980E4CD7864A61535D720F316E9CDC282959BDB2061C9148D'
+  "$rtxpt\Rtxpt\Shaders\PathTracer\Lighting\LightSampler.hlsli"       = '0700A2BB3383992EF24D93FB2A5EBB75CD43401C5E5C8BA6379343835C3E1936'
+  "$rtxpt\Rtxpt\Shaders\Libraries\NEE-AT\NEEATBaker.hlsli"            = '432CB9D224A3BA0E3693BE4B9CD94D78D37B6DA951D2DBFAB2D5F3DA426F23D2'
+  "$rtxpt\Rtxpt\Shaders\Libraries\NEE-AT\NEEATConfig.h"               = '16045F51B8A7769754BE1BCFD9B5B642B5419699B6A2DB0A6E25A3C58F3F4FE1'
+  "$rtxpt\Rtxpt\Shaders\Libraries\NEE-AT\NEEATShared.hlsli"           = '912FE8E8313EDD4506BA6A9DFB7F3F95402A1A8BE25BF6D0E59D2C5D82797154'
+  "$rtxpt\Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.h"       = '520D3CD1B2A4D5D5C6A3B40822F7B8BB317C6B2EE7886A0A209218B6B556339C'
+  "$rtxpt\Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli"   = 'BC0CAA26353AD39C5CADB47AAE23DEBB910E915FE557533F719E23C9AE8C37FC'
+  "$donut\include\donut\shaders\binding_helpers.hlsli"                = '90E57D553434B61FAE56E08DA0CB2FAE0090A44F2A94033090D185715095F988'
+}
+$neeat_found = $rtxdi_found
+foreach ($file in $neeat_files.Keys) {
+  if (-not (Test-Path $file) -or (Get-FileHash $file -Algorithm SHA256).Hash -ne $neeat_files[$file]) {
+    $neeat_found = $false
+    $sdk_missing += "NEE-AT, RTXPT 303b408a and Donut e50042f4 ($file)"
+  }
+}
+Remove-Item "$out\rt_neeat_*.h", "$out\RTXPT_LICENSE.txt" -ErrorAction SilentlyContinue
+$neeat_include = @()
+if ($neeat_found) {
+  $neeat_include = @("-imsvc$rtxpt\Rtxpt\Shaders")
+  Copy-Item "$rtxpt\LICENSE.txt" "$out\RTXPT_LICENSE.txt" -Force -ErrorAction Stop
+  foreach ($entry in 'ResetLightProxyCounters', 'ResetPastToCurrentHistory', 'ComputeWeights', 'ComputeProxyCounts', 'ComputeProxyBaselineOffsets', 'CreateProxyJobs',
+                     'ExecuteProxyJobs', 'ClearFeedbackHistory', 'ProcessFeedbackHistoryPreFilterA', 'ProcessFeedbackHistoryPreFilterB', 'ProcessFeedbackHistoryP0',
+                     'ProcessFeedbackHistoryP1a', 'ProcessFeedbackHistoryP1b', 'ProcessFeedbackHistoryP2', 'ProcessFeedbackHistoryP3') {
+    Dxc -nologo -T cs_6_5 -E $entry -O3 -Zsb -enable-16bit-types -D RTXPT_SHADER_DEBUG=0 -D NEEAT_QUALITY_PRESET=0 -D TARGET_D3D12 -I "$donut\include" -Fh "$out\rt_neeat_$entry.h" -Vn "RT_NEEAT_$($entry.ToUpper())" "$rtxpt\Rtxpt\Shaders\Libraries\LightsBaker\LightsBaker.hlsl"
+  }
+  Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_neeat_inputs.h" -Vn RT_NEEAT_INPUTS "$PSScriptRoot\rt_neeat_inputs.hlsl"
+  foreach ($picks in @(@(3, 2), @(5, 1), @(3, 1))) {
+    $name = "rt_neeat_first_$($picks[0])_$($picks[1])"
+    $defines = @('-D', 'TARGET_D3D12', '-D', 'PATH_DI', '-D', "RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=$($picks[0])", '-D', "RTXPT_NEE_FULL_SAMPLE_COUNT=$($picks[1])", '-I', "$rtxpt\Rtxpt\Shaders")
+    Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\$name.h" -Vn $name.ToUpper() "$PSScriptRoot\rt_neeat_first.hlsl"
+    Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\${name}_omm.h" -Vn "$($name.ToUpper())_OMM" "$PSScriptRoot\rt_neeat_first.hlsl"
+  }
+}
 # The reference build's RTXDI GI contest (RENODX_TW_REUSE_RTXDI; rt_path.hlsli RtxdiPackTexel, ReuseTexel with REUSE_RTXDI)
 # and the boiling filter's whole plant (RENODX_TW_REUSE_BOIL_PLANT's hybrid build, rt_path.hlsli BOIL_PLANT_WHOLE) with
 # its forced-empty control (RENODX_TW_REUSE_BOIL_PLANT_EMPTY, BOIL_PLANT_EMPTY), the kept plant (RENODX_TW_REUSE_BOIL_PLANT_KEEP,
@@ -649,13 +696,70 @@ $null = $blue.AppendLine('}  // namespace twattila::dlaa_helper::blue_noise')
 # and a hash of the output as the PE timestamp (lld-link, clang-cl's linker here). The sources go to clang-cl relative
 # to the tree (from the tree's folder, objects and exe into $out): clang-cl names each anonymous namespace by a hash of
 # the main file's path as given, which -ffile-prefix-map does not change.
+$cxx = @('/nologo', '-std:c++20', '/O2', '/MT', '/EHsc', '/DWIN32', '/D_WINDOWS', '-DNOMINMAX',
+  '/Brepro', "/clang:-ffile-prefix-map=$root=.", "/clang:-ffile-prefix-map=$out=out",
+  '-D_ITERATOR_DEBUG_LEVEL=0', "-imsvc$root\include", "-imsvc$root\external\reshade", "-imsvc$root\external\DLSS\include",
+  "-imsvc$root\external\Streamline\include") + $nvapi_include + $omm_include + $aftermath_include + $fsr_include + $xess_include + $nrd_include + $nrd_defines + $neeat_include + $recorder_include + $control_defines
 Push-Location $root
-& "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /O2 /MT /EHsc /DWIN32 /D_WINDOWS -DNOMINMAX `
-  /Brepro "/clang:-ffile-prefix-map=$root=." "/clang:-ffile-prefix-map=$out=out" `
-  -D_ITERATOR_DEBUG_LEVEL=0 "-imsvc$root\include" "-imsvc$root\external\reshade" "-imsvc$root\external\DLSS\include" `
-  "-imsvc$root\external\Streamline\include" @nvapi_include @omm_include @aftermath_include @fsr_include @xess_include @nrd_include @nrd_defines @recorder_include @control_defines "/I$out" `
-  "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" @regir_cpp "/Fo$out/" "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
-  $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
-  delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll
-Pop-Location
-if ($LASTEXITCODE -ne 0) { throw "renodx-tw-dlaa64.exe failed to build (clang-cl exit $LASTEXITCODE)" }
+try {
+  # RTXDI's C++ first: a lab build's caching compilers (build_cache) write the shaders' headers at the first clang-cl call.
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx /c @regir_cpp "/Fo$out/"
+  if ($LASTEXITCODE -ne 0) { throw "RTXDI's C++ failed to build (clang-cl exit $LASTEXITCODE)" }
+  # The shaders' bytes compile in an object of their own (R-2592), kernels.cpp, made here from the headers above: main.cpp
+  # finds in kernels\, before $out, headers of the same names that only declare them, so a C++ change reads none of the
+  # bytes' 180 MB of text. Each is a span without its size, so a changed shader leaves main.cpp's text, and its cached
+  # object, as it was; one whose sizeof the C++ asks for is an array with its size (write std::data and std::size instead).
+  # A new shader needs only its Dxc line and its #include. /Gw: the linker drops an array that nothing reads.
+  New-Item -ItemType Directory -Force "$out\kernels" | Out-Null
+  Remove-Item "$out\kernels\*"  # rt_d3d12.hpp asks __has_include
+  Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Threading.Tasks;
+public static class ShaderHeaders {
+  static int Digit(byte c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; }
+  // Each header's array (dxc -Fh: 0x and two digits a byte, the file's last braces) into kernels\<header>.bin; their sizes.
+  public static int[] Extract(string folder, string[] headers) {
+    var sizes = new int[headers.Length];
+    Parallel.For(0, headers.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i => {
+      byte[] text = File.ReadAllBytes(folder + "\\" + headers[i]);
+      int at = Array.LastIndexOf(text, (byte)'{');
+      var bytes = new byte[(text.Length - at) / 5];
+      for (; text[at] != '}'; ++at) {
+        if (text[at] == 'x') bytes[sizes[i]++] = (byte)(Digit(text[at + 1]) * 16 + Digit(text[at + 2]));
+      }
+      // A shader container names its own size in bytes at 24.
+      if (BitConverter.ToInt32(bytes, 24) != sizes[i]) throw new InvalidDataException(headers[i] + " holds no whole shader container");
+      Array.Resize(ref bytes, sizes[i]);
+      File.WriteAllBytes(folder + "\\kernels\\" + headers[i] + ".bin", bytes);
+    });
+    return sizes;
+  }
+}
+'@
+  $headers = @($kernels.Keys)
+  $sizes = [ShaderHeaders]::Extract($out, $headers)
+  $sized = @{}
+  Select-String -Path "$PSScriptRoot\*.hpp", "$PSScriptRoot\*.cpp" -Pattern 'sizeof\((\w+)\)' -AllMatches | ForEach-Object { $_.Matches } | ForEach-Object { $sized[$_.Groups[1].Value] = $true }
+  $source = for ($i = 0; $i -lt $headers.Count; ++$i) {
+    $name = $kernels[$headers[$i]]
+    $bytes = "[] = {`n#embed `"kernels/$($headers[$i]).bin`"`n};`n"
+    if ($sized[$name]) {
+      [IO.File]::WriteAllText("$out\kernels\$($headers[$i])", "extern const unsigned char $name[$($sizes[$i])];`n")
+      "#include `"kernels/$($headers[$i])`"`nconst unsigned char $name$bytes"
+    } else {
+      [IO.File]::WriteAllText("$out\kernels\$($headers[$i])", "#include <span>`nextern const std::span<const unsigned char> $name;`n")
+      "#include `"kernels/$($headers[$i])`"`nstatic const unsigned char ${name}_BYTES${bytes}constinit const std::span<const unsigned char> $name(${name}_BYTES);`n"
+    }
+  }
+  [IO.File]::WriteAllText("$out\kernels.cpp", -join $source)
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /c /O2 /MT /EHsc /Gw /Brepro -D_ITERATOR_DEBUG_LEVEL=0 -Wno-c23-extensions "/clang:-ffile-prefix-map=$out=out" "$out\kernels.cpp" "/Fo$out/"
+  if ($LASTEXITCODE -ne 0) { throw "kernels.cpp failed to build (clang-cl exit $LASTEXITCODE)" }
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx /c @($regir_cpp -notlike '*.cpp') "/I$out\kernels" "/I$out" "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" "/Fo$out/"
+  if ($LASTEXITCODE -ne 0) { throw "main.cpp failed to build (clang-cl exit $LASTEXITCODE)" }
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo "$out\main.obj" @($regir_cpp -like '*.cpp' | ForEach-Object { "$out\$([IO.Path]::GetFileNameWithoutExtension($_)).obj" }) "$out\kernels.obj" `
+    "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
+    $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
+    delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll
+  if ($LASTEXITCODE -ne 0) { throw "renodx-tw-dlaa64.exe failed to build (clang-cl exit $LASTEXITCODE)" }
+} finally { Pop-Location }

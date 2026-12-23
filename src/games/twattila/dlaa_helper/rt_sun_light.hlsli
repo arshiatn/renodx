@@ -14,9 +14,8 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SUN_LIGHT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SUN_LIGHT_HLSLI_
 
-// The direction to the point `uv` of the sun's disk, evenly over it: rt_sun_pixel.hlsli's.
-float3 SunLightPoint(float2 uv) {
-  const float3 centre = sun[uint2(0, 0)].xyz;
+// The direction to the point `uv` of the sun's disk around `centre`, evenly over it: rt_sun_pixel.hlsli's.
+float3 SunLightPoint(float3 centre, float2 uv) {
   return (sun_cone > 0.f) ? normalize(centre + DiskPoint(centre, sun_cone, uv)) : centre;
 }
 
@@ -40,8 +39,13 @@ SunPixel SunPixelAt(int2 pixel, float4 position, bool near_grass) {
 
 // The solid ray: "if unsure, assume the light is visible"; see-through and cut-out things are left out (cloth is built not
 // opaque). [NV: RTXDI RAB_VisibilityTest.hlsli GetConservativeVisibility]
+// `last` (LAST_SCENE_PASS alone): the same ray in the last trace's scene [NV: RTXDI FullSample the same file, :71-77].
 // CONTROL_SUN_SOLID_ALL (tests): cloth and leaves block too. Must fail A-8c.
+#if defined(LAST_SCENE_PASS)
+bool SunSeenConservative(float3 origin, float3 direction, bool last = false) {
+#else
 bool SunSeenConservative(float3 origin, float3 direction) {
+#endif
 #if defined(CONTROL_SUN_SOLID_ALL)
   return !Occluded(origin, direction, 1.0e4f, NO_GRASS_SMOKE);
 #else
@@ -50,19 +54,30 @@ bool SunSeenConservative(float3 origin, float3 direction) {
   ray.Direction = direction;
   ray.TMin = 0.f;
   ray.TMax = 1.0e4f;
+#if defined(LAST_SCENE_PASS)
+  if (last) ray.Origin -= trace_step.xyz;  // that scene stands from its own trace's eye (0: none)
+#endif
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) solid;
+#if defined(LAST_SCENE_PASS)
+  if (last) {
+    solid.TraceRayInline(scene_previous, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+  } else {
+    solid.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+  }
+#else
   solid.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+#endif
   solid.Proceed();
   return solid.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 #endif
 }
 
-// The exact ray of one point of the disk: V (leaves, cloth, grass, smoke) and, with Coloured Shadows, `colour`, the colour the
-// light took on its way (1: none). `smoke`: the smoke's part of V.
-float SunSeen(SunPixel pixel, float3 direction, out float3 colour, out float smoke) {
+// The exact ray of one point of the disk from `start` (PixelSunStart, or the start the memory keeps for the pixel): V (leaves,
+// cloth, grass, smoke) and, with Coloured Shadows, `colour`, the colour the light took on its way (1: none). `smoke`: the
+// smoke's part of V.
+float SunSeen(SunPixel pixel, float3 start, float3 direction, out float3 colour, out float smoke) {
   colour = 1.f;
   smoke = 1.f;
-  const float3 start = PixelSunStart(pixel.position, pixel.normal, direction);
   sun_tint = 1.f;
   float seen = SunRay(start, direction, NO_GRASS_SMOKE, ((flags & SHEETS_UNSELFED) != 0u) ? pixel.sheet : NO_SHEET).x;
   colour = sun_tint;
@@ -84,7 +99,7 @@ float SunSeen(SunPixel pixel, float3 direction, out float3 colour, out float smo
     }
     if (grass.CommittedStatus() == COMMITTED_TRIANGLE_HIT) seen = 0.f;
   }
-  if (seen > 0.f) smoke = SmokeTransmittance(start, direction, 1.0e4f, 8u << ((flags >> SMOKE_QUALITY_SHIFT) & 3u));
+  if (seen > 0.f) smoke = SmokeTransmittance(start, direction, 1.0e4f);
   return seen * smoke;
 }
 

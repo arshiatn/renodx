@@ -13,7 +13,7 @@
 // normal is the plane its neighbours show (depth_normal.hlsli), kept for the next frame beside its place.
 Texture2D<float4> traced : register(t0);              // this frame's arriving light, the distance from the camera
 Texture2D<float4> positions : register(t1);           // the render pixels' world positions (w: distance, 0 the sky)
-Texture2D<float4> history : register(t2);             // last frame's resolve (a: its frames)
+Texture2D<float4> history : register(t2);             // last frame's resolve (a: its frames, 0: no light yet)
 Texture2D<float4> history_positions : register(t3);   // its texels' surfaces (w: PackNormal, 0 the sky)
 RWTexture2D<float4> resolved : register(u0);
 RWTexture2D<float4> resolved_positions : register(u1);
@@ -82,7 +82,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   const float3 normal = NvidiaPlaneNormal(int2(pixel), InverseViewDepth(int2(pixel)), position.xyz - EYE);
   resolved_positions[id.xy] = float4(position.xyz, PackNormal(normal));
-  const float3 current = traced[id.xy].rgb;
+  // Without a number: none this frame (kept, it would stay in the history; counted, the texel would begin dark).
+  const bool arrived = all(isfinite(traced[id.xy].rgb));
+  const float3 current = arrived ? traced[id.xy].rgb : 0.f;
   float4 kept = 0.f;
   float weights = 0.f;
   const float previous_depth = dot(previous_view_projection[3], float4(position.xyz, 1.f));
@@ -111,17 +113,19 @@ void main(uint3 id : SV_DispatchThreadID) {
       const int2 at = base + int2(tap & 1, tap >> 1);
       if (any(at < 0) || any(at >= int2(sizes.xy))) continue;
       const float4 surface = history_positions[at];
-      if (surface.w <= 0.f || abs(dot(previous_view_projection[3], float4(surface.xyz, 1.f)) - previous_depth) > apart
+      const float4 light = history[at];
+      if (surface.w <= 0.f || light.a <= 0.f || abs(dot(previous_view_projection[3], float4(surface.xyz, 1.f)) - previous_depth) > apart
           || dot(UnpackNormal(surface.w), normal) <= turned) {
         continue;
       }
       const float weight = ((tap & 1) != 0 ? blend.x : 1.f - blend.x) * ((tap >> 1) != 0 ? blend.y : 1.f - blend.y);
-      kept += history[at] * weight;
+      kept += light * weight;
       weights += weight;
     }
   }
   // 1 / N up to the host's frame count [REF: SVGF, Falcor's SVGFReproject.ps.slang:216, :221].
-  const float frames = (weights > 1.0003477e-3f) ? min(kept.a / weights + 1.f, settings.x) : 1.f;
+  const float averaged = (weights > 1.0003477e-3f) ? kept.a / weights : 0.f;
+  const float frames = arrived ? min(averaged + 1.f, settings.x) : averaged;
   const float3 previous = (weights > 1e-3f) ? kept.rgb / weights : current;
-  resolved[id.xy] = float4(lerp(previous, all(isfinite(current)) ? current : previous, 1.f / frames), frames);
+  resolved[id.xy] = float4(arrived ? lerp(previous, current, 1.f / frames) : previous, frames);
 }

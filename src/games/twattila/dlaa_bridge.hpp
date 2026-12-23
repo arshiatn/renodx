@@ -193,6 +193,7 @@ struct FrameRequest {
   uint32_t sync_interval = 0;  // the game's at this present (0: V-Sync off)
   bool left_click = false;     // the left mouse button went down this frame (Reflex's flash indicator)
   bool motion = false;         // `bridge.fg_motion` holds this frame's (PrepareOptions::fg_motion)
+  bool haze = false;           // `bridge.fg_haze` holds this frame's (PrepareOptions::fg_haze)
 };
 
 // A set's optional textures (Prepare; each made only when asked for).
@@ -206,12 +207,15 @@ struct PrepareOptions {
   DXGI_FORMAT depth_format = DXGI_FORMAT_R32_FLOAT;
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` (Shared::dlss_exposure_texture)
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
+  bool fg_haze = false;           // `bridge.fg_haze` (Shared::fg_haze), with DLSS's, FSR's or Auto's frame generation
   bool environment = false;       // `bridge.rt_environment` (Shared::rt_environment) and an R16_FLOAT `rt_specular`, with the reflections
   // Path-Traced Torch Light's (dlaa_bridge.h RT_DI_LIGHTS), with ray tracing: `bridge.rt_light_surface` and
   // `bridge.rt_di_light`. RENODX_TW_DI_NO_SURFACE=1 (test switch) leaves the light surface out (handle 0: the helper runs
   // no DI, rt_di_ok reads 0).
   bool torch_di = false;
   bool geo_normal = false;  // `bridge.rt_geo_normal` (Shared::rt_geo_normal), with ray tracing
+  bool fog_smoke = false;  // `bridge.rt_smoke_map` and `bridge.rt_smoke_views` (Fog Shadows with Smoke Shadows), with ray tracing
+  bool fsr_masks = false;  // `bridge.fsr_masks` (Shared::fsr_masks), with FSR
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -224,6 +228,7 @@ struct EvaluateOptions {
   float exposure = 0.f;        // DLSS's for presets J / K (0: its AutoExposure; 1 for a display-referred input)
   float fsr_sharpness = 0.f;   // FSR's RCAS, 0-1 (0: off)
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` holds this evaluation's exposure (before `exposure`)
+  bool fsr_masks_written = false;  // `bridge.fsr_masks` are this evaluation's
 };
 
 // Ray Reconstruction's settings for a request (its guides are the bridge's textures).
@@ -352,6 +357,9 @@ struct Bridge {
   uint32_t rt_light_tile_row = 0;  // v31: its tiles' first row (LightTileRows below the pixels); 0: none
   Texture rt_fog;         // v11: the fog shadows (a quarter of the size each way)
   Texture rt_fog_lights;  // v18: the local lights' light in the fog (as rt_fog)
+  // v68, PrepareOptions::fog_smoke's: the smoke's maps for the fog (no views here: smoke_map.hpp makes its own) and their places.
+  Texture rt_smoke_map;
+  Texture rt_smoke_views;
   Texture rt_tint;        // v19: Coloured Shadows' filter (as rt_visibility)
   // The reflections' (v8, made when they are on): the reflected light and the specular occlusion out; Ray
   // Reconstruction's specular hit distance (v17), written by this frame's reflections, ray-traced or the screen-space
@@ -374,7 +382,9 @@ struct Bridge {
   uint32_t rr_extra = 0;
   // Those of PrepareOptions, as the set has them.
   Texture dlss_exposure_texture;
+  std::array<Texture, FSR_MASKS> fsr_masks;
   Texture fg_motion;
+  Texture fg_haze;
   PrepareOptions options;
   bool reflections = false;
   // The leaves' opacity masks (an RT_ATLAS_SLICES texture array, made with the first ray tracing textures and kept
@@ -994,17 +1004,23 @@ struct SharedSet {
   uint32_t rt_light_tile_row = 0;
   uint64_t rt_fog = 0;
   uint64_t rt_fog_lights = 0;
+  uint64_t rt_smoke_map = 0;
+  uint64_t rt_smoke_views = 0;
   uint64_t rt_tint = 0;
   uint64_t rt_reflection = 0;
   uint64_t rt_specular = 0;
   uint64_t rt_environment = 0;
   uint64_t rr_hit_distance = 0;
   uint64_t dlss_exposure_texture = 0;
+  std::array<uint64_t, FSR_MASKS> fsr_masks = {};
   uint64_t rt_light_surface = 0;
   std::array<uint64_t, 2> rt_di_light = {};
+  uint64_t rt_sun_share = 0;
+  uint64_t rt_sun_share_tint = 0;
   uint64_t fg_frame = 0;
   uint64_t fg_hudless = 0;
   uint64_t fg_motion = 0;
+  uint64_t fg_haze = 0;
 };
 
 // Handles duplicated into the helper, closed there (their numbers belong to the helper, never to this process).
@@ -1054,17 +1070,23 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_light_tile_row = set.rt_light_tile_row;
   shared.rt_fog = set.rt_fog;
   shared.rt_fog_lights = set.rt_fog_lights;
+  shared.rt_smoke_map = set.rt_smoke_map;
+  shared.rt_smoke_views = set.rt_smoke_views;
   shared.rt_tint = set.rt_tint;
   shared.rt_reflection = set.rt_reflection;
   shared.rt_specular = set.rt_specular;
   shared.rt_environment = set.rt_environment;
   shared.rr_hit_distance = set.rr_hit_distance;
   shared.dlss_exposure_texture = set.dlss_exposure_texture;
+  std::ranges::copy(set.fsr_masks, shared.fsr_masks);
   shared.rt_light_surface = set.rt_light_surface;
   std::ranges::copy(set.rt_di_light, shared.rt_di_light);
+  shared.rt_sun_share = set.rt_sun_share;
+  shared.rt_sun_share_tint = set.rt_sun_share_tint;
   shared.fg_frame = set.fg_frame;
   shared.fg_hudless = set.fg_hudless;
   shared.fg_motion = set.fg_motion;
+  shared.fg_haze = set.fg_haze;
   ++shared.generation;
 }
 
@@ -1193,6 +1215,8 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_light_tile_row = 0;
   bridge.rt_fog = {};
   bridge.rt_fog_lights = {};
+  bridge.rt_smoke_map = {};
+  bridge.rt_smoke_views = {};
   bridge.rt_tint = {};
   bridge.rt_reflection = {};
   bridge.rt_specular = {};
@@ -1202,7 +1226,9 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_di_light = {};
   bridge.rr_extra_textures = {};
   bridge.dlss_exposure_texture = {};
+  bridge.fsr_masks = {};
   bridge.fg_motion = {};
+  bridge.fg_haze = {};
   bridge.fg_frame.Reset();
   bridge.fg_hudless.Reset();
   bridge.fg_frame_rtv.Reset();
@@ -1302,9 +1328,12 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   reflections = reflections && ray_tracing;
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
+  options.fg_haze = options.fg_haze && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS;
   options.environment = options.environment && reflections;
   options.torch_di = (options.torch_di || RecorderAsked()) && ray_tracing;
   options.geo_normal = options.geo_normal && ray_tracing;
+  options.fog_smoke = options.fog_smoke && ray_tracing;
+  options.fsr_masks = options.fsr_masks && upscaler == UPSCALER_FSR;
   // The motion's share: R32G32_FLOAT motion goes as R32G32B32A32_FLOAT (xy written) where D3D11 does not share R32G32_FLOAT
   // by NT handle (FORMAT_SUPPORT2_SHAREABLE 0 on an RTX 5090 12-21, its CreateTexture2D E_INVALIDARG), the helper copying xy
   // into an R32G32_FLOAT of its own for the upscalers (dlaa_helper/motion_xy.hpp) [OURS: D3D11 cannot share RG32F]; neither
@@ -1384,6 +1413,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_light_tile_row = 0;
     bridge.rt_fog = {};
     bridge.rt_fog_lights = {};
+    bridge.rt_smoke_map = {};
+    bridge.rt_smoke_views = {};
     bridge.rt_tint = {};
     bridge.rt_reflection = {};
     bridge.rt_specular = {};
@@ -1393,7 +1424,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_di_light = {};
     bridge.rr_extra_textures = {};
     bridge.dlss_exposure_texture = {};
+    bridge.fsr_masks = {};
     bridge.fg_motion = {};
+    bridge.fg_haze = {};
     bridge.hit_distance_written = false;
     bridge.hit_distance_filled = false;
     bridge.fg_frame.Reset();
@@ -1588,7 +1621,12 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && make_extra()
                     && (!options.exposure_texture
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.dlss_exposure_texture, &shared.dlss_exposure_texture, 1, 1))
+                    && (!options.fsr_masks || std::ranges::all_of(std::array{FSR_MASK_COMPOSITION, FSR_MASK_REACTIVE}, [&](FsrMask mask) {
+                          return make(DXGI_FORMAT_R8_UNORM, &bridge.fsr_masks[mask], &shared.fsr_masks[mask]);
+                        }))
                     && (!options.fg_motion || make(motion_share, &bridge.fg_motion, &shared.fg_motion))
+                    && (!options.fg_haze
+                        || make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.fg_haze, &shared.fg_haze, (width + 1) / 2, (height + 1) / 2))
                     && (fg_format == DXGI_FORMAT_UNKNOWN
                         || (make_frame(&bridge.fg_frame, &shared.fg_frame) && make_frame(&bridge.fg_hudless, &shared.fg_hudless)
                             && SUCCEEDED(device->CreateRenderTargetView(bridge.fg_frame.Get(), nullptr, bridge.fg_frame_rtv.GetAddressOf()))
@@ -1596,6 +1634,33 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                                                                         bridge.fg_hudless_rtv.GetAddressOf()))))
                     && SUCCEEDED(device->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(bridge.fence.GetAddressOf())))
                     && SUCCEEDED(bridge.fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &fence_handle));
+  // The smoke's maps for the helper's fog and, first, their places; without either the fog has no smoke over it, so a failure
+  // costs no set. Two 16-bit slices a texel; smoke_map_carry writes both at once as R32_UINT, so typeless [Microsoft: Unpacking
+  // and Packing DXGI_FORMAT for In-Place Image Editing].
+  if (made && options.fog_smoke) {
+    const D3D11_TEXTURE2D_DESC desc = {
+        .Width = RT_SMOKE_MAP_SIZE,
+        .Height = RT_SMOKE_MAP_SIZE,
+        .MipLevels = 1,
+        .ArraySize = RT_SMOKE_MAP_LAYERS,
+        .Format = DXGI_FORMAT_R16G16_TYPELESS,
+        .SampleDesc = {.Count = 1},
+        .Usage = D3D11_USAGE_DEFAULT,
+        .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET,
+        .MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED,
+    };
+    ComPtr<IDXGIResource1> resource;
+    HANDLE handle = nullptr;
+    if (make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_smoke_views, &shared.rt_smoke_views, RT_SMOKE_VIEW_TEXELS, 1, &sun_zeros)
+        && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, bridge.rt_smoke_map.texture.GetAddressOf())) && SUCCEEDED(bridge.rt_smoke_map.texture.As(&resource))
+        && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &handle))) {
+      shared.rt_smoke_map = transfer(handle);
+    }
+    if (shared.rt_smoke_map == 0) {
+      bridge.rt_smoke_map = {};
+      renodx::utils::log::w("[Total War] Fog Shadows: the smoke's maps could not be shared: no shade of the smoke in the fog.");
+    }
+  }
   // A helper that ended meanwhile (a start that failed: nothing can be duplicated into it) is said as that, with its own
   // status and log, and what it was given went with it: nothing to close there. Otherwise its last set goes there too (it
   // would keep the set's textures for the session), and textures that could not be made are tried again at another size or
@@ -1977,19 +2042,21 @@ inline void SortTriangles(std::span<uint32_t> indices, std::span<const std::arra
 // A mesh's cluster set (v16) from its index list (three a triangle; degenerate ones left out): its triangles in order,
 // in clusters of at most RT_CLUSTER_TRIANGLES over at most RT_CLUSTER_VERTICES vertices; `remap` the mesh vertex each
 // texel of a block streams (each cluster's vertices in turn: a vertex in two clusters streams twice), `data` the set's
-// data as RtClusterSet has it. Empty: none (indices past 2^24, garbage).
+// data as RtClusterSet has it, its first pose from `positions` (a mesh vertex each, by the numbers in `indices`; NaN
+// past their end). Empty: none (indices past 2^24, garbage).
 struct ClusterSetData {
   std::vector<uint32_t> remap;
   std::vector<uint8_t> data;
   uint32_t clusters = 0;
   uint32_t triangles = 0;
 };
-inline ClusterSetData MakeClusterSet(std::span<const uint32_t> indices) {
+inline ClusterSetData MakeClusterSet(std::span<const uint32_t> indices, std::span<const std::array<float, 3>> positions = {}) {
   ClusterSetData set;
   const uint32_t highest = indices.empty() ? 0u : *std::ranges::max_element(indices);
   if (indices.size() < 3 || highest >= (1u << 24)) return set;
   std::vector<std::array<uint32_t, 4>> clusters;  // first vertex in the block, vertices, first triangle, triangles
   std::vector<uint8_t> corners;
+  std::vector<std::array<float, 3>> poses;  // one a `remap` entry
   // Each mesh vertex's cluster when it was last given a place in one, and that place; the cluster being filled.
   std::vector<uint32_t> cluster_of(size_t{highest} + 1, UINT32_MAX);
   std::vector<uint8_t> place(cluster_of.size());
@@ -2008,6 +2075,7 @@ inline ClusterSetData MakeClusterSet(std::span<const uint32_t> indices) {
         cluster_of[vertex] = current;
         place[vertex] = static_cast<uint8_t>(cluster[1]++);
         set.remap.push_back(vertex);
+        poses.push_back((vertex < positions.size()) ? positions[vertex] : std::array<float, 3>{NAN, NAN, NAN});
       }
       corners.push_back(place[vertex]);
     }
@@ -2015,9 +2083,11 @@ inline ClusterSetData MakeClusterSet(std::span<const uint32_t> indices) {
     ++set.triangles;
   }
   set.clusters = static_cast<uint32_t>(clusters.size());
-  set.data.resize((clusters.size() * 16) + corners.size());
+  const size_t poses_at = (clusters.size() * 16) + ((corners.size() + 3) / 4 * 4);
+  set.data.resize(poses_at + (poses.size() * 12));
   std::memcpy(set.data.data(), clusters.data(), clusters.size() * 16);
   std::memcpy(set.data.data() + (clusters.size() * 16), corners.data(), corners.size());
+  std::memcpy(set.data.data() + poses_at, poses.data(), poses.size() * 12);
   return set;
 }
 
@@ -2165,6 +2235,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     shared->dlss_exposure = options.exposure;
     shared->dlss_exposure_written = (options.exposure_texture && bridge.options.exposure_texture) ? 1u : 0u;
     shared->fsr_sharpness = options.fsr_sharpness;
+    shared->fsr_masks_written = (options.fsr_masks_written && bridge.options.fsr_masks) ? 1u : 0u;
   });
   bridge.hit_distance_written = false;
   // Asked for and refused (Pharaoh's folder had no nvngx_dlssd.dll; a size, preset or evaluation NVIDIA does not take): the
@@ -2262,6 +2333,7 @@ inline bool PresentFrame(ID3D11DeviceContext* context, const FrameRequest& reque
     shared->fg_sync_interval = std::min(request.sync_interval, 1u);
     shared->fg_left_click = (request.left_click ? 1u : 0u);
     shared->fg_motion_written = (request.motion && bridge.options.fg_motion) ? 1u : 0u;
+    shared->fg_haze_written = (request.haze && bridge.options.fg_haze) ? 1u : 0u;
     std::copy_n(request.view_to_clip.begin(), 16, shared->fg_view_to_clip);
     std::copy_n(request.view_projection.begin(), 16, shared->fg_view_projection);
     std::copy_n(request.previous_view_projection.begin(), 16, shared->fg_previous_view_projection);

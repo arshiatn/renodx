@@ -14,13 +14,13 @@ EVENT = r'reshade::(un)?register_event<reshade::addon_event::(\w+)>\((\w+)\);'
 DRAW = r'command_action::(Unr|R)egister\(\s*(\w+)'
 HOOKS = ('twattila::rt_scene::InstallPointLights(twattila::rt_scene::POINT_LIGHT_SHADERS);',
          'twattila::rt_scene::InstallPointShadowLights(&rt_sliders.game_point_shadows);')
-INSTALL = 'twattila::torch_di_host::Install();'
+INSTALL = 'twattila::torch_di_host::Install(LIGHT_BOUNCE_DRAWS);'
 UNINSTALL = 'twattila::torch_di_host::Uninstall();'
 ASK = 'host.torch_di_ask = twattila::torch_di_host::Ask;'
 
 
 def body(text, name):
-    start = text.index('inline void %s() {' % name)
+    start = re.search(r'inline void %s\([^()]*\) \{' % name, text).start()
     return text[start:text.index('\n}\n', start)]
 
 
@@ -67,8 +67,8 @@ def problems(addon, host):
         if addon.index(INSTALL) > addon.index('void DetachAddon() {') or addon.index(UNINSTALL) < addon.index('void DetachAddon() {'):
             found.append('attach and detach')
     added, taken = handlers(body(host, 'Install'), False), handlers(body(host, 'Uninstall'), True)
-    if len(added) != 2:
-        found.append('%d handlers registered (want 2)' % len(added))
+    if len(added) != 3:
+        found.append('%d handlers registered (want 3: the device, the light draws, the sun draws)' % len(added))
     found += ['left registered: %s %s' % handler for handler in sorted(added - taken)]
     if 'torch_di::Release(&internal::state);' not in body(host, 'Uninstall'):
         found.append('the objects kept')

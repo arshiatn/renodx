@@ -20,6 +20,21 @@ using Values = std::vector<std::pair<std::string, float>>;
 // RT/PT preset's (ATN 2026-12-17, R-1998; 0.5 the rows' and 0.8 the preset's before, the preset's also the row's
 // wherever graphics_page.hpp SetRaysPresetDefaults runs; both still on the slider).
 constexpr float SUN_SOFTNESS_DEFAULT = 0.2666f;
+// Torch and Fire Shadow Softness, the radius in metres. 64-bit Attila, whose torches can be RTX Remix's sphere lights: hers
+// [NV: dxvk-remix rtx_light_manager.h:212, 4 units of 1 cm].
+#if defined(RT_LIGHT_LIST)
+constexpr float LIGHT_SOFTNESS_DEFAULT = 0.04f;
+#else
+constexpr float LIGHT_SOFTNESS_DEFAULT = 0.25f;
+#endif
+// Torch Light: 0 Real, 1 Game's Look. The one constant of the row's default and the presets.
+constexpr float TORCH_LIGHT_DEFAULT = 1.f;
+constexpr float TORCH_BRIGHTNESS_DEFAULT = 100.f;
+
+// What Ray-Traced Smoke Shadow Quality starts at, its row and this preset alike (ATN 2026-12-23): true, the smoke's shadow map
+// [NV: Particle Shadow Mapping, GDC 2013: about the same cost in any smoke]; false, rays through every particle [NV: RTXDI,
+// Falcor], the preset at Rays: Ultra, the row at Rays: Medium where no preset sets it.
+constexpr bool SMOKE_MAP_BY_DEFAULT = true;
 
 // ATN's 2026-11-12 settings (their screenshot of Attila's page): the RT/PT preset, and Warhammer III's defaults of what
 // the methods leave (its addon.cpp). A game without one of these rows skips it (UpdateSettings). Torch and Fire Shadow
@@ -31,8 +46,10 @@ inline const Values RAYS_PRESET = {
     {"RayTracedLeafLight", 1.f},
     {"RayTracedColouredShadows", 1.f},
     {"RayTracedSmokeShadows", 1.f},
-    {"RayTracedSmokeQuality", 3.f},
-    {"RayTracedLightSoftness", 0.25f},
+    {"RayTracedSmokeQuality", (SMOKE_MAP_BY_DEFAULT ? 0.f : 3.f)},
+    {"RayTracedLightSoftness", LIGHT_SOFTNESS_DEFAULT},
+    {"RayTracedTorchLight", TORCH_LIGHT_DEFAULT},
+    {"RayTracedTorchBrightness", TORCH_BRIGHTNESS_DEFAULT},
     {"RayTracedLightImportance", 1.f},
     {"RayTracedLightCount", 2.f},
     {"RayTracedSpriteShadows", 1.f},

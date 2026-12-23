@@ -72,6 +72,7 @@ constexpr float HIT = 7.5f;           // metres: the Light Bounce's hit distance
 constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;  // rt_camera.hlsli
 constexpr uint32_t PATH_GUIDES = 64u;                  // rt_nrd_front.hlsl
 constexpr uint32_t PATH_AO_SIGNAL = 256u;              // rt_trace.cs_6_5.hlsl
+constexpr uint32_t PATH_TINT = 1048576u;               // rt_camera.hlsli
 constexpr uint32_t NRD_AMBIENT = 8388608u;             // rt_scene.hlsli
 constexpr float SUN_CONE = 0.2f;                       // the tan of the sun's angular radius in part 6
 enum class Signal { COLOUR, AMBIENT, OCCLUSION };      // the pass's `signal`: RGBA32F, R16_FLOAT, R16_FLOAT
@@ -468,8 +469,10 @@ int main(int argc, char** argv) {
   const auto half_of = [](uint16_t value) { return DirectX::PackedVector::XMConvertHalfToFloat(value); };
   const Vec3 plane_normal = Normalize({-0.25f, 1.f, 0.f});
   constexpr std::array<float, 6> ROUGHNESS = {0.f, 0.02f, 0.049f, 0.3f, 0.6f, 1.f};
-  // Lit, blocked at 0 m, at 4 m, half through at 2000 m, a quarter through past half's largest radius, almost lit.
-  constexpr std::array<std::array<float, 2>, 6> SUN_RAYS = {{{1.f, 0.f}, {0.f, 0.f}, {0.f, 4.f}, {0.5f, 2000.f}, {0.25f, 60000.f}, {0.99f, 12.f}}};
+  // Lit, blocked at 0 m, at 4 m, half through at 2000 m, a quarter through past half's largest radius, almost lit, through smoke alone.
+  constexpr std::array<std::array<float, 2>, 7> SUN_RAYS = {{{1.f, 0.f}, {0.f, 0.f}, {0.f, 4.f}, {0.5f, 2000.f}, {0.25f, 60000.f}, {0.99f, 12.f}, {0.6f, 0.f}}};
+  constexpr std::array<uint8_t, 4> SUN_TINT = {51, 102, 204, 0};  // Coloured Shadows: 1 - the filter, read with PATH_TINT alone
+  std::vector<std::array<uint8_t, 4>> lane_tint(WIDTH * HEIGHT, SUN_TINT);
   std::vector<std::array<float, 4>> lane_normal(WIDTH * HEIGHT);
   std::vector<float> lane_rough(WIDTH * HEIGHT);
   std::vector<std::array<float, 2>> lane_rays(WIDTH * HEIGHT);
@@ -487,6 +490,7 @@ int main(int argc, char** argv) {
       // 125 degrees from the plane's and still turned to the camera: never the other side of a triangle the camera sees.
       if (block % 8 == 2) normal = Add(Scale(plane_normal, std::cos(2.1816616f)), Scale(Normalize(Add(Scale(forward, -1.f), Scale(plane_normal, Dot(forward, plane_normal)))), std::sin(2.1816616f)));
       lane_normal[index] = (block % 4 == 3) ? std::array<float, 4>{} : std::array<float, 4>{normal.x, normal.y, normal.z, 0.f};
+      lane_normal[index][3] = std::array{0.f, 2.f, 3.f}[(index / 5) % 3];  // the material: ground, a plant, a soldier (aa_rr_guides.cs MaterialId)
       lane_rough[index] = ROUGHNESS[(x / 16) % ROUGHNESS.size()];
       lane_rays[index] = SUN_RAYS[(x / 8) % SUN_RAYS.size()];
       lane_hit[index] = static_cast<float>(index % 97u) * 0.25f;
@@ -506,6 +510,7 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D12Resource> lane_light_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, lane_light.data(), 16);
   const ComPtr<ID3D12Resource> lane_hit_texture = filled(DXGI_FORMAT_R32_FLOAT, lane_hit.data(), 4);
   const ComPtr<ID3D12Resource> lane_ambient_texture = filled(DXGI_FORMAT_R8_UNORM, lane_ambient.data(), 1);
+  const ComPtr<ID3D12Resource> lane_tint_texture = filled(DXGI_FORMAT_R8G8B8A8_UNORM, lane_tint.data(), 4);
   const ComPtr<ID3D12Resource> penumbra_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
   const ComPtr<ID3D12Resource> translucency_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
   const ComPtr<ID3D12Resource> ambient_view_z_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
@@ -547,6 +552,10 @@ int main(int argc, char** argv) {
       if (guides && Dot(guide, guide) > 0.f) expected = (turned && Dot(guide, plane_normal) < -0.54f && to_camera < 0.f) ? Scale(guide, -1.f) : guide;
       return !(Dot({found[0], found[1], found[2]}, expected) >= 0.9999f);
     });
+    // Its material as NRD reads it back [NV: NRD.hlsli NRD_FrontEnd_UnpackNormalAndRoughness, the two alpha bits x 3]; the sky's 0.
+    expect(row + "_id", [&](size_t index) {
+      return static_cast<float>(packed[index] >> 30) != ((guides && positions[index][3] > 0.f) ? lane_normal[index][3] : 0.f);
+    });
   };
   // NRD's radiance and hit distance packed; `a`: the hit distance's constant part, below 0: the lane's distance is compressed
   // already and only held to 0 to 2.
@@ -569,18 +578,24 @@ int main(int argc, char** argv) {
       return !(std::abs(result.signal[index][3] - expected) <= 1e-4f);
     });
   };
-  const auto expect_sun = [&](const std::string& row) {
+  const auto expect_sun = [&](const std::string& row, bool tinted) {
     std::vector<uint16_t> penumbras(WIDTH * HEIGHT);
     std::vector<uint32_t> through(WIDTH * HEIGHT);
     if (!copy(penumbra_texture.Get(), penumbras.data(), 2, false) || !copy(translucency_texture.Get(), through.data(), 4, false)) return false;
-    const auto lit = [&](size_t index) { return positions[index][3] <= 0.f || lane_rays[index][0] >= 0.999f; };
+    const auto open = [&](size_t index) { return positions[index][3] <= 0.f || lane_rays[index][0] >= 0.999f; };
+    const auto lit = [&](size_t index) { return open(index) || (lane_rays[index][0] > 0.f && lane_rays[index][1] == 0.f); };
     expect(row + ".penumbra", [&](size_t index) {
       const float expected = lit(index) ? 65504.f : std::min(lane_rays[index][1] * SUN_CONE * 0.5f, 32768.f);
       return !(std::abs(half_of(penumbras[index]) - expected) <= expected * 1e-3f);
     });
     expect(row + ".translucency", [&](size_t index) {
-      const uint32_t share = static_cast<uint32_t>(std::lround((lit(index) ? 1.f : lane_rays[index][0]) * 255.f));
-      const uint32_t expected = (lit(index) ? 255u : 0u) | (share << 8) | (share << 16) | (share << 24);
+      // The colour the light came through with, where Coloured Shadows (PATH_TINT) wrote one: also on a pixel that is lit.
+      const auto share = [&](size_t channel) {
+        const float through_it = positions[index][3] <= 0.f ? 1.f : (open(index) && !tinted ? 1.f : lane_rays[index][0]);
+        const float colour = (tinted && positions[index][3] > 0.f) ? 1.f - static_cast<float>(SUN_TINT[channel]) / 255.f : 1.f;
+        return static_cast<uint32_t>(std::lround(through_it * colour * 255.f));
+      };
+      const uint32_t expected = (lit(index) ? 255u : 0u) | (share(0) << 8) | (share(1) << 16) | (share(2) << 24);
       bool same = true;
       for (uint32_t shift = 0; shift < 32; shift += 8) same = same && std::abs(static_cast<int>((through[index] >> shift) & 255u) - static_cast<int>((expected >> shift) & 255u)) <= 1;
       return !same;
@@ -607,6 +622,7 @@ int main(int argc, char** argv) {
                                                         {"guide_normals", lane_normal_texture.Get()},
                                                         {"guide_roughness", lane_rough_texture.Get()},
                                                         {"sun_rays", lane_rays_texture.Get()},
+                                                        {"tint", lane_tint_texture.Get()},
                                                         {"bounce", lane_light_texture.Get()},
                                                         {"hit_distance", lane_hit_texture.Get()},
                                                         {"ambient", lane_ambient_texture.Get()},
@@ -635,7 +651,9 @@ int main(int argc, char** argv) {
     CHECK(sun_alone.ran);
     expect_depth(with + "SUN.view_z", sun_alone.view_z);
     expect_normal(with + "SUN.normal", sun_alone.normal_roughness, guides, true);
-    CHECK(expect_sun(with + "SUN"));
+    CHECK(expect_sun(with + "SUN", false));
+    CHECK(run({L"NRD_FRONT_SUN"}, inputs, Signal::COLOUR, true, path_flags | PATH_TINT).ran);
+    CHECK(expect_sun(with + "SUN.tinted", true));
     const Result both = run({L"NRD_FRONT_SUN", L"NRD_FRONT_AMBIENT"}, inputs, Signal::COLOUR, true, path_flags);
     CHECK(both.ran);
     std::vector<uint32_t> ambient_normals(WIDTH * HEIGHT);
@@ -646,7 +664,7 @@ int main(int argc, char** argv) {
     expect_normal(with + "SUN_AMBIENT.normal", both.normal_roughness, guides, true);
     expect_normal(with + "SUN_AMBIENT.ambient_normal", ambient_normals, guides, true);
     CHECK(expect_ambient(with + "SUN_AMBIENT.signal", beside.Get(), guides));
-    CHECK(expect_sun(with + "SUN_AMBIENT"));
+    CHECK(expect_sun(with + "SUN_AMBIENT", false));
     const float reblur_a = guides ? 0.12f : 0.f;  // the campaign's 3 m; none sent: 3
     std::map<std::string, ID3D12Resource*> bounce_lane = lane_inputs;
     const Result bounce_result = run({L"NRD_FRONT_BOUNCE"}, bounce_lane, Signal::COLOUR, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);

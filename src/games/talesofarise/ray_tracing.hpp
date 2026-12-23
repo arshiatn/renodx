@@ -191,7 +191,7 @@ inline bool TowardSun(std::span<const std::array<float, 4>, 3> screen_to_shadow,
 
 // The camera from the View's TranslatedWorldToClip (rows c0-c3, row vectors on centimetres) and PreViewTranslation
 // (c62): rows acting on metres. Clip w is the view depth, so in metres too (row 3's xyz of unit length): NRD refuses
-// another one (twattila/dlaa_helper/nrd_d3d12.hpp RigidView).
+// another one (nrd_settings.hpp RigidView).
 inline twattila::rt_scene::Camera ViewCamera(std::span<const std::array<float, 4>> view) {
   const auto& translation = view[VIEW_PRE_VIEW_TRANSLATION];
   const auto view_projection = talesofarise::dlss::ViewProjectionInMetres(view.first<4>(), translation);

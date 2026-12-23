@@ -28,9 +28,13 @@ cbuffer Bounce : register(b2) {
   uint bounce_padding;
 };
 
-cbuffer Paths : register(b3) {  // rt_camera.hlsli's, its eye alone
+cbuffer Paths : register(b3) {  // rt_camera.hlsli's, its eye and what this frame's picture is moved by alone
   float4 paths_before_eye[16];
   float4 eye;
+  float4 paths_steps[2];
+  float4 picture_jitter;  // zw: pixels x view depth
+  float4 paths_last_jitter;
+  float4 picture_words;  // xy: pixels
 };
 
 #include "./rt_start_place.hlsli"
@@ -92,7 +96,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float4 clip = float4(dot(hit, view_projection[0]), dot(hit, view_projection[1]), dot(hit, view_projection[2]),
                                dot(hit, view_projection[3]));
     if (clip.w <= 0.f) continue;
-    const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+    // The picture's own shift too (rt_camera.hlsli PictureShift).
+    const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f + (picture_words.xy + picture_jitter.zw / clip.w) / float2(width, height);
     if (any(uv < 0.f) || any(uv >= 1.f)) continue;
     const uint2 hit_pixel = min(uint2(uv * float2(width, height)), uint2(width, height) - 1u);
     const float4 seen = positions[hit_pixel];

@@ -1170,6 +1170,7 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
   std::ranges::sort(most_off, std::greater());
   for (size_t index = 0; index < std::min<size_t>(most_off.size(), 6); ++index) {
     std::printf("    %08X: %zu of its %zu flat pixels off\n", most_off[index].second, most_off[index].first, faces.shaders.at(most_off[index].second)[0]);
+  }
   rows_turned = 1.0 / 57.29577951;
   const Faces turned = JudgeFaces(plan, plain, Run(&frame, plan, Arm::OURS, rounds, false));
   rows_turned = 0.0;

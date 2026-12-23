@@ -96,7 +96,7 @@
   // SIGMA (R-2378 N37): no ray where the sun's unshadowed light is 0, its input then blocked at distance 0 [NV: NRD-Sample
   // TraceOpaque.cs.hlsl:586 `Luminance( Ldirect ) != 0`, sandbox 515d0d5; NRD README.md "NoL <= 0"]. That light is 0 where
   // the shading normal (the guides') faces away on a plain solid; cloth, leaves and near grass the game also lights from
-  // behind trace. [OURS: what the pixel shows is asked by one extra ray across its own surface, as `shown` above, its
+  // behind trace. [OURS OP-277: what the pixel shows is asked by one extra ray across its own surface, as `shown` above, its
   // record's kind and ShowsGrass; NVIDIA tests the unshadowed light's luminance, made of the material, and the G-buffer
   // here holds none.] R-2609: this ray meets leaves too, so the record tells them apart: what blocks the sun as a solid does
   // (RECORD_GRASS: soldiers' and buildings' cut-outs too; the blades' own instances are not asked) is lit as one.
@@ -133,7 +133,8 @@
   // in other objects' shadows (grass behind a city wall, a tower's edge, ATN 2026-10-29). Corners, cracks and edges
   // (normal from the depth wrong: the sun into the cracks where wall parts meet) start toward the camera.
   if (SUN_TRACED) {
-    // With several rays a pixel (Ray Tracing at Output Resolution) each from its own spot of a planar pixel, averaged.
+    // With several rays a pixel (Ray Tracing at Output Resolution) each from its own spot of a planar pixel, averaged
+    // [Cook, Porter, Carpenter 1984, distributed ray tracing].
     // NRD's SIGMA one: it takes a ray's blocker distance and what came through blockers (their mean counted the lit
     // rays' distances as 0 and passed the lit share as translucency).
     const uint rays = ((flags & NRD_SUN) != 0u) ? 1u : clamp(shadow_rays, 1u, 8u);
@@ -279,9 +280,15 @@
           result = float2(0.f, blocker);
         }
       }
-      // The smoke apart where the sun still comes through: Smoke Shadow Quality's particles that dim it (8, 16, 32 or
-      // 64: 8u << its 2 bits).
-      if (asks && result.x > 0.f) result.x *= SmokeTransmittance(start, toward, 1.0e4f, 8u << ((flags >> SMOKE_QUALITY_SHIFT) & 3u));
+      // The smoke apart where the sun still comes through; a far tree's or sprite soldier's card there is a blocker with its
+      // distance.
+      if (asks && result.x > 0.f) {
+        float stopped_at;
+        result.x *= SmokeTransmittance(start, toward, 1.0e4f, filtered, uint3(id.x | (id.y << 16u), frame, DIM_SMOKE + ray), stopped_at,
+                                       ((flags & RECONSTRUCTED) != 0u) ? SMOKE_FAINT : 0.f,
+                                       Random(uint4(id.xy, frame, DIM_SUN_DISK + 3072u + ray)));
+        if (stopped_at > 0.f) result.y = (result.y > 0.f) ? min(result.y, stopped_at) : stopped_at;
+      }
       sum += result;
       tint_sum += result.x * sun_tint;
     }

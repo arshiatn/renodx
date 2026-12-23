@@ -61,7 +61,7 @@ static const uint NO_ROWS = 0xFFFFFFFFu;
 static const uint DRAW_GRASS = 64u;  // dlaa_bridge.h RT_GRASS, in a draw's bridge flags
 static const uint DRAW_UNIT = 2048u;  // RT_UNIT
 // A left-out triangle's vertices in a unit's block inside Units Ray Tracing Range: another NaN, so a group that reads the
-// block's first vertex after another emptied it still learns the block's answer. [OURS: no official form; the answer
+// block's first vertex after another emptied it still learns the block's answer. [OURS OP-278: no official form; the answer
 // travels in the vertex, no pass or buffer before this one.]
 static const uint3 INACTIVE_IN_RANGE = 0x7FC00001u;
 static const uint INDEX_FORMAT_8BIT = 1u;  // NVAPI's cluster index format
@@ -104,9 +104,10 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     left_out = !SwayTraced(origin, sway_view[0], sway_view[1], sway_view[2], sway_range, sway_flags)
                || ((kind.z & DRAW_GRASS) != 0u && !InViewRange(origin, sway_view[2], grass_range));
   } else if ((sway_flags & SWAY_CUT) != 0u && (sway_flags >> 16) != 0u && (kind.z & DRAW_UNIT) != 0u) {
-    // Any of the three: the load can meet the store half way.
+    // Any of the three: the load can meet the store half way. Both as integers: a compiler may take a float as never NaN.
     const uint3 place = vertices_written.Load3((draw.y + instance * block.x) * 16u);
-    left_out = !any(place == INACTIVE_IN_RANGE) && !InViewRange(asfloat(place), sway_view[2], f16tof32(sway_flags >> 16));
+    left_out = !any(place == INACTIVE_IN_RANGE)
+               && (any(place == INACTIVE) || !InViewRange(asfloat(place), sway_view[2], f16tof32(sway_flags >> 16)));
     emptied = left_out ? INACTIVE : INACTIVE_IN_RANGE;
   }
 #if defined(SCENE_DROP)

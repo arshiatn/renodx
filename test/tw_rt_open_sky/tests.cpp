@@ -25,14 +25,15 @@
 //    each sky pixel 1. CONTROL CONTROL_QUARTER_FRAME_CORNER (the old form): the surfaces of a block whose corner of the
 //    frame is the sky or past the edge keep what stood there before.
 // 7. Ray Reconstruction's specular hit distance (R-2322b:M8; fixed values in either mode): under part 2's roof with 8 rays
-//    a pixel it is the nearest hit, NRD's (the same texel of nrd_reflection), and 65504 on the open ground. The mean
+//    a pixel it is the nearest hit, NRD's (the same texel of nrd_reflection; both 0 where no ray left), and 65504 on the open ground. The mean
 //    before fails it: the nearest of 8 lies nearer than one ray's. Above roughness 0.75, where no ray is sent, it is 0. CONTROL
 //    CONTROL_RR_DISTANCE_BY_ROUGHNESS (0 from 0.25 on) and CONTROL_RR_DISTANCE_NO_RAY_FAR (65504 there). Then with Reflection Reuse from ReSTIR GI (PATH_REFLECT_REUSE)
 //    and a reservoir at every pixel nearer than the roof: its light joins, both distances stay the rays' own. CONTROL
 //    CONTROL_REFLECT_REUSE_DISTANCE (the reservoir's distance joins, as before): both are wrong wherever its light joined.
 //    On the open ground its light joins too, and both stay 65504 (no ray met anything).
-// 8. The learned lighting's fixed point (R-2340b:S2): rt_path.hlsli's LIGHT_FIT_* hold an 8K screen at scale 1 (the source's
-//    constants read; that one texel in eight adds is written here, no fill runs).
+// 8. The learned lighting's fixed point (R-2340b:S2): rt_path.hlsli's LIGHT_FIT_* hold an 8K screen at scale 1 (y: a 4K
+//    screen all at the limit, 8K up to a mean of 30) and don't cut Attila's day light, 50 to 60 over the base colour (the
+//    source's constants read; that one texel in eight adds is written here, no fill runs).
 // 9. White noise under Ray Reconstruction (R-2015): 1 AO ray a pixel beside a tall wall (open or not by the ray's turn
 //    alone), and which torches a pixel traces, by turns and by importance (all of them behind the wall, their kept bits lit:
 //    a dark bit is a traced one). With RECONSTRUCTED no correlation between neighbours and frames; without it the gradient
@@ -54,10 +55,11 @@
 //    range), a miss 1, a draw below the horizon 0: over the open ground the bounded cap's share above, under the roof (range
 //    10 m) the same draws' integral [NV: NRD 8f54396 NRD.hlsli:800-805]; without NRD_AMBIENT the rays are AMD's and end at the
 //    range (min(t, range) / range), which must fail there; and its input's hit distance (nrd_reflection .w) -1 exactly at the untraced cells,
-//    >= 0 at the traced (R-2322 Y14's mark); under a roof of light 1 (every ray meets it, R-2322 Y16) the traced cells'
+//    >= 0 at the traced (R-2322 Y14's mark), there 0 exactly where no ray left, the frame's light 0 (the cube of 1 and the roof
+//    light every ray; NRD-Sample TraceOpaque.cs.hlsl:173-174); under a roof of light 1 (every ray meets it, R-2322 Y16) the traced cells'
 //    light 1, the rest's open share 0. CONTROLs, built here: MUTANT_REFLECT_NO_MEAN_WEIGHT (not over the lobe's mean
 //    weight) fails the cube of 1 and the roof, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the
-//    two-tone one, MUTANT_REFLECT_NO_LEFT_OUT_MARK (no -1) the mark.
+//    two-tone one, MUTANT_REFLECT_NO_LEFT_OUT_MARK (no -1, and 65504 where no ray left) the mark and the 0.
 // 12. Ground drawn off the traced one (R-2613, Attila's lift; rt_start_place.hlsli; fixed values in either mode): walls 6 cm
 //    high beside fifteen places, a low sun behind them. From the traced ground a wall blocks the sun's ray, from 9 cm over it
 //    none does. With the camera's texel marked (2) and GROUND_START_TRACED (a lab build's) the start is on the ground: where the camera's ray meets it (NVIDIA's: 20 cm
@@ -81,6 +83,12 @@
 //    trace's reset the card (12-22). CONTROL: the text without the trace's binding must fail.
 // 14. The mark and every start on marked ground, in the text (part 12 has a mark of its own and asks rt_trace and rt_lights
 //    alone). CONTROL: each file without its text must fail.
+// 15. The learned lighting (R-2886, R-2887; the helper's own rt_cache_fill and rt_cache_resolve, one frame from nothing learned) on a
+//    ground of two base colours, half of it in the sun of Attila's day (50 / 29.6 / 17.2, 53 over the base colour at most): without the
+//    game's sun light it learns that sun and the shade within 1 %; with it and Path-Traced Ambient off it takes the game's; with both
+//    (the unified mode's first frame) it takes the game's and learns the mean base colour. Before 12-23 all three failed.
+// 16. A hit's own pixel (R-2886): every pixel's place, drawn with the picture moved by 0.3 / -0.4 pixels past the camera's matrix, is
+//    found at that pixel (rt_path.hlsli SeenNow through seen_pixel.cs_6_5.hlsl). CONTROL: the shader not told of the move misses most.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -511,11 +519,16 @@ int main(int argc, char** argv) {
                                                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                         .RaytracingAccelerationStructure = {.Location = bound.at("scene")->GetGPUVirtualAddress()}};
           device->CreateShaderResourceView(nullptr, &view, handle);
+        } else if (bind.Type == D3D_SIT_UAV_RWBYTEADDRESS) {
+          const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                         .Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / 4) : 1u,
+                                                                    .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
+          device->CreateUnorderedAccessView(resource, nullptr, &view, handle);
         } else if (bind.Type == D3D_SIT_UAV_RWTYPED) {
           D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
           if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
             view.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-            view.Buffer.NumElements = 1;
+            view.Buffer.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / (components * 4)) : 1u;
           }
           device->CreateUnorderedAccessView(resource, nullptr, &view, handle);
         } else {
@@ -877,9 +890,8 @@ int main(int argc, char** argv) {
             float nearest = 0.f;
             std::memcpy(&distance, raw.data() + (size_t{y} * WIDTH + x) * 4, 4);
             std::memcpy(&nearest, nrd.data() + (size_t{y} * WIDTH + x) * 16 + 12, 4);
-            // Under the roof every ray that leaves meets it: NRD's 65504 there is a pixel whose draws all fell below the horizon, 0 here.
-            const bool none_left = traced && run != 2 && nearest == SKY_HIT_DISTANCE && distance == 0.f;
-            wrong[std::max(run - 2, 0)] += (!none_left && distance != (!traced ? 0.f : (run == 2) ? SKY_HIT_DISTANCE : nearest)) ? 1 : 0;
+            const bool none_left = traced && nearest == 0.f;  // every draw fell below the horizon: 0 in both
+            wrong[std::max(run - 2, 0)] += (distance != ((!traced || none_left) ? 0.f : (run == 2) ? SKY_HIT_DISTANCE : nearest)) ? 1 : 0;
             if (run > 2) continue;
             ++(traced ? texels : untraced);
             if (run < 2 && traced && !none_left && distance < SKY_HIT_DISTANCE) distances[run].Add(distance);
@@ -1342,6 +1354,8 @@ int main(int argc, char** argv) {
         std::array<std::array<Stats, 7>, 6> cells = {};
         // REBLUR's occlusion: its input's .w -1 exactly at the untraced cells, >= 0 at the traced (R-2322 Y14, d7hc S5).
         size_t marks_wrong = 0;
+        size_t unsent = 0;        // traced, no light: no ray left
+        size_t unsent_wrong = 0;  // the hit distance 0 at another pixel, or not 0 at one of these
         float mark_wrong_seen = 0.f;
         for (uint32_t frame = 1; frame <= FURNACE_FRAMES; ++frame) {
           set_uint(furnace.pass, "Settings", "frame", frame);
@@ -1358,7 +1372,13 @@ int main(int argc, char** argv) {
               cells[x / cell_width][y / cell_height].Add(traced ? half_at(light, index * 4) : half_at(open, index));
               if (furnace.nrd) {
                 float distance = 0.f;
+                float red = 0.f;
                 std::memcpy(&distance, nrd.data() + (index * 16) + 12, 4);
+                std::memcpy(&red, nrd.data() + (index * 16), 4);
+                if (traced) {
+                  unsent += (red == 0.f) ? 1 : 0;
+                  unsent_wrong += ((distance == 0.f) != (red == 0.f)) ? 1 : 0;
+                }
                 if (traced ? !(distance >= 0.f) : (distance != -1.f)) {
                   ++marks_wrong;
                   mark_wrong_seen = distance;
@@ -1394,12 +1414,16 @@ int main(int argc, char** argv) {
             }
           }
         }
-        const bool passed = (furnace.control == nullptr) ? (holds && marks_wrong == 0) : !(holds && marks_wrong == 0);
+        const bool passed = (furnace.control == nullptr) ? (holds && marks_wrong == 0 && unsent_wrong == 0 && (!furnace.nrd || unsent != 0))
+                                                         : (!holds || (marks_wrong != 0 && unsent_wrong != 0));
         std::printf("%s 11 %s lobe, %s%s%s%s%s: %s (worst %.5f off at r %.2f n.v %.3f: %.5f against %.5f)\n", passed ? "PASS" : "FAIL",
                     furnace.squared ? "squared" : "default", (furnace.tone == 0) ? "a cube of 1" : "the two-tone cube",
                     furnace.roof ? ", under a roof of light 1" : "", furnace.nrd ? ", REBLUR's occlusion" : "", (furnace.control != nullptr) ? " CONTROL " : "",
                     (furnace.control != nullptr) ? furnace.control : "", holds ? "every cell within 4 standard errors + 0.002" : "NOT every cell within 4 standard errors + 0.002",
                     worst, roughnesses[worst_column], view_cosines[worst_row], cells[worst_column][worst_row].Mean(), worst_expected);
+        if (furnace.nrd) {
+          std::printf("   no ray left at %zu texel-frames; the hit distance 0 missing there or elsewhere at %zu\n", unsent, unsent_wrong);
+        }
         if (furnace.nrd && marks_wrong == 0) {
           std::printf("   its input's hit distance: every texel-frame on the mark (-1 untraced, >= 0 traced)\n");
         } else if (furnace.nrd) {
@@ -2268,7 +2292,7 @@ int main(int argc, char** argv) {
   }
 
   // 8. The source's constants alone: one bounce texel in eight adds to each 32-bit sum (rt_cache_fill.cs_6_5.hlsl; the 8.0
-  // below, not read from it: a fill with another share still passes here). x as fine as y's room allows.
+  // below, not read from it: a fill with another share still passes here). The brightest recording's mean y is 21.
   {
     std::ifstream file(repository + "\\src\\games\\twattila\\dlaa_helper\\rt_path.hlsli");
     const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
@@ -2277,11 +2301,14 @@ int main(int argc, char** argv) {
       return (at != std::string::npos) ? std::strtod(source.c_str() + at + 22 + name.size(), nullptr) : 0.0;
     };
     const double x = constant("LIGHT_FIT_X");
-    const double y = constant("LIGHT_FIT_Y") * constant("LIGHT_FIT_MAX_Y");
-    const double room = 4294967296.0 / std::max(x, y) * 8.0;
-    const bool holds = x > 0.0 && x == y && room >= 7680.0 * 4320.0;
-    std::printf("%s 8 the learned lighting's sums: a texel adds at most %.0f (x), %.0f (y): room for %.1f million bounce texels (8K: 33.2)\n",
-                holds ? "PASS" : "FAIL", x, y, room / 1.0e6);
+    const double most_y = constant("LIGHT_FIT_MAX_Y");
+    const double y = constant("LIGHT_FIT_Y") * most_y;
+    const double room_x = 4294967296.0 / std::max(x, 1.0) * 8.0;
+    const double room_y = 4294967296.0 / std::max(y, 1.0) * 8.0;
+    const double mean_y = room_y * most_y / (7680.0 * 4320.0);  // the mean y an 8K screen's sums hold
+    const bool holds = x > 0.0 && room_x >= 7680.0 * 4320.0 && room_y >= 3840.0 * 2160.0 && mean_y >= 30.0 && most_y >= 60.0;
+    std::printf("%s 8 the learned lighting's sums: room for %.1f million bounce texels of x (8K: 33.2), %.1f of y all at its limit %.0f (4K: 8.3); 8K "
+                "up to a mean y of %.1f\n", holds ? "PASS" : "FAIL", room_x / 1.0e6, room_y / 1.0e6, most_y, mean_y);
     if (!holds) ++failures;
   }
 
@@ -2683,7 +2710,7 @@ int main(int argc, char** argv) {
       const char* text;
       size_t times;
     };
-    constexpr std::array<Pin, 21> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
+    constexpr std::array<Pin, 23> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
                                            {"rt_core.hpp", "(host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)}", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(camera.xyz, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(0.f, 0.f, 0.f, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
@@ -2694,6 +2721,8 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_trace.cs_6_5.hlsl", "StartPast(RayOrigin(start_place, depth_normal,", 1},
                                            {"dlaa_helper\\rt_ao_half.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "BounceOrigin(StartPlace(position), normal,", 1},
+                                           {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "+ (picture_words.xy + picture_jitter.zw / clip.w) / float2(width, height);", 1},
+                                           {"dlaa_helper\\rt_d3d12.hpp", "offsetof(PathConstants, jitter_words), &kept_eyes_.jitter.words, sizeof(kept_eyes_.jitter.words));", 1},
                                            {"dlaa_helper\\rt_lights_pixel.hlsli", "StartPast(RayOrigin(start_place, normal, planar), start_place);", 1},
                                            {"dlaa_helper\\rt_di_initial.hlsl", "if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));", 1},
                                            {"dlaa_helper\\rt_di_initial.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
@@ -2723,6 +2752,157 @@ int main(int argc, char** argv) {
     const bool holds = held == pins.size() && caught == pins.size();
     std::printf("%s 14 the mark and the starts in the text: %zu of %zu; CONTROL each without its own: %zu caught\n", holds ? "PASS" : "FAIL", held, pins.size(), caught);
     if (!holds) ++failures;
+  }
+
+  // 15 and 16. The learned lighting, and a hit's own pixel.
+  {
+    staging.clear();
+    using Texels = std::vector<std::array<float, 4>>;
+    // The camera 10 m over the ground, looking straight down, a pixel 5 mm: clip = (x, z, -, height) (rt_camera.hlsli ClipOf).
+    constexpr float PIXEL = 0.005f;
+    constexpr std::array<float, 2> MOVED = {0.3f, -0.4f};  // the picture past the matrix, pixels right and down
+    const float across = 2.f * CAMERA_HEIGHT / (WIDTH * PIXEL);
+    const float along = 2.f * CAMERA_HEIGHT / (HEIGHT * PIXEL);
+    const std::array<std::array<float, 4>, 4> down = {{{across, 0.f, 0.f, 0.f}, {0.f, 0.f, along, 0.f}, {0.f, 0.f, 0.f, 1.f}, {0.f, -1.f, 0.f, CAMERA_HEIGHT}}};
+    Texels places(size_t{WIDTH} * HEIGHT);
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+      for (uint32_t x = 0; x < WIDTH; ++x) {
+        const float at_x = (x + 0.5f - MOVED[0] - 0.5f * WIDTH) * PIXEL;
+        const float at_z = (0.5f * HEIGHT - (y + 0.5f - MOVED[1])) * PIXEL;
+        places[size_t{y} * WIDTH + x] = {at_x, 0.f, at_z, std::sqrt(at_x * at_x + at_z * at_z + CAMERA_HEIGHT * CAMERA_HEIGHT)};
+      }
+    }
+    const ComPtr<ID3D12Resource> positions = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    fill(positions.Get(), places.data(), 16);
+    CHECK(execute());
+
+    constexpr std::array<std::array<float, 4>, 2> BASES = {{{0.2f, 0.4f, 0.1f, 1.f}, {0.6f, 0.2f, 0.3f, 1.f}}};
+    constexpr std::array<float, 3> SUN = {50.f, 29.6f, 17.2f};
+    constexpr std::array<float, 3> SHADE = {3.f, 4.f, 6.f};
+    const Vec3 toward_sun = Normalize({0.3, 1.0, 0.2});
+    Texels bases(places.size());
+    Texels lights(places.size());
+    std::vector<float> visibilities(places.size());
+    for (size_t index = 0; index < places.size(); ++index) {
+      const size_t x = index % WIDTH;
+      bases[index] = BASES[((x / 64) + (index / WIDTH / 64)) & 1];
+      visibilities[index] = (x < WIDTH / 2) ? 1.f : 0.f;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        lights[index][channel] = bases[index][channel] * (SHADE[channel] + SUN[channel] * visibilities[index] * static_cast<float>(toward_sun.y));
+      }
+    }
+    const Texels up(places.size(), {0.f, 1.f, 0.f, 0.f});
+    const ComPtr<ID3D12Resource> base_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const ComPtr<ID3D12Resource> light_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const ComPtr<ID3D12Resource> normal_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const ComPtr<ID3D12Resource> visibility_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
+    const ComPtr<ID3D12Resource> sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    fill(base_texture.Get(), bases.data(), 16);
+    fill(light_texture.Get(), lights.data(), 16);
+    fill(normal_texture.Get(), up.data(), 16);
+    fill(visibility_texture.Get(), visibilities.data(), 4);
+    CHECK(execute());
+    std::vector<std::array<float, 3>> ground;
+    quad(&ground, {0.0, 0.0, 0.0}, {40.0, 0.0, 0.0}, {0.0, 0.0, 40.0});
+    const Scene ground_scene = build_scene(ground);
+    Pass cache_fill;
+    Pass cache_resolve;
+    CHECK(make_pass(L"rt_cache_fill.cs_6_5.hlsl", {}, &cache_fill));
+    CHECK(make_pass(L"rt_cache_resolve.cs_6_5.hlsl", {}, &cache_resolve));
+    constexpr uint32_t PATH_GUIDES = 64u;
+    constexpr uint32_t PATH_SUN_TRACED = 128u;
+    constexpr uint32_t PATH_LIGHT = 256u;
+    constexpr uint32_t PATH_KEEP_LIGHT = 524288u;
+    constexpr uint32_t PATH_SUN_LIGHT = 2097152u;
+    constexpr uint32_t ENTRIES = 1u << 20;  // rt_path.hlsli CACHE_ENTRIES
+    constexpr std::array<float, 3> GIVEN = {48.f, 31.f, 16.5f};  // the game's sun light: not the one the picture holds, to tell them apart
+    struct Case {
+      const char* name;
+      bool given;
+      bool ambient_paths;
+    };
+    for (const Case& mode : {Case{"without the game's sun light", false, false}, Case{"with it, Path-Traced Ambient off", true, false},
+                             Case{"with it, the unified mode's first frame", true, true}}) {
+      Texels sun(16, {0.f, 0.f, 0.f, 0.f});
+      sun[0] = {static_cast<float>(toward_sun.x), static_cast<float>(toward_sun.y), static_cast<float>(toward_sun.z), 1.f};
+      sun[1] = {0.f, CAMERA_HEIGHT, 0.f, 1.f};
+      if (mode.given) sun[2] = {GIVEN[0], GIVEN[1], GIVEN[2], 1.f};
+      fill(sun_texture.Get(), sun.data(), 16);
+      CHECK(execute());
+      const auto zeros = [&](uint64_t size) { return buffer(size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS); };
+      const ComPtr<ID3D12Resource> keys = zeros(ENTRIES * 4ull);
+      const ComPtr<ID3D12Resource> radiance = zeros(ENTRIES * 16ull);
+      const ComPtr<ID3D12Resource> sums = zeros(ENTRIES * 16ull);
+      const ComPtr<ID3D12Resource> albedo = zeros(ENTRIES * 8ull);
+      const ComPtr<ID3D12Resource> owners = zeros(ENTRIES * 4ull);
+      const ComPtr<ID3D12Resource> fit = zeros(12 * 4);
+      const ComPtr<ID3D12Resource> kept = zeros(5 * 16);
+      bind_pass(&cache_fill, {{"scene", ground_scene.tlas.Get()}, {"positions", positions.Get()}, {"sun", sun_texture.Get()}, {"light", light_texture.Get()},
+                              {"guide_normals", normal_texture.Get()}, {"guide_albedo", base_texture.Get()}, {"traced_visibility", visibility_texture.Get()},
+                              {"cache_keys", keys.Get()}, {"cache_sums", sums.Get()}, {"cache_owners", owners.Get()}, {"light_fit", fit.Get()}});
+      bind_pass(&cache_resolve, {{"sun", sun_texture.Get()}, {"guide_albedo", base_texture.Get()}, {"cache_keys", keys.Get()}, {"cache_radiance", radiance.Get()},
+                                 {"cache_sums", sums.Get()}, {"cache_albedo", albedo.Get()}, {"cache_owners", owners.Get()}, {"light_fit", fit.Get()},
+                                 {"light_kept", kept.Get()}});
+      for (Pass* pass : {&cache_fill, &cache_resolve}) {
+        set_uint(pass, "Settings", "width", WIDTH);
+        set_uint(pass, "Settings", "height", HEIGHT);
+        set_uint(pass, "Settings", "frame", 1);
+        set_uint(pass, "Paths", "bounce_width", WIDTH);
+        set_uint(pass, "Paths", "bounce_height", HEIGHT);
+        set_uint(pass, "Paths", "bounce_scale", 1);
+        set_uint(pass, "Paths", "path_flags", PATH_LIGHT | PATH_GUIDES | PATH_SUN_TRACED | (mode.ambient_paths ? (PATH_KEEP_LIGHT | PATH_SUN_LIGHT) : 0u));
+        set_constant(pass, "Paths", "view_projection", down.data(), sizeof(down));
+      }
+      CHECK(dispatch(&cache_fill, WIDTH / 2, HEIGHT / 2));
+      CHECK(dispatch(&cache_resolve, ENTRIES / 8, 1));  // 64 entries a group
+      const ComPtr<ID3D12Resource> readback = buffer(5 * 16, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+      list->CopyBufferRegion(readback.Get(), 0, kept.Get(), 0, 5 * 16);
+      CHECK(execute());
+      std::array<std::array<float, 4>, 5> learned = {};
+      void* mapped = nullptr;
+      CHECK(SUCCEEDED(readback->Map(0, nullptr, &mapped)));
+      std::memcpy(learned.data(), mapped, sizeof(learned));
+      readback->Unmap(0, nullptr);
+      double sun_off = 0.0;
+      double shade_off = 0.0;
+      double mean_off = 0.0;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double wanted = mode.given ? GIVEN[channel] : SUN[channel];
+        sun_off = std::max(sun_off, std::abs(learned[1][channel] / wanted - 1.0));
+        shade_off = std::max(shade_off, std::abs(learned[0][channel] / SHADE[channel] - 1.0));
+        mean_off = std::max(mean_off, std::abs(learned[3][channel] / (0.5 * (BASES[0][channel] + BASES[1][channel])) - 1.0));
+      }
+      // The unified mode learns no shade; under the game's sun light the sun is its texel to the bit.
+      const bool holds = (mode.given ? sun_off == 0.0 : sun_off <= 0.01) && (mode.ambient_paths || shade_off <= 0.01) && learned[3][3] == 1.f && mean_off <= 0.01;
+      std::printf("%s 15 the learned lighting %s: sun %.2f %.2f %.2f (%.2f%% off), shade %.2f %.2f %.2f, mean base colour %.3f %.3f %.3f (%.2f%% off)\n",
+                  holds ? "PASS" : "FAIL", mode.name, learned[1][0], learned[1][1], learned[1][2], sun_off * 100.0, learned[0][0], learned[0][1], learned[0][2],
+                  learned[3][0], learned[3][1], learned[3][2], mean_off * 100.0);
+      if (!holds) ++failures;
+    }
+
+    Pass seen;
+    CHECK(make_pass(L"..\\..\\..\\..\\test\\tw_rt_open_sky\\seen_pixel.cs_6_5.hlsl", {}, &seen));
+    const ComPtr<ID3D12Resource> found_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
+    for (const bool told : {true, false}) {
+      bind_pass(&seen, {{"positions", positions.Get()}, {"found", found_texture.Get()}});
+      set_uint(&seen, "Settings", "width", WIDTH);
+      set_uint(&seen, "Settings", "height", HEIGHT);
+      set_constant(&seen, "Paths", "view_projection", down.data(), sizeof(down));
+      const std::array<float, 4> words = {told ? MOVED[0] : 0.f, told ? MOVED[1] : 0.f, 0.f, 0.f};
+      set_constant(&seen, "Paths", "jitter_words", words.data(), sizeof(words));
+      CHECK(dispatch(&seen, WIDTH, HEIGHT));
+      const std::vector<uint8_t> texels = read(found_texture.Get(), 4);
+      size_t own = 0;
+      for (size_t index = 0; index < places.size(); ++index) {
+        float value;
+        std::memcpy(&value, texels.data() + index * 4, 4);
+        own += (value == 1.f) ? 1 : 0;
+      }
+      const bool holds = told ? own == places.size() : own < places.size() / 2;
+      std::printf("%s 16 a hit's own pixel%s: %zu of %zu places are found where the picture has them\n", holds ? "PASS" : "FAIL",
+                  told ? "" : " CONTROL not told of the picture's move", own, places.size());
+      if (!holds) ++failures;
+    }
   }
 
   std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
