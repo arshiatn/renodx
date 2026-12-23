@@ -5,7 +5,7 @@
 
 // The helper upscaler's inputs (graphics.hpp's TAA hook) from the preparation pass's textures (0x52594501), its top-left
 // render size: the linear colour (nothing below 0: FSR's and XeSS's histories keep what they can't blend; its square root
-// for Ray Reconstruction, which upscale_output squares back), the depth (the bridge's 0 near: the preparation's is
+// with DLSS Square Root on, which upscale_output squares back), the depth (the bridge's 0 near: the preparation's is
 // reversed, 1 near) and the motion (pixels to where each pixel was last frame, as NVIDIA's).
 Texture2D<float4> t_color : register(t0);
 Texture2D<float> t_depth : register(t1);

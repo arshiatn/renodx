@@ -60,7 +60,7 @@ namespace twwarhammer3::taa_dlss {
 using Microsoft::WRL::ComPtr;
 
 static float particle_smear_row = 0.f;
-// DLSS Square Root (Experimental), at 100% (before the tone mapper): the colour's square root into presets L and M.
+// DLSS Square Root (Experimental): the colour's square root into presets L and M, below 100% into Ray Reconstruction too.
 static float dlss_square_root_row = 0.f;
 // Ray Reconstruction's optional inputs, each a row of its own. Below 100% the picture reaches the upscaler after the tone mapper, in
 // another space than any copy taken before: the two particle rows go through rr_extra_scaled there, the depth of field's guide
@@ -124,7 +124,7 @@ struct Objects {
   ComPtr<ID3D11ComputeShader> scaled_finish;
   ComPtr<ID3D11SamplerState> linear_sampler;  // dlss_scaled_finish's
   ComPtr<ID3D11Buffer> shader_settings;       // the compute shaders'
-  ComPtr<ID3D11Buffer> scaled_settings;       // the passes' below 100%: the same four, then the frame's gamma
+  ComPtr<ID3D11Buffer> scaled_settings;       // the passes' below 100%: the same four, the frame's gamma, rr_extra_scaled's layer switch
   // Written by a compute shader, then copied over the picture (its texture takes no UAV): while the Motion Debug View is on, or below 100%.
   ComPtr<ID3D11Texture2D> display_copy;
   ComPtr<ID3D11UnorderedAccessView> display_copy_uav;
@@ -369,15 +369,15 @@ inline bool Reconstructs() {
   return state.settings.ray_reconstruction && state.guides_frame == state.frame && twattila::dlaa_bridge::bridge.guides;
 }
 
-// The colour's square root for the upscaler (the shared rule, upscaler_feed.hpp SquareRootFeed). At 100% it runs before the tone
-// mapper: the light as it is for every preset and Ray Reconstruction [NV: DLSS Programming Guide 310.9.16 3.1.2], L's and M's root
-// only with DLSS Square Root on. `after_tone_map` (below 100%): the root for L, M and Ray Reconstruction.
+// The colour's square root for the upscaler (the shared rule, upscaler_feed.hpp SquareRootFeed): only with DLSS Square Root on;
+// else the light as it is for every preset and Ray Reconstruction, before the tone mapper (100%) and after it (`after_tone_map`,
+// below 100%) [NV: DLSS Programming Guide 310.9.16 3.1.2]. The row: L and M, and after the tone mapper Ray Reconstruction.
 inline bool SquareRootInput(bool after_tone_map, bool reconstruct, float render_scale) {
-  const bool root_stage = after_tone_map || (dlss_square_root_row != 0.f && !reconstruct);
+  const bool root_stage = after_tone_map || !reconstruct;
   return twattila::upscaler_feed::SquareRootFeed(
       (root_stage ? twattila::upscaler_feed::ColorStage::TONE_MAPPED : twattila::upscaler_feed::ColorStage::SCENE_LINEAR),
       twattila::upscaler_feed::NamedPreset(state.settings.dlaa_preset, render_scale), reconstruct,
-      state.settings.method == twattila::anti_aliasing::Method::DLAA, true);
+      state.settings.method == twattila::anti_aliasing::Method::DLAA, dlss_square_root_row != 0.f);
 }
 
 // The inputs written (their top-left `width` x `height`) through the upscaler (state.mutex held, the addon's context state), the
@@ -683,9 +683,12 @@ inline void Resolve(ID3D11DeviceContext* native) {
   {
     talesofarise::dlss::ContextStateScope scope(context1.Get(), state.objects.private_state.Get());
     const bool reconstruct = Reconstructs();
-    const std::array<float, 4> shader_settings = {(!scaled && SquareRootInput(false, reconstruct, 1.f)) ? 1.f : 0.f, 0.f, static_cast<float>(render_width), static_cast<float>(render_height)};
+    const bool square_root = !scaled && SquareRootInput(false, reconstruct, 1.f);
+    const std::array<float, 4> shader_settings = {square_root ? 1.f : 0.f, 0.f, static_cast<float>(render_width), static_cast<float>(render_height)};
     context1->UpdateSubresource(state.objects.shader_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
-    if (!scaled) twattila::dlaa_bridge::bridge.color_square_root = shader_settings[0] != 0.f;
+    // A colour fed another way than last frame starts the upscaler's history again: it holds the old one.
+    const bool new_encoding = !scaled && twattila::dlaa_bridge::bridge.color_square_root != square_root;
+    if (!scaled) twattila::dlaa_bridge::bridge.color_square_root = square_root;
     // t1 and t6: the particles' zeroth moment, this frame's and last (the game's TAA reads them too).
     const std::array<ID3D11ShaderResourceView*, 5> sources = {inputs[0], inputs[2], inputs[4], (particle_smear_row != 0.f ? inputs[1] : nullptr),
                                                               (particle_smear_row != 0.f ? inputs[6] : nullptr)};
@@ -728,7 +731,7 @@ inline void Resolve(ID3D11DeviceContext* native) {
                                           (reconstruct ? "Ray Reconstruction" : "FSR"), rr_extra_written, ColorBeforeNote()));
       }
     }
-    if (!scaled) evaluated = EvaluateInputs(context1.Get(), render_width, render_height, jitter, reset, reconstruct, c, rr_extra_written);
+    if (!scaled) evaluated = EvaluateInputs(context1.Get(), render_width, render_height, jitter, reset || new_encoding, reconstruct, c, rr_extra_written);
     if (evaluated) {
       ID3D11ShaderResourceView* result = bridge.output.srv.Get();
       ID3D11UnorderedAccessView* destination = target.Get();
@@ -939,21 +942,21 @@ inline void OnTonemapDrawnAtRenderSize(reshade::api::command_list* cmd_list, ID3
   {
     talesofarise::dlss::ContextStateScope scope(context1.Get(), objects.private_state.Get());
     const bool reconstruct = internal::Reconstructs();
-    std::array<float, 8> shader_settings = {internal::SquareRootInput(true, reconstruct, static_cast<float>(width) / static_cast<float>(desc.Width)) ? 1.f : 0.f, 0.f, static_cast<float>(width), static_cast<float>(height),
-                                            state.settings.frame_gamma};
-    context1->UpdateSubresource(objects.scaled_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
-    twattila::dlaa_bridge::bridge.color_square_root = shader_settings[0] != 0.f;
+    const bool square_root = internal::SquareRootInput(true, reconstruct, static_cast<float>(width) / static_cast<float>(desc.Width));
+    // As at 100%: another encoding than last frame's starts the history again.
+    const bool new_encoding = bridge.color_square_root != square_root;
+    twattila::dlaa_bridge::bridge.color_square_root = square_root;
     // Ray Reconstruction's particle rows (the composite's copies taken this frame): rr_extra_scaled writes the colour and theirs.
     using namespace twattila::dlaa_bridge;
     const uint32_t particle_inputs =
         (reconstruct && state.rr_particles_frame == state.frame && state.rr_before_particles_frame == state.frame)
             ? (bridge.rr_extra & ((1u << RR_EXTRA_PARTICLE_LAYER) | (1u << RR_EXTRA_COLOR_BEFORE)))
             : 0u;
+    const bool layer = (particle_inputs & (1u << RR_EXTRA_PARTICLE_LAYER)) != 0u;
+    std::array<float, 8> shader_settings = {square_root ? 1.f : 0.f, 0.f, static_cast<float>(width), static_cast<float>(height),
+                                            state.settings.frame_gamma, layer ? 1.f : 0.f};
+    context1->UpdateSubresource(objects.scaled_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
     if (particle_inputs != 0u) {
-      const bool layer = (particle_inputs & (1u << RR_EXTRA_PARTICLE_LAYER)) != 0u;
-      shader_settings[0] = layer ? 1.f : 0.f;
-      context1->UpdateSubresource(objects.scaled_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
-      shader_settings[0] = 1.f;
       const std::array<ID3D11ShaderResourceView*, 3> sources = {picture, objects.rr_particles.srv.Get(), objects.rr_before_particles.srv.Get()};
       const std::array<ID3D11UnorderedAccessView*, 3> destinations = {
           bridge.color.uav.Get(), layer ? bridge.rr_extra_textures[RR_EXTRA_PARTICLE_LAYER].uav.Get() : nullptr,
@@ -973,7 +976,7 @@ inline void OnTonemapDrawnAtRenderSize(reshade::api::command_list* cmd_list, ID3
       state.rr_extra_logged = particle_inputs | 8u;
       renodx::utils::log::i(std::format("[Warhammer III] Ray Reconstruction's optional inputs written below 100%: {:03b} (depth of field, colour before, particle layer).{}", particle_inputs, ColorBeforeNote()));
     }
-    evaluated = internal::EvaluateInputs(context1.Get(), width, height, state.taa_jitter, state.taa_reset, reconstruct, state.taa_camera.data(), particle_inputs);
+    evaluated = internal::EvaluateInputs(context1.Get(), width, height, state.taa_jitter, state.taa_reset || new_encoding, reconstruct, state.taa_camera.data(), particle_inputs);
     shader_settings[1] = evaluated ? 0.f : 1.f;
     context1->UpdateSubresource(objects.scaled_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
     const std::array<ID3D11ShaderResourceView*, 2> sources = {bridge.output.srv.Get(), bridge.color.srv.Get()};

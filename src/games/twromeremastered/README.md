@@ -10,6 +10,9 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastere
 
 ### Fixes (2026-12-22; built only, not run in game)
 
+- Changed: **DLSS's presets L and M get the picture's light as it is**, NVIDIA's form (they got its square root). New row
+  **DLSS Square Root (Experimental, off)**: the root again, steadier blacks, a little less fine detail (`test/tw_linear_dlss`).
+  In game: a night battle at 100% and 50% with preset L, the row off and on: which one keeps dark tones apart.
 - New: **Gamma Correction** (General). On (default): the picture as before, gamma 2.2, what this game is made for. Off:
   as gamma 2.0 shows it, lighter shadows; highlights stay.
 - Fixed: **Bend Screen-Space Shadows** never showed with Anti-Aliasing at Game's.

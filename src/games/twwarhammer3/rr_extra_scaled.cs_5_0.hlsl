@@ -9,8 +9,9 @@
 // and the scene's colour just before it (t2), both scene light. The picture without particles is not drawn by anyone, so it is
 // taken as the picture times before / after of the scene's light at the pixel (exact where the tone mapper is a factor, an
 // estimate elsewhere; 1 where no particle is, so the picture stays to the bit there).
-// NVIDIA blends layer.rgb + (1 - layer.a) x colour on the square roots: the layer is what makes that the picture again, whatever
-// the estimate. Never below 0: T x sqrt(before) <= sqrt(T x before + light).
+// All in the colour input's space: the light as it is, or its square root with g_square_root. NVIDIA blends
+// layer.rgb + (1 - layer.a) x colour there: the layer is what makes that the picture again, whatever the estimate. Never below 0:
+// T x before <= T x before + light, and T x sqrt(before) <= sqrt(T x before + light).
 #include "../../shaders/color/gamma.hlsl"
 
 Texture2D<float4> t_picture : register(t0);
@@ -20,10 +21,15 @@ RWTexture2D<float4> u_color : register(u0);
 RWTexture2D<float4> u_particle_layer : register(u1);
 RWTexture2D<float4> u_color_before : register(u2);
 cbuffer dlss_settings : register(b0) {
-  float g_particle_layer;  // 1: the colour goes without particles and the layer holds them; 0: Picture Before Particles alone
+  float g_square_root;  // dlss_scaled_prepare's
   float g_stretch;  // dlss_scaled_finish's
   float2 g_render_size;
   float g_frame_gamma;  // dlss_scaled_prepare's
+  float g_particle_layer;  // 1: the colour goes without particles and the layer holds them; 0: Picture Before Particles alone
+}
+
+float3 Encode(float3 light) {
+  return (g_square_root != 0.f) ? sqrt(light) : light;
 }
 
 [numthreads(8, 8, 1)]
@@ -41,8 +47,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 scene_after = scene_before * transmittance + max(particles.rgb, 0.f);
   // Before over after is at most 1 / T; a dark, thick puff over a bright ground would make the estimate many times the picture.
   const float3 share = (any(particles.rgb > 0.f) || transmittance < 1.f) ? min(scene_before / max(scene_after, 1.0001969e-6f), 8.f) : 1.f;
-  const float3 encoded = sqrt(with_particles);
-  const float3 encoded_before = sqrt(with_particles * share);
+  const float3 encoded = Encode(with_particles);
+  const float3 encoded_before = Encode(with_particles * share);
   u_color[id.xy] = float4((g_particle_layer != 0.f) ? encoded_before : encoded, picture.a);
   u_particle_layer[id.xy] = float4(max(encoded - encoded_before * transmittance, 0.f), 1.f - transmittance);
   u_color_before[id.xy] = float4(encoded_before, 1.f);

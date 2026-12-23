@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -1556,6 +1557,19 @@ void ConfigureAddon() {
                                              .has_fog_shadows = false,
                                              .fog_shadows_defaulted_on = true,
                                              .every_row = false});
+  // Under the page's DLSS Preset row, whose presets it is for; the presets' buttons leave it.
+  const auto preset_row = std::ranges::find(settings, "AntiAliasingDlaaPreset", &renodx::utils::settings::Setting::key);
+  settings.insert(std::next(preset_row), new renodx::utils::settings::Setting{
+                                             .key = "DlssSquareRoot",
+                                             .binding = &twromeremastered::dlaa::dlss_square_root,
+                                             .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                                             .default_value = 0.f,
+                                             .label = "DLSS Square Root (Experimental)",
+                                             .section = twattila::graphics_page::AA_SECTION,
+                                             .tooltip = "Presets L and M: steadier blacks, a little less fine detail. Off: NVIDIA's way.",
+                                             .labels = {"Off", "On"},
+                                             .is_visible = [] { return twromeremastered::dlaa::sliders.method == 5.f; },
+                                         });
   const std::vector<std::string> page_sections = twattila::graphics_page::Sections();
   for (auto* setting : settings) {
     if (std::ranges::find(page_sections, setting->section) == page_sections.end()) continue;
