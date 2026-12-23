@@ -42,14 +42,6 @@ static const uint SUN_NOISE_FRAMES = 4u;
 // Coloured Shadows: the colour the sun's light took through cloth and sails on this ray (SunRay).
 static float3 sun_tint = 1.f;
 
-// Cloth's and sails' hits this close along a ray (metres) are one sheet, its share and colour once: a banner's two
-// sides, its emblem's surface, each 0.35 of the last, left no light at all (ATN's debug39: its shadow as dark as a
-// solid's, no colour).
-static const float THIN_SHEET = 0.1f;
-// Surfaces a ray toward the sun goes through at most; past them it counts as blocked (it did not reach what stands
-// behind).
-static const uint THIN_HITS = 8u;
-
 // The colour of cloth or a sail at `world` where the screen shows it (the diffuse albedo guide), as a filter brightest
 // at 1; none elsewhere.
 float3 ThinColour(float3 world) {
@@ -66,7 +58,7 @@ float3 ThinColour(float3 world) {
 
 static const uint PART_AMBIENT = 1u << 31;
 // The helper: a thin sheet (cloth or a sail, RECORD_THIN) is in the scene (rt_d3d12.hpp TRACE_SHEETS; the bit of
-// RT_START_PAST, which the trace's flags never carry). Read by CONTROL_SUN_START_TWO_STEPS alone (R-2609).
+// RT_START_PAST, which the trace's flags never carry). SunRay asks about cloth only then.
 static const uint SHEETS_MET = 1u << 25;
 // The sun's rays meet grass only while they are within GRASS_SHADOW_HEIGHT of their start's height (no blade is taller:
 // nothing past that can shade the start), at most GRASS_SHADOW_REACH along them (a sun near the horizon), and only past
@@ -86,22 +78,28 @@ static const uint GRASS_BLOCKER_CANDIDATES = 8u;
 static const float EDGE_ON = 0.1f;
 static const float EDGE_ON_PER_METRE = 0.002000572f;
 
-// Some leaf (the leaves' meshes alone: LEAF_INSTANCE) along `direction` from `origin` between `near` and `far`: its
-// distance (whichever the hardware met first, not the nearest), -1 none.
-float LeafHit(float3 origin, float3 direction, float near, float far) {
-  RayDesc ray;
-  ray.Origin = origin;
-  ray.Direction = direction;
-  ray.TMin = near;
-  ray.TMax = far;
-  OCCLUDED_REACHING(query, ray, LEAVES)
-  return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : -1.f;
-}
-
 // A pixel on no cloth or sail (SunRay's `sheet`).
 static const uint NO_SHEET = 0xFFFFFFFFu;
 // How far along a sun ray a sheet's own triangles are passed (metres): a banner's height and its folds.
 static const float SHEET_SELF_REACH = 3.f;
+// Whether the last SunRay without a `sheet` met cloth or a sail within SHEET_SELF_REACH: alone then can the pixel's own
+// sheet have dimmed or stopped it.
+static bool sun_sheet_near = false;
+
+// The cloth or sail a pixel shows (its record), or NO_SHEET: the surface the camera's way meets at the pixel's place.
+uint ShownSheet(float4 position) {
+  const float offset = SurfaceOffset(position.w);
+  const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
+  RayDesc shown;
+  shown.Origin = position.xyz + to_camera * (2.f * offset);
+  shown.Direction = -to_camera;
+  shown.TMin = 0.f;
+  shown.TMax = 4.f * offset;
+  TRACE_SURFACE(query, shown)
+  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return NO_SHEET;
+  const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+  return (((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) ? record : NO_SHEET;
+}
 
 // For NRD's SIGMA the nearest surface of `instances` along the sun's ray within [t_min, accepted] (an accept-first
 // query's blocker, any one met: SIGMA takes its penumbra's width from the distance); else `accepted`. Past `candidates`
@@ -117,115 +115,60 @@ float NearestBlocker(float3 origin, float3 direction, uint instances, float t_mi
   return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : accepted;
 }
 
-// The ray toward the sun against `instances` (all, or all but grass): lit (1; 0 blocked; with Light Through Leaves the
-// share the leaves met let through) and the nearest blocker's distance (soft shadows). From cloth or a sail (`sheet`:
-// the record it shows) with Banners Without Self-Shadows: its own triangles within SHEET_SELF_REACH are passed, the
-// rest as below, the nearest surface each time. The game lights a banner from both sides by its smooth normal; its
-// coarse triangles, each turned to the sun or away, shaded it triangle by triangle (ATN's debug8: blocky, rectangly
-// shadows on a unit banner).
+// The ray toward the sun against `instances`: the share of its light that arrives (x, its brightest channel; the colour in
+// sun_tint) and the distance of the first thing met (y, for soft shadows; 0 none). Cloth, sails and banners are see-through
+// where Coloured Shadows is on: one ray, each of their hits times its filter in whatever order they come, until something
+// solid; leaves block it [NV: RTXDI FullSample RAB_VisibilityTest.hlsli GetFinalVisibility, RAB_RTShaders.hlsli
+// ConsiderTransparentMaterial; leaves: dx12_forest raytrace_beauty_gi.rgen.hlsl shadowRayVisible, RTXPT
+// AlphaTestVisibilityRay; vk_gltf_renderer pathtrace_functions.h.slang: a scattering sheet's light is one "which a
+// straight-through shadow ray must not pass"]. A leaf's own light through it: where a ray hits it (R-2749).
+// From cloth or a sail (`sheet`: the record it shows) with Banners Without Self-Shadows: its own triangles within
+// SHEET_SELF_REACH are passed. The game lights a banner from both sides by its smooth normal; its coarse triangles, each
+// turned to the sun or away, shaded it triangle by triangle (ATN's debug8: blocky, rectangly shadows on a unit banner).
+#define SUN_SHEET_NEAR(query)                                                                                                   \
+  sun_sheet_near = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT && query.CommittedRayT() < SHEET_SELF_REACH                 \
+                   && ((records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16)                           \
+                       & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
 float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
   ray.TMin = 0.f;
   ray.TMax = 1.0e4f;
-  if (sheet != NO_SHEET) {
-    float lit = 1.f;
-    float first = 0.f;
-    float last_sheet = -1.f;
-    [loop]
-    for (uint layer = 0u; layer < THIN_HITS; ++layer) {
-      TRACE_NEAREST_REACHING(layered, ray, instances)
-      if (layered.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return float2(lit, first);
-      const float met = layered.CommittedRayT();
-      const uint record = layered.CommittedInstanceID() + layered.CommittedGeometryIndex();
-      if (record != sheet || met >= SHEET_SELF_REACH) {
-        const uint record_flags = records[record].z >> 16;
-        if (first == 0.f) first = met;
-        if ((flags & LEAF_LIGHT) == 0u || (record_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (record_flags & RECORD_GRASS) != 0u) return float2(0.f, first);
-        const bool thin = (record_flags & (RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
-        if (!thin || last_sheet < 0.f || met - last_sheet > THIN_SHEET) {
-          lit *= thin ? THIN_TRANSMITTANCE : LEAF_TRANSMITTANCE;
-          if (lit < 0.02f) return float2(0.f, first);
-          if ((path_flags & PATH_TINT) != 0u) sun_tint *= ThinColour(ray.Origin + ray.Direction * met);
-        }
-        if (thin) last_sheet = met;
-      }
-      // Past a hit within 1 cm of TMax nothing is left: a triangle is met only where TMin < t < TMax (src: DirectX
-      // Raytracing functional spec, Ray extents: Raytracing.md:2553; TMin <= TMax: :2564). The ray stops there (X12).
-      // With the old clamp TMin = TMax, WARP met a band at ~1e4 m again on every layer (its t within 2 ULP of TMax)
-      // until THIN_HITS ran out, and the ray counted as blocked.
-      const float past = met + 0.01f;
-      if (past >= ray.TMax) return float2(lit, first);
-      ray.TMin = past;
-    }
-    return float2(0.f, first);
-  }
-  if ((flags & LEAF_LIGHT) == 0u) {
-    if (sun_cone == 0.f || (flags & RECONSTRUCTED) != 0u) {
+  const bool nearest = sun_cone != 0.f && (flags & RECONSTRUCTED) == 0u;
+  sun_sheet_near = false;
+  if ((flags & SHEETS_MET) == 0u || ((flags & CLOTH_LIGHT) == 0u && sheet == NO_SHEET)) {
+    if (!nearest) {
       OCCLUDED_REACHING(sun_query, ray, instances)
+      SUN_SHEET_NEAR(sun_query)
       return float2((sun_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.f : 1.f, 0.f);
     }
     TRACE_NEAREST_REACHING(query, ray, instances)
+    SUN_SHEET_NEAR(query)
     return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? float2(0.f, query.CommittedRayT()) : float2(1.f, 0.f);
   }
-  // Light Through Leaves: one ray first against everything: none met, lit (most rays in the open; every lit pixel was
-  // traced twice, the sun 10 of a frame's 34 ms in ATN's third profile); a solid or grass met first, blocked; a leaves'
-  // mesh met first, that the first leaf. Otherwise the leaves' meshes (their own instances) apart from the rest: the
-  // rest as without it (the first surface met: a solid or grass blocks); where that is cloth, a sail or a swaying leaf,
-  // the old way: the nearest surface each time, each passing its share, a solid or grass blocking. Then the leaves:
-  // none, one or more than one (any-hit rays around the first met), each LEAF_TRANSMITTANCE. Stepping through every
-  // leaf layer took 16 ms at 4K in dense leaves (0.9 without Light Through Leaves; ATN's 17-18 ms traces panning over
-  // forests).
-  float first_leaf = -1.f;
-  {
-    OCCLUDED_REACHING(query, ray, instances)
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return float2(1.f, 0.f);
-    const uint met_flags = records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16;
-    if ((met_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (met_flags & RECORD_GRASS) != 0u) {
-      return float2(0.f, NearestBlocker(origin, direction, instances, 0.f, query.CommittedRayT(), TRACE_NEAREST_CANDIDATES));
+  SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
+  query.TraceRayInline(scene, scene_ray_flags | (nearest ? RAY_FLAG_NONE : RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH), instances, ray);
+  float3 light = 1.f;
+  float first = ray.TMax;
+  while (query.Proceed()) {
+    const uint record = query.CandidateInstanceID() + query.CandidateGeometryIndex();
+    const uint record_flags = records[record].z >> 16;
+    const float met = query.CandidateTriangleRayT();
+    if (record == sheet && met < SHEET_SELF_REACH) continue;
+    if (!CANDIDATE_PASSES(query)) continue;
+    if ((flags & CLOTH_LIGHT) != 0u && (record_flags & RECORD_THIN) != 0u) {
+      if (sheet == NO_SHEET && met < SHEET_SELF_REACH) sun_sheet_near = true;
+      light *= ThinFilter(record_flags, ThinColour(origin + direction * met));
+      first = min(first, met);
+      if (any(light > LEAST_LIGHT)) continue;
     }
-    if ((met_flags & RECORD_LEAF) != 0u) first_leaf = query.CommittedRayT();
+    query.CommitNonOpaqueTriangleHit();
   }
-  float lit = 1.f;
-  float first = 0.f;
-  {
-    OCCLUDED_REACHING(query, ray, NO_LEAVES & instances)
-    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-      const uint met_flags = records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16;
-      if ((met_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (met_flags & RECORD_GRASS) != 0u) {
-        return float2(0.f, NearestBlocker(origin, direction, instances, 0.f, query.CommittedRayT(), TRACE_NEAREST_CANDIDATES));
-      }
-      float last_sheet = -1.f;
-      [loop]
-      for (uint layer = 0u; layer < THIN_HITS; ++layer) {
-        TRACE_NEAREST_REACHING(layered, ray, NO_LEAVES & instances)
-        if (layered.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;
-        if (layer == 0u) first = layered.CommittedRayT();
-        const uint record_flags = records[layered.CommittedInstanceID() + layered.CommittedGeometryIndex()].z >> 16;
-        const bool thin = (record_flags & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
-        if (!thin || last_sheet < 0.f || layered.CommittedRayT() - last_sheet > THIN_SHEET) {
-          lit *= ((record_flags & RECORD_GRASS) != 0u)    ? 0.f
-                 : ((record_flags & RECORD_MASKED) != 0u) ? LEAF_TRANSMITTANCE
-                 : thin                                   ? THIN_TRANSMITTANCE
-                                                          : 0.f;
-          if (lit < 0.02f) return float2(0.f, first);
-          if ((path_flags & PATH_TINT) != 0u) sun_tint *= ThinColour(ray.Origin + ray.Direction * layered.CommittedRayT());
-        }
-        if (thin) last_sheet = layered.CommittedRayT();
-        if (layered.CommittedRayT() + 0.01f >= ray.TMax) break;  // nothing left past it (X12, as above)
-        if (layer + 1u == THIN_HITS) return float2(0.f, first);
-        ray.TMin = layered.CommittedRayT() + 0.01f;
-      }
-    }
-  }
-  const float leaf = (first_leaf >= 0.f) ? first_leaf : LeafHit(origin, direction, 0.f, 1.0e4f);
-  if (leaf < 0.f) return float2(lit, first);
-  // No LeafHit whose near >= far (X12: a leaf within 1 cm of 1e4 m; nothing left past it, as above).
-  const bool more = (leaf > 0.02f && LeafHit(origin, direction, 0.f, leaf - 0.01f) >= 0.f)
-                    || (leaf + 0.01f < 1.0e4f && LeafHit(origin, direction, leaf + 0.01f, 1.0e4f) >= 0.f);
-  return float2(lit * (more ? LEAF_TRANSMITTANCE * LEAF_TRANSMITTANCE : LEAF_TRANSMITTANCE),
-                NearestBlocker(origin, direction, instances, 0.f, (first > 0.f) ? min(first, leaf) : leaf, TRACE_NEAREST_CANDIDATES));
+  if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return float2(0.f, min(first, query.CommittedRayT()));
+  const float lit = max(light.r, max(light.g, light.b));
+  sun_tint = light / lit;
+  return float2(lit, (lit < 1.f) ? first : 0.f);
 }
 
 // Whether a pixel shows grass: one of its cards (shown, swaying, or the still copy of a swaying one) crosses the

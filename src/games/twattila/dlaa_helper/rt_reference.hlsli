@@ -429,8 +429,8 @@ bool RefBlocked(float3 origin, float3 direction, float range, uint instances, in
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
-// The transmittance toward the sun along a ray: 0 at an opaque or alpha-passing solid, x LEAF_TRANSMITTANCE a leaf layer and
-// x THIN_TRANSMITTANCE a sheet's with Light Through Leaves (else they block), every layer met counted (no cap but
+// The transmittance toward the sun along a ray: 0 at an opaque or alpha-passing solid or a leaf, x ThinFilter a sheet's hit
+// with Coloured Shadows (else it blocks; its colour left out: a share), every one met counted (no cap but
 // REF_MAX_CANDIDATES); the smoke's TLAS's sun-only cards and sprites block where their alpha test passes. Opaque solids
 // commit themselves; a layer beyond the final opaque hit would count but its product is multiplied by 0 then.
 float RefSunTransmittance(float3 origin, float3 direction, float range, uint instances, inout uint overflow) {
@@ -453,10 +453,8 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, uint ins
     const uint record_index = query.CandidateInstanceID() + query.CandidateGeometryIndex();
     if (!AlphaPasses(record_index, query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics())) continue;
     const uint record_flags = records[record_index].z >> 16;
-    const bool leaf = (record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED;
-    const bool sheet = (record_flags & RECORD_THIN) != 0u;
-    if ((flags & LEAF_LIGHT) != 0u && (leaf || sheet)) {
-      transmittance *= leaf ? LEAF_TRANSMITTANCE : THIN_TRANSMITTANCE;
+    if ((flags & CLOTH_LIGHT) != 0u && (record_flags & RECORD_THIN) != 0u) {
+      transmittance *= ThinFilter(record_flags, 1.f).x;
     } else {
       query.CommitNonOpaqueTriangleHit();
     }

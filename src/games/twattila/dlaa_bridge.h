@@ -262,8 +262,10 @@ struct RtClusterSet {
   uint32_t triangles = 0;
   uint32_t offset = 0;
 };
-// Thin (v11): cloth and sails; with RT_LEAF_LIGHT a share of the sun passes them as it passes leaves.
+// Thin (v11): cloth and sails; with RT_LEAF_LIGHT a share of the sun passes them.
 constexpr uint32_t RT_THIN = 16;
+// With RT_THIN: the game culls its back faces, so each side of the sheet has triangles of its own (older helpers ignore it).
+constexpr uint32_t RT_THIN_TWICE = 8192;
 // Smoke (with RT_DYNAMIC | RT_FOLIAGE): particles as quads facing the sun, one radius toward it, each corner's UV (+-1)
 // times (1 + the particle's opacity, its radius); the sun's rays pass them dimmed, nothing else meets them.
 constexpr uint32_t RT_SMOKE = 32;
@@ -293,7 +295,8 @@ constexpr uint32_t RT_AMBIENT_OCCLUSION = 2;
 constexpr uint32_t RT_AMBIENT_QUARTER = 4;
 // The local lights' shadows (v9): rt_lights into rt_light_mask.
 constexpr uint32_t RT_LOCAL_LIGHTS = 8;
-// Light through leaves (v11): leaves on the way to the sun let a share of it through each (else they block it).
+// Light through cloth (v11): cloth and sails on the way to the sun let a share of it through; sent with RT_COLOURED_SHADOWS
+// (helpers before Coloured Shadows took RTXDI's form let it through leaves too).
 constexpr uint32_t RT_LEAF_LIGHT = 16;
 // Fog shadows (v11): the sun's mean visibility along each camera ray into rt_fog (a quarter of the textures' size each
 // way, R8: the texel's centre at render pixel 4 x + 2).

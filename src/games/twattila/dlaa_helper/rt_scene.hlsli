@@ -62,7 +62,7 @@ static const uint SUN_SHADOWS = 1u;
 static const uint AMBIENT_OCCLUSION = 2u;
 static const uint AMBIENT_QUARTER = 4u;  // one pixel of each 2 x 2 block traces (another each frame) for the block
 static const uint LOCAL_LIGHTS = 8u;     // the local lights' shadows (rt_trace.cs_6_5.hlsl)
-static const uint LEAF_LIGHT = 16u;      // leaves let a share of the sun through (rt_trace.cs_6_5.hlsl)
+static const uint CLOTH_LIGHT = 16u;     // Coloured Shadows: cloth and sails let the sun through (dlaa_bridge.h RT_LEAF_LIGHT)
 static const uint RECONSTRUCTED = 256u;  // Ray Reconstruction denoises the frame (dlaa_bridge.h RT_RECONSTRUCTED)
 static const uint FOG_LIGHTS = 512u;     // the local lights' light in the fog too (rt_fog.cs_6_5.hlsl; v18)
 // Fast Leaf Shadows (v18, dlaa_bridge.h RT_FAST_LEAVES): the rays toward the sun, the ambient's and the lights' take
@@ -123,12 +123,24 @@ static const uint SHEETS_UNSELFED = 67108864u;
 static const uint SMOKE_QUALITY_SHIFT = 19u;
 static const uint RECORD_MASKED = 1u;  // flags: alpha-tested (leaves)
 static const uint RECORD_THIN = 2u;    // cloth and sails
+static const uint RECORD_THIN_TWICE = 16384u;  // with RECORD_THIN: each side by triangles of its own (its back faces culled)
 static const uint RECORD_SMOKE = 4u;   // smoke (Smoke Shadows): dims the sun's rays, blocks none
 static const uint RECORD_GRASS = 8u;   // grass and units' cut-outs (with RECORD_MASKED): block the sun's rays (no light through them)
 static const uint RECORD_LEAF = 16u;   // a leaves' mesh (its instances LEAF_INSTANCE), not a swaying copy
 // The share of the sun a leaf lets through (Light Through Leaves; thin leaves pass about a quarter, each one met).
 static const float LEAF_TRANSMITTANCE = 0.25f;
 static const float THIN_TRANSMITTANCE = 0.35f;  // cloth and sails
+
+// Light left through see-through things on a ray at which it counts as blocked [NV: vk_gltf_renderer
+// raytracer_interface.h.slang MIN_TRANSMISSION].
+static const float LEAST_LIGHT = 0.01f;
+// What one hit on cloth or a sail of `colour` lets straight through [NV: RTXDI RAB_RTShaders.hlsli
+// ConsiderTransparentMaterial, transmission x base colour]; the root of it where a ray crosses a sheet twice [NV: RTXPT
+// BxDF.hlsli:722-725, "Use square root if we can assume the shaded object is intersected twice"].
+float3 ThinFilter(uint record_flags, float3 colour) {
+  const float3 share = THIN_TRANSMITTANCE * colour;
+  return ((record_flags & RECORD_THIN_TWICE) != 0u) ? sqrt(share) : share;
+}
 
 // Torch Light in Path-Traced GI's builds (PATH_REGIR: build.ps1 with its RTXDI copy): NVIDIA's RTXDI-Library ReGIR
 // parameters (rt_rtxdi_bridge.hlsli) after the lights, and the torch light rt_lights found at each render pixel.
@@ -350,7 +362,7 @@ static const float SMOKE_FAINT = 0.05f;
 
 // The TLAS's instance masks (rt_d3d12.hpp: solids 1, the smoke's own instance 2, the leaves' meshes 4): the rays toward
 // the sun meet all (ALL_INSTANCES); the others (the ambient, the local lights, the paths, the reflections) leave the
-// smoke out in the hardware; Light Through Leaves meets the leaves apart (NO_LEAVES, LEAVES).
+// smoke out in the hardware; NO_LEAVES, LEAVES: without the leaves' meshes, them alone.
 static const uint ALL_INSTANCES = 0xFFu;
 static const uint NO_LEAVES = 0xFBu;
 static const uint SMOKE = 0x02u;
@@ -503,10 +515,9 @@ static const uint TRACE_NEAREST_FAR_CANDIDATES = FAR_CANDIDATES;
 
 // REACHING_LOOP: TRACE_NEAREST_PASSED's alpha test with a far cap and a culled re-trace (ours, G1 fallback C, g1fb_
 // design rev 2), one loop for two kinds of call (D-3, d3_occluded_alpha_cap.md):
-// - TRACE_NEAREST_REACHING, the nearest passed hit: the sheets' and the leaves' layers and the soft sun (rt_trace's
-//   SunRay: the call's answer is lit or not).
-// - OCCLUDED_REACHING, accept-first as Occluded (blocked or not): the trace pass's sun under RR or hard shadows, Light
-//   Through Leaves' rays (LeafHit's too) and the ambient's. The first commit ends an accept-first search (DXR spec), so
+// - TRACE_NEAREST_REACHING, the nearest passed hit: the soft sun (rt_trace's SunRay: the call's answer is lit or not).
+// - OCCLUDED_REACHING, accept-first as Occluded (blocked or not): the trace pass's sun under RR or hard shadows and
+//   the ambient's. The first commit ends an accept-first search (DXR spec), so
 //   there the commit-aware cut below never sees a committed hit: only the far cap acts.
 // - TRACE_SURFACE_TESTED (P14, below), with its own values: the Light Bounce's, the paths' and the reflections' rays.
 // A call with nothing committed by candidate `near_cap` + 1 goes on alpha-testing up to `far_cap`; still nothing
@@ -516,8 +527,7 @@ static const uint TRACE_NEAREST_FAR_CANDIDATES = FAR_CANDIDATES;
 // micromaps: Opacity Micromaps (Leaves) off or no DXR 1.2), toward the uncapped test. Smoke is not among them since
 // D-3 O-1 (5b625728c, rt_d3d12.hpp): every sun-alone capture is in the smoke's BLAS (SMOKE), which no caller's mask
 // includes.
-// Cost a capped call: up to 4x the alpha tests and one culled traversal; the layer loops call it up to THIN_HITS times
-// a ray. TRACE_SURFACE_TESTED's default has no cap: its cost is the scene's.
+// Cost a capped call: up to 4x the alpha tests and one culled traversal. TRACE_SURFACE_TESTED's default has no cap: its cost is the scene's.
 // Cut-outs without a baked micromap past the far cap are culled by the re-trace: still lit there. NearestBlocker (a
 // distance only, after its callers set visibility; grass) keeps TRACE_NEAREST_PASSED; the grass rays,
 // SmokeTransmittance and Occluded elsewhere keep MAX_CANDIDATES. The callers' contract (S3): ray_flags never holds

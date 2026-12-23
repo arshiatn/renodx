@@ -95,6 +95,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1705,15 +1706,13 @@ int main(int argc, char** argv) {
   // of the float: reported only.
   // X12: rt_sun.hlsli SunRay at its 1e4 m limit, from a cloth sheet (one record, RECORD_THIN) under a roof of the same
   // record 1 m up and 64 bands of it, flat at 9,999.87 m up to 10,000.122 m (4 mm apart), the sun straight up.
-  // Sheet path (Banners Without Self-Shadows + Light Through Leaves): the roof is the sheet's own within SHEET_SELF_REACH,
-  // passed; a band met (sun_rays' blocker distance > 0, at most 1e4) passes THIN_TRANSMITTANCE, one layer, also where it
-  // lies within 1 cm of TMax = 1e4 (met + 1 cm >= 1e4 in float: the ray stops there, the guard's own case, which must
-  // occur; the old clamp TMin = TMax met the band again on WARP until THIN_HITS, 0); a band past 1e4 lit (1, no blocker).
-  // The same scene without Banners Without Self-Shadows takes the Light Through Leaves path: the roof counts (blocker
-  // ~1 m, 0.35), under a met band 0.35 x 0.35 (its stop in the same at-limit texels). Each path fails the other's values:
-  // the sheet pick is shown to run. No case: LeafHit's guard (needs a LEAVES-mask instance, build_scene makes mask 1
-  // only). No CONTROL of either loop's stop: the old clamp's repeat hit is outside the triangle rule TMin < t < TMax
-  // (DXR functional spec, Ray extents), not a value a device must show (the GPU never met a band at 1e4).
+  // With Banners Without Self-Shadows and Coloured Shadows the roof is the sheet's own within SHEET_SELF_REACH, passed; a
+  // band met (sun_rays' blocker distance > 0, at most 1e4) lets THIN_TRANSMITTANCE through, also within 1 cm of TMax = 1e4
+  // (must occur); a band past 1e4 lit (1, no blocker).
+  // The same scene without Banners Without Self-Shadows: the roof counts (blocker ~1 m, 0.35), under a met band 0.35 x 0.35.
+  // Each fails the other's values: the sheet pick is shown to run.
+  // SC1: the table of what stands between the ground and the sun: cloth lets its share through (every hit, in any order), a
+  // leaf and a solid block. CONTROL: cloth built opaque.
   {
     constexpr float STEP = 0.05f;
     constexpr uint32_t REUSE_FRAMES = 16;
@@ -1923,7 +1922,8 @@ int main(int argc, char** argv) {
       constexpr double ROOF = 1.0;         // the sheet's own roof, inside SHEET_SELF_REACH (3 m)
       // rt_scene.hlsli / rt_trace.cs_6_5.hlsl
       constexpr uint32_t SUN_SHADOWS = 1u;
-      constexpr uint32_t LEAF_LIGHT = 16u;
+      constexpr uint32_t CLOTH_LIGHT = 16u;
+      constexpr uint32_t SHEETS_MET = 1u << 25;
       constexpr uint32_t SHEETS_UNSELFED = 67108864u;
       constexpr uint32_t PART_SUN = 1u << 30;
       constexpr uint32_t RECORD_THIN = 2u;
@@ -1944,7 +1944,7 @@ int main(int argc, char** argv) {
         quad(&sheet_triangles, {(band * 4.0 + 1.5 - (SHEET_WIDTH - 1) * 0.5) * STEP, LOWEST + band * RISE, 0.0}, {2.0 * STEP, 0.0, 0.0},
              {0.0, 0.0, SHEET_HEIGHT * STEP});
       }
-      const Scene sheet_scene = build_scene(sheet_triangles);
+      const Scene sheet_scene = build_shapes({{.triangles = sheet_triangles, .flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION}});
       const std::array<uint32_t, 4> sheet_record = {0u, 0u, RECORD_THIN << 16, 0u};
       ComPtr<ID3D12Resource> records_buffer = upload(sheet_record.data(), sizeof(sheet_record));
       ComPtr<ID3D12Resource> sheet_positions_texture = texture(SHEET_WIDTH, SHEET_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -1961,7 +1961,7 @@ int main(int argc, char** argv) {
                          {"records", records_buffer.Get()},
                          {"sun_rays", sun_rays_texture.Get()}});
       set_uint(&trace, "Settings", "frame", 1);
-      set_uint(&trace, "Settings", "flags", SUN_SHADOWS | LEAF_LIGHT | SHEETS_UNSELFED | PART_SUN);
+      set_uint(&trace, "Settings", "flags", SUN_SHADOWS | CLOTH_LIGHT | SHEETS_MET | SHEETS_UNSELFED | PART_SUN);
       set_uint(&trace, "Settings", "width", SHEET_WIDTH);
       set_uint(&trace, "Settings", "height", SHEET_HEIGHT);
       set_float(&trace, "Settings", "sun_cone", 1.0e-3f);  // > 0 and no RR: sun_rays (lit, blocker distance), straight up
@@ -1973,9 +1973,9 @@ int main(int argc, char** argv) {
       set_constant(&trace, "Paths", "view_projection", DOWN.data(), sizeof(DOWN));
       CHECK(dispatch(&trace, SHEET_WIDTH, SHEET_HEIGHT));
       const std::vector<uint8_t> sheet_rays = read(sun_rays_texture.Get(), 8);
-      set_uint(&trace, "Settings", "flags", SUN_SHADOWS | LEAF_LIGHT | PART_SUN);
+      set_uint(&trace, "Settings", "flags", SUN_SHADOWS | CLOTH_LIGHT | SHEETS_MET | PART_SUN);
       CHECK(dispatch(&trace, SHEET_WIDTH, SHEET_HEIGHT));
-      const std::vector<uint8_t> leaf_rays = read(sun_rays_texture.Get(), 8);
+      const std::vector<uint8_t> selfed_rays = read(sun_rays_texture.Get(), 8);
       CHECK(execute());
       const auto lit_first = [](const std::vector<uint8_t>& rays, size_t texel) {
         std::array<float, 2> values = {};
@@ -1986,15 +1986,14 @@ int main(int argc, char** argv) {
       size_t at_limit = 0;
       size_t open = 0;
       size_t wrong = 0;
-      size_t leaf_wrong = 0;
+      size_t selfed_wrong = 0;
       float farthest = 0.f;
       for (size_t texel = 0; texel < sheet_positions.size(); ++texel) {
         const auto [lit, first] = lit_first(sheet_rays, texel);
-        const auto [leaf_lit, leaf_first] = lit_first(leaf_rays, texel);
-        // Light Through Leaves: the roof first (ROOF less the ray's start offset, under 0.1 m), one more layer under a
-        // met band.
-        const float leaf_expected = ((first > 0.f) ? THIN_TRANSMITTANCE * THIN_TRANSMITTANCE : THIN_TRANSMITTANCE);
-        leaf_wrong += (leaf_lit != leaf_expected || leaf_first <= ROOF - 0.1 || leaf_first > ROOF) ? 1 : 0;
+        const auto [selfed_lit, selfed_first] = lit_first(selfed_rays, texel);
+        // The roof first (ROOF less the ray's start offset, under 0.1 m), one more sheet under a met band.
+        const float selfed_expected = ((first > 0.f) ? THIN_TRANSMITTANCE * THIN_TRANSMITTANCE : THIN_TRANSMITTANCE);
+        selfed_wrong += (selfed_lit != selfed_expected || selfed_first <= ROOF - 0.1 || selfed_first > ROOF) ? 1 : 0;
         if (first > 0.f) {
           ++met;
           at_limit += (first + 0.01f >= TRACE_MAX) ? 1 : 0;
@@ -2006,12 +2005,162 @@ int main(int argc, char** argv) {
         }
       }
       std::printf("X12 sheet bands at 9,999.87-10,000.12 m: %zu texels met a band (farthest %.4f m; %zu within 1 cm of TMax, the guard's case), "
-                  "%zu open; %zu not THIN_TRANSMITTANCE (met) or 1 (open); Light Through Leaves: %zu not the roof's (0.35, ~1 m) x a met band's\n",
-                  met, farthest, at_limit, open, wrong, leaf_wrong);
-      const bool holds = wrong == 0 && leaf_wrong == 0 && met > 0 && open > 0;
-      std::printf("%s 5 X12 sun ray through cloth at the trace's limit: sheet and leaf path values %s; the stop within 1 cm of TMax %s\n",
+                  "%zu open; %zu not THIN_TRANSMITTANCE (met) or 1 (open); with its own shadow: %zu not the roof's (0.35, ~1 m) x a met band's\n",
+                  met, farthest, at_limit, open, wrong, selfed_wrong);
+      const bool holds = wrong == 0 && selfed_wrong == 0 && met > 0 && open > 0;
+      std::printf("%s 5 X12 sun ray through cloth at the trace's limit: values without and with its own shadow %s; the stop within 1 cm of TMax %s\n",
                   (holds && at_limit > 0) ? "PASS" : "FAIL", holds ? "hold" : "FAIL", (at_limit > 0) ? "met" : "NOT met (no case)");
       if (!holds || at_limit == 0) ++failures;
+    }
+    // SC1.
+    {
+      constexpr uint32_t COLUMNS = 16;  // a strip of ground for each row of the table
+      constexpr uint32_t ROWS = 16;
+      constexpr uint32_t SUN_SHADOWS = 1u;
+      constexpr uint32_t CLOTH_LIGHT = 16u;
+      constexpr uint32_t SHEETS_MET = 1u << 25;
+      constexpr uint32_t PART_SUN = 1u << 30;
+      constexpr uint32_t RECORD_MASKED = 1u;
+      constexpr uint32_t RECORD_THIN = 2u;
+      constexpr uint32_t RECORD_LEAF = 16u;
+      constexpr uint32_t RECORD_THIN_TWICE = 16384u;
+      enum Kind : uint8_t { SOLID, SHEET, SHEET_TWICE, LEAF, LEAF_HOLE, KINDS };
+      struct Hung {
+        Kind kind;
+        double height;  // metres over the ground
+      };
+      struct Strip {
+        const char* name;
+        std::vector<Hung> hung;
+        double light;          // what arrives
+        double blocker = 0.0;  // the height of the lowest thing met; 0: none
+      };
+      const std::vector<Strip> strips = {
+          {"nothing", {}, 1.0},
+          {"one sheet", {{SHEET, 1.0}}, 0.35, 1.0},
+          {"one sheet, each side its own triangles", {{SHEET_TWICE, 1.0}, {SHEET_TWICE, 1.01}}, 0.35, 1.0},
+          {"two sheets 5 cm apart", {{SHEET, 1.0}, {SHEET, 1.05}}, 0.1225, 1.0},
+          {"four sheets", {{SHEET, 1.0}, {SHEET, 1.05}, {SHEET, 1.10}, {SHEET, 1.15}}, 0.01500625, 1.0},
+          {"five sheets", {{SHEET, 1.0}, {SHEET, 1.05}, {SHEET, 1.10}, {SHEET, 1.15}, {SHEET, 1.20}}, 0.0, 1.0},
+          {"a sheet over a solid", {{SOLID, 1.0}, {SHEET, 2.0}}, 0.0, 1.0},
+          {"a solid over a sheet", {{SHEET, 1.0}, {SOLID, 2.0}}, 0.0, 1.0},
+          {"a leaf", {{LEAF, 1.0}}, 0.0, 1.0},
+          {"a leaf's hole over a sheet", {{SHEET, 1.0}, {LEAF_HOLE, 2.0}}, 0.35, 1.0},
+      };
+      const auto across = static_cast<uint32_t>(strips.size()) * COLUMNS;
+      std::vector<std::array<float, 4>> strip_positions(size_t{across} * ROWS);
+      for (uint32_t y = 0; y < ROWS; ++y) {
+        for (uint32_t x = 0; x < across; ++x) {
+          strip_positions[size_t{y} * across + x] = {(x - (across - 1) * 0.5f) * STEP, 0.f, (y - (ROWS - 1) * 0.5f) * STEP, 10.f};
+        }
+      }
+      std::vector<Shape> shapes(KINDS);
+      for (Shape& shape : shapes) {
+        quad(&shape.triangles, {0.0, -100.0, 0.0}, {0.5, 0.0, 0.0}, {0.0, 0.0, 0.5});  // no shape without a triangle
+        shape.flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+      }
+      shapes[SOLID].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+      for (size_t strip = 0; strip < strips.size(); ++strip) {
+        const double middle = ((strip + 0.5) * COLUMNS - across * 0.5) * STEP;
+        for (const auto& [kind, height] : strips[strip].hung) {
+          quad(&shapes[kind].triangles, {middle, height, 0.0}, {COLUMNS * 0.5 * STEP, 0.0, 0.0}, {0.0, 0.0, ROWS * STEP});
+        }
+      }
+      const Scene strip_scene = build_shapes(shapes);
+      shapes[SHEET].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+      shapes[SHEET_TWICE].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+      const Scene opaque_scene = build_shapes(shapes);
+      // No atlas is bound: every alpha is 0, so a cut-off of 0 passes and one of 2 never does.
+      const std::array<std::array<uint32_t, 4>, KINDS> strip_records = {{{0u, 0u, 0u, 0u},
+                                                                         {0u, 0u, RECORD_THIN << 16, 0u},
+                                                                         {0u, 0u, (RECORD_THIN | RECORD_THIN_TWICE) << 16, 0u},
+                                                                         {0u, 0u, (RECORD_MASKED | RECORD_LEAF) << 16, std::bit_cast<uint32_t>(0.f)},
+                                                                         {0u, 0u, (RECORD_MASKED | RECORD_LEAF) << 16, std::bit_cast<uint32_t>(2.f)}}};
+      std::vector<std::array<float, 4>> overhead_sun(16, {0.f, 0.f, 0.f, 0.f});
+      overhead_sun[0] = {0.f, 1.f, 0.f, 1.f};
+      overhead_sun[1] = {0.f, 10.f, 0.f, 1.f};
+      ComPtr<ID3D12Resource> records_buffer = upload(strip_records.data(), sizeof(strip_records));
+      ComPtr<ID3D12Resource> strip_positions_texture = texture(across, ROWS, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> overhead_sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> strip_rays_texture = texture(across, ROWS, DXGI_FORMAT_R32G32_FLOAT);
+      ComPtr<ID3D12Resource> strip_light_texture = texture(across, ROWS, DXGI_FORMAT_R16_UNORM);
+      fill(strip_positions_texture.Get(), strip_positions.data(), 16);
+      fill(overhead_sun_texture.Get(), overhead_sun.data(), 16);
+      CHECK(execute());
+      Pass trace;
+      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &trace));
+      constexpr float FOCAL = 2.f * 10.f / (ROWS * STEP);
+      const std::array<std::array<float, 4>, 4> down = {{{FOCAL * ROWS / across, 0.f, 0.f, 0.f}, {0.f, 0.f, FOCAL, 0.f}, {0.f, -1.f, 0.f, 9.f}, {0.f, -1.f, 0.f, 10.f}}};
+      // The strips whose ground does not show the table's row, and the largest error where it does. `through`: Coloured Shadows on
+      // (off, cloth blocks too); `soft`: sun_rays, the blocker's distance with it, else the light alone.
+      struct Table {
+        size_t wrong = 0;
+        double error = 0.0;
+      };
+      const auto table = [&](const Scene& scene, bool through, bool soft, bool print) {
+        bind_pass(&trace, {{"scene", scene.tlas.Get()},
+                           {"positions", strip_positions_texture.Get()},
+                           {"sun", overhead_sun_texture.Get()},
+                           {"records", records_buffer.Get()},
+                           {"visibility", strip_light_texture.Get()},
+                           {"sun_rays", strip_rays_texture.Get()}});
+        set_uint(&trace, "Settings", "frame", 1);
+        set_uint(&trace, "Settings", "flags", SUN_SHADOWS | SHEETS_MET | PART_SUN | (through ? CLOTH_LIGHT : 0u));
+        set_uint(&trace, "Settings", "width", across);
+        set_uint(&trace, "Settings", "height", ROWS);
+        set_float(&trace, "Settings", "sun_cone", soft ? 1.0e-3f : 0.f);
+        set_uint(&trace, "Settings", "shadow_rays", 1);
+        set_constant(&trace, "Paths", "view_projection", down.data(), sizeof(down));
+        Table result = {.wrong = strips.size()};
+        if (!dispatch(&trace, across, ROWS)) return result;
+        const std::vector<uint8_t> texels = read(soft ? strip_rays_texture.Get() : strip_light_texture.Get(), soft ? 8 : 2);
+        result.wrong = 0;
+        for (size_t strip = 0; strip < strips.size(); ++strip) {
+          const auto& [name, hung, light, blocker] = strips[strip];
+          const double expected = (through || hung.empty()) ? light : 0.0;
+          std::array<double, 2> lowest = {1.0e9, 1.0e9};
+          std::array<double, 2> highest = {-1.0, -1.0};
+          for (uint32_t y = 4; y + 4 < ROWS; ++y) {
+            for (uint32_t x = 4; x + 4 < COLUMNS; ++x) {
+              const size_t texel = size_t{y} * across + strip * COLUMNS + x;
+              std::array<float, 2> met = {};
+              if (soft) {
+                std::memcpy(met.data(), texels.data() + texel * 8, 8);
+              } else {
+                uint16_t stored = 0;
+                std::memcpy(&stored, texels.data() + texel * 2, 2);
+                met[0] = stored / 65535.f;
+              }
+              for (size_t part = 0; part < 2; ++part) {
+                lowest[part] = std::min<double>(lowest[part], met[part]);
+                highest[part] = std::max<double>(highest[part], met[part]);
+              }
+            }
+          }
+          const double error = std::max(std::abs(lowest[0] - expected), std::abs(highest[0] - expected));
+          const bool distance_right = !soft || ((blocker == 0.0) ? highest[1] == 0.0 : (lowest[1] > blocker - 0.1 && highest[1] <= blocker));
+          const bool right = error <= (soft ? 1.0e-6 : 1.0 / 65535.0) && distance_right;
+          if (right) {
+            result.error = std::max(result.error, error);
+          } else {
+            ++result.wrong;
+          }
+          if (print) {
+            std::printf("SC1 %-40s light %.6f to %.6f (%.6f), lowest thing met at %.4f to %.4f m (%.2f) %s\n", name, lowest[0], highest[0], expected, lowest[1],
+                        highest[1], blocker, right ? "ok" : "WRONG");
+          }
+        }
+        return result;
+      };
+      const Table soft = table(strip_scene, true, true, true);
+      const Table hard = table(strip_scene, true, false, false);
+      const Table blocked = table(strip_scene, false, true, false);
+      const Table control = table(opaque_scene, true, true, false);
+      const bool holds = soft.wrong == 0 && hard.wrong == 0 && blocked.wrong == 0;
+      std::printf("%s 5 SC1 cloth and leaves on the way to the sun: %zu soft, %zu hard, %zu with Coloured Shadows off of %zu rows wrong (largest error %.1e, %.1e); "
+                  "CONTROL cloth built opaque: %zu rows wrong (must be some)\n",
+                  (holds && control.wrong > 0) ? "PASS" : "FAIL", soft.wrong, hard.wrong, blocked.wrong, strips.size(), soft.error, hard.error, control.wrong);
+      if (!holds || control.wrong == 0) ++failures;
     }
   }
 
