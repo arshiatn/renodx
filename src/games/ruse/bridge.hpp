@@ -33,6 +33,7 @@
 #include "../twattila/camera_cut.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/frame_generation.hpp"
+#include "../twattila/frame_history.hpp"
 #include "../twattila/upscaler_feed.hpp"
 
 // R.U.S.E.'s D3D9 bridge (tools/nontw/ruse/plan.md 10b W2, W3, D2-D5): DLAA, FSR or XeSS (native) through the TW helper
@@ -41,7 +42,7 @@
 // D3D9 pass writes the scene as light, the INTZ depth and the camera's motion into them; the proxy copies them into the
 // helper's textures, the upscaler runs, and a second D3D9 pass writes the result back into the resolved target in the
 // game's encoding.
-// The scene draws (back-buffer-sized target, an INTZ depth) get the jitter in their camera registers c0-c3. Each side
+// The scene draws (a viewport of the render size, an INTZ depth) get the jitter in their camera registers c0-c3. Each side
 // waits for the other's writes on the CPU, or (the GPU Sync row) on the GPU through utils/gpu_fence's shared fences.
 // Frame generation (twattila/frame_generation.hpp, the helper presents): the final post's target (the back buffer's FP16
 // clone) copied before the first draw after it (the UI's) into a fifth shared texture, the HUD-less image the proxy draws
@@ -125,9 +126,14 @@ struct State {
   uint32_t changes_logged = 0;  // the result's comings and goings logged this start (a few: never a line a frame)
   uint32_t frame = 0;
   uint32_t depth_frame = UINT32_MAX;  // the frame whose main depth `depth` holds (Evaluate's prepare pass)
+  // The render size: the camera pass's viewport (addon.cpp), the back buffer's size over the game's own Render size
+  // reduction (Option.ini MainRTDivider); the back buffer's until that pass draws.
   UINT width = 0;
   UINT height = 0;
-  std::array<float, 2> jitter = {};  // pixels, x right, y down
+  UINT display_width = 0;  // the back buffer's
+  UINT display_height = 0;
+  uint32_t sizes_logged = 0;  // the render size's changes logged this start (a few: never a line a frame)
+  std::array<float, 2> jitter = {};  // render pixels, x right, y down
   uint32_t jittered_frame = UINT32_MAX;  // the last frame whose scene draws took `jitter` (OnDraw)
   std::array<float, 1024> vertex_constants = {};  // the game's VS c0-c255 as it set them
   std::array<float, 48> pixel_registers = {};  // the game's PS c0-c11 as last set
@@ -137,12 +143,16 @@ struct State {
   uint64_t render_target = 0;
   uint64_t depth_stencil = 0;
   uint64_t scene_depth = 0;  // the INTZ depth the last scene draw used
-  // The final post's depth (the back buffer's, INTZ too: back-buffer-sized), never a scene depth: the water simulation
-  // draws with it into the frame-sized pre-pass target at the frame's start (B0 trace).
+  // The final post's depth (the back buffer's, INTZ too), never a scene depth: the water simulation draws with it into
+  // the frame-sized pre-pass target at the frame's start (B0 trace).
   uint64_t post_depth = 0;
   uint64_t pixel_texture_0 = 0;  // the pixel shader's s0 as last bound
-  bool render_target_is_frame_sized = false;
-  bool viewport_is_frame_sized = false;  // the viewport covers a frame-sized target (D3D9 sets it with the target)
+  // The game pools its surfaces: one large enough for the sprite atlas (2048 x 2048) and the main pass serves both, the
+  // pre-pass and the bloom. The viewport tells the passes apart, not the target's size.
+  D3DSURFACE_DESC render_target_desc = {};
+  bool render_target_is_frame_sized = false;  // the target is exactly the render size
+  std::array<float, 4> viewport = {};         // x, y, width, height
+  bool viewport_is_frame_sized = false;       // the viewport is the render size, at the target's top left
   std::unordered_set<uint64_t> intz_depths;
   reshade::api::device* host_device = nullptr;  // the game's D3D9 device (its INTZ depths' maker)
   SharedTexture color;
@@ -176,15 +186,6 @@ inline void StampPass(IDirect3DDevice9* host, PassBound bound) {
   if (SUCCEEDED(host->CreateQuery(D3DQUERYTYPE_TIMESTAMP, timing.stamps[bound].GetAddressOf()))) {
     timing.stamps[bound]->Issue(D3DISSUE_END);
   }
-}
-
-inline float Halton(uint32_t index, uint32_t base) {
-  float result = 0.f;
-  float fraction = 1.f / static_cast<float>(base);
-  for (uint32_t i = index; i > 0; i /= base, fraction /= static_cast<float>(base)) {
-    result += fraction * static_cast<float>(i % base);
-  }
-  return result;
 }
 
 // D3D9Ex makes the shared texture and the proxy opens it (a render target and shader resource there): one the proxy
@@ -625,13 +626,44 @@ inline void OnDestroyDepthView(reshade::api::device*, reshade::api::resource_vie
   }
 }
 
-// The main pass's and the ground pre-pass's draws: over all of a back-buffer-sized target with an INTZ depth, before the
-// bloom; none with the game's MSAA on (the pre-pass alone would be jittered and read). With it off the sprite atlas (172
-// draws in a 2048 x 2048 viewport) and the bloom's first pass (1920 x 1080) draw into the pre-pass's target with the
-// scene's depth (run_rn2_rt_084045's frame trace): their viewports leave them out.
+// The main pass's and the ground pre-pass's draws: a viewport of the render size with an INTZ depth, before the bloom;
+// none with the game's MSAA on (the pre-pass alone would be jittered and read). With it off the sprite atlas (172
+// draws in a 2048 x 2048 viewport) and the bloom's first pass (half the render size) draw into the pre-pass's target with
+// the scene's depth (run_rn2_rt_084045's frame trace): their viewports leave them out. The target may be larger than the
+// render size (the pool's 2048 x 2048 one at 1920 x 1080).
 inline bool IsSceneDraw() {
-  return state.game_samples == 0 && state.render_target_is_frame_sized && state.viewport_is_frame_sized && !state.scene_closed
-         && state.depth_stencil != state.post_depth && state.intz_depths.contains(state.depth_stencil);
+  return state.game_samples == 0 && state.viewport_is_frame_sized && !state.scene_closed && state.depth_stencil != state.post_depth
+         && state.intz_depths.contains(state.depth_stencil);
+}
+
+// The targets the game bound.
+inline void NoteTargets(uint64_t render_target, uint64_t depth_stencil) {
+  state.depth_stencil = depth_stencil;
+  state.render_target = render_target;
+  state.render_target_desc = {};
+  if (render_target != 0u) {
+    reinterpret_cast<IDirect3DSurface9*>(render_target)->GetDesc(&state.render_target_desc);
+  }
+  state.render_target_is_frame_sized = state.render_target_desc.Width == state.width && state.render_target_desc.Height == state.height;
+}
+
+// The viewport it set (D3D9 sets one with the target too). The game's MSAA (Option.ini MainRTAA above 1x) is told here, by
+// the main pass's target: a multisampled depth of the pool's 2048 x 2048 may be the shadow map's.
+inline void NoteViewport(float x, float y, float width, float height) {
+  state.viewport = {x, y, width, height};
+  state.viewport_is_frame_sized = state.viewport == std::array<float, 4>{0.f, 0.f, static_cast<float>(state.width), static_cast<float>(state.height)};
+  if (!state.viewport_is_frame_sized || state.scene_closed || state.game_samples != 0
+      || state.render_target_desc.MultiSampleType <= D3DMULTISAMPLE_NONMASKABLE) {
+    return;
+  }
+  state.game_samples = static_cast<uint32_t>(state.render_target_desc.MultiSampleType);
+  state.scene_depth = 0;  // the pre-pass's, drawn before
+  reshade::log::message(reshade::log::level::warning,
+                        std::format("[R.U.S.E.] The game's anti-aliasing is on ({} samples): Anti-Aliasing, the rays and the ground rows are off "
+                                    "until a restart{}",
+                                    state.game_samples,
+                                    (state.enabled ? " (Option.ini MainRTAA is set to 1x for it)" : "; set the in-game anti-aliasing to 1x"))
+                            .c_str());
 }
 
 // This frame's jitter as its scene draws took it (OnDraw: none before the anti-aliasing's first result or after a reset):
@@ -737,6 +769,28 @@ inline void Release() {
   state.pixel_texture_0 = 0;
   state.scene_depth = 0;
   state.depth_frame = UINT32_MAX;
+}
+
+// The scene's size changed (the game's swap chain, or its Render size reduction, which its menu changes in a battle):
+// everything of ours at the old one goes. Inside a frame its draws until now took no jitter at the new size: none for the
+// frame's upscaler and rays either. ray_tracing.hpp's ReleaseHost goes with it (addon.cpp's caller).
+inline void SetRenderSize(IDirect3DDevice9* host, UINT width, UINT height) {
+  if (width == state.width && height == state.height) return;
+  BiasSamplers(host, false);
+  if (state.width != 0 && state.sizes_logged < 8) {
+    ++state.sizes_logged;
+    reshade::log::message(reshade::log::level::info,
+                          std::format("[R.U.S.E.] Render size {}x{} -> {}x{} (display {}x{}){}", state.width, state.height, width, height,
+                                      state.display_width, state.display_height,
+                                      (state.sizes_logged == 8 ? " (no more of these lines this start)" : ""))
+                              .c_str());
+  }
+  Release();
+  state.width = width;
+  state.height = height;
+  state.jitter = {};
+  state.render_target_is_frame_sized = state.render_target_desc.Width == width && state.render_target_desc.Height == height;
+  state.viewport_is_frame_sized = state.viewport == std::array<float, 4>{0.f, 0.f, static_cast<float>(width), static_cast<float>(height)};
 }
 
 // The game's D3D9 device (its INTZ depths with it) or the proxy's D3D11 device going (no other device: overlays and
@@ -857,8 +911,13 @@ inline void OnPresent(IDirect3DDevice9* host) {
     }
   }
   // After a reset the next frame draws unjittered (OnDraw): Evaluate, the rays and the motion take 0 then.
-  state.jitter = (state.reset ? std::array<float, 2>{}
-                              : std::array<float, 2>{Halton((state.frame % 8) + 1, 2) - 0.5f, Halton((state.frame % 8) + 1, 3) - 0.5f});
+  state.jitter = {};
+  if (!state.reset) {
+    using twattila::frame_history::Halton;
+    const uint32_t phases = twattila::frame_history::JitterPhases({state.display_width, state.display_height}, {state.width, state.height}, false);
+    const uint32_t index = (state.frame % phases) + 1;
+    state.jitter = {Halton(index, 2) - 0.5f, Halton(index, 3) - 0.5f};
+  }
 }
 
 }  // namespace ruse::bridge

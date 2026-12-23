@@ -82,11 +82,9 @@ std::filesystem::path frame_trace_marker;
 
 // The whole-package round's first pieces (plan.md 10b W1, D1), restart rows for the test run: with Frame Trace on, every
 // resource the game makes goes to ReShade.log (pools, usages, formats, samples: the B0 trace saw none); Readable Scene
-// Depth makes the game's back-buffer-sized single-sample depth surfaces INTZ textures (ReShade's generic depth add-on does
+// Depth makes the game's single-sample depth surfaces wider than 512 INTZ textures (ReShade's generic depth add-on does
 // the same on D3D9), the upscalers' and the ground shadows' depth.
 bool readable_depth_enabled = false;
-uint32_t back_buffer_width = 0;
-uint32_t back_buffer_height = 0;
 
 // Frame generation through the helper (bridge.hpp's HUD-less image, twattila/frame_generation.hpp) and Reflex on the
 // proxy's device (twattila/reflex.hpp): Attila's rows. The game's D3D9Ex queue one frame deep while either paces it.
@@ -126,20 +124,12 @@ void OnLogResource(reshade::api::device* device, const reshade::api::resource_de
 void OnBridgeBindTargets(reshade::api::command_list* cmd_list, uint32_t count, const reshade::api::resource_view* targets,
                          reshade::api::resource_view depth_stencil) {
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d9) return;
-  auto& bridge = ruse::bridge::state;
-  bridge.depth_stencil = depth_stencil.handle;
-  bridge.render_target = (count > 0) ? targets[0].handle : 0u;
-  D3DSURFACE_DESC desc = {};
-  bridge.render_target_is_frame_sized =
-      bridge.render_target != 0u && SUCCEEDED(reinterpret_cast<IDirect3DSurface9*>(bridge.render_target)->GetDesc(&desc))
-      && desc.Width == back_buffer_width && desc.Height == back_buffer_height;
+  ruse::bridge::NoteTargets((count > 0) ? targets[0].handle : 0u, depth_stencil.handle);
 }
 
 void OnBridgeBindViewports(reshade::api::command_list* cmd_list, uint32_t first, uint32_t count, const reshade::api::viewport* viewports) {
   if (first != 0 || count == 0 || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d9) return;
-  ruse::bridge::state.viewport_is_frame_sized = viewports[0].x == 0.f && viewports[0].y == 0.f
-                                                && viewports[0].width == static_cast<float>(back_buffer_width)
-                                                && viewports[0].height == static_cast<float>(back_buffer_height);
+  ruse::bridge::NoteViewport(viewports[0].x, viewports[0].y, viewports[0].width, viewports[0].height);
 }
 
 void OnBridgePushDescriptors(reshade::api::command_list*, reshade::api::shader_stage stages, reshade::api::pipeline_layout,
@@ -215,27 +205,31 @@ void OnDestroyGenerationDevice(reshade::api::device* device) {
   twattila::reflex::OnDestroyDevice(native);
 }
 
+// The scene's size from now on, and everything of ours made at the old one gone (made again at its next use). The patched
+// shaders' texel size too, in the frame's controls as well (latched before the camera pass).
+void ChangeRenderSize(IDirect3DDevice9* host, UINT width, UINT height) {
+  if (width == ruse::bridge::state.width && height == ruse::bridge::state.height) return;
+  ruse::ray_tracing::ReleaseHost();
+  ruse::bridge::SetRenderSize(host, width, height);
+  for (auto* injection : {&shader_injection, &frame_injection}) {
+    injection->rays_texel_x = 1.f / static_cast<float>(std::max(width, 1u));
+    injection->rays_texel_y = 1.f / static_cast<float>(std::max(height, 1u));
+    injection->rays_half_texel_x = 0.5f * injection->rays_texel_x;
+    injection->rays_half_texel_y = 0.5f * injection->rays_texel_y;
+  }
+}
+
 bool OnCreateDepthResource(reshade::api::device* device, reshade::api::resource_desc& desc, reshade::api::subresource_data*,
                            reshade::api::resource_usage) {
   if (device->get_api() != reshade::api::device_api::d3d9) return false;
   // Surfaces only: a D24 texture may be sampled as a hardware shadow map (PCF), which INTZ would break.
   if (desc.type != reshade::api::resource_type::surface || (desc.usage & reshade::api::resource_usage::depth_stencil) == 0) return false;
-  if (desc.texture.width != back_buffer_width || desc.texture.height != back_buffer_height) return false;
+  // Any size a main pass can have: the game draws at its own Render size reduction, into surfaces it shares between its
+  // passes (bridge.hpp). ReShade's rule [REF: ReShade examples/09-depth/generic_depth_addon.cpp on_create_resource].
+  if (desc.texture.width <= 512) return false;
   // The game's MSAA (Option.ini MainRTAA above 1x): its main pass's depth (B0 trace: one depth for the shadow-map, sprite
-  // and main passes) can't be read; the scene draws stay the game's (bridge.hpp IsSceneDraw) until a start without it.
-  if (desc.texture.samples > 1) {
-    if (ruse::bridge::state.game_samples == 0) {
-      reshade::log::message(
-          reshade::log::level::warning,
-          std::format("[R.U.S.E.] The game's anti-aliasing is on ({} samples): Anti-Aliasing, the rays and the ground rows are off "
-                      "until a restart{}",
-                      desc.texture.samples,
-                      (ruse::bridge::state.enabled ? " (Option.ini MainRTAA is set to 1x for it)" : "; set the in-game anti-aliasing to 1x"))
-              .c_str());
-    }
-    ruse::bridge::state.game_samples = desc.texture.samples;
-    return false;
-  }
+  // and main passes) can't be read; the scene draws stay the game's (bridge.hpp NoteViewport) until a start without it.
+  if (desc.texture.samples > 1) return false;
   if (desc.texture.format != reshade::api::format::d24_unorm_s8_uint && desc.texture.format != reshade::api::format::d24_unorm_x8_uint) {
     return false;
   }
@@ -1978,13 +1972,19 @@ void ConfigureAddon() {
     ruse::bridge::state.reflections = ruse::ray_tracing::state.traced_reflections;
   }
   if (ruse::bridge::state.enabled || ruse::replay::state.enabled || ruse::ray_tracing::state.vbao) {
-    // The camera pass: its matrices (c0-c8) as it drew (the bridge's motion, the replay's placements).
+    // The camera pass, the ground pre-pass's last draw: its viewport is the size the game draws the scene at (its menu's
+    // Render size reduction), its matrices (c0-c8) as it drew (the bridge's motion, the replay's placements).
     custom_shaders[0x88292FC6] = {.crc32 = 0x88292FC6, .on_draw = [](reshade::api::command_list* cmd_list) {
-                                    ruse::bridge::StampPass(reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native()),
-                                                            ruse::bridge::CAMERA_PASS);
-                                    std::memcpy(ruse::bridge::state.camera.data(), ruse::bridge::state.pixel_registers.data(),
-                                                sizeof(ruse::bridge::state.camera));
-                                    ruse::bridge::state.camera_valid = true;
+                                    auto& bridge = ruse::bridge::state;
+                                    auto* host = reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native());
+                                    const auto [x, y, width, height] = bridge.viewport;
+                                    if (x == 0.f && y == 0.f && width > 512.f && width <= static_cast<float>(bridge.display_width)
+                                        && height <= static_cast<float>(bridge.display_height)) {
+                                      ChangeRenderSize(host, static_cast<UINT>(width), static_cast<UINT>(height));
+                                    }
+                                    ruse::bridge::StampPass(host, ruse::bridge::CAMERA_PASS);
+                                    std::memcpy(bridge.camera.data(), bridge.pixel_registers.data(), sizeof(bridge.camera));
+                                    bridge.camera_valid = true;
                                     ruse::ray_tracing::OnCameraPass();
                                     return true;
                                   }};
@@ -2166,14 +2166,11 @@ void ConfigureAddon() {
 // The game's DX9 swap chain, before the swapchain mod's create_swapchain (registered after this) and its DX11 proxy.
 bool OnCreateSwapchain(reshade::api::device_api api, reshade::api::swapchain_desc& desc, void* hwnd) {
   if (api != reshade::api::device_api::d3d9) return false;
-  back_buffer_width = desc.back_buffer.texture.width;
-  back_buffer_height = desc.back_buffer.texture.height;
-  ruse::bridge::state.width = back_buffer_width;
-  ruse::bridge::state.height = back_buffer_height;
-  shader_injection.rays_texel_x = 1.f / static_cast<float>(std::max(back_buffer_width, 1u));
-  shader_injection.rays_texel_y = 1.f / static_cast<float>(std::max(back_buffer_height, 1u));
-  shader_injection.rays_half_texel_x = 0.5f * shader_injection.rays_texel_x;
-  shader_injection.rays_half_texel_y = 0.5f * shader_injection.rays_texel_y;
+  ruse::bridge::state.display_width = desc.back_buffer.texture.width;
+  ruse::bridge::state.display_height = desc.back_buffer.texture.height;
+  // The whole back buffer until the camera pass tells the game's own size. No device yet, and none biased: the last swap
+  // chain's end put the samplers back (OnDestroyGameSwapchain).
+  ChangeRenderSize(nullptr, desc.back_buffer.texture.width, desc.back_buffer.texture.height);
   twattila::output_encoding::Decide(static_cast<HWND>(hwnd));
   // Graphics 2 of 2 and the game's anti-aliasing under ours at each start, for the next one (the game read Option.ini
   // before making its device).
