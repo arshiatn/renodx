@@ -48,7 +48,7 @@ static const uint IDENTITY_TIER = 256u;    // both bounds under 4.8e-4 (what the
 static const uint IDENTITY_COLOUR = 512u;  // the primary's base colour is under 0.99 in a channel
 static const uint IDENTITY_POINT = 1024u;  // over R-1947's version 2.1, whose scales know the points alone (printed only)
 
-// IdentityErrorScale at a surface point: a 2 mm ray finds its triangle, whose corners are read here (HitNormal's slot).
+// IdentityErrorScale at a surface point: a 2 mm ray finds its triangle, whose corners are read here.
 float ErrorScaleAt(float3 position, float3 normal) {
   RayDesc ray;
   ray.Origin = position + normal * 0.001f;
@@ -57,9 +57,11 @@ float ErrorScaleAt(float3 position, float3 normal) {
   ray.TMax = 0.002f;
   TRACE_SURFACE(query, ray)
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return IdentityExtent(position);
-  const uint corners = (records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].y + query.CommittedPrimitiveIndex()) * 36u;
-  return IdentityErrorScale(position, asfloat(position_pool.Load3(corners)), asfloat(position_pool.Load3(corners + 12u)),
-                            asfloat(position_pool.Load3(corners + 24u)), (float3x3)query.CommittedObjectToWorld3x4());
+  float3 v0;
+  float3 v1;
+  float3 v2;
+  TriangleCorners(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(), v0, v1, v2);
+  return IdentityErrorScale(position, v0, v1, v2, (float3x3)query.CommittedObjectToWorld3x4());
 }
 
 [numthreads(8, 8, 1)]

@@ -60,10 +60,10 @@ void main(uint thread : SV_DispatchThreadID) {
   float area;
   uint kept_record;
   const bool there = BodyPlace(hit, met.turned != (unit_fault == 2u), position, normal, area, kept_record);
-  const uint at = (records[record].y + face) * 36u;
-  const float3 v0 = asfloat(position_pool.Load3(at));
-  const float3 v1 = asfloat(position_pool.Load3(at + 12u));
-  const float3 v2 = asfloat(position_pool.Load3(at + 24u));
+  float3 v0;
+  float3 v1;
+  float3 v2;
+  TriangleCorners(record, face, v0, v1, v2);
   const float longest = max(length(mul((float3x3)to_world, v1 - v0)), max(length(mul((float3x3)to_world, v2 - v1)), length(mul((float3x3)to_world, v0 - v2))));
   const float3 place = GlobalPlace(met.position);
   const float largest = max(abs(place.x), max(abs(place.y), abs(place.z)));

@@ -5,9 +5,9 @@
 
 // The Total War ray tracing's compact draws (bridge v16, dlaa_helper/rt_d3d12.hpp): the addon streamed each draw's
 // vertices once, in its cluster set's order (a block per instance). A group per cluster of a draw's instance: its first
-// thread writes the cluster's arguments (RTX Mega Geometry; geometry index: the cluster's) and its record, a thread per
-// triangle its normal and a leaf's UVs (rt_scene_data.hlsli). The first `templated_clusters` clusters (draws' whose set
-// has templates) are instantiated from their template with their vertices in the vertex buffer (32 bytes of
+// thread writes the cluster's arguments (RTX Mega Geometry; geometry index: the cluster's), its record and the place of its
+// corners (rt_corner_places.h), a thread per triangle its normal and a leaf's UVs (rt_scene_data.hlsli). The first
+// `templated_clusters` clusters (draws' whose set has templates) are instantiated from their template with their vertices in the vertex buffer (32 bytes of
 // arguments each); the others are built from their triangles' 8-bit indices in the set's pool (64 bytes each, after
 // `built_arguments` bytes). A swaying placed draw's instance SwayTraced turns down (rt_sway.hlsli), grass's past
 // InViewRange, or a unit's (RT_UNIT, no rows: its block's first vertex) past Units Ray Tracing Range: its clusters'
@@ -139,12 +139,16 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     }
     records_written[first_record + cluster] = uint4(masked ? block.w + first_triangle * 3u : NO_UVS, block.z + first_triangle, kind.x,
                                                     masked ? asuint(((kind.z & CAPTURE_OWN_CUTOFF) != 0u) ? own_cutoff : LEAF_ALPHA_CUTOFF) : 0u);
+#if defined(MUTANT_PLACE_OF_SET)
+    position_pool_written.Store2(CORNER_PLACES_OFFSET + (first_record + cluster) * 8u, uint2(first_vertex, corners - desc.z * 3u));  // tests only
+#else
+    position_pool_written.Store2(CORNER_PLACES_OFFSET + (first_record + cluster) * 8u, uint2(first_vertex, corners));
+#endif
   }
   const bool written = !left_out || instance == 0u;
   // The whole group's at once, before its barrier: by its rows, which this pass never writes. A unit's is by its block's first
   // vertex, which another group may be emptying (StoreEmpty): a thread's own load, so its threads go on.
   if (rows != NO_ROWS && !written) return;
-  staged_slots[thread.x] = NO_SLOT;
   uint3 vertex = 0u;
   bool left_out_triangle = false;
   if (written && thread.x < desc.w) {
@@ -156,14 +160,10 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     const uint triangle_index = first_triangle + thread.x;
     vertex = first_vertex + uint3(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu);
     left_out_triangle = WriteTriangle(thread.x, vertex, (kind.z & CAPTURE_TERRAIN) == 0u, kind.y, block.z + triangle_index,
-                                      masked ? block.w + triangle_index * 3u : NO_UVS, true);
+                                      masked ? block.w + triangle_index * 3u : NO_UVS, false);
   }
-  AllMemoryBarrierWithGroupSync();  // the staged words and the vertices (StoreEmpty)
+  AllMemoryBarrierWithGroupSync();  // the vertices (StoreEmpty)
   if (left_out_triangle) {
     StoreEmpty(vertex, emptied);
-  }
-  // Without the first triangle's none has any: the cluster its first thread marked left out.
-  if (staged_slots[0] != NO_SLOT) {
-    StorePositions(thread.x);
   }
 }
