@@ -8,6 +8,12 @@
 // [NV / DXR: DirectX-Specs Raytracing.md "Inactive primitives and instances"; rt_place's own clear does the same] and gone from
 // the tree; with mask 0 it would stay there and still cost every ray time. Into a list of its own: rt_place reads the last
 // dispatch's list for the instances it keeps, so the placed ones stay those of a run without the tool.
+// [NV: RTXPT takes instances out in one such pass between placing and build, one thread an instance, by the box against the view's
+// sides and by the distance (Rtxpt/Shaders/TLASCull.hlsl:55-108, Sample.cpp:1876-1937), and never for its reference picture
+// (Sample.cpp:1888-1891): so here only where a test asks for it. OURS, both for what the tool is for (what leaving them out saves,
+// R-893 (c)): address 0 where RTXPT writes mask 0 (:88-90); `far` by the place where RTXPT takes the box's nearest point (:73-75),
+// for a tree's trunk, leaves and swaying copy share their place and not their box, so a tree goes whole. `outside` goes by the box
+// as RTXPT's, with Remix's test: also what lies past the far plane.]
 // Modes: DROP_CLEAR (the counts, the table), DROP_TREES (with DROP_FAR: the places of the leaf meshes left out), DROP_WRITE,
 // DROP_BOXES (with DROP_OUTSIDE, when the meshes changed: their boxes).
 // Build (build.ps1, recorder builds): dxc -T cs_6_5 -Fh rt_drop.h -Vn RT_DROP.
@@ -56,7 +62,7 @@ static const uint COUNT_BEFORE = 0u;
 static const uint COUNT_AFTER = 4u;
 static const uint COUNT_KINDS = 8u;
 static const uint TABLE = 64u;
-static const uint TABLE_ENTRIES = 1u << 20u;  // rt_d3d12.hpp SceneDrop::CLEARED_BYTES: twice MAX_INSTANCES
+static const uint TABLE_ENTRIES = 1u << 20u;  // rt_d3d12.hpp SceneDrop::CLEARED_BYTES
 static const uint BOXES = TABLE + TABLE_ENTRIES * 4u;
 static const uint SOLID_INSTANCE = 0x01u;      // rt_place's instance masks
 static const uint LEAF_INSTANCE = 0x04u;
@@ -91,7 +97,7 @@ bool InTable(uint key) {
 
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-  const uint index = id.x;  // MAX_INSTANCES and the table: under D3D12's 65535 groups
+  const uint index = id.x + id.y * (65535u * 64u);  // rows of 65535 groups (D3D12's most along x)
   if ((mode & DROP_MODE) == DROP_CLEAR) {
     if (index < (TABLE + TABLE_ENTRIES * 4u) / 16u) state.Store4(index * 16u, uint4(0u, 0u, 0u, 0u));
     return;

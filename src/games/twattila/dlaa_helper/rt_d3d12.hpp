@@ -2203,7 +2203,7 @@ class RtScene12 {
           known = false;
         }
       }
-      // Its room for the most instances at once: made here, so no request of a timed run makes any.
+      // Its room for MAX_INSTANCES, made here: a timed run's requests make none, unless rt_place's room has grown past that.
       drop_.on = known && MakePso(RT_DROP, sizeof(RT_DROP), &drop_.pipeline) && MakePso(RT_COMPACT_DROP, sizeof(RT_COMPACT_DROP), &drop_.compact_pipeline);
       if (drop_.on) {
         drop_.state = Buffer(SceneDrop::STATE_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -14677,6 +14677,11 @@ class RtScene12 {
       const auto to_build = Transition(written, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       list->ResourceBarrier(1, &to_build);
 #if defined(RENODX_RECORDER)
+      // Its list follows rt_place's room, which grows past MAX_INSTANCES in a big battle (PlacedRoom).
+      if (drop_.on && !GrowBuffer(std::addressof(drop_.instances), uint64_t{placed_capacity_} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC))) {
+        drop_.on = false;
+        drop_.refused = "no memory for its list of the scene's instances";
+      }
       if (drop_.on) {
         Mark(list, L"drop");
         list->SetPipelineState(drop_.pipeline.Get());
@@ -14708,7 +14713,9 @@ class RtScene12 {
           const std::array<uint32_t, 6> drop_dispatch = {mode | drop_.modes, place_end, instance_count, drop_.masks, std::bit_cast<uint32_t>(drop_.metres),
                                                          std::bit_cast<uint32_t>(drop_.outside)};
           list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(drop_dispatch.size()), drop_dispatch.data(), 0);
-          list->Dispatch((threads + 63) / 64, 1, 1);
+          // Rows of 65535 groups (rt_drop's index).
+          const uint32_t groups = (threads + 63) / 64;
+          list->Dispatch(std::min(groups, 65535u), (groups + 65534) / 65535, 1);
           list->ResourceBarrier(1, &uav_barrier);
         }
         const std::array<D3D12_RESOURCE_BARRIER, 2> dropped = {
@@ -17674,7 +17681,7 @@ class RtScene12 {
   // The drop tool (RENODX_TW_REF_DROP; rt_drop.cs_6_5.hlsl; R-2509, R-893 (c)): chosen instances left out of the scene for every
   // pass, the reference's and the player's alike. A list joined by +:
   // - mask:<hex>: the instances with one of these mask bits (rt_scene.hlsli), the CPU's own too (0x10: the swaying grass, one instance);
-  // - box:<x0>,<y0>,<z0>,<x1>,<y1>,<z1>: the placed meshes whose place is in that box;
+  // - box:<x0>,<y0>,<z0>,<x1>,<y1>,<z1>: the placed meshes whose place is in that box (box and outside: their swaying copies stay);
   // - outside:<c>: the placed meshes whose own box lies wholly outside |ndc| <= c (rt_kept_view.hlsli, RTX Remix's test; 1: the view);
   // - far:<metres>: the placed leaves and grass that far from the camera (their place's distance, never the depth along the view), each
   //   tree's solids at its leaves' place, their swaying copies (rt_compact's SCENE_DROP; a cluster BLAS keeps its first cluster,
