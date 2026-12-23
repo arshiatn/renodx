@@ -234,6 +234,9 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sa
 // discrepancy, Rtxpt\Shaders\PathTracer\Utils\StatelessSampleGenerators.hlsli:79, :92, :105]; the first hash Pcg4d, every
 // helper pass's (rt_scene.hlsli Random), the draws RTXDI's own [NV: RTXDI-Library Utils\RandomSamplerState.hlsli:77, :85].
 RTXDI_RandomSamplerState RabSampler(uint4 lanes) {
+#if defined(NOISE_SEED_TERM)
+  lanes.w ^= noise_seed * 0x9E3779B9u;  // a harness seed (lab builds; 0: the game's numbers), rt_scene.hlsli noise_seed
+#endif
   return RTXDI_CreateRandomSamplerFromDirectSeed(Pcg4d(lanes).y, 0u);
 }
 

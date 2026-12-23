@@ -256,6 +256,9 @@ RTXDI_RuntimeParameters GiRuntimeParameters() {
 
 // One seed rule for every helper pass (rt_rtxdi_bridge.hlsli RabSampler's).
 RTXDI_RandomSamplerState GiSampler(uint2 texel, uint dimension) {
+#if defined(NOISE_SEED_TERM)
+  dimension ^= noise_seed * 0x9E3779B9u;  // a harness seed (lab builds)
+#endif
   return RTXDI_CreateRandomSamplerFromDirectSeed(Pcg4d(uint4(texel, frame, dimension)).y, 0u);
 }
 

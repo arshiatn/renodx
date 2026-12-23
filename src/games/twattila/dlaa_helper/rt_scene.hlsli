@@ -1191,6 +1191,9 @@ static const uint LIGHT_POINT_KIND_SHIFT = 128u << 12;
 // A number in [0, 1) of lanes (x, y, frame, dimension): pcg4d's lane .y (the reference's RefRandom reads lane .x, a
 // stream of its own).
 float Random(uint4 lanes) {
+#if defined(NOISE_SEED_TERM)
+  lanes.w ^= noise_seed * 0x9E3779B9u;  // a harness seed (lab builds; 0: the game's numbers)
+#endif
   return (float)(Pcg4d(lanes).y >> 8) * (1.f / 16777216.f);
 }
 
