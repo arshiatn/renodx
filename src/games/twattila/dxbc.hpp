@@ -252,6 +252,7 @@ struct Reflection {
   // D3D_SHADER_INPUT_TYPE, D3D_SHADER_VARIABLE_FLAGS.
   static constexpr uint32_t KIND_CONSTANT_BUFFER = 0;
   static constexpr uint32_t KIND_TEXTURE = 2;
+  static constexpr uint32_t KIND_SAMPLER = 3;
   static constexpr uint32_t VARIABLE_USED = 2;
 
   struct Binding {

@@ -15,12 +15,14 @@
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include <include/reshade.hpp>
 
 #include "../../utils/log.hpp"
 #include "../../utils/pipeline.hpp"
 #include "./dxbc.hpp"
+#include "./rt_material_form_table.hpp"
 #include "./rt_material_inputs.hpp"
 #include "./rt_material_writers.hpp"
 
@@ -243,6 +245,16 @@ constexpr auto CONSTANT_NAMES = std::to_array<ConstantName>({
 });
 
 constexpr uint8_t NO_SLOT = 0xFF;
+constexpr uint8_t NO_PLACE = 0xFF;
+
+// A draw's constants on their way to a hit (rt_surface_constants): the registers of its pixel shader's buffers that hold them.
+constexpr size_t MAX_CONSTANT_RANGES = 8;
+constexpr uint32_t MAX_CONSTANT_REGISTERS = 32;
+struct ConstantRange {
+  uint8_t slot = 0;
+  uint16_t first = 0;  // register of 16 bytes
+  uint16_t count = 0;
+};
 
 // A constant's register slot and byte offset.
 struct Place {
@@ -250,11 +262,20 @@ struct Place {
   uint16_t offset = 0;
 };
 
-// Where a pixel shader binds its material: a shader resource slot a role, a place a constant it reads (NO_SLOT: none).
+// Where a pixel shader binds its material: a shader resource slot a role with the slot of the sampler it is read with, a place a
+// constant it reads (NO_SLOT: none).
 struct Map {
   Family family = {};
   std::array<uint8_t, ROLE_COUNT> textures = {};
+  std::array<uint8_t, ROLE_COUNT> samplers = {};  // NO_SLOT: D3D11's default sampler
   std::array<Place, CONSTANT_COUNT> constants = {};
+  uint32_t form = MATERIAL_KIND_FLOOR;
+  // The draw's own constants (before Constant::TIME): their registers, and where each constant's first float is among them
+  // (NO_PLACE: it reads none). None for MATERIAL_KIND_FLOOR.
+  std::array<ConstantRange, MAX_CONSTANT_RANGES> ranges = {};
+  uint32_t range_count = 0;
+  uint32_t registers = 0;
+  std::array<uint8_t, CONSTANT_COUNT> places = {};
 
   [[nodiscard]] uint8_t Slot(Role role) const { return textures[static_cast<size_t>(role)]; }
 };
@@ -265,14 +286,29 @@ inline std::optional<Family> FamilyOf(uint32_t shader_hash) {
   return writer->family;
 }
 
-inline Map ReadMap(const dxbc::Reflection& reflection, Family family) {
-  Map map = {.family = family};
+inline uint32_t FormOf(uint32_t shader_hash) {
+  const auto writer = std::ranges::lower_bound(WRITER_FORMS, shader_hash, {}, &WriterForm::hash);
+  return (writer != WRITER_FORMS.end() && writer->hash == shader_hash) ? writer->form : MATERIAL_KIND_FLOOR;
+}
+
+inline Map ReadMap(const dxbc::Reflection& reflection, Family family, uint32_t form = MATERIAL_KIND_FLOOR) {
+  Map map = {.family = family, .form = form};
   map.textures.fill(NO_SLOT);
+  map.samplers.fill(NO_SLOT);
+  map.places.fill(NO_PLACE);
   for (const auto& [name, role] : ROLE_NAMES) {
     if (const auto* binding = reflection.FindBinding(name, dxbc::Reflection::KIND_TEXTURE); binding != nullptr) {
       map.textures[static_cast<size_t>(role)] = static_cast<uint8_t>(binding->slot);
+      // The two arrays have no sampler of their name: the game reads them with the single decal's.
+      const std::string_view sampler_name = (role == Role::DECAL_DIFFUSE_ARRAY)  ? "s_decal_diffuse"
+                                            : (role == Role::DECAL_NORMAL_ARRAY) ? "s_decal_normal"
+                                                                                 : name;
+      if (const auto* sampler = reflection.FindBinding(sampler_name, dxbc::Reflection::KIND_SAMPLER); sampler != nullptr) {
+        map.samplers[static_cast<size_t>(role)] = static_cast<uint8_t>(sampler->slot);
+      }
     }
   }
+  std::vector<ConstantRange> ranges;
   for (const auto& [buffer, name, constant] : CONSTANT_NAMES) {
     const auto* binding = reflection.FindBinding(buffer, dxbc::Reflection::KIND_CONSTANT_BUFFER);
     if (binding == nullptr) continue;
@@ -282,6 +318,44 @@ inline Map ReadMap(const dxbc::Reflection& reflection, Family family) {
     if (variable == reflection.variables.end()) continue;
     map.constants[static_cast<size_t>(constant)] = {.slot = static_cast<uint8_t>(binding->slot),
                                                     .offset = static_cast<uint16_t>(name.empty() ? 0 : variable->offset)};
+    const bool of_draw = constant < Constant::TERRAIN_VERTEX_HEIGHT_BUFFER;
+    if ((form & MATERIAL_KIND) == MATERIAL_KIND_FLOOR || !of_draw) continue;
+    uint32_t end = variable->offset + variable->size;
+    if (name.empty()) {
+      for (const auto& other : reflection.variables) {
+        if (other.used && reflection.buffers[other.buffer].name == buffer) end = std::max(end, other.offset + other.size);
+      }
+    }
+    const uint32_t first = map.constants[static_cast<size_t>(constant)].offset / 16u;
+    ranges.push_back({.slot = static_cast<uint8_t>(binding->slot), .first = static_cast<uint16_t>(first), .count = static_cast<uint16_t>(((end + 15u) / 16u) - first)});
+  }
+  std::ranges::sort(ranges, {}, [](const ConstantRange& range) { return std::pair(range.slot, range.first); });
+  std::vector<ConstantRange> merged;
+  for (const ConstantRange& range : ranges) {
+    if (!merged.empty() && merged.back().slot == range.slot && range.first <= merged.back().first + merged.back().count) {
+      merged.back().count = static_cast<uint16_t>(std::max(merged.back().first + merged.back().count, range.first + range.count) - merged.back().first);
+    } else {
+      merged.push_back(range);
+    }
+  }
+  uint32_t registers = 0;
+  for (const ConstantRange& range : merged) registers += range.count;
+  if (merged.size() > MAX_CONSTANT_RANGES || registers > MAX_CONSTANT_REGISTERS) {
+    map.form = MATERIAL_KIND_FLOOR;
+    return map;
+  }
+  std::ranges::copy(merged, map.ranges.begin());
+  map.range_count = static_cast<uint32_t>(merged.size());
+  map.registers = registers;
+  for (size_t constant = 0; constant < static_cast<size_t>(Constant::TERRAIN_VERTEX_HEIGHT_BUFFER); ++constant) {
+    const auto& [slot, offset] = map.constants[constant];
+    uint32_t before = 0;
+    for (const ConstantRange& range : merged) {
+      if (slot == range.slot && offset / 16u >= range.first && offset / 16u < uint32_t{range.first} + range.count) {
+        map.places[constant] = static_cast<uint8_t>(((before + (offset / 16u) - range.first) * 4u) + ((offset % 16u) / 4u));
+      }
+      before += range.count;
+    }
   }
   return map;
 }
@@ -290,12 +364,32 @@ namespace internal {
 
 static std::shared_mutex maps_mutex;
 static std::unordered_map<uint32_t, Map> maps;  // by the game's hash
+static std::unordered_map<uint32_t, Map> unlisted_maps;  // the same of shaders FamilyOf does not know
+// By an input layout's address, a bit a Layout: the mesh has that layout's packed vectors in the formats a hit keeps exactly.
+static std::unordered_map<const void*, uint32_t> exact_layouts;
 
 // A new pipeline (inside utils::pipeline's map lock). Its hash is the game's, also where the add-on patched the code before
 // D3D11 got it (the grass writer's fade): utils::pipeline keeps it, and a patch leaves the resource definitions as they are.
 inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t subobject_count,
                            const reshade::api::pipeline_subobject* subobjects) {
   if (info->device->get_api() != reshade::api::device_api::d3d11) return;
+  for (const auto& subobject : std::span(subobjects, subobject_count)) {
+    if (subobject.type != reshade::api::pipeline_subobject_type::input_layout) continue;
+    const std::span elements(static_cast<const reshade::api::input_element*>(subobject.data), subobject.count);
+    uint32_t exact = 0;
+    for (size_t layout = 0; layout < LAYOUT_COUNT; ++layout) {
+      const bool all = std::ranges::all_of(PACKED_INPUTS, [&](const PackedInput& packed) {
+        if (static_cast<size_t>(packed.layout) != layout) return true;
+        return std::ranges::any_of(elements, [&](const reshade::api::input_element& element) {
+          return element.semantic != nullptr && element.semantic == packed.semantic && element.semantic_index == packed.index
+                 && std::ranges::find(packed.formats, static_cast<uint32_t>(element.format)) != packed.formats.end();
+        });
+      });
+      exact |= (all ? 1u : 0u) << layout;
+    }
+    const std::unique_lock lock(maps_mutex);
+    exact_layouts.insert_or_assign(reinterpret_cast<const void*>(static_cast<uintptr_t>(info->pipeline.handle)), exact);
+  }
   for (const auto& details : info->shader_details) {
     if (details.stage != reshade::api::pipeline_stage::pixel_shader || details.subobject_index >= subobject_count) continue;
     const auto* desc = static_cast<const reshade::api::shader_desc*>(subobjects[details.subobject_index].data);
@@ -317,15 +411,36 @@ inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t
       }
       continue;
     }
-    if (const auto family = FamilyOf(details.shader_hash); family) {
-      const Map map = ReadMap(*reflection, *family);
-      const std::unique_lock lock(maps_mutex);
-      maps.insert_or_assign(details.shader_hash, map);
+    // A writer the list does not have (a newer mod's) keeps its colour map: Remix's legacy material [NV: dxvk-remix
+    // rtx_materials.h:609-640].
+    const auto family = FamilyOf(details.shader_hash);
+    if (!family && reflection->FindBinding("s_diffuse_map", dxbc::Reflection::KIND_TEXTURE) == nullptr) continue;
+    const uint32_t form = FormOf(details.shader_hash);
+    const Map map = ReadMap(*reflection, family.value_or(Family{}), form);
+    if (map.form != form) {
+      renodx::utils::log::w(std::format("[Total War] Hit materials: pixel shader 0x{:08X} spreads its constants over more than {} ranges or {} registers: the rays take its colour map alone.",
+                                        details.shader_hash, MAX_CONSTANT_RANGES, MAX_CONSTANT_REGISTERS));
     }
+    const std::unique_lock lock(maps_mutex);
+    (family ? maps : unlisted_maps).insert_or_assign(details.shader_hash, map);
   }
 }
 
 }  // namespace internal
+
+// Whether a mesh drawn with the game's input layout `bound` has the packed vectors of `layout` exactly.
+inline bool ExactInputs(const void* bound, Layout layout) {
+  const std::shared_lock lock(internal::maps_mutex);
+  const auto found = internal::exact_layouts.find(bound);
+  return found != internal::exact_layouts.end() && ((found->second >> static_cast<uint32_t>(layout)) & 1u) != 0u;
+}
+
+// The map of a pixel shader the game has made that FamilyOf does not know: MATERIAL_KIND_FLOOR with its colour map.
+inline std::optional<Map> FindUnlistedMap(uint32_t shader_hash) {
+  const std::shared_lock lock(internal::maps_mutex);
+  const auto found = internal::unlisted_maps.find(shader_hash);
+  return (found != internal::unlisted_maps.end() ? std::optional(found->second) : std::nullopt);
+}
 
 // The map of a listed pixel shader the game has made; none: not listed, or not made yet.
 inline std::optional<Map> FindMap(uint32_t shader_hash) {
