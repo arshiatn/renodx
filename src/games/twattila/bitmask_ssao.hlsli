@@ -22,10 +22,9 @@
 // inv_projection, inv_view_projection, g_screen_size, g_vpos_texel_offset, g_viewport_dimensions; ssao_resolve_PS with
 // g_AOResolution and g_VerticalFieldOfView; gbuffer_channel_4_sampler and its sampler); the camera's view_projection at c9
 // in every one of them. AO_TEST_NOISE_OFFSET (test builds alone): b9 moves the noise's pixel (the comparison's replicates).
-// AO_NVIDIA_NORMAL (test builds alone, R-2784): the surface's direction as NVIDIA finds it (depth_normal.hlsli), not from the nearer
-// neighbour. Against the path-traced truth (NR11's cells): 3.3% less error in 6 of 17 cells, over 2% more in 5 (the three under Ray
-// Reconstruction at Full, and the stress view's edges), the rest the same; beside creases with exact light 1.7% less (tw_gtvbao_variants
-// --direction).
+// AO_NVIDIA_NORMAL (Attila's builds, R-2784): the surface's direction as NVIDIA's ambient occlusion finds it (depth_normal.hlsli), not
+// from the nearer neighbour, which Rome II's and Thrones of Britannia's still take until their next round. The same numbers as NVIDIA's own
+// text: tw_gtvbao_variants --direction.
 #include "./bitmask.hlsli"
 #include "./depth_levels.hlsli"
 #include "./noise.hlsli"
