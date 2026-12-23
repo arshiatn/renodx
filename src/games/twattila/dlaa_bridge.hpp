@@ -359,8 +359,9 @@ struct Bridge {
   Texture rt_environment;  // v37: the game's environment cube, RT_ENVIRONMENT_SIZE square slices (PrepareOptions::environment)
   Texture rr_hit_distance;
   bool hit_distance_written = false;
-  // D-17 F1 (R-684): Prepare's `hit_distance_fill`; the texture holds RR_SKY_HIT_DISTANCE (cleared by Evaluate, until a
-  // reflections request may have written it).
+  // D-17 F1 (R-684): Prepare's `hit_distance_fill`; the texture holds what a pixel without a traced reflection gets: all
+  // RR_SKY_HIT_DISTANCE (cleared by Evaluate) or, 64-bit Attila, by its roughness (anti_aliasing WriteGuides), until a reflections
+  // request may have written it.
   bool hit_distance_fill = false;
   bool hit_distance_filled = false;
   // PrepareOptions::torch_di's (v32 fields): the light surface the add-on packs, the two DI textures the helper writes.

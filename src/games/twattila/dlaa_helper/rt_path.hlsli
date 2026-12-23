@@ -4522,16 +4522,24 @@ void ReflectPixel(uint2 id) {
 #endif
   }
   // Ray Reconstruction's specular hit distance: from this surface to the nearest one its own rays met (the sky's where none
-  // did, as where none were traced: the game's reflection is the sky's or a cube map's) [NV: DLSS-RR Integration Guide
-  // 3.4.9, rrg.txt:531: the distance from the ray's origin to its hit, 65504 for the sky]. The guide names one ray only (the
-  // default: every form below gives its distance). For several NVIDIA has two forms: the nearest of them, which NRD-Sample
+  // did: the game's reflection is the sky's or a cube map's), at every roughness; where none were traced
+  // RrHitDistanceWithoutRay's [NV: DLSS-RR Integration Guide 3.4.9, rrg.txt:531: the distance from the ray's origin to its
+  // hit, 65504 for the sky]. The guide names one ray only (the default: every form below gives its distance). For several NVIDIA has two forms: the nearest of them, which NRD-Sample
   // hands Ray Reconstruction [NV: NRD-Sample Shaders/TraceOpaque.cs.hlsl:718, :766 -> DlssBefore.cs.hlsl:54-60; NRD
   // README.md:521, NRD.hlsli:780-784], taken here, and one sample's [NV: RTXPT Rtxpt/Shaders/PathTracerBridgeDonut.hlsli:
   // 316-335: its comment says the first's, but each sample's Start writes over it, so the last specular one's]. The
   // reservoir's sample below never joins it: that distance is no ray's of this
   // lobe, and a resampled sample's "cannot be simply passed" [NV: NRD README.md:523]. A mean of several rays' (before 12-19)
   // lay behind what the nearest of them showed.
-  if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = nearest;
+  if ((path_flags & PATH_RAW) != 0u) {
+#if defined(CONTROL_RR_DISTANCE_BY_ROUGHNESS)
+    specular_hit_distance[id] = (sqrt(alpha) < 0.25f) ? nearest : 0.f;  // tests only: RTXPT's rule for the motion, on a traced length
+#elif defined(CONTROL_RR_DISTANCE_NO_RAY_FAR)
+    specular_hit_distance[id] = nearest;  // tests only: 65504 too where none were traced, as before 12-23
+#else
+    specular_hit_distance[id] = traced ? nearest : RrHitDistanceWithoutRay(sqrt(alpha));
+#endif
+  }
   float met_weights = weights;  // before Own ReSTIR below sets `weights` to 1
 #if defined(REUSE_CLAMP_TRACE)
   float clamp_mark = 0.f;  // 1: Own ReSTIR clamped a merge here (REUSE_W_CLAMP's trace)

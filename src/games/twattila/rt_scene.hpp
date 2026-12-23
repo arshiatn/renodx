@@ -504,7 +504,7 @@ inline void OnReflectionDrawn(reshade::api::command_list* cmd_list) {
     }
   }
   const bool keep_rays = internal::pass_reflected && bridge.hit_distance_written;
-  bool hits_written = ssr_hiz::OnReflectionDrawn(cmd_list, hit_distance.Get(), keep_rays);
+  bool hits_written = ssr_hiz::OnReflectionDrawn(cmd_list, hit_distance.Get(), keep_rays, bridge.roughness.srv.Get());
 #if defined(RENODX_TW_TRACED_GI_FORM)
   hits_written = ssr_nvidia::OnReflectionDrawn(cmd_list, hit_distance.Get(), bridge.roughness.srv.Get(), keep_rays) || hits_written;
 #endif

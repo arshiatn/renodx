@@ -26,7 +26,8 @@
 //    frame is the sky or past the edge keep what stood there before.
 // 7. Ray Reconstruction's specular hit distance (R-2322b:M8; fixed values in either mode): under part 2's roof with 8 rays
 //    a pixel it is the nearest hit, NRD's (the same texel of nrd_reflection), and 65504 on the open ground. The mean
-//    before fails it: the nearest of 8 lies nearer than one ray's. Then with Reflection Reuse from ReSTIR GI (PATH_REFLECT_REUSE)
+//    before fails it: the nearest of 8 lies nearer than one ray's. Above roughness 0.75, where no ray is sent, it is 0. CONTROL
+//    CONTROL_RR_DISTANCE_BY_ROUGHNESS (0 from 0.25 on) and CONTROL_RR_DISTANCE_NO_RAY_FAR (65504 there). Then with Reflection Reuse from ReSTIR GI (PATH_REFLECT_REUSE)
 //    and a reservoir at every pixel nearer than the roof: its light joins, both distances stay the rays' own. CONTROL
 //    CONTROL_REFLECT_REUSE_DISTANCE (the reservoir's distance joins, as before): both are wrong wherever its light joined.
 //    On the open ground its light joins too, and both stay 65504 (no ray met anything).
@@ -829,56 +830,69 @@ int main(int argc, char** argv) {
     conclude("1 specular occlusion on the open ground", open_verdict, true);
     conclude("2 the reflections' share under a roof", roof_verdict, true);
 
-    // 7: one frame a run: 8 rays and 1 under the roof, 8 on the open ground.
+    // 7: one frame a run: 8 rays and 1 under the roof, 8 on the open ground; then 8 under the roof with each control, which must
+    // fail: 0 from a lobe's roughness of 0.25 on though rays were traced, 65504 above the limit though none were.
     {
       constexpr uint32_t PATH_RAW = 512u;
       constexpr uint32_t PATH_NRD = 268435456u;
       constexpr float SKY_HIT_DISTANCE = 65504.f;
       ComPtr<ID3D12Resource> hit_distance_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
       ComPtr<ID3D12Resource> nrd_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      Pass reflect_by_roughness;
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"CONTROL_RR_DISTANCE_BY_ROUGHNESS"}, &reflect_by_roughness));
+      Pass reflect_no_ray_far;
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"CONTROL_RR_DISTANCE_NO_RAY_FAR"}, &reflect_no_ray_far));
       size_t texels = 0;
-      size_t wrong = 0;
+      size_t untraced = 0;
+      std::array<size_t, 3> wrong = {};  // the shipped form's, each control's
       std::array<Stats, 2> distances = {};  // under the roof: 8 rays, 1 ray
-      for (int run = 0; run < 3; ++run) {
+      for (int run = 0; run < 5; ++run) {
         const Scene& scene = (run == 2) ? open_scene : roofed_scene;
-        bind_pass(&reflect, {{"scene", scene.tlas.Get()},
-                             {"position_pool", scene.vertices.Get()},
-                             {"positions", positions_texture.Get()},
-                             {"sun", sun_texture.Get()},
-                             {"guide_normals", normals_texture.Get()},
-                             {"guide_roughness", roughness_texture.Get()},
-                             {"specular_hit_distance", hit_distance_texture.Get()},
-                             {"nrd_reflection", nrd_texture.Get()}});
-        set_uint(&reflect, "Settings", "width", WIDTH);
-        set_uint(&reflect, "Settings", "height", HEIGHT);
-        set_uint(&reflect, "Settings", "frame", 1);
-        set_uint(&reflect, "Paths", "path_flags", PATH_GUIDES | PATH_REFLECTIONS | PATH_RAW | PATH_NRD);
-        set_uint(&reflect, "Paths", "path_samples", (run == 1) ? 1 : SO_SAMPLES);
-        set_float(&reflect, "Paths", "bounce_range", 10.f);
-        set_float(&reflect, "Paths", "reflection_range", 1.0e4f);
-        CHECK(dispatch(&reflect, WIDTH, HEIGHT));
+        Pass* pass = (run == 3) ? &reflect_by_roughness : (run == 4) ? &reflect_no_ray_far : &reflect;
+        bind_pass(pass, {{"scene", scene.tlas.Get()},
+                         {"position_pool", scene.vertices.Get()},
+                         {"positions", positions_texture.Get()},
+                         {"sun", sun_texture.Get()},
+                         {"guide_normals", normals_texture.Get()},
+                         {"guide_roughness", roughness_texture.Get()},
+                         {"specular_hit_distance", hit_distance_texture.Get()},
+                         {"nrd_reflection", nrd_texture.Get()}});
+        set_uint(pass, "Settings", "width", WIDTH);
+        set_uint(pass, "Settings", "height", HEIGHT);
+        set_uint(pass, "Settings", "frame", 1);
+        set_uint(pass, "Paths", "path_flags", PATH_GUIDES | PATH_REFLECTIONS | PATH_RAW | PATH_NRD);
+        set_uint(pass, "Paths", "path_samples", (run == 1) ? 1 : SO_SAMPLES);
+        set_float(pass, "Paths", "bounce_range", 10.f);
+        set_float(pass, "Paths", "reflection_range", 1.0e4f);
+        CHECK(dispatch(pass, WIDTH, HEIGHT));
         const std::vector<uint8_t> raw = read(hit_distance_texture.Get(), 4);
         const std::vector<uint8_t> nrd = read(nrd_texture.Get(), 16);
         for (uint32_t y = 0; y < HEIGHT; ++y) {
           for (uint32_t x = 0; x < WIDTH; ++x) {
             if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
             const double column_roughness = roughnesses[x / cell_width];
-            if (column_roughness < 0.05 || column_roughness > 0.75) continue;  // a mirror's one ray; not traced
+            if (column_roughness < 0.05) continue;  // a mirror's one ray
+            const bool traced = column_roughness <= 0.75;
             float distance = 0.f;
             float nearest = 0.f;
             std::memcpy(&distance, raw.data() + (size_t{y} * WIDTH + x) * 4, 4);
             std::memcpy(&nearest, nrd.data() + (size_t{y} * WIDTH + x) * 16 + 12, 4);
-            ++texels;
-            wrong += (distance != ((run == 2) ? SKY_HIT_DISTANCE : nearest)) ? 1 : 0;
-            if (run < 2 && distance < SKY_HIT_DISTANCE) distances[run].Add(distance);
+            wrong[std::max(run - 2, 0)] += (distance != (!traced ? 0.f : (run == 2) ? SKY_HIT_DISTANCE : nearest)) ? 1 : 0;
+            if (run > 2) continue;
+            ++(traced ? texels : untraced);
+            if (run < 2 && traced && distance < SKY_HIT_DISTANCE) distances[run].Add(distance);
           }
         }
       }
       const bool apart = distances[0].Mean() < 0.9 * distances[1].Mean();
-      std::printf("%s 7 Ray Reconstruction's hit distance: %zu of %zu texels not the nearest hit (or 65504 without one); means under the roof "
-                  "%.3f m with 8 rays, %.3f m with 1%s\n", (wrong == 0 && apart) ? "PASS" : "FAIL", wrong, texels, distances[0].Mean(),
-                  distances[1].Mean(), apart ? "" : " (no case: the nearest of 8 is not nearer)");
-      if (wrong != 0 || !apart) ++failures;
+      const bool holds = wrong[0] == 0 && apart && untraced > 1000;
+      std::printf("%s 7 Ray Reconstruction's hit distance: %zu of %zu traced and %zu untraced texels not the nearest hit (65504 without one; 0 where none "
+                  "were traced); means under the roof %.3f m with 8 rays, %.3f m with 1%s\n", holds ? "PASS" : "FAIL", wrong[0], texels, untraced,
+                  distances[0].Mean(), distances[1].Mean(), apart ? "" : " (no case: the nearest of 8 is not nearer)");
+      std::printf("%s 7 CONTROL CONTROL_RR_DISTANCE_BY_ROUGHNESS: %zu texels off\n", wrong[1] > 1000 ? "PASS" : "FAIL", wrong[1]);
+      std::printf("%s 7 CONTROL CONTROL_RR_DISTANCE_NO_RAY_FAR: %zu texels off\n", wrong[2] > 1000 ? "PASS" : "FAIL", wrong[2]);
+      if (!holds) ++failures;
+      if (wrong[1] <= 1000 || wrong[2] <= 1000) ++failures;
 
       // ReSTIR GI's reservoir at each pixel: a lit surface 0.5 m straight up, facing down (the roof is 1 m up). The squared
       // lobe, whose reuse starts below roughness 0.5 (REFLECT_REUSE_ALPHA 0.09).
@@ -951,7 +965,7 @@ int main(int argc, char** argv) {
             lobes += (column_roughness >= 0.5 && column_roughness <= 0.75) ? 1 : 0;
             float distance = 0.f;
             std::memcpy(&distance, raw.data() + index * 4, 4);
-            met += (distance != SKY_HIT_DISTANCE) ? 1 : 0;
+            met += (distance != SKY_HIT_DISTANCE && distance != 0.f) ? 1 : 0;  // 0: no ray was sent
             joined += (std::memcmp(nrd.data() + index * 16, own_nrd.data() + index * 16, 12) != 0) ? 1 : 0;
             raw_wrong += (std::memcmp(raw.data() + index * 4, own_raw.data() + index * 4, 4) != 0) ? 1 : 0;
             nrd_wrong += (std::memcmp(nrd.data() + index * 16 + 12, own_nrd.data() + index * 16 + 12, 4) != 0) ? 1 : 0;
