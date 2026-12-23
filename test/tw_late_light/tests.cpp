@@ -8,6 +8,7 @@
  * written before the first run (R-2409 A4 section 5: C1 to C7, S1, S2); "2" runs in a full view and in Quality, 2560 x 1440 in
  * the top-left corner. Each has planted faults that must fail it.
  *   tests.exe <the game's shader files; The Dawnless Days' after a ";"> <src/games/twattila> bars | faults | time
+ * Then R1 to R4, the ropes, nets and sail edges (the solid group): its three builds, the game's own bytes, into an RGBA16F texture.
  * PLANTED: built with run.ps1's changed copy of late_light.hpp, whose places ask Planted().
  */
 
@@ -44,6 +45,7 @@ inline bool Planted(uint32_t fault) { return ((planted >> fault) & 1u) != 0u; }
 
 #include "../../src/games/twattila/late_light.hpp"
 #include "../../src/games/twattila/screen_space_shadows.hpp"
+#include "../../src/games/twattila/surface_export.hpp"
 #include "../../src/games/twattila/view_share.hpp"
 #include "../../src/games/twattila/water_effects.hpp"
 #include "../tw_device.hpp"
@@ -95,6 +97,20 @@ struct Water {
 enum : size_t { RIVER,
                 PLANE };
 std::array<Water, 2> waters = {{{.name = "river", .pixel_hash = 0x2E9F5935, .vertex_hash = 0x07E1944B}, {.name = "plane", .pixel_hash = 0xC9FBACCB, .vertex_hash = 0xAFFFF9EC}}};
+
+// The ropes' three builds (Shader Model 5, 4.1, 4.0): the game draws with its own bytes.
+struct Rope {
+  uint32_t pixel_hash = 0;
+  const char* target = "";
+  std::vector<uint8_t> today_code;
+  std::vector<uint8_t> whole_light_code;
+  std::vector<uint8_t> fog_shadowed_code;  // a fault's: every read of the sun's colour, the fog's too
+  ComPtr<ID3D11PixelShader> today;
+  ComPtr<ID3D11PixelShader> whole_light;
+  ComPtr<ID3D11PixelShader> surface;  // with surface_export's targets
+};
+std::array<Rope, 3> ropes = {{{.pixel_hash = 0xDF98CBDF, .target = "ps_5_0"}, {.pixel_hash = 0xB9B8931C, .target = "ps_4_1"}, {.pixel_hash = 0x330D72E3, .target = "ps_4_0"}}};
+constexpr uint32_t ROPE_VERTEX_HASH = 0x347F3DD9;
 
 struct Texture {
   ComPtr<ID3D11Texture2D> texture;
@@ -307,22 +323,28 @@ struct HostState {
   late_light::Frame frame;
   uint32_t requests = 0;
   std::array<UINT, 2> requested_size = {};
+  uint32_t requested_layer = UINT32_MAX;
   uint32_t waits = 0;
   enum : uint8_t { GIVEN,
                    ALPHA_0,
                    NONE } answer = GIVEN;
   bool today_in_dark = false;     // a fault: the dark draw with today's build
   bool caustics_in_dark = false;  // a fault: with the caustics
+  bool fog_in_dark = false;       // a fault: the ropes' with the fog's sun shadowed
 };
 HostState host_state;
 late_light::Frame HostFrame() { return host_state.frame; }
 std::span<const uint8_t> HostWholeLight(uint32_t pixel_shader) {
+  if (const auto rope = std::ranges::find(ropes, pixel_shader, &Rope::pixel_hash); rope != ropes.end()) {
+    return host_state.today_in_dark ? rope->today_code : (host_state.fog_in_dark ? rope->fog_shadowed_code : rope->whole_light_code);
+  }
   const auto& water = *std::ranges::find(waters, pixel_shader, &Water::pixel_hash);
   return host_state.today_in_dark ? water.today_code : (host_state.caustics_in_dark ? water.caustics_code : water.whole_light_code);
 }
 void HostBeforeSharedWrites(ID3D11DeviceContext*) { ++host_state.waits; }
-bool HostTrace(ID3D11DeviceContext* native) {
+bool HostTrace(ID3D11DeviceContext* native, uint32_t layer) {
   ++host_state.requests;
+  host_state.requested_layer = layer;
   host_state.requested_size = host_state.frame.render_size;
   if (host_state.answer == HostState::NONE) return false;
   native->CopyResource(scene.visibility.texture.Get(), scene.answer_visibility.texture.Get());
@@ -598,7 +620,7 @@ Result Ends(const View& view, size_t water, const Hooks& hooks = {}) {
   scene.caustics_bound = true;
   const std::array<WaterDraw, 1> draws = {{{water, &sea}}};
   const auto shadowed = Late(draws, AllShadow, hooks);
-  const auto dark = Read<uint32_t>(late_light::internal::objects.dark.texture.Get());
+  const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
   const auto lit = Late(draws, AllLit, hooks);
   const auto lit_reference = Reference(draws, false, nullptr, nullptr);
   const Texture black = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
@@ -657,7 +679,7 @@ Result Middle(size_t water, const Hooks& hooks = {}) {
   MakeScene(FULL);
   const std::array<WaterDraw, 1> draws = {{{water, &sea}}};
   const auto got = Late(draws, Between, hooks);
-  const auto dark = Read<uint32_t>(late_light::internal::objects.dark.texture.Get());
+  const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
   return Close(got, BetweenReference(draws, Between), dark);
 }
 // The same with our Water Caustics, which fade with the visibility: against the two ends drawn into 32-bit floats and mixed there,
@@ -667,7 +689,7 @@ Result Caustics(size_t water) {
   scene.caustics_bound = true;
   const std::array<WaterDraw, 1> draws = {{{water, &sea}}};
   const auto got = Late(draws, Between);
-  const auto dark_codes = Read<uint32_t>(late_light::internal::objects.dark.texture.Get());
+  const auto dark_codes = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
   const Texture wide = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
   const Texture black = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
   constexpr std::array<float, 4> ONE = {1.f, 1.f, 1.f, 1.f};
@@ -804,8 +826,8 @@ std::string BlendingAgainstFloats() {
   constexpr std::array<WaterDraw, 2> BOTH = {{{RIVER, &sea}, {PLANE, &raft}}};
   static const Texture occlusion = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE), tint = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
   const auto got = Late(BOTH, Between);
-  const auto dark = Read<uint32_t>(late_light::internal::objects.dark.texture.Get());
-  const auto lit = Read<uint32_t>(late_light::internal::objects.light_copy.texture.Get());
+  const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
+  const auto lit = Read<uint32_t>(late_light::internal::objects.layers[0].light_copy.texture.Get());
   const auto want = BetweenReference(BOTH, Between);
   Fill(occlusion, tint, Between, true);
   const Texture wide = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
@@ -862,7 +884,7 @@ Result Surface(const View& view, size_t water, std::array<double, 2> origin, con
   const Mesh ahead = Grid(origin, 0.6, 0.02, 8.0, 40.0, 0.3);
   const std::array<WaterDraw, 2> draws = {{{water, &waves}, {water, &ahead}}};
   Late(draws, AllShadow, hooks);
-  const auto dark = Read<uint32_t>(late_light::internal::objects.dark.texture.Get());
+  const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
   const auto surface = Read<std::array<int16_t, 4>>(scene.late_surface.texture.Get());
   // Which triangle each pixel shows: the same draws again with the same vertex shader, depth EQUAL.
   const Texture triangles = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET);
@@ -935,7 +957,7 @@ Result Holes(const View& view, Hooks hooks = {}) {
     context->DrawIndexedInstanced(static_cast<UINT>(sea.indices.size()), 1, 0, 0, 0);
   };
   const auto got = Late(draws, Between, hooks);
-  const auto dark = Read<uint32_t>(late_light::internal::objects.dark.texture.Get());
+  const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
   const auto surface = Read<uint64_t>(scene.late_surface.texture.Get());
   const auto want = Reference(draws, true, scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
   size_t pixels = 0, over = 0;
@@ -1272,7 +1294,7 @@ Result NewSize() {
   late_light::OnReader(context.Get());
   const auto got = Read<uint32_t>(scene.light.texture.Get());
   D3D11_TEXTURE2D_DESC desc = {};
-  late_light::internal::objects.dark.texture->GetDesc(&desc);
+  late_light::internal::objects.layers[0].dark.texture->GetDesc(&desc);
   const auto want = Reference(draws, true, scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
   int most = 0;
   size_t mixed = 0;
@@ -1401,7 +1423,7 @@ Result Signatures(std::span<const std::filesystem::path> dumps) {
       wrong += same ? 0 : 1;
     }
   }
-  return {wrong == 0 && inputs == 16, std::format("{} inputs of {} vertex shaders, {} wrong", inputs, late_light::internal::VERTEX_SHADERS.size(), wrong)};
+  return {wrong == 0 && inputs == 20, std::format("{} inputs of {} vertex shaders, {} wrong", inputs, late_light::internal::VERTEX_SHADERS.size(), wrong)};
 }
 
 bool MakeWaters(const std::filesystem::path& dumps) {
@@ -1425,6 +1447,202 @@ bool MakeWaters(const std::filesystem::path& dumps) {
     }
   }
   return true;
+}
+
+bool MakeRopes(const std::filesystem::path& dumps) {
+  using twattila::screen_space_shadows::internal::Patch;
+  for (auto& rope : ropes) {
+    std::ifstream file(dumps / std::format("0x{:08X}.{}.cso", rope.pixel_hash, rope.target), std::ios::binary);
+    rope.today_code.assign(std::istreambuf_iterator<char>(file), {});
+    if (rope.today_code.empty()) return false;
+    // As KeepWholeLight makes it.
+    rope.whole_light_code = Patch(rope.today_code, true, 1, true, true, true);
+    rope.fog_shadowed_code = Patch(rope.today_code, true, 1, true, false, true);
+    const auto surface = twattila::surface_export::AddTargets(rope.today_code);
+    if (rope.whole_light_code.empty() || rope.fog_shadowed_code.empty() || surface.empty()
+        || FAILED(device->CreatePixelShader(rope.today_code.data(), rope.today_code.size(), nullptr, &rope.today))
+        || FAILED(device->CreatePixelShader(rope.whole_light_code.data(), rope.whole_light_code.size(), nullptr, &rope.whole_light))
+        || FAILED(device->CreatePixelShader(surface.data(), surface.size(), nullptr, &rope.surface))) {
+      std::printf("SETUP: %08X not made (whole light %zu, surface %zu bytes)\n", rope.pixel_hash, rope.whole_light_code.size(), surface.size());
+      return false;
+    }
+  }
+  return true;
+}
+
+using Half4 = std::array<uint16_t, 4>;
+using RopePicture = std::vector<Half4>;
+int HalfCode(uint16_t half) { return (half & 0x8000u) != 0u ? -static_cast<int>(half & 0x7FFFu) : static_cast<int>(half); }
+
+// The game's rope draw into its own texture. `fog`: 0 none, 1 the battle's, 2 nothing but fog.
+struct RopeScene {
+  Texture light;
+  std::array<ComPtr<ID3D11Buffer>, 3> fogs;
+  ComPtr<ID3D11Buffer> zeros, no_sun;
+  ComPtr<ID3D11VertexShader> vertex_shader;
+  Mesh net;
+};
+RopeScene rope_scene;
+void BindRope(int fog, bool sun) {
+  if (!rope_scene.light.texture) {
+    rope_scene.light = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    rope_scene.fogs = {MakeBuffer<float>(std::array<float, 12>{0.4f, 0.5f, 0.6f, 0.4f, 0.5f, 0.f, 0.f, 100.f, 0.f, 0.5f, 0.01f, 0.f}, D3D11_BIND_CONSTANT_BUFFER), scene.fog,
+                       MakeBuffer<float>(std::array<float, 12>{0.4f, 0.5f, 0.6f, 0.4f, 1.f, 1.f, 0.f, 100.f, 0.f, 0.5f, 0.01f, 0.f}, D3D11_BIND_CONSTANT_BUFFER)};
+    rope_scene.zeros = MakeBuffer<float>(std::array<float, 64>{}, D3D11_BIND_CONSTANT_BUFFER);
+    rope_scene.no_sun = MakeBuffer<float>(std::array<float, 12 * 4>{}, D3D11_BIND_CONSTANT_BUFFER);
+    context->CopyResource(rope_scene.no_sun.Get(), scene.lighting.Get());
+    const D3D11_BOX colour = {.left = 16, .right = 28, .bottom = 1, .back = 1};
+    context->CopySubresourceRegion(rope_scene.no_sun.Get(), 0, 16, 0, 0, rope_scene.zeros.Get(), 0, &colour);
+    // 347F3DD9's output signature.
+    const auto code = Compile(
+        "cbuffer camera : register(b0) { float4 rows[4]; }\n"
+        "struct Out { float4 position : SV_Position; float4 world : TEXCOORD0; float4 uv : TEXCOORD1; float4 normal : TEXCOORD2; float4 tangent : TEXCOORD3;\n"
+        "  float3 bitangent : TEXCOORD4; float4 share : TEXCOORD5; float4 wet : TEXCOORD6; float4 burnt : TEXCOORD7; float4 colour_1 : COLOR1; float4 colour_2 : COLOR2;\n"
+        "  float4 faction : NORMAL; uint index : POSITION1; };\n"
+        "Out main(float3 at : POSITION) {\n"
+        "  Out o = (Out)0;\n"
+        "  o.position = float4(dot(rows[0], float4(at, 1)), dot(rows[1], float4(at, 1)), dot(rows[2], float4(at, 1)), dot(rows[3], float4(at, 1)));\n"
+        "  o.world = float4(at, 1); o.uv = float4(at.xz * 0.11, 0, 0); o.normal = float4(0, 1, 0, 0); o.tangent = float4(1, 0, 0, 0); o.bitangent = float3(0, 0, 1);\n"
+        "  o.share = 800; o.colour_2 = 1; return o; }",
+        "vs_5_0");
+    device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &rope_scene.vertex_shader);
+    rope_scene.net = Grid({0, 0}, 1.0, 0.1, 4.0, 40.0, 0.6);
+  }
+  BindGame(waters[RIVER]);
+  context->OMSetRenderTargets(1, rope_scene.light.rtv.GetAddressOf(), scene.depth.dsv.Get());
+  context->VSSetShader(rope_scene.vertex_shader.Get(), nullptr, 0);
+  const std::array<ID3D11Buffer*, 6> constants = {scene.camera_constants.Get(), (sun ? scene.lighting : rope_scene.no_sun).Get(), rope_scene.fogs.at(static_cast<size_t>(fog)).Get(),
+                                                  rope_scene.zeros.Get(), rope_scene.zeros.Get(), rope_scene.zeros.Get()};
+  context->PSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
+  auto* const map = scene.inputs[2].Get();
+  auto* const sky = scene.inputs[1].Get();
+  const std::array<ID3D11ShaderResourceView*, 9> views = {map, map, map, map, scene.inputs[0].Get(), map, map, sky, sky};
+  context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+  std::array<ID3D11SamplerState*, 9> samplers;
+  samplers.fill(scene.linear.Get());
+  context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
+  BindMesh(rope_scene.net);
+}
+void ClearRope() {
+  Clear();
+  constexpr std::array<float, 4> NO_ROPE = {0.1f, 0.2f, 0.3f, 0.25f};
+  context->ClearRenderTargetView(rope_scene.light.rtv.Get(), NO_ROPE.data());
+}
+RopePicture DrawnRope(ID3D11PixelShader* shader, int fog, bool sun, ID3D11ShaderResourceView* occlusion, ID3D11ShaderResourceView* tint) {
+  BindRope(fog, sun);
+  ClearRope();
+  context->PSSetShader(shader, nullptr, 0);
+  BindShadow(occlusion, tint);
+  context->DrawIndexedInstanced(static_cast<UINT>(rope_scene.net.indices.size()), 1, 0, 0, 0);
+  return Read<Half4>(rope_scene.light.texture.Get());
+}
+RopePicture LateRope(const Rope& rope, int fog, Pattern pattern, const std::function<void()>& taken = {}) {
+  Fill(scene.answer_visibility, scene.answer_tint, pattern, false);
+  BindRope(fog, true);
+  ClearRope();
+  host_state.requests = 0;
+  host_state.requested_layer = UINT32_MAX;
+  context->PSSetShader(rope.today.Get(), nullptr, 0);
+  BindShadow(scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
+  const bool took = late_light::internal::BeforeDraw(context.Get(), rope.pixel_hash, ROPE_VERTEX_HASH);
+  if (took && taken) taken();
+  const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(rope_scene.net.indices.size()), .instance_count = 1};
+  context->DrawIndexedInstanced(arguments.index_count, 1, 0, 0, 0);
+  if (took) late_light::internal::AfterDraw(arguments);
+  // The overlay's targets: the bind ends the group.
+  context->OMSetRenderTargets(1, scene.gbuffer[0].rtv.GetAddressOf(), nullptr);
+  late_light::OnBind(context.Get());
+  return Read<Half4>(rope_scene.light.texture.Get());
+}
+// The colours at most `limit` codes apart, the alpha the same.
+Result SameRope(const RopePicture& got, const RopePicture& want, int limit) {
+  int most = 0;
+  size_t over = 0, alpha = 0;
+  for (size_t at = 0; at < PIXELS; ++at) {
+    int codes = 0;
+    for (size_t channel = 0; channel < 3; ++channel) codes = std::max(codes, std::abs(HalfCode(got[at][channel]) - HalfCode(want[at][channel])));
+    most = std::max(most, codes);
+    over += codes > limit ? 1 : 0;
+    alpha += got[at][3] != want[at][3] ? 1 : 0;
+  }
+  return {over == 0 && alpha == 0, std::format("{} pixels over {} codes (at most {}), alpha changed at {}", over, limit, most, alpha)};
+}
+// R1 (L4): any visibility and filter: at most 2 codes from the whole-light build drawn once with that t49 / t50; the alpha is the
+// game's; one request, of layer 1, at the next bind; at least 10 % of the ropes' pixels sun-lit.
+Result RopeMiddle(const View& view, const Rope& rope, const std::function<void()>& taken = {}) {
+  MakeScene(view);
+  static const Texture occlusion = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE), tint = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
+  Fill(occlusion, tint, Between, true);
+  const auto want = DrawnRope(rope.whole_light.Get(), 1, true, occlusion.srv.Get(), tint.srv.Get());
+  const auto today = DrawnRope(rope.today.Get(), 1, true, nullptr, nullptr);
+  const auto got = LateRope(rope, 1, Between, taken);
+  size_t drawn = 0, sun_lit = 0;
+  for (size_t at = 0; at < PIXELS; ++at) {
+    drawn += today[at][3] != today[0][3] ? 1 : 0;
+    sun_lit += today[at] != want[at] ? 1 : 0;
+  }
+  auto result = SameRope(got, want, 2);
+  const auto& report = late_light::LastReport(twattila::dlaa_bridge::RT_LATE_SOLID);
+  result.pass = result.pass && sun_lit * 10 >= drawn && drawn > 100000 && host_state.requests == 1 && host_state.requested_layer == twattila::dlaa_bridge::RT_LATE_SOLID
+                && report.trigger == late_light::Trigger::BIND && report.draws == 1;
+  result.text += std::format("; {} pixels, {} sun-lit, {} requests of layer {}", drawn, sun_lit, host_state.requests, host_state.requested_layer);
+  return result;
+}
+// R2: in full shadow the game's own shader without the sun (no fog there), and behind nothing but fog the game's own picture: the
+// fog in front of a shaded rope is not shaded by it. At most 1 code.
+Result RopeShadow(const Rope& rope) {
+  MakeScene(FULL);
+  const auto surface = SameRope(LateRope(rope, 0, AllShadow), DrawnRope(rope.today.Get(), 0, false, nullptr, nullptr), 1);
+  const auto fog = SameRope(LateRope(rope, 2, AllShadow), DrawnRope(rope.today.Get(), 2, true, nullptr, nullptr), 1);
+  return {surface.pass && fog.pass, std::format("no sun: {}; fog: {}", surface.text, fog.text)};
+}
+// R3 (L7): without an answer, and with one that traced nothing: the game's own picture, bit for bit.
+Result RopeNoAnswer(const Rope& rope, decltype(HostState::answer) answer) {
+  MakeScene(FULL);
+  const auto today = DrawnRope(rope.today.Get(), 1, true, nullptr, nullptr);
+  host_state.answer = answer;
+  const auto got = LateRope(rope, 1, AllShadow);
+  host_state.answer = HostState::GIVEN;
+  auto result = SameRope(got, today, 0);
+  result.pass = result.pass && host_state.requests == 1;
+  return result;
+}
+// R4: a twin's surface for Ray Reconstruction's guides (surface_export.hpp) is the Shader Model 5 build's, each value within 0.004.
+Result RopeSurface(const Rope& rope) {
+  MakeScene(FULL);
+  namespace surface_export = twattila::surface_export;
+  const auto surface = [](const Rope& of) {
+    static std::array<Texture, surface_export::TARGETS> targets;
+    std::array<ID3D11RenderTargetView*, surface_export::FIRST_TARGET + surface_export::TARGETS> bound = {};
+    BindRope(1, true);
+    ClearRope();
+    bound[0] = rope_scene.light.rtv.Get();
+    for (size_t target = 0; target < targets.size(); ++target) {
+      if (!targets[target].texture) targets[target] = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
+      context->ClearRenderTargetView(targets[target].rtv.Get(), std::array<float, 4>{}.data());
+      bound[surface_export::FIRST_TARGET + target] = targets[target].rtv.Get();
+    }
+    context->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), scene.depth.dsv.Get());
+    context->PSSetShader(of.surface.Get(), nullptr, 0);
+    context->DrawIndexedInstanced(static_cast<UINT>(rope_scene.net.indices.size()), 1, 0, 0, 0);
+    std::array<std::vector<std::array<float, 4>>, surface_export::TARGETS> read;
+    for (size_t target = 0; target < targets.size(); ++target) read[target] = Read<std::array<float, 4>>(targets[target].texture.Get());
+    return read;
+  };
+  const auto want = surface(ropes[0]);
+  const auto got = surface(rope);
+  std::array<double, surface_export::TARGETS> most = {};
+  std::array<float, surface_export::TARGETS> brightest = {};
+  for (size_t target = 0; target < most.size(); ++target) {
+    for (size_t at = 0; at < PIXELS; ++at) {
+      for (size_t channel = 0; channel < 4; ++channel) {
+        most[target] = std::max(most[target], std::abs(static_cast<double>(got[target][at][channel]) - want[target][at][channel]));
+        brightest[target] = std::max(brightest[target], want[target][at][channel]);
+      }
+    }
+  }
+  return {std::ranges::all_of(most, [](double apart) { return apart <= 0.004; }) && std::ranges::all_of(brightest, [](float value) { return value > 0.05f; }),
+          std::format("normal {:.5f}, albedo {:.5f}, specular {:.5f}, depth {:.7f} apart at most", most[0], most[1], most[2], most[3])};
 }
 
 std::filesystem::path shader_folder;
@@ -1452,6 +1670,30 @@ void Report(const char* bar, const std::string& cell, const Result& result, bool
   const bool right = result.pass != must_fail;
   std::printf("%s %-46s %s  %s\n", bar, cell.c_str(), must_fail ? (right ? "fails as it must" : "FAULT NOT SEEN") : (right ? "PASS" : "FAIL"), result.text.c_str());
   failures += right ? 0 : 1;
+}
+
+void Ropes() {
+  late_light::Release();
+  for (const auto& rope : ropes) {
+    for (const View& view : VIEWS) Report("R1", std::format("ropes {:08X}, {}", rope.pixel_hash, view.name), RopeMiddle(view, rope), false);
+    Report("R2", std::format("ropes {:08X} in full shadow", rope.pixel_hash), RopeShadow(rope), false);
+    Report("R4", std::format("ropes {:08X}, the guides' surface", rope.pixel_hash), RopeSurface(rope), false);
+  }
+  Report("R3", "ropes, no answer in this frame", RopeNoAnswer(ropes[0], HostState::NONE), false);
+  Report("R3", "ropes, an answer without a traced pixel", RopeNoAnswer(ropes[0], HostState::ALPHA_0), false);
+}
+void RopeFaults() {
+  late_light::Release();
+  Report("R1", "ropes: the alpha written", RopeMiddle(FULL, ropes[0], [] { late_light::internal::objects.colour_only.Reset(); }), true);
+  late_light::Release();
+  host_state.today_in_dark = true;
+  Report("R1", "ropes: the wiring's twin left out", RopeMiddle(FULL, ropes[0]), true);
+  host_state.today_in_dark = false;
+  late_light::Release();
+  host_state.fog_in_dark = true;
+  Report("R2", "ropes: the fog's sun shadowed too", RopeShadow(ropes[0]), true);
+  host_state.fog_in_dark = false;
+  late_light::Release();
 }
 
 void Bars(std::span<const std::filesystem::path> dumps) {
@@ -1487,6 +1729,7 @@ void Bars(std::span<const std::filesystem::path> dumps) {
   Report("S3", "waits before the shared writes", Waits(), false);
   Report("S3", "a new resolution", NewSize(), false);
   Report("S3", "a new resolution and no water since", OldSize(), false);
+  Ropes();
 }
 
 // The card's time for what the module adds: the dark and the surface draw behind the game's own, the mix with all it needs (the waits'
@@ -1512,7 +1755,7 @@ void Time() {
     context->End(stamps[2].Get());
     late_light::OnReader(context.Get());
     context->End(stamps[3].Get());
-    context->CopyResource(late_light::internal::objects.light_copy.texture.Get(), scene.light.texture.Get());
+    context->CopyResource(late_light::internal::objects.layers[0].light_copy.texture.Get(), scene.light.texture.Get());
     context->End(stamps[4].Get());
     context->End(clock.Get());
     D3D11_QUERY_DATA_TIMESTAMP_DISJOINT rate = {};
@@ -1585,9 +1828,9 @@ void Faults() {
   with("C4", "a clear in place of the copy", [&](size_t draw) {
     constexpr float FARTHEST = std::numeric_limits<float>::infinity();
     constexpr std::array<float, 4> NOT_DRAWN = {FARTHEST, FARTHEST, FARTHEST, FARTHEST};
-    if (draw == 0) context->ClearRenderTargetView(objects.dark.rtv.Get(), NOT_DRAWN.data()); }, [](const Hooks& hooks) { return Blending(hooks, 1); });
+    if (draw == 0) context->ClearRenderTargetView(objects.layers[0].dark.rtv.Get(), NOT_DRAWN.data()); }, [](const Hooks& hooks) { return Blending(hooks, 1); });
   combine("C4", "the whole mix rounded down, two waters", "mixed + half_code", "mixed", [](const Hooks& hooks) { return Blending(hooks); });
-  Report("C4", "the copy after the game's draw", Blending({.drawn = [&](size_t draw) { if (draw == 0) context->CopyResource(objects.dark.texture.Get(), scene.light.texture.Get()); }}, 1), true);
+  Report("C4", "the copy after the game's draw", Blending({.drawn = [&](size_t draw) { if (draw == 0) context->CopyResource(objects.layers[0].dark.texture.Get(), scene.light.texture.Get()); }}, 1), true);
   late_light::Release();
   ComPtr<ID3D11PixelShader> surface_shader;
   with("C5", "one water draw without its surface draw", [&](size_t draw) {
@@ -1616,12 +1859,12 @@ void Faults() {
   combine("C6", "the bed's shadow without its filter", "(1.f - bed_occlusion.Load(pixel)) * (1.f - bed_tint.Load(pixel).rgb)", "(1.f - bed_occlusion.Load(pixel))", [](const Hooks& hooks) { return Holes(FULL, hooks); });
   combine("C6", "an answer used where nothing was traced", "drawn > 0.f && tint.a > 0.5f", "drawn > 0.f", [](const Hooks& hooks) { return NoAnswer(HostState::ALPHA_0, hooks); });
   plant("C6", "the last frame's answer not cleared", 13, [] { return NoAnswer(HostState::NONE); });
-  combine("C6", "the +INF test left out", "(blended != 0u) ? (drawn <= 0.f) : (shadow.r > 65100.f)", "drawn <= 0.f", [](const Hooks& hooks) { return Holes(FULL, hooks); });
+  combine("C6", "the +INF test left out", "((late_flags & (LATE_BLENDED | LATE_SOLID)) != 0u) ? (drawn <= 0.f) : (shadow.r > 65100.f)", "drawn <= 0.f", [](const Hooks& hooks) { return Holes(FULL, hooks); });
   plant("C7", "the size test against the render size, Quality", 21, [] { return RenderScale(QUALITY); });
   twattila::frame_history::Target quality_size;
   with("C7", "`dark` of the render size, Quality", [&](size_t) {
     if (!quality_size.texture) twattila::frame_history::MakeTarget(device.Get(), QUALITY.width, QUALITY.height, DXGI_FORMAT_R11G11B10_FLOAT, &quality_size);
-    objects.dark = quality_size; }, [](const Hooks& hooks) { return RenderScale(QUALITY, hooks); });
+    objects.layers[0].dark = quality_size; }, [](const Hooks& hooks) { return RenderScale(QUALITY, hooks); });
   for (const auto& condition : Conditions()) {
     // Each condition's own; a row that several carry falls only when all of them are gone.
     planted = 0;
@@ -1671,7 +1914,15 @@ int main(int argc, char** argv) {
   sea_above = Grid({0, 0}, 0.4, 0.05, 1.0, 60.0, 0.9);
   raft = Grid({0, 0}, 1.0, 0.0, 6.0, 30.0, 0.25);
   box = Grid({0, 0}, 1.6, 0.0, 5.0, 12.0, 0.2);
+  if (!MakeRopes(dumps.front())) {
+    std::printf("SETUP: the ropes' three shaders are not read, patched or made\n");
+    return 2;
+  }
   if (std::string_view(argv[3]) == "bars") Bars(dumps);
+  if (std::string_view(argv[3]) == "ropes") {
+    Ropes();
+    RopeFaults();
+  }
   if (std::string_view(argv[3]) == "time") Time();
 #if defined(PLANTED)
   if (std::string_view(argv[3]) == "faults") Faults();

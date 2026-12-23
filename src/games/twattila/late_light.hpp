@@ -4,7 +4,8 @@
  */
 
 // Late light (R-2409): what the game draws over the finished sun light, its battle water first, takes the sun's shadow that falls
-// on its own surface, not the one of the ground behind it. Attila 64 under Ray-Traced Shadows Only.
+// on its own surface, not the one of the ground behind it. Attila 64 under Ray-Traced Shadows Only. After it the solid things of the
+// rigid forward pass (ropes, nets, sail edges; R-2321), which the game never shadows: GROUPS.
 //
 // NVIDIA's order: the opaque picture is lit first, then the see-through surface from its own surface of the same frame, its light
 // put on the finished colour (RTXDI FullSample SceneRenderer.cpp:1144-1145, :1632-1643, GlassPass.hlsl:296-312; NRD-Sample 6fac9cc
@@ -47,6 +48,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/state.hpp"
+#include "./dlaa_bridge.h"
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./late_surface_plane_gs.h"
@@ -91,8 +93,9 @@ struct Host {
   std::span<const uint8_t> (*whole_light)(uint32_t pixel_shader) = nullptr;
   // Before a write into the bridge's textures: the game's GPU waits for a request whose answer it let go.
   void (*before_shared_writes)(ID3D11DeviceContext* native) = nullptr;
-  // The late request with what it needs first (under NRD the late surfaces' motion and guides). False: no answer in this frame.
-  bool (*trace)(ID3D11DeviceContext* native) = nullptr;
+  // The late request of one group (dlaa_bridge.h RT_LATE_*) with what it needs first (under NRD the late surfaces' motion and
+  // guides). False: no answer in this frame.
+  bool (*trace)(ID3D11DeviceContext* native, uint32_t layer) = nullptr;
 };
 
 // What ended the late draws of a frame.
@@ -101,20 +104,31 @@ enum class Trigger : uint8_t { NONE,
                                BIND,
                                READER };
 
-// One frame's, for the frame trace's marks and the test.
+// One group's of a frame, for the frame trace's marks and the test.
 struct Report {
   uint64_t frame = UINT64_MAX;
   uint32_t draws = 0;         // taken
-  uint32_t second_group = 0;  // after the resolve: today's
+  uint32_t second_group = 0;  // after its group's resolve: today's
   uint32_t other_blend = 0;   // with another blending than the frame's first: today's
   bool blended = false;
   Trigger trigger = Trigger::NONE;
   bool answered = false;
 };
 
+// Ropes, nets and sail edges, and its Shader Model 4 twins: the one solid thing the game draws into the main view after its light.
+constexpr std::array<uint32_t, 3> SOLID_PIXEL_SHADERS = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C};
+
+// Whether the solid things take it: RENODX_TW_FORWARD_LIGHT=1, off until its bars have passed under each denoiser.
+inline bool SolidAsked() {
+  static const bool asked = [] {
+    std::array<char, 2> value = {};
+    return GetEnvironmentVariableA("RENODX_TW_FORWARD_LIGHT", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
+  }();
+  return asked;
+}
+
 namespace internal {
 
-constexpr UINT LIGHT_TARGET = 3;     // the light buffer's among the late draws' targets
 constexpr UINT OCCLUSION_SLOT = 49;  // screen_space_shadows' MASK_SLOT, with TINT_SLOT after it
 constexpr UINT COMBINE_VIEWS_SLOT = 47;
 constexpr UINT CONSTANTS_SLOT = particle_history::CONSTANTS_SLOT;
@@ -125,14 +139,43 @@ struct LateVertexShader {
   bool plane = false;
 };
 // The Dawnless Days ships the river's two under hashes of its own (the same code).
-constexpr std::array<LateVertexShader, 6> VERTEX_SHADERS = {{{.hash = 0x07E1944B}, {.hash = 0xBD34B0B5}, {.hash = 0xFDFED764}, {.hash = 0xBDB7090D}, {.hash = 0xAFFFF9EC, .plane = true}, {.hash = 0x50CBD3EA, .plane = true}}};
+// The last two are the ropes' (all 298 recorded draws, and its Shader Model 4.1 twin), their head the river's.
+constexpr std::array<LateVertexShader, 8> VERTEX_SHADERS = {{{.hash = 0x07E1944B}, {.hash = 0xBD34B0B5}, {.hash = 0xFDFED764}, {.hash = 0xBDB7090D}, {.hash = 0xAFFFF9EC, .plane = true}, {.hash = 0x50CBD3EA, .plane = true}, {.hash = 0x347F3DD9}, {.hash = 0xD830AD9B}}};
 // The battle's plane (Water Quality Ultra) and its river.
-constexpr std::array<uint32_t, 2> PIXEL_SHADERS = {0xC9FBACCB, 0x2E9F5935};
+constexpr std::array<uint32_t, 2> WATER_PIXEL_SHADERS = {0xC9FBACCB, 0x2E9F5935};
+
+// What the game draws late and reads together: each group has its own request and denoiser [NV: RTXPT Sample.cpp:3598-3633, one a
+// layer], since the game reads the light between them (486 recorded frames: water, reflection pass, ropes, overlay).
+struct Group {
+  std::span<const uint32_t> pixel_shaders;
+  UINT light_target = 0;                     // the light's among the draws' targets
+  std::array<DXGI_FORMAT, 2> light_formats;  // it may have
+  bool solid = false;                        // without an answer it stays as the game drew it, fully lit; its light has an alpha the game blends by
+};
+constexpr std::array<Group, dlaa_bridge::RT_LATE_LAYERS> GROUPS = {{
+    // RT_LATE_WATER, into the light buffer.
+    {.pixel_shaders = WATER_PIXEL_SHADERS, .light_target = 3, .light_formats = {DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT}},
+    // RT_LATE_SOLID, into a texture the game lays over its lit scene.
+    {.pixel_shaders = SOLID_PIXEL_SHADERS, .light_target = 0, .light_formats = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT}, .solid = true},
+}};
+constexpr UINT LIGHT_TARGETS = 4;  // the most a group's draw has up to its light
+static_assert(std::ranges::all_of(GROUPS, [](const Group& group) { return group.light_target < LIGHT_TARGETS; }));
 
 // late_light.hlsli's.
+constexpr uint32_t BLENDED = 1;     // the game blends what it draws late into its light
+constexpr uint32_t HALF_STEPS = 2;  // the light is R11G11B10_FLOAT
+constexpr uint32_t SOLID = 4;       // Group::solid
 struct Constants {
   std::array<float, 3> camera = {};
-  uint32_t blended = 0;
+  uint32_t flags = 0;
+};
+
+// A group's textures, in its light's format; made at its first draw.
+struct Layer {
+  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+  bool refused = false;
+  frame_history::Target dark;
+  frame_history::Target light_copy;  // the light as the mix reads it
 };
 
 struct Objects {
@@ -140,9 +183,8 @@ struct Objects {
   UINT width = 0;
   UINT height = 0;
   bool refused = false;  // not all made for this device and size
-  frame_history::Target dark;
+  std::array<Layer, GROUPS.size()> layers;
   frame_history::Target all_shadow;
-  frame_history::Target light_copy;  // the light buffer as the mix reads it
   ComPtr<ID3D11GeometryShader> river_surface;
   ComPtr<ID3D11GeometryShader> plane_surface;
   ComPtr<ID3D11PixelShader> surface;
@@ -151,6 +193,7 @@ struct Objects {
   ComPtr<ID3D11Buffer> constants;
   ComPtr<ID3D11DepthStencilState> same_depth;  // EQUAL, nothing written
   ComPtr<ID3D11DepthStencilState> no_depth;
+  ComPtr<ID3D11BlendState> colour_only;  // the light's alpha stays the game's
   ComPtr<ID3D11RasterizerState> rasterizer;
   std::map<uint32_t, ComPtr<ID3D11PixelShader>> whole_light;  // by the game's hash; null: refused
   // The game's depth as the mix reads it: a view of its own texture, or of a copy where that one takes no view.
@@ -159,9 +202,10 @@ struct Objects {
   ComPtr<ID3D11ShaderResourceView> depth_view;
 };
 
-// The frame's late draws until their light is mixed: the game's targets, held no longer than that.
+// A group's late draws until their light is mixed: the game's targets, held no longer than that.
 struct Pending {
   uint64_t frame = UINT64_MAX;
+  uint32_t layer = 0;
   ComPtr<ID3D11Resource> light;
   ComPtr<ID3D11RenderTargetView> light_target;
   ComPtr<ID3D11Resource> depth;
@@ -172,6 +216,7 @@ struct Drawn {
   ID3D11DeviceContext* native = nullptr;
   uint32_t pixel_shader = 0;
   bool plane = false;
+  uint32_t layer = 0;
   std::array<ID3D11RenderTargetView*, 2> surface_targets = {};   // the bridge's late depth and surface
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> shadow_views;  // t49 and t50 as they were bound
 };
@@ -181,8 +226,8 @@ static bool enabled = true;
 static Objects objects;
 static Pending pending;
 static Drawn drawn;
-static Report report;
-static uint64_t resolved_frame = UINT64_MAX;
+static std::array<Report, GROUPS.size()> reports;
+static std::array<uint64_t, GROUPS.size()> resolved_frames = {UINT64_MAX, UINT64_MAX};
 static bool unresolved_logged = false;
 static std::atomic_bool waiting = false;
 
@@ -199,8 +244,12 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   if (textures.depth_target == nullptr || textures.surface_target == nullptr || textures.visibility == nullptr || textures.tint_target == nullptr) return false;
   const auto known = std::ranges::find(VERTEX_SHADERS, vertex_shader, &LateVertexShader::hash);
   if (known == VERTEX_SHADERS.end()) return false;
+  const auto layer = static_cast<uint32_t>(std::ranges::find_if(GROUPS, [&](const Group& each) { return std::ranges::find(each.pixel_shaders, pixel_shader) != each.pixel_shaders.end(); }) - GROUPS.begin());
+  const Group& group = GROUPS.at(layer);
+  Report& report = reports[layer];
   if (report.frame != frame.number) report = {.frame = frame.number};
-  if (resolved_frame == frame.number) {
+  // Its own group mixed already, or another one that still waits: the game read nothing between the two, which no recorded frame does.
+  if (resolved_frames[layer] == frame.number || (pending.frame == frame.number && pending.layer != layer)) {
     ++report.second_group;
     if (frame_trace::Tracing()) frame_trace::Mark("late light: a draw after its mix, left as it was");
     return false;
@@ -212,10 +261,10 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   if (depth_state) depth_state->GetDesc(&depth_state_desc);
   if (depth_state_desc.DepthEnable == FALSE || depth_state_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ALL) return false;
 
-  std::array<ComPtr<ID3D11RenderTargetView>, LIGHT_TARGET + 1> targets;
+  std::array<ComPtr<ID3D11RenderTargetView>, LIGHT_TARGETS> targets;
   ComPtr<ID3D11DepthStencilView> depth_target;
   native->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets[0].GetAddressOf(), depth_target.GetAddressOf());
-  const auto& light_target = targets[LIGHT_TARGET];
+  const auto& light_target = targets[group.light_target];
   if (!light_target || !depth_target) return false;
   ComPtr<ID3D11Resource> light;
   ComPtr<ID3D11Resource> depth;
@@ -228,7 +277,7 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   D3D11_TEXTURE2D_DESC depth_desc = {};
   light_texture->GetDesc(&light_desc);
   depth_texture->GetDesc(&depth_desc);
-  if (light_desc.Format != DXGI_FORMAT_R11G11B10_FLOAT) return false;
+  if (std::ranges::find(group.light_formats, light_desc.Format) == group.light_formats.end()) return false;
   if (light_desc.SampleDesc.Count != 1) return false;
   // Never against the render size: below 100% the view is the targets' top-left corner.
   if (light_desc.Width != depth_desc.Width || light_desc.Height != depth_desc.Height) return false;
@@ -241,11 +290,13 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = sizeof(Constants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     const D3D11_DEPTH_STENCIL_DESC same_depth = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_EQUAL};
     const D3D11_DEPTH_STENCIL_DESC no_depth = {.DepthEnable = FALSE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_ALWAYS};
+    const D3D11_BLEND_DESC colour_only = {
+        .RenderTarget = {{.SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ZERO, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE,
+                          .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
+                          .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE}}};
     const D3D11_RASTERIZER_DESC rasterizer = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
     objects.refused =
-        !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R11G11B10_FLOAT, &objects.dark)
-        || !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R11G11B10_FLOAT, &objects.light_copy)
-        || !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R8_UNORM, &objects.all_shadow)
+        !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R8_UNORM, &objects.all_shadow)
         || FAILED(device->CreateGeometryShader(__late_surface_river_gs, std::size(__late_surface_river_gs), nullptr, objects.river_surface.GetAddressOf()))
         || FAILED(device->CreateGeometryShader(__late_surface_plane_gs, std::size(__late_surface_plane_gs), nullptr, objects.plane_surface.GetAddressOf()))
         || FAILED(device->CreatePixelShader(__late_surface.data(), __late_surface.size(), nullptr, objects.surface.GetAddressOf()))
@@ -254,6 +305,7 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
         || FAILED(device->CreateBuffer(&constants_desc, nullptr, objects.constants.GetAddressOf()))
         || FAILED(device->CreateDepthStencilState(&same_depth, objects.same_depth.GetAddressOf()))
         || FAILED(device->CreateDepthStencilState(&no_depth, objects.no_depth.GetAddressOf()))
+        || FAILED(device->CreateBlendState(&colour_only, objects.colour_only.GetAddressOf()))
         || FAILED(device->CreateRasterizerState(&rasterizer, objects.rasterizer.GetAddressOf()));
     if (objects.refused) {
       renodx::utils::log::e("[Total War] Late light: its textures or shaders could not be made at ", light_desc.Width, " x ", light_desc.Height,
@@ -264,6 +316,17 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     native->ClearRenderTargetView(objects.all_shadow.rtv.Get(), ALL_SHADOW.data());
   }
   if (objects.refused) return false;
+  Layer& own = objects.layers[layer];
+  if (own.format != light_desc.Format) {
+    own = {.format = light_desc.Format};
+    own.refused = !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, light_desc.Format, &own.dark)
+                  || !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, light_desc.Format, &own.light_copy);
+    if (own.refused) {
+      renodx::utils::log::e("[Total War] Late light: no textures for the light of ", (group.solid ? "ropes and nets" : "the water"), " at ", light_desc.Width, " x ",
+                            light_desc.Height, ": it stays as it was.");
+    }
+  }
+  if (own.refused) return false;
   const auto [whole_light, added] = objects.whole_light.try_emplace(pixel_shader);
   if (added) {
     const std::span<const uint8_t> code = host.whole_light(pixel_shader);
@@ -286,7 +349,7 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     }
     const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = read_format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
     if (!depth_texture || FAILED(device->CreateShaderResourceView(depth_texture.Get(), &view_desc, objects.depth_view.GetAddressOf()))) {
-      renodx::utils::log::e("[Total War] Late light: the depth (format ", static_cast<int>(depth_desc.Format), ") can not be read: the water keeps the shadow of the ground under it.");
+      renodx::utils::log::e("[Total War] Late light: the depth (format ", static_cast<int>(depth_desc.Format), ") can not be read: what is drawn late keeps the light it had.");
     }
   }
   if (!objects.depth_view) return false;
@@ -298,22 +361,25 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   native->OMGetBlendState(blend.GetAddressOf(), blend_factor.data(), &sample_mask);
   D3D11_BLEND_DESC blend_desc = {};
   if (blend) blend->GetDesc(&blend_desc);
-  const bool blended = blend_desc.RenderTarget[blend_desc.IndependentBlendEnable != FALSE ? LIGHT_TARGET : 0].BlendEnable != FALSE;
+  const bool blended = blend_desc.RenderTarget[blend_desc.IndependentBlendEnable != FALSE ? group.light_target : 0].BlendEnable != FALSE;
   if (pending.frame != frame.number) {
-    pending = {.frame = frame.number, .light = light, .light_target = light_target, .depth = depth};
+    pending = {.frame = frame.number, .layer = layer, .light = light, .light_target = light_target, .depth = depth};
     report.blended = blended;
     host.before_shared_writes(native);
     constexpr std::array<float, 4> NONE = {};
     native->ClearRenderTargetView(textures.surface_target, NONE.data());
     if (blended) {
       // Lit and dark are then both the blend over the same light, the one before this draw.
-      native->CopyResource(objects.dark.texture.Get(), light.Get());
+      native->CopyResource(own.dark.texture.Get(), light.Get());
     } else {
       constexpr float FARTHEST = std::numeric_limits<float>::infinity();
       constexpr std::array<float, 4> NOT_DRAWN = {FARTHEST, FARTHEST, FARTHEST, FARTHEST};
-      native->ClearRenderTargetView(objects.dark.rtv.Get(), NOT_DRAWN.data());
+      native->ClearRenderTargetView(own.dark.rtv.Get(), NOT_DRAWN.data());
     }
-    const Constants constants = {.camera = frame.camera, .blended = blended ? 1u : 0u};
+    const Constants constants = {
+        .camera = frame.camera,
+        .flags = (blended ? BLENDED : 0u) | (light_desc.Format == DXGI_FORMAT_R11G11B10_FLOAT ? HALF_STEPS : 0u) | (group.solid ? SOLID : 0u),
+    };
     native->UpdateSubresource(objects.constants.Get(), 0, nullptr, &constants, 0, 0);
     waiting.store(true, std::memory_order_relaxed);
   } else if (report.blended != blended) {
@@ -322,7 +388,7 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     return false;
   }
   ++report.draws;
-  drawn = {.native = native, .pixel_shader = pixel_shader, .plane = known->plane, .surface_targets = {textures.depth_target, textures.surface_target}};
+  drawn = {.native = native, .pixel_shader = pixel_shader, .plane = known->plane, .layer = layer, .surface_targets = {textures.depth_target, textures.surface_target}};
   native->PSGetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(drawn.shadow_views.size()), drawn.shadow_views[0].GetAddressOf());
   constexpr std::array<ID3D11ShaderResourceView*, 2> LIT = {};
   native->PSSetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(LIT.size()), LIT.data());
@@ -352,8 +418,8 @@ inline void AfterDraw(const Arguments& arguments) {
   native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
   native->PSGetConstantBuffers(CONSTANTS_SLOT, 1, constants.GetAddressOf());
 
-  std::array<ID3D11RenderTargetView*, LIGHT_TARGET + 1> dark_targets = {};
-  dark_targets[LIGHT_TARGET] = objects.dark.rtv.Get();
+  std::array<ID3D11RenderTargetView*, LIGHT_TARGETS> dark_targets = {};
+  dark_targets[GROUPS.at(drawn.layer).light_target] = objects.layers[drawn.layer].dark.rtv.Get();
   native->OMSetRenderTargets(static_cast<UINT>(dark_targets.size()), dark_targets.data(), depth.Get());
   native->OMSetDepthStencilState(objects.same_depth.Get(), 0);
   native->PSSetShader(objects.whole_light.at(drawn.pixel_shader).Get(), nullptr, 0);
@@ -399,7 +465,9 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   const Pending late = std::exchange(pending, {});
   const Frame frame = host.frame();
   if (late.frame != frame.number) return;
-  resolved_frame = late.frame;
+  resolved_frames[late.layer] = late.frame;
+  Report& report = reports[late.layer];
+  const Layer& own = objects.layers[late.layer];
   report.trigger = trigger;
   const Textures& textures = frame.textures;
   const particle_history::DrawState kept(native);
@@ -409,13 +477,13 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   // An old answer never shows: the helper writes alpha 1 where it traced.
   constexpr std::array<float, 4> NOT_TRACED = {};
   native->ClearUnorderedAccessViewFloat(textures.tint_target, NOT_TRACED.data());
-  report.answered = host.trace(native);
+  report.answered = host.trace(native, late.layer);
   if (objects.depth_copy) native->CopyResource(objects.depth_copy.Get(), late.depth.Get());
-  native->CopyResource(objects.light_copy.texture.Get(), late.light.Get());
+  native->CopyResource(own.light_copy.texture.Get(), late.light.Get());
 
   const std::array<ID3D11ShaderResourceView*, 9> views = {
-      objects.light_copy.srv.Get(), frame.occlusion, frame.tint, textures.surface, textures.depth,
-      objects.depth_view.Get(), objects.dark.srv.Get(), textures.visibility, textures.tint};
+      own.light_copy.srv.Get(), frame.occlusion, frame.tint, textures.surface, textures.depth,
+      objects.depth_view.Get(), own.dark.srv.Get(), textures.visibility, textures.tint};
   static_assert(COMBINE_VIEWS_SLOT + std::tuple_size_v<decltype(views)> == particle_history::KEPT_VIEWS, "the views DrawState puts back");
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(frame.render_size[0]), .Height = static_cast<float>(frame.render_size[1]), .MaxDepth = 1.f};
   native->RSSetViewports(1, &viewport);
@@ -430,12 +498,12 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   native->PSSetShaderResources(COMBINE_VIEWS_SLOT, static_cast<UINT>(views.size()), views.data());
   native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, objects.constants.GetAddressOf());
   native->OMSetDepthStencilState(objects.no_depth.Get(), 0);
-  native->OMSetBlendState(nullptr, nullptr, UINT_MAX);
+  native->OMSetBlendState(objects.colour_only.Get(), nullptr, UINT_MAX);
   native->OMSetRenderTargets(1, late.light_target.GetAddressOf(), nullptr);
   native->Draw(3, 0);
   if (frame_trace::Tracing()) {
     constexpr std::array<std::string_view, 4> TRIGGER_NAMES = {"nothing", "a copy", "a bind", "its reader"};
-    frame_trace::Mark(std::format("late light: {} draws mixed at {}{}, {} left for their other blending, the helper {}", report.draws,
+    frame_trace::Mark(std::format("late light, {}: {} draws mixed at {}{}, {} left for their other blending, the helper {}", (GROUPS.at(late.layer).solid ? "ropes and nets" : "water"), report.draws,
                                   TRIGGER_NAMES.at(static_cast<size_t>(trigger)), (report.blended ? " (the game blends)" : ""), report.other_blend,
                                   (report.answered ? "answered" : "did not answer")));
   }
@@ -475,12 +543,12 @@ inline void OnCopy(ID3D11DeviceContext* native, ID3D11Resource* source) {
 // The game bound render targets: any but the late draws' own light buffer and depth end them.
 inline void OnBind(ID3D11DeviceContext* native) {
   if (!Waiting()) return;
-  std::array<ComPtr<ID3D11RenderTargetView>, internal::LIGHT_TARGET + 1> targets;
+  std::array<ComPtr<ID3D11RenderTargetView>, internal::LIGHT_TARGETS> targets;
   ComPtr<ID3D11DepthStencilView> depth_target;
   native->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets[0].GetAddressOf(), depth_target.GetAddressOf());
   ComPtr<ID3D11Resource> light;
   ComPtr<ID3D11Resource> depth;
-  if (const auto& light_target = targets[internal::LIGHT_TARGET]; light_target) light_target->GetResource(light.GetAddressOf());
+  if (const auto& light_target = targets[internal::GROUPS.at(internal::pending.layer).light_target]; light_target) light_target->GetResource(light.GetAddressOf());
   if (depth_target) depth_target->GetResource(depth.GetAddressOf());
   if (light != internal::pending.light || depth != internal::pending.depth) {
     internal::Resolve(native, Trigger::BIND);
@@ -506,14 +574,15 @@ inline void OnPresent() {
     }
   }
   if (!internal::waiting.exchange(false, std::memory_order_relaxed)) return;
-  internal::pending = {};
+  const uint32_t layer = std::exchange(internal::pending, {}).layer;
   if (!std::exchange(internal::unresolved_logged, true)) {
-    renodx::utils::log::e("[Total War] Late light: a frame ended before its water's light was mixed (", internal::report.draws, " draws).");
+    renodx::utils::log::e("[Total War] Late light: a frame ended before the light of its ", (internal::GROUPS.at(layer).solid ? "ropes and nets" : "water"), " was mixed (",
+                          internal::reports[layer].draws, " draws).");
   }
 }
 
 // The draws, trigger and answer of the last frame with a late draw (its `frame`), for the test.
-inline const Report& LastReport() { return internal::report; }
+inline const Report& LastReport(uint32_t layer = dlaa_bridge::RT_LATE_WATER) { return internal::reports.at(layer); }
 
 inline void Release() {
   internal::waiting.store(false, std::memory_order_relaxed);
@@ -536,8 +605,11 @@ inline void Install(const Host& host) {
   internal::host = host;
   std::array<char, 2> value = {};
   internal::enabled = !(GetEnvironmentVariableA("RENODX_TW_LATE_LIGHT", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '0');
-  for (const uint32_t shader_hash : internal::PIXEL_SHADERS) {
-    renodx::utils::command_action::Register(OnLateDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  for (const auto& group : internal::GROUPS) {
+    if (group.solid && !SolidAsked()) continue;
+    for (const uint32_t shader_hash : group.pixel_shaders) {
+      renodx::utils::command_action::Register(OnLateDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+    }
   }
 }
 

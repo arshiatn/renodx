@@ -3,13 +3,14 @@
 # shaders are compiled here from the tree. -Dumps: the game's shader files (0x<hash>.<target>.cso). -DumpsTdd: The Dawnless Days'.
 # -Fxc: the shader compiler, by default the build's. -OutDir: where the programs are built and run.
 # -Step build / run: one half (the build queue's part, the GPU lock's part). -Which bars / faults: one of the two programs.
+# -Which ropes: the ropes' bars and their three faults alone (by the bars' program).
 # -Which time: the bars' program measures the card's time for the late draws and the mix; a number only with -Quiet (the card alone, no other work on the PC).
 # faults is built with a changed copy of late_light.hpp (clang's file overlay; no file of this tree is written) whose places play
 # a fault while tests.cpp asks for it.
 # The run holds a shared ticket of tools\tw's GPU lock (small-job lane); never on the processor.
 param([string]$Include = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
       [string]$DumpsTdd = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso'), [string]$Fxc = '',
-      [string]$OutDir = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [ValidateSet('both', 'bars', 'faults', 'time')][string]$Which = 'both',
+      [string]$OutDir = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [ValidateSet('both', 'bars', 'faults', 'time', 'ropes')][string]$Which = 'both',
       [switch]$Quiet, [int]$LimitS = 240)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -66,7 +67,7 @@ if ($Step -ne 'run') {
     @(8, 'if (!enabled) return false;', 'if (!Planted(8) && !enabled) return false;'),
     @(9, 'if (known == VERTEX_SHADERS.end()) return false;', 'if (!Planted(9) && known == VERTEX_SHADERS.end()) return false;'),
     @(9, '.plane = known->plane,', '.plane = known != VERTEX_SHADERS.end() && known->plane,'),
-    @(10, 'if (light_desc.Format != DXGI_FORMAT_R11G11B10_FLOAT) return false;', 'if (!Planted(10) && light_desc.Format != DXGI_FORMAT_R11G11B10_FLOAT) return false;'),
+    @(10, 'if (std::ranges::find(group.light_formats, light_desc.Format) == group.light_formats.end()) return false;', 'if (!Planted(10) && std::ranges::find(group.light_formats, light_desc.Format) == group.light_formats.end()) return false;'),
     @(11, 'if (light_desc.Width != depth_desc.Width || light_desc.Height != depth_desc.Height) return false;',
       'if (!Planted(11) && (light_desc.Width != depth_desc.Width || light_desc.Height != depth_desc.Height)) return false;'),
     @(12, 'if (depth_state_desc.DepthEnable == FALSE ||', 'if (!Planted(12) && depth_state_desc.DepthEnable == FALSE ||'),
@@ -74,7 +75,7 @@ if ($Step -ne 'run') {
     @(13, 'native->ClearUnorderedAccessViewFloat(textures.tint_target, NOT_TRACED.data());', 'if (!Planted(13)) native->ClearUnorderedAccessViewFloat(textures.tint_target, NOT_TRACED.data());'),
     @(14, "report.blended = blended;`n    host.before_shared_writes(native);", "report.blended = blended;`n    if (!Planted(14)) host.before_shared_writes(native);"),
     @(14, "host.before_shared_writes(native);`n  // An old answer", "if (!Planted(14)) host.before_shared_writes(native);`n  // An old answer"),
-    @(15, 'if (resolved_frame == frame.number) {', 'if (!Planted(15) && resolved_frame == frame.number) {'),
+    @(15, 'if (resolved_frames[layer] == frame.number ||', 'if ((!Planted(15) && resolved_frames[layer] == frame.number) ||'),
     @(16, '} else if (report.blended != blended) {', '} else if (!Planted(16) && report.blended != blended) {'),
     @(17, 'if (light != internal::pending.light || depth != internal::pending.depth) {', 'if (Planted(17) || light != internal::pending.light || depth != internal::pending.depth) {'),
     @(18, '|| source == internal::pending.light.Get()) {', '|| (!Planted(18) && source == internal::pending.light.Get())) {'),
@@ -90,7 +91,7 @@ if ($Step -ne 'run') {
     @(30, 'native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, constants.GetAddressOf());', 'if (!Planted(30)) native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, constants.GetAddressOf());'),
     @(31, 'if (!frame.shadows_only || frame.textures.depth_target == nullptr ||', 'if (Planted(31)) {} else if (!frame.shadows_only || frame.textures.depth_target == nullptr ||'),
     @(34, '!frame.shadows_only || frame.textures.depth_target == nullptr || frame.textures.width', '(!Planted(34) && (!frame.shadows_only || frame.textures.depth_target == nullptr)) || frame.textures.width'),
-    @(32, '.camera = frame.camera, .blended', '.camera = (Planted(32) ? std::array<float, 3>{} : frame.camera), .blended'),
+    @(32, '.camera = frame.camera,', '.camera = (Planted(32) ? std::array<float, 3>{} : frame.camera),'),
     @(33, '(drawn.plane ? objects.plane_surface', '((drawn.plane && !Planted(33)) ? objects.plane_surface'),
     @(23, 'const particle_history::DrawState kept(native);',
       'particle_history::DrawState kept(native); if (Planted(23) && kept.views[6] != nullptr) std::exchange(kept.views[6], nullptr)->Release();'))
@@ -125,7 +126,7 @@ if ($Step -ne 'run') {
 Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
 $failed = 0
 foreach ($program in $programs) {
-  $mode = if ($Which -eq 'time') { 'time' } else { $program }
+  $mode = if ($Which -in 'time', 'ropes') { $Which } else { $program }
   $log = Join-Path $OutDir "$mode.log"
   $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_late_light $mode" -Kind $(if ($Quiet) { 'exclusive' } else { 'shared' }) -NeedVramGb 2 -NeedRamGb $(if ($program -eq 'faults') { 5 } else { 3 }) -SettleS 0
   try {

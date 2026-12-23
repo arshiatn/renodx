@@ -32,7 +32,8 @@ float4 main(float4 position : SV_Position) : SV_Target0
   const float drawn = surfaces.Load(pixel).w;
   const float3 shadow = dark.Load(pixel);
   // The format's largest finite red is 65024. While the game blends, `dark` began as the light buffer: `drawn` alone tells.
-  const bool none = (blended != 0u) ? (drawn <= 0.f) : (shadow.r > 65100.f);
+  // A solid thing's light goes higher than that (16 bits a channel): `drawn` too.
+  const bool none = ((late_flags & (LATE_BLENDED | LATE_SOLID)) != 0u) ? (drawn <= 0.f) : (shadow.r > 65100.f);
   if (none) discard;
   // A solid thing drawn over the late surface keeps its light: more than 2 steps of the 24-bit depth away.
   if (drawn > 0.f && abs(scene_depth.Load(pixel) - late_depth.Load(pixel)) > 2.f / 16777216.f) discard;
@@ -41,11 +42,13 @@ float4 main(float4 position : SV_Position) : SV_Target0
   if (drawn > 0.f && tint.a > 0.5f) {
     visibility = late_visibility.Load(pixel) * (1.f - tint.rgb);
   } else {
-    // No answer: the bed's shadow, on the whole light, for this frame alone.
+    // No answer: a solid thing as the game drew it, water with the bed's shadow on the whole light, for this frame alone.
+    if ((late_flags & LATE_SOLID) != 0u) discard;
     visibility = (1.f - bed_occlusion.Load(pixel)) * (1.f - bed_tint.Load(pixel).rgb);
   }
   const float3 light = lit.Load(pixel);
   const float3 mixed = ((1.f - visibility) * shadow) + (visibility * light);
+  if ((late_flags & LATE_HALF_STEPS) == 0u) return float4(mixed, 0.f);  // 10 bits of mantissa, as NVIDIA's; the alpha is not written
   // 6, 6 and 5 bits of mantissa; under 2^-14, both formats' smallest normal, the codes lie as far apart as at it.
   const float3 shadow_exponent = asfloat(asuint(max(shadow, 6.103515625e-5f)) & 0x7F800000u);
   const float3 light_exponent = asfloat(asuint(max(light, 6.103515625e-5f)) & 0x7F800000u);

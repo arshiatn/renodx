@@ -1279,7 +1279,7 @@ struct Runtime {
   std::vector<uint32_t> end_site_hashes;  // forward_hashes patched with Patch's end_site (PatchForwardShadows)
   std::vector<uint32_t> whole_light_hashes;  // forward_hashes patched with Patch's shadowless (PatchForwardShadows)
   std::unordered_map<uint32_t, std::span<const SunRead>> sun_reads;  // Patch's `reads` by hash (SetForwardSunReads, SunDraw::shadowless_reads)
-  std::vector<uint32_t> twin_hashes;  // forward_hashes also built with the shadow on the whole light (KeepWholeLight)
+  std::vector<uint32_t> twin_hashes;  // forward shaders also built with the shadow on the whole light (KeepWholeLight)
   std::unordered_map<uint32_t, std::vector<uint8_t>> whole_light_twins;  // those builds by the game's hash
   DeviceObjects objects;
   uint32_t off_presents = 0;
@@ -1993,6 +1993,11 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
     const auto scaled = view_share::OriginalHash(desc->code);
     const uint32_t hash = scaled.value_or(renodx::utils::hash::ComputeCRC32(code.data(), code.size()));
     const std::unique_lock lock(runtime.mutex);
+    if (std::ranges::find(runtime.twin_hashes, hash) != runtime.twin_hashes.end()) {
+      if (const auto [twin, first] = runtime.whole_light_twins.try_emplace(hash); first) {
+        twin->second = Patch(code, true, sun_colour_register, true, true, true);
+      }
+    }
     const bool forward = std::ranges::find(runtime.forward_hashes, hash) != runtime.forward_hashes.end();
     if (!forward && std::ranges::find(runtime.sun_hashes, hash) == runtime.sun_hashes.end()) continue;
     auto [entry, added] = runtime.patched.try_emplace(hash);
@@ -2009,9 +2014,6 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       const bool on_clouds = shadowless && std::ranges::find(runtime.cloud_hashes, hash) != runtime.cloud_hashes.end();
       entry->second = Patch(code, forward, sun_colour_register, declare_position, end_site, shadowless || whole_light,
                             (shadowless ? lobe_reads->second : 0u), (ruled ? sun_reads->second : std::span<const SunRead>()), on_clouds);
-      if (std::ranges::find(runtime.twin_hashes, hash) != runtime.twin_hashes.end()) {
-        runtime.whole_light_twins[hash] = Patch(code, true, sun_colour_register, declare_position, true, true);
-      }
       std::stringstream s;
       s << "[Total War] Screen-space shadows: " << (forward ? "forward shader " : "sun shader ") << PRINT_CRC32(hash);
       if (entry->second.empty()) {
@@ -2634,10 +2636,10 @@ inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_p
 }
 
 // The forward shaders `hashes` also built with the shadow on the whole of the sun's light (Patch's end_site and shadowless), beside
-// what the game gets: late_light.hpp's draw in full shadow.
+// what the game gets (its own bytes for one that PatchForwardShadows does not patch): late_light.hpp's draw in full shadow.
 inline void KeepWholeLight(std::span<const uint32_t> hashes) {
   const std::unique_lock lock(internal::runtime.mutex);
-  internal::runtime.twin_hashes.assign(hashes.begin(), hashes.end());
+  internal::runtime.twin_hashes.insert(internal::runtime.twin_hashes.end(), hashes.begin(), hashes.end());
 }
 // One of them (empty: none). A build stays where it is once it is made.
 inline std::span<const uint8_t> WholeLight(uint32_t hash) {

@@ -5188,6 +5188,7 @@ bool AttachAddon() {
   }
   if constexpr (ATTILA64) {
     // The battle's plane and river take the sun's shadow on their own surface (R-2409): after all else that binds for their draws.
+    if (twattila::late_light::SolidAsked()) twattila::screen_space_shadows::KeepWholeLight(twattila::late_light::SOLID_PIXEL_SHADERS);
     twattila::late_light::Install({
         .frame = [] {
           const auto& bridge = twattila::dlaa_bridge::bridge;
@@ -5209,7 +5210,7 @@ bool AttachAddon() {
         },
         .whole_light = twattila::screen_space_shadows::WholeLight,
         .before_shared_writes = twattila::dlaa_bridge::BeforeSharedWrites,
-        .trace = [](ID3D11DeviceContext* native) {
+        .trace = [](ID3D11DeviceContext* native, uint32_t layer) {
           twattila::dlaa_bridge::LateRequest request;
           bool denoised = false;
           {
@@ -5217,10 +5218,11 @@ bool AttachAddon() {
             const std::shared_lock lock(runtime.mutex);
             request = {.frame = runtime.frame,
                        .size = {runtime.positions.size[0], runtime.positions.size[1]},
-                       .inverse_view_projection = runtime.positions.inverse_view_projection};
+                       .inverse_view_projection = runtime.positions.inverse_view_projection,
+                       .layer = layer};
             denoised = twattila::rt_scene::internal::NrdAsked(runtime.settings);
           }
-          if (denoised) twattila::anti_aliasing::WriteLateGuides(native);
+          if (denoised) twattila::anti_aliasing::WriteLateGuides(native, layer == twattila::dlaa_bridge::RT_LATE_WATER);
           return twattila::dlaa_bridge::TraceLate(native, request);
         },
     });
@@ -5230,8 +5232,10 @@ bool AttachAddon() {
   }
   if constexpr (ATTILA64) {
     // Ropes, nets and sail edges: the one shader that writes depth after the reflection pass (the sky writes the clear's 1).
-    renodx::utils::command_action::Register(
-        twattila::anti_aliasing::OnLateDepthDraw, {.shader_hash = 0xDF98CBDF, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+    for (const uint32_t shader_hash : twattila::late_light::SOLID_PIXEL_SHADERS) {
+      renodx::utils::command_action::Register(
+          twattila::anti_aliasing::OnLateDepthDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+    }
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::light_bounce::internal::material_id_of = twattila::material_id::View;
