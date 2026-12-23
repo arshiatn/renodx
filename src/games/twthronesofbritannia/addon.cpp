@@ -1479,8 +1479,8 @@ constexpr std::array<twattila::rt_scene::SceneShader, 44> SCENE_SHADERS = {{
     // Sprite soldiers: cards facing the sun, cut out by their diffuse map's alpha.
     // Each with its Shader Model 4.1 / 5 builds (E42AE09F; 98AA2F91, A86B4247): the same instructions, only the version
     // token and dcl_globalFlags differ (tools/tw/thrones/par_th_cards; no trace drew them: level B).
-    {.hash = 0x1B9E7692, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true},
-    {.hash = 0xE42AE09F, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true},
+    {.hash = 0x1B9E7692, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
+    {.hash = 0xE42AE09F, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
     // Far trees' cards: the same, each showing the tree from the sun (their alpha at t1, as Attila's).
     {.hash = 0x79DFD18D, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
     {.hash = 0x98AA2F91, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
