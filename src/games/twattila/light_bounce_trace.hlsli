@@ -18,8 +18,8 @@
 //   float BouncePixelsPerMetre(float distance)     pixels per metre (vertically) that far from the camera
 //   float2 BounceViewportSize()                    the view's size in pixels
 //   float3 BouncePrevious(float3 view_position)    that position in the last frame: its pixel (x, y), its distance (z)
-// Directional Light Bounce (LB.directional): beside the bounce each fresh arc's L1 moments in luminance
-// (bitmask_sh.hlsli BitmaskShArc), then the texel's stored form at its normal: SV_Target1 (g, w), SV_Target2 the zonal
+// Directional Light Bounce (LB.directional): beside the bounce its L1 moments in luminance, over the sectors each sample's light
+// lands in (bitmask_sh.hlsli BitmaskShIntegral), then the texel's stored form at its normal: SV_Target1 (g, w), SV_Target2 the zonal
 // amplitude (Checkerboard texels: the history's, as the bounce).
 // LIGHT_BOUNCE_SCREEN_REACH (an entry that defines it first, with BOUNCE_SKY_DEPTH, the depth buffer value where nothing is
 // drawn): the reach as published, the whole radius on screen, no cut by a sample's distance, and more steps where the
@@ -172,7 +172,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
       BitmaskOccluder occluder_plus = {center.position, center.position};
       const float occluder_scale = exp2(2.f * frac(jitter + 0.5f + 0.754877666f * slice) - 1.f);
       uint occluded = 0u;
-      // Directional: this slice's arcs (BitmaskShArc), x their light's luminance and fresh share.
+      // Directional: this slice's lit sectors' integrals (BitmaskShIntegral) x their light's luminance.
       float3 slice_moments = 0.f;
       // Until every sector is covered (nothing farther can be seen).
       [loop]
@@ -290,12 +290,25 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
             const float share = countbits(fresh) / (float)BITMASK_SECTORS;
             const float3 light = t_prepared_light.Load(int3(sample_texel, level)).rgb;
             bounce += light * share;
-            // Its whole arc, x the share of its sectors still fresh (one slice's direction by that, on a floor before walls: 14 to 18 %
-            // and 4 degrees off its fresh sectors' own; as points, sectors left open between them, 39 to 78 %).
+            // The very sectors that take its light, run by run: each newly covered sector's own direction x its weight, as Skyrim
+            // Community Shaders' screen-space GI adds up the direction for NRD (its gi.cs.hlsl IntegrateBitfield; the light itself:
+            // Therrien, Levesque and Gilet 2023, Algorithm 1 line 23). Not the sample's whole arc x the share still fresh: with Auto
+            // Thickness an arc reaches back over what its occluder covers already, and the light came out 14 degrees off in a plain room.
+            // The sectors' edges as BitmaskSectors has them: k at (k - jitter) / 32, the first from 0, the last to 1.
             [branch]
             if (directional) {
-              slice_moments += BitmaskShArc(arc_front, arc_back, view_direction, side, slice_info.normal_angle)
-                               * (dot(light, BITMASK_SH_LUMINANCE) * countbits(fresh) / countbits(covered));
+              const float luminance = dot(light, BITMASK_SH_LUMINANCE);
+              uint left = fresh;
+              [loop]
+              while (left != 0u) {
+                const uint first = firstbitlow(left);
+                const uint open = ~left & (0xFFFFFFFFu << first);
+                const uint next = (open != 0u) ? firstbitlow(open) : BITMASK_SECTORS;
+                const float low = BitmaskShEdgeAngle(saturate((first - slice_jitter) / BITMASK_SECTORS), slice_info.normal_angle);
+                const float high = BitmaskShEdgeAngle((next < BITMASK_SECTORS) ? ((next - slice_jitter) / BITMASK_SECTORS) : 1.f, slice_info.normal_angle);
+                slice_moments += (BitmaskShIntegral(high) - BitmaskShIntegral(low)) * luminance;
+                left &= (next < BITMASK_SECTORS) ? (0xFFFFFFFFu << next) : 0u;
+              }
             }
           }
           occluded |= covered;
