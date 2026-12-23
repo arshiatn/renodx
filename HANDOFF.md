@@ -1660,6 +1660,7 @@
 - [x] 12-23 04:4x: R-2815: AMD's missing files are here (ATN's yes, 12-23) Owner: coord.
 - [x] 12-23 04:4x: R-2545: A2 coded 12-23: one_memory_a2_1223 fb0e461f1; more seeds, not-run rows and two readers before the merge Owner: coord.
 - [x] 12-23 04:5x: R-2808: design + brief_1 done 12-23 (nrd_newest); two readers first; R-2809: brief_2 done (nrd_newest); R-2546: without RR: brief_3 (nrd_newest), last commit, own switch, never default Owner: coord.
+- [x] 12-23 04:5x: merge step 17d: fifteen finished branches are one now Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
