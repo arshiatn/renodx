@@ -456,8 +456,8 @@ inline float PowerOfTwo(float exponent, float most) {
 
 static Runtime runtime;
 
-// Our Denoiser smooths the bounce the frame shows: not one NRD cleaned (the rays'; its resolve over frames stays, NRD's texels are
-// coarser). The screen-space trace that stands in for rays that gave none is no signal of NRD's.
+// Our Denoiser smooths the bounce the frame shows: not one NRD cleaned (the rays'; below Full its resolve over frames stays, NRD's
+// texels are coarser). The screen-space trace that stands in for rays that gave none is no signal of NRD's.
 inline bool DenoiserSmooths() {
   const auto& objects = runtime.objects;
   const bool rays = (objects.held_frame == runtime.frame ? objects.held_rays : objects.traced_rays);
@@ -1528,6 +1528,12 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // Directional Light Bounce: the screen-space trace's (the rays' have none: the bounce as without it).
       objects.sh_traced = objects.directional && !rays;
       runtime.settings.directional = (objects.sh_traced ? 1.f : 0.f);
+      // NRD's bounce at a texel a render pixel is finished: no second average over frames behind it [NV: NRD-Sample
+      // Composition.cs.hlsl:74, one load of the denoised light]. Below Full without its SH mode the resolve stays: the texels are
+      // coarser than the pixels.
+      if (rays && scale == 1 && dlaa_bridge::bridge.nrd_bounce) {
+        runtime.settings.history = 0.f;
+      }
       upload("bounce.constants_trace");
       // Else the prepared light and geometry's levels, each from the one above (that level only, at t46-t47): Attila 64's trace takes
       // the planes' in the geometry's place, drawn first (its samples' patches lie on them, light_bounce_trace.hlsli).
