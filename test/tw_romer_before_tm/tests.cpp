@@ -224,9 +224,11 @@ static Made DepthAt(UINT width, UINT height, UINT source_width, UINT source_heig
   std::vector<float> depth(size_t{width} * height);
   for (UINT y = 0; y < height; ++y) {
     for (UINT x = 0; x < width; ++x) {
-      const double u = (static_cast<UINT>((x + .5) * source_width / width) + .5) / source_width;
-      const double v = (static_cast<UINT>((y + .5) * source_height / height) + .5) / source_height;
-      depth[(size_t{y} * width) + x] = static_cast<float>((std::abs(u - .35) < .12 && std::abs(v - .55) < .2) ? .9 : .1 + (.4 * u * v));
+      const UINT source_x = static_cast<UINT>((x + .5) * source_width / width);
+      const UINT source_y = static_cast<UINT>((y + .5) * source_height / height);
+      const double u = (source_x + .5) / source_width;
+      const double v = (source_y + .5) / source_height;
+      depth[(size_t{y} * width) + x] = static_cast<float>((std::abs(u - .35) < .12 && std::abs(v - .55) < .2) ? .9 : .1 + (.4 * u * v) + (((source_x + source_y) % 2 != 0) ? .3 : 0.));  // two depths side by side: anything but nearest shows
     }
   }
   return Make(width, height, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, depth.data(), width * 4);
@@ -744,7 +746,7 @@ int main(int argc, char** argv) {
     Forget();
     answer.store(1);
     for (int index = 0; index < 4; ++index) play(chain, frame);
-    REQUIRE(place::state.evaluated_frame + 1 == place::state.frame);
+    CHECK("setup", place::state.evaluated_frame + 1 == place::state.frame);
     ResetExposure(chain);
   };
   const auto compare = [&](const char* bar, const std::string& name, ID3D11Texture2D* ours, ID3D11Texture2D* theirs) {
@@ -767,7 +769,7 @@ int main(int argc, char** argv) {
     Chain chain = make_chain(1920, 1080);
     const Frame frame = {.haze = 0, .counts = 0, .bloom = false};
     start(chain, frame);
-    context->CopyResource(world.known_scene.texture.Get(), place::objects.result.Get());
+    if (place::objects.result != nullptr) context->CopyResource(world.known_scene.texture.Get(), place::objects.result.Get());
     const auto result = Halves(world.known_scene.texture.Get());
     double worst = 0.;
     for (size_t index = 0; index < result.size(); ++index) {
@@ -962,12 +964,18 @@ int main(int argc, char** argv) {
           const auto ours = ReadNumbers<float>(chain.adapted);
           const auto theirs = ReadNumbers<float>(reference.adapted);
           uint64_t pixels = 0;
-          for (const uint32_t count : ReadNumbers<uint32_t>(chain.sums)) pixels += count;
+          const auto our_counts = ReadNumbers<uint32_t>(chain.sums);
+          const auto their_counts = ReadNumbers<uint32_t>(reference.sums);
+          uint64_t moved = 0;  // the pixels counted at another brightness, twice
+          for (size_t index = 0; index < our_counts.size(); ++index) {
+            pixels += our_counts[index];
+            moved += std::max(our_counts[index], their_counts[index]) - std::min(our_counts[index], their_counts[index]);
+          }
           double worst = 0.;
           for (size_t index = 0; index < 4; ++index) worst = std::max(worst, std::abs((double{ours[index]} / theirs[index]) - 1.));
-          std::printf("R3 from %u, counts 0x%08X, %u frames: exposure %.6f, want %.6f; the four values within %.5f %% (bar 0.1); %llu pixels counted (want %u)\n", width, counting, frames, ours[0], theirs[0],
-                      worst * 100., static_cast<unsigned long long>(pixels), WIDTH * HEIGHT);
-          CHECK("R3", worst < .001 && pixels == uint64_t{WIDTH} * HEIGHT);
+          std::printf("R3 from %u, counts 0x%08X, %u frames: exposure %.6f, want %.6f; the four values within %.5f %% (bar 0.1); %llu pixels counted (want %u), %llu of them at another brightness (bar 0.1 %%)\n", width, counting, frames, ours[0], theirs[0],
+                      worst * 100., static_cast<unsigned long long>(pixels), WIDTH * HEIGHT, static_cast<unsigned long long>(moved / 2));
+          CHECK("R3", worst < .001 && pixels == uint64_t{WIDTH} * HEIGHT && moved * 500 <= pixels);
         }
       }
     }
