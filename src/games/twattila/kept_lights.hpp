@@ -40,9 +40,9 @@
 namespace twattila::kept_lights {
 
 inline constexpr uint64_t KEPT_FRAMES = 1000;
-// One drawn with the same place and reach in so many frames in a row is kept past them too, until its place is looked at
+// One drawn at the same place in so many frames in a row is kept past them too, until its place is looked at
 // [NV: a light that slept is never let go for its age, rtx_light_manager.cpp:129 with :692 and :602; the number:
-// rtx_options.h:1530, :633]. A fire's reach pulses, so it does not sleep.
+// rtx_options.h:1530, :633]. A fire whose reach pulses where it stands sleeps too (OP-022, Update).
 inline constexpr uint32_t SLEEP_FRAMES = 50;
 // A torch that moved within so many of the frames it was last seen in is not kept. [OURS]
 inline constexpr uint32_t MOVED_FRAMES = 10;
