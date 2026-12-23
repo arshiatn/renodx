@@ -759,6 +759,7 @@ struct MotionCensus {
   uint32_t equal_redraws = 0;  // drawn again after a game draw that tests EQUAL (its redraw's bias cannot pass that test)
   uint32_t refused = 0;        // a row without a motion version whose pixel shader could not be patched; with the word, any not in the draw
   uint32_t kept_wrong = 0;     // slots kept known (kept_views, kept_buffers) that held something else: 0, or the motion is wrong
+  uint32_t standing_binds = 0;  // how often what stands got its targets (BindStandingTargets): 0 with ray tracing on, places from the depth
   // The previous moving draw's (compared only).
   uint64_t sequence = 0;
   ID3D11VertexShader* vertex_shader = nullptr;
@@ -1155,6 +1156,7 @@ inline void BindStandingTargets(ID3D11DeviceContext* native) {
       targets[dxbc::MOTION_DEPTH_TARGET] = objects.drawn_depth_rtv.Get();
       native->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depth_view.Get());
       standing_bound.store(true, std::memory_order_relaxed);
+      state.census.standing_binds += (frame_trace::Tracing() ? 1u : 0u);
     }
   }
   for (auto* target : held) {
@@ -3795,14 +3797,16 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
         "mean {:.1f}); bind sequence same as the previous moving draw {} of {}; left alone since the previous moving draw: VS {}, "
         "PS {}, blend {}, depth {}, VS constants {}, t9-t15 {}, targets {}; index buffer left alone since the previous tabled draw "
         "{} of {}; animation map left alone since the previous unit draw {} of {}; ring maps {} of {}, {} rings, {} taken again "
-        "within {} frames so far; record draws {}; drawn again after an EQUAL test {}; refused {}; slots kept known but wrong {}",
+        "within {} frames so far; record draws {}; drawn again after an EQUAL test {}; refused {}; slots kept known but wrong {}; what "
+        "stands got its targets {} times",
         census.moving, census.in_draw, census.moving - census.in_draw, census.calls - census.moving, census.units, census.rigid,
         census.deformed, census.runs, census.longest_run,
         (census.runs != 0 ? static_cast<double>(census.in_draw) / census.runs : 0.0), census.same_sequence, census.moving,
         census.same_vertex_shader, census.same_pixel_shader, census.same_blend, census.same_depth, census.same_vs_constants,
         census.same_views, census.same_targets, census.same_index_buffer, census.units + census.rigid + census.deformed,
         census.same_animation_map, census.units, census.ring_maps, census.moving, objects.motion_rings.size(), objects.rings_retaken,
-        MOTION_RING_FRAMES, census.record_draws, census.equal_redraws, census.refused, census.kept_wrong));
+        MOTION_RING_FRAMES, census.record_draws, census.equal_redraws, census.refused, census.kept_wrong,
+        census.standing_binds));
     if (const auto& past = objects.past; past.compute) {
       frame_trace::Mark(std::format(
           "object motion by place: {} objects in {} draws (room for {} and {}), last frame's {}, a step of {:.5f} s; without room {}, "
@@ -4177,10 +4181,6 @@ inline void OnDestroyDevice(ID3D11Device* device) {
   const std::unique_lock lock(internal::state.mutex);
   const bool objects_device = internal::state.objects.device.Get() == device;
   if (objects_device) {
-    internal::state.scene_depth.Reset();
-    internal::scene_depth.store(nullptr, std::memory_order_relaxed);
-    internal::standing_due.store(false, std::memory_order_relaxed);
-    internal::standing_bound.store(false, std::memory_order_relaxed);
     internal::state.objects = {};
     for (auto& view : internal::drawn_target_views) {
       view.store(0, std::memory_order_relaxed);
@@ -4188,10 +4188,14 @@ inline void OnDestroyDevice(ID3D11Device* device) {
     internal::targets_kept.store(false, std::memory_order_relaxed);
     internal::bindings_kept.store(false, std::memory_order_relaxed);
   }
-  // The last in-draw draw's bindings and the patched pixel shaders stay held after the motion's objects went with its
-  // anti-aliasing (anti_aliasing.hpp): with nothing kept bound they are only references on a device.
+  // The scene's depth, the last in-draw draw's bindings and the patched pixel shaders stay held after the motion's objects went
+  // with its anti-aliasing (anti_aliasing.hpp): with nothing kept bound they are only references on a device.
   if (objects_device || (!internal::state.objects.device && !internal::targets_kept.load(std::memory_order_relaxed)
                          && !internal::bindings_kept.load(std::memory_order_relaxed))) {
+    internal::state.scene_depth.Reset();
+    internal::scene_depth.store(nullptr, std::memory_order_relaxed);
+    internal::standing_due.store(false, std::memory_order_relaxed);
+    internal::standing_bound.store(false, std::memory_order_relaxed);
     internal::state.in_draw = {};
     std::vector<decltype(internal::GamePixelShader::patched)> released_patched;  // released after pixel_shaders' lock
     const std::unique_lock pixel_lock(internal::pixel_shaders.mutex);

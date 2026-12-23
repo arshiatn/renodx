@@ -30,8 +30,8 @@
 // (dxbc.hpp AddSurfaceTargets); object_motion.hpp binds the targets, a draw without them is as before.
 namespace twattila::drawn_surface {
 
-// The pixel shaders of the opaque draws into the scene's depth (Attila's and The Dawnless Days', sorted). Not among them: the
-// full-screen ground passes, the sky dome, the ropes' (surface_export.hpp).
+// The pixel shaders of the opaque draws into the scene's depth (Attila's and The Dawnless Days', sorted), the ground's meshes and the campaign's
+// sky dome too. Not among them: the full-screen ground passes and the ropes' (surface_export.hpp).
 constexpr std::array<uint32_t, 607> SHADERS = {{
     0x0056B78Cu, 0x0069F57Au, 0x00A9A07Au, 0x015AD59Bu, 0x01ACD6C2u, 0x0294692Cu, 0x02BEF2EDu, 0x030FE2FFu, 0x03F11094u, 0x04451F97u,
     0x048A7794u, 0x04A72F60u, 0x05A111E1u, 0x05E374A0u, 0x05E7101Au, 0x05EB66BAu, 0x065047B4u, 0x066D6CEEu, 0x066ED02Cu, 0x078FE2F8u,

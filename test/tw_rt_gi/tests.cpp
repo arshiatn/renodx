@@ -1958,6 +1958,8 @@ int main(int argc, char** argv) {
       {"2b the ray-traced correction without its rays", "rt_gi_bridge.hlsli", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_RAY_TRACED", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_BASIC", 14},
       {"2b the history's visibility asked from this frame's surface", "rt_gi_bridge.hlsli", "GiSampleVisible(previous_surface, sample_position)",
        "GiSampleVisible(surface, sample_position)", 14},
+      {"2b the history's visibility asked from this frame's surface, places from the eye", "rt_gi_bridge.hlsli", "GiSampleVisible(previous_surface, sample_position)",
+       "GiSampleVisible(surface, sample_position)", 21},
       {"2b a moving body's history asked from its last place", "rt_gi_bridge.hlsli",
        "if (surface.moved || SurfaceGone(previous_surface.place, previous_surface.position)) return GiSampleVisible(surface, sample_position);", "", 15},
       {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "surface.moved || SurfaceGone(previous_surface.place, previous_surface.position)", "surface.moved", 15},

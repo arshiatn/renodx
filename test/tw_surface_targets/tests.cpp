@@ -18,8 +18,10 @@
 //       target the frame made, at its end: bit for bit as without us; as many of the recording's own pictures met.
 //   S2  the draw's own view depth is there on 98 % (--least) of the pixels with a depth; the rest is named by its shaders.
 //   S3  it is the pixel's view depth: 99.9 % within one step of the 24-bit depth + the game's own float32 sums (8 x 2^-24 x (the eye's
-//       largest coordinate + the view depth)); below 0 on plants (surface_targets.hpp PLANTS) and nowhere else (99.99 %).
-//   S4  no moving draw's pixel loses its motion: word, view depth and motion are those with the moving draws alone.
+//       largest coordinate + the view depth), of the depth x distance / near plane: about 1 m at 1 km, so this bar finds a wrong value, not
+//       the precision past some 100 m; there 1 / view depth is straight inside a triangle); below 0 on plants (surface_targets.hpp PLANTS) and nowhere else (99.99 %).
+//   S4  no moving draw's pixel loses its motion: word, view depth and motion are those with the moving draws alone, but where what stands was
+//       drawn over it later at the same depth.
 //   S5  nothing of ours is bound after the frame's present.
 //   Planted: the moving draws alone must fail S2; a pair from before a reader's pass bound again must fail S2 or S4 (told where the
 //   frame has such a pass: --rounds 2 with a sea).
@@ -75,6 +77,16 @@ static bool OpenDevice() {
 // ---------------------------------------------------------------------------------------------------------------- shaders
 
 static uint32_t Crc(std::span<const uint8_t> code) { return renodx::utils::hash::ComputeCRC32(code.data(), code.size()); }
+
+// A recording has a shader as the card got it. The grass's came with the render scale's and the grass fade's patches on them, its vertex
+// shader is the add-on's own: the game's hash of each, as the add-on knows them in the game (view_share.hpp OriginalHash).
+constexpr std::array<std::array<uint32_t, 2>, 3> GRASS_RECORDED = {{{0x566515F4, 0x125A0DD5}, {0xB0E1E7DF, 0x7B0FF908}, {0x4D005864, 0x01FA9CDE}}};
+
+static uint32_t GameHash(std::span<const uint8_t> code) {
+  const uint32_t hash = Crc(code);
+  const auto grass = std::ranges::find(GRASS_RECORDED, hash, [](const auto& pair) { return pair[0]; });
+  return grass != GRASS_RECORDED.end() ? (*grass)[1] : hash;
+}
 
 static int PatchAll(std::span<const std::string> folders) {
   std::map<uint32_t, std::vector<uint8_t>> codes;
@@ -255,6 +267,10 @@ static void ListedDraw() {
 
 // ---------------------------------------------------------------------------------------------------------------- binding
 
+template <typename Texel>
+static std::vector<Texel> ReadTexels(ID3D11Texture2D* texture);
+static ComPtr<ID3D11Texture2D> TextureOf(ID3D11View* view);
+
 static int Binding() {
   constexpr UINT SIZE = 64;
   struct Depth {
@@ -317,6 +333,43 @@ static int Binding() {
   Bind(stale);
   om::Target(context.Get(), frame_number);
   Check(Now() == game, "ours put back by another pass: the next reader takes them off");
+  {
+    // The sea's pass, as the soldiers', writes the other pair and the two change places: what stands goes on in the new one.
+    const std::array<float, 2> stands = {std::bit_cast<float>(std::bit_cast<uint32_t>(.5f) | 0xC0000000u), .25f};
+    const std::array<float, 2> moves = {3.f, -2.f};
+    const auto all = [](ID3D11View* view, const std::array<float, 2>& value) {
+      const auto texels = ReadTexels<std::array<float, 2>>(TextureOf(view).Get());
+      return !texels.empty() && std::ranges::all_of(texels, [&](const auto& texel) { return texel == value; });
+    };
+    const auto pass_waits = [] {
+      const std::unique_lock lock(om::internal::state.mutex);
+      om::internal::state.objects.sea.waiting = true;
+      om::internal::state.objects.sea.frame = frame_number;
+    };
+    GameBinds(game);
+    ListedDraw();
+    const Bound before = Now();
+    const std::array<float, 4> depth_texel = {stands[0], stands[1], 0.f, 0.f};
+    const std::array<float, 4> motion_texel = {moves[0], moves[1], 0.f, 0.f};
+    context->ClearRenderTargetView(objects.drawn_depth_rtv.Get(), depth_texel.data());
+    context->ClearRenderTargetView(objects.drawn_motion_rtv.Get(), motion_texel.data());
+    pass_waits();
+    const auto changed = om::Target(context.Get(), frame_number);
+    Check(Now() == game && before.targets[dxbc::MOTION_DEPTH_TARGET] != objects.drawn_depth_rtv && before.targets[dxbc::MOTION_TARGET] != objects.drawn_motion_rtv,
+          "a reader whose pass changes the pair: ours off, the other pair is today's");
+    Check(all(changed.drawn_depth.Get(), stands) && all(changed.drawn_motion.Get(), moves), "every word, view depth and motion is handed on");
+    ListedDraw();
+    Check(ours_now(), "the next listed draw goes on in the new pair");
+    om::Target(context.Get(), frame_number);
+    Bind(before);
+    ListedDraw();
+    Check(ours_now(), "the pair from before the change put back: the next listed draw binds the new one");
+    om::Target(context.Get(), frame_number);
+    Bind(before);
+    pass_waits();
+    om::Target(context.Get(), frame_number);
+    Check(Now() == game, "the pair from before the change put back: a pass that writes it takes it off first");
+  }
   GameBinds(other);
   ListedDraw();
   Check(Now() == other, "a second depth of the scene's size: nothing bound");
@@ -405,7 +458,7 @@ static uint32_t ShaderHash(const Frame& frame, int index) {
   if (index < 0) return 0;
   const Copy& copy = frame.copies[static_cast<size_t>(index)];
   auto [entry, added] = known.try_emplace(&copy, 0u);
-  if (added) entry->second = Crc(copy.subresources[0].data);
+  if (added) entry->second = GameHash(copy.subresources[0].data);
   return entry->second;
 }
 
@@ -600,6 +653,7 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
   made_objects = {};
   if (patched) {
     made_objects.pixel_code = [](std::span<const uint8_t> code) {
+      twattila::view_share::Repatched(nullptr, code.data(), GameHash(code));
       reshade::api::shader_desc desc = {};
       desc.code = code.data();
       desc.code_size = code.size();
@@ -634,7 +688,7 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
       const reshade::api::pipeline_subobject subobject = {reshade::api::pipeline_subobject_type::pixel_shader, 1, &desc};
       renodx::utils::pipeline::PipelineInfo info;
       info.pipeline = {reinterpret_cast<uint64_t>(shader)};
-      info.shader_details.push_back({.subobject_index = 0, .shader_hash = Crc(code), .stage = reshade::api::pipeline_stage::pixel_shader});
+      info.shader_details.push_back({.subobject_index = 0, .shader_hash = GameHash(code), .stage = reshade::api::pipeline_stage::pixel_shader});
       om::internal::OnInitPipeline(&info, 1, &subobject);
     };
   }
@@ -782,6 +836,8 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
 struct Judged {
   size_t pixels = 0;
   size_t own = 0;
+  size_t standing = 0;      // pixels of listed draws that cannot move
+  size_t standing_own = 0;  // with their own
   size_t off = 0;
   size_t wrong_sign = 0;
   size_t lost = 0;     // a moving draw's word or motion gone
@@ -814,6 +870,10 @@ static Judged JudgeArm(const Plan& plan, const Pictures& plain, const Pictures& 
     auto& shader = judged.shaders[{facts.vertex_shader, facts.pixel_shader}];
     ++shader[0];
     const float own = OwnViewDepth(arm.words[at], z);
+    if (surface::Listed(facts.pixel_shader) && facts.row == nullptr) {
+      ++judged.standing;
+      judged.standing_own += (own != 0.f ? 1u : 0u);
+    }
     if (own == 0.f) {
       ++shader[1];
     } else {
@@ -953,6 +1013,9 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
   std::ranges::sort(without, std::greater());
   for (size_t index = 0; index < without.size() && index < 24; ++index) std::printf("%s\n", without[index].second.c_str());
   Check(Percent(judged.own, judged.pixels) >= least, "S2 the draw's own view depth is there", std::format("{:.3f} % of {} pixels", Percent(judged.own, judged.pixels), judged.pixels));
+  // Where nearly all of the picture moves, what stands is a small part of it: asked alone.
+  Check(judged.standing != 0 && Percent(judged.standing_own, judged.standing) >= least, "S2 what stands has it",
+        std::format("{:.3f} % of {} pixels", Percent(judged.standing_own, judged.standing), judged.standing));
   // A shader that never writes it is a small part of the picture: asked of each alone.
   std::string silent;
   for (const auto& [shaders, pixels] : judged.shaders) {
@@ -963,10 +1026,15 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
         std::format("{:.4f} % further off than allowed, the worst {:.2f} times that", Percent(judged.off, judged.own), judged.worst_off));
   Check(judged.own != 0 && Percent(judged.wrong_sign, judged.own) <= 0.01, "S3 below 0 on plants alone", std::format("{} pixels wrong", judged.wrong_sign));
   Check(judged.lost == 0 && judged.moving != 0, "S4 no moving pixel loses its motion", std::format("{} of {}; {} more lie under what stands at the same depth, drawn later", judged.lost, judged.moving, judged.covered));
+  // A few edge pixels (at most 0.0016 % of the first five frames'): more is a draw or a pass over what moves.
+  Check(judged.covered * 10000 <= judged.moving, "S4 hardly a moving pixel lies under what stands", std::format("{} of {}", judged.covered, judged.moving));
   Check(!ours.left_bound, "S5 nothing of ours is bound after the present");
   const Judged alone = JudgeArm(plan, plain, moving, moving);
-  Check(Percent(alone.own, alone.pixels) < least, "PLANTED what stands never bound must be found", std::format("{:.3f} %", Percent(alone.own, alone.pixels)));
-  if (ours.swaps != 0) {
+  Check(alone.standing != 0 && Percent(alone.standing_own, alone.standing) < least, "PLANTED what stands never bound must be found",
+        std::format("{:.3f} % of what stands", Percent(alone.standing_own, alone.standing)));
+  if (ours.swaps == 0) {
+    std::printf("  NOT RUN: PLANTED the pair from before a reader's pass bound again (no pass changed the pair here; --binding judges it)\n");
+  } else {
     const Pictures stale = Run(&frame, plan, Arm::STALE, rounds, false);
     const Judged wrong = JudgeArm(plan, plain, moving, stale);
     Check(Percent(wrong.own, wrong.pixels) < least || wrong.lost != 0, "PLANTED the pair from before a reader's pass bound again must be found",
