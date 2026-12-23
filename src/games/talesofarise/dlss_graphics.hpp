@@ -2842,8 +2842,15 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     }
     entry.written = desired;
   }
-  const auto traced = helper_rays_installed ? talesofarise::dlss::ray_tracing::CurrentSettings() : twattila::rt_scene::Settings{};
-  const bool keep_hidden_drawn = traced.sun_shadows || traced.ambient_occlusion || traced.reflections || traced.light_bounce;
+  // A present after the first writes: what the game left of them.
+  if (!graphics.hidden_culling_logged && std::ranges::any_of(graphics.hidden_culling, &Graphics::HiddenCulling::controlling)) {
+    graphics.hidden_culling_logged = true;
+    for (const auto& culling : graphics.hidden_culling) {
+      renodx::utils::log::i("[Tales graphics] Helper's rays on: ", std::filesystem::path(culling.name).string(), " = ",
+                            (culling.cvar.values[0] != nullptr ? std::format("{:g} (the game's {:g})", culling.cvar.Get(), culling.game_value) : std::string("not found")), ".");
+    }
+  }
+  const bool keep_hidden_drawn = helper_rays_installed && talesofarise::dlss::ray_tracing::TracedRecently();
   for (auto& culling : graphics.hidden_culling) {
     if (culling.cvar.values[0] == nullptr) continue;
     const float current = culling.cvar.Get();
@@ -2858,13 +2865,6 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       culling.cvar.Set(culling.game_value);
       culling.controlling = false;
       wrote = true;
-    }
-  }
-  if (keep_hidden_drawn && graphics.available && !graphics.hidden_culling_logged) {
-    graphics.hidden_culling_logged = true;
-    for (const auto& culling : graphics.hidden_culling) {
-      renodx::utils::log::i("[Tales graphics] Helper's rays on: ", std::filesystem::path(culling.name).string(), " = ",
-                            (culling.cvar.values[0] != nullptr ? std::format("{:g} (the game's {:g})", culling.cvar.Get(), culling.game_value) : std::string("not found")), ".");
     }
   }
   if (wrote) graphics.console.Refresh();

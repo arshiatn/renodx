@@ -93,6 +93,7 @@ struct State {
   uint64_t frame = 0;
   uint64_t guides_frame = UINT64_MAX;
   uint64_t lit_frame = UINT64_MAX;  // the first lighting draw's (Reflections)
+  uint64_t traced_frame = UINT64_MAX;  // the helper's last trace (TracedRecently)
   std::unordered_set<uint32_t> unplaced_logged;  // instanced vertex shaders captured as drawn
   Kept ambient;
   Kept reflection;
@@ -369,6 +370,10 @@ inline bool Trace(ID3D11DeviceContext* context) {
   }
   twattila::rt_scene::WriteSun(context, toward_sun);
   if (!twattila::rt_scene::Trace(context, depth.Get(), internal::ViewCamera(view))) return false;
+  {
+    const std::unique_lock lock(state.mutex);
+    state.traced_frame = frame;
+  }
   const auto [sun, ambient] = twattila::rt_scene::Visibilities();
   if (settings.sun_shadows && sun != nullptr) context->CSSetShaderResources(rt_shadows::VISIBILITY_SLOT, 1, &sun);
   if (settings.ambient_occlusion) internal::Keep(context, ambient, frame, &state.ambient);
@@ -453,9 +458,18 @@ inline twattila::rt_scene::Settings CurrentSettings() {
   return internal::state.settings;
 }
 
+// Half a second at 60 frames a second.
+constexpr uint64_t RECENT_FRAMES = 30;
+
+// The helper traced within the last half second. Its settings alone don't say so: without the sun's shadows or the ambient occlusion
+// nothing is traced (Trace), nor while the helper is gone.
+inline bool TracedRecently() {
+  const std::unique_lock lock(internal::state.mutex);
+  return internal::state.traced_frame != UINT64_MAX && internal::state.traced_frame + RECENT_FRAMES >= internal::state.frame;
+}
+
 // The traced reflections reached the lighting within the last half second: the game's screen-space reflections stay off.
 inline bool ReflectingRecently() {
-  constexpr uint64_t RECENT_FRAMES = 30;
   const std::unique_lock lock(internal::state.mutex);
   const uint64_t reflected = internal::state.reflection.frame;
   return internal::state.settings.reflections && reflected != UINT64_MAX && reflected + RECENT_FRAMES >= internal::state.frame;
