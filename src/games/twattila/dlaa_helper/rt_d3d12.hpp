@@ -7102,10 +7102,19 @@ class RtScene12 {
         const bool lights_need_reuse = light_count != 0 && (lights_asked >= 2u || (lights_asked == 1u && lights_dark_frame_ == frame));
         // ReSTIR PT (R-1865, NVIDIA RTXDI's): decided before the reuse, for on its frames no part of the other GI runs, nor does its
         // memory stay. The terms that keep it out, each with its word in the log.
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+        // RENODX_TW_TEST_PT_MODULE=1 (tests only): it runs without the first surface's sky.
+        static const bool pt_no_sky = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_MODULE", nullptr, 0) != 0;
+#else
+        constexpr bool pt_no_sky = false;
+#endif
+        // With Path-Traced Ambient the game's own ambient is off and no direct light here brings the sky in its place (NVIDIA's split
+        // gives it to the direct light: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:359-360), so its paths do.
         PtFrame pt_frame = {.width = width,
                             .height = height,
                             .index = frame,
-                            .reconstructed = (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0};
+                            .reconstructed = (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0,
+                            .sky_first = !pt_no_sky && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0};
         const auto pt_quality = PtQuality{(restir_flags >> dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT) & 3u};
         const uint32_t pt_reach_row = (restir_flags >> dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT) & 3u;
         SetPtQuality(pt_quality, shared.rt_path_bounces, &pt_frame);
@@ -7130,11 +7139,8 @@ class RtScene12 {
         pt_frame.minimum_throughput = pt_cut.value_or(pt_frame.minimum_throughput);
         pt_frame.disocclusion_samples = static_cast<uint32_t>(pt_boost.value_or(static_cast<float>(pt_frame.disocclusion_samples)));
         static const bool pt_probe = GetEnvironmentVariableW(L"RENODX_TW_PATH_PROBE", nullptr, 0) != 0;
-        // RENODX_TW_TEST_PT_MODULE=1 (tests only): it runs without that sky light.
-        static const bool pt_sky = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_MODULE", nullptr, 0) != 0;
 #else
         constexpr bool pt_probe = false;
-        constexpr bool pt_sky = false;
 #endif
         bool pt_module = false;
         if (!reflections) {
@@ -7150,9 +7156,6 @@ class RtScene12 {
                    {lights_need_reuse, " lights"},
                    {pt_probe, " probe"},
                    {test_rows, " rows"},
-                   // The sky's light on what the camera sees is the direct light's in NVIDIA's split (spec:rtxdi@fdbd9b3:Samples/FullSample/
-                   // Source/UserInterface.cpp:359-360), and no direct light here brings it yet (R-1942): the frame would lack it.
-                   {!pt_sky && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0, " no sky light"},
                    {!pt_formats_, " formats"}}) {
             if (off) {
               words += word;
@@ -7169,8 +7172,9 @@ class RtScene12 {
           if (pt_module) {
             constexpr std::array<const char*, 4> QUALITIES = {"medium", "fast", "ultra", "medium"};
             constexpr std::array<const char*, 4> REACHES = {"none", "100", "50", "25"};
-            words = std::format("on: +pt_module set={} row={} bounces={} arm={} reach={}", (pt_frame.reconstructed ? "rr" : "nonrr"),
-                                QUALITIES[static_cast<uint32_t>(pt_quality)], pt_frame.bounces, static_cast<char>(pt_frame.arm), REACHES[pt_reach_row]);
+            words = std::format("on: +pt_module set={} row={} bounces={} arm={} reach={}{}", (pt_frame.reconstructed ? "rr" : "nonrr"),
+                                QUALITIES[static_cast<uint32_t>(pt_quality)], pt_frame.bounces, static_cast<char>(pt_frame.arm), REACHES[pt_reach_row],
+                                (pt_frame.sky_first ? " sky" : ""));
           } else {
             words.insert(0, "off:");
           }
