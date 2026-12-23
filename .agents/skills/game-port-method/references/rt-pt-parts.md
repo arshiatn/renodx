@@ -10,7 +10,7 @@ Both are NVIDIA's; always say which one a design, a row or a measurement is abou
 |---|---|---|
 | What it is | Each effect has its own rays and estimator: sun, torches, AO, bounce light, reflections. The game's shading adds them up | One path a pixel from the first surface carries direct, bounced and reflected light |
 | Reuse | ReSTIR DI for the lights, ReSTIR GI for the bounce | ReSTIR PT for the whole path, ReSTIR DI for the lights at the first surface |
-| How to tell in our code | `rt_di_*`, `rt_gi_*`, `rt_reuse*`, one row per effect | `rt_pt_*`, the row Path-Traced (ReSTIR PT) (`PathTracedUnified`), Attila 64 only today, with Path Tracing Quality (NVIDIA's three presets) and Range. It needs Ray Reconstruction; without it ReSTIR GI runs and a status line says so |
+| How to tell in our code | `rt_di_*`, `rt_gi_*`, `rt_reuse*`, one row per effect | `rt_pt_*`, the row Path-Traced (ReSTIR PT) (`PathTracedUnified`), Attila 64 only today, with Path Tracing Quality (NVIDIA's three presets), its own Bounces (1 to 3) and Range. It needs Ray Reconstruction; without it ReSTIR GI runs and a status line says so |
 | What the game needs | The input each effect replaces (the sun's shadow, the AO slot, the ambient) | The same, plus every surface's full material at the first hit, and an answer for forward and blended layers |
 
 A game gets the hybrid first: each part is useful alone and is proven alone. Lower-quality rows stay for weaker cards in both.

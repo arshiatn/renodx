@@ -5767,7 +5767,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      | ((runtime.path_ambient_on && (sun_colour != 0 || sun_light_written.load(std::memory_order_relaxed)))
                                                             ? dlaa_bridge::RT_PATH_SUN_LIGHT : 0u)
                                                      | (runtime.settings.path_ser ? dlaa_bridge::RT_PATH_SER : 0u)
-                                                     | (runtime.settings.sharc ? dlaa_bridge::RT_PATH_SHARC : 0u)
+                                                     // ReSTIR PT's paths read no cache: while it runs, only the reflections need it filled.
+                                                     | ((runtime.settings.sharc && (runtime.settings.reflections || !runtime.unified_runs))
+                                                            ? dlaa_bridge::RT_PATH_SHARC : 0u)
                                                      | (runtime.settings.reuse_lean ? dlaa_bridge::RT_PATH_REUSE_LEAN : 0u)
                                                      | (runtime.settings.reuse_near ? dlaa_bridge::RT_PATH_REUSE_NEAR : 0u)
                                                      | ((runtime.settings.reuse_balanced != 0) ? dlaa_bridge::RT_PATH_REUSE_BALANCED : 0u)
@@ -6197,7 +6199,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                             | (internal::host.lobe_roughness_guide ? dlaa_bridge::RT_REFLECTION_LOBE_GUIDE : 0u)
                             | (light_missing ? dlaa_bridge::RT_REFLECTION_LIGHT_MISSING : 0u),
         .samples = runtime.settings.reflection_samples,
-        .bounces = runtime.settings.path_tracing ? runtime.settings.path_bounces : 0u,
+        // 3 is ReSTIR PT's alone (rt_scene.hpp SettingsOf).
+        .bounces = runtime.settings.path_tracing ? std::min(runtime.settings.path_bounces, 2u) : 0u,
         .range = runtime.settings.light_bounce_range * internal::RangeScale(),
         .reflection_range = 10.f * internal::RangeScale(),
         .view_projection = runtime.traced_view_projection,

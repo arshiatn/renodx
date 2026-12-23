@@ -1616,8 +1616,25 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Path Tracing Quality",
           .section = section,
           .tooltip = "NVIDIA's three presets. Medium: NVIDIA's default. Fast: more grain where new things appear.\n"
-                     "Ultra: one more bounce and better picked light, heavier.",
+                     "Ultra: one more bounce and better matched neighbours, heavier.",
           .labels = {"Fast", "Medium", "Ultra"},
+          .is_visible = unified_on,
+      });
+      // 1: RTXDI's sample (maxBounceDepth 3). 2 and 3: RTXPT's default and its two highest presets.
+      // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:395 (Medium); NVIDIA-RTX RTXPT@303b408:Rtxpt/SampleUI.h:226,
+      // SampleUI.cpp:54-81.
+      page.Add(new Setting{
+          .key = "PathTracedUnifiedBounces",
+          .binding = &b.rt->unified_bounces,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 1.f,
+          .label = "Bounces",
+          .section = section,
+          .tooltip = "How many surfaces light can bounce off before it reaches what you see. 1: NVIDIA's default for ReSTIR PT.\n"
+                     "2 and 3: more light in shaded places, heavier; the reflections get heavier too.",
+          .min = 1.f,
+          .max = 3.f,
+          .format = "%d",
           .is_visible = unified_on,
       });
       page.Add(new Setting{
@@ -1627,7 +1644,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "Range",
           .section = section,
-          .tooltip = "How far light travels. No limit: NVIDIA's way. Shorter is faster and loses light from far away.",
+          .tooltip = "How far light travels. No limit: NVIDIA's way. Shorter is faster, but what is farther away counts as\n"
+                     "open sky: large halls and valleys get too bright.",
           .labels = {"No limit", "100 m", "50 m", "25 m"},
           .is_visible = unified_on,
       });
@@ -1639,15 +1657,15 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedLightBounceRays", .section = section, .shown = unless_unified(gi_traced), .label = "Rays"});
     page.Take({.match = "RayTracedLightBounceResolution", .section = section, .shown = unless_unified(gi_traced), .label = "Resolution"});
     page.Take({.match = "RayTracedLightBounceRange", .section = section, .shown = unless_unified(gi_traced), .label = "Range"});
-    page.Take({.match = "PathTracingBounces", .section = section, .shown = path_gi, .label = "Bounces",
-               .more_tooltip = (b.unified ? "\nWith ReSTIR PT, 1: NVIDIA's own." : "")});
+    page.Take({.match = "PathTracingBounces", .section = section, .shown = unless_unified(path_gi), .label = "Bounces"});
     page.Add(MoreOptions(section, &more_gi, on));
     const auto more_on = more(&more_gi, on);
     const auto more_search = more(&more_gi, gtvbgi);
     page.Take({.match = "light_bounce_quality", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_directions", .section = section, .shown = more_search});
-    page.Take({.match = "light_bounce_temporal", .section = section, .shown = more_on});
-    page.Take({.match = "light_bounce_denoise", .section = section, .shown = more_on});
+    // Not in ReSTIR PT: Ray Reconstruction, which it needs, turns both off (light_bounce.hpp Update).
+    page.Take({.match = "light_bounce_temporal", .section = section, .shown = unless_unified(more_on)});
+    page.Take({.match = "light_bounce_denoise", .section = section, .shown = unless_unified(more_on)});
     // Not under Path-Traced: the paths' bounces and SHaRC carry the light (light_bounce.hpp SetRayTraced).
     page.Take({.match = "light_bounce_multi_bounce", .section = section,
                .shown = [more_on, b, upscaling] { return more_on() && !(GiMethodOf(b) >= GI_PATHS && upscaling()); }});
@@ -1661,7 +1679,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     const auto more_reuse = more(&more_gi, unless_unified(path_gi));
     // Not with ReSTIR PT: its passes and the reflections are compute shaders, which nothing reorders.
     page.Take({.match = "RayTracedPathSer", .section = section, .shown = more_reuse, .label = "Shader Execution Reordering", .dxr12 = true});
-    page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache", .dxr12 = true});
+    page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache",
+               .more_tooltip = (b.unified ? "\nWith ReSTIR PT: reflections only." : ""), .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail", .dxr12 = true});
     page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_reuse});

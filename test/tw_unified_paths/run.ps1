@@ -79,8 +79,12 @@ $mutants = @(
      Edit = '(method == GI_PATHS && (b.unified || tw_unified_mutant == 25) && ' },
   @{ N = 26; Gate = 7; File = 'graphics_page.hpp'; What = 'the rows not taken over'; Anchor = 'return GiMethodOf(b) == GI_UNIFIED && rt_scene::UnifiedOn('
      Edit = 'return tw_unified_mutant != 26 && GiMethodOf(b) == GI_UNIFIED && rt_scene::UnifiedOn(' },
-  @{ N = 27; Gate = 7; File = 'graphics_page.hpp'; What = 'Bounces at ReSTIR GI alone'; Anchor = '"PathTracingBounces", .section = section, .shown = path_gi,'
-     Edit = '"PathTracingBounces", .section = section, .shown = [path_gi, unified_on] { return path_gi() && !(tw_unified_mutant == 27 && unified_on()); },' },
+  @{ N = 27; Gate = 7; File = 'graphics_page.hpp'; What = 'the other paths'' Bounces in the mode'; Anchor = '"PathTracingBounces", .section = section, .shown = unless_unified(path_gi),'
+     Edit = '"PathTracingBounces", .section = section, .shown = [path_gi, unified_on] { return path_gi() && (tw_unified_mutant == 27 || !unified_on()); },' },
+  @{ N = 65; Gate = 1; File = 'rt_scene.hpp'; What = 'the mode''s own Bounces not sent'; Anchor = '.path_bounces = unified ? '
+     Edit = '.path_bounces = (unified && tw_unified_mutant != 65) ? ' },
+  @{ N = 66; Gate = 5; File = 'rt_core.hpp'; What = 'SHaRC''s cache filled for nobody'; Anchor = '(runtime.settings.reflections || !runtime.unified_runs)'
+     Edit = '(runtime.settings.reflections || !runtime.unified_runs || tw_unified_mutant == 66)' },
   @{ N = 30; Gate = 7; File = 'graphics_page.hpp'; What = 'Steady Bounce Light without its own greying'; Anchor = 'return feature_settings::Upscaling(*b.aa) && not_unified();'
      Edit = 'return (feature_settings::Upscaling(*b.aa) || tw_unified_mutant == 30) && not_unified();' },
   @{ N = 31; Gate = 7; File = 'rt_scene.hpp'; What = 'reordering greyed by a row that does not run'; Anchor = '!SettingsOf(*sliders, *aa, 1.f).path_short_range'

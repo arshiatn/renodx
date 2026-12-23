@@ -119,7 +119,7 @@ struct PtFrame {
 #endif
 };
 
-// The preset's values for the player's Bounces (1 or 2: NVIDIA's own depth, and one more).
+// The preset's values for the player's Bounces (1 to 3: NVIDIA's own depth, and one or two more).
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:366-383 (Fast), :384-401 (Medium), :402-426 (Ultra); its
 // maxBounceDepth 3, 3 and 4 are Bounces 1 here.
 inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {

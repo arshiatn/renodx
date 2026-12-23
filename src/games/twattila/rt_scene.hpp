@@ -152,9 +152,10 @@ struct Sliders {
   float torch_di = 0.f;            // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
   float torch_light = 1.f;         // Torch Light (the same hosts' row after it): 0 Real, 1 Game's Look; a host without the row: the game's
   float torch_brightness = graphics_page::TORCH_BRIGHTNESS_DEFAULT;  // Torch Brightness: its row after that one, percent
-  // Path-Traced (ReSTIR PT), the Global Illumination slider's place (graphics_page.hpp ChooseGi), and its two rows.
+  // Path-Traced (ReSTIR PT), the Global Illumination slider's place (graphics_page.hpp ChooseGi), and its three rows.
   float unified = 0.f;
   float unified_quality = 1.f;  // 0 Fast, 1 Medium (NVIDIA's default), 2 Ultra
+  float unified_bounces = 1.f;  // lit surfaces past the first: 1 (RTXDI's default) to 3
   float unified_range = 0.f;    // 0 no limit (NVIDIA's), 1 100 m, 2 50 m, 3 25 m
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128; with RT_LIGHT_LIST 3, all
   float light_range = 0.f;  // metres (0: any distance)
@@ -273,8 +274,10 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_bounce_range = sliders.light_bounce_range,
       .light_bounce_resolution = sliders.light_bounce_resolution,
       .path_tracing = sliders.light_bounce == 2.f && bounce,
+      // ReSTIR PT's own row: its paths take no light off the screen, so each surface more adds light everywhere. The other paths':
       // 3 and 4 (the row's until v144) measured as 2: within half a percent in a room wholly out of sight.
-      .path_bounces = std::min(static_cast<uint32_t>(sliders.path_bounces), 2u),
+      .path_bounces = unified ? static_cast<uint32_t>(std::clamp(sliders.unified_bounces, 1.f, 3.f))
+                              : std::min(static_cast<uint32_t>(sliders.path_bounces), 2u),
       .path_ambient = path_ambient,
       .path_sky_apart = sliders.path_sky_apart != 0.f,
       .path_kept_cube = sliders.path_kept_cube != 0.f,
