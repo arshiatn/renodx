@@ -189,12 +189,13 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   SceneRayFlags();
   // rt_di_temporal's order (FullSample's): every thread reaches the boiling filter's barriers, a pixel off the screen or
   // without a DI surface with an empty reservoir.
-  const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
+  RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
   const RTXDI_ReservoirBufferParameters reservoirs = DiReservoirParameters();
   RTXDI_DIReservoir reservoir = RTXDI_EmptyDIReservoir();
   if (RAB_IsSurfaceValid(surface)) {
     reservoir = RTXDI_LoadDIReservoir(reservoirs, id.xy, DI_INITIAL_ARRAY);
     if ((di_flags & (DI_HISTORY | DI_NO_TEMPORAL)) == DI_HISTORY) {
+      surface.moved = DiMoved(id.xy, surface);
       RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_SPATIOTEMPORAL));
       const RTXDI_DITemporalResamplingParameters history = DiTemporalParameters(id.xy, surface, rng);
       reservoir = DiSpatioTemporalResampling(id.xy, surface, reservoir, rng, DiRuntimeParameters(), reservoirs, DiMotion(id.xy, surface),

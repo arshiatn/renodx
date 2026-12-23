@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's parts 12-17, 19 and 23-27: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
+// tests.cpp's parts 12-17, 19 and 23-28: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
 // where tests.cpp reads it.
 #if defined(PROBE_LAST_SCENE)
 #define LAST_SCENE_PASS
@@ -140,7 +140,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     [loop]
     for (uint torch = 0u; torch < listed_lights; ++torch) {
       const DiLocalLight lit = DiLightOf(torch, false);
-      const float arriving = in_memory ? Luminance(DiLight(surface.texel, surface.position, lit)) : 0.f;
+      const float arriving = in_memory ? Luminance(DiLight(surface.texel, surface.position, lit, lit.place.xyz)) : 0.f;
       if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact.z += arriving;
     }
   }
@@ -184,6 +184,13 @@ void main(uint3 id : SV_DispatchThreadID) {
   light_sample.position = lights[0].xyz;
   light_sample.light = 0u;
   probe_out[id.x] = RAB_GetTemporalConservativeVisibility(current, previous, light_sample) ? 1.f : 0.f;
+#elif defined(PROBE_MOVED)
+  // (a pixel).
+  const uint2 pixel = uint2(first.xy);
+  RAB_Surface surface = RAB_EmptySurface();
+  surface.position = positions[pixel].xyz;
+  surface.depth = positions[pixel].w;
+  probe_out[id.x] = DiMoved(pixel, surface) ? 1.f : 0.f;
 #elif defined(PROBE_LAST_LIGHT)
   // A light of the last trace's: its place and reach, or its colour and falloff.
   const DiLocalLight last = DiLightOf((uint)first.x, true);

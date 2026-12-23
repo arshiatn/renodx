@@ -36,6 +36,7 @@ struct RAB_Surface {
   uint4 texel;
   uint4 members;
   float3 sun_origin;  // its sun rays' start (DI_SUN: di_sun_origin)
+  bool moved;         // DiMoved; the temporal pass's own surface alone
 #endif
 };
 struct RAB_LightInfo {
@@ -365,9 +366,9 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
 // - DI_LAST_SCENE: in the last trace's scene, for every surface, moving or not: RTXDI's first choice [NV: RTXDI FullSample
 //   RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:71-77; RTX Remix with its kept scene,
 //   shaders\rtx\algorithm\rtxdi\RtxdiApplicationBridge.slangh:1026-1050].
-// - Else in this trace's scene [NV: RTX Remix without the kept scene, the same function]. Open: Remix takes the current
-//   surface where the object moved, else the ray may start inside it (its light comes out too bright); no ray-tracing shader
-//   here knows an object's motion yet (R-2381).
+// - Else in this trace's scene [NV: RTX Remix without the kept scene, the same function], a still surface from its last place, one
+//   that moved (DiMoved) from this trace's: at its last place its own body now blocks the ray, and a sunlit body that comes toward
+//   the sun would flicker between 0 and 5 times its light (test/tw_rt_di part 28; rt_gi_bridge.hlsli has the same rule).
 // The ray and the history's length are one pair: DiTemporalParameters.
 // - The sun asks this trace's scene also with DI_LAST_SCENE, until that scene's leaves and cloth can be asked (their records):
 //   RTX Remix's form without the kept scene for this light, with it for the torches.
@@ -376,16 +377,17 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface prev
 #if defined(CONTROL_DI_BIAS_RAY_CURRENT)
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(current.sun_origin, light_sample.direction);
 #else
-  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(previous.sun_origin, light_sample.direction);
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(current.moved ? current.sun_origin : previous.sun_origin, light_sample.direction);
+  const float3 origin = (current.moved && (di_flags & DI_LAST_SCENE) == 0u) ? current.origin : previous.origin;
 #endif
 #if defined(CONTROL_DI_BIAS_RAY_CURRENT)
   // Tests only: from the current surface [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:703-712, "transient bias"]: a
   // history pixel's own shadow is not asked for, 1-2 % of the light lost where a light is shadowed (R-2379).
   return DiVisible(current.origin, light_sample.position);
 #elif defined(LAST_SCENE_PASS)
-  return DiVisible(previous.origin, light_sample.position, (di_flags & DI_LAST_SCENE) != 0u);
+  return DiVisible(origin, light_sample.position, (di_flags & DI_LAST_SCENE) != 0u);
 #else
-  return DiVisible(previous.origin, light_sample.position);
+  return DiVisible(origin, light_sample.position);
 #endif
 }
 
@@ -487,11 +489,11 @@ RTXDI_DISpatialResamplingParameters DiSpatialParameters() {
 }
 // The pixel's motion to where the last trace's camera saw its surface (pixel centres), and its depth's change (0:
 // behind that camera). Ours: the camera's motion only (RTXDI takes the application's full motion vectors), as every
-// helper history reprojects (rt_camera.hlsli SeenByLastTrace, the Light Bounce's reuse): no helper ray-tracing shader
-// reads the game's object motion. A moved unit's surface fails the temporal pass's depth / normal tests
+// helper history reprojects (rt_camera.hlsli SeenByLastTrace, the Light Bounce's reuse): the game's object motion (t16, the
+// denoisers', the bounce's and AO's) is not sent to the DI request yet (R-2381). A moved unit's surface fails the temporal pass's depth / normal tests
 // (DiTemporalParameters) and takes fresh samples: less reuse there, no stale light (fa1_ U1 measures it).
 // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/TemporalResampling.hlsli:29: the camera's motion only, not the game's
-// object motion; no helper ray-tracing shader reads the game's motion vectors.
+// object motion (R-2381).
 float3 DiMotion(uint2 pixel, RAB_Surface surface) {
   const float4 clip = ClipOf(surface.position, previous_view_projection);
   // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/TemporalResampling.hlsli:29: behind the last camera no motion; the
@@ -499,6 +501,27 @@ float3 DiMotion(uint2 pixel, RAB_Surface surface) {
   if (!(clip.w > 0.f)) return 0.f;
   const float2 seen = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f;
   return float3(seen - float2(pixel), clip.w - ClipOf(surface.position, view_projection).w);
+}
+
+// Whether the pixel's surface moved by itself since the last trace, what Remix has from its objects (hasStaticObjectMotion). [OURS OP-010:
+// the test for it, rt_gi_bridge.hlsli GiMoved's: no object is known here (R-2381).] Where a still surface was on the last trace's
+// screen (the four positions around that place blended) the scene lay off this surface's plane by over half its rays' offset, the
+// smaller one of the torches' and the sun's. A place without the last trace's surface counts as moved.
+bool DiMoved(uint2 pixel, RAB_Surface surface) {
+  const float4 clip = ClipOf(surface.position, previous_view_projection);
+  if (!(clip.w > 0.f)) return true;
+  const float2 place = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f;
+  const uint2 last = uint2(width, height) - 1u;
+  if (any(place < 0.f) || any(place > (float2)last)) return true;
+  const uint2 low = uint2(place);
+  const uint2 high = min(low + 1u, last);
+  const float2 part = frac(place);
+  const float3 above = lerp(LastTracePosition(low).xyz, LastTracePosition(uint2(high.x, low.y)).xyz, part.x);
+  const float3 below = lerp(LastTracePosition(uint2(low.x, high.y)).xyz, LastTracePosition(high).xyz, part.x);
+  float offset = SurfaceOffset(surface.depth);
+  if ((di_flags & DI_SUN) != 0u) offset = min(offset, length(surface.sun_origin - surface.position));
+  const float3 normal = SurfaceNormal(int2(pixel), float4(surface.position, surface.depth));  // the depth's, no normal map in it
+  return !(abs(dot(lerp(above, below, part.y) - surface.position, normal)) <= 0.5f * offset);
 }
 #endif
 

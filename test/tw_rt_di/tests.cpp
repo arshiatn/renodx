@@ -105,6 +105,9 @@
 //    in a mean or over 1.2 times the noise (0.02): K kept where a torch was; blocked light thrown out of the memory; Medium's
 //    neighbours without a ray; the last sun not found; the first pick's ray exact; the last frame's ray exact; the sun's
 //    colour with the game's scale left in.
+// 28. A body that comes 2 cm a frame toward the sun (part 27's scene, every surface of it 2 cm lower in the last trace), with
+//    0 and 29 torches: part 27's bars, the open sun's noise too. Its last place lies inside it now, so the history's rays start
+//    at this trace's place (DiMoved). Mutant: they start at the last one. The same body still: no pixel counts as moved.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -1392,17 +1395,24 @@ int main(int argc, char** argv) {
     }
     return resource;
   };
-  const auto probe = [&](const Shader& shader, const std::vector<Float4>& inputs, uint32_t flags, std::vector<Float4>* outputs, uint32_t di_flags = 0) {
+  // `camera_rows`: both traces' view projection.
+  const auto probe = [&](const Shader& shader, const std::vector<Float4>& inputs, uint32_t flags, std::vector<Float4>* outputs, uint32_t di_flags = 0,
+                         std::span<const Float4> camera_rows = {}) {
     Pass pass;
     if (!make_pass(shader, &pass)) return false;
     const size_t size = inputs.size() / 2 * sizeof(Float4);
     const ComPtr<ID3D12Resource> input = default_buffer(inputs.data(), inputs.size() * sizeof(Float4));
     const ComPtr<ID3D12Resource> output = default_buffer(nullptr, size);
     bind_pass(&pass, {{"positions", {positions_texture.Get()}},
+                      {"ambient_positions", {last_positions_texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
                       {"sun", {sun_texture.Get()}},
                       {"probe_in", {input.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), sizeof(Float4)}},
                       {"probe_out", {output.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size() / 2), sizeof(Float4)}}});
     set_constants(&pass, 1, di_flags, flags);
+    if (!camera_rows.empty()) {
+      set_bytes(&pass, "Paths", "view_projection", camera_rows.data(), camera_rows.size_bytes());
+      set_bytes(&pass, "Paths", "previous_view_projection", camera_rows.data(), camera_rows.size_bytes());
+    }
     if (!dispatch(&pass, static_cast<UINT>((inputs.size() / 2 + 63) / 64), 1)) return false;
     const std::vector<uint8_t> bytes = read_buffer(output.Get(), 0, size);
     outputs->resize(inputs.size() / 2);
@@ -2772,7 +2782,7 @@ int main(int argc, char** argv) {
       const char* to = nullptr;
     };
     constexpr const char* SOLID = "return SunSeenConservative(surface.sun_origin, light_sample.direction);";
-    constexpr const char* SOLID_LAST = "return SunSeenConservative(previous.sun_origin, light_sample.direction);";
+    constexpr const char* SOLID_LAST = "return SunSeenConservative(current.moved ? current.sun_origin : previous.sun_origin, light_sample.direction);";
     // The exact ray in the solid one's place (cards block it).
     const std::string exact_ray = "RayDesc ray; ray.Origin = START; ray.Direction = light_sample.direction; ray.TMin = 0.f; ray.TMax = 1.0e4f; "
                                   "RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q; q.TraceRayInline(scene, 0, NO_GRASS_SMOKE, ray); "
@@ -2816,6 +2826,54 @@ int main(int argc, char** argv) {
                   say(now).c_str());
     }
     failures += part27 ? 0 : 1;
+
+    // 28. Part 27's scene as a body that comes 2 cm a frame toward the sun: seen from it the last trace's surfaces lie 2 cm lower.
+    {
+      constexpr float COMES = 0.02f;
+      std::vector<std::array<float, 4>> came = sunny_positions;
+      for (size_t pixel = size_t{SKY_ROWS} * WIDTH; pixel < came.size(); ++pixel) {
+        came[pixel][1] -= COMES;
+        came[pixel][3] = std::hypot(came[pixel][0] - camera[0], camera[1] + COMES, came[pixel][2] - camera[2]);
+      }
+      // The pixels DiMoved calls moved: the floor's under 9 x 9 of the picture's.
+      const auto moved_pixels = [&](uint32_t* moved) {
+        std::vector<Float4> asked;
+        for (uint32_t y = 1; y <= 9; ++y) {
+          for (uint32_t x = 1; x <= 9; ++x) {
+            asked.push_back({static_cast<float>(x * WIDTH / 10), static_cast<float>(y * HEIGHT / 10), 0.f, 0.f});
+            asked.push_back({});
+          }
+        }
+        std::vector<Float4> results;
+        if (!probe(probe_shader({L"PROBE_MOVED"}), asked, RECONSTRUCTED, &results, 0, LOOKING_DOWN)) return false;
+        *moved = static_cast<uint32_t>(std::ranges::count_if(results, [](const Float4& result) { return result[0] != 0.f; }));
+        return true;
+      };
+      uint32_t moved_still = 0;
+      uint32_t moved_coming = 0;
+      CHECK(moved_pixels(&moved_still));
+      fill(last_positions_texture.Get(), came.data(), 16);
+      CHECK(execute());
+      CHECK(moved_pixels(&moved_coming));
+      bool part28 = moved_still == 0 && moved_coming == 81;
+      std::printf("%s 28 of 81 pixels %u moved on a still body (must be 0), %u on one that comes toward the sun (81)\n", part28 ? "PASS" : "FAIL", moved_still, moved_coming);
+      for (const uint32_t torches : {0u, 29u}) {
+        Found now;
+        CHECK(measure(torches, shipped, set_for(torches), &now));
+        bool passed = now.unpromised == 0 && (torches != 0 || now.noise[OPEN] <= 0.02);
+        for (size_t kind = 0; kind < CLASSES; ++kind) passed = passed && now.pixels[kind] >= 300 && !off(torches, now, kind);
+        part28 = part28 && passed;
+        std::printf("%s 28 a body that comes toward the sun, %u torches%s\n", passed ? "PASS" : "FAIL", torches, say(now).c_str());
+      }
+      std::array<Shader, 4> last_start = shipped;
+      last_start[1] = with_mutant(shipped[1], BRIDGE, SOLID_LAST, "return SunSeenConservative(previous.sun_origin, light_sample.direction);");
+      Found flickers;
+      CHECK(measure(0, last_start, set_for(0), &flickers));
+      const bool caught = flickers.noise[OPEN] > 0.02;
+      part28 = part28 && caught;
+      std::printf("%s 28 mutant (the last trace's start), noise in the open sun over 0.02%s\n", caught ? "PASS" : "FAIL", say(flickers).c_str());
+      failures += part28 ? 0 : 1;
+    }
     lights = kept_lights;
     colours = kept_colours;
     tile_lists = kept_lists;
@@ -2936,7 +2994,7 @@ int main(int argc, char** argv) {
     CHECK(seen_by(bias_ray, DI_LAST_SCENE, &last));
     CHECK(seen_by(bias_ray, 0, &now));
     CHECK(seen_by(with_mutant(bias_ray, SURFACE, "query.TraceRayInline(scene_previous,", "query.TraceRayInline(scene,"), DI_LAST_SCENE, &wrong_scene));
-    CHECK(seen_by(with_mutant(bias_ray, BRIDGE, "DiVisible(previous.origin, light_sample.position, (", "DiVisible(current.origin, light_sample.position, ("), DI_LAST_SCENE, &wrong_surface));
+    CHECK(seen_by(with_mutant(bias_ray, BRIDGE, "DiVisible(origin, light_sample.position, (", "DiVisible(current.origin, light_sample.position, ("), DI_LAST_SCENE, &wrong_surface));
     last_scene_tlas = nullptr;
     constexpr std::array<float, 4> IN_LAST = {0.f, 1.f, 0.f, 1.f};
     constexpr std::array<float, 4> IN_THIS = {1.f, 0.f, 1.f, 0.f};
