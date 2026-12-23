@@ -17,7 +17,8 @@ Texture2D<float4> t_rt_reflection : register(t47);
 Texture2D<float> t_rt_specular_occlusion : register(t46);
 cbuffer rt_reflection_flags : register(b10) {
   // x 1: traced from the water's own depth and normal; y 1: whole reflections, t47's a the mark (rt_core.hpp
-  // BindReflections; unbound 0).
+  // BindReflections; unbound 0). Attila's (ssr_nvidia.hpp): z 1: NVIDIA's screen-space reflections stand in the game's
+  // second blur, 2: that blur and the first take their centre alone; w: the full-size chain's last level.
   uint4 rt_reflection_flags;
 };
 
@@ -48,6 +49,15 @@ bool RtTracedHere(float2 render_pixel, float roughness) {
 bool RtWholeBarred(int pass_flags) {
 #ifdef RENODX_ATTILA_REFLECT
   return rt_reflection_flags.y != 0u && (pass_flags & 28) != 0;
+#else
+  return false;
+#endif
+}
+
+// Whether NVIDIA's screen-space reflections are laid over this pass's environment later (ssr_nvidia.hlsli): it marches none.
+bool SsrNvidiaBound() {
+#ifdef RENODX_ATTILA_REFLECT
+  return rt_reflection_flags.z == 1u;
 #else
   return false;
 #endif

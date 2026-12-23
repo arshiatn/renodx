@@ -315,7 +315,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       }
 #if defined(REF_PLAYER_START_CENSUS)
       // R-1537 GRC4: the player's own start, RayOrigin from SurfaceNormal and Planar (rt_trace.cs_6_5.hlsl's sun and AO
-      // origin, rt_bounce.cs_6_5.hlsl's, the paths' and the reflections'; StartPast is a no-op in Attila 64, whose addon
+      // origin; the paths', the bounce's and the reflections' is BounceOrigin; StartPast is a no-op in Attila 64, whose addon
       // binds no Rays Start Past row). Bit 18 when it is blocked toward the camera within GRASS_AMBIENT_RANGE by
       // NO_GRASS_SMOKE, 19 by the solids 0x01 alone; 20 when its ray along the normal (the AO's and the bounce's hemisphere
       // axis) is blocked within that reach; 21 when the sun's centre ray from the sun's planar start (origin + toward the
@@ -340,7 +340,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
     if (variant == REF_SAME_START) {
       normal = PixelNormal(pixel, position);
-      origin = RayOrigin(position, normal, Planar(int2(pixel), position, normal));
+      origin = BounceOrigin(StartPlace(position), normal, Planar(int2(pixel), position, normal), view_projection[1], view_projection[3]);  // ReflectPixel's
       met = 1u;
     } else {
       SurfacePoint primary_point;  // the traced passes' start keeps RefOffset at `surface` (the comment in rt_reference.hlsli)

@@ -1,0 +1,548 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+#pragma once
+
+#include <d3d11.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <mutex>
+#include <shared_mutex>
+#include <span>
+#include <vector>
+
+#include <include/reshade.hpp>
+
+#include <embed/shaders.h>
+
+#include "../../utils/command_action.hpp"
+#include "../../utils/directx.hpp"
+#include "../../utils/log.hpp"
+#include "./compute_bindings.hpp"
+#include "./frame_history.hpp"
+#include "./pass_dump.hpp"
+#include "./pass_timing.hpp"
+#include "./ssr_hiz.hpp"
+
+// NVIDIA's screen-space reflections in place of the game's march (ssr_nvidia.hlsli; Attila 64's Reflection Method "NVIDIA",
+// R-2815). On the game's reflection draw (ssr00 / ssr01), once a frame, from the inputs it reads: the depth pyramid
+// (ssr_depth, ssr_depth_down), the march (ssr_nvidia) and the chain of blurs (ssr_nvidia_blur). The draw itself then writes
+// the environment alone (b10's z) and, at full size, its factor into a third target; the game's two blurs run over that
+// environment, and our build of the second lays the chain over it (OnBlurDraw). Every pixel is traced, not only those the
+// draw shines on: the blur weighs by confidence, and untraced neighbours would thin out a small shiny thing. Under Ray
+// Reconstruction ssr_rr_hits_nvidia makes its specular hit distance from the march's lengths. D3D11, single-sample.
+namespace twattila::ssr_nvidia {
+
+using Microsoft::WRL::ComPtr;
+
+// reflections_blur_x, _y and _y_half.
+inline constexpr std::array<uint32_t, 3> BLUR_SHADERS = {0xAEA114D4, 0xEAF8F13B, 0x81D33CEF};
+// Our builds of them (the add-on's custom shaders', taken out there: the game's own draw in every other frame).
+static std::array<std::span<const uint8_t>, BLUR_SHADERS.size()> blur_codes = {};
+
+namespace internal {
+
+constexpr UINT FLAGS_SLOT = 10;         // rt_reflection.hlsli rt_reflection_flags
+constexpr UINT FIRST_BLUR_SLOT = 47;    // the blurs': the rays' light, the material, the chain, the mark (half size: the stencil)
+constexpr UINT CHAIN_SAMPLER_SLOT = 8;  // ssr_nvidia.hlsli s_ssr_chain
+constexpr float MOST_STEPS = 512.f;     // the march's, at Reflection Quality 1 [NV: RTXPT IntroSample/ReflectionRenderer.cpp RenderSSR]
+constexpr uint32_t IDLE_FRAMES = 600;   // without a chain, then its textures go (made again at the next one)
+constexpr UINT TOP_LEVEL = 11;          // the march's highest level at most [NV: SSRPasses.hlsl:490]
+
+// ssr_nvidia.cs's ssr_nvidia.
+struct MarchSettings {
+  std::array<uint32_t, 2> view_size = {};
+  std::array<uint32_t, 2> chain_size = {};
+  float buffers_scale = 1.f;
+  uint32_t frame = 0;
+  uint32_t steps = 0;
+  int32_t top_level = 0;
+};
+static_assert(sizeof(MarchSettings) == 2 * 16);
+
+// A texture whose levels are written one by one and read together.
+struct LevelledTexture {
+  std::array<UINT, 2> size = {};
+  ComPtr<ID3D11ShaderResourceView> view;
+  std::vector<ComPtr<ID3D11ShaderResourceView>> level_views;
+  std::vector<ComPtr<ID3D11UnorderedAccessView>> level_uavs;
+};
+
+struct DeviceObjects {
+  ComPtr<ID3D11Device> device;
+  bool made = false;  // the shaders, buffers and the sampler
+  ComPtr<ID3D11ComputeShader> depth;
+  ComPtr<ID3D11ComputeShader> depth_down;
+  ComPtr<ID3D11ComputeShader> march;
+  ComPtr<ID3D11ComputeShader> blur;
+  ComPtr<ID3D11ComputeShader> hit_distance;
+  std::array<ComPtr<ID3D11PixelShader>, BLUR_SHADERS.size()> game_blurs;
+  ComPtr<ID3D11Buffer> march_settings;
+  ComPtr<ID3D11Buffer> hit_distance_settings;
+  ComPtr<ID3D11Buffer> flags;
+  ComPtr<ID3D11SamplerState> trilinear_clamp;
+  LevelledTexture pyramid;  // the view's size
+  LevelledTexture chain;    // the size of the view's part of the reflection target
+  LevelledTexture lengths;  // the chain's, one level; under Ray Reconstruction alone
+  // The full-size draw's third target (reflections_blur_y's t50).
+  std::array<UINT, 2> mark_size = {};
+  ComPtr<ID3D11RenderTargetView> mark_rtv;
+  ComPtr<ID3D11ShaderResourceView> mark_view;
+};
+
+struct Runtime {
+  std::shared_mutex mutex;
+  bool enabled = false;
+  uint32_t steps = 0;
+  uint32_t frame = 0;
+  uint32_t idle_frames = 0;     // since the last chain
+  bool built = false;           // this frame's chain is there, of the depth and into the target below
+  ComPtr<ID3D11ShaderResourceView> built_depth;
+  ComPtr<ID3D11RenderTargetView> built_target;
+  bool failed = false;          // objects could not be made: the game's march until the row is switched or the device ends
+  bool measures = false;        // the lengths of this frame's march are there
+  bool half_size = false;
+  UINT last_level = 0;          // the full-size chain's
+  // The draw between OnReflectionDraw and OnReflectionDrawn: the game's targets while the mark is bound with them.
+  bool drawing = false;
+  std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
+  ComPtr<ID3D11DepthStencilView> game_depth;
+  // The reflection pass's, for this frame's blurs: the rays' light (null without), the material and (half size) the stencil.
+  ComPtr<ID3D11ShaderResourceView> rays_view;
+  ComPtr<ID3D11ShaderResourceView> material_view;
+  ComPtr<ID3D11ShaderResourceView> stencil_view;
+  // The game's bindings a blur draw changed, put back after it.
+  struct {
+    ComPtr<ID3D11PixelShader> shader;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
+    ComPtr<ID3D11SamplerState> sampler;
+    ComPtr<ID3D11Buffer> flags;
+  } game_blur;
+  DeviceObjects objects;
+};
+
+static Runtime runtime;
+
+// The game's views of the frame: held longer they would keep its textures over a resize.
+inline void ReleaseFrame() {
+  runtime.built = false;
+  runtime.built_depth.Reset();
+  runtime.built_target.Reset();
+  runtime.drawing = false;
+  runtime.game_targets = {};
+  runtime.game_depth.Reset();
+  runtime.rays_view.Reset();
+  runtime.material_view.Reset();
+  runtime.stencil_view.Reset();
+}
+
+inline bool MakeLevels(ID3D11Device* device, std::array<UINT, 2> size, UINT levels, DXGI_FORMAT format, LevelledTexture* made) {
+  if (made->view && made->size == size) return true;
+  *made = {};
+  const D3D11_TEXTURE2D_DESC desc = {
+      .Width = size[0],
+      .Height = size[1],
+      .MipLevels = levels,
+      .ArraySize = 1,
+      .Format = format,
+      .SampleDesc = {.Count = 1},
+      .Usage = D3D11_USAGE_DEFAULT,
+      .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+  };
+  ComPtr<ID3D11Texture2D> texture;
+  bool complete = SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()))
+                  && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, made->view.GetAddressOf()));
+  for (UINT level = 0; complete && level < levels; ++level) {
+    const D3D11_SHADER_RESOURCE_VIEW_DESC view = {
+        .Format = format,
+        .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+        .Texture2D = {.MostDetailedMip = level, .MipLevels = 1},
+    };
+    const D3D11_UNORDERED_ACCESS_VIEW_DESC uav = {
+        .Format = format,
+        .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
+        .Texture2D = {.MipSlice = level},
+    };
+    complete = SUCCEEDED(device->CreateShaderResourceView(texture.Get(), &view, made->level_views.emplace_back().GetAddressOf()))
+               && SUCCEEDED(device->CreateUnorderedAccessView(texture.Get(), &uav, made->level_uavs.emplace_back().GetAddressOf()));
+  }
+  if (!complete) {
+    *made = {};
+    return false;
+  }
+  made->size = size;
+  return true;
+}
+
+// The device's shaders, buffers and sampler; false: not all of them.
+inline bool PrepareDevice(ID3D11Device* device) {
+  auto& objects = runtime.objects;
+  if (objects.device.Get() == device) return objects.made;
+  objects = {};
+  objects.device = device;
+  const auto compute = [device](std::span<const uint8_t> code, ComPtr<ID3D11ComputeShader>* shader) {
+    return SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->GetAddressOf()));
+  };
+  const auto constants = [device](UINT size, ComPtr<ID3D11Buffer>* buffer) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = size, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    return SUCCEEDED(device->CreateBuffer(&desc, nullptr, buffer->GetAddressOf()));
+  };
+  const D3D11_SAMPLER_DESC sampler_desc = {
+      .Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+      .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+      .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+      .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+      .ComparisonFunc = D3D11_COMPARISON_NEVER,
+      .MaxLOD = D3D11_FLOAT32_MAX,
+  };
+  objects.made = compute(__ssr_depth, &objects.depth) && compute(__ssr_depth_down, &objects.depth_down)
+                 && compute(__ssr_nvidia, &objects.march) && compute(__ssr_nvidia_blur, &objects.blur)
+                 && compute(__ssr_rr_hits_nvidia, &objects.hit_distance)
+                 && constants(sizeof(MarchSettings), &objects.march_settings)
+                 && constants(sizeof(ssr_hiz::internal::HitDistanceSettings), &objects.hit_distance_settings)
+                 && constants(4 * sizeof(uint32_t), &objects.flags)
+                 && SUCCEEDED(device->CreateSamplerState(&sampler_desc, objects.trilinear_clamp.GetAddressOf()));
+  for (size_t index = 0; index < blur_codes.size(); ++index) {
+    objects.made = objects.made
+                   && SUCCEEDED(device->CreatePixelShader(blur_codes[index].data(), blur_codes[index].size(), nullptr,
+                                                          objects.game_blurs[index].GetAddressOf()));
+  }
+  return objects.made;
+}
+
+// The full-size draw's third target; false: not available.
+inline bool PrepareMark(std::array<UINT, 2> size) {
+  auto& objects = runtime.objects;
+  if (objects.mark_view && objects.mark_size == size) return true;
+  objects.mark_rtv.Reset();
+  objects.mark_view.Reset();
+  const D3D11_TEXTURE2D_DESC desc = {
+      .Width = size[0],
+      .Height = size[1],
+      .MipLevels = 1,
+      .ArraySize = 1,
+      .Format = DXGI_FORMAT_R16G16_FLOAT,
+      .SampleDesc = {.Count = 1},
+      .Usage = D3D11_USAGE_DEFAULT,
+      .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+  };
+  ComPtr<ID3D11Texture2D> texture;
+  if (FAILED(objects.device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()))
+      || FAILED(objects.device->CreateRenderTargetView(texture.Get(), nullptr, objects.mark_rtv.GetAddressOf()))
+      || FAILED(objects.device->CreateShaderResourceView(texture.Get(), nullptr, objects.mark_view.GetAddressOf()))) {
+    objects.mark_view.Reset();
+    return false;
+  }
+  objects.mark_size = size;
+  return true;
+}
+
+// This frame's pyramid, march and chain, from the draw's own: `game_constants` its camera, lighting and parameters (b0-b2),
+// `inputs` its normals, the pyramid's place, its light, material, colours, environment, terrain map and stencil.
+inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_view, const std::array<ID3D11Buffer*, 3>& game_constants,
+                  std::array<ID3D11ShaderResourceView*, 8> inputs, const MarchSettings& settings, bool measure) {
+  auto& objects = runtime.objects;
+  // Pass dump (test only): the inputs and the outputs before and after.
+  const pass_dump::Pass dump(native, "ssr.nvidia");
+  if (pass_dump::Recording()) {
+    pass_dump::Resource(native, "ssr.depth", depth_view);
+    pass_dump::Resource(native, "ssr.camera", game_constants[0]);
+    pass_dump::Resource(native, "ssr.normal", inputs[0]);
+    pass_dump::Resource(native, "ssr.light", inputs[2]);
+    pass_dump::Resource(native, "ssr.material", inputs[3]);
+    pass_dump::Resource(native, "ssr.chain", objects.chain.view.Get());
+  }
+  native->UpdateSubresource(objects.march_settings.Get(), 0, nullptr, &settings, 0, 0);
+  const ComputeBindings<8, 4, 2> game_bindings(native);
+  constexpr std::array<ID3D11ShaderResourceView*, 8> NO_VIEWS = {};
+  constexpr std::array<ID3D11UnorderedAccessView*, 2> NO_UAVS = {};
+  native->CSSetShaderResources(0, 8, NO_VIEWS.data());
+  native->CSSetUnorderedAccessViews(0, 2, NO_UAVS.data(), nullptr);
+  const std::array<ID3D11Buffer*, 4> constants = {game_constants[0], objects.march_settings.Get(), game_constants[1], game_constants[2]};
+  native->CSSetConstantBuffers(0, 4, constants.data());
+  native->CSSetSamplers(0, 1, objects.trilinear_clamp.GetAddressOf());
+  // The view off before the level is written, the written level bound before it is read.
+  const auto fill_level = [native](const LevelledTexture& texture, size_t level, ID3D11ShaderResourceView* source) {
+    ID3D11ShaderResourceView* no_view = nullptr;
+    native->CSSetShaderResources(0, 1, &no_view);
+    native->CSSetUnorderedAccessViews(0, 1, texture.level_uavs[level].GetAddressOf(), nullptr);
+    native->CSSetShaderResources(0, 1, &source);
+    native->Dispatch((std::max(texture.size[0] >> level, 1u) + 7) / 8, (std::max(texture.size[1] >> level, 1u) + 7) / 8, 1);
+  };
+  {
+    const pass_timing::OwnPass mark(native, "ssr_nv_depth", pass_timing::Stage::COMPUTE);
+    native->CSSetShader(objects.depth.Get(), nullptr, 0);
+    fill_level(objects.pyramid, 0, depth_view);
+    native->CSSetShader(objects.depth_down.Get(), nullptr, 0);
+    for (size_t level = 1; level < objects.pyramid.level_uavs.size(); ++level) {
+      fill_level(objects.pyramid, level, objects.pyramid.level_views[level - 1].Get());
+    }
+  }
+  {
+    const pass_timing::OwnPass mark(native, "ssr_nv_march", pass_timing::Stage::COMPUTE);
+    const std::array<ID3D11UnorderedAccessView*, 2> outputs = {objects.chain.level_uavs[0].Get(),
+                                                               (measure ? objects.lengths.level_uavs[0].Get() : nullptr)};
+    inputs[1] = objects.pyramid.view.Get();
+    native->CSSetShader(objects.march.Get(), nullptr, 0);
+    native->CSSetShaderResources(0, 8, NO_VIEWS.data());
+    native->CSSetUnorderedAccessViews(0, 2, outputs.data(), nullptr);
+    native->CSSetShaderResources(0, 8, inputs.data());
+    native->Dispatch((settings.chain_size[0] + 7) / 8, (settings.chain_size[1] + 7) / 8, 1);
+    native->CSSetUnorderedAccessViews(0, 2, NO_UAVS.data(), nullptr);
+  }
+  {
+    // The march wrote level 0 itself, where hers copies its result there.
+    const pass_timing::OwnPass mark(native, "ssr_nv_blur", pass_timing::Stage::COMPUTE);
+    native->CSSetShader(objects.blur.Get(), nullptr, 0);
+    for (size_t level = 1; level < objects.chain.level_uavs.size(); ++level) {
+      fill_level(objects.chain, level, objects.chain.level_views[level - 1].Get());
+    }
+  }
+}
+
+// One of the game's reflection blurs in a frame with the chain: our build of it, with the chain, the mark and the flags.
+constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  const std::unique_lock lock(runtime.mutex);
+  if (!runtime.built) return {};
+  auto* native = ssr_hiz::internal::ImmediateContext(command.cmd_list);
+  if (native == nullptr) return {};
+  auto& objects = runtime.objects;
+  auto& game = runtime.game_blur;
+  native->PSGetShader(game.shader.ReleaseAndGetAddressOf(), nullptr, nullptr);
+  for (UINT index = 0; index < game.views.size(); ++index) {
+    native->PSGetShaderResources(FIRST_BLUR_SLOT + index, 1, game.views[index].ReleaseAndGetAddressOf());
+  }
+  native->PSGetSamplers(CHAIN_SAMPLER_SLOT, 1, game.sampler.ReleaseAndGetAddressOf());
+  native->PSGetConstantBuffers(FLAGS_SLOT, 1, game.flags.ReleaseAndGetAddressOf());
+  const auto shader = std::ranges::find(BLUR_SHADERS, command.matched_shader_hash) - BLUR_SHADERS.begin();
+  const std::array<ID3D11ShaderResourceView*, 4> views = {runtime.rays_view.Get(), runtime.material_view.Get(),
+                                                          objects.chain.view.Get(),
+                                                          (runtime.half_size ? runtime.stencil_view : objects.mark_view).Get()};
+  native->PSSetShader(objects.game_blurs[shader].Get(), nullptr, 0);
+  native->PSSetShaderResources(FIRST_BLUR_SLOT, static_cast<UINT>(views.size()), views.data());
+  native->PSSetSamplers(CHAIN_SAMPLER_SLOT, 1, objects.trilinear_clamp.GetAddressOf());
+  native->PSSetConstantBuffers(FLAGS_SLOT, 1, objects.flags.GetAddressOf());
+  // In finalize: a later callback's bypass skips post callbacks.
+  return {.finalize_callback = [](Context& drawn, const void*) {
+    const std::unique_lock drawn_lock(runtime.mutex);
+    auto* drawn_native = ssr_hiz::internal::ImmediateContext(drawn.cmd_list);
+    auto& kept = runtime.game_blur;
+    if (drawn_native != nullptr) {
+      drawn_native->PSSetShader(kept.shader.Get(), nullptr, 0);
+      for (UINT index = 0; index < kept.views.size(); ++index) {
+        drawn_native->PSSetShaderResources(FIRST_BLUR_SLOT + index, 1, kept.views[index].GetAddressOf());
+      }
+      drawn_native->PSSetSamplers(CHAIN_SAMPLER_SLOT, 1, kept.sampler.GetAddressOf());
+      drawn_native->PSSetConstantBuffers(FLAGS_SLOT, 1, kept.flags.GetAddressOf());
+    }
+    kept = {};
+  }};
+};
+
+}  // namespace internal
+
+// The game's reflection draw (ssr00, ssr01: the Shader Model 5 builds), after the rays' bindings (rt_scene.hpp
+// BindReflections) and where something is left to march: this frame's chain (once), and the draw's flags and third target.
+// `measure`: with the lengths Ray Reconstruction's hit distance is made from. False: the row is off or something is not
+// available, nothing is bound and the draw marches as it did.
+inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure) {
+  auto& runtime = internal::runtime;
+  auto& objects = runtime.objects;
+  const std::unique_lock lock(runtime.mutex);
+  if (!runtime.enabled || runtime.failed) return false;
+  auto* native = ssr_hiz::internal::ImmediateContext(cmd_list);
+  if (native == nullptr) return false;
+  // The pass's normals and gloss, colour, material and depth, its environment and terrain map, its light, its stencil.
+  std::array<ComPtr<ID3D11ShaderResourceView>, 9> views;
+  for (UINT slot = 0; slot < views.size(); ++slot) native->PSGetShaderResources(slot, 1, views[slot].GetAddressOf());
+  std::array<ComPtr<ID3D11Buffer>, 3> constants;
+  for (UINT slot = 0; slot < constants.size(); ++slot) native->PSGetConstantBuffers(slot, 1, constants[slot].GetAddressOf());
+  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
+  ComPtr<ID3D11DepthStencilView> depth_stencil;
+  native->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depth_stencil.GetAddressOf());
+  std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
+  for (size_t index = 0; index < targets.size(); ++index) game_targets[index].Attach(targets[index]);
+  if (!views[0] || !views[2] || !views[3] || !views[6] || !views[8] || !constants[0] || !game_targets[0]) return false;
+  const auto texture_desc = [](ID3D11View* view) {
+    ComPtr<ID3D11Resource> resource;
+    view->GetResource(resource.GetAddressOf());
+    ComPtr<ID3D11Texture2D> texture;
+    D3D11_TEXTURE2D_DESC desc = {};
+    if (SUCCEEDED(resource.As(&texture))) texture->GetDesc(&desc);
+    return desc;
+  };
+  const auto depth_desc = texture_desc(views[3].Get());
+  const auto target_desc = texture_desc(game_targets[0].Get());
+  if (depth_desc.SampleDesc.Count != 1 || target_desc.SampleDesc.Count != 1) return false;
+
+  // Another view's pass in one frame has its own depth or target: its own chain.
+  if (!runtime.built || runtime.built_depth != views[3] || runtime.built_target != game_targets[0]) {
+    const auto view_size = frame_history::RenderSize(depth_desc.Width, depth_desc.Height);
+    // The view's part of the target (DLSS below 100%: its top-left).
+    const std::array<UINT, 2> chain_size = {((target_desc.Width * view_size[0]) + depth_desc.Width - 1) / depth_desc.Width,
+                                            ((target_desc.Height * view_size[1]) + depth_desc.Height - 1) / depth_desc.Height};
+    const auto levels = [](std::array<UINT, 2> size) { return static_cast<UINT>(std::bit_width(std::max(size[0], size[1]))); };
+    ComPtr<ID3D11Device> device;
+    native->GetDevice(device.GetAddressOf());
+    runtime.half_size = target_desc.Width < depth_desc.Width;
+    if (!internal::PrepareDevice(device.Get())
+        || !internal::MakeLevels(device.Get(), view_size, levels(view_size), DXGI_FORMAT_R32_FLOAT, &objects.pyramid)
+        || !internal::MakeLevels(device.Get(), chain_size, levels(chain_size), DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.chain)
+        || (!runtime.half_size && !internal::PrepareMark({target_desc.Width, target_desc.Height}))) {
+      runtime.failed = true;
+      objects = {};
+      renodx::utils::log::w("[Total War] Reflections: NVIDIA's could not be made (", view_size[0], " x ", view_size[1],
+                            "): the game's march.");
+      return false;
+    }
+    runtime.measures = measure
+                       && internal::MakeLevels(device.Get(), chain_size, 1, DXGI_FORMAT_R16G16_FLOAT, &objects.lengths);
+    internal::Build(native, views[3].Get(), {constants[0].Get(), constants[1].Get(), constants[2].Get()},
+                    {views[0].Get(), nullptr, views[6].Get(), views[2].Get(), views[1].Get(), views[4].Get(), views[5].Get(),
+                     views[8].Get()},
+                    {.view_size = view_size,
+                     .chain_size = chain_size,
+                     .buffers_scale = (runtime.half_size ? 0.5f : 1.f),
+                     .frame = runtime.frame,
+                     .steps = runtime.steps,
+                     .top_level = static_cast<int32_t>(std::min(internal::TOP_LEVEL, levels(view_size)))},
+                    runtime.measures);
+    runtime.last_level = levels(view_size) - 1;
+    // x and y stay 0: the rays traced neither the water (then nothing is left to march) nor whole reflections.
+    const std::array<uint32_t, 4> flags = {0u, 0u, 1u, runtime.last_level};
+    native->UpdateSubresource(objects.flags.Get(), 0, nullptr, flags.data(), 0, 0);
+    if (!runtime.half_size) {
+      constexpr FLOAT NOT_DRAWN[4] = {};
+      native->ClearRenderTargetView(objects.mark_rtv.Get(), NOT_DRAWN);
+    }
+    runtime.material_view = views[2];
+    runtime.stencil_view = views[8];
+    native->PSGetShaderResources(internal::FIRST_BLUR_SLOT, 1, runtime.rays_view.ReleaseAndGetAddressOf());
+    runtime.built = true;
+    runtime.built_depth = views[3];
+    runtime.built_target = game_targets[0];
+  }
+  native->PSSetConstantBuffers(internal::FLAGS_SLOT, 1, objects.flags.GetAddressOf());
+  if (!runtime.half_size) {
+    const std::array<ID3D11RenderTargetView*, 3> bound = {game_targets[0].Get(), game_targets[1].Get(), objects.mark_rtv.Get()};
+    native->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), depth_stencil.Get());
+  }
+  runtime.game_targets = std::move(game_targets);
+  runtime.game_depth = depth_stencil;
+  runtime.drawing = true;
+  return true;
+}
+
+// Between the two: whether this draw's lengths become Ray Reconstruction's distances (OnReflectionDrawn writes them).
+inline bool HitsAsked() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::runtime.drawing && internal::runtime.measures;
+}
+
+// After it (its flags are the rays' unbind's): the game's targets back and, with `hit_distance_target` (R16F, the display's size,
+// its top-left render size) and Ray Reconstruction's `roughness` guide, its specular hit distance. `keep_rays`: the target
+// holds the ray-traced reflections' distances of this frame. True: it was written.
+inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11UnorderedAccessView* hit_distance_target,
+                              ID3D11ShaderResourceView* roughness, bool keep_rays) {
+  auto& runtime = internal::runtime;
+  auto& objects = runtime.objects;
+  const std::unique_lock lock(runtime.mutex);
+  if (!runtime.drawing) return false;
+  runtime.drawing = false;
+  auto* native = ssr_hiz::internal::ImmediateContext(cmd_list);
+  if (!runtime.half_size) {
+    std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
+    std::ranges::transform(runtime.game_targets, targets.begin(), [](const auto& target) { return target.Get(); });
+    native->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), runtime.game_depth.Get());
+  }
+  runtime.game_targets = {};
+  runtime.game_depth.Reset();
+  if (!runtime.measures || hit_distance_target == nullptr || roughness == nullptr) return false;
+  // The pass's own inputs, still bound: its depth (t3), its stencil (t8), its material (t2), its camera and parameters (b0, b2).
+  ComPtr<ID3D11ShaderResourceView> depth;
+  native->PSGetShaderResources(3, 1, depth.GetAddressOf());
+  ComPtr<ID3D11ShaderResourceView> stencil;
+  native->PSGetShaderResources(8, 1, stencil.GetAddressOf());
+  ComPtr<ID3D11Buffer> camera;
+  native->PSGetConstantBuffers(0, 1, camera.GetAddressOf());
+  ComPtr<ID3D11Buffer> parameters;
+  native->PSGetConstantBuffers(2, 1, parameters.GetAddressOf());
+  if (!depth || !stencil || !camera || !parameters) return false;
+  const ssr_hiz::internal::HitDistanceSettings settings = {.keep_rays = (keep_rays ? 1u : 0u)};
+  native->UpdateSubresource(objects.hit_distance_settings.Get(), 0, nullptr, &settings, 0, 0);
+  const std::array<ID3D11ShaderResourceView*, 5> views = {objects.lengths.view.Get(), depth.Get(), roughness, stencil.Get(),
+                                                          runtime.material_view.Get()};
+  const std::array<ID3D11Buffer*, 3> constants = {camera.Get(), parameters.Get(), objects.hit_distance_settings.Get()};
+  constexpr std::array<ID3D11ShaderResourceView*, 5> NO_VIEWS = {};
+  const ComputeBindings<5, 3> game_bindings(native);
+  const pass_timing::OwnPass mark(native, "ssr_rr_hits", pass_timing::Stage::COMPUTE);
+  native->CSSetShader(objects.hit_distance.Get(), nullptr, 0);
+  native->CSSetShaderResources(0, 5, NO_VIEWS.data());
+  native->CSSetUnorderedAccessViews(0, 1, &hit_distance_target, nullptr);
+  native->CSSetShaderResources(0, 5, views.data());
+  native->CSSetConstantBuffers(0, 3, constants.data());
+  native->Dispatch((objects.pyramid.size[0] + 7) / 8, (objects.pyramid.size[1] + 7) / 8, 1);
+  return true;
+}
+
+// Every present: the row, its Quality (x the most steps), a new frame. Off: the memory back; no pass for long (the game's
+// reflections off, or the rays reflect everything): the textures'.
+inline void Update(bool enabled, float quality) {
+  auto& runtime = internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  if (enabled != runtime.enabled) {
+    runtime.enabled = enabled;
+    runtime.failed = false;
+    if (!enabled) {
+      runtime.objects = {};
+    }
+  }
+  runtime.steps = static_cast<uint32_t>(std::max(internal::MOST_STEPS * quality, 1.f));
+  runtime.idle_frames = runtime.built ? 0u : (runtime.idle_frames + 1u);
+  if (auto& objects = runtime.objects; runtime.idle_frames >= internal::IDLE_FRAMES && objects.pyramid.view) {
+    objects.pyramid = {};
+    objects.chain = {};
+    objects.lengths = {};
+    objects.mark_size = {};
+    objects.mark_rtv.Reset();
+    objects.mark_view.Reset();
+  }
+  internal::ReleaseFrame();
+  ++runtime.frame;
+}
+
+// The game's device is going away: the addon's objects on it with it.
+inline void OnDestroyDevice(reshade::api::device* device) {
+  if (device->get_api() != reshade::api::device_api::d3d11) return;
+  auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  auto& runtime = internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  if (runtime.objects.device.Get() != native) return;
+  runtime.objects = {};
+  runtime.failed = false;
+  internal::ReleaseFrame();
+  runtime.game_blur = {};
+}
+
+// The blurs' hooks. `blur_codes` first: one of them missing and the row stays the game's march (PrepareDevice).
+inline void Install() {
+  reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
+  for (const uint32_t hash : BLUR_SHADERS) {
+    renodx::utils::command_action::Register(
+        internal::OnBlurDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+}
+
+inline void Uninstall() {
+  renodx::utils::command_action::Unregister(internal::OnBlurDraw);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
+}
+
+}  // namespace twattila::ssr_nvidia
