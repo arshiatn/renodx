@@ -634,8 +634,8 @@ float3 RefArriving(bool whole, uint index, float3 surface, float3 normal, out fl
 
 // Every local light's direct light at a surface (pbrt's sum over all lights, each with its own ray; `whole`: all of them, in
 // `full`; else the paths' first 32 of b4's, `same_route` without the cells): the game's falloff by LightArriving, RefLightReaches' ray
-// (`u` its disk point with `on_disk` and REF_LIGHT_DISK; REF_DIRECT's exact sum passes false: every light's centre). A real torch with `on_disk` is a sphere, REF_LIGHT_DISK set or not:
-// RefRealPoint's point.
+// (`u` its disk point with `on_disk` and REF_LIGHT_DISK; REF_DIRECT's exact sum passes false: every light's centre). A real torch
+// with `on_disk` is a sphere, REF_LIGHT_DISK set or not: RefRealPoint's point.
 float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2 u, inout uint overflow) {
   float3 total = 0.f;
   const uint count = whole ? REF_WHOLE_COUNT : min(light_count, 32u);
