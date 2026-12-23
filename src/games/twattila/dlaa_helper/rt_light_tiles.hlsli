@@ -4,8 +4,9 @@
  */
 
 // The local lights' 8 x 8 tile lists (rt_lights.cs_6_5.hlsl, a group a tile; unified PT's U2 calls the same from its
-// primary pass): the lights any of the tile's pixels reaches, the list of the first TILE_LIGHTS of them in the lights'
-// order (without tiles, light_tile_row 0: the first TILE_LIGHTS lights), and with LIGHTS_DI the list as a 128-bit set
+// primary pass): the lights any of the tile's pixels reaches, the list of the first TILE_LIGHTS of them, those before some
+// pixel's plane and then those behind every one's, each in the lights' order (without tiles, light_tile_row 0: the first
+// TILE_LIGHTS lights), and with LIGHTS_DI the list as a 128-bit set
 // (Path-Traced Torch Light's membership: an unlisted light keeps the game's unshadowed light, so RTXDI's target is 0
 // for it). The group's barriers are the caller's: TileClear, barrier, TileReach, barrier, TileList, barrier.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_LIGHT_TILES_HLSLI_
@@ -14,7 +15,8 @@
 static const uint TILE_LIGHTS = 32u;  // a tile's list: the mask's bits
 static const uint NO_LIGHT = 0xFFu;
 
-groupshared uint tile_reach[4];  // the lights any of the tile's pixels reaches (128 bits)
+groupshared uint tile_front[4];  // the lights within reach before any of the tile's pixels (128 bits)
+groupshared uint tile_reach[4];  // and with those behind them all
 groupshared uint tile_list[8];   // the tile's lights, a byte each
 groupshared uint tile_size;
 #if defined(LIGHTS_DI)
@@ -60,6 +62,7 @@ uint2 TileWord(uint2 tile, uint word) {
 // The group's sets empty (`index` the thread's in the group).
 // ours: rt_lights' tile build, moved here unchanged as functions (commit:2841222cf) for LIGHTS_DI and unified PT.
 void TileClear(uint index) {
+  if (index < 4u) tile_front[index] = 0u;
   if (index < 4u) tile_reach[index] = 0u;
   if (index < 8u) tile_list[index] = 0xFFFFFFFFu;
 #if defined(LIGHTS_DI)
@@ -67,32 +70,47 @@ void TileClear(uint index) {
 #endif
 }
 
-// A pixel's reached lights into the tile's.
+// How many of a 128-bit set's bits are set.
+uint SetCount(uint4 set) {
+  const uint4 counts = countbits(set);
+  return counts.x + counts.y + counts.z + counts.w;
+}
+
+// A pixel's reached lights into the tile's, `front`: those before its plane.
 // ours: rt_lights' tile build, moved here unchanged as functions (commit:2841222cf).
-void TileReach(uint4 reached) {
+void TileReach(uint4 front, uint4 reached) {
+  if (front.x != 0u) InterlockedOr(tile_front[0], front.x);
+  if (front.y != 0u) InterlockedOr(tile_front[1], front.y);
+  if (front.z != 0u) InterlockedOr(tile_front[2], front.z);
+  if (front.w != 0u) InterlockedOr(tile_front[3], front.w);
   if (reached.x != 0u) InterlockedOr(tile_reach[0], reached.x);
   if (reached.y != 0u) InterlockedOr(tile_reach[1], reached.y);
   if (reached.z != 0u) InterlockedOr(tile_reach[2], reached.z);
   if (reached.w != 0u) InterlockedOr(tile_reach[3], reached.w);
 }
 
-// The tile's list: the first TILE_LIGHTS of the lights it reaches (without tiles every light) in the lights' order, a
-// light's slot the count of those before it. Every thread places two (lights index and index + 64) into their bytes
+// The tile's list: the first TILE_LIGHTS of the lights it reaches (without tiles every light), those before some pixel's
+// plane first (a light behind them all lights only bumps and grass: it takes no other's place), each part in the lights'
+// order, a light's slot the count of those before it. Every thread places two (lights index and index + 64) into their bytes
 // (one thread's loop over all of them kept 63 waiting at the barrier); with LIGHTS_DI each listed one into the members.
 // ours: rt_lights' tile list (commit:2841222cf), placed by every thread, two lights each.
 void TileList(uint index, uint count, bool tiled) {
-  const uint4 tile = uint4(tile_reach[0], tile_reach[1], tile_reach[2], tile_reach[3]);
+  const uint4 front = uint4(tile_front[0], tile_front[1], tile_front[2], tile_front[3]);
+  const uint4 behind = uint4(tile_reach[0], tile_reach[1], tile_reach[2], tile_reach[3]) & ~front;
+  const uint front_count = SetCount(front);
   if (index == 0u) {
-    tile_size = min(tiled ? (countbits(tile.x) + countbits(tile.y) + countbits(tile.z) + countbits(tile.w)) : count, TILE_LIGHTS);
+    tile_size = min(tiled ? (front_count + SetCount(behind)) : count, TILE_LIGHTS);
   }
   [unroll]
   for (uint pair = 0u; pair < 2u; ++pair) {
     const uint light = index + (pair * 64u);
+    const bool in_front = SetBit(front, light) != 0u;
+    const uint4 tile = in_front ? front : behind;
     if (light >= count || (tiled && SetBit(tile, light) == 0u)) continue;
     const uint word = light >> 5u;
     const uint before = countbits(((word == 0u) ? tile.x : (word == 1u) ? tile.y : (word == 2u) ? tile.z : tile.w) & ((1u << (light & 31u)) - 1u))
                         + ((word > 0u) ? countbits(tile.x) : 0u) + ((word > 1u) ? countbits(tile.y) : 0u) + ((word > 2u) ? countbits(tile.z) : 0u);
-    const uint slot = tiled ? before : light;
+    const uint slot = tiled ? ((in_front ? 0u : front_count) + before) : light;
     if (slot >= TILE_LIGHTS) continue;
     const uint shift = (slot & 3u) * 8u;
     InterlockedAnd(tile_list[slot >> 2u], (light << shift) | ~(0xFFu << shift));

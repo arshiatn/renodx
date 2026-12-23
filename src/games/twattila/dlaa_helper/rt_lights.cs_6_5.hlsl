@@ -6,7 +6,7 @@
 // The Total War ray tracing's local light shadows (bridge v9; dlaa_helper/rt_d3d12.hpp), a pass after the trace: from
 // each render pixel's world position a ray toward each light within reach (hard shadows, the rays ending at
 // rt_scene.hlsli's VisibilityReach). Up to 128 lights (bridge v31): each 8 x 8 tile (a group) lists the first 32 its pixels reach in
-// the addon's order (by importance), bit i of light_mask the list's light i (lit or out of reach); the lists in the
+// the addon's order (by importance), those behind every pixel's plane last, bit i of light_mask the list's light i (lit or out of reach); the lists in the
 // mask's rows from light_tile_row down (rt_local_lights.hlsli: tile (x, y)'s 8 words at column x * 4 + (word & 3), row
 // light_tile_row + y * 2 + (word >> 2), a light's index a byte each, 0xFF past the end). light_tile_row 0 (an addon
 // before v31, at most 32 lights): the lights' own order. With more lights in reach than LIGHT_RAYS_ALWAYS +

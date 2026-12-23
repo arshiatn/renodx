@@ -27,6 +27,18 @@ static const float RATIO_SPREAD = 0.1f;
 // pixel cost 2.6 ms at 4K against the bits' 1.9).
 static const uint RATIO_SPREAD_LIGHTS = 3u;
 
+// The importance picks' weight of light `light`, within reach of a pixel at `origin`: what it gives the pixel's plane where that
+// is known and faces it. Elsewhere (a corner, crack or edge, a light behind the plane) the game's own normal can take it from
+// any side, so its light without an angle, as RTXDI weighs a light for a place without a normal: with the angle its weight was
+// 0, it was never picked and its kept bit never changed.
+// [NV: RTXDI Doc\RtxdiApplicationBridge.md:154 RAB_GetLightTargetPdfForVolume; FullSample PolymorphicLight.hlsli:266-275.]
+float PickWeight(uint light, float3 origin, float3 normal, bool planar) {
+  const float3 to_light = lights[light].xyz - origin;
+  float3 direction;
+  float light_distance;
+  return Luminance(LightArriving(light, origin, (planar && dot(to_light, normal) > 0.f) ? normal : normalize(to_light), direction, light_distance));
+}
+
 // Whether a ray from `from` reaches local light `light` (it ends at VisibilityReach); `soft`: to a point of
 // its disk (light_size), picked by `pixel` and `index` (rt_scene.hlsli DIM_LIGHT_DISK's). Kind A (D-3 O-2, R-710):
 // OCCLUDED_KIND_A.
