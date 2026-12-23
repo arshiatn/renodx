@@ -875,9 +875,9 @@ inline bool WriteFace(std::vector<uint32_t>* tokens, uint32_t position_register,
   const uint32_t place = (*tokens)[temps_at];
   const uint32_t dx = place + 1;
   const uint32_t dy = place + 2;
-  constexpr uint32_t ABSOLUTE = 1u | (2u << 6);  // an extended operand's modifier
-  constexpr uint32_t NEGATED = 1u | (1u << 6);
-  constexpr uint32_t NEGATED_ABSOLUTE = 1u | (3u << 6);
+  constexpr uint32_t MODIFIER_ABS = 1u | (2u << 6);  // an extended operand's modifier
+  constexpr uint32_t MODIFIER_NEGATED = 1u | (1u << 6);
+  constexpr uint32_t MODIFIER_NEGATED_ABS = 1u | (3u << 6);
   const auto read = [](uint32_t type, uint32_t reg, std::array<uint32_t, 4> parts, uint32_t modifier = 0u) -> Source {
     const uint32_t operand = 2u | (1u << 2) | ((parts[0] | (parts[1] << 2) | (parts[2] << 4) | (parts[3] << 6)) << 4) | (type << 12) | (1u << 20);
     return (modifier != 0u) ? Source{operand | 0x80000000u, modifier, reg} : Source{operand, reg};
@@ -911,17 +911,17 @@ inline bool WriteFace(std::vector<uint32_t>* tokens, uint32_t position_register,
   emit(model_5 ? OP_DERIV_RTY_COARSE : OP_DERIV_RTY, into(dy, 0x7), {temp(place, XYZ)});
   // place = normalize(cross(dy, dx))
   emit(OP_MUL, into(place, 0x7), {temp(dy, ZXY), temp(dx, YZX)});
-  emit(OP_MAD, into(place, 0x7), {temp(dy, YZX), temp(dx, ZXY), temp(place, XYZ, NEGATED)});
+  emit(OP_MAD, into(place, 0x7), {temp(dy, YZX), temp(dx, ZXY), temp(place, XYZ, MODIFIER_NEGATED)});
   emit(OP_DP3, into(place, 0x8), {temp(place, XYZ), temp(place, XYZ)});
   emit(OP_RSQ, into(place, 0x8), {temp(place, W)});
   emit(OP_MUL, into(place, 0x7), {temp(place, XYZ), temp(place, W)});
   // dx.xy = place.xy / (|x| + |y| + |z|); below z = 0: (1 - |dx.yx|) * (dx.xy >= 0 ? 1 : -1)
-  emit(OP_ADD, into(place, 0x8), {temp(place, X, ABSOLUTE), temp(place, Y, ABSOLUTE)});
-  emit(OP_ADD, into(place, 0x8), {temp(place, W), temp(place, Z, ABSOLUTE)});
+  emit(OP_ADD, into(place, 0x8), {temp(place, X, MODIFIER_ABS), temp(place, Y, MODIFIER_ABS)});
+  emit(OP_ADD, into(place, 0x8), {temp(place, W), temp(place, Z, MODIFIER_ABS)});
   emit(OP_DIV, into(dx, 0x3), {temp(place, XY), temp(place, W)});
-  emit(OP_ADD, into(dy, 0x3), {number(1.f), temp(dx, {1, 0, 1, 1}, NEGATED_ABSOLUTE)});
+  emit(OP_ADD, into(dy, 0x3), {number(1.f), temp(dx, {1, 0, 1, 1}, MODIFIER_NEGATED_ABS)});
   emit(OP_GE, into(dx, 0xC), {temp(dx, {0, 0, 0, 1}), number(0.f)});
-  emit(OP_MOVC, into(dy, 0x3), {temp(dx, {2, 3, 2, 2}), temp(dy, XY), temp(dy, XY, NEGATED)});
+  emit(OP_MOVC, into(dy, 0x3), {temp(dx, {2, 3, 2, 2}), temp(dy, XY), temp(dy, XY, MODIFIER_NEGATED)});
   emit(OP_LT, into(place, 0x4), {temp(place, Z), number(0.f)});
   emit(OP_MOVC, into(dx, 0x3), {temp(place, Z), temp(dy, XY), temp(dx, XY)});
   // ftou(saturate(dx.xy * 0.5 + 0.5) * 65534), y in the upper half

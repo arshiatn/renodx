@@ -3238,6 +3238,21 @@ inline void NoteMainCamera(ID3D11Buffer* camera) {
   runtime.camera = upload->camera;
 }
 
+// The rows this frame's main view is drawn with, by a draw's camera constants (object_motion.hpp Shaders::drawn_rows): the frame's camera noted
+// first, and `camera` its upload of this frame. None else.
+inline std::optional<std::array<double, 16>> DrawnRowsFromEye(ID3D11Buffer* camera) {
+  NoteMainCamera(camera);
+  const std::shared_lock lock(internal::runtime.mutex);
+  const auto& runtime = internal::runtime;
+  if (!internal::camera_watched.load(std::memory_order_relaxed) || runtime.camera_frame != runtime.frame || !runtime.camera.valid) return std::nullopt;
+  const auto upload = std::ranges::find(runtime.uploads, camera, &internal::Upload::buffer);
+  if (upload == runtime.uploads.end() || upload->frame != runtime.frame || upload->camera.view_projection != runtime.camera.view_projection
+      || upload->camera.position != runtime.camera.position) {
+    return std::nullopt;
+  }
+  return internal::UploadedRowsFromEye(upload->camera);
+}
+
 // This frame's camera and the one noted before it (the last frame's where the pass noted one then too: its own to know),
 // for places from this frame's eye (frame_history::RowsFromEye; NVIDIA's form, Streamline sl_matrix_helpers.h:135-170):
 // both frames' rows without the jitter, the inverse of this frame's rows as uploaded and the last frame's as uploaded (the
@@ -3340,6 +3355,7 @@ inline void Install(std::span<const light_bounce::SunDraw> draws, const ObjectMo
   ObjectMotion object_motion_shaders = motion;
   if (!motion.past_compute_shader.empty()) {
     object_motion_shaders.note_camera = NoteMainCamera;
+    object_motion_shaders.drawn_rows = DrawnRowsFromEye;
   }
   object_motion::Install(object_motion_shaders, internal::MotionView);
   dlaa_bridge::before_trace.store(internal::WriteTraceMotion);

@@ -147,9 +147,11 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       auto* blend = static_cast<reshade::api::blend_desc*>(subobject.data);
       if (blend == nullptr) continue;
       if (std::ranges::none_of(blend->blend_enable, std::identity{})) {
-        uint8_t& written = blend->render_target_write_mask[dxbc::MOTION_DEPTH_TARGET];
-        modified = modified || written != 0xF;
-        written = 0xF;
+        for (const uint32_t target : {dxbc::FACE_TARGET, dxbc::MOTION_DEPTH_TARGET}) {
+          uint8_t& written = blend->render_target_write_mask[target];
+          modified = modified || written != 0xF;
+          written = 0xF;
+        }
         continue;
       }
       for (const uint32_t target : {dxbc::FACE_TARGET, dxbc::MOTION_TARGET, dxbc::MOTION_DEPTH_TARGET}) {
