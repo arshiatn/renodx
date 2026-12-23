@@ -1816,6 +1816,33 @@ void LibraryCells(Card* card) {
     helper.Close();
     Line(before == 1 && ended == 0 && after == 0, std::format("the helper ends beside a start: the marker's count {}, {}, {}", before, ended, after));
   }
+  // A scene lost in AMD's first frames: a stall leaves the mark (the card's reset may still come), a counted loss is the verdict.
+  for (const bool counts : {false, true}) {
+    const std::filesystem::path marker = folder / L"stall.mark";
+    std::error_code ignored;
+    std::filesystem::remove(marker, ignored);
+    mock.Start({.dispatch_context = 1, .close_at = 3});
+    library = NewLibrary(card, folder, marker);
+    Helper helper(card, library, Cell{.name = "stall"});
+    helper.WaitMade();
+    bool ended = false;
+    for (uint32_t index = 0; index < 60 && !ended; ++index) ended = !helper.Step();
+    card->Wait(card->value);
+    const bool early = helper.context->LastFirstFrame() > card->fence->GetCompletedValue();
+    library->SceneLost(card->device.Get(), "a stall", early, 0, counts);
+    std::this_thread::sleep_for(std::chrono::milliseconds{100});
+    if (card->told) {
+      card->told->ClearStoredMessages();
+    }
+    const std::vector<uint8_t> bytes = ReadAll(marker);
+    const auto* file = reinterpret_cast<const RrgMarkerFile*>(bytes.data());
+    const bool whole = bytes.size() == sizeof(RrgMarkerFile);
+    const int marked = (whole ? int{file->running[static_cast<size_t>(RrgStep::FIRST_FRAMES)]} : -1);
+    const int verdict = (whole ? int{file->verdict} : -1);
+    helper.Close();
+    Line(ended && early && (marked != 0) == !counts && marked >= 0 && verdict == static_cast<int>(counts ? RrgStep::SCENE_LOST : RrgStep::NONE),
+         std::format("first frames lost by a {}: the marker's count {}, verdict {}", (counts ? "counted loss" : "stall"), marked, verdict));
+  }
   // AMD's own checks run with Log Details alone.
   for (const bool details : {false, true}) {
     mock.Start({});

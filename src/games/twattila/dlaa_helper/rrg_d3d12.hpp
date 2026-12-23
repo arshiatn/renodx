@@ -324,11 +324,14 @@ class RrgLibrary {
     Say(std::format("AMD FSR Ray Regeneration is off for this session: {} with its work in it{}. NRD denoises.", how,
                     (first_frames ? ", in its first frames" : "")),
         true);
-    Post(nullptr, [this, device] {
-      // What that work would have signalled may never come.
+    Post(nullptr, [this, device, counts] {
+      // What that work would have signalled may never come. A stall's mark stands till this helper ends: where Windows waits
+      // longer for the card than the scene does, the reset that takes the game along comes after it.
       std::erase_if(waiting_, [&](const Waiting& waiting) {
         if (!waiting.first_frame || waiting.device.Get() != device) return false;
-        Lower(RrgStep::FIRST_FRAMES);
+        if (counts) {
+          Lower(RrgStep::FIRST_FRAMES);
+        }
         return true;
       });
       marker_.Flush();
