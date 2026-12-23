@@ -20,14 +20,19 @@
 //            leaves a queued one [RX rtx_texture_manager.cpp:1004-1008], and more than its 16 changes at once are asked for.
 //   cut_write  one write in the frame after a cut: seen within flat's time, all right at the end.
 //   bytes    random bytes, every page format, sRGB and not, mips that are no whole blocks, a mip larger than a page, array
-//            layers: 0 wrong bytes on every mip (bytes_b: no 8-bit code off by more than one).
+//            layers: 0 wrong bytes on every mip (bytes_b: no 8-bit code off by more than one). bytes_a on the game's bytes (route 1),
+//            else every PC would have gone decoded unseen.
+//   keep     three textures the game let go of and one whose twin of the same bytes took its place: the ones Keep names every 64 frames
+//            have every byte after 400 frames and go once it stops, the one it does not name is let go of.
+//   route_off  route (a) refused after its pages passed, one wrong byte in route (b)'s RGBA8 probe: off, not route (a)'s old answer.
+//   masks    100 new masks of 1024 x 1024, one channel, in one frame: every byte right. Write's time and the pages' memory, printed.
 //   cuts     64 textures of 2048 at mip 0 all lose it at once, each trace held until the next request is recorded: never more
 //            than 22 MiB above where it stood (16 smaller textures of 1.375 MiB beside the larger ones), all at mip 1 at the end.
 //   parts_lost  a mip of four pages, one of its lists never read: every byte right, nothing left on its way.
 //   policy   relations said in the first frame, before the route is known: the normal map holds its colour texture's mips; a
 //            texture 4 : 1 holds the mip its reads ask for; one drawn solid and then as a cut-out, and one whose twin of the
 //            same bytes is a cut-out, hold mip 0; the same again with a fresh manager.
-//   channels route (b): read as one channel first, as a colour later: every byte right.
+//   channels, channels_a  route (b), and an R8 texture on (a): read as one channel first, as a colour later: every byte right.
 //   release  40 textures at mip 2 asked for mip 0 and all let go of in the next frame, 8 frames later the same bytes again and 16 more
 //            textures: each at its mip 0 with the right bytes, nothing left on its way.
 //   relate_lost  the list that brought a colour texture, its normal map and their relation is never read: the normal map follows
@@ -152,6 +157,7 @@ struct TestBlock {
   std::array<Plan, MAX_TEXTURES> plans = {};
   uint32_t expected_count = 0;
   std::array<Expected, MAX_TEXTURES> expected = {};
+  uint32_t decoded = 0;  // the add-on's route is (b)
   // The helper's.
   uint32_t traces_read = 0;
   uint32_t wrong_colours = 0;
@@ -646,19 +652,26 @@ class Helper {
       Finish();
       void* mapped = nullptr;
       Check(buffer->Map(0, nullptr, &mapped), "map");
-      const bool decoded = desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS;
+      const bool decoded = test_->decoded != 0;
+      const auto kind = hit::FamilyOf(expected.plan.format).kind;
       const uint32_t unit = UnitBytes(expected.plan.format);
-      uint64_t wrong = (desc.Format == DXGI_FORMAT_R8_TYPELESS ? bytes : 0);  // its other channels are not there
-      for (uint32_t mip = 0; mip < desc.MipLevels && desc.Format != DXGI_FORMAT_R8_TYPELESS; ++mip) {
+      const uint32_t got_unit = (desc.Format == DXGI_FORMAT_R8_TYPELESS ? 1 : (decoded ? 4 : unit));
+      const bool lacks_channels = desc.Format == DXGI_FORMAT_R8_TYPELESS && kind != hit::PAGE_DECODED_R8;
+      uint64_t wrong = (lacks_channels ? bytes : 0);
+      for (uint32_t mip = 0; mip < desc.MipLevels && !lacks_channels; ++mip) {
         const auto want = MipBytes(expected.plan, expected.number, expected.version, first + mip, test_->flat != 0);
         const auto units = hit::MipUnits(expected.plan.width, expected.plan.height, first + mip, UnitTexels(expected.plan.format));
-        const uint32_t row_bytes = units.width * unit;
         for (uint32_t y = 0; y < units.height; ++y) {
           const uint8_t* got = static_cast<const uint8_t*>(mapped) + places[mip].Offset + (size_t{y} * places[mip].Footprint.RowPitch);
-          for (uint32_t x = 0; x < row_bytes; ++x) {
-            const uint32_t swizzled = (decoded && x % 4 != 3 ? x - (x % 4) + 2 - (x % 4) : x);
-            if (hit::FamilyOf(expected.plan.format).kind == hit::PAGE_BGRX8 && x % 4 == 3) continue;
-            wrong += (std::abs(int{got[x]} - int{want[(size_t{y} * row_bytes) + swizzled]}) > (decoded ? 1 : 0)) ? 1u : 0u;
+          for (uint32_t x = 0; x < units.width * got_unit; ++x) {
+            uint32_t channel = x % got_unit;
+            if (kind == hit::PAGE_BGRX8 && channel == 3) continue;
+            if (decoded && kind == hit::PAGE_BGRA8 && channel != 3) {
+              channel = 2 - channel;
+            }
+            // A decoded texture of one channel reads as (r, 0, 0, 1).
+            const int wanted = (channel < unit ? int{want[(((size_t{y} * units.width) + (x / got_unit)) * unit) + channel]} : (channel == 3 ? 255 : 0));
+            wrong += (std::abs(int{got[x]} - wanted) > (decoded ? 1 : 0)) ? 1u : 0u;
           }
         }
         ++test_->compared_mips;
@@ -702,6 +715,7 @@ struct GameTexture {
   uint32_t number = 0;
   uint32_t version = 1;
   uint32_t layers = 1;
+  uint32_t flags = 0;  // Use's
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11ShaderResourceView> view;
 };
@@ -794,6 +808,7 @@ struct Game {
       writer.Fill();
       test->command = command;
       test->no_result = no_result ? 1u : 0u;
+      test->decoded = (writer.Route() == hit::ROUTE_DECODED) ? 1u : 0u;
       if (on_fill) on_fill();
     });
     if (bridge_api::bridge.failed) End(bridge_api::bridge.status.c_str());
@@ -932,7 +947,7 @@ void Settle(Game* game, std::vector<GameTexture*> drawn, uint32_t frames = 60) {
     }
     std::vector<Expected> expected;
     for (GameTexture* texture : drawn) {
-      const uint32_t id = game->writer.Use(texture->view.Get());
+      const uint32_t id = game->writer.Use(texture->view.Get(), texture->flags);
       for (uint32_t layer = 0; layer < texture->layers; ++layer) expected.push_back({id + layer, texture->number + layer, texture->version, texture->plan});
     }
     const bool last = quiet + 1 == frames;
@@ -962,7 +977,7 @@ void Bytes(Game* game, std::string_view cell) {
   };
   for (const DXGI_FORMAT format : {DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC1_UNORM_SRGB, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_BC3_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM,
                                    DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_BC2_UNORM, DXGI_FORMAT_BC4_UNORM, DXGI_FORMAT_BC5_UNORM,
-                                   DXGI_FORMAT_BC7_UNORM_SRGB}) {
+                                   DXGI_FORMAT_BC7_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8_UNORM}) {
     if (decoded && UnitTexels(format) != 1) continue;  // the truth here is the bytes; flat_b reads decoded blocks
     if (decoded && format == DXGI_FORMAT_B8G8R8X8_UNORM) continue;
     add(format, 1024, 512);
@@ -972,6 +987,16 @@ void Bytes(Game* game, std::string_view cell) {
     add(format, 128, 2048);
     add(format, 256, 256, 3);
   }
+  for (const DXGI_FORMAT format : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8_UNORM}) {
+    add(format, 1024, 4096);
+    add(format, 300, 77);
+  }
+  add(DXGI_FORMAT_R8_UNORM, 1024, 4096);
+  textures.back().flags = hit::DEFINE_ONE_CHANNEL;
+  add(DXGI_FORMAT_R8_UNORM, 300, 77);
+  textures.back().flags = hit::DEFINE_ONE_CHANNEL;
+  add(DXGI_FORMAT_R8_UNORM, 8192, 2048);  // two parts
+  textures.back().flags = hit::DEFINE_ONE_CHANNEL;
   if (decoded) {
     add(DXGI_FORMAT_B8G8R8A8_UNORM, 4096, 4096);  // two parts
   } else {
@@ -988,6 +1013,7 @@ void Bytes(Game* game, std::string_view cell) {
   std::printf("  route %u: %u textures, %u mips of %u compared: %llu wrong bytes\n", game->writer.Route(), test->expected_count, test->compared_mips, mips, test->wrong_bytes);
   game->Bar("bytes", test->wrong_bytes == 0);
   game->Bar("every mip there", test->compared_mips == mips);
+  game->Bar("the route", game->writer.Route() == (decoded ? hit::ROUTE_DECODED : hit::ROUTE_BYTES));
 }
 
 // The frames' pace (Sleep's steps are up to 15.6 ms).
@@ -1054,11 +1080,11 @@ void Policy(Game* game) {
   run("a fresh manager", true);
 }
 
-void Channels(Game* game) {
+void Channels(Game* game, bool decoded) {
   auto* test = game->test;
   test->budget = 2ull << 30;
-  game->writer.test_refused_route_ = hit::ROUTE_BYTES;
-  GameTexture texture = game->Make({DXGI_FORMAT_B8G8R8A8_UNORM, 512, 512, 10}, 0);
+  if (decoded) game->writer.test_refused_route_ = hit::ROUTE_BYTES;
+  GameTexture texture = game->Make({(decoded ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8_UNORM), 512, 512, 10}, 0);
   for (uint32_t frame = 0; frame < 60; ++frame) {
     game->writer.Use(texture.view.Get(), hit::DEFINE_ONE_CHANNEL);
     game->Frame();
@@ -1066,6 +1092,97 @@ void Channels(Game* game) {
   Settle(game, {&texture});
   std::printf("  route %u: %u mips compared, %llu wrong bytes\n", game->writer.Route(), test->compared_mips, test->wrong_bytes);
   game->Bar("bytes", test->wrong_bytes == 0 && test->compared_mips == 10);
+  game->Bar("the route", game->writer.Route() == (decoded ? hit::ROUTE_DECODED : hit::ROUTE_BYTES));
+}
+
+void Keep(Game* game) {
+  constexpr uint32_t WALK = 64;
+  constexpr uint32_t FRAMES = 400;
+  enum : uint32_t { MASK, NOT_KEPT, COLOUR, TWIN, COUNT };
+  auto* test = game->test;
+  test->budget = 2ull << 30;
+  std::vector<GameTexture> textures;
+  textures.push_back(game->Make({DXGI_FORMAT_R8_UNORM, 1024, 1024, 11}, MASK));
+  textures.push_back(game->Make({DXGI_FORMAT_R8_UNORM, 1024, 1024, 11}, NOT_KEPT));
+  textures.push_back(game->Make({DXGI_FORMAT_BC3_UNORM, 512, 512, 10}, COLOUR));
+  textures.push_back(game->Make({DXGI_FORMAT_BC3_UNORM, 512, 512, 10}, COLOUR));
+  std::array<uint32_t, COUNT> ids = {};
+  std::ranges::transform(textures, ids.begin(), [&](const GameTexture& texture) { return game->writer.Use(texture.view.Get()); });
+  Settle(game, {textures.data(), &textures[NOT_KEPT], &textures[COLOUR], &textures[TWIN]});
+  const uint32_t twin_now = game->writer.Use(textures[TWIN].view.Get());
+  const uint32_t replaced = (twin_now == ids[TWIN]) ? ids[COLOUR] : ids[TWIN];  // Merge's: whichever hash came second
+  std::vector<Expected> expected;
+  for (const uint32_t kept : {uint32_t{MASK}, uint32_t{COLOUR}, uint32_t{TWIN}}) expected.push_back({ids[kept], textures[kept].number, 1, textures[kept].plan});
+  textures.clear();
+  game->context->Flush();
+  const auto held = [&](uint32_t id) { return !game->writer.textures_[id].views.empty(); };
+  bool all_named = true;
+  const auto frames = [&](uint32_t count, bool keeps) {
+    for (uint32_t frame = 0; frame < count; ++frame) {
+      if (keeps && frame % WALK == 0) {
+        for (const Expected& texture : expected) all_named = game->writer.Keep(texture.id) && all_named;
+      }
+      const bool last = keeps && frame + 1 == count;
+      game->on_fill = [&] {
+        test->first_id = hit::FIRST_ID;
+        test->count = COUNT;
+        test->unit_level = -30.f;
+        test->expected_count = static_cast<uint32_t>(expected.size());
+        std::ranges::copy(expected, test->expected.begin());
+      };
+      game->Frame(last ? COMPARE : TRACE);
+    }
+    game->Answered();
+  };
+  frames(FRAMES, true);
+  const bool all_held = std::ranges::all_of(expected, [&](const Expected& texture) { return held(texture.id); });
+  const bool other_held = held(ids[NOT_KEPT]);
+  std::printf("  %u frames, the game's own references gone: kept %s (%u mips, %llu wrong bytes; id %u took %u's place), the one not named %s\n", FRAMES, (all_held ? "all held" : "NOT all held"),
+              test->compared_mips, test->wrong_bytes, twin_now, replaced, (other_held ? "STILL held" : "let go of"));
+  game->Bar("kept with every byte", all_held && test->compared_mips == 31 && test->wrong_bytes == 0);
+  game->Bar("two alike, one of them replaced", twin_now != replaced);
+  game->Bar("not named, let go of", !other_held);
+  game->Bar("Keep says which", all_named && !game->writer.Keep(ids[NOT_KEPT]));
+  frames(2 * WALK + 8, false);
+  game->Bar("let go of once Keep stops", std::ranges::none_of(expected, [&](const Expected& texture) { return held(texture.id); }));
+  // The next texture with this id: what is known of the one before it must not count for it.
+  const uint32_t version = game->writer.Version(ids[MASK]);
+  game->writer.Free(ids[MASK]);
+  game->Bar("no version twice for an id", game->writer.Version(ids[MASK]) > version);
+}
+
+void RouteOff(Game* game) {
+  game->writer.test_refused_route_ = hit::ROUTE_BYTES;
+  game->writer.test_wrong_probe_ = hit::PAGE_DECODED_RGBA8;
+  uint32_t frames = 0;
+  for (; frames < 200 && !game->writer.TestOff() && game->writer.Route() == hit::ROUTE_NONE; ++frames) Draw(game, {}, 1, 0, 0.f);
+  std::printf("  after %u frames: %s\n", frames, (game->writer.TestOff() ? "off" : "NOT off"));
+  game->Bar("off", game->writer.TestOff());
+}
+
+void Masks(Game* game) {
+  constexpr uint32_t COUNT = 100;
+  auto* test = game->test;
+  test->budget = 2ull << 30;
+  while (game->writer.Route() == hit::ROUTE_NONE) Draw(game, {}, 1, 0, 0.f);
+  std::vector<GameTexture> textures;
+  std::vector<GameTexture*> drawn;
+  for (uint32_t number = 0; number < COUNT; ++number) {
+    textures.push_back(game->Make({DXGI_FORMAT_R8_UNORM, 1024, 1024, 11}, number));
+    textures.back().flags = hit::DEFINE_KEEP_TOP | hit::DEFINE_ONE_CHANNEL;
+  }
+  for (GameTexture& texture : textures) drawn.push_back(&texture);
+  game->write_ms = game->write_ms_most = 0;
+  game->writes = 0;
+  Settle(game, drawn);
+  uint64_t pages = 0;
+  for (uint32_t kind = 0; kind < hit::PAGE_KINDS; ++kind) {
+    const auto& shape = hit::PAGES[kind];
+    pages += (hit::OnRoute(kind, game->writer.Route()) ? uint64_t{shape.width} * shape.height * shape.unit_bytes : 0);
+  }
+  std::printf("  REPORT: route %u, pages %llu MiB; %u new masks of 1024 x 1024: Write %.2f ms in all over %u frames, the longest %.2f ms (beside other jobs)\n", game->writer.Route(), pages / MIB, COUNT,
+              game->write_ms, game->writes, game->write_ms_most);
+  game->Bar("bytes", test->wrong_bytes == 0 && test->compared_mips == COUNT * 11);
 }
 
 // The game lets go of everything in the frame after raises were asked for.
@@ -2215,7 +2332,7 @@ int main(int count, char** arguments) {
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
-    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "parts_lost", "policy", "relate_lost", "channels", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
+    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "parts_lost", "policy", "relate_lost", "channels", "channels_a", "keep", "route_off", "masks", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
                              "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias"}) {
       std::puts(cell);
     }
@@ -2265,7 +2382,15 @@ int main(int count, char** arguments) {
   } else if (cell == "policy") {
     Policy(game.get());
   } else if (cell == "channels") {
-    Channels(game.get());
+    Channels(game.get(), true);
+  } else if (cell == "channels_a") {
+    Channels(game.get(), false);
+  } else if (cell == "keep") {
+    Keep(game.get());
+  } else if (cell == "route_off") {
+    RouteOff(game.get());
+  } else if (cell == "masks") {
+    Masks(game.get());
   } else if (cell == "release") {
     Release(game.get());
   } else if (cell == "short") {
@@ -2277,7 +2402,7 @@ int main(int count, char** arguments) {
   } else if (cell == "life") {
     Life(game.get());
   } else if (cell == "holes_small") {
-    Holes(game.get(), 232, {DXGI_FORMAT_BC3_UNORM, 1024, 1024, 11}, {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, 300 * MIB);
+    Holes(game.get(), 232, {DXGI_FORMAT_BC3_UNORM, 1024, 1024, 11}, {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, 348 * MIB);  // 48 of them the RGBA8 and R8 pages
   } else if (cell == "holes") {
     Holes(game.get(), 118, {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, {DXGI_FORMAT_BC3_UNORM, 4096, 4096, 13}, 500 * MIB);
   } else if (cell.starts_with("tops")) {

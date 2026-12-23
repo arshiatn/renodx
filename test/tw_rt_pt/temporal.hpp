@@ -38,6 +38,7 @@ class Chain {
  public:
   PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .reconstructed = true, .lean = true};
   std::function<void(PtConstants*)> change;  // on top of the settings
+  std::function<bool(bool)> temporal_scene;  // (true) before the temporal pass, (false) behind it: a test's other scene for it
   bool even_hits = false;                    // one base colour for all the paths' hits, wherever the camera is
   bool object_normals = false;               // a moved object's normals move with it
   bool one_material = false;                 // one colour and roughness on every tile
@@ -81,7 +82,10 @@ class Chain {
     }
     return Pass("", defines) && Pass("rt_pt_initial.hlsl", {});
   }
-  bool Reuse(const std::vector<std::string>& defines = {}) { return Pass("rt_pt_temporal.hlsl", defines); }
+  bool Reuse(const std::vector<std::string>& defines = {}) {
+    if (temporal_scene == nullptr) return Pass("rt_pt_temporal.hlsl", defines);
+    return temporal_scene(true) && Pass("rt_pt_temporal.hlsl", defines) && temporal_scene(false);
+  }
   // PtPassesOf's passes in its order; `defines`: the spatial pass's.
   bool AllPasses(std::vector<std::string> defines = {}) {
     const PtPasses passes = twattila::dlaa_helper::PtPassesOf(Constants().restirPT);
