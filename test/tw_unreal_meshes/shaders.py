@@ -1,5 +1,5 @@
 # The card test's shaders (tests.cpp): the real rt_place and rt_kept_boxes, the add-on's own with one planted fault each, and rt_core.hpp
-# with the faults a shader can't show, each behind `test_fault` (the second exe's); rt_shadows.hpp with its key's faults (rays.cpp).
+# with the faults a shader can't show, each behind `test_fault` (the second exe's); rt_shadows.hpp and ray_tracing.hpp with their keys' (rays.cpp).
 # shaders.py <repository> <out folder> <dxc.exe> <fxc.exe>
 import pathlib, shutil, subprocess, sys
 
@@ -50,6 +50,8 @@ for name, old, new in (
     ("2 a frame late", "    if (build_texels != 0) {\n      runtime.placements.push_back(", "    if (build_texels != 0 && test_fault != 2) {\n      runtime.placements.push_back("),
     ("3 a cut from 25 m", "> KEPT_MOVE_LIMIT;", "> ((test_fault == 3) ? 25.f : KEPT_MOVE_LIMIT);"),
     ("4 a cut by a turn", "(kept_cut ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u)", "((kept_cut || test_fault == 4) ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u)"),
+    ("5 b12 and b13 without their ranges", "      Context1(native, shader.hash)->VSSetConstantBuffers1(UNREAL_CONSTANTS_SLOT, 2, game_row_constants.data(), game_row_firsts.data(), game_row_counts.data());",
+     "      if (test_fault == 5) { native->VSSetConstantBuffers(UNREAL_CONSTANTS_SLOT, 2, game_row_constants.data()); } else { Context1(native, shader.hash)->VSSetConstantBuffers1(UNREAL_CONSTANTS_SLOT, 2, game_row_constants.data(), game_row_firsts.data(), game_row_counts.data()); }"),
 ):
     core = changed(core, old, new, name)
 folder = out / "faults/src/games/twattila"
@@ -61,4 +63,12 @@ shadows = changed(shadows, "(grouped && slot == 0) ? group_start : reinterpret_c
 folder = out / "faults/src/games/talesofarise_dlss"
 folder.mkdir(parents=True, exist_ok=True)
 (folder / "rt_shadows.hpp").write_text(shadows, encoding="utf-8")
-print(len(FAULTS) + 2, "shaders, rt_core.hpp's and rt_shadows.hpp's faults")
+tales = (games / "talesofarise/ray_tracing.hpp").read_text(encoding="utf-8")
+tales = changed(tales, "if (!rt_shadows::GroupStart(native, *layout, &start)) return false;",
+                "if (!rt_shadows::GroupStart(native, *layout, &start)) return test_fault == 4;\n"
+                "    if (test_fault == 3) { ComPtr<ID3D11Buffer> b0; native->VSGetConstantBuffers(0, 1, b0.GetAddressOf()); start = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(b0.Get()) >> 4); }",
+                "the scene draw's key")
+folder = out / "faults/src/games/talesofarise"
+folder.mkdir(parents=True, exist_ok=True)
+(folder / "ray_tracing.hpp").write_text(tales, encoding="utf-8")
+print(len(FAULTS) + 2, "shaders, rt_core.hpp's, rt_shadows.hpp's and ray_tracing.hpp's faults")

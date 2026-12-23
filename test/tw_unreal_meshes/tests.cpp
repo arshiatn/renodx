@@ -22,7 +22,8 @@
 //   A10 an instance with a zero matrix and one with a NaN: not in the scene, the others unchanged. Fault: the test left out.
 //   CUT what is out of the view and not drawn: kept by a turn of 60 degrees and by a way of 2.9 m, gone after 3.1 m [NV: dxvk-remix
 //       rtx_camera.cpp:126-128]. Faults: 25 m (test_fault 3); a turn that counts (test_fault 4).
-//   S1  the game's shaders, views, constants and stream targets are back after each Capture.
+//   S1  the game's shaders, views, constants (with their ranges) and stream targets are back after each Capture. Fault: b12 and b13
+//       put back without their ranges (test_fault 5).
 // tests.exe <folder with the games' .cso files>...
 #include <windows.h>
 #include <d3d11_4.h>
@@ -383,6 +384,12 @@ class Game {
   void Draw(const Program& program, UINT mesh, UINT start, UINT count, const Fade& fade, const meshes::Layout* layout, const std::array<float, 2>* scale = nullptr,
             bool dynamic = false, UINT triangles = TRIANGLES) {
     Bind(program, start, fade);
+    // The two places the rows' shader borrows, each with a range of the game's.
+    constexpr std::array<UINT, 2> RANGE = {16, 16};
+    const std::array<ID3D11Buffer*, 2> ranged = {constants_[12].Get(), constants_[13].Get()};
+    ComPtr<ID3D11DeviceContext1> context1;
+    REQUIRE(SUCCEEDED(context_.As(&context1)));
+    context1->VSSetConstantBuffers1(12, 2, ranged.data(), RANGE.data(), RANGE.data());
     core::SceneShader shader = {.hash = program.hash, .layout = layout, .dynamic = dynamic};
     if (scale != nullptr) {
       shader.foliage = true;
@@ -550,7 +557,14 @@ class Game {
     context_->GSGetShader(&geometry_shader, nullptr, nullptr);
     keep(geometry_shader);
     std::array<ID3D11Buffer*, 14> constants = {};
-    context_->VSGetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
+    std::array<UINT, 14> firsts = {};
+    std::array<UINT, 14> counts = {};
+    ComPtr<ID3D11DeviceContext1> context1;
+    REQUIRE(SUCCEEDED(context_.As(&context1)));
+    context1->VSGetConstantBuffers1(0, static_cast<UINT>(constants.size()), constants.data(), firsts.data(), counts.data());
+    for (size_t slot = 0; slot < constants.size(); ++slot) {
+      state.push_back(reinterpret_cast<void*>((uintptr_t{firsts[slot]} << 16) | counts[slot]));
+    }
     std::ranges::for_each(constants, keep);
     std::array<ID3D11ShaderResourceView*, 16> views = {};
     context_->VSGetShaderResources(0, static_cast<UINT>(views.size()), views.data());
@@ -990,6 +1004,11 @@ int main(int argc, char** argv) {
   Fault("CUT", kept(60.0, 3.1) == 1, "a cut from 25 m on");
   test_fault = 4;
   Fault("CUT", kept(60.0, 0.0) == 0, "a cut by a turn");
+  test_fault = 5;
+  const size_t lost_before = game.state_lost;
+  kept(60.0, 0.0);
+  Fault("S1", game.state_lost != lost_before, std::format("b12 and b13 without their ranges: {} captures left another state", game.state_lost - lost_before));
+  game.state_lost = lost_before;
   test_fault = 2;
 #endif
   // A5.

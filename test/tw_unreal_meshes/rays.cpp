@@ -5,9 +5,13 @@
 
 // Tales of Arise's rays inside the game (talesofarise_dlss/rt_shadows.hpp): the real Capture and Trace on the card, two groups of one
 // instanced mesh (0x287D5CA8) with one count, their starts in b0, which is another buffer for each of them every frame.
-// Bar (written before any run) and its planted faults (test_fault, over shaders.py's rt_shadows.hpp):
+// Bars (written before any run) and their planted faults (test_fault, over shaders.py's rt_shadows.hpp and ray_tracing.hpp):
 //   A9  2 captures in 100 frames, and both groups in the scene in every frame after the first one that knows b0's uploads.
 //       Faults: b0's address in the key (test_fault 1: the add-on before); no start in the key (test_fault 2).
+//   A11 the helper's rays (talesofarise/ray_tracing.hpp SceneDraw): the same two groups drawn by a shader whose instances can't be placed
+//       (0x018B5C30: a masked draw's; none of DEPTH_SHADERS is one). Not in the scene in frame 0 (their uploads came before the mirror watched b0),
+//       then in with two different key families, the same two in every later frame. Faults: b0's address for the start (test_fault 3);
+//       in the scene though the start isn't known (test_fault 4).
 // rays.exe <folder with the game's .cso files>...
 #include <windows.h>
 #include <d3d11_4.h>
@@ -27,6 +31,7 @@
 
 inline int test_fault = 0;
 #include "src/games/talesofarise_dlss/rt_shadows.hpp"
+#include "src/games/talesofarise/ray_tracing.hpp"
 
 using Microsoft::WRL::ComPtr;
 namespace rays = talesofarise::rt_shadows;
@@ -44,6 +49,7 @@ namespace {
 #define REQUIRE(x) do { if (!(x)) { std::printf("SETUP FAILED line %d: %s\n", __LINE__, #x); std::exit(2); } } while (false)
 
 constexpr uint32_t INSTANCED = 0x287D5CA8;
+constexpr uint32_t UNPLACED = 0x018B5C30;
 constexpr UINT VERTICES = 180;
 constexpr UINT FRAMES = 100;
 constexpr UINT START_BUFFERS = 5;
@@ -52,12 +58,16 @@ constexpr UINT START_ROWS = 16;
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::vector<uint8_t> code;
-  for (int folder = 1; folder < argc && code.empty(); ++folder) {
-    std::ifstream file(std::format("{}/0x{:08X}.vs_5_0.cso", argv[folder], INSTANCED), std::ios::binary);
-    code.assign(std::istreambuf_iterator<char>(file), {});
-  }
-  REQUIRE(!code.empty());
+  const auto game_code = [&](uint32_t hash) {
+    std::vector<uint8_t> read;
+    for (int folder = 1; folder < argc && read.empty(); ++folder) {
+      std::ifstream file(std::format("{}/0x{:08X}.vs_5_0.cso", argv[folder], hash), std::ios::binary);
+      read.assign(std::istreambuf_iterator<char>(file), {});
+    }
+    REQUIRE(!read.empty());
+    return read;
+  };
+  const std::vector<uint8_t> code = game_code(INSTANCED);
   twattila::unreal_meshes::Note(INSTANCED, code, rays::VIEW_TIME);
   const uint32_t start_row = twattila::unreal_meshes::Find(INSTANCED)->offset_row;
   REQUIRE(start_row != 0 && start_row < START_ROWS);
@@ -172,6 +182,80 @@ int main(int argc, char** argv) {
     const bool caught = wrong.captures != 2 || wrong.meshes != 2 || wrong.frames_short != 0;
     std::printf("A9   fault %s. %s: %zu captures, %zu in the scene, %u frames without both\n", caught ? "caught" : "NOT CAUGHT", name, wrong.captures, wrong.meshes, wrong.frames_short);
     failures += caught ? 0 : 1;
+  }
+  // A11.
+  twattila::unreal_meshes::Note(UNPLACED, game_code(UNPLACED), rays::VIEW_TIME);
+  const auto* unplaced = twattila::unreal_meshes::Find(UNPLACED);
+  REQUIRE(unplaced->offset_row != 0 && !unplaced->Placed());
+  const std::string pixel_source = "void main() {}\n";
+  ComPtr<ID3DBlob> pixel_code;
+  ComPtr<ID3D11PixelShader> pixel_shader;
+  REQUIRE(SUCCEEDED(D3DCompile(pixel_source.data(), pixel_source.size(), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, pixel_code.GetAddressOf(), nullptr)));
+  REQUIRE(SUCCEEDED(device->CreatePixelShader(pixel_code->GetBufferPointer(), pixel_code->GetBufferSize(), nullptr, pixel_shader.GetAddressOf())));
+  twattila::rt_scene::internal::pixel_coverage[reinterpret_cast<uint64_t>(pixel_shader.Get())] = {.coverage = twattila::rt_scene::internal::Coverage::SOLID};
+  talesofarise::dlss::ray_tracing::internal::state.scene_depth = depth.Get();
+  std::vector<ComPtr<ID3D11Buffer>> kept_buffers;  // an address is never used twice: the mirror would know it
+  struct SceneResult {
+    std::array<bool, 2> first = {};
+    UINT frames_missing = 0;  // after frame 0: not both groups in
+    UINT frames_changed = 0;  // after frame 1: another key family than in frame 1
+    bool alike = false;       // the two groups' families in frame 1
+  };
+  const auto scene_draws = [&](int fault) {
+    test_fault = fault;
+    // A size of its own each time: not watched yet in its frame 0.
+    const UINT buffer_rows = 20 + (4 * static_cast<UINT>(fault));
+    std::array<ID3D11Buffer*, START_BUFFERS> group_starts = {};
+    for (auto& start : group_starts) start = kept_buffers.emplace_back(buffer(buffer_rows)).Get();
+    SceneResult result;
+    std::array<uint32_t, 2> families = {};
+    for (UINT frame = 0; frame < FRAMES; ++frame) {
+      context->PSSetShader(pixel_shader.Get(), nullptr, 0);
+      context->OMSetRenderTargets(0, nullptr, depth_target.Get());
+      const auto start_of = [&](UINT group) { return group_starts[(frame + (group * 2)) % START_BUFFERS]; };
+      for (UINT group = 0; group < 2; ++group) {
+        std::vector<std::array<uint32_t, 4>> rows(buffer_rows);
+        rows[unplaced->offset_row][0] = group * 7;
+        context->UpdateSubresource(start_of(group), 0, nullptr, rows.data(), 0, 0);
+        constants::internal::OnUpdateBufferRegion(nullptr, rows.data(), {reinterpret_cast<uint64_t>(start_of(group))}, 0, UINT64_MAX);
+      }
+      std::array<bool, 2> in_scene = {};
+      std::array<uint32_t, 2> seen = {};
+      for (UINT group = 0; group < 2; ++group) {
+        ID3D11Buffer* start = start_of(group);
+        context->VSSetConstantBuffers(0, 1, &start);
+        twattila::rt_scene::SceneShader scene_shader = {.hash = UNPLACED};
+        in_scene[group] = talesofarise::dlss::ray_tracing::internal::SceneDraw(context.Get(), &scene_shader);
+        seen[group] = scene_shader.key_family;
+      }
+      if (frame == 0) {
+        result.first = in_scene;
+        continue;
+      }
+      if (frame == 1) {
+        families = seen;
+        result.alike = seen[0] == seen[1];
+      }
+      result.frames_missing += (in_scene[0] && in_scene[1]) ? 0 : 1;
+      result.frames_changed += (seen == families) ? 0 : 1;
+    }
+    context->PSSetShader(nullptr, nullptr, 0);
+    return result;
+  };
+  const auto right = [](const SceneResult& result) {
+    return !result.first[0] && !result.first[1] && result.frames_missing == 0 && result.frames_changed == 0 && !result.alike;
+  };
+  const auto told = [](const SceneResult& result) {
+    return std::format("frame 0: {} and {} in the scene; then {} frames without both, {} with other keys, the groups' keys {}", result.first[0], result.first[1],
+                       result.frames_missing, result.frames_changed, result.alike ? "alike" : "different");
+  };
+  const SceneResult scene_real = scene_draws(0);
+  std::printf("A11  %s. %s\n", right(scene_real) ? "PASS" : "FAIL", told(scene_real).c_str());
+  failures += right(scene_real) ? 0 : 1;
+  for (const auto& [fault, name] : {std::pair{3, "b0's address for the start"}, std::pair{4, "in though the start isn't known"}}) {
+    const SceneResult wrong = scene_draws(fault);
+    std::printf("A11  fault %s. %s: %s\n", right(wrong) ? "NOT CAUGHT" : "caught", name, told(wrong).c_str());
+    failures += right(wrong) ? 1 : 0;
   }
   std::printf(failures == 0 ? "ALL PASS\n" : "%d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
