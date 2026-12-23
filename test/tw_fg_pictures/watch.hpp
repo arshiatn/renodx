@@ -32,8 +32,12 @@ inline std::wstring Environment(const wchar_t* name) {
   return value;
 }
 
+// A patched table is DXGI's own, the whole process's: this library then stays loaded. The helper unloads AMD's and Intel's once their
+// upscaler or frame generation has been off for 10 s, and the next Present ran into the unloaded stand-in (12-23).
 template <typename Function>
 void Patch(void* object, size_t slot, Function replacement, Function* original) {
+  HMODULE own = nullptr;
+  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(replacement), &own);
   void** entry = *static_cast<void***>(object) + slot;
   if (*entry == reinterpret_cast<void*>(replacement)) return;
   *original = reinterpret_cast<Function>(*entry);
