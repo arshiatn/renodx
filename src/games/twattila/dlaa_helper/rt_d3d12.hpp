@@ -410,19 +410,11 @@
 #include "rt_path_one_unified_omm.h"
 #include "rt_path_unified.h"
 #include "rt_path_unified_omm.h"
-#include "rt_reuse_balanced_raytraced_unified.h"
-#include "rt_reuse_balanced_raytraced_unified_omm.h"
 #include "rt_reuse_boil_unified.h"
-#include "rt_reuse_compatible_balanced_raytraced_unified.h"
-#include "rt_reuse_compatible_balanced_raytraced_unified_omm.h"
 #include "rt_reuse_compatible_unified.h"
 #include "rt_reuse_compatible_unified_omm.h"
-#include "rt_reuse_lean_balanced_raytraced_unified.h"
-#include "rt_reuse_lean_balanced_raytraced_unified_omm.h"
 #include "rt_reuse_lean_unified.h"
 #include "rt_reuse_lean_unified_omm.h"
-#include "rt_reuse_near_balanced_raytraced_unified.h"
-#include "rt_reuse_near_balanced_raytraced_unified_omm.h"
 #include "rt_reuse_near_unified.h"
 #include "rt_reuse_near_unified_omm.h"
 #include "rt_reuse_unified.h"
@@ -6201,10 +6193,10 @@ class RtScene12 {
   // harness runs only); the worker makes its arm's run of the primary's eight (unified_kernels_): the
   // primary in the lights' permutations at (light_ratio ? 2 : 0) + (torch_written ? 1 : 0), as rt_lights_di's.
   // The GI stream's (U3) follow: the last UNIFIED_GI_KERNELS, made after the arm's run by every arm (all or none with it),
-  // at unified_pipelines_[UNIFIED_ARM_KERNELS + their index]. Their order is Paths' twin table's (gi_state).
+  // at unified_pipelines_[UNIFIED_ARM_KERNELS + their index]. Paths' twin table (gi_state) finds them by their stem.
   static constexpr uint32_t UNIFIED_ARM_APART = 1;
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
-  static constexpr std::array<UnifiedKernel, 19> UNIFIED_KERNELS = {{
+  static constexpr std::array<UnifiedKernel, 15> UNIFIED_KERNELS = {{
       {.stem = "rt_pt_primary_f", .code = RT_PT_PRIMARY_F, .code_omm = RT_PT_PRIMARY_F_OMM},
       {.stem = "rt_pt_primary_f_torch", .code = RT_PT_PRIMARY_F_TORCH, .code_omm = RT_PT_PRIMARY_F_TORCH_OMM},
       {.stem = "rt_pt_primary_f_bounce", .code = RT_PT_PRIMARY_F_BOUNCE, .code_omm = RT_PT_PRIMARY_F_BOUNCE_OMM},
@@ -6218,20 +6210,12 @@ class RtScene12 {
       {.stem = "rt_reuse_unified", .code = RT_REUSE_UNIFIED, .code_omm = RT_REUSE_UNIFIED_OMM},
       {.stem = "rt_reuse_lean_unified", .code = RT_REUSE_LEAN_UNIFIED, .code_omm = RT_REUSE_LEAN_UNIFIED_OMM},
       {.stem = "rt_reuse_near_unified", .code = RT_REUSE_NEAR_UNIFIED, .code_omm = RT_REUSE_NEAR_UNIFIED_OMM},
-      {.stem = "rt_reuse_balanced_raytraced_unified", .code = RT_REUSE_BALANCED_RAYTRACED_UNIFIED,
-       .code_omm = RT_REUSE_BALANCED_RAYTRACED_UNIFIED_OMM},
-      {.stem = "rt_reuse_lean_balanced_raytraced_unified", .code = RT_REUSE_LEAN_BALANCED_RAYTRACED_UNIFIED,
-       .code_omm = RT_REUSE_LEAN_BALANCED_RAYTRACED_UNIFIED_OMM},
-      {.stem = "rt_reuse_near_balanced_raytraced_unified", .code = RT_REUSE_NEAR_BALANCED_RAYTRACED_UNIFIED,
-       .code_omm = RT_REUSE_NEAR_BALANCED_RAYTRACED_UNIFIED_OMM},
       {.stem = "rt_reuse_compatible_unified", .code = RT_REUSE_COMPATIBLE_UNIFIED, .code_omm = RT_REUSE_COMPATIBLE_UNIFIED_OMM},
-      {.stem = "rt_reuse_compatible_balanced_raytraced_unified", .code = RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED_UNIFIED,
-       .code_omm = RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED_UNIFIED_OMM},
       {.stem = "rt_reuse_boil_unified", .code = RT_REUSE_BOIL_UNIFIED},
   }};
   // An arm's four pipelines: F's first, A's after them; then the GI stream's.
   static constexpr size_t UNIFIED_ARM_KERNELS = 4;
-  static constexpr size_t UNIFIED_GI_KERNELS = 11;
+  static constexpr size_t UNIFIED_GI_KERNELS = 7;
   static_assert(UNIFIED_KERNELS.size() == (2 * UNIFIED_ARM_KERNELS) + UNIFIED_GI_KERNELS
                 && std::ranges::none_of(UNIFIED_KERNELS, [](const UnifiedKernel& kernel) { return kernel.stem.empty(); }));
 #if defined(RENODX_UNIFIED_PT_MODULE)
@@ -8200,11 +8184,10 @@ class RtScene12 {
           }
           unified_gi_reasons_ = (unified_asked ? gi_reasons : 0u);
         }
-        // The mode's twin of the hybrid's GI pipeline (UNIFIED_KERNELS' GI run, in this table's order; each twin's stem must be
-        // its hybrid's + "_unified", so a reorder of either list cannot run the wrong twin), its stem added to the frame's GI
-        // kernels (Log Details only: the [K6] line's text); the hybrid's own outside the mode. No twin (a pick the unified_gi
-        // terms missed): the hybrid's pipeline and a "(no twin: <stem>)" word in the kernels line, never an index past the
-        // worker's list.
+        // The mode's twin of the hybrid's GI pipeline (one of UNIFIED_KERNELS' GI run, found by its stem), its stem added to the
+        // frame's GI kernels (Log Details only: the [K6] line's text); the hybrid's own outside the mode. Balanced ReSTIR Light's
+        // Raytraced reuse has the plain one's: the mode's reuse traces both ways either way (rt_path.hlsli REUSE_SUSPECTS). No twin
+        // (a pick the unified_gi terms missed): the hybrid's pipeline and a "(no twin: <stem>)" word in the kernels line.
         struct GiTwin {
           ID3D12PipelineState* hybrid = nullptr;
           std::string_view stem;
@@ -8212,34 +8195,33 @@ class RtScene12 {
         std::string gi_kernels;
         const auto gi_state = [&](ID3D12PipelineState* hybrid) {
           if (!unified_gi) return hybrid;
-          const std::array<GiTwin, UNIFIED_GI_KERNELS> plain = {{
-              {.hybrid = path_pipeline_.Get(), .stem = "rt_path"},
-              {.hybrid = path_one_pipeline_.Get(), .stem = "rt_path_one"},
-              {.hybrid = reuse_pipeline_.Get(), .stem = "rt_reuse"},
-              {.hybrid = reuse_lean_pipeline_.Get(), .stem = "rt_reuse_lean"},
-              {.hybrid = reuse_near_pipeline_.Get(), .stem = "rt_reuse_near"},
-              {.hybrid = reuse_balanced_raytraced_pipelines_[0].Get(), .stem = "rt_reuse_balanced_raytraced"},
-              {.hybrid = reuse_balanced_raytraced_pipelines_[2].Get(), .stem = "rt_reuse_lean_balanced_raytraced"},
-              {.hybrid = reuse_balanced_raytraced_pipelines_[3].Get(), .stem = "rt_reuse_near_balanced_raytraced"},
-              {.hybrid = reuse_compatible_pipeline_.Get(), .stem = "rt_reuse_compatible"},
-              {.hybrid = reuse_compatible_balanced_raytraced_pipeline_.Get(), .stem = "rt_reuse_compatible_balanced_raytraced"},
-              {.hybrid = reuse_boil_pipeline_.Get(), .stem = "rt_reuse_boil"},
+          const std::array<GiTwin, 11> twins = {{
+              {.hybrid = path_pipeline_.Get(), .stem = "rt_path_unified"},
+              {.hybrid = path_one_pipeline_.Get(), .stem = "rt_path_one_unified"},
+              {.hybrid = reuse_pipeline_.Get(), .stem = "rt_reuse_unified"},
+              {.hybrid = reuse_lean_pipeline_.Get(), .stem = "rt_reuse_lean_unified"},
+              {.hybrid = reuse_near_pipeline_.Get(), .stem = "rt_reuse_near_unified"},
+              {.hybrid = reuse_balanced_raytraced_pipelines_[0].Get(), .stem = "rt_reuse_unified"},
+              {.hybrid = reuse_balanced_raytraced_pipelines_[2].Get(), .stem = "rt_reuse_lean_unified"},
+              {.hybrid = reuse_balanced_raytraced_pipelines_[3].Get(), .stem = "rt_reuse_near_unified"},
+              {.hybrid = reuse_compatible_pipeline_.Get(), .stem = "rt_reuse_compatible_unified"},
+              {.hybrid = reuse_compatible_balanced_raytraced_pipeline_.Get(), .stem = "rt_reuse_compatible_unified"},
+              {.hybrid = reuse_boil_pipeline_.Get(), .stem = "rt_reuse_boil_unified"},
           }};
-          const auto twin = std::ranges::find(plain, hybrid, &GiTwin::hybrid);
-          const size_t index = UNIFIED_ARM_KERNELS + static_cast<size_t>(twin - plain.begin());
-          constexpr std::string_view TWIN_SUFFIX = "_unified";
-          if (twin == plain.end() || unified_kernels_[index].stem.size() != twin->stem.size() + TWIN_SUFFIX.size()
-              || !unified_kernels_[index].stem.starts_with(twin->stem) || !unified_kernels_[index].stem.ends_with(TWIN_SUFFIX)) {
+          const auto twin = std::ranges::find(twins, hybrid, &GiTwin::hybrid);
+          const std::string_view stem = (twin == twins.end() ? std::string_view("?") : twin->stem);
+          const auto kernel = std::ranges::find(unified_kernels_, stem, &UnifiedKernel::stem);
+          if (kernel == unified_kernels_.end()) {
             // Said in the frame's [K6] kernels line (Log Details), not a CRT assert dialog (the helper keeps asserts on).
             if (details_) {
-              gi_kernels += std::format(" (no twin: {})", (twin == plain.end()) ? std::string_view("?") : twin->stem);
+              gi_kernels += std::format(" (no twin: {})", stem);
             }
             return hybrid;
           }
           if (details_) {
-            gi_kernels += std::format(" {}", unified_kernels_[index].stem);
+            gi_kernels += std::format(" {}", stem);
           }
-          return unified_pipelines_[index].Get();
+          return unified_pipelines_[kernel - unified_kernels_.begin()].Get();
         };
 #else
         constexpr bool unified_gi = false;

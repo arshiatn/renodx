@@ -346,7 +346,8 @@ foreach ($variant in $compatible) {
 }
 # The unified mode's GI stream (unified_pt.md U3, A8.2; rt_d3d12.hpp UNIFIED_KERNELS after the primary's): -D UNIFIED_PT
 # twins of the GI kernels the mode can pick (the paths, their one ray a texel, the reuse and its Lean / Near /
-# Balanced Raytraced / Matched builds, each with its OMM twin; the boiling filter, which traces nothing). No twins of
+# Matched builds, each with its OMM twin; the boiling filter, which traces nothing). No twins of Balanced Raytraced (the mode's
+# reuse traces both ways either way, rt_path.hlsli REUSE_SUSPECTS: the same bytes, R-1895) or of
 # rt_reuse_lights* (Torch and Fire Light in the Light Bounce: the hybrid's GI runs those frames), SHaRC's, SER's or the
 # tests' (U3's optional pairs, not built yet). RTXDI builds, as the mode's primary. Part 1's twins were byte-equal
 # to the hybrid's but the boil's (R-1796 NIT 8); part 2's UNIFIED_PT blocks differ where they compile in: the path twins'
@@ -355,11 +356,7 @@ foreach ($variant in $compatible) {
 # is in every build (x 1 folds in the hybrid's: the H gate holds it byte-equal).
 $unified_gi = @(@('', 'rt_path_unified'), @('PATH_ONE_SAMPLE', 'rt_path_one_unified'), @('REUSE', 'rt_reuse_unified'),
                 @('REUSE_LEAN REUSE', 'rt_reuse_lean_unified'), @('REUSE_NEAR REUSE', 'rt_reuse_near_unified'),
-                @('REUSE_BALANCED_RAYTRACED REUSE', 'rt_reuse_balanced_raytraced_unified'),
-                @('REUSE_BALANCED_RAYTRACED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_raytraced_unified'),
-                @('REUSE_BALANCED_RAYTRACED REUSE_NEAR REUSE', 'rt_reuse_near_balanced_raytraced_unified'),
-                @('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_unified'),
-                @('REUSE_BALANCED_RAYTRACED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_raytraced_unified'))
+                @('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_unified'))
 Remove-Item "$out\rt_path_unified*.h", "$out\rt_path_one_unified*.h", "$out\rt_reuse_*unified*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
   foreach ($gi in $unified_gi) {
