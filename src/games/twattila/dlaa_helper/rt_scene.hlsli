@@ -901,6 +901,9 @@ struct SurfacePoint {
   float3 position;     // posW
   float error_scale;   // LeavingOrigin's (rounded up to bfloat16 there)
   float3 face_normal;  // facing back along the ray that met it
+#if defined(PT_BODY_POINTS)
+  bool turned;         // the face normal is turned against the corners' order (rt_body_place.hlsli)
+#endif
 };
 
 SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentrics, float3x4 object_to_world, float3 direction) {
@@ -919,6 +922,9 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
   const float3 world_normal = WorldNormal(object_normal, object_to_world);
   const float3 flat_normal = world_normal * rsqrt(max(1.175494351e-38f, dot(world_normal, world_normal)));
   surface_point.face_normal = (dot(-direction, flat_normal) >= 0.f) ? flat_normal : -flat_normal;
+#if defined(PT_BODY_POINTS)
+  surface_point.turned = !(dot(-direction, flat_normal) >= 0.f);
+#endif
   return surface_point;
 }
 
@@ -1041,10 +1047,28 @@ bool Planar(int2 pixel, float4 position, float3 normal) {
   return true;
 }
 
+// A StartPlace (rt_start_place.hlsli) holds its distance to the camera in w, below 0 where it lies on the traced ground: only in the
+// builds that start there.
+bool OnTracedGround(float4 start_place) {
+#if defined(GROUND_START_TRACED)
+  return start_place.w < 0.f;
+#else
+  return false;
+#endif
+}
+float StartDistance(float4 start_place) {
+#if defined(GROUND_START_TRACED)
+  return abs(start_place.w);
+#else
+  return start_place.w;
+#endif
+}
+
 // Where a pixel's own rays leave from: off its surface along the normal where it is planar, else toward the camera,
 // whose way is clear (along a wrong normal a start can land in or past the geometry beside it: light in the cracks
-// where wall parts meet, ATN 2026-10-29).
+// where wall parts meet, ATN 2026-10-29). A StartPlace on the traced ground is the start itself.
 float3 RayOrigin(float4 position, float3 normal, bool planar) {
+  if (OnTracedGround(position)) return position.xyz;
   return position.xyz + (planar ? normal : normalize(sun[uint2(1, 0)].xyz - position.xyz)) * SurfaceOffset(position.w);
 }
 

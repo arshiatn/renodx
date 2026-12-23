@@ -65,6 +65,28 @@
 #undef RAB_EmptyLightSample
 #undef RAB_LoadLightInfo
 #include "./rt_pt_common.hlsli"
+// -D PT_BODY_POINTS=1 (R-2735): a hit on a thing that can move is kept as a triangle of its body and moves with it, as Falcor's
+// ReSTIR PT, the paper's code, keeps every hit (rt_pt_reservoir.hlsli). [OURS] a, storage only: the ground and the meshes the
+// processor places, which can not move, and clusters without a number keep their place in the world: the same point. =2: every
+// hit, Falcor's letter (tests).
+#if defined(PT_BODY_POINTS)
+#define BODIES_SAME_SCENE ((g_Const.flags & PT_BODIES_SAME_SCENE) != 0u)
+#define BODIES_KNOWN      ((g_Const.flags & PT_BODIES) != 0u)
+#include "./rt_body_place.hlsli"
+static const uint PT_BODY_MOVES = 1u;  // RAB_Surface::body.w: the point is a triangle of a body
+static const uint PT_BODY_BACK = 2u;   // its normal is turned against the corners' order
+static const uint PT_BODY_NEW = 4u;    // its body was not in last frame's scene; never stored
+// What the library's calls have no room for: the body of the surface it names last (RAB_GetSurfaceWorldPos, for the new path's
+// point: PT\InitialSampling.hlsli:34-49), the direction of the light arriving at the path's point and that surface's odds of it,
+// the same for the new path's kept sample, the kind of the point the resampling took last, and whether last frame's pixel is asked.
+static uint4 pt_named_body;
+static uint pt_main_arriving;
+static float pt_main_share;
+static uint pt_named_arriving;
+static float pt_named_share;
+static uint pt_chosen_body;
+static bool pt_way_back;
+#endif
 
 // b4's point lights (RT_ALL_LIGHTS): indices 0-127; the sun's index just past them.
 static const uint PT_POINT_LIGHTS = LISTED_ROOM;  // the whole list's torches (rt_scene.hlsli lights_all); rt_light_list.hpp SUN_LIGHT
@@ -110,7 +132,17 @@ struct RAB_Surface {
   float roughness;        // the primary surface's (the G-buffer's guide)
   float transmittance;    // leaves, cloth and sails pass this share through (0 at the primary surface)
   float view_depth;       // the primary surface's view Z (RTXDI's linear depth); 0 at a path's surface
+#if defined(PT_BODY_POINTS)
+  uint4 body;  // a new path's surface: {body, triangle, barycentrics (rt_body_place.hlsli), PT_BODY_*}; w 0: a place in the world
+#endif
 };
+#if defined(PT_LAST_NUMBERS)
+// The temporal pass's pixel: its surface today and whether it moved by itself.
+#define SURFACE_GAME_MOTION ((g_Const.flags & PT_GAME_MOTION) != 0u)
+#include "./rt_surface_moved.hlsli"
+static RAB_Surface pt_today;
+static bool pt_today_moved;
+#endif
 
 // A light's point and what it gives the surface it was sampled for. ours: `radiance` holds the light arriving with its
 // angle (and its falloff: LightArriving; the sun: SunLit's share), so the surface's response is its base colour times it
@@ -135,13 +167,26 @@ struct RAB_PathTracerUserData {
 
 void RAB_PathTracerUserDataSetPathType(inout RAB_PathTracerUserData user_data, uint path_type) {
   user_data.path_type = path_type;
+#if defined(PT_BODY_POINTS)
+  pt_way_back = path_type == RTXDI_PTPathTraceInvocationType_TemporalInverse;
+#endif
 }
 
 RAB_Surface RAB_EmptySurface() { return (RAB_Surface)0; }
 bool RAB_IsSurfaceValid(RAB_Surface surface) { return surface.view_depth > 0.f; }
 // The library's places, its eyes (PtConstants) and the kept vertices are from the map's origin, a surface's from this frame's eye.
-float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) { return GlobalPlace(surface.position); }
-void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) { surface.position = EyePlace(position); }
+float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) {
+#if defined(PT_BODY_POINTS)
+  pt_named_body = surface.body;
+#endif
+  return GlobalPlace(surface.position);
+}
+void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) {
+#if defined(PT_BODY_POINTS) && !defined(MUTANT_BODY_OF_THE_SKY)
+  surface.body = 0u;  // the library makes the sky's point of the last surface
+#endif
+  surface.position = EyePlace(position);
+}
 float3 RAB_GetSurfaceNormal(RAB_Surface surface) { return surface.normal; }
 void RAB_SetSurfaceNormal(inout RAB_Surface surface, float3 normal) { surface.normal = normal; }
 float3 RAB_GetSurfaceViewDir(RAB_Surface surface) { return surface.view_direction; }
@@ -329,6 +374,11 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 // src: NVlabs falcor2@897e642:docs/design/lighting-and-sampling.md:140 "Retained endpoints"; Falcor@759aad0:Source/Modules/
 // ReSTIRPathTracing/HybridShiftTraceRays.slang:302-307 (its option temporalUpdateForDynamicScene, off as shipped).
 float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_Surface surface) {
+#if defined(PT_BODY_POINTS)
+  // Last frame's pixel had no way to a body that was not there: a path that can not be moved over is not in the other frame's
+  // set [Lin et al. 2022, GRIS].
+  if (pt_way_back && (pt_chosen_body & PT_BODY_NEW) != 0u) return 0.f;
+#endif
   position = EyePlace(position);
   const float3 to_vertex = position - surface.position;
   const float vertex_distance = length(to_vertex);
@@ -384,8 +434,8 @@ float3 PtFaceNormal(int2 pixel, float4 position, float3 eye, Neighbours neighbou
 
 // The primary surface at render pixel `pixel` (the module runs at a texel a pixel), or the last trace's there (`previous`:
 // the previous G-buffer, while PT_HISTORY); an empty one off the screen, on the sky or without a last trace. Its rays start
-// where the helper's other passes' do (RayOrigin: off the surface along the normal, or toward its frame's eye where the
-// pixel is no plane), without Path Start Past the Surface, which no NVIDIA path has.
+// where the helper's other passes' do (StartPlace seen from its frame's eye; RayOrigin: off the surface along the normal, or
+// toward that eye where the pixel is no plane), without Path Start Past the Surface, which no NVIDIA path has.
 // Its view depth is the view Z (rt_positions' w is the distance): RTXDI's linear depth, motion .z its change. The view
 // matrix's jitter leaves it alone, so the last frame's own matrix gives the last frame's own depth again.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Surface.hlsli:110-160 (each
@@ -427,7 +477,8 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     surface.roughness = guide_roughness[at];
   }
   if (position.w <= 0.f) return RAB_EmptySurface();
-  surface.position = position.xyz;
+  const float4 start_place = StartPlaceFrom(position, eye);
+  surface.position = start_place.xyz;  // on drawn ground the traced ground's, as NVIDIA's G-buffer holds the traced hit
 #if defined(CONTROL_FIRST_FACE_RULE)
   surface.face_normal = PtFaceNormal(pixel, position, eye, neighbours);  // tests only: NVIDIA's rule at the primary surface too
 #endif
@@ -436,14 +487,24 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   // gives grass an upright normal on standing cards: that light is meant for the normal, not for the card, and the rule took
   // 23 to 30 % of it on a day field (design_recheck_5, M6). A path's surfaces keep the rule.
   surface.view_direction = normalize(eye - position.xyz);
-  surface.origin = position.xyz + (planar ? surface.normal : surface.view_direction) * SurfaceOffset(position.w);
-  surface.behind = position.xyz - surface.normal * SurfaceOffset(position.w);
+  surface.origin = OnTracedGround(start_place) ? start_place.xyz : position.xyz + (planar ? surface.normal : surface.view_direction) * SurfaceOffset(position.w);
+  surface.behind = start_place.xyz - surface.normal * SurfaceOffset(position.w);
   surface.view_depth = previous ? ClipOf(position.xyz, previous_view_projection).w : ClipOf(position.xyz, view_projection).w;
 #if defined(MUTANT_PREV_DEPTH_W)
   if (previous) surface.view_depth = position.w;  // tests only: the distance the positions hold
 #endif
 #if defined(MUTANT_PREV_START_0)
   if (previous) surface.origin = surface.behind = float3(0.f, -1.f, 0.f);  // tests only: 0, off the test picture's ground
+#endif
+#if defined(PT_LAST_NUMBERS)
+  // A pixel whose surface moved asks from where that surface is now, in today's scene, with last frame's normal and material: RTX
+  // Remix's (dxvk-remix RtxdiApplicationBridge.slangh:1026-1050), until the draw names the triangle and Falcor's own hit is known.
+  if (previous && pt_today_moved) {
+    surface.position = pt_today.position;
+    surface.origin = pt_today.origin;
+    surface.behind = pt_today.behind;
+    surface.view_direction = pt_today.view_direction;
+  }
 #endif
   return surface;
 }
@@ -460,7 +521,11 @@ bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out fl
 }
 
 #include "Rtxdi/PT/ReSTIRPTParameters.h"
+#if defined(PT_BODY_POINTS)
+#include "./rt_pt_reservoir.hlsli"
+#else
 #include "Rtxdi/PT/Reservoir.hlsli"
+#endif
 
 // No denoiser guides from the shift ([OURS] 28).
 void RAB_ReconnectionDenoiserCallback(RTXDI_PTReservoir neighbor_sample, RAB_Surface surface, inout RAB_PathTracerUserData user_data) {}
@@ -482,8 +547,22 @@ void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface
   if (!any(light > 0.f) || !RAB_GetConservativeVisibility(surface, light_sample)) return;
   RTXDI_SampledLightData light_data = RTXDI_SampledLightData_CreateInvalidData();  // no uv: no area
   RTXDI_SampledLightData_SetLightData(light_data, index);
+#if defined(PT_BODY_POINTS)
+  if (ctx.RecordNeeLightSample(light_data, light, 1.f / factor,
+                               RAB_SurfaceEvaluateBrdfPdf(surface, normalize(light_sample.position - surface.position)), light_sample, rng)) {
+    // The direction in which light arrives at the kept point: this light's where the point is this surface, else the path's way on
+    // from its point (Falcor PathReservoir.slang:580). A replay's are read by nobody.
+    pt_named_arriving = pt_main_arriving;
+    pt_named_share = pt_main_share;
+    if (ctx.GetSelectedRcVertexLength() == ctx.GetSelectedPathLength() - 1u) {
+      pt_named_arriving = OctahedralEncode(normalize(light_sample.position - surface.position));
+      pt_named_share = RAB_SurfaceEvaluateBrdfPdf(surface, OctahedralDecode(pt_named_arriving));
+    }
+  }
+#else
   ctx.RecordNeeLightSample(light_data, light, 1.f / factor,
                            RAB_SurfaceEvaluateBrdfPdf(surface, normalize(light_sample.position - surface.position)), light_sample, rng);
+#endif
 }
 
 // The path from the context's surface (the primary one, or the replay's start) through RTXDI's path tracer context, as
@@ -589,6 +668,14 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       ctx.SetContinuationRay(segment);
       if (!ctx.AnalyzePathReconnectibilityBeforeTrace()) break;
     }
+#if defined(PT_BODY_POINTS)
+    // The surface this ray left is the path's kept point: the light arrives there from the ray's way (the condition under which the
+    // library keeps its odds: PT\InitialSamplingPathTracerContext.hlsli:95-97).
+    if (ctx.GetRcVertexLength() == ctx.GetBounceDepth() - 1u) {
+      pt_main_arriving = OctahedralEncode(ray.Direction);
+      pt_main_share = RAB_SurfaceEvaluateBrdfPdf(from, OctahedralDecode(pt_main_arriving));
+    }
+#endif
     ctx.SetTraceResult(payload);
     if (!hit) {
       ctx.RecordPathRadianceMiss(random.initialRandomSamplerState);
@@ -606,7 +693,14 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       float3 sky;
       if (EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky)
           && any(sky > 0.f)) {
+#if defined(PT_BODY_POINTS)
+        if (ctx.RecordEnvironmentMapLightSample(sky, from, random.initialRandomSamplerState)) {
+          pt_named_arriving = pt_main_arriving;
+          pt_named_share = pt_main_share;
+        }
+#else
         ctx.RecordEnvironmentMapLightSample(sky, from, random.initialRandomSamplerState);
+#endif
       }
       break;
     }
@@ -654,6 +748,21 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
     surface.transmittance = SurfaceTransmittance(records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16);
     surface.albedo = HitAlbedo(surface.position, surface.normal);
+#if defined(PT_BODY_POINTS)
+    if (initial) {
+      const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+      const uint first_cluster = body_map.Load(BODY_MAP_FIRST_CLUSTER_RECORD);
+      const uint w = PT_BODY_MOVES | (surface_point.turned ? PT_BODY_BACK : 0u);
+      const uint barycentrics = BodyBarycentrics(query.CommittedTriangleBarycentrics());
+      if (record >= first_cluster) {
+        const uint number = BODY_CLUSTER | (record - first_cluster);
+        if (PT_BODY_POINTS == 2 || BodyLast(number) != BODY_STILL) surface.body = uint4(number, query.CommittedPrimitiveIndex(), barycentrics, w);
+      } else if (PT_BODY_POINTS == 2 || query.CommittedInstanceIndex() >= body_map.Load(BODY_MAP_FIRST_PLACED)) {
+        // The triangle in the whole mesh: the instance's records follow each other, a geometry each.
+        surface.body = uint4(query.CommittedInstanceIndex(), records[record].y + query.CommittedPrimitiveIndex() - records[query.CommittedInstanceID()].y, barycentrics, w);
+      }
+    }
+#endif
     ctx.RecordPathIntersection(surface);
     if (ctx.IsPathTerminated()) break;
     if (ctx.ShouldSampleNee()) {

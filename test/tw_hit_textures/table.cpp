@@ -210,9 +210,11 @@ struct World {
     if (probing) {
       written.probes = !std::exchange(probes_sent, true);
       if (!written.probes) return;
-      constexpr std::array<DXGI_FORMAT, 4> FORMATS = {DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM};
+      constexpr std::array<DXGI_FORMAT, hit::PAGE_KINDS> FORMATS = {DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                                    DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8_UNORM};
       for (uint32_t kind = 0; kind < FORMATS.size(); ++kind) {
-        written.defines.push_back({.id = kind + 1, .size = hit::PROBE_SIZE | (hit::PROBE_SIZE << 16u), .mips = hit::PROBE_MIPS, .view_format = static_cast<uint32_t>(FORMATS[kind])});
+        written.defines.push_back({.id = kind + 1, .size = hit::PROBE_SIZE | (hit::PROBE_SIZE << 16u), .mips = hit::PROBE_MIPS, .view_format = static_cast<uint32_t>(FORMATS[kind]),
+                                   .flags = (kind == hit::PAGE_DECODED_R8 ? hit::DEFINE_ONE_CHANNEL : 0u)});
         add_run({.id = kind + 1, .version = 1, .mips = hit::PROBE_MIPS, .whole_update = 1});
       }
       return;
@@ -329,7 +331,8 @@ struct World {
     }
     const auto wants = std::span(output.wants).first(output.want_count);
     if (probing) {
-      if ((output.probe_done & 15u) == 15u) {
+      constexpr uint32_t ASKED = (1u << hit::PAGE_KINDS) - 1u;
+      if ((output.probe_done & ASKED) == ASKED) {
         probing = false;
       } else if (std::ranges::any_of(wants, [](const hit::Want& want) { return want.id < hit::FIRST_ID; })) {
         probes_sent = false;
@@ -424,6 +427,16 @@ struct World {
       const auto& texture = manager->textures_[id];
       uint32_t mip = texture.now.first;
       if (std::ranges::any_of(content(texture.now.resource.Get()), [&](const auto& bytes) { return bytes != std::tuple(id, texture.version, mip++); })) Broke("a texture's bytes are not its version's");
+    }
+    // What a bake is handed (Whole): every mip from 0 on, all of the version it says.
+    for (uint32_t id = hit::FIRST_ID; id < manager->textures_.size(); ++id) {
+      const auto whole = manager->Whole(id);
+      if (whole.resource == nullptr) continue;
+      const auto& bytes = content(whole.resource);
+      uint32_t mip = 0;
+      if (bytes.size() != manager->textures_[id].mips || std::ranges::any_of(bytes, [&](const auto& one) { return one != std::tuple(id, whole.version, mip++); })) {
+        Broke("a bake is handed a texture without all of its mips, or of two versions");
+      }
     }
     for (const uint64_t view : card.views) {
       const auto named = manager->test_named_.find(static_cast<uint32_t>(view - 2));  // the first two: the table, the feedback
@@ -535,6 +548,7 @@ struct World {
       }
       const auto& held = manager->textures_[texture.id];
       if (held.version != texture.version) Broke("old bytes at the end");
+      if (held.now.first == 0 && manager->Whole(texture.id).resource == nullptr) Broke("all of a texture is there and no bake gets it");
       const auto bytes = [&](uint32_t first) { return manager->BytesFrom(held, first); };
       const bool lowest = !texture.keep_top && !texture.fixed && used > budget;
       const uint32_t target = (lowest ? held.minimum_first : std::min(texture.target, held.minimum_first));
