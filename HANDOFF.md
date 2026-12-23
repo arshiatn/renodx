@@ -1737,6 +1737,7 @@
 - [x] 12-23 10:5x: R-2826: read by two 12-23: yes; small round, then the merge; R-2802: 12-23: the patch by itself is not closed by 'right enough' (its planted fault passed too); judged by blocks the patch is better in the day battle (.460 against .540), about even in the two others Owner: coord.
 - [x] 12-23 11:0x: R-2876: [ ] tw_pipeline_list lacks four pipeline names and tw_rt_omm_queries shows 9 FAILs on the newest merge line: the merger compares and cures. Owner: coord.
 - [x] 12-23 11:1x: R-1542: RIDE3: five MUSTs + SHOULDs in, dry run into a copy 32 ok / 0 failed; open: merge rehearsal 12-24 evening, real dry run at the freeze, ATN's word on part 1 (12-25 about 20:00 or after he left), one Attila start before Owner: coord.
+- [x] 12-23 11:2x: R-2876: Fog shadows + sway range with a panning camera = the TEST (it looks up frame 0's places after a 2.95 m walk), cure harness_pan.patch with OM3; the truth 'bits' with a walking camera is void Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
