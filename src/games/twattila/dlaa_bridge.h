@@ -138,6 +138,8 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 //   request without RT_DI_UNIFIED clears it too).
 // - RT_DI_OK_UNIFIED_NO_ROOM: ReSTIR PT was asked and the card had too little free video memory for it; set and cleared where
 //   _PATHS is. It is looked at again at a new set, in a new scene and when the mode is chosen again.
+// - RT_DI_OK_UNIFIED_PAUSED: a GPU reset removed ray tracing's device in this game session: ReSTIR PT stays off until the game
+//   restarts. The helper adds it to every request's answer.
 // - RT_DI_OK_RAY_REGENERATION, _INSIDE and _STOPPED are AMD FSR Ray Regeneration's (R-2413), the helper's library's and no
 //   request's: neither the trace request's clear nor Close touches them. _INSIDE is written into the block around each call into
 //   AMD's code, from any thread, so every other writer keeps it as it finds it. On another card none is ever set.
@@ -147,6 +149,7 @@ constexpr uint32_t RT_DI_OK_LIGHTS = 1;
 constexpr uint32_t RT_DI_OK_UNIFIED = 2;
 constexpr uint32_t RT_DI_OK_UNIFIED_PATHS = 128;
 constexpr uint32_t RT_DI_OK_UNIFIED_NO_ROOM = 16384;
+constexpr uint32_t RT_DI_OK_UNIFIED_PAUSED = 32768;
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_INSIDE = 256;   // AMD's code is running now: a helper that ends with it stopped there
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_STOPPED = 512;  // it stopped an earlier helper or the graphics card: NRD, until the row moves

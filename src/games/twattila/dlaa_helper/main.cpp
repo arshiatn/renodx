@@ -1190,7 +1190,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (version >= 23) shared->rt_nrd_off = scene->NrdOff();
     if (version >= 32) {
-      uint32_t answer = scene->DiOk();
+      uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
 #if defined(RENODX_RRG)
       if (ray_regeneration != nullptr) {
         answer |= ray_regeneration->Bits();

@@ -1554,6 +1554,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                     [able] { return able() && screen_space_shadows::AmbientNotAsExpected(); }));
       status("ReSTIR PT is running.", rt_scene::UnifiedState::RUNS);
       status("ReSTIR PT is getting ready.", rt_scene::UnifiedState::GETTING_READY);
+      status("ReSTIR PT is off until the game restarts: the graphics card was reset. ReSTIR GI runs.", rt_scene::UnifiedState::PAUSED);
       status("ReSTIR PT needs more free video memory. ReSTIR GI runs: lower the render scale or free some, then choose it again.",
              rt_scene::UnifiedState::NO_ROOM);
       status("ReSTIR PT does not run (Log Details says why).", rt_scene::UnifiedState::FALLS_BACK);

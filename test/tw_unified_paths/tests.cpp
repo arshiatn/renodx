@@ -96,6 +96,7 @@ static std::vector<Words> asked;
 static std::atomic_uint32_t refused_kind = 0;  // rt_request it answers without a result (0: none)
 static std::atomic_bool paths_run = false;     // its Light Bounce answers that ReSTIR PT ran
 static std::atomic_bool no_room = false;       // its Light Bounce answers that the card has too little free memory for it
+static std::atomic_bool paused = false;        // every answer of its: off until the game restarts
 static bool torches = false;                   // the light draws' verdict (Host::torch_di_ask)
 
 struct Scene {
@@ -224,6 +225,7 @@ static void Restart(Scene* scene) {
   bridge.shared->rt_di_ok = 0;
   paths_run.store(false);
   no_room.store(false);
+  paused.store(false);
   torches = false;
   scene->settings = {.sun_shadows = true, .light_bounce = true, .path_tracing = true, .path_ambient = true, .local_lights = true, .torch_di = true,
                      .unified = true, .unified_quality = 2, .unified_range = 1};
@@ -447,6 +449,21 @@ static bool State(Scene* scene) {
   const core::UnifiedState refused = core::UnifiedStateNow();
   no_room.store(false);
   EXPECT(refused == NO_ROOM);
+  // After a GPU reset it stays off: said at once, not as getting ready.
+  {
+    const std::unique_lock lock(core::internal::runtime.mutex);
+    core::internal::runtime.unified_ready_tick = GetTickCount64() + 60000;
+  }
+  paused.store(true);
+  BounceFrame(scene, {});
+  BounceFrame(scene, {});
+  const core::UnifiedState after_reset = core::UnifiedStateNow();
+  paused.store(false);
+  {
+    const std::unique_lock lock(core::internal::runtime.mutex);
+    core::internal::runtime.unified_ready_tick = GetTickCount64();
+  }
+  EXPECT(after_reset == PAUSED);
   BounceFrame(scene, {});
   BounceFrame(scene, {});
   EXPECT(core::UnifiedStateNow() == FALLS_BACK);
@@ -856,7 +873,8 @@ int main() {
         const std::unique_lock lock(words_mutex);
         asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags});
       }
-      if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u);
+      if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
+                                            | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u);
       shared->evaluated = (refused_kind.load() == kind) ? 0 : 1;
       shared->done_value = shared->value;
       SetEvent(bridge.done);
