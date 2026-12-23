@@ -98,7 +98,7 @@ int Child() {
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
     if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, false, (on ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_UNKNOWN), false,
                              bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS)) {
-      std::printf("  Prepare: %s\n", bridge_api::bridge.status.c_str());
+      Sleep(FRAME_MS);
       return false;
     }
     constexpr float GREY[4] = {0.3f, 0.3f, 0.3f, 1.f};
