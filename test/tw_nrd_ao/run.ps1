@@ -1,17 +1,18 @@
-# NRD's AO rays (tests.cpp): dlaa_helper/rt_trace.cs_6_5.hlsl's NRD_AO_HIT_DISTANCE build as it is must pass; then each of
+# NRD's AO rays and the half-size pass's (tests.cpp): dlaa_helper/rt_trace.cs_6_5.hlsl's NRD_AO_HIT_DISTANCE build and rt_ao_half.hlsl as they are must pass; then each of
 # $mutants, a changed copy of a shader file, must fail in the patch it names. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # The runs hold a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock ticket, not
 # no lock). -NoLock: the caller already holds the GPU lock. Never on WARP.
 # -NoMutants: the shaders as they are only. -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
-param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile)
+# -Only: the mutants of the runs whose name begins so. -OutDir: the program's folder (two runs beside each other).
+param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile, [string]$Only = '', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder.
-$testBuild = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_ao"
+$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_ao" }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 if (-not $NoCompile) {
@@ -22,6 +23,9 @@ if ($CompileOnly) { return }
 
 # The patch that must fail (<run>/<patch>), the file, what it says, what the mutant says.
 $mutants = @(
+  @('half/blade_up_normal', 'rt_ao_half.hlsl', 'if (card) start = position.xyz', 'if (false) start = position.xyz'),  # every ray from the near side
+  @('half/sail_from_behind', 'rt_ao_half.hlsl', 'NrdNormal(guide, depth_normal, sun[uint2(1, 0)].xyz - position.xyz)', '((dot(guide, guide) > 0.5f) ? normalize(guide) : depth_normal)'),  # not turned: its front's
+  @('half_no_grass/blade_up_normal', 'rt_ao_half.hlsl', 'if (card) start = position.xyz', "if (!card) continue;`n      start = position.xyz"),  # blocked without a ray
   @('nvidia/hit_at_100_metres', 'rt_trace.cs_6_5.hlsl', '.w) * REBLUR_HIT_DISTANCE_PARAMETERS.y', '.w) * 0.f'),  # B left out
   @('campaign/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', 'const float ray_range = ambient_range', 'const float ray_range = REBLUR_HIT_DISTANCE_PARAMETERS.x'),  # 3 world units
   @('own_range/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '(path_flags & PATH_AO_NRD_PARAMETERS) != 0u) ?', 'true) ?'),  # the row's range not its own
@@ -58,6 +62,8 @@ $mutants = @(
   @('no_mask/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', '  if (mask_width == 0u) return otherwise;', ''),
   @('no_signal/sail_from_behind', 'rt_trace.cs_6_5.hlsl', '    if ((path_flags & PATH_AO_SIGNAL) != 0u) ambient_signal[id.xy] = ambient_visibility;', '    ambient_signal[id.xy] = ambient_visibility;')
 )
+
+$mutants = @($mutants | Where-Object { $_[0].StartsWith($Only) })
 
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
