@@ -880,8 +880,9 @@ int main(int argc, char** argv) {
   CHECK(masked && coverage.coverage == core::Coverage::MASKED && coverage.uv_semantic == "TEXCOORD" && coverage.uv_index == 0);
 
   // 1. Host::leaf_cutoff.
+  bool samplers_noted = true;
   for (const bool replayed : {false, true}) {
-    const auto install = [replayed](const Host& host, std::span<const SceneShader> shaders) {
+    const auto install = [replayed, &samplers_noted](const Host& host, std::span<const SceneShader> shaders) {
       if (replayed) {
         twattila::rt_scene::InstallReplayedScene(host);
       } else {
@@ -890,7 +891,7 @@ int main(int argc, char** argv) {
         twattila::rt_scene::InstallScene(shaders, host);
         const bool noted = std::ranges::contains(pipeline_listeners, reinterpret_cast<void*>(&core::OnInitPixelShader));
         std::printf("part 1: a host %s: its pixel shaders' samplers noted %d\n", host.scene_draw != nullptr ? "that classifies its draws" : "with a table alone", noted);
-        CHECK(noted);
+        samplers_noted = samplers_noted && noted;
       }
     };
     if (!replayed) install(Host{}, {});
@@ -907,6 +908,7 @@ int main(int argc, char** argv) {
     std::printf("part 1 (%s): host 0.333: draw %.3f; default: draw %.3f / own %.3f kept\n", replayed ? "InstallReplayedScene" : "InstallScene", shader.alpha_cutoff,
                 plain.alpha_cutoff, own.alpha_cutoff);
   }
+  CHECK(samplers_noted);
 
   // 2. ClassifyCoverage.
   struct Shape {
