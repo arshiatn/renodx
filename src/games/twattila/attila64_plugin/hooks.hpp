@@ -2409,14 +2409,20 @@ static ATTILA64_GAME_CALL bool FormationSortEntry(const formation_sort::EmptyCos
 // the frame's draw calls. It moves the view a step on its way, or onto the target at once (the instant method), and
 // answers whether it is still running; after a no its caller takes the target camera in the same frame. So the view
 // jumps in
-// - the object's first update (its time is still the 0 of its constructor) with the instant method, or when that one
-//   step ends it; and in
+// - the object's first update (its time is still the 0 of its constructor) with the instant method; and in
 // - an update of a stopped object, which moves nothing and answers no, unless the instant method's first update has put
 //   the view on the target before.
-// A smooth change that runs to its end jumps nowhere. The add-on gets each jump in the frame that shows it: NVIDIA's
-// form, the application says that the frame before has no connection to this one [Streamline ProgrammingGuide.md:1207-1208
-// Constants::reset; DLSS Programming Guide 310.9.16 3.13]. The object's state is read as whole numbers, so no
-// floating-point flag changes, and the game's answer goes on as it came.
+// A smooth change that runs to its end raises none (where it starts from another camera than the last view, as the
+// tactical map's can, the add-on's limit decides), nor does one its first step ends: a replay with a recorded camera
+// starts a short one every tick, and a slow frame would end each at once; the limit decides there too. [REF: Unity
+// Cinemachine 3 CameraCutEvent: a cut is a camera change without a blend] is the instant method; [OURS: the stopped
+// change; reason: this game takes the target at once there, read in its code; no source has a blend that is stopped].
+// The add-on gets each jump in the frame that shows it: NVIDIA's form, the application says that the frame before has no
+// connection to this one [NV: Streamline ProgrammingGuide.md:1207-1208 Constants::reset; DLSS Programming Guide 310.9.16
+// 3.13]. The object's state is read as whole numbers, so no floating-point flag changes, and the game's answer goes on
+// as it came.
+// Not told here, so the limit decides (camera_cut.hpp): the end of the camera that follows a projectile and a script's
+// camera track change the current camera without such an object.
 using CameraChangeFn = bool(ATTILA64_GAME_CALL*)(uint8_t* change, float seconds, float other) noexcept;
 inline constexpr size_t CAMERA_CHANGE_PLACE = 0x10;     // three floats, the view's place
 inline constexpr size_t CAMERA_CHANGE_TARGET = 0x1c;    // three floats, the point it looks at
@@ -2434,7 +2440,7 @@ static ATTILA64_GAME_CALL bool CameraChangeEntry(uint8_t* change, float seconds,
   const bool instant = *reinterpret_cast<const uint32_t*>(change + CAMERA_CHANGE_METHOD) == 0;
   const bool first = *reinterpret_cast<const uint32_t*>(change + CAMERA_CHANGE_TIME) == 0;
   const bool running = original(change, seconds, other);
-  const bool jumped = (stopped ? (!instant || first) : (first && (instant || !running)));
+  const bool jumped = (stopped ? (!instant || first) : (first && instant));
   if (jumped) {
     CameraCut cut = {.serial = camera_jumps.fetch_add(1, std::memory_order_relaxed) + 1, .thread = GetCurrentThreadId()};
     std::memcpy(cut.place.data(), change + CAMERA_CHANGE_PLACE, sizeof(cut.place));

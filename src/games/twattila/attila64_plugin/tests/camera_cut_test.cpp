@@ -4,11 +4,13 @@
  */
 
 // The camera cut row without a game (hooks.hpp CameraChangeEntry, d_v16_eye_1220 5.5): its hook as shipped on a fake
-// update. C1a (N\l6\bars_r4.md, written before any data): every state an update can meet (first or later, instant or
-// smooth, over or running, stopped or not) with the events it must raise; then whole changes driven as the game's camera
-// manager drives them, where the jump is read from the view itself: the frames in which it moves farther than a flight's
-// step. Controls, both rules must fail: no event while the object is stopped (it misses the stopped flight), an event on
-// every update with the instant method (it marks a jump more than once). Also: every call passed on with its arguments
+// update. C1a (written before any data): every state an update can meet (first or later, instant or smooth, over or
+// running, stopped or not) with the events it must raise; then whole changes driven as the game's camera manager drives
+// them, where the jump is read from the view itself: the frames in which it moves farther than a flight's step. A smooth
+// change that its first step ends raises none: its jump is the add-on's limit's. Controls, all three rules must fail: no
+// event while the object is stopped (it misses the stopped flight), an event on every update with the instant method (it
+// marks a jump more than once), an event when the first step ends a smooth change (it marks every slow frame of a replay
+// with a recorded camera). Also: every call passed on with its arguments
 // and its answer, wanted or not; nothing for an add-on whose Callbacks end before camera_cut; the event's fields; no
 // floating-point flag changed; C3: at most a microsecond a call. camera_cut_test.exe; exit code = failures.
 
@@ -25,6 +27,7 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -110,14 +113,14 @@ int wmain() {
     bool instant;
     bool running;
     bool stopped;
-    bool jumps;
+    bool told;
     const char* what;
   };
   constexpr auto STATES = std::to_array<State>({
       {true, true, true, false, true, "the first update, instant, still running"},
       {true, true, false, false, true, "the first update, instant, over"},
       {true, false, true, false, false, "the first update of a smooth flight that goes on"},
-      {true, false, false, false, true, "the first update, smooth, over at once"},
+      {true, false, false, false, false, "the first update, smooth, over at once"},
       {false, true, true, false, false, "a later update, instant, still running"},
       {false, true, false, false, false, "a later update, instant, over"},
       {false, false, true, false, false, "a later update of a smooth flight"},
@@ -129,13 +132,17 @@ int wmain() {
   });
   using Rule = bool (*)(bool first, bool instant, bool running, bool stopped);
   constexpr Rule NONE_WHILE_STOPPED = [](bool first, bool instant, bool running, bool stopped) {
-    return !stopped && first && (instant || !running);
+    return !stopped && first && instant;
   };
   constexpr Rule EVERY_INSTANT = [](bool first, bool instant, bool running, bool stopped) {
-    return instant || stopped || (first && !running);
+    return instant || stopped;
   };
+  constexpr Rule SMOOTH_OVER_AT_ONCE = [](bool first, bool instant, bool running, bool stopped) {
+    return stopped ? (!instant || first) : (first && (instant || !running));
+  };
+  constexpr std::array<Rule, 3> CONTROLS = {NONE_WHILE_STOPPED, EVERY_INSTANT, SMOOTH_OVER_AT_ONCE};
   originals[LABEL_CAMERA_CHANGE_ENTRY] = reinterpret_cast<void*>(&FedUpdate);
-  std::array<bool, 2> control_fails = {};
+  std::array<bool, CONTROLS.size()> control_fails = {};
   for (const bool wanted : {false, true}) {
     block.hooks_wanted.store(wanted ? RowBit(ROW_CAMERA_CUT) : ~RowBit(ROW_CAMERA_CUT));
     for (const State& state : STATES) {
@@ -149,17 +156,19 @@ int wmain() {
       cuts_seen.clear();
       fed_answer = state.running;
       const bool answer = hook(change.bytes.data(), 0.016f, 0.02f);
-      const std::string text = std::format("{}: {} ({})", state.what, ((wanted && state.jumps) ? "one event" : "no event"),
+      const std::string text = std::format("{}: {} ({})", state.what, ((wanted && state.told) ? "one event" : "no event"),
                                            (wanted ? "wanted" : "not wanted"));
-      Expect(cuts_seen.size() == ((wanted && state.jumps) ? 1u : 0u) && answer == state.running && calls.updates == 1
+      Expect(cuts_seen.size() == ((wanted && state.told) ? 1u : 0u) && answer == state.running && calls.updates == 1
                  && calls.change == change.bytes.data() && calls.seconds == 0.016f && calls.other == 0.02f
                  && change.bytes == before.bytes,
              text.c_str());
-      control_fails[0] = control_fails[0] || NONE_WHILE_STOPPED(state.first, state.instant, state.running, state.stopped) != state.jumps;
-      control_fails[1] = control_fails[1] || EVERY_INSTANT(state.first, state.instant, state.running, state.stopped) != state.jumps;
+      for (size_t control = 0; control < CONTROLS.size(); ++control) {
+        control_fails[control] =
+            control_fails[control] || CONTROLS[control](state.first, state.instant, state.running, state.stopped) != state.told;
+      }
     }
   }
-  Expect(control_fails[0] && control_fails[1], "CONTROLS: both wrong rules fail the table");
+  Expect(std::ranges::all_of(control_fails, std::identity{}), "CONTROLS: all three wrong rules fail the table");
 
   // C1a, whole changes: the manager's frames. `stop_at`: the frame before whose update the object is stopped (0: never).
   struct Flight {
@@ -168,22 +177,24 @@ int wmain() {
     float duration;
     uint32_t stop_at;
     std::vector<uint32_t> jumps;  // the frames (from 1) whose view jumps
+    bool told = true;             // false: left to the add-on's limit, no event
   };
   const std::vector<Flight> flights = {
       {"instant, over at once", 0, 0.f, 0, {1}},
       {"instant, half a second", 0, 0.5f, 0, {1}},
       {"smooth, one second", 1, 1.f, 0, {}},
       {"smooth, the other curve, four seconds", 2, 4.f, 0, {}},
-      {"smooth, shorter than one frame", 2, 0.001f, 0, {1}},
+      {"smooth, shorter than one frame", 2, 0.001f, 0, {1}, false},
       {"smooth, stopped at frame 20", 1, 1.f, 20, {20}},
       {"smooth, stopped before its first update", 1, 1.f, 1, {1}},
       {"instant, stopped at frame 10", 0, 0.5f, 10, {1}},
       {"instant, stopped before its first update", 0, 0.5f, 1, {1}},
   };
   originals[LABEL_CAMERA_CHANGE_ENTRY] = reinterpret_cast<void*>(&ModelUpdate);
-  std::array<uint32_t, 2> control_wrong = {};
+  std::array<uint32_t, CONTROLS.size()> control_wrong = {};
   bool missed_stop = false;
   bool marked_twice = false;
+  bool marked_smooth = false;
   uint32_t serial = camera_jumps.load();
   for (const Flight& flight : flights) {
     constexpr float FRAME = 1.f / 60.f;
@@ -194,7 +205,7 @@ int wmain() {
     change.Set(CAMERA_CHANGE_TARGET, 7.f);
     std::vector<uint32_t> events;
     std::vector<uint32_t> jumps;
-    std::array<std::vector<uint32_t>, 2> control_events;
+    std::array<std::vector<uint32_t>, CONTROLS.size()> control_events;
     bool fields_ok = true;
     float view = START;
     bool over = false;
@@ -218,19 +229,26 @@ int wmain() {
         fields_ok = fields_ok && cut.serial == ++serial && cut.thread == GetCurrentThreadId() && cut.target[0] == 7.f
                     && cut.place[0] == change.Get<float>(CAMERA_CHANGE_PLACE);
       }
-      if (NONE_WHILE_STOPPED(first, flight.method == 0, !over, stopped)) control_events[0].push_back(frame);
-      if (EVERY_INSTANT(first, flight.method == 0, !over, stopped)) control_events[1].push_back(frame);
+      for (size_t control = 0; control < CONTROLS.size(); ++control) {
+        if (CONTROLS[control](first, flight.method == 0, !over, stopped)) {
+          control_events[control].push_back(frame);
+        }
+      }
     }
-    const std::string text = std::format("a camera change, {}: an event in each frame that jumps, in no other", flight.what);
-    Expect(over && jumps == flight.jumps && events == flight.jumps && fields_ok, text.c_str());
+    const std::vector<uint32_t> told = (flight.told ? flight.jumps : std::vector<uint32_t>());
+    const std::string text = std::format("a camera change, {}: {}", flight.what,
+                                         (flight.told ? "an event in each frame that jumps, in no other" : "a jump without an event"));
+    Expect(over && jumps == flight.jumps && events == told && fields_ok, text.c_str());
     for (size_t control = 0; control < control_events.size(); ++control) {
-      control_wrong[control] += (control_events[control] != flight.jumps) ? 1 : 0;
+      control_wrong[control] += (control_events[control] != told) ? 1 : 0;
     }
     missed_stop = missed_stop || (flight.stop_at == 20 && control_events[0].empty());
     marked_twice = marked_twice || (flight.method == 0 && control_events[1].size() > 1);
+    marked_smooth = marked_smooth || (!flight.told && !control_events[2].empty());
   }
   Expect(control_wrong[0] > 0 && missed_stop, "CONTROL: no event while stopped misses the stopped flight");
   Expect(control_wrong[1] > 0 && marked_twice, "CONTROL: an event on every instant update marks a jump more than once");
+  Expect(control_wrong[2] > 0 && marked_smooth, "CONTROL: an event when the first step ends a smooth change marks it");
 
   // An add-on built before camera_cut (its Callbacks end at soldier_moves), and none at all.
   {

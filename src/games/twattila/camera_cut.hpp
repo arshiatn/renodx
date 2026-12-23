@@ -16,10 +16,10 @@
 // Camera cuts: a frame whose camera jumped from the last frame's, so the anti-aliasing / upscaler / Ray
 // Reconstruction / frame generation history no longer belongs to it. The games give no cut flag (but Attila 64's battles,
 // by its plugin: NoteEngineCut below), so the cut is told from the two cameras' poses, on the host, before the frame's
-// requests: every vendor wants it set on the first frame after the jump [NV: DLSS Programming Guide 310.9.16 3.13 Scene Transitions; DLSS-RR Integration Guide 3.8; DLSS-FG
-// NVSDK_NGX_DLSSG_Parameter_Reset; Streamline ProgrammingGuide.md:1207-1208 Constants::reset] [REF: FidelityFX SDK
-// 2.4.0 super-resolution-upscaler.md:279-283, frame-interpolation-api.md:346; XeSS-SR developer guide :360-362; XeSS-FG
-// developer guide :883-893]. Plain C++ (no D3D): the add-on's NoteCamera and test/tw_camera_cut both call Test.
+// requests: every vendor wants it set on the first frame after the jump [NV: DLSS Programming Guide 310.9.16 3.13 Scene
+// Transitions; DLSS-RR Integration Guide 3.8; DLSS-FG NVSDK_NGX_DLSSG_Parameter_Reset; Streamline
+// ProgrammingGuide.md:1207-1208 Constants::reset] [REF: FidelityFX SDK 2.4.0 super-resolution-upscaler.md:279-283,
+// frame-interpolation-api.md:346; XeSS-SR developer guide :360-362; XeSS-FG developer guide :883-893]. Plain C++ (no D3D): the add-on's NoteCamera and test/tw_camera_cut both call Test.
 namespace twattila::camera_cut {
 
 // This frame's main view cut from the last frame's: anti_aliasing.hpp's NoteCamera sets it at the frame's first sight of
@@ -113,9 +113,10 @@ struct Measure {
 
 // The engine's own word for a cut (Attila 64's battles: attila64_plugin_link.hpp OnCameraCut), NVIDIA's form: the
 // application says that the frame before has no connection to the current one, on that very frame [NV: Streamline
-// ProgrammingGuide.md:1207-1208; DLSS Programming Guide 310.9.16 3.13; a limit is RTX Remix's form for a game that says
-// nothing, rtx_camera.cpp:126-128]. It comes from the game's code on the thread that draws, before the frame's draw
-// calls, in a callback that may take no lock.
+// ProgrammingGuide.md:1207-1208; DLSS Programming Guide 310.9.16 3.13]. The word holds for the frame whose number it
+// carries alone, and it stands beside the limit, either one is a cut [NV: RTX Remix a437ee8c rtx_camera.cpp:117-128
+// invalidateViewHistory, isViewHistoryInvalidated]. It comes from the game's code on the thread that draws, before
+// the frame's draw calls, in a callback that may take no lock.
 // This frame's number for that callback: anti_aliasing.hpp's Update stores its own (the low 32 bits) where it raises it.
 inline std::atomic<uint32_t> frame_number = 0;
 // The newest word not taken yet, in one value: its frame's number (high half) and its thread's id (low half, never 0);
@@ -130,7 +131,10 @@ enum class EngineCut : uint8_t {
   OTHER_FRAME = 3,   // told in another frame: not used
   OTHER_THREAD = 4,  // told on another thread than the one that draws: not used
 };
-// The most a camera that stands where it was differs from the last drawn one (metres, degrees).
+// The most a camera that stands where it was differs from the last drawn one (metres, degrees): then the two frames
+// are connected, and the flag's own meaning is no [NV: Streamline ProgrammingGuide.md:1207-1208]. [OURS: the check and
+// its two numbers; reason: the game raises its word for a new camera at the same view too, and no source gives a
+// number; 0.1 degrees is above float32 rounding, at most 0.03 for a view rebuilt from its place and target]
 constexpr float STILL_MOVE = 0.01f;
 constexpr float STILL_TURN_DEGREES = 0.1f;
 

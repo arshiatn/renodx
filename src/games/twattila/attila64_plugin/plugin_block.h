@@ -135,7 +135,7 @@ enum Row : uint32_t {
   // queue, before the drawing's (step_pieces.hpp). One patch site, restart-only; the same battle results.
   ROW_STEP_PIECES_FIRST,
   // Camera cut: an entry hook at the update of the battle camera's change from one camera to another; while wanted, each
-  // update that jumps instead of moving on goes to the add-on's camera_cut, in the frame that draws the jump (hooks.hpp
+  // jump of an instant or a stopped change goes to the add-on's camera_cut, in the frame that draws it (hooks.hpp
   // CameraChangeEntry). Data, no player row; its install key is off by default (ROWS_OFF_BY_DEFAULT).
   ROW_CAMERA_CUT,
   ROW_COUNT
@@ -495,7 +495,7 @@ inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // on by default only after E-ID0's ID-1 and ID-2 pass (d_r1942_1216 10.1), so a player's game keeps no hook of it
 // until then [OURS: the hooks stay out, not only unwanted, until a run has shown them; reason: new hooks on the
 // game's light submits, seen in no run yet (A5.12, A5.15)]. ROW_SOLDIER_ID the same, until a run's log has proven
-// its facts (d_motion.md 8, T-ID). ROW_CAMERA_CUT the same, until a run has shown each of the game's instant camera
+// its facts (d_motion.md 8, T-ID). ROW_CAMERA_CUT the same, until a run has shown each jump of the game's camera
 // changes on the very frame that jumps and none on its smooth ones (d_v16_eye_1220 9, C1b).
 inline constexpr uint32_t ROWS_OFF_BY_DEFAULT =
     RowBit(ROW_LIGHT_ID) | RowBit(ROW_SOLDIER_ID) | RowBit(ROW_CAMERA_CUT);
