@@ -1741,6 +1741,7 @@
 - [x] 12-23 11:2x: R-854: smoke_rays_1223b eeaf848ee: exact product, sieges +0.06 to 0.08 ms, all in smoke 5.7 -> 23 ms (sun); merges only with fog_smoke_map and the lower step that reads NVIDIA's map; default = ATN's word Owner: coord.
 - [x] 12-23 12:1x: R-2412: rt_di_shade_pair_omm is built (433e71ddc) but no host reads it: connect it or take it out; tw_rt_omm_queries stays red on that one line until then; R-854: reader: YES WITH CHANGES (four patches, all yes); SMOKE2 puts them in with fog_smoke_map; Quality Low reads NVIDIA's map Owner: coord.
 - [x] 12-23 12:1x: R-2826: landed in join_1220 d0b6199d5 (surface normal + direction of the bounce); open: Full rate .944 below its bar .96, see R-2877 Owner: coord.
+- [x] 12-23 12:1x: R-2849: K2: two GPU error events (nvlddmkm 153) at 10:32 on 12-23 while its scene 'captures past a row of groups' ran: cause + cure + failing test before the merge Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
