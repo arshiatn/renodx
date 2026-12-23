@@ -1839,6 +1839,7 @@
 - [x] 12-23 16:3x: R-2858: built as ruled (398bafedd): the real ray length at every roughness, NVIDIA's own value for a miss; one reader left, then merge Owner: coord.
 - [x] 12-23 16:5x: R-870: RTX Remix's rule for backs of walls opens none of the 15 window pixels and leaks sky into city walls: parked; today's form is NVIDIA's samples' own Owner: coord.
 - [x] 12-23 17:2x: R-2877: built (ocf_a_1223c): direction 2.2 degrees off, length 1.000; the test room gets .969 of the light (before .944); reader next; R-2884: built: two things whose old keys were equal are both in the ray scene now; +4 MB; reader next; R-2886: built: learned sunlight 50.0 / 29.6 / 17.2 (before 13.8 / 12.8 / 10.6), every hit finds its own pixel; reader next; R-2887: built: mean base colour learned in unified too; reader next; R-2898: built: NRD's bounce reaches the picture untouched at Full; reader next; R-2899: built: every block that holds sky and a surface gives the surface's light; reader next; R-2520: ATN 12-23: last frame's scene may be given back when the card runs short, the game comes first (K1 commit 2); R-2545: all of the last reader's patches are in, tests pass (db380352b); lands after the unified row Owner: coord.
+- [x] 12-23 17:3x: R-2869: smoke_cures_1223b 382437db6 done, one reader runs, timing in the quiet window Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
