@@ -19,8 +19,8 @@
 // where no direct light brings it (PT_SKY_FIRST). Its pieces are the helper's shared functions (rt_path.hlsli: TRACE_SURFACE,
 // HitAlbedo, SurfaceTransmittance, SunLit, SunReaches, PickTorchLight, PickLocalLight, LightReaches, EscapedSky).
 // Still ours, each with its end:
-//  - [OURS] 30 the primary's segment runs from its surface point (RAB_PathTrace below), until R-2381; not with PT_BODY_POINTS=3,
-//    where it runs from its rays' start, NVIDIA's (PT_LEAVING_PLACE);
+//  - [OURS] 30 the primary's segment runs from its surface point (RAB_PathTrace below), until R-2381;
+//    with PT_BODY_POINTS=3 it runs from its rays' start, NVIDIA's (PT_LEAVING_PLACE);
 //  - [OURS] 35 the primary's base colour is at least 0.04 a channel (rt_pt_common.hlsli PtBaseColour);
 //  - [OURS] 37 its specular F0 is 0, and every lobe is a cosine lobe, until step P-1 (the add-on's F0: R-1945);
 //  - [OURS] 23 a path's surface has the base colour learned from the screen (HitAlbedo), until R-2386's textures;
@@ -198,9 +198,10 @@ bool RAB_IsSurfaceValid(RAB_Surface surface) { return surface.view_depth > 0.f; 
 // Where a path leaves `surface` from, for the library's geometry: with -D PT_BODY_POINTS=3 a primary surface's is its rays' own start, in
 // the new path and in every move of one, NVIDIA's form (RTXPT 1.9.0 Rtxpt/RTXDI/RtxdiApplicationBridge.hlsli:298-304
 // RAB_GetSurfaceWorldPos = ComputeNewRayOrigin(); Falcor@759aad0:Source/Modules/ReSTIRPathTracing/PathTracer.slang:271, :573 and
-// Shift.slang:266 dstPrimarySd.posW = computeRayOrigin()). From the surface point ([OURS] 30, the other builds) a path counts with a
-// density its ray did not have, off by about the start's height over the distance. That cancels while neither end moves; the foot of a
-// box that walks away from the ground it sees lost 7 % of its light, with every point joined 13 %.
+// Shift.slang:266 dstPrimarySd.posW = computeRayOrigin()). From the surface point (the other builds: `[OURS]` 30) a path counts with a
+// density its ray did not have, off by about the start's height over the distance. That cancels while neither end moves. With every point
+// joined, a box that walks away from the ground it sees lost 2.6 % of its light, a third of it at its foot, and the ground behind it
+// gained 24 %; from the start 0.5 +- 0.5 % and 1.6 +- 1.8 % (test\tw_rt_pt_reuse body_last_why).
 #if PT_BODY_POINTS == 3 && !defined(CONTROL_SURFACE_PLACE)
 #define PT_LEAVING_PLACE(surface) (RAB_IsSurfaceValid(surface) ? (surface).origin : (surface).position)
 #else
