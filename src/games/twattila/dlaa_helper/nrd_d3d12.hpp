@@ -292,6 +292,9 @@ class Nrd12 {
     return true;
   }
 
+  // The index the next Run hands NRD: whose pixels a checkerboard's frame traces goes by it.
+  uint32_t FrameIndex() const { return frame_index_; }
+
   // NrdFramesSinceReset, for the settings of the Run of `frame`.
   uint32_t FramesSinceReset(uint32_t frame, bool restart) const {
     return NrdFramesSinceReset({.frames = frame_index_, .since_reset = frames_since_reset_, .last_frame = last_frame_}, frame, restart);

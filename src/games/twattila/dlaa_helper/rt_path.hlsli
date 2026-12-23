@@ -2552,6 +2552,10 @@ static const int2 HISTORY_TAP_OFFSETS[8] = { int2(-1, -1), int2(1, 1), int2(-1, 
 #endif
 
 void PathTraceTexel(uint2 id) {
+  // Every second pixel: the threads lie as the reservoirs, half as wide [NV: ReservoirAddressing.hlsli:24-32]; the raw light and its hit
+  // distance stay there, at (x >> 1, y), as NRD's checkerboard wants them [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:403-416].
+  const uint2 packed_id = id;
+  if (bounce_field != 0u) id.x = (id.x << 1) + ((id.y + bounce_field) & 1u);
   if (id.x >= bounce_width || id.y >= bounce_height) return;
 #if defined(PATH_PROBE) && defined(UNIFIED_PT)
   probe_running = (probe_mode & 0xFFu) == PROBE_FURNACE_MODE;  // the mode furnace: its paths are the furnace's
@@ -2570,8 +2574,12 @@ void PathTraceTexel(uint2 id) {
   const bool sky_kept = (path_flags & (PATH_AMBIENT | PATH_SUN_LIGHT)) == (PATH_AMBIENT | PATH_SUN_LIGHT);
   const uint sky_set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u;
   Reservoir reservoir = (Reservoir)0;
+  if (sky_kept && bounce_field != 0u) {  // its pair's other pixel: no light, a surface's mark kept (as RTXPT's untraced ones, this pixel's sky x 2)
+    const uint2 other = uint2(id.x ^ 1u, id.y);
+    if (other.x < bounce_width) own_sky[sky_set][other] = float4(0.f, 0.f, 0.f, (positions[other].w > 0.f) ? 1.f : 0.f);
+  }
   if (position.w <= 0.f) {
-    bounce[id] = 0.f;
+    bounce[packed_id] = 0.f;
     if (reuse) StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, 0.f);
     if (sky_kept) own_sky[sky_set][id] = 0.f;
     return;
@@ -2776,23 +2784,23 @@ void PathTraceTexel(uint2 id) {
 #endif
 #endif
 #undef REBLUR_PATH_HIT
-  if (sky_kept) own_sky[sky_set][id] = float4(sky / samples * subsample_scale, 1.f);
+  if (sky_kept) own_sky[sky_set][id] = float4(sky / samples * subsample_scale * ((bounce_field != 0u) ? 2.f : 1.f), 1.f);
   // REBLUR's hit distance: this texel's own rays' mean, with ReSTIR GI too (X23), not the reservoir's chosen sample's (a
   // pick by the target, which src: NRD README.md:523 says "cannot be simply passed"). CONTROL_NRD_CHOSEN_HIT: today's (the
   // reuse writes the chosen sample's, ReuseTexel).
 #if defined(CONTROL_NRD_CHOSEN_HIT)
-  if (!reuse && (path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = hit_sum / samples;
+  if (!reuse && (path_flags & PATH_NRD) != 0u) nrd_hit_distance[packed_id] = hit_sum / samples;
 #else
-  if ((path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = hit_sum / samples;
+  if ((path_flags & PATH_NRD) != 0u) nrd_hit_distance[packed_id] = hit_sum / samples;
 #endif
 #if defined(NRD_HIT_CLAMP)
   if ((path_flags & PATH_NRD) != 0u) nrd_direction[id] = float4(direction_sum / samples, 0.f);
 #endif
   if (!reuse) {
 #if defined(NRD_HIT_TRACE)
-    bounce[id] = float4(arriving / samples * subsample_scale, hit_sum / samples);
+    bounce[packed_id] = float4(arriving / samples * subsample_scale, hit_sum / samples);
 #else
-    bounce[id] = float4(arriving / samples * subsample_scale, distance(position.xyz, Camera()));
+    bounce[packed_id] = float4(arriving / samples * subsample_scale, distance(position.xyz, Camera()));
 #endif
     return;
   }

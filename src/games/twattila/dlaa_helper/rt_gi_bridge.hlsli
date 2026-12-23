@@ -233,10 +233,14 @@ RTXDI_ReservoirBufferParameters GiReservoirParameters() {
   return parameters;
 }
 
+// The pixel of a reservoir's place, half as wide with a field [NV: RTXDI FullSample GI/TemporalResampling.hlsl:36-42].
+uint2 GiPixel(uint2 reservoir_position) { return RTXDI_ReservoirPosToPixelPos(reservoir_position, bounce_field); }
+
 RTXDI_RuntimeParameters GiRuntimeParameters() {
   RTXDI_RuntimeParameters parameters = (RTXDI_RuntimeParameters)0;
   parameters.neighborOffsetMask = gi_roles >> 16;
   parameters.frameIndex = frame;
+  parameters.activeCheckerboardField = bounce_field;
   return parameters;
 }
 

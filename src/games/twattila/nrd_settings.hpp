@@ -83,8 +83,10 @@ static constexpr float NRD_STRAND_METRES = 80e-6f;
 // REBLUR's for the Light Bounce and the reflections (main :547-556, :1771-1789). `units_per_metre`: the campaign's world unit
 // is 25 m [NV: NRDSettings.h "if "unit" is not "meter", all default values must be converted"]; must equal the front's
 // parameters (rt_scene.hlsli ReblurHitDistanceParameters). `quarter`: one pixel of four, or fewer, is traced. `seconds`: the
-// history's length. `lobe_factor`: NRD_RESOLVED_LOBE_FACTOR for an SH signal that is resolved, else 1.
-inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_reset, float units_per_metre, bool quarter, float seconds, float lobe_factor) {
+// history's length. `lobe_factor`: NRD_RESOLVED_LOBE_FACTOR for an SH signal that is resolved, else 1. `checkerboard`: BLACK with
+// RTXDI's Black field from the same counter [NV: RTXDI FullSample SceneRenderer.cpp:1499-1511; NRD-Sample's own is off, main :549].
+inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_reset, float units_per_metre, bool quarter, float seconds, float lobe_factor,
+                                               nrd::CheckerboardMode checkerboard = nrd::CheckerboardMode::OFF) {
   const uint32_t frames = std::min({std::max(nrd::GetMaxAccumulatedFrameNum(seconds, fps), 1u), frames_since_reset, NRD_MAX_FRAMES});
   return {
       .hitDistanceParameters = {.A = NRD_HIT_DISTANCE_METRES * units_per_metre},
@@ -100,6 +102,7 @@ inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_
       // leaves, whose depth test is the wide one.
       .minMaterialForDiffuse = 0.f,
       .minMaterialForSpecular = NRD_STRAND_MATERIAL,
+      .checkerboardMode = checkerboard,
   };
 }
 

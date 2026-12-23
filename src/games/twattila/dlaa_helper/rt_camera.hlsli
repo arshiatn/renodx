@@ -46,7 +46,10 @@ cbuffer Paths : register(b3) {
   float neeat_firefly_training;
   uint paths_free_60;  // a free word of the shared layout
   uint probe_mode;  // RENODX_TW_PATH_PROBE (tests): rt_path.hlsli ProbeTexel's mode, its rays a texel << 8
-  uint2 paths_free_62;
+  // The Light Bounce's paths at every second pixel under NVIDIA's denoiser: RTXDI's checkerboard field, Black's (1 in odd frames, 2 in
+  // even ones of the denoiser's own counter), 0: every pixel [NV: RTXDI-Library ReSTIRDI.cpp:257-271, Checkerboard.hlsli:16-26].
+  uint bounce_field;
+  uint paths_free_63;
   // At 256 (rt_d3d12.hpp PathConstants). Every place this frame's shaders read is `place - eye` [NV: NRD-Sample's
   // camera-relative scene, NRDSample.cpp:3925-3926].
   float4 eye;           // the camera's place this frame (xyz, w 1); 0: the places are from the map's origin

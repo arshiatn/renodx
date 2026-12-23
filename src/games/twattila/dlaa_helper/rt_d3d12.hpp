@@ -7263,6 +7263,7 @@ class RtScene12 {
           noise_seed_,
 #endif
       };
+      uint32_t light_field = 0;  // the checkerboard field this request's paths ran on (PathConstants::bounce_field)
       std::array<uint32_t, 20> bounce = {};
       std::memcpy(bounce.data(), EyeRows(shared.rt_view_projection).data(), sizeof(shared.rt_view_projection));
       bounce[16] = shared.rt_bounce_width;
@@ -7629,8 +7630,21 @@ class RtScene12 {
         const uint32_t lights_asked = ((requested & dlaa_bridge::RT_PATH_LIGHTS_IN_BOUNCE) != 0)
                                           ? (((requested & dlaa_bridge::RT_PATH_LIGHT_RATIO) != 0) ? 3u : std::max(lights_test, 1u))
                                           : lights_test;
-        const RTXDI_ReservoirBufferParameters gi_layout =
-            rtxdi::CalculateReservoirBufferParameters(shared.rt_bounce_width, shared.rt_bounce_height, rtxdi::CheckerboardMode::Off);
+        // Half the paths: every second pixel, the others the next frame, filled in by NVIDIA's denoiser (NRD's checkerboard with ReSTIR GI on
+        // RTXDI's [NV: RTXDI FullSample SceneRenderer.cpp:1499-1511: Black with BLACK]). The field is Black's, of the denoiser's own counter,
+        // so that both mean the same pixels [NV: RTXDI-Library ReSTIRDI.cpp:257-271; NRD REBLUR_Common_SpatialFilter.hlsli:76-83]. Never under Ray
+        // Reconstruction [NV: DLSS-RR Integration Guide 3.5].
+        uint32_t bounce_field = 0;
+#if defined(RENODX_NRD) && defined(RENODX_RECORDER)
+        // RENODX_TW_TEST_NRD_CHECKERBOARD=1 (tests).
+        static const bool checkerboard_test = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_CHECKERBOARD", nullptr, 0) != 0;
+        if (checkerboard_test && path_traced && nrd_signal == &nrd_bounce_ && !rrg_runs && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) == 0
+            && shared.rt_bounce_scale <= 1 && RigidView(EyeRows(shared.rt_view_projection).data())) {
+          bounce_field = ((nrd_signal->denoiser->FrameIndex() & 1u) != 0) ? 1u : 2u;
+        }
+#endif
+        const RTXDI_ReservoirBufferParameters gi_layout = rtxdi::CalculateReservoirBufferParameters(
+            shared.rt_bounce_width, shared.rt_bounce_height, (bounce_field != 0) ? rtxdi::CheckerboardMode::Black : rtxdi::CheckerboardMode::Off);
 #if defined(RENODX_UNIFIED_PT_MODULE)
         // Lamps the game's trace left dark for the bounce this frame, or their shadow ratio: only the reuse gives them.
         const bool lights_need_reuse = light_count != 0 && (lights_asked >= 2u || (lights_asked == 1u && lights_dark_frame_ == frame));
@@ -8362,6 +8376,13 @@ class RtScene12 {
 #else
         constexpr uint32_t gi_off = 0;
 #endif
+        // The reuse before RTXDI's passes, the probe and the test rows know no field.
+        if ((reuse && !gi_rtxdi) || probe_frame || test_rows || reuse_suspects) {
+          bounce_field = 0;
+        }
+        constants.bounce_field = bounce_field;
+        light_field = bounce_field;
+        const uint32_t paths_width = (bounce_field != 0) ? (shared.rt_bounce_width + 1) / 2 : shared.rt_bounce_width;
         if (gi_rtxdi) {
           constants.flags &= ~PATH_SKY_APART;  // the sky's samples are in the reservoirs [REF RTXPT PathTracer.hlsli:256-266]
         }
@@ -8371,7 +8392,7 @@ class RtScene12 {
         // PATH_REFLECT_WHOLE.
         if (path_traced) {
           const bool gi_ambient = (constants.flags & PATH_AMBIENT) != 0;
-          if (gi_rtxdi != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame) || (gi_rtxdi && ((gi_off & 1u) != 0 || gi_ambient != gi_ambient_))) {
+          if (gi_rtxdi != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame) || (gi_rtxdi && ((gi_off & 1u) != 0 || gi_ambient != gi_ambient_ || bounce_field != ((gi_field_ != 0) ? 3 - gi_field_ : 0)))) {
             constants.flags &= ~PATH_REUSE_HISTORY;
           }
           gi_ambient_ = gi_ambient;
@@ -9062,7 +9083,7 @@ class RtScene12 {
         } else if (path_traced && sharc) {
           list->SetPipelineState(path_state);
           set_light_size(shared.rt_light_size);
-          list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
+          list->Dispatch((paths_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
           set_light_size(carried_light_size);
         } else if (path_traced && ser) {
           // One ray a texel: its own build, as the compute paths'.
@@ -9079,14 +9100,14 @@ class RtScene12 {
           const D3D12_DISPATCH_RAYS_DESC rays = {
               .RayGenerationShaderRecord = {.StartAddress = ser_paths->table->GetGPUVirtualAddress() + record,
                                             .SizeInBytes = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES},
-              .Width = shared.rt_bounce_width,
+              .Width = paths_width,
               .Height = shared.rt_bounce_height,
               .Depth = 1,
           };
           list->DispatchRays(&rays);
         } else if (path_traced) {
           list->SetPipelineState(unified_gi ? gi_state(path_state) : path_state);
-          list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
+          list->Dispatch((paths_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (fills_cache) {
           Mark(list, L"bounce");
           list->SetPipelineState(bounce_pipeline);
@@ -9106,7 +9127,9 @@ class RtScene12 {
           // a ray and asks none for the history (RTXDI's remix branch, ResamplingFunctions.slangh:1199-1345, :1405-1660). Both keep the
           // light, this one is the noisier: a sample last frame's pixel could not see can show at up to 11 times its light (R-2614).]
           const RTXDI_GIBiasCorrectionMode bias_correction = (gi_raytraced ? RTXDI_GIBiasCorrectionMode::Raytraced : RTXDI_GIBiasCorrectionMode::Basic);
-          rtxdi::ReSTIRGIContext gi({.RenderWidth = shared.rt_bounce_width, .RenderHeight = shared.rt_bounce_height});
+          rtxdi::ReSTIRGIContext gi({.RenderWidth = shared.rt_bounce_width,
+                                     .RenderHeight = shared.rt_bounce_height,
+                                     .CheckerboardSamplingMode = (bounce_field != 0) ? rtxdi::CheckerboardMode::Black : rtxdi::CheckerboardMode::Off});
           gi.SetFrameIndex(frame);
           gi.SetResamplingMode(rtxdi::ReSTIRGI_ResamplingMode::TemporalAndSpatial);
           gi.SetTemporalResamplingParameters({.depthThreshold = 0.1f,
@@ -9159,10 +9182,11 @@ class RtScene12 {
             list->ResourceBarrier(1, &uav_barrier);
             Mark(list, name);
             list->SetPipelineState(pipeline);
-            list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
+            list->Dispatch((paths_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
           }
           list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(bounce.size()), bounce.data(), 0);
           gi_frame_ = frame;
+          gi_field_ = bounce_field;
         } else if (reuse) {
           list->ResourceBarrier(1, &uav_barrier);
           // The boiling filter on this frame's reservoirs before their reuse (rt_path.hlsli BoilTexel; 8 x 8 groups, RTXDI's).
@@ -9626,8 +9650,9 @@ class RtScene12 {
         // Their inputs (on this list's bindings), then REBLUR (on its own: nothing below needs these).
         list->ResourceBarrier(1, &uav_barrier);
         Mark(list, L"NRD inputs");
-        if (hit_compressed) {
-          list->SetComputeRoot32BitConstant(ROOT_BOUNCE, bounce[19] | 2u, 19);
+        const uint32_t field = (reflections ? 0u : light_field);
+        if (hit_compressed || field != 0) {
+          list->SetComputeRoot32BitConstant(ROOT_BOUNCE, bounce[19] | (hit_compressed ? 2u : 0u) | (field << 2), 19);
         }
         for (const NrdSignal* signal : {nrd_signal, nrd_occlusion}) {
           if (signal == nullptr) continue;
@@ -9645,7 +9670,8 @@ class RtScene12 {
         // (lab, R-2322 Y8, untimed): the reflections' without anti-firefly and with the fast history as long as the whole
         // (NRDSettings.h: ">= maxAccumulatedFrameNum disable fast history").
         nrd::ReblurSettings reblur = NrdRadianceSettings(nrd_signal->denoiser->Fps(nrd_clock_), nrd_signal->denoiser->FramesSinceReset(frame, restart), units_per_metre,
-                                                         !reflections && shared.rt_bounce_scale > 1, NRD_LIGHT_SECONDS, bounce_sh ? NRD_RESOLVED_LOBE_FACTOR : 1.f);
+                                                         !reflections && shared.rt_bounce_scale > 1, NRD_LIGHT_SECONDS, bounce_sh ? NRD_RESOLVED_LOBE_FACTOR : 1.f,
+                                                         (light_field != 0) ? nrd::CheckerboardMode::BLACK : nrd::CheckerboardMode::OFF);
         if (!reflections && !path_traced) {
           // The Light Bounce's Rays step brings light only where a ray's hit is on the screen, a texel in ten: NVIDIA's own
           // switch for light that sparse [NV: NRD 8f54396 NRDSettings.h:338-343 "Diffuse pre-pass can be just disabled"]. A
@@ -10736,7 +10762,8 @@ class RtScene12 {
     float neeat_firefly_training = 0.f;
     uint32_t free_60 = 0;
     uint32_t probe_mode = 0;  // RENODX_TW_PATH_PROBE: ProbeTexel's kind | rays a texel << 8 | furnace albedo << 16
-    std::array<uint32_t, 2> free_62 = {};
+    uint32_t bounce_field = 0;  // rt_camera.hlsli
+    uint32_t free_63 = 0;
     // SetEye's (rt_camera.hlsli eye).
     std::array<float, 4> eye = {};
     std::array<float, 4> history_step = {};
@@ -10747,7 +10774,7 @@ class RtScene12 {
   };
   static_assert(offsetof(PathConstants, sharc_frames) == 184 && offsetof(PathConstants, sharc_last_camera) == 212
                 && offsetof(PathConstants, neeat_firefly_threshold) == 232 && offsetof(PathConstants, neeat_firefly_training) == 236
-                && offsetof(PathConstants, probe_mode) == 244 && offsetof(PathConstants, eye) == 256 && sizeof(PathConstants) == 352);
+                && offsetof(PathConstants, probe_mode) == 244 && offsetof(PathConstants, eye) == 256 && offsetof(PathConstants, bounce_field) == 248 && sizeof(PathConstants) == 352);
   static constexpr uint64_t PATHS_BYTES = 512;  // its room: a constant buffer's 256-byte multiple
   // What a reference's frozen constants keep of them (their hash is in its key): no reference pass reads the numbers after it.
   static constexpr size_t REFERENCE_PATH_BYTES = offsetof(PathConstants, sharc_frames);
@@ -22357,6 +22384,7 @@ class RtScene12 {
   uint32_t gi_logged_ = 0;                  // how it ran at the last log line (GI_MODES)
   uint32_t gi_used_ = 0;
   uint32_t gi_frame_ = UINT32_MAX;
+  uint32_t gi_field_ = 0;  // its checkerboard field, 0: every pixel
   // ReSTIR PT's (R-1865; EnsurePt), all at the render size: NVIDIA's reservoirs (three slices), the neighbour choice of its Ultra
   // preset, the neighbour offsets, the sample ids and duplication maps (Ray Reconstruction's), the last frame's G-buffer.
   ComPtr<ID3D12Resource> pt_reservoirs_;

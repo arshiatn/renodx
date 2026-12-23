@@ -128,7 +128,7 @@ $mutants = @(
   @('occlusion.hitDistanceParameters.C', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.hitDistanceParameters.C = 1.f;'),
   @('radiance.enableAntiFirefly', '.fastHistoryClampingSigmaScale = 1.5f,', '.fastHistoryClampingSigmaScale = 1.5f, .enableAntiFirefly = false,'),
   @('occlusion.enableAntiFirefly', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.enableAntiFirefly = false;'),
-  @('radiance.checkerboardMode', '.fastHistoryClampingSigmaScale = 1.5f,', '.fastHistoryClampingSigmaScale = 1.5f, .checkerboardMode = nrd::CheckerboardMode::WHITE,'),
+  @('radiance.checkerboardMode', '.checkerboardMode = checkerboard,', '.checkerboardMode = nrd::CheckerboardMode::WHITE,'),
   @('occlusion.checkerboardMode', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.checkerboardMode = nrd::CheckerboardMode::WHITE;'),
   @('radiance.hitDistanceReconstructionMode', '.fastHistoryClampingSigmaScale = 1.5f,', '.fastHistoryClampingSigmaScale = 1.5f, .hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3,'),
   @('occlusion.hitDistanceReconstructionMode', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;'),
@@ -160,7 +160,7 @@ $mutants = @(
   @('radiance.antilagSettings.luminanceSigmaScale', 'quarter ? NRD_QUARTER_SIGMA_SCALE : nrd::ReblurAntilagSettings{}.luminanceSigmaScale', 'NRD_QUARTER_SIGMA_SCALE'),
   @('radiance.antilagSettings.luminanceSigmaScale', 'NRD_QUARTER_SIGMA_SCALE = 4.f', 'NRD_QUARTER_SIGMA_SCALE = 2.f'),
   @('radiance.minMaterialForDiffuse', "wide one.`n      .minMaterialForDiffuse = 0.f,", "wide one.`n"),  # the library's 4: a soldier passes as grass
-  @('radiance.minMaterialForSpecular', ".minMaterialForSpecular = NRD_STRAND_MATERIAL,`n  };", ".minMaterialForSpecular = 1.f,`n  };"),
+  @('radiance.minMaterialForSpecular', ".minMaterialForSpecular = NRD_STRAND_MATERIAL,`n      .checkerboardMode", ".minMaterialForSpecular = 1.f,`n      .checkerboardMode"),
   @('radiance.fireflySuppressorMinRelativeScale', "wide one.`n", "wide one.`n      .fireflySuppressorMinRelativeScale = 3.f,`n"),
   @('radiance.hitDistanceParameters.A', "NRD_HIT_DISTANCE_METRES * units_per_metre},`n      .antilagSettings", "NRD_HIT_DISTANCE_METRES},`n      .antilagSettings"),
   @('common.motionVectorBias', 'common.frameIndex = frame_index_;', 'common.frameIndex = frame_index_; common.motionVectorBias[0] = 0.01f;'),
