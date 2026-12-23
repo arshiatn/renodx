@@ -145,7 +145,9 @@ $mutantList = @(
   # FSR's masks: the cover kept from the frame before; none out of the particles' layer; the game's blend not put back.
   @{ Name = 'M50'; Arguments = 'F'; Kills = 'F2'; Old = '  if (cover.rtv && cover.frame != runtime.frame) {'; New = '  if (cover.rtv && cover.frame == UINT64_MAX) {' },
   @{ Name = 'M51'; Arguments = 'F'; Kills = 'F3'; Old = '  return internal::FrameCover(native);'; New = '  return nullptr;' },
-  @{ Name = 'M52'; Arguments = 'F'; Kills = 'W8'; Old = '    context->OMSetBlendState(put_back.blend.Get(), put_back.blend_factor.data(), put_back.sample_mask);'; New = '    ;' }
+  @{ Name = 'M52'; Arguments = 'F'; Kills = 'W8'; Old = '    context->OMSetBlendState(put_back.blend.Get(), put_back.blend_factor.data(), put_back.sample_mask);'; New = '    ;' },
+  # Wiring: the tone mapper's scale not handed over.
+  @{ Name = 'M53'; Arguments = 'F'; Kills = 'F1'; Old = '            (difference ? exposure.srv.Get() : nullptr)},'; New = '            nullptr},' }
 )
 if ($Only) { $Only = Get-PartNames $Only @(@($mutantList.Name) + 'factor' + 'white') }
 

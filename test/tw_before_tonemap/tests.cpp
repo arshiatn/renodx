@@ -88,7 +88,8 @@
 //     code's defaults 0.8, 1, 0.5) within 1/255 at every pixel, day and night light, 100 and 67 %; 0 where nothing see-through was
 //     drawn (clouds, sun, overlay, ground) and where both pictures are above white; nothing written outside the drawn corner.
 // F2  the particles' cover: three cards one over another leave (1 - a1)(1 - a2)(1 - a3), within 2/255.
-// F3  Particle Resolution Half and Quarter: the cover as Full's within 2/255 (without the edges: but for the layer's texels at a card's rim).
+// F3  Particle Resolution Half and Quarter: the cover as Full's within 2/255 (but for the layer's two texels at a card's rim), from a
+//     camera that sees; and with W6's (its picture has no size: every pixel an edge) at every pixel.
 // F4  the game's picture is byte for byte the one without the masks; what is bound after every draw too (W8).
 // F5  DLSS, Ray Reconstruction, XeSS, TAA, and an FSR that takes no masks: no cover, none written, no hook runs (Ray Reconstruction's
 //     own copy apart).
@@ -793,6 +794,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
 
     enum class Hook : uint8_t { NONE, FOG, AGAIN, PARTICLES };
     bool hooks_quiet = true;  // no hook asked for a callback since it was set
+    ID3D11Buffer* particle_camera = camera.Get();
     const auto draw = [&](Hook hook, const Quad& quad, ID3D11RenderTargetView* target, ID3D11DepthStencilView* depth_view,
                           ID3D11BlendState* blend, ID3D11DepthStencilState* tested, bool indexed = false) {
       context->UpdateSubresource(quad_buffer.Get(), 0, nullptr, &quad, 0, 0);
@@ -801,7 +803,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       context->IASetIndexBuffer(indices.Get(), DXGI_FORMAT_R16_UINT, 0);
       context->VSSetShader(vertex.Get(), nullptr, 0);
       context->PSSetShader((hook == Hook::PARTICLES ? particle_pixel : pixel).Get(), nullptr, 0);
-      context->VSSetConstantBuffers(0, 1, camera.GetAddressOf());
+      context->VSSetConstantBuffers(0, 1, (hook == Hook::PARTICLES ? &particle_camera : camera.GetAddressOf()));
       context->VSSetConstantBuffers(1, 1, quad_buffer.GetAddressOf());
       context->PSSetConstantBuffers(1, 1, quad_buffer.GetAddressOf());
       context->OMSetRenderTargets(1, &target, depth_view);
@@ -1038,7 +1040,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
                                                   std::tuple{"night, 100 %", fsr, 0.02f}}) {
         // The white square's sky: its light x 1.5 and more at every pixel is above white there in the day alone.
         settle(settings, wide_scene, {.points = true, .cards = CARDS});
-        constexpr std::array<float, 4> MASK_MARK = {0.5f, 0.5f, 0.5f, 0.5f};
+        constexpr std::array<float, 4> MASK_MARK = {0.2f, 0.2f, 0.2f, 0.2f};  // 51 exactly
         for (const auto& texture : bridge.fsr_masks) {
           if (texture.uav) context->ClearUnorderedAccessViewFloat(texture.uav.Get(), MASK_MARK.data());
         }
@@ -1065,7 +1067,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
           for (UINT x = 0; x < W; ++x) {
             const size_t at = (size_t{y} * W) + x;
             if (x >= runtime.render_width || y >= runtime.render_height) {
-              outside += (composition[at] != composition.back() || reactive[at] != reactive.back() || composition[at] != 128) ? 1 : 0;
+              outside += (composition[at] != composition.back() || reactive[at] != reactive.back() || composition[at] != 51) ? 1 : 0;
               continue;
             }
             std::array<HALF, 4> now = {};
@@ -1114,11 +1116,22 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       // F3, F4: the cover out of the particles' layer; the game's picture.
       {
         std::vector<uint8_t> full;
-        for (const auto& [resolution, edges] : {std::pair{0.f, 0.f}, std::pair{1.f, 0.f}, std::pair{1.f, 1.f}, std::pair{2.f, 0.f}, std::pair{2.f, 1.f}}) {
+        ComPtr<ID3D11Buffer> seeing_camera;
+        device->CreateBuffer(&camera_desc, nullptr, seeing_camera.GetAddressOf());
+        for (const auto& [resolution, edges, sees] : {std::tuple{0.f, 0.f, true}, std::tuple{1.f, 0.f, true}, std::tuple{1.f, 1.f, true}, std::tuple{1.f, 1.f, false},
+                                                      std::tuple{2.f, 0.f, true}, std::tuple{2.f, 1.f, true}, std::tuple{2.f, 1.f, false}}) {
           layer::half_resolution_row = resolution;
           layer::edges_row = edges;
           fsr_inputs = 0;
           settle(fsr_quality, scene, {.points = true, .cards = CARDS});
+          // 1 + 3 x the depth in front of the eye (c17-c20, c29: light_bounce.hlsli's camera).
+          std::array<float, 4 * 36> seeing = {};
+          seeing[17 * 4] = seeing[(18 * 4) + 1] = seeing[(19 * 4) + 3] = seeing[(20 * 4) + 3] = 1.f;
+          seeing[(19 * 4) + 2] = 3.f;
+          const std::array<float, 2> drawn = {float(runtime.render_width), float(runtime.render_height)};
+          std::ranges::copy(std::array{drawn[0], drawn[1], 1.f / drawn[0], 1.f / drawn[1]}, seeing.begin() + (29 * 4));
+          context->UpdateSubresource(seeing_camera.Get(), 0, nullptr, seeing.data(), 0, 0);
+          particle_camera = (sees ? seeing_camera : camera).Get();
           draw_battle(fsr_quality, scene, {.seed = 5, .points = true, .cards = CARDS});
           CHECK("F4", !masks_written());
           const std::vector<uint8_t> plain = Read(scene.texture.Get(), 4);
@@ -1133,7 +1146,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
           }
           CHECK("F3", cover.size() == size_t{W} * H && full.size() == cover.size());
           if (cover.size() != size_t{W} * H || full.size() != cover.size()) continue;
-          const float rim = (edges != 0.f ? 0.f : 4.f * resolution);  // two texels of the layer
+          const float rim = (sees ? 4.f * resolution : 0.f);  // two texels of the layer
           size_t wrong = 0;
           size_t covered = 0;
           for (UINT y = 0; y < runtime.render_height; ++y) {
@@ -1145,9 +1158,10 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
               wrong += (std::abs(int{cover[at]} - int{full[at]}) > 2) ? 1 : 0;
             }
           }
-          std::printf("  F3: Particle Resolution %.0f, edges %.0f: %zu of %zu covered pixels off Full's cover\n", resolution, edges, wrong, covered);
+          std::printf("  F3: Particle Resolution %.0f, edges %.0f%s: %zu of %zu covered pixels off Full's cover\n", resolution, edges, (sees ? "" : ", every pixel an edge"), wrong, covered);
           CHECK("F3", wrong == 0 && covered > 1000);
         }
+        particle_camera = camera.Get();
         layer::half_resolution_row = 0.f;
         layer::edges_row = 1.f;
       }
