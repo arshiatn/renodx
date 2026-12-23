@@ -94,7 +94,7 @@
 // F5  DLSS, Ray Reconstruction, XeSS, TAA, and an FSR that takes no masks: no cover, none written, no hook runs (Ray Reconstruction's
 //     own copy apart).
 // F6  they start without a new set and without a history reset; DLSS Input at After: 1 - the cover left, and half of it.
-// `before_tonemap.exe F` runs these alone; `F factor <shader folder>` and `F white <shader folder>`: the reactive mask at factor 1 and
+// `before_tonemap.exe F` runs these alone (`F cost`: and reports what a frame costs); `F factor <shader folder>` and `F white <shader folder>`: the reactive mask at factor 1 and
 // the pictures not cut at white, both of which F1 must refuse.
 // R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
 // tests.exe: the exit code is the failures' count (0: all passed).
@@ -1215,6 +1215,41 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
         }
         CHECK("F6", wrong == 0 && !runtime.objects.color_before.texture);
         std::printf("  F6: started %d; After: %zu pixels off the cover alone\n", started, wrong);
+      }
+      if (count == 3 && std::string_view(arguments[2]) == "cost") {
+        // A report, no bar: a whole battle's frame on the card with and without the masks (the upscaler is a stand-in), 100 %.
+        const auto median_ms = [&](uint32_t inputs) {
+          fsr_inputs = inputs;
+          settle(fsr, wide_scene, {.points = true, .cards = CARDS});
+          std::array<ComPtr<ID3D11Query>, 3> queries;
+          for (size_t index = 0; index < 3; ++index) {
+            const D3D11_QUERY_DESC query = {.Query = (index == 0 ? D3D11_QUERY_TIMESTAMP_DISJOINT : D3D11_QUERY_TIMESTAMP)};
+            device->CreateQuery(&query, queries[index].GetAddressOf());
+          }
+          std::vector<double> frames;
+          for (uint32_t index = 0; index < 101; ++index) {
+            context->Begin(queries[0].Get());
+            context->End(queries[1].Get());
+            draw_battle(fsr, wide_scene, {.seed = index, .points = true, .cards = CARDS});
+            context->End(queries[2].Get());
+            context->End(queries[0].Get());
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint = {};
+            std::array<UINT64, 2> times = {};
+            while (context->GetData(queries[0].Get(), &disjoint, sizeof(disjoint), 0) == S_FALSE) std::this_thread::yield();
+            for (size_t end = 0; end < 2; ++end) {
+              while (context->GetData(queries[end + 1].Get(), &times[end], sizeof(UINT64), 0) == S_FALSE) std::this_thread::yield();
+            }
+            if (!disjoint.Disjoint) frames.push_back(double(times[1] - times[0]) * 1000. / double(disjoint.Frequency));
+          }
+          if (frames.empty()) return -1.;
+          std::ranges::nth_element(frames, frames.begin() + (frames.size() / 2));
+          return frames[frames.size() / 2];
+        };
+        for (int round = 0; round < 5; ++round) {
+          const double without = median_ms(0);
+          const double with = median_ms(bridge_ns::FSR_INPUT_REACTIVE | bridge_ns::FSR_INPUT_COMPOSITION);
+          std::printf("  REPORT cost at 3840 x 2160: %.4f ms without the masks, %.4f with: %.4f\n", without, with, with - without);
+        }
       }
       layer::cover_source = {};
       fsr_inputs = 0;
