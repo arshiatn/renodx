@@ -335,7 +335,7 @@ class BodyPlays {
     Form today = Anew();
     today.name = "place_today";
     today.module_defines.emplace_back("MUTANT_LAST_PLACE_TODAY");
-    return Tell(walk, 36) && Judged(walk, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5", 4 * STARTS, 2 * STARTS) && Tell(horse, 36)
+    return Tell(walk, 36) && Judged(walk, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5 body=5", 4 * STARTS, 2 * STARTS) && Tell(horse, 36)
            && Judged(horse, Anew(), {36}, "bar=BODY within=5 ahead=5 behind=5", 4 * STARTS, 2 * STARTS) && Judged(horse, today, {36}, "bar=BODY whole=.01 ahead=5 behind=5 expect=FAIL");
   }
   // A frame without last frame's scene is form A, in the other words: M-1 and M-4 beside form A's own plays of the same starts.
@@ -346,8 +346,9 @@ class BodyPlays {
     for (const uint32_t frame : WALL_FRAMES) ran = ran && Tell(wall, frame, 0., -1.);
     return ran && Judged(wall, Bodies(), WALL_FRAMES, "bar=BODY report=1") && Judged(wall, Anew(false), WALL_FRAMES, BESIDE);
   }
-  // What the light on the box itself and behind it is short of or over, apart: no way over frames, every point joined however near, and
-  // the box as it stands.
+  // What the light on the box itself and behind it is short of or over, apart: no way over frames, every point joined however near (where a
+  // path that left the surface point and not its ray's start loses a third of the light at the box's foot: the control), and the box as it
+  // stands.
   bool LastSceneApart() {
     const View walk = Walking("body_walk", WALK);
     const View stands = {.name = "body_stands", .at = [](uint32_t) { return Moment{.camera = Front(), .bodies = {WalkedBox(WALK * 36)}}; }};
@@ -357,7 +358,11 @@ class BodyPlays {
     Form joined = Anew();
     joined.name = "anew_always_joined";
     joined.always_joined = true;
-    return Tell(walk, 36) && Judged(walk, fresh, {36}, "bar=BODY report=1", 4 * STARTS, 2 * STARTS) && Judged(walk, joined, {36}, "bar=BODY report=1", 4 * STARTS, 2 * STARTS)
+    Form surface = joined;
+    surface.name = "surface_place";
+    surface.module_defines.emplace_back("CONTROL_SURFACE_PLACE");
+    return Tell(walk, 36) && Judged(walk, fresh, {36}, "bar=BODY report=1", 4 * STARTS, 2 * STARTS) && Judged(walk, joined, {36}, "bar=BODY whole=.01 body=5", 4 * STARTS, 2 * STARTS)
+           && Judged(walk, surface, {36}, "bar=BODY whole=.01 body=5 expect=FAIL", 4 * STARTS, 2 * STARTS)
            && Tell(stands, 36) && Judged(stands, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5", 4 * STARTS, 2 * STARTS);
   }
   // M-3a, and M-3b on starts of its own.

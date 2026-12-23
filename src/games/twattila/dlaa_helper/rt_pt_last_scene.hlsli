@@ -43,7 +43,7 @@ void PtShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTXDI_PTHy
     }
   } else if (path.rcVertexLength == path.pathLength && !RTXDI_ConnectsToNeeLight(path)) {
     // The sky is the point (HybridShiftTraceRays.slang:301-308, branch 1): read again, EscapedSky's product, no ray.
-    const float3 direction = normalize(EyePlace(path.translatedWorldPosition) - surface.position);
+    const float3 direction = normalize(EyePlace(path.translatedWorldPosition) - PtLeavingPlace(surface));
     path.radiance = SkyLight(PT_SKY_DIRECTION(direction), KeptShade()) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);
   }
 }
@@ -60,11 +60,13 @@ bool PtToLastFrame(inout RTXDI_PTReservoir path) {
   if ((path.body.w & PT_BODY_NEW) != 0u) return false;
   path.body.x = BodyLast(path.body.x);
   if (path.body.x >= BODY_STILL) return false;
+#if !defined(MUTANT_NEW_LIGHT_TODAY)  // tests only: today's number asked of last frame's list
   if (path.light < PT_LIGHT_GONE) {
     const int light = RAB_TranslateLightIndex(path.light, true);
     if (light == -1) return false;
     path.light = (uint)light;
   }
+#endif
   const float area = path.body_area;
   RAB_Surface point_surface;
   if (!PtTakePoint(path, point_surface)) return false;

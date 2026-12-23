@@ -310,6 +310,9 @@ void RTXDI_StorePTReservoir(const RTXDI_PTReservoir reservoir, RTXDI_ReservoirBu
 
 RTXDI_PTReservoir RTXDI_LoadPTReservoir(RTXDI_ReservoirBufferParameters parameters, uint2 pixel, uint slot) {
   RTXDI_PackedPTReservoir packed = RTXDI_LoadPackedPTReservoir(parameters, pixel, slot);
+#if defined(PT_LAST_SCENE_BUILD)
+  PT_NOTE(packed, packed)
+#endif
 #if defined(PT_LAST_NUMBERS)
   // The temporal pass: last frame's paths come with last frame's numbers; of this frame's new ones it asks whether last frame
   // could have made them.

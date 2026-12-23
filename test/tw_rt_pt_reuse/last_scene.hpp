@@ -5,8 +5,9 @@
 
 // Falcor's option for moving scenes in the temporal pass (-D PT_BODY_POINTS=3; rt_pt_last_scene.hlsli), path by path (last_scene.hlsl):
 // T-1, a kept point's light traced anew in a scene that stands still against the light it was stored with; T-2, the kept path's way back
-// worked out in last frame's scene against its stored target, which the pass takes in its place; T-2c, that with an eye that moves and
-// every place told from it. Each with a wrong build that must miss it.
+// worked out in last frame's scene against its stored target, which the pass takes in its place; T-2n, the new path taken to last frame's
+// scene and back, and where it left from; T-2c, those with an eye that moves and every place told from it. Each with a wrong build that
+// must miss it.
 
 #pragma once
 
@@ -19,6 +20,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -28,7 +30,7 @@
 namespace tw_rt_pt {
 
 class LastSceneLight {
-  using Rows = std::array<Row4, 4>;  // a pixel's (last_scene.hlsl)
+  using Rows = std::array<Row4, 6>;  // a pixel's (last_scene.hlsl)
 
  public:
   explicit LastSceneLight(Stage* stage) : stage_(stage) {}
@@ -86,7 +88,7 @@ class LastSceneLight {
 
   // T-2 on the walking box and the marching unit, T-2c.
   bool WayBack() {
-    return Ways("T-2 a walking box", Walk(false), {"", "MUTANT_LAST_PLACE_TODAY", "MUTANT_LIGHT_NUMBER_KEPT"}) && Ways("T-2 a marching unit", Unit(), {""}) && Ways("T-2c an eye that moves", Walk(true), {"", "MUTANT_LAST_STEP_0"});
+    return Ways("T-2 a walking box", Walk(false), {"", "MUTANT_LAST_PLACE_TODAY", "MUTANT_LIGHT_NUMBER_KEPT", "MUTANT_NEW_LIGHT_TODAY", "CONTROL_SURFACE_PLACE"}) && Ways("T-2 a marching unit", Unit(), {""}) && Ways("T-2c an eye that moves", Walk(true), {"", "MUTANT_LAST_STEP_0"});
   }
 
  private:
@@ -174,9 +176,10 @@ class LastSceneLight {
     }
     return stage_->Play(view, form, start, frames, [](uint32_t, Chain*) { return true; }, [&](uint32_t number, Chain*) {
       if (number < JUDGED_FROM) return true;
-      const std::vector<Row4> rows = stage_->Shown()->Rows(size_t{PICTURE_PIXELS} * 4);
+      const std::vector<Row4> rows = stage_->Shown()->Rows(size_t{PICTURE_PIXELS} * std::tuple_size_v<Rows>);
       for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
-        const Rows of = {rows[pixel * 4], rows[(pixel * 4) + 1], rows[(pixel * 4) + 2], rows[(pixel * 4) + 3]};
+        Rows of;
+        std::copy_n(rows.begin() + static_cast<ptrdiff_t>(pixel * of.size()), of.size(), of.begin());
         if (Kept(of).there) seen(number, of);
       }
       return true;
@@ -187,12 +190,25 @@ class LastSceneLight {
     for (const std::string& fault : faults) {
       Tally ways;
       Tally factors;
+      Tally fresh;   // T-2n: this frame's new paths that last frame's scene has too
+      Tally leaves;  // and whether the library's vertex is where their first ray started
+      Tally lamps;   // the frame after the one without last frame's scene: a lamp's light anew is about the stored one
       std::array<uint64_t, FRAMES> off = {};
       // A line a path: frame, age, surfaces past the point, light, the target's share off, what is allowed at age 1, the factors' share
       // off, the receiver's cosine, the point's vertex, whether on the cluster.
       FILE* dump = fault.empty() ? std::fopen(("planes\\" + view.name + "_told.txt").c_str(), "wb") : nullptr;
       const bool ran = Each(view, fault.empty() ? "LAB_KEPT_WAY_TRACED" : fault, 0, FRAMES, [&](uint32_t number, const Rows& rows) {
         const Kept kept(rows);
+        const auto told = static_cast<uint32_t>(rows[4][0]);
+        if ((told & 2u) != 0) {
+          fresh[(rows[4][1] < 0.f) ? "the light is the point" : (rows[4][3] > 2.f) ? "joined further on" : "joined at the first hit"].Add((told & 4u) != 0 && rows[5][0] <= 1e-3f && rows[5][1] <= 1e-3f, std::max(rows[5][0], rows[5][1]));
+        }
+        if ((told & 8u) != 0) {
+          leaves["the point's density"].Add(rows[5][2] <= rows[5][3], rows[5][2]);
+        }
+        if (number == MISSES_LAST + 1 && kept.anew && kept.age > 1 && kept.light == 0) {
+          lamps["a lamp's light"].Add(rows[1][0] <= 0.5f, rows[1][0]);
+        }
         if (!kept.back) return;
         const bool first = kept.age <= 1;
         if (dump != nullptr) {
@@ -213,7 +229,21 @@ class LastSceneLight {
       const auto whole = [](const auto& entry) { return entry.second.count >= 1'000 && entry.second.off * 1'000 <= entry.second.count; };
       std::string by_frame;
       for (uint32_t number = JUDGED_FROM; number < FRAMES; ++number) by_frame += std::format(" {}", off[number]);
-      Check((ways.size() == 3 && std::ranges::all_of(ways, whole)) == fault.empty(), std::format("{} {}: the kept path's way back against its stored target:{}{} off in frames {} up:{}", what, fault, Told(ways), Told(factors), JUDGED_FROM, by_frame));
+      // Each wrong build has to miss the row it is about.
+      const bool of_way = fault != "MUTANT_NEW_LIGHT_TODAY" && fault != "CONTROL_SURFACE_PLACE" && fault != "MUTANT_LIGHT_NUMBER_KEPT";
+      if (of_way) {
+        Check((ways.size() == 3 && std::ranges::all_of(ways, whole)) == fault.empty(), std::format("{} {}: the kept path's way back against its stored target:{}{} off in frames {} up:{}", what, fault, Told(ways), Told(factors), JUDGED_FROM, by_frame));
+      }
+      if (fault.empty() || fault == "MUTANT_NEW_LIGHT_TODAY") {
+        Check((fresh.size() == 3 && std::ranges::all_of(fresh, whole)) == fault.empty(), std::format("{} {}: T-2n, the new path there and back:{}", what, fault, Told(fresh)));
+      }
+      if (fault.empty() || fault == "CONTROL_SURFACE_PLACE") {
+        Check((leaves.size() == 1 && std::ranges::all_of(leaves, whole)) == fault.empty(), std::format("{} {}: a new path counts with the density its ray had:{}", what, fault, Told(leaves)));
+      }
+      if (fault.empty() || fault == "MUTANT_LIGHT_NUMBER_KEPT") {
+        const Count lamp = lamps["a lamp's light"];
+        Check((lamp.count >= 1'000 && lamp.off * 20 <= lamp.count) == fault.empty(), std::format("{} {}: frame {}, the light of the lamp a path ended at, traced anew, within half of the stored for 19 of 20:{}", what, fault, MISSES_LAST + 1, Told(lamps)));
+      }
     }
     return true;
   }
