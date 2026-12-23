@@ -1761,6 +1761,7 @@
 - [x] 12-23 13:0x: R-2411: brightness answered: the hybrid is right, the comparison was void (old recordings end the sky at 6 m); unified loses 6 to 10 % of the bounce on dark walls, NVIDIA's own end value goes in; R-1542: PC restart once right before he leaves: yes; Windows Update paused until 6 January; one Attila start on 12-24 Owner: coord.
 - [x] 12-23 13:0x: R-2879: OLD and F16 stopped, done before; S0 passed Owner: coord.
 - [x] 12-23 13:1x: R-854: ATN 12-23 13:16: NVIDIA's smoke map is the default, exact rays = the highest step; a designer looks for faster exact rays (N/rayf); R-1542: ATN 12-23 13:16: may run overnight without him; plan = night 12-24 to 12-25, a reader checks the night (N/ride_night_read) Owner: coord.
+- [x] 12-23 13:2x: R-2882: lane ARR started; R-892: closed as a processor saving: grass costs 0.35 to 0.8 ms at the highest setting, 0.03 at the game's own Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
