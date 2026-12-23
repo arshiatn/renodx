@@ -265,7 +265,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
                                   .SrcBlendAlpha = D3D11_BLEND_INV_DEST_ALPHA, .DestBlendAlpha = D3D11_BLEND_ONE,
                                   .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALPHA};
   const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = sizeof(GuidesConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-  const D3D11_BUFFER_DESC bounce_desc = {.ByteWidth = 96, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_BUFFER_DESC bounce_desc = {.ByteWidth = 160, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   constexpr uint8_t SWITCH_ON = 255;
   const D3D11_TEXTURE2D_DESC switch_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8_UNORM,
                                             .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
@@ -462,11 +462,11 @@ void OnSunLit(Context& command, const void*) {
       return;
     }
   }
-  // The prepare's and the apply's constants (the buffer's whole 96 bytes: a constant buffer is written whole).
+  // The prepare's and the apply's constants (the buffer's whole 160 bytes: a constant buffer is written whole).
   struct ApplyConstants {
     std::array<uint32_t, 4> sizes;
     std::array<float, 4> settings;
-    std::array<float, 16> padding;
+    std::array<float, 32> padding;
   };
   const std::array<uint32_t, 4> sizes = {bounce_size[0], bounce_size[1], state.render_size[0], state.render_size[1]};
   const ApplyConstants prepare_constants = {.sizes = sizes, .settings = {0.f, static_cast<float>(scale)}, .padding = {}};
@@ -489,11 +489,13 @@ void OnSunLit(Context& command, const void*) {
   {
     struct ResolveConstants {
       std::array<float, 16> previous_view_projection;
+      std::array<float, 16> view_projection;
       std::array<uint32_t, 4> sizes;
       std::array<float, 4> settings;
     };
     const ResolveConstants constants = {
         .previous_view_projection = state.previous_view_projection,
+        .view_projection = state.view_projection,
         .sizes = sizes,
         .settings = {(one_denoiser ? 1.f : BOUNCE_FRAMES), (state.resolved_frame + 1 == frame) ? 1.f : 0.f,
                      static_cast<float>(scale)},

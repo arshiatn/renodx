@@ -1,0 +1,28 @@
+# Which leaf triangles get a micromap (tests.cpp): the helper's shader against the processor's rule. amd64.
+# -OutDir: where the program is built and run. -Step build / run: one half (the build queue's part, the GPU lock's part). Never on WARP.
+param([string]$OutDir = '', [ValidateSet('both', 'build', 'run')][string]$Step = 'both')
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+# Test programs only in the maintainer's excluded folder.
+$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_omm_uvs' }
+New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
+if ($Step -ne 'run') {
+  $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+  Set-Location -LiteralPath $testBuild
+  $ErrorActionPreference = 'Continue'  # clang-cl's warnings are no errors: its exit code alone
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS "$PSScriptRoot\tests.cpp" /Fe:omm_uvs.exe /link d3d12.lib dxgi.lib dxguid.lib 2>&1 | ForEach-Object { "$_" }
+  if ($LASTEXITCODE -ne 0) { throw 'micromap triangles test compile failed' }
+  & (Join-Path $repairRoot 'bin\dxc.exe') -nologo -T cs_6_5 -E main -O3 (Join-Path $repairRoot 'src\games\twattila\dlaa_helper\rt_omm_uvs.cs_6_5.hlsl') -Fo rt_omm_uvs.cso 2>&1 | ForEach-Object { "$_" }
+  if ($LASTEXITCODE -ne 0) { throw 'rt_omm_uvs compile failed' }
+  $ErrorActionPreference = 'Stop'
+  if ($Step -eq 'build') { exit 0 }
+}
+Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+$record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_omm_uvs (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 1 -NeedRamGb 1
+try {
+  & (Join-Path $testBuild 'omm_uvs.exe') (Join-Path $testBuild 'rt_omm_uvs.cso')
+  if ($LASTEXITCODE -ne 0) { throw 'micromap triangles test failed' }
+} finally {
+  Exit-GpuLock -Record $record
+}

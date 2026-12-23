@@ -166,6 +166,9 @@ struct Settings {
   bool water_soft = false;
   // RT_REFLECTIONS_SQUARED_LOBE.
   bool reflection_squared_lobe = false;
+  // The screen-space reflections of this frame read the G-buffer's roughness as it is (ssr_nvidia.hpp): with
+  // reflection_squared_lobe the guides hold that roughness without the rays' reflections too.
+  bool screen_chain = false;
   bool reflection_fog = false;  // RT_REFLECTIONS_FOG (the host writes the fog: rt_leg_fog.hlsli)
   bool reflection_graze = false;  // Grazing-Angle Reflections (Experimental): dlaa_bridge.h RT_REFLECTION_GRAZE
   // The local lights' shadows (bridge v9): of the lights the game's light draws had (AddLocalLight) the last frame's
@@ -214,7 +217,7 @@ struct Settings {
   bool river_real_water = false;
   // Path Tracing SER (Experimental): the paths' and reflections' rays with DXR 1.2's shader execution reordering.
   bool path_ser = false;
-  // SHaRC Radiance Cache (Experimental, with Path Tracing): NVIDIA's SHaRC for what the screen does not know.
+  // SHaRC Radiance Cache (with Path Tracing): NVIDIA's SHaRC for what the screen does not know.
   bool sharc = false;
   // Radiance Cache Depth 3 (Experimental, with SHaRC; bridge RT_RESTIR_SHARC_DEPTH_3): SHaRC's update at propagation depth 3
   // with cache resampling from depth 2, RTXPT 1.9.0's pair [NV: RTXPT Rtxpt\Shaders\Bindings\SharcBindings.hlsli:23-26];
@@ -1589,6 +1592,7 @@ struct Runtime {
   bool water_traced = false;              // the water's from its own depth and normal (the guides and positions again)
   bool water_traced_logged = false;       // water_traced as last logged (with `reflected`)
   bool light_copy_logged = false;
+  bool light_missing_logged = false;
   // Path-Traced Ambient: on once the paths ran PATH_AMBIENT_FRAMES in a row with the game's ambient (the helper learns
   // the scale from its ambient cube to the screen's light meanwhile), the paths' frames so far.
   bool path_ambient_on = false;
@@ -5594,6 +5598,12 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // A set's first frame, before Ray Reconstruction answers, shares none either (nor makes ReSTIR GI's memory for it alone).
   const bool shares = always_shares || dlaa_bridge::bridge.nrd_ask_bounce
                       || SharesSamples(runtime.settings, ReconstructionExpected(runtime.settings), runtime.unified_ask_frame == runtime.frame);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // With nothing shared the paths keep their sky, as NVIDIA's [NV: RTXPT 1.9.0 PathTracer.hlsli:256-266].
+  const bool own_sky_rays = runtime.settings.path_sky_apart && shares;
+#else
+  const bool own_sky_rays = runtime.settings.path_sky_apart;
+#endif
   const dlaa_bridge::BounceRequest request = {
       .frame = static_cast<uint32_t>(runtime.frame),
       .width = runtime.traced_size[0],
@@ -5615,7 +5625,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      // before). ReSTIR GI in RTXDI's passes, the ReSTIR rows' defaults, drops the bit: its reservoirs
                                                      // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli). Nothing shared (ReSTIR PT asked: neither it nor
                                                      // the paths in its place under Ray Reconstruction use that merge): no merge to keep it from.
-                                                     | ((runtime.path_ambient_on && (runtime.settings.path_sky_apart || (shares && runtime.unified_ask_frame != runtime.frame && runtime.settings.reuse_balanced != 2)))
+                                                     | ((runtime.path_ambient_on && (own_sky_rays || (shares && runtime.unified_ask_frame != runtime.frame && runtime.settings.reuse_balanced != 2)))
                                                             ? dlaa_bridge::RT_PATH_SKY_APART : 0u)
                                                      // With the mode chosen also in its frames without Ray Reconstruction (new shared textures, an upscale
                                                      // that does not come): the picture does not change over to the learned light for them.
@@ -6041,6 +6051,10 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         }
       }
     }
+    const bool light_missing = runtime.settings.reflections && light_buffer != nullptr && !light_copied;
+    if (light_missing && !std::exchange(runtime.light_missing_logged, true)) {
+      renodx::utils::log::w("[Total War] Ray-traced reflections: the pass's light could not be copied; the hits read the radiance cache, without path tracing last frame's picture.");
+    }
     const dlaa_bridge::ReflectRequest request = {
         .frame = static_cast<uint32_t>(runtime.frame),
         .width = runtime.traced_size[0],
@@ -6064,7 +6078,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  // frame's picture has its fog in it.
                  | ((runtime.settings.reflection_fog && (light_copied || runtime.bounced_frame == runtime.frame)) ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u),
         .reflection_flags = (runtime.settings.reflection_graze ? dlaa_bridge::RT_REFLECTION_GRAZE : 0u)
-                            | (internal::host.lobe_roughness_guide ? dlaa_bridge::RT_REFLECTION_LOBE_GUIDE : 0u),
+                            | (internal::host.lobe_roughness_guide ? dlaa_bridge::RT_REFLECTION_LOBE_GUIDE : 0u)
+                            | (light_missing ? dlaa_bridge::RT_REFLECTION_LIGHT_MISSING : 0u),
         .samples = runtime.settings.reflection_samples,
         .bounces = runtime.settings.path_tracing ? runtime.settings.path_bounces : 0u,
         .range = runtime.settings.light_bounce_range * internal::RangeScale(),

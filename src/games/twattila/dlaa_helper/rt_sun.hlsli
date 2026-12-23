@@ -234,16 +234,5 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
 // ray where a solid's turned away have none (rt_sun_pixel.hlsli). [Until R-2609 pixels turned away asked solid things alone:
 // seen against the sun a whole field lost the shadows of grass, leaves and smoke, ATN's debug41.]
 bool ShowsGrass(float4 position) {
-  const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
-  const float reach = 2.f * SurfaceOffset(position.w);
-  RayDesc ray;
-  ray.Origin = position.xyz + to_camera * reach;
-  ray.Direction = -to_camera;
-  ray.TMin = 0.f;
-  ray.TMax = 2.f * reach;
-  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, GRASS | GRASS_STILL, ray);
-  // A card there is enough, no alpha test: the pixel passed the game's own.
-  if (query.Proceed()) query.CommitNonOpaqueTriangleHit();
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+  return ShowsCard(position, GRASS | GRASS_STILL);
 }

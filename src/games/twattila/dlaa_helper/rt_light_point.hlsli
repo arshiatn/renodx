@@ -26,10 +26,14 @@ float3 LightPoint(float3 origin, float3 center, float radius, float2 random, boo
   const float center_distance = sqrt(distance_squared);
   const float3 axis = to_center / center_distance;
   const float edge_cosine = sqrt(1.f - radius_squared / distance_squared);
-  // 1 - edge_cosine without the loss of its last digits for a small or far torch.
-  chance = (1.f + edge_cosine) * distance_squared / (6.28318531f * radius_squared);
-  const float cosine = lerp(edge_cosine, 1.f, random.y);
-  const float sine_squared = max(1.f - cosine * cosine, 0.f);
+  // 1 - edge_cosine without the loss of its last digits for a small or far torch, and the point's 1 - cosine from it: a cosine
+  // near 1 has few float steps (0.25 m at 60 m: 145 between axis and edge), some of its points fell outside the sphere's cone.
+  // [NV: Falcor 2 slang/falcor2/utils/math/warp.slang:541-545 takes the sine from 1 - cosine so.]
+  const float edge_share = radius_squared / ((1.f + edge_cosine) * distance_squared);
+  chance = 1.f / (6.28318531f * edge_share);
+  const float share = edge_share * (1.f - random.y);
+  const float cosine = 1.f - share;
+  const float sine_squared = share * (2.f - share);
   // DiskPoint's point of the unit disk at that angle is the direction's part across the axis.
   const float3 direction = axis * cosine + DiskPoint(axis, 1.f, float2(sine_squared, random.x));
   return origin + direction * (center_distance * cosine - sqrt(max(radius_squared - distance_squared * sine_squared, 0.f)));

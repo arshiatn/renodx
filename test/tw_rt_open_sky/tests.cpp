@@ -49,8 +49,10 @@
 // 11. The furnace (R-2322 Y5; PATH_REFLECT_ENVIRONMENT, the game's environment in the rays, 1 sample, both lobes): on the
 //    open ground under a cube of 1 every traced cell's light and every occlusion cell's open share is 1; under a two-tone
 //    cube (+y 2, the rest 1) the light is the lobe's weighted mean of the cube (G2 / G1 over the whole cap's draws, a grid);
-//    with REBLUR's occlusion (PATH_NRD) the open share is the draws' mean normalized hit distance, a draw below the horizon
-//    0: the bounded cap's share above, and its input's hit distance (nrd_reflection .w) -1 exactly at the untraced cells,
+//    with REBLUR's occlusion (PATH_NRD and the trace flags' NRD_AMBIENT) the open share is the draws' mean of t / (t + the
+//    range), a miss 1, a draw below the horizon 0: over the open ground the bounded cap's share above, under the roof (range
+//    10 m) the same draws' integral [NV: NRD 8f54396 NRD.hlsli:800-805]; without NRD_AMBIENT the rays are AMD's and end at the
+//    range (min(t, range) / range), which must fail there; and its input's hit distance (nrd_reflection .w) -1 exactly at the untraced cells,
 //    >= 0 at the traced (R-2322 Y14's mark); under a roof of light 1 (every ray meets it, R-2322 Y16) the traced cells'
 //    light 1, the rest's open share 0. CONTROLs, built here: MUTANT_REFLECT_NO_MEAN_WEIGHT (not over the lobe's mean
 //    weight) fails the cube of 1 and the roof, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the
@@ -649,7 +651,8 @@ int main(int argc, char** argv) {
   };
   // A lobe's draws as rt_path.hlsli GgxVisibleNormal makes them (Dupuy and Benyoub's spherical cap; `bounded`: its bottom
   // raised to RTXPT's k x the top's height, Microfacet.hlsli:185-207), on a midpoint grid of its two numbers, reflected:
-  // {the share below the horizon, the mean of `light`(direction) over the draws above it weighed by G2 / G1}.
+  // {the share below the horizon, the mean of `light`(direction) over the draws above it weighed by G2 / G1, its plain mean
+  // over all draws, one below the horizon 0}.
   const auto cap_draws = [](double alpha, double view_cosine, bool bounded, const auto& light) {
     constexpr int GRID = 1024;
     const Vec3 view = {std::sqrt(1.0 - view_cosine * view_cosine), 0.0, view_cosine};
@@ -662,6 +665,7 @@ int main(int argc, char** argv) {
     int64_t below = 0;
     double weights = 0.0;
     double lit = 0.0;
+    double plain = 0.0;
     for (int i = 0; i < GRID; ++i) {
       const double angle = 2.0 * PI * (i + 0.5) / GRID;
       for (int j = 0; j < GRID; ++j) {
@@ -678,9 +682,10 @@ int main(int argc, char** argv) {
         const double weight = (1.0 + lambda(view.z)) / (1.0 + lambda(view.z) + lambda(l.z));
         weights += weight;
         lit += weight * light(l);
+        plain += light(l);
       }
     }
-    return std::array<double, 2>{static_cast<double>(below) / (double{GRID} * GRID), (weights > 0.0) ? lit / weights : 0.0};
+    return std::array<double, 3>{static_cast<double>(below) / (double{GRID} * GRID), (weights > 0.0) ? lit / weights : 0.0, plain / (double{GRID} * GRID)};
   };
 
   // Parts 1 and 2: ReflectPixel. Columns: roughness; rows: n.v. A patch a cell, on the ground (y 0) around the camera's
@@ -1249,21 +1254,35 @@ int main(int argc, char** argv) {
           mirror_mean[y / cell_height].Add(two_tone({-view.x, view.y, -view.z}));
         }
       }
+      // REBLUR's occlusion under the roof, 1 m up: t / (t + the range) of a ray that starts SurfaceOffset over the ground.
+      constexpr double OCCLUSION_RANGE = 10.0;
+      std::array<std::array<double, 7>, 6> roof_share = {};
+      for (size_t column = 0; column < roughnesses.size(); ++column) {
+        if (roughnesses[column] <= 0.75) continue;  // traced
+        for (size_t row = 0; row < view_cosines.size(); ++row) {
+          const double height = 1.0 - (0.0029994224 + (0.001 * CAMERA_HEIGHT / view_cosines[row]));
+          roof_share[column][row] = cap_draws(ReflectAlpha(roughnesses[column], true), view_cosines[row], true,
+                                              [&](const Vec3& l) { return height / (height + (OCCLUSION_RANGE * l.z)); })[2];
+        }
+      }
       struct FurnaceRun {
         bool squared;
         size_t tone;
         Pass* pass;
         const char* control;  // nullptr: the shipped pass, which must hold; else its mutant, which must fail somewhere
         bool nrd;
-        bool roof;  // under the roof of light 1 (R-2322 Y16: the met surfaces' branch): traced cells 1, the rest's open share 0
+        bool roof;  // under the roof of light 1 (R-2322 Y16: the met surfaces' branch): traced cells 1, the rest's open share 0 (`nrd`: roof_share)
+        bool amd = false;  // `nrd` without NRD_AMBIENT
       };
-      const std::array<FurnaceRun, 11> furnace_runs = {{
+      const std::array<FurnaceRun, 13> furnace_runs = {{
           {false, 0, &reflect_whole, nullptr, false, false},
           {true, 0, &reflect_whole, nullptr, false, false},
           {false, 1, &reflect_whole, nullptr, false, false},
           {true, 1, &reflect_whole, nullptr, false, false},
           {true, 0, &reflect_whole, nullptr, true, false},
+          {true, 0, &reflect_whole, nullptr, true, true},
           {true, 1, &reflect_whole, nullptr, false, true},
+          {true, 0, &reflect_whole, "AMD's rays", true, true, true},
           {false, 0, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, false},
           {true, 0, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, false},
           {true, 1, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, true},
@@ -1291,13 +1310,15 @@ int main(int argc, char** argv) {
         bind_pass(furnace.pass, bound);
         set_uint(furnace.pass, "Settings", "width", WIDTH);
         set_uint(furnace.pass, "Settings", "height", HEIGHT);
+        constexpr uint32_t NRD_AMBIENT = 8388608u;  // rt_scene.hlsli
+        set_uint(furnace.pass, "Settings", "flags", (furnace.nrd && !furnace.amd) ? NRD_AMBIENT : 0u);
         set_uint(furnace.pass, "Paths", "path_flags",
                  PATH_GUIDES | PATH_REFLECTIONS | PATH_SPECULAR_OCCLUSION | PATH_RAW | PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT
                      | (furnace.squared ? PATH_SQUARED_LOBE : 0u) | (furnace.nrd ? PATH_NRD : 0u) | (furnace.roof ? PATH_HISTORY_VALID : 0u));
         set_uint(furnace.pass, "Paths", "path_samples", 1);
         set_float(furnace.pass, "Paths", "bounce_range", 10.f);
         // Under the roof every ray above the horizon meets it (1 m up, within 1e4 m down to n.l 1e-4).
-        set_float(furnace.pass, "Paths", "reflection_range", furnace.roof ? 1.0e4f : 10.f);
+        set_float(furnace.pass, "Paths", "reflection_range", (furnace.roof && !furnace.nrd) ? 1.0e4f : static_cast<float>(OCCLUSION_RANGE));
         if (furnace.roof) set_constant(furnace.pass, "Paths", "previous_view_projection", to_centre.data(), sizeof(to_centre));
         // Traced cells (roughness <= 0.75): the light; the rest: the open share.
         std::array<std::array<Stats, 7>, 6> cells = {};
@@ -1338,10 +1359,10 @@ int main(int argc, char** argv) {
           if (furnace.nrd && traced) continue;  // REBLUR's occlusion: where the rays are not traced
           for (size_t row = 0; row < view_cosines.size(); ++row) {
             double expected = 1.0;
-            if (furnace.roof) {
+            if (furnace.nrd) {
+              expected = furnace.roof ? roof_share[column][row] : (1.0 - below[1][column][row]);  // NVIDIA's: a draw below the horizon 0
+            } else if (furnace.roof) {
               expected = traced ? 1.0 : 0.0;
-            } else if (furnace.nrd) {
-              expected = 1.0 - below[1][column][row];  // NVIDIA's: a draw below the horizon 0
             } else if (furnace.tone == 1 && traced) {
               expected = (roughnesses[column] < 0.05) ? mirror_mean[row].Mean() : lobe_mean[furnace.squared ? 1 : 0][column][row];
             }
@@ -2506,15 +2527,15 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_start_place.hlsli", "ray.TMax = 2.f * dot(position.xyz - corners[0], normal) / max(dot(to_camera, normal), 1.e-4f);", 1},
                                            {"dlaa_helper\\rt_trace.cs_6_5.hlsl", "StartPast(RayOrigin(start_place, depth_normal,", 1},
                                            {"dlaa_helper\\rt_ao_half.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
-                                           {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "RayOrigin(StartPlace(position), normal,", 1},
+                                           {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "BounceOrigin(StartPlace(position), normal,", 1},
                                            {"dlaa_helper\\rt_lights_pixel.hlsli", "StartPast(RayOrigin(start_place, normal, planar), start_place);", 1},
                                            {"dlaa_helper\\rt_di_initial.hlsl", "if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));", 1},
                                            {"dlaa_helper\\rt_di_initial.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_lights_pixel.hlsli", "if (OnTracedGround(start_place)) di_start += normal * (length(light_origin - position.xyz) * (1.f / 1024.f));", 1},
                                            {"dlaa_helper\\rt_neeat_first.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_sun_pixel.hlsli", "PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)", 1},
-                                           {"dlaa_helper\\rt_path.hlsli", "RayOrigin(StartPlace(position), normal,", 2},
-                                           {"dlaa_helper\\rt_path.hlsli", "RayOrigin(start_place, normal, PlanarOf(position, normal, neighbours)), start_place);", 1},
+                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(StartPlace(position), normal,", 2},
+                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(start_place, normal, PlanarOf(position, normal, neighbours), view_projection[1], view_projection[3]), start_place);", 1},
                                            {"dlaa_helper\\rt_cache_fill.cs_6_5.hlsl", "StartPlace(position);", 1},
                                            {"dlaa_helper\\rt_rtxdi_pt_bridge.hlsli", "surface.position = start_place.xyz;", 1}}};
     size_t held = 0;

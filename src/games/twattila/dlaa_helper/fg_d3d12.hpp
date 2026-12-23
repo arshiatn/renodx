@@ -310,7 +310,7 @@ class FrameGeneration12 {
     const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
          .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = 4}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = 5}},
     }};
     const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 4,
@@ -554,10 +554,10 @@ class FrameGeneration12 {
       slot.list->SetComputeRootSignature(ui_signature_.Get());
       slot.list->SetPipelineState(ui_pipeline_.Get());
       slot.list->SetComputeRootDescriptorTable(0, ui_heap_->GetGPUDescriptorHandleForHeapStart());
-      // Any difference past rounding is UI, its alpha 1 (fg_ui.cs_6_0.hlsl says why): 2.5 of the swap chain format's steps
-      // (HDR10 10 bits, SDR 8).
+      // A difference past rounding is UI (fg_ui.cs_6_0.hlsl): 2.5 of the swap chain format's steps (HDR10 10 bits, SDR 8).
       const float threshold = 2.5f / (format_ == DXGI_FORMAT_R10G10B10A2_UNORM ? 1023.f : 255.f);
-      const std::array<uint32_t, 4> constants = {width_, height_, std::bit_cast<uint32_t>(threshold), (tinted ? 1u : 0u)};
+      const std::array<uint32_t, 5> constants = {width_, height_, std::bit_cast<uint32_t>(threshold), (tinted ? 1u : 0u),
+                                                 (format_ == DXGI_FORMAT_R10G10B10A2_UNORM && !chain_sdr_ ? 1u : 0u)};
       slot.list->SetComputeRoot32BitConstants(1, static_cast<UINT>(constants.size()), constants.data(), 0);
       slot.list->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
       barriers[0] = transition(ui_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -630,6 +630,7 @@ class FrameGeneration12 {
     const UINT interval = (version_ >= 36 && vsync_supported_ ? std::min(shared->fg_sync_interval, 1u) : 0u);
     const HRESULT presented = (TEST_PRESENT_FAILS ? E_FAIL : PresentChain(interval));
     Marker(sl::PCLMarker::ePresentEnd, token);
+    synced_ = SUCCEEDED(presented) && interval != 0;
     if (SUCCEEDED(presented)) {
       failed_presents_ = 0;
       window_.Show();
@@ -684,8 +685,10 @@ class FrameGeneration12 {
   }
 
   const std::string& Status() const { return status_; }
-  // Shared::fg_presented: the frames it last presented per rendered frame, the most the GPU and driver take.
-  [[nodiscard]] uint32_t Presented() const { return presented_ | (std::min(max_frames_, 255u) << 8); }
+  // Shared::fg_presented: the frames it last presented per rendered frame, the most the GPU and driver take, V-Sync.
+  [[nodiscard]] uint32_t Presented() const {
+    return presented_ | (std::min(max_frames_, 255u) << 8) | (synced_ ? 1u << 16 : 0u);
+  }
   // It gave up on this device or driver (its chain could not be made, ...).
   [[nodiscard]] bool Failed() const { return failed_; }
   // A GPU reset removed its device (the helper starts Streamline again on a new one).
@@ -1219,6 +1222,7 @@ class FrameGeneration12 {
   uint32_t presented_ = 0;  // frames presented per rendered frame at the last status line (0: none generated)
   bool dynamic_supported_ = false;  // Dynamic frame generation (DLSS 4.5, RTX 50)
   bool vsync_supported_ = false;
+  bool synced_ = false;  // the last present went out with V-Sync
   uint64_t presents_ = 0;
 };
 
