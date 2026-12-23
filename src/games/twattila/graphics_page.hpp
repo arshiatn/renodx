@@ -146,7 +146,7 @@ struct Bindings {
   float* ssr_hierarchical = nullptr;  // FidelityFX SSSR's; null: the game's march and the rays only
   // The smoke's shadows without rays (smoke_map.hpp); null: no such rows.
   float* smoke_strength = nullptr;
-  float* smoke_softness = nullptr;
+  float* smoke_quality = nullptr;
   // The game owns its scale (has_scale_rows false) and the addon can write it (`upscaling_mode_found`): Game's, DLAA, the upscalers'
   // modes, Custom; null: no such rows.
   float* upscaling_mode = nullptr;
@@ -1051,15 +1051,15 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = more_no_rays,
       });
       page.Add(new Setting{
-          .key = "SmokeShadowMapSoftness",
-          .binding = b.smoke_softness,
-          .default_value = 2.f,
-          .label = "Smoke Shadow Softness",
+          .key = "SmokeShadowMapQuality",
+          .binding = b.smoke_quality,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Smoke Shadow Quality",
           .section = section,
-          .tooltip = "How soft their shadows are, in metres.",
-          .min = 0.f,
-          .max = 8.f,
-          .format = "%.1f m",
+          .tooltip = "How fine the smoke's shadows are. Low, High and Ultra use 70, 270 and 540 MB of graphics memory.\n"
+                     "Auto: Low with 8 GB or less, else High.",
+          .labels = {"Auto", "Low", "High", "Ultra"},
           .is_visible = [b, more_no_rays] { return more_no_rays() && *b.smoke_strength > 0.f; },
       });
     }

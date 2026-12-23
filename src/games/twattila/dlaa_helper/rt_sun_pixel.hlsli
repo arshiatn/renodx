@@ -10,7 +10,7 @@
 //           `on_disk` (bool), rt_sun.hlsli's declarations;
 //   writes  tint, and visibility or sun_rays, at id.xy; sun_tint;
 //   declares in the includer's scope what rt_trace's ambient rays read, `depth_normal` (float3, the depth's), `exact` and
-//           `planar` (bool), and its own locals (toward_sun, normal, offset, sun_part, edge_on, unselfed, sheets, sheet,
+//           `planar` (bool), `start_place` (float4, StartPlace's), and its own locals (toward_sun, normal, offset, sun_part, edge_on, unselfed, sheets, sheet,
 //           sun_unlit, sun_visibility, blocker_distance, tint_out): a second body in the same scope needs braces around one
 //           of them.
 // Includers: rt_trace (the hybrid) and rt_pt_primary (the unified path tracing mode).
@@ -74,8 +74,9 @@
     }
   }
   const bool planar = Planar(int2(id.xy), position, normal);
+  const float4 start_place = StartPlace(position);
 #if defined(CONTROL_SUN_START_TWO_STEPS) || defined(PT_ORIGIN_DUMP)
-  const float3 origin = StartPast(RayOrigin(position, normal, planar), position);
+  const float3 origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
 #endif
 #if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool turned_to_sun = (unselfed && sheet != NO_SHEET) || dot(normal, toward_sun.xyz) > 0.f;
@@ -139,6 +140,8 @@
     // Without RR the interleaved gradient noise as before. CONTROL_SUN_TURN_GRADIENT: the gradient noise under RR too.
 #if defined(CONTROL_SUN_TURN_GRADIENT)
     const float turn = InterleavedGradientNoise(float2(id.xy) + 37.f);
+#elif defined(WHITE_NOISE_SITES)
+    const float turn = Random(uint4(id.xy, frame, DIM_SUN_DISK + 2048u));
 #else
     const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_SUN_DISK + 2048u))
                                                        : InterleavedGradientNoise(float2(id.xy) + 37.f);
@@ -171,7 +174,7 @@
                                  InterleavedGradientNoise(float2(id.yx) + 9.f + 7.137f * float(frame & 7u) + float(ray) * 29.f))
 #endif
 #define SUN_DISK_WHITE float2(Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u)), Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u + 1u)))
-#if defined(CONTROL_SIGMA_WHITE)
+#if defined(CONTROL_SIGMA_WHITE) || defined(WHITE_NOISE_SITES)  // the second: AMD FSR Ray Regeneration's rays (R-2413)
         const float2 disk = SUN_DISK_WHITE;
 #else
 #if defined(NOISE_SEED_TERM)
@@ -217,7 +220,9 @@
 #if defined(TEST_SUN_START_TRACED)
       const float3 start = PixelSunStart(float4(position.xyz + spot, position.w), depth_normal, toward);  // each spot its own surface
 #else
-      const float3 start = PixelSunStart(position, depth_normal, toward) + spot;
+      // Several rays a pixel on the ground: each spot asks for the traced ground under itself (no offset covers a slope beside it).
+      const float3 start = (rays > 1u && OnTracedGround(start_place)) ? PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)
+                                                              : PixelSunStart(start_place, depth_normal, toward) + spot;
 #endif
       float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
 #endif

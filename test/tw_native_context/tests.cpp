@@ -747,13 +747,14 @@ int main() {
     };
     const auto address = [](const void* pointer) { return uint64_t{reinterpret_cast<uintptr_t>(pointer)}; };
     const uint64_t index_word = (uint64_t{DXGI_FORMAT_R16_UINT} << 32) | INDEX_OFFSET;
-    // v166's: the shader, the arguments, the first vertex buffer, its stride and offset, the index buffer, its format and offset.
+    // v166's: the shader and its key family (none here), the arguments, the first vertex buffer, its stride and offset, the index buffer, its format and offset.
     const auto short_key = [&](uint32_t hash, ID3D11Buffer* first) {
-      return fnv({hash, arguments.index_count, arguments.instance_count, arguments.first_index, static_cast<uint32_t>(arguments.vertex_offset),
-                  arguments.first_instance, address(first), (uint64_t{STRIDES[0]} << 32) | OFFSETS[0], address(indices.Get()), index_word});
+      return fnv({hash, core::SceneShader{}.key_family, arguments.index_count, arguments.instance_count, arguments.first_index,
+                  static_cast<uint32_t>(arguments.vertex_offset), arguments.first_instance, address(first), (uint64_t{STRIDES[0]} << 32) | OFFSETS[0], address(indices.Get()), index_word});
     };
     // v166's: the shader, the arguments (a placed draw's instances 0), VS b1-b4 and their first constants, VS t0-t3, the
-    // identity's vertex buffers with their strides and offsets (a placed draw's slot 0 alone), the index buffer, the mask.
+    // identity's vertex buffers with their strides and offsets (a placed draw's slot 0 alone), the index buffer, the mask's view,
+    // and what its micromaps are made of: its texture, channel and cut-off (none of its own here).
     const auto full_key = [&](uint32_t hash, ID3D11Buffer* first, bool placed, ID3D11ShaderResourceView* mask = nullptr) {
       std::vector<uint64_t> values = {hash, arguments.index_count, placed ? 0u : arguments.instance_count, arguments.first_index,
                                       static_cast<uint32_t>(arguments.vertex_offset), placed ? 0u : arguments.first_instance};
@@ -767,6 +768,11 @@ int main() {
       values.push_back(address(indices.Get()));
       values.push_back(index_word);
       values.push_back(address(mask));
+      if (mask != nullptr) {
+        ComPtr<ID3D11Resource> texture;
+        mask->GetResource(texture.GetAddressOf());
+        values.push_back(core::internal::AtlasKey(texture.Get(), core::SceneShader{}.mask_channel));
+      }
       uint64_t key = 14695981039346656037ull;
       for (const uint64_t value : values) key = (key ^ value) * 1099511628211ull;
       return key;

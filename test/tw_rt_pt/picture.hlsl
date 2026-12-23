@@ -23,6 +23,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   ray.TMin = 0.f;
   ray.TMax = 1.0e4f;
   TRACE_SURFACE(query, ray)
+  picture_rows[first] = -1.f;
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
     picture_positions[pixel] = 0.f;
     picture_normals[pixel] = 0.f;
@@ -35,19 +36,19 @@ void main(uint2 pixel : SV_DispatchThreadID) {
                                                      query.CommittedObjectToWorld3x4(), ray.Direction);
   const float3 position = surface_point.position;
   picture_positions[pixel] = float4(position, distance(position, Camera()));
-  // The place on its object: the picture's objects are moved, never turned.
-  const float3 place = position - mul(query.CommittedObjectToWorld3x4(), float4(0.f, 0.f, 0.f, 1.f));
+  picture_rows[first] = float(query.CommittedInstanceIndex());
+  const float3 place = mul(query.CommittedWorldToObject3x4(), float4(position, 1.f));  // on its object
 #if defined(PICTURE_FLAT)
   picture_normals[pixel] = float4(surface_point.face_normal, 0.f);
 #else
   // Tilted like a normal map's, up to ~17 degrees.
 #if defined(PICTURE_OBJECT_NORMALS)
-  const float3 bumps = place;  // they move with their object
+  const float3 bumps = mul((float3x3)query.CommittedObjectToWorld3x4(), sin(place.yzx * float3(7.f, 5.f, 3.f) + place.zxy));  // they move and turn with their object
 #else
-  const float3 bumps = position;
+  const float3 bumps = sin(position.yzx * float3(7.f, 5.f, 3.f) + position.zxy);
 #endif
   picture_normals[pixel] = float4(normalize(HitNormal(record_index, query.CommittedPrimitiveIndex(), ray.Direction, query.CommittedObjectToWorld3x4())
-                                            + 0.2f * sin(bumps.yzx * float3(7.f, 5.f, 3.f) + bumps.zxy)), 0.f);
+                                            + 0.2f * bumps), 0.f);
 #endif
   // A colour a 2 m tile of the object, one tile in 16 without any, one in 16 darker than PtBaseColour's least.
   const uint3 tile = uint3(int3(floor(place * 0.5f + 0.01f)) + 1024);

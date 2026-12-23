@@ -43,6 +43,9 @@
 // R1 (R-1994 H1 read MUST-1): a TraceScene request leaves rt_guides as it was (0 and 1: Coloured Shadows read the last
 //    bounce / reflections request's value) and carries RT_SCENE_AO_HALF | RT_SCENE_AO_GUIDES in rt_scene_flags as sent
 //    (run.ps1's static bar: rt_core sets RT_SCENE_AO_GUIDES only with Half and this frame's guides).
+// N1 (12-23) the session's first 3D frame, before anything prepared anti_aliasing's device: a sun light draw the Light Bounce's
+//    composite takes writes that frame's lighting models (material_id.hpp) with the game's device; one it does not take
+//    writes none.
 // tests.exe [control]: the exit code is the failures' count (0: all passed).
 #include <windows.h>
 
@@ -341,6 +344,27 @@ int main(int argc, char** argv) {
   };
   const aa::Settings dlaa = {.method = aa::Method::DLAA};
   present(dlaa);
+#ifdef TW_TRACE_GUIDES_NEW
+  // N1.
+  CHECK("N1", runtime.objects.device == nullptr);
+  sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+  CHECK("N1", twattila::material_id::View() == nullptr);
+  present(dlaa);
+  auto& takes_runs = twattila::light_bounce::internal::takes_runs;
+  takes_runs.store(true);
+  // A null device ends the program there: named, so that run.ps1 reads which bar it was.
+  const auto stop_filter = SetUnhandledExceptionFilter([](EXCEPTION_POINTERS*) -> LONG {
+    std::printf("FAIL N1 line %d: the program stopped at the first frame's sun draw\n", __LINE__);
+    std::fflush(stdout);
+    TerminateProcess(GetCurrentProcess(), 1);
+    return EXCEPTION_EXECUTE_HANDLER;
+  });
+  sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+  SetUnhandledExceptionFilter(stop_filter);
+  takes_runs.store(false);
+  CHECK("N1", runtime.objects.device == nullptr && twattila::material_id::View() != nullptr);
+  present(dlaa);
+#endif
   if (!aa::internal::PrepareDevice(device.Get())) {
     std::printf("FAIL setup: anti_aliasing's objects\n");
     return 1;

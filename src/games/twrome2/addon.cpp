@@ -1684,8 +1684,8 @@ constexpr std::array<uint32_t, 55> RIGID_CUT_OUT_PIXEL_SHADERS = {
 
 // The units' and rigid objects' cut-out captures (cut_out_shader): the plain capture with the UV (RT_CAPTURE_UV, o2.xy =
 // TEXCOORD1). The units' at the helper's 0.5: the game's 128 / 255 cuts the same 8-bit alphas (the 88 before 7AD5D079,
-// WARP: test/tw_rays_captures L; 7AD5D079 the same 0.501961 cut). The rigid rows' at their alpha_cutoff (RT_OWN_CUTOFF), the game's own alpha test, 0.35
-// (rigidcommon ps30_shadow_alpha_test 17CAF4B6: the same 8-bit alphas; at 0.5, 38 apart). The plain captures' programs are
+// WARP: test/tw_rays_captures L; 7AD5D079 the same 0.501961 cut). The rigid rows', leaves', grass' and far trees' at their alpha_cutoff (RT_OWN_CUTOFF), the game's own alpha
+// test, 0.35 (leaves A7EAEBD9, grass BAAE081B, far trees C5AED7B7; rigidcommon ps30_shadow_alpha_test 17CAF4B6: the same 8-bit alphas; at 0.5, 38 apart). The plain captures' programs are
 // unchanged (fxc disassembly, 12 of 12).
 constexpr std::array<twattila::rt_scene::SceneShader, 47> SCENE_SHADERS = {{
     {.hash = 0x83AB3AFC, .capture_shader = __rt_capture_terrain_old_sm41_a, .terrain = true},
@@ -1699,10 +1699,10 @@ constexpr std::array<twattila::rt_scene::SceneShader, 47> SCENE_SHADERS = {{
     {.hash = 0x5B7D7DF3, .capture_shader = __rt_capture_terrain_custom_material_sm41_b, .terrain = true},
     {.hash = 0x50FD2645, .capture_shader = __rt_capture_terrain_custom_sm41_b, .terrain = true},
     {.hash = 0x1E4E269B, .capture_shader = __rt_capture_terrain_custom_sm3_a, .terrain = true},
-    {.hash = 0x41FE62A8, .capture_shader = __rt_capture_leaf_sm3_a, .foliage = true},
-    {.hash = 0x0DEC7CAB, .capture_shader = __rt_capture_leaf_sm41_a, .foliage = true},
-    {.hash = 0xC36E2C1C, .capture_shader = __rt_capture_leaf_sm5_a, .foliage = true},
-    {.hash = 0x929D693E, .capture_shader = __rt_capture_leaf_lq, .foliage = true},
+    {.hash = 0x41FE62A8, .capture_shader = __rt_capture_leaf_sm3_a, .foliage = true, .alpha_cutoff = 0.35f},
+    {.hash = 0x0DEC7CAB, .capture_shader = __rt_capture_leaf_sm41_a, .foliage = true, .alpha_cutoff = 0.35f},
+    {.hash = 0xC36E2C1C, .capture_shader = __rt_capture_leaf_sm5_a, .foliage = true, .alpha_cutoff = 0.35f},
+    {.hash = 0x929D693E, .capture_shader = __rt_capture_leaf_lq, .foliage = true, .alpha_cutoff = 0.35f},
     {.hash = 0x3333EFDC, .capture_shader = __rt_capture_branch_sm3_a},
     {.hash = 0xEFCA94BC, .capture_shader = __rt_capture_branch_sm41_b},
     {.hash = 0x7932D95F, .capture_shader = __rt_capture_branch_lq},
@@ -1742,12 +1742,12 @@ constexpr std::array<twattila::rt_scene::SceneShader, 47> SCENE_SHADERS = {{
      .cascade_keep = __rt_outside_view_world_kept, .every_draw = true},
     {.hash = 0xEBB7BFED, .capture_shader = __rt_capture_rigid_blend_sm3_b, .rows_shader = __motion_record_rigid_blend_sm3_b},
     {.hash = 0xB08CD963, .capture_shader = __rt_capture_rigid_blend_wind_sm3_b, .rows_shader = __motion_record_rigid_blend_wind_sm3_b, .thin_row = &rays_banner_light_row},
-    {.hash = 0xD4D9A7CE, .capture_shader = __rt_capture_grass_d4d9, .dynamic = true, .foliage = true, .grass = true},
-    {.hash = 0x239E12B0, .capture_shader = __rt_capture_grass_239e, .dynamic = true, .foliage = true, .grass = true},
-    {.hash = 0x69FCD0B3, .capture_shader = __rt_capture_grass_69fc, .dynamic = true, .foliage = true, .grass = true},
-    {.hash = 0xD0587AC7, .capture_shader = __rt_capture_grass_d058, .dynamic = true, .foliage = true, .grass = true},
-    {.hash = 0x2D15A993, .capture_shader = __rt_capture_grass_2d15, .dynamic = true, .foliage = true, .grass = true},
-    {.hash = 0x5AB72F3F, .capture_shader = __rt_capture_grass_5ab7, .dynamic = true, .foliage = true, .grass = true},
+    {.hash = 0xD4D9A7CE, .capture_shader = __rt_capture_grass_d4d9, .dynamic = true, .foliage = true, .grass = true, .alpha_cutoff = 0.35f},
+    {.hash = 0x239E12B0, .capture_shader = __rt_capture_grass_239e, .dynamic = true, .foliage = true, .grass = true, .alpha_cutoff = 0.35f},
+    {.hash = 0x69FCD0B3, .capture_shader = __rt_capture_grass_69fc, .dynamic = true, .foliage = true, .grass = true, .alpha_cutoff = 0.35f},
+    {.hash = 0xD0587AC7, .capture_shader = __rt_capture_grass_d058, .dynamic = true, .foliage = true, .grass = true, .alpha_cutoff = 0.35f},
+    {.hash = 0x2D15A993, .capture_shader = __rt_capture_grass_2d15, .dynamic = true, .foliage = true, .grass = true, .alpha_cutoff = 0.35f},
+    {.hash = 0x5AB72F3F, .capture_shader = __rt_capture_grass_5ab7, .dynamic = true, .foliage = true, .grass = true, .alpha_cutoff = 0.35f},
     // Cloth (banners, tents) and sails: thin, captured every frame (the CPU moves them), as Attila's 772B26FF / D11B5EC7 (the
     // same shaders; in none of ATN's traces; their captures WARP-checked against Rome II's bytes, warp_tests/par_r2/run_rope.sh).
     // The sail symbol 2C98F649 (Attila's B2CCA764: no capture there either) lies on its sail.
@@ -1759,13 +1759,13 @@ constexpr std::array<twattila::rt_scene::SceneShader, 47> SCENE_SHADERS = {{
     // Far Tree Shadows (Experimental): the far trees' cards (rigidtreebillboard D2EC24BD, drawn in 45 of ATN's 72 traces with
     // ps C5AED7B7; its MSAA twin 2C1F0C31 with B2B1A4F3 in A2; lq 60DAA886 in none) turned to the sun as Attila's, each
     // showing the tree from there; cut out by the diffuse's alpha at t1 (C5AED7B7: discard below 0.35).
-    {.hash = 0xD2EC24BD, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
-    {.hash = 0x2C1F0C31, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
-    {.hash = 0x60DAA886, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
+    {.hash = 0xD2EC24BD, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .alpha_cutoff = 0.35f, .mask_slot = 1},
+    {.hash = 0x2C1F0C31, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .alpha_cutoff = 0.35f, .mask_slot = 1},
+    {.hash = 0x60DAA886, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .alpha_cutoff = 0.35f, .mask_slot = 1},
     // Sprite Soldier Shadows (Experimental): the far soldiers' cards (imposter A5EA617C, 36 of ATN's 72 traces with ps DC7A9187;
     // its MSAA twin 40551D07 with 7CA69EC3 in A2) turned to the sun as Attila's 1B9E7692's, cut out by the diffuse's alpha at t0.
-    {.hash = 0xA5EA617C, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true},
-    {.hash = 0x40551D07, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true},
+    {.hash = 0xA5EA617C, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
+    {.hash = 0x40551D07, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
     // The campaign's trees (rigidcampaigntrees AAFE8EAB, Attila's 4657DA8A code; 11 of ATN's 72 traces, C1, ps AD356CEB: its
     // diffuse's alpha at t0): placed, no wind.
     {.hash = 0xAAFE8EAB, .capture_shader = __rt_capture_campaign_tree, .rows_shader = __rt_rows_campaign_tree, .foliage = true, .still = true},
@@ -2755,7 +2755,7 @@ void ConfigureAddon() {
                                              .light_bounce_strength = &shader_injection.light_bounce_strength,
                                              .ssr_hierarchical = &shader_injection.ssr_hierarchical,
                                              .smoke_strength = &smoke_map_sliders.strength,
-                                             .smoke_softness = &smoke_map_sliders.softness,
+                                             .smoke_quality = &smoke_map_sliders.quality,
                                              .lod_bias_trilinear = &lod_bias_trilinear_row,
                                              .rays_skip_cascades = &rays_skip_cascades_row,
                                              .rays_banner_light = &rays_banner_light_row,

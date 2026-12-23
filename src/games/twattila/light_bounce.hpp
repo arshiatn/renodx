@@ -170,8 +170,8 @@ struct Passes {
 };
 // The trace and its levels: where the add-on holds them, Attila's 64-bit build, the published reach with more steps where it is
 // wider on screen (Therrien, Levesque and Gilet 2023, light_bounce_trace.hlsli LIGHT_BOUNCE_SCREEN_REACH), each level's texel with
-// its own light (light_bounce_levels_texel), and the pass of the directions its Back-Face Rejection goes by (SAMPLE_PLANES,
-// light_bounce_planes). Its 32-bit build and every other add-on keep the capped reach and the G-buffer's normals.
+// its own light (light_bounce_levels_texel), and the pass of the planes its samples' patches lie on and its Back-Face Rejection goes
+// by (SAMPLE_PLANES, light_bounce_planes). Its 32-bit build and every other add-on keep the capped reach and the G-buffer's normals.
 #if defined(_WIN64) && __has_include(<embed/light_bounce_trace_screen_reach.h>)
 constexpr bool PLANES_BUILT = true;
 constexpr std::span<const uint8_t> SAMPLE_PLANES = __light_bounce_planes;
@@ -432,7 +432,6 @@ struct Runtime {
   bool apply_per_pixel = false;  // with the game's MSAA
   bool denoise = false;
   bool directional = false;
-  bool stored_faces = false;  // tests alone: Back-Face Rejection by the G-buffer's normals (RENODX_TW_BOUNCE_STORED_FACES)
   DeviceObjects objects;
   // The readout's (step_readout): the light's means, the held frame whose window is due, the windows logged, and
   // whether it stopped (STEP_WINDOWS logged, or the light or its objects refused).
@@ -475,7 +474,7 @@ static std::atomic<RayTracedTrace> ray_traced_trace = nullptr;
 using ResolvedBounce = ComPtr<ID3D11ShaderResourceView> (*)();
 static std::atomic<ResolvedBounce> resolved_bounce = nullptr;
 #if defined(RENODX_TW_TRACED_GI_FORM)
-// FORM_*: InstallRunEnds reads RENODX_TW_COMPOSITE (test only, until the composite's tests and cost decide its default).
+// FORM_*: InstallRunEnds makes it the composite, or what RENODX_TW_COMPOSITE says (test only).
 static std::atomic<int> composite_form = FORM_PER_DRAW;
 // The unordered access view of `light` where it is the light buffer's RGBA16F twin, else null (TwinOf; null: per draw).
 using TwinWrite = ID3D11UnorderedAccessView* (*)(ID3D11Texture2D* light);
@@ -488,6 +487,9 @@ static std::atomic<MaterialView> material_id_of = nullptr;
 static std::atomic_bool run_pending = false;
 static std::atomic<const ID3D11Buffer*> run_camera = nullptr;
 static std::atomic_bool run_camera_changed = false;
+// Whether this frame's sun draws can join a run (Update: the composite, the Light Bounce on, the light buffer in its twin): no
+// other frame needs material_id.hpp's plane.
+static std::atomic_bool takes_runs = false;
 // The device the game made a blend state on that reads the target's alpha (OnInitPipeline); null: none.
 static std::atomic<const reshade::api::device*> alpha_reader = nullptr;
 #endif
@@ -539,12 +541,11 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     if (objects.failed) renodx::utils::log::w("[Total War] Light Bounce: could not create its shaders: off.");
   }
   if (objects.failed || objects.passes_failed[directional ? 1 : 0]) return false;
-  const bool planes = PLANES_BUILT && runtime.settings.backface != 0.f;
   if (objects.light_copy && objects.light_desc.Width == light_desc.Width && objects.light_desc.Height == light_desc.Height
       && objects.light_desc.Format == light_desc.Format
       && objects.light_desc.SampleDesc.Count == light_desc.SampleDesc.Count
       && objects.light_view_format == light_view_format && objects.bounce_scale == scale
-      && objects.directional == directional && (!planes || objects.prepared_planes.texture)) {
+      && objects.directional == directional && (!PLANES_BUILT || objects.prepared_planes.texture)) {
     return true;
   }
   objects.light_copy.Reset();
@@ -654,7 +655,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
       || FAILED(device->CreateShaderResourceView(objects.light_copy.Get(), &copy_view, objects.light_copy_srv.GetAddressOf()))
       || !make_prepared(DXGI_FORMAT_R11G11B10_FLOAT, &objects.prepared_light)
       || !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_geometry)
-      || (planes && !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_planes))
+      || (PLANES_BUILT && !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_planes))
       || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.traced)
       || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[0])
       || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[1])
@@ -1528,9 +1529,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       objects.sh_traced = objects.directional && !rays;
       runtime.settings.directional = (objects.sh_traced ? 1.f : 0.f);
       upload("bounce.constants_trace");
-      // Else the prepared light and geometry's levels, each from the one above (that level only, at t46-t47): with Back-Face
-      // Rejection the planes' in the geometry's place, drawn first.
-      const bool by_planes = internal::PLANES_BUILT && !rays && runtime.settings.backface != 0.f && !runtime.stored_faces;
+      // Else the prepared light and geometry's levels, each from the one above (that level only, at t46-t47): Attila 64's trace takes
+      // the planes' in the geometry's place, drawn first (its samples' patches lie on them, light_bounce_trace.hlsli).
+      const bool by_planes = internal::PLANES_BUILT && !rays;
       const internal::PreparedTarget& sampled_geometry = (by_planes ? objects.prepared_planes : objects.prepared_geometry);
       if (by_planes) {
         const pass_timing::OwnPass mark(native, msaa ? "light_bounce_planes_ms" : "light_bounce_planes", pass_timing::Stage::PIXEL);
@@ -1789,7 +1790,6 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
 inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   reshade::api::resource_desc display = {};
   bool diffuse_light = false;
-  bool stored_faces = false;
   if (sliders.strength > 0.f) {
     display = swapchain->get_device()->get_resource_desc(swapchain->get_current_back_buffer());
     // R-687's diffuse light, for ATN's A/B before any row: RENODX_TW_BOUNCE_DIFFUSE=1, read every present while the
@@ -1798,12 +1798,6 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
     diffuse_light = GetEnvironmentVariableA("RENODX_TW_BOUNCE_DIFFUSE", diffuse_switch.data(),
                                             static_cast<DWORD>(diffuse_switch.size())) == 1
                     && diffuse_switch[0] == '1';
-    // Back-Face Rejection as NVIDIA's, by the G-buffer's normals (light_bounce_trace.hlsli), against the planes': tests alone.
-    if constexpr (internal::PLANES_BUILT) {
-      std::array<char, 2> faces_switch = {};
-      stored_faces = GetEnvironmentVariableA("RENODX_TW_BOUNCE_STORED_FACES", faces_switch.data(), static_cast<DWORD>(faces_switch.size())) == 1
-                     && faces_switch[0] == '1';
-    }
   }
   const bool temporal = (sliders.temporal != 0.f);
   // Under Ray Reconstruction none of our history (and so no Checkerboard, which keeps half the texels from it): RR takes
@@ -1829,6 +1823,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
     internal::runtime.objects.device->GetImmediateContext(context.GetAddressOf());
     internal::SwitchTwin(context.Get(), internal::runtime.objects.device.Get(), light);
   }
+  internal::takes_runs.store(internal::composite_form.load(std::memory_order_relaxed) == internal::FORM_COMPOSITE
+                                 && sliders.strength > 0.f && internal::runtime.twin.texture,
+                             std::memory_order_relaxed);
 #endif
   internal::runtime.settings = {
       .strength = sliders.strength,
@@ -1848,7 +1845,6 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
       .diffuse_light = (diffuse_light ? 1.f : 0.f),
       .units_per_metre = sliders.units_per_metre,
   };
-  internal::runtime.stored_faces = stored_faces;
   internal::runtime.display_width = display.texture.width;
   internal::runtime.display_height = display.texture.height;
   internal::runtime.apply_per_pixel = (sliders.msaa_pixel != 0.f);
@@ -1926,16 +1922,18 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
 #if defined(RENODX_TW_TRACED_GI_FORM)
 // Before renodx::mods::swapchain::Use, whose resource upgrade makes the game's copies and resolves of a clone in its own
 // callbacks: ReShade calls an event's callbacks in the order they were registered, so a run that ended after those would leave
-// them the light without its bounce. The form (RENODX_TW_COMPOSITE) is taken here alone: not called, or too late, the light
-// stays per draw.
+// them the light without its bounce. The form (the composite; RENODX_TW_COMPOSITE 0 to 2: that one, test only) is taken here
+// alone: not called, or too late, the light stays per draw.
 inline void InstallRunEnds() {
   std::array<char, 2> form = {};
-  if (GetEnvironmentVariableA("RENODX_TW_COMPOSITE", form.data(), static_cast<DWORD>(form.size())) != 1 || form[0] < '1' || form[0] > '2') return;
+  const bool told = GetEnvironmentVariableA("RENODX_TW_COMPOSITE", form.data(), static_cast<DWORD>(form.size())) == 1 && form[0] >= '0' && form[0] <= '2';
+  const int wanted = told ? form[0] - '0' : internal::FORM_COMPOSITE;
+  if (wanted == internal::FORM_PER_DRAW) return;
   if (renodx::utils::resource::upgrade::shared.data != nullptr) {
     renodx::utils::log::e("[Total War] Light Bounce: its run ends installed after the resource upgrade: added per draw.");
     return;
   }
-  internal::composite_form.store(form[0] - '0');
+  internal::composite_form.store(wanted);
   internal::RunEnds::Register();
 }
 
