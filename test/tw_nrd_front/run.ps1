@@ -1,16 +1,16 @@
 # The helper's NRD inputs (tests.cpp): dlaa_helper/rt_nrd_front.hlsl's passes on the GPU, every output against NRD's own
 # packing (and its CONTROL build, -D NRD_FRONT_DISTANCE_Z, must fail); then each of $mutants, a changed copy of the shader,
-# must fail in the row it names. amd64.
+# must fail in the row it names. The shaders are translated first, without a ticket; then each run has its own. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_8f54396\Shaders, as build.ps1's).
-# The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
-# ticket, not no lock). -NoLock: the caller already holds the
-# GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
+# Each run of the exe holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
+# ticket, not no lock), at most -AtOnce of them at a time. -NoLock: the caller already holds the
+# GPU lock (gpu_lock.py has no re-entry: it would wait on itself), and they run one after the other.
 # -Out: the test program's folder (default: testbin\tw_nrd_front).
 # -NoMutants: the shader as it is only. -From <n>: the mutants from the n-th on (0 first), to go on after a run that was ended. -Only <row>:
 # one row's mutants.
 # -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
-param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '', [int]$From = 0, [string]$Only = '')
+param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '', [int]$From = 0, [string]$Only = '', [int]$AtOnce = 6)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_nrd_front'
@@ -108,55 +108,49 @@ $mutants = @(
   @('PAIR_FINISH.layout', "cbuffer Pair : register(b0, space1)", "cbuffer Pair : register(b0)", 'rt_nrd_finish.hlsl')
 )
 if ($Only) { $mutants = @($mutants | Where-Object { $_[0] -eq $Only }) }  # one row's mutants
-$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-$record = $null
-if ($NoLock) {
-  'The GPU run under the caller''s lock (-NoLock).'
-} elseif (Test-Path -LiteralPath $lockModule) {
-  Import-Module $lockModule -Force
-  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_nrd_front (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 1 -Lock $Lock
-} else {
-  "No $lockModule`: the GPU run without the lock."
-}
-try {
-  & (Join-Path $testBuild 'nrd_front.exe') $repairRoot $Bin $Nrd | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
-  if ($LASTEXITCODE -ne 0) { throw 'NRD front test failed' }
-  if (-not $NoMutants) {
-    # The shaders' tree, the front changed in it.
-    $source = Join-Path $repairRoot 'src\games\twattila'
-    $tree = Join-Path $testBuild 'mutant'
-    $copy = Join-Path $tree 'src\games\twattila'
-    foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Include '*.hlsl', '*.hlsli', '*.h') {
-      $target = Join-Path $copy $file.FullName.Substring($source.Length + 1)
-      New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
-      Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+. (Join-Path $PSScriptRoot '..\tw_side_by_side.ps1')
+$exe = Join-Path $testBuild 'nrd_front.exe'
+$given = @($repairRoot, $Bin, $Nrd)
+$tested = @(if (-not $NoMutants) { for ($i = $From; $i -lt $mutants.Count; ++$i) { , $mutants[$i] } })
+# Each mutant's changed shader in a folder of its own, which the exe reads it from.
+$planted = Join-Path $testBuild 'mutants'
+$number = $From
+$faults = @(foreach ($mutant in $tested) {
+    $row = $mutant[0]
+    $shader = if ($mutant.Count -gt 3) { $mutant[3] } else { 'rt_nrd_front.hlsl' }
+    $text = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\twattila\dlaa_helper\$shader")).Replace("`r`n", "`n")
+    $before = $mutant[1].Replace("`r`n", "`n")
+    if ($text.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne 2) { throw "$row`: the shader must say once: $before" }
+    $changed = $text.Replace($before, $mutant[2].Replace("`r`n", "`n"))
+    if ($mutant.Count -gt 5) { $changed = $changed.Replace($mutant[4], $mutant[5]) }  # a second place of the same mutant
+    $folder = Join-Path $planted $number
+    if (Test-Path -LiteralPath $folder) { Remove-Item -Path (Join-Path $folder '*.hlsl') }  # another mutant's, of an older list
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    [IO.File]::WriteAllText((Join-Path $folder $shader), $changed)
+    @{ Row = $row; Before = $before; After = $mutant[2]; Arguments = @($(if ($row -like 'PAIR*') { 'pair' } else { 'values' }), $folder); Note = "tw_nrd_front mutant $number (GPU)" }
+    ++$number
+  })
+& $exe @given translate
+if ($LASTEXITCODE -ne 0) { throw 'NRD front: the shaders'' translation failed' }
+foreach ($fault in $faults) { $null = & $exe @given translate @($fault.Arguments) }  # one that doesn't compile says so in its run
+$runs = @(@{ Exe = $exe; Arguments = $given; Note = 'tw_nrd_front (GPU)' }) + @($faults | ForEach-Object { @{ Exe = $exe; Arguments = $given + $_.Arguments; Note = $_.Note } })
+$missed = 0
+$index = -1
+Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 3 -RamGb 2 -Script $PSCommandPath -Lock $Lock -NoLock:$NoLock | ForEach-Object {
+  if ($index -lt 0) {
+    $_.Lines | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
+    if ($_.Code -ne 0) { throw 'NRD front test failed' }
+  } else {
+    $fault = $faults[$index]
+    if ($_.Code -ne 1 -or @($_.Lines | Where-Object { $_.StartsWith("FAIL $($fault.Row):") }).Count -ne 1) {
+      ++$missed
+      "MUTANT NOT CAUGHT by $($fault.Row)`: $($fault.Before) -> $($fault.After)"
+      $_.Lines
     }
-    $missed = 0
-    for ($i = $From; $i -lt $mutants.Count; ++$i) {
-      $mutant = $mutants[$i]
-      $row = $mutant[0]
-      $shader = if ($mutant.Count -gt 3) { $mutant[3] } else { 'rt_nrd_front.hlsl' }
-      $text = [IO.File]::ReadAllText((Join-Path $source "dlaa_helper\$shader")).Replace("`r`n", "`n")
-      $before = $mutant[1].Replace("`r`n", "`n")
-      if ($text.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne 2) { throw "$row`: the shader must say once: $before" }
-      $changed = $text.Replace($before, $mutant[2].Replace("`r`n", "`n"))
-      if ($mutant.Count -gt 5) { $changed = $changed.Replace($mutant[4], $mutant[5]) }  # a second place of the same mutant
-      [IO.File]::WriteAllText((Join-Path $copy "dlaa_helper\$shader"), $changed)
-      $said = @(& (Join-Path $testBuild 'nrd_front.exe') $tree $Bin $Nrd $(if ($row -like 'PAIR*') { 'pair' } else { 'values' }))
-      $code = $LASTEXITCODE
-      [IO.File]::WriteAllText((Join-Path $copy "dlaa_helper\$shader"), $text)
-      if ($code -ne 1 -or @($said | Where-Object { $_.StartsWith("FAIL ${row}:") }).Count -ne 1) {
-        ++$missed
-        "MUTANT NOT CAUGHT by $row`: $before -> $($mutant[2])"
-        $said
-      }
-    }
-    "$($mutants.Count - $From) mutants, $missed not caught by their row"
-    if ($missed -ne 0) { throw 'NRD front: a mutant passed' }
   }
-} finally {
-  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  ++$index
 }
-# The last mutant ended the exe with 1.
-$global:LASTEXITCODE = 0
+if (-not $NoMutants) {
+  "$($faults.Count) mutants, $missed not caught by their row"
+  if ($missed -ne 0) { throw 'NRD front: a mutant passed' }
+}

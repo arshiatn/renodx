@@ -37,7 +37,8 @@
 // CONTROL: the same passes built with -D NRD_FRONT_DISTANCE_Z (the code before X19) must fail 1 and 2 at the off-centre
 // texels (the corner's distance is >= 1.2 x its view z), so the checks see the bug.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder> [values | pair]: part 6 (and 7) alone, part 7 alone.
-// ... translate [values | pair]: only those runs' shaders, several at once, into the tests' shader cache (tw_shader_cache.hpp);
+// ... [values | pair] <folder>: a shader of the helper's that lies in it is read in place of the tree's (a planted fault).
+// ... translate [values | pair [<folder>]]: only those runs' shaders, several at once, into the tests' shader cache (tw_shader_cache.hpp);
 // needs no graphics card.
 #include <windows.h>
 #include <d3d12.h>
@@ -53,6 +54,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <map>
 #include <string>
@@ -61,6 +63,7 @@
 
 #include "../../src/games/twattila/dlaa_helper/rt_nrd_pair.h"
 #include "../tw_device.hpp"
+#include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -120,6 +123,9 @@ int main(int argc, char** argv) {
   CHECK(SUCCEEDED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&utils))));
   CHECK(SUCCEEDED(tw_test::CreateCompiler(dxc_create, dxc_folder, &compiler)));
 
+  const bool translate_alone = argc > 4 && std::strcmp(argv[4], "translate") == 0;
+  const int folder_at = translate_alone ? 6 : 5;
+  const std::filesystem::path planted = (argc > folder_at) ? argv[folder_at] : "";
   // A pass of the helper's `file` with `defines`, as build.ps1 compiles it; null: no such file. From any thread.
   const auto translate = [&](const std::wstring& file, const std::vector<std::wstring>& defines) {
     ComPtr<IDxcResult> result;
@@ -127,7 +133,10 @@ int main(int argc, char** argv) {
     ComPtr<IDxcUtils> own_utils;
     ComPtr<IDxcIncludeHandler> includes;
     ComPtr<IDxcBlobEncoding> source;
-    if (FAILED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&own_utils))) || FAILED(own_utils->CreateDefaultIncludeHandler(&includes)) || FAILED(own_utils->LoadFile(path.c_str(), nullptr, &source))) return result;
+    if (FAILED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&own_utils))) || FAILED(own_utils->CreateDefaultIncludeHandler(&includes)) 
+        || FAILED(own_utils->LoadFile((!planted.empty() && std::filesystem::exists(planted / file)) ? (planted / file).c_str() : path.c_str(), nullptr, &source))) {
+      return result;
+    }
     std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3", L"-I", nrd_shaders.c_str()};
     for (const std::wstring& define : defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
@@ -135,7 +144,7 @@ int main(int argc, char** argv) {
     return result;
   };
   const std::vector<std::wstring> pair_apart = {L"NRD_FRONT_PAIR", L"PAIR_TARGET_APART", L"PAIR_OUT_DIFFUSE=u140", L"PAIR_OUT_SPECULAR=u141"};
-  if (argc > 4 && std::strcmp(argv[4], "translate") == 0) {
+  if (translate_alone) {
     // What the parts below ask for; one that is missing here is translated by the run that asks for it.
     struct Asked {
       const wchar_t* file;
@@ -183,21 +192,8 @@ int main(int argc, char** argv) {
     list->Reset(allocator.Get(), nullptr);
     return device->GetDeviceRemovedReason() == S_OK;
   };
-  const auto buffer = [&](uint64_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state) {
-    const D3D12_HEAP_PROPERTIES properties = {.Type = heap};
-    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
-                                      .Width = std::max<uint64_t>(size, 256),
-                                      .Height = 1,
-                                      .DepthOrArraySize = 1,
-                                      .MipLevels = 1,
-                                      .SampleDesc = {.Count = 1},
-                                      .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
-    ComPtr<ID3D12Resource> resource;
-    device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource));
-    return resource;
-  };
+  tw_test::ResourcePool pool;
   const auto texture = [&](uint32_t width, uint32_t height, DXGI_FORMAT format) {
-    const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                                       .Width = width,
                                       .Height = height,
@@ -206,9 +202,7 @@ int main(int argc, char** argv) {
                                       .Format = format,
                                       .SampleDesc = {.Count = 1},
                                       .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
-    ComPtr<ID3D12Resource> resource;
-    device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
-    return resource;
+    return pool.Texture(device.Get(), list.Get(), desc);
   };
   std::vector<ComPtr<ID3D12Resource>> staging;
   // A texture's texels (texel_size bytes each, rows packed) in, or out after the work recorded so far.
@@ -217,7 +211,7 @@ int main(int argc, char** argv) {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
     uint64_t total = 0;
     device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
-    staging.push_back(buffer(total, in ? D3D12_HEAP_TYPE_UPLOAD : D3D12_HEAP_TYPE_READBACK, in ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST));
+    staging.push_back(pool.Buffer(device.Get(), total, in ? D3D12_HEAP_TYPE_UPLOAD : D3D12_HEAP_TYPE_READBACK));
     const D3D12_TEXTURE_COPY_LOCATION texture_place = {.pResource = target, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
     const D3D12_TEXTURE_COPY_LOCATION buffer_place = {.pResource = staging.back().Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
     uint8_t* mapped = nullptr;
@@ -372,10 +366,8 @@ int main(int argc, char** argv) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {.pRootSignature = root.Get(),
                                                              .CS = {.pShaderBytecode = object->GetBufferPointer(), .BytecodeLength = object->GetBufferSize()}};
     if (FAILED(device->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline)))) return out;
-    ComPtr<ID3D12DescriptorHeap> heap;
-    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = std::max(shader_desc.BoundResources, 1u),
-                                                  .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    if (FAILED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)))) return out;
+    ID3D12DescriptorHeap* const heap = pool.Descriptors(device.Get(), std::max(shader_desc.BoundResources, 1u));
+    if (heap == nullptr) return out;
     // Outputs: view_z (R32F) and signal (Signal's format) and the normals (R10G10B10A2), written by the pass; the ambient's
     // input (R8, zeros).
     ComPtr<ID3D12Resource> view_z_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
@@ -400,7 +392,7 @@ int main(int argc, char** argv) {
         D3D12_SHADER_BUFFER_DESC cbuffer_desc = {};
         cbuffer->GetDesc(&cbuffer_desc);
         const UINT size = (cbuffer_desc.Size + 255u) & ~255u;
-        constants.push_back(buffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ));
+        constants.push_back(pool.Buffer(device.Get(), size, D3D12_HEAP_TYPE_UPLOAD));
         uint8_t* mapped = nullptr;
         constants.back()->Map(0, nullptr, reinterpret_cast<void**>(&mapped));
         std::memset(mapped, 0, size);
@@ -451,8 +443,7 @@ int main(int argc, char** argv) {
         device->CreateShaderResourceView(found->second, &view, handle);
       }
     }
-    ID3D12DescriptorHeap* heaps[] = {heap.Get()};
-    list->SetDescriptorHeaps(1, heaps);
+    list->SetDescriptorHeaps(1, &heap);
     list->SetComputeRootSignature(root.Get());
     list->SetPipelineState(pipeline.Get());
     list->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());

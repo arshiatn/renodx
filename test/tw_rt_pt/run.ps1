@@ -1,6 +1,6 @@
 # The unified mode's ReSTIR PT module's settings and shared functions (tests.cpp: the gates): the settings on the CPU, the
 # rest on the graphics card, under the maintainer's shared GPU lock where there is one, a ticket a part. Three programs: the tests
-# (at most about 3 min a part at the first run, whose kernels are kept in -Out), CONTROL_PT_PARAMS_NONRR's and PICTURE_ODD's (part odd).
+# (their shaders are kept: test\tw_shader_cache.hpp), CONTROL_PT_PARAMS_NONRR's and PICTURE_ODD's (part odd).
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Agility: the folder of the Agility SDK's D3D12Core.dll,
 # which the _omm form of the leaves with holes needs (without it Windows' own D3D12, and that form is not run). -Out: the
