@@ -28,11 +28,13 @@ RWStructuredBuffer<float4> body_rows : register(u201);
 
 #if defined(BODY_HITS)
 // S-1: a random hit's place and normal by BodyPlace and by HitSurfacePoint, as the paths take it (from the eye).
-// [0] places apart, [1] normals apart, [2] judged, [3] the farthest in thousandths of what is allowed; printed, not judged:
-// [4] places apart where the steps are those of the place from the eye, if that is the larger one.
+// [0] places apart, [1] normals apart, [2] judged, [3] the farthest in thousandths of what is allowed; [4] and [5]: [0] and [3] by the
+// count of the roundings both calls have. An axis, u = 2^-24, E = |matrix| x the largest corner: the hit's place 8 u E + 3 u of the
+// matrix's offset from the eye, that offset 1 u, the eye added again 1 u of the place; BodyPlace's 12 u E (4 of them the stored
+// barycentrics') + 3 u of the offset; and half a step of the barycentrics along both edges. x 1.001 for the second order.
 [numthreads(64, 1, 1)]
 void main(uint thread : SV_DispatchThreadID) {
-  RTXDI_RandomSamplerState random = RTXDI_InitRandomSampler(uint2(thread & 1023u, thread >> 10), 1u, 7u);
+  RTXDI_RandomSamplerState random = RTXDI_InitRandomSampler(uint2(thread & 1023u, thread >> 10), 1u + unit_count, 7u);
   uint body = min(uint(RTXDI_GetNextRandom(random) * unit_bodies), unit_bodies - 1u);
   const bool cluster = RTXDI_GetNextRandom(random) < 0.5f;
   const uint face = min(uint(RTXDI_GetNextRandom(random) * unit_triangles), unit_triangles - 1u);
@@ -70,8 +72,14 @@ void main(uint thread : SV_DispatchThreadID) {
   InterlockedAdd(body_counts[0], (there && apart <= allowed) ? 0u : 1u);
   InterlockedAdd(body_counts[1], (there && all(abs(normal - met.face_normal) <= 1.0e-6f) && kept_record == record) ? 0u : 1u);
   InterlockedAdd(body_counts[2], 1u);
-  const float from_eye = max(largest, max(abs(met.position.x), max(abs(met.position.y), abs(met.position.z))));
-  InterlockedAdd(body_counts[4], (apart <= longest / 65535.f + 8.f * (asfloat(asuint(from_eye) + 1u) - from_eye)) ? 0u : 1u);
+  const float3 offset = float3(to_world[0][3], to_world[1][3], to_world[2][3]);
+  const float3 reach = mul(abs((float3x3)to_world), max(abs(v0), max(abs(v1), abs(v2))));
+  const float3 edges = abs(mul((float3x3)to_world, v1 - v0)) + abs(mul((float3x3)to_world, v2 - v0));
+  const float3 counted = 1.001f * (edges * (0.5f / 65535.f) + (20.f * reach + 4.f * abs(offset) + 3.f * abs(GlobalPlace(offset)) + abs(place)) / 16777216.f);
+  const float3 parts = abs(position - place) / counted;
+  const float worst = max(parts.x, max(parts.y, parts.z));
+  InterlockedAdd(body_counts[4], (there && worst <= 1.f) ? 0u : 1u);
+  InterlockedMax(body_counts[5], uint(min(worst, 1.0e6f) * 1000.f));
   InterlockedMax(body_counts[3], uint(min(apart / allowed, 1.0e6f) * 1000.f));
 }
 #elif defined(BODY_TABLE)

@@ -34,6 +34,9 @@ uint BodyLast(uint now) {
 
 uint BodyBarycentrics(float2 barycentrics) {
   const uint2 quantized = uint2(round(saturate(barycentrics) * 65535.f));
+#if defined(MUTANT_BODY_SWAPPED)
+  return quantized.y | (quantized.x << 16);  // tests only
+#endif
   return quantized.x | (quantized.y << 16);
 }
 
@@ -62,9 +65,10 @@ bool BodyPlace(uint3 hit, bool back, out float3 position, out float3 normal, out
   position = place;
 #if defined(MUTANT_BODY_LAST_NORMAL)
   // tests only: the face as last frame's pose of the body has it.
-  if ((hit.x & BODY_CLUSTER) == 0u) {
+  const uint last = BodyLast(hit.x);
+  if ((hit.x & BODY_CLUSTER) == 0u && last < BODY_CLUSTER) {
     const uint set = 1u - (body_map.Load(BODY_MAP_PLACED_LAST) & 1u);
-    const uint desc = BodyLast(hit.x) * 64u;
+    const uint desc = last * 64u;
     to_world = float3x4(asfloat(scene_instances[set].Load4(desc)), asfloat(scene_instances[set].Load4(desc + 16u)), asfloat(scene_instances[set].Load4(desc + 32u)));
   }
 #endif

@@ -1,0 +1,342 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// Light that bounces off moving bodies, on the card (R-2735, M-0 to M-7): the views, their plays and what reuse_judge.py asks of them
+// (bars BODY and NOISE). The kept point as a triangle of its body (-D PT_BODY_POINTS) against the exact picture of the same frame,
+// NVIDIA's shipped form (a place in the world) beside it. The ground within 1 m of a body is judged as two halves, ahead of its walk
+// and behind it. planes\limits.txt, written before the judged starts are played: what a view's uncovered ground takes behind it.
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <format>
+#include <limits>
+#include <numeric>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "../tw_rt_pt/check.hpp"
+#include "./views.hpp"
+
+namespace tw_rt_pt {
+
+class BodyPlays {
+ public:
+  BodyPlays(const Crew* crew, Stage* stage, std::string part) : crew_(crew), stage_(stage), part_(std::move(part)), plays_(crew, part_) {}
+
+  static bool Has(const std::string& part) { return part.starts_with("body_"); }
+
+  bool Run() {
+    if (part_ == "body_price") return Price();
+    if (part_ == "body_all") return AllAsTriangles();
+    if (part_ == "body_cause") return Cause();
+    if (part_ == "body_walk") return WalkingBox();
+    if (part_ == "body_horse") return Horse();
+    if (part_ == "body_unit") return Unit(false);
+    if (part_ == "body_unit_gone") return Unit(true);
+    if (part_ == "body_wall") return FallingWall();
+    if (part_ == "body_stretch") return Stretching();
+    if (part_ == "body_mark") return Marked();
+    return part_ == "body_start" && StartAndStop();
+  }
+
+ private:
+  using Vector = std::array<double, 3>;
+  static constexpr double PI = 3.14159265358979;
+  static constexpr double WALK = 0.023;  // metres a frame: 1.4 m/s at 60 frames a second
+  static constexpr double RING = 1.;
+  static constexpr uint32_t STARTS = 64;
+  static constexpr uint32_t CONTROL_STARTS = 16;
+  static constexpr uint32_t CAUSE_FIRST = 1000;  // starts that are never judged
+  static constexpr const char* AS_BODIES = "PT_BODY_POINTS=1";
+
+  // A body `size` large with its low corner at `corner` of a frame that is turned by `fall` about x (its up toward the camera, -z) at `foot`.
+  static BodyPose Posed(uint32_t name, const Vector& corner, const Vector& size, const Vector& foot = {}, double fall = 0.) {
+    const std::array<Vector, 3> turn = {{{1., 0., 0.}, {0., std::cos(fall), std::sin(fall)}, {0., -std::sin(fall), std::cos(fall)}}};
+    BodyPose pose = {.name = name};
+    for (size_t row = 0; row < 3; ++row) {
+      double offset = foot[row];
+      for (size_t column = 0; column < 3; ++column) {
+        const double scale = size[column] / BOX_SIZE[column];
+        pose.rows[row][column] = static_cast<float>(turn[row][column] * scale);
+        offset += turn[row][column] * (corner[column] - (BOX_CORNER[column] * scale));
+      }
+      pose.rows[row][3] = static_cast<float>(offset);
+    }
+    return pose;
+  }
+  static PictureCamera Front() { return PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12); }
+  // The box, walked `along` metres to the left and away.
+  static BodyPose WalkedBox(double along) { return Posed(0, {2. - (along * std::sqrt(0.5)), 0., 2. + (along * std::sqrt(0.5))}, BOX_SIZE); }
+  static View Walking(const std::string& name, double step) {
+    return {.name = name, .at = [step](uint32_t number) { return Moment{.camera = Front(), .bodies = {WalkedBox(step * number)}}; }};
+  }
+  // One of the walk's lights alone.
+  static View OneLight(bool sun) {
+    View view = Walking(sun ? "body_sun" : "body_lamps", WALK);
+    view.shade = false;
+    view.at = [at = view.at, sun](uint32_t number) {
+      Moment moment = at(number);
+      moment.sun = sun;
+      if (sun) {
+        moment.lamps = {};
+      }
+      return moment;
+    };
+    return view;
+  }
+
+  static Form World(Setting setting = Setting::UNBIASED) { return {.name = "near1", .setting = setting}; }
+  static Form Bodies(Setting setting = Setting::UNBIASED) { return {.name = "bodies", .setting = setting, .no_word = true, .module_defines = {AS_BODIES}}; }
+  static Form Broken(const std::string& name, const std::string& define, TableFault table = TableFault::NONE) {
+    Form form = Bodies();
+    form.name = name;
+    form.table = table;
+    if (!define.empty()) {
+      form.module_defines.push_back(define);
+    }
+    return form;
+  }
+
+  // A view's frame as the judge knows it: its exact picture and its regions.
+  bool Tell(const View& view, uint32_t frame, double walk_x = -1., double walk_z = 1.) {
+    const std::string name = std::format("{}_{}", view.name, frame);
+    if (!plays_.SaveTruth(name + "_truth", crew_->Truth(view, frame)) || stage_->Truth(view, frame, 1).empty()) return false;
+    const std::vector<uint8_t> regions = Regions(view.at(frame).Bodies(), walk_x, walk_z);
+    Stack labels("planes\\" + name + "_regions.npy", std::format("{}, {}", PICTURE_HEIGHT, PICTURE_WIDTH), "|u1");
+    labels.Add(regions.data(), regions.size());
+    plays_.Line(std::format("view name={} regions={}_regions.npy names=body,ahead,behind,rest", name, name));
+    plays_.Line(std::format("truth view={} file={}_truth.npy paths={},{}", name, name, TRUTH_FRAMES / 2, TRUTH_FRAMES / 2));
+    return true;
+  }
+  // 1 a body, 2 the ground within 1 m of the nearest body ahead of its walk, 3 behind it, 4 the rest.
+  std::vector<uint8_t> Regions(const std::vector<BodyPose>& bodies, double walk_x, double walk_z) const {
+    struct Foot {
+      std::array<double, 2> low, high;
+    };
+    std::vector<Foot> feet;
+    for (const BodyPose& body : bodies) {
+      Foot foot = {.low = {1e9, 1e9}, .high = {-1e9, -1e9}};
+      for (uint32_t corner = 0; corner < 8; ++corner) {
+        Vector p = BOX_CORNER;
+        for (size_t axis = 0; axis < 3; ++axis) p[axis] += (((corner >> axis) & 1u) != 0) ? BOX_SIZE[axis] : 0.;
+        p = PlaceOf(body, p);
+        foot.low = {std::min(foot.low[0], p[0]), std::min(foot.low[1], p[2])};
+        foot.high = {std::max(foot.high[0], p[0]), std::max(foot.high[1], p[2])};
+      }
+      feet.push_back(foot);
+    }
+    const std::vector<Row4> positions = stage_->Shown()->Positions();
+    const std::vector<Row4> instances = stage_->Shown()->Rows(PICTURE_PIXELS);
+    std::vector<uint8_t> regions(PICTURE_PIXELS, 4);
+    for (size_t pixel = 0; pixel < regions.size(); ++pixel) {
+      const Row4& at = positions[pixel];
+      if (instances[pixel][0] >= BODY_INSTANCE) {
+        regions[pixel] = 1;
+      } else if (at[3] > 0.f && at[1] < 0.01f) {
+        double nearest = RING;
+        for (const Foot& foot : feet) {
+          const double away = std::max(std::max(foot.low[0] - at[0], at[0] - foot.high[0]), std::max(foot.low[1] - at[2], at[2] - foot.high[1]));
+          if (away >= nearest) continue;
+          nearest = away;
+          regions[pixel] = (((at[0] - ((foot.low[0] + foot.high[0]) / 2.)) * walk_x) + ((at[2] - ((foot.low[1] + foot.high[1]) / 2.)) * walk_z) > 0.) ? 2 : 3;
+        }
+      }
+    }
+    return regions;
+  }
+
+  // `form` on `view` at `frames`, each judged by `rules`. A control has fewer starts and must fail in at least one frame.
+  bool Judged(const View& view, const Form& form, const std::vector<uint32_t>& frames, const std::string& rules, uint32_t starts = STARTS, uint32_t first = 0, uint32_t set = 0) {
+    const bool ran = plays_.At(view, form, set, StartsFrom(first, starts), frames, true);
+    if (!rules.empty()) {
+      std::string named;
+      for (const uint32_t frame : frames) named += std::format("{}{}_{}", named.empty() ? "" : ",", view.name, frame);
+      plays_.Line(std::format("judge {} view={} setting={} arm={}", rules, named, static_cast<char>(form.setting), form.name));
+    }
+    return ran;
+  }
+  bool Control(const View& view, const Form& form, const std::vector<uint32_t>& frames, const std::string& rules) { return Judged(view, form, frames, rules + " expect=FAIL", CONTROL_STARTS); }
+
+  // T0: what a cell of M-1 costs; nothing is judged.
+  bool Price() {
+    const View view = Walking("body_walk", WALK);
+    constexpr uint32_t FRAMES = 37;
+    for (const Form& form : {World(), Bodies(), World(), Bodies()}) {
+      const auto begin = std::chrono::steady_clock::now();
+      if (!crew_->Each(32, [&](Stage* stage, uint32_t start) { return stage->Play(view, form, CAUSE_FIRST + 500 + start, FRAMES, [](uint32_t, Chain*) { return true; }); })) return false;
+      std::printf("     price: %s: %.2f ms a frame of a start (each form's first turn compiles)\n", form.name.c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count() / (32 * FRAMES));
+    }
+    return true;
+  }
+
+  // M-0: nothing moves, and every hit is kept as a triangle, the ground's too.
+  bool AllAsTriangles() {
+    const View view = {.name = "body_still", .at = [](uint32_t) { return Moment{.camera = Front()}; }};
+    Form all = Bodies();
+    all.name = "all";
+    all.module_defines = {"PT_BODY_POINTS=2"};
+    Form swapped = all;
+    swapped.name = "swapped";
+    swapped.module_defines.emplace_back("MUTANT_BODY_SWAPPED");
+    return Tell(view, 36) && Judged(view, World(), {36}, "") && Judged(view, all, {36}, "bar=BODY against=near1") && Control(view, swapped, {36}, "bar=BODY against=near1");
+  }
+
+  // M-1's three plays before its limit is written.
+  bool Cause() {
+    const View view = Walking("body_walk", WALK);
+    Form fresh = Bodies();
+    fresh.name = "no_history";
+    fresh.no_history = true;
+    return Tell(view, 36) && Judged(view, fresh, {36}, "bar=BODY ahead=2 behind=2", STARTS, CAUSE_FIRST) && Tell(OneLight(false), 36) && Judged(OneLight(false), Bodies(), {36}, "bar=BODY report=1", STARTS, CAUSE_FIRST)
+           && Tell(OneLight(true), 36) && Judged(OneLight(true), Bodies(), {36}, "bar=BODY report=1", STARTS, CAUSE_FIRST);
+  }
+
+  // M-1, and M-5 on its plays.
+  bool WalkingBox() {
+    const View view = Walking("body_walk", WALK);
+    const std::string rules = "bar=BODY whole=.01 ahead=5 behind=body_walk";
+    bool ran = Tell(view, 36) && Judged(view, World(), {36}, "bar=BODY report=1") && Judged(view, Bodies(), {36}, rules);
+    plays_.Line("judge bar=NOISE view=body_walk_36 setting=u arm=bodies");
+    Form last_scene = World();
+    last_scene.name = "last_scene";
+    last_scene.no_word = last_scene.temporal_in_last_scene = true;
+    for (const Form& form : {last_scene, Broken("factor_1", "MUTANT_BODY_JACOBIAN_1"), Broken("factor_turned", "MUTANT_BODY_JACOBIAN_TURNED"), Broken("next_triangle", "", TableFault::NEXT_TRIANGLE), Broken("of_the_sky", "MUTANT_BODY_OF_THE_SKY")}) {
+      ran = ran && Control(view, form, {36}, rules);
+    }
+    ran = ran && Judged(view, Broken("no_body_history", "MUTANT_BODY_NO_HISTORY"), {36}, "bar=NOISE expect=FAIL", CONTROL_STARTS);
+    return ran && Judged(view, World(Setting::SHIPPED), {36}, "bar=BODY report=1") && Judged(view, Bodies(Setting::SHIPPED), {36}, "bar=BODY report=1");
+  }
+
+  // M-2.
+  bool Horse() {
+    const View view = Walking("body_horse", 0.1);
+    return Tell(view, 36) && Judged(view, World(), {36}, "bar=BODY report=1") && Judged(view, Bodies(), {36}, "bar=BODY third=near1");
+  }
+
+  // M-3: 80 bodies 1 m apart march to the left at 6 m/s, every frame in another order. `gone`: of 100 places 80 are taken; each frame
+  // 4 of them empty and 4 others fill.
+  bool Unit(bool gone) {
+    constexpr uint32_t RANKS = 10;
+    constexpr uint32_t LAST = 59;
+    const uint32_t files = gone ? 10 : 8;
+    std::vector<std::vector<int32_t>> taken(LAST + 1, std::vector<int32_t>(size_t{RANKS} * files, -1));  // a place's body in each frame
+    std::mt19937 random(80);
+    std::vector<uint32_t> places(taken[0].size());
+    std::iota(places.begin(), places.end(), 0u);
+    std::ranges::shuffle(places, random);
+    int32_t bodies = 0;
+    for (uint32_t frame = 0; frame <= LAST; ++frame) {
+      if (frame == 0) {
+        for (size_t place = 0; place < 80; ++place) taken[0][places[place]] = bodies++;
+        continue;
+      }
+      taken[frame] = taken[frame - 1];
+      if (!gone) continue;
+      std::array<std::vector<uint32_t>, 2> of;  // the empty places, the taken ones
+      for (uint32_t place = 0; place < taken[frame].size(); ++place) of[taken[frame][place] >= 0 ? 1 : 0].push_back(place);
+      for (std::vector<uint32_t>& kind : of) std::ranges::shuffle(kind, random);
+      for (size_t each = 0; each < 4; ++each) {
+        taken[frame][of[1][each]] = -1;
+        taken[frame][of[0][each]] = bodies++;
+      }
+    }
+    const View view = {.name = part_, .at = [taken, files](uint32_t number) {
+                         Moment moment = {.camera = PictureCameraAt({-2.5, 9., -14.}, 0., -0.54)};
+                         for (uint32_t place = 0; place < taken[number].size(); ++place) {
+                           if (taken[number][place] < 0) continue;
+                           moment.bodies.push_back(Posed(static_cast<uint32_t>(taken[number][place]), {-3. + (1.3 * (place / files)) - (0.1 * number), 0., -6.5 + (1.5 * (place % files))}, {0.3, 1.8, 0.5}));
+                         }
+                         std::mt19937 order(number + 1);
+                         std::ranges::shuffle(moment.bodies, order);
+                         return moment;
+                       }};
+    if (!Tell(view, LAST, -1., 0.)) return false;
+    if (!gone) {
+      const std::string rules = "bar=BODY whole=.01 ahead=5 behind=body_unit";
+      return Judged(view, World(), {LAST}, "bar=BODY report=1") && Judged(view, Bodies(), {LAST}, rules) && Control(view, Broken("order_kept", "", TableFault::ORDER_KEPT), {LAST}, rules);
+    }
+    return Judged(view, World(), {LAST}, "bar=BODY report=1", CONTROL_STARTS) && Judged(view, Bodies(), {LAST}, "bar=BODY", CONTROL_STARTS)
+           && Control(view, Broken("new_ignored", "MUTANT_BODY_NEW_IGNORED"), {LAST}, "bar=BODY") && Control(view, Broken("gone_kept", "", TableFault::GONE_KEPT), {LAST}, "bar=BODY");
+  }
+
+  // M-4: 4 x 3 x 0.3 m, falls toward the camera in 45 frames and is 12 pieces that drift apart from frame 30 on.
+  bool FallingWall() {
+    constexpr uint32_t BREAKS = 30;
+    const View view = {.name = "body_wall", .at = [](uint32_t number) {
+                         Moment moment = {.camera = Front()};
+                         const Vector foot = {-2., 0., 1.};
+                         const double fall = PI / 2. * std::min(number, 45u) / 45.;
+                         if (number < BREAKS) {
+                           moment.bodies = {Posed(0, {-2., 0., 0.}, {4., 3., 0.3}, foot, fall)};
+                           return moment;
+                         }
+                         const double gap = 0.01 * (number - BREAKS + 1);
+                         for (uint32_t piece = 0; piece < 12; ++piece) {
+                           const double column = piece % 4;
+                           const double row = piece / 4;
+                           moment.bodies.push_back(Posed(1 + piece, {-2. + column + (gap * (column - 1.5)), row + (gap * (row + 1.)), 0.}, {1., 1., 0.3}, foot, fall));
+                         }
+                         return moment;
+                       }};
+    const std::vector<uint32_t> frames = {20, 31, 33, 44};
+    bool ran = true;
+    for (const uint32_t frame : frames) ran = ran && Tell(view, frame, 0., -1.);
+    const std::string rules = "bar=BODY whole=.015";
+    ran = ran && Judged(view, World(), frames, "bar=BODY report=1") && Judged(view, Bodies(), frames, rules);
+    for (const Form& form : {Broken("old_numbers", "", TableFault::GONE_KEPT), Broken("last_normal", "MUTANT_BODY_LAST_NORMAL"), Broken("gone_uncounted", "MUTANT_BODY_GONE_M_0"), Broken("light_leaving", "MUTANT_BODY_LIGHT_LEAVING")}) {
+      ran = ran && Control(view, form, frames, rules);
+    }
+    return ran;
+  }
+
+  // M-6: the standing box's sides grow and shrink by a fifth in 40 frames.
+  bool Stretching() {
+    const View view = {.name = "body_stretch", .at = [](uint32_t number) { return Moment{.camera = Front(), .bodies = {Posed(0, BOX_CORNER, {BOX_SIZE[0], BOX_SIZE[1] * (1. + (0.2 * std::sin(2. * PI * number / 40.))), BOX_SIZE[2]})}}; }};
+    const std::vector<uint32_t> frames = {31, 41, 51};
+    bool ran = true;
+    for (const uint32_t frame : frames) ran = ran && Tell(view, frame);
+    const std::string rules = "bar=BODY within=5 ahead=5 behind=5";
+    return ran && Judged(view, World(), frames, "bar=BODY report=1") && Judged(view, Bodies(), frames, rules) && Control(view, Broken("without_area", "MUTANT_BODY_NO_AREA"), frames, rules);
+  }
+
+  // M-7 (a): nothing moves; the motion tells of the box in frames 20 to 60.
+  bool Marked() {
+    const auto still = [](uint32_t first, uint32_t last) {
+      return [first, last](uint32_t number) { return Moment{.camera = Front(), .marked = number >= first && number <= last}; };
+    };
+    // The same view under one name, so that both plays are beside each other: without a mark it is played as `unmarked`.
+    const View marked = {.name = "body_mark", .at = still(20, 60)};
+    const View unmarked = {.name = "body_mark", .at = still(1000, 0)};
+    const std::vector<uint32_t> frames = {20, 21, 40, 61, 80};
+    bool ran = true;
+    for (const uint32_t frame : frames) ran = ran && Tell(marked, frame);
+    Form plain = Bodies();
+    plain.name = "unmarked";
+    return ran && Judged(unmarked, plain, frames, "") && Judged(marked, Bodies(), frames, "bar=BODY against=unmarked") && Control(marked, Broken("only_marked", "", TableFault::ONLY_MARKED), frames, "bar=BODY against=unmarked");
+  }
+
+  // M-7 (b): the box stands to frame 20, walks to frame 40 and stands; the motion tells of it 3 frames late.
+  bool StartAndStop() {
+    const View view = {.name = "body_start", .at = [](uint32_t number) { return Moment{.camera = Front(), .bodies = {WalkedBox(WALK * (std::clamp(number, 20u, 40u) - 20u))}, .marked = number >= 24 && number <= 43}; }};
+    const std::vector<uint32_t> frames = {21, 24, 30, 41, 60};
+    bool ran = true;
+    for (const uint32_t frame : frames) ran = ran && Tell(view, frame);
+    return ran && Judged(view, World(), frames, "bar=BODY report=1") && Judged(view, Bodies(), frames, "bar=BODY whole=.01 ahead=5 behind=body_walk");
+  }
+
+  const Crew* crew_;
+  Stage* stage_;
+  std::string part_;
+  Plays plays_;
+};
+
+}  // namespace tw_rt_pt

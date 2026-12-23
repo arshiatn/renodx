@@ -288,16 +288,30 @@ class BodyTest {
       const char* what;
       uint32_t placed_last;
       uint32_t fault;
-      std::array<float, 3> eye;
       bool good;
     };
-    for (const Row& row : {Row{"from the map's origin", 1, 0, {}, true}, Row{"from the eye", 1, 0, {812.3f, 41.7f, -655.1f}, true}, Row{"control: the next triangle", 1, 1, {}, false}, Row{"control: last frame's matrix", 0, 0, {}, false},
-                           Row{"control: the normal's side turned", 1, 2, {}, false}}) {
+    for (const Row& row : {Row{"from the map's origin", 1, 0, true}, Row{"control: the next triangle", 1, 1, false}, Row{"control: last frame's matrix", 0, 0, false}, Row{"control: the normal's side turned", 1, 2, false}}) {
       Zero();
-      if (!Dispatch({"BODY_HITS"}, scene, Header(row.placed_last), row.fault, 0, GROUPS, row.eye)) return Check(false, "S-1: the pass");
+      if (!Dispatch({"BODY_HITS"}, scene, Header(row.placed_last), row.fault, 0, GROUPS)) return Check(false, "S-1: the pass");
       const std::vector<uint32_t> counts = Counts();
       const bool same = counts[0] == 0 && counts[1] == 0 && counts[2] == GROUPS * 64;
-      Check(same == row.good, std::format("S-1 {}: of {} hits {} places and {} normals are apart, the farthest by {:.3f} of what is allowed ({} where the steps are the place's from the eye)", row.what, counts[2], counts[0], counts[1], counts[3] / 1000., counts[4]));
+      Check(same == row.good, std::format("S-1 {}: of {} hits {} places and {} normals are apart, the farthest by {:.3f} of what is allowed", row.what, counts[2], counts[0], counts[1], counts[3] / 1000.));
+    }
+    // The hit from the eye, as the paths take it: other bodies and other hits, the limit counted (body_units.hlsl).
+    const std::mt19937 kept = random_;
+    random_.seed(2735);
+    for (uint32_t body = 0; body < BODIES; ++body) {
+      last[body] = RandomPose(900., Random(0., 3.));
+      now[body] = RandomPose(0.3, 0.05, &last[body]);
+    }
+    random_ = kept;
+    const Scene other = Upload(last, now);
+    for (const Row& row : {Row{"from the eye", 1, 0, true}, Row{"from the eye, control: the next triangle", 1, 1, false}, Row{"from the eye, control: last frame's matrix", 0, 0, false}}) {
+      Zero();
+      if (!Dispatch({"BODY_HITS"}, other, Header(row.placed_last), row.fault, 4'242, GROUPS, {812.3f, 41.7f, -655.1f})) return Check(false, "S-1: the pass");
+      const std::vector<uint32_t> counts = Counts();
+      const bool same = counts[4] == 0 && counts[1] == 0 && counts[2] == GROUPS * 64;
+      Check(same == row.good, std::format("S-1 {}: of {} hits {} places and {} normals are apart, the farthest by {:.3f} of the counted roundings", row.what, counts[2], counts[4], counts[1], counts[5] / 1000.));
     }
   }
 

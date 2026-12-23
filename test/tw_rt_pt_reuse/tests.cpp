@@ -8,7 +8,8 @@
 // for reuse_judge.py. Parts: bodies (a bounce point as a triangle of its body, without a ray: bodies.hpp), truth (rt_pt_truth.hlsl's sum against the processor's), price (what a frame costs), still, edge,
 // walk, horse (the views' truths and NVIDIA's shipped form on them), boost, lag, board (three readings of NVIDIA's shipped form);
 // pairs (P-1 to P-3, C-1, C-3), pair_even, pair_above (P-4 where a partner counts more often), pair_still, pair_alone, pair_edge, pair_fresh, pair_walk, pair_horse (the arms with neighbours in
-// pairs on the same views: their lists are read behind still, edge, walk and horse).
+// pairs on the same views: their lists are read behind still, edge, walk and horse); body_* (light that bounces off moving bodies:
+// body_views.hpp).
 
 #include <atomic>
 #include <chrono>
@@ -21,6 +22,7 @@
 
 #include "../tw_rt_pt/check.hpp"
 #include "./bodies.hpp"
+#include "./body_views.hpp"
 #include "./pairs.hpp"
 #include "./views.hpp"
 
@@ -106,6 +108,9 @@ class ReuseTest {
     if (part_.starts_with("pair") && !pairs_.Ready()) return Check(false, "patterns\\ (make_patterns.py)");
     if (part_ == "truth") {
       SumsAlike();
+    }
+    if (BodyPlays::Has(part_)) {
+      Ended(BodyPlays(&crew_, &stage_, part_).Run(), part_ + ": the plays");
     }
     if (part_ == "price") {
       Price();
