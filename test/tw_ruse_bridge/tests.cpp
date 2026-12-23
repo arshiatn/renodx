@@ -139,8 +139,8 @@ int main(int argc, char** argv) {
   auto& state = bridge::state;
   state.width = WIDTH;
   state.height = HEIGHT;
-  state.display_width = WIDTH;
-  state.display_height = HEIGHT;
+  state.display_width = DISPLAY_WIDTH;
+  state.display_height = DISPLAY_HEIGHT;
   REQUIRE(SUCCEEDED(host->CreateVertexShader(reinterpret_cast<const DWORD*>(__bridge_quad.data()), state.quad.GetAddressOf())));
   REQUIRE(SUCCEEDED(host->CreatePixelShader(reinterpret_cast<const DWORD*>(__bridge_prepare.data()), state.prepare.GetAddressOf())));
   REQUIRE(SUCCEEDED(host->CreatePixelShader(reinterpret_cast<const DWORD*>(__bridge_writeback.data()), state.writeback.GetAddressOf())));
@@ -560,7 +560,7 @@ int main(int argc, char** argv) {
   }
 
   // 5b. The textures' bias with the jitter: the game's own (0, or -0.5 by material, set between the draws too) - 1 on s0 to
-  // s12 with DLSS and FSR, the game's again after the scene's draws; none with XeSS, on s13 to s15 or without the hook.
+  // s12 with DLSS and FSR (a scene below the screen's size: more), the game's again after the scene's draws; none with XeSS, on s13 to s15 or without the hook.
   {
     const auto bias_of = [&](DWORD sampler) {
       DWORD value = 0;
@@ -585,19 +585,21 @@ int main(int argc, char** argv) {
     renodx::utils::vtable::Install(&slot);
     state.sampler_hook = true;
     state.upscaler = twattila::dlaa_bridge::UPSCALER_XESS;
+    // log2(render / display) for the scene's size (scene.hpp WIDTH), XeSS's whole bias.
+    const float wanted = std::log2(static_cast<float>(WIDTH) / static_cast<float>(DISPLAY_WIDTH));
     draw(true);
-    CHECK(bias_of(0) == 0.f && bias_of(3) == -0.5f);
+    CHECK(bias_of(0) == wanted && bias_of(3) == wanted - 0.5f);
     draw(false);
     for (const uint32_t biased : {twattila::dlaa_bridge::UPSCALER_DLSS, twattila::dlaa_bridge::UPSCALER_FSR}) {
       state.upscaler = biased;
       draw(true);
-      CHECK(bias_of(0) == -1.f && bias_of(3) == -1.5f && bias_of(12) == -1.f && bias_of(13) == 0.f && bias_of(15) == 0.f);
+      CHECK(bias_of(0) == wanted - 1.f && bias_of(3) == -0.5f + (wanted - 1.f) && bias_of(12) == wanted - 1.f && bias_of(13) == 0.f && bias_of(15) == 0.f);
       game_sets(3, 0.f);
       game_sets(4, -0.5f);
       game_sets(13, -0.5f);
-      CHECK(bias_of(3) == -1.f && bias_of(4) == -1.5f && bias_of(13) == -0.5f);
+      CHECK(bias_of(3) == wanted - 1.f && bias_of(4) == -0.5f + (wanted - 1.f) && bias_of(13) == -0.5f);
       draw(true);
-      CHECK(bias_of(0) == -1.f && bias_of(3) == -1.f && bias_of(4) == -1.5f);
+      CHECK(bias_of(0) == wanted - 1.f && bias_of(3) == wanted - 1.f && bias_of(4) == -0.5f + (wanted - 1.f));
       draw(false);
       CHECK(bias_of(0) == 0.f && bias_of(3) == 0.f && bias_of(4) == -0.5f && bias_of(12) == 0.f && bias_of(13) == -0.5f);
       game_sets(4, 0.f);
@@ -662,8 +664,8 @@ int main(int argc, char** argv) {
     state = bridge::State{};
     state.width = WIDTH;
     state.height = HEIGHT;
-    state.display_width = WIDTH;
-    state.display_height = HEIGHT;
+    state.display_width = DISPLAY_WIDTH;
+    state.display_height = DISPLAY_HEIGHT;
     std::ranges::copy(VIEW_PROJECTION, state.camera.begin());
     std::ranges::copy(inverse_float, state.camera.begin() + 16);
     state.camera[32] = RENDER_DT;
@@ -800,7 +802,7 @@ int main(int argc, char** argv) {
       std::vector<size_t> pixels;
     };
     std::array<SampleSet, 3> sample_sets = {{{.name = "over the frame"}, {.name = "beside the plateau"}, {.name = "at an outline"}}};
-    constexpr size_t GRID = 120;
+    constexpr size_t GRID = 8 * SCENE_SCALE;
     for (size_t y = GRID / 2 + 1; y < HEIGHT; y += GRID) {
       for (size_t x = GRID / 2 + 7; x < WIDTH; x += GRID) sample_sets[0].pixels.push_back((y * WIDTH) + x);
     }
@@ -1678,15 +1680,8 @@ int main(int argc, char** argv) {
     // off or without the object shadows (the object shaders read the map then). The forests' two sprite shaders stay in the
     // map under all of them.
     {
-      struct GameList : mock::CommandList {
-        renodx::utils::state::internal::CommandListState<reshade::api::device_api::d3d9> bound;
-        void get_private_data(const uint8_t guid[16], uint64_t* data) const override {
-          *data = std::memcmp(guid, &__uuidof(renodx::utils::state::internal::CommandListStateHandle), sizeof(GUID)) == 0 ? reinterpret_cast<uint64_t>(&bound.handle) : 0u;
-        }
-      } game_list;
-      renodx::utils::pipeline::PipelineInfo vertex_shader;
-      vertex_shader.shader_details.push_back({.stage = reshade::api::pipeline_stage::vertex_shader, .shader_hash = 0x134D3279u});
-      game_list.bound.snapshot.bound_pipeline_infos[renodx::utils::pipeline::GetShaderStageIndex(reshade::api::pipeline_stage::vertex_shader)] = &vertex_shader;
+      GameList game_list;
+      game_list.Bind(0x134D3279u);
       rays.replace_maps = 1.f;
       rays.objects = true;
       state.render_target = reinterpret_cast<uint64_t>(scratch_surface.Get());
@@ -1713,7 +1708,7 @@ int main(int argc, char** argv) {
       kept_when(&rays.objects, false);
       size_t kept_sprites = 0;
       for (const uint32_t sprite : {0x40B1E645u, 0x61E4A91Du}) {
-        vertex_shader.shader_details[0].shader_hash = sprite;
+        game_list.Bind(sprite);
         kept_sprites += skips() ? 0u : 1u;
       }
       std::printf("Rays Replace Shadow Maps: a draw into the map skipped %d, kept under each of 7 conditions %zu, the forests' sprites kept %zu of 2\n",
@@ -1847,8 +1842,8 @@ int main(int argc, char** argv) {
     state = bridge::State{};
     state.width = WIDTH;
     state.height = HEIGHT;
-    state.display_width = WIDTH;
-    state.display_height = HEIGHT;
+    state.display_width = DISPLAY_WIDTH;
+    state.display_height = DISPLAY_HEIGHT;
     state.enabled = true;
     state.upscaler = (upscaler == "fsr") ? twattila::dlaa_bridge::UPSCALER_FSR
                                          : ((upscaler == "xess") ? twattila::dlaa_bridge::UPSCALER_XESS : twattila::dlaa_bridge::UPSCALER_DLSS);
@@ -2034,7 +2029,7 @@ int main(int argc, char** argv) {
       generation_state.injection_bytes = sizeof(injection);
       generation_state.format = DXGI_FORMAT_R10G10B10A2_UNORM;  // the proxy's HDR10 back buffer, as its first present sets it
       generation::Update({.multiplier = 2});
-      RECT frame_rect = {0, 0, static_cast<LONG>(WIDTH), static_cast<LONG>(HEIGHT)};
+      RECT frame_rect = {0, 0, static_cast<LONG>(DISPLAY_WIDTH), static_cast<LONG>(DISPLAY_HEIGHT)};
       AdjustWindowRect(&frame_rect, WS_OVERLAPPEDWINDOW, FALSE);
       // Topmost while it runs, and asked to the front: DLSS-G generates only for the window in front (header, 8). The
       // frame-sized client area over the screen's origin (its frame off the screen's edges).
@@ -2042,10 +2037,10 @@ int main(int argc, char** argv) {
                    SWP_NOACTIVATE);
       ShowWindow(devices.window, SW_SHOW);
       SetForegroundWindow(devices.window);
-      const ComPtr<IDirect3DTexture9> post = MakeTarget(host, D3DFMT_A16B16G16R16F);
+      const ComPtr<IDirect3DTexture9> post = MakeTarget(host, D3DFMT_A16B16G16R16F, D3DUSAGE_RENDERTARGET, DISPLAY_WIDTH, DISPLAY_HEIGHT);
       REQUIRE(post != nullptr);
       const ComPtr<IDirect3DSurface9> post_surface = Level(post.Get());
-      const D3D11_TEXTURE2D_DESC back_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R10G10B10A2_UNORM,
+      const D3D11_TEXTURE2D_DESC back_desc = {.Width = DISPLAY_WIDTH, .Height = DISPLAY_HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R10G10B10A2_UNORM,
                                               .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
       ComPtr<ID3D11Texture2D> back;
       ComPtr<ID3D11RenderTargetView> back_view;
@@ -2081,7 +2076,7 @@ int main(int argc, char** argv) {
         const std::array<float, 4> back_colour = {0.25f, 0.3f, 0.35f, 1.f};
         context->ClearRenderTargetView(back_view.Get(), back_colour.data());
         const bool kept = std::exchange(generation_state.kept, false);
-        if (!helper.fg_frame || helper.fg_format != generation_state.format || helper.width != WIDTH || helper.height != HEIGHT) continue;
+        if (!helper.fg_frame || helper.fg_format != generation_state.format || helper.width != DISPLAY_WIDTH || helper.height != DISPLAY_HEIGHT) continue;
         twattila::dlaa_bridge::BeforeSharedWrites(context);
         context->CopyResource(helper.fg_frame.Get(), back.Get());
         const generation::Inputs& inputs = generation_state.inputs;
@@ -2292,6 +2287,12 @@ int main(int argc, char** argv) {
       const ComPtr<IDirect3DTexture9> mask = MakeTarget(host, D3DFMT_A8R8G8B8);
       REQUIRE(mask != nullptr);
       const ComPtr<IDirect3DSurface9> mask_surface = Level(mask.Get());
+      // The game's Render size reduction changed and changed back (its menu, in a battle), before the rays start.
+      ChangeRenderSize(host, WIDTH / 2, HEIGHT / 2);
+      CHECK(!state.ready && state.output.host == nullptr && state.width == WIDTH / 2);
+      ChangeRenderSize(host, WIDTH, HEIGHT);
+      state.camera_valid = true;
+      state.pixel_texture_0 = reinterpret_cast<uint64_t>(scene.Get());
       twattila::rt_scene::InstallReplayedScene(ruse::ray_tracing::HOST);
       rays = ruse::ray_tracing::State{};
       rays.ground = true;

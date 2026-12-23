@@ -21,6 +21,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -54,10 +55,19 @@ static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
 #define REQUIRE(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (false)
 
-using ruse_trace::HEIGHT;
 using ruse_trace::RENDER_DT;
 using ruse_trace::VIEW_PROJECTION;
-using ruse_trace::WIDTH;
+// The back buffer's size, and the size the scene is drawn at: the same, or below it as under the game's Render size
+// reduction (run.ps1 -RenderWidth: a build whose every test runs with the upscaler's input smaller than its output).
+constexpr UINT DISPLAY_WIDTH = ruse_trace::WIDTH;
+constexpr UINT DISPLAY_HEIGHT = ruse_trace::HEIGHT;
+#ifdef RUSE_TEST_RENDER_WIDTH
+constexpr UINT WIDTH = RUSE_TEST_RENDER_WIDTH;
+constexpr UINT HEIGHT = WIDTH * 9 / 16;
+#else
+constexpr UINT WIDTH = DISPLAY_WIDTH;
+constexpr UINT HEIGHT = DISPLAY_HEIGHT;
+#endif
 // The scene was laid out at 256 x 144 (R-631 moved it to the trace's 3840 x 2160): its screen positions and distances x
 // SCENE_SCALE, its pixel counts x SCENE_AREA, the same scene in parts of the frame.
 constexpr UINT SCENE_SCALE = WIDTH / 256;
@@ -165,9 +175,9 @@ struct GroundHit {
   double inside = -1;
 };
 
-static GroundHit HitGround(const Matrix& inverse, const Ground& ground, UINT x, UINT y) {
-  const double ndc_x = (2.0 * x / WIDTH) - 1.0;
-  const double ndc_y = 1.0 - (2.0 * y / HEIGHT);
+static GroundHit HitGround(const Matrix& inverse, const Ground& ground, UINT x, UINT y, UINT width = WIDTH, UINT height = HEIGHT) {
+  const double ndc_x = (2.0 * x / width) - 1.0;
+  const double ndc_y = 1.0 - (2.0 * y / height);
   const Vector a = Unproject(inverse, ndc_x, ndc_y, 0);
   const Vector b = Unproject(inverse, ndc_x, ndc_y, 1);
   const double s = (ground.height - a[2]) / (b[2] - a[2]);
@@ -190,7 +200,9 @@ struct Devices {
   ComPtr<ID3D11DeviceContext> context;
 };
 
-static Devices MakeDevices() {
+// `behavior`: the device's flags; the game's own are D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_PUREDEVICE |
+// D3DCREATE_FPU_PRESERVE (0x52), which answers no Get call for most states.
+static Devices MakeDevices(DWORD behavior = D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED | D3DCREATE_FPU_PRESERVE) {
   Devices devices;
   const WNDCLASSW window_class = {.lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = L"ruse_bridge_test"};
   RegisterClassW(&window_class);
@@ -200,12 +212,12 @@ static Devices MakeDevices() {
                                    window_class.hInstance, nullptr);
   REQUIRE(devices.window != nullptr);
   REQUIRE(SUCCEEDED(Direct3DCreate9Ex(D3D_SDK_VERSION, devices.d3d9.GetAddressOf())));
-  D3DPRESENT_PARAMETERS parameters = {.BackBufferWidth = WIDTH, .BackBufferHeight = HEIGHT,
+  D3DPRESENT_PARAMETERS parameters = {.BackBufferWidth = DISPLAY_WIDTH, .BackBufferHeight = DISPLAY_HEIGHT,
                                       .BackBufferFormat = D3DFMT_A8R8G8B8, .BackBufferCount = 1,
                                       .SwapEffect = D3DSWAPEFFECT_DISCARD, .hDeviceWindow = devices.window,
                                       .Windowed = TRUE};
   REQUIRE(SUCCEEDED(devices.d3d9->CreateDeviceEx(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, devices.window,
-                                                 D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED | D3DCREATE_FPU_PRESERVE,
+                                                 behavior,
                                                  &parameters, nullptr, devices.host.GetAddressOf())));
   // Shared handles open only on the adapter that made them.
   LUID luid = {};
@@ -305,9 +317,10 @@ static uint32_t Pack(const std::array<uint32_t, 3>& codes, D3DFORMAT format) {
   return (3u << 30) | (codes[2] << 20) | (codes[1] << 10) | codes[0];
 }
 
-static ComPtr<IDirect3DTexture9> MakeTarget(IDirect3DDevice9Ex* host, D3DFORMAT format, UINT usage = D3DUSAGE_RENDERTARGET) {
+static ComPtr<IDirect3DTexture9> MakeTarget(IDirect3DDevice9Ex* host, D3DFORMAT format, UINT usage = D3DUSAGE_RENDERTARGET,
+                                            UINT width = WIDTH, UINT height = HEIGHT) {
   ComPtr<IDirect3DTexture9> texture;
-  if (FAILED(host->CreateTexture(WIDTH, HEIGHT, 1, usage, format, D3DPOOL_DEFAULT, texture.GetAddressOf(), nullptr))) return nullptr;
+  if (FAILED(host->CreateTexture(width, height, 1, usage, format, D3DPOOL_DEFAULT, texture.GetAddressOf(), nullptr))) return nullptr;
   return texture;
 }
 
@@ -316,6 +329,32 @@ static ComPtr<IDirect3DSurface9> Level(IDirect3DTexture9* texture) {
   REQUIRE(SUCCEEDED(texture->GetSurfaceLevel(0, surface.GetAddressOf())));
   return surface;
 }
+
+// The scene's size changed, as addon.cpp's ChangeRenderSize (the patched shaders' texel size is the add-on's).
+static void ChangeRenderSize(IDirect3DDevice9* host, UINT width, UINT height) {
+  if (width == bridge::state.width && height == bridge::state.height) return;
+  ruse::ray_tracing::ReleaseHost();
+  bridge::SetRenderSize(host, width, height);
+}
+
+// A command list with the game's bound shaders (renodx::utils::state GetCurrentShaderHash).
+struct GameList : mock::CommandList {
+  renodx::utils::state::internal::CommandListState<reshade::api::device_api::d3d9> bound;
+  renodx::utils::pipeline::PipelineInfo vertex_shader;
+  renodx::utils::pipeline::PipelineInfo pixel_shader;
+  void get_private_data(const uint8_t guid[16], uint64_t* data) const override {
+    *data = std::memcmp(guid, &__uuidof(renodx::utils::state::internal::CommandListStateHandle), sizeof(GUID)) == 0 ? reinterpret_cast<uint64_t>(&bound.handle) : 0u;
+  }
+  void Bind(uint32_t vertex_hash, uint32_t pixel_hash = 0) {
+    using reshade::api::pipeline_stage;
+    for (const auto& [stage, info, hash] : {std::tuple{pipeline_stage::vertex_shader, &vertex_shader, vertex_hash},
+                                            std::tuple{pipeline_stage::pixel_shader, &pixel_shader, pixel_hash}}) {
+      info->shader_details.clear();
+      info->shader_details.push_back({.shader_hash = hash, .stage = stage});
+      bound.snapshot.bound_pipeline_infos[renodx::utils::pipeline::GetShaderStageIndex(stage)] = info;
+    }
+  }
+};
 
 // 4-byte pixels into a render-target texture through a system-memory copy.
 static void Fill(IDirect3DDevice9Ex* host, IDirect3DTexture9* texture, D3DFORMAT format, const std::vector<uint32_t>& pixels) {
