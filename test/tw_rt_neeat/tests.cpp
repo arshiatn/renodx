@@ -160,8 +160,8 @@ class Lists {
     // The floor's depth, no motion.
     const std::vector<float> depth(size_t{width} * height, 10.f);
     gpu->WriteTexture(made_["t_depthBuffer"].Get(), depth.data(), 4);
-    const std::vector<uint64_t> motion(size_t{width} * height, 0);
-    gpu->WriteTexture(made_["t_motionVectors"].Get(), motion.data(), 8);
+    const std::vector<uint32_t> motion(size_t{width} * height, 0);
+    gpu->WriteTexture(made_["t_motionVectors"].Get(), motion.data(), 4);
     gpu->Execute();
     const std::vector<std::string> flags = {"-Zsb", "-D", "RTXPT_SHADER_DEBUG=0", "-D", "NEEAT_QUALITY_PRESET=0", "-D", "TARGET_D3D12", "-I", paths.donut};
     // Every pass of a frame with votes.
@@ -676,8 +676,8 @@ void PartPan(gpu::Device* gpu, const Paths& paths, const HostFault& host_fault =
   }
   gpu->WriteTexture(lists.Get("u_feedbackCandidates"), rows.data(), 4);
   gpu->WriteTexture(lists.Get("u_feedbackTotalWeight"), weights.data(), 4);
-  const std::vector<uint64_t> motion(PIXELS, uint64_t{DirectX::PackedVector::XMConvertFloatToHalf(-16.f)});
-  gpu->WriteTexture(lists.Get("t_motionVectors"), motion.data(), 8);
+  const std::vector<uint32_t> motion(PIXELS, uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(-16.f)});
+  gpu->WriteTexture(lists.Get("t_motionVectors"), motion.data(), 4);
   gpu->Execute();
   lists.Trace(3, town, {}, host_fault);
   const std::vector<uint32_t> tiles = gpu->Read<uint32_t>(lists.Get("u_localSamplingBuffer"), TileWords());
@@ -720,7 +720,7 @@ void PartInputs(gpu::Device* gpu, const Paths& paths, const std::string& file, c
   }
   const auto place = gpu->Texture(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const auto depth = gpu->Texture(W, H, DXGI_FORMAT_R32_FLOAT);
-  const auto motion = gpu->Texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  const auto motion = gpu->Texture(W, H, DXGI_FORMAT_R16G16_FLOAT);
   // The game's motion, 3 to the left and 5 down for every pixel.
   const auto game = gpu->Texture(W, H, DXGI_FORMAT_R32G32_FLOAT);
   const std::vector<std::array<float, 2>> game_motion(size_t{W} * H, {-3.f, 5.f});
@@ -728,7 +728,7 @@ void PartInputs(gpu::Device* gpu, const Paths& paths, const std::string& file, c
   gpu->WriteTexture(place.Get(), positions.data(), 16);
   gpu->Execute();
   gpu::Pass pass = gpu->Compile(file, "main", {});
-  gpu->Bind(&pass, {{"positions", {place.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}}, {"neeat_depth", {depth.Get(), DXGI_FORMAT_R32_FLOAT}}, {"neeat_motion", {motion.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}}, {"render_motion", {game.Get(), DXGI_FORMAT_R32G32_FLOAT}}});
+  gpu->Bind(&pass, {{"positions", {place.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}}, {"neeat_depth", {depth.Get(), DXGI_FORMAT_R32_FLOAT}}, {"neeat_motion", {motion.Get(), DXGI_FORMAT_R16G16_FLOAT}}, {"render_motion", {game.Get(), DXGI_FORMAT_R32G32_FLOAT}}});
   gpu::Device::Set(&pass, "Settings", "width", W);
   gpu::Device::Set(&pass, "Settings", "height", H);
   gpu::Device::Set(&pass, "Paths", "view_projection", now);
@@ -736,7 +736,7 @@ void PartInputs(gpu::Device* gpu, const Paths& paths, const std::string& file, c
   gpu->Dispatch(&pass, W / 8, H / 8, 1);
   gpu->Execute();
   const std::vector<float> depths = gpu->ReadTexture<float>(depth.Get());
-  const std::vector<uint64_t> motions = gpu->ReadTexture<uint64_t>(motion.Get());
+  const std::vector<uint32_t> motions = gpu->ReadTexture<uint32_t>(motion.Get());
   double worst_depth = 0.;
   double worst_motion = 0.;
   double longest = 0.;
@@ -752,8 +752,8 @@ void PartInputs(gpu::Device* gpu, const Paths& paths, const std::string& file, c
   gpu::Device::Set(&pass, "NeeatInputs", "neeat_game_motion", 1u);
   gpu->Dispatch(&pass, W / 8, H / 8, 1);
   gpu->Execute();
-  const std::vector<uint64_t> followed = gpu->ReadTexture<uint64_t>(motion.Get());
-  const uint64_t moved = DirectX::PackedVector::XMConvertFloatToHalf(-3.f) | (uint64_t{DirectX::PackedVector::XMConvertFloatToHalf(5.f)} << 16);
+  const std::vector<uint32_t> followed = gpu->ReadTexture<uint32_t>(motion.Get());
+  const uint32_t moved = DirectX::PackedVector::XMConvertFloatToHalf(-3.f) | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(5.f)} << 16);
   bool game_right = true;
   for (uint32_t pixel = 0; pixel < W * H; ++pixel) game_right = game_right && followed[pixel] == ((positions[pixel][3] == 0.f) ? 0 : moved);
   const bool right = worst_motion < 0.01 && worst_depth < 1e-4 && longest > 3. && game_right;
@@ -1044,7 +1044,7 @@ void PartFaults(gpu::Device* gpu, const Paths& paths, Lists* lists, ProbeBuffers
   };
   for (const auto& [name, host_fault] : host_faults) PartVotes(gpu, lists, host_fault, name);
   PartPan(gpu, paths, {.frame = [](NeeatFrame* frame) { frame->control.BakerConstants.EnableMotionReprojection = 0; }}, "the votes stay where they were");
-  PartInputs(gpu, paths, Faulty(paths, "rt_neeat_inputs.hlsl", "motion_turned", {{"neeat_motion[id.xy] = float4(motion,", "neeat_motion[id.xy] = float4(-motion,"}}), "the motion's sign turned");
+  PartInputs(gpu, paths, Faulty(paths, "rt_neeat_inputs.hlsl", "motion_turned", {{"neeat_motion[id.xy] = motion;", "neeat_motion[id.xy] = -motion;"}}), "the motion's sign turned");
   PartInputs(gpu, paths, Faulty(paths, "rt_neeat_inputs.hlsl", "game_motion_dropped", {{"neeat_game_motion != 0u", "false"}}), "the game's motion not read");
 }
 

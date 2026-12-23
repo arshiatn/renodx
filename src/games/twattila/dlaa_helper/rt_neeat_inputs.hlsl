@@ -14,7 +14,7 @@
 
 // Not u0 / u1, the votes' (rt_neeat.hlsli): the ray passes share one table.
 RWTexture2D<float> neeat_depth : register(u2, space2);
-RWTexture2D<float4> neeat_motion : register(u3, space2);
+RWTexture2D<float2> neeat_motion : register(u3, space2);
 Texture2D<float2> render_motion : register(t16);
 cbuffer NeeatInputs : register(b2) {
   uint neeat_game_motion;  // render_motion holds this frame's (dlaa_bridge.h RT_SCENE_TRACE_MOTION)
@@ -35,5 +35,5 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
   }
   neeat_depth[id.xy] = depth;
-  neeat_motion[id.xy] = float4(motion, 0.f, 0.f);
+  neeat_motion[id.xy] = motion;
 }

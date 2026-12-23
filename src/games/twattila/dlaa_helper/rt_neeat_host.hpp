@@ -150,7 +150,7 @@ inline std::vector<NeeatResource> NeeatResources(uint32_t width, uint32_t height
       {"u_lightWeightsBoost", 19, Kind::TYPED, DXGI_FORMAT_R32_FLOAT, 4, NEEAT_WEIGHTS_ROOM, 0},
       // rt_neeat_inputs.hlsl's.
       {"t_depthBuffer", 10, Kind::TEXTURE, DXGI_FORMAT_R32_FLOAT, 4, width, height},
-      {"t_motionVectors", 11, Kind::TEXTURE, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, width, height},
+      {"t_motionVectors", 11, Kind::TEXTURE, DXGI_FORMAT_R16G16_FLOAT, 4, width, height},
   };
 }
 
