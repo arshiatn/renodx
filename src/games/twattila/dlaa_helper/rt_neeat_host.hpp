@@ -184,7 +184,8 @@ struct NeeatView {
   std::array<std::array<float, 4>, 4> view_projection;  // the camera's registers: clip = (dot(position, [0]), ...)
   bool reversed_depth;                                  // 1 at the near plane
   // The light that the picture shows as middle grey: 0.18 / the exposure the tone mapper multiplies the scene by [NV: RTXPT
-  // ToneMappingPasses.cpp:459 GetPreExposedGray]; Attila's: 0.18 x (white - black) of its two points (middle_grey.hpp). 0, not
+  // ToneMappingPasses.cpp:459 GetPreExposedGray]; Attila's: 0.18 x (white - black) of its two points (middle_grey.hpp; its
+  // tone mapper takes the black off first, which this grey leaves out). 0, not
   // known yet: no filter in that frame.
   float middle_grey;
 };

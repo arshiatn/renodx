@@ -406,6 +406,11 @@ $donut = Join-Path $root "build\downloads\donut\extracted\Donut-e50042f4"
 $neeat_files = @{
   "$rtxpt\Rtxpt\Shaders\Libraries\LightsBaker\LightsBaker.hlsl"        = '0CEEFE9CDFD51C3980E4CD7864A61535D720F316E9CDC282959BDB2061C9148D'
   "$rtxpt\Rtxpt\Shaders\PathTracer\Lighting\LightSampler.hlsli"       = '0700A2BB3383992EF24D93FB2A5EBB75CD43401C5E5C8BA6379343835C3E1936'
+  "$rtxpt\Rtxpt\Shaders\Libraries\NEE-AT\NEEATBaker.hlsli"            = '432CB9D224A3BA0E3693BE4B9CD94D78D37B6DA951D2DBFAB2D5F3DA426F23D2'
+  "$rtxpt\Rtxpt\Shaders\Libraries\NEE-AT\NEEATConfig.h"               = '16045F51B8A7769754BE1BCFD9B5B642B5419699B6A2DB0A6E25A3C58F3F4FE1'
+  "$rtxpt\Rtxpt\Shaders\Libraries\NEE-AT\NEEATShared.hlsli"           = '912FE8E8313EDD4506BA6A9DFB7F3F95402A1A8BE25BF6D0E59D2C5D82797154'
+  "$rtxpt\Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.h"       = '520D3CD1B2A4D5D5C6A3B40822F7B8BB317C6B2EE7886A0A209218B6B556339C'
+  "$rtxpt\Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli"   = 'BC0CAA26353AD39C5CADB47AAE23DEBB910E915FE557533F719E23C9AE8C37FC'
   "$donut\include\donut\shaders\binding_helpers.hlsli"                = '90E57D553434B61FAE56E08DA0CB2FAE0090A44F2A94033090D185715095F988'
 }
 $neeat_found = $rtxdi_found
