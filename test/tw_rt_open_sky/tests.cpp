@@ -87,7 +87,7 @@
 //    whose material does not shine: light 0, share 1, REBLUR's distance -1. CONTROL CONTROL_REFLECT_LIMIT (no ray past roughness 0.75),
 //    CONTROL_REFLECT_FOLD (no bend, a draw under the plane folded up).
 // 16. The normals the denoiser gets (rt_reflect_normal.cs_6_5.hlsl) on part 15's ground: each pixel's, from its own eye direction, bent
-//    as part 15 bends it, within 2/1024, its alpha kept, also where the material does not shine. CONTROL
+//    as part 15 bends it, within 2/1024, its alpha kept, also where the material does not shine; those that need no bend as they came. CONTROL
 //    CONTROL_REFLECT_NORMAL_SHINING (only where it shines), and the normals as they came (the pass left out).
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
@@ -1537,6 +1537,9 @@ int main(int argc, char** argv) {
         }
         // 16: what the pass leaves in the guides' normals; the normals as they came first (nullptr).
         for (Pass* const pass : {static_cast<Pass*>(nullptr), &normals_pass, &normals_shining}) {
+          // Across the view no normal needs the bend (2 cos^2 30 - 1 = half the eye's height is left): the pass leaves them, and no
+          // fault can show.
+          if (sideways && pass != &normals_pass) continue;
           ComPtr<ID3D12Resource> written_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
           fill(written_texture.Get(), tilted.data(), 16);
           CHECK(execute());
@@ -1570,7 +1573,7 @@ int main(int argc, char** argv) {
             }
           }
           const bool holds = off[0] == 0 && off[1] == 0 && alpha_wrong == 0;
-          const bool passed = holds == (pass == &normals_pass) && turned[0] > 1000 && turned[1] > 1000;
+          const bool passed = holds == (pass == &normals_pass) && (sideways ? (turned[0] + turned[1] == 0) : (turned[0] > 1000 && turned[1] > 1000));
           std::printf("%s 16 the denoiser's normals, %s%s: %zu / %zu pixels off (with / without shine; the bend moves %zu / %zu), worst %.6f / %.6f, %zu alphas changed\n", passed ? "PASS" : "FAIL",
                       sideways ? "across the view" : "away from the eye",
                       (pass == nullptr) ? ", CONTROL the pass left out" : ((pass == &normals_shining) ? ", CONTROL CONTROL_REFLECT_NORMAL_SHINING" : ""), off[0], off[1], turned[0], turned[1], worst[0], worst[1], alpha_wrong);
