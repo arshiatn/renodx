@@ -348,6 +348,16 @@ static const float SMOKE_OPAQUE = 1.f / 255.f;
 // What such a ray hands a denoiser that reads distances: shown as 0, but not 0, which without a distance is a side turned away
 // from the light (SIGMA_Common.hlsli IsBackfaced). [OURS OP-087: a mark.]
 static const float SMOKE_DARK_SHARE = 1.f / 1024.f;
+// AMD FSR Ray Regeneration's rays: its sun signal is one distance a pixel, with no place for a share (guide 2.5.8). So where the
+// denoiser reads distances a puff stops the ray with the odds of its density, the nearest that does counts: the same mean, one bit
+// a ray [NVIDIA: Falcor 2 897e642 render/intersector.slang:74-87, :220-245]. [OURS OP-264: that such a hit is AMD's distance; its own
+// sample knows no see-through surface.] Only where the rays carry the smoke: at Shadow Map (smoke_map.hpp) AMD's sun knows solid
+// things alone, and the map's share is multiplied in after its denoiser.
+#if defined(WHITE_NOISE_SITES)
+#define SMOKE_BY_CHANCE true
+#else
+#define SMOKE_BY_CHANCE false
+#endif
 // A puff's disc is clear past this share of its radius (SmokeTransmittance's fall-off).
 static const float SMOKE_CORE = 0.75f;
 // What a puff's rim may take without being asked (SmokeReach). Not SMOKE_OPAQUE's 1 / 255: the rims of 30 to 60 thin puffs on a ray
@@ -387,6 +397,8 @@ static const float GRASS_AMBIENT_RANGE = LAB_GRASS_AMBIENT_RANGE;
 static const float GRASS_AMBIENT_RANGE = 0.5f;
 #endif
 
+float Random(uint4 lanes);  // below, with its hash
+
 // How far a puff's disc reaches, a share of its radius: to where what it takes falls under SMOKE_UNSEEN, less far for a thin puff.
 // rt_scene_data makes its square only as large, so that few rays ask what lets all light through [NVIDIA: 3D Gaussian Ray Tracing,
 // SIGGRAPH Asia 2024, 4.1 "adaptive clamping"]. The smoothstep of the disc turned round. `opacity`: as the puff's words hold it.
@@ -405,15 +417,16 @@ float SmokeReach(float opacity) {
 // Constantinople profile, 120K-235K particles; its own ray since helper63).
 // `nearest`: the ray's denoiser reads the blocker's distance, so `stopped_at` is the nearest card's [NV: NRD README.md:526];
 // 0: nothing solid met. Smoke alone never is a blocker, dark smoke neither: the last particle's distance would follow the
-// BLAS's order [NV: RTXDI's sample above, never a commit].
+// BLAS's order [NV: RTXDI's sample above, never a commit]. By chance (SMOKE_BY_CHANCE) a puff that stops the ray is one, at its
+// square, a radius toward the light of its centre. `ray_key`: the pixel, the frame, DIM_SMOKE + the ray.
 // `faint`, `chance`: Russian roulette. A ray with less than `faint` of its light left goes on with the odds left / faint and then
 // counts as `faint`: right on average, noise of at most `faint`. 1: stochastic transparency [NVIDIA: Enderton et al., I3D 2010;
 // Falcor 2 897e642 render/intersector.slang:75-86, :227-238; vk_gltf_renderer ec55fd4 gltf_pathtrace.slang:1593-1595]. `chance` is
 // one random number a ray: it ends at the puff that takes the light below faint x chance, which has the same odds as a number a
 // puff (what the puff takes of what was left), and at the same light whatever the order of the puffs [OURS OP-271: pbrt draws a
 // number a step along the ray; DXR hands the puffs over in no order]. 0: no roulette.
-float SmokeTransmittance(float3 origin, float3 direction, float range, bool nearest, out float stopped_at, float faint = 0.f,
-                         float chance = 0.f) {
+float SmokeTransmittance(float3 origin, float3 direction, float range, bool nearest, uint3 ray_key, out float stopped_at,
+                         float faint = 0.f, float chance = 0.f) {
   stopped_at = 0.f;
   if ((flags & SMOKE_MET) == 0u) return 1.f;
   RayDesc ray;
@@ -445,11 +458,16 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
         // [OURS OP-228, kept: until the picture itself is read (R-2553)].
         const float density = (scale.x - 1.f) * 0.7f * (1.f - smoothstep(0.f, SMOKE_CORE, across))
                               * saturate((query.CandidateTriangleRayT() - scale.y + half_chord) / (2.f * half_chord));
-        transmittance *= 1.f - density;
+        if (SMOKE_BY_CHANCE && nearest) {
+          // A number a puff: with one for the whole ray, puffs one behind the other let too much through (Falcor 2's note at :82).
+          if (Random(uint4(ray_key, record.x + (primitive >> 1u))) < density) query.CommitNonOpaqueTriangleHit();
+        } else {
+          transmittance *= 1.f - density;
 #if defined(CONTROL_SMOKE_TWICE)  // tests only: a particle met twice
-        transmittance *= 1.f - density;
+          transmittance *= 1.f - density;
 #endif
-        if (transmittance <= dark) query.Abort();
+          if (transmittance <= dark) query.Abort();
+        }
       }
     } else if (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {
       // A sprite soldier or far tree with it (RT_SUN_ONLY) blocks where its alpha test passes.
@@ -468,7 +486,7 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
 // The light alone.
 float SmokeTransmittance(float3 origin, float3 direction, float range, float faint = 0.f, float chance = 0.f) {
   float stopped_at;
-  return SmokeTransmittance(origin, direction, range, false, stopped_at, faint, chance);
+  return SmokeTransmittance(origin, direction, range, false, 0u, stopped_at, faint, chance);
 }
 
 // Whether a sprite soldier or far tree only the sun meets (RT_SUN_ONLY) stands toward it: SmokeTransmittance without the
@@ -1262,6 +1280,7 @@ static const uint DIM_GI_SPATIAL = 47u << 12;   // rt_gi_spatial
 // The Light Bounce's roulette (rt_path.hlsli RouletteEnds): a path vertex's (path x 32 + RTXPT's vertex number).
 static const uint DIM_AO_LEAF = 49u << 12;  // rt_trace (NRD_AO_HIT_DISTANCE): whether a leaf's draw goes through it (ray)
 static const uint DIM_PATH_ROULETTE = 48u << 12;
+static const uint DIM_SMOKE = 57u << 12;  // SmokeTransmittance by chance (in the frame's lane's place + the ray; the last lane the puff's)
 // Torch Light in Path-Traced GI's ReGIR picks (rt_path.hlsli TorchLight): its caller's seed with the kind moved up by this,
 // so each caller's kind k takes kind k + 64 of its own (every kind above stays below 64).
 static const uint TORCH_KIND_SHIFT = 64u << 12;
