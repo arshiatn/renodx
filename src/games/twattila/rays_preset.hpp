@@ -21,10 +21,10 @@ using Values = std::vector<std::pair<std::string, float>>;
 // wherever graphics_page.hpp SetRaysPresetDefaults runs; both still on the slider).
 constexpr float SUN_SOFTNESS_DEFAULT = 0.2666f;
 
-// What Ray-Traced Smoke Shadow Quality starts at, its row and this preset alike: true, Low, the smoke's shadow map [NV: Particle
-// Shadow Mapping, GDC 2013: about the same cost in any smoke]; false, rays through every particle [NV: RTXDI, Falcor], the
-// preset at Ultra, the row at Medium where no preset sets it.
-constexpr bool SMOKE_MAP_BY_DEFAULT = false;
+// What Ray-Traced Smoke Shadow Quality starts at, its row and this preset alike (ATN 2026-12-23): true, the smoke's shadow map
+// [NV: Particle Shadow Mapping, GDC 2013: about the same cost in any smoke]; false, rays through every particle [NV: RTXDI,
+// Falcor], the preset at Rays: Ultra, the row at Rays: Medium where no preset sets it.
+constexpr bool SMOKE_MAP_BY_DEFAULT = true;
 
 // ATN's 2026-11-12 settings (their screenshot of Attila's page): the RT/PT preset, and Warhammer III's defaults of what
 // the methods leave (its addon.cpp). A game without one of these rows skips it (UpdateSettings). Torch and Fire Shadow

@@ -666,6 +666,7 @@ const Values RAYS_OFF = {
 const Values RAYS_OWN_KEYS = {
     {"RayTracedLightBounce", 1.f},      {"PathTracing", 1.f},          {"LightBounceStrength", 1.f},     {"RayTracedAmbientOcclusion", 1.f},
     {"RayTracedLocalLights", 1.f},      {"RayTracedUnitsOutOfView", 1.f}, {"RayTracedLeafMicromaps", 1.f},
+    {"RayTracedSmokeQuality", 3.f},  // no shadow map of the smoke here: rays at every step
 };
 const Values RAYS_RESET = {
     {"RayTracedShadowSoftness", twattila::graphics_page::SUN_SOFTNESS_DEFAULT},

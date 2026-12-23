@@ -6,7 +6,7 @@
 // The Total War ray-traced fog shadows (dlaa_helper/rt_d3d12.hpp, bridge v11): per fog texel (a quarter of the render
 // pixels each way) the sun's visibility along the camera's ray to the texel's surface: FOG_SAMPLES points, closer
 // together near the camera (where shafts show; each weighted by the stretch it stands for), each one ray toward the
-// sun, dimmed by the smoke over it (rt_smoke_map.hlsli). The games' fog pass (twattila/rt_fog.hlsli) dims the sun's share of
+// sun, dimmed by the smoke over it (rt_smoke_map.hlsli; at Rays: Maximum by the ray itself). The games' fog pass (twattila/rt_fog.hlsli) dims the sun's share of
 // its colour by it: light shafts through gaps, the fog in shadow darker. A sky texel marches its camera ray FOG_RANGE far, as a
 // surface beyond it does. Frames without a sun: 1. Noise moves every frame (DLAA / DLSS settle it). With FOG_LIGHTS (v18)
 // the local lights' light at the same points into fog_lights (rgb): torches and fires glowing in the fog, their shafts
@@ -117,18 +117,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float along = (index + jitter) / FOG_SAMPLES;
     const float3 at = camera + direction * min(along * along * range, last);
     if (toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
-#if defined(FOG_SMOKE_BY_RAYS)  // tests only: the truth, a ray through every particle
-      lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE);
-#else
-      // Without the map (a game that sends none, or none made) the smoke lets the fog's sun through, as RTX Remix's particles do
-      // [NVIDIA: RTX Remix a437ee8 volume_integrator_helpers.slangh:20-25]: rays through every particle, 92 to 300 a ray, are
-      // never the way here.
-      if (!SunCardsBlock(at, toward_sun.xyz, FOG_SUN_RANGE)) {
+      if ((flags & FOG_SMOKE_RAYS) == FOG_SMOKE_RAYS) {  // exact, through every particle: 92 to 300 a ray where all stands in smoke
+        lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE);
+      } else if (!SunCardsBlock(at, toward_sun.xyz, FOG_SUN_RANGE)) {
+        // Without the map (a game that sends none, or none made) the smoke lets the fog's sun through, as RTX Remix's particles do
+        // [NVIDIA: RTX Remix a437ee8 volume_integrator_helpers.slangh:20-25].
         float smoke_light = 1.f;
         if (smoke_map) smoke_light = SmokeMapLightAt(at, smoke_map_slices);
         lit += along * smoke_light;
       }
-#endif
     }
     if (glowing) glow += along * FogLightAt(at, Random(uint4(id.xy, frame, DIM_FOG_LIGHT + index)));
     weights += along;

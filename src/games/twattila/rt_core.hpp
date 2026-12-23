@@ -107,6 +107,9 @@ constexpr const char* RAYS_A_PIXEL_GI_TOOLTIP =
     "Global Illumination takes the extra rays (up to 16 a pixel). The heaviest.\n"
     "Path tracing without Ray Reconstruction keeps one ray (NVIDIA's way).";
 
+// Ray-Traced Smoke Shadow Quality's highest step, Rays: Maximum (Settings::smoke_quality).
+constexpr uint32_t SMOKE_QUALITY_MAXIMUM = 5;
+
 struct Settings {
   bool sun_shadows = false;
   bool ambient_occlusion = false;
@@ -288,9 +291,9 @@ struct Settings {
   // Smoke shadows: the lit particles drawn since the last trace (InstallSmokeShadows' shaders: smoke and dust) dim the
   // ray-traced sun, a frame late (CaptureParticles, rt_smoke).
   bool smoke_shadows = false;
-  // Ray-Traced Smoke Shadow Quality: 0, Low: no smoke in the rays, its shadow read from the smoke's map (rt_scene.hpp
-  // SmokeMapStrength); from 1, Medium, the smoke's room (MAX_SMOKE_QUADS); 4 and 5, Extreme and Maximum: twice and four times
-  // Ultra's particles too. A ray counts every particle it meets (R-854).
+  // Ray-Traced Smoke Shadow Quality: 0, Shadow Map: no smoke in the rays, its shadow read from the smoke's map (rt_scene.hpp
+  // SmokeMapStrength); from 1, Rays: Medium, the smoke's room (MAX_SMOKE_QUADS); 4 and 5, Extreme and Maximum: twice and four
+  // times Ultra's particles too, and at Maximum the fog's smoke by rays. A ray counts every particle it meets (R-854).
   uint32_t smoke_quality = 1;
   bool nrd = false;            // Ray Tracing Denoiser: NRD without Ray Reconstruction (dlaa_bridge.h RT_NRD)
   // Faster AO (Experimental, R-1820): off (the default), NRD's AO reads each AO ray's hit distance (bridge
@@ -5327,7 +5330,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | (runtime.settings.scene_test == 4 ? dlaa_bridge::RT_NO_KEPT : 0u) | dlaa_bridge::RT_DRAWN_PLACED
                | (runtime.profile.file.is_open() ? dlaa_bridge::RT_PROFILE : 0u)
                | (runtime.settings.debug_log ? dlaa_bridge::RT_DETAILS : 0u)
-               | (std::array<uint32_t, 6>{0u, 1u, 2u, 2u, 3u, 3u}[std::min(runtime.settings.smoke_quality, 5u)] << dlaa_bridge::RT_SMOKE_QUALITY_SHIFT),
+               | (runtime.settings.smoke_shadows
+                      ? (std::array<uint32_t, SMOKE_QUALITY_MAXIMUM + 1>{0u, 1u, 2u, 2u, 2u, dlaa_bridge::RT_SMOKE_QUALITY_FOG_RAYS}
+                             [std::min(runtime.settings.smoke_quality, SMOKE_QUALITY_MAXIMUM)]
+                         << dlaa_bridge::RT_SMOKE_QUALITY_SHIFT)
+                      : 0u),
       .kept_frames = (runtime.scene_gone ? 1u : kept_frames),
 #if defined(RENODX_TW_TRACED_GI_FORM)
       // The paths' first ray ends at the smaller of the bounce's reach and this one (rt_path.hlsli FirstRange): with no AO of its own the

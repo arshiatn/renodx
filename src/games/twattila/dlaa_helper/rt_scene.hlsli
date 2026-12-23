@@ -120,7 +120,8 @@ static float ReblurRequestHitNormalization(float3 position, float4 view_row) {
 static const uint SMOKE_MET = 262144u;  // Smoke Shadows' particles are in the scene (the helper: their instance built)
 // Banners Without Self-Shadows (v29, dlaa_bridge.h RT_SHEETS_UNSELFED): cloth and sails don't shade themselves (rt_trace.cs_6_5.hlsl).
 static const uint SHEETS_UNSELFED = 67108864u;
-// Bits 19 and 20 (dlaa_bridge.h RT_SMOKE_QUALITY_SHIFT): sent for older helpers, read by none since R-854.
+// Bits 19 and 20 both (dlaa_bridge.h RT_SMOKE_QUALITY_FOG_RAYS): the fog's smoke by rays (rt_fog.cs_6_5.hlsl).
+static const uint FOG_SMOKE_RAYS = 1572864u;
 static const uint RECORD_MASKED = 1u;  // flags: alpha-tested (leaves)
 static const uint RECORD_THIN = 2u;    // cloth and sails
 static const uint RECORD_SMOKE = 4u;   // smoke (Smoke Shadows): dims the sun's rays, blocks none
@@ -345,7 +346,7 @@ static const uint FAR_CANDIDATES = 256u;
 // resolveOpaquenessThreshold, 254 / 255; visibility.slangh:415-436].
 static const float SMOKE_OPAQUE = 1.f / 255.f;
 // What such a ray hands a denoiser that reads distances: shown as 0, but not 0, which without a distance is a side turned away
-// from the light (SIGMA_Common.hlsli IsBackfaced). [OURS: a mark.]
+// from the light (SIGMA_Common.hlsli IsBackfaced). [OURS OP-087: a mark.]
 static const float SMOKE_DARK_SHARE = 1.f / 1024.f;
 // A puff's disc is clear past this share of its radius (SmokeTransmittance's fall-off): rt_scene_data makes the puff's square only
 // as large, so no ray asks what lets all light through.
@@ -380,7 +381,7 @@ static const float GRASS_AMBIENT_RANGE = LAB_GRASS_AMBIENT_RANGE;
 static const float GRASS_AMBIENT_RANGE = 0.5f;
 #endif
 
-// The share of the light the smoke along a ray lets through (the sun's, a torch's; the fog reads a map, rt_smoke_map.hlsli),
+// The share of the light the smoke along a ray lets through (the sun's; the fog reads a map, rt_smoke_map.hlsli, but at Rays: Maximum),
 // in the smoke's own TLAS:
 // each particle lets its share through, all of them, so the light follows neither a count nor the order the BLAS, rebuilt
 // each frame, hands them in (R-854) [NV: RTXDI fdbd9b3 FullSample RAB_VisibilityTest.hlsli:82-139 GetFinalVisibility +

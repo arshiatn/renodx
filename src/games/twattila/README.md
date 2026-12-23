@@ -25,11 +25,12 @@
   Fire Shadow Softness** (0.25 m: the flame reaches through the wall; 0.04 m: almost nothing). A few lamps the game put inside a
   wall or beam get darker. (Not run in game.)
 - Fixed: **Ray-Traced Smoke Shadows** count every puff of smoke and dust on a ray, up to Smoke Shadow Quality's number (they
-  stopped after 8 to 64 puffs, in fog after 2: holes and flicker in thick smoke). Fog takes the smoke's shade from a map. One
+  stopped after 8 to 64 puffs, in fog after 2: holes and flicker in thick smoke). Fog takes the smoke's shade too. One
   puff's shadow is as thin as its picture now; it was three to four times too thick. Smoke no longer dims the glow of fires in
   fog. (Not run in game.)
-- New: **Ray-Traced Smoke Shadow Quality** Low takes the smoke's shadows from a shadow map instead of rays: fast in any smoke,
-  coarser close to it, none past 1 km. It was the same as Medium. (Not run in game.)
+- New: **Ray-Traced Smoke Shadow Quality** starts at Shadow Map, NVIDIA's shadow map of the smoke: fast at any amount of smoke, a
+  little coarser close to it, none past 1 km. Rays are exact, but slower in thick smoke; Rays: Maximum also in the fog. A value
+  saved at the old default (Medium, or Ultra from the RT/PT preset) goes to Shadow Map once. (Not run in game.)
 - Fixed: without Ray Reconstruction, soft shadow edges in smoke are smoothed as they are in clear air. (Not run in game.)
 - Fixed (64-bit): parts of soldiers could leave the ray tracing at the edge of Units Ray Tracing Range; the sun's disc is now
   smoothed like the rest.

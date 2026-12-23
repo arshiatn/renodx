@@ -331,8 +331,10 @@ constexpr uint32_t RT_DRAWN_PLACED = 65536;
 // Log Details: the helper keeps its GPU times, status and log lines (none without), and its D3D12 device, made with this
 // set (the flag is written then too), DRED's record of where a GPU reset stopped.
 constexpr uint32_t RT_DETAILS = 131072;
-// Ray-Traced Smoke Shadow Quality (two bits): the particles a sun ray counted, in helpers before R-854; newer ones count all of them.
+// Ray-Traced Smoke Shadow Quality (two bits): the particles a sun ray counted, in helpers before R-854; newer ones count all of
+// them and read the highest value alone: the fog's smoke by rays too, not from the map (v71).
 constexpr uint32_t RT_SMOKE_QUALITY_SHIFT = 19;
+constexpr uint32_t RT_SMOKE_QUALITY_FOG_RAYS = 3;
 // Denoiser NRD (without Ray Reconstruction; helpers without NRD or before 73 keep the built-in ones): soft sun shadows one
 // ray toward a point of the sun's disk, denoised by NVIDIA's NRD (SIGMA) instead of the rays' soft-shadow filter; the
 // ambient visibility denoised by its REBLUR instead of the helper's history (the addon then leaves its AO filter out).
