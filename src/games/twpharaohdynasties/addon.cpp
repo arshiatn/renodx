@@ -3327,7 +3327,7 @@ void ConfigureAddon() {
   twattila::graphics_page::Apply(&settings, {.aa = &aa_sliders, .sss = &sss_sliders, .rt = &rt_sliders, .ssao_mode = &shader_injection.ssao_mode,
                                              .light_bounce_strength = &shader_injection.light_bounce_strength,
                                              .smoke_strength = &smoke_map_sliders.strength,
-                                             .smoke_softness = &smoke_map_sliders.softness,
+                                             .smoke_quality = &smoke_map_sliders.quality,
                                              .lod_bias_trilinear = &lod_bias_trilinear_row,
                                              // Shadow Casters Out of View: on (ATN 2026-11-22), in the defaults and RT/PT.
                                              .rays_units_out_of_view = &rays_units_out_of_view_row,

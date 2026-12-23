@@ -2048,8 +2048,8 @@ class RtScene12 {
       path_probe_unified_pipeline_.Reset();
     }
 #if defined(RENODX_PT_BRIDGE_LAB)
-    // RENODX_TW_PT_BRIDGE=<1 | 2> (tests; U9-0, b_u3d_1215 5.4 K-U9-0): the probe frame in the mode's GI runs the ReSTIR PT
-    // bridge's lab kernel (rt_pt_bridge_lab.hlsl) in rt_path_probe_unified's place: 1 its K stream, 2 the identity
+    // RENODX_TW_PT_BRIDGE=<1 | 2> (tests; U9-0, b_u3d_1215 5.4 K-U9-0): the probe frame, the mode's GI or not, runs the
+    // ReSTIR PT bridge's lab kernel (rt_pt_bridge_lab.hlsl) in the probe's own place: 1 its K stream, 2 the identity
     // shift. Other values or unset: none made. A lab kernel asked but not made says so once (the job then sees no
     // " rt_pt_bridge_lab" in the kernels line: the run is not the lab's).
     if (std::array<wchar_t, 8> asked = {};
@@ -8448,16 +8448,19 @@ class RtScene12 {
 #if defined(RENODX_PATH_PROBE_UNIFIED) && defined(RENODX_UNIFIED_PT_PRIMARY)
           ID3D12PipelineState* unified_probe = path_probe_unified_pipeline_.Get();
           std::string_view unified_stem = " rt_path_probe_unified";
+          bool unified = unified_gi;
 #if defined(RENODX_PT_BRIDGE_LAB)
           if (pt_bridge_pipeline_) {
+            // Asked by name, so also where the frame's GI is not the mode's: no recording has PT DI's textures.
             unified_probe = pt_bridge_pipeline_.Get();
             unified_stem = " rt_pt_bridge_lab";
+            unified = true;
           }
 #endif
-          if (unified_gi && details_) {
+          if (unified && details_) {
             gi_kernels += unified_stem;
           }
-          list->SetPipelineState(unified_gi ? unified_probe : path_probe_pipeline_.Get());
+          list->SetPipelineState(unified ? unified_probe : path_probe_pipeline_.Get());
 #else
           list->SetPipelineState(path_probe_pipeline_.Get());
 #endif
