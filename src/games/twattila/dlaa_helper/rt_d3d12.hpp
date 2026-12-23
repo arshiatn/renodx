@@ -8155,14 +8155,21 @@ class RtScene12 {
         if (pt_module) {
           // The chain starts empty after a frame it did not run, a cut, another size, a frame gap or a new scene; never on a changed
           // setting (NVIDIA's sample clears no reservoir), but where the first surface's sky comes in or goes: a chain kept from before
-          // holds none, though the weights count it as if it could, so the sky would come in over 14 frames to its half.
+          // holds none, though the weights count it as if it could, so the sky would come in over 14 frames to its half. The torches'
+          // form the same (Real or Game's Look, one a frame; a frame without a torch keeps the last one's).
 #if defined(RENODX_RECORDER)
           // RENODX_TW_TEST_PT_KEEP_SKY=1 (tests only, a planted fault): the chain goes on over that change.
           static const bool keep_sky = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_KEEP_SKY", nullptr, 0) != 0;
 #else
           constexpr bool keep_sky = false;
 #endif
+          bool torches_real = pt_torches_real_;
+          if (light_count != 0 && version >= 32) {
+            const auto sent = SentLights(shared, version);
+            torches_real = ((sent.empty() ? shared.rt_light_kinds[0] : sent[0].kind) & dlaa_bridge::RT_LIGHT_REAL) != 0;
+          }
           pt_frame.history = history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
+                             && torches_real == std::exchange(pt_torches_real_, torches_real)
                              && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) == 0;
           pt_frame.game_motion = gi_motion != nullptr && bounce_motion_views_[0] == gi_motion;
           pt_frame.smoothed_set = pt_smoothed_set_;
@@ -21556,6 +21563,7 @@ class RtScene12 {
   uint32_t pt_frame_ = UINT32_MAX;          // the last frame it ran (UINT32_MAX: none, no history)
   uint32_t pt_run_ = 0;                     // the frames in a row it ran
   bool pt_sky_first_ = false;               // its last frame's PtFrame::sky_first
+  bool pt_torches_real_ = false;            // its last frame with torches: Real ones (RT_LIGHT_REAL)
 #if defined(RENODX_RECORDER)
   uint32_t pt_shown_slice_ = 0;  // the reservoirs' slice its last final pass read (RENODX_TW_PLAY_PT_LENGTH)
   uint32_t pt_temporal_slice_ = 0;  // the slice its last temporal pass wrote, for the same
