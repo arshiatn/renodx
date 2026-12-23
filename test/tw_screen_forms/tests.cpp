@@ -505,7 +505,7 @@ void KeptLight() {
     const Resolved same = resolve(before, wall, scale, nullptr, nullptr, {});
     const auto kept_step = kept_of(resolve(before, places(before, {{0.f, 0.f, 1.f}, 21.f}), scale, nullptr, nullptr, {}));
     Resolved turned = same;
-    for (Float4& surface : turned.surfaces) surface[3] = 1.f + 2047.f + 4095.f * 2047.f;  // (0, 0, 1): away from the camera
+    for (Float4& surface : turned.surfaces) surface[3] = 1.f + 2047.f + 4096.f * 2047.f;  // (0, 0, 1): away from the camera
     const auto kept_turned = kept_of(turned);
     const auto kept_same = kept_of(same);
     Say("kept light, scale " + std::to_string(scale) + ", a wall 1 m nearer than last frame: " + std::to_string(kept_step) + " texels kept, turned away: " + std::to_string(kept_turned)

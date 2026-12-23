@@ -948,7 +948,7 @@ int main(int argc, char** argv) {
       // Each patch's distances from its own camera.
       std::vector<std::array<float, 4>> own = position_texels;
       for (size_t texel = 0; texel < own.size(); ++texel) {
-        const Vec3 at = {own[texel][0] - centre(texel % WIDTH / column).x, own[texel][1], own[texel][2]};
+        const Vec3 at = {own[texel][0] - Centre(texel % WIDTH / column).x, own[texel][1], own[texel][2]};
         own[texel][3] = static_cast<float>(std::sqrt(Dot(at, at)));
       }
       fill(positions.Get(), own.data(), 16);
@@ -967,7 +967,7 @@ int main(int argc, char** argv) {
     for (size_t index = 0; index < patches.size(); ++index) {
       const Patch& patch = patches[index];
       if (patch.sun_alone) continue;
-      const std::array<std::array<float, 4>, 3> camera = {{{}, {static_cast<float>(centre(index).x), 0.f, 0.f, 1.f}, {}}};
+      const std::array<std::array<float, 4>, 3> camera = {{{}, {static_cast<float>(Centre(index).x), 0.f, 0.f, 1.f}, {}}};
       const auto texels = [&](Pass* pass) {
         fill(sun.Get(), camera.data(), 16);
         execute();
