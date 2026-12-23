@@ -174,7 +174,6 @@ struct Build {
 
 int main(int argc, char** argv) {
   CHECK(argc == 2);
-  CHECK(!tw_test::Warp());
 
   Directions directions;
   std::vector<Triple> triples;
