@@ -631,6 +631,9 @@ struct Host {
   // The game's input layout back where a feature's draw left its own bound (object_motion.hpp RestoreInputLayout): before a capture,
   // whose vertex shaders read the game's. Null: none does.
   void (*game_input_layout)(ID3D11DeviceContext* native) = nullptr;
+  // The game lifts the ground it draws away from the camera and its captures leave that out (Attila's rt_capture_terrain_*):
+  // rt_positions tells the helper, whose reference and lab builds look for the captured ground (dlaa_helper/rt_start_place.hlsli).
+  bool ground_lifted = false;
   // The campaign map's land lies at or above its sea (y = 0): rt_positions starts the rays of a lower pixel on the water above
   // it. False: dry land lies lower (Pharaoh's western desert, to -2.7; Warhammer III's sunken city, to -6.9).
   bool campaign_sea_level = true;
@@ -1183,6 +1186,7 @@ struct PositionConstants {
   std::array<float, 4> camera;
   std::array<uint32_t, 4> size;
 };
+constexpr uint32_t POSITIONS_GROUND_LIFTED = 1;  // size's w: the ground is drawn off the captured one
 
 // How long after its first ask Path-Traced (ReSTIR PT) counts as getting ready (the helper makes its pipelines on a thread
 // of its own; cold, 42 to 75 s measured), not as fallen back to ReSTIR GI. Ours: the page's line and one log line read it.
@@ -5038,7 +5042,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     runtime.positions = {
         .inverse_view_projection = camera.inverse_view_projection,
         .camera = {camera.position[0], camera.position[1], camera.position[2], 1.f},
-        .size = {render_size[0], render_size[1], ((frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 && host.campaign_sea_level) ? 1u : 0u), 0},
+        .size = {render_size[0], render_size[1], ((frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 && host.campaign_sea_level) ? 1u : 0u),
+                 (host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)},
     };
     runtime.eye = {};
     if (!host.positions_code.empty() && std::ranges::all_of(camera.position, [](float axis) { return std::isfinite(axis); })) {

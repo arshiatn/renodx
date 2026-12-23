@@ -384,8 +384,8 @@ float3 PtFaceNormal(int2 pixel, float4 position, float3 eye, Neighbours neighbou
 
 // The primary surface at render pixel `pixel` (the module runs at a texel a pixel), or the last trace's there (`previous`:
 // the previous G-buffer, while PT_HISTORY); an empty one off the screen, on the sky or without a last trace. Its rays start
-// where the helper's other passes' do (RayOrigin: off the surface along the normal, or toward its frame's eye where the
-// pixel is no plane), without Path Start Past the Surface, which no NVIDIA path has.
+// where the helper's other passes' do (StartPlace seen from its frame's eye; RayOrigin: off the surface along the normal, or
+// toward that eye where the pixel is no plane), without Path Start Past the Surface, which no NVIDIA path has.
 // Its view depth is the view Z (rt_positions' w is the distance): RTXDI's linear depth, motion .z its change. The view
 // matrix's jitter leaves it alone, so the last frame's own matrix gives the last frame's own depth again.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Surface.hlsli:110-160 (each
@@ -427,7 +427,8 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     surface.roughness = guide_roughness[at];
   }
   if (position.w <= 0.f) return RAB_EmptySurface();
-  surface.position = position.xyz;
+  const float4 start_place = StartPlaceFrom(position, eye);
+  surface.position = start_place.xyz;  // on drawn ground the traced ground's, as NVIDIA's G-buffer holds the traced hit
 #if defined(CONTROL_FIRST_FACE_RULE)
   surface.face_normal = PtFaceNormal(pixel, position, eye, neighbours);  // tests only: NVIDIA's rule at the primary surface too
 #endif
@@ -436,8 +437,8 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   // gives grass an upright normal on standing cards: that light is meant for the normal, not for the card, and the rule took
   // 23 to 30 % of it on a day field (design_recheck_5, M6). A path's surfaces keep the rule.
   surface.view_direction = normalize(eye - position.xyz);
-  surface.origin = position.xyz + (planar ? surface.normal : surface.view_direction) * SurfaceOffset(position.w);
-  surface.behind = position.xyz - surface.normal * SurfaceOffset(position.w);
+  surface.origin = OnTracedGround(start_place) ? start_place.xyz : position.xyz + (planar ? surface.normal : surface.view_direction) * SurfaceOffset(position.w);
+  surface.behind = start_place.xyz - surface.normal * SurfaceOffset(position.w);
   surface.view_depth = previous ? ClipOf(position.xyz, previous_view_projection).w : ClipOf(position.xyz, view_projection).w;
 #if defined(MUTANT_PREV_DEPTH_W)
   if (previous) surface.view_depth = position.w;  // tests only: the distance the positions hold

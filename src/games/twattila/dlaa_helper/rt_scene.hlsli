@@ -1041,10 +1041,28 @@ bool Planar(int2 pixel, float4 position, float3 normal) {
   return true;
 }
 
+// A StartPlace (rt_start_place.hlsli) holds its distance to the camera in w, below 0 where it lies on the traced ground: only in the
+// builds that start there.
+bool OnTracedGround(float4 start_place) {
+#if defined(GROUND_START_TRACED)
+  return start_place.w < 0.f;
+#else
+  return false;
+#endif
+}
+float StartDistance(float4 start_place) {
+#if defined(GROUND_START_TRACED)
+  return abs(start_place.w);
+#else
+  return start_place.w;
+#endif
+}
+
 // Where a pixel's own rays leave from: off its surface along the normal where it is planar, else toward the camera,
 // whose way is clear (along a wrong normal a start can land in or past the geometry beside it: light in the cracks
-// where wall parts meet, ATN 2026-10-29).
+// where wall parts meet, ATN 2026-10-29). A StartPlace on the traced ground is the start itself.
 float3 RayOrigin(float4 position, float3 normal, bool planar) {
+  if (OnTracedGround(position)) return position.xyz;
   return position.xyz + (planar ? normal : normalize(sun[uint2(1, 0)].xyz - position.xyz)) * SurfaceOffset(position.w);
 }
 

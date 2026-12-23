@@ -5041,6 +5041,7 @@ bool AttachAddon() {
   // own 25 m a unit (its sea's absorption against a battle's), and this map's trees stand at 0.04 to 0.055 units a metre (drawn
   // at 0.4 of their model). Its buildings and wonders stand at 0.012 to 0.017 (0.42 and 0.4 of their models).
   host.campaign_metre = 0.04f;
+  host.ground_lifted = true;
   host.sun_ao_whole_view = true;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, host);
   twattila::ao_readers::Install(AO_READERS);
