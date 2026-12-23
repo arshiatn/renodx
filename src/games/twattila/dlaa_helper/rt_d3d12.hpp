@@ -18937,6 +18937,9 @@ class RtScene12 {
       const bool current = (bake->set ? (set != sets_.end() && set->second.generation == bake->build)
                                       : (mesh != meshes_.end() && mesh->second.build == bake->build));
       if (!current) {
+        // An earlier trace copied into them (one of each for all its bakes); the GPU may still run it.
+        releases_.push_back({.value = own_value_ + 1, .resource = std::move(bake->positions)});
+        releases_.push_back({.value = own_value_ + 1, .resource = std::move(bake->uvs)});
         bake.reset();
         continue;
       }
