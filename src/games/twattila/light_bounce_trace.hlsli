@@ -26,10 +26,11 @@
 // radius is wider on screen. Without it: at most a quarter of the view's height, nothing farther than the radius.
 // There the texel's own normal is the prepared geometry's at t48; the samples' come with their places at t47: with LB.backface
 // light_bounce_planes' output (light_bounce_levels_texel its levels), the direction of the depth buffer's own surface. The rule is
-// NVIDIA's (a sample lights only what its surface faces: Mara, McGuire, Nowrouzezahrai and Luebke 2016, equation 5, the second test,
-// optional there; DeepGBufferRadiosity.pix:264). NVIDIA reads that direction from the G-buffer's normal, which its own G-buffers turn to
-// the side seen (Donut's gbuffer_ps.hlsl:73); Attila gives every blade of grass the ground's, whichever way it stands, so a field's own
-// light would not reach its ground. So the direction is taken from the depth, as NVIDIA's ambient occlusion takes it (light_bounce_planes).
+// NVIDIA's, asked once a sample (it lights only what faces it and what its surface faces: Mara, McGuire, Nowrouzezahrai and Luebke
+// 2016, equation 5; DeepGBufferRadiosity.pix:260-266). NVIDIA reads that direction from the G-buffer's normal, which its own
+// G-buffers turn to the side seen (Donut's gbuffer_ps.hlsl:73); Attila gives every blade of grass the ground's, whichever way it
+// stands, so a field's own light would not reach its ground. So the direction is taken from the depth, as NVIDIA's ambient occlusion
+// takes it (light_bounce_planes).
 // SSRT3 has a switch for a normal from the depth too (NORMAL_APPROXIMATION, sample to sample): farther from the exact light here.
 // The test arm binds the prepared geometry at both: NVIDIA's own form (light_bounce.hpp, RENODX_TW_BOUNCE_STORED_FACES).
 #include "./bitmask.hlsli"
@@ -203,6 +204,13 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           }
           const uint covered = BitmaskSectors(front, back, view_direction, side, slice_info, slice_jitter);
           uint fresh = covered & ~occluded;
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+          // Back-face rejection, NVIDIA's "backface check" (DeepGBufferRadiosity.pix:262-266, its 0.01): one question a sample, at the
+          // direction to it. Asked of each sector instead, a surface lit itself: the sectors of a sample's body under their common
+          // surface counted as its front (nine tenths of the light on a blade of grass). A refused sample still covers its sectors
+          // (Therrien, Levesque and Gilet 2023, Algorithm 1: what a sample hides doesn't depend on its light).
+          if (LB.backface > 0.f && !(dot(front, normal) > 0.f && dot(-front, source.normal) > 0.01f)) fresh = 0u;
+#else
           // Back-face rejection: only the sectors from which the sample's front side faces this texel.
           [branch]
           if (fresh != 0u && LB.backface > 0.f) {
@@ -219,6 +227,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
               fresh &= flip ? facing : ~facing;
             }
           }
+#endif
           if (fresh != 0u) {
             const float share = countbits(fresh) / (float)BITMASK_SECTORS;
             const float3 light = t_prepared_light.Load(int3(sample_texel, level)).rgb;

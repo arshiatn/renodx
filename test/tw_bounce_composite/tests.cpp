@@ -51,7 +51,8 @@
 //     every texel's own depth and the made surface's plane (where it is flat, within 0.01), its levels the depths the geometry's levels
 //     have; the trace is the module's trace shader on them with the prepared geometry at t48, bit for bit, and not the one with either
 //     of the two at both places; with RENODX_TW_BOUNCE_STORED_FACES' switch (NVIDIA's own form) it is the one on the geometry alone.
-//     Off: no planes are made or drawn, and the trace is the one on the geometry alone.
+//     Off: no planes are made or drawn, and the trace is the one on the geometry alone. With it on, the scene's farther part is dark: its
+//     own plane lights nothing of itself, the nearer part faces away from it.
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
 // tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
 
@@ -1673,6 +1674,15 @@ void Faces() {
   }
   Bar(14, depths_apart == 0 && flat > 100000 && right == flat,
       Text("the planes: %zu depths of all levels apart from the geometry's; %zu of %zu flat texels hold the surface's own plane", depths_apart, right, flat));
+  size_t far_lit = 0;
+  size_t far_texels = 0;
+  for (size_t index = 0; index < on.size(); ++index) {
+    if ((index / width) * 2 + 8 >= scene.height / 3) continue;
+    ++far_texels;
+    far_lit += Un(on[index][0]) > 0.f ? 1 : 0;
+  }
+  Bar(14, far_texels > 10000 && far_lit == 0,
+      Text("on: %zu of %zu texels of the farther part get light (its own front and the nearer part's back give none)", far_lit, far_texels));
   const size_t apart = differ(on, drawn(objects.prepared_planes, objects.prepared_geometry));
   const size_t both_planes = differ(on, drawn(objects.prepared_planes, objects.prepared_planes));
   Bar(14, apart == 0 && both_planes > 0, Text("on: %zu texels off the trace on the planes with the geometry's own normals (%zu with the planes' at t48 too)", apart, both_planes));

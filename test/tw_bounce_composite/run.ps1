@@ -64,6 +64,8 @@ $faults = @(
   @('M34', 14, $bounce, 'sampled_geometry.level_rtvs[level].Get()};', 'objects.prepared_geometry.level_rtvs[level].Get()};'),
   @('M35', 14, $bounce, ' && !runtime.stored_faces;', ';'),
   @('M36', 14, $bounce, 'const bool planes = PLANES_BUILT && runtime.settings.backface != 0.f;', 'const bool planes = PLANES_BUILT;'),
+  # NVIDIA's question whether a sample's surface faces the texel, turned round in the trace.
+  @('M37', 14, 'light_bounce_trace.hlsli', 'dot(-front, source.normal) > 0.01f', 'dot(front, source.normal) > 0.01f', 'light_bounce_trace_screen_reach'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
@@ -98,7 +100,8 @@ if ($Step -ne 'run') {
         New-Item -ItemType Directory -Force -Path $folder | Out-Null
         Copy-Item -Force -Path (Join-Path $repairRoot 'src\games\twattila\light_bounce*.hlsl*'), (Join-Path $repairRoot 'src\games\twattila\aa_rr_guides*.hlsl') -Destination $folder
         [IO.File]::WriteAllText((Join-Path $folder $file), $text.Replace($from, $to))
-        & $fxc /nologo /O3 /T cs_5_0 /E main /I (Split-Path -Parent $source) /Fo (Join-Path $OutDir "$name.cso") (Join-Path $folder "$shader.cs_5_0.hlsl") | Out-Null
+        $target = if (Test-Path -LiteralPath (Join-Path $folder "$shader.ps_5_0.hlsl")) { 'ps_5_0' } else { 'cs_5_0' }
+        & $fxc /nologo /O3 /T $target /E main /I (Split-Path -Parent $source) /Fo (Join-Path $OutDir "$name.cso") (Join-Path $folder "$shader.$target.hlsl") | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "$name`: fxc failed" }
         $source = Join-Path $Include "embed\$shader.h"
         $code = [IO.File]::ReadAllBytes((Join-Path $OutDir "$name.cso")) -join ', '
