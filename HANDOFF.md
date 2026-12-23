@@ -1825,6 +1825,7 @@
 - [x] 12-23 16:1x: R-883: NVIDIA's form, torches at every hit, becomes the hybrid's default too, right after the real torch light and R-2904 (last review of the unified row: hybrid up to 6.9 % short beside torches at night); R-2903: cure written by the first reader: the bad corner is put onto a good one, NVIDIA's own flat triangle (vk_tessellated_clusters) Owner: coord.
 - [x] 12-23 16:2x: R-2514: first read of the core file's front half: sums and limits right for a 32 GB card Owner: coord.
 - [x] 12-23 16:2x: R-2909: second half read too: three more small cures (soft edges at spears and poles with the built-in denoiser, a dark last column in Divinity and Expeditions, wording) Owner: coord.
+- [x] 12-23 16:2x: R-324: last review done: ready, one small patch comes in with the merge; R-2869: its cure is in the same branch, reviewed Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
