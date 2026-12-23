@@ -839,7 +839,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // (gigabytes of the GPU's memory: 15 GB stayed after RT/PT was turned off, 7.5 GB with it never on, ATN 2026-11-01),
   // opened again with their next one (the addon then captures its scene again: rt_device). FSR's and XeSS's too. Frame
   // generation's resources, swap chain and window too, once its set has no textures of it: turned off in the settings,
-  // not ReShade's menu open (1.5 GB stayed; ~0.6 GB of it, Streamline and its device, still does: FreeResources).
+  // not ReShade's menu open (1.5 GB stayed; what Streamline itself holds still does: ReleaseIdle).
   // Idle leaves out the worker's runs (release_idle's wake, R-1858) and request runs longer than LONG_RUN (their tail).
   // RENODX_TW_TEST_IDLE_RELEASE_S=<s> (tests only [OURS-12], R-1994 H1): IDLE_RELEASE in whole seconds, said once; unset:
   // 10 s; 0 or not a whole number (ReadWholeNumber): 10 s, said (0 would let every device go between two requests).
@@ -877,6 +877,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   uint32_t warm_unused = 0;
   const auto held_for_first_use = [&](uint32_t feature) { return version >= 41 && (warm_unused & shared->warm_features & feature) != 0; };
   bool generation_resources = false;
+  // DLSS's release under way (ReleaseIdle's two steps): the video memory before it, its longest step.
+  std::optional<uint64_t> generation_memory_before;
+  long long generation_release_ms = 0;
   bool streamline_used = false;
   // A GPU reset took frame generation's Streamline device and the addon starts a fresh helper (`restartable`): this one
   // answers this request without frame generation and ends at the next (end_for_fresh_helper), nothing of Streamline
@@ -1804,8 +1807,29 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // FSR's or XeSS's chain still being made: let go at a later wake, once made (FreeResources would wait for it here).
     const bool generation_making = generation_backend != twattila::dlaa_bridge::FG_BACKEND_DLSS && proxy_generation->Making();
     if (generation_resources && as_of - fg_used > IDLE_RELEASE && !generation_making) {
-      logged_release("[TW DLAA helper] Frame generation off for 10 s: its memory released", free_generation);
-      generation_resources = false;
+      if (generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS) {
+        // In two steps ten seconds apart, the second at a later wake or request: one line for both.
+        if (!generation_memory_before) {
+          generation_memory_before = video_memory_mb();
+          generation_release_ms = 0;
+        }
+        const auto started = std::chrono::steady_clock::now();
+        const bool released = generation->ReleaseIdle();
+        generation_release_ms = std::max<long long>(generation_release_ms, ms_since(started));
+        if (released) {
+          ReShadeLogMessage(nullptr, 0,
+                            std::format("[TW DLAA helper] Frame generation off for 10 s: its memory released (longest step {} ms; this process's "
+                                        "video memory {} -> {} MB).",
+                                        generation_release_ms, *generation_memory_before, video_memory_mb())
+                                .c_str());
+          log_memory("the idle release", false);
+          generation_memory_before.reset();
+          generation_resources = false;
+        }
+      } else {
+        logged_release("[TW DLAA helper] Frame generation off for 10 s: its memory released", free_generation);
+        generation_resources = false;
+      }
     }
   };
   // Whose device a GPU reset removed, once each, also with no request coming (the game stuck: ATN's freeze left no line here).
@@ -2411,6 +2435,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (shared->fg_frame != 0) {
       fg_used = now;
       generation_resources = true;
+      generation_memory_before.reset();
     }
     bool evaluated = false;
     bool answered = false;
