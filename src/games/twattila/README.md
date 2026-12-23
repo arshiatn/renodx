@@ -67,6 +67,8 @@
   blend with the made picture; everything stronger counts as solid interface, as before.
 - Changed (64-bit): which leaves get opacity maps for the rays follows NVIDIA's rule (RTX Remix: at most 64 texels a
   micro-triangle, three quarters of the mesh). The picture stays the same.
+- Changed (64-bit): the rays meet each blade of grass once. The game's meshes hold every blade twice, front and back; that costs
+  the ray tracing time for nothing. (Not run in game.)
 - Needs Windows 10 (version 1607) or newer; DLSS Frame Generation needs Windows 10 version 2004 or newer.
 - 64-bit: untick **Waving flags** in the start window for full ray tracing. With it on, flags, props and (with
   1212 AD) buildings are missing in the rays, and flags and props smear with DLSS, FSR, XeSS and TAA. The add-on warns of the

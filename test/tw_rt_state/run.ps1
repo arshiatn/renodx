@@ -3,8 +3,8 @@
 # The run holds a shared ticket of tools\tw's GPU lock; -NoLock:
 # the caller already holds it. Its CONTROLS (parts 10 to 12): this tree's headers with texts of rt_core.hpp changed ($Controls: From,
 # To, ...), unoptimised, three compiled at once; Cases: the cases of part 11 that must fail. -NoControls: without them; -Small: part 11
-# and its controls alone; -CompileOnly, then -NoCompile: the exes, then their run (the GPU never waited for in a build slot).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [switch]$NoLock, [switch]$NoControls, [switch]$Small, [switch]$CompileOnly, [switch]$NoCompile)
+# and its controls alone; -Only: those controls (by name) of them; -CompileOnly, then -NoCompile: the exes, then their run (the GPU never waited for in a build slot).
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [switch]$NoLock, [switch]$NoControls, [switch]$Small, [switch]$CompileOnly, [switch]$NoCompile, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
@@ -63,7 +63,7 @@ $Controls = @(
     'sway_answer = MISSING_TREE_SHARE;', 'sway_answer = SCENE_IN;') },
   # q: the first pose read after the sort, which moves the triangles and not their corners.
   @{ Name = 'pose_after_sort'; Cases = 'q'; Texts = @('    std::vector<std::array<float, 3>> positions;', '    dlaa_bridge::SortTriangles(indices, corners); std::vector<std::array<float, 3>> positions;',
-    "    dlaa_bridge::SortTriangles(indices, corners);`n    dlaa_bridge::ClusterSetData set", '    dlaa_bridge::ClusterSetData set') },
+    "      dlaa_bridge::SortTriangles(indices, corners);`n      made.set", '      made.set') },
   # p: a mesh's set told apart by its index range alone, a still mesh by its mask's view alone.
   @{ Name = 'set_any_mask'; Cases = 'p'; Texts = @('      set_key = (set_key ^ mask_key) * 1099511628211ull;', '', '        mix(mask_key);', '') },
   # r: each pass's draw of a tile in again; s: the cards' corners not counted; t: the card's texture input left empty; u: the share of the
@@ -77,16 +77,32 @@ $Controls = @(
   @{ Name = 'room_halved'; Cases = 's'; Texts = @('std::max(shared_corners / 2, shared_corners - std::min(other_asked, shared_corners))', 'shared_corners / 2') },
   # r: a pass's second place of a tile taken for its first (a hole in the ground).
   @{ Name = 'place_lost'; Cases = 'r'; Texts = @('const uint32_t drawn_in_pass = ++runtime.pass_mesh_draws[pass_draw];', 'const uint32_t drawn_in_pass = 1;') },
+  # v: no winding told from the other, so nothing goes.
+  @{ Name = 'one_winding'; Cases = 'v'; File = 'dlaa_bridge.hpp'; Texts = @('const bool odd = ((key[0] > key[1]) != (key[0] > key[2])) != (key[1] > key[2]);', 'const bool odd = false;') },
+  # w: the bytes from one vertex further.
+  @{ Name = 'next_vertex'; Cases = 'w'; Texts = @('const int64_t first = int64_t{grass->offset} +', 'const int64_t first = int64_t{grass->offset} + grass->stride +') },
+  # w: grass in a dynamic buffer taken for a placed mesh; a write into grass's vertices not heard.
+  @{ Name = 'dynamic_placed'; Cases = 'w'; Texts = @('dynamic = dynamic || buffer_desc.Usage == D3D11_USAGE_DYNAMIC;', '') },
+  @{ Name = 'vertices_unwatched'; Cases = 'w'; Texts = @('watch(grass->buffer);', '') },
+  # x: the still copy left as it was captured first.
+  @{ Name = 'still_twice'; Cases = 'x'; Texts = @('      place = !corners_wanted && !once_wanted;', '      place = !corners_wanted;') },
+  # y: the mesh's other draws rest in the frame that captures it once more.
+  @{ Name = 'others_rest'; Cases = 'y'; Texts = @(' && !runtime.captured_keys.contains(key)) {', ') {') },
+  # z: only what may sway gets its list of kept triangles; a helper without compact draws is given them.
+  @{ Name = 'sways_uncompact'; Cases = 'z'; Texts = @('      blocks = dlaa_bridge::CompactState() != 0', '      blocks = true') },
+  @{ Name = 'still_not_once'; Cases = 'z'; Texts = @(' && (dlaa_bridge::CompactState() != 0 || (shader.grass && placed));', ' && dlaa_bridge::CompactState() != 0;') },
+  # v, w: the corners left behind when their triangles go, so the sort takes others'.
+  @{ Name = 'corners_left'; Cases = 'vw'; File = 'dlaa_bridge.hpp'; Texts = @('      (*corners)[kept + corner] = (*corners)[at + corner];', '') },
   # r: the passes not told apart by what they draw into.
   @{ Name = 'one_pass'; Cases = 'r'; Texts = @(
     'for (const uint64_t value : {uint64_t{reinterpret_cast<uintptr_t>(colour_target.Get())}, uint64_t{reinterpret_cast<uintptr_t>(depth_target.Get())}}) {', 'for (const uint64_t value : {uint64_t{1}}) {') }
-  # y: a room for swaying trunks past what the others leave.
-  @{ Name = 'trunks_take_all'; Cases = 'ly'; Texts = @('MAX_TRUNK_VERTICES = 2u << 20;', 'MAX_TRUNK_VERTICES = 30u << 20;') }
+  # A: a room for swaying trunks past what the others leave.
+  @{ Name = 'trunks_take_all'; Cases = 'lA'; Texts = @('MAX_TRUNK_VERTICES = 2u << 20;', 'MAX_TRUNK_VERTICES = 30u << 20;') }
 )
 if ($Small) { $Controls = @($Controls | Where-Object { $_.Cases }) }
+if ($Only) { $Controls = @($Controls | Where-Object { $_.Name -in $Only }) }
 if ($NoControls) { $Controls = @() }
 $twattila = Join-Path $repairRoot 'src\games\twattila'
-$header = [IO.File]::ReadAllText((Join-Path $twattila 'rt_core.hpp')).Replace("`r`n", "`n")
 # The tree's exe, then each control's: its own copy of the folder's headers first (rt_scene.hpp includes rt_core.hpp beside it).
 $compiles = @()
 $toCompile = @(@{ Name = '' }) + $Controls
@@ -96,16 +112,18 @@ foreach ($control in $toCompile) {
   $exe = 'rt_state.exe'
   $optimise = '/O2'
   if ($control.Name) {
+    $file = if ($control.File) { $control.File } else { 'rt_core.hpp' }
+    $header = [IO.File]::ReadAllText((Join-Path $twattila $file)).Replace("`r`n", "`n")
     $wrong = $header
     for ($text = 0; $text -lt $control.Texts.Count; $text += 2) {
-      if (([regex]::Matches($header, [regex]::Escape($control.Texts[$text]))).Count -ne 1) { throw "rt_core.hpp has no single '$($control.Texts[$text])'" }
+      if (([regex]::Matches($header, [regex]::Escape($control.Texts[$text]))).Count -ne 1) { throw "$file has no single '$($control.Texts[$text])'" }
       $wrong = $wrong.Replace($control.Texts[$text], $control.Texts[$text + 1])
     }
     $arm = Join-Path $testBuild $control.Name
     $changed = Join-Path $arm 'src\games\twattila'
     New-Item -ItemType Directory -Force -Path $changed | Out-Null
     Copy-Item -Path (Join-Path $twattila '*.hpp') -Destination $changed -Force
-    [IO.File]::WriteAllText((Join-Path $changed 'rt_core.hpp'), $wrong)
+    [IO.File]::WriteAllText((Join-Path $changed $file), $wrong)
     $includes = @('/I', $arm) + $includes
     $exe = "rt_state_$($control.Name).exe"
     $optimise = '/Od'

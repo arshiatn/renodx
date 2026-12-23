@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cassert>
 #include <cfloat>
 #include <cmath>
@@ -21,6 +22,7 @@
 #include <cstdlib>
 #include <exception>
 #include <format>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -32,6 +34,7 @@
 #include <cstring>
 #include <cwchar>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -2090,6 +2093,52 @@ inline void SortTriangles(std::span<uint32_t> indices, std::span<const std::arra
   sorted.reserve(triangles * 3);
   for (const auto& [code, triangle] : order) sorted.insert(sorted.end(), indices.begin() + (triangle * 3), indices.begin() + (triangle * 3) + 3);
   std::ranges::copy(sorted, indices.begin());
+}
+
+// What a mesh's vertex is to a ray: its place, UV and sway weight, as bits (-0 as 0).
+using VertexContent = std::array<uint32_t, 6>;
+
+// Each triangle once: a grass mesh holds every blade twice, front and back, for a raster that culls; no ray of ours culls, and a hit
+// turns the normal to its ray. Of the triangles over the same three corners the first authored stays with all others of its winding, those of
+// the other winding go; degenerate and non-finite ones stay as they are. The weight is in the corner: where it differs, two corners
+// part in the wind (why Falcor 2 leaves skinned meshes alone). `corners` (SortTriangles', which comes after) and `content`: each index's.
+// Returns how many same-winding doubles stayed.
+// [NV: Falcor 2 897e64223 src/falcor2/importers/importer_types.cpp:992-1022, 1057-1154]
+inline uint32_t KeepTrianglesOnce(std::vector<uint32_t>* indices, std::vector<std::array<float, 4>>* corners, std::span<const VertexContent> content) {
+  std::map<VertexContent, uint32_t> numbers;
+  std::vector<uint32_t> number_of;  // each index's
+  std::vector<bool> finite;
+  number_of.reserve(content.size());
+  for (const VertexContent& vertex : content) {
+    const auto [entry, added] = numbers.try_emplace(vertex, static_cast<uint32_t>(numbers.size()));
+    if (added) {
+      finite.push_back(std::ranges::all_of(std::span(vertex).first(3), [](uint32_t bits) { return std::isfinite(std::bit_cast<float>(bits)); }));
+    }
+    number_of.push_back(entry->second);
+  }
+  std::map<std::array<uint32_t, 3>, bool> met;  // the winding a key was first met with
+  uint32_t same_winding = 0;
+  size_t kept = 0;
+  for (size_t at = 0; at + 2 < indices->size(); at += 3) {
+    std::array<uint32_t, 3> key = {number_of[at], number_of[at + 1], number_of[at + 2]};
+    const bool odd = ((key[0] > key[1]) != (key[0] > key[2])) != (key[1] > key[2]);
+    std::ranges::sort(key);
+    if (key[0] != key[1] && key[1] != key[2] && finite[key[0]] && finite[key[1]] && finite[key[2]]) {
+      const auto [first, added] = met.try_emplace(key, odd);
+      if (!added && first->second != odd) continue;
+      if (!added) {
+        ++same_winding;
+      }
+    }
+    for (size_t corner = 0; corner < 3; ++corner) {
+      (*indices)[kept + corner] = (*indices)[at + corner];
+      (*corners)[kept + corner] = (*corners)[at + corner];
+    }
+    kept += 3;
+  }
+  indices->resize(kept);
+  corners->resize(kept);
+  return same_winding;
 }
 
 // A mesh's cluster set (v16) from its index list (three a triangle; degenerate ones left out): its triangles in order,
