@@ -96,8 +96,8 @@ int main(int argc, char** argv) {
   const bool apart_start = HasWord(argc, argv, "start=apart");
   const bool idle = HasWord(argc, argv, "idle=1");
   const Vector eye = {(far_away ? 1500.0 : 0.0), EYE_Y, (far_away ? -1200.0 : 0.0)};  // the first frame's
-  // The helper's lock step: NRD's frame time 16.66 ms, else the two runs' clocks and this test's slow frames set SIGMA's history.
-  if (bed) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
+  // The helper's lock step: NRD's frame time 16.66 ms, else the clock of this test's frames sets SIGMA's history.
+  if (bed || idle) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
 
   Game game;
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, game.device.GetAddressOf(),
