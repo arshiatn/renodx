@@ -1669,6 +1669,7 @@
 - [x] 12-22 02:4x:  Owner: coord.
 - [x] 12-22 02:5x:  Owner: coord.
 - [x] 12-22 02:5x:  Owner: coord.
+- [x] 12-22 03:0x: R-2811: ATN 12-23: yes to meshoptimizer 1.3 as source files; branch meshoptimizer_1223 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
