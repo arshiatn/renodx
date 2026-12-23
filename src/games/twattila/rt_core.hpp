@@ -678,9 +678,9 @@ struct Host {
   // from `view_projection` and `jitter_clip` (frame_history::UploadedRowsFromEye). For a host whose rows are, to the bit, those
   // the depth was drawn with, and whose depth is 0 near. Empty: from the map's origin, through inverse_view_projection.
   std::span<const uint8_t> positions_code;
-  // With them: the surface each opaque draw wrote (object_motion.hpp Target's `drawn_depth`: its word and view depth), no target any more.
-  // Null, or without a view depth: the places come from the depth alone.
-  ComPtr<ID3D11ShaderResourceView> (*drawn_depth)(ID3D11DeviceContext* native) = nullptr;
+  // With them: the surface each opaque draw wrote (object_motion.hpp Target's `drawn_depth`, its word and view depth, and `drawn_face`, its triangle's
+  // normal), no target any more. Null, or without a view depth: the places come from the depth alone, and no normal goes to the helper.
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> (*drawn_surface)(ID3D11DeviceContext* native) = nullptr;
   // Whether the host calls FlushUnitCaptures before the game writes the bones its unit draws read again (Attila's PackAnimations
   // hook): Batched Unit Capture makes their corners later than the draw. Null: never batched.
   bool (*flushes_unit_captures)() = nullptr;
@@ -2318,21 +2318,22 @@ inline bool PrepareDevice(ID3D11Device* device) {
 // The compute stage's bindings this module uses (t0-t1, u0-u1, b0), kept and put back.
 struct ComputeState {
   ComPtr<ID3D11ComputeShader> shader;
-  BoundSlots<ID3D11ShaderResourceView, 2> views;
-  BoundSlots<ID3D11UnorderedAccessView, 2> uavs;
+  static constexpr UINT SLOTS = 3;  // Dispatch's
+  BoundSlots<ID3D11ShaderResourceView, SLOTS> views;
+  BoundSlots<ID3D11UnorderedAccessView, SLOTS> uavs;
   ComPtr<ID3D11Buffer> constants;
 
   explicit ComputeState(ID3D11DeviceContext* native) : native_(native) {
     native->CSGetShader(shader.GetAddressOf(), nullptr, nullptr);
-    native->CSGetShaderResources(0, 2, views.data());
-    native->CSGetUnorderedAccessViews(0, 2, uavs.data());
+    native->CSGetShaderResources(0, SLOTS, views.data());
+    native->CSGetUnorderedAccessViews(0, SLOTS, uavs.data());
     native->CSGetConstantBuffers(0, 1, constants.GetAddressOf());
   }
   ~ComputeState() {
-    constexpr std::array<UINT, 2> KEEP_COUNTS = {UINT_MAX, UINT_MAX};
+    constexpr std::array<UINT, SLOTS> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX};
     native_->CSSetShader(shader.Get(), nullptr, 0);
-    native_->CSSetUnorderedAccessViews(0, 2, uavs.data(), KEEP_COUNTS.data());
-    native_->CSSetShaderResources(0, 2, views.data());
+    native_->CSSetUnorderedAccessViews(0, SLOTS, uavs.data(), KEEP_COUNTS.data());
+    native_->CSSetShaderResources(0, SLOTS, views.data());
     native_->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
   }
   ComputeState(const ComputeState&) = delete;
@@ -2344,18 +2345,18 @@ struct ComputeState {
 
 // One dispatch with its views and constants (`constants`: up to 96 bytes). They stay bound after it: the caller keeps the
 // game's bindings round it (ComputeState).
-inline void Dispatch(ID3D11DeviceContext* native, ID3D11ComputeShader* shader, std::array<ID3D11ShaderResourceView*, 2> views,
-                     std::array<ID3D11UnorderedAccessView*, 2> uavs, const void* constants, UINT constant_bytes, UINT groups_x,
+inline void Dispatch(ID3D11DeviceContext* native, ID3D11ComputeShader* shader, std::array<ID3D11ShaderResourceView*, ComputeState::SLOTS> views,
+                     std::array<ID3D11UnorderedAccessView*, ComputeState::SLOTS> uavs, const void* constants, UINT constant_bytes, UINT groups_x,
                      UINT groups_y) {
-  constexpr std::array<ID3D11ShaderResourceView*, 2> NO_VIEWS = {};
-  constexpr std::array<UINT, 2> KEEP_COUNTS = {UINT_MAX, UINT_MAX};
+  constexpr std::array<ID3D11ShaderResourceView*, ComputeState::SLOTS> NO_VIEWS = {};
+  constexpr std::array<UINT, ComputeState::SLOTS> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX};
   std::array<uint8_t, 96> padded = {};
   std::memcpy(padded.data(), constants, std::min<UINT>(constant_bytes, 96));
   native->UpdateSubresource(runtime.objects.constants.Get(), 0, nullptr, padded.data(), 0, 0);
   native->CSSetShader(shader, nullptr, 0);
-  native->CSSetShaderResources(0, 2, NO_VIEWS.data());
-  native->CSSetUnorderedAccessViews(0, 2, uavs.data(), KEEP_COUNTS.data());
-  native->CSSetShaderResources(0, 2, views.data());
+  native->CSSetShaderResources(0, ComputeState::SLOTS, NO_VIEWS.data());
+  native->CSSetUnorderedAccessViews(0, ComputeState::SLOTS, uavs.data(), KEEP_COUNTS.data());
+  native->CSSetShaderResources(0, ComputeState::SLOTS, views.data());
   native->CSSetConstantBuffers(0, 1, runtime.objects.constants.GetAddressOf());
   native->Dispatch(groups_x, groups_y, 1);
 }
@@ -5096,14 +5097,14 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       }
     }
     if (runtime.eye[3] != 0.f) {
-      const ComPtr<ID3D11ShaderResourceView> drawn_depth = (host.drawn_depth != nullptr ? host.drawn_depth(native) : nullptr);
+      const auto drawn = (host.drawn_surface != nullptr ? host.drawn_surface(native) : std::array<ComPtr<ID3D11ShaderResourceView>, 2>{});
       // The game's targets off for it, as for WriteMotion's (anti_aliasing.hpp): what it reads may be among them.
       BoundSlots<ID3D11RenderTargetView, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
       ComPtr<ID3D11DepthStencilView> game_depth_target;
       native->OMGetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), game_depth_target.GetAddressOf());
       native->OMSetRenderTargets(0, nullptr, nullptr);
-      Dispatch(native, objects.positions_eye_shader.Get(), {depth, drawn_depth.Get()},
-               {dlaa_bridge::bridge.rt_positions.uav.Get(), dlaa_bridge::bridge.rt_sun.uav.Get()}, &runtime.positions,
+      Dispatch(native, objects.positions_eye_shader.Get(), {depth, drawn[0].Get(), drawn[1].Get()},
+               {dlaa_bridge::bridge.rt_positions.uav.Get(), dlaa_bridge::bridge.rt_sun.uav.Get(), dlaa_bridge::bridge.rt_geo_normal.uav.Get()}, &runtime.positions,
                sizeof(runtime.positions), (render_size[0] + 7) / 8, (render_size[1] + 7) / 8);
       native->OMSetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), game_depth_target.Get());
     } else if (depth != nullptr) {
@@ -5915,7 +5916,7 @@ inline std::string GameMemory() {
   uint64_t shared_bytes = 0;
   const auto& bridge = dlaa_bridge::bridge;
   for (const auto* shared : {&bridge.color, &bridge.depth, &bridge.motion, &bridge.output, &bridge.diffuse_albedo, &bridge.specular_albedo,
-                             &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_sun, &bridge.rt_visibility,
+                             &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_geo_normal, &bridge.rt_sun, &bridge.rt_visibility,
                              &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
                              &bridge.rt_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.rr_hit_distance,
                              &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.rt_atlas}) {
@@ -5988,12 +5989,12 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         {
           // The game's bindings back before the guides read the positions and before the helper's signal (TraceReflections).
           // Left bound as UAVs, the runtime unbinds the game's view of a resource bound again for input (D3D11.3 spec 5.3.9.4).
-          const ComPtr<ID3D11ShaderResourceView> drawn_depth =
-              (internal::host.drawn_depth != nullptr && runtime.eye[3] != 0.f ? internal::host.drawn_depth(native) : nullptr);
+          const auto drawn = (internal::host.drawn_surface != nullptr && runtime.eye[3] != 0.f ? internal::host.drawn_surface(native)
+                                                                                               : std::array<ComPtr<ID3D11ShaderResourceView>, 2>{});
           const internal::ComputeState kept(native);
           internal::Dispatch(native, (runtime.eye[3] != 0.f ? objects.positions_eye_shader : objects.positions_shader).Get(),
-                             {objects.surface_depth.Get(), drawn_depth.Get()},
-                             {bridge.rt_positions.uav.Get(), bridge.rt_sun.uav.Get()}, &runtime.positions, sizeof(runtime.positions),
+                             {objects.surface_depth.Get(), drawn[0].Get(), drawn[1].Get()},
+                             {bridge.rt_positions.uav.Get(), bridge.rt_sun.uav.Get(), bridge.rt_geo_normal.uav.Get()}, &runtime.positions, sizeof(runtime.positions),
                              (runtime.positions.size[0] + 7) / 8, (runtime.positions.size[1] + 7) / 8);
         }
         internal::host.rewrite_guides(native);

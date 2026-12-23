@@ -1907,7 +1907,8 @@ inline bool PrepareBridge(ID3D11Device* device) {
       {.motion_format = formats.upscaler,
        .depth_format = formats.depth,
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
-       .torch_di = settings.torch_di});
+       .torch_di = settings.torch_di,
+       .geo_normal = object_motion::KnowsPast()});
   // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
   if (prepared && dlaa_bridge::bridge.value == 0) {
     runtime.size_asks = {};
