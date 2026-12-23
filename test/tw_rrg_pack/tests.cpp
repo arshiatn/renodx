@@ -1723,7 +1723,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   for (const auto& [name, test] : GROUPS) {
-    if (groups != ",all," && groups.find(std::string(",") + name + ",") == std::string::npos) continue;
+    if (groups.find(",all,") == std::string::npos && groups.find(std::string(",") + name + ",") == std::string::npos) continue;
     const ULONGLONG start = GetTickCount64();
     test(suite);
     std::printf("group %s: %.1f s\n", name, static_cast<double>(GetTickCount64() - start) / 1000.0);
