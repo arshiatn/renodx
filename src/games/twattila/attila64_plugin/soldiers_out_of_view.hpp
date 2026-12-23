@@ -117,8 +117,8 @@ static State state;
                                                                                 nullptr, 0.f);
   if (grown.main_view == VIEW_NOT_ASKED || grown.main_view == VIEW_OUTSIDE) return game_said;
 
-  // Inside, never "cuts": then the game would ask for each weapon by itself, with its own ball, and drop it. The marks of the
-  // shadow maps that hold him stay. No flat shadow for one the game had dropped.
+  // Inside, never "cuts": with that a part of his could be asked for by itself, with its own ball that is not grown, and be
+  // dropped. The marks of the shadow maps that hold him stay. No flat shadow for one the game had dropped.
   views.all_views = VIEW_INSIDE;
   views.main_view = VIEW_INSIDE;
   views.view_marks |= grown.view_marks;
