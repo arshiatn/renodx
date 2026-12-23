@@ -166,7 +166,7 @@ static_assert(std::ranges::any_of(plugin::TWEAKS, [](const plugin::TweakEntry& e
 // out without their key).
 // deviation: from p8.md 8.3 (A8 removes the mask), because the hand-over row stayed greyed out until its batch: its
 // mask goes with the flag.
-inline constexpr uint32_t KNOWN_ROWS = ((1u << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT) &
+inline constexpr uint32_t KNOWN_ROWS = static_cast<uint32_t>((uint64_t{1} << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT) &
                                        ~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER)) &
                                        ~plugin::RowBit(plugin::ROW_SOUND_GUARD) & ~plugin::ROWS_OFF_BY_DEFAULT;
 
@@ -1287,6 +1287,10 @@ inline void Install() {
 inline void Uninstall() {
   const std::unique_lock lock(internal::mutex);
   internal::Unregister();
+  // Soldiers Out of View ends with the rays; the other scales stay (PublishScales).
+  if (internal::found.load(std::memory_order_relaxed) == Found::READY && BlockV2()) {
+    internal::block->scales_active.fetch_and(~(1u << internal::plugin::SCALE_SOLDIER_REACH), std::memory_order_relaxed);
+  }
   // The block stays: the plugin is pinned, and a reader that saw READY (a row's visibility, a note) may still read it.
   internal::found.store(Found::DETACHED, std::memory_order_relaxed);
   internal::test_wanted = 0;

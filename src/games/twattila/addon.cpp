@@ -933,6 +933,8 @@ bool TwoShadowCascades(const twattila::rt_scene::Settings& rt_settings) {
 bool SteadyShadowMaps(const twattila::rt_scene::Settings& rt_settings) {
   return steady_shadow_maps_row != 0.f && !(rt_settings.shadows_only && rays_shadow_the_sun);
 }
+float soldiers_out_of_view_row = twattila::soldier_reach::DEFAULT_PLACE;
+twattila::soldier_reach::State soldier_reach_state;
 float shadow_pass_row = (ATTILA64 ? 1.f : 0.f);  // Skip the Game's Shadow Map Work (shadow_pass.hpp)
 twattila::feature_settings::SssSliders sss_sliders;
 twattila::smoke_map::Sliders smoke_map_sliders;
@@ -960,6 +962,10 @@ tw::engine_tweaks::Option soldier_parts;
 // The LOD Caller Trace button: SCALE_CALLER_TRACE for the next present's frame.
 std::atomic_bool lod_caller_trace_asked = false;
 std::vector<twattila::engine_tests::EngineTest> engine_tests;
+// Fast Soldier Culling's value among them, and its places (engine_tweaks.hpp Tweak::three_way).
+tw::engine_tweaks::Option* fast_soldier_culling = nullptr;
+constexpr float CULLING_GAME = 0.f;
+constexpr float CULLING_OFF = 1.f;
 // Every engine option above, then the tests' (their addresses fixed once engine_tests is filled).
 std::vector<tw::engine_tweaks::Option*> graphics_options;
 // The pixel trace's position, % of the screen's width and height.
@@ -1058,6 +1064,7 @@ enum class PluginRow : uint8_t {
   FORMATION_SORT = twattila::attila64_plugin::ROW_FORMATION_SORT,
   STEP_PIECES_FIRST = twattila::attila64_plugin::ROW_STEP_PIECES_FIRST,
   STEADY_SHADOWS = twattila::attila64_plugin::ROW_STEADY_SHADOWS,
+  SOLDIERS_OUT_OF_VIEW = twattila::attila64_plugin::ROW_SOLDIERS_OUT_OF_VIEW,
   TWEAKS = 0xFE,
   NONE = 0xFF,
 };
@@ -1070,7 +1077,7 @@ struct GameCodeRow {
   PluginRow plugin_row = PluginRow::NONE;
 };
 
-constexpr std::array<GameCodeRow, 47> GAME_CODE_ROWS = {{
+constexpr std::array<GameCodeRow, 48> GAME_CODE_ROWS = {{
     {.match = "GraphicsUnitDetailSmall", .plugin_row = PluginRow::UNIT_LOD},
     {.match = "GraphicsUnitDetailMedium", .plugin_row = PluginRow::UNIT_LOD},
     {.match = "GraphicsUnitDetailLarge", .plugin_row = PluginRow::UNIT_LOD},
@@ -1096,6 +1103,7 @@ constexpr std::array<GameCodeRow, 47> GAME_CODE_ROWS = {{
     {.match = "lod-caller-trace", .plugin_row = PluginRow::GRASS},
     {.match = "GraphicsShadowMapSize", .plugin_row = PluginRow::SHADOW_MAP},
     {.match = "GraphicsSteadyShadowMaps", .plugin_row = PluginRow::STEADY_SHADOWS},
+    {.match = "RayTracingSoldiersOutOfView", .plugin_row = PluginRow::SOLDIERS_OUT_OF_VIEW},
     // The plugin writes the cascade sites of its shadow map row at the next start (ShadowCascades).
     {.match = "RayTracedShadowCascades", .plugin_row = PluginRow::SHADOW_MAP},
     {.match = "GraphicsBigBattleFix"},
@@ -2549,8 +2557,24 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
           }
         }
       }
+      // Soldiers Out of View: how far around the view, from the rays' room in the frame that ended (the campaign map has no
+      // soldiers that ask).
+      const bool soldiers_wanted = soldiers_out_of_view_row != 0.f && GameCodeRowShown(PluginRow::SOLDIERS_OUT_OF_VIEW)
+                                   && twattila::frame_history::campaign_frames.load(std::memory_order_relaxed) == 0;
+      const float soldier_reach = twattila::soldier_reach::Next(
+          &soldier_reach_state,
+          twattila::soldier_reach::METRES[std::clamp(static_cast<size_t>(std::max(soldiers_out_of_view_row, 0.f)), size_t{0},
+                                                     twattila::soldier_reach::METRES.size() - 1)],
+          (soldiers_wanted ? twattila::rt_scene::UnitRoom() : std::nullopt));
       if (graphics_found) {
+        // The game's quick test drops who is far outside before it asks: off with the row and the rays on, the game's value
+        // back without them. Through the player's own test row, whose choice wins.
+        const float player_culling = fast_soldier_culling->scale;
+        if (soldier_reach_state.setting > 0.f && player_culling == CULLING_GAME) {
+          fast_soldier_culling->scale = CULLING_OFF;
+        }
         tw::engine_tweaks::Update(L"empire.retail.dll", graphics_options, nullptr, &graphics_found, graphics_status);
+        fast_soldier_culling->scale = player_culling;
       }
       twattila::attila64_plugin_link::MirrorRestartValues(loader_frame_cap_row != 0.f, static_cast<int>(shadow_map_size),
                                                           SteadyShadowMaps(rt_settings), engine_code_row != 0.f);
@@ -2666,6 +2690,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                ? twattila::anti_aliasing::MainFocalPixels() / sprite_size
                : 0.f);
       scales[plugin::SCALE_DEAD_UNITS] = dead_units.scale;
+      scales[plugin::SCALE_SOLDIER_REACH] = soldier_reach;
       twattila::attila64_plugin_link::PublishScales(scales);
       // shadow_pass's Update runs every present (it ends the frame's counts), here its second site: the 32-bit one
       // below waits for the at-start tests; the port has none.
@@ -2901,6 +2926,8 @@ void ConfigureAddon() {
     std::ranges::find(engine_tests, "AudioSoundFileMemory", &twattila::engine_tests::EngineTest::key)->tooltip =
         "Memory for the loaded sound files. Restart the game. Game: 86 MB.";
   }
+  fast_soldier_culling =
+      &std::ranges::find(engine_tests, "GraphicsFastSoldierCulling", &twattila::engine_tests::EngineTest::key)->option;
   // Model Detail has no value on the port (its scale goes to the plugin's hook): it only adds the TweaksFound gate to its
   // row.
   graphics_options = {&object_detail, &building_detail, &campaign_trees, &campaign_plants, &campaign_props};
@@ -3844,6 +3871,16 @@ void ConfigureAddon() {
                                    "restart, or with the UI 4K mod) makes it stronger. In battles, without ray-traced shadows.",
                         .labels = {"Off", "On"},
                     });
+    settings.push_back(new renodx::utils::settings::Setting{
+        .key = "RayTracingSoldiersOutOfView",
+        .binding = &soldiers_out_of_view_row,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = twattila::soldier_reach::DEFAULT_PLACE,
+        .label = "Soldiers Out of View (Experimental)",
+        .section = "Graphics (Experimental)",
+        .tooltip = "Soldiers beside and behind the camera still cast shadows and show in reflections.",
+        .labels = {"Off", "50 m", "100 m", "200 m", "All"},
+    });
     // Shadow Map Size's restart note, right after its row and in its section (the plugin patches the sizes at the next
     // start): while the row shows.
     const auto shadow_map_row = std::ranges::find(settings, "GraphicsShadowMapSize", &renodx::utils::settings::Setting::key);
@@ -5228,6 +5265,12 @@ void DetachAddon() {
     reshade::unregister_event<reshade::addon_event::destroy_resource>(OnDestroyPresentPicture);
     reshade::unregister_event<reshade::addon_event::update_texture_region>(OnUpdateOverlay);
     twattila::soldier_host::Uninstall();
+    // No soldiers for rays that are gone: the quick test's value back (Soldiers Out of View), the reach at the link's end.
+    if (graphics_found) {
+      std::array quick_test = {fast_soldier_culling};
+      tw::engine_tweaks::Update(L"empire.retail.dll", quick_test, nullptr, &graphics_found, graphics_status);
+    }
+    soldier_reach_state = {};
     // Before the modules its callbacks call are uninstalled (a present still in flight looks up and registers nothing
     // after it).
     twattila::attila64_plugin_link::Uninstall();

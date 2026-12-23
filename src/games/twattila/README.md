@@ -49,6 +49,16 @@ The 64-bit version requires ReShade 6.9.0 or newer with add-on support (older Re
   what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
 - Fixed: on the campaign map screen-space reflections stretch less behind trees and coasts. (Not run in game.)
 
+## Dev, soldiers out of view (2026-12-23; 64-bit; built only, not stamped, not installed, not run in game)
+
+- New, on at 100 m with ray tracing: **Soldiers Out of View (Experimental)**: soldiers, horses, elephants and siege engines
+  just outside the picture still cast shadows, show in reflections and bounce light. Off, 50 m, 100 m, 200 m or All (100 m is
+  what Epic suggests for Unreal Engine's ray tracing). Ships are not in it yet. When a big battle fills the ray scene's room for
+  soldiers, the distance shrinks by itself; those in the picture always come first. Needs the 64-bit plug-in.
+  Their dust, splashes and blood run out there too, so nothing starts anew when the camera turns to them.
+- While it runs, the game's Fast Soldier Culling is off; its value comes back without it. A choice made in that test row wins.
+- ReShade.ini, for tests: [Attila64Plugin] SoldiersOutOfView=0 takes the plug-in's part out (after a restart).
+
 ## Dev, steady shadows (2026-12-23; 64-bit; built only, not stamped, not installed, not run in game)
 
 - New, on: **Steady Shadow Maps**: shadow edges no longer crawl while the camera moves (the form of NVIDIA's Donut). For

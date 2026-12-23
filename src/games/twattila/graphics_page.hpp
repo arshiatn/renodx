@@ -1214,6 +1214,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = more(&more_shadows, ray_traced),
       });
     }
+    page.Take({.match = "RayTracingSoldiersOutOfView", .section = section, .shown = more(&more_shadows, ray_traced), .only_some_games = true});
     if (b.rays_skip_cascade_trees != nullptr) {
       page.Add(new Setting{
           .key = "RayTracedSkipCascadeTrees",

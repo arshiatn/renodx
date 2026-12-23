@@ -66,6 +66,7 @@
 #include "./rays_preset.hpp"
 #include "./reflex.hpp"
 #include "./rt_light_table.hpp"
+#include "./soldier_reach.hpp"
 #include "./unreal_meshes.hpp"
 
 // Ray tracing through the DLAA helper, the part any D3D11 game can use (rt_scene.hpp adds the Total War games' passes and
@@ -704,6 +705,9 @@ constexpr UINT MAX_VERTICES = dlaa_bridge::RT_TRANSFER_WIDTH * dlaa_bridge::RT_T
 // the terrain, banners) keeps a quarter. Grass takes half the helper's alpha-tested corners (16M on GPUs over 20 GB, 4x
 // the 4M that left ~70M grass vertices a frame out), swaying leaves the rest.
 constexpr UINT MAX_DYNAMIC_VERTICES = 29u << 20;
+constexpr UINT MAX_UNIT_VERTICES = MAX_DYNAMIC_VERTICES / 4 * 3;
+constexpr uint32_t MAX_UNIT_TRIANGLES = dlaa_bridge::RT_DYNAMIC_TRIANGLES / 4 * 3;
+constexpr uint32_t MAX_UNIT_CLUSTERS = dlaa_bridge::RT_DYNAMIC_CLUSTERS / 4 * 3;
 // A game streaming out clip-space positions with placed meshes (Warhammer III): their world-space triangles and rows take the
 // captured buffer's top, a frame's new meshes at most these, and go right after the clip-space vertices at the trace
 // (rt_vertices must not unproject them; a mesh not yet in stays out until a later frame).
@@ -1293,6 +1297,8 @@ struct Runtime {
   uint32_t unit_vertices = 0;   // of them the units' (skinned soldiers and horses), their triangles and clusters
   uint32_t unit_triangles = 0;
   uint32_t unit_clusters = 0;
+  bool dynamic_left_out = false;  // a moving draw but grass (its share is its own) found no room
+  std::optional<soldier_reach::Room> unit_room;  // the last frame's (UnitRoom)
   uint32_t grass_vertices = 0;  // and grass's (its swaying copies' with rows: placed grass)
   uint32_t alpha_corners = dlaa_bridge::RT_DYNAMIC_UVS / 2;  // the helper's alpha-tested corners a frame (grass, swaying leaves)
   std::vector<uint64_t> drawn;
@@ -3252,9 +3258,9 @@ void Capture(Context& command, const SceneShader& shader) {
           runtime.dynamic_clusters + clusters + (runtime.tessellated_reserved / 3 / dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES) > dlaa_bridge::RT_DYNAMIC_CLUSTERS,
           shader.grass && runtime.grass_vertices + (triangles * 3) > runtime.alpha_corners / 2,
           unit
-              && (runtime.unit_vertices + texels > MAX_DYNAMIC_VERTICES / 4 * 3
-                  || runtime.unit_triangles + triangles > dlaa_bridge::RT_DYNAMIC_TRIANGLES / 4 * 3
-                  || runtime.unit_clusters + clusters > dlaa_bridge::RT_DYNAMIC_CLUSTERS / 4 * 3),
+              && (runtime.unit_vertices + texels > MAX_UNIT_VERTICES
+                  || runtime.unit_triangles + triangles > MAX_UNIT_TRIANGLES
+                  || runtime.unit_clusters + clusters > MAX_UNIT_CLUSTERS),
       };
       full_share = static_cast<size_t>(std::ranges::find(full, true) - full.begin());
     }
@@ -3378,6 +3384,7 @@ void Capture(Context& command, const SceneShader& shader) {
     if (traced) {
       Count(CENSUS_LEFT_OUT);
     }
+    runtime.dynamic_left_out = runtime.dynamic_left_out || full_share != MISSING_GRASS_SHARE;
     runtime.costs.left_out += texels;
     runtime.costs.left_out_shaders[shader.hash][full_share] += texels;
     count_scene(full_share);
@@ -6760,6 +6767,14 @@ inline void Update(const Settings& settings) {
   runtime.captured_vertices = 0;
   runtime.world_vertices = internal::WORLD_BASE;
   runtime.tessellated_draws = 0;
+  runtime.unit_room.reset();
+  if (internal::Enabled() && runtime.traced_frame != UINT64_MAX && runtime.traced_frame + internal::SCENE_GONE_FRAMES >= runtime.frame) {
+    runtime.unit_room = {.share = std::max({static_cast<float>(runtime.unit_vertices) / internal::MAX_UNIT_VERTICES,
+                                            static_cast<float>(runtime.unit_triangles) / internal::MAX_UNIT_TRIANGLES,
+                                            static_cast<float>(runtime.unit_clusters) / internal::MAX_UNIT_CLUSTERS}),
+                         .left_out = runtime.dynamic_left_out};
+  }
+  runtime.dynamic_left_out = false;
   runtime.dynamic_vertices = 0;
   runtime.unit_vertices = 0;
   runtime.unit_triangles = 0;
@@ -6949,6 +6964,13 @@ inline void StartProfile() {
   profile.left_out = runtime.costs.left_out;
   profile.no_room = runtime.costs.no_room;
   renodx::utils::log::i("[Total War] Ray tracing profile: recording 30 s into ", profile.path.string(), "; the game's memory: ", internal::GameMemory(), ".");
+}
+
+// After a present's Update: how full the soldiers' room in the ray scene was in the frame that ended; none while the rays do
+// not run.
+inline std::optional<soldier_reach::Room> UnitRoom() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::runtime.unit_room;
 }
 
 // Whether ray tracing wants the bridge's textures (the anti-aliasing's DLAA makes them).
