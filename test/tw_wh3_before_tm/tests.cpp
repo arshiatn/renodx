@@ -24,7 +24,7 @@
 //    another size one frame of the game's TAA. The row's values 0, 1, 2 are Before, After Linear, After Square Root; it starts at Before.
 // H7 The motion is the game's velocity x (-0.5, 0.5) x the render size, bit for bit as with the upscaler after the tone mapper; so is
 //    the sharpening's share. Ray Reconstruction's particle layer: layer.rgb + (1 - layer.a) x colour is the picture with its particles
-//    within 1 / 1024. The Motion Debug View colours a moving object in its place.
+//    within 1 / 1024, its depth of field guide the brightness the blur added. The Motion Debug View colours a moving object in its place.
 
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -141,7 +141,11 @@ static const Shader& Get(uint32_t hash, bool compute) {
   auto& entry = shaders[{hash, old}];
   if (entry.pixel != nullptr || entry.compute != nullptr) return entry;
   std::vector<uint8_t> code;
-  if (old) {
+  // A planted fault may be another build of a shader.
+  if (const char* folder = std::getenv("RENODX_TW_TEST_SHADERS")) code = ReadFile(std::filesystem::path(folder) / std::format("0x{:08X}.cso", hash));
+  if (!code.empty()) {
+    std::printf("  0x%08X is another one\n", hash);
+  } else if (old) {
     code = ReadFile(old_folder / std::format("0x{:08X}.cso", hash));
   } else if (const auto found = custom_shaders.find(hash); found != custom_shaders.end() && !found->second.code.empty()) {
     code.assign(found->second.code.begin(), found->second.code.end());
@@ -1193,16 +1197,22 @@ int main(int argc, char** argv) {
       settings_now.ray_reconstruction = true;
       settings_now.reflection_distance_hint = false;
       bridge.guides = true;
-      bridge.rr_extra = 1u << RR_EXTRA_PARTICLE_LAYER;
+      bridge.rr_extra = (1u << RR_EXTRA_PARTICLE_LAYER) | (1u << RR_EXTRA_DOF_GUIDE);
       const Made layer = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND);
       bridge.rr_extra_textures[RR_EXTRA_PARTICLE_LAYER] = {.texture = layer.texture, .srv = layer.srv, .uav = layer.uav};
+      const Made guide = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+      bridge.rr_extra_textures[RR_EXTRA_DOF_GUIDE] = {.texture = guide.texture, .srv = guide.srv, .uav = guide.uav};
       dlss::rr_particle_layer_row = 1.f;
+      dlss::rr_dof_guide_row = 1.f;
       std::vector<Texel> particles(size_t{WIDTH} * HEIGHT, Texel{0, 0, 0, ToHalf(1.f)});
       for (UINT y = 0; y < size.height; ++y) {
         for (UINT x = 0; x < size.width; ++x) {
           if (((x / 50) + (y / 40)) % 2 == 0) particles[(size_t{y} * WIDTH) + x] = {ToHalf(.3f), ToHalf(static_cast<float>(x) / 4000.f), ToHalf(.05f), ToHalf(static_cast<float>(y) / 1200.f)};
         }
       }
+      constexpr std::array<float, 4> SHARP = {.05f, .02f, .03f, 1.f};
+      const Made before_dof = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND);
+      context->ClearUnorderedAccessViewFloat(before_dof.uav.Get(), SHARP.data());
       const Made light = Make(WIDTH, HEIGHT, HALF_FORMAT, D3D11_BIND_SHADER_RESOURCE, particles.data(), WIDTH * sizeof(Texel));
       Forget();
       ClearHistory(chain);
@@ -1211,16 +1221,26 @@ int main(int argc, char** argv) {
         state.guides_frame = state.frame;
         state.rr_particles_frame = state.frame;
         state.objects.rr_particles = {.texture = light.texture, .srv = light.srv};
+        state.rr_before_dof_frame = state.frame;
+        state.objects.rr_before_dof = {.texture = before_dof.texture, .srv = before_dof.srv};
         play(chain, {});
       }
       CHECK("setup", place::state.evaluated_frame + 1 == place::state.frame && shared.ray_reconstruction != 0);
       const auto colour = Halves(bridge.color.texture.Get());
       const auto written = Halves(layer.texture.Get());
       const auto game = Halves(chain.colour.texture.Get());
+      UINT width = 0;
+      UINT height = 0;
+      const auto guides = ReadBack(guide.texture.Get(), 2, &width, &height);
       double worst = 0.;
+      double worst_guide = 0.;
       for (UINT y = 0; y < size.height; ++y) {
         for (UINT x = 0; x < size.width; ++x) {
           const size_t index = (size_t{y} * WIDTH) + x;
+          uint16_t value = 0;
+          std::memcpy(&value, &guides[index * 2], 2);
+          const auto added = [&](size_t channel) { return double{FromHalf(game[index][channel])} - FromHalf(ToHalf(SHARP[channel])); };
+          worst_guide = std::max(worst_guide, std::abs(FromHalf(value) - ((added(0) + (2. * added(1)) + added(2)) / 4.)));
           for (size_t channel = 0; channel < 3; ++channel) {
             const double blended = FromHalf(written[index][channel]) + ((1. - FromHalf(written[index][3])) * FromHalf(colour[index][channel]));
             const double want = FromHalf(particles[index][channel]) + (double{FromHalf(particles[index][3])} * FromHalf(game[index][channel]));
@@ -1228,8 +1248,8 @@ int main(int argc, char** argv) {
           }
         }
       }
-      std::printf("H7 the particle layer from 50 %%: the layer over the colour is off by %.6f at most (bar 0.000977)\n", worst);
-      CHECK("H7", worst < 1. / 1024. && FromHalf(written[0][0]) > .2f);
+      std::printf("H7 Ray Reconstruction from 50 %%: the particle layer over the colour is off by %.6f at most, the depth of field guide by %.6f (bar 0.000977)\n", worst, worst_guide);
+      CHECK("H7", worst < 1. / 1024. && worst_guide < 1. / 1024. && FromHalf(written[0][0]) > .2f);
       dlss::rr_particle_layer_row = 0.f;
       bridge.guides = false;
       bridge.rr_extra = 0;
