@@ -219,16 +219,17 @@ void Trees() {
   lists.emplace_back("512 torches on a line", list);
   for (RtLight& light : list) light.place[0] = 500.f;
   lists.emplace_back("512 torches at one place", list);
-  // Each cut takes only the brightest end off: the list that asks for more than 32 levels.
+  // Each cut takes only the brightest end off: the list that asks for more than 32 levels (43 without the halves).
   list = Town(4096, true, 13);
   for (size_t index = 0; index < list.size(); ++index) {
-    list[index] = {.place = {static_cast<float>(index), 0.f, 0.f}, .reach = 10.f, .colour = {1.f, 1e-3f * std::pow(1.02f, static_cast<float>(index)), 0.f}, .kind = 8};
+    list[index] = {.place = {static_cast<float>(index), 0.f, 0.f}, .reach = std::pow(1.01f, static_cast<float>(index)), .colour = {0.f, 1e-3f * std::pow(1.02f, static_cast<float>(index)), 0.f}, .kind = 8};
   }
   lists.emplace_back("4096 torches, each brighter than the last", list);
   for (const auto& [name, lights] : lists) {
     LightTree tree;
     const Shape shape = Check(tree.Update(lights, {}, EYE, RADIUS), lights, lights.size() < 20000);
-    Report(shape.wrong.empty() && shape.other_cuts == 0, std::format("A {}: the longest walk {} steps, {} cuts worked out again, {} other ones {}", name, shape.longest, shape.cuts, shape.other_cuts, shape.wrong));
+    const bool deep = &lights != &lists.back().second || shape.longest > 32;
+    Report(shape.wrong.empty() && shape.other_cuts == 0 && deep, std::format("A {}: the longest walk {} steps, {} cuts worked out again, {} other ones {}", name, shape.longest, shape.cuts, shape.other_cuts, shape.wrong));
   }
 
   // The same torches in another order, 100 of them moved.
