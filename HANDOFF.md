@@ -1853,6 +1853,7 @@
 - [x] 12-23 18:0x: R-2652: fix round done, all tests pass; one reader, then it lands after the ride; needs one replay with Proximity Fading on and one off Owner: coord.
 - [x] 12-23 18:0x: R-2905: goes with the checkerboard brief to one coder (NRDE), 12-23 evening Owner: coord.
 - [x] 12-23 18:0x: R-2909: done (859d5cc99): the core's small cures from both reads are in, tests pass; one reader left; R-2910: done: 12.4 % of the ground triangles were repeats in the day battle, 7.2 % on the campaign map; the picture stays the same; R-2913: done for three tests (own folder per worktree); about 85 others follow in one small round Owner: coord.
+- [x] 12-23 18:2x: R-2381: step V done (d71a96f1c): five recorded frames equal, own view depth on 100 % of the pixels; two blind readers run; R-2904: done and tested on the real torch light (d0ec7aa10): light of torches behind the drawn surface is gone (night battle), ready to merge after it; R-2520: step 1 coded (2254e407a), six live logs clean; rows for four kinds of memory and the equal plays are left; R-2906: built (0122f2ad4): with FSR the error around a moving object falls from 0.0161 to 0.0063; one reader, NVIDIA's pictures need a short screen test; R-2538: AMD's reflections get the depth direction of AMD's sample, 219 MB less with Ray Reconstruction (26eb01c96); reflections at every roughness are coded, tests left Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
