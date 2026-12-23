@@ -37,7 +37,7 @@
 // after the sun draws) in NVIDIA's Particle Shadow Mapping [NVIDIA: Bavoil and Jansen, GDC 2013], in the nested maps of
 // NVIDIA's Donut [NVIDIA: Donut CascadedShadowMap.cpp:152-226 SetupForPlanarViewStable: 4 maps, each a quarter of the next
 // one's reach]. At the frame's first sun draw, in a context state of its own: the maps' views (smoke_map_setup), the
-// puffs (smoke_map_list), each one's share of light multiplied into its slice of each map (smoke_map_splat), the light
+// puffs (smoke_map_list), each one's share of light multiplied into the slices of each map it goes through (smoke_map_splat), the light
 // carried down through the slices (smoke_map_carry), then the sun's occlusion at t49 with the smoke's dimming multiplied
 // in (smoke_map_apply). The patched sun shaders multiply their shadow by 1 - that: the sun's light alone, with the game's
 // shadows, Bend's or the rays'. D3D11.
@@ -84,9 +84,9 @@ struct ShaderSettings {
   float render_width = 0.f;
   float render_height = 0.f;
   uint32_t particles = 0;
-  float padding = 0.f;
+  float sea = 0.f;
   std::array<float, 3> eye = {};
-  float padding2 = 0.f;
+  float least = 0.f;
 };
 
 struct DeviceObjects {
@@ -247,6 +247,13 @@ struct PassNames {
   const char* carry = nullptr;
 };
 
+// The opacity over area under which a particle shows no shadow, in the game's units (rt_core.hpp SMOKE_LEAST; the campaign map's
+// unit is Host::campaign_metre).
+inline float Least() {
+  const float scale = rt_scene::internal::RangeScale();
+  return rt_scene::internal::SMOKE_LEAST * scale * scale;
+}
+
 // The nested maps of `settings.particles` particles into `target`, whose `write` is the same texture, in `objects.state` (the caller
 // put it on). `constants`: the camera, the game's lighting, `objects.settings`, the behaviours. `rays_sun` and `sent`: MakeForFog's.
 inline void MakeMap(ID3D11DeviceContext* native, const PassNames& names, const ShaderSettings& settings, const std::array<ID3D11Buffer*, 4>& constants,
@@ -403,6 +410,8 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
       .render_width = static_cast<float>(render[0]),
       .render_height = static_cast<float>(render[1]),
       .particles = particle_count,
+      .sea = ((frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 && rt_scene::internal::host.campaign_sea_level) ? 1.f : 0.f),
+      .least = internal::Least(),
   };
   if (!pass_dump::Bytes("smoke.settings", &settings, sizeof(settings))) return nullptr;
   ID3D11Buffer* camera = frame_history::AttilaCamera(device.Get(), native, game_camera.Get(), draw.camera_layout, std::addressof(objects.camera));
@@ -428,6 +437,13 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   context1->SwapDeviceContextState(game_state.Get(), nullptr);
   runtime.dimmed = true;
   return objects.dimmed_srv.Get();
+}
+
+// This frame's occlusion with the smoke in it, for the forward passes that read the rays' own at t49 (rt_scene::SetSmokeDimmed);
+// null: none.
+inline ID3D11ShaderResourceView* Dimmed() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return (internal::runtime.dimmed && internal::runtime.computed_frame == internal::runtime.frame) ? internal::runtime.objects.dimmed_srv.Get() : nullptr;
 }
 
 // The fog's maps (rt_scene::SetFogSmoke; the helper's rt_smoke_map.hlsli reads them): `frame`'s smoke into the bridge's textures
@@ -474,7 +490,8 @@ inline void MakeForFog(ID3D11DeviceContext* native, const rt_scene::internal::Fo
                      .map_size = internal::QUALITIES[0].size,
                      .slices = internal::QUALITIES[0].slices,
                      .particles = frame.count,
-                     .eye = {frame.eye[0], frame.eye[1], frame.eye[2]}},
+                     .eye = {frame.eye[0], frame.eye[1], frame.eye[2]},
+                     .least = internal::Least()},
                     {objects.fog_camera.Get(), nullptr, objects.settings.Get(), frame.behaviours}, frame.particles, bridge.rt_sun.srv.Get(),
                     bridge.rt_smoke_views.uav.Get(), objects.fog_rtv.Get(), objects.fog_uav.Get());
   context1->SwapDeviceContextState(game_state.Get(), nullptr);

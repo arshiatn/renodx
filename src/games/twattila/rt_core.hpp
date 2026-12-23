@@ -745,7 +745,7 @@ constexpr UINT MAX_PARTICLES = 1u << 19;
 // An indirect particle draw's room (SmokeVertexShader::indirect; Warhammer II's sieges drew about 20000).
 constexpr UINT INDIRECT_PARTICLES = 1u << 16;
 constexpr UINT MAX_SMOKE_QUADS = 1u << 15;
-constexpr float SMOKE_LEAST = 0.05f;  // the opacity over area a particle needs for a quad, at the least
+constexpr float SMOKE_LEAST = 0.05f;  // the opacity over area (m^2) a particle needs for a quad, at the least
 constexpr uint64_t SMOKE_KEY = 0x534D4F4B45ull;
 // Tessellated draws: their triangles a frame at most (the hull shader decides how many, so past the draw), the draws (a
 // count each), their capture's key.
@@ -5042,7 +5042,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     if (runtime.settings.smoke_shadows && smoke_quads != 0 && runtime.particles_frame + 1 >= runtime.frame
         && runtime.captures.size() < dlaa_bridge::RT_CAPTURES && runtime.captured_vertices + (smoke_quads * 6) <= MAX_VERTICES) {
       const auto smoke_pass = [&](UINT particles, UINT items) {
-        const std::array<uint32_t, 5> smoke = {runtime.captured_vertices, particles, dlaa_bridge::RT_TRANSFER_WIDTH, smoke_quads, std::bit_cast<uint32_t>(objects.smoke_least)};
+        const std::array<uint32_t, 5> smoke = {runtime.captured_vertices, particles, dlaa_bridge::RT_TRANSFER_WIDTH, smoke_quads,
+                                               std::bit_cast<uint32_t>(objects.smoke_least * RangeScale() * RangeScale())};
         Dispatch(native, objects.smoke_shader.Get(), {runtime.particle_stream.srv.Get(), dlaa_bridge::bridge.rt_sun.srv.Get()},
                  {dlaa_bridge::bridge.rt_vertices.uav.Get(), objects.smoke_quads_uav.Get()}, smoke.data(), sizeof(smoke), (items + 63) / 64, 1);
       };

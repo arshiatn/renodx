@@ -2377,8 +2377,19 @@ constexpr std::array<uint32_t, 2> CAMPAIGN_SEA_SHADERS = {0x05A111E1, 0x450F6992
 constexpr std::array<uint32_t, 4> FORWARD_SHADOW_READERS = {0xC9FBACCB, 0x2E9F5935, CAMPAIGN_SEA_SHADERS[0], CAMPAIGN_SEA_SHADERS[1]};
 constexpr std::array<uint32_t, 2> PARTICLE_SHADOW_READERS = {0xACE33D5D, 0xF5379F78};
 
+namespace internal {
+static ID3D11ShaderResourceView* (*smoke_dimmed)() = nullptr;
+}  // namespace internal
+
+// Who has the rays' occlusion with the smoke's map in it from now on (smoke_map::Dimmed; null: nobody).
+inline void SetSmokeDimmed(ID3D11ShaderResourceView* (*function)()) {
+  const std::unique_lock lock(internal::runtime.mutex);
+  internal::smoke_dimmed = function;
+}
+
 // A forward pass's draw reading the sun's shadow map: under Ray-Traced Shadows Only (its map empty) the rays' occlusion
-// at t49 (the patched sun draws', this frame's), else none (t49 reads 0: the game's shadow).
+// at t49 (the patched sun draws', this frame's; with the smoke in it where its map stands in for the rays, SmokeMapStrength, as
+// theirs), else none (t49 reads 0: the game's shadow).
 constexpr auto OnShadowReaderDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr) return {};
@@ -2389,6 +2400,7 @@ constexpr auto OnShadowReaderDraw = []<typename Context>(Context& command) -> re
     const std::shared_lock lock(internal::runtime.mutex);
     if (internal::runtime.settings.shadows_only && internal::runtime.occlusion_frame == internal::runtime.frame) {
       occlusion = internal::runtime.objects.occlusion_srv.Get();
+      if (auto* smoked = (internal::smoke_dimmed != nullptr) ? internal::smoke_dimmed() : nullptr; smoked != nullptr) occlusion = smoked;
       if (internal::runtime.settings.coloured_shadows) tint = dlaa_bridge::bridge.rt_tint.srv.Get();
     }
     if (internal::runtime.lights_traced && internal::runtime.traced_frame == internal::runtime.frame) {

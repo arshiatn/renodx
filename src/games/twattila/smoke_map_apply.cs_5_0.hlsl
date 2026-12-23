@@ -55,5 +55,9 @@ void main(uint3 id : SV_DispatchThreadID)
   const float4 clip = float4(ndc, z, 1.f);
   const float4 world = float4(dot(inverse_view_projection[0], clip), dot(inverse_view_projection[1], clip),
                               dot(inverse_view_projection[2], clip), dot(inverse_view_projection[3], clip));
-  dimmed[id.xy] = 1.f - (1.f - kept) * pow(SmokeMapLight(map, linear_clamp, g_smoke_slices, world.xyz / world.w), g_smoke_strength);
+  float3 place = world.xyz / world.w;
+  if (g_smoke_sea != 0.f && place.y < 0.f && camera_position.y > 0.f) {
+    place = lerp(camera_position, place, camera_position.y / (camera_position.y - place.y));  // the water above the floor, as rt_positions
+  }
+  dimmed[id.xy] = 1.f - (1.f - kept) * pow(SmokeMapLight(map, linear_clamp, g_smoke_slices, place), g_smoke_strength);
 }

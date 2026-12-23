@@ -22,9 +22,9 @@ void main(uint3 id : SV_DispatchThreadID)
   const float opacity = saturate(particles[id.x * 3u + 1u].w);
   const float4 size = particles[id.x * 3u + 2u];
   const float radius = 0.5f * sqrt(max(size.x * size.y, 0.f));
-  // As rt_smoke: less than 0.05 m^2 of full opacity (arrows' trails) shows no shadow, fading in up to twice that.
+  // As rt_smoke: less than 0.05 m^2 of full opacity (g_smoke_least) (arrows' trails) shows no shadow, fading in up to twice that.
   const float weight = opacity * radius * radius * 4.f;
-  if (!(weight > 0.05f) || !all(isfinite(centre))) return;
+  if (!(weight > g_smoke_least) || !all(isfinite(centre))) return;
 #ifndef SMOKE_MAP_WITHOUT_BEHAVIOURS  // Rome II: its smoke effects' quads hold no emitter, and no slice 1 / 7 is among them
   // Diffuse slices 1 (sparks / rain / snow) and 7 (blood / desert storm / fog) cast none.
   if (DiffuseSlice1Or7(size.w)) return;
@@ -34,6 +34,6 @@ void main(uint3 id : SV_DispatchThreadID)
   SmokePuff puff = (SmokePuff)0;
   puff.place = float3(dot(centre, map.right), dot(centre, map.up), dot(centre, map.toward_sun));
   puff.radius = radius;
-  puff.opacity = opacity * saturate(weight / 0.05f - 1.f);
+  puff.opacity = opacity * saturate(weight / g_smoke_least - 1.f);
   puffs[index] = puff;
 }
