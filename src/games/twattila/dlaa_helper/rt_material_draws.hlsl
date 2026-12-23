@@ -80,7 +80,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   } else if (kind == MATERIAL_KIND_BLEND) {
     if (job.blend != 0u) {
       surface.blend = job.blend;
-      HitBlend blend;
+      HitBlend blend = (HitBlend)0;
       for (i = 0u; i < 9u; ++i) {
         blend.scales[i] = asfloat(uint4(ReadWord(job, MATERIAL_CONSTANT_BLEND_SCALES_BUFFER, i * 4u), ReadWord(job, MATERIAL_CONSTANT_BLEND_SCALES_BUFFER, i * 4u + 1u),
                                         ReadWord(job, MATERIAL_CONSTANT_BLEND_SCALES_BUFFER, i * 4u + 2u), ReadWord(job, MATERIAL_CONSTANT_BLEND_SCALES_BUFFER, i * 4u + 3u)));
