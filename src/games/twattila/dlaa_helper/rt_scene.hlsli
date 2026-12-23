@@ -1019,11 +1019,24 @@ bool PlaneTrusted(float4 position, float3 surface_normal, Neighbours neighbours,
   [unroll]
   for (uint side = 0u; side < 4u; ++side) {
     const float3 to_neighbour = sides[side].xyz - position.xyz;
-    const bool on_surface = sides[side].w > 0.f && abs(sides[side].w - position.w) <= 0.1f * position.w;
-    beside[side / 2u] = beside[side / 2u] || ((near_sides ? on_surface : (sides[side].w > 0.f)) && any(to_neighbour != 0.f));
-    if (on_surface && abs(dot(to_neighbour, surface_normal)) > 0.2f * length(to_neighbour)) trusted = false;
+    beside[side / 2u] = beside[side / 2u] || (sides[side].w > 0.f && any(to_neighbour != 0.f));
+    if (sides[side].w > 0.f && abs(sides[side].w - position.w) <= 0.1f * position.w
+        && abs(dot(to_neighbour, surface_normal)) > 0.2f * length(to_neighbour)) {
+      trusted = false;
+    }
   }
-  return trusted && all(beside);
+  trusted = trusted && all(beside);
+  if (near_sides) {
+    // Of its own, not a term above: the split's builds keep their bytes.
+    bool2 near = false;
+    [unroll]
+    for (uint near_side = 0u; near_side < 4u; ++near_side) {
+      near[near_side / 2u] = near[near_side / 2u]
+                             || (sides[near_side].w > 0.f && any(sides[near_side].xyz != position.xyz) && abs(sides[near_side].w - position.w) <= 0.1f * position.w);
+    }
+    trusted = trusted && all(near);
+  }
+  return trusted;
 }
 
 // PlanarOf's with each neighbour loaded only when the one before passed.

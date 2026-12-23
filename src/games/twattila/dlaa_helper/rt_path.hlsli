@@ -4350,12 +4350,12 @@ void ReflectPixel(uint2 id) {
     return;
   }
   const float3 view = normalize(Camera() - position.xyz);
+  const float3 pixel_normal = PixelNormalOf(id, position, guide, neighbours);
+  const float3 facing_normal = ViewFacingNormal(pixel_normal, view);
   const float3 surface_normal = SurfaceNormalOf(int2(id), position, neighbours);
   // Only where the depth's plane is a real one: at concave corners a ray toward the wall folded off a mixed normal came back open
   // (the reference: concave edges 1.35x its open share, traced reflections leaking at the bases of walls; ATN's debug36).
   const bool fold = PlaneTrusted(position, surface_normal, neighbours, whole);
-  const float3 pixel_normal = PixelNormalOf(id, position, guide, neighbours);
-  const float3 facing_normal = ViewFacingNormal(pixel_normal, view);
   // Whole, the lobe's normal is bent until its mirror leaves the plane (rt_lobe_normal.hlsli); the ray still starts along the
   // surface's own, never the repaired one [NV: RTXPT ShadingData.hlsli:129-135 faceNCorrected].
   const float3 plane = fold ? surface_normal : 0.f;
