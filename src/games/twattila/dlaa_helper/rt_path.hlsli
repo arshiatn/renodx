@@ -4039,11 +4039,16 @@ void ReuseTexel(uint2 id) {
     float3 picked_light = 0.f;
     float3 toward_lamp = 0.f;
     float lamp_distance = 0.f;
+    uint picked = 0u;
     [loop]
     for (uint index = 0u; index < min(light_count, BOUNCE_LIGHTS); ++index) {
       const uint4 lanes = uint4(id, frame, DIM_REUSE_LIGHT + index * 3u);
-      float chance;
-      const float3 light_point = LightPoint(origin, lights[index].xyz, light_size, float2(Random(lanes), Random(lanes + uint4(0u, 0u, 0u, 1u))), LightReal(index), chance);
+      // The game's light is the same for every point of its sphere: its point is made for the picked one alone, below.
+      float3 light_point = lights[index].xyz;
+      if (LightReal(index)) {
+        float chance;
+        light_point = LightPoint(origin, light_point, light_size, float2(Random(lanes), Random(lanes + uint4(0u, 0u, 0u, 1u))), true, chance);
+      }
       float3 direction;
       float light_distance;
       const float3 here = LightArriving(index, origin, normal, light_point, direction, light_distance);
@@ -4054,9 +4059,17 @@ void ReuseTexel(uint2 id) {
         picked_light = here;
         toward_lamp = direction;
         lamp_distance = light_distance;
+        picked = index;
       }
     }
     if (total > 0.f) {
+      if (!LightReal(picked)) {
+        const uint4 lanes = uint4(id, frame, DIM_REUSE_LIGHT + picked * 3u);
+        float chance;
+        const float3 to_point = LightPoint(origin, lights[picked].xyz, light_size, float2(Random(lanes), Random(lanes + uint4(0u, 0u, 0u, 1u))), false, chance) - origin;
+        lamp_distance = length(to_point);
+        toward_lamp = to_point / max(lamp_distance, 1e-6f);
+      }
       // A lamp point within LIGHT_RAY_FLOOR of the origin (or a NaN distance) gets no ray and is lit, the rule of
       // rt_lights' reach test (rt_lights.cs_6_5.hlsl:85) and DiVisible (rt_di_surface.hlsli); CONTROL_LAMP_FLOOR_UNLIT:
       // unlit there, as before (LAMP 1 MM RULE).

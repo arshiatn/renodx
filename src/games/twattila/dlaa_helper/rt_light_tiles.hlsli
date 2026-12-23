@@ -90,7 +90,7 @@ void TileReach(uint4 front, uint4 reached) {
 }
 
 // The tile's list: the first TILE_LIGHTS of the lights it reaches (without tiles every light), those before some pixel's
-// plane first (a light behind them all lights only bumps and grass: it takes no other's place), each part in the lights'
+// plane first (a light behind them all lights only bumps and grass: it takes no other's place) [OURS OP-282: order only], each part in the lights'
 // order, a light's slot the count of those before it. Every thread places two (lights index and index + 64) into their bytes
 // (one thread's loop over all of them kept 63 waiting at the barrier); with LIGHTS_DI each listed one into the members.
 // ours: rt_lights' tile list (commit:2841222cf), placed by every thread, two lights each.

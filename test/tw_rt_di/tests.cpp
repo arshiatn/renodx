@@ -2789,8 +2789,7 @@ int main(int argc, char** argv) {
               const float distance = away(lights[torch], at);
               const int walled = behind_wall(at, lights[torch], WALL);
               const int bit = bit_of(words, x, y, torch);
-              // A ray ends 0.5 m before its lamp (rt_scene.hlsli): nearer ones tell nothing.
-              if (bit < 0 || walled == 2 || distance > lights[torch][3] - 0.02f || distance < 0.6f) continue;
+              if (bit < 0 || walled == 2 || distance > lights[torch][3] - 0.02f) continue;
               const float floor_met = at[0] + ((lights[torch][0] - at[0]) * lifted / (lifted - lights[torch][1]));
               if (lights[torch][1] > 0.f) {
                 ++found->over;
