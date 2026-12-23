@@ -163,14 +163,6 @@
 #include "rt_reflect_one_graze_omm.h"       // dxc -Fh (build.ps1)
 #include "rt_reflect_reservoir_graze.h"     // dxc -Fh (build.ps1)
 #include "rt_reflect_reservoir_graze_omm.h" // dxc -Fh (build.ps1)
-#include "rt_reuse_balanced.h"              // dxc -Fh (build.ps1)
-#include "rt_reuse_balanced_omm.h"          // dxc -Fh (build.ps1)
-#include "rt_reuse_lights_balanced.h"       // dxc -Fh (build.ps1)
-#include "rt_reuse_lights_balanced_omm.h"   // dxc -Fh (build.ps1)
-#include "rt_reuse_lean_balanced.h"         // dxc -Fh (build.ps1)
-#include "rt_reuse_lean_balanced_omm.h"     // dxc -Fh (build.ps1)
-#include "rt_reuse_near_balanced.h"         // dxc -Fh (build.ps1)
-#include "rt_reuse_near_balanced_omm.h"     // dxc -Fh (build.ps1)
 #include "rt_reuse_balanced_raytraced.h"              // dxc -Fh (build.ps1)
 #include "rt_reuse_balanced_raytraced_omm.h"          // dxc -Fh (build.ps1)
 #include "rt_reuse_lights_balanced_raytraced.h"       // dxc -Fh (build.ps1)
@@ -336,11 +328,9 @@
 #define RENODX_REGIR 1
 #endif
 // Matched ReSTIR Neighbours (RT_RESTIR_COMPATIBLE, RENODX_TW_REUSE_COMPATIBLE): the reuse's REUSE_COMPATIBLE builds (RTXDI's
-// neighbour compatibility score) and their Balanced ReSTIR Light twins (Basic, Raytraced).
+// neighbour compatibility score) and their Balanced ReSTIR Light Raytraced twin.
 #if __has_include("rt_reuse_compatible.h")
 #include "rt_reuse_compatible.h"
-#include "rt_reuse_compatible_balanced.h"
-#include "rt_reuse_compatible_balanced_omm.h"
 #include "rt_reuse_compatible_balanced_raytraced.h"
 #include "rt_reuse_compatible_balanced_raytraced_omm.h"
 #include "rt_reuse_compatible_omm.h"
@@ -420,25 +410,17 @@
 #include "rt_path_unified_omm.h"
 #include "rt_reuse_balanced_raytraced_unified.h"
 #include "rt_reuse_balanced_raytraced_unified_omm.h"
-#include "rt_reuse_balanced_unified.h"
-#include "rt_reuse_balanced_unified_omm.h"
 #include "rt_reuse_boil_unified.h"
 #include "rt_reuse_compatible_balanced_raytraced_unified.h"
 #include "rt_reuse_compatible_balanced_raytraced_unified_omm.h"
-#include "rt_reuse_compatible_balanced_unified.h"
-#include "rt_reuse_compatible_balanced_unified_omm.h"
 #include "rt_reuse_compatible_unified.h"
 #include "rt_reuse_compatible_unified_omm.h"
 #include "rt_reuse_lean_balanced_raytraced_unified.h"
 #include "rt_reuse_lean_balanced_raytraced_unified_omm.h"
-#include "rt_reuse_lean_balanced_unified.h"
-#include "rt_reuse_lean_balanced_unified_omm.h"
 #include "rt_reuse_lean_unified.h"
 #include "rt_reuse_lean_unified_omm.h"
 #include "rt_reuse_near_balanced_raytraced_unified.h"
 #include "rt_reuse_near_balanced_raytraced_unified_omm.h"
-#include "rt_reuse_near_balanced_unified.h"
-#include "rt_reuse_near_balanced_unified_omm.h"
 #include "rt_reuse_near_unified.h"
 #include "rt_reuse_near_unified_omm.h"
 #include "rt_reuse_unified.h"
@@ -1703,12 +1685,10 @@ class RtScene12 {
       add_query_ahead(RT_REUSE_NEAR, RT_REUSE_NEAR_OMM);
 #if defined(RENODX_REUSE_COMPATIBLE)
       add_query_ahead(RT_REUSE_COMPATIBLE, RT_REUSE_COMPATIBLE_OMM);
-      add_query_ahead(RT_REUSE_COMPATIBLE_BALANCED, RT_REUSE_COMPATIBLE_BALANCED_OMM);
       add_query_ahead(RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED, RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED_OMM);
 #endif
       for (const BalancedTwin& twin : BalancedTwins()) {
         add_query_ahead(twin.code, twin.code_omm);
-        add_query_ahead(twin.code_raytraced, twin.code_raytraced_omm);
       }
 #if defined(RENODX_RTXDI)
       add_ahead(RT_REUSE_BOIL);
@@ -1926,26 +1906,12 @@ class RtScene12 {
       reuse_near_pipeline_.Reset();
     }
 #if defined(RENODX_REUSE_COMPATIBLE)
-    // Matched ReSTIR Neighbours' build and its Balanced ReSTIR Light twin, both or neither (none: the switch does nothing).
-    bool compatible_made = false;
-    if (dxr12_) {
-      compatible_made = MakePso(RT_REUSE_COMPATIBLE_OMM, sizeof(RT_REUSE_COMPATIBLE_OMM), &reuse_compatible_pipeline_);
-      if (compatible_made) {
-        compatible_made = MakePso(RT_REUSE_COMPATIBLE_BALANCED_OMM, sizeof(RT_REUSE_COMPATIBLE_BALANCED_OMM),
-                                   &reuse_compatible_balanced_pipeline_);
-      }
-    } else {
-      compatible_made = MakePso(RT_REUSE_COMPATIBLE, sizeof(RT_REUSE_COMPATIBLE), &reuse_compatible_pipeline_);
-      if (compatible_made) {
-        compatible_made = MakePso(RT_REUSE_COMPATIBLE_BALANCED, sizeof(RT_REUSE_COMPATIBLE_BALANCED),
-                                   &reuse_compatible_balanced_pipeline_);
-      }
-    }
-    if (!compatible_made) {
+    // Matched ReSTIR Neighbours' build (none: the switch does nothing).
+    if (!(dxr12_ ? MakePso(RT_REUSE_COMPATIBLE_OMM, sizeof(RT_REUSE_COMPATIBLE_OMM), &reuse_compatible_pipeline_)
+                 : MakePso(RT_REUSE_COMPATIBLE, sizeof(RT_REUSE_COMPATIBLE), &reuse_compatible_pipeline_))) {
       reuse_compatible_pipeline_.Reset();
-      reuse_compatible_balanced_pipeline_.Reset();
     } else {
-      // Its Balanced ReSTIR Light Raytraced twin (none: Raytraced runs the Basic one there).
+      // Its Balanced ReSTIR Light Raytraced twin (none: Raytraced runs the plain build there, which is Basic).
       const std::span<const unsigned char> code = (dxr12_ ? std::span<const unsigned char>(RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED_OMM)
                                                           : std::span<const unsigned char>(RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED));
       if (!MakePso(code.data(), code.size(), &reuse_compatible_balanced_raytraced_pipeline_)) {
@@ -1953,22 +1919,16 @@ class RtScene12 {
       }
     }
 #endif
-    // Balanced ReSTIR Light's twins, Basic's and Raytraced's, each set all or none (none: the row does nothing, or its
-    // Raytraced runs Basic; the ready line says so).
+    // Balanced ReSTIR Light Raytraced's twins, all or none (none: it runs Basic, the plain builds; the ready line says so).
     const std::array<BalancedTwin, 4> twins = BalancedTwins();
-    for (const bool raytraced : {false, true}) {
-      std::array<ComPtr<ID3D12PipelineState>, 4>& made_pipelines = (raytraced ? reuse_balanced_raytraced_pipelines_ : reuse_balanced_pipelines_);
-      bool balanced_made = true;
-      for (size_t kind = 0; kind < twins.size(); ++kind) {
-        const BalancedTwin& twin = twins[kind];
-        const std::span<const unsigned char> code = (raytraced ? (dxr12_ ? twin.code_raytraced_omm : twin.code_raytraced)
-                                                               : (dxr12_ ? twin.code_omm : twin.code));
-        balanced_made = balanced_made && MakePso(code.data(), code.size(), &made_pipelines[kind]);
-      }
-      if (!balanced_made) {
-        for (ComPtr<ID3D12PipelineState>& state : made_pipelines) {
-          state.Reset();
-        }
+    bool balanced_made = true;
+    for (size_t kind = 0; kind < twins.size(); ++kind) {
+      const std::span<const unsigned char> code = (dxr12_ ? twins[kind].code_omm : twins[kind].code);
+      balanced_made = balanced_made && MakePso(code.data(), code.size(), &reuse_balanced_raytraced_pipelines_[kind]);
+    }
+    if (!balanced_made) {
+      for (ComPtr<ID3D12PipelineState>& state : reuse_balanced_raytraced_pipelines_) {
+        state.Reset();
       }
     }
 #if defined(RENODX_REUSE_TESTS)
@@ -2393,8 +2353,7 @@ class RtScene12 {
     WriteNullPathDescriptors();
     status_ = std::format("Ray tracing ready ({}{}{}; {}{})", dxr12_ ? "DXR 1.2: opacity micromaps" : "DXR 1.1",
                           std::string(path_ser_.general ? ", shader execution reordering" : "") + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: " + sharc_failed_))
-                              + (reuse_balanced_pipelines_[0] ? (reuse_balanced_raytraced_pipelines_[0] ? "" : ", no Balanced ReSTIR Light Raytraced: its reuse builds failed")
-                                                              : ", no Balanced ReSTIR Light: its reuse builds failed")
+                              + (reuse_balanced_raytraced_pipelines_[0] ? "" : ", no Balanced ReSTIR Light Raytraced: its reuse builds failed")
 #if defined(RENODX_REGIR) && defined(RENODX_SHARC)
                               // pd3c_ Nit 2: the paths then take T2's lights while the SHaRC update takes LocalLights'.
                               + ((sharc_path_pipeline_ && regir_pipeline_ && !sharc_update_regir_pipeline_)
@@ -6192,7 +6151,7 @@ class RtScene12 {
   // at unified_pipelines_[UNIFIED_ARM_KERNELS + their index]. Their order is Paths' twin table's (gi_state).
   static constexpr uint32_t UNIFIED_ARM_APART = 1;
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
-  static constexpr std::array<UnifiedKernel, 23> UNIFIED_KERNELS = {{
+  static constexpr std::array<UnifiedKernel, 19> UNIFIED_KERNELS = {{
       {.stem = "rt_pt_primary_f", .code = RT_PT_PRIMARY_F, .code_omm = RT_PT_PRIMARY_F_OMM},
       {.stem = "rt_pt_primary_f_torch", .code = RT_PT_PRIMARY_F_TORCH, .code_omm = RT_PT_PRIMARY_F_TORCH_OMM},
       {.stem = "rt_pt_primary_f_bounce", .code = RT_PT_PRIMARY_F_BOUNCE, .code_omm = RT_PT_PRIMARY_F_BOUNCE_OMM},
@@ -6206,9 +6165,6 @@ class RtScene12 {
       {.stem = "rt_reuse_unified", .code = RT_REUSE_UNIFIED, .code_omm = RT_REUSE_UNIFIED_OMM},
       {.stem = "rt_reuse_lean_unified", .code = RT_REUSE_LEAN_UNIFIED, .code_omm = RT_REUSE_LEAN_UNIFIED_OMM},
       {.stem = "rt_reuse_near_unified", .code = RT_REUSE_NEAR_UNIFIED, .code_omm = RT_REUSE_NEAR_UNIFIED_OMM},
-      {.stem = "rt_reuse_balanced_unified", .code = RT_REUSE_BALANCED_UNIFIED, .code_omm = RT_REUSE_BALANCED_UNIFIED_OMM},
-      {.stem = "rt_reuse_lean_balanced_unified", .code = RT_REUSE_LEAN_BALANCED_UNIFIED, .code_omm = RT_REUSE_LEAN_BALANCED_UNIFIED_OMM},
-      {.stem = "rt_reuse_near_balanced_unified", .code = RT_REUSE_NEAR_BALANCED_UNIFIED, .code_omm = RT_REUSE_NEAR_BALANCED_UNIFIED_OMM},
       {.stem = "rt_reuse_balanced_raytraced_unified", .code = RT_REUSE_BALANCED_RAYTRACED_UNIFIED,
        .code_omm = RT_REUSE_BALANCED_RAYTRACED_UNIFIED_OMM},
       {.stem = "rt_reuse_lean_balanced_raytraced_unified", .code = RT_REUSE_LEAN_BALANCED_RAYTRACED_UNIFIED,
@@ -6216,15 +6172,13 @@ class RtScene12 {
       {.stem = "rt_reuse_near_balanced_raytraced_unified", .code = RT_REUSE_NEAR_BALANCED_RAYTRACED_UNIFIED,
        .code_omm = RT_REUSE_NEAR_BALANCED_RAYTRACED_UNIFIED_OMM},
       {.stem = "rt_reuse_compatible_unified", .code = RT_REUSE_COMPATIBLE_UNIFIED, .code_omm = RT_REUSE_COMPATIBLE_UNIFIED_OMM},
-      {.stem = "rt_reuse_compatible_balanced_unified", .code = RT_REUSE_COMPATIBLE_BALANCED_UNIFIED,
-       .code_omm = RT_REUSE_COMPATIBLE_BALANCED_UNIFIED_OMM},
       {.stem = "rt_reuse_compatible_balanced_raytraced_unified", .code = RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED_UNIFIED,
        .code_omm = RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED_UNIFIED_OMM},
       {.stem = "rt_reuse_boil_unified", .code = RT_REUSE_BOIL_UNIFIED},
   }};
   // An arm's four pipelines: F's first, A's after them; then the GI stream's.
   static constexpr size_t UNIFIED_ARM_KERNELS = 4;
-  static constexpr size_t UNIFIED_GI_KERNELS = 15;
+  static constexpr size_t UNIFIED_GI_KERNELS = 11;
   static_assert(UNIFIED_KERNELS.size() == (2 * UNIFIED_ARM_KERNELS) + UNIFIED_GI_KERNELS
                 && std::ranges::none_of(UNIFIED_KERNELS, [](const UnifiedKernel& kernel) { return kernel.stem.empty(); }));
 #if defined(RENODX_UNIFIED_PT_MODULE)
@@ -7557,6 +7511,14 @@ class RtScene12 {
         // paths' prepared light this frame the radiance cache's too, at the render pixels.
         if (light_frame_ == frame || final_light) flags |= PATH_LIGHT;
         if (final_light) flags |= PATH_LIGHT_FINAL;
+        // Its light buffer not copied (RT_REFLECTION_LIGHT_MISSING) and no prepared light: PATH_LIGHT_FINAL alone, with which nothing
+        // reads last frame's picture as light (rt_path.hlsli HitLight); the cache takes none from it below. Only while the paths fill
+        // the cache (last frame's did): without them nobody does, nor learns the sun's light (rt_cache_resolve), and every hit was black.
+        const bool light_missing = reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_LIGHT_MISSING) != 0 && (flags & PATH_LIGHT) == 0
+                                   && light_frame_ != UINT32_MAX && light_frame_ + 1 == frame;
+        if (light_missing) {
+          flags |= PATH_LIGHT_FINAL;
+        }
         // ReSTIR GI (RENODX_TW_NO_REUSE: off); last frame's reservoirs when it ran with these texels.
         const std::array<uint32_t, 3> reuse_size = {shared.rt_bounce_width, shared.rt_bounce_height, std::max(shared.rt_bounce_scale, 1u)};
         static const bool reuse_off = GetEnvironmentVariableW(L"RENODX_TW_NO_REUSE", nullptr, 0) != 0;
@@ -7852,14 +7814,13 @@ class RtScene12 {
           }
           return tests;
         }();
-        // Balanced ReSTIR Light (RT_PATH_REUSE_BALANCED, older addons never set it) where its twins were made: Validate's
-        // kept light in the paths' constants and the reuse's REUSE_BALANCED twin (G1 Basic, since R-1940 the plain reuse
-        // builds' bytes: the row's Basic adds only the kept light), both or neither. The kept light
+        // Balanced ReSTIR Light (RT_PATH_REUSE_BALANCED, older addons never set it): Validate's kept light in the paths' constants;
+        // the reuse is the plain one, since R-1940 G1 Basic itself. The kept light
         // is RTXDI GI's form (GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229); the Validate pass and its refresh
         // are kajiya's [REF, above]; tying the bit to the bias mode is [OURS: unmeasured; R-1847's PIC-REF picks]. With
         // RT_PATH_REUSE_BALANCED_RAYTRACED (older addons never set it) its REUSE_BALANCED_RAYTRACED twin (G1 Raytraced) where
-        // those were made, else the Basic one.
-        const bool balanced = (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED) != 0 && reuse_balanced_pipelines_[0];
+        // those were made, else Basic.
+        const bool balanced = (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED) != 0;
         // RENODX_TW_TEST_REUSE_REFRESH (recorder / reference builds, tests only: R-1847's PIC-REF arm): Basic without the kept
         // light, so Validate refreshes it (light_now) as the other reuse forms do.
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
@@ -8134,14 +8095,10 @@ class RtScene12 {
               {.hybrid = reuse_pipeline_.Get(), .stem = "rt_reuse"},
               {.hybrid = reuse_lean_pipeline_.Get(), .stem = "rt_reuse_lean"},
               {.hybrid = reuse_near_pipeline_.Get(), .stem = "rt_reuse_near"},
-              {.hybrid = reuse_balanced_pipelines_[0].Get(), .stem = "rt_reuse_balanced"},
-              {.hybrid = reuse_balanced_pipelines_[2].Get(), .stem = "rt_reuse_lean_balanced"},
-              {.hybrid = reuse_balanced_pipelines_[3].Get(), .stem = "rt_reuse_near_balanced"},
               {.hybrid = reuse_balanced_raytraced_pipelines_[0].Get(), .stem = "rt_reuse_balanced_raytraced"},
               {.hybrid = reuse_balanced_raytraced_pipelines_[2].Get(), .stem = "rt_reuse_lean_balanced_raytraced"},
               {.hybrid = reuse_balanced_raytraced_pipelines_[3].Get(), .stem = "rt_reuse_near_balanced_raytraced"},
               {.hybrid = reuse_compatible_pipeline_.Get(), .stem = "rt_reuse_compatible"},
-              {.hybrid = reuse_compatible_balanced_pipeline_.Get(), .stem = "rt_reuse_compatible_balanced"},
               {.hybrid = reuse_compatible_balanced_raytraced_pipeline_.Get(), .stem = "rt_reuse_compatible_balanced_raytraced"},
               {.hybrid = reuse_boil_pipeline_.Get(), .stem = "rt_reuse_boil"},
           }};
@@ -8215,7 +8172,7 @@ class RtScene12 {
         // U3 item 10's arm (RENODX_TW_UNIFIED_RTXDI_DEFAULTS): RTXDI GI's permutation off here (its kept light and boiling
         // filter, on at 0.2, Source\ReSTIRGI.cpp :42-48, are the mode's default since R-1812, below; set here too so the
         // arm stays whole beside RENODX_TW_UNIFIED_OURS); rt_reuse_bits.h names the rest and what the arm keeps of ours.
-        const bool rtxdi_defaults = unified_gi && (constants.reuse_tests & REUSE_UNIFIED_RTXDI_DEFAULTS) != 0 && reuse_balanced_pipelines_[0];
+        const bool rtxdi_defaults = unified_gi && (constants.reuse_tests & REUSE_UNIFIED_RTXDI_DEFAULTS) != 0;
         if (rtxdi_defaults) {
           constants.flags &= ~PATH_PERMUTE;
           constants.reuse_tests |= REUSE_TEST_VALIDATE_KEEP_LIGHT | REUSE_TEST_BOIL;
@@ -8363,7 +8320,7 @@ class RtScene12 {
 #else
         constexpr bool cells_still = false;
 #endif
-        if (cache_frame_ != frame && !cells_still) {
+        if (cache_frame_ != frame && !cells_still && !light_missing) {
           const bool from_light = (flags & PATH_LIGHT) != 0;
           const uint32_t fill_width = (from_light ? constants.bounce_width : width) / 2 + 1;
           const uint32_t fill_height = (from_light ? constants.bounce_height : height) / 2 + 1;
@@ -9276,9 +9233,8 @@ class RtScene12 {
           } else if (lean) {
             reuse_state = reuse_lean_pipeline_.Get();
           }
-          // Balanced ReSTIR Light: the usual reuse build's REUSE_BALANCED or REUSE_BALANCED_RAYTRACED twin (G1 Basic or
-          // Raytraced; RTXDI's and the tests' have none). It also takes the place of a SwapStem("rt_reuse") swap: lab A/B jobs
-          // that swap rt_reuse keep bit 28 clear.
+          // Balanced ReSTIR Light: Basic is the reuse build itself; Raytraced its REUSE_BALANCED_RAYTRACED twin (RTXDI's and the
+          // tests' have none), which also takes the place of a SwapStem("rt_reuse") swap.
           uint32_t balanced_mode = 0;  // the one that runs: 0 none, 1 Basic, 2 Raytraced
           if (balanced || rtxdi_defaults) {
             const bool balanced_raytraced = !rtxdi_defaults && (requested & dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED) != 0
@@ -9286,15 +9242,12 @@ class RtScene12 {
             const std::array<BalancedTwin, 4> twins = BalancedTwins();
             const auto twin = std::ranges::find_if(twins, [&](const BalancedTwin& each) { return (this->*each.plain).Get() == reuse_state; });
             if (twin != twins.end()) {
-              const std::array<ComPtr<ID3D12PipelineState>, 4>& twin_pipelines = (balanced_raytraced ? reuse_balanced_raytraced_pipelines_ : reuse_balanced_pipelines_);
-              reuse_state = twin_pipelines[twin - twins.begin()].Get();
               balanced_mode = balanced_raytraced ? 2u : 1u;
-            }
-            if (compatible && reuse_state == reuse_compatible_pipeline_.Get()) {
+              if (balanced_raytraced) reuse_state = reuse_balanced_raytraced_pipelines_[twin - twins.begin()].Get();
+            } else if (compatible && reuse_state == reuse_compatible_pipeline_.Get()) {
               const bool compatible_raytraced = balanced_raytraced && reuse_compatible_balanced_raytraced_pipeline_;
-              const ComPtr<ID3D12PipelineState>& compatible_twin = (compatible_raytraced ? reuse_compatible_balanced_raytraced_pipeline_ : reuse_compatible_balanced_pipeline_);
-              reuse_state = compatible_twin.Get();
               balanced_mode = compatible_raytraced ? 2u : 1u;
+              if (compatible_raytraced) reuse_state = reuse_compatible_balanced_raytraced_pipeline_.Get();
             }
           }
           if (balanced_mode != balanced_logged_) {
@@ -22179,29 +22132,25 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> reuse_lean_pipeline_;  // its Lean Reuse build (REUSE_LEAN)
   ComPtr<ID3D12PipelineState> reuse_near_pipeline_;  // its Near Reuse build (REUSE_NEAR)
   ComPtr<ID3D12PipelineState> reuse_compatible_pipeline_;           // its Matched ReSTIR Neighbours build (REUSE_COMPATIBLE; RTXDI builds)
-  ComPtr<ID3D12PipelineState> reuse_compatible_balanced_pipeline_;  // that build's Balanced ReSTIR Light twin
-  ComPtr<ID3D12PipelineState> reuse_compatible_balanced_raytraced_pipeline_;  // and its Raytraced twin
-  // Balanced ReSTIR Light's twins of the usual reuse builds: each plain build, its REUSE_BALANCED twin's code (G1 Basic) and
-  // its REUSE_BALANCED_RAYTRACED twin's (G1 Raytraced) (DXR 1.1, DXR 1.2), in reuse_balanced_pipelines_'s order.
+  ComPtr<ID3D12PipelineState> reuse_compatible_balanced_raytraced_pipeline_;  // that build's Balanced ReSTIR Light Raytraced twin
+  // Balanced ReSTIR Light Raytraced's twins of the usual reuse builds: each plain build and its REUSE_BALANCED_RAYTRACED twin's
+  // code (DXR 1.1, DXR 1.2), in reuse_balanced_raytraced_pipelines_'s order. Basic is the plain builds' own (R-1940).
   struct BalancedTwin {
     ComPtr<ID3D12PipelineState> RtScene12::* plain;
     std::span<const unsigned char> code;
     std::span<const unsigned char> code_omm;
-    std::span<const unsigned char> code_raytraced;
-    std::span<const unsigned char> code_raytraced_omm;
   };
   static constexpr std::array<BalancedTwin, 4> BalancedTwins() {
     return {{
-        {&RtScene12::reuse_pipeline_, RT_REUSE_BALANCED, RT_REUSE_BALANCED_OMM, RT_REUSE_BALANCED_RAYTRACED, RT_REUSE_BALANCED_RAYTRACED_OMM},
-        {&RtScene12::reuse_lights_pipeline_, RT_REUSE_LIGHTS_BALANCED, RT_REUSE_LIGHTS_BALANCED_OMM, RT_REUSE_LIGHTS_BALANCED_RAYTRACED,
+        {&RtScene12::reuse_pipeline_, RT_REUSE_BALANCED_RAYTRACED, RT_REUSE_BALANCED_RAYTRACED_OMM},
+        {&RtScene12::reuse_lights_pipeline_, RT_REUSE_LIGHTS_BALANCED_RAYTRACED,
          RT_REUSE_LIGHTS_BALANCED_RAYTRACED_OMM},
-        {&RtScene12::reuse_lean_pipeline_, RT_REUSE_LEAN_BALANCED, RT_REUSE_LEAN_BALANCED_OMM, RT_REUSE_LEAN_BALANCED_RAYTRACED,
+        {&RtScene12::reuse_lean_pipeline_, RT_REUSE_LEAN_BALANCED_RAYTRACED,
          RT_REUSE_LEAN_BALANCED_RAYTRACED_OMM},
-        {&RtScene12::reuse_near_pipeline_, RT_REUSE_NEAR_BALANCED, RT_REUSE_NEAR_BALANCED_OMM, RT_REUSE_NEAR_BALANCED_RAYTRACED,
+        {&RtScene12::reuse_near_pipeline_, RT_REUSE_NEAR_BALANCED_RAYTRACED,
          RT_REUSE_NEAR_BALANCED_RAYTRACED_OMM},
     }};
   }
-  std::array<ComPtr<ID3D12PipelineState>, 4> reuse_balanced_pipelines_;
   std::array<ComPtr<ID3D12PipelineState>, 4> reuse_balanced_raytraced_pipelines_;
   uint32_t balanced_logged_ = 0;  // the Balanced ReSTIR Light mode at its last log line (0 none, 1 Basic, 2 Raytraced)
   ComPtr<ID3D12PipelineState> path_tests_pipeline_;   // the paths' build with ReSTIR GI's test switches (REUSE_TESTS)

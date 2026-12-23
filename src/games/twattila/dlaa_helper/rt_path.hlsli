@@ -199,8 +199,8 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 #define REUSE_VALIDATION_PERIOD 3u
 #endif
 // The suspects', G1's and Validate's bits (32-4096, 65536 up) are read only in their own builds (REUSE_TESTS: rt_path_tests, rt_reuse_tests; the
-// host takes them while one is set). G1 Basic in every hybrid reuse build since R-1940 (REUSE_SUSPECTS below; the
-// REUSE_BALANCED twins rt_reuse*_balanced compile to the same bytes). Balanced ReSTIR Light (RT_PATH_REUSE_BALANCED):
+// host takes them while one is set). G1 Basic in every hybrid reuse build since R-1940 (REUSE_SUSPECTS below).
+// Balanced ReSTIR Light (RT_PATH_REUSE_BALANCED):
 // G1 Raytraced in the REUSE_BALANCED_RAYTRACED twins (rt_reuse*_balanced_raytraced: RT_PATH_REUSE_BALANCED_RAYTRACED),
 // Validate's kept light read in the paths (the host sets it with the row); the other builds read none (0: the bits' code
 // compiled out, the shipped code to the byte).
@@ -357,11 +357,11 @@ static const uint REUSE_MAX_AGE = 30u;
 #define REUSE_SUSPECTS (REUSE_BIAS_BASIC | REUSE_BIAS_RAYTRACED | REUSE_TEST_NEIGHBOUR_VISIBILITY)
 #elif defined(REUSE_BALANCED_RAYTRACED)
 #define REUSE_SUSPECTS REUSE_BIAS_RAYTRACED
-#elif defined(REUSE_BALANCED) || (defined(REUSE) && (!defined(UNIFIED_PT) || defined(UNIFIED_BIAS_BASIC)))
+#elif defined(REUSE) && (!defined(UNIFIED_PT) || defined(UNIFIED_BIAS_BASIC))
 // R-1940: the hybrid's spatial merge corrects its bias with RTXDI GI's default, Basic (RTXDI-Library b67f61cd
 // Source\ReSTIRGI.cpp:54; RTXPT 1.9.0 Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:107; no RTXDI FullSample or RTXPT preset
 // changes it), not 1 / M ("very biased", Include\Rtxdi\RtxdiParameters.h:34): the gap to the route reference on valid
-// starts -1.73 % -> -1.02 % (r1940_bisect). Its REUSE_BALANCED twins compile to these bytes; 1 / M stays the reference
+// starts -1.73 % -> -1.02 % (r1940_bisect). 1 / M stays the reference
 // build's test (RENODX_TW_REUSE_BIAS=0) and the mode's non-Basic controls' (UNIFIED_PT without UNIFIED_BIAS_BASIC: the
 // 0u below).
 #define REUSE_SUSPECTS REUSE_BIAS_BASIC
@@ -4166,7 +4166,9 @@ float2 OcclusionNoise(uint2 pixel, uint sample, float2 white) {
 float GgxReflectionDensity(float n_dot_v, float n_dot_h, float alpha) {
   const float alpha2 = alpha * alpha;
   const float denominator = n_dot_h * n_dot_h * (alpha2 - 1.f) + 1.f;
-  const float d = alpha2 / max(3.14159265f * denominator * denominator, 1e-8f);
+  // No floor: the denominator is at least alpha^2 [NV: RTXPT Rtxpt\Shaders\PathTracer\BSDFs\Microfacet.hlsli evalNdfGGX]; one of
+  // 1e-8 cut the peak below alpha 0.0075 (at 0.0064 to 53 %).
+  const float d = alpha2 / (3.14159265f * denominator * denominator);
   const float g1 = 2.f * n_dot_v / max(n_dot_v + sqrt(alpha2 + (1.f - alpha2) * n_dot_v * n_dot_v), 1e-6f);
   return g1 * d / max(4.f * n_dot_v, 1e-6f);
 }
