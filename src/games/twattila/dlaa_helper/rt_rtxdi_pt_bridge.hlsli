@@ -237,6 +237,11 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
 
 // The surface's response to a light sample: its base colour times the light arriving (RAB_LightSample's radiance).
 float3 RAB_GetReflectedBsdfRadianceForSurface(float3 light_position, float3 light_radiance, RAB_Surface surface) {
+#if defined(MUTANT_SUN_AS_SKY)
+  // tests only: the sun's vertex, which lies as far as the sky's, read as the sky.
+  const float3 to_light = light_position - surface.position;
+  if (length(to_light) >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) light_radiance = SkyLight(normalize(to_light), KeptShade()) * SkyCalibration(surface.normal);
+#endif
   return PtClearOfFace(surface, light_position - surface.position) ? PtLobeColour(surface) * light_radiance : 0.f;
 }
 

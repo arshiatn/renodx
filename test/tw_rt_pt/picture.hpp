@@ -10,6 +10,7 @@
 // own, so that it can move between two frames. HangSheet: a sheet of cloth (or sail) or of leaves, 1.2 m high along the
 // view between the two halves of the ground, through which a share of the paths passes; or leaves with holes, squares of
 // 0.3 m, solid or clear, which the kernels find by their alpha test or, in their _omm form, as known micromap states.
+// CreateUnderSky: the scenes whose light from the sky alone has a known answer (sky.hpp).
 
 #pragma once
 
@@ -24,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -87,6 +89,13 @@ inline constexpr uint32_t HOLED_LEAVES = 4;
 enum class LeafForm : uint8_t { ALPHA_TESTED,
                                 MICROMAPS,
                                 MICROMAPS_SOLID };
+
+// CreateUnderSky's scenes. WALL: a wall 4 m high along z at x 0 on the ground. HOUSE: the corner of two walls 12 m high at
+// x 0 (z above 0) and z 0 (x under 0), on the ground. RIDGE: two roof planes that meet at 45 degrees along z, no ground.
+enum class SkyScene : uint8_t { OPEN,
+                                WALL,
+                                HOUSE,
+                                RIDGE };
 
 struct LightConstants {
   std::array<Row4, 128> lights = {};
@@ -159,6 +168,13 @@ class Picture {
   // This frame's lamps in the order opposite to the last frame's, and b4's map from one list to the other.
   bool lamps_turned = false;
   bool lamps_mapped = true;
+  bool lamps_lit = true;
+  bool sun_up = true;
+  // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
+  // it the sky is the learned shade.
+  std::optional<std::array<float, 6>> sky_cube;
+  std::vector<std::string> more_defines;               // every kernel's, on top of its own
+  Row4 hit_colour = {0.40f, 0.36f, 0.30f, 1.f};        // the base colour of the paths' hits off the screen; before Create*
 
   Picture(Gpu* gpu, std::string repository, std::string include)
       : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {}
@@ -199,8 +215,26 @@ class Picture {
     return Fill();
   }
 
+  bool CreateUnderSky(SkyScene scene) {
+    constexpr float FAR_AWAY = 3000.f;
+    if (scene == SkyScene::RIDGE) {
+      constexpr Vector DOWN = {0.92387953f * 60.f, -0.38268343f * 60.f, 0.f};
+      for (const float side : {1.f, -1.f}) Quad({0.f, 0.f, -60.f}, {0.f, 0.f, 120.f}, {DOWN[0] * side, DOWN[1], 0.f});
+      return Fill();
+    }
+    Quad({-FAR_AWAY, 0.f, -FAR_AWAY}, {0.f, 0.f, 2.f * FAR_AWAY}, {2.f * FAR_AWAY, 0.f, 0.f});
+    if (scene == SkyScene::WALL) {
+      Quad({0.f, 0.f, -FAR_AWAY}, {0.f, 4.f, 0.f}, {0.f, 0.f, 2.f * FAR_AWAY});
+    } else if (scene == SkyScene::HOUSE) {
+      Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {0.f, 0.f, 60.f});
+      Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {-60.f, 0.f, 0.f});
+    }
+    return Fill();
+  }
+
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
   bool Run(const std::string& file, std::vector<std::string> defines, const twattila::dlaa_helper::PtConstants& constants, const PictureCamera& now, const PictureCamera& before) {
+    defines.insert(defines.end(), more_defines.begin(), more_defines.end());
     defines.insert(defines.end(), shared_defines_.begin(), shared_defines_.end());
     const bool micromaps = form_ != LeafForm::ALPHA_TESTED;
     if (micromaps) {
@@ -215,9 +249,12 @@ class Picture {
       kernel = kernels_.emplace(name, std::move(compiled)).first;
     }
     std::array<Row4, 16> sun = {};
-    sun[0] = {0.36f, 0.8f, 0.48f, 1.f};
+    sun[0] = {0.36f, 0.8f, 0.48f, sun_up ? 1.f : 0.f};
     sun[1] = now.eye;
     if (game_sun_given) sun[2] = {3.f, 2.8f, 2.4f, 1.f};
+    if (sky_cube) {
+      for (size_t side = 0; side < 6; ++side) sun[3 + side] = {(*sky_cube)[side], (*sky_cube)[side], (*sky_cube)[side], 1.f};  // w: known (3), the scale (4), Attila's normal (6)
+    }
     gpu_->Fill(sun_.Get(), 0, sun.data(), 16);
     constexpr uint32_t PATH_TRACING = 1;
     constexpr uint32_t PATH_GUIDES = 64;
@@ -232,7 +269,7 @@ class Picture {
                                  .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u),
                                  .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u};
     LightConstants lights;
-    lights.light_count = 3;
+    lights.light_count = lamps_lit ? 3 : 0;
     lights.lights = {{{-6.f, 2.5f, 6.f, 14.f}, {3.f, 4.f, -2.f, 12.f}, {-20.f, 3.f, 20.f, 18.f}}};
     lights.light_colours = {{{9.f, 5.f, 2.f, 0.f}, {2.f, 5.f, 9.f, 0.f}, {6.f, 6.f, 6.f, 0.f}}};
     lights.light_previous.fill(255);
@@ -405,7 +442,7 @@ class Picture {
     alpha_ = gpu_->Texture(ALPHA_SIZE, ALPHA_SIZE, DXGI_FORMAT_R8_UNORM);
     gpu_->Fill(alpha_.Get(), 0, alpha.data(), 1);
     // light_kept: the light in shade, the sun's (known), and the mean base colour.
-    const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, {3.f, 2.8f, 2.4f, 1.f}, {}, {0.40f, 0.36f, 0.30f, 1.f}}};
+    const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, {3.f, 2.8f, 2.4f, 1.f}, {}, hit_colour}};
     kept_light_ = gpu_->Writable(sizeof(kept));
     const ComPtr<ID3D12Resource> kept_upload = gpu_->Upload(kept.data(), sizeof(kept));
     gpu_->List()->CopyBufferRegion(kept_light_.Get(), 0, kept_upload.Get(), 0, sizeof(kept));

@@ -163,12 +163,18 @@ void main(uint3 id : SV_DispatchThreadID) {
   IdentityBound narrow_bound = bound;
   IdentityBound point_bound = bound;
   float zero_reason = (jacobians[0] == 0.f) ? 1000.f : 0.f;
+#if defined(PT_LAB_IDENTITY_RAW)
+  float raw_cosine = 0.f;
+#endif
   if (reconnects) {
     const float3 to_vertex = reservoir.translatedWorldPosition - receiver.position;
     const float segment = length(to_vertex);
     const float3 direction = to_vertex / segment;
     const float cosine_vertex = saturate(-dot(reservoir.worldNormal, direction));
     const float cosine_receiver = abs(dot(receiver.normal, direction));
+#if defined(PT_LAB_IDENTITY_RAW)
+    raw_cosine = cosine_receiver;
+#endif
     if (segment >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
       bits |= IDENTITY_SKY;
       bound = IdentitySkyBound(cosine_receiver);
@@ -213,6 +219,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const bool over_narrow = segment_judged && any(error > float2(narrow_bound.target, narrow_bound.jacobian));
   bounce[id.xy] = float4(over_narrow ? -(float)bits : (float)bits,
                          min(float3(error / float2(bound.target, bound.jacobian), zero_reason), 6.0e4f));
+#if defined(PT_LAB_IDENTITY_RAW)
+  bounce[id.xy] = float4((float)bits, error, raw_cosine);  // test\tw_rt_pt, part sky: the errors themselves
+#endif
 #else
   const uint rays = clamp((probe_mode >> 8) & 0xFFu, 1u, 94u);
   float3 sum = 0.f;
