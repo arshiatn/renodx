@@ -48,7 +48,7 @@ constexpr uint32_t BLOCK_VERSION = 2;
 // A page's kind: a texture both processes open, one mip, one slice. Route (a): the game's own bytes, a 4 x 4 block as one
 // whole number of its bits [MS "Block Compression", "Format Conversion using Direct3D 10.1"; nf-d3d11-id3d11devicecontext-
 // copysubresourceregion.md:119, :123], formats on Microsoft's extended shareable list [direct3d-11-1-features.md:174-226].
-// Route (b): decoded, where (a)'s probe fails on a PC.
+// Route (b): decoded, where (a)'s probe fails on a PC; route (a) sends the game's own RGBA8 and R8 textures in the same two kinds.
 enum PageKind : uint32_t { PAGE_BLOCK_64, PAGE_BLOCK_128, PAGE_BGRA8, PAGE_BGRX8, PAGE_DECODED_RGBA8, PAGE_DECODED_R8, PAGE_KINDS };
 struct PageShape {
   DXGI_FORMAT format;
@@ -63,12 +63,12 @@ constexpr std::array<PageShape, PAGE_KINDS> PAGES = {{
     {DXGI_FORMAT_B8G8R8A8_UNORM, 2048, 2048, 4, 1},
     {DXGI_FORMAT_B8G8R8X8_UNORM, 2048, 2048, 4, 1},
     {DXGI_FORMAT_R8G8B8A8_TYPELESS, 4096, 2048, 4, 1},
-    {DXGI_FORMAT_R8_TYPELESS, 2048, 2048, 1, 1},
+    {DXGI_FORMAT_R8_TYPELESS, 4096, 4096, 1, 1},
 }};
 constexpr uint32_t ROUTE_NONE = 0;     // (c): off, said once
 constexpr uint32_t ROUTE_BYTES = 1;    // (a)
 constexpr uint32_t ROUTE_DECODED = 2;  // (b)
-constexpr bool OnRoute(uint32_t kind, uint32_t route) { return (kind >= PAGE_DECODED_RGBA8) == (route == ROUTE_DECODED); }
+constexpr bool OnRoute(uint32_t kind, uint32_t route) { return route == ROUTE_DECODED ? kind >= PAGE_DECODED_RGBA8 : route == ROUTE_BYTES; }
 
 // The game view's format -> the page kind on route (a) and the TYPELESS format of the helper's texture; PAGE_KINDS: no page.
 struct Family {
@@ -91,12 +91,16 @@ constexpr Family FamilyOf(DXGI_FORMAT view) {
     case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return {PAGE_BGRA8, DXGI_FORMAT_B8G8R8A8_TYPELESS};
     case DXGI_FORMAT_B8G8R8X8_UNORM:
     case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB: return {PAGE_BGRX8, DXGI_FORMAT_B8G8R8X8_TYPELESS};
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return {PAGE_DECODED_RGBA8, DXGI_FORMAT_R8G8B8A8_TYPELESS};
+    case DXGI_FORMAT_R8_UNORM:            return {PAGE_DECODED_R8, DXGI_FORMAT_R8_TYPELESS};
     default:                              return {};
   }
 }
 constexpr bool IsSrgb(DXGI_FORMAT view) {
   return view == DXGI_FORMAT_BC1_UNORM_SRGB || view == DXGI_FORMAT_BC2_UNORM_SRGB || view == DXGI_FORMAT_BC3_UNORM_SRGB
-         || view == DXGI_FORMAT_BC7_UNORM_SRGB || view == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || view == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
+         || view == DXGI_FORMAT_BC7_UNORM_SRGB || view == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || view == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB
+         || view == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 }
 
 constexpr uint32_t Side(uint32_t side, uint32_t mip) { return std::max(1u, side >> mip); }

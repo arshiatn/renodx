@@ -44,6 +44,8 @@ Fixed:
   Lens Flare slider reaches the ghosts of the game's HDR flare.
 - **Blood Splash brightness** moves every blood effect: stabs, slashes, punches, wounds and big hits stayed darker than arrow blood.
 - **Ray-Traced AO and GT-VBAO work with the in-game SSAO off** (every graphics preset but the top one); they did nothing there.
+- Fuller ray-traced shadows of trees, grass, far trees and far soldiers: they are cut where the game cuts them (they were a
+  little thin).
 - With the game's own shadows off, fences, nets and tents have their holes in ray-traced shadows, AO, bounce light and reflections
   (they were solid boards).
 - The army flags on the campaign map and the banner poles in battle cast their shadow again with ray-traced shadows (with the

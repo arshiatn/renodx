@@ -2091,7 +2091,7 @@ constexpr std::array<twattila::rt_scene::SceneShader, 49> SCENE_SHADERS = {{
     // twattila/rt_capture_imposter_gs in place of gs_main (SceneShader::capture_geometry_shader), the card turned to the sun; only
     // the G-buffer draw (ps40_main_gbuffer 5B1345B7: its t0's alpha the cut-out, from 0.376), as Sprite Soldier Shadows
     // (Experimental, off). WARP against the game's bytes: test/tw_rays_captures (370A7440 + 29E8BDF7).
-    {.hash = 0x370A7440, .dynamic = true, .foliage = true, .sun_facing = true, .capture_geometry_shader = __rt_capture_imposter_gs, .pixel_masks = IMPOSTER_MASKS},
+    {.hash = 0x370A7440, .dynamic = true, .foliage = true, .sun_facing = true, .capture_geometry_shader = __rt_capture_imposter_gs, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT, .pixel_masks = IMPOSTER_MASKS},
 }};
 
 // The 3D sprites (unit markers, routing flags): they test against the scene's depth after the upscaler, stretched for them
@@ -2934,7 +2934,7 @@ void ConfigureAddon() {
   twattila::graphics_page::Apply(&settings, {.aa = &aa_sliders, .sss = &sss_sliders, .rt = &rt_sliders, .ssao_mode = &shader_injection.ssao_mode,
                                              .light_bounce_strength = &shader_injection.light_bounce_strength,
                                              .smoke_strength = &smoke_map_sliders.strength,
-                                             .smoke_softness = &smoke_map_sliders.softness,
+                                             .smoke_quality = &smoke_map_sliders.quality,
                                              .lod_bias_trilinear = &lod_bias_trilinear_row,
                                              .rays_units_out_of_view = &rays_units_out_of_view_row,
                                              .units_out_of_view_tested = false,

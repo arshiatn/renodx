@@ -475,7 +475,7 @@ static std::atomic<RayTracedTrace> ray_traced_trace = nullptr;
 using ResolvedBounce = ComPtr<ID3D11ShaderResourceView> (*)();
 static std::atomic<ResolvedBounce> resolved_bounce = nullptr;
 #if defined(RENODX_TW_TRACED_GI_FORM)
-// FORM_*: InstallRunEnds reads RENODX_TW_COMPOSITE (test only, until the composite's tests and cost decide its default).
+// FORM_*: InstallRunEnds makes it the composite, or what RENODX_TW_COMPOSITE says (test only).
 static std::atomic<int> composite_form = FORM_PER_DRAW;
 // The unordered access view of `light` where it is the light buffer's RGBA16F twin, else null (TwinOf; null: per draw).
 using TwinWrite = ID3D11UnorderedAccessView* (*)(ID3D11Texture2D* light);
@@ -488,6 +488,9 @@ static std::atomic<MaterialView> material_id_of = nullptr;
 static std::atomic_bool run_pending = false;
 static std::atomic<const ID3D11Buffer*> run_camera = nullptr;
 static std::atomic_bool run_camera_changed = false;
+// Whether this frame's sun draws can join a run (Update: the composite, the Light Bounce on, the light buffer in its twin): no
+// other frame needs material_id.hpp's plane.
+static std::atomic_bool takes_runs = false;
 // The device the game made a blend state on that reads the target's alpha (OnInitPipeline); null: none.
 static std::atomic<const reshade::api::device*> alpha_reader = nullptr;
 #endif
@@ -1829,6 +1832,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
     internal::runtime.objects.device->GetImmediateContext(context.GetAddressOf());
     internal::SwitchTwin(context.Get(), internal::runtime.objects.device.Get(), light);
   }
+  internal::takes_runs.store(internal::composite_form.load(std::memory_order_relaxed) == internal::FORM_COMPOSITE
+                                 && sliders.strength > 0.f && internal::runtime.twin.texture,
+                             std::memory_order_relaxed);
 #endif
   internal::runtime.settings = {
       .strength = sliders.strength,
@@ -1926,16 +1932,18 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
 #if defined(RENODX_TW_TRACED_GI_FORM)
 // Before renodx::mods::swapchain::Use, whose resource upgrade makes the game's copies and resolves of a clone in its own
 // callbacks: ReShade calls an event's callbacks in the order they were registered, so a run that ended after those would leave
-// them the light without its bounce. The form (RENODX_TW_COMPOSITE) is taken here alone: not called, or too late, the light
-// stays per draw.
+// them the light without its bounce. The form (the composite; RENODX_TW_COMPOSITE 0 to 2: that one, test only) is taken here
+// alone: not called, or too late, the light stays per draw.
 inline void InstallRunEnds() {
   std::array<char, 2> form = {};
-  if (GetEnvironmentVariableA("RENODX_TW_COMPOSITE", form.data(), static_cast<DWORD>(form.size())) != 1 || form[0] < '1' || form[0] > '2') return;
+  const bool told = GetEnvironmentVariableA("RENODX_TW_COMPOSITE", form.data(), static_cast<DWORD>(form.size())) == 1 && form[0] >= '0' && form[0] <= '2';
+  const int wanted = told ? form[0] - '0' : internal::FORM_COMPOSITE;
+  if (wanted == internal::FORM_PER_DRAW) return;
   if (renodx::utils::resource::upgrade::shared.data != nullptr) {
     renodx::utils::log::e("[Total War] Light Bounce: its run ends installed after the resource upgrade: added per draw.");
     return;
   }
-  internal::composite_form.store(form[0] - '0');
+  internal::composite_form.store(wanted);
   internal::RunEnds::Register();
 }
 

@@ -22,7 +22,8 @@
 //     after its last, skips neither the camera's copy, material_id nor the composite, and still skips the game's next draw.
 //  6. (G6 (f)) OnRunEnd before a command whose own callback copies the light; a copy command that the resource upgrade makes in
 //     its own callback (registered after InstallRunEnds, called after it) holds the composite's light, and InstallRunEnds after
-//     the resource upgrade leaves the light per draw (review b S2); the camera's constants written after the run's
+//     the resource upgrade leaves the light per draw (review b S2); without RENODX_TW_COMPOSITE the form is the composite, with 0
+//     per draw and no listener; the camera's constants written after the run's
 //     last draw change nothing; written inside the run (CameraUploaded) they end it at the next draw.
 //  7. (G6 (g)) Each ending command gives one composite, the next one none; a sun draw gives none. Draws that cannot join (a
 //     ninth, an overlapping stencil value, two stencil tests with nothing culled, blending, a depth test, another camera, a
@@ -1118,11 +1119,21 @@ void OrderAndCamera() {
   reshade::unregister_event<reshade::addon_event::copy_resource>(upgrade);
   module::RunEnds::Unregister();
   module::composite_form.store(module::FORM_PER_DRAW);
+  SetEnvironmentVariableA("RENODX_TW_COMPOSITE", nullptr);
+  bounce::InstallRunEnds();
+  Bar(6, module::composite_form.load() == module::FORM_COMPOSITE && !listeners[reshade::addon_event::copy_resource].empty(),
+      "without RENODX_TW_COMPOSITE: the composite, with its run ends");
+  module::RunEnds::Unregister();
+  module::composite_form.store(module::FORM_PER_DRAW);
+  SetEnvironmentVariableA("RENODX_TW_COMPOSITE", "0");
+  bounce::InstallRunEnds();
+  Bar(6, module::composite_form.load() == module::FORM_PER_DRAW && listeners[reshade::addon_event::copy_resource].empty(),
+      "RENODX_TW_COMPOSITE 0: per draw, without run ends");
+  SetEnvironmentVariableA("RENODX_TW_COMPOSITE", nullptr);
   renodx::utils::resource::upgrade::shared.RegisterModule();
   bounce::InstallRunEnds();
   Bar(6, module::composite_form.load() == module::FORM_PER_DRAW && listeners[reshade::addon_event::copy_resource].empty(),
       "the run ends installed after the resource upgrade: per draw");
-  SetEnvironmentVariableA("RENODX_TW_COMPOSITE", nullptr);
 }
 
 // ---- 7. What ends a run ----
@@ -1404,6 +1415,10 @@ void Twin() {
   bounce::OnDestroySwapchain(&swapchain, true);
   present(light.texture.Get());
   Bar(8, !runtime.twin.refused && runtime.twin.texture == clone.texture && clone_on() == 3, "a refusal does not outlive a resize");
+  Bar(8, !module::takes_runs.load(), "the Light Bounce off: its sun draws are not asked for the lighting models");
+  bounce::Update(&swapchain, {.strength = 1.f});
+  Bar(8, module::takes_runs.load() && runtime.twin.texture == clone.texture, "the Light Bounce on and the clone there: they are");
+  present(nullptr);
 
   // A blend that reads the target's alpha, made after the switch: the twin back at the next present, its light with it.
   for (const bool as_target : {true, false}) {

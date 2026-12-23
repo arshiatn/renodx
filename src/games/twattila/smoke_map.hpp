@@ -6,8 +6,10 @@
 #pragma once
 
 #include <d3d11_1.h>
+#include <dxgi.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <climits>
 #include <cstdint>
@@ -27,18 +29,23 @@
 #include "./pass_timing.hpp"
 #include "./rt_scene.hpp"
 #include "./screen_space_shadows.hpp"
+#include "./smoke_map_splat_gs.h"
 
 // Smoke shadows without rays (any GPU, no helper): last frame's lit particles (rt_core.hpp CaptureParticles; they are drawn
-// after the sun draws) as soft splats into a small map seen from the sun, RGBA32F: optical depth and the moments of its
-// height (smoke_map_list), so what stands above the smoke stays lit. At the frame's first sun draw, in
-// a context state of its own: the map's view (smoke_map_setup), the splats (smoke_map_list), the map (smoke_map_splat), then
-// the sun's occlusion at t49 with the smoke's dimming multiplied in (smoke_map_apply). The patched sun shaders multiply their
-// shadow by 1 - that: the sun's light alone, with the game's shadows, Bend's or the rays'. D3D11.
-// The moments [REF, adapted: Donnelly and Lauritzen 2006, Variance Shadow Maps: two depth moments a texel; Jansen and
-// Bavoil 2010, Fourier Opacity Mapping: optical depth along the light's depth, more terms] [OURS (osa_ #45): two moments
-// of height weighted by optical depth, the smoke spread evenly over mean +- sqrt(3) x its deviation (the even spread with
-// those moments, smoke_map_apply): two moments describe one slab of smoke exactly; several puffs over one texel become
-// one slab. Not yet compared with Fourier Opacity Mapping, the published form for more than one].
+// after the sun draws) in NVIDIA's Particle Shadow Mapping [NVIDIA: Bavoil and Jansen, GDC 2013], in the nested maps of
+// NVIDIA's Donut [NVIDIA: Donut CascadedShadowMap.cpp:152-226 SetupForPlanarViewStable: 4 maps, each a quarter of the next
+// one's reach]. At the frame's first sun draw, in a context state of its own: the maps' views (smoke_map_setup), the
+// puffs (smoke_map_list), each one's share of light multiplied into its slice of each map (smoke_map_splat), the light
+// carried down through the slices (smoke_map_carry), then the sun's occlusion at t49 with the smoke's dimming multiplied
+// in (smoke_map_apply). The patched sun shaders multiply their shadow by 1 - that: the sun's light alone, with the game's
+// shadows, Bend's or the rays'. D3D11.
+// Where the slides and Donut say nothing or something else:
+// - 16 bits a slice, two slices a texel [OURS OP-172: the slides' 8 bits stall in dark smoke (blotches up to 1.6 % of the
+//   lit ground); the same memory at half their slices].
+// - The maps' radius and start on whole steps [OURS OP-173: they come out of a float matrix and are cut into slices, both
+//   moved a little each frame]; fitted to the view without the upscaler's jitter, as Donut's (View.cpp:83).
+// - Faded at the end nearest the sun too [OURS OP-172: Donut's far fade (shadows.hlsli:61-62) mirrored, these maps end there].
+// - A slice's light is read at its far edge (smoke_map_read.hlsli SmokeSliceLight, OP-174).
 namespace twattila::smoke_map {
 
 using Microsoft::WRL::ComPtr;
@@ -46,23 +53,35 @@ using Microsoft::WRL::ComPtr;
 // As the addon's sliders hold them.
 struct Sliders {
   float strength = 0.f;  // 0: off
-  float softness = 2.f;  // metres
+  float quality = 0.f;   // 0 Auto, 1 Low, 2 High, 3 Ultra
 };
 
 namespace internal {
 
-constexpr UINT MAP_SIZE = 1024;  // smoke_map.hlsli SMOKE_MAP_SIZE
-constexpr UINT MAX_SPLATS = 1u << 17;
+constexpr UINT MAPS = 4;      // smoke_map_read.hlsli SMOKE_MAPS
+constexpr UINT MAP_TILE = 8;  // smoke_map.hlsli SMOKE_MAP_TILE
+constexpr UINT MAX_SPLATS = 1u << 18;  // the game's whole pool of particles: none is ever left out, nothing to count
+
+struct Quality {
+  UINT size = 0;    // texels across a map
+  UINT slices = 0;  // of a map
+
+  bool operator==(const Quality&) const = default;
+};
+constexpr std::array<Quality, 3> QUALITIES = {{{.size = 256, .slices = 128}, {.size = 512, .slices = 128}, {.size = 512, .slices = 256}}};
 
 // smoke_map.hlsli's smoke_map_settings.
 struct ShaderSettings {
   float sun_direction = 0.f;
   float strength = 0.f;
-  float softness = 0.f;
-  uint32_t particles = 0;
+  uint32_t map_size = 0;
+  uint32_t slices = 0;
   float render_width = 0.f;
   float render_height = 0.f;
-  std::array<float, 2> padding = {};
+  uint32_t particles = 0;
+  float padding = 0.f;
+  std::array<float, 3> eye = {};
+  float padding2 = 0.f;
 };
 
 struct DeviceObjects {
@@ -70,22 +89,26 @@ struct DeviceObjects {
   ComPtr<ID3DDeviceContextState> state;
   ComPtr<ID3D11ComputeShader> setup;
   ComPtr<ID3D11ComputeShader> list;
+  ComPtr<ID3D11ComputeShader> carry;
   ComPtr<ID3D11ComputeShader> apply;
   ComPtr<ID3D11ComputeShader> apply_ms;
   ComPtr<ID3D11VertexShader> splat_vertex_shader;
+  ComPtr<ID3D11GeometryShader> splat_geometry_shader;
   ComPtr<ID3D11PixelShader> splat_pixel_shader;
   ComPtr<ID3D11Buffer> settings;
   ComPtr<ID3D11Buffer> camera;  // the sun draw's in Attila's layout (frame_history::AttilaCamera)
   ComPtr<ID3D11UnorderedAccessView> view_uav;
   ComPtr<ID3D11ShaderResourceView> view_srv;
-  ComPtr<ID3D11UnorderedAccessView> anchor_uav;
   ComPtr<ID3D11UnorderedAccessView> splats_uav;
   ComPtr<ID3D11ShaderResourceView> splats_srv;
   ComPtr<ID3D11Buffer> arguments;  // DrawInstancedIndirect's
   ComPtr<ID3D11UnorderedAccessView> arguments_uav;
-  ComPtr<ID3D11RenderTargetView> map_rtv;  // 32 bits: at 16, the moments' small variance rounds away and the look-at height shows
+  bool small_memory = false;  // 8 GB of the card's own or less: Auto is Low
+  Quality map_quality;        // the map's, made or refused
+  ComPtr<ID3D11RenderTargetView> map_rtv;
+  ComPtr<ID3D11UnorderedAccessView> map_uav;
   ComPtr<ID3D11ShaderResourceView> map_srv;
-  ComPtr<ID3D11BlendState> additive;
+  ComPtr<ID3D11BlendState> multiply;
   ComPtr<ID3D11RasterizerState> rasterizer;
   ComPtr<ID3D11SamplerState> linear_clamp;
   // The sun draws' t49 (the G-buffer's size). 16 bits: under the smoke 8 bits would show as bands in HDR.
@@ -163,7 +186,7 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
       ComPtr<ID3D11Buffer> buffer;
       return SUCCEEDED(device->CreateBuffer(&desc, &data, buffer.GetAddressOf()))
              && SUCCEEDED(device->CreateUnorderedAccessView(buffer.Get(), nullptr, uav->GetAddressOf()))
-             && (srv == nullptr || SUCCEEDED(device->CreateShaderResourceView(buffer.Get(), nullptr, srv->GetAddressOf())));
+             && SUCCEEDED(device->CreateShaderResourceView(buffer.Get(), nullptr, srv->GetAddressOf()));
     };
     const D3D11_BUFFER_DESC settings_desc = {.ByteWidth = sizeof(internal::ShaderSettings), .Usage = D3D11_USAGE_DEFAULT,
                                              .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
@@ -171,44 +194,74 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
                                               .MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
     const D3D11_UNORDERED_ACCESS_VIEW_DESC arguments_view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
                                                              .Buffer = {.FirstElement = 0, .NumElements = 4, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
-    const D3D11_TEXTURE2D_DESC map_desc = {.Width = internal::MAP_SIZE, .Height = internal::MAP_SIZE, .MipLevels = 1, .ArraySize = 1,
-                                           .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
-                                           .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE};
-    D3D11_BLEND_DESC additive_desc = {};
-    additive_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ONE, .BlendOp = D3D11_BLEND_OP_ADD,
-                                     .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
+    D3D11_BLEND_DESC multiply_desc = {};
+    multiply_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ZERO, .DestBlend = D3D11_BLEND_SRC_COLOR, .BlendOp = D3D11_BLEND_OP_ADD,
+                                     .SrcBlendAlpha = D3D11_BLEND_ZERO, .DestBlendAlpha = D3D11_BLEND_SRC_ALPHA, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
                                      .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
     const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE};
     const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                              .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
                                              .MaxLOD = D3D11_FLOAT32_MAX};
-    ComPtr<ID3D11Texture2D> map;
     const bool made = SUCCEEDED(device1->CreateDeviceContextState(state_flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr,
                                                                   objects.state.GetAddressOf()))
                       && compute(__smoke_map_setup, &objects.setup) && compute(__smoke_map_list, &objects.list)
+                      && compute(__smoke_map_carry, &objects.carry)
                       && compute(__smoke_map_apply, &objects.apply) && compute(__smoke_map_apply_ms, &objects.apply_ms)
                       && SUCCEEDED(device->CreateVertexShader(__smoke_map_splat_vs.data(), __smoke_map_splat_vs.size(), nullptr,
                                                               objects.splat_vertex_shader.GetAddressOf()))
+                      && SUCCEEDED(device->CreateGeometryShader(__smoke_map_splat_gs, sizeof(__smoke_map_splat_gs), nullptr,
+                                                                objects.splat_geometry_shader.GetAddressOf()))
                       && SUCCEEDED(device->CreatePixelShader(__smoke_map_splat.data(), __smoke_map_splat.size(), nullptr,
                                                              objects.splat_pixel_shader.GetAddressOf()))
                       && SUCCEEDED(device->CreateBuffer(&settings_desc, nullptr, objects.settings.GetAddressOf()))
-                      && structured(64, 1, &objects.view_uav, &objects.view_srv)
-                      && structured(16, 2, &objects.anchor_uav, nullptr)
+                      && structured(64, internal::MAPS, &objects.view_uav, &objects.view_srv)
                       && structured(32, internal::MAX_SPLATS, &objects.splats_uav, &objects.splats_srv)
                       && SUCCEEDED(device->CreateBuffer(&arguments_desc, nullptr, objects.arguments.GetAddressOf()))
                       && SUCCEEDED(device->CreateUnorderedAccessView(objects.arguments.Get(), &arguments_view, objects.arguments_uav.GetAddressOf()))
-                      && SUCCEEDED(device->CreateTexture2D(&map_desc, nullptr, map.GetAddressOf()))
-                      && SUCCEEDED(device->CreateRenderTargetView(map.Get(), nullptr, objects.map_rtv.GetAddressOf()))
-                      && SUCCEEDED(device->CreateShaderResourceView(map.Get(), nullptr, objects.map_srv.GetAddressOf()))
-                      && SUCCEEDED(device->CreateBlendState(&additive_desc, objects.additive.GetAddressOf()))
+                      && SUCCEEDED(device->CreateBlendState(&multiply_desc, objects.multiply.GetAddressOf()))
                       && SUCCEEDED(device->CreateRasterizerState(&rasterizer_desc, objects.rasterizer.GetAddressOf()))
                       && SUCCEEDED(device->CreateSamplerState(&sampler_desc, objects.linear_clamp.GetAddressOf()));
     if (!made) {
       renodx::utils::log::w("[Total War] Smoke shadows: could not create their shaders or textures.");
       objects = {.device = device};
     }
+    ComPtr<IDXGIDevice> dxgi_device;
+    ComPtr<IDXGIAdapter> adapter;
+    if (DXGI_ADAPTER_DESC description = {}; SUCCEEDED(device.As(&dxgi_device)) && SUCCEEDED(dxgi_device->GetAdapter(adapter.GetAddressOf()))
+                                            && SUCCEEDED(adapter->GetDesc(&description))) {
+      objects.small_memory = static_cast<uint64_t>(description.DedicatedVideoMemory) <= 8ull << 30;  // a 32-bit process reads 4 GB at most
+    }
   }
   if (!objects.state) return nullptr;
+  const auto step = static_cast<size_t>(std::clamp(runtime.sliders.quality, 0.f, 3.f));
+  const internal::Quality quality = internal::QUALITIES[(step == 0) ? (objects.small_memory ? 0 : 1) : (step - 1)];
+  if (objects.map_quality != quality) {
+    objects.map_quality = quality;
+    objects.map_rtv.Reset();
+    objects.map_uav.Reset();
+    objects.map_srv.Reset();
+    // One layer for the columns that hold smoke, then each map's slices, two a layer.
+    const D3D11_TEXTURE2D_DESC map_desc = {.Width = quality.size, .Height = quality.size, .MipLevels = 1,
+                                           .ArraySize = 1 + (internal::MAPS * quality.slices / 2), .Format = DXGI_FORMAT_R16G16_TYPELESS,
+                                           .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                           .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
+    const D3D11_RENDER_TARGET_VIEW_DESC target_desc = {.Format = DXGI_FORMAT_R16G16_UNORM, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY,
+                                                       .Texture2DArray = {.ArraySize = map_desc.ArraySize}};
+    // In place [Microsoft: "Unpacking and Packing DXGI_FORMAT for In-Place Image Editing"].
+    const D3D11_UNORDERED_ACCESS_VIEW_DESC write_desc = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY,
+                                                         .Texture2DArray = {.ArraySize = map_desc.ArraySize}};
+    const D3D11_SHADER_RESOURCE_VIEW_DESC read_desc = {.Format = DXGI_FORMAT_R16G16_UNORM, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
+                                                       .Texture2DArray = {.MipLevels = 1, .ArraySize = map_desc.ArraySize}};
+    ComPtr<ID3D11Texture2D> map;
+    if (FAILED(device->CreateTexture2D(&map_desc, nullptr, map.GetAddressOf()))
+        || FAILED(device->CreateRenderTargetView(map.Get(), &target_desc, objects.map_rtv.GetAddressOf()))
+        || FAILED(device->CreateUnorderedAccessView(map.Get(), &write_desc, objects.map_uav.GetAddressOf()))
+        || FAILED(device->CreateShaderResourceView(map.Get(), &read_desc, objects.map_srv.GetAddressOf()))) {
+      objects.map_srv.Reset();
+      renodx::utils::log::w("[Total War] Smoke shadows: could not create their map; none at this quality.");
+    }
+  }
+  if (!objects.map_srv) return nullptr;
 
   D3D11_SHADER_RESOURCE_VIEW_DESC depth_view = {};
   depth->GetDesc(&depth_view);
@@ -247,25 +300,24 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     pass_dump::Resource(native, "smoke.depth", depth);
     pass_dump::Resource(native, "smoke.occlusion", occlusion);
     pass_dump::Resource(native, "smoke.view", objects.view_srv.Get());
-    pass_dump::Resource(native, "smoke.anchor", objects.anchor_uav.Get());
     pass_dump::Resource(native, "smoke.splats", objects.splats_srv.Get());
     pass_dump::Resource(native, "smoke.arguments", objects.arguments.Get());
-    pass_dump::Resource(native, "smoke.map", objects.map_srv.Get());
     pass_dump::Resource(native, "smoke.dimmed", objects.dimmed_srv.Get());
   }
   const auto render = frame_history::RenderSize(depth_desc.Width, depth_desc.Height);
   const internal::ShaderSettings settings = {
       .sun_direction = static_cast<float>(draw.sun_direction),
       .strength = runtime.sliders.strength,
-      .softness = runtime.sliders.softness,
-      .particles = particle_count,
+      .map_size = quality.size,
+      .slices = quality.slices,
       .render_width = static_cast<float>(render[0]),
       .render_height = static_cast<float>(render[1]),
+      .particles = particle_count,
   };
   if (!pass_dump::Bytes("smoke.settings", &settings, sizeof(settings))) return nullptr;
   native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &settings, 0, 0);
-  // Six vertices a splat, none yet (smoke_map_list counts them).
-  constexpr std::array<UINT, 4> NO_SPLATS = {6, 0, 0, 0};
+  // A vertex a splat, none yet (smoke_map_list counts them).
+  constexpr std::array<UINT, 4> NO_SPLATS = {0, 1, 0, 0};
   native->UpdateSubresource(objects.arguments.Get(), 0, nullptr, NO_SPLATS.data(), 0, 0);
   ID3D11Buffer* camera = frame_history::AttilaCamera(device.Get(), native, game_camera.Get(), draw.camera_layout, std::addressof(objects.camera));
   // Not bound for the pixel shaders while written.
@@ -279,7 +331,7 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   native->CSSetSamplers(0, 1, objects.linear_clamp.GetAddressOf());
   // Each pass a Time Each Pass line (`name`: its shader's).
   const auto run = [&](const char* name, ID3D11ComputeShader* shader, std::array<ID3D11ShaderResourceView*, 4> views,
-                       std::array<ID3D11UnorderedAccessView*, 2> uavs, UINT groups_x, UINT groups_y) {
+                       std::array<ID3D11UnorderedAccessView*, 2> uavs, UINT groups_x, UINT groups_y, UINT groups_z) {
     constexpr std::array<UINT, 2> KEEP_COUNTS = {UINT_MAX, UINT_MAX};
     constexpr std::array<ID3D11ShaderResourceView*, 4> NO_VIEWS = {};
     constexpr std::array<ID3D11UnorderedAccessView*, 2> NO_UAVS = {};
@@ -288,33 +340,39 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
       native->CSSetShader(shader, nullptr, 0);
       native->CSSetUnorderedAccessViews(0, 2, uavs.data(), KEEP_COUNTS.data());
       native->CSSetShaderResources(0, 4, views.data());
-      native->Dispatch(groups_x, groups_y, 1);
+      native->Dispatch(groups_x, groups_y, groups_z);
     }
     native->CSSetShaderResources(0, 4, NO_VIEWS.data());
     native->CSSetUnorderedAccessViews(0, 2, NO_UAVS.data(), KEEP_COUNTS.data());
   };
-  run("smoke_map_setup", objects.setup.Get(), {}, {objects.view_uav.Get(), objects.anchor_uav.Get()}, 1, 1);
+  run("smoke_map_setup", objects.setup.Get(), {}, {objects.view_uav.Get()}, 1, 1, 1);
   run("smoke_map_list", objects.list.Get(), {particles.Get(), objects.view_srv.Get()}, {objects.splats_uav.Get(), objects.arguments_uav.Get()},
-      (particle_count + 63) / 64, 1);
+      (particle_count + 63) / 64, 1, 1);
 
-  constexpr std::array<FLOAT, 4> NO_SMOKE = {};
-  const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(internal::MAP_SIZE), .Height = static_cast<float>(internal::MAP_SIZE), .MaxDepth = 1.f};
+  constexpr std::array<FLOAT, 4> NO_SMOKE = {1.f, 1.f, 1.f, 1.f};
+  const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(quality.size), .Height = static_cast<float>(quality.size), .MaxDepth = 1.f};
   ID3D11RenderTargetView* map_target = objects.map_rtv.Get();
   {
     const pass_timing::OwnPass mark(native, "smoke_map_splat", pass_timing::Stage::PIXEL);
     native->ClearRenderTargetView(map_target, NO_SMOKE.data());
-    native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
     native->VSSetShader(objects.splat_vertex_shader.Get(), nullptr, 0);
     native->VSSetShaderResources(0, 1, objects.splats_srv.GetAddressOf());
+    native->GSSetShader(objects.splat_geometry_shader.Get(), nullptr, 0);
+    native->GSSetConstantBuffers(2, 1, objects.settings.GetAddressOf());
+    native->GSSetShaderResources(1, 1, objects.view_srv.GetAddressOf());
     native->PSSetShader(objects.splat_pixel_shader.Get(), nullptr, 0);
     native->RSSetState(objects.rasterizer.Get());
     native->RSSetViewports(1, &viewport);
-    native->OMSetBlendState(objects.additive.Get(), nullptr, 0xFFFFFFFF);
+    native->OMSetBlendState(objects.multiply.Get(), nullptr, 0xFFFFFFFF);
     native->OMSetRenderTargets(1, &map_target, nullptr);
     native->DrawInstancedIndirect(objects.arguments.Get(), 0);
   }
   native->OMSetRenderTargets(0, nullptr, nullptr);
   native->VSSetShaderResources(0, 1, &no_view);
+  native->GSSetShaderResources(1, 1, &no_view);
+  run("smoke_map_carry", objects.carry.Get(), {}, {objects.map_uav.Get()}, quality.size / internal::MAP_TILE, quality.size / internal::MAP_TILE,
+      internal::MAPS);
 
   const char* apply_name = "smoke_map_apply";
   ID3D11ComputeShader* apply = objects.apply.Get();
@@ -323,8 +381,8 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     apply = objects.apply_ms.Get();
   }
   run(apply_name, apply,
-      {objects.map_srv.Get(), depth, occlusion, objects.view_srv.Get()}, {objects.dimmed_uav.Get(), objects.anchor_uav.Get()},
-      (objects.width + 7) / 8, (objects.height + 7) / 8);
+      {objects.map_srv.Get(), depth, occlusion, objects.view_srv.Get()}, {objects.dimmed_uav.Get()},
+      (objects.width + 7) / 8, (objects.height + 7) / 8, 1);
   context1->SwapDeviceContextState(game_state.Get(), nullptr);
   runtime.dimmed = true;
   return objects.dimmed_srv.Get();

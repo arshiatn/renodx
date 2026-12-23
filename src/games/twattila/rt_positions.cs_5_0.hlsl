@@ -13,22 +13,24 @@ Texture2D<float> depth : register(t0);
 RWTexture2D<float4> positions : register(u0);
 RWTexture2D<float4> sun : register(u1);
 
+static const uint POSITIONS_GROUND_LIFTED = 1u;  // the ground is drawn off the captured one (dlaa_helper/rt_start_place.hlsli)
 static const uint POSITIONS_FROM_EYE = 2u;  // the rows give the offset from the camera, for 1 - depth (no host sets it now)
 
 cbuffer rt_positions : register(b0)
 {
   float4 inverse_view_projection[4];  // camera_VS_PS's registers: rows acting on column vectors
   float4 camera;                      // xyz the camera's position
-  uint4 size;                         // xy the render size, z the campaign map (its sea's level: y = 0), w POSITIONS_FROM_EYE
+  uint4 size;                         // xy the render size, z the campaign map (its sea's level: y = 0), w POSITIONS_GROUND_LIFTED |
+                                      // POSITIONS_FROM_EYE
 }
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
 #ifdef RT_PLACES_FROM_EYE
-  if (all(id.xy == 0u)) sun[uint2(1, 0)] = float4(0.f, 0.f, 0.f, 1.f);
+  if (all(id.xy == 0u)) sun[uint2(1, 0)] = float4(0.f, 0.f, 0.f, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));
 #else
-  if (all(id.xy == 0u)) sun[uint2(1, 0)] = float4(camera.xyz, 1.f);
+  if (all(id.xy == 0u)) sun[uint2(1, 0)] = float4(camera.xyz, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));
 #endif
   if (any(id.xy >= size.xy)) return;
   const float z = depth[id.xy];
