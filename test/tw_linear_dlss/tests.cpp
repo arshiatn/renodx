@@ -225,12 +225,12 @@ static Frame Run(const Feed& feed, bool row, bool half) {
 }
 
 #elif defined(GAME_ROME)
-constexpr std::array<Feed, 5> FEEDS = {{
+// The two After choices of DLSS Input. FSR always runs before the tone mapper (tw_romer_before_tm).
+constexpr std::array<Feed, 4> FEEDS = {{
     {"K", true, 11, false, 0.f, {false, false}},
     {"M", true, 13, false, 0.f, {true, true}},
     {"L", true, 12, false, 0.f, {true, true}},
     {"NVIDIA's choice (K at 100 %, M at 50 %)", true, 0, false, 0.f, {false, true}},
-    {"FSR, L picked", false, 12, false, 0.f, {false, false}},
 }};
 
 static Frame Run(const Feed& feed, bool row, bool half) {
@@ -246,10 +246,10 @@ static Frame Run(const Feed& feed, bool row, bool half) {
     depth = Make(width, height, DXGI_FORMAT_R32_FLOAT, SRV_UAV);
     Fill(depth.uav, .5f);
   }
-  dlaa::sliders = {.method = (feed.dlss ? 5.f : 6.f),
+  dlaa::sliders = {.method = 5.f,
+                   .dlss_input = (row ? 2.f : 1.f),
                    .dlaa_preset = (feed.preset == 11 ? 0.f : (feed.preset == 13 ? 1.f : (feed.preset == 12 ? 2.f : 3.f)))};
   REQUIRE(twattila::feature_settings::AaSettings(dlaa::sliders).dlaa_preset == feed.preset);
-  dlaa::dlss_square_root = row ? 1.f : 0.f;
   bridge.upscaler = twattila::anti_aliasing::UpscalerOf(twattila::feature_settings::AaSettings(dlaa::sliders).method);
   bridge.fg_backend = twattila::feature_settings::AaSettings(dlaa::sliders).frame_backend;
   ++state.frame;

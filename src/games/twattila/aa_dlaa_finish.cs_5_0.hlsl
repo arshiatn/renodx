@@ -25,6 +25,11 @@
 #define TW_AA_FRAME_LINEAR 0
 #endif
 
+// 1: the result goes back into a scene whose format holds no negative values (Rome Remastered's aa_scene_finish).
+#ifndef TW_AA_POSITIVE
+#define TW_AA_POSITIVE 0
+#endif
+
 Texture2D<float4> t_dlaa : register(t0);
 Texture2D<float4> t_current : register(t1);
 Texture2D<float2> t_motion : register(t2);
@@ -91,10 +96,17 @@ void main(uint2 pixel : SV_DispatchThreadID)
   }
   // [OURS: the square of aa_dlaa_prepare's root (upscaler_feed.hpp SquareRootFeed), sign kept.]
   if (g_dlaa_debug.w != 0.f) dlaa *= abs(dlaa);
+#if TW_AA_POSITIVE
+  const float3 linear_color = max(mul(float3x3(1.6604910f, -0.5876411f, -0.0728499f,
+                                               -0.1245505f, 1.1328999f, -0.0083494f,
+                                               -0.0181508f, -0.1005789f, 1.1187297f),
+                                      dlaa), 0.f);
+#else
   const float3 linear_color = mul(float3x3(1.6604910f, -0.5876411f, -0.0728499f,
                                            -0.1245505f, 1.1328999f, -0.0083494f,
                                            -0.0181508f, -0.1005789f, 1.1187297f),
                                   dlaa);
+#endif
   t_rw_result[pixel] = float4(((TW_AA_FRAME_LINEAR || AaFrameLinear()) ? linear_color
                                                   : (AaFrameGamma22() ? AaEncodeFrame22(linear_color) : (sign(linear_color) * sqrt(abs(linear_color))))),
                               current.a);

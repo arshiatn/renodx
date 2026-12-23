@@ -125,7 +125,11 @@ float4 ResolveMainColor(float2 v1)
   const int mode = (HDR < 0.5f) ? 0 : ((HDR < 1.5f) ? 1 : ((HDR < 2.5f) ? 2 : ((HDR < 3.5f) ? 3 : 4)));
 
   const float2 screen_size = (float2)asuint(cb0[0].xy);
-  const int2 pixel = (int2)(uint2)(v1.xy * screen_size);
+  // The scene's own size: the display's behind an upscaler before this pass (dlaa.hpp), where cb0 keeps the render size.
+  // The vignette's numbers are cb0's, the same picture at every size.
+  uint2 scene_size;
+  t0.GetDimensions(scene_size.x, scene_size.y);
+  const int2 pixel = (int2)(uint2)(v1.xy * (float2)scene_size);
 
 #if RMC_TONEMAP
   const int hdr_mode = mode;

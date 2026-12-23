@@ -33,6 +33,14 @@
 #define TW_DLAA_SIGNED_FEED 0
 #endif
 
+// The largest value the colour keeps, where the picture is a scene in the game's own format, which decodes past a half float
+// (Rome Remastered's aa_scene_prepare). Undefined: no limit.
+#ifdef TW_AA_LARGEST
+#define TW_AA_LIMIT(colour) min(colour, TW_AA_LARGEST)
+#else
+#define TW_AA_LIMIT(colour) (colour)
+#endif
+
 Texture2D<float4> t_current : register(t0);
 Texture2D<float> t_depth : register(t1);
 Texture2D<uint2> t_object_motion : register(t2);  // motion.hlsli MotionTexel (unbound: none)
@@ -66,7 +74,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
     const float3 colour = isfinite(bt2020) ? bt2020 : 0.f;  // non-finite: 0 (the default's max() zeroes NaN)
     t_rw_color[pixel] = float4(g_dlaa_debug.w != 0.f ? sign(colour) * sqrt(abs(colour)) : colour, current.a);
 #else
-    const float3 colour = max(bt2020, 0.f);
+    const float3 colour = TW_AA_LIMIT(max(bt2020, 0.f));
     t_rw_color[pixel] = float4(g_dlaa_debug.w != 0.f ? sqrt(colour) : colour, current.a);
 #endif
   }
