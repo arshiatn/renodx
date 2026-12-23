@@ -63,11 +63,27 @@ bool SunBlocks(uint record_flags, float met) {
 // blocked there, as the sun is (sun_seen_cs.hlsl counts those pixels apart).
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli, over
 // RAB_GetConservativeVisibility: "if unsure, assume the light is visible"; its rays leave out see-through and cut-out things by
-// instance mask. [OURS: the met record beside the mask] here swaying leaves and soldiers' cloth share an instance, so one mask,
-// with solids (rt_d3d12.hpp, the units' instance).
+// instance mask. Here swaying leaves and soldiers' cloth share an instance, so one mask, with solids (rt_d3d12.hpp, the units'
+// instance): the met thing's record decides [NV: RTX Remix shaders\rtx\algorithm\visibility.slangh:46-300, by the met surface's
+// material].
 // CONTROL_SUN_SOLID_ALL (tests): the torches' solid ray, cloth and leaves block. CONTROL_SUN_SOLID_MASK (tests): the leaves'
 // instances left out, the records not asked. Both must fail A-8c.
+// `last` (LAST_SCENE_PASS alone): the same ray in the last trace's scene, by that trace's records [NV: RTX Remix's two branches,
+// shaders\rtx\algorithm\visibility.slangh:390-405; a met surface of the last scene by its own record there, :50-82].
+#if defined(LAST_SCENE_PASS)
+bool SunSeenConservative(float3 origin, float3 direction, bool last = false) {
+#define SUN_SOLID_TRACE(query)                                           \
+  if (last) {                                                            \
+    query.TraceRayInline(scene_previous, RAY_FLAG_NONE, instances, ray); \
+  } else {                                                               \
+    query.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);          \
+  }
+#define SUN_SOLID_FLAGS(record) ((last ? records_last[record].z : records[record].z) >> 16)
+#else
 bool SunSeenConservative(float3 origin, float3 direction) {
+#define SUN_SOLID_TRACE(query) query.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
+#define SUN_SOLID_FLAGS(record) (records[record].z >> 16)
+#endif
 #if defined(CONTROL_SUN_SOLID_ALL)
   const uint instances = NO_GRASS_SMOKE;
 #else
@@ -78,31 +94,36 @@ bool SunSeenConservative(float3 origin, float3 direction) {
   ray.Direction = direction;
   ray.TMin = 0.f;
   ray.TMax = 1.0e4f;
+#if defined(LAST_SCENE_PASS)
+  if (last) ray.Origin -= trace_step.xyz;  // that scene stands from its own trace's eye (0: none)
+#endif
   {
     SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) solid;
-    solid.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
+    SUN_SOLID_TRACE(solid)
     solid.Proceed();
     if (solid.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return true;
 #if defined(CONTROL_SUN_SOLID_ALL) || defined(CONTROL_SUN_SOLID_MASK)
     return false;
 #else
-    if (SunBlocks(records[solid.CommittedInstanceID() + solid.CommittedGeometryIndex()].z >> 16, solid.CommittedRayT())) return false;
+    if (SunBlocks(SUN_SOLID_FLAGS(solid.CommittedInstanceID() + solid.CommittedGeometryIndex()), solid.CommittedRayT())) return false;
 #endif
   }
   // A thing that lets light through was met first: the nearest one each time, as SunRay steps.
   [loop]
   for (uint layer = 0u; layer < THIN_HITS; ++layer) {
     SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) nearest;
-    nearest.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
+    SUN_SOLID_TRACE(nearest)
     nearest.Proceed();
     if (nearest.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return true;
     const float met = nearest.CommittedRayT();
-    if (SunBlocks(records[nearest.CommittedInstanceID() + nearest.CommittedGeometryIndex()].z >> 16, met)) return false;
+    if (SunBlocks(SUN_SOLID_FLAGS(nearest.CommittedInstanceID() + nearest.CommittedGeometryIndex()), met)) return false;
     if (met + 0.01f >= ray.TMax) return true;
     ray.TMin = met + 0.01f;
   }
   return true;
 }
+#undef SUN_SOLID_TRACE
+#undef SUN_SOLID_FLAGS
 
 // The exact ray of one point of the disk from `start` (PixelSunStart, or the start the memory keeps for the pixel): V (leaves,
 // cloth, grass, smoke) and, with Coloured Shadows, `colour`, the colour the light took on its way (1: none). `smoke`: the

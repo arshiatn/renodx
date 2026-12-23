@@ -12,7 +12,9 @@
 // into the denoiser's own two inputs, raw, with the metres to the picked point; rt_nrd_front.hlsl NRD_FRONT_PAIR packs them
 // [NV: RTXDI FullSample ShadeSamples.hlsl:53-88, ShadingHelpers.hlsli:54-122 (ShadeSurfaceWithLightSample)].
 // With the sun in the memory (DI_SUN) its share of each pixel into sun_share, for the game's own sun draw: K = the exact ray of
-// the picked point of its disk times RTXDI's weight. The two together are the pixel's one pick, so K is 0 where a torch was
+// the picked point of its disk times RTXDI's weight, a ratio estimator [Heitz, Hill, McGuire, "Combining Analytic Direct
+// Illumination and Stochastic Shadows", I3D 2018 (NVIDIA Research); NV: NRD README.md, shadows of many lights: sum(L x S) /
+// sum(L)]. The two together are the pixel's one pick, so K is 0 where a torch was
 // kept, and above 1 where the sun was.
 // Build (build.ps1, RTXDI builds): dxc -T cs_6_5 -D PATH_DI -D PATH_REGIR -I <RTXDI>\Include -Fh rt_di_shade.h
 // -Vn RT_DI_SHADE; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_DI_SHADE_OMM; both with -D DI_PAIR: RT_DI_SHADE_PAIR.
@@ -29,8 +31,9 @@ RWTexture2D<float4> pair_specular : register(u121);  // the shine over its colou
 #else
 // x K, the game's sun light's factor in place of its shadow; y V, how much of the sun arrives (sky: both 1).
 RWTexture2D<float2> sun_share : register(u128);
-// K's colour with Coloured Shadows, 1 - the filter as rt_sun.hlsli `tint` has it [OURS: a texture of its own: `tint` is the
-// trace's ray's, which went to another point of the disk].
+// K's colour with Coloured Shadows, 1 - the filter as rt_sun.hlsli `tint` has it [NV: NRD NRD.hlsli:1015
+// SIGMA_FrontEnd_PackTranslucency, a sun shadow with its colour] [OURS OP-233: a texture of its own: a share above 1 does not fit
+// theirs, and `tint` is the trace's ray's, which went to another point of the disk].
 RWTexture2D<unorm float4> sun_share_tint : register(u132);
 
 // The sun's share of a pixel. `kept`: the memory's pick, `weight` its own, 0: a torch's or none.
@@ -47,8 +50,8 @@ void StoreSun(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
       float3 start = surface.sun_origin;
       float3 direction = kept.direction;
       if (!in_memory) {
-        // [OURS: a surface without a memory (no light model, no normal, no HDR state yet) gets one exact ray of its own: the
-        // game's sun draw lights it too, and RTXDI has a reservoir at every surface.]
+        // A surface without a memory (no light model, no normal, no HDR state yet) takes its own pick and one exact ray: the
+        // game's sun draw lights it too [NV: RTX Remix shaders\rtx\algorithm\integrator_direct.slangh:501-520].
         direction = SunLightPoint(sun[uint2(0, 0)].xyz, float2(Random(uint4(pixel, frame, DIM_SUN_DISK)), Random(uint4(pixel, frame, DIM_SUN_DISK + 1u))));
         start = PixelSunStart(position, seen_from.normal, direction);
       }

@@ -108,6 +108,9 @@
 // 28. A body that comes 2 cm a frame toward the sun (part 27's scene, every surface of it 2 cm lower in the last trace), with
 //    0 and 29 torches: part 27's bars, the open sun's noise too. Its last place lies inside it now, so the history's rays start
 //    at this trace's place (DiMoved). Mutant: they start at the last one. The same body still: no pixel counts as moved.
+// 29. The sun's bias ray with DI_LAST_SCENE: a board of cloth in the last trace's scene lets it pass and a solid one blocks it, by
+//    the last trace's records, whatever this trace's say at that place. Mutants: this trace's records; this trace's scene; the
+//    current surface.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -797,9 +800,9 @@ int main(int argc, char** argv) {
       }
       return rays;
     };
-    // One conservative ray in each scene (DI_CONSERVATIVE: DiVisible's solid query alone), and the sun's two solid queries in this
-    // trace's (SunSeenConservative).
-    constexpr std::array<uint32_t, 3> BIAS_RAY = {3, 1, 0};
+    // In each scene one conservative ray (DI_CONSERVATIVE: DiVisible's solid query alone) and the sun's two solid queries
+    // (SunSeenConservative).
+    constexpr std::array<uint32_t, 3> BIAS_RAY = {3, 3, 0};
     const Shader fused = {.file = L"rt_di_spatiotemporal.hlsl", .defines = {L"PATH_DI", L"DI_CONSERVATIVE", L"DI_FUSED"}};
     Pass fused_pass;
     CHECK(make_pass(fused, &fused_pass));
@@ -812,7 +815,7 @@ int main(int argc, char** argv) {
       others += ((pass == 3) ? ((rays[1] == 1) ? 0 : 1) : rays[1]) + rays[2] + (rays[0] == 0 ? 1 : 0);
     }
     const bool part0 = temporal == BIAS_RAY && both == BIAS_RAY && others == 0;
-    std::printf("%s 0 temporal bias ray built: rt_di_temporal's rays %u in this trace's scene, %u in the last's, %u elsewhere, the fused pass's %u, %u, %u (3, 1, 0 "
+    std::printf("%s 0 temporal bias ray built: rt_di_temporal's rays %u in this trace's scene, %u in the last's, %u elsewhere, the fused pass's %u, %u, %u (3, 3, 0 "
                 "each: the conservative rays); the other passes' outside this trace's scene %u (must be 0)\n",
                 part0 ? "PASS" : "FAIL", temporal[0], temporal[1], temporal[2], both[0], both[1], both[2], others);
     failures += part0 ? 0 : 1;
@@ -1395,7 +1398,8 @@ int main(int argc, char** argv) {
     }
     return resource;
   };
-  // `camera_rows`: both traces' view projection.
+  // `camera_rows`: both traces' view projection; probe_records: this trace's records and the last's (none: all 0).
+  std::array<ID3D12Resource*, 2> probe_records = {};
   const auto probe = [&](const Shader& shader, const std::vector<Float4>& inputs, uint32_t flags, std::vector<Float4>* outputs, uint32_t di_flags = 0,
                          std::span<const Float4> camera_rows = {}) {
     Pass pass;
@@ -1408,6 +1412,14 @@ int main(int argc, char** argv) {
                       {"sun", {sun_texture.Get()}},
                       {"probe_in", {input.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), sizeof(Float4)}},
                       {"probe_out", {output.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size() / 2), sizeof(Float4)}}});
+    if (probe_records[0] != nullptr) {
+      bind_pass(&pass, {{"positions", {positions_texture.Get()}},
+                        {"sun", {sun_texture.Get()}},
+                        {"records", {probe_records[0], DXGI_FORMAT_R32G32B32A32_UINT, 1}},
+                        {"records_last", {probe_records[1], DXGI_FORMAT_R32G32B32A32_UINT, 1}},
+                        {"probe_in", {input.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), sizeof(Float4)}},
+                        {"probe_out", {output.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size() / 2), sizeof(Float4)}}});
+    }
     set_constants(&pass, 1, di_flags, flags);
     if (!camera_rows.empty()) {
       set_bytes(&pass, "Paths", "view_projection", camera_rows.data(), camera_rows.size_bytes());
@@ -2782,7 +2794,7 @@ int main(int argc, char** argv) {
       const char* to = nullptr;
     };
     constexpr const char* SOLID = "return SunSeenConservative(surface.sun_origin, light_sample.direction);";
-    constexpr const char* SOLID_LAST = "return SunSeenConservative(current.moved ? current.sun_origin : previous.sun_origin, light_sample.direction);";
+    constexpr const char* SOLID_LAST = "return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, last_scene);";
     // The exact ray in the solid one's place (cards block it).
     const std::string exact_ray = "RayDesc ray; ray.Origin = START; ray.Direction = light_sample.direction; ray.TMin = 0.f; ray.TMax = 1.0e4f; "
                                   "RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q; q.TraceRayInline(scene, 0, NO_GRASS_SMOKE, ray); "
@@ -2994,7 +3006,42 @@ int main(int argc, char** argv) {
     CHECK(seen_by(bias_ray, DI_LAST_SCENE, &last));
     CHECK(seen_by(bias_ray, 0, &now));
     CHECK(seen_by(with_mutant(bias_ray, SURFACE, "query.TraceRayInline(scene_previous,", "query.TraceRayInline(scene,"), DI_LAST_SCENE, &wrong_scene));
-    CHECK(seen_by(with_mutant(bias_ray, BRIDGE, "DiVisible(origin, light_sample.position, (", "DiVisible(current.origin, light_sample.position, ("), DI_LAST_SCENE, &wrong_surface));
+    CHECK(seen_by(with_mutant(bias_ray, BRIDGE, "DiVisible(last_place ? previous.origin : current.origin,", "DiVisible(current.origin,"), DI_LAST_SCENE, &wrong_surface));
+    // 29. The board over the last surface: cloth or solid by the last trace's record 0, this trace's the other way round.
+    {
+      constexpr uint32_t THIN = 2u << 16;  // rt_scene.hlsli RECORD_THIN
+      constexpr uint32_t LEAF_LIGHT = 16u;
+      const std::array<std::array<uint32_t, 4>, 1> solid_record = {{{0, 0, 0, 0}}};
+      const std::array<std::array<uint32_t, 4>, 1> cloth_record = {{{0, 0, THIN, 0}}};
+      const ComPtr<ID3D12Resource> solid_kind = default_buffer(solid_record.data(), sizeof(solid_record));
+      const ComPtr<ID3D12Resource> cloth_kind = default_buffer(cloth_record.data(), sizeof(cloth_record));
+      const std::vector<Float4> under = {{0.3f, 2.f, 0.2f, 0.f}, {0.3f, 1.f, 0.1f, 0.f}};  // this trace's over the board, the last's under it
+      const auto passes_board = [&](const Shader& shader, bool cloth, uint32_t di_flags, float* passed) {
+        probe_records = {(cloth ? solid_kind : cloth_kind).Get(), (cloth ? cloth_kind : solid_kind).Get()};
+        std::vector<Float4> results;
+        if (!probe(shader, under, RECONSTRUCTED | LEAF_LIGHT, &results, di_flags)) return false;
+        *passed = results[0][0];
+        return true;
+      };
+      const Shader sun_ray = probe_shader({L"PROBE_LAST_SCENE", L"PROBE_SUN_RAY", L"DI_CONSERVATIVE"});
+      constexpr const wchar_t* SUN_RAYS = L"rt_sun_light.hlsli";
+      std::array<float, 3> found = {};  // cloth, solid, this trace's scene (which has no board there)
+      std::array<float, 4> planted = {};
+      CHECK(passes_board(sun_ray, true, DI_LAST_SCENE, &found[0]));
+      CHECK(passes_board(sun_ray, false, DI_LAST_SCENE, &found[1]));
+      CHECK(passes_board(sun_ray, false, 0, &found[2]));
+      const Shader todays_records = with_mutant(sun_ray, SUN_RAYS, "(last ? records_last[record].z : records[record].z)", "records[record].z");
+      CHECK(passes_board(todays_records, true, DI_LAST_SCENE, &planted[0]));
+      CHECK(passes_board(todays_records, false, DI_LAST_SCENE, &planted[1]));
+      CHECK(passes_board(with_mutant(sun_ray, BRIDGE, "light_sample.direction, last_scene)", "light_sample.direction, false)"), false, DI_LAST_SCENE, &planted[2]));
+      CHECK(passes_board(with_mutant(sun_ray, BRIDGE, "last_place ? previous.sun_origin : current.sun_origin", "current.sun_origin"), false, DI_LAST_SCENE, &planted[3]));
+      probe_records = {};
+      const bool part29 = found == std::array{1.f, 0.f, 1.f} && planted[0] == 0.f && planted[1] == 1.f && planted[2] == 1.f && planted[3] == 1.f;
+      std::printf("%s 29 the sun's bias ray in the last trace's scene passes its cloth %g, its solid board %g, without the flag %g (1, 0, 1); mutants: this trace's records "
+                  "%g, %g (0, 1), this trace's scene %g, the current surface %g (1 each)\n",
+                  part29 ? "PASS" : "FAIL", found[0], found[1], found[2], planted[0], planted[1], planted[2], planted[3]);
+      failures += part29 ? 0 : 1;
+    }
     last_scene_tlas = nullptr;
     constexpr std::array<float, 4> IN_LAST = {0.f, 1.f, 0.f, 1.f};
     constexpr std::array<float, 4> IN_THIS = {1.f, 0.f, 1.f, 0.f};

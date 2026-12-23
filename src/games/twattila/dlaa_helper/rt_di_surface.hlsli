@@ -50,8 +50,8 @@ static const uint DI_LIGHT_R11G11B10 = 32u;
 // The sun is one more light of the memory (bridge RT_DI_SUN, R-2545): SUN_LIGHT, the solid ray for every pick, the exact ray
 // for the shading alone (rt_sun_light.hlsli).
 static const uint DI_SUN = 256u;
-// The last trace's scene is bound whole at `scene_previous`: the temporal bias ray asks it (rt_d3d12.hpp; R-2520: not set
-// before the host keeps that scene; t15 is bound in every list that runs these passes, set or not).
+// The last trace's scene is bound whole at `scene_previous`, its records at `records_last`: the temporal bias ray asks it
+// (rt_d3d12.hpp; R-2520: not set before the host keeps that scene; t15 is bound in every list that runs these passes, set or not).
 static const uint DI_LAST_SCENE = 512u;
 // The history's two rules of RTX Remix's without a field in NVIDIA's block (rt_rtxdi_bridge.hlsli DiTemporalParameters), and the test
 // switch that leaves the second, a turned surface's, out.
@@ -62,8 +62,9 @@ static const uint DI_NO_TURNING = 2048u;
 static const uint SUN_LIGHT = 32768u;
 // The start of each DI pixel's sun rays from its position (PixelSunStart toward the disk's middle), this trace's at DiParity(),
 // the last's at the other, as di_origin has the torches' [NV: RTXDI FullSample RAB_VisibilityTest.hlsli:19-29, one start a
-// surface for every shadow ray] [OURS: a texture of its own: the sun's rays and the torches' of a pixel start at different
-// places here, and working it out again would cost a ray at every ask and, for a last surface, the last camera].
+// surface for every shadow ray; RTX Remix RtxdiApplicationBridge.slangh:1052-1059 keeps one of both frames, along the normal]
+// [OURS OP-232: as an offset in x, y and z: this start goes toward the sun, and working it out again would cost a ray at every
+// ask and, for a last surface, the last camera].
 RWTexture2D<float4> di_sun_origin[2] : register(u129);
 // The sun as the last DI request had it: two texels (the way toward it, its colour) a half, in turns by DiParity(). Written by
 // rt_di_shade, colour 0 without the sun [NV: RTXDI FullSample RAB_LightInfo.hlsli:30, the last frame's lights kept].

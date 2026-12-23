@@ -370,24 +370,22 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
 //   that moved (DiMoved) from this trace's: at its last place its own body now blocks the ray, and a sunlit body that comes toward
 //   the sun would flicker between 0 and 5 times its light (test/tw_rt_di part 28; rt_gi_bridge.hlsli has the same rule).
 // The ray and the history's length are one pair: DiTemporalParameters.
-// - The sun asks this trace's scene also with DI_LAST_SCENE, until that scene's leaves and cloth can be asked (their records):
-//   RTX Remix's form without the kept scene for this light, with it for the torches.
+// - The sun's ray asks the same scene, there by the last trace's records: cloth and swaying leaves let it pass (SunSeenConservative).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:174 RAB_GetTemporalConservativeVisibility.
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface previous, RAB_LightSample light_sample) {
 #if defined(CONTROL_DI_BIAS_RAY_CURRENT)
-  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(current.sun_origin, light_sample.direction);
-#else
-  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(current.moved ? current.sun_origin : previous.sun_origin, light_sample.direction);
-  const float3 origin = (current.moved && (di_flags & DI_LAST_SCENE) == 0u) ? current.origin : previous.origin;
-#endif
-#if defined(CONTROL_DI_BIAS_RAY_CURRENT)
   // Tests only: from the current surface [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:703-712, "transient bias"]: a
   // history pixel's own shadow is not asked for, 1-2 % of the light lost where a light is shadowed (R-2379).
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(current.sun_origin, light_sample.direction);
   return DiVisible(current.origin, light_sample.position);
 #elif defined(LAST_SCENE_PASS)
-  return DiVisible(origin, light_sample.position, (di_flags & DI_LAST_SCENE) != 0u);
+  const bool last_scene = (di_flags & DI_LAST_SCENE) != 0u;
+  const bool last_place = last_scene || !current.moved;
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, last_scene);
+  return DiVisible(last_place ? previous.origin : current.origin, light_sample.position, last_scene);
 #else
-  return DiVisible(origin, light_sample.position);
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(current.moved ? current.sun_origin : previous.sun_origin, light_sample.direction);
+  return DiVisible(current.moved ? current.origin : previous.origin, light_sample.position);
 #endif
 }
 

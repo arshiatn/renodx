@@ -183,6 +183,13 @@ void main(uint3 id : SV_DispatchThreadID) {
   RAB_LightSample light_sample = RAB_EmptyLightSample();
   light_sample.position = lights[0].xyz;
   light_sample.light = 0u;
+#if defined(PROBE_SUN_RAY)
+  // The sun straight above, its rays' starts the torches'.
+  current.sun_origin = first.xyz;
+  previous.sun_origin = second.xyz;
+  light_sample.direction = float3(0.f, 1.f, 0.f);
+  light_sample.light = SUN_LIGHT;
+#endif
   probe_out[id.x] = RAB_GetTemporalConservativeVisibility(current, previous, light_sample) ? 1.f : 0.f;
 #elif defined(PROBE_MOVED)
   // (a pixel).

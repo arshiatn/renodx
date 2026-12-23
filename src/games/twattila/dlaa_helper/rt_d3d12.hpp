@@ -1528,6 +1528,8 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = DI_LAST_SUN - SUN_SHARE, .BaseShaderRegister = 128,
          .OffsetInDescriptorsFromTableStart = SUN_SHARE},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 181, .OffsetInDescriptorsFromTableStart = DI_LAST_SUN},
+        // The last trace's records (R-2520): t48.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 48, .OffsetInDescriptorsFromTableStart = RECORDS_LAST},
     }};
     // 11 root descriptors x 2 + the table + 40 constants: 63 of the 64 DWORDs. The 11th is ReSTIR PT's constants, or in the
     // lab build NRD_SAMPLER_ARMS (which has no ReSTIR PT) R-1931's sampler constants.
@@ -5026,12 +5028,15 @@ class RtScene12 {
 #if defined(RENODX_RTXDI_DI)
   // Path-Traced Torch Light's histories (between requests, resting in their states; null until its first request and after
   // ExpireHistory), which no ResourceRows row holds (a row would change RecordingLayout and refuse every older state.bin).
-  std::array<SavedResource, 5> DiHistories() const {
+  std::array<SavedResource, 8> DiHistories() const {
     return {{{.name = "di_reservoirs", .resource = di_reservoirs_.Get(), .state = D3D12_RESOURCE_STATE_COMMON},
              {.name = "lights_all", .resource = lights_all_.Get(), .state = D3D12_RESOURCE_STATE_COMMON},
              {.name = "light_surface_previous", .resource = light_surface_previous_.Get(), .state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS},
              {.name = "di_origin_0", .resource = di_origin_[0].Get(), .state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS},
-             {.name = "di_origin_1", .resource = di_origin_[1].Get(), .state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS}}};
+             {.name = "di_origin_1", .resource = di_origin_[1].Get(), .state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS},
+             {.name = "di_last_sun", .resource = di_last_sun_.Get(), .state = D3D12_RESOURCE_STATE_COMMON},
+             {.name = "di_sun_origin_0", .resource = di_sun_origin_[0].Get(), .state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS},
+             {.name = "di_sun_origin_1", .resource = di_sun_origin_[1].Get(), .state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS}}};
   }
 #endif
   // The made ResourceRows of `names`, every NRD denoiser's history and Path-Traced Torch Light's (between requests, resting
@@ -9568,6 +9573,18 @@ class RtScene12 {
   static constexpr uint64_t PLACE_TABLE_BYTES = uint64_t{STATIC_RECORDS} * 8;
   static constexpr UINT CLUSTER_RECORDS = STATIC_RECORDS + SLOTS * dlaa_bridge::RT_CAPTURES;
   static constexpr UINT RECORD_COUNT = CLUSTER_RECORDS + SLOTS * MAX_CLUSTERS;
+#if defined(RENODX_RTXDI_DI)
+  // How the torches' memory reuses the last frame. Its last scene is not kept yet (R-2520): RTX Remix's form without one. With it
+  // HISTORY_F4, for the sun too: its rays read the last trace's records (KeepLastRecords).
+  static constexpr DiHistoryForm DI_FORM = HISTORY_R;
+#if defined(CONTROL_KEEP_LAST_RECORDS)  // tests: the copy alone, read by nothing
+  static constexpr bool KEEP_LAST_RECORDS = true;
+#else
+  static constexpr bool KEEP_LAST_RECORDS = DI_FORM.scene == HistoryScene::LAST_FRAME;
+#endif
+#else
+  static constexpr bool KEEP_LAST_RECORDS = false;
+#endif
   static constexpr UINT STATIC_TRIANGLES = 8u << 20;
   static constexpr UINT NORMAL_POOL = STATIC_TRIANGLES + SLOTS * DYNAMIC_TRIANGLES;
   static constexpr UINT STATIC_UVS = 8u << 20;
@@ -9806,6 +9823,8 @@ class RtScene12 {
     // t32, t33: the torches' whole list and its maps (rt_scene.hlsli lights_all, light_maps; null until a request with torches).
     TORCH_LIST,
     TORCH_MAPS,
+    // t48: the records as the last trace left them (rt_scene.hlsli records_last; null while its scene is not kept).
+    RECORDS_LAST,
     // u113, null: kept free (the ranges below count from it). u114-u118: light_pdf's MIPs 0 to 4 as written.
     UNUSED_U113,
     LIGHT_PDF_WRITTEN,
@@ -9843,7 +9862,7 @@ class RtScene12 {
   static_assert(PT_SMOOTHED - CACHE_KEYS + 10 == 107 && PT_SELECTION - CACHE_KEYS + 10 == 112 && RENDER_MOTION == PT_SELECTION + 1);
   static_assert(SUN_BLUE_NOISE == RENDER_MOTION + 1 && ENVIRONMENT == SUN_BLUE_NOISE + 1);
   static_assert(DI_SUN_ORIGIN - SUN_SHARE + 128 == 129 && SUN_PROBE - SUN_SHARE + 128 == 131 && SUN_SHARE_TINT - SUN_SHARE + 128 == 132);
-  static_assert(TORCH_LIST == LIGHT_PDF + 1 && UNUSED_U113 == TORCH_MAPS + 1 && LIGHT_PDF_WRITTEN - UNUSED_U113 + 113 == 114);
+  static_assert(TORCH_LIST == LIGHT_PDF + 1 && UNUSED_U113 == RECORDS_LAST + 1 && LIGHT_PDF_WRITTEN - UNUSED_U113 + 113 == 114);
   static constexpr UINT LightPdfWritten(UINT mip) {
     return (mip < LIGHT_PDF_LARGE_MIPS) ? (LIGHT_PDF_WRITTEN + mip) : (LIGHT_PDF_WRITTEN_SMALL + mip - LIGHT_PDF_LARGE_MIPS);
   }
@@ -9855,7 +9874,7 @@ class RtScene12 {
                                                                          .Texture2D = {.MipLevels = 1}};
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC BOUNCE_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
-  static constexpr size_t TABLE_RANGES = 17;
+  static constexpr size_t TABLE_RANGES = 18;
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
 #else
@@ -11555,6 +11574,9 @@ class RtScene12 {
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC NO_LISTED_LIGHTS = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                        .Buffer = {.NumElements = 1, .StructureByteStride = sizeof(dlaa_bridge::RtLight)}};
+  static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC RECORDS_VIEW = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+                                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                                   .Buffer = {.NumElements = RECORD_COUNT}};
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC NO_LIGHT_MAPS = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                                     .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                     .Buffer = {.NumElements = 1}};
@@ -11662,6 +11684,7 @@ class RtScene12 {
     }
     device_->CreateShaderResourceView(nullptr, &NO_LISTED_LIGHTS, Descriptor(TORCH_LIST));
     device_->CreateShaderResourceView(nullptr, &NO_LIGHT_MAPS, Descriptor(TORCH_MAPS));
+    device_->CreateShaderResourceView(records_last_.Get(), &RECORDS_VIEW, Descriptor(RECORDS_LAST));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_PAIRING, Descriptor(PAIRING));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_RESERVOIRS, Descriptor(GI_RESERVOIRS));
@@ -13280,6 +13303,29 @@ class RtScene12 {
   }
 
   // The request's commands into the slot's list (closed); false: nothing usable recorded.
+  // The records as the last trace left them into records_last_, before this one writes its own: a ray in the last trace's scene
+  // reads there what kind of thing it met (rt_sun_light.hlsli SunSeenConservative) [NV: RTX Remix keeps the last scene's surfaces
+  // beside it, shaders\rtx\algorithm\visibility.slangh:50-82]. The static ones, the units' and the last trace's clusters'; the other
+  // slots' stay old. A frame that binds that scene (DI_LAST_SCENE) needs this copy of the same trace.
+  void KeepLastRecords(ID3D12GraphicsCommandList* list) {
+    if (!records_last_) {
+      records_last_ = Buffer(uint64_t{RECORD_COUNT} * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+      if (!records_last_) return;
+      device_->CreateShaderResourceView(records_last_.Get(), &RECORDS_VIEW, Descriptor(RECORDS_LAST));
+    }
+    std::array<D3D12_RESOURCE_BARRIER, 2> barriers = {
+        Transition(records_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
+        Transition(records_last_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+    };
+    list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    list->CopyBufferRegion(records_last_.Get(), 0, records_.Get(), 0, uint64_t{CLUSTER_RECORDS} * 16);
+    if (const auto [first, count] = cluster_records_used_; count != 0) {
+      list->CopyBufferRegion(records_last_.Get(), uint64_t{first} * 16, records_.Get(), uint64_t{first} * 16, uint64_t{count} * 16);
+    }
+    for (D3D12_RESOURCE_BARRIER& barrier : barriers) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+    list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+  }
+
   bool Record(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data,
               size_t slot_index, Slot* slot) {
     auto* list = slot->list.Get();
@@ -13469,6 +13515,10 @@ class RtScene12 {
     // whose set is here and that fit this slot's turn: their table for the compact pass, their clusters first in the
     // units' cluster BLAS (records from first_cluster_record), their triangles first in the slot's pools.
     const uint32_t first_cluster_record = CLUSTER_RECORDS + (static_cast<uint32_t>(slot_index) * MAX_CLUSTERS);
+    if constexpr (KEEP_LAST_RECORDS) {
+      KeepLastRecords(list);
+    }
+    cluster_records_used_ = {};
     const uint32_t compact_count = (version >= 16 && clusters_) ? std::min(shared.rt_compact_count, dlaa_bridge::RT_COMPACT_DRAWS) : 0u;
     const uint32_t new_set_count = (version >= 16 && clusters_) ? std::min(shared.rt_new_set_count, dlaa_bridge::RT_NEW_SETS) : 0u;
     std::vector<std::array<uint64_t, 3>> set_copies;  // upload offset, pool offset, bytes
@@ -15114,6 +15164,7 @@ class RtScene12 {
         clusters_built = cluster_count;
         templated_built = templated_clusters;
         units_record = first_cluster_record;
+        cluster_records_used_ = {first_cluster_record, cluster_count};
       }
 #endif
       list->ResourceBarrier(1, &uav_barrier);
@@ -15782,10 +15833,12 @@ class RtScene12 {
     // The sun in the torches' memory (dlaa_bridge.h RT_DI_SUN): what it stands on without a torch too, else none, said once.
     const bool sun_asked = version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0
                            && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0
+                           && (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0  // its shadow stands where no memory has the sun (V)
                            && light_mask_ && light_surface_ && di_light_[1] && sun_share_ && lights_di_pipelines_[0];
     if (version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0 && !sun_asked) {
       SaySunMissing(((shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) == 0)     ? "RT_DI_LIGHTS"
                     : ((shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) == 0) ? "RT_LOCAL_LIGHTS"
+                    : ((shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) == 0)  ? "RT_SUN_SHADOWS"
                     : !light_mask_                                            ? "the light mask"
                     : !light_surface_                                         ? "the light surface"
                     : !di_light_[1]                                           ? "the DI textures"
@@ -15810,6 +15863,12 @@ class RtScene12 {
     const bool tint = tint_ && version >= 19 && (shared.rt_flags & COLOURED) == COLOURED;
     const bool tint_guides = tint && guide_albedo_ && shared.rt_guides != 0;
     if (tint) textures.emplace_back(tint_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+#if defined(RENODX_RTXDI_DI)
+    if (static bool said = false; sun_asked && tint && !sun_share_tint_ && !std::exchange(said, true)) {
+      slow_report_ += std::format("{}[TW ray tracing] The sun in the torches' memory has no texture for its colour (rt_sun_share_tint): no Coloured Shadows with it.",
+                                  slow_report_.empty() ? "" : "\n");
+    }
+#endif
     if (tint_guides) textures.emplace_back(guide_albedo_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     // RT AO's form, rays and range: the request's, or RENODX_TW_TEST_AO_FORM=<every|quarter|half|truth>[,<rays>[,<range m>]]
     // (tests [OURS-12], R-1994 4.4: the harness's, the player's and Nsight's arms; said once): the trace's RT AO on in that
@@ -16535,8 +16594,6 @@ class RtScene12 {
       const uint32_t di_formats = ((di_light_[0]->GetDesc().Format == DXGI_FORMAT_R11G11B10_FLOAT) ? DI_LIGHT_R11G11B10 : 0u)
                                   | ((di_light_[1]->GetDesc().Format == DXGI_FORMAT_R11G11B10_FLOAT) ? DI_LIGHT_R11G11B10 << 1 : 0u);
       const uint32_t di_last_array = (((frame % DI_RESERVOIR_ARRAYS) * 2) + di_array_turn) % DI_RESERVOIR_ARRAYS;
-      // Its last scene is not kept yet (R-2520): RTX Remix's form without one.
-      constexpr DiHistoryForm DI_FORM = HISTORY_R;
       // With the sun one of NVIDIA's sets whole: the best one, whose torches come from the cells, or, while the tiles' lists hold
       // this frame's torches, the one with even tries. Without it the torches' own.
 #if defined(RENODX_REGIR)
@@ -20348,6 +20405,8 @@ class RtScene12 {
   ComPtr<ID3D12Resource> tlas_;
   ComPtr<ID3D12Resource> tlas_scratch_;
   ComPtr<ID3D12Resource> records_;
+  ComPtr<ID3D12Resource> records_last_;               // RECORDS_LAST
+  std::array<uint32_t, 2> cluster_records_used_ = {};  // the last trace's clusters' records: the first, how many
   ComPtr<ID3D12Resource> uvs_;
   ComPtr<ID3D12Resource> normals_;
   ComPtr<ID3D12Resource> position_pool_;  // R-1974: a triangle's three BLAS / CLAS input vertices at 36 x its normal's slot

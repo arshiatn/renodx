@@ -120,8 +120,8 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 //   torch DI, the fog), the others stay in the mode; a change is that feature's mode event (on or off), not a route's.
 // Values proposed by U1 (ours: the design names the meanings, not the numbers); 256 kept for U6p's smoke fallback.
 // - RT_DI_SUN (R-2545): the sun is one more light of the torches' memory. Sent with RT_DI_LIGHTS in both requests of a frame, the
-//   trace's (every surface pixel gets a memory: RT_LOCAL_LIGHTS with the light mask, the light surface and the DI textures, also
-//   by day with no torch, and rt_sun_share) and the DI request's (which runs it); in one of the two alone, or without what it
+//   trace's (every surface pixel gets a memory: RT_SUN_SHADOWS, RT_LOCAL_LIGHTS with the light mask, the light surface and the DI
+//   textures, also by day with no torch, and rt_sun_share) and the DI request's (which runs it); in one of the two alone, or without what it
 //   needs, no sun is in the memory (said once), RT_DI_OK_SUN stays clear and the game keeps its sun shadow. Not with RT_DI_NRD
 //   (NRD's shadow denoiser can not clean a share above 1).
 constexpr uint32_t RT_DI_UNIFIED = 2;
