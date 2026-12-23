@@ -129,8 +129,8 @@ int main() {
   CHECK(action::internal::shared.data != nullptr);
 
   // A draw that hangs in its callback ends the program: another thread holds no lock and can.
-  std::atomic<ULONGLONG> draw_began = 0;
-  std::thread([&draw_began] {
+  static std::atomic<ULONGLONG> draw_began = 0;  // outlives main's return: the thread reads it until the end
+  std::thread([] {
     while (true) {
       Sleep(50);
       if (const ULONGLONG began = draw_began.load(); began != 0 && GetTickCount64() - began > 1000) {
