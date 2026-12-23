@@ -49,15 +49,16 @@ void StoreSun(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
     if (!in_memory || (kept.light == SUN_LIGHT && weight > 0.f)) {
       const SunPixel seen_from = SunPixelAt(int2(pixel), position, grass_shadow_range <= 0.f || position.w <= grass_shadow_range);
       float3 start = surface.sun_origin;
+      float t_min = surface.at_place ? SHADE_RAY_OFFSET : 0.f;
       float3 direction = kept.direction;
       if (!in_memory) {
         // A surface without a memory (no light model, no normal, no HDR state yet) takes its own pick and one exact ray: the
         // game's sun draw lights it too [NV: RTX Remix shaders\rtx\algorithm\integrator_direct.slangh:501-520].
         direction = SunLightPoint(sun[uint2(0, 0)].xyz, float2(Random(uint4(pixel, frame, DIM_SUN_DISK)), Random(uint4(pixel, frame, DIM_SUN_DISK + 1u))));
-        start = PixelSunStart(seen_from.position, seen_from.normal, direction);
+        start = PixelSunStart(int2(pixel), seen_from.position, seen_from.normal, direction, t_min);
       }
       float smoke;
-      const float seen = SunSeen(seen_from, start, direction, colour, smoke);
+      const float seen = SunSeen(seen_from, start, direction, colour, smoke, t_min);
       share = float2(in_memory ? min(seen * weight, 65504.f) : seen, seen);
     }
   }

@@ -39,12 +39,13 @@ SunPixel SunPixelAt(int2 pixel, float4 position, bool near_grass) {
 
 // The solid ray: "if unsure, assume the light is visible"; see-through and cut-out things are left out (cloth is built not
 // opaque). [NV: RTXDI RAB_VisibilityTest.hlsli GetConservativeVisibility]
+// `at_place`: `origin` is the drawn place itself (rt_camera.hlsli DrawnPlace), the ray begins REUSE_RAY_OFFSET from it.
 // `last` (LAST_SCENE_PASS alone): the same ray in the last trace's scene [NV: RTXDI FullSample the same file, :71-77].
 // CONTROL_SUN_SOLID_ALL (tests): cloth and leaves block too. Must fail A-8c.
 #if defined(LAST_SCENE_PASS)
-bool SunSeenConservative(float3 origin, float3 direction, bool last = false) {
+bool SunSeenConservative(float3 origin, float3 direction, bool at_place = false, bool last = false) {
 #else
-bool SunSeenConservative(float3 origin, float3 direction) {
+bool SunSeenConservative(float3 origin, float3 direction, bool at_place = false) {
 #endif
 #if defined(CONTROL_SUN_SOLID_ALL)
   return !Occluded(origin, direction, 1.0e4f, NO_GRASS_SMOKE);
@@ -52,7 +53,7 @@ bool SunSeenConservative(float3 origin, float3 direction) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = at_place ? REUSE_RAY_OFFSET : 0.f;
   ray.TMax = 1.0e4f;
 #if defined(LAST_SCENE_PASS)
   if (last) ray.Origin -= trace_step.xyz;  // that scene stands from its own trace's eye (0: none)
@@ -74,18 +75,18 @@ bool SunSeenConservative(float3 origin, float3 direction) {
 
 // The exact ray of one point of the disk from `start` (PixelSunStart, or the start the memory keeps for the pixel): V (leaves,
 // cloth, grass, smoke) and, with Coloured Shadows, `colour`, the colour the light took on its way (1: none). `smoke`: the
-// smoke's part of V.
-float SunSeen(SunPixel pixel, float3 start, float3 direction, out float3 colour, out float smoke) {
+// smoke's part of V. `t_min`: PixelSunStart's.
+float SunSeen(SunPixel pixel, float3 start, float3 direction, out float3 colour, out float smoke, float t_min = 0.f) {
   colour = 1.f;
   smoke = 1.f;
   sun_tint = 1.f;
-  float seen = SunRay(start, direction, NO_GRASS_SMOKE, ((flags & SHEETS_UNSELFED) != 0u) ? pixel.sheet : NO_SHEET).x;
+  float seen = SunRay(start, direction, NO_GRASS_SMOKE, ((flags & SHEETS_UNSELFED) != 0u) ? pixel.sheet : NO_SHEET, t_min).x;
   colour = sun_tint;
   if (seen > 0.f && pixel.near_grass) {
     RayDesc ray;
     ray.Origin = start;
     ray.Direction = direction;
-    ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * SurfaceOffset(StartDistance(pixel.position)), GRASS_SELF_REACH);
+    ray.TMin = (t_min > 0.f) ? t_min : min(GRASS_SELF_SURFACE_OFFSETS * SurfaceOffset(StartDistance(pixel.position)), GRASS_SELF_REACH);
     ray.TMax = min(GRASS_SHADOW_HEIGHT / max(direction.y, 1.0001413e-3f), GRASS_SHADOW_REACH);
     SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) grass;
     grass.TraceRayInline(scene, scene_ray_flags, GRASS, ray);

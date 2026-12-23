@@ -2720,7 +2720,7 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_start_place.hlsli", "ray.TMax = 2.f * dot(position.xyz - corners[0], normal) / max(dot(to_camera, normal), 1.e-4f);", 1},
                                            {"dlaa_helper\\rt_trace.cs_6_5.hlsl", "StartPast(RayOrigin(start_place, depth_normal,", 1},
                                            {"dlaa_helper\\rt_ao_half.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
-                                           {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "BounceOrigin(StartPlace(position), normal,", 1},
+                                           {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "BounceOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "+ (picture_words.xy + picture_jitter.zw / clip.w) / float2(width, height);", 1},
                                            {"dlaa_helper\\rt_d3d12.hpp", "offsetof(PathConstants, jitter_words), &kept_eyes_.jitter.words, sizeof(kept_eyes_.jitter.words));", 1},
                                            {"dlaa_helper\\rt_lights_pixel.hlsli", "StartPast(RayOrigin(start_place, normal, planar), start_place);", 1},

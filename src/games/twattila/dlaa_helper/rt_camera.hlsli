@@ -273,6 +273,20 @@ float QuarterPixel(float3 position) {
   return QuarterPixel(position, view_projection[1], view_projection[3]);
 }
 
+// The pixel's place, past a hidden shape around it, which is looked for from the camera's side of the surface (PixelRayStart).
+float3 PastHidden(float4 position) {
+  if ((path_flags & PATH_START_PAST) == 0u) return position.xyz;
+  const float3 before = position.xyz + normalize(sun[uint2(1, 0)].xyz - position.xyz) * (2.f * SurfaceOffset(StartDistance(position)));
+  const float3 past = StartPast(before, position);
+  return any(past != before) ? past : position.xyz;
+}
+
+// Whether a pixel's rays start at its place itself: its draw gave the place and its triangle's normal.
+bool DrawnPlace(int2 pixel, float4 start_place) {
+  float3 face;
+  return !OnTracedGround(start_place) && FaceNormal(pixel, face);
+}
+
 // Whether the surface the last trace showed at `place` (w its distance), its rays' start `start`, is gone from there in this
 // trace's picture: a body that moved, what RTX Remix has from its objects (hasStaticObjectMotion, rtxdi_temporal_reuse.comp.slang:93).
 // From its last place its own body blocks its rays now, so they start at this trace's [NV: RTX Remix
@@ -281,8 +295,9 @@ float QuarterPixel(float3 position) {
 // normal, not its length, for a start toward a low sun runs along the surface and a step under half that length already covers it.
 // No nearer than either place is known (DepthPlaceError, along the camera's way). A place off this picture says nothing: still, as
 // Remix's objects without a motion. Asked of the history's own surface: of a pixel's last place instead, every place just uncovered
-// counts as moved (0.8 % of the torches' light lost there under a moving camera).
-bool SurfaceGone(float4 place, float3 start) {
+// counts as moved (0.8 % of the torches' light lost there under a moving camera). `at_place`: its rays start at the place itself (DrawnPlace);
+// a quarter of a pixel then stands for the start's part, the step the bounce's own start has.
+bool SurfaceGone(float4 place, float3 start, bool at_place = false) {
   const float4 clip = ClipOf(place.xyz, view_projection);
   if (!(clip.w > 0.f)) return false;
   const float2 seen = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f + jitter_words.xy + jitter.zw / clip.w;
@@ -296,7 +311,7 @@ bool SurfaceGone(float4 place, float3 start) {
     const float4 now = positions[at];
     if (!(now.w > 0.f)) continue;
     const float3 normal = SurfaceNormal(at, now);  // the depth's, no normal map in it
-    const float stands_off = min(abs(dot(start - place.xyz, normal)), SurfaceOffset(place.w));
+    const float stands_off = at_place ? QuarterPixel(place.xyz) : min(abs(dot(start - place.xyz, normal)), SurfaceOffset(place.w));
     if (abs(dot(now.xyz - place.xyz, normal)) <= max(0.5f * stands_off, abs(dot(error, normal)))) return false;
   }
   return true;
@@ -314,12 +329,7 @@ bool SurfaceGone(float4 place, float3 start) {
 // start on its far side the way to the camera meets the surface itself, and a sail lit from behind went dark (38 % of sea1's).
 // On the traced ground (StartPlace) the start is on its surface already: no offset.
 float3 PixelRayStart(float4 position, float3 offset_direction) {
-  float3 place = position.xyz;
-  if ((path_flags & PATH_START_PAST) != 0u) {
-    const float3 before = place + normalize(sun[uint2(1, 0)].xyz - place) * (2.f * SurfaceOffset(StartDistance(position)));
-    const float3 past = StartPast(before, position);
-    if (any(past != before)) place = past;
-  }
+  const float3 place = PastHidden(position);
   if (OnTracedGround(position)) return place;
   return place + offset_direction * (QuarterPixel(position.xyz) + 2.f * DepthPlaceError(position.w));
 }
@@ -346,7 +356,7 @@ static const float SUN_START_NORMAL_REACH = 60.f;
 //   blades and leaves behind it and the sun comes through them.
 // - vk_lod_clusters' for a rasterised first hit, no depth at all: the raster names the triangle (a visibility buffer), the start is
 //   the camera's ray x that triangle, TMin 1 mm x (1 + distance) (5da505b render_hybridpath_hit.glsl:32-112,
-//   render_pathtrace_raygen.glsl:313-314). The game's raster names none; TEST_SUN_START_TRACED asks a ray for it.
+//   render_pathtrace_raygen.glsl:313-314). The game's raster names none.
 // Those numbers are from recordings whose places were made with the camera's inverse in float32: the whole picture 0.05 to 0.3 m
 // too deep on night1 past 600 m, 0.14 pixel sideways on day1_low. With exact places and the ground as drawn: RTXPT's 0.0433,
 // 136 000 wrongly dark, RTXDI's (1 cm) 0.0430, 820 000: what is left is the 24-bit depth itself, which the draw's own depth ends
@@ -356,53 +366,22 @@ static const float SUN_START_NORMAL_REACH = 60.f;
 // themselves, with it 0.7 % (today 0.2 %). The switch shows no line: the class means move by at most 0.009 there.
 // Known: past 60 m a solid whose drawn place lies more than 0.05 pixel under its triangle shades itself, 6 % at 130 to 250 m
 // (today 2 %), 1.0 % at 250 to 500 m (0.3 %); worst, a flat wall in grazing sun, 41 % (0.7 %).
-// Test arms: TEST_SUN_START_NORMAL_FAR (the normal's step at every distance), TEST_SUN_START_RTXPT, TEST_SUN_START_RTXDI,
-// TEST_SUN_START_KICKSTART; TEST_SUN_START_TRACED: the start of NVIDIA's own tracers, the traced surface, left along its face
-// [NV: RTXPT GBufferHelpers.hlsli:191-194; Falcor MinimalPathTracer.rt.slang:277; NRD-Sample TraceOpaque.cs.hlsl:473, :666].
-// [OURS: how it is found. NVIDIA traces the camera's ray whole or reads the raster's triangle (above); here that ray is asked across
-// the drawn place alone, two steps of SurfaceOffset to each side, blades too.] None met there (1 to 57 % of the lit pixels): the
-// start above. Worked out from the eight views' recorded values, not played: mean distance 0.057 (the start above 0.068), that
-// flat wall 41 -> 0 %. Ground drawn lifted goes wrong with it past 60 m: R-2613's start has to come first.
+// Worked out from the eight views' recorded values, not played: from the traced surface itself, left along its face, 0.057, that flat wall 0 %.
 float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
-  if (OnTracedGround(position)) return PixelRayStart(position, toward);  // the traced ground: no step along the normal, no test arm
-  const float3 side = (dot(normal, toward) >= 0.f) ? normal : -normal;
-#if defined(TEST_SUN_START_RTXDI)
-  return position.xyz + toward * 0.001f;
-#elif defined(TEST_SUN_START_RTXPT)
-  return position.xyz + side * max(1e-4f, 1e-4f * position.w);
-#elif defined(TEST_SUN_START_KICKSTART)
-  const float3 view = normalize(position.xyz - sun[uint2(1, 0)].xyz);
-  return position.xyz + ((dot(normal, toward) >= 0.f) ? (normal - view) : (view - normal))
-                            * (0.00174f - 0.0001547f * position.w + 0.0000996f * position.w * position.w);
-#elif defined(TEST_SUN_START_TRACED)
-  const float3 way = normalize(position.xyz - sun[uint2(1, 0)].xyz);
-  RayDesc shown;
-  shown.Origin = position.xyz - way * (2.f * SurfaceOffset(position.w));
-  shown.Direction = way;
-  shown.TMin = 0.f;
-  shown.TMax = 4.f * SurfaceOffset(position.w);
-  if (all(StartPast(shown.Origin, position) == shown.Origin)) {  // no hidden shape around the place
-    SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) first;
-    first.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE | GRASS, shown);
-    while (first.Proceed()) {
-      if (CANDIDATE_PASSES(first)) first.CommitNonOpaqueTriangleHit();
-    }
-    if (first.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-      const float3 met = shown.Origin + way * first.CommittedRayT();
-      const float3 face = HitNormal(first.CommittedInstanceID() + first.CommittedGeometryIndex(), first.CommittedPrimitiveIndex(), way,
-                                    first.CommittedObjectToWorld3x4());
-      // From the ray's length, not the triangle's corners (position_pool is not bound for the trace), so four times the error.
-      return LeavingOrigin(met, (dot(face, toward) >= 0.f) ? face : -face, 4.f * (length(eye.xyz) + max(abs(met.x), max(abs(met.y), abs(met.z)))));
-    }
+  const float3 start = PixelRayStart(position, toward);
+  if (OnTracedGround(position) || !(position.w < SUN_START_NORMAL_REACH)) return start;  // the traced ground: no step along the normal
+  return start + ((dot(normal, toward) >= 0.f) ? normal : -normal) * QuarterPixel(position.xyz);
+}
+
+// The same with its ray's begin, `t_min`: where the draw gave its place and its triangle's normal the place itself (PlaceReach's comment),
+// elsewhere the start above and 0.
+float3 PixelSunStart(int2 pixel, float4 position, float3 normal, float3 toward, out float t_min) {
+  if (DrawnPlace(pixel, position)) {
+    t_min = SHADE_RAY_OFFSET;
+    return PastHidden(position);
   }
-  const float3 start = PixelRayStart(position, toward);
-  return (position.w < SUN_START_NORMAL_REACH) ? start + side * QuarterPixel(position.xyz) : start;
-#elif defined(TEST_SUN_START_NORMAL_FAR)
-  return PixelRayStart(position, toward) + side * QuarterPixel(position.xyz);
-#else
-  const float3 start = PixelRayStart(position, toward);
-  return (position.w < SUN_START_NORMAL_REACH) ? start + side * QuarterPixel(position.xyz) : start;
-#endif
+  t_min = 0.f;
+  return PixelSunStart(position, normal, toward);
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_CAMERA_HLSLI_

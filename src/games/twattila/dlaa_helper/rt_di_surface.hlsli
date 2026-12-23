@@ -170,15 +170,16 @@ float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_po
 #error "LAST_SCENE_PASS needs DI_CONSERVATIVE: a leaf's alpha test would read a record through a hit in the last trace's scene"
 #endif
 
-// Whether a ray from `origin` reaches `light_point` (it ends at VisibilityReach, as rt_lights' rays); `last`: in the
+// Whether a ray from `origin` reaches `light_point` (it ends at VisibilityReach, as rt_lights' rays); `at_place`: `origin` is the
+// drawn place itself (rt_camera.hlsli DrawnPlace), so it begins as far along the ray as RTXDI's; `last`: in the
 // last trace's scene, the same ray (LAST_SCENE_PASS alone) [NV: RTX Remix's two branches,
 // shaders\rtx\algorithm\visibility.slangh:390-405].
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility's ray, traced as rt_lights'
 // LightRayReaches.
 #if defined(LAST_SCENE_PASS)
-bool DiVisible(float3 origin, float3 light_point, bool last = false) {
+bool DiVisible(float3 origin, float3 light_point, bool at_place = false, bool last = false) {
 #else
-bool DiVisible(float3 origin, float3 light_point) {
+bool DiVisible(float3 origin, float3 light_point, bool at_place = false) {
 #endif
   const float3 to_light = light_point - origin;
   const float light_distance = length(to_light);
@@ -198,8 +199,8 @@ bool DiVisible(float3 origin, float3 light_point) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = to_light / light_distance;
-  ray.TMin = 0.f;  // ours: the origin is already off the surface (rt_di_initial's stored origin, B1)
-  ray.TMax = VisibilityReach(light_distance, REUSE_RAY_OFFSET);
+  ray.TMin = at_place ? REUSE_RAY_OFFSET : 0.f;  // 0: the origin is already off the surface (rt_di_initial's stored origin, B1)
+  ray.TMax = at_place ? PlaceReach(light_distance, REUSE_RAY_OFFSET) : VisibilityReach(light_distance, REUSE_RAY_OFFSET);
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
 #if defined(LAST_SCENE_PASS)
   if (last) {
@@ -214,7 +215,8 @@ bool DiVisible(float3 origin, float3 light_point) {
   query.Proceed();
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 #else
-  return !OCCLUDED_KIND_A(origin, to_light / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
+  return !OCCLUDED_KIND_A_FROM(origin, to_light / light_distance, at_place ? SHADE_RAY_OFFSET : 0.f,
+                               at_place ? PlaceReach(light_distance, SHADE_RAY_OFFSET) : VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
 #endif
 }
 

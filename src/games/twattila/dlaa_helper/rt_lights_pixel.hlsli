@@ -40,6 +40,7 @@
   float3 normal = 0.f;
   bool planar = false;
   float3 light_origin = 0.f;
+  bool at_place = false;  // light_origin is the drawn place itself
   float4 start_place = position;
   uint4 reached = 0u;
   if (surface) {
@@ -47,7 +48,12 @@
     normal = SurfaceNormal(int2(id.xy), position);
     planar = Planar(int2(id.xy), position, normal);
     start_place = StartPlace(position);
-    light_origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
+    at_place = DrawnPlace(int2(id.xy), start_place);
+    if (at_place) {
+      light_origin = PastHidden(start_place);
+    } else {
+      light_origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
+    }
     [loop]
     for (uint light = 0u; light < count; ++light) {
       const float3 to_light = lights[light].xyz - light_origin;
@@ -137,10 +143,12 @@
       float3 di_start = light_origin;
       if (OnTracedGround(start_place)) di_start += normal * (length(light_origin - position.xyz) * (1.f / 1024.f));  // rt_di_initial.hlsl's
       const float3 di_offset = f16tof32(f32tof16(di_start - position.xyz));
-      di_origin[DiParity()][id.xy] = float4(di_offset, 0.f);
+      di_origin[DiParity()][id.xy] = float4(di_offset, at_place ? 1.f : 0.f);
+      di_surface.at_place = at_place;
       di_surface.origin = position.xyz + di_offset;
       if ((di_flags & DI_SUN) != 0u) {
-        float3 sun_start = PixelSunStart(start_place, normal, sun[uint2(0, 0)].xyz);
+        float sun_t_min;
+        float3 sun_start = PixelSunStart(int2(id.xy), start_place, normal, sun[uint2(0, 0)].xyz, sun_t_min);
         if (OnTracedGround(start_place)) sun_start += normal * (length(sun_start - position.xyz) * (1.f / 1024.f));  // rt_di_initial.hlsl's
         const float3 sun_offset = f16tof32(f32tof16(sun_start - position.xyz));
         di_sun_origin[DiParity()][id.xy] = float4(sun_offset, 0.f);
@@ -233,7 +241,7 @@
       word = 0xFFFFFFFFu;
       [loop]
       for (uint slot = 0u; slot < size; ++slot) {
-        if (((bounce_slots >> slot) & 1u) != 0u && !LightRayReaches(ListLight(slot), light_origin, soft, id.xy, ListLight(slot) * 16u)) {
+        if (((bounce_slots >> slot) & 1u) != 0u && !LightRayReaches(ListLight(slot), light_origin, soft, id.xy, ListLight(slot) * 16u, at_place)) {
           word &= ~(1u << slot);
         }
       }
@@ -372,7 +380,7 @@
     [loop]
     for (uint ray = 0u; ray < rays; ++ray) {
       const float3 from = light_origin + ((rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f);
-      if (LightRayReaches(light, from, soft, id.xy, light * 16u + ray * 2u)) ++reached_rays;
+      if (LightRayReaches(light, from, soft, id.xy, light * 16u + ray * 2u, at_place)) ++reached_rays;
     }
     // A threshold for each light; one ray: none decides (no hash spent).
     if ((float)reached_rays <= ((white_noise && rays > 1u) ? Random(uint4(id.xy, frame, DIM_LIGHT_THRESHOLD + light)) : threshold) * (float)rays) {

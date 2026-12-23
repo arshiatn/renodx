@@ -68,7 +68,7 @@ static const uint SHEETS_MET = 1u << 25;
 // nothing past that can shade the start), at most GRASS_SHADOW_REACH along them (a sun near the horizon), and only past
 // the pixel's own blade: GRASS_SELF_SURFACE_OFFSETS of SurfaceOffset, at most GRASS_SELF_REACH. The swaying copy lies
 // exactly under its blades' pixels, whose jittered depth put a ray's start before or behind the blade from frame to
-// frame.
+// frame. From the drawn place itself (rt_camera.hlsli DrawnPlace) they begin where the sun's own ray does.
 static const float GRASS_SHADOW_HEIGHT = 2.5f;  // metres
 static const float GRASS_SHADOW_REACH = 40.f;   // metres
 static const float GRASS_SELF_SURFACE_OFFSETS = 4.f;
@@ -133,11 +133,11 @@ float NearestBlocker(float3 origin, float3 direction, uint instances, float t_mi
   sun_sheet_near = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT && query.CommittedRayT() < SHEET_SELF_REACH                 \
                    && ((records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16)                           \
                        & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
-float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
+float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet, float t_min = 0.f) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = t_min;
   ray.TMax = 1.0e4f;
   const bool nearest = sun_cone != 0.f && (flags & RECONSTRUCTED) == 0u;
   sun_sheet_near = false;
