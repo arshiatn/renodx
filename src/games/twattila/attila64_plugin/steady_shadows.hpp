@@ -55,9 +55,12 @@
 // edge of its bounding ball to the ground. A caster is drawn only into the maps whose piece of the view the ball reaches
 // when it is drawn out by that length. A point that lies under the ground writes 0.1 m over the longest so far, and the
 // outermost points come last: a big part whose middle lies deep in the ground lost its shadow in every map but its own.
-// [OURS OP-226: a point under the ground is skipped; reason: no published form has such a length, Donut tests each caster's
-// box against each map's (DrawStrategy.cpp:80, 105; View.cpp:82), and the game's saves draws]. The length is the longest of
-// the other points; with none left it stays 0, for which the game makes Donut's test itself.
+// [OURS OP-226: a point under the ground is skipped; reason: the loop and its points are the game's, only the rule is
+// published: the DigitalRune engine (BSD) takes the largest of its samples behind a caster as its shadow's length, and the
+// safe test where it finds none (OcclusionCulling.fx PSQueryShadowCaster)]. NVIDIA's Donut has no length and tests each
+// caster's box against each map's (DrawStrategy.cpp:80, 105; View.cpp:82); the game's length saves draws. Nothing is lost:
+// the ground stops the light at such a point, so no shadow lies beyond it, and what lies before it is in the ball. The
+// length is the longest of the other points; with none left it stays 0, for which the game makes Donut's test itself.
 namespace twattila::attila64_plugin::steady_shadows {
 
 inline constexpr size_t MAP_LIMIT = 4;
