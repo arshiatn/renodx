@@ -156,6 +156,7 @@ struct Passes {
   PassBuffer arguments;
   PassBuffer keys;
   PassBuffer moves;
+  uint32_t keys_frame = 0;  // the plugin's frame whose table `keys` and `moves` hold (UploadKeys)
   PassBuffer block_draws;
   PassBuffer draws;
   PassBuffer triangle_groups;
@@ -286,6 +287,22 @@ constexpr std::array<PastStep, 21> PAST_STEPS = {{
 
 }  // namespace internal
 
+// The plugin's table on the card, once a frame: for its first look-up or its first card (object_motion.hpp
+// MotionKind::SPRITE), whichever comes first.
+inline HRESULT UploadKeys(ID3D11Device* device, ID3D11DeviceContext* native, const KeyTable& table, Passes* passes) {
+  if (table.keys.empty() || passes->keys_frame == table.frame) return S_OK;
+  for (const HRESULT result :
+       {ReservePassBuffer(device, native, DXGI_FORMAT_UNKNOWN, sizeof(attila64_plugin::SoldierKeySlot), static_cast<UINT>(table.keys.size()),
+                          &passes->keys),
+        ReservePassBuffer(device, native, DXGI_FORMAT_R32G32B32A32_FLOAT, 16, static_cast<UINT>(table.moves.size()), &passes->moves)}) {
+    if (FAILED(result)) return result;
+  }
+  WritePassBuffer(native, table.keys, 0, passes->keys);
+  WritePassBuffer(native, table.moves, 0, passes->moves);
+  passes->keys_frame = table.frame;
+  return S_OK;
+}
+
 // The last frame of every soldier drawn since the frame's last look-up (a part of the frame: soldier_past.hlsli
 // soldier_first_block). It changes the compute bindings (ComputeState). Failed: their motion is not known, nor next frame's by
 // them.
@@ -319,8 +336,7 @@ inline HRESULT LookUp(ID3D11Device* device, ID3D11DeviceContext* native, const F
         reserve(TEXELS, 16, most * PLACE_ENTRIES, &passes->entries), reserve(TEXELS, 16, most, &passes->numbers),
         reserve(WORDS, 4, NUMBER_CELLS, &passes->number_cells),
         reserve(WORDS, 4, ARGUMENT_WORDS, &passes->arguments, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS),
-        reserve(DXGI_FORMAT_UNKNOWN, sizeof(attila64_plugin::SoldierKeySlot), static_cast<UINT>(table.keys.size()), &passes->keys),
-        reserve(DXGI_FORMAT_R32G32B32A32_FLOAT, 16, static_cast<UINT>(table.moves.size()), &passes->moves)}) {
+        UploadKeys(device, native, table, passes)}) {
     if (FAILED(result)) {
       side.frame = UINT64_MAX;
       return result;
@@ -337,10 +353,6 @@ inline HRESULT LookUp(ID3D11Device* device, ID3D11DeviceContext* native, const F
     }
   }
   WritePassBuffer<Texel>(native, texels, first_block, side.blocks);
-  if (first_block == 0) {
-    WritePassBuffer(native, table.keys, 0, passes->keys);
-    WritePassBuffer(native, table.moves, 0, passes->moves);
-  }
 
   constexpr std::array<UINT, 4> ZERO = {};
   constexpr std::array<UINT, 4> NOBODY = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};

@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <climits>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -753,6 +754,18 @@ struct MotionCensus {
   uint32_t equal_redraws = 0;  // drawn again after a game draw that tests EQUAL (its redraw's bias cannot pass that test)
   uint32_t refused = 0;        // a row without a motion version whose pixel shader could not be patched; with the word, any not in the draw
   uint32_t kept_wrong = 0;     // slots kept known (kept_views, kept_buffers) that held something else: 0, or the motion is wrong
+  // The far soldiers' cards (MotionKind::SPRITE) by the places in their own corners: drawn, of them named by the plugin's table, known
+  // (drawn last frame too), and in draws whose corners could not be read.
+  uint32_t cards = 0;
+  uint32_t cards_named = 0;
+  uint32_t cards_known = 0;
+  uint32_t cards_unread = 0;
+  bool cards_cut = false;    // a camera cut: the draw used none of the movements
+  uint32_t cards_asked = 0;  // with the main view's camera, the ones left to the game too
+  uint32_t cards_fallen = 0;
+  uint32_t cards_fallen_named = 0;
+  float cards_farthest = 0.f;  // the longest movement of a known one, metres
+  std::string cards_unnamed;   // the first ones' places, their bits
   // The previous moving draw's (compared only).
   uint64_t sequence = 0;
   ID3D11VertexShader* vertex_shader = nullptr;
@@ -799,6 +812,9 @@ struct PixelShaders {
   };
   std::unordered_map<uint64_t, SoldierLayout> soldier_layouts;
   std::vector<std::shared_ptr<const soldier_motion::InputLayout>> said_layouts;  // every different one
+  // Where a vertex of slot 0 has its place and its POSITION1 (none: UINT_MAX), of the layouts whose POSITION0 is four whole floats there (a
+  // card's corner; the trace's count).
+  std::unordered_map<uint64_t, std::array<UINT, 2>> card_layouts;
   // Raised by every write, inside the lock: a lookup made under the lock at this value still holds (InDrawLookup).
   std::atomic_uint64_t generation = 0;
 };
@@ -1428,7 +1444,11 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   state.frame = view.frame;
   const uint64_t frame = view.frame;
   constexpr bool INDEXED = std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>;
+  constexpr uint32_t CARD_INDICES = 6;
   const auto& arguments = command.arguments;
+  if constexpr (INDEXED) {
+    census.cards_asked += (traced && shader.kind == MotionKind::SPRITE ? arguments.index_count / CARD_INDICES : 0u);
+  }
   UINT vertex_count = 0;
   UINT first_vertex = 0;
   if constexpr (INDEXED) {
@@ -1493,6 +1513,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     return false;
   };
   if (in_draw && !objects.draw_shaders[index]) return not_in_draw();
+  // A card's soldier is known by his number alone: until the plugin hands its table over (ROW_SOLDIER_ID) the draw stays the game's.
+  if (shader.kind == MotionKind::SPRITE && (!objects.soldiers.passes || objects.soldiers.key_frame == 0)) return false;
   const bool tabled = (shader.kind == MotionKind::UNIT || shader.kind == MotionKind::RIGID || shader.kind == MotionKind::DEFORMED);
   // With the word the redraw is never asked for (not_in_draw), nor drawn.
   if (!in_draw && has_word) {
@@ -2057,6 +2079,124 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     draw_range = {objects.deformed_position_count, vertex_count, first_vertex, 0};
     objects.deformed_position_count += vertex_count;
   }
+  if (shader.kind == MotionKind::SPRITE) {
+    // motion_draw_imposter.hlsli's motion_draw: the plugin's table, if this frame has one.
+    const soldier_motion::KeyTable table = {.keys = soldiers.keys, .moves = soldiers.moves, .frame = soldiers.key_frame};
+    if (const HRESULT result = soldier_motion::UploadKeys(device, native, table, &*soldiers.passes); FAILED(result)) {
+      SayFallback(Fallback::SOLDIER_PASSES, "no memory for the soldiers' table, no motion of its own for the far ones", result);
+    } else {
+      draw_range = {static_cast<uint32_t>(table.keys.size()), table.frame, static_cast<uint32_t>(table.moves.size()), 0};
+    }
+    if constexpr (INDEXED) {
+      if (traced) {
+        // How many of the draw's cards the table names, looked up as the shader does and in the buffers it reads: whether the place in a card's
+        // corners is the game's record's to the bit shows here alone. The GPU is waited for, in a traced frame only.
+        const uint32_t cards = arguments.index_count / CARD_INDICES;
+        ComPtr<ID3D11Buffer> corner_indices;
+        DXGI_FORMAT corner_index_format = DXGI_FORMAT_UNKNOWN;
+        UINT corner_index_offset = 0;
+        native->IAGetIndexBuffer(corner_indices.GetAddressOf(), &corner_index_format, &corner_index_offset);
+        ComPtr<ID3D11Buffer> corners;
+        UINT corner_stride = 0;
+        UINT corner_offset = 0;
+        native->IAGetVertexBuffers(0, 1, corners.GetAddressOf(), &corner_stride, &corner_offset);
+        ComPtr<ID3D11InputLayout> layout;
+        native->IAGetInputLayout(layout.GetAddressOf());
+        const auto read = [&](ID3D11Buffer* buffer, uint64_t first_byte, uint64_t bytes) {
+          std::vector<uint8_t> data;
+          D3D11_BUFFER_DESC desc = {};
+          buffer->GetDesc(&desc);
+          if (bytes == 0 || first_byte + bytes > desc.ByteWidth) return data;
+          desc = {.ByteWidth = static_cast<UINT>(bytes), .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+          ComPtr<ID3D11Buffer> staging;
+          if (FAILED(device->CreateBuffer(&desc, nullptr, staging.GetAddressOf()))) return data;
+          const D3D11_BOX box = {.left = static_cast<UINT>(first_byte), .top = 0, .front = 0, .right = static_cast<UINT>(first_byte + bytes), .bottom = 1, .back = 1};
+          native->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, buffer, 0, &box);
+          D3D11_MAPPED_SUBRESOURCE mapped = {};
+          if (FAILED(native->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return data;
+          const auto* const first = static_cast<const uint8_t*>(mapped.pData);
+          data.assign(first, first + bytes);
+          native->Unmap(staging.Get(), 0);
+          return data;
+        };
+        std::vector<uint8_t> index_bytes;
+        if (corner_indices && corner_index_format == DXGI_FORMAT_R16_UINT) {
+          index_bytes = read(corner_indices.Get(), corner_index_offset + (uint64_t{arguments.first_index} * sizeof(uint16_t)),
+                             uint64_t{cards} * CARD_INDICES * sizeof(uint16_t));
+        }
+        // Each card's first corner.
+        std::vector<int64_t> first_corners(index_bytes.size() / (CARD_INDICES * sizeof(uint16_t)));
+        for (size_t card = 0; card < first_corners.size(); ++card) {
+          uint16_t corner = 0;
+          std::memcpy(&corner, &index_bytes[card * CARD_INDICES * sizeof(uint16_t)], sizeof(corner));
+          first_corners[card] = int64_t{corner} + arguments.vertex_offset;
+        }
+        std::optional<std::array<UINT, 2>> offsets;
+        {
+          const std::shared_lock pixel_lock(pixel_shaders.mutex);
+          if (const auto known = pixel_shaders.card_layouts.find(reinterpret_cast<uint64_t>(layout.Get())); known != pixel_shaders.card_layouts.end()) {
+            offsets = known->second;
+          }
+        }
+        std::vector<uint8_t> corner_bytes;
+        int64_t lowest = 0;
+        if (!first_corners.empty() && corners && offsets) {
+          const auto [least, most] = std::ranges::minmax(first_corners);
+          lowest = least;
+          if (lowest >= 0) {
+            corner_bytes = read(corners.Get(), corner_offset + (static_cast<uint64_t>(lowest) * corner_stride),
+                                static_cast<uint64_t>(most - lowest + 1) * corner_stride);
+          }
+        }
+        census.cards += cards;
+        census.cards_cut = view.camera_cut;
+        census.cards_unread += (corner_bytes.empty() ? cards : 0u);
+        std::vector<attila64_plugin::SoldierKeySlot> keys;
+        std::vector<std::array<float, 4>> moves;
+        if (draw_range[0] != 0) {
+          const auto key_bytes = read(soldiers.passes->keys.buffer.Get(), 0, table.keys.size_bytes());
+          const auto move_bytes = read(soldiers.passes->moves.buffer.Get(), 0, table.moves.size_bytes());
+          if (key_bytes.empty() || move_bytes.empty()) {
+            census.cards_unread += (corner_bytes.empty() ? 0u : cards);
+            corner_bytes.clear();
+          } else {
+            keys.resize(table.keys.size());
+            std::memcpy(keys.data(), key_bytes.data(), key_bytes.size());
+            moves.resize(table.moves.size());
+            std::memcpy(moves.data(), move_bytes.data(), move_bytes.size());
+          }
+        }
+        if (!corner_bytes.empty()) {
+          constexpr size_t HALF_BYTES = 2;
+          constexpr size_t UNNAMED_SAID = 480;  // characters: about sixteen places
+          for (const int64_t corner : first_corners) {
+            const uint8_t* const vertex = &corner_bytes[static_cast<size_t>(corner - lowest) * corner_stride];
+            std::array<uint32_t, 3> place = {};
+            std::memcpy(place.data(), vertex + (*offsets)[0], sizeof(place));
+            uint16_t lies = 0;  // POSITION1's w: the game's shader lays him down below 0 (-0 is none)
+            if ((*offsets)[1] != UINT_MAX) {
+              std::memcpy(&lies, vertex + (*offsets)[1] + (3 * HALF_BYTES), sizeof(lies));
+            }
+            const bool fallen = lies > 0x8000u;
+            std::array<uint32_t, 12> words = {attila64_plugin::SoldierKeyWord(place[0]), attila64_plugin::SoldierKeyWord(place[2]), attila64_plugin::SOLDIER_SPRITE_WORD};
+            const uint32_t who = (keys.empty() ? 0u
+                                               : attila64_plugin::SoldierFind(keys.data(), static_cast<uint32_t>(keys.size()), table.frame, attila64_plugin::SoldierKeyOf(words.data()))
+                                                     & ((1u << attila64_plugin::SOLDIER_INDEX_BITS) - 1u));
+            census.cards_named += (who != 0 ? 1u : 0u);
+            census.cards_fallen += (fallen ? 1u : 0u);
+            census.cards_fallen_named += (fallen && who != 0 ? 1u : 0u);
+            if (who != 0 && who <= moves.size() && moves[who - 1][3] != 0.f) {
+              const auto& move = moves[who - 1];
+              ++census.cards_known;
+              census.cards_farthest = std::max(census.cards_farthest, std::hypot(move[0], move[1], move[2]));
+            } else if (who == 0 && census.cards_unnamed.size() < UNNAMED_SAID) {
+              census.cards_unnamed += std::format(" {:08x} {:08x} {:08x}{}", place[0], place[1], place[2], (fallen ? " fallen," : ","));
+            }
+          }
+        }
+      }
+    }
+  }
   // The main view's whole camera constants, kept for the next frame at the frame's first moving draw.
   if (has_word && objects.camera_frame != frame) {
     objects.previous_camera = objects.camera_frame + 1 == frame && !view.camera_cut;
@@ -2381,7 +2521,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   ID3D11BlendState* const game_blend = GameBinding(bound_blend.Get(), kept.our_blend, kept.blend);
   const UINT first_view = (shader.kind == MotionKind::HISTORY ? HISTORY_SRV_SLOT - DEFORMED_SRV_SLOT
                                                               : (by_place ? PAST_SRV_SLOT - DEFORMED_SRV_SLOT : 0u));
-  const UINT view_count = (shader.kind == MotionKind::HISTORY ? HISTORY_SLOTS : (by_place ? 3u : (tabled && !numbered ? 7u : 0u)));
+  const UINT view_count = (shader.kind == MotionKind::HISTORY ? HISTORY_SLOTS : (by_place ? 3u : (shader.kind == MotionKind::SPRITE ? 2u : (tabled && !numbered ? 7u : 0u))));
   const bool camera_known = (known_buffers & (1u << CAMERA_SLOT)) != 0;
   ComPtr<ID3D11Buffer> got_vs_camera;
   if (has_word && !camera_known) {
@@ -2859,6 +2999,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   if (shader.kind == MotionKind::HISTORY) {
     std::ranges::copy(history_views, motion_views.begin() + first_view);
   }
+  if (shader.kind == MotionKind::SPRITE) {
+    motion_views[0] = soldiers.passes->keys.srv.Get();
+    motion_views[1] = soldiers.passes->moves.srv.Get();
+  }
   const bool set_views = captures || !std::ranges::equal(std::span(bound_views).subspan(first_view, view_count), std::span(motion_views).subspan(first_view, view_count));
   if (set_views) {
     native->VSSetShaderResources(DEFORMED_SRV_SLOT + first_view, view_count, motion_views.data() + first_view);
@@ -3272,6 +3416,8 @@ inline void OnInitInputLayout(reshade::api::device* device, reshade::api::pipeli
     if (subobject.type != reshade::api::pipeline_subobject_type::input_layout) continue;
     std::array<UINT, 3> offsets = {};
     uint32_t found = 0;
+    std::optional<UINT> card_place;
+    UINT card_frame = UINT_MAX;
     std::array<UINT, D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT> next_offsets = {};  // D3D11_APPEND_ALIGNED_ELEMENT's
     soldier_motion::InputLayout said;
     for (const auto& element : std::span(static_cast<const reshade::api::input_element*>(subobject.data), subobject.count)) {
@@ -3289,12 +3435,22 @@ inline void OnInitInputLayout(reshade::api::device* device, reshade::api::pipeli
       std::ranges::transform(kept.name, kept.name.begin(), [](char letter) { return (letter >= 'a' && letter <= 'z' ? static_cast<char>(letter - 0x20) : letter); });
       if (element.buffer_binding != 0) continue;
       if (element.semantic == nullptr || _stricmp(element.semantic, "POSITION") != 0 || element.semantic_index >= offsets.size()) continue;
+      if (element.semantic_index == 0 && element.format == reshade::api::format::r32g32b32a32_float) {
+        card_place = offset;
+      } else if (element.semantic_index == 1 && element.format == reshade::api::format::r16g16b16a16_float) {
+        card_frame = offset;
+      }
       const auto format = (element.semantic_index == 0 ? reshade::api::format::r16g16b16a16_float : reshade::api::format::b8g8r8a8_unorm);
       if (element.format != format || element.instance_step_rate != 0) continue;
       offsets[element.semantic_index] = offset;
       found |= 1u << element.semantic_index;
     }
     const std::unique_lock lock(pixel_shaders.mutex);
+    if (card_place) {
+      pixel_shaders.card_layouts.insert_or_assign(pipeline.handle, std::array{*card_place, card_frame});
+    } else {
+      pixel_shaders.card_layouts.erase(pipeline.handle);
+    }
     if (found == 0b111u) {
       auto same = std::ranges::find_if(pixel_shaders.said_layouts, [&said](const auto& known) { return known->elements == said.elements; });
       if (same == pixel_shaders.said_layouts.end()) {
@@ -3618,6 +3774,18 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
           "above the most {}, their record gone to another {}, walks cut short {} (both of a few frames back)",
           past.count, past.draws.size(), past.capacity, past.draw_capacity, (past.previous ? past.sides[past.index ^ 1].records : 0u),
           past.time_step, past.no_room, past.not_tracked, past.lost, past.cut));
+    }
+    if (census.cards_asked != 0) {
+      frame_trace::Mark(std::format("object motion cards: {} drawn, {} named, {} known ({} in draws not read)", census.cards, census.cards_named,
+                                    census.cards_known, census.cards_unread));
+      const auto& soldiers = objects.soldiers;
+      frame_trace::Mark(std::format(
+          "object motion cards, more: {} asked for ({} left to the game); fallen {}, {} of them named; the farthest movement {:.3f} m; the plugin's frame {} "
+          "(0: never a table), {} slots, {} movements; {}; not named (x, y, z as bits):{}",
+          census.cards_asked, census.cards_asked - census.cards, census.cards_fallen, census.cards_fallen_named, census.cards_farthest, soldiers.key_frame,
+          soldiers.keys.size(), soldiers.moves.size(),
+          (census.cards_cut ? "a camera cut, none used" : "no camera cut"),
+          (census.cards_unnamed.empty() ? " none" : census.cards_unnamed)));
     }
     state.census = {};
   }
@@ -3953,6 +4121,7 @@ inline void Uninstall() {
     internal::pixel_shaders.soldier_codes.clear();
     internal::pixel_shaders.soldier_layouts.clear();
     internal::pixel_shaders.said_layouts.clear();
+    internal::pixel_shaders.card_layouts.clear();
     internal::pixel_shaders.generation.fetch_add(1, std::memory_order_release);
   }
   const std::unique_lock lock(internal::state.mutex);

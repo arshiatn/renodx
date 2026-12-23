@@ -1598,7 +1598,7 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
 // object's past by its place (motion_past.hlsli).
 using twattila::anti_aliasing::MotionKind;
 constexpr auto MOTION_SHADERS = WithTwins<8, &twattila::anti_aliasing::MotionShader::hash>(
-    std::array<twattila::anti_aliasing::MotionShader, 33>{{
+    std::array<twattila::anti_aliasing::MotionShader, 35>{{
     {.hash = 0xF3741248, .motion_shader = __motion_grass00_past, .draw_shader = __motion_draw_grass00_past},
     {.hash = 0x01FA9CDE, .motion_shader = __motion_grass01_past, .draw_shader = __motion_draw_grass01_past},
     {.hash = 0x46C616F0, .motion_shader = __motion_leaf_sm3_past, .draw_shader = __motion_draw_leaf_sm3_past},
@@ -1615,6 +1615,8 @@ constexpr auto MOTION_SHADERS = WithTwins<8, &twattila::anti_aliasing::MotionSha
     {.hash = 0x372628AB, .motion_shader = __motion_unit_4_bones_sm41_past, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point_4_bones, .draw_shader = __motion_draw_unit_4_bones_sm41_past},
     {.hash = 0xEA1AEB0E, .motion_shader = __motion_unit_dismember_sm41_past, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point, .draw_shader = __motion_draw_unit_dismember_sm41_past},
     {.hash = 0x31B66A15, .motion_shader = __motion_unit_4_bones_dismember_sm41_past, .kind = MotionKind::UNIT, .record_shader = __motion_unit_point_4_bones, .draw_shader = __motion_draw_unit_4_bones_dismember_sm41_past},
+    {.hash = 0x1B9E7692, .kind = MotionKind::SPRITE, .draw_shader = __motion_draw_imposter_sm3_past},
+    {.hash = 0xE42AE09F, .kind = MotionKind::SPRITE, .draw_shader = __motion_draw_imposter_sm41_past},
     {.hash = 0x347F3DD9,
      .motion_shader = __motion_rigid_sm3_past,
      .kind = MotionKind::RIGID,
