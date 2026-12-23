@@ -368,6 +368,23 @@ class HitTextures {
 #endif
     return used;
   }
+  // What a bake reads of `id` in a list this class has recorded into (Record): the texture as it is in that list, with all of its
+  // mips and nothing of it on its way; null: not yet. Asked again in the list that dispatches the bake: the memory of an older
+  // texture is another's once the fence has passed (Retire), which a ComPtr does not stop.
+  struct WholeTexture {
+    ID3D12Resource* resource = nullptr;
+    DXGI_FORMAT view = DXGI_FORMAT_UNKNOWN;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t version = 0;
+  };
+  [[nodiscard]] WholeTexture Whole(uint32_t id) const {
+    if (id < hit_textures::FIRST_ID || id >= textures_.size()) return {};
+    const Texture& texture = textures_[id];
+    if (!texture.now.resource || texture.now.first != 0 || texture.load.resource || texture.awaited) return {};
+    return {.resource = texture.now.resource.Get(), .view = texture.view, .width = texture.width, .height = texture.height, .version = texture.version};
+  }
+
   // What is really taken on the card: the heaps whole, so also the room in them that no texture has now.
   [[nodiscard]] uint64_t HeldBytes() const { return fixed_bytes_ + other_bytes_ + heaps_bytes_; }
   [[nodiscard]] uint64_t BudgetBytes() const { return budget_; }
@@ -579,6 +596,7 @@ class HitTextures {
   };
   struct Probe {
     uint32_t kind = 0;
+    bool decoded = false;  // of route (b)
     uint64_t value = 0;
     ComPtr<ID3D12Resource> buffer;
     std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, hit_textures::PROBE_MIPS> places = {};
@@ -847,10 +865,7 @@ class HitTextures {
     wants_.clear();
     for (Readback& readback : readbacks_) readback.count = 0;  // its samples are of the ids before
     for (Pool& pool : pools_) pool.waiting.reset();
-    probes_wanted_.clear();
-    for (Probe& probe : probes_) retired_.push_back({.resource = std::move(probe.buffer), .value = probe.value});  // a list may still write it
-    probes_.clear();
-    probe_done_ = probe_passed_ = 0;
+    ForgetProbes();
     forgotten_.clear();
     rows_reset_ = true;
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
@@ -859,6 +874,14 @@ class HitTextures {
     }
 #endif
     block_->to_addon.session = ++session_;
+  }
+
+  // No probe has an answer: of ids that are gone, or of another route's pages (RGBA8 and R8 are probed on both).
+  void ForgetProbes() {
+    probes_wanted_.clear();
+    for (Probe& probe : probes_) retired_.push_back({.resource = std::move(probe.buffer), .value = probe.value});  // a list may still write it
+    probes_.clear();
+    probe_done_ = probe_passed_ = 0;
   }
 
   // The places of what no list can read any more go back to their heaps; empty heaps, and memory that was no place, to the
@@ -945,6 +968,7 @@ class HitTextures {
       return false;
     }
     pages_serial_ = opened->serial;
+    ForgetProbes();
     for (uint32_t kind = 0; kind < hit_textures::PAGE_KINDS; ++kind) {
       if (pages_[kind]) {
         retired_.push_back({.resource = std::move(pages_[kind]), .value = value_});  // the lists before this one read it
@@ -1011,7 +1035,7 @@ class HitTextures {
         related_.resize(std::max<size_t>(related_.size(), define.id + 1));
       }
       Texture& texture = textures_[define.id];
-      if (texture.kind == hit_textures::PAGE_DECODED_R8 && (define.flags & hit_textures::DEFINE_ONE_CHANNEL) == 0) {
+      if (input.route == hit_textures::ROUTE_DECODED && texture.kind == hit_textures::PAGE_DECODED_R8 && (define.flags & hit_textures::DEFINE_ONE_CHANNEL) == 0) {
         // One of its roles reads more than one channel now: from nothing, its first mips come with this list.
         RetireBoth(&texture);
         texture = {};
@@ -1576,7 +1600,7 @@ class HitTextures {
   void RecordProbes(ID3D12GraphicsCommandList2* list) {
     for (const uint32_t id : std::exchange(probes_wanted_, {})) {
       Texture& texture = textures_[id];
-      Probe probe = {.kind = id - 1, .value = value_};
+      Probe probe = {.kind = id - 1, .decoded = block_->to_helper.route == hit_textures::ROUTE_DECODED, .value = value_};
       const D3D12_RESOURCE_DESC desc = texture.now.resource->GetDesc();
       UINT64 bytes = 0;
       device_->GetCopyableFootprints(&desc, 0, desc.MipLevels, 0, probe.places.data(), nullptr, nullptr, &bytes);
@@ -1604,8 +1628,6 @@ class HitTextures {
       if (FAILED(buffer->Map(0, nullptr, &mapped))) return true;
       const auto* data = static_cast<const uint8_t*>(mapped);
       const auto& shape = hit_textures::PAGES[probe.kind];
-      // A decoded page is made from a BGRA8 texture of these bytes: its red is their third.
-      const bool decoded = probe.kind >= hit_textures::PAGE_DECODED_RGBA8;
       size_t wrong = 0;
       for (uint32_t mip = 0; mip < hit_textures::PROBE_MIPS; ++mip) {
         const uint32_t side = hit_textures::Units(hit_textures::Side(hit_textures::PROBE_SIZE, mip), shape.unit_texels);
@@ -1615,7 +1637,8 @@ class HitTextures {
             if (probe.kind == hit_textures::PAGE_BGRX8 && offset % 4 == 3) continue;  // the X byte means nothing
             constexpr std::array<uint32_t, 4> RGBA_IN_BGRA = {2, 1, 0, 3};
             const uint32_t texel = (y * side) + (offset / shape.unit_bytes);
-            const uint32_t source = (decoded ? (texel * 4) + RGBA_IN_BGRA[offset % shape.unit_bytes] : (y * side * shape.unit_bytes) + offset);
+            // A decoded page is made from a BGRA8 texture of these bytes: its red is their third.
+            const uint32_t source = (probe.decoded ? (texel * 4) + RGBA_IN_BGRA[offset % shape.unit_bytes] : (y * side * shape.unit_bytes) + offset);
             wrong += (row[offset] != hit_textures::ProbeByte(probe.kind, mip, source) ? 1 : 0);
           }
         }
