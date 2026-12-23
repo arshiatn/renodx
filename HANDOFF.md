@@ -1638,6 +1638,7 @@
 - [x] 12-23 03:4x: R-2802: 12-23: coded in NVIDIA's form (c44520f4a), no longer too bright; two night scenes about 20 % too dark, next NVIDIA's pixel patch of 2013 Owner: coord.
 - [x] 12-23 03:4x: R-2817: 12-23: first seven approved folders deleted, C 203 GB free Owner: coord.
 - [x] 12-23 03:5x: R-1931: 12-23: OPEN again since 12-22 17:1x (Z++ against blue noise, only without Ray Reconstruction); R-2728: 12-23: AMD's code is out (AMDWorldMotionResearch-SDK, Zlib, D3D12) and runs on NVIDIA (two copies on RTX 3090 and 5060). New condition: when soldiers are to be in the rays on AMD / Intel cards, where cluster templates do not exist; R-1611: 12-23: condition met: the module is in tip B; PG0 rides with the next module plays; R-1936: 12-23: code is out (elite-sheep/ReSTIR-LoD, Falcor 8); wakes up with R-2735; R-1939: 12-23: number 14's code is out (elite-sheep/gradient-restir); condition unchanged; R-2800: 12-23: now paper against paper: NVIDIA's Deep G-Buffer 2016 as a whole against GT-VBGI, not only her thickness (N/bounce_papers); R-1605: 12-23: after R-2399's fog; rival = RTX Remix's fog; code BSD-3 Owner: coord.
+- [x] 12-23 03:5x: first reader: Light Bounce and AO are right Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
