@@ -1870,6 +1870,7 @@
 - [x] 12-23 18:5x: R-2592: coded (helper_build_1223d): a changed shader no longer recompiles the big file; tests queued; R-2496: coded (fg_memory_1223d): memory goes back in two steps while pictures are still shown, as NVIDIA's guide says; tests queued; R-2611: reviewed: yes with small changes; all tests passed; one more test beside a real 20 s cold compile before the merge; R-854: late light on water, last review: yes; one test bar replaced, then the merge Owner: coord.
 - [x] 12-23 19:2x: R-2520: both readers say yes: nothing is given back too early; merges after the soldiers' clusters; R-2496: first card test red: 354 MB stay, because Streamline frees its copies after 10 s, not after 1.1 s; small cure next; R-2592: measured: a changed shader builds in 15 to 19 s instead of 65 to 98 s; its own test runs again Owner: coord.
 - [x] 12-23 19:2x: R-2812: all 98 test rows green, add-on builds; merges with the next round; then the speed test, then default on Owner: coord.
+- [x] 12-23 19:3x: R-2654: every test green; one review next, then one traced game frame (12-24) decides Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
