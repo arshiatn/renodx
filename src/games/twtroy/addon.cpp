@@ -60,11 +60,12 @@
 #include "./vfx_brightness.hpp"
 #include "../twpharaohdynasties/trace_reads.hpp"
 // Pharaoh's outside-view geometry shaders (built bytes): Troy's shadow vertex shaders write the same outputs (SCENE_SHADERS).
-#include "../twpharaohdynasties/rt_outside_view_branch_gs.h"
+#include "../twpharaohdynasties/rt_outside_view_branch_uv_gs.h"
 #include "../twpharaohdynasties/rt_outside_view_card_gs.h"
-#include "../twpharaohdynasties/rt_outside_view_unit_gs.h"
+#include "../twpharaohdynasties/rt_outside_view_unit_uv_gs.h"
 #include "../twpharaohdynasties/rt_outside_view_world_gs.h"
 #include "../twwarhammer2/rt_outside_view_world_uv_gs.h"
+#include "./rt_cut_outs.hpp"
 #include "./rt_outside_view_colour_world_uv_gs.h"
 #include "./rt_outside_view_leaf_gs.h"
 #include "./rt_particle_lights_gs.h"
@@ -1295,48 +1296,6 @@ constexpr std::array<twattila::rt_scene::PixelMask, 7> BUILDING_MASKS = {{
     {.pixel_shader = 0xD64BE263},  // rigid_building_emissive (all discarded where g_dynamic_light_scale <= 0.2)
 }};
 
-// B057851F's alpha-tested materials (sorted): each discards where t0.w x the fade (v6.w) is below 0.5 at TEXCOORD1.xy (the
-// vertex's TEXCOORD0.xy, the VS's o2), the helper's cut-out (LEAF_ALPHA_CUTOFF 0.5); captured with that UV
-// (rt_capture_rigid_standard_cut_out; every G-buffer build with that test, 12-22). A96ACBCB's two: t_diffuse at t1, the same
-// UV (rt_capture_rigid_default_cut_out). Pharaoh's CUT_OUT_MASKS' twins; 8A83B40C 472 of session 3's captures.
-constexpr std::array<twattila::rt_scene::PixelMask, 35> CUT_OUT_MASKS = {{
-    {.pixel_shader = 0x18A8AF9B},  // rigidstandard gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0x1C0705F6},  // rigidambientmapground gbuffer_shroud, rigidambientmapmesh gbuffer_alpha_test
-    {.pixel_shader = 0x2740AF5B},  // rigidwithdecaldirtburnmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0x3052AB6F},  // rigidstandardblood gbuffer_shroud
-    {.pixel_shader = 0x34E6F3D3},  // rigidwithdirtburnmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0x36A9A33D},  // rigidwithdirtmesh gbuffer_alpha_test
-    {.pixel_shader = 0x38F07E6C},  // rigidwithdecaldirtburnmesh gbuffer_shroud
-    {.pixel_shader = 0x3B6A4672},  // rigidwithdecaldirtmesh gbuffer_shroud
-    {.pixel_shader = 0x48F65A8C},  // rigidwithdecalmesh gbuffer_shroud
-    {.pixel_shader = 0x502CB241},  // rigidanisotropic gbuffer_shroud
-    {.pixel_shader = 0x54EB9F70, .slot = 1},  // rigid_ethereal_standard (A96ACBCB)
-    {.pixel_shader = 0x558CB1BB},  // rigidtileddirtmapfiremesh gbuffer_shroud
-    {.pixel_shader = 0x63460185},  // rigidwithdirtbloodmesh gbuffer_shroud
-    {.pixel_shader = 0x657E2C63},  // rigidwithdirtmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0x6B0152EF, .slot = 1},  // rigid_default_alpha (A96ACBCB)
-    {.pixel_shader = 0x76989841},  // rigidwithdirtburnmesh gbuffer_shroud
-    {.pixel_shader = 0x87CC721A},  // rigidwithdecalmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0x87F1EEFE},  // rigidstandard gbuffer_unlit
-    {.pixel_shader = 0x8A83B40C},  // rigidstandard gbuffer_alpha_test
-    {.pixel_shader = 0x8AC1EFE1},  // rigidstandardfire gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0x8D4E1AC4},  // rigidwithdecaldirtmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0x90B2158B},  // rigidwithdecalbloodmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0x9568EEA3},  // rigidwithdecalbloodmesh gbuffer_shroud
-    {.pixel_shader = 0x982B2DC7},  // rigidambientmapmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0xAC5DA7A8},  // rigidstandardblood gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0xACB3D1D6},  // rigidstandardfire gbuffer_shroud
-    {.pixel_shader = 0xBA41FB0A},  // rigidanisotropic gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0xBA42E779},  // rigidtileddirtmapmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0xBA4DDCCD},  // rigidwithdecaldirtbloodmesh gbuffer_shroud
-    {.pixel_shader = 0xC9EAC322},  // rigidwithdecaldirtbloodmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0xCA75FCDD},  // rigidwithdirtbloodmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0xCBE16F4B},  // rigidtileddirtmapfiremesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0xDCACA2A6},  // rigidtileddirtmapmesh gbuffer_shroud
-    {.pixel_shader = 0xDFF61C7B},  // rigidambientmapfiremesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
-    {.pixel_shader = 0xE37659BD},  // rigidambientmapfiremesh gbuffer_shroud
-}};
-
 // The campaign's trees and plants (rigidcampaignvegetation vs40_main 04C7C807) draw twice: the depth prefill BD1C437E (t0.w)
 // and the G-buffer 74B2E609 (t2.w, both below 0.5 at (TEXCOORD0.w, TEXCOORD1.w) discarded): the G-buffer draw alone, its
 // diffuse map at t2. Its MSAA G-buffer EAEF01A9 stays out (no rays under the game's MSAA).
@@ -1368,15 +1327,21 @@ constexpr std::array<twattila::rt_scene::SceneShader, 47> SCENE_SHADERS = {{
     {.hash = 0xDD82D47A, .capture_shader = __rt_capture_rigid_blend_wind, .rows_shader = __motion_record_rigid_rigidtextureblendwind_dd82},
     {.hash = 0x86534458, .capture_shader = __rt_capture_rigid_vertexpush},
     {.hash = 0x4D3FD8F9, .capture_shader = __rt_capture_rigid_terrain_blend},
-    {.hash = 0x5E788ED3, .capture_shader = __rt_capture_branch},
+    {.hash = 0x5E788ED3, .capture_shader = __rt_capture_branch, .cut_out_shader = __rt_capture_branch_cut_out, .clip_cut_outs = true,
+     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row},
     {.hash = 0x4EA73F65, .capture_shader = __rt_capture_leaf, .foliage = true},
-    {.hash = 0x5D27A793, .capture_shader = __rt_capture_unit, .dynamic = true},
-    {.hash = 0x26A41B7D, .capture_shader = __rt_capture_unit_4_bones, .dynamic = true},
-    {.hash = 0xB9B62F83, .capture_shader = __rt_capture_unit_dismember, .dynamic = true},
-    {.hash = 0x3CEE34E8, .capture_shader = __rt_capture_unit_4_bones_dismember, .dynamic = true},
+    {.hash = 0x5D27A793, .capture_shader = __rt_capture_unit, .cut_out_shader = __rt_capture_unit_cut_out, .clip_cut_outs = true,
+     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT},
+    {.hash = 0x26A41B7D, .capture_shader = __rt_capture_unit_4_bones, .cut_out_shader = __rt_capture_unit_4_bones_cut_out, .clip_cut_outs = true,
+     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT},
+    {.hash = 0xB9B62F83, .capture_shader = __rt_capture_unit_dismember, .cut_out_shader = __rt_capture_unit_dismember_cut_out, .clip_cut_outs = true,
+     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT},
+    {.hash = 0x3CEE34E8, .capture_shader = __rt_capture_unit_4_bones_dismember, .cut_out_shader = __rt_capture_unit_4_bones_dismember_cut_out, .clip_cut_outs = true,
+     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT},
     // The fur-clad units (weighted4_fur_alpha EE95696C: 26A41B7D's skinning plus the fur's sway; the census's NOT HELD,
     // in no trace): level B, WARP test\tw_troy_shaders.
-    {.hash = 0xEE95696C, .capture_shader = __rt_capture_unit_4_bones_fur, .dynamic = true},
+    {.hash = 0xEE95696C, .capture_shader = __rt_capture_unit_4_bones_fur, .cut_out_shader = __rt_capture_unit_4_bones_fur_cut_out, .clip_cut_outs = true,
+     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT},
     // The sails (sail.hlsl vs40_main 18CE6F5A; in no trace, level B): thin, captured every frame (the CPU moves them), as
     // Attila's. Their emblems (sailsymbol 592E666F) lie on them: left out (a second capture of the same cloth).
     {.hash = 0x18CE6F5A, .capture_shader = __rt_capture_sail, .dynamic = true, .thin = true},
@@ -1437,11 +1402,11 @@ constexpr std::array<twattila::rt_scene::SceneShader, 47> SCENE_SHADERS = {{
     {.hash = 0x38232691, .capture_shader = __rt_capture_terrain_custom, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
     {.hash = 0x86308DEA, .capture_shader = __rt_capture_terrain_global, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
     {.hash = 0x83A7A039, .dynamic = true, .cascade_keep = __rt_outside_view_world},
-    {.hash = 0xCB8BA7B6, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
-    {.hash = 0xAEE2A80A, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
-    {.hash = 0x8624BF7C, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
-    {.hash = 0xB6BC2496, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
-    {.hash = 0x4215C70C, .dynamic = true, .cascade_keep = __rt_outside_view_branch},
+    {.hash = 0xCB8BA7B6, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0xAEE2A80A, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0x8624BF7C, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0xB6BC2496, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0x4215C70C, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_branch_uv},
     {.hash = 0xB320F789, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 2, .cascade_keep = __rt_outside_view_card},
     // The sprite soldiers (imposter vs40_main_gs: points its gs_main turns into cards; in no trace, level B): streamed out through
     // twattila/rt_capture_imposter_gs in place of gs_main (SceneShader::capture_geometry_shader), the card turned to the sun; only
@@ -2289,7 +2254,8 @@ bool AttachAddon() {
   rt_host.campaign_metre = 0.1f;
   rt_host.campaign_sea_level = false;
   twattila::rt_scene::Install(SCENE_SHADERS, {}, rt_host);
-  twattila::rt_scene::InstallCutOutMasks(CUT_OUT_MASKS);
+  reshade::get_config_value(nullptr, "renodx", "RayTracedCutOutsTest", twtroy::rt_cut_outs::soldiers_and_branches_row);
+  twattila::rt_scene::InstallCutOutMasks(twtroy::rt_cut_outs::CUT_OUT_MASKS);
   // The point lights (ATN's session 3: two instanced draws a frame, VS 6CFF8F83 with PS 143A02ED after the sun draw; 64-byte
   // instances, the light's position at POSITION2.xyz): shaders/pointlight00 reads the rays' bits (Pharaoh's fire02 form). The
   // game's other 7 builds of it (names.tsv: smooth / linear falloff, slm / skinlm, with and without the point shadow map;
