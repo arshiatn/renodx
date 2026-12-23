@@ -126,7 +126,8 @@ struct Runtime {
 
 static Runtime runtime;
 
-// The game's surface shaders with their surface, and its blend states: one that blends leaves what the surface under it wrote.
+// The game's surface shaders with their surface, and its blend states: a solid one writes it (the game's own closes the entries it has no
+// target for: most of its surfaces, its far trees and the depth-first pass of the campaign's), one that blends leaves what the surface under it wrote.
 inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipeline_layout, uint32_t subobject_count,
                              const reshade::api::pipeline_subobject* subobjects) {
   if (device->get_api() != reshade::api::device_api::d3d11) return false;
@@ -135,10 +136,12 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
     if (subobject.type == reshade::api::pipeline_subobject_type::blend_state) {
       auto* blend = static_cast<reshade::api::blend_desc*>(subobject.data);
       if (blend == nullptr) continue;
-      // The word and the view depth are one: both written or none.
-      constexpr uint8_t BOTH = 0x3;
-      const uint32_t written = blend->render_target_write_mask[dxbc::MOTION_DEPTH_TARGET] & BOTH;
-      if (std::ranges::none_of(blend->blend_enable, std::identity{}) && (written == BOTH || written == 0)) continue;
+      if (std::ranges::none_of(blend->blend_enable, std::identity{})) {
+        uint8_t& written = blend->render_target_write_mask[dxbc::MOTION_DEPTH_TARGET];
+        modified = modified || written != 0xF;
+        written = 0xF;
+        continue;
+      }
       for (const uint32_t target : {dxbc::FACE_TARGET, dxbc::MOTION_TARGET, dxbc::MOTION_DEPTH_TARGET}) {
         blend->blend_enable[target] = false;
         blend->render_target_write_mask[target] = 0;

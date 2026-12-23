@@ -919,6 +919,12 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
   std::ranges::sort(without, std::greater());
   for (size_t index = 0; index < without.size() && index < 24; ++index) std::printf("%s\n", without[index].second.c_str());
   Check(Percent(judged.own, judged.pixels) >= least, "S2 the draw's own view depth is there", std::format("{:.3f} % of {} pixels", Percent(judged.own, judged.pixels), judged.pixels));
+  // A shader that never writes it is a small part of the picture: asked of each alone.
+  std::string silent;
+  for (const auto& [shaders, pixels] : judged.shaders) {
+    if (surface::Listed(shaders.second) && pixels[0] >= 1000 && pixels[1] * 10 > pixels[0]) silent += std::format(" {:08X} / {:08X}", shaders.first, shaders.second);
+  }
+  Check(silent.empty(), "S2 no listed shader is without it on more than a tenth of its pixels", "without:" + silent);
   Check(judged.own != 0 && Percent(judged.off, judged.own) <= 0.1, "S3 it is the pixel's view depth",
         std::format("{:.4f} % further off than allowed, the worst {:.2f} times that", Percent(judged.off, judged.own), judged.worst_off));
   Check(judged.own != 0 && Percent(judged.wrong_sign, judged.own) <= 0.01, "S3 below 0 on plants alone", std::format("{} pixels wrong", judged.wrong_sign));
