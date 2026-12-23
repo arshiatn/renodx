@@ -1211,7 +1211,8 @@ inline bool FollowScene(ID3D11DeviceContext1* context, twattila::display_twins::
   // The game fills the bloom's first level with one sample a texel. It is 1536 wide at a render width of 3840 and 2572, 768 at 1920:
   // there a display-size half has 2.5 texels to a sample, and the glow of a light up to 2 pixels wide went from none to 3.5 times
   // as it moved (the game at 100 %, 1.25 texels: 0.9 to 1.2). So the bright pass keeps the game's half: its four samples, half a
-  // render pixel off, are the mean of the display's 4 x 4 pixels at 50 %. [OURS: past 1.5 texels to a sample; DLSS Programming Guide
+  // render pixel off, are the mean of the display's 4 x 4 pixels at 50 %. [OURS OP-275: past 1.5 texels to a sample; published is 2 (linear filtering down to half size),
+  // but from 1.6 on a small light already flickers. The four samples are Donut's two halvings (BloomPass.cpp). DLSS Programming Guide
   // 310.9.16 3.1.1 wants the larger size, which the levels the game made don't have.]
   if (command->shader == display::BRIGHT_SHADER && display::twins.Scaled() && display::bloom_width != 0
       && display::twins.Display().width > 3 * display::bloom_width) {

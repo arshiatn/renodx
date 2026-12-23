@@ -162,8 +162,8 @@ struct Atlas {
   std::array<ComPtr<ID3D11RenderTargetView>, ATLAS_LEVELS> rtvs;
 };
 static Atlas MakeAtlas(UINT render_width) {
-  const bool small = HasSmallBloom(render_width);
-  Atlas atlas = {.width = small ? 768u : 1536u, .height = small ? 432u : 864u, .levels = small ? ATLAS_LEVELS - 1 : ATLAS_LEVELS};
+  const bool small_bloom = HasSmallBloom(render_width);
+  Atlas atlas = {.width = small_bloom ? 768u : 1536u, .height = small_bloom ? 432u : 864u, .levels = small_bloom ? ATLAS_LEVELS - 1 : ATLAS_LEVELS};
   const D3D11_TEXTURE2D_DESC desc = {.Width = atlas.width, .Height = atlas.height, .MipLevels = atlas.levels, .ArraySize = 1, .Format = SCENE_FORMAT,
                                      .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = TEXTURE};
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, atlas.texture.GetAddressOf())));
