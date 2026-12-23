@@ -1822,6 +1822,7 @@
 - [x] 12-23 15:5x: R-2756: built with both readers' cures (e31de236a): a torch 10 to 20 cm off a wall gives 0.9987 of the exact light (0.505 before), far torches show in mirrors, Game's Look stays bit for bit; one more small round and a reader before it merges Owner: coord.
 - [x] 12-23 16:1x: R-2671: last review done: ready, one better test camera comes in with the merge Owner: coord.
 - [x] 12-23 16:1x: R-2759: AMD and Intel wiring checked 12-23: 71 inputs; what only a game start shows stays here Owner: coord.
+- [x] 12-23 16:1x: R-883: NVIDIA's form, torches at every hit, becomes the hybrid's default too, right after the real torch light and R-2904 (last review of the unified row: hybrid up to 6.9 % short beside torches at night); R-2903: cure written by the first reader: the bad corner is put onto a good one, NVIDIA's own flat triangle (vk_tessellated_clusters) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
