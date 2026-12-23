@@ -2270,6 +2270,8 @@ int Motion(const Passes& passes, const std::string& name, const Camera& base, co
   const auto prepared_texture = [](DXGI_FORMAT format, UINT levels = 1) { return Make(TRACE_WIDTH, TRACE_HEIGHT, format, levels); };
   const Texture geometry = prepared_texture(DXGI_FORMAT_R32G32_UINT, LEVELS);
   const Texture plane_geometry = prepared_texture(DXGI_FORMAT_R32G32_UINT, LEVELS);
+  const Texture shipped_planes = prepared_texture(DXGI_FORMAT_R32G32_UINT, LEVELS);
+  const Texture shipped_light = prepared_texture(DXGI_FORMAT_R11G11B10_FLOAT, LEVELS);
   const Texture receiver = prepared_texture(DXGI_FORMAT_R32_UINT);
   const std::array<Texture, 2> lit = {prepared_texture(DXGI_FORMAT_R11G11B10_FLOAT, LEVELS), prepared_texture(DXGI_FORMAT_R11G11B10_FLOAT, LEVELS)};  // levels: mean, one texel's
   const std::array<Texture, 2> unread = {prepared_texture(DXGI_FORMAT_R32G32_UINT, LEVELS), prepared_texture(DXGI_FORMAT_R11G11B10_FLOAT, LEVELS)};
@@ -2438,6 +2440,11 @@ int Motion(const Passes& passes, const std::string& name, const Camera& base, co
       levels(lit[0], geometry, passes.levels.Get());
       Draw(passes.prepare_plane.Get(), {lit[1].rtvs[0].Get(), plane_geometry.rtvs[0].Get(), receiver.rtvs[0].Get()}, gbuffer, TRACE_WIDTH, TRACE_HEIGHT);
       levels(lit[1], plane_geometry, passes.levels_picked.Get());
+      if (passes.shipped_planes) {
+        Draw(passes.shipped_planes.Get(), {shipped_planes.rtvs[0].Get()}, gbuffer, TRACE_WIDTH, TRACE_HEIGHT);
+        context->CopySubresourceRegion(shipped_light.texture.Get(), 0, 0, 0, 0, lit[0].texture.Get(), 0, nullptr);
+        levels(shipped_light, shipped_planes, passes.shipped_levels.Get());
+      }
       const size_t now = t & 1;
       const size_t before = now ^ 1;
       const bool settled_frame = t + 1 >= SETTLE;  // the frame before the first measured one too
@@ -2448,6 +2455,7 @@ int Motion(const Passes& passes, const std::string& name, const Camera& base, co
         lb.backface = arms[a].backface ? 1.f : 0.f;
         Views views = {{46, lit[(arm.light == LightForm::MEAN) ? 0 : 1].srv.Get()}, {47, ((arm.inputs == Inputs::PLANE) ? plane_geometry : geometry).srv.Get()}};
         if (arm.inputs == Inputs::PLANE) views.emplace_back(48, receiver.srv.Get());
+        if (arm.inputs == Inputs::SHIPPED_PLANES) views = {{46, shipped_light.srv.Get()}, {47, shipped_planes.srv.Get()}, {48, geometry.srv.Get()}};
         const auto trace = [&](const Texture& target, const Texture& history, UINT frame, bool filtered) {
           lb.frame = static_cast<float>(frame % 64), lb.history = filtered ? 0.95f : 0.f, lb.checkerboard = filtered ? 1.f : 0.f;
           SetConstants(12, &lb, sizeof(lb));
@@ -4115,7 +4123,20 @@ int main(int argc, char** argv) {
       Invalid(arm.arm.shader != nullptr && found, "source text of %s found and compiled", arm.arm.name.c_str());
       if (!arm.arm.shader) return 3;
     }
-    if (!shipped.empty()) shader_folder = shipped;
+    if (!shipped.empty()) {
+      // That folder's own trace as Attila draws it, and with points for its samples (the form before the patches).
+      shader_folder = shipped;
+      passes.shipped_planes = PixelShader(Compile("light_bounce_planes.ps_5_0.hlsl", "ps_5_0"));
+      passes.shipped_levels = PixelShader(Compile("light_bounce_levels_texel.ps_5_0.hlsl", "ps_5_0"));
+      for (const bool points : {false, true}) {
+        bool found = true;
+        Arm arm = {.name = points ? "shipped, samples as points" : "shipped", .mutations = {}, .inputs = Inputs::SHIPPED_PLANES};
+        arm.shader = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", points ? SAMPLE_POINTS : std::vector<Mutation>{}, &found));
+        Invalid(arm.shader && passes.shipped_planes && passes.shipped_levels && found, "source text of %s found and compiled", arm.name.c_str());
+        if (!arm.shader || !passes.shipped_planes || !passes.shipped_levels) return 3;
+        moving.push_back({arm, 1, true});
+      }
+    }
     const auto resolve = PixelShader(Compile("light_bounce_resolve.ps_5_0.hlsl", "ps_5_0"));
     const auto denoise = PixelShader(Compile("light_bounce_denoise.ps_5_0.hlsl", "ps_5_0"));
     if (!resolve || !denoise) return 3;
