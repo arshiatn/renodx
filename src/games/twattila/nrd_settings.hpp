@@ -69,10 +69,10 @@ static constexpr float NRD_LIGHT_SECONDS = 0.33f;     // main :29, :1775
 static constexpr float NRD_OCCLUSION_SECONDS = 0.5f;  // sandbox :29; also the library's default (NRDSettings.h:214)
 static constexpr uint32_t NRD_MAX_FRAMES = 60;        // main :38
 // The blur's lobe where the denoised SH is resolved at the pixel's own normal, which brings the detail back [NV: main
-// :3751-3752; NRD README.md:932].
+// :3751-3752; NRD README.md:938].
 static constexpr float NRD_RESOLVED_LOBE_FACTOR = 1.333f;
 // The antilag's luminance sigma where one pixel of four is traced (Quarter rates, the Light Bounce's coarser grids) [NV: NRD
-// README.md:930 "recommended to increase sigmaScale in antilag settings", without a number; the sample traces no quarter
+// README.md:936 "recommended to increase sigmaScale in antilag settings", without a number; the sample traces no quarter
 // rate]. [OURS: the number: NVIDIA's own larger one, NRDSettings.h's "old default was 4.0"; the library's is 2.]
 static constexpr float NRD_QUARTER_SIGMA_SCALE = 4.f;
 // Grass, leaves and cloth in the guide, as the sample's hair [NV: main :3488-3489, Shared.hlsli:62, :100]: thinner than a pixel,
@@ -143,8 +143,8 @@ struct NrdRun {
   uint32_t last_frame = 0;
 };
 
-// The frames since a denoiser's history last began, 0 where Run for `frame` clears it [NV: NRDSample.cpp:1150,
-// :2192-2198, :3951]: its first, a `restart`, and one that does not follow the last. Once a frame [OFFICIAL:
+// The frames since a denoiser's history last began, 0 where Run for `frame` clears it [NV: main :946,
+// :1760-1767, :3481]: its first, a `restart`, and one that does not follow the last. Once a frame [OFFICIAL:
 // NRDSettings.h CommonSettings::frameIndex, "incremented by 1 on each frame, not on each SetCommonSettings call"]: NRD
 // steps a denoiser's history at every GetComputeDispatches (InstanceImpl.cpp UpdatePingPong), so a second call in one
 // frame (no host sends one today) clears it too [OURS: continuing would accumulate the frame twice].
@@ -158,7 +158,7 @@ inline uint32_t NrdFramesSinceReset(const NrdRun& run, uint32_t frame, bool rest
   return (run.frames != 0 && !restart && follows) ? run.since_reset + 1 : 0u;
 }
 
-// What NRD-Sample caps its settings' frame rate at [NV: NRDSample.cpp:2201-2202].
+// What NRD-Sample caps its settings' frame rate at [NV: main :1771-1772].
 inline float NrdFps(float frame_ms) { return std::min(1000.f / frame_ms, 121.f); }
 
 // One frame's camera as NRD takes it.
@@ -170,8 +170,11 @@ struct NrdView {
 };
 
 // The camera of `common` from the registers (clip = dot(position, row)), of this frame and of `last` (null: the first frame, last frame's is
-// its own). `eye`: the eye this frame's places are from; the same one twice moves nothing. `drawn_jitter`: how far the picture is drawn beside
-// its pixels where the rows do not hold it, shares of the rect, x right, y down. False: no rigid view, nothing written.
+// its own). `eye`: the eye this frame's places are from; `last`'s own eye is in it, and its view is moved from there to `eye`. A caller whose
+// rows of both frames are from this frame's eye (frame_history::HistoryCameras) makes `last` anew each frame from last frame's rows (this
+// function with a null `last`, last frame's jitter and rect), eye 0 for both: last frame's kept view with eye 0 twice would hold no step of
+// the camera. `drawn_jitter`: how far the picture is drawn beside its pixels where the rows do not hold it, shares of the rect, x right, y down
+// (HistoryCameras::jitter is clip units, y up: {0.5 x, -0.5 y}). False: no rigid view, nothing written.
 inline bool NrdCamera(const std::array<float, 16>& view_projection, const std::array<float, 4>& eye, const std::array<float, 2>& drawn_jitter,
                       uint32_t width, uint32_t height, const NrdView* last, NrdView* now, nrd::CommonSettings* common) {
   const auto row = [&](size_t index) { return std::array<float, 4>{view_projection[index * 4], view_projection[index * 4 + 1], view_projection[index * 4 + 2], view_projection[index * 4 + 3]}; };
@@ -210,7 +213,7 @@ inline bool NrdCamera(const std::array<float, 16>& view_projection, const std::a
                        0.f, 0.f, depth_row[3] - depth_scale * forward[3], 0.f};
   const NrdView& before = (last == nullptr) ? view : *last;
   // Last frame's view for places from this frame's eye: x = R (p - last eye) + t is R (p - eye) + t + R (eye - last eye), in doubles
-  // [NV: NRDSample.cpp:3925-3926, both views moved by the current camera's place].
+  // [NV: main :3457-3458, both views moved by the current camera's place].
   std::array<float, 16> world_to_view_before = before.world_to_view;
   for (size_t row = 0; eye != before.eye && row < 3; ++row) {
     double along = world_to_view_before[12 + row];
@@ -221,8 +224,8 @@ inline bool NrdCamera(const std::array<float, 16>& view_projection, const std::a
   std::memcpy(common->worldToViewMatrix, view.world_to_view.data(), sizeof(common->worldToViewMatrix));
   std::memcpy(common->viewToClipMatrixPrev, before.view_to_clip.data(), sizeof(common->viewToClipMatrixPrev));
   std::memcpy(common->worldToViewMatrixPrev, world_to_view_before.data(), sizeof(common->worldToViewMatrixPrev));
-  // Where a pixel's sample lies from its middle [NV: NRDSettings.h:124 "sampleUv = pixelUv + cameraJitter"; NRDSample.cpp:
-  // 3930-3933]: against the picture's own shift, which the rows hold as a shear (clip units, two across the rect, y up) or
+  // Where a pixel's sample lies from its middle [NV: NRDSettings.h:124 "sampleUv = pixelUv + cameraJitter"; main
+  // :3462-3465]: against the picture's own shift, which the rows hold as a shear (clip units, two across the rect, y up) or
   // the caller names. In pixels of the rect ([-0.5, 0.5]; NRD's SetCommonSettings refuses more).
   view.jitter = {std::clamp(-((x_shear * 0.5f) + drawn_jitter[0]) * static_cast<float>(width), -0.5f, 0.5f),
                  std::clamp(((y_shear * 0.5f) - drawn_jitter[1]) * static_cast<float>(height), -0.5f, 0.5f)};
