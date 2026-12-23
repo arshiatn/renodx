@@ -4,7 +4,9 @@ The least bend of a normal whose mirror points under its own surface, in the ray
 RTX Remix (dxvk-remix), src/dxvk/shaders/rtx/utility/math.slangh, getBentNormal:
 Copyright (c) 2023-2024, NVIDIA CORPORATION. All rights reserved.
 
-Donut, include/donut/shaders/utils.hlsli, getBentNormal:
+Donut, include/donut/shaders/utils.hlsli, getBentNormal; and, for the nested maps of the smoke's shadows without rays
+(src/games/twattila/smoke_map_setup.cs_5_0.hlsl, smoke_map_read.hlsli; changed by this mod), src/render/CascadedShadowMap.cpp,
+src/render/PlanarShadowMap.cpp, include/donut/shaders/shadows.hlsli, shaders/passes/deferred_lighting_cs.hlsl:
 Copyright (c) 2014-2021, NVIDIA CORPORATION. All rights reserved.
 
 Both:

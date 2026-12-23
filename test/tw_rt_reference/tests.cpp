@@ -18,6 +18,13 @@
 //    64-bin chi-square a dimension at points 0, 1 and 511; index 0 jointly on 16 x 16), four exact values equal to
 //    sobol_selftest.py's uint32 mirror (tools/tw/testbin/scratch/sobol_1209). CONTROLS: the index mixed by a non-nested
 //    hash first must break the nets; one scramble shared by every set must fail the uniformity.
+// 7. The reference's grass (R-2509 step 0; grass.hlsl): at 4K a wall with a card before it in each of eight columns: grass as
+//    shown (0x08), a swaying blade (0x10), its still copy (0x20), something solid, grass 0.08 % of the distance off the wall, nothing, grass
+//    behind a still copy of the same mesh, and a swaying blade half a millimetre before its still copy (a blade's root). For each mask of a run (none, `no_grass`, `all`, `all_still`) every texel of a
+//    column must answer alike: whether a light and the sun are seen, whether the camera's first hit lies on its pixel
+//    (RefPrimary: 1 on it, 2 more than 0.1 % of its distance off), and with REF_GRASS_HITS which rays grass and a still copy blocked. CONTROLS: 0xC5
+//    under the name `all` must fail the grass as shown (the light seen), 0xFD the still copy (not seen); a build that does not
+//    count (no mask, no REF_GRASS_HITS) says 1 where something solid stands 10 cm before the wall.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [<dump folder>]: the dump folder gets each sampler's inputs
 // and outputs (disk.bin, cosine.bin, vndf.bin: float32 records) for tools/tw/reference/xcheck.
 #include <windows.h>
@@ -144,25 +151,38 @@ int main(int argc, char** argv) {
   ComPtr<IDxcIncludeHandler> includes;
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
   const std::wstring wide_repository(repository.begin(), repository.end());
-  const std::wstring path = wide_repository + L"\\test\\tw_rt_reference\\samplers.hlsl";
   const std::wstring helper_folder = wide_repository + L"\\src\\games\\twattila\\dlaa_helper";
-  ComPtr<IDxcBlobEncoding> source;
-  CHECK(SUCCEEDED(utils->LoadFile(path.c_str(), nullptr, &source)));
-  std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3", L"-I", helper_folder.c_str()};
-  const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
-  ComPtr<IDxcResult> result;
-  CHECK(SUCCEEDED(compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result))));
-  HRESULT status = E_FAIL;
-  result->GetStatus(&status);
-  if (FAILED(status)) {
-    ComPtr<IDxcBlobUtf8> errors;
-    result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
-    std::printf("compile failed: %s\n", (errors != nullptr) ? errors->GetStringPointer() : "");
-    return 1;
-  }
-  ComPtr<IDxcBlob> object;
-  result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&object), nullptr);
+  // A shader of this folder (null: it did not compile).
+  const auto compile = [&](const wchar_t* file, const std::vector<const wchar_t*>& defines) {
+    const std::wstring path = wide_repository + L"\\test\\tw_rt_reference\\" + file;
+    ComPtr<IDxcBlob> object;
+    ComPtr<IDxcBlobEncoding> source;
+    if (FAILED(utils->LoadFile(path.c_str(), nullptr, &source))) return object;
+    std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3", L"-I", helper_folder.c_str()};
+    for (const wchar_t* define : defines) arguments.insert(arguments.end(), {L"-D", define});
+    const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
+    ComPtr<IDxcResult> result;
+    HRESULT status = compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
+    if (SUCCEEDED(status)) result->GetStatus(&status);
+    if (FAILED(status)) {
+      ComPtr<IDxcBlobUtf8> errors;
+      if (result != nullptr) result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
+      std::printf("compile failed: %s\n", (errors != nullptr) ? errors->GetStringPointer() : "");
+      return object;
+    }
+    result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&object), nullptr);
+    return object;
+  };
+  const ComPtr<IDxcBlob> object = compile(L"samplers.hlsl", {});
+  CHECK(object != nullptr);
 
+  // RENODX_TW_TEST_D3D12_DEBUG: the debug layer, its errors the test's too (a changed scene's first run).
+  const bool debug_layer = GetEnvironmentVariableA("RENODX_TW_TEST_D3D12_DEBUG", nullptr, 0) != 0;
+  if (debug_layer) {
+    ComPtr<ID3D12Debug> debug;
+    CHECK(SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))));
+    debug->EnableDebugLayer();
+  }
   // Checked: D3D12CreateDevice(nullptr) would take the default adapter.
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   CHECK(adapter != nullptr);
@@ -568,6 +588,347 @@ int main(int argc, char** argv) {
     const bool shared_caught = shared_chi > 63.0 + chi_limit;
     failures += shared_caught ? 0 : 1;
     std::printf("  CONTROL: one scramble in every set: point 0 u0 chi-square %.1f: %s\n", shared_chi, shared_caught ? "caught (ok)" : "NOT CAUGHT (FAIL)");
+  }
+
+  // 7. The grass scene.
+  {
+    std::printf("The reference's grass, %u x %u texels\n", TEXELS_WIDTH, TEXELS_HEIGHT);
+    ComPtr<ID3D12Device5> device5;
+    ComPtr<ID3D12GraphicsCommandList4> list4;
+    CHECK(SUCCEEDED(device.As(&device5)));
+    CHECK(SUCCEEDED(list.As(&list4)));
+    const auto upload = [&](const void* data, size_t size) {
+      ComPtr<ID3D12Resource> resource = buffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+      void* mapped = nullptr;
+      resource->Map(0, nullptr, &mapped);
+      std::memcpy(mapped, data, size);
+      resource->Unmap(0, nullptr);
+      return resource;
+    };
+    const auto execute = [&] {
+      list->Close();
+      ID3D12CommandList* lists[] = {list.Get()};
+      queue->ExecuteCommandLists(1, lists);
+      queue->Signal(fence.Get(), ++fence_value);
+      fence->SetEventOnCompletion(fence_value, nullptr);
+      allocator->Reset();
+      list->Reset(allocator.Get(), nullptr);
+    };
+
+    // The camera at the origin (the light and the sun there too) looks along +z at a wall WALL metres off, a centimetre a texel.
+    constexpr float WALL = 10.f;
+    constexpr float TEXEL = 0.01f;
+    constexpr uint32_t COLUMNS = 8;
+    constexpr uint32_t COUNTS = 13;
+    struct Card {
+      uint32_t column = 0;
+      float before = 0.1f;  // metres before the wall
+      uint8_t mask = 0;     // rt_d3d12.hpp's
+      bool solid = false;
+    };
+    const std::vector<Card> cards = {{.column = 0, .mask = 0x08}, {.column = 1, .mask = 0x10}, {.column = 2, .mask = 0x20}, {.column = 3, .mask = 0x01, .solid = true},
+                                     {.column = 4, .before = 0.008f, .mask = 0x08}, {.column = 6, .before = 0.2f, .mask = 0x20}, {.column = 6, .mask = 0x08},
+                                     {.column = 7, .mask = 0x10}, {.column = 7, .before = 0.0995f, .mask = 0x20}};
+    // One quad for all of them, as a mesh's instances share theirs: record 0 grass (alpha-tested, every texel passes), 1 solid.
+    const std::array<std::array<float, 3>, 6> quad = {{{-1.f, -1.f, 0.f}, {-1.f, 1.f, 0.f}, {1.f, 1.f, 0.f}, {-1.f, -1.f, 0.f}, {1.f, 1.f, 0.f}, {1.f, -1.f, 0.f}}};
+    const ComPtr<ID3D12Resource> quad_buffer = upload(quad.data(), sizeof(quad));
+    const std::array<std::array<uint32_t, 4>, 2> record_words = {{{0u, 0u, (1u | 8u) << 16, 0u}, {0u, 0u, 0u, 0u}}};
+    const ComPtr<ID3D12Resource> record_buffer = upload(record_words.data(), sizeof(record_words));
+    const std::array<uint32_t, 6> zero_words = {};
+    const ComPtr<ID3D12Resource> zero_buffer = upload(zero_words.data(), sizeof(zero_words));
+    const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
+        .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+        .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = 6, .VertexBuffer = {.StartAddress = quad_buffer->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottom = {
+        .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry};
+    const auto structure = [&](const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs, ComPtr<ID3D12Resource>* scratch) {
+      D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes = {};
+      device5->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &sizes);
+      *scratch = buffer(sizes.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+      ComPtr<ID3D12Resource> result = buffer(sizes.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                                             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+      const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {.DestAccelerationStructureData = result->GetGPUVirtualAddress(),
+                                                                        .Inputs = inputs,
+                                                                        .ScratchAccelerationStructureData = (*scratch)->GetGPUVirtualAddress()};
+      list4->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+      const D3D12_RESOURCE_BARRIER built = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .UAV = {.pResource = result.Get()}};
+      list4->ResourceBarrier(1, &built);
+      return result;
+    };
+    ComPtr<ID3D12Resource> bottom_scratch;
+    const ComPtr<ID3D12Resource> blas = structure(bottom, &bottom_scratch);
+    const float half_column = 0.5f * TEXELS_WIDTH * TEXEL / COLUMNS;
+    const auto place = [&](float x, float z, float half_width, uint8_t mask, bool solid) {
+      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = solid ? 1u : 0u,
+                                                 .InstanceMask = mask,
+                                                 .Flags = static_cast<UINT>(solid ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE : D3D12_RAYTRACING_INSTANCE_FLAG_NONE),
+                                                 .AccelerationStructure = blas->GetGPUVirtualAddress()};
+      instance.Transform[0][0] = half_width;
+      instance.Transform[1][1] = TEXELS_HEIGHT * TEXEL;
+      instance.Transform[2][2] = 1.f;
+      instance.Transform[0][3] = x;
+      instance.Transform[2][3] = z;
+      return instance;
+    };
+    std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances = {place(0.f, WALL, TEXELS_WIDTH * TEXEL, 0x01, true)};
+    for (const Card& card : cards) {
+      instances.push_back(place(half_column * (2.f * card.column + 1.f - COLUMNS), WALL - card.before, half_column, card.mask, card.solid));
+    }
+    const ComPtr<ID3D12Resource> instance_buffer = upload(instances.data(), instances.size() * sizeof(instances[0]));
+    ComPtr<ID3D12Resource> top_scratch;
+    const ComPtr<ID3D12Resource> tlas = structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+                                                   .NumDescs = static_cast<UINT>(instances.size()),
+                                                   .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+                                                   .InstanceDescs = instance_buffer->GetGPUVirtualAddress()},
+                                                  &top_scratch);
+
+    // The wall at every texel, and the sun's texture (0 toward the sun, 1 the camera, its w 1: the ground is drawn where it is traced).
+    const auto texture = [&](UINT width, UINT height, const std::vector<std::array<float, 4>>& texels, ComPtr<ID3D12Resource>* staging) {
+      const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                        .Width = width,
+                                        .Height = height,
+                                        .DepthOrArraySize = 1,
+                                        .MipLevels = 1,
+                                        .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                        .SampleDesc = {.Count = 1}};
+      ComPtr<ID3D12Resource> resource;
+      device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&resource));
+      *staging = upload(texels.data(), texels.size() * 16);  // both widths' rows are whole multiples of 256 bytes
+      const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = resource.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+      const D3D12_TEXTURE_COPY_LOCATION from = {
+          .pResource = staging->Get(),
+          .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+          .PlacedFootprint = {.Footprint = {.Format = desc.Format, .Width = width, .Height = height, .Depth = 1, .RowPitch = width * 16}}};
+      list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+      const D3D12_RESOURCE_BARRIER readable = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                                               .Transition = {.pResource = resource.Get(),
+                                                              .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                                                              .StateBefore = D3D12_RESOURCE_STATE_COPY_DEST,
+                                                              .StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE}};
+      list->ResourceBarrier(1, &readable);
+      return resource;
+    };
+    std::vector<std::array<float, 4>> places(size_t{TEXELS_WIDTH} * TEXELS_HEIGHT);
+    for (uint32_t y = 0; y < TEXELS_HEIGHT; ++y) {
+      for (uint32_t x = 0; x < TEXELS_WIDTH; ++x) {
+        const float across = (x + 0.5f - 0.5f * TEXELS_WIDTH) * TEXEL;
+        const float up = (0.5f * TEXELS_HEIGHT - y - 0.5f) * TEXEL;
+        places[size_t{y} * TEXELS_WIDTH + x] = {across, up, WALL, std::sqrt(across * across + up * up + WALL * WALL)};
+      }
+    }
+    std::vector<std::array<float, 4>> sun_texels(16);
+    sun_texels[0] = {0.f, 0.f, -1.f, 1.f};
+    sun_texels[1] = {0.f, 0.f, 0.f, 1.f};
+    ComPtr<ID3D12Resource> places_staging;
+    ComPtr<ID3D12Resource> sun_staging;
+    const ComPtr<ID3D12Resource> places_texture = texture(TEXELS_WIDTH, TEXELS_HEIGHT, places, &places_staging);
+    const ComPtr<ID3D12Resource> sun_texture = texture(16, 1, sun_texels, &sun_staging);
+    execute();
+
+    // t0 the scene, t18 the corners, b0 / b3 the settings and the camera (zeros but for the size), b4 one light at the camera's place,
+    // t1-t6 a table, b1 the Reference cbuffer's words, u100 the counts.
+    std::array<uint32_t, 64> settings_words = {};
+    settings_words[4] = TEXELS_WIDTH;
+    settings_words[5] = TEXELS_HEIGHT;
+    const ComPtr<ID3D12Resource> settings_buffer = upload(settings_words.data(), sizeof(settings_words));
+    std::vector<float> camera_words(1024);
+    for (const int row : {0, 1, 3}) camera_words[row * 4 + std::min(row, 2)] = 1.f;  // clip = (x, y, a near plane of 1 m, z)
+    camera_words[11] = 1.f;
+    const ComPtr<ID3D12Resource> camera_buffer = upload(camera_words.data(), camera_words.size() * 4);
+    std::vector<uint32_t> light_words(2048);
+    const float light_reach = 1000.f;
+    std::memcpy(&light_words[3], &light_reach, 4);
+    light_words[128 * 4] = 1;
+    const ComPtr<ID3D12Resource> light_buffer = upload(light_words.data(), light_words.size() * 4);
+    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 6, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    ComPtr<ID3D12DescriptorHeap> heap;
+    CHECK(SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap))));
+    D3D12_CPU_DESCRIPTOR_HANDLE handle = heap->GetCPUDescriptorHandleForHeapStart();
+    const UINT handle_step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const auto view = [&](ID3D12Resource* resource, const D3D12_SHADER_RESOURCE_VIEW_DESC& desc) {
+      device->CreateShaderResourceView(resource, &desc, handle);
+      handle.ptr += handle_step;
+    };
+    const D3D12_SHADER_RESOURCE_VIEW_DESC texture_view = {
+        .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+    const auto buffer_view = [](DXGI_FORMAT format, UINT count) {
+      return D3D12_SHADER_RESOURCE_VIEW_DESC{
+          .Format = format, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Buffer = {.NumElements = count}};
+    };
+    view(places_texture.Get(), texture_view);
+    view(sun_texture.Get(), texture_view);
+    view(record_buffer.Get(), buffer_view(DXGI_FORMAT_R32G32B32A32_UINT, 2));
+    view(zero_buffer.Get(), buffer_view(DXGI_FORMAT_R32_UINT, 6));
+    view(zero_buffer.Get(), buffer_view(DXGI_FORMAT_R32_UINT, 6));
+    view(nullptr, {.Format = DXGI_FORMAT_R8_UNORM,
+                   .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                   .Texture2DArray = {.MipLevels = 1, .ArraySize = 1}});  // alpha 0: the grass's record asks for 0 or more
+    const D3D12_DESCRIPTOR_RANGE range = {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 6, .BaseShaderRegister = 1};
+    const std::array<D3D12_ROOT_PARAMETER, 9> grass_parameters = {{
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 1, .Num32BitValues = 8}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 18}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 0}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 3}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 4}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 1, .pDescriptorRanges = &range}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 100}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 15}},  // the smoke's scene: none is met
+    }};
+    const D3D12_STATIC_SAMPLER_DESC sampler = {.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+                                               .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                                               .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                                               .AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                                               .MaxLOD = D3D12_FLOAT32_MAX};
+    const D3D12_ROOT_SIGNATURE_DESC grass_root_desc = {
+        .NumParameters = static_cast<UINT>(grass_parameters.size()), .pParameters = grass_parameters.data(), .NumStaticSamplers = 1, .pStaticSamplers = &sampler};
+    ComPtr<ID3DBlob> grass_serialized;
+    CHECK(SUCCEEDED(D3D12SerializeRootSignature(&grass_root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &grass_serialized, nullptr)));
+    ComPtr<ID3D12RootSignature> grass_root;
+    CHECK(SUCCEEDED(device->CreateRootSignature(0, grass_serialized->GetBufferPointer(), grass_serialized->GetBufferSize(), IID_PPV_ARGS(&grass_root))));
+
+    // A build of grass.hlsl and its counts for a run's mask (REF_MASK_*).
+    const auto grass_pipeline = [&](const std::vector<const wchar_t*>& defines) {
+      ComPtr<ID3D12PipelineState> made;
+      const ComPtr<IDxcBlob> code = compile(L"grass.hlsl", defines);
+      if (code == nullptr) return made;
+      const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = grass_root.Get(),
+                                                      .CS = {.pShaderBytecode = code->GetBufferPointer(), .BytecodeLength = code->GetBufferSize()}};
+      device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&made));
+      return made;
+    };
+    const auto count_columns = [&](ID3D12PipelineState* build, uint32_t mask) {
+      constexpr uint64_t SIZE = COLUMNS * COUNTS * 4;
+      const ComPtr<ID3D12Resource> counts_buffer = buffer(SIZE, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+      const ComPtr<ID3D12Resource> counts_zero = upload(std::array<uint32_t, COLUMNS * COUNTS>{}.data(), SIZE);
+      const ComPtr<ID3D12Resource> counts_readback = buffer(SIZE, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+      const auto turn = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+        const D3D12_RESOURCE_BARRIER barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                                                .Transition = {.pResource = counts_buffer.Get(), .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, .StateBefore = before, .StateAfter = after}};
+        list->ResourceBarrier(1, &barrier);
+      };
+      list->CopyBufferRegion(counts_buffer.Get(), 0, counts_zero.Get(), 0, SIZE);
+      turn(D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      ID3D12DescriptorHeap* heaps[] = {heap.Get()};
+      list->SetDescriptorHeaps(1, heaps);
+      list->SetComputeRootSignature(grass_root.Get());
+      list->SetPipelineState(build);
+      const std::array<uint32_t, 8> words = {mask << 17, COLUMNS, 0u, 0u, 0u, 0u, TEXELS_WIDTH, TEXELS_HEIGHT};
+      list->SetComputeRoot32BitConstants(0, 8, words.data(), 0);
+      list->SetComputeRootShaderResourceView(1, tlas->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(2, quad_buffer->GetGPUVirtualAddress());
+      list->SetComputeRootConstantBufferView(3, settings_buffer->GetGPUVirtualAddress());
+      list->SetComputeRootConstantBufferView(4, camera_buffer->GetGPUVirtualAddress());
+      list->SetComputeRootConstantBufferView(5, light_buffer->GetGPUVirtualAddress());
+      list->SetComputeRootDescriptorTable(6, heap->GetGPUDescriptorHandleForHeapStart());
+      list->SetComputeRootUnorderedAccessView(7, counts_buffer->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(8, tlas->GetGPUVirtualAddress());
+      list->Dispatch(TEXELS_WIDTH / 8, TEXELS_HEIGHT / 8, 1);
+      turn(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+      list->CopyBufferRegion(counts_readback.Get(), 0, counts_buffer.Get(), 0, SIZE);
+      execute();
+      std::array<std::array<uint32_t, COUNTS>, COLUMNS> counts = {};
+      void* mapped = nullptr;
+      counts_readback->Map(0, nullptr, &mapped);
+      std::memcpy(counts.data(), mapped, SIZE);
+      counts_readback->Unmap(0, nullptr);
+      return counts;
+    };
+
+    // What each column answers, left to right (`-`: this build does not say).
+    struct Answers {
+      const char* first = "";  // 0 no surface, 1 on the pixel, 2 off it
+      const char* light = "";  // 1 seen
+      const char* sun = "";
+      const char* camera_grass = "00000000";
+      const char* camera_still = "00000000";
+      const char* light_grass = "00000000";
+      const char* light_still = "00000000";
+      const char* sun_grass = "00000000";
+      const char* sun_still = "00000000";
+    };
+    // The columns that do not answer so in every texel (an empty string: all do).
+    const auto wrong = [&](const std::array<std::array<uint32_t, COUNTS>, COLUMNS>& counts, const Answers& answers) {
+      std::string found;
+      for (uint32_t column = 0; column < COLUMNS; ++column) {
+        const std::array<uint32_t, COUNTS>& count = counts[column];
+        const auto differs = [&](const char* what, uint32_t index, bool set) {
+          if (count[index] != (set ? count[0] : 0u)) {
+            found += " " + std::string(what) + " in column " + std::to_string(column) + ": " + std::to_string(count[index]) + " of " + std::to_string(count[0]) + ";";
+          }
+        };
+        if (count[0] < TEXELS_WIDTH * TEXELS_HEIGHT / COLUMNS / 2u) found += " column " + std::to_string(column) + " has " + std::to_string(count[0]) + " texels;";
+        for (uint32_t first = 0; first < 3; ++first) differs("first hits", 1 + first, answers.first[column] == static_cast<char>('0' + first));
+        differs("light", 4, answers.light[column] == '1');
+        differs("sun", 5, answers.sun[column] == '1');
+        differs("overflow", 6, false);
+        const std::array<const char*, 6> hits = {answers.camera_grass, answers.camera_still, answers.light_grass, answers.light_still, answers.sun_grass, answers.sun_still};
+        for (uint32_t kind = 0; kind < hits.size(); ++kind) differs("grass hits", 7 + kind, hits[kind][column] == '1');
+      }
+      return found;
+    };
+    const auto judge = [&](const char* what, ID3D12PipelineState* build, uint32_t mask, const Answers& answers) {
+      const std::string found = wrong(count_columns(build, mask), answers);
+      failures += found.empty() ? 0 : 1;
+      std::printf("  %-58s %s%s\n", what, found.empty() ? "ok" : "FAIL:", found.c_str());
+    };
+
+    const ComPtr<ID3D12PipelineState> plain = grass_pipeline({});
+    const ComPtr<ID3D12PipelineState> counting = grass_pipeline({L"REF_GRASS_HITS"});
+    CHECK(plain != nullptr);
+    CHECK(counting != nullptr);
+    constexpr uint32_t UNSET = 0;
+    constexpr uint32_t NO_GRASS = 1;
+    constexpr uint32_t ALL = 2;
+    constexpr uint32_t ALL_STILL = 3;
+    const Answers all = {.first = "22121122", .light = "00100100", .sun = "00100100"};
+    judge("no mask: lights seen through grass, the sun not", plain.Get(), UNSET, {.first = "11111111", .light = "11101111", .sun = "00000100"});
+    judge("no_grass: the same, the solid card off its pixel", plain.Get(), NO_GRASS, {.first = "11121111", .light = "11101111", .sun = "00000100"});
+    judge("all: grass blocks, a still copy does not", plain.Get(), ALL, all);
+    judge("all_still: the still copies too", plain.Get(), ALL_STILL, {.first = "22221122", .light = "00000100", .sun = "00000100"});
+    judge("counting, no mask: the solid card off its pixel", counting.Get(), UNSET,
+          {.first = "11121111", .light = "11101111", .sun = "00000100", .sun_grass = "11101011", .sun_still = "00100000"});
+    judge("counting, all", counting.Get(), ALL,
+          {.first = "22121122", .light = "00100100", .sun = "00100100", .camera_grass = "11001011", .light_grass = "11001011", .sun_grass = "11001011"});
+    judge("counting, all_still", counting.Get(), ALL_STILL,
+          {.first = "22221122",
+           .light = "00000100",
+           .sun = "00000100",
+           .camera_grass = "11001001",
+           .camera_still = "00100010",
+           .light_grass = "11101011",
+           .light_still = "00100000",
+           .sun_grass = "11101011",
+           .sun_still = "00100000"});
+    // CONTROLS: each must miss `all`'s answers, and in the column it is for.
+    const auto control = [&](const char* what, const wchar_t* define, const char* expected) {
+      const ComPtr<ID3D12PipelineState> build = grass_pipeline({define});
+      const std::string found = (build != nullptr) ? wrong(count_columns(build.Get(), ALL), all) : "";
+      const bool caught = found.find(expected) != std::string::npos;
+      failures += caught ? 0 : 1;
+      std::printf("  CONTROL: %s: %s\n", what, caught ? "caught (ok)" : "NOT CAUGHT (FAIL)");
+    };
+    control("0xC5 under the name all: the light through the grass", L"MUTANT_REF_MASK_ALL=0xC5u", "light in column 0:");
+    control("0xFD under the name all: the still copy blocks the light", L"MUTANT_REF_MASK_ALL=0xFDu", "light in column 2:");
+    control("half NVIDIA's limit: the grass at 0.08 % lies off its pixel", L"MUTANT_REF_OFF_PIXEL=5e-4f", "first hits in column 4:");
+    control("a limit of 2 %: the grass 10 cm before the wall lies on it", L"MUTANT_REF_OFF_PIXEL=2e-2f", "first hits in column 0:");
+  }
+  if (debug_layer) {
+    ComPtr<ID3D12InfoQueue> messages;
+    CHECK(SUCCEEDED(device.As(&messages)));
+    int reported = 0;
+    for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {
+      SIZE_T size = 0;
+      messages->GetMessage(index, nullptr, &size);
+      std::vector<char> bytes(size);
+      auto* message = reinterpret_cast<D3D12_MESSAGE*>(bytes.data());
+      if (FAILED(messages->GetMessage(index, message, &size)) || message->Severity > D3D12_MESSAGE_SEVERITY_ERROR) continue;
+      if (++reported <= 20) std::printf("  debug layer: %s\n", message->pDescription);
+    }
+    failures += reported;
+    std::printf("debug layer: %d message(s)\n", reported);
   }
   std::printf("%s (%d failed)\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED", failures);
   return (failures == 0) ? 0 : 1;

@@ -269,7 +269,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       met = 1u;
     } else {
       SurfacePoint primary_point;
-      met = RefPrimary(pixel, position, surface, normal, primary_point, inside_start, overflow) ? 1u : 0u;
+      met = RefPrimary(pixel, position, surface, normal, primary_point, inside_start, overflow);
       surface = primary_point.position;
       origin = LeavingOrigin(surface, primary_point.face_normal, primary_point.error_scale);
 #if defined(REF_SHADED_NORMAL)
@@ -315,14 +315,14 @@ void main(uint3 id : SV_DispatchThreadID) {
       }
 #if defined(REF_PLAYER_START_CENSUS)
       // R-1537 GRC4: the player's own start, RayOrigin from SurfaceNormal and Planar (rt_trace.cs_6_5.hlsl's sun and AO
-      // origin, rt_bounce.cs_6_5.hlsl's, the paths' and the reflections'; StartPast is a no-op in Attila 64, whose addon
+      // origin; the paths', the bounce's and the reflections' is BounceOrigin; StartPast is a no-op in Attila 64, whose addon
       // binds no Rays Start Past row). Bit 18 when it is blocked toward the camera within GRASS_AMBIENT_RANGE by
       // NO_GRASS_SMOKE, 19 by the solids 0x01 alone; 20 when its ray along the normal (the AO's and the bounce's hemisphere
       // axis) is blocked within that reach; 21 when the sun's centre ray from the sun's planar start (origin + toward the
       // sun x SurfaceOffset, rt_trace.cs_6_5.hlsl's `start`) is, on pixels turned to a sun.
       const float3 start_normal = SurfaceNormal(int2(pixel), position);
       const bool start_planar = Planar(int2(pixel), position, start_normal);
-      const float3 player_start = RayOrigin(position, start_normal, start_planar);
+      const float3 player_start = RayOrigin(StartPlace(position), start_normal, start_planar);
       const float3 to_eye = Camera() - player_start;
       const float eye_reach = length(to_eye);
       if (RefBlocked(player_start, to_eye / eye_reach, min(GRASS_AMBIENT_RANGE, eye_reach), NO_GRASS_SMOKE, overflow)) grass_set_blocked |= 1u << 18;
@@ -340,11 +340,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
     if (variant == REF_SAME_START) {
       normal = PixelNormal(pixel, position);
-      origin = RayOrigin(position, normal, Planar(int2(pixel), position, normal));
+      origin = BounceOrigin(StartPlace(position), normal, Planar(int2(pixel), position, normal), view_projection[1], view_projection[3]);  // ReflectPixel's
       met = 1u;
     } else {
       SurfacePoint primary_point;  // the traced passes' start keeps RefOffset at `surface` (the comment in rt_reference.hlsli)
-      met = RefPrimary(pixel, position, surface, normal, primary_point, inside_start, overflow) ? 1u : 0u;
+      met = RefPrimary(pixel, position, surface, normal, primary_point, inside_start, overflow);
       origin = RefOffset(surface, normal);
     }
 #endif
@@ -425,9 +425,15 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 hit_normal;
         SurfacePoint hit_point;
         bool solid_inside;  // a surface met either side: specular occlusion's share (no light read)
-        counted = RefNearest(origin, direction, 1.0e4f, NO_GRASS_SMOKE, hit_distance, record_index, hit_normal, hit_point, solid_inside, overflow);
+        counted = RefNearest(origin, direction, 1.0e4f, RefInstances(NO_GRASS_SMOKE), hit_distance, record_index, hit_normal, hit_point, solid_inside, overflow);
+#if defined(REF_GRASS_HITS)
+        RefCountNearest(REF_RAY_FIRST_REFLECTION, origin, direction, counted, hit_distance);
+#endif
       } else if (above && !light) {
-        counted = !RefBlocked(origin, direction, reflection_range, NO_GRASS_SMOKE, overflow);
+        counted = !RefBlocked(origin, direction, reflection_range, RefInstances(NO_GRASS_SMOKE), overflow);
+#if defined(REF_GRASS_HITS)
+        RefCountBlocked(REF_RAY_FIRST_REFLECTION, origin, direction, reflection_range, RefInstances(NO_GRASS_SMOKE), !counted, false);
+#endif
       }
       if (light) {
         // RefIncoming's first ray repeats the met test's (the same query: the same hit).
@@ -453,9 +459,17 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   ref_group_sum[id.xy] = ref_group_sum[id.xy] + sum;
   // One census owns ref_aux's lanes (the precedence below would drop another silently); the player-start bits ride the
-  // grass-set census (alone they build nothing).
-#if defined(REF_CAP_CENSUS) + defined(REF_GAP_CENSUS) + defined(REF_GRASS_SET_CENSUS) > 1
-#error "REF_CAP_CENSUS, REF_GAP_CENSUS and REF_GRASS_SET_CENSUS: one at a time"
+  // grass-set census (alone they build nothing); REF_GRASS_HITS counts in ref_state, one with another's lanes would read as both.
+#if defined(REF_CAP_CENSUS) + defined(REF_GAP_CENSUS) + defined(REF_GRASS_SET_CENSUS) + defined(REF_GRASS_HITS) > 1
+#error "REF_CAP_CENSUS, REF_GAP_CENSUS, REF_GRASS_SET_CENSUS and REF_GRASS_HITS: one at a time"
+#endif
+#if defined(REF_GRASS_HITS)
+  for (uint count = 0u; count < REF_RAY_KINDS * 3u; ++count) {
+    if (ref_grass_hits[count / 3u][count % 3u] != 0u) RefAddState(REF_STATE_GRASS_HITS + count * 2u, ref_grass_hits[count / 3u][count % 3u]);
+  }
+  if (met != 0u) RefAddState(REF_STATE_FIRST_HITS, 1u);
+  if (met == 2u) RefAddState(REF_STATE_FIRST_HITS + 2u, 1u);
+  if (ref_off_place != 0u) RefAddState(REF_STATE_FIRST_HITS + 4u, 1u);
 #endif
 #if defined(REF_PLAYER_START_CENSUS) && !defined(REF_GRASS_SET_CENSUS)
 #error "REF_PLAYER_START_CENSUS needs REF_GRASS_SET_CENSUS"

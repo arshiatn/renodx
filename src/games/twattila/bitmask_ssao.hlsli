@@ -355,7 +355,15 @@ float4 BitmaskAmbientOcclusion(float4 v0)
                                            gbuffer_channel_4_sampler.Load(int3(clamp(base + 1, 0, last), 0)).x);
               exact = BitmaskPlaneDepth(depths, place - base, plane_depth);
             }
+#if defined(AO_NVIDIA_NORMAL)
+            // Else the pixel it falls on, at that pixel's centre, as NVIDIA's place of a sample and the levels' below [NV:
+            // vk_animated_clusters hbao_calc.comp.glsl:119-131; RTXPT GTAOPass.hlsl:101-110]: that pixel's depth at the sample's own
+            // place lies beside the surface, and white noise's first steps, one to four pixels away, darkened open ground by it.
+            sample_position = exact ? AoViewPositionOf(sample_uv, plane_depth, tan_half_fov)
+                                    : AoViewPosition((floor(sample_uv * depth_size) + 0.5f) / depth_size, tan_half_fov);
+#else
             sample_position = exact ? AoViewPositionOf(sample_uv, plane_depth, tan_half_fov) : AoViewPosition(sample_uv, tan_half_fov);
+#endif
           } else {
             // Its depth texel's own position (on the surface, not moved to the sample's).
             float depth;

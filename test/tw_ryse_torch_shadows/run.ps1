@@ -1,8 +1,10 @@
 # Ryse's Torch and Lamp Shadows on the graphics card (tests.cpp): the add-on's own header and pass with the game's lighting and
 # caster shaders and the helper's own lamp rays (helper_rays.hpp; bin\dxcompiler.dll). Only read: -Dumps (0x897232B5.cs_5_0.cso), -Sun (0x488BF732.cs_5_0.cso), -Packs (every shader of the game's
 # packs). -OutDir: where the exe goes (default build\tw_ryse_torch_shadows_test). -Time: only the pass's GPU time. The run
-# holds a shared ticket of tools/tw's GPU lock (tw_run_on_card.ps1); -NoLock: the caller already holds it.
-param([string]$Dumps = '', [string]$Sun = '', [string]$Packs = '', [string]$OutDir = '', [switch]$Time, [switch]$NoLock)
+# holds a shared ticket of tools/tw's GPU lock (tw_run_on_card.ps1); -NoLock: the caller already holds it. -Step build (the build queue's
+# part) and -Step run: one half.
+param([string]$Dumps = '', [string]$Sun = '', [string]$Packs = '', [string]$OutDir = '', [switch]$Time, [switch]$NoLock,
+      [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $nonTw = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw'
@@ -12,6 +14,7 @@ if ($Packs -eq '') { $Packs = Join-Path $nonTw 'shader_packs\ryse\cso' }
 $build = if ($OutDir -ne '') { $OutDir } else { Join-Path $root 'build\tw_ryse_torch_shadows_test' }
 New-Item -ItemType Directory -Force -Path (Join-Path $build 'embed') | Out-Null
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+if ($Step -ne 'run') {
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 Set-Location -LiteralPath $build
@@ -37,6 +40,9 @@ inline const std::span<const std::uint8_t> __torch_shadows_apply{torch_shadows_a
   "$PSScriptRoot\tests.cpp" /Fe:ryse_torch_shadows.exe /link /OPT:REF /OPT:ICF `
   user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Ryse torch shadows test compile failed' }
+if ($Step -eq 'build') { exit 0 }
+}
+Set-Location -LiteralPath $build
 $arguments = @($root, $Dumps, $Sun, $Packs)
 if ($Time) { $arguments += 'time' }
 Invoke-OnCard -Exe (Join-Path $build 'ryse_torch_shadows.exe') -Arguments $arguments -Minutes 3 -VramGb 2 -RamGb 2 -NoLock:$NoLock

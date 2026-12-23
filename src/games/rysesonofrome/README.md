@@ -577,7 +577,8 @@ draw them where the rays look). The row stays off by default until that is close
 With the row on a mesh in several of the sun's maps and the lamps' goes into the rays once a frame.
 Tests: `test/tw_ryse_torch_shadows` (the header and its pass with the game's own lighting and caster shaders),
 `test/tw_ryse_torch_casters` (the casters through the ray scene's own code).
-The rays end 0.5 m before the flame: what is nearer to it (a fire basket's bars, the arm that holds the torch) casts no shadow.
+The rays end 2 cm before the flame (NVIDIA RTXDI's ray end): what stands near it (a fire basket's bars, the arm that holds the torch)
+casts a shadow, as in the game. Not measured on this game's lamps yet.
 To check in game: a torch in someone's hand, a fire basket, a person behind the camera between a fire and a wall, people behind a pillar,
 the sun's shadows of the same people with the row on and off.
 

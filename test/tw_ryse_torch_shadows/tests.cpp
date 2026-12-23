@@ -413,7 +413,9 @@ struct Surface {
   double offset = 0.0;       // how far off it the rays start
 };
 
-// The helper's surface (rt_scene.hlsli SurfaceNormalOf, PlanarOf, SurfaceOffset) in doubles, `share` its planar limit.
+// The helper's surface (rt_surface_normal.hlsli, rt_scene.hlsli PlanarOf, SurfaceOffset) in doubles, `share` its planar limit. The
+// camera looks along y (MakeScene). Of two sides that miss nearly alike a float may take the other: where that turns the normal, the
+// pixel is at a rule's edge.
 Surface SurfaceAt(const Scene& scene, UINT x, UINT y, double share) {
   const auto place = [&](int px, int py) {
     const auto& p = scene.At(px, py);
@@ -423,19 +425,44 @@ Surface SurfaceAt(const Scene& scene, UINT x, UINT y, double share) {
   const int py = int(y);
   const auto& here = scene.At(px, py);
   Surface surface = {.position = place(px, py), .offset = 0.0029994224 + (double(here[3]) * 0.001)};
-  const auto nearer = [&](int dx, int dy) { return std::abs(scene.At(px + dx, py + dy)[3] - here[3]) < std::abs(scene.At(px - dx, py - dy)[3] - here[3]); };
-  const bool forward_x = px == 0 || (px != int(scene.width) - 1 && nearer(1, 0));
-  const bool forward_y = py == 0 || (py != int(scene.height) - 1 && nearer(0, 1));
-  const Float3 along_x = forward_x ? Minus(place(px + 1, py), surface.position) : Minus(surface.position, place(px - 1, py));
-  const Float3 along_y = forward_y ? Minus(place(px, py + 1), surface.position) : Minus(surface.position, place(px, py - 1));
-  Float3 normal = {(along_y[1] * along_x[2]) - (along_y[2] * along_x[1]), (along_y[2] * along_x[0]) - (along_y[0] * along_x[2]),
-                   (along_y[0] * along_x[1]) - (along_y[1] * along_x[0])};
+  // The way along the picture's axis, and the way a float may take instead (the same but where two sides miss nearly alike).
+  const auto along = [&](int dx, int dy, const Float3& screen_axis) -> std::array<Float3, 2> {
+    const auto there = [&](int steps) {
+      const int at_x = px + (steps * dx);
+      const int at_y = py + (steps * dy);
+      return at_x >= 0 && at_y >= 0 && at_x < int(scene.width) && at_y < int(scene.height) && scene.At(at_x, at_y)[3] > 0.f;
+    };
+    const auto inverse_depth = [&](int steps) { return 1.0 / (place(px + (steps * dx), py + (steps * dy))[1] - scene.camera[1]); };
+    const auto miss = [&](int side) {
+      return (there(side) && there(2 * side)) ? std::abs((2.0 * inverse_depth(side)) - inverse_depth(2 * side) - inverse_depth(0)) : 1e30;
+    };
+    const double before = miss(-1);
+    const double after = miss(1);
+    const double gap = std::abs(after - before);
+    const bool no_side = before >= 1e30 && after >= 1e30;
+    const bool alike = !no_side && gap > 0.0 && gap < 1e-6 * inverse_depth(0);
+    const auto forward = [&] { return Minus(place(px + dx, py + dy), surface.position); };
+    const auto backward = [&] { return Minus(surface.position, place(px - dx, py - dy)); };
+    if (no_side ? there(1) : (after <= before)) return {forward(), alike ? backward() : forward()};
+    if (!no_side || there(-1)) return {backward(), alike ? forward() : backward()};
+    return {screen_axis, screen_axis};
+  };
+  const auto ways_x = along(1, 0, {1.0, 0.0, 0.0});
+  const auto ways_y = along(0, 1, {0.0, 0.0, 1.0});
   const Float3 to_camera = Minus(scene.camera, surface.position);
-  const double length = Length(normal);
-  const Float3 fallback = {to_camera[0] / Length(to_camera), to_camera[1] / Length(to_camera), to_camera[2] / Length(to_camera)};
-  normal = (length > 0.0) ? Float3{normal[0] / length, normal[1] / length, normal[2] / length} : fallback;
-  if (Dot(normal, to_camera) < 0.0) normal = {-normal[0], -normal[1], -normal[2]};
+  const auto normal_of = [&](const Float3& along_x, const Float3& along_y) {
+    Float3 normal = {(along_y[1] * along_x[2]) - (along_y[2] * along_x[1]), (along_y[2] * along_x[0]) - (along_y[0] * along_x[2]),
+                     (along_y[0] * along_x[1]) - (along_y[1] * along_x[0])};
+    const double length = Length(normal);
+    const Float3 fallback = {to_camera[0] / Length(to_camera), to_camera[1] / Length(to_camera), to_camera[2] / Length(to_camera)};
+    normal = (length > 0.0) ? Float3{normal[0] / length, normal[1] / length, normal[2] / length} : fallback;
+    return (Dot(normal, to_camera) < 0.0) ? Float3{-normal[0], -normal[1], -normal[2]} : normal;
+  };
+  const Float3 normal = normal_of(ways_x[0], ways_y[0]);
   surface.normal = normal;
+  for (const auto& [x_way, y_way] : {std::pair{1, 0}, std::pair{0, 1}, std::pair{1, 1}}) {
+    if (Length(Minus(normal_of(ways_x[x_way], ways_y[y_way]), normal)) > 1e-3) surface.planar_edge = 0.0;
+  }
   surface.planar = true;
   for (const auto& [dx, dy] : {std::pair{-1, 0}, std::pair{1, 0}, std::pair{0, -1}, std::pair{0, 1}}) {
     if (scene.At(px + dx, py + dy)[3] <= 0.f) {
@@ -1763,7 +1790,9 @@ void TestHelper(const std::filesystem::path& repository, const Atlas& atlas) {
     helper_rays::Request request = {.positions = scene.positions, .width = scene.width, .height = scene.height,
                                     .camera = {float(scene.camera[0]), float(scene.camera[1]), float(scene.camera[2])}, .lights = sent,
                                     .mask_width = std::max(scene.width + BRIDGE_MARGIN, columns * 4), .mask_height = scene.height + BRIDGE_MARGIN + (rows * 2),
-                                    .tile_row = scene.height + BRIDGE_MARGIN};
+                                    .tile_row = scene.height + BRIDGE_MARGIN,
+                                    .view_projection = {1.f, 0.f, 0.f, -float(scene.camera[0]), 0.f, 0.f, 1.f, -float(scene.camera[2]),
+                                                        0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, -float(scene.camera[1])}};
     for (const Float3& corner : solids) {
       request.triangles.push_back({float(corner[0] + scene.camera[0]), float(corner[1] + scene.camera[1]), float(corner[2] + scene.camera[2])});
     }

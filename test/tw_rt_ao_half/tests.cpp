@@ -57,11 +57,13 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_bridge.h"
+#include "../../src/games/twattila/dlaa_helper/camera_rows.hpp"
 #include "../../src/games/twattila/dlaa_helper/nrd_d3d12.hpp"
 #include "../tw_device.hpp"
 #include "./rtxpt_ao.hpp"
@@ -75,6 +77,8 @@ namespace twattila::dlaa_helper {
 // The helper's history rule for the chain: rt_d3d12.hpp's own lines over the members they name.
 struct HostRule {
 #include "host_bits.inc"  // AO_FORM_*
+  std::array<float, 4> eye_ = {};  // none: the pictures' places are from the map's origin, the rows go out as sent
+#include "host_eye.inc"  // EyeRows
   std::optional<AoDenoising> ao_denoising_;
   uint32_t ao_half_frame_ = UINT32_MAX;
   std::array<uint32_t, 2> ao_half_size_ = {};
@@ -87,6 +91,7 @@ struct HostRule {
       bool truth = false;
     } ao_test;
     constexpr bool ao_guides = false;
+    constexpr bool rrg_shows = false;  // AMD's Ray Regeneration draws nothing here
     // clang-format off: in the helper's order
 #include "host_reset.inc"      // ao_denoiser_changed
 #include "host_history.inc"    // continued, cameras_rigid

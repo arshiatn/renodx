@@ -50,6 +50,9 @@
 #include "./screen_space_lights.hpp"
 #include "./settings_pages.hpp"
 #include "./ssr_hiz.hpp"
+#if defined(RENODX_TW_TRACED_GI_FORM)
+#include "./ssr_nvidia.hpp"
+#endif
 
 // Ray tracing in the Total War games (rt_core.hpp's core with the TW games' passes and settings): at the game's ambient
 // occlusion pass (its depth and camera bound) the frame's trace; its ambient visibility then goes over the pass's
@@ -358,7 +361,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
                              RayTracedLightBouncePerPixel(aa->ray_reconstruction));
   aa->water_roughness = settings.water_soft ? WATER_SOFT_ROUGHNESS : 0.f;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
-  aa->reflection_squared_lobe = settings.reflections && settings.reflection_squared_lobe;
+  aa->reflection_squared_lobe = settings.reflection_squared_lobe && (settings.reflections || settings.screen_chain);
 }
 
 // The TW games' view: DLAA's (anti_aliasing.hpp); a rigid draw DLAA's motion saw moving stays out of the scene.
@@ -414,7 +417,8 @@ static bool far_tree_shadows_installed = false;
 // their hits' light: the light buffer it reads at t6),
 // and the screen-space march's pyramid and resolve (ssr_hiz.hpp) for what keeps the march (everything without them;
 // with them water, with Ray-Traced Water Reflections off), its hits asked for where Ray Reconstruction runs. True: draw.
-inline bool OnReflectionDraw(reshade::api::command_list* cmd_list) {
+// `screen_chain`: NVIDIA's screen-space reflections (ssr_nvidia.hpp) in the march's place where their row is on.
+inline bool PrepareReflectionDraw(reshade::api::command_list* cmd_list, [[maybe_unused]] bool screen_chain) {
   internal::water_pass = true;
   ComPtr<ID3D11ShaderResourceView> depth_stencil;
   ComPtr<ID3D11ShaderResourceView> light_buffer;
@@ -458,8 +462,18 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list) {
   // OnReflectionDrawn's target, where the march's hits become Ray Reconstruction's distances (they need its shader).
   const auto& bridge = dlaa_bridge::bridge;
   internal::hit_distance_target = ((bridge.reconstructing && !ssr_hiz::hit_distance_shader.empty()) ? bridge.rr_hit_distance.uav : nullptr);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  if (screen_chain && !(reflected && water_traced)
+      && ssr_nvidia::OnReflectionDraw(cmd_list, internal::hit_distance_target != nullptr)) {
+    return true;
+  }
+#endif
   return ssr_hiz::OnReflectionDraw(cmd_list, ssr_hiz::internal::DEPTH_SLOT, !(reflected && water_traced),
                                    internal::hit_distance_target != nullptr);
+}
+
+inline bool OnReflectionDraw(reshade::api::command_list* cmd_list) {
+  return PrepareReflectionDraw(cmd_list, false);
 }
 
 // After its draws: the views unbound, the screen-space march's resolve when it ran, and its hits as Ray Reconstruction's
@@ -468,12 +482,21 @@ inline void OnReflectionDrawn(reshade::api::command_list* cmd_list) {
   auto& bridge = dlaa_bridge::bridge;
   const ComPtr<ID3D11UnorderedAccessView> hit_distance = std::move(internal::hit_distance_target);
   // The target is shared with the helper: only a pass that marched writes it.
-  if (hit_distance && ssr_hiz::HitsAsked()) {
+  bool hits_asked = ssr_hiz::HitsAsked();
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  hits_asked = hits_asked || ssr_nvidia::HitsAsked();
+#endif
+  if (hit_distance && hits_asked) {
     if (auto* native = internal::NativeContext(cmd_list); native != nullptr) {
       dlaa_bridge::BeforeSharedWrites(native);
     }
   }
-  if (ssr_hiz::OnReflectionDrawn(cmd_list, hit_distance.Get(), internal::pass_reflected && bridge.hit_distance_written)) {
+  const bool keep_rays = internal::pass_reflected && bridge.hit_distance_written;
+  bool hits_written = ssr_hiz::OnReflectionDrawn(cmd_list, hit_distance.Get(), keep_rays);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  hits_written = ssr_nvidia::OnReflectionDrawn(cmd_list, hit_distance.Get(), bridge.roughness.srv.Get(), keep_rays) || hits_written;
+#endif
+  if (hits_written) {
     bridge.hit_distance_written = true;
     bridge.hit_distance_filled = false;
   }
@@ -1207,7 +1230,6 @@ static bool shadows_only_installed = false;
 // The Debug View: shown once the addon's tone mapper hook draws it (OnTonemapDrawn).
 static std::atomic_bool debug_view_drawn = false;
 static std::atomic<uint64_t> shadow_map = 0;
-static std::atomic_bool skipping_casters = false;
 
 }  // namespace internal
 
@@ -1402,18 +1424,39 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
               return position_texels[static_cast<size_t>(((std::clamp(y, 0, traced_height - 1) - top) * columns) + std::clamp(x, 0, traced_width - 1) - left)];
             };
             const auto& position = position_at(pixel_x, pixel_y);
-            // As the helper's SurfaceNormal (rt_scene.hlsli), from the same positions.
-            const auto& to_left = position_at(pixel_x - 1, pixel_y);
-            const auto& to_right = position_at(pixel_x + 1, pixel_y);
-            const auto& above = position_at(pixel_x, pixel_y - 1);
-            const auto& below = position_at(pixel_x, pixel_y + 1);
             const auto difference = [](const std::array<float, 4>& a, const std::array<float, 4>& b) {
               return std::array<float, 3>{a[0] - b[0], a[1] - b[1], a[2] - b[2]};
             };
-            const bool use_right = pixel_x == 0 || (pixel_x != traced_width - 1 && std::abs(to_right[3] - position[3]) < std::abs(to_left[3] - position[3]));
-            const bool use_below = pixel_y == 0 || (pixel_y != traced_height - 1 && std::abs(below[3] - position[3]) < std::abs(above[3] - position[3]));
-            const auto along_x = use_right ? difference(to_right, position) : difference(position, to_left);
-            const auto along_y = use_below ? difference(below, position) : difference(position, above);
+            // As the helper's SurfaceNormalBy (rt_surface_normal.hlsli), from the same positions.
+            const auto& rows = runtime.traced_view_projection;
+            const auto inverse_view_depth = [&](const std::array<float, 4>& place) {
+              const auto from_eye = difference(place, camera_texels[0]);
+              return 1.f / ((rows[12] * from_eye[0]) + (rows[13] * from_eye[1]) + (rows[14] * from_eye[2]));
+            };
+            const auto along = [&](int x, int y) {
+              const auto seen = [&](int steps) {
+                const int at_x = pixel_x + (steps * x);
+                const int at_y = pixel_y + (steps * y);
+                return at_x >= 0 && at_y >= 0 && at_x < traced_width && at_y < traced_height && position_at(at_x, at_y)[3] > 0.f;
+              };
+              const auto miss = [&](int side) {
+                if (!seen(side) || !seen(2 * side)) return 1.0e30f;
+                const float near_depth = inverse_view_depth(position_at(pixel_x + (side * x), pixel_y + (side * y)));
+                const float far_depth = inverse_view_depth(position_at(pixel_x + (2 * side * x), pixel_y + (2 * side * y)));
+                return std::abs((near_depth - far_depth) + (near_depth - inverse_view_depth(position)));
+              };
+              const float before = miss(-1);
+              const float after = miss(1);
+              const bool no_plane = before >= 1.0e30f && after >= 1.0e30f;
+              if (no_plane ? seen(1) : (after <= before)) return difference(position_at(pixel_x + x, pixel_y + y), position);
+              if (!no_plane || seen(-1)) return difference(position, position_at(pixel_x - x, pixel_y - y));
+              const size_t row = (x != 0 ? 0 : 4);
+              const float share = ((rows[row] * rows[12]) + (rows[row + 1] * rows[13]) + (rows[row + 2] * rows[14]))
+                                  / ((rows[12] * rows[12]) + (rows[13] * rows[13]) + (rows[14] * rows[14]));
+              return std::array<float, 3>{rows[row] - (share * rows[12]), rows[row + 1] - (share * rows[13]), rows[row + 2] - (share * rows[14])};
+            };
+            const auto along_x = along(1, 0);
+            const auto along_y = along(0, 1);
             std::array<float, 3> normal = {(along_y[1] * along_x[2]) - (along_y[2] * along_x[1]),
                                            (along_y[2] * along_x[0]) - (along_y[0] * along_x[2]),
                                            (along_y[0] * along_x[1]) - (along_y[1] * along_x[0])};
