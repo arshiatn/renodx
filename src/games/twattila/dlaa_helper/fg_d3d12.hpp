@@ -334,7 +334,7 @@ class FrameGeneration12 {
       ui_signature_.Reset();
     } else {
       const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {.pRootSignature = ui_signature_.Get(),
-                                                               .CS = {.pShaderBytecode = FG_UI, .BytecodeLength = sizeof(FG_UI)}};
+                                                               .CS = {.pShaderBytecode = std::data(FG_UI), .BytecodeLength = std::size(FG_UI)}};
       device_->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(ui_pipeline_.GetAddressOf()));
     }
     status_ = "Frame generation ready";
