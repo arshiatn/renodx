@@ -3280,7 +3280,8 @@ void Capture(Context& command, const SceneShader& shader) {
           runtime.dynamic_clusters + clusters + (runtime.tessellated_reserved / 3 / dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES) > dlaa_bridge::RT_DYNAMIC_CLUSTERS,
           shader.grass && runtime.grass_vertices + (triangles * 3) > runtime.alpha_corners / 2,
           unit
-              && (runtime.unit_vertices + texels > MAX_DYNAMIC_VERTICES / 4 * 3
+              // (With a world part the clip-space texels end at WORLD_BASE: a quarter of those stays for the ground and the walls.)
+              && (runtime.unit_vertices + texels > (world_captures ? WORLD_BASE : MAX_DYNAMIC_VERTICES) / 4 * 3
                   || runtime.unit_triangles + triangles > dlaa_bridge::RT_DYNAMIC_TRIANGLES / 4 * 3
                   || runtime.unit_clusters + clusters > dlaa_bridge::RT_DYNAMIC_CLUSTERS / 4 * 3),
       };
