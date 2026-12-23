@@ -8,8 +8,9 @@
 // W4 the bed picture with the rays' sun shadow, the game's shadow map, the game's MSAA, one slice a draw: exactly 0 in full shadow, else the
 //    plain picture's light x the sun's share, >= 99.9 % of the pixels within 0.004.
 // W5 the bed picture by the listed footprints alone against that by all of them, both from the same maps of the waves: every pixel's light within
-//    2 half-float steps, in six views (the order they are added in is not fixed, so not the same bits). Arm: the marks' reach without the
-//    mips' texels, must differ in at least one view.
+//    2 half-float steps, in six views. (First run: all of them drawn twice miss that as often, their order of adding is not fixed.) So once more
+//    with 1 for each footprint's light, whole numbers that add up exactly: the same bits in every pixel, all of them twice too. Arm: the marks'
+//    reach without the mips' texels, must differ there in at least one view.
 // The rest is written into <out> for judge.py (its bars stand there): slices over still, leaning and recorded waves, a sine, half the map
 // without water, planted faults, a bed over all levels, and a recorded river (the game's camera, depth and normals) against exact light.
 // tests.exe <src\games\twattila> <the game's .cso folder> <river_normal.dds> <the recorded river's folder, "-": none> <out> [time]
@@ -902,6 +903,9 @@ void ListTests(const fs::path& source_folder) {
       {.name = "a river strip, four maps", .hash = 0x2E9F5935, .eye_over_water = EYE[1] - SURFACE, .look = LOW, .depth = 1.5},
       {.name = "the lake at a render scale of 50 %", .hash = PLANE, .eye_over_water = EYE[1] - SURFACE, .look = LOW, .depth = 1.5, .divided = 2},
   }};
+  const auto one_code = Compile("float main() : SV_Target { return 1; }", "ps_5_0");
+  ComPtr<ID3D11PixelShader> one_each;
+  Must(device->CreatePixelShader(one_code->GetBufferPointer(), one_code->GetBufferSize(), nullptr, one_each.GetAddressOf()), "a light of 1");
   scene.SetSun(45., 40.);
   SetNormal(-scene.lighting[1], -scene.lighting[2], -scene.lighting[3]);
   size_t arm_apart = 0;
@@ -933,7 +937,6 @@ void ListTests(const fs::path& source_folder) {
     const auto all_again = lit(all_read);
     const auto ours = lit(listed);
     const double drawn = Drawn();
-    const auto arm = lit(short_reach);
     // How many pixels' light is farther apart than 2 half-float steps, and the farthest.
     const auto apart = [&](const std::vector<Half4>& picture) {
       size_t wrong = 0;
@@ -949,11 +952,21 @@ void ListTests(const fs::path& source_folder) {
     const auto lit_pixels = std::ranges::count_if(all, [](const Half4& texel) { return Half(texel[0]) != 0.f; });
     const auto [wrong, farthest] = apart(ours);
     const auto [again_wrong, again_farthest] = apart(all_again);
-    const auto [arm_wrong, arm_farthest] = apart(arm);
-    arm_apart += arm_wrong;
     Bar(wrong == 0 && lit_pixels > 100000 && drawn > 0.,
-        std::format("W5 {}: {:.1f} % of the footprints drawn; {} pixels over 2 steps from all footprints' light, the farthest {:.2f} (all footprints twice: {}, {:.2f}), {} pixels lit; the short reach: {}, {:.2f}",
-                    view.name, drawn, wrong, farthest, again_wrong, again_farthest, lit_pixels, arm_wrong, arm_farthest));
+        std::format("W5 {}: {:.1f} % of the footprints drawn; {} pixels over 2 steps from all footprints' light, the farthest {:.2f} (all footprints twice: {}, {:.2f}), {} pixels lit",
+                    view.name, drawn, wrong, farthest, again_wrong, again_farthest, lit_pixels));
+    objects.footprint_light = one_each;
+    const auto count_all = lit(all_read);
+    const auto differ = [&](const std::vector<Half4>& picture) {
+      size_t pixels = 0;
+      for (size_t at = 0; at < picture.size(); ++at) pixels += (picture[at] != count_all[at]) ? 1 : 0;
+      return pixels;
+    };
+    const size_t twice = differ(lit(all_read));
+    const size_t left_out = differ(lit(listed));
+    const size_t arm = differ(lit(short_reach));
+    arm_apart += arm;
+    Bar(left_out == 0 && twice == 0, std::format("W5 {}, 1 for each footprint: {} pixels without the bits of all footprints (all of them twice: {}); the short reach: {}", view.name, left_out, twice, arm));
   }
   Bar(arm_apart != 0, std::format("W5 planted fault, the marks' reach without the mips' texels, must differ: {} pixels", arm_apart));
   light::internal::runtime = {};
