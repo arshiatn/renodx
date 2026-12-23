@@ -475,6 +475,11 @@ constexpr uint32_t RT_REFLECTION_LOBE_GUIDE = 256;
 // for a game whose blur still mixes neighbours there. Needs an R16_FLOAT `rt_specular` (PrepareOptions::environment): on
 // R8_UNORM the helper refuses the bit, said once, and keeps the split with its history and filter (R-2322 Y19 / Y26).
 constexpr uint32_t RT_REFLECTION_WHOLE = 512;
+// The pass has a light buffer but no copy of it came (RT_REFLECTIONS_LIGHT off; older helpers ignore the bit): last frame's picture
+// must not stand in for it (in Attila it is tone-mapped, other units than light); what no light of this frame covers asks the
+// radiance cache, while the paths fill it (without them the picture stays: nothing else is there). A game that passes no light
+// buffer never sets it.
+constexpr uint32_t RT_REFLECTION_LIGHT_MISSING = 8192;
 // Scene flags (Shared::rt_scene_flags, a trace request's). Smoke BLAS Fast Build (helpers before 113 ignore it): the smoke's
 // BLAS, built anew each request, built for a fast build, not fast rays (which particles a ray meets first, and so counts, can
 // change: Smoke Shadow Quality's count).
@@ -785,7 +790,7 @@ struct Shared {
   uint32_t fg_debug = 0;
   // The helper's (in v13's padding; a helper before 102 leaves it 0: unknown): what its frame generation backend last really did.
   // Bits 0-7: frames presented per rendered frame (0: none generated); bits 8-15: the most it presents here (FSR 2, XeSS and
-  // DLSS by the GPU and driver; 0: not known yet).
+  // DLSS by the GPU and driver; 0: not known yet); bit 16: the last present went out with V-Sync (an older helper: never).
   uint32_t fg_presented = 0;
   // The addon's (v14): a trace request's placed draws of known BLASes (RT_INSTANCED's every frame they are drawn).
   uint32_t rt_placement_count = 0;

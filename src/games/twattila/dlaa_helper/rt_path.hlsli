@@ -49,10 +49,10 @@ RWTexture2D<float4> reflection : register(u20);            // out: reflected lig
 RWTexture2D<unorm float> specular_occlusion : register(u21);
 RWTexture2D<float> specular_open : register(u96);          // the same output where it is R16_FLOAT (a host with the environment): StoreOpen
 RWTexture2D<float> specular_hit_distance : register(u31);  // out (PATH_RAW): Ray Reconstruction's guide, metres
-RWTexture2D<float> nrd_hit_distance : register(u44);       // out (PATH_NRD, the Light Bounce's): metres
+RWTexture2D<float> nrd_hit_distance : register(u44);       // out (PATH_NRD, the Light Bounce's): NRD_HIT_CLAMP compressed, else metres
 #if defined(NRD_HIT_CLAMP)
 // out (PATH_NRD, the Light Bounce's; null without NRD's SH mode): the mean of the paths' first directions, in its IN_DIFF_SH1
-// until the front packs it [NV: NRD README.md:356 "diffDirection += ray1", :380].
+// until the front packs it [NV: NRD README.md:347 "diffDirection += ray1", :375].
 RWTexture2D<float4> nrd_direction : register(u119);
 #endif
 RWTexture2D<float4> nrd_reflection : register(u50);        // out (PATH_NRD, the reflections'): light x the share that met, metres
@@ -186,11 +186,10 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // W3 part 2's lab stems, the same way (each writes the bounce's w alone; one of these trace stems a build):
 // REUSE_HISTORY_TRACE the bounce's w = 1 where SeenLastFrame accepted the texel's history (PATH_REUSE_HISTORY on), 0
 // else (PathTraceTexel; ReuseTexel reads it into the bounce); NRD_HIT_TRACE the bounce's w = REBLUR's input hit
-// distance (nrd_hit_distance, metres, whichever pass wrote it; with NRD_HIT_CLAMP each ray clamped at REBLUR's
-// normalization, D-25, rt_bounce's too; rt_nrd_finish.hlsl keeps the bounce's w, so the dumped bounce holds the value
-// REBLUR read). NRD_HIT_CLAMP (the paths' builds that NRD's Light Bounce runs; R-2378): PathTraceTexel's REBLUR_PATH_HIT
-// clamps each ray at REBLUR's normalization (rt_bounce.cs_6_5.hlsl's the same); without it a miss counts the range and
-// hits past the normalization are kept.
+// distance (nrd_hit_distance, whichever pass wrote it; rt_nrd_finish.hlsl keeps the bounce's w, so the dumped bounce holds
+// the value REBLUR read). NRD_HIT_CLAMP (the paths' builds that NRD's Light Bounce runs; R-2378, R-2808): PathTraceTexel's
+// REBLUR_PATH_HIT compresses each ray's distance as REBLUR does (rt_bounce.cs_6_5.hlsl's the same), a miss 2; without it
+// metres, a miss the range (the host says which to the front: rt_nrd_front.hlsl bounce_guides).
 // REUSE_VALIDATION_PERIOD (Validate every n-th frame) takes a -D (-D REUSE_VALIDATION_PERIOD=1: every frame).
 #if (defined(REUSE_CLAMP_TRACE) + defined(REUSE_HISTORY_TRACE) + defined(NRD_HIT_TRACE)) > 1
 #error "REUSE_CLAMP_TRACE, REUSE_HISTORY_TRACE and NRD_HIT_TRACE each write the bounce's w: one a build"
@@ -199,8 +198,8 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 #define REUSE_VALIDATION_PERIOD 3u
 #endif
 // The suspects', G1's and Validate's bits (32-4096, 65536 up) are read only in their own builds (REUSE_TESTS: rt_path_tests, rt_reuse_tests; the
-// host takes them while one is set). G1 Basic in every hybrid reuse build since R-1940 (REUSE_SUSPECTS below; the
-// REUSE_BALANCED twins rt_reuse*_balanced compile to the same bytes). Balanced ReSTIR Light (RT_PATH_REUSE_BALANCED):
+// host takes them while one is set). G1 Basic in every hybrid reuse build since R-1940 (REUSE_SUSPECTS below).
+// Balanced ReSTIR Light (RT_PATH_REUSE_BALANCED):
 // G1 Raytraced in the REUSE_BALANCED_RAYTRACED twins (rt_reuse*_balanced_raytraced: RT_PATH_REUSE_BALANCED_RAYTRACED),
 // Validate's kept light read in the paths (the host sets it with the row); the other builds read none (0: the bits' code
 // compiled out, the shipped code to the byte).
@@ -357,11 +356,11 @@ static const uint REUSE_MAX_AGE = 30u;
 #define REUSE_SUSPECTS (REUSE_BIAS_BASIC | REUSE_BIAS_RAYTRACED | REUSE_TEST_NEIGHBOUR_VISIBILITY)
 #elif defined(REUSE_BALANCED_RAYTRACED)
 #define REUSE_SUSPECTS REUSE_BIAS_RAYTRACED
-#elif defined(REUSE_BALANCED) || (defined(REUSE) && (!defined(UNIFIED_PT) || defined(UNIFIED_BIAS_BASIC)))
+#elif defined(REUSE) && (!defined(UNIFIED_PT) || defined(UNIFIED_BIAS_BASIC))
 // R-1940: the hybrid's spatial merge corrects its bias with RTXDI GI's default, Basic (RTXDI-Library b67f61cd
 // Source\ReSTIRGI.cpp:54; RTXPT 1.9.0 Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:107; no RTXDI FullSample or RTXPT preset
 // changes it), not 1 / M ("very biased", Include\Rtxdi\RtxdiParameters.h:34): the gap to the route reference on valid
-// starts -1.73 % -> -1.02 % (r1940_bisect). Its REUSE_BALANCED twins compile to these bytes; 1 / M stays the reference
+// starts -1.73 % -> -1.02 % (r1940_bisect). 1 / M stays the reference
 // build's test (RENODX_TW_REUSE_BIAS=0) and the mode's non-Basic controls' (UNIFIED_PT without UNIFIED_BIAS_BASIC: the
 // 0u below).
 #define REUSE_SUSPECTS REUSE_BIAS_BASIC
@@ -1793,9 +1792,8 @@ static float3 roulette_colour;
 // CACHE_RELEARN of its hits leave the cache out; `short_go_on`: with SHORT_RANGE_ASKED a first surface nearer than
 // SHORT_RANGE skips the screen's light, the Light Bounce's paths and the probe's camera rays that stand for them).
 #if defined(NRD_HIT_CLAMP)
-// R-2378 N29: REBLUR's hit distance is the first ray's own, to `nrd_reach` (its normalization f, where saturate ends NVIDIA's
-// rays to INF [NV: NRD-Sample TraceOpaque.cs.hlsl:205, sandbox 515d0d5]; 0: not NRD's), also past the Bounce Range, whose
-// light stays the range's: a surface past it is a miss to everything but `nrd_first_hit`.
+// R-2378 N29: REBLUR's hit distance is the first ray's own, to `nrd_reach` (NRD_RAY_REACH, NVIDIA's INF; 0: not NRD's),
+// also past the Bounce Range, whose light stays the range's: a surface past it is a miss to everything but `nrd_first_hit`.
 static float nrd_reach = 0.f;
 static float nrd_first_hit = 1e30f;
 #endif
@@ -2602,7 +2600,11 @@ void PathTraceTexel(uint2 id) {
 #else
     bounce[id] = float4(0.f, 0.f, 0.f, distance(position.xyz, Camera()));
 #endif
+#if defined(NRD_HIT_CLAMP)
+    if ((path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = 2.f;
+#else
     if ((path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = FirstRange();
+#endif
     if (sky_kept) own_sky[sky_set][id] = float4(0.f, 0.f, 0.f, 1.f);  // kept, no light (w 0: ScreenSky's open-sky fallback)
     return;
   }
@@ -2668,21 +2670,16 @@ void PathTraceTexel(uint2 id) {
   float3 ray_normal;
   float3 ray_light;
 #endif
-  // NRD_HIT_CLAMP (the paths' builds that NRD's Light Bounce runs, build.ps1 rt_path_nrd and its kin): REBLUR's
-  // hit distance, a ray's part, each ray clamped at REBLUR's normalization f, a miss
-  // (1e30) counts as f, open [OFFICIAL: NRD README.md:333-344 and NRD-Sample TraceOpaque.cs.hlsl:732-758, :778: each
-  // path's hitT normalized, then averaged; NRD.hlsli:55-58: "normalized hit distance is AO", an open ray is 1;
-  // NRD-Sample Shared.hlsli:144, a miss's INF saturated to 1]. [OURS: clamped in metres at f and the mean stored, not
-  // the normalized mean: nrd_hit_distance stays metres (R16F) for NRD_HIT_TRACE and the front's one normalization,
-  // equal to NRD's order in real arithmetic, up to R16F's rounding; under Path-Traced AO a ray past the AO range is a
-  // miss, its radiance the sky (ATN 10-30), where NRD-Sample traces to INF.] f at the texel's surface (TexelSurface's
-  // centre pixel, the bounce front's) after the ray, so nothing new is live across its trace; with TEXEL_READ_AGAIN
-  // (one ray, D-2) after the path, from the re-read surface. Without it (Ray Reconstruction's and the built-in denoisers'
-  // builds, whose requests write none): a miss counts first_range and hits past f are kept.
+  // NRD_HIT_CLAMP (the paths' builds that NRD's Light Bounce runs, build.ps1 rt_path_nrd and its kin): REBLUR's hit
+  // distance, each ray's own compressed, a miss (1e30) 2, then their mean [NV: NRD 8f54396 README.md:333-373], by the
+  // scale at the texel's surface (TexelSurface's centre pixel, the bounce front's) after the ray, so nothing new is live
+  // across its trace; with TEXEL_READ_AGAIN (one ray, D-2) after the path, from the re-read surface. Under Path-Traced AO
+  // too the distance is the ray's own, though its light past the AO range is the sky's (ATN 10-30). Without it (Ray
+  // Reconstruction's, AMD's, the unified mode's and the built-in denoisers' builds): metres, a miss first_range.
 #if defined(NRD_HIT_CLAMP)
   float3 direction_sum = 0.f;
-#define REBLUR_PATH_HIT(distance) min(nrd_first_hit, ReblurRequestHitNormalization(position.xyz, view_projection[3]))
-  nrd_reach = ((path_flags & PATH_NRD) != 0u) ? ReblurRequestHitNormalization(position.xyz, view_projection[3]) : 0.f;
+#define REBLUR_PATH_HIT(distance) ReblurCompressed(nrd_first_hit, ReblurRequestHitNormalization(position.xyz, view_projection[3]))
+  nrd_reach = ((path_flags & PATH_NRD) != 0u) ? NRD_RAY_REACH : 0.f;
 #else
 #define REBLUR_PATH_HIT(distance) min(distance, first_range)
 #endif
@@ -2781,7 +2778,7 @@ void PathTraceTexel(uint2 id) {
 #undef REBLUR_PATH_HIT
   if (sky_kept) own_sky[sky_set][id] = float4(sky / samples * subsample_scale, 1.f);
   // REBLUR's hit distance: this texel's own rays' mean, with ReSTIR GI too (X23), not the reservoir's chosen sample's (a
-  // pick by the target, which src: NRD.hlsli:521 says "cannot be simply passed"). CONTROL_NRD_CHOSEN_HIT: today's (the
+  // pick by the target, which src: NRD README.md:523 says "cannot be simply passed"). CONTROL_NRD_CHOSEN_HIT: today's (the
   // reuse writes the chosen sample's, ReuseTexel).
 #if defined(CONTROL_NRD_CHOSEN_HIT)
   if (!reuse && (path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = hit_sum / samples;
@@ -4056,7 +4053,13 @@ void ReuseTexel(uint2 id) {
   bounce[id] = float4(arriving, distance(position.xyz, Camera()));
 #endif
 #if defined(CONTROL_NRD_CHOSEN_HIT)
+#if defined(NRD_HIT_CLAMP)
+  if ((path_flags & PATH_NRD) != 0u) {
+    nrd_hit_distance[id] = ReblurCompressed((combined.weight > 0.f) ? hit_distance : 1e30f, ReblurRequestHitNormalization(position.xyz, view_projection[3]));
+  }
+#else
   if ((path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = (combined.weight > 0.f) ? hit_distance : bounce_range;
+#endif
 #endif
 #if defined(NRD_HIT_TRACE)
   bounce[id].w = nrd_hit_distance[id];
@@ -4110,7 +4113,7 @@ float GgxSampleWeight(float n_dot_v, float n_dot_l, float alpha) {
 // The mean of GgxSampleWeight over a lobe's draws, 0 below the horizon: the lobe's integral, whatever its sampler
 // (rt_lobe_weight.py: 64 x 64, its corners on texel centres; at most 0.032 % off the integral, tw_lobe_weight). Four
 // loads, not s0: it wraps, and a sampler's 8-bit fractions differ between GPUs. [NV: NRD-Sample TraceOpaque.cs.hlsl:792-794
-// divides by the lobe's mean before the denoiser] [OURS: the integral's table, not NVIDIA's fit (NRD.hlsli:558-585), which
+// divides by the lobe's mean before the denoiser] [OURS OP-101: the integral's table, not NVIDIA's fit (NRD.hlsli:535-562), which
 // is multiplied back there and not here.]
 float LobeMeanWeight(float n_dot_v, float alpha) {
   const float2 place = saturate(float2(sqrt(n_dot_v * (1.f + alpha) / (n_dot_v + alpha)), (sqrt(alpha) - 0.08f) / 0.92f)) * 63.f;
@@ -4144,7 +4147,7 @@ float2 WeylPoint(float2 start, uint index) {
 }
 
 // A lobe sample's pair for NRD's specular occlusion: blue noise, "a must for REBLUR-based Ambient and Specular Occlusion
-// denoisers" [NV: NRD README.md:903], in NRD-Sample's form: 8 frames for occlusion, the pixel moved by the bounce (1), the
+// denoisers" [NV: NRD README.md:909], in NRD-Sample's form: 8 frames for occlusion, the pixel moved by the bounce (1), the
 // screen-constant shifts of its specular path (the even ones) [NV: RaytracingShared.hlsli:795-812, TraceOpaque.cs.hlsl:730,
 // :737]. [OURS: Falcor's masks, as SIGMA's (rt_sun_pixel.hlsli: their licence, the 8-bit values as bin centres); without
 // them (null) `white`.]
@@ -4166,7 +4169,9 @@ float2 OcclusionNoise(uint2 pixel, uint sample, float2 white) {
 float GgxReflectionDensity(float n_dot_v, float n_dot_h, float alpha) {
   const float alpha2 = alpha * alpha;
   const float denominator = n_dot_h * n_dot_h * (alpha2 - 1.f) + 1.f;
-  const float d = alpha2 / max(3.14159265f * denominator * denominator, 1e-8f);
+  // No floor: the denominator is at least alpha^2 [NV: RTXPT Rtxpt\Shaders\PathTracer\BSDFs\Microfacet.hlsli evalNdfGGX]; one of
+  // 1e-8 cut the peak below alpha 0.0075 (at 0.0064 to 53 %).
+  const float d = alpha2 / (3.14159265f * denominator * denominator);
   const float g1 = 2.f * n_dot_v / max(n_dot_v + sqrt(alpha2 + (1.f - alpha2) * n_dot_v * n_dot_v), 1e-6f);
   return g1 * d / max(4.f * n_dot_v, 1e-6f);
 }
@@ -4385,9 +4390,10 @@ void ReflectPixel(uint2 id) {
     cap_share = (cap_k * n_dot_v + t) / (n_dot_v + t);
   }
   // NRD denoises the occlusion too (REBLUR_SPECULAR_OCCLUSION, rt_nrd_front.hlsl NRD_FRONT_REFLECT_OCCLUSION): it takes
-  // NVIDIA's normalized hit distance, min(hit, range) / range, a miss 1, the draws' plain mean, one below the horizon 0 (a
-  // ray into the surface ends, its hit distance 0) [NV: NRD.hlsli:55-58 "normalized hit distance is AO"; README.md:936;
-  // NRD-Sample TraceOpaque.cs.hlsl:741-784, :136, :240-241, RaytracingShared.hlsli:978-980].
+  // half its compressed hit distance, hit / (hit + range), a miss 1, the rays ended nowhere, the draws' plain mean, one below
+  // the horizon 0 (a ray into the surface ends, its hit distance 0) [NV: NRD 8f54396 NRD.hlsli:800-805, README.md:365,
+  // :378-379 (OCCLUSION: the mean); NRD-Sample sandbox 9262280 TraceOpaque.cs.hlsl]. Without NRD_AMBIENT in this request's
+  // flags the rays are AMD FSR Ray Regeneration's: min(hit, range) / range, ended at the range.
   const bool nrd_occlusion = whole && occlusion && (path_flags & PATH_NRD) != 0u;
   float3 gathered = 0.f;
   float weights = 0.f;
@@ -4493,20 +4499,12 @@ void ReflectPixel(uint2 id) {
       occlusion_ray.Origin = origin;
       occlusion_ray.Direction = direction;
       occlusion_ray.TMin = 0.f;
-#if defined(NRD_HIT_CLAMP)
-      // R-2378 N20: NVIDIA's hit distance parameters, the rays ended at f, where saturate ends its rays to INF [NV: NRD
-      // NRD.hlsli:588-602 (the lobe's factor), NRDSettings.h:221-231; NRD-Sample NRDSample.cpp:3758-3759, sandbox 515d0d5].
-      // The roughness is IN_NORMAL_ROUGHNESS's, the lobe's sqrt(alpha) (rt_nrd_front.hlsl). The host's REBLUR takes the same.
-      occlusion_ray.TMax = ReblurRequestHitNormalization(position.xyz, view_projection[3])
-                           * lerp(REBLUR_HIT_DISTANCE_PARAMETERS.z, 1.f, (1.f - exp2(-200.f * alpha)) * sqrt(saturate(sqrt(alpha))));
-      const float occlusion_reach = occlusion_ray.TMax;
+      const bool compressed = (flags & NRD_AMBIENT) != 0u;
+      occlusion_ray.TMax = compressed ? NRD_RAY_REACH : reflection_range;
       TRACE_NEAREST_REACHING(occlusion_hit, occlusion_ray, NO_GRASS_SMOKE)
-      open += (occlusion_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? (occlusion_hit.CommittedRayT() / occlusion_reach) : 1.f;
-#else
-      occlusion_ray.TMax = reflection_range;
-      TRACE_NEAREST_REACHING(occlusion_hit, occlusion_ray, NO_GRASS_SMOKE)
-      open += (occlusion_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? (occlusion_hit.CommittedRayT() / reflection_range) : 1.f;
-#endif
+      open += (occlusion_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                  ? (occlusion_hit.CommittedRayT() / (compressed ? (occlusion_hit.CommittedRayT() + reflection_range) : reflection_range))
+                  : 1.f;
     } else if (occlusion && !OCCLUDED_KIND_A(origin, direction, reflection_range, NO_GRASS_SMOKE)) {
       open += weight;
     }
@@ -4528,10 +4526,10 @@ void ReflectPixel(uint2 id) {
   // 3.4.9, rrg.txt:531: the distance from the ray's origin to its hit, 65504 for the sky]. The guide names one ray only (the
   // default: every form below gives its distance). For several NVIDIA has two forms: the nearest of them, which NRD-Sample
   // hands Ray Reconstruction [NV: NRD-Sample Shaders/TraceOpaque.cs.hlsl:718, :766 -> DlssBefore.cs.hlsl:54-60; NRD
-  // README.md:519, NRD.hlsli:804-808], taken here, and one sample's [NV: RTXPT Rtxpt/Shaders/PathTracerBridgeDonut.hlsli:
+  // README.md:521, NRD.hlsli:780-784], taken here, and one sample's [NV: RTXPT Rtxpt/Shaders/PathTracerBridgeDonut.hlsli:
   // 316-335: its comment says the first's, but each sample's Start writes over it, so the last specular one's]. The
   // reservoir's sample below never joins it: that distance is no ray's of this
-  // lobe, and a resampled sample's "cannot be simply passed" [NV: NRD README.md:521]. A mean of several rays' (before 12-19)
+  // lobe, and a resampled sample's "cannot be simply passed" [NV: NRD README.md:523]. A mean of several rays' (before 12-19)
   // lay behind what the nearest of them showed.
   if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = nearest;
   float met_weights = weights;  // before Own ReSTIR below sets `weights` to 1
@@ -4730,11 +4728,11 @@ void ReflectPixel(uint2 id) {
   float current_open = occlusion ? ((lobe > 0.f) ? open / lobe : 0.f) : 1.f;
   // NRD's hit distance: the nearest of the pixel's own rays (its SpecHitDistAveraging; the mean is farther, and REBLUR
   // blurred more near contact). Not the reservoir's: a resampled sample's distance is filtered by the lobe or, rejected, "in-lobe
-  // hit distance must be used as the fallback" [NV: NRD README.md:521]; RTXDI's GI keeps the own ray's too [NV: RTXDI
+  // hit distance must be used as the fallback" [NV: NRD README.md:523]; RTXDI's GI keeps the own ray's too [NV: RTXDI
   // FullSample LightingPasses/GI/FinalShading.hlsl:127-128 gives distance 0, for which ShadingHelpers.hlsli:151-152 keeps the
   // prior], as the Light Bounce here. `whole`: a pixel without traced rays is the occlusion's alone, and -1 in place of its
   // hit distance tells the reflections' front so (rt_nrd_front.hlsl `left_out`). NRD never sees the -1: the front writes
-  // such a pixel past the denoising range and its signal 0 [NV: NRD README.md:874, :432, :506]; the front read the
+  // such a pixel past the denoising range and its signal 0 [NV: NRD README.md:880, :432, :508]; the front read the
   // reflection's share (u20) at every pixel for it before, +63 to +78 us at 4K (R-2322 Y14, d7hb b).
   if ((path_flags & PATH_NRD) != 0u) {
 #if defined(MUTANT_REFLECT_NO_LEFT_OUT_MARK)
