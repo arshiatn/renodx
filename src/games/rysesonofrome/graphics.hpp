@@ -405,6 +405,7 @@ std::atomic<int> reflex = 1;  // On: NVIDIA's QA checklist (Streamline Programmi
 std::atomic<uint32_t> frame_limit = 0;
 std::atomic<int> frame_method = 0;        // FRAME_METHODS' item
 std::atomic<int> hud_recomposition = 1;   // off, on
+std::atomic<int> hud_recomposition_xess = 0;  // XeSS's own, Attila's
 std::atomic<int> frame_preset = 0;        // the driver's, A, B, C
 std::atomic<int> frame_debug_view = 0;    // off, the HUD-less image, the UI layer
 // The addon's own jitter (JITTER_SETUP, JITTER_APPLY), or the game's (stops in slow motion and pauses).
@@ -3586,7 +3587,10 @@ inline void UpdateHelper(reshade::api::swapchain* swapchain, upscaling::BridgeUs
       .reflex_boost = reflex.load() == 2,
       .frame_limit = frame_limit.load(),
       .preset = static_cast<uint32_t>(std::clamp(frame_preset.load(), 0, 3)),
-      .hud_recomposition = hud_recomposition.load() != 0,
+      .hud_recomposition = (twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS
+                                ? hud_recomposition_xess.load()
+                                : hud_recomposition.load())
+                           != 0,
       .debug_view = static_cast<uint32_t>(std::clamp(frame_debug_view.load(), 0, 2)),
       .sdr_output = sdr_output,
   });
@@ -3679,9 +3683,9 @@ inline void DrawAntiAliasing(bool advanced) {
       reshade::set_config_value(nullptr, "Ryse AA", "FrameGeneration", enabled);
     }
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("More frames shown per rendered frame, with an AA mode on. Turn the game's VSync off; windowed or\n"
-                        "borderless. DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to\n"
-                        "4x on Intel Arc.");
+      ImGui::SetTooltip("More frames shown per rendered frame, with an AA mode on. Windowed or borderless.\n"
+                        "V-Sync works with it; off: less input lag.\n"
+                        "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc.");
     }
     if (frame_generation.load()) {
       constexpr std::array<std::pair<uint32_t, const char*>, 7> FRAME_GENERATION_MODES = {
@@ -3703,8 +3707,14 @@ inline void DrawAntiAliasing(bool advanced) {
             "Auto: DLSS on an RTX 40 or newer, XeSS on Intel, else FSR.\n"
             "Their files next to renodx-tw-dlaa64.exe.");
       constexpr std::array<const char*, 2> OFF_ON = {"Off", "On"};
-      combo("HUD recomposition", "FrameGenerationHudRecomposition", &hud_recomposition, OFF_ON,
-            "Lays the HUD over the generated frames instead of warping it with the scene (no HUD smears).");
+      if (twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS) {
+        combo("HUD recomposition", "FrameGenerationHudRecompositionXess", &hud_recomposition_xess, OFF_ON,
+              "Off, as Intel recommends: XeSS moves the HUD with the picture, as smooth as the generated frames.\n"
+              "On: the HUD is laid over them unchanged: no smears, but markers move only with the rendered frames.");
+      } else {
+        combo("HUD recomposition", "FrameGenerationHudRecomposition", &hud_recomposition, OFF_ON,
+              "Lays the HUD over the generated frames instead of warping it with the scene (no HUD smears).");
+      }
       constexpr std::array<const char*, 4> FRAME_PRESETS = {"Driver's", "A", "B", "C"};
       combo("Frame generation preset", "FrameGenerationPreset", &frame_preset, FRAME_PRESETS,
             "NVIDIA's presets. A: HUD recomposition off. B: on. C (Lite): lighter, lower quality.\n"
@@ -3766,16 +3776,14 @@ inline void DrawAntiAliasing(bool advanced) {
           "needs it. Boost also keeps the GPU's clocks up. Always on with frame generation.");
   }
   if (nvidia || (generating && twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS)) {
-    ImGui::BeginDisabled(reflex.load() == 0 && !generating);
     if (int limit = static_cast<int>(frame_limit.load()); ImGui::SliderInt("Frame rate limit", &limit, 0, 240, limit == 0 ? "Off" : "%d fps")) {
       frame_limit.store(static_cast<uint32_t>(std::clamp(limit, 0, 240)));
       reshade::set_config_value(nullptr, "Ryse AA", "FrameGenerationFrameLimit", frame_limit.load());
     }
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                         "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                        "Needs Reflex or frame generation on. 0: off.");
+                        "0: off.");
     }
   }
 
@@ -4335,6 +4343,7 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
   load_choice("UpscalingDebugView", &upscaling_debug_view, 2);
   load_choice("FrameGenerationMethod", &frame_method, FRAME_METHODS.size());
   load_choice("FrameGenerationHudRecomposition", &hud_recomposition, 2);
+  load_choice("FrameGenerationHudRecompositionXess", &hud_recomposition_xess, 2);
   load_choice("FrameGenerationPreset", &frame_preset, 4);
   load_choice("FrameGenerationDebugView", &frame_debug_view, 3);
   // Tales' frame generation keys and limits.

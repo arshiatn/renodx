@@ -218,6 +218,7 @@ struct AaSliders {
   float reflex = 0.f;              // off, on, on + boost (frame generation: always on)
   float frame_limit = 0.f;         // rendered frames per second (0: none)
   float hud_recomposition = 1.f;
+  float hud_recomposition_xess = 0.f;  // XeSS's own, Attila's
   float frame_preset = 0.f;      // the driver's, A, B, C
   float frame_debug_view = 0.f;  // off, the HUD-less image, the UI layer
   float texture_lod_bias = 2.f;  // off, matched, sharper (NVIDIA's), sharpest
@@ -1716,7 +1717,8 @@ void BuildRuntimeData() {
              "Motion Vectors: the motion the upscaler gets over the picture (colour: direction, brighter: faster).", {"Off", "Motion Vectors"}, {},
              HelperUpscaling),
       choice("HelperFrameGeneration", &aa_sliders.frame_generation, 0.f, "Frame generation (Experimental)", aa_section,
-             "Frames shown per rendered frame (the RenoDX helper presents). Turn the game's VSync off; windowed or borderless.\n"
+             "Frames shown per rendered frame (the RenoDX helper presents). Windowed or borderless.\n"
+             "V-Sync works with it; off: less input lag.\n"
              "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc.",
              {"Off", "2x", "3x", "4x", "5x", "6x", "Dynamic"}, {}, helper),
       twattila::graphics_page::Note("Frame generation pauses while this menu is open.", aa_section, twattila::graphics_page::NOTICE_TINT,
@@ -1725,7 +1727,12 @@ void BuildRuntimeData() {
              "Auto: DLSS on an RTX 40 or newer, XeSS on Intel, else FSR. Their files next to renodx-tw-dlaa64.exe.",
              {"Auto", "DLSS", "FSR", "XeSS"}, {}, generation_rows),
       choice("FrameGenerationHudRecomposition", &aa_sliders.hud_recomposition, 1.f, "HUD recomposition", aa_section,
-             "Lays the HUD over the generated frames instead of warping it with the scene (no HUD smears).", off_on, {}, generation_rows),
+             "Lays the HUD over the generated frames instead of warping it with the scene (no HUD smears).", off_on, {},
+             [generation_rows] { return generation_rows() && twattila::dlaa_bridge::FrameGenerationBackend() != twattila::dlaa_bridge::FG_BACKEND_XESS; }),
+      choice("FrameGenerationHudRecompositionXess", &aa_sliders.hud_recomposition_xess, 0.f, "HUD recomposition", aa_section,
+             "Off, as Intel recommends: XeSS moves the HUD with the picture, as smooth as the generated frames.\n"
+             "On: the HUD is laid over them unchanged: no smears, but markers move only with the rendered frames.", off_on, {},
+             [generation_rows] { return generation_rows() && twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS; }),
       choice("FrameGenerationPreset", &aa_sliders.frame_preset, 0.f, "Frame generation preset", aa_section,
              "NVIDIA's presets. A: HUD recomposition off. B: on. C (Lite): lighter, lower quality.\n"
              "Saved in the NVIDIA driver profile of renodx-tw-dlaa64.exe; applies after restarting the game.",
@@ -1747,11 +1754,11 @@ void BuildRuntimeData() {
           .section = aa_section,
           .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                      "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                     "Needs Reflex or frame generation on. 0: off.",
+                     "0: off.",
           .min = 0.f,
           .max = 240.f,
           .format = "%d fps",
-          .is_enabled = [] { return aa_sliders.reflex != 0.f || (HelperUpscaling() && aa_sliders.frame_generation != 0.f); },
+          .is_enabled = [] { return twattila::dlaa_bridge::OnNvidia() || (HelperUpscaling() && aa_sliders.frame_generation != 0.f); },
           .is_visible = [] {
             return twattila::dlaa_bridge::OnNvidia() || twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS;
           },
@@ -2538,7 +2545,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .reflex_boost = reflex == 2,
       .frame_limit = frame_limit,
       .preset = static_cast<uint32_t>(std::clamp(aa_sliders.frame_preset, 0.f, 3.f)),
-      .hud_recomposition = aa_sliders.hud_recomposition != 0.f,
+      .hud_recomposition = (twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS
+                                ? aa_sliders.hud_recomposition_xess
+                                : aa_sliders.hud_recomposition)
+                           != 0.f,
       .debug_view = static_cast<uint32_t>(std::clamp(aa_sliders.frame_debug_view, 0.f, 2.f)),
       .sdr_output = !IsHdrOutput(),
   });

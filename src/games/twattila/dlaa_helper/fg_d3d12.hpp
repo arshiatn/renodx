@@ -204,6 +204,16 @@ class FrameGeneration12 {
       preferences.pathsToPlugins = paths.data();
       preferences.numPathsToPlugins = static_cast<uint32_t>(paths.size());
       preferences.pathToLogsAndData = paths[0];
+      // Its warnings and errors into the helper's log too [NV: ProgrammingGuideDLSS_G.md :96 "highly recommended"], from its
+      // logging thread; all of its lines stay in its own file.
+      preferences.logMessageCallback = [](sl::LogType type, const char* message) {
+        if (type == sl::LogType::eInfo) return;
+        std::string line = message;
+        if (line.ends_with('\n')) {
+          line.pop_back();
+        }
+        reshade::log::message((type == sl::LogType::eError ? reshade::log::level::error : reshade::log::level::warning), line.c_str());
+      };
       // eAllowOTA and eLoadDownloadedPlugins are Streamline's default [NV: sl_core_types.h:580; ProgrammingGuide.md 2.2.5
       // :415-433].
       preferences.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking
@@ -582,10 +592,10 @@ class FrameGeneration12 {
       sl::Resource hudless = {sl::ResourceType::eTex2d, hudless_.Get(), D3D12_RESOURCE_STATE_COMMON};
       sl::Resource ui_layer = {sl::ResourceType::eTex2d, ui_.Get(), D3D12_RESOURCE_STATE_COMMON};
       const sl::Extent render = {.top = 0, .left = 0, .width = shared->width, .height = shared->height};
-      // [OURS: eOnlyValidNow, which SL allows for inputs that are not valid any more at the Present (it copies them in this
-      // list): the copy queue signals the add-on's next value before the Present, the add-on then writes the next frame's
-      // depth, motion and HUD-less image, and the next present's UI pass writes ui_ on another queue than the presents'.]
-      // [NV: ProgrammingGuideDLSS_G.md 5.2 :276-279]
+      // eOnlyValidNow, for inputs that are not valid any more at the Present (Streamline copies them in this list) [NV:
+      // ProgrammingGuideDLSS_G.md 5.2 :276-279]: the copy queue signals the add-on's next value before the Present, the add-on
+      // then writes the next frame's depth, motion and HUD-less image, and the next present's UI pass writes ui_ on another
+      // queue than the presents'.
       const std::array<sl::ResourceTag, 4> tags = {
           sl::ResourceTag(&depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eOnlyValidNow, &render),
           sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eOnlyValidNow, &render),
@@ -624,6 +634,9 @@ class FrameGeneration12 {
     SetGeneration((generates ? frames - 1 : 0), shared->fg_hudless_valid != 0, dynamic, ui);
     if (presents_after_resize_ != 0) --presents_after_resize_;
     if (inputs) SetConstants(*shared, *token);
+    // DLSS-G keeps its memory while it is off: the next frame it generates from has no connection to that one, whatever a
+    // present in between already said [NV: DLSS-FG guide 310.7 Parameter_Reset "unrelated to the previous frame"].
+    if (!generates) after_hidden_ = true;
     Marker(sl::PCLMarker::eRenderSubmitEnd, token);
     Marker(sl::PCLMarker::ePresentStart, token);
     // The game's V-Sync where this DLSS-G takes it [NV: ProgrammingGuideDLSS_G.md 22.1-22.2 :1097-1127].
@@ -1031,7 +1044,8 @@ class FrameGeneration12 {
     constants.mvecScale = sl::float2(1.f / static_cast<float>(shared.width), 1.f / static_cast<float>(shared.height));
     constants.cameraPinholeOffset = sl::float2(0.f, 0.f);
     const float* camera = shared.fg_camera;
-    constants.cameraPos = sl::float3(camera[0], camera[1], camera[2]);
+    // [NV: Streamline sl_consts.h:207, "camera position in world space"] (0 past an older addon's block).
+    constants.cameraPos = sl::float3(camera[0] + shared.fg_world[0], camera[1] + shared.fg_world[1], camera[2] + shared.fg_world[2]);
     constants.cameraRight = sl::float3(camera[3], camera[4], camera[5]);
     constants.cameraUp = sl::float3(camera[6], camera[7], camera[8]);
     constants.cameraFwd = sl::float3(camera[9], camera[10], camera[11]);
@@ -1042,7 +1056,7 @@ class FrameGeneration12 {
     constants.depthInverted = sl::Boolean::eFalse;
     constants.cameraMotionIncluded = sl::Boolean::eTrue;
     constants.motionVectors3D = sl::Boolean::eFalse;
-    constants.reset = ((shared.reset != 0 || std::exchange(after_hidden_, false)) ? sl::Boolean::eTrue : sl::Boolean::eFalse);
+    constants.reset = ((std::exchange(after_hidden_, false) || shared.reset != 0) ? sl::Boolean::eTrue : sl::Boolean::eFalse);
     constants.motionVectorsJittered = sl::Boolean::eFalse;
     Report(set_constants_(constants, token, VIEWPORT), "its camera");
   }

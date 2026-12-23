@@ -95,6 +95,7 @@ struct GenerationSliders {
   float reflex = 1.f;            // off, on, on + boost
   float frame_limit = 0.f;       // rendered frames per second (0: none)
   float hud_recomposition = 1.f;
+  float hud_recomposition_xess = 0.f;  // XeSS's own, Attila's
   float preset = 0.f;            // the driver's, A, B, C
   float debug_view = 0.f;        // off, the HUD-less image, the UI layer
 } generation_sliders;
@@ -745,7 +746,10 @@ void OnPresentFrame(
       .reflex_boost = generation_sliders.reflex == 2.f,
       .frame_limit = static_cast<uint32_t>(generation_sliders.frame_limit),
       .preset = static_cast<uint32_t>(generation_sliders.preset),
-      .hud_recomposition = generation_sliders.hud_recomposition != 0.f,
+      .hud_recomposition = (twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS
+                                ? generation_sliders.hud_recomposition_xess
+                                : generation_sliders.hud_recomposition)
+                           != 0.f,
       .debug_view = static_cast<uint32_t>(generation_sliders.debug_view),
       .sdr_output = shader_injection.swap_chain_encoding == static_cast<float>(twattila::output_encoding::SDR),
   });
@@ -1592,7 +1596,7 @@ void ConfigureAddon() {
           .default_value = 0.f,
           .label = "Frame Generation (Experimental)",
           .section = AA_SECTION,
-          .tooltip = "Frames shown per rendered frame. Turn the game's VSync off.\n"
+          .tooltip = "Frames shown per rendered frame. V-Sync works with it; off: less input lag.\n"
                      "NVIDIA DLSS Frame Generation (2x: RTX 40 or newer; 3x to 6x and Dynamic: RTX 50), else AMD's or Intel's.\n"
                      "Needs Anti-Aliasing at DLAA, FSR or XeSS and a windowed or borderless game.",
           .labels = {"Off", "2x", "3x", "4x", "5x", "6x", "Dynamic"},
@@ -1620,11 +1624,11 @@ void ConfigureAddon() {
           .section = AA_SECTION,
           .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                      "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                     "Needs Reflex or frame generation on. 0: off.",
+                     "0: off.",
           .min = 0.f,
           .max = 240.f,
           .format = "%d fps",
-          .is_enabled = [generating] { return generation_sliders.reflex != 0.f || generating(); },
+          .is_enabled = [generating] { return twattila::dlaa_bridge::OnNvidia() || generating(); },
           // Attila's: what paces it, Reflex on NVIDIA's GPUs or XeSS frame generation's Xe Low Latency.
           .is_visible = [] {
             return twattila::dlaa_bridge::OnNvidia() || twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS;
@@ -1640,6 +1644,20 @@ void ConfigureAddon() {
           .tooltip = "Lays the HUD over the generated frames instead of warping it with the scene (no HUD smears).",
           .labels = {"Off", "On"},
           .is_enabled = generating,
+          .is_visible = [] { return twattila::dlaa_bridge::FrameGenerationBackend() != twattila::dlaa_bridge::FG_BACKEND_XESS; },
+      },
+      new renodx::utils::settings::Setting{
+          .key = "FrameGenerationHudRecompositionXess",
+          .binding = &generation_sliders.hud_recomposition_xess,
+          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "HUD Recomposition",
+          .section = AA_SECTION,
+          .tooltip = "Off, as Intel recommends: XeSS moves the HUD with the picture, as smooth as the generated frames.\n"
+                     "On: the HUD is laid over them unchanged: no smears, but markers move only with the rendered frames.",
+          .labels = {"Off", "On"},
+          .is_enabled = generating,
+          .is_visible = [] { return twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS; },
       },
       new renodx::utils::settings::Setting{
           .key = "FrameGenerationPreset",
