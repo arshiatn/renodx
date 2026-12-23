@@ -74,6 +74,7 @@ constexpr uint32_t PATH_GUIDES = 64u;                  // rt_nrd_front.hlsl
 constexpr uint32_t PATH_AO_SIGNAL = 256u;              // rt_trace.cs_6_5.hlsl
 constexpr uint32_t NRD_AMBIENT = 8388608u;             // rt_scene.hlsli
 constexpr float SUN_CONE = 0.2f;                       // the tan of the sun's angular radius in part 6
+constexpr float OCCLUSION_RANGE = 10.f;  // metres, the reflections' occlusion rays' reach
 enum class Signal { COLOUR, AMBIENT, OCCLUSION };      // the pass's `signal`: RGBA32F, R16_FLOAT, R16_FLOAT
 
 struct Vec3 {
@@ -381,6 +382,7 @@ int main(int argc, char** argv) {
         set("bounce_height", &sizes[1], 4);
         set("bounce_scale", &sizes[2], 4);
         set("path_flags", &path_flags, 4);
+        set("reflection_range", &OCCLUSION_RANGE, 4);
         set("sun_cone", &SUN_CONE, 4);
         set("grass_shadow_range", &reblur_a, 4);  // ReblurHitDistanceParameters' A (0: none sent)
         set("flags", &trace_flags, 4);
@@ -1227,7 +1229,11 @@ int main(int argc, char** argv) {
       light_wrong += off(light.view_z[index], surface && whole) ? 1u : 0u;
       light_before += off(light.view_z[index], surface) ? 1u : 0u;
       const bool held = surface && !whole;
-      const float of_a_ray = nrd_rays ? 2.f * open[index] : ((open[index] >= 1.f) ? 2.f : 2.f * open[index] / (open[index] + 1.f));
+      // AMD's ray by REBLUR's scale at the lobe's alpha (ReflectAlphaOf at a G-buffer roughness of 0.5) [NV: NRD 8f54396 NRD.hlsli:565-579].
+      const float alpha = 0.0064f / 0.25f;
+      const float scale = (OCCLUSION_RANGE + (0.1f * view_z[index])) * std::lerp(20.f, 1.f, (1.f - std::exp2(-200.f * alpha)) * std::pow(alpha, 0.25f));
+      const float metres = open[index] * OCCLUSION_RANGE;
+      const float of_a_ray = nrd_rays ? 2.f * open[index] : ((open[index] >= 1.f) ? 2.f : 2.f * metres / (metres + scale));
       occlusion_wrong += (off(occlusion.view_z[index], held) || std::abs(half_of(occlusion.occlusion[index]) - (held ? of_a_ray : 0.f)) > 1e-3f) ? 1u : 0u;
     }
     std::printf("%s, %s rays: REFLECT wrong at %u texels (every surface its own: %u), REFLECT_OCCLUSION wrong at %u\n",

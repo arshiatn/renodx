@@ -278,9 +278,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float reflect_hit = REBLUR_FrontEnd_CompressHitDist(traced.a, depth, ReblurHitDistanceParameters(), roughness);
   signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(traced.rgb, reflect_hit, true);
 #else
-  // Without NRD_AMBIENT the rays were AMD's, min(t, range) / range (rt_path.hlsli nrd_occlusion): compressed here.
+  // Without NRD_AMBIENT the rays were AMD's, min(t, range) / range (rt_path.hlsli nrd_occlusion): compressed here, by REBLUR's scale.
   const float open = specular_open[id.xy];
-  signal[id.xy] = ((flags & NRD_AMBIENT) != 0u) ? 2.f * open : ReblurCompressed((open < 1.f) ? open : 1e30f, 1.f);
+  signal[id.xy] = ((flags & NRD_AMBIENT) != 0u) ? 2.f * open : ReblurCompressed((open < 1.f) ? (open * reflection_range) : 1e30f,
+                                                                                        ReblurOcclusionHitScale(reflection_range, depth, roughness));
 #endif
 #else
   const float roughness = 1.f;

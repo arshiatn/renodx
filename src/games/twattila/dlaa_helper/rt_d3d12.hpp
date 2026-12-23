@@ -9711,14 +9711,16 @@ class RtScene12 {
       if (nrd_occlusion != nullptr) {
         Mark(list, L"NRD REBLUR (specular occlusion)");
         // The rays' mean of 2 t / (t + range), a miss 2, by the same parameters both ends [NV: NRD 8f54396 NRD.hlsli:800-805;
-        // README.md:942]. [OURS OP-245: A = the reflections' occlusion range, B = 0, C = 1, as the AO's. NVIDIA's 3 m / 0.1 / 20
-        // (NRDSettings.h:216-226) stretch the distance with the view depth and with smoothness, to keep a smooth lobe's far hits
-        // apart; with the range one distance means the same on every surface. B = 0 is outside NRDSettings.h's "(> 0)": nothing
-        // divides by it (NRD.hlsli:574-579).]
+        // README.md:942; rt_scene.hlsli ReblurOcclusionHitScale]: A = the reflections' occlusion range, as the AO's, B and C the
+        // library's [NV: NRDSettings.h:216-226].
         const bool restart = frame == denoisers_reset_frame_ || form_reset;
         nrd::ReblurSettings reblur =
             NrdOcclusionSettings(nrd_occlusion->denoiser->Fps(nrd_clock_), nrd_occlusion->denoiser->FramesSinceReset(frame, restart), units_per_metre, false);
-        reblur.hitDistanceParameters = {.A = reflection_range, .B = 0.f, .C = 1.f};
+        reblur.hitDistanceParameters.A = reflection_range;
+#if defined(CONTROL_NRD_FLAT_REACH)
+        reblur.hitDistanceParameters.B = 0.f;
+        reblur.hitDistanceParameters.C = 1.f;
+#endif
         const bool ran = nrd_occlusion->denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, restart,
                                                       nrd_width, nrd_height, units_per_metre, &reblur, nrd_motion);
         if (ran) {
@@ -17543,12 +17545,12 @@ class RtScene12 {
         (GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_CAP", nullptr, 0) != 0) ? TRACE_TEST_GRASS_BLOCKER_CAP : 0u;
     static const bool grass_blocker_nearest = grass_blocker_cap != 0u || GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_NEAREST", nullptr, 0) != 0;
     // NRD Hit Distance AO (RT_SCENE_AO_HIT_DISTANCE, under NRD's AO): rt_trace_ao_hit, NRD's hit-distance input. Its reach
-    // (R-2378 N20): the player's own range, or NVIDIA's hit distance parameters where the add-on asks for them
+    // (R-2378 N20, R-2905): the player's own range or NVIDIA's 3 m where the add-on asks for them, both + 0.1 of the view depth
     // (RT_SCENE_AO_NRD_RANGE; not with a test's range, nor with REBLUR's AO under Ray Reconstruction, which NVIDIA does not run).
     // AMD FSR Ray Regeneration gets the same number: its sample's AO is saturate(hit distance / (A + B x the pixel's distance)) too
     // (PathTracing.cs.hlsl:508; its A is 0.5 m, NVIDIA's 3 m stays).
     const bool ao_hit_distance = denoised_ambient && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE) != 0;
-    const bool ao_nrd_parameters = ao_hit_distance && !reconstructed && ao_test.range <= 0.f && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_NRD_RANGE) != 0;
+    const bool ao_nrd_range = ao_hit_distance && !reconstructed && ao_test.range <= 0.f && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_NRD_RANGE) != 0;
     const float units_per_metre = UnitsPerMetre(shared, version);
     // v18: rays a pixel toward the sun and each light, the lights' radius for soft shadows (rt_lights: under RR).
     const std::array<uint32_t, 12> settings = {
@@ -17562,7 +17564,7 @@ class RtScene12 {
             | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
             | (smoke_scene ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u)
             | (denoised_sun ? dlaa_bridge::RT_NRD : 0u) | (denoised_ambient ? TRACE_NRD_AMBIENT : 0u),
-        std::bit_cast<uint32_t>(ao_nrd_parameters ? NRD_HIT_DISTANCE_METRES * units_per_metre : std::clamp(ambient_range, 0.1f * std::min(units_per_metre, 1.f), AMBIENT_RANGE_MAX)),
+        std::bit_cast<uint32_t>(ao_nrd_range ? NRD_HIT_DISTANCE_METRES * units_per_metre : std::clamp(ambient_range, 0.1f * std::min(units_per_metre, 1.f), AMBIENT_RANGE_MAX)),
         std::clamp(ambient_rays, 1u, 16u),
         shared.rt_width,
         shared.rt_height,
@@ -17918,7 +17920,11 @@ class RtScene12 {
                                           | (tint_guides ? PATH_TINT_GUIDES : 0u) | (history_kept ? PATH_AMBIENT_KEPT : 0u)
                                           // NRD's normal is the one the AO's rays took: rt_trace's own builds (Faster AO) take the depth's.
                                           | ((nrd_guides && (ao_hit_distance || rrg_runs || (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0)) ? PATH_GUIDES : 0u)
-                                          | (ao_nrd_parameters ? PATH_AO_NRD_PARAMETERS : 0u)
+#if defined(CONTROL_NRD_FLAT_REACH)
+                                          | (ao_nrd_range ? PATH_AO_NRD_PARAMETERS : 0u)
+#else
+                                          | (ao_hit_distance ? PATH_AO_NRD_PARAMETERS : 0u)
+#endif
                                           | (ao_hit_distance ? (nrd_ambient ? PATH_AO_SIGNAL : 0u) : (denoised_ambient ? PATH_AO_OPEN_SHARE : 0u))
                                           | ao_checkerboard_flags,
                                  .previous_positions_slice = history_kept ? trace_positions_slice_ : 0u,
@@ -18346,14 +18352,16 @@ class RtScene12 {
       Mark(list, L"NRD REBLUR (AO)");
       // Its hit distance is rt_trace's mean of each ray's 2 t / (t + f), a miss 2 [NV: NRD 8f54396 NRD.hlsli:800-805;
       // README.md:333-373], by the same parameters both ends.
-      // NVIDIA's (ao_nrd_parameters), or the Ray-Traced AO Range row's own [OURS OP-245: A = that range, a player setting, so the AO
-      // keeps a world-space radius; B = 0, C = 1. B = 0 is outside NRDSettings.h's "(> 0)": nothing divides by it
-      // (NRD.hlsli:574-579).]
+      // A = NVIDIA's 3 m (ao_nrd_range) or the Ray-Traced AO Range row's own [NV: NRD issue 94], B and C the library's.
       nrd::ReblurSettings reblur = NrdOcclusionSettings(nrd_ambient_.denoiser->Fps(nrd_clock_),
                                                         nrd_ambient_.denoiser->FramesSinceReset(frame, frame == denoisers_reset_frame_), units_per_metre,
                                                         (shared.rt_flags & dlaa_bridge::RT_AMBIENT_QUARTER) != 0 && !ao_checkerboard);
-      if (!ao_nrd_parameters) {
-        reblur.hitDistanceParameters = {.A = std::clamp(ambient_range, 0.1f * std::min(units_per_metre, 1.f), AMBIENT_RANGE_MAX), .B = 0.f, .C = 1.f};
+      if (!ao_nrd_range) {
+        reblur.hitDistanceParameters.A = std::clamp(ambient_range, 0.1f * std::min(units_per_metre, 1.f), AMBIENT_RANGE_MAX);
+#if defined(CONTROL_NRD_FLAT_REACH)
+        reblur.hitDistanceParameters.B = 0.f;
+        reblur.hitDistanceParameters.C = 1.f;
+#endif
       }
 #if defined(NRD_INPUT_HASH)
       CopyNrdInput(list, "ao", nrd_ambient_.hashed_input, shared.rt_width, shared.rt_height, frame);

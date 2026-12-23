@@ -757,7 +757,8 @@ int main(int argc, char** argv) {
       {.name = "nvidia"},
       {.name = "quarter", .flags = AMBIENT_QUARTER},
       {.name = "campaign", .range = 0.12f},
-      {.name = "own_range", .path_flags = PATH_GUIDES | PATH_AO_SIGNAL, .range = 2.f},
+      {.name = "reach_row", .range = 2.f},  // the AO reach row: its range for the 3 m, NVIDIA's B on top (R-2905)
+      {.name = "own_range", .path_flags = PATH_GUIDES | PATH_AO_SIGNAL, .range = 2.f},  // CONTROL_NRD_FLAT_REACH's: without B
       {.name = "no_guides", .path_flags = PATH_AO_NRD_PARAMETERS | PATH_AO_SIGNAL},
       {.name = "no_signal", .path_flags = PATH_GUIDES | PATH_AO_NRD_PARAMETERS},
       {.name = "open_share", .path_flags = PATH_AO_OPEN_SHARE, .range = 2.f},

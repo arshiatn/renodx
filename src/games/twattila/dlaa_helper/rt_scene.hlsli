@@ -111,6 +111,17 @@ static float ReblurRequestHitNormalization(float3 position, float4 view_row) {
   const float3 parameters = ReblurHitDistanceParameters();
   return parameters.x + abs(dot(float4(position, 1.f), view_row)) * parameters.y;
 }
+// The same scale for an occlusion signal whose reach the player sets: A = `reach`, NVIDIA's B and C [NV: NRD 8f54396 NRD.hlsli:565-579, the
+// spread by `roughness` and view depth; A as the reach: NRD issue 94, KickstartRT Reflection_AO_rt.hlsli:132]. Both ends take it: the rays
+// here, REBLUR its settings (rt_d3d12.hpp). CONTROL_NRD_FLAT_REACH (tests): B 0 and C 1, one distance on every surface (before R-2905).
+static float ReblurOcclusionHitScale(float reach, float depth, float roughness) {
+#if defined(CONTROL_NRD_FLAT_REACH)
+  return reach;
+#else
+  return (reach + abs(depth) * REBLUR_HIT_DISTANCE_PARAMETERS.y)
+         * lerp(REBLUR_HIT_DISTANCE_PARAMETERS.z, 1.f, (1.f - exp2(-200.f * roughness * roughness)) * sqrt(saturate(roughness)));
+#endif
+}
 // REBLUR's hit distance [NV: NRD 8f54396 NRD.hlsli:800-805 REBLUR_FrontEnd_CompressHitDist]: 0 to 2, 1 at `scale`, a miss
 // (1e30) 2. Each ray's first, then their mean [NV: README.md:333-373]. A ray whose distance it takes ends nowhere, whatever
 // range its light has [NV: NRD-Sample main a4f1be9 TraceOpaque.cs.hlsl:188 INF, Shared.hlsli:127].
