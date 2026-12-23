@@ -1282,7 +1282,7 @@ inline std::vector<uint8_t> AddDrawNumbersToPixel(std::span<const uint8_t> code,
     internal::AddDeclarations(&tokens, OP_DCL_OUTPUT, OP_DCL_OUTPUT_SIV,
                               {OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x1), FACE_TARGET});
   }
-  if (!internal::ReadPosition(&tokens, position_register, position_parts)) return {};
+  if (!internal::ReadPosition(&tokens, position_register, position_parts) || (surface && !internal::WriteFace(&tokens, position_register, face_mark))) return {};
   constexpr uint32_t CONSTANT = 1u << 11;  // the interpolation mode (D3D10_SB_INTERPOLATION_MODE)
   const uint32_t one_component = internal::MaskedOperand(internal::OPERAND_INPUT, 0x1);
   internal::AddDeclarations(&tokens, OP_DCL_INPUT_PS, OP_DCL_INPUT_PS_SIV, {OP_DCL_INPUT_PS | CONSTANT | (3u << 24), one_component, RECORD_REGISTER});
