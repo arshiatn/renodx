@@ -288,16 +288,6 @@ inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_v
   }
 }
 
-inline void ReleaseGame() {
-  runtime.drawing = false;
-  runtime.game_targets = {};
-  runtime.game_depth.Reset();
-  runtime.rays_view.Reset();
-  runtime.material_view.Reset();
-  runtime.stencil_view.Reset();
-  runtime.game_blur = {};
-}
-
 // One of the game's reflection blurs in a frame with the chain: our build of it, with the chain, the mark and the flags.
 constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   const std::unique_lock lock(runtime.mutex);
@@ -509,7 +499,13 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   runtime.objects = {};
   runtime.built = false;
   runtime.failed = false;
-  internal::ReleaseGame();
+  runtime.drawing = false;
+  runtime.game_targets = {};
+  runtime.game_depth.Reset();
+  runtime.rays_view.Reset();
+  runtime.material_view.Reset();
+  runtime.stencil_view.Reset();
+  runtime.game_blur = {};
 }
 
 // The blurs' hooks. `blur_codes` first: one of them missing and the row stays the game's march (PrepareDevice).

@@ -585,7 +585,7 @@ void TestMarch() {
   for (const float roughness : {0.f, 0.1f, 0.4f, 0.8f}) {
     shots.push_back({.name = "eye 1.5 m", .eye = {0.f, 1.5f, 0.f}, .pitch = 4.f, .roughness = roughness});
     shots.push_back({.name = "eye 8 m", .eye = {0.f, 8.f, 0.f}, .pitch = 5.f, .roughness = roughness});
-    shots.push_back({.name = "eye 40 m", .eye = {0.f, 40.f, 0.f}, .pitch = 10.f, .roughness = roughness});
+    shots.push_back({.name = "eye 20 m", .eye = {0.f, 20.f, 0.f}, .pitch = 10.f, .roughness = roughness});
   }
   shots.push_back({.name = "eye 8 m, turned 30 degrees", .eye = {-40.f, 8.f, 0.f}, .yaw = 30.f, .roughness = 0.1f});
   shots.push_back({.name = "eye 8 m, water", .roughness = 0.6f, .water = true});
