@@ -2477,7 +2477,7 @@ std::atomic_bool tree_reach_logged = false;
 float rays_one_at_a_place_row = 0.f;
 float rays_untraced_casters_row = 0.f;  // Rarer Objects in the Rays: the tessellated rigid objects (SCENE_SHADERS' held_row)
 float rays_banner_light_row = 0.f;
-float rays_branch_cut_outs_row = 0.f;
+float rays_branch_cut_outs_row = 1.f;
 float rays_faded_parts_row = 0.f;
 float rays_trunks_as_drawn_row = 0.f;
 // The trees' draws into the cascades: 52 M of the shadow pass's indices on the replay's first view, 36 M in the siege (traces c1a, bm_siege).
@@ -2824,8 +2824,8 @@ constexpr std::array<twattila::rt_scene::SceneShader, 48> SCENE_SHADERS = {{
     // Rigid with last rows (stride 168): 8EE34EC5's and 2C45437C's. Weapons, gates: placed every frame, kept 300 frames (rt_place's MOVED_KEPT_FRAMES).
     {.hash = 0x53C5A7EC, .capture_shader = __rt_capture_rigid, .rows_shader = __rt_rows_cascade_rigid, .cut_out_shader = __rt_capture_rigid_cut_out, .clip_cut_outs = true, .moving = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 2, .cascade_keep = __rt_outside_view, .key_family = 0x8EE34EC5},
     // Trees, at rest. Branches as the main pass's (solid, or cut out by the row: 637E69EE reads the texture B0A4E5B8 reads at t1); leaves by t0's alpha (CE714A19), the texture 783383C6 reads at t1.
-    {.hash = 0xD75E6E2B, .capture_shader = __rt_capture_cascade_branch, .rows_shader = __rt_rows_cascade_tree, .cut_out_shader = __rt_capture_cascade_leaf, .clip_cut_outs = true, .cut_out_row = &rays_branch_cut_outs_row, .uv_semantic = "TEXCOORD", .uv_semantic_index = 2, .cascade_keep = __rt_outside_view, .key_family = 0x474F97FB},
-    {.hash = 0x8F975E16, .capture_shader = __rt_capture_cascade_branch, .rows_shader = __rt_rows_cascade_tree, .cut_out_shader = __rt_capture_cascade_leaf, .clip_cut_outs = true, .cut_out_row = &rays_branch_cut_outs_row, .uv_semantic = "TEXCOORD", .uv_semantic_index = 2, .cascade_keep = __rt_outside_view, .key_family = 0x474F97FB},
+    {.hash = 0xD75E6E2B, .capture_shader = __rt_capture_cascade_branch, .rows_shader = __rt_rows_cascade_tree, .cut_out_shader = __rt_capture_cascade_leaf, .clip_cut_outs = true, .cut_out_row = &rays_branch_cut_outs_row, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1, .cascade_keep = __rt_outside_view, .key_family = 0x474F97FB},
+    {.hash = 0x8F975E16, .capture_shader = __rt_capture_cascade_branch, .rows_shader = __rt_rows_cascade_tree, .cut_out_shader = __rt_capture_cascade_leaf, .clip_cut_outs = true, .cut_out_row = &rays_branch_cut_outs_row, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1, .cascade_keep = __rt_outside_view, .key_family = 0x474F97FB},
     {.hash = 0xAF3F74B2, .capture_shader = __rt_capture_cascade_leaf, .rows_shader = __rt_rows_cascade_tree, .foliage = true, .cascade_keep = __rt_outside_view, .key_family = 0x783383C6},
     {.hash = 0x2327ED2B, .capture_shader = __rt_capture_cascade_leaf, .rows_shader = __rt_rows_cascade_tree, .foliage = true, .cascade_keep = __rt_outside_view, .key_family = 0x783383C6},
     // Flags, waving by a time this cb0 leaves 0: still. Streamed as the units', small enough (0.5 M).
@@ -3869,7 +3869,7 @@ bool AttachAddon() {
   // patches on rivers under rays. Before v45: NRD when Ray Reconstruction is off, the banners' light and colour on. Before
   // revision 34: Fog Shadows, Specular Occlusion and Water Caustics on at the RT/PT preset's default; Sky Debanding at Medium from
   // Recommended (Output Auto applies it at Windows HDR on), now off in every preset. Before revision 35: four rows off that are on now.
-  // Before revision 36: the two cut-out rows, on since ATN 12-22. NVIDIA never takes an alpha-tested material as opaque and has no switch
+  // Before revision 36: the three cut-out rows, on since ATN 12-22. NVIDIA never takes an alpha-tested material as opaque and has no switch
   // for it (dxvk-remix src/dxvk/rtx_render/rtx_instance_manager.cpp:1032; RTXPT Rtxpt/Materials/MaterialsBaker.cpp:718, :1006-1022).
   constexpr int SETTINGS_REVISION = 36;
   if (int revision = 0; !reshade::get_config_value(nullptr, "renodx", "SettingsRevision", revision) || revision < SETTINGS_REVISION) {
@@ -3894,7 +3894,7 @@ bool AttachAddon() {
           reshade::set_config_value(nullptr, preset, key, static_cast<const char*>(nullptr));
         }
       }
-      for (const char* key : {"RayTracedCascadeUnitCutOuts", "RayTracedUnseenCutOuts"}) {
+      for (const char* key : {"RayTracedCascadeUnitCutOuts", "RayTracedUnseenCutOuts", "RayTracedBranchCutOuts"}) {
         reshade::set_config_value(nullptr, preset, key, static_cast<const char*>(nullptr));
       }
     }
