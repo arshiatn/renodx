@@ -155,6 +155,8 @@
 
 - Changed: PC latency tools such as FrameView now get their markers on AMD and Intel cards too, and on NVIDIA cards
   Reflex's flash square also works without frame generation.
+- Fixed: without DLSS Frame Generation these tools showed about one frame too much latency. The number is lower now; the
+  game itself feels the same as before.
 
 ## Dev, sharpness (2026-12-22; 32-bit; built only, not installed, not run in game)
 
