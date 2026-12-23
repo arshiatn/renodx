@@ -224,8 +224,7 @@ class PageWriter {
   }
 
   // This frame's bytes into the pages, before the frame's first request that traces. Nothing while the helper may still read
-  // them unwaited for: BeforeSharedWrites is the wait, and an opening request (seconds) has none yet; nothing either while its worker has
-  // not come to the last list: what is new waits for a later frame's.
+  // them unwaited for: BeforeSharedWrites is the wait, and an opening request (seconds) has none yet.
   void Write(ID3D11DeviceContext* context) {
     const std::unique_lock lock(mutex_);
     ++frame_;
@@ -241,14 +240,6 @@ class PageWriter {
       device_ = device;
     }
     if (block_ == nullptr && !OpenBlock()) return;
-#ifdef RENODX_TW_TEST_HIT_TEXTURES
-    if (!test_any_order_)
-#endif
-    {
-      // The helper's worker may still come to the last list. Its request done on the GPU without a look at it: it had no trace.
-      const bool looked_at = std::atomic_ref(block_->to_addon.looked).load(std::memory_order_acquire) == serial_;
-      if (!looked_at && out_fence_ && out_fence_ == bridge.fence && out_fence_->GetCompletedValue() <= out_value_) return;
-    }
     if (session_ == 0) {
       // The helper opens the block within a request; this empty list is what it finds there.
       list_ready_ = true;
@@ -256,6 +247,10 @@ class PageWriter {
     }
     if (route_known_ && route_ == ROUTE_NONE) return;
     if (!pages_made_ && !MakePages()) return;
+    if (std::exchange(held_back_, false)) {
+      list_ready_ = true;  // Fill had to wait: the pages still have this list's bytes, and nothing new goes over them before it went
+      return;
+    }
     Again(std::exchange(list_, {}));  // of a frame whose request never went out
     shelves_ = {};
     waited_ = false;
@@ -283,11 +278,24 @@ class PageWriter {
     LetGo();
   }
 
-  // Inside the fill of the first request after Write: the last answer's part of the block is read, this list written.
+  // Inside the fill of the first request after Write: the last answer's part of the block is read, this list written. The helper's reads
+  // of the pages for the last list are before Write's copies on the GPU either way (BeforeSharedWrites).
   void Fill() {
     const std::unique_lock lock(mutex_);
     if (!list_ready_ || block_ == nullptr) return;
     list_ready_ = false;
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    if (!test_any_order_)
+#endif
+    {
+      // The helper's worker may still come to the last list: this one waits for the next frame's request. The last one's request done on
+      // the GPU without a look at it: it had no trace.
+      const bool looked_at = std::atomic_ref(block_->to_addon.looked).load(std::memory_order_acquire) == serial_;
+      if (!looked_at && out_fence_ && out_fence_ == dlaa_bridge::bridge.fence && out_fence_->GetCompletedValue() <= out_value_) {
+        held_back_ = true;
+        return;
+      }
+    }
     ReadAnswer();
     auto& input = block_->to_helper;
     if (session_ == 0) return;
@@ -1178,6 +1186,7 @@ class PageWriter {
     list_ = {};
     sent_ = {};
     list_ready_ = false;
+    held_back_ = false;
     pages_made_ = false;
     probing_ = false;
     route_known_ = false;
@@ -1241,6 +1250,7 @@ class PageWriter {
   List list_;
   List sent_;
   bool list_ready_ = false;
+  bool held_back_ = false;  // list_ is whole and did not go: the last one may not be read yet
   uint64_t budget_bytes_ = 0;
   uint64_t used_bytes_ = 0;
   uint64_t merged_ = 0;
