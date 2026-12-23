@@ -356,9 +356,17 @@ struct PixelVerdict {
 static PixelVerdict JudgePixels(const Scene& scene, const std::array<Double3, 2>& eyes, const std::vector<uint8_t>& depth_stencil) {
   constexpr double MOTION_BAR = 1e-2;
   constexpr double DEPTH_BAR = 3.999358e-6;
-  constexpr double SAME_DEPTH = 1e-6;
-  constexpr double OUTSIDE = 0.01;  // pixels: the raster's corners lie on 1 / 256
   constexpr double DEPTH_STEPS = 16777215.0;
+  constexpr double OUTSIDE = 0.01;  // pixels: the raster's corners lie on 1 / 256
+  // How far the game's own depth of a corner may lie from the exact one: its z and w are sums of four products in 32-bit floats, each off by at
+  // most four roundings of the parts' sizes (Higham, Accuracy and Stability of Numerical Algorithms, 3.1). 1 km from the origin that is a few 1e-5 at 15 m.
+  const auto depth_error = [](const Double3& world, const std::array<double, 4>& clip) {
+    constexpr double ROUNDINGS = 4.0 * 0x1p-24;
+    const auto size = [&](size_t row) {
+      return std::abs(camera_now[row * 4] * world[0]) + std::abs(camera_now[(row * 4) + 1] * world[1]) + std::abs(camera_now[(row * 4) + 2] * world[2]) + std::abs(double{camera_now[(row * 4) + 3]});
+    };
+    return ROUNDINGS * (size(2) + (std::abs(clip[2] / clip[3]) * size(3))) / std::abs(clip[3]);
+  };
   // The triangle that fits a pixel best, of those at its depth (two men of a rank lie at one, far away).
   struct Fit {
     double off = std::numeric_limits<double>::infinity();
@@ -392,11 +400,13 @@ static PixelVerdict JudgePixels(const Scene& scene, const std::array<Double3, 2>
       std::array<Double2, 3> at = {};
       std::array<std::array<double, 4>, 3> now = {};
       std::array<std::array<double, 4>, 3> before = {};
+      double same_depth = 1.0 / DEPTH_STEPS;
       for (size_t corner = 0; corner < 3; ++corner) {
         const Corner& drawn = corners[first + corner];
         const Double3 place = {drawn.place[0], drawn.place[1], drawn.place[2]};
         const Double3 world = CornerAt(drawn, place, eyes[1]);
         now[corner] = sea::Clip(camera_now, world);
+        same_depth = std::max(same_depth, depth_error(world, now[corner]));
         before[corner] = sea::Clip(camera_before, (man.known ? CornerAt(drawn, {place[0] + man.move[0], place[1] + man.move[1], place[2] + man.move[2]}, eyes[0]) : world));
         at[corner] = sea::Pixel(camera_now, world);
         at[corner][0] += middle[0];
@@ -426,7 +436,7 @@ static PixelVerdict JudgePixels(const Scene& scene, const std::array<Double3, 2>
             depth += parts[corner] * now[corner][2] / now[corner][3];
             for (size_t element = 0; element < last.size(); ++element) last[element] += parts[corner] / now[corner][3] * before[corner][element];
           }
-          if (std::abs(depth - drawn_depth(pixel)) > SAME_DEPTH) continue;
+          if (std::abs(depth - drawn_depth(pixel)) > same_depth) continue;
           std::array<float, 2> motion = {};
           std::memcpy(motion.data(), &motions[pixel * 8], sizeof(motion));
           double stored = 0.0;
