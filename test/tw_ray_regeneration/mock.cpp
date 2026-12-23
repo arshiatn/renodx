@@ -627,7 +627,7 @@ ffxReturnCode_t ffxQuery(ffxContext* context, ffxQueryDescHeader* desc) {
   }
   if (desc->type == FFX_API_QUERY_DESC_TYPE_DENOISER_GPU_MEMORY_USAGE) {
     if (state.plan.memory_code != 0) return static_cast<ffxReturnCode_t>(state.plan.memory_code);
-    reinterpret_cast<ffxQueryDescDenoiserGetGPUMemoryUsage*>(desc)->gpuMemoryUsage->totalUsageInBytes = 123ull << 20;
+    reinterpret_cast<ffxQueryDescDenoiserGetGPUMemoryUsage*>(desc)->gpuMemoryUsage->totalUsageInBytes = static_cast<uint64_t>(state.plan.memory_mb) << 20;
     return FFX_API_RETURN_OK;
   }
   if (desc->type == FFX_API_QUERY_DESC_TYPE_DENOISER_GET_DEFAULT_KEYVALUE) {
@@ -674,7 +674,7 @@ BOOL WINAPI DllMain(HINSTANCE /*module*/, DWORD reason, void* /*reserved*/) {
   std::array<char, 1024> text = {};
   GetEnvironmentVariableA("RENODX_RRG_MOCK", text.data(), static_cast<DWORD>(text.size()));
   MockPlan& plan = state.plan;
-  const std::pair<const char*, int32_t*> words[] = {{"versions", &plan.versions}, {"create_at", &plan.create_at}, {"create_code", &plan.create_code}, {"create_ms", &plan.create_ms},
+  const std::pair<const char*, int32_t*> words[] = {{"versions", &plan.versions}, {"create_at", &plan.create_at}, {"create_code", &plan.create_code}, {"create_ms", &plan.create_ms}, {"memory_mb", &plan.memory_mb},
                                                     {"end_in", &plan.end_in}, {"end_at", &plan.end_at}, {"host", &plan.host}, {"picture", &plan.picture}, {"picture_context", &plan.picture_context},
                                                     {"dispatch_context", &plan.dispatch_context}, {"dispatch_at", &plan.dispatch_at}, {"dispatch_code", &plan.dispatch_code}};
   char* rest = nullptr;

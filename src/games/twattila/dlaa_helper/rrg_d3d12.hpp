@@ -449,6 +449,7 @@ class RrgLibrary {
   std::string Start(ID3D12Device* device, IDXGIAdapter* adapter) {
     DXGI_ADAPTER_DESC identity = {};
     adapter->GetDesc(&identity);
+    adapter->QueryInterface(IID_PPV_ARGS(adapter_.ReleaseAndGetAddressOf()));
     if (!marker_.Opened()) {
       LARGE_INTEGER driver = {};
       adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver);
@@ -560,15 +561,40 @@ class RrgLibrary {
     const std::array<uint32_t, 2> size = {handle->create.maxRenderSize.width, handle->create.maxRenderSize.height};
     ffxReturnCode_t code = FFX_API_RETURN_OK;
     std::string version = "?";
+    std::string no_room;
     const auto started = std::chrono::steady_clock::now();
     {
       const std::scoped_lock lock(rrg_create_lock);
       const Inside inside(this, RrgStep::CREATE);
       marker_.Flush();
-      code = FfxCaught([&] { return functions_.CreateContext(&handle->context, &handle->create.header, nullptr); });
+      FfxApiEffectMemoryUsage memory = {};
+      ffxQueryDescDenoiserGetGPUMemoryUsage usage = {
+          .header = {.type = FFX_API_QUERY_DESC_TYPE_DENOISER_GPU_MEMORY_USAGE},
+          .device = handle->device.Get(),
+          .maxRenderSize = handle->create.maxRenderSize,
+          .signalFlags = handle->create.signalFlags,
+          .checkerboardSignalFlags = handle->create.checkerboardSignalFlags,
+          .flags = handle->create.flags,
+          .gpuMemoryUsage = &memory,
+      };
+      // What it will need, asked without a context as AMD does before its create (G 3.2.5, S:803-823). More than Windows leaves this
+      // process: not made. No answer of either: made, as nothing speaks against it.
+      DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
+      if (adapter_ && SUCCEEDED(adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video))
+          && FfxCaught([&] { return functions_.Query(nullptr, &usage.header); }) == FFX_API_RETURN_OK) {
+        const uint64_t room = (video.Budget > video.CurrentUsage ? video.Budget - video.CurrentUsage : 0);
+        const std::string need = std::format("it needs {} MB of the graphics card's memory, {} MB are free", memory.totalUsageInBytes >> 20, room >> 20);
+        Say(std::format("AMD FSR Ray Regeneration at {} x {} (signals {}): {}", size[0], size[1], handle->create.signalFlags, need));
+        if (memory.totalUsageInBytes > room) {
+          no_room = need;
+        }
+      }
+      if (no_room.empty()) {
+        code = FfxCaught([&] { return functions_.CreateContext(&handle->context, &handle->create.header, nullptr); });
+      }
       // The default version (the driver's, where it is newer) may refuse what the shipped one takes: once more, pinned to that
       // (API: "pins the application to its own implementation").
-      if ((code != FFX_API_RETURN_OK || handle->context == nullptr) && shipped_version_ != 0) {
+      if (no_room.empty() && (code != FFX_API_RETURN_OK || handle->context == nullptr) && shipped_version_ != 0) {
         Say(std::format("AMD FSR Ray Regeneration: its default version did not start (code {}), the shipped one is tried", code));
         handle->context = nullptr;
         handle->pinned = {.header = {.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION}, .versionId = shipped_version_};
@@ -580,16 +606,7 @@ class RrgLibrary {
         if (FfxCaught([&] { return functions_.Query(&handle->context, &provider.header); }) == FFX_API_RETURN_OK && provider.versionName != nullptr) {
           version = provider.versionName;
         }
-        FfxApiEffectMemoryUsage memory = {};
-        ffxQueryDescDenoiserGetGPUMemoryUsage usage = {
-            .header = {.type = FFX_API_QUERY_DESC_TYPE_DENOISER_GPU_MEMORY_USAGE},
-            .device = handle->device.Get(),
-            .maxRenderSize = handle->create.maxRenderSize,
-            .signalFlags = handle->create.signalFlags,
-            .checkerboardSignalFlags = handle->create.checkerboardSignalFlags,
-            .flags = handle->create.flags,
-            .gpuMemoryUsage = &memory,
-        };
+        memory = {};
         const bool known = FfxCaught([&] { return functions_.Query(&handle->context, &usage.header); }) == FFX_API_RETURN_OK;
         version += (known ? std::format(", {:.0f} MB", static_cast<double>(memory.totalUsageInBytes) / 1048576.) : ", its memory unknown");
         // What it runs with, as nothing is set here (G 2.6; the sample asks too, S:1272-1290). A light above the maximum
@@ -616,7 +633,11 @@ class RrgLibrary {
       handle->state = RrgHandle::State::READY;
     } else {
       handle->context = nullptr;
-      RefuseSize(size, handle->create.signalFlags, (code == FFX_API_RETURN_OK ? "it made no context" : std::format("it could not start (code {})", code)));
+      std::string why = no_room;
+      if (why.empty()) {
+        why = (code == FFX_API_RETURN_OK ? "it made no context" : std::format("it could not start (code {})", code));
+      }
+      RefuseSize(size, handle->create.signalFlags, why);
       handle->state = RrgHandle::State::REFUSED;
     }
   }
@@ -664,6 +685,7 @@ class RrgLibrary {
 
   // The library's thread's; functions_ is read by others once can_run_ says so.
   ffxFunctions functions_ = {};
+  ComPtr<IDXGIAdapter3> adapter_;  // the last device's, for its free memory
   uint64_t shipped_version_ = 0;  // where the driver brings a version of its own too
   bool mock_ = false;
   bool configured_ = false;

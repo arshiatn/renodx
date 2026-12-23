@@ -54,6 +54,7 @@ $changes = @(
   @('motion_with_jitter', 'words', 'rrg_place.hpp', 'rows[line + column] -= shear * rows[12 + column];', 'rows[line + column] -= 0.f * shear;'),
   @('load_forgiven', 'marker', 'rrg_marker.hpp', '    if (LoadStopped()) return;', ''),
   @('idle_kept', 'host', 'rrg_d3d12.hpp', '    if (!handle_ || frame - asked_frame_ <= RRG_IDLE_FRAMES) return;', '    if (frame == asked_frame_ || frame != asked_frame_) return;'),
+  @('room_unasked', 'errors', 'rrg_d3d12.hpp', 'if (memory.totalUsageInBytes > room) {', 'if (false) {'),
   @('throw_ends', 'errors', 'fsr_create_lock.hpp', '  } catch (...) {', '  } catch (const std::exception&) {'),
   @('kill_counts', 'marker', 'rrg_marker.hpp', '(!perhaps_a_kill || file_->dispatch_ends >= 2)', 'true')
 )

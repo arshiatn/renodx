@@ -1436,6 +1436,10 @@ void ErrorCells(Card* card) {
   Line(ran.faults.empty() && ran.shown == 0 && mock.state->creates == 2, std::format("both refuse: NRD ({}; {} creates)", Told(ran.faults), mock.state->creates));
   ran = Run(card, cell, {.configure_code = 1, .memory_code = 1});
   Line(ran.faults.empty() && ran.shown > 20 && Has(ran.lines, "its messages are not logged") && Has(ran.lines, "its memory unknown, largest light unknown"), std::format("configuration and memory query fail: it runs ({})", Told(ran.faults)));
+  Line(!Has(ran.lines, "MB are free"), "no answer about its memory: nothing said about room");
+  ran = Run(card, cell, {.memory_mb = 1 << 24});
+  Line(ran.faults.empty() && ran.shown == 0 && mock.state->creates == 0 && Count(ran.lines, "is off at") == 1 && Has(ran.lines, ": it needs 16777216 MB"),
+       std::format("more memory than the card has: NRD, one line, no create ({}; {} creates)", Told(ran.faults), mock.state->creates));
 
   // One set of signals refused at a size: another one is still asked for there.
   {

@@ -25,6 +25,7 @@ struct MockPlan {
   int32_t query_code = 0;       // the version query's
   int32_t configure_code = 0;
   int32_t memory_code = 0;      // the memory query's and the default values'
+  int32_t memory_mb = 123;      // what it says it needs
   int32_t default_code = 0;     // a create without a version override
   int32_t create_at = 0;        // the n-th create (from 1; -1: every) gives create_code; create_code 0: OK without a context
   int32_t create_code = 0;
