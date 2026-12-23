@@ -19,10 +19,10 @@
 //    sobol_selftest.py's uint32 mirror (tools/tw/testbin/scratch/sobol_1209). CONTROLS: the index mixed by a non-nested
 //    hash first must break the nets; one scramble shared by every set must fail the uniformity.
 // 7. The reference's grass (R-2509 step 0; grass.hlsl): at 4K a wall with a card before it in each of eight columns: grass as
-//    shown (0x08), a swaying blade (0x10), its still copy (0x20), something solid, grass 1 cm off the wall, nothing, grass
+//    shown (0x08), a swaying blade (0x10), its still copy (0x20), something solid, grass 0.08 % of the distance off the wall, nothing, grass
 //    behind a still copy of the same mesh, and a swaying blade half a millimetre before its still copy (a blade's root). For each mask of a run (none, `no_grass`, `all`, `all_still`) every texel of a
 //    column must answer alike: whether a light and the sun are seen, whether the camera's first hit lies on its pixel
-//    (RefPrimary: 1 on it, 2 more than 2 cm off), and with REF_GRASS_HITS which rays grass and a still copy blocked. CONTROLS: 0xC5
+//    (RefPrimary: 1 on it, 2 more than 0.1 % of its distance off), and with REF_GRASS_HITS which rays grass and a still copy blocked. CONTROLS: 0xC5
 //    under the name `all` must fail the grass as shown (the light seen), 0xFD the still copy (not seen); a build that does not
 //    count (no mask, no REF_GRASS_HITS) says 1 where something solid stands 10 cm before the wall.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [<dump folder>]: the dump folder gets each sampler's inputs
@@ -627,7 +627,7 @@ int main(int argc, char** argv) {
       bool solid = false;
     };
     const std::vector<Card> cards = {{.column = 0, .mask = 0x08}, {.column = 1, .mask = 0x10}, {.column = 2, .mask = 0x20}, {.column = 3, .mask = 0x01, .solid = true},
-                                     {.column = 4, .before = 0.01f, .mask = 0x08}, {.column = 6, .before = 0.2f, .mask = 0x20}, {.column = 6, .mask = 0x08},
+                                     {.column = 4, .before = 0.008f, .mask = 0x08}, {.column = 6, .before = 0.2f, .mask = 0x20}, {.column = 6, .mask = 0x08},
                                      {.column = 7, .mask = 0x10}, {.column = 7, .before = 0.0995f, .mask = 0x20}};
     // One quad for all of them, as a mesh's instances share theirs: record 0 grass (alpha-tested, every texel passes), 1 solid.
     const std::array<std::array<float, 3>, 6> quad = {{{-1.f, -1.f, 0.f}, {-1.f, 1.f, 0.f}, {1.f, 1.f, 0.f}, {-1.f, -1.f, 0.f}, {1.f, 1.f, 0.f}, {1.f, -1.f, 0.f}}};
@@ -912,6 +912,8 @@ int main(int argc, char** argv) {
     };
     control("0xC5 under the name all: the light through the grass", L"MUTANT_REF_MASK_ALL=0xC5u", "light in column 0:");
     control("0xFD under the name all: the still copy blocks the light", L"MUTANT_REF_MASK_ALL=0xFDu", "light in column 2:");
+    control("half NVIDIA's limit: the grass at 0.08 % lies off its pixel", L"MUTANT_REF_OFF_PIXEL=5e-4f", "first hits in column 4:");
+    control("a limit of 2 %: the grass 10 cm before the wall lies on it", L"MUTANT_REF_OFF_PIXEL=2e-2f", "first hits in column 0:");
   }
   if (debug_layer) {
     ComPtr<ID3D12InfoQueue> messages;

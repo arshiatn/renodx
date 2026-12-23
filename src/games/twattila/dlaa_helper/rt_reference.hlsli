@@ -607,11 +607,18 @@ void RefAddState(uint word, uint value) {
 // A texel's primary surface as the reference sees it: the camera's ray toward its frozen position, to half a metre (or 8 depth steps) past it,
 // against the solids (the G-buffer's surface; with a mask of the run's own the grass too): its exact point and geometric normal facing the camera (false: nothing
 // there within the half metre, or 8 depth steps, either side, a coverage gap: the position and its depth normal then); `inside`: RefNearest's.
-// Returned: 0 that gap, 1 a surface, 2 one more than REF_OFF_PIXEL before or behind what the pixel shows (with grass in the ray
-// a blade the game faded or cut out there), told apart with a mask given by name or REF_GRASS_HITS: a judge leaves such pixels out.
+// Returned: 0 that gap, 1 a surface, 2 one more than REF_OFF_PIXEL of the distance before or behind what the pixel shows (with grass in
+// the ray a blade the game faded or cut out there), told apart with a mask given by name or REF_GRASS_HITS: a judge leaves such pixels out.
 // `surface_point`: RefNearest's (R-1974); in a gap the position with max |p| and the depth normal (RTXPT's overload for a
 // point without a triangle, PathTracerHelpers.hlsli:34-38).
-static const float REF_OFF_PIXEL = 0.02f;  // metres along the camera's ray
+// [NV: the camera's ray against what the raster drew is right within 0.1 % of the distance: vk_lod_clusters
+// render_pathtrace_raygen.glsl:499 (--hybridmatchcheck).] A fixed length will not do: a place from the 24-bit depth is itself 2 cm off
+// at 156 m on Attila's maps and 23 cm at 1000 m (one depth step and the rounding of the game's clip z), under 0.1 % up to 7 km.
+#if defined(MUTANT_REF_OFF_PIXEL)  // tests only (test/tw_rt_reference): another limit
+static const float REF_OFF_PIXEL = MUTANT_REF_OFF_PIXEL;
+#else
+static const float REF_OFF_PIXEL = 1e-3f;
+#endif
 uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 normal, out SurfacePoint surface_point, out bool inside, inout uint overflow) {
   const float3 camera = Camera();
   const float3 to_surface = position.xyz - camera;
@@ -644,7 +651,7 @@ uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
 #if !defined(REF_GRASS_HITS)
   if (RefMask() == REF_MASK_UNSET) return 1u;
 #endif
-  return (abs(hit_distance - before) > REF_OFF_PIXEL) ? 2u : 1u;
+  return (abs(hit_distance - before) > REF_OFF_PIXEL * distance_to) ? 2u : 1u;
 }
 
 // The cosine mean of the game's ambient cube over the hemisphere around `normal`: AmbientCube is each face's colour by the
