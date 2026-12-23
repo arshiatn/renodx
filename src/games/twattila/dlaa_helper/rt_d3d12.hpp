@@ -6950,7 +6950,7 @@ class RtScene12 {
       list->SetDescriptorHeaps(1, heaps);
       list->SetComputeRootSignature(root_signature_.Get());
       BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
-      ReadHitTextures(list);
+      ReadHitTextures(list, shared.value);
       list->SetComputeRootShaderResourceView(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
       // The path hits' vertices (R-1974: PathRadiance, the SHaRC update, the reference's paths).
       list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
@@ -9735,7 +9735,7 @@ class RtScene12 {
       list->SetDescriptorHeaps(1, heaps);
       list->SetComputeRootSignature(root_signature_.Get());
       BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
-      ReadHitTextures(list);
+      ReadHitTextures(list, shared.value);
       list->SetComputeRootShaderResourceView(ROOT_SCENE, decided.scene);
       list->SetComputeRootShaderResourceView(ROOT_SMOKE, decided.smoke);
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot.table->GetGPUVirtualAddress());
@@ -10845,13 +10845,13 @@ class RtScene12 {
     hit_textures.ptr += uint64_t{HIT_TEXTURES_FIRST} * descriptor_size_;
     list->SetComputeRootDescriptorTable(ROOT_HIT_TEXTURES, hit_textures);
   }
-  // In every list that reads hits, before its first one: this frame's textures of the game's.
-  void ReadHitTextures(ID3D12GraphicsCommandList2* list) {
+  // In every list that reads hits, before its first one: the textures of the game's that `request` (Shared::value) brings.
+  void ReadHitTextures(ID3D12GraphicsCommandList2* list, uint64_t request) {
 #if defined(RENODX_RECORDER)
     if (player_) return;  // a recording's are its own (PlayMasks)
 #endif
     if (hit_textures_.Open(device_.Get(), memory_adapter_.Get(), game_process_, descriptors_.Get(), HIT_TEXTURES_FIRST)) {
-      hit_textures_.Record(list, own_value_ + 1, own_fence_->GetCompletedValue());
+      hit_textures_.Record(list, own_value_ + 1, own_fence_->GetCompletedValue(), request);
     }
   }
   // A record's third word (rt_scene.hlsli RECORD_*): the mask's id, the record's flags, how the mask is read
@@ -14253,7 +14253,7 @@ class RtScene12 {
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(root_signature_.Get());
     BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
-    ReadHitTextures(list);
+    ReadHitTextures(list, shared.value);
     // The placed instances past 3/4 of their room: twice it or more, up to the GPU's limit, made on a worker and put in at
     // the first request after, with the old room's descs (all of them: the last trace may still run, R-948, so no count
     // read here says how many it wrote; this list's copy runs after it) and the counters (paths requests on their way hold

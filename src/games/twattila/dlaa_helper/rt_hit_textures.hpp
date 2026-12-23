@@ -58,6 +58,7 @@ enum class HitTextureFault : uint32_t {
   NO_MEMORY_AT_FIRST,
   HEAPS_KEPT,
   NO_ALIASING_BARRIER,  // only where the lists are never run
+  ANY_REQUESTS_LIST,
 };
 // Milliseconds of a scope, handed to `done`.
 template <typename Done>
@@ -252,10 +253,11 @@ class HitTextures {
     return true;
   }
 
-  // This frame's list of the add-on's into `list`, before its traces, in EVERY list that reads hits: a frame's later ones find
-  // the same serial and take nothing, but they read the rows as well, so what is let go of waits for them too. `value`: what
-  // the owner's fence reaches with `list`; `completed`: what it has reached. A `list` that does not run after this needs NotRun.
-  void Record(ID3D12GraphicsCommandList2* list, uint64_t value, uint64_t completed) {
+  // The add-on's list that `request` (dlaa_bridge Shared::value) carries into `list`, before its traces, in EVERY list that reads hits: a
+  // frame's later requests carry none and take nothing, but they read the rows as well, so what is let go of waits for them too.
+  // `value`: what the owner's fence reaches with `list`; `completed`: what it has reached. A `list` that does not run after this needs
+  // NotRun.
+  void Record(ID3D12GraphicsCommandList2* list, uint64_t value, uint64_t completed, uint64_t request) {
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
     if (fault_ != HitTextureFault::VALUE_OF_THE_LIST_THAT_TOOK) {
       value_ = value;
@@ -277,9 +279,14 @@ class HitTextures {
     }
 #endif
     ReadProbes(completed);
-    const auto& input = block_->to_helper;
-    if (const uint32_t epoch = input.epoch; epoch != epoch_) {
-      epoch_ = epoch;
+    auto& input = block_->to_helper;
+    // Only its own request's, and once: another one's pages are not waited for by this list, and one looked at may be written over.
+    bool carries = std::atomic_ref(input.value).load(std::memory_order_acquire) == request && std::exchange(request_, request) != request;
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    carries = carries || fault_ == HitTextureFault::ANY_REQUESTS_LIST;
+#endif
+    if (carries && input.epoch != epoch_) {
+      epoch_ = input.epoch;
       Restart();
     }
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
@@ -299,11 +306,14 @@ class HitTextures {
       std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
       list->ResourceBarrier(1, &barrier);
     }
-    if (input.session != session_ || input.serial == taken_) return;
+    if (!carries) return;
+    auto& output = block_->to_addon;
+    const auto looked = [&] { std::atomic_ref(output.looked).store(input.serial, std::memory_order_release); };
+    if (input.session != session_ || input.serial == taken_) return looked();
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
     value_ = value;  // VALUE_OF_THE_LIST_THAT_TOOK's place for it: before the pages, which the test's guard does not know
 #endif
-    if (!OpenPages(input)) return;
+    if (!OpenPages(input)) return looked();
     taken_ = input.serial;
     copies_.clear();
     moves_.clear();
@@ -331,7 +341,6 @@ class HitTextures {
     RecordCopies(list);
     RecordProbes(list);
 
-    auto& output = block_->to_addon;
     output.want_count = static_cast<uint32_t>(std::min<size_t>(wants_.size(), hit_textures::MAX_WANTS));
     std::copy_n(wants_.begin(), output.want_count, output.wants.begin());
     wants_.erase(wants_.begin(), wants_.begin() + output.want_count);
@@ -346,6 +355,7 @@ class HitTextures {
     output.used_bytes = Used();
     output.missing_samples = missing_samples_;
     output.serial = taken_;
+    looked();
   }
 
   // The list signalled with `value` did not run (its Close failed). Where it had this class's newest Record, nothing is known of
@@ -1732,6 +1742,7 @@ class HitTextures {
   uint32_t session_ = 0;
   uint32_t epoch_ = 0;
   uint32_t taken_ = 0;  // the last list's serial
+  uint64_t request_ = 0;  // the last one that came with a list
   uint64_t value_ = 0;  // the fence value of the newest list that reads the rows
   uint64_t completed_ = 0;
 

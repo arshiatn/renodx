@@ -193,9 +193,11 @@ constexpr uint32_t MAX_WANTS = 2048;
 constexpr uint32_t MAX_FORGOTTEN = 2048;
 
 // A mapping of its own beside the bridge's, made by the add-on as the cluster sets' is: hosts and helpers without it stay as
-// they are. `to_helper` is written inside a request's fill and `to_addon` inside the helper's request, so neither is read
-// while the other side writes it.
+// they are. The helper answers a request before its worker records it, so a list may still be unread when the game's next frame comes:
+// it names the request that carries it (`value`), no other one looks at it, and the add-on writes the next one only once this one was
+// looked at (`looked`). So neither part is read while the other side writes it, and no list is read before the pages it speaks of.
 struct ToHelper {
+  uint64_t value = 0;    // the bridge's value (dlaa_bridge Shared::value) of the request that carries this list; written last
   uint32_t session = 0;  // the helper's `session` this list is for (another: ignored)
   uint32_t serial = 0;   // one more with every list
   uint32_t epoch = 0;    // one more with every page writer that starts from nothing (its device made again): so does the helper
@@ -216,6 +218,7 @@ struct ToHelper {
 struct ToAddon {
   uint32_t session = 0;  // the texture manager's (0: none yet); another one: it has nothing
   uint32_t serial = 0;   // the last list it took
+  uint32_t looked = 0;   // the last list it looked at, taken or not; written last
   uint32_t unaligned_blocks = 0;
   uint32_t probe_done = 0;    // bits 1 << PageKind: compared
   uint32_t probe_passed = 0;  // bits 1 << PageKind: every byte equal

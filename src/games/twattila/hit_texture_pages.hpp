@@ -224,7 +224,8 @@ class PageWriter {
   }
 
   // This frame's bytes into the pages, before the frame's first request that traces. Nothing while the helper may still read
-  // them unwaited for: BeforeSharedWrites is the wait, and an opening request (seconds) has none yet.
+  // them unwaited for: BeforeSharedWrites is the wait, and an opening request (seconds) has none yet; nothing either while its worker has
+  // not come to the last list: what is new waits for a later frame's.
   void Write(ID3D11DeviceContext* context) {
     const std::unique_lock lock(mutex_);
     ++frame_;
@@ -240,6 +241,14 @@ class PageWriter {
       device_ = device;
     }
     if (block_ == nullptr && !OpenBlock()) return;
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    if (!test_any_order_)
+#endif
+    {
+      // The helper's worker may still come to the last list. Its request done on the GPU without a look at it: it had no trace.
+      const bool looked_at = std::atomic_ref(block_->to_addon.looked).load(std::memory_order_acquire) == serial_;
+      if (!looked_at && out_fence_ && out_fence_ == bridge.fence && out_fence_->GetCompletedValue() <= out_value_) return;
+    }
     if (session_ == 0) {
       // The helper opens the block within a request; this empty list is what it finds there.
       list_ready_ = true;
@@ -306,6 +315,9 @@ class PageWriter {
     sent_.relations.assign(new_relations_.begin(), new_relations_.begin() + input.relation_count);
     new_relations_.erase(new_relations_.begin(), new_relations_.begin() + input.relation_count);
     list_ = {};
+    out_value_ = dlaa_bridge::bridge.value;
+    out_fence_ = dlaa_bridge::bridge.fence;
+    std::atomic_ref(input.value).store(out_value_, std::memory_order_release);
   }
 
   // A new scene (a battle's or map's end): the game's textures are let go of at once, so that the next map loads into free
@@ -333,6 +345,7 @@ class PageWriter {
 
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
   bool test_no_wait_ = false;  // the pages written without BeforeSharedWrites
+  bool test_any_order_ = false;  // a list written while the last one may not be read yet
   uint32_t test_refused_route_ = ROUTE_NONE;
   uint32_t test_wrong_probe_ = PAGE_KINDS;  // route (b)'s probe of this kind goes with one wrong byte
   std::function<bool()> test_late_;  // whether a hash is not there yet: the test's word in place of the card's
@@ -471,8 +484,7 @@ class PageWriter {
     // New memory is zeroed; `bytes` last, which the helper checks.
     serial_ = block_->to_helper.serial;
     pages_serial_ = block_->to_helper.pages_serial;
-    epoch_ = block_->to_helper.epoch + 1;
-    block_->to_helper.epoch = epoch_;
+    epoch_ = block_->to_helper.epoch + 1;  // told with the first list: one of before a Reset may still be read
     block_->version = BLOCK_VERSION;
     block_->bytes = sizeof(Block);
     return true;
@@ -1192,6 +1204,8 @@ class PageWriter {
   uint32_t session_ = 0;
   uint32_t serial_ = 0;
   uint32_t epoch_ = 0;
+  uint64_t out_value_ = 0;  // the last list's request, and the fence that value is of; kept over a Reset
+  Microsoft::WRL::ComPtr<ID3D11Fence> out_fence_;
   uint32_t frame_ = 1;  // 0: never (Texture::kept)
   bool written_ = false;  // Write ran since the last present
   bool unaligned_blocks_ = false;
