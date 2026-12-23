@@ -2402,7 +2402,7 @@ int main(int count, char** arguments) {
   } else if (cell == "life") {
     Life(game.get());
   } else if (cell == "holes_small") {
-    Holes(game.get(), 232, {DXGI_FORMAT_BC3_UNORM, 1024, 1024, 11}, {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, 300 * MIB);
+    Holes(game.get(), 232, {DXGI_FORMAT_BC3_UNORM, 1024, 1024, 11}, {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, 348 * MIB);  // 48 of them the RGBA8 and R8 pages
   } else if (cell == "holes") {
     Holes(game.get(), 118, {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, {DXGI_FORMAT_BC3_UNORM, 4096, 4096, 13}, 500 * MIB);
   } else if (cell.starts_with("tops")) {
