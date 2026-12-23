@@ -12827,6 +12827,8 @@ class RtScene12 {
       host.context = std::move(context);
     }
     ask.frame = shared.rt_frame;
+    // R-2381 step M: once an add-on sends RT_SCENE_RESET it is a cut here too, and with RT_SCENE_MOTION_DEPTH a moving thing's
+    // depth change is the game motion's z in rt_rrg_pack.hlsl (`motion.z`, today the camera's part alone).
     ask.cut = ask.cut || (version >= 32 && (shared.rt_di_flags & dlaa_bridge::RT_DI_RESET) != 0);
     ask.view_projection = shared.rt_view_projection;
     const std::array<float, 16> last_view_projection = host.last_view_projection;

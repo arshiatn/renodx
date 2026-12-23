@@ -155,6 +155,9 @@ class RrgMarker {
   }
 
   // The add-on's, after the helper it ends itself is gone (alive until then): no call was stopped. Verdict and losses stay.
+  // For its unload (dlaa_bridge.hpp StopSession) alone, never after its watcher's end of a stuck helper: that one may be stuck
+  // in AMD's code, and with the mark gone the stall is back at every start. With RT_DI_OK_RAY_REGENERATION_INSIDE set then, the
+  // watcher writes `faulted` instead (R-2413 block C).
   static void EndedOrdinarily(const std::filesystem::path& path) {
     const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
