@@ -1558,8 +1558,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       status("ReSTIR PT needs more free video memory. ReSTIR GI runs: lower the render scale or free some, then choose it again.",
              rt_scene::UnifiedState::NO_ROOM);
       status("ReSTIR PT does not run (Log Details says why).", rt_scene::UnifiedState::FALLS_BACK);
-      page.Add(Note("Torches keep the game's light: Shadows is not Ray-Traced.", section, MORE_TINT,
-                    [able, b] { return able() && ShadowMethodOf(b) != SHADOW_RAYS; }));
       settings->push_back(new Setting{
           .key = "PathTracedUnified",
           .binding = &b.rt->unified,

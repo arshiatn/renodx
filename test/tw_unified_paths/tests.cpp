@@ -335,6 +335,7 @@ static bool Rows(Scene* /*scene*/) {
     want.unified_quality = std::array{1u, 0u, 2u}[set % 3];
     want.unified_range = set % 4;
     want.torch_di = true;
+    want.local_lights = true;  // also where Shadows is not Ray-Traced
     want.lights_in_bounce = false;
     want.light_ratio = false;
     want.light_ratio_follow = false;

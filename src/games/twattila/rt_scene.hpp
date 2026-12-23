@@ -282,8 +282,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa,
       .reflection_graze = sliders.reflection_graze != 0.f,
       // Ray-traced sun shadows are every shadow: the point lights' too (games whose light draws InstallPointLights hooks),
-      // the game's sun shadow maps not drawn (games that InstallShadowsOnly).
-      .local_lights = sliders.local_lights != 0.f && sliders.sun_shadows != 0.f && dlaa,
+      // the game's sun shadow maps not drawn (games that InstallShadowsOnly). ReSTIR PT takes the torches whatever Shadows says:
+      // its paths know no other torch light [NV: RTXDI FullSample App/SceneRenderer.cpp:1476: every light, every frame].
+      .local_lights = (sliders.local_lights != 0.f && sliders.sun_shadows != 0.f && dlaa) || unified,
       .light_count = dlaa_bridge::RT_MAX_LIGHTS << std::clamp(static_cast<int>(sliders.light_count), 0, 2),
 #if defined(RT_LIGHT_LIST)
       // "All": the range row is greyed, so it cuts nothing (the 128 of the lit mask neither).
