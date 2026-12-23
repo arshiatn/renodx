@@ -1799,6 +1799,7 @@
 - [x] 12-23 14:0x: R-2815: merged into join_1220 0b9246acf; R-2873: merged into join_1220 0b9246acf; open: a naval recording with a moving camera Owner: coord.
 - [x] 12-23 14:0x: R-2816: C1 coded on wh3_dof_1223b (68 of 70 rows; two cells = 6 pixels, 0.14 % off); reader, then the speed on the card, then ATN's word on the two slower cases Owner: coord.
 - [x] 12-23 14:0x: R-965: closed: 3.4 to 4.5 % full with a still camera, about 10 % moving, never a full window; NVIDIA expects 10 to 20 % Owner: coord.
+- [x] 12-23 14:0x: R-2808: NVIDIA's newest NRD coded and proven on nrd_newest_1223b; one reader, then merge; R-2841: pictures ready (N\nrd_newest\pair_day1.png, pair_night1.png); the exact picture's mean beside them, then ATN chooses Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
