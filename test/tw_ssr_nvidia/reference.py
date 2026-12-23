@@ -8,6 +8,8 @@ Patches, each found exactly once:
   the light at the hit: one read of the light texture in place of her lighting of the G-buffer;
   no confidence where the hit's pixel is the sky (depth 0) [F9];
   the ray's start off the surface, as her path tracer's bounces have it (IntroPathTracer.hlsl:384), on the line she marches too;
+  hers_aside alone (a report): the ray's start on the screen and its depth one float step on; hers_strict (a report): her march
+  compiled without the optimizer: what rounding alone moves in it;
   hers_jitter alone: the projection's offset, which she leaves out, in her two projections (in two words she does not read);
   the blur: her cut of the light to 0 .. 1 is at least 0 alone [F4].
 """
@@ -88,10 +90,10 @@ def method(pointer, index, result):
     return ctypes.WINFUNCTYPE(result, ctypes.c_void_p)(table[index])(pointer)
 
 
-def build(name, text, entry):
+def build(name, text, entry, flags=1 << 15):
     code, errors = ctypes.c_void_p(), ctypes.c_void_p()
     data = text.encode()
-    result = compiler.D3DCompile(data, ctypes.c_size_t(len(data)), name.encode(), None, None, entry.encode(), b'cs_5_0', 1 << 15, 0,
+    result = compiler.D3DCompile(data, ctypes.c_size_t(len(data)), name.encode(), None, None, entry.encode(), b'cs_5_0', flags, 0,
                                  ctypes.byref(code), ctypes.byref(errors))
     if result != 0:
         message = ctypes.string_at(method(errors, 3, ctypes.c_void_p)).decode(errors='replace') if errors else ''
@@ -103,5 +105,9 @@ def build(name, text, entry):
 
 march_head = shared + block(buffers, 'struct SSRPushConstants')
 build('hers', march_head + march, 'SSRCS')
+aside = once(march, r'(?<=startUV = )[^;]*', 'SSR_ProjectToScreen(rayStart) + 6e-8')
+aside = once(aside, r'(?<=lerp\()SSR_GetProjectedDepth\(rayStart\)(?=, end)', 'SSR_GetProjectedDepth(rayStart) * 1.0000001')
+build('hers_aside', march_head + aside, 'SSRCS')
+build('hers_strict', march_head + march, 'SSRCS', 1 << 2 | 1 << 13)
 build('hers_jitter', march_head + jittered, 'SSRCS')
 build('hers_blur', shared + 'SamplerState s_MaterialSampler : register(s0);\n' + block(buffers, 'struct SSRBlurConstants') + blur, 'SSRBlurCS')

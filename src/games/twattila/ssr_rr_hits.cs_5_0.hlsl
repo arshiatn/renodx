@@ -16,8 +16,8 @@
 //   blended, for the same reason. With g_keep_rays the texels it left to the rays too: nearest to one, the pixel is theirs.
 //   A texel's depth is that of the pixel it stands for (reflection_pixel.hlsli).
 // - Pixels the pass did not draw: 65504, or with g_keep_rays the ray-traced reflections' own distance, left as it is.
-// - SSR_NVIDIA (ssr_rr_hits_nvidia.cs, after ssr_nvidia.cs's march, which starts on the surface and has no depth fade): its
-//   length at a confidence from 1 % on, 65504 for the rest and for what the pass does not draw, each by the pixel's roughness
+// - SSR_NVIDIA (ssr_rr_hits_nvidia.cs, after ssr_nvidia.cs's march, whose length is from the surface and which has no depth fade):
+//   its length at a confidence from 1 % on, 65504 for the rest and for what the pass does not draw, each by the pixel's roughness
 //   guide (RrHitDistance); water by its own: the guide still holds the bed's here (the sun light draws', before the water; it
 //   is written again at this pass only for rays, rt_core.hpp Reflections). With g_keep_rays the water alone (what the rays left
 //   to it).

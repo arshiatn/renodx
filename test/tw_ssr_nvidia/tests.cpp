@@ -638,6 +638,32 @@ void TestMarch() {
       JudgeMarch(sums[half_size ? 1 : 0], false,
                  std::format("{} {}, roughness {:.1f}, {} size, 4 frames", jittered ? "P1j" : "P1", shot.name, shot.roughness, half_size ? "half" : "full"));
     }
+    if ((shot.kind == 3 || shot.name == "eye 1.5 m") && shot.roughness >= 0.4f) {
+      // Reports: what one float step of the ray's start on the screen alone moves, ours against ours; hers against hers with
+      // that and one of its depth, and against her march compiled without the optimizer.
+      const auto aside = Compute(Compile(MARCH, "cs_5_0", {{"const float2 start_uv = ScreenPlace(start);", "const float2 start_uv = ScreenPlace(start) + 6e-8f;"}}));
+      std::array<uint32_t, COUNTS> sum = {};
+      for (uint32_t frame = 0; frame < 4; ++frame) {
+        March(scene, ours.Get(), false, frame, our_light, length);
+        March(scene, aside.Get(), false, frame, her_light, length);
+        const auto counts = Compare(scene, our_light, her_light, false);
+        for (size_t index = 0; index < COUNTS; ++index) sum[index] += counts[index];
+      }
+      std::printf("REPORT P1 %s, roughness %.1f, ours against ours with the start one float step aside: another hit %.4f %% of the shown, confidence off %.4f %%\n",
+                  shot.name.c_str(), shot.roughness, 100. * sum[OTHER] / std::max(sum[SHOWN], 1u), 100. * sum[CONFIDENCE] / std::max(sum[SHOWN], 1u));
+      for (const char* arm : {"hers_aside", "hers_strict"}) {
+        const auto other = load((std::string(arm) + ".cso").c_str());
+        sum = {};
+        for (uint32_t frame = 0; frame < 4; ++frame) {
+          HerMarch(scene, hers.Get(), frame, her_light);
+          HerMarch(scene, other.Get(), frame, our_light);
+          const auto counts = Compare(scene, our_light, her_light, false);
+          for (size_t index = 0; index < COUNTS; ++index) sum[index] += counts[index];
+        }
+        std::printf("REPORT P1 %s, roughness %.1f, hers against %s: another hit %.4f %% of the shown, confidence off %.4f %%\n", shot.name.c_str(), shot.roughness,
+                    arm, 100. * sum[OTHER] / std::max(sum[SHOWN], 1u), 100. * sum[CONFIDENCE] / std::max(sum[SHOWN], 1u));
+      }
+    }
     if (shot.name == "eye 8 m" && shot.roughness == 0.1f) {
       March(scene, near_edge.Get(), false, 3, our_light, length);
       JudgeMarch(Compare(scene, our_light, her_light, false), true, "P1 the ray's depth at the cell's near edge");
