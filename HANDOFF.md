@@ -1797,6 +1797,7 @@
 - [x] 12-23 14:0x: R-2381: S0 proven (error of the darkest fifth halved, day and night); step V commit 1 done, two readers; commit 2 next Owner: coord.
 - [x] 12-23 14:0x: R-2381: S0 merges now, right after the moved surface test Owner: coord.
 - [x] 12-23 14:0x: R-2815: merged into join_1220 0b9246acf; R-2873: merged into join_1220 0b9246acf; open: a naval recording with a moving camera Owner: coord.
+- [x] 12-23 14:0x: R-2816: C1 coded on wh3_dof_1223b (68 of 70 rows; two cells = 6 pixels, 0.14 % off); reader, then the speed on the card, then ATN's word on the two slower cases Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
