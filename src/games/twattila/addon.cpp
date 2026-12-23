@@ -4752,6 +4752,18 @@ bool AttachAddon() {
   if (attached) return true;
   twattila::pass_timing::Install("attila");
   if constexpr (ATTILA64) {
+    // The game's exposure for a pass dump (RENODX_TW_PASS_DUMP): the draw that writes the white point (0x00016F65: the last one and
+    // its four limits) and the bloom's first (0xCB39FE73: its source), as they are bound.
+    if (twattila::pass_dump::internal::enabled.load()) {
+      static constexpr auto DUMP = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+        auto* native = twattila::anti_aliasing::internal::ImmediateContext(command.cmd_list);
+        twattila::pass_dump::Begin(native, (command.matched_shader_hash == 0x00016F65u) ? "game.points" : "game.bloom_source");
+        return {};
+      };
+      for (const uint32_t shader_hash : {0x00016F65u, 0xCB39FE73u}) {
+        renodx::utils::command_action::Register(DUMP, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+      }
+    }
     // A dump of every draw looks before the motion's own callback puts the game's bindings back.
     twattila::pass_dump::internal::restore_game_state = twattila::object_motion::internal::RestoreBindings;
     twattila::pass_dump::internal::game_shaders = [](reshade::api::command_list* cmd_list) {
