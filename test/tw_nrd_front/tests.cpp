@@ -600,11 +600,15 @@ int main(int argc, char** argv) {
       return !(std::abs(found[index] - expected) <= 2e-5f * expected);
     });
   };
+  // Coloured Shadows' filter, asked by PATH_TINT alone: never set here, so a front that takes this half of the light away is wrong.
+  std::vector<uint32_t> half_tint(WIDTH * HEIGHT, 0x80808080u);
+  const ComPtr<ID3D12Resource> tint_texture = filled(DXGI_FORMAT_R8G8B8A8_UNORM, half_tint.data(), 4);
   std::map<std::string, ID3D12Resource*> lane_inputs = {{"positions", positions_texture.Get()},
                                                         {"sun", sun_texture.Get()},
                                                         {"guide_normals", lane_normal_texture.Get()},
                                                         {"guide_roughness", lane_rough_texture.Get()},
                                                         {"sun_rays", lane_rays_texture.Get()},
+                                                        {"tint", tint_texture.Get()},
                                                         {"bounce", lane_light_texture.Get()},
                                                         {"hit_distance", lane_hit_texture.Get()},
                                                         {"ambient", lane_ambient_texture.Get()},

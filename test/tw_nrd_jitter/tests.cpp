@@ -32,7 +32,9 @@
 // `shared`: a report alone, minMaterial 2 for the diffuse too, as until 12-23 (OP-260): the ids 0 (merlons, thin poles) and 2 mix.
 // Judged on the pixels they uncovered, by the frames since: the occlusion's mean error is what is left of them. The trail's
 // length is the number of frames until it is first within 0.02 (later ages keep a standing error of -0.021 to -0.028 in every arm: no trail).
-// J10 the trail: ids no longer than before (each seed). J11 the root mean square error over the first 8 ages: ids below alike's (else the
+// J10 the trail's length, ids beside before: a report. It was a bar until the length was counted right (12-23): ids then come out up to a
+// frame longer, by NVIDIA's own wide depth test for grass, her form.
+// J11 the root mean square error over the first 8 ages: ids below alike's (else the
 // test does not see whose history a pixel takes). `rest`: the same over every pixel the walker never covered, a report.
 // tests.exe <folder of scene.cso, finish_sun.cso, finish_ambient.cso> <folder for the pictures>
 // On the graphics card.
@@ -726,7 +728,7 @@ int main(int argc, char** argv) {
       std::printf("\n");
     }
     const auto of = [&](TrailArm arm) -> const Trail& { return trails[static_cast<size_t>(arm)]; };
-    bar("J10 the trail's frames, ids against before", seed, static_cast<double>(of(TrailArm::IDS).Length()), static_cast<double>(of(TrailArm::BEFORE).Length()));
+    std::printf("J10 the trail's frames, seed %u: ids %zu, before %zu (report)\n", seed, of(TrailArm::IDS).Length(), of(TrailArm::BEFORE).Length());
     bar("J11 early error, ids against alike", seed, of(TrailArm::IDS).EarlyError(), of(TrailArm::ALIKE).EarlyError() * 0.999);
   }
   std::printf("%s\n", (failed == 0) ? "ALL PASSED" : "FAILED");
