@@ -173,10 +173,13 @@ class Picture {
   bool lamps_mapped = true;
   // What each lamp's light is multiplied by, and a test's own buffers by their shader names (they go before the picture's).
   std::array<float, 3> lamp_power = {1.f, 1.f, 1.f};
-  // The lamps' kind byte (dlaa_bridge.h RT_LIGHT_*) and their sphere's radius in metres (a real one's).
-  uint8_t lamp_kind = 0;
-  float lamp_radius = 0.f;
   std::map<std::string, Bound> added;
+
+  // The lamps as real torches, spheres of 1.5 m whose light comes from the point a path picked (rt_light_point.hlsli); or not.
+  void LightWithRealTorches(bool real) {
+    lamp_kind_ = real ? twattila::dlaa_bridge::RT_LIGHT_REAL : 0;
+    lamp_radius_ = real ? 1.5f : 0.f;
+  }
 
   Picture(Gpu* gpu, std::string repository, std::string include)
       : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {}
@@ -269,7 +272,7 @@ class Picture {
     for (size_t lamp = 0; lamp < lamp_power.size(); ++lamp) {
       for (float& channel : lights.light_colours[lamp]) channel *= lamp_power[lamp];
     }
-    lights.light_kinds.fill(lamp_kind);
+    lights.light_kinds.fill(lamp_kind_);
     lights.light_previous.fill(255);
     lights.light_previous[0] = 0;
     lights.light_previous[1] = 1;
@@ -279,7 +282,7 @@ class Picture {
     const auto list_lamps = [&](uint32_t half) {
       for (uint32_t lamp = 0; lamp < lights.light_count; ++lamp) {
         const Row4& colour = lights.light_colours[lamp];
-        listed_written_[half + lamp] = {.place = lights.lights[lamp], .colour = {colour[0], colour[1], colour[2]}, .kind = lamp_kind};
+        listed_written_[half + lamp] = {.place = lights.lights[lamp], .colour = {colour[0], colour[1], colour[2]}, .kind = lamp_kind_};
       }
     };
     list_lamps(LISTED_ROOM);
@@ -296,7 +299,7 @@ class Picture {
       maps_written_[LISTED_ROOM + lights.light_previous[lamp]] = lamp;
     }
     constexpr uint32_t LEAF_MICROMAPS = 128;  // rt_scene.hlsli
-    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT, 0, 0, std::bit_cast<uint32_t>(lamp_radius)};
+    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT, 0, 0, std::bit_cast<uint32_t>(lamp_radius_)};
     const auto texture = [](const ComPtr<ID3D12Resource>& resource) { return Bound{.resource = resource.Get(), .format = resource->GetDesc().Format}; };
     std::map<std::string, Bound> bound = {
         {"scene", {.resource = top_.Get()}},
@@ -576,6 +579,8 @@ class Picture {
   ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
+  uint8_t lamp_kind_ = 0;
+  float lamp_radius_ = 0.f;
   ComPtr<ID3D12Resource> offsets_buffer_, selection_, uv_pool_, alpha_, torch_list_, torch_maps_;
   ListedTorch* listed_written_ = nullptr;
   uint32_t* maps_written_ = nullptr;

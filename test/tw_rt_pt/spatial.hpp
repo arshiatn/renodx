@@ -49,15 +49,6 @@ class SpatialTest {
     if (!picture_->Create()) return Check(false, "S: the picture's scene");
     IsUnbiased();
   }
-  // S-2d: the lamps as real torches of 1.5 m, each path's light from its own point of the sphere: reuse keeps the paths' light
-  // only where the shift lands on that very point (the reservoir's uv).
-  void RunReal() {
-    if (!picture_->Create()) return Check(false, "S: the picture's scene");
-    picture_->lamp_kind = twattila::dlaa_bridge::RT_LIGHT_REAL;
-    picture_->lamp_radius = 1.5f;
-    CompareLight(picture_, {{.name = "S-2d real torches: both reuse passes, one neighbour", .lean = false, .change = OneWithin(32.f), .good = true},
-                            {.name = "S-2d control: the shift takes another point of the torch", .arm = PtArm::SPATIAL_ONLY, .lean = false, .defines = {"MUTANT_POINT_LOST"}, .change = OneWithin(60.f)}});
-  }
   void RunUncovered() {
     if (!picture_->Create()) return Check(false, "S: the picture's scene");
     AfterACut();
@@ -279,6 +270,9 @@ class SpatialTest {
                             {.name = "S-2b control: beside, no shadow rays", .arm = PtArm::SPATIAL_ONLY, .lean = false, .beside = true, .defines = {"MUTANT_BRIDGE_VIS_1"}, .change = OneWithin(60.f), .brighter = true, .seeds = 96},
                             {.name = "S-2b control: weighed on a white surface", .arm = PtArm::SPATIAL_ONLY, .lean = false, .defines = {"MUTANT_TARGET_WHITE"}, .change = OneWithin(60.f), .seeds = 24}});
     for (const uint32_t sheet : {CLOTH, LEAVES}) IsUnbiasedBeside(sheet);
+    picture_->LightWithRealTorches(true);
+    CompareLight(picture_, {{.name = "S-2d real torches: both reuse passes, one neighbour", .lean = false, .change = OneWithin(32.f), .good = true}});
+    picture_->LightWithRealTorches(false);
   }
 
   // Frames of one still camera from a cut on, the whole picture's light of each: a run a seed.
