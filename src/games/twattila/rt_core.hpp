@@ -1666,7 +1666,7 @@ static std::unordered_map<uint32_t, bool> skinned_code;
 // thread threw (Expeditions' first rays, 2026-11-15).
 static std::shared_mutex pixel_coverage_mutex;
 static std::unordered_map<uint64_t, PixelCoverage> pixel_coverage;
-// The samplers of each pixel shader of a host with a table of scene shaders (SamplersOf), as pixel_coverage: for MaskAddressModes.
+// The samplers of each pixel shader (SamplersOf), as pixel_coverage: for MaskAddressModes.
 static std::unordered_map<uint64_t, std::vector<std::array<uint8_t, 2>>> pixel_samplers;
 static bool clip_captures = false;  // the scene shaders stream out their SV_Position
 static bool world_captures = false;  // and some are placed (or SceneShader::cascade_world, or sun cards): those in world space (WORLD_BASE)
@@ -2406,7 +2406,7 @@ inline uint32_t MaskAddressModes(ID3D11DeviceContext* native, const SceneShader&
     if (const auto known = pixel_samplers.find(reinterpret_cast<uint64_t>(pixel_shader.Get())); known != pixel_samplers.end()) {
       const auto read = std::ranges::find(known->second, mask_slot, [](const auto& pair) -> UINT { return pair[0]; });
       if (read != known->second.end()) sampler_slot = (*read)[1];
-    } else if (host.scene_draw == nullptr && pixel_shader && !std::exchange(runtime.unknown_sampler_logged, true)) {
+    } else if (pixel_shader && !std::exchange(runtime.unknown_sampler_logged, true)) {
       renodx::utils::log::w(std::format("[Total War] Ray tracing: vs {:08X}: its pixel shader was made unseen, its mask's sampler taken from the texture's slot (said once).", shader.hash));
     }
   }
@@ -5723,8 +5723,8 @@ inline ComPtr<ID3D11ShaderResourceView> ResolvedBounce() {
   return runtime.bounce_resolved ? runtime.objects.resolved_bounce.srv : nullptr;
 }
 
-// A new pixel shader of a host with a table of scene shaders: which sampler it reads each texture with (MaskAddressModes; its code is
-// kept nowhere).
+// A new pixel shader: which sampler it reads each texture with (MaskAddressModes; its code is kept nowhere). Also of a host whose
+// draws are classified (Host::scene_draw): Shogun 2 and Divinity: Original Sin also list shaders with a mask and no mask_sampler.
 inline void OnInitPixelShader(reshade::api::device* device, reshade::api::pipeline_layout, uint32_t subobject_count, const reshade::api::pipeline_subobject* subobjects,
                               reshade::api::pipeline pipeline) {
   if (device->get_api() != reshade::api::device_api::d3d11) return;
@@ -7349,7 +7349,7 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
       host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });
   hit_textures::Install();
   if (internal::clip_captures) reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
-  if (host.scene_draw == nullptr) reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPixelShader);
+  reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPixelShader);
   reshade::register_event<reshade::addon_event::destroy_pipeline>(internal::OnDestroyPipeline);
   reshade::register_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateIndices);
   reshade::register_event<reshade::addon_event::update_buffer_region_command>(internal::OnUpdateIndicesCommand);
@@ -7382,7 +7382,7 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
 inline void UninstallScene() {
   hit_textures::Uninstall();
   if (internal::clip_captures) reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
-  if (internal::host.scene_draw == nullptr) reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPixelShader);
+  reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPixelShader);
   reshade::unregister_event<reshade::addon_event::destroy_pipeline>(internal::OnDestroyPipeline);
   reshade::unregister_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateIndices);
   reshade::unregister_event<reshade::addon_event::update_buffer_region_command>(internal::OnUpdateIndicesCommand);

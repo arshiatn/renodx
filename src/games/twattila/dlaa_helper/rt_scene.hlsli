@@ -136,6 +136,7 @@ static const uint RECORD_CHANNEL_SHIFT = 5u;    // two bits
 static const uint RECORD_KEPT_BELOW = 128u;     // kept at or below the cut-off, else at or above
 static const uint RECORD_ADDRESS_U_SHIFT = 8u;  // two bits each: MASK_WRAP to MASK_BORDER
 static const uint RECORD_ADDRESS_V_SHIFT = 10u;
+static const uint RECORD_SOLID_CUT_OUT = 8192u;  // a wall's, fence's or unit's: solid until its mask is on the card (AlphaPasses)
 static const uint MASK_WRAP = 0u;
 static const uint MASK_MIRROR = 1u;
 static const uint MASK_BORDER = 3u;
@@ -331,14 +332,15 @@ void SceneRayFlags() {
 
 // Whether a candidate (a leaf) is solid where the ray meets it: its material's own texture, channel and cut-off at level 0
 // [NV: falcor2 intersector.slang:65-78; RTXPT OmmBuildQueue.cpp:79-84], the mip the micromaps are baked from [NV: OMM SDK
-// integration_guide.md:343-352] (rt_d3d12.hpp BakeCutoff: the bake's same rule); level 0 is the finest mip that is there. Without its
-// mask nothing is met yet. Smoke never is solid (its UVs are no mask's: SmokeTransmittance reads them).
+// integration_guide.md:343-352] (rt_d3d12.hpp BakeCutoff: the bake's same rule); level 0 is the finest mip that is there. Smoke never is solid (its UVs are no mask's: SmokeTransmittance reads them).
 bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const uint4 record = records[record_index];
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
   if (((record.z >> 16) & RECORD_MASKED) == 0u) return true;
   const HitTextureEntry mask = hit_texture_table[record.z & 0xFFFFu];
-  if (mask.mips == 0u) return false;
+  // Its texture is not on the card yet: a surface without a test [NV: RTXPT 303b408 MaterialsBaker.cpp:1012-1013]. Leaves and grass stay
+  // out until then [OURS OP-289: their cards are mostly holes, a wood would go black for some frames].
+  if (mask.mips == 0u) return ((record.z >> 16) & RECORD_SOLID_CUT_OUT) != 0u;
   const uint first = record.x + primitive * 3u;
   float2 uv = UnpackUv(uv_pool[first]) * (1.f - barycentrics.x - barycentrics.y)
               + UnpackUv(uv_pool[first + 1u]) * barycentrics.x + UnpackUv(uv_pool[first + 2u]) * barycentrics.y;

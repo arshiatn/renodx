@@ -111,6 +111,7 @@ using Microsoft::WRL::ComPtr;
 constexpr uint32_t MAX_FRAMES = 1600;
 constexpr uint32_t MAX_TEXTURES = 300;
 constexpr uint32_t FAULT_NO_WAIT = 100;
+constexpr uint32_t FAULT_UNWAITED_SET = 102;  // a new set's first list goes over one the helper has not read
 constexpr uint32_t FAULT_ANY_ORDER = 101;  // both sides without the lists' requests: any request takes what is there, a list goes over an unread one
 
 [[noreturn]] void End(const char* what, HRESULT result = S_OK) {
@@ -334,6 +335,7 @@ class Helper {
       }
       if (shared_->generation != generation_ && shared_->fence != 0) {
         Check(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(shared_->fence)), IID_PPV_ARGS(fence_.ReleaseAndGetAddressOf())), "shared fence");
+        fences_.push_back(fence_);
       }
       generation_ = shared_->generation;
       if (shared_->color == 0) {
@@ -710,6 +712,7 @@ class Helper {
   ComPtr<ID3D12InfoQueue> messages_;
   ComPtr<ID3D12CommandQueue> queue_;
   ComPtr<ID3D12Fence> fence_;
+  std::vector<ComPtr<ID3D12Fence>> fences_;  // each set's, held to the end: the queue may still wait for the last ones
   ComPtr<ID3D12Fence> own_;
   ComPtr<ID3D12Fence> hold_;
   uint64_t value_ = 0;
@@ -749,6 +752,10 @@ struct Game {
   double write_ms_most = 0;
   uint32_t writes = 0;
   bool flat = false;
+  uint32_t frames_a_set = 0;  // a new set of the bridge's (another size, another fence) after so many; 0: none
+  uint32_t sets = 0;
+  uint32_t unread_at_set = 0;  // the last list not looked at when the new set's first request was filled
+  uint32_t written_over = 0;   // ... and another one in its place
   int failed = 0;
 
   Game() {
@@ -814,6 +821,12 @@ struct Game {
     LARGE_INTEGER before;
     LARGE_INTEGER after;
     QueryPerformanceFrequency(&frequency);
+    const bool new_set = frames_a_set != 0 && command == TRACE && writes % frames_a_set == frames_a_set - 1;
+    if (new_set) {
+      ++sets;
+      if (!bridge_api::Prepare(device.Get(), (sets % 2 != 0) ? 128 : 64, 64)) End("a new set");
+      frames.clear();  // the last fence's values
+    }
     QueryPerformanceCounter(&before);
     writer.Write(context.Get());
     QueryPerformanceCounter(&after);
@@ -824,7 +837,12 @@ struct Game {
     bridge_api::internal::Request(context.Get(), bridge_api::TRACE_SCENE, [&](bridge_api::Shared* shared) {
       shared->fg_request = 0;
       shared->rt_request = 1;
+      const uint32_t last_list = (new_set && writer.block_ != nullptr) ? writer.block_->to_helper.serial : 0;
       writer.Fill();
+      if (last_list != 0 && std::atomic_ref(writer.block_->to_addon.looked).load() != last_list) {
+        ++unread_at_set;
+        written_over += (writer.block_->to_helper.serial != last_list) ? 1u : 0u;
+      }
       test->command = command;
       test->no_result = no_result ? 1u : 0u;
       test->decoded = (writer.Route() == hit::ROUTE_DECODED) ? 1u : 0u;
@@ -858,8 +876,9 @@ struct Game {
   }
 };
 
-constexpr std::array<std::pair<const char*, uint32_t>, 13> FAULTS = {{{"nowait", FAULT_NO_WAIT},
+constexpr std::array<std::pair<const char*, uint32_t>, 14> FAULTS = {{{"nowait", FAULT_NO_WAIT},
                                                                      {"order", FAULT_ANY_ORDER},
+                                                                     {"set", FAULT_UNWAITED_SET},
                                                                      {"freed", static_cast<uint32_t>(Fault::FREED_AT_ONCE)},
                                                                      {"descriptor", static_cast<uint32_t>(Fault::DESCRIPTOR_AT_ONCE)},
                                                                      {"index", static_cast<uint32_t>(Fault::INDEX_BEFORE_COPY)},
@@ -988,7 +1007,9 @@ void Bytes(Game* game, std::string_view cell) {
   auto* test = game->test;
   test->budget = 2ull << 30;
   const bool decoded = cell == "bytes_b";
-  test->worker = (cell == "bytes_worker" ? 1u : 0u);
+  const bool new_sets = cell == "bytes_new_set";
+  test->worker = (new_sets || cell == "bytes_worker") ? 1u : 0u;
+  game->frames_a_set = new_sets ? 25 : 0;
   if (decoded) game->writer.test_refused_route_ = hit::ROUTE_BYTES;
   std::vector<GameTexture> textures;
   uint32_t number = 0;
@@ -1035,6 +1056,11 @@ void Bytes(Game* game, std::string_view cell) {
   game->Bar("bytes", test->wrong_bytes == 0);
   game->Bar("every mip there", test->compared_mips == mips);
   game->Bar("the route", game->writer.Route() == (decoded ? hit::ROUTE_DECODED : hit::ROUTE_BYTES));
+  if (new_sets) {
+    std::printf("  %u new sets, %u of them with a list the helper had not read: %u written over\n", game->sets, game->unread_at_set, game->written_over);
+    game->Bar("new sets with an unread list", game->unread_at_set >= 3);
+    game->Bar("no unread list written over", game->written_over == 0);
+  }
 }
 
 // The frames' pace (Sleep's steps are up to 15.6 ms).
@@ -2354,8 +2380,8 @@ int main(int count, char** arguments) {
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
-    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "parts_lost", "policy", "relate_lost", "channels", "channels_a", "keep", "route_off", "masks", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
-                             "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias", "bytes_worker:order"}) {
+    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "channels", "channels_a", "keep", "route_off", "masks", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
+                             "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias", "bytes_worker:order", "bytes_new_set:set"}) {
       std::puts(cell);
     }
     return 0;
@@ -2373,6 +2399,7 @@ int main(int count, char** arguments) {
     game->test->fault = known->second;
     game->writer.test_no_wait_ = known->second == FAULT_NO_WAIT;
     game->writer.test_any_order_ = known->second == FAULT_ANY_ORDER;
+    game->writer.test_unwaited_set_ = known->second == FAULT_UNWAITED_SET;
   }
   if (cell == "short") {
     game->test->fault = static_cast<uint32_t>(Fault::NO_MEMORY_AT_FIRST);

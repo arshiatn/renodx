@@ -10215,6 +10215,7 @@ class RtScene12 {
   static_assert(TRACE_GRASS_BLOCKER_FIRST == dlaa_bridge::RT_ONE_AT_A_PLACE);
   static constexpr uint32_t RECORD_GRASS = 8;
   static constexpr uint32_t RECORD_LEAF = 16;
+  static constexpr uint32_t RECORD_SOLID_CUT_OUT = 8192;  // above the mask's bits (RECORD_MASK_BITS)
   // TLAS instance masks (rt_scene.hlsli; rt_place.cs_6_5.hlsl for the placed meshes): the smoke in an instance of its
   // own (the frame's last dynamic captures, a BLAS apart), which only the rays toward the sun meet; the leaves' meshes
   // their own group (Light Through Leaves counts them apart); everything else solid.
@@ -10852,6 +10853,14 @@ class RtScene12 {
 #endif
     if (hit_textures_.Open(device_.Get(), memory_adapter_.Get(), game_process_, descriptors_.Get(), HIT_TEXTURES_FIRST)) {
       hit_textures_.Record(list, own_value_ + 1, own_fence_->GetCompletedValue(), request);
+      // Not while masks load (they wait for each other's room then): only what stays short is told, once until all have room again.
+      const uint32_t short_masks = hit_textures_.ShortOpacitySources();
+      short_masks_lists_ = (short_masks != 0) ? std::min(short_masks_lists_ + 1, SHORT_MASKS_LISTS + 1) : 0;
+      if (short_masks_lists_ == SHORT_MASKS_LISTS) {
+        slow_report_ += std::format("{}[TW ray tracing] Video memory is short: {} opacity masks stay below their finest mip ({} MB held of {} MB): their edges are "
+                                    "coarser and their meshes have no opacity micromaps.",
+                                    slow_report_.empty() ? "" : "\n", short_masks, hit_textures_.HeldBytes() >> 20, hit_textures_.BudgetBytes() >> 20);
+      }
     }
   }
   // A record's third word (rt_scene.hlsli RECORD_*): the mask's id, the record's flags, how the mask is read
@@ -10861,6 +10870,7 @@ class RtScene12 {
   static constexpr uint32_t RECORD_MASK_BITS = 0x7F;
   static_assert((RECORD_MASK_BITS << 16) == dlaa_bridge::RT_MASK_REWRITTEN - (1u << dlaa_bridge::RT_MASK_CHANNEL_SHIFT), "the bits below the bakes' own");
   static_assert((RECORD_LEAF << 16) == 1u << (RECORD_MASK_SHIFT - 1), "the leaves' flag is the last one below the mask's bits");
+  static_assert((RECORD_SOLID_CUT_OUT << 16) > (RECORD_MASK_BITS << RECORD_MASK_SHIFT));
   static constexpr uint32_t RecordWord(uint32_t mask, uint32_t record_flags) {
     return (mask & dlaa_bridge::RT_MASK_ID) | (record_flags << 16) | (((mask >> 16) & RECORD_MASK_BITS) << RECORD_MASK_SHIFT);
   }
@@ -19406,7 +19416,8 @@ class RtScene12 {
     return (masked ? RECORD_MASKED : 0u) | ((version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0) ? RECORD_THIN : 0u)
            | ((masked && (capture.flags & dlaa_bridge::RT_SMOKE) != 0) ? RECORD_SMOKE : 0u)
            | ((masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT)) != 0) ? RECORD_GRASS : 0u)
-           | ((masked && (capture.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SOLID_CUT_OUT)) == 0) ? RECORD_LEAF : 0u);
+           | ((masked && (capture.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SOLID_CUT_OUT)) == 0) ? RECORD_LEAF : 0u)
+           | ((masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SOLID_CUT_OUT)) == dlaa_bridge::RT_SOLID_CUT_OUT) ? RECORD_SOLID_CUT_OUT : 0u);
   }
 
   // A static mesh's instances' group: grass, leaves (alpha-tested), solid cut-outs (a fence, a thatched wall), or solid.
@@ -22676,6 +22687,8 @@ class RtScene12 {
   // The game's textures the hits read: the add-on's pages, found by its process.
   uint32_t game_process_ = 0;
   HitTextures hit_textures_;
+  static constexpr uint32_t SHORT_MASKS_LISTS = 600;  // lists in a row with a mask that has no room (some seconds)
+  uint32_t short_masks_lists_ = 0;
   ComPtr<ID3D12PipelineState> omm_mask_pipeline_;  // rt_omm_mask
   uint32_t vertex_peak_ = 0;
   uint32_t dynamic_triangles_peak_ = 0;

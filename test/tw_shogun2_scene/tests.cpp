@@ -13,6 +13,8 @@
 //    placed; the capture puts every corner where the game's TEXCOORD0 does (1e-5 of the terms' sum) with the game's UV (as halves), an
 //    instance's rows put its corner there too (1e-5), and the rows left out are those whose origin is in the view by the CPU, some and not
 //    all of them; none without a view.
+//    The masks' samplers (TestMaskSamplers): the leaves' and the campaign trees' shadow pixel shaders read their mask with another sampler's
+//    number than the texture's; its address modes are the ones taken. CONTROL: the sampler with the texture's number has others.
 // 3. The traced sun for every reader of the game's shadow mask (TestSunMask): OnSunDraw and its finalize callback with made traced
 //    values, 3840 x 2160 with 2560 x 1440 rendered: the mask then holds what the sun light draw itself takes (shaders/rt_sun.hlsli
 //    RtSunVisibility: the traced sun, or with Rays Replace Shadow Maps off or on the campaign map, 0xC3E0E939, the darker of the two) at every render pixel, nothing
@@ -533,6 +535,37 @@ void TestSunMask() {
   context->ClearState();
 }
 
+void TestMaskSamplers() {
+  struct Case {
+    const char* name;
+    const char* pixel_shader;
+    UINT texture;
+    UINT sampler;
+  };
+  const auto sampler_of = [](D3D11_TEXTURE_ADDRESS_MODE mode) {
+    const D3D11_SAMPLER_DESC desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = mode, .AddressV = mode, .AddressW = mode, .MaxLOD = D3D11_FLOAT32_MAX};
+    ComPtr<ID3D11SamplerState> sampler;
+    device->CreateSamplerState(&desc, sampler.GetAddressOf());
+    return sampler;
+  };
+  const auto modes_of = [](D3D11_TEXTURE_ADDRESS_MODE mode) { return twattila::rt_material::MaterialAddress(mode) | (twattila::rt_material::MaterialAddress(mode) << 2); };
+  const auto wrap = sampler_of(D3D11_TEXTURE_ADDRESS_WRAP);
+  const auto clamp = sampler_of(D3D11_TEXTURE_ADDRESS_CLAMP);
+  for (const Case& mask : {Case{"leaves in a shadow map", "A97EF2E0", 1, 0}, Case{"campaign trees in a shadow map", "C50046F7", 0, 1}}) {
+    const auto code = GameCode(mask.pixel_shader, "ps");
+    ComPtr<ID3D11PixelShader> pixel_shader;
+    device->CreatePixelShader(code.data(), code.size(), nullptr, pixel_shader.GetAddressOf());
+    InitPipeline(code, reshade::api::pipeline_subobject_type::pixel_shader, pixel_shader.Get());
+    context->PSSetShader(pixel_shader.Get(), nullptr, 0);
+    context->PSSetSamplers(mask.texture, 1, clamp.GetAddressOf());
+    context->PSSetSamplers(mask.sampler, 1, wrap.GetAddressOf());
+    const uint32_t modes = core::MaskAddressModes(context.Get(), {}, mask.texture);
+    Check(modes == modes_of(D3D11_TEXTURE_ADDRESS_WRAP) && modes != modes_of(D3D11_TEXTURE_ADDRESS_CLAMP), "scene: %s (0x%s): t%u read with s%u, address modes %u (s%u's %u, CONTROL s%u's %u)",
+          mask.name, mask.pixel_shader, mask.texture, mask.sampler, modes, mask.sampler, modes_of(D3D11_TEXTURE_ADDRESS_WRAP), mask.texture, modes_of(D3D11_TEXTURE_ADDRESS_CLAMP));
+  }
+  context->ClearState();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -556,6 +589,7 @@ int main(int argc, char** argv) {
   TestMotion();
   TestScene();
   TestCampaignTree();
+  TestMaskSamplers();
   TestSunMask();
   if (ComPtr<ID3D11InfoQueue> messages; SUCCEEDED(device.As(&messages))) {
     size_t bad = 0;

@@ -19,7 +19,8 @@
 //           on more than 2 % of its rays.
 // Cells: gpu, cpu (the baker), moving (the cards captured every frame: no micromaps, their cut-offs by the units' way), still (gpu,
 // nothing captured after the first request: a view without soldiers), ramp, rewrite (both gpu), hundred (gpu, no bar: the frames until the helper
-// has 100 new masks whole). A second argument `fault`: the cell's planted fault, which must fail.
+// has 100 new masks whole), late (gpu; the textures come LATE_AT frames after the captures: until then the walls among the cards are solid
+// [NV: RTXPT MaterialsBaker.cpp:1012-1013], the leaves not there; fault: the walls' flag left out). A second argument `fault`: the cell's planted fault, which must fail.
 #include "../no_dialogs.hpp"
 
 #include <d3d11_4.h>
@@ -64,6 +65,7 @@ constexpr uint32_t QUADS = 32;
 constexpr uint32_t CARD_VERTICES = QUADS * QUADS * 6;
 constexpr uint32_t FRAMES = 240;
 constexpr uint32_t BAKES_FROM = 60;  // Opacity Micromaps off until then: the rays' own tests alone make the picture
+constexpr uint32_t LATE_AT = 15;
 constexpr uint32_t WRITTEN_AT = 130;  // cell rewrite: the third mask, and its card's next capture
 constexpr uint32_t CAPTURED_AGAIN_AT = 135;
 constexpr uint32_t REWRITE_FRAMES = 420;
@@ -286,11 +288,13 @@ int main(int argc, char** arguments) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string_view cell = (argc > 1 ? arguments[1] : "");
   const bool fault = argc > 2 && std::string_view(arguments[2]) == "fault";
-  constexpr std::array<std::string_view, 7> CELLS = {"gpu", "cpu", "moving", "still", "ramp", "rewrite", "hundred"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end()) End("mask_rays.exe gpu | cpu | moving | still | ramp | rewrite | hundred [fault]");
+  constexpr std::array<std::string_view, 8> CELLS = {"gpu", "cpu", "moving", "still", "ramp", "rewrite", "hundred", "late"};
+  if (std::ranges::find(CELLS, cell) == CELLS.end()) End("mask_rays.exe gpu | cpu | moving | still | ramp | rewrite | hundred | late [fault]");
   const bool moving = cell == "moving";
   const bool ramp = cell == "ramp";
   const bool rewrite = cell == "rewrite";
+  const bool late = cell == "late";
+  const auto wall = [](uint32_t card) { return card % 2 == 0; };  // cell late
   const uint32_t frames = rewrite ? REWRITE_FRAMES : FRAMES;
   std::array<Mask, CARDS> cards = ramp ? RAMP : MASKS;
   ComPtr<IDXGIFactory6> factory;
@@ -377,7 +381,7 @@ int main(int argc, char** arguments) {
   for (uint32_t card = 0; card < CARDS; ++card) {
     const Mask& mask = cards[card];
     captures[card] = {.key = 100 + card, .first_vertex = card * CARD_VERTICES, .vertex_count = CARD_VERTICES,
-                      .flags = bridge_api::RT_FOLIAGE | (moving ? bridge_api::RT_DYNAMIC : 0u)};
+                      .flags = bridge_api::RT_FOLIAGE | (moving ? bridge_api::RT_DYNAMIC : 0u) | ((late && !fault && wall(card)) ? bridge_api::RT_SOLID_CUT_OUT : 0u)};
     uint32_t vertex = card * CARD_VERTICES;
     for (uint32_t quad = 0; quad < QUADS * QUADS; ++quad) {
       for (const auto& [corner_x, corner_y] : {std::pair{0u, 0u}, {1u, 0u}, {1u, 1u}, {0u, 0u}, {1u, 1u}, {0u, 1u}}) {
@@ -465,7 +469,9 @@ int main(int argc, char** arguments) {
       }
       cutoffs[card] = mask.cutoff;
     }
-    writer.Write(context.Get());
+    if (!late || frame >= LATE_AT) {
+      writer.Write(context.Get());
+    }
     const bool again = rewrite && frame == CAPTURED_AGAIN_AT;
     const size_t first_capture = again ? REWRITTEN : ((moving || !sent) ? 0 : (cell == "still" ? captures.size() : CARDS));
     const size_t capture_count = again ? 1 : captures.size() - first_capture;
@@ -526,6 +532,15 @@ int main(int argc, char** arguments) {
     std::printf("  100 new masks of 1024 x 1024 with mips, asked from frame %u on: all known to the helper at frame %llu, whole at frame %llu (%llu textures, %.1f MB)\n", BAKES_FROM, (*all)[0],
                 (*whole)[0], held_at.back()[1], static_cast<double>(held_at.back()[2]) / 1048576.);
     bar("the hundred came", held_at.back()[1] >= CARDS - 1 + more.size());
+  }
+  if (late) {
+    const auto shown = std::ranges::upper_bound(since, LATE_AT - 1) - since.begin();
+    if (shown == 0) End("no picture before the textures came");
+    for (uint32_t card = 0; card < CARDS; ++card) {
+      const Judged judged = Judge(cards[card], made[card].held[cards[card].channel], card, pictures[static_cast<size_t>(shown) - 1]);
+      std::printf("  before its texture came: %s %-32s %u of %u rays lit\n", wall(card) ? "wall" : "leaf", cards[card].name, judged.lit, judged.rays);
+      bar(wall(card) ? "a wall is solid" : "a leaf is not there", judged.lit == (wall(card) ? 0u : judged.rays));
+    }
   }
   uint32_t baked = 0;
   uint32_t not_baked = 0;

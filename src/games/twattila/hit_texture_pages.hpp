@@ -236,7 +236,8 @@ class PageWriter {
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     context->GetDevice(device.GetAddressOf());
     if (device != device_) {
-      ResetUnlocked();
+      // Not for the first one: this frame's draws came before this call, and their meshes have the ids they were given.
+      if (device_) ResetUnlocked();
       device_ = device;
     }
     if (block_ == nullptr && !OpenBlock()) return;
@@ -291,9 +292,22 @@ class PageWriter {
       // The helper's worker may still come to the last list: this one waits for the next frame's request. The last one's request done on
       // the GPU without a look at it: it had no trace.
       const bool looked_at = std::atomic_ref(block_->to_addon.looked).load(std::memory_order_acquire) == serial_;
-      if (!looked_at && out_fence_ && out_fence_ == dlaa_bridge::bridge.fence && out_fence_->GetCompletedValue() <= out_value_) {
-        held_back_ = true;
-        return;
+      bool new_set = !looked_at && out_fence_ && out_fence_ != dlaa_bridge::bridge.fence;
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+      new_set = new_set && !test_unwaited_set_;
+#endif
+      if (new_set) {
+        // The helper's worker is done with the last set's requests before it answers the first of this one: this one's answer is the one
+        // to wait for. A set's values start again: none of this one's names the list that is still there, whose pages were written over.
+        out_fence_ = dlaa_bridge::bridge.fence;
+        out_value_ = dlaa_bridge::bridge.value;
+        std::atomic_ref(block_->to_helper.value).store(0, std::memory_order_release);
+      }
+      if (!looked_at && out_fence_ && out_fence_ == dlaa_bridge::bridge.fence) {
+        if (out_fence_->GetCompletedValue() <= out_value_) {
+          held_back_ = true;
+          return;
+        }
       }
     }
     ReadAnswer();
@@ -354,6 +368,7 @@ class PageWriter {
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
   bool test_no_wait_ = false;  // the pages written without BeforeSharedWrites
   bool test_any_order_ = false;  // a list written while the last one may not be read yet
+  bool test_unwaited_set_ = false;  // the same, only with a new set's first request
   uint32_t test_refused_route_ = ROUTE_NONE;
   uint32_t test_wrong_probe_ = PAGE_KINDS;  // route (b)'s probe of this kind goes with one wrong byte
   std::function<bool()> test_late_;  // whether a hash is not there yet: the test's word in place of the card's
@@ -560,7 +575,7 @@ class PageWriter {
     probing_ = false;
     ClosePages();
     ReleaseAllUnlocked();
-    renodx::utils::log::w(std::format("[Total War] Hit materials: off on this PC, {}: leaves, fences and other cut-outs cast no traced shadow.", reason));
+    renodx::utils::log::w(std::format("[Total War] Hit materials: off on this PC, {}: leaves and grass cards cast no traced shadow, fences and other cut-outs a solid one.", reason));
   }
   void NextRoute(const std::string& reason) {
     pages_made_ = false;
