@@ -10,10 +10,10 @@
 // T4 A camera jump is in that frame's trace word at both places a trace starts (the ambient occlusion pass, the sun draw),
 //    once; none in steady frames; with the mode and the torch light off the camera is noted there too (SHaRC's cache starts again).
 // T5 What the page's line reads: getting ready, running, path tracing without it, not asked; and the log's one line once its
-//    time to get ready is over.
+//    time to get ready is over. SHaRC's cache asked where something reads it: not by ReSTIR PT without the reflections.
 // T6 Every move between the Global Illumination slider's places, after every ambient occlusion method: the place asked for,
 //    path-traced AO with ReSTIR PT, its key 0 elsewhere; another AO method falls back to ReSTIR GI; a game without the place.
-// T7 The page in the mode: the rows it takes over greyed, those it never reads hidden, its own two shown; at ReSTIR GI, and in
+// T7 The page in the mode: the rows it takes over greyed, those it never reads hidden, its own three shown; at ReSTIR GI, and in
 //    ReSTIR PT without Ray Reconstruction or with a helper that has none, as without the place.
 // T8 ReSTIR GI's reuse check (Balanced ReSTIR Light): each of its three values in the bounce's own word; the RT/PT button
 //    takes Ray Traced, the other two buttons the row's Basic.
@@ -308,6 +308,8 @@ static bool Rows(Scene* /*scene*/) {
     sliders.path_torch_light = on(9);
     sliders.light_bounce = 2.f;
     sliders.path_ambient = 1.f;
+    sliders.path_bounces = 1.f + on(6);
+    sliders.unified_bounces = 1.f + static_cast<float>((set >> 2) % 3);
     sliders.unified_quality = static_cast<float>(set % 3);
     sliders.unified_range = static_cast<float>(set % 4);
     const auto map = [&] { return core::SettingsOf(sliders, aa_sliders, 1.f); };
@@ -334,6 +336,7 @@ static bool Rows(Scene* /*scene*/) {
     want.unified = true;
     want.unified_quality = std::array{1u, 0u, 2u}[set % 3];
     want.unified_range = set % 4;
+    want.path_bounces = 1u + ((set >> 2) % 3u);
     want.torch_di = true;
     want.local_lights = true;  // also where Shadows is not Ray-Traced
     want.lights_in_bounce = false;
@@ -469,10 +472,22 @@ static bool State(Scene* scene) {
   BounceFrame(scene, {.stands = false});
   BounceFrame(scene, {});
   EXPECT(core::UnifiedStateNow() == GETTING_READY);
+  scene->settings.sharc = true;
+  const auto cache_asked = [&] {
+    const Bounced frame = BounceFrame(scene, {});
+    return frame.bounce.has_value() && (frame.bounce->paths & bridge_api::RT_PATH_SHARC) != 0u;
+  };
+  EXPECT(cache_asked());
   paths_run.store(true);
   BounceFrame(scene, {});  // its bounce runs ReSTIR PT, which the next frame reads
   BounceFrame(scene, {});
   EXPECT(core::UnifiedStateNow() == RUNS);
+  const bool for_nobody = cache_asked();
+  scene->settings.reflections = true;
+  const bool for_reflections = cache_asked();
+  scene->settings.reflections = false;
+  scene->settings.sharc = false;
+  EXPECT(!for_nobody && for_reflections);
   paths_run.store(false);
   BounceFrame(scene, {});
   BounceFrame(scene, {});
@@ -598,8 +613,9 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.rays.bounce_history = 2.f;
   constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight",
                                  "RayTracedTorchDi", "RayTracedPathKeptCube", "RayTracedLightImportance", "RayTracedLightSteady"};
-  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "RayTracedPathSkyApart"};
-  constexpr std::array OWN = {"PathTracedUnifiedQuality", "PathTracedUnifiedRange"};
+  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "RayTracedPathSkyApart",
+                                 "PathTracingBounces"};
+  constexpr std::array OWN = {"PathTracedUnifiedQuality", "PathTracedUnifiedBounces", "PathTracedUnifiedRange"};
   const auto row = [&](const char* key) -> const renodx::utils::settings::Setting& {
     const auto found = std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key);
     if (found == rows.settings.end()) {
@@ -620,7 +636,7 @@ static bool PageInTheMode(Scene* /*scene*/) {
   page::ChooseGi(rows.bindings, page::GI_UNIFIED);
   EXPECT(std::ranges::none_of(GREYED, enabled));
   EXPECT(std::ranges::none_of(HIDDEN, shown));
-  EXPECT(std::ranges::all_of(OWN, shown) && shown("PathTracingBounces") && enabled("PathTracingBounces"));
+  EXPECT(std::ranges::all_of(OWN, shown) && std::ranges::all_of(OWN, enabled));
   EXPECT(!shown("PathTracedUnified"));
   // Short Ray Light Fix does not run in the mode: a saved one greys Shader Execution Reordering at ReSTIR GI alone.
   rows.rays.path_short_range = 1.f;

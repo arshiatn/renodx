@@ -96,13 +96,14 @@ static const uint PT_SUN_LIGHT = PT_POINT_LIGHTS;
 // sky or sun sample's vertex stands.
 #define RAB_DISTANT_LIGHT_DISTANCE 1.0e7f
 // The module's maxBounceDepth by the unit rule ([OURS] 25): the lab kernel's; the host's is rt_pt_host.hpp's, the same. The
-// depth convention, stated here only: for PATH_BOUNCES b (the player's Bounces; PROBE_REFERENCE_BOUNCES 6 for the
+// depth convention, stated here only: for PATH_BOUNCES b (the player's Bounces - 1; PROBE_REFERENCE_BOUNCES 6 for the
 // reference kinds) a path from the primary surface (RTXDI depth 1) meets b + 1 surfaces past it (depths 2 .. b + 2,
 // PathRadiance's vertices 0 .. b), each with its NEE (the last one's light vertex at path length b + 3 =
 // maxBounceDepth), then one ray more (depth b + 3): its miss brings the sky, its hit nothing (NVIDIA's context takes no
 // light vertex past maxBounceDepth). The furnace counts those b + 1 surfaces: K1's N = b + 1 (k1h: b 3, N 4; k1h7: 6, 7).
 // RTXPT's count for the same paths (PathTracer.hlsli:36-41: a path stops once its diffuse bounces pass
-// DiffuseBounceCount) is DiffuseBounceCount = b + 1 (its default 2 = our Bounces 1, SampleUI.h:226).
+// DiffuseBounceCount) is DiffuseBounceCount = b + 1. The player's row is one more than b (rt_pt_host.hpp SetPtQuality), so
+// its Bounces n is RTXPT's DiffuseBounceCount n (default 2, SampleUI.h:226); Ultra adds one.
 // MUTANT_BRIDGE_DEPTH_M1 (K-U9-0's control, tests only): the mapping one short (k1h then reads E a (1 - a^3) / (1 - a)
 // = 0.875 at a = 0.5 instead of N = 4's 0.9375).
 #if defined(MUTANT_BRIDGE_DEPTH_M1)
