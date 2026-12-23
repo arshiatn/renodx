@@ -309,7 +309,6 @@ renodx::utils::settings::Setting engine_values_status;
 struct RaySliders {
   float sun_shadows = 0.f;
   float sun_softness = twattila::graphics_page::SUN_SOFTNESS_DEFAULT;
-  float leaf_light = 0.f;
   float coloured_shadows = 0.f;
   float sprite_shadows = 1.f;
   float far_tree_shadows = 1.f;
@@ -385,8 +384,7 @@ twattila::rt_scene::Settings RaySettings() {
   twattila::rt_scene::Settings rays;
   rays.sun_shadows = on(rows.sun_shadows);
   rays.sun_softness = std::clamp(rows.sun_softness, 0.f, 3.f);
-  rays.leaf_light = on(rows.leaf_light);
-  rays.coloured_shadows = rays.leaf_light && on(rows.coloured_shadows);
+  rays.coloured_shadows = on(rows.coloured_shadows);
   rays.sprite_shadows = on(rows.sprite_shadows);
   rays.far_tree_shadows = on(rows.far_tree_shadows);
   rays.casters_out_of_view = rays.sun_shadows && on(rows.units_out_of_view);
@@ -669,7 +667,6 @@ const Values RAYS_OWN_KEYS = {
 };
 const Values RAYS_RESET = {
     {"RayTracedShadowSoftness", twattila::graphics_page::SUN_SOFTNESS_DEFAULT},
-    {"RayTracedLeafLight", 0.f},
     {"RayTracedColouredShadows", 0.f},
     {"RayTracedSpriteShadows", 1.f},
     {"RayTracedFarTreeShadows", 1.f},
@@ -2238,11 +2235,8 @@ void BuildRuntimeData() {
                  "Ray-traced shadow softness", 0.f, 3.f, "%.2f",
                  "The sun's radius in degrees (half its width): shadows softer away from what casts them. 0: sharp; 0.27: the real sun.",
                  sun),
-      ray_toggle("RayTracedLeafLight", &rt_sliders.leaf_light, "Light through leaves",
-                 "Leaves let some sunlight through ray-traced shadows (where they reach past the game's).", sun),
       ray_choice("RayTracedColouredShadows", &rt_sliders.coloured_shadows, 0.f, "Coloured shadows (Experimental)", off_on,
-                 "Sunlight through sails, banners and cloth takes their colour where you can see them.",
-                 [] { return rt_sliders.sun_shadows != 0.f && rt_sliders.leaf_light != 0.f; }),
+                 "Some sunlight passes through sails, banners and cloth, in their colour where you can see them.", sun),
       ray_choice("RayTracedSpriteShadows", &rt_sliders.sprite_shadows, 1.f, "Sprite soldier shadows (Experimental)", off_on,
                  "The flat far soldiers' ray-traced shadows keep their shape as the camera turns.", sun),
       ray_choice("RayTracedFarTreeShadows", &rt_sliders.far_tree_shadows, 1.f, "Far tree shadows (Experimental)", off_on,

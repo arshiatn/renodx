@@ -2643,8 +2643,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .light_glow_label = "Torch and Fire Light in Fog (Experimental)",
     .light_glow_tooltip = "Torches and fires light the fog around them, with their shafts and shadows in it. Needs Fog Shadows. 0: off.",
     .gi_tooltip_end = "\nOn, it replaces the game's own bounce light; the sky's light stays the game's. Off: the game's.",
-    .coloured_shadows_tooltip = "Sunlight through capture flags takes their colour.\n"
-                                "Needs Light Through Leaves, and DLSS Ray Reconstruction or path-traced Global Illumination.",
+    .coloured_shadows_tooltip = "Some sunlight passes through capture flags, in their colour.\n"
+                                "The colour needs Ray Reconstruction or Path Tracing.",
     .rays_a_pixel_shadows_tooltip = "The sun's shadows take the extra rays.",
     .object_motion_tooltip = "Flags, glowing weapons and swaying props tell the upscaler how they move.\nOff: the game's own.",
     .effects_at_output_tooltip = "While the upscaler renders below 100%, Light Bounce, ray-traced AO's rate and Bend's shadow softness\n"
