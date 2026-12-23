@@ -1100,10 +1100,11 @@ inline std::array<float, 16> CameraView(const Camera& camera) {
 }
 
 // The frame's first sight of the main view's camera (`camera`; OnSunDraw, NoteMainCamera): whether it jumped from the
-// last frame's (camera_cut.hpp: a minimap click, a unit card, a settlement list), told before any pass that keeps a
-// history runs (camera_cut::frame_cut). The clock is read on every frame's first, joined or not, so a test never spans a
-// gap. RENODX_TW_TEST_CAMERA_CUT (test runs; unset as players get it): "off" the old rule (CUT-G2's control),
-// "log:<file>" one TSV line per frame (CUT-G1's data; tw_camera_cut replays it). Under the lock.
+// last frame's (camera_cut.hpp: a minimap click, a unit card, a settlement list; or by the engine's own word for this
+// frame), told before any pass that keeps a history runs (camera_cut::frame_cut). The clock is read on every frame's
+// first, joined or not, so a test never spans a gap. RENODX_TW_TEST_CAMERA_CUT (test runs; unset as players get it):
+// "off" the old rule (CUT-G2's control: no cut by either), "log:<file>" one TSV line per frame (CUT-G1's data;
+// tw_camera_cut replays it). Under the lock.
 inline void NoteCamera(const Camera& camera) {
   static const std::wstring cut_switch = [] {
     std::array<wchar_t, 1024> value = {};
@@ -1136,22 +1137,46 @@ inline void NoteCamera(const Camera& camera) {
     pose = pose_of(camera);
     measure = camera_cut::Test(previous_pose, pose, seconds, camera_cut::move_limit.load(std::memory_order_relaxed),
                                &runtime.cut_tracker);
+  }
+  // Taken in every frame, so an old word never waits for a later one.
+  const camera_cut::EngineCut engine_cut =
+      camera_cut::TakeEngineCut(static_cast<uint32_t>(runtime.frame), GetCurrentThreadId(), (joined ? &measure : nullptr),
+                                dlaa_bridge::bridge.metres_per_unit);
+  const bool engine_told = engine_cut == camera_cut::EngineCut::CUT && cut_switch != L"off";
+  const bool cut = measure.cut || engine_told;
+  if (joined && cut_switch != L"off") {
     if (frame_trace::Tracing()) {
       frame_trace::Mark(std::format("camera: moved {:.3f}, turned {:.3f} degrees, cut {}", measure.move,
-                                    measure.turn_degrees, (measure.cut ? "yes" : "no")));
+                                    measure.turn_degrees, (cut ? "yes" : "no")));
     }
     // The first cut of a session, later ones with Log Details: an event, never a per-frame line.
-    if (measure.cut && (!runtime.logged_cut || dlaa_bridge::bridge.details)) {
+    if (cut && (!runtime.logged_cut || dlaa_bridge::bridge.details)) {
+      const char* teller = "its jump";
+      if (engine_told) {
+        teller = (measure.cut ? "the engine and its jump" : "the engine");
+      }
       renodx::utils::log::i(std::format(
-          "[Total War] Anti-aliasing: a camera cut (moved {:.1f} m, turned {:.1f} degrees): the anti-aliasing / "
+          "[Total War] Anti-aliasing: a camera cut (moved {:.1f} m, turned {:.1f} degrees; told by {}): the anti-aliasing / "
           "upscaler / frame generation history and the add-on's own start again there.",
-          measure.move * dlaa_bridge::bridge.metres_per_unit, measure.turn_degrees));
+          measure.move * dlaa_bridge::bridge.metres_per_unit, measure.turn_degrees, teller));
       runtime.logged_cut = true;
+    }
+    // An engine's word that is not used, once a session.
+    static bool unused_logged = false;
+    if (!unused_logged
+        && (engine_cut == camera_cut::EngineCut::OTHER_FRAME || engine_cut == camera_cut::EngineCut::OTHER_THREAD)) {
+      unused_logged = true;
+      renodx::utils::log::w(std::format(
+          "[Total War] Anti-aliasing: the engine told a camera cut {}: not used, the camera's own jump decides (said once)",
+          (engine_cut == camera_cut::EngineCut::OTHER_FRAME ? "after its frame's camera was read"
+                                                            : "on another thread than the one that draws")));
     }
   }
   if (cut_log.is_open()) {
-    // frame, joined, seconds, the previous and this pose (position, right, up, forward), move, turn, cut: shortest
-    // round-trip floats, so the replay recomputes every decision bit for bit.
+    // frame, joined, seconds, the previous and this pose (position, right, up, forward), move, turn, the jump test's cut,
+    // the engine's word (camera_cut::EngineCut) and what came with it on this thread (camera_cut::EngineJump: serial,
+    // place, target; 0 without a word): shortest round-trip floats, so the replay recomputes every decision of the test
+    // bit for bit.
     std::string line = std::format("{}\t{}\t{}", runtime.frame, (joined ? 1 : 0), seconds);
     for (const camera_cut::Pose* logged : {&previous_pose, &pose}) {
       line += std::format("\t{}\t{}\t{}", logged->position[0], logged->position[1], logged->position[2]);
@@ -1159,11 +1184,21 @@ inline void NoteCamera(const Camera& camera) {
         line += std::format("\t{}\t{}\t{}", axis[0], axis[1], axis[2]);
       }
     }
-    cut_log << line << std::format("\t{}\t{}\t{}\n", measure.move, measure.turn_degrees, (measure.cut ? 1 : 0))
+    line += std::format("\t{}\t{}\t{}\t{}", measure.move, measure.turn_degrees, (measure.cut ? 1 : 0),
+                        static_cast<uint32_t>(engine_cut));
+    camera_cut::EngineJump jump = {};
+    if (engine_cut != camera_cut::EngineCut::NONE && engine_cut != camera_cut::EngineCut::OTHER_THREAD) {
+      jump = camera_cut::engine_jump;
+    }
+    line += std::format("\t{}", jump.serial);
+    for (const std::array<float, 3>& point : {jump.place, jump.target}) {
+      line += std::format("\t{}\t{}\t{}", point[0], point[1], point[2]);
+    }
+    cut_log << line << '\n'
             << std::flush;
   }
-  camera_cut::frame_cut.store(measure.cut, std::memory_order_relaxed);
-  if (measure.cut) {
+  camera_cut::frame_cut.store(cut, std::memory_order_relaxed);
+  if (cut) {
     camera_cut::untold_cut.store(true, std::memory_order_relaxed);
   }
   runtime.previous_camera = runtime.camera;
@@ -3042,6 +3077,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   frame_trace::OnPresent(runtime.render_width != 0 && runtime.render_width < runtime.display_width,
                          runtime.view_3d_frame == runtime.frame);
   ++runtime.frame;
+  camera_cut::frame_number.store(static_cast<uint32_t>(runtime.frame), std::memory_order_relaxed);
 #if defined(RENODX_TW_TRACED_GI_FORM)
   material_id::Update();
 #endif
