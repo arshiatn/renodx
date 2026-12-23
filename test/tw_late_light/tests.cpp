@@ -1474,7 +1474,7 @@ using Half4 = std::array<uint16_t, 4>;
 using RopePicture = std::vector<Half4>;
 int HalfCode(uint16_t half) { return (half & 0x8000u) != 0u ? -static_cast<int>(half & 0x7FFFu) : static_cast<int>(half); }
 
-// The game's rope draw into its own texture. `fog`: 0 none, 1 the battle's, 2 nothing but fog.
+// The game's rope draw into its own texture. `fog`: 0 none, 1 the battle's, 2 nothing but the fog's sun.
 struct RopeScene {
   Texture light;
   std::array<ComPtr<ID3D11Buffer>, 3> fogs;
@@ -1487,7 +1487,7 @@ void BindRope(int fog, bool sun) {
   if (!rope_scene.light.texture) {
     rope_scene.light = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
     rope_scene.fogs = {MakeBuffer<float>(std::array<float, 12>{0.4f, 0.5f, 0.6f, 0.4f, 0.5f, 0.f, 0.f, 100.f, 0.f, 0.5f, 0.01f, 0.f}, D3D11_BIND_CONSTANT_BUFFER), scene.fog,
-                       MakeBuffer<float>(std::array<float, 12>{0.4f, 0.5f, 0.6f, 0.4f, 1.f, 1.f, 0.f, 100.f, 0.f, 0.5f, 0.01f, 0.f}, D3D11_BIND_CONSTANT_BUFFER)};
+                       MakeBuffer<float>(std::array<float, 12>{0.4f, 0.5f, 0.6f, 0.4f, 1.f, 1.f, 0.f, 100.f, 0.f, 0.f, 0.01f, 0.f}, D3D11_BIND_CONSTANT_BUFFER)};
     rope_scene.zeros = MakeBuffer<float>(std::array<float, 64>{}, D3D11_BIND_CONSTANT_BUFFER);
     rope_scene.no_sun = MakeBuffer<float>(std::array<float, 12 * 4>{}, D3D11_BIND_CONSTANT_BUFFER);
     context->CopyResource(rope_scene.no_sun.Get(), scene.lighting.Get());
@@ -1605,6 +1605,9 @@ Result RopeNoAnswer(const Rope& rope, decltype(HostState::answer) answer) {
   host_state.answer = HostState::GIVEN;
   auto result = SameRope(got, today, 0);
   result.pass = result.pass && host_state.requests == 1;
+  const auto again = DrawnRope(rope.today.Get(), 1, true, nullptr, nullptr);
+  const auto lit = Read<Half4>(late_light::internal::objects.layers[twattila::dlaa_bridge::RT_LATE_SOLID].light_copy.texture.Get());
+  result.text += std::format("; the game's draw against itself: {}; the mix against what it found: {}; got against the second: {}", SameRope(again, today, 0).text, SameRope(got, lit, 0).text, SameRope(got, again, 0).text);
   return result;
 }
 // R4: a twin's surface for Ray Reconstruction's guides (surface_export.hpp) is the Shader Model 5 build's, each value within 0.004.
