@@ -1769,6 +1769,7 @@
 - [x] 12-23 13:3x: R-2879: OC4, OC5 and OC6 read: formulas, memory and passes hold; two faults found (R-2883, R-2884), small cures collected for one coder; R-2880: first wiring table: 131 rows of shadows, AO and reflections, 2 wrong, both small; R-851: ATN 12-23: vMF is parked with Callisto until after the GPU plan; R-1542: ATN 12-23: the ride flies tonight if it gets ready, otherwise the night 24 to 25 December Owner: coord.
 - [x] 12-23 13:3x: R-2880: second wiring table: V-Sync with frame generation, 29 rows, none wrong in Attila; one for Divinity 2 waits for its build Owner: coord.
 - [x] 12-23 13:3x: R-2879: OC1 read too: the paths are right, two faults in what is learned from the screen (R-2886, R-2887) Owner: coord.
+- [x] 12-23 13:3x: R-2828: smoke shading needs R-2888's point 1 first; row text in smap design section 6 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
