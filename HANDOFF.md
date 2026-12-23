@@ -1828,6 +1828,7 @@
 - [x] 12-23 16:2x: R-324: last review done: ready, one small patch comes in with the merge; R-2869: its cure is in the same branch, reviewed Owner: coord.
 - [x] 12-23 16:2x: R-2911: ready Owner: coord.
 - [x] 12-23 16:2x: R-2414: both reviews done: right; one fix round (memory 627 to about 370 MB, RTXDI's 823 MB only when it picks), then it lands after the real torch light Owner: coord.
+- [x] 12-23 16:2x: R-2861: both reviews done: no fault in the code; ready to merge with five small patches; R-2862: also carries: torches' last ray, light at path hits and the fog's sun ray take cloth (until then its shadow is darker in mirrors than where you look) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
