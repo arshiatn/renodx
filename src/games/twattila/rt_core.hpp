@@ -4975,6 +4975,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                              .reach = light.light[3],
                              .colour = {light.colour[0], light.colour[1], light.colour[2]},
                              .kind = light.falloff});
+  }
   runtime.drawn_jitter = {};
   if (runtime.eye[3] != 0.f) {
     // Beside the jitter, what its float32 sum moved the rows' translation by (pixels x view depth).
