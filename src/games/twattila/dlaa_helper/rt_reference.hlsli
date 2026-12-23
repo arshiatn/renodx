@@ -217,7 +217,8 @@ static const uint REF_MASK_ALL_STILL = 3u;
 static const uint GRASS_STILL_COPIES = 0x20u;  // rt_d3d12.hpp GRASS_STILL_INSTANCE
 static const uint GRASS_ONCE = ALL_INSTANCES & ~(SMOKE | GRASS_STILL_COPIES);  // 0xDD: every blade once
 // The word's bit 19 (RENODX_TW_REF_NO_END, R-2422 / R-2515): no ray ends before it meets something, whatever ranges the request
-// holds. [NV: RTXPT Config.h:93 kMaxRayTravel, every path ray's (PathState.hlsli:268).]
+// holds (a light's ray ends at the light, the specular occlusion's at its range). [NV: RTXPT Config.h:93 kMaxRayTravel, every path
+// ray's (PathState.hlsli:268).]
 static const uint REF_NO_END = 1u << 19;
 static const float REF_RAY_TRAVEL = 1.0e15f;
 // The word's bit 20 (RENODX_TW_REF_DRAWN_NORMAL, R-2609): the light the drawn pixel asks for, around its own (G-buffer) normal
@@ -714,7 +715,7 @@ float3 RefSunLight() {
 
 // The sun's visibility from a surface: one point of its disk (radius sun_cone, by `u`) through RefSunTransmittance. With a mask
 // given by name: from the surface the screen shows each blade once, as the player's sun shadows; from a path's hit (`path_hit`)
-// the path's own rays, a leaf blocks. [NV: RTXPT's shadow ray at a hit, one mask, alpha tests only (IntroSampleShadowRay.hlsli:36-47);
+// the path's own rays, a leaf blocks. [NV: RTXPT's shadow ray at a hit, one mask, alpha tests only (PathTracerBridgeDonut.hlsli:119-142);
 // the helper's paths the same, rt_path.hlsli SunReaches.] Without a name: every blade and its still copy too, as before.
 float RefSunVisibility(float3 surface, float3 normal, float2 u, bool path_hit, inout uint overflow) {
   const float4 toward_sun = sun[uint2(0, 0)];
@@ -886,7 +887,8 @@ float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 alb
 // the furnace's box has no sky); a hit `inside` a solid (RefNearest's) is counted in `inside` and, with REF_INSIDE_DARK,
 // ends it with no light there.
 // The first ray reaches `first_range` (the integral's), the rest RefFarRange. The variant `first_sky` ends at the first ray's
-// answer, `bounce` leaves the sky out of it. `contact`: the
+// answer, `bounce` leaves the sky out of it. (REF_REFLECT never misses at vertex 0: its met test has asked the same ray, so no
+// reflection reads PATH_AMBIENT.) `contact`: the
 // first ray's hit's light (and all beyond it) x ContactShade (the `contact` variant). `helper_sky`: past the first vertex
 // the sky as the helper's paths take it (PathRadiance: SkyLight x SkyCalibration at the surface left; `contact_sky`).
 float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float first_range, bool furnace, bool contact, bool helper_sky,

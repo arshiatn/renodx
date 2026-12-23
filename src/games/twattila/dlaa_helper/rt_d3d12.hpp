@@ -12681,6 +12681,7 @@ class RtScene12 {
   static constexpr uint64_t REF_GROUP_PICTURES_MAX = uint64_t{1920} * 1080;  // grids up to this keep each group's mean (G3)
   static constexpr std::array<std::string_view, 13> REF_VARIANTS = {
       "full", "same_start", "furnace", "lout", "contact", "same_route", "contact_sky", "particle", "particle_shadowed", "first_sky", "bounce", "sun", "torches"};
+  static constexpr uint32_t REF_REFLECT_VARIANTS = 3;  // the first of them, which REF_REFLECT knows (rt_reference.cs_6_5.hlsl)
   // REF_CENSUS's outputs (rt_reference.hlsli REF_OUT_*).
   static constexpr std::array<std::string_view, 12> REF_OUTPUTS = {"bounce", "reflection", "specular", "own_sky_0", "own_sky_1", "reuse_0", "reuse_1",
                                                                   "fog_lights", "ref_mean", "candidate_mean", "ref_m2", "candidate_m2"};
@@ -12799,6 +12800,12 @@ class RtScene12 {
     if (run.variant >= REF_VARIANTS.size()) {
       run.phase = ReferencePhase::OFF;
       slow_report_ += std::format("\n[TW reference] RENODX_TW_REF_VARIANT '{}' unknown or too long: off", run.variant_asked.data());
+      return;
+    }
+    // The reflections' kernel knows the first three alone: another would run as `full` (first_sky: all dark) under its own name.
+    if (run.effect == ReferenceEffect::REFLECT && run.variant >= REF_REFLECT_VARIANTS) {
+      run.phase = ReferencePhase::OFF;
+      slow_report_ += std::format("\n[TW reference] RENODX_TW_REF_VARIANT '{}' is the paths' (RENODX_TW_REFERENCE=paths): off", REF_VARIANTS[run.variant]);
       return;
     }
     // A break the shaders do not know would run unbroken and read as a control that failed to fail.
