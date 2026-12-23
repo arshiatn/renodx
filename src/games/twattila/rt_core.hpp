@@ -6769,13 +6769,21 @@ inline void Update(const Settings& settings) {
   runtime.tessellated_draws = 0;
   runtime.unit_room.reset();
   if (internal::Enabled() && runtime.traced_frame != UINT64_MAX && runtime.traced_frame + internal::SCENE_GONE_FRAMES >= runtime.frame) {
-    runtime.unit_room = {.share = std::max({static_cast<float>(runtime.unit_vertices) / internal::MAX_UNIT_VERTICES,
-                                            static_cast<float>(runtime.unit_triangles) / internal::MAX_UNIT_TRIANGLES,
-                                            static_cast<float>(runtime.unit_clusters) / internal::MAX_UNIT_CLUSTERS}),
-                         .total = std::max({static_cast<float>(runtime.dynamic_vertices) / internal::MAX_DYNAMIC_VERTICES,
-                                            static_cast<float>(runtime.dynamic_triangles) / dlaa_bridge::RT_DYNAMIC_TRIANGLES,
-                                            static_cast<float>(runtime.dynamic_clusters) / dlaa_bridge::RT_DYNAMIC_CLUSTERS}),
-                         .left_out = runtime.dynamic_left_out};
+    runtime.unit_room = {
+        .share = soldier_reach::FullestShare({.vertices = runtime.unit_vertices,
+                                              .triangles = runtime.unit_triangles,
+                                              .clusters = runtime.unit_clusters},
+                                             {.vertices = internal::MAX_UNIT_VERTICES,
+                                              .triangles = internal::MAX_UNIT_TRIANGLES,
+                                              .clusters = internal::MAX_UNIT_CLUSTERS}),
+        .total = soldier_reach::FullestShare({.vertices = runtime.dynamic_vertices,
+                                              .triangles = runtime.dynamic_triangles,
+                                              .clusters = runtime.dynamic_clusters},
+                                             {.vertices = internal::MAX_DYNAMIC_VERTICES,
+                                              .triangles = dlaa_bridge::RT_DYNAMIC_TRIANGLES,
+                                              .clusters = dlaa_bridge::RT_DYNAMIC_CLUSTERS}),
+        .left_out = runtime.dynamic_left_out,
+    };
   }
   runtime.dynamic_left_out = false;
   runtime.dynamic_vertices = 0;

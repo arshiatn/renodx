@@ -81,6 +81,20 @@ void TestReach() {
   Expect(Next(&state, 100.f, std::nullopt) == 0.f && Next(&state, 200.f, Room{}) == 200.f, "reach: none without the rays, the setting when they start");
   Expect(Next(&state, 50.f, Room{.share = .7f}) == 50.f, "reach: a new setting counts at once");
   Expect(Next(&state, 0.f, Room{}) == 0.f && state.setting == 0.f, "reach: Off is none");
+
+  // Each limit alone fills the room, the other two far from full.
+  constexpr soldier_reach::Load LIMITS = {.vertices = 100, .triangles = 200, .clusters = 50};
+  constexpr std::array<soldier_reach::Load, 3> LOADS = {{
+      {.vertices = 90, .triangles = 80, .clusters = 20},
+      {.vertices = 40, .triangles = 180, .clusters = 20},
+      {.vertices = 40, .triangles = 80, .clusters = 45},
+  }};
+  Expect(std::ranges::all_of(LOADS, [&](const soldier_reach::Load& load) {
+           const float share = soldier_reach::FullestShare(load, LIMITS);
+           soldier_reach::State full = {.setting = 100.f, .reach = 100.f};
+           return share == .9f && Next(&full, 100.f, Room{.share = share}) == 80.f;
+         }),
+         "reach: the fullest of vertices, triangles and clusters counts, whichever it is");
 }
 
 struct Soldier {
@@ -423,6 +437,49 @@ void TestFade() {
   Expect(right, "the fade: only an added soldier counts as far away, and only while the row runs");
 }
 
+// The game's own fade, from its hooked step to where it holds the opacity, in a made frame of its drawing function (the
+// frame's places: the fade's start at 0x50, the answer at DRAW_ANSWER). `distance`: along the view, less the soldier's size.
+constexpr uintptr_t FADE_END = 0xa56ff0;
+__attribute__((naked)) float GameFade(float /*distance*/, float /*length*/, uint32_t /*main_view*/, uint32_t /*mark*/) {
+  __asm__(
+      ".intel_syntax noprefix\n"
+      "push rbp\n push r13\n push rbx\n mov rbx, rsp\n sub rsp, 0x800\n"
+      "mov dword ptr [rsp + 0x50], 0\n mov dword ptr [rsp + 0x2c4], r8d\n mov dword ptr [rsp + 0x2dc], r9d\n"
+      "movaps xmm2, xmm0\n movaps xmm0, xmm1\n movaps xmm1, xmm2\n mov eax, 0x3f800000\n movd xmm5, eax\n"
+      "mov r11d, 0xa56ec0\n jmp r11\n"
+      ".att_syntax\n");
+}
+__attribute__((naked)) void GameFadeEnd() {
+  __asm__(
+      ".intel_syntax noprefix\n"
+      "movss xmm0, dword ptr [rsp + 0x50]\n mov rsp, rbx\n pop rbx\n pop r13\n pop rbp\n ret\n"
+      ".att_syntax\n");
+}
+// The opacity of an added soldier behind the camera, and whether every other one is as the game has it: gone behind the
+// camera, half within the fade, whole past it.
+struct Faded {
+  float added = -1.f;
+  bool others = false;
+};
+Faded AskFade() {
+  using soldiers_out_of_view::ADDED;
+  using soldiers_out_of_view::VIEW_INSIDE;
+  using soldiers_out_of_view::VIEW_OUTSIDE;
+  auto* const end = reinterpret_cast<uint8_t*>(FADE_END);
+  std::array<uint8_t, 12> game = {};  // what WriteJump overwrites
+  std::memcpy(game.data(), end, game.size());
+  WriteJump(FADE_END, reinterpret_cast<void*>(&GameFadeEnd));
+  FlushInstructionCache(GetCurrentProcess(), end, game.size());
+  const Faded faded = {
+      .added = GameFade(-30.f, .4f, VIEW_INSIDE, ADDED),
+      .others = GameFade(-30.f, .4f, VIEW_INSIDE, 0) == 0.f && GameFade(-30.f, .4f, VIEW_OUTSIDE, ADDED) == 0.f
+                && GameFade(.2f, .4f, VIEW_INSIDE, 0) == .5f && GameFade(5.f, .4f, VIEW_INSIDE, 0) == 1.f,
+  };
+  std::memcpy(end, game.data(), game.size());
+  FlushInstructionCache(GetCurrentProcess(), end, game.size());
+  return faded;
+}
+
 double Nanoseconds() {
   constexpr int ROUNDS = 40;
   std::array<double, ROUNDS> rounds = {};
@@ -503,6 +560,8 @@ int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
   Expect((plugin.block->scales_active.load() & REACH_BIT) == 0 && plugin.block->scales[SCALE_SOLDIER_REACH].load() == 0.f,
          "DLL: no reach without the add-on");
   Expect(AskGame() == game, "DLL: without a reach every answer is the game's, bit for bit");
+  const Faded unreached = AskFade();
+  Expect(unreached.added == 0.f && unreached.others, "DLL: without a reach the fade is the game's");
   const double clear = Nanoseconds();
   plugin.block->scales[SCALE_SOLDIER_REACH].store(100.f);
   plugin.block->scales_active.fetch_or(REACH_BIT);
@@ -512,6 +571,9 @@ int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
   } else {
     Expect(AskGame() == game, "DLL: with a reach, but without the row, every answer is the game's");
   }
+  const Faded reached = AskFade();
+  Expect(reached.added == (test.runs ? 1.f : 0.f) && reached.others,
+         "DLL: the game's fade keeps an added soldier behind the camera whole, and is the game's for every other");
   std::printf("  a question: %.1f ns without the plugin, %.1f with it and no reach, %.1f with 100 m\n", before, clear, Nanoseconds());
   plugin.block->scales_active.fetch_and(~REACH_BIT);
   Expect(AskGame() == game, "DLL: the reach taken back: the game's answers");

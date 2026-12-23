@@ -21,6 +21,19 @@ namespace twattila::soldier_reach {
 constexpr std::array<float, 5> METRES = {0.f, 50.f, 100.f, 200.f, 3000.f};
 constexpr float DEFAULT_PLACE = 2.f;
 
+// What of the ray scene moving draws have taken in a frame, or may take.
+struct Load {
+  uint32_t vertices = 0;
+  uint32_t triangles = 0;
+  uint32_t clusters = 0;
+};
+// How full the fullest of the limits is (1: full): any of the three alone leaves a draw out.
+[[nodiscard]] constexpr float FullestShare(const Load& used, const Load& limits) {
+  return std::max({static_cast<float>(used.vertices) / static_cast<float>(limits.vertices),
+                   static_cast<float>(used.triangles) / static_cast<float>(limits.triangles),
+                   static_cast<float>(used.clusters) / static_cast<float>(limits.clusters)});
+}
+
 // A frame's room for soldiers in the ray scene.
 struct Room {
   float share = 0.f;      // how full the fullest of its limits is (1: full)
