@@ -664,6 +664,9 @@ bool SeenLastFrame(float3 world, out uint2 pixel) {
 // screen-space ones do, ATN's debug36) past the screen's edge the edge's on the way there (banks and walls go on past it),
 // else the screen's mean.
 float3 HitAlbedo(float3 hit, float3 hit_normal) {
+#if defined(CONTROL_STEADY_HIT_COLOUR)
+  return 0.2f;  // tests only: a kept path's value stays what it was (the cells' colour changes from frame to frame)
+#endif
   float3 albedo;
   if (CacheAlbedo(hit, hit_normal, albedo)) return albedo;
   const float4 clip = ClipOf(hit, view_projection);
