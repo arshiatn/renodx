@@ -1688,6 +1688,7 @@
 - [x] 12-23 06:0x: R-854: 12-23: the fog's smoke map is NVIDIA's Particle Shadow Mapping alone; a lower step for surfaces may read the same map later Owner: coord.
 - [x] 12-23 06:0x: R-2749: 12-23: a leaf blocks the sun's own ray as in all six NVIDIA renderers; its light comes at the leaf itself (step S6) Owner: coord.
 - [x] 12-23 06:0x: R-854: 12-23: the fog's half is designed (N/fog_smoke_map): the add-on's four smoke maps are shared with the helper, +67 MB; after smoke_psm, before the new fog's step 2 Owner: coord.
+- [x] 12-23 06:0x: R-2574: 12-23: designed (N/torch_pickers): NEE-AT stays; NVIDIA's light tree with two weights gets card time (model noise at night, middle / worst hits: 3.0 / 14.9 against 4.9 / 7.8 and 1.7 / 3.9); step P1 after the batch, P2 after T2 and N2b; R-2576: 12-23: parked behind R-2545 step A5 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
