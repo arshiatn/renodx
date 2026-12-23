@@ -172,9 +172,12 @@ def light(truth, labels, base, again, arm, moving=False, names=None):
         text += f", the picture as one {total[0] / light_of_all - 1:+.2%}, its margin {bar / light_of_all:.2%}{' OVER' if whole_off else ''}"
     if names:
         text += "; " + ", ".join(f"{n} {share[tiles + i]:+.2%}{'' if judged[tiles + i] else ' (unjudged)'}{' OVER' if over[tiles + i] else ''}" for i, n in enumerate(names))
+    # Where the base itself is off, the setting, its wiring or the truth is asked first: no arm fails beside it.
+    if not moving and wrong > 2:
+        return UNJUDGED, text + f"; NO VERDICT: the base itself is off in {wrong} tiles"
     if whole_off or (over.any() and not nearer):
         return FAIL, text
-    if blind or over.any() or judged[:tiles].sum() < 12 or (not moving and wrong > 2) or (moving and names and not judged[tiles:tiles + 2].any()):
+    if blind or over.any() or judged[:tiles].sum() < 12 or (moving and names and not judged[tiles:tiles + 2].any()):
         return UNJUDGED, text
     return PASS, text
 
@@ -894,6 +897,8 @@ def selftest():
     expect(one[0] == PASS and "of 23 judged" in one[1] and "base misses 1" in one[1], "A: a tile the base misses is UNJUDGED, not PASS or FAIL")
     wrong = np.where(tiles < 3, 1.05, 1.)[..., None]
     expect(light(t, tiles, [(k, p * wrong) for k, p in first], [(k, p * wrong) for k, p in again], play())[0] == UNJUDGED, "A: three such tiles: the view is UNJUDGED")
+    seen = light(t, tiles, [(k, p * wrong) for k, p in first], [(k, p * wrong) for k, p in again], play(.95))
+    expect(seen[0] == UNJUDGED and "NO VERDICT" in seen[1], "A: beside a base that is off in three tiles no arm fails: " + seen[1])
     expect(light(truth(blotch=np.where(tiles == 5, 1.05, 1.)), tiles, first, again, play())[0] == UNJUDGED, "A: a truth whose halves differ is UNJUDGED")
 
     regions = np.where((x > 200) & (x < 260) & (y > 60) & (y < 140), 1, np.where((x >= 260) & (x < 300) & (y > 60) & (y < 140), 2, 4))
