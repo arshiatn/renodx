@@ -49,10 +49,10 @@
 
 using Microsoft::WRL::ComPtr;
 using twattila::dlaa_helper::Nrd12;
-using twattila::dlaa_helper::NRD_LIGHT_SECONDS;
-using twattila::dlaa_helper::NRD_RESOLVED_LOBE_FACTOR;
-using twattila::dlaa_helper::NrdFrameClock;
-using twattila::dlaa_helper::NrdRadianceSettings;
+using twattila::NRD_LIGHT_SECONDS;
+using twattila::NRD_RESOLVED_LOBE_FACTOR;
+using twattila::NrdFrameClock;
+using twattila::NrdRadianceSettings;
 
 // NRD's functions, keeping what they were given.
 namespace nrd {
@@ -487,14 +487,14 @@ bool TestSettings(const Helper& helper) {
           ExpectSame("radiance", NrdRadianceSettings(fps, counted, units_per_metre, quarter, NRD_LIGHT_SECONDS, 1.f), radiance);
           radiance.lobeAngleFraction *= 1.333f;  // :3751-3752, SH resolved
           ExpectSame("resolved", NrdRadianceSettings(fps, counted, units_per_metre, quarter, NRD_LIGHT_SECONDS, NRD_RESOLVED_LOBE_FACTOR), radiance);
-          ExpectSame("occlusion", twattila::dlaa_helper::NrdOcclusionSettings(fps, counted, units_per_metre, quarter),
+          ExpectSame("occlusion", twattila::NrdOcclusionSettings(fps, counted, units_per_metre, quarter),
                      SampleReblur(rate, since, units_per_metre, true, quarter));
         }
       }
       nrd::SigmaSettings shadow = {};
       for (size_t axis = 0; axis < 3; ++axis) shadow.lightDirection[axis] = TOWARD[axis];  // :3729-3731
       shadow.maxStabilizedFrameNum = rate.shadow;             // :1783-1785, not held by a reset
-      ExpectSame("sigma", twattila::dlaa_helper::NrdShadowSettings(fps, TOWARD), shadow);
+      ExpectSame("sigma", twattila::NrdShadowSettings(fps, TOWARD), shadow);
     }
   }
   // FullSample's 0.334 s: min(uint(0.334 fps + 0.5), 40), a sixth of it (2 at least) for the fast history.
@@ -513,7 +513,7 @@ bool TestSettings(const Helper& helper) {
       expected.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;
       expected.enableAntiFirefly = true;
       expected.hitDistanceParameters.A = 3.f * units_per_metre;  // the front's packing
-      ExpectSame("resampled", twattila::dlaa_helper::NrdResampledSettings(rate.fps, units_per_metre), expected);
+      ExpectSame("resampled", twattila::NrdResampledSettings(rate.fps, units_per_metre), expected);
     }
   }
   // Below 1 fps the sample still accumulates one frame (:1775's max).
