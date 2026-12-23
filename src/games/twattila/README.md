@@ -54,11 +54,12 @@ The 64-bit version requires ReShade 6.9.0 or newer with add-on support (older Re
 - New, on: **Steady Shadow Maps**: shadow edges no longer crawl while the camera moves (the form of NVIDIA's Donut). For
   battles without ray-traced shadows; the campaign map keeps the game's maps. Shadows are tighter up to about 50 m and
   from 130 to 195 m; they are softer and start up to twice as far from their objects from 50 to 95 m, up to 2.7 times from
-  195 to 330 m. Shadow Map Size 8192 makes up for nearly all of it. The last shadows end at 780 m (820 m before).
+  195 to 330 m. Shadow Map Size 8192 makes up for nearly all of it. The last shadows end at 780 m at
+  Shadows Max (820 m before), 330 m at High, 240 m at Medium.
 - Changed: **Shadow Map Size** has a new default, **Automatic**: 4096 with Steady Shadow Maps, else the game's 2048. A
   saved 4096 or 8192 stays; a saved 2048 was the old default and becomes Automatic: pick 2048 (Game's) again to keep it.
 - Changed: 4096 and 8192 are the maps' size at every Shadows level now; Medium got half of it before (4096: 64 MB instead
-  of 16, 8192: 256 MB instead of 64).
+  of 16, 8192: 256 MB instead of 64). The game makes the smoke's map at half the size: a quarter of that on top.
 - Fixed: a big building whose base lies deep in the ground no longer loses its sun shadow where that shadow reaches into
   another shadow map. In with the Steady Shadow Maps part of the 64-bit plug-in, also while the row itself is Off.
 - Fixed: the sun shadows of far trees no longer change shape while the camera turns. Always on, also with Steady Shadow Maps
