@@ -1827,6 +1827,7 @@
 - [x] 12-23 16:2x: R-2909: second half read too: three more small cures (soft edges at spears and poles with the built-in denoiser, a dark last column in Divinity and Expeditions, wording) Owner: coord.
 - [x] 12-23 16:2x: R-324: last review done: ready, one small patch comes in with the merge; R-2869: its cure is in the same branch, reviewed Owner: coord.
 - [x] 12-23 16:2x: R-2911: ready Owner: coord.
+- [x] 12-23 16:2x: R-2414: both reviews done: right; one fix round (memory 627 to about 370 MB, RTXDI's 823 MB only when it picks), then it lands after the real torch light Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
