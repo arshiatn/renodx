@@ -31,7 +31,8 @@ namespace twattila::dlaa_bridge {
 // v65: the world place of the origin that frame generation's camera is given around, at the block's end (fg_world).
 // v66 (no bytes): lights of the kind RT_LIGHT_REAL. An older helper would light them by the game's curve or lose those out of reach:
 // refused.
-constexpr uint32_t VERSION = 66;
+// v67 (R-2545): the sun's share of each pixel out of the torches' memory, at the block's end (rt_sun_share).
+constexpr uint32_t VERSION = 67;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -119,8 +120,12 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 //   event (the denoiser's history reset, the reservoirs kept).
 // - RT_DI_UNIFIED_HYBRID_*: that feature alone back to the hybrid (the trace request's: the primary rays and the sun, the
 //   torch DI, the fog), the others stay in the mode; a change is that feature's mode event (on or off), not a route's.
-// Values proposed by U1 (ours: the design names the meanings, not the numbers); 256 kept for U6p's smoke fallback, 512 and
-// up free.
+// Values proposed by U1 (ours: the design names the meanings, not the numbers); 256 kept for U6p's smoke fallback.
+// - RT_DI_SUN (R-2545): the sun is one more light of the torches' memory. Sent with RT_DI_LIGHTS in both requests of a frame, the
+//   trace's (every surface pixel gets a memory: RT_SUN_SHADOWS, RT_LOCAL_LIGHTS with the light mask, the light surface and the DI
+//   textures, also by day with no torch, and rt_sun_share) and the DI request's (which runs it); in one of the two alone, or without what it
+//   needs, no sun is in the memory (said once), RT_DI_OK_SUN stays clear and the game keeps its sun shadow. Not with RT_DI_NRD
+//   (NRD's shadow denoiser can not clean a share above 1).
 constexpr uint32_t RT_DI_UNIFIED = 2;
 constexpr uint32_t RT_DI_RESET = 4;
 constexpr uint32_t RT_DI_UNIFIED_RR = 8;
@@ -128,6 +133,7 @@ constexpr uint32_t RT_DI_UNIFIED_FRR = 16;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_PRIMARY = 32;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_DI = 64;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
+constexpr uint32_t RT_DI_SUN = 512;
 // Shared::rt_di_ok (the helper's): a set of values, each reader tests its own with & (never rt_di_ok != 0). The trace request
 // clears its own values at its start and sets them; the Light Bounce and reflections requests only OR theirs in, never clear
 // (a plain store from either request would clear the other's bits). Close clears every value.
@@ -143,6 +149,8 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 //   _PATHS is. It is looked at again at a new set, in a new scene and when the mode is chosen again.
 // - RT_DI_OK_UNIFIED_PAUSED: a GPU reset removed ray tracing's device in this game session: ReSTIR PT stays off until the game
 //   restarts. The helper adds it to every request's answer.
+// - RT_DI_OK_SUN (v67): the last DI request wrote rt_sun_share; cleared, set and kept as RT_DI_OK_LIGHTS. Only then K may stand in
+//   the game's sun draw.
 // - RT_DI_OK_RAY_REGENERATION, _INSIDE and _STOPPED are AMD FSR Ray Regeneration's (R-2413), the helper's library's and no
 //   request's: neither the trace request's clear nor Close touches them. _INSIDE is written into the block around each call into
 //   AMD's code, from any thread, so every other writer keeps it as it finds it. On another card none is ever set.
@@ -151,6 +159,7 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
 constexpr uint32_t RT_DI_OK_UNIFIED = 2;
 constexpr uint32_t RT_DI_OK_UNIFIED_PATHS = 128;
+constexpr uint32_t RT_DI_OK_SUN = 1024;
 constexpr uint32_t RT_DI_OK_UNIFIED_NO_ROOM = 16384;
 constexpr uint32_t RT_DI_OK_UNIFIED_PAUSED = 32768;
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver
@@ -981,7 +990,14 @@ struct Shared {
   // world) hands its matrices over as they are, and the generators still get the camera's world position [NV: dxvk-remix
   // rtx_ngx_wrapper.cpp:1087-1102, the motion between the clips apart from cameraPos; AMD: frame-interpolation-ml.md "Camera
   // data"]. In world matrices float32 would lose up to 0.2 pixel at 1 km from the middle, 3 m away, 4K, near plane 0.1 m.
-  float fg_world[4] = {};  // xyz, w 0 (the block ends on 8 bytes)
+  float fg_world[4] = {};  // xyz, w 0 (v67's handles start on 8 bytes)
+  // The addon's (v67; 0: none), both with UAV access at least at the render size, written by the DI request that answers
+  // RT_DI_OK_SUN: the sun's share of each pixel (R16G16_FLOAT). x K: what the game's sun draw takes in place of its shadow (0
+  // where the pixel's one pick was a torch, above 1 where it was the sun; no shadow map, no other reader). y V: how much of the
+  // sun arrives, 0 to 1. Sky: both 1.
+  uint64_t rt_sun_share = 0;
+  // K's colour with Coloured Shadows (R8G8B8A8_UNORM: 1 - the filter, as rt_tint); rt_tint stays the trace's own ray's.
+  uint64_t rt_sun_share_tint = 0;
 };
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -989,7 +1005,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 65) return sizeof(Shared);
+  if (version >= 67) return sizeof(Shared);
+  if (version >= 65) return offsetof(Shared, rt_sun_share);  // v66: no bytes
   if (version >= 46) return offsetof(Shared, fg_world);  // v64: no bytes
   if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes
   if (version >= 41) return offsetof(Shared, rt_eye);  // v42: no bytes
@@ -1045,7 +1062,9 @@ static_assert(SharedBytes(45) == offsetof(Shared, rt_geo_normal) + sizeof(uint64
               "v46 starts right after v43's block in both builds");
 static_assert(SharedBytes(46) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
               "v65 starts right after v46's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, fg_world) + sizeof(Shared::fg_world),
+static_assert(SharedBytes(65) == offsetof(Shared, fg_world) + sizeof(Shared::fg_world),
+              "no padding before v67's 64-bit handles in the 32- and 64-bit builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_sun_share_tint) + sizeof(uint64_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

@@ -17,10 +17,13 @@
 RaytracingAccelerationStructure scene : register(t0);
 RaytracingAccelerationStructure smoke_scene : register(t15);  // the smoke alone (SMOKE_MET: built)
 // The passes that ask the last trace's scene (LAST_SCENE_PASS; none of them reads smoke): the host binds it at the smoke's
-// root address. A hit in it answers only whether something is there: its records, normals and UVs may be gone. Its bottom
+// root address. A hit in it answers whether something is there and whether it is opaque: its normals and UVs may be gone. Its bottom
 // levels, clusters and micromap arrays live as long as it is asked (rays read the arrays: DXR Raytracing.md:4478); vertex
 // and index buffers need not.
 #define scene_previous smoke_scene
+#if defined(LAST_SCENE_PASS)
+Buffer<uint4> records_last : register(t48);  // `records` as the last trace left them (rt_d3d12.hpp KeepLastRecords; no pass reads them now)
+#endif
 Texture2D<float4> positions : register(t1);  // world position, its distance from the camera (rt_positions; 0: sky)
 Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid), [1] the camera
 // Per record: UV offset in uv_pool, normal offset in normal_pool, atlas slice | flags << 16, the alpha threshold (asfloat).
@@ -148,6 +151,9 @@ float3 ThinFilter(uint record_flags, float3 colour) {
 #if defined(PATH_REGIR)
 #define RTXDI_REGIR_MODE RTXDI_REGIR_ONION
 #include "Rtxdi/ReGIR/ReGIRParameters.h"
+#if defined(PATH_DI)
+#include "Rtxdi/DI/ReSTIRDIParameters.h"
+#endif
 // rgb: the listed lights' light there (LightArriving x their bits); a: 1 where the tile listed every light reaching it.
 RWTexture2D<float4> torch_irradiance : register(u75);
 #endif
@@ -167,6 +173,9 @@ cbuffer Lights : register(b4) {
   uint4 light_kinds[8];       // each light's falloff, a byte each (bridge v32 RT_LIGHT_*: 0 smooth, 1 linear; + 8 a real light)
 #if defined(PATH_REGIR)
   ReGIR_Parameters regir;  // a paths request's onion around the camera (rt_d3d12.hpp REGIR_OFFSET)
+#if defined(PATH_DI)
+  RTXDI_Parameters di_settings;  // the direct-light memory's whole settings (rt_di_settings.hpp; rt_d3d12.hpp DI_SETTINGS_OFFSET)
+#endif
 #endif
 };
 
@@ -1228,6 +1237,9 @@ static const uint LIGHT_POINT_KIND_SHIFT = 128u << 12;
 // A number in [0, 1) of lanes (x, y, frame, dimension): pcg4d's lane .y (the reference's RefRandom reads lane .x, a
 // stream of its own).
 float Random(uint4 lanes) {
+#if defined(NOISE_SEED_TERM)
+  lanes.w ^= noise_seed * 0x9E3779B9u;  // a harness seed (lab builds; 0: the game's numbers)
+#endif
   return (float)(Pcg4d(lanes).y >> 8) * (1.f / 16777216.f);
 }
 

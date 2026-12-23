@@ -999,6 +999,8 @@ struct SharedSet {
   uint64_t dlss_exposure_texture = 0;
   uint64_t rt_light_surface = 0;
   std::array<uint64_t, 2> rt_di_light = {};
+  uint64_t rt_sun_share = 0;
+  uint64_t rt_sun_share_tint = 0;
   uint64_t fg_frame = 0;
   uint64_t fg_hudless = 0;
   uint64_t fg_motion = 0;
@@ -1058,6 +1060,8 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.dlss_exposure_texture = set.dlss_exposure_texture;
   shared.rt_light_surface = set.rt_light_surface;
   std::ranges::copy(set.rt_di_light, shared.rt_di_light);
+  shared.rt_sun_share = set.rt_sun_share;
+  shared.rt_sun_share_tint = set.rt_sun_share_tint;
   shared.fg_frame = set.fg_frame;
   shared.fg_hudless = set.fg_hudless;
   shared.fg_motion = set.fg_motion;

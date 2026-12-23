@@ -37,6 +37,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
     if ((path_flags & PATH_REUSE_HISTORY) != 0u) {
 #if defined(GI_BIAS_RAYTRACED)
       surface.moved = SurfaceMoved(id.xy, surface);
+      gi_today = surface;
 #endif
       RTXDI_RandomSamplerState rng = GiSampler(id.xy, DIM_GI_TEMPORAL);
       RTXDI_GITemporalResamplingParameters parameters = gi_temporal;

@@ -14,7 +14,13 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_
 
+#if defined(DI_PAIR)
+#define TW_POINT_LIGHT_PARTS
+#endif
+#include "../tw_sun_light.hlsli"
 #include "./rt_di_store.hlsli"
+#include "./rt_sun.hlsli"
+#include "./rt_sun_light.hlsli"
 
 RWTexture2D<uint> light_mask : register(u22);
 RWTexture2D<uint> light_history[2] : register(u32);
@@ -29,28 +35,41 @@ cbuffer DiPass : register(b2) {
   uint di_block_row_pitch;  // RTXDI_ReservoirBufferParameters (RTXDI's CalculateReservoirBufferParameters)
   uint di_array_pitch;
   uint di_flags;           // DI_*
-  uint di_uniform_random;  // the frame's number for the temporal pass's permutation
   uint di_offset_mask;     // the neighbour offsets' count - 1
   uint di_last_array;      // the reservoirs' array the last trace's shading read (0-2)
+  float3 di_last_eye;      // the last trace's camera in this trace's space (0: not known or not moved)
 };
 // The last trace's reservoirs (DI_HISTORY_ARRAY), light surface, lights and light places are valid.
 static const uint DI_HISTORY = 1u;
-// Test switches (RENODX_TW_DI_TEST, rt_d3d12.hpp): the bias correction (0 ray traced, 1 basic, 2 pairwise, 3 off) at
-// bits 1-2, no temporal pass, no spatial pass.
-static const uint DI_BIAS_SHIFT = 1u;
+// Test switches (RENODX_TW_DI_TEST, rt_d3d12.hpp): no temporal pass, no spatial pass; the host works the bias correction's (bits
+// 1-2) and the boiling filter's (128) into the block (rt_di_settings.hpp).
 static const uint DI_NO_TEMPORAL = 8u;
 static const uint DI_NO_SPATIAL = 16u;
 // The DI textures' formats (rt_d3d12.hpp; rt_di_shade.hlsl DiStore): the slm texture R11G11B10_FLOAT, the skinlm one
 // at the next bit; each else R16G16B16A16_FLOAT (dlaa_bridge.h's two).
 static const uint DI_LIGHT_R11G11B10 = 32u;
-// The last trace's scene is bound whole at `scene_previous`: the temporal bias ray asks it (rt_d3d12.hpp; R-2520: not set
-// before the host keeps that scene; t15 is bound in every list that runs these passes, set or not).
+// The sun is one more light of the memory (bridge RT_DI_SUN, R-2545): SUN_LIGHT, the solid ray for every pick, the exact ray
+// for the shading alone (rt_sun_light.hlsli).
+static const uint DI_SUN = 256u;
+// The last trace's scene is bound whole at `scene_previous`: the temporal bias ray asks it
+// (rt_d3d12.hpp; R-2520: not set before the host keeps that scene; t15 is bound in every list that runs these passes, set or not).
 static const uint DI_LAST_SCENE = 512u;
-// Test switch (RENODX_TW_DI_TEST=128): no boiling filter (rt_di_temporal / rt_di_spatiotemporal; today's reservoirs).
-static const uint DI_NO_BOIL = 128u;
-// RTXDI's boiling filter strength, its default [NV: RTXDI-Library Source\ReSTIRDI.cpp:67-73, on at 0.2]: a reservoir
-// whose weight sum stands above (10 / 0.2 - 9 =) 41 x its 8 x 8 group's mean non-zero one is emptied.
-static const float DI_BOIL_STRENGTH = 0.2f;
+// The history's two rules of RTX Remix's without a field in NVIDIA's block (rt_rtxdi_bridge.hlsli DiTemporalParameters), and the test
+// switch that leaves the second, a turned surface's, out.
+static const uint DI_HISTORY_REMIX = 1024u;
+static const uint DI_NO_TURNING = 2048u;
+
+// The sun's index among the lights (rt_light_list.hpp SUN_LIGHT): behind every torch, the same in each trace.
+static const uint SUN_LIGHT = 32768u;
+// The start of each DI pixel's sun rays from its position (PixelSunStart toward the disk's middle), this trace's at DiParity(),
+// the last's at the other, as di_origin has the torches' [NV: RTXDI FullSample RAB_VisibilityTest.hlsli:19-29, one start a
+// surface for every shadow ray; RTX Remix RtxdiApplicationBridge.slangh:1052-1059 keeps one of both frames, along the normal]
+// [OURS OP-232: as an offset in x, y and z: this start goes toward the sun, and working it out again would cost a ray at every
+// ask and, for a last surface, the last camera].
+RWTexture2D<float4> di_sun_origin[2] : register(u129);
+// The sun as the last DI request had it: two texels (the way toward it, its colour) a half, in turns by DiParity(). Written by
+// rt_di_shade, colour 0 without the sun [NV: RTXDI FullSample RAB_LightInfo.hlsli:30, the last frame's lights kept].
+RWStructuredBuffer<float4> di_last_sun : register(u181);
 
 // The reservoirs' arrays (rt_d3d12.hpp DI_RESERVOIR_ARRAYS).
 #if defined(DI_FUSED)
@@ -76,6 +95,18 @@ static const float DI_BOIL_STRENGTH = 0.2f;
 // ours: the light history's two sets alternate each trace, as rt_lights writes them.
 uint DiParity() {
   return ((path_flags & PATH_AMBIENT_PARITY) != 0u) ? 0u : 1u;
+}
+
+// The sun of this trace, or `last`: of the last DI request.
+struct DiSun {
+  float4 toward;  // the way toward the middle of its disk, w 0: no sun
+  float4 light;   // its colour times the game's diffuse scale, which is w
+};
+DiSun DiSunOf(bool last) {
+  DiSun result;
+  result.toward = last ? di_last_sun[2u * (1u - DiParity())] : sun[uint2(0, 0)];
+  result.light = last ? di_last_sun[2u * (1u - DiParity()) + 1u] : sun[uint2(SUN_LIGHT_TEXEL, 0)];
+  return result;
 }
 
 // Torch `index` of this trace's whole list, or `last`: of the last trace's as that trace had it (rt_scene.hlsli lights_all).

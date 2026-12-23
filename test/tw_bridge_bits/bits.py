@@ -28,9 +28,9 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIG
 FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_RANGE_SHIFT": 2}  # a shift and its field's width in bits
 # Values that waiting branches and written designs have taken; each goes when its constant lands (R-2412, coordinator 12-22).
 RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 64: "guided paths",
-                         1024: "sun in the memory", 2048: "short history", 4096: "fog volume",
+                         2048: "short history", 4096: "fog volume",
                          8192: "fog volume array", 1 << 31: "control"},
-            "rt_di_flags": {256: "smoke fallback", 512: "sun in the memory", 1024: "fog smoke", 2048: "before the bounce",
+            "rt_di_flags": {256: "smoke fallback", 1024: "fog smoke", 2048: "before the bounce",
                             4096: "NRD torches", 8192: "fog volume"},
             "rt_nrd_off": {16: "reflections whole", 32: "pair"}}
 HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRACE_PART_SUN": "rt_flags",

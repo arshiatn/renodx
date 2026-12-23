@@ -224,7 +224,7 @@ failures += unseen if swaps else ["no form fault"]
 values = [{name: int(value) for name, value in re.findall(pattern, (HELPER / file).read_text())}
           for file, pattern in (("rt_di_settings.hpp", r"constexpr uint32_t (DI_\w+) = (\d+);"), ("rt_di_surface.hlsli", r"static const uint (DI_\w+) = (\d+)u;"))]
 shared = values[0].keys() & values[1].keys()
-other = [name for name in shared if values[0][name] != values[1][name]] + ([] if {"DI_BIAS_SHIFT", "DI_NO_SPATIAL", "DI_NO_BOIL", "DI_LAST_SCENE"} <= shared else ["a bit is missing"])
+other = [name for name in shared if values[0][name] != values[1][name]] + ([] if {"DI_NO_SPATIAL", "DI_LAST_SCENE", "DI_HISTORY_REMIX", "DI_NO_TURNING"} <= shared else ["a bit is missing"])
 print(f"{'FAIL' if other else 'ok'} A-0 the bits of rt_di_settings.hpp in the shaders: {', '.join(sorted(shared))} {'; '.join(other)}; not in them yet: {', '.join(sorted(values[0].keys() - shared))}")
 failures += other
 for folder in (library, rtxpt_library):

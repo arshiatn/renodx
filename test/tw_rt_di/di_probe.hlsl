@@ -3,11 +3,13 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's parts 12-17, 19, 23-26 and 29: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
+// tests.cpp's parts 12-17, 19 and 23-30 and 33: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
 // where tests.cpp reads it.
 #if defined(PROBE_LAST_SCENE)
 #define LAST_SCENE_PASS
 #define PROBE_BIAS_RAY
+#elif defined(PROBE_MOVED)
+#define LAST_SCENE_PASS
 #endif
 #if defined(PROBE_TORCH)
 #include "../../src/games/twattila/dlaa_helper/rt_path.hlsli"
@@ -70,10 +72,21 @@ void main(uint3 id : SV_DispatchThreadID) {
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   const RTXDI_DIReservoir reservoir = RTXDI_LoadDIReservoir(DiReservoirParameters(), pixel, DI_SHADE_ARRAY);
   float light = 0.f;
+#if defined(PROBE_WITH_SUN)
+  const SunPixel seen_from = SunPixelAt(int2(pixel), positions[pixel], false);
+  const float whole_sun = RAB_GetLightSampleTargetPdfForSurface(RAB_SamplePolymorphicLight(RAB_LoadLightInfo(SUN_LIGHT, false), surface, 0.5f), surface);
+  float3 colour;
+  float smoke;
+#endif
   if (RTXDI_IsValidDIReservoir(reservoir)) {
     const RAB_LightInfo picked = RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false);
     const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(picked, surface, RTXDI_GetDIReservoirSampleUV(reservoir));
     const float weight = RTXDI_GetDIReservoirInvPdf(reservoir);
+#if defined(PROBE_WITH_SUN)
+    if (light_sample.light == SUN_LIGHT) {
+      light = whole_sun * weight * SunSeen(seen_from, surface.sun_origin, light_sample.direction, colour, smoke);
+    } else
+#endif
     if (light_sample.light != RTXDI_InvalidLightIndex && weight > 0.f && RAB_GetConservativeVisibility(surface, light_sample)) {
       light = Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false), light_sample.position)) * weight;
     }
@@ -86,8 +99,74 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float arriving = Luminance(DiLight(surface.texel, surface.position, lit, lit.place.xyz));
       if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact += arriving;
     }
+#if defined(PROBE_WITH_SUN)
+    [loop]
+    for (uint point_index = 0u; point_index < 256u; ++point_index) {
+      const float2 uv = (float2(point_index % 16u, point_index / 16u) + float2(Random(uint4(pixel, point_index, 77u)), Random(uint4(pixel, point_index, 78u)))) / 16.f;
+      exact += whole_sun / 256.f * SunSeen(seen_from, surface.sun_origin, SunLightPoint(sun[uint2(0, 0)].xyz, uv), colour, smoke);
+    }
+#endif
   }
   probe_out[((frame - FIRST_FRAME) / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x] += float4(light, light * light, exact, reservoir.M);
+}
+#elif defined(PROBE_SUN)
+// Every STEP-th pixel's light, the torches' (di_light) and K times what the whole sun adds there, summed by block of BLOCK_FRAMES
+// frames from FIRST_FRAME, two values a pixel: (sum, sum of squares, K's sum, V's sum), (the exact V: DISK_POINTS squared points
+// of the disk from the pixel's start, a sun of which its rim alone is seen counts as RIM; the whole sun's light; the exact torches' light, all FIRST_FRAME alone; the frames with a
+// share that rt_di_shade.hlsl does not promise).
+RWTexture2D<float2> sun_share : register(u128);
+static const uint DISK_POINTS = 32u;
+static const uint RIM_POINTS = 256u;  // no gap to a straight edge over 1e-4 of the radius
+static const float RIM = 1.0e-6f;
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  const uint2 measured = uint2(width, height) / STEP;
+  if (any(id.xy >= measured)) return;
+  SceneRayFlags();
+  const uint2 pixel = id.xy * STEP + STEP / 2u;
+  const float4 position = positions[pixel];
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
+  const bool in_memory = RAB_IsSurfaceValid(surface);
+  const float2 share = sun_share[pixel];
+  float whole_sun = 0.f;
+  bool promised = share.x == share.y;  // the sky, and a surface without a memory
+  if (position.w <= 0.f) {
+    promised = all(share == 1.f);
+  } else if (in_memory) {
+    whole_sun = RAB_GetLightSampleTargetPdfForSurface(RAB_SamplePolymorphicLight(RAB_LoadLightInfo(SUN_LIGHT, false), surface, 0.5f), surface);
+    promised = (share.x > 0.f) ? share.y > 0.f : (share.y == 0.f || abs(share.y - visibility[pixel]) < 0.0005f);
+  }
+  const float light = Luminance(di_light[0][pixel].rgb) + whole_sun * share.x;
+  float3 exact = 0.f;
+  if (frame == FIRST_FRAME && position.w > 0.f) {
+    const SunPixel seen_from = SunPixelAt(int2(pixel), position, false);
+    [loop]
+    for (uint point_index = 0u; point_index < DISK_POINTS * DISK_POINTS; ++point_index) {
+      const float2 jitter = float2(Random(uint4(pixel, point_index, 77u)), Random(uint4(pixel, point_index, 78u)));
+      const float3 direction = SunLightPoint(sun[uint2(0, 0)].xyz, (float2(point_index % DISK_POINTS, point_index / DISK_POINTS) + jitter) / DISK_POINTS);
+      float3 colour;
+      float smoke;
+      exact.x += SunSeen(seen_from, in_memory ? surface.sun_origin : PixelSunStart(seen_from.position, seen_from.normal, direction), direction, colour, smoke);
+    }
+    exact.x /= DISK_POINTS * DISK_POINTS;
+    [loop]
+    for (uint rim_index = 0u; exact.x <= 0.f && rim_index < RIM_POINTS; ++rim_index) {
+      const float3 direction = SunLightPoint(sun[uint2(0, 0)].xyz, float2(1.f, float(rim_index) / RIM_POINTS));
+      float3 colour;
+      float smoke;
+      if (SunSeen(seen_from, in_memory ? surface.sun_origin : PixelSunStart(seen_from.position, seen_from.normal, direction), direction, colour, smoke) > 0.f) exact.x = RIM;
+    }
+    exact.y = whole_sun;
+    [loop]
+    for (uint torch = 0u; torch < listed_lights; ++torch) {
+      const DiLocalLight lit = DiLightOf(torch, false);
+      const float arriving = in_memory ? Luminance(DiLight(surface.texel, surface.position, lit, lit.place.xyz)) : 0.f;
+      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact.z += arriving;
+    }
+  }
+  const uint at = 2u * (((frame - FIRST_FRAME) / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x);
+  probe_out[at] += float4(light, light * light, share);
+  probe_out[at + 1u] += float4(exact, promised ? 0.f : 1.f);
 }
 #else
 [numthreads(64, 1, 1)]
@@ -127,7 +206,45 @@ void main(uint3 id : SV_DispatchThreadID) {
   RAB_LightSample light_sample = RAB_EmptyLightSample();
   light_sample.position = lights[0].xyz;
   light_sample.light = 0u;
+#if defined(PROBE_SUN_RAY)
+  // The sun straight above, its rays' starts the torches'.
+  current.sun_origin = first.xyz;
+  previous.sun_origin = second.xyz;
+  light_sample.direction = float3(0.f, 1.f, 0.f);
+  light_sample.light = SUN_LIGHT;
+#endif
   probe_out[id.x] = RAB_GetTemporalConservativeVisibility(current, previous, light_sample) ? 1.f : 0.f;
+#elif defined(PROBE_MOVED)
+  // (a pixel, how far from the vertical its rays' start leans: sine, cosine): whether the last trace's surface there moved, whether
+  // its history sees a torch half a metre over today's, and the last list's torch 0 for that history against today's surface: the
+  // target's share of today's, how far its point is from today's (metres).
+  const uint2 pixel = uint2(first.xy);
+  SceneRayFlags();
+  const float4 now = positions[pixel];
+  const float4 seen = LastTracePosition(pixel);
+  RAB_Surface current = RAB_EmptySurface();
+  RAB_Surface previous = RAB_EmptySurface();
+  current.position = now.xyz;
+  current.depth = now.w;
+  current.normal = float3(0.f, 1.f, 0.f);
+  current.texel = uint4(0x80FF80u, 0x808080u, 0u, TW_POINT_LIGHT_SLM);
+  current.members = 0xFFFFFFFFu;
+  previous = current;
+  current.origin = now.xyz + float3(0.f, SurfaceOffset(now.w), 0.f);
+  di_today = current;
+  previous.position = seen.xyz;
+  previous.depth = seen.w;
+  previous.origin = seen.xyz + SurfaceOffset(seen.w) * float3(first.zw, 0.f);
+  RAB_LightSample light_sample = RAB_EmptyLightSample();
+  light_sample.position = now.xyz + float3(0.f, 0.5f, 0.f);
+  light_sample.light = 0u;
+  light_sample.moved = DiHistoryMoved(previous, 0u);
+  const RAB_LightInfo torch = RAB_LoadLightInfo(0u, true);
+  const RAB_LightSample of_history = RAB_SamplePolymorphicLight(torch, previous, 0.25f);
+  const RAB_LightSample of_today = RAB_SamplePolymorphicLight(torch, current, 0.25f);
+  probe_out[id.x] = float4(light_sample.moved ? 1.f : 0.f, RAB_GetTemporalConservativeVisibility(current, previous, light_sample) ? 1.f : 0.f,
+                           RAB_GetLightSampleTargetPdfForSurface(of_history, previous) / RAB_GetLightSampleTargetPdfForSurface(of_today, current),
+                           distance(of_history.position, of_today.position));
 #elif defined(PROBE_LAST_LIGHT)
   // A light of the last trace's: its place and reach, or its colour and falloff.
   const DiLocalLight last = DiLightOf((uint)first.x, true);
@@ -136,7 +253,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const RTXDI_DISpatialResamplingParameters parameters = DiSpatialParameters();
   const float4 values[3] = {
       float4(parameters.numSamples, parameters.numDisocclusionBoostSamples, parameters.targetHistoryLength, parameters.discountNaiveSamples),
-      float4(parameters.neighborOffsetSamplingMode, parameters.biasCorrectionMode, parameters.enableMaterialSimilarityTest, DI_HISTORY_FRAMES),
+      float4(parameters.neighborOffsetSamplingMode, parameters.biasCorrectionMode, parameters.enableMaterialSimilarityTest,
+             di_settings.temporalResamplingParams.maxHistoryLength),
       float4(parameters.samplingRadius, parameters.depthThreshold, parameters.normalThreshold, 0.f)};
   probe_out[id.x] = values[min(id.x, 2u)];
 #elif defined(PROBE_HISTORY_TESTS)
@@ -146,7 +264,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   surface.position = positions[pixel].xyz;
   surface.depth = positions[pixel].w;
   surface.normal = second.xyz;
-  const RTXDI_DITemporalResamplingParameters parameters = DiTemporalParameters(pixel, surface);
+  RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_TEMPORAL));
+  const RTXDI_DITemporalResamplingParameters parameters = DiTemporalParameters(pixel, surface, rng);
   probe_out[id.x] = float4(parameters.depthThreshold, parameters.normalThreshold, parameters.maxHistoryLength, 0.f);
 #endif
 }

@@ -119,7 +119,8 @@
   // [OURS: exact: a pixel reaching at most LIGHT_RAYS_ALWAYS listed lights has a ray for each, so nothing is left to pick
   // or reuse; RTXDI samples such a pixel too (ATN 12-20, Q13). With the whole list every pixel is a DI pixel: a tile's list
   // does not hold all the torches that reach it.]
-  if (whole_list || (countbits(reached_slots) > LIGHT_RAYS_ALWAYS && DiShadedFrame())) {
+  // With the sun in the memory too (PATH_LIGHT_MEMORY).
+  if (whole_list || (((path_flags & PATH_LIGHT_MEMORY) != 0u || countbits(reached_slots) > LIGHT_RAYS_ALWAYS) && DiShadedFrame())) {
     light_mask[id.xy] = 0u;
     light_history[parity_written][id.xy] = DI_PIXEL_WORD;
 #if defined(TORCH_IRRADIANCE)
@@ -138,6 +139,13 @@
       const float3 di_offset = f16tof32(f32tof16(di_start - position.xyz));
       di_origin[DiParity()][id.xy] = float4(di_offset, 0.f);
       di_surface.origin = position.xyz + di_offset;
+      if ((di_flags & DI_SUN) != 0u) {
+        float3 sun_start = PixelSunStart(start_place, normal, sun[uint2(0, 0)].xyz);
+        if (OnTracedGround(start_place)) sun_start += normal * (length(sun_start - position.xyz) * (1.f / 1024.f));  // rt_di_initial.hlsl's
+        const float3 sun_offset = f16tof32(f32tof16(sun_start - position.xyz));
+        di_sun_origin[DiParity()][id.xy] = float4(sun_offset, 0.f);
+        di_surface.sun_origin = position.xyz + sun_offset;
+      }
 #if defined(CONTROL_PT_DI_SEED)
       // Test (M2, a control build's fused arms): another seed.
       RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL + 1u));

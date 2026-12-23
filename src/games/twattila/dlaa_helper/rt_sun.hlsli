@@ -14,6 +14,9 @@
 // rt_trace's old order: DXC numbers the UAV ranges in declaration order, so that order keeps the hybrid's bytes (W0;
 // ambient u1 declared in rt_trace instead renumbered U2..U5).
 
+#ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SUN_HLSLI_
+#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SUN_HLSLI_
+
 RWTexture2D<unorm float> visibility : register(u0);
 RWTexture2D<unorm float> ambient : register(u1);
 RWTexture2D<float2> sun_rays : register(u2);  // soft shadows: lit, blocker distance
@@ -180,3 +183,5 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
 bool ShowsGrass(float4 position) {
   return ShowsCard(position, GRASS | GRASS_STILL);
 }
+
+#endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SUN_HLSLI_
