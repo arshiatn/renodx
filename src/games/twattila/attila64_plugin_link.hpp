@@ -1246,9 +1246,12 @@ inline void PublishScales(const std::array<float, internal::plugin::SCALE_COUNT>
     }
   }
   active &= rows_scales;
-  if (block->scales_active.load(std::memory_order_relaxed) != active) {
+  if (const uint32_t before = block->scales_active.load(std::memory_order_relaxed); before != active) {
     block->scales_active.store(active, std::memory_order_relaxed);
-    renodx::utils::log::i(std::format("[Total War] 64-bit Attila: engine scales active {:#x}", active));
+    // The soldiers' reach comes and goes with the ray scene's room in a battle: no line for it alone.
+    if (((before ^ active) & ~(1u << plugin::SCALE_SOLDIER_REACH)) != 0) {
+      renodx::utils::log::i(std::format("[Total War] 64-bit Attila: engine scales active {:#x}", active));
+    }
   }
   if (const uint32_t notices = block->notices.load(std::memory_order_relaxed);
       (notices & ~internal::notices_logged) != 0) {
