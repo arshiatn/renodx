@@ -22,7 +22,7 @@
 
 #include "rt_nrd_pair.h"
 
-// NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, 5a28bc7, its DXIL shaders in a static library;
+// NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, 8f54396, its DXIL shaders in a static library;
 // build.ps1 adds it when build\downloads\nrd holds it, built by its comment there; without it, the built-in denoisers).
 #if __has_include(<NRD.h>)
 #include <NRD.h>
@@ -40,7 +40,7 @@ inline bool RigidView(const float* view_projection) {
   return !(std::abs(forward_length_squared - 1.f) > 0.010001825f);
 }
 
-// NRD-Sample's hit distance parameter A [NV: NRDSample.cpp:3758-3759, sandbox 515d0d5]; its B 0.1 and C 20 are the library's.
+// NRD-Sample's hit distance parameter A [NV: main a4f1be9 NRDSample.cpp:255, :3745]; its B 0.1 and C 20 are the library's.
 static constexpr float NRD_HIT_DISTANCE_METRES = 3.f;
 
 }  // namespace twattila::dlaa_helper
@@ -49,7 +49,7 @@ static constexpr float NRD_HIT_DISTANCE_METRES = 3.f;
 namespace twattila::dlaa_helper {
 
 // The frame time NRD-Sample counts its history by [NV: NRIFramework Timer.cpp Timer::UpdateFrameTime, main a47ff2ea, its
-// "very smoothed" one; read by NRDSample.cpp:2201]: one a scene, every denoiser's.
+// "very smoothed" one; read by NRDSample.cpp:1771]: one a scene, every denoiser's.
 class NrdFrameClock {
  public:
   // Once a request at `now_ms` (any steady clock); a game frame's later requests change nothing. [OURS: a time over
@@ -74,23 +74,26 @@ class NrdFrameClock {
   bool started_ = false;
 };
 
-// NRD-Sample's settings [NV: NRDSample.cpp, sandbox 515d0d5 (unreleased); test/tw_nrd_settings holds each value]: its
-// history in seconds of `fps`, never past the frames since the last reset (Nrd12::FramesSinceReset). `main` (a21da62)
-// takes 0.33 s; 0.5 s is also the library's default (NRDSettings.h:215).
-static constexpr float NRD_ACCUMULATION_SECONDS = 0.5f;  // :29
-static constexpr uint32_t NRD_MAX_FRAMES = 60;           // :38
+// NRD-Sample's settings [NV: NRDSample.cpp, main a4f1be9, and for the occlusion, which main no longer has, sandbox 9262280;
+// test/tw_nrd_settings holds each value]: its history in seconds of `fps`, never past the frames since the last reset
+// (Nrd12::FramesSinceReset).
+static constexpr float NRD_LIGHT_SECONDS = 0.33f;     // main :29, :1775
+static constexpr float NRD_OCCLUSION_SECONDS = 0.5f;  // sandbox :29; also the library's default (NRDSettings.h:214)
+static constexpr uint32_t NRD_MAX_FRAMES = 60;        // main :38
+// The blur's lobe where the denoised SH is resolved at the pixel's own normal, which brings the detail back [NV: main
+// :3751-3752; NRD README.md:932].
+static constexpr float NRD_RESOLVED_LOBE_FACTOR = 1.333f;
 // The antilag's luminance sigma where one pixel of four is traced (Quarter rates, the Light Bounce's coarser grids) [NV: NRD
 // README.md:930 "recommended to increase sigmaScale in antilag settings", without a number; the sample traces no quarter
 // rate]. [OURS: the number: NVIDIA's own larger one, NRDSettings.h's "old default was 4.0"; the library's is 2.]
 static constexpr float NRD_QUARTER_SIGMA_SCALE = 4.f;
 
-// REBLUR's for the Light Bounce and the reflections (:605-614, :2200-2221). `units_per_metre`: the campaign's world unit is
-// 25 m [NV: NRDSettings.h "if "unit" is not "meter", all default values must be converted"]; must equal the front's
-// parameters (rt_scene.hlsli ReblurHitDistanceParameters). `quarter`: one pixel of four, or fewer, is traced.
-// [OURS: checkerboardMode stays OFF, where the sample's default is WHITE (:280, :607, RESOLUTION_HALF): every texel handed
-// to NRD holds its own traced value, there is no checkerboard to fill in.]
-inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_reset, float units_per_metre, bool quarter) {
-  const uint32_t frames = std::min({std::max(nrd::GetMaxAccumulatedFrameNum(NRD_ACCUMULATION_SECONDS, fps), 1u), frames_since_reset, NRD_MAX_FRAMES});
+// REBLUR's for the Light Bounce and the reflections (main :547-556, :1771-1789). `units_per_metre`: the campaign's world unit
+// is 25 m [NV: NRDSettings.h "if "unit" is not "meter", all default values must be converted"]; must equal the front's
+// parameters (rt_scene.hlsli ReblurHitDistanceParameters). `quarter`: one pixel of four, or fewer, is traced. `seconds`: the
+// history's length. `lobe_factor`: NRD_RESOLVED_LOBE_FACTOR for an SH signal that is resolved, else 1.
+inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_reset, float units_per_metre, bool quarter, float seconds, float lobe_factor) {
+  const uint32_t frames = std::min({std::max(nrd::GetMaxAccumulatedFrameNum(seconds, fps), 1u), frames_since_reset, NRD_MAX_FRAMES});
   return {
       .hitDistanceParameters = {.A = NRD_HIT_DISTANCE_METRES * units_per_metre},
       .antilagSettings = {.luminanceSigmaScale = quarter ? NRD_QUARTER_SIGMA_SCALE : nrd::ReblurAntilagSettings{}.luminanceSigmaScale},
@@ -98,14 +101,15 @@ inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_
       .maxFastAccumulatedFrameNum = frames / 5,
       .maxStabilizedFrameNum = frames,
       .fastHistoryClampingSigmaScale = 1.5f,
-      .minMaterialForDiffuse = 0.f,   // MATERIAL_ID_DEFAULT, _METAL (:608-609); rt_nrd_front.hlsl packs material 0 everywhere
+      .lobeAngleFraction = nrd::ReblurSettings{}.lobeAngleFraction * lobe_factor,
+      .minMaterialForDiffuse = 0.f,   // MATERIAL_ID_DEFAULT, _METAL (:550-551); rt_nrd_front.hlsl packs material 0 everywhere
       .minMaterialForSpecular = 1.f,
   };
 }
 
-// REBLUR's for the occlusion signals (AO, specular occlusion): "cleaner by the definition" (:616-624).
+// REBLUR's for the occlusion signals (AO, specular occlusion): "cleaner by the definition" (sandbox :616-624, :2206).
 inline nrd::ReblurSettings NrdOcclusionSettings(float fps, uint32_t frames_since_reset, float units_per_metre, bool quarter) {
-  nrd::ReblurSettings settings = NrdRadianceSettings(fps, frames_since_reset, units_per_metre, quarter);
+  nrd::ReblurSettings settings = NrdRadianceSettings(fps, frames_since_reset, units_per_metre, quarter, NRD_OCCLUSION_SECONDS, 1.f);
   settings.historyFixFrameNum = 2;
   settings.fastHistoryClampingSigmaScale = 1.1f;
   settings.minBlurRadius = 5.f;
@@ -128,8 +132,7 @@ inline nrd::ReblurSettings NrdResampledSettings(float fps, float units_per_metre
   };
 }
 
-// SIGMA's (:2215-2217, :4204-4206); its history is not held back after a reset. `toward_sun`: world space.
-// [OURS: checkerboardMode stays OFF (:4207: WHITE by default): every pixel's sun ray is traced.]
+// SIGMA's (main :1783-1785, :3729-3731); its history is not held back after a reset. `toward_sun`: world space.
 inline nrd::SigmaSettings NrdShadowSettings(float fps, const std::array<float, 3>& toward_sun) {
   return {
       .lightDirection = {toward_sun[0], toward_sun[1], toward_sun[2]},
@@ -627,6 +630,7 @@ class Nrd12 {
 #if __has_include("rt_recorder_build.h")
   // The recorder's (rt_d3d12.hpp): the history (the permanent pool's textures, resting in their states), the last frame's
   // fields; a play-back's denoiser takes them again with NRD's first use spent (a first use clears the history).
+  static constexpr uint32_t LIBRARY = 0x8f54396;  // the NRD whose history it is, its commit
   struct Kept {
     uint32_t frame_index = 0;
     uint32_t last_frame = 0;
@@ -635,7 +639,8 @@ class Nrd12 {
     std::array<float, 16> last_view_to_clip = {};
     std::array<float, 16> last_world_to_view = {};
     std::array<float, 2> last_jitter = {};
-    std::array<float, 4> last_eye = {};  // the last: older recordings end before it
+    std::array<float, 4> last_eye = {};
+    uint32_t library = LIBRARY;
   };
   std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> History() const {
     std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> history;

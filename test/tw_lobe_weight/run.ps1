@@ -1,14 +1,14 @@
 # The reflections' mean lobe weight as a shader reads it (tests.cpp): dlaa_helper/rt_path.hlsli LobeMeanWeight over
 # rt_lobe_weight.h against the integral, on the GPU; its two CONTROLs must fail. amd64. Also the committed header
 # against its generator (rt_lobe_weight.py --check).
-# -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_lean\Shaders, as build.ps1's; CONTROL a's fit).
+# -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_8f54396\Shaders, as build.ps1's; CONTROL a's fit).
 # The GPU run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock ticket,
 # not no lock). -NoLock: the caller already holds the GPU lock.
 param([string]$Nrd = '', [string]$Lock = '', [string]$OutDir = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_lobe_weight'
-if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_lean\Shaders' }
+if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_8f54396\Shaders' }
 & python -I -B (Join-Path $repairRoot 'src\games\twattila\dlaa_helper\rt_lobe_weight.py') --check
 if ($LASTEXITCODE -ne 0) { throw 'rt_lobe_weight.h is not what rt_lobe_weight.py writes' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath

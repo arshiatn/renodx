@@ -88,8 +88,8 @@ Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_fog.h" -Vn RT_FOG "$PSScriptRoot\
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_fog_omm.h" -Vn RT_FOG_OMM "$PSScriptRoot\rt_fog.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_bounce.h" -Vn RT_BOUNCE "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_omm.h" -Vn RT_BOUNCE_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_5 -E main -O3 -D CONTROL_NRD_HIT_UNCLAMPED -Fh "$out\rt_bounce_far.h" -Vn RT_BOUNCE_FAR "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_9 -E main -O3 -D CONTROL_NRD_HIT_UNCLAMPED -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_far_omm.h" -Vn RT_BOUNCE_FAR_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 -D HIT_DISTANCE_WORLD -Fh "$out\rt_bounce_far.h" -Vn RT_BOUNCE_FAR "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_9 -E main -O3 -D HIT_DISTANCE_WORLD -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_far_omm.h" -Vn RT_BOUNCE_FAR_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_path.h" -Vn RT_PATH "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 @regir -D OPACITY_MICROMAPS -Fh "$out\rt_path_omm.h" -Vn RT_PATH_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT -Fh "$out\rt_reflect.h" -Vn RT_REFLECT "$PSScriptRoot\rt_path.cs_6_5.hlsl"
@@ -486,20 +486,20 @@ if ((Test-Path "$xess\inc\xess\xess_d3d12.h") -and ((Test-Path $xess_dlls) -notc
 } else {
   $sdk_missing += "XeSS SDK 3.0.2, xess_d3d12.h and its three DLLs ($xess)"
 }
-# NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, commit 5a28bc7, source only) for the
-# Denoiser setting when it sits built in build\downloads\nrd\NRD_lean_conf: git clone, git checkout 5a28bc7, then cmake
+# NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, commit 8f54396, source only) for the
+# Denoiser setting when it sits built in build\downloads\nrd\NRD_8f54396: git clone, git checkout 8f54396, then cmake
 # -S . -B _Build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER=clang-cl
 # -DCMAKE_CXX_FLAGS=-mssse3 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DNRD_STATIC_LIBRARY=ON
 # -DNRD_EMBEDS_SPIRV_SHADERS=OFF -DNRD_EMBEDS_DXBC_SHADERS=OFF -DSHADERMAKE_FXC_PATH=<fxc.exe>
-# -DNRD_SUPPORTS_CHECKERBOARD=OFF -DNRD_SUPPORTS_HISTORY_CONFIDENCE=ON -DNRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX=OFF,
-# cmake --build _Build --target NRD. The two off are NVIDIA's own switches (its README: "prefer to disable unused
-# functionality to increase performance") for what the helper never asks: every Reblur / SigmaSettings::checkerboardMode
-# stays OFF, CommonSettings::isDisocclusionThresholdMixAvailable false (no IN_DISOCCLUSION_THRESHOLD_MIX). Anti-firefly
+# -DNRD_SUPPORTS_CHECKERBOARD=ON -DNRD_SUPPORTS_HISTORY_CONFIDENCE=ON -DNRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX=OFF,
+# cmake --build _Build --target NRD. The one off is NVIDIA's own switch (its README: "prefer to disable unused
+# functionality to increase performance") for what the helper never asks:
+# CommonSettings::isDisocclusionThresholdMixAvailable false (no IN_DISOCCLUSION_THRESHOLD_MIX). Anti-firefly
 # (REBLUR's default, used) and quad intrinsics stay in. RENODX_TW_NRD_PERFORMANCE_BUILD set:
-# build\downloads\nrd\NRD_lean_perf, v4.18.0 without history confidence plus -DREBLUR_PERFORMANCE_MODE=ON (NVIDIA:
+# build\downloads\nrd\NRD_8f54396_perf, the same plus -DREBLUR_PERFORMANCE_MODE=ON (NVIDIA:
 # "better performance and worse image quality"; every REBLUR: AO, Light Bounce, reflections; tests only until ATN picks
 # it). Its library goes into the helper (else the build fails).
-$nrd = Join-Path $root "build\downloads\nrd\$(if ($env:RENODX_TW_NRD_PERFORMANCE_BUILD) { 'NRD_lean_perf' } else { 'NRD_lean_conf' })"
+$nrd = Join-Path $root "build\downloads\nrd\$(if ($env:RENODX_TW_NRD_PERFORMANCE_BUILD) { 'NRD_8f54396_perf' } else { 'NRD_8f54396' })"
 $nrd_include = @()
 $nrd_library = @()
 $nrd_defines = @()
@@ -532,7 +532,7 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
   }
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$rtxdi\Include" -D NRD_SH -Fh "$out\rt_gi_final_nrd.h" -Vn RT_GI_FINAL_NRD "$PSScriptRoot\rt_gi_final.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 -I "$rtxdi\Include" -D NRD_SH -D OPACITY_MICROMAPS -Fh "$out\rt_gi_final_nrd_omm.h" -Vn RT_GI_FINAL_NRD_OMM "$PSScriptRoot\rt_gi_final.hlsl"
-  # The paths' builds for NRD's Light Bounce (rt_path.hlsli NRD_HIT_CLAMP: each path's hit distance as NVIDIA normalizes it;
+  # The paths' builds for NRD's Light Bounce (rt_path.hlsli NRD_HIT_CLAMP: each path's hit distance as NVIDIA compresses it;
   # rt_d3d12.hpp nrd_path_twins_, made at the first request that denoises it with NRD), so the builds above, Ray
   # Reconstruction's, carry none of its code.
   foreach ($rays in @(@('', @()), @('_one', @('-D', 'PATH_ONE_SAMPLE')), @('_gi', @('-D', 'PATH_ONE_SAMPLE', '-D', 'GI_RTXDI')))) {
@@ -551,7 +551,7 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FINISH_$signal" -D NRD_FINISH_VIEW_Z -Fh "$out\rt_nrd_finish_${signal}_VIEW_Z.h" -Vn "RT_NRD_FINISH_${signal}_VIEW_Z" "$PSScriptRoot\rt_nrd_finish.hlsl"
   }
 } else {
-  $sdk_missing += "NRD 4.18.1, built ($nrd\_Bin\NRD.lib)"
+  $sdk_missing += "NRD 8f54396 (4.18.1), built ($nrd\_Bin\NRD.lib)"
 }
 # NVIDIA's DLSS SDK (the external\DLSS submodule): its static NGX library and headers.
 $ngx_lib = "$root\external\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib"
