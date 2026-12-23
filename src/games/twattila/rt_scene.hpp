@@ -2334,13 +2334,15 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
     auto& objects = runtime.objects;
     const std::unique_lock lock(runtime.mutex);
     const auto& bridge = dlaa_bridge::bridge;
-    ComPtr<ID3D11Buffer> lighting;
-    ComPtr<ID3D11Buffer> fog;
-    native->PSGetConstantBuffers(1, 1, lighting.GetAddressOf());
-    native->PSGetConstantBuffers(2, 1, fog.GetAddressOf());
     // Who reads the numbers: Fog in Reflections. Each new reader adds its own: the fog's march, lit smoke, Ray
     // Reconstruction's guides, real torches.
     const bool wanted = runtime.settings.reflections && runtime.settings.reflection_fog;
+    ComPtr<ID3D11Buffer> lighting;
+    ComPtr<ID3D11Buffer> fog;
+    if (wanted) {
+      native->PSGetConstantBuffers(1, 1, lighting.GetAddressOf());
+      native->PSGetConstantBuffers(2, 1, fog.GetAddressOf());
+    }
     if (wanted && runtime.fog_numbers_frame != runtime.frame && bridge.ray_tracing && bridge.rt_sun.uav && objects.constants && lighting && fog) {
       if (!objects.fog_numbers_shader) {
         ComPtr<ID3D11Device> device;

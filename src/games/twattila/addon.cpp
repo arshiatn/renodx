@@ -3136,7 +3136,8 @@ void ConfigureAddon() {
         .default_value = 0.f,
         .label = "Stronger Torch Light on Smoke (Experimental)",
         .section = twattila::feature_settings::AA_SECTION,
-        .tooltip = "Torches and fires light smoke and dust as strongly as in NVIDIA's RTX Remix: up to 11 times more.\n"
+        .tooltip = "Torches and fires light smoke and dust as strongly as in NVIDIA's RTX Remix: most smoke 11 times\n"
+                   "more, the smoke of some fires a tenth less.\n"
                    "Needs Torch and Fire Light in Fog and Smoke above 0.",
         .labels = {"Off", "On"},
         .is_enabled = [] { return rt_sliders.light_glow > 0.f && rt_sliders.sun_shadows != 0.f && twattila::feature_settings::Upscaling(aa_sliders); },

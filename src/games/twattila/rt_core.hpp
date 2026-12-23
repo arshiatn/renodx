@@ -1553,7 +1553,9 @@ struct Runtime {
   uint64_t ambient_frame = UINT64_MAX;    // the frame an ambient occlusion pass took the traced ambient visibility
   uint64_t debug_ambient_frame = UINT64_MAX;  // the frame the game's AO pass drew into objects.debug_ambient
   float debug_ambient_mapping = 1.f;          // where its sun draws read it (KeepDebugAmbient), against a pixel's share of the picture
-  uint64_t fog_numbers_frame = UINT64_MAX;  // the frame the sun texture's texels 10 to 13 were written in (OnFogDraw)
+  // The frame the sun texture's texels 10 to 13 were written in (OnFogDraw). They stay, their mark too, in frames without a fog
+  // draw: a request may ask for them only while this is its own frame or the one before.
+  uint64_t fog_numbers_frame = UINT64_MAX;
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)

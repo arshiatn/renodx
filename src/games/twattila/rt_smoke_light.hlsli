@@ -4,8 +4,9 @@
  */
 
 // Torch and fire light on smoke and dust (the lit particles' pixel shaders, after ../shared.h): the helper's store of light in
-// space at the puff's own place [NV: RTX Remix lights every particle so, dxvk-remix resolve.slangh:145-185,
-// composite_alpha_blend.comp.slang:255-268], else the frame's brightest listed lights (rt_local_lights.hlsli).
+// space at the puff's own place [NV: RTX Remix lights every particle so, dxvk-remix resolve.slangh:158-175; its other
+// see-through surfaces only where no lit neighbour is found, composite_alpha_blend.comp.slang:255-268], else the frame's
+// brightest listed lights (rt_local_lights.hlsli).
 #ifndef SRC_GAMES_TWATTILA_RT_SMOKE_LIGHT_HLSLI_
 #define SRC_GAMES_TWATTILA_RT_SMOKE_LIGHT_HLSLI_
 
@@ -23,7 +24,8 @@ cbuffer rt_fog_view : register(b10) {
 };
 
 // A particle's light from all sides over a matte wall's facing the lamp: RTX Remix multiplies the particle's colour by
-// 0.282094792 (the first spherical harmonic) of the light's irradiance; the game's light colours are that over pi.
+// 0.282094792 (the first spherical harmonic) of the light's irradiance; the game's light colours are that over pi. (Its
+// comment at resolve.slangh:170 speaks of a further x 4; its code has none.)
 static const float SMOKE_TORCH_LEVEL = 0.886226925f;
 
 // pcg3d [Jarzynski and Olano 2020, "Hash Functions for GPU Rendering", JCGT 9 (3)].
