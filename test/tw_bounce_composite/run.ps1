@@ -68,6 +68,10 @@ $faults = @(
   @('M35', 14, $bounce, 'internal::PLANES_BUILT && !rays;', 'internal::PLANES_BUILT && !rays && runtime.settings.backface != 0.f;'),
   # NVIDIA's question whether a sample's surface faces the texel, turned round in the trace.
   @('M37', 14, 'light_bounce_trace.hlsli', 'dot(-front, source.normal) > 0.01f', 'dot(front, source.normal) > 0.01f', 'light_bounce_trace_screen_reach'),
+  # NRD's finished bounce averaged over frames again; the sky in a block's light; Full without its seventh level.
+  @('M40', 15, $bounce, 'if (rays && scale == 1 && dlaa_bridge::bridge.nrd_bounce) {', 'if (false) {'),
+  @('M41', 16, 'light_bounce_prepare_models.ps_5_0.hlsl', '#define BOUNCE_SKY_DEPTH 1.f', '', 'light_bounce_prepare_models'),
+  @('M42', 17, $bounce, '((PLANES_BUILT && scale == 1u) ? 1u : 0u)', '0u'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
