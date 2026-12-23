@@ -1735,6 +1735,7 @@
 - [x] 12-23 10:5x: R-2545: A2 finished 12-23 (3a2081103), being read; the sun's part stays off until last frame's scene is kept (R-2520) Owner: coord.
 - [x] 12-23 10:5x: R-2514: read by two 12-23: yes; the test's planted fault was too weak and is made real; NVIDIA highly recommends fewer position bits for templates (README:53, her D3D12 forest uses 2): look in G2 Owner: coord.
 - [x] 12-23 10:5x: R-2826: read by two 12-23: yes; small round, then the merge; R-2802: 12-23: the patch by itself is not closed by 'right enough' (its planted fault passed too); judged by blocks the patch is better in the day battle (.460 against .540), about even in the two others Owner: coord.
+- [x] 12-23 11:0x: R-2876: [ ] tw_pipeline_list lacks four pipeline names and tw_rt_omm_queries shows 9 FAILs on the newest merge line: the merger compares and cures. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
