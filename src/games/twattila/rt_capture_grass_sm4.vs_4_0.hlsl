@@ -47,6 +47,7 @@ cbuffer wind_VS : register(b1)
 
 
 #include "./motion.hlsli"
+#define RT_CAPTURE_UV_NEAREST
 #include "./rt_capture.hlsli"
 #include "./rt_grass.hlsli"
 
