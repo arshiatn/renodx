@@ -1808,7 +1808,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const bool generation_making = generation_backend != twattila::dlaa_bridge::FG_BACKEND_DLSS && proxy_generation->Making();
     if (generation_resources && as_of - fg_used > IDLE_RELEASE && !generation_making) {
       if (generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS) {
-        // In two steps a second apart, the second at a later wake or request: one line for both.
+        // In two steps ten seconds apart, the second at a later wake or request: one line for both.
         if (!generation_memory_before) {
           generation_memory_before = video_memory_mb();
           generation_release_ms = 0;

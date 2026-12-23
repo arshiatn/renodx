@@ -9,8 +9,8 @@
 // M2 each further on and off adds at most 69 MB (5, and the counter's 64).
 // B1 on again after a release, and in the middle of one: every present answered, no failure, no lost device.
 // S1 no error of Streamline in the helper's log (its warnings are printed, one line a kind).
-// Must fail M1: helpers built with RENODX_TW_CONTROL_DEFINES CONTROL_FG_RELEASE_NO_PRESENTS (300 MB more than the right
-// one) and CONTROL_FG_RELEASE_NO_MARKERS (150 MB more).
+// Must fail M1: helpers built with RENODX_TW_CONTROL_DEFINES CONTROL_FG_RELEASE_NO_PRESENTS (300 MB stay) and
+// CONTROL_FG_RELEASE_NO_MARKERS (150 MB more than the right one).
 // tests.exe [child]: 0 passed, 1 failed, 2 not run (no frame generation here).
 #include <windows.h>
 #include <d3d11_4.h>
@@ -166,7 +166,7 @@ int Child() {
     const size_t before = Releases().size();
     off();
     const ULONGLONG stopped = GetTickCount64();
-    while (Releases().size() == before && GetTickCount64() - stopped < 12000) frame(false);
+    while (Releases().size() == before && GetTickCount64() - stopped < 22000) frame(false);
     check(Releases().size() == before + 1, std::format("the release's line came {} ms after off", GetTickCount64() - stopped));
     for (int count = 0; count < 30; ++count) frame(false);
     on(std::format("again after release {}", cycle));
@@ -179,8 +179,8 @@ int Child() {
     const long rise = (left.back() - left.front()) / static_cast<long>(CYCLES - 1);
     check(rise <= 69, std::format("M2 {} MB more each on and off (at most 69)", rise));
   }
-  // Off for about as long as the idle time (2 s here): on again before, between and after the release's two steps.
-  for (const DWORD idle : {1900, 2300, 2700, 3100, 3500}) {
+  // On again before, between and after the release's two steps (about 2.2 s, the idle time here, and 12.3 s after off).
+  for (const DWORD idle : {1900, 2300, 7000, 12100, 13500}) {
     off();
     for (const ULONGLONG stopped = GetTickCount64(); GetTickCount64() - stopped < idle;) frame(false);
     const size_t released = Releases().size();

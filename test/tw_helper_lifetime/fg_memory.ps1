@@ -47,11 +47,11 @@ foreach ($file in 'renodx-tw-dlaa64.exe', 'sl.interposer.dll', 'sl.common.dll', 
 }
 Copy-Item -LiteralPath (Join-Path $build 'fg_bridge_test.exe') -Destination $realRoot -Force
 # Phases (fg_bridge_test's backend,output,multiplier,width,height,seconds,letters): DLSS each frame (e) or Ray
-# Reconstruction with the guides (g); frame generation on 8 s, then off 15 s (its idle release after 10 s); each kind
-# starts with 15 s off, its base.
+# Reconstruction with the guides (g); frame generation on 8 s, then off 26 s (its idle release after 10 s and, in a
+# second step, 20 s); each kind starts with 26 s off, its base.
 $phases = foreach ($letters in 'e', 'g') {
-  "d,h,0,3840,2160,15,$letters"
-  foreach ($cycle in 1..$Cycles) { "d,h,2,3840,2160,8,$letters"; "d,h,0,3840,2160,15,$letters" }
+  "d,h,0,3840,2160,26,$letters"
+  foreach ($cycle in 1..$Cycles) { "d,h,2,3840,2160,8,$letters"; "d,h,0,3840,2160,26,$letters" }
 }
 $output = Join-Path $build 'fg_memory.out.txt'
 $adapter = @((New-Object Diagnostics.PerformanceCounterCategory 'GPU Adapter Memory').GetInstanceNames() |
@@ -126,7 +126,7 @@ $rows | ForEach-Object { '{0,-26} whole GPU {1,7:N0} MiB, helper counter {2,7:N0
 if ($invalid.Count) { $invalid | ForEach-Object { "INVALID: $_" }; exit 2 }
 $failed = $false
 foreach ($kind in @(@{ Letters = 'e'; Name = 'beside DLSS' }, @{ Letters = 'g'; Name = 'beside Ray Reconstruction' })) {
-  $off = @($rows | Where-Object { $_.Phase -eq "d,h,0,3840,2160,15,$($kind.Letters)" })
+  $off = @($rows | Where-Object { $_.Phase -eq "d,h,0,3840,2160,26,$($kind.Letters)" })
   # The first cycle apart: what Streamline itself keeps from its first start on.
   'Frame generation {0}, the first on / off: helper counter {1:+0;-0} MiB, whole GPU {2:+0;-0} MiB' -f $kind.Name, ($off[1].Helper - $off[0].Helper), ($off[1].Adapter - $off[0].Adapter)
   $adapterRise = ($off[-1].Adapter - $off[1].Adapter) / ($Cycles - 1)

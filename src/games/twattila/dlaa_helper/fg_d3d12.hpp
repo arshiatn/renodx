@@ -677,16 +677,17 @@ class FrameGeneration12 {
   // freed [NV: ProgrammingGuideDLSS_G.md 6.4 :596-601] (eRetainResourcesWhenOff keeps them through menus: MFG's video memory
   // did not come back, ATN 2026-11-01), the window and swap chain gone too. The next present with it on makes them again.
   // Streamline stays: stopping it here (v126) left the helper silent at the first Ray Reconstruction + ray tracing start
-  // after it (ATN's log, 2026-11-01). True: all let go; false: to be called again (step 2 a second later).
+  // after it (ATN's log, 2026-11-01). True: all let go; false: to be called again (step 2 ten seconds later).
   // Streamline frees only inside a present [NV: ProgrammingGuide.md 2.2.2.3 :375-379], what it copied of the inputs only once
-  // unused for more than 1000 ms (sl.common commonInterface.cpp:719-724, sl.chi generic.cpp:258-300): a chain closed at once
-  // left about 440 MB with it. [OURS OP-286: NVIDIA's callers go on presenting the game's picture (RTXPT Sample.cpp
-  // :2398-2421); this window lies over the game's and has none while off: nine presents of it hidden, its buffers 64 x 64 (else
-  // Streamline's copies of the old ones wait for a present after the chain that never comes).]
+  // unused for more than 10,000 ms (sl.common commonInterface.cpp:719-724 through the base class, so sl.chi compute.h:524's
+  // time, not generic.cpp:258's 1000): a chain closed at once left about 440 MB with it. [OURS OP-286: NVIDIA's callers go
+  // on presenting the game's picture (RTXPT Sample.cpp:2398-2421); this window lies over the game's and has none while
+  // off: nine presents of it hidden, its buffers 64 x 64 (else Streamline's copies of the old ones wait for a present after
+  // the chain that never comes).]
   [[nodiscard]] bool ReleaseIdle() {
     if (chain_ && IsWindow(window_.window) && !Lost()) {
       if (collecting_since_) {
-        if (std::chrono::steady_clock::now() - *collecting_since_ < std::chrono::milliseconds(1100)) return false;
+        if (std::chrono::steady_clock::now() - *collecting_since_ < std::chrono::milliseconds(10100)) return false;
         CollectPresents(5);
         WaitIdle();
         CloseChain();
