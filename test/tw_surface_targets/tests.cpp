@@ -7,7 +7,7 @@
 // AddSurfaceTargets, object_motion.hpp): nothing of the game's may change by it, and it must be there.
 //   surface_targets.exe --patch <folder with .cso files>...   every listed shader patched and made on the card
 //   surface_targets.exe --binding                             when the targets are bound and when they are not, on a small depth
-//   surface_targets.exe --frame <"draws" frame> [--rounds <n>] [--places <file>] [--least <percent>]
+//   surface_targets.exe --frame <"draws" frame> [--rounds <n>] [--places <file>] [--least <percent>] [--again]
 // Exit 0: every bar holds; 1: one fails; 2: arguments, files, the device.
 // --frame: a recorded frame (pass_dump.hpp "draws"; test\tw_d3d11_replay\replay_draws.hpp makes its draws again) four times: as the game drew
 // it; with the moving draws' patches alone; with all of the add-on's code (the shaders and blend states changed as it changes them at their
@@ -821,7 +821,11 @@ static Judged JudgeArm(const Plan& plan, const Pictures& plain, const Pictures& 
       const double ndc_y = 1.0 - (((static_cast<double>(at / render_size[0]) + 0.5) / render_size[1]) * 2.0);
       const auto view = [&](double depth) { return 1.0 / ((inverse[12] * ndc_x) + (inverse[13] * ndc_y) + (inverse[14] * (depth - 1.0)) + inverse[15]); };
       const double truth = view(z);
-      const double allowed = std::abs(view(z + (1.0 / 16777215.0)) - truth) + (8.0 / 16777216.0 * (far_out + truth));
+      // A step of the depth, and what the game's vertex shader rounds in float32 on its way to clip z and w: of w as it is, of z divided by
+      // w, which the depth's curve makes larger by distance / near plane (its own error, and the larger one from about 10 m on).
+      const double step = std::abs(view(z + (1.0 / 16777215.0)) - truth);
+      const double rounded = 8.0 / 16777216.0 * (far_out + truth);
+      const double allowed = step + rounded + (step * 16777215.0 * rounded / truth);
       const double off = std::abs(std::abs(own) - truth) / allowed;
       judged.off += (off > 1.0 ? 1u : 0u);
       judged.worst_off = std::max(judged.worst_off, off);
@@ -837,7 +841,29 @@ static Judged JudgeArm(const Plan& plan, const Pictures& plain, const Pictures& 
 
 static double Percent(size_t part, size_t whole) { return whole == 0 ? 0.0 : 100.0 * static_cast<double>(part) / static_cast<double>(whole); }
 
-static int JudgeFrame(const std::string& folder, int rounds, const std::string& places, double least) {
+// Where two arms' depth and stencil are not the same, by the shaders of the pixel's draw.
+static size_t DepthApart(const Plan& plan, const Pictures& plain, const Pictures& one, const Pictures& other, const char* what) {
+  size_t apart = 0;
+  size_t stencil = 0;
+  std::map<std::pair<uint32_t, uint32_t>, size_t> shaders;
+  for (size_t at = 0; at < std::min(one.depth.size(), other.depth.size()); ++at) {
+    if (one.depth[at] == other.depth[at]) continue;
+    ++apart;
+    stencil += ((one.depth[at] ^ other.depth[at]) >> 24 != 0 ? 1u : 0u);
+    const auto owner = plan.draws.find(static_cast<int>(plain.owners[at]) - 1);
+    if (owner != plan.draws.end()) ++shaders[{owner->second.vertex_shader, owner->second.pixel_shader}];
+  }
+  size_t pictures = 0;
+  for (const auto& [id, sum] : one.game[0]) pictures += (other.game[0].contains(id) && other.game[0].at(id) == sum ? 0u : 1u);
+  std::printf("  %s: %zu pixels' depth and stencil apart (%zu stencil), %zu pictures after the G-buffer\n", what, apart, stencil, pictures);
+  std::vector<std::pair<size_t, std::pair<uint32_t, uint32_t>>> most;
+  for (const auto& [hashes, pixels] : shaders) most.emplace_back(pixels, hashes);
+  std::ranges::sort(most, std::greater());
+  for (size_t index = 0; index < std::min<size_t>(most.size(), 6); ++index) std::printf("    %08X / %08X: %zu\n", most[index].second.first, most[index].second.second, most[index].first);
+  return apart;
+}
+
+static int JudgeFrame(const std::string& folder, int rounds, const std::string& places, double least, bool again) {
   Frame frame;
   if (!LoadFrame(folder, &frame, true)) return 2;
   const Plan plan = MakePlan(frame);
@@ -862,6 +888,11 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
   }
   std::printf("  %.0f, %.0f and %.0f s; %zu draws, %zu not bound; %zu readers in the middle, %zu of them changed the pair\n", plain.seconds, moving.seconds, ours.seconds,
               ours.outcome.drawn, ours.outcome.refused, ours.readers, ours.swaps);
+  DepthApart(plan, plain, plain, moving, "without ours against what moves alone");
+  DepthApart(plan, plain, moving, ours, "what moves alone against ours");
+  if (again) {
+    DepthApart(plan, plain, plain, Run(&frame, plan, Arm::PLAIN, 1, false), "without ours, twice");
+  }
   constexpr std::array<const char*, 3> POINTS = {"after the G-buffer", "after the last listed draw", "at the frame's end"};
   for (size_t point = 0; point < POINTS.size(); ++point) {
     size_t apart = 0;
@@ -929,10 +960,11 @@ int main(int argc, char** argv) try {
   } else if (const auto folder = option("--frame"); !folder.empty()) {
     const auto rounds = option("--rounds");
     const auto least = option("--least");
-    code = surface_test::JudgeFrame(folder, (rounds.empty() ? 1 : std::stoi(rounds)), option("--places"), (least.empty() ? 98.0 : std::stod(least)));
+    code = surface_test::JudgeFrame(folder, (rounds.empty() ? 1 : std::stoi(rounds)), option("--places"), (least.empty() ? 98.0 : std::stod(least)),
+                                     std::ranges::find(arguments, "--again") != arguments.end());
     if (code == 2 && failures == 0) return 2;
   } else {
-    std::printf("surface_targets.exe --patch <folder>... | --binding | --frame <folder> [--rounds <n>] [--places <file>] [--least <percent>]\n");
+    std::printf("surface_targets.exe --patch <folder>... | --binding | --frame <folder> [--rounds <n>] [--places <file>] [--least <percent>] [--again]\n");
     return 2;
   }
   std::printf("TW SURFACE TARGETS %s: %s (%d failures, %.1f GB at most)\n", arguments[0].c_str(), (code == 0 ? "PASS" : "FAILED"), failures, tw_test::PrivateGb(true));
