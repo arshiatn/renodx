@@ -1300,6 +1300,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = [] {
   texts.reflections_tooltip =
       "Reflections on water, armour and metal. Need in-game Screen Space Reflections on.\n"
       "Game's SSR: the original. NVIDIA SSR: rough things reflect softly, smooth ones sharply.\n"
+      "AMD FidelityFX: steadied over frames.\n"
       "DXR: from rays, also what is off screen or hidden. Needs an upscaler.";
   texts.reflections_middle_label = "NVIDIA SSR";
   texts.no_rays_tooltip = "Bend Screen-Space Shadows (Length 480), NVIDIA SSR, GT-VBAO and GT-VBGI at their Recommended\n"
@@ -2348,10 +2349,15 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::feature_settings::UpdateSsr(&shader_injection, (twattila::dlaa_bridge::bridge.reconstructing || twattila::dlaa_bridge::bridge.nrd_reflections) ? 0.f : ssr_denoiser,
                                         twattila::feature_settings::Reconstructing(aa_sliders), ATTILA64);
 #if defined(RENODX_TW_TRACED_GI_FORM)
-  const bool nvidia_reflections = shader_injection.ssr_hierarchical != 0.f;
-  twattila::ssr_nvidia::Update(nvidia_reflections, shader_injection.ssr_quality);
+  const auto reflection_method = static_cast<twattila::ssr_nvidia::Method>(shader_injection.ssr_hierarchical);
+  // AMD's: 4, 2 or 1 of each 2 x 2 pixels; its denoiser off under Ray Reconstruction.
+  twattila::ssr_nvidia::Update(
+      reflection_method, shader_injection.ssr_quality,
+      {.samples_per_quad = 4u >> static_cast<uint32_t>(twattila::feature_settings::ReflectionRays(shader_injection.ssr_rays, twattila::feature_settings::Reconstructing(aa_sliders))),
+       .denoise = ssr_denoiser != 0.f && !twattila::dlaa_bridge::bridge.reconstructing,
+       .units_per_metre = shader_injection.units_per_metre});
   // Ray Reconstruction's guide holds the roughness the reflections were blurred by [NV: RTXPT PrepareGuideBuffers.hlsl:44-50].
-  rt_settings.screen_chain = nvidia_reflections && !rt_settings.reflections && twattila::dlaa_bridge::bridge.reconstructing;
+  rt_settings.screen_chain = reflection_method != twattila::ssr_nvidia::Method::GAME && !rt_settings.reflections && twattila::dlaa_bridge::bridge.reconstructing;
   rt_settings.reflection_squared_lobe = rt_settings.reflection_squared_lobe || rt_settings.screen_chain;
 #endif
   twattila::grass_fade::Update(shader_injection.grass_height_distance);
@@ -2928,7 +2934,7 @@ void ConfigureAddon() {
   std::vector<std::pair<std::string, float>> graphics_defaults = {
       {"ssr_quality", 1.f},
       {"ssr_hierarchical", 1.f},
-      {"ssr_rays", 0.f},
+      {"ssr_rays", (ATTILA64 ? 2.f : 0.f)},
       {"SSRDenoiser", 1.f},
       {"GraphicsUnitDetailSmall", 1.f},
       {"GraphicsUnitDetailMedium", 1.f},
@@ -3698,7 +3704,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true, .smaa = true,
-                                               .cmaa2 = true, .sssr = true, .detours = true, .core_math = ATTILA64}),
+                                               .cmaa2 = true, .sssr = true, .dnsr = ATTILA64, .detours = true, .core_math = ATTILA64}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -3756,7 +3762,7 @@ void ConfigureAddon() {
   // Graphics 1 of 2's layout (graphics_page.hpp), then Settings Mode's pages.
   twattila::graphics_page::Apply(&settings, {.aa = &aa_sliders, .sss = &sss_sliders, .rt = &rt_sliders, .ssao_mode = &shader_injection.ssao_mode,
                                              .light_bounce_strength = &shader_injection.light_bounce_strength,
-                                             .ssr_hierarchical = &shader_injection.ssr_hierarchical,
+                                             .ssr_hierarchical = &shader_injection.ssr_hierarchical, .has_amd_reflections = ATTILA64,
                                              .smoke_strength = &smoke_map_sliders.strength, .smoke_quality = &smoke_map_sliders.quality,
                                              .lod_bias_trilinear = &lod_bias_trilinear_row, .rays_banner_light = &rays_banner_light_row,
                                              .rays_untraced_casters = &rays_untraced_casters_row, .untraced_casters_on = ATTILA64,

@@ -35,4 +35,21 @@ float4 SsrNvidiaChain(float2 uv, float roughness, uint last_level, bool half_siz
   return t_ssr_chain.SampleLevel(s_ssr_chain, uv, max(roughness * last_level - (half_size ? 1.f : 0.f), 0.f));
 }
 
+// The same for AMD's picture (ssr_amd.hpp, `last_level` 0) where it is half the view's size: of the four texels around, as near
+// as each is, those its method lit. It has none for a surface rougher than its threshold.
+float4 SsrAmdHalfSize(float2 uv, float roughness) {
+  if (roughness * roughness >= 0.2f) return 0.f;  // ssr_amd.hlsli RoughnessThreshold
+  float2 size;
+  t_ssr_chain.GetDimensions(size.x, size.y);
+  const float2 place = uv * size - 0.5f;
+  const float2 part = frac(place);
+  const float4 nearness = float4((1.f - part.x) * (1.f - part.y), part.x * (1.f - part.y), (1.f - part.x) * part.y, part.x * part.y);
+  float4 sum = 0.f;
+  for (int index = 0; index < 4; ++index) {
+    const float4 texel = t_ssr_chain.Load(int3(clamp(int2(floor(place)) + int2(index & 1, index >> 1), 0, int2(size) - 1), 0));
+    sum += float4(texel.rgb, 1.f) * (texel.a * nearness[index]);
+  }
+  return (sum.a > 0.f) ? float4(sum.rgb / sum.a, 1.f) : 0.f;
+}
+
 #endif  // SRC_GAMES_TWATTILA_SSR_NVIDIA_HLSLI_

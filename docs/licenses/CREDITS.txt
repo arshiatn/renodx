@@ -26,6 +26,9 @@ Ambient occlusion, light bounce, shadows and reflections on the screen
   MIT License. Changed by this mod. [RTX_REMIX_DONUT_LICENSE.txt]
 - Ray march of the screen-space reflections: AMD FidelityFX SSSR, Copyright (c) 2021 Advanced Micro Devices, Inc.,
   MIT License. Changed by this mod. [FFX_SSSR_LICENSE.txt]
+- The AMD FidelityFX choice of those reflections and its denoiser: AMD FidelityFX SDK 1.1.4 (SSSR), Copyright (C) 2024
+  Advanced Micro Devices, Inc., MIT License. Changed by this mod. Part of the denoiser is after Temporal Reprojection
+  Anti-Aliasing, Copyright (c) 2015 Playdead, MIT License. [FFX_DNSR_LICENSE.txt]
 
 
 Anti-aliasing and sharpening

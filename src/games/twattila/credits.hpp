@@ -25,6 +25,7 @@ struct Shipped {
   bool smaa = false;
   bool cmaa2 = false;
   bool sssr = false;       // the reflections' FidelityFX SSSR ray march
+  bool dnsr = false;       // the whole of it with its denoiser (Attila 64's Reflection Method)
   bool detours = false;    // hooks through Microsoft Detours
   bool core_math = false;  // the 64-bit Attila plugin's atan2 rational (CORE-MATH)
 };
@@ -50,6 +51,8 @@ inline std::string Methods(const Shipped& shipped) {
            std::pair{shipped.smaa, "SMAA: Jimenez, Echevarria, Masia, Navarro and Gutierrez (2013), MIT License."},
            std::pair{shipped.cmaa2, "CMAA2: Filip Strugar, Copyright (c) 2018 Intel Corporation, Apache License 2.0."},
            std::pair{shipped.sssr, "Reflections' ray march: AMD FidelityFX SSSR, Copyright (c) 2021 Advanced Micro Devices, MIT License."},
+           std::pair{shipped.dnsr, "AMD FidelityFX reflections: AMD FidelityFX SSSR and its denoiser, Copyright (c) 2024 Advanced Micro Devices, MIT License; "
+                                   "part of the denoiser after Temporal Reprojection Anti-Aliasing, Copyright (c) 2015 Playdead, MIT License."},
            std::pair{shipped.detours, "Hooks: Microsoft Detours, Copyright (c) Microsoft Corporation, MIT License."},
            std::pair{shipped.core_math, "Game-code atan2: CORE-MATH, Copyright (c) 2022-2026 Alexei Sibidanov and Paul Zimmermann, MIT License."},
        }) {
