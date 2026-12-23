@@ -37,7 +37,7 @@ void PtShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTXDI_PTHy
   if (on_triangle) {
     if (jacobian > 0.f && any(target > 0.f)) {
       PtLightAnew(path, point_surface);
-      PT_NOTE(light_anew, path)
+      PT_NOTE(light_anew, path.radiance)
     } else {
       path.radiance = 0.f;
     }

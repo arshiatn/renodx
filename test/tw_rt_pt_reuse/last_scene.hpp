@@ -30,7 +30,7 @@
 namespace tw_rt_pt {
 
 class LastSceneLight {
-  using Rows = std::array<Row4, 7>;  // a pixel's (last_scene.hlsl)
+  using Rows = std::array<Row4, 6>;  // a pixel's (last_scene.hlsl)
 
  public:
   explicit LastSceneLight(Stage* stage) : stage_(stage) {}
@@ -207,19 +207,11 @@ class LastSceneLight {
     Tally leaves;  // and whether the library's vertex is where their first ray started
     Tally lamps;   // the frame after the one without last frame's scene: a lamp's light anew is about the stored one
     std::array<uint64_t, FRAMES> off = {};
-    // A line a path: frame, age, surfaces past the point, light, the target's share off, what is allowed at age 1, the factors' share
-    // off, the receiver's cosine, the point's vertex, whether on the cluster; its light's share off, the receiver's, its distance, its
-    // roughness. And the new paths': frame, surfaces, light, vertex, what is known, the target's share off, the factors'.
-    FILE* dump = fault.empty() ? std::fopen(("planes\\" + view.name + "_told.txt").c_str(), "wb") : nullptr;
-    FILE* dump_fresh = fault.empty() ? std::fopen(("planes\\" + view.name + "_fresh.txt").c_str(), "wb") : nullptr;
     const auto seen = [&](uint32_t number, const Rows& rows) {
       const Kept kept(rows);
       const auto told = static_cast<uint32_t>(rows[4][0]);
       if ((told & 2u) != 0) {
         fresh[(rows[4][1] < 0.f) ? "the light is the point" : (rows[4][3] > 2.f) ? "joined further on" : "joined at the first hit"].Add((told & 4u) != 0 && rows[5][0] <= 1e-3f && rows[5][1] <= 1e-3f, std::max(rows[5][0], rows[5][1]));
-        if (dump_fresh != nullptr) {
-          std::fprintf(dump_fresh, "%u %g %g %g %u %g %g\n", number, rows[4][1], rows[4][2], rows[4][3], told, rows[5][0], rows[5][1]);
-        }
       }
       if ((told & 8u) != 0) {
         leaves["the point's density"].Add(rows[5][2] <= rows[5][3], rows[5][2]);
@@ -229,9 +221,6 @@ class LastSceneLight {
       }
       if (!kept.back) return;
       const bool first = kept.age <= 1;
-      if (dump != nullptr) {
-        std::fprintf(dump, "%u %u %d %u %g %g %g %g %g %u %g %g %g %g\n", number, kept.age, kept.past, kept.light, rows[1][2], rows[1][3], rows[2][0], rows[3][0], rows[3][1], kept.cluster ? 1u : 0u, rows[6][0], rows[6][1], rows[6][2], rows[6][3]);
-      }
       const bool good = rows[1][2] <= (first ? rows[1][3] : 1e-3f);
       off[number] += good ? 0 : 1;
       ways[first ? "age 1" : "age 2 and more"].Add(good, rows[1][2]);
@@ -244,8 +233,6 @@ class LastSceneLight {
     };
     bool ran = true;
     for (uint32_t start = 0; ran && start < (fault.empty() ? 8u : 1u); ++start) ran = Each(view, fault.empty() ? "LAB_KEPT_WAY_TRACED" : fault, start, FRAMES, seen);
-    if (dump != nullptr) std::fclose(dump);
-    if (dump_fresh != nullptr) std::fclose(dump_fresh);
     if (!ran) return false;
     std::string by_frame;
     for (uint32_t number = JUDGED_FROM; number < FRAMES; ++number) by_frame += std::format(" {}", off[number]);

@@ -5,7 +5,7 @@
 
 // The temporal pass with what it works out kept beside its store (last_scene.hpp T-1, T-2, T-2c): the light of last frame's path as it
 // was stored and traced anew, and with -D LAB_KEPT_WAY_TRACED that path's way back in last frame's scene beside its stored target, and this
-// frame's new path taken there and back again (T-2n). Rows, seven a pixel:
+// frame's new path taken there and back again (T-2n). Rows, six a pixel:
 //   [0] age, surfaces the light meets past the point (-1: the light is the point, or no triangle), light (0 a lamp, 1 the sun, 2 the
 //       sky), 1 there is such a path | 2 its light is traced anew | 4 through a leaf | 8 chosen, its way back known | 16 on a cluster
 //   [1] the light: the farthest channel's |anew / stored - 1|, what is allowed for the stored point's place; the target: |traced /
@@ -17,8 +17,6 @@
 //   [5] the new path: its target after both ways against the one it has where it is, |after / before - 1|, and so its move's factor; its
 //       point's density by the library's vertex against its drawn ray's, |one / the other - 1|, and what is allowed for the stored
 //       point's place
-//   [6] the way back's target in two parts, each traced / stored - 1: the light its point sends, the receiver's share; its distance from
-//       the eye, its roughness
 
 static uint pt_note_rays_today = 0u;
 static uint pt_note_rays_last = 0u;
@@ -36,12 +34,10 @@ static float pt_note_numerator = 0.f;
 #define PT_NOTE_rays_today(value) pt_note_rays_today += value;
 #define PT_NOTE_rays_last(value)  pt_note_rays_last += value;
 #define PT_NOTE_path(value)       if (!pt_asks_last) PtNotePath(value);
-#define PT_NOTE_light_anew(value)    \
-  if (!pt_asks_last) {               \
-    pt_note_light = value.radiance;  \
-    pt_note_anew = true;             \
-  } else {                           \
-    pt_note_last_light = value;      \
+#define PT_NOTE_light_anew(value) \
+  if (!pt_asks_last) {            \
+    pt_note_light = value;        \
+    pt_note_anew = true;          \
   }
 #define PT_NOTE_last_way(value)    if (!pt_asks_last) pt_note_way = value;
 #define PT_NOTE_last_normal(value) if (!pt_asks_last) pt_note_normal = value;
@@ -53,15 +49,12 @@ static float pt_note_numerator = 0.f;
 // The loader takes the path the test kept, not the slot's.
 static bool pt_note_again = false;
 static uint4 pt_note_packed[4];
-static float3 pt_note_stored;  // the light last frame's path was stored with, before its point's share
-#define PT_NOTE_packed(value)                                                                  \
-  if (pt_note_again) {                                                                         \
-    value.Data0 = pt_note_packed[0];                                                           \
-    value.Data1 = pt_note_packed[1];                                                           \
-    value.Data2 = pt_note_packed[2];                                                           \
-    value.Data3 = pt_note_packed[3];                                                           \
-  } else if (slot == g_Const.restirPT.bufferIndices.temporalResamplingInputBufferIndex) {      \
-    pt_note_stored = asfloat(value.Data2.xyz);                                                 \
+#define PT_NOTE_packed(value)         \
+  if (pt_note_again) {                \
+    value.Data0 = pt_note_packed[0];  \
+    value.Data1 = pt_note_packed[1];  \
+    value.Data2 = pt_note_packed[2];  \
+    value.Data3 = pt_note_packed[3];  \
   }
 
 #define PT_LAST_NUMBERS
@@ -71,7 +64,6 @@ static float3 pt_note_stored;  // the light last frame's path was stored with, b
 static RTXDI_PTReservoir pt_note_kept;
 static bool pt_note_there = false;
 static RAB_Surface pt_note_receiver;
-static RTXDI_PTReservoir pt_note_last_light;  // the kept path in last frame's scene, its light traced there
 void PtNotePath(RTXDI_PTReservoir path) {
   pt_note_kept = path;
   pt_note_there = path.weightSum > 0.f;
@@ -173,11 +165,9 @@ void PtNoteThereAndBack(uint2 pixel, RTXDI_PTReservoir fresh, out float4 rows[2]
 void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadID) {
   // The pass stores where the new path lies.
   const RTXDI_PTReservoir fresh = RTXDI_LoadPTReservoir(g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerOutputBufferIndex);
-  pt_note_last_light = RTXDI_EmptyPTReservoir();
   TemporalMain(pixel, local_index);
   if (any(pixel >= uint2(width, height))) return;
   float4 rows[4] = {{0.f, 0.f, 0.f, 0.f}, {0.f, 0.f, 0.f, 0.f}, {0.f, 0.f, float(pt_note_rays_today), float(pt_note_rays_last)}, {0.f, 0.f, 0.f, 0.f}};
-  float4 parts = 0.f;
   if (pt_note_there) {
     const RTXDI_PTReservoir kept = pt_note_kept;
     const bool on_triangle = kept.body.w != 0u;
@@ -218,15 +208,12 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       const float3 back = EyePlace(kept.translatedWorldPosition) - pt_note_receiver.position;
       rows[3].xy = float2(abs(dot(normalize(back), pt_note_receiver.normal)), kept.rcVertexLength);
       rows[2].x = abs(pt_note_back_jacobian * pt_kept_jacobian - 1.f);
-      const float light = on_triangle ? RTXDI_Luminance(pt_note_last_light.radiance) / (RTXDI_Luminance(pt_note_stored) * pt_note_last_light.rcWiPdf) : 1.f;
-      parts = float4(light - 1.f, traced / RTXDI_Luminance(pt_kept_target) / light - 1.f, length(EyePlace(PT_PREVIOUS_EYE) - pt_note_receiver.position), pt_note_receiver.roughness);
     }
   }
   [unroll]
-  for (uint row = 0u; row < 4u; ++row) picture_rows[(pixel.y * width + pixel.x) * 7u + row] = rows[row];
+  for (uint row = 0u; row < 4u; ++row) picture_rows[(pixel.y * width + pixel.x) * 6u + row] = rows[row];
   float4 fresh_rows[2];
   PtNoteThereAndBack(pixel, fresh, fresh_rows);
-  picture_rows[(pixel.y * width + pixel.x) * 7u + 4u] = fresh_rows[0];
-  picture_rows[(pixel.y * width + pixel.x) * 7u + 5u] = fresh_rows[1];
-  picture_rows[(pixel.y * width + pixel.x) * 7u + 6u] = parts;
+  picture_rows[(pixel.y * width + pixel.x) * 6u + 4u] = fresh_rows[0];
+  picture_rows[(pixel.y * width + pixel.x) * 6u + 5u] = fresh_rows[1];
 }
