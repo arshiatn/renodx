@@ -4755,10 +4755,6 @@ inline void NotTraced(const std::string& reason) {
   renodx::utils::log::i("[Total War] Ray tracing: no trace this frame (", reason, ").");
 }
 
-// This frame's trace from the main view's `depth` and `camera_buffer` (the ambient occlusion pass's, or the first sun
-// draw's): the captures, the positions, the request; false: none.
-// `depth` null: the bridge's positions (and the camera in the sun texture's texel 1) were written by the addon's own pass
-// (Ryse's, from its linear depth).
 // The smoke over the fog (SetFogSmoke; smoke_map.hpp MakeForFog): its maps into the bridge's textures, for this trace's request.
 struct FogSmokeFrame {
   ID3D11ShaderResourceView* particles = nullptr;  // the streamed ones
@@ -4771,6 +4767,10 @@ struct FogSmokeFrame {
 using FogSmoke = void (*)(ID3D11DeviceContext*, const FogSmokeFrame&);
 static FogSmoke fog_smoke = nullptr;
 
+// This frame's trace from the main view's `depth` and `camera_buffer` (the ambient occlusion pass's, or the first sun
+// draw's): the captures, the positions, the request; false: none.
+// `depth` null: the bridge's positions (and the camera in the sun texture's texel 1) were written by the addon's own pass
+// (Ryse's, from its linear depth).
 inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, const Camera& camera) {
   auto& objects = runtime.objects;
   // A refused request let the frame's captures go: a second one this frame would send an empty scene.

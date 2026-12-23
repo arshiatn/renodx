@@ -21709,7 +21709,7 @@ class RtScene12 {
   std::string garbage_example_;
   uint64_t garbage_example_time_ = 0;
   std::array<ComPtr<ID3D12Resource>, 2> placed_instances_;
-  ComPtr<ID3D12Resource> smoke_tlas_;  // the smoke's TLAS (SmokeTransmittance), its one instance
+  ComPtr<ID3D12Resource> smoke_tlas_;  // the smoke's TLAS (SmokeTransmittance): the sun's cards and the smoke, one instance each
   ComPtr<ID3D12Resource> smoke_tlas_scratch_;
   uint32_t placed_last_ = 0;
   ComPtr<ID3D12Resource> placed_state_;
