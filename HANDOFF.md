@@ -1886,6 +1886,7 @@
 - [x] 12-23 22:4x: R-2916: ATN: today's form stays (the distance to the cloth is given to NVIDIA's filter); closes with the last small patch and its card test; R-2638: ATN: NVIDIA's lift with Blender's edge rule, NVIDIA's alone as a second choice in the same row; off until he has seen three pictures Owner: coord.
 - [x] 12-23 22:5x: R-2949: NVIDIA's libraries are searched as a whole first (NVID); R-2950: NVIDIA's libraries are searched as a whole first (NVID); strands from hair cards asked by name Owner: coord.
 - [x] 12-23 22:5x: R-1851: 12-23: a processor model finds two losses: the filter against single bright dots cuts a tiny sun, and 16-bit history cuts a little at each store (NVIDIA has a switch for 32 bit); reader, then one card run Owner: coord.
+- [x] 12-23 23:1x: R-2920: the long card tests run 3 to 6 times faster in their new form; one rebuild and rerun, then the merge Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
