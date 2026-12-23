@@ -1,4 +1,4 @@
-# The pair's finishing pass as the helper calls it (tests.cpp): NVIDIA's NRD (build\downloads\nrd\NRD_lean_conf, as build.ps1's)
+# The pair's finishing pass as the helper calls it (tests.cpp): NVIDIA's NRD (build\downloads\nrd\NRD_8f54396, as build.ps1's)
 # through dlaa_helper/nrd_d3d12.hpp, under D3D12's debug layer; then each of $mutants, a changed copy of the header, must fail
 # in the row it names. None can hang the card: a list the debug layer says something against is not executed, the others read
 # and write textures of the test's own. amd64.
@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $helper = Join-Path $root 'src\games\twattila\dlaa_helper'
 if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
-if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_lean_conf' }
+if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_8f54396' }
 $testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_pair' }
 
 # The line that must be said, how often the header says the text, what it says, what the mutant says.

@@ -415,7 +415,18 @@ static bool Take(Frame* frame, Shot* shot) {
       made.key += std::format(" ib {} {}", frame->copies[game["ia"]["ib"][0].get<size_t>()].id, game["ia"]["ib"][2].get<UINT>());
     }
     for (const auto& buffer : game["ia"]["vb"]) {
-      if (buffer[0].get<UINT>() == 0) made.key += std::format(" vb {} {}", frame->copies[buffer[1].get<size_t>()].id, buffer[3].get<UINT>());
+      if (buffer[0].get<UINT>() != 0) continue;
+      const size_t named = buffer[1];
+      made.key += std::format(" vb {} {}", frame->copies[named].id, buffer[3].get<UINT>());
+      // The battle sea's grid goes with the camera (motion_sea.hlsli): with its middle at another resting place (POSITION1's x and z of its
+      // first vertex, not the same bits) a vertex number is other water, so it has no earlier self here and G4 names it: no verdict.
+      if (made.shader != 0xAB20418F && made.shader != 0xF80C6EEE) continue;
+      const auto last = latest.find(frame->copies[named].id);
+      Copy sea = frame->copies[last == latest.end() ? named : last->second];
+      std::array<uint32_t, 3> rest = {};
+      const size_t at = size_t{buffer[3].get<UINT>()} + 12;
+      if (FillCopy(*frame, &sea) && sea.subresources[0].data.size() >= at + sizeof(rest)) std::memcpy(rest.data(), sea.subresources[0].data.data() + at, sizeof(rest));
+      made.key += std::format(" rest {:08X} {:08X}", rest[0], rest[2]);
     }
     if (!game["rs"]["viewports"].empty()) made.viewport = game["rs"]["viewports"][0].get<std::array<float, 6>>();
     shot->draws.push_back(std::move(made));

@@ -17,7 +17,7 @@ static float2 NrdWeyl2D(float2 p, uint n) {
 }
 
 // The two numbers of the first ray of path `path` at `cell`: blue noise, "a must for REBLUR-based Ambient and Specular
-// Occlusion denoisers" [NV: NRD README.md:903], in NRD-Sample's form: 8 frames for occlusion, the pixel moved by the bounce
+// Occlusion denoisers" [NV: NRD README.md:909], in NRD-Sample's form: 8 frames for occlusion, the pixel moved by the bounce
 // (1), the screen-constant shifts by the path and the bounce [NV: RaytracingShared.hlsli:1059-1066, sandbox 515d0d5;
 // Shared.hlsli:47 has it on for the occlusion builds]. [OURS: Falcor's masks, as SIGMA's (rt_sun_pixel.hlsli: their licence,
 // the 8-bit values as bin centres), since NVIDIA's own tables come without a licence (NRD-Sample's _Data download). A table
