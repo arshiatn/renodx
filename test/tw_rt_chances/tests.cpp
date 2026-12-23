@@ -11,7 +11,8 @@
 // 3. mean: the mean weight = the lobe's integral from other random numbers, 6 standard errors + 2e-5; a rejected draw counts
 //    as 0 [scattering_tests.py:143-188].
 // The bounce's first ray goes the whole way: the surface's normal from its neighbours' places, the shipped random numbers, the
-// sample's weight, and the chance by ReSTIR GI's lobe through the packed surface. Every planted fault must fail its legs. The shader writes the draws, everything is judged here in doubles.
+// sample's weight, and the chance by ReSTIR GI's lobe through the packed surface. Every planted fault must fail its legs. The
+// shader writes the draws, everything is judged here in doubles.
 // [OURS: 1. a narrow lobe's own square of cells: a lobe of alpha 0.03 is smaller than one cell of the sphere (Falcor 2 tests
 //  broad ones alone, test_bsdfs.py:322-323). 2. The sphere's cells summed to 10 x 3 as well: a claim 2 % too large passes among
 //  5,100 cells. 3. The contract's tolerance + 1e-6 / alpha^2: a narrow lobe magnifies the rounding of n.h. No official test has

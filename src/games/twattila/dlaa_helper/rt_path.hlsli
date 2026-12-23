@@ -4182,7 +4182,9 @@ float2 OcclusionNoise(uint2 pixel, uint sample, float2 white) {
 float GgxReflectionDensity(float n_dot_v, float n_dot_h, float alpha) {
   const float alpha2 = alpha * alpha;
   const float denominator = n_dot_h * n_dot_h * (alpha2 - 1.f) + 1.f;
-  const float d = alpha2 / max(3.14159265f * denominator * denominator, 1e-8f);
+  // No floor: the denominator is at least alpha^2 [NV: RTXPT Rtxpt\Shaders\PathTracer\BSDFs\Microfacet.hlsli evalNdfGGX]; one of
+  // 1e-8 cut the peak below alpha 0.0075 (at 0.0064 to 53 %).
+  const float d = alpha2 / (3.14159265f * denominator * denominator);
   const float g1 = 2.f * n_dot_v / max(n_dot_v + sqrt(alpha2 + (1.f - alpha2) * n_dot_v * n_dot_v), 1e-6f);
   return g1 * d / max(4.f * n_dot_v, 1e-6f);
 }
