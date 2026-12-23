@@ -25,7 +25,8 @@
   Fire Shadow Softness** (0.25 m: the flame reaches through the wall; 0.04 m: almost nothing). A few lamps the game put inside a
   wall or beam get darker. (Not run in game.)
 - Fixed: **Ray-Traced Smoke Shadows** count every puff of smoke and dust on a ray, in the sun and in fog (they stopped after 8 to
-  64 puffs, in fog after 2: holes and flicker in thick smoke). The glow of fires in smoky fog gets darker. (Not run in game.)
+  64 puffs, in fog after 2: holes and flicker in thick smoke). One puff's shadow is as thin as its picture now; it was three to
+  four times too thick. The glow of fires in smoky fog gets darker. (Not run in game.)
 - Fixed (64-bit): parts of soldiers could leave the ray tracing at the edge of Units Ray Tracing Range; the sun's disc is now
   smoothed like the rest.
 - Fixed (64-bit): with DLSS, FSR or XeSS below 100%, the fog of war, the depth blur and heat haze no longer read past the

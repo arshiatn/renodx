@@ -404,7 +404,9 @@ float SmokeTransmittance(float3 origin, float3 direction, float range) {
       const float across = length((corner * (1.f - hit.x - hit.y) + UnpackUv(uv_pool[first + 1u]) * hit.x + UnpackUv(uv_pool[first + 2u]) * hit.y) / scale);
       if (across < 1.f) {
         const float half_chord = scale.y * sqrt(1.f - across * across);
-        const float density = (scale.x - 1.f) * (1.f - smoothstep(0.25f, 1.f, across))
+        // The disc of smoke_map_splat.ps_5_0.hlsl: the mean opacity and fall-off of the game's smoke and dust pictures
+        // [OURS OP-228, kept: until the picture itself is read (R-2553)].
+        const float density = (scale.x - 1.f) * 0.7f * (1.f - smoothstep(0.f, 0.75f, across))
                               * saturate((query.CandidateTriangleRayT() - scale.y + half_chord) / (2.f * half_chord));
         transmittance *= 1.f - density;
 #if defined(CONTROL_SMOKE_TWICE)  // tests only: a particle met twice
