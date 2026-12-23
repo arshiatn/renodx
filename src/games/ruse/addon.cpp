@@ -15,13 +15,11 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <iterator>
@@ -54,6 +52,7 @@
 #include "../twattila/settings_pages.hpp"
 #include "./bridge.hpp"
 #include "./bridge_replay.hpp"
+#include "./option_ini.hpp"
 #include "./ray_tracing.hpp"
 // RENODX_TW_PROFILE's action: rt_core's Record Ray Tracing Profile (no Total War ray-tracing scene here: rt_scene.hpp
 // pulls Attila's shaders). After ray_tracing.hpp, which brings rt_core.
@@ -287,17 +286,15 @@ const std::vector<std::pair<std::string, float>> RAYS_OFF = {{"RuseRayTracedGrou
                                                              {"RuseRayTracedGroundOcclusion", 0.f},
                                                              {"RuseGroundLightBounce", 0.f},
                                                              {"RuseWaterReflections", 0.f}};
-constexpr char OPTION_INI_CONFIG[] = "RUSE Option.ini";
-struct GameOption {
-  std::vector<std::string> option_keys;  // [advanced_video]
-  std::vector<float> values;             // one per label after Game's
-  bool factors = false;                  // the values scale the game's own
-  bool needs_helper = false;             // the game's own value while the helper isn't beside the add-on
-};
+using ruse::option_ini::GameOption;
 std::vector<std::pair<renodx::utils::settings::Setting*, GameOption>> game_options;
 
 void ApplyGameOption(const GameOption& option, int choice) {
   if (option.needs_helper && !twattila::dlaa_bridge::HelperInstalled()) {
+    choice = 0;
+  }
+  // A smaller picture only for the upscaler to bring up.
+  if (option.scales && renodx::utils::settings::FindSetting("RuseAntiAliasing")->GetValue() == 0.f) {
     choice = 0;
   }
   // LocalSaveDir: Steam's userdata\<user>\21970\local beside the steamclient64.dll the game loaded (the newest of its users).
@@ -329,73 +326,7 @@ void ApplyGameOption(const GameOption& option, int choice) {
     return newest;
   }();
   if (OPTION_INI.empty()) return;
-  std::string text;
-  {
-    std::ifstream file(OPTION_INI, std::ios::binary);
-    text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-  }
-  const size_t section = text.find("[advanced_video]");
-  if (section == std::string::npos) {
-    reshade::log::message(reshade::log::level::warning, "[R.U.S.E.] Option.ini has no [advanced_video] section: the game's settings weren't changed");
-    return;
-  }
-  const size_t section_end = std::min(text.find("\n[", section), text.size());
-  std::string changes;
-  for (const std::string& name : option.option_keys) {
-    const std::string needle = "\t" + name + " = ";
-    const size_t at = text.find(needle, section);
-    if (at == std::string::npos || at > section_end) continue;  // only values the game wrote
-    const size_t value_at = at + needle.size();
-    const size_t value_end = std::min(text.find_first_of("\r\n", value_at), text.size());
-    const std::string current_text = text.substr(value_at, value_end - value_at);
-    float game = 0.f;
-    std::from_chars(current_text.data(), current_text.data() + current_text.size(), game);
-    const std::string game_key = name + ".Game";
-    const std::string written_key = name + ".Written";
-    // Still the value this add-on wrote: the game's own is the one kept; else the menu's new value is the game's.
-    char written_text[32] = "";
-    size_t written_size = sizeof(written_text) - 1;
-    if (reshade::get_config_value(nullptr, OPTION_INI_CONFIG, written_key.c_str(), written_text, &written_size)
-        && current_text == written_text) {
-      reshade::get_config_value(nullptr, OPTION_INI_CONFIG, game_key.c_str(), game);
-    }
-    float wanted = game;
-    if (choice > 0 && choice <= static_cast<int>(option.values.size())) {
-      wanted = (option.factors ? game * option.values[choice - 1] : option.values[choice - 1]);
-    }
-    const std::string wanted_text = std::format("{:g}", wanted);
-    if (wanted == game) {
-      reshade::set_config_value(nullptr, OPTION_INI_CONFIG, game_key.c_str(), static_cast<const char*>(nullptr));
-      reshade::set_config_value(nullptr, OPTION_INI_CONFIG, written_key.c_str(), static_cast<const char*>(nullptr));
-    } else {
-      reshade::set_config_value(nullptr, OPTION_INI_CONFIG, game_key.c_str(), game);
-      reshade::set_config_value(nullptr, OPTION_INI_CONFIG, written_key.c_str(), wanted_text.c_str());
-    }
-    if (wanted_text == current_text) continue;
-    text.replace(value_at, value_end - value_at, wanted_text);
-    changes += std::format("{}{} {} -> {}", (changes.empty() ? "" : ", "), name, current_text, wanted_text);
-  }
-  if (changes.empty()) return;
-  auto temporary = OPTION_INI;
-  temporary += L".renodx";
-  {
-    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-    file.write(text.data(), static_cast<std::streamsize>(text.size()));
-    file.close();
-    if (!file) {
-      reshade::log::message(reshade::log::level::error, std::format("[R.U.S.E.] Option.ini not changed ({}): its copy couldn't be written", changes).c_str());
-      DeleteFileW(temporary.c_str());
-      return;
-    }
-  }
-  if (MoveFileExW(temporary.c_str(), OPTION_INI.c_str(), MOVEFILE_REPLACE_EXISTING) == FALSE) {
-    reshade::log::message(reshade::log::level::error,
-                          std::format("[R.U.S.E.] Option.ini not changed ({}): the file couldn't be replaced (error {})", changes, GetLastError()).c_str());
-    DeleteFileW(temporary.c_str());
-    return;
-  }
-  reshade::log::message(reshade::log::level::info,
-                        std::format("[R.U.S.E.] Option.ini {} (the game reads it at its next start)", changes).c_str());
+  ruse::option_ini::Apply(OPTION_INI, option, choice, ruse::bridge::state.display_width, ruse::bridge::state.display_height);
 }
 
 // Every row that writes the game's Option.ini at its current value (at each start, and after a preset set them).
@@ -405,12 +336,12 @@ void ApplyGameOptions() {
   }
 }
 
-// The Anti-Aliasing row's value for this GPU: DLAA on NVIDIA's (DLSS starts there alone), XeSS on Intel's, else FSR.
+// The Anti-Aliasing row's value for this GPU: DLSS on NVIDIA's (DLSS starts there alone), XeSS on Intel's, else FSR.
 float VendorAntiAliasing() {
   return twattila::dlaa_bridge::OnNvidia() ? 1.f : ((twattila::dlaa_bridge::gpu_vendor == 0x8086) ? 3.f : 2.f);
 }
 
-// The game's GPU's vendor from the proxy's device (read once; RENODX_TW_FAKE_VENDOR in tests), and a saved DLAA run and
+// The game's GPU's vendor from the proxy's device (read once; RENODX_TW_FAKE_VENDOR in tests), and a saved DLSS run and
 // saved as this GPU's (Attila's saved DLSS). Before the bridge's first evaluation and at the proxy's presents (the row's
 // list and the RT/PT button without the bridge).
 void ChooseUpscaler() {
@@ -426,7 +357,7 @@ void ChooseUpscaler() {
   bridge.upscaler = (choice == 3.f) ? twattila::dlaa_bridge::UPSCALER_XESS : twattila::dlaa_bridge::UPSCALER_FSR;
   renodx::utils::settings::UpdateSetting("RuseAntiAliasing", choice);
   reshade::log::message(reshade::log::level::info,
-                        std::format("[R.U.S.E.] Anti-aliasing: DLAA needs an NVIDIA GPU: {} instead (saved)", ruse::bridge::UpscalerName()).c_str());
+                        std::format("[R.U.S.E.] Anti-aliasing: DLSS needs an NVIDIA GPU: {} instead (saved)", ruse::bridge::UpscalerName()).c_str());
 }
 
 // ReShade's DX9 Present callback runs before its DX9 overlay and the native
@@ -1453,7 +1384,7 @@ void ConfigureAddon() {
           .section = RAYS_SECTION,
           .group = "rays-presets",
           .tooltip = "Ray-traced shadows, ambient occlusion, light bounce and water reflections on (restart the game).\n"
-                     "The rays need Anti-Aliasing: the game's becomes DLAA (XeSS Native AA on Intel, FSR Native AA on AMD).",
+                     "The rays need Anti-Aliasing: the game's becomes DLSS (XeSS on Intel, FSR on AMD).",
           .on_change = [] {
             renodx::utils::settings::UpdateSettings(RAYS_ON);
             if (auto* anti_aliasing = renodx::utils::settings::FindSetting("RuseAntiAliasing");
@@ -1498,10 +1429,10 @@ void ConfigureAddon() {
         .default_value = 0.f,
         .label = "Anti-Aliasing (Experimental)",
         .section = AA_SECTION,
-        .tooltip = "NVIDIA DLAA, AMD FSR or Intel XeSS at native resolution instead of the game's anti-aliasing\n"
+        .tooltip = "NVIDIA DLSS, AMD FSR or Intel XeSS instead of the game's anti-aliasing\n"
                    "(it sets the in-game anti-aliasing to 1x). Needs the full download and the in-game HDR setting on.\n"
                    "Restart after changing this setting.",
-        .labels = {"Game's", "DLAA", "FSR Native AA", "XeSS Native AA"},
+        .labels = {"Game's", "DLSS", "FSR", "XeSS"},
         .is_global = true,
         .is_visible = [] { return twattila::dlaa_bridge::OnNvidia(); },
     };
@@ -1514,7 +1445,7 @@ void ConfigureAddon() {
         .label = "DLSS Preset",
         .section = AA_SECTION,
         .tooltip = "NVIDIA's models: K the first transformer, M the second, L the sharpest (default).\n"
-                   "NVIDIA's: its own choice for DLAA (K).",
+                   "NVIDIA's: its own choice for the mode.",
         .labels = {"K", "M", "L", "NVIDIA's"},
         .is_global = true,
         .is_enabled = [] {
@@ -1530,14 +1461,14 @@ void ConfigureAddon() {
     dlss_preset->on_change_value = [take_preset](float, float value) { take_preset(value); };
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, dlss_preset);
     take_preset(dlss_preset->GetValue());
-    // Off NVIDIA's GPUs the list without DLAA (Attila's): the slider's places past Game's are one lower than the values.
+    // Off NVIDIA's GPUs the list without DLSS (Attila's): the slider's places past Game's are one lower than the values.
     settings.push_back(new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::CUSTOM,
         .label = setting->label,
         .section = AA_SECTION,
         .tooltip = setting->tooltip,
         .on_draw = [setting] {
-          constexpr std::array<const char*, 3> LABELS = {"Game's", "FSR Native AA", "XeSS Native AA"};
+          constexpr std::array<const char*, 3> LABELS = {"Game's", "FSR", "XeSS"};
           const int value = static_cast<int>(setting->GetValue());
           int place = (value <= 0) ? 0 : std::clamp(value - 1, 1, 2);
           if (!ImGui::SliderInt(setting->label.c_str(), &place, 0, 2, LABELS[place], ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
@@ -1549,6 +1480,38 @@ void ConfigureAddon() {
         },
         .is_visible = [] { return !twattila::dlaa_bridge::OnNvidia(); },
     });
+    {
+      auto* mode = new renodx::utils::settings::Setting{
+          .key = "RuseUpscalingMode",
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Upscaling Mode",
+          .section = AA_SECTION,
+          .tooltip = "The size the game draws at; the upscaler brings it up (faster).\n"
+                     "Game's: the in-game Render size reduction.\n"
+                     "Restart after changing this setting.",
+          // No Ultra Performance: the game's menu ends at half the size.
+          .labels = {"Game's", "DLAA (100%)", "Ultra Quality (77%)", "Quality (66.7%)", "Balanced (58%)", "Performance (50%)"},
+          .is_global = true,
+          .is_visible = [setting] { return setting->GetValue() != 0.f; },
+      };
+      renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, mode);
+      const GameOption option = {
+          .option_keys = {"MainRTDivider"}, .values = {1.f, 0.77f, 2.f / 3.f, 0.58f, 0.5f}, .scales = true, .needs_helper = true};
+      mode->on_change_value = [option](float, float current) { ApplyGameOption(option, static_cast<int>(current)); };
+      settings.push_back(mode);
+      game_options.emplace_back(mode, option);
+      settings.push_back(new renodx::utils::settings::Setting{
+          .value_type = renodx::utils::settings::SettingValueType::TEXT,
+          .label = "The upscaler isn't running: set Upscaling Mode to Game's.",
+          .section = AA_SECTION,
+          .tint = 0xFF5050,
+          .is_visible = [mode] {
+            const auto& bridge = ruse::bridge::state;
+            return bridge.enabled && mode->GetValue() != 0.f && bridge.width < bridge.display_width && bridge.frames_without_result >= 60;
+          },
+      });
+    }
     settings.push_back(dlss_preset);
     // The game's MSAA off under ours (Option.ini MainRTAA: RUSE.exe's anti-aliasing list at rva 0x1083AFC pairs 1, 2, 4,
     // 8, 8.5, 16, 16.5 with "1x", "2x", "4x", "8x CSAA", "8x MSAA", "16x CSAA", "16x MSAA"), for the game's next start
@@ -1631,7 +1594,7 @@ void ConfigureAddon() {
           .section = AA_SECTION,
           .tooltip = "Frames shown per rendered frame. Turn the game's VSync off.\n"
                      "NVIDIA DLSS Frame Generation (2x: RTX 40 or newer; 3x to 6x and Dynamic: RTX 50), else AMD's or Intel's.\n"
-                     "Needs Anti-Aliasing at DLAA, FSR or XeSS and a windowed or borderless game.",
+                     "Needs Anti-Aliasing at DLSS, FSR or XeSS and a windowed or borderless game.",
           .labels = {"Off", "2x", "3x", "4x", "5x", "6x", "Dynamic"},
           .is_enabled = [] { return ruse::bridge::state.enabled; },
       },
@@ -1730,7 +1693,7 @@ void ConfigureAddon() {
         .label = "Ray-Traced Ground Shadows (Experimental)",
         .section = SHADOWS_SECTION,
         .tooltip = "Ray-traced sun shadows on the ground, with the game's shadow maps (costs CPU and GPU time).\n"
-                   "Needs Anti-Aliasing at DLAA, FSR or XeSS. Restart after changing this setting.",
+                   "Needs Anti-Aliasing at DLSS, FSR or XeSS. Restart after changing this setting.",
         .labels = {"Off", "On"},
         .is_global = true,
     };
@@ -1886,7 +1849,7 @@ void ConfigureAddon() {
         .section = SHADOWS_SECTION,
         .tooltip = "Bend Studio's screen-space sun shadows on the ground: hills, buildings, units and trees shadow what lies behind\n"
                    "them, with the game's shadow maps (costs GPU time). Off under Ray-Traced Ground Shadows. Needs Anti-Aliasing at\n"
-                   "DLAA, FSR or XeSS. Restart after changing this setting.",
+                   "DLSS, FSR or XeSS. Restart after changing this setting.",
         .labels = {"Off", "On"},
         .is_global = true,
     };
@@ -1905,7 +1868,7 @@ void ConfigureAddon() {
         .label = "Screen-Space Ground Ambient Occlusion (Experimental)",
         .section = AO_SECTION,
         .tooltip = "GT-VBAO ambient occlusion on the ground: softly darker in hollows, at the foot of slopes and around buildings,\n"
-                   "units and trees (costs GPU time). Without Anti-Aliasing at DLAA, FSR or XeSS: hollows and slopes alone.\n"
+                   "units and trees (costs GPU time). Without Anti-Aliasing at DLSS, FSR or XeSS: hollows and slopes alone.\n"
                    "The ray-traced ground ambient occlusion replaces it where it runs.\n"
                    "Needs the in-game anti-aliasing at 1x. Restart after changing this setting.",
         .labels = {"Off", "On"},
@@ -1948,7 +1911,7 @@ void ConfigureAddon() {
                    "Screen-Space: GT-VBGI on the ground. Ray-Traced: rays on the ground, buildings, units and trees.\n"
                    "Path-Traced: paths bring the sky's light in place of the game's flat ambient light, and its bounces.\n"
                    "Ray-Traced and Path-Traced need Ray-Traced Ground Shadows.\n"
-                   "Needs Anti-Aliasing at DLAA, FSR or XeSS. Restart after changing this setting.",
+                   "Needs Anti-Aliasing at DLSS, FSR or XeSS. Restart after changing this setting.",
         .labels = {"Off", "Screen-Space", "Ray-Traced", "Path-Traced"},
         .is_global = true,
     };
@@ -1988,7 +1951,7 @@ void ConfigureAddon() {
         .section = REFLECTIONS_SECTION,
         .tooltip = "Reflections of the banks, buildings and units on rivers, lakes and the sea, over the game's sky reflection\n"
                    "(costs GPU time). Ray-Traced: also what lies off screen; needs Ray-Traced Ground Shadows.\n"
-                   "Needs Anti-Aliasing at DLAA, FSR or XeSS. Restart after changing this setting.",
+                   "Needs Anti-Aliasing at DLSS, FSR or XeSS. Restart after changing this setting.",
         .labels = {"Off", "Screen-Space", "Ray-Traced"},
         .is_global = true,
     };

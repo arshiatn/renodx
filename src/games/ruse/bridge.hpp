@@ -112,6 +112,7 @@ struct State {
   // Scene frames in a row that ended without the bloom's first pass, the anti-aliasing's place (the in-game HDR setting
   // off: that pass is its own): the red line in the Anti-Aliasing section.
   uint32_t frames_without_bloom = 0;
+  uint32_t frames_without_result = 0;  // the bloom came, the upscaler gave nothing
   int jittered_group = -1;    // the first of the four vertex constants that hold the jittered camera now (OnDraw; -1: the game's)
   // The game's own bias of each sampler as it last set it (SamplerBias; 0, D3D9's default, for one it hasn't: the game's
   // device is pure, D3DCREATE_PUREDEVICE, and doesn't answer GetSamplerState), those it has set, whether they are biased
@@ -1023,6 +1024,7 @@ inline void OnPresent(IDirect3DDevice9* host) {
   if (state.scene_depth != 0) {
     state.frames_without_bloom = state.scene_closed ? 0 : (state.frames_without_bloom + 1);
   }
+  state.frames_without_result = (state.scene_closed && state.reset) ? (state.frames_without_result + 1) : 0;
   if (state.skip_copy[0] != 0) {
     state.skip_copy = {};
     state.redirect_failed = true;
