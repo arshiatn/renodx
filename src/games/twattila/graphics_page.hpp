@@ -1158,8 +1158,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .label = "Path-Traced Torch Light (Experimental)",
             .section = section,
             .tooltip = "Torches and fires lit NVIDIA's way (RTXDI) where many overlap: a few rays, picked among all of them.\n"
-                       "Set Torch and Fire Shadow Lights to 128: at 32 it hardly changes the picture. Torch light then has\n"
-                       "no ambient occlusion, so corners near torches are lighter. A little grain where fires crowd.\n"
+                       "Set Torch and Fire Shadow Lights to 128 or All: at 32 it hardly changes the picture. Torch light then\n"
+                       "has no ambient occlusion, so corners near torches are lighter. A little grain where fires crowd.\n"
                        "Needs Ray Reconstruction."
                        + part_of_unified,
             .labels = {"Off", "On"},

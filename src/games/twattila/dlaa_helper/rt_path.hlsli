@@ -204,6 +204,8 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // G1 Raytraced in the REUSE_BALANCED_RAYTRACED twins (rt_reuse*_balanced_raytraced: RT_PATH_REUSE_BALANCED_RAYTRACED),
 // Validate's kept light read in the paths (the host sets it with the row); the other builds read none (0: the bits' code
 // compiled out, the shipped code to the byte).
+// UNIFIED_PT, here and below: "the mode" and "the mode's default" are these twins, which only the tests run since R-1865
+// (rt_d3d12.hpp GiTwinTest); a player's unified mode is RTXDI's ReSTIR PT (rt_pt_*, rt_rtxdi_pt_bridge.hlsli).
 // R-1812 (fbu3 S1, ATN + coord 12-11: NVIDIA's own default): the unified mode's GI twins correct their bias with RTXDI
 // GI's Basic mode, its default for GI temporal, spatial and spatio-temporal (RTXDI-Library 3.2 Source\ReSTIRGI.cpp
 // :38, :54, :71; RtxdiParameters.h :34, :36: 1 / M "very biased", Basic "MIS-like normalization but assume that every

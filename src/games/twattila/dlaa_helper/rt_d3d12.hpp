@@ -17467,7 +17467,7 @@ class RtScene12 {
     // lights out (lights_dark below). A switch of it drops the lights' kept bits once (their mode).
 #if defined(RENODX_RTXDI_DI)
     // Before v35 the passes ran in this request (the light surface packed before it): not honoured by this helper, said once a
-    // process (no v32-v34 sender exists outside the harness: no addon sends RT_DI_LIGHTS before S8).
+    // process (no v32-v34 sender exists outside the harness: the add-on sends RT_DI_LIGHTS from bridge v35 on).
     const bool lights_asked_old = version >= 32 && version < 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
     if (static bool old_said = false; lights_asked_old && !std::exchange(old_said, true)) {
       slow_report_ += std::format("{}[TW ray tracing] Bridge v{} asked Path-Traced Torch Light: it needs v35 (the DI request).",

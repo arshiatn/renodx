@@ -76,7 +76,8 @@ constexpr uint8_t RT_LIGHT_LINEAR = 1;  // 1 - d / r
 // to that falloff (torch_falloff.hlsli).
 constexpr uint8_t RT_LIGHT_REAL = 8;
 // Shared::rt_di_flags (v32, the addon's; helpers from PT DI step 4c on): Path-Traced Torch Light, NVIDIA's RTXDI lighting
-// the listed torches of each pixel that reaches more than four; their mask words 0, the addon adds the helper's light at
+// the listed torches of each pixel that reaches more than four, with the whole list (RT_LISTED_LIGHTS) those of every pixel; their
+// mask words 0, the addon adds the helper's light at
 // the point lights' draw. The addon's rules with it:
 // - Only with Ray Reconstruction (the addon's gate: the helper runs it without RT_RECONSTRUCTED too, the lights at their
 //   centres) and only when the DI request answered rt_di_ok with RT_DI_OK_LIGHTS.
@@ -84,16 +85,16 @@ constexpr uint8_t RT_LIGHT_REAL = 8;
 //   (`rt_request` 4, after the light surface's pack) runs the passes into the DI textures. A DI request whose frame's trace
 //   decided none (another frame or size, no trace), or with `rt_di_flags` 0, runs no pass and is still answered (value + 1).
 //   Helpers v32-v34 ran the passes in the trace request; a v35 helper honours RT_DI_LIGHTS from v35 blocks only.
-// - No lowdef light is sent: DI shades every listed light as highdef (one sent would be too bright in DI pixels where
-//   lowdef's saturate(lit x ssao) clips, mostly in SDR).
+// - After a lowdef light draw no DI is asked for 5 frames (torch_di.hpp LOWDEF_FRAMES): DI shades every listed light as highdef, too
+//   bright in DI pixels where lowdef's saturate(lit x ssao) clips, mostly in SDR.
 // - The light surface (rt_light_surface): RGBA32_UINT, made with UAV access, at least the set's render size (a read past
 //   it is 0: no DI surface, the pixel's word 0 with no DI light, black where torches crowd). The DI textures
 //   (rt_di_light): made with UAV access, R11G11B10_FLOAT or R16G16B16A16_FLOAT, at least the render size too.
 // - The three handles are SharedSet's: Publish writes them every set (0: none, so PublishEmptySet's Publish({}) zeroes
 //   them), and they are in Prepare's `transferred` (an unread set's are closed in the helper by CloseInHelper).
 // - With Torch and Fire Shadows from the Light Bounce (RT_LIGHT_RATIO) it wins in its pixels (their words the ratio 0:
-//   the listed lights dark; that bounce leaves the lights out). With Torch and Fire Light in the Light Bounce it runs
-//   too; that frame's bounce leaves those lights out (helpers from design 2.9a on). The addon asks both rows as set.
+//   the listed lights dark; that bounce leaves the lights out). The addon never asks it with Torch and Fire Light in the Light
+//   Bounce (rt_scene.hpp SettingsOf); a helper asked for both leaves those lights out of that frame's bounce.
 // - DI pixels get no Screen-Space Shadows contact shadow (sss_bend clears mask bits; theirs is 0 already): a seam can
 //   show between DI and exact pixels (a 4d look line).
 constexpr uint32_t RT_DI_LIGHTS = 1;
