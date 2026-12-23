@@ -1663,6 +1663,7 @@
 - [x] 12-23 04:5x: merge step 17d: fifteen finished branches are one now Owner: coord.
 - [x] 12-23 04:5x: R-2818: ReSTCV designed 12-23 (paper_tests_paths brief_restcv): no further ray, 3 neighbours each, before and after Ray Reconstruction, still views until the moving bounce is in; tie = the shipped colour; 19 + 3 min of card; R-2560: one contest with match1, pair3, pair3r, + colour, 3 neighbours, pair1 out (paper_tests_paths brief_host); R-2561: comes at once if R-2560 loses at equal time by less than 28 % of its pass, else after its win; R-2564: old gate void, new 5 min gate after Ray Reconstruction; the ~970 lines only after a PASS; R-2549: judged with 1, 2 and 3 paths a pixel at equal time in R-2801 H-5; a tie stays with no reuse; R-1607: Falcor 2 proves our truth on three small scenes (download list first, then ATN), about 60 min after unified runs Owner: coord.
 - [x] 12-23 05:1x: R-2735: form A coded and played 12-23: whole -4.0 -> -0.7 %, ahead -43 -> -19 %; falling wall +13.6 % is an open fault; form B (last frame's scene) comes forward; R-2565: comes forward as moving bounce C6 (form B) Owner: coord.
+- [x] 12-23 05:1x: next: restart test, then the batch, then ten jobs at once Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
