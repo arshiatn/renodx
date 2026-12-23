@@ -62,7 +62,9 @@ struct HitBlend {
   float4 constants[17];
 };
 
-// The VERTEX words of a triangle's corners.
+// The VERTEX words of a triangle's corners. Grass that the game draws once for each side is in the scene once (R-2797 [NV: Falcor 2
+// importer_types.cpp:992-1022, 1057-1154]), so a hit on either side gets the kept side's corners and material: its reader turns the normal to the
+// ray with rt_material.hlsli MaterialTurnNormals, as it does for every hit.
 struct HitCorners {
   uint4 words[6];  // low, high
 };

@@ -10,7 +10,8 @@
 // The meshes stand out of the camera's view, so what is not drawn stays. Cells:
 //   draws  one mesh drawn twice in a frame, other textures and constants, two placements each, a blend of textures beside it; then
 //          one draw left out, the other, both, a frame number skipped (a frame without a trace): each placement has its own draw's
-//          texture words, constants, instance's words and rows, its corners are the stream output's bit for bit, its frame's values too.
+//          texture words, constants, instance's words and rows, its corners are the stream output's bit for bit, its frame's values too;
+//          seen from below the same.
 //          Faults: record (a hit takes the material of the first one of its record), half (the entries' half by the frame's number).
 //   kept   two houses, one a blend, drawn once, then 2,000 frames of 3,000 draws with other materials: every word of the houses as at
 //          first, their colour map's texel too. The processor's instances go 5, 40, 5: a tile's and a soldier's hit never has a surface.
@@ -715,6 +716,13 @@ int main(int argc, char** arguments) {
       };
       for (const auto& [key, want] : standing.Copies()) {
         if (want.mesh != &common) ask(key, want.copy.rows, want.triangle, fault == "ring" ? want.ring : 0u);
+      }
+      // From below too: a two-sided triangle that is in the scene once (grass) gives its one side's corners and material there.
+      for (size_t ray = 0, from_above = rays.size(); ray < from_above; ++ray) {
+        rays.push_back(rays[ray]);
+        rays.back().origin[1] -= 2.f;
+        rays.back().direction[1] = 1.f;
+        asked.push_back(asked[ray]);
       }
       uint32_t place = static_cast<uint32_t>(standing.Copies().size());
       for (const Draw& draw : draws) {
