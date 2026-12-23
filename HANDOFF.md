@@ -1731,6 +1731,7 @@
 - [x] 12-23 10:3x: R-2514: G1 built 12-23 (ray_scene_1223b 7ef1b7bb3): cluster memory -6.0 % stress, -9.7 % siege, same hits; clusters straight from triangles take 32 % less than from templates where no micromaps are (for G2 / G5b); R-2700: G3 built 12-23 (04ef6a44e); R-2542: C0-B built 12-23 (a14a1da5d): missing clusters are counted and named Owner: coord.
 - [x] 12-23 10:3x: R-2769: K0 + K1 MERGED 12-23 (join_1220 8a342cd6c); K2 being coded; R-2770: MERGED 12-23 (join_1220 8a342cd6c); Pharaoh's and Troy's add-ons get built with the final tip Owner: coord.
 - [x] 12-23 10:4x: R-2815: read 12-23: NVIDIA's own ray start and hit shine were missing in our wiring; with them 85 to 98 % of the water's rays end right (58 to 84 % before); going in Owner: coord.
+- [x] 12-23 10:4x: R-1542: read 12-23: five faults found before the ride (our probe would have switched off two processor settings in every start with it), cures ready, go in next; from ATN: Windows Update paused, a PC restart on 12-25 evening, no game on his Steam account elsewhere during the ride Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
