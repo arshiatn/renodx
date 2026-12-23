@@ -4177,7 +4177,8 @@ class RtScene12 {
       if (const uint8_t* entry = buffer_part("records", uint64_t{record.record} * 16, 16); entry != nullptr) {
         uint32_t slice_flags = 0;
         std::memcpy(&slice_flags, entry + 8, sizeof(slice_flags));
-        sheets_met_ = sheets_met_ || ((slice_flags >> 16) & RECORD_THIN) != 0;
+        mesh.thin = ((slice_flags >> 16) & RECORD_THIN) != 0;
+        sheets_met_ = sheets_met_ || mesh.thin;
       }
       // A mesh that may wait for its bake (below) keeps its vertices past this list: a buffer of its own.
       ComPtr<ID3D12Resource> vertices =
@@ -4214,7 +4215,7 @@ class RtScene12 {
                                                             .VertexBuffer = {.StartAddress = vertices->GetGPUVirtualAddress(), .StrideInBytes = 16}};
       D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
           .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-          .Flags = mesh.foliage ? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+          .Flags = (mesh.foliage || mesh.thin) ? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
           .Triangles = triangles,
       };
       D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC linkage = {};
@@ -10226,9 +10227,13 @@ class RtScene12 {
   static_assert(TRACE_GRASS_BLOCKER_FIRST == dlaa_bridge::RT_ONE_AT_A_PLACE);
   static constexpr uint32_t RECORD_GRASS = 8;
   static constexpr uint32_t RECORD_LEAF = 16;
+  static constexpr uint32_t RECORD_THIN_TWICE = 16384;
+  // Records whose triangles the rays ask about: alpha-tested ones, and cloth, which lets light through [NV: Donut builds
+  // every material but its opaque ones so, for RTXDI's ConsiderTransparentMaterial].
+  static constexpr uint32_t RECORDS_ASKED = RECORD_MASKED | RECORD_THIN;
   // TLAS instance masks (rt_scene.hlsli; rt_place.cs_6_5.hlsl for the placed meshes): the smoke in an instance of its
   // own (the frame's last dynamic captures, a BLAS apart), which only the rays toward the sun meet; the leaves' meshes
-  // their own group (Light Through Leaves counts them apart); everything else solid.
+  // their own group; everything else solid.
   static constexpr UINT SOLID_INSTANCE = 0x01;
   static constexpr UINT SMOKE_INSTANCE = 0x02;
   static constexpr UINT LEAF_INSTANCE = 0x04;
@@ -10240,6 +10245,7 @@ class RtScene12 {
   static constexpr uint32_t PLACE_HIDDEN = 2;
   static constexpr uint32_t PLACE_GRASS = 4;
   static constexpr uint32_t PLACE_CUT_OUT = 8;
+  static constexpr uint32_t PLACE_THIN = 16;
   // Opacity micromaps (NVIDIA's OMM SDK): a leaf mesh's data at most (the SDK makes micromaps coarser to fit), its
   // triangles at most, the bakes on their way at most.
   static constexpr uint32_t MICROMAP_MESH_BYTES = 8u << 20;
@@ -11296,6 +11302,7 @@ class RtScene12 {
     bool foliage = false;
     bool grass = false;  // RT_GRASS: its instances GRASS_INSTANCE
     bool solid_cut_out = false;  // RT_SOLID_CUT_OUT: alpha-tested in its own group (CUT_OUT_INSTANCE), no light through it
+    bool thin = false;  // RT_THIN: cloth, among the solids, but the rays ask about it (RECORDS_ASKED)
     // Instanced (RT_INSTANCED, add-ons v10-13): each instance's transform from the first one's space (its BLAS's),
     // their places from first_instance on. Always empty since OLDEST_VERSION 20 (R-683: no read-back, free_instances_
     // never taken); kept for the snapshot format (RecordingLayout).
@@ -14724,12 +14731,13 @@ class RtScene12 {
         ClusterSet& set = found->second;
         const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0 && atlas_;
         if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run) continue;
+        const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);  // RECORDS_ASKED
 #if defined(RENODX_NVAPI_CLUSTERS)
         uint32_t first_template = 0;
         if (templated_run && !templates_off && set.template_first == UINT32_MAX && template_builds + set.clusters <= TEMPLATE_BUILDS) {
           if (free_templates_.Take(set.clusters, &first_template)) {
             set.template_first = first_template;
-            set.template_masked = masked;
+            set.template_masked = asked;
             new_templated_sets.push_back(&set);
             for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
               const auto& [desc_vertex, desc_vertices, desc_triangle, desc_triangles] = set.descs[cluster];
@@ -14740,8 +14748,8 @@ class RtScene12 {
                   .vertexCount = desc_vertices,
                   .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
                   .baseGeometryIndexAndFlags = static_cast<NvU32>(
-                      masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
-                             : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
+                      asked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
+                            : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
                   .indexBufferStride = 1,
                   .vertexBufferStride = static_cast<NvU16>((set.positions != UINT64_MAX) ? 12 : 0),
                   .geometryIndexAndFlagsBufferStride = 4,
@@ -14773,7 +14781,7 @@ class RtScene12 {
         }
 #endif
         // Templates off (R-058): every draw built from triangles, held templates too (a refused instantiate keeps them).
-        if ((!templates_off && set.template_first != UINT32_MAX && set.template_masked == masked) != templated_run) continue;
+        if ((!templates_off && set.template_first != UINT32_MAX && set.template_masked == asked) != templated_run) continue;
         const uint64_t clusters = uint64_t{set.clusters} * draw.instances;
         const uint64_t triangles = uint64_t{set.triangles} * draw.instances;
         const uint64_t block_end = uint64_t{draw.first_vertex} + (uint64_t{set.vertices} * draw.instances);
@@ -14879,7 +14887,7 @@ class RtScene12 {
         compact_clusters += static_cast<uint32_t>(clusters);
         dynamic_triangles_used += static_cast<uint32_t>(triangles);
         if (masked) dynamic_uvs_used += static_cast<uint32_t>(triangles * 3);
-        compact_masked = compact_masked || (masked && !grass_run);
+        compact_masked = compact_masked || (asked && !grass_run);
         dynamic_triangles += triangles;
         if (masked) grass_triangles += triangles;
         if ((draw.flags & dlaa_bridge::RT_TERRAIN) != 0) terrain_triangles += triangles;
@@ -15464,15 +15472,16 @@ class RtScene12 {
             .VertexCount = capture.vertex_count / 3 * 3,
             .VertexBuffer = {.StartAddress = vertex_buffer_->GetGPUVirtualAddress() + uint64_t{capture.first_vertex} * 16, .StrideInBytes = 16},
         };
+        const bool asked = (RecordFlags(capture, placement.masked, version) & RECORDS_ASKED) != 0;
         geometries[index] = {
             .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-            .Flags = placement.masked ? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+            .Flags = asked ? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
             .Triangles = triangle_descs[index],
         };
         if ((capture.flags & dlaa_bridge::RT_DYNAMIC) != 0) {
           if (units_record == UINT32_MAX) units_record = placement.record;
           unit_geometries.push_back(geometries[index]);
-          const uint64_t layout_word = (capture.vertex_count / 3 * 3) | (placement.masked ? 0x80000000u : 0u);
+          const uint64_t layout_word = (capture.vertex_count / 3 * 3) | (asked ? 0x80000000u : 0u);
           unit_layout.push_back(layout_word);
           unit_sources.push_back({capture.first_vertex, capture.vertex_count / 3, placement.normal_offset,
                                   RecordFlags(capture, placement.masked, version), placement.uv_offset,
@@ -15483,7 +15492,7 @@ class RtScene12 {
           } else {
             // The drawn grass in its own BLAS leaves the rest forced opaque when nothing else of it is masked (R-1867 N2:
             // only it left out, so frames without drawn grass keep their flags).
-            units_masked = units_masked || placement.masked;
+            units_masked = units_masked || asked;
           }
           dynamic_triangles += capture.vertex_count / 3;
           if (placement.masked) grass_triangles += capture.vertex_count / 3;
@@ -15505,7 +15514,8 @@ class RtScene12 {
                 .triangles = capture.vertex_count / 3, .record = placement.record, .normal_offset = placement.normal_offset,
                 .uv_offset = placement.uv_offset, .terrain = (capture.flags & dlaa_bridge::RT_TERRAIN) != 0, .foliage = placement.masked,
                 .grass = placement.masked && (capture.flags & dlaa_bridge::RT_GRASS) != 0,
-                .solid_cut_out = placement.masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT)) == dlaa_bridge::RT_SOLID_CUT_OUT};
+                .solid_cut_out = placement.masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT)) == dlaa_bridge::RT_SOLID_CUT_OUT,
+                .thin = version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0};
         if (version >= 14 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) {
           mesh.placed = true;
           built_placed.push_back({.key = capture.key, .first_vertex = capture.first_vertex + capture.vertex_count, .instances = capture.instances});
@@ -15810,6 +15820,7 @@ class RtScene12 {
         for (size_t source = 0; source < unit_count; ++source) {
           const auto& [first_vertex, unit_triangles, normal_offset, record_flags, uv_offset, slice, capture_flags] = unit_sources[source];
           const bool masked = (record_flags & RECORD_MASKED) != 0;
+          const bool asked = (record_flags & RECORDS_ASKED) != 0;
           const uint32_t cluster_triangles = cluster_triangles_of(capture_flags);
           const uint32_t source_clusters = cluster_count;
           for (uint32_t first = 0; first < unit_triangles && cluster_count - templated_clusters < built_limit_; first += cluster_triangles) {
@@ -15823,7 +15834,7 @@ class RtScene12 {
                 .vertexCount = count * 3,
                 .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
                 .baseGeometryIndexAndFlags = cluster_count
-                                             | (masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
+                                             | (asked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
                                                        : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
                 .indexBufferStride = 1,
                 .vertexBufferStride = 16,
@@ -16358,10 +16369,10 @@ class RtScene12 {
       const bool recent = !mesh.terrain && mesh.drawn_frame + RECENT_FRAMES >= scene_frame;
       if (!current && !recent) continue;
       if (mesh.transforms.empty()) {
-        AddInstance(slot, &instance_count, mesh.blas.address, mesh.record, mesh.foliage, nullptr, mesh.record, InstanceMask(mesh));
+        AddInstance(slot, &instance_count, mesh.blas.address, mesh.record, mesh.foliage || mesh.thin, nullptr, mesh.record, InstanceMask(mesh));
       } else {
         for (uint32_t instance = 0; instance < mesh.transforms.size() && instance_count < MAX_INSTANCES; ++instance) {
-          AddInstance(slot, &instance_count, mesh.blas.address, mesh.record, mesh.foliage, &mesh.transforms[instance], mesh.first_instance + instance,
+          AddInstance(slot, &instance_count, mesh.blas.address, mesh.record, mesh.foliage || mesh.thin, &mesh.transforms[instance], mesh.first_instance + instance,
                       InstanceMask(mesh));
         }
       }
@@ -16455,7 +16466,8 @@ class RtScene12 {
         const std::array<uint32_t, 8> job = {placed_drawn, draw.instances, draw.first_vertex,
                                              (mesh.foliage ? PLACE_FOLIAGE : 0u)
                                                  | ((sway_clustered && swaying_rows.contains(draw.first_vertex)) ? PLACE_HIDDEN : 0u)
-                                                 | (mesh.grass ? PLACE_GRASS : 0u) | (mesh.solid_cut_out ? PLACE_CUT_OUT : 0u),
+                                                 | (mesh.grass ? PLACE_GRASS : 0u) | (mesh.solid_cut_out ? PLACE_CUT_OUT : 0u)
+                                                 | (mesh.thin ? PLACE_THIN : 0u),
                                              mesh.record, 0u, 0u, 0u};
         std::memcpy(slot->jobs_data + PLACE_TABLE_BYTES + uint64_t{job_count} * 32, job.data(), sizeof(job));
         ++job_count;
@@ -16817,7 +16829,7 @@ class RtScene12 {
     if (fog && fog_lights_ && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0) {
       textures.emplace_back(fog_lights_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
-    // Coloured Shadows (v19, with Light Through Leaves): the sun's filter through cloth and sails, their colour from Ray
+    // Coloured Shadows (v19): the sun's filter through cloth and sails, their colour from Ray
     // Reconstruction's diffuse albedo guide where the screen shows them: last frame's (written at its sun draws, after its
     // decals), or this frame's before its decals where the add-on wrote the guides at the trace point (RT AO at Half
     // Resolution (NVIDIA), RT_SCENE_AO_GUIDES; `rt_guides` set by the last bounce or reflections request).
@@ -17960,7 +17972,8 @@ class RtScene12 {
       nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
                                             shared.rt_width, shared.rt_height, &sigma, nrd_motion);
       if (nrd_denoised) {
-        nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM);
+        nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM,
+                                  tint ? tint_.Get() : nullptr);
       }
     }
 #endif
@@ -19320,6 +19333,7 @@ class RtScene12 {
   // mesh (static or placed: LEAF_INSTANCE; a compact draw's flags with RT_DYNAMIC: its swaying copy).
   static uint32_t RecordFlags(const dlaa_bridge::RtCapture& capture, bool masked, uint32_t version) {
     return (masked ? RECORD_MASKED : 0u) | ((version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0) ? RECORD_THIN : 0u)
+           | ((capture.flags & (dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE)) == (dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE) ? RECORD_THIN_TWICE : 0u)
            | ((masked && (capture.flags & dlaa_bridge::RT_SMOKE) != 0) ? RECORD_SMOKE : 0u)
            | ((masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT)) != 0) ? RECORD_GRASS : 0u)
            | ((masked && (capture.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SOLID_CUT_OUT)) == 0) ? RECORD_LEAF : 0u);
@@ -19332,7 +19346,7 @@ class RtScene12 {
     return mesh.foliage ? LEAF_INSTANCE : SOLID_INSTANCE;
   }
 
-  // A world-space BLAS into the slot's TLAS instances (leaves not opaque: their alpha is tested), its InstanceID its
+  // A world-space BLAS into the slot's TLAS instances (`foliage`, leaves or cloth: not opaque, the rays ask), its InstanceID its
   // first geometry's record; placed by `transform` (null: where it was captured); `place` its partitioned TLAS index
   // (kept in InstanceContributionToHitGroupIndex: no hit groups here).
   // Grass with micromaps (DXR 1.2) sets no 2-state flag here: it stays 4-state with its alpha tests (v108's 2-state grass

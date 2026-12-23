@@ -13,8 +13,8 @@
 // one pixel of each 2 x 2 block, another each frame, traces for the block: the frame's, or the next of its surfaces where
 // that one is the sky or past the edge); the local lights' shadows are a pass of their own after it
 // (rt_lights.cs_6_5.hlsl).
-// Leaves are alpha-tested (their holes let light through); with Light Through Leaves (v11) each leaf the sun's ray
-// meets also lets LEAF_TRANSMITTANCE of it through, and each cloth or sail THIN_TRANSMITTANCE.
+// Leaves are alpha-tested (their holes let light through) and block; with Coloured Shadows cloth and sails let a share of
+// the sun through in their colour (rt_sun.hlsli SunRay).
 // The ambient visibility is kept over frames (v11): where the last trace saw the same surface (its positions, the last
 // trace's camera) a fifth of the new one goes into its history.
 // World units: metres, y up. Noise moves every frame, which DLAA / DLSS (or Ray Reconstruction) settle.
