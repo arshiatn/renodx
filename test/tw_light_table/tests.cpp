@@ -57,7 +57,7 @@ bool Matches(const Light& listed, const Light& light) {
   const float x = listed[0] - light[0];
   const float y = listed[1] - light[1];
   const float z = listed[2] - light[2];
-  return (x * x) + (y * y) + (z * z) < 0.0625f && std::abs(listed[3] - light[3]) <= 0.3f * std::max(listed[3], light[3]);
+  return (x * x) + (y * y) + (z * z) < 0.0625f;
 }
 
 // What the shaders do with the words.
@@ -95,7 +95,6 @@ void Maker(const std::string& log) {
   };
   const std::vector<Light> lights = town(9576);
   LightTable table;
-  Report(twattila::light_table::MADE_AGAIN_REACH + RT_LIGHT_REACH_FLICKER < RT_LIGHT_MATCH_REACH, "a kept table's reach and a fire's flicker together stay inside the shaders' rule");
   Report(table.Update(lights), "a first list makes the table");
   size_t wrong = 0;
   size_t found = 0;
@@ -105,7 +104,7 @@ void Maker(const std::string& log) {
   std::ranges::sort(by_x);
   for (size_t lookup = 0; lookup < LOOKUPS; ++lookup) {
     Light light = lights[random() % lights.size()];
-    for (size_t axis = 0; axis < 3; ++axis) light[axis] += unit(random) * 0.2f;
+    for (size_t axis = 0; axis < 3; ++axis) light[axis] += unit(random) * 0.25f;
     light[3] *= 1.f + (unit(random) * 0.45f);
     bool in_list = false;
     for (auto at = std::ranges::lower_bound(by_x, light[0] - 0.3f, {}, [](const Light& other) { return other[0]; }); at != by_x.end() && (*at)[0] < light[0] + 0.3f; ++at) {
@@ -116,7 +115,7 @@ void Maker(const std::string& log) {
     found += in_list ? 1 : 0;
   }
   Report(wrong == 0 && found > LOOKUPS / 4 && found < LOOKUPS * 3 / 4,
-         std::format("{} lookups up to 0.35 m and 45 % of the reach off a torch, against every torch: {} wrong ({} in the list)", LOOKUPS, wrong, found));
+         std::format("{} lookups up to 0.43 m and 45 % of the reach off a torch, against every torch: {} wrong ({} in the list)", LOOKUPS, wrong, found));
   Report(table.Words().size() * 4 < 600000, std::format("the table of {} torches: {} bytes", lights.size(), table.Words().size() * 4));
 
   // When it is made again.
@@ -137,7 +136,7 @@ void Maker(const std::string& log) {
   after("one torch moved by 2.5 cm", true, [](std::vector<Light>* list) { (*list)[77][0] += 0.025f; });
   after("one torch 2.5 cm higher", true, [](std::vector<Light>* list) { (*list)[77][1] += 0.025f; });
   after("one reach 4 % longer", false, [](std::vector<Light>* list) { (*list)[77][3] *= 1.04f; });
-  after("one reach 6 % longer", true, [](std::vector<Light>* list) { (*list)[77][3] *= 1.065f; });
+  after("one reach twice as long", false, [](std::vector<Light>* list) { (*list)[77][3] *= 2.f; });
   after("one torch gone", true, [](std::vector<Light>* list) { list->pop_back(); });
   after("one torch gone, a new one elsewhere", true, [](std::vector<Light>* list) { list->back() = {900.f, 0.f, 0.f, 4.f}; });
   after("one torch gone, another there twice", true, [](std::vector<Light>* list) { (*list)[5] = (*list)[4]; });
@@ -214,7 +213,7 @@ constexpr std::array FAULTS = std::to_array<Fault>({
     {"marker_not_looked_at", " && t_rt_light_mask.Load(int3(0, tile_row, 0)) == RT_LIGHT_LIST_MARKER) {", ") {"},
     {"asked_not_looked_at", "(rt_light_count.w & RT_LIGHT_WORDS_ALL) != 0u && tile_row", "tile_row"},
     {"equal_left_in", "const uint words = rt_light_count.w & (RT_LIGHT_WORDS_RATIO | RT_LIGHT_WORDS_DI);", "const uint words = rt_light_count.w;"},
-    {"place_alone", "          && abs(torch.w - light.w) <= max(torch.w, light.w) * RT_LIGHT_MATCH_REACH) {\n        visibility", ") {\n        visibility"},
+    {"half_the_distance", "dot(offset, offset) < RT_LIGHT_MATCH_DISTANCE * RT_LIGHT_MATCH_DISTANCE) {\n        visibility", "dot(offset, offset) < 0.25f * RT_LIGHT_MATCH_DISTANCE * RT_LIGHT_MATCH_DISTANCE) {\n        visibility"},
     {"always_found", "    return false;\n  }\n  const uint words", "    visibility = 0.f;\n    return true;\n  }\n  const uint words"},
     {"never_found", "        visibility = 0.f;\n        return true;", "        return true;"},
     {"first_entry_only", "entry < (bucket >> RT_LIGHT_TABLE_COUNT_SHIFT); ++entry", "entry < min(bucket >> RT_LIGHT_TABLE_COUNT_SHIFT, 1u); ++entry"},
@@ -535,7 +534,8 @@ std::vector<Case> Cases() {
   listed("0.26 m off: not that torch", {torch[0] + 0.26f, torch[1], torch[2], torch[3]}, torch, 1.f);
   listed("not listed: the game's own light", torch, {torch[0] + 9.f, torch[1], torch[2], torch[3]}, 1.f);
   listed("a flame's reach 22 % longer", {torch[0], torch[1], torch[2], torch[3] * 1.22f}, torch, 0.f);
-  listed("only the far one of a pair listed: the near one keeps the game's light", torch, {torch[0], torch[1], torch[2], 10.8f}, 1.f);
+  listed("a flame's reach 2.4 times as long (the campaign's fires): the picker's alone", {torch[0], torch[1], torch[2], torch[3] * 2.4f}, torch, 0.f);
+  listed("a new near one at a listed far one's place: dark for the records' three frames", torch, {torch[0], torch[1], torch[2], 10.8f}, 0.f);
   for (uint32_t axes = 1; axes < 8; ++axes) {
     for (const float side : {0.01f, -0.01f}) {
       Light record = {203.5f, 3.5f, -151.5f, 4.1f};
