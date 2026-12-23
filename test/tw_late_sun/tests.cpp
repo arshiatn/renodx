@@ -237,17 +237,17 @@ int main(int argc, char** argv) {
   Check(alpha_wrong == 0, "traced (alpha 1) on every late pixel of the view and on no other");
   if (soft) {
     size_t penumbra = 0;
-    size_t near = 0;
+    size_t close = 0;
     size_t of_late = 0;
     const int bar = (by_nrd ? 4 : 1);
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
       if (expected[pixel] == 2 || ground[pixel] < 5 || ground[pixel] > 250) continue;
       ++penumbra;
-      near += static_cast<size_t>(std::abs(int{ground[pixel]} - int{visibility[pixel]}) <= bar);
+      close += static_cast<size_t>(std::abs(int{ground[pixel]} - int{visibility[pixel]}) <= bar);
       of_late += static_cast<size_t>(visibility[pixel] >= 5 && visibility[pixel] <= 250);
     }
     std::printf("  soft: %zu penumbra pixels, %.3f %% within %d/255 of the ground's own, %.1f %% penumbra in both\n", penumbra,
-                100.0 * static_cast<double>(near) / static_cast<double>(std::max<size_t>(penumbra, 1)), bar,
+                100.0 * static_cast<double>(close) / static_cast<double>(std::max<size_t>(penumbra, 1)), bar,
                 100.0 * static_cast<double>(of_late) / static_cast<double>(std::max<size_t>(penumbra, 1)));
     if (reconstructed) {
       // One ray a pixel and no filter: every pixel 0 or 1, both from the same random point of the sun. Told over the whole surface.
@@ -264,7 +264,7 @@ int main(int argc, char** argv) {
                   100.0 * static_cast<double>(dark) / static_cast<double>(surface));
       Check(dark > surface / 100 && same * 1000 >= surface * 999, "the late surface's rays are the ground's own at its place");
     } else {
-      Check(penumbra > 10000 && near * 100 >= penumbra * 99, "the late surface's soft shadow is the ground's own at its place");
+      Check(penumbra > 10000 && close * 100 >= penumbra * 99, "the late surface's soft shadow is the ground's own at its place");
     }
   } else {
     std::array<size_t, 2> count = {};
