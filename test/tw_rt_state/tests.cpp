@@ -35,8 +35,8 @@
 //    j. sprite soldiers aren't the units' share; k. asked, in and missing exactly as planted, each share, list and buffer full in
 //    turn; l. placed plants' swaying copies the same; m. the frames to a mesh's first small draw, the report, the profile's columns;
 //    n. counting off and on again: no old frame in the profile's first row; o. the report's mean over the counted frames alone;
-//    r. a ground tile drawn in several passes is in once, each of its places kept (R-2910); s. what cards take of the cut-outs' room
-//    is taken off the grass's and leaves' share a frame later; t. a card turned to the sun gives the game its texture back; u. with a
+//    r. a ground tile drawn in several passes is in once, each of its places kept (R-2910); s. cards keep their part of the cut-outs'
+//    room a frame later, grass and leaves share the rest, nothing taken off them while all of it fits; t. a card turned to the sun gives the game its texture back; u. with a
 //    world part the soldiers' share is three quarters of what lies before it.
 //    CONTROLS (run.ps1): a wrong rt_core.hpp for each.
 // 12. Capture's own copy of a moved UV's registers (R-2774): two draws, two buffers bound at an offset, each entry its own places.
@@ -863,7 +863,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         {"dynamic texels", [] { runtime.dynamic_vertices = MAX_DYNAMIC_VERTICES; }, MISSING_TEXELS, all},
         {"triangles", [] { runtime.dynamic_triangles = bridge_api::RT_DYNAMIC_TRIANGLES; }, MISSING_TRIANGLES, all},
         {"clusters", [] { runtime.dynamic_clusters = bridge_api::RT_DYNAMIC_CLUSTERS; }, MISSING_CLUSTERS, all},
-        {"grass corners", [] { runtime.grass_vertices = runtime.alpha_corners / 2; }, MISSING_GRASS_SHARE, {4}},
+        {"grass corners", [] { runtime.grass_vertices = runtime.grass_share; }, MISSING_GRASS_SHARE, {4}},
         {"units' three quarters", [] { runtime.unit_triangles = bridge_api::RT_DYNAMIC_TRIANGLES / 4 * 3; }, MISSING_UNIT_SHARE, {0, 1, 2, 5, 7}},  // the terrain's own dynamic draws too, as before
         {"texels, triangles and units", [] {
            runtime.dynamic_vertices = MAX_DYNAMIC_VERTICES;
@@ -965,7 +965,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     constexpr std::array CASES = {
         Full{"room", PLACED_GRASS_AT, [] {}, SCENE_IN},
         Full{"room (leaves)", PLACED_LEAVES_AT, [] {}, SCENE_IN},
-        Full{"the grass's corners", PLACED_GRASS_AT, [] { runtime.grass_vertices = runtime.alpha_corners / 2; }, MISSING_GRASS_SHARE},
+        Full{"the grass's corners", PLACED_GRASS_AT, [] { runtime.grass_vertices = runtime.grass_share; }, MISSING_GRASS_SHARE},
         Full{"the leaves' share", PLACED_LEAVES_AT, [] { runtime.tree_vertices = MAX_TREE_VERTICES; }, MISSING_TREE_SHARE},
         Full{"dynamic texels", PLACED_GRASS_AT, [] { runtime.dynamic_vertices = MAX_DYNAMIC_VERTICES; }, MISSING_TEXELS},
         Full{"triangles", PLACED_GRASS_AT, [] { runtime.dynamic_triangles = bridge_api::RT_DYNAMIC_TRIANGLES; }, MISSING_TRIANGLES},
@@ -1147,8 +1147,8 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
 
   // r, s, t, u: scene shaders of their own.
   {
-    enum : size_t { TILES, GROUND, CARDS, SOLDIER, OWN_SHADERS };
-    std::array<core::SceneShader, OWN_SHADERS> own = {shaders[TERRAIN_AT], shaders[TERRAIN_AT], shaders[SPRITES_AT], shaders[SOLDIERS_AT]};
+    enum : size_t { TILES, GROUND, CARDS, SOLDIER, GRASS, OWN_SHADERS };
+    std::array<core::SceneShader, OWN_SHADERS> own = {shaders[TERRAIN_AT], shaders[TERRAIN_AT], shaders[SPRITES_AT], shaders[SOLDIERS_AT], shaders[DRAWN_GRASS_AT]};
     own[TILES].drawn_in_passes = true;
     own[GROUND].hash = 0x5EED002A;
     own[CARDS].foliage = true;
@@ -1213,23 +1213,48 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     expect('r', good, std::format("a tile of {} triangles in one, two and three passes, {} cases of 6 frames{}", triangles, frames.size(), wrong));
     immediate->OMSetRenderTargets(1, targets.data(), depth_view.Get());
 
-    fresh();
-    present();
-    const uint32_t whole = runtime.alpha_corners;
+    // The shares after a frame of 500 cards in which grass and leaves asked for so many corners.
     constexpr UINT QUADS = 500;
+    constexpr uint32_t CARD_CORNERS = QUADS * 6;
     const Mesh card = make_mesh(1, 72);
-    draw(CARDS, card, QUADS);
-    const bool drawn = runtime.dynamic_triangles == QUADS * 2;
+    const uint32_t half = bridge_api::DynamicUvs() / 2;
+    struct Asked {
+      uint32_t grass;
+      uint32_t trees;
+      std::array<uint32_t, 2> shares;  // grass's, the leaves' and soldiers'
+    };
+    const std::array<Asked, 5> asked = {{
+        {0, 0, {half, half}},
+        {half * 2, half - CARD_CORNERS, {half, half - (CARD_CORNERS / 2)}},  // all of it fits but the grass past its half: nothing is taken off it
+        {half - 2500, half * 2, {half - (CARD_CORNERS / 2), half - 500}},
+        {half + 1000, half - 2000, {half - 1000, half - (CARD_CORNERS / 2)}},
+        {UINT32_MAX, UINT32_MAX, {half - (CARD_CORNERS / 2), half - (CARD_CORNERS / 2)}},
+    }};
+    bool shared = true;
+    std::string shares;
+    for (const Asked& row : asked) {
+      fresh();
+      draw(CARDS, card, QUADS);
+      runtime.grass_asked = row.grass;
+      runtime.tree_asked = row.trees;
+      shared = shared && runtime.dynamic_triangles == QUADS * 2;
+      present();
+      shared = shared && std::array{runtime.grass_share, runtime.tree_share} == row.shares;
+      shares += std::format("; {} / {} less than half", half - runtime.grass_share, half - runtime.tree_share);
+      present();
+      shared = shared && runtime.grass_share == half && runtime.tree_share == half;
+    }
+    runtime.capture_corners = runtime.grass_asked = runtime.tree_asked = UINT32_MAX;
     present();
-    const uint32_t after = runtime.alpha_corners;
-    present();
-    const uint32_t back = runtime.alpha_corners;
-    runtime.capture_corners = UINT32_MAX;
-    present();
-    const uint32_t least = runtime.alpha_corners;
-    expect('s', drawn && whole == bridge_api::DynamicUvs() && after == whole - (QUADS * 6) && back == whole && least == whole - (whole / 2),
-           std::format("room for {} cut-out corners; the frame after {} cards {} less, the one after that {} less; never under half: {}", whole, QUADS, whole - after,
-                       whole - back, least));
+    shared = shared && runtime.grass_share == half / 2 && runtime.tree_share == half / 2;
+    // What asks is counted, in or left out.
+    fresh();
+    draw(GRASS, card, QUADS);
+    runtime.grass_vertices = runtime.grass_share;
+    draw(GRASS, tile, 1);
+    const bool counted = runtime.grass_asked == CARD_CORNERS + (triangles * 3);
+    expect('s', shared && counted,
+           std::format("half of {} cut-out corners each for grass and leaves; after {} cards, by what each asked for{}; what asks counted: {}", half * 2, QUADS, shares, counted));
 
     const auto game_texture = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM, 0.25f);
     fresh();

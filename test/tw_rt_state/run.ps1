@@ -70,6 +70,8 @@ $Controls = @(
     'runtime.capture_corners += triangles * 3;', '',
     'native->VSSetShaderResources(shader.sun_slot, 1, game_sun_slot_view.GetAddressOf());', 'ID3D11ShaderResourceView* no_view = nullptr; native->VSSetShaderResources(shader.sun_slot, 1, &no_view);',
     '(world_captures ? WORLD_BASE : MAX_DYNAMIC_VERTICES) / 4 * 3', 'MAX_DYNAMIC_VERTICES / 4 * 3') },
+  # s: each share half of what the cards leave, also while all of it fits.
+  @{ Name = 'room_halved'; Cases = 's'; Texts = @('std::max(shared_corners / 2, shared_corners - std::min(other_asked, shared_corners))', 'shared_corners / 2') },
   # r: a pass's second place of a tile taken for its first (a hole in the ground).
   @{ Name = 'place_lost'; Cases = 'r'; Texts = @('const uint32_t drawn_in_pass = ++runtime.pass_mesh_draws[pass_draw];', 'const uint32_t drawn_in_pass = 1;') },
   # r: the passes not told apart by what they draw into.

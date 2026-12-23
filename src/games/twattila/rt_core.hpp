@@ -1312,8 +1312,12 @@ struct Runtime {
   uint32_t unit_triangles = 0;
   uint32_t unit_clusters = 0;
   uint32_t grass_vertices = 0;  // and grass's (its swaying copies' with rows: placed grass)
-  uint32_t alpha_corners = dlaa_bridge::RT_DYNAMIC_UVS / 2;  // the helper's alpha-tested corners a frame (grass, swaying leaves)
-  uint32_t capture_corners = 0;                              // this frame's in neither share (cards, sprite soldiers, smoke)
+  // The helper's alpha-tested corners a frame: grass's share, and the swaying leaves' with the soldiers' cut-outs (Update).
+  uint32_t grass_share = dlaa_bridge::RT_DYNAMIC_UVS / 4;
+  uint32_t tree_share = dlaa_bridge::RT_DYNAMIC_UVS / 4;
+  uint32_t grass_asked = 0;      // this frame's corners that asked for each, those left out too
+  uint32_t tree_asked = 0;
+  uint32_t capture_corners = 0;  // and those in neither share (cards, sprite soldiers, smoke)
   std::vector<uint64_t> drawn;
   bool drawn_full_logged = false;
   // This frame's draws of placed meshes in the scene: their instances' rows in the captured vertices (bridge v14).
@@ -3305,11 +3309,14 @@ void Capture(Context& command, const SceneShader& shader) {
       clusters = block_clusters;
     }
     if (dynamic) {
+      if (shader.grass) {
+        runtime.grass_asked += triangles * 3;
+      }
       const std::array<bool, SHARE_NAMES.size()> full = {
           runtime.dynamic_vertices + texels + runtime.tessellated_reserved > MAX_DYNAMIC_VERTICES,
           runtime.dynamic_triangles + triangles + (runtime.tessellated_reserved / 3) > dlaa_bridge::RT_DYNAMIC_TRIANGLES,
           runtime.dynamic_clusters + clusters + (runtime.tessellated_reserved / 3 / dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES) > dlaa_bridge::RT_DYNAMIC_CLUSTERS,
-          shader.grass && runtime.grass_vertices + (triangles * 3) > runtime.alpha_corners / 2,
+          shader.grass && runtime.grass_vertices + (triangles * 3) > runtime.grass_share,
           unit
               // (With a world part the clip-space texels end at WORLD_BASE: a quarter of those stays for the ground and the walls.)
               && (runtime.unit_vertices + texels > (world_captures ? WORLD_BASE : MAX_DYNAMIC_VERTICES) / 4 * 3
@@ -3361,10 +3368,12 @@ void Capture(Context& command, const SceneShader& shader) {
       // placed still: grass was left out, whole fields without shadows with Grass Always Drawn, ATN 2026-10-29); else not
       // its turn, its instances no more than last frame's (none came into sight), they did not change the frame before.
       if (blocks && (!shader.grass || runtime.settings.grass_sway)) {
-        if (shader.grass && runtime.grass_vertices + (block_triangles * 3) > runtime.alpha_corners / 2) {
+        uint32_t& corners_asked = (shader.grass ? runtime.grass_asked : runtime.tree_asked);
+        corners_asked += block_triangles * 3;
+        if (shader.grass && runtime.grass_vertices + (block_triangles * 3) > runtime.grass_share) {
           sway_answer = MISSING_GRASS_SHARE;
         } else if (!shader.grass && (runtime.tree_vertices + block_texels > MAX_TREE_VERTICES
-                                     || runtime.tree_corners + (block_triangles * 3) > runtime.alpha_corners - (runtime.alpha_corners / 2))) {
+                                     || runtime.tree_corners + (block_triangles * 3) > runtime.tree_share)) {
           sway_answer = MISSING_TREE_SHARE;
         } else if (runtime.dynamic_vertices + block_texels > MAX_DYNAMIC_VERTICES) {
           sway_answer = MISSING_TEXELS;
@@ -3577,7 +3586,10 @@ void Capture(Context& command, const SceneShader& shader) {
   // skip alpha tests would pass through it for good), and leaves a quarter of the atlas to leaves and rigid cut-outs (a slice
   // in use is never reused; without one they leave the scene). Slices only unseen things hold do not count: they give way.
   if (cut_out && (shader.dynamic || shader.clip_cut_outs)) {
-    if (!runtime.settings.micromaps || runtime.tree_corners + (triangles * 3) > runtime.alpha_corners - (runtime.alpha_corners / 2)
+    if (unit) {
+      runtime.tree_asked += triangles * 3;
+    }
+    if (!runtime.settings.micromaps || runtime.tree_corners + (triangles * 3) > runtime.tree_share
         || (!runtime.atlas_slices.contains(AtlasKey(read_mask_resource(), shader.mask_channel, mask_limit)) && runtime.atlas_slices.size() >= (dlaa_bridge::RT_ATLAS_SLICES / 4 * 3) + runtime.kept.unseen_slices)
         || !AtlasSlice(native, mask.Get(), shader, mask_limit, &slice)) {
       cut_out = false;
@@ -6842,9 +6854,16 @@ inline void Update(const Settings& settings) {
   runtime.unit_triangles = 0;
   runtime.unit_clusters = 0;
   runtime.grass_vertices = 0;
-  // Less what the last frame's cards, sprite soldiers and smoke took: the helper serves the compact draws (grass, leaves) first, and
-  // past the room a card is a solid board and the smoke is left out, while grass and leaves stand still there.
-  runtime.alpha_corners = dlaa_bridge::DynamicUvs() - std::min(std::exchange(runtime.capture_corners, 0u), dlaa_bridge::DynamicUvs() / 2);
+  // The last frame's cards, sprite soldiers and smoke keep their room: the helper serves the compact draws (grass, leaves) first, and
+  // past the room a card is a solid board and the smoke is left out, while grass and leaves stand still there. Of what they leave, each
+  // share is half, or all that the other did not ask for, at most half the helper's room: nothing is taken off while all of it fits.
+  const uint32_t alpha_corners = dlaa_bridge::DynamicUvs();
+  const uint32_t shared_corners = alpha_corners - std::min(std::exchange(runtime.capture_corners, 0u), alpha_corners / 2);
+  const auto share = [&](uint32_t other_asked) {
+    return std::min(alpha_corners / 2, std::max(shared_corners / 2, shared_corners - std::min(other_asked, shared_corners)));
+  };
+  runtime.grass_share = share(std::exchange(runtime.tree_asked, 0u));
+  runtime.tree_share = share(std::exchange(runtime.grass_asked, 0u));
   runtime.dynamic_triangles = 0;
   runtime.dynamic_clusters = 0;
   runtime.tree_vertices = 0;
