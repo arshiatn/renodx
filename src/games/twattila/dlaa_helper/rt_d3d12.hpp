@@ -1841,6 +1841,12 @@ class RtScene12 {
         || FAILED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(descriptors_.GetAddressOf())))) {
       return Fail("Ray tracing: the trace shaders failed (needs shader model 6.5)");
     }
+#if defined(RENODX_NRD)
+    // Water and ropes come into view in the middle of a battle: their inputs' pipelines are made here, not in that frame (one that
+    // fails: EnsureNrd tries again and says so).
+    MakePso(RT_NRD_FRONT_LATE_SUN, sizeof(RT_NRD_FRONT_LATE_SUN), &nrd_late_[0].front);
+    MakePso(RT_NRD_FRONT_LATE_SUN_SOLID, sizeof(RT_NRD_FRONT_LATE_SUN_SOLID), &nrd_late_[1].front);
+#endif
     // The first-hit probe (rt_probe.cs_6_5.hlsl; RENODX_TW_PROBE=<prefix>, a test path for the harness's dump): <prefix>.rays
     // holds a ray a line (label, origin xyz, direction xyz, TMax, instance mask); each request's answers go to <prefix>.hits
     // once its slot comes round. A list that fails to load leaves the probe off; a value as long as the buffer or longer
@@ -13736,7 +13742,9 @@ class RtScene12 {
     }
     auto made = std::make_unique<Nrd12>();
     std::string error;
-    if (!made->Create(device_.Get(), denoiser, SLOTS, width, height, finish.pShaderBytecode, finish.BytecodeLength, &error)) return fail(error);
+    Nrd12::Programs& programs = nrd_programs_[{denoiser, finish.pShaderBytecode}];
+    const bool programs_kept = programs.finish != nullptr;
+    if (!made->Create(device_.Get(), denoiser, SLOTS, width, height, finish.pShaderBytecode, finish.BytecodeLength, &error, &programs)) return fail(error);
     // Motion without NrdMotion's: none but the camera's (a texel: NRD scales what it reads by 0).
     if (made->Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) == nullptr) return fail("no memory");
     for (const NrdTexture& texture : textures) {
@@ -13793,8 +13801,8 @@ class RtScene12 {
       recorded.reset();
     }
 #endif
-    slow_report_ += std::format("{}[TW ray tracing] {}: {} MB at {} x {}, made in {} ms.\n{}", slow_report_.empty() ? "" : "\n", name,
-                                made->Bytes() >> 20, width, height, made_ms, MemoryLine(memory_adapter_.Get(), std::format("{} made", name)));
+    slow_report_ += std::format("{}[TW ray tracing] {}: {} MB at {} x {}, made in {} ms{}.\n{}", slow_report_.empty() ? "" : "\n", name,
+                                made->Bytes() >> 20, width, height, made_ms, programs_kept ? " (its pipelines kept)" : "", MemoryLine(memory_adapter_.Get(), std::format("{} made", name)));
     signal->denoiser = std::move(made);
     signal->size = {width, height};
     return true;
@@ -22168,6 +22176,9 @@ class RtScene12 {
   std::array<ComPtr<ID3D12PipelineState>, 2> late_sun_pipelines_;  // rt_late_sun as rt_trace, as rt_trace_ao_hit
   ComPtr<ID3D12PipelineState> late_soft_pipeline_;
 #if defined(RENODX_NRD)
+  // Kept when a denoiser goes: its textures are the memory, and its pipelines the driver may have to build again. One for all signals
+  // with that denoiser and finishing pass.
+  std::map<std::pair<nrd::Denoiser, const void*>, Nrd12::Programs> nrd_programs_;
   NrdSignal nrd_sun_;
   std::array<NrdSignal, dlaa_bridge::RT_LATE_LAYERS> nrd_late_;
   NrdSignal nrd_ambient_;

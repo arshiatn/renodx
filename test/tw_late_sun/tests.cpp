@@ -19,7 +19,8 @@
 //   start=apart (case=soft route=nrd): the late request begins one frame after the trace, as water that comes into view. The truth has
 //              one frame fewer. The bar: as above.
 //   idle=1 (case=soft route=nrd): 735 traces without a late request in between. The bar: the helper's log has the water's denoiser made
-//              twice and given back once, the late rays given back once and no denoiser of the ropes; the shadow after it as above.
+//              twice and given back once, the late rays given back once and no denoiser of the ropes, and its pipelines were never made again
+//              (the sun's first denoiser makes them; its second and both of the water take them); the shadow after it as above.
 // route=rr | nrd | builtin   view=2560 (the render size in the textures' corner; else 3840)   far=1 (1.5 km from the map's origin)
 //              And the ground under the late surface keeps the sun that comes through it: >= 99.5 % of its own shadow and light right.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
@@ -427,10 +428,12 @@ int main(int argc, char** argv) {
       for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + line.size())) ++count;
       return count;
     };
-    const std::array<size_t, 4> lines = {times("NRD SIGMA (late light: water): "), times("An NRD denoiser released (unused for 600 frames)"),
-                                         times("The late light's rays history released"), times("NRD SIGMA (late light: ropes): ")};
-    std::printf("  the water's denoiser made %zu, given back %zu; its rays given back %zu; the ropes' denoiser made %zu\n", lines[0], lines[1], lines[2], lines[3]);
-    Check(lines == std::array<size_t, 4>{2, 1, 1, 0}, "the late light's memory goes 600 frames after its last request and comes back with the next");
+    const std::array<size_t, 5> lines = {times("NRD SIGMA (late light: water): "), times("An NRD denoiser released (unused for 600 frames)"),
+                                         times("The late light's rays history released"), times("NRD SIGMA (late light: ropes): "),
+                                         times(" ms (its pipelines kept)")};
+    std::printf("  the water's denoiser made %zu, given back %zu; its rays given back %zu; the ropes' denoiser made %zu; %zu made with kept pipelines\n", lines[0], lines[1], lines[2],
+                lines[3], lines[4]);
+    Check(lines == std::array<size_t, 5>{2, 1, 1, 0, 3}, "the late light's memory goes 600 frames after its last request and comes back with the next");
   }
   std::printf("PASS\n");
   return 0;
