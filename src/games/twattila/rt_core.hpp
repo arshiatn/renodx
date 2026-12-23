@@ -66,6 +66,7 @@
 #include "./rays_preset.hpp"
 #include "./reflex.hpp"
 #include "./rt_light_table.hpp"
+#include "./unreal_meshes.hpp"
 
 // Ray tracing through the DLAA helper, the part any D3D11 game can use (rt_scene.hpp adds the Total War games' passes and
 // settings; Ryse, Expeditions and Shogun 2 use this alone): DXR runs in the 64-bit helper (dlaa_bridge.h v4-v8,
@@ -412,6 +413,9 @@ struct SmokeVertexShader {
 
 struct SceneShader {
   uint32_t hash = 0;
+  // An instanced Unreal draw (Host::unreal) placed as a draw with a rows version is: its mesh once, in its own space, and a row an
+  // instance, read from the buffers this names [NV: dxvk-remix rtx_draw_call_tracker.cpp:84-138: one BLAS a mesh, a row an object].
+  const unreal_meshes::Layout* layout = nullptr;
   std::span<const uint8_t> capture_shader;
   // Placed draws (rigid objects and trees: each instance's world rows in their per-instance stream): the game's record
   // version, one point per instance with its rows at TEXCOORD0-2 (object_motion's): the mesh captured once (its first
@@ -564,6 +568,14 @@ struct Camera {
 // context (`camera` is then not needed). A shader it gives a capture version (SceneShader::capture_shader: in clip space
 // with the draw's own constants, as the game's SV_Position and UV) is streamed out through that version (Shogun 2's
 // sun-facing cards); none: the game's own, as before.
+// Host::unreal: Unreal's instanced draws in their places (unreal_meshes.hpp). Every group of a mesh is one draw that starts at its own
+// row of the instance buffers; captured as drawn, a second group with the same count was taken for the first and left out.
+struct Unreal {
+  uint32_t time_row;  // the View's row with the time (z, w): 132 in 4.21, 136 in 4.23
+  std::span<const uint8_t> rest_shader;  // rt_unreal_rest: the mesh in its own space, in metres
+  std::span<const uint8_t> rows_shader;  // rt_unreal_rows: its instances
+};
+
 struct Host {
   bool (*camera)(ID3D11Buffer* buffer, Camera* camera) = nullptr;
   std::array<UINT, 2> (*render_size)() = nullptr;
@@ -608,6 +620,9 @@ struct Host {
   // With placed_row on (or none), and Settings::casters_out_of_view or keep_seen_casters: what was placed stays until the scene
   // ends, within kept_casters.hpp's limits, not RECENT_FRAMES.
   bool keep_placed = false;
+  // A host of Unreal's: its instanced meshes placed (SceneShader::layout), judged by keep_seen_casters' rules, and what isn't drawn
+  // dropped at a camera cut [NV: dxvk-remix rtx_draw_call_tracker.cpp:549]. Null: no such draws.
+  const Unreal* unreal = nullptr;
   // A light draw's colour to light in the rays (the paths): times the game's light shader's own scale of its diffuse.
   float local_light_scale = 1.f;
   // A metre in the campaign map's world units, for the rays' ranges, the camera-distance cut-offs and the lights' radius
@@ -810,6 +825,20 @@ struct DeviceObjects {
   std::vector<ComPtr<ID3D11GeometryShader>> capture_geometry_outputs;  // as the scene shaders (SceneShader::capture_geometry_shader)
   std::unordered_map<uint32_t, ComPtr<ID3D11GeometryShader>> game_outputs;  // the game's own, by their hash
   std::unordered_map<uint32_t, ComPtr<ID3D11GeometryShader>> game_uv_outputs;  // with the UV (their foliage)
+  // Host::unreal: its shaders, the rows' constants (b13), a build row of one, and the game's own shaders' UV alone, by their hash.
+  struct UnrealObjects {
+    ComPtr<ID3D11VertexShader> rest;
+    ComPtr<ID3D11GeometryShader> rest_output;
+    ComPtr<ID3D11VertexShader> rows;
+    ComPtr<ID3D11GeometryShader> rows_output;
+    ComPtr<ID3D11Buffer> rows_constants;
+    ComPtr<ID3D11Buffer> identity;
+    ComPtr<ID3D11Buffer> uv_ranges;
+    ComPtr<ID3D11ShaderResourceView> uv_ranges_srv;
+    std::unordered_map<uint32_t, ComPtr<ID3D11GeometryShader>> uv_outputs;
+    std::array<uint32_t, 4> rows_written = {};  // what rows_constants holds
+    bool made = false;
+  } unreal;
   std::unordered_map<uint32_t, ComPtr<ID3D11VertexShader>> game_capture_shaders;  // Host::scene_draw's capture versions, by the game's hash
   ComPtr<ID3D11Buffer> cascade_camera;  // SceneShader::cascade_keep's cb0 (Host::cascade_world: its b0): the main view's matrix at [10-13]
   ComPtr<ID3D11Buffer> cascade_no_view;  // All 0: a new mesh's first rows, none left out
@@ -1219,6 +1248,9 @@ struct Runtime {
     }
   };
   std::vector<UvScale> uv_scales;
+  // Host::unreal: the same of this frame's still copies with a mask (rt_vertices world_uv_ranges; one whose UV comes as it is has no
+  // steps). Their constants lie at the end of DeviceObjects::uv_scales, counted down.
+  std::vector<UvScale> world_uvs;
   std::array<float, 16> main_view_projection = {};  // from this frame's main-view captures, for the cascades' (they come later)
   uint64_t main_view_frame = 0;
   // The last frame a scene draw reached Capture or MarkDrawn (main_view_frame only moves with a main-view capture: a known
@@ -2197,6 +2229,37 @@ inline bool PrepareDevice(ID3D11Device* device) {
       objects.uv_scales.Reset();  // the masks at a moved UV then stay out of the scene
     }
   }
+  if (made && host.unreal != nullptr) {
+    auto& unreal = objects.unreal;
+    const auto& [time_row, rest_shader, rows_shader] = *host.unreal;
+    constexpr D3D11_SO_DECLARATION_ENTRY CORNER = {.SemanticName = "TEXCOORD", .SemanticIndex = 0, .ComponentCount = 4};
+    constexpr UINT CORNER_STRIDE = 16;
+    constexpr std::array<float, 16> IDENTITY = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+    const D3D11_BUFFER_DESC rows_constants_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_BUFFER_DESC identity_desc = {.ByteWidth = sizeof(IDENTITY), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+    const D3D11_SUBRESOURCE_DATA identity_data = {.pSysMem = IDENTITY.data()};
+    const D3D11_BUFFER_DESC uv_ranges_desc = {.ByteWidth = dlaa_bridge::RT_CAPTURES * sizeof(Runtime::UvScale), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    D3D11_SHADER_RESOURCE_VIEW_DESC uv_ranges_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+    uv_ranges_view.Buffer.NumElements = dlaa_bridge::RT_CAPTURES * (sizeof(Runtime::UvScale) / 16);
+    unreal.made =
+        created(device->CreateVertexShader(rest_shader.data(), rest_shader.size(), nullptr, unreal.rest.GetAddressOf()), "Unreal's rest pose")
+        && created(device->CreateGeometryShaderWithStreamOutput(rest_shader.data(), rest_shader.size(), &CORNER, 1, &CORNER_STRIDE, 1,
+                                                                D3D11_SO_NO_RASTERIZED_STREAM, nullptr, unreal.rest_output.GetAddressOf()),
+                   "Unreal's rest pose's stream output")
+        && created(device->CreateVertexShader(rows_shader.data(), rows_shader.size(), nullptr, unreal.rows.GetAddressOf()), "Unreal's rows")
+        && created(device->CreateGeometryShaderWithStreamOutput(rows_shader.data(), rows_shader.size(), ROWS_OUTPUT.data(),
+                                                                static_cast<UINT>(ROWS_OUTPUT.size()), &ROWS_STRIDE, 1, D3D11_SO_NO_RASTERIZED_STREAM,
+                                                                nullptr, unreal.rows_output.GetAddressOf()),
+                   "Unreal's rows' stream output")
+        && created(device->CreateBuffer(&rows_constants_desc, nullptr, unreal.rows_constants.GetAddressOf()), "Unreal's rows' constants")
+        && created(device->CreateBuffer(&identity_desc, &identity_data, unreal.identity.GetAddressOf()), "Unreal's build row")
+        && created(device->CreateBuffer(&uv_ranges_desc, nullptr, unreal.uv_ranges.GetAddressOf()), "Unreal's masks' places")
+        && created(device->CreateShaderResourceView(unreal.uv_ranges.Get(), &uv_ranges_view, unreal.uv_ranges_srv.GetAddressOf()), "Unreal's masks' view");
+    if (!unreal.made) {
+      renodx::utils::log::w(std::format("[Unreal] Its instanced meshes stay out of the rays: could not create {} (0x{:08X}).", failed_object,
+                                        static_cast<uint32_t>(failure)));
+    }
+  }
   if (std::ranges::any_of(scene_shaders, &SceneShader::tessellated)) {
     const D3D11_BUFFER_DESC tessellated_desc = {.ByteWidth = MAX_TESSELLATED_VERTICES * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT};
     const D3D11_QUERY_DESC statistics_desc = {.Query = D3D11_QUERY_SO_STATISTICS};
@@ -2713,7 +2776,7 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   if (!dynamic) {
-    const UINT slots = (shader.rows_shader.empty() ? static_cast<UINT>(input.vertex_buffers.size()) : 1u);
+    const UINT slots = ((shader.rows_shader.empty() && shader.layout == nullptr) ? static_cast<UINT>(input.vertex_buffers.size()) : 1u);
     input.ReadVertexBuffers(slots);
     for (UINT slot = 0; slot < slots; ++slot) {
       if (input.vertex_buffers[slot] == nullptr) continue;
@@ -2765,7 +2828,7 @@ void Capture(Context& command, const SceneShader& shader) {
       }
     }
   }
-  const bool placed = !shader.rows_shader.empty() && !dynamic;
+  const bool placed = (!shader.rows_shader.empty() || shader.layout != nullptr) && !dynamic;
   // Placed by its rows or not at all: its capture shader isn't the game's, and streamed out every frame is far too much (61 M indices on the replay).
   if (cascade_draw && !shader.rows_shader.empty() && !placed) return;
   const UINT instances = placed ? std::max(arguments.instance_count, 1u) : 1u;
@@ -2857,6 +2920,7 @@ void Capture(Context& command, const SceneShader& shader) {
     input.ReadIndexBuffer();
     const auto mix_short = [&short_key](uint64_t value) { short_key = (short_key ^ value) * 1099511628211ull; };
     mix_short(shader.hash);
+    mix_short(shader.key_family);
     if constexpr (INDEXED) {
       for (const uint64_t value : {uint64_t{arguments.index_count}, uint64_t{arguments.instance_count}, uint64_t{arguments.first_index},
                                    uint64_t{static_cast<uint32_t>(arguments.vertex_offset)}, uint64_t{arguments.first_instance}}) {
@@ -3253,7 +3317,8 @@ void Capture(Context& command, const SceneShader& shader) {
       // One whose cluster set waits for its triangles' order (first captured before the helper took compact draws: its set
       // made unsorted, each cluster over a whole grass patch) is captured once more in full (its corners: PrepareClusterSet).
       const bool corners_wanted = mesh != runtime.cluster_meshes.end() && mesh->second.staging && !mesh->second.corners;
-      if (!sway && !moving && !corners_wanted && !seen.all_draws && !runtime.camera_moving && seen.instances <= seen.last_instances
+      // An Unreal draw goes in every frame: its fades run by time, not by the camera.
+      if (!sway && !moving && !corners_wanted && shader.layout == nullptr && !seen.all_draws && !runtime.camera_moving && seen.instances <= seen.last_instances
           && (key + runtime.frame) % PLACE_TURNS != 0) {
         // Drawn all the same (RT_DRAWN_PLACED: its kept instances stay).
         if (seen.Drawn(runtime.frame)) {
@@ -3492,6 +3557,12 @@ void Capture(Context& command, const SceneShader& shader) {
     renodx::utils::log::i(std::format("[Total War] Ray tracing: placed vs {:08X}: {} vertices x {} instances from {}{}{}.", shader.hash,
                                       vertex_count, arguments.instance_count, arguments.first_instance, described,
                                       (moving ? ", moving" : "")));
+    if (shader.layout != nullptr) {
+      renodx::utils::log::i(std::format("[Unreal] Placed: vs {:08X}, offset c{}, t{}/t{}, object b{}, moves by {}{}.", shader.hash, shader.layout->offset_row,
+                                        shader.layout->origin_slot, shader.layout->transform_slot, shader.layout->object_slot,
+                                        shader.layout->reads_time ? "time" : ((shader.layout->wind_slot != unreal_meshes::NO_SLOT) ? "wind" : "no"),
+                                        shader.layout->plain ? "" : ", other constants too (its still copy knows none of them)"));
+    }
   }
   // A dynamic draw right after one of its kind (with its opacity mask) joins its capture, the helper takes them as one (the
   // frame's RT_CAPTURES ran out with the terrain, units and grass all captured every frame).
@@ -3511,6 +3582,8 @@ void Capture(Context& command, const SceneShader& shader) {
   const bool world_part = clip_captures && (placed || sun_card || (cascade_draw && shader.cascade_world));
   uint32_t& next_vertex = (world_part ? runtime.world_vertices : runtime.captured_vertices);
   const UINT end_vertex = ((world_captures && !world_part) ? WORLD_BASE : MAX_VERTICES);
+  // A new Unreal mesh: its own space's build row behind its corners (its instances are a placement of the same frame).
+  const UINT build_texels = ((shader.layout != nullptr && placed && !place) ? 4u : 0u);
   dlaa_bridge::RtCapture* joined = (runtime.captures.empty() ? nullptr : &runtime.captures.back());
   if (!dynamic || joined == nullptr || joined->flags != flags || joined->first_vertex + joined->vertex_count != next_vertex
       || joined->vertex_count % 3 != 0) {
@@ -3524,14 +3597,14 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   sway = sway_answer == SCENE_IN;
   size_t room_answer = SCENE_IN;
-  if (place && runtime.placements.size() >= dlaa_bridge::RT_PLACEMENTS) {
+  if ((place || build_texels != 0) && runtime.placements.size() >= dlaa_bridge::RT_PLACEMENTS) {
     room_answer = MISSING_PLACEMENT_LIST;
   } else if (!place && compact && runtime.compact.size() >= dlaa_bridge::RT_COMPACT_DRAWS) {
     room_answer = MISSING_COMPACT_LIST;
   } else if (!place && !compact && (joined == nullptr || foliage) && runtime.captures.size() >= dlaa_bridge::RT_CAPTURES) {
     room_answer = MISSING_CAPTURE_LIST;
   } else if (place ? next_vertex + row_texels > end_vertex
-                   : next_vertex + texels + row_texels + (world_part ? 0u : runtime.tessellated_reserved) > end_vertex) {
+                   : next_vertex + texels + build_texels + row_texels + (world_part ? 0u : runtime.tessellated_reserved) > end_vertex) {
     room_answer = MISSING_CORNER_ROOM;
   }
   if (room_answer != SCENE_IN) {
@@ -3561,8 +3634,12 @@ void Capture(Context& command, const SceneShader& shader) {
   // it could not be).
   // A SceneShader::cascade_world cascade draw's capture version streams out through its cascade_keep in a world-space game too
   // (clip-space games take that path already).
-  const bool clip_space = shader.capture_shader.empty() || ((clip_captures || (cascade_draw && shader.cascade_world)) && !placed && !sun_card);
+  // A new Unreal mesh's still copy goes through rt_unreal_rest, in its own space.
+  const bool clip_space = build_texels == 0
+                          && (shader.capture_shader.empty() || ((clip_captures || (cascade_draw && shader.cascade_world)) && !placed && !sun_card));
   const bool clip_uv = clip_space && foliage && shader.uv_semantic != nullptr;
+  // A new Unreal mesh's mask: its UV streamed beside its still copy, packed into it by rt_vertices.
+  const bool world_uv = build_texels != 0 && foliage && shader.uv_semantic != nullptr;
   // SceneShader::mask_transform: its constants (16 bytes of a bound buffer each) copied beside its vertices for
   // rt_vertices. Out of this frame's scene when one isn't bound or the frame's room is full.
   struct MaterialRegister {
@@ -3570,16 +3647,20 @@ void Capture(Context& command, const SceneShader& shader) {
     D3D11_BOX bytes = {};
   };
   std::array<MaterialRegister, MaskTransform::MAX_REGISTERS> material_registers;
-  const bool uv_scaled = clip_uv && shader.mask_transform != nullptr;
+  const bool uv_scaled = (clip_uv || world_uv) && shader.mask_transform != nullptr;
   if (uv_scaled) {
-    if (!objects.uv_scales || runtime.uv_scales.size() >= MAX_UV_SCALES) return;
+    if (!objects.uv_scales || runtime.uv_scales.size() + runtime.world_uvs.size() >= MAX_UV_SCALES) return;
     const std::vector<MaskTransform::Register>& asked = shader.mask_transform->registers;
     for (size_t index = 0; index < asked.size(); ++index) {
       if (!BoundConstant(native, shader.hash, asked[index], &material_registers[index].buffer, &material_registers[index].bytes)) return;
     }
   }
   const size_t index = ((placed || !clip_space) ? listed_index : 0u);
-  if ((placed && index >= objects.rows_shaders.size()) || (!clip_space && index >= objects.capture_shaders.size())) return;
+  if (shader.layout != nullptr && placed) {
+    if (!objects.unreal.made || Context1(native, shader.hash) == nullptr) return;
+  } else if ((placed && index >= objects.rows_shaders.size()) || (!clip_space && index >= objects.capture_shaders.size())) {
+    return;
+  }
   // Leaves wait for a slice of the atlas (none: not in the scene this frame).
   if (!place && foliage && (!mask || !AtlasSlice(native, mask.Get(), shader, &slice))) {
     if (dynamic) {
@@ -3685,6 +3766,8 @@ void Capture(Context& command, const SceneShader& shader) {
   // cascade_keep.
   const bool own_capture = !shader.capture_shader.empty() && !shader.tessellated && (cascade_draw ? shader.cascade_world : host.scene_draw != nullptr);
   const bool cascade_world = cascade_draw && (host.cascade_world || shader.cascade_world);
+  // One vertex shader serves pixel shaders that read their masks at different outputs: a stream output for each.
+  const uint32_t uv_output = ((clip_uv || world_uv) ? (static_cast<uint32_t>(std::hash<std::string_view>{}(shader.uv_semantic)) + (shader.uv_semantic_index * 4) + shader.uv_component) * 0x9E3779B1u : 0u);
   if (geometry_capture) {
     // The game's vertex shader stays bound (capture_vertex_shader null).
     stream_output = objects.capture_geometry_outputs[listed_index].Get();
@@ -3693,8 +3776,7 @@ void Capture(Context& command, const SceneShader& shader) {
     const uint32_t streamed_shader =
         shader.tessellated ? renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::domain_shader, &command.bound_state_cache)
                            : shader.hash;
-    // One vertex shader serves pixel shaders that read their masks at different outputs: a stream output for each.
-    const uint32_t streamed = streamed_shader ^ (clip_uv ? (static_cast<uint32_t>(std::hash<std::string_view>{}(shader.uv_semantic)) + (shader.uv_semantic_index * 4) + shader.uv_component) * 0x9E3779B1u : 0u);
+    const uint32_t streamed = streamed_shader ^ uv_output;
     const auto [made, first] = (clip_uv ? objects.game_uv_outputs : objects.game_outputs).try_emplace(streamed);
     if (first) {
       const auto code = game_code.find(streamed_shader);
@@ -3730,6 +3812,24 @@ void Capture(Context& command, const SceneShader& shader) {
     if (!made->second) return;
     stream_output = made->second.Get();
     if (own_capture) capture_vertex_shader = objects.game_capture_shaders[streamed_shader].Get();
+  } else if (build_texels != 0) {
+    capture_vertex_shader = objects.unreal.rest.Get();
+    stream_output = objects.unreal.rest_output.Get();
+    if (world_uv) {
+      const auto [made, first] = objects.unreal.uv_outputs.try_emplace(shader.hash ^ uv_output);
+      if (first) {
+        const D3D11_SO_DECLARATION_ENTRY entry = {.SemanticName = shader.uv_semantic, .SemanticIndex = shader.uv_semantic_index,
+                                                  .StartComponent = static_cast<BYTE>(shader.uv_component), .ComponentCount = 2};
+        constexpr UINT UV_STRIDE = 8;
+        const auto code = game_code.find(shader.hash);
+        if (code == game_code.end()
+            || FAILED(device->CreateGeometryShaderWithStreamOutput(code->second.data(), code->second.size(), &entry, 1, &UV_STRIDE, 1,
+                                                                   D3D11_SO_NO_RASTERIZED_STREAM, nullptr, made->second.GetAddressOf()))) {
+          renodx::utils::log::w(std::format("[Total War] Ray tracing: no stream output for vertex shader {:08X}'s UV alone.", shader.hash));
+        }
+      }
+      if (!made->second) return;
+    }
   } else if (!place && plant != nullptr) {
     const auto& rest = objects.plant_shaders[index].rest[plant->upright ? 1 : 0];
     capture_vertex_shader = rest.shader.Get();
@@ -3996,7 +4096,23 @@ void Capture(Context& command, const SceneShader& shader) {
       }
     }
   }
-  const UINT rows_vertex = next_vertex + (sway ? block_texels : (place ? 0u : vertex_count));
+  if (build_texels != 0) {
+    if (world_uv) {
+      ID3D11Buffer* uv_target = objects.captured_uv.Get();
+      const UINT uv_offset = next_vertex * 8;
+      native->VSSetShader(game_vertex_shader.Get(), nullptr, 0);
+      native->GSSetShader(objects.unreal.uv_outputs.at(shader.hash ^ uv_output).Get(), nullptr, 0);
+      native->SOSetTargets(1, &uv_target, &uv_offset);
+      if constexpr (INDEXED) {
+        native->DrawIndexedInstanced(arguments.index_count, 1, arguments.first_index, arguments.vertex_offset, arguments.first_instance);
+      } else {
+        native->DrawInstanced(arguments.vertex_count, 1, arguments.first_vertex, arguments.first_instance);
+      }
+    }
+    native->SOSetTargets(0, nullptr, nullptr);
+    native->CopySubresourceRegion(objects.captured.Get(), 0, (next_vertex + vertex_count) * 16, 0, 0, objects.unreal.identity.Get(), 0, nullptr);
+  }
+  const UINT rows_vertex = next_vertex + (sway ? block_texels : (place ? 0u : (vertex_count + build_texels)));
   // A placement of a draw whose pixel shader fades its instances out: those rows left out. Not a new mesh's (its build rows), not a cascade's
   // draw (the shadow pass has no such pixel shader: what it draws casts in the game too).
   const uint32_t faded_pixel_shader =
@@ -4011,7 +4127,34 @@ void Capture(Context& command, const SceneShader& shader) {
     const UINT rows_offset = rows_vertex * 16;
     // A new mesh's first rows go whole: its BLAS's build rows are its first instance's, in the view or not.
     if (cascade_draw && !place) native->VSSetConstantBuffers(host.cascade_view_slot, 1, objects.cascade_no_view.GetAddressOf());
-    if (plant != nullptr && plant->upright) {
+    // An Unreal draw's rows shader reads the game's views and its object's constants at fixed places, put back after it.
+    constexpr UINT UNREAL_VIEWS_SLOT = 10;
+    constexpr UINT UNREAL_CONSTANTS_SLOT = 12;
+    BoundSlots<ID3D11ShaderResourceView, 2> game_row_views;
+    BoundSlots<ID3D11Buffer, 2> game_row_constants;
+    std::array<UINT, 2> game_row_firsts = {};
+    std::array<UINT, 2> game_row_counts = {};
+    if (shader.layout != nullptr) {
+      auto* context1 = Context1(native, shader.hash);
+      native->VSGetShaderResources(UNREAL_VIEWS_SLOT, 2, game_row_views.data());
+      context1->VSGetConstantBuffers1(UNREAL_CONSTANTS_SLOT, 2, game_row_constants.data(), game_row_firsts.data(), game_row_counts.data());
+      BoundSlots<ID3D11ShaderResourceView, 2> instance_views;
+      native->VSGetShaderResources(shader.layout->origin_slot, 2, instance_views.data());  // the transform's is the next one
+      ComPtr<ID3D11Buffer> object;
+      UINT object_first = 0;
+      UINT object_count = 0;
+      context1->VSGetConstantBuffers1(shader.layout->object_slot, 1, object.GetAddressOf(), &object_first, &object_count);
+      const std::array<uint32_t, 4> rows_constants = {shader.layout->offset_row, (shader.layout->fades ? 1u : 0u)};
+      if (rows_constants != objects.unreal.rows_written) {
+        native->UpdateSubresource(objects.unreal.rows_constants.Get(), 0, nullptr, rows_constants.data(), 0, 0);
+        objects.unreal.rows_written = rows_constants;
+      }
+      native->VSSetShaderResources(UNREAL_VIEWS_SLOT, 2, instance_views.data());
+      context1->VSSetConstantBuffers1(UNREAL_CONSTANTS_SLOT, 1, object.GetAddressOf(), &object_first, &object_count);
+      native->VSSetConstantBuffers(UNREAL_CONSTANTS_SLOT + 1, 1, objects.unreal.rows_constants.GetAddressOf());
+      native->VSSetShader(objects.unreal.rows.Get(), nullptr, 0);
+      native->GSSetShader(objects.unreal.rows_output.Get(), nullptr, 0);
+    } else if (plant != nullptr && plant->upright) {
       native->VSSetShader(objects.plant_shaders[index].upright_rows.shader.Get(), nullptr, 0);
       native->GSSetShader(objects.plant_shaders[index].upright_rows.output.Get(), nullptr, 0);
     } else {
@@ -4024,6 +4167,10 @@ void Capture(Context& command, const SceneShader& shader) {
       native->DrawIndexedInstanced(1, instances, arguments.first_index, arguments.vertex_offset, arguments.first_instance);
     } else {
       native->DrawInstanced(1, instances, arguments.first_vertex, arguments.first_instance);
+    }
+    if (shader.layout != nullptr) {
+      native->VSSetShaderResources(UNREAL_VIEWS_SLOT, 2, game_row_views.data());
+      Context1(native, shader.hash)->VSSetConstantBuffers1(UNREAL_CONSTANTS_SLOT, 2, game_row_constants.data(), game_row_firsts.data(), game_row_counts.data());
     }
     // A plant's facts, once a mesh: streamed out past this draw's own texels (the next draw writes over them) and copied for the CPU.
     if (const UINT facts_vertex = rows_vertex + row_texels;
@@ -4196,8 +4343,11 @@ void Capture(Context& command, const SceneShader& shader) {
     joined->vertex_count += vertex_count;
   } else {
     runtime.captures.push_back({.key = key, .first_vertex = next_vertex, .vertex_count = vertex_count, .flags = flags,
-                                .instances = (placed ? instances : 0u)});
+                                .instances = ((placed && build_texels == 0) ? instances : 0u)});
     runtime.slices.push_back(slice);
+    if (build_texels != 0) {
+      runtime.placements.push_back({.key = key, .first_vertex = rows_vertex, .instances = instances});
+    }
     if (runtime.settings.debug_log) {
       runtime.key_shaders[key] = shader.hash;
     }
@@ -4218,14 +4368,19 @@ void Capture(Context& command, const SceneShader& shader) {
     Count(CENSUS_SUN_KEPT);
   }
   if (uv_scaled) {
+    const size_t block = (world_uv ? (MAX_UV_SCALES - 1 - runtime.world_uvs.size()) : runtime.uv_scales.size());
     for (size_t index = 0; index < shader.mask_transform->registers.size(); ++index) {
       const auto& [buffer, bytes] = material_registers[index];
-      const auto to = static_cast<UINT>(((runtime.uv_scales.size() * MaskTransform::MAX_REGISTERS) + index) * 16);
+      const auto to = static_cast<UINT>(((block * MaskTransform::MAX_REGISTERS) + index) * 16);
       native->CopySubresourceRegion(objects.uv_scales.Get(), 0, to, 0, 0, buffer.Get(), 0, &bytes);
     }
+  }
+  if (world_uv) {
+    runtime.world_uvs.emplace_back((uv_scaled ? *shader.mask_transform : MaskTransform{}), next_vertex, vertex_count);
+  } else if (uv_scaled) {
     runtime.uv_scales.emplace_back(*shader.mask_transform, next_vertex, texels);
   }
-  next_vertex += texels + row_texels;
+  next_vertex += texels + build_texels + row_texels;
   if (dynamic) {
     count_scene(SCENE_IN);
     runtime.dynamic_vertices += texels;
@@ -4716,6 +4871,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     for (auto& capture : runtime.captures) moved(&capture.first_vertex);
     for (auto& draw : runtime.compact) moved(&draw.first_vertex);
     for (auto& placement : runtime.placements) moved(&placement.first_vertex);
+    for (auto& range : runtime.world_uvs) moved(&range.first_vertex);
     runtime.captured_vertices += runtime.world_vertices - WORLD_BASE;
     runtime.world_vertices = WORLD_BASE;
   }
@@ -4742,23 +4898,37 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       const VertexConstants constants = {
           .counts = {runtime.captured_vertices, dlaa_bridge::RT_TRANSFER_WIDTH, clip_captures ? 1u : 0u, world_first},
           .inverse_view_projection = (host.clip_relative ? camera.relative_inverse : camera.inverse_view_projection),
-          .world_part = {WORLD_BASE, static_cast<uint32_t>(runtime.uv_scales.size()), 0, 0},
+          .world_part = {WORLD_BASE, static_cast<uint32_t>(runtime.uv_scales.size()), static_cast<uint32_t>(runtime.world_uvs.size()), MAX_UV_SCALES - 1},
       };
       const UINT vertex_groups = (runtime.captured_vertices + 255) / 256;
       // Host::mask_uv_scales: the frame's masks at a moved UV at t2 / t3 (the game's views there put back).
       BoundSlots<ID3D11ShaderResourceView, 2> game_views;
-      if (!runtime.uv_scales.empty()) {
-        const D3D11_BOX ranges = {.left = 0, .top = 0, .front = 0, .right = static_cast<UINT>(runtime.uv_scales.size() * sizeof(Runtime::UvScale)), .bottom = 1, .back = 1};
-        native->UpdateSubresource(objects.uv_scale_ranges.Get(), 0, &ranges, runtime.uv_scales.data(), 0, 0);
+      const bool scaled_masks = !runtime.uv_scales.empty() || !runtime.world_uvs.empty();
+      if (scaled_masks) {
+        if (!runtime.uv_scales.empty()) {
+          const D3D11_BOX ranges = {.left = 0, .top = 0, .front = 0, .right = static_cast<UINT>(runtime.uv_scales.size() * sizeof(Runtime::UvScale)), .bottom = 1, .back = 1};
+          native->UpdateSubresource(objects.uv_scale_ranges.Get(), 0, &ranges, runtime.uv_scales.data(), 0, 0);
+        }
         native->CSGetShaderResources(2, 2, game_views.data());
         const std::array<ID3D11ShaderResourceView*, 2> scale_views = {objects.uv_scale_ranges_srv.Get(), objects.uv_scales_srv.Get()};
         native->CSSetShaderResources(2, 2, scale_views.data());
       }
+      // Host::unreal: the still copies' masks at t4.
+      ComPtr<ID3D11ShaderResourceView> game_world_view;
+      if (!runtime.world_uvs.empty()) {
+        const D3D11_BOX ranges = {.left = 0, .top = 0, .front = 0, .right = static_cast<UINT>(runtime.world_uvs.size() * sizeof(Runtime::UvScale)), .bottom = 1, .back = 1};
+        native->UpdateSubresource(objects.unreal.uv_ranges.Get(), 0, &ranges, runtime.world_uvs.data(), 0, 0);
+        native->CSGetShaderResources(4, 1, game_world_view.GetAddressOf());
+        native->CSSetShaderResources(4, 1, objects.unreal.uv_ranges_srv.GetAddressOf());
+      }
       Dispatch(native, objects.vertices_shader.Get(), {objects.captured_srv.Get(), objects.captured_uv_srv.Get()},
                {dlaa_bridge::bridge.rt_vertices.uav.Get(), nullptr}, &constants, sizeof(constants), std::min(vertex_groups, 65535u),
                (vertex_groups + 65534) / 65535);
-      if (!runtime.uv_scales.empty()) {
+      if (scaled_masks) {
         native->CSSetShaderResources(2, 2, game_views.data());
+      }
+      if (!runtime.world_uvs.empty()) {
+        native->CSSetShaderResources(4, 1, game_world_view.GetAddressOf());
       }
       // Skies (rt_skies): the new static captures that hold the camera and are larger than the view reaches (the farther
       // of its near and far planes' centres; unbounded with an infinite far plane) or centred on it (domes the game
@@ -5070,6 +5240,13 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                             static_cast<float>((drawn[3] - meant[3] - (camera.jitter_clip[0] * meant[15])) * render_size[0] * 0.5),
                             static_cast<float>((drawn[7] - meant[7] - (camera.jitter_clip[1] * meant[15])) * render_size[1] * -0.5)};
   }
+  // What stays unseen is dropped where the camera jumped since the last traced frame, RTX Remix's cut: by the way alone, for a quick
+  // look back must find its shadows [NV: dxvk-remix rtx_camera.cpp:126-128]. Not camera_cut::Test, which is for the histories.
+  // [OURS: since the last traced frame, not the last frame: the helper's instances are of that one, so frames it refused add up.]
+  constexpr float KEPT_MOVE_LIMIT = 3.f;
+  const bool kept_cut = host.unreal != nullptr
+                        && std::hypot(camera.position[0] - runtime.traced_position[0], camera.position[1] - runtime.traced_position[1],
+                                      camera.position[2] - runtime.traced_position[2]) > KEPT_MOVE_LIMIT;
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
@@ -5140,7 +5317,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.settings.ambient_nrd_range ? dlaa_bridge::RT_SCENE_AO_NRD_RANGE : 0u)
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
                      | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u)
-                     | ((runtime.keep_seen && host.moving_indexed != nullptr) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u),
+                     | ((runtime.keep_seen && (host.moving_indexed != nullptr || host.unreal != nullptr)) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)
+                     | (kept_cut ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u),
       .leaf_cutoff = leaf_cutoff,
       // At every camera cut the torch light's history, ReSTIR PT's and SHaRC's cache start again [NV: DLSS Programming Guide
       // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
@@ -5260,6 +5438,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.captures.clear();
   runtime.captured_keys.clear();
   runtime.uv_scales.clear();
+  runtime.world_uvs.clear();
   runtime.slices.clear();
   runtime.captured_vertices = 0;
   runtime.world_vertices = WORLD_BASE;
@@ -5526,6 +5705,10 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     constexpr std::string_view BONES = "BLENDINDICES";
     const std::string_view bytes(reinterpret_cast<const char*>(code), desc->code_size);
     const bool skinned = (host.skinned_code != nullptr) ? host.skinned_code({code, desc->code_size}) : bytes.find(BONES) != std::string_view::npos;
+    // It reads the whole program: not under the lock every draw takes.
+    if (host.unreal != nullptr) {
+      unreal_meshes::Note(hash, {code, desc->code_size}, host.unreal->time_row);
+    }
     const std::unique_lock lock(runtime.mutex);
     game_code[hash].assign(code, code + desc->code_size);
     skinned_code[hash] = skinned;
@@ -6561,6 +6744,7 @@ inline void Update(const Settings& settings) {
   runtime.captures.clear();
   runtime.captured_keys.clear();
   runtime.uv_scales.clear();
+  runtime.world_uvs.clear();
   runtime.slices.clear();
   runtime.captured_vertices = 0;
   runtime.world_vertices = internal::WORLD_BASE;
@@ -7087,9 +7271,9 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
                               return shader.capture_shader.empty() && shader.capture_geometry_shader.empty()
                                      && !((host.cascade_world || shader.cascade_world) && !shader.cascade_keep.empty());
                             });
-  internal::world_captures = internal::clip_captures && std::ranges::any_of(shaders, [](const SceneShader& shader) {
+  internal::world_captures = internal::clip_captures && (host.unreal != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) {
                                return !shader.rows_shader.empty() || shader.cascade_world || (shader.sun_facing && !shader.capture_shader.empty());
-                             });
+                             }));
   internal::cascade_captures =
       host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });
   internal::leaf_cutoff = std::max(host.leaf_cutoff, shaders.empty() ? 0.f : std::ranges::max(shaders, {}, &SceneShader::alpha_cutoff).alpha_cutoff);

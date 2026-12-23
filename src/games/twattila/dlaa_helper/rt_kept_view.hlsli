@@ -57,8 +57,9 @@ bool BoxInView(float3 low, float3 high, float4 place0, float4 place1, float4 pla
   // The clip depth t metres deep is slope x t + start: 0 at one plane, t at the other.
   const float slope = dot(clip_depth.xyz, from_depth / determinant);
   const float start = dot(clip_depth, float4(view.camera, 1.f));
-  const float at_zero = -start / slope;
-  const float at_one = start / (1.f - slope);
+  // Unreal's projection has no far plane: slope or 1 - slope is 0 and the division gives none. 1,000 km stands for it.
+  const float at_zero = abs(slope) < 1e-6f ? 1e6f : -start / slope;
+  const float at_one = abs(1.f - slope) < 1e-6f ? 1e6f : start / (1.f - slope);
   view.near_depth = max(min(at_zero, at_one), 0.f);
   view.far_depth = max(at_zero, at_one);
 

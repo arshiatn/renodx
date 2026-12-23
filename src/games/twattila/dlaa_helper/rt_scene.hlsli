@@ -823,10 +823,18 @@ float4 StoredHalf(float4 value) {
 #endif
 }
 
-// A hit triangle's normal (the record's pool, in its BLAS's space: turned by the instance's transform), facing back
-// along the ray.
+// A normal of the BLAS's space in the world, not of unit length: by the cofactors of the instance's transform (its inverse transpose
+// times its determinant). By the transform itself, RTXPT's way (DonutGeometryHelpers.hlsli:216, :235), it is right only for one scale
+// on all axes: Unreal's instances are stretched, up to 58 degrees off at 0.5 to 1.8 [NV: dxvk-remix rtx_instance_manager.cpp:301,
+// falcor2 triangle_geometry.slang:477-485]. A mirrored one's sign turns: both callers face it back along the ray.
+float3 WorldNormal(float3 normal, float3x4 object_to_world) {
+  const float3x3 turn = (float3x3)object_to_world;
+  return mul(float3x3(cross(turn[1], turn[2]), cross(turn[2], turn[0]), cross(turn[0], turn[1])), normal);
+}
+
+// A hit triangle's normal (the record's pool, in its BLAS's space: WorldNormal), facing back along the ray.
 float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 object_to_world) {
-  const float3 normal = normalize(mul((float3x3)object_to_world, OctahedralDecode(normal_pool[records[record_index].y + primitive])));
+  const float3 normal = normalize(WorldNormal(OctahedralDecode(normal_pool[records[record_index].y + primitive]), object_to_world));
   return (dot(normal, direction) > 0.f) ? -normal : normal;
 }
 
@@ -834,8 +842,8 @@ float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 o
 // pool's, at HitNormal's slot: the BLAS / CLAS inputs, in its vertex order) and the hit's barycentrics. src: RTXPT 1.9.0
 // Rtxpt/Shaders: the object-space vertices interpolated with (1 - u - v, u, v) (DonutGeometryHelpers.hlsli:153-155,
 // :161-164) through the instance's transform (PathTracerSurfaceBridgeDonut.hlsli:303); the error scale max(max |posW|,
-// the vertices' per-axis max |v| through |M|) (:306-308); the face normal SafeNormalize(cross) in object space, through
-// the transform, SafeNormalize again (DonutGeometryHelpers.hlsli:61-65, :193, :235), turned by its own dot with the ray
+// the vertices' per-axis max |v| through |M|) (:306-308); the face normal SafeNormalize(cross) in object space, into
+// the world (WorldNormal), SafeNormalize again (DonutGeometryHelpers.hlsli:61-65, :193, :235), turned by its own dot with the ray
 // (:237, PathTracerSurfaceBridgeDonut.hlsli:360). A degenerate triangle's zero cross stays zero (SafeNormalize): its
 // starts are posW itself, as RTXPT's.
 struct SurfacePoint {
@@ -857,7 +865,7 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
                                   max(extent.x, max(extent.y, extent.z)));
   const float3 object_cross = cross(v1 - v0, v2 - v0);
   const float3 object_normal = object_cross * rsqrt(max(1.175494351e-38f, dot(object_cross, object_cross)));
-  const float3 world_normal = mul((float3x3)object_to_world, object_normal);
+  const float3 world_normal = WorldNormal(object_normal, object_to_world);
   const float3 flat_normal = world_normal * rsqrt(max(1.175494351e-38f, dot(world_normal, world_normal)));
   surface_point.face_normal = (dot(-direction, flat_normal) >= 0.f) ? flat_normal : -flat_normal;
   return surface_point;

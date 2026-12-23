@@ -38,6 +38,8 @@
 
 #include "../../utils/log.hpp"
 #include "../twattila/rays_preset.hpp"
+#include "../twattila/unreal_meshes.hpp"
+#include "./constant_mirror.hpp"
 #include "./native_state.hpp"
 
 // Ray tracing (Experimental): DXR on a D3D12 device beside the game's D3D11 one. The sharing follows Phantom FX by
@@ -1371,6 +1373,26 @@ inline void GiveBack(uint64_t completed) {
 }
 
 }  // namespace internal
+
+// UE 4.21's View: its row with the time (z, w; unreal_meshes.hpp).
+constexpr uint32_t VIEW_TIME = 132;
+
+// Where an instanced Unreal draw's instances start (its row of the bound b0), from the game's last upload; false: not known this
+// frame. Two groups of one mesh with the same count differ in it alone. [OURS: RTX Remix tells objects apart by the matrix in the
+// draw call (rtx_draw_call_tracker.cpp:87-100, computeIdentityHash); an instanced draw of Unreal's carries none, only this start.]
+inline bool GroupStart(ID3D11DeviceContext* context, const twattila::unreal_meshes::Layout& layout, uint32_t* start) {
+  ComPtr<ID3D11DeviceContext1> context1;
+  if (FAILED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return false;
+  ComPtr<ID3D11Buffer> buffer;
+  UINT first_constant = 0;
+  UINT constant_count = 0;
+  context1->VSGetConstantBuffers1(0, 1, buffer.GetAddressOf(), &first_constant, &constant_count);
+  if (!buffer) return false;
+  const uint32_t at = (first_constant + layout.offset_row) * 16;
+  talesofarise::dlss::constants::Watch(buffer.Get(), at + 16);
+  return talesofarise::dlss::constants::Read(buffer.Get(), at, std::as_writable_bytes(std::span(start, 1)));
+}
+
 // After a depth prepass draw (post callback, the game's bindings still set): a draw not yet in the scene (a
 // character's every frame) is drawn once more into the stream-output buffer (`replay` issues it on `context`).
 // `vertex_hash` / `pixel_hash` its shaders (pixel 0: none bound), `arguments` its draw arguments, `vertex_count` the
@@ -1405,6 +1427,17 @@ void Capture(ID3D11DeviceContext* context, uint32_t vertex_hash, uint32_t pixel_
   const bool alpha_tested = masked_draw && masked_shader->opacity == Opacity::MASK;
   const bool dynamic = masked_draw ? std::ranges::find(SKINNED_MASKED_SHADERS, vertex_hash) != SKINNED_MASKED_SHADERS.end()
                                    : depth_shader->dynamic;
+
+  // An instanced mesh's group by its start, not by b0's address, which the engine changes.
+  const auto* layout = twattila::unreal_meshes::Find(vertex_hash);
+  if (layout == nullptr) {
+    const auto code = vertex_code();
+    twattila::unreal_meshes::Note(vertex_hash, (code ? std::span<const uint8_t>(*code) : std::span<const uint8_t>()), VIEW_TIME);
+    layout = twattila::unreal_meshes::Find(vertex_hash);
+  }
+  const bool grouped = !dynamic && layout->offset_row != 0;
+  uint32_t group_start = 0;
+  if (grouped && !GroupStart(context, *layout, &group_start)) return;
 
   // The draw's identity: its buffers, ranges, textures and uniform buffers (all but the per-frame View); a character's
   // geometry alone (its pose buffers change).
@@ -1452,7 +1485,7 @@ void Capture(ID3D11DeviceContext* context, uint32_t vertex_hash, uint32_t pixel_
   const uint64_t geometry_key = key;
   for (size_t slot = 0; slot < constant_buffers.size(); ++slot) {
     if (slot != view_slot) {
-      mix(&key, reinterpret_cast<uintptr_t>(constant_buffers[slot]));
+      mix(&key, (grouped && slot == 0) ? group_start : reinterpret_cast<uintptr_t>(constant_buffers[slot]));
     }
   }
   for (ID3D11ShaderResourceView* texture : textures) {
