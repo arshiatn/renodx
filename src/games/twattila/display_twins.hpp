@@ -113,8 +113,10 @@ struct EditSettings {
   std::array<std::array<uint32_t, 4>, MAX_EDITS> components = {};
   std::array<float, 2> step = {};
   std::array<float, 2> pixels = {};
+  std::array<float, 2> game_size = {};
+  std::array<float, 2> texel = {};
 };
-static_assert(sizeof(EditSettings) == 144);
+static_assert(sizeof(EditSettings) == 160);
 
 // A texture and its views by format. `read_only`: the upscaler's output.
 struct Picture {
@@ -340,6 +342,12 @@ class Twins {
       entry.used = frame_;
     }
     learnt_ = learnt_ || (learn && !failed_);
+  }
+
+  // A pass of the add-on's own hook reads this game target after the place: from its next clear on it has a twin (rule 2b), for the
+  // passes that draw into it too.
+  void SetRead(ID3D11Resource* resource) {
+    if (resource != nullptr) entries_[resource].used = frame_;
   }
 
   // Depth or motion for passes after the place, whatever the table says of them (the game's texture).
@@ -568,15 +576,19 @@ class Twins {
       if (desc.DepthEnable != 0 || desc.StencilEnable != 0) depth_twin = StretchDepth(context, saved.depth.Get());
     }
     // Its constants (rule 6).
-    const float ratio_x = static_cast<float>(target_swapped ? game_size.width : render_.width) / static_cast<float>(target_swapped ? target_size.width : display_.width);
-    const float ratio_y = static_cast<float>(target_swapped ? game_size.height : render_.height) / static_cast<float>(target_swapped ? target_size.height : display_.height);
+    if (!target_swapped) {
+      game_size = render_;
+      target_size = display_;
+    }
+    const float ratio_x = static_cast<float>(game_size.width) / static_cast<float>(target_size.width);
+    const float ratio_y = static_cast<float>(game_size.height) / static_cast<float>(target_size.height);
     if (Scaled()) {
       std::vector<Constant> constants(command.vertex_constants.begin(), command.vertex_constants.end());
       if (command.pass != nullptr) constants.insert(constants.end(), command.pass->constants.begin(), command.pass->constants.end());
       while (!constants.empty() && saved.buffer_count < saved.buffers.size()) {
         const Constant first = constants.front();
         const auto same = std::ranges::partition(constants, [&](const Constant& constant) { return constant.vertex != first.vertex || constant.slot != first.slot; });
-        ScaleConstants(context, command, {same.begin(), same.end()}, {ratio_x, ratio_y}, &saved);
+        ScaleConstants(context, command, {same.begin(), same.end()}, game_size, target_size, &saved);
         constants.erase(same.begin(), constants.end());
       }
     }
@@ -1055,7 +1067,7 @@ class Twins {
   }
 
   // One buffer's rows for the display's size, written on the card (no wait, whatever way the game wrote them).
-  void ScaleConstants(ID3D11DeviceContext1* context, const Command& command, std::span<const Constant> edits, std::array<float, 2> ratio, Saved* saved) {
+  void ScaleConstants(ID3D11DeviceContext1* context, const Command& command, std::span<const Constant> edits, Size game, Size twin, Saved* saved) {
     const Constant& first = edits.front();
     const uint32_t rows = std::min((first.vertex ? command.vertex : command.pixel).constant_rows[first.slot], internal::MAX_ROWS);
     auto& buffer = saved->buffers[saved->buffer_count];
@@ -1068,7 +1080,12 @@ class Twins {
       context->PSGetConstantBuffers1(first.slot, 1, buffer.game.buffer.GetAddressOf(), &buffer.game.first, &buffer.game.count);
     }
     if (rows == 0 || buffer.game.buffer == nullptr) return;
-    internal::EditSettings settings = {.step = ratio, .pixels = {1.f / ratio[0], 1.f / ratio[1]}};
+    const std::array<float, 2> game_size = {static_cast<float>(game.width), static_cast<float>(game.height)};
+    const std::array<float, 2> twin_size = {static_cast<float>(twin.width), static_cast<float>(twin.height)};
+    internal::EditSettings settings = {.step = {game_size[0] / twin_size[0], game_size[1] / twin_size[1]},
+                                       .pixels = {twin_size[0] / game_size[0], twin_size[1] / game_size[1]},
+                                       .game_size = game_size,
+                                       .texel = {1.f / twin_size[0], 1.f / twin_size[1]}};
     for (auto& row : settings.rows) row[0] = UINT32_MAX;
     for (size_t index = 0; index < std::min<size_t>(edits.size(), internal::MAX_EDITS); ++index) {
       settings.rows[index][0] = edits[index].row;

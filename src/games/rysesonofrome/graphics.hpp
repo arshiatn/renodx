@@ -101,7 +101,8 @@ constexpr uint32_t SMAA_BLEND_SHADER = 0xF2D692D1;
 // the display size). DLSS upscaling: the post pass is drawn again at the display size from NVIDIA's result, and the
 // native upscale copies that 1:1 instead.
 constexpr std::array<uint32_t, 4> POST_SHADERS = {0xD0B247FF, 0xB022AFEA, 0xC3A469C1, 0xCC6DF78E};
-constexpr UINT LENS_FLARE_SLOT = 5;  // 0xB022AFEA's and 0xCC6DF78E's
+constexpr std::array<uint32_t, 2> LENS_FLARE_SHADERS = {0xB022AFEA, 0xCC6DF78E};  // these add the lens flares
+constexpr UINT LENS_FLARE_SLOT = 5;
 constexpr uint32_t UPSCALE_SHADER = 0xCD8548F6;
 
 // Before the tone mapper (README_DLSS.md): the scene is finished at the velocity pack (motion blur on), else at the first pass
@@ -3347,9 +3348,12 @@ constexpr auto OnPostDraw = []<typename Context>(Context& command) -> command_ac
     ComPtr<ID3D11ShaderResourceView> full_input;
     ComPtr<ID3D11ShaderResourceView> full_flares;
     ComPtr<ID3D11ShaderResourceView> game_flares;
+    if (display::watching.load() && std::ranges::find(LENS_FLARE_SHADERS, command.matched_shader_hash) != LENS_FLARE_SHADERS.end()) {
+      context->PSGetShaderResources(LENS_FLARE_SLOT, 1, game_flares.GetAddressOf());
+      display::twins.SetRead(display::GameTexture(game_flares.Get()));
+    }
     if (before) {
       full_input = display::twins.Follow(game_input.Get());
-      context->PSGetShaderResources(LENS_FLARE_SLOT, 1, game_flares.GetAddressOf());
       full_flares = display::twins.Follow(game_flares.Get());
       if (full_input == nullptr) return {};
     } else if (!runtime.taa_full.resource || !EnsureView(runtime.device.Get(), input_view.Format, &runtime.taa_full)) {
