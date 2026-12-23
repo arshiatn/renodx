@@ -133,6 +133,9 @@ static const float THIN_TRANSMITTANCE = 0.35f;  // cloth and sails
 #if defined(PATH_REGIR)
 #define RTXDI_REGIR_MODE RTXDI_REGIR_ONION
 #include "Rtxdi/ReGIR/ReGIRParameters.h"
+#if defined(PATH_DI)
+#include "Rtxdi/DI/ReSTIRDIParameters.h"
+#endif
 // rgb: the listed lights' light there (LightArriving x their bits); a: 1 where the tile listed every light reaching it.
 RWTexture2D<float4> torch_irradiance : register(u75);
 #endif
@@ -152,6 +155,9 @@ cbuffer Lights : register(b4) {
   uint4 light_kinds[8];       // each light's falloff, a byte each (bridge v32 RT_LIGHT_*: 0 smooth, 1 linear)
 #if defined(PATH_REGIR)
   ReGIR_Parameters regir;  // a paths request's onion around the camera (rt_d3d12.hpp REGIR_OFFSET)
+#if defined(PATH_DI)
+  RTXDI_Parameters di_settings;  // the direct-light memory's whole settings (rt_di_settings.hpp; rt_d3d12.hpp DI_SETTINGS_OFFSET)
+#endif
 #endif
 };
 

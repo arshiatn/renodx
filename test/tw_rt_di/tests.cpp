@@ -131,6 +131,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../../src/games/twattila/dlaa_helper/rt_di_settings.hpp"
 #include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -700,6 +701,11 @@ int main(int argc, char** argv) {
     }
     std::memcpy(pass->mapped[cbuffer] + variable.StartOffset + offset, value, std::min<size_t>(size, variable.Size - offset));
   };
+  // Whether the pass's `cbuffer` has `name` (a build without PATH_DI has no settings block, an older repository another b2).
+  const auto has = [](const Pass& pass, const char* cbuffer, const char* name) {
+    D3D12_SHADER_VARIABLE_DESC variable = {};
+    return pass.mapped.contains(cbuffer) && SUCCEEDED(pass.reflection->GetConstantBufferByName(cbuffer)->GetVariableByName(name)->GetDesc(&variable));
+  };
   const auto set_uint = [&](Pass* pass, const char* cbuffer, const char* name, uint32_t value) { set_bytes(pass, cbuffer, name, &value, 4); };
   const auto dispatch = [&](Pass* pass, UINT groups_x = WIDTH / 8, UINT groups_y = HEIGHT / 8) {
     ID3D12DescriptorHeap* heaps[] = {pass->heap.Get()};
@@ -833,8 +839,14 @@ int main(int argc, char** argv) {
     if (pass->mapped.contains("Lights")) std::memcpy(pass->mapped["Lights"] + sizeof(lights) + sizeof(light_total), listed_words.data(), sizeof(listed_words));
     set_uint(pass, "DiPass", "di_block_row_pitch", layout.reservoirBlockRowPitch);
     set_uint(pass, "DiPass", "di_array_pitch", layout.reservoirArrayPitch);
-    set_uint(pass, "DiPass", "di_flags", di_flags);
-    set_uint(pass, "DiPass", "di_uniform_random", frame * 2654435761u);
+    set_uint(pass, "DiPass", "di_flags", di_flags | twattila::dlaa_helper::DiHistoryFlags(twattila::dlaa_helper::HISTORY_R));
+    if (has(*pass, "DiPass", "di_uniform_random")) set_uint(pass, "DiPass", "di_uniform_random", frame * 2654435761u);
+    if (has(*pass, "Lights", "di_settings")) {
+      using namespace twattila::dlaa_helper;
+      const RTXDI_Parameters settings = MakeDiParameters(whole.empty() ? TORCHES_ONLY : FromCells(TORCHES_ONLY), HISTORY_R, di_flags,
+                                                         {.reservoirs = layout, .arrays = {}, .permutation_random = frame * 2654435761u});
+      set_bytes(pass, "Lights", "di_settings", &settings, sizeof(settings));
+    }
     set_uint(pass, "DiPass", "di_offset_mask", OFFSETS - 1);
     set_uint(pass, "DiPass", "di_last_array", last_array);
   };
@@ -1250,7 +1262,7 @@ int main(int argc, char** argv) {
   uint32_t wrong_mutant = 0;
   uint32_t last_mutant = 0;
   Shader mutant = initial_shader;
-  mutant.mutant = {L"rt_di_initial.hlsli", "(RTXDI_GetNextRandom(rng) + (float)candidate) / (float)DI_CANDIDATES", "RTXDI_GetNextRandom(rng)"};
+  mutant.mutant = {L"rt_di_initial.hlsli", "(RTXDI_GetNextRandom(rng) + (float)candidate) / (float)tries", "RTXDI_GetNextRandom(rng)"};
   const std::array<double, 1> eight_weights = {1.0};
   CHECK(initial_weights(initial_shader, 8, eight_weights, &wrong_weights, &last_weights));
   CHECK(initial_weights(mutant, 8, eight_weights, &wrong_mutant, &last_mutant));
@@ -1259,7 +1271,7 @@ int main(int argc, char** argv) {
               part9 ? "PASS" : "FAIL", wrong_weights, wrong_mutant);
   failures += part9 ? 0 : 1;
 
-  mutant.mutant = {L"rt_di_initial.hlsli", "static const uint DI_CANDIDATES = 8u;", "static const uint DI_CANDIDATES = 5u;"};
+  mutant.mutant = {L"rt_di_initial.hlsli", "const uint tries = di_settings.initialSamplingParams.numLocalLightSamples;", "const uint tries = 5u;"};
   const std::array<double, 2> five_weights = {0.625, 1.25};
   CHECK(initial_weights(initial_shader, 5, five_weights, &wrong_weights, &last_weights));
   CHECK(initial_weights(mutant, 5, five_weights, &wrong_mutant, &last_mutant));
@@ -2534,16 +2546,16 @@ int main(int argc, char** argv) {
       return true;
     };
     const Shader shader = probe_shader({L"PROBE_HISTORY_TESTS"});
-    constexpr const char* DEPTH_TEST = "0.01f / max(abs(dot(view, geometry_normal)), 0.01f)";
+    constexpr const char* DEPTH_TEST = "parameters.depthThreshold /= max(abs(dot(view, geometry_normal)), 0.01f);";
     Tests tests;
     Tests no_cosine;
     Tests light_normal;
     Tests no_floor;
     CHECK(history_tests(shader, &tests));
-    CHECK(history_tests(with_mutant(shader, BRIDGE, DEPTH_TEST, "0.01f"), &no_cosine));
+    CHECK(history_tests(with_mutant(shader, BRIDGE, DEPTH_TEST, ""), &no_cosine));
     constexpr const char* PLANE = "plane ? SurfaceNormalOf(at, float4(surface.position, surface.depth), neighbours) : surface.normal";
     CHECK(history_tests(with_mutant(shader, BRIDGE, PLANE, "surface.normal"), &light_normal));
-    CHECK(history_tests(with_mutant(shader, BRIDGE, DEPTH_TEST, "0.01f / abs(dot(view, geometry_normal))"), &no_floor));
+    CHECK(history_tests(with_mutant(shader, BRIDGE, DEPTH_TEST, "parameters.depthThreshold /= abs(dot(view, geometry_normal));"), &no_floor));
     // A spear: the middle pixel, its neighbours left and right 0.6 m lower and 10 % farther away: the light surface's normal.
     const auto spear = [&](const Shader& tested, double* off) {
       std::vector<std::array<float, 4>> thin = positions;

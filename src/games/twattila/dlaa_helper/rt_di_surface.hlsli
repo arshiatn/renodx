@@ -31,15 +31,14 @@ cbuffer DiPass : register(b2) {
   uint di_block_row_pitch;  // RTXDI_ReservoirBufferParameters (RTXDI's CalculateReservoirBufferParameters)
   uint di_array_pitch;
   uint di_flags;           // DI_*
-  uint di_uniform_random;  // the frame's number for the temporal pass's permutation
   uint di_offset_mask;     // the neighbour offsets' count - 1
   uint di_last_array;      // the reservoirs' array the last trace's shading read (0-2)
+  float3 di_last_eye;      // the last trace's camera in this trace's space (0: not known or not moved)
 };
 // The last trace's reservoirs (DI_HISTORY_ARRAY), light surface, lights and light places are valid.
 static const uint DI_HISTORY = 1u;
-// Test switches (RENODX_TW_DI_TEST, rt_d3d12.hpp): the bias correction (0 ray traced, 1 basic, 2 pairwise, 3 off) at
-// bits 1-2, no temporal pass, no spatial pass.
-static const uint DI_BIAS_SHIFT = 1u;
+// Test switches (RENODX_TW_DI_TEST, rt_d3d12.hpp): no temporal pass, no spatial pass; the host works the bias correction's (bits
+// 1-2) and the boiling filter's (128) into the block (rt_di_settings.hpp).
 static const uint DI_NO_TEMPORAL = 8u;
 static const uint DI_NO_SPATIAL = 16u;
 // The DI textures' formats (rt_d3d12.hpp; rt_di_shade.hlsl DiStore): the slm texture R11G11B10_FLOAT, the skinlm one
@@ -48,11 +47,10 @@ static const uint DI_LIGHT_R11G11B10 = 32u;
 // The last trace's scene is bound whole at `scene_previous`: the temporal bias ray asks it (rt_d3d12.hpp; R-2520: not set
 // before the host keeps that scene; t15 is bound in every list that runs these passes, set or not).
 static const uint DI_LAST_SCENE = 512u;
-// Test switch (RENODX_TW_DI_TEST=128): no boiling filter (rt_di_temporal / rt_di_spatiotemporal; today's reservoirs).
-static const uint DI_NO_BOIL = 128u;
-// RTXDI's boiling filter strength, its default [NV: RTXDI-Library Source\ReSTIRDI.cpp:67-73, on at 0.2]: a reservoir
-// whose weight sum stands above (10 / 0.2 - 9 =) 41 x its 8 x 8 group's mean non-zero one is emptied.
-static const float DI_BOIL_STRENGTH = 0.2f;
+// The history's two rules of RTX Remix's without a field in NVIDIA's block (rt_rtxdi_bridge.hlsli DiTemporalParameters), and the test
+// switch that leaves the second, a turned surface's, out.
+static const uint DI_HISTORY_REMIX = 1024u;
+static const uint DI_NO_TURNING = 2048u;
 
 // The reservoirs' arrays (rt_d3d12.hpp DI_RESERVOIR_ARRAYS).
 #if defined(DI_FUSED)

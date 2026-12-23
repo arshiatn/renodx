@@ -133,7 +133,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const RTXDI_DISpatialResamplingParameters parameters = DiSpatialParameters();
   const float4 values[3] = {
       float4(parameters.numSamples, parameters.numDisocclusionBoostSamples, parameters.targetHistoryLength, parameters.discountNaiveSamples),
-      float4(parameters.neighborOffsetSamplingMode, parameters.biasCorrectionMode, parameters.enableMaterialSimilarityTest, DI_HISTORY_FRAMES),
+      float4(parameters.neighborOffsetSamplingMode, parameters.biasCorrectionMode, parameters.enableMaterialSimilarityTest,
+             di_settings.temporalResamplingParams.maxHistoryLength),
       float4(parameters.samplingRadius, parameters.depthThreshold, parameters.normalThreshold, 0.f)};
   probe_out[id.x] = values[min(id.x, 2u)];
 #elif defined(PROBE_HISTORY_TESTS)
@@ -143,7 +144,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   surface.position = positions[pixel].xyz;
   surface.depth = positions[pixel].w;
   surface.normal = second.xyz;
-  const RTXDI_DITemporalResamplingParameters parameters = DiTemporalParameters(pixel, surface);
+  RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_TEMPORAL));
+  const RTXDI_DITemporalResamplingParameters parameters = DiTemporalParameters(pixel, surface, rng);
   probe_out[id.x] = float4(parameters.depthThreshold, parameters.normalThreshold, parameters.maxHistoryLength, 0.f);
 #endif
 }

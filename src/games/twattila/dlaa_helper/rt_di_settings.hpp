@@ -25,6 +25,7 @@ inline constexpr uint32_t DI_NO_SPATIAL = 16;       // test switch: no neighbour
 inline constexpr uint32_t DI_NO_BOIL = 128;         // test switch: no flicker filter
 inline constexpr uint32_t DI_LAST_SCENE = 512;      // DiHistoryForm::scene
 inline constexpr uint32_t DI_HISTORY_REMIX = 1024;  // DiHistoryForm's two rules that NVIDIA's block has no field for
+inline constexpr uint32_t DI_NO_TURNING = 2048;     // test switch: the second of them left out
 
 // What the block holds that belongs to the frame, not to a set.
 struct DiFrame {

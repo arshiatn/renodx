@@ -369,27 +369,13 @@ RTXDI_RuntimeParameters DiRuntimeParameters() {
   parameters.frameIndex = frame;
   return parameters;
 }
-// The bias correction the test switches choose (RTXDI_BIAS_CORRECTION_*; default ray traced; pairwise is the temporal
-// pass's basic).
-// ours: a test switch (RENODX_TW_DI_TEST) over RTXDI's four bias correction modes.
-uint DiBiasCorrection() {
-  const uint mode = (di_flags >> DI_BIAS_SHIFT) & 3u;
-  return (mode == 0u) ? RTXDI_BIAS_CORRECTION_RAY_TRACED
-         : (mode == 1u) ? RTXDI_BIAS_CORRECTION_BASIC
-         : (mode == 2u) ? RTXDI_BIAS_CORRECTION_PAIRWISE
-                        : RTXDI_BIAS_CORRECTION_OFF;
-}
-
-// The history's length in frames, for the temporal reuse and the spatial reuse's target.
-// src: spec:dxvk-remix@a437ee8:src/dxvk/rtx_render/rtx_rtxdi_rayquery.h:95 maxHistoryLength 4 (no preset changes it).
-static const uint DI_HISTORY_FRAMES = 4u;
-// The temporal reuse's settings (the split temporal pass's and the fused pass's): nine tries around the reprojected pixel
-// and a fallback, the permutation. The history's length goes with the bias ray (RAB_GetTemporalConservativeVisibility);
-// NVIDIA's pairs:
-// - RTX Remix's, this one: 4 frames, the history's surface in this trace's scene. Remix drops the last frame's scene only
+// The temporal reuse's settings (the split temporal pass's and the fused pass's) at a pixel: the host's block (rt_di_settings.hpp)
+// and the two rules of RTX Remix's that NVIDIA's block has no field for (DI_HISTORY_REMIX). The history's length goes with the
+// bias ray (RAB_GetTemporalConservativeVisibility); NVIDIA's pairs:
+// - RTX Remix's, the default (HISTORY_R): 4 frames, the history's surface in this trace's scene. Remix drops the last frame's scene only
 //   under Ray Reconstruction with a bounce other than ReSTIR GI (rtx_options.h:652-654); else 4 frames in the last frame's
 //   scene. The helper's path-traced bounce is ReSTIR GI, so the last frame's scene (R-2520) is the open step.
-// - RTXDI FullSample's, not built (R-2520): 20 frames, the ray in the last frame's scene (LightingPasses.h:81
+// - RTXDI FullSample's (HISTORY_F20; runs with R-2520's scene alone): 20 frames, the ray in the last frame's scene (LightingPasses.h:81
 //   enablePrevTLAS; the library's default, ReSTIRDI.cpp:56), so no trail behind a moving shadow. Its direct pass sets that
 //   scene but does not run the ray: its DI\TemporalResampling.hlsl never defines RTXDI_ALLOWED_BIAS_CORRECTION (RTXDI
 //   MinimalSample's does, TemporalResampling.hlsl:16).
@@ -405,18 +391,20 @@ static const uint DI_HISTORY_FRAMES = 4u;
 // src: spec:dxvk-remix@a437ee8:src/dxvk/shaders/rtx/pass/rtxdi/rtxdi_temporal_reuse.comp.slang:90 (the cosine), :109-110.
 // src: spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:53 GetDefaultReSTIRDITemporalResamplingParams (permutation on,
 // at every pixel as RTXPT's Rtxpt\RTXDI\TemporalResampling.hlsl:46-51, whose test for thin, detailed surfaces is commented
-// out; Remix's Ray Reconstruction preset too, rtx_options.cpp:285), the bias correction ray traced (DiBiasCorrection).
-// Not taken from Remix: the history of a surface that the last camera saw flatter dropped by chance
-// (enableDiscardEnlargedPixels, RtxdiApplicationBridge.slangh:995-1023: it needs the last trace's camera; open); its
-// search of eight looks within 5 pixels, each permuted (RTXDI's nine within 4, the first permuted, stand in NVIDIA's
+// out; Remix's Ray Reconstruction preset too, rtx_options.cpp:285).
+// The history of a surface that the last camera saw flatter is dropped by chance [NV: RTX Remix
+// shaders\rtx\algorithm\rtxdi\RtxdiApplicationBridge.slangh:995-1023, on by default (rtx_rtxdi_rayquery.h:81)]: a length of 0
+// counts the old sample 0 times. Its place counts as still until the torches know an object's motion (R-2381).
+// Not taken from Remix: its search of eight looks within 5 pixels, each permuted (RTXDI's nine within 4, the first permuted, stand in NVIDIA's
 // unmodified function); a reservoir the final ray finds blocked thrown out (integrator_direct.slangh:536-544); the last
 // frame's best light a candidate more (rtx_rtxdi_rayquery.h:55); spatial radius 30, two neighbours after a disocclusion too
 // (rtx_options.cpp:289); no boiling filter (:307).
-RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surface surface) {
-  RTXDI_DITemporalResamplingParameters parameters = (RTXDI_DITemporalResamplingParameters)0;
-  parameters.maxHistoryLength = DI_HISTORY_FRAMES;
-  parameters.biasCorrectionMode = DiBiasCorrection();
-  const float3 view = normalize(surface.position - sun[uint2(1, 0)].xyz);
+// `rng`: the pass's own, one number of it drawn where the rule for a turned surface runs.
+RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surface surface, inout RTXDI_RandomSamplerState rng) {
+  RTXDI_DITemporalResamplingParameters parameters = di_settings.temporalResamplingParams;
+  if ((di_flags & DI_HISTORY_REMIX) == 0u) return parameters;
+  const float3 eye = sun[uint2(1, 0)].xyz;
+  const float3 view = normalize(surface.position - eye);
   // [OURS: at a spear, a blade or a helmet's edge both neighbours on an axis belong to other things and the depth has no
   // plane: its "normal" stands across the view and the test lets everything pass (4 % of a battle's surfaces); there the
   // light surface's normal, the nearest to Remix's triangle normal]
@@ -425,55 +413,39 @@ RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surfa
   const float4 gaps = abs(float4(neighbours.left.w, neighbours.right.w, neighbours.above.w, neighbours.below.w) - surface.depth);
   const bool plane = max(min(gaps.x, gaps.y), min(gaps.z, gaps.w)) <= 0.02f * surface.depth;
   const float3 geometry_normal = plane ? SurfaceNormalOf(at, float4(surface.position, surface.depth), neighbours) : surface.normal;
-  parameters.depthThreshold = 0.01f / max(abs(dot(view, geometry_normal)), 0.01f);
-  parameters.normalThreshold = 0.8f;
-  parameters.enablePermutationSampling = 1u;
-  parameters.uniformRandomNumber = di_uniform_random;
-  parameters.enableFallbackSampling = 1u;
+  parameters.depthThreshold /= max(abs(dot(view, geometry_normal)), 0.01f);
+  if ((di_flags & DI_NO_TURNING) == 0u && any(di_last_eye != 0.f)) {
+    const float now = sqrt(saturate(-dot(view, geometry_normal)));
+    const float before = sqrt(saturate(dot(normalize(di_last_eye - surface.position), geometry_normal)));
+    if (RTXDI_GetNextRandom(rng) < min(0.5f, 20.f * (now - before))) parameters.maxHistoryLength = 0u;
+  }
   return parameters;
 }
-// The spatial reuse's (the split spatial pass's and the fused pass's): neighbours within 32 pixels, eight on a history
-// shorter than the temporal reuse's longest, similar materials only; none at all with DI_NO_SPATIAL.
-// src: the library's settings [NV: RTXDI-Library Source\ReSTIRDI.cpp:74-89: two stratified neighbours, boost 8, 32 px, 0.1,
-// 0.5, similar materials], ray traced [NV: RTXDI FullSample's Unbiased preset; RTXPT Rtxpt\RTXDI\RtxdiApplicationSettings.cpp
-// :52-65], the target history RTXPT's [NV: Rtxpt\RTXDI\SpatialResampling.hlsl:49]. discountNaiveSamples the
-// library's default, 0 [NV: RTXDI-Library Source\ReSTIRDI.cpp:85; RTXDI FullSample LightingPasses.cpp:116], not RTXPT's 1
-// (:61): with the ray-traced bias correction the library leaves a naive neighbour's light out but counts its M
+// The spatial reuse's (the split spatial pass's and the fused pass's): the host's block (rt_di_settings.hpp; no neighbour at all
+// with DI_NO_SPATIAL). The offsets' mode is the one di_offsets was filled with (rt_d3d12.hpp FillNeighborOffsetBuffer): the
+// stratified one, which takes even counts alone [NV: RTXDI ChangeLog.md:9, :35; FullSample makes its presets' 1 a 2 with it,
+// UserInterface.cpp:66-71]. discountNaiveSamples stays the library's default, 0, not RTXPT's 1 (RtxdiApplicationSettings.cpp:61):
+// with the ray-traced bias correction the library leaves a naive neighbour's light out but counts its M
 // (DI\SpatialResampling.hlsli:249, :258, :290, :326), so the first two frames without a history come out at 1 / 9 to 1 / 4 of
 // their light and the history carries that on (R-2379: with 20 frames of it the first 56 frames 23 % too dark).
 RTXDI_DISpatialResamplingParameters DiSpatialParameters() {
-  RTXDI_DISpatialResamplingParameters parameters = (RTXDI_DISpatialResamplingParameters)0;
-  const bool spatial = (di_flags & DI_NO_SPATIAL) == 0u;
-  // The offsets' mode is the one di_offsets was filled with (rt_d3d12.hpp FillNeighborOffsetBuffer): the stratified one,
-  // which takes even counts alone [NV: RTXDI ChangeLog.md:9, :35; FullSample makes its presets' 1 a 2 with it,
-  // UserInterface.cpp:66-71].
+  RTXDI_DISpatialResamplingParameters parameters = di_settings.spatialResamplingParams;
+  // Tests only: DI_OFFSETS_LOW_DISCREPANCY (with the plain table in rt_d3d12.hpp) RTXPT's one neighbour [NV:
+  // RtxdiApplicationSettings.cpp:56, RtxdiResources.cpp:164], CONTROL_DI_TARGET_HISTORY_0 the library's default (ReSTIRDI.cpp:86,
+  // no boost), CONTROL_DI_TARGET_HISTORY_20 the library's history (every pixel boosted: none here is ever that old),
+  // CONTROL_DI_DISCOUNT_NAIVE RTXPT's discountNaiveSamples.
 #if defined(DI_OFFSETS_LOW_DISCREPANCY)
-  // Tests only (with the plain table in rt_d3d12.hpp): RTXPT's one neighbour [NV: RtxdiApplicationSettings.cpp:56,
-  // RtxdiResources.cpp:164].
-  parameters.numSamples = spatial ? 1u : 0u;
+  parameters.numSamples = min(parameters.numSamples, 1u);
   parameters.neighborOffsetSamplingMode = RTXDI_DI_NEIGHBOR_OFFSET_SAMPLING_MODE_LOW_DISCREPANCY;
-#else
-  parameters.numSamples = spatial ? 2u : 0u;
-  parameters.neighborOffsetSamplingMode = RTXDI_DI_NEIGHBOR_OFFSET_SAMPLING_MODE_STRATIFIED_LOW_DISCREPANCY;
 #endif
-  parameters.numDisocclusionBoostSamples = spatial ? 8u : 0u;
-  parameters.samplingRadius = 32.f;
-  parameters.biasCorrectionMode = DiBiasCorrection();
-  parameters.depthThreshold = 0.1f;
-  parameters.normalThreshold = 0.5f;
-  // Tests only: CONTROL_DI_TARGET_HISTORY_0 the library's default (ReSTIRDI.cpp:86, no boost), CONTROL_DI_TARGET_HISTORY_20
-  // the library's history (every pixel boosted: none here is ever that old), CONTROL_DI_DISCOUNT_NAIVE RTXPT's discountNaiveSamples.
 #if defined(CONTROL_DI_TARGET_HISTORY_0)
   parameters.targetHistoryLength = 0u;
 #elif defined(CONTROL_DI_TARGET_HISTORY_20)
   parameters.targetHistoryLength = 20u;
-#else
-  parameters.targetHistoryLength = DI_HISTORY_FRAMES;
 #endif
 #if defined(CONTROL_DI_DISCOUNT_NAIVE)
   parameters.discountNaiveSamples = 1u;
 #endif
-  parameters.enableMaterialSimilarityTest = 1u;
   return parameters;
 }
 // The pixel's motion to where the last trace's camera saw its surface (pixel centres), and its depth's change (0:
