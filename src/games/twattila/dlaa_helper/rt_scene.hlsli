@@ -1011,7 +1011,7 @@ bool PlanarOf(float4 position, float3 normal, Neighbours neighbours) {
 // surface only (the sky and those past a depth edge left out, 10 % of the depth): water beside a wading unit, a hull or the horizon
 // still has its plane. None without a neighbour on each axis (a tree's tip before the sky; at the screen's edge one is the pixel
 // itself); `near_sides`: without one on the surface itself on each axis: between the blades of grass, ropes and spears the plane was
-// built across the gap.
+// built across the gap. [OURS OP-283: NVIDIA's plane is the triangle's normal, which the G-buffer has not; ends with R-2381 / R-2725.]
 bool PlaneTrusted(float4 position, float3 surface_normal, Neighbours neighbours, bool near_sides) {
   bool trusted = true;
   bool2 beside = false;
