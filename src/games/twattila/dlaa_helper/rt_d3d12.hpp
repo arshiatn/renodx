@@ -13302,11 +13302,11 @@ class RtScene12 {
     };
   }
 
-  // The request's commands into the slot's list (closed); false: nothing usable recorded.
   // The records as the last trace left them into records_last_, before this one writes its own: a ray in the last trace's scene
   // reads there what kind of thing it met (rt_sun_light.hlsli SunSeenConservative) [NV: RTX Remix keeps the last scene's surfaces
   // beside it, shaders\rtx\algorithm\visibility.slangh:50-82]. The static ones, the units' and the last trace's clusters'; the other
-  // slots' stay old. A frame that binds that scene (DI_LAST_SCENE) needs this copy of the same trace.
+  // slots' stay old. A frame that binds that scene (DI_LAST_SCENE) needs this copy of the same trace: a trace whose list was not
+  // submitted leaves none (its clusters' range is gone, the copy never ran), so the scene after it is not a last one either.
   void KeepLastRecords(ID3D12GraphicsCommandList* list) {
     if (!records_last_) {
       records_last_ = Buffer(uint64_t{RECORD_COUNT} * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
@@ -13326,6 +13326,7 @@ class RtScene12 {
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
   }
 
+  // The request's commands into the slot's list (closed); false: nothing usable recorded.
   bool Record(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data,
               size_t slot_index, Slot* slot) {
     auto* list = slot->list.Get();
