@@ -1652,6 +1652,7 @@
 - [x] 12-23 04:1x: R-2813: 12-23: design finished (Particle Shadow Mapping, 2013), near smoke 0.0002 off the ray traced one against 0.03 to 0.13 today; one reader, then code Owner: coord.
 - [x] 12-23 04:1x: fog lights design read, six corrections ready Owner: coord.
 - [x] 12-23 04:1x: NRD inside the add-on: one plan, six briefs Owner: coord.
+- [x] 12-23 04:1x: DLSS before the tone mapper: plan mended, ready for code Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
