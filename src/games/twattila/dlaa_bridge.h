@@ -26,9 +26,11 @@ namespace twattila::dlaa_bridge {
 // own normals, at the block's end (rt_eye). An older helper would take places from the eye for places in the world: refused.
 // v46 (R-2536): the whole list of torches in its own mapping, its length and the scene's middle grey at the block's end
 // (rt_light_total).
+// v72 (the next free number at the merge): the world place of the origin that frame generation's camera is given around, at the
+// block's end (fg_world).
 // VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
 // bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 46;
+constexpr uint32_t VERSION = 72;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -958,6 +960,12 @@ struct Shared {
   uint32_t rt_light_flags = 0;
   float rt_middle_grey = 0.f;
   uint32_t rt_light_fill = 0;
+  // v72, frame generation. The addon's: where the origin of `fg_view_projection`, `fg_previous_view_projection` and `fg_camera`'s
+  // position stands in the world, metres; 0: they are the world's own. A game that keeps its camera near 0 (UE's translated
+  // world) hands its matrices over as they are, and the generators still get the camera's world position [NV: dxvk-remix
+  // rtx_ngx_wrapper.cpp:1087-1102, the motion between the clips apart from cameraPos; AMD: frame-interpolation-ml.md "Camera
+  // data"]. In world matrices float32 would lose up to 0.2 pixel at 1 km from the middle, 3 m away, 4K, near plane 0.1 m.
+  float fg_world[4] = {};  // xyz, w 0 (the block ends on 8 bytes)
 };
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -965,7 +973,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 46) return sizeof(Shared);
+  if (version >= 72) return sizeof(Shared);
+  if (version >= 46) return offsetof(Shared, fg_world);
   if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes
   if (version >= 41) return offsetof(Shared, rt_eye);  // v42: no bytes
   if (version >= 39) return offsetof(Shared, warm_features);
@@ -1018,7 +1027,9 @@ static_assert(offsetof(Shared, rt_geo_normal) == offsetof(Shared, rt_jitter) + s
               "no padding before v43's 64-bit handle in the 32- and 64-bit builds");
 static_assert(SharedBytes(45) == offsetof(Shared, rt_geo_normal) + sizeof(uint64_t),
               "v46 starts right after v43's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
+static_assert(SharedBytes(46) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
+              "v72 starts right after v46's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, fg_world) + sizeof(Shared::fg_world),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

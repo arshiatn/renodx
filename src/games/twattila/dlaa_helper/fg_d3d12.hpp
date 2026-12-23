@@ -1044,7 +1044,8 @@ class FrameGeneration12 {
     constants.mvecScale = sl::float2(1.f / static_cast<float>(shared.width), 1.f / static_cast<float>(shared.height));
     constants.cameraPinholeOffset = sl::float2(0.f, 0.f);
     const float* camera = shared.fg_camera;
-    constants.cameraPos = sl::float3(camera[0], camera[1], camera[2]);
+    // [NV: Streamline sl_consts.h:207, "camera position in world space"] (0 past an older addon's block).
+    constants.cameraPos = sl::float3(camera[0] + shared.fg_world[0], camera[1] + shared.fg_world[1], camera[2] + shared.fg_world[2]);
     constants.cameraRight = sl::float3(camera[3], camera[4], camera[5]);
     constants.cameraUp = sl::float3(camera[6], camera[7], camera[8]);
     constants.cameraFwd = sl::float3(camera[9], camera[10], camera[11]);

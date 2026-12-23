@@ -173,6 +173,8 @@
   why; if that fails too, the game goes on without it.
 - Changed: warnings of NVIDIA's frame generation are in renodx-tw-dlaa64.log too.
 - Frame generation works with V-Sync; the tooltips no longer ask to turn it off.
+- Tales of Arise and Expeditions Rome: frame generation gets the camera's real place in the world (it always got 0). FSR 4 and
+  XeSS need it. Their add-ons get it with their next build.
 
 ## Dev, V-Sync with frame generation (2026-12-23; 64-bit helper; built only, not installed, not run in game)
 

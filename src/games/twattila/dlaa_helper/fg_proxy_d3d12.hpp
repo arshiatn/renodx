@@ -418,7 +418,8 @@ class ProxyFrameGeneration12 {
             .depth = ffxApiGetResourceDX12(depth_.Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
             .motionVectors = ffxApiGetResourceDX12(motion, FFX_API_RESOURCE_STATE_COMPUTE_READ),
         };
-        std::copy_n(camera, 3, prepare.cameraPosition);
+        // The world's [AMD: frame-interpolation-ml.md "Camera data": 4.0.2 uses it] (0 past an older addon's block).
+        for (size_t axis = 0; axis < 3; ++axis) prepare.cameraPosition[axis] = camera[axis] + shared->fg_world[axis];
         std::copy_n(camera + 3, 3, prepare.cameraRight);
         std::copy_n(camera + 6, 3, prepare.cameraUp);
         std::copy_n(camera + 9, 3, prepare.cameraForward);
@@ -488,6 +489,12 @@ class ProxyFrameGeneration12 {
             for (int k = 0; k < 4; ++k) {
               constants.viewMatrix[(row * 4) + column] += shared->fg_view_projection[(row * 4) + k] * inverse_projection[(k * 4) + column];
             }
+          }
+        }
+        // The scene's view [Intel: xess_fg_developer_guide "Frame Constants"]: from the world, not from the matrices' origin.
+        for (size_t row = 0; row < 3; ++row) {
+          for (size_t column = 0; column < 3; ++column) {
+            constants.viewMatrix[12 + column] -= shared->fg_world[row] * constants.viewMatrix[(row * 4) + column];
           }
         }
         std::copy_n(shared->fg_view_to_clip, 16, constants.projectionMatrix);

@@ -5,10 +5,12 @@
 // A1 each "enable 1" comes before its frame's inputs (Intel: basic_sample.cpp:295, :1283-1329).
 // A2 a cut in the first frame after a pause resets that frame alone.
 // A3 the HUD-less picture is handed over while the HUD's recomposition was never asked for; asked for, it is switched on once.
+// A4 (with block version 72) the view is the scene's: a camera at the origin of its matrices, that origin at (100, 20, -3000) metres in
+//    the world, looking along z: its last row is (-100, -20, 3000).
 // B  "enable" refused once with a device error: one new start, then it generates.
 // C  "enable" refused each time with a device error: one new start, then the helper gives XeSS up and says why.
 // D  "frames" refused once as a wrong argument: no new start, asked again at the next present and taken.
-// CONTROL (run.ps1 -Control): a helper before these rules fails in each of A, B, C and D.
+// CONTROL (run.ps1 -Control, of the same block version): a helper before these rules fails in each of A, B, C and D.
 // tests.exe [child <A-D>]: exit code = the parts that failed as bits (A 1, B 2, C 4, D 8), 16 not run.
 #include <windows.h>
 #include <d3d11_4.h>
@@ -42,6 +44,7 @@ struct Call {
   std::string name;
   uint32_t value = 0;  // tag, constants: the frame
   std::string answer;  // constants: the reset; tag: the kind
+  std::string view_place;  // constants: the view's last row
 };
 
 int Child(char part) {
@@ -60,6 +63,7 @@ int Child(char part) {
                                       .camera = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1}, .near_plane = 1.f, .far_plane = 2000.f};
   request.view_projection = request.view_to_clip;
   request.previous_view_projection = request.view_to_clip;
+  request.world = {100.f, 20.f, -3000.f};
   uint32_t presents = 0;
   bool lost = false;
   const auto present = [&](uint32_t count) {
@@ -99,7 +103,7 @@ int Child(char part) {
     std::ifstream file(std::getenv("RENODX_TW_TEST_XEFG_CALLS"));
     for (std::string line; std::getline(file, line);) {
       Call call;
-      std::istringstream(line) >> call.name >> call.value >> call.answer;
+      std::istringstream(line) >> call.name >> call.value >> call.answer >> call.view_place;
       read.push_back(call);
     }
     return read;
@@ -157,6 +161,8 @@ int Child(char part) {
     check(enabled == 2 && late == 0, "1 switched on " + std::to_string(enabled) + " times (2), " + std::to_string(late) + " after its frame's inputs (0)");
     const auto resets = std::ranges::count_if(all, [](const Call& call) { return call.name == "constants" && call.answer == "1"; });
     check(resets == 1 && count("constants", cut, "1") == 1, "2 the cut after the pause resets " + std::to_string(resets) + " frames (1)");
+    const auto last = std::ranges::find(all.rbegin(), all.rend(), "constants", &Call::name);
+    check(last != all.rend() && last->view_place == "-100.000,-20.000,3000.000", "4 the view's last row is " + (last != all.rend() ? last->view_place : std::string("missing")));
     const auto hudless = std::ranges::count_if(all, [](const Call& call) { return call.name == "tag" && call.answer == "hudless"; });
     check(hudless > 50 && count("ui", 1, "taken") == 1, "3 the HUD-less picture is handed over (" + std::to_string(hudless) + "), the recomposition switched on once");
   } else if (part == 'B') {

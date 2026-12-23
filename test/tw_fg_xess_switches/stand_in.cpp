@@ -65,7 +65,8 @@ xefg_swapchain_result_t xefgSwapChainD3D12TagFrameResource(xefg_swapchain_handle
   return XEFG_SWAPCHAIN_RESULT_SUCCESS;
 }
 xefg_swapchain_result_t xefgSwapChainTagFrameConstants(xefg_swapchain_handle_t, uint32_t frame, const xefg_swapchain_frame_constant_data_t* constants) {
-  Write("constants %u %u\n", frame, constants->resetHistory);
+  const float* place = constants->viewMatrix + 12;
+  Write("constants %u %u %.3f,%.3f,%.3f\n", frame, constants->resetHistory, place[0], place[1], place[2]);
   return XEFG_SWAPCHAIN_RESULT_SUCCESS;
 }
 xefg_swapchain_result_t xefgSwapChainSetEnabled(xefg_swapchain_handle_t, uint32_t enable) { return Answer("enable", enable); }
