@@ -7,7 +7,8 @@
 // rt_di_shade): the light surface, the pass constants and the game's light, included after rt_scene.hlsli,
 // rt_camera.hlsli and rt_light_tiles.hlsli and before rt_rtxdi_bridge.hlsli (whose PATH_DI bodies call these).
 // A DI pixel (rt_lights' LIGHTS_DI build): a surface whose tile lists more than LIGHT_RAYS_ALWAYS lights it reaches, with
-// Torch and Fire Lights "All" every surface (its picks from the whole list then, not from a tile's); its mask word 0 (each listed light dark in the game's shaders), its light history's word DI_PIXEL_WORD. The passes
+// Torch and Fire Lights "All" every surface (its picks from the whole list then, not from a tile's); its mask word 0 (each
+// listed light dark in the game's shaders), its light history's word DI_PIXEL_WORD. The passes
 // light it with RTXDI's pick of its tile's listed lights (the integrand: each listed light's game light times its
 // visibility; an unlisted light keeps the game's unshadowed light, so it is no candidate: its target 0).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_

@@ -6,7 +6,8 @@
 // The Total War ray tracing's local light shadows (bridge v9; dlaa_helper/rt_d3d12.hpp), a pass after the trace: from
 // each render pixel's world position a ray toward each light within reach (hard shadows, the rays ending at
 // rt_scene.hlsli's VisibilityReach). Up to 128 lights (bridge v31): each 8 x 8 tile (a group) lists the first 32 its pixels reach in
-// the addon's order (by importance), those behind every pixel's plane last, bit i of light_mask the list's light i (lit or out of reach); the lists in the
+// the addon's order (by importance), those behind every pixel's plane last, bit i of light_mask the list's light i (lit or
+// out of reach); the lists in the
 // mask's rows from light_tile_row down (rt_local_lights.hlsli: tile (x, y)'s 8 words at column x * 4 + (word & 3), row
 // light_tile_row + y * 2 + (word >> 2), a light's index a byte each, 0xFF past the end). light_tile_row 0 (an addon
 // before v31, at most 32 lights): the lights' own order. With more lights in reach than LIGHT_RAYS_ALWAYS +
@@ -16,7 +17,8 @@
 // every pixel's reach 3.80 -> 3.13 ms, 32 lights 6.64 -> 5.17 ms, the bits the same as tracing all once the turns came
 // round. Importance-Sampled Torch Shadows (LIGHT_IMPORTANCE) instead: LIGHT_IMPORTANCE_RAYS lights a pixel, picked by
 // what they give it (ReSTIR DI's candidates: their colour, falloff and, where the pixel's normal is sure and faces them,
-// angle), stratified with one number a pixel, as the turns above (R-2015, rt_lights_pixel.hlsli); the others keep their bits (dim lights' shadows follow slower). Steady Torch
+// angle), stratified with one number a pixel, as the turns above (R-2015, rt_lights_pixel.hlsli); the others keep their bits
+// (dim lights' shadows follow slower). Steady Torch
 // Shadows (LIGHT_STEADY, helpers 106 on) instead: every light the pixel reaches traced every frame (no turns, picks or kept
 // bits: a still pixel's bits change only with the scene and the lights), hard (helpers 108 on): a bit can't hold a share of
 // a light without noise that moves each frame, and helper106's fixed disk point a pixel was a fixed dither, black dots in

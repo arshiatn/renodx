@@ -33,8 +33,10 @@
   // A light out of reach keeps its bit: the game's own fall-off leaves the pixel dark. Every other light is asked by a ray,
   // whichever way the surface is turned, as the sun is (rt_sun_pixel.hlsli, 90bebfa1a): the game shades with its own
   // normal, so a bump, a blade of grass or skin takes light from behind the depth's plane, and what is thick blocks that
-  // ray by itself. `front`: the lights before the pixel's plane (at corners, cracks and edges all: the normal from the
-  // depth can be wrong), first in the tile's list.
+  // ray by itself [NV: RTXPT Rtxpt\Shaders\PathTracer\PathTracerNEE.hlsli ComputeVisibilityRay: a light before the shading
+  // normal gets its ray from the face's front side, also where it stands behind the triangle].
+  // `front`: the lights before the pixel's plane (at corners, cracks and edges all: the normal from the depth can be wrong),
+  // first in the tile's list.
   float3 normal = 0.f;
   bool planar = false;
   float3 light_origin = 0.f;
