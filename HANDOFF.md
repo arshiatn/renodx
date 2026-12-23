@@ -1657,6 +1657,7 @@
 - [x] 12-22 00:5x: R-2718: 12-23 00:5x: a published exact form exists for cards where the card's own triangle number is slow: meshoptimizer 1.3's provoking index buffer (NVIDIA ships the library in her samples). It takes the place of our own vertex number, unless proven impossible; also timed on NVIDIA cards. Until then every AMD and Intel card uses the card's own number (exact). Owner: coord.
 - [x] 12-22 00:5x:  Owner: coord.
 - [x] 12-22 01:0x:  Owner: coord.
+- [x] 12-22 01:0x:  Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
