@@ -493,8 +493,8 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   if (previous) surface.origin = surface.behind = float3(0.f, -1.f, 0.f);  // tests only: 0, off the test picture's ground
 #endif
 #if defined(PT_LAST_NUMBERS)
-  // A pixel whose surface moved asks from where that surface is now, in today's scene, with last frame's normal and material: RTX
-  // Remix's (dxvk-remix RtxdiApplicationBridge.slangh:1026-1050), until the draw names the triangle and Falcor's own hit is known.
+  // A pixel whose surface moved asks from where that surface is now, in today's scene, with last frame's normal: RTX Remix's
+  // (dxvk-remix RtxdiApplicationBridge.slangh:1026-1050; its material is today's, here last frame's), until the draw names the triangle and Falcor's own hit is known.
   if (previous && RAB_IsSurfaceValid(pt_today) && (pt_today_moved || SurfaceGone(position, surface.origin))) {
     surface.position = pt_today.position;
     surface.origin = pt_today.origin;

@@ -463,9 +463,13 @@ RTXDI_RuntimeParameters DiRuntimeParameters() {
 // shaders\rtx\algorithm\rtxdi\RtxdiApplicationBridge.slangh:995-1023, on by default (rtx_rtxdi_rayquery.h:81)]: a length of 0
 // counts the old sample 0 times. Its place counts as still until the torches know an object's motion (R-2381).
 // Not taken from Remix: its search of eight looks within 5 pixels, each permuted (RTXDI's nine within 4, the first permuted, stand in NVIDIA's
-// unmodified function); a reservoir the final ray finds blocked thrown out (integrator_direct.slangh:536-544); the last
-// frame's best light a candidate more (rtx_rtxdi_rayquery.h:55); spatial radius 30, two neighbours after a disocclusion too
-// (rtx_options.cpp:289); no boiling filter (:307).
+// unmodified function); a reservoir the final ray finds blocked thrown out (integrator_direct.slangh:536-544: only right where every
+// ray sees the same things, rt_di_presets.hpp drop_blocked_light); the last frame's best light a candidate more (rtx_rtxdi_rayquery.h:55);
+// spatial radius 30, two neighbours after a disocclusion too (rtx_options.cpp:289); no boiling filter (:307): the first pick and the
+// neighbours are FullSample's set, whole.
+// Not taken from FullSample: its final ray's answer kept in the reservoir (ShadingHelpers.hlsli:95), which only sets with
+// reuse_final_ray or skip_fresh_history_ray read (none runs); the picked place and brightness for its denoisers' confidence
+// (TemporalResampling.hlsl:82, ShadeSamples.hlsl:78), an input of NRD that no pass here takes (nrd_d3d12.hpp).
 // `rng`: the pass's own, one number of it drawn where the rule for a turned surface runs.
 RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surface surface, inout RTXDI_RandomSamplerState rng) {
   RTXDI_DITemporalResamplingParameters parameters = di_settings.temporalResamplingParams;
