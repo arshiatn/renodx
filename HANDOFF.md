@@ -1665,6 +1665,7 @@
 - [x] 12-23 05:1x: R-2735: form A coded and played 12-23: whole -4.0 -> -0.7 %, ahead -43 -> -19 %; falling wall +13.6 % is an open fault; form B (last frame's scene) comes forward; R-2565: comes forward as moving bounce C6 (form B) Owner: coord.
 - [x] 12-23 05:1x: next: restart test, then the batch, then ten jobs at once Owner: coord.
 - [x] 12-23 05:2x: R-1959: cause found 12-23: open sectors between two samples on one wall; cure = NVIDIA 2013 pixel patch, brief_1 (bounce_papers), card test + truth of every triangle first; R-2800: NVIDIA's 0.5 m is the distance between her two depth layers, not a sample's thickness; R-2802: contest designed (bounce_papers brief_3); first model numbers favour GT-VBGI over NVIDIA 2016 with one layer; a mixed result goes to ATN with pictures; R-2543: truth of every triangle: bounce_papers brief_2 Owner: coord.
+- [x] 12-23 05:2x: the big merge is the new base; every planned review and design runs Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
