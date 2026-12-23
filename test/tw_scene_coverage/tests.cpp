@@ -993,7 +993,7 @@ int main(int argc, char** argv) {
     read_desc.Usage = D3D11_USAGE_STAGING, read_desc.BindFlags = 0, read_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     ComPtr<ID3D11Texture2D> read;
     CHECK(SUCCEEDED(device->CreateTexture2D(&read_desc, nullptr, &read)));
-    // rt_core's VertexConstants: counts, the inverse view-projection (identity), world_part (x WORLD_BASE, y the ranges).
+    // rt_core's VertexConstants: counts (w: all are clip-space ones), the inverse view-projection (identity), world_part (y the ranges).
     struct VertexConstants {
       std::array<uint32_t, 4> counts;
       std::array<float, 16> inverse_view_projection;
@@ -1003,7 +1003,7 @@ int main(int argc, char** argv) {
     ComPtr<ID3D11Buffer> constants;
     CHECK(SUCCEEDED(device->CreateBuffer(&constants_desc, nullptr, &constants)));
     const auto run = [&](ID3D11ComputeShader* shader, ID3D11ShaderResourceView* uv, uint32_t range_count) {
-      const VertexConstants values = {.counts = {VERTICES, WIDTH, 1u, 0u},
+      const VertexConstants values = {.counts = {VERTICES, WIDTH, 1u, VERTICES},
                                       .inverse_view_projection = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
                                       .world_part = {0u, range_count, 0u, 0u}};
       context->UpdateSubresource(constants.Get(), 0, nullptr, &values, 0, 0);

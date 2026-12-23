@@ -61,10 +61,10 @@ void Light(uint3 id : SV_DispatchThreadID) {
   float3 direction;
   float light_distance;
   float center = LightArriving(index, surface, normal, direction, light_distance).r;
-  // The whole list's torch gives what b4's of the same number does.
+  // The whole list's torch gives what b4's of the same number does, but for the last bits (each inlined copy is ordered anew).
   float listed_distance;
   const float listed = ListedLightArriving(index, surface, normal, direction, listed_distance).r;
-  if (abs(listed - center) > 1e-6f * center || listed_distance != light_distance) center = -1.f;
+  if (abs(listed - center) > 1e-6f * center || abs(listed_distance - light_distance) > 1e-6f * light_distance) center = -1.f;
   results[id.x * 3u] = float4(mean, center, DiLight(texels[id.x * 3u], surface, light, light.place.xyz).r);
 
   // The game's light of the same lamp with its material: real / game, over the two falloffs' ratio (0: the game's is dark).
