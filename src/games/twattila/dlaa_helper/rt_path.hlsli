@@ -25,6 +25,7 @@
 
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
+#include "./rt_checkerboard.hlsli"
 #include "../rt_leg_fog.hlsli"
 
 Texture2D<float3> light : register(t9);               // the prepared light (bounce texels; PATH_LIGHT_FINAL: the light buffer, render pixels)
@@ -2555,7 +2556,7 @@ void PathTraceTexel(uint2 id) {
   // Every second pixel: the threads lie as the reservoirs, half as wide [NV: ReservoirAddressing.hlsli:24-32]; the raw light and its hit
   // distance stay there, at (x >> 1, y), as NRD's checkerboard wants them [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:403-416].
   const uint2 packed_id = id;
-  if (bounce_field != 0u) id.x = (id.x << 1) + ((id.y + bounce_field) & 1u);
+  id = CheckerboardPixel(id, bounce_field);
   if (id.x >= bounce_width || id.y >= bounce_height) return;
 #if defined(PATH_PROBE) && defined(UNIFIED_PT)
   probe_running = (probe_mode & 0xFFu) == PROBE_FURNACE_MODE;  // the mode furnace: its paths are the furnace's

@@ -80,6 +80,10 @@ static constexpr float NRD_QUARTER_SIGMA_SCALE = 4.f;
 static constexpr float NRD_STRAND_MATERIAL = 2.f;
 static constexpr float NRD_STRAND_METRES = 80e-6f;
 
+// RTXDI's checkerboard field, Black's, of the frame NRD knows by `frame_index`: 1 in odd frames, 2 in even ones [NV: RTXDI-Library
+// ReSTIRDI.cpp:257-271]; with NRD's BLACK both mean the same pixels (dlaa_helper/rt_checkerboard.hlsli).
+constexpr uint32_t NrdCheckerboardField(uint32_t frame_index) { return ((frame_index & 1u) != 0) ? 1u : 2u; }
+
 // REBLUR's for the Light Bounce and the reflections (main :547-556, :1771-1789). `units_per_metre`: the campaign's world unit
 // is 25 m [NV: NRDSettings.h "if "unit" is not "meter", all default values must be converted"]; must equal the front's
 // parameters (rt_scene.hlsli ReblurHitDistanceParameters). `quarter`: one pixel of four, or fewer, is traced. `seconds`: the

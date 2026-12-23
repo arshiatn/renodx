@@ -7638,9 +7638,9 @@ class RtScene12 {
 #if defined(RENODX_NRD) && defined(RENODX_RECORDER)
         // RENODX_TW_TEST_NRD_CHECKERBOARD=1 (tests).
         static const bool checkerboard_test = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_CHECKERBOARD", nullptr, 0) != 0;
-        if (checkerboard_test && path_traced && nrd_signal == &nrd_bounce_ && !rrg_runs && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) == 0
+        if (checkerboard_test && path_traced && !test_rows && nrd_signal == &nrd_bounce_ && !rrg_runs && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) == 0
             && shared.rt_bounce_scale <= 1 && RigidView(EyeRows(shared.rt_view_projection).data())) {
-          bounce_field = ((nrd_signal->denoiser->FrameIndex() & 1u) != 0) ? 1u : 2u;
+          bounce_field = NrdCheckerboardField(nrd_signal->denoiser->FrameIndex());
         }
 #endif
         const RTXDI_ReservoirBufferParameters gi_layout = rtxdi::CalculateReservoirBufferParameters(
@@ -8376,8 +8376,8 @@ class RtScene12 {
 #else
         constexpr uint32_t gi_off = 0;
 #endif
-        // The reuse before RTXDI's passes, the probe and the test rows know no field.
-        if ((reuse && !gi_rtxdi) || probe_frame || test_rows || reuse_suspects) {
+        // The reuse before RTXDI's passes, the probe and ReSTIR PT know no field (none of them runs with RTXDI's passes: gi_layout).
+        if ((reuse && !gi_rtxdi) || probe_frame || pt_module) {
           bounce_field = 0;
         }
         constants.bounce_field = bounce_field;

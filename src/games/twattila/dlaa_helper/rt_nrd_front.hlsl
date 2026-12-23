@@ -23,7 +23,9 @@
 
 static const float SKY_VIEW_Z = 1.0e7f;  // metres: past NRD's range (nrd_d3d12.hpp)
 
-#if !defined(NRD_FRONT_BOUNCE)
+#if defined(NRD_FRONT_BOUNCE)
+#include "./rt_checkerboard.hlsli"
+#else
 // view_projection (b3: the trace's, or the reflections' request's: the camera NRD's Run takes apart); path_flags
 // (REFLECT: ReflectAlpha). The Light Bounce's request has its own (b2).
 #include "./rt_camera.hlsli"
@@ -201,8 +203,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   // A checkerboard's light lies at (x >> 1, y), in and out; the depth, the normal and the motion are every pixel's [NV: NRD-Sample
   // a4f1be9 TraceOpaque.cs.hlsl:403-416, :729-737; NRDSettings.h:45-52].
   const uint field = bounce_guides >> 2u;
-  const bool traced_texel = field == 0u || ((id.x + id.y) & 1u) == (field & 1u);
-  const uint2 packed_id = uint2((field == 0u) ? id.x : (id.x >> 1u), id.y);
+  const bool traced_texel = CheckerboardTraced(id.xy, field);
+  const uint2 packed_id = CheckerboardPlace(id.xy, field);
   const int2 pixel = min(int2(id.xy * bounce_scale + bounce_scale / 2u), int2(width, height) - 1);
 #if defined(NRD_BOUNCE_MOTION)
   bounce_motion[id.xy] = render_motion[pixel] / (float)bounce_scale;
