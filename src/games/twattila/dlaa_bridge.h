@@ -173,7 +173,8 @@ constexpr uint32_t RT_RESTIR_HISTORY_KAJIYA = 64;
 constexpr uint32_t RT_RESTIR_SHARC_DEPTH_3 = 128;
 // With RT_RESTIR_UNIFIED, read by ReSTIR PT alone (R-2411), two bits each, 0 NVIDIA's default: its preset (0 Medium, 1 Fast,
 // 2 Ultra [NV: RTXDI FullSample UserInterface.cpp:364-426, the default UserInterface.h:215]) and how far its rays reach (0 no
-// limit, NVIDIA's; 1 100 m, 2 50 m, 3 25 m). [OURS: the numbers and the three shorter reaches]
+// limit, NVIDIA's; 1 100 m, 2 50 m, 3 25 m). An end for the rays is NVIDIA's too [NV: KickstartRT 1.0.0 KickstartRT_inl.h:546
+// maxRayLength]. [OURS OP-284: the bits' numbers and the three stops]
 constexpr uint32_t RT_RESTIR_UNIFIED_QUALITY_SHIFT = 8;
 constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
 // The helper this header is built with has ReSTIR PT (R-1865). Off, the add-on asks for none of the unified mode: its helper would

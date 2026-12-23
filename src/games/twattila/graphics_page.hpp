@@ -1578,7 +1578,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Path Tracing Quality",
           .section = section,
           .tooltip = "NVIDIA's three presets. Medium: NVIDIA's default. Fast: more grain where new things appear.\n"
-                     "Ultra: one more bounce and better picked light, heavier.",
+                     "Ultra: one more bounce and better matched neighbours, heavier.",
           .labels = {"Fast", "Medium", "Ultra"},
           .is_visible = unified_on,
       });

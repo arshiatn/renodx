@@ -1340,8 +1340,8 @@ int main(int argc, char** argv) {
          "        if (sharc && !reflections) {\n          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());\n"},
         {"the sun draw's trace looks for the cut too", "    anti_aliasing::NoteMainCamera(camera.Get());\n    internal::Trace(native, depth.Get(), camera.Get());\n  }\n",
          "    internal::Trace(native, depth.Get(), camera.Get());\n  }\n"},
-        {"the paths ask for it", "| (runtime.settings.sharc ? dlaa_bridge::RT_PATH_SHARC : 0u)\n",
-         "\n"},
+        {"the paths ask for it, ReSTIR PT's only for the reflections", "| ((runtime.settings.sharc && (runtime.settings.reflections || !runtime.unified_runs))\n",
+         "| ((runtime.settings.sharc && runtime.settings.reflections)\n"},
         {"a new scene gives the buffers back", "      pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n",
          "      pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now\n"},
     };
