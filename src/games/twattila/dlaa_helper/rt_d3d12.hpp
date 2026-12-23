@@ -194,19 +194,12 @@
 #include "rt_reflect_whole_omm.h"                // dxc -Fh (build.ps1)
 #include "rt_reflect_one_whole.h"                // dxc -Fh (build.ps1)
 #include "rt_reflect_one_whole_omm.h"            // dxc -Fh (build.ps1)
-#include "rt_reflect_graze_whole.h"              // dxc -Fh (build.ps1)
-#include "rt_reflect_graze_whole_omm.h"          // dxc -Fh (build.ps1)
-#include "rt_reflect_one_graze_whole.h"          // dxc -Fh (build.ps1)
-#include "rt_reflect_one_graze_whole_omm.h"      // dxc -Fh (build.ps1)
 #include "rt_reflect_whole_rows.h"               // dxc -Fh (build.ps1)
 #include "rt_reflect_whole_rows_omm.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect_one_whole_rows.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect_one_whole_rows_omm.h"       // dxc -Fh (build.ps1)
-#include "rt_reflect_graze_whole_rows.h"         // dxc -Fh (build.ps1)
-#include "rt_reflect_graze_whole_rows_omm.h"     // dxc -Fh (build.ps1)
-#include "rt_reflect_one_graze_whole_rows.h"     // dxc -Fh (build.ps1)
-#include "rt_reflect_one_graze_whole_rows_omm.h" // dxc -Fh (build.ps1)
 #include "rt_reflect_filter_whole.h"             // dxc -Fh (build.ps1)
+#include "rt_reflect_normal.h"                   // dxc -Fh (build.ps1)
 #include "rt_probe.h"             // dxc -Fh (build.ps1)
 #include "rt_probe_omm.h"         // dxc -Fh (build.ps1)
 #include "rt_scene_data.h"        // dxc -Fh (build.ps1)
@@ -262,16 +255,12 @@
 #include "rt_reflect_whole_sharc_omm.h"
 #include "rt_reflect_graze_sharc.h"
 #include "rt_reflect_graze_sharc_omm.h"
-#include "rt_reflect_graze_whole_sharc.h"
-#include "rt_reflect_graze_whole_sharc_omm.h"
 #include "rt_reflect_one_sharc.h"
 #include "rt_reflect_one_sharc_omm.h"
 #include "rt_reflect_one_whole_sharc.h"
 #include "rt_reflect_one_whole_sharc_omm.h"
 #include "rt_reflect_one_graze_sharc.h"
 #include "rt_reflect_one_graze_sharc_omm.h"
-#include "rt_reflect_one_graze_whole_sharc.h"
-#include "rt_reflect_one_graze_whole_sharc_omm.h"
 #include "rt_reflect_reservoir_sharc.h"
 #include "rt_reflect_reservoir_sharc_omm.h"
 #include "rt_reflect_reservoir_graze_sharc.h"
@@ -1564,6 +1553,8 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = UNUSED_U113},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = LIGHT_PDF_MIPS - LIGHT_PDF_LARGE_MIPS, .BaseShaderRegister = 165,
          .OffsetInDescriptorsFromTableStart = LIGHT_PDF_WRITTEN_SMALL},
+        // The guides' normals as written (u174).
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 174, .OffsetInDescriptorsFromTableStart = GUIDE_NORMALS_WRITTEN},
     }};
     // 11 root descriptors x 2 + the table + 40 constants: 63 of the 64 DWORDs. The 11th is ReSTIR PT's constants, or in the
     // lab build NRD_SAMPLER_ARMS (which has no ReSTIR PT) R-1931's sampler constants.
@@ -2557,6 +2548,8 @@ class RtScene12 {
         const auto albedo_view = view(DXGI_FORMAT_R8G8B8A8_UNORM);
         const auto roughness_view = view(DXGI_FORMAT_R8_UNORM);
         device_->CreateShaderResourceView(guide_normals_.Get(), &normals_view, Descriptor(GUIDE_NORMALS));
+        guide_normals_writable_ = (guide_normals_->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
+        Written((guide_normals_writable_ ? guide_normals_.Get() : nullptr), DXGI_FORMAT_R16G16B16A16_FLOAT, GUIDE_NORMALS_WRITTEN);
         device_->CreateShaderResourceView(guide_albedo_.Get(), &albedo_view, Descriptor(GUIDE_ALBEDO));
         device_->CreateShaderResourceView(guide_roughness_.Get(), &roughness_view, Descriptor(GUIDE_ROUGHNESS));
       } else {
@@ -6889,13 +6882,15 @@ class RtScene12 {
       const std::span<const uint8_t> one_whole_code =
           (dxr12_ ? std::span<const uint8_t>(RT_REFLECT_ONE_WHOLE_OMM) : std::span<const uint8_t>(RT_REFLECT_ONE_WHOLE));
       const bool made = MakePso(whole_code.data(), whole_code.size(), &reflect_whole_pipeline_)
-                        && MakePso(one_whole_code.data(), one_whole_code.size(), &reflect_one_whole_pipeline_);
+                        && MakePso(one_whole_code.data(), one_whole_code.size(), &reflect_one_whole_pipeline_)
+                        && MakePso(RT_REFLECT_NORMAL, sizeof(RT_REFLECT_NORMAL), &reflect_normal_pipeline_);
       // Either way said once (R-2322 Y28: tw_helper_lifetime asks it absent on an R8_UNORM occlusion, there once on R16_FLOAT).
       if (made) {
         slow_report_ += std::format("{}[TW ray tracing] Reflections: RT_REFLECTION_WHOLE's builds made (its own twins).", (slow_report_.empty() ? "" : "\n"));
       } else {
         reflect_whole_pipeline_.Reset();
         reflect_one_whole_pipeline_.Reset();
+        reflect_normal_pipeline_.Reset();
         slow_report_ += std::format("{}[TW ray tracing] Reflections: their builds for RT_REFLECTION_WHOLE failed: the split with its history and filter.",
                                     (slow_report_.empty() ? "" : "\n"));
       }
@@ -6949,6 +6944,9 @@ class RtScene12 {
       const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 1000.f);  // [NV: RTXPT RTGI.hlsl:108]
       const float reflection_range = std::clamp(shared.rt_reflection_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 200.02019f);
       const bool environment = environment_sent && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
+      if (whole_asked && environment_size_count[1] != 0) {
+        NoteNrd(dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE, environment);
+      }
       // The Denoiser setting at NRD: REBLUR on this request's light (the Light Bounce at its texels' size; reflections
       // only with the G-buffer's normals and roughness), with the game's environment also on the specular occlusion. Both or
       // neither: where one is refused the own history and filter clean both.
@@ -7451,25 +7449,10 @@ class RtScene12 {
             slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: off, its reflection builds failed.", (slow_report_.empty() ? "" : "\n"));
           }
         }
-        // A request of RT_REFLECTION_WHOLE's form runs its own twins of them (R-2322 Y13), made on the first that asks; none:
-        // Grazing-Angle Reflections off in that form, said once.
+        // RT_REFLECTION_WHOLE's form has one build for both: with the game's environment the pull from 0.05 is its lobe's own
+        // (rt_lobe_normal.hlsli).
         const bool whole_pass = whole_outputs || environment;
-        if (graze_asked && whole_pass && reflect_graze_pipeline_ && !graze_whole_tried_) {
-          graze_whole_tried_ = true;
-          const std::span<const uint8_t> graze_code =
-              (dxr12_ ? std::span<const uint8_t>(RT_REFLECT_GRAZE_WHOLE_OMM) : std::span<const uint8_t>(RT_REFLECT_GRAZE_WHOLE));
-          const std::span<const uint8_t> one_graze_code =
-              (dxr12_ ? std::span<const uint8_t>(RT_REFLECT_ONE_GRAZE_WHOLE_OMM) : std::span<const uint8_t>(RT_REFLECT_ONE_GRAZE_WHOLE));
-          const bool made = MakePso(graze_code.data(), graze_code.size(), &reflect_graze_whole_pipeline_)
-                            && MakePso(one_graze_code.data(), one_graze_code.size(), &reflect_one_graze_whole_pipeline_);
-          if (!made) {
-            reflect_graze_whole_pipeline_.Reset();
-            reflect_one_graze_whole_pipeline_.Reset();
-            slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: off with RT_REFLECTION_WHOLE, its builds failed.",
-                                        (slow_report_.empty() ? "" : "\n"));
-          }
-        }
-        const bool graze = graze_asked && reflect_graze_pipeline_ && (!whole_pass || reflect_graze_whole_pipeline_);
+        const bool graze = graze_asked && !whole_pass && reflect_graze_pipeline_;
         if (reflections && graze != graze_logged_) {
           graze_logged_ = graze;
           slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: {}.", (slow_report_.empty() ? "" : "\n"), (graze ? "on" : "off"));
@@ -9377,9 +9360,9 @@ class RtScene12 {
           // under Path Tracing SER (a mirror or lobe ray a pixel: nothing to regroup). Grazing-Angle Reflections: their twins.
           // RT_REFLECTION_WHOLE's form (PATH_REFLECT_WHOLE or the environment): the twins with its code (R-2322 Y13).
           const ComPtr<ID3D12PipelineState>& one_sample_pipeline =
-              (whole_pass ? (graze ? reflect_one_graze_whole_pipeline_ : reflect_one_whole_pipeline_) : (graze ? reflect_one_graze_pipeline_ : reflect_one_pipeline_));
+              (whole_pass ? reflect_one_whole_pipeline_ : (graze ? reflect_one_graze_pipeline_ : reflect_one_pipeline_));
           const ComPtr<ID3D12PipelineState>& samples_pipeline =
-              (whole_pass ? (graze ? reflect_graze_whole_pipeline_ : reflect_whole_pipeline_) : (graze ? reflect_graze_pipeline_ : reflect_pipeline_));
+              (whole_pass ? reflect_whole_pipeline_ : (graze ? reflect_graze_pipeline_ : reflect_pipeline_));
           const ComPtr<ID3D12PipelineState>& reflect_state = ((constants.samples == 1 && one_sample_pipeline) ? one_sample_pipeline : samples_pipeline);
           list->SetPipelineState(reflect_build(reflect_state));
           list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
@@ -9412,6 +9395,15 @@ class RtScene12 {
                                 .fog_lights = fog_ && fog_lights_ && (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0
                                               && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0});
 #endif
+        // The lobes' own normals for the one that denoises them: after every ray that reads the G-buffer's.
+        if (environment && guides && guide_normals_writable_ && (raw || denoised_light)) {
+          const auto to_write = Transition(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          list->ResourceBarrier(1, &to_write);
+          list->SetPipelineState(reflect_normal_pipeline_.Get());
+          list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+          const auto to_read = Transition(guide_normals_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          list->ResourceBarrier(1, &to_read);
+        }
         std::swap(to_previous.Transition.StateBefore, to_previous.Transition.StateAfter);
         list->ResourceBarrier(1, &to_previous);
         rrg_first_range = (((constants.flags & PATH_AMBIENT) != 0) ? std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range);
@@ -9539,7 +9531,9 @@ class RtScene12 {
                                          std::max(shared.rt_bounce_scale, 1u));
         } else if (nrd_light_ran) {
           ID3D12Resource* const output = reflections ? reflection_.Get() : bounce_.Get();
-          nrd_signal->denoiser->Finish(list, reflections ? nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST : nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST, positions_.Get(),
+          // The reflections' takes the front's view depth, which leaves out the pixels without a ray too (rt_nrd_finish.hlsl).
+          nrd_signal->denoiser->Finish(list, reflections ? nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST : nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST,
+                                       (reflections ? nullptr : positions_.Get()),
                                        POSITIONS_VIEW, output, DXGI_FORMAT_R16G16B16A16_FLOAT);
         }
       }
@@ -10413,7 +10407,9 @@ class RtScene12 {
     NRD_BOUNCE_DIRECTION = LIGHT_PDF_WRITTEN + LIGHT_PDF_LARGE_MIPS,
     // u165-u168: light_pdf's MIPs 5 to 8 as written.
     LIGHT_PDF_WRITTEN_SMALL,
-    DESCRIPTOR_COUNT = LIGHT_PDF_WRITTEN_SMALL + LIGHT_PDF_MIPS - LIGHT_PDF_LARGE_MIPS,
+    // u174: the guides' normals as rt_reflect_normal.cs_6_5.hlsl writes them (null without them).
+    GUIDE_NORMALS_WRITTEN = LIGHT_PDF_WRITTEN_SMALL + LIGHT_PDF_MIPS - LIGHT_PDF_LARGE_MIPS,
+    DESCRIPTOR_COUNT,
   };
   // The registers (the last UAV range starts at u10 with CACHE_KEYS).
   static_assert(REF_CANDIDATE_BATCH - CACHE_KEYS + 10 == 60 && REF_STATE - CACHE_KEYS + 10 == 72);
@@ -10445,7 +10441,7 @@ class RtScene12 {
                                                                          .Texture2D = {.MipLevels = 1}};
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC BOUNCE_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
-  static constexpr size_t TABLE_RANGES = 15;
+  static constexpr size_t TABLE_RANGES = 16;
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
 #else
@@ -12307,6 +12303,7 @@ class RtScene12 {
     for (const auto descriptor : {PREVIOUS_COLOR, GUIDE_NORMALS, GUIDE_ALBEDO, GUIDE_ROUGHNESS, GUIDE_SPECULAR_ALBEDO}) {
       device_->CreateShaderResourceView(nullptr, &texture_view, Descriptor(descriptor));
     }
+    Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, GUIDE_NORMALS_WRITTEN);
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_POSITIONS, Descriptor(PREVIOUS_POSITIONS));
     const D3D12_UNORDERED_ACCESS_VIEW_DESC texture_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     for (UINT set = 0; set < 2; ++set) {
@@ -21923,6 +21920,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> previous_color_;
   ComPtr<ID3D12Resource> motion_;  // the DLAA input's motion (RG16F, RG32F or RGBA32F's xy; render pixels to where each pixel was): NrdMotion
   ComPtr<ID3D12Resource> guide_normals_;
+  bool guide_normals_writable_ = false;  // shared for writing too (rt_reflect_normal.cs_6_5.hlsl)
   ComPtr<ID3D12Resource> guide_albedo_;
   ComPtr<ID3D12Resource> guide_roughness_;
   ComPtr<ID3D12Resource> guide_specular_albedo_;  // Ray Reconstruction's (none from an add-on without it)
@@ -22040,14 +22038,12 @@ class RtScene12 {
   bool graze_tried_ = false;
   bool graze_logged_ = false;
   // RT_REFLECTION_WHOLE's twins (build.ps1 REFLECT_WHOLE_FORM, R-2322 Y13) of reflect_pipeline_ and reflect_one_pipeline_
-  // (both or none, made on the first request that asks) and of the two graze ones (both or none, on the first that asks
-  // with Grazing-Angle Reflections), and whether each pair was tried.
+  // and the pass that hands on their lobes' normals (rt_reflect_normal.cs_6_5.hlsl): all or none, made on the first request that
+  // asks, and whether they were tried.
   ComPtr<ID3D12PipelineState> reflect_whole_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_one_whole_pipeline_;
-  ComPtr<ID3D12PipelineState> reflect_graze_whole_pipeline_;
-  ComPtr<ID3D12PipelineState> reflect_one_graze_whole_pipeline_;
+  ComPtr<ID3D12PipelineState> reflect_normal_pipeline_;
   bool whole_tried_ = false;
-  bool graze_whole_tried_ = false;
   bool whole_r8_said_ = false;       // RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion said (Y19)
   bool filter_whole_tried_ = false;  // reflect_filter_whole_pipeline_ tried (the first R16_FLOAT occlusion's request, d7hc N2)
   bool whole_ran_said_ = false;      // the form the first request that asked RT_REFLECTION_WHOLE ran, said (R-2322 Y24 / Y28)
@@ -22374,8 +22370,6 @@ class RtScene12 {
       {.code = RT_REFLECT_RESERVOIR_GRAZE_ROWS, .code_omm = RT_REFLECT_RESERVOIR_GRAZE_ROWS_OMM, .state = &reflect_reservoir_graze_pipeline_},
       {.code = RT_REFLECT_WHOLE_ROWS, .code_omm = RT_REFLECT_WHOLE_ROWS_OMM, .state = &reflect_whole_pipeline_},
       {.code = RT_REFLECT_ONE_WHOLE_ROWS, .code_omm = RT_REFLECT_ONE_WHOLE_ROWS_OMM, .state = &reflect_one_whole_pipeline_},
-      {.code = RT_REFLECT_GRAZE_WHOLE_ROWS, .code_omm = RT_REFLECT_GRAZE_WHOLE_ROWS_OMM, .state = &reflect_graze_whole_pipeline_},
-      {.code = RT_REFLECT_ONE_GRAZE_WHOLE_ROWS, .code_omm = RT_REFLECT_ONE_GRAZE_WHOLE_ROWS_OMM, .state = &reflect_one_graze_whole_pipeline_},
 #if defined(RENODX_SHARC)
       {.code = RT_PATH_SHARC_ROWS, .code_omm = RT_PATH_SHARC_ROWS_OMM, .state = &sharc_path_pipeline_},
       {.code = RT_PATH_SHARC_ONE_ROWS, .code_omm = RT_PATH_SHARC_ONE_ROWS_OMM, .state = &sharc_path_one_pipeline_},
@@ -22396,11 +22390,9 @@ class RtScene12 {
       {.name = "rt_reflect", .code = RT_REFLECT_SHARC, .code_omm = RT_REFLECT_SHARC_OMM, .own = &reflect_pipeline_},
       {.name = "rt_reflect_whole", .code = RT_REFLECT_WHOLE_SHARC, .code_omm = RT_REFLECT_WHOLE_SHARC_OMM, .own = &reflect_whole_pipeline_},
       {.name = "rt_reflect_graze", .code = RT_REFLECT_GRAZE_SHARC, .code_omm = RT_REFLECT_GRAZE_SHARC_OMM, .own = &reflect_graze_pipeline_},
-      {.name = "rt_reflect_graze_whole", .code = RT_REFLECT_GRAZE_WHOLE_SHARC, .code_omm = RT_REFLECT_GRAZE_WHOLE_SHARC_OMM, .own = &reflect_graze_whole_pipeline_},
       {.name = "rt_reflect_one", .code = RT_REFLECT_ONE_SHARC, .code_omm = RT_REFLECT_ONE_SHARC_OMM, .own = &reflect_one_pipeline_},
       {.name = "rt_reflect_one_whole", .code = RT_REFLECT_ONE_WHOLE_SHARC, .code_omm = RT_REFLECT_ONE_WHOLE_SHARC_OMM, .own = &reflect_one_whole_pipeline_},
       {.name = "rt_reflect_one_graze", .code = RT_REFLECT_ONE_GRAZE_SHARC, .code_omm = RT_REFLECT_ONE_GRAZE_SHARC_OMM, .own = &reflect_one_graze_pipeline_},
-      {.name = "rt_reflect_one_graze_whole", .code = RT_REFLECT_ONE_GRAZE_WHOLE_SHARC, .code_omm = RT_REFLECT_ONE_GRAZE_WHOLE_SHARC_OMM, .own = &reflect_one_graze_whole_pipeline_},
       {.name = "rt_reflect_reservoir", .code = RT_REFLECT_RESERVOIR_SHARC, .code_omm = RT_REFLECT_RESERVOIR_SHARC_OMM, .own = &reflect_reservoir_pipeline_},
       {.name = "rt_reflect_reservoir_graze", .code = RT_REFLECT_RESERVOIR_GRAZE_SHARC, .code_omm = RT_REFLECT_RESERVOIR_GRAZE_SHARC_OMM, .own = &reflect_reservoir_graze_pipeline_},
   };

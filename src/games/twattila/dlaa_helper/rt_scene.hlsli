@@ -1007,6 +1007,25 @@ bool PlanarOf(float4 position, float3 normal, Neighbours neighbours) {
   return true;
 }
 
+// Whether the depth's normal is a real plane's (water, the ground): at concave corners it mixes two faces. The neighbours on the
+// surface only (the sky and those past a depth edge left out, 10 % of the depth): water beside a wading unit, a hull or the horizon
+// still has its plane. None without a neighbour on each axis (a tree's tip before the sky; at the screen's edge one is the pixel
+// itself); `near_sides`: without one on the surface itself on each axis: between the blades of grass, ropes and spears the plane was
+// built across the gap.
+bool PlaneTrusted(float4 position, float3 surface_normal, Neighbours neighbours, bool near_sides) {
+  bool trusted = true;
+  bool2 beside = false;
+  const float4 sides[4] = {neighbours.left, neighbours.right, neighbours.above, neighbours.below};
+  [unroll]
+  for (uint side = 0u; side < 4u; ++side) {
+    const float3 to_neighbour = sides[side].xyz - position.xyz;
+    const bool on_surface = sides[side].w > 0.f && abs(sides[side].w - position.w) <= 0.1f * position.w;
+    beside[side / 2u] = beside[side / 2u] || ((near_sides ? on_surface : (sides[side].w > 0.f)) && any(to_neighbour != 0.f));
+    if (on_surface && abs(dot(to_neighbour, surface_normal)) > 0.2f * length(to_neighbour)) trusted = false;
+  }
+  return trusted && all(beside);
+}
+
 // PlanarOf's with each neighbour loaded only when the one before passed.
 bool Planar(int2 pixel, float4 position, float3 normal) {
   static const int2 SIDES[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};

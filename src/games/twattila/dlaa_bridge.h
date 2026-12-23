@@ -571,6 +571,9 @@ constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
 // SH mode can not take a Light Bounce like the last one, asked or not: no guides, or no light direction that belongs to its
 // light (ReSTIR GI in another form than RTXDI's, the test rows, the unified mode), or it failed (version 40).
 constexpr uint32_t RT_NRD_OFF_BOUNCE_SH = 8;
+// The game's environment came with RT_REFLECTION_WHOLE and the rays could not take it (no memory for its copy, a specular occlusion
+// of 8 bits, Own ReSTIR): the add-on sends the split's request until the textures are made again.
+constexpr uint32_t RT_NRD_OFF_REFLECT_WHOLE = 16;
 // The upscaler (v22): NVIDIA's DLSS and Ray Reconstruction, AMD's FSR or Intel's XeSS (dlaa_helper/upscale_d3d12.hpp).
 constexpr uint32_t UPSCALER_DLSS = 0;
 constexpr uint32_t UPSCALER_FSR = 1;
