@@ -713,7 +713,7 @@ void OnHelper(const std::filesystem::path& repository, const std::string& dxc, c
   const std::array<HelperFault, 4> faults = {{
       {"hdr_state_not_looked_at", "(lights_in_bounce & LIGHTS_ALL) != 0u && DiShadedFrame();", "(lights_in_bounce & LIGHTS_ALL) != 0u;"},
       {"no_marker", "(whole_list && all(id.xy == 0u)) ? RT_LIGHT_LIST_MARKER : ", ""},
-      {"few_torches_stay_exact", "if (whole_list || (countbits", "if ((countbits"},
+      {"few_torches_stay_exact", "if (whole_list || (((path_flags", "if ((((path_flags"},
       {"marker_in_the_history", "light_history[parity_written][TileWord(group.xy, index)] = tile_list[index];",
        "light_history[parity_written][TileWord(group.xy, index)] = (whole_list && all(id.xy == 0u)) ? RT_LIGHT_LIST_MARKER : tile_list[index];"},
   }};
