@@ -794,6 +794,7 @@ struct SetMaking {
   dlaa_bridge::ClusterSetData set;
   GrassOnce once = ONCE_NOT_YET;  // ONCE_DONE or ONCE_OTHER_BYTES where it had the vertices' bytes
   uint32_t same_winding = 0;      // KeepTrianglesOnce's
+  std::vector<uint32_t> kept;     // ONCE_DONE: the index list its set was made from
 };
 // The plants' facts read back a frame at most (Runtime::Plant).
 constexpr uint32_t MAX_PLANT_READS = 16;
@@ -1394,6 +1395,10 @@ struct Runtime {
     bool grass = false;
     GrassOnce once = ONCE_NOT_YET;
     uint32_t same_winding = 0;
+    // R32_UINT: its set's own list, each triangle once, which its still copies are captured with (not a second run of the rule: SortTriangles
+    // may round front and back apart, and another of the two would stay).
+    ComPtr<ID3D11Buffer> kept;
+    uint32_t kept_count = 0;
   };
   std::unordered_map<uint64_t, ClusterMesh> cluster_meshes;
   // The cluster meshes' keys by the game's index buffer they hold, and grass's by its vertex buffer too (their pointers): OnIndexWrite's lookup.
@@ -2631,6 +2636,13 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
     mesh.vertices = static_cast<uint32_t>(set.remap.size());
     mesh.clusters = set.clusters;
     mesh.triangles = set.triangles;
+    if (!made.kept.empty()) {
+      const D3D11_BUFFER_DESC kept_desc = {.ByteWidth = static_cast<UINT>(made.kept.size() * 4), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_INDEX_BUFFER};
+      const D3D11_SUBRESOURCE_DATA kept_data = {.pSysMem = made.kept.data()};
+      if (SUCCEEDED(device->CreateBuffer(&kept_desc, &kept_data, mesh.kept.GetAddressOf()))) {
+        mesh.kept_count = static_cast<uint32_t>(made.kept.size());
+      }
+    }
     return;
   }
   // Its set on a worker. `vertices`: grass's bytes from vertex `lowest` on, `stride` a vertex (empty: its triangles stay as they are).
@@ -2701,6 +2713,9 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
         made.same_winding = dlaa_bridge::KeepTrianglesOnce(&indices, mesh_indices, content);
       }
       made.set = dlaa_bridge::MakeClusterSet(indices, positions);
+      if (made.once == ONCE_DONE) {
+        made.kept = std::move(indices);
+      }
       QueryPerformanceCounter(&ended);
       runtime.set_ticks += ended.QuadPart - started.QuadPart;
       return made;
@@ -3044,7 +3059,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // Placed by its rows or not at all: its capture shader isn't the game's, and streamed out every frame is far too much (61 M indices on the replay).
   if (cascade_draw && !shader.rows_shader.empty() && !placed) return;
   const UINT instances = placed ? std::max(arguments.instance_count, 1u) : 1u;
-  UINT vertex_count = 0;
+  UINT vertex_count = 0;  // a whole capture's
   if constexpr (INDEXED) {
     vertex_count = arguments.index_count * (placed ? 1u : std::max(arguments.instance_count, 1u));
   } else {
@@ -3316,6 +3331,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // what it takes of the vertex texture and the helper's frame. A placed draw of leaves sways (`sway`): its blocks besides
   // its rows, within the trees' share.
   bool blocks = false;
+  ComPtr<ID3D11Buffer> kept_indices;  // a grass mesh captured whole with each triangle once (ClusterMesh::kept)
   bool compact = false;
   bool sway = false;
   size_t sway_answer = SCENE_NOT_ASKED;
@@ -3583,8 +3599,19 @@ void Capture(Context& command, const SceneShader& shader) {
       // One whose cluster set waits for its triangles' order (first captured before the helper took compact draws: its set
       // made unsorted, each cluster over a whole grass patch) is captured once more in full (its corners: PrepareClusterSet).
       const bool corners_wanted = mesh != runtime.cluster_meshes.end() && mesh->second.staging && !mesh->second.corners;
+      // A grass mesh captured before its doubled triangles were told: once more with each triangle once, standing still for this frame, at
+      // the frame's first draw of it. Without room for it its placed copies go on as they are, until a later frame has room.
+      const bool once_wanted = mesh != runtime.cluster_meshes.end() && mesh->second.kept && mesh->second.rewritten_frame == 0
+                               && seen.triangles * 3 != mesh->second.kept_count && seen.instances == instances && runtime.captures.size() < dlaa_bridge::RT_CAPTURES
+                               && (clip_captures ? runtime.world_vertices : runtime.captured_vertices + runtime.tessellated_reserved) + mesh->second.kept_count + row_texels
+                                      <= MAX_VERTICES
+                               && kept_mask != nullptr && runtime.atlas_slices.contains(AtlasKey(read_mask_resource(), shader.mask_channel, mask_limit));
+      if (once_wanted) {
+        sway = false;
+        sway_answer = SCENE_NOT_ASKED;
+      }
       // An Unreal draw goes in every frame: its fades run by time, not by the camera.
-      if (!sway && !moving && !corners_wanted && shader.layout == nullptr && !seen.all_draws && !runtime.camera_moving && seen.instances <= seen.last_instances
+      if (!sway && !moving && !corners_wanted && !once_wanted && shader.layout == nullptr && !seen.all_draws && !runtime.camera_moving && seen.instances <= seen.last_instances
           && (key + runtime.frame) % PLACE_TURNS != 0) {
         // Drawn all the same (RT_DRAWN_PLACED: its kept instances stay).
         if (seen.Drawn(runtime.frame)) {
@@ -3599,7 +3626,7 @@ void Capture(Context& command, const SceneShader& shader) {
       if (traced) {
         Count(CENSUS_PLACED_IN_TURN);
       }
-      place = !corners_wanted;
+      place = !corners_wanted && !once_wanted;
     } else if (!shader.tessellated && !(shader.every_draw && dynamic) && runtime.captured_keys.contains(key)) {
       if (traced) {
         Count(dynamic ? CENSUS_DYNAMIC_REDRAWN : CENSUS_NEW_AGAIN);
@@ -3608,6 +3635,12 @@ void Capture(Context& command, const SceneShader& shader) {
       place = true;
     } else if (traced && !dynamic) {
       Count(CENSUS_NEW_FIRST);
+    }
+    if (placed && !place && mesh != runtime.cluster_meshes.end() && mesh->second.kept && mesh->second.rewritten_frame == 0) {
+      kept_indices = mesh->second.kept;
+      vertex_count = mesh->second.kept_count;
+      texels = vertex_count;
+      triangles = vertex_count / 3;
     }
   }
   if (cut_out_texture_asked && !cut_out) {
@@ -4335,6 +4368,10 @@ void Capture(Context& command, const SceneShader& shader) {
         }
         native->IASetIndexBuffer(compact_indices.Get(), index_format, index_offset);
         native->IASetPrimitiveTopology(topology);
+      } else if (kept_indices) {
+        native->IASetIndexBuffer(kept_indices.Get(), DXGI_FORMAT_R32_UINT, 0);
+        native->DrawIndexedInstanced(vertex_count, 1, 0, arguments.vertex_offset, arguments.first_instance);
+        native->IASetIndexBuffer(compact_indices.Get(), index_format, index_offset);
       } else {
         native->DrawIndexedInstanced(arguments.index_count, placed ? 1u : std::max(arguments.instance_count, 1u), arguments.first_index,
                                      arguments.vertex_offset, arguments.first_instance);
@@ -7054,10 +7091,17 @@ inline void Update(const Settings& settings) {
       }
       if (const size_t refused = grass_states[internal::ONCE_NO_LAYOUT] + grass_states[internal::ONCE_BUFFER_REFUSED] + grass_states[internal::ONCE_OTHER_BYTES];
           refused + grass_states[internal::ONCE_DONE] != 0) {
+        std::array<size_t, 2> still_copies = {};  // with each triangle once, all whose mesh is known so
+        for (const auto& [key, seen] : runtime.known) {
+          const auto set = (seen.grass ? runtime.cluster_meshes.find(seen.set_key) : runtime.cluster_meshes.end());
+          if (set == runtime.cluster_meshes.end() || !set->second.kept) continue;
+          ++still_copies[1];
+          still_copies[0] += (seen.triangles * 3 == set->second.kept_count ? 1u : 0u);
+        }
         std::string line = std::format("[Total War] Ray tracing: grass meshes: {} with each triangle once, {} same-winding doubles kept, {} as the game has them "
-                                       "(no layout {}, a buffer the card writes {}, bytes not the drawn ones {}).",
+                                       "(no layout {}, a buffer the card writes {}, bytes not the drawn ones {}); still copies once: {} of {}.",
                                        grass_states[internal::ONCE_DONE], same_winding, refused, grass_states[internal::ONCE_NO_LAYOUT],
-                                       grass_states[internal::ONCE_BUFFER_REFUSED], grass_states[internal::ONCE_OTHER_BYTES]);
+                                       grass_states[internal::ONCE_BUFFER_REFUSED], grass_states[internal::ONCE_OTHER_BYTES], still_copies[0], still_copies[1]);
         if (line != runtime.grass_line) {
           renodx::utils::log::i(line);
           runtime.grass_line = std::move(line);

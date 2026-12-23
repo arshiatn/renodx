@@ -81,6 +81,8 @@ $Controls = @(
   @{ Name = 'one_winding'; Cases = 'v'; File = 'dlaa_bridge.hpp'; Texts = @('const bool odd = ((key[0] > key[1]) != (key[0] > key[2])) != (key[1] > key[2]);', 'const bool odd = false;') },
   # w: the bytes from one vertex further.
   @{ Name = 'next_vertex'; Cases = 'w'; Texts = @('const int64_t first = int64_t{grass->offset} +', 'const int64_t first = int64_t{grass->offset} + grass->stride +') },
+  # x: the still copy left as it was captured first.
+  @{ Name = 'still_twice'; Cases = 'x'; Texts = @('      place = !corners_wanted && !once_wanted;', '      place = !corners_wanted;') },
   # w: the triangles told once before the sort, whose corners are the whole list's.
   @{ Name = 'once_before_sort'; Cases = 'w'; Texts = @(
     'const std::vector<uint32_t> mesh_indices = (made.once == ONCE_DONE ? indices : std::vector<uint32_t>());', 'const std::vector<uint32_t> mesh_indices = indices; if (made.once == ONCE_DONE) dlaa_bridge::KeepTrianglesOnce(&indices, mesh_indices, content);') },

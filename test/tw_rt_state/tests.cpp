@@ -43,6 +43,7 @@
 //    RENODX_TW_GRASS_MESHES names files of them (';' between; a number of meshes, then each one's corners, instances and float4 corners);
 //    w. the same through the game's own layout, index and vertex buffers, in both formats 28 bytes hold, and not where the bytes are not
 //    the drawn vertices, the layout is not known or the buffer is dynamic; a write into the vertices makes the set again.
+//    x. the mesh's still copy captured once more with the set's list, one time, in a frame with room for it.
 //    CONTROLS (run.ps1): a wrong rt_core.hpp (or dlaa_bridge.hpp) for each.
 // 12. Capture's own copy of a moved UV's registers (R-2774): two draws, two buffers bound at an offset, each entry its own places.
 //    CONTROLS (run.ps1): the register's index, the entry's stride, the second buffer left out, the entry added before its copies.
@@ -1609,7 +1610,53 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       const bool good = entry != nullptr && entry->once == SAID[wrong] && is_set(field.mesh, set_of(field, true));
       expect('w', good, std::format("grass {}: its triangles as the game has them {}", std::array{"bytes that are not the drawn vertices", "of an unknown layout", "in a dynamic buffer"}[wrong], good));
     }
-// <x>
+    // x. The still copy: once its set is made, captured one time more with the set's own list, in the first of the frame's draws, and not
+    // while there is no room for it (its placed copies go on).
+    {
+      const Field field = grow(true, false, 87);
+      const Indices kept = kept_of(field, false);
+      fresh();
+      uint32_t whole = 0;         // captures with the game's list
+      uint32_t once_captured = 0;  // with the kept one
+      uint32_t held_back = 0;     // frames without room for it, both draws placed
+      bool corners_right = true;
+      bool swaying = false;
+      for (uint32_t frame = 0; frame < PLACE_TURNS * 12; ++frame) {
+        const auto* before = held(field.mesh);
+        const bool no_room = before != nullptr && before->remap && held_back < 6;
+        if (no_room) runtime.captured_vertices = MAX_VERTICES - 100;
+        runtime.camera_moving = true;  // placed every frame
+        draw_field(field, 6);
+        const size_t after_first = runtime.captures.size();
+        draw_field(field, 4);
+        if (no_room && runtime.captures.empty() && runtime.placements.size() == 2) ++held_back;
+        corners_right = corners_right && runtime.captures.size() == after_first;
+        for (const auto& capture : runtime.captures) {
+          if (capture.vertex_count == field.mesh.indices.size()) {
+            ++whole;
+          } else {
+            ++once_captured;
+            corners_right = corners_right && capture.vertex_count == kept.size() && capture.instances == 6 && runtime.placements.size() == 1;
+            const auto corners = read(runtime.objects.captured.Get(), capture.first_vertex, capture.vertex_count);
+            for (size_t corner = 0; corner < std::min(corners.size(), kept.size()); ++corner) {
+              corners_right = corners_right && std::memcmp(&corners[corner], &field.corners[kept[corner]], 16) == 0;
+            }
+          }
+        }
+        swaying = runtime.compact.size() == 2 && runtime.placements.size() == 2;
+        ComPtr<ID3D11Buffer> bound;
+        DXGI_FORMAT bound_format = DXGI_FORMAT_UNKNOWN;
+        UINT bound_offset = 0;
+        immediate->IAGetIndexBuffer(&bound, &bound_format, &bound_offset);
+        corners_right = corners_right && bound == field.mesh.buffer;
+        take();
+        present();
+      }
+      runtime.camera_moving = false;
+      expect('x', whole == 1 && once_captured == 1 && held_back == 6 && corners_right && swaying,
+             std::format("a still grass copy of {} corners: captured {} times whole, {} times with its {} kept ones (right {}), {} frames without room placed as before, "
+                         "swaying at the end {}", field.mesh.indices.size(), whole, once_captured, kept.size(), corners_right, held_back, swaying));
+    }
     immediate->IASetInputLayout(layout.Get());
     immediate->IASetVertexBuffers(0, 1, vertices.GetAddressOf(), &STRIDE, &OFFSET);
     scene_shaders = shaders;
