@@ -6,6 +6,7 @@ The 64-bit version requires ReShade 6.9.0 or newer with add-on support (older Re
 
 - 64-bit: requires ReShade 6.9.0 or newer with add-on support. Remove RenoDX add-ons made for older ReShade versions from the game folder first, the RenoDX DevKit, FPS Limiter and DLSS Fix included. The 32-bit version stays on ReShade 6.8.
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
+- Fixed: the flat far soldiers' ray-traced shadows were a little thin. They are cut where the game cuts them now.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
   Bounce Range 1000 m (was 50 m; 64-bit), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the

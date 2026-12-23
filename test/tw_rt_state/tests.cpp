@@ -1098,6 +1098,49 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     const bool told = std::ranges::any_of(log_lines, [&](const std::string& line) { return line.find(mean) != std::string::npos; });
     expect('o', told && frames == 5, std::format("the report's mean over the counted frames of {}: \"{}...\" {}", frames, mean, told ? "told" : "not told"));
   }
+
+  // p. A mesh's set and a still mesh carry their mask's micromaps: one index range with two masks, or one mask cut at two values, is
+  //    two of them, with the same mask and cut-off one.
+  {
+    settings.debug_log = false;
+    ++bridge_api::bridge.rt_atlas_generation;  // l took the atlas' free slices
+    const auto other_mask = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM, 0.5f);
+    const core::MaskLimit low_cut = core::LimitAt(0.35f);
+    enum : size_t { MOVING, MOVING_CUT, STILL, STILL_CUT, LEAVES };
+    std::array<core::SceneShader, LEAVES> leaves = {shaders[NO_MASK_AT], shaders[NO_MASK_AT], shaders[STATIC_AT], shaders[STATIC_AT]};
+    for (core::SceneShader& leaf : leaves) leaf.foliage = true;
+    leaves[MOVING_CUT].mask_limit = leaves[STILL_CUT].mask_limit = &low_cut;
+    {
+      const std::unique_lock lock(runtime.mutex);
+      scene_shaders = leaves;
+      runtime.objects = {};
+      PrepareDevice(device);
+      runtime.objects.context = immediate;
+    }
+    // The sets two draws of one index range leave, and a frame's captures (a still mesh drawn twice is captured once).
+    const auto kept_after = [&](size_t first, size_t second, ID3D11ShaderResourceView* second_mask) {
+      size_t captured = 0;
+      fresh();
+      for (int frame = 0; frame < 8; ++frame) {
+        for (const auto& [listed, view] : {std::pair{first, mask.srv.Get()}, std::pair{second, second_mask}}) {
+          immediate->PSSetShaderResources(leaves[listed].mask_slot, 1, &view);
+          draw(listed, soldiers[0], 1);
+        }
+        captured = runtime.captures.size();
+        present();
+      }
+      return std::pair{std::ranges::count_if(runtime.cluster_meshes, [&](const auto& entry) { return entry.second.indices == soldiers[0].buffer && entry.second.remap; }), captured};
+    };
+    const auto same_sets = kept_after(MOVING, MOVING, mask.srv.Get()).first;
+    const auto mask_sets = kept_after(MOVING, MOVING, other_mask.srv.Get()).first;
+    const auto cut_sets = kept_after(MOVING, MOVING_CUT, mask.srv.Get()).first;
+    const auto same_still = kept_after(STILL, STILL, mask.srv.Get()).second;
+    const auto cut_still = kept_after(STILL, STILL_CUT, mask.srv.Get()).second;
+    scene_shaders = shaders;
+    expect('p', same_sets == 1 && mask_sets == 2 && cut_sets == 2 && same_still == 1 && cut_still == 2,
+           std::format("one index range drawn twice: {} set with one mask (1), {} with two (2), {} with two cut-offs (2); still: {} mesh with one cut-off (1), {} with two (2)",
+                       same_sets, mask_sets, cut_sets, same_still, cut_still));
+  }
 #endif
 
   fresh();

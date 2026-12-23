@@ -26,7 +26,10 @@ Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do n
   their ray-traced shadow moves with them.
 - Fixed: **cliffs, a palace, a balcony and campaign settlements missing from the rays** (4 materials) cast ray-traced shadows.
 - Fixed: **cut-out props in the rays**: fences, nets and leaves on rigid props let the light through their holes at every dirt,
-  blood, fire and fog-of-war variant (they were solid there).
+  blood, fire and fog-of-war variant (they were solid there); so do props and campaign trees outside the picture.
+- New: **soldiers and trees with the game's own holes in the rays**: hair, beards, fringes, fur and shield edges, and the
+  cut-out cards on tree branches, let the light through where the game cuts them (they were solid there). Look at soldiers'
+  shadows on the ground at a low sun, and at the light under trees. A burning tree keeps its unburnt outline in the rays.
 - Fixed: **campaign trees and banners** no longer smear as they sway with DLSS, FSR, XeSS and frame generation.
 - Fixed: **ray-traced sun shadows and contact shadows with in-game Shadows Off** did nothing (the sun lit everything), in every MSAA setting too.
 - Changed: **Rarer Objects in the Rays** is on by default (a saved Off is cleared once): ropes had no shadow without it, as the
