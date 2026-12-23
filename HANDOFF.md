@@ -1792,7 +1792,8 @@
 - [x] 12-23 13:5x: R-2584: design whole (N\far_trees_join): three cards baked from the tree's own mesh as NVIDIA does; two readers, then 7a + 7b after the cut-outs Owner: coord.
 - [x] 12-23 13:5x: R-2508: soldiers out of view: done in the test program (240,000 answers, 0 wrong), two readers, then merge after the ride Owner: coord.
 - [x] 12-23 13:5x: R-2508: step 4, soldiers out of view: done in the test program (240,000 answers, 0 wrong); two readers, then merge after the ride Owner: coord.
-- [x] 12-23 14:0x: R-2826: NVIDIA's defaults coded (two branches), one reader, then merge Owner: coord.
+- [x] 12-23 14:0x: R-2835: NVIDIA's defaults coded (two branches), one reader, then merge Owner: coord.
+- [x] 12-23 14:0x: R-2833: coded and proven on swaps_c1c2_1223b, one reader, then merge; R-2834: coded on swaps_c1c2_1223b; the leaf maps' commit waits for one card run; R-2835: coded on nv_defaults_1223b together with NVIDIA's defaults; one reader, then merge Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
