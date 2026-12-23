@@ -12,7 +12,8 @@
  * Only what succeeded is kept: object and reflection, in one file with its own SHA-256; anything else (-P, a fault, an
  * unreadable file) is the compiler's own answer. Safe from several threads and programs at once: a compiler a call, files
  * put in place by a rename.
- * RENODX_TW_SHADER_CACHE: the folder; "off": none kept. By default tools\tw's testbin\shader_cache where there is a testbin.
+ * RENODX_TW_SHADER_CACHE: the folder; "off": none kept. By default the folder "tests" of the lab builds' own shader store
+ * (tools\tw's testbin\scratch\shader_cache), whose program keeps it below its limit; nothing is kept where that isn't there.
  */
 
 #pragma once
@@ -72,8 +73,6 @@ inline std::string ReadBytes(const std::filesystem::path& path) {
   return {std::istreambuf_iterator<char>(file), {}};
 }
 
-constexpr int KEPT_DAYS = 10;  // a file no test asked for in as many days goes
-
 inline std::filesystem::path Folder() {
   static const std::filesystem::path folder = [] {
     std::array<wchar_t, MAX_PATH> text = {};
@@ -85,15 +84,11 @@ inline std::filesystem::path Folder() {
       chosen = text.data();
     } else {
       if (GetEnvironmentVariableW(L"USERPROFILE", text.data(), static_cast<DWORD>(text.size())) == 0) return chosen;
-      const std::filesystem::path testbin = std::filesystem::path(text.data()) / L".claude\\projects\\D--Dev-renodx\\tools\\tw\\testbin";
-      if (!std::filesystem::is_directory(testbin, error)) return chosen;
-      chosen = testbin / L"shader_cache";
+      const std::filesystem::path store = std::filesystem::path(text.data()) / L".claude\\projects\\D--Dev-renodx\\tools\\tw\\testbin\\scratch\\shader_cache";
+      if (!std::filesystem::is_directory(store, error)) return chosen;
+      chosen = store / L"tests";
     }
     std::filesystem::create_directories(chosen, error);
-    const auto oldest = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * KEPT_DAYS);
-    for (const auto& entry : std::filesystem::directory_iterator(chosen, error)) {
-      if (entry.path().extension() == L".kept" && entry.last_write_time(error) < oldest) std::filesystem::remove(entry.path(), error);
-    }
     return chosen;
   }();
   return folder;

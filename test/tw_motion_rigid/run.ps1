@@ -10,8 +10,8 @@
 # for numbers to keep, run it in a quiet window (no agents).
 # -SeaTake <a recording's folder with frame_29904 and frame_29905> -SeaMotion <file>: only the part "sea_p7" (sea.hpp), which writes the file for
 # test\tw_game_draws\run.ps1 -Motion. -OutDir: where the exes are.
-# -Faults: only these of $Controls (names, 'none': the test alone). A ticket is given back after 3 minutes and asked for again between two exes.
-param([switch]$NoLock, [switch]$Cost, [string]$SeaTake = '', [string]$SeaMotion = '', [string]$OutDir = '', [string]$Parts = 'all', [string]$Faults = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
+# -Faults: only these of $Controls (names, 'none': the test alone). The exes run side by side, at most -AtOnce, each with a ticket of its own.
+param([switch]$NoLock, [switch]$Cost, [string]$SeaTake = '', [string]$SeaMotion = '', [string]$OutDir = '', [string]$Parts = 'all', [string]$Faults = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [int]$AtOnce = 6)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_rigid'
@@ -117,39 +117,35 @@ if ($Step -ne 'run') {
 if ($Step -eq 'build') { return }
 $free = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue
 if ($free -lt 3072) { throw "only $free MB free RAM (3072 needed)" }
-$record = $null
-$ticket = @{ Script = $PSCommandPath; Note = 'tw_motion_rigid (GPU)'; Kind = $(if ($Cost) { 'exclusive' } else { 'shared' }); SettleS = 0; NeedVramGb = 3; NeedRamGb = 3 }
-if (-not $NoLock) {
-  Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock @ticket
-}
-$held = [Diagnostics.Stopwatch]::StartNew()
-try {
-  $dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso'
-  if ($Cost) {
-    & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump cost
-    $exits = @($LASTEXITCODE)
-    & (Join-Path $testBuild 'motion_rigid_half_motion.exe') $twattila $dump cost $Rope half_motion
-    $exits += $LASTEXITCODE
-  } elseif ($SeaTake) {
-    & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump sea_p7 $SeaTake $SeaMotion
-    $exits = @($LASTEXITCODE)
-  } else {
-    & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump $Parts $Rope
-    $exits = @($LASTEXITCODE)
-    foreach ($control in $Controls) {
-      if ($record -and $held.Elapsed.TotalMinutes -ge 3) {
-        Exit-GpuLock -Record $record
-        $record = $null
-        $record = Enter-GpuLock @ticket
-        $held.Restart()
-      }
-      & (Join-Path $testBuild "motion_rigid_$($control.Name).exe") $twattila $dump $control.Part $Rope $control.Name
-      $exits += $LASTEXITCODE
-    }
+$dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso'
+if ($Cost -or $SeaTake) {
+  $record = $null
+  if (-not $NoLock) {
+    Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+    $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_motion_rigid (GPU)' -Kind $(if ($Cost) { 'exclusive' } else { 'shared' }) -SettleS 0 -NeedVramGb 3 -NeedRamGb 3
   }
-} finally {
-  if ($record) { Exit-GpuLock -Record $record }
+  try {
+    if ($Cost) {
+      & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump cost
+      $exits = @($LASTEXITCODE)
+      & (Join-Path $testBuild 'motion_rigid_half_motion.exe') $twattila $dump cost $Rope half_motion
+      $exits += $LASTEXITCODE
+    } else {
+      & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump sea_p7 $SeaTake $SeaMotion
+      $exits = @($LASTEXITCODE)
+    }
+  } finally {
+    if ($record) { Exit-GpuLock -Record $record }
+  }
+} else {
+  . (Join-Path $PSScriptRoot '..\tw_side_by_side.ps1')
+  $runs = @(@{ Exe = Join-Path $testBuild 'motion_rigid.exe'; Arguments = $twattila, $dump, $Parts, $Rope; Note = 'tw_motion_rigid (GPU)' }) +
+    @($Controls | ForEach-Object { @{ Exe = Join-Path $testBuild "motion_rigid_$($_.Name).exe"; Arguments = $twattila, $dump, $_.Part, $Rope, $_.Name; Note = "tw_motion_rigid $($_.Name) (GPU)" } })
+  $exits = @()
+  Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 3 -RamGb 3 -Minutes 10 -Script $PSCommandPath -NoLock:$NoLock | ForEach-Object {
+    $_.Lines
+    $exits += $_.Code
+  }
 }
 if (($exits | Where-Object { $_ -ne 0 }).Count -ne 0) { throw "motion rigid test failed (exits $($exits -join ', '))" }
 "MOTION RIGID: every row of parts '$Parts' PASS"

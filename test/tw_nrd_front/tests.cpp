@@ -62,6 +62,7 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_nrd_pair.h"
+#include "../tw_big_blocks.hpp"
 #include "../tw_device.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
@@ -817,11 +818,13 @@ int main(int argc, char** argv) {
         CHECK(done.ran && copy(resolved_texture.Get(), light.data(), 16, false));
         // NVIDIA's upsampling [NRD-Sample e63496f Composition.cs.hlsl:34-66]: linear between the four texels round the pixel, the
         // nearest in depth alone where one of them lies 1 % of the depth off; then both steps of its resolve.
-        uint32_t wrong = 0;
-        uint32_t some = 0;
-        uint32_t alone = 0;
-        uint32_t moved = 0;
-        for (uint32_t y = 0; y < HEIGHT; ++y) {
+        std::atomic_uint32_t all_wrong = 0, all_some = 0, all_alone = 0, all_moved = 0;
+        tw_test::InParallel(HEIGHT, [&](size_t row) {
+          const uint32_t y = static_cast<uint32_t>(row);
+          uint32_t wrong = 0;
+          uint32_t some = 0;
+          uint32_t alone = 0;
+          uint32_t moved = 0;
           for (uint32_t x = 0; x < WIDTH; ++x) {
             const size_t index = (size_t{y} * WIDTH) + x;
             const std::array<float, 4>& here = positions[index];
@@ -869,11 +872,16 @@ int main(int argc, char** argv) {
             for (size_t part = 0; part < 3; ++part) ok = ok && std::abs(light[index][part] - expected[part]) <= 5e-3f * bright;
             wrong += ok ? 0u : 1u;
           }
-        }
+          all_wrong += wrong;
+          all_some += some;
+          all_alone += alone;
+          all_moved += moved;
+        }, 8);
+        const uint32_t wrong = all_wrong;
         // The 1 % of depth falls either way with the card's rounding: 1 texel in 10000 may.
         const uint32_t allowed = (WIDTH * HEIGHT) / 10000u;
         std::printf("%s SH_FINISH.scale%u: wrong at %u of %u texels (%u lit, %u of them by the nearest texel alone, %u moved by the re-jittering)\n",
-                    (wrong <= allowed) ? "ok  " : "FAIL", scale, wrong, WIDTH * HEIGHT, some, alone, moved);
+                    (wrong <= allowed) ? "ok  " : "FAIL", scale, wrong, WIDTH * HEIGHT, all_some.load(), all_alone.load(), all_moved.load());
         failures += (wrong <= allowed) ? 0 : 1;
       }
     }
