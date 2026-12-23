@@ -631,7 +631,7 @@ int main(int argc, char** argv) {
     const auto once = [&](const char* line) { return text.find(line) != std::string::npos && text.find(line) == text.rfind(line); };
     constexpr std::array WIRES = {
         "const uint32_t kept_frames = KeptFramesForSlices();", ".kept_frames = (runtime.scene_gone ? 1u : kept_frames),", "    FreeKeptSlices(kept_frames);",
-        "((runtime.keep_seen && host.moving_indexed != nullptr) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)",
+        "((runtime.keep_seen && (host.moving_indexed != nullptr || host.unreal != nullptr)) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)",
         "seen.slice = (alpha_tested ? runtime.slices[index] : kept_casters::NO_SLICE);",
         "return runtime.kept_slices.test(used_slice) ? runtime.frame : runtime.slice_used[used_slice];",
         "        seen.set_key = set_key;", "seen.corners = (alpha_tested ? capture.vertex_count : 0u);", "seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;",
@@ -645,7 +645,7 @@ int main(int argc, char** argv) {
         "(mesh.drawn_again ? 0u : 64u) | (mesh.rested_frame == scene_frame ? 128u : 0u);", "          mesh.drawn_again = true;", "record_blas_[mesh.record] &= ~uint64_t{64};",
         "(((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0) ? 8u : 0u)",
         "const bool too_many = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0 && placed_written_ > placed_capacity_ / 2;",
-        "too_many ? std::min(kept_frames, RECENT_FRAMES) : kept_frames,",
+        "camera_cut ? 0u : (too_many ? std::min(kept_frames, RECENT_FRAMES) : kept_frames),",
         "SetComputeRootShaderResourceView(ROOT_POSITIONS, kept_boxes_->GetGPUVirtualAddress());",
         "SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, kept_boxes_->GetGPUVirtualAddress());",
     };
