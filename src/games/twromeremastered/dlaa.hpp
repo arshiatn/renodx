@@ -206,6 +206,7 @@ struct Objects {
   ComPtr<ID3D11Texture2D> exposure;
   ComPtr<ID3D11UnorderedAccessView> exposure_uav;
   std::array<ComPtr<ID3D11Buffer>, 2> exposure_constants;
+  ComPtr<ID3D11Buffer> exposure_row;  // their first row, on its way there
   std::array<UINT, 2> tile_size = {};  // the output size `tiles` is made for
   ComPtr<ID3D11UnorderedAccessView> tiles_uav;
   ComPtr<ID3D11ShaderResourceView> tiles_srv;
@@ -750,7 +751,7 @@ inline bool MakeObjects(ID3D11Device* device, const std::array<UINT, 2>& output)
         .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
         .SampleDesc = {.Count = 1},
         .Usage = D3D11_USAGE_DEFAULT,
-        .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+        .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET,  // the bloom is added to it
     };
     if (FAILED(device->CreateTexture2D(&desc, nullptr, objects.result.GetAddressOf()))
         || FAILED(device->CreateUnorderedAccessView(objects.result.Get(), nullptr, objects.result_uav.GetAddressOf()))) {
@@ -1018,7 +1019,9 @@ inline bool MakeSceneObjects(ID3D11DeviceContext* context, const std::array<UINT
         .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
     };
     const D3D11_BUFFER_DESC constants = {.ByteWidth = CONSTANT_ROWS * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_BUFFER_DESC row = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     if (std::ranges::any_of(objects.exposure_constants, [&](auto& buffer) { return FAILED(device->CreateBuffer(&constants, nullptr, buffer.ReleaseAndGetAddressOf())); })
+        || FAILED(device->CreateBuffer(&row, nullptr, objects.exposure_row.ReleaseAndGetAddressOf()))
         || FAILED(device->CreateTexture2D(&desc, nullptr, objects.exposure.GetAddressOf()))
         || FAILED(device->CreateUnorderedAccessView(objects.exposure.Get(), nullptr, objects.exposure_uav.ReleaseAndGetAddressOf()))) {
       objects.exposure.Reset();
@@ -1130,8 +1133,9 @@ inline bool FollowExposure(ID3D11DeviceContext1* context, const twattila::displa
     buffer.game.buffer->GetDesc(&desc);
     const D3D11_BOX box = {.left = buffer.game.first * 16, .right = std::min(desc.ByteWidth, (buffer.game.first + std::min(buffer.game.count, CONSTANT_ROWS)) * 16), .bottom = 1, .back = 1};
     context->CopySubresourceRegion(ours, 0, 0, 0, 0, buffer.game.buffer.Get(), 0, &box);
-    constexpr D3D11_BOX FIRST_ROW = {.right = 16, .bottom = 1, .back = 1};
-    context->UpdateSubresource1(ours, 0, &FIRST_ROW, row, 0, 0, 0);
+    // By a copy: UpdateSubresource1 of a part of `ours` right after the copy above did not arrive (test\tw_romer_before_tm R3).
+    context->UpdateSubresource(objects.exposure_row.Get(), 0, nullptr, row, 0, 0);
+    context->CopySubresourceRegion(ours, 0, 0, 0, 0, objects.exposure_row.Get(), 0, nullptr);
     context->CSSetConstantBuffers(slot, 1, &ours);
     ++saved.buffer_count;
   };
