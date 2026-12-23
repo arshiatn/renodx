@@ -6150,7 +6150,9 @@ class RtScene12 {
     // answer's publish reads the word between requests.
     // ReSTIR PT's answer is the last Light Bounce request's too, unless this trace does not ask the mode.
     di_ok_.fetch_and(dlaa_bridge::RT_DI_OK_LIGHTS
-                     | ((version >= 32 && (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0) ? dlaa_bridge::RT_DI_OK_UNIFIED_PATHS : 0u));
+                     | ((version >= 32 && (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0)
+                            ? (dlaa_bridge::RT_DI_OK_UNIFIED_PATHS | dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM)
+                            : 0u));
 #if defined(RENODX_RTXDI_DI)
     // A DI record never outlives the next trace (Record writes it again when this one decides DI).
     di_trace_ = {};
@@ -6167,6 +6169,7 @@ class RtScene12 {
     // slice out again, and the new scene's meshes come as new captures (here, not in Record: not every marked request
     // reaches it).
     if (version >= 24 && shared.rt_kept_frames == 1) {
+      pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now
       for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
         if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
       }
@@ -6351,6 +6354,9 @@ class RtScene12 {
                                     UnifiedEventNames(unified_events_));
       }
       pt_unasked_ = ((unified_asked && pt_bounce_asked_) ? 0u : pt_unasked_ + 1);
+      if (pt_unasked_ >= 2) {
+        pt_refused_bytes_ = UINT64_MAX;  // chosen again, it is tried again
+      }
       unified_last_ = {.frame = shared.rt_frame, .width = shared.rt_width, .height = shared.rt_height, .asked = unified_asked,
                        .route = unified_route_, .stream = stream, .scene = scene};
     }
@@ -9487,6 +9493,11 @@ class RtScene12 {
         di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_UNIFIED_PATHS);
       } else {
         di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_UNIFIED_PATHS);
+      }
+      if (!pt_ready_ && pt_refused_bytes_ != UINT64_MAX) {
+        di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM);
+      } else {
+        di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM);
       }
     }
 #endif
@@ -13521,7 +13532,8 @@ class RtScene12 {
 
   // ReSTIR PT's memory for a frame of `width` x `height` render pixels that runs `passes`, with its views, all at the render size as
   // NVIDIA's (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RtxdiResources.cpp:126, :167, :176); what only other passes use is let go
-  // of. Another size: made again, without a history. False: no memory (said, tried again for less or a new set).
+  // of. Another size: made again, without a history. False: no memory or too little of it free (said, tried again for less, a new
+  // set, a new scene or the mode chosen again).
   bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, uint32_t frame) {
     static_assert(sizeof(RTXDI_PackedPTReservoir) == PT_RESERVOIR_BYTES);
     pt_used_ = frame;
@@ -13564,10 +13576,51 @@ class RtScene12 {
              && (!maps || (texture(std::addressof(pt_sample_ids_), DXGI_FORMAT_R32_UINT) && texture(std::addressof(pt_dup_map_), PT_DUP_MAP_FORMAT)
                            && std::ranges::all_of(pt_smoothed_, [&](auto& map) { return texture(std::addressof(map), PT_SMOOTHED_FORMAT); })));
     };
-    bool made = make();
+    // Made only where the card holds it, else everything on the card would page. RTX Remix's rule for its own optional ray tracing
+    // memory: nothing new from the last 512 + 384 MiB, one line in the log [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209,
+    // .h:57-62]. Remix asks Windows' budget alone, for it is the only big process; here the game's memory is another process's and
+    // that budget does not see it (20,958 MB "left" with 7,297 MB free on the card, RTX 5090), so the card's own number counts too
+    // [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. A card without NVAPI has no Ray Reconstruction, so no ReSTIR PT.
+    const uint64_t pixels = uint64_t{width} * height;
+    const uint64_t needed = (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
+                            + (pt_previous_surface_[0] ? 0u : pixels * 12)      // three R32
+                            + ((maps && !pt_dup_map_) ? pixels * 10 : 0u);      // R32, R8G8, two R16
+    constexpr uint64_t KEPT_FREE = uint64_t{512 + 384} << 20;
+    uint64_t room = UINT64_MAX;  // as last read
+    const auto fits = [&] {
+      room = UINT64_MAX;
+      if (DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
+          memory_adapter_ && SUCCEEDED(memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video))) {
+        room = video.Budget - std::min(video.CurrentUsage, video.Budget);
+      }
+#if defined(RENODX_NVAPI_CLUSTERS)
+      std::array<NvLogicalGpuHandle, NVAPI_MAX_LOGICAL_GPUS> gpus = {};
+      if (NvU32 count = 0; NvAPI_Initialize() == NVAPI_OK && NvAPI_EnumLogicalGPUs(gpus.data(), &count) == NVAPI_OK) {
+        const LUID own_adapter = device_->GetAdapterLuid();
+        for (const NvLogicalGpuHandle gpu : std::span(gpus).first(count)) {
+          LUID adapter = {};
+          NV_LOGICAL_GPU_DATA data = {.version = NV_LOGICAL_GPU_DATA_VER, .pOSAdapterId = &adapter};
+          NV_GPU_MEMORY_INFO_EX card = {.version = NV_GPU_MEMORY_INFO_EX_VER};
+          if (NvAPI_GPU_GetLogicalGpuInfo(gpu, &data) == NVAPI_OK && adapter.LowPart == own_adapter.LowPart && adapter.HighPart == own_adapter.HighPart
+              && NvAPI_GPU_GetMemoryInfoEx(data.physicalGpuHandles[0], &card) == NVAPI_OK) {
+            room = std::min<uint64_t>(room, card.curAvailableDedicatedVideoMemory);
+          }
+        }
+      }
+#endif
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      // RENODX_TW_TEST_VIDEO_ROOM_MB=<MB> (tests only): no more than that free on the card.
+      if (std::array<wchar_t, 16> value = {};
+          GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
+        room = std::min(room, uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 20);
+      }
+#endif
+      return room >= needed + KEPT_FREE;
+    };
+    bool made = fits() && make();
     if (!made && (reuse_samples_[0] || gi_surfaces_[0])) {
       DropGi();
-      made = make();
+      made = fits() && make();
     }
     // Last, for its copy is in the list then: nothing after it can fail and free what the list names.
     // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RtxdiResources.cpp:108-120, :200-214.
@@ -13593,8 +13646,9 @@ class RtScene12 {
     } else {
       DropPt();
       pt_refused_bytes_ = bytes;
-      slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT has no memory ({} MB of reservoirs): path tracing goes on without it.",
-                                  (slow_report_.empty() ? "" : "\n"), bytes >> 20);
+      slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT has no memory (it needs {} MB of video memory with {} MB more left free, {} MB are "
+                                  "free): path tracing goes on without it.",
+                                  (slow_report_.empty() ? "" : "\n"), needed >> 20, KEPT_FREE >> 20, room >> 20);
     }
     WritePtViews();
     return made;
@@ -21491,7 +21545,7 @@ class RtScene12 {
   std::array<ComPtr<ID3D12Resource>, 2> pt_smoothed_;
   std::array<ComPtr<ID3D12Resource>, 3> pt_previous_surface_;
   std::array<uint32_t, 2> pt_size_ = {};    // the render size they were made for ({}: none)
-  uint64_t pt_refused_bytes_ = UINT64_MAX;  // the buffers there was no memory for (Close: tried again)
+  uint64_t pt_refused_bytes_ = UINT64_MAX;  // the buffers there was no memory for (EnsurePt; UINT64_MAX: none refused)
   bool pt_formats_ = false;                 // the GPU reads its maps' formats as UAVs
   uint32_t pt_used_ = 0;                    // the frame its memory was last asked for
   bool pt_bounce_asked_ = true;             // the last Light Bounce request asked it

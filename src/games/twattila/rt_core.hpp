@@ -1226,6 +1226,7 @@ struct Runtime {
   // ready (0: not asked; UNIFIED_READY_MS). Whether the log has that it does not run after all.
   uint64_t unified_ask_frame = UINT64_MAX;
   bool unified_runs = false;
+  bool unified_no_room = false;  // at that answer: too little free video memory for it
   uint64_t unified_ready_tick = 0;
   bool unified_late_logged = false;
   // The frame whose DI light does not come after its ask: its light draws keep the game's own light, no mask bound.
@@ -5361,9 +5362,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   };
   part_done(3);
   // The last Light Bounce request's answer, before this frame's requests.
-  const bool unified_runs = unified_ask
-                            && (std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire)
-                                & dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;
+  const uint32_t unified_answer = (unified_ask ? std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire) : 0u);
+  const bool unified_runs = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;
+  runtime.unified_no_room = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM) != 0u;
   if (unified_runs != std::exchange(runtime.unified_runs, unified_runs)) {
     renodx::utils::log::i("[Total War] Unified Path Tracing (ReSTIR PT): ", (unified_runs ? "running." : "not running."));
     runtime.unified_late_logged = !unified_runs;
@@ -6269,13 +6270,14 @@ inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) 
 }
 
 // What Path-Traced (ReSTIR PT) does now, for its line on the page: not asked in the last frame (a menu, no Ray
-// Reconstruction), its pipelines on their way, running, or path tracing without it.
-enum class UnifiedState : uint8_t { NOT_ASKED, GETTING_READY, RUNS, FALLS_BACK };
+// Reconstruction), its pipelines on their way, running, too little free video memory for it, or path tracing without it.
+enum class UnifiedState : uint8_t { NOT_ASKED, GETTING_READY, RUNS, NO_ROOM, FALLS_BACK };
 inline UnifiedState UnifiedStateNow() {
   const auto& runtime = internal::runtime;
   const std::shared_lock lock(internal::runtime.mutex);
   if (runtime.unified_ask_frame == UINT64_MAX || runtime.unified_ask_frame + 1 < runtime.frame) return UnifiedState::NOT_ASKED;
   if (runtime.unified_runs) return UnifiedState::RUNS;
+  if (runtime.unified_no_room) return UnifiedState::NO_ROOM;
   return (GetTickCount64() < runtime.unified_ready_tick) ? UnifiedState::GETTING_READY : UnifiedState::FALLS_BACK;
 }
 
