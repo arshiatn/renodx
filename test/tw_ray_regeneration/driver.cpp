@@ -410,7 +410,7 @@ struct Cell {
   uint32_t cut_at = 0;
   Path path = Path::TURN;
   bool game_motion = false;
-  RrgJitter jitter_mode = RrgJitter::SAMPLE;
+  RrgJitter jitter_mode = RrgJitter::PIXELS;
   float in_matrix = 0.f;  // the share of the jitter the camera registers hold, the rest is in the request's words
   bool view_down_z = false;
   bool few_smooth = false;  // REFLECT: a land battle's, 1 / 16 of the pixels hold the light
@@ -1011,7 +1011,10 @@ class Helper {
     // Each texel back to the world as AMD's code does it: its middle by the grid, less the jitter, the depth, the two matrices.
     // Against the pixel the rays started from; nothing here knows the picture's size or the scale. Texels past the picture's edge
     // hold the edge's pixel.
-    if (cell.jitter_mode == RrgJitter::SAMPLE) {
+    if (cell.jitter_mode != RrgJitter::NONE) {
+      // Clip units, y up, whichever way they were sent.
+      const std::array<float, 2> clip_jitter = {(cell.jitter_mode == RrgJitter::PIXELS) ? (said.jitter[0] * 2.f / static_cast<float>(said.size[0])) : said.jitter[0],
+                                                (cell.jitter_mode == RrgJitter::PIXELS) ? (said.jitter[1] * -2.f / static_cast<float>(said.size[1])) : said.jitter[1]};
       const auto* position = stage.positions.As<std::array<float, 4>>();
       float farthest = 0.f;
       for (uint32_t y = 0; y < said.size[1]; y += 3) {
@@ -1024,8 +1027,8 @@ class Helper {
           const Vec truth = Vec{at[0], at[1], at[2]} * metres;
           const float z = ahead * Dot(truth - eye, camera.forward);
           const float w = z * said.projection[11];
-          const std::array<float, 3> seen = {((((static_cast<float>(x) + 0.5f) / static_cast<float>(said.size[0]) * 2.f) - 1.f - said.jitter[0]) * w) / said.projection[0],
-                                             ((1.f - ((static_cast<float>(y) + 0.5f) / static_cast<float>(said.size[1]) * 2.f) - said.jitter[1]) * w) / said.projection[5], z};
+          const std::array<float, 3> seen = {((((static_cast<float>(x) + 0.5f) / static_cast<float>(said.size[0]) * 2.f) - 1.f - clip_jitter[0]) * w) / said.projection[0],
+                                             ((1.f - ((static_cast<float>(y) + 0.5f) / static_cast<float>(said.size[1]) * 2.f) - clip_jitter[1]) * w) / said.projection[5], z};
           std::array<float, 3> world = {};
           for (size_t line = 0; line < 3; ++line) {
             for (size_t column = 0; column < 3; ++column) world[line] += (seen[column] - said.view[12 + column]) * said.view[(line * 4) + column];
@@ -1257,23 +1260,23 @@ void WordCells(Card* card) {
       {.name = "sun alone, a walk", .signals = RRG_SIGNAL_DOMINANT_LIGHT, .frames = 80, .path = Path::WALK},
       {.name = "ambient alone", .signals = RRG_SIGNAL_AMBIENT_OCCLUSION, .frames = 80},
       {.name = "campaign map, 25 m a unit, a walk", .metres_per_unit = 25.f, .frames = 80, .path = Path::WALK},
-      {.name = "jitter in pixels", .frames = 40, .jitter_mode = RrgJitter::PIXELS},
+      {.name = "jitter as the sample sends it", .frames = 40, .jitter_mode = RrgJitter::SAMPLE},
       {.name = "no jitter sent", .frames = 40, .jitter_mode = RrgJitter::NONE},
       {.name = "a still camera", .frames = 40, .path = Path::STILL},
       {.name = "the jitter in the matrix, a still camera", .frames = 80, .path = Path::STILL, .in_matrix = 1.f},
       {.name = "the jitter in the matrix, a turn with a cut", .frames = 80, .cut_at = 40, .path = Path::TURN, .in_matrix = 1.f},
       {.name = "half of it in the matrix, bounce at 1/2, 25 m a unit", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {640, 360}, .scale = 2, .metres_per_unit = 25.f, .frames = 80, .path = Path::WALK, .in_matrix = 0.5f},
-      {.name = "the jitter in the matrix, sent in pixels", .frames = 40, .jitter_mode = RrgJitter::PIXELS, .in_matrix = 1.f},
+      {.name = "the jitter in the matrix, sent as the sample does", .frames = 40, .jitter_mode = RrgJitter::SAMPLE, .in_matrix = 1.f},
       {.name = "bounce at 1/1", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .frames = 80},
       {.name = "bounce at 1/2, a walk", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {640, 360}, .scale = 2, .frames = 80, .path = Path::WALK},
       {.name = "bounce at 1/4", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {640, 360}, .scale = 4, .frames = 80},
-      {.name = "bounce at 1/2, jitter in pixels", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {640, 360}, .scale = 2, .frames = 40, .jitter_mode = RrgJitter::PIXELS},
+      {.name = "bounce at 1/2, jitter as the sample sends it", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {640, 360}, .scale = 2, .frames = 40, .jitter_mode = RrgJitter::SAMPLE},
       {.name = "reflections and occlusion", .kind = RrgPlaceKind::REFLECT, .signals = REFLECTIONS, .render = {640, 360}, .frames = 80},
       {.name = "specular occlusion alone", .kind = RrgPlaceKind::REFLECT, .signals = RRG_SIGNAL_SPECULAR_OCCLUSION, .frames = 80},
       {.name = "torches", .kind = RrgPlaceKind::TORCHES, .signals = TORCHES, .frames = 80},
       {.name = "bounce at 1/4 of 1477 x 831", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {1477, 831}, .scale = 4, .frames = 20, .path = Path::WALK},
       {.name = "bounce at 1/4 of 1477 x 831, the jitter in the matrix, a view along -z", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {1477, 831}, .scale = 4, .frames = 20, .in_matrix = 1.f, .view_down_z = true},
-      {.name = "bounce at 1/2 of 853 x 481, jitter in pixels", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {853, 481}, .scale = 2, .frames = 20, .jitter_mode = RrgJitter::PIXELS},
+      {.name = "bounce at 1/2 of 853 x 481, jitter as the sample sends it", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {853, 481}, .scale = 2, .frames = 20, .jitter_mode = RrgJitter::SAMPLE},
       {.name = "a view along -z, a turn with a cut", .frames = 80, .cut_at = 40, .path = Path::TURN, .view_down_z = true},
       {.name = "a view along -z, bounce at 1/2, 25 m a unit", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {640, 360}, .scale = 2, .metres_per_unit = 25.f, .frames = 40, .path = Path::WALK, .view_down_z = true},
       {.name = "a view along -z, reflections and occlusion", .kind = RrgPlaceKind::REFLECT, .signals = REFLECTIONS, .render = {640, 360}, .frames = 40, .view_down_z = true},
@@ -1330,10 +1333,10 @@ void PlantedCells(Card* card) {
          std::swap(jitter.x, last_jitter[0]);
          std::swap(jitter.y, last_jitter[1]);
        }},
-      {"the jitter in pixels", "jitter", trace, [=](auto* head) { main_desc(head)->jitterOffsets.x *= 160.f; main_desc(head)->jitterOffsets.y *= -90.f; }},
+      {"the jitter in clip units", "jitter", trace, [=](auto* head) { main_desc(head)->jitterOffsets.x /= 160.f; main_desc(head)->jitterOffsets.y /= -90.f; }},
       {"the jitter's y turned", "jitter", trace, [=](auto* head) { main_desc(head)->jitterOffsets.y *= -1.f; }},
       {"the jitter by the bounce's size", "jitter", half_size, [=](auto* head) { main_desc(head)->jitterOffsets.x *= 2.f; main_desc(head)->jitterOffsets.y *= 2.f; }},
-      {"the texel's middle left out", "jitter", half_size, [=](auto* head) { main_desc(head)->jitterOffsets.x += 1.f / 640.f; main_desc(head)->jitterOffsets.y -= 1.f / 360.f; }},
+      {"the texel's middle left out", "jitter", half_size, [=](auto* head) { main_desc(head)->jitterOffsets.x += 0.25f; main_desc(head)->jitterOffsets.y += 0.25f; }},
       {"the same frame index", "the frame index does not go up by one", trace, [=](auto* head) { main_desc(head)->frameIndex = 5; }},
       {"no reset at a cut", "no reset", trace, [=](auto* head) { main_desc(head)->flags = 0; }},
       {"a reset each frame", "reset without a reason", trace, [=](auto* head) { main_desc(head)->flags |= FFX_DENOISER_DISPATCH_RESET; }},

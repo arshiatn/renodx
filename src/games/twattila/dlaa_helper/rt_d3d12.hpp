@@ -1129,7 +1129,7 @@ class RtScene12 {
         rrg_library_->Say(std::format("ReShade.ini [Total War] {} is not a number from 0 to {}: {} is used.", std::filesystem::path(key).string(), most, otherwise));
         return otherwise;
       };
-      rrg_jitter_mode_ = static_cast<RrgJitter>(word(L"RayRegenerationJitter", 2u, static_cast<uint32_t>(RrgJitter::SAMPLE)));
+      rrg_jitter_mode_ = static_cast<RrgJitter>(word(L"RayRegenerationJitter", 2u, static_cast<uint32_t>(RrgJitter::PIXELS)));
       rrg_view_down_z_ = word(L"RayRegenerationView", 1u, 0u) != 0;
     }
 #endif
@@ -20476,7 +20476,7 @@ class RtScene12 {
   RrgLibrary* rrg_library_ = nullptr;
   RrgSets rrg_sets_;  // before the contexts, which it outlives
   std::array<RrgHost, 3> rrg_hosts_;  // by RrgPlaceKind (TORCHES has none yet)
-  RrgJitter rrg_jitter_mode_ = RrgJitter::SAMPLE;
+  RrgJitter rrg_jitter_mode_ = RrgJitter::PIXELS;
   bool rrg_view_down_z_ = false;
   uint64_t rrg_fence_seen_ = 0;  // own_fence_'s newest value read before a loss: a removed device's reads all ones
   std::array<float, 3> rrg_sun_light_ = {1.f, 1.f, 1.f};

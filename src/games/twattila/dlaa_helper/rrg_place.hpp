@@ -321,9 +321,9 @@ inline bool RrgCameraOf(const float* view_projection, float metres_per_unit, Rrg
   return x_scale > 0.f && y_scale > 0.f && finite(camera->view) && finite(camera->projection) && finite(camera->position);
 }
 
-// ReShade.ini RayRegenerationJitter: AMD's header and guide say "screen pixels" (ffx_denoiser.h jitterOffsets), its sample
-// sends the shift it adds to the projection, in clip units (denoiserrendermodule.cpp:1428). The sample's until AMD answers
-// (FidelityFX-SDK issue 224).
+// ReShade.ini RayRegenerationJitter: screen pixels, as AMD's header and guide say (ffx_denoiser.h jitterOffsets, denoising.md
+// 2.5.2) and as every public program that calls it sends them. 1: what AMD's sample sends, the shift it adds to the projection,
+// in clip units (denoiserrendermodule.cpp:1428; FidelityFX-SDK issue 224 asks which).
 enum class RrgJitter : uint32_t { NONE = 0, SAMPLE = 1, PIXELS = 2 };
 
 // `jitter`: the picture's whole move in render pixels, x right, y down. On a grid of `scale` render pixels a texel the traced

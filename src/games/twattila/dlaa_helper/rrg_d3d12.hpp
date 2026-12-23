@@ -781,7 +781,7 @@ struct RrgRequest {
   uint32_t scale = 1;                // render pixels a texel of the grid
   float first_range = 0.f;           // BOUNCE
   std::array<float, 2> jitter = {};  // render pixels, x right, y down: what the depth was drawn with and view_projection does not hold
-  RrgJitter jitter_mode = RrgJitter::SAMPLE;
+  RrgJitter jitter_mode = RrgJitter::PIXELS;
   // ReShade.ini RayRegenerationView=1: AMD gets a view that looks along -z (its projection, depth and depth change with it),
   // as its sample's does (gbufferps.hlsl: the depth change is (-Prev.w) - (-Cur.w)); 0: along +z, the game's own and the guide's
   // (denoising.md 5.2.1 "Assuming camera looks along the +Z axis": prev.w - cur.w). Expected, never
@@ -1432,7 +1432,7 @@ class RrgContext {
   uint32_t frame_index_ = 0;  // one more each dispatch (H frameIndex)
   std::array<float, 3> last_position_ = {};
   RrgCamera sent_camera_;  // the last dispatch's words, for the log: these three
-  RrgJitter jitter_mode_ = RrgJitter::SAMPLE;
+  RrgJitter jitter_mode_ = RrgJitter::PIXELS;
   std::array<float, 2> sent_jitter_ = {};
   uint32_t check_frames_ = 0;
   std::array<std::vector<RrgTile>, 2> last_tiles_;  // of the last check of one frame, of the last whole one
