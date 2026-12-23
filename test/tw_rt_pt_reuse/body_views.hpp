@@ -275,7 +275,7 @@ class BodyPlays {
     fresh.name = "no_history";
     fresh.no_history = true;
     bool ran = Tell(view, 36);
-    for (const Form& form : {Bodies(), joined, fresh}) ran = ran && Judged(view, form, {36}, "bar=BODY report=1", STARTS, CAUSE_FIRST + 128);
+    for (const Form& form : {Bodies(), joined, fresh}) ran = ran && Judged(view, form, {36}, "bar=BODY report=1", 2 * STARTS, CAUSE_FIRST + 128);
     return ran;
   }
 
