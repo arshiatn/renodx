@@ -1821,6 +1821,7 @@
 - [x] 12-23 15:4x: R-2411: all cures in (309af7172): against the hybrid -1.7 % light by day, -0.8 % at night, -2.6 % at a siege after Ray Reconstruction (two of NVIDIA's own reuse defaults take it); one more reader; R-2414: built for the first surfaces (75f186de4): 0.9998 to 1.0002 of the exact light with 17 to 9,582 torches, about 5.0 against 5.8 ms at 4K (shared card), +627 MB; lands after the real torch light; two readers next Owner: coord.
 - [x] 12-23 15:5x: R-2756: built with both readers' cures (e31de236a): a torch 10 to 20 cm off a wall gives 0.9987 of the exact light (0.505 before), far torches show in mirrors, Game's Look stays bit for bit; one more small round and a reader before it merges Owner: coord.
 - [x] 12-23 16:1x: R-2671: last review done: ready, one better test camera comes in with the merge Owner: coord.
+- [x] 12-23 16:1x: R-2759: AMD and Intel wiring checked 12-23: 71 inputs; what only a game start shows stays here Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
