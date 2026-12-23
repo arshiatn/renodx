@@ -273,11 +273,12 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sa
 #if defined(PT_LAB_IDENTITY)
 // The identity kernel asks a vertex's visibility again along the direction the path drew: the same start, mask and reach.
 static float3 pt_drawn_direction = 0.f;  // 0: the vertex's own
+static float3 pt_asked_direction = 0.f;  // the last vertex ray's
 static float3 pt_drawn_rays[16];         // the initial path's own directions, by the length of the vertex each went to
 #if defined(MUTANT_VERTEX_RAY_BACK)
-#define PT_VERTEX_DIRECTION(direction) (any(pt_drawn_direction != 0.f) ? pt_drawn_direction : -(direction))  // tests only: away from the vertex
+#define PT_VERTEX_DIRECTION(direction) (pt_asked_direction = any(pt_drawn_direction != 0.f) ? pt_drawn_direction : -(direction))  // tests only: away from the vertex
 #else
-#define PT_VERTEX_DIRECTION(direction) (any(pt_drawn_direction != 0.f) ? pt_drawn_direction : (direction))
+#define PT_VERTEX_DIRECTION(direction) (pt_asked_direction = any(pt_drawn_direction != 0.f) ? pt_drawn_direction : (direction))
 #endif
 #else
 #define PT_VERTEX_DIRECTION(direction) (direction)

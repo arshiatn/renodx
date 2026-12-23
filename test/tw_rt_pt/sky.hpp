@@ -345,15 +345,16 @@ class SkyTest {
     }
   }
 
-  // A target the visibility ray took is a FAIL only where the direction the path drew is blocked too (rt_pt_bridge_lab.hlsl).
-  // Every ray here was open when it was drawn. Turned back: all it takes are let go, so the ray asked again is the drawn one.
-  // Started inside the solid: they FAIL. The scene has no path joined at a point past its second vertex.
+  // A target the visibility ray took is let go only where that ray lies within the vertex's rounding of the one the path drew, and
+  // the drawn one is open (rt_pt_bridge_lab.hlsl). Every ray here was open when it was drawn. Each said blocked: all are let go, so
+  // no right ray is too far off. Turned back, or started inside the solid: they FAIL. The scene has no path joined at a point past
+  // its second vertex.
   void LostTargets() {
     Picture picture = Scene(UNEVEN);
     picture.more_defines.clear();
     if (!picture.Create()) return Check(false, "Sky, lost targets: the scene");
     const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
-    for (const std::string mutant : {"MUTANT_VERTEX_RAY_BACK", "MUTANT_VERTEX_START_UNDER"}) {
+    for (const std::string mutant : {"MUTANT_VERTEX_RAY_LOST", "MUTANT_VERTEX_RAY_BACK", "MUTANT_VERTEX_START_UNDER"}) {
       std::array<size_t, 4> paths = {};  // at the second vertex: the sky, a point; further on: the sky, a point
       std::array<size_t, 4> lost = {};
       std::array<size_t, 4> let_go = {};
@@ -371,13 +372,15 @@ class SkyTest {
           ++paths[kind];
           if ((bits & 32u) == 0) continue;
           ++lost[kind];
-          let_go[kind] += (path[1] == 0.f) ? 1 : 0;
+          let_go[kind] += (path[1] < 0.5f) ? 1 : 0;  // a lost one's own error is 1
         }
       }
       const std::string text = std::format("{}: at the second vertex the sky {} let go of {} lost of {}, a point {} of {} of {}; further on the sky {} of {} of {}, a point {} of {} of {}", mutant, let_go[0], lost[0], paths[0], let_go[1], lost[1], paths[1],
                                            let_go[2], lost[2], paths[2], let_go[3], lost[3], paths[3]);
-      if (mutant == "MUTANT_VERTEX_RAY_BACK") {
-        Check(lost[0] > 0 && lost[1] > 0 && lost[2] > 0 && let_go == lost, text);
+      if (mutant == "MUTANT_VERTEX_RAY_LOST") {
+        Check(lost[0] >= 10'000 && lost[1] >= 100 && lost[2] > 0 && let_go == lost, text);
+      } else if (mutant == "MUTANT_VERTEX_RAY_BACK") {
+        Check(lost[0] >= 10'000 && lost[1] >= 100 && lost[2] > 0 && let_go == std::array<size_t, 4>{}, text);
       } else {
         Check(lost[0] - let_go[0] >= 10'000 && lost[1] - let_go[1] >= 100, text);
       }
