@@ -1545,11 +1545,12 @@ int main(int argc, char** argv) {
     std::array<uint32_t, 3> uneven = {};
     CHECK(place_points(sphere, RECONSTRUCTED, &lit[0], &lit[1], &lit[2]));
     CHECK(place_points(sphere, 0, &centre[0], &centre[1], &centre[2]));
-    CHECK(place_points(with_mutant(sphere, BRIDGE,
-                                   "surface.origin + direction * (light_distance * cosine - sqrt(max(radius_squared - distance_squared * sine_squared, 0.f)));",
-                                   "light_sample.position + DiskPoint(axis, light_size, uv);"),
+    constexpr const wchar_t* LIGHT_POINT = L"rt_light_point.hlsli";
+    CHECK(place_points(with_mutant(sphere, LIGHT_POINT,
+                                   "return origin + direction * (center_distance * cosine - sqrt(max(radius_squared - distance_squared * sine_squared, 0.f)));",
+                                   "return center + DiskPoint(axis, radius, random);"),
                        RECONSTRUCTED, &disk[0], &disk[1], &disk[2]));
-    CHECK(place_points(with_mutant(sphere, BRIDGE, "lerp(least_cosine, 1.f, uv.y)", "lerp(least_cosine, 1.f, uv.y * uv.y)"), RECONSTRUCTED, &uneven[0], &uneven[1],
+    CHECK(place_points(with_mutant(sphere, LIGHT_POINT, "lerp(edge_cosine, 1.f, random.y)", "lerp(edge_cosine, 1.f, random.y * random.y)"), RECONSTRUCTED, &uneven[0], &uneven[1],
                        &uneven[2]));
     const bool part13 = lit == std::array<uint32_t, 3>{} && centre == std::array<uint32_t, 3>{} && disk[0] > 0 && uneven[1] > 0;
     std::printf("%s 13 the lights' spheres: %u points off their near side, %u of 4 distances uneven, %u pdfs wrong; without Ray Reconstruction %u off "

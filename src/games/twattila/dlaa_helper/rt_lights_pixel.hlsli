@@ -325,11 +325,11 @@
     traced = reached_slots & chosen;
     lit = ~(reached_slots & kept_dark);
   }
-  // Soft shadows under Ray Reconstruction: each ray to a point of the light's disk (light_size). Several rays a pixel
+  // Soft shadows under Ray Reconstruction: each ray to a point of the light's sphere (light_size). Several rays a pixel
   // (Rays a Pixel) each from its own spot of a planar pixel, the spots turned per pixel; the bit lit where the share
   // of rays that reached the light beats a threshold uniform in [0, 1) (P(lit) = the share), which RR, or off RR the
   // game's own TAA / DLSS, averages into the share. With one ray neither threshold nor turn decides anything (the bit is
-  // the ray's; its disk point is Random already). Steady: each ray to the light's centre, most of a pixel's rays decide.
+  // the ray's; its point is Random already). Steady: each ray to the light's centre, most of a pixel's rays decide.
   // X20 (off RR too: R-2379, ATN Q32): the threshold and the turn are white noise, new each frame, draws of the pixel's own
   // [NV: RTXDI-Library Include/Rtxdi/Utils/RandomSamplerState.hlsli:30-38] (src: DLSS-RR Integration Guide 3.5,
   // p17-18: "DLSS RR assumes independent samples", "Do use high quality hash functions and white noise", avoid "screen

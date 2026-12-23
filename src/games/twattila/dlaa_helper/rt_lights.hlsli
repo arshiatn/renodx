@@ -17,6 +17,8 @@ RWTexture2D<uint> light_mask : register(u22);
 RWTexture2D<uint> light_history[2] : register(u32);  // the bits kept over frames
 #endif
 
+#include "./rt_light_point.hlsli"
+
 static const uint LIGHT_RAYS_ALWAYS = 4u;  // the list's first, traced every frame
 static const uint LIGHT_RAYS_TURNS = 4u;   // and the others' a frame
 static const uint LIGHT_IMPORTANCE_RAYS = 2u;
@@ -40,14 +42,17 @@ float PickWeight(uint light, float3 origin, float3 normal, bool planar) {
 }
 
 // Whether a ray from `from` reaches local light `light` (it ends at VisibilityReach); `soft`: to a point of
-// its disk (light_size), picked by `pixel` and `index` (rt_scene.hlsli DIM_LIGHT_DISK's). Kind A (D-3 O-2, R-710):
-// OCCLUDED_KIND_A.
+// its sphere (light_size; LightPoint, as the DI passes), picked by `pixel` and `index` (rt_scene.hlsli DIM_LIGHT_DISK's). Kind A
+// (D-3 O-2, R-710): OCCLUDED_KIND_A.
 bool LightRayReaches(uint light, float3 from, bool soft, uint2 pixel, uint index) {
-  float3 to_light = lights[light].xyz - from;
+  float3 light_point = lights[light].xyz;
   if (soft) {
-    to_light += DiskPoint(normalize(to_light), light_size,
-                          float2(Random(uint4(pixel, frame, DIM_LIGHT_DISK + index)), Random(uint4(pixel, frame, DIM_LIGHT_DISK + index + 1u))));
+    float chance;
+    light_point = LightPoint(from, light_point, light_size,
+                             float2(Random(uint4(pixel, frame, DIM_LIGHT_DISK + index)), Random(uint4(pixel, frame, DIM_LIGHT_DISK + index + 1u))),
+                             LightReal(light), chance);
   }
+  const float3 to_light = light_point - from;
   const float light_distance = length(to_light);
   return !OCCLUDED_KIND_A(from, to_light / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
 }

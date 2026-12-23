@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Where a ray toward a torch aims: a point of the sphere the torch is, never its centre. The one place that picks it (the
-// picker's rays now; rt_lights, rt_path and the DI passes can take it over). After rt_scene.hlsli.
+// Where a ray toward a torch aims: a point of the sphere the torch is, never its centre. The one place that picks it.
+// After rt_scene.hlsli.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_LIGHT_POINT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_LIGHT_POINT_HLSLI_
 

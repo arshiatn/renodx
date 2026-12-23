@@ -6,8 +6,8 @@
 // Path-Traced Torch Light's passes (PT DI step 4c, the PATH_DI builds: rt_di_initial / rt_di_temporal / rt_di_spatial /
 // rt_di_shade): the light surface, the pass constants and the game's light, included after rt_scene.hlsli,
 // rt_camera.hlsli and rt_light_tiles.hlsli and before rt_rtxdi_bridge.hlsli (whose PATH_DI bodies call these).
-// A DI pixel (rt_lights' LIGHTS_DI build): a surface whose tile lists more than LIGHT_RAYS_ALWAYS lights it reaches;
-// its mask word 0 (each listed light dark in the game's shaders), its light history's word DI_PIXEL_WORD. The passes
+// A DI pixel (rt_lights' LIGHTS_DI build): a surface whose tile lists more than LIGHT_RAYS_ALWAYS lights it reaches, with
+// Torch and Fire Lights "All" every surface (its picks from the whole list then, not from a tile's); its mask word 0 (each listed light dark in the game's shaders), its light history's word DI_PIXEL_WORD. The passes
 // light it with RTXDI's pick of its tile's listed lights (the integrand: each listed light's game light times its
 // visibility; an unlisted light keeps the game's unshadowed light, so it is no candidate: its target 0).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_
@@ -23,7 +23,7 @@ RWTexture2D<uint> light_history[2] : register(u32);
 RWTexture2D<uint4> light_surface : register(u78);
 RWTexture2D<uint4> light_surface_previous : register(u79);
 
-// The DI passes' constants (b2, rt_d3d12.hpp DiConstants).
+// The DI passes' constants (b2, rt_d3d12.hpp).
 cbuffer DiPass : register(b2) {
   uint di_block_row_pitch;  // RTXDI_ReservoirBufferParameters (RTXDI's CalculateReservoirBufferParameters)
   uint di_array_pitch;

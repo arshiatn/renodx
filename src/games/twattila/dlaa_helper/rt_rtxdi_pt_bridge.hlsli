@@ -88,7 +88,7 @@ static uint pt_chosen_body;
 static bool pt_way_back;
 #endif
 
-// b4's point lights (RT_ALL_LIGHTS): indices 0-127; the sun's index just past them.
+// The torches' indices are the whole list's, 0 to LISTED_ROOM - 1; the sun's just past them.
 static const uint PT_POINT_LIGHTS = LISTED_ROOM;  // the whole list's torches (rt_scene.hlsli lights_all); rt_light_list.hpp SUN_LIGHT
 static const uint PT_SUN_LIGHT = PT_POINT_LIGHTS;
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/PolymorphicLight.hlsli:21 (DISTANT_LIGHT_DISTANCE 1e7): where a
