@@ -10,8 +10,8 @@ param([string]$Base = 'atn-mods', [string]$Png = '', [string]$Lock = '', [switch
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_gtvbao_variants'
-# Test programs only in the maintainer's excluded folder.
-$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_gtvbao_variants' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_gtvbao_variants') (Split-Path -Leaf $repairRoot) }
 $mode = @(if ($Direction) { '--direction' })
 if ($Png -eq '') { $Png = Join-Path $testBuild 'png' }
 $baseCopies = Join-Path $testBuild 'base'

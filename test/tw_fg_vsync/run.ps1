@@ -2,7 +2,7 @@
 # showed the frame with it. Then the same on a header with a planted fault, which must fail; and that OnReshadePresent
 # clears the word before its first way out and sets it from the helper's own report. CPU only (no GPU, no lock).
 # -Out: the build folder.
-param([string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_fg_vsync'))
+param([string]$Out = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_fg_vsync') (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))))
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath

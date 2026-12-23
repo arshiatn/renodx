@@ -6,7 +6,7 @@
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-# -Out: the test program's folder (default: testbin\tw_nrd_front).
+# -Out: the test program's folder (default: testbin\tw_nrd_front\<worktree>).
 # -NoMutants: the shader as it is only. -From <n>: the mutants from the n-th on (0 first), to go on after a run that was ended. -Only <row>:
 # one row's mutants.
 # -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
@@ -18,8 +18,8 @@ if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_8f54396\Shaders' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-# Test programs only in the maintainer's excluded folder.
-$testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_front' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+$testBuild = if ($Out -ne '') { $Out } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_front') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 if (-not $NoCompile) {

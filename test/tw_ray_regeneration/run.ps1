@@ -11,7 +11,7 @@ $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
 if ($Fsr -eq '') { $Fsr = Join-Path $root 'build\downloads\fsr\extracted\FidelityFX-SDK-2.4.0\Kits\FidelityFX' }
-if ($Out -eq '') { $Out = Join-Path $tools 'testbin\tw_ray_regeneration' }
+if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_ray_regeneration') (Split-Path -Leaf $root) }
 New-Item -ItemType Directory -Force -Path $Out, (Join-Path $Out 'without_dispatch') | Out-Null
 $helper = Join-Path $root 'src\games\twattila\dlaa_helper'
 

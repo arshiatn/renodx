@@ -10,7 +10,7 @@
 # Ray-Traced Shadows Only off; 4 last frame's shadow bound; 5 the other form's rules; 6 a unit's reader on the whole light;
 # 7 no rule handed over; 8 the seas bound without the whole light.
 # -Step build: the compile alone (under the build queue); -Step run: the test alone, compiled before; all (the default): both.
-param([string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_shadow_reader_gate'),
+param([string]$Out = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_shadow_reader_gate') (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))),
       [string]$Embed = '', [ValidateRange(0, 8)][int]$Fault = 0, [ValidateSet('all', 'build', 'run')][string]$Step = 'all',
       [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
       [string]$Packs = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs'))

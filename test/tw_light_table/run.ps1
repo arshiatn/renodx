@@ -8,7 +8,7 @@ param([Parameter(Mandatory = $true)][string]$Before, [string]$Out = '', [string]
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
-if ($Out -eq '') { $Out = Join-Path $tools 'testbin\tw_light_table' }
+if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_light_table') (Split-Path -Leaf $repairRoot) }
 if ($Log -eq '') { $Log = Join-Path $tools 'testbin\attila64_1124\ab_runs\20261218_033125_AB\1_B64P-lb18eidn1\renodx_light_records_1.bin' }
 $twattila = Join-Path $repairRoot 'src\games\twattila'
 New-Item -ItemType Directory -Force -Path $Out | Out-Null

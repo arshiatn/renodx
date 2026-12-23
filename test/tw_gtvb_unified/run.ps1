@@ -9,8 +9,9 @@ param([string]$Base = 'atn-mods', [string]$Lock = '', [switch]$NoLock, [string]$
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_gtvb_unified'
-# Test programs only in the maintainer's excluded folder.
+# Test programs only in the maintainer's excluded folder, one a worktree.
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_gtvb_unified'
+$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 $baseCopies = Join-Path $testBuild 'base'
 New-Item -ItemType Directory -Force -Path $baseCopies | Out-Null
 $deadline = if ($NotAfter) { [datetime]::ParseExact($NotAfter, 'HH:mm', $null) } else { [datetime]::MaxValue }

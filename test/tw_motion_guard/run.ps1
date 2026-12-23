@@ -21,7 +21,7 @@
 # its own includes reach ($GateBase's text for the scope's changed files, this tree's for the rest): a file whose include
 # moved elsewhere (lane S03's hdr_to_screen.hlsli, 12-20) is followed where the base has it, and a shader that reaches a
 # changed file in either tree is a unit.
-# The exe in tools\tw\testbin\tw_motion_guard (the maintainer's excluded folder) or -OutDir, run under tw_run_on_card.ps1's
+# The exe in tools\tw\testbin\tw_motion_guard\<worktree> (the maintainer's excluded folder) or -OutDir, run under tw_run_on_card.ps1's
 # shared ticket (-NoLock: the caller holds it). The dxbc byte gate reads every .cso of
 # the Total War dumps (bin\cmd_Decompiler-1.3.16\dump_shader_*_pack). 2.1 GB of RAM at its peak, all
 # processes (12-22): the run stops below 3.5 GB free RAM. The past hosts' row (ruling V31) and its control print
@@ -52,7 +52,7 @@ $NoBaseShaders = @('src\games\twattila\ao_resolve.ps_5_0.hlsl', 'src\games\twatt
 # What the motion lane changes since $GateBase: its motion files, its unit capture shaders and the three readers.
 $GateFiles = '^src/games/twattila/(motion[^/]*|rt_capture_unit[^/]*|aa_dlaa_prepare\.cs_5_0|aa_dlaa_finish\.cs_5_0|aa_taa_resolve\.cs_5_0)\.hlsli?$'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-$testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_guard' }
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_guard') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $repairRoot
 $baseRoot = Join-Path $testBuild 'base_src'

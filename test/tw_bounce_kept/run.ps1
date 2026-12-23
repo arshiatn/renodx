@@ -11,7 +11,7 @@
 # for P3 alone) run only when -Only names them, and each must fail the run.
 # Needs a twattila build's include folder (rt_scene.hpp's embedded shaders): -Include, by default build\twattila.include
 # (the x64 build's; the x86 test takes the same byte arrays); and for tests_ryse.exe (amd64 only) Ryse's, -RyseInclude,
-# by default build\rysesonofrome.include. Test programs only in the maintainer's excluded folder.
+# by default build\rysesonofrome.include. Test programs only in the maintainer's excluded folder, one a worktree.
 # -DebugLayer: the D3D11 debug layer (its corruptions, errors and warnings fail the run). Every run fails on a display
 # driver event in the System log (nvlddmkm, Display 4101) while its test program ran, which the program cannot see.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [string]$RyseInclude = '',
@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($RyseInclude -eq '') { $RyseInclude = Join-Path $repairRoot 'build\rysesonofrome.include' }
-if ($OutDir -eq '') { $OutDir = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bounce_kept_$Architecture" }
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bounce_kept_$Architecture") (Split-Path -Leaf $repairRoot) }
 $testRoot = Join-Path $repairRoot 'test\tw_bounce_kept'
 $external = Join-Path $repairRoot 'external'
 $ryse = ($Architecture -eq 'amd64')

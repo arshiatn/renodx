@@ -5,7 +5,7 @@
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-# -Out: the build and log folder (default: testbin\tw_point_light).
+# -Out: the build and log folder (default: testbin\tw_point_light\<worktree>).
 # -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run. -Parts: the light in two parts alone (~2 minutes).
 param([string]$Bin = '', [string]$Cso = '', [string]$Lock = '', [switch]$NoLock, [string]$Out = '', [switch]$CompileOnly, [switch]$NoCompile, [switch]$Parts)
 $ErrorActionPreference = 'Stop'
@@ -17,8 +17,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $Bin 'dxcompiler.dll'))) { throw "no
 if (-not (Test-Path -LiteralPath (Join-Path $Cso '0x6426B042.ps_4_0.cso'))) { throw "no point-light DXBC in $Cso (pass -Cso)" }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-# Test programs only in the maintainer's excluded folder.
-$testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_point_light' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+$testBuild = if ($Out -ne '') { $Out } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_point_light') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 if (-not $NoCompile) {

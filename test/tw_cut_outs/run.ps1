@@ -10,8 +10,8 @@ $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $name = if ($Game -eq 'troy') { 'twtroy' } else { 'twpharaohdynasties' }
 if ($Include -eq '') { $Include = Join-Path $root "build\$name.include" }
 if ($GameShaders -eq '') { $GameShaders = "D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_${name}_pack\cso" }
-# Test programs only in the maintainer's excluded folder.
-$build = if ($OutDir -ne '') { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_cut_outs' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+$build = if ($OutDir -ne '') { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_cut_outs') (Split-Path -Leaf $root) }
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 if (-not $RunOnly) {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath

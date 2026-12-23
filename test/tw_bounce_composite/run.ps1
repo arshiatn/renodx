@@ -13,8 +13,8 @@ $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 $external = Join-Path $repairRoot 'external'
-# Test programs only in the maintainer's excluded folder.
-if ($OutDir -eq '') { $OutDir = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bounce_composite' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bounce_composite') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 # Name, the bar that must fail, file, the text (once in it), its replacement; of a shader file: the composite's build it changes.

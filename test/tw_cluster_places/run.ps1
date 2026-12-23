@@ -7,7 +7,7 @@ param([string]$Log = '', [switch]$Spoil, [string]$Out = '')
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_cluster_places'
-if ($Out -eq '') { $Out = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_cluster_places' }
+if ($Out -eq '') { $Out = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_cluster_places') (Split-Path -Leaf $repoRoot) }
 if ($Log -ne '') { $Log = (Resolve-Path -LiteralPath $Log).Path }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath

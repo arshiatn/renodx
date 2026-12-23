@@ -5,7 +5,7 @@
 # trace, read from git, d_r1959_vbgi_1217 sec. 6.3 C0), so the gate does not move when the shipped trace changes.
 # -SkipBuild: run the built exe again; -BuildOnly: build, no run. -TestArgs: passed on (--frames N, --blocks letters,
 # --scene N, --first: a smoke run); gate.py joins the logs of a gate run in parts (--blocks A --scene 0, ...).
-# -TestBuild: the folder of the exe and the snapshot (default testbin\tw_bounce_reference). The run waits between draws
+# -TestBuild: the folder of the exe and the snapshot (default testbin\tw_bounce_reference\<worktree>). The run waits between draws
 # while tools\tw\quiet_run.lock exists (RENODX_TW_QUIET_LOCK).
 param(
   [string]$TraceCommit = '91dc83c19',
@@ -20,8 +20,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_bounce_reference'
-# Test programs only in the maintainer's excluded folder.
-if ($TestBuild -eq '') { $TestBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bounce_reference' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+if ($TestBuild -eq '') { $TestBuild = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bounce_reference') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $TestBuild | Out-Null
 if ($Log -eq '') { $Log = Join-Path $TestBuild 'last_run.txt' }
 

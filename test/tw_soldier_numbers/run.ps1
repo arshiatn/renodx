@@ -10,7 +10,7 @@ param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Shader
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
-if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_soldier_numbers' }
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_soldier_numbers') (Split-Path -Leaf $repoRoot) }
 if ($Shaders -eq '') { $Shaders = ('shaders.bin', 'shaders_tdd.bin' | ForEach-Object { Join-Path $tools "testbin\tw_soldier_numbers\$_" }) -join ',' }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'soldier_numbers.exe'

@@ -14,7 +14,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-if ($Build -eq '') { $Build = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_battle_start' }
+if ($Build -eq '') { $Build = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_battle_start') (Split-Path -Leaf $root) }
 New-Item -ItemType Directory -Force -Path $Build | Out-Null
 $exe = Join-Path $Build 'battle_start.exe'
 if (-not $RunOnly) {

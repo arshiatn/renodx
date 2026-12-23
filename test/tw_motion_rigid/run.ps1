@@ -1,6 +1,6 @@
 # Rigid objects' motion by place and the word "known / not known" (tests.cpp: the bars), through object_motion.hpp and this
 # tree's shader files, 3840 x 2160. Needs the game's shader dump (bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso,
-# not in the repository; $Rope: 0xDF98CBDF.ps_5_0's .cso and decompiled .hlsl, a shader the dump has not). The exes in tools\tw\testbin\tw_motion_rigid (the maintainer's excluded folder): this tree's
+# not in the repository; $Rope: 0xDF98CBDF.ps_5_0's .cso and decompiled .hlsl, a shader the dump has not). The exes in tools\tw\testbin\tw_motion_rigid\<worktree> (the maintainer's excluded folder): this tree's
 # header, and a copy of it (or of the control's File) for each of $Controls with that one line changed, which runs its one part as a CONTROL.
 # The GPU run holds a shared ticket of tools/tw's GPU lock (-Cost an exclusive one: timed draws, ruling V37); -NoLock:
 # the caller holds the lock already. -Parts: only these (tests.cpp main, "word,old").
@@ -15,6 +15,7 @@ param([switch]$NoLock, [switch]$Cost, [string]$SeaTake = '', [string]$SeaMotion 
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_rigid'
+$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 if ($OutDir) { $testBuild = $OutDir }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $Rope = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\rope_net_shader'

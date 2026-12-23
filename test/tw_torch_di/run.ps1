@@ -8,7 +8,7 @@
 # The shaders are built as the add-on's CMake builds them (fxc /O3 /Qstrip_reflect, /Gec below shader model 5.1, the
 # __SHADER_TARGET defines) and embedded as its embed_file does. The mutants: torch_di.hpp and the shaders with one line
 # edited each (found exactly once, else the run stops), the C++ ones renamed into their own namespace so one program
-# holds them all (design d_s8_1205.md [K-S12]: one run per test). Builds and logs into tools\tw\testbin\tw_torch_di.
+# holds them all (design d_s8_1205.md [K-S12]: one run per test). Builds and logs into tools\tw\testbin\tw_torch_di\<worktree>.
 param([string]$Bin = '', [string]$External = '', [string]$Lock = '', [switch]$NoLock, [switch]$BuildOnly, [string]$Frame = '',
       [int]$Time = 0)
 $ErrorActionPreference = 'Stop'
@@ -25,8 +25,9 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 $fxc = Join-Path $Bin 'fxc.exe'
 if (-not (Test-Path -LiteralPath $fxc)) { $fxc = (Get-Command fxc.exe).Source }
-# Test programs only in the maintainer's excluded folder.
+# Test programs only in the maintainer's excluded folder, one a worktree.
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_torch_di'
+$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 $embed = Join-Path $testBuild 'embed'
 $mutants = Join-Path $testBuild 'mutants'
 New-Item -ItemType Directory -Force -Path $embed, $mutants | Out-Null

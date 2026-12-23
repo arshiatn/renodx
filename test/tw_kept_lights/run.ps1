@@ -6,7 +6,7 @@ param([string]$Out = '', [string]$Log = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
-if ($Out -eq '') { $Out = Join-Path $tools 'testbin\tw_kept_lights' }
+if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_kept_lights') (Split-Path -Leaf $repairRoot) }
 if ($Log -eq '') { $Log = Join-Path $tools 'testbin\attila64_1124\ab_runs\20261218_033553_AB\1_B64P-lb18eidctb' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation

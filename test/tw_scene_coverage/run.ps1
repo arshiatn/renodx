@@ -10,8 +10,8 @@ param([string]$Include = '', [string]$DumpFolder = '', [string]$Table = '', [str
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $root 'build\talesofarise.include' }
-# Test programs only in the maintainer's excluded folder.
-$build = if ($OutDir -ne '') { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_scene_coverage' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+$build = if ($OutDir -ne '') { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_scene_coverage') (Split-Path -Leaf $root) }
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 if (-not $RunOnly) {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath

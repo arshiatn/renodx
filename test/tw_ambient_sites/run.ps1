@@ -5,7 +5,7 @@
 # Reflect / Patch (as view_share_patch) are copied into the build folder's ambient_patch.h (the add-on's headers need
 # ReShade's), -Base's addon.cpp of each game into base\<game>_addon.cpp.
 # -Base: the commit before the fix (1e4fcebfe, atn-mods 12-18 with E-ID0). -OutDir: where the exe is built and run (an antivirus-
-# excluded folder; default tools\tw\testbin\tw_ambient_sites). -BytesOnly: part 1 alone. -Part pa / shadowless: part 1
+# excluded folder; default tools\tw\testbin\tw_ambient_sites\<worktree>). -BytesOnly: part 1 alone. -Part pa / shadowless: part 1
 # with part 2 (PA / PA2) or part 3 (R-2042 G2) alone; bounce: part 4 (R-2385 W6: this tree's code with
 # RENODX_TW_TRACED_GI_FORM too, as ambient_patch_traced_gi) after part 1. AMBIENT_SITES_HASH (tests.cpp): those rows' part 2 draws.
 # -G2Base: part 1 alone against R-2019's merged code (-Base b937f713e unless given): only G2's rows may differ.
@@ -20,7 +20,7 @@ if ($G2Base) {
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_ambient_sites'
-$testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ambient_sites' }
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ambient_sites') (Split-Path -Leaf $repairRoot) }
 $baseFolder = Join-Path $testBuild 'base'
 if ($Step -ne 'run') {
   New-Item -ItemType Directory -Force -Path $baseFolder | Out-Null

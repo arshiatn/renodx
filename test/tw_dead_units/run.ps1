@@ -5,7 +5,7 @@ param([string]$Warhammer = 'C:\Program Files\Epic Games\TWWarhammer\Warhammer.ex
       [string]$Warhammer2 = 'C:\Program Files (x86)\Steam\steamapps\common\Total War WARHAMMER II\Warhammer2.exe', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-$testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_dead_units' }
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_dead_units') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"
 $vsRoot = & vswhere.exe -products '*' -latest -property installationPath

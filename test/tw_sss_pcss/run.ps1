@@ -6,7 +6,7 @@
 # the planted faults (sss_soft.hlsli with one line changed each: tests.cpp FAULTS), the two passes' csos with the build's fxc flags, R1's probe (basis.cs_5_0.hlsl, entry basis) on this tree's
 # sss_soft_pcss and on $ControlBase's five files (its CONTROL), the reach probe (sss_soft_reach.cs_5_0.hlsl: compiled
 # here as a check; tw_d3d11_replay's run.ps1 builds its own) and the test exe (clang-cl, amd64) in
-# tools\tw\testbin\tw_sss_pcss (the maintainer's excluded folder) or -OutDir. -Step run (outside the build lock; under a
+# tools\tw\testbin\tw_sss_pcss\<worktree> (the maintainer's excluded folder) or -OutDir. -Step run (outside the build lock; under a
 # shared ticket of tools\tw's GPU lock, -NoLock: the caller holds it): the exe, its log run.log there. -Step all: both. -DryRun: the build step, then the plan,
 # no run.
 # -Step time (the quiet window's job, after -Step build; no agent beside it): both passes' GPU time on the hardware GPU at
@@ -19,7 +19,7 @@ $GateFiles = '^src/games/twattila/sss_(soft|view|sun|setup|upsample)[^/]*\.hlsli
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-$testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_sss_pcss' }
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_sss_pcss') (Split-Path -Leaf $repairRoot) }
 $header = Join-Path $repairRoot 'src\games\twattila\sss_soft.hlsli'
 $fxc = Join-Path $repairRoot 'bin\fxc.exe'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null

@@ -2,7 +2,7 @@
 # pass; then each of $mutants, one changed copy of the header a row, must fail in that row. No NRD.lib (stubs), no pass
 # runs, but the device is the graphics card's: a shared ticket of tools/tw's GPU lock around the runs (-NoLock: the caller
 # holds it). amd64.
-# -Out: the test programs' folder (default: testbin\tw_nrd_settings).
+# -Out: the test programs' folder (default: testbin\tw_nrd_settings\<worktree>).
 # -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the runs.
 # -Nrd: NRD's Include folder. -Sample: a clone of NVIDIA-RTX/NRD-Sample holding $sampleCommit and $sandboxCommit: the lines the test's
 # numbers come from are looked up in it ('' or no such folder: said, not checked).
@@ -194,8 +194,8 @@ $mutants = @(
 
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-# Test programs only in the maintainer's excluded folder.
-$testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_settings' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+$testBuild = if ($Out -ne '') { $Out } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_settings') (Split-Path -Leaf $root) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 # The recorder's Saved / Restore too (build.ps1 writes this file for the builds that hold them).
