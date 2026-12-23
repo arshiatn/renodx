@@ -162,6 +162,18 @@
   The Dawnless Days too.
 - Fixed: with **Anti-Aliasing** off, a small 3D view (a portrait) could take the main picture's ambient occlusion.
 
+## Dev, frame generation details (2026-12-23; 64-bit helper; built only, not installed, not run in game)
+
+- Fixed: **Frame Rate Limit** works with **NVIDIA Reflex** off too. It did nothing then, and its row was greyed. A limit you
+  saved earlier works again.
+- Changed: with Intel XeSS Frame Generation, **HUD Recomposition** has a setting of its own, off as Intel ships it: XeSS
+  moves the interface with the picture, so markers move as smoothly as the rest. Your choice for DLSS stays as it is.
+- Fixed: after a pause or an HDR / SDR change, DLSS Frame Generation could blend its first picture with an old one.
+- Fixed: XeSS Frame Generation ignored it when a setting was refused. It asks again or starts anew now, and the status line says
+  why; if that fails too, the game goes on without it.
+- Changed: warnings of NVIDIA's frame generation are in renodx-tw-dlaa64.log too.
+- Frame generation works with V-Sync; the tooltips no longer ask to turn it off.
+
 ## Dev, V-Sync with frame generation (2026-12-23; 64-bit helper; built only, not installed, not run in game)
 
 - Fixed: with the game's V-Sync on, AMD FSR and Intel XeSS Frame Generation still showed their frames without it (tearing).

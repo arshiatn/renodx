@@ -204,6 +204,16 @@ class FrameGeneration12 {
       preferences.pathsToPlugins = paths.data();
       preferences.numPathsToPlugins = static_cast<uint32_t>(paths.size());
       preferences.pathToLogsAndData = paths[0];
+      // Its warnings and errors into the helper's log too [NV: ProgrammingGuideDLSS_G.md :96 "highly recommended"], from its
+      // logging thread; all of its lines stay in its own file.
+      preferences.logMessageCallback = [](sl::LogType type, const char* message) {
+        if (type == sl::LogType::eInfo) return;
+        std::string line = message;
+        if (line.ends_with('\n')) {
+          line.pop_back();
+        }
+        reshade::log::message((type == sl::LogType::eError ? reshade::log::level::error : reshade::log::level::warning), line.c_str());
+      };
       // eAllowOTA and eLoadDownloadedPlugins are Streamline's default [NV: sl_core_types.h:580; ProgrammingGuide.md 2.2.5
       // :415-433].
       preferences.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking
@@ -582,10 +592,10 @@ class FrameGeneration12 {
       sl::Resource hudless = {sl::ResourceType::eTex2d, hudless_.Get(), D3D12_RESOURCE_STATE_COMMON};
       sl::Resource ui_layer = {sl::ResourceType::eTex2d, ui_.Get(), D3D12_RESOURCE_STATE_COMMON};
       const sl::Extent render = {.top = 0, .left = 0, .width = shared->width, .height = shared->height};
-      // [OURS: eOnlyValidNow, which SL allows for inputs that are not valid any more at the Present (it copies them in this
-      // list): the copy queue signals the add-on's next value before the Present, the add-on then writes the next frame's
-      // depth, motion and HUD-less image, and the next present's UI pass writes ui_ on another queue than the presents'.]
-      // [NV: ProgrammingGuideDLSS_G.md 5.2 :276-279]
+      // eOnlyValidNow, for inputs that are not valid any more at the Present (Streamline copies them in this list) [NV:
+      // ProgrammingGuideDLSS_G.md 5.2 :276-279]: the copy queue signals the add-on's next value before the Present, the add-on
+      // then writes the next frame's depth, motion and HUD-less image, and the next present's UI pass writes ui_ on another
+      // queue than the presents'.
       const std::array<sl::ResourceTag, 4> tags = {
           sl::ResourceTag(&depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eOnlyValidNow, &render),
           sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eOnlyValidNow, &render),
