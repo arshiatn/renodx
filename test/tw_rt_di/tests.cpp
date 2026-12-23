@@ -99,7 +99,8 @@
 // 27. The sun in the memory (R-2545, DI_SUN): the shipped passes with NVIDIA's set for it over the floor beside 0, 3 and 29
 //    torches, under a solid plate's soft shadow and cut-out cards (rays that pass them: the solid ones); every 16th pixel's
 //    light over 512 frames against 1,024 points of the disk and a ray to every torch: within 0.5 % in the open sun, 1 % in the
-//    soft edges, between the cards and in the shadow, three standard errors included; a frame's noise in the open at most 0.02;
+//    soft edges, between the cards and in the shadow, three standard errors included; a frame's noise in the open at most 0.02
+//    without torches (beside them it is the pick among the torches');
 //    K and V as rt_di_shade.hlsl promises them, beside a torch, on a surface without a memory and in the sky. Mutants, each off
 //    in a mean or over 1.2 times the noise (0.02): K kept where a torch was; blocked light thrown out of the memory; Medium's
 //    neighbours without a ray; the last sun not found; the first pick's ray exact; the last frame's ray exact; the sun's
@@ -2562,6 +2563,8 @@ int main(int argc, char** argv) {
     constexpr uint32_t PLAIN_ROWS = 2040;  // from here surfaces without a light model
     constexpr float CONE = 0.02f;
     constexpr float PLATE_END = 1.2f;  // of its shadow's soft edge, metres
+    // The camera of `positions`, 6 m up and looking down, its near plane 0.5 m: the sun's rays leave a surface by its pixel's size.
+    constexpr std::array<Float4, 4> LOOKING_DOWN = {{{3.75f, 0.f, 0.f, -6.f}, {0.f, 0.f, -20.f / 3.f, 6.f}, {0.f, -1.f, 0.f, 5.5f}, {0.f, -1.f, 0.f, 6.f}}};
     std::vector<std::array<float, 3>> solid = triangles;
     std::vector<std::array<float, 3>> cards;
     const auto add_quad = [](std::vector<std::array<float, 3>>* to, float x0, float z0, float x1, float z1) {
@@ -2669,6 +2672,8 @@ int main(int argc, char** argv) {
           set_bytes(&step, "Lights", "di_settings", &settings, sizeof(settings));
           set_bytes(&step, "Settings", "sun_cone", &CONE, sizeof(CONE));
           set_uint(&step, "Paths", "path_flags", (frame % 2 == 0) ? PARITY : 0u);
+          set_bytes(&step, "Paths", "view_projection", LOOKING_DOWN.data(), sizeof(LOOKING_DOWN));
+          set_bytes(&step, "Paths", "previous_view_projection", LOOKING_DOWN.data(), sizeof(LOOKING_DOWN));
         }
         for (size_t step = 0; ran && step < steps.size(); ++step) {
           if (step + 1 < steps.size()) {
@@ -2751,7 +2756,7 @@ int main(int argc, char** argv) {
     for (const uint32_t torches : {0u, 3u, 29u}) {
       Found& now = right[torches];
       CHECK(measure(torches, shipped, set_for(torches), &now));
-      bool passed = now.unpromised == 0 && std::abs(now.plain - 1.0) <= 0.01 && now.noise[OPEN] <= 0.02;
+      bool passed = now.unpromised == 0 && std::abs(now.plain - 1.0) <= 0.01 && (torches != 0 || now.noise[OPEN] <= 0.02);
       for (size_t kind = 0; kind < CLASSES; ++kind) passed = passed && now.pixels[kind] >= 300 && !off(torches, now, kind);
       part27 = part27 && passed;
       std::printf("%s 27 the sun beside %u torches%s\n", passed ? "PASS" : "FAIL", torches, say(now).c_str());
