@@ -71,6 +71,8 @@ constexpr auto OnLightDraw = []<typename Context>(Context& command) -> renodx::u
         }();
         const auto& bridge = dlaa_bridge::bridge;
         const auto render_size = rt_scene::TW_HOST.render_size();
+        // The copy, the clears, the pack and the composite always run: the frame's torches are dark already (as RecordSurface below).
+        const PredicateOff predicate_off(native);
         return torch_di::OnLightDraw(
             &internal::state, native,
             {.shader_hash = command.matched_shader_hash, .frame = frame, .main_view = frame_history::MainViewport(native),
