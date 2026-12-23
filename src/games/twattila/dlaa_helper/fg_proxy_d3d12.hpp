@@ -164,6 +164,7 @@ class ProxyFrameGeneration12 {
   bool Open(const dlaa_bridge::Shared& shared, uint32_t version) {
     Close();
     if (!device_) return false;
+    version_ = version;
     const auto open = [&](uint64_t handle, REFIID id, void** object) {
       return SUCCEEDED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(handle), id, object));
     };
@@ -537,7 +538,13 @@ class ProxyFrameGeneration12 {
     }
     if (backend_ == dlaa_bridge::FG_BACKEND_XESS) xefg_.present_id(xefg_context_, frame);
 #endif
-    const HRESULT presented = TEST_PRESENT_FAILS ? E_FAIL : chain_->Present(0, tearing_ != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    // The game's V-Sync, an interval of 1 at most [Intel: XeLL developer guide :107-108, :127; AMD: FidelityFX 2.4.0
+    // FrameInterpolationSwapchainDX12.cpp:691-716 presents with the interval it is given].
+    const UINT interval = (version_ >= 36 ? std::min(shared->fg_sync_interval, 1u) : 0u);
+    const HRESULT presented =
+        (TEST_PRESENT_FAILS ? E_FAIL
+                            : chain_->Present(interval, (interval == 0 && tearing_ != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0)));
+    synced_ = SUCCEEDED(presented) && interval != 0;
     if (SUCCEEDED(presented)) {
       failed_presents_ = 0;
       window_.Show();
@@ -597,7 +604,8 @@ class ProxyFrameGeneration12 {
   [[nodiscard]] const std::string& Status() const { return status_; }
   // Its chain still being made on its own thread: FreeResources and the destructor would wait for it.
   [[nodiscard]] bool Making() const { return making_.load(); }
-  // Shared::fg_presented: the frames it last presented per rendered frame, the most it presents here (FSR: one generated frame).
+  // Shared::fg_presented: the frames it last presented per rendered frame, the most it presents here (FSR: one generated
+  // frame), V-Sync.
   [[nodiscard]] uint32_t Presented() const {
     uint32_t most = 2u;
     // Without XeSS's SDK an XeSS object never starts (Initialize fails): its most stays 2, as with the SDK before a chain
@@ -607,7 +615,7 @@ class ProxyFrameGeneration12 {
       most = std::min(xefg_most_ + 1u, 255u);
     }
 #endif
-    return presented_ | (most << 8);
+    return presented_ | (most << 8) | (synced_ ? 1u << 16 : 0u);
   }
   // It gave up on this device or driver (its chain could not be made, ...).
   [[nodiscard]] bool Failed() const { return failed_; }
@@ -795,6 +803,8 @@ class ProxyFrameGeneration12 {
   std::string started_;  // how long its start took, for the status line
   uint64_t presents_ = 0;
   uint32_t presented_ = 0;  // frames presented per rendered frame at the last status line (0: none generated)
+  bool synced_ = false;     // the last present went out with V-Sync
+  uint32_t version_ = 0;    // the addon's bridge version
   UINT fsr_present_count_ = 0;  // at the last status line
 
   // The addon's objects, FSR's copy of the HUD-less image.

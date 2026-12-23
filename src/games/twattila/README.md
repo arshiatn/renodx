@@ -159,6 +159,15 @@
   The Dawnless Days too.
 - Fixed: with **Anti-Aliasing** off, a small 3D view (a portrait) could take the main picture's ambient occlusion.
 
+## Dev, V-Sync with frame generation (2026-12-23; 64-bit helper; built only, not installed, not run in game)
+
+- Fixed: with the game's V-Sync on, AMD FSR and Intel XeSS Frame Generation still showed their frames without it (tearing).
+  They follow the game's setting now, as DLSS Frame Generation does.
+- Changed: while frame generation shows its frames with V-Sync, the game's own covered picture no longer waits for the
+  display a second time.
+- Fixed: Intel's Xe Low Latency (it runs with XeSS Frame Generation) was told that the game needs no time for its own part
+  of a frame. It gets the real time now.
+
 ## Dev, latency markers (2026-12-22; built only, not installed, not run in game)
 
 - Changed: PC latency tools such as FrameView now get their markers on AMD and Intel cards too, and on NVIDIA cards
