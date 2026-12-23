@@ -637,13 +637,18 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   }
   ComPtr<IDirect3DTexture9> prepass_depth;
   ComPtr<IDirect3DSurface9> mask_surface;
+  D3DSURFACE_DESC depth_size = {};
   if (FAILED(reinterpret_cast<IDirect3DSurface9*>(state.prepass_depth)->GetContainer(IID_PPV_ARGS(prepass_depth.GetAddressOf())))
+      || FAILED(prepass_depth->GetLevelDesc(0, &depth_size))
       || FAILED(reinterpret_cast<IDirect3DTexture9*>(state.ground_mask)->GetSurfaceLevel(0, mask_surface.GetAddressOf()))) {
     return false;
   }
   const std::array<IDirect3DSurface9*, 1> depth_target = {bridge.depth.host_surface.Get()};
   const std::array<IDirect3DBaseTexture9*, 1> depth_source = {prepass_depth.Get()};
-  bridge::DrawQuad(host, depth_target, state.depth_copy.Get(), depth_source, {});
+  // The scene covers the pooled depth's top left alone.
+  const std::array<float, 4> depth_part = {static_cast<float>(bridge.width) / static_cast<float>(depth_size.Width),
+                                           static_cast<float>(bridge.height) / static_cast<float>(depth_size.Height), 0.f, 0.f};
+  bridge::DrawQuad(host, depth_target, state.depth_copy.Get(), depth_source, depth_part);
   {
     const CpuTime waited(Timed(&state.steps.host_wait));
     bridge::HandToProxy(host, context.Get());

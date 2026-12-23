@@ -230,8 +230,8 @@ int main(int argc, char** argv) {
     for (const float hdr_param : {1.f, 2.f, 4.f}) {
       Fill(host, scene.Get(), format, pattern);
       const bool game_velocity = (hdr_param == 2.f);
-      const std::array<float, 40> constants =
-          bridge::PrepareConstants(camera_registers, WIDTH, HEIGHT, hdr_param, game_velocity);
+      const std::array<float, 44> constants =
+          bridge::PrepareConstants(camera_registers, WIDTH, HEIGHT, hdr_param, game_velocity, {.Width = WIDTH, .Height = HEIGHT});
       const std::array<IDirect3DSurface9*, 3> inputs = {state.color.host_surface.Get(), state.depth.host_surface.Get(), state.motion.host_surface.Get()};
       const std::array<IDirect3DBaseTexture9*, 3> sources = {scene.Get(), depth_texture.Get(), velocity.Get()};
       host->BeginScene();

@@ -399,16 +399,19 @@ inline std::array<float, 16> ClipToPreviousClip(const std::array<float, 36>& cam
 }
 
 // The prepare pass's constants from the camera pass's registers (c0-c8): c0-c3 this frame's clip to last frame's, c8
-// RenderDt; c9 (prepare's and writeback's) the size, HDRParam and whether s2 holds the game's velocity.
-inline std::array<float, 40> PrepareConstants(const std::array<float, 36>& camera, uint32_t width, uint32_t height,
-                                              float hdr_param, bool game_velocity) {
-  std::array<float, 40> constants = {};
+// RenderDt; c9 (prepare's and writeback's) the size, HDRParam and whether s2 holds the game's velocity; c10 the part of the
+// depth texture (`depth_size`: the game's pooled surface) the scene covers, from its top left.
+inline std::array<float, 44> PrepareConstants(const std::array<float, 36>& camera, uint32_t width, uint32_t height,
+                                              float hdr_param, bool game_velocity, const D3DSURFACE_DESC& depth_size) {
+  std::array<float, 44> constants = {};
   std::ranges::copy(ClipToPreviousClip(camera), constants.begin());
   std::ranges::copy(std::span(camera).subspan<32, 4>(), constants.begin() + 32);
   constants[36] = static_cast<float>(width);
   constants[37] = static_cast<float>(height);
   constants[38] = hdr_param;
   constants[39] = (game_velocity ? 1.f : 0.f);
+  constants[40] = static_cast<float>(width) / static_cast<float>(depth_size.Width);
+  constants[41] = static_cast<float>(height) / static_cast<float>(depth_size.Height);
   return constants;
 }
 
@@ -480,7 +483,9 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
   ComPtr<IDirect3DTexture9> depth;
   ComPtr<IDirect3DSurface9> scene_surface;
   ComPtr<IDirect3DDevice9Ex> host_ex;
+  D3DSURFACE_DESC depth_size = {};
   if (FAILED(reinterpret_cast<IDirect3DSurface9*>(state.scene_depth)->GetContainer(IID_PPV_ARGS(depth.GetAddressOf())))
+      || FAILED(depth->GetLevelDesc(0, &depth_size))
       || FAILED(scene->GetSurfaceLevel(0, scene_surface.GetAddressOf()))
       || FAILED(host->QueryInterface(IID_PPV_ARGS(host_ex.GetAddressOf())))) {
     return;
@@ -506,8 +511,8 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
     return;
   }
   // No game velocity bound (s2): the camera's motion alone.
-  const std::array<float, 40> constants =
-      PrepareConstants(state.camera, state.width, state.height, state.hdr_param, false);
+  const std::array<float, 44> constants =
+      PrepareConstants(state.camera, state.width, state.height, state.hdr_param, false, depth_size);
   const std::array<IDirect3DSurface9*, 3> inputs = {state.color.host_surface.Get(), state.depth.host_surface.Get(),
                                                     state.motion.host_surface.Get()};
   const std::array<IDirect3DBaseTexture9*, 2> sources = {scene, depth.Get()};
