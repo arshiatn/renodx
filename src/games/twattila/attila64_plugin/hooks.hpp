@@ -45,6 +45,7 @@
 #include "soldier_id.hpp"
 #include "soldier_pool.hpp"
 #include "soldier_runs.hpp"
+#include "soldiers_out_of_view.hpp"
 #include "steady_shadows.hpp"
 #include "trampoline.hpp"
 
@@ -2520,6 +2521,19 @@ static ATTILA64_GAME_CALL void SteadyLightCameraEntry(uint8_t* view, uint8_t* li
                                  block.core_wanted.load(std::memory_order_relaxed));
 }
 
+// ROW_SOLDIERS_OUT_OF_VIEW: which views hold one soldier (soldiers_out_of_view.hpp Run), with the reach, or the game's own
+// answer by a tail call.
+static ATTILA64_GAME_CALL bool SoldierViewEntry(void* display, void* soldier, void* picture, const float* camera,
+                                                uint8_t* answer) {
+  const auto original = reinterpret_cast<soldiers_out_of_view::QuestionFn>(originals[LABEL_SOLDIER_VIEW_ENTRY]);
+  if ((block.scales_active.load(std::memory_order_relaxed) & (1u << SCALE_SOLDIER_REACH)) == 0 || !soldiers_out_of_view::state.on) {
+    [[clang::musttail]] return original(display, soldier, picture, camera, answer);
+  }
+  LogFirstCall(LABEL_SOLDIER_VIEW_ENTRY);
+  return soldiers_out_of_view::Run(original, display, soldier, picture, camera, answer,
+                                   block.scales[SCALE_SOLDIER_REACH].load(std::memory_order_relaxed));
+}
+
 // Each hook site's hook and each mid-function site's handler, by SiteLabel; a patch site has none (patcher_test checks
 // that each label holds its own).
 static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
@@ -2561,6 +2575,7 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_FORMATION_SORT_ENTRY] = reinterpret_cast<void*>(&FormationSortEntry);
   hooks[LABEL_STEADY_SPLITS] = reinterpret_cast<void*>(&SteadySplitsEntry);
   hooks[LABEL_STEADY_LIGHT_CAMERA] = reinterpret_cast<void*>(&SteadyLightCameraEntry);
+  hooks[LABEL_SOLDIER_VIEW_ENTRY] = reinterpret_cast<void*>(&SoldierViewEntry);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while it is open (trampoline.hpp MidGate). The sprite

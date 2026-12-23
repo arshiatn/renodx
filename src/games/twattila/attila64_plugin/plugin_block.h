@@ -142,6 +142,12 @@ enum Row : uint32_t {
   // (steady_shadows.hpp; core_wanted CORE_STEADY_SHADOWS, live). Two entry hooks; without the bit the game's own maps. And
   // one patch site, in whatever the bit says: a point under the ground no longer ends a caster's shadow after 0.1 m.
   ROW_STEADY_SHADOWS,
+  // Number 30's place, kept for the question whether the game's pause menu is open: no site in this build.
+  ROW_MENU_OPEN,
+  // Soldiers Out of View: a soldier (a horse, an elephant, a siege engine) just outside the main view is posed and drawn
+  // all the same, for the rays (soldiers_out_of_view.hpp; SCALE_SOLDIER_REACH, live). One entry hook; with the scale's bit
+  // clear the game's own answer. The mask's last bit: another row needs a second word.
+  ROW_SOLDIERS_OUT_OF_VIEW,
   ROW_COUNT
 };
 
@@ -359,7 +365,7 @@ inline constexpr uint32_t NOTICE_REST_PACK = 1u << 0;         // the game packed
 inline constexpr uint32_t NOTICE_MODEL_TABLE_FULL = 1u << 1;  // models past the LOD table keep the game's distances
 inline constexpr uint32_t NOTICE_STEADY_MAP_SIZE = 1u << 2;   // Shadow Map Size Automatic wrote 4096 at this start
 
-// One live multiplier each; bit s of scales_active = scales[s] is not NEUTRAL_SCALES[s]. Slots 26-30 are reserved
+// One live multiplier each; bit s of scales_active = scales[s] is not NEUTRAL_SCALES[s]. Slots 27-30 are reserved
 // (neutral, bit clear): a later plugin reads a new scale without a v3, and an older add-on leaves it neutral. The
 // hooks test a scale's bit, never its value against their own neutral table.
 enum Scale : uint32_t {
@@ -377,6 +383,8 @@ enum Scale : uint32_t {
   // The key x 1 / s^2 for the model LOD picks of soldier and character parts (ROW_SOLDIER_PARTS); 0 = they follow
   // SCALE_MODEL_DETAIL (an older add-on keeps today's picture).
   SCALE_SOLDIER_PARTS = 25,
+  // Metres around the main view in which soldiers count as in it (ROW_SOLDIERS_OUT_OF_VIEW); 0 = off.
+  SCALE_SOLDIER_REACH = 26,
   // The LOD Caller Trace: not 0 for one frame = the grass draw counts its callers, one log line after it.
   SCALE_CALLER_TRACE = 31,
   SCALE_COUNT = 32
@@ -387,6 +395,7 @@ inline constexpr auto NEUTRAL_SCALES = [] {
   neutral[SCALE_SPRITE_DISTANCE] = 0.0f;
   neutral[SCALE_OBJECT_LOD] = 0.0f;
   neutral[SCALE_SOLDIER_PARTS] = 0.0f;
+  neutral[SCALE_SOLDIER_REACH] = 0.0f;
   neutral[SCALE_CALLER_TRACE] = 0.0f;
   return neutral;
 }();
@@ -396,7 +405,7 @@ inline constexpr uint32_t UNIT_LOD_SCALES = (1u << SCALE_MODEL_DETAIL) - (1u << 
 inline constexpr uint32_t GRASS_SCALES =
     (1u << SCALE_GRASS_LOD) | (1u << SCALE_GRASS_RADIUS) | (1u << SCALE_GRASS_DENSITY);
 inline constexpr uint32_t SPRITE_SCALES = (1u << SCALE_SPRITE_DISTANCE) | (1u << SCALE_DEAD_UNITS);
-inline constexpr std::array<std::pair<Row, uint32_t>, 6> ROW_SCALES = {{
+inline constexpr std::array<std::pair<Row, uint32_t>, 7> ROW_SCALES = {{
     {ROW_UNIT_LOD, UNIT_LOD_SCALES},
     {ROW_MODEL_DETAIL, 1u << SCALE_MODEL_DETAIL},
     // Applied by the model detail row's hook; the plugin offers this row only with that one.
@@ -407,6 +416,7 @@ inline constexpr std::array<std::pair<Row, uint32_t>, 6> ROW_SCALES = {{
     {ROW_GRASS, GRASS_SCALES | (1u << SCALE_OBJECT_LOD) | (1u << SCALE_CALLER_TRACE)},
     {ROW_CAMPAIGN_TREES, 1u << SCALE_CAMPAIGN_TREES},
     {ROW_SPRITES, SPRITE_SCALES},
+    {ROW_SOLDIERS_OUT_OF_VIEW, 1u << SCALE_SOLDIER_REACH},
 }};
 
 struct Block {
@@ -499,7 +509,7 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"SoundGuard", L"ParticleSum", L"UnitCopy",
                                                            L"LightId", L"SoldierId", L"SoldierRuns",
                                                            L"FormationSort", L"StepPiecesFirst", L"CameraCut",
-                                                           L"SteadyShadows"};
+                                                           L"SteadyShadows", L"MenuOpen", L"SoldiersOutOfView"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The rows whose install default is 0 (a refusal, REFUSAL_OFF, without their key). ROW_LIGHT_ID: the light identity is
 // on by default only after E-ID0's ID-1 and ID-2 pass (d_r1942_1216 10.1), so a player's game keeps no hook of it

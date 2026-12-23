@@ -617,9 +617,9 @@ struct CaseCopy {
 };
 
 // The rows whose hand-made stubs stand on held game code (sites.h HELD_RANGES), the game code row and the sprite shadows
-// row, and the steady shadow maps row, which goes in only on the game's code as read.
+// row, and the two rows that go in only on the game's code as read: the steady shadow maps and Soldiers Out of View.
 inline constexpr uint32_t HELD_ROWS = [] {
-  uint32_t rows = RowBit(ROW_STEADY_SHADOWS);
+  uint32_t rows = RowBit(ROW_STEADY_SHADOWS) | RowBit(ROW_SOLDIERS_OUT_OF_VIEW);
   for (const HeldRange& range : HELD_RANGES) {
     rows |= RowBit(static_cast<Row>(range.row));
   }
@@ -756,7 +756,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     char unwritten_line[112];
     std::snprintf(unwritten_line, sizeof(unwritten_line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label],
                   site.address, unwritten_words);
-    const bool held_row_site = ((site.kind == SITE_CHECK || site.row == ROW_STEADY_SHADOWS)
+    const bool held_row_site = ((site.kind == SITE_CHECK || site.row == ROW_STEADY_SHADOWS || site.row == ROW_SOLDIERS_OUT_OF_VIEW)
                                 && (HELD_ROWS & RowBit(static_cast<Row>(site.row))) != 0);
     if ((site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || site.kind == SITE_SLOT_CALL || rewritten || held_row_site
          || off_by_default)

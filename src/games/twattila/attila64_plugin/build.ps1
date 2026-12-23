@@ -13,7 +13,8 @@
 # (-TestOut's control folder);
 # elf_sites_test, game_code_test, pose_multiply_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of
 # battle_step_test, node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test and step_pieces_test
-# (no DLL), effect_calls_test, formation_sort_test, steady_shadows_test (with its form's part always), early_sort_test,
+# (no DLL), effect_calls_test, formation_sort_test, steady_shadows_test and soldiers_out_of_view_test (with their forms' part
+# always), early_sort_test,
 # pack_rows_test, path_count_test and draw_walk_test
 # with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with the game's address range
 # taken, those are SKIPPED and say so in the last line, one failure more when -Elf was given); the exit code is the number
@@ -184,7 +185,7 @@ Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'camera_cut_test', 'soldier_id_test',
-                        'particle_ahead_test', 'effect_calls_test', 'formation_sort_test', 'steady_shadows_test', 'early_sort_test', 'pack_rows_test', 'path_count_test',
+                        'particle_ahead_test', 'effect_calls_test', 'formation_sort_test', 'steady_shadows_test', 'soldiers_out_of_view_test', 'early_sort_test', 'pack_rows_test', 'path_count_test',
                         'draw_walk_test', 'step_pieces_test', 'battle_step_test',
                         'node_clears_test',
                         'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test', 'failed_check_test')) {
@@ -363,6 +364,17 @@ foreach ($variant in @('', 'first-start', 'first-start-rays', 'no-addon', 'zero-
   if ($LASTEXITCODE -eq 77) { $steady_skipped = $true } else { $failures += $LASTEXITCODE }
 }
 $elf_results += if ($steady_skipped) { 'steady_shadows_test game file SKIPPED' } else { 'steady_shadows_test ran' }
+# Soldiers Out of View: how the reach shrinks and grows, then the game's own question on made soldiers, then the DLL once per
+# case (the test's DLL_CASES).
+$soldiers_skipped = $false
+foreach ($variant in @('', 'on', 'row-off', 'code', 'site', 'code-late')) {
+  if ($variant -and -not $Elf) { continue }
+  $soldiers_arguments = @(if ($Elf) { $Elf })
+  if ($variant) { $soldiers_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+  & "$TestOut\soldiers_out_of_view_test.exe" @soldiers_arguments
+  if ($LASTEXITCODE -eq 77) { $soldiers_skipped = $true } else { $failures += $LASTEXITCODE }
+}
+$elf_results += if ($soldiers_skipped) { 'soldiers_out_of_view_test game file SKIPPED' } else { 'soldiers_out_of_view_test ran' }
 # The early soldier sort on the game's own pass, node update, join, reset, free and sort, on made-up soldiers: the
 # hooks alone, then the DLL once per case of its key, its code checks and its hooks; the same 77.
 $early_skipped = $false

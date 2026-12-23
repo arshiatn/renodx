@@ -75,6 +75,7 @@
 #include "soldier_id.hpp"
 #include "soldier_pool.hpp"
 #include "soldier_runs.hpp"
+#include "soldiers_out_of_view.hpp"
 #include "sound_guard.hpp"
 #include "steady_shadows.hpp"
 #include "step_pieces.hpp"
@@ -133,7 +134,8 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
     {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"},
     {"particle sum"}, {"unit copy"}, {"light id"}, {"soldier id"}, {"soldier runs"},
-    {"formation sort"}, {"step pieces"}, {"camera cut"}, {"steady shadows"}}};
+    {"formation sort"}, {"step pieces"}, {"camera cut"}, {"steady shadows"},
+    {"menu open"}, {"soldiers out of view"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -144,7 +146,7 @@ inline constexpr uint32_t ROWS_WITH_SITES = [] {
   }
   return rows;
 }();
-inline constexpr size_t ROWS_LINE_CAPACITY = 512;
+inline constexpr size_t ROWS_LINE_CAPACITY = 640;
 static_assert([] {
   size_t length = 1;  // the terminating zero
   for (const auto& word : ROW_WORDS) {
@@ -679,6 +681,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // Without its code the row is refused before its sites are written: neither hook goes in, and the add-on hides the row.
   if ((block.rows_tried & ~block.rows_refused & RowBit(ROW_STEADY_SHADOWS)) != 0 && !steady_shadows_read) {
     block.rows_refused |= RowBit(ROW_STEADY_SHADOWS);
+  }
+  // Soldiers Out of View (soldiers_out_of_view.hpp) by the same rule.
+  const bool soldier_view_read = (block.rows_tried & ~block.rows_refused & RowBit(ROW_SOLDIERS_OUT_OF_VIEW)) != 0
+                                 && soldiers_out_of_view::CheckGameCode(*api);
+  if ((block.rows_tried & ~block.rows_refused & RowBit(ROW_SOLDIERS_OUT_OF_VIEW)) != 0 && !soldier_view_read) {
+    block.rows_refused |= RowBit(ROW_SOLDIERS_OUT_OF_VIEW);
   }
   steady_shadows::state.game_widths = (values_int(INI_STEADY_SHADOW_SPLITS, 0) == 1);
   // Shadow Map Size, restart-only like the engine values: the add-on's key. The sizes are written before the add-on is
@@ -2453,6 +2461,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   steady_shadows::state.start_pending.store(
       steady_shadows_read && (block.rows_applied & RowBit(ROW_STEADY_SHADOWS)) != 0, std::memory_order_relaxed);
+  soldiers_out_of_view::state.start_pending.store(
+      soldier_view_read && (block.rows_applied & RowBit(ROW_SOLDIERS_OUT_OF_VIEW)) != 0, std::memory_order_relaxed);
   // The list warm row the same way: with its value key 0 its hook stays in and prefetches nothing.
   if ((block.rows_applied & RowBit(ROW_LIST_WARM)) != 0 && values_int(INI_LIST_WARM, LIST_WARM_DEFAULT) == 0) {
     list_warm_prefetches = false;
@@ -3223,6 +3233,16 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
                                                     : "renodx_attila64: steady shadow maps: ready");
     } else {
       block.rows_changed.fetch_or(RowBit(ROW_STEADY_SHADOWS));  // the add-on then hides the row
+    }
+  }
+  // Soldiers Out of View by the same rule; its hook asks further only with the add-on's reach.
+  if (soldiers_out_of_view::state.start_pending.exchange(false, std::memory_order_relaxed)
+      && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_SOLDIERS_OUT_OF_VIEW)) == 0) {
+    if (soldiers_out_of_view::CheckGameCode(*loader)) {
+      soldiers_out_of_view::state.on = true;
+      loader->log("renodx_attila64: soldiers out of view: ready");
+    } else {
+      block.rows_changed.fetch_or(RowBit(ROW_SOLDIERS_OUT_OF_VIEW));
     }
   }
   // The early soldier sort by the same rule, at the first start only: its own two sites, the list reset's (the node

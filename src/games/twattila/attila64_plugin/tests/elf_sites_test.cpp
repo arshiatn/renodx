@@ -134,6 +134,7 @@ int wmain(int argc, wchar_t** argv) {
                                effect_calls::ADD_CALL.ranges, effect_calls::TYPE_CALL.ranges,
                                std::span<const battle_step::CodeRange>(formation_sort::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(steady_shadows::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(soldiers_out_of_view::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(early_sort::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES),
                                std::span<const battle_step::CodeRange>(soldier_runs::CODE_RANGES)}) {
@@ -239,6 +240,47 @@ int wmain(int argc, wchar_t** argv) {
       tables += ((word_at(address) == 0x30e5340 && word_at(address + 4) == 0) ? 1 : 0);
     }
     Expect(tables == 2, "steady shadows, S4: two classes run the hooked functions");
+  }
+  // Soldiers Out of View's facts (soldiers_out_of_view.hpp), read from the game's file: the loop over the soldiers asks, no
+  // one else, and the scene's table holds the question where the row's code asks it a second time.
+  {
+    const Site& site = SITES[LABEL_SOLDIER_VIEW_ENTRY];
+    uint32_t callers = 0;
+    for (uint32_t address = 0x40a400; address + 5 <= 0x37832b0; ++address) {
+      callers += (((*at(address) == 0xe8 || *at(address) == 0xe9) && address + 5 + word_at(address + 1) == site.address) ? 1 : 0);
+    }
+    Expect(callers == 1 && *at(0xa53305) == 0xe8 && 0xa53305 + 5 + word_at(0xa53305 + 1) == site.address,
+           "soldiers out of view, V1: one call in the whole code reaches the hook");
+    Expect(word_at(0x3be7210 + (soldiers_out_of_view::SCENE_QUESTION_SLOT * 8)) == 0x30b5110,
+           "soldiers out of view, V2: the scene's question in its table");
+  }
+  // Every hooked function lives: a call, a jump or a stored address in the game's file leads to it. A hook on one that the
+  // game never runs passes every other test and does nothing.
+  {
+    std::vector<std::pair<uint32_t, uint32_t>> ways;  // a hook's address, how many ways lead to it
+    for (const Site& site : SITES) {
+      if (site.kind == SITE_HOOK) ways.emplace_back(site.address, 0);
+    }
+    ways.emplace_back(SITES[LABEL_SOLDIER_VIEW_ENTRY].address + 1, 0);  // the planted one: nothing leads into a function's middle
+    std::ranges::sort(ways);
+    const auto count = [&](uint32_t target) {
+      const auto found = std::ranges::lower_bound(ways, target, {}, &std::pair<uint32_t, uint32_t>::first);
+      if (found != ways.end() && found->first == target) ++found->second;
+    };
+    for (uint32_t address = 0x40a400; address + 6 <= image.end; ++address) {
+      const uint8_t opcode = *at(address);
+      if (opcode == 0xe8 || opcode == 0xe9) {
+        count(address + 5 + word_at(address + 1));
+      } else if (opcode == 0x0f && (*at(address + 1) & 0xf0) == 0x80) {
+        count(address + 6 + word_at(address + 2));
+      }
+      count(word_at(address));
+    }
+    for (const auto& [address, found] : ways) {
+      const bool planted = address == SITES[LABEL_SOLDIER_VIEW_ENTRY].address + 1;
+      if ((found == 0) != planted) std::printf("  hook %#x: %u ways lead to it\n", address, found);
+      Expect((found == 0) == planted, "every hooked function has a caller or a stored address in the game's file");
+    }
   }
   // The step pieces row's facts (step_pieces.hpp), read from the game's file.
   {
