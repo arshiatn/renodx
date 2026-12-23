@@ -39,8 +39,8 @@
 // and camera, last frame's history and camera) and ao_filter_denoise into the addon's texture at the display's size,
 // which the frame's sun draws read in its place. The game's compute bindings are put back after.
 // With a TileAo (Shogun 2, whose shaders are ao_filter.hlsli's AO_FILTER_TILE builds): NVIDIA's order and forms [NV: RTXPT
-// IntroSample/AORenderer.cpp:261-263], the denoise on the AO pass's own result at the AO's size, then the resolve, which adds the
-// history and draws the sun draws' AO.
+// IntroSample/AORenderer.cpp:275-277], the denoise on the AO pass's own result at the AO's size, then the resolve, which adds the
+// history and draws the sun draws' AO, and the same into the game's own target for its readers after them.
 namespace twattila::ao_filter {
 
 using Microsoft::WRL::ComPtr;
@@ -101,6 +101,9 @@ struct DeviceObjects {
   // With a TileAo: the history holds the result and its distance at the AO's size (RG16F), as the filtered AO does.
   float scale = 0.f;  // the textures' (0: without)
   Texture filtered;
+  // With a TileAo: the game's AO target and a view to write it.
+  ComPtr<ID3D11Resource> game_target;
+  ComPtr<ID3D11UnorderedAccessView> game_target_uav;
 };
 
 struct Runtime {
@@ -240,7 +243,23 @@ inline void Filter(ID3D11DeviceContext* native, ID3D11ShaderResourceView* game_a
     objects.uploaded = settings;
   }
 
-  const ComputeBindings<4, 4, 2> game_bindings(native);
+  // A TileAo's target holds the pass's result as it was drawn: the filtered one goes there too (Shogun 2: 29 draws after the sun
+  // light, decals, terrain tiles and rivers, and the reflections' resolve read it).
+  if (tile_ao != nullptr) {
+    ComPtr<ID3D11Resource> game_target;
+    game_ao->GetResource(game_target.GetAddressOf());
+    if (objects.game_target != game_target) {
+      D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
+      game_ao->GetDesc(&view_desc);
+      const D3D11_UNORDERED_ACCESS_VIEW_DESC target_desc = {.Format = view_desc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D};
+      objects.game_target = game_target;
+      if (FAILED(objects.device->CreateUnorderedAccessView(game_target.Get(), &target_desc, objects.game_target_uav.ReleaseAndGetAddressOf()))) {
+        renodx::utils::log::w("[Total War] AO filter: no view to write the game's AO target: its draws after the sun light keep the unfiltered AO.");
+      }
+    }
+  }
+
+  const ComputeBindings<4, 4, 3> game_bindings(native);
   if (sun_mapping != nullptr) {
     native->CSSetConstantBuffers(3, 1, &sun_mapping);
   }
@@ -252,13 +271,13 @@ inline void Filter(ID3D11DeviceContext* native, ID3D11ShaderResourceView* game_a
   native->CSSetSamplers(0, 1, objects.sampler.GetAddressOf());
   // Each pass a Time Each Pass line (`name`: its shader's), over `texels`.
   const auto pass = [&](const char* name, ID3D11ComputeShader* shader, const std::array<UINT, 2>& texels,
-                        const std::array<ID3D11ShaderResourceView*, 4>& views, const std::array<ID3D11UnorderedAccessView*, 2>& outputs) {
+                        const std::array<ID3D11ShaderResourceView*, 4>& views, const std::array<ID3D11UnorderedAccessView*, 3>& outputs) {
     const pass_timing::OwnPass mark(native, name, pass_timing::Stage::COMPUTE);
-    constexpr std::array<UINT, 2> KEEP_COUNTS = {UINT_MAX, UINT_MAX};
-    constexpr std::array<ID3D11UnorderedAccessView*, 2> NO_UAVS = {};
-    native->CSSetUnorderedAccessViews(0, 2, NO_UAVS.data(), KEEP_COUNTS.data());
+    constexpr std::array<UINT, 3> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX};
+    constexpr std::array<ID3D11UnorderedAccessView*, 3> NO_UAVS = {};
+    native->CSSetUnorderedAccessViews(0, 3, NO_UAVS.data(), KEEP_COUNTS.data());
     native->CSSetShaderResources(0, 4, views.data());
-    native->CSSetUnorderedAccessViews(0, 2, outputs.data(), KEEP_COUNTS.data());
+    native->CSSetUnorderedAccessViews(0, 3, outputs.data(), KEEP_COUNTS.data());
     native->CSSetShader(shader, nullptr, 0);
     native->Dispatch((texels[0] + 7) / 8, (texels[1] + 7) / 8, 1);
   };
@@ -273,8 +292,8 @@ inline void Filter(ID3D11DeviceContext* native, ID3D11ShaderResourceView* game_a
       pass("ao_filter_denoise", objects.denoise.Get(), ao_size, {nullptr, nullptr, nullptr, tile_ao}, {objects.filtered.uav.Get(), nullptr});
     }
     pass(resolve_name, resolve, size,
-         {game_ao, depth, previous_history, (runtime.settings.denoise ? objects.filtered.srv.Get() : tile_ao)},
-         {objects.output.uav.Get(), history_target.uav.Get()});
+         {nullptr, depth, previous_history, (runtime.settings.denoise ? objects.filtered.srv.Get() : tile_ao)},
+         {objects.output.uav.Get(), history_target.uav.Get(), objects.game_target_uav.Get()});
   } else {
     pass(resolve_name, resolve, size, {game_ao, depth, previous_history, nullptr}, {history_target.uav.Get(), nullptr});
     pass("ao_filter_denoise", objects.denoise.Get(), size, {game_ao, depth, history_target.srv.Get(), nullptr}, {objects.output.uav.Get(), nullptr});

@@ -419,8 +419,7 @@ void FilterAndHistory(const std::array<UINT, 2>& view, const Faults& faults) {
   runtime.tile = {.take = sweep::TakeResult, .scale = 2.f};
   runtime.filtered_frame = UINT64_MAX;
   if (!filter::internal::Prepare(device.Get(), WIDTH, HEIGHT)) Stop("the filter's objects");
-  const std::vector<uint64_t> game_texels(size_t{WIDTH} * HEIGHT, 0x3400'3800'3a00'3c00ull);  // 1, 0.75, 0.5, 0.25
-  const Texture game_ao = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, game_texels.data(), 8);
+  const Texture game_ao = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, std::vector<uint8_t>(size_t{WIDTH} * HEIGHT, 0xffu).data(), 1);  // the game's
 
   const Texture her_filtered = Make(half[0], half[1], DXGI_FORMAT_R32_FLOAT);
   const std::array<Texture, 2> her_kept = {Make(half[0], half[1], DXGI_FORMAT_R32_FLOAT), Make(half[0], half[1], DXGI_FORMAT_R32_FLOAT)};
@@ -502,7 +501,8 @@ void FilterAndHistory(const std::array<UINT, 2>& view, const Faults& faults) {
     const std::vector<float> our_history = ReadHalf(runtime.objects.history[runtime.objects.history_index].texture.Get(), 2);
     const std::vector<uint32_t> her_picture = Read<uint32_t>(material.texture.Get());
     const std::vector<float> our_picture = ReadHalf(runtime.objects.output.texture.Get(), 4);
-    size_t texels = 0, off_history = 0, pixels = 0, off_picture = 0;
+    const std::vector<uint8_t> game_target = Read<uint8_t>(game_ao.texture.Get());  // what the draws after the sun light read
+    size_t texels = 0, off_history = 0, pixels = 0, off_picture = 0, off_target = 0;
     double worst = 0., sum = 0.;
     for (UINT y = 0; y < half[1]; ++y) {
       for (UINT x = 0; x < half[0]; ++x) {
@@ -520,12 +520,13 @@ void FilterAndHistory(const std::array<UINT, 2>& view, const Faults& faults) {
         if (picture.reversed[index] == 0.f) continue;
         ++pixels;
         off_picture += !(std::abs((her_picture[index] & 0xffu) / 255. - our_picture[size_t{y} * WIDTH + x]) <= .004 + 1. / 255.);
+        off_target += !(std::abs(game_target[size_t{y} * WIDTH + x] / 255. - our_picture[size_t{y} * WIDTH + x]) <= 1. / 255.);
       }
     }
     char line[400];
-    std::snprintf(line, sizeof(line), "1 view %u x %u, frame %u: history %zu of %zu texels more than 0.004 from RTXPT's (bar 0.01 %%; mean %.6f, worst %.4f), picture %zu of %zu pixels (bar 0.01 %%)",
-                  view[0], view[1], frame, off_history, texels, sum / texels, worst, off_picture, pixels);
-    Check(texels > size_t{half[0]} * half[1] / 3 && off_history <= texels / 10000 && off_picture <= pixels / 10000, line);
+    std::snprintf(line, sizeof(line), "1 view %u x %u, frame %u: history %zu of %zu texels more than 0.004 from RTXPT's (bar 0.01 %%; mean %.6f, worst %.4f), picture %zu of %zu pixels (bar 0.01 %%), the game's own target %zu (bar 0)",
+                  view[0], view[1], frame, off_history, texels, sum / texels, worst, off_picture, pixels, off_target);
+    Check(texels > size_t{half[0]} * half[1] / 3 && off_history <= texels / 10000 && off_picture <= pixels / 10000 && off_target == 0, line);
     last = std::make_unique<Camera>(camera);
   }
 }
@@ -653,8 +654,7 @@ void TargetAndSettling() {
   Check(plain == kept && without && with && Read<float>(game_u1.texture.Get()) == marks, "2 the game's output is the same with the add-on's target, the game's u1 not written and put back");
 
   SetView(view);
-  const std::vector<uint64_t> game_texels(size_t{WIDTH} * HEIGHT, 0x3c00'3c00'3c00'3c00ull);
-  const Texture game_ao = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, game_texels.data(), 8);
+  const Texture game_ao = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, std::vector<uint8_t>(size_t{WIDTH} * HEIGHT, 0xffu).data(), 1);
   std::mt19937 random(24);
   std::uniform_real_distribution<double> uniform(-.5, .5);
   for (const float resolution : {0.f, 1.f}) {
@@ -737,6 +737,7 @@ int main(int argc, char** argv) {
 
   Fault("wiring: the camera's jitter not handed over", {}, true, [&] { FilterAndHistory(WHOLE, {.no_jitter = true}); });
   Fault("wiring: this frame's camera kept as the last one", {}, true, [&] { FilterAndHistory(WHOLE, {.old_camera = true}); });
+  Fault("wiring: the game's own target keeps the unfiltered AO", {{"ao_filter.hlsli", "u_game_ao[pixel] = value;", ""}}, true, [&] { FilterAndHistory(WHOLE, {}); });
   Fault("wiring: a Half texel stands for its block's first pixel", {{"ao_denoise.hlsli", "- odd;", "- odd * 2u;"}}, true, [&] { FilterAndHistory(WHOLE, {}); });
   Fault("formula: the filter's window one texel back", {{"ao_denoise.hlsli", "AO_LOAD(clamp(texel + int2(x, y), 0, view_texels - 1));", "AO_LOAD(clamp(texel + int2(x, y) - 1, 0, view_texels - 1));"}}, true,
         [&] { FilterAndHistory(WHOLE, {}); });

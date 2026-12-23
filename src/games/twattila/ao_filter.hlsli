@@ -47,7 +47,7 @@ cbuffer ao_filter_settings : register(b2)
 }
 
 SamplerState s_linear_clamp : register(s0);
-Texture2D<float4> t_game_ao : register(t0);   // the game's (any size: read as its sun draws read it)
+Texture2D<float4> t_game_ao : register(t0);   // the game's (any size: read as its sun draws read it); AO_FILTER_TILE: none
 #ifdef AO_FILTER_MS
 Texture2DMS<float> t_depth : register(t1);
 #else
@@ -58,6 +58,7 @@ RWTexture2D<float4> u_output : register(u0);  // the resolve: this frame's histo
 #ifdef AO_FILTER_TILE
 Texture2D<float2> t_ao : register(t3);        // the AO and its distance: the pass's for the denoise, the denoise's for the resolve
 RWTexture2D<float2> u_history : register(u1);  // the resolve: this frame's history (u0 the sun draws' AO, the denoise's the filtered AO)
+RWTexture2D<unorm float> u_game_ao : register(u2);  // the resolve: the game's own target (R8), for its readers after the sun draws
 #endif
 
 float FilterDepth(int2 texel)
@@ -122,7 +123,8 @@ void FilterDenoise(int2 texel)
 }
 
 // The history and the upsample in one, at every pixel; the AO texel's own pixel writes the next history too [NV: RTXPT
-// AOTemporalUpscale.hlsl:33-185]. Into the sun draws' AO: the result where the game's has its AO, the game's other channels kept.
+// AOTemporalUpscale.hlsl:33-185]. Into the sun draws' AO and into the game's own target, which its other draws read (NVIDIA's goes
+// into the G-buffer, so every light reads one AO: AOTemporalUpscale.hlsl:166-172).
 void FilterResolve(int2 pixel)
 {
   const int2 size = int2(g_filter_size);
@@ -147,7 +149,8 @@ void FilterResolve(int2 pixel)
     history.clamped = true;  // [OURS OP-079, OP-078: only the camera's motion is known here (ao_denoise.hlsli AoHistoryClamp)]
     value = AoAccumulate(pixel + 0.5f, distance, g_filter_scale, size, FilterViewTexels(), history);
   }
-  u_output[pixel] = float4(value, t_game_ao.SampleLevel(s_linear_clamp, FilterUv(pixel), 0).yzw);
+  u_output[pixel] = value;
+  u_game_ao[pixel] = value;
   const int2 texel = pixel / int(g_filter_scale);
   if (all(pixel == AoPixelOf(texel, g_filter_scale, size))) u_history[texel] = float2(value, distance);
 }
