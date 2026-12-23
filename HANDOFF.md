@@ -1642,6 +1642,7 @@
 - [x] 12-23 03:5x: R-2812: 12-23: design finished, NVIDIA's light mesh at fixed depths, 0.89 to 0.96 of the exact light; two readers, then code, then a picture pair; R-2821: 12-23: closed as a test arm: 0.17 to 0.74 of the exact light where NVIDIA's mesh gets 0.89 to 0.96 Owner: coord.
 - [x] 12-23 04:0x: R-2735: 12-23: shaders coded and tested without rays (b93b5e1ab); light plays next Owner: coord.
 - [x] 12-23 04:0x: real torch light step 1 is right Owner: coord.
+- [x] 12-23 04:0x: the batch is reviewed, one list for all steps Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
