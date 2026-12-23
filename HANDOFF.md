@@ -1848,6 +1848,7 @@
 - [x] 12-23 17:4x: R-2653: two blind reviews: yes with changes (shadow toward the sun was mirrored: RTX Remix's own rule cures it; the soldier's own card belongs to the surface a ray starts on); one text round, then the coder Owner: coord.
 - [x] 12-23 17:4x: R-2409: second review: water got no ray sun while the Light Bounce is on; cure + memory rule as patches, one small round, then the merge Owner: coord.
 - [x] 12-23 17:4x: R-2745: the place branches of Ryse and Rome are done, tests pass; merge together with Warhammer III's Owner: coord.
+- [x] 12-23 17:5x: R-2812: built (15e268f06): works with the game's MSAA, only the light spots the river bed reads are drawn (7 to 24 %), same picture; one test bar is red and goes to the reader; speed not measured Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
