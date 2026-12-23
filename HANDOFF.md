@@ -1667,6 +1667,7 @@
 - [x] 12-23 05:2x: R-1959: cause found 12-23: open sectors between two samples on one wall; cure = NVIDIA 2013 pixel patch, brief_1 (bounce_papers), card test + truth of every triangle first; R-2800: NVIDIA's 0.5 m is the distance between her two depth layers, not a sample's thickness; R-2802: contest designed (bounce_papers brief_3); first model numbers favour GT-VBGI over NVIDIA 2016 with one layer; a mixed result goes to ATN with pictures; R-2543: truth of every triangle: bounce_papers brief_2 Owner: coord.
 - [x] 12-23 05:2x: the big merge is the new base; every planned review and design runs Owner: coord.
 - [x] 12-23 05:3x: R-2810: designed 12-23 (chi2_test), cures.patch as second commit, coder after the batch Owner: coord.
+- [x] 12-23 05:3x: R-2812: both readers yes with changes 12-23: NVIDIA's photon footprints in the depth slices replace her light mesh; rulings in water_caustics design, fold + new preview next; R-2745: read 12-23: no fault in the code; test bar + briefs mended, merges with the three DLSS place branches Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
