@@ -1860,6 +1860,7 @@
 - [x] 12-23 18:3x: R-2812: reviewed: yes with small changes; the red bar was wrong, not the picture; gives its memory back when no water is near; then speed, then default on Owner: coord.
 - [x] 12-23 18:3x: R-2522: step 0 reviewed: yes, three small patches (words, notes, the numbers' frame); steps 1 to 3 start 18:41 Owner: coord.
 - [x] 12-23 18:3x: R-2909: reviewed: yes with one real cure (room for smoke was taken off grass and soldiers although all of it fitted) and one small one; both patches ready; R-2910: reviewed: holds, no hole in 1,482 repeated ground draws Owner: coord.
+- [x] 12-23 18:3x: R-2899: reviewed: yes; one more patch for Half and Quarter (a block whose first pixel is sky); R-2565: Falcor's whole option coded and works on the card: ground ahead of a moving thing -0.45 +- 1.58 % (before -18.2 %); proofs with the horse and the way back are left; R-2381: also here: the torch reuse's motion lacks the picture's shift (light cures' reader) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
