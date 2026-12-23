@@ -15308,8 +15308,8 @@ class RtScene12 {
         return true;
       };
       const D3D12_RAYTRACING_GEOMETRY_DESC* const sun_alone_geometries = unit_geometries.data() + unit_count + drawn_grass_count;
-      sun_cards_built = build_sun_alone(&sun_cards_blas_, &sun_cards_bytes_, sun_alone_geometries, sun_cards_count);
-      smoke_built = build_sun_alone(&smoke_blas_, &smoke_bytes_, sun_alone_geometries + sun_cards_count, smoke_count);
+      sun_cards_built = build_sun_alone(std::addressof(sun_cards_blas_), &sun_cards_bytes_, sun_alone_geometries, sun_cards_count);
+      smoke_built = build_sun_alone(std::addressof(smoke_blas_), &smoke_bytes_, sun_alone_geometries + sun_cards_count, smoke_count);
       if (!ensure_scratch(scratch_needed)) return skip("Ray tracing: the BLAS scratch allocation failed");
       Mark(list, L"BLAS");
       size_t compact_slot = 0;
