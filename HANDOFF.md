@@ -1803,6 +1803,7 @@
 - [x] 12-23 14:0x: R-870: three of the four are Warhammer III's; Attila's shut tower windows are tested now (N\old_faults); R-949: no player can reach it; closes with R-2588 (areas sorted by place as NVIDIA does); R-1610: black pixels at 50 % leaves its list (Warhammer III only) Owner: coord.
 - [x] 12-23 14:2x: R-1542: the ride's preparation is through, all its tests pass; it starts by itself tonight when the PC is quiet; R-870: the first test run failed on a wrong player build, started again Owner: coord.
 - [x] 12-23 14:3x: R-2903: found by the first pose work, older than it Owner: coord.
+- [x] 12-23 14:3x: R-2888: the branch it builds on is ready (8ee388d86); R-2894: rays now 0.39 to 0.46 ms on sieges, 13 to 24 ms all in smoke, on the new branch Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
