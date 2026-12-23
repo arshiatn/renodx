@@ -131,6 +131,7 @@ static bool WriteDump(EXCEPTION_POINTERS* fault) {
 [[noreturn]] static void StopOnCrtEnd(const char* why, uint32_t exit_code) {
   static std::atomic<bool> stopping = false;
   if (stopping.exchange(true)) Sleep(INFINITE);
+  twattila::dlaa_helper::RrgMarker::Faulted();
   std::array<char, 512> line = {};
   std::snprintf(line.data(), line.size(), "[TW DLAA helper] Stopped: %s (exit code 0x%08X).", why, exit_code);
   try {
@@ -153,6 +154,7 @@ static bool WriteDump(EXCEPTION_POINTERS* fault) {
 // A fault nothing handled: a line in the log and a small dump beside it. A later faulting thread logs its line and waits:
 // the first one's return ends the process once its dump is written.
 static LONG WINAPI OnUnhandledFault(EXCEPTION_POINTERS* fault) {
+  twattila::dlaa_helper::RrgMarker::Faulted();
   const bool writes_dump = ClaimDump();
   const bool dumped = writes_dump && WriteDump(fault);
   HMODULE module = nullptr;

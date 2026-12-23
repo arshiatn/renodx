@@ -298,13 +298,13 @@ void MarkerCells(const std::filesystem::path& folder) {
   Line(live(1, raise(RrgStep::LOAD)).verdict == RrgStep::NONE, "marker: a new file says nothing");
   bool held = true;
   for (int start = 0; start < 3; ++start) {
-    const Life life = live(2 + start, [](RrgMarker* marker) { marker->Forgive(); });
+    const Life life = live(1 + start, [](RrgMarker* marker) { marker->Forgive(); });
     held = held && life.load_stopped && life.verdict == RrgStep::LOAD;
   }
   Line(held, "marker: a stop while loading stands, three starts and the row moved each time");
   Line(!live(9, {}, 2).load_stopped, "marker: another driver tries it again");
   live(9, raise(RrgStep::QUERY), 2);
-  Line(live(10, {}, 2).load_stopped, "marker: a stop in the query stands too");
+  Line(live(9, {}, 2).load_stopped, "marker: a stop in the query stands too");
   Line(live(10, {}, 2, 2).verdict == RrgStep::NONE, "marker: another helper tries it again");
   live(11, [](RrgMarker* marker) {
     marker->Raise(RrgStep::CREATE);
@@ -330,11 +330,19 @@ void MarkerCells(const std::filesystem::path& folder) {
   }, 2, 2);
   Line(live(27, [](RrgMarker* marker) { marker->Forgive(); }, 2, 2).verdict == RrgStep::FIRST_FRAMES, "marker: the first frames with the game alive count at once");
   uint64_t run = 100;
-  for (const RrgStep step : {RrgStep::CREATE, RrgStep::FIRST_FRAMES}) {
+  for (const RrgStep step : {RrgStep::LOAD, RrgStep::QUERY, RrgStep::CONFIGURE, RrgStep::CREATE, RrgStep::FIRST_FRAMES, RrgStep::DISPATCH, RrgStep::DESTROY}) {
     const char* name = RRG_STEP_NAMES[static_cast<size_t>(step)];
+    std::filesystem::remove(path, ignored);  // Forgive leaves a stop while loading
     live(++run, raise(step), 2, 2);
     Line(live(++run, raise(step), 2, 2).verdict == RrgStep::NONE, std::format("marker: {} with the game gone too = perhaps a kill", name));
     Line(live(++run, [](RrgMarker* marker) { marker->Forgive(); }, 2, 2).verdict == step, std::format("marker: {}, twice in a row = the verdict", name));
+    std::filesystem::remove(path, ignored);
+    live(++run, [&](RrgMarker* marker) {
+      marker->Raise(step);
+      RrgMarker::Faulted();
+    }, 2, 2);
+    Line(live(++run, {}, 2, 2).verdict == step, std::format("marker: a fault of the helper in {} = the verdict at the game's next run", name));
+    std::filesystem::remove(path, ignored);
     live(++run, raise(step), 2, 2);
     Line(live(run, [](RrgMarker* marker) { marker->Forgive(); }, 2, 2).verdict == step, std::format("marker: {} with the game alive = the verdict at once", name));
   }

@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <format>
 #include <string>
+#include <utility>
 
 // What the last helper was doing inside AMD's Ray Regeneration when it ended (R-2413; rrg_d3d12.hpp writes it): a small
 // file beside the helper, mapped, so a plain store outlives the process and a dispatch costs no file work. A crash in AMD's
@@ -35,7 +36,7 @@ struct RrgMarkerFile {
   uint8_t perhaps_kills;           // ends that may be a kill of the game, in a row (Open)
   uint16_t losses;                 // lost scenes with this driver and helper
   uint32_t verdict_code;
-  uint32_t reserved;
+  uint32_t faulted;         // the last helper ended by a fault of its own (Faulted), not with its game
   uint64_t driver_version;  // the verdict's and the losses'
   uint64_t helper_version;
   uint64_t session;  // the game's run
@@ -53,6 +54,8 @@ class RrgMarker {
   RrgMarker(const RrgMarker&) = delete;
   RrgMarker& operator=(const RrgMarker&) = delete;
   ~RrgMarker() {
+    RrgMarkerFile* mine = file_;
+    open_.compare_exchange_strong(mine, nullptr);
     if (file_ != nullptr) UnmapViewOfFile(file_);
     if (handle_ != INVALID_HANDLE_VALUE) CloseHandle(handle_);
   }
@@ -80,11 +83,13 @@ class RrgMarker {
     for (size_t step = file_->running.size(); step-- > 1;) {
       if (file_->running[step] != 0) stopped_in = static_cast<RrgStep>(step);
     }
-    // A start, first frames or a dispatch, helper and game both gone: the helper dies with its game (dlaa_bridge.hpp's job), so
-    // a game that quits or is killed ends it there too, and it takes two in a row [OURS OP-235: the two; counted in a row and
-    // cleared by a good start as Firefox counts its own, nsAppStartup.cpp TrackStartupCrashBegin]. The price: a hang that takes
-    // the game along is known the second time.
-    const bool perhaps_a_kill = stopped_in >= RrgStep::CREATE && stopped_in <= RrgStep::DISPATCH && file_->running[static_cast<size_t>(RrgStep::DESTROY)] == 0 && file_->session != session;
+    // Helper and game both gone: the helper dies with its game (dlaa_bridge.hpp's job), so a game that quits or is killed ends
+    // it there too, and it takes two in a row [OURS OP-235: the two; counted in a row and cleared by a good start as Firefox
+    // counts its own, nsAppStartup.cpp TrackStartupCrashBegin]. Loading too: its verdict is never forgiven. The price: a hang
+    // that takes the game along is known the second time. A fault of the helper counts at once: the add-on starts no second
+    // helper in that run of the game, so the next one always belongs to another.
+    const bool faulted = std::exchange(file_->faulted, 0u) != 0;
+    const bool perhaps_a_kill = stopped_in != RrgStep::NONE && !faulted && file_->session != session;
     file_->perhaps_kills = (perhaps_a_kill ? static_cast<uint8_t>(file_->perhaps_kills + 1) : uint8_t{0});
     if (stopped_in != RrgStep::NONE && (!perhaps_a_kill || file_->perhaps_kills >= 2)) {
       file_->verdict = static_cast<uint8_t>(stopped_in);
@@ -102,6 +107,7 @@ class RrgMarker {
       file_->helper_version = helper_version;
     }
     file_->session = session;
+    open_ = file_;
     Flush();
     return true;
   }
@@ -137,6 +143,11 @@ class RrgMarker {
   // The helper ends itself, the game gone, its graphics card alive: no call was stopped. Verdict and losses stay.
   void EndedHere() { file_->running = {}; }
 
+  // This process ends by a fault (main.cpp's handlers, any thread; nothing allocated, no lock).
+  static void Faulted() {
+    if (RrgMarkerFile* const file = open_.load(); file != nullptr) file->faulted = 1;
+  }
+
   // To the disk: a whole PC that stops loses a mapped page. Slow; not on a request thread.
   void Flush() const {
     FlushViewOfFile(file_, sizeof(RrgMarkerFile));
@@ -161,6 +172,7 @@ class RrgMarker {
  private:
   HANDLE handle_ = INVALID_HANDLE_VALUE;
   RrgMarkerFile* file_ = nullptr;
+  static inline std::atomic<RrgMarkerFile*> open_ = nullptr;  // this process's, for Faulted (null: no AMD card)
 };
 
 }  // namespace twattila::dlaa_helper

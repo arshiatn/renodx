@@ -63,7 +63,9 @@ $changes = @(
   @('end_counts', 'library', 'rrg_d3d12.hpp', '      marker_.EndedHere();', ''),
   @('end_lowered', 'library', 'rrg_d3d12.hpp', '    ended_ = true;', ''),
   @('kill_counts', 'marker', 'rrg_marker.hpp', '(!perhaps_a_kill || file_->perhaps_kills >= 2)', 'true'),
-  @('start_kill_counts', 'marker', 'rrg_marker.hpp', 'stopped_in >= RrgStep::CREATE && stopped_in <= RrgStep::DISPATCH', 'stopped_in == RrgStep::DISPATCH')
+  @('start_kill_counts', 'marker', 'rrg_marker.hpp', 'perhaps_a_kill = stopped_in != RrgStep::NONE', 'perhaps_a_kill = stopped_in == RrgStep::DISPATCH'),
+  @('load_kill_counts', 'marker', 'rrg_marker.hpp', 'perhaps_a_kill = stopped_in != RrgStep::NONE', 'perhaps_a_kill = stopped_in >= RrgStep::CREATE'),
+  @('fault_is_kill', 'marker', 'rrg_marker.hpp', ' && !faulted', '')
 )
 
 if ($Step -eq 'build') {
