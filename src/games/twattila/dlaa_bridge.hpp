@@ -103,6 +103,7 @@ struct TraceRequest {
   float leaf_cutoff = 0.f;   // Shared::rt_leaf_cutoff: RT_OWN_CUTOFF's alpha cut-off (0: the helper's 0.5)
   uint32_t di_flags = 0;     // Shared::rt_di_flags: RT_DI_LIGHTS when this frame asks Path-Traced Torch Light
   std::span<const RtLight> all_lights;  // v46, Torch and Fire Lights "All": RT_LISTED_LIGHTS at most; empty: only `lights`
+  bool lights_for_smoke = false;        // v73: all_lights are for the smoke's store alone (RT_LIST_SMOKE)
   float middle_grey = 0.f;              // Shared::rt_middle_grey
   uint32_t volume_quality = RT_VOLUME_AUTO;  // Shared::rt_volume_quality, with RT_DI_LIGHT_VOLUME_SMOKE
 };
@@ -1959,7 +1960,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       std::copy_n(request.all_lights.begin(), count, bridge.light_data);
     }
     shared->rt_light_total = (bridge.light_data != nullptr) ? count : 0u;
-    shared->rt_light_flags = (bridge.light_data != nullptr) ? RT_LIST_WHOLE : 0u;
+    shared->rt_light_flags = (bridge.light_data == nullptr) ? 0u : (request.lights_for_smoke ? RT_LIST_SMOKE : RT_LIST_WHOLE);
     shared->rt_middle_grey = request.middle_grey;
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->jitter_x = request.jitter[0];

@@ -2542,7 +2542,7 @@ inline void InstallShadowReaders(std::span<const uint32_t> shader_hashes, bool m
 
 // A lit particle's draw (rt_smoke_light.hlsli), after OnShadowReaderDraw gave it the torches' b9: the store of torch light in space
 // where this frame's trace writes it, else nothing at b10 (the shader's sign for the brightest torches). The answer to this
-// frame's request may still be on its way: the last frame's stands for it (dlaa_bridge.h RT_DI_LIGHT_VOLUME_SMOKE).
+// frame's request is still on its way: one of the last frames' stands for it (dlaa_bridge.h RT_DI_LIGHT_VOLUME_SMOKE).
 constexpr auto OnSmokeLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   static thread_local ComPtr<ID3D11SamplerState> game_sampler;
   auto* native = internal::NativeContext(command.cmd_list);
@@ -2554,7 +2554,7 @@ constexpr auto OnSmokeLightDraw = []<typename Context>(Context& command) -> reno
     if (runtime.smoke_light_frame != runtime.frame || !bridge.rt_volume_light[0].srv || bridge.shared == nullptr) return {};
     const uint32_t written = std::atomic_ref(bridge.shared->rt_volume_frame).load(std::memory_order_acquire);
     const auto frame = static_cast<uint32_t>(runtime.frame);
-    if (written == 0 || frame - written > 1) return {};
+    if (written == 0 || frame - written > dlaa_bridge::RT_VOLUME_ANSWER_FRAMES) return {};
     const uint32_t set = frame & 1u;
     native->PSSetShaderResources(43, 1, bridge.rt_volume_light[set].srv.GetAddressOf());
     native->PSSetShaderResources(45, 1, bridge.rt_volume_age[set].srv.GetAddressOf());

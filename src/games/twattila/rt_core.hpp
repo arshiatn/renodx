@@ -5202,7 +5202,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // this request and b9 take this one form, whatever became of the ask.
   const bool torch_real = TorchReal();
   const float torch_brightness = (torch_real ? runtime.settings.torch_brightness : 1.f);
-  const bool listed = !runtime.light_history.Lights().empty() && dlaa_bridge::bridge.light_data != nullptr;
+  const bool listed = runtime.settings.all_lights && !runtime.light_history.Lights().empty() && dlaa_bridge::bridge.light_data != nullptr;
   // The local lights: last frame's nearest and brightest (their reach over their distance, squared, by their colour's
   // brightest channel) within Torch and Fire Shadow Range.
   runtime.lights.clear();
@@ -5362,7 +5362,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   const uint32_t kept_frames = KeptFramesForSlices();
   const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),
                                        camera.jitter_clip[1] * -0.5f * static_cast<float>(render_size[1])};
-  // Torch and Fire Lights "All": every torch (light_history), past the range row and the 128; none with the row off.
+  // Torch and Fire Lights "All", or Smoke Light: every torch (light_history), past the range row and the 128; none with both off.
   auto& listed_lights = runtime.listed_lights;
   listed_lights.clear();
   for (const LocalLight& light : runtime.light_history.Lights() | std::views::take(dlaa_bridge::RT_LISTED_LIGHTS)) {
@@ -5469,6 +5469,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                   | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
       .all_lights = listed_lights,
+      .lights_for_smoke = !runtime.settings.all_lights,
       .middle_grey = middle_grey::latest.load(std::memory_order_relaxed),
       .volume_quality = runtime.settings.smoke_light,
   };
@@ -6467,8 +6468,9 @@ inline void Update(const Settings& settings) {
   const bool keep_placed = internal::host.keep_placed && (settings.casters_out_of_view || keep_seen)
                            && (internal::host.placed_row == nullptr || *internal::host.placed_row != 0.f);
   runtime.keep_seen = keep_placed && keep_seen;
-  // Torch and Fire Lights "All": with the rays tracing the torches; else the list is forgotten here, not at a light draw.
-  const bool all_lights = settings.all_lights && settings.local_lights;
+  // Torch and Fire Lights "All", or Smoke Light: with the rays tracing the torches; else the list is forgotten here, not at a light
+  // draw.
+  const bool all_lights = (settings.all_lights || settings.smoke_light != 0) && settings.local_lights;
   internal::all_lights_wanted.store(all_lights, std::memory_order_relaxed);
   if (!all_lights) {
     runtime.light_history.Clear();

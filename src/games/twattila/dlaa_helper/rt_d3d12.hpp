@@ -4753,12 +4753,29 @@ class RtScene12 {
                  &playback_.handles[vertices - PLAYER_HANDLES.begin()])) {
       return false;
     }
+    // RENODX_TW_PLAY_SMOKE_LIGHT=1 (tests, with RENODX_TW_PLAY_DI_FLAGS=0x400): the arrays of the torch light for smoke, which no
+    // take holds, of the size Auto gives this card; PlayRecording's report tells what the last frame wrote.
+    const bool smoke_light = GetEnvironmentVariableW(L"RENODX_TW_PLAY_SMOKE_LIGHT", nullptr, 0) != 0;
+    if (smoke_light) {
+      std::array<uint32_t, 2> size = {};
+      std::memcpy(&size[0], first.block.data() + offsetof(dlaa_bridge::Shared, rt_width), sizeof(size[0]));
+      std::memcpy(&size[1], first.block.data() + offsetof(dlaa_bridge::Shared, rt_height), sizeof(size[1]));
+      const std::array<uint32_t, 2> cells = dlaa_bridge::VolumeCells(smoke_light_auto_, size[0], size[1]);
+      for (size_t index = 0; index < playback_.volume_handles.size(); ++index) {
+        const bool light = index < 2;
+        if (!make(std::format("volume_{}_{}", light ? "light" : "age", index % 2),
+                  {.format = static_cast<uint32_t>(light ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8_UNORM), .width = cells[0], .height = cells[1], .slices = dlaa_bridge::RT_VOLUME_SLICES, .mips = 1},
+                  &playback_.volume_handles[index])) {
+          return false;
+        }
+      }
+    }
     PlayStamp("textures");
     playback_.requests.resize(requests.size());
     playback_.requests.front() = {.path = std::get<2>(requests.front()), .header = first.header, .data = {first.block.begin(), first.block.end()},
                                   .block_bytes = first.block.size()};
     const std::unique_ptr<dlaa_bridge::Shared> first_block = PlaybackBlock(playback_.requests.front(), 0);
-    const bool opened_scene = Open(*first_block, playback_.version, true);
+    const bool opened_scene = Open(*first_block, (smoke_light ? std::max(playback_.version, 73u) : playback_.version), true);
     MicromapRebake rebake = {.grass_level = micromap_levels[0], .leaf_level = micromap_levels[1]};
     if (rebake.grass_level >= 0 || rebake.leaf_level >= 0) {
       rebake.block = first_block.get();
@@ -4964,7 +4981,8 @@ class RtScene12 {
     // The frame's whole list of torches (main.cpp lights_of): its first request's file has it, a trace without one plays the 128.
     if (request.header.request == 1 || request.lights != nullptr) {
       UseLightList(request.lights);
-      if (static bool said = false; version >= 46 && request.lights == nullptr && (block->rt_light_flags & dlaa_bridge::RT_LIST_WHOLE) != 0
+      if (static bool said = false; version >= 46 && request.lights == nullptr
+                                    && (block->rt_light_flags & (dlaa_bridge::RT_LIST_WHOLE | dlaa_bridge::RT_LIST_SMOKE)) != 0
                                     && block->rt_light_total != 0 && !std::exchange(said, true)) {
         slow_report_ += std::format("{}[TW recorder] {} asks the whole list of {} torches, the recording has none: its {} in the block are played.",
                                     slow_report_.empty() ? "" : "\n", request.path.filename().string(), block->rt_light_total, block->rt_light_count);
@@ -5464,6 +5482,35 @@ class RtScene12 {
     // R-1968's bake census at the play's end (its last played frame).
     *report = std::format("{}; {} requests played ({} passes{}){}{}: {}; {}", loaded_report, played, loops, held_report, flags, offset_report,
                           FinishRecording(), BakeCensus(last_frame + offset + ((loops - 1) * pass_frames) + hold));
+#if defined(RENODX_REGIR)
+    if (playback_.volume_handles[0] != 0) {
+      std::vector<Readback> readbacks;
+      std::array<std::vector<uint8_t>, 2> payloads;
+      const uint32_t set = smoke_light_frame_ & 1u;
+      ID3D12GraphicsCommandList4* list = RecorderList();
+      if (list != nullptr && smoke_light_frame_ != 0) {
+        CopyToReadback(list, "volume_light", smoke_light_[set].Get(), D3D12_RESOURCE_STATE_COMMON, &readbacks);
+        CopyToReadback(list, "volume_age", smoke_age_[set].Get(), D3D12_RESOURCE_STATE_COMMON, &readbacks);
+      }
+      if (list == nullptr || !RunRecorderList(list) || readbacks.size() != 2 || !ReadbackPayload(&readbacks[0], &payloads[0]) || !ReadbackPayload(&readbacks[1], &payloads[1])) {
+        *report += "; torch light for smoke: never written";
+        return false;
+      }
+      const std::span<const uint8_t> light = std::span(payloads[0]).subspan(sizeof(recording::TextureHeader));
+      const std::span<const uint8_t> age = std::span(payloads[1]).subspan(sizeof(recording::TextureHeader));
+      double sum = 0.;
+      size_t lit = 0;
+      for (size_t cell = 0; cell < age.size(); ++cell) {
+        std::array<uint16_t, 3> texel = {};
+        std::memcpy(texel.data(), light.data() + (cell * 8), sizeof(texel));
+        const float green = DirectX::PackedVector::XMConvertHalfToFloat(texel[1]);
+        sum += green;
+        if (green > 0.f) ++lit;
+      }
+      *report += std::format("; torch light for smoke, frame {}: {} of {} cells lit, green {:.6g} a cell, oldest cell {} frames, bytes {:016X} {:016X}", smoke_light_frame_, lit,
+                             age.size(), sum / static_cast<double>(age.size()), *std::ranges::max_element(age), HashBytes(std::as_bytes(light)), HashBytes(std::as_bytes(age)));
+    }
+#endif
     PlayStamp("finished");
     // A disk stop fails the play (the player's exit 1; FinishRecording wrote no complete.txt).
     return !disk_stopped_;
@@ -11417,9 +11464,12 @@ class RtScene12 {
     pass(regir_pipeline_.Get(), (Onion().second + 63) / 64, 1);
   }
 
-  // The torches the add-on sent beside the 128 (bridge v46, Torch and Fire Lights "All"; empty: none).
-  // RENODX_TW_TEST_LIGHT_LIST=<file> (tests, read once): that file's RtLights in every request.
-  std::span<const dlaa_bridge::RtLight> SentLights(const dlaa_bridge::Shared& shared, uint32_t version) const {
+  // The torches the add-on sent beside the 128 (bridge v46, Torch and Fire Lights "All"; empty: none), or with `lists` RT_LIST_SMOKE
+  // too those that only the smoke's store may take.
+  // RENODX_TW_TEST_LIGHT_LIST=<file> (tests, read once): that file's RtLights in every request; with RENODX_TW_TEST_LIGHT_LIST_SMOKE=<n>
+  // as RT_LIST_SMOKE's, n more of them each frame (0: all from the first one on).
+  std::span<const dlaa_bridge::RtLight> SentLights(const dlaa_bridge::Shared& shared, uint32_t version,
+                                                   uint32_t lists = dlaa_bridge::RT_LIST_WHOLE) const {
 #if defined(RENODX_RECORDER)
     static const std::vector<dlaa_bridge::RtLight> test_list = [] {
       std::array<char, MAX_PATH> path = {};
@@ -11431,9 +11481,19 @@ class RtScene12 {
       }
       return lights;
     }();
-    if (!test_list.empty()) return test_list;
+    static const int smoke_step = [] {
+      std::array<char, 16> value = {};
+      return (GetEnvironmentVariableA("RENODX_TW_TEST_LIGHT_LIST_SMOKE", value.data(), static_cast<DWORD>(value.size())) != 0) ? std::atoi(value.data()) : -1;
+    }();
+    static const uint32_t first_frame = shared.rt_frame;
+    if (!test_list.empty() && smoke_step < 0) return test_list;
+    if (!test_list.empty()) {
+      if ((lists & dlaa_bridge::RT_LIST_SMOKE) == 0) return {};
+      const size_t sent = size_t{shared.rt_frame - first_frame + 1} * static_cast<size_t>(smoke_step);
+      return std::span(test_list).first((smoke_step == 0) ? test_list.size() : std::min(test_list.size(), sent));
+    }
 #endif
-    if (version < 46 || light_list_ == nullptr || (shared.rt_light_flags & dlaa_bridge::RT_LIST_WHOLE) == 0) return {};
+    if (version < 46 || light_list_ == nullptr || (shared.rt_light_flags & lists) == 0) return {};
     return *light_list_;
   }
 
@@ -11480,17 +11540,25 @@ class RtScene12 {
       grid_torches_.clear();
       const bool gridded = eye_[3] != 0.f && smoke_light_[0] && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE) != 0;
       const std::array<double, 2> grid_corner = {TorchGridCorner(eye_[0]), TorchGridCorner(eye_[2])};
+      // While the picks take b4's 128, the smoke's store still takes every torch the add-on sent: in this half past the 128's places
+      // (fixed, so that the grid holds while their count changes), in no map and not among listed_lights_.
+      std::span<const dlaa_bridge::RtLight> behind;
+      if (gridded && count != 0 && sent.empty()) {
+        behind = SentLights(shared, version, dlaa_bridge::RT_LIST_WHOLE | dlaa_bridge::RT_LIST_SMOKE);
+        behind = behind.first(std::min<size_t>(behind.size(), dlaa_bridge::RT_LISTED_LIGHTS - dlaa_bridge::RT_ALL_LIGHTS));
+      }
       if (count != 0) {
         // Kept from this frame's eye, as CopyLights' (rt_di_surface.hlsli DiLightOf moves the last trace's half); matched as sent.
-        const auto keep = [&](uint32_t light, dlaa_bridge::RtLight torch) {
-          places[light] = {.place = {torch.place[0], torch.place[1], torch.place[2]}, .reach = torch.reach};
+        const auto keep = [&](uint32_t light, dlaa_bridge::RtLight torch, bool in_grid) {
+          const LightPlace place = {.place = {torch.place[0], torch.place[1], torch.place[2]}, .reach = torch.reach};
+          if (light < count) places[light] = place;
           for (size_t axis = 0; eye_[3] != 0.f && axis < 3; ++axis) torch.place[axis] = static_cast<float>(double{torch.place[axis]} - double{eye_[axis]});
           std::memcpy(slot->listed_data + (light * sizeof(torch)), &torch, sizeof(torch));
           // A real torch's light has no end: it stands in no cell.
-          if (gridded && torch.reach > 0.f && std::isfinite(torch.reach) && torch.colour[0] + torch.colour[1] + torch.colour[2] > 0.f
+          if (in_grid && torch.reach > 0.f && std::isfinite(torch.reach) && torch.colour[0] + torch.colour[1] + torch.colour[2] > 0.f
               && (torch.kind & dlaa_bridge::RT_LIGHT_REAL) == 0) {
-            grid_torches_.push_back({.x = static_cast<float>(places[light].place[0] - grid_corner[0]),
-                                     .z = static_cast<float>(places[light].place[2] - grid_corner[1]),
+            grid_torches_.push_back({.x = static_cast<float>(place.place[0] - grid_corner[0]),
+                                     .z = static_cast<float>(place.place[2] - grid_corner[1]),
                                      .reach = torch.reach,
                                      .number = light});
           }
@@ -11500,17 +11568,20 @@ class RtScene12 {
             const float* place = SharedLight(shared, light, false);
             const float* colour = SharedLight(shared, light, true);
             keep(light, {.place = {place[0], place[1], place[2]}, .reach = place[3], .colour = {colour[0], colour[1], colour[2]},
-                         .kind = (version >= 32 ? shared.rt_light_kinds[light] : dlaa_bridge::RT_LIGHT_SMOOTH)});
+                         .kind = (version >= 32 ? shared.rt_light_kinds[light] : dlaa_bridge::RT_LIGHT_SMOOTH)},
+                 gridded && behind.empty());
           }
+          for (uint32_t light = 0; light < behind.size(); ++light) keep(dlaa_bridge::RT_ALL_LIGHTS + light, behind[light], true);
         } else {
-          for (uint32_t light = 0; light < count; ++light) keep(light, sent[light]);
+          for (uint32_t light = 0; light < count; ++light) keep(light, sent[light], gridded);
         }
         LightMaps maps;
         MatchLights(places, listed_places_, &maps);
         std::ranges::copy(maps.current_to_previous, reinterpret_cast<uint32_t*>(slot->listed_data + LIST_BYTES));
         std::ranges::copy(maps.previous_to_current, reinterpret_cast<uint32_t*>(slot->listed_data + LIST_BYTES + MAP_BYTES));
         listed_half_ ^= 1u;
-        list->CopyBufferRegion(lights_all_.Get(), LIST_BYTES * listed_half_, slot->listed.Get(), 0, uint64_t{count} * sizeof(dlaa_bridge::RtLight));
+        list->CopyBufferRegion(lights_all_.Get(), LIST_BYTES * listed_half_, slot->listed.Get(), 0,
+                               (behind.empty() ? uint64_t{count} : dlaa_bridge::RT_ALL_LIGHTS + behind.size()) * sizeof(dlaa_bridge::RtLight));
         list->CopyBufferRegion(light_maps_.Get(), 0, slot->listed.Get(), LIST_BYTES, uint64_t{count} * sizeof(uint32_t));
         if (!listed_places_.empty()) {
           list->CopyBufferRegion(light_maps_.Get(), MAP_BYTES, slot->listed.Get(), LIST_BYTES + MAP_BYTES, listed_places_.size() * sizeof(uint32_t));
@@ -18402,13 +18473,13 @@ class RtScene12 {
         const uint64_t bytes = (uint64_t{STARTS} + entries.size()) * sizeof(uint32_t);
         const uint64_t room = std::bit_ceil(std::max(bytes, uint64_t{1} << 20));
         if (grid && (!torch_grid_ || torch_grid_->GetDesc().Width < bytes)) {
-          // Its views are written over the old ones: no list on the GPU may still read those.
-          torch_grid_.Reset();
-          if (WaitFor(own_value_)) {
+          // The old one goes and its views are written over: no list on the GPU may still read those.
+          grid = WaitFor(own_value_);
+          if (grid) {
             torch_grid_ = Buffer(room, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
           }
           D3D12_SHADER_RESOURCE_VIEW_DESC view = NO_LIGHT_MAPS;
-          if (torch_grid_) {
+          if (grid && torch_grid_) {
             view.Buffer.NumElements = STARTS;
             device_->CreateShaderResourceView(torch_grid_.Get(), &view, Descriptor(TORCH_GRID_STARTS));
             view.Buffer.FirstElement = STARTS;
@@ -20859,6 +20930,7 @@ class RtScene12 {
     std::unordered_map<std::string, ComPtr<ID3D12Resource>> textures;
     std::array<uint64_t, PLAYER_HANDLES.size()> handles = {};
     std::array<uint64_t, DI_LIGHT_NAMES.size()> di_light_handles = {};
+    std::array<uint64_t, 4> volume_handles = {};  // RENODX_TW_PLAY_SMOKE_LIGHT's: the two sets' light, then their age
     std::vector<PlaybackRequest> requests;
     uint32_t version = 0;
     uint32_t first_frame = 0;
@@ -20895,10 +20967,10 @@ class RtScene12 {
     // Nor are the smoke's maps recorded: without them the take's fog has no smoke (the truth by rays: a request at RT_SMOKE_QUALITY_SHIFT's highest value).
     block->rt_smoke_map = 0;
     block->rt_smoke_views = 0;
-    // The torch light for smoke is written for the game's smoke alone, which a take does not draw.
+    // The torch light for smoke is written for the game's smoke alone, which a take does not draw: the player's own arrays or none.
     for (size_t set = 0; set < 2; ++set) {
-      block->rt_volume_light[set] = 0;
-      block->rt_volume_age[set] = 0;
+      block->rt_volume_light[set] = playback_.volume_handles[set];
+      block->rt_volume_age[set] = playback_.volume_handles[2 + set];
     }
     block->rt_frame += frame_offset;
     if (request.eye[3] != 0.f) {
@@ -21966,7 +22038,8 @@ class RtScene12 {
       if (!cluster_data.empty()) AddChunk(&chunks, recording::CHUNK_SETS, "sets", std::as_bytes(cluster_data));
 #if defined(RENODX_REGIR)
       // The frame's whole list of torches, once a frame: its first request's (`index` is past it already).
-      if (const auto sent = SentLights(shared, version); recording_.index == 1 && !sent.empty()) {
+      if (const auto sent = SentLights(shared, version, dlaa_bridge::RT_LIST_WHOLE | dlaa_bridge::RT_LIST_SMOKE);
+          recording_.index == 1 && !sent.empty()) {
         AddChunk(&chunks, recording::CHUNK_LIGHTS, "lights_all", std::as_bytes(sent));
       }
 #endif

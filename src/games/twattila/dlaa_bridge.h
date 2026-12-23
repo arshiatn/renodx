@@ -66,6 +66,8 @@ constexpr uint32_t RT_ALL_LIGHTS = 128;
 // mapping <name>_lights; `rt_light_flags`: the list is whole (false: the mapping is missing).
 constexpr uint32_t RT_LISTED_LIGHTS = 32768;
 constexpr uint32_t RT_LIST_WHOLE = 1;
+// v73, Smoke Light with fewer torches than "All": the whole list is there for the smoke's store alone, nothing else takes it.
+constexpr uint32_t RT_LIST_SMOKE = 2;
 struct RtLight {
   float place[3];
   float reach;
@@ -136,10 +138,13 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_PRIMARY = 32;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_DI = 64;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 // Torch light for smoke, the store of light in space (v73, a trace request's; R-2522): the helper writes one of the two sets of
-// Shared::rt_volume_light, the one `rt_frame` & 1 names, and answers that frame's number in rt_volume_frame. Its answer to a
-// steady request comes after the add-on draws with it, so the add-on takes the last frame's for a promise; a promise broken once
-// reads the light of two frames before.
+// Shared::rt_volume_light, the one `rt_frame` & 1 names, and answers that frame's number in rt_volume_frame when it records the
+// pass. A steady request is recorded after the add-on draws with it, and only once its slot is free: several frames later while the
+// game is ahead of the graphics card (up to 3 frames [MS: IDXGIDevice1::SetMaximumFrameLatency, the default]). So the add-on takes
+// an answer of the last RT_VOLUME_ANSWER_FRAMES for a promise [OURS: those 3 and the worker's queue, with room]; a broken promise
+// reads the light that set was written with last.
 constexpr uint32_t RT_DI_LIGHT_VOLUME_SMOKE = 1024;
+constexpr uint32_t RT_VOLUME_ANSWER_FRAMES = 8;
 // Shared::rt_volume_quality and rt_volume_auto: RTX Remix's four steps and its choice by the graphics card [NV: dxvk-remix a437ee8
 // rtx_global_volumetrics.cpp:202-208, rtx_gpu_profile.cpp:176-233].
 constexpr uint32_t RT_VOLUME_AUTO = 0;
