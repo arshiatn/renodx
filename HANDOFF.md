@@ -1835,6 +1835,7 @@
 - [x] 12-23 16:2x: R-2900: proven on the card: bush .29 -> .75 of the right light, meadow at 70 m .37 -> 1.10, at 220 m .12 -> .33; solids get worse, so plants only (needs the plant mark); R-2901: proven on the card: 2.374 % -> 0.000 % with NVIDIA's rule; goes in with step N Owner: coord.
 - [x] 12-23 16:3x: R-2653: design ready in RTX Remix's form (N/flat_rays): the card turns to the ray, its own card left out; priority up (6,104 in one take, from 105 m on); two readers, then code after K2 + K3; Sprite Soldiers in Ray Tracing Off / Sun Only / Every Ray Owner: coord.
 - [x] 12-23 16:3x: R-2803: Ryse and Rome reviewed: right; Rome's bloom at 50 % gets a cure, then both merge with Warhammer III's Owner: coord.
+- [x] 12-23 16:3x: R-2412: NRD's newest library is merged (aa9ca2cf8); the ray lengths for Ray Reconstruction are built (398bafedd), one reader left Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
