@@ -1709,6 +1709,7 @@
 - [x] 12-23 07:4x: R-1542: 12-23: MUST before the new pins: the smoke check's pattern for the plug-in's block knows versions 2 and 3 only, ours is 4 now (cure as in the recordings' script, N/round_0650/fix_block4.py): else the ride stops at its first start Owner: coord.
 - [x] 12-23 08:5x: R-972: PASSED in the game 12-23 08:56: 8 of 8 stopped flights told on exactly the landing frame, none of 16 others; the row can be switched on with the next build after the ordinary defaults check; R-2759: the 12-23 start ran with frame generation off (the live switch is only read while recording): its three checks go into the one start with the next build, switched on by a timed entry Owner: coord.
 - [x] 12-23 09:1x: R-2379: coded and proven 12-23 (torch_wall_1223b 5b2b7c50c): no ray gets through the wall any more, both looks; read before the merge Owner: coord.
+- [x] 12-23 09:1x: R-2815: step S1 being coded 12-23 (reflect_s1_1223b) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
