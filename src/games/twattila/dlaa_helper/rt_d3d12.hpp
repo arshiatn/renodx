@@ -90,6 +90,9 @@
 #endif
 #include "./nrd_d3d12.hpp"
 #include "./rrg_d3d12.hpp"
+#if defined(RENODX_RRG) && !defined(RENODX_NRD)
+#undef RENODX_RRG  // the scene gives AMD's denoiser NRD's inputs: without NRD it has neither
+#endif
 #if defined(RENODX_NRD)
 #include "rt_nrd_finish_AMBIENT.h"         // dxc -Fh (build.ps1)
 #include "rt_nrd_finish_AMBIENT_VIEW_Z.h"  // dxc -Fh (build.ps1)
@@ -2880,6 +2883,8 @@ class RtScene12 {
     }
     return device_.Get();
   }
+#else
+  [[nodiscard]] static bool RayRegenerationShows() { return false; }
 #endif
   // The last wait that timed out: this queue's fence then and the value it waited for.
   struct Stall {
