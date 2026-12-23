@@ -1752,6 +1752,7 @@
 - [x] 12-23 12:3x: R-2411: unified_row_1223b dedc22e5c: experimental row works, off by default; two readers (which of hybrid / unified is right in brightness), then the merge; R-1636: CORRECTION: the note of 12-23 12:3x about unified_row belongs to R-2411, not here; this row (NV1 foliage) is unchanged Owner: coord.
 - [x] 12-23 12:3x: R-2514: ray_scene_1223b landed in join_1220 b5a40a2a5 (G3, C0-B, G1: cluster memory -6.0 / -9.7 %); G2 / G5b next: clusters straight from triangles -32 % Owner: coord.
 - [x] 12-23 12:3x: R-2411: see R-2878: hybrid's bounce may be too bright, the unified mode may be right Owner: coord.
+- [x] 12-23 12:4x: R-2435: read by two: YES, 0 MUST; small patches (far trees' shadows steady, texts, judge per map) by OUT; merges after the ride Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
