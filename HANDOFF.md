@@ -1777,6 +1777,7 @@
 - [x] 12-23 13:4x: R-2735: briefs with cures ready (moving_bounce_c6_read_c): C6 commits 1 + 2 and C2 side by side; R-2851: closed for Attila: nothing is drawn by the shadow pass only; port line for Pharaoh and Troy; R-2852: closed for Attila: no masks in texture arrays; port line for Pharaoh and Troy; R-2850: only grass needs it: rounding now (C2a), 32-bit form with S4b (C2b); R-1968: micromaps lost for good in three cases: cure in Remix's form (C1), brief ready; R-2510: size limits closed; shared bake (C3) last Owner: coord.
 - [x] 12-23 13:4x: R-2059: S2 (N\unified_shine_join) is NVIDIA's own form of the mirrors; R-1945 folded in here; R-1945: closed into R-2059 Owner: coord.
 - [x] 12-23 13:4x: R-2381: step S0 (exact_places_1223b) passed its reader; merges right after surface_moved_1223b; step V next Owner: coord.
+- [x] 12-23 13:4x: R-2417: part B's call takes map places; order in N\fog_fold2\order.md Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
