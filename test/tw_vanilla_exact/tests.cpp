@@ -522,6 +522,8 @@ static std::optional<std::vector<float>> Override(std::string_view name, const F
   if (name == "g_viewport_offset_scale") return std::vector<float>{0.f, 0.f, 1.f, 1.f};  // the whole screen (offset, scale)
   if (name == "g_num_of_samples") return std::vector<float>{static_cast<float>(frame.samples)};
   if (name == "g_supersampling") return std::vector<float>{1.f};
+  // At any other scale the mirror pass takes a texel for one whole pixel, on purpose (f27bdc711): tw_reflect_blur's and tw_thrones_ssr's.
+  if (name == "g_buffers_scale") return std::vector<float>{1.f};
   if (name == "g_gamma_output") return std::vector<float>{2.f};
   if (name == "g_inv_gamma_output") return std::vector<float>{0.5f};
   if (name == "g_brightness") return std::vector<float>{1.f};  // menu Brightness 10, the default
