@@ -508,6 +508,7 @@
 #include <tuple>
 
 #include "./rt_recording.h"
+#include "./rt_recording_layout.h"
 #include "./rt_uses.h"
 #if defined(RENODX_NRD)
 #include "rt_nrd_finish_BOUNCE_SH_NO_REJITTER.h"  // dxc -Fh (build.ps1)
@@ -3198,6 +3199,8 @@ class RtScene12 {
     TakePlacedCount(own_value_);
     ForgetDynamicBlases();
     std::vector<uint8_t> chunks;
+    const std::string layout = recording::LayoutText(LayoutRows());
+    AddChunk(&chunks, recording::CHUNK_LAYOUT, "layout", std::as_bytes(std::span(layout)));
     std::apply([&](const auto&... field) { (AddChunk(&chunks, recording::CHUNK_FIELD, field.first, std::as_bytes(std::span(&(this->*field.second), 1))), ...); },
                RecordedFields());
     const auto add_ranges = [&](const char* name, const Ranges& ranges) {
@@ -3315,8 +3318,7 @@ class RtScene12 {
     }
     std::memcpy(&header, data.data(), sizeof(header));
     if (header.magic != recording::MAGIC || !recording::FormatPlayable(header.format)
-        || header.bridge_version < dlaa_bridge::OLDEST_VERSION || header.bridge_version > dlaa_bridge::VERSION
-        || header.layout != RecordingLayout()) {
+        || header.bridge_version < dlaa_bridge::OLDEST_VERSION || header.bridge_version > dlaa_bridge::VERSION) {
       *why = std::format(
           "state.bin is another build's (format {} bridge v{} layout {:016X}, written by {}; this helper: formats {} to {} "
           "bridge v{} layout {:016X})",
@@ -3329,6 +3331,7 @@ class RtScene12 {
     std::unordered_map<std::string, std::span<const uint8_t>> resources;
     std::vector<std::span<const uint8_t>> mesh_chunks;
     std::vector<std::span<const uint8_t>> set_chunks;
+    std::string_view layout_chunk;
     bool ended = false;
     for (uint64_t at = sizeof(header); !ended;) {
       recording::ChunkHeader chunk = {};
@@ -3356,6 +3359,9 @@ class RtScene12 {
         case recording::CHUNK_SET:
           set_chunks.push_back(bytes);
           break;
+        case recording::CHUNK_LAYOUT:
+          layout_chunk = {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+          break;
         default:
           break;
       }
@@ -3364,12 +3370,20 @@ class RtScene12 {
       *why = "state.bin is truncated (no end chunk)";
       return false;
     }
-    bool fitting = true;
-    std::apply([&](const auto&... field) { ((fitting = fitting && fields.contains(field.first) && fields[field.first].size() == sizeof(this->*field.second)), ...); },
-               RecordedFields());
-    if (!fitting) {
-      *why = "state.bin's fields do not fit this helper";
+    recording::RecordedLayout recorded_layout;
+    std::string unread;
+    if (const std::string refused = recording::RefuseLayout(LayoutRows(), layout_chunk, header.layout, fields, resources, &recorded_layout, &unread); !refused.empty()) {
+      *why = std::format("state.bin (written by {}) does not fit this helper: {}", std::string_view(header.helper, strnlen(header.helper, sizeof(header.helper))), refused);
       return false;
+    }
+    std::deque<std::vector<uint8_t>> widened;  // the chunks whose records were shorter when they were recorded
+    for (std::span<const uint8_t>& chunk : mesh_chunks) {
+      const MeshRecord defaults = {};
+      chunk = recording::WidenRecord(chunk, recorded_layout.find("record mesh_record")->second.bytes, std::as_bytes(std::span(&defaults, 1)), &widened);
+    }
+    for (std::span<const uint8_t>& chunk : set_chunks) {
+      const SetRecord defaults = {};
+      chunk = recording::WidenRecord(chunk, recorded_layout.find("record set_record")->second.bytes, std::as_bytes(std::span(&defaults, 1)), &widened);
     }
     // The device's own choices must be the recording's (the pools' sizes and the passes depend on them).
     const auto recorded = [&](const char* name, auto* value) { std::memcpy(value, fields[name].data(), sizeof(*value)); };
@@ -3465,7 +3479,20 @@ class RtScene12 {
         return false;
       }
     }
-    std::apply([&](const auto&... field) { (std::memcpy(&(this->*field.second), fields[field.first].data(), sizeof(this->*field.second)), ...); }, RecordedFields());
+    std::string layout_report;  // the fields that start at their first value
+    for (const auto& [name, value] : FieldSpans()) {
+      const auto found = fields.find(std::string(name));
+      const size_t recorded_bytes = ((found != fields.end()) ? std::min(found->second.size(), value.size()) : 0u);
+      if (recorded_bytes != 0) {
+        std::memcpy(value.data(), found->second.data(), recorded_bytes);
+      }
+      if (recorded_bytes != value.size()) {
+        layout_report += (layout_report.empty() ? "; not recorded, start at their first value: " : ", ") + recording::FirstValueText(name, value, recorded_bytes);
+      }
+    }
+    if (!unread.empty()) {
+      layout_report += "; recorded, not read by this helper: " + unread;
+    }
     sharc_asked_frame_ = sharc_frame_;
     // A dropped SHaRC table: its recorded frame would skip the cold table's update at that frame.
     if (sharc_dropped) {
@@ -3529,9 +3556,13 @@ class RtScene12 {
     for (size_t signal = 0; signal < recorded_nrd_.size(); ++signal) {
       recorded_nrd_[signal].reset();
       const auto found = fields.find(std::format("nrd{}", signal));
+      if (found == fields.end()) continue;
       // (A recording before the eye ends before Kept's last member.)
       constexpr size_t OLDER_BYTES = sizeof(RecordedNrd::size) + offsetof(Nrd12::Kept, last_eye);
-      if (found == fields.end() || (found->second.size() != sizeof(RecordedNrd::size) + sizeof(Nrd12::Kept) && found->second.size() != OLDER_BYTES)) continue;
+      if (constexpr size_t NRD_BYTES = sizeof(RecordedNrd::size) + sizeof(Nrd12::Kept); found->second.size() != NRD_BYTES && found->second.size() != OLDER_BYTES) {
+        layout_report += std::format("; nrd{} has {} bytes recorded, {} here: that denoiser starts cold", signal, found->second.size(), NRD_BYTES);
+        continue;
+      }
       RecordedNrd& nrd = recorded_nrd_[signal].emplace();
       std::memcpy(nrd.size.data(), found->second.data(), sizeof(nrd.size));
       std::memcpy(&nrd.kept, found->second.data() + sizeof(nrd.size), found->second.size() - sizeof(nrd.size));
@@ -4115,8 +4146,8 @@ class RtScene12 {
       first_hop = (reuse_parity_ != 0) ? "; ReSTIR GI's first history hop reads the recorded ray starts (set 0)"
                                        : "; ReSTIR GI's first history hop has no kept ray starts (set 1, not recorded: this frame's start, F-T1K's fallback)";
     }
-    *why = std::format("state of frame {} loaded: {} meshes, {} cluster sets, {} GPU resources{}{}{}", header.frame, meshes_.size(), sets_.size(), resources.size(),
-                       first_hop, rebake_report, sharc_report);
+    *why = std::format("state of frame {} loaded: {} meshes, {} cluster sets, {} GPU resources{}{}{}{}", header.frame, meshes_.size(), sets_.size(), resources.size(),
+                       first_hop, rebake_report, sharc_report, layout_report);
     return true;
   }
 
@@ -4364,6 +4395,11 @@ class RtScene12 {
       request.data.assign(file.block.begin(), file.block.end());
       request.data.insert(request.data.end(), file.sets.begin(), file.sets.end());
       request.block_bytes = file.block.size();
+      if (!file.lights.empty()) {
+        std::vector<dlaa_bridge::RtLight> lights(std::min<size_t>(file.lights.size() / sizeof(dlaa_bridge::RtLight), dlaa_bridge::RT_LISTED_LIGHTS));
+        std::memcpy(lights.data(), file.lights.data(), lights.size() * sizeof(dlaa_bridge::RtLight));
+        request.lights = std::make_shared<const std::vector<dlaa_bridge::RtLight>>(std::move(lights));
+      }
       // A field past an older block's end: 0.
       const auto block_word = [&](size_t offset) {
         uint32_t word = 0;
@@ -4473,6 +4509,15 @@ class RtScene12 {
       return false;
     }
     const uint32_t version = std::max(playback_.version, block->version);
+    // The frame's whole list of torches (main.cpp lights_of): its first request's file has it, a trace without one plays the 128.
+    if (request.header.request == 1 || request.lights != nullptr) {
+      UseLightList(request.lights);
+      if (static bool said = false; version >= 46 && request.lights == nullptr && (block->rt_light_flags & dlaa_bridge::RT_LIST_WHOLE) != 0
+                                    && block->rt_light_total != 0 && !std::exchange(said, true)) {
+        slow_report_ += std::format("{}[TW recorder] {} asks the whole list of {} torches, the recording has none: its {} in the block are played.",
+                                    slow_report_.empty() ? "" : "\n", request.path.filename().string(), block->rt_light_total, block->rt_light_count);
+      }
+    }
     switch (request.header.request) {
       case 1:
         before_trace();
@@ -18307,6 +18352,7 @@ class RtScene12 {
     std::vector<UINT> rows;
     std::vector<UINT64> row_bytes;
     uint32_t columns = 0;  // 0: whole rows
+    bool hash_only = false;  // its SHA-256 alone (a live take's DI request: RecordRequest)
   };
   // The output files (a play's RENODX_TW_PLAY_OUTPUTS / _RAW / _COMPARE, ReadOutputForm; d_r1966_1217.md 6.4): `on`
   // each request's output_*.bin and each trace's digest_*.txt; `hashed` their chunks as SHA-256s (CHUNK_HASH, the own
@@ -18454,6 +18500,30 @@ class RtScene12 {
                            .made_by = row.made_by, .history = row.history, .written_by = row.written_by, .output = row.output});
     }
     return resources;
+  }
+
+  // state.bin's rows by their names (CHUNK_LAYOUT, rt_recording_layout.h): what this helper writes and needs back.
+  std::vector<recording::LayoutRow> LayoutRows() {
+    using recording::LayoutKind;
+    std::vector<recording::LayoutRow> rows;
+    for (const auto& [name, value] : FieldSpans()) {
+      rows.push_back({.name = name, .bytes = value.size()});
+    }
+    rows.push_back({.name = KEPT_EYES, .bytes = sizeof(kept_eyes_)});
+    for (const char* name : {"free_triangles", "free_uvs", "free_instances", "free_set_units", "free_templates"}) {
+      rows.push_back({.kind = LayoutKind::LIST, .name = name, .bytes = 8});
+    }
+    rows.push_back({.kind = LayoutKind::LIST, .name = "free_records", .bytes = sizeof(uint32_t)});
+    rows.push_back({.kind = LayoutKind::LIST, .name = "pending_frees", .bytes = 6 * sizeof(uint32_t)});
+    rows.push_back({.kind = LayoutKind::LIST, .name = "pending_set_frees", .bytes = 4 * sizeof(uint32_t)});
+    for (const ResourceRow& row : ResourceRows()) {
+      rows.push_back({.kind = LayoutKind::RESOURCE, .name = row.name, .bytes = row.bytes, .index = row.index});
+    }
+    rows.push_back({.kind = LayoutKind::RECORD, .name = recording::MESH_RECORD, .bytes = sizeof(MeshRecord)});
+    rows.push_back({.kind = LayoutKind::RECORD, .name = recording::SET_RECORD, .bytes = sizeof(SetRecord)});
+    rows.push_back({.kind = LayoutKind::RECORD, .name = recording::MICROMAP_BYTES, .bytes = sizeof(MicromapBytes)});
+    rows.push_back({.kind = LayoutKind::RECORD, .name = recording::MICROMAP_DESC, .bytes = sizeof(D3D12_RAYTRACING_OPACITY_MICROMAP_DESC)});
+    return rows;
   }
 
   // The snapshot's layout (FileHeader::layout): its fields' names and sizes, the resources' names, the chunks' structs.
@@ -18614,6 +18684,7 @@ class RtScene12 {
     recording::FileHeader header;
     std::span<const uint8_t> block;
     std::span<const uint8_t> sets;
+    std::span<const uint8_t> lights;
     std::vector<PlaybackResource> resources;
   };
   // `path` read into `file`, its header checked (this format and a bridge version this helper plays). False: `report` says why.
@@ -18701,6 +18772,7 @@ class RtScene12 {
       at += chunk.name_bytes + chunk.bytes;
       if (chunk.kind == recording::CHUNK_BLOCK) file->block = bytes;
       if (chunk.kind == recording::CHUNK_SETS) file->sets = bytes;
+      if (chunk.kind == recording::CHUNK_LIGHTS) file->lights = bytes;
       if (chunk.kind == recording::CHUNK_TEXTURE || chunk.kind == recording::CHUNK_BUFFER) {
         file->resources.push_back({.name = std::move(name), .bytes = bytes});
       }
@@ -18764,6 +18836,7 @@ class RtScene12 {
     recording::FileHeader header;
     std::vector<uint8_t> data;
     size_t block_bytes = 0;
+    std::shared_ptr<const std::vector<dlaa_bridge::RtLight>> lights;  // its frame's whole list of torches (null: none recorded)
     std::vector<std::pair<ID3D12Resource*, Staged>> inputs;
     std::array<float, 4> eye = {};  // LiftRequestInput's (w 0: played as recorded)
   };
@@ -19643,11 +19716,24 @@ class RtScene12 {
     const DWORD test_throw_length =
         GetEnvironmentVariableA("RENODX_TW_TEST_RECORD_THROW", test_throw.data(), static_cast<DWORD>(test_throw.size()));
     const std::string_view throw_at = ((test_throw_length < test_throw.size()) ? std::string_view(test_throw.data(), test_throw_length) : std::string_view());
+    std::string rewritten;  // the hash_only inputs with other bytes than the last request that kept them
     for (Readback& readback : *readbacks) {
       if (!throw_at.empty() && throw_at == std::format("{}:{}", path.filename().string(), readback.name)) throw std::bad_alloc();
       std::vector<uint8_t> payload;
       if (!ReadbackPayload(&readback, &payload)) {
         recording_.failed += readback.name + " could not be read; ";
+        continue;
+      }
+      if (readback.hash_only) {
+        const auto last = std::ranges::find(recording_.hashes, readback.name, &std::pair<std::string, uint64_t>::first);
+        if (last == recording_.hashes.end() || last->second != HashBytes(std::as_bytes(std::span(payload)))) {
+          rewritten += readback.name + " ";
+        }
+        if (const std::optional<recording::Digest> digest = recording::Sha256Digest(payload)) {
+          write_chunk(recording::CHUNK_HASH, readback.name, *digest);
+        } else {
+          recording_.failed += readback.name + "'s SHA-256 failed; ";
+        }
         continue;
       }
       const bool buffer = readback.desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -19750,6 +19836,10 @@ class RtScene12 {
         recording_.failed += std::format("{}: the own cache's map: {}; ", path.filename().string(), why);
       }
     }
+    if (std::ranges::any_of(*readbacks, &Readback::hash_only)) {
+      const std::string text = (rewritten.empty() ? std::string("none") : rewritten);
+      write_chunk(recording::CHUNK_NOTE, "written_since_the_trace", std::span(reinterpret_cast<const uint8_t*>(text.data()), text.size()));
+    }
     const recording::ChunkHeader end = {};
     file.write(reinterpret_cast<const char*>(&end), sizeof(end));
     // Closed here, not by the destructor: the close writes the buffered last bytes, and a failure there must count too.
@@ -19817,7 +19907,7 @@ class RtScene12 {
     }
     constexpr D3D12_RESOURCE_STATES COMMON = D3D12_RESOURCE_STATE_COMMON;
 #if defined(RENODX_RTXDI_DI)
-    const bool di_recorded = light_surface_ && di_light_[0] && di_light_[1] && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
+    const bool di_recorded = light_surface_ && di_light_[0] && di_light_[1];
 #endif
     // A texture's crop for CopyToReadback ({rows, columns}; {0, 0}: whole). The add-on draws the render size into the
     // top-left of its textures (anti_aliasing.hpp's DLSS span; dlaa_bridge.h: `width`, `rt_width` x `rt_height` "the
@@ -19847,8 +19937,15 @@ class RtScene12 {
     if (recording_.inputs) {
       AddChunk(&chunks, recording::CHUNK_BLOCK, "block", std::as_bytes(std::span(&shared, 1)).first(dlaa_bridge::SharedBytes(version)));
       if (!cluster_data.empty()) AddChunk(&chunks, recording::CHUNK_SETS, "sets", std::as_bytes(cluster_data));
+#if defined(RENODX_REGIR)
+      // The frame's whole list of torches, once a frame: its first request's (`index` is past it already).
+      if (const auto sent = SentLights(shared, version); recording_.index == 1 && !sent.empty()) {
+        AddChunk(&chunks, recording::CHUNK_LIGHTS, "lights_all", std::as_bytes(sent));
+      }
+#endif
 #if defined(RENODX_RTXDI_DI)
-      if (di_recorded && (request == 4 || recording_.requests == 1)) {
+      // Every trace's too: the add-on writes it at each trace of a take (torch_di_host.hpp RecordSurface), whatever its rows.
+      if (di_recorded && (request == 4 || request == 1 || recording_.requests == 1)) {
         const auto [rows, columns] = crop(light_surface_.Get());
         CopyToReadback(list, "light_surface", light_surface_.Get(), COMMON, inputs.get(), 0, 0, rows, columns);
       }
@@ -19874,10 +19971,27 @@ class RtScene12 {
                {"positions", positions_.Get()}, {"sun", sun_.Get()}, {"light", light_.Get()}, {"color", previous_color_.Get()},
                {"normals", guide_normals_.Get()}, {"albedo", guide_albedo_.Get()}, {"roughness", guide_roughness_.Get()},
                {"specular_albedo", guide_specular_albedo_.Get()}, {"motion", NrdMotion(shared)}}) {
-        if (input != nullptr && request != 4) {
+        // A live take's DI request: their hashes alone, to show that nothing wrote them since the trace (G5, R-807).
+        if (input != nullptr && (request != 4 || !player_)) {
           const auto [rows, columns] = crop(input);
+          const size_t before = inputs->size();
           CopyToReadback(list, name, input, COMMON, inputs.get(), 0, 0, rows, columns);
+          if (request == 4 && inputs->size() > before) {
+            inputs->back().hash_only = true;
+          }
         }
+      }
+      if (!player_) {
+        // The clocks the frame's other files are joined by (the add-on's logs and dumps have the frame's own number).
+        LARGE_INTEGER counter = {};
+        LARGE_INTEGER frequency = {};
+        QueryPerformanceCounter(&counter);
+        QueryPerformanceFrequency(&frequency);
+        FILETIME utc = {};
+        GetSystemTimePreciseAsFileTime(&utc);
+        const std::string clocks = std::format("frame {} request {} counter {} per_second {} utc_100ns {}", frame, request, counter.QuadPart, frequency.QuadPart,
+                                               (uint64_t{utc.dwHighDateTime} << 32) | utc.dwLowDateTime);
+        AddChunk(&chunks, recording::CHUNK_NOTE, "clocks", std::as_bytes(std::span(clocks)));
       }
     }
     // RENODX_TW_PLAY_HOLD_OUTPUTS' filter: after the index (the bounce file stays _1_bounce) and the list (still submitted, so

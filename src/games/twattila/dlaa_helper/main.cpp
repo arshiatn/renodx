@@ -967,7 +967,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 #if defined(RENODX_RECORDER)
   // The bridge recorder (the recorder build; rt_d3d12.hpp SaveRecordingState): with RENODX_TW_RECORD=<folder> (relative: the
   // helper's) set when the game starts, a recording starts at the trace of frame RENODX_TW_RECORD_AT (or the first after it)
-  // or at the first after renodx_record_now appears next to the helper (looked for every 30 traces, then deleted): the
+  // or at the first after renodx_record_now appears next to the helper (looked for at every trace, then deleted; a number in
+  // it: the first frame, the add-on's one trigger, test_hooks.hpp's key "record"; a second one: how many frames): the
   // snapshot, then the requests of RENODX_TW_RECORD_FRAMES frames (2) into <folder>\frame_<frame> (with
   // RENODX_TW_RECORD_HISTORIES=1 the last frame's histories too).
   const std::filesystem::path record_folder = [&] {
@@ -989,7 +990,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const twattila::dlaa_helper::RtScene12* scene = nullptr;  // the recording's (null: none on its way)
     uint32_t traces = 0;
     uint32_t waits = 0;
-  } recorder = {.at = record_number(L"RENODX_TW_RECORD_AT", UINT32_MAX), .frames = std::max(record_number(L"RENODX_TW_RECORD_FRAMES", 2), 1u)};
+  };
+  const uint32_t record_frames = std::max(record_number(L"RENODX_TW_RECORD_FRAMES", 2), 1u);
+  Recorder recorder = {.at = record_number(L"RENODX_TW_RECORD_AT", UINT32_MAX), .frames = record_frames};
   const std::filesystem::path record_marker = std::filesystem::path(folder) / L"renodx_record_now";
   // A recorder's line into the helper's log and <folder>\recorder.log (kept when the helper's log is not: another process
   // holding it, a helper started again).
@@ -1020,9 +1023,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return;
       }
       // The marker stays until a recording starts or is refused (a helper started again finds it too).
-      if (++recorder.traces % 30 == 0 && recorder.at == UINT32_MAX && GetFileAttributesW(record_marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        recorder.at = frame;
-        say(std::format("[TW recorder] renodx_record_now found at frame {}.", frame));
+      ++recorder.traces;
+      if (recorder.at == UINT32_MAX && GetFileAttributesW(record_marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        std::ifstream marker(record_marker);
+        uint32_t named = 0;
+        if (!(marker >> named)) {
+          named = 0;  // no number, or one no frame has: at once
+        }
+        if (!(marker >> recorder.frames) || recorder.frames == 0) {
+          recorder.frames = record_frames;
+        }
+        recorder.at = std::max(frame, named);
+        say(std::format("[TW recorder] renodx_record_now found at frame {}: {} frames from frame {} on.", frame, recorder.frames, recorder.at));
       }
       if (recorder.at == UINT32_MAX || frame < recorder.at) return;
       std::string why;

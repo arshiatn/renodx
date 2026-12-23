@@ -1004,6 +1004,9 @@ static_assert(SharedBytes(45) == offsetof(Shared, rt_geo_normal) + sizeof(uint64
 static_assert(sizeof(Shared) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
+// The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.
+static_assert(offsetof(Shared, rt_eye) == 964936 && offsetof(Shared, rt_light_total) == 964976 && SharedBytes(46) == 964992,
+              "version 46's recordings could not be read");
 
 // The helper's exit codes (not in the block: no version), each end of its own (dlaa_helper/main.cpp) and the addon's
 // TerminateProcess; the addon logs them with HelperExitMeaning. Any other code is Windows' for a crash.

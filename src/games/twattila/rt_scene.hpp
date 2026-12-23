@@ -643,20 +643,22 @@ static PointLightReadback point_light_readback;
 // removed) starts a window: the plugin's row is wanted from then on, LIGHT_ID_LEAD_FRAMES read frames go unlogged, the
 // next <read frames> are logged, and the window's file is written at its end on the render thread. The file
 // (renodx_light_records_<window>.bin): a LightRecordLogHeader, then per read frame a LightRecordFrame and, per copy of
-// the frame's ring slot, a LightRecordCopy and its records' four floats (position and reach, LIGHT_RECORD_BYTES each),
-// every copy (a twin draw's too) in copy order.
+// the frame's ring slot, a LightRecordCopy and its records (LIGHT_RECORD_BYTES each: position and reach, then the colour as
+// the game's own record holds it and 0; version 1, before 12-22: position and reach alone),
+// every copy (a twin draw's too) in copy order. Since version 3 the cameras too, to find the frame whose camera the game
+// chose the lights with: the trace's in each LightRecordFrame, the game's own of each draw in its LightRecordCopy.
 inline constexpr wchar_t LIGHT_ID_LOG_ENV[] = L"RENODX_TW_LIGHT_ID_LOG";
 inline constexpr wchar_t LIGHT_ID_MARKER[] = L"renodx_light_id_now";
-inline constexpr uint32_t LIGHT_ID_MARKER_FRAMES = 60;
+inline constexpr uint32_t LIGHT_ID_MARKER_FRAMES = 15;  // a window begins within half a second, with the camera keys sent beside it
 // [OURS: the ring's three frames and up to five frames of the game's own lag between its submits and the draw that
 // reads them: the plugin's window then holds the submit frame of every logged record (5.3 R4 item 4 keeps five).]
 inline constexpr uint32_t LIGHT_ID_LEAD_FRAMES = 8;
 inline constexpr uint32_t LIGHT_ID_FRAMES_MAX = 100000;
 inline constexpr std::array<char, 4> LIGHT_RECORD_LOG_MAGIC = {'R', 'L', 'I', 'A'};
-inline constexpr uint32_t LIGHT_RECORD_BYTES = 16;
+inline constexpr uint32_t LIGHT_RECORD_BYTES = 32;
 struct LightRecordLogHeader {
   std::array<char, 4> magic = LIGHT_RECORD_LOG_MAGIC;
-  uint32_t version = 1;
+  uint32_t version = 3;
   uint32_t window = 0;
   uint32_t frames = 0;  // read frames in the file
   uint32_t lead_frames = LIGHT_ID_LEAD_FRAMES;
@@ -669,17 +671,27 @@ struct LightRecordFrame {
   uint32_t submit_at_fill = 0;  // and when the slot's fill began
   uint32_t copies = 0;
   uint32_t records = 0;
+  // Version 3: the trace's camera of fill_frame (rows acting on column vectors, without the jitter), all 0: not traced.
+  std::array<float, 16> view_projection = {};
+  uint32_t cut = 0;  // that frame's camera cut (camera_cut::frame_cut), as the kept torches were told it
+  uint32_t reserved = 0;
 };
 inline constexpr uint32_t LIGHT_COPY_SHADOWS_ONLY = 1u << 0;
 inline constexpr uint32_t LIGHT_COPY_STREAMED = 1u << 1;
+inline constexpr uint32_t LIGHT_COPY_OTHER_VIEW = 1u << 2;  // not the main view's draw (PointLightCopy::main_view)
 inline constexpr uint32_t LIGHT_COPY_FALLOFF_SHIFT = 8;
 struct LightRecordCopy {
   uint32_t count = 0;
   uint32_t stride = 0;
   uint32_t position = 0;  // the position's byte offset in a record
   uint32_t flags = 0;     // LIGHT_COPY_*
+  // Version 3, the draw's own view: its viewport (x, y, width, height), its render target's size and the camera in its
+  // pixel shader's constants (as above; all 0: a buffer without the main view's camera, so another view's).
+  std::array<float, 4> viewport = {};
+  std::array<uint32_t, 2> target = {};
+  std::array<float, 16> view_projection = {};
 };
-static_assert(sizeof(LightRecordLogHeader) == 24 && sizeof(LightRecordFrame) == 32 && sizeof(LightRecordCopy) == 16);
+static_assert(sizeof(LightRecordLogHeader) == 24 && sizeof(LightRecordFrame) == 104 && sizeof(LightRecordCopy) == 104);
 enum LightIdPhase : uint8_t {
   LIGHT_ID_IDLE,
   LIGHT_ID_LEAD,
@@ -688,6 +700,9 @@ enum LightIdPhase : uint8_t {
 struct LightSlotFill {
   uint64_t frame = 0;
   uint32_t submit = 0;
+  uint32_t cut = 0;
+  std::array<float, 16> view_projection = {};  // LightRecordFrame's, from its light draws
+  std::vector<LightRecordCopy> copies;         // the slot's, in copy order (the log armed only)
 };
 // The render thread's, but `wanted` (read by the present's Update) and `submit_frame` (the plugin's callback, on the
 // game's submitting threads).
@@ -738,16 +753,22 @@ inline void TurnLightRing(ID3D11DeviceContext* native, uint64_t frame) {
       const auto* first = static_cast<const std::byte*>(data);
       light_id.bytes.insert(light_id.bytes.end(), first, first + size);
     };
-    const internal::LightRecordFrame light_id_frame = {
+    const auto& light_id_fill = light_id.fills[readback.current];
+    internal::LightRecordFrame light_id_frame = {
         .read_frame = frame,
-        .fill_frame = light_id.fills[readback.current].frame,
+        .fill_frame = light_id_fill.frame,
         .submit_at_read = light_id.submit_frame.load(std::memory_order_relaxed),
-        .submit_at_fill = light_id.fills[readback.current].submit};
+        .submit_at_fill = light_id_fill.submit,
+        .view_projection = light_id_fill.view_projection,
+        .cut = light_id_fill.cut};
     {
       // Filled before a loading screen: another battle's torches, for the 128 as for the whole list.
       const std::shared_lock lock(internal::runtime.mutex);
       if (!internal::runtime.light_history.Holds(readback.fills[readback.current])) {
         copies.clear();
+      }
+      if (light_id_logged && light_id_fill.copies.empty()) {  // a frame without a light draw: its trace's view
+        light_id_frame.view_projection = internal::runtime.light_history.ViewOf(light_id_fill.frame).value_or(std::array<float, 16>{});
       }
     }
     // The main view's torches for the whole list. None: no light draw in that frame. Not read: the list stays.
@@ -761,16 +782,15 @@ inline void TurnLightRing(ID3D11DeviceContext* native, uint64_t frame) {
         logged_frame.copies = static_cast<uint32_t>(copies.size());
         for (const auto& copy : copies) logged_frame.records += copy.count;
         append_light_id(&logged_frame, sizeof(logged_frame));
-        for (const auto& copy : copies) {
-          const internal::LightRecordCopy copy_header = {
-              .count = copy.count,
-              .stride = copy.stride,
-              .position = copy.layout.position,
-              .flags = (copy.shadows_only ? internal::LIGHT_COPY_SHADOWS_ONLY : 0u) | (copy.streamed ? internal::LIGHT_COPY_STREAMED : 0u)
-                       | (uint32_t{copy.falloff} << internal::LIGHT_COPY_FALLOFF_SHIFT)};
-          append_light_id(&copy_header, sizeof(copy_header));
+        for (size_t copy_index = 0; copy_index < copies.size(); ++copy_index) {
+          const auto& copy = copies[copy_index];
+          append_light_id(&light_id_fill.copies[copy_index], sizeof(internal::LightRecordCopy));
           for (UINT index = 0; index < copy.count; ++index) {
-            append_light_id(records + copy.offset + (index * copy.stride) + copy.layout.position, internal::LIGHT_RECORD_BYTES);
+            const auto* instance = records + copy.offset + (index * copy.stride);
+            std::array<float, internal::LIGHT_RECORD_BYTES / sizeof(float)> record = {};
+            std::memcpy(record.data(), instance + copy.layout.position, 4 * sizeof(float));
+            std::memcpy(&record[4], instance + copy.layout.colour, 3 * sizeof(float));
+            append_light_id(record.data(), sizeof(record));
           }
         }
       }
@@ -939,7 +959,8 @@ inline void TurnLightRing(ID3D11DeviceContext* native, uint64_t frame) {
     }
     copies.clear();
     readback.used[readback.current] = 0;
-    light_id.fills[readback.current] = {.frame = frame, .submit = light_id.submit_frame.load(std::memory_order_relaxed)};
+    light_id.fills[readback.current] = {.frame = frame, .submit = light_id.submit_frame.load(std::memory_order_relaxed),
+                                        .cut = uint32_t{camera_cut::frame_cut.load(std::memory_order_relaxed)}};
     // E-ID0's window, one step a read frame.
     if (internal::light_id_frames != 0) {
       switch (light_id.phase) {
@@ -1004,6 +1025,7 @@ inline void TurnLightRingBeforeTrace(ID3D11DeviceContext* native, UINT camera_sl
   if (camera_cut::frame_cut.load(std::memory_order_relaxed)) {
     const std::unique_lock lock(runtime.mutex);
     point_light_readback.fills[point_light_readback.current] = runtime.light_history.BeginFrame(traced_light_frame >> 1, true);
+    light_id_log.fills[point_light_readback.current].cut = 1;
   }
 }
 
@@ -1854,6 +1876,46 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
   auto& readback = internal::point_light_readback;
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
+  // The log armed: a new copy's header with its draw's view, and the slot's camera (the frame's trace comes before its light
+  // draws, which read it).
+  const auto log_light_copy = [&](const internal::PointLightCopy& copy) {
+    if (internal::light_id_frames == 0) return;
+    auto& fill = internal::light_id_log.fills[readback.current];
+    {
+      const std::shared_lock lock(internal::runtime.mutex);
+      if (internal::runtime.traced_frame == frame) {
+        fill.view_projection = internal::runtime.traced_view_projection;
+      }
+    }
+    D3D11_VIEWPORT viewport = {};
+    UINT viewports = 1;
+    native->RSGetViewports(&viewports, &viewport);
+    ComPtr<ID3D11RenderTargetView> target_view;
+    native->OMGetRenderTargets(1, target_view.GetAddressOf(), nullptr);
+    D3D11_TEXTURE2D_DESC target_desc = {};
+    if (target_view) {
+      ComPtr<ID3D11Resource> target;
+      target_view->GetResource(target.GetAddressOf());
+      if (ComPtr<ID3D11Texture2D> texture; SUCCEEDED(target.As(&texture))) {
+        texture->GetDesc(&target_desc);
+      }
+    }
+    ComPtr<ID3D11Buffer> camera_buffer;
+    native->PSGetConstantBuffers(internal::host.camera_slot, 1, camera_buffer.GetAddressOf());
+    Camera camera;
+    if (!camera_buffer || internal::host.camera == nullptr || !internal::host.camera(camera_buffer.Get(), &camera)) {
+      camera = {};
+    }
+    fill.copies.push_back({.count = copy.count,
+                           .stride = copy.stride,
+                           .position = copy.layout.position,
+                           .flags = (copy.shadows_only ? internal::LIGHT_COPY_SHADOWS_ONLY : 0u) | (copy.streamed ? internal::LIGHT_COPY_STREAMED : 0u)
+                                    | (copy.main_view ? 0u : internal::LIGHT_COPY_OTHER_VIEW)
+                                    | (uint32_t{copy.falloff} << internal::LIGHT_COPY_FALLOFF_SHIFT),
+                           .viewport = {viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height},
+                           .target = {target_desc.Width, target_desc.Height},
+                           .view_projection = camera.view_projection});
+  };
   // Lights a particle list makes (LightInstances::stream_shader): the draw again as points, one vertex an instance, its
   // vertex shader's outputs streamed out as light records into the ring, read as instances are; the game's geometry and pixel
   // stages, stream targets and topology put back.
@@ -1906,6 +1968,7 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
         readback.copies[readback.current].push_back({.offset = used, .count = count, .stride = RECORD, .layout = {.colour = 16},
                                                      .shadows_only = light_instances.shadows_only, .streamed = true, .falloff = falloff,
                                                      .main_view = frame_history::MainViewport(native)});
+        log_light_copy(readback.copies[readback.current].back());
         used += count * RECORD;
       }
     }
@@ -1960,6 +2023,7 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
       readback.copies[readback.current].push_back(
           {.offset = used, .count = count, .stride = stride, .layout = layout, .shadows_only = light_instances.shadows_only, .falloff = falloff,
            .main_view = frame_history::MainViewport(native)});
+      log_light_copy(readback.copies[readback.current].back());
       used += count * stride;
     }
     if (!BindLocalLights(native)) return {};

@@ -1,4 +1,4 @@
-# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B20; W1-W13: the picture before particles, R-203).
+# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B21; W1-W13: the picture before particles, R-203).
 # Static bars here: the addon registers the scene's readers after the particles' layer (B1c), its table is tests.cpp's.
 # -Mutants: each mutant applied to a mirror of this tree's src folders in the test folder (the worktree is never
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
@@ -118,6 +118,8 @@ $mutantList = @(
   # The inverse without the jitter the depth was drawn with; last frame's rows from its own eye.
   @{ Name = 'M21'; Kills = 'B18'; Old = '  const auto inverse = Inverse(std::span<const double, 16>(jittered));'; New = '  const auto inverse = Inverse(std::span<const double, 16>(rows));' },
   @{ Name = 'M22'; Kills = 'B18'; Old = "= frame_history::Stored(frame_history::RowsFromEye(previous.view_projection, camera.position)),`n  };"; New = "= frame_history::Stored(frame_history::RowsFromEye(previous.view_projection, previous.position)),`n  };" },
+  # The dump without the upscaler's motion.
+  @{ Name = 'M48'; Kills = 'B21'; Old = '      pass_dump::Resource(native, "aa.motion", dlaa_bridge::bridge.motion.texture.Get());'; New = '      ;' },
   @{ Name = 'M20'; Kills = 'R1'; Old = "  reflex::internal::OnFrameCall(device);`n  if (!camera_watched.load(std::memory_order_relaxed) || access"; New = '  if (!camera_watched.load(std::memory_order_relaxed) || access' },
   # The picture before particles: always asked of the helper; the clouds and the sun left out, or drawn twice; copied where it is
   # read; once for all frames; any frame's and any scene's; the display's rectangle; the game's target not put back; draws into

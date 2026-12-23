@@ -39,6 +39,8 @@
 // B6  coloured texels (each channel its own value) before the tone mapper: the upscaler's input is the scene as it is.
 // B8b a frame whose points pass does not draw (the game cleared the texture): the next exposure is what the tone mapper reads;
 //     no line about other points.
+// B21 a pass dump (every draw, or one frame's passes; at 100 % and 50 %) holds the motion the upscaler got in that frame, byte for
+//     byte, and not the frame before's.
 // B16 frame generation on, DLSS and Ray Reconstruction: the HUD-less image comes from the pass after the tone mapper, not from
 //     the tone mapper's linear output.
 // B17 2227 x 1253 (odd, not the display's exact aspect): 0 motion on a still jittered camera, at every pixel (a moved camera
@@ -97,6 +99,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -1844,6 +1847,60 @@ float4 ps(float4 position : SV_Position) : SV_Target {
     std::printf("  B17: 2227 x 1253: the worst motion of a still camera %.6f px (bar 0), of a moved one %.3f px\n", still, moved);
     CHECK("B17", still == 0.f && moved > 0.05f);
     odd_sizes = false;
+    cold();
+  }
+
+  // B21.
+  {
+    namespace dump = twattila::pass_dump::internal;
+    const std::filesystem::path folder = std::filesystem::absolute("dump_b21");
+    std::error_code ignored;
+    std::filesystem::remove_all(folder, ignored);
+    dump::Start(folder);
+    context->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 0.9991f, 0);
+    // The copy that the event "aa.motion" names, as the dump's file holds it.
+    const auto dumped = [](const std::filesystem::path& frame) {
+      const auto whole = [](const std::filesystem::path& path) {
+        std::ifstream file(path, std::ios::binary);
+        return std::string{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+      };
+      const std::string text = whole(frame / "manifest.json");
+      constexpr std::string_view EVENT = R"("before":{"aa.motion":)";
+      constexpr std::string_view COPIES = "\"copies\":[\n";
+      constexpr std::string_view BLOB = R"("blob":")";
+      const size_t event = text.find(EVENT);
+      size_t line = text.find(COPIES);
+      if (event == std::string::npos || line == std::string::npos) return std::string();
+      for (int copy = std::atoi(text.c_str() + event + EVENT.size()); copy > 0; --copy) line = text.find(",\n", line) + 1;
+      const size_t name = text.find(BLOB, line) + BLOB.size();
+      return whole(frame / "blobs" / text.substr(name, text.find('"', name) - name));
+    };
+    for (const auto& [settings, mode] : {std::pair{native, " draws"}, std::pair{half, " draws"}, std::pair{native, ""}}) {
+      cold();
+      std::vector<uint8_t> last;
+      for (int index = 0; index < 6; ++index) {
+        auto registers = camera_registers({(index == 5) ? 0.1f : 0.f, 23.f, -40.f}, {0.4f, -0.3f, 0.85f}, {0.5f, 4000.f}, float(W), float(H));
+        if (index == 5) {
+          last = Read(bridge.motion.texture.Get(), 4);
+          const std::unique_lock lock(dump::state.mutex);
+          dump::Arm(std::format("1 motion{}", mode));
+        }
+        dump::Present(context.Get());
+        camera_frame(settings, &registers, [] {});
+      }
+      const auto frame = folder / "motion" / std::format("frame_{}", dump::state.presents);
+      const std::vector<uint8_t> motion = Read(bridge.motion.texture.Get(), 4);
+      dump::Present(context.Get());
+      dump::Present(context.Get());
+      for (int waited = 0; waited < 1000 && !std::filesystem::exists(frame / "done.txt"); ++waited) Sleep(10);
+      const std::string bytes = dumped(frame);
+      std::printf("  B21: %s, %u x %u: %zu bytes of the upscaler's motion in the dump, %zu in its texture\n", (mode[0] == 0 ? "one frame" : "every draw"),
+                  runtime.render_width, runtime.render_height, bytes.size(), motion.size());
+      CHECK("B21", std::filesystem::exists(frame / "done.txt") && std::ranges::equal(bytes, motion, {}, [](char byte) { return static_cast<uint8_t>(byte); }));
+      CHECK("B21", motion != last);  // this frame's, not the one before's
+    }
+    CHECK("B21", dump::Stop(5000));
+    std::filesystem::remove_all(folder, ignored);
     cold();
   }
 

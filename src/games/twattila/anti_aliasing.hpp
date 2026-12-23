@@ -2108,6 +2108,14 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
           motion_census.Get()});
     native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
     bind(nullptr, {}, {});
+    if (pass_dump::Recording()) {
+      // For test\tw_game_draws (test only): the motion the upscaler gets, and what moved on its own in it.
+      const pass_dump::Pass dump(native, "aa.motion");
+      pass_dump::Resource(native, "aa.motion", dlaa_bridge::bridge.motion.texture.Get());
+      pass_dump::Resource(native, "aa.redrawn", object_motion_views.redrawn.Get());
+      pass_dump::Resource(native, "aa.drawn_motion", object_motion_views.drawn_motion.Get());
+      pass_dump::Resource(native, "aa.drawn_depth", object_motion_views.drawn_depth.Get());
+    }
     if (motion_census) {
       if (const std::vector<uint32_t> counts = ReadCensus(native, motion_census.Get(), MOTION_CENSUS); counts.size() == 8) {
         frame_trace::Mark(std::format(
@@ -3412,6 +3420,21 @@ inline bool GuidesWritten() {
 inline const ID3D11Resource* DepthCopySource(const ID3D11Resource* copy) {
   if (copy == nullptr || reinterpret_cast<uintptr_t>(copy) != internal::depth_copy.load(std::memory_order_relaxed)) return nullptr;
   return reinterpret_cast<const ID3D11Resource*>(internal::kept_depth.load(std::memory_order_relaxed));
+}
+
+// The kept G-buffer's channels 1-3 (normal, colour, constants) where `depth` is of it, as TraceGuides asks below; empty: not.
+inline std::array<ComPtr<ID3D11ShaderResourceView>, 3> TraceGbuffer(ID3D11ShaderResourceView* depth) {
+  ComPtr<ID3D11Resource> resource;
+  depth->GetResource(resource.GetAddressOf());
+  const auto depth_texture = reinterpret_cast<uintptr_t>(resource.Get());
+  const std::unique_lock lock(internal::runtime.mutex);
+  const auto& runtime = internal::runtime;
+  const uintptr_t kept = internal::kept_depth.load(std::memory_order_relaxed);
+  if (runtime.gbuffer_frame + 1 < runtime.frame || kept == 0
+      || (depth_texture != kept && depth_texture != internal::depth_copy.load(std::memory_order_relaxed))) {
+    return {};
+  }
+  return {runtime.guides_gbuffer[0], runtime.guides_gbuffer[1], runtime.guides_gbuffer[2]};
 }
 
 // rt_core's Host::trace_guides, before a trace request under Settings::trace_guides: the G-buffer guides from the kept
