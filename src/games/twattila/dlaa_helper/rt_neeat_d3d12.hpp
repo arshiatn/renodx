@@ -196,7 +196,7 @@ class Neeat12 {
       } else {
         written(made, at(passes, about.slot), about);
       }
-      if (const auto* pick = std::ranges::find(READ_BY_PICKS, about.slot); !input && pick != READ_BY_PICKS.end()) {
+      if (const auto pick = std::ranges::find(READ_BY_PICKS, about.slot); !input && pick != READ_BY_PICKS.end()) {
         read(made, at(picks, static_cast<UINT>(pick - READ_BY_PICKS.begin())), about);
       }
       if (!input && (about.slot == VOTE_WEIGHT || about.slot == VOTE_LIGHT)) written(made, at(picks, PICK_READ_VIEWS + about.slot - VOTE_WEIGHT), about);
