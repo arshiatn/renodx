@@ -4,10 +4,10 @@
 // of ours. Bars, written before the first run:
 // P0 the pyramid: every level the largest of 2 x 2 of the level before, on the processor, bit for bit; 3840 x 2160,
 //    1921 x 1079, 3840 x 1600.
-// P1 the march against hers, over the same pyramid, normals and light: another hit pixel (or one shows something, the other
+// P1 the march against hers (both start off the surface, as her sample's other bounces), over the same pyramid, normals and light: another hit pixel (or one shows something, the other
 //    not) on at most 0.1 % of all pixels and 0.3 % of those either shows something on; of the rest, confidence within 2e-3 on
 //    99 % of the shown and 99.9 % of all, weight within 1e-3 of its size on 99 % of the shown. Three cameras, full and half
-//    size, roughness 0 / 0.1 / 0.4 / 0.8, four frames; a turned camera; water. A cell under 1 % shown is void.
+//    size, roughness 0 / 0.1 / 0.4 / 0.8, four frames; a turned camera; water; waves (P8's). A cell under 1 % shown is void.
 // P1j the same with DLSS's jitter in the projection (hers with it in her two projection lines); and a mirror floor before a
 //    wall: the hit within 1 pixel of the exact reflection for 99.9 % of what meets the wall.
 // P2 the chain against her blur, level by level on its own input: within 1e-4 of its size (at least 1), light x 1 and x 64;
@@ -19,8 +19,13 @@
 // P5 20 switches on and off, a new size, the device's end: no reference of ours left on the device; a chain that can not be
 //    made: the game's march, one log line, no try again until the row is switched. The game's bindings as they were.
 // P6 Ray Reconstruction's distance: within 0.5 % of the true length on 99 % of the hits 20 to 60 m away; 0 where its
-//    roughness guide is 0.25 or more; 65504 on the sky and where the confidence is under 0.01. Full and half size.
-// Must fail, each printed as "arm": P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection.
+//    roughness guide is 0.25 or more; 65504 on the sky and where the confidence is under 0.01. Full and half size. Water: the
+//    same with the bed's guide (1) under it, 0 nowhere.
+// P8 no false hit beside the start: flat water to 600 m with waves in its normal: at most 1 % of its rays end within 2 pixels.
+// P9 the shine at a hit, in closed form: the light with it less the light without = the cube's colour x the pass's factor x the
+//    specular colour within 1e-3 of its size on 99.9 %; the same bits without it where the stencil is 3.
+// Must fail, each printed as "arm": P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection;
+// P8 the start on the surface (over 20 %); P9 the specular colour left out.
 // tests.exe <repo root> <reference.py's out folder> <the game's .cso folder> [time]
 // time: no bar; the GPU time of the three passes and their shares (a report, beside whatever else runs).
 #define RENODX_TW_TRACED_GI_FORM  // as the 64-bit add-on
@@ -41,6 +46,7 @@
 #include <functional>
 #include <iterator>
 #include <numbers>
+#include <ranges>
 #include <span>
 #include <string>
 #include <utility>
@@ -154,6 +160,12 @@ Surface MakeSurface(UINT width, UINT height, DXGI_FORMAT format, UINT bind, cons
   if ((bind & D3D11_BIND_UNORDERED_ACCESS) != 0u) Must(device->CreateUnorderedAccessView(made.texture.Get(), nullptr, made.uav.GetAddressOf()), "a storage view");
   if ((bind & D3D11_BIND_RENDER_TARGET) != 0u) Must(device->CreateRenderTargetView(made.texture.Get(), nullptr, made.rtv.GetAddressOf()), "a target view");
   return made;
+}
+
+// A W x H texture of one value.
+template <typename T>
+Surface Filled(DXGI_FORMAT format, const T& texel) {
+  return MakeSurface(W, H, format, 0, std::vector<T>(size_t{W} * H, texel).data(), sizeof(T));
 }
 
 Surface Storage(UINT width, UINT height, DXGI_FORMAT format) { return MakeSurface(width, height, format, D3D11_BIND_UNORDERED_ACCESS); }
@@ -436,14 +448,28 @@ bool DrawReflections(const Scene& scene, const Pass& pass, bool half_size, ID3D1
   return ours;
 }
 
+// What the march adds the environment at a hit from: the pass's reflectance (in w), cube, map and stencil, its b1 and b2. Null: none
+// added (no stencil), as the cells that read the hit's pixel out of the light need it.
+struct Shine {
+  ID3D11ShaderResourceView* colour = nullptr;
+  ID3D11ShaderResourceView* environment = nullptr;
+  ID3D11ShaderResourceView* terrain = nullptr;
+  ID3D11ShaderResourceView* stencil = nullptr;
+  ID3D11Buffer* lighting = nullptr;
+  ID3D11Buffer* parameters = nullptr;
+};
+
 // The add-on's march shader alone, into 32-bit textures; `shader`: ours or a changed one.
-void March(const Scene& scene, ID3D11ComputeShader* shader, bool half_size, uint32_t frame, const Surface& light, const Surface& length) {
+void March(const Scene& scene, ID3D11ComputeShader* shader, bool half_size, uint32_t frame, const Surface& light, const Surface& length,
+           const Shine& shine = {}) {
   const auto view = scene.shot.view;
   const UINT by = half_size ? 2 : 1;
   const nv::internal::MarchSettings settings = {.view_size = view, .chain_size = {(view[0] + by - 1) / by, (view[1] + by - 1) / by},
                                                 .buffers_scale = 1.f / by, .frame = frame, .steps = 512, .top_level = 11};
-  Dispatch(shader, {scene.camera.Get(), Constants(settings).Get()},
-           {scene.normal.srv.Get(), nv::internal::runtime.objects.pyramid.view.Get(), scene.light.srv.Get(), scene.material.srv.Get()},
+  context->CSSetSamplers(0, 1, linear_clamp.GetAddressOf());
+  Dispatch(shader, {scene.camera.Get(), Constants(settings).Get(), shine.lighting, shine.parameters},
+           {scene.normal.srv.Get(), nv::internal::runtime.objects.pyramid.view.Get(), scene.light.srv.Get(), scene.material.srv.Get(),
+            shine.colour, shine.environment, shine.terrain, shine.stencil},
            {light.uav.Get(), length.uav.Get()}, settings.chain_size[0], settings.chain_size[1]);
 }
 
@@ -470,6 +496,8 @@ void HerMarch(const Scene& scene, ID3D11ComputeShader* shader, uint32_t frame, c
            {pyramid.view.Get(), pyramid.level_views[0].Get(), scene.octahedral.srv.Get(), scene.roughness.srv.Get(), scene.light.srv.Get()},
            {light.uav.Get()}, scene.shot.view[0], scene.shot.view[1]);
 }
+
+constexpr char MARCH[] = "src/games/twattila/ssr_nvidia.cs_5_0.hlsl";
 
 enum Count { ALL, SHOWN, OTHER, CONFIDENCE, WEIGHT, SURFACE, SURE, COUNTS };
 
@@ -591,6 +619,7 @@ void TestMarch() {
   shots.push_back({.name = "eye 8 m, water", .roughness = 0.6f, .water = true});
   shots.push_back({.name = "eye 8 m, jitter", .roughness = 0.1f, .jitter = {0.4f, -0.3f}});
   shots.push_back({.name = "eye 8 m, jitter", .roughness = 0.4f, .jitter = {0.4f, -0.3f}});
+  shots.push_back({.name = "waves", .kind = 3, .eye = {0.f, 10.f, 0.f}, .roughness = 0.6f, .water = true});
   for (const Shot& shot : shots) {
     const Scene scene = MakeScene(shot);
     NewFrame();
@@ -641,10 +670,11 @@ void TestMarch() {
       for (int k = 0; k < 3; ++k) direction[k] = along[0] * view[k][0] + along[1] * view[k][1] + along[2] * view[k][2];
       if (direction[1] >= 0.) continue;
       const double way = -10. / direction[1];
+      const double lift = 0.001 * way * std::hypot(direction[0], direction[1], direction[2]);  // the ray's start off the floor
       const double floor_z = way * direction[2];
       if (floor_z >= 60.) continue;
       const double further = (60. - floor_z) / direction[2];
-      const std::array<double, 3> hit = {(way + further) * direction[0], -further * direction[1] - 10., 60.};  // from the eye
+      const std::array<double, 3> hit = {(way + further) * direction[0], lift - further * direction[1] - 10., 60.};  // from the eye
       if (hit[1] + 10. > 40.) continue;
       std::array<double, 3> seen = {};
       for (int k = 0; k < 3; ++k) seen[k] = hit[0] * view[0][k] + hit[1] * view[1][k] + hit[2] * view[2][k];
@@ -982,8 +1012,8 @@ void TestLife() {
     for (auto* target : targets) {
       if (target != nullptr) target->Release();
     }
-    std::array<ID3D11ShaderResourceView*, 4> compute_views = {};
-    context->CSGetShaderResources(0, 4, compute_views.data());
+    std::array<ID3D11ShaderResourceView*, 8> compute_views = {};
+    context->CSGetShaderResources(0, 8, compute_views.data());
     for (auto* view : compute_views) {
       bindings = bindings && view == nullptr;
       if (view != nullptr) view->Release();
@@ -1006,6 +1036,13 @@ void TestLife() {
                          && nv::internal::runtime.objects.pyramid.size == std::array<UINT, 2>{2560, 1440} && nv::internal::runtime.objects.mark_size == std::array<UINT, 2>{2560, 1440};
   Unbind();
   Bar(large && small_one, false, "P5 a new size: every texture of ours has it");
+  for (uint32_t frame = 0; frame <= nv::internal::IDLE_FRAMES; ++frame) NewFrame();
+  const auto& objects = nv::internal::runtime.objects;
+  const bool gone = !objects.pyramid.view && !objects.chain.view && !objects.lengths.view && !objects.mark_rtv && !objects.mark_view;
+  const bool again_small = DrawReflections(small_scene, small_pass, false);
+  const bool both = again_small && DrawReflections(scene, pass, false) && objects.chain.size == std::array<UINT, 2>{W, H};
+  Unbind();
+  Bar(gone && again_small && both, false, std::format("P5 {} frames without a pass: the textures gone {}, made again {}; a second view's pass in one frame gets its own chain {}", nv::internal::IDLE_FRAMES, gone, again_small, both));
   nv::OnDestroyDevice(&mock_device);
   context->ClearState();
   context->Flush();
@@ -1040,16 +1077,16 @@ void TestLife() {
       std::format("P5 a chain that can not be made: ours never drawn {}, {} try, {} log line, stays off {}, back after the row's switch {}", !any, tries, log_lines - lines, stays, again));
 }
 
-void TestDistance() {
-  const Shot shot = {.name = "distance", .kind = 2, .eye = {0.f, 10.f, 0.f}, .yaw = 7.f, .pitch = 5.f, .roughness = 0.1f};
+void TestDistance(bool water) {
+  const Shot shot = {.name = "distance", .kind = 2, .eye = {0.f, 10.f, 0.f}, .yaw = 7.f, .pitch = 5.f, .roughness = 0.1f, .water = water};
   const Scene scene = MakeScene(shot);
   const auto depth = Read<float>(scene.depth.srv.Get());
   const Surface distance = Storage(W, H, DXGI_FORMAT_R16_FLOAT);
   const Surface light = Storage(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const Surface length = Storage(W, H, DXGI_FORMAT_R32G32_FLOAT);
-  // Ray Reconstruction's roughness guide: 0.1 in the left half, 0.3 in the right.
+  // Ray Reconstruction's roughness guide: 0.1 in the left half, 0.3 in the right; water: 1, the bed's.
   std::vector<float> guide(size_t{W} * H);
-  for (size_t index = 0; index < guide.size(); ++index) guide[index] = (index % W < W / 2) ? 0.1f : 0.3f;
+  for (size_t index = 0; index < guide.size(); ++index) guide[index] = water ? ((depth[index] < 1.f) ? 1.f : 0.f) : ((index % W < W / 2) ? 0.1f : 0.3f);
   const Surface guide_texture = MakeSurface(W, H, DXGI_FORMAT_R32_FLOAT, 0, guide.data(), 4);
   const auto ours = Compute(__ssr_nvidia.data(), __ssr_nvidia.size());
   const Matrix view = View(shot);
@@ -1088,7 +1125,7 @@ void TestDistance() {
       for (UINT x = 0; x < W; ++x) {
         const size_t index = size_t{y} * W + x;
         const float value = Half(written[index]);
-        if (x >= W / 2) {
+        if (!water && x >= W / 2) {
           ++rough;
           rough_zero += (value == 0.f) ? 1 : 0;
           continue;
@@ -1114,8 +1151,109 @@ void TestDistance() {
       }
     }
     Bar(judged > 10000 && good >= 0.99 * judged && rough == rough_zero && nothing > 10000 && nothing == nothing_far, false,
-        std::format("P6 distance, {} size: {:.3f} % of {} hits 20 to 60 m away within 0.5 % (the worst {:.2f} %); 0 on {} of {} rough pixels; 65504 on {} of {} without a hit", half_size ? "half" : "full",
+        std::format("P6 {}distance, {} size: {:.3f} % of {} hits 20 to 60 m away within 0.5 % (the worst {:.2f} %); 0 on {} of {} rough pixels; 65504 on {} of {} without a hit", water ? "water over a rough bed, " : "", half_size ? "half" : "full",
                     100. * good / std::max<size_t>(judged, 1), judged, 100. * worst, rough_zero, rough, nothing_far, nothing));
+  }
+}
+
+// Without the shine the light is the hit pixel's number + 1 and 1, x the weight.
+void TestNearHits() {
+  const Scene scene = MakeScene({.name = "waves", .kind = 3, .eye = {0.f, 10.f, 0.f}, .water = true});
+  NewFrame();
+  DrawReflections(scene, MakePass(scene, false), false);
+  Unbind();
+  const Surface light = Storage(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const Surface length = Storage(W, H, DXGI_FORMAT_R32G32_FLOAT);
+  const auto depth = Read<float>(scene.depth.srv.Get());
+  const auto normal = Read<std::array<float, 4>>(scene.normal.srv.Get());
+  for (const bool on_surface : {false, true}) {
+    const auto shader = on_surface ? Compute(Compile(MARCH, "cs_5_0", {{"max(1e-3f * length(surface), 1e-4f)", "0.f"}})) : Compute(__ssr_nvidia.data(), __ssr_nvidia.size());
+    March(scene, shader.Get(), false, 0, light, length);
+    const auto hits = Read<std::array<float, 4>>(light.srv.Get());
+    size_t water = 0;
+    size_t met = 0;
+    size_t beside = 0;
+    for (UINT y = 0; y < H; ++y) {
+      for (UINT x = 0; x < W; ++x) {
+        const size_t index = size_t{y} * W + x;
+        if (depth[index] >= 1.f || normal[index][1] <= 0.75f) continue;  // the sky, the wall
+        ++water;
+        const auto& hit = hits[index];
+        if (hit[3] <= 0.f || hit[2] <= 0.f) continue;
+        ++met;
+        beside += (std::abs(hit[0] / hit[2] - 1.f - x) < 2.5f && std::abs(hit[1] / hit[2] - 1.f - y) < 2.5f) ? 1 : 0;
+      }
+    }
+    const double share = 100. * beside / std::max<size_t>(water, 1);
+    Bar(water > 1000000 && (on_surface ? (share <= 20.) : (share <= 1.)), on_surface,
+        std::format("P8 waves, the ray's start {} the surface: {:.3f} % of {} water pixels' rays end within 2 pixels, {:.3f} % on anything", on_surface ? "on" : "off", share, water, 100. * met / std::max<size_t>(water, 1)));
+  }
+}
+
+void TestShine() {
+  // A mirror floor before a wall, turned: the wall seen flat, where the pass's factor rises.
+  const Shot shot = {.name = "shine", .kind = 2, .eye = {0.f, 10.f, 0.f}, .yaw = 60.f, .pitch = 5.f, .roughness = 0.1f};
+  const Scene scene = MakeScene(shot);
+  const Pass pass = MakePass(scene, false);
+  NewFrame();
+  DrawReflections(scene, pass, false);
+  Unbind();
+  constexpr std::array<float, 4> REFLECTANCE = {0.f, 0.f, 0.f, 0.005f};
+  constexpr std::array<float, 4> SPECULAR = {0.25f, 0.5f, 0.75f, 0.f};
+  constexpr std::array<double, 3> CUBE = {0.4, 0.6, 0.9};  // MakeShared
+  const Surface colour = Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, REFLECTANCE);
+  Scene shiny = scene;
+  shiny.light = Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, std::array<float, 4>{1.f, 1.f, 1.f, 1.f});
+  shiny.material = Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, SPECULAR);
+  const Surface skin = Filled(DXGI_FORMAT_R8G8_UINT, std::array<uint8_t, 2>{0, 3});
+  const ComPtr<ID3D11Buffer> lighting = Constants(std::array<float, 48>{0.f, 0.f, -1.f});
+  const Surface light = Storage(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const Surface length = Storage(W, H, DXGI_FORMAT_R32G32_FLOAT);
+  const std::pair<std::string, std::string> mirror = {"HalfVector(to_eye, normal, max(roughness * roughness, 1e-3f), random)", "normal"};
+  const auto shader = Compute(Compile(MARCH, "cs_5_0", {mirror}));
+  const auto grey = Compute(Compile(MARCH, "cs_5_0", {mirror, {"* t_material.Load(int3(hit_pixel, 0)).rgb;", "* 1.f;"}}));
+  const auto run = [&](ID3D11ComputeShader* march, ID3D11ShaderResourceView* stencil) {
+    March(shiny, march, false, 0, light, length,
+          {.colour = colour.srv.Get(), .environment = cube.Get(), .terrain = white.Get(), .stencil = stencil, .lighting = lighting.Get(), .parameters = pass.constants.Get()});
+    return Read<std::array<float, 4>>(light.srv.Get());
+  };
+  const auto bare = run(shader.Get(), nullptr);
+  const auto skins = run(shader.Get(), skin.srv.Get());
+  const size_t skin_different = static_cast<size_t>(std::ranges::count_if(std::views::iota(size_t{0}, bare.size()), [&](size_t index) { return std::memcmp(&bare[index], &skins[index], sizeof(bare[index])) != 0; }));
+  const Matrix view = View(shot);
+  for (const bool planted : {false, true}) {
+    const auto lit = run((planted ? grey : shader).Get(), scene.stencil.srv.Get());
+    size_t judged = 0;
+    size_t good = 0;
+    double least = 1e9;
+    double most = 0.;
+    for (UINT y = 0; y < H; ++y) {
+      for (UINT x = 0; x < W; ++x) {
+        const size_t index = size_t{y} * W + x;
+        if (bare[index][3] <= 0.f || bare[index][2] <= 1e-3f) continue;
+        const std::array<double, 3> along = {((x + 0.5) / W * 2. - 1.) / SCALE_X, (1. - (y + 0.5) / H * 2.) / SCALE_Y, 1.};
+        std::array<double, 3> ray = {};
+        for (int k = 0; k < 3; ++k) ray[k] = along[0] * view[k][0] + along[1] * view[k][1] + along[2] * view[k][2];
+        const double size = std::hypot(ray[0], ray[1], ray[2]);
+        if (ray[1] >= 0. || -10. / ray[1] * ray[2] >= 60.) continue;  // the floor's alone
+        // Mirrored on the floor (y up), then met by the wall (its normal -z): the ray and its mirrored one differ in z.
+        const double facing = std::max((ray[0] * ray[0] + ray[1] * ray[1] - ray[2] * ray[2]) / (size * size), 0.);
+        const double rise = std::sqrt(std::cos(1.53938043 * 0.1)) * std::pow(facing, 10.);
+        const double factor = 0.005 + (0.3 - 0.005) * rise;
+        least = std::min(least, factor);
+        most = std::max(most, factor);
+        bool close = true;
+        for (int k = 0; k < 3; ++k) {
+          const double expected = CUBE[k] * factor * SPECULAR[k];
+          // The lit picture is 1, so what a float of 1 leaves of the shine counts too.
+          close = close && std::abs(lit[index][k] / static_cast<double>(bare[index][k]) - 1. - expected) <= 1e-3 * expected + 2.5e-7;
+        }
+        ++judged;
+        good += close ? 1 : 0;
+      }
+    }
+    Bar(judged > 100000 && most > 10. * least && good >= 0.999 * judged && skin_different == 0, planted,
+        std::format("P9 the shine at {} hits on a wall{}: {:.4f} % as the closed form, its factor {:.4f} to {:.4f}; skin: {} pixels other than without", judged, planted ? ", the specular colour left out" : "", 100. * good / std::max<size_t>(judged, 1), least, most, skin_different));
   }
 }
 
@@ -1146,6 +1284,7 @@ double Milliseconds(const std::function<void()>& work) {
 }
 
 void Report() {
+  const auto from_surface = Compute(Compile(MARCH, "cs_5_0", {{"max(1e-3f * length(surface), 1e-4f)", "0.f"}}));
   const auto march = Compute(__ssr_nvidia.data(), __ssr_nvidia.size());
   const auto code = ReadFile(reference_folder + "/hers.cso");
   const auto hers = Compute(code.data(), code.size());
@@ -1164,6 +1303,12 @@ void Report() {
         nv::OnReflectionDrawn(&commands, nullptr, nullptr, false);
       });
       const double alone = Milliseconds([&] { March(scene, march.Get(), half_size, 1, light, length); });
+      const ComPtr<ID3D11Buffer> lighting = Constants(std::array<float, 48>{0.f, 0.f, -1.f});
+      const double shining = Milliseconds([&] {
+        March(scene, march.Get(), half_size, 1, light, length,
+              {.colour = white.Get(), .environment = cube.Get(), .terrain = white.Get(), .stencil = scene.stencil.srv.Get(), .lighting = lighting.Get(), .parameters = pass.constants.Get()});
+      });
+      const double on_surface = Milliseconds([&] { March(scene, from_surface.Get(), half_size, 1, light, length); });
       const auto& chain = nv::internal::runtime.objects.chain;
       double bytes = 0.;
       for (UINT level = 0; level < chain.level_views.size(); ++level) {
@@ -1171,7 +1316,7 @@ void Report() {
       }
       if (!half_size) bytes += 4. * W * H;
       Unbind();
-      std::printf("COST roughness %.2f, %s size: pyramid + march + blurs %.3f ms, the march alone %.3f ms, %.0f MB\n", roughness, half_size ? "half" : "full", whole, alone, bytes / 1048576.);
+      std::printf("COST roughness %.2f, %s size: pyramid + march + blurs %.3f ms, the march alone from the surface %.3f ms, off it %.3f ms, with the shine %.3f ms, %.0f MB\n", roughness, half_size ? "half" : "full", whole, on_surface, alone, shining, bytes / 1048576.);
     }
   }
   // The rows an odd level loses: 2160 against 2176 lines, and what the march is sure of.
@@ -1219,7 +1364,10 @@ int main(int argc, char** argv) {
   TestChain();
   TestBlurs();
   TestLife();
-  TestDistance();
+  TestNearHits();
+  TestShine();
+  TestDistance(false);
+  TestDistance(true);
   std::printf("SSR NVIDIA: %s (%d), device %s, peak private %.2f GB\n", failures == 0 ? "ALL PASSED" : "FAILED", failures,
               device->GetDeviceRemovedReason() == S_OK ? "alive" : "LOST", tw_test::PrivateGb(true));
   return failures;

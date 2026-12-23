@@ -7,6 +7,7 @@ Patches, each found exactly once:
   the push constants a constant buffer (cs_5_0 has none); the one two-way choice as ?: (no HLSL 2021 there);
   the light at the hit: one read of the light texture in place of her lighting of the G-buffer;
   no confidence where the hit's pixel is the sky (depth 0) [F9];
+  the ray's start off the surface, as her path tracer's bounces have it (IntroPathTracer.hlsl:384), on the line she marches too;
   hers_jitter alone: the projection's offset, which she leaves out, in her two projections (in two words she does not read);
   the blur: her cut of the light to 0 .. 1 is at least 0 alone [F4].
 """
@@ -63,17 +64,21 @@ blur_start = passes.index('ConstantBuffer<SSRBlurConstants>')
 march = passes[passes.index('ConstantBuffer<SSRPushConstants>'):blur_start]
 blur = passes[blur_start:passes.index('#endif', blur_start)]
 march = once(march, r'ConstantBuffer<SSRPushConstants>\s*g_SSR\s*:[^;]*;', 'cbuffer push : register(b0) { SSRPushConstants g_SSR; };')
-march = once(march, r'select\((\w+ > 0), 1, 0\)', '(dir > 0 ? 1 : 0)')
-march = once(march, r'packedNormal = t_SSR_Normal\[hitPixel\];.*?reflectionColor = diffuse \+ specular;',
+march = once(march, r'select\([^)]*\)', '(dir > 0 ? 1 : 0)')
+march = once(march, r'packedNormal =[^;]*\bhitPixel\b.*?= diffuse \+[^;]*;',
              'reflectionColor = t_SSR_BaseColor[hitPixel].xyz;\nif (t_SSR_Depth[hitPixel] <= 0) confidence = 0;')
+march = once(march, r'(?<=rayStart = )viewPos', 'viewPos + viewNormal * max(1e-3 * length(viewPos), 1e-4)')
+march = once(march, r'(?<=rayEnd = )viewPos', 'rayStart')
+march = once(march, r'(?<=startUV = )[^;]*', 'SSR_ProjectToScreen(rayStart)')
+march = once(march, r'(?<=lerp\()depth(?=, end)', 'SSR_GetProjectedDepth(rayStart)')
 blur = once(blur, r'ConstantBuffer<SSRBlurConstants>\s*g_SSRBlurConst\s*:[^;]*;', 'cbuffer push : register(b0) { SSRBlurConstants g_SSRBlurConst; };')
-blur = once(blur, r'saturate\(sample\.xyz\)', 'max(sample.xyz, 0)')
+blur = once(blur, r'saturate\((?=sample)', 'max(0, ')
 
 OFFSET = 'float2(g_SSR.projParams.w, g_SSR.screenAndParams.w)'
 to_view, to_screen = block(march, 'SSR_GetViewPosition('), block(march, 'SSR_ProjectToScreen(')
-flip = r'ndc\.y = -ndc\.y;'
-jittered = march.replace(to_view, once(to_view, flip, 'ndc.y = -ndc.y; ndc -= ' + OFFSET + ';'))
-jittered = jittered.replace(to_screen, once(to_screen, flip, 'ndc += ' + OFFSET + '; ndc.y = -ndc.y;'))
+flip = r'ndc\.y = -[^;]*;'
+jittered = march.replace(to_view, once(to_view, flip, 'ndc.y *= -1; ndc -= ' + OFFSET + ';'))
+jittered = jittered.replace(to_screen, once(to_screen, flip, 'ndc += ' + OFFSET + '; ndc.y *= -1;'))
 
 compiler = ctypes.WinDLL('d3dcompiler_47.dll')
 

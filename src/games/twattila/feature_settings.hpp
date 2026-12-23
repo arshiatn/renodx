@@ -795,7 +795,7 @@ inline std::vector<renodx::utils::settings::Setting*> SsrSettings(Injection* inj
   return settings;
 }
 
-// Every present: the reflections' settings and which pixels trace this frame (ssr_frame, 0-3). `reconstructing`
+// Every present: the reflections' settings and which pixels trace this frame (ssr_frame, 0-3).
 // `nvidia`: SsrSettings', the hierarchical march stays off (the Rays row is not there). `reconstructing`
 // (Reconstructing): every pixel, its Rays row hidden; RR wants no checkerboard rendering (DLSS-RR integration guide p. 18, "practices to be avoided").
 template <typename Injection>

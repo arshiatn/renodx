@@ -18,7 +18,9 @@
 // - Pixels the pass did not draw: 65504, or with g_keep_rays the ray-traced reflections' own distance, left as it is.
 // - SSR_NVIDIA (ssr_rr_hits_nvidia.cs, after ssr_nvidia.cs's march, which starts on the surface and has no depth fade): its
 //   length at a confidence from 1 % on, 65504 for the rest and for what the pass does not draw, each by the pixel's roughness
-//   guide (RrHitDistance). With g_keep_rays the water alone (what the rays left to it).
+//   guide (RrHitDistance); water by its own: the guide still holds the bed's here (the sun light draws', before the water; it
+//   is written again at this pass only for rays, rt_core.hpp Reflections). With g_keep_rays the water alone (what the rays left
+//   to it).
 cbuffer camera_VS_PS : register(b0)
 {
   float3 camera_position : packoffset(c0);
@@ -73,7 +75,8 @@ void main(uint2 pixel : SV_DispatchThreadID)
   float2 hit = float2(0.f, -2.f);
 #ifdef SSR_NVIDIA
   const bool drawn = (t_stencil.Load(int3(pixel, 0)).y & 15u) == 1u;
-  if (g_keep_rays != 0u && !(drawn && SsrNvidiaWater(t_material.Load(int3(pixel, 0)).w))) return;
+  const bool water = drawn && SsrNvidiaWater(t_material.Load(int3(pixel, 0)).w);
+  if (g_keep_rays != 0u && !water) return;
 #else
   static const bool drawn = true;  // the draw's own mark says it
 #endif
@@ -102,8 +105,8 @@ void main(uint2 pixel : SV_DispatchThreadID)
     }
   }
 #ifdef SSR_NVIDIA
-  t_rw_hit_distance[pixel] =
-      RrHitDistance(t_roughness.Load(int3(pixel, 0)), (hit.y >= 0.01f) ? min(hit.x, SKY_HIT_DISTANCE) : SKY_HIT_DISTANCE);
+  t_rw_hit_distance[pixel] = RrHitDistance(water ? SSR_NVIDIA_WATER_ROUGHNESS : t_roughness.Load(int3(pixel, 0)),
+                                           (hit.y >= 0.01f) ? min(hit.x, SKY_HIT_DISTANCE) : SKY_HIT_DISTANCE);
 #else
   if (hit.y < -1.5f)
   {

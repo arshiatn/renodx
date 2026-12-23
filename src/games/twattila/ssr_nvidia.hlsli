@@ -15,10 +15,13 @@ bool SsrNvidiaWater(float material) {
   return ((uint)floor(material * 255.f + 0.5f) & 4u) != 0u;
 }
 
-// A surface's roughness from its gloss. Water's gloss is no roughness: the game writes one constant on all of it; it has
-// the roughness Ray Reconstruction's guide gives it (aa_rr_guides.cs).
+// Water's gloss is no roughness: the game writes one constant on all of it. Its roughness: what Ray Reconstruction's guide
+// gives it (aa_rr_guides.cs).
+static const float SSR_NVIDIA_WATER_ROUGHNESS = 0.0300061f;
+
+// A surface's roughness from its gloss.
 float SsrNvidiaRoughness(float gloss, float material) {
-  return SsrNvidiaWater(material) ? 0.0300061f : (1.f - gloss);
+  return SsrNvidiaWater(material) ? SSR_NVIDIA_WATER_ROUGHNESS : (1.f - gloss);
 }
 
 // The chain (ssr_nvidia.hpp binds it at the game's second blur): light, and its confidence in a.
