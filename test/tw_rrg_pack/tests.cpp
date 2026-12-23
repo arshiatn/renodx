@@ -1635,7 +1635,7 @@ const std::vector<Mutant> MUTANTS = {
     {"normals", "normals", "rt_rrg_pack.hlsl", {BOUNCE}, "float4(0.5f * octahedron + 0.5f, roughness, material)", "float4(normal * 0.5f + 0.5f, material)"},
     {"normals", "normals", "rt_rrg_pack.hlsl", {BOUNCE}, "select(flattened > 0.f, 1.f, -1.f)", "sign(flattened)"},
     {"normals", "normals", "rt_rrg_pack.hlsl", {BOUNCE}, "0.5f * octahedron + 0.5f", "octahedron"},
-    {"back's normal", "small", "rt_rrg_pack.hlsl", {TRACE}, "NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)", "((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position))"},
+    {"back's normal", "small", "rt_rrg_pack.hlsl", {TRACE}, "NrdNormal(guide, surface_normal, eye - position.xyz)", "((dot(guide, guide) > 0.5f) ? normalize(guide) : surface_normal)"},
     {"extremes rules", "extremes", "rt_rrg_pack.hlsl", {BOUNCE}, "(guides && all(isfinite(stored_guide))) ? stored_guide : 0.f", "stored_guide"},
     {"roughness", "guides", "rt_rrg_pack.hlsl", {BOUNCE}, "0.5f, roughness, material)", "0.5f, roughness * roughness, material)"},
     {"roughness", "guides", "rt_rrg_pack.hlsl", {REFLECT}, "roughness = sqrt(ReflectAlphaOf(roughness, squared_lobe));", ""},
