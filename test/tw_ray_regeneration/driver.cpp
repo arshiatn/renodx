@@ -310,7 +310,7 @@ void MarkerCells(const std::filesystem::path& folder) {
     marker->Raise(RrgStep::CREATE);
     marker->Raise(RrgStep::DISPATCH);
   }, 2, 2);
-  Line(live(12, {}, 2, 2).verdict == RrgStep::CREATE, "marker: a start beside a frame = the start");
+  Line(live(11, {}, 2, 2).verdict == RrgStep::CREATE, "marker: a start beside a frame, the game alive = the start");
   Line(live(12, [](RrgMarker* marker) { marker->Forgive(); }, 2, 2).verdict == RrgStep::CREATE, "marker: it stands at the next start");
   Line(live(12, {}, 2, 2).verdict == RrgStep::NONE, "marker: the row moved = forgiven");
   live(20, raise(RrgStep::DISPATCH), 2, 2);
@@ -328,7 +328,16 @@ void MarkerCells(const std::filesystem::path& folder) {
     marker->Raise(RrgStep::DISPATCH);
     marker->Raise(RrgStep::FIRST_FRAMES);
   }, 2, 2);
-  Line(live(28, [](RrgMarker* marker) { marker->Forgive(); }, 2, 2).verdict == RrgStep::FIRST_FRAMES, "marker: the first frames count at once");
+  Line(live(27, [](RrgMarker* marker) { marker->Forgive(); }, 2, 2).verdict == RrgStep::FIRST_FRAMES, "marker: the first frames with the game alive count at once");
+  uint64_t run = 100;
+  for (const RrgStep step : {RrgStep::CREATE, RrgStep::FIRST_FRAMES}) {
+    const char* name = RRG_STEP_NAMES[static_cast<size_t>(step)];
+    live(++run, raise(step), 2, 2);
+    Line(live(++run, raise(step), 2, 2).verdict == RrgStep::NONE, std::format("marker: {} with the game gone too = perhaps a kill", name));
+    Line(live(++run, [](RrgMarker* marker) { marker->Forgive(); }, 2, 2).verdict == step, std::format("marker: {}, twice in a row = the verdict", name));
+    live(++run, raise(step), 2, 2);
+    Line(live(run, [](RrgMarker* marker) { marker->Forgive(); }, 2, 2).verdict == step, std::format("marker: {} with the game alive = the verdict at once", name));
+  }
   live(29, [](RrgMarker* marker) {
     marker->Raise(RrgStep::DESTROY);
     marker->Lower(RrgStep::DESTROY);
@@ -2109,7 +2118,8 @@ void ChildCells() {
     bool stopped;
   };
   // The first dispatch falls into the context's first frames; by the 60th they are over.
-  for (const End& end : {End{"the first create", "end_in=3", 1, true}, End{"the first dispatch", "end_in=4", 2, true}, End{"the 60th dispatch, the game alive", "end_in=4 end_at=60", 1, true},
+  for (const End& end : {End{"the first create", "end_in=3", 1, true}, End{"the first create, the game gone too", "end_in=3", 2, false}, End{"the first dispatch", "end_in=4", 1, true},
+                         End{"the first dispatch, the game gone too", "end_in=4", 2, false}, End{"the 60th dispatch, the game alive", "end_in=4 end_at=60", 1, true},
                          End{"the 60th dispatch, the game gone too", "end_in=4 end_at=60", 2, false}, End{"a destroy", "end_in=5", 1, true}}) {
     fresh();
     ran = start(end.plan, 1, 80);

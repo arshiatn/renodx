@@ -32,7 +32,7 @@ struct RrgMarkerFile {
   uint32_t magic;
   std::array<uint8_t, 8> running;  // by RrgStep: the calls inside AMD's code now
   uint8_t verdict;                 // RrgStep
-  uint8_t dispatch_ends;           // ends inside a dispatch alone, in a row (Open)
+  uint8_t perhaps_kills;           // ends that may be a kill of the game, in a row (Open)
   uint16_t losses;                 // lost scenes with this driver and helper
   uint32_t verdict_code;
   uint32_t reserved;
@@ -80,14 +80,16 @@ class RrgMarker {
     for (size_t step = file_->running.size(); step-- > 1;) {
       if (file_->running[step] != 0) stopped_in = static_cast<RrgStep>(step);
     }
-    // [OURS] A dispatch alone, helper and game both gone: every kill of the game during play can fall into those tenths of a
-    // millisecond, so it takes two in a row.
-    const bool perhaps_a_kill = stopped_in == RrgStep::DISPATCH && file_->running[static_cast<size_t>(RrgStep::DESTROY)] == 0 && file_->session != session;
-    file_->dispatch_ends = (perhaps_a_kill ? static_cast<uint8_t>(file_->dispatch_ends + 1) : uint8_t{0});
-    if (stopped_in != RrgStep::NONE && (!perhaps_a_kill || file_->dispatch_ends >= 2)) {
+    // A start, first frames or a dispatch, helper and game both gone: the helper dies with its game (dlaa_bridge.hpp's job), so
+    // a game that quits or is killed ends it there too, and it takes two in a row [OURS OP-235: the two; counted in a row and
+    // cleared by a good start as Firefox counts its own, nsAppStartup.cpp TrackStartupCrashBegin]. The price: a hang that takes
+    // the game along is known the second time.
+    const bool perhaps_a_kill = stopped_in >= RrgStep::CREATE && stopped_in <= RrgStep::DISPATCH && file_->running[static_cast<size_t>(RrgStep::DESTROY)] == 0 && file_->session != session;
+    file_->perhaps_kills = (perhaps_a_kill ? static_cast<uint8_t>(file_->perhaps_kills + 1) : uint8_t{0});
+    if (stopped_in != RrgStep::NONE && (!perhaps_a_kill || file_->perhaps_kills >= 2)) {
       file_->verdict = static_cast<uint8_t>(stopped_in);
       file_->verdict_code = 0;
-      file_->dispatch_ends = 0;
+      file_->perhaps_kills = 0;
     }
     file_->running = {};
     // Another driver or helper may have the fault repaired: everything is asked again.
@@ -95,7 +97,7 @@ class RrgMarker {
       file_->verdict = 0;
       file_->verdict_code = 0;
       file_->losses = 0;
-      file_->dispatch_ends = 0;
+      file_->perhaps_kills = 0;
       file_->driver_version = driver_version;
       file_->helper_version = helper_version;
     }

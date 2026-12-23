@@ -60,7 +60,8 @@ $changes = @(
   @('throw_ends', 'errors', 'fsr_create_lock.hpp', '  } catch (...) {', '  } catch (const std::exception&) {'),
   @('end_counts', 'library', 'rrg_d3d12.hpp', '      marker_.EndedHere();', ''),
   @('end_lowered', 'library', 'rrg_d3d12.hpp', '    ended_ = true;', ''),
-  @('kill_counts', 'marker', 'rrg_marker.hpp', '(!perhaps_a_kill || file_->dispatch_ends >= 2)', 'true')
+  @('kill_counts', 'marker', 'rrg_marker.hpp', '(!perhaps_a_kill || file_->perhaps_kills >= 2)', 'true'),
+  @('start_kill_counts', 'marker', 'rrg_marker.hpp', 'stopped_in >= RrgStep::CREATE && stopped_in <= RrgStep::DISPATCH', 'stopped_in == RrgStep::DISPATCH')
 )
 
 if ($Step -eq 'build') {
