@@ -8,14 +8,15 @@
 //   small    a game folder made here (two trees with one card picture and other corners; a season twin; leaves that stand twice; a trunk
 //            that mixes both places; a broken file; a mod's pack outside the folder over the game's): every key, mesh and refusal exact.
 //   hash     the page writer's own shader on the card gives the key the processor gives: a BC1 and a BC3 picture, bit for bit.
-//   packs    the player's packs: 505 files with a card, each found under its own picture and corners, none refused.
+//   packs    the player's packs: 505 files with a card, each found under its own picture and corners; every tree is read but one, whose
+//            file holds a sway weight of minus infinity (the rule: a number that is not finite refuses the file).
 //   facts    each of those trees against the game's own vertex shaders' text run on the file's bytes on the card (rt_plant_facts_*): every
 //            corner's place within half a step of a half-float of its size, the crown value within half of a 4095th, the normal within 1e-4.
 //   dump     every far card's draw of an every-draw dump (export.py) through Species with the dump's own buffers: every tree of the frame is
 //            named, by the name its corners and its picture have in the packs; each tree drawn reaches the block once with its data whole,
 //            and once more when the helper lets it go. Told: the meshes of the finest level that the frame drew, byte for byte in the pack.
 // Planted faults, one build each (run.ps1): the key without the corners (small), the index without the season twins, the buffers' key
-// without the bind offset, slot 0's picture in place of slot 1's (dump), the upright places alone (facts).
+// without the bind offset and the first index, slot 0's picture in place of slot 1's (dump), the upright places alone (facts).
 #include "../no_dialogs.hpp"
 
 #include <windows.h>
@@ -234,7 +235,11 @@ void Small(const std::filesystem::path& folder) {
   const auto twin = trees::Picture::Parse(spring);
   Check(picture && twin && picture->mips == 9 && picture->Size(1) == (128u | (64u << 16u)), "a picture's sizes");
   const auto find = [&](const trees::Index& index, const trees::Picture& from, uint32_t mip, const std::array<uint16_t, 24>& corners) {
-    const auto found = index.cards.find({.hash = from.Hash(mip), .size = from.Size(mip), .corners = corners});
+    trees::CardKey key = {.hash = from.Hash(mip), .size = from.Size(mip), .corners = corners};
+#ifdef RENODX_TW_TEST_TREE_PICTURE_ONLY
+    key.corners = {};
+#endif
+    const auto found = index.cards.find(key);
     return found == index.cards.end() ? std::vector<trees::Index::Candidate>() : found->second;
   };
   {
@@ -340,6 +345,7 @@ void Packs(const trees::Index& index) {
   uint32_t named = 0;
   uint32_t shared = 0;
   uint32_t unread = 0;
+  std::string unread_as;
   for (uint32_t number = 0; number < index.files.size(); ++number) {
     const auto& file = index.files[number];
     const auto bytes = index.packs.ReadFile(file.entry);
@@ -364,12 +370,12 @@ void Packs(const trees::Index& index) {
       }
     } catch (const std::exception& exception) {
       ++unread;
-      std::printf("    %s: %s\n", file.name.c_str(), exception.what());
+      unread_as = file.name.substr(file.name.rfind('\\') + 1) + ": " + exception.what();
     }
   }
   Check(index.files.size() == 505 && named == 505 && index.refused == 0,
         std::format("{} files with a card, {} named by it, {} refused; {} share their key with another; {} trees could not be read", index.files.size(), named, index.refused, shared, unread));
-  Check(unread == 0, "every tree is read");
+  Check(unread == 1 && unread_as == "shrubb_c.rigid_model_v2: a number that is not finite", "every tree is read but the one with a broken number (" + unread_as + ")");
   std::printf("  the index: %u ms, %u pictures, %zu keys\n", index.milliseconds, index.pictures, index.cards.size());
 }
 
@@ -417,7 +423,12 @@ void Facts(const trees::Index& index) {
   for (const auto& file : index.files) {
     const auto bytes = index.packs.ReadFile(file.entry);
     const auto model = trees::ReadModel(bytes);
-    const auto tree = trees::ReadTree(bytes, model);
+    trees::Tree tree;
+    try {
+      tree = trees::ReadTree(bytes, model);
+    } catch (const std::exception&) {
+      continue;  // `packs` says which
+    }
     double tree_worst = 0.0;
     size_t first = 0;
     uint32_t on_a = 0;
@@ -563,8 +574,15 @@ void Dump(const std::filesystem::path& folder, const std::vector<std::filesystem
   };
   std::map<uint32_t, uint32_t> arrived;
   uint32_t bad_blocks = 0;
+  double calls_ms = 0.0;
+  LARGE_INTEGER ticks = {};
+  QueryPerformanceFrequency(&ticks);
+  const double tick_ms = 1000.0 / static_cast<double>(ticks.QuadPart);
   const auto frame = [&] {
     std::vector<uint32_t> answers;
+    LARGE_INTEGER from = {};
+    LARGE_INTEGER to = {};
+    QueryPerformanceCounter(&from);
     for (const Line& line : lines) {
       const int picture = (slot_0 ? line.slot_0 : line.slot_1);
       answers.push_back(species.OnDraw(context.Get(), {.vertices = buffers[line.vertices].Get(), .stride = line.stride, .vertex_offset = line.offset, .indices = buffers[line.indices].Get(),
@@ -572,6 +590,8 @@ void Dump(const std::filesystem::path& folder, const std::vector<std::filesystem
                                                        .base_vertex = line.base_vertex, .picture = static_cast<uint32_t>(picture), .content = contents.at(picture)}));
     }
     species.Send(device.Get());
+    QueryPerformanceCounter(&to);
+    calls_ms = static_cast<double>(to.QuadPart - from.QuadPart) * tick_ms;
     // The helper's side.
     if (auto* block = species.Shared(); block != nullptr && block->sent != block->taken) {
       const trees::Head& head = block->head;
@@ -591,21 +611,14 @@ void Dump(const std::filesystem::path& folder, const std::vector<std::filesystem
     return answers;
   };
   std::vector<uint32_t> answers;
-  double worst_ms = 0.0;
-  LARGE_INTEGER ticks = {};
-  QueryPerformanceFrequency(&ticks);
-  const double tick_ms = 1000.0 / static_cast<double>(ticks.QuadPart);
+  std::vector<double> times;
   const auto began = GetTickCount64();
   uint32_t last_new = 0;
   uint32_t frames = 0;
   for (; frames - last_new < 200 && GetTickCount64() - began < 90000; ++frames) {
     const size_t before = arrived.size();
-    LARGE_INTEGER from = {};
-    LARGE_INTEGER to = {};
-    QueryPerformanceCounter(&from);
     answers = frame();
-    QueryPerformanceCounter(&to);
-    worst_ms = std::max(worst_ms, static_cast<double>(to.QuadPart - from.QuadPart) * tick_ms);
+    times.push_back(calls_ms);
     if (arrived.size() != before || species.Known() == nullptr) {
       last_new = frames;
     }
@@ -650,7 +663,9 @@ void Dump(const std::filesystem::path& folder, const std::vector<std::filesystem
     for (uint32_t more = 0; more < 200; ++more) frame();
     Check(arrived[gone] == 2, std::format("a tree the helper let go of comes once more ({})", arrived[gone]));
   }
-  std::printf("  the slowest frame's calls %.2f ms with their 1 ms pause (%zu draws), %u frames\n", worst_ms, lines.size(), frames);
+  std::ranges::sort(times);
+  std::printf("  the calls of a frame (%zu draws, each a read-back and a list first): %.3f ms in the middle, %.3f at 95 %%, %.3f at most, %u frames (no quiet PC)\n", lines.size(), times[times.size() / 2],
+              times[times.size() * 95 / 100], times.back(), frames);
   // Told: the finest meshes this frame drew, in the buffers byte for byte as in the packs.
   std::map<std::string, uint32_t> same;
   std::set<std::pair<size_t, size_t>> places;

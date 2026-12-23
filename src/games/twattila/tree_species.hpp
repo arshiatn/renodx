@@ -673,13 +673,13 @@ class Species {
   uint32_t OnDraw(ID3D11DeviceContext* native, const Draw& draw) {
     if (draw.vertices == nullptr || draw.indices == nullptr || draw.picture == 0 || draw.stride != CARD_STRIDE) return 0;
     const size_t index_bytes = (draw.index_format == DXGI_FORMAT_R32_UINT ? 4 : 2);
+    // All cards of a map lie in two or three buffers with one base vertex: the bind offset and the first index tell them apart.
+    std::array<uint64_t, 4> place = {reinterpret_cast<uintptr_t>(draw.vertices), reinterpret_cast<uintptr_t>(draw.indices), (uint64_t{draw.vertex_offset} << 32u) | draw.first_index,
+                                     (uint64_t{draw.index_offset} << 32u) | static_cast<uint32_t>(draw.base_vertex)};
 #ifdef RENODX_TW_TEST_TREE_NO_OFFSET  // tw_tree_species' planted fault
-    const UINT keyed_offset = 0;
-#else
-    const UINT keyed_offset = draw.vertex_offset;
+    place[2] = 0;
 #endif
-    Geometry& geometry = geometries_[{reinterpret_cast<uintptr_t>(draw.vertices), reinterpret_cast<uintptr_t>(draw.indices),
-                                      (uint64_t{keyed_offset} << 32u) | draw.index_offset, (uint64_t{draw.first_index} << 32u) | static_cast<uint32_t>(draw.base_vertex)}];
+    Geometry& geometry = geometries_[place];
     if (geometry.state == Geometry::NEW) {
       ReadCorners(native, draw, index_bytes, &geometry);
     } else if (geometry.state == Geometry::COPIED && frame_ >= geometry.frame + 2) {
