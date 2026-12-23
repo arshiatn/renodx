@@ -323,8 +323,8 @@ struct DispatchParameters
 #else
 	#define BEND_SSS_PRECISE
 #endif
-	// The plain march's NearLightShare (the extended forms': DispatchParameters' field): 0.5 shipped; tests set it
-	// (tw_screen_space_shadows case 17: 0, Bend's own).
+	// The plain march's NearLightShare (the extended forms': DispatchParameters' field) [OURS OP-051: Bend's is 0; 0.5 because
+	// of the stripes towards the sun]; tests set it (tw_screen_space_shadows case 17: 0).
 #ifndef BEND_SSS_NEAR_LIGHT_SHARE
 	#define BEND_SSS_NEAR_LIGHT_SHARE 0.5
 #endif
@@ -591,8 +591,8 @@ struct DispatchParameters
 	// marched.
 	// src: the min / max empty-space skip of Tevs, Ihrke, Seidel 2008 "Maximum Mipmaps for Fast, Accurate, and Scalable
 	// Dynamic Height Field Rendering" and McGuire & Mara 2014 JCGT "Efficient GPU Screen-Space Ray Tracing" (Hi-Z);
-	// [OURS: 1D blocks of Bend's LDS entries, a sign-aware two-sided window test, the ulp margin: both papers skip in 2D
-	// depth mips against a height field, Bend's march reads one ray's entries against a window with two sides].
+	// in 1D along a ray's row: Chen, Baran, Durand, Jarosz, I3D 2011. Details (OP-052): a sign-aware two-sided window test and
+	// the ulp margin, as Bend's march reads one ray's entries against a window with two sides, not against a height field.
 	bool BlockQuads(DispatchParameters inParameters, uint block, int sample_index, float start_depth, float depth_scale, uint next_quad,
 	                out uint quad_begin, out uint quad_end)
 	{

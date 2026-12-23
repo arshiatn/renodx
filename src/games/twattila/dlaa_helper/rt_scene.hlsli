@@ -131,7 +131,7 @@ static const uint RECORD_SMOKE = 4u;   // smoke (Smoke Shadows): dims the sun's 
 static const uint RECORD_GRASS = 8u;   // grass and units' cut-outs (with RECORD_MASKED): block the sun's rays (no light through them)
 static const uint RECORD_LEAF = 16u;   // a leaves' mesh (its instances LEAF_INSTANCE), not a swaying copy
 // The share of the sun a leaf lets through where a path meets it (rt_path.hlsli, rt_reference.hlsli); it blocks the sun's
-// rays (rt_sun.hlsli SunRay).
+// rays (rt_sun.hlsli SunRay) [NV: NRD-Sample Shared.hlsli:98 PT_LEAF_TRANSLUCENCY 0.25].
 static const float LEAF_TRANSMITTANCE = 0.25f;
 static const float THIN_TRANSMITTANCE = 0.35f;  // cloth and sails
 

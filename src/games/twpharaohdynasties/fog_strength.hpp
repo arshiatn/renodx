@@ -18,7 +18,9 @@
 // and new fog in their shadow-quality and 4.1 versions, the legacy fog): the game's pixel shader as it creates it, its
 // outputs at its one `ret` scaled by the strength above one at cb8[0].x (0: every output bit as the game's; the addon binds it
 // for the draw). test/tw_pharaoh part 10 draws every hash here.
-// [OURS] No official form: the opacity x the strength up to 1, the in-scattering by what the opacity took, so thicker fog
+// Not the published form (OP-167), which scales the fog's density, T ^ strength [Beer-Lambert; NV: RTX Remix
+// rtx_global_volumetrics.cpp:562-570; Troy's battlefog00 here has it]; R-2805 brings it. Here the opacity x the strength up to 1, the
+// in-scattering by what the opacity took, so thicker fog
 // keeps the fog's own colour (x the strength alone it went brighter than that where the fog hides everything already).
 namespace twpharaohdynasties::fog_strength {
 

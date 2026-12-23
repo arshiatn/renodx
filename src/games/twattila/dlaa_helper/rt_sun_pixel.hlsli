@@ -133,7 +133,8 @@
   // in other objects' shadows (grass behind a city wall, a tower's edge, ATN 2026-10-29). Corners, cracks and edges
   // (normal from the depth wrong: the sun into the cracks where wall parts meet) start toward the camera.
   if (SUN_TRACED) {
-    // With several rays a pixel (Ray Tracing at Output Resolution) each from its own spot of a planar pixel, averaged.
+    // With several rays a pixel (Ray Tracing at Output Resolution) each from its own spot of a planar pixel, averaged
+    // [Cook, Porter, Carpenter 1984, distributed ray tracing].
     // NRD's SIGMA one: it takes a ray's blocker distance and what came through blockers (their mean counted the lit
     // rays' distances as 0 and passed the lit share as translucency).
     const uint rays = ((flags & NRD_SUN) != 0u) ? 1u : clamp(shadow_rays, 1u, 8u);

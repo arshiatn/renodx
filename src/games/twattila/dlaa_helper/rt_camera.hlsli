@@ -244,7 +244,8 @@ static const float START_PAST_REACH = 1.5f;
 
 // A pixel the camera sees has nothing before it on that way, but a placed mesh is one instance's shape at every place: another instance's trunk
 // can stand thinner inside it (ATN's debug8: AO 0 on a trunk with a good normal, every ray hit; the same trunks without Placed Objects: none). A
-// start inside sees only that shape's inside. With Rays Start Past Hidden Shapes it starts past it, the way the camera came.
+// start inside sees only that shape's inside. With Rays Start Past Hidden Shapes it starts past it, the way the camera came
+// [NV: UE5 Raytracing Guideline v5.4, p. 6-7: a longer trace distance where the drawn and the traced shape differ].
 float3 StartPast(float3 origin, float4 position) {
   if ((path_flags & PATH_START_PAST) == 0u) return origin;
   const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);

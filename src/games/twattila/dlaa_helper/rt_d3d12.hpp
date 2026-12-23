@@ -12187,11 +12187,12 @@ class RtScene12 {
     }();
     return on;
   }
-  // R-058 [OURS OP-268]: NvAPI refused a template call, so no template is built or instantiated again in this process: the call's desc is
+  // R-058: NvAPI refused a template call, so no template is built or instantiated again in this process: the call's desc is
   // the same each request, so a refusal would repeat, and the compact draws are built from triangles instead. A new
   // RtScene12 (main.cpp's idle release, device loss) keeps it. [NV: nvapi.h :21182-21206 Execute's status; NV:
   // vk_animated_clusters "Use templates" off = direct CLAS build; REF: DirectX-Specs Raytracing2.md :196-206 an
-  // instantiated CLAS = a built one but positions; OURS: latch as cluster_blases_apart_, process-wide]
+  // instantiated CLAS = a built one but positions; NV: RTX Remix rtx_dlfg.cpp:67-73, :1436-1449: one failure, off until the
+  // user changes the setting; here to the end of the process, as cluster_blases_apart_]
   static std::atomic<bool>& TemplatesOff() {
     static std::atomic<bool> off = (TestTemplatesRefused().from == 0);
     return off;
@@ -15099,9 +15100,10 @@ class RtScene12 {
     // rays, and the draws without a still copy (soldiers, the ground) have the room first (owed_clusters: theirs still to come).
     // NVIDIA's form: the coarsest level is always there, only the finer ones share the room (vk_lod_clusters docs/streaming.md:41-48);
     // RTX Mega Geometry goes coarser at 85 % of its clusters, to 75 %, and back below 60 % by 3 % a build (RTXMG update_tess_rate.hlsl
-    // :21-26). [OURS OP-270] the coarser form is the still copy, as the game picks the level of detail; and the band: a mesh that stood still
-    // sways again once it had room with a sixteenth to spare STILL_REQUESTS times in a row (the sixteenth alone let a mesh change form
-    // every request while the room swung by 4 to 15 %; their 60 % would keep plants still beside free room).
+    // :21-26). [OURS OP-270: 32 and the sixteenth; a dead band and a slow way back: RTXMG adaptive_lod_error.h:28-63; a count of frames
+    // before a change: vk_lod_clusters resources.hpp:101, 16] The coarser form is the still copy, as the game picks the level of detail;
+    // and the band: a mesh that stood still sways again once it had room with a sixteenth to spare STILL_REQUESTS times in a row (the
+    // sixteenth alone let a mesh change form every request while the room swung by 4 to 15 %; their 60 % would keep plants still beside free room).
     constexpr uint32_t STILL_REQUESTS = 32;
     std::unordered_set<uint32_t> swaying_rows;
     const std::unordered_map<uint64_t, uint32_t> stood_still = std::exchange(still_sets_, {});
