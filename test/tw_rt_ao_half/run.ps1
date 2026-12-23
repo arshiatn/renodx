@@ -19,7 +19,8 @@ $source = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\dlaa
 $slices = @(
   @{ Name = 'host_types'; From = 'enum class AoDenoiser : uint8_t {'; To = 'return {.denoiser = denoiser, .reconstructed = reconstructed};'; End = "`n}" }
   @{ Name = 'host_bits'; From = '  static constexpr uint32_t AO_FORM_HISTORY = 1;'; To = 'AO_FORM_TRUTH = 16;' }
-  @{ Name = 'host_reset'; From = '    const AoDenoising ao_denoising = AoDenoisingOf(shared);'; To = 'ao_denoising_ = ao_denoising;' }
+  @{ Name = 'host_eye'; From = '  std::array<float, 16> EyeRows(std::span<const float, 16> sent) const {'; To = '    return rows;'; End = "`n  }" }
+  @{ Name = 'host_reset'; From = '    const AoDenoising ao_denoising = AoDenoisingOf(shared, rrg_shows);'; To = 'ao_denoising_ = ao_denoising;' }
   @{ Name = 'host_history'; From = '          const std::array<uint32_t, 2> trace_size = {shared.rt_width, shared.rt_height};'; To = 'RigidView(ao_half_view_projection_.data());' }
   @{ Name = 'host_constants'; From = '          const uint32_t half_width = (shared.rt_width + 1) / 2;'; To = 'AO_FORM_TRUTH : 0u);' }
   @{ Name = 'host_kept'; From = "            ao_half_frame_ = frame;"; To = 'ao_half_parity_ ^= 1u;' }

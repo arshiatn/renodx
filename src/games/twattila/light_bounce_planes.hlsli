@@ -4,9 +4,9 @@
  */
 
 // Light Bounce (Experimental), the planes (light_bounce.hpp): each trace texel's depth buffer value and the normal of the
-// depth buffer's own surface there, for light_bounce_trace.hlsli's back-face rejection (LIGHT_BOUNCE_SCREEN_REACH; packed as the
-// prepared geometry, light_bounce_levels_texel its levels). Drawn between the prepare and the levels when the screen-space trace
-// follows with the rejection on. Game-neutral: the
+// depth buffer's own surface there, for light_bounce_trace.hlsli's samples (their patches and the back-face rejection,
+// LIGHT_BOUNCE_SCREEN_REACH; packed as the prepared geometry, light_bounce_levels_texel its levels). Drawn between the prepare and the
+// levels when the screen-space trace follows. Game-neutral: the
 // includer's light_bounce.hlsli first (BounceDepth, BounceViewPositionAt, BounceViewportSize), and BOUNCE_SKY_DEPTH (light_bounce_trace).
 // The normal is NVIDIA's from depth (depth_normal.hlsli), stored as the prepared geometry, not in 8 bits a channel.
 // R-2784: this replaced a rule that took no side missing by over 5% of its step. That one found no plane on far flat ground, where a

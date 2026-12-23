@@ -3,6 +3,7 @@
 ## Next release: notes draft
 
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
+- Fixed: the flat far soldiers' ray-traced shadows were a little thin. They are cut where the game cuts them now.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
   Bounce Range 1000 m (was 50 m; 64-bit), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the
@@ -19,6 +20,10 @@
 - Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
 - Fixed: a new building or tree could keep the ray-traced shadow of one that was gone. Torches no longer blink, or light
   twice, for a frame when a trace is late.
+- Fixed: with ray-traced or path-traced torch and fire shadows, a torch on a wall lights far less of what is behind that wall:
+  its rays end 2 cm before the flame, NVIDIA's ray end (they ended half a metre before it). What is left comes from **Torch and
+  Fire Shadow Softness** (0.25 m: the flame reaches through the wall; 0.04 m: almost nothing). A few lamps the game put inside a
+  wall or beam get darker. (Not run in game.)
 - Fixed (64-bit): parts of soldiers could leave the ray tracing at the edge of Units Ray Tracing Range; the sun's disc is now
   smoothed like the rest.
 - Fixed (64-bit): with DLSS, FSR or XeSS below 100%, the fog of war, the depth blur and heat haze no longer read past the

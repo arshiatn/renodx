@@ -20,7 +20,10 @@
 - Fixed: **parts of the campaign's ground missing from the rays** (meshes of the map's own, 026CBC61): it blocks the
   ray-traced light and shadows now; its parts outside the picture with **Hills Out of View** (Experimental, off) on.
 - Fixed: **cut-out props in the rays**: fences, nets and leaves on rigid props let the light through their holes at every
-  dirt, blood, fire and fog-of-war variant (they were solid there).
+  dirt, blood, fire and fog-of-war variant (they were solid there); so do props and campaign trees outside the picture.
+- New: **soldiers and trees with the game's own holes in the rays**: hair, beards, fringes, fur and shield edges, and the
+  cut-out cards on tree branches, let the light through where the game cuts them (they were solid there). Look at soldiers'
+  shadows on the ground at a low sun, and at the light under trees. A burning tree keeps its unburnt outline in the rays.
 - Fixed: **falling walls and gates, moving props and arrows** no longer smear with DLSS, FSR, XeSS and frame generation, and
   their ray-traced shadow moves with them.
 - Fixed: **campaign rivers and sea under Ray Reconstruction** are cleaned with the water's own surface, not the ground's under it.
@@ -497,7 +500,7 @@ Not done (what, why, smallest step):
 - Checked, nothing changed: the campaign's global terrain (026CBC61) isn't in the rays, so nothing is doubled under the
   terrain tiles (377DE0D5); every tile lies inside its chunks' bounds, so it stays out until a trace shows its mesh has holes
   there.
-- **Not done:** the torch softness, the rays' 0.5 m clearance and the AO / Light Bounce ranges are in map units on the
+- **Not done:** the torch softness, the torch rays' end (2 cm before the lamp) and the AO / Light Bounce ranges are in map units on the
   campaign (Pharaoh has no campaign scale for them); Troy, Rome II, Thrones and WH1-2 still don't draw the Debug View; run
   in game.
 

@@ -7,9 +7,10 @@
 # ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 # -Out: the test program's folder (default: testbin\tw_nrd_front).
-# -NoMutants: the shader as it is only. -From <n>: the mutants from the n-th on (0 first), to go on after a run that was ended.
+# -NoMutants: the shader as it is only. -From <n>: the mutants from the n-th on (0 first), to go on after a run that was ended. -Only <row>:
+# one row's mutants.
 # -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
-param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '', [int]$From = 0)
+param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '', [int]$From = 0, [string]$Only = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_nrd_front'
@@ -51,9 +52,7 @@ $mutants = @(
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'SurfaceNormal(pixel, position)'),
   @('SUN_AMBIENT.ambient_normal', 'ambient_normal_roughness[id.xy] = packed_normal_roughness;', 'ambient_normal_roughness[id.xy] = NRD_FrontEnd_PackNormalAndRoughness(-normal, 1.f, 0.f);'),
   @('no flags AMBIENT.normal', "  view_z[id.xy] = depth;`n  const float3 guide = GuidesHeld() ? guide_normals[pixel].xyz : 0.f;", "  view_z[id.xy] = depth;`n  const float3 guide = guide_normals[pixel].xyz;"),
-  @('BOUNCE.normal', 'defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
-  const float3 normal', '1
-  const float3 normal'),
+  @('BOUNCE.normal', '  const float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide)', '  const float3 normal = (dot(guide, guide) > 0.5f) ? NrdNormal(guide, -guide, sun[uint2(1, 0)].xyz - position.xyz)'),  # turned to the camera
   @('REFLECT.roughness', 'const float roughness = sqrt(ReflectAlpha(', 'const float roughness = (ReflectAlpha('),
   @('BOUNCE_SH.direction', '  signal_direction[id.xy] = packed_direction;', ''),
   @('BOUNCE_SH.light', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, 1.f - bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)'),
@@ -100,6 +99,7 @@ $mutants = @(
   @('PAIR_FINISH.paths_shine_alone.torch_light', '(pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u', '(pair_flags & PAIR_TORCHES) != 0u', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.layout', "cbuffer Pair : register(b0, space1)", "cbuffer Pair : register(b0)", 'rt_nrd_finish.hlsl')
 )
+if ($Only) { $mutants = @($mutants | Where-Object { $_[0] -eq $Only }) }  # one row's mutants
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {
