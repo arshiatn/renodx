@@ -281,6 +281,16 @@ class ProxyFrameGeneration12 {
     }
     window_.Fit(window_.ClientSize());
     const uint32_t frame = shared->fg_frame_index;
+#if defined(RENODX_XESS_FG)
+    // The game's frame (its simulation and its own submission, no hook in its loop to split them) ran since its simulation
+    // start at the last answer; the helper's submission of it starts now, as fg_d3d12.hpp's [Intel: XeLL developer guide
+    // :294-339, all six marks each frame, each end after its start; NV: RTX Remix d3d9_swapchain.cpp:1184, :1302-1312].
+    const bool marked = backend_ == dlaa_bridge::FG_BACKEND_XESS && marked_frame_ == frame;
+    if (marked) {
+      xell_.marker(xell_context_, frame, XELL_SIMULATION_END);
+      xell_.marker(xell_context_, frame, XELL_RENDERSUBMIT_START);
+    }
+#endif
     // Its own GPU work not proven done on a live device: nothing is executed for this present, the game's own image shows
     // and the next present asks again (the game's GPU can be seconds behind; giving up here left frame generation off
     // until the game restarted).
@@ -521,7 +531,6 @@ class ProxyFrameGeneration12 {
     }
 
 #if defined(RENODX_XESS_FG)
-    const bool marked = backend_ == dlaa_bridge::FG_BACKEND_XESS && marked_frame_ == frame;
     if (marked) {
       xell_.marker(xell_context_, frame, XELL_RENDERSUBMIT_END);
       xell_.marker(xell_context_, frame, XELL_PRESENT_START);
@@ -551,13 +560,11 @@ class ProxyFrameGeneration12 {
                                                              .c_str());
       }
     }
-    // The next frame's sleep, simulation and submission start (the game waits for this answer).
+    // The next frame's sleep and simulation start (the game waits for this answer).
     if (backend_ == dlaa_bridge::FG_BACKEND_XESS) {
       marked_frame_ = frame + 1;
       xell_.sleep(xell_context_, marked_frame_);
       xell_.marker(xell_context_, marked_frame_, XELL_SIMULATION_START);
-      xell_.marker(xell_context_, marked_frame_, XELL_SIMULATION_END);
-      xell_.marker(xell_context_, marked_frame_, XELL_RENDERSUBMIT_START);
     }
 #endif
     return SUCCEEDED(presented);
