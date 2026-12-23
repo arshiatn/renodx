@@ -93,8 +93,9 @@
 //    light over 512 frames, no boiling filter, against the sum over all torches with rays, within 3 standard errors (at most
 //    0.5 %) at 29 (beside the tiles' lists), 128, 1,000 and 9,576 torches; no torch: no light. The halves begun the other way
 //    round give the same bits; the list shuffled each frame the same mean light and history, and the same noise within 2 %.
-//    Mutants: torches that reach over 12 m without a power; the ray to the library's own out sample; shuffled with only the map
-//    back; shuffled with neither (each torch another, one to one: the mean holds then, the noise does not: over 10 % more).
+//    Mutants: torches that reach over 12 m without a power; the ray to the last candidate's sample (planted: the library's out
+//    sample keeps every candidate's, as a dxc fault once left it); shuffled with only the map back; shuffled with neither
+//    (each torch another, one to one: the mean holds then, the noise does not: over 10 % more).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -188,19 +189,21 @@ constexpr uint32_t LISTED_ROOM = 32768;
 constexpr uint32_t NO_TORCH = 0xFFFFFFFFu;
 
 // A shader's build: its file in the helper's folder, more defines and a mutant's change (`from`, once, to `to` in the
-// file named `file`).
+// file named `file`), with a second one in another file where one text is not enough.
 struct Shader {
   std::wstring file;
   std::vector<std::wstring> defines = {L"PATH_DI"};
-  struct {
+  struct Mutant {
     std::wstring file;
     std::string from;
     std::string to;
-  } mutant = {};
+  };
+  Mutant mutant = {};
+  Mutant second = {};
   std::string repository = {};  // empty: the repository under test
 };
 
-// DXC's own include handler, the mutant's file changed.
+// DXC's own include handler, the mutant's files changed.
 class Includes final : public IDxcIncludeHandler {
  public:
   Includes(IDxcUtils* utils, IDxcIncludeHandler* files, const Shader& shader) : utils_(utils), files_(files), shader_(shader) {}
@@ -208,26 +211,32 @@ class Includes final : public IDxcIncludeHandler {
     const HRESULT loaded = files_->LoadSource(name, source);
     return SUCCEEDED(loaded) ? Change(name, source) : loaded;
   }
-  // `source` (the file `name`) with the mutant's change if it is that file.
+  // `source` (the file `name`) with the mutant's changes if it is one of their files.
   HRESULT Change(std::wstring_view name, IDxcBlob** source) {
-    if (shader_.mutant.file.empty() || !name.ends_with(shader_.mutant.file)) return S_OK;
+    const HRESULT first = Change(shader_.mutant, name, source, &applied_);
+    return SUCCEEDED(first) ? Change(shader_.second, name, source, &second_applied_) : first;
+  }
+  HRESULT Change(const Shader::Mutant& mutant, std::wstring_view name, IDxcBlob** source, bool* applied) {
+    if (mutant.file.empty() || !name.ends_with(mutant.file)) return S_OK;
     std::string text(static_cast<const char*>((*source)->GetBufferPointer()), (*source)->GetBufferSize());
     std::erase(text, '\r');
-    const size_t at = text.find(shader_.mutant.from);
-    if (at == std::string::npos || text.find(shader_.mutant.from, at + 1) != std::string::npos) {
-      std::printf("mutant: its text is not once in %ls\n", shader_.mutant.file.c_str());
+    const size_t at = text.find(mutant.from);
+    if (at == std::string::npos || text.find(mutant.from, at + 1) != std::string::npos) {
+      std::printf("mutant: its text is not once in %ls\n", mutant.file.c_str());
       return E_FAIL;
     }
-    text.replace(at, shader_.mutant.from.size(), shader_.mutant.to);
+    text.replace(at, mutant.from.size(), mutant.to);
     ComPtr<IDxcBlobEncoding> changed;
     const HRESULT made = utils_->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &changed);
     if (FAILED(made)) return made;
     (*source)->Release();
     *source = changed.Detach();
-    applied_ = true;
+    *applied = true;
     return S_OK;
   }
-  [[nodiscard]] bool Applied() const { return applied_ || shader_.mutant.file.empty(); }
+  [[nodiscard]] bool Applied() const {
+    return (applied_ || shader_.mutant.file.empty()) && (second_applied_ || shader_.second.file.empty());
+  }
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** object) override {
     if (id != __uuidof(IDxcIncludeHandler) && id != __uuidof(IUnknown)) return E_NOINTERFACE;
     *object = this;
@@ -241,6 +250,7 @@ class Includes final : public IDxcIncludeHandler {
   IDxcIncludeHandler* files_;
   const Shader& shader_;
   bool applied_ = false;
+  bool second_applied_ = false;
 };
 
 }  // namespace
@@ -565,7 +575,7 @@ int main(int argc, char** argv) {
       return false;
     }
     if (!handler.Applied()) {
-      std::printf("mutant: %ls was not read\n", shader.mutant.file.c_str());
+      std::printf("mutant: %ls or %ls was not read\n", shader.mutant.file.c_str(), shader.second.file.c_str());
       return false;
     }
     ComPtr<IDxcBlob> object;
@@ -2474,11 +2484,13 @@ int main(int argc, char** argv) {
       CHECK(chain(powers_shader, {.cells = most, .order = List::SHUFFLED}, &shuffled, shipped[0]));
       CHECK(chain(powers_shader, {.cells = most, .order = List::SHUFFLED_ONE_MAP}, &one_map, shipped[0]));
       CHECK(chain(powers_shader, {.cells = most, .order = List::SHUFFLED_NO_MAPS}, &no_maps, shipped[0]));
-      CHECK(chain(powers_shader, {.cells = most}, &out_sample,
-                  with_mutant(shipped[0], L"rt_di_initial.hlsli",
-                              "picked = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false), surface, "
-                              "RTXDI_GetDIReservoirSampleUV(reservoir));",
-                              "picked = last_candidate;")));
+      Shader last_sample = with_mutant(shipped[0], L"rt_di_initial.hlsli",
+                                       "picked = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false), surface, "
+                                       "RTXDI_GetDIReservoirSampleUV(reservoir));",
+                                       "picked = last_candidate;");
+      last_sample.second = {L"InitialSampling.hlsli", "if (selected) {\n        o_selectedSample = candidateSample;\n    }\n    return true;",
+                            "o_selectedSample = candidateSample;\n    return true;"};
+      CHECK(chain(powers_shader, {.cells = most}, &out_sample, last_sample));
       CHECK(chain(with_mutant(powers_shader, L"rt_light_pdf.hlsl", TORCH_POWER, " * torch.place.w * torch.place.w * (torch.place.w <= 12.f ? 1.f : 0.f)"), {.cells = most},
                   &short_reach, shipped[0]));
       const bool dark = std::ranges::all_of(none.sums, [](const Float4& sum) { return sum[0] == 0.f && sum[2] == 0.f; });
@@ -2494,7 +2506,7 @@ int main(int argc, char** argv) {
       const bool rest = dark && same_bits && alike(shuffled) && std::abs(noisier) <= 0.02 && caught;
       part26 = part26 && rest;
       std::printf("%s 26 no torch: dark %d; the halves begun the other way round: the same bits %d; shuffled each frame: %.5f (standard error %.5f), M %.3f (%.4f), alike %d (1 "
-                  "each), noise %+.4f of it (within 0.02); mutants: with the map back alone %.5f (%.5f), the ray to the library's out sample %.5f (%.5f), torches over 12 m "
+                  "each), noise %+.4f of it (within 0.02); mutants: with the map back alone %.5f (%.5f), the ray to the last candidate's sample %.5f (%.5f), torches over 12 m "
                   "without a power %.5f (%.5f) (each off 1 by over 3 standard errors), without maps %.5f, noise %+.3f (over 0.1)\n",
                   rest ? "PASS" : "FAIL", dark ? 1 : 0, same_bits ? 1 : 0, shuffled.mean, shuffled.error, shuffled.history, shuffled.history_error, alike(shuffled) ? 1 : 0,
                   noisier, one_map.mean, one_map.error, out_sample.mean, out_sample.error, short_reach.mean, short_reach.error, no_maps.mean, noisier_no_maps);
