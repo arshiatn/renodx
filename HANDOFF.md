@@ -1665,6 +1665,7 @@
 - [x] 12-22 01:2x: R-2588: 12-23: brief written; the budget by distance waits for a count (at most 184,000 of 524,288 placed things noted so far) Owner: coord.
 - [x] 12-22 01:2x:  Owner: coord.
 - [x] 12-22 01:4x:  Owner: coord.
+- [x] 12-22 02:1x: R-2815: 12-23: test plan written: NVIDIA's 2 % share and Unity HDRP's 1 % of the distance, both at the hit's own texel; then a picture pair for ATN Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
