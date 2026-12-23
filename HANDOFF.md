@@ -1635,6 +1635,7 @@
 - [x] 12-23 03:3x: steps for the two Attila starts ready, their builds started Owner: coord.
 - [x] 12-23 03:3x: left-over tests of the recording version pass Owner: coord.
 - [x] 12-23 03:4x: R-2801: 12-23: part 1 read: the lost samples are rounding of the far sky; one wrong surface for lights found in the shared kernel, fix tried on the card Owner: coord.
+- [x] 12-23 03:4x: R-2802: 12-23: coded in NVIDIA's form (c44520f4a), no longer too bright; two night scenes about 20 % too dark, next NVIDIA's pixel patch of 2013 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
