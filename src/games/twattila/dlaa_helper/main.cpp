@@ -180,7 +180,9 @@ static twattila::dlaa_helper::RrgLibrary* NewRayRegeneration(const std::filesyst
   FILETIME exited = {};
   FILETIME kernel = {};
   FILETIME user = {};
-  GetProcessTimes(game, &created, &exited, &kernel, &user);  // refused: 0, and each helper counts as another run's
+  if (!GetProcessTimes(game, &created, &exited, &kernel, &user)) {
+    GetSystemTimeAsFileTime(&created);  // refused: each helper counts as another run's
+  }
   const auto* module = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
   const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS64*>(module + reinterpret_cast<const IMAGE_DOS_HEADER*>(module)->e_lfanew);
   return new twattila::dlaa_helper::RrgLibrary(
