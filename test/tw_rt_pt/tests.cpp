@@ -240,7 +240,7 @@ void CheckSettings() {
   }
 }
 
-// The player's three presets at his two Bounces (rt_pt_host.hpp SetPtQuality) as literals. UI:367-383 Fast, :385-401 Medium, :403-426
+// The player's three presets at the three Bounces (rt_pt_host.hpp SetPtQuality) as literals. UI:367-383 Fast, :385-401 Medium, :403-426
 // Ultra; its depths 3, 3, 4 are Bounces 1.
 void CheckPresets() {
   struct Preset {
@@ -271,7 +271,7 @@ void CheckPresets() {
                       unchecked.restirPT.temporalResampling.enableVisibilityBeforeCombine));
   }
   for (const Preset& preset : PRESETS) {
-    for (const uint32_t row : {1u, 2u}) {
+    for (const uint32_t row : {1u, 2u, 3u}) {
       PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true};
       SetPtQuality(preset.quality, row, &frame);
       const PtConstants constants = MakePtConstants(frame);

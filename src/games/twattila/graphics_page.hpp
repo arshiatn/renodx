@@ -1593,7 +1593,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Bounces",
           .section = section,
           .tooltip = "How many surfaces light can bounce off before it reaches what you see. 1: NVIDIA's default for ReSTIR PT.\n"
-                     "2 and 3: more light in shaded places, heavier.",
+                     "2 and 3: more light in shaded places, heavier; the reflections get heavier too.",
           .min = 1.f,
           .max = 3.f,
           .format = "%d",
@@ -1606,7 +1606,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "Range",
           .section = section,
-          .tooltip = "How far light travels. No limit: NVIDIA's way. Shorter is faster and loses light from far away.",
+          .tooltip = "How far light travels. No limit: NVIDIA's way. Shorter is faster, but what is farther away counts as\n"
+                     "open sky: large halls and valleys get too bright.",
           .labels = {"No limit", "100 m", "50 m", "25 m"},
           .is_visible = unified_on,
       });

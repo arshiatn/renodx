@@ -637,6 +637,8 @@ static bool PageInTheMode(Scene* /*scene*/) {
   EXPECT(std::ranges::none_of(GREYED, enabled));
   EXPECT(std::ranges::none_of(HIDDEN, shown));
   EXPECT(std::ranges::all_of(OWN, shown) && std::ranges::all_of(OWN, enabled));
+  EXPECT(row("PathTracedUnifiedBounces").default_value == 1.f && row("PathTracedUnifiedBounces").min == 1.f && row("PathTracedUnifiedBounces").max == 3.f);
+  EXPECT(row("PathTracedUnifiedRange").default_value == 0.f && row("PathTracedUnifiedRange").labels.size() == 4);
   EXPECT(!shown("PathTracedUnified"));
   // Short Ray Light Fix does not run in the mode: a saved one greys Shader Execution Reordering at ReSTIR GI alone.
   rows.rays.path_short_range = 1.f;
