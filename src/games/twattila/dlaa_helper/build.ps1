@@ -413,7 +413,7 @@ if ($rtxdi_found -and $env:RENODX_TW_REFERENCE_BUILD) {
   Dxc -nologo -T cs_6_9 -E main -O3 -D REUSE -D REUSE_TESTS -D REUSE_RTXDI -D OPACITY_MICROMAPS -I "$rtxdi\Include" -Fh "$out\rt_reuse_rtxdi_omm.h" -Vn RT_REUSE_RTXDI_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
 foreach ($shader in @(@('rt_soft', 'RT_SOFT'), @('rt_scene_data', 'RT_SCENE_DATA'), @('rt_compact', 'RT_COMPACT'), @('rt_place', 'RT_PLACE'), @('rt_kept_boxes', 'RT_KEPT_BOXES'),
-                      @('rt_omm_uvs', 'RT_OMM_UVS'), @('rt_sway', 'RT_SWAY'), @('rt_probe', 'RT_PROBE'))) {
+                      @('rt_omm_uvs', 'RT_OMM_UVS'), @('rt_omm_mask', 'RT_OMM_MASK'), @('rt_sway', 'RT_SWAY'), @('rt_probe', 'RT_PROBE'))) {
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
 }
 # A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
@@ -654,7 +654,7 @@ Push-Location $root
   /Brepro "/clang:-ffile-prefix-map=$root=." "/clang:-ffile-prefix-map=$out=out" `
   -D_ITERATOR_DEBUG_LEVEL=0 "-imsvc$root\include" "-imsvc$root\external\reshade" "-imsvc$root\external\DLSS\include" `
   "-imsvc$root\external\Streamline\include" @nvapi_include @omm_include @aftermath_include @fsr_include @xess_include @nrd_include @nrd_defines @recorder_include @control_defines "/I$out" `
-  "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" @regir_cpp "/Fo$out/" "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
+  "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" "$("$PSScriptRoot".Substring("$root".Length + 1))\remix\rtx_texture_streaming.cpp" @regir_cpp "/Fo$out/" "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
   $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
   delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll
 Pop-Location

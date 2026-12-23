@@ -28,7 +28,11 @@ namespace twattila::dlaa_bridge {
 // (rt_light_total).
 // VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
 // bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 46;
+// v67 (R-2786; the number at the merge): an alpha-tested draw names its mask (RT_MASK_*) where it had an atlas slice, with its own
+// cut-off at the block's end (rt_capture_cutoffs). A slice read as a mask would be another texture's: a helper of this version traces
+// nothing for an older add-on, and says so.
+constexpr uint32_t VERSION = 67;
+constexpr uint32_t MASKS_VERSION = 67;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -43,7 +47,7 @@ constexpr uint32_t RT_TRANSFER_WIDTH = 4096;
 constexpr uint32_t RT_TRANSFER_HEIGHT = 8192;
 constexpr uint32_t RT_CAPTURES = 1024;
 constexpr uint32_t RT_DRAWN = 16384;
-// The leaves' opacity masks (v6): an R8 texture array of RT_ATLAS_SLICES slices RT_ATLAS_SIZE square.
+// The leaves' opacity masks (v6 to v66): an R8 texture array of RT_ATLAS_SLICES slices RT_ATLAS_SIZE square.
 constexpr uint32_t RT_ATLAS_SIZE = 512;
 constexpr uint32_t RT_ATLAS_SLICES = 256;
 // The game's environment for the reflections (v37, Shared::rt_environment): its faces' largest size.
@@ -184,9 +188,17 @@ struct RtCapture {
   uint32_t flags = 0;      // RT_TERRAIN, RT_DYNAMIC, RT_FOLIAGE, RT_INSTANCED
   uint32_t instances = 0;  // v10, with RT_INSTANCED
 };
+// An alpha-tested draw's mask (v67): the game's own texture by its id (hit_textures.h; 0: none), the channel its shader tests,
+// whether it keeps what is at or below the cut-off (else at or above) and its sampler's address modes (rt_material_forms.h
+// MaterialAddress). Before v67 the same words held an atlas slice.
+constexpr uint32_t RT_MASK_ID = 0xFFFF;
+constexpr uint32_t RT_MASK_CHANNEL_SHIFT = 16;  // two bits
+constexpr uint32_t RT_MASK_KEPT_BELOW = 1u << 18;
+constexpr uint32_t RT_MASK_ADDRESS_U_SHIFT = 19;  // two bits each
+constexpr uint32_t RT_MASK_ADDRESS_V_SHIFT = 21;
 // Terrain: only in frames that draw it (its older levels of detail would shadow this one). Dynamic (units): captured
-// every frame, in that frame's scene only. Foliage (leaves): alpha-tested against its opacity mask (v6: the vertex
-// texture's w its UV as two halves, rt_capture_slices its atlas slice; older addons: opaque).
+// every frame, in that frame's scene only. Foliage (leaves): alpha-tested against its opacity mask (the vertex
+// texture's w its UV as two halves, rt_capture_slices its mask).
 constexpr uint32_t RT_TERRAIN = 1;
 constexpr uint32_t RT_DYNAMIC = 2;
 constexpr uint32_t RT_FOLIAGE = 4;
@@ -244,7 +256,7 @@ struct RtCompactDraw {
   // RT_TERRAIN, RT_FOLIAGE (alpha-tested), RT_THIN, RT_GRASS; RT_INSTANCED (v18): a placed draw's swaying copy, its
   // instances' rows right after its blocks.
   uint32_t flags = 0;
-  uint32_t slice = 0;  // a foliage draw's atlas slice
+  uint32_t slice = 0;  // a foliage draw's mask (RT_MASK_*; before v67 its atlas slice)
 };
 // A new cluster set's data at `offset` in the second mapping: its clusters (four uint32 each: its first vertex in the
 // block, its vertices, its first triangle in the set, its triangles), then its triangles (three bytes each: vertices of
@@ -274,8 +286,8 @@ constexpr uint32_t RT_SCATTERED = 256;
 // A unit's or a rigid mesh's alpha-tested draw (with RT_FOLIAGE): where its test passes it blocks as a solid does (RECORD_GRASS), no
 // light through it; a static one's instances are a group of their own (helper100: among the leaves before, counted as leaves).
 constexpr uint32_t RT_SOLID_CUT_OUT = 512;
-// An alpha-tested draw (with RT_FOLIAGE) whose game cuts it at `rt_leaf_cutoff`, not at the helper's 0.5 (Troy's campaign
-// trees at 0.01): its records and opacity micromaps at that (helpers before 114: 0.5).
+// Before v67: an alpha-tested draw (with RT_FOLIAGE) whose game cuts it at `rt_leaf_cutoff`, not at the helper's 0.5. Read of old
+// recordings alone.
 constexpr uint32_t RT_OWN_CUTOFF = 1024;
 // A unit's compact draw (skinned soldiers and horses: a dynamic draw that is no grass, cloth or terrain): past
 // `rt_units_range` its instances leave the scene (older helpers ignore it).
@@ -721,8 +733,9 @@ struct Shared {
   // The addon's (v21, in v5's padding): 1 the frames are SDR (gamma 2.2), in HDR10's format all the same.
   uint32_t fg_sdr = 0;
   char fg_status[256] = {};
-  // The addon's (v6): soft shadows (the sun's disk, degrees; 0 hard) and the leaves' opacity masks (rt_atlas: the R8
-  // texture array, shared again with every set of textures; 0: none) with each capture's slice in it.
+  // The addon's (v6): soft shadows (the sun's disk, degrees; 0 hard); before v67 the leaves' opacity masks (rt_atlas: the R8
+  // texture array, shared again with every set of textures; 0: none) with each capture's slice in it, since then its mask
+  // (RT_MASK_*).
   float rt_sun_softness = 0.f;
   // The addon's (v18, in v6's padding): Grass Shadow Range: pixels farther (view depth, metres) trace without grass (0:
   // every pixel with it).
@@ -762,7 +775,7 @@ struct Shared {
   uint32_t rt_path_samples = 0;
   float rt_reflection_range = 0.f;
   uint32_t rt_guides = 0;
-  // The addon's (in v8's padding; an older addon leaves it 0): RT_OWN_CUTOFF's alpha cut-off (0: the helper's 0.5).
+  // The addon's (in v8's padding), before v67: RT_OWN_CUTOFF's alpha cut-off (0: 0.5).
   float rt_leaf_cutoff = 0.f;
   // The addon's (v9): the local lights' shadows with RT_LOCAL_LIGHTS in a trace request's flags: `rt_light_count` lights
   // (world position, reach in metres), a ray from each render pixel within a light's reach toward it; out in
@@ -958,6 +971,9 @@ struct Shared {
   uint32_t rt_light_flags = 0;
   float rt_middle_grey = 0.f;
   uint32_t rt_light_fill = 0;
+  // v67: the alpha cut-off of each capture's and each compact draw's mask, as rt_capture_slices and rt_compact.
+  float rt_capture_cutoffs[RT_CAPTURES] = {};
+  float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};
 };
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -965,7 +981,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 46) return sizeof(Shared);
+  if (version >= 67) return sizeof(Shared);
+  if (version >= 46) return offsetof(Shared, rt_capture_cutoffs);
   if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes
   if (version >= 41) return offsetof(Shared, rt_eye);  // v42: no bytes
   if (version >= 39) return offsetof(Shared, warm_features);
@@ -1018,7 +1035,8 @@ static_assert(offsetof(Shared, rt_geo_normal) == offsetof(Shared, rt_jitter) + s
               "no padding before v43's 64-bit handle in the 32- and 64-bit builds");
 static_assert(SharedBytes(45) == offsetof(Shared, rt_geo_normal) + sizeof(uint64_t),
               "v46 starts right after v43's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
+static_assert(SharedBytes(46) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t), "v67 starts right after v46's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_compact_cutoffs) + sizeof(Shared::rt_compact_cutoffs),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

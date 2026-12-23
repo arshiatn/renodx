@@ -56,6 +56,7 @@
 #include "./dxbc.hpp"
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
+#include "./hit_texture_writes.hpp"
 #include "./kept_casters.hpp"
 #include "./kept_lights.hpp"
 #include "./light_stacks.hpp"
@@ -5380,6 +5381,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                       UNIFIED_READY_MS / 1000));
     runtime.unified_late_logged = true;
   }
+  // The frame's first request that traces: the wait its pages need is the one that request makes anyway.
+  hit_textures::pages.Write(native);
   const bool traced = dlaa_bridge::TraceScene(native, request);
   if (traced) {
     camera_cut::untold_cut.store(false, std::memory_order_relaxed);
@@ -5848,6 +5851,7 @@ inline void OnMapIndices(reshade::api::device* device, reshade::api::resource re
 // (the game's index buffers let go now; this frame's sets and compact draws with them: Trace looks their sets up) and its
 // cut-out textures noted again. runtime.mutex held.
 inline void ForgetScene() {
+  hit_textures::pages.ReleaseAll();
   runtime.known.clear();
   runtime.mesh_buffers.clear();
   runtime.short_keys.clear();
@@ -6358,6 +6362,7 @@ inline void Update(const Settings& settings) {
     }
   }
   ++runtime.frame;
+  hit_textures::pages.Present();
   runtime.trace_depth.Reset();
   if (runtime.address_space_present == runtime.frame + 1) {
     internal::address_space_after_present.store(true, std::memory_order_relaxed);
@@ -7316,6 +7321,7 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
   internal::cascade_captures =
       host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });
   internal::leaf_cutoff = std::max(host.leaf_cutoff, shaders.empty() ? 0.f : std::ranges::max(shaders, {}, &SceneShader::alpha_cutoff).alpha_cutoff);
+  hit_textures::Install();
   if (internal::clip_captures) reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
   if (host.scene_draw != nullptr) reshade::register_event<reshade::addon_event::destroy_pipeline>(internal::OnDestroyPipeline);
   reshade::register_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateIndices);
@@ -7347,6 +7353,7 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
 }
 
 inline void UninstallScene() {
+  hit_textures::Uninstall();
   if (internal::clip_captures) reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
   if (internal::host.scene_draw != nullptr) reshade::unregister_event<reshade::addon_event::destroy_pipeline>(internal::OnDestroyPipeline);
   reshade::unregister_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateIndices);
@@ -7401,6 +7408,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     dlaa_bridge::bridge.rt_atlas = {};
   }
   internal::ForgetScene();
+  hit_textures::pages.Reset();
 }
 
 }  // namespace twattila::rt_scene

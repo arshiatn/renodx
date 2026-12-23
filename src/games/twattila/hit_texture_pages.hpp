@@ -121,6 +121,10 @@ class PageWriter {
     }
     sources_.emplace(source, id);
     by_resource_.emplace(texture.Get(), id);
+    holds_any_.store(true, std::memory_order_relaxed);
+    if ((desc.BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS)) != 0) {
+      holds_targets_.store(true, std::memory_order_relaxed);
+    }
     views_.emplace(view, id);
     return id;
   }
@@ -166,10 +170,19 @@ class PageWriter {
     }
   }
 
+  // Whether the game's writes concern this class at all: of any texture, of one it can draw or compute into.
+  [[nodiscard]] bool HoldsAny() const { return holds_any_.load(std::memory_order_relaxed); }
+  [[nodiscard]] bool HoldsTargets() const { return holds_targets_.load(std::memory_order_relaxed); }
+  [[nodiscard]] bool Holds(ID3D11Resource* resource) const {
+    const std::shared_lock lock(mutex_);
+    return by_resource_.contains(resource);
+  }
+
   // The game wrote `resource` (a copy or an update into it, a map of a dynamic one, a render target or UAV binding): what the
   // helper holds of it goes again with the next pages. Called once the write is in the immediate context: a deferred one's
   // writes at its ExecuteCommandList, else the old bytes go as the new ones.
   void Written(ID3D11Resource* resource) {
+    if (!Holds(resource)) return;
     const std::unique_lock lock(mutex_);
     const auto [begin, end] = by_resource_.equal_range(resource);
     std::vector<uint32_t> ids;
@@ -525,7 +538,7 @@ class PageWriter {
     probing_ = false;
     ClosePages();
     ReleaseAllUnlocked();
-    renodx::utils::log::w(std::format("[Total War] Hit materials: off on this PC, {}.", reason));
+    renodx::utils::log::w(std::format("[Total War] Hit materials: off on this PC, {}: leaves, fences and other cut-outs cast no traced shadow.", reason));
   }
   void NextRoute(const std::string& reason) {
     pages_made_ = false;
@@ -974,6 +987,10 @@ class PageWriter {
       if (texture.kept != 0 && frame_ - texture.kept <= KEPT_FRAMES) continue;
       for (uint32_t layer = texture.layers; layer-- > 0;) Release(next_looked_at_ + layer);
     }
+    if (by_resource_.empty()) {
+      holds_any_.store(false, std::memory_order_relaxed);
+      holds_targets_.store(false, std::memory_order_relaxed);
+    }
   }
 
   // `list` never reached the helper's texture manager (its request did not go out, or had no trace): all of it again.
@@ -1193,6 +1210,8 @@ class PageWriter {
   std::vector<Texture> textures_;  // by id
   std::unordered_map<ID3D11ShaderResourceView*, uint32_t> views_;
   std::unordered_map<Source, uint32_t, SourceHash> sources_;
+  std::atomic_bool holds_any_ = false;      // by_resource_ has any (cleared at a LetGo that finds none)
+  std::atomic_bool holds_targets_ = false;  // ... and any with a render target's or UAV's bind flag
   std::unordered_multimap<ID3D11Resource*, uint32_t> by_resource_;
   std::unordered_map<Content, uint32_t, ContentHash> contents_;
   std::unordered_set<uint64_t> relations_;

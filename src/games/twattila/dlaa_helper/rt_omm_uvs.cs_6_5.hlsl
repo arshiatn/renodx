@@ -6,8 +6,10 @@
 // GPU Micromap Baking (rt_d3d12.hpp BakeMicromapsOnGpu), a triangle a thread. Before the OMM SDK's bake: a bake's UVs (a
 // packed half UV a corner from `source`, its place bound) copied to `target` for the SDK's GPU baker. The bake goes through
 // every texel a micro-triangle covers: garbage UVs (some of the game's captures carry them) made bakes run for seconds
-// (the GPU resets of ATN's game, 2026-10-28 and debug30). A triangle with a coordinate not finite or past UV_LIMIT texture
-// widths, or reaching over more than TRIANGLE_REACH of them, goes to COLLAPSED (no texels to go through). After the bake
+// (the GPU resets of ATN's game, 2026-10-28 and debug30). A triangle goes to COLLAPSED (no texels to go through) when
+// a coordinate is no finite half, when its micro-triangles cover more than MICRO_TEXELS each [NV: Remix leaves those out,
+// RtxOptions.md:526, rtx_opacity_micromap_manager.cpp:820-864: the texels of the first one's box, half a texel around it], or
+// when it covers more than its part of what one request may read (`texel_limit`). After the bake
 // (`indices`): `source` the bake's UVs, `target` its micromap indices; a collapsed triangle's becomes unknown opaque (the
 // rays' alpha test decides there).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_omm_uvs.h -Vn RT_OMM_UVS.
@@ -18,12 +20,16 @@ RWByteAddressBuffer target : register(u6);
 cbuffer Dispatch : register(b1) {
   uint triangles;
   uint indices;
-  uint2 padding;
+  uint mask_size;    // width | height << 16
+  uint texel_limit;  // of the whole triangle
 };
 
-static const float UV_LIMIT = 2.f;
-static const float TRIANGLE_REACH = 1.1f;
-static const uint COLLAPSED = 0xC200C200u;  // (-3, -3) as halves: past UV_LIMIT, so no kept corner is one
+static const float LARGEST_HALF = 65504.f;
+static const float MICRO_EDGE = 1.f / 256.f;  // rt_d3d12.hpp MICROMAP_LEVEL's
+static const float MICRO_TEXELS = 64.f;
+static const float HALF_TEXEL = 0.501f;  // Remix's epsilon in it
+// (-3, -3) as halves at all three corners. A real triangle like it has no area, so no ray hits it.
+static const uint COLLAPSED = 0xC200C200u;
 static const uint UNKNOWN_OPAQUE = 0xFFFFFFFCu;  // D3D12's special micromap index -4
 
 [numthreads(64, 1, 1)]
@@ -34,16 +40,21 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (all(packed == COLLAPSED)) target.Store(id.x * 4u, UNKNOWN_OPAQUE);
     return;
   }
-  float2 low = UV_LIMIT;
-  float2 high = -UV_LIMIT;
+  float2 uv[3];
   bool kept = true;
   [unroll]
   for (uint corner = 0; corner < 3u; ++corner) {
-    const float2 uv = float2(f16tof32(packed[corner]), f16tof32(packed[corner] >> 16));
+    uv[corner] = float2(f16tof32(packed[corner]), f16tof32(packed[corner] >> 16));
     // A NaN fails the comparison too.
-    kept = kept && all(abs(uv) <= UV_LIMIT);
-    low = min(low, uv);
-    high = max(high, uv);
+    kept = kept && all(abs(uv[corner]) <= LARGEST_HALF);
   }
-  target.Store3(id.x * 12u, (kept && all(high - low <= TRIANGLE_REACH)) ? packed : COLLAPSED);
+  const float2 size = float2(mask_size & 0xFFFFu, mask_size >> 16);
+  const float2 along = uv[1] - uv[0];
+  const float2 across = uv[2] - uv[0];
+  const float2 low = uv[0] + (MICRO_EDGE * min(0.f, min(along, across)));
+  const float2 high = uv[0] + (MICRO_EDGE * max(0.f, max(along, across)));
+  const float2 box = floor((high * size) + HALF_TEXEL) - floor((low * size) - HALF_TEXEL) + 1.f;
+  kept = kept && box.x * box.y <= MICRO_TEXELS
+         && 0.5f * abs((along.x * across.y) - (along.y * across.x)) * size.x * size.y <= float(texel_limit);
+  target.Store3(id.x * 12u, kept ? packed : COLLAPSED);
 }

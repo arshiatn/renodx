@@ -43,7 +43,7 @@ struct HitTextureEntry {
 #ifdef __cplusplus
 namespace twattila::hit_textures {
 
-constexpr uint32_t BLOCK_VERSION = 2;
+constexpr uint32_t BLOCK_VERSION = 3;
 
 // A page's kind: a texture both processes open, one mip, one slice. Route (a): the game's own bytes, a 4 x 4 block as one
 // whole number of its bits [MS "Block Compression", "Format Conversion using Direct3D 10.1"; nf-d3d11-id3d11devicecontext-

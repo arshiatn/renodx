@@ -774,7 +774,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     return twattila::dlaa_helper::RayReconstruction12::Key{shared->width, shared->height, shared->output_width, shared->output_height,
                                                            shared->ray_reconstruction_preset};
   };
-  const auto scene_wanted = [&] { return version >= 4 && shared->rt_vertices != 0; };
+  // Before v67 an add-on sent its opacity masks as slices of an atlas: no ray tracing for it.
+  const auto scene_too_old = [&] { return version < twattila::dlaa_bridge::MASKS_VERSION; };
+  const auto scene_wanted = [&] { return !scene_too_old() && shared->rt_vertices != 0; };
   std::array<uint32_t, 7> upscale_said = {};
   // The AO's denoiser the last trace request chose (rt_d3d12.hpp AoDenoisingOf): a change resets the frame's upscale
   // history too, NRD-Sample's global reset [NV: NRDSample.cpp:2160-2166, :4311]. Read here from the request, as the trace
@@ -794,7 +796,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // second removal leaves ray tracing off (ATN 2026-10-29: a hang, then three new devices lost at once, and Windows then
   // refused the helper new devices: frame generation's too). A request that could not be recorded takes a new scene too,
   // nothing paused; the fourth leaves it off (whatever made it fail would come back each time).
-  auto scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
+  const auto new_scene = [&] {
+    auto made = std::make_unique<twattila::dlaa_helper::RtScene12>();
+    made->SetGameProcess(game_id);
+    return made;
+  };
+  auto scene = new_scene();
 #if defined(RENODX_RRG)
   // AMD FSR Ray Regeneration (R-2413): made with the first scene's device, on a card of AMD's alone, for the process; null on
   // every other card, where nothing of AMD's denoiser is loaded.
@@ -896,6 +903,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   constexpr const char* RT_OFF = "Ray tracing off after repeated failures (renodx-tw-dlaa64.log): restart the game";
   const auto scene_status = [&]() -> std::string {
     if (scene_off()) return RT_OFF;
+    if (scene_too_old()) return "Ray tracing needs a newer version of this game's add-on";
     if (scene_making.valid()) return "Ray tracing starts: its device and pipelines are being made";
     std::string status = (stalled_scene ? "Ray tracing waits for the GPU to finish its last requests" : scene->Status());
 #if defined(RENODX_RRG)
@@ -1257,7 +1265,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (stalled) {
       stalled_scene = std::move(scene);
     }
-    scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
+    scene = new_scene();
 #if defined(RENODX_RRG)
     // The old scene is gone: with AMD's contexts gone too nothing holds the removed device, and a new one can be made.
     if (removed && ray_regeneration != nullptr && !ray_regeneration->DropDevice(lost_device)) {
@@ -1330,7 +1338,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       delay_ms = std::wcstoul(value.data(), nullptr, 10);
       LogWithTime(std::format("[TW DLAA helper] Test: ray tracing's making held {} ms (RENODX_TW_TEST_SCENE_MAKING_DELAY_MS).", delay_ms).c_str());
     }
-    making_scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
+    making_scene = new_scene();
 #if defined(RENODX_RRG)
     give_ray_regeneration(making_scene.get());
 #endif
@@ -1777,7 +1785,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       release_beside(&scene_release, "[TW ray tracing] Off for 10 s: its memory released, beside the requests (it starts again when turned on)",
                      std::move(scene));
-      scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
+      scene = new_scene();
       scene_tried = false;
       scene_open = false;
       scene_live = false;
@@ -2273,7 +2281,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 3) keep({shared->diffuse_albedo, shared->specular_albedo, shared->normals, shared->roughness});
       if (version >= 4) keep({shared->rt_vertices, shared->rt_positions, shared->rt_sun, shared->rt_visibility, shared->rt_ambient});
       if (version >= 5) keep({shared->fg_frame, shared->fg_hudless});
-      if (version >= 6) keep({shared->rt_atlas});
       if (version >= 7) keep({shared->rt_light, shared->rt_bounce});
       if (version >= 8) keep({shared->rt_reflection, shared->rt_specular});
       if (version >= 9) keep({shared->rt_light_mask});
@@ -2325,6 +2332,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (!scene_open) strncpy_s(shared->rt_status, scene_status().c_str(), _TRUNCATE);
       } else {
         scene->Close();
+        if (scene_too_old() && version >= 4 && shared->rt_vertices != 0) {
+          strncpy_s(shared->rt_status, scene_status().c_str(), _TRUNCATE);
+          LogWithTime(std::format("[TW ray tracing] {} (it sends version {}, this helper takes {} and newer).", scene_status(), version,
+                                  twattila::dlaa_bridge::MASKS_VERSION).c_str());
+        }
       }
       generation_open = false;
       if (version >= 5 && shared->fg_frame != 0) {

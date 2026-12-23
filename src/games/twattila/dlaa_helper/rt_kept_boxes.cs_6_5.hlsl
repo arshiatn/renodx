@@ -10,7 +10,7 @@
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_kept_boxes.h -Vn RT_KEPT_BOXES.
 
 Buffer<float4> vertex_positions : register(t7);  // the request's vertices
-// Per capture, two each: first vertex, vertex count, ...; record, ..., its bridge flags (rt_scene_data.cs_6_5.hlsl).
+// Per capture, three each: first vertex, vertex count, ...; record, ..., its bridge flags (rt_scene_data.cs_6_5.hlsl).
 StructuredBuffer<uint4> capture_table : register(t8);
 // Two a record: the smallest corner and 1 (0: no box), the largest.
 RWStructuredBuffer<float4> kept_boxes_written : register(u8);
@@ -29,8 +29,8 @@ groupshared float3 highs[GROUP];
 
 [numthreads(GROUP, 1, 1)]
 void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
-  const uint4 capture = capture_table[group.x * 2u];
-  const uint4 placement = capture_table[group.x * 2u + 1u];
+  const uint4 capture = capture_table[group.x * 3u];
+  const uint4 placement = capture_table[group.x * 3u + 1u];
   const bool placed = (placement.w & (CAPTURE_DYNAMIC | CAPTURE_INSTANCED)) == CAPTURE_INSTANCED && placement.x < static_records;
   const float largest = 3.402823466e+38f;
   float3 low = largest;

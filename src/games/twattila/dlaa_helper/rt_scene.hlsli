@@ -12,6 +12,7 @@
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_
 
 #include "../torch_falloff.hlsli"
+#include "./rt_hit_textures.hlsli"
 #include "./rt_surface_normal.hlsli"
 
 RaytracingAccelerationStructure scene : register(t0);
@@ -23,15 +24,19 @@ RaytracingAccelerationStructure smoke_scene : register(t15);  // the smoke alone
 #define scene_previous smoke_scene
 Texture2D<float4> positions : register(t1);  // world position, its distance from the camera (rt_positions; 0: sky)
 Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid), [1] the camera
-// Per record: UV offset in uv_pool, normal offset in normal_pool, atlas slice | flags << 16, the alpha threshold (asfloat).
+// Per record: UV offset in uv_pool, normal offset in normal_pool, its mask's id | flags << 16 (RECORD_*), the alpha cut-off (asfloat).
 Buffer<uint4> records : register(t3);
 Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle): the UV as two halves
 Buffer<uint> normal_pool : register(t5);  // per triangle: its normal, octahedral, two 16-bit snorms
 // Per triangle at 36 x its normal's slot: its three BLAS / CLAS input vertices, fp32 x, y, z each (R-1974; a root SRV:
 // a view of it would pass D3D12's 2^27 elements).
 ByteAddressBuffer position_pool : register(t18);
-Texture2DArray<float> alpha_atlas : register(t6);
 SamplerState alpha_sampler : register(s0);  // linear, wrapping
+// A mask's other address modes, linear too (rt_d3d12.hpp's static samplers): U or V clamped, both, both a border of 0.
+SamplerState mask_clamp_u : register(s2);
+SamplerState mask_clamp_v : register(s3);
+SamplerState mask_clamp : register(s4);
+SamplerState mask_border : register(s5);
 
 cbuffer Settings : register(b0) {
   uint frame;
@@ -127,6 +132,14 @@ static const uint RECORD_THIN = 2u;    // cloth and sails
 static const uint RECORD_SMOKE = 4u;   // smoke (Smoke Shadows): dims the sun's rays, blocks none
 static const uint RECORD_GRASS = 8u;   // grass and units' cut-outs (with RECORD_MASKED): block the sun's rays (no light through them)
 static const uint RECORD_LEAF = 16u;   // a leaves' mesh (its instances LEAF_INSTANCE), not a swaying copy
+// How its mask is read (dlaa_bridge.h RT_MASK_*, moved up as one; rt_d3d12.hpp RecordWord).
+static const uint RECORD_CHANNEL_SHIFT = 5u;    // two bits
+static const uint RECORD_KEPT_BELOW = 128u;     // kept at or below the cut-off, else at or above
+static const uint RECORD_ADDRESS_U_SHIFT = 8u;  // two bits each: MASK_WRAP to MASK_BORDER
+static const uint RECORD_ADDRESS_V_SHIFT = 10u;
+static const uint MASK_WRAP = 0u;
+static const uint MASK_MIRROR = 1u;
+static const uint MASK_BORDER = 3u;
 // The share of the sun a leaf lets through (Light Through Leaves; thin leaves pass about a quarter, each one met).
 static const float LEAF_TRANSMITTANCE = 0.25f;
 static const float THIN_TRANSMITTANCE = 0.35f;  // cloth and sails
@@ -317,16 +330,40 @@ void SceneRayFlags() {
 #endif
 }
 
-// Whether a candidate (a leaf) is solid where the ray meets it (alpha >= the record's cutoff: the micromaps' bake takes the
-// same rule, rt_d3d12.hpp BakeCutoff); smoke never is (its UVs are no atlas's: SmokeTransmittance reads them).
+// Whether a candidate (a leaf) is solid where the ray meets it: its material's own texture, channel and cut-off at level 0
+// [NV: falcor2 intersector.slang:65-78; RTXPT OmmBuildQueue.cpp:79-84], the mip the micromaps are baked from [NV: OMM SDK
+// integration_guide.md:343-352] (rt_d3d12.hpp BakeCutoff: the bake's same rule); level 0 is the finest mip that is there. Without its
+// mask nothing is met yet. Smoke never is solid (its UVs are no mask's: SmokeTransmittance reads them).
 bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const uint4 record = records[record_index];
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
   if (((record.z >> 16) & RECORD_MASKED) == 0u) return true;
+  const HitTextureEntry mask = hit_texture_table[record.z & 0xFFFFu];
+  if (mask.mips == 0u) return false;
   const uint first = record.x + primitive * 3u;
-  const float2 uv = UnpackUv(uv_pool[first]) * (1.f - barycentrics.x - barycentrics.y)
-                    + UnpackUv(uv_pool[first + 1u]) * barycentrics.x + UnpackUv(uv_pool[first + 2u]) * barycentrics.y;
-  return alpha_atlas.SampleLevel(alpha_sampler, float3(uv, (float)(record.z & 0xFFFFu)), 0.f) >= asfloat(record.w);
+  float2 uv = UnpackUv(uv_pool[first]) * (1.f - barycentrics.x - barycentrics.y)
+              + UnpackUv(uv_pool[first + 1u]) * barycentrics.x + UnpackUv(uv_pool[first + 2u]) * barycentrics.y;
+  const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(mask.descriptor)];
+  const uint record_flags = record.z >> 16;
+  const uint2 address = uint2(record_flags >> RECORD_ADDRESS_U_SHIFT, record_flags >> RECORD_ADDRESS_V_SHIFT) & 3u;
+  float4 texel;
+  if (all(address == MASK_WRAP)) {
+    texel = view.SampleLevel(alpha_sampler, uv, 0.f);
+  } else if (all(address == MASK_BORDER)) {
+    texel = view.SampleLevel(mask_border, uv, 0.f);
+  } else {
+    // A mirror's coordinate folded back, then clamped: the edge's texel is its own neighbour either way.
+    uv = select(address == MASK_MIRROR, 1.f - abs((frac(uv * 0.5f) * 2.f) - 1.f), uv);
+    if (address.y == MASK_WRAP) {
+      texel = view.SampleLevel(mask_clamp_u, uv, 0.f);
+    } else if (address.x == MASK_WRAP) {
+      texel = view.SampleLevel(mask_clamp_v, uv, 0.f);
+    } else {
+      texel = view.SampleLevel(mask_clamp, uv, 0.f);
+    }
+  }
+  const float value = texel[(record_flags >> RECORD_CHANNEL_SHIFT) & 3u];
+  return ((record_flags & RECORD_KEPT_BELOW) != 0u) ? (value <= asfloat(record.w)) : (value >= asfloat(record.w));
 }
 
 #define CANDIDATE_PASSES(query) \

@@ -77,7 +77,8 @@ struct TraceRequest {
   uint32_t width = 0;  // the render size (the textures' top-left)
   uint32_t height = 0;
   std::span<const RtCapture> captures;
-  std::span<const uint32_t> slices;  // as the captures
+  std::span<const uint32_t> slices;  // as the captures: each one's mask (RT_MASK_*)
+  std::span<const float> cutoffs;    // and its alpha cut-off
   std::span<const uint64_t> drawn;
   // v9, with RT_LOCAL_LIGHTS: the local lights (world position, reach in metres; RT_MAX_LIGHTS at most).
   std::span<const std::array<float, 4>> lights;
@@ -91,6 +92,7 @@ struct TraceRequest {
   // v16: the compact draws and the cluster sets new to the helper, each one's data as `new_set_data` (copied into the
   // second mapping, the offsets packed there; once the helper answered the last request it no longer reads it).
   std::span<const RtCompactDraw> compact;
+  std::span<const float> compact_cutoffs;  // as `compact`
   std::span<const RtClusterSet> new_sets;
   std::span<const std::span<const uint8_t>> new_set_data;
   float light_size = 0.f;     // v18: the local lights' radius (metres) for soft shadows under Ray Reconstruction
@@ -473,6 +475,9 @@ inline bool AmbientDenoisedElsewhere() {
 // (RT_SCENE_TRACE_MOTION). None: nothing written, no flag.
 using BeforeTrace = bool (*)(ID3D11DeviceContext* context);
 static std::atomic<BeforeTrace> before_trace = nullptr;
+// Inside a trace request's fill (the helper's last answer is in, its next read not yet asked for): the masks' and hit materials'
+// list and the helper's answer to it (hit_texture_pages.hpp Fill).
+static std::atomic<void (*)()> fill_trace = nullptr;
 
 // The game's GPU's PCI vendor (ReadGpuVendor at the add-on's first present; 0: not known, no DXGI adapter found yet).
 inline std::atomic<uint32_t> gpu_vendor = 0;
@@ -1764,6 +1769,9 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   shared.render_sizes_request = 0;
   fill(&shared);
   if (traces) {
+    if (const auto fill_pages = fill_trace.load(); fill_pages != nullptr) {
+      fill_pages();
+    }
     // Of this request, whichever trace it is: the scene flags stay from the last scene request, which may be a frame's ago.
     shared.rt_scene_flags = (shared.rt_scene_flags & ~RT_SCENE_TRACE_MOTION) | (trace_motion ? RT_SCENE_TRACE_MOTION : 0u);
   }
@@ -1864,6 +1872,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     std::copy_n(request.captures.begin(), shared->rt_capture_count, shared->rt_captures);
     std::fill_n(shared->rt_capture_slices, shared->rt_capture_count, 0u);
     std::copy_n(request.slices.begin(), std::min<size_t>(request.slices.size(), shared->rt_capture_count), shared->rt_capture_slices);
+    std::fill_n(shared->rt_capture_cutoffs, shared->rt_capture_count, 0.f);
+    std::copy_n(request.cutoffs.begin(), std::min<size_t>(request.cutoffs.size(), shared->rt_capture_count), shared->rt_capture_cutoffs);
     shared->rt_drawn_count = static_cast<uint32_t>(std::min<size_t>(request.drawn.size(), RT_DRAWN));
     std::copy_n(request.drawn.begin(), shared->rt_drawn_count, shared->rt_drawn);
     shared->rt_light_count = static_cast<uint32_t>(std::min<size_t>(request.lights.size(), RT_ALL_LIGHTS));
@@ -1891,6 +1901,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     std::copy_n(request.placements.begin(), shared->rt_placement_count, shared->rt_placements);
     shared->rt_compact_count = static_cast<uint32_t>(std::min<size_t>(request.compact.size(), RT_COMPACT_DRAWS));
     std::copy_n(request.compact.begin(), shared->rt_compact_count, shared->rt_compact);
+    std::fill_n(shared->rt_compact_cutoffs, shared->rt_compact_count, 0.f);
+    std::copy_n(request.compact_cutoffs.begin(), std::min<size_t>(request.compact_cutoffs.size(), shared->rt_compact_count), shared->rt_compact_cutoffs);
     shared->rt_new_set_count = 0;
     uint32_t offset = 0;
     for (size_t index = 0; index < std::min({request.new_sets.size(), request.new_set_data.size(), size_t{RT_NEW_SETS}}); ++index) {
