@@ -13,6 +13,7 @@
 #include <array>
 #include <climits>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -449,8 +450,8 @@ inline void MakeForFog(ID3D11DeviceContext* native, const rt_scene::internal::Fo
   if (objects.fog_map != bridge.rt_smoke_map.texture) {
     objects.fog_map = bridge.rt_smoke_map.texture;
     if (internal::MakeViews(device.Get(), objects.fog_map.Get(), dlaa_bridge::RT_SMOKE_MAP_LAYERS, &objects.fog_rtv, &objects.fog_uav)) {
-      renodx::utils::log::i("[Total War] Fog Shadows: the smoke's maps, {} x {}, {} particles.", dlaa_bridge::RT_SMOKE_MAP_SIZE,
-                            internal::QUALITIES[0].slices, frame.count);
+      renodx::utils::log::i(std::format("[Total War] Fog Shadows: the smoke's maps, {0} x {0} x {1}, {2} particles.",
+                                        dlaa_bridge::RT_SMOKE_MAP_SIZE, internal::QUALITIES[0].slices, frame.count));
     } else {
       objects.fog_rtv.Reset();
       renodx::utils::log::w("[Total War] Fog Shadows: could not write the smoke's maps: no shade of the smoke in the fog.");
