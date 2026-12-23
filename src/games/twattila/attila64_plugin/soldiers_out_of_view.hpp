@@ -41,7 +41,7 @@ struct Answer {
   uint32_t main_view = VIEW_NOT_ASKED;
   std::array<uint32_t, 4> shadow_maps = {};
   uint32_t picked_pixel = 0;
-  uint32_t reserved = 0;
+  uint32_t added = 0;  // the game neither writes nor reads this word: ADDED for a soldier the reach brought in
   uint64_t view_marks = 0;  // a bit for each view that draws it
   uint8_t held_by_cascades = 0;
   std::array<uint8_t, 7> reserved_end = {};
@@ -49,6 +49,14 @@ struct Answer {
 static_assert(sizeof(Answer) == 0x30 && offsetof(Answer, main_view) == 4 && offsetof(Answer, view_marks) == 0x20);
 // The soldiers' answer goes on behind it: whether to queue his flat shadow in the game's shadow maps.
 inline constexpr size_t ANSWER_FLAT_SHADOW = 0x31;
+inline constexpr uint32_t ADDED = 0x44414f53;
+
+// The game's own "Proximity Fading" setting fades a soldier close in front of the camera, by his distance along the view,
+// and draws a faded one over the lit picture and not into the G-buffer. A soldier behind the camera has a distance below 0:
+// he would be faded away and never reach the rays. For an added one the distance counts as far away; every soldier the
+// picture shows keeps the game's fade.
+inline constexpr size_t DRAW_ANSWER = 0x2c0;  // the answer in the drawing function's frame, from its rsp at the fade
+inline constexpr float NOT_NEAR_METRES = 1e9f;
 
 struct Ball {
   std::array<float, 3> centre = {};
@@ -73,8 +81,9 @@ inline constexpr uint32_t QUESTION_NO_SHADOWS = 0;  // the main view alone
 
 // What the reasoning is about, as FNV-1a (64 bits): the call and what its caller does with the answer, the hooked function
 // behind the hook's bytes, the scene's getter, the ball's test against six planes, the ball's constructor (the game's ball
-// is `Ball`), the scene's question and its two parts, and the question's place in the scene's table (data).
-inline constexpr std::array<battle_step::CodeRange, 9> CODE_RANGES = {{
+// is `Ball`), the scene's question and its two parts, the question's place in the scene's table (data), and in the drawing
+// function the fade before and behind the hook's bytes, where it leaves the fade, and where the answer lies in its frame.
+inline constexpr std::array<battle_step::CodeRange, 13> CODE_RANGES = {{
     {.address = 0xa532dc, .length = 0x3a, .hash = 0x96af722344b8096b},
     {.address = 0xa56865, .length = 0x1b6, .hash = 0x41bfba334782f3d7},
     {.address = 0xb97660, .length = 0x10, .hash = 0xb5ef96b32ff08e14},
@@ -84,6 +93,10 @@ inline constexpr std::array<battle_step::CodeRange, 9> CODE_RANGES = {{
     {.address = 0x3152400, .length = 0x28b, .hash = 0x437e8eeb8a4fdaff},
     {.address = 0x3303e10, .length = 0xcc, .hash = 0x6afc5f706f20231d},
     {.address = 0x3be7328, .length = 0x8, .hash = 0x9592592841feb640},
+    {.address = 0xa56b5b, .length = 0x8c, .hash = 0xd408b2e1cc98c9ba},
+    {.address = 0xa56df2, .length = 0xce, .hash = 0x7c8f6b09b68bcf71},
+    {.address = 0xa56ec6, .length = 0x24, .hash = 0x2d646ca31988fbd3},
+    {.address = 0xa57441, .length = 0xb, .hash = 0x1d28c51f3148609e},
 }};
 [[nodiscard]] static bool CheckGameCode(const LoaderApi& loader) noexcept {
   return battle_step::CheckCodeRanges(CODE_RANGES, {}, "renodx_attila64: soldiers out of view: game code differs (%#x+%#x)",
@@ -102,8 +115,9 @@ static State state;
 [[nodiscard]] static bool Run(QuestionFn original, void* display, void* soldier, void* picture, const float* camera,
                               uint8_t* answer, float reach) noexcept {
   const bool game_said = original(display, soldier, picture, camera, answer);
-  if ((battle_step::At<uint8_t>(picture, PICTURE_FLAGS) & PICTURE_FLAT) != 0) return game_said;
   auto& views = *reinterpret_cast<Answer*>(answer);
+  views.added = 0;  // the caller's stack may still hold the last soldier's
+  if ((battle_step::At<uint8_t>(picture, PICTURE_FLAGS) & PICTURE_FLAT) != 0) return game_said;
   if (views.main_view != VIEW_OUTSIDE) return game_said;
 
   const Ball ball = {
@@ -122,6 +136,7 @@ static State state;
   views.all_views = VIEW_INSIDE;
   views.main_view = VIEW_INSIDE;
   views.view_marks |= grown.view_marks;
+  views.added = ADDED;
   if (!game_said) {
     answer[ANSWER_FLAT_SHADOW] = 0;
   }

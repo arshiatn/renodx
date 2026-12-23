@@ -24,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "../../soldier_reach.hpp"
@@ -278,9 +279,10 @@ Proof Prove(const Question& question, const std::vector<Said>& game, float reach
     const bool seen = !flat && Holds(&soldier, 0.f);
     const bool added = !flat && !seen && Holds(&soldier, reach);
     Said expected = before;
+    auto& answer = *reinterpret_cast<Answer*>(expected.bytes.data());
+    answer.added = added ? soldiers_out_of_view::ADDED : 0;
     if (added) {
       expected.yes = true;
-      auto& answer = *reinterpret_cast<Answer*>(expected.bytes.data());
       answer.all_views = 2;
       answer.main_view = 2;
       answer.view_marks |= MAIN_MARKS;
@@ -340,8 +342,11 @@ void TestGame() {
                            return soldiers_out_of_view::Run(GAME, asked_display, soldier, picture, place, answer, 0.f);
                          }, game, reach).wrong;
       fault_only_no += Prove([reach](void* asked_display, void* soldier, void* picture, const float* place, uint8_t* answer) {
-                         return GAME(asked_display, soldier, picture, place, answer)
-                                || soldiers_out_of_view::Run(GAME, asked_display, soldier, picture, place, answer, reach);
+                         if (!GAME(asked_display, soldier, picture, place, answer)) {
+                           return soldiers_out_of_view::Run(GAME, asked_display, soldier, picture, place, answer, reach);
+                         }
+                         reinterpret_cast<Answer*>(answer)->added = 0;
+                         return true;
                        }, game, reach).wrong;
 
       // The game asks from several threads at once.
@@ -378,6 +383,43 @@ void TestCodeCheck() {
     }
   }
   Expect(caught, "a changed first or last byte of any code range is found");
+}
+
+// The fade's handler on a made frame of the game's drawing function: an added soldier behind the camera counts as far away,
+// every other keeps his distance, and nothing else changes.
+void TestFade() {
+  struct alignas(16) Frame {
+    trampoline::MidContext context = {};
+    std::array<uint8_t, trampoline::RED_ZONE + soldiers_out_of_view::DRAW_ANSWER + sizeof(Answer)> stack = {};
+  };
+  static_assert(offsetof(Frame, stack) == sizeof(trampoline::MidContext));
+  constexpr std::array<std::pair<uint32_t, uint32_t>, 4> ANSWERS = {{
+      {soldiers_out_of_view::VIEW_INSIDE, 0},
+      {soldiers_out_of_view::VIEW_INSIDE, 0xcdcdcdcd},
+      {soldiers_out_of_view::VIEW_NOT_ASKED, soldiers_out_of_view::ADDED},
+      {soldiers_out_of_view::VIEW_INSIDE, soldiers_out_of_view::ADDED},
+  }};  // the main view's answer, the mark
+  first_call_logged[LABEL_SOLDIER_FADE] = true;  // no loader here
+  bool right = true;
+  for (const bool on : {false, true}) {
+    for (const auto& [main_view, mark] : ANSWERS) {
+      Frame frame;
+      frame.context.xmm[1].fill(0x5a);
+      At<float>(frame.context.xmm[1].data(), 0) = -30.f;
+      auto& answer = *reinterpret_cast<Answer*>(frame.stack.data() + trampoline::RED_ZONE + soldiers_out_of_view::DRAW_ANSWER);
+      answer.main_view = main_view;
+      answer.added = mark;
+      Frame expected = frame;
+      if (on && main_view == soldiers_out_of_view::VIEW_INSIDE && mark == soldiers_out_of_view::ADDED) {
+        At<float>(expected.context.xmm[1].data(), 0) = soldiers_out_of_view::NOT_NEAR_METRES;
+      }
+      soldiers_out_of_view::state.on = on;
+      SoldierFadeHandler(&frame.context);
+      right = right && std::memcmp(&frame, &expected, sizeof(trampoline::MidContext) + frame.stack.size()) == 0;
+    }
+  }
+  soldiers_out_of_view::state.on = false;
+  Expect(right, "the fade: only an added soldier counts as far away, and only while the row runs");
 }
 
 double Nanoseconds() {
@@ -447,7 +489,9 @@ int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
   plugin.game_started(&api);
   flip(test.changed_byte);
   flip(test.changed_late);
-  Expect((*reinterpret_cast<const uint8_t*>(QUESTION) == 0xe9) == test.row_in, "DLL: the hook is in, or the site is the game's");
+  Expect((*reinterpret_cast<const uint8_t*>(QUESTION) == 0xe9) == test.row_in
+             && (*reinterpret_cast<const uint8_t*>(uintptr_t{SITES[LABEL_SOLDIER_FADE].address}) == 0xe9) == test.row_in,
+         "DLL: the hooks are in, or the sites are the game's");
   Expect(Logged("renodx_attila64: soldiers out of view: ready") == test.runs
              && Logged("soldiers out of view: game code differs (0x3152400+0x28b)") == (test.changed_byte == 0x3152501 || test.changed_late != 0),
          "DLL: the row's line at the game's start");
@@ -500,6 +544,7 @@ int wmain(int argc, wchar_t** argv) {
   MakeSoldiers();
   if (argc > 4 && std::wstring_view(argv[2]) == L"dll") return TestDll(argv[3], argv[4]);
   TestCodeCheck();
+  TestFade();
   TestGame();
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
   return failures;

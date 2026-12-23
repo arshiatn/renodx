@@ -200,6 +200,7 @@ enum SiteLabel : uint8_t {
   LABEL_STEADY_LIGHT_CAMERA,
   LABEL_SHADOW_LENGTH_UNDER,
   LABEL_SOLDIER_VIEW_ENTRY,
+  LABEL_SOLDIER_FADE,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -245,7 +246,7 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "CAMERA_CHANGE_ENTRY", "SOLDIER_SUBMIT_ENTRY", "SKINNED_ADD_ENTRY", "RIGID_PART_ADD_1",
     "RIGID_PART_ADD_2", "SOLDIER_COLOUR_LOOP", "SOLDIER_DEPTH_LOOP", "FORMATION_SORT_ENTRY",
     "STEP_PIECES_FETCH", "STEADY_SPLITS", "STEADY_LIGHT_CAMERA", "SHADOW_LENGTH_UNDER",
-    "SOLDIER_VIEW_ENTRY",
+    "SOLDIER_VIEW_ENTRY", "SOLDIER_FADE",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -288,7 +289,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 169> SITES = {{
+inline constexpr std::array<Site, 170> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -2484,6 +2485,19 @@ inline constexpr std::array<Site, 169> SITES = {{
             0x04, 0xe9, 0xca, 0xb5, 0x5f, 0x02, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x58, 0x4d, 0x89,
             0xc7, 0x49, 0x89, 0xcd, 0x48, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0xa56ec0,
+        .length = 6,
+        .row = ROW_SOLDIERS_OUT_OF_VIEW,
+        .label = LABEL_SOLDIER_FADE,
+        .kind = SITE_MID,
+        .group = LABEL_SOLDIER_VIEW_ENTRY,
+        .window = {
+            0x0f, 0x58, 0xd4, 0xf3, 0x0f, 0x59, 0x48, 0x08, 0xf3, 0x0f, 0x58, 0xca, 0xf3, 0x0f, 0x5c, 0xcb,
+            0xf3, 0x0f, 0x10, 0x54, 0x24, 0x50, 0xf3, 0x0f, 0x5c, 0xca, 0xf3, 0x0f, 0x58, 0xd0, 0x0f, 0x2e,
+            0xd1, 0x49, 0x89, 0xed, 0x0f, 0x86, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         },
     },
 }};

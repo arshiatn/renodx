@@ -2534,6 +2534,20 @@ static ATTILA64_GAME_CALL bool SoldierViewEntry(void* display, void* soldier, vo
                                    block.scales[SCALE_SOLDIER_REACH].load(std::memory_order_relaxed));
 }
 
+// ROW_SOLDIERS_OUT_OF_VIEW: the game's fade of a soldier close to the camera, behind the step that leaves his distance along
+// the view in xmm1 (soldiers_out_of_view.hpp NOT_NEAR_METRES). Its gate is the reach's bit: without a reach the entry above
+// writes no mark either.
+static ATTILA64_GAME_CALL void SoldierFadeHandler(trampoline::MidContext* context) noexcept {
+  if (!soldiers_out_of_view::state.on) return;
+  const auto* const answer = reinterpret_cast<const soldiers_out_of_view::Answer*>(
+      reinterpret_cast<const uint8_t*>(context) + sizeof(trampoline::MidContext) + trampoline::RED_ZONE
+      + soldiers_out_of_view::DRAW_ANSWER);
+  // One the game never asked about has no main view here, and his mark may be the last soldier's.
+  if (answer->main_view != soldiers_out_of_view::VIEW_INSIDE || answer->added != soldiers_out_of_view::ADDED) return;
+  LogFirstCall(LABEL_SOLDIER_FADE);
+  std::memcpy(context->xmm[1].data(), &soldiers_out_of_view::NOT_NEAR_METRES, sizeof(soldiers_out_of_view::NOT_NEAR_METRES));
+}
+
 // Each hook site's hook and each mid-function site's handler, by SiteLabel; a patch site has none (patcher_test checks
 // that each label holds its own).
 static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
@@ -2576,6 +2590,7 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_STEADY_SPLITS] = reinterpret_cast<void*>(&SteadySplitsEntry);
   hooks[LABEL_STEADY_LIGHT_CAMERA] = reinterpret_cast<void*>(&SteadyLightCameraEntry);
   hooks[LABEL_SOLDIER_VIEW_ENTRY] = reinterpret_cast<void*>(&SoldierViewEntry);
+  hooks[LABEL_SOLDIER_FADE] = reinterpret_cast<void*>(&SoldierFadeHandler);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while it is open (trampoline.hpp MidGate). The sprite
@@ -2592,6 +2607,7 @@ static constexpr std::array<trampoline::MidGate, LABEL_COUNT> MID_SITE_GATES = [
   gates[POINT_LABELS[1]] = {.word = &block.core_wanted, .mask = CORE_HAND_OVER_POINT_2};
   gates[LABEL_RIGID_PART_ADD_1] = {.thread_slot = &soldier_id::state.submit_slot};
   gates[LABEL_RIGID_PART_ADD_2] = {.thread_slot = &soldier_id::state.submit_slot};
+  gates[LABEL_SOLDIER_FADE] = {.word = &block.scales_active, .mask = 1u << SCALE_SOLDIER_REACH};
   return gates;
 }();
 
