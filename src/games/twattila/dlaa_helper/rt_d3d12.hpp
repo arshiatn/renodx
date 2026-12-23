@@ -379,11 +379,9 @@
 #include "rt_path_probe_unified.h"
 #include "rt_path_probe_unified_omm.h"
 #define RENODX_PATH_PROBE_UNIFIED 1
-#if __has_include("rt_pt_bridge_lab.h")  // U9-0's lab kernel (the same builds): RENODX_TW_PT_BRIDGE
-#include "rt_pt_bridge_lab.h"
+#if __has_include("rt_pt_bridge_lab_identity.h")  // U9-0's lab kernel (the same builds): RENODX_TW_PT_BRIDGE
 #include "rt_pt_bridge_lab_identity.h"
 #include "rt_pt_bridge_lab_identity_omm.h"
-#include "rt_pt_bridge_lab_omm.h"
 #define RENODX_PT_BRIDGE_LAB 1
 #endif
 #endif
@@ -2128,25 +2126,22 @@ class RtScene12 {
       path_probe_unified_pipeline_.Reset();
     }
 #if defined(RENODX_PT_BRIDGE_LAB)
-    // RENODX_TW_PT_BRIDGE=<1 | 2> (tests; U9-0, b_u3d_1215 5.4 K-U9-0): the probe frame, the mode's GI or not, runs the
-    // ReSTIR PT bridge's lab kernel (rt_pt_bridge_lab.hlsl) in the probe's own place: 1 its K stream, 2 the identity
+    // RENODX_TW_PT_BRIDGE=2 (tests; U9-0, b_u3d_1215 5.4 K-U9-0): the probe frame, the mode's GI or not, runs the ReSTIR PT
+    // bridge's lab kernel (rt_pt_bridge_lab.hlsl) in the probe's own place: the identity
     // shift. Other values or unset: none made. A lab kernel asked but not made says so once (the job then sees no
     // " rt_pt_bridge_lab" in the kernels line: the run is not the lab's).
     if (std::array<wchar_t, 8> asked = {};
         path_probe_unified_pipeline_
         && GetEnvironmentVariableW(L"RENODX_TW_PT_BRIDGE", asked.data(), static_cast<DWORD>(asked.size())) != 0
-        && (asked[0] == L'1' || asked[0] == L'2')) {
-      const bool identity = asked[0] == L'2';
-      const std::span<const uint8_t> lab_code = identity ? (dxr12_ ? std::span<const uint8_t>(RT_PT_BRIDGE_LAB_IDENTITY_OMM)
-                                                                   : std::span<const uint8_t>(RT_PT_BRIDGE_LAB_IDENTITY))
-                                                         : (dxr12_ ? std::span<const uint8_t>(RT_PT_BRIDGE_LAB_OMM)
-                                                                   : std::span<const uint8_t>(RT_PT_BRIDGE_LAB));
+        && asked[0] == L'2') {
+      const std::span<const uint8_t> lab_code = (dxr12_ ? std::span<const uint8_t>(RT_PT_BRIDGE_LAB_IDENTITY_OMM)
+                                                        : std::span<const uint8_t>(RT_PT_BRIDGE_LAB_IDENTITY));
       if (!MakePso(lab_code.data(), lab_code.size(), &pt_bridge_pipeline_)) {
         pt_bridge_pipeline_.Reset();
         probe_note += std::format(
-            "\n[TW ray tracing] Test: RENODX_TW_PT_BRIDGE={}: its lab kernel{} could not be made; the probe "
+            "\n[TW ray tracing] Test: RENODX_TW_PT_BRIDGE=2: its lab kernel{} could not be made; the probe "
             "runs rt_path_probe_unified.",
-            identity ? 2 : 1, dxr12_ ? " (_omm)" : "");
+            dxr12_ ? " (_omm)" : "");
       }
     }
 #endif
