@@ -41,6 +41,7 @@ class SkyTest {
     Ridge();
     WithTheSun();
     OntoItself();
+    LostTargets();
   }
 
  private:
@@ -340,6 +341,45 @@ class SkyTest {
         Check(first >= 10'000 && over == 0 && over_kernel == 0, text);
       } else {
         Check(over == first && first > 0, mutant + ": " + text);
+      }
+    }
+  }
+
+  // A target the visibility ray took is a FAIL only where the direction the path drew is blocked too (rt_pt_bridge_lab.hlsl).
+  // Every ray here was open when it was drawn. Turned back: all it takes are let go, so the ray asked again is the drawn one.
+  // Started inside the solid: they FAIL. The scene has no path joined at a point past its second vertex.
+  void LostTargets() {
+    Picture picture = Scene(UNEVEN);
+    picture.more_defines.clear();
+    if (!picture.Create()) return Check(false, "Sky, lost targets: the scene");
+    const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
+    for (const std::string mutant : {"MUTANT_VERTEX_RAY_BACK", "MUTANT_VERTEX_START_UNDER"}) {
+      std::array<size_t, 4> paths = {};  // at the second vertex: the sky, a point; further on: the sky, a point
+      std::array<size_t, 4> lost = {};
+      std::array<size_t, 4> let_go = {};
+      for (uint32_t number = 1; number <= 16; ++number) {
+        const PtConstants constants = MakePtConstants({.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = number, .eye = camera.eye});
+        if (!picture.Run("", {"PICTURE_GBUFFER"}, constants, camera, camera)
+            || !picture.Run("rt_pt_bridge_lab.hlsl", {"PATH_PROBE", "PT_LAB_IDENTITY", "PT_LAB_IDENTITY_RAW", mutant}, constants, camera, camera)) {
+          return Check(false, "Sky, lost targets: the kernel");
+        }
+        for (const Row4& path : picture.Bounce()) {
+          const auto bits = static_cast<uint32_t>(path[0]);
+          const uint32_t joined = bits & 3u;
+          if (joined != 1u && joined != 2u) continue;
+          const size_t kind = ((joined - 1u) * 2u) + (((bits & 8u) == 0) ? 1u : 0u);
+          ++paths[kind];
+          if ((bits & 32u) == 0) continue;
+          ++lost[kind];
+          let_go[kind] += (path[1] == 0.f) ? 1 : 0;
+        }
+      }
+      const std::string text = std::format("{}: at the second vertex the sky {} let go of {} lost of {}, a point {} of {} of {}; further on the sky {} of {} of {}, a point {} of {} of {}", mutant, let_go[0], lost[0], paths[0], let_go[1], lost[1], paths[1],
+                                           let_go[2], lost[2], paths[2], let_go[3], lost[3], paths[3]);
+      if (mutant == "MUTANT_VERTEX_RAY_BACK") {
+        Check(lost[0] > 0 && lost[1] > 0 && lost[2] > 0 && let_go == lost, text);
+      } else {
+        Check(lost[0] - let_go[0] >= 10'000 && lost[1] - let_go[1] >= 100, text);
       }
     }
   }

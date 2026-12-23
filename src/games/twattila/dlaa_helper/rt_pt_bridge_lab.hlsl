@@ -25,7 +25,11 @@
 //   retrace, PT\TemporalResampling.hlsli:270-288) within R-1947's bounds (rt_pt_identity.hlsli), the error scales from the
 //   triangles' own corners. The bounce: r the path's bits (below), under 0 where the path is over the bound that rounds its
 //   vertex at the points' own size (printed only), g the target's largest relative error over its bound, b |Jacobian - 1|
-//   over its bound, a IdentityZeroReason's answer.
+//   over its bound, a IdentityZeroReason's answer. A lost target (IDENTITY_LOST) is over its bound, so a FAIL, unless the ray
+//   along the direction the path DREW is open: then g is 0. A vertex is stored rounded, so the shift's ray turns by about
+//   1e-7 rad (the sky's) to 1e-5 rad (a point's) against the drawn one, and in a few of a million paths an edge lies between
+//   the two; RTXDI's FullSample loses such samples too. Only a target its visibility ray took counts, and the drawn ray goes
+//   through the same start, mask and reach, so a wrong one of these still fails.
 // Parameters: RTXDI's defaults (spec:rtxdi-lib@b67f61c:Source/ReSTIRPT.cpp; GetDefaultReSTIRPTReconnectionParameters :53-64;
 // the hybrid shift's from the initial sampling's :66-73), numInitialSamples 1 (FullSample Medium, UserInterface.cpp:397),
 // maxBounceDepth = PT_MAX_BOUNCE_DEPTH (PATH_BOUNCES + 3) and maxRcVertexLength one more (the bridge's unit rule,
@@ -137,6 +141,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   RAB_Surface receiver = surface;  // the first shift's: the surface the path reconnects from
   float3 targets[2];
   float jacobians[2];
+  bool blocked = false;  // the visibility ray alone took the first shift's target
   [unroll]
   for (uint pass = 0u; pass < 2u; ++pass) {
     RAB_Surface shifted = surface;
@@ -148,6 +153,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       precise const float3 shifted_target = targets[pass] * RAB_GetPTSampleTargetPdfForSurface(neighbour.translatedWorldPosition, neighbour.radiance, shifted);
       targets[pass] = shifted_target;
       if (any(targets[pass] > 0.f)) targets[pass] *= RAB_GetConservativeVisibility(shifted, neighbour.translatedWorldPosition) ? 1.f : 0.f;
+      if (pass == 0u) blocked = any(shifted_target > 0.f) && !any(targets[pass] > 0.f);
     }
     if (pass == 0u) receiver = shifted;
   }
@@ -163,6 +169,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   IdentityBound narrow_bound = bound;
   IdentityBound point_bound = bound;
   float zero_reason = (jacobians[0] == 0.f) ? 1000.f : 0.f;
+  bool drawn_open = false;
 #if defined(PT_LAB_IDENTITY_RAW)
   float raw_cosine = 0.f;
 #endif
@@ -198,6 +205,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     RAB_Surface replayed = surface;
     float3 prefix = 1.f;
     if (reservoir.rcVertexLength > 2u) RandomReplay(context, reservoir, replayed, replay, prefix, user_data);
+    if (blocked) {
+      // The replay's sampler stands before the receiver's own draw.
+      RAB_SurfaceImportanceSampleBrdf(replayed, replay.replayRandomSamplerState, pt_drawn_direction);
+      drawn_open = RAB_GetConservativeVisibility(replayed, reservoir.translatedWorldPosition);
+    }
     const float scatter_pdf = RAB_SurfaceEvaluateBrdfPdf(receiver, direction);
     const float before_term = context.GetCheckPreRcInverseGeoTerm();
     const bool3 live = bool3(true, before_term > 0.f, reservoir.rcVertexLength < reservoir.pathLength);
@@ -213,7 +225,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (max(bound.target, bound.jacobian) < 4.8e-4f) bits |= IDENTITY_TIER;
   if (any(colour < 0.99f)) bits |= IDENTITY_COLOUR;
   const float3 relative = abs(targets[0] - reservoir.targetFunction) / max(reservoir.targetFunction, 1e-30f);
-  const float2 error = float2(max(relative.r, max(relative.g, relative.b)), abs(jacobians[0] - 1.f));
+  const float2 error = float2(drawn_open ? 0.f : max(relative.r, max(relative.g, relative.b)), abs(jacobians[0] - 1.f));
   const bool segment_judged = (bits & (IDENTITY_SEGMENT | IDENTITY_ZERO)) == IDENTITY_SEGMENT;
   if (segment_judged && any(error > float2(point_bound.target, point_bound.jacobian))) bits |= IDENTITY_POINT;
   const bool over_narrow = segment_judged && any(error > float2(narrow_bound.target, narrow_bound.jacobian));

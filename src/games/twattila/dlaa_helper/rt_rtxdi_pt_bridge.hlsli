@@ -271,6 +271,18 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sa
 #define PT_VERTEX_CLEARANCE 0.002f
 #endif
 
+#if defined(PT_LAB_IDENTITY)
+// The identity kernel asks a vertex's visibility again along the direction the path drew: the same start, mask and reach.
+static float3 pt_drawn_direction = 0.f;  // 0: the vertex's own
+#if defined(MUTANT_VERTEX_RAY_BACK)
+#define PT_VERTEX_DIRECTION(direction) (any(pt_drawn_direction != 0.f) ? pt_drawn_direction : -(direction))  // tests only: away from the vertex
+#else
+#define PT_VERTEX_DIRECTION(direction) (any(pt_drawn_direction != 0.f) ? pt_drawn_direction : (direction))
+#endif
+#else
+#define PT_VERTEX_DIRECTION(direction) (direction)
+#endif
+
 // A reconnection segment's visibility: from the surface's ray origin (the back one toward a point behind a leaf) to the
 // vertex at `position`; the sky's vertex (RAB_DISTANT_LIGHT_DISTANCE) is open when nothing lies within a ray's reach.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility (the position form,
@@ -281,6 +293,8 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 #endif
 #if defined(MUTANT_LEAF_START)
   const float3 start = surface.origin;  // tests only: from a leaf's front, also toward a vertex behind it
+#elif defined(MUTANT_VERTEX_START_UNDER)
+  const float3 start = surface.origin - surface.normal * 0.02f;  // tests only: inside the solid the surface bounds
 #else
   const float3 start = (dot(position - surface.position, surface.normal) >= 0.f) ? surface.origin : surface.behind;
 #endif
@@ -290,12 +304,12 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
     // From `start`, a thousandth of the view distance off the surface, the ray would turn against the one that was drawn.
     // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/InitialSamplingPathTracerContext.hlsli:271; spec:rtxdi@fdbd9b3:Samples/
     // FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:21-26.
-    const float3 direction = normalize(position - surface.position);
+    const float3 direction = PT_VERTEX_DIRECTION(normalize(position - surface.position));
     // Grass near the start blocks the first surface's sky, as when its ray brought it (EscapedSky).
     if (PT_FIRST_SKY && RAB_IsSurfaceValid(surface) && !FirstSkyOpen(start, direction, PT_REACH)) return false;
     return !SURFACE_OCCLUDED(start, direction, PT_REACH);
   }
-  const float3 direction = (position - start) / max(vertex_distance, 1e-6f);
+  const float3 direction = PT_VERTEX_DIRECTION((position - start) / max(vertex_distance, 1e-6f));
 #if defined(MUTANT_FAR_END_RELATIVE)
   return !SURFACE_OCCLUDED(start, direction, vertex_distance * 0.9985f);  // tests only: RTXPT's end, 30 cm short at 200 m
 #endif
