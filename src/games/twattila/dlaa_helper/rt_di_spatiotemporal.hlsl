@@ -160,7 +160,8 @@ RTXDI_DIReservoir DiSpatioTemporalResampling(uint2 pixel, RAB_Surface surface, R
         float ps = RAB_GetLightSampleTargetPdfForSurface(at_neighbour, neighbour);
 #if RTXDI_ALLOWED_BIAS_CORRECTION >= RTXDI_BIAS_CORRECTION_RAY_TRACED
         // Each merged sample's ray from its own last-trace surface (the temporal sample's too, as the split temporal
-        // pass).
+        // pass). A neighbour whose surface moved asks from this pixel's place of today, not from its own: no form of NVIDIA's, for
+        // this build is a test's alone (RTXDI's own ones ask last frame's scene, and RTX Remix has no fused pass).
         if (temporal.biasCorrectionMode == RTXDI_BIAS_CORRECTION_RAY_TRACED && ps > 0.f
             && !RAB_GetTemporalConservativeVisibility(surface, neighbour, at_neighbour)) {
           ps = 0.f;

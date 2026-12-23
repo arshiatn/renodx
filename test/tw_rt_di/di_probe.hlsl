@@ -212,9 +212,23 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   probe_out[id.x] = RAB_GetTemporalConservativeVisibility(current, previous, light_sample) ? 1.f : 0.f;
 #elif defined(PROBE_MOVED)
-  // (a pixel, how far from the vertical its rays' start leans: sine, cosine): the last trace's surface there.
-  const float4 seen = LastTracePosition(uint2(first.xy));
-  probe_out[id.x] = SurfaceGone(seen, seen.xyz + SurfaceOffset(seen.w) * float3(first.zw, 0.f)) ? 1.f : 0.f;
+  // (a pixel, how far from the vertical its rays' start leans: sine, cosine): whether the last trace's surface there moved, and
+  // whether its history sees a torch half a metre over today's.
+  const uint2 pixel = uint2(first.xy);
+  SceneRayFlags();
+  const float4 now = positions[pixel];
+  const float4 seen = LastTracePosition(pixel);
+  RAB_Surface current = RAB_EmptySurface();
+  RAB_Surface previous = RAB_EmptySurface();
+  current.origin = now.xyz + float3(0.f, SurfaceOffset(now.w), 0.f);
+  previous.position = seen.xyz;
+  previous.depth = seen.w;
+  previous.origin = seen.xyz + SurfaceOffset(seen.w) * float3(first.zw, 0.f);
+  RAB_LightSample light_sample = RAB_EmptyLightSample();
+  light_sample.position = now.xyz + float3(0.f, 0.5f, 0.f);
+  light_sample.light = 0u;
+  probe_out[id.x] = float4(SurfaceGone(seen, previous.origin) ? 1.f : 0.f,
+                           RAB_GetTemporalConservativeVisibility(current, previous, light_sample) ? 1.f : 0.f, 0.f, 0.f);
 #elif defined(PROBE_LAST_LIGHT)
   // A light of the last trace's: its place and reach, or its colour and falloff.
   const DiLocalLight last = DiLightOf((uint)first.x, true);

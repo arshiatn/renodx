@@ -111,7 +111,8 @@
 //    0 and 29 torches: part 27's bars for the open sun, its noise too. Its last place lies inside it now, so the history's rays
 //    start at this trace's place (SurfaceGone). At shadow edges that start loses up to 2 % of the light (told; RTXPT's "transient
 //    bias", R-2379). Mutant: they start at the last one. The same body still: no pixel counts as moved. By 3 mm a frame with starts
-//    80 degrees off the normal: every pixel does. Mutant: the start's length asked, not what it stands off the surface.
+//    80 degrees off the normal: every pixel does. Mutant: the start's length asked, not what it stands off the surface. A torch
+//    half a metre over the coming body is seen by every pixel's history. Mutant: the torches' rays start at the last place.
 // 29. The sun's bias ray with DI_LAST_SCENE: a board of cloth in the last trace's scene lets it pass and a solid one blocks it, by
 //    the last trace's records, whatever this trace's say at that place. Mutants: this trace's records; this trace's scene; the
 //    current surface.
@@ -2961,7 +2962,7 @@ int main(int argc, char** argv) {
       };
       // The pixels SurfaceGone calls moved, their rays' starts leaning `lean` off the normal: the floor's under 9 x 9 of the picture's.
       const Shader moved_shader = probe_shader({L"PROBE_MOVED", L"DI_CONSERVATIVE"});
-      const auto moved_pixels = [&](const Shader& shader, float lean, uint32_t* moved) {
+      const auto moved_pixels = [&](const Shader& shader, float lean, uint32_t* moved, uint32_t* seeing = nullptr) {
         std::vector<Float4> asked;
         for (uint32_t y = 1; y <= 9; ++y) {
           for (uint32_t x = 1; x <= 9; ++x) {
@@ -2972,6 +2973,7 @@ int main(int argc, char** argv) {
         std::vector<Float4> results;
         if (!probe(shader, asked, RECONSTRUCTED, &results, 0, LOOKING_DOWN)) return false;
         *moved = static_cast<uint32_t>(std::ranges::count_if(results, [](const Float4& result) { return result[0] != 0.f; }));
+        if (seeing != nullptr) *seeing = static_cast<uint32_t>(std::ranges::count_if(results, [](const Float4& result) { return result[1] != 0.f; }));
         return true;
       };
       uint32_t moved_still = 0;
@@ -2979,17 +2981,28 @@ int main(int argc, char** argv) {
       uint32_t moved_coming = 0;
       uint32_t moved_creeping = 0;
       uint32_t moved_by_length = 0;
-      CHECK(moved_pixels(moved_shader, 0.f, &moved_still));
+      uint32_t moved_blind = 0;
+      uint32_t torch_still = 0;
+      uint32_t torch_coming = 0;
+      uint32_t torch_blind = 0;
+      CHECK(moved_pixels(moved_shader, 0.f, &moved_still, &torch_still));
       CHECK(moved_pixels(moved_shader, LOW, &moved_still_low));
       CHECK(lower(CREEPS));
       CHECK(moved_pixels(moved_shader, LOW, &moved_creeping));
       CHECK(moved_pixels(with_mutant(moved_shader, L"rt_camera.hlsli", "abs(dot(start - place.xyz, normal))", "length(start - place.xyz)"), LOW, &moved_by_length));
       CHECK(lower(COMES));
-      CHECK(moved_pixels(moved_shader, 0.f, &moved_coming));
+      CHECK(moved_pixels(moved_shader, 0.f, &moved_coming, &torch_coming));
+      CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "return DiVisible(last_place ? previous.origin : current.origin, light_sample.position, last_scene);",
+                                     "return DiVisible(previous.origin, light_sample.position, last_scene);"),
+                         0.f, &moved_blind, &torch_blind));
       bool part28 = moved_still == 0 && moved_still_low == 0 && moved_coming == 81 && moved_creeping == 81 && moved_by_length != 81;
       std::printf("%s 28 of 81 pixels %u and %u moved on a still body (must be 0), %u on one that comes toward the sun (81), %u on one that comes 3 mm, its starts 80 "
                   "degrees off the normal (81); mutant (the starts' length) %u (not 81)\n",
                   part28 ? "PASS" : "FAIL", moved_still, moved_still_low, moved_coming, moved_creeping, moved_by_length);
+      const bool torches_seen = torch_still == 81 && torch_coming == 81 && torch_blind == 0;
+      part28 = part28 && torches_seen;
+      std::printf("%s 28 a torch over it: seen by the history of %u of 81 pixels still, %u coming (81); mutant (the last trace's start) %u (0)\n",
+                  torches_seen ? "PASS" : "FAIL", torch_still, torch_coming, torch_blind);
       for (const uint32_t torches : {0u, 29u}) {
         Found now;
         CHECK(measure(torches, shipped, set_for(torches), &now));
