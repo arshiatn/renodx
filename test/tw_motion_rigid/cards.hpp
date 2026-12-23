@@ -5,8 +5,10 @@
 //          Truth in double, by this test's own card. Bars, written down before the first run: every corner on the screen known and within
 //          1e-3 px of the truth; at rest under an eye that stands no motion of its own (the camera's, exactly 0 under a still one), else none so;
 //          a new man, a camera cut, a frame without a table, a place one bit off: not known, and the camera's motion; before the plugin's first table the draw stays the game's; the trace's
-//          line counts the cards named and known; targets, depth and stencil the game's bits.
-//          CONTROLS, each must fail: the movement's sign turned; (run.ps1's cards_table_late) the table uploaded a frame late.
+//          lines count the cards asked for, left to the game, fallen, named and known; targets, depth and stencil the game's bits.
+//          Every drawn pixel of targets 6 and 7: the motion within 1e-2 px, the word, the depth as its readers compare it.
+//          CONTROLS, each must fail: the movement's sign turned; (run.ps1's cards_table_late) the table uploaded a frame late; (cards_no_depth_target)
+//          the depth beside the motion not bound.
 //   T-CARDS, recorded (part "cards_take", only when named: <the take's folder>) the cards of the first two frames of a "draws" take: the same
 //          bars, their table made of their own places (a recording holds none: whether the plugin's places are the cards' to the bit shows the
 //          trace's line in the game alone); every output of the vertex shader and the picture the game's bits.
@@ -224,6 +226,8 @@ static void HandTableOver(const Scene& scene, uint32_t table_frame, bool one_bit
   om::SetSoldierKeys(table_frame, keys, moves);
 }
 
+constexpr std::string_view MORE_LINE = "object motion cards, more: ";
+
 struct Verdict {
   size_t corners = 0;
   size_t known = 0;
@@ -234,8 +238,10 @@ struct Verdict {
   double worst = 0.0;
   size_t games = 0;          // draws the add-on left alone
   std::string trace;
+  std::string more;  // the trace's second line
+  std::string left;  // the same of the frame before the plugin's first table
   [[nodiscard]] std::string Text() const {
-    return std::format("{} corners, {} known ({} wrongly), {} judged: {} off, worst {:.6f} px; {} at rest; {} draws left alone; {}", corners, known, wrongly_known, judged, off, worst, at_rest, games, trace);
+    return std::format("{} corners, {} known ({} wrongly), {} judged: {} off, worst {:.6f} px; {} at rest; {} draws left alone; {}; {}", corners, known, wrongly_known, judged, off, worst, at_rest, games, trace, more);
   }
 };
 
@@ -264,7 +270,7 @@ static Verdict Judge(Host* host, const Row& row, Rig* rig, const std::array<Scen
     auto& trace = twattila::frame_trace::internal::state;
     trace.text.clear();
     trace.lines = 0;
-    trace.tracing.store(frame == 1);
+    trace.tracing.store(frame != 0);
     if (frame == -1) {
       // No table yet: the draw is the game's, nothing of ours bound.
       for (const auto& draw : scene.draws) {
@@ -282,9 +288,15 @@ static Verdict Judge(Host* host, const Row& row, Rig* rig, const std::array<Scen
     }
     EndFrame();
     trace.tracing.store(false);
+    const auto line_of = [&](std::string_view words) {
+      const size_t line = trace.text.find(words);
+      return (line == std::string::npos ? std::string("no line") : trace.text.substr(line, trace.text.find('\n', line) - line));
+    };
     if (frame == 1) {
-      const size_t line = trace.text.find("object motion cards:");
-      verdict.trace = (line == std::string::npos ? "no line" : trace.text.substr(line, trace.text.find('\n', line) - line));
+      verdict.trace = line_of("object motion cards:");
+      verdict.more = line_of(MORE_LINE);
+    } else if (frame == -1) {
+      verdict.left = line_of(MORE_LINE);
     }
   }
   std::map<std::array<float, 2>, const Man*> men;
@@ -327,12 +339,135 @@ static std::string TraceLine(size_t drawn, size_t named, size_t known) {
   return std::format("object motion cards: {} drawn, {} named, {} known (0 in draws not read)", drawn, named, known);
 }
 
-// Targets 0 to 2, depth and stencil of a scene, by the game or with our motion in its draws.
-static std::array<std::vector<uint8_t>, 4> Picture(Host* host, const Row& row, Rig* rig, const Scene& scene, const std::function<void(size_t)>& begin, bool ours, size_t* pixels) {
+// What targets 6 and 7 hold after a scene's draws, every drawn pixel against the triangle it shows, in double: the pixel shader's half of the
+// motion, its targets and its depth, which the streamed corners do not see. Bars: T-FAR's 1e-2 px; the readers' depth (motion.hlsli MotionDepthMatches).
+struct PixelVerdict {
+  size_t judged = 0;
+  size_t off = 0;      // the motion, the word or the stored depth
+  size_t unfound = 0;  // no triangle at that depth there: an edge
+  std::array<size_t, 3> words = {};  // none of its own, not known, known
+  double worst = 0.0;
+  [[nodiscard]] bool Good() const { return judged != 0 && off == 0 && unfound * 1000 <= judged && words[0] != 0 && words[2] != 0; }
+  [[nodiscard]] std::string Text() const {
+    return std::format("{} pixels judged: {} off, worst {:.6f} px; {} at rest, {} not known, {} known; {} of no triangle", judged, off, worst, words[0], words[1], words[2], unfound);
+  }
+};
+
+static PixelVerdict JudgePixels(const Scene& scene, const std::array<Double3, 2>& eyes, const std::vector<uint8_t>& depth_stencil) {
+  constexpr double MOTION_BAR = 1e-2;
+  constexpr double DEPTH_BAR = 3.999358e-6;
+  constexpr double SAME_DEPTH = 1e-6;
+  constexpr double OUTSIDE = 0.01;  // pixels: the raster's corners lie on 1 / 256
+  constexpr double DEPTH_STEPS = 16777215.0;
+  // The triangle that fits a pixel best, of those at its depth (two men of a rank lie at one, far away).
+  struct Fit {
+    double off = std::numeric_limits<double>::infinity();
+    bool found = false;
+    bool good = false;
+  };
+  Require(om::internal::state.objects.drawn_motion_format == DXGI_FORMAT_R32G32_FLOAT, "the motion in whole floats");
+  const auto motions = ReadTexture(om::internal::state.objects.drawn_motion.Get(), 8);
+  const auto depths = ReadTexture(om::internal::state.objects.drawn_depth.Get(), 4);
+  const auto drawn_depth = [&](size_t pixel) {
+    uint32_t texel = 0;
+    std::memcpy(&texel, &depth_stencil[pixel * 4], sizeof(texel));
+    return static_cast<double>(texel & 0xFFFFFFu) / DEPTH_STEPS;
+  };
+  // Where the picture's middle is on the screen: the jitter moves what is drawn, not the motion.
+  const Double2 middle = {(0.5 * WIDTH) + (0.5 * WIDTH * camera_jitter[0]), (0.5 * HEIGHT) - (0.5 * HEIGHT * camera_jitter[1])};
+  std::map<std::array<float, 2>, const Man*> men;
+  for (const Man& man : scene.men) men[man.place] = &man;
+  std::vector<Fit> fits(size_t{WIDTH} * HEIGHT);
+  const auto word_of = [&](size_t pixel, double* stored) {
+    float value = 0.f;
+    std::memcpy(&value, &depths[pixel * 4], sizeof(value));
+    *stored = std::abs(double{value});
+    return (value == 0.f ? size_t{0} : (value < 0.f ? size_t{1} : size_t{2}));
+  };
+  for (const auto& draw : scene.draws) {
+    const auto corners = scene.Corners(draw);
+    for (size_t first = 0; first < corners.size(); first += 3) {
+      const Man& man = *men.at({corners[first].place[0], corners[first].place[2]});
+      const bool rests = man.known && man.move == std::array<float, 3>{} && eyes[0] == eyes[1];
+      std::array<Double2, 3> at = {};
+      std::array<std::array<double, 4>, 3> now = {};
+      std::array<std::array<double, 4>, 3> before = {};
+      for (size_t corner = 0; corner < 3; ++corner) {
+        const Corner& drawn = corners[first + corner];
+        const Double3 place = {drawn.place[0], drawn.place[1], drawn.place[2]};
+        const Double3 world = CornerAt(drawn, place, eyes[1]);
+        now[corner] = sea::Clip(camera_now, world);
+        before[corner] = sea::Clip(camera_before, (man.known ? CornerAt(drawn, {place[0] + man.move[0], place[1] + man.move[1], place[2] + man.move[2]}, eyes[0]) : world));
+        at[corner] = sea::Pixel(camera_now, world);
+        at[corner][0] += middle[0];
+        at[corner][1] += middle[1];
+      }
+      const auto cross = [](const Double2& a, const Double2& b, const Double2& c) { return ((b[0] - a[0]) * (c[1] - a[1])) - ((b[1] - a[1]) * (c[0] - a[0])); };
+      const double area = cross(at[0], at[1], at[2]);
+      if (area == 0.0) continue;
+      const auto length = [&](size_t a, size_t b) { return std::hypot(at[a][0] - at[b][0], at[a][1] - at[b][1]); };
+      const double outside = -OUTSIDE * std::max({length(0, 1), length(1, 2), length(2, 0)}) / std::abs(area);
+      const auto span = [&](size_t axis, UINT size) {
+        const auto [least, most] = std::minmax({at[0][axis], at[1][axis], at[2][axis]});
+        return std::array<UINT, 2>{static_cast<UINT>(std::clamp(std::floor(least), 0.0, static_cast<double>(size))), static_cast<UINT>(std::clamp(std::ceil(most), 0.0, static_cast<double>(size)))};
+      };
+      const auto columns = span(0, WIDTH);
+      const auto lines = span(1, HEIGHT);
+      for (UINT y = lines[0]; y < lines[1]; ++y) {
+        for (UINT x = columns[0]; x < columns[1]; ++x) {
+          const size_t pixel = (size_t{y} * WIDTH) + x;
+          if (depth_stencil[(pixel * 4) + 3] == 0) continue;
+          const Double2 centre = {x + 0.5, y + 0.5};
+          const Double3 parts = {cross(at[1], at[2], centre) / area, cross(at[2], at[0], centre) / area, cross(at[0], at[1], centre) / area};
+          if (std::ranges::any_of(parts, [outside](double part) { return part < outside; })) continue;
+          double depth = 0.0;
+          std::array<double, 4> last = {};
+          for (size_t corner = 0; corner < 3; ++corner) {
+            depth += parts[corner] * now[corner][2] / now[corner][3];
+            for (size_t element = 0; element < last.size(); ++element) last[element] += parts[corner] / now[corner][3] * before[corner][element];
+          }
+          if (std::abs(depth - drawn_depth(pixel)) > SAME_DEPTH) continue;
+          std::array<float, 2> motion = {};
+          std::memcpy(motion.data(), &motions[pixel * 8], sizeof(motion));
+          double stored = 0.0;
+          const size_t word = word_of(pixel, &stored);
+          const double off = (word == 0 ? 0.0
+                                        : std::max(std::abs(motion[0] - ((last[0] / last[3] * 0.5 * WIDTH) - (centre[0] - middle[0]))),
+                                                   std::abs(motion[1] - ((last[1] / last[3] * -0.5 * HEIGHT) - (centre[1] - middle[1])))));
+          const bool good = word == (rests ? size_t{0} : (man.known ? size_t{2} : size_t{1})) && off <= MOTION_BAR
+                            && (word == 0 || std::abs(stored - drawn_depth(pixel)) <= DEPTH_BAR);
+          Fit& fit = fits[pixel];
+          if (good > fit.good || (good == fit.good && off < fit.off)) fit = {.off = off, .good = good};
+          fit.found = true;
+        }
+      }
+    }
+  }
+  PixelVerdict verdict;
+  for (size_t pixel = 0; pixel < fits.size(); ++pixel) {
+    if (depth_stencil[(pixel * 4) + 3] == 0) continue;
+    const Fit& fit = fits[pixel];
+    if (!fit.found) {
+      ++verdict.unfound;
+      continue;
+    }
+    double stored = 0.0;
+    ++verdict.judged;
+    ++verdict.words[word_of(pixel, &stored)];
+    verdict.worst = std::max(verdict.worst, fit.off);
+    verdict.off += (fit.good ? 0u : 1u);
+  }
+  return verdict;
+}
+
+// Targets 0 to 2, depth and stencil of a scene, by the game or with our motion in its draws; `motion`: what ours left in targets 6 and 7.
+static std::array<std::vector<uint8_t>, 4> Picture(Host* host, const Row& row, Rig* rig, const Scene& scene, const std::function<void(size_t)>& begin, bool ours, size_t* pixels, PixelVerdict* motion = nullptr) {
   rig->Install(host, row);
+  std::array<Double3, 2> eyes = {};
   for (const bool shown : {false, true}) {
     om::ClearMotionTargets();
     begin(shown ? 1 : 0);
+    std::ranges::copy(sea::view_eye, eyes[shown ? 1 : 0].begin());
     rig->Write(scene);
     if (shown && ours) HandTableOver(scene, 9);
     constexpr std::array<float, 4> CLEAR = {};
@@ -351,6 +486,7 @@ static std::array<std::vector<uint8_t>, 4> Picture(Host* host, const Row& row, R
   picture[3] = ReadTexture(depth_texture.Get(), 4);
   *pixels = 0;
   for (size_t at = 3; at < picture[3].size(); at += 4) *pixels += (picture[3][at] != 0 ? 1u : 0u);  // the stencil
+  if (motion != nullptr) *motion = JudgePixels(scene, eyes, picture[3]);
   return picture;
 }
 
@@ -429,7 +565,9 @@ static void BeginMade(const Eye& eye, float step) {
 
 static bool Good(const Verdict& verdict, size_t cards) {
   return verdict.corners == cards * CARD_INDICES && verdict.known == verdict.corners && verdict.judged >= verdict.corners / 2 && verdict.off == 0 && verdict.games != 0
-         && verdict.trace == TraceLine(cards, cards, cards);
+         && verdict.trace == TraceLine(cards, cards, cards)
+         && verdict.more.starts_with(std::format("{}{} asked for (0 left to the game); fallen {}, {} of them named;", MORE_LINE, cards, cards / 4, cards / 4))
+         && verdict.left.starts_with(std::format("{}{} asked for ({} left to the game);", MORE_LINE, cards, cards));
 }
 
 static void Test() {
@@ -476,10 +614,12 @@ static void Test() {
     size_t differ = 0;
     camera_jitters = false;
     const auto game = Picture(&host, row, &rig, near_cards, begin, false, &pixels[0]);
-    const auto ours = Picture(&host, row, &rig, near_cards, begin, true, &pixels[1]);
+    PixelVerdict motion;
+    const auto ours = Picture(&host, row, &rig, near_cards, begin, true, &pixels[1], &motion);
     camera_jitters = true;
     const bool same = SamePicture(game, ours, &differ);
     Check(same && pixels[0] > 10000 && pixels[0] == pixels[1], name + " targets, depth and stencil", std::format("{} values differ, {} pixels drawn", differ, pixels[0]));
+    Check(motion.Good(), name + " the motion's own targets, pixel by pixel", motion.Text());
   }
   if (control_header.empty()) {
     Host turned = MakeCardHost(ROWS[0], {{"CardCorner(v0.xyz + move.xyz, last_camera_position", "CardCorner(v0.xyz - move.xyz, last_camera_position"}});
@@ -601,9 +741,11 @@ static void TestTake() {
     std::array<size_t, 2> pixels = {};
     size_t differ = 0;
     const auto game = Picture(&host, row, &rig, scenes[1], begin, false, &pixels[0]);
-    const auto ours = Picture(&host, row, &rig, scenes[1], begin, true, &pixels[1]);
+    PixelVerdict motion;
+    const auto ours = Picture(&host, row, &rig, scenes[1], begin, true, &pixels[1], &motion);
     const bool same = SamePicture(game, ours, &differ);
     Check(same && pixels[0] != 0 && pixels[0] == pixels[1], name + ": targets, depth and stencil", std::format("{} values differ, {} pixels drawn", differ, pixels[0]));
+    Check(motion.Good(), name + ": the motion's own targets, pixel by pixel", motion.Text());
   }
   // What the draws cost, the game's and ours in turn.
   Host host = MakeCardHost(ROWS[0]);

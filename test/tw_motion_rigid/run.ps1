@@ -88,7 +88,8 @@ $Controls = @(
   @{ Name = 'surface_stays_bound'; Part = 'surface'; From = ' || !std::ranges::equal(surface_slots, state.in_draw.surface_slots)'; To = '' },
   @{ Name = 'surface_in_the_games'; Part = 'surface'; From = 'std::ranges::fill(surface_slots, nullptr);'; To = '' },
   @{ Name = 'surface_blended'; Part = 'surface'; From = 'return !target.BlendEnable && target.RenderTargetWriteMask'; To = 'return target.RenderTargetWriteMask' },
-  @{ Name = 'cards_table_late'; Part = 'cards'; File = 'soldier_passes.hpp'; From = 'passes->keys_frame == table.frame'; To = '(passes->keys_frame != 0 && passes->keys_frame + 1 >= table.frame)' }
+  @{ Name = 'cards_table_late'; Part = 'cards'; File = 'soldier_passes.hpp'; From = 'passes->keys_frame == table.frame'; To = '(passes->keys_frame != 0 && passes->keys_frame + 1 >= table.frame)' },
+  @{ Name = 'cards_no_depth_target'; Part = 'cards'; From = 'drawn_targets[dxbc::MOTION_DEPTH_TARGET] = objects.drawn_depth_rtv.Get();'; To = 'drawn_targets[dxbc::MOTION_DEPTH_TARGET] = nullptr;' }
 )
 if ($Faults -notin 'all', 'none') {
   $unknown = @($Faults.Split(',') | Where-Object { $_ -notin $Controls.Name })
