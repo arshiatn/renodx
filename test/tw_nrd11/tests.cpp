@@ -247,6 +247,7 @@ struct Difference {
   double mean_other = 0.0;
   double within = 0.0;     // the share of pixels within 5 % of `b`'s, or of its mean where that is more
   size_t beyond = 0;       // the others
+  size_t other_bits = 0;   // pixels with any other bit in any channel
   double largest = 0.0;    // `a`'s most
   size_t not_finite = 0;   // in either, any channel
 };
@@ -281,6 +282,7 @@ Difference Compare(const uint16_t* a, const uint16_t* b, uint32_t width, const s
     row_of(b, y, &row_b);
     for (size_t x = 0; x < row_a.size(); x += 4) {
       if (!judged(x / 4, y)) continue;
+      made.other_bits += (std::memcmp(a + (((y * width) + (x / 4)) * 4), b + (((y * width) + (x / 4)) * 4), 8) != 0) ? 1 : 0;
       const double bar = 0.05 * std::max(std::abs(double{row_b[x]}), made.mean_other);
       made.beyond += (std::abs(double{row_a[x]} - double{row_b[x]}) <= bar) ? 0 : 1;
     }
@@ -708,9 +710,10 @@ void D8() {
   constexpr std::array<uint32_t, 3> JUDGED = {GROWS - 1, GROWS, 19};
   for (size_t index = 0; index < scene::DENOISERS.size(); ++index) {
     const Play play = {.signal = static_cast<Signal>(index), .textures = LARGE, .moves = true, .screen_motion = true, .frames = 20};
-    std::array<std::vector<std::vector<uint16_t>>, 2> pictures;
+    std::array<std::vector<std::vector<uint16_t>>, 3> pictures;  // black beside the rect, loud, black again (what the card does by itself)
     std::array<std::vector<float>, JUDGED.size()> view_z;
-    for (const bool loud : {false, true}) {
+    for (size_t arm = 0; arm < pictures.size(); ++arm) {
+      const bool loud = arm == 1;
       Denoiser denoiser;
       std::string error;
       if (!denoiser.Create(card->device.Get(), play.signal, LARGE, &error)) return Judge("D8 setup", false, error);
@@ -727,7 +730,7 @@ void D8() {
         if (!RunFrame(*card, &denoiser, play, frame, false, rect, (frame <= GROWS) ? PART : LARGE, &error)) return Judge("D8", false, "did not run " + error);
         const auto judged = std::ranges::find(JUDGED, frame);
         if (judged == JUDGED.end()) continue;
-        pictures[loud ? 1 : 0].push_back(ReadBack(*card, denoiser.outputs[0]->read.Get()));
+        pictures[arm].push_back(ReadBack(*card, denoiser.outputs[0]->read.Get()));
         view_z[static_cast<size_t>(judged - JUDGED.begin())] = ReadBack<float, 1>(*card, denoiser.inputs[0]->read.Get());
       }
     }
@@ -736,6 +739,26 @@ void D8() {
       const Difference seen = Compare(pictures[1][at].data(), pictures[0][at].data(), LARGE[0], rect, view_z[at].data());
       Judge(Text("D8 %s, frame %u, %ux%u", scene::SIGNAL_NAMES[index], JUDGED[at], rect[0], rect[1]), seen.beyond == 0 && seen.not_finite == 0 && seen.mean > 0.01 && seen.largest < 100.0,
             Text("%zu pixels differ from black beside the rect, brightest %.2f, mean %.4f / %.4f", seen.beyond, seen.largest, seen.mean, seen.mean_other));
+      const Difference again = Compare(pictures[2][at].data(), pictures[0][at].data(), LARGE[0], rect, view_z[at].data());
+      const Difference beside_again = Compare(pictures[1][at].data(), pictures[2][at].data(), LARGE[0], rect, view_z[at].data());
+      std::printf("  other bits: loud / black %zu, black again / black %zu, loud / black again %zu; black twice: %zu pixels differ\n", seen.other_bits, again.other_bits, beside_again.other_bits, again.beyond);
+      // Where: the pixel, the three pictures, the sky pixels within 40.
+      int shown = 0;
+      for (uint32_t y = 0; y < rect[1] && shown < 12; ++y) {
+        for (uint32_t x = 0; x < rect[0] && shown < 12; ++x) {
+          const size_t pixel = (size_t{y} * LARGE[0]) + x;
+          std::array<float, 3> values = {};
+          for (size_t arm = 0; arm < values.size(); ++arm) values[arm] = DirectX::PackedVector::XMConvertHalfToFloat(pictures[arm][at][pixel * 4]);
+          const float bar = 0.05f * std::max(values[0], static_cast<float>(seen.mean_other));
+          if (view_z[at][pixel] >= twattila::NRD_DENOISING_RANGE || (std::abs(values[1] - values[0]) <= bar && std::abs(values[2] - values[0]) <= bar)) continue;
+          ++shown;
+          size_t sky = 0;
+          for (uint32_t near_y = (y > 40) ? (y - 40) : 0; near_y < std::min(y + 41, LARGE[1]); ++near_y) {
+            for (uint32_t near_x = (x > 40) ? (x - 40) : 0; near_x < std::min(x + 41, LARGE[0]); ++near_x) sky += (view_z[at][(size_t{near_y} * LARGE[0]) + near_x] >= twattila::NRD_DENOISING_RANGE) ? 1 : 0;
+          }
+          std::printf("  pixel %u, %u at %.1f m: black %.4f, loud %.4f, black again %.4f, %zu sky pixels near it\n", x, y, view_z[at][pixel], values[0], values[1], values[2], sky);
+        }
+      }
     }
     // Past the groups that reach over the rect's edge.
     size_t written = 0;
