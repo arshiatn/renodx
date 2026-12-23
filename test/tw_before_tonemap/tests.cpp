@@ -157,6 +157,7 @@ ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 
 struct CommandList : mock::CommandList {
+  void get_private_data(const uint8_t[16], uint64_t* data) const override { *data = 0; }  // no pipeline state
   void bind_viewports(uint32_t, uint32_t count, const reshade::api::viewport* viewports) override {
     native->RSSetViewports(count, reinterpret_cast<const D3D11_VIEWPORT*>(viewports));
   }
