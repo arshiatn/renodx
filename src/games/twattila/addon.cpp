@@ -2348,11 +2348,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   auto sss_settings = twattila::feature_settings::SssSettings(sss_sliders);
   sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;
   twattila::screen_space_shadows::Update(swapchain, sss_settings);
-  // The rays bring their own smoke.
+  // The rays bring their own smoke; at Smoke Shadow Quality's Shadow Map it comes from the map.
   auto smoke_map_settings = smoke_map_sliders;
-  if (rt_settings.sun_shadows) smoke_map_settings.strength = 0.f;
+  smoke_map_settings.strength = twattila::rt_scene::SmokeMapStrength(&rt_settings, smoke_map_settings.strength);
   twattila::smoke_map::Update(smoke_map_settings);
-  rt_settings.stream_particles = smoke_map_settings.strength > 0.f;
   // Ray Reconstruction is the only denoiser: the reflections' denoiser (and its history) off under it.
   twattila::feature_settings::UpdateSsr(&shader_injection, (twattila::dlaa_bridge::bridge.reconstructing || twattila::dlaa_bridge::bridge.nrd_reflections) ? 0.f : ssr_denoiser,
                                         twattila::feature_settings::Reconstructing(aa_sliders), ATTILA64);
@@ -5221,6 +5220,8 @@ bool AttachAddon() {
   twattila::light_bounce::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
   twattila::screen_space_shadows::SetSmokeOcclusion(&twattila::smoke_map::Occlusion);
+  twattila::rt_scene::SetFogSmoke(&twattila::smoke_map::MakeForFog);
+  twattila::rt_scene::SetSmokeDimmed(&twattila::smoke_map::Dimmed);
   // After the smoke's capture on the same draws (it sees the game's targets and camera).
   twattila::particle_layer::Install(twattila::rt_scene::PARTICLE_VERTEX_SHADER_HASHES, PARTICLE_LAYER_READERS);
   // After the particles' layer on the same draws: the upscaler takes the scene with them in it.
@@ -5322,6 +5323,8 @@ void DetachAddon() {
   twattila::rt_scene::Uninstall();
   twattila::screen_space_shadows::SetExtraOcclusion(nullptr);
   twattila::screen_space_shadows::SetSmokeOcclusion(nullptr);
+  twattila::rt_scene::SetFogSmoke(nullptr);
+  twattila::rt_scene::SetSmokeDimmed(nullptr);
   twattila::smoke_map::Uninstall();
   talesofarise::pixel_trace::Stop();
 

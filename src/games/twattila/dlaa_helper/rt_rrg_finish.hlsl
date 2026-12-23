@@ -7,7 +7,7 @@
 // does for NRD. Bindings: rt_rrg_constants.h. Of the outputs rgb or r alone: "A: Preserved" says nothing we could use
 // (ffx_denoiser.h). A result that is not finite becomes the noisy value of its pixel. No value written is above a half
 // float's largest.
-// RRG_TRACE: the sun's visibility x the smoke's share on its way (rt_rrg.hlsli SmokeShare), and the ambient; the sky 1.
+// RRG_TRACE: the sun's visibility and the ambient; the sky 1.
 // RRG_BOUNCE: the bounce's rgb, its w (the texel's distance from the camera, 0 the sky) kept. RRG_REFLECT: the light x the
 // share that met back to the light of what met, 0 where nothing met, its a (the share) kept; the specular occlusion, 1 at the
 // pixels that hold light instead and in the sky. RRG_TORCHES: both lights' rgb, their a kept.
@@ -20,7 +20,6 @@ Texture2D<float> denoised_ambient : register(t41);
 Texture2D<float> packed_sun : register(t42);
 Texture2D<float> packed_ambient : register(t43);
 Texture2D<float> packed_depth : register(t44);
-Texture2D<float2> sun_rays : register(t45);
 RWTexture2D<unorm float> visibility : register(u0);
 RWTexture2D<unorm float> ambient : register(u1);
 
@@ -62,7 +61,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   const float sun = Shown(denoised_sun[id.xy].xxx, (packed_sun[id.xy] >= RRG_FAR) ? 1.f : 0.f).x;
-  visibility[id.xy] = saturate(sun) * SmokeShare(sun_rays, int2(id.xy));
+  visibility[id.xy] = saturate(sun);
   // A checkerboard's pair shares its traced pixel's.
   const uint2 packed_at = uint2(((rrg.flags & RRG_CHECKERBOARD) != 0u) ? (id.x >> 1u) : id.x, id.y);
   ambient[id.xy] = saturate(Shown(denoised_ambient[id.xy].xxx, packed_ambient[packed_at].xxx).x);

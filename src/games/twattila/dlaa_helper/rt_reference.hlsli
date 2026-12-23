@@ -486,10 +486,9 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, uint ins
   if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return 0.f;
   if ((flags & SMOKE_MET) == 0u) return transmittance;
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) cards;
-  cards.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SMOKE, ray);
+  cards.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SUN_CARDS, ray);
   while (cards.Proceed()) {
     const uint record_index = cards.CandidateInstanceID() + cards.CandidateGeometryIndex();
-    if (((records[record_index].z >> 16) & RECORD_SMOKE) != 0u) continue;
     if (AlphaPasses(record_index, cards.CandidatePrimitiveIndex(), cards.CandidateTriangleBarycentrics())) cards.CommitNonOpaqueTriangleHit();
   }
   return (cards.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.f : transmittance;

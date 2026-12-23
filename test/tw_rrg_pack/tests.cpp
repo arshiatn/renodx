@@ -1080,42 +1080,53 @@ void TestSmall(Suite& suite) {
 }
 
 // A finish of `place`: what the game reads. `denoised` as AMD's two outputs, `held` as the shared textures before.
-std::array<std::vector<Float4>, 2> Finish(Suite& suite, size_t place, const Packed& packed, const RrgConstants& constants, const std::array<std::vector<Float4>, 2>& denoised, const std::array<std::vector<Float4>, 2>& held, const std::vector<Float4>& sun_rays) {
+std::array<std::vector<Float4>, 2> Finish(Suite& suite, size_t place, const Packed& packed, const RrgConstants& constants, const std::array<std::vector<Float4>, 2>& denoised, const std::array<std::vector<Float4>, 2>& held) {
   const auto plane = [&](const std::vector<Float4>& texels) { return suite.card.Make(packed.width, packed.height, DXGI_FORMAT_R32G32B32A32_FLOAT, texels.data()); };
-  const std::array<Texture, 5> textures = {plane(denoised[0]), plane(denoised[1]), plane(sun_rays), plane(held[0]), plane(held[1])};
+  const std::array<Texture, 4> textures = {plane(denoised[0]), plane(denoised[1]), plane(held[0]), plane(held[1])};
   suite.card.Run(suite.finish[place], Settings{}, constants,
-                 {{"t40", textures.data()}, {"t41", textures.data() + 1}, {"t42", packed.textures.data() + 5}, {"t43", packed.textures.data() + 6}, {"t44", packed.textures.data()}, {"t45", textures.data() + 2}, {"t46", packed.textures.data() + 2}, {"u0", textures.data() + 3}, {"u1", textures.data() + 4}},
+                 {{"t40", textures.data()}, {"t41", textures.data() + 1}, {"t42", packed.textures.data() + 5}, {"t43", packed.textures.data() + 6}, {"t44", packed.textures.data()}, {"t46", packed.textures.data() + 2}, {"u0", textures.data() + 2}, {"u1", textures.data() + 3}},
                  (packed.width + 7) / 8, (packed.height + 7) / 8);
-  return {suite.card.Read<Float4>(textures[3]), suite.card.Read<Float4>(textures[4])};
+  return {suite.card.Read<Float4>(textures[2]), suite.card.Read<Float4>(textures[3])};
 }
 
 void TestSmoke(Suite& suite) {
   constexpr uint32_t SIDE = 64;
   constexpr uint32_t FRAMES = 256;
+  // Four quarters: smoke alone, leaves alone, leaves in smoke, clear sun. The rays as the trace hands them over (rt_scene.hlsli
+  // SMOKE_BY_CHANCE): smoke lets 0.7 of them through whole and stops the others at its own distance.
+  constexpr float SMOKE_AT = 12.5f;
+  constexpr float SMOKE_BEFORE_LEAVES_AT = 5.f;
   Inputs inputs = Flat(SIDE, SIDE);
-  // Four quarters: smoke alone, leaves alone, leaves in smoke (one ray in three meets them), clear sun.
   const auto quarter = [&](size_t index) { return ((index % SIDE) / (SIDE / 2)) + (((index / SIDE) / (SIDE / 2)) * 2); };
-  for (size_t index = 0; index < inputs.Texels(); ++index) {
-    const std::array<Float4, 4> rays = {Float4{0.7f, 0.f}, Float4{0.7f, 12.5f}, (index % 3 == 0) ? Float4{0.49f, 12.5f} : Float4{0.7f, 0.f}, Float4{1.f, 0.f}};
-    inputs.first[index] = rays[quarter(index)];
-  }
   RrgConstants constants = FlatConstants(inputs, TRACE);
+  std::mt19937 random(11);
+  std::bernoulli_distribution through(0.7);
   std::vector<double> open(inputs.Texels(), 0.0);
   std::vector<std::vector<float>> coins;
-  size_t blocked_in_smoke = 0;
+  size_t stopped = 0;
+  size_t wrong_distance = 0;
   Packed packed;
   for (uint32_t frame = 0; frame < FRAMES; ++frame) {
+    for (size_t index = 0; index < inputs.Texels(); ++index) {
+      const bool passes = through(random);
+      const std::array<Float4, 4> rays = {passes ? Float4{1.f, 0.f} : Float4{0.f, SMOKE_AT}, Float4{0.7f, SMOKE_AT}, passes ? Float4{0.7f, SMOKE_AT} : Float4{0.f, SMOKE_BEFORE_LEAVES_AT}, Float4{1.f, 0.f}};
+      inputs.first[index] = rays[quarter(index)];
+    }
     constants.frame = 1000 + frame;
     packed = suite.Pack(suite.pack[TRACE], TRACE, inputs, constants);
     std::vector<float> lit(inputs.Texels());
     for (size_t index = 0; index < lit.size(); ++index) {
-      lit[index] = (FromHalf(packed.sun[index]) == 65504.f) ? 1.f : 0.f;
+      const float distance = FromHalf(packed.sun[index]);
+      lit[index] = (distance == 65504.f) ? 1.f : 0.f;
       open[index] += lit[index] / FRAMES;
-      blocked_in_smoke += (inputs.first[index][1] == 0.f && lit[index] == 0.f) ? 1 : 0;
+      if (inputs.first[index][0] == 0.f) {
+        ++stopped;
+        wrong_distance += (distance != inputs.first[index][1]) ? 1 : 0;
+      }
     }
     coins.push_back(std::move(lit));
   }
-  Row(blocked_in_smoke == 0, "smoke", "%zu rays through smoke alone were blocked", blocked_in_smoke);
+  Row(wrong_distance == 0 && stopped > 0, "smoke", "%zu of %zu rays smoke stopped do not carry its distance", wrong_distance, stopped);
   // Neighbours beside, below and a frame later in the leaves' quarter.
   std::array<double, 3> correlation = {};
   double variance = 0.0;
@@ -1137,32 +1148,15 @@ void TestSmoke(Suite& suite) {
   std::vector<Float4> denoised(inputs.Texels());
   for (size_t index = 0; index < denoised.size(); ++index) denoised[index] = {static_cast<float>(open[index])};
   const std::vector<Float4> none(inputs.Texels(), Float4{});
-  const auto shown = Finish(suite, TRACE, packed, constants, {denoised, none}, {none, none}, inputs.first);
-  const std::array<double, 4> wanted = {0.7, 0.7, 0.0, 1.0};
+  const auto shown = Finish(suite, TRACE, packed, constants, {denoised, none}, {none, none});
+  constexpr std::array<double, 4> WANTED = {0.7, 0.7, 0.49, 1.0};
+  constexpr std::array<const char*, 4> NAMES = {"smoke", "leaves", "leaves in smoke", "clear"};
   std::array<double, 4> sums = {};
-  std::array<double, 4> leaves_in_smoke = {};
-  std::array<size_t, 4> counts = {};
-  size_t leaf_count = 0;
-  for (size_t index = 0; index < denoised.size(); ++index) {
-    const size_t x = index % SIDE;
-    const size_t y = index / SIDE;
-    if (x % (SIDE / 2) < 2 || x % (SIDE / 2) > SIDE / 2 - 3 || y % (SIDE / 2) < 2 || y % (SIDE / 2) > SIDE / 2 - 3) continue;  // the quarters' seams
-    const size_t part = quarter(index);
-    if (part == 2) {
-      leaves_in_smoke[(index % 3 == 0) ? 0 : 1] += shown[0][index][0];
-      leaf_count += (index % 3 == 0) ? 1 : 0;
-    }
-    sums[part] += shown[0][index][0];
-    ++counts[part];
+  for (size_t index = 0; index < denoised.size(); ++index) sums[quarter(index)] += shown[0][index][0];
+  for (size_t part = 0; part < sums.size(); ++part) {
+    const double mean = sums[part] / static_cast<double>(denoised.size() / sums.size());
+    Row(std::abs(mean - WANTED[part]) <= 0.02, "smoke", "%s: the game reads %.4f of %.2f in the mean of %u frames", NAMES[part], mean, WANTED[part], FRAMES);
   }
-  for (const size_t part : {size_t{0}, size_t{1}, size_t{3}}) {
-    const std::array<const char*, 4> names = {"smoke 0.7", "leaves 0.7", "", "clear"};
-    const double mean = sums[part] / static_cast<double>(counts[part]);
-    Row(std::abs(mean - wanted[part]) <= 0.02, "smoke", "%s: the game reads %.4f in the mean of %u frames", names[part], mean, FRAMES);
-  }
-  const double leaves = leaves_in_smoke[0] / static_cast<double>(leaf_count);
-  const double smoke = leaves_in_smoke[1] / static_cast<double>(counts[2] - leaf_count);
-  Row(std::abs(leaves - 0.49) <= 0.02 && std::abs(smoke - 0.7) <= 0.02, "smoke", "leaves in smoke: %.4f of 0.49, the smoke beside them %.4f of 0.7", leaves, smoke);
 }
 
 void TestReflect(Suite& suite) {
@@ -1233,7 +1227,7 @@ void TestFinish(Suite& suite) {
     RrgConstants constants = ConstantsOf(view, inputs, place);
     if (turn != place) constants.flags |= RRG_VIEW_DOWN_Z;
     const Packed packed = suite.Pack(suite.pack[place], place, inputs, constants);
-    const auto shown = Finish(suite, place, packed, constants, denoised, held, inputs.first);
+    const auto shown = Finish(suite, place, packed, constants, denoised, held);
     size_t wrong = 0;
     size_t sky_wrong = 0;
     size_t alpha_wrong = 0;
@@ -1566,7 +1560,7 @@ void TestCheckerboard(Suite& suite) {
     const Packed packed = suite.Pack(suite.pack[TRACE], TRACE, inputs, constants);
     const std::vector<Float4> broken(count, Float4{NOT_A_NUMBER, 0.f, 0.f, 0.f});
     const std::vector<Float4> held(count, Float4{9.f, 9.f, 9.f, 9.f});
-    const auto shown = Finish(suite, TRACE, packed, constants, {broken, broken}, {held, held}, inputs.first);
+    const auto shown = Finish(suite, TRACE, packed, constants, {broken, broken}, {held, held});
     Picture picture = {.width = inputs.width, .height = inputs.height, .depth = std::vector<float>(count, 10.f), .normals = std::vector<Float4>(count, Float4{0.5f, 0.5f, 0.3f, 0.f})};
     picture.input = {held, std::vector<Float4>(count, Float4{77.f, 0.f, 0.f, 0.f})};  // the right half is nobody's
     picture.output = {held, held};
@@ -1653,11 +1647,9 @@ const std::vector<Mutant> MUTANTS = {
     {"bounce miss", "signals", "rt_rrg_pack.hlsl", {BOUNCE}, "rrg.first_range * (1.f - 1.f / 512.f)", "rrg.first_range"},
     {"far blocker", "signals", "rt_rrg_pack.hlsl", {TRACE}, "RRG_FARTHEST_HIT = 65472.f", "RRG_FARTHEST_HIT = 65504.f"},
     {"sun distance", "signals", "rt_rrg_pack.hlsl", {TRACE}, "packed_sun[id.xy] = open ? RRG_FAR : HitMetres(ray.y);", "packed_sun[id.xy] = open ? 0.f : HitMetres(ray.y);"},
-    {"smoke", "smoke", "rt_rrg_pack.hlsl", {TRACE}, "ray.x >= 1.f || SunRayOpen(ray)", "ray.x >= 1.f"},
-    {"smoke", "smoke", "rt_rrg_pack.hlsl", {TRACE}, " * SmokeShare(sun_rays, int2(id.xy)) < ray.x", " < ray.x"},
+    {"smoke", "smoke", "rt_rrg_pack.hlsl", {TRACE}, "open ? RRG_FAR : HitMetres(ray.y);", "RRG_FAR;"},
     {"smoke noise", "smoke", "rt_rrg_pack.hlsl", {TRACE}, "uint4(id.xy, rrg.frame, DIM_RRG_LEAF)", "uint4(id.xy, 0u, DIM_RRG_LEAF)"},
     {"smoke noise", "smoke", "rt_rrg_pack.hlsl", {TRACE}, "Random(uint4(id.xy, rrg.frame, DIM_RRG_LEAF))", "InterleavedGradientNoise(float2(id.xy) + 5.588238f * float(rrg.frame & 7u))"},
-    {"smoke", "smoke", "rt_rrg_finish.hlsl", {TRACE}, "saturate(sun) * SmokeShare(sun_rays, int2(id.xy))", "saturate(sun)"},
     {"reflect depth", "reflect", "rt_rrg_pack.hlsl", {REFLECT}, "packed_depth[id.xy] = ahead * clamp(", "packed_depth[id.xy] = (traced_light[id.xy].a < 0.f) ? RRG_FAR : clamp("},
     {"reflect type", "reflect", "rt_rrg_pack.hlsl", {REFLECT}, "light_left_out ? (float(RRG_MATERIAL_LIGHT_LEFT_OUT) / 3.f) : 0.f", "0.f"},
     {"reflect light", "reflect", "rt_rrg_pack.hlsl", {REFLECT}, "traced.a < RRG_FAR && !light_left_out", "traced.a < RRG_FAR"},
@@ -1731,7 +1723,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   for (const auto& [name, test] : GROUPS) {
-    if (groups != ",all," && groups.find(std::string(",") + name + ",") == std::string::npos) continue;
+    if (groups.find(",all,") == std::string::npos && groups.find(std::string(",") + name + ",") == std::string::npos) continue;
     const ULONGLONG start = GetTickCount64();
     test(suite);
     std::printf("group %s: %.1f s\n", name, static_cast<double>(GetTickCount64() - start) / 1000.0);

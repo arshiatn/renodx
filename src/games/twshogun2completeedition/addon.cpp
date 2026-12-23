@@ -665,6 +665,7 @@ const Values RAYS_OFF = {
 const Values RAYS_OWN_KEYS = {
     {"RayTracedLightBounce", 1.f},      {"PathTracing", 1.f},          {"LightBounceStrength", 1.f},     {"RayTracedAmbientOcclusion", 1.f},
     {"RayTracedLocalLights", 1.f},      {"RayTracedUnitsOutOfView", 1.f}, {"RayTracedLeafMicromaps", 1.f},
+    {"RayTracedSmokeQuality", 3.f},  // no shadow map of the smoke here: rays at every step
 };
 const Values RAYS_RESET = {
     {"RayTracedShadowSoftness", twattila::graphics_page::SUN_SOFTNESS_DEFAULT},
@@ -2264,10 +2265,10 @@ void BuildRuntimeData() {
       ray_choice("RayTracedSmokeShadows", &rt_sliders.smoke_shadows, 0.f, "Ray-traced smoke shadows (Experimental)", off_on,
                  "Smoke and dust dim the ray-traced sunlight they drift through (restart the game).", sun),
       ray_choice("RayTracedSmokeQuality", &rt_sliders.smoke_quality, 1.f, "Smoke shadow quality", {"Low", "Medium", "High", "Ultra", "Extreme", "Maximum"},
-                 "Higher: fewer holes and less flicker in thick smoke, slower there.", sun),
+                 "Higher: more of the smoke casts a shadow, slower in thick smoke.", sun),
       ray_choice("RayTracedSmokeFastBuild", &rt_sliders.smoke_fast_build, 0.f, "Faster smoke shadow build (Experimental)", off_on,
-                 "Smoke shadows' particles are made ready for the rays faster each frame (about 0.6 ms in thick smoke). In thick smoke a "
-                 "sun ray may count other particles: slightly different smoke shadows.",
+                 "Smoke shadows' particles are made ready for the rays faster each frame (about 0.6 ms in thick smoke). "
+                 "The shadows stay the same.",
                  sun),
       ray_amount("RayTracedGrassShadowRange", &rt_sliders.grass_shadow_range, 0.f, "Grass shadow range (Experimental)", 0.f, 200.f, "%.0f m",
                  "Past this distance grass casts no ray-traced shadows (on itself or the ground): faster over fields. 0 m: everywhere.", sun),

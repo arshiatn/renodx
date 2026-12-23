@@ -5,7 +5,9 @@
 
 // Smoke shadows without rays (smoke_map.hpp), first of a frame's passes: the nested maps' views from this frame's sun and
 // camera (their constants are on the GPU only). Each map is the sphere round its piece of the view, on whole texels
-// [NVIDIA: Donut CascadedShadowMap.cpp:189-216, PlanarShadowMap.cpp:121-131].
+// [NVIDIA: Donut CascadedShadowMap.cpp:189-216, PlanarShadowMap.cpp:121-131]. Every piece begins at the camera [Microsoft,
+// "Cascaded Shadow Maps": fit to scene], not where the one before ends: at a narrow angle (a zoomed camera) neither map was
+// whole there, a part-lit seam across the smoke's shadows. From about 52 degrees up the spheres are the same.
 #include "./smoke_map.hlsli"
 
 cbuffer camera_VS_PS : register(b0)
@@ -61,15 +63,12 @@ void main()
     SmokeView next = (SmokeView)0;
     if (toward_sun.y > 0.f) {
       const float far = SMOKE_MAP_REACH * exp2(-2.f * float(SMOKE_MAPS - 1u - map));
-      const float near = (map == 0u) ? 0.f : far * 0.25f;
-      const float range = far - near;
-      const float near_half = half_diagonal * near;
       const float far_half = half_diagonal * far;
-      const float middle = clamp((range * range + far_half * far_half - near_half * near_half) / (2.f * range), 0.f, range);
-      const float radius = sqrt(far_half * far_half + (range - middle) * (range - middle));
+      const float middle = min((far * far + far_half * far_half) / (2.f * far), far);
+      const float radius = sqrt(far_half * far_half + (far - middle) * (far - middle));
       // Rounded up by at most 1/64, the start on whole slices: the shadows hold still while the camera moves and jitters.
       const float step = exp2(floor(log2(radius)) - 6.f);
-      const float3 centre = camera_position + forward * (near + middle);
+      const float3 centre = camera_position + forward * middle;
       next.right = normalize(cross((abs(toward_sun.y) < 0.9900357f) ? float3(0.f, 1.f, 0.f) : float3(1.f, 0.f, 0.f), toward_sun));
       next.up = cross(toward_sun, next.right);
       next.toward_sun = toward_sun;

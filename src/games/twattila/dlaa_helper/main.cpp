@@ -2293,6 +2293,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 36) keep({shared->dlss_exposure_texture, shared->fg_motion});
       if (version >= 37) keep({shared->rt_environment});
       if (version >= 67) keep({shared->rt_sun_share, shared->rt_sun_share_tint});
+      if (version >= 68) keep({shared->rt_smoke_map, shared->rt_smoke_views});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);

@@ -211,6 +211,7 @@ struct PrepareOptions {
   // `bridge.rt_di_light`. RENODX_TW_DI_NO_SURFACE=1 (test switch) leaves the light surface out (handle 0: the helper runs
   // no DI, rt_di_ok reads 0).
   bool torch_di = false;
+  bool fog_smoke = false;  // `bridge.rt_smoke_map` and `bridge.rt_smoke_views` (Fog Shadows with Smoke Shadows), with ray tracing
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -350,6 +351,9 @@ struct Bridge {
   uint32_t rt_light_tile_row = 0;  // v31: its tiles' first row (LightTileRows below the pixels); 0: none
   Texture rt_fog;         // v11: the fog shadows (a quarter of the size each way)
   Texture rt_fog_lights;  // v18: the local lights' light in the fog (as rt_fog)
+  // v68, PrepareOptions::fog_smoke's: the smoke's maps for the fog (no views here: smoke_map.hpp makes its own) and their places.
+  Texture rt_smoke_map;
+  Texture rt_smoke_views;
   Texture rt_tint;        // v19: Coloured Shadows' filter (as rt_visibility)
   // The reflections' (v8, made when they are on): the reflected light and the specular occlusion out; Ray
   // Reconstruction's specular hit distance (v17), written by this frame's reflections, ray-traced or the screen-space
@@ -991,6 +995,8 @@ struct SharedSet {
   uint32_t rt_light_tile_row = 0;
   uint64_t rt_fog = 0;
   uint64_t rt_fog_lights = 0;
+  uint64_t rt_smoke_map = 0;
+  uint64_t rt_smoke_views = 0;
   uint64_t rt_tint = 0;
   uint64_t rt_reflection = 0;
   uint64_t rt_specular = 0;
@@ -1052,6 +1058,8 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_light_tile_row = set.rt_light_tile_row;
   shared.rt_fog = set.rt_fog;
   shared.rt_fog_lights = set.rt_fog_lights;
+  shared.rt_smoke_map = set.rt_smoke_map;
+  shared.rt_smoke_views = set.rt_smoke_views;
   shared.rt_tint = set.rt_tint;
   shared.rt_reflection = set.rt_reflection;
   shared.rt_specular = set.rt_specular;
@@ -1192,6 +1200,8 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_light_tile_row = 0;
   bridge.rt_fog = {};
   bridge.rt_fog_lights = {};
+  bridge.rt_smoke_map = {};
+  bridge.rt_smoke_views = {};
   bridge.rt_tint = {};
   bridge.rt_reflection = {};
   bridge.rt_specular = {};
@@ -1303,6 +1313,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   options.environment = options.environment && reflections;
   options.torch_di = (options.torch_di || RecorderAsked()) && ray_tracing;
+  options.fog_smoke = options.fog_smoke && ray_tracing;
   // The motion's share: R32G32_FLOAT motion goes as R32G32B32A32_FLOAT (xy written) where D3D11 does not share R32G32_FLOAT
   // by NT handle (FORMAT_SUPPORT2_SHAREABLE 0 on an RTX 5090 12-21, its CreateTexture2D E_INVALIDARG), the helper copying xy
   // into an R32G32_FLOAT of its own for the upscalers (dlaa_helper/motion_xy.hpp) [OURS: D3D11 cannot share RG32F]; neither
@@ -1381,6 +1392,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_light_tile_row = 0;
     bridge.rt_fog = {};
     bridge.rt_fog_lights = {};
+    bridge.rt_smoke_map = {};
+    bridge.rt_smoke_views = {};
     bridge.rt_tint = {};
     bridge.rt_reflection = {};
     bridge.rt_specular = {};
@@ -1593,6 +1606,33 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                                                                         bridge.fg_hudless_rtv.GetAddressOf()))))
                     && SUCCEEDED(device->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(bridge.fence.GetAddressOf())))
                     && SUCCEEDED(bridge.fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &fence_handle));
+  // The smoke's maps for the helper's fog and, first, their places; without either the fog has no smoke over it, so a failure
+  // costs no set. Two 16-bit slices a texel; smoke_map_carry writes both at once as R32_UINT, so typeless [Microsoft: Unpacking
+  // and Packing DXGI_FORMAT for In-Place Image Editing].
+  if (made && options.fog_smoke) {
+    const D3D11_TEXTURE2D_DESC desc = {
+        .Width = RT_SMOKE_MAP_SIZE,
+        .Height = RT_SMOKE_MAP_SIZE,
+        .MipLevels = 1,
+        .ArraySize = RT_SMOKE_MAP_LAYERS,
+        .Format = DXGI_FORMAT_R16G16_TYPELESS,
+        .SampleDesc = {.Count = 1},
+        .Usage = D3D11_USAGE_DEFAULT,
+        .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET,
+        .MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED,
+    };
+    ComPtr<IDXGIResource1> resource;
+    HANDLE handle = nullptr;
+    if (make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_smoke_views, &shared.rt_smoke_views, RT_SMOKE_VIEW_TEXELS, 1, &sun_zeros)
+        && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, bridge.rt_smoke_map.texture.GetAddressOf())) && SUCCEEDED(bridge.rt_smoke_map.texture.As(&resource))
+        && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &handle))) {
+      shared.rt_smoke_map = transfer(handle);
+    }
+    if (shared.rt_smoke_map == 0) {
+      bridge.rt_smoke_map = {};
+      renodx::utils::log::w("[Total War] Fog Shadows: the smoke's maps could not be shared: no shade of the smoke in the fog.");
+    }
+  }
   // A helper that ended meanwhile (a start that failed: nothing can be duplicated into it) is said as that, with its own
   // status and log, and what it was given went with it: nothing to close there. Otherwise its last set goes there too (it
   // would keep the set's textures for the session), and textures that could not be made are tried again at another size or

@@ -39,7 +39,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     [loop]
     for (int x = -SEARCH_RADIUS; x <= SEARCH_RADIUS; x += 2) {
       const float2 ray = sun_rays[clamp(pixel + int2(x, y), 0, last)];
-      if (ray.x < 0.5f) {
+      // A share without a distance came through smoke alone: no blocker (rt_sun_pixel.hlsli).
+      if (ray.x < 0.5f && ray.y > 0.f) {
         blocker_distance += ray.y;
         blockers += 1.f;
       }

@@ -122,8 +122,8 @@ static const float NRD_RAY_REACH = 1e5f;
 static const uint SMOKE_MET = 262144u;  // Smoke Shadows' particles are in the scene (the helper: their instance built)
 // Banners Without Self-Shadows (v29, dlaa_bridge.h RT_SHEETS_UNSELFED): cloth and sails don't shade themselves (rt_trace.cs_6_5.hlsl).
 static const uint SHEETS_UNSELFED = 67108864u;
-// Smoke Shadow Quality (dlaa_bridge.h RT_SMOKE_QUALITY_SHIFT, two bits): the particles a sun ray counts.
-static const uint SMOKE_QUALITY_SHIFT = 19u;
+// Bits 19 and 20 both (dlaa_bridge.h RT_SMOKE_QUALITY_SHIFT, value 3): the fog's smoke by rays (rt_fog.cs_6_5.hlsl).
+static const uint FOG_SMOKE_RAYS = 1572864u;
 static const uint RECORD_MASKED = 1u;  // flags: alpha-tested (leaves)
 static const uint RECORD_THIN = 2u;    // cloth and sails
 static const uint RECORD_THIN_TWICE = 16384u;  // with RECORD_THIN: each side by triangles of its own (its back faces culled)
@@ -370,11 +370,30 @@ static const uint MAX_CANDIDATES = 64u;
 // The far cap of REACHING_LOOP's callers (G1-C dv1: 256 from G1's window crossings, a 4x bound a call).
 static const uint FAR_CANDIDATES = 256u;
 
-// The share of the sun's light left at which smoke counts as dark: its ray goes no further (each particle a candidate).
-// Not this cap's cost: the 80 ms a frame at 4K through 1000 particles once cited here was the 10-29 harness with every
-// ray kind meeting the smoke (the instance mask alone took it from 81.5 to 7.9 ms; i7s_, HANDOFF "OLD MG NUMBERS").
-static const float SMOKE_DARK = 0.05f;
-// A candidate dimming less counts against no ray's particles (corners outside the disk, rims, chords behind its start).
+// The share of the light left at which smoke counts as dark: its ray goes no further [NV: RTX Remix a437ee8 rtx_options.h:719
+// resolveOpaquenessThreshold, 254 / 255; visibility.slangh:415-436].
+static const float SMOKE_OPAQUE = 1.f / 255.f;
+// What such a ray hands a denoiser that reads distances: shown as 0, but not 0, which without a distance is a side turned away
+// from the light (SIGMA_Common.hlsli IsBackfaced). [OURS OP-087: a mark.]
+static const float SMOKE_DARK_SHARE = 1.f / 1024.f;
+// AMD FSR Ray Regeneration's rays: its sun signal is one distance a pixel, with no place for a share (guide 2.5.8). So where the
+// denoiser reads distances a puff stops the ray with the odds of its density, the nearest that does counts: the same mean, one bit
+// a ray [NVIDIA: Falcor 2 897e642 render/intersector.slang:74-87, :220-245]. [OURS OP-264: that such a hit is AMD's distance; its own
+// sample knows no see-through surface.] Only where the rays carry the smoke: at Shadow Map (smoke_map.hpp) AMD's sun knows solid
+// things alone, and the map's share is multiplied in after its denoiser.
+#if defined(WHITE_NOISE_SITES)
+#define SMOKE_BY_CHANCE true
+#else
+#define SMOKE_BY_CHANCE false
+#endif
+// A puff's disc is clear past this share of its radius (SmokeTransmittance's fall-off).
+static const float SMOKE_CORE = 0.75f;
+// What a puff's rim may take without being asked (SmokeReach). Not SMOKE_OPAQUE's 1 / 255: the rims of 30 to 60 thin puffs on a ray
+// added up to 0.02 of the light there, to 0.005 at the most here [OURS OP-272: the number; its form is the paper's].
+static const float SMOKE_UNSEEN = 1.f / 1024.f;
+// The light under which a sun ray through smoke goes on by chance alone, where the picture's noise is taken out (Ray
+// Reconstruction): a twentieth [Pharr, Jakob, Humphreys: pbrt-v4 VolPathIntegrator::SampleLd, "Possibly terminate transmittance
+// computation using Russian roulette", Tr < 0.05].
 static const float SMOKE_FAINT = 0.05f;
 
 // The TLAS's instance masks (rt_d3d12.hpp: solids 1, the smoke's own instance 2, the leaves' meshes 4): the rays toward
@@ -383,6 +402,8 @@ static const float SMOKE_FAINT = 0.05f;
 static const uint ALL_INSTANCES = 0xFFu;
 static const uint NO_LEAVES = 0xFBu;
 static const uint SMOKE = 0x02u;
+// In the smoke's own TLAS beside it: the sprite soldiers and far trees only the sun meets (dlaa_bridge.h RT_SUN_ONLY).
+static const uint SUN_CARDS = 0x01u;
 static const uint LEAVES = 0x04u;
 // Grass's instances (0x08 placed and shown, 0x10 the swaying grass's cluster BLAS, 0x20 the still copies of what sways there)
 // met only by the sun's rays (GRASS) and the ambient's short ones (GRASS_STILL: contact shade needs no sway, and these
@@ -404,15 +425,37 @@ static const float GRASS_AMBIENT_RANGE = LAB_GRASS_AMBIENT_RANGE;
 static const float GRASS_AMBIENT_RANGE = 0.5f;
 #endif
 
-// The share of the sun's light the smoke along a ray lets through, in the smoke's own TLAS: of the first `particles` that
-// dim it at most, twice as many met at most. The sun's and the fog's rays meet the smoke apart from the rest: each particle
-// is a candidate. ATN's 2026-11-01 Constantinople profile (the sun's rays 14 -> 138 ms, the fog's 6 -> 143 ms,
-// 120K-235K particles of arrows' smoke a frame; its late traces left grass shadows flickering) was the smoke as
-// candidates of the main sun and fog rays, fixed by its own ray in helper63 (321434abd); of those frames only the
-// 194 ms was the old Mega Geometry smoke's own cluster layout (i7s_; that path stays in rt_d3d12.hpp, ATN: keep).
-// Counting those that barely dim left holes and flicker in thick smoke (which a ray met first changes from frame to
-// frame; ATN 2026-11-02).
-float SmokeTransmittance(float3 origin, float3 direction, float range, uint particles) {
+float Random(uint4 lanes);  // below, with its hash
+
+// How far a puff's disc reaches, a share of its radius: to where what it takes falls under SMOKE_UNSEEN, less far for a thin puff.
+// rt_scene_data makes its square only as large, so that few rays ask what lets all light through [NVIDIA: 3D Gaussian Ray Tracing,
+// SIGGRAPH Asia 2024, 4.1 "adaptive clamping"]. The smoothstep of the disc turned round. `opacity`: as the puff's words hold it.
+float SmokeReach(float opacity) {
+  return SMOKE_CORE * (0.5f - sin(asin(2.f * saturate(SMOKE_UNSEEN / max(0.7f * opacity, 1.0000004e-6f)) - 1.f) / 3.f));
+}
+
+// The share of the light the smoke along a ray lets through (the sun's; the fog reads a map, rt_smoke_map.hlsli, but at Rays: Maximum),
+// in the smoke's own TLAS:
+// each particle lets its share through, all of them, so the light follows neither a count nor the order the BLAS, rebuilt
+// each frame, hands them in (R-854) [NV: RTXDI fdbd9b3 FullSample RAB_VisibilityTest.hlsli:82-139 GetFinalVisibility +
+// RAB_RTShaders.hlsli:33-38, throughput *= 1 - opacity, never a commit; for smoke itself Falcor 759aad0
+// GridVolumeSampler.h:51, its default]. Needs
+// one candidate a particle: NO_DUPLICATE_ANYHIT_INVOCATION (rt_d3d12.hpp, a masked capture's geometry).
+// The smoke stays apart from the scene: as candidates of the main sun and fog rays it cost 138 and 143 ms (ATN's 2026-11-01
+// Constantinople profile, 120K-235K particles; its own ray since helper63).
+// `nearest`: the ray's denoiser reads the blocker's distance, so `stopped_at` is the nearest card's [NV: NRD README.md:526];
+// 0: nothing solid met. Smoke alone never is a blocker, dark smoke neither: the last particle's distance would follow the
+// BLAS's order [NV: RTXDI's sample above, never a commit]. By chance (SMOKE_BY_CHANCE) a puff that stops the ray is one, at its
+// square, a radius toward the light of its centre. `ray_key`: the pixel, the frame, DIM_SMOKE + the ray.
+// `faint`, `chance`: Russian roulette. A ray with less than `faint` of its light left goes on with the odds left / faint and then
+// counts as `faint`: right on average, noise of at most `faint`. 1: stochastic transparency [NVIDIA: Enderton et al., I3D 2010;
+// Falcor 2 897e642 render/intersector.slang:75-86, :227-238; vk_gltf_renderer ec55fd4 gltf_pathtrace.slang:1593-1595]. `chance` is
+// one random number a ray: it ends at the puff that takes the light below faint x chance, which has the same odds as a number a
+// puff (what the puff takes of what was left), and at the same light whatever the order of the puffs [OURS OP-271: pbrt draws a
+// number a step along the ray; DXR hands the puffs over in no order]. 0: no roulette.
+float SmokeTransmittance(float3 origin, float3 direction, float range, bool nearest, uint3 ray_key, out float stopped_at,
+                         float faint = 0.f, float chance = 0.f) {
+  stopped_at = 0.f;
   if ((flags & SMOKE_MET) == 0u) return 1.f;
   RayDesc ray;
   ray.Origin = origin;
@@ -420,40 +463,76 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, uint part
   ray.TMin = 0.f;
   ray.TMax = range;
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SMOKE, ray);
+  query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SMOKE | SUN_CARDS, ray);
   float transmittance = 1.f;
-  uint dimming = 0u;
-  uint met = 0u;
-  // The sun-only cards apart from the particles' count: a far tree's card is mostly clear, and a low sun's ray through a wood
-  // met more of them than the count allows before the one whose test passed (the fog's rays after 4), so it came out lit; which
-  // ones came first followed the BLAS, rebuilt each frame: far trees' shadows changing shape all the time (ATN, v40). Past
-  // MAX_CANDIDATES of them it counts as blocked, as Occluded does: the same whatever their order (D-3 keeps it here).
+  const float dark = max(SMOKE_OPAQUE, faint * chance);
+  // The sun-only cards: a far tree's card is mostly clear. Past MAX_CANDIDATES of them it counts as blocked, as Occluded does:
+  // the same whatever their order (D-3 keeps it here).
   uint cards = 0u;
   while (query.Proceed()) {
     const uint4 record = records[query.CandidateInstanceID() + query.CandidateGeometryIndex()];
     if (((record.z >> 16) & RECORD_SMOKE) != 0u) {
       // rt_smoke: corners +-(1 + opacity, radius), the quad one radius toward the sun of the centre: a soft sphere, only
-      // the share of its chord ahead of the ray's start dims (no straight edge where it meets the ground).
-      const uint first = record.x + query.CandidatePrimitiveIndex() * 3u;
+      // the share of its chord ahead of the ray's start dims (no straight edge where it meets the ground). The place on the
+      // quad from its two triangles' corners there (CORNERS): one read a puff.
+      const uint primitive = query.CandidatePrimitiveIndex();
       const float2 hit = query.CandidateTriangleBarycentrics();
-      const float2 corner = UnpackUv(uv_pool[first]);
-      const float2 scale = abs(corner);
-      const float across = length((corner * (1.f - hit.x - hit.y) + UnpackUv(uv_pool[first + 1u]) * hit.x + UnpackUv(uv_pool[first + 2u]) * hit.y) / scale);
-      if (across < 1.f) {
+      const float2 scale = abs(UnpackUv(uv_pool[record.x + primitive * 3u]));
+      const float2 at = ((primitive & 1u) == 0u) ? float2(hit.x + hit.y, hit.y) : float2(hit.x, hit.x + hit.y);
+      const float across = SmokeReach(scale.x - 1.f) * length(2.f * at - 1.f);
+      if (across < SMOKE_CORE) {
         const float half_chord = scale.y * sqrt(1.f - across * across);
-        const float density = (scale.x - 1.f) * (1.f - smoothstep(0.25f, 1.f, across))
+        // The disc of smoke_map_splat.ps_5_0.hlsl: the mean opacity and fall-off of the game's smoke and dust pictures
+        // [OURS OP-228, kept: until the picture itself is read (R-2553)].
+        const float density = (scale.x - 1.f) * 0.7f * (1.f - smoothstep(0.f, SMOKE_CORE, across))
                               * saturate((query.CandidateTriangleRayT() - scale.y + half_chord) / (2.f * half_chord));
-        transmittance *= 1.f - density;
-        if (density > SMOKE_FAINT) ++dimming;
+        if (SMOKE_BY_CHANCE && nearest) {
+          // A number a puff: with one for the whole ray, puffs one behind the other let too much through (Falcor 2's note at :82).
+          if (Random(uint4(ray_key, record.x + (primitive >> 1u))) < density) query.CommitNonOpaqueTriangleHit();
+        } else {
+          transmittance *= 1.f - density;
+#if defined(CONTROL_SMOKE_TWICE)  // tests only: a particle met twice
+          transmittance *= 1.f - density;
+#endif
+          if (transmittance <= dark) query.Abort();
+        }
       }
-      if (dimming >= particles || ++met >= particles * 2u || transmittance < SMOKE_DARK) query.Abort();
     } else if (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {
       // A sprite soldier or far tree with it (RT_SUN_ONLY) blocks where its alpha test passes.
       query.CommitNonOpaqueTriangleHit();
-      query.Abort();
+      if (!nearest || cards > MAX_CANDIDATES) query.Abort();
     }
   }
-  return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.f : transmittance;
+  if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    stopped_at = query.CommittedRayT();
+    return 0.f;
+  }
+  if (transmittance > dark) return max(transmittance, faint);
+  return nearest ? SMOKE_DARK_SHARE : 0.f;
+}
+
+// The light alone.
+float SmokeTransmittance(float3 origin, float3 direction, float range, float faint = 0.f, float chance = 0.f) {
+  float stopped_at;
+  return SmokeTransmittance(origin, direction, range, false, 0u, stopped_at, faint, chance);
+}
+
+// Whether a sprite soldier or far tree only the sun meets (RT_SUN_ONLY) stands toward it: SmokeTransmittance without the
+// smoke, for the fog, which reads the smoke from a map (rt_smoke_map.hlsli).
+bool SunCardsBlock(float3 origin, float3 direction, float range) {
+  if ((flags & SMOKE_MET) == 0u) return false;
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = direction;
+  ray.TMin = 0.f;
+  ray.TMax = range;
+  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
+  query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SUN_CARDS, ray);
+  uint cards = 0u;
+  while (query.Proceed()) {
+    if (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
+  }
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
 // Whether anything among `instances` lies along `direction` from `origin` within `range` (alpha-tested: leaves, grass
@@ -1227,6 +1306,7 @@ static const uint DIM_GI_SPATIAL = 47u << 12;   // rt_gi_spatial
 // The Light Bounce's roulette (rt_path.hlsli RouletteEnds): a path vertex's (path x 32 + RTXPT's vertex number).
 static const uint DIM_AO_LEAF = 49u << 12;  // rt_trace (NRD_AO_HIT_DISTANCE): whether a leaf's draw goes through it (ray)
 static const uint DIM_PATH_ROULETTE = 48u << 12;
+static const uint DIM_SMOKE = 57u << 12;  // SmokeTransmittance by chance (in the frame's lane's place + the ray; the last lane the puff's)
 // Torch Light in Path-Traced GI's ReGIR picks (rt_path.hlsli TorchLight): its caller's seed with the kind moved up by this,
 // so each caller's kind k takes kind k + 64 of its own (every kind above stays below 64).
 static const uint TORCH_KIND_SHIFT = 64u << 12;

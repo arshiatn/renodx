@@ -279,9 +279,15 @@
           result = float2(0.f, blocker);
         }
       }
-      // The smoke apart where the sun still comes through: Smoke Shadow Quality's particles that dim it (8, 16, 32 or
-      // 64: 8u << its 2 bits).
-      if (asks && result.x > 0.f) result.x *= SmokeTransmittance(start, toward, 1.0e4f, 8u << ((flags >> SMOKE_QUALITY_SHIFT) & 3u));
+      // The smoke apart where the sun still comes through; a far tree's or sprite soldier's card there is a blocker with its
+      // distance.
+      if (asks && result.x > 0.f) {
+        float stopped_at;
+        result.x *= SmokeTransmittance(start, toward, 1.0e4f, filtered, uint3(id.x | (id.y << 16u), frame, DIM_SMOKE + ray), stopped_at,
+                                       ((flags & RECONSTRUCTED) != 0u) ? SMOKE_FAINT : 0.f,
+                                       Random(uint4(id.xy, frame, DIM_SUN_DISK + 3072u + ray)));
+        if (stopped_at > 0.f) result.y = (result.y > 0.f) ? min(result.y, stopped_at) : stopped_at;
+      }
       sum += result;
       tint_sum += result.x * sun_tint;
     }
