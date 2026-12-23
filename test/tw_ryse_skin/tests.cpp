@@ -217,18 +217,23 @@ class Includes final : public ID3DInclude {
   std::vector<std::pair<std::unique_ptr<std::vector<char>>, std::filesystem::path>> opened_;
 };
 
-ComPtr<ID3D11PixelShader> CompileOurs(const std::filesystem::path& path, const Mutation& mutation, int* made) {
+ComPtr<ID3DBlob> CompileText(const std::filesystem::path& path, const Mutation& mutation, int* made, const char* target) {
   const std::vector<char> text = ReadShader(path, mutation, made);
   Includes includes(path.parent_path(), mutation, made);
   constexpr std::array<D3D_SHADER_MACRO, 3> MACROS = {{{"__SHADER_TARGET_MAJOR", "5"}, {"__SHADER_TARGET_MINOR", "0"}, {}}};
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
-  const HRESULT result = D3DCompile(text.data(), text.size(), path.string().c_str(), MACROS.data(), &includes, "main", "ps_5_0",
+  const HRESULT result = D3DCompile(text.data(), text.size(), path.string().c_str(), MACROS.data(), &includes, "main", target,
                                     D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
   if (FAILED(result)) {
     std::printf("%s\n", (errors != nullptr) ? static_cast<const char*>(errors->GetBufferPointer()) : "no compiler text");
     std::exit(2);
   }
+  return code;
+}
+
+ComPtr<ID3D11PixelShader> CompileOurs(const std::filesystem::path& path, const Mutation& mutation, int* made) {
+  const ComPtr<ID3DBlob> code = CompileText(path, mutation, made, "ps_5_0");
   ComPtr<ID3D11PixelShader> shader;
   Need(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "pixel shader");
   return shader;
@@ -1320,8 +1325,18 @@ int main(int argc, char** argv) {
 
   // Planted faults.
   {
-    const float no_check = NotSkinEdge(compile({"SkinKind(_tex2.Load(int3(taken.pixel, 0)).w) == surface.kind", "true"}), FIXED_POINTS);
-    Judge(no_check < 0.99f, std::format("fault, no skin check: least at the edge {:.4f}", no_check));
+    // The random points' own check; the fixed set's is the levels' share (the next one).
+    const float no_check = RandomEdge(compile({"SkinKind(_tex2.Load(int3(taken.pixel, 0)).w) == surface.kind", "true"}), RANDOM_POINTS, 0.f, 0.f, false);
+    Judge(no_check < 0.99f, std::format("fault, no skin check, random: {:.4f} at the edge", no_check));
+    auto& first_level = rysesonofrome::skin_light::internal::objects.first_level;
+    const ComPtr<ID3D11ComputeShader> own_level = first_level;
+    int planted = 0;
+    const ComPtr<ID3DBlob> levels = CompileText(shaders.parent_path() / "skin_light_levels.cs_5_0.hlsl", {"SkinKind(_tex2.Load(pixel).w) == id.z", "true"}, &planted, "cs_5_0");
+    if (planted == 0) return 2;
+    Need(device->CreateComputeShader(levels->GetBufferPointer(), levels->GetBufferSize(), nullptr, first_level.ReleaseAndGetAddressOf()), "levels shader");
+    const float no_mark = NotSkinEdge(ours, FIXED_POINTS);
+    first_level = own_level;
+    Judge(no_mark < 0.99f, std::format("fault, the levels without the skin's mark: least at the edge {:.4f}", no_mark));
     const float pixels = ScreenSizeError(
         compile({"float2 uv = (disc_point.xy / disc_point.z - ViewSpaceParams.zw) / ViewSpaceParams.xy;",
                  "float2 uv = (float2(surface.pixel) + 0.5f + (disc_point.xy - surface.position.xy) * 4000.f) / surface.size;"}),

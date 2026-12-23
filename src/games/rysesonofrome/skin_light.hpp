@@ -28,6 +28,10 @@ constexpr UINT MARK_SLOT = 2;
 constexpr UINT LIGHT_SLOT = 4;
 constexpr UINT LEVELS_SLOT = 5;
 constexpr UINT KINDS = 3;
+// The first level's size is a multiple of 2^(LEVEL_COUNT - 1): each texel of a level is then the mean of four of the level
+// before. At an odd size GenerateMips leaves a row out or counts it twice, and a bright pixel's light with it.
+constexpr UINT LEVEL_COUNT = 9;
+constexpr UINT SIZE_STEP = 1u << (LEVEL_COUNT - 1);
 
 struct Objects {
   ComPtr<ID3D11Device> device;
@@ -83,9 +87,9 @@ inline void Bind(ID3D11DeviceContext* context) {
                      || failed(device->CreateSamplerState(&sampler_desc, objects.sampler.GetAddressOf()), "sampler");
   }
   if (objects.failed) return;
-  // Half the light's size, an odd one's last pixels kept.
-  const UINT width = (light_desc.Width + 1) / 2;
-  const UINT height = (light_desc.Height + 1) / 2;
+  // Half the light's size, then no skin up to the next multiple of SIZE_STEP.
+  const UINT width = (((light_desc.Width + 1) / 2) + internal::SIZE_STEP - 1) & ~(internal::SIZE_STEP - 1);
+  const UINT height = (((light_desc.Height + 1) / 2) + internal::SIZE_STEP - 1) & ~(internal::SIZE_STEP - 1);
   if (objects.width != light_desc.Width || objects.height != light_desc.Height) {
     objects.width = light_desc.Width;
     objects.height = light_desc.Height;
@@ -94,7 +98,7 @@ inline void Bind(ID3D11DeviceContext* context) {
     const D3D11_TEXTURE2D_DESC levels_desc = {
         .Width = width,
         .Height = height,
-        .MipLevels = 0,
+        .MipLevels = internal::LEVEL_COUNT,
         .ArraySize = internal::KINDS,
         .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
         .SampleDesc = {.Count = 1},

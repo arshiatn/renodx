@@ -220,6 +220,9 @@ constexpr float CARD = 10.f;
 constexpr float CARD_WIDTH = 0.05f;
 constexpr float CARD_HEIGHT = 0.5f;
 
+// Between one and two of the four samples Bend's shadow is the mean of.
+constexpr uint8_t SHADOWED = 96;
+
 struct ShadowEnds {
   float first = 0.f;  // the shadow's pixels' ends beside the card, from the card's nearer edge away from the sun
   float last = 0.f;
@@ -270,7 +273,10 @@ ShadowEnds CardShadow(float side, float toward) {
                                           .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET};
   ComPtr<ID3D11Texture2D> mask;
   ComPtr<ID3D11ShaderResourceView> mask_view;
-  Need(device->CreateTexture2D(&mask_desc, nullptr, &mask), "mask");
+  const std::vector<Texel8> unshadowed(size_t{WIDTH} * HEIGHT);
+  const D3D11_SUBRESOURCE_DATA slice = {.pSysMem = unshadowed.data(), .SysMemPitch = WIDTH * sizeof(Texel8)};
+  const std::array<D3D11_SUBRESOURCE_DATA, 2> mask_data = {slice, slice};
+  Need(device->CreateTexture2D(&mask_desc, mask_data.data(), &mask), "mask");
   Need(device->CreateShaderResourceView(mask.Get(), nullptr, &mask_view), "mask view");
   context->ClearState();
   context->CSSetShaderResources(0, 1, depth_view.GetAddressOf());
@@ -280,22 +286,27 @@ ShadowEnds CardShadow(float side, float toward) {
   contact_shadows::Apply(context.Get(), {}, nullptr, nullptr, false, false);
   const std::vector<Texel8> texels = Read<Texel8>(mask.Get());
 
-  const float metre = FOCAL / (EYE / ((static_cast<float>(row) + 0.5f - (HEIGHT / 2.f)) / FOCAL));  // pixels, on that row
+  const float ground = EYE / ((static_cast<float>(row) + 0.5f - (HEIGHT / 2.f)) / FOCAL);
+  const float metre = FOCAL / ground;  // pixels, on that row
+  // The last ground whose ray to the sun (`climb` metres up, as far aside) leaves the card's picture through its top corner, as
+  // the camera sees it: the ground lies a little behind the card. Two samples, of one pixel each, before it.
+  constexpr float TOP_SLOPE = (EYE - CARD_HEIGHT) / CARD;
+  const float climb = (EYE - (TOP_SLOPE * ground)) / (1.f + (TOP_SLOPE * toward));
   ShadowEnds ends;
-  ends.expected = (metre * CARD_HEIGHT) - 2.f + (metre * CARD_WIDTH);
+  ends.expected = (metre * (climb + (CARD_WIDTH / 2.f / CARD * (ground + (toward * climb))) + (CARD_WIDTH / 2.f))) - 2.f;
   const float edge = (WIDTH / 2.f) - (side * metre * CARD_WIDTH / 2.f);  // the card's edge toward the sun
   bool found = false;
   for (int step = 0; step < 1000; ++step) {
     // From the edge toward the sun along the ground, away from it; then from that edge into the sun.
     const auto away = static_cast<size_t>(edge + (side * (static_cast<float>(step) + 0.5f)));
     const Texel8& there = texels[(size_t{row} * WIDTH) + away];
-    if (there[1] >= 128) {
+    if (there[1] >= SHADOWED) {
       if (!found) ends.first = static_cast<float>(step);
       found = true;
       ends.last = static_cast<float>(step + 1);
     }
     const auto into = static_cast<size_t>(edge - (side * (static_cast<float>(step) + 2.5f)));
-    if (texels[(size_t{row} * WIDTH) + into][1] >= 128) ++ends.sunny;
+    if (texels[(size_t{row} * WIDTH) + into][1] >= SHADOWED) ++ends.sunny;
   }
   for (const Texel8& texel : texels) ends.others = ends.others || texel[0] != 0 || texel[2] != 0 || texel[3] != 0;
   return ends;
@@ -325,8 +336,8 @@ int main(int argc, char** argv) {
     Judge(error <= 3.0, std::format("specular: at most {:.2f} / 65535 from NVIDIA's lines", error));
     const double no_step = SpecularError(surfaces, Planted("specular_aa.cs_5_0.hlsl", "DEPTH_STEP = 0.05f", "DEPTH_STEP = 1e9f"));
     Judge(no_step > 3.0, std::format("fault, the 5 % rule off: {:.0f} / 65535", no_step));
-    const double swapped = SpecularError(surfaces, Planted("specular_aa.cs_5_0.hlsl", "Texture2D<float> depth_texture : register(t2)", "Texture2D<float> depth_texture : register(t1)"));
-    Judge(swapped > 3.0, std::format("fault, the normals for the depth: {:.0f} / 65535", swapped));
+    const double swapped = SpecularError(surfaces, Planted("specular_aa.cs_5_0.hlsl", "depth_texture[partner] - depth", "normal_texture[partner].x - depth"));
+    Judge(swapped > 3.0, std::format("fault, the normals for the partner's depth: {:.0f} / 65535", swapped));
     const auto normals = Input(Surfaces::WIDTH, Surfaces::HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, surfaces.normals);
     context->ClearState();
     context->CSSetShaderResources(1, 1, normals.GetAddressOf());

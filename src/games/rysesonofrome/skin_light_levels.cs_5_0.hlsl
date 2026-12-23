@@ -18,7 +18,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   float4 light = 0.f;
   [unroll]
   for (uint i = 0u; i < 4u; ++i) {
-    const int3 pixel = int3(2u * id.xy + uint2(i & 1u, i >> 1u), 0);  // past an odd size: mark 0, no skin
+    const int3 pixel = int3(2u * id.xy + uint2(i & 1u, i >> 1u), 0);  // past the picture: mark 0, no skin
     if (SkinKind(_tex2.Load(pixel).w) == id.z) light += float4(_tex0.Load(pixel).rgb, 1.f);
   }
   levels[id] = 0.25f * light;
