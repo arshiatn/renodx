@@ -2,12 +2,15 @@
 
 # The runs of $Runs, each a table: Exe, Arguments, Note, and with -Minutes the most it may take. At most $AtOnce run at a time, each with a
 # shared ticket of tools/tw's GPU lock of its own (its measured need), asked for when its turn comes and given back at its end. With -NoLock
-# (the caller holds ONE ticket), and on a PC without the lock, they run one after the other.
+# (the caller holds ONE ticket), and on a PC without the lock, they run one after the other. -NoTicket: side by side without any, for
+# compilers in a build slot (at most two). A run's Folder: where it starts (default: its program's).
 # Gives back a table a run, in the runs' order: Lines (both streams), Code, Seconds (without the wait for the ticket).
 function Invoke-SideBySide {
-  param([Parameter(Mandatory)][object[]]$Runs, [int]$AtOnce = 6, [double]$VramGb = 1, [double]$RamGb = 1, [double]$Minutes = 5, [string]$Script = $PSCommandPath, [string]$Lock = '', [switch]$NoLock)
+  param([Parameter(Mandatory)][object[]]$Runs, [int]$AtOnce = 6, [double]$VramGb = 1, [double]$RamGb = 1, [double]$Minutes = 5, [string]$Script = $PSCommandPath, [string]$Lock = '', [switch]$NoLock, [switch]$NoTicket)
   $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-  if ($NoLock -or -not (Test-Path -LiteralPath $lockModule)) {
+  if ($NoTicket) {
+    $lockModule = ''
+  } elseif ($NoLock -or -not (Test-Path -LiteralPath $lockModule)) {
     $lockModule = ''
     $AtOnce = 1
   }
@@ -23,7 +26,7 @@ function Invoke-SideBySide {
     try {
       $start = New-Object Diagnostics.ProcessStartInfo $run.Exe
       $start.Arguments = (@($run.Arguments) | ForEach-Object { if ($_ -match '\s' -or $_ -eq '') { "`"$_`"" } else { $_ } }) -join ' '
-      $start.WorkingDirectory = Split-Path $run.Exe
+      $start.WorkingDirectory = if ($run.Folder) { $run.Folder } else { Split-Path $run.Exe }
       $start.UseShellExecute = $false
       $start.CreateNoWindow = $true
       $start.RedirectStandardOutput = $true

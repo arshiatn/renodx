@@ -93,6 +93,7 @@ if ($Faults -notin 'all', 'none') {
   if ($unknown) { throw "no planted fault: $($unknown -join ', ')" }
 }
 $Controls = @($Controls | Where-Object { ($Parts -eq 'all' -or $Parts.Split(',') -contains $_.Part) -and ($Faults -eq 'all' -or $Faults.Split(',') -contains $_.Name) })
+. (Join-Path $PSScriptRoot '..\tw_side_by_side.ps1')
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
@@ -102,7 +103,7 @@ if ($Step -ne 'run') {
   $libraries = @('/link', '/OPT:REF', '/OPT:ICF', 'user32.lib', 'd3d11.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib', 'advapi32.lib')
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @includes "$PSScriptRoot\tests.cpp" /Fe:motion_rigid.exe @libraries
   if ($LASTEXITCODE -ne 0) { throw 'motion rigid test compile failed' }
-  foreach ($control in $Controls) {
+  $programs = @(foreach ($control in $Controls) {
     $file = $(if ($control.File) { $control.File } else { 'object_motion.hpp' })
     $header = [IO.File]::ReadAllText((Join-Path $twattila $file)).Replace("`r`n", "`n")
     if (([regex]::Matches($header, [regex]::Escape($control.From))).Count -ne 1) { throw "$file has no single '$($control.From)'" }
@@ -110,8 +111,14 @@ if ($Step -ne 'run') {
     New-Item -ItemType Directory -Force -Path $changed | Out-Null
     Copy-Item -LiteralPath (Join-Path $twattila 'object_motion.hpp') -Destination $changed -Force  # it includes a changed file beside it
     [IO.File]::WriteAllText((Join-Path $changed $file), $header.Replace($control.From, $control.To))
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags /I (Join-Path $testBuild $control.Name) @includes "$PSScriptRoot\tests.cpp" "/Fe:motion_rigid_$($control.Name).exe" @libraries
-    if ($LASTEXITCODE -ne 0) { throw "motion rigid control compile failed ($($control.Name))" }
+    # An object file of its own: two are compiled at once.
+    @{ Exe = 'C:\Program Files\LLVM\bin\clang-cl.exe'; Note = $control.Name; Folder = $testBuild
+      Arguments = $flags + @('/I', (Join-Path $testBuild $control.Name)) + $includes + @("$PSScriptRoot\tests.cpp", "/Fo$(Join-Path $testBuild $control.Name)\tests.obj", "/Fe:motion_rigid_$($control.Name).exe") + $libraries }
+  })
+  $index = 0
+  Invoke-SideBySide -Runs $programs -AtOnce 2 -Minutes 15 -NoTicket | ForEach-Object {
+    if ($_.Code -ne 0) { $_.Lines; throw "motion rigid control compile failed ($($programs[$index].Note))" }
+    ++$index
   }
 }
 if ($Step -eq 'build') { return }
@@ -138,11 +145,12 @@ if ($Cost -or $SeaTake) {
     if ($record) { Exit-GpuLock -Record $record }
   }
 } else {
-  . (Join-Path $PSScriptRoot '..\tw_side_by_side.ps1')
-  $runs = @(@{ Exe = Join-Path $testBuild 'motion_rigid.exe'; Arguments = $twattila, $dump, $Parts, $Rope; Note = 'tw_motion_rigid (GPU)' }) +
+  # The whole in three runs: the two longest parts, and all but these.
+  $shares = @(if ($Parts -eq 'all') { 'sea', 'numbers', '-sea,numbers' } else { $Parts })
+  $runs = @($shares | ForEach-Object { @{ Exe = Join-Path $testBuild 'motion_rigid.exe'; Arguments = $twattila, $dump, $_, $Rope; Note = "tw_motion_rigid $_ (GPU)" } }) +
     @($Controls | ForEach-Object { @{ Exe = Join-Path $testBuild "motion_rigid_$($_.Name).exe"; Arguments = $twattila, $dump, $_.Part, $Rope, $_.Name; Note = "tw_motion_rigid $($_.Name) (GPU)" } })
   $exits = @()
-  Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 3 -RamGb 3 -Minutes 10 -Script $PSCommandPath -NoLock:$NoLock | ForEach-Object {
+  Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 3 -RamGb 3 -Minutes 30 -Script $PSCommandPath -NoLock:$NoLock | ForEach-Object {
     $_.Lines
     $exits += $_.Code
   }

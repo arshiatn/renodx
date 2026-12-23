@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -92,6 +93,25 @@ inline std::filesystem::path Folder() {
     return chosen;
   }();
   return folder;
+}
+
+// Read again today: the store's trim takes the longest unused first.
+inline void Used(const std::filesystem::path& path) {
+  std::error_code error;
+  if (const auto now = std::filesystem::file_time_type::clock::now(); now - std::filesystem::last_write_time(path, error) > std::chrono::hours(24)) std::filesystem::last_write_time(path, now, error);
+}
+
+// `rest` behind its SHA-256, put in place by a rename.
+inline void Write(const std::filesystem::path& path, std::string_view rest) {
+  const Digest digest = Sha256(rest);
+  std::filesystem::path written = path;
+  written += std::format(L".{}_{}", GetCurrentProcessId(), GetCurrentThreadId());
+  {
+    std::ofstream file(written, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(digest.data()), digest.size()).write(rest.data(), static_cast<std::streamsize>(rest.size()));
+    if (!file.flush()) return;
+  }
+  if (MoveFileExW(written.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) == 0) DeleteFileW(written.c_str());
 }
 
 struct Counts {
@@ -213,8 +233,7 @@ class Compiler final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::Runti
         || FAILED(utils->CreateBlob("", 1, DXC_CP_UTF8, &result->no_errors))) {
       return nullptr;
     }
-    std::error_code error;
-    if (const auto now = std::filesystem::file_time_type::clock::now(); now - std::filesystem::last_write_time(path, error) > std::chrono::hours(24)) std::filesystem::last_write_time(path, now, error);
+    Used(path);
     return result;
   }
 
@@ -230,15 +249,7 @@ class Compiler final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::Runti
     std::string rest(reinterpret_cast<const char*>(&object_size), sizeof(object_size));
     rest.append(static_cast<const char*>(object->GetBufferPointer()), object->GetBufferSize());
     rest.append(static_cast<const char*>(reflection->GetBufferPointer()), reflection->GetBufferSize());
-    const Digest digest = Sha256(rest);
-    std::filesystem::path written = path;
-    written += std::format(L".{}_{}", GetCurrentProcessId(), GetCurrentThreadId());
-    {
-      std::ofstream file(written, std::ios::binary);
-      file.write(reinterpret_cast<const char*>(digest.data()), digest.size()).write(rest.data(), static_cast<std::streamsize>(rest.size()));
-      if (!file.flush()) return;
-    }
-    if (MoveFileExW(written.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) == 0) DeleteFileW(written.c_str());
+    Write(path, rest);
   }
 
   DxcCreateInstanceProc create_;
