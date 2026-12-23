@@ -43,14 +43,16 @@ float ReflectRoughnessOf(float guide, bool lobe_guide, bool squared_lobe) {
   return max(1.f - least_linear / guide, MIRROR_ROUGHNESS);
 }
 
-// Ray Reconstruction's specular hit distance of a pixel no reflection ray left this frame, by its reflection's linear roughness
-// (Attila's guide; the helper's: the lobe's): 0, no reflection [NV: vk_gltf_renderer pathtrace_functions.h.slang:93 "0=no
-// reflection, 65504=sky reflection"; NRD-Sample TraceOpaque.cs.hlsl:417-418], but 65504 (dlaa_bridge.h RR_SKY_HIT_DISTANCE) for
-// the sky [NV: DLSS-RR Integration Guide 310.9.16 3.4.9] and for what is smooth: the game shows its environment cube there, a
-// picture of the sky [OURS OP-240: NVIDIA's programs trace every smooth pixel, so none names a cube's]. Smooth: below the 0.25
-// from which on RTXPT lets a reflection move with its surface [NV: PathTracer.hlsli:24, DenoisingGuidesBaker.hlsl:541-553].
-// Where a ray or the screen's march went, its writer gives the real length at every roughness, 65504 for a miss [NV: NRD-Sample
-// TraceOpaque.cs.hlsl:557, vk_gltf_renderer gltf_pathtrace.slang:553-558, RTX Remix composite.comp.slang:1003-1009].
+// Ray Reconstruction's specular hit distance of a pixel no reflection ray left this frame, by its reflection's linear
+// roughness (Attila's guide; the helper's: the lobe's): 0, no reflection [NV: vk_gltf_renderer
+// pathtrace_functions.h.slang:93 "0=no reflection, 65504=sky reflection"; NRD-Sample TraceOpaque.cs.hlsl:557, a path that
+// did not begin with a specular ray], but 65504 (dlaa_bridge.h RR_SKY_HIT_DISTANCE) for the sky [NV: DLSS-RR Integration
+// Guide 310.9.16 3.4.9; TraceOpaque.cs.hlsl:417-418] and for what is smooth: the game shows its environment cube there, a
+// picture of the sky [OURS OP-240: NVIDIA's programs trace every smooth pixel, so none names a cube's]. Smooth: below the
+// 0.25 from which on RTXPT lets a reflection move with its surface [NV: PathTracer.hlsli:24,
+// DenoisingGuidesBaker.hlsl:541-553]. Where a ray or the screen's march went, its writer gives the real length at every
+// roughness, 65504 for a miss [NV: NRD-Sample TraceOpaque.cs.hlsl:557, vk_gltf_renderer gltf_pathtrace.slang:553-558, RTX
+// Remix composite.comp.slang:1003-1009].
 float RrHitDistanceWithoutRay(float roughness) {
   return (roughness < 0.25f) ? 65504.f : 0.f;
 }

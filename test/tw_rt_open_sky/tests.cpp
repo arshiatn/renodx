@@ -959,7 +959,7 @@ int main(int argc, char** argv) {
             lobes += (column_roughness >= 0.5 && column_roughness <= 0.75) ? 1 : 0;
             float distance = 0.f;
             std::memcpy(&distance, raw.data() + index * 4, 4);
-            met += (distance != SKY_HIT_DISTANCE) ? 1 : 0;
+            met += (distance != SKY_HIT_DISTANCE && distance != 0.f) ? 1 : 0;  // 0: no ray was sent
             joined += (std::memcmp(nrd.data() + index * 16, own_nrd.data() + index * 16, 12) != 0) ? 1 : 0;
             raw_wrong += (std::memcmp(raw.data() + index * 4, own_raw.data() + index * 4, 4) != 0) ? 1 : 0;
             nrd_wrong += (std::memcmp(nrd.data() + index * 16 + 12, own_nrd.data() + index * 16 + 12, 4) != 0) ? 1 : 0;
