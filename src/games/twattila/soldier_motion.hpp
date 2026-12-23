@@ -58,13 +58,14 @@ struct PassShaders {
 
 // A host's soldiers whose triangles a geometry shader numbers where it can (fast_geometry_shader.hpp's Ask and Find; none: the
 // vertex shader numbers all): the pattern of a version's shaders, asked once from its bytes on any thread, and that pattern's
-// geometry shader, asked at every draw (null: the vertex number); `gone`: whether that one can't be had any more on this device, then
+// geometry shader, asked at every draw (null: `primitive_id_first`); `gone`: whether that one can't be had any more on this device, then
 // the pixel shader reads SV_PrimitiveID. `step`: every present, after the frame's last draw, whether it
 // drew soldiers; `refuse`: that shader's numbers named other triangles than the drawn ones. `primitive_id`: where the pixel shader
 // reads SV_PrimitiveID itself instead, as NVIDIA's do (vk_lod_clusters render_raster.frag.glsl:198, gl_PrimitiveID).
 enum class PrimitiveId : uint8_t { NEVER, OTHER_CARDS, EVERY_CARD };
 struct GeometryNumbers {
   PrimitiveId primitive_id = PrimitiveId::NEVER;
+  bool primitive_id_first = false;  // SV_PrimitiveID also while `find` has no answer yet (the add-on's default), not the vertex number
   uint32_t (*ask)(std::span<const uint8_t> vertex_shader) = nullptr;
   ID3D11GeometryShader* (*find)(uint32_t pattern) = nullptr;
   bool (*gone)(uint32_t pattern) = nullptr;

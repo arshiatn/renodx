@@ -74,7 +74,7 @@
   The motion's in-draw targets are 32 bits a channel then, whatever Motion Vector Precision says, and there are two pairs of them
   (12 more bytes a pixel of the render size: 100 MB at 4K DLAA, 44 MB at DLSS Quality). No room for the second pair: the old way at that size.
 - New: **Fast Soldier Vertices** (on, NVIDIA cards): the soldiers' vertex shaders read their vertices themselves.
-- ReShade.ini, for tests: [Attila] SoldierMotion=old, SoldierNumber=vertex / primitive / nvidia.
+- ReShade.ini, for tests: [Attila] SoldierMotion=old, SoldierNumber=first (the default: SV_PrimitiveID while NVIDIA's shader is checked) / vertex / primitive / nvidia.
 
 ## Dev, buildings and trees out of view (2026-12-22; 64-bit; built only, not installed, not run in game)
 

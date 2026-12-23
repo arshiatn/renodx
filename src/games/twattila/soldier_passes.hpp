@@ -573,7 +573,7 @@ inline HRESULT ResolvePixels(ID3D11Device* device, ID3D11DeviceContext* native, 
 }
 
 // Once a frame, after its last reader: its live check's counts on their way back and those of CHECK_READBACKS frames before read.
-// The look-up's are read with them (Passes::counted). `by_geometry`: every draw of this frame had the geometry shader's numbers.
+// The look-up's are read with them (Passes::counted). `by_geometry`: this frame's draws had a geometry shader's numbers, none the vertex number.
 // True: the REFUSED_FRAMESth frame in a row of one form (Passes::refused_by_geometry) now had too many triangles refused.
 inline bool ReadChecked(ID3D11DeviceContext* native, const Records& records, bool by_geometry, Passes* passes) {
   if (passes->checked_frame == UINT64_MAX) {
