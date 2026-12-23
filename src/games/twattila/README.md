@@ -3,6 +3,7 @@
 ## Next release: notes draft
 
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
+- Fixed: the flat far soldiers' ray-traced shadows were a little thin. They are cut where the game cuts them now.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
   Bounce Range 1000 m (was 50 m; 64-bit), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the
