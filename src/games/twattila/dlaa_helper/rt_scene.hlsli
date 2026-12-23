@@ -350,6 +350,9 @@ static const float SMOKE_OPAQUE = 1.f / 255.f;
 static const float SMOKE_DARK_SHARE = 1.f / 1024.f;
 // A puff's disc is clear past this share of its radius (SmokeTransmittance's fall-off).
 static const float SMOKE_CORE = 0.75f;
+// What a puff's rim may take without being asked (SmokeReach). Not SMOKE_OPAQUE's 1 / 255: the rims of 30 to 60 thin puffs on a ray
+// added up to 0.02 of the light there, to 0.005 at the most here [OURS OP-272: the number; its form is the paper's].
+static const float SMOKE_UNSEEN = 1.f / 1024.f;
 // The light under which a sun ray through smoke goes on by chance alone, where the picture's noise is taken out (Ray
 // Reconstruction): a twentieth [Pharr, Jakob, Humphreys: pbrt-v4 VolPathIntegrator::SampleLd, "Possibly terminate transmittance
 // computation using Russian roulette", Tr < 0.05].
@@ -384,12 +387,11 @@ static const float GRASS_AMBIENT_RANGE = LAB_GRASS_AMBIENT_RANGE;
 static const float GRASS_AMBIENT_RANGE = 0.5f;
 #endif
 
-// How far a puff's disc reaches, a share of its radius: to where what it takes falls under SMOKE_OPAQUE, less far for a thin puff.
+// How far a puff's disc reaches, a share of its radius: to where what it takes falls under SMOKE_UNSEEN, less far for a thin puff.
 // rt_scene_data makes its square only as large, so that few rays ask what lets all light through [NVIDIA: 3D Gaussian Ray Tracing,
-// SIGGRAPH Asia 2024, 4.1 "adaptive clamping"; RTX Remix a437ee8 rtx_options.h:717, opacity up to 1 / 255 "may be safely
-// skipped"]. The smoothstep of the disc turned round. `opacity`: as the puff's words hold it.
+// SIGGRAPH Asia 2024, 4.1 "adaptive clamping"]. The smoothstep of the disc turned round. `opacity`: as the puff's words hold it.
 float SmokeReach(float opacity) {
-  return SMOKE_CORE * (0.5f - sin(asin(2.f * saturate(SMOKE_OPAQUE / max(0.7f * opacity, 1.0000004e-6f)) - 1.f) / 3.f));
+  return SMOKE_CORE * (0.5f - sin(asin(2.f * saturate(SMOKE_UNSEEN / max(0.7f * opacity, 1.0000004e-6f)) - 1.f) / 3.f));
 }
 
 // The share of the light the smoke along a ray lets through (the sun's; the fog reads a map, rt_smoke_map.hlsli, but at Rays: Maximum),
@@ -408,7 +410,8 @@ float SmokeReach(float opacity) {
 // counts as `faint`: right on average, noise of at most `faint`. 1: stochastic transparency [NVIDIA: Enderton et al., I3D 2010;
 // Falcor 2 897e642 render/intersector.slang:75-86, :227-238; vk_gltf_renderer ec55fd4 gltf_pathtrace.slang:1593-1595]. `chance` is
 // one random number a ray: it ends at the puff that takes the light below faint x chance, which has the same odds as a number a
-// puff (what the puff takes of what was left), and at the same light whatever the order of the puffs. 0: no roulette.
+// puff (what the puff takes of what was left), and at the same light whatever the order of the puffs [OURS OP-271: pbrt draws a
+// number a step along the ray; DXR hands the puffs over in no order]. 0: no roulette.
 float SmokeTransmittance(float3 origin, float3 direction, float range, bool nearest, out float stopped_at, float faint = 0.f,
                          float chance = 0.f) {
   stopped_at = 0.f;

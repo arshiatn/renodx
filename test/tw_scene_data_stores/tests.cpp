@@ -143,7 +143,7 @@ enum class Garbage { NO, FAR_OFF, STRETCHED };
 // rt_scene.hlsli SmokeReach. `word`: a puff's corner, its low half +-(1 + opacity).
 double SmokeReach(uint32_t word) {
   const double opacity = std::abs(static_cast<double>(DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(word)))) - 1.0;
-  return 0.75 * (0.5 - std::sin(std::asin((2.0 * std::min((1.0 / 255.0) / std::max(0.7 * opacity, 1.0e-6), 1.0)) - 1.0) / 3.0));
+  return 0.75 * (0.5 - std::sin(std::asin((2.0 * std::min((1.0 / 1024.0) / std::max(0.7 * opacity, 1.0e-6), 1.0)) - 1.0) / 3.0));
 }
 
 // A triangle near (`x`, 0, `depth`) with edges of a few metres; `part`: MAX_PART's 200 m or MAX_EDGE's 5000 m stretch it.
