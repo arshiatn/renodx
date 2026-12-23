@@ -58,8 +58,8 @@ void ForgetEndedHelper() {
 }
 
 constexpr std::string_view RECONSTRUCTION_MADE = "ms, NVIDIA's runtime ";
-// Ray tracing's programs: started and not waited for (the warm-ahead, a request past its 3 s), made since, or made inside a
-// request's wait.
+// Ray tracing's programs: started and not waited for (the warm-ahead's, the game's requests'), made since, or made inside a
+// harness's wait.
 constexpr std::string_view RAYS_STARTED = "ray tracing still being made on its own thread";
 constexpr std::string_view RAYS_MADE = "Ray tracing's device and pipelines made on their own thread in ";
 constexpr std::string_view RAYS_MADE_WAITED = " ms on its own thread";
@@ -413,6 +413,7 @@ int RunCase(std::string_view name) {
     menus.EvaluateSoon(false, "the battle");
     menus.Trace();
     Check(menus.PresentUntil([] { return Lines("Ray tracing opened in") == 1; }), "a trace makes it");
+    Check(menus.longest_request <= 500.0, "no request held up by the rays it asks for");
     return end();
   }
   if (name == "generation" || name == "generation_loss") {
@@ -445,18 +446,19 @@ int RunCase(std::string_view name) {
     return end();
   }
   if (name == "making_taken") {
-    // Rays turned on in a battle, their making longer than the request's 3 s (RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=6000); then
-    // 1.6 s without a frame (alt-tab, a hitch). Their set must open once they are made.
+    // Rays turned on in a battle, their making 6 s long (RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=6000), no request held up by it
+    // (R-2918); then 1.6 s without a frame (alt-tab, a hitch). Their set must open once they are made.
     menus.Tell(WARM_DLSS, "DLSS's runtime made in the menus");
     menus.EvaluateSoon(false, "the battle with DLSS alone");
     for (unsigned frame = 0; frame < 20; ++frame) menus.Evaluate(false);
     menus.features = WARM_DLSS | WARM_RAY_TRACING;
     menus.rays = true;
-    menus.Evaluate(false);
-    menus.Trace();
-    Sleep(1600);
+    menus.longest_request = 0.0;
     unsigned skipped = 0;
     unsigned ran = 0;
+    (menus.Evaluate(false) ? ran : skipped) += 1;
+    menus.Trace();
+    Sleep(1600);
     for (const auto started = Clock::now(); MsSince(started) < 18000.0;) {
       (menus.Evaluate(false) ? ran : skipped) += 1;
       menus.Trace();
@@ -464,6 +466,30 @@ int RunCase(std::string_view name) {
     std::printf("  frames with DLSS %u, without %u; 'Ray tracing opened in' lines %u, made on their own thread after the request %u, warmed %u\n", ran, skipped,
                 Lines("Ray tracing opened in"), Lines("made on their own thread in"), Lines("Warmed ahead (the settings): Ray Reconstruction not asked, ray tracing"));
     Check(Lines("Ray tracing opened in") == 1, "ray tracing's set opened once it was made");
+    Check(menus.longest_request <= 500.0 && skipped == 0, "no request held up by the rays it asks for");
+    return end();
+  }
+  if (name == "all_in_battle") {
+    // Ray tracing, Ray Reconstruction and frame generation all turned on in a battle with DLSS alone, in one new set: their
+    // devices and runtimes made in one request beside the rays' programs. The longest request is reported (NVIDIA's runtimes
+    // start in it).
+    menus.Tell(WARM_DLSS, "DLSS's runtime made in the menus");
+    menus.EvaluateSoon(false, "the battle with DLSS alone");
+    for (unsigned frame = 0; frame < 20; ++frame) menus.Evaluate(false);
+    menus.features = WARM_DLSS | WARM_RECONSTRUCTION | WARM_RAY_TRACING | WARM_FRAME_GENERATION;
+    menus.guides = true;
+    menus.rays = true;
+    menus.generated = DXGI_FORMAT_R10G10B10A2_UNORM;
+    menus.longest_request = 0.0;
+    for (const auto started = Clock::now(); Lines(RAYS_OPENED) == 0 && MsSince(started) < END_LIMIT;) {
+      menus.Evaluate(true);
+      menus.Trace();
+    }
+    std::printf("RESULT all_in_battle: the longest request %.1f ms\n", menus.longest_request);
+    for (unsigned frame = 0; frame < 60; ++frame) Check(menus.Evaluate(true), "Ray Reconstruction answers with the rays");
+    Check(Lines(RAYS_OPENED) == 1 && RaysMade() == 1 && Lines(RECONSTRUCTION_MADE) == 1 && Lines("Frame generation (DLSS) opened in") == 1,
+          "each made and opened once");
+    for (const std::string_view word : {"failed", "refused", "lost"}) Check(Lines(word) == 0, "nothing failed");
     return end();
   }
   if (name == "rays_late") {

@@ -798,8 +798,8 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         Check(block_ms > 20000, "a harness's first answer waits for the late warm-ahead, past the answers' 20 s");
       }
       if (start.upgrade || (start.first_answer_ms == 0 && start.ray_tracing)) {
-        // A request waits at most 3 s for the rays' making it started (R-748), the game's not at all for the warm-ahead's
-        // (R-2611): a trace opens them once they are made.
+        // A harness's request waits at most 3 s for the rays' making it started (R-748), the game's not at all (R-2611,
+        // R-2918): a trace opens them once they are made.
         const bridge_api::TraceRequest trace = {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height};
         Check(Reached([&] {
                 bridge_api::TraceScene(game.context.Get(), trace);
