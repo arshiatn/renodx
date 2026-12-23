@@ -255,7 +255,7 @@ void CheckPresets() {
   constexpr std::array<Preset, 3> PRESETS = {{{PtQuality::FAST, "Fast", 0.1f, 0.8f, 3, 2, {false, true, false}},
                                               {PtQuality::MEDIUM, "Medium", 0.05f, 0.8f, 3, 4, {false, true, true}},
                                               {PtQuality::ULTRA, "Ultra", 0.02f, 1.f, 4, 8, {true, true, true}}}};
-  // With the first ray's sky (PT_SKY_FIRST): Fast ends paths at Medium's 0.05, and the temporal pass asks the kept sample's
+  // With the first ray's sky (PT_SKY_FIRST): every preset ends paths at RTXDI's own 0.01, and the temporal pass asks the kept sample's
   // shade, but in arm k.
   for (const Preset& preset : PRESETS) {
     PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true, .sky_first = true};
@@ -263,7 +263,7 @@ void CheckPresets() {
     const PtConstants with_sky = MakePtConstants(frame);
     frame.arm = PtArm::SKY_UNCHECKED;
     const PtConstants unchecked = MakePtConstants(frame);
-    Check(with_sky.flags == PT_SKY_FIRST && with_sky.minimum_throughput == std::min(preset.minimum_throughput, 0.05f)
+    Check(with_sky.flags == PT_SKY_FIRST && with_sky.minimum_throughput == 0.01f
               && with_sky.restirPT.temporalResampling.enableVisibilityBeforeCombine == 1
               && DifferentFields(unchecked, with_sky) == std::set<std::string>{"restirPT.temporalResampling.enableVisibilityBeforeCombine"},
           std::format("R-2801: {} with the first ray's sky: flags {}, paths end below {}, shadow check {}, in arm k {}", preset.name, with_sky.flags,
