@@ -222,6 +222,23 @@ float GuideRoughness(float guide) {
   return ReflectRoughnessOf(guide, (lights_in_bounce & LIGHTS_LOBE_GUIDE) != 0u, (path_flags & PATH_SQUARED_LOBE) != 0u);
 }
 
+// Whether a pixel shows a thin card of `instances` (grass, a tree's leaves): one of theirs crosses the camera's way within
+// the surface's offsets of the pixel's place.
+static bool ShowsCard(float4 position, uint instances) {
+  const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
+  const float reach = 2.f * SurfaceOffset(position.w);
+  RayDesc ray;
+  ray.Origin = position.xyz + to_camera * reach;
+  ray.Direction = -to_camera;
+  ray.TMin = 0.f;
+  ray.TMax = 2.f * reach;
+  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
+  query.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
+  // A card there is enough, no alpha test: the pixel passed the game's own.
+  if (query.Proceed()) query.CommitNonOpaqueTriangleHit();
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
 // How far along the way to the camera StartPast looks (metres): more than a trunk's difference, less than a wall's thickness matters.
 static const float START_PAST_REACH = 1.5f;
 

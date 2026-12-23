@@ -9,7 +9,7 @@
 // their normals), times its diffuse colour (base colour x (1 - metallic)) and the strength. At full resolution under Ray
 // Reconstruction or NRD its own texel alone: no filter of ours beside theirs.
 Texture2D<float4> resolved : register(t0);            // the light arriving per bounce texel (scale x scale render pixels)
-Texture2D<float4> resolved_positions : register(t1);  // their surfaces (metres; w: distance, 0 the sky)
+Texture2D<float4> resolved_positions : register(t1);  // their surfaces (metres; w: 0 the sky, else the packed normal)
 Texture2D<float4> positions : register(t2);           // the render pixels' (the helper's)
 Texture2D<float4> gbuffer_a : register(t3);           // world normal x 0.5 + 0.5
 Texture2D<float4> gbuffer_b : register(t4);           // metallic, specular, roughness, shading model | flags << 4 (/ 255)

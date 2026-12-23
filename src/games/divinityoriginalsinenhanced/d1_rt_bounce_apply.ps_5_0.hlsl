@@ -13,7 +13,7 @@
 // [OURS: an edge-aware upsample of the coarser texels, and the only spatial filter where neither denoiser runs]: 3 x 3, by
 // distance, by how near their surface lies to its plane and by their normals.
 Texture2D<float4> resolved : register(t0);            // the light arriving per bounce texel (scale x scale render pixels)
-Texture2D<float4> resolved_positions : register(t1);  // their surfaces (w: distance, 0 the sky)
+Texture2D<float4> resolved_positions : register(t1);  // their surfaces (w: 0 the sky, else the packed normal)
 Texture2D<float4> positions : register(t2);           // the render pixels' (d1_rt_inputs)
 Texture2D<float2> normals : register(t3);             // gBuffer2: the view-space normal, stereographic / 1.7777
 Texture2D<float4> diffuse : register(t4);             // gBuffer3: the diffuse colour

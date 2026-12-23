@@ -5,7 +5,7 @@
 
 // tests.cpp's picture: a wall with merlons, thin poles, a hanging slab and a ball on flat ground in the sun, drawn as the
 // game draws it: each pixel shows the point `drawn_jitter` (over the picture, x right, y down) beside its middle's. What the
-// helper's fronts hand NRD (rt_nrd_front.hlsl: view depth, normal, SIGMA's penumbra and translucency, REBLUR's normalized hit
+// helper's fronts hand NRD (rt_nrd_front.hlsl: view depth, normal, SIGMA's penumbra and translucency, REBLUR's compressed hit
 // distance), one ray a pixel each, and the motion without the jitter; with `truth` the same two signals' mean over `rays`
 // rays from the same points instead.
 #include "NRD.hlsli"
@@ -32,9 +32,9 @@ RWTexture2D<float> penumbra : register(u2);
 RWTexture2D<unorm float4> translucency : register(u3);
 RWTexture2D<float> ambient_view_z : register(u4);
 RWTexture2D<unorm float4> ambient_normal_roughness : register(u5);
-RWTexture2D<unorm float> ambient_signal : register(u6);
+RWTexture2D<float> ambient_signal : register(u6);
 RWTexture2D<float2> motion : register(u7);
-RWTexture2D<float2> expected : register(u8);  // the sun's open share, the mean normalized hit distance; -1: the sky
+RWTexture2D<float2> expected : register(u8);  // the sun's open share, half the mean compressed hit distance; -1: the sky
 
 static const float SKY_VIEW_Z = 1.0e7f;
 static const float PI = 3.14159265f;
@@ -180,7 +180,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     const float3 direction = normalize(tangent * (sqrt(lobe.x) * cos(2.f * PI * lobe.y)) + bitangent * (sqrt(lobe.x) * sin(2.f * PI * lobe.y))
                                        + normal * sqrt(1.f - lobe.x));
-    hit_share += min(Nearest(start, direction, unused), reach) / reach;
+    const float hit = Nearest(start, direction, unused);
+    hit_share += hit / (hit + reach);
   }
   if (truth != 0u) {
     expected[id.xy] = float2(open, hit_share) / (float)count;
@@ -194,7 +195,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, open);
   ambient_view_z[id.xy] = depth;
   ambient_normal_roughness[id.xy] = packed;
-  ambient_signal[id.xy] = hit_share;
+  ambient_signal[id.xy] = 2.f * hit_share;
   const float4 shown = float4(position, 1.f);
   const float3 now = float3(dot(shown, now_rows[0]), dot(shown, now_rows[1]), dot(shown, now_rows[3]));
   const float3 last = float3(dot(shown, last_rows[0]), dot(shown, last_rows[1]), dot(shown, last_rows[3]));

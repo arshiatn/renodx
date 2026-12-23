@@ -2,7 +2,7 @@
 # packing (and its CONTROL build, -D NRD_FRONT_DISTANCE_Z, must fail); then each of $mutants, a changed copy of the shader,
 # must fail in the row it names. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
-# -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_lean_conf\Shaders, as build.ps1's).
+# -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_8f54396\Shaders, as build.ps1's).
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
@@ -15,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_nrd_front'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
-if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_lean_conf\Shaders' }
+if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_8f54396\Shaders' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder.
@@ -30,11 +30,11 @@ if ($CompileOnly) { return }
 
 # The row that must fail, what the shader says, what the mutant says.
 $mutants = @(
-  @('AMBIENT.signal', '  if ((path_flags & PATH_AO_SIGNAL) == 0u) signal[id.xy] = ambient[id.xy];', '  signal[id.xy] = ambient[id.xy];'),
-  @('no flags AMBIENT.signal', '  if ((path_flags & PATH_AO_SIGNAL) == 0u) signal[id.xy] = ambient[id.xy];', ''),
-  @('no flags AMBIENT.signal', ' signal[id.xy] = ambient[id.xy];', ' signal[id.xy] = 1.f - ambient[id.xy];'),
-  @('SUN_AMBIENT.signal', '  if ((path_flags & PATH_AO_SIGNAL) == 0u) ambient_signal[id.xy] = ambient[id.xy];', '  ambient_signal[id.xy] = ambient[id.xy];'),
-  @('no flags SUN_AMBIENT.signal', '  if ((path_flags & PATH_AO_SIGNAL) == 0u) ambient_signal[id.xy] = ambient[id.xy];', ''),
+  @('AMBIENT.signal', '  if ((path_flags & PATH_AO_SIGNAL) == 0u) signal[id.xy] = 2.f * ambient[id.xy];', '  signal[id.xy] = 2.f * ambient[id.xy];'),
+  @('no flags AMBIENT.signal', '  if ((path_flags & PATH_AO_SIGNAL) == 0u) signal[id.xy] = 2.f * ambient[id.xy];', ''),
+  @('no flags AMBIENT.signal', ' signal[id.xy] = 2.f * ambient[id.xy];', ' signal[id.xy] = ambient[id.xy];'),
+  @('SUN_AMBIENT.signal', '  if ((path_flags & PATH_AO_SIGNAL) == 0u) ambient_signal[id.xy] = 2.f * ambient[id.xy];', '  ambient_signal[id.xy] = 2.f * ambient[id.xy];'),
+  @('no flags SUN_AMBIENT.signal', '  if ((path_flags & PATH_AO_SIGNAL) == 0u) ambient_signal[id.xy] = 2.f * ambient[id.xy];', ''),
   @('SUN_AMBIENT.signal', '    ambient_signal[id.xy] = 0.f;', ''),
   @('SUN.penumbra', 'SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone)', 'SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone * 2.f)'),
   @('SUN.penumbra', '(ray.x >= LIT_FROM) ? NRD_FP16_MAX : ray.y', '(ray.x >= LIT_FROM || ray.y <= 0.f) ? NRD_FP16_MAX : ray.y'),
@@ -43,10 +43,12 @@ $mutants = @(
   @('SUN_AMBIENT.translucency', '    translucency[id.xy] = 1.f;', '    translucency[id.xy] = 0.f;'),
   @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, ReblurHitDistanceParameters(), 1.f)'),
   @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness)'),
-  @('REFLECT.radiance', 'REBLUR_FrontEnd_PackRadianceAndNormHitDist(traced.rgb, reflect_hit, true)', 'float4(traced.rgb, reflect_hit)'),
-  @('BOUNCE.hit_distance', 'ReblurHitDistanceParameters(), 1.f)', 'REBLUR_HIT_DISTANCE_PARAMETERS, 1.f)'),
-  @('no flags BOUNCE.hit_distance', 'ReblurHitDistanceParameters(), 1.f)', 'float3(1.f, 0.1f, 20.f), 1.f)'),
-  @('BOUNCE.radiance', 'REBLUR_FrontEnd_PackRadianceAndNormHitDist(bounce[id.xy].rgb, bounce_hit, true)', 'float4(bounce[id.xy].rgb, bounce_hit)'),
+  @('REFLECT.radiance', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(traced.rgb, reflect_hit, true)', 'float4(traced.rgb, reflect_hit)'),
+  @('BOUNCE.hit_distance', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, ReblurHitDistanceParameters(), 1.f)', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, REBLUR_HIT_DISTANCE_PARAMETERS, 1.f)'),
+  @('no flags BOUNCE.hit_distance', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, ReblurHitDistanceParameters(), 1.f)', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, float3(1.f, 0.1f, 20.f), 1.f)'),
+  @('BOUNCE.compressed.hit_distance', '((bounce_guides & 2u) != 0u) ? hit_distance[id.xy]', '(false) ? hit_distance[id.xy]'),  # compressed twice
+  @('no flags BOUNCE.compressed.normal', '(bounce_guides & 1u) != 0u', 'bounce_guides != 0u'),
+  @('BOUNCE.radiance', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[id.xy].rgb, bounce_hit, true)', 'float4(bounce[id.xy].rgb, bounce_hit)'),
   @('AMBIENT.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', '((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position))'),
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'NrdNormal(guide, SurfaceNormal(pixel, position), -SurfaceNormal(pixel, position))'),  # turned by the depth's normal alone
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'SurfaceNormal(pixel, position)'),
@@ -71,11 +73,11 @@ $mutants = @(
   @('PAIR.both.matte_distance', 'lerp(paths_hit, torch_hit, share)', 'lerp(torch_hit, paths_hit, share)'),  # F4
   @('PAIR.both.matte_distance', '1e-6f), 0.5f);', '1e-6f), 1.f);'),  # F5
   @('PAIR.both_four.matte', 'paths.rgb + torch.rgb;', 'paths.rgb + torch.rgb * pair_strength;'),  # F6
-  @('PAIR.both.matte', 'REBLUR_FrontEnd_PackRadianceAndNormHitDist(matte, hit, true)', 'REBLUR_FrontEnd_PackRadianceAndNormHitDist(paths.rgb, hit, true) + float4(torch.rgb, 0.f)'),  # F7
-  @('PAIR.both.shine_distance', 'paths.w : shine.w, depth, roughness)', 'paths.w : shine.w, depth, 1.f)'),  # F8
+  @('PAIR.both.matte', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(matte, hit, true)', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(paths.rgb, hit, true) + float4(torch.rgb, 0.f)'),  # F7
+  @('PAIR.both.shine_distance', 'paths_metres : shine.w, depth, roughness)', 'paths_metres : shine.w, depth, 1.f)'),  # F8
   @('PAIR.no_guides.roughness', 'GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA)) : 1.f', 'max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA))'),  # F21
   @('PAIR.both.roughness', 'max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA))', 'saturate(guide_roughness[pixel])'),
-  @('PAIR.torches_no_pack.matte_distance', '(paths.w > 0.f) ? paths.w : torch.w', 'paths.w'),
+  @('PAIR.torches_no_pack.matte_distance', '(paths.w > 0.f) ? paths_metres : torch.w', 'paths_metres'),
   @('PAIR.no_add.shine', '(added || (pair_flags & PAIR_PATHS_SHINE) != 0u)', '((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u)'),
   @('PAIR.rect.matte', 'id.x >= pair_width || id.y >= pair_height', 'id.x >= pair_height || id.y >= pair_height'),
   @('PAIR.both.matte_distance', '(torch_hit == 0.f) ? paths_hit : ((paths_hit == 0.f) ? torch_hit : lerp(paths_hit, torch_hit, share))', 'lerp(paths_hit, torch_hit, share)'),  # F22
@@ -86,7 +88,9 @@ $mutants = @(
   @('PAIR.no_add.matte', '((pair_flags & (PAIR_TORCHES | PAIR_ADD)) == (PAIR_TORCHES | PAIR_ADD))', '((pair_flags & PAIR_TORCHES) != 0u)'),
   @('PAIR.no_pack.view_untouched', '    if (pack) {', '    {'),
   @('PAIR.paths_shine.shine_distance', '(pair_flags & PAIR_PATHS_SHINE) != 0u && paths.w > 0.f', 'false'),
-  @('PAIR.both_half.matte_distance', 'GetNormHitDist(metres, depth, ReblurHitDistanceParameters(), roughness)', 'GetNormHitDist(metres, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness)'),
+  @('PAIR.both_half.matte_distance', 'CompressHitDist(metres, depth, ReblurHitDistanceParameters(), roughness)', 'CompressHitDist(metres, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness)'),
+  @('PAIR.both_compressed.matte_distance', 'compressed ? paths.w : PairHit(paths.w, depth, 1.f)', 'PairHit(paths.w, depth, 1.f)'),
+  @('PAIR.paths_shine_compressed.shine_distance', '? paths_metres : shine.w', '? paths.w : shine.w'),
   @('PAIR.apart.raw_diffuse', 'pair_out_diffuse[pixel] = REBLUR', 'pair_diffuse[pixel] = pair_out_diffuse[pixel] = REBLUR'),
   @('PAIR_FINISH.torches.torch_light', '* TwPointLightShineColour(surface);', '* (surface.channel_2.w * ((surface.model == TW_POINT_LIGHT_SKIN) ? 1.f : surface.channel_3.rgb));', 'rt_nrd_finish.hlsl'),  # F3
   @('PAIR_FINISH.both.torch_light', 'DiRounded(DiKept(light)', 'DiRounded(DiKept(light * 0.9f)', 'rt_nrd_finish.hlsl'),  # F15

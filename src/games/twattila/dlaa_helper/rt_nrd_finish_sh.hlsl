@@ -4,15 +4,15 @@
  */
 
 // The Light Bounce's REBLUR in SH mode (REBLUR_DIFFUSE_SH, nrd_d3d12.hpp) into the shared bounce, a value each render pixel:
-// NVIDIA's whole resolve at the pixel's own normal [NV: NRD README.md:657 (4.18.1): SH mode "should be treated as a must-have
+// NVIDIA's whole resolve at the pixel's own normal [NV: NRD README.md:659 (4.18.1): SH mode "should be treated as a must-have
 // when NRD produces a lower-resolution output"; :697-699: the resolve function "to reconstruct macro details", then
 // "re-jittering to reconstruct micro details"; NRD-Sample Composition.cs.hlsl:85-109, for one signal alone :135-150].
-// The denoised texels under the pixel by NVIDIA's own upsampling [NV: NRD README.md:930: at quarter resolution "use
+// The denoised texels under the pixel by NVIDIA's own upsampling [NV: NRD README.md:936: at quarter resolution "use
 // pixelPos / 2 as texture coordinates", "Nearest Z upsampling works best for upscaling of the denoised output", its code "in
 // NRD sample releases before 3.10": e63496f Composition.cs.hlsl:34-66, over the SH textures as over the others :139]: linear
 // between the four, but where one of them lies 1 % or more off the pixel's depth the nearest in depth alone. Both SH textures
 // are linear in the light, so their blend is the blend's SH. NVIDIA's has two render pixels a texel; Quarter's four go the
-// same way here. [OURS: no light where all four are the sky: NRD writes none there (README.md:874).]
+// same way here. [OURS OP-074: no light where all four are the sky: NRD writes none there (README.md:880).]
 // The w: minus the pixel's distance from the camera, the sky's a small one, so below 0 at every pixel: the add-on's apply
 // (light_bounce_apply.hlsli) tells this form from the paths' grid by it (dlaa_bridge.h RT_SCENE_BOUNCE_SH).
 // SH_OWN_WINDOW, SH_NO_REJITTER (recorder builds, RENODX_TW_TEST_NRD_SH_ARM): the test arms, the Light Bounce's own window
