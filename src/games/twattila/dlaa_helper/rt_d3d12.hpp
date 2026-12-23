@@ -4194,7 +4194,7 @@ class RtScene12 {
                     .OmmTriangles = {.pTriangles = &triangles, .pOmmLinkage = &linkage}};
         uploads.push_back(std::move(inputs));
         mesh.baked = true;
-      } else if (bake_unbaked && mesh.foliage && record.triangles <= MICROMAP_TRIANGLES && bake_micromaps_ && dxr12_) {
+      } else if (bake_unbaked && mesh.foliage && !mesh.thin && record.triangles <= MICROMAP_TRIANGLES && bake_micromaps_ && dxr12_) {
         if (!mesh.placed) {
           ++bake_counts_.non_placed_at_load;
         } else if (const uint8_t* entry = buffer_part("records", uint64_t{record.record} * 16, 16); entry != nullptr) {
@@ -14967,7 +14967,9 @@ class RtScene12 {
         };
         std::memcpy(slot->compact_data + (uint64_t{compact_drawn} * 64), entry.data(), sizeof(entry));
         sheets_met_ = sheets_met_ || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
-        if (masked && set_micromap_room != 0 && !set.micromaps_tried && set.triangles <= MICROMAP_TRIANGLES) {
+        // Not cloth's: an opaque micro-triangle commits without a candidate (DXR spec, Opacity micromaps), so a cut-out sheet
+        // would block the sun instead of passing its share (rt_sun.hlsli SunRay).
+        if (masked && (draw.flags & dlaa_bridge::RT_THIN) == 0 && set_micromap_room != 0 && !set.micromaps_tried && set.triangles <= MICROMAP_TRIANGLES) {
           set.micromaps_tried = true;
           --set_micromap_room;
           set_micromap_reads.push_back({.key = draw.set, .build = set.generation, .triangles = set.triangles, .uv_offset = entry[7],
@@ -15613,7 +15615,7 @@ class RtScene12 {
           mesh.placed = true;
           built_placed.push_back({.key = capture.key, .first_vertex = capture.first_vertex + capture.vertex_count, .instances = capture.instances});
         }
-        if (placement.masked && bake_micromaps_ && dxr12_ && mesh.triangles <= MICROMAP_TRIANGLES && (micromap_room != 0 || !defer_drop)) {
+        if (placement.masked && !mesh.thin && bake_micromaps_ && dxr12_ && mesh.triangles <= MICROMAP_TRIANGLES && (micromap_room != 0 || !defer_drop)) {
           micromap_reads.push_back({.key = capture.key, .build = mesh.build, .first_vertex = capture.first_vertex, .triangles = mesh.triangles,
                                     .uv_offset = placement.uv_offset, .slice = shared.rt_capture_slices[index], .grass = mesh.grass,
                                     .cutoff = cutoff_of(capture.flags), .gpu = gpu_bakes, .built_frame = scene_frame, .kept = (micromap_room == 0)});
