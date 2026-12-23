@@ -11,8 +11,8 @@
 //          COST: the two passes by D3D11 timestamps, a report without a bar.
 //   T-SEA, recorded (part "sea_p7", only when named: <the take's folder> <the file to write>) the sea of two recorded frames, for
 //          test\tw_game_draws --motion: the take's finished motion, the sea's visible pixels replaced by ours. Bars here: their number within 0.5 % of
-//          the judge's; our vertex shader loses the pixels the form before lost behind the game's depth alone, no other (its water's height
-//          is the game's with mul and add for mad: 4 of 6.7 million in one of the frames); CONTROL: the vertex number's form gives the same bits
+//          the judge's; our vertex shader loses no pixel behind the game's depth alone (OCEAN_MAD; CONTROL: the form before, mul and add for
+//          the game's mad, loses 4 of 6.7 million in one of P7's frames); CONTROL: the vertex number's form gives the same bits
 //          under a camera that stands (so only T-SEA tells them apart).
 #pragma once
 
@@ -732,7 +732,8 @@ static void TestTake() {
   const auto lost_before = lost;
   const std::string name = std::string("T-SEA ") + of->name;
   const Written written = run(ROW, {});
-  Check(lost == lost_before, name + ": behind the game's depth alone the pixels the form before lost, no other", std::format("{} and {} lost", lost[0].size(), lost[1].size()));
+  Check(lost[0].empty() && lost[1].empty(), name + ": no pixel lost behind the game's depth alone",
+        std::format("{} and {} lost (the form before: {} and {})", lost[0].size(), lost[1].size(), lost_before[0].size(), lost_before[1].size()));
   const auto finished = blob(of->frames[1], of->motion);
   const auto depths = blob(of->frames[1], of->depth);
   std::vector<std::array<float, 2>> motion(size_t{WIDTH} * HEIGHT);

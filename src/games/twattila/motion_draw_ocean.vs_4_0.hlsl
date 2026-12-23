@@ -45,6 +45,13 @@ Texture2D<float4> sea_bed_info_texture_sampler : register(t0);
 
 #include "./motion.hlsli"
 
+// The sea of MotionKind::SEA (MOTION_SEA) is as high as the game's depth-only draw to the last bit: its bytecode has mads where fxc splits these.
+#ifdef MOTION_SEA
+#define OCEAN_MAD(a, b, c) mad(a, b, c)
+#else
+#define OCEAN_MAD(a, b, c) (a) * (b) + (c)
+#endif
+
 static float motion_time;
 static float4 motion_rows[4];
 
@@ -74,10 +81,10 @@ void GameMain(
   if (r0.z == 0) {
     r0.xy = float2(0.00048828125,0.00048828125) * r0.xy;
     r0.xyzw = sea_bed_info_texture_sampler.SampleLevel(sea_bed_info_texture_sampler_s, r0.xy, 0).xyzw;
-    r0.x = r0.x * g_vs_sea_info.y + g_vs_sea_info.x;
+    r0.x = OCEAN_MAD(r0.x, g_vs_sea_info.y, g_vs_sea_info.x);
     r0.zw = float2(0.0399999991,0.0399999991) * v0.xz;
-    r1.xy = v0.xz * float2(0.0199999996,0.0199999996) + motion_time;
-    r0.zw = motion_time * float2(2,2) + r0.zw;
+    r1.xy = OCEAN_MAD(v0.xz, float2(0.0199999996,0.0199999996), motion_time);
+    r0.zw = OCEAN_MAD(motion_time, float2(2,2), r0.zw);
     r1.xy = sin(r1.xy);
     r0.zw = sin(r0.zw);
     r0.z = r1.x + r0.z;
@@ -96,10 +103,10 @@ void GameMain(
   r0.x = saturate(r0.x + r0.x);
 #endif
   r1.x = v0.y + -r0.y;
-  r0.y = r0.w * r1.x + r0.y;
+  r0.y = OCEAN_MAD(r0.w, r1.x, r0.y);
 #ifndef OCEAN_KEEP_OVER_LAND
   r0.w = -4 + -r0.y;
-  r0.x = r0.x * r0.w + r0.y;
+  r0.x = OCEAN_MAD(r0.x, r0.w, r0.y);
 #else
   // The water stays at the blended wave / mesh height over land (no sink toward -4 m where the seabed map says land).
   r0.x = r0.y;
