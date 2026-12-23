@@ -811,7 +811,8 @@ struct Shared {
   uint32_t rt_dynamic_uvs = 0;  // the helper's alpha-tested corners a request (by its GPU's memory; 0: RT_DYNAMIC_UVS / 2)
   // The addon's (v17): Ray Reconstruction's specular hit distance (R16F at the textures' size, made with the reflections'
   // textures, opened with the others; 0: none), which a reflections request with RT_REFLECTIONS_RAW writes (metres to
-  // what each pixel's reflection rays met; RR_SKY_HIT_DISTANCE where none met or none were traced). An evaluation with
+  // what each pixel's reflection rays met; RR_SKY_HIT_DISTANCE where none met, rr_specular.hlsli
+  // RrHitDistanceWithoutRay where none were traced). An evaluation with
   // `rr_hit_distance_written` 1 (written this frame, or the add-on's fill: Prepare's `hit_distance_fill`) gives it Ray
   // Reconstruction.
   uint64_t rr_hit_distance = 0;

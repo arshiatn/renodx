@@ -15,13 +15,10 @@
 // - [OURS]: the reduced-size pass (g_buffers_scale below 1): of the 4 nearest of its texels the one nearest in depth, not
 //   blended, for the same reason. With g_keep_rays the texels it left to the rays too: nearest to one, the pixel is theirs.
 //   A texel's depth is that of the pixel it stands for (reflection_pixel.hlsli).
-// - Pixels the pass did not draw: 65504, or with g_keep_rays the ray-traced reflections' own distance, left as it is.
-// - All of it by the pixel's roughness guide (RrHitDistance): from 0.25 on 0. Water by its own: the guide still holds the bed's here
-//   (the sun light draws', before the water; it is written again at this pass only for rays, rt_core.hpp Reflections). No guide
-//   bound: 0, every surface smooth.
+// - Pixels the pass did not draw: no reflection ray's, by the pixel's roughness guide (RrHitDistanceWithoutRay; no guide bound:
+//   smooth, 65504), or with g_keep_rays the ray-traced reflections' own distance, left as it is.
 // - SSR_NVIDIA (ssr_rr_hits_nvidia.cs, after ssr_nvidia.cs's march, whose length is from the surface and which has no depth fade):
-//   its length at a confidence from 1 % on, 65504 for the rest and for what the pass does not draw. With g_keep_rays the water
-//   alone (what the rays left to it).
+//   its length at a confidence from 1 % on, 65504 for the rest. With g_keep_rays the water alone (what the rays left to it).
 cbuffer camera_VS_PS : register(b0)
 {
   float3 camera_position : packoffset(c0);
@@ -46,17 +43,21 @@ cbuffer ssr_rr_hits : register(b2)
 
 Texture2D<float2> t_hit : register(t0);  // the march's length, its confidence (0 a miss, -2 not drawn or the rays')
 Texture2D<float> t_depth : register(t1);
-#ifndef SSR_NVIDIA
+#ifdef SSR_NVIDIA
+Texture2D<float> t_roughness : register(t2);    // Ray Reconstruction's guide
+Texture2D<float4> t_material : register(t4);    // the material's flags in w
+#else
 Texture2D<float4> t_normal : register(t2);
+Texture2D<float> t_roughness : register(t4);    // Ray Reconstruction's guide
 #endif
 Texture2D<uint4> t_stencil : register(t3);
-Texture2D<float> t_roughness : register(t4);  // Ray Reconstruction's guide
-Texture2D<float4> t_material : register(t5);  // the material's flags in w
 RWTexture2D<float> t_rw_hit_distance : register(u0);
 
 #include "./reflection_pixel.hlsli"
 #include "./rr_specular.hlsli"
+#ifdef SSR_NVIDIA
 #include "./ssr_nvidia.hlsli"
+#endif
 
 static const float SKY_HIT_DISTANCE = 65504.f;  // dlaa_bridge.h RR_SKY_HIT_DISTANCE
 
@@ -72,11 +73,9 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const float depth = t_depth.Load(int3(pixel, 0));
   float2 hit = float2(0.f, -2.f);
   const bool solid = (t_stencil.Load(int3(pixel, 0)).y & 15u) == 1u;  // the surfaces the pass draws
-  const bool water = solid && SsrNvidiaWater(t_material.Load(int3(pixel, 0)).w);
-  const float roughness = water ? SSR_NVIDIA_WATER_ROUGHNESS : t_roughness.Load(int3(pixel, 0));
 #ifdef SSR_NVIDIA
   const bool drawn = solid;
-  if (g_keep_rays != 0u && !water) return;
+  if (g_keep_rays != 0u && !(solid && SsrNvidiaWater(t_material.Load(int3(pixel, 0)).w))) return;
 #else
   static const bool drawn = true;  // the draw's own mark says it
 #endif
@@ -104,19 +103,18 @@ void main(uint2 pixel : SV_DispatchThreadID)
       }
     }
   }
-#ifdef SSR_NVIDIA
-  t_rw_hit_distance[pixel] = RrHitDistance(roughness, (hit.y >= 0.01f) ? min(hit.x, SKY_HIT_DISTANCE) : SKY_HIT_DISTANCE);
-#else
   if (hit.y < -1.5f)
   {
-    if (g_keep_rays == 0u) t_rw_hit_distance[pixel] = RrHitDistance(roughness, SKY_HIT_DISTANCE);
+    if (g_keep_rays == 0u) t_rw_hit_distance[pixel] = RrHitDistanceWithoutRay(t_roughness.Load(int3(pixel, 0)));
     return;
   }
-
+#ifdef SSR_NVIDIA
+  t_rw_hit_distance[pixel] = (hit.y >= 0.01f) ? min(hit.x, SKY_HIT_DISTANCE) : SKY_HIT_DISTANCE;
+#else
   const float depth_fade = saturate((g_depth_falloff_range.y - depth) / (g_depth_falloff_range.y - g_depth_falloff_range.x));
   if (min(hit.y, 1.f - depth_fade) < 0.5f)
   {
-    t_rw_hit_distance[pixel] = RrHitDistance(roughness, SKY_HIT_DISTANCE);
+    t_rw_hit_distance[pixel] = SKY_HIT_DISTANCE;
     return;
   }
   const float2 uv = (float2(pixel) + 0.5f) * g_viewport_dimensions.zw;
@@ -125,7 +123,6 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const float3 normal = normalize(t_normal.Load(int3(pixel, 0)).xyz * 2.f - 1.f);
   const float forward = dot(reflect(normalize(world.xyz - camera_position), normal), view._m02_m12_m22);
   const float bias = depth * g_depth_bias_intensity;
-  t_rw_hit_distance[pixel] =
-      RrHitDistance(roughness, min(sqrt(max(hit.x * hit.x - 2.f * hit.x * bias * forward + bias * bias, 0.f)), SKY_HIT_DISTANCE));
+  t_rw_hit_distance[pixel] = min(sqrt(max(hit.x * hit.x - 2.f * hit.x * bias * forward + bias * bias, 0.f)), SKY_HIT_DISTANCE);
 #endif
 }

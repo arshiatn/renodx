@@ -49,5 +49,5 @@ void main(uint3 id : SV_DispatchThreadID)
   specular_albedo[id.xy] = float4(RrSpecularAlbedo(albedo.a * t_specular[id.xy].rgb, linear_roughness, n_dot_v), 1.f);
   normals[id.xy] = float4(world_normal, 0.f);
   roughness[id.xy] = linear_roughness;
-  specular_hit_distance[id.xy] = RrHitDistance(linear_roughness, 65504.f);  // no ray left it: dlaa_bridge.h RR_SKY_HIT_DISTANCE
+  specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(linear_roughness);
 }
