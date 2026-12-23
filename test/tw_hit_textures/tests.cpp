@@ -1116,9 +1116,12 @@ void Keep(Game* game) {
   textures.clear();
   game->context->Flush();
   const auto held = [&](uint32_t id) { return !game->writer.textures_[id].views.empty(); };
+  bool all_named = true;
   const auto frames = [&](uint32_t count, bool keeps) {
     for (uint32_t frame = 0; frame < count; ++frame) {
-      if (keeps && frame % WALK == 0) std::ranges::for_each(expected, [&](const Expected& texture) { game->writer.Keep(texture.id); });
+      if (keeps && frame % WALK == 0) {
+        for (const Expected& texture : expected) all_named = game->writer.Keep(texture.id) && all_named;
+      }
       const bool last = keeps && frame + 1 == count;
       game->on_fill = [&] {
         test->first_id = hit::FIRST_ID;
@@ -1139,8 +1142,13 @@ void Keep(Game* game) {
   game->Bar("kept with every byte", all_held && test->compared_mips == 31 && test->wrong_bytes == 0);
   game->Bar("two alike, one of them replaced", twin_now != replaced);
   game->Bar("not named, let go of", !other_held);
+  game->Bar("Keep says which", all_named && !game->writer.Keep(ids[NOT_KEPT]));
   frames(2 * WALK + 8, false);
   game->Bar("let go of once Keep stops", std::ranges::none_of(expected, [&](const Expected& texture) { return held(texture.id); }));
+  // The next texture with this id: what is known of the one before it must not count for it.
+  const uint32_t version = game->writer.Version(ids[MASK]);
+  game->writer.Free(ids[MASK]);
+  game->Bar("no version twice for an id", game->writer.Version(ids[MASK]) > version);
 }
 
 void RouteOff(Game* game) {

@@ -115,6 +115,7 @@ class PageWriter {
                      .view_format = static_cast<uint32_t>(view_desc.Format), .flags = flags},
           .state = State::NEW,
           .last_used = frame_,
+          .version = textures_[id + layer].version,
       };
       changed_.push_back(id + layer);
     }
@@ -124,15 +125,19 @@ class PageWriter {
     return id;
   }
 
-  // `id` stays although no draw uses it: a mesh in the rays that the game does not draw now has it. Asked again within KEPT_FRAMES.
-  // A texture the game itself let go of stays too: its last views are this class's.
-  void Keep(uint32_t id) {
+  // `id` stays although no draw uses it: a mesh in the rays that the game does not draw now has it. Asked with the mesh's capture (a
+  // texture the game lets go of before the first walk would go at once, LetGo) and again within KEPT_FRAMES. A texture the game
+  // itself let go of stays too: its last views are this class's. False: `id` is nobody's texture any more, or on its way to
+  // another's; the mesh is to be captured again. [RX rtx_texture_manager.cpp:1130 retainTexture: each live instance holds its own.]
+  [[nodiscard]] bool Keep(uint32_t id) {
     const std::shared_lock lock(mutex_);
-    if (id < FIRST_ID || id >= textures_.size() || (textures_[id].state != State::NEW && textures_[id].state != State::LIVE)) return;
+    if (id < FIRST_ID || id >= textures_.size() || (textures_[id].state != State::NEW && textures_[id].state != State::LIVE)) return false;
     std::atomic_ref(textures_[id - textures_[id].layer].kept).store(frame_, std::memory_order_relaxed);
+    return true;
   }
 
-  // One more with every write of the game's into it: what was baked from an older one is out of date.
+  // One more with every write of the game's into it: what was baked from an older one is out of date. No id has a version twice, not
+  // even for another texture (Free), until Reset.
   [[nodiscard]] uint32_t Version(uint32_t id) const {
     const std::shared_lock lock(mutex_);
     return id < textures_.size() ? textures_[id].version : 0;
@@ -943,7 +948,7 @@ class PageWriter {
       relations_.erase((uint64_t{partner} << 32u) | id);
       std::erase(textures_[partner].partners, id);
     }
-    texture = {};
+    texture = {.version = texture.version + 1};
     free_ids_.emplace_back(id, frame_);
   }
 
