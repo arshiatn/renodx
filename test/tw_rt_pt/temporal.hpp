@@ -561,7 +561,7 @@ class TemporalTest {
     return axis != 3 && path.ReconnectionLength() == 2 && std::abs(std::bit_cast<float>(path.words[axis]) - position[axis]) < 1e-3f;
   }
 
-  // The primary surface has no face rule until its reflection strength is known (rt_rtxdi_pt_bridge.hlsli [OURS] 45), so some
+  // The primary surface has no face rule until its reflection strength is known (rt_rtxdi_pt_bridge.hlsli [OURS OP-256]), so some
   // of its paths end on it: their share, none with NVIDIA's rule there too, and none without it where the normal map leaves the
   // face's normal alone (PICTURE_FLAT): the tilt is the whole cause.
   void LeavesItsFace() {
