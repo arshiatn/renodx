@@ -32,7 +32,7 @@ void PtSplit(RAB_Surface surface, PtLobes lobes, RTXDI_PTReservoir reservoir, ou
     shine = light;
   } else {
     PtShares shares = PtSharesOf(surface, lobes, direction);
-    if (reservoir.pathLength == 2u) {
+    if (PtEndsInSky(reservoir)) {
       float3 matte_sky;
       float3 shine_sky;
       PtSkies(surface, direction, matte_sky, shine_sky);
@@ -67,12 +67,6 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   // [OURS] 35: a pixel without a base colour shows no light, and its w 0 keeps it out of the Light Bounce apply's gather,
   // which would spread its 0 over its neighbours (the add-on's light_bounce_apply.hlsli).
   const float3 colour = PtLobeColour(surface);
-#if defined(PT_COLOUR)
-  // The pick left the light of all the paths it weighed here (R-2562). Only where NVIDIA's decorrelation took the pixel's own new
-  // path is that one shown instead: its dice, thrown again (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Decorrelation.hlsli:116-120).
-  RTXDI_RandomSamplerState dice = RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_FINAL_SHADING_RANDOM_SEED);
-  if (RTXDI_GetNextRandom(dice) < swap_odds)
-#endif
   float3 matte = reservoir.weightSum * reservoir.targetFunction;
   if (PtShines(surface)) {
     const PtLobes lobes = PtLobesOf(surface);
@@ -92,6 +86,12 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     }
     reflection[pixel] = StoredHalf(float4(reflection[pixel].rgb + shine, reflection[pixel].a));
   }
+#if defined(PT_COLOUR)
+  // The pick left the light of all the paths it weighed here (R-2562). Only where NVIDIA's decorrelation took the pixel's own new
+  // path is that one shown instead: its dice, thrown again (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Decorrelation.hlsli:116-120).
+  RTXDI_RandomSamplerState dice = RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_FINAL_SHADING_RANDOM_SEED);
+  if (RTXDI_GetNextRandom(dice) < swap_odds)
+#endif
   bounce[pixel] = any(colour > 0.f) ? float4(PtDemodulate(matte, colour), positions[pixel].w) : 0.f;
 #if defined(MUTANT_SKY_TWICE)
   bounce[pixel] += float4(own_sky[((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u][pixel].rgb, 0.f);  // tests only

@@ -80,7 +80,9 @@ struct PathConstants {
   uint32_t previous_positions_slice = 0;
   uint32_t lights_in_bounce = 0;
   uint32_t reuse_tests = 0;
-  std::array<uint32_t, 3> padding = {};
+  std::array<uint32_t, 16> others = {};
+  uint32_t probe_mode = 0;  // word 61
+  std::array<uint32_t, 2> padding = {};
 };
 // HangSheet's sheets. rt_scene.hlsli RECORD_MASKED (leaves without holes: their triangles are opaque) and RECORD_THIN.
 inline constexpr uint32_t LEAVES = 1;
@@ -205,6 +207,7 @@ class Picture {
   Row4 hit_colour = {0.40f, 0.36f, 0.30f, 1.f};        // the base colour of the paths' hits off the screen; before Create*
   // The module's passes are built with these too (not the picture's own).
   std::vector<std::string> module_defines;
+  uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
 
   // The lamps as real torches, spheres of 1.5 m whose light comes from the point a path picked (rt_light_point.hlsli); or not.
   void LightWithRealTorches(bool real) {
@@ -281,6 +284,14 @@ class Picture {
     return Fill();
   }
 
+  // A closed room of 16 x 6 x 14 m.
+  bool CreateRoom() {
+    for (const float height : {0.f, 6.f}) Quad({-8.f, height, -4.f}, {0.f, 0.f, 14.f}, {16.f, 0.f, 0.f});
+    for (const float side : {-8.f, 8.f}) Quad({side, 0.f, -4.f}, {0.f, 6.f, 0.f}, {0.f, 0.f, 14.f});
+    for (const float end : {-4.f, 10.f}) Quad({-8.f, 0.f, end}, {0.f, 6.f, 0.f}, {16.f, 0.f, 0.f});
+    return Fill();
+  }
+
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
   bool Run(const std::string& file, std::vector<std::string> defines, const twattila::dlaa_helper::PtConstants& constants, const PictureCamera& now, const PictureCamera& before) {
     defines.insert(defines.end(), more_defines.begin(), more_defines.end());
@@ -319,7 +330,8 @@ class Picture {
     const PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
                                  .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u),
-                                 .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u};
+                                 .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u,
+                                 .probe_mode = probe_mode};
     LightConstants lights;
     lights.light_count = lamps_lit ? 3 : 0;
     lights.lights = {{{-6.f, 2.5f, 6.f, 14.f}, {3.f, 4.f, -2.f, 12.f}, {-20.f, 3.f, 20.f, 18.f}}};
@@ -374,6 +386,10 @@ class Picture {
         {"picture_albedo", texture(guide_albedo_)},
         {"guide_roughness", texture(guide_roughness_)},
         {"picture_roughness", texture(guide_roughness_)},
+        {"specular_f0", texture(specular_f0_)},
+        {"picture_f0", texture(specular_f0_)},
+        {"reflection", texture(reflection_)},
+        {"specular_hit_distance", texture(hit_distance_)},
         {"light_kept", {.resource = kept_light_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = 4}},
         {"bounce", texture(bounce_)},
         {"own_sky[0]", texture(own_sky_)},
@@ -477,6 +493,11 @@ class Picture {
   std::vector<Row4> Positions() { return As<Row4>(gpu_->ReadTexture(positions_.Get(), 16)); }
   std::vector<Row4> Bounce() { return As<Row4>(gpu_->ReadTexture(bounce_.Get(), 16)); }
   std::vector<Row4> OwnSky() { return As<Row4>(gpu_->ReadTexture(own_sky_.Get(), 16)); }
+  std::vector<Row4> Normals() { return As<Row4>(gpu_->ReadTexture(guide_normals_.Get(), 16)); }
+  std::vector<uint8_t> Roughness() { return gpu_->ReadTexture(guide_roughness_.Get(), 1); }
+  std::vector<std::array<uint8_t, 4>> SpecularF0() { return As<std::array<uint8_t, 4>>(gpu_->ReadTexture(specular_f0_.Get(), 4)); }
+  std::vector<Row4> Reflection() { return As<Row4>(gpu_->ReadTexture(reflection_.Get(), 16)); }
+  std::vector<float> HitDistance() { return As<float>(gpu_->ReadTexture(hit_distance_.Get(), 4)); }
   std::vector<std::array<uint8_t, 4>> Albedo() { return As<std::array<uint8_t, 4>>(gpu_->ReadTexture(guide_albedo_.Get(), 4)); }
 
  private:
@@ -542,6 +563,9 @@ class Picture {
     guide_normals_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     guide_albedo_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
     guide_roughness_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8_UNORM);
+    specular_f0_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+    reflection_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    hit_distance_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_FLOAT);
     bounce_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     own_sky_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     for (ComPtr<ID3D12Resource>& texture : previous_) texture = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_UINT);
@@ -645,7 +669,7 @@ class Picture {
   static constexpr size_t HOLED_MESH = 3;           // and its record; built once a LeafForm from here on
   std::array<ComPtr<ID3D12Resource>, 6> bottom_;
   ComPtr<ID3D12Resource> vertices_, normals_, records_, kept_light_, sun_, top_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
-  ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, bounce_, own_sky_;
+  ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, specular_f0_, reflection_, hit_distance_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
   uint8_t lamp_kind_ = 0;

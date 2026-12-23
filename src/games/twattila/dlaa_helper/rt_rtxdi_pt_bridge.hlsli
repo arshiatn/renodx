@@ -946,7 +946,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       if (ctx.ShouldSampleEmissiveSurfaces()) ctx.RecordEmissiveLightSample(surface.albedo, from, random.initialRandomSamplerState);
       // The last furnace surface one below the module's maxBounceDepth (the initial context's: the unit rule's
       // mapping, which MUTANT_BRIDGE_DEPTH_M1 shortens): N = PATH_BOUNCES + 1 surfaces, PathRadiance's.
-      if (ctx.GetBounceDepth() + 1u >= ctx.GetMaxPathBounce()) break;
+      // A replay ends at the surface its path did.
+      if (ctx.GetBounceDepth() + (initial ? 1u : 0u) >= ctx.GetMaxPathBounce()) break;
       if (abs(dot(ray.Direction, surface.normal)) < PROBE_GRAZING) probe_grazed = true;
       ctx.IncreaseBounceDepth();
       continue;
@@ -1022,12 +1023,20 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
   }
 }
 
+// Whether the path's light is the sky its first ray met: no surface here shines by itself, but the tests' furnace.
+bool PtEndsInSky(RTXDI_PTReservoir reservoir) {
+#if defined(PATH_PROBE)
+  if (ProbeFurnace()) return false;
+#endif
+  return reservoir.pathLength == 2u;
+}
+
 // Ray Reconstruction's specular hit distance after a pass took another pixel's path: the first segment of the path it shows, whichever
 // lobe drew it. A path that joins at its first hit was not walked again.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:289-296, TemporalResampling.hlsl:75-79.
 float PtMovedDistance(RAB_Surface surface, RTXDI_PTReservoir reservoir, RAB_PathTracerUserData user_data) {
   if (reservoir.rcVertexLength != 2u) return user_data.first_distance;
-  return (reservoir.pathLength == 2u) ? SKY_HIT_DISTANCE : distance(EyePlace(reservoir.translatedWorldPosition), surface.position);
+  return PtEndsInSky(reservoir) ? SKY_HIT_DISTANCE : distance(EyePlace(reservoir.translatedWorldPosition), surface.position);
 }
 
 #else

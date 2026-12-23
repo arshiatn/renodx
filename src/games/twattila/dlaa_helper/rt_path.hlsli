@@ -1600,7 +1600,9 @@ static const uint PROBE_REFERENCE_BOUNCES = 6u;
 static const float PROBE_GRAZING = 0.01f;
 static uint probe_left = 0u;       // the furnace path: 0 stayed in the box, 1 left it, 2 left it after a grazing hit
 static bool probe_grazed = false;  // a furnace hit of the path's within PROBE_GRAZING of its surface
-#if !defined(MUTANT_BRIDGE_PROBE_ONLY)
+#if defined(PT_TEST_FURNACE)
+static bool probe_running = true;  // the module's own passes in the furnace (test\tw_rt_pt, part shine)
+#elif !defined(MUTANT_BRIDGE_PROBE_ONLY)
 static bool probe_running = false;
 #endif
 static bool probe_seen = false;  // the first surface's light came by the screen's route

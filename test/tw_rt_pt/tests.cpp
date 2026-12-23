@@ -38,6 +38,7 @@
 #include "./gpu.hpp"
 #include "./picture.hpp"
 #include "./scenes.hpp"
+#include "./shine.hpp"
 #include "./sky.hpp"
 #include "./spatial.hpp"
 #include "./temporal.hpp"
@@ -985,7 +986,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | odd]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | shine | odd]\n");
     return 2;
   }
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -993,7 +994,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_ODD)
   const std::vector<std::string> known = {"settings", "odd"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "shine"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1022,6 +1023,7 @@ int main(int argc, char** argv) {
         if (wanted(spatial)) CheckSpatial(&gpu, argv[1], argv[3], spatial);
       }
       if (wanted("sky")) SkyTest(&gpu, argv[1], argv[3]).Run();
+      if (wanted("shine")) ShineTest(&gpu, argv[1], argv[3]).Run();
       for (const std::string scene : {"holes", "nearing"}) {
         if (wanted(scene)) {
           Picture picture(&gpu, argv[1], argv[3]);
