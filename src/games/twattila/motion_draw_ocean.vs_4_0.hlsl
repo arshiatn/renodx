@@ -197,6 +197,14 @@ void main(
   motion_now = float4((game_position.xy - motion_game_jitter.xy * game_position.w) * motion_scale, game_position.zw);
 #ifdef MOTION_PAST
   motion_before = MotionBefore(motion_now, motion_scale, MotionFromEye(world), MotionFromEye(previous_world));
+#ifdef MOTION_SEA
+  [branch]
+  if (motion_known) {
+    // The water by its resting place, for motion_sea_pixels.cs: the pixel shader's divides leave the place from the eye and the mark.
+    motion_now = float4(0.f, 0.f, -MOTION_SEA_MARK * game_position.w - game_position.z, game_position.w);
+    motion_before = float4(v1.xz - motion_eye.xz, 0.f, 1.f);
+  }
+#endif
 #else
   const float4 previous_clip = float4(dot(previous_world, motion_previous[0]), dot(previous_world, motion_previous[1]),
                                       dot(previous_world, motion_previous[2]), dot(previous_world, motion_previous[3]));
