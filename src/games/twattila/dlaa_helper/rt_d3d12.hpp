@@ -449,7 +449,7 @@
 // Its ReSTIR PT module (R-1865): NVIDIA's passes and their host half. Not in the lab build NRD_SAMPLER_ARMS, whose root signature
 // has no words left for their constants.
 #if defined(RENODX_UNIFIED_PT_PRIMARY) && !defined(NRD_SAMPLER_ARMS)
-#if defined(RENODX_RECORDER)  // the path reuse forms tests play against NVIDIA's shipped one (rt_pt_host.hpp PtReuse)
+#if __has_include("rt_recorder_build.h")  // the path reuse forms tests play against NVIDIA's shipped one (rt_pt_host.hpp PtReuse)
 #include "rt_pt_final_colour.h"
 #include "rt_pt_pair_shift.h"
 #include "rt_pt_pair_shift_omm.h"
@@ -14114,7 +14114,7 @@ class RtScene12 {
       std::array<wchar_t, 16> value = {};
       const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_REUSE", value.data(), static_cast<DWORD>(value.size()));
       const std::wstring_view asked(value.data(), std::min<size_t>(length, value.size() - 1));
-      const auto* const found = std::ranges::find_if(PT_REUSES, [&](const PtReuse& reuse) { return std::ranges::equal(reuse.word, asked); });
+      const auto found = std::ranges::find_if(PT_REUSES, [&](const PtReuse& reuse) { return std::ranges::equal(reuse.word, asked); });
       const bool known = found != PT_REUSES.end();
       return PtReuseTest{.reuse = (known ? *found : PT_REUSES[0]),
                          .refused = (known ? std::string() : std::filesystem::path(asked).string()),
