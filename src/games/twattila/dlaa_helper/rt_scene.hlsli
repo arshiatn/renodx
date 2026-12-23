@@ -1061,6 +1061,8 @@ bool PlacesFromEye() {
 // RaytracingShared.hlsli:56-62; its mirror ray, TraceOpaque.cs.hlsl:374]. NRD-Sample's scene stands round its camera
 // (NRDSample.cpp:3925-3926). A host that still sends places from the map's origin has them through an inverse stored in float32,
 // about a depth step off for the whole frame, as much as this step (R-2609): RayOrigin there, until its places are from the eye.
+// A 24-bit depth with its near plane at 1 m rounds a place by up to d^2 / 2^25 m, more than this step beyond 4.9 km at 2160 lines, 7.4 km
+// at 1440: what faces the camera there loses light until the place itself is exact (R-2381).
 float3 BounceOrigin(float4 position, float3 normal, bool planar, float4 row_y, float4 row_w) {
   if (OnTracedGround(position) || !PlacesFromEye()) return RayOrigin(position, normal, planar);
   return position.xyz + normal * QuarterPixel(position.xyz, row_y, row_w);

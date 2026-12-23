@@ -4855,7 +4855,7 @@ bool AttachAddon() {
   std::optional<twattila::soldier_motion::GeometryNumbers> soldiers;
   if constexpr (ATTILA64) {
     soldiers = twattila::soldier_host::Install(
-        {.lists = __soldier_lists, .past = __soldier_past, .corners = __soldier_corners, .pixels = __soldier_pixels},
+        {.lists = __soldier_lists, .past = __soldier_past, .corners = __soldier_corners, .pixels = __soldier_pixels, .pixels_depth = __soldier_pixels_depth},
         {.check_vertex_shader = __soldier_check_vs, .check_pixel_shader = __soldier_check, .check_parts_pixel_shader = __soldier_check_parts});
   }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);

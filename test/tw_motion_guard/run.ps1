@@ -7,8 +7,8 @@
 #   parent: both divides unguarded), extracted into taa_base_src.
 # Byte gate H first (R-1969's, its base moved to each change's parent: R-1969's run against 86de0f28d passed with its four
 # shaders, S\coord_1217\r1969\run_2.log; R-1973's against d40a14e07 with aa_taa_resolve; the join of atn-mods and the helper
-# branch, R-2348, against its atn-mods parent with rt_debug; lane S04-upscale's against 52651d034; now the motion lane's
-# first step, R-2322a M8, against the joined lanes: the lists written before any data, 12-19 23:2x): every add-on shader the build
+# branch, R-2348, against its atn-mods parent with rt_debug; lane S04-upscale's against 52651d034; the motion lane's first
+# step, R-2322a M8, against 535bd2a47; now the draws' own view depth, R-2381, against the commit before it): every add-on shader the build
 # compiles (src\games\<add-on>\**\<name>.<p|c|v>s_<major>_<minor>.hlsl, CMakeLists.txt build_shader_target) whose
 # includes reach an HLSL file changed since $GateBase, compiled by bin\fxc.exe with the build's Release flags from this
 # tree and from $GateBase's files: the ones whose bytes differ are exactly those named in $IntendedShaders, every one of
@@ -37,20 +37,13 @@ $ErrorActionPreference = 'Stop'
 $DrawBase = 'fac8913cf'
 $PathBase = '86de0f28d'
 $TaaBase = 'd40a14e07'
-$GateBase = '535bd2a47'
-# The readers of the motion targets (motion.hlsli: the depth's sign is the word). Not the motion shaders themselves: without
-# motion_past.hlsli they are the parked games' and stay as they were.
-$IntendedShaders = @('aa_dlaa_prepare.cs_5_0.hlsl', 'aa_dlaa_finish.cs_5_0.hlsl', 'aa_taa_resolve.cs_5_0.hlsl', 'velocity_merge.cs_5_0.hlsl')
-# No comparable base: these include motion.hlsli and use its MOTION_KNOWN since the AO's NVIDIA denoise (fix_AO2_1220,
-# a5c52854d / 54b492f26), and $GateBase's motion.hlsli has no such word, so their base side cannot compile. Each must fail
-# there for that reason alone (else its name is stale: FAIL) and compile from this tree; any other failed compile fails the
-# gate. Their bytes: test/tw_ao_denoise's byte list ($IntendedShaders there, against its -Base) and its rows R and B3
-# (the shipped resolve and upsample against NVIDIA's form, a motion not known); in the pass, test/tw_ao_ssr_passes.
-$NoBaseShaders = @('src\games\twattila\ao_resolve.ps_5_0.hlsl', 'src\games\twattila\ao_upsample.ps_5_0.hlsl',
-  'src\games\twthronesofbritannia\ao_resolve.ps_5_0.hlsl', 'src\games\twthronesofbritannia\ao_upsample.ps_5_0.hlsl',
-  'src\games\twrome2\ao_resolve01.ps_5_0.hlsl', 'src\games\twrome2\ao_upsample01.ps_5_0.hlsl')
-# What the motion lane changes since $GateBase: its motion files, its unit capture shaders and the three readers.
-$GateFiles = '^src/games/twattila/(motion[^/]*|rt_capture_unit[^/]*|aa_dlaa_prepare\.cs_5_0|aa_dlaa_finish\.cs_5_0|aa_taa_resolve\.cs_5_0)\.hlsli?$'
+$GateBase = '6760c1b8e'
+# The one reader of the depth target that asks for more than MotionDepthMatches: the debug view.
+$IntendedShaders = @('aa_dlaa_finish.cs_5_0.hlsl')
+# No comparable base: none.
+$NoBaseShaders = @()
+# What the change touches: the debug view and the soldiers' pass with the view depth.
+$GateFiles = '^src/games/twattila/(motion[^/]*|aa_dlaa_finish\.cs_5_0|soldier_pixels[^/]*)\.hlsli?$'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_guard' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
@@ -77,11 +70,7 @@ if ($Step -eq 'run') {
   return
 }
 if (Test-Path -LiteralPath $builtStamp) { Remove-Item -LiteralPath $builtStamp -Force -Confirm:$false }
-# A _past wrapper for every vertex shader of the base that draws motion (not those that record), three pixel shaders (the
-# deformed meshes' capture since ruling V22) and the past's compute shader.
-$NewShaders = @('motion_past.cs_5_0.hlsl', 'motion_wind_past.ps_5_0.hlsl', 'motion_unit_recorded_past.ps_5_0.hlsl', 'motion_capture_past.ps_5_0.hlsl') +
-  @(& git -C $repairRoot ls-tree --name-only $GateBase src/games/twattila/ | Split-Path -Leaf |
-    Where-Object { $_ -match '^motion_(?!capture_|record_|unit_point).*\.vs_\d_\d\.hlsl$' } | ForEach-Object { $_ -replace '\.vs_', '_past.vs_' })
+$NewShaders = @('soldier_pixels_depth.cs_5_0.hlsl')
 $text = (& git -C $repairRoot show "${DrawBase}:src/games/twattila/dxbc.hpp") -join "`n"
 if ($LASTEXITCODE -ne 0) { throw "git show ${DrawBase}:dxbc.hpp failed" }
 $opening = 'namespace twattila::dxbc {'

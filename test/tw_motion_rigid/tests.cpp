@@ -1509,7 +1509,8 @@ static std::vector<Texel> ReadWordsAt(const std::vector<std::array<double, 2>>& 
       stored = std::bit_cast<float>(redrawn[1]);
     }
     Texel& texel = texels[index];
-    texel.word = (stored == 0.f ? 0 : (stored < 0.f ? 1 : 2));
+    // -2 or less: drawn, without a motion of its own (dxbc.hpp STANDING_WORD).
+    texel.word = ((stored == 0.f || stored <= -2.f) ? 0 : (stored < 0.f ? 1 : 2));
     if (format == DXGI_FORMAT_R32G32_FLOAT) {
       texel.x = std::bit_cast<float>(motion[0]);
       texel.y = std::bit_cast<float>(motion[1]);
@@ -3430,6 +3431,7 @@ static void TestSoldierNumbers() {
     bool motion = true;  // else the game's own draws alone
     std::optional<twattila::soldier_motion::GeometryNumbers> soldiers;
     bool half = false;          // 16-bit motion asked for
+    bool view_depth = false;    // the depth's target with the view depth beside its word, as while rays are traced
     bool fetch = false;         // Fast Soldier Vertices
     int bytes_from = 0;         // the frame the vertex shader's bytes come in
     int device_goes_after = -1;
@@ -3509,6 +3511,7 @@ static void TestSoldierNumbers() {
     shaders.capture_pixel_shader = hosts[DRAPED].capture_code;
     shaders.soldiers = arm.soldiers;
     om::internal::drawn_motion_format.store(arm.half ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R32G32_FLOAT);
+    om::internal::drawn_depth_format.store(arm.view_depth ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32_FLOAT);
     const uint32_t own_vendor = twattila::dlaa_bridge::gpu_vendor.load();
     if (arm.vendor != 0) twattila::dlaa_bridge::gpu_vendor.store(arm.vendor);
     using twattila::soldier_motion::PrimitiveId;
@@ -3896,7 +3899,16 @@ static void TestSoldierNumbers() {
       seen.format = objects.drawn_motion_format;
       seen.pictures.push_back(ReadTexture(objects.drawn_motion.Get(), (seen.format == DXGI_FORMAT_R16G16_FLOAT ? 4u : 8u)));
       seen.pictures.back().resize(size_t{WIDTH} * HEIGHT * 8);  // read as 32 bits below; 16 bits are a failure of their own (seen.format)
-      seen.pictures.push_back(ReadTexture(objects.drawn_depth.Get(), 4));
+      if (arm.view_depth) {
+        // The words alone, as the pictures of the other arms.
+        const auto both = ReadTexture(objects.drawn_depth.Get(), 8);
+        auto& words = seen.pictures.emplace_back(both.size() / 2);
+        for (size_t at = 0; at < words.size(); at += 4) {
+          std::memcpy(&words[at], &both[at * 2], 4);
+        }
+      } else {
+        seen.pictures.push_back(ReadTexture(objects.drawn_depth.Get(), 4));
+      }
       const auto& soldiers = objects.soldiers;
       seen.grown = std::max(seen.grown, soldiers.records.grown);
       seen.copied = std::max(seen.copied, soldiers.meshes_copied);
@@ -4012,6 +4024,7 @@ static void TestSoldierNumbers() {
     seen.objects_left += objects.soldiers.draws.size();
     om::Uninstall();
     om::internal::drawn_motion_format.store(DXGI_FORMAT_R32G32_FLOAT);
+    om::internal::drawn_depth_format.store(DXGI_FORMAT_R32_FLOAT);
     if (arm.no_pair) renodx::utils::vtable::Uninstall(&create_texture_slot);
     twattila::dlaa_bridge::gpu_vendor.store(own_vendor);
     return seen;
@@ -4122,9 +4135,9 @@ static void TestSoldierNumbers() {
   // twice with one in the middle and soldiers after him. At 60 frames a second: they stand 1 m apart in straight ranks, and at 0.1 s a
   // frame, where a man may come 4.5 m, nobody could tell them apart by place (soldier_past.hlsli SOLDIER_FASTEST).
   if (control_header.empty() || control_header.starts_with("passes")) {
-    std::array<std::vector<uint8_t>, 4> codes;
-    for (size_t at = 0; at < codes.size(); ++at) codes[at] = CompileFile(std::array{"soldier_lists.cs_5_0", "soldier_past.cs_5_0", "soldier_corners.cs_5_0", "soldier_pixels.cs_5_0"}[at]);
-    const twattila::soldier_motion::PassShaders passes = {.lists = codes[0], .past = codes[1], .corners = codes[2], .pixels = codes[3]};
+    std::array<std::vector<uint8_t>, 5> codes;
+    for (size_t at = 0; at < codes.size(); ++at) codes[at] = CompileFile(std::array{"soldier_lists.cs_5_0", "soldier_past.cs_5_0", "soldier_corners.cs_5_0", "soldier_pixels.cs_5_0", "soldier_pixels_depth.cs_5_0"}[at]);
+    const twattila::soldier_motion::PassShaders passes = {.lists = codes[0], .past = codes[1], .corners = codes[2], .pixels = codes[3], .pixels_depth = codes[4]};
     auto passes_by_geometry = with_geometry;
     passes_by_geometry.passes = passes;
     auto passes_by_nvidia = with_nvidia;
@@ -4188,6 +4201,7 @@ static void TestSoldierNumbers() {
                            Run{.name = "the upscaler alone reads, behind NVIDIA's fast geometry shader", .soldiers = passes_by_nvidia, .wait_checked = true},
                            Run{.name = "a reader in the middle", .soldiers = passes_by_vertex, .readers = Run::Readers::MIDDLE},
                            Run{.name = "soldiers after Resolve, no reader until the last frame", .soldiers = passes_by_vertex, .readers = Run::Readers::LATE},
+                           Run{.name = "a reader in the middle, the view depth beside the depth", .soldiers = passes_by_geometry, .view_depth = true, .readers = Run::Readers::MIDDLE},
                            Run{.name = "a reader in the middle, 16-bit motion asked for", .soldiers = passes_by_geometry, .half = true, .readers = Run::Readers::MIDDLE},
                            Run{.name = "targets of another size in the 4th frame", .soldiers = passes_by_vertex, .resized_before = 3},
                            Run{.name = "anti-aliasing off after the 3rd frame, then on", .soldiers = passes_by_vertex, .off_after = 2},

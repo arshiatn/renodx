@@ -3035,6 +3035,8 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   object_motion::SetActive(object_motion_on);
   // The in-draw targets' format from the next moving draw on (a change makes them again).
   object_motion::internal::drawn_motion_format.store(internal::MotionFormatsFor(settings).drawn, std::memory_order_relaxed);
+  object_motion::internal::drawn_depth_format.store((settings.ray_tracing && object_motion::KnowsPast() ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32_FLOAT),
+                                                    std::memory_order_relaxed);
   object_motion::SetSurfaceTargets(object_motion_on && Upscales(settings.method) && settings.ray_reconstruction
                                    && !surface_guides_shader.empty());
   object_motion::ClearMotionTargets();

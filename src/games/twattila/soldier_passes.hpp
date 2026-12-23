@@ -131,6 +131,7 @@ struct Passes {
   ComPtr<ID3D11ComputeShader> past;
   ComPtr<ID3D11ComputeShader> corners;
   ComPtr<ID3D11ComputeShader> pixels;
+  ComPtr<ID3D11ComputeShader> pixels_depth;  // where the targets have the view depth
   ComPtr<ID3D11Buffer> past_constants;
   ComPtr<ID3D11Buffer> pixel_constants;
   ComPtr<ID3D11Buffer> view_constants;  // motion.hlsli motion_VS
@@ -207,7 +208,7 @@ inline void RestoreComputeState(ID3D11DeviceContext* native, const ComputeState&
 inline HRESULT MakePasses(ID3D11Device* device, const PassShaders& code, Passes* passes) {
   using Shader = std::pair<std::span<const uint8_t>, ComPtr<ID3D11ComputeShader>*>;
   for (const auto& [bytes, shader] : {Shader{code.lists, &passes->lists}, Shader{code.past, &passes->past}, Shader{code.corners, &passes->corners},
-                                      Shader{code.pixels, &passes->pixels}}) {
+                                      Shader{code.pixels, &passes->pixels}, Shader{code.pixels_depth, &passes->pixels_depth}}) {
     if (const HRESULT result = device->CreateComputeShader(bytes.data(), bytes.size(), nullptr, shader->GetAddressOf()); FAILED(result)) return result;
   }
   const auto make = [device](UINT bytes, ComPtr<ID3D11Buffer>* buffer) {
@@ -420,7 +421,8 @@ constexpr uint32_t DRAW_DISPATCH_SHIFT = 16;
 
 // The soldiers' pixels in `drawn` (the draws' two targets: a motion or a soldier's numbers, a depth or his mark) made motions, the
 // others handed on, all into `resolved`, `size` pixels. The frame's soldiers are looked up (LookUp). `view_constants`: motion.hlsli's motion_VS of the frame, its rows taking places from the eye. It
-// changes the compute bindings. Failed: nothing was written. `normals`: for the shader made with SOLDIER_WITH_DEPTH (soldier_pixels.cs).
+// changes the compute bindings. Failed: nothing was written. Targets whose depth has a second channel (the view depth) get the shader made
+// with SOLDIER_WITH_DEPTH (soldier_pixels.cs), and `normals` is its.
 inline HRESULT ResolvePixels(ID3D11Device* device, ID3D11DeviceContext* native, const FrameDraws& frame, std::span<const std::byte> view_constants,
                              const std::array<UINT, 2>& size, const std::array<ID3D11ShaderResourceView*, 2>& drawn,
                              const std::array<ID3D11UnorderedAccessView*, 2>& resolved, Passes* passes, ID3D11UnorderedAccessView* normals = nullptr) {
@@ -558,6 +560,9 @@ inline HRESULT ResolvePixels(ID3D11Device* device, ID3D11DeviceContext* native, 
     native->Dispatch(static_cast<UINT>(dispatches[dispatch].triangles.size()), 1, 1);
   }
   const auto& past = passes->sides[records.index ^ 1];
+  D3D11_SHADER_RESOURCE_VIEW_DESC depth = {};
+  drawn[1]->GetDesc(&depth);
+  ID3D11ComputeShader* const pixels = (depth.Format == DXGI_FORMAT_R32G32_FLOAT ? passes->pixels_depth : passes->pixels).Get();
   for (size_t dispatch = 0; dispatch < dispatches.size(); ++dispatch) {
     std::array<ID3D11ShaderResourceView*, PASS_VIEWS> views = {
         drawn[0], drawn[1], records.sides[records.index].srv.Get(), records.sides[records.index ^ 1].srv.Get(),
@@ -566,7 +571,7 @@ inline HRESULT ResolvePixels(ID3D11Device* device, ID3D11DeviceContext* native, 
     add_meshes(dispatches[dispatch], &views);
     const PixelConstants constants = constants_of(dispatch);
     native->UpdateSubresource(passes->pixel_constants.Get(), 0, nullptr, &constants, 0, 0);
-    BindPass(native, passes->pixels.Get(), views, std::array{resolved[0], resolved[1], passes->checked.uav.Get(), normals});
+    BindPass(native, pixels, views, std::array{resolved[0], resolved[1], passes->checked.uav.Get(), normals});
     native->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
   }
   return S_OK;

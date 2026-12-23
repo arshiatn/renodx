@@ -512,6 +512,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Texture2D> motion;
   std::array<UINT, 2> motion_size = {};  // the targets' width and height, kept at their creation (no GetDesc per moving draw)
   DXGI_FORMAT drawn_motion_format = DXGI_FORMAT_UNKNOWN;  // the in-draw motion target's, likewise (internal::drawn_motion_format)
+  DXGI_FORMAT drawn_depth_format = DXGI_FORMAT_UNKNOWN;   // and the depth's beside it (internal::drawn_depth_format)
   ComPtr<ID3D11RenderTargetView> motion_rtv;
   ComPtr<ID3D11ShaderResourceView> motion_srv;
   std::array<ComPtr<ID3D11DepthStencilState>, 9> motion_depth_states;  // by D3D11_COMPARISON_FUNC
@@ -783,6 +784,8 @@ static std::atomic_bool active = false;
 // The in-draw motion target's format from the next moving draw on (a change makes the targets again): R32G32_FLOAT (the
 // default) or R16G16_FLOAT (anti_aliasing.hpp's Update: MotionFormatsFor).
 static std::atomic<DXGI_FORMAT> drawn_motion_format = DXGI_FORMAT_R32G32_FLOAT;
+// The depth target's likewise: R32_FLOAT, or while rays are traced R32G32_FLOAT, the view depth in its second channel (dxbc.hpp FACE_TARGET).
+static std::atomic<DXGI_FORMAT> drawn_depth_format = DXGI_FORMAT_R32_FLOAT;
 // The in-draw draws of surface_export.hpp's shaders write their surface too (SetSurfaceTargets).
 static std::atomic_bool surface_targets = false;
 // The host's shaders have past_compute_shader (Install), and the last frame it was told its camera in (note_camera).
@@ -1631,16 +1634,18 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   bool by_primitive_id = false;     // drawn_pixel_shader is a PRIMITIVE_COPY
   dxbc::NumberSource number_source = dxbc::NumberSource::REGISTER;
   // The version `copy` of the game's pixel shader, made at its first draw and kept with its others (no shader: refused).
+  // Attila's write their view depth too, whether the target has room for it now or not.
   const auto patch_pixel_shader = [&](uint32_t copy, uint32_t motion_register, std::span<const uint8_t> game_code) {
+    const bool view_depth = by_past.load(std::memory_order_relaxed);
     GamePixelShader::Patched patched = {.copy = copy};
     std::vector<uint8_t> code;
     if ((copy & PRIMITIVE_COPY) != 0) {
       patched.number_source = dxbc::NumberSource::PRIMITIVE_ID;
-      code = dxbc::AddDrawNumbersToPixel(game_code, patched.number_source);
+      code = dxbc::AddDrawNumbersToPixel(game_code, patched.number_source, view_depth);
     }
     if (code.empty()) {
       patched.number_source = dxbc::NumberSource::REGISTER;
-      code = (numbered ? dxbc::AddDrawNumbersToPixel(game_code, patched.number_source) : dxbc::AddMotionTargets(game_code, motion_register));
+      code = (numbered ? dxbc::AddDrawNumbersToPixel(game_code, patched.number_source, view_depth) : dxbc::AddMotionTargets(game_code, motion_register, view_depth));
     }
     if (!code.empty() && FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, patched.shader.GetAddressOf()))) {
       renodx::utils::log::w("[Total War] Object motion: a patched pixel shader was refused (its draws drawn again; with the word none of their own).");
@@ -1769,8 +1774,9 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   };
   // Whole numbers of records and triangles need 32 bits.
   const DXGI_FORMAT drawn_format = (soldiers.shaders ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format.load(std::memory_order_relaxed));
+  const DXGI_FORMAT depth_format = drawn_depth_format.load(std::memory_order_relaxed);
   if (objects.motion_size[0] != texture_desc.Width || objects.motion_size[1] != texture_desc.Height
-      || (objects.drawn_motion && objects.drawn_motion_format != drawn_format)) {
+      || (objects.drawn_motion && (objects.drawn_motion_format != drawn_format || objects.drawn_depth_format != depth_format))) {
     const bool has_in_draw = std::ranges::any_of(objects.draw_shaders, [](const auto& draw_shader) { return draw_shader != nullptr; });
     objects.motion.Reset();
     objects.motion_rtv.Reset();
@@ -1791,7 +1797,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         || (has_in_draw
             && (!make_target(drawn_format, &objects.drawn_motion, &objects.drawn_motion_rtv, &objects.drawn_motion_srv,
                              (passes ? &objects.drawn_motion_uav : nullptr))
-                || !make_target(DXGI_FORMAT_R32_FLOAT, &objects.drawn_depth, &objects.drawn_depth_rtv, &objects.drawn_depth_srv,
+                || !make_target(depth_format, &objects.drawn_depth, &objects.drawn_depth_rtv, &objects.drawn_depth_srv,
                                 (passes ? &objects.drawn_depth_uav : nullptr))))) {
       SayFallback(Fallback::TARGETS, "its targets could not be made, no motion for what moves on its own", failure);
       objects.motion.Reset();
@@ -1803,13 +1809,14 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     if (has_in_draw && passes
         && (!make_target(drawn_format, &other.motion, &other.motion_rtv, &other.motion_srv, &other.motion_uav)
-            || !make_target(DXGI_FORMAT_R32_FLOAT, &other.depth, &other.depth_rtv, &other.depth_srv, &other.depth_uav))) {
+            || !make_target(depth_format, &other.depth, &other.depth_rtv, &other.depth_srv, &other.depth_uav))) {
       SayFallback(Fallback::SOLDIER_TARGETS, "no room for the soldiers' second pair of targets, their motion as before at this size", failure);
       other = {};
       soldiers.targets_missing = true;
     }
     objects.motion_size = {texture_desc.Width, texture_desc.Height};
     objects.drawn_motion_format = drawn_format;
+    objects.drawn_depth_format = depth_format;
     objects.motion_frame = UINT64_MAX;
     objects.motion_cleared = false;
     drawn_target_views[0].store(reinterpret_cast<uint64_t>(objects.drawn_motion_rtv.Get()), std::memory_order_relaxed);
