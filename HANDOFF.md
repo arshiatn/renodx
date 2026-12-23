@@ -1626,6 +1626,7 @@
 - [x] 12-23 02:1x: R-2815: 12-23: test plan written: NVIDIA's 2 % share and Unity HDRP's 1 % of the distance, both at the hit's own texel; then a picture pair for ATN Owner: coord.
 - [x] 12-23 03:0x: R-2811: ATN 12-23: yes to meshoptimizer 1.3 as source files; branch meshoptimizer_1223 Owner: coord.
 - [x] 12-23 03:1x: old branches: 87 being checked one by one, 20 newer ones merge after the recordings Owner: coord.
+- [x] 12-23 03:1x: dark places in the bounce light: cause confirmed by a second reader, one longer night test open Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
