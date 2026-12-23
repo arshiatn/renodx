@@ -54,9 +54,16 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
 #if defined(CONTROL_AO_HALF_START_NV)
   const float3 origin = position.xyz + normal * 0.01f;
+  const bool at_place = false;
 #else
   const float4 start_place = StartPlace(position);
-  const float3 origin = StartPast(RayOrigin(start_place, normal, Planar(int2(pixel), position, normal)), start_place);
+  const bool at_place = DrawnPlace(int2(pixel), start_place);  // OffsetRay's start then, each ray's own
+  float3 origin;
+  if (at_place) {
+    origin = PastHidden(start_place);
+  } else {
+    origin = StartPast(RayOrigin(start_place, normal, Planar(int2(pixel), position, normal)), start_place);
+  }
 #endif
   uint escaped = 0u;
   bool card_asked = false;
@@ -69,8 +76,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     // Every other ray as RTXPT's, from the one start, traced also where it points below the depth's plane (RTAOTrace.hlsl:80-93):
     // what no card is found at (a sail, grass past Grass Ray Tracing Range) is not dark for it.
     float3 start = origin;
+    if (at_place) start = OffsetRay(origin, depth_normal, direction);
 #if !defined(MUTANT_AO_HALF_ONE_START)
-    if (dot(depth_normal, direction) < 0.f) {
+    if (!at_place && dot(depth_normal, direction) < 0.f) {
       if (!card_asked) {
         card_asked = true;
         card = ShowsCard(position, LEAVES | GRASS | GRASS_STILL);
@@ -81,11 +89,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     RayDesc ao_ray;
     ao_ray.Origin = start;
     ao_ray.Direction = direction;
-    ao_ray.TMin = 0.f;
+    ao_ray.TMin = at_place ? AMBIENT_RAY_TMIN : 0.f;
     ao_ray.TMax = ambient_range;
     OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
     if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
-        && !(near_grass && Occluded(start, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
+        && !(near_grass && Occluded(start, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL, ao_ray.TMin))) {
       ++escaped;
     }
   }

@@ -121,7 +121,14 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   if ((flags & AMBIENT_OCCLUSION) != 0u && ambient_rays != 0u) {
     // By the depth's normal, whatever the sun's part took (R-061: `exact`, a control's alone).
-    const float3 ambient_origin = StartPast(RayOrigin(start_place, depth_normal, exact ? Planar(int2(id.xy), position, depth_normal) : planar), start_place);
+    // At the drawn place each ray leaves from its own side of the triangle (OffsetRay).
+    const bool at_place = DrawnPlace(int2(id.xy), start_place);
+    float3 ambient_origin;
+    if (at_place) {
+      ambient_origin = PastHidden(start_place);
+    } else {
+      ambient_origin = StartPast(RayOrigin(start_place, depth_normal, exact ? Planar(int2(id.xy), position, depth_normal) : planar), start_place);
+    }
     // The rays spread over the hemisphere: each its band of the cosine-weighted disk's radius, the golden angle from
     // the last, the set turned per pixel and jittered within the bands.
     // Under Ray Reconstruction the turn is white noise, new each frame, NVIDIA's form [NV: DLSS-RR Integration Guide 3.5,
@@ -251,9 +258,9 @@ void main(uint3 id : SV_DispatchThreadID) {
       // Grass only within GRASS_AMBIENT_RANGE: its blades darken what they stand on, farther ones barely, and a ray
       // escaping through a field met every blade within the range.
       RayDesc ao_ray;
-      ao_ray.Origin = AMBIENT_START;
+      ao_ray.Origin = at_place ? OffsetRay(ambient_origin, depth_normal, direction) : AMBIENT_START;
       ao_ray.Direction = direction;
-      ao_ray.TMin = 0.f;
+      ao_ray.TMin = at_place ? AMBIENT_RAY_TMIN : 0.f;
       ao_ray.TMax = AMBIENT_RAY_RANGE;
 #if defined(NRD_AO_HIT_DISTANCE)
       if (nrd_hit_distance) {
@@ -284,7 +291,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
       OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
       if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
-          && !(AMBIENT_GRASS && Occluded(ambient_origin, direction, min(AMBIENT_RAY_RANGE, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
+          && !(AMBIENT_GRASS && Occluded(ao_ray.Origin, direction, min(AMBIENT_RAY_RANGE, GRASS_AMBIENT_RANGE), GRASS_STILL, ao_ray.TMin))) {
         ++escaped;
       }
     }

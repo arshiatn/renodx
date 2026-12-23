@@ -222,6 +222,7 @@
         toward = normalize(toward + DiskPoint(toward, sun_cone, disk));
 #endif
       }
+      float start_t_min = 0.f;  // where along it the ray begins (PixelSunStart)
 #if defined(LATE_SURFACE)
       const float3 spot = (rays > 1u) ? LateSpot(int2(id.xy), late, SpotOf(ray, turn)) : 0.f;
 #else
@@ -244,25 +245,21 @@
       const bool asks = facing;
 #else
       const bool asks = true;
-#if defined(TEST_SUN_START_TRACED)
-      const float3 start = PixelSunStart(float4(position.xyz + spot, position.w), depth_normal, toward);  // each spot its own surface
-#else
+      float3 start = PixelSunStart(int2(id.xy), start_place, depth_normal, toward, start_t_min) + spot;
       // Several rays a pixel on the ground: each spot asks for the traced ground under itself (no offset covers a slope beside it).
-      const float3 start = (rays > 1u && OnTracedGround(start_place)) ? PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)
-                                                              : PixelSunStart(start_place, depth_normal, toward) + spot;
-#endif
-      float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
+      if (rays > 1u && OnTracedGround(start_place)) start = PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward);
+      float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET, start_t_min);
       if (unselfed && !sheets && sun_sheet_near) {
         if (!sheet_asked) sheet = ShownSheet(position);
         sheet_asked = true;
-        if (sheet != NO_SHEET) result = SunRay(start, toward, NO_GRASS_SMOKE, sheet);
+        if (sheet != NO_SHEET) result = SunRay(start, toward, NO_GRASS_SMOKE, sheet, start_t_min);
       }
 #endif
       if (asks && near_grass && result.x > 0.f) {
         RayDesc grass_ray;
         grass_ray.Origin = start;
         grass_ray.Direction = toward;
-        grass_ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * offset, GRASS_SELF_REACH);
+        grass_ray.TMin = (start_t_min > 0.f) ? start_t_min : min(GRASS_SELF_SURFACE_OFFSETS * offset, GRASS_SELF_REACH);
         grass_ray.TMax = min(GRASS_SHADOW_HEIGHT / max(toward.y, 1.0001413e-3f), GRASS_SHADOW_REACH);
 #if defined(NRD_AO_HIT_DISTANCE)
         // SIGMA's blocker is the nearest hit, one ray for the shadow and its distance [NV: NRD README.md:526: accept-first

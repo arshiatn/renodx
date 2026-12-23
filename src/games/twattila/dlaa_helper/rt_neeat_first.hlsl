@@ -45,7 +45,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float4 position = float4(first.surface.position, first.surface.depth);
     const float3 normal = SurfaceNormal(int2(id.xy), position);
     const float4 start_place = StartPlace(position);
-    const float3 origin = StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place);
+    const bool at_place = DrawnPlace(int2(id.xy), start_place);
+    float3 origin;
+    if (at_place) {
+      origin = PastHidden(start_place);
+    } else {
+      origin = StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place);
+    }
     RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL));
     const LightSampler light_sampler = NeeatSampler(id.xy, true);
     const NeeatPath path = {float3(1.f, 1.f, 1.f), 1.f, 1.f};
@@ -53,7 +59,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint ray = 0u; ray < NEEAT_RAYS; ++ray) {
       const NeeatPick pick = NeeatPickLight(light_sampler, first, rng);
       if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
-      if (!DiVisible(origin, pick.light_point)) continue;
+      if (!DiVisible(origin, pick.light_point, at_place)) continue;
       light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
     }
   }

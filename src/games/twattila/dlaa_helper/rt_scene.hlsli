@@ -253,6 +253,17 @@ static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse
 // rays begin (:24-25), so its ray is empty too; ours begin at 0. (Ended at the offset, they went past a near lamp's point into
 // the lit wall itself: a wall 3 to 5 m from the eye lost 9/10 of the light of a 0.25 m torch less than that before it.)
 float VisibilityReach(float reach, float offset) { return max(0.f, reach - 2.f * offset); }
+// Where the draw gave its place and its triangle's normal (FaceNormal) a pixel's rays start as RTXDI's do: from the place itself, the ray
+// begun SHADE_RAY_OFFSET or REUSE_RAY_OFFSET along it [NV: the same, :19-29, :84]; it ends no nearer than it begins (:25).
+float PlaceReach(float reach, float offset) { return max(offset, reach - 2.f * offset); }
+// The bounce's and the reflections' first ray [NV: RTXDI FullSample LightingPasses/BrdfRayTracing.hlsl:66-69].
+float BounceRayTMin(float distance_to_camera) { return 0.001f * max(1.f, 0.1f * distance_to_camera); }
+// The ambient's, which RTXDI has not: off the place along its triangle's normal on the ray's side, by its distance [NV: vk_lod_clusters
+// shaders/render_shading.glsl:548-562; the ray's begin: render_pathtrace_raygen.glsl:343].
+static const float AMBIENT_RAY_TMIN = 0.001f;
+float3 OffsetRay(float3 place, float3 face, float3 direction) {
+  return place + ((dot(direction, face) >= 0.f) ? face : -face) * (length(place) / 65536.f);
+}
 // ours: the nearest a light's point may be to a ray's origin and still get a ray (metres; nearer, or a NaN distance, the ray
 // has no direction): rt_lights' reach test leaves such a light its bit and DiVisible reads it visible, one value for both.
 static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;
@@ -585,11 +596,11 @@ bool SunCardsBlock(float3 origin, float3 direction, float range) {
 
 // Whether anything among `instances` lies along `direction` from `origin` within `range` (alpha-tested: leaves, grass
 // and cloth by their masks).
-bool Occluded(float3 origin, float3 direction, float range, uint instances) {
+bool Occluded(float3 origin, float3 direction, float range, uint instances, float t_min = 0.f) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = t_min;
   ray.TMax = range;
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
   query.TraceRayInline(scene, scene_ray_flags, instances, ray);
@@ -743,18 +754,20 @@ static const bool TRACE_NEAREST_CONTINUES = true;
 // on cs_6_5 or Leaves off is D-3 O-5's other half (P14a, R-801). Static: a library (rt_path_ser.lib_6_9) emits
 // unused external functions too.
 #if !defined(CONTROL_KIND_A_CAPPED)
-static bool OccludedReaching(float3 origin, float3 direction, float range, uint instances) {
+static bool OccludedReaching(float3 origin, float3 direction, float range, uint instances, float t_min = 0.f) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = t_min;
   ray.TMax = range;
   OCCLUDED_REACHING(query, ray, instances)
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 #define OCCLUDED_KIND_A(origin, direction, range, instances) OccludedReaching(origin, direction, range, instances)
+#define OCCLUDED_KIND_A_FROM(origin, direction, t_min, range, instances) OccludedReaching(origin, direction, range, instances, t_min)
 #else
 #define OCCLUDED_KIND_A(origin, direction, range, instances) Occluded(origin, direction, range, instances)
+#define OCCLUDED_KIND_A_FROM(origin, direction, t_min, range, instances) Occluded(origin, direction, range, instances, t_min)
 #endif
 
 // The old rays' (CONTROL_SURFACE_LEAVES_CULLED, CONTROL_SUN_START_TWO_STEPS), no player's since R-2609:

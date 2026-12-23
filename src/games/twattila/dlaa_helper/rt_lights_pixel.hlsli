@@ -40,6 +40,7 @@
   float3 normal = 0.f;
   bool planar = false;
   float3 light_origin = 0.f;
+  bool at_place = false;  // light_origin is the drawn place itself
   float4 start_place = position;
   uint4 reached = 0u;
   if (surface) {
@@ -47,7 +48,12 @@
     normal = SurfaceNormal(int2(id.xy), position);
     planar = Planar(int2(id.xy), position, normal);
     start_place = StartPlace(position);
-    light_origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
+    at_place = DrawnPlace(int2(id.xy), start_place);
+    if (at_place) {
+      light_origin = PastHidden(start_place);
+    } else {
+      light_origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
+    }
     [loop]
     for (uint light = 0u; light < count; ++light) {
       const float3 to_light = lights[light].xyz - light_origin;
@@ -200,7 +206,7 @@
       word = 0xFFFFFFFFu;
       [loop]
       for (uint slot = 0u; slot < size; ++slot) {
-        if (((bounce_slots >> slot) & 1u) != 0u && !LightRayReaches(ListLight(slot), light_origin, soft, id.xy, ListLight(slot) * 16u)) {
+        if (((bounce_slots >> slot) & 1u) != 0u && !LightRayReaches(ListLight(slot), light_origin, soft, id.xy, ListLight(slot) * 16u, at_place)) {
           word &= ~(1u << slot);
         }
       }
@@ -339,7 +345,7 @@
     [loop]
     for (uint ray = 0u; ray < rays; ++ray) {
       const float3 from = light_origin + ((rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f);
-      if (LightRayReaches(light, from, soft, id.xy, light * 16u + ray * 2u)) ++reached_rays;
+      if (LightRayReaches(light, from, soft, id.xy, light * 16u + ray * 2u, at_place)) ++reached_rays;
     }
     // A threshold for each light; one ray: none decides (no hash spent).
     if ((float)reached_rays <= ((white_noise && rays > 1u) ? Random(uint4(id.xy, frame, DIM_LIGHT_THRESHOLD + light)) : threshold) * (float)rays) {
