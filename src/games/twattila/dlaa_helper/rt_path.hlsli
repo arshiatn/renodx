@@ -1121,10 +1121,11 @@ float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float
   return albedo * light_kept[1].rgb * sun_share;
 }
 
-// Torch Light in Path-Traced GI (a paths request's LIGHTS_IN_PATHS): not in the reflections' builds, which never ask for
-// it (its light loops in their code cost them 0.02 ms at 4K with the row off), but for their SHaRC twins: a voxel holds the
-// torches' later light, so the hit's own is made fresh beside it [NV: dxvk-remix integrator_indirect.slangh:938-951].
-#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(SHARC)
+// Torch Light in Path-Traced GI (a request's LIGHTS_IN_PATHS). The reflections are asked with it where they read SHaRC (a voxel holds
+// the torches' later light, so the hit's own is made fresh beside it [NV: dxvk-remix integrator_indirect.slangh:938-951]) and with
+// real torches, which have no end: every hit then picks from all of them [NV: RTXPT PathTracer\PathTracerNEE.hlsli:315-357, at every
+// vertex of a path, a mirror's too]. Without RTXDI's cells the reflections never are.
+#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(SHARC) && !defined(PATH_REGIR)
 #define TORCH_LIGHT_IN_PATHS false
 #else
 #define TORCH_LIGHT_IN_PATHS ((lights_in_bounce & LIGHTS_IN_PATHS) != 0u)
