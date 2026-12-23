@@ -1805,6 +1805,7 @@
 - [x] 12-23 14:3x: R-2903: found by the first pose work, older than it Owner: coord.
 - [x] 12-23 14:3x: R-2888: the branch it builds on is ready (8ee388d86); R-2894: rays now 0.39 to 0.46 ms on sieges, 13 to 24 ms all in smoke, on the new branch Owner: coord.
 - [x] 12-23 14:3x: R-2545: last round done (67030d0b3): 0.18 % light lost with reuse, one reader left; a moved surface follows RTX Remix's rule next; R-2878: cause found: undrawn boxes of the test scene, cured there (-7.7 to -0.6 %) Owner: coord.
+- [x] 12-23 14:3x: R-2841: day exact .663, old .730, new .691, NVIDIA's .931; night .682 / .742 / .707 / .932: ATN chooses, pictures sent; R-2829: steps 0 and 1 done (nrd_d3d11_1223b fe3abfca4), nothing on screen yet; R-2809: may go without a game start: the recordings hold every draw's stencil, leaves can carry our own bit Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
