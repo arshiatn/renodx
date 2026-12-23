@@ -651,6 +651,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     light_data = static_cast<const twattila::dlaa_bridge::RtLight*>(MapViewOfFile(lights, FILE_MAP_READ, 0, 0, sizeof(twattila::dlaa_bridge::RtLight) * twattila::dlaa_bridge::RT_LISTED_LIGHTS));
     CloseHandle(lights);
   }
+  // The placed draws' materials (v68; null: a host without them).
+  const twattila::dlaa_bridge::RtMaterialData* material_data = nullptr;
+  if (HANDLE materials = (version >= 68) ? OpenFileMappingW(FILE_MAP_READ, FALSE, (name + L"_materials").c_str()) : nullptr; materials != nullptr) {
+    material_data = static_cast<const twattila::dlaa_bridge::RtMaterialData*>(MapViewOfFile(materials, FILE_MAP_READ, 0, 0, sizeof(twattila::dlaa_bridge::RtMaterialData)));
+    CloseHandle(materials);
+  }
 
   // A device on the game's GPU (again after a GPU reset removed it: every request waits and signals on it).
   ComPtr<IDXGIFactory4> factory;
@@ -1001,6 +1007,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::unique_ptr<twattila::dlaa_bridge::Shared> shared;
     std::vector<uint8_t> sets;
     std::shared_ptr<const LightList> lights;
+    twattila::dlaa_helper::MaterialTables materials;
   };
   struct RtWork {
     std::mutex mutex;
@@ -1036,6 +1043,31 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       frame_lights = std::make_shared<LightList>(light_data, light_data + std::min(from.rt_light_total, twattila::dlaa_bridge::RT_LISTED_LIGHTS));
     }
     return frame_lights;
+  };
+  // A trace request's materials, copied before its answer as the lights are: the worker records after it, when the add-on may write the
+  // next frame's. A material stays as it is under its number, so the records are one table that only grows (a new one when the add-on's
+  // starts again), which every request shares; the frame's surfaces are copied whole.
+  std::shared_ptr<twattila::dlaa_bridge::RtMaterial[]> material_records;
+  uint32_t material_records_generation = 0;
+  uint32_t material_records_count = 0;
+  const auto materials_of = [&](const twattila::dlaa_bridge::Shared& from) {
+    twattila::dlaa_helper::MaterialTables tables;
+    if (material_data == nullptr || from.rt_request != 1 || from.rt_surface_count == 0) return tables;
+    const uint32_t count = std::min(from.rt_material_count, twattila::dlaa_bridge::RT_MATERIALS);
+    if (material_records == nullptr || material_records_generation != from.rt_material_generation) {
+      material_records = std::make_shared<twattila::dlaa_bridge::RtMaterial[]>(twattila::dlaa_bridge::RT_MATERIALS);
+      material_records_generation = from.rt_material_generation;
+      material_records_count = 0;
+    }
+    if (count > material_records_count) {
+      std::copy(material_data->materials + material_records_count, material_data->materials + count, material_records.get() + material_records_count);
+      material_records_count = count;
+    }
+    tables.materials = material_records;
+    tables.surfaces.assign(material_data->surfaces, material_data->surfaces + std::min(from.rt_surface_count, twattila::dlaa_bridge::RT_SURFACES));
+    tables.places.resize(std::min(from.rt_place_row_count, twattila::dlaa_bridge::RT_PLACE_ROWS));
+    std::memcpy(tables.places.data(), material_data->places, tables.places.size() * twattila::dlaa_bridge::RT_PLACE_ROW_BYTES);
+    return tables;
   };
 #if defined(RENODX_RECORDER)
   // The bridge recorder (the recorder build; rt_d3d12.hpp SaveRecordingState): with RENODX_TW_RECORD=<folder> (relative: the
@@ -1155,9 +1187,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Set by a request that lost its scene (a removed device, a failed or timed-out request), on the worker or here: the
   // request loop's wait wakes for it (R-738, restart_lost_scene below).
   const HANDLE scene_lost = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets, const std::shared_ptr<const LightList>& lights) {
+  const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets, const std::shared_ptr<const LightList>& lights,
+                       twattila::dlaa_helper::MaterialTables materials) {
     bool ran = false;
     scene->UseLightList(lights);
+    if (from.rt_request == 1) {
+      scene->UseMaterials(std::move(materials));
+    }
     // The DI request (v35): answered also in a helper built without RTXDI (Di's no-op there), never run as a paths request.
     if (version >= 35 && from.rt_request == 4) {
       ran = scene->Di(from);
@@ -1220,7 +1256,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       rt_work.pending.pop_front();
       rt_work.busy = true;
       lock.unlock();
-      const bool ran = run(*work.shared, work.sets, work.lights);
+      const bool ran = run(*work.shared, work.sets, work.lights, work.materials);
       publish();
       lock.lock();
       rt_work.ran[kind(*work.shared)] = ran;
@@ -2537,7 +2573,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           auto copy = std::make_unique<twattila::dlaa_bridge::Shared>();
           std::memcpy(copy.get(), shared, twattila::dlaa_bridge::SharedBytes(version));
           const auto sets = new_sets(*shared);
-          rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}, .lights = lights_of(*shared)});
+          rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}, .lights = lights_of(*shared), .materials = materials_of(*shared)});
           queued = true;
         }
       }
@@ -2561,7 +2597,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (replayable && scene_open) {
           twattila::dlaa_helper::WaitForGpu(fence.Get(), replay_wait, shared->value, 5000);
         }
-        evaluated = scene_open && run(*shared, new_sets(*shared), lights_of(*shared));
+        evaluated = scene_open && run(*shared, new_sets(*shared), lights_of(*shared), materials_of(*shared));
         if (scene_open) {
           const std::unique_lock lock(rt_work.mutex);
           rt_work.ran[kind(*shared)] = evaluated;

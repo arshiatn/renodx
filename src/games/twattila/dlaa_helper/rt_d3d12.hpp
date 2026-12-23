@@ -56,6 +56,7 @@
 #include "./camera_rows.hpp"
 #include "./gpu_completion.hpp"
 #include "./rt_camera.hpp"
+#include "./rt_hit_material_data.hpp"
 #include "./rt_hit_textures.hpp"
 #include "./rt_light_list.hpp"
 #include "./rt_micromap_texels.hpp"
@@ -3018,6 +3019,8 @@ class RtScene12 {
 
   // The frame's whole list of torches the add-on sent (v46; empty: none), before each request.
   void UseLightList(std::shared_ptr<const std::vector<dlaa_bridge::RtLight>> list) { light_list_ = std::move(list); }
+  // The placed draws' materials of the next trace request (v68; no surfaces: none).
+  void UseMaterials(MaterialTables tables) { material_tables_ = std::move(tables); }
 
 #if defined(RENODX_RECORDER)
   // The bridge recorder (tests: the recorder build's RENODX_TW_RECORD and "play" command, main.cpp; rt_recording.h;
@@ -22420,6 +22423,7 @@ class RtScene12 {
   uint32_t listed_lights_last_ = 0;
   std::vector<LightPlace> listed_places_;
   bool listed_whole_ = false;
+  MaterialTables material_tables_;  // UseMaterials
   std::shared_ptr<const std::vector<dlaa_bridge::RtLight>> light_list_;
   ComPtr<ID3D12Resource> torch_irradiance_;
   uint32_t torch_light_frame_ = UINT32_MAX;

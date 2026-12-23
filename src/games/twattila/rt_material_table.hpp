@@ -16,6 +16,7 @@
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <d3d11_1.h>
@@ -53,6 +54,21 @@ struct ValuesShaders {
   std::span<const uint8_t> rows;
   std::span<const uint8_t> upright_rows;
 };
+
+// The frame's own constants (they change under a placement that stays): their words behind the surfaces' registers.
+struct FrameConstant {
+  Constant constant = {};
+  uint32_t word = 0;
+  uint32_t words = 1;
+};
+constexpr auto FRAME_CONSTANTS = std::to_array<FrameConstant>({
+    {Constant::TIME, dlaa_bridge::RT_FRAME_TIME, 1},
+    {Constant::WIND, dlaa_bridge::RT_FRAME_WIND, 2},
+    {Constant::SNOW, dlaa_bridge::RT_FRAME_SNOW, 1},
+    {Constant::WEATHER, dlaa_bridge::RT_FRAME_WEATHER, 1},
+    {Constant::RAIN_GLOSS, dlaa_bridge::RT_FRAME_RAIN_GLOSS, 1},
+    {Constant::RAIN_SPECULAR, dlaa_bridge::RT_FRAME_RAIN_SPECULAR, 1},
+});
 
 class Surfaces {
  public:
@@ -218,8 +234,8 @@ class Surfaces {
     if (draw.number == 0) return;
     const Map& map = draw.writer->map;
     if (const auto& surface = surfaces_[draw.number - 1]; surface.registers != 0) {
-      // [OURS OP-@@: D3D11 keeps a draw's constants on the card and has no copy out of them that does not stand between two draws; Remix reads
-      // D3D9's on the CPU (rtx_fork's and dxvk-remix's d3d9_rtx.cpp), KickstartRT asks the host for them.]
+      // [OURS OP-288: D3D11 keeps a draw's constants on the card, and a copy out of them stands between two draws: 140 such copies took
+      // 1.24 ms. Remix has D3D9's in its own memory (dxvk-remix d3d9_state.h:289).]
       BoundConstants<9> game;
       GetVertexConstants(native, &game);
       for (uint32_t index = 0; index < map.range_count; ++index) {
@@ -314,19 +330,6 @@ class Surfaces {
   struct RecordEqual {
     bool operator()(const dlaa_bridge::RtMaterial& a, const dlaa_bridge::RtMaterial& b) const { return std::memcmp(&a, &b, sizeof(a)) == 0; }
   };
-  struct FrameConstant {
-    Constant constant = {};
-    uint32_t word = 0;
-    uint32_t words = 1;
-  };
-  static constexpr auto FRAME_CONSTANTS = std::to_array<FrameConstant>({
-      {Constant::TIME, dlaa_bridge::RT_FRAME_TIME, 1},
-      {Constant::WIND, dlaa_bridge::RT_FRAME_WIND, 2},
-      {Constant::SNOW, dlaa_bridge::RT_FRAME_SNOW, 1},
-      {Constant::WEATHER, dlaa_bridge::RT_FRAME_WEATHER, 1},
-      {Constant::RAIN_GLOSS, dlaa_bridge::RT_FRAME_RAIN_GLOSS, 1},
-      {Constant::RAIN_SPECULAR, dlaa_bridge::RT_FRAME_RAIN_SPECULAR, 1},
-  });
   static constexpr uint32_t ALL_FRAME_VALUES = (1u << FRAME_CONSTANTS.size()) - 1u;
   // MATERIAL_MAP_*: the first 34 roles, then these.
   static constexpr std::array<Role, 4> LAST_MAPS = {Role::TERRAIN_MIDDLE_COLOUR, Role::TERRAIN_MIDDLE_NORMAL, Role::TERRAIN_NEAR_COLOUR, Role::TERRAIN_FAR_DIFFUSE};
