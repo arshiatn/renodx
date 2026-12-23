@@ -5,7 +5,7 @@
 //    within 0.01 pixels from this frame's eye and from the kept copy of the last camera (3 km from the map's origin), in the
 //    view within 1e-4 of its distance; a map of 1 and of 0.05 units a metre. A ray's step of a metre away from the eye, 100 to
 //    3,000 m off, in the depth of 32 bits: within 1 % of the same in doubles (the depth with 1 far: 7 % and more off at 1,500 m,
-//    the planted fault).
+//    the planted fault; the campaign map's near plane, 20 m away, leaves it the digits).
 // P0n the random pairs: the sequence and the table on the processor, every one of 128 x 128 within one step of 8 bits, 3 frames.
 // P0i the inputs: the depth turned round, each level the nearest of 2 x 2 below, bit for bit; the roughness squared in 8 bits, 1 on the sky.
 // P1 the march against AMD's, every pixel with a ray and every pixel it lights: another confidence, another light or a length off
@@ -15,7 +15,7 @@
 //    after the second: a ray that finds nothing ends anywhere near the sky's depth, and its length tells nothing). Two scenes, full and half size, roughness 0 / 0.2 / 0.35 / 0.44, 1, 2 and 4 rays a quad, a turned
 //    camera, waves, 0.05 units a metre, 32 steps. A cell under 1 % met is void.
 // P1c which pixels have a ray and whose light it is too: the rule on the processor, every pixel. AMD counts a tile's pixels
-//    outside the view as something to denoise (they read 0).
+//    outside the view as the sky (they read 0, the farthest).
 // P2 the denoiser over 32 frames of a moving camera, full size and half: the picture within one step of its 16 bits on every
 //    pixel AMD's own (same rays, AMD's order of passes) shows, or on all but 1.1 x the share by which AMD's own without the
 //    optimizer differs from itself; its fourth value 1 on every pixel smoother than the threshold and 0 on every other.
@@ -230,9 +230,9 @@ void TestCamera() {
       Bar(worst_screen <= 0.01 && worst_view <= 1e-4 && worst_round <= 1e-4 && worst_step <= 0.01, false,
           std::format("P0 the camera, {} units a metre, {}: the last frame's place off by {:.5f} pixels, the view's by {:.1e} and the world's by {:.1e} of the distance, a metre's step in the depth by {:.1e} of itself",
                       units, from_eye ? "from this eye" : "the kept copy", worst_screen, worst_view, worst_round, worst_step));
-      if (from_eye) {
+      if (from_eye && units == 1.f) {
         const double far_is_1 = step_off(Cameras(scene.camera.Get(), Constants(settings).Get(), last.camera.Get(), true)[1], -1.);
-        Bar(far_is_1 <= 0.01, true, std::format("P0 the depth with 1 far, {} units a metre: a metre's step in it off by {:.1e} of itself", units, far_is_1));
+        Bar(far_is_1 <= 0.01, true, std::format("P0 the depth with 1 far: a metre's step in it off by {:.1e} of itself", far_is_1));
       }
     }
   }
@@ -437,7 +437,7 @@ void TestClassify(const MarchCell& cell) {
       if (x % 8 == 0 && y % 8 == 0) {
         bool any = false;
         for (UINT down = 0; down < 8; ++down) {
-          for (UINT across = 0; across < 8; ++across) any = any || x + across >= size[0] || y + down >= size[1] || denoised(x + across, y + down);
+          for (UINT across = 0; across < 8; ++across) any = any || denoised(x + across, y + down);
         }
         wrong_tiles += (tiles[size_t{y / 8} * ((size[0] + 7) / 8) + x / 8] != (any ? 1 : 0)) ? 1 : 0;
       }
