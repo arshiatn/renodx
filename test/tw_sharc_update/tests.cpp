@@ -571,7 +571,7 @@ int main(int argc, char** argv) {
   const std::string parts = (argc > 7) ? argv[7] : "1234567";
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
-  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6"});
+  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7"});
   const bool validated = parts == "0";
   if (!validated && parts.find('0') != std::string::npos) gpu::Fail("part 0 (the debug layer) runs alone: -Parts 0");
   if (validated) {
