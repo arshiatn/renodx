@@ -1660,6 +1660,7 @@
 - [x] 12-22 01:0x:  Owner: coord.
 - [x] 12-22 01:0x:  Owner: coord.
 - [x] 12-22 01:1x:  Owner: coord.
+- [x] 12-22 01:2x:  Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
