@@ -270,8 +270,8 @@ nrd::CommonSettings SampleCommon(const nrd::CommonSettings& given) {
   expected.isMotionVectorInWorldSpace = false;                              // :3482
   expected.isHistoryConfidenceAvailable = false;  // the helper's, until SHaRC's gradient; the sample's is on with SHaRC (:3483)
   expected.enableValidation = false;              // :3484
-  // strandMaterialID (:3488) stays 999 and strandThickness the library's 80e-6: the sample's 2 marks its hair, the fronts'
-  // material is 0 everywhere.
+  expected.strandMaterialID = 2.f;                // :3488, MATERIAL_ID_HAIR (Shared.hlsli:62): the guide's grass, leaves and cloth
+  expected.strandThickness = 80e-6f;              // :3489, PT_STRAND_THICKNESS (Shared.hlsli:100) at a metre a unit
   return expected;
 }
 
@@ -285,14 +285,15 @@ bool TestCommon(const Helper& helper) {
   const Camera now = CameraAt(0.33f, -0.10f, {1.2f, 2.1f, -2.8f}, {-0.5f / RECT_WIDTH, 0.9f / RECT_HEIGHT});
   constexpr uint32_t LAST_WIDTH = 2400;
   constexpr uint32_t LAST_HEIGHT = 1350;
-  if (!nrd->Run(helper.list.Get(), 0, last.registers, {}, {}, 70, false, LAST_WIDTH, LAST_HEIGHT, &settings, helper.motion.Get())) return false;
+  constexpr float CAMPAIGN_UNITS_PER_METRE = 1.f / 25.f;
+  if (!nrd->Run(helper.list.Get(), 0, last.registers, {}, {}, 70, false, LAST_WIDTH, LAST_HEIGHT, 1.f, &settings, helper.motion.Get())) return false;
   nrd::CommonSettings expected = SampleCommon(common);
   expected.motionVectorScale[0] = 1.f / LAST_WIDTH;
   expected.motionVectorScale[1] = 1.f / LAST_HEIGHT;
   expected.rectSize[0] = expected.rectSizePrev[0] = LAST_WIDTH;
   expected.rectSize[1] = expected.rectSizePrev[1] = LAST_HEIGHT;
   ExpectSame("first", common, expected);
-  if (!nrd->Run(helper.list.Get(), 0, now.registers, {}, {}, 71, false, RECT_WIDTH, RECT_HEIGHT, &settings, helper.motion.Get())) return false;
+  if (!nrd->Run(helper.list.Get(), 0, now.registers, {}, {}, 71, false, RECT_WIDTH, RECT_HEIGHT, CAMPAIGN_UNITS_PER_METRE, &settings, helper.motion.Get())) return false;
   const auto jitter = [&](const std::string& row, const Camera& camera, double width, double height, const float* given) {
     const std::array<double, 2> still = PixelOf(camera.still, POINT, width, height);
     const std::array<double, 2> jittered = PixelOf(camera.registers, POINT, width, height);
@@ -309,8 +310,8 @@ bool TestCommon(const Helper& helper) {
     const std::array<double, 2> jittered = PixelOf(camera.registers, POINT, 1.0, 1.0);
     return std::array<float, 2>{static_cast<float>(jittered[0] - still[0]), static_cast<float>(jittered[1] - still[1])};
   };
-  if (!named->Run(helper.list.Get(), 0, last.still, {}, shift(last), 70, false, LAST_WIDTH, LAST_HEIGHT, &settings, helper.motion.Get())
-      || !named->Run(helper.list.Get(), 0, now.still, {}, shift(now), 71, false, RECT_WIDTH, RECT_HEIGHT, &settings, helper.motion.Get())) {
+  if (!named->Run(helper.list.Get(), 0, last.still, {}, shift(last), 70, false, LAST_WIDTH, LAST_HEIGHT, 1.f, &settings, helper.motion.Get())
+      || !named->Run(helper.list.Get(), 0, now.still, {}, shift(now), 71, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get())) {
     return false;
   }
   jitter("named.cameraJitter", now, RECT_WIDTH, RECT_HEIGHT, common.cameraJitter);
@@ -331,6 +332,7 @@ bool TestCommon(const Helper& helper) {
   expected.rectSizePrev[1] = LAST_HEIGHT;
   expected.frameIndex = 1;
   expected.accumulationMode = nrd::AccumulationMode::CONTINUE;
+  expected.strandThickness = 80e-6f * CAMPAIGN_UNITS_PER_METRE;
   ExpectSame("common", common, expected);
   Expect("settings_reach_NRD", given_reblur.maxAccumulatedFrameNum, 17);
 
@@ -346,8 +348,8 @@ bool TestCommon(const Helper& helper) {
   const std::array<float, 16> now_rows = from_eye(now, now_eye);
   const std::unique_ptr<Nrd12> eyed = MakeNrd(helper);
   if (!eyed) return false;
-  if (!eyed->Run(helper.list.Get(), 0, last_rows, last_eye, {}, 70, false, LAST_WIDTH, LAST_HEIGHT, &settings, helper.motion.Get())
-      || !eyed->Run(helper.list.Get(), 0, now_rows, now_eye, {}, 71, false, RECT_WIDTH, RECT_HEIGHT, &settings, helper.motion.Get())) {
+  if (!eyed->Run(helper.list.Get(), 0, last_rows, last_eye, {}, 70, false, LAST_WIDTH, LAST_HEIGHT, 1.f, &settings, helper.motion.Get())
+      || !eyed->Run(helper.list.Get(), 0, now_rows, now_eye, {}, 71, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get())) {
     return false;
   }
   const auto eyed_matrices = [&](const std::string& row, const Camera& camera, const float* to_view, const float* to_clip) {
@@ -363,8 +365,8 @@ bool TestCommon(const Helper& helper) {
   if (!steady) return false;
   const Camera before = CameraAt(0.31f, -0.12f, {1.f, 2.f, -3.f}, {0.6f / RECT_WIDTH, -0.82f / RECT_HEIGHT});
   const Camera after = CameraAt(0.31f, -0.12f, {1.f, 2.f, -3.f}, {-0.7f / RECT_WIDTH, 0.56f / RECT_HEIGHT});
-  if (!steady->Run(helper.list.Get(), 0, before.still, {}, shift(before), 70, false, RECT_WIDTH, RECT_HEIGHT, &settings, helper.motion.Get())
-      || !steady->Run(helper.list.Get(), 0, after.still, {}, shift(after), 71, false, RECT_WIDTH, RECT_HEIGHT, &settings, helper.motion.Get())) {
+  if (!steady->Run(helper.list.Get(), 0, before.still, {}, shift(before), 70, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get())
+      || !steady->Run(helper.list.Get(), 0, after.still, {}, shift(after), 71, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get())) {
     return false;
   }
   std::array<double, 16> drawn = {};
@@ -400,7 +402,7 @@ bool TestCommon(const Helper& helper) {
   // README.md:882].
   const std::unique_ptr<Nrd12> still = MakeNrd(helper);
   if (!still) return false;
-  if (!still->Run(helper.list.Get(), 0, now.registers, {}, {}, 70, false, RECT_WIDTH, RECT_HEIGHT, &settings, nullptr)) return false;
+  if (!still->Run(helper.list.Get(), 0, now.registers, {}, {}, 70, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr)) return false;
   // The helper's own, set by no caller: past every surface (the games' far planes end below 20 km), short of what
   // rt_nrd_front.hlsl gives the sky (SKY_VIEW_Z, 1e7).
   if (!(common.denoisingRange > 1e5f && common.denoisingRange < 1e7f)) Expect("still.denoisingRange", common.denoisingRange, 1e6);
@@ -411,14 +413,14 @@ bool TestCommon(const Helper& helper) {
   ExpectSame("still", common, expected);
 
   // A play-back's denoiser goes on as the one it was saved from.
-  if (!still->Run(helper.list.Get(), 0, last_rows, last_eye, {}, 71, false, LAST_WIDTH, LAST_HEIGHT, &settings, helper.motion.Get())) return false;
+  if (!still->Run(helper.list.Get(), 0, last_rows, last_eye, {}, 71, false, LAST_WIDTH, LAST_HEIGHT, 1.f, &settings, helper.motion.Get())) return false;
   const std::unique_ptr<Nrd12> restored = MakeNrd(helper);
   if (!restored) return false;
   restored->Restore(still->Saved());
   Expect("restored_since", restored->FramesSinceReset(72, false), still->FramesSinceReset(72, false));
-  if (!still->Run(helper.list.Get(), 0, now_rows, now_eye, {}, 72, false, RECT_WIDTH, RECT_HEIGHT, &settings, helper.motion.Get())) return false;
+  if (!still->Run(helper.list.Get(), 0, now_rows, now_eye, {}, 72, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get())) return false;
   const nrd::CommonSettings saved_from = common;
-  if (!restored->Run(helper.list.Get(), 0, now_rows, now_eye, {}, 72, false, RECT_WIDTH, RECT_HEIGHT, &settings, helper.motion.Get())) return false;
+  if (!restored->Run(helper.list.Get(), 0, now_rows, now_eye, {}, 72, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get())) return false;
   ExpectSame("restored", common, saved_from);
   return true;
 }
@@ -436,8 +438,8 @@ struct SampleFrames {
 nrd::ReblurSettings SampleReblur(const SampleFrames& rate, uint32_t frames_since, float units_per_metre, bool occlusion, bool quarter) {
   nrd::ReblurSettings expected = {};
   expected.checkerboardMode = nrd::CheckerboardMode::OFF;  // :549
-  expected.minMaterialForDiffuse = 0.f;                    // :550, MATERIAL_ID_DEFAULT
-  expected.minMaterialForSpecular = 1.f;                   // :551, MATERIAL_ID_METAL
+  expected.minMaterialForDiffuse = 2.f;   // the helper's own (OP-260): ids 0 and 2 mix, 3, soldiers, with neither; the sample's
+  expected.minMaterialForSpecular = 2.f;  // table has metal: 0 and 1 (:550-551)
   expected.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::OFF;  // the helper's; the sample's lobes are drawn by chance (:552)
   const uint32_t whole = occlusion ? rate.occlusion : rate.whole;
   const uint32_t frames = (frames_since < whole) ? frames_since : whole;
@@ -479,7 +481,7 @@ bool TestSettings(const Helper& helper) {
       const uint32_t counted = nrd->FramesSinceReset(frame, false);
       Expect("frames_since_reset", counted, since);
       const nrd::ReblurSettings settings = NrdRadianceSettings(fps, counted, 1.f, false, NRD_LIGHT_SECONDS, 1.f);
-      if (!nrd->Run(helper.list.Get(), 0, camera.registers, {}, {}, frame, false, RECT_WIDTH, RECT_HEIGHT, &settings, nullptr)) return false;
+      if (!nrd->Run(helper.list.Get(), 0, camera.registers, {}, {}, frame, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr)) return false;
       if (since != 0 && since != 1 && since != 3 && since != 10 && since != 100) continue;
       for (const float units_per_metre : {1.f, 1.f / 25.f}) {  // the campaign's world unit: 25 m
         for (const bool quarter : {false, true}) {
@@ -512,6 +514,8 @@ bool TestSettings(const Helper& helper) {
       expected.maxStabilizedFrameNum = rate.whole;
       expected.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;
       expected.enableAntiFirefly = true;
+      expected.minMaterialForDiffuse = 2.f;  // the helper's own (OP-260), as the radiance's
+      expected.minMaterialForSpecular = 2.f;
       expected.hitDistanceParameters.A = 3.f * units_per_metre;  // the front's packing
       ExpectSame("resampled", twattila::NrdResampledSettings(rate.fps, units_per_metre), expected);
     }
@@ -565,7 +569,7 @@ bool TestResets(const Helper& helper) {
   }};
   for (const Step& step : steps) {
     Expect(step.row, nrd->FramesSinceReset(step.frame, step.restart), step.since);
-    if (!nrd->Run(helper.list.Get(), 0, camera.registers, {}, {}, step.frame, step.restart, step.width, RECT_HEIGHT, &settings, nullptr)) return false;
+    if (!nrd->Run(helper.list.Get(), 0, camera.registers, {}, {}, step.frame, step.restart, step.width, RECT_HEIGHT, 1.f, &settings, nullptr)) return false;
     Expect(step.row + "_mode", static_cast<double>(common.accumulationMode),
            static_cast<double>((step.since == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE));  // :3481
   }

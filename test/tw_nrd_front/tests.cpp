@@ -480,6 +480,7 @@ int main(int argc, char** argv) {
       // 125 degrees from the plane's and still turned to the camera: never the other side of a triangle the camera sees.
       if (block % 8 == 2) normal = Add(Scale(plane_normal, std::cos(2.1816616f)), Scale(Normalize(Add(Scale(forward, -1.f), Scale(plane_normal, Dot(forward, plane_normal)))), std::sin(2.1816616f)));
       lane_normal[index] = (block % 4 == 3) ? std::array<float, 4>{} : std::array<float, 4>{normal.x, normal.y, normal.z, 0.f};
+      lane_normal[index][3] = std::array{0.f, 2.f, 3.f}[(index / 5) % 3];  // the material: ground, a plant, a soldier (aa_rr_guides.cs MaterialId)
       lane_rough[index] = ROUGHNESS[(x / 16) % ROUGHNESS.size()];
       lane_rays[index] = SUN_RAYS[(x / 8) % SUN_RAYS.size()];
       lane_hit[index] = static_cast<float>(index % 97u) * 0.25f;
@@ -539,6 +540,10 @@ int main(int argc, char** argv) {
       if (guides && turned && std::abs(to_camera) < 1e-4f) return false;  // edge-on to the camera: either way
       if (guides && Dot(guide, guide) > 0.f) expected = (turned && Dot(guide, plane_normal) < -0.54f && to_camera < 0.f) ? Scale(guide, -1.f) : guide;
       return !(Dot({found[0], found[1], found[2]}, expected) >= 0.9999f);
+    });
+    // Its material as NRD reads it back [NV: NRD.hlsli NRD_FrontEnd_UnpackNormalAndRoughness, the two alpha bits x 3]; the sky's 0.
+    expect(row + "_id", [&](size_t index) {
+      return static_cast<float>(packed[index] >> 30) != ((guides && positions[index][3] > 0.f) ? lane_normal[index][3] : 0.f);
     });
   };
   // NRD's radiance and hit distance packed; `a`: the hit distance's constant part, below 0: the lane's distance is compressed

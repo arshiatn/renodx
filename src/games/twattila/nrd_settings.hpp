@@ -123,6 +123,8 @@ inline nrd::ReblurSettings NrdResampledSettings(float fps, float units_per_metre
       .maxAccumulatedFrameNum = history,
       .maxFastAccumulatedFrameNum = std::max(history / 6, 2u),
       .maxStabilizedFrameNum = history,
+      .minMaterialForDiffuse = NRD_STRAND_MATERIAL,  // the same guides: as above
+      .minMaterialForSpecular = NRD_STRAND_MATERIAL,
       .hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3,
       .enableAntiFirefly = true,
   };
