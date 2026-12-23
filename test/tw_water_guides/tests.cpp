@@ -33,7 +33,8 @@
 // B10 what is drawn after the reflection pass: a matte surface of its own and no hit distance (0), at every pixel.
 // B24 (12-23) every texel's hit distance, armour in five glosses (0.97, 0.5, 0.33: under 0.25; 0.31, 0: over it): the sky 65504;
 //    without a reflection pass by the roughness (rr_specular.hlsli RrHitDistanceWithoutRay): 65504 under 0.25 and on water, 0
-//    over it; with one the march's at every roughness (a length or 65504, never 0; over 1000 lengths over 0.25). 0 texels off.
+//    over it; with one the march's at every roughness (a length or 65504, never 0). 0 texels off.
+//    Over 1000 lengths where the guide is over 0.25 as the march is read: water over such a bed; the armour here mirrors the sky alone.
 // B11 B6 at DLSS 50 %. B11b (12-22) the same with waves of 0.1 and the refraction as it is drawn there, whole, its alpha 1 in the
 //    view's left half and 0 in the right: B16's bar, the bend at alpha 1 >= 2 pixels (median). B12 Faded with a moving camera: B6 with the fade's formula.
 // B13 rays on armour and the march on water in one pass (through rt_scene's hooks; full and half size): no armour pixel
@@ -2012,7 +2013,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
         wrong[kind] += right ? 0 : 1;
         const bool length = hits[at] != 0 && hits[at] != 0x7BFF;
         lengths += length ? 1 : 0;
-        rough_lengths += (length && kind == 2) ? 1 : 0;
+        rough_lengths += (length && stripe(at) >= 3) ? 1 : 0;
       }
       Bar(std::ranges::all_of(count, [](size_t texels) { return texels > 10000; }) && wrong == std::array<size_t, 4>{} && (lengths > 100000) == pass && (rough_lengths > 1000) == pass, must_fail,
           std::format("{}{}: off: the sky {} of {}, armour under 0.25 {} of {}, over it {} of {}, water {} of {}; lengths {}, over 0.25 {}", name, pass ? "" : ", no reflection pass",
