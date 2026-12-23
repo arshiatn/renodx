@@ -899,7 +899,7 @@ static bool SavedFiles(Scene* /*scene*/) {
   const std::string global = renodx::utils::settings::global_name;
   const std::array presets = {global + "-preset1", global + "-preset2", global + "-preset3"};
   constexpr const char* REVISION = "Attila64SettingsRevision";
-  constexpr const char* LAST = "13";
+  constexpr const char* LAST = "14";
   const auto start = [&](const char* revision, const Saved& saved) {
     config.clear();
     if (revision != nullptr) {

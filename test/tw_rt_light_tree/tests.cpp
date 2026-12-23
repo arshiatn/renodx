@@ -55,7 +55,9 @@ void Report(bool right, const std::string& what) {
 std::string Text(const std::string& path) {
   std::ifstream file(path, std::ios::binary);
   if (!file) gpu::Fail("no " + path);
-  return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  std::erase(text, '\r');  // a planted fault's text ends with a line feed; a checkout may have both
+  return text;
 }
 
 double PowerOf(const RtLight& light) {
