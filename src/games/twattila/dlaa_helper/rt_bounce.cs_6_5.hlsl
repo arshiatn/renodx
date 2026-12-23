@@ -56,8 +56,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   // rounding (nrd_hit_distance stays metres for NRD_HIT_TRACE and the front's one normalization). And the rays end at
   // the Light Bounce Range (TMax below), NRD's are unbounded (NRD-Sample TraceOpaque.cs.hlsl:252): where the range < f
   // (viewZ > (range - 3) / 0.1: 30 m at a 6 m range, 470 m at 50 m) a hit in (range, f) reads as a miss, 1; such a ray
-  // brings no light either.] CONTROL_NRD_HIT_UNCLAMPED (tests only; today's before 12-11,
-  // ATN 12-04's eye order): a miss counts ambient_range and hits past f are kept. NRD_HIT_CLAMP (the old lab define)
+  // brings no light either.] CONTROL_NRD_HIT_UNCLAMPED (rt_bounce_far, for AMD FSR Ray
+  // Regeneration, whose hit distance is the ray's length and 65504 for a miss, ffx_denoiser.h indirectDiffuseRadianceInput;
+  // today's before 12-11, ATN 12-04's eye order): a miss counts ambient_range and hits past f are kept. NRD_HIT_CLAMP (the old lab define)
   // no longer changes this file. rt_path.hlsli's paths: L3 (swd_1211).
 #if !defined(CONTROL_NRD_HIT_UNCLAMPED)
   const float hit_range = ReblurHitNormalization(position.xyz, view_projection[3]);
