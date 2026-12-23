@@ -101,6 +101,7 @@
 //    before the plane first. Mutants: none asked behind a flat pixel's plane; one order for all.
 // 28. Importance-Sampled Torch Shadows' kept bits: a wall is put up after the first trace; 64 traces later no pixel at an edge, or with
 //    its torch behind its own face, keeps the old light, still and in a pan. Mutant: the picks weighed by the pixel's normal.
+// 29. A spatial neighbour past the picture's edge is the pixel mirrored there (RTXDI FullSample). Mutant: held at the edge.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -2916,6 +2917,52 @@ int main(int argc, char** argv) {
       }
       std::printf("%s 28 the picked torches' kept bits, 64 traces after a wall is put up:%s\n", part28 ? "PASS" : "FAIL", lines.c_str());
       failures += part28 ? 0 : 1;
+    }
+
+    // 29. The neighbour of a pixel past the picture's edge is the one mirrored there: a disk of 32 pixels round every pixel of the
+    // left and the lower edge's last 32, and how many of those outside end on the edge's own row of pixels.
+    {
+      std::mt19937 draw(320);
+      std::uniform_int_distribution<int> offset(-32, 32);
+      std::vector<Float4> asked;
+      while (asked.size() < size_t{2} * 65536) {
+        const std::array<int, 2> by = {offset(draw), offset(draw)};
+        if ((by[0] * by[0]) + (by[1] * by[1]) > 32 * 32) continue;
+        const int x = static_cast<int>(draw() % 32) + by[0];
+        const int y = static_cast<int>(HEIGHT) - 1 - static_cast<int>(draw() % 32) + by[1];
+        asked.push_back({static_cast<float>(x), static_cast<float>(y), 0.f, 0.f});
+        asked.push_back({});
+      }
+      const auto judge = [&](const Shader& shader, uint32_t* wrong, double* on_edge) {
+        std::vector<Float4> found;
+        if (!probe(shader, asked, RECONSTRUCTED, &found)) return false;
+        uint32_t outside = 0;
+        uint32_t edge = 0;
+        *wrong = 0;
+        for (size_t at = 0; at < found.size(); ++at) {
+          const int x = static_cast<int>(asked[at * 2][0]);
+          const int y = static_cast<int>(asked[at * 2][1]);
+          const int bottom = static_cast<int>(HEIGHT);
+          *wrong += (found[at][0] == static_cast<float>(std::abs(x)) && found[at][1] == static_cast<float>((y < bottom) ? y : ((2 * bottom) - 1 - y))) ? 0 : 1;
+          outside += (x < 0 || y >= bottom) ? 1 : 0;
+          edge += ((x < 0 && found[at][0] == 0.f) || (y >= bottom && found[at][1] == static_cast<float>(bottom - 1))) ? 1 : 0;
+        }
+        *on_edge = 100.0 * edge / outside;
+        return true;
+      };
+      const Shader neighbours = probe_shader({L"PROBE_NEIGHBOUR"});
+      uint32_t wrong = 0;
+      uint32_t wrong_clamped = 0;
+      double on_edge = 0.0;
+      double on_edge_clamped = 0.0;
+      CHECK(judge(neighbours, &wrong, &on_edge));
+      Shader clamped = with_mutant(neighbours, BRIDGE, "pixel = select(pixel < 0, -pixel, pixel);", "");
+      clamped.second = {BRIDGE, "return select(pixel >= size, 2 * size - pixel - 1, pixel);", "return clamp(pixel, 0, size - 1);"};
+      CHECK(judge(clamped, &wrong_clamped, &on_edge_clamped));
+      const bool part29 = wrong == 0 && wrong_clamped > 0;
+      std::printf("%s 29 neighbours past the picture's edge: %u of %zu not the mirrored pixel (0), %.2f %% of those outside end on the edge's own pixels; mutant (held at the edge): %u, %.2f %%\n",
+                  part29 ? "PASS" : "FAIL", wrong, asked.size() / 2, on_edge, wrong_clamped, on_edge_clamped);
+      failures += part29 ? 0 : 1;
     }
     light_size = 0.1f;
     sun[1] = {camera[0], camera[1], camera[2], 1.f};

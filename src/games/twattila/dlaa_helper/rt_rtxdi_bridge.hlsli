@@ -327,11 +327,13 @@ bool RAB_AreMaterialsSimilar(RAB_Material a, RAB_Material b) {
          && abs(a.specular - b.specular) <= 0.25f && abs(a.albedo - b.albedo) <= 0.25f;
 }
 
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:109 RAB_ClampSamplePositionIntoView.
+// A neighbour past the picture's edge is the one mirrored at that edge (as rt_pt_common.hlsli's), so no edge pixel is taken by
+// every pixel near it ("prevents the spread of colorful blobs from screen edges").
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_SpatialHelpers.hlsli:20-33.
 int2 RAB_ClampSamplePositionIntoView(int2 pixel, bool previous) {
-  // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:111 the pixel clamped into the render size, the function's
-  // contract.
-  return clamp(pixel, 0, int2(width, height) - 1);
+  const int2 size = int2(width, height);
+  pixel = select(pixel < 0, -pixel, pixel);
+  return select(pixel >= size, 2 * size - pixel - 1, pixel);
 }
 
 // This trace's light index as the last trace's or back (light_maps); -1: none.
