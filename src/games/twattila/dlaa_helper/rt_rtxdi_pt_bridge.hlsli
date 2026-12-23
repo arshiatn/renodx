@@ -20,7 +20,7 @@
 // HitAlbedo, SurfaceTransmittance, SunLit, SunReaches, PickTorchLight, PickLocalLight, LightReaches, EscapedSky).
 // Still ours, each with its end:
 //  - [OURS] 30 the primary's segment runs from its surface point (RAB_PathTrace below), until R-2381; not with PT_BODY_POINTS=3,
-//    where it runs from its rays' start, NVIDIA's (PtLeavingPlace);
+//    where it runs from its rays' start, NVIDIA's (PT_LEAVING_PLACE);
 //  - [OURS] 35 the primary's base colour is at least 0.04 a channel (rt_pt_common.hlsli PtBaseColour);
 //  - [OURS] 37 its specular F0 is 0, and every lobe is a cosine lobe, until step P-1 (the add-on's F0: R-1945);
 //  - [OURS] 23 a path's surface has the base colour learned from the screen (HitAlbedo), until R-2386's textures;
@@ -201,24 +201,26 @@ bool RAB_IsSurfaceValid(RAB_Surface surface) { return surface.view_depth > 0.f; 
 // Shift.slang:266 dstPrimarySd.posW = computeRayOrigin()). From the surface point ([OURS] 30, the other builds) a path counts with a
 // density its ray did not have, off by about the start's height over the distance. That cancels while neither end moves; the foot of a
 // box that walks away from the ground it sees lost 7 % of its light, with every point joined 13 %.
-float3 PtLeavingPlace(RAB_Surface surface) {
 #if PT_BODY_POINTS == 3 && !defined(CONTROL_SURFACE_PLACE)
-  if (RAB_IsSurfaceValid(surface)) return surface.origin;
+#define PT_LEAVING_PLACE(surface) (RAB_IsSurfaceValid(surface) ? (surface).origin : (surface).position)
+#else
+#define PT_LEAVING_PLACE(surface) ((surface).position)
 #endif
-  return surface.position;
-}
 // The library's places, its eyes (PtConstants) and the kept vertices are from the map's origin, a surface's from this frame's eye.
 float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) {
 #if defined(PT_BODY_POINTS)
   pt_named_body = surface.body;
 #endif
-  return GlobalPlace(PtLeavingPlace(surface));
+  return GlobalPlace(PT_LEAVING_PLACE(surface));
 }
 void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) {
 #if defined(PT_BODY_POINTS) && !defined(MUTANT_BODY_OF_THE_SKY)
   surface.body = 0u;  // the library makes the sky's point of the last surface
 #endif
-  surface.position = surface.origin = EyePlace(position);
+  surface.position = EyePlace(position);
+#if PT_BODY_POINTS == 3
+  surface.origin = surface.position;
+#endif
 }
 float3 RAB_GetSurfaceNormal(RAB_Surface surface) { return surface.normal; }
 void RAB_SetSurfaceNormal(inout RAB_Surface surface, float3 normal) { surface.normal = normal; }
@@ -379,7 +381,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 #elif defined(MUTANT_VERTEX_START_UNDER)
   const float3 start = surface.origin - surface.normal * 0.02f;  // tests only: inside the solid the surface bounds
 #else
-  const float3 start = (dot(position - PtLeavingPlace(surface), surface.normal) >= 0.f) ? surface.origin : surface.behind;
+  const float3 start = (dot(position - PT_LEAVING_PLACE(surface), surface.normal) >= 0.f) ? surface.origin : surface.behind;
 #endif
   const float vertex_distance = distance(position, start);
   if (vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
@@ -387,7 +389,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
     // From `start`, a thousandth of the view distance off the surface, the ray would turn against the one that was drawn.
     // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/InitialSamplingPathTracerContext.hlsli:271; spec:rtxdi@fdbd9b3:Samples/
     // FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:21-26.
-    const float3 direction = PT_VERTEX_DIRECTION(normalize(position - PtLeavingPlace(surface)));
+    const float3 direction = PT_VERTEX_DIRECTION(normalize(position - PT_LEAVING_PLACE(surface)));
     // Grass near the start blocks the first surface's sky, as when its ray brought it (EscapedSky).
     if (PT_FIRST_SKY && RAB_IsSurfaceValid(surface) && !FirstSkyOpen(start, direction, PT_REACH)) return false;
     return !SURFACE_OCCLUDED(start, direction, PT_REACH);
@@ -421,7 +423,7 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
   if (pt_way_back && (pt_chosen_body & PT_BODY_NEW) != 0u) return 0.f;
 #endif
   position = EyePlace(position);
-  const float3 to_vertex = position - PtLeavingPlace(surface);
+  const float3 to_vertex = position - PT_LEAVING_PLACE(surface);
   const float vertex_distance = length(to_vertex);
 #if !defined(MUTANT_TARGET_PAST_RANGE)
   if (distance(position, surface.origin) > PT_REACH && vertex_distance < 0.5f * RAB_DISTANT_LIGHT_DISTANCE) return 0.f;
@@ -509,6 +511,11 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     eye = EyePlace(PT_EYE);
     neighbours = LoadNeighbours(pixel);
     surface.normal = PixelNormalOf(at, position, GuideNormal(at), neighbours);
+#if PT_BODY_POINTS == 3
+    // As the next frame reads it back (pt_previous_normals): NVIDIA's sample takes either frame's from the packed G-buffer.
+    // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Surface.hlsli:130-131.
+    surface.normal = OctahedralDecode(OctahedralEncode(surface.normal));
+#endif
     planar = PlanarOf(position, surface.normal, neighbours);
     surface.albedo = guide_albedo[at].rgb;
     surface.roughness = guide_roughness[at];
@@ -704,8 +711,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       RayDesc segment = ray;
       segment.Origin = RAB_GetSurfaceWorldPos(from);
       if (hit) {
-        payload.hit_distance = distance(surface_point.position, PtLeavingPlace(from));
-        segment.Direction = (surface_point.position - PtLeavingPlace(from)) / max(payload.hit_distance, 1e-6f);
+        payload.hit_distance = distance(surface_point.position, PT_LEAVING_PLACE(from));
+        segment.Direction = (surface_point.position - PT_LEAVING_PLACE(from)) / max(payload.hit_distance, 1e-6f);
         ray_sample.outDirection = segment.Direction;
         ray_sample.outPdf = RAB_SurfaceEvaluateBrdfPdf(from, segment.Direction);
         ray_sample.brdfTimesNoL = PtClearOfFace(from, segment.Direction) ? PtLobeColour(from) * ray_sample.outPdf : 0.f;

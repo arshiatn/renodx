@@ -30,7 +30,7 @@
 namespace tw_rt_pt {
 
 class LastSceneLight {
-  using Rows = std::array<Row4, 6>;  // a pixel's (last_scene.hlsl)
+  using Rows = std::array<Row4, 7>;  // a pixel's (last_scene.hlsl)
 
  public:
   explicit LastSceneLight(Stage* stage) : stage_(stage) {}
@@ -42,7 +42,7 @@ class LastSceneLight {
       Tally first;  // paths of last frame, by class
       Tally older;
       constexpr std::array<const char*, 4> NAMES = {"a lamp", "the sun", "the sky", "through a leaf"};
-      Tally sloped;
+      Tally head_on;
       for (uint32_t start = 0; start < (fault.starts_with("MUTANT") ? 4u : 12u); ++start) {
         const bool ran = Each(view, fault, start, 10, [&](uint32_t, const Rows& rows) {
           const Kept kept(rows);
@@ -51,7 +51,7 @@ class LastSceneLight {
           const bool good = rows[1][0] <= rows[1][1];
           first[(kept.past == 0) ? NAMES[kept.light] : (kept.past == 1) ? "one surface on" : "two and more on"].Add(good, rows[1][0]);
           if (kept.past > 0) {
-            sloped["further on, each hit's slope counted"].Add(rows[1][0] <= rows[3][2], rows[1][0]);
+            head_on["further on, as if every hit were met head on"].Add(rows[1][0] <= rows[3][2], rows[1][0]);
           }
           if (kept.through_leaf) {
             first[NAMES[3]].Add(good, rows[1][0]);
@@ -60,10 +60,9 @@ class LastSceneLight {
         if (!ran) return false;
       }
       const bool good = fault == "LAB_KEPT_WAY_TRACED";
-      const auto whole = [](const auto& entry) { return entry.second.count >= 1'000 && entry.second.off * 1'000 <= entry.second.count; };
-      Check((first.size() == 6 && std::ranges::all_of(first, whole)) == good, std::format("T-1 {}: light traced anew against the stored, paths of last frame:{} (report:{})", good ? "as built" : fault, Told(first), Told(sloped)));
+      Check(good ? Whole(first, 6) : Missed(first), std::format("T-1 {}: light traced anew against the stored, paths of last frame:{} (report:{})", good ? "as built" : fault, Told(first), Told(head_on)));
       if (good) {
-        Check(older.size() == 1 && std::ranges::all_of(older, whole), std::format("T-1: paths traced anew before, 1e-6:{}", Told(older)));
+        Check(Whole(older, 1), std::format("T-1: paths traced anew before, 1e-6:{}", Told(older)));
       }
     }
     return true;
@@ -86,9 +85,15 @@ class LastSceneLight {
     return true;
   }
 
-  // T-2 on the walking box and the marching unit, T-2c.
-  bool WayBack() {
-    return Ways("T-2 a walking box", Walk(false), {"", "MUTANT_LAST_PLACE_TODAY", "MUTANT_LIGHT_NUMBER_KEPT", "MUTANT_NEW_LIGHT_TODAY", "CONTROL_SURFACE_PLACE"}) && Ways("T-2 a marching unit", Unit(), {""}) && Ways("T-2c an eye that moves", Walk(true), {"", "MUTANT_LAST_STEP_0"});
+  // T-2 on the walking box and the marching unit, T-2c: a view or a wrong build a part, most of a part's time is its build.
+  bool WayBack(const std::string& part) {
+    const std::map<std::string, std::string> wrong = {{"body_last_way_today", "MUTANT_LAST_PLACE_TODAY"}, {"body_last_way_number", "MUTANT_LIGHT_NUMBER_KEPT"}, {"body_last_way_new", "MUTANT_NEW_LIGHT_TODAY"}, {"body_last_way_place", "CONTROL_SURFACE_PLACE"}};
+    if (part == "body_last_way_unit") return Ways("T-2 a marching unit", Unit(), "");
+    if (part == "body_last_way_eye") return Ways("T-2c an eye that moves", Walk(true), "");
+    if (part == "body_last_way_step") return Ways("T-2c an eye that moves", Walk(true), "MUTANT_LAST_STEP_0");
+    if (part == "body_last_way") return Ways("T-2 a walking box", Walk(false), "");
+    const auto fault = wrong.find(part);
+    return fault != wrong.end() && Ways("T-2 a walking box", Walk(false), fault->second);
   }
 
  private:
@@ -108,6 +113,14 @@ class LastSceneLight {
     std::string text;
     for (const auto& [name, count] : tally) text += std::format(" {} {} off of {} (worst {:.1e});", name, count.off, count.count, count.worst);
     return text;
+  }
+  // Every class of the `classes` has its 1,000 paths and holds for 999 of 1,000.
+  static bool Whole(const Tally& tally, size_t classes) {
+    return tally.size() == classes && std::ranges::all_of(tally, [](const auto& entry) { return entry.second.count >= 1'000 && entry.second.off * 1'000 <= entry.second.count; });
+  }
+  // A wrong build has to miss in a class that has its paths.
+  static bool Missed(const Tally& tally) {
+    return std::ranges::any_of(tally, [](const auto& entry) { return entry.second.count >= 1'000 && entry.second.off * 1'000 > entry.second.count; });
   }
   struct Kept {
     explicit Kept(const Rows& rows)
@@ -186,64 +199,70 @@ class LastSceneLight {
     });
   }
 
-  bool Ways(const std::string& what, const View& view, const std::vector<std::string>& faults) {
-    for (const std::string& fault : faults) {
-      Tally ways;
-      Tally factors;
-      Tally fresh;   // T-2n: this frame's new paths that last frame's scene has too
-      Tally leaves;  // and whether the library's vertex is where their first ray started
-      Tally lamps;   // the frame after the one without last frame's scene: a lamp's light anew is about the stored one
-      std::array<uint64_t, FRAMES> off = {};
-      // A line a path: frame, age, surfaces past the point, light, the target's share off, what is allowed at age 1, the factors' share
-      // off, the receiver's cosine, the point's vertex, whether on the cluster.
-      FILE* dump = fault.empty() ? std::fopen(("planes\\" + view.name + "_told.txt").c_str(), "wb") : nullptr;
-      const bool ran = Each(view, fault.empty() ? "LAB_KEPT_WAY_TRACED" : fault, 0, FRAMES, [&](uint32_t number, const Rows& rows) {
-        const Kept kept(rows);
-        const auto told = static_cast<uint32_t>(rows[4][0]);
-        if ((told & 2u) != 0) {
-          fresh[(rows[4][1] < 0.f) ? "the light is the point" : (rows[4][3] > 2.f) ? "joined further on" : "joined at the first hit"].Add((told & 4u) != 0 && rows[5][0] <= 1e-3f && rows[5][1] <= 1e-3f, std::max(rows[5][0], rows[5][1]));
+  // Several starts as built: few paths are joined further on, where the first surface is too near.
+  bool Ways(const std::string& what, const View& view, const std::string& fault) {
+    Tally ways;
+    Tally factors;
+    Tally fresh;   // T-2n: this frame's new paths that last frame's scene has too
+    Tally leaves;  // and whether the library's vertex is where their first ray started
+    Tally lamps;   // the frame after the one without last frame's scene: a lamp's light anew is about the stored one
+    std::array<uint64_t, FRAMES> off = {};
+    // A line a path: frame, age, surfaces past the point, light, the target's share off, what is allowed at age 1, the factors' share
+    // off, the receiver's cosine, the point's vertex, whether on the cluster; its light's share off, the receiver's, its distance, its
+    // roughness. And the new paths': frame, surfaces, light, vertex, what is known, the target's share off, the factors'.
+    FILE* dump = fault.empty() ? std::fopen(("planes\\" + view.name + "_told.txt").c_str(), "wb") : nullptr;
+    FILE* dump_fresh = fault.empty() ? std::fopen(("planes\\" + view.name + "_fresh.txt").c_str(), "wb") : nullptr;
+    const auto seen = [&](uint32_t number, const Rows& rows) {
+      const Kept kept(rows);
+      const auto told = static_cast<uint32_t>(rows[4][0]);
+      if ((told & 2u) != 0) {
+        fresh[(rows[4][1] < 0.f) ? "the light is the point" : (rows[4][3] > 2.f) ? "joined further on" : "joined at the first hit"].Add((told & 4u) != 0 && rows[5][0] <= 1e-3f && rows[5][1] <= 1e-3f, std::max(rows[5][0], rows[5][1]));
+        if (dump_fresh != nullptr) {
+          std::fprintf(dump_fresh, "%u %g %g %g %u %g %g\n", number, rows[4][1], rows[4][2], rows[4][3], told, rows[5][0], rows[5][1]);
         }
-        if ((told & 8u) != 0) {
-          leaves["the point's density"].Add(rows[5][2] <= rows[5][3], rows[5][2]);
-        }
-        if (number == MISSES_LAST + 1 && kept.anew && kept.age > 1 && kept.light == 0) {
-          lamps["a lamp's light"].Add(rows[1][0] <= 0.5f, rows[1][0]);
-        }
-        if (!kept.back) return;
-        const bool first = kept.age <= 1;
-        if (dump != nullptr) {
-          std::fprintf(dump, "%u %u %d %u %g %g %g %g %g %u\n", number, kept.age, kept.past, kept.light, rows[1][2], rows[1][3], rows[2][0], rows[3][0], rows[3][1], kept.cluster ? 1u : 0u);
-        }
-        const bool good = rows[1][2] <= (first ? rows[1][3] : 1e-3f);
-        off[number] += good ? 0 : 1;
-        ways[first ? "age 1" : "age 2 and more"].Add(good, rows[1][2]);
-        if (kept.cluster) {
-          ways["on the cluster"].Add(good, rows[1][2]);
-        }
-        if (!first) {
-          factors["the two ways' factors, 1e-3,"].Add(rows[2][0] <= 1e-3f, rows[2][0]);
-        }
-      });
-      if (dump != nullptr) std::fclose(dump);
-      if (!ran) return false;
-      const auto whole = [](const auto& entry) { return entry.second.count >= 1'000 && entry.second.off * 1'000 <= entry.second.count; };
-      std::string by_frame;
-      for (uint32_t number = JUDGED_FROM; number < FRAMES; ++number) by_frame += std::format(" {}", off[number]);
-      // Each wrong build has to miss the row it is about.
-      const bool of_way = fault != "MUTANT_NEW_LIGHT_TODAY" && fault != "CONTROL_SURFACE_PLACE" && fault != "MUTANT_LIGHT_NUMBER_KEPT";
-      if (of_way) {
-        Check((ways.size() == 3 && std::ranges::all_of(ways, whole)) == fault.empty(), std::format("{} {}: the kept path's way back against its stored target:{}{} off in frames {} up:{}", what, fault, Told(ways), Told(factors), JUDGED_FROM, by_frame));
       }
-      if (fault.empty() || fault == "MUTANT_NEW_LIGHT_TODAY") {
-        Check((fresh.size() == 3 && std::ranges::all_of(fresh, whole)) == fault.empty(), std::format("{} {}: T-2n, the new path there and back:{}", what, fault, Told(fresh)));
+      if ((told & 8u) != 0) {
+        leaves["the point's density"].Add(rows[5][2] <= rows[5][3], rows[5][2]);
       }
-      if (fault.empty() || fault == "CONTROL_SURFACE_PLACE") {
-        Check((leaves.size() == 1 && std::ranges::all_of(leaves, whole)) == fault.empty(), std::format("{} {}: a new path counts with the density its ray had:{}", what, fault, Told(leaves)));
+      if (number == MISSES_LAST + 1 && kept.anew && kept.age > 1 && kept.light == 0) {
+        lamps["a lamp's light"].Add(rows[1][0] <= 0.5f, rows[1][0]);
       }
-      if (fault.empty() || fault == "MUTANT_LIGHT_NUMBER_KEPT") {
-        const Count lamp = lamps["a lamp's light"];
-        Check((lamp.count >= 1'000 && lamp.off * 20 <= lamp.count) == fault.empty(), std::format("{} {}: frame {}, the light of the lamp a path ended at, traced anew, within half of the stored for 19 of 20:{}", what, fault, MISSES_LAST + 1, Told(lamps)));
+      if (!kept.back) return;
+      const bool first = kept.age <= 1;
+      if (dump != nullptr) {
+        std::fprintf(dump, "%u %u %d %u %g %g %g %g %g %u %g %g %g %g\n", number, kept.age, kept.past, kept.light, rows[1][2], rows[1][3], rows[2][0], rows[3][0], rows[3][1], kept.cluster ? 1u : 0u, rows[6][0], rows[6][1], rows[6][2], rows[6][3]);
       }
+      const bool good = rows[1][2] <= (first ? rows[1][3] : 1e-3f);
+      off[number] += good ? 0 : 1;
+      ways[first ? "age 1" : "age 2 and more"].Add(good, rows[1][2]);
+      if (kept.cluster) {
+        ways["on the cluster"].Add(good, rows[1][2]);
+      }
+      if (!first) {
+        factors["the two ways' factors, 1e-3,"].Add(rows[2][0] <= 1e-3f, rows[2][0]);
+      }
+    };
+    bool ran = true;
+    for (uint32_t start = 0; ran && start < (fault.empty() ? 8u : 1u); ++start) ran = Each(view, fault.empty() ? "LAB_KEPT_WAY_TRACED" : fault, start, FRAMES, seen);
+    if (dump != nullptr) std::fclose(dump);
+    if (dump_fresh != nullptr) std::fclose(dump_fresh);
+    if (!ran) return false;
+    std::string by_frame;
+    for (uint32_t number = JUDGED_FROM; number < FRAMES; ++number) by_frame += std::format(" {}", off[number]);
+    // Each wrong build has to miss the row it is about.
+    const bool of_way = fault != "MUTANT_NEW_LIGHT_TODAY" && fault != "CONTROL_SURFACE_PLACE" && fault != "MUTANT_LIGHT_NUMBER_KEPT";
+    if (of_way) {
+      Check(fault.empty() ? Whole(ways, 3) : Missed(ways), std::format("{} {}: the kept path's way back against its stored target:{}{} off in frames {} up:{}", what, fault, Told(ways), Told(factors), JUDGED_FROM, by_frame));
+    }
+    if (fault.empty() || fault == "MUTANT_NEW_LIGHT_TODAY") {
+      Check(fault.empty() ? Whole(fresh, 3) : Missed(fresh), std::format("{} {}: T-2n, the new path there and back:{}", what, fault, Told(fresh)));
+    }
+    if (fault.empty() || fault == "CONTROL_SURFACE_PLACE") {
+      Check(fault.empty() ? Whole(leaves, 1) : Missed(leaves), std::format("{} {}: a new path counts with the density its ray had:{}", what, fault, Told(leaves)));
+    }
+    if (fault.empty() || fault == "MUTANT_LIGHT_NUMBER_KEPT") {
+      const Count lamp = lamps["a lamp's light"];
+      Check(lamp.count >= 1'000 && (lamp.off * 20 <= lamp.count) == fault.empty(), std::format("{} {}: frame {}, the light of the lamp a path ended at, traced anew, within half of the stored for 19 of 20:{}", what, fault, MISSES_LAST + 1, Told(lamps)));
     }
     return true;
   }

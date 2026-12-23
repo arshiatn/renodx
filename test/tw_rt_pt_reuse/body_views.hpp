@@ -37,7 +37,7 @@ class BodyPlays {
 
   bool Run() {
     if (part_ == "body_last_light") return LastSceneLight(stage_).StoredLight();
-    if (part_ == "body_last_way") return LastSceneLight(stage_).WayBack();
+    if (part_.starts_with("body_last_way")) return LastSceneLight(stage_).WayBack(part_);
     if (part_ == "body_last_rays") return LastSceneLight(stage_).Rays();
     if (part_ == "body_last") return LastScene();
     if (part_ == "body_last_off") return LastSceneMissing();
