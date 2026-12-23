@@ -120,12 +120,17 @@ float NearestBlocker(float3 origin, float3 direction, uint instances, float t_mi
 }
 
 // The ray toward the sun against `instances`: the share of its light that arrives (x, its brightest channel; the colour in
-// sun_tint) and the distance of the first thing met (y, for soft shadows; 0 none). Cloth, sails and banners are see-through
+// sun_tint) and the distance of what stopped it (y, for soft shadows; 0 none). Cloth, sails and banners are see-through
 // where Coloured Shadows is on: one ray, each of their hits times its filter in whatever order they come, until something
 // solid; leaves block it [NV: RTXDI FullSample RAB_VisibilityTest.hlsli GetFinalVisibility, RAB_RTShaders.hlsli
 // ConsiderTransparentMaterial; leaves: dx12_forest raytrace_beauty_gi.rgen.hlsl shadowRayVisible, RTXPT
 // AlphaTestVisibilityRay; vk_gltf_renderer pathtrace_functions.h.slang: a scattering sheet's light is one "which a
 // straight-through shadow ray must not pass"]. A leaf's own light through it: where a ray hits it (R-2749).
+// Under SIGMA cloth has no distance: a ray that reached the sun has none, one that a solid stopped behind cloth the solid's
+// [NV: NRD-Sample TraceOpaque.cs.hlsl:478-518 a4f1be9, the ray's stretches added up to the last hit or the miss; OMM-Samples
+// TraceOpaque.cs.hlsl the same] (R-2916). The two other readers keep the first thing met: rt_soft.cs_6_5.hlsl (the Built-in
+// denoiser) knows a penumbra by it alone, and rt_rrg_pack.hlsl (AMD's one distance a pixel) draws whether the ray stopped at
+// the cloth. CONTROL_CLOTH_DISTANCE (tests): SIGMA too, as before.
 // From cloth or a sail (`sheet`: the record it shows) with Banners Without Self-Shadows: its own triangles within
 // SHEET_SELF_REACH are passed. The game lights a banner from both sides by its smooth normal; its coarse triangles, each
 // turned to the sun or away, shaded it triangle by triangle (ATN's debug8: blocky, rectangly shadows on a unit banner).
@@ -154,6 +159,11 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
   query.TraceRayInline(scene, scene_ray_flags | (nearest ? RAY_FLAG_NONE : RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH), instances, ray);
   float3 light = 1.f;
+#if defined(WHITE_NOISE_SITES) || defined(CONTROL_CLOTH_DISTANCE)
+  const bool cloth_distance = true;
+#else
+  const bool cloth_distance = (flags & NRD_SUN) == 0u;
+#endif
   float first = ray.TMax;
   while (query.Proceed()) {
     const uint record = query.CandidateInstanceID() + query.CandidateGeometryIndex();
@@ -164,7 +174,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
     if ((flags & CLOTH_LIGHT) != 0u && (record_flags & RECORD_THIN) != 0u) {
       if (sheet == NO_SHEET && met < SHEET_SELF_REACH) sun_sheet_near = true;
       light *= ThinFilter(record_flags, ThinColour(origin + direction * met));
-      first = min(first, met);
+      if (cloth_distance) first = min(first, met);
       if (any(light > LEAST_LIGHT)) continue;
     }
     query.CommitNonOpaqueTriangleHit();
@@ -172,7 +182,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return float2(0.f, min(first, query.CommittedRayT()));
   const float lit = max(light.r, max(light.g, light.b));
   sun_tint = light / lit;
-  return float2(lit, (lit < 1.f) ? first : 0.f);
+  return float2(lit, (cloth_distance && lit < 1.f) ? first : 0.f);
 }
 
 // Whether a pixel shows grass: one of its cards (shown, swaying, or the still copy of a swaying one) crosses the

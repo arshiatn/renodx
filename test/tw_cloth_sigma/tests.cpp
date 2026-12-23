@@ -1,0 +1,625 @@
+// The sun through cloth under NVIDIA's shadow denoiser (R-2916, OP-285): the helper's own trace (rt_trace.cs_6_5.hlsl), front
+// and finish (rt_nrd_front.hlsl, rt_nrd_finish.hlsl) with NRD's SIGMA_SHADOW_TRANSLUCENCY through dlaa_helper/nrd_d3d12.hpp, over
+// a 3840 x 2160 view straight down on flat ground: a red flag 3 m over it and a board 9 m over it, outside the view, whose shadow
+// lies partly inside the flag's.
+// Arms: `now`; `before` (CONTROL_CLOTH_DISTANCE: SIGMA gets the cloth's distance, as until R-2916); `fault`, the planted one in the
+// wiring (the front with CONTROL_SMOKE_DISTANCE_0: a share without a distance is not taken as lit); `white`: `now` with rays drawn by
+// chance (CONTROL_SIGMA_WHITE) over 256 frames, for C2 alone.
+// Edges, each a profile across it, the mean over its rows and 64 frames: FLAG the flag's coloured shadow against the open ground,
+// BEHIND the board's shadow inside the flag's, OPEN the board's shadow on open ground.
+// Bars, set before the first run (12-23):
+// C1 what SIGMA is given, every pixel of the picture: light came through = no distance and "lit" [NV: NRD-Sample
+//    TraceOpaque.cs.hlsl:478-518, NRD.hlsli SIGMA_FrontEnd_PackPenumbra / PackTranslucency]; none came through = the board's
+//    distance within 1.5 % (the sun's disk alone changes it by 0.7 %). `before` and `fault` must fail it.
+// C2 FLAG: each column's mean within 0.01 of the truth (4,096 rays a pixel, truth.hlsl), each channel, by `white`'s rays.
+//    CHANGED AFTER THE DATA: it was `now`'s own rays, whose blue noise repeats after 4 frames and 128 pixels: 512 different rays a
+//    column, a standard error of 0.014. The first run read 0.0259, the rays alone 0.0262 (OPEN's 0.034). The bar is the first one.
+// C3 BEHIND: the largest error no more than SIGMA's own at OPEN, by the flag's share of the light, x 1.25 + 0.01.
+// Said, no bar: C2's and C3's numbers of the other arms, and the noise at FLAG (root mean square of a pixel's error in a frame, and
+// of its change from frame to frame), of the raw rays too.
+// tests.exe <folder of the .cso files and mask.bin> <dxcompiler.dll's folder> [folder for the pictures: raw, now, before, truth]
+#include <windows.h>
+
+#include <d3d12.h>
+#include <d3d12shader.h>
+#include <dxcapi.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+#include <DirectXPackedVector.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "nrd_d3d12.hpp"
+#include "tw_device.hpp"
+
+using Microsoft::WRL::ComPtr;
+using twattila::dlaa_helper::Nrd12;
+
+namespace {
+
+constexpr uint32_t WIDTH = 3840;
+constexpr uint32_t HEIGHT = 2160;
+constexpr uint32_t WARM_FRAMES = 16;
+constexpr uint32_t JUDGED_FRAMES = 64;
+constexpr float CAMERA_HEIGHT = 12.f;
+constexpr std::array<float, 2> HALF_VIEW = {4.f * WIDTH / HEIGHT, 4.f};  // metres of ground
+constexpr std::array<float, 3> TOWARD_SUN = {0.6f, 0.8f, 0.f};
+constexpr float SUN_CONE = 0.0087f;  // half a degree
+constexpr float FLAG_HEIGHT = 3.f;
+constexpr float BOARD_HEIGHT = 9.f;
+struct Rect {
+  float left, right, low, high;  // x, z
+};
+constexpr Rect FLAG = {1.f, 5.f, -3.f, 1.f};
+constexpr Rect BOARD = {5.25f, 7.25f, -1.f, 2.f};
+constexpr std::array<uint8_t, 4> FLAG_COLOUR = {204, 51, 26, 255};
+constexpr float THIN_TRANSMITTANCE = 0.35f;  // rt_scene.hlsli's
+constexpr std::array<float, 3> FLAG_LIGHT = {THIN_TRANSMITTANCE, THIN_TRANSMITTANCE * 51.f / 204.f, THIN_TRANSMITTANCE * 26.f / 204.f};
+// The trace's words (rt_scene.hlsli, rt_sun.hlsli, rt_camera.hlsli).
+constexpr uint32_t FLAGS = 1u | 16u | (1u << 25) | (1u << 30) | 2097152u;  // SUN_SHADOWS, CLOTH_LIGHT, SHEETS_MET, PART_SUN, NRD_SUN
+constexpr uint32_t PATH_FLAGS = 1048576u | 2097152u;                       // PATH_TINT, PATH_TINT_GUIDES
+constexpr uint32_t RECORD_THIN = 2u;
+constexpr float FP16_MAX = 65504.f;  // NRD_FP16_MAX
+constexpr uint32_t MASK = 128;       // the blue noise: 4 frames of 128 x 128
+
+#define CHECK(x)                                           \
+  do {                                                     \
+    if (!(x)) {                                            \
+      std::printf("FAIL setup, line %d: %s\n", __LINE__, #x); \
+      return 2;                                            \
+    }                                                      \
+  } while (false)
+
+// A part of the picture: `across_x`: its profile runs along x, else along y.
+struct Region {
+  const char* name;
+  uint32_t x, y, width, height;
+  bool across_x;
+  std::vector<std::array<float, 4>> truth;
+};
+
+Region RegionOf(const char* name, const Rect& ground, bool across_x) {
+  const auto column = [](float x) { return static_cast<uint32_t>(std::lround((x / HALF_VIEW[0] + 1.f) * 0.5f * WIDTH)); };
+  const auto row = [](float z) { return static_cast<uint32_t>(std::lround((1.f - z / HALF_VIEW[1]) * 0.5f * HEIGHT)); };
+  return {name, column(ground.left), row(ground.high), column(ground.right) - column(ground.left), row(ground.low) - row(ground.high), across_x, {}};
+}
+
+struct Pass {
+  ComPtr<ID3D12ShaderReflection> reflection;
+  ComPtr<ID3D12RootSignature> root;
+  ComPtr<ID3D12PipelineState> pipeline;
+  ComPtr<ID3D12DescriptorHeap> heap;
+  std::map<std::string, ComPtr<ID3D12Resource>> constants;
+  std::map<std::string, uint8_t*> mapped;
+};
+
+std::vector<uint8_t> FileOf(const std::string& path) {
+  std::ifstream file(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 3) return 2;
+  const std::string folder = argv[1];
+  const std::string dxc_folder = argv[2];
+  const std::string pictures = (argc > 3) ? argv[3] : "";
+  CHECK(LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) != nullptr);
+  const HMODULE dxc_module = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
+  CHECK(dxc_module != nullptr);
+  ComPtr<IDxcUtils> utils;
+  CHECK(SUCCEEDED(reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(dxc_module, "DxcCreateInstance"))(CLSID_DxcUtils, IID_PPV_ARGS(&utils))));
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  CHECK(adapter != nullptr);
+  ComPtr<ID3D12Device5> device;
+  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
+  ComPtr<ID3D12CommandQueue> queue;
+  const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
+  CHECK(SUCCEEDED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue))));
+  ComPtr<ID3D12CommandAllocator> allocator;
+  CHECK(SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))));
+  ComPtr<ID3D12GraphicsCommandList4> list;
+  CHECK(SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list))));
+  ComPtr<ID3D12Fence> fence;
+  CHECK(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))));
+  uint64_t fence_value = 0;
+  const auto execute = [&]() {
+    if (FAILED(list->Close())) return false;
+    ID3D12CommandList* lists[] = {list.Get()};
+    queue->ExecuteCommandLists(1, lists);
+    queue->Signal(fence.Get(), ++fence_value);
+    fence->SetEventOnCompletion(fence_value, nullptr);
+    allocator->Reset();
+    list->Reset(allocator.Get(), nullptr);
+    return device->GetDeviceRemovedReason() == S_OK;
+  };
+  const auto buffer = [&](uint64_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags) {
+    const D3D12_HEAP_PROPERTIES properties = {.Type = heap};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = std::max<uint64_t>(size, 256), .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1,
+                                      .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR, .Flags = flags};
+    ComPtr<ID3D12Resource> resource;
+    device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource));
+    return resource;
+  };
+  const auto upload = [&](const void* data, size_t size) {
+    ComPtr<ID3D12Resource> resource = buffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+    void* mapped = nullptr;
+    resource->Map(0, nullptr, &mapped);
+    std::memcpy(mapped, data, size);
+    resource->Unmap(0, nullptr);
+    return resource;
+  };
+  const auto texture = [&](uint32_t width, uint32_t height, DXGI_FORMAT format, uint16_t slices = 1) {
+    const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = width, .Height = height, .DepthOrArraySize = slices, .MipLevels = 1, .Format = format,
+                                      .SampleDesc = {.Count = 1},
+                                      .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+    ComPtr<ID3D12Resource> resource;
+    device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
+    return resource;
+  };
+  // Every slice's rows, packed.
+  const auto fill = [&](ID3D12Resource* target, const void* data, uint32_t texel_size) {
+    const D3D12_RESOURCE_DESC desc = target->GetDesc();
+    const auto* from = static_cast<const uint8_t*>(data);
+    for (uint32_t slice = 0; slice < desc.DepthOrArraySize; ++slice) {
+      D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+      uint64_t total = 0;
+      device->GetCopyableFootprints(&desc, slice, 1, 0, &footprint, nullptr, nullptr, &total);
+      footprint.Offset = 0;
+      std::vector<uint8_t> rows(total);
+      for (uint32_t y = 0; y < desc.Height; ++y, from += desc.Width * texel_size) std::memcpy(rows.data() + (size_t{y} * footprint.Footprint.RowPitch), from, desc.Width * texel_size);
+      const ComPtr<ID3D12Resource> staging = upload(rows.data(), rows.size());
+      const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = target, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = slice};
+      const D3D12_TEXTURE_COPY_LOCATION source = {.pResource = staging.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+      list->CopyTextureRegion(&to, 0, 0, 0, &source, nullptr);
+      if (!execute()) return false;
+    }
+    return true;
+  };
+  // A texture's texels, rows packed; `state`: the one it is in, and stays in.
+  ComPtr<ID3D12Resource> read_back = buffer(uint64_t{WIDTH} * HEIGHT * 8, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+  const auto read = [&](ID3D12Resource* source, uint32_t texel_size, D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON) {
+    const D3D12_RESOURCE_DESC desc = source->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+    device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, nullptr);
+    D3D12_RESOURCE_BARRIER barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                                      .Transition = {.pResource = source, .Subresource = 0, .StateBefore = state, .StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE}};
+    if (state != D3D12_RESOURCE_STATE_COMMON) list->ResourceBarrier(1, &barrier);
+    const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = read_back.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+    const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = source, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+    if (state != D3D12_RESOURCE_STATE_COMMON) list->ResourceBarrier(1, &barrier);
+    std::vector<uint8_t> texels(static_cast<size_t>(desc.Width) * desc.Height * texel_size);
+    if (!execute()) return std::vector<uint8_t>{};
+    void* mapped = nullptr;
+    read_back->Map(0, nullptr, &mapped);
+    for (uint32_t y = 0; y < desc.Height; ++y) {
+      std::memcpy(texels.data() + (y * desc.Width * texel_size), static_cast<const uint8_t*>(mapped) + (size_t{y} * footprint.Footprint.RowPitch), desc.Width * texel_size);
+    }
+    read_back->Unmap(0, nullptr);
+    return texels;
+  };
+
+  // The scene: the solids (the ground, the board), then the flag.
+  std::vector<std::array<float, 3>> vertices;
+  const auto quad = [&](const Rect& rect, float height) {
+    const std::array<std::array<float, 3>, 4> corners = {{{rect.left, height, rect.low}, {rect.right, height, rect.low}, {rect.right, height, rect.high}, {rect.left, height, rect.high}}};
+    for (const size_t corner : {0, 1, 2, 0, 2, 3}) vertices.push_back(corners[corner]);
+  };
+  quad({-30.f, 30.f, -30.f, 30.f}, 0.f);
+  quad(BOARD, BOARD_HEIGHT);
+  quad(FLAG, FLAG_HEIGHT);
+  const ComPtr<ID3D12Resource> vertex_buffer = upload(vertices.data(), vertices.size() * 12);
+  std::vector<ComPtr<ID3D12Resource>> kept;
+  const auto build = [&](const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs) {
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes = {};
+    device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &sizes);
+    const ComPtr<ID3D12Resource> scratch = buffer(sizes.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    kept.push_back(buffer(sizes.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {.DestAccelerationStructureData = kept.back()->GetGPUVirtualAddress(), .Inputs = inputs,
+                                                                     .ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress()};
+    list->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+    execute();
+    return kept.back()->GetGPUVirtualAddress();
+  };
+  std::array<D3D12_RAYTRACING_INSTANCE_DESC, 2> instances = {};
+  for (uint32_t index = 0; index < 2; ++index) {
+    const bool flag = index == 1;
+    const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
+        .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+        .Flags = flag ? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = flag ? 6u : 12u,
+                      .VertexBuffer = {.StartAddress = vertex_buffer->GetGPUVirtualAddress() + (flag ? 12 * 12 : 0), .StrideInBytes = 12}}};
+    // The masks: the helper's rays ask for solids and cloth in one (0x01); the truth's for one of them (1, 2).
+    instances[index] = {.InstanceID = index, .InstanceMask = 1u,
+                        .AccelerationStructure = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+                                                        .pGeometryDescs = &geometry})};
+    instances[index].Transform[0][0] = instances[index].Transform[1][1] = instances[index].Transform[2][2] = 1.f;
+  }
+  const auto top = [&]() {
+    kept.push_back(upload(instances.data(), sizeof(instances)));
+    build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = 2, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+           .InstanceDescs = kept.back()->GetGPUVirtualAddress()});
+    return kept.back();
+  };
+  const ComPtr<ID3D12Resource> tlas = top();
+  instances[1].InstanceMask = 2u;
+  const ComPtr<ID3D12Resource> truth_tlas = top();
+  CHECK(tlas != nullptr && truth_tlas != nullptr);
+
+  const auto make_pass = [&](const std::string& name, Pass* pass) {
+    const std::vector<uint8_t> code = FileOf(folder + "\\" + name + ".cso");
+    const DxcBuffer container = {.Ptr = code.data(), .Size = code.size()};
+    if (code.empty() || FAILED(utils->CreateReflection(&container, IID_PPV_ARGS(&pass->reflection)))) return false;
+    D3D12_SHADER_DESC shader = {};
+    pass->reflection->GetDesc(&shader);
+    std::vector<D3D12_DESCRIPTOR_RANGE> ranges;
+    std::vector<D3D12_STATIC_SAMPLER_DESC> samplers;
+    UINT descriptors = 0;
+    for (UINT index = 0; index < shader.BoundResources; ++index) {
+      D3D12_SHADER_INPUT_BIND_DESC bind = {};
+      pass->reflection->GetResourceBindingDesc(index, &bind);
+      if (bind.Type == D3D_SIT_SAMPLER) {
+        samplers.push_back({.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                            .AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .MaxLOD = D3D12_FLOAT32_MAX, .ShaderRegister = bind.BindPoint, .RegisterSpace = bind.Space});
+        continue;
+      }
+      const bool written = bind.Type == D3D_SIT_UAV_RWTYPED || bind.Type == D3D_SIT_UAV_RWSTRUCTURED || bind.Type == D3D_SIT_UAV_RWBYTEADDRESS;
+      ranges.push_back({.RangeType = (bind.Type == D3D_SIT_CBUFFER) ? D3D12_DESCRIPTOR_RANGE_TYPE_CBV : (written ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV : D3D12_DESCRIPTOR_RANGE_TYPE_SRV),
+                        .NumDescriptors = std::max(bind.BindCount, 1u), .BaseShaderRegister = bind.BindPoint, .RegisterSpace = bind.Space, .OffsetInDescriptorsFromTableStart = descriptors});
+      descriptors += std::max(bind.BindCount, 1u);
+    }
+    const D3D12_ROOT_PARAMETER table = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                                        .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}};
+    const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = 1, .pParameters = &table, .NumStaticSamplers = static_cast<UINT>(samplers.size()), .pStaticSamplers = samplers.data()};
+    ComPtr<ID3DBlob> serialized;
+    ComPtr<ID3DBlob> errors;
+    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors))
+        || FAILED(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&pass->root)))) {
+      return false;
+    }
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.pRootSignature = pass->root.Get(), .CS = {.pShaderBytecode = code.data(), .BytecodeLength = code.size()}};
+    const D3D12_DESCRIPTOR_HEAP_DESC heap = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = descriptors, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    return SUCCEEDED(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&pass->pipeline))) && SUCCEEDED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&pass->heap)));
+  };
+  // The views: `bound` by name, the rest null of their kind; the constants 0. False: a name the shader does not have.
+  const auto bind_pass = [&](Pass* pass, const std::map<std::string, ID3D12Resource*>& bound) {
+    size_t matched = 0;
+    D3D12_SHADER_DESC shader = {};
+    pass->reflection->GetDesc(&shader);
+    const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    D3D12_CPU_DESCRIPTOR_HANDLE handle = pass->heap->GetCPUDescriptorHandleForHeapStart();
+    for (UINT index = 0; index < shader.BoundResources; ++index) {
+      D3D12_SHADER_INPUT_BIND_DESC bind = {};
+      pass->reflection->GetResourceBindingDesc(index, &bind);
+      if (bind.Type == D3D_SIT_SAMPLER) continue;
+      const auto found = bound.find(bind.Name);
+      ID3D12Resource* const resource = (found != bound.end()) ? found->second : nullptr;
+      if (found != bound.end()) ++matched;
+      const DXGI_FORMAT format = (resource != nullptr) ? resource->GetDesc().Format
+                                                       : ((bind.ReturnType == D3D_RETURN_TYPE_UINT) ? DXGI_FORMAT_R32_UINT
+                                                                                                    : ((bind.ReturnType == D3D_RETURN_TYPE_UNORM) ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R32_FLOAT));
+      for (UINT element = 0; element < std::max(bind.BindCount, 1u); ++element, handle.ptr += step) {
+        if (bind.Type == D3D_SIT_CBUFFER) {
+          D3D12_SHADER_BUFFER_DESC constants_desc = {};
+          pass->reflection->GetConstantBufferByName(bind.Name)->GetDesc(&constants_desc);
+          const UINT size = (constants_desc.Size + 255u) & ~255u;
+          ComPtr<ID3D12Resource>& constants = pass->constants[bind.Name];
+          constants = buffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+          constants->Map(0, nullptr, reinterpret_cast<void**>(&pass->mapped[bind.Name]));
+          std::memset(pass->mapped[bind.Name], 0, size);
+          const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants->GetGPUVirtualAddress(), .SizeInBytes = size};
+          device->CreateConstantBufferView(&view, handle);
+        } else if (bind.Type == D3D_SIT_RTACCELERATIONSTRUCTURE) {
+          const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                        .RaytracingAccelerationStructure = {.Location = bound.at("scene")->GetGPUVirtualAddress()}};
+          device->CreateShaderResourceView(nullptr, &view, handle);
+        } else if (bind.Type == D3D_SIT_UAV_RWTYPED) {
+          D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+          if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) view = {.Format = format, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = 1}};
+          device->CreateUnorderedAccessView(resource, nullptr, &view, handle);
+        } else if (bind.Type == D3D_SIT_UAV_RWBYTEADDRESS) {
+          const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                         .Buffer = {.NumElements = 1, .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
+          device->CreateUnorderedAccessView(nullptr, nullptr, &view, handle);
+        } else {
+          D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                  .Texture2D = {.MipLevels = 1}};
+          if (bind.Type == D3D_SIT_BYTEADDRESS) {
+            view.Format = DXGI_FORMAT_R32_TYPELESS;
+            view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            view.Buffer = {.NumElements = 1, .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {  // the records, four words each
+            view.Format = (resource != nullptr) ? DXGI_FORMAT_R32G32B32A32_UINT : format;
+            view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / 16) : 1u};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+            view.Texture2DArray = {.MipLevels = 1, .ArraySize = (resource != nullptr) ? resource->GetDesc().DepthOrArraySize : 1u};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+            view.TextureCube = {.MipLevels = 1};
+          }
+          device->CreateShaderResourceView(resource, &view, handle);
+        }
+      }
+    }
+    for (const auto& [name, resource] : bound) {
+      D3D12_SHADER_INPUT_BIND_DESC bind = {};
+      if (FAILED(pass->reflection->GetResourceBindingDescByName(name.c_str(), &bind))) std::printf("FAIL setup: no %s in the pass\n", name.c_str());
+    }
+    return matched == bound.size();
+  };
+  const auto set = [](Pass* pass, const char* constants, const char* name, const void* value, size_t size) {
+    D3D12_SHADER_VARIABLE_DESC variable = {};
+    if (FAILED(pass->reflection->GetConstantBufferByName(constants)->GetVariableByName(name)->GetDesc(&variable)) || pass->mapped[constants] == nullptr || variable.Size != size) {
+      std::printf("FAIL setup: no %s.%s of %zu bytes\n", constants, name, size);
+      std::exit(2);
+    }
+    std::memcpy(pass->mapped[constants] + variable.StartOffset, value, size);
+  };
+  const auto dispatch = [&](Pass* pass, uint32_t width, uint32_t height) {
+    ID3D12DescriptorHeap* heaps[] = {pass->heap.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(pass->root.Get());
+    list->SetPipelineState(pass->pipeline.Get());
+    list->SetComputeRootDescriptorTable(0, pass->heap->GetGPUDescriptorHandleForHeapStart());
+    list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    return execute();
+  };
+
+  // The camera, straight down: x right, z up the picture.
+  constexpr float FOCAL = CAMERA_HEIGHT / HALF_VIEW[1];
+  constexpr std::array<float, 16> VIEW = {FOCAL * HEIGHT / WIDTH, 0.f, 0.f, 0.f, 0.f, 0.f, FOCAL, 0.f, 0.f, -1.f, 0.f, CAMERA_HEIGHT - 1.f, 0.f, -1.f, 0.f, CAMERA_HEIGHT};
+  std::vector<std::array<float, 4>> position_texels(size_t{WIDTH} * HEIGHT);
+  std::vector<std::array<uint8_t, 4>> albedo_texels(position_texels.size(), {128, 128, 128, 255});
+  for (size_t texel = 0; texel < position_texels.size(); ++texel) {
+    const float across = ((static_cast<float>(texel % WIDTH) + 0.5f) / WIDTH * 2.f - 1.f) * HALF_VIEW[0];
+    const float up = (1.f - (static_cast<float>(texel / WIDTH) + 0.5f) / HEIGHT * 2.f) * HALF_VIEW[1];
+    constexpr float NEARER = (CAMERA_HEIGHT - FLAG_HEIGHT) / CAMERA_HEIGHT;
+    const bool flag = across * NEARER > FLAG.left && across * NEARER < FLAG.right && up * NEARER > FLAG.low && up * NEARER < FLAG.high;
+    const float scale = flag ? NEARER : 1.f;
+    const float far_away = std::sqrt((across * across) + (up * up) + (CAMERA_HEIGHT * CAMERA_HEIGHT)) * scale;
+    position_texels[texel] = {across * scale, flag ? FLAG_HEIGHT : 0.f, up * scale, far_away};
+    if (flag) albedo_texels[texel] = FLAG_COLOUR;
+  }
+  const ComPtr<ID3D12Resource> positions = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> albedo = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+  const ComPtr<ID3D12Resource> sun = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> mask = texture(MASK, MASK, DXGI_FORMAT_R8G8_UNORM, 4);
+  std::array<std::array<float, 4>, 16> sun_texels = {};
+  sun_texels[0] = {TOWARD_SUN[0], TOWARD_SUN[1], TOWARD_SUN[2], 1.f};
+  sun_texels[1] = {0.f, CAMERA_HEIGHT, 0.f, 1.f};
+  const std::vector<uint8_t> mask_texels = FileOf(folder + "\\mask.bin");
+  CHECK(mask_texels.size() == size_t{MASK} * MASK * 4 * 2);
+  CHECK(fill(positions.Get(), position_texels.data(), 16) && fill(albedo.Get(), albedo_texels.data(), 4) && fill(sun.Get(), sun_texels.data(), 16) && fill(mask.Get(), mask_texels.data(), 2));
+  constexpr std::array<std::array<uint32_t, 4>, 2> RECORDS = {{{0u, 0u, 0u, 0u}, {0u, 0u, RECORD_THIN << 16, 0u}}};
+  const ComPtr<ID3D12Resource> records = upload(RECORDS.data(), sizeof(RECORDS));
+
+  // The shadows' edges on the ground, by how far the sun's slope moves each.
+  constexpr float SLOPE = TOWARD_SUN[0] / TOWARD_SUN[1];
+  constexpr float FLAG_EDGE = FLAG.left - (FLAG_HEIGHT * SLOPE);
+  std::array<Region, 4> regions = {
+      RegionOf("FLAG", {FLAG_EDGE - 0.12f, FLAG_EDGE + 0.12f, -2.7f, -1.4f}, true),
+      RegionOf("BEHIND", {-1.f, 0.2f, BOARD.low - 0.25f, BOARD.low + 0.25f}, false),
+      RegionOf("OPEN", {-1.2f, 0.2f, BOARD.high - 0.25f, BOARD.high + 0.25f}, false),
+      RegionOf("PICTURE", {FLAG_EDGE - 0.75f, FLAG_EDGE + 0.75f, BOARD.low - 0.42f, BOARD.low + 0.42f}, false),
+  };
+  {
+    Pass truth;
+    CHECK(make_pass("truth", &truth));
+    const ComPtr<ID3D12Resource> expected = texture(512, 512, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    CHECK(bind_pass(&truth, {{"scene", truth_tlas.Get()}, {"expected", expected.Get()}}));
+    constexpr std::array<float, 2> PICTURE_SIZE = {WIDTH, HEIGHT};
+    set(&truth, "Truth", "toward_sun", TOWARD_SUN.data(), 12);
+    set(&truth, "Truth", "cone", &SUN_CONE, 4);
+    set(&truth, "Truth", "flag_light", FLAG_LIGHT.data(), 12);
+    set(&truth, "Truth", "picture", PICTURE_SIZE.data(), 8);
+    set(&truth, "Truth", "half_view", HALF_VIEW.data(), 8);
+    for (Region& region : regions) {
+      CHECK(region.width <= 512 && region.height <= 512);
+      const std::array<uint32_t, 2> corner = {region.x, region.y};
+      const std::array<uint32_t, 2> size = {region.width, region.height};
+      set(&truth, "Truth", "corner", corner.data(), 8);
+      set(&truth, "Truth", "size", size.data(), 8);
+      CHECK(dispatch(&truth, region.width, region.height));
+      const std::vector<uint8_t> texels = read(expected.Get(), 16);
+      CHECK(!texels.empty());
+      for (uint32_t y = 0; y < region.height; ++y) {
+        const auto* row = reinterpret_cast<const std::array<float, 4>*>(texels.data()) + (size_t{y} * 512);
+        region.truth.insert(region.truth.end(), row, row + region.width);
+      }
+    }
+  }
+
+  // An arm's profiles and noise in each region.
+  struct Measured {
+    double largest = 0.0;       // of |a column's mean - the truth's|, any channel
+    double raw_largest = 0.0;   // the rays' own
+    double error = 0.0;         // root mean square, a pixel in a frame, where the truth lies between its ends
+    double raw_error = 0.0;
+    double flicker = 0.0;
+  };
+  struct Arm {
+    const char* name;
+    const char* trace;
+    const char* front;
+    uint32_t judged_frames = JUDGED_FRAMES;
+    size_t wrong_lit = 0;
+    size_t wrong_dark = 0;
+    std::array<Measured, 3> measured = {};
+  };
+  std::array<Arm, 4> arms = {{{"now", "trace", "front"}, {"before", "trace_before", "front"}, {"fault", "trace", "front_fault"}, {"white", "trace_white", "front", 256}}};
+  const std::vector<uint8_t> finish = FileOf(folder + "\\finish.cso");
+  const ComPtr<ID3D12Resource> sun_rays = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
+  const ComPtr<ID3D12Resource> tint = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+  const ComPtr<ID3D12Resource> visibility = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
+  using Light = std::function<std::array<float, 3>(size_t)>;
+  const auto picture = [&](const std::string& name, const Light& light) {
+    if (pictures.empty()) return;
+    const Region& region = regions[3];
+    std::ofstream file(pictures + "\\" + name + ".ppm", std::ios::binary);
+    file << "P6\n" << region.width << " " << region.height << "\n255\n";
+    for (uint32_t y = 0; y < region.height; ++y) {
+      for (uint32_t x = 0; x < region.width; ++x) {
+        for (const float value : light((size_t{y} * region.width) + x)) file.put(static_cast<char>(static_cast<uint8_t>(std::lround(std::pow(std::clamp(value, 0.f, 1.f), 1.f / 2.2f) * 255.f))));
+      }
+    }
+  };
+  picture("truth", [&](size_t texel) { return std::array<float, 3>{regions[3].truth[texel][0], regions[3].truth[texel][1], regions[3].truth[texel][2]}; });
+  for (Arm& arm : arms) {
+    Pass trace;
+    Pass front;
+    CHECK(make_pass(arm.trace, &trace) && make_pass(arm.front, &front));
+    Nrd12 sigma;
+    std::string error;
+    if (!sigma.Create(device.Get(), nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, 1, WIDTH, HEIGHT, finish.data(), finish.size(), &error)) {
+      std::printf("FAIL setup: %s\n", error.c_str());
+      return 2;
+    }
+    ID3D12Resource* const view_z = sigma.Add(nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT);
+    ID3D12Resource* const normals = sigma.Add(nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM);
+    ID3D12Resource* const penumbra = sigma.Add(nrd::ResourceType::IN_PENUMBRA, DXGI_FORMAT_R16_FLOAT);
+    ID3D12Resource* const translucency = sigma.Add(nrd::ResourceType::IN_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM);
+    CHECK(view_z != nullptr && normals != nullptr && penumbra != nullptr && translucency != nullptr
+          && sigma.Add(nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM) != nullptr
+          && sigma.Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) != nullptr);  // no motion, as rt_d3d12.hpp's without the add-on's
+    sigma.fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
+    CHECK(bind_pass(&trace, {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"records", records.Get()}, {"guide_albedo", albedo.Get()},
+                             {"sun_blue_noise", mask.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"visibility", visibility.Get()}}));
+    CHECK(bind_pass(&front, {{"positions", positions.Get()}, {"sun", sun.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"view_z", view_z},
+                             {"normal_roughness", normals}, {"penumbra", penumbra}, {"translucency", translucency}}));
+    for (Pass* pass : {&trace, &front}) {
+      set(pass, "Settings", "flags", &FLAGS, 4);
+      set(pass, "Settings", "width", &WIDTH, 4);
+      set(pass, "Settings", "height", &HEIGHT, 4);
+      set(pass, "Settings", "sun_cone", &SUN_CONE, 4);
+      set(pass, "Paths", "view_projection", VIEW.data(), 64);
+      set(pass, "Paths", "path_flags", &PATH_FLAGS, 4);
+    }
+    constexpr uint32_t ONE = 1;
+    set(&trace, "Settings", "shadow_rays", &ONE, 4);
+    // Sums by region: a column's three channels, denoised and raw; the squares.
+    std::array<std::vector<std::array<double, 6>>, 3> profiles;
+    for (size_t index = 0; index < 3; ++index) profiles[index].resize(regions[index].across_x ? regions[index].width : regions[index].height);
+    std::array<std::array<double, 5>, 3> squares = {};  // error, raw error, their count, flicker, its count
+    std::array<std::vector<std::array<float, 3>>, 3> last;
+    for (uint32_t frame = 0; frame < WARM_FRAMES + arm.judged_frames; ++frame) {
+      set(&trace, "Settings", "frame", &frame, 4);
+      sigma.ToWritten(list.Get());
+      CHECK(dispatch(&trace, WIDTH, HEIGHT) && dispatch(&front, WIDTH, HEIGHT));
+      const bool judged = frame >= WARM_FRAMES;
+      std::vector<uint8_t> given;
+      if (judged) given = read(translucency, 4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      if (frame == WARM_FRAMES) {
+        const std::vector<uint8_t> distances = read(penumbra, 2, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        const std::vector<uint8_t> rays = read(sun_rays.Get(), 4);
+        CHECK(!distances.empty() && !rays.empty() && !given.empty());
+        for (size_t texel = 0; texel < position_texels.size(); ++texel) {
+          std::array<uint16_t, 2> ray;
+          uint16_t half = 0;
+          std::memcpy(ray.data(), rays.data() + (texel * 4), 4);
+          std::memcpy(&half, distances.data() + (texel * 2), 2);
+          const float packed = DirectX::PackedVector::XMConvertHalfToFloat(half);
+          if (DirectX::PackedVector::XMConvertHalfToFloat(ray[0]) > 0.f) {
+            arm.wrong_lit += (packed >= FP16_MAX && given[texel * 4] == 255) ? 0 : 1;
+          } else {
+            const float to_board = (BOARD_HEIGHT - position_texels[texel][1]) / TOWARD_SUN[1] * SUN_CONE * 0.5f;
+            arm.wrong_dark += (std::abs(packed / to_board - 1.f) <= 0.015f && given[texel * 4] == 0) ? 0 : 1;
+          }
+        }
+      }
+      const nrd::SigmaSettings settings = twattila::NrdShadowSettings(60.f, TOWARD_SUN);
+      CHECK(sigma.Run(list.Get(), 0, VIEW, {}, {}, frame, false, WIDTH, HEIGHT, 1.f, &settings, nullptr));
+      sigma.Finish(list.Get(), nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, {}, visibility.Get(), DXGI_FORMAT_R8_UNORM, tint.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+      CHECK(execute());
+      if (!judged) continue;
+      const std::vector<uint8_t> shown = read(visibility.Get(), 1);
+      const std::vector<uint8_t> filter = read(tint.Get(), 4);
+      CHECK(!shown.empty() && !filter.empty());
+      const auto denoised_at = [&](size_t texel, size_t channel) { return (shown[texel] / 255.f) * (1.f - (filter[(texel * 4) + channel] / 255.f)); };
+      const auto raw_at = [&](size_t texel, size_t channel) { return given[(texel * 4) + 1 + channel] / 255.f; };
+      for (size_t index = 0; index < 3; ++index) {
+        const Region& region = regions[index];
+        std::vector<std::array<float, 3>> now(region.truth.size());
+        for (uint32_t y = 0; y < region.height; ++y) {
+          for (uint32_t x = 0; x < region.width; ++x) {
+            const size_t texel = ((size_t{region.y} + y) * WIDTH) + region.x + x;
+            const size_t own = (size_t{y} * region.width) + x;
+            const std::array<float, 4>& truth = region.truth[own];
+            const float dark = (index == 0) ? FLAG_LIGHT[2] : 0.f;
+            const float bright = (index == 1) ? FLAG_LIGHT[2] : 1.f;
+            const bool between = truth[2] > dark + 0.02f * (bright - dark) && truth[2] < bright - 0.02f * (bright - dark);
+            for (size_t channel = 0; channel < 3; ++channel) {
+              const float value = denoised_at(texel, channel);
+              const float raw = raw_at(texel, channel);
+              now[own][channel] = value;
+              std::array<double, 6>& column = profiles[index][region.across_x ? x : y];
+              column[channel] += value - truth[channel];
+              column[3 + channel] += raw - truth[channel];
+              if (!between) continue;
+              squares[index][0] += (value - truth[channel]) * (value - truth[channel]);
+              squares[index][1] += (raw - truth[channel]) * (raw - truth[channel]);
+              squares[index][2] += 1.0;
+              if (last[index].empty()) continue;
+              squares[index][3] += (value - last[index][own][channel]) * (value - last[index][own][channel]);
+              squares[index][4] += 1.0;
+            }
+          }
+        }
+        last[index] = std::move(now);
+      }
+      if (frame + 1 == WARM_FRAMES + arm.judged_frames) {
+        const Region& region = regions[3];
+        const auto in_picture = [&](size_t own) { return ((region.y + (own / region.width)) * WIDTH) + region.x + (own % region.width); };
+        picture(arm.name, [&](size_t own) { return std::array<float, 3>{denoised_at(in_picture(own), 0), denoised_at(in_picture(own), 1), denoised_at(in_picture(own), 2)}; });
+        if (&arm == &arms[0]) picture("raw", [&](size_t own) { return std::array<float, 3>{raw_at(in_picture(own), 0), raw_at(in_picture(own), 1), raw_at(in_picture(own), 2)}; });
+      }
+    }
+    for (size_t index = 0; index < 3; ++index) {
+      Measured& measured = arm.measured[index];
+      const double rows = static_cast<double>(arm.judged_frames) * (regions[index].across_x ? regions[index].height : regions[index].width);
+      for (const std::array<double, 6>& column : profiles[index]) {
+        for (size_t channel = 0; channel < 3; ++channel) {
+          measured.largest = std::max(measured.largest, std::abs(column[channel] / rows));
+          measured.raw_largest = std::max(measured.raw_largest, std::abs(column[3 + channel] / rows));
+        }
+      }
+      CHECK(squares[index][2] > 0.0 && squares[index][4] > 0.0);
+      measured.error = std::sqrt(squares[index][0] / squares[index][2]);
+      measured.raw_error = std::sqrt(squares[index][1] / squares[index][2]);
+      measured.flicker = std::sqrt(squares[index][3] / squares[index][4]);
+      std::printf("%-6s %-6s largest error of a column's mean %.4f (the rays' own %.4f); a pixel in a frame: error %.4f (rays %.4f), change %.4f\n", arm.name, regions[index].name,
+                  measured.largest, measured.raw_largest, measured.error, measured.raw_error, measured.flicker);
+    }
+    std::printf("%-6s SIGMA's input: %zu pixels with light wrong, %zu without\n", arm.name, arm.wrong_lit, arm.wrong_dark);
+  }
+
+  int failures = 0;
+  const auto say = [&](bool holds, const char* text) {
+    std::printf("%s %s\n", holds ? "PASS" : "FAIL", text);
+    failures += holds ? 0 : 1;
+  };
+  const auto wrong = [](const Arm& arm) { return arm.wrong_lit + arm.wrong_dark; };
+  say(wrong(arms[0]) == 0, "C1 SIGMA is given NVIDIA's distances");
+  say(wrong(arms[1]) > 1000, "C1 CONTROL before: seen");
+  say(wrong(arms[2]) > 1000, "C1 PLANTED FAULT a share without a distance not lit: seen");
+  say(arms[3].measured[0].largest <= 0.01, "C2 the flag's coloured edge is the truth's");
+  say(arms[0].measured[1].largest <= (arms[0].measured[2].largest * FLAG_LIGHT[0] * 1.25) + 0.01, "C3 the board's edge behind the flag");
+  std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
+  return (failures == 0) ? 0 : 1;
+}
