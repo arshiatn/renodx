@@ -75,11 +75,15 @@ struct NeeatPick {
   float3 arriving;  // surface.LightAt(light)
   float chance;     // its chance in the list it came from
   bool from_tile;
-  float share;  // the kept candidate's part of all candidates' weights
+  float share;         // the kept candidate's part of all candidates' weights
+  float3 light_point;  // the light's point its weight was taken from: its ray goes there
+  float point_chance;  // that point's, over the solid angle (rt_light_point.hlsli LightPoint)
 };
 
 // One torch for one ray [NV: PTN:80-160 GenerateLightSample, the counts :467-477 of LightSampler.hlsli]. `surface` has
-// float3 LightAt(uint light): what the light gives it unshadowed, 0 for one that must not be picked.
+// float3 LightAt(uint light, float2 random, out float3 light_point, out float point_chance): what the light gives it unshadowed
+// from a point of it that `random` picks, 0 for a light that must not be picked. Every candidate has a point of its own and is
+// weighed by the light from there [NV: PTN:102-141].
 // A candidate's weight is that light's brightest channel. The game's light has its material in it, so this is RTXPT's exact
 // weight (PTN:43-45); the one it ships switched on, light x the surface's chance to scatter that way (PTN:47), stands in for
 // it to save time. The game's light shaders have no such chance to ask for; at a path hit (LightArriving) the two are the same.
@@ -94,6 +98,8 @@ NeeatPick NeeatPickLight(LightSampler light_sampler, Surface surface, inout RTXD
   pick.chance = 0.f;
   pick.from_tile = false;
   pick.share = 0.f;
+  pick.light_point = 0.f;
+  pick.point_chance = 1.f;
   if (light_sampler.IsEmpty()) return pick;
   const uint tile_candidates = light_sampler.IsScreenSpaceCoherent ? NEEAT_TILE_CANDIDATES : 0u;
   float all_weights = 0.f;
@@ -107,7 +113,10 @@ NeeatPick NeeatPickLight(LightSampler light_sampler, Surface surface, inout RTXD
     } else {
       light = light_sampler.SampleGlobal(NeeatRandom(rng), chance);
     }
-    const float3 arriving = surface.LightAt(light);
+    const float2 random_point = float2(NeeatRandom(rng), NeeatRandom(rng));
+    float3 light_point;
+    float point_chance;
+    const float3 arriving = surface.LightAt(light, random_point, light_point, point_chance);
     const float weight = max(arriving.r, max(arriving.g, arriving.b)) / chance;
     if (!(weight > 0.f)) continue;
     all_weights += weight;
@@ -117,6 +126,8 @@ NeeatPick NeeatPickLight(LightSampler light_sampler, Surface surface, inout RTXD
     pick.arriving = arriving;
     pick.chance = chance;
     pick.from_tile = from_tile;
+    pick.light_point = light_point;
+    pick.point_chance = point_chance;
   }
   if (kept_weight > 0.f) pick.share = kept_weight / all_weights;
   return pick;
@@ -129,13 +140,12 @@ struct NeeatPath {
   float firefly_k;    // the path's so far [NV: PathTracerHandleHit.hlsli:153 at each bounce, PathTracer.hlsli:78 1 at its start]
 };
 
-// What a pick whose ray found it visible adds to the surface: its light through the two lists' chances, for one of the
-// surface's rays, times path.reflected [NV: PTN:216-247, the two lists weighed 1 : 1 (balance heuristic), each over its own
+// What a pick whose ray found it visible adds to the surface is pick.arriving x path.reflected x this: one over the two lists'
+// chances, for one of the surface's rays (a number, so that a caller can weigh matte and shine apart) [NV: PTN:216-247, the two lists weighed 1 : 1 (balance heuristic), each over its own
 // candidates; RTXPT works it out after the ray too]. The weight against the surface's own rays (PTN:229-236) is 1: no ray can
 // hit a torch (LightSampleableByBSDF false). Votes with that light x path.throughput for next frame [NV: PTN:263-281], then
 // RTXPT's firefly filter caps what is returned, never the vote [NV: PTN:249-260, its own functions].
-// `point_chance`: LightPoint's, of the point the ray went to.
-float3 NeeatLight(LightSampler light_sampler, NeeatPick pick, float point_chance, NeeatPath path, inout RTXDI_RandomSamplerState rng) {
+float NeeatWeight(LightSampler light_sampler, NeeatPick pick, NeeatPath path, inout RTXDI_RandomSamplerState rng) {
   const uint tile_candidates = light_sampler.IsScreenSpaceCoherent ? NEEAT_TILE_CANDIDATES : 0u;
   LightSample light_sample = LightSample::make();
   light_sample.LightIndex = pick.light;
@@ -147,13 +157,14 @@ float3 NeeatLight(LightSampler light_sampler, NeeatPick pick, float point_chance
   float other_count;
   light_sampler.ComputeLightSelectionPdfs(light_sample, tile_candidates, NEEAT_CANDIDATES - tile_candidates, own_chance, other_chance, own_count, other_count);
   const float balance = EvalMIS(RTXPT_NEE_MIS_HEURISTIC, 1.f, own_chance, 1.f, other_chance);
-  const float3 light = pick.arriving * path.reflected * (balance / (own_count * own_chance * pick.share * (float)NEEAT_RAYS));
+  const float weight = balance / (own_count * own_chance * pick.share * (float)NEEAT_RAYS);
+  const float3 light = pick.arriving * path.reflected * weight;
   if (light_sampler.IsTemporalFeedbackRequired()) {
     light_sampler.InsertFeedbackFromNEE(pick.light, pick.from_tile ? other_chance : own_chance, NeeatNvidiaLuminance(light) * path.throughput, NeeatRandom(rng));
   }
-  if (neeat_firefly == 0.f) return light;
-  const float firefly_k = ComputeNewScatterFireflyFilterK((lpfloat)path.firefly_k, pick.chance * point_chance, 1.f);
-  return light * FireflyFilterShort(Average(light), neeat_firefly, firefly_k);
+  if (neeat_firefly == 0.f) return weight;
+  const float firefly_k = ComputeNewScatterFireflyFilterK((lpfloat)path.firefly_k, pick.chance * pick.point_chance, 1.f);
+  return weight * FireflyFilterShort(Average(light), neeat_firefly, firefly_k);
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NEEAT_HLSLI_

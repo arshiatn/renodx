@@ -370,6 +370,21 @@
 #include "rt_lights_di_bounce_torch_omm.h"
 #define RENODX_RTXDI_DI 1
 #endif
+// NVIDIA's adaptive light sampling (NEE-AT, RTXPT 303b408) in place of its DI passes: NVIDIA's own passes, the inputs of the late
+// ones and the pass that picks (rt_neeat_first), a build for each pair of torches looked at and rays (rt_neeat_host.hpp
+// NEEAT_PICKS), each with its OMM twin.
+#if defined(RENODX_RTXDI_DI) && __has_include("rt_neeat_first_3_2.h") && __has_include("Libraries/NEE-AT/NEEATBaker.hlsli") && __has_include(<nvsdk_ngx.h>)
+#include "./ngx_mode.hpp"
+#include "./rt_neeat_d3d12.hpp"
+#include "rt_neeat_first_3_1.h"
+#include "rt_neeat_first_3_1_omm.h"
+#include "rt_neeat_first_3_2.h"
+#include "rt_neeat_first_3_2_omm.h"
+#include "rt_neeat_first_5_1.h"
+#include "rt_neeat_first_5_1_omm.h"
+#include "rt_neeat_inputs.h"
+#define RENODX_NEEAT 1
+#endif
 // RENODX_TW_PATH_PROBE (tests only: build.ps1 compiles these with RENODX_TW_PATH_PROBE_BUILD set): rt_path.hlsli ProbeTexel.
 #if __has_include("rt_path_probe.h")
 #include "rt_path_probe.h"
@@ -1581,6 +1596,11 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = UNUSED_U113},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = LIGHT_PDF_MIPS - LIGHT_PDF_LARGE_MIPS, .BaseShaderRegister = 165,
          .OffsetInDescriptorsFromTableStart = LIGHT_PDF_WRITTEN_SMALL},
+        // NEE-AT's lists as read and its votes and inputs as written (rt_neeat.hlsli): t0 to t7, u0 to u3 of space 2.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = NEEAT_WRITTEN - NEEAT_READ, .BaseShaderRegister = 0, .RegisterSpace = 2,
+         .OffsetInDescriptorsFromTableStart = NEEAT_READ},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = DESCRIPTOR_COUNT - NEEAT_WRITTEN, .BaseShaderRegister = 0, .RegisterSpace = 2,
+         .OffsetInDescriptorsFromTableStart = NEEAT_WRITTEN},
     }};
     // 11 root descriptors x 2 + the table + 40 constants: 63 of the 64 DWORDs. The 11th is ReSTIR PT's constants, or in the
     // lab build NRD_SAMPLER_ARMS (which has no ReSTIR PT) R-1931's sampler constants.
@@ -1624,7 +1644,7 @@ class RtScene12 {
     };
     ComPtr<ID3DBlob> serialized;
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                                                  .NumDescriptors = SHARC_CLEAR_VIEWS + static_cast<UINT>(SLOTS * SHARC_BUFFERS),
+                                                  .NumDescriptors = NEEAT_PASS_VIEWS + NEEAT_PASS_VIEW_COUNT,
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
         || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
@@ -2069,6 +2089,20 @@ class RtScene12 {
         build.state->Reset();
       }
     }
+#endif
+#if defined(RENODX_NEEAT)
+    // NEE-AT's builds, all or none (none: RTXDI's passes pick the first surfaces' torches).
+    const std::array<DiBuild, 3> neeat_builds = {{
+        {.code = RT_NEEAT_FIRST_3_2, .code_omm = RT_NEEAT_FIRST_3_2_OMM, .state = &neeat_first_pipelines_[0]},
+        {.code = RT_NEEAT_FIRST_5_1, .code_omm = RT_NEEAT_FIRST_5_1_OMM, .state = &neeat_first_pipelines_[1]},
+        {.code = RT_NEEAT_FIRST_3_1, .code_omm = RT_NEEAT_FIRST_3_1_OMM, .state = &neeat_first_pipelines_[2]},
+    }};
+    bool neeat_made = di_made && MakePso(RT_NEEAT_INPUTS, sizeof(RT_NEEAT_INPUTS), &neeat_inputs_pipeline_);
+    for (const DiBuild& build : neeat_builds) {
+      const std::span<const unsigned char> code = (dxr12_ ? build.code_omm : build.code);
+      neeat_made = neeat_made && MakePso(code.data(), code.size(), build.state);
+    }
+    if (!(neeat_made && neeat_.MakePipelines(device_.Get()))) neeat_inputs_pipeline_.Reset();
 #endif
 #if defined(RENODX_RTXDI_GI)
     // The RTXDI GI contest's (REUSE_RTXDI_PACK: no ray tracing, one build; REUSE_RTXDI: the reuse's).
@@ -2764,6 +2798,11 @@ class RtScene12 {
     di_frame_ = UINT32_MAX;
     di_decided_frame_ = UINT32_MAX;
     di_trace_ = {};
+#endif
+#if defined(RENODX_NEEAT)
+    neeat_.Release();
+    neeat_unmade_ = false;
+    neeat_frame_ = UINT32_MAX;
 #endif
     if (descriptors_) WriteNullPathDescriptors();
     fence_.Reset();
@@ -9779,7 +9818,12 @@ class RtScene12 {
         // The fused trace (the unified mode's arm F) made the initial reservoirs in its primary.
         const std::array<ID3D12PipelineState*, 4> di_passes = {di_initial_pipeline_.Get(), di_temporal_pipeline_.Get(), di_spatial_pipeline_.Get(),
                                                                di_shade_pipeline_.Get()};
-        for (size_t pass = (decided.fused ? 1 : 0); pass < di_passes.size(); ++pass) {
+        if (decided.neeat != nullptr) {
+          list->SetPipelineState(decided.neeat);
+          list->Dispatch((decided.size[0] + 7) / 8, (decided.size[1] + 7) / 8, 1);
+          list->ResourceBarrier(1, &uav_barrier);
+        }
+        for (size_t pass = (decided.fused ? 1 : 0); decided.neeat == nullptr && pass < di_passes.size(); ++pass) {
           list->SetPipelineState(di_passes[pass]);
           list->Dispatch((decided.size[0] + 7) / 8, (decided.size[1] + 7) / 8, 1);
           list->ResourceBarrier(1, &uav_barrier);
@@ -9850,8 +9894,8 @@ class RtScene12 {
 #if defined(RENODX_RTXDI_DI)
     if (recorded_slot != nullptr) {
       recorded_slot->value = own_value_;
-      // The next trace's DI history (its passes ran), and its AO and lights' history (H2's copy made).
-      if (passes) {
+      // The next trace's DI history (RTXDI's passes ran), and its AO and lights' history (H2's copy made).
+      if (passes && decided.neeat == nullptr) {
         di_frame_ = decided.frame;
         di_trace_size_ = decided.size;
       }
@@ -10448,7 +10492,10 @@ class RtScene12 {
     NRD_BOUNCE_DIRECTION = LIGHT_PDF_WRITTEN + LIGHT_PDF_LARGE_MIPS,
     // u165-u168: light_pdf's MIPs 5 to 8 as written.
     LIGHT_PDF_WRITTEN_SMALL,
-    DESCRIPTOR_COUNT = LIGHT_PDF_WRITTEN_SMALL + LIGHT_PDF_MIPS - LIGHT_PDF_LARGE_MIPS,
+    // Space 2, NEE-AT's (rt_neeat.hlsli, rt_neeat_inputs.hlsl; Neeat12::WriteViews): t0 to t7, u0 to u3.
+    NEEAT_READ = LIGHT_PDF_WRITTEN_SMALL + LIGHT_PDF_MIPS - LIGHT_PDF_LARGE_MIPS,
+    NEEAT_WRITTEN = NEEAT_READ + 8,
+    DESCRIPTOR_COUNT = NEEAT_WRITTEN + 4,
   };
   // The registers (the last UAV range starts at u10 with CACHE_KEYS).
   static_assert(REF_CANDIDATE_BATCH - CACHE_KEYS + 10 == 60 && REF_STATE - CACHE_KEYS + 10 == 72);
@@ -10480,7 +10527,7 @@ class RtScene12 {
                                                                          .Texture2D = {.MipLevels = 1}};
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC BOUNCE_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
-  static constexpr size_t TABLE_RANGES = 15;
+  static constexpr size_t TABLE_RANGES = 17;
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
 #else
@@ -10603,7 +10650,7 @@ class RtScene12 {
     float sharc_radiance_scale = 1000.f;
     std::array<float, 3> sharc_last_camera = {};
     std::array<float, 2> sharc_jitter = {};
-    // NEE-AT's firefly filter (rt_camera.hlsli; rt_neeat_host.hpp NeeatFrame): 0 = no filter, until its passes are wired.
+    // NEE-AT's firefly filter (rt_camera.hlsli; rt_neeat_host.hpp NeeatFrame; RecordNeeat): 0 = no filter.
     float neeat_firefly_threshold = 0.f;
     float neeat_firefly_training = 0.f;
     uint32_t free_60 = 0;
@@ -10945,6 +10992,10 @@ class RtScene12 {
     uint8_t* paths_data = nullptr;
     ComPtr<ID3D12Resource> pt;  // its ReSTIR PT constants (b6)
     uint8_t* pt_data = nullptr;
+#if defined(RENODX_NEEAT)
+    ComPtr<ID3D12Resource> neeat;  // its trace's NEE-AT upload (Neeat12::UPLOAD_BYTES)
+    uint8_t* neeat_data = nullptr;
+#endif
 #if defined(NRD_SAMPLER_ARMS)
     ComPtr<ID3D12Resource> nrd_sampler;  // its request's R-1931 lab sampler constants (b5: BindNrdSampler)
     NrdSamplerConstants* nrd_sampler_data = nullptr;
@@ -11228,10 +11279,9 @@ class RtScene12 {
         } else {
           for (uint32_t light = 0; light < count; ++light) keep(light, sent[light]);
         }
-        LightMaps maps;
-        MatchLights(places, listed_places_, &maps);
-        std::ranges::copy(maps.current_to_previous, reinterpret_cast<uint32_t*>(slot->listed_data + LIST_BYTES));
-        std::ranges::copy(maps.previous_to_current, reinterpret_cast<uint32_t*>(slot->listed_data + LIST_BYTES + MAP_BYTES));
+        MatchLights(places, listed_places_, &listed_maps_);
+        std::ranges::copy(listed_maps_.current_to_previous, reinterpret_cast<uint32_t*>(slot->listed_data + LIST_BYTES));
+        std::ranges::copy(listed_maps_.previous_to_current, reinterpret_cast<uint32_t*>(slot->listed_data + LIST_BYTES + MAP_BYTES));
         listed_half_ ^= 1u;
         list->CopyBufferRegion(lights_all_.Get(), LIST_BYTES * listed_half_, slot->listed.Get(), 0, uint64_t{count} * sizeof(dlaa_bridge::RtLight));
         list->CopyBufferRegion(light_maps_.Get(), 0, slot->listed.Get(), LIST_BYTES, uint64_t{count} * sizeof(uint32_t));
@@ -11252,6 +11302,131 @@ class RtScene12 {
     }
     const std::array<uint32_t, 3> words = {listed_lights_, listed_half_ * dlaa_bridge::RT_LISTED_LIGHTS, listed_lights_last_};
     std::memcpy(slot->light_data + LISTED_WORDS_OFFSET, words.data(), sizeof(words));
+  }
+#endif
+#if defined(RENODX_NEEAT)
+  // NEE-AT's buffers at the render size and `slot`'s upload; false: none, or no memory for them (said once; RTXDI's passes
+  // pick then). RENODX_TW_TEST_TORCH_PICKER=rtxdi (tests): RTXDI's passes always.
+  bool EnsureNeeat(uint32_t width, uint32_t height, Slot* slot) {
+#if defined(RENODX_RECORDER)
+    static const bool rtxdi_picks = [] {
+      std::array<char, 16> value = {};
+      return GetEnvironmentVariableA("RENODX_TW_TEST_TORCH_PICKER", value.data(), static_cast<DWORD>(value.size())) != 0
+             && std::string_view(value.data()) == "rtxdi";
+    }();
+    if (rtxdi_picks) return false;
+#endif
+    if (!neeat_inputs_pipeline_ || neeat_unmade_) return false;
+    if (slot->neeat_data == nullptr) {
+      slot->neeat = Buffer(Neeat12::UPLOAD_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      if (slot->neeat && SUCCEEDED(slot->neeat->Map(0, nullptr, reinterpret_cast<void**>(&slot->neeat_data)))) {
+        std::ranges::fill_n(reinterpret_cast<nvidia::PolymorphicLightInfoEx*>(slot->neeat_data + Neeat12::LIGHTS_EX_OFFSET), MAX_LISTED_TORCHES,
+                            nvidia::PolymorphicLightInfoEx::empty());
+      } else {
+        neeat_unmade_ = true;
+      }
+    }
+    if (!neeat_unmade_ && !neeat_.Holds(width, height)) {
+      // Their views are written over the old ones: no list on the GPU may still read those.
+      if (!WaitFor(own_value_)) return false;
+      neeat_unmade_ = !neeat_.MakeResources(device_.Get(), width, height, &neeat_bytes_);
+      neeat_.WriteViews(device_.Get(), Descriptor(NEEAT_PASS_VIEWS), Descriptor(NEEAT_READ));
+      neeat_said_ = {};
+    }
+    if (neeat_unmade_) {
+      slow_report_ += std::format("{}[TW ray tracing] NEE-AT: no memory for its lists at {} x {}: RTXDI's passes pick the torches.",
+                                  slow_report_.empty() ? "" : "\n", width, height);
+    }
+    return !neeat_unmade_;
+  }
+
+  // The frame's row of rt_neeat_host.hpp NEEAT_PICKS: NVIDIA's mode for its size (ngx_mode.hpp), by the sizes NGX gave for Ray
+  // Reconstruction where the settings ask it, else DLSS; DLAA's at full size and without them.
+  // RENODX_TW_TEST_DLSS_MODE=<RENDER_SIZES_*> (tests): that row.
+  uint32_t NeeatMode(const dlaa_bridge::Shared& shared, uint32_t version) const {
+#if defined(RENODX_RECORDER)
+    static const uint32_t test_mode = [] {
+      std::array<char, 4> value = {};
+      return (GetEnvironmentVariableA("RENODX_TW_TEST_DLSS_MODE", value.data(), static_cast<DWORD>(value.size())) != 0)
+                 ? static_cast<uint32_t>(std::strtoul(value.data(), nullptr, 10))
+                 : UINT32_MAX;
+    }();
+    if (test_mode < dlaa_bridge::RENDER_SIZES_MODES) return test_mode;
+#endif
+    if (version < 36) return dlaa_bridge::RENDER_SIZES_DLAA;
+    const uint32_t wanted = (version >= 41 && (shared.warm_features & dlaa_bridge::WARM_RECONSTRUCTION) != 0) ? dlaa_bridge::RENDER_SIZES_RR : dlaa_bridge::RENDER_SIZES_DLSS;
+    const uint32_t known = shared.render_sizes_known;
+    if (known == 0) return dlaa_bridge::RENDER_SIZES_DLAA;
+    const uint32_t feature = ((known & (1u << wanted)) != 0) ? wanted : static_cast<uint32_t>(std::countr_zero(known));
+    if (feature >= dlaa_bridge::RENDER_SIZES_FEATURES) return dlaa_bridge::RENDER_SIZES_DLAA;
+    NgxRenderSizes sizes = {};
+    std::ranges::copy(shared.render_sizes[feature], sizes.begin());
+    if (version >= 39) sizes[dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY] = shared.render_sizes_ultra_quality[feature];
+    const NgxModeChoice choice = ChooseNgxMode(sizes, shared.rt_width, shared.rt_height, shared.render_sizes_output_width, shared.render_sizes_output_height);
+    return choice.known ? choice.mode : dlaa_bridge::RENDER_SIZES_DLAA;
+  }
+
+  // The frame's NEE-AT lists from the add-on's whole list, which KeepListedLights kept for this trace, in the trace's list: its
+  // inputs with this list's bindings, then NVIDIA's passes, which leave theirs. Into b3 the firefly filter's thresholds. The
+  // build that picks with them in the DI request.
+  ID3D12PipelineState* RecordNeeat(ID3D12GraphicsCommandList4* list, const dlaa_bridge::Shared& shared, uint32_t version, uint32_t frame, Slot* slot) {
+    // The torches from this frame's eye, as KeepListedLights sends them.
+    const std::span<const dlaa_bridge::RtLight> sent = SentLights(shared, version);
+    auto* lights = reinterpret_cast<nvidia::PolymorphicLightInfo*>(slot->neeat_data + Neeat12::LIGHTS_OFFSET);
+    for (uint32_t light = 0; light < listed_lights_; ++light) {
+      LightPlace place = {.place = {sent[light].place[0], sent[light].place[1], sent[light].place[2]}, .reach = sent[light].reach};
+      for (size_t axis = 0; eye_[3] != 0.f && axis < 3; ++axis) place.place[axis] = static_cast<float>(double{place.place[axis]} - double{eye_[axis]});
+      lights[light] = PackTorch(place, {sent[light].colour[0], sent[light].colour[1], sent[light].colour[2]}, sent[light].kind);
+    }
+    // Its first trace after a gap has no last list (NeeatState::StartsOver).
+    auto* to_previous = reinterpret_cast<uint32_t*>(slot->neeat_data + Neeat12::TO_PREVIOUS_OFFSET);
+    if (neeat_.state.StartsOver(frame, shared.rt_width, shared.rt_height)) {
+      std::fill_n(to_previous, listed_lights_, NO_MATCHING_LIGHT);
+    } else {
+      std::ranges::copy(listed_maps_.current_to_previous, to_previous);
+      std::ranges::copy(listed_maps_.previous_to_current, reinterpret_cast<uint32_t*>(slot->neeat_data + Neeat12::TO_CURRENT_OFFSET));
+    }
+    const std::array<float, 16> rows = EyeRows(shared.rt_view_projection);
+    NeeatView view = {.trace = frame,
+                      .dlss_mode = NeeatMode(shared, version),
+                      .width = shared.rt_width,
+                      .height = shared.rt_height,
+                      .lights = listed_lights_,
+                      .camera = ((eye_[3] != 0.f) ? std::array<float, 3>{} : CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{})),
+                      .middle_grey = (version >= 46 ? shared.rt_middle_grey : 0.f)};
+    std::memcpy(view.view_projection.data(), rows.data(), sizeof(rows));
+    // The clip depth at the camera itself: -near x far / (far - near), or that above 0 where the near plane is 1.
+    view.reversed_depth = (rows[8] * view.camera[0]) + (rows[9] * view.camera[1]) + (rows[10] * view.camera[2]) + rows[11] > 0.f;
+#if defined(RENODX_RECORDER)
+    // RENODX_TW_TEST_MIDDLE_GREY=<value> (tests): in place of the add-on's; 0: no firefly filter.
+    static const std::optional<float> test_grey = [] {
+      std::array<char, 32> value = {};
+      return (GetEnvironmentVariableA("RENODX_TW_TEST_MIDDLE_GREY", value.data(), static_cast<DWORD>(value.size())) != 0)
+                 ? std::optional(std::strtof(value.data(), nullptr))
+                 : std::nullopt;
+    }();
+    view.middle_grey = test_grey.value_or(view.middle_grey);
+#endif
+    const NeeatFrame lists = neeat_.state.Begin(view, NeeatSettings{});
+    std::memcpy(slot->neeat_data, &lists.control, sizeof(lists.control));
+    const std::array<float, 2> thresholds = {lists.firefly_threshold, lists.firefly_training};
+    std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), thresholds.data(), sizeof(thresholds));
+    Mark(list, L"NEE-AT lists");
+    list->SetPipelineState(neeat_inputs_pipeline_.Get());
+    list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+    D3D12_GPU_DESCRIPTOR_HANDLE table = descriptors_->GetGPUDescriptorHandleForHeapStart();
+    table.ptr += uint64_t{NEEAT_PASS_VIEWS} * descriptor_size_;
+    neeat_.Record(list, lists, table, slot->neeat.Get());
+    neeat_frame_ = frame;
+    const NeeatPickCounts& picks = NEEAT_PICKS[view.dlss_mode];
+    // Once a size, a mode and with or without the filter.
+    const std::array<uint32_t, 4> said = {shared.rt_width, shared.rt_height, view.dlss_mode, (lists.firefly_threshold > 0.f) ? 1u : 0u};
+    if (std::exchange(neeat_said_, said) != said) {
+      slow_report_ += std::format("{}[TW ray tracing] NEE-AT ran: {} torches at {} x {}, {}: {} looked at, {} rays, firefly threshold {:.4g}, {} MB.",
+                                  slow_report_.empty() ? "" : "\n", listed_lights_, shared.rt_width, shared.rt_height, NGX_MODE_NAMES[view.dlss_mode],
+                                  picks.candidates, picks.rays, lists.firefly_threshold, neeat_bytes_ >> 20);
+    }
+    return neeat_first_pipelines_[(picks.candidates == 5) ? 1 : ((picks.rays == 1) ? 2 : 0)].Get();
   }
 #endif
 #if defined(NRD_SAMPLER_ARMS)
@@ -12394,6 +12569,9 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_OFFSETS_NULL, Descriptor(DI_OFFSETS));
 #endif
+#if defined(RENODX_NEEAT)
+    neeat_.WriteViews(device_.Get(), Descriptor(NEEAT_PASS_VIEWS), Descriptor(NEEAT_READ));
+#endif
     if (!cache_keys_) {
       WriteNullCacheDescriptors();
     }
@@ -13039,7 +13217,7 @@ class RtScene12 {
       for (UINT slot = 0; slot < DESCRIPTOR_COUNT; ++slot) {
         if (slot >= REF_CANDIDATE_BATCH && slot <= REF_STATE) continue;  // the reference's own outputs (both tables, below)
         const bool written_slot = (slot >= SRV_COUNT && slot < LIGHT) || slot == BOUNCE || (slot >= CACHE_KEYS && slot < RENDER_MOTION)
-                                  || slot >= UNUSED_U113;
+                                  || (slot >= UNUSED_U113 && (slot < NEEAT_READ || slot >= NEEAT_WRITTEN));
         if (written_slot) {
           device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(DESCRIPTOR_COUNT + slot));
         } else {
@@ -14075,6 +14253,14 @@ class RtScene12 {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_OFFSETS_NULL, Descriptor(DI_OFFSETS));
       di_frame_ = UINT32_MAX;
       di_decided_frame_ = UINT32_MAX;
+    }
+#endif
+#if defined(RENODX_NEEAT)
+    if (neeat_frame_ != UINT32_MAX && neeat_frame_ + HISTORY_FRAMES < frame && WaitFor(own_value_)) {
+      neeat_.Release();
+      neeat_.WriteViews(device_.Get(), Descriptor(NEEAT_PASS_VIEWS), Descriptor(NEEAT_READ));
+      neeat_frame_ = UINT32_MAX;
+      slow_report_ += std::format("{}[TW ray tracing] NEE-AT's memory given back.", (slow_report_.empty() ? "" : "\n"));
     }
 #endif
     if (light_ratio_[0] && unused(HISTORY_RATIO)) {
@@ -17525,16 +17711,6 @@ class RtScene12 {
 #else
     constexpr bool di = false;
 #endif
-#if defined(RENODX_REGIR)
-    // The torches' list for the frame's picks. With Torch and Fire Lights "All" the first surfaces pick from its cells too
-    // (LIGHTS_ALL); without the cells, or without the mask's rows for the marker that tells the game's light shaders, they pick
-    // from the tiles' lists, and the frame's list is b4's 128.
-    const bool lights_all = di && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty() && EnsureTorchCells();
-    KeepListedLights(list, shared, version, frame, !di || lights_all, slot);
-#endif
-#if defined(RENODX_RTXDI_DI)
-    di = di && listed_lights_ != 0;
-#endif
     // The unified mode's primary kernel this frame (U2; unified_pt.md route table): the mode asked with its pipelines ready
     // (unified_route_ != 0), its primary and DI routes not sent back to the hybrid (they route together, Q3), DI running
     // (the primary's lights are rt_lights_di's) and RT AO off (the mode traces no AO). Else every pass is the hybrid's.
@@ -17543,10 +17719,34 @@ class RtScene12 {
     const bool unified_ready = unified_route_ != 0
                                && (unified_route_ & (dlaa_bridge::RT_DI_UNIFIED_HYBRID_PRIMARY | dlaa_bridge::RT_DI_UNIFIED_HYBRID_DI)) == 0
                                && (rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0;
-    const bool unified_primary = unified_ready && di;
     if (unified_ready) {
       unified_ready_frame_ = frame;
     }
+#else
+    [[maybe_unused]] constexpr bool unified_ready = false;
+#endif
+#if defined(RENODX_REGIR)
+    // The torches' list for the frame's picks. With Torch and Fire Lights "All" the first surfaces pick from the whole list
+    // (LIGHTS_ALL), by NEE-AT, else from its cells; without either, or without the mask's rows for the marker that tells the
+    // game's light shaders, they pick from the tiles' lists, and the frame's list is b4's 128.
+    const bool whole_list = di && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty();
+#if defined(RENODX_NEEAT)
+    bool neeat = whole_list && !unified_ready && EnsureNeeat(shared.rt_width, shared.rt_height, slot);
+#else
+    constexpr bool neeat = false;
+#endif
+    bool lights_all = whole_list && (neeat || EnsureTorchCells());
+    KeepListedLights(list, shared, version, frame, !di || lights_all, slot);
+    lights_all = lights_all && listed_whole_;
+#if defined(RENODX_NEEAT)
+    neeat = neeat && lights_all;
+#endif
+#endif
+#if defined(RENODX_RTXDI_DI)
+    di = di && listed_lights_ != 0;
+#endif
+#if defined(RENODX_UNIFIED_PT_PRIMARY)
+    const bool unified_primary = unified_ready && di;
 #else
     constexpr bool unified_primary = false;
 #endif
@@ -17608,9 +17808,32 @@ class RtScene12 {
                    && !unified_reset;
 #endif
     }
+    // This list's own heap, root signature and bindings, after passes that left theirs.
+    [[maybe_unused]] const auto bind_own = [&] {
+      list->SetDescriptorHeaps(1, heaps);
+      list->SetComputeRootSignature(root_signature_.Get());
+      list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
+      list->SetComputeRootShaderResourceView(ROOT_SCENE, scene_address);
+      list->SetComputeRootShaderResourceView(ROOT_SMOKE, smoke_address);
+      list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
+      list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);
+      list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot->lights->GetGPUVirtualAddress());
+      list->SetComputeRootConstantBufferView(ROOT_PATHS, slot->paths->GetGPUVirtualAddress());
+#if defined(NRD_SAMPLER_ARMS)
+      list->SetComputeRootConstantBufferView(ROOT_NRD_SAMPLER, slot->nrd_sampler->GetGPUVirtualAddress());
+#endif
+    };
 #if defined(RENODX_REGIR)
-    if (di && lights_all) {
+    if (di && lights_all && !neeat) {
       BuildTorchCells(list, shared, frame, *slot);
+    }
+#endif
+#if defined(RENODX_NEEAT)
+    ID3D12PipelineState* neeat_first = nullptr;  // the DI request's pass, in place of RTXDI's four
+    if (di && neeat) {
+      neeat_first = RecordNeeat(list, shared, version, frame, slot);
+      bind_own();
     }
 #endif
     // The last trace's positions for the trace's and the local lights' dispatches.
@@ -17656,6 +17879,9 @@ class RtScene12 {
                    .history = ambient_kept,
                    .copy_positions = positions_to_di,
                    .fused = unified_fused};
+#if defined(RENODX_NEEAT)
+      di_trace_.neeat = neeat_first;
+#endif
       di_decided_frame_ = frame;
     }
 #endif
@@ -17896,16 +18122,7 @@ class RtScene12 {
         }
       }
       // Its passes left theirs: this list's again.
-      list->SetDescriptorHeaps(1, heaps);
-      list->SetComputeRootSignature(root_signature_.Get());
-      list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
-      list->SetComputeRootShaderResourceView(ROOT_SCENE, scene_address);
-      list->SetComputeRootShaderResourceView(ROOT_SMOKE, smoke_address);
-      list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());
-      list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
-      list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);
-      list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot->lights->GetGPUVirtualAddress());
-      list->SetComputeRootConstantBufferView(ROOT_PATHS, slot->paths->GetGPUVirtualAddress());
+      bind_own();
       nrd_denoised = rrg_shows && (rrg_signals & RRG_SIGNAL_DOMINANT_LIGHT) != 0;
     }
 #endif
@@ -22079,6 +22296,13 @@ class RtScene12 {
   static constexpr const char* SHARC_CAMERA = "sharc_camera";  // sharc_camera_'s recorded field
   static constexpr const char* KEPT_EYES = "kept_eyes";        // kept_eyes_'
   static constexpr UINT SHARC_CLEAR_VIEWS = DESCRIPTOR_COUNT * TABLES;
+  // The table of NVIDIA's NEE-AT passes (Neeat12), the heap's last places.
+  static constexpr UINT NEEAT_PASS_VIEWS = SHARC_CLEAR_VIEWS + static_cast<UINT>(SLOTS * SHARC_BUFFERS);
+#if defined(RENODX_NEEAT)
+  static constexpr UINT NEEAT_PASS_VIEW_COUNT = Neeat12::PASS_VIEWS;
+#else
+  static constexpr UINT NEEAT_PASS_VIEW_COUNT = 0;
+#endif
   std::array<ComPtr<ID3D12Resource>, SHARC_BUFFERS> sharc_buffers_;
   ComPtr<ID3D12DescriptorHeap> sharc_clear_views_;
   uint32_t sharc_uncleared_ = 0;  // a bit a buffer to clear before its next update (ClearSharc)
@@ -22246,6 +22470,7 @@ class RtScene12 {
   uint32_t listed_lights_ = 0;
   uint32_t listed_lights_last_ = 0;
   std::vector<LightPlace> listed_places_;
+  LightMaps listed_maps_;  // light_maps_' content
   bool listed_whole_ = false;
   std::shared_ptr<const std::vector<dlaa_bridge::RtLight>> light_list_;
   ComPtr<ID3D12Resource> torch_irradiance_;
@@ -22262,6 +22487,18 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> di_temporal_pipeline_;
   ComPtr<ID3D12PipelineState> di_spatial_pipeline_;
   ComPtr<ID3D12PipelineState> di_shade_pipeline_;
+#if defined(RENODX_NEEAT)
+  // NEE-AT in their place (rt_neeat_first; RecordNeeat): its builds (3 torches looked at and 2 rays, 5 and 1, 3 and 1), its inputs'
+  // pass (null: not one of its builds could be made), NVIDIA's passes and buffers, the memory they take, the last trace that
+  // ran them, whether there was none for them (until Close), what the log last said.
+  std::array<ComPtr<ID3D12PipelineState>, 3> neeat_first_pipelines_;
+  ComPtr<ID3D12PipelineState> neeat_inputs_pipeline_;
+  Neeat12 neeat_;
+  uint64_t neeat_bytes_ = 0;
+  uint32_t neeat_frame_ = UINT32_MAX;
+  bool neeat_unmade_ = false;
+  std::array<uint32_t, 4> neeat_said_ = {};
+#endif
   ComPtr<ID3D12Resource> light_surface_;
   ComPtr<ID3D12Resource> light_surface_previous_;
   std::array<ComPtr<ID3D12Resource>, 2> di_light_;
@@ -22293,6 +22530,7 @@ class RtScene12 {
     bool history = false;
     bool copy_positions = false;  // H2: its positions' copy over the last ones, and ambient_frame_, are Di's
     bool fused = false;           // the unified mode's arm F ran rt_di_initial's part in the trace's primary
+    ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes
   };
   DiTrace di_trace_;
 #endif
@@ -22725,6 +22963,9 @@ class RtScene12 {
     listed_frame_ = shifted(objects.listed_frame);
     listed_half_ = objects.listed_half;
     listed_places_ = objects.listed_places;
+#if defined(RENODX_NEEAT)
+    neeat_.state.Forget();
+#endif
     regir_frame_ = shifted(objects.regir_frame);  // else a play's first frame could take the last play's cells for its own
     // The next trace reads the array the snapshot's last one shaded, whatever the shift [NV: RTXDI-Library
     // Source\ReSTIRDI.cpp:239-256 keeps the index itself].

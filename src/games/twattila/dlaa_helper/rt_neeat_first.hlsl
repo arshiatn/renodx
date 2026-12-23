@@ -20,11 +20,16 @@ struct NeeatFirstSurface {
   RAB_Surface surface;
   // Without LIGHTS_ALL a torch the pixel's tile does not list keeps the game's own unshadowed light, so it is not to be
   // picked. [OURS: a pick of such a torch is thrown away; right on average.]
-  float3 LightAt(uint light) {
+  float3 LightAt(uint light, float2 random, out float3 light_point, out float point_chance) {
+    light_point = 0.f;
+    point_chance = 1.f;
     if (light >= listed_lights) return 0.f;
     if ((lights_in_bounce & LIGHTS_ALL) == 0u && (light >= 128u || SetBit(surface.members, light) == 0u)) return 0.f;
     const DiLocalLight torch = DiLightOf(light, false);
-    return DiLight(surface.texel, surface.position, torch, torch.place.xyz);
+    // The torch's sphere with and without Ray Reconstruction, NVIDIA's one form (rt_light_point.hlsli); RTXDI's passes
+    // aim at the centre of one that is not real without it (rt_rtxdi_bridge.hlsli RAB_SamplePolymorphicLight).
+    light_point = LightPoint(surface.position, torch.place.xyz, light_size, random, torch.real, point_chance);
+    return DiLight(surface.texel, surface.position, torch, light_point);
   }
 };
 
@@ -48,13 +53,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint ray = 0u; ray < NEEAT_RAYS; ++ray) {
       const NeeatPick pick = NeeatPickLight(light_sampler, first, rng);
       if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
-      // The torch's sphere with and without Ray Reconstruction, NVIDIA's one form (rt_light_point.hlsli); RTXDI's passes
-      // aim at the centre of one that is not real without it (rt_rtxdi_bridge.hlsli RAB_SamplePolymorphicLight).
-      const float2 random = float2(NeeatRandom(rng), NeeatRandom(rng));
-      float point_chance;
-      const DiLocalLight torch = DiLightOf(pick.light, false);
-      if (!DiVisible(origin, LightPoint(origin, torch.place.xyz, light_size, random, torch.real, point_chance))) continue;
-      light += NeeatLight(light_sampler, pick, point_chance, path, rng);
+      if (!DiVisible(origin, pick.light_point)) continue;
+      light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
     }
   }
   DiStore(id.xy, first.surface.texel.w & 0xFFu, light);

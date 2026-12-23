@@ -38,7 +38,10 @@ float ProbeLuminance(float3 colour) { return dot(colour, float3(0.2126f, 0.7152f
 
 struct ProbeSurface {
   float3 position;
-  float3 LightAt(uint light) {
+  // A light without a size.
+  float3 LightAt(uint light, float2 random, out float3 light_point, out float point_chance) {
+    light_point = probe_lights[light].xyz;
+    point_chance = 1.f;
     const float3 to_light = probe_lights[light].xyz - position;
     const float light_distance = length(to_light);
     const float falloff = saturate(1.f - light_distance / probe_lights[light].w);
@@ -74,7 +77,7 @@ void Pick(uint3 id : SV_DispatchThreadID) {
     if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
     last = float4(pick.light, 0.f, 0.f, pick.chance);
     if (!surface.Sees(pick.light)) continue;
-    const float3 got = NeeatLight(light_sampler, pick, 1.f, path, rng);
+    const float3 got = pick.arriving * path.reflected * NeeatWeight(light_sampler, pick, path, rng);
     last.yz = float2(1.f, ProbeLuminance(got) * PROBE_THROUGHPUT);
     colour += got;
   }
@@ -91,6 +94,8 @@ void Truth(uint3 id : SV_DispatchThreadID) {
   if (id.x >= probe_width || id.y >= probe_height) return;
   const ProbeSurface surface = SurfaceAt(id.xy);
   float3 light = 0.f;
-  for (uint torch = 0u; torch < probe_count; ++torch) light += surface.LightAt(torch) * (surface.Sees(torch) ? 1.f : 0.f);
+  float3 light_point;
+  float point_chance;
+  for (uint torch = 0u; torch < probe_count; ++torch) light += surface.LightAt(torch, 0.f, light_point, point_chance) * (surface.Sees(torch) ? 1.f : 0.f);
   probe_blocks[id.y * probe_width + id.x] = ProbeLuminance(light * PROBE_REFLECTED);
 }
