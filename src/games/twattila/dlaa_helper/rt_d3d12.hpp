@@ -7511,6 +7511,12 @@ class RtScene12 {
         // paths' prepared light this frame the radiance cache's too, at the render pixels.
         if (light_frame_ == frame || final_light) flags |= PATH_LIGHT;
         if (final_light) flags |= PATH_LIGHT_FINAL;
+        // Its light buffer not copied (RT_REFLECTION_LIGHT_MISSING) and no prepared light: PATH_LIGHT_FINAL alone, with which nothing
+        // reads last frame's picture as light (rt_path.hlsli HitLight); the cache takes none from it below.
+        const bool light_missing = reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_LIGHT_MISSING) != 0 && (flags & PATH_LIGHT) == 0;
+        if (light_missing) {
+          flags |= PATH_LIGHT_FINAL;
+        }
         // ReSTIR GI (RENODX_TW_NO_REUSE: off); last frame's reservoirs when it ran with these texels.
         const std::array<uint32_t, 3> reuse_size = {shared.rt_bounce_width, shared.rt_bounce_height, std::max(shared.rt_bounce_scale, 1u)};
         static const bool reuse_off = GetEnvironmentVariableW(L"RENODX_TW_NO_REUSE", nullptr, 0) != 0;
@@ -8312,7 +8318,7 @@ class RtScene12 {
 #else
         constexpr bool cells_still = false;
 #endif
-        if (cache_frame_ != frame && !cells_still) {
+        if (cache_frame_ != frame && !cells_still && !light_missing) {
           const bool from_light = (flags & PATH_LIGHT) != 0;
           const uint32_t fill_width = (from_light ? constants.bounce_width : width) / 2 + 1;
           const uint32_t fill_height = (from_light ? constants.bounce_height : height) / 2 + 1;

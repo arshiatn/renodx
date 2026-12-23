@@ -1565,6 +1565,7 @@ struct Runtime {
   bool water_traced = false;              // the water's from its own depth and normal (the guides and positions again)
   bool water_traced_logged = false;       // water_traced as last logged (with `reflected`)
   bool light_copy_logged = false;
+  bool light_missing_logged = false;
   // Path-Traced Ambient: on once the paths ran PATH_AMBIENT_FRAMES in a row with the game's ambient (the helper learns
   // the scale from its ambient cube to the screen's light meanwhile), the paths' frames so far.
   bool path_ambient_on = false;
@@ -6009,6 +6010,10 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         }
       }
     }
+    const bool light_missing = runtime.settings.reflections && light_buffer != nullptr && !light_copied;
+    if (light_missing && !std::exchange(runtime.light_missing_logged, true)) {
+      renodx::utils::log::w("[Total War] Ray-traced reflections: the pass's light could not be copied; what the screen does not light reads the radiance cache.");
+    }
     const dlaa_bridge::ReflectRequest request = {
         .frame = static_cast<uint32_t>(runtime.frame),
         .width = runtime.traced_size[0],
@@ -6032,7 +6037,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  // frame's picture has its fog in it.
                  | ((runtime.settings.reflection_fog && (light_copied || runtime.bounced_frame == runtime.frame)) ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u),
         .reflection_flags = (runtime.settings.reflection_graze ? dlaa_bridge::RT_REFLECTION_GRAZE : 0u)
-                            | (internal::host.lobe_roughness_guide ? dlaa_bridge::RT_REFLECTION_LOBE_GUIDE : 0u),
+                            | (internal::host.lobe_roughness_guide ? dlaa_bridge::RT_REFLECTION_LOBE_GUIDE : 0u)
+                            | (light_missing ? dlaa_bridge::RT_REFLECTION_LIGHT_MISSING : 0u),
         .samples = runtime.settings.reflection_samples,
         .bounces = runtime.settings.path_tracing ? runtime.settings.path_bounces : 0u,
         .range = runtime.settings.light_bounce_range * internal::RangeScale(),
