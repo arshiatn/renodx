@@ -288,10 +288,10 @@ std::unique_ptr<Denoisers> MakeDenoisers(const Card& card) {
       made->sun.Add(nrd::ResourceType::IN_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM),
       made->ambient.Add(nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT),
       made->ambient.Add(nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM),
-      made->ambient.Add(nrd::ResourceType::IN_DIFF_HITDIST, DXGI_FORMAT_R16_UNORM),
+      made->ambient.Add(nrd::ResourceType::IN_DIFF_HITDIST, DXGI_FORMAT_R16_FLOAT),
   };
   if (std::ranges::find(made->inputs, nullptr) != made->inputs.end() || made->sun.Add(nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM) == nullptr
-      || made->ambient.Add(nrd::ResourceType::OUT_DIFF_HITDIST, DXGI_FORMAT_R16_UNORM) == nullptr) {
+      || made->ambient.Add(nrd::ResourceType::OUT_DIFF_HITDIST, DXGI_FORMAT_R16_FLOAT) == nullptr) {
     return nullptr;
   }
   made->sun.fixed_frame_ms = made->ambient.fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
