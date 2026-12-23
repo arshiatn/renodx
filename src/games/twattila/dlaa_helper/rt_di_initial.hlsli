@@ -37,11 +37,11 @@ RTXDI_DIReservoir DiInitialSample(uint2 pixel, RAB_Surface surface, inout RTXDI_
     if (RTXDI_IsValidDIReservoir(reservoir)) {
       picked = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false), surface, RTXDI_GetDIReservoirSampleUV(reservoir));
     }
-  } else {
+  } else if (any(surface.members != 0u)) {
     const uint listed = countbits(surface.members.x) + countbits(surface.members.y) + countbits(surface.members.z) + countbits(surface.members.w);
     // As many picks however few lights the tile lists [NV: RTXDI-Library DI\InitialSampling.hlsli:272], pick i from the
-    // i-th of as many equal parts of the list [NV: DI\InitialSampling.hlsli:27, :280]. None without a listed light.
-    const uint tries = (listed != 0u) ? di_settings.initialSamplingParams.numLocalLightSamples : 0u;
+    // i-th of as many equal parts of the list [NV: DI\InitialSampling.hlsli:27, :280].
+    const uint tries = di_settings.initialSamplingParams.numLocalLightSamples;
     [loop]
     for (uint candidate = 0u; candidate < tries; ++candidate) {
       const float stratified = (RTXDI_GetNextRandom(rng) + (float)candidate) / (float)tries;
@@ -58,10 +58,8 @@ RTXDI_DIReservoir DiInitialSample(uint2 pixel, RAB_Surface surface, inout RTXDI_
         picked = light_sample;
       }
     }
-    if (tries != 0u) {
-      RTXDI_FinalizeResampling(reservoir, 1.f, reservoir.M);
-      reservoir.M = 1.f;
-    }
+    RTXDI_FinalizeResampling(reservoir, 1.f, reservoir.M);
+    reservoir.M = 1.f;
   }
   if ((di_flags & DI_SUN) != 0u) {
     RTXDI_LightBufferRegion region = (RTXDI_LightBufferRegion)0;
@@ -75,8 +73,9 @@ RTXDI_DIReservoir DiInitialSample(uint2 pixel, RAB_Surface surface, inout RTXDI_
     RTXDI_FinalizeResampling(joined, 1.f, 1.f);
     joined.M = 1.f;
     reservoir = joined;
-    if (RTXDI_IsValidDIReservoir(reservoir)) {
-      picked = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false), surface, RTXDI_GetDIReservoirSampleUV(reservoir));
+    if (RTXDI_IsValidDIReservoir(joined)) {
+      const RAB_LightInfo kept = RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(joined), false);
+      picked = RAB_SamplePolymorphicLight(kept, surface, RTXDI_GetDIReservoirSampleUV(joined));
     }
   }
   if (di_settings.initialSamplingParams.enableInitialVisibility != 0u && RTXDI_IsValidDIReservoir(reservoir) && !RAB_GetConservativeVisibility(surface, picked)) {

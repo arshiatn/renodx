@@ -96,6 +96,14 @@
 //    Mutants: torches that reach over 12 m without a power; the ray to the last candidate's sample (planted: the library's out
 //    sample keeps every candidate's, as a dxc fault once left it); shuffled with only the map back; shuffled with neither
 //    (each torch another, one to one: the mean holds then, the noise does not: over 10 % more).
+// 27. The sun in the memory (R-2545, DI_SUN): the shipped passes with NVIDIA's set for it over the floor beside 0, 3 and 29
+//    torches, under a solid plate's soft shadow and cut-out cards (rays that pass them: the solid ones); every 16th pixel's
+//    light over 512 frames against 1,024 points of the disk and a ray to every torch: within 0.5 % in the open sun, 1 % in the
+//    soft edges, between the cards and in the shadow, three standard errors included; a frame's noise in the open at most 0.02;
+//    K and V as rt_di_shade.hlsl promises them, beside a torch, on a surface without a memory and in the sky. Mutants, each off
+//    in a mean or over 1.2 times the noise (0.02): K kept where a torch was; blocked light thrown out of the memory; Medium's
+//    neighbours without a ray; the last sun not found; the first pick's ray exact; the last frame's ray exact; the sun's
+//    colour with the game's scale left in.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -294,6 +302,12 @@ int main(int argc, char** argv) {
   // Checked: D3D12CreateDevice(nullptr) would take the default adapter.
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   CHECK(adapter != nullptr);
+  // TW_TEST_DEBUG_LAYER=1: Direct3D's checks, for the first run of a new pass; their errors are said at the end and fail it.
+  const bool checked = GetEnvironmentVariableA("TW_TEST_DEBUG_LAYER", nullptr, 0) != 0;
+  if (ComPtr<ID3D12Debug> debug; checked) {
+    CHECK(SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))));
+    debug->EnableDebugLayer();
+  }
   ComPtr<ID3D12Device5> device;
   CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
@@ -395,18 +409,29 @@ int main(int argc, char** argv) {
   // A scene of triangles (opaque, the solids' mask), three vertices each.
   struct Scene {
     ComPtr<ID3D12Resource> vertices;
+    ComPtr<ID3D12Resource> cut_outs;
     ComPtr<ID3D12Resource> blas;
     ComPtr<ID3D12Resource> instances;
     ComPtr<ID3D12Resource> tlas;
   };
-  const auto make_scene = [&](std::span<const std::array<float, 3>> triangles, Scene* scene) {
+  // `cut_outs`: triangles of a second geometry that is not opaque (the solid rays pass it).
+  const auto make_scene = [&](std::span<const std::array<float, 3>> triangles, Scene* scene, std::span<const std::array<float, 3>> cut_outs = {}) {
     scene->vertices = upload(triangles.data(), triangles.size_bytes());
-    const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
+    std::array<D3D12_RAYTRACING_GEOMETRY_DESC, 2> geometry = {};
+    geometry[0] = {
         .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES, .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
         .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = static_cast<UINT>(triangles.size()),
                       .VertexBuffer = {.StartAddress = scene->vertices->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
-    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottom = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1,
-                                                                         .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry};
+    geometry[1] = geometry[0];
+    if (!cut_outs.empty()) {
+      scene->cut_outs = upload(cut_outs.data(), cut_outs.size_bytes());
+      geometry[1].Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+      geometry[1].Triangles.VertexCount = static_cast<UINT>(cut_outs.size());
+      geometry[1].Triangles.VertexBuffer.StartAddress = scene->cut_outs->GetGPUVirtualAddress();
+    }
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottom = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+                                                                         .NumDescs = (cut_outs.empty() ? 1u : 2u),
+                                                                         .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = geometry.data()};
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bottom_sizes = {};
     device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom, &bottom_sizes);
     scene->blas = buffer(bottom_sizes.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
@@ -768,8 +793,9 @@ int main(int argc, char** argv) {
       }
       return rays;
     };
-    // One conservative ray in each scene (DI_CONSERVATIVE: DiVisible's solid query alone).
-    constexpr std::array<uint32_t, 3> BIAS_RAY = {1, 1, 0};
+    // One conservative ray in each scene (DI_CONSERVATIVE: DiVisible's solid query alone), and the sun's two solid queries in this
+    // trace's (SunSeenConservative).
+    constexpr std::array<uint32_t, 3> BIAS_RAY = {3, 1, 0};
     const Shader fused = {.file = L"rt_di_spatiotemporal.hlsl", .defines = {L"PATH_DI", L"DI_CONSERVATIVE", L"DI_FUSED"}};
     Pass fused_pass;
     CHECK(make_pass(fused, &fused_pass));
@@ -778,11 +804,12 @@ int main(int argc, char** argv) {
     uint32_t others = 0;  // the other passes' rays not in this trace's scene
     for (const size_t pass : {0, 2, 3}) {
       const std::array<uint32_t, 3> rays = rays_by_scene(passes[pass].disassembly);
-      others += rays[1] + rays[2] + (rays[0] == 0 ? 1 : 0);
+      // The shading's one ray at the last scene's register is the smoke's (SMOKE_READ).
+      others += ((pass == 3) ? ((rays[1] == 1) ? 0 : 1) : rays[1]) + rays[2] + (rays[0] == 0 ? 1 : 0);
     }
     const bool part0 = temporal == BIAS_RAY && both == BIAS_RAY && others == 0;
-    std::printf("%s 0 temporal bias ray built: rt_di_temporal's rays %u in this trace's scene, %u in the last's, %u elsewhere, the fused pass's %u, %u, %u (1, 1, 0 "
-                "each: the conservative ray); the other passes' outside this trace's scene %u (must be 0)\n",
+    std::printf("%s 0 temporal bias ray built: rt_di_temporal's rays %u in this trace's scene, %u in the last's, %u elsewhere, the fused pass's %u, %u, %u (3, 1, 0 "
+                "each: the conservative rays); the other passes' outside this trace's scene %u (must be 0)\n",
                 part0 ? "PASS" : "FAIL", temporal[0], temporal[1], temporal[2], both[0], both[1], both[2], others);
     failures += part0 ? 0 : 1;
   }
@@ -2521,6 +2548,282 @@ int main(int argc, char** argv) {
     scene_tlas = floor_scene.tlas.Get();
   }
 
+  // 27. The sun 40 degrees off the zenith, its disk's radius 0.02; the plate and the cards 1 m up.
+  {
+    using namespace twattila::dlaa_helper;
+    constexpr uint32_t STEP = 16;
+    constexpr uint32_t COLUMNS = WIDTH / STEP;
+    constexpr uint32_t MEASURED = COLUMNS * (HEIGHT / STEP);
+    constexpr uint32_t SETTLE = 32;
+    constexpr uint32_t BLOCKS = 16;
+    constexpr uint32_t BLOCK_FRAMES = 32;
+    constexpr uint32_t PARITY = 32768;  // rt_camera.hlsli PATH_AMBIENT_PARITY
+    constexpr uint32_t SKY_ROWS = 32;
+    constexpr uint32_t PLAIN_ROWS = 2040;  // from here surfaces without a light model
+    constexpr float CONE = 0.02f;
+    constexpr float PLATE_END = 1.2f;  // of its shadow's soft edge, metres
+    std::vector<std::array<float, 3>> solid = triangles;
+    std::vector<std::array<float, 3>> cards;
+    const auto add_quad = [](std::vector<std::array<float, 3>>* to, float x0, float z0, float x1, float z1) {
+      const std::array<std::array<float, 3>, 6> quad = {{{x0, 1.f, z0}, {x1, 1.f, z0}, {x1, 1.f, z1}, {x0, 1.f, z0}, {x1, 1.f, z1}, {x0, 1.f, z1}}};
+      to->insert(to->end(), quad.begin(), quad.end());
+    };
+    add_quad(&solid, 0.9f, 0.4f, 1.5f, 1.8f);
+    constexpr float CARD = 0.015f;
+    for (int row = 0; row < 94; ++row) {
+      for (int column = row % 2; column < 54; column += 2) {
+        const float x = 2.f + (CARD * static_cast<float>(column));
+        const float z = 0.4f + (CARD * static_cast<float>(row));
+        add_quad(&cards, x, z, x + CARD, z + CARD);
+      }
+    }
+    Scene shade_scene;
+    CHECK(make_scene(solid, &shade_scene, cards));
+    scene_tlas = shade_scene.tlas.Get();
+    std::vector<std::array<float, 4>> sunny_positions = positions;
+    std::fill_n(sunny_positions.begin(), size_t{SKY_ROWS} * WIDTH, std::array<float, 4>{});
+    std::vector<std::array<uint32_t, 4>> sunny_surface = surface;
+    for (size_t pixel = size_t{PLAIN_ROWS} * WIDTH; pixel < sunny_surface.size(); ++pixel) sunny_surface[pixel][3] = 3;
+    std::vector<std::array<float, 4>> sunny = sun;
+    const float length = std::sqrt(0.36f + 1.f + 0.04f);
+    sunny[0] = {0.6f / length, 1.f / length, 0.2f / length, 1.f};
+    sunny[1] = {camera[0], camera[1], camera[2], 1.f};
+    sunny[2] = {2.f * 0.004f, 1.8f * 0.004f, 1.5f * 0.004f, 0.004f};
+    const auto kept_lights = lights;
+    const auto kept_colours = colours;
+    const auto kept_lists = tile_lists;
+    for (uint32_t light = 0; light < 29; ++light) {
+      lights[light] = {0.3f + (0.09f * static_cast<float>(light)), 1.6f, 0.2f + (0.05f * static_cast<float>((light * 11) % 29)), 20.f};
+      colours[light] = {1.f, 0.6f, 0.3f, 1.f};
+    }
+    light_size = 0.f;
+    ComPtr<ID3D12Resource> share = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
+    ComPtr<ID3D12Resource> seen_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
+    std::array<ComPtr<ID3D12Resource>, 2> starts = {texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT), texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT)};
+    const std::vector<uint8_t> trace_seen(size_t{WIDTH} * HEIGHT, 77);
+    fill(seen_texture.Get(), trace_seen.data(), 1);
+    fill(positions_texture.Get(), sunny_positions.data(), 16);
+    fill(last_positions_texture.Get(), sunny_positions.data(), 16);
+    fill(surface_texture.Get(), sunny_surface.data(), 16);
+    fill(previous_surface_texture.Get(), sunny_surface.data(), 16);
+    fill(sun_texture.Get(), sunny.data(), 16);
+    CHECK(execute());
+
+    enum Class : size_t { OPEN, SOFT, CARDS, SHADOW, CLASSES };
+    constexpr std::array<const char*, CLASSES> CLASS_NAMES = {"open sun", "soft edge", "between the cards", "shadow"};
+    struct Found {
+      std::array<uint32_t, CLASSES> pixels = {};
+      std::array<double, CLASSES> mean = {};   // the frames' light over the exact light (without any: the light itself)
+      std::array<double, CLASSES> error = {};
+      std::array<double, CLASSES> noise = {};  // a frame's deviation over the class's exact light
+      uint32_t unpromised = 0;
+      double plain = 0.0;  // the pixels without a memory: K's mean over the exact V's
+      double most = 0.0;   // the largest mean K of a pixel
+    };
+    const auto measure = [&](uint32_t torches, const std::array<Shader, 4>& shaders, const DiPreset& preset, Found* found) {
+      const Shader sums_build = {.file = L"..\\..\\..\\..\\test\\tw_rt_di\\di_probe.hlsl",
+                                 .defines = {L"PATH_DI", L"PROBE_SUN", L"BLOCK_FRAMES=" + std::to_wstring(BLOCK_FRAMES), L"FIRST_FRAME=" + std::to_wstring(SETTLE + 1),
+                                             L"STEP=" + std::to_wstring(STEP)}};
+      const std::array<const Shader*, 5> builds = {&shaders[0], &shaders[1], &shaders[2], &shaders[3], &sums_build};
+      for (auto& tile_list : tile_lists) {
+        tile_list.resize(torches);
+        std::iota(tile_list.begin(), tile_list.end(), 0u);
+      }
+      std::vector<uint32_t> mask;
+      std::vector<std::array<uint32_t, 4>> members;
+      mask_and_members(false, &mask, &members);
+      fill(mask_texture.Get(), mask.data(), 4);
+      fill(members_texture.Get(), members.data(), 16);
+      const std::vector<Float4> zeros(size_t{MEASURED} * BLOCKS * 2);
+      const ComPtr<ID3D12Resource> output = default_buffer(zeros.data(), zeros.size() * sizeof(Float4));
+      const std::array<Float4, 4> no_sun = {};
+      const ComPtr<ID3D12Resource> last_sun = default_buffer(no_sun.data(), sizeof(no_sun));
+      std::map<std::string, Bound> bound = di_bound();
+      bound["sun_share"] = {share.Get(), DXGI_FORMAT_R16G16_FLOAT};
+      bound["visibility"] = {seen_texture.Get(), DXGI_FORMAT_R8_UNORM};
+      bound["di_sun_origin[0]"] = {starts[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT};
+      bound["di_sun_origin[1]"] = {starts[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT};
+      bound["di_last_sun"] = {last_sun.Get(), DXGI_FORMAT_UNKNOWN, 4, sizeof(Float4)};
+      bound["probe_out"] = {output.Get(), DXGI_FORMAT_UNKNOWN, MEASURED * BLOCKS * 2, sizeof(Float4)};
+      std::array<Pass, 5> steps;
+      for (size_t step = 0; step < steps.size(); ++step) {
+        if (!make_pass(*builds[step], &steps[step])) return false;
+        bind_pass(&steps[step], bound);
+      }
+      light_total = torches;
+      std::vector<uint32_t> last_place(torches);
+      std::iota(last_place.begin(), last_place.end(), 0u);
+      whole = list_of_b4();
+      whole.resize(torches);
+      listed_first = 0;
+      write_list(whole, last_place);
+      listed_first = LISTED_ROOM;
+      listed_last = torches;
+      write_list(whole, last_place);
+      bool ran = true;
+      for (uint32_t frame = 1; ran && frame <= SETTLE + (BLOCKS * BLOCK_FRAMES); ++frame) {
+        const RTXDI_Parameters settings =
+            MakeDiParameters(preset, HISTORY_R, 0, {.reservoirs = layout, .arrays = {}, .permutation_random = frame * 2654435761u});
+        for (Pass& step : steps) {
+          set_constants(&step, frame, ((frame == 1) ? 0u : DI_HISTORY) | DI_SUN, RECONSTRUCTED);
+          set_bytes(&step, "Lights", "di_settings", &settings, sizeof(settings));
+          set_bytes(&step, "Settings", "sun_cone", &CONE, sizeof(CONE));
+          set_uint(&step, "Paths", "path_flags", (frame % 2 == 0) ? PARITY : 0u);
+        }
+        for (size_t step = 0; ran && step < steps.size(); ++step) {
+          if (step + 1 < steps.size()) {
+            ran = dispatch(&steps[step]);
+          } else if (frame > SETTLE) {
+            ran = dispatch(&steps[step], (COLUMNS + 7) / 8, ((HEIGHT / STEP) + 7) / 8);
+          }
+        }
+        last_array = (last_array + 2) % ARRAYS;
+        listed_first = LISTED_ROOM - listed_first;
+      }
+      last_array = 2;
+      listed_first = 0;
+      light_total = LIGHTS;
+      whole.clear();
+      staging.clear();
+      if (!ran) return false;
+      std::vector<Float4> sums(zeros.size());
+      const std::vector<uint8_t> bytes = read_buffer(output.Get(), 0, zeros.size() * sizeof(Float4));
+      std::memcpy(sums.data(), bytes.data(), bytes.size());
+      constexpr double RUN = double{BLOCKS} * BLOCK_FRAMES;
+      std::array<std::array<double, BLOCKS>, CLASSES> blocks = {};
+      std::array<double, CLASSES> exact = {};
+      double plain = 0.0;
+      double plain_exact = 0.0;
+      for (uint32_t pixel = 0; pixel < MEASURED; ++pixel) {
+        const uint32_t row = ((pixel / COLUMNS) * STEP) + (STEP / 2);
+        const Float4& truth = sums[(size_t{pixel} * 2) + 1];
+        double sum = 0.0;
+        double squares = 0.0;
+        double factor = 0.0;
+        for (uint32_t block = 0; block < BLOCKS; ++block) {
+          const size_t at = ((size_t{block} * MEASURED) + pixel) * 2;
+          sum += sums[at][0];
+          squares += sums[at][1];
+          factor += sums[at][2];
+          found->unpromised += static_cast<uint32_t>(sums[at + 1][3]);
+        }
+        if (row < SKY_ROWS) continue;
+        if (row >= PLAIN_ROWS) {
+          plain += factor / RUN;
+          plain_exact += truth[0];
+          continue;
+        }
+        found->most = std::max(found->most, factor / RUN);
+        const bool under_plate = (static_cast<float>(((pixel % COLUMNS) * STEP) + (STEP / 2)) * SPACING) < PLATE_END;
+        const Class kind = (truth[0] >= 1.f) ? OPEN : ((truth[0] <= 0.f) ? SHADOW : (under_plate ? SOFT : CARDS));
+        ++found->pixels[kind];
+        exact[kind] += (double{truth[0]} * truth[1]) + truth[2];
+        for (uint32_t block = 0; block < BLOCKS; ++block) blocks[kind][block] += sums[((size_t{block} * MEASURED) + pixel) * 2][0] / double{BLOCK_FRAMES};
+        found->noise[kind] += std::sqrt(std::max((squares / RUN) - ((sum / RUN) * (sum / RUN)), 0.0));
+      }
+      found->plain = plain / plain_exact;
+      for (size_t kind = 0; kind < CLASSES; ++kind) {
+        const double over = (exact[kind] > 0.0) ? exact[kind] : 1.0;
+        for (const double block : blocks[kind]) found->mean[kind] += block / over / BLOCKS;
+        double deviation = 0.0;
+        for (const double block : blocks[kind]) deviation += ((block / over) - found->mean[kind]) * ((block / over) - found->mean[kind]) / (BLOCKS - 1);
+        found->error[kind] = std::sqrt(deviation / BLOCKS);
+        found->noise[kind] /= over;
+      }
+      return true;
+    };
+    const auto set_for = [](uint32_t torches) { return WithoutSky((torches == 0) ? FULLSAMPLE_ULTRA : FULLSAMPLE_UNBIASED); };
+    // The means off their bar, by class (a shadow without torches: any light at all).
+    const auto off = [&](uint32_t torches, const Found& found, size_t kind) {
+      if (kind == SHADOW && torches == 0) return found.mean[kind] != 0.0;
+      return std::abs(found.mean[kind] - 1.0) + (3.0 * found.error[kind]) > ((kind == OPEN) ? 0.005 : 0.01);
+    };
+    const auto say = [&](const Found& found) {
+      std::string line;
+      for (size_t kind = 0; kind < CLASSES; ++kind) {
+        line += std::format("; {} ({} px) {:.5f} (standard error {:.5f}), noise {:.4f}", CLASS_NAMES[kind], found.pixels[kind], found.mean[kind], found.error[kind],
+                            found.noise[kind]);
+      }
+      return line + std::format("; shares not as promised {}; without a memory {:.4f}; most mean K {:.1f}", found.unpromised, found.plain, found.most);
+    };
+    std::map<uint32_t, Found> right;
+    bool part27 = true;
+    for (const uint32_t torches : {0u, 3u, 29u}) {
+      Found& now = right[torches];
+      CHECK(measure(torches, shipped, set_for(torches), &now));
+      bool passed = now.unpromised == 0 && std::abs(now.plain - 1.0) <= 0.01 && now.noise[OPEN] <= 0.02;
+      for (size_t kind = 0; kind < CLASSES; ++kind) passed = passed && now.pixels[kind] >= 300 && !off(torches, now, kind);
+      part27 = part27 && passed;
+      std::printf("%s 27 the sun beside %u torches%s\n", passed ? "PASS" : "FAIL", torches, say(now).c_str());
+    }
+    constexpr size_t NO_PASS = 4;
+    constexpr size_t EVERY_PASS = 5;
+    struct Fault {
+      const char* name;
+      uint32_t torches;
+      size_t pass;  // shipped's; NO_PASS: the set alone, EVERY_PASS
+      const wchar_t* file = nullptr;
+      const char* from = nullptr;
+      const char* to = nullptr;
+    };
+    constexpr const char* SOLID = "return SunSeenConservative(surface.sun_origin, light_sample.direction);";
+    constexpr const char* SOLID_LAST = "return SunSeenConservative(previous.sun_origin, light_sample.direction);";
+    // The exact ray in the solid one's place (cards block it).
+    const std::string exact_ray = "RayDesc ray; ray.Origin = START; ray.Direction = light_sample.direction; ray.TMin = 0.f; ray.TMax = 1.0e4f; "
+                                  "RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q; q.TraceRayInline(scene, 0, NO_GRASS_SMOKE, ray); "
+                                  "q.Proceed(); return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT; }";
+    const auto exact_from = [&](std::string_view start) {
+      std::string text = "{ " + exact_ray;
+      return text.replace(text.find("START"), 5, start);
+    };
+    const std::string first_exact = exact_from("surface.sun_origin");
+    const std::string last_exact = exact_from("previous.sun_origin");
+    const std::array<Fault, 7> faults = {{
+        {"K kept where a torch was", 3, 3, L"rt_di_shade.hlsl", "share = float2(0.f, visibility[pixel]);", "share = visibility[pixel];"},
+        {"blocked light thrown out of the memory", 0, 3, L"rt_di_shade.hlsl", "      share = float2(in_memory ?",
+         "      if (in_memory && seen <= 0.f) RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(), DiReservoirParameters(), pixel, DI_SHADE_ARRAY);\n      share = float2(in_memory ?"},
+        {"the neighbours without a ray", 0, NO_PASS},
+        {"the last sun not found", 0, 1, L"rt_di_surface.hlsli", "result.toward = last ? di_last_sun[2u * (1u - DiParity())] : sun[uint2(0, 0)];",
+         "result.toward = last ? 0.f : sun[uint2(0, 0)];"},
+        {"the first pick's ray exact", 0, 0, BRIDGE, SOLID, first_exact.c_str()},
+        {"the last frame's ray exact", 0, 1, BRIDGE, SOLID_LAST, last_exact.c_str()},
+        {"the sun's colour with its scale", 3, EVERY_PASS, BRIDGE, "const float3 colour = given.light.rgb / given.light.w;", "const float3 colour = given.light.rgb;"},
+    }};
+    for (const Fault& fault : faults) {
+      std::array<Shader, 4> shaders = shipped;
+      DiPreset preset = set_for(fault.torches);
+      if (fault.pass == NO_PASS) {
+        preset.neighbour_test = ReuseTest::SURFACE;
+      } else if (fault.pass == EVERY_PASS) {
+        for (Shader& shader : shaders) shader = with_mutant(shader, fault.file, fault.from, fault.to);
+      } else {
+        shaders[fault.pass] = with_mutant(shipped[fault.pass], fault.file, fault.from, fault.to);
+      }
+      Found now;
+      CHECK(measure(fault.torches, shaders, preset, &now));
+      std::string by;
+      for (size_t kind = 0; kind < CLASSES; ++kind) {
+        if (off(fault.torches, now, kind)) by += std::format(" mean, {};", CLASS_NAMES[kind]);
+        if (now.noise[kind] > std::max(1.2 * right[fault.torches].noise[kind], 0.02)) by += std::format(" noise, {};", CLASS_NAMES[kind]);
+      }
+      part27 = part27 && !by.empty();
+      std::printf("%s 27 mutant (%s, %u torches), caught by:%s%s\n", by.empty() ? "FAIL" : "PASS", fault.name, fault.torches, by.empty() ? " nothing" : by.c_str(),
+                  say(now).c_str());
+    }
+    failures += part27 ? 0 : 1;
+    lights = kept_lights;
+    colours = kept_colours;
+    tile_lists = kept_lists;
+    light_size = 0.1f;
+    scene_tlas = floor_scene.tlas.Get();
+    fill(positions_texture.Get(), positions.data(), 16);
+    fill(last_positions_texture.Get(), last_positions.data(), 16);
+    fill(surface_texture.Get(), surface.data(), 16);
+    fill(previous_surface_texture.Get(), surface.data(), 16);
+    fill(sun_texture.Get(), sun.data(), 16);
+    CHECK(execute());
+  }
+
   // 24. The camera 6 m over the floor's middle, then 6 cm and 6 mm high, 1 m off its left edge.
   {
     const std::array<std::array<float, 3>, 3> cameras = {{{1.6f, 6.f, 0.9f}, {-1.f, 0.06f, 0.9f}, {-1.f, 0.006f, 0.9f}}};
@@ -2776,6 +3079,22 @@ int main(int argc, char** argv) {
       std::printf("%s 23 mutant (%s; must fail): %s\n", caught ? "PASS" : "FAIL", mutant.what, text(found).c_str());
       failures += caught ? 0 : 1;
     }
+  }
+  if (ComPtr<ID3D12InfoQueue> messages; checked) {
+    CHECK(SUCCEEDED(device.As(&messages)));
+    std::map<std::string, uint32_t> errors;
+    for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {
+      SIZE_T size = 0;
+      messages->GetMessage(index, nullptr, &size);
+      std::vector<std::byte> bytes(size);
+      auto* message = reinterpret_cast<D3D12_MESSAGE*>(bytes.data());
+      if (SUCCEEDED(messages->GetMessage(index, message, &size)) && message->Severity <= D3D12_MESSAGE_SEVERITY_ERROR) {
+        ++errors[std::string(message->pDescription, std::min<size_t>(message->DescriptionByteLength, 300))];
+      }
+    }
+    std::printf("%s Direct3D's checks: %zu kinds of errors\n", errors.empty() ? "PASS" : "FAIL", errors.size());
+    for (const auto& [text, times] : errors) std::printf("  %u times: %s\n", times, text.c_str());
+    failures += errors.empty() ? 0 : 1;
   }
   std::printf(failures == 0 ? "ALL PASSED\n" : "FAILED\n");
   return failures == 0 ? 0 : 1;

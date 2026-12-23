@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's parts 12-17, 19 and 23-26: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
+// tests.cpp's parts 12-17, 19 and 23-27: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
 // where tests.cpp reads it.
 #if defined(PROBE_LAST_SCENE)
 #define LAST_SCENE_PASS
@@ -88,6 +88,56 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
   }
   probe_out[((frame - FIRST_FRAME) / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x] += float4(light, light * light, exact, reservoir.M);
+}
+#elif defined(PROBE_SUN)
+// Every STEP-th pixel's light, the torches' (di_light) and K times what the whole sun adds there, summed by block of BLOCK_FRAMES
+// frames from FIRST_FRAME, two values a pixel: (sum, sum of squares, K's sum, V's sum), (the exact V: DISK_POINTS squared points
+// of the disk from the pixel's start; the whole sun's light; the exact torches' light, all FIRST_FRAME alone; the frames with a
+// share that rt_di_shade.hlsl does not promise).
+RWTexture2D<float2> sun_share : register(u128);
+static const uint DISK_POINTS = 32u;
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  const uint2 measured = uint2(width, height) / STEP;
+  if (any(id.xy >= measured)) return;
+  SceneRayFlags();
+  const uint2 pixel = id.xy * STEP + STEP / 2u;
+  const float4 position = positions[pixel];
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
+  const bool in_memory = RAB_IsSurfaceValid(surface);
+  const float2 share = sun_share[pixel];
+  float whole_sun = 0.f;
+  bool promised = share.x == share.y;  // the sky, and a surface without a memory
+  if (position.w <= 0.f) {
+    promised = all(share == 1.f);
+  } else if (in_memory) {
+    whole_sun = RAB_GetLightSampleTargetPdfForSurface(RAB_SamplePolymorphicLight(RAB_LoadLightInfo(SUN_LIGHT, false), surface, 0.5f), surface);
+    promised = (share.x > 0.f) ? share.y > 0.f : (share.y == 0.f || abs(share.y - visibility[pixel]) < 0.0005f);
+  }
+  const float light = Luminance(di_light[0][pixel].rgb) + whole_sun * share.x;
+  float3 exact = 0.f;
+  if (frame == FIRST_FRAME && position.w > 0.f) {
+    const SunPixel seen_from = SunPixelAt(int2(pixel), position, false);
+    [loop]
+    for (uint point_index = 0u; point_index < DISK_POINTS * DISK_POINTS; ++point_index) {
+      const float2 jitter = float2(Random(uint4(pixel, point_index, 77u)), Random(uint4(pixel, point_index, 78u)));
+      const float3 direction = SunLightPoint(sun[uint2(0, 0)].xyz, (float2(point_index % DISK_POINTS, point_index / DISK_POINTS) + jitter) / DISK_POINTS);
+      float3 colour;
+      float smoke;
+      exact.x += SunSeen(seen_from, in_memory ? surface.sun_origin : PixelSunStart(position, seen_from.normal, direction), direction, colour, smoke);
+    }
+    exact.x /= DISK_POINTS * DISK_POINTS;
+    exact.y = whole_sun;
+    [loop]
+    for (uint torch = 0u; torch < listed_lights; ++torch) {
+      const DiLocalLight lit = DiLightOf(torch, false);
+      const float arriving = in_memory ? Luminance(DiLight(surface.texel, surface.position, lit)) : 0.f;
+      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact.z += arriving;
+    }
+  }
+  const uint at = 2u * (((frame - FIRST_FRAME) / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x);
+  probe_out[at] += float4(light, light * light, share);
+  probe_out[at + 1u] += float4(exact, promised ? 0.f : 1.f);
 }
 #else
 [numthreads(64, 1, 1)]
