@@ -510,9 +510,7 @@ void MakeShared() {
 ComPtr<ID3D11Buffer> Settings(bool hierarchical, float traced = 0.f, int frame = 0) {
   ShaderInjectData data = {};
   data.ssr_hierarchical = hierarchical ? 1.f : 0.f;
-#ifndef TW_WATER_GUIDES_BASE
-  data.units_per_metre = 1.f;  // the base has no such field
-#endif
+  data.units_per_metre = 1.f;  // the base's program too: it draws with this tree's shaders
   data.ssr_quality = 1.f;
   data.ssr_traced = traced;
   data.ssr_frame = static_cast<float>(frame);

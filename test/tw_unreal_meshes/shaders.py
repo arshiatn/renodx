@@ -38,6 +38,7 @@ for name, file, profile, old, new in FAULTS:
     if name == "REST_POSE_FAULT":
         text = changed(text, "void main(", "cbuffer game : register(b0) { float4 start[14]; }\nBuffer<float4> transforms : register(t1);\nvoid main(", name)
     (folder / file).write_text(text, encoding="utf-8")
+    shutil.copyfile(games / "twattila/rt_steps.hlsli", folder / "rt_steps.hlsli")  # rt_vertices includes it
     subprocess.run([fxc, "/nologo", "/T", profile, "/E", "main", "/O3", *(DEFINES if profile == "cs_5_0" else []), "/Fh", str(out / f"{name.lower()}.h"), "/Vn", name, str(folder / file)],
                    check=True, stdin=subprocess.DEVNULL)
 for name, kernel in (("PLACE", "rt_place"), ("KEPT_BOXES", "rt_kept_boxes")):
