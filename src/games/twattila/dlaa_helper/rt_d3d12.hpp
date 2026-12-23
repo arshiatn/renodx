@@ -2360,6 +2360,9 @@ class RtScene12 {
     if (TestNoSetMicromaps()) {
       slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_NO_SET_MICROMAPS=1";
     }
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_FLAGS_OFF", nullptr, 0) != 0) {
+      slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_CLUSTER_FLAGS_OFF";
+    }
     sdk_ = sdk;
 #if defined(RENODX_REFERENCE)
     slow_report_ += reference_.note;
@@ -9725,7 +9728,8 @@ class RtScene12 {
   struct SceneNeed {
     std::array<NeedSum, NEED_KINDS.size()> asked;
     std::array<NeedSum, NEED_KINDS.size()> missing;
-    std::array<NeedSum, NEED_KINDS.size()> clustered;  // in as clusters: missing too when Mega Geometry refuses the build
+    // In as clusters, by their cluster BLAS (CLUSTER_BLASES' first three): missing too when Mega Geometry refuses the build.
+    std::array<std::array<NeedSum, NEED_KINDS.size()>, 3> clustered;
     std::array<NeedSum, NEED_REASONS.size()> why;
     NeedSum standing;  // swaying draws whose still copy shows in their place: neither in nor missing
     uint32_t solid_captures = 0;  // no room for their UVs, drawn without their mask
@@ -14317,7 +14321,8 @@ class RtScene12 {
           }
           continue;
         }
-        need_.clustered[need_kind(draw.flags)] += need;
+        const size_t rest_blas = (templated_run ? 0 : 2);
+        need_.clustered[grass_run ? 1 : rest_blas][need_kind(draw.flags)] += need;
         if (still_copy) {
           swaying_rows.insert(static_cast<uint32_t>(block_end));
         }
@@ -15293,7 +15298,7 @@ class RtScene12 {
           const uint32_t written = cluster_count - source_clusters;
           const uint32_t in = std::min(written * cluster_triangles, unit_triangles);
           need_.asked[need_kind(capture_flags)].clusters += (unit_triangles + cluster_triangles - 1) / cluster_triangles;
-          need_.clustered[need_kind(capture_flags)] += {.draws = (written != 0) ? 1u : 0u, .triangles = in, .corners = uint64_t{in} * 3, .clusters = written};
+          need_.clustered[2][need_kind(capture_flags)] += {.draws = (written != 0) ? 1u : 0u, .triangles = in, .corners = uint64_t{in} * 3, .clusters = written};
           if (const uint32_t left = unit_triangles - in; left != 0) {
             need_missing(capture_flags, NEED_BUILT_ROOM, {.draws = (written != 0) ? 0u : 1u, .triangles = left, .corners = uint64_t{left} * 3,
                                                           .clusters = (left + cluster_triangles - 1) / cluster_triangles});
@@ -15310,6 +15315,9 @@ class RtScene12 {
         if (grass_first == grass_end) {
           grass_first = units_end;
           grass_end = units_end;
+          for (size_t kind = 0; kind < NEED_KINDS.size(); ++kind) {
+            need_.clustered[0][kind] += std::exchange(need_.clustered[2][kind], {});
+          }
         }
         const std::array<std::pair<uint32_t, uint32_t>, CLUSTER_BLASES> blas_runs = {
             {{0u, grass_first}, {grass_first, grass_end}, {grass_end, units_end}, {units_end, cluster_count}}};
@@ -15514,10 +15522,12 @@ class RtScene12 {
             }
           }
         }
-        if (!clas_built) {
+        // Refused as clusters (then no cluster BLAS is built), or a cluster BLAS from them: its run stays out.
+        for (size_t blas = 0; blas < need_.clustered.size(); ++blas) {
+          if (cluster_built[blas]) continue;
           for (size_t kind = 0; kind < NEED_KINDS.size(); ++kind) {
-            need_.missing[kind] += need_.clustered[kind];
-            need_.why[NEED_REFUSED] += need_.clustered[kind];
+            need_.missing[kind] += need_.clustered[blas][kind];
+            need_.why[NEED_REFUSED] += need_.clustered[blas][kind];
           }
         }
         list->ResourceBarrier(1, &uav_barrier);
