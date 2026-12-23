@@ -58,6 +58,7 @@ std::vector<uint8_t> ReadBack(const Game& game, ID3D11Texture2D* texture, UINT p
 
 int main(int argc, char** argv) {
   using namespace bridge_api;
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a failed check ends the process
   auto& bridge = bridge_api::bridge;
   const bool soft = HasWord(argc, argv, "case=soft");
   const bool by_nrd = HasWord(argc, argv, "route=nrd");
@@ -223,6 +224,8 @@ int main(int argc, char** argv) {
     return answered;
   };
   Check(Reached(trace), "a frame traced");
+  // From the first frame on: NRD turns its blur by each denoiser's own frame count, so the two compared start together.
+  Check(late(frame, width), "the first late request answered");
   for (unsigned settled = 0; settled < (soft ? 32u : 4u); ++settled) {
     Check(trace(), "a frame traced");
     Check(late(frame, width), "the late request answered");
@@ -239,16 +242,23 @@ int main(int argc, char** argv) {
     size_t penumbra = 0;
     size_t close = 0;
     size_t of_late = 0;
+    int64_t sum = 0;
+    std::array<size_t, 6> apart = {};  // more than 0, 4, 8, 16, 32, 64 of 255
     const int bar = (by_nrd ? 4 : 1);
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
       if (expected[pixel] == 2 || ground[pixel] < 5 || ground[pixel] > 250) continue;
       ++penumbra;
-      close += static_cast<size_t>(std::abs(int{ground[pixel]} - int{visibility[pixel]}) <= bar);
+      const int difference = int{visibility[pixel]} - int{ground[pixel]};
+      close += static_cast<size_t>(std::abs(difference) <= bar);
+      sum += difference;
+      for (size_t step = 0; step < apart.size(); ++step) apart[step] += static_cast<size_t>(std::abs(difference) > (step == 0 ? 0 : 2 << step));
       of_late += static_cast<size_t>(visibility[pixel] >= 5 && visibility[pixel] <= 250);
     }
     std::printf("  soft: %zu penumbra pixels, %.3f %% within %d/255 of the ground's own, %.1f %% penumbra in both\n", penumbra,
                 100.0 * static_cast<double>(close) / static_cast<double>(std::max<size_t>(penumbra, 1)), bar,
                 100.0 * static_cast<double>(of_late) / static_cast<double>(std::max<size_t>(penumbra, 1)));
+    std::printf("  soft: %.3f / 255 brighter on the mean; over 0, 4, 8, 16, 32, 64: %zu %zu %zu %zu %zu %zu\n",
+                static_cast<double>(sum) / static_cast<double>(std::max<size_t>(penumbra, 1)), apart[0], apart[1], apart[2], apart[3], apart[4], apart[5]);
     if (reconstructed) {
       // One ray a pixel and no filter: every pixel 0 or 1, both from the same random point of the sun. Told over the whole surface.
       size_t same = 0;

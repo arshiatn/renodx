@@ -1596,18 +1596,38 @@ Result RopeShadow(const Rope& rope) {
   const auto fog = SameRope(LateRope(rope, 2, AllShadow), DrawnRope(rope.today.Get(), 2, true, nullptr, nullptr), 1);
   return {surface.pass && fog.pass, std::format("no sun: {}; fog: {}", surface.text, fog.text)};
 }
-// R3 (L7): without an answer, and with one that traced nothing: the game's own picture, bit for bit.
+// R3 (L7): without an answer, and with one that traced nothing: the game's own picture, bit for bit, and the mix leaves what it
+// found. In a shader's first draws the driver may change its build of it (the game's own draw, twice: at most 2 codes apart in 3461
+// pixels, then the same 32 times), so the game's own pictures are gathered first and after: `got` must be one of them.
 Result RopeNoAnswer(const Rope& rope, decltype(HostState::answer) answer) {
   MakeScene(FULL);
-  const auto today = DrawnRope(rope.today.Get(), 1, true, nullptr, nullptr);
+  std::vector<std::pair<RopePicture, int>> pictures;
+  const auto gather = [&] {
+    for (int draw = 0; draw < 16; ++draw) {
+      auto own = DrawnRope(rope.today.Get(), 1, true, nullptr, nullptr);
+      const auto known = std::ranges::find_if(pictures, [&own](const auto& picture) { return picture.first == own; });
+      if (known != pictures.end()) {
+        ++known->second;
+      } else {
+        pictures.emplace_back(std::move(own), 1);
+      }
+    }
+  };
+  gather();
   host_state.answer = answer;
   const auto got = LateRope(rope, 1, AllShadow);
   host_state.answer = HostState::GIVEN;
-  auto result = SameRope(got, today, 0);
-  result.pass = result.pass && host_state.requests == 1;
-  const auto again = DrawnRope(rope.today.Get(), 1, true, nullptr, nullptr);
   const auto lit = Read<Half4>(late_light::internal::objects.layers[twattila::dlaa_bridge::RT_LATE_SOLID].light_copy.texture.Get());
-  result.text += std::format("; the game's draw against itself: {}; the mix against what it found: {}; got against the second: {}", SameRope(again, today, 0).text, SameRope(got, lit, 0).text, SameRope(got, again, 0).text);
+  gather();
+  Result result = {false, "the game's own pictures:"};
+  for (const auto& [picture, times] : pictures) {
+    const auto same = SameRope(got, picture, 0);
+    result.pass = result.pass || same.pass;
+    result.text += std::format(" one {} times, {} from it;", times, same.text);
+  }
+  const auto mixed = SameRope(got, lit, 0);
+  result.pass = result.pass && mixed.pass && pictures.size() <= 2 && host_state.requests == 1;
+  result.text += std::format(" the mix against what it found: {}", mixed.text);
   return result;
 }
 // R4: a twin's surface for Ray Reconstruction's guides (surface_export.hpp) is the Shader Model 5 build's, each value within 0.004.
@@ -1684,6 +1704,7 @@ void Ropes() {
   }
   Report("R3", "ropes, no answer in this frame", RopeNoAnswer(ropes[0], HostState::NONE), false);
   Report("R3", "ropes, an answer without a traced pixel", RopeNoAnswer(ropes[0], HostState::ALPHA_0), false);
+  Report("R3", "ropes: an answer all in shadow taken for none", RopeNoAnswer(ropes[0], HostState::GIVEN), true);
 }
 void RopeFaults() {
   late_light::Release();
