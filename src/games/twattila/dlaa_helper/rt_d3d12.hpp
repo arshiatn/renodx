@@ -2832,6 +2832,7 @@ class RtScene12 {
     neeat_.Release();
     neeat_refused_pixels_ = UINT64_MAX;
     neeat_frame_ = UINT32_MAX;
+    neeat_wanted_frame_ = UINT32_MAX;
 #endif
     if (descriptors_) WriteNullPathDescriptors();
     fence_.Reset();
@@ -14938,10 +14939,13 @@ class RtScene12 {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_LAST_SUN_VIEW, Descriptor(DI_LAST_SUN));
       di_frame_ = UINT32_MAX;
     }
-    if (neeat_frame_ != UINT32_MAX && neeat_frame_ + HISTORY_FRAMES < frame && WaitFor(own_value_)) {
+    // By the last trace that wanted it, not the last that ran it: made without a pass after it (no memory for the torches' list or
+    // the tiles' members), it goes too.
+    if (neeat_wanted_frame_ != UINT32_MAX && neeat_wanted_frame_ + HISTORY_FRAMES < frame && WaitFor(own_value_)) {
       neeat_.Release();
       neeat_.WriteViews(device_.Get(), Descriptor(NEEAT_PASS_VIEWS), Descriptor(NEEAT_READ));
       neeat_frame_ = UINT32_MAX;
+      neeat_wanted_frame_ = UINT32_MAX;
       slow_report_ += std::format("{}[TW ray tracing] NEE-AT's memory given back.", (slow_report_.empty() ? "" : "\n"));
     }
 #endif
@@ -18367,6 +18371,7 @@ class RtScene12 {
                                     "samples take the gradient noise until the ray tracing restarts.",
                                     slow_report_.empty() ? "" : "\n", static_cast<uint32_t>(made), static_cast<uint32_t>(map_result));
         sun_blue_noise_unmade_ = true;
+    if (neeat) neeat_wanted_frame_ = frame;
       } else {
 #if !defined(CONTROL_SIGMA_S2B)
         const auto texel = [](std::span<const uint32_t> mask, size_t index) { return static_cast<uint8_t>(mask[index / 4] >> ((index % 4) * 8)); };
@@ -23502,12 +23507,14 @@ class RtScene12 {
 #if defined(RENODX_NEEAT)
   // NEE-AT in their place (rt_neeat_first; RecordNeeat): its builds (3 torches looked at and 2 rays, 5 and 1, 3 and 1), its inputs'
   // pass (null: not one of its builds could be made), NVIDIA's passes and buffers, the memory they take, the last trace that
-  // ran them, the fewest pixels there was none for (until Close), what the log last said.
+  // ran them and the last that had their buffers for it (ExpireHistory), the fewest pixels there was none for (until Close), what
+  // the log last said.
   std::array<ComPtr<ID3D12PipelineState>, 3> neeat_first_pipelines_;
   ComPtr<ID3D12PipelineState> neeat_inputs_pipeline_;
   Neeat12 neeat_;
   uint64_t neeat_bytes_ = 0;
   uint32_t neeat_frame_ = UINT32_MAX;
+  uint32_t neeat_wanted_frame_ = UINT32_MAX;
   uint64_t neeat_refused_pixels_ = UINT64_MAX;
   std::array<uint32_t, 4> neeat_said_ = {};
 #endif
