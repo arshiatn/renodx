@@ -11040,7 +11040,7 @@ class RtScene12 {
   enum class ReferencePhase : uint32_t { OFF, SETTLE, WINDOW, SLICES, DUMPING, DONE };
   enum class ReferenceKind : uint32_t { TRACE, BOUNCE, REFLECTIONS };
   // rt_reference.hlsli's words.
-  static constexpr uint32_t REF_STATE_WORDS = 256;
+  static constexpr uint32_t REF_STATE_WORDS = 260;
   static constexpr uint32_t REF_STATE_GROUP_SLICES = 144;
   static constexpr uint32_t REF_STATE_GRASS_HITS = 209;
   static constexpr uint32_t REF_STATE_FIRST_HITS = 251;
@@ -11353,7 +11353,7 @@ class RtScene12 {
       }
       // The grass census: a kind's rays, those that met grass, those that met a still copy (camera, paths and reflections: what they
       // met first; the sun, the lights, the sky contact: the rays nothing but grass stops); the first hits (every slice counts each
-      // pixel's) and those off their pixel.
+      // pixel's), those off their pixel and those off by more than their place's own error.
       std::string grass_hits;
       if (REF_AUX_CENSUS == "grass_hits") {
         const auto counted = [&state](uint32_t word) { return state[word] | (uint64_t{state[word + 1]} << 32); };
@@ -11361,8 +11361,9 @@ class RtScene12 {
           const uint32_t word = REF_STATE_GRASS_HITS + (kind * 6);
           grass_hits += std::format("{}\"{}\": [{}, {}, {}]", kind == 0 ? "" : ", ", REF_RAY_KINDS[kind], counted(word), counted(word + 2), counted(word + 4));
         }
-        grass_hits = std::format("  \"grass_hits\": {{{}}},\n  \"first_hits\": {},\n  \"first_hits_off_pixel\": {},\n", grass_hits,
-                                 counted(REF_STATE_FIRST_HITS) / std::max<uint64_t>(slices, 1), counted(REF_STATE_FIRST_HITS + 2) / std::max<uint64_t>(slices, 1));
+        grass_hits = std::format("  \"grass_hits\": {{{}}},\n  \"first_hits\": {},\n  \"first_hits_off_pixel\": {},\n  \"first_hits_off_place\": {},\n", grass_hits,
+                                 counted(REF_STATE_FIRST_HITS) / std::max<uint64_t>(slices, 1), counted(REF_STATE_FIRST_HITS + 2) / std::max<uint64_t>(slices, 1),
+                                 counted(REF_STATE_FIRST_HITS + 4) / std::max<uint64_t>(slices, 1));
       }
       std::string dropped = "  \"drop\": \"\",\n";
 #if defined(RENODX_RECORDER)

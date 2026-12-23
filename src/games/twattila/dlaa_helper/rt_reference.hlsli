@@ -91,10 +91,11 @@ static const uint REF_STATE_DROPPED = 143u;        // slices dropped for it
 static const uint REF_STATE_GROUP_SLICES = 144u;   // 64 words: the slices each group holds
 static const uint REF_STATE_GROUPS_DONE = 208u;    // the groups finished (a group whose every slice was dropped is none)
 // REF_GRASS_HITS (below): seven kinds of ray (REF_RAY_*), three counts each (the rays, those that met grass, those that met a still
-// copy), then the first hits and those off their pixel, a texel a slice; every count two words (low, high).
+// copy), then the first hits, those off their pixel and those off by more than the place's own error (ref_off_place), a texel a
+// slice; every count two words (low, high).
 static const uint REF_STATE_GRASS_HITS = 209u;
 static const uint REF_STATE_FIRST_HITS = 251u;
-static const uint REF_STATE_WORDS = 256u;
+static const uint REF_STATE_WORDS = 260u;
 // REF_STATE's operations (its word).
 static const uint REF_OP_CLEAR = 0u;         // words ref_a .. ref_a + ref_b - 1 to 0
 static const uint REF_OP_DIGEST_BEGIN = 1u;  // this frame's digest lanes to 0
@@ -557,6 +558,7 @@ static const uint REF_RAY_SKY_CONTACT = 6u;
 static const uint REF_RAY_KINDS = 7u;
 static uint3 ref_grass_hits[REF_RAY_KINDS] = {uint3(0u, 0u, 0u), uint3(0u, 0u, 0u), uint3(0u, 0u, 0u), uint3(0u, 0u, 0u),
                                               uint3(0u, 0u, 0u), uint3(0u, 0u, 0u), uint3(0u, 0u, 0u)};
+static uint ref_off_place = 0u;  // RefPrimary's hit lies off by more than 2 cm and the recorded place's own error: counted beside REF_OFF_PIXEL, no judge asks it
 
 // RefNearest's last hit (`met` at `hit_distance`): on grass where the same ray among the grass alone, to 1 mm past it, ends on the
 // same instance; on a still copy where it does among those. [OURS, for the brief's same record: a mesh's instances share their
@@ -648,7 +650,14 @@ uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
   }
   surface = camera + direction * (distance_to - before + hit_distance);
   normal = hit_normal;
-#if !defined(REF_GRASS_HITS)
+#if defined(REF_GRASS_HITS)
+  // How far off the recorded place itself can be along the ray (rt_start_place.hlsli StartPlaceFrom's depth_error: the depth's steps and
+  // what float32 loses): over 2 cm from about 75 m (the low cameras) or 110 m on. Drawn ground's start is on the traced ground already.
+  const float place_error = (start_place.w < 0.f)
+                                ? 0.f
+                                : DepthPlaceError(position.w) + (2.f * length(camera) + position.w) * (1.f / 8388608.f) * position.w / NearPlane();
+  ref_off_place = (abs(hit_distance - before) > max(0.02f, place_error)) ? 1u : 0u;
+#else
   if (RefMask() == REF_MASK_UNSET) return 1u;
 #endif
   return (abs(hit_distance - before) > REF_OFF_PIXEL * distance_to) ? 2u : 1u;

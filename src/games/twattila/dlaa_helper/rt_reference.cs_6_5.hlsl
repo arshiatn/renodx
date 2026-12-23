@@ -469,6 +469,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   if (met != 0u) RefAddState(REF_STATE_FIRST_HITS, 1u);
   if (met == 2u) RefAddState(REF_STATE_FIRST_HITS + 2u, 1u);
+  if (ref_off_place != 0u) RefAddState(REF_STATE_FIRST_HITS + 4u, 1u);
 #endif
 #if defined(REF_PLAYER_START_CENSUS) && !defined(REF_GRASS_SET_CENSUS)
 #error "REF_PLAYER_START_CENSUS needs REF_GRASS_SET_CENSUS"
