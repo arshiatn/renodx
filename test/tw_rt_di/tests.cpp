@@ -2686,7 +2686,7 @@ int main(int argc, char** argv) {
       const float over = std::min({std::lerp(place[1], lamp[1], share) + 1.f, 3.f - std::lerp(place[1], lamp[1], share), 4.f - std::abs(std::lerp(place[2], lamp[2], share))});
       return (std::abs(over) < 0.05f || std::abs(place[0] - wall_x) < 0.05f) ? 2 : (over > 0.f ? 1 : 0);
     };
-    const auto far = [](const std::array<float, 4>& lamp, const Float4& at) {
+    const auto away = [](const std::array<float, 4>& lamp, const Float4& at) {
       return std::sqrt(((lamp[0] - at[0]) * (lamp[0] - at[0])) + ((lamp[1] - at[1]) * (lamp[1] - at[1])) + ((lamp[2] - at[2]) * (lamp[2] - at[2])));
     };
     constexpr const wchar_t* TORCH_BITS = L"rt_lights.cs_6_5.hlsl";
@@ -2760,7 +2760,7 @@ int main(int argc, char** argv) {
               float nearest = 1e9f;
               for (uint32_t pixel = 0; pixel < TILE * TILE; ++pixel) {
                 const Float4& at = flat[(size_t{top + (pixel / TILE)} * WIDTH) + left + (pixel % TILE)];
-                nearest = std::min(nearest, far(lights[torch], at));
+                nearest = std::min(nearest, away(lights[torch], at));
               }
               certain = certain && std::abs(nearest - lights[torch][3]) > 0.02f;
               if (nearest < lights[torch][3]) list[listed_all++] = torch;
@@ -2783,7 +2783,7 @@ int main(int argc, char** argv) {
             const Float4& at = flat[(size_t{y} * WIDTH) + x];
             if (std::abs(at[0] - FLOOR_END) < 0.05f) continue;
             for (uint32_t torch = 0; torch < TORCHES; ++torch) {
-              const float distance = far(lights[torch], at);
+              const float distance = away(lights[torch], at);
               const int walled = behind_wall(at, lights[torch], WALL);
               const int bit = bit_of(words, x, y, torch);
               if (bit < 0 || walled == 2 || distance > lights[torch][3] - 0.02f) continue;
