@@ -240,9 +240,38 @@ float3 StartPast(float3 origin, float4 position) {
 
 #include "./rt_start_place.hlsli"
 
-// A quarter of a pixel at `position` (metres): NRD-Sample's PT_SHADOW_RAY_OFFSET and PT_BOUNCE_RAY_OFFSET (Shared.hlsli:117-118).
+// This frame's QuarterPixel (rt_scene.hlsli).
 float QuarterPixel(float3 position) {
-  return 0.25f * abs(dot(float4(position, 1.f), view_projection[3])) * 2.f / (float(height) * length(view_projection[1].xyz));
+  return QuarterPixel(position, view_projection[1], view_projection[3]);
+}
+
+// Whether the surface the last trace showed at `place` (w its distance), its rays' start `start`, is gone from there in this
+// trace's picture: a body that moved, what RTX Remix has from its objects (hasStaticObjectMotion, rtxdi_temporal_reuse.comp.slang:93).
+// From its last place its own body blocks its rays now, so they start at this trace's [NV: RTX Remix
+// RtxdiApplicationBridge.slangh:1026-1050]. [OURS OP-010: the test for it; no object is known here (R-2381).] It is still there where one
+// of the four pixels around the place has it on its plane, within half of what the start stands off it: the start's part along the
+// normal, not its length, for a start toward a low sun runs along the surface and a step under half that length already covers it.
+// No nearer than either place is known (DepthPlaceError, along the camera's way). A place off this picture says nothing: still, as
+// Remix's objects without a motion. Asked of the history's own surface: of a pixel's last place instead, every place just uncovered
+// counts as moved (0.8 % of the torches' light lost there under a moving camera).
+bool SurfaceGone(float4 place, float3 start) {
+  const float4 clip = ClipOf(place.xyz, view_projection);
+  if (!(clip.w > 0.f)) return false;
+  const float2 seen = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f + jitter_words.xy + jitter.zw / clip.w;
+  const int2 last = int2(width, height) - 1;
+  if (any(seen < 0.f) || any(seen > (float2)last)) return false;
+  const float3 error = normalize(sun[uint2(1, 0)].xyz - place.xyz) * DepthPlaceError(place.w);
+  const int2 nearest = int2(seen + 0.5f);
+  const int2 beside = select(seen > (float2)nearest, 1, -1);
+  for (int corner = 0; corner < 4; ++corner) {
+    const int2 at = clamp(nearest + int2(corner & 1, corner >> 1) * beside, 0, last);
+    const float4 now = positions[at];
+    if (!(now.w > 0.f)) continue;
+    const float3 normal = SurfaceNormal(at, now);  // the depth's, no normal map in it
+    const float stands_off = min(abs(dot(start - place.xyz, normal)), SurfaceOffset(place.w));
+    if (abs(dot(now.xyz - place.xyz, normal)) <= max(0.5f * stands_off, abs(dot(error, normal)))) return false;
+  }
+  return true;
 }
 
 // Where a ray leaves the surface a pixel shows: from the pixel's own place along `offset_direction` (the sun's direction for the
@@ -290,6 +319,10 @@ static const float SUN_START_NORMAL_REACH = 60.f;
 // - vk_lod_clusters' for a rasterised first hit, no depth at all: the raster names the triangle (a visibility buffer), the start is
 //   the camera's ray x that triangle, TMin 1 mm x (1 + distance) (5da505b render_hybridpath_hit.glsl:32-112,
 //   render_pathtrace_raygen.glsl:313-314). The game's raster names none; TEST_SUN_START_TRACED asks a ray for it.
+// Those numbers are from recordings whose places were made with the camera's inverse in float32: the whole picture 0.05 to 0.3 m
+// too deep on night1 past 600 m, 0.14 pixel sideways on day1_low. With exact places and the ground as drawn: RTXPT's 0.0433,
+// 136 000 wrongly dark, RTXDI's (1 cm) 0.0430, 820 000: what is left is the 24-bit depth itself, which the draw's own depth ends
+// (R-2381 step V).
 // [OURS: both of NRD-Sample's quarters at once, and the 60 m: at every distance the normal's step passed leaves again
 // (stress_1220 0.207, without it 0.141, today 0.229).] Without the normal's step 11 % of day1_low's solids at 20 to 60 m shaded
 // themselves, with it 0.7 % (today 0.2 %). The switch shows no line: the class means move by at most 0.009 there.

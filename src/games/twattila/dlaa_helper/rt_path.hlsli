@@ -2524,23 +2524,7 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
   if (position.w <= 0.f) return position;
   normal = PixelNormalOf(pixel, position, guide, neighbours);
   const float4 start_place = StartPlace(position);
-#if defined(LAB_PRIMARY_NVIDIA_START)
-  // R-1946 lab arm (tests only: build.ps1 RENODX_TW_CONTROL_DEFINES): NVIDIA's start (LeavingOrigin) at the depth-buffer
-  // point along the texel's normal, in place of RayOrigin's SurfaceOffset (R-933) and its turn toward the camera at
-  // non-planar pixels. src: RTXPT starts the primary's ray with the same function at the G-buffer point
-  // (Misc/GBufferHelpers.hlsli:191-194); ours comes from the depth buffer, whose error is the depth's, not ulps of |p|.
-  // R-1974: a depth-buffer point has no triangle, so its error scale is max |p| (RTXPT's overload for world-space points,
-  // PathTracerHelpers.hlsli:34-38).
-  origin = StartPast(LeavingOrigin(start_place.xyz, normal, length(eye.xyz) + max(abs(position.x), max(abs(position.y), abs(position.z)))), start_place);
-#elif defined(LAB_PRIMARY_P1_START)
-  // R-1946 P1 lab arm (tests only, b_u3d_1215.md 13.13 P1): the three-argument ComputeRayOrigin (RTXPT
-  // PathTracerHelpers.hlsli:27-32, at the G-buffer point Misc/GBufferHelpers.hlsli:191-194) with the depth
-  // reconstruction's error scale t^2 / 2 + 4 (|camera| + t): 4 ulps of it = R-933's SURFACE_OFFSET_DERIVED offset
-  // (SurfaceOffset's comment: 4 D24 steps at Attila's 1 m near plane + 16 ulps of the farthest the point lies).
-  origin = StartPast(start_place.xyz + normal * (max(1.f / 1024.f, position.w * position.w * 0.5f + 4.f * (length(eye.xyz) + length(Camera()) + position.w)) * (4.f / 8388608.f)), start_place);
-#else
-  origin = StartPast(RayOrigin(start_place, normal, PlanarOf(position, normal, neighbours)), start_place);
-#endif
+  origin = StartPast(BounceOrigin(start_place, normal, PlanarOf(position, normal, neighbours), view_projection[1], view_projection[3]), start_place);
   return position;
 }
 
@@ -4263,7 +4247,7 @@ void ReflectReservoirTexel(uint2 id) {
   const float3 view = normalize(Camera() - position.xyz);
   const float3 normal = ViewFacingNormal(PixelNormal(pixel, position), view);
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
-  const float3 origin = RayOrigin(StartPlace(position), normal, Planar(int2(pixel), position, normal));
+  const float3 origin = BounceOrigin(StartPlace(position), normal, Planar(int2(pixel), position, normal), view_projection[1], view_projection[3]);
   const float3x3 basis = Basis(normal);
   const float3 direction = GgxDirection(basis, view, float3(dot(view, basis[0]), dot(view, basis[1]), n_dot_v), alpha,
                                         float2(Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION)), Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION + 1u))),
@@ -4360,7 +4344,7 @@ void ReflectPixel(uint2 id) {
   }
   fold = fold && all(beside);
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
-  const float3 origin = RayOrigin(StartPlace(position), normal, PlanarOf(position, normal, neighbours));
+  const float3 origin = BounceOrigin(StartPlace(position), normal, PlanarOf(position, normal, neighbours), view_projection[1], view_projection[3]);
   const float roughness = GuideRoughness(saturate(raw_roughness));
   const float alpha = ReflectAlpha(roughness);
   const bool mirror = roughness < MIRROR_ROUGHNESS;

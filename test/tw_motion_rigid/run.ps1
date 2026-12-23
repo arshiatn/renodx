@@ -8,10 +8,14 @@
 # -Step build: the exes alone (through the build queue), run: what is built. -Cost (ruling V34): only V27's cost arm, the part
 # "cost" in this exe (the in-draw motion in R32G32_FLOAT) and in half_motion's (R16G16_FLOAT): untimed numbers, not a gate;
 # for numbers to keep, run it in a quiet window (no agents).
-param([switch]$NoLock, [switch]$Cost, [string]$Parts = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
+# -SeaTake <a recording's folder with frame_29904 and frame_29905> -SeaMotion <file>: only the part "sea_p7" (sea.hpp), which writes the file for
+# test\tw_game_draws\run.ps1 -Motion. -OutDir: where the exes are.
+# -Faults: only these of $Controls (names, 'none': the test alone). A ticket is given back after 3 minutes and asked for again between two exes.
+param([switch]$NoLock, [switch]$Cost, [string]$SeaTake = '', [string]$SeaMotion = '', [string]$OutDir = '', [string]$Parts = 'all', [string]$Faults = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_rigid'
+if ($OutDir) { $testBuild = $OutDir }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $Rope = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\rope_net_shader'
 $twattila = Join-Path $repairRoot 'src\games\twattila'
@@ -46,7 +50,7 @@ $Controls = @(
   @{ Name = 'geometry_left'; Part = 'soldier'; From = "  } else {`n    RestoreSoldierBindings(native);`n  }"; To = '  }' },
   @{ Name = 'geometry_not_restored'; Part = 'soldier'; From = "  RestoreSoldierBindings(native);`n  ComPtr<ID3D11PixelShader> pixel_shader;"; To = '  ComPtr<ID3D11PixelShader> pixel_shader;' },
   @{ Name = 'numbers_wrong_block'; Part = 'numbers'; From = 'soldiers.draws.back().first_record * soldier_motion::RECORD_BYTES'; To = '0 * soldier_motion::RECORD_BYTES' },
-  @{ Name = 'numbers_half'; Part = 'numbers'; From = 'soldiers.shaders ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format'; To = 'false ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format' },
+  @{ Name = 'numbers_half'; Part = 'numbers'; From = '(soldiers.shaders || objects.sea.pixels) ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format'; To = 'false ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format' },
   @{ Name = 'numbers_page_kept'; Part = 'numbers'; From = 'soldier_motion::NotePageWritten(texture, &objects.soldiers.pages);'; To = '' },
   @{ Name = 'numbers_of_the_vertex'; Part = 'numbers'; From = '(by_triangle ? version.with_record : version.with_vertex_number).Get();'; To = 'version.with_vertex_number.Get();' },
   @{ Name = 'numbers_own_one_unsaid'; Part = 'numbers'; From = 'const bool by_triangle = own_number || state.soldier.geometry_shader;'; To = 'const bool by_triangle = state.soldier.geometry_shader != nullptr;' },
@@ -62,12 +66,13 @@ $Controls = @(
   @{ Name = 'numbers_one_material'; Part = 'numbers'; From = '.material = fold(material)};'; To = '.material = 0};' },
   @{ Name = 'numbers_front_unread'; Part = 'numbers'; From = 'rasterizer_desc.FrontCounterClockwise == FALSE || '; To = 'true || ' },
   @{ Name = 'passes_no_swap'; Part = 'numbers'; From = '    drawn.swap(resolved);'; To = '' },
+  @{ Name = 'passes_sea_no_swap'; Part = 'numbers'; From = "    soldier_motion::RestoreComputeState(native, game);`n    swap_pairs();`n  }`n  return"; To = "    soldier_motion::RestoreComputeState(native, game);`n  }`n  return" },
   @{ Name = 'passes_no_keys'; Part = 'numbers'; From = 'soldiers.keys.assign(keys.begin(), keys.end());'; To = '' },
   @{ Name = 'passes_keys_kept'; Part = 'numbers'; From = "  soldiers.keys.clear();`n  soldiers.moves.clear();`n"; To = '' },
   @{ Name = 'passes_mesh_written'; Part = 'numbers'; From = '  Target(native.Get(), frame);'; To = '' },
   @{ Name = 'passes_waiting_left'; Part = 'numbers'; From = '  internal::LookUpSoldiers(native.Get());'; To = '' },
   @{ Name = 'passes_slots_left'; Part = 'numbers'; From = "soldier_motion::RestoreComputeState(native, game);`n    if (FAILED"; To = 'if (FAILED' },
-  @{ Name = 'passes_resolve_only'; Part = 'numbers'; From = '  if (soldiers.frame == frame && soldiers.resolved_draws < soldiers.draws.size()) {'; To = '  if (soldiers.frame == frame && soldiers.resolved_draws == 0) {' },
+  @{ Name = 'passes_resolve_only'; Part = 'numbers'; From = '  if (soldiers.passes && soldiers.frame == frame && soldiers.resolved_draws < soldiers.draws.size()) {'; To = '  if (soldiers.passes && soldiers.frame == frame && soldiers.resolved_draws == 0) {' },
   @{ Name = 'passes_any_form'; Part = 'numbers'; From = 'if (refused && refused_by_geometry) {'; To = 'if (refused) {' },
   @{ Name = 'passes_all_by_geometry'; Part = 'numbers'; From = 'std::ranges::any_of(soldiers.draws, &soldier_motion::Draw::by_geometry)'; To = 'std::ranges::all_of(soldiers.draws, &soldier_motion::Draw::by_geometry)' },
   @{ Name = 'passes_meshes_held'; Part = 'numbers'; From = 'soldiers.passes->mesh_views.views.clear();'; To = '' },
@@ -83,6 +88,11 @@ $Controls = @(
   @{ Name = 'surface_in_the_games'; Part = 'surface'; From = 'std::ranges::fill(surface_slots, nullptr);'; To = '' },
   @{ Name = 'surface_blended'; Part = 'surface'; From = 'return !target.BlendEnable && target.RenderTargetWriteMask'; To = 'return target.RenderTargetWriteMask' }
 )
+if ($Faults -notin 'all', 'none') {
+  $unknown = @($Faults.Split(',') | Where-Object { $_ -notin $Controls.Name })
+  if ($unknown) { throw "no planted fault: $($unknown -join ', ')" }
+}
+$Controls = @($Controls | Where-Object { ($Parts -eq 'all' -or $Parts.Split(',') -contains $_.Part) -and ($Faults -eq 'all' -or $Faults.Split(',') -contains $_.Name) })
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
@@ -93,7 +103,6 @@ if ($Step -ne 'run') {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @includes "$PSScriptRoot\tests.cpp" /Fe:motion_rigid.exe @libraries
   if ($LASTEXITCODE -ne 0) { throw 'motion rigid test compile failed' }
   foreach ($control in $Controls) {
-    if ($Parts -ne 'all' -and $Parts.Split(',') -notcontains $control.Part) { continue }
     $file = $(if ($control.File) { $control.File } else { 'object_motion.hpp' })
     $header = [IO.File]::ReadAllText((Join-Path $twattila $file)).Replace("`r`n", "`n")
     if (([regex]::Matches($header, [regex]::Escape($control.From))).Count -ne 1) { throw "$file has no single '$($control.From)'" }
@@ -109,10 +118,12 @@ if ($Step -eq 'build') { return }
 $free = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue
 if ($free -lt 3072) { throw "only $free MB free RAM (3072 needed)" }
 $record = $null
+$ticket = @{ Script = $PSCommandPath; Note = 'tw_motion_rigid (GPU)'; Kind = $(if ($Cost) { 'exclusive' } else { 'shared' }); SettleS = 0; NeedVramGb = 3; NeedRamGb = 3 }
 if (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_motion_rigid (GPU)' -Kind $(if ($Cost) { 'exclusive' } else { 'shared' }) -SettleS 0 -NeedVramGb 3 -NeedRamGb 3
+  $record = Enter-GpuLock @ticket
 }
+$held = [Diagnostics.Stopwatch]::StartNew()
 try {
   $dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso'
   if ($Cost) {
@@ -120,11 +131,19 @@ try {
     $exits = @($LASTEXITCODE)
     & (Join-Path $testBuild 'motion_rigid_half_motion.exe') $twattila $dump cost $Rope half_motion
     $exits += $LASTEXITCODE
+  } elseif ($SeaTake) {
+    & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump sea_p7 $SeaTake $SeaMotion
+    $exits = @($LASTEXITCODE)
   } else {
     & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump $Parts $Rope
     $exits = @($LASTEXITCODE)
     foreach ($control in $Controls) {
-      if ($Parts -ne 'all' -and $Parts.Split(',') -notcontains $control.Part) { continue }
+      if ($record -and $held.Elapsed.TotalMinutes -ge 3) {
+        Exit-GpuLock -Record $record
+        $record = $null
+        $record = Enter-GpuLock @ticket
+        $held.Restart()
+      }
       & (Join-Path $testBuild "motion_rigid_$($control.Name).exe") $twattila $dump $control.Part $Rope $control.Name
       $exits += $LASTEXITCODE
     }

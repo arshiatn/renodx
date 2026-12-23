@@ -2531,15 +2531,15 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_start_place.hlsli", "ray.TMax = 2.f * dot(position.xyz - corners[0], normal) / max(dot(to_camera, normal), 1.e-4f);", 1},
                                            {"dlaa_helper\\rt_trace.cs_6_5.hlsl", "StartPast(RayOrigin(start_place, depth_normal,", 1},
                                            {"dlaa_helper\\rt_ao_half.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
-                                           {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "RayOrigin(StartPlace(position), normal,", 1},
+                                           {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "BounceOrigin(StartPlace(position), normal,", 1},
                                            {"dlaa_helper\\rt_lights_pixel.hlsli", "StartPast(RayOrigin(start_place, normal, planar), start_place);", 1},
                                            {"dlaa_helper\\rt_di_initial.hlsl", "if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));", 1},
                                            {"dlaa_helper\\rt_di_initial.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_lights_pixel.hlsli", "if (OnTracedGround(start_place)) di_start += normal * (length(light_origin - position.xyz) * (1.f / 1024.f));", 1},
                                            {"dlaa_helper\\rt_neeat_first.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_sun_pixel.hlsli", "PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)", 1},
-                                           {"dlaa_helper\\rt_path.hlsli", "RayOrigin(StartPlace(position), normal,", 2},
-                                           {"dlaa_helper\\rt_path.hlsli", "RayOrigin(start_place, normal, PlanarOf(position, normal, neighbours)), start_place);", 1},
+                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(StartPlace(position), normal,", 2},
+                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(start_place, normal, PlanarOf(position, normal, neighbours), view_projection[1], view_projection[3]), start_place);", 1},
                                            {"dlaa_helper\\rt_cache_fill.cs_6_5.hlsl", "StartPlace(position);", 1},
                                            {"dlaa_helper\\rt_rtxdi_pt_bridge.hlsli", "surface.position = start_place.xyz;", 1}}};
     size_t held = 0;

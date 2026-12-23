@@ -172,10 +172,18 @@ static renodx::utils::vtable::Slot<PresentFunction> present_slot;
 static bool present_hook_tried = false;
 static std::atomic<IDXGISwapChain*> game_chain = nullptr;
 static std::atomic<uint32_t> sync_interval = 0;
+// This frame's present: the helper has shown the frame in its window over the game's, with the game's V-Sync. The game's own
+// present, covered then, goes without it: one V-Sync, on the picture shown [NV: RTX Remix rtx_options.h:1142 "Native game's
+// V-Sync settings are ignored", d3d9_swapchain.cpp:491-507], and no second wait behind the helper's latency sleep.
+static std::atomic<bool> helper_syncs = false;
 
 inline HRESULT STDMETHODCALLTYPE PresentNotingInterval(IDXGISwapChain* chain, UINT interval, UINT flags) {
   if (chain == game_chain.load(std::memory_order_relaxed) && (flags & DXGI_PRESENT_TEST) == 0) {
+    // The game's own first: the helper's next present takes it.
     sync_interval.store(interval, std::memory_order_relaxed);
+    if (helper_syncs.load(std::memory_order_relaxed)) {
+      interval = 0;
+    }
   }
   return original_present(chain, interval, flags);
 }
@@ -235,6 +243,8 @@ inline ID3D11PixelShader* ScrgbPass() {
 
 // After ReShade's overlay: the HUD-less image into the swap chain's format, the frame copied, the helper presents.
 inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
+  // Every way out below but the last leaves the game its own V-Sync (off, no helper, not presented).
+  helper_syncs.store(false, std::memory_order_relaxed);
   // Every bridge add-on registers this: an opening's deadline and owed empty set also come where no request runs.
   if (dlaa_bridge::Opening()) {
     dlaa_bridge::PollOpening();
@@ -375,6 +385,12 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   const bool presented = dlaa_bridge::PresentFrame(native, request);
   const std::unique_lock lock(state.mutex);
   state.presenting = (request.multiplier != 0 && presented);
+  // In exclusive full screen the game's own picture can be the one shown: it keeps its V-Sync [AMD: FidelityFX 2.4.0
+  // FrameInterpolationSwapchainDX12.cpp:692 asks at every present; Intel: XeSS-FG guide :650-654, off there].
+  BOOL exclusive = FALSE;
+  reinterpret_cast<IDXGISwapChain*>(runtime->get_native())->GetFullscreenState(&exclusive, nullptr);
+  helper_syncs.store(state.presenting && ((dlaa_bridge::FrameGenerationPresented() >> 16) & 1u) != 0u && exclusive == FALSE,
+                     std::memory_order_relaxed);
   if (state.presenting && request.inputs) {
     state.presented_sdr = request.sdr_output;
   }
