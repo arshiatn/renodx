@@ -1866,6 +1866,7 @@
 - [x] 12-23 18:3x: R-2381: both blind reviews: yes, only tests and texts change; patches go in first, then step N (face normals); R-2915: count corrected: 10,067 far ground, 7,080 nearer (mostly swaying branches and buildings, cause unknown); R-2653: brief whole (34 wiring rows): the soldier's card keeps the sides the game draws, as RTX Remix does; coder after the cut-outs and step N; R-2906: screen test: with the cure NVIDIA's whole picture is 0.00079 off (0.00401 as built, 0.00116 without the input); the helper crashed at the end of the test, looked into Owner: coord.
 - [x] 12-23 18:4x: R-2520: step 1 done and proven (fd974a1e5): in 11 live runs nothing was given back too early or too late; two blind readers, then step 2 (given back when the card runs short) Owner: coord.
 - [x] 12-23 18:4x: R-2654: coded (308614c44): on 686 recorded cards the worst motion error is 0.0006 px, the game's own output unchanged; one line of a game start is the last gate (12-24 list), then a reader; R-2906: cure in, newest join in (e3abeadb0); last test chain runs, then merge Owner: coord.
+- [x] 12-23 18:4x: R-2909: ready to merge (c614d543c): grass and soldiers keep their room, all tests pass; soft rays' cure waits for the smoke rays Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
