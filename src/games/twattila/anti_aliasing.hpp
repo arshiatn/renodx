@@ -3588,7 +3588,10 @@ inline ComPtr<ID3D11RenderTargetView> LayerCover(ID3D11DeviceContext* native, ID
 
 // Its particle draw again at the edges: the game's blend with the cover; null: no masks, or a shader that writes no cover.
 inline ComPtr<ID3D11BlendState> LayerCoverBlend(ID3D11DeviceContext* native, ID3D11BlendState* game, uint32_t pixel_shader) {
-  if (!internal::masks_wanted.load(std::memory_order_relaxed) || !std::ranges::contains(masked_particle_shaders, pixel_shader)) return nullptr;
+  if (!internal::masks_wanted.load(std::memory_order_relaxed)
+      || std::ranges::find(masked_particle_shaders, pixel_shader) == masked_particle_shaders.end()) {
+    return nullptr;
+  }
   const std::unique_lock lock(internal::runtime.mutex);
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
