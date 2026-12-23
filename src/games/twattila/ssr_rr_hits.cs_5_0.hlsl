@@ -78,9 +78,9 @@ void main(uint2 pixel : SV_DispatchThreadID)
   static const bool drawn = true;  // the draw's own mark says it
 #endif
   [branch]
-  if (drawn && g_buffers_scale == 1.f)
+  if (g_buffers_scale == 1.f)
   {
-    hit = t_hit.Load(int3(pixel, 0));
+    if (drawn) hit = t_hit.Load(int3(pixel, 0));
   }
   else if ((t_stencil.Load(int3(pixel, 0)).y & 15u) == 1u)  // the surfaces the pass draws
   {
