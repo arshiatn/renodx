@@ -254,7 +254,7 @@ void RecordedCells() {
       const RrgCheck good = told(tiles, &from, &refused);
       const bool first_alarm = FirstForm(tiles.data(), signals, recorded->size, &first_enough);
       const bool unseen = nothing(0) || (RrgSignals(signals)[1] != 0 && nothing(1));
-      Line(!good.broken && good.enough == !unseen && good.raw.empty() && !refused && from != 0 && from <= (unseen ? 64 : 12),
+      Line(!good.broken && good.enough == !unseen && !refused && from != 0 && from <= (unseen ? 64 : 12),
            std::format("recorded {}, {}: a good picture is shown from frame {} {}(first numbers: {}{})", recorded->name.data(), name, from, good.why, (first_enough ? "from frame 12" : "from frame 64"),
                        (first_alarm ? ", a false alarm" : "")));
       const std::array<uint32_t, 2> parts = RrgSignals(signals);
@@ -1599,7 +1599,7 @@ void PictureCells(Card* card) {
     Line(ran.faults.empty() && !Has(ran.lines, "looks off") && ran.shown > 60, std::format("{}, a good picture: no line ({})", cell.name, Told(ran.faults)));
     // The rays handed back: what the player would see is noise.
     const Ran raw = Run(card, cell, {.picture = static_cast<int32_t>(MockPicture::RAW)});
-    Line(raw.faults.empty() && raw.shown > 60 && Count(raw.lines, "is its rays, not denoised") == 1, std::format("{}, the rays themselves: shown, one line ({})", cell.name, Told(raw.faults)));
+    Line(without_pictures(raw.faults).empty() && raw.shown == 0 && Has(raw.lines, "is its rays, not denoised"), std::format("{}, the rays themselves: never shown ({})", cell.name, Told(raw.faults)));
     // The last picture again and again while the camera turns.
     Cell turning = cell;
     turning.path = Path::TURN;

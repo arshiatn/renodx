@@ -1347,9 +1347,6 @@ class RrgContext {
         if (!check.looks_off.empty()) {
           LooksOff(check.looks_off, &looks_off_told_);
         }
-        if (!check.raw.empty()) {
-          LooksOff(check.raw, &raw_told_);
-        }
       }
       const RrgState before = place_.State();
       if (place_.Checked(check, whole)) {
@@ -1393,7 +1390,6 @@ class RrgContext {
     last_tiles_ = {};
     looks_off_told_ = false;
     still_told_ = false;
-    raw_told_ = false;
     library_->Destroy(handle_, objects, device_, fence, value);
     handle_.reset();
     dispatches_ = 0;
@@ -1491,7 +1487,6 @@ class RrgContext {
   std::array<std::vector<RrgTile>, 2> last_tiles_;  // of the last check of one frame, of the last whole one
   bool looks_off_told_ = false;
   bool still_told_ = false;
-  bool raw_told_ = false;
 };
 
 }  // namespace twattila::dlaa_helper

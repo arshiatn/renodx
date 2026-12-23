@@ -33,14 +33,13 @@ inline bool RrgIsShare(uint32_t signal) {
   return (signal & (RRG_SIGNAL_DOMINANT_LIGHT | RRG_SIGNAL_AMBIENT_OCCLUSION | RRG_SIGNAL_SPECULAR_OCCLUSION)) != 0;
 }
 
-// The self-check [OURS, all of it: nobody can look at AMD's picture before a release, so what is plainly broken must not be
-// shown]. Broken is only what no denoiser may do: not finite, black where light came in, or lit everywhere.
+// The self-check [OURS OP-085, all of it: nobody can look at AMD's picture before a release, so what is plainly broken must not be
+// shown]. Broken is only what no denoiser may do: not finite, black where light came in, lit everywhere, or its rays bit for bit.
 struct RrgCheck {
   bool broken = false;
   bool enough = false;    // enough lit tiles of every signal to say so
   std::string why;        // broken: what
   std::string looks_off;  // for the report alone: far brighter or darker than what came in, or not where it came in
-  std::string raw;        // for the report alone: what came in itself, bit for bit
 };
 
 // [OURS, both numbers from recorded battles: with the game's environment in the rays' light only pixels of roughness 0.75 and
@@ -117,7 +116,7 @@ inline RrgCheck RrgJudge(const RrgTile* tiles, uint32_t signals, const std::arra
     // Every pixel taken for one outside the depth bounds comes back as it went in. Not the sun's: without half shadows its
     // denoised picture is its rays'.
     if (parts[part] != RRG_SIGNAL_DOMINANT_LIGHT && noisy >= RRG_ENOUGH_TILES && raw * 10 >= noisy * 9) {
-      check.raw += (check.raw.empty() ? "" : ", ") + name + " is its rays, not denoised";
+      broken(name + " is its rays, not denoised");
     }
     check.enough = check.enough && lit >= RRG_ENOUGH_TILES;
     if (lit != 0) {
