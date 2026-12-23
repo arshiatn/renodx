@@ -1366,6 +1366,22 @@ int main(int argc, char** argv) {
               }
             }
           }
+          if (std::string(sun_name) == "S40" && &pose == &cameras[0] && scene.name[0] == 'L' && disk == 2.f) {
+            // B2p's long search must be able to fail. The four faults leave more than LONG_SEARCH_MOST pixels and never reach it, so: the
+            // pass's own codes with one pixel of its penumbra 3 codes off, 16 such pictures. At least 12 must stay without an arithmetic.
+            Pixels agreed;
+            for (size_t place = 0; place < reference.pixels.size(); ++place) {
+              const Model::Result& steps = reference.nominal[place];
+              if (steps.blocker && steps.codes[0] > 8 && steps.codes[0] < 247 && pass_codes[0][reference.pixels[place]] == steps.codes[0]) agreed.push_back(reference.pixels[place]);
+            }
+            size_t refused = 0;
+            for (size_t picture = 0; picture < 16 && agreed.size() >= 16; ++picture) {
+              const uint32_t wrong = agreed[picture * agreed.size() / 16];
+              const Agreement one = Compare(reference, frame, 0, [&](uint32_t index) { return uint8_t(pass_codes[0][index] + ((index == wrong) ? 3 : 0)); });
+              refused += (one.impossible != 0) ? 1 : 0;
+            }
+            Check(refused >= 12, "FAULT", "one pixel 3 codes off must fail B2p through the long search: " + std::to_string(refused) + " of 16 pictures (12 or more)");
+          }
           if (mode == "--faults-full") continue;
           const Pixels penumbra = PenumbraPixels(scene, pose, sun, disk, {&pass_codes[0], &before_codes[0]}, &frame);
           const std::vector<float> hard = Values(frame.occlusion);
