@@ -69,7 +69,8 @@ constexpr std::string_view RAYS_RELEASED = "[TW ray tracing] Off for 10 s: its m
 constexpr std::string_view RECONSTRUCTION_RELEASED = "NVIDIA's runtime shut down";
 
 // How long the request that started ray tracing's making stood in it, by the helper's own clock (-1: no such request): a busy PC's
-// slow set or DLSS start is not in it.
+// slow set or DLSS start is not in it. Nor is the later request that opens the rays' set once they are made (0.15 s alone, 0.5 to
+// 0.6 s on a PC short of memory): rays_late reports that one and holds every request before it under 500 ms.
 long HeldByRays() {
   const std::string log = HelperLog();
   constexpr std::string_view AFTER = "ray tracing still being made on its own thread after ";

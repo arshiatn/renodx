@@ -1340,8 +1340,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto ms_since = [](std::chrono::steady_clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
   };
-  // Before another D3D12 device or runtime is made on this thread: the scene's making past its process-wide calls
-  // (make_side_by_side), 150 to 220 ms after its start; its programs go on beside.
+  // Before another D3D12 device or runtime is made on this thread (its object not Settled): the scene's making past its
+  // process-wide calls (make_side_by_side), 120 to 245 ms after its start, 5.9 s on a PC short of memory; its programs go on beside.
   const auto wait_scene_device = [&] {
     while (scene_making.valid() && !scene_making_held && !making_scene->DeviceReady()
            && scene_making.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
@@ -1350,7 +1350,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // A making started (none while one runs or waits to be taken), by a request or the warm-ahead.
   // RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=<ms> (a test switch, R-748's gate) holds it that long first, a cold driver's making
   // on demand.
-  const auto start_scene_making = [&](bool in_request) {
+  const auto start_scene_making = [&] {
     if (scene_making.valid()) return;
     wait_release(&scene_release);
     DWORD delay_ms = 0;
@@ -1374,12 +1374,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       const bool ready = making->Initialize(on, folder, details, any_gpu);
       return SceneMaking{.ready = ready, .ms = ms_since(started)};
     });
-    // Its device first, alone, then its programs beside what the settings and the game's requests make (Ray Reconstruction's
-    // runtime, Streamline, FSR's and XeSS's devices) [NV: RTX Remix a437ee8 starts NGX (rtx_ngx_wrapper.cpp:349) and its programs
-    // on threads of their own once its device is made]. A request does not wait here, only where it makes a device itself.
-    if (!in_request) {
-      wait_scene_device();
-    }
   };
   // A making that goes on (R-2595): its count of programs growing, the driver compiles ones it does not know; standing still, it
   // hangs.
@@ -1422,7 +1416,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     scene_live = !scene_off();
     const auto started = std::chrono::steady_clock::now();
     if (scene_live && !stalled_scene && !replayable && !scene_tried && scene->Queue() == nullptr) {
-      start_scene_making(true);
+      start_scene_making();
     }
     if (!take_made_scene(false)) {
       scene_open = false;
@@ -1530,10 +1524,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // API is not thread safe; the DLSS and frame generation calls run here too). Ray Reconstruction's device first, alone:
   // both makings go through D3D12's process-wide entry points (D3D12GetInterface, D3D12CreateDevice), for which Microsoft
   // documents no thread safety (ours: in order, not a lock rt_d3d12.hpp would have to share); a device's own methods, pipelines
-  // too, are free-threaded [DirectX-Specs CPUEfficiency.md, Threading Model]. The warm-ahead waits for the scene's device as well
-  // (start_scene_making), and so does whatever makes another device later (wait_scene_device). Ray Reconstruction's start in the
-  // request that starts the scene's making does not: what NGX does inside NVSDK_NGX_D3D12_Init_with_ProjectID while the thread
-  // runs D3D12GetInterface, CreateDeviceFactory and NvAPI_Initialize is undocumented, shown safe by runs only (GL-a: 40 starts, GF10).
+  // too, are free-threaded [DirectX-Specs CPUEfficiency.md, Threading Model]. Then the scene's, waited for before NVIDIA's runtime
+  // starts here and before whatever makes another device or runtime later (wait_scene_device): what NGX does inside its Init beside
+  // D3D12GetInterface, CreateDeviceFactory and NvAPI_Initialize is undocumented.
   // The thread reads nothing shared (its values copied first), writes only its scene and is joined before anything else
   // uses either object.
   // Ray tracing's pipelines are compiled at the lowest priority, as NVIDIA's RTX Remix does beside a running game
@@ -1548,6 +1541,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (!make_reconstruction && !make_scene) return;
     if (make_reconstruction) {
       wait_release(&reconstruction_release);
+      wait_scene_device();
     }
     const auto started = std::chrono::steady_clock::now();
     ComPtr<ID3D12Device> reconstruction_device;
@@ -1557,7 +1551,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     const auto reconstruction_device_ms = ms_since(started);
     if (make_scene) {
-      start_scene_making(in_request);
+      start_scene_making();
+      // Its device first, alone, then its programs beside what the settings and the game's requests make (Ray Reconstruction's
+      // runtime, Streamline, FSR's and XeSS's devices) [NV: RTX Remix a437ee8 starts NGX (rtx_ngx_wrapper.cpp:349) and its programs
+      // on threads of their own once its device is made]. A request for the rays alone does not wait.
+      if (!in_request || make_reconstruction) {
+        wait_scene_device();
+      }
     }
     const bool reconstruction_ready = reconstruction_device && reconstruction->Initialize(reconstruction_device.Get(), folder);
     const auto reconstruction_ms = ms_since(started);
@@ -1664,7 +1664,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       generation_backend = backend;
       if (backend == FG_BACKEND_DLSS) {
-        if (!streamline_used) {
+        if (!generation->Settled()) {
           wait_scene_device();
         }
         streamline_used = true;
@@ -1673,6 +1673,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (proxy_generation->Lost() || proxy_generation->Backend() != backend) {
           if (proxy_generation->Lost()) ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed frame generation's device: a new one.");
           new_proxy_generation();
+        }
+        if (!proxy_generation->Settled()) {
           wait_scene_device();
         }
         generation_open = proxy_generation->Initialize(adapter.Get(), folder, backend) && proxy_generation->Open(*shared, version);
@@ -2048,6 +2050,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (version >= 39) shared->render_sizes_ultra_quality[feature] = sizes[twattila::dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY];
     if (settled) known.fetch_or(1u << feature, std::memory_order_release);
   };
+  // DLSS's, its runtime started for them.
+  const auto dlss_render_sizes = [&](uint32_t output_width, uint32_t output_height) {
+    if (!backend.Settled()) {
+      wait_scene_device();
+    }
+    return backend.RenderSizes(device, output_width, output_height);
+  };
   // Whether Ray Reconstruction was refused, for the addon. DLSS's render sizes go first: the addon's next frame takes them
   // (anti_aliasing.hpp NgxSizesFeature), and a frame that has to ask for them has no upscaler.
   const auto answer_reconstruction_refused = [&](bool refused) {
@@ -2055,7 +2064,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (refused && version >= 36
         && ((std::atomic_ref(shared->render_sizes_known).load() & (1u << twattila::dlaa_bridge::RENDER_SIZES_DLSS)) == 0
             || shared->render_sizes_output_width != shared->output_width || shared->render_sizes_output_height != shared->output_height)) {
-      const auto sizes = backend.RenderSizes(device, shared->output_width, shared->output_height);
+      const auto sizes = dlss_render_sizes(shared->output_width, shared->output_height);
       answer_render_sizes(twattila::dlaa_bridge::RENDER_SIZES_DLSS, shared->output_width, shared->output_height, sizes,
                           SUCCEEDED(device->GetDeviceRemovedReason()));
     }
@@ -2143,7 +2152,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // A removed D3D11 device is the next request's to replace.
     if (!rays_left && (features & twattila::dlaa_bridge::WARM_DLSS) != 0 && SUCCEEDED(device->GetDeviceRemovedReason())) {
       const auto started = std::chrono::steady_clock::now();
-      const auto sizes = backend.RenderSizes(device, output_width, output_height);
+      const auto sizes = dlss_render_sizes(output_width, output_height);
       answer_render_sizes(twattila::dlaa_bridge::RENDER_SIZES_DLSS, output_width, output_height, sizes, SUCCEEDED(device->GetDeviceRemovedReason()));
       LogWithTime(std::format("[TW DLAA helper] Warmed ahead (the settings): DLSS's runtime in {} ms.", ms_since(started)).c_str());
       log_memory("DLSS's runtime started", false);
@@ -2492,7 +2501,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       const uint32_t output_width = shared->output_width;
       const uint32_t output_height = shared->output_height;
       if ((shared->render_sizes_request & (1u << twattila::dlaa_bridge::RENDER_SIZES_DLSS)) != 0) {
-        const auto sizes = backend.RenderSizes(device, output_width, output_height);
+        const auto sizes = dlss_render_sizes(output_width, output_height);
         // A removed device's empty sizes are no answer: asked again on the new one.
         answer_render_sizes(twattila::dlaa_bridge::RENDER_SIZES_DLSS, output_width, output_height, sizes, SUCCEEDED(device->GetDeviceRemovedReason()));
       }
@@ -2650,6 +2659,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         upscaler_tried = true;
         if (upscaler->Backend() != shared->upscaler) {
           new_upscaler();
+        }
+        if (!upscaler->Settled()) {
           wait_scene_device();
         }
         upscaler_live = true;
@@ -2733,6 +2744,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       answer_reconstruction_refused(shared->ray_reconstruction != 0);
       std::string refusal;
       if (shared->ray_reconstruction != 0) refusal = reconstruction->Status() + "; ";
+      if (!backend.Settled()) {
+        wait_scene_device();
+      }
       context4->Wait(fence.Get(), shared->value);
       if (output) {
         // After the wait (the add-on's motion written): the copy's render rect (motion_xy.hpp), then DLSS.
