@@ -72,7 +72,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
       const bool masked = ((placement.y >> 16) & RECORD_MASKED) != 0u;
       const bool updated = (placement.w & CAPTURE_UPDATED) != 0u;
       vertex = capture.x + local * 3u + uint3(0u, 1u, 2u);
-      // [OURS: DXR leaves the place to us.] The camera's: no ray hits a point, and it is within the structure's box or near it.
+      // [OURS OP-279: DXR leaves the place to us; NVIDIA: not all at the origin, which spoils the boxes (developer.nvidia.com/blog/
+      // creating-optimal-meshes-for-ray-tracing, "Be careful with degenerate triangles").] The camera's: no ray hits a point, and it is
+      // within the structure's box or near it.
       // Garbage at its own vertex could lie 200 km out and spread the box, which this pass is there to prevent.
       if (updated) {
         left_out_at = asuint(camera);

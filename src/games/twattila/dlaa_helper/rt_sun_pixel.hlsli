@@ -96,7 +96,7 @@
   // SIGMA (R-2378 N37): no ray where the sun's unshadowed light is 0, its input then blocked at distance 0 [NV: NRD-Sample
   // TraceOpaque.cs.hlsl:586 `Luminance( Ldirect ) != 0`, sandbox 515d0d5; NRD README.md "NoL <= 0"]. That light is 0 where
   // the shading normal (the guides') faces away on a plain solid; cloth, leaves and near grass the game also lights from
-  // behind trace. [OURS: what the pixel shows is asked by one extra ray across its own surface, as `shown` above, its
+  // behind trace. [OURS OP-277: what the pixel shows is asked by one extra ray across its own surface, as `shown` above, its
   // record's kind and ShowsGrass; NVIDIA tests the unshadowed light's luminance, made of the material, and the G-buffer
   // here holds none.] R-2609: this ray meets leaves too, so the record tells them apart: what blocks the sun as a solid does
   // (RECORD_GRASS: soldiers' and buildings' cut-outs too; the blades' own instances are not asked) is lit as one.

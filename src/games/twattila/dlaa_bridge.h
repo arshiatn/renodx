@@ -354,7 +354,7 @@ constexpr uint32_t RT_SMOKE_QUALITY_SHIFT = 19;
 // ambient visibility denoised by its REBLUR instead of the helper's history (the addon then leaves its AO filter out).
 constexpr uint32_t RT_NRD = 1u << 21;
 // AO under Ray Reconstruction at REBLUR (v26, with RT_RECONSTRUCTED): the ambient visibility denoised by REBLUR instead of the
-// history; the sun stays RR's. Helpers before 83 ignore it. (Bits 22, 23: the helper's to its shaders.) No add-on sends it
+// history; the sun stays RR's. Helpers before 83 ignore it. (Bit 23: the helper's to its shaders; bit 22: RT_LIGHT_RATIO.) No add-on sends it
 // since R-1994 (NVIDIA runs no NRD under Ray Reconstruction: NRD-Sample NRDSample.cpp:3888; ATN 12-17); the helper still
 // reads it for old add-ons and the lab.
 constexpr uint32_t RT_AO_REBLUR = 1u << 24;
