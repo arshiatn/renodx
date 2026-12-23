@@ -27,6 +27,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <numeric>
 #include <optional>
@@ -64,6 +65,8 @@
 #include "../talesofarise_dlss/frame_trace.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../twattila/camera_cut.hpp"
+#include "../twattila/display_twins.hpp"
+#include "../twattila/display_twins_events.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/reflex.hpp"
@@ -98,7 +101,19 @@ constexpr uint32_t SMAA_BLEND_SHADER = 0xF2D692D1;
 // the display size). DLSS upscaling: the post pass is drawn again at the display size from NVIDIA's result, and the
 // native upscale copies that 1:1 instead.
 constexpr std::array<uint32_t, 4> POST_SHADERS = {0xD0B247FF, 0xB022AFEA, 0xC3A469C1, 0xCC6DF78E};
+constexpr std::array<uint32_t, 2> LENS_FLARE_SHADERS = {0xB022AFEA, 0xCC6DF78E};  // these add the lens flares
+constexpr UINT LENS_FLARE_SLOT = 5;
 constexpr uint32_t UPSCALE_SHADER = 0xCD8548F6;
+
+// Before the tone mapper (README_DLSS.md): the scene is finished at the velocity pack (motion blur on), else at the first pass
+// that reads it; both TAA permutations are left out then.
+constexpr uint32_t TAA_1X_SHADER = 0x6A057F66;
+constexpr uint32_t VELOCITY_PACK_SHADER = 0x799A5EB8;
+constexpr uint32_t SCENE_COPY_SHADER = 0x3BA5B162;
+constexpr std::array<uint32_t, 2> TONEMAP_SHADERS = {0xB9B672AA, 0xC3970136};
+constexpr std::array<uint32_t, 5> MOTION_BLUR_SHADERS = {0x2EC2DAAE, 0x312BACA4, 0xDB0EAD84, 0xF18861FA, 0xA5ECA1AA};
+constexpr uint32_t HALF_SCENE_SHADER = 0x398EE961;     // the depth of field's first pass, and the bloom's second
+constexpr uint32_t BLOOM_HALF_SHADER = 0x03B2442D;
 
 // The game's screen-space reflections (r_SSReflections): traced at half resolution (t3 the depth it tests, t4 the
 // previous frame's scene), blurred into 4 levels, one picked by gloss^1.5 in the composite (ps 0x437BA5AF), then
@@ -315,6 +330,12 @@ struct GameDrawShaders {
   bool failed = false;
 } game_draw_shaders;
 
+struct Camera {
+  std::array<float, 2> jitter_ndc;
+  std::array<float, 3> position;
+  std::array<std::array<float, 4>, 4> view_projection;  // rows: clip x, y, z, w
+};
+
 struct Runtime {
   // The last unjittered view-projection (frame generation's motion), and whether there was one.
   std::array<float, 16> previous_view_projection = {};
@@ -344,6 +365,23 @@ struct Runtime {
   DXGI_FORMAT motion_format = DXGI_FORMAT_UNKNOWN;  // of `motion` (upscaling.hpp BridgeUse's)
   Texture color;
   bool square_root = false;  // the last evaluation's colour was its square root
+  bool before_tone_mapping = false;  // where the last evaluation ran
+  bool reconstructed = false;        // it was Ray Reconstruction
+  // Before the tone mapper.
+  ComPtr<ID3D11PixelShader> prepare_pack_shader;  // drawn with the velocity pack
+  ComPtr<ID3D11VertexShader> view_ray_shader;     // without it
+  ComPtr<ID3D11Buffer> view_rays;
+  ComPtr<ID3D11ComputeShader> exposure_shader;
+  Texture exposure;  // 1x1: the last tone mapper's factor on the scene
+  // What the passes of the last frames read (their textures as the game's; kept over a change of the sizes).
+  struct Scene {
+    ID3D11Resource* resource = nullptr;  // the tone mapper's
+    ID3D11Resource* copy = nullptr;      // the game's copy of it, which the motion blur reads
+    ComPtr<ID3D11ShaderResourceView> view;
+    ComPtr<ID3D11ShaderResourceView> last_depth;  // the TAA's
+    ComPtr<ID3D11ShaderResourceView> last_velocity;
+    std::optional<Camera> last_camera;
+  } scene;
   Texture output;  // the helper's result: render size (DLAA) or the display size (upscaling)
   rysesonofrome::hair_motion::HairMotion hair;
   // Upscaling, at the display size: the helper's result encoded like the game's TAA target (its format and view; the
@@ -380,7 +418,11 @@ struct State {
 
 std::atomic<AAMode> requested_mode = AAMode::OFF;
 std::atomic<uint32_t> preset = NVSDK_NGX_DLSS_Hint_Render_Preset_L;  // every game's default (ATN 12-18)
-std::atomic_bool dlss_square_root = false;                           // DLSS Square Root (Experimental)
+// Where DLSS runs ([Ryse AA] AntiAliasingDlssInput: DLSS_INPUTS' item, as Attila's row). FSR and XeSS: always before.
+constexpr std::array<const char*, 3> DLSS_INPUTS = {"Before Tone Mapping", "After, Linear", "After, Square Root"};
+constexpr int DLSS_INPUT_BEFORE = 0;
+constexpr int DLSS_INPUT_SQUARE_ROOT = 2;
+std::atomic<int> dlss_input = DLSS_INPUT_BEFORE;
 std::atomic<int> upscaler = twattila::dlaa_bridge::UPSCALER_DLSS;     // UPSCALERS' item
 std::atomic<int> ray_reconstruction = 0;                              // RAY_RECONSTRUCTION_CHOICES' item
 std::atomic_bool reflection_distance_hint = true;                     // upscaling.hpp BridgeUse's
@@ -1224,12 +1266,6 @@ struct Diagnostics {
 // A camera in VS PER_FRAME (c0-c3 g_VS_ViewProjMatr, column vectors: clip = M * p; c6 g_VS_WorldViewPos):
 // the projection adds jitter x row 3 to rows 0 and 1, and row 3 (view forward) is orthogonal to the
 // right / up axes.
-struct Camera {
-  std::array<float, 2> jitter_ndc;
-  std::array<float, 3> position;
-  std::array<std::array<float, 4>, 4> view_projection;  // rows: clip x, y, z, w
-};
-
 std::optional<Camera> ReadCamera(std::span<const std::byte> bytes) {
   std::array<std::array<float, 4>, 7> rows;
   if (bytes.size() < sizeof(rows)) return std::nullopt;
@@ -1698,16 +1734,7 @@ void SetStatus(std::string_view message) {
 }
 
 // The native immediate context of a command, or null.
-ComPtr<ID3D11DeviceContext1> ImmediateContext(reshade::api::command_list* cmd_list) {
-  auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
-  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
-  ComPtr<ID3D11DeviceContext1> context;
-  if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE
-      || FAILED(native->QueryInterface(IID_PPV_ARGS(context.GetAddressOf())))) {
-    return nullptr;
-  }
-  return context;
-}
+using twattila::display_twins::ImmediateContext;
 
 // The one-frame trace (ryse_frame_trace.txt): tonemap00's PER_BATCH (b0, 9 float4: HDRParams1, HDRColorBalance,
 // SunShafts_SunCol, HDREyeAdaptation, HDRFilmCurve, HDRParams0, HDRBloomColor, HDRParams2, PS_ScreenSize), the level's
@@ -1745,19 +1772,893 @@ inline void TraceTonemapConstants(reshade::api::command_list* cmd_list) {
   talesofarise::frame_trace::Note(std::move(line));
 }
 
-void Reset() {
-  const std::lock_guard lock(runtime_mutex);
-  runtime = {};
-  diagnostics.jitter_frames = 0;
-  diagnostics.jitter_phases.store(0);
-  diagnostics.logged = 0;
-  diagnostics.restarts.store(0);
-  diagnostics.skipped_frames.store(0);
-  last_dlss_frame.store(UINT64_MAX);
-  const std::unique_lock state_lock(state.mutex);
-  state.claimed_frame = UINT64_MAX;
-  state.completed = 0;
-  state.performance = {};
+constexpr UINT HAIR_SLOT = 8;  // 0x52594501's t8, t9
+
+// Where the upscaler's inputs come from: the game's TAA, its velocity pack before the motion blur, or without that pass the
+// first pass that reads the finished scene.
+enum class Place { TAA, VELOCITY_PACK, SCENE };
+
+// The game's pixel-stage and output state the preparation changes, restored on every exit (CryEngine caches its bindings).
+struct SavedState {
+  ID3D11DeviceContext1* context = nullptr;
+  ComPtr<ID3D11PixelShader> shader;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> scene_srvs;  // t2-t4
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> hair_srvs;
+  ComPtr<ID3D11Buffer> constants;
+  ComPtr<ID3D11BlendState> blend;
+  std::array<float, 4> blend_factor = {};
+  UINT sample_mask = 0;
+  std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
+  ComPtr<ID3D11DepthStencilView> depth_stencil;
+
+  SavedState() = default;
+  SavedState(const SavedState&) = delete;
+  SavedState& operator=(const SavedState&) = delete;
+
+  ~SavedState() {
+    if (context == nullptr) return;
+    std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> pointers = {};
+    for (uint32_t index = 0; index < pointers.size(); ++index) pointers[index] = targets[index].Get();
+    context->OMSetRenderTargets(static_cast<UINT>(pointers.size()), pointers.data(), depth_stencil.Get());
+    context->OMSetBlendState(blend.Get(), blend_factor.data(), sample_mask);
+    context->PSSetShader(shader.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* srvs[] = {srv.Get()};
+    context->PSSetShaderResources(0, 1, srvs);
+    const std::array<ID3D11ShaderResourceView*, 3> scene_pointers = {scene_srvs[0].Get(), scene_srvs[1].Get(), scene_srvs[2].Get()};
+    context->PSSetShaderResources(2, static_cast<UINT>(scene_pointers.size()), scene_pointers.data());
+    const std::array<ID3D11ShaderResourceView*, 2> hair_pointers = {hair_srvs[0].Get(), hair_srvs[1].Get()};
+    context->PSSetShaderResources(HAIR_SLOT, static_cast<UINT>(hair_pointers.size()), hair_pointers.data());
+    ID3D11Buffer* buffers[] = {constants.Get()};
+    context->PSSetConstantBuffers(12, 1, buffers);
+  }
+};
+
+// A frame between its preparation (depth and motion written) and its evaluation.
+struct FrameInputs {
+  ComPtr<ID3D11DeviceContext1> context;
+  ComPtr<ID3D11Device> device;
+  std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
+  DXGI_FORMAT target_format = DXGI_FORMAT_UNKNOWN;
+  D3D11_VIEWPORT viewport = {};
+  std::unique_ptr<SavedState> saved;  // the game's state, put back when this goes
+  ComPtr<ID3D11ShaderResourceView> depth;     // what it was made from
+  ComPtr<ID3D11ShaderResourceView> velocity;
+  std::optional<Camera> current_camera;
+  // Without the jitter, row by row (PrepareFrame).
+  std::array<float, 16> view = {};
+  std::array<float, 16> projection = {};
+  std::array<float, 16> view_projection = {};
+  float near_plane = 0.f;
+  float far_plane = 0.f;
+  float jitter_x = 0.f;
+  float jitter_y = 0.f;
+  bool jitter_found = false;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t output_width = 0;
+  uint32_t output_height = 0;
+  int chosen = 0;  // the upscaler
+  bool measuring = false;
+  uint64_t frame = UINT64_MAX;
+};
+
+// Must match ViewRays (b0) in 0x5259450C; its start is the preparation's PER_BATCH.
+struct ViewRays {
+  std::array<std::array<float, 4>, 4> previous_view_projection = {};  // world -> last frame's uv, as the game's mViewProjPrev
+  std::array<float, 4> eye = {};
+  std::array<float, 4> near_far = {};
+  std::array<float, 4> corner = {};
+  std::array<float, 4> across = {};
+  std::array<float, 4> down = {};
+};
+static_assert(sizeof(ViewRays) == 144);
+
+// The view rays of `camera` (to the far plane, the linear depth's 1) and `previous`' matrix, from the two cameras' matrices.
+ViewRays MakeViewRays(const Camera& camera, const std::optional<Camera>& previous) {
+  ViewRays rays = {.eye = {camera.position[0], camera.position[1], camera.position[2], 0.f}};
+  if (previous) {
+    const auto& rows = previous->view_projection;
+    for (size_t axis = 0; axis < 4; ++axis) {
+      rays.previous_view_projection[axis] = {
+          static_cast<float>((.5 * rows[0][axis]) + (.5 * rows[3][axis])),
+          static_cast<float>((-.5 * rows[1][axis]) + (.5 * rows[3][axis])),
+          rows[2][axis],
+          rows[3][axis],
+      };
+    }
+  }
+  // uv x w, uv y w and w of a camera-relative position; its inverse gives the ray of a uv.
+  using Row = std::array<double, 3>;
+  std::array<Row, 3> matrix;
+  for (size_t axis = 0; axis < 3; ++axis) {
+    const double w = camera.view_projection[3][axis];
+    matrix[0][axis] = (.5 * camera.view_projection[0][axis]) + (.5 * w);
+    matrix[1][axis] = (-.5 * camera.view_projection[1][axis]) + (.5 * w);
+    matrix[2][axis] = w;
+  }
+  const auto cross = [](const Row& a, const Row& b) {
+    return Row{(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])};
+  };
+  const auto dot = [](const Row& a, const Row& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); };
+  const Row for_x = cross(matrix[1], matrix[2]);
+  const Row for_y = cross(matrix[2], matrix[0]);
+  const Row for_w = cross(matrix[0], matrix[1]);
+  const double determinant = dot(matrix[0], for_x);
+  // The far plane, from the matrix's depth: z / w is 0 or 1 there.
+  const double forward = std::sqrt(dot(matrix[2], matrix[2]));
+  const Row depth_row = {camera.view_projection[2][0], camera.view_projection[2][1], camera.view_projection[2][2]};
+  const double z_scale = dot(depth_row, matrix[2]) / (forward * forward);
+  const Row eye = {camera.position[0], camera.position[1], camera.position[2]};
+  const double z_offset = (dot(depth_row, eye) + camera.view_projection[2][3]) - (z_scale * (dot(matrix[2], eye) + camera.view_projection[3][3]));
+  const double at_zero = -z_offset / z_scale;
+  const double at_one = z_offset / (1. - z_scale);
+  const double far_w = std::max(std::abs(at_zero), std::abs(at_one));
+  const double scale = far_w / determinant;
+  for (size_t axis = 0; axis < 3; ++axis) {
+    rays.across[axis] = static_cast<float>(for_x[axis] * scale);
+    rays.down[axis] = static_cast<float>(for_y[axis] * scale);
+    rays.corner[axis] = static_cast<float>(for_w[axis] * scale);
+  }
+  rays.near_far = {static_cast<float>(std::min(std::abs(at_zero), std::abs(at_one)) / forward), static_cast<float>(far_w / forward), 0.f, 0.f};
+  return rays;
+}
+
+// Whether the upscaler runs before the tone mapper [NV: DLSS Programming Guide 310.9.16 3.1, DLSS-RR Integration Guide 3.1].
+bool PlacedBefore() {
+  return requested_mode.load() != AAMode::OFF
+         && (dlss_input.load() == DLSS_INPUT_BEFORE || ChosenUpscaler() != static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS));
+}
+
+// The passes behind the place at the display's size (display_twins.hpp): what the machine code of each declares and which rows
+// of its constants hold a step of texels or a size.
+namespace display {
+
+using twattila::display_twins::Constant;
+using twattila::display_twins::Pass;
+using twattila::display_twins::Scale;
+
+constexpr std::array<Scale, 4> STEPS = {Scale::STEP, Scale::STEP, Scale::STEP, Scale::STEP};
+constexpr std::array<Scale, 4> STEP_XY = {Scale::STEP, Scale::STEP, Scale::KEEP, Scale::KEEP};
+constexpr std::array<Scale, 4> STEP_ZW = {Scale::KEEP, Scale::KEEP, Scale::STEP, Scale::STEP};
+constexpr std::array<Scale, 4> SIZE = {Scale::PIXELS, Scale::PIXELS, Scale::STEP, Scale::STEP};
+constexpr std::array<Constant, 2> TWO_STEP_ROWS = {{{.row = 0, .components = STEPS}, {.row = 1, .components = STEPS}}};
+constexpr std::array<Constant, 1> BLOOM_STEP = {{{.row = 0, .components = STEP_XY}}};
+constexpr std::array<Constant, 1> FIELD_SIZE = {{{.row = 3, .components = SIZE}}};
+constexpr std::array<Constant, 1> ABERRATION_SIZE = {{{.row = 16, .components = SIZE}}};
+// The camera's g_VS_ScreenSize (PER_FRAME c7), which these vertex shaders read: the noise's coordinates (the tone mapper's and
+// the post pass's), the depth of field's grid of sprites.
+constexpr std::array<Constant, 1> SCREEN_SIZE = {{{.vertex = true, .slot = 2, .row = 7, .components = SIZE}}};
+constexpr std::array<uint32_t, 3> SCREEN_SIZE_VERTEX_SHADERS = {0x19CFE301, 0xC49EAE0B, 0x1AA346D8};
+
+constexpr auto PASSES = std::to_array<Pass>({
+    {.shader = SCENE_COPY_SHADER},
+    {.shader = MOTION_BLUR_SHADERS[0], .guides = 1u << 1},
+    {.shader = MOTION_BLUR_SHADERS[1], .guides = 1u << 1},
+    {.shader = MOTION_BLUR_SHADERS[2], .guides = 1u << 1},
+    {.shader = MOTION_BLUR_SHADERS[3], .guides = 1u << 1},
+    {.shader = MOTION_BLUR_SHADERS[4], .guides = 1u << 1},
+    {.shader = 0x3CB3A474, .guides = 1u << 1},
+    // The depth of field: the scene at a quarter, a sprite for each of its texels into two layers, both over the scene.
+    {.shader = HALF_SCENE_SHADER, .constants = TWO_STEP_ROWS},
+    {.shader = 0xF28B6994, .covers = false, .vertex_guides = 1u << 1, .sprites_per_pixel = true},
+    {.shader = 0x910E0E0C, .guides = 1u << 3, .constants = FIELD_SIZE},
+    // The bloom, the measured light and the sun shafts.
+    {.shader = BLOOM_HALF_SHADER, .constants = TWO_STEP_ROWS},
+    {.shader = 0xEDAD119F, .constants = TWO_STEP_ROWS},
+    {.shader = 0x180DD99F, .constants = BLOOM_STEP},
+    {.shader = 0x584AA935, .constants = BLOOM_STEP},
+    {.shader = 0x4DFAE399},
+    {.shader = 0xF1FCED4E},
+    {.shader = TONEMAP_SHADERS[0], .guides = 1u << 3},
+    {.shader = TONEMAP_SHADERS[1], .guides = 1u << 3},
+    // Drawn or left out by their own hooks below.
+    {.shader = SMAA_EDGES_SHADER, .own_hook = true},
+    {.shader = SMAA_WEIGHTS_SHADER, .own_hook = true},
+    {.shader = SMAA_BLEND_SHADER, .own_hook = true},
+    {.shader = TAA_SHADER, .own_hook = true},
+    {.shader = TAA_1X_SHADER, .own_hook = true},
+    {.shader = POST_SHADERS[0], .own_hook = true},
+    {.shader = POST_SHADERS[1], .own_hook = true},
+    {.shader = POST_SHADERS[2], .own_hook = true},
+    {.shader = POST_SHADERS[3], .own_hook = true},
+    {.shader = UPSCALE_SHADER},
+    {.shader = 0xC53CE326, .constants = ABERRATION_SIZE},  // chromatic aberration
+    {.shader = 0x44D3DE7F, .covers = false},               // a colour over the whole picture
+});
+// The post pass at 100 %: the game's own draw, its input alone swapped.
+constexpr Pass POST_AT_FULL_SIZE = {};
+
+twattila::display_twins::Twins twins;  // under runtime_mutex
+std::atomic_bool watching = false;     // the place is to come this frame, or the twins are in use
+bool last_pass = false;                // the swapped pass is the last that reads a twin; under runtime_mutex
+std::atomic<uint64_t> result_frame = UINT64_MAX;  // the last frame with a result before the tone mapper
+std::unique_ptr<FrameInputs> prepared;            // this frame's, until the place; under runtime_mutex
+uint64_t tried_frame = UINT64_MAX;                // the frame whose place was reached; under runtime_mutex
+
+// The test's own: a game's texture is never a clone there.
+twattila::display_twins::Twins::Lookup game_resource = twattila::display_twins::GameResource;
+twattila::display_twins::Twins::Lookup current_resource = twattila::display_twins::CurrentResource;
+
+ID3D11Resource* GameTexture(ID3D11View* view) {
+  if (view == nullptr) return nullptr;
+  ComPtr<ID3D11Resource> resource;
+  view->GetResource(resource.GetAddressOf());
+  return game_resource(resource.Get());
+}
+
+// Whether the twins carry this frame (its game targets hold nothing from the place on).
+bool Open() { return result_frame.load(std::memory_order_relaxed) == present_frame.load(std::memory_order_relaxed); }
+
+// Behind the post pass, the last that reads a twin: the interface's draws aren't followed. Hold runtime_mutex.
+void Close() {
+  twins.End();
+  watching.store(false);
+}
+
+}  // namespace display
+
+// The upscaler's depth and motion of a frame, drawn with the game's pass bound (Place), and the camera it was drawn with; none:
+// no upscaler this frame (the status says why). At the TAA its colour too. Hold runtime_mutex. `active`: false measures the
+// game's jitter alone.
+template <Place PLACE, typename Context>
+std::optional<FrameInputs> PrepareFrame(const Context& command, uint64_t frame, bool active, bool diagnostics_shown) {
+  const auto fail = [active](std::string_view message) -> std::optional<FrameInputs> {
+    if (active) SetStatus(message);
+    return std::nullopt;
+  };
+  FrameInputs inputs_of_frame;
+  const auto context = ImmediateContext(command.cmd_list);
+  if (!context) return fail("Game TAA: drawn on a deferred context");
+  {
+    ComPtr<ID3D11Predicate> predicate;
+    context->GetPredication(predicate.GetAddressOf(), nullptr);
+    if (predicate) return fail("Game TAA: predicated draw unsupported");
+  }
+
+  // The game's bindings: inputs t2-t4, its target, PER_BATCH and the per-frame camera (VS b2). Before the tone mapper: the
+  // velocity pack's (its depth t0 and velocity t2), or without that pass this frame those the last TAA read; the scene.
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> inputs;
+  if constexpr (PLACE == Place::TAA) {
+    std::array<ID3D11ShaderResourceView*, 3> pointers = {};
+    context->PSGetShaderResources(2, 3, pointers.data());
+    for (uint32_t index = 0; index < inputs.size(); ++index) inputs[index].Attach(pointers[index]);
+  } else if constexpr (PLACE == Place::VELOCITY_PACK) {
+    context->PSGetShaderResources(0, 1, inputs[0].GetAddressOf());
+    context->PSGetShaderResources(2, 1, inputs[1].GetAddressOf());
+    inputs[2] = runtime.scene.view;
+  } else {
+    inputs = {runtime.scene.last_depth, runtime.scene.last_velocity, runtime.scene.view};
+  }
+  std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
+  ComPtr<ID3D11DepthStencilView> depth_stencil;
+  {
+    std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> pointers = {};
+    context->OMGetRenderTargets(static_cast<UINT>(pointers.size()), pointers.data(), depth_stencil.GetAddressOf());
+    for (uint32_t index = 0; index < targets.size(); ++index) targets[index].Attach(pointers[index]);
+  }
+  if (!inputs[0] || !inputs[1] || !inputs[2] || !targets[0]) return fail("Game TAA: unexpected bindings");
+  D3D11_SHADER_RESOURCE_VIEW_DESC color_view = {};
+  inputs[2]->GetDesc(&color_view);
+  ComPtr<ID3D11Resource> color_resource;
+  inputs[2]->GetResource(color_resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> color_texture;
+  ComPtr<ID3D11Resource> target_resource;
+  targets[0]->GetResource(target_resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> target_texture;
+  if (color_view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || FAILED(color_resource.As(&color_texture))
+      || FAILED(target_resource.As(&target_texture))) {
+    return fail("Game TAA: unexpected texture layout");
+  }
+  D3D11_TEXTURE2D_DESC color_desc = {};
+  color_texture->GetDesc(&color_desc);
+  D3D11_TEXTURE2D_DESC target_desc = {};
+  target_texture->GetDesc(&target_desc);
+  D3D11_VIEWPORT viewport = {};
+  UINT viewport_count = 1;
+  context->RSGetViewports(&viewport_count, &viewport);
+  // The render size: the textures' (Rendering Resolution). A viewport inside them is the game's dynamic resolution
+  // (osm_*), which its own passes do not handle on PC.
+  const uint32_t width = color_desc.Width;
+  const uint32_t height = color_desc.Height;
+  if constexpr (PLACE == Place::SCENE) {
+    viewport = {.Width = static_cast<float>(width), .Height = static_cast<float>(height), .MaxDepth = 1.f};
+  } else if (target_desc.Width != width || target_desc.Height != height || viewport_count != 1 || viewport.TopLeftX != 0
+      || viewport.TopLeftY != 0 || viewport.Width != static_cast<float>(width) || viewport.Height != static_cast<float>(height)) {
+    return fail(std::format("Game TAA: unexpected size (input {}x{}, output {}x{}, viewport {}x{}; the game's dynamic "
+                            "resolution is not supported)",
+                            width, height, target_desc.Width, target_desc.Height, viewport.Width, viewport.Height));
+  }
+
+  // This frame's jitter: the main camera bound at the TAA (VS PER_FRAME), or its latest jittered upload of
+  // this frame when the bound one is not jittered.
+  float jitter_ndc_x = 0.f;
+  float jitter_ndc_y = 0.f;
+  bool jitter_found = false;
+  std::optional<Camera> current_camera;  // for the motion vectors
+  {
+    ComPtr<ID3D11Buffer> per_frame;
+    UINT first_constant = 0;
+    UINT constant_count = 0;
+    context->VSGetConstantBuffers1(2, 1, per_frame.GetAddressOf(), &first_constant, &constant_count);
+    std::optional<Camera> bound;
+    if (per_frame && constant_count >= 7) {
+      const uint64_t offset = uint64_t{first_constant} * 16;
+      rysesonofrome::dlss::constants::Watch(per_frame.Get(), static_cast<uint32_t>(offset + 7 * 16));
+      std::array<std::byte, 7 * 16> bytes;
+      if (rysesonofrome::dlss::constants::Read(per_frame.Get(), offset, bytes)) bound = ReadCamera(bytes);
+    }
+    // Below 1/200 pixel: float noise of an unjittered matrix.
+    const auto is_jittered = [&](const Camera& camera) {
+      return std::abs(camera.jitter_ndc[0]) * width > .01f || std::abs(camera.jitter_ndc[1]) * height > .01f;
+    };
+    uint32_t uploads = 0;
+    uint32_t jittered = 0;
+    std::optional<Camera> uploaded;
+    if (bound) {
+      const auto same_position = [&](const Camera& camera) {
+        float distance2 = 0.f;
+        float length2 = 1.f;
+        for (uint32_t axis = 0; axis < 3; ++axis) {
+          const float difference = camera.position[axis] - bound->position[axis];
+          distance2 += difference * difference;
+          length2 += bound->position[axis] * bound->position[axis];
+        }
+        return distance2 <= 1.0000596e-8f * length2;
+      };
+      const std::lock_guard lock(camera_uploads.mutex);
+      if (camera_uploads.frame == frame) {
+        uploads = camera_uploads.count;
+        const auto kept = std::min<uint32_t>(uploads, static_cast<uint32_t>(camera_uploads.latest.size()));
+        for (uint32_t back = 1; back <= kept; ++back) {
+          const auto& camera = camera_uploads.latest[(uploads - back) % camera_uploads.latest.size()];
+          if (!same_position(camera) || !is_jittered(camera)) continue;
+          ++jittered;
+          if (!uploaded) uploaded = camera;
+        }
+      }
+    }
+    const bool use_upload = bound && !is_jittered(*bound) && uploaded;
+    current_camera = (use_upload ? uploaded : bound);
+    if (current_camera) {
+      jitter_ndc_x = current_camera->jitter_ndc[0];
+      jitter_ndc_y = current_camera->jitter_ndc[1];
+      // Half a pixel at most (DLSS Programming Guide 3.7.3), 2% over for the matrix's float noise.
+      jitter_found = std::abs(jitter_ndc_x) * width <= 1.02f && std::abs(jitter_ndc_y) * height <= 1.02f;
+    }
+    if (!jitter_found) {
+      jitter_ndc_x = 0.f;
+      jitter_ndc_y = 0.f;
+    }
+    if (diagnostics_shown) {
+      diagnostics.camera_uploads.store(uploads);
+      diagnostics.jittered_uploads.store(jittered);
+      diagnostics.from_upload.store(use_upload);
+    }
+  }
+  // NDC up, pixels down. DLSS: the sample offset in render pixels.
+  const float jitter_x = jitter_ndc_x * 0.5f * width;
+  const float jitter_y = -jitter_ndc_y * 0.5f * height;
+  diagnostics.jitter_found.store(jitter_found);
+  if (diagnostics_shown) {
+    // Positions until the first one repeats; more than 1024: no repeat (random). Below 1/200 pixel (float
+    // noise of an unjittered matrix): not jittering.
+    diagnostics.measured.store(true);
+    const bool jittering = std::abs(jitter_x) > .005f || std::abs(jitter_y) > .005f;
+    if (!jittering) {
+      diagnostics.jitter_phases.store(1);
+      diagnostics.jitter_frames = 0;
+    } else if (diagnostics.jitter_frames != 0 && std::abs(jitter_x - diagnostics.first_jitter[0]) < .01f
+               && std::abs(jitter_y - diagnostics.first_jitter[1]) < .01f) {
+      diagnostics.jitter_phases.store(diagnostics.jitter_frames);
+      diagnostics.jitter_frames = 1;
+    } else if (diagnostics.jitter_frames == 0 || diagnostics.jitter_frames > 1024) {
+      if (diagnostics.jitter_frames > 1024) diagnostics.jitter_phases.store(diagnostics.jitter_frames);
+      diagnostics.first_jitter = {jitter_x, jitter_y};
+      diagnostics.jitter_frames = 1;
+    } else {
+      ++diagnostics.jitter_frames;
+    }
+    if (jittering != diagnostics.jittering) {
+      diagnostics.jittering = jittering;
+      renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": the game's jitter ", (jittering ? "started" : "stopped"), " (r_PostAAMode ",
+                            postaamode.load(), ", DLAA ", (active ? "on" : "off"), ", camera uploads ", diagnostics.camera_uploads.load(),
+                            ", jittered main camera ", diagnostics.jittered_uploads.load(), ")");
+    }
+  }
+  // The first frames' jitter, once a session (the log's proof that it was found).
+  if (diagnostics.logged < 32) {
+    ++diagnostics.logged;
+    renodx::utils::log::i("[Ryse DLSS] frame ", frame, " jitter ", (jitter_found ? "" : "(not found) "), "ndc (", jitter_ndc_x,
+                          ", ", jitter_ndc_y, ") pixels (", jitter_x, ", ", jitter_y, ")");
+  }
+  if (!active) return {};
+
+  uint32_t display_width;
+  uint32_t display_height;
+  {
+    const std::shared_lock lock(state.mutex);
+    display_width = (state.display_width != 0 ? state.display_width : width);
+    display_height = (state.display_height != 0 ? state.display_height : height);
+  }
+  if (width > display_width || height > display_height) {
+    SetStatus("Game TAA: the render size is above the display size (supersampling): the upscaler needs it at or below");
+    return {};
+  }
+  // Below the display size (the native upscale follows) the helper upscales to it (any size: the mode's, or another
+  // in the frames before the mode's resolution is set). Otherwise DLAA (or FSR's / XeSS's native anti-aliasing).
+  const bool upscaling = width < display_width || height < display_height;
+  const uint32_t output_width = (upscaling ? display_width : width);
+  const uint32_t output_height = (upscaling ? display_height : height);
+
+  ComPtr<ID3D11Device> device;
+  context->GetDevice(device.GetAddressOf());
+  const DXGI_FORMAT motion_format = upscaling::CurrentUse().motion_format;
+  if (runtime.device != device || runtime.width != width || runtime.height != height || runtime.output_width != output_width
+      || runtime.output_height != output_height || runtime.motion_format != motion_format) {
+    renodx::utils::log::i("[Ryse DLSS] TAA input ", width, "x", height, ", output ", output_width, "x", output_height, ", color view format ",
+                          static_cast<uint32_t>(color_view.Format), ", target format ", static_cast<uint32_t>(target_desc.Format), ", motion ",
+                          (motion_format == DXGI_FORMAT_R32G32_FLOAT ? "32-bit" : "16-bit"));
+    auto performance = std::move(runtime.performance);
+    auto scene = std::move(runtime.scene);
+    runtime = {};
+    runtime.performance = std::move(performance);
+    runtime.scene = std::move(scene);
+    if (!talesofarise::dlss::MakeContextState(device.Get(), &runtime.private_state)) {
+      SetStatus("Game TAA: D3D11.1 context-state support unavailable");
+      return {};
+    }
+    const D3D11_BUFFER_DESC buffer_desc = {
+        .ByteWidth = sizeof(PassConstants),
+        .Usage = D3D11_USAGE_DEFAULT,
+        .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+    };
+    const D3D11_BUFFER_DESC settings_desc = {
+        .ByteWidth = sizeof(UpscaleSettings),
+        .Usage = D3D11_USAGE_DEFAULT,
+        .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+    };
+    const D3D11_BUFFER_DESC view_ray_desc = {
+        .ByteWidth = sizeof(ViewRays),
+        .Usage = D3D11_USAGE_DEFAULT,
+        .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+    };
+    if (FAILED(device->CreatePixelShader(__0x52594501.data(), __0x52594501.size(), nullptr, runtime.prepare_shader.GetAddressOf()))
+        || FAILED(device->CreatePixelShader(__0x5259450B.data(), __0x5259450B.size(), nullptr, runtime.prepare_pack_shader.GetAddressOf()))
+        || FAILED(device->CreateVertexShader(__0x5259450C.data(), __0x5259450C.size(), nullptr, runtime.view_ray_shader.GetAddressOf()))
+        || FAILED(device->CreateComputeShader(__0x5259450A.data(), __0x5259450A.size(), nullptr, runtime.exposure_shader.GetAddressOf()))
+        || FAILED(device->CreateBuffer(&view_ray_desc, nullptr, runtime.view_rays.GetAddressOf()))
+        || !CreateTexture(device.Get(), DXGI_FORMAT_R16_FLOAT, D3D11_BIND_UNORDERED_ACCESS, 1, 1, &runtime.exposure)
+        || FAILED(device->CreatePixelShader(__0x52594502.data(), __0x52594502.size(), nullptr, runtime.copy_shader.GetAddressOf()))
+        || FAILED(device->CreatePixelShader(__0x52594503.data(), __0x52594503.size(), nullptr, runtime.smaa_shader.GetAddressOf()))
+        || FAILED(device->CreateVertexShader(__0x52594504.data(), __0x52594504.size(), nullptr, runtime.fullscreen_shader.GetAddressOf()))
+        || FAILED(device->CreatePixelShader(__0x52594505.data(), __0x52594505.size(), nullptr, runtime.capture_shader.GetAddressOf()))
+        || FAILED(device->CreateComputeShader(__upscale_inputs.data(), __upscale_inputs.size(), nullptr, runtime.upscale_inputs.GetAddressOf()))
+        || FAILED(device->CreateComputeShader(__upscale_output.data(), __upscale_output.size(), nullptr, runtime.upscale_output.GetAddressOf()))
+        || FAILED(device->CreateBuffer(&buffer_desc, nullptr, runtime.constants.GetAddressOf()))
+        || FAILED(device->CreateBuffer(&buffer_desc, nullptr, runtime.capture_constants.GetAddressOf()))
+        || FAILED(device->CreateBuffer(&settings_desc, nullptr, runtime.upscale_settings.GetAddressOf()))
+        || !CreateTexture(device.Get(), DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET, width, height, &runtime.depth)
+        || !CreateTexture(device.Get(), motion_format, D3D11_BIND_RENDER_TARGET, width, height, &runtime.motion)
+        || !CreateTexture(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET, width, height, &runtime.color)
+        || !CreateTexture(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_UNORDERED_ACCESS, output_width, output_height,
+                          &runtime.output)) {
+      runtime = {};
+      SetStatus("Game TAA: private resource creation failed");
+      return {};
+    }
+    runtime.device = device;
+    runtime.width = width;
+    runtime.height = height;
+    runtime.output_width = output_width;
+    runtime.output_height = output_height;
+    runtime.motion_format = motion_format;
+    // The exposure is 1 before the first [NV: RTX Remix, rtx_auto_exposure.cpp:226-236].
+    constexpr std::array<float, 4> ONE = {1.f, 1.f, 1.f, 1.f};
+    context->ClearUnorderedAccessViewFloat(runtime.exposure.uav.Get(), ONE.data());
+  }
+  upscaling::SetOutputSize(output_width, output_height);
+  auto& bridge = twattila::dlaa_bridge::bridge;
+  if (!upscaling::PrepareBridge(device.Get(), output_width, output_height)) {
+    SetStatus("Game TAA: the RenoDX helper is not available (" + bridge.status + ")");
+    return {};
+  }
+
+  // The sRGB view decodes; other views (8-bit UNORM, or FP16 from the HDR addon) hold encoded values.
+  const bool srgb_view = color_view.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || color_view.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+  const bool has_hair = runtime.hair.frame == frame && runtime.hair.device == device && runtime.hair.width == width && runtime.hair.height == height;
+  // Said once when no such hair came at first (OnHairMotionDraw says when it comes).
+  static uint32_t frames_without_hair = 0;
+  constexpr uint32_t FRAMES_WITHOUT_HAIR = 600;
+  if (has_hair) {
+    frames_without_hair = FRAMES_WITHOUT_HAIR + 1;
+  } else if (frames_without_hair <= FRAMES_WITHOUT_HAIR && ++frames_without_hair == FRAMES_WITHOUT_HAIR) {
+    renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": no motion of blended hair in the first ", FRAMES_WITHOUT_HAIR,
+                          " frames: none was near, or the game does not draw it.");
+  }
+  PassConstants constants = {
+      .color_encoding = ((srgb_view || PLACE != Place::TAA) ? 0u : 1u),
+      .has_camera = (current_camera ? 1u : 0u),
+      .has_hair = (has_hair ? 1u : 0u),
+  };
+  if (current_camera) {
+    // uv = (0.5 x + 0.5 w, -0.5 y + 0.5 w) / w, as the game's mViewProjPrev.
+    const auto& rows = current_camera->view_projection;
+    for (uint32_t index = 0; index < 4; ++index) {
+      constants.current_uv[0][index] = .5f * rows[0][index] + .5f * rows[3][index];
+      constants.current_uv[1][index] = -.5f * rows[1][index] + .5f * rows[3][index];
+      constants.current_uv[2][index] = rows[3][index];
+    }
+    constants.current_z = rows[2];
+    // z / w 1 and 1000 units ahead of the camera.
+    const float forward_length = std::sqrt(rows[3][0] * rows[3][0] + rows[3][1] * rows[3][1] + rows[3][2] * rows[3][2]);
+    const auto depth_at = [&](float distance) {
+      float z = rows[2][3];
+      float w = rows[3][3];
+      for (uint32_t axis = 0; axis < 3; ++axis) {
+        const float point = current_camera->position[axis] + (rows[3][axis] / forward_length) * distance;
+        z += rows[2][axis] * point;
+        w += rows[3][axis] * point;
+      }
+      return z / w;
+    };
+    constants.depth_reversed = (depth_at(1.f) > depth_at(1000.f) ? 1u : 0u);
+  }
+
+  // The camera without its jitter (Ray Reconstruction's, FSR's, XeSS's and frame generation's; column vectors, row by
+  // row, scaled so that row 3, view forward, has unit length; a symmetric projection): the view (its rows the axes
+  // right, up, forward), the projection and the view-projection in the bridge's depth (0 near: a reversed one's z row
+  // turned to w - z), its near and far planes (none: 10 km).
+  const int chosen = ChosenUpscaler();
+  const bool nvidia_model = chosen == static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS);
+  if (!nvidia_model && !current_camera) return fail("Game TAA: FSR and XeSS need the game's camera (not found this frame)");
+  if (PLACE == Place::SCENE && (!current_camera || !runtime.scene.last_camera)) return fail("Before the tone mapper: the game's camera was not found this frame");
+  std::array<float, 16> view = {};
+  std::array<float, 16> projection = {};
+  std::array<float, 16> view_projection = {};
+  float near_plane = 0.f;
+  float far_plane = 0.f;
+  if (current_camera) {
+    auto rows = current_camera->view_projection;
+    for (uint32_t axis = 0; axis < 4; ++axis) {
+      rows[0][axis] -= current_camera->jitter_ndc[0] * rows[3][axis];
+      rows[1][axis] -= current_camera->jitter_ndc[1] * rows[3][axis];
+    }
+    const auto length = [](const std::array<float, 4>& row) { return std::sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]); };
+    const float scale = 1.f / length(rows[3]);
+    for (auto& row : rows) {
+      for (float& value : row) value *= scale;
+    }
+    if (constants.depth_reversed != 0) {
+      for (uint32_t axis = 0; axis < 4; ++axis) rows[2][axis] = rows[3][axis] - rows[2][axis];
+    }
+    const std::array<float, 3> axis_scales = {length(rows[0]), length(rows[1]), 1.f};
+    const float z_scale = rows[2][0] * rows[3][0] + rows[2][1] * rows[3][1] + rows[2][2] * rows[3][2];
+    const float z_offset = rows[2][3] - z_scale * rows[3][3];
+    projection = {axis_scales[0], 0.f, 0.f, 0.f, 0.f, axis_scales[1], 0.f, 0.f, 0.f, 0.f, z_scale, z_offset, 0.f, 0.f, 1.f, 0.f};
+    for (uint32_t axis = 0; axis < 3; ++axis) {
+      const auto& row = rows[(axis == 2) ? 3 : axis];
+      float translation = 0.f;
+      for (uint32_t k = 0; k < 3; ++k) {
+        view[(axis * 4) + k] = row[k] / axis_scales[axis];
+        translation -= view[(axis * 4) + k] * current_camera->position[k];
+      }
+      view[(axis * 4) + 3] = translation;
+    }
+    view[15] = 1.f;
+    for (uint32_t row = 0; row < 4; ++row) std::copy_n(rows[row].begin(), 4, view_projection.begin() + (row * 4));
+    near_plane = -z_offset / z_scale;
+    far_plane = (std::abs(1.f - z_scale) > 1e-6f) ? z_offset / (1.f - z_scale) : 10001.542f;
+    if (runtime.previous_kept && runtime.last_frame != UINT64_MAX && frame == runtime.last_frame + 1) {
+      constants.zoom = rysesonofrome::CameraZoom(runtime.previous_view_projection, view_projection);
+      // Once: the first zoom (over a tenth of a pixel at 4K's edge), the log's proof.
+      static bool logged_zoom = false;
+      if (std::abs(constants.zoom[0] - 1.f) > 5e-5f && !std::exchange(logged_zoom, true)) {
+        renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": the camera zooms, and its motion is in the upscaler's (last frame's scale ",
+                              constants.zoom[0], " of this one's).");
+      }
+    }
+  }
+  context->UpdateSubresource(runtime.constants.Get(), 0, nullptr, &constants, 0, 0);
+
+  inputs_of_frame.saved = std::make_unique<SavedState>();
+  SavedState& saved = *inputs_of_frame.saved;
+  saved.context = context.Get();
+  saved.targets = targets;
+  saved.depth_stencil = depth_stencil;
+  context->PSGetShader(saved.shader.GetAddressOf(), nullptr, nullptr);
+  context->PSGetShaderResources(0, 1, saved.srv.GetAddressOf());
+  for (UINT index = 0; index < saved.scene_srvs.size(); ++index) {
+    context->PSGetShaderResources(2 + index, 1, saved.scene_srvs[index].GetAddressOf());
+  }
+  for (UINT index = 0; index < saved.hair_srvs.size(); ++index) {
+    context->PSGetShaderResources(HAIR_SLOT + index, 1, saved.hair_srvs[index].GetAddressOf());
+  }
+  context->PSGetConstantBuffers(12, 1, saved.constants.GetAddressOf());
+  context->OMGetBlendState(saved.blend.GetAddressOf(), saved.blend_factor.data(), &saved.sample_mask);
+
+  const uint64_t overlay = overlay_frame.load();
+  const bool measuring = overlay != 0 && frame + 1 - overlay < 120 && runtime.last_frame != UINT64_MAX;
+  if (measuring) {
+    runtime.performance.Poll(context.Get());
+    runtime.performance.Begin(context.Get());
+    runtime.performance.Mark(context.Get());  // no stock TAA
+  }
+
+  // Preparation: depth, motion and linear color, drawn with the game's TAA vertex stage and inputs.
+  runtime.performance.Mark(context.Get());
+  {
+    ID3D11Buffer* buffers[] = {runtime.constants.Get()};
+    ID3D11RenderTargetView* outputs[] = {runtime.depth.rtv.Get(), runtime.motion.rtv.Get(), runtime.color.rtv.Get()};
+    if constexpr (PLACE == Place::TAA) {
+      context->PSSetShader(runtime.prepare_shader.Get(), nullptr, 0);
+    } else {
+      // The colour is taken at the place.
+      outputs[2] = nullptr;
+      const std::array<ID3D11ShaderResourceView*, 3> scene_inputs = {inputs[0].Get(), inputs[1].Get(), inputs[2].Get()};
+      context->PSSetShaderResources(2, static_cast<UINT>(scene_inputs.size()), scene_inputs.data());
+      context->PSSetShader((PLACE == Place::VELOCITY_PACK) ? runtime.prepare_pack_shader.Get() : runtime.prepare_shader.Get(), nullptr, 0);
+    }
+    context->PSSetConstantBuffers(12, 1, buffers);
+    // Also without hair (then not used): the shader reads them, and a view of the game's may be of another kind.
+    const std::array<ID3D11ShaderResourceView*, 2> hair = {runtime.hair.motion.srv.Get(), runtime.hair.depth.srv.Get()};
+    context->PSSetShaderResources(HAIR_SLOT, static_cast<UINT>(hair.size()), hair.data());
+    context->OMSetRenderTargets(3, outputs, nullptr);
+    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    if constexpr (PLACE == Place::SCENE) {
+      // Without the velocity pass (the game's motion blur off): the view rays and last frame's camera of our own.
+      const ViewRays rays = MakeViewRays(*current_camera, runtime.scene.last_camera);
+      context->UpdateSubresource(runtime.view_rays.Get(), 0, nullptr, &rays, 0, 0);
+      const talesofarise::dlss::ContextStateScope scope(context.Get(), runtime.private_state.Get());
+      const std::array<ID3D11ShaderResourceView*, 3> scene_inputs = {inputs[0].Get(), inputs[1].Get(), inputs[2].Get()};
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context->VSSetShader(runtime.view_ray_shader.Get(), nullptr, 0);
+      context->VSSetConstantBuffers(0, 1, runtime.view_rays.GetAddressOf());
+      context->PSSetShader(runtime.prepare_shader.Get(), nullptr, 0);
+      context->PSSetConstantBuffers(0, 1, runtime.view_rays.GetAddressOf());
+      context->PSSetConstantBuffers(12, 1, buffers);
+      context->PSSetShaderResources(2, static_cast<UINT>(scene_inputs.size()), scene_inputs.data());
+      context->PSSetShaderResources(HAIR_SLOT, static_cast<UINT>(hair.size()), hair.data());
+      context->OMSetRenderTargets(2, outputs, nullptr);
+      context->RSSetViewports(1, &viewport);
+      context->Draw(3, 0);
+    } else {
+      DrawAgain(context.Get(), command.arguments);
+    }
+    std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets = {};
+    for (uint32_t index = 0; index < game_targets.size(); ++index) game_targets[index] = targets[index].Get();
+    context->OMSetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), depth_stencil.Get());
+  }
+  runtime.performance.Mark(context.Get());
+
+  inputs_of_frame.context = context;
+  inputs_of_frame.device = device;
+  inputs_of_frame.targets = targets;
+  inputs_of_frame.target_format = target_desc.Format;
+  inputs_of_frame.viewport = viewport;
+  inputs_of_frame.depth = inputs[0];
+  inputs_of_frame.velocity = inputs[1];
+  inputs_of_frame.current_camera = current_camera;
+  inputs_of_frame.view = view;
+  inputs_of_frame.projection = projection;
+  inputs_of_frame.view_projection = view_projection;
+  inputs_of_frame.near_plane = near_plane;
+  inputs_of_frame.far_plane = far_plane;
+  inputs_of_frame.jitter_x = jitter_x;
+  inputs_of_frame.jitter_y = jitter_y;
+  inputs_of_frame.jitter_found = jitter_found;
+  inputs_of_frame.width = width;
+  inputs_of_frame.height = height;
+  inputs_of_frame.output_width = output_width;
+  inputs_of_frame.output_height = output_height;
+  inputs_of_frame.chosen = chosen;
+  inputs_of_frame.measuring = measuring;
+  inputs_of_frame.frame = frame;
+  return inputs_of_frame;
+}
+
+// The helper's evaluation of a prepared frame, its result in runtime.output (linear); `before`: the tone mapper. Hold
+// runtime_mutex.
+bool EvaluateFrame(const FrameInputs& inputs, bool before) {
+  const auto& context = inputs.context;
+  const auto& current_camera = inputs.current_camera;
+  const uint32_t width = inputs.width;
+  const uint32_t height = inputs.height;
+  const uint32_t output_width = inputs.output_width;
+  const uint32_t output_height = inputs.output_height;
+  const uint64_t frame = inputs.frame;
+  const bool measuring = inputs.measuring;
+  const auto& view = inputs.view;
+  const auto& projection = inputs.projection;
+  const auto& view_projection = inputs.view_projection;
+  const float near_plane = inputs.near_plane;
+  const float far_plane = inputs.far_plane;
+  const float jitter_x = inputs.jitter_x;
+  const float jitter_y = inputs.jitter_y;
+  const bool nvidia_model = inputs.chosen == static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS);
+  auto& bridge = twattila::dlaa_bridge::bridge;
+  const bool restart = runtime.last_frame == UINT64_MAX;
+  const bool skipped = !restart && frame != runtime.last_frame + 1;
+  if (restart) ++diagnostics.restarts;
+  if (skipped) ++diagnostics.skipped_frames;
+  // A cut to another shot (executions, cutscenes): the last frames' history is another picture's [NV: DLSS Programming
+  // Guide 3.13; DLSS-FG's Reset]. The engine's own signal is not known, so told from the two cameras as in the Total War
+  // games (world units are metres here too).
+  const auto now = std::chrono::steady_clock::now();
+  bool cut = false;
+  twattila::camera_cut::Pose pose = {};
+  if (current_camera) {
+    pose.position = {current_camera->position[0], current_camera->position[1], current_camera->position[2]};
+    for (size_t axis = 0; axis < pose.axes.size(); ++axis) std::copy_n(view.begin() + (axis * 4), 3, pose.axes[axis].begin());
+  }
+  if (restart || skipped || !current_camera || !runtime.previous_kept) {
+    runtime.cut_tracker = {};
+  } else {
+    // 3 m [NV: RTX Remix, RtCamera::isCameraCut (rtx_camera.cpp:126) with rtx.uniqueObjectDistance, 300 units of 1 cm]: this
+    // game's cuts are a few metres.
+    const auto measure = twattila::camera_cut::Test(runtime.previous_pose, pose, std::chrono::duration<float>(now - runtime.previous_time).count(),
+                                                    3.f, &runtime.cut_tracker);
+    cut = measure.cut;
+    static bool logged_cut = false;
+    if (cut && !std::exchange(logged_cut, true)) {
+      renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": the first camera cut (moved ", measure.move, " m, turned ", measure.turn_degrees,
+                            " degrees): the history of the anti-aliasing and of frame generation starts again at each.");
+    }
+  }
+  runtime.previous_pose = pose;
+  runtime.previous_time = now;
+  const bool reset = restart || skipped || cut;
+  // Ray Reconstruction with this frame's guides (the ray tracing's, while a ray-traced effect is on) and the camera.
+  // Every upscaler takes the light as it is [NV: DLSS Programming Guide 310.9.16 3.1.2]; DLSS Square Root: the shared rule's
+  // root for L, M and Ray Reconstruction (twattila/upscaler_feed.hpp SquareRootFeed; upscale_output squares it back).
+  const auto use = upscaling::CurrentUse();
+  const bool reconstruct = nvidia_model && use.ray_reconstruction != 0 && current_camera && bridge.guides
+                           && rysesonofrome::ray_tracing::HOST.guides_written();
+  runtime.reconstructed = reconstruct;
+  const uint32_t chosen_preset = preset.load();
+  const auto stage = before ? twattila::upscaler_feed::ColorStage::SCENE_LINEAR : twattila::upscaler_feed::ColorStage::TONE_MAPPED;
+  const bool square_root = twattila::upscaler_feed::SquareRootFeed(stage, chosen_preset, reconstruct, nvidia_model, dlss_input.load() == DLSS_INPUT_SQUARE_ROOT);
+  bridge.color_square_root = square_root;
+  // A colour fed another way than last frame starts the upscaler's history again: it holds the old one. Not told from the
+  // bridge's: the rays' copy of last frame's light (ray_tracing.hpp) changes that one within the frame.
+  const bool new_root = std::exchange(runtime.square_root, square_root) != square_root;
+  const bool new_place = std::exchange(runtime.before_tone_mapping, before) != before;
+  const bool new_encoding = new_root || new_place;
+  const UpscaleSettings settings = {
+      .square_root = square_root ? 1.f : 0.f,
+      .render_size = {width, height},
+      .debug_view = static_cast<uint32_t>(std::clamp(upscaling_debug_view.load(), 0, 1)),
+  };
+  twattila::dlaa_bridge::RayReconstruction reconstruction = {.preset = (use.ray_reconstruction != 0) ? use.ray_reconstruction - 1 : 0u};
+  for (uint32_t row = 0; row < 4; ++row) {
+    for (uint32_t column = 0; column < 4; ++column) {
+      reconstruction.world_to_view[(column * 4) + row] = view[(row * 4) + column];
+      reconstruction.view_to_clip[(column * 4) + row] = projection[(row * 4) + column];
+    }
+  }
+  // The inputs into the bridge (its textures' top-left), the helper's evaluation, its result into the output.
+  bool evaluated;
+  runtime.performance.Mark(context.Get());
+  twattila::dlaa_bridge::BeforeSharedWrites(context.Get());
+  {
+    const talesofarise::dlss::ContextStateScope restore(context.Get(), runtime.private_state.Get());
+    ID3D11Buffer* upscale_settings = runtime.upscale_settings.Get();
+    context->UpdateSubresource(upscale_settings, 0, nullptr, &settings, 0, 0);
+    const std::array<ID3D11ShaderResourceView*, 3> sources = {runtime.color.srv.Get(), runtime.depth.srv.Get(), runtime.motion.srv.Get()};
+    const std::array<ID3D11UnorderedAccessView*, 3> destinations = {bridge.color.uav.Get(), bridge.depth.uav.Get(), bridge.motion.uav.Get()};
+    context->CSSetShader(runtime.upscale_inputs.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, static_cast<UINT>(sources.size()), sources.data());
+    context->CSSetUnorderedAccessViews(0, static_cast<UINT>(destinations.size()), destinations.data(), nullptr);
+    context->CSSetConstantBuffers(0, 1, &upscale_settings);
+    context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    context->ClearState();
+    // Last frame's exposure of the scene, with every evaluation that reads one (K and XeSS) [NV: DLSS Programming
+    // Guide 310.9.16 3.9, only J and K read it; RTX Remix, rtx_context.cpp:790-830, last frame's].
+    const bool scene_exposure = before && upscaling::CurrentUse().scene_exposure;
+    if (scene_exposure) context->CopyResource(bridge.dlss_exposure_texture.texture.Get(), runtime.exposure.resource.Get());
+    evaluated = twattila::dlaa_bridge::Evaluate(context.Get(), width, height, jitter_x, jitter_y, reset || new_encoding, chosen_preset,
+                                                reconstruct ? &reconstruction : nullptr,
+                                                nvidia_model ? nullptr : &reconstruction.view_to_clip,
+                                                // The picture is display-referred: exposure 1, but none for L, M and Ray
+                                                // Reconstruction, which expose by themselves [NV: ibid. 3.9: only J and K read it].
+                                                {.exposure = (before || reconstruct || (nvidia_model && chosen_preset != NVSDK_NGX_DLSS_Hint_Render_Preset_K)) ? 0.f : 1.f,
+                                                 .exposure_texture = scene_exposure});
+    if (evaluated) {
+      const std::array<ID3D11ShaderResourceView*, 3> results = {bridge.output.srv.Get(), bridge.motion.srv.Get(), bridge.color.srv.Get()};
+      ID3D11UnorderedAccessView* output = runtime.output.uav.Get();
+      context->CSSetShader(runtime.upscale_output.Get(), nullptr, 0);
+      context->CSSetShaderResources(0, static_cast<UINT>(results.size()), results.data());
+      context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+      context->CSSetConstantBuffers(0, 1, &upscale_settings);
+      context->Dispatch((output_width + 7) / 8, (output_height + 7) / 8, 1);
+    }
+  }
+  runtime.performance.Mark(context.Get());
+  if (!evaluated) {
+    runtime.last_frame = UINT64_MAX;
+    if (measuring) runtime.performance.End(nullptr);
+    SetStatus("Game TAA: no answer from the RenoDX helper (" + bridge.status + ")");
+    return false;
+  }
+  rysesonofrome::dlss_capture::OnEvaluate(context.Get(), runtime.color.resource.Get(), runtime.motion.resource.Get(),
+                                          runtime.depth.resource.Get(), width, height, jitter_x, jitter_y, reset);
+  // Frame generation's inputs (the bridge's depth and motion; its HUD-less image after the post pass: OnPostDraw).
+  if (current_camera) {
+    if (twattila::frame_generation::Wanted()) {
+      runtime.generation = {
+          .width = width,
+          .height = height,
+          .jitter_x = jitter_x,
+          .jitter_y = jitter_y,
+          .reset = reset,
+          .near_plane = near_plane,
+          .far_plane = far_plane,
+      };
+      twattila::frame_generation::SetCamera(&runtime.generation, projection, view, view_projection,
+                                            (reset || !runtime.previous_kept) ? view_projection : runtime.previous_view_projection,
+                                            current_camera->position);
+      runtime.generation_frame = frame;
+    }
+    runtime.previous_view_projection = view_projection;
+  }
+  runtime.previous_kept = current_camera.has_value();
+
+  return true;
+}
+
+// Debug: the stages of an upscaled frame (capture_requested).
+void CaptureFrame(const FrameInputs& inputs) {
+  const auto& context = inputs.context;
+  const uint64_t frame = inputs.frame;
+  if (capture_requested.exchange(false)) capture_frame.store(frame);
+  if (const uint64_t captured = capture_frame.load(); captured == frame || captured + 1 == frame) {
+    const std::string_view next = (captured == frame ? "" : "_next");
+    CaptureTexture(context.Get(), runtime.color.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, std::format("dlss_input{}", next),
+                   1.f, 0.f, 1.f / 2.2f);
+    if (captured == frame) {
+      // Pixels / 32 around gray, and fine: -0.5 to 0.5 pixels (still camera: gray).
+      CaptureTexture(context.Get(), runtime.motion.resource.Get(), runtime.motion_format, "dlss_motion", 1.f / 32.f, .5f, 1.f);
+      CaptureTexture(context.Get(), runtime.motion.resource.Get(), runtime.motion_format, "dlss_motion_fine", 1.f, .5f, 1.f);
+    }
+    CaptureTexture(context.Get(), runtime.output.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, std::format("dlss_output{}", next),
+                   1.f, 0.f, 1.f / 2.2f);
+    renodx::utils::log::i("[Ryse DLSS] Captured frame ", frame, ": jitter (", inputs.jitter_x, ", ", inputs.jitter_y, ") pixels, camera ",
+                          (inputs.current_camera ? "found" : "not found"));
+  }
+}
+
+// What a frame with the upscaler leaves for the next one and for the page. Hold runtime_mutex.
+void FinishFrame(const FrameInputs& inputs) {
+  const auto& context = inputs.context;
+  const uint32_t width = inputs.width;
+  const uint32_t height = inputs.height;
+  const uint32_t output_width = inputs.output_width;
+  const uint32_t output_height = inputs.output_height;
+  const uint64_t frame = inputs.frame;
+  const bool measuring = inputs.measuring;
+  const bool upscaling = width < output_width || height < output_height;
+  const int chosen = inputs.chosen;
+  const bool nvidia_model = chosen == static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS);
+  const bool jitter_found = inputs.jitter_found;
+  const bool reconstruct = runtime.reconstructed;
+  if (measuring) runtime.performance.End(context.Get());
+  runtime.last_frame = frame;
+  last_dlss_frame.store(frame);
+  {
+    const std::unique_lock lock(state.mutex);
+    state.claimed_frame = frame;
+    ++state.completed;
+    state.render_width = width;
+    state.render_height = height;
+    state.output_width = output_width;
+    state.output_height = output_height;
+    state.performance = runtime.performance.Snapshot();
+  }
+  std::string status = nvidia_model ? std::string(upscaling ? AA_MODES[static_cast<size_t>(requested_mode.load())].name : "DLAA")
+                                    : std::format("{} at {:.0f}%", UPSCALERS[chosen], 100.f * static_cast<float>(width) / static_cast<float>(output_width));
+  status += reconstruct ? " active, Ray Reconstruction on" : " active";
+  if (!jitter_found) status += ", but the game's jitter was not found (see below)";
+  SetStatus(status);
 }
 
 constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_action::CallbackResult<Context> {
@@ -1767,6 +2668,7 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
     return {};
   } else {
     if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
+    if (PlacedBefore()) return {};
     // Off: the stock TAA runs (the game's jitter measured for Advanced's diagnostics alone, below).
     const AAMode mode = requested_mode.load();
     const bool active = mode != AAMode::OFF;
@@ -1782,521 +2684,18 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
     const uint64_t page = aa_page_frame.load(std::memory_order_relaxed);
     const bool diagnostics_shown = page != 0 && frame + 1 - page < 120;
     if (!active && !diagnostics_shown) return {};
-    const auto fail = [active](std::string_view message) -> command_action::CallbackResult<Context> {
-      if (active) SetStatus(message);
-      return {};
-    };
-    const auto context = ImmediateContext(command.cmd_list);
-    if (!context) return fail("Game TAA: drawn on a deferred context");
-    {
-      ComPtr<ID3D11Predicate> predicate;
-      context->GetPredication(predicate.GetAddressOf(), nullptr);
-      if (predicate) return fail("Game TAA: predicated draw unsupported");
-    }
-
-    // The game's bindings: inputs t2-t4, its target, PER_BATCH and the per-frame camera (VS b2).
-    std::array<ComPtr<ID3D11ShaderResourceView>, 3> inputs;
-    {
-      std::array<ID3D11ShaderResourceView*, 3> pointers = {};
-      context->PSGetShaderResources(2, 3, pointers.data());
-      for (uint32_t index = 0; index < inputs.size(); ++index) inputs[index].Attach(pointers[index]);
-    }
-    std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
-    ComPtr<ID3D11DepthStencilView> depth_stencil;
-    {
-      std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> pointers = {};
-      context->OMGetRenderTargets(static_cast<UINT>(pointers.size()), pointers.data(), depth_stencil.GetAddressOf());
-      for (uint32_t index = 0; index < targets.size(); ++index) targets[index].Attach(pointers[index]);
-    }
-    if (!inputs[0] || !inputs[1] || !inputs[2] || !targets[0]) return fail("Game TAA: unexpected bindings");
-    D3D11_SHADER_RESOURCE_VIEW_DESC color_view = {};
-    inputs[2]->GetDesc(&color_view);
-    ComPtr<ID3D11Resource> color_resource;
-    inputs[2]->GetResource(color_resource.GetAddressOf());
-    ComPtr<ID3D11Texture2D> color_texture;
-    ComPtr<ID3D11Resource> target_resource;
-    targets[0]->GetResource(target_resource.GetAddressOf());
-    ComPtr<ID3D11Texture2D> target_texture;
-    if (color_view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || FAILED(color_resource.As(&color_texture))
-        || FAILED(target_resource.As(&target_texture))) {
-      return fail("Game TAA: unexpected texture layout");
-    }
-    D3D11_TEXTURE2D_DESC color_desc = {};
-    color_texture->GetDesc(&color_desc);
-    D3D11_TEXTURE2D_DESC target_desc = {};
-    target_texture->GetDesc(&target_desc);
-    D3D11_VIEWPORT viewport = {};
-    UINT viewport_count = 1;
-    context->RSGetViewports(&viewport_count, &viewport);
-    // The render size: the textures' (Rendering Resolution). A viewport inside them is the game's dynamic resolution
-    // (osm_*), which its own passes do not handle on PC.
-    const uint32_t width = color_desc.Width;
-    const uint32_t height = color_desc.Height;
-    if (target_desc.Width != width || target_desc.Height != height || viewport_count != 1 || viewport.TopLeftX != 0
-        || viewport.TopLeftY != 0 || viewport.Width != static_cast<float>(width) || viewport.Height != static_cast<float>(height)) {
-      return fail(std::format("Game TAA: unexpected size (input {}x{}, output {}x{}, viewport {}x{}; the game's dynamic "
-                              "resolution is not supported)",
-                              width, height, target_desc.Width, target_desc.Height, viewport.Width, viewport.Height));
-    }
-
     const std::lock_guard runtime_lock(runtime_mutex);
-    // This frame's jitter: the main camera bound at the TAA (VS PER_FRAME), or its latest jittered upload of
-    // this frame when the bound one is not jittered.
-    float jitter_ndc_x = 0.f;
-    float jitter_ndc_y = 0.f;
-    bool jitter_found = false;
-    std::optional<Camera> current_camera;  // for the motion vectors
-    {
-      ComPtr<ID3D11Buffer> per_frame;
-      UINT first_constant = 0;
-      UINT constant_count = 0;
-      context->VSGetConstantBuffers1(2, 1, per_frame.GetAddressOf(), &first_constant, &constant_count);
-      std::optional<Camera> bound;
-      if (per_frame && constant_count >= 7) {
-        const uint64_t offset = uint64_t{first_constant} * 16;
-        rysesonofrome::dlss::constants::Watch(per_frame.Get(), static_cast<uint32_t>(offset + 7 * 16));
-        std::array<std::byte, 7 * 16> bytes;
-        if (rysesonofrome::dlss::constants::Read(per_frame.Get(), offset, bytes)) bound = ReadCamera(bytes);
-      }
-      // Below 1/200 pixel: float noise of an unjittered matrix.
-      const auto is_jittered = [&](const Camera& camera) {
-        return std::abs(camera.jitter_ndc[0]) * width > .01f || std::abs(camera.jitter_ndc[1]) * height > .01f;
-      };
-      uint32_t uploads = 0;
-      uint32_t jittered = 0;
-      std::optional<Camera> uploaded;
-      if (bound) {
-        const auto same_position = [&](const Camera& camera) {
-          float distance2 = 0.f;
-          float length2 = 1.f;
-          for (uint32_t axis = 0; axis < 3; ++axis) {
-            const float difference = camera.position[axis] - bound->position[axis];
-            distance2 += difference * difference;
-            length2 += bound->position[axis] * bound->position[axis];
-          }
-          return distance2 <= 1.0000596e-8f * length2;
-        };
-        const std::lock_guard lock(camera_uploads.mutex);
-        if (camera_uploads.frame == frame) {
-          uploads = camera_uploads.count;
-          const auto kept = std::min<uint32_t>(uploads, static_cast<uint32_t>(camera_uploads.latest.size()));
-          for (uint32_t back = 1; back <= kept; ++back) {
-            const auto& camera = camera_uploads.latest[(uploads - back) % camera_uploads.latest.size()];
-            if (!same_position(camera) || !is_jittered(camera)) continue;
-            ++jittered;
-            if (!uploaded) uploaded = camera;
-          }
-        }
-      }
-      const bool use_upload = bound && !is_jittered(*bound) && uploaded;
-      current_camera = (use_upload ? uploaded : bound);
-      if (current_camera) {
-        jitter_ndc_x = current_camera->jitter_ndc[0];
-        jitter_ndc_y = current_camera->jitter_ndc[1];
-        // Half a pixel at most (DLSS Programming Guide 3.7.3), 2% over for the matrix's float noise.
-        jitter_found = std::abs(jitter_ndc_x) * width <= 1.02f && std::abs(jitter_ndc_y) * height <= 1.02f;
-      }
-      if (!jitter_found) {
-        jitter_ndc_x = 0.f;
-        jitter_ndc_y = 0.f;
-      }
-      if (diagnostics_shown) {
-        diagnostics.camera_uploads.store(uploads);
-        diagnostics.jittered_uploads.store(jittered);
-        diagnostics.from_upload.store(use_upload);
-      }
-    }
-    // NDC up, pixels down. DLSS: the sample offset in render pixels.
-    const float jitter_x = jitter_ndc_x * 0.5f * width;
-    const float jitter_y = -jitter_ndc_y * 0.5f * height;
-    diagnostics.jitter_found.store(jitter_found);
-    if (diagnostics_shown) {
-      // Positions until the first one repeats; more than 1024: no repeat (random). Below 1/200 pixel (float
-      // noise of an unjittered matrix): not jittering.
-      diagnostics.measured.store(true);
-      const bool jittering = std::abs(jitter_x) > .005f || std::abs(jitter_y) > .005f;
-      if (!jittering) {
-        diagnostics.jitter_phases.store(1);
-        diagnostics.jitter_frames = 0;
-      } else if (diagnostics.jitter_frames != 0 && std::abs(jitter_x - diagnostics.first_jitter[0]) < .01f
-                 && std::abs(jitter_y - diagnostics.first_jitter[1]) < .01f) {
-        diagnostics.jitter_phases.store(diagnostics.jitter_frames);
-        diagnostics.jitter_frames = 1;
-      } else if (diagnostics.jitter_frames == 0 || diagnostics.jitter_frames > 1024) {
-        if (diagnostics.jitter_frames > 1024) diagnostics.jitter_phases.store(diagnostics.jitter_frames);
-        diagnostics.first_jitter = {jitter_x, jitter_y};
-        diagnostics.jitter_frames = 1;
-      } else {
-        ++diagnostics.jitter_frames;
-      }
-      if (jittering != diagnostics.jittering) {
-        diagnostics.jittering = jittering;
-        renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": the game's jitter ", (jittering ? "started" : "stopped"), " (r_PostAAMode ",
-                              postaamode.load(), ", DLAA ", (active ? "on" : "off"), ", camera uploads ", diagnostics.camera_uploads.load(),
-                              ", jittered main camera ", diagnostics.jittered_uploads.load(), ")");
-      }
-    }
-    // The first frames' jitter, once a session (the log's proof that it was found).
-    if (diagnostics.logged < 32) {
-      ++diagnostics.logged;
-      renodx::utils::log::i("[Ryse DLSS] frame ", frame, " jitter ", (jitter_found ? "" : "(not found) "), "ndc (", jitter_ndc_x,
-                            ", ", jitter_ndc_y, ") pixels (", jitter_x, ", ", jitter_y, ")");
-    }
-    if (!active) return {};
-
-    uint32_t display_width;
-    uint32_t display_height;
-    {
-      const std::shared_lock lock(state.mutex);
-      display_width = (state.display_width != 0 ? state.display_width : width);
-      display_height = (state.display_height != 0 ? state.display_height : height);
-    }
-    if (width > display_width || height > display_height) {
-      SetStatus("Game TAA: the render size is above the display size (supersampling): the upscaler needs it at or below");
-      return {};
-    }
-    // Below the display size (the native upscale follows) the helper upscales to it (any size: the mode's, or another
-    // in the frames before the mode's resolution is set). Otherwise DLAA (or FSR's / XeSS's native anti-aliasing).
-    const bool upscaling = width < display_width || height < display_height;
-    const uint32_t output_width = (upscaling ? display_width : width);
-    const uint32_t output_height = (upscaling ? display_height : height);
-
-    ComPtr<ID3D11Device> device;
-    context->GetDevice(device.GetAddressOf());
-    const DXGI_FORMAT motion_format = upscaling::CurrentUse().motion_format;
-    if (runtime.device != device || runtime.width != width || runtime.height != height || runtime.output_width != output_width
-        || runtime.output_height != output_height || runtime.motion_format != motion_format) {
-      renodx::utils::log::i("[Ryse DLSS] TAA input ", width, "x", height, ", output ", output_width, "x", output_height, ", color view format ",
-                            static_cast<uint32_t>(color_view.Format), ", target format ", static_cast<uint32_t>(target_desc.Format), ", motion ",
-                            (motion_format == DXGI_FORMAT_R32G32_FLOAT ? "32-bit" : "16-bit"));
-      auto performance = std::move(runtime.performance);
-      runtime = {};
-      runtime.performance = std::move(performance);
-      if (!talesofarise::dlss::MakeContextState(device.Get(), &runtime.private_state)) {
-        SetStatus("Game TAA: D3D11.1 context-state support unavailable");
-        return {};
-      }
-      const D3D11_BUFFER_DESC buffer_desc = {
-          .ByteWidth = sizeof(PassConstants),
-          .Usage = D3D11_USAGE_DEFAULT,
-          .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
-      };
-      const D3D11_BUFFER_DESC settings_desc = {
-          .ByteWidth = sizeof(UpscaleSettings),
-          .Usage = D3D11_USAGE_DEFAULT,
-          .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
-      };
-      if (FAILED(device->CreatePixelShader(__0x52594501.data(), __0x52594501.size(), nullptr, runtime.prepare_shader.GetAddressOf()))
-          || FAILED(device->CreatePixelShader(__0x52594502.data(), __0x52594502.size(), nullptr, runtime.copy_shader.GetAddressOf()))
-          || FAILED(device->CreatePixelShader(__0x52594503.data(), __0x52594503.size(), nullptr, runtime.smaa_shader.GetAddressOf()))
-          || FAILED(device->CreateVertexShader(__0x52594504.data(), __0x52594504.size(), nullptr, runtime.fullscreen_shader.GetAddressOf()))
-          || FAILED(device->CreatePixelShader(__0x52594505.data(), __0x52594505.size(), nullptr, runtime.capture_shader.GetAddressOf()))
-          || FAILED(device->CreateComputeShader(__upscale_inputs.data(), __upscale_inputs.size(), nullptr, runtime.upscale_inputs.GetAddressOf()))
-          || FAILED(device->CreateComputeShader(__upscale_output.data(), __upscale_output.size(), nullptr, runtime.upscale_output.GetAddressOf()))
-          || FAILED(device->CreateBuffer(&buffer_desc, nullptr, runtime.constants.GetAddressOf()))
-          || FAILED(device->CreateBuffer(&buffer_desc, nullptr, runtime.capture_constants.GetAddressOf()))
-          || FAILED(device->CreateBuffer(&settings_desc, nullptr, runtime.upscale_settings.GetAddressOf()))
-          || !CreateTexture(device.Get(), DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET, width, height, &runtime.depth)
-          || !CreateTexture(device.Get(), motion_format, D3D11_BIND_RENDER_TARGET, width, height, &runtime.motion)
-          || !CreateTexture(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET, width, height, &runtime.color)
-          || !CreateTexture(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_UNORDERED_ACCESS, output_width, output_height,
-                            &runtime.output)) {
-        runtime = {};
-        SetStatus("Game TAA: private resource creation failed");
-        return {};
-      }
-      runtime.device = device;
-      runtime.width = width;
-      runtime.height = height;
-      runtime.output_width = output_width;
-      runtime.output_height = output_height;
-      runtime.motion_format = motion_format;
-    }
-    upscaling::SetOutputSize(output_width, output_height);
-    auto& bridge = twattila::dlaa_bridge::bridge;
-    if (!upscaling::PrepareBridge(device.Get(), output_width, output_height)) {
-      SetStatus("Game TAA: the RenoDX helper is not available (" + bridge.status + ")");
-      return {};
-    }
-
-    // The sRGB view decodes; other views (8-bit UNORM, or FP16 from the HDR addon) hold encoded values.
-    const bool srgb_view = color_view.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || color_view.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-    const bool has_hair = runtime.hair.frame == frame && runtime.hair.device == device && runtime.hair.width == width && runtime.hair.height == height;
-    // Said once when no such hair came at first (OnHairMotionDraw says when it comes).
-    static uint32_t frames_without_hair = 0;
-    constexpr uint32_t FRAMES_WITHOUT_HAIR = 600;
-    if (has_hair) {
-      frames_without_hair = FRAMES_WITHOUT_HAIR + 1;
-    } else if (frames_without_hair <= FRAMES_WITHOUT_HAIR && ++frames_without_hair == FRAMES_WITHOUT_HAIR) {
-      renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": no motion of blended hair in the first ", FRAMES_WITHOUT_HAIR,
-                            " frames: none was near, or the game does not draw it.");
-    }
-    PassConstants constants = {
-        .color_encoding = (srgb_view ? 0u : 1u),
-        .has_camera = (current_camera ? 1u : 0u),
-        .has_hair = (has_hair ? 1u : 0u),
-    };
-    if (current_camera) {
-      // uv = (0.5 x + 0.5 w, -0.5 y + 0.5 w) / w, as the game's mViewProjPrev.
-      const auto& rows = current_camera->view_projection;
-      for (uint32_t index = 0; index < 4; ++index) {
-        constants.current_uv[0][index] = .5f * rows[0][index] + .5f * rows[3][index];
-        constants.current_uv[1][index] = -.5f * rows[1][index] + .5f * rows[3][index];
-        constants.current_uv[2][index] = rows[3][index];
-      }
-      constants.current_z = rows[2];
-      // z / w 1 and 1000 units ahead of the camera.
-      const float forward_length = std::sqrt(rows[3][0] * rows[3][0] + rows[3][1] * rows[3][1] + rows[3][2] * rows[3][2]);
-      const auto depth_at = [&](float distance) {
-        float z = rows[2][3];
-        float w = rows[3][3];
-        for (uint32_t axis = 0; axis < 3; ++axis) {
-          const float point = current_camera->position[axis] + (rows[3][axis] / forward_length) * distance;
-          z += rows[2][axis] * point;
-          w += rows[3][axis] * point;
-        }
-        return z / w;
-      };
-      constants.depth_reversed = (depth_at(1.f) > depth_at(1000.f) ? 1u : 0u);
-    }
-
-    // The camera without its jitter (Ray Reconstruction's, FSR's, XeSS's and frame generation's; column vectors, row by
-    // row, scaled so that row 3, view forward, has unit length; a symmetric projection): the view (its rows the axes
-    // right, up, forward), the projection and the view-projection in the bridge's depth (0 near: a reversed one's z row
-    // turned to w - z), its near and far planes (none: 10 km).
-    const int chosen = ChosenUpscaler();
-    const bool nvidia_model = chosen == static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS);
-    if (!nvidia_model && !current_camera) return fail("Game TAA: FSR and XeSS need the game's camera (not found this frame)");
-    std::array<float, 16> view = {};
-    std::array<float, 16> projection = {};
-    std::array<float, 16> view_projection = {};
-    float near_plane = 0.f;
-    float far_plane = 0.f;
-    if (current_camera) {
-      auto rows = current_camera->view_projection;
-      for (uint32_t axis = 0; axis < 4; ++axis) {
-        rows[0][axis] -= current_camera->jitter_ndc[0] * rows[3][axis];
-        rows[1][axis] -= current_camera->jitter_ndc[1] * rows[3][axis];
-      }
-      const auto length = [](const std::array<float, 4>& row) { return std::sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]); };
-      const float scale = 1.f / length(rows[3]);
-      for (auto& row : rows) {
-        for (float& value : row) value *= scale;
-      }
-      if (constants.depth_reversed != 0) {
-        for (uint32_t axis = 0; axis < 4; ++axis) rows[2][axis] = rows[3][axis] - rows[2][axis];
-      }
-      const std::array<float, 3> axis_scales = {length(rows[0]), length(rows[1]), 1.f};
-      const float z_scale = rows[2][0] * rows[3][0] + rows[2][1] * rows[3][1] + rows[2][2] * rows[3][2];
-      const float z_offset = rows[2][3] - z_scale * rows[3][3];
-      projection = {axis_scales[0], 0.f, 0.f, 0.f, 0.f, axis_scales[1], 0.f, 0.f, 0.f, 0.f, z_scale, z_offset, 0.f, 0.f, 1.f, 0.f};
-      for (uint32_t axis = 0; axis < 3; ++axis) {
-        const auto& row = rows[(axis == 2) ? 3 : axis];
-        float translation = 0.f;
-        for (uint32_t k = 0; k < 3; ++k) {
-          view[(axis * 4) + k] = row[k] / axis_scales[axis];
-          translation -= view[(axis * 4) + k] * current_camera->position[k];
-        }
-        view[(axis * 4) + 3] = translation;
-      }
-      view[15] = 1.f;
-      for (uint32_t row = 0; row < 4; ++row) std::copy_n(rows[row].begin(), 4, view_projection.begin() + (row * 4));
-      near_plane = -z_offset / z_scale;
-      far_plane = (std::abs(1.f - z_scale) > 1e-6f) ? z_offset / (1.f - z_scale) : 10001.542f;
-      if (runtime.previous_kept && runtime.last_frame != UINT64_MAX && frame == runtime.last_frame + 1) {
-        constants.zoom = rysesonofrome::CameraZoom(runtime.previous_view_projection, view_projection);
-        // Once: the first zoom (over a tenth of a pixel at 4K's edge), the log's proof.
-        static bool logged_zoom = false;
-        if (std::abs(constants.zoom[0] - 1.f) > 5e-5f && !std::exchange(logged_zoom, true)) {
-          renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": the camera zooms, and its motion is in the upscaler's (last frame's scale ",
-                                constants.zoom[0], " of this one's).");
-        }
-      }
-    }
-    context->UpdateSubresource(runtime.constants.Get(), 0, nullptr, &constants, 0, 0);
-
-    constexpr UINT HAIR_SLOT = 8;  // 0x52594501's t8, t9
-    // The game's pixel-stage and output state this pass changes, restored on every exit (CryEngine caches
-    // its bindings).
-    struct SavedState {
-      ID3D11DeviceContext1* context;
-      ComPtr<ID3D11PixelShader> shader;
-      ComPtr<ID3D11ShaderResourceView> srv;
-      std::array<ComPtr<ID3D11ShaderResourceView>, 2> hair_srvs;
-      ComPtr<ID3D11Buffer> constants;
-      ComPtr<ID3D11BlendState> blend;
-      std::array<float, 4> blend_factor = {};
-      UINT sample_mask = 0;
-      const std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT>* targets;
-      ID3D11DepthStencilView* depth_stencil;
-
-      ~SavedState() {
-        std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> pointers = {};
-        for (uint32_t index = 0; index < pointers.size(); ++index) pointers[index] = (*targets)[index].Get();
-        context->OMSetRenderTargets(static_cast<UINT>(pointers.size()), pointers.data(), depth_stencil);
-        context->OMSetBlendState(blend.Get(), blend_factor.data(), sample_mask);
-        context->PSSetShader(shader.Get(), nullptr, 0);
-        ID3D11ShaderResourceView* srvs[] = {srv.Get()};
-        context->PSSetShaderResources(0, 1, srvs);
-        const std::array<ID3D11ShaderResourceView*, 2> hair_pointers = {hair_srvs[0].Get(), hair_srvs[1].Get()};
-        context->PSSetShaderResources(HAIR_SLOT, static_cast<UINT>(hair_pointers.size()), hair_pointers.data());
-        ID3D11Buffer* buffers[] = {constants.Get()};
-        context->PSSetConstantBuffers(12, 1, buffers);
-      }
-    } saved = {.context = context.Get(), .targets = &targets, .depth_stencil = depth_stencil.Get()};
-    context->PSGetShader(saved.shader.GetAddressOf(), nullptr, nullptr);
-    context->PSGetShaderResources(0, 1, saved.srv.GetAddressOf());
-    for (UINT index = 0; index < saved.hair_srvs.size(); ++index) {
-      context->PSGetShaderResources(HAIR_SLOT + index, 1, saved.hair_srvs[index].GetAddressOf());
-    }
-    context->PSGetConstantBuffers(12, 1, saved.constants.GetAddressOf());
-    context->OMGetBlendState(saved.blend.GetAddressOf(), saved.blend_factor.data(), &saved.sample_mask);
-
-    const uint64_t overlay = overlay_frame.load();
-    const bool measuring = overlay != 0 && frame + 1 - overlay < 120 && runtime.last_frame != UINT64_MAX;
-    if (measuring) {
-      runtime.performance.Poll(context.Get());
-      runtime.performance.Begin(context.Get());
-      runtime.performance.Mark(context.Get());  // no stock TAA
-    }
-
-    // Preparation: depth, motion and linear color, drawn with the game's TAA vertex stage and inputs.
-    runtime.performance.Mark(context.Get());
-    {
-      ID3D11Buffer* buffers[] = {runtime.constants.Get()};
-      ID3D11RenderTargetView* outputs[] = {runtime.depth.rtv.Get(), runtime.motion.rtv.Get(), runtime.color.rtv.Get()};
-      context->PSSetShader(runtime.prepare_shader.Get(), nullptr, 0);
-      context->PSSetConstantBuffers(12, 1, buffers);
-      // Also without hair (then not used): the shader reads them, and a view of the game's may be of another kind.
-      const std::array<ID3D11ShaderResourceView*, 2> hair = {runtime.hair.motion.srv.Get(), runtime.hair.depth.srv.Get()};
-      context->PSSetShaderResources(HAIR_SLOT, static_cast<UINT>(hair.size()), hair.data());
-      context->OMSetRenderTargets(3, outputs, nullptr);
-      context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-      DrawAgain(context.Get(), command.arguments);
-      std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets = {};
-      for (uint32_t index = 0; index < game_targets.size(); ++index) game_targets[index] = targets[index].Get();
-      context->OMSetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), depth_stencil.Get());
-    }
-    runtime.performance.Mark(context.Get());
-
-    const bool restart = runtime.last_frame == UINT64_MAX;
-    const bool skipped = !restart && frame != runtime.last_frame + 1;
-    if (restart) ++diagnostics.restarts;
-    if (skipped) ++diagnostics.skipped_frames;
-    // A cut to another shot (executions, cutscenes): the last frames' history is another picture's [NV: DLSS Programming
-    // Guide 3.13; DLSS-FG's Reset]. The engine's own signal is not known, so told from the two cameras as in the Total War
-    // games (world units are metres here too).
-    const auto now = std::chrono::steady_clock::now();
-    bool cut = false;
-    twattila::camera_cut::Pose pose = {};
-    if (current_camera) {
-      pose.position = {current_camera->position[0], current_camera->position[1], current_camera->position[2]};
-      for (size_t axis = 0; axis < pose.axes.size(); ++axis) std::copy_n(view.begin() + (axis * 4), 3, pose.axes[axis].begin());
-    }
-    if (restart || skipped || !current_camera || !runtime.previous_kept) {
-      runtime.cut_tracker = {};
-    } else {
-      // 3 m [NV: RTX Remix, RtCamera::isCameraCut (rtx_camera.cpp:126) with rtx.uniqueObjectDistance, 300 units of 1 cm]: this
-      // game's cuts are a few metres.
-      const auto measure = twattila::camera_cut::Test(runtime.previous_pose, pose, std::chrono::duration<float>(now - runtime.previous_time).count(),
-                                                      3.f, &runtime.cut_tracker);
-      cut = measure.cut;
-      static bool logged_cut = false;
-      if (cut && !std::exchange(logged_cut, true)) {
-        renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": the first camera cut (moved ", measure.move, " m, turned ", measure.turn_degrees,
-                              " degrees): the history of the anti-aliasing and of frame generation starts again at each.");
-      }
-    }
-    runtime.previous_pose = pose;
-    runtime.previous_time = now;
-    const bool reset = restart || skipped || cut;
-    // Ray Reconstruction with this frame's guides (the ray tracing's, while a ray-traced effect is on) and the camera.
-    // Every upscaler takes the light as it is [NV: DLSS Programming Guide 310.9.16 3.1.2]; DLSS Square Root: the shared rule's
-    // root for L, M and Ray Reconstruction (twattila/upscaler_feed.hpp SquareRootFeed; upscale_output squares it back).
-    const auto use = upscaling::CurrentUse();
-    const bool reconstruct = nvidia_model && use.ray_reconstruction != 0 && current_camera && bridge.guides
-                             && rysesonofrome::ray_tracing::HOST.guides_written();
-    const uint32_t chosen_preset = preset.load();
-    const bool square_root = twattila::upscaler_feed::SquareRootFeed(twattila::upscaler_feed::ColorStage::TONE_MAPPED, chosen_preset,
-                                                                     reconstruct, nvidia_model, dlss_square_root.load());
-    bridge.color_square_root = square_root;
-    // A colour fed another way than last frame starts the upscaler's history again: it holds the old one. Not told from the
-    // bridge's: the rays' copy of last frame's light (ray_tracing.hpp) changes that one within the frame.
-    const bool new_encoding = std::exchange(runtime.square_root, square_root) != square_root;
-    const UpscaleSettings settings = {
-        .square_root = square_root ? 1.f : 0.f,
-        .render_size = {width, height},
-        .debug_view = static_cast<uint32_t>(std::clamp(upscaling_debug_view.load(), 0, 1)),
-    };
-    twattila::dlaa_bridge::RayReconstruction reconstruction = {.preset = (use.ray_reconstruction != 0) ? use.ray_reconstruction - 1 : 0u};
-    for (uint32_t row = 0; row < 4; ++row) {
-      for (uint32_t column = 0; column < 4; ++column) {
-        reconstruction.world_to_view[(column * 4) + row] = view[(row * 4) + column];
-        reconstruction.view_to_clip[(column * 4) + row] = projection[(row * 4) + column];
-      }
-    }
-    // The inputs into the bridge (its textures' top-left), the helper's evaluation, its result into the output.
-    bool evaluated;
-    runtime.performance.Mark(context.Get());
-    twattila::dlaa_bridge::BeforeSharedWrites(context.Get());
-    {
-      const talesofarise::dlss::ContextStateScope restore(context.Get(), runtime.private_state.Get());
-      ID3D11Buffer* upscale_settings = runtime.upscale_settings.Get();
-      context->UpdateSubresource(upscale_settings, 0, nullptr, &settings, 0, 0);
-      const std::array<ID3D11ShaderResourceView*, 3> sources = {runtime.color.srv.Get(), runtime.depth.srv.Get(), runtime.motion.srv.Get()};
-      const std::array<ID3D11UnorderedAccessView*, 3> destinations = {bridge.color.uav.Get(), bridge.depth.uav.Get(), bridge.motion.uav.Get()};
-      context->CSSetShader(runtime.upscale_inputs.Get(), nullptr, 0);
-      context->CSSetShaderResources(0, static_cast<UINT>(sources.size()), sources.data());
-      context->CSSetUnorderedAccessViews(0, static_cast<UINT>(destinations.size()), destinations.data(), nullptr);
-      context->CSSetConstantBuffers(0, 1, &upscale_settings);
-      context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-      context->ClearState();
-      evaluated = twattila::dlaa_bridge::Evaluate(context.Get(), width, height, jitter_x, jitter_y, reset || new_encoding, chosen_preset,
-                                                  reconstruct ? &reconstruction : nullptr,
-                                                  nvidia_model ? nullptr : &reconstruction.view_to_clip,
-                                                  // The picture is display-referred: exposure 1, but none for L, M and Ray
-                                                  // Reconstruction, which expose by themselves [NV: ibid. 3.9: only J and K read it].
-                                                  {.exposure = (reconstruct || (nvidia_model && chosen_preset != NVSDK_NGX_DLSS_Hint_Render_Preset_K)) ? 0.f : 1.f});
-      if (evaluated) {
-        const std::array<ID3D11ShaderResourceView*, 3> results = {bridge.output.srv.Get(), bridge.motion.srv.Get(), bridge.color.srv.Get()};
-        ID3D11UnorderedAccessView* output = runtime.output.uav.Get();
-        context->CSSetShader(runtime.upscale_output.Get(), nullptr, 0);
-        context->CSSetShaderResources(0, static_cast<UINT>(results.size()), results.data());
-        context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-        context->CSSetConstantBuffers(0, 1, &upscale_settings);
-        context->Dispatch((output_width + 7) / 8, (output_height + 7) / 8, 1);
-      }
-    }
-    runtime.performance.Mark(context.Get());
-    if (!evaluated) {
-      runtime.last_frame = UINT64_MAX;
-      if (measuring) runtime.performance.End(nullptr);
-      SetStatus("Game TAA: no answer from the RenoDX helper (" + bridge.status + ")");
-      return {};
-    }
-    rysesonofrome::dlss_capture::OnEvaluate(context.Get(), runtime.color.resource.Get(), runtime.motion.resource.Get(),
-                                            runtime.depth.resource.Get(), width, height, jitter_x, jitter_y, reset);
-    // Frame generation's inputs (the bridge's depth and motion; its HUD-less image after the post pass: OnPostDraw).
-    if (current_camera) {
-      if (twattila::frame_generation::Wanted()) {
-        runtime.generation = {
-            .width = width,
-            .height = height,
-            .jitter_x = jitter_x,
-            .jitter_y = jitter_y,
-            .reset = reset,
-            .near_plane = near_plane,
-            .far_plane = far_plane,
-        };
-        twattila::frame_generation::SetCamera(&runtime.generation, projection, view, view_projection,
-                                              (reset || !runtime.previous_kept) ? view_projection : runtime.previous_view_projection,
-                                              current_camera->position);
-        runtime.generation_frame = frame;
-      }
-      runtime.previous_view_projection = view_projection;
-    }
-    runtime.previous_kept = current_camera.has_value();
-
+    const std::optional<FrameInputs> prepared = PrepareFrame<Place::TAA>(command, frame, active, diagnostics_shown);
+    if (!prepared || !EvaluateFrame(*prepared, false)) return {};
+    const FrameInputs& inputs = *prepared;
+    const auto& context = inputs.context;
+    const uint32_t output_width = inputs.output_width;
+    const uint32_t output_height = inputs.output_height;
+    const bool measuring = inputs.measuring;
+    const auto& device = inputs.device;
+    const auto& targets = inputs.targets;
+    const SavedState& saved = *inputs.saved;
+    const bool upscaling = inputs.width < output_width || inputs.height < output_height;
     // The helper's result encoded like the game's TAA output with its blend state. DLAA: into its TAA target, the stock
     // draw skipped. Upscaling: into the addon's copy of that target at the display size (taa_full) for the post pass
     // drawn again there; the stock TAA still fills the game's target (the frame the native upscale shows otherwise).
@@ -2309,7 +2708,7 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       if (upscaling) {
         D3D11_RENDER_TARGET_VIEW_DESC target_view = {};
         targets[0]->GetDesc(&target_view);
-        if (!EnsureTexture(device.Get(), target_desc.Format, output_width, output_height, target_view.Format, &runtime.taa_full)) {
+        if (!EnsureTexture(device.Get(), inputs.target_format, output_width, output_height, target_view.Format, &runtime.taa_full)) {
           runtime.last_frame = UINT64_MAX;
           if (measuring) runtime.performance.End(nullptr);
           SetStatus("Game TAA: private resource creation failed");
@@ -2329,50 +2728,348 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
         context->RSSetViewports(1, &whole_viewport);
         context->RSSetScissorRects(1, &whole_scissor);
         DrawAgain(context.Get(), command.arguments);
-        context->RSSetViewports(1, &viewport);
+        context->RSSetViewports(1, &inputs.viewport);
         context->RSSetScissorRects(game_scissor_count, game_scissors.data());
         upscaled_frame.store(frame);
         if (!upscale_traced.exchange(true)) {
           trace_requested.store(true);
         }
-        if (capture_requested.exchange(false)) capture_frame.store(frame);
-        if (const uint64_t captured = capture_frame.load(); captured == frame || captured + 1 == frame) {
-          const std::string_view next = (captured == frame ? "" : "_next");
-          CaptureTexture(context.Get(), runtime.color.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, std::format("dlss_input{}", next),
-                         1.f, 0.f, 1.f / 2.2f);
-          if (captured == frame) {
-            // Pixels / 32 around gray, and fine: -0.5 to 0.5 pixels (still camera: gray).
-            CaptureTexture(context.Get(), runtime.motion.resource.Get(), runtime.motion_format, "dlss_motion", 1.f / 32.f, .5f, 1.f);
-            CaptureTexture(context.Get(), runtime.motion.resource.Get(), runtime.motion_format, "dlss_motion_fine", 1.f, .5f, 1.f);
-          }
-          CaptureTexture(context.Get(), runtime.output.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, std::format("dlss_output{}", next),
-                         1.f, 0.f, 1.f / 2.2f);
-          renodx::utils::log::i("[Ryse DLSS] Captured frame ", frame, ": jitter (", jitter_x, ", ", jitter_y, ") pixels, camera ",
-                                (current_camera ? "found" : "not found"));
-        }
+        CaptureFrame(inputs);
       } else {
         DrawAgain(context.Get(), command.arguments);
       }
     }
-    if (measuring) runtime.performance.End(context.Get());
-    runtime.last_frame = frame;
-    last_dlss_frame.store(frame);
-    {
-      const std::unique_lock lock(state.mutex);
-      state.claimed_frame = frame;
-      ++state.completed;
-      state.render_width = width;
-      state.render_height = height;
-      state.output_width = output_width;
-      state.output_height = output_height;
-      state.performance = runtime.performance.Snapshot();
-    }
-    std::string status = nvidia_model ? std::string(upscaling ? AA_MODES[static_cast<size_t>(mode)].name : "DLAA")
-                                      : std::format("{} at {:.0f}%", UPSCALERS[chosen], 100.f * static_cast<float>(width) / static_cast<float>(output_width));
-    status += reconstruct ? " active, Ray Reconstruction on" : " active";
-    if (!jitter_found) status += ", but the game's jitter was not found (see below)";
-    SetStatus(status);
+    FinishFrame(inputs);
     return {.bypass = !upscaling};
+  }
+};
+
+void Reset() {
+  const std::lock_guard lock(runtime_mutex);
+  display::watching.store(false);
+  display::twins = {};
+  display::prepared.reset();
+  runtime = {};
+  diagnostics.jitter_frames = 0;
+  diagnostics.jitter_phases.store(0);
+  diagnostics.logged = 0;
+  diagnostics.restarts.store(0);
+  diagnostics.skipped_frames.store(0);
+  last_dlss_frame.store(UINT64_MAX);
+  const std::unique_lock state_lock(state.mutex);
+  state.claimed_frame = UINT64_MAX;
+  state.completed = 0;
+  state.performance = {};
+}
+
+// The upscaler at the place: `scene` as the pass there reads it. Hold runtime_mutex.
+void UpscaleScene(ID3D11DeviceContext1* context, const FrameInputs& inputs, ID3D11ShaderResourceView* scene) {
+  using namespace display;
+  tried_frame = inputs.frame;
+  const twattila::display_twins::Size render = {inputs.width, inputs.height};
+  const twattila::display_twins::Size output = {inputs.output_width, inputs.output_height};
+  const auto give_up = [&] {
+    watching.store(false);
+    if (inputs.measuring) runtime.performance.End(nullptr);
+  };
+  if (!twins.Begin(inputs.device.Get(), {.full_screen = __0x52594504, .copy = __0x52594509, .depth = __0x5259450D, .constants = __0x5259450E}, render,
+                   output, game_resource, current_resource)) {
+    SetStatus("Before the tone mapper: private resource creation failed");
+    return give_up();
+  }
+  const std::array<ID3D11Resource*, 2> holders = {runtime.scene.resource, runtime.scene.copy};
+  // For passes the table doesn't know.
+  const auto set_guides = [&] {
+    for (ID3D11View* const view : {static_cast<ID3D11View*>(inputs.depth.Get()), static_cast<ID3D11View*>(inputs.velocity.Get())}) twins.SetGuide(GameTexture(view));
+  };
+  if (!twins.Learnt()) {
+    // This frame stays the game's: its passes only show which textures they need.
+    twins.Open(holders, runtime.output.resource.Get(), true);
+    set_guides();
+    if (inputs.measuring) runtime.performance.End(nullptr);
+    return;
+  }
+  twins.CopyFinite(context, scene, runtime.color.rtv.Get(), render);
+  if (!EvaluateFrame(inputs, true)) {
+    watching.store(false);
+    return;
+  }
+  runtime.performance.Mark(context);
+  twins.Open(holders, runtime.output.resource.Get(), false);
+  set_guides();
+  result_frame.store(inputs.frame);
+  // For the TAA, which would have read the same.
+  runtime.scene.last_depth = inputs.depth;
+  runtime.scene.last_velocity = inputs.velocity;
+  runtime.scene.last_camera = inputs.current_camera;
+  if (output != render) {
+    upscaled_frame.store(inputs.frame);
+    CaptureFrame(inputs);
+  }
+  FinishFrame(inputs);
+}
+
+// A command from the place on: true when its inputs and targets are swapped (RestoreScene after it).
+bool FollowScene(ID3D11DeviceContext1* context, twattila::display_twins::Command* command) {
+  using namespace display;
+  const std::lock_guard runtime_lock(runtime_mutex);
+  if (!twins.IsOpen()) {
+    if (prepared == nullptr || command->compute || command->shader == SCENE_COPY_SHADER) return false;
+    ComPtr<ID3D11ShaderResourceView> scene;
+    for (UINT slot = 0; slot < command->pixel.inputs.size() && scene == nullptr; ++slot) {
+      if (!command->pixel.inputs.test(slot)) continue;
+      ComPtr<ID3D11ShaderResourceView> view;
+      context->PSGetShaderResources(slot, 1, view.GetAddressOf());
+      if (ID3D11Resource* const texture = GameTexture(view.Get());
+          texture != nullptr && (texture == runtime.scene.resource || texture == runtime.scene.copy)) {
+        scene = view;
+      }
+    }
+    if (scene == nullptr) return false;
+    const std::unique_ptr<FrameInputs> inputs = std::move(prepared);
+    UpscaleScene(context, *inputs, scene.Get());
+    if (!twins.IsOpen()) return false;
+  }
+  const auto known = std::ranges::find(PASSES, command->shader, &Pass::shader);
+  command->pass = (known != PASSES.end()) ? &*known : nullptr;
+  const bool post = std::ranges::find(POST_SHADERS, command->shader) != POST_SHADERS.end();
+  if (!twins.Scaled() && post) command->pass = &POST_AT_FULL_SIZE;
+  const bool swapped = twins.Swap(context, *command);
+  if (post && !twins.Scaled()) {
+    last_pass = swapped;
+    if (!swapped) Close();
+  }
+  return swapped;
+}
+
+void RestoreScene(ID3D11DeviceContext1* context) {
+  const std::lock_guard runtime_lock(runtime_mutex);
+  display::twins.Restore(context);
+  if (std::exchange(display::last_pass, false)) display::Close();
+}
+
+template <typename Context>
+bool FollowCommand(Context& command) {
+  const auto context = ImmediateContext(command.cmd_list);
+  if (!context) return false;
+  twattila::display_twins::Command followed = twattila::display_twins::MakeCommand(command);
+  if (std::ranges::find(display::SCREEN_SIZE_VERTEX_SHADERS, followed.vertex_shader) != display::SCREEN_SIZE_VERTEX_SHADERS.end()) {
+    followed.vertex_constants = display::SCREEN_SIZE;
+  }
+  return FollowScene(context.Get(), &followed);
+}
+
+template <typename Context>
+void RestoreFollowed(Context& drawn, const void*) {
+  if (const auto context = ImmediateContext(drawn.cmd_list)) RestoreScene(context.Get());
+}
+
+// Every command from the velocity pack to the post pass, before the callbacks of its own shader: the first that reads the
+// finished scene is the place, those after it follow the upscaler's result.
+constexpr auto OnSceneCommand = []<typename Context>(Context& command) -> command_action::CallbackResult<Context> {
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (!std::is_same_v<Arguments, command_action::DrawArguments>
+                && !std::is_same_v<Arguments, command_action::DrawIndexedArguments>
+                && !std::is_same_v<Arguments, command_action::DispatchArguments>) {
+    return {};
+  } else {
+    if (!display::watching.load(std::memory_order_relaxed)
+        || command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11 || !FollowCommand(command)) {
+      return {};
+    }
+    return {.replay = true, .finalize_callback = RestoreFollowed<Context>};
+  }
+};
+
+// The game's velocity pack, before its motion blur: the upscaler's depth and motion with its vertex stage and constants, which
+// are the TAA's.
+constexpr auto OnVelocityPackDraw = []<typename Context>(Context& command) -> command_action::CallbackResult<Context> {
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (std::is_same_v<Arguments, command_action::DrawArguments> || std::is_same_v<Arguments, command_action::DrawIndexedArguments>) {
+    if (!PlacedBefore() || command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
+    uint64_t frame;
+    {
+      const std::shared_lock lock(state.mutex);
+      if (state.device != command.cmd_list->get_device()) return {};
+      frame = state.frame;
+    }
+    const std::lock_guard runtime_lock(runtime_mutex);
+    if (display::tried_frame == frame || runtime.scene.view == nullptr) return {};
+    std::optional<FrameInputs> inputs = PrepareFrame<Place::VELOCITY_PACK>(command, frame, true, false);
+    if (!inputs) return {};
+    inputs->saved.reset();
+    display::prepared = std::make_unique<FrameInputs>(std::move(*inputs));
+    display::watching.store(true);
+  }
+  return {};
+};
+
+// The first passes that can read the finished scene, in a frame without the velocity pack.
+constexpr auto OnFirstSceneReader = []<typename Context>(Context& command) -> command_action::CallbackResult<Context> {
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (!std::is_same_v<Arguments, command_action::DrawArguments>
+                && !std::is_same_v<Arguments, command_action::DrawIndexedArguments>) {
+    return {};
+  } else {
+    if (display::watching.load(std::memory_order_relaxed) || !PlacedBefore()
+        || command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) {
+      return {};
+    }
+    uint64_t frame;
+    {
+      const std::shared_lock lock(state.mutex);
+      if (state.device != command.cmd_list->get_device()) return {};
+      frame = state.frame;
+    }
+    const auto context = ImmediateContext(command.cmd_list);
+    if (!context) return {};
+    {
+      const std::lock_guard runtime_lock(runtime_mutex);
+      if (display::tried_frame == frame || runtime.scene.view == nullptr) return {};
+      ComPtr<ID3D11ShaderResourceView> view;
+      context->PSGetShaderResources(0, 1, view.GetAddressOf());
+      if (ID3D11Resource* const texture = display::GameTexture(view.Get());
+          texture == nullptr || (texture != runtime.scene.resource && texture != runtime.scene.copy)) {
+        return {};
+      }
+      std::optional<FrameInputs> inputs = PrepareFrame<Place::SCENE>(command, frame, true, false);
+      display::tried_frame = frame;
+      if (!inputs) return {};
+      inputs->saved.reset();
+      display::prepared = std::make_unique<FrameInputs>(std::move(*inputs));
+      display::watching.store(true);
+    }
+    if (!FollowCommand(command)) return {};
+    return {.replay = true, .finalize_callback = RestoreFollowed<Context>};
+  }
+};
+
+// Which texture the finished scene is, from the tone mapper that reads it, for the next frame; its exposure after it.
+constexpr auto OnTonemapDraw = []<typename Context>(Context& command) -> command_action::CallbackResult<Context> {
+  if (!PlacedBefore() || command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
+  const auto context = ImmediateContext(command.cmd_list);
+  if (!context) return {};
+  ComPtr<ID3D11ShaderResourceView> scene;
+  context->PSGetShaderResources(0, 1, scene.GetAddressOf());
+  if (scene == nullptr) return {};
+  {
+    const std::lock_guard runtime_lock(runtime_mutex);
+    ComPtr<ID3D11Resource> texture;
+    scene->GetResource(texture.GetAddressOf());
+    if (!display::Open() || !display::twins.Owns(texture.Get())) {
+      runtime.scene.resource = display::GameTexture(scene.Get());
+      runtime.scene.view = scene;
+    }
+  }
+  if (!upscaling::CurrentUse().scene_exposure) return {};
+  return {.post_callback = [](Context& drawn, const void*) {
+    const auto context = ImmediateContext(drawn.cmd_list);
+    if (!context) return;
+    const std::lock_guard runtime_lock(runtime_mutex);
+    if (runtime.exposure_shader == nullptr) return;
+    ComPtr<ID3D11ShaderResourceView> luminance;
+    context->PSGetShaderResources(1, 1, luminance.GetAddressOf());
+    talesofarise::dlss::ConstantBinding batch;
+    context->PSGetConstantBuffers1(0, 1, batch.buffer.GetAddressOf(), &batch.first, &batch.count);
+    if (luminance == nullptr || batch.buffer == nullptr) return;
+    D3D11_BUFFER_DESC desc = {};
+    batch.buffer->GetDesc(&desc);
+    const bool whole = batch.first == 0 && batch.count * 16 >= desc.ByteWidth;
+    const talesofarise::dlss::ContextStateScope scope(context.Get(), runtime.private_state.Get());
+    context->CSSetShader(runtime.exposure_shader.Get(), nullptr, 0);
+    context->CSSetConstantBuffers1(0, 1, batch.buffer.GetAddressOf(), (whole ? nullptr : &batch.first), (whole ? nullptr : &batch.count));
+    context->CSSetShaderResources(1, 1, luminance.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, 1, runtime.exposure.uav.GetAddressOf(), nullptr);
+    context->Dispatch(1, 1, 1);
+  }};
+};
+
+// The game's copy of the scene, which its motion blur reads (other copies too: its source tells).
+constexpr auto OnSceneCopyDraw = []<typename Context>(Context& command) -> command_action::CallbackResult<Context> {
+  if (!PlacedBefore() || command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11 || display::Open()) return {};
+  const auto context = ImmediateContext(command.cmd_list);
+  if (!context) return {};
+  ComPtr<ID3D11ShaderResourceView> source;
+  context->PSGetShaderResources(0, 1, source.GetAddressOf());
+  ComPtr<ID3D11RenderTargetView> target;
+  context->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+  const std::lock_guard runtime_lock(runtime_mutex);
+  if (source != nullptr && target != nullptr && display::GameTexture(source.Get()) == runtime.scene.resource) {
+    runtime.scene.copy = display::GameTexture(target.Get());
+  }
+  return {};
+};
+
+// The game's TAA (both permutations) of a frame the upscaler ran before the tone mapper: left out, its target holds the picture
+// it would have read. The first frame without a result after one with: its history was not written, so its colour is copied.
+constexpr auto OnTaaBehindUpscaler = []<typename Context>(Context& command) -> command_action::CallbackResult<Context> {
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (!std::is_same_v<Arguments, command_action::DrawArguments>
+                && !std::is_same_v<Arguments, command_action::DrawIndexedArguments>) {
+    return {};
+  } else {
+    if (!PlacedBefore() || command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
+    uint64_t frame;
+    {
+      const std::shared_lock lock(state.mutex);
+      if (state.device != command.cmd_list->get_device()) return {};
+      frame = state.frame;
+    }
+    taa_frame.store(frame, std::memory_order_relaxed);
+    const auto context = ImmediateContext(command.cmd_list);
+    if (!context) return {};
+    ComPtr<ID3D11ShaderResourceView> color;
+    context->PSGetShaderResources((command.matched_shader_hash == TAA_SHADER) ? 4 : 0, 1, color.GetAddressOf());
+    ComPtr<ID3D11ShaderResourceView> depth;
+    context->PSGetShaderResources(2, 1, depth.GetAddressOf());
+    ComPtr<ID3D11ShaderResourceView> velocity;
+    context->PSGetShaderResources(3, 1, velocity.GetAddressOf());
+    ComPtr<ID3D11RenderTargetView> target;
+    context->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+    std::optional<Camera> bound;
+    {
+      ComPtr<ID3D11Buffer> per_frame;
+      UINT first = 0;
+      UINT count = 0;
+      context->VSGetConstantBuffers1(2, 1, per_frame.GetAddressOf(), &first, &count);
+      if (std::array<std::byte, 7 * 16> bytes; per_frame != nullptr && count >= 7) {
+        rysesonofrome::dlss::constants::Watch(per_frame.Get(), (first + 7) * 16);
+        if (rysesonofrome::dlss::constants::Read(per_frame.Get(), uint64_t{first} * 16, bytes)) bound = ReadCamera(bytes);
+      }
+    }
+    const std::lock_guard runtime_lock(runtime_mutex);
+    auto& scene = runtime.scene;
+    const bool result = display::result_frame.load() == frame;
+    if (result && scene.last_depth != nullptr
+        && (display::GameTexture(scene.last_depth.Get()) != display::GameTexture(depth.Get())
+            || display::GameTexture(scene.last_velocity.Get()) != display::GameTexture(velocity.Get())
+            || (bound && scene.last_camera && bound->position != scene.last_camera->position))) {
+      // Not what the upscaler took: its history starts again.
+      runtime.last_frame = UINT64_MAX;
+    }
+    scene.last_depth = depth;
+    scene.last_velocity = velocity;
+    if (!result && bound) scene.last_camera = bound;
+    if (color == nullptr || target == nullptr) return {};
+    if (result) {
+      ComPtr<ID3D11Resource> target_resource;
+      target->GetResource(target_resource.GetAddressOf());
+      ComPtr<ID3D11Resource> color_resource;
+      color->GetResource(color_resource.GetAddressOf());
+      display::twins.Alias(target_resource.Get(), color_resource.Get());
+      return {.bypass = true};
+    }
+    if (frame == 0 || last_dlss_frame.load() != frame - 1 || runtime.smaa_shader == nullptr) return {};
+    ComPtr<ID3D11PixelShader> game_shader;
+    context->PSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
+    ComPtr<ID3D11ShaderResourceView> game_input;
+    context->PSGetShaderResources(1, 1, game_input.GetAddressOf());
+    context->PSSetShader(runtime.smaa_shader.Get(), nullptr, 0);
+    context->PSSetShaderResources(1, 1, color.GetAddressOf());
+    DrawAgain(context.Get(), command.arguments);
+    context->PSSetShaderResources(1, 1, game_input.GetAddressOf());
+    context->PSSetShader(game_shader.Get(), nullptr, 0);
+    return {.bypass = true};
   }
 };
 
@@ -2430,6 +3127,25 @@ constexpr auto OnSmaaDraw = []<typename Context>(Context& command) -> command_ac
       const std::shared_lock lock(state.mutex);
       if (state.device != command.cmd_list->get_device()) return {};
       frame = state.frame;
+    }
+    if (PlacedBefore()) {
+      // The upscaler ran before the tone mapper this frame: its target holds the tone mapper's picture.
+      if (display::result_frame.load() != frame) return {};
+      if (command.matched_shader_hash != SMAA_BLEND_SHADER) return {.bypass = true};
+      const auto context = ImmediateContext(command.cmd_list);
+      if (!context) return {};
+      ComPtr<ID3D11ShaderResourceView> color;
+      context->PSGetShaderResources(1, 1, color.GetAddressOf());
+      ComPtr<ID3D11RenderTargetView> target;
+      context->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+      if (color == nullptr || target == nullptr) return {};
+      ComPtr<ID3D11Resource> color_resource;
+      color->GetResource(color_resource.GetAddressOf());
+      ComPtr<ID3D11Resource> target_resource;
+      target->GetResource(target_resource.GetAddressOf());
+      const std::lock_guard runtime_lock(runtime_mutex);
+      display::twins.Alias(target_resource.Get(), color_resource.Get());
+      return {.bypass = true};
     }
     // DLSS replaced this frame's or the last frame's TAA.
     if (const uint64_t last = last_dlss_frame.load(); last == UINT64_MAX || frame > last + 1) return {};
@@ -2643,11 +3359,29 @@ constexpr auto OnPostDraw = []<typename Context>(Context& command) -> command_ac
     game_input->GetDesc(&input_view);
 
     const std::lock_guard runtime_lock(runtime_mutex);
-    if (!runtime.taa_full.resource || !runtime.fullscreen_shader) return {};
-    D3D11_TEXTURE2D_DESC full_desc = {};
-    runtime.taa_full.resource->GetDesc(&full_desc);
-    if (!EnsureView(runtime.device.Get(), input_view.Format, &runtime.taa_full)
-        || !EnsureTexture(runtime.device.Get(), target_desc.Format, full_desc.Width, full_desc.Height, target_view.Format,
+    // Before the tone mapper: its picture at the display's size, and the lens flares' (t5), whose game textures hold nothing now.
+    const bool before = display::result_frame.load() == frame;
+    ComPtr<ID3D11ShaderResourceView> full_input;
+    ComPtr<ID3D11ShaderResourceView> full_flares;
+    ComPtr<ID3D11ShaderResourceView> game_flares;
+    if (display::watching.load() && std::ranges::find(LENS_FLARE_SHADERS, command.matched_shader_hash) != LENS_FLARE_SHADERS.end()) {
+      context->PSGetShaderResources(LENS_FLARE_SLOT, 1, game_flares.GetAddressOf());
+      display::twins.SetRead(display::GameTexture(game_flares.Get()));
+    }
+    if (before) {
+      full_input = display::twins.Follow(game_input.Get());
+      full_flares = display::twins.Follow(game_flares.Get());
+      if (full_input == nullptr) return {};
+    } else if (!runtime.taa_full.resource || !EnsureView(runtime.device.Get(), input_view.Format, &runtime.taa_full)) {
+      return {};
+    } else {
+      full_input = runtime.taa_full.srv;
+    }
+    if (!runtime.fullscreen_shader) return {};
+    ComPtr<ID3D11Resource> full_resource;
+    full_input->GetResource(full_resource.GetAddressOf());
+    const D3D11_TEXTURE2D_DESC full_desc = {.Width = runtime.output_width, .Height = runtime.output_height};
+    if (!EnsureTexture(runtime.device.Get(), target_desc.Format, full_desc.Width, full_desc.Height, target_view.Format,
                           &runtime.post_full)) {
       return {};
     }
@@ -2671,14 +3405,16 @@ constexpr auto OnPostDraw = []<typename Context>(Context& command) -> command_ac
     };
     const D3D11_RECT whole_scissor = {.right = static_cast<LONG>(full_desc.Width), .bottom = static_cast<LONG>(full_desc.Height)};
     ID3D11RenderTargetView* outputs[] = {runtime.post_full.rtv.Get()};
-    ID3D11ShaderResourceView* inputs[] = {runtime.taa_full.srv.Get()};
+    ID3D11ShaderResourceView* inputs[] = {full_input.Get()};
     context->VSSetShader(runtime.fullscreen_shader.Get(), nullptr, 0);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->RSSetViewports(1, &whole_viewport);
     context->RSSetScissorRects(1, &whole_scissor);
     context->OMSetRenderTargets(1, outputs, nullptr);
     context->PSSetShaderResources(0, 1, inputs);
+    if (full_flares != nullptr) context->PSSetShaderResources(LENS_FLARE_SLOT, 1, full_flares.GetAddressOf());
     context->Draw(3, 0);
+    if (full_flares != nullptr) context->PSSetShaderResources(LENS_FLARE_SLOT, 1, game_flares.GetAddressOf());
     if (runtime.generation_frame == frame) {
       twattila::frame_generation::KeepFrame(context.Get(), runtime.post_full.resource.Get(), runtime.generation);
     }
@@ -2696,10 +3432,12 @@ constexpr auto OnPostDraw = []<typename Context>(Context& command) -> command_ac
     if (const uint64_t captured = capture_frame.load(); captured == frame || captured + 1 == frame) {
       const std::string_view next = (captured == frame ? "" : "_next");
       if (captured == frame) {
-        CaptureTexture(context.Get(), runtime.taa_full.resource.Get(), input_view.Format, "post_input", 1.f, 0.f, 1.f);
+        D3D11_SHADER_RESOURCE_VIEW_DESC full_view = {};
+        full_input->GetDesc(&full_view);
+        CaptureTexture(context.Get(), full_resource.Get(), full_view.Format, "post_input", 1.f, 0.f, 1.f);
       }
-      ComPtr<ID3D11ShaderResourceView> game_flares;
-      context->PSGetShaderResources(5, 1, game_flares.GetAddressOf());
+      context->PSGetShaderResources(LENS_FLARE_SLOT, 1, game_flares.ReleaseAndGetAddressOf());
+      if (full_flares != nullptr) game_flares = full_flares;
       if (game_flares) {
         D3D11_SHADER_RESOURCE_VIEW_DESC flare_view = {};
         game_flares->GetDesc(&flare_view);
@@ -2711,7 +3449,8 @@ constexpr auto OnPostDraw = []<typename Context>(Context& command) -> command_ac
                      std::format("post_output_{:08X}{}", command.matched_shader_hash, next), 1.f, 0.f, 1.f);
     }
     post_drawn_frame.store(frame);
-    return {};
+    if (before) display::Close();
+    return {.bypass = before};
   }
 };
 
@@ -2870,6 +3609,16 @@ void OnDestroyDevice(reshade::api::device* device) {
   twattila::dlaa_bridge::OnDestroyDevice(native);
 }
 
+// The frame is over: the game's own textures again.
+void EndScene() {
+  if (!display::watching.exchange(false)) return;
+  const std::lock_guard runtime_lock(runtime_mutex);
+  display::twins.End();
+  // The place never came.
+  if (display::prepared != nullptr && display::prepared->measuring) runtime.performance.End(nullptr);
+  display::prepared.reset();
+}
+
 void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
   rysesonofrome::pixel_trace::OnPresent(queue);
@@ -2893,6 +3642,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     ++state.frame;
     present_frame.store(state.frame, std::memory_order_relaxed);
   }
+  EndScene();
   if (trace_requested.exchange(false)) {
     trace_lines.store(0);
     trace_frame.store(present_frame.load());
@@ -3582,6 +4332,10 @@ inline void UpdateHelper(reshade::api::swapchain* swapchain, upscaling::BridgeUs
   use.upscaler = active ? static_cast<uint32_t>(chosen) + 1 : 0u;
   const bool precise = active && chosen == static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS) && motion_precision.load() == 0;
   use.motion_format = precise ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT;
+  use.scene_exposure = PlacedBefore()
+                       && (chosen == static_cast<int>(twattila::dlaa_bridge::UPSCALER_XESS)
+                           || (chosen == static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS) && use.ray_reconstruction == 0
+                               && preset.load() == NVSDK_NGX_DLSS_Hint_Render_Preset_K));
   // FrameGenerationMultiplier 2-6, 0 Dynamic (frame_generation.hpp's 1), 1 off (Reflex alone).
   const bool generation = active && frame_generation.load();
   const uint32_t multiplier = frame_multiplier.load();
@@ -3661,13 +4415,9 @@ inline void DrawAntiAliasing(bool advanced) {
       ImGui::EndCombo();
     }
     if (nvidia_model) {
-      if (bool enabled = dlss_square_root.load(); ImGui::Checkbox("DLSS Square Root (Experimental)", &enabled)) {
-        dlss_square_root.store(enabled);
-        reshade::set_config_value(nullptr, "Ryse AA", "DlssSquareRoot", enabled);
-      }
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Presets L and M, and Ray Reconstruction: steadier blacks, a little less fine detail. Off: NVIDIA's way.");
-      }
+      combo("DLSS Input (Experimental)", "AntiAliasingDlssInput", &dlss_input, DLSS_INPUTS,
+            "Where DLSS runs. Before Tone Mapping: NVIDIA's way.\n"
+            "Square Root: steadier dark tones with presets L, M and Ray Reconstruction.");
       combo("Motion Vector Precision", "MotionPrecision", &motion_precision, MOTION_PRECISIONS,
             "32-bit: more precise for fast motion; uses more video memory at 4K.\n"
             "16-bit: less video memory; fast motion is a little less precise.");
@@ -4307,7 +5057,6 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
                                  && std::ranges::find(PRESETS, saved_preset, &PresetSettings::value) != PRESETS.end()) {
     preset.store(saved_preset);
   }
-  if (bool value = false; reshade::get_config_value(nullptr, "Ryse AA", "DlssSquareRoot", value)) dlss_square_root.store(value);
   if (bool value = true; reshade::get_config_value(nullptr, "Ryse AA", "OwnJitter", value)) own_jitter.store(value);
   if (bool value = false; reshade::get_config_value(nullptr, "Ryse AA", "JitterWhilePaused", value)) jitter_while_paused.store(value);
   if (bool value = false; reshade::get_config_value(nullptr, "Ryse AA", "SaveAttackPatterns", value)) {
@@ -4340,6 +5089,7 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
     }
   };
   load_choice("Upscaler", &upscaler, UPSCALERS.size());
+  load_choice("AntiAliasingDlssInput", &dlss_input, DLSS_INPUTS.size());
   load_choice("RayReconstruction", &ray_reconstruction, RAY_RECONSTRUCTION_OLD.size());
   ray_reconstruction.store(RAY_RECONSTRUCTION_OLD[ray_reconstruction.load()]);
   load_choice("RayReconstructionPreset", &ray_reconstruction, RAY_RECONSTRUCTION_CHOICES.size());
@@ -4389,6 +5139,24 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
                                      rysesonofrome::hair_motion::OTHER_BLENDED_SHADER}) {
     command_action::Register(OnHairMotionDraw, {.shader_hash = shader_hash, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+  // The place before the tone mapper and the passes behind it: command-wide, only between the velocity pack and Present.
+  command_action::Register(OnSceneCommand, {.command_types = command_action::COMMAND_TYPE_DIRECT_DRAW | command_action::COMMAND_TYPE_DISPATCH});
+  command_action::fast::SetGate(OnSceneCommand, {.active = [](reshade::api::command_list*) { return display::watching.load(std::memory_order_relaxed); }});
+  command_action::Register(OnVelocityPackDraw, {.shader_hash = VELOCITY_PACK_SHADER, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
+  command_action::Register(OnSceneCopyDraw, {.shader_hash = SCENE_COPY_SHADER, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
+  for (const uint32_t shader_hash : TONEMAP_SHADERS) {
+    command_action::Register(OnFirstSceneReader, {.shader_hash = shader_hash, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
+    command_action::Register(OnTonemapDraw, {.shader_hash = shader_hash, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  for (const uint32_t shader_hash : MOTION_BLUR_SHADERS) {
+    command_action::Register(OnFirstSceneReader, {.shader_hash = shader_hash, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  for (const uint32_t shader_hash : {HALF_SCENE_SHADER, BLOOM_HALF_SHADER}) {
+    command_action::Register(OnFirstSceneReader, {.shader_hash = shader_hash, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  for (const uint32_t shader_hash : {TAA_SHADER, TAA_1X_SHADER}) {
+    command_action::Register(OnTaaBehindUpscaler, {.shader_hash = shader_hash, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   for (const uint32_t shader_hash : {SMAA_EDGES_SHADER, SMAA_WEIGHTS_SHADER, SMAA_BLEND_SHADER}) {
     command_action::Register(OnSmaaDraw, {.shader_hash = shader_hash, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
@@ -4408,6 +5176,13 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
 // Before the HDR part's detach (command_action still attached for the Unregister calls).
 inline void Uninstall() {
   if (!attached) return;
+  command_action::fast::ClearGate(OnSceneCommand);
+  command_action::Unregister(OnSceneCommand);
+  command_action::Unregister(OnVelocityPackDraw);
+  command_action::Unregister(OnSceneCopyDraw);
+  command_action::Unregister(OnFirstSceneReader);
+  command_action::Unregister(OnTonemapDraw);
+  command_action::Unregister(OnTaaBehindUpscaler);
   command_action::Unregister(OnTaaDraw);
   command_action::Unregister(OnHairMotionDraw);
   command_action::Unregister(OnSmaaDraw);

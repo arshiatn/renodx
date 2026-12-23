@@ -5,11 +5,12 @@
 
 // The colour the upscaler gets where it runs after the tone mapper, or below 100 % (R-2745): the add-ons' own hooks with their own
 // shaders on the graphics card at 4K, a stand-in for the helper that answers what the test asks. One program a game (GAME_RYSE,
-// GAME_ROME, GAME_WH3), each at 100 % and at 50 %. Bars, set before any run:
+// GAME_ROME, GAME_WH3), each at 100 % and at 50 %. Ryse's place behind the tone mapper (DLSS Input on After Tone Mapping, Linear or
+// Square Root); the one before it, where FSR always runs: test/tw_ryse_before_tm. Bars, set before any run:
 // L1 DLSS Square Root off: a grey of 0.25 (linear) reaches every preset, Ray Reconstruction and FSR as 0.25, and the bridge says
 //    "not a root" (the paths read last frame's colour by it). On: as 0.50 for L and M, for Ray Reconstruction after the tone mapper,
 //    and for NVIDIA's own preset where that is M (50 %); all else stays 0.25. Off by 0.002 at most (a half float's rounding).
-// L2 The exposure sent does not follow the row: Ryse 1 for K and FSR, none for L, M and Ray Reconstruction; the others none.
+// L2 The exposure sent does not follow the row: Ryse 1 for K, none for L, M and Ray Reconstruction; the others none.
 //    Warhammer III hands K the game's exposure as a texture, before the tone mapper alone.
 // L3 The row's frame starts the upscaler's history again, on and off; the frames between go on (Ryse also while the rays' copy of
 //    last frame's light clears the bridge's flag every frame). Warhammer III at 100 %: never, the row does nothing there.
@@ -149,12 +150,11 @@ struct Frame {
 static Frame Run(const Feed& feed, bool row, bool half);
 
 #if defined(GAME_RYSE)
-constexpr std::array<Feed, 5> FEEDS = {{
+constexpr std::array<Feed, 4> FEEDS = {{
     {"K", true, 11, false, 1.f, {false, false}},
     {"M", true, 13, false, 0.f, {true, true}},
     {"L", true, 12, false, 0.f, {true, true}},
     {"Ray Reconstruction, L picked", true, 12, true, 0.f, {true, true}},
-    {"FSR, L picked", false, 12, false, 1.f, {false, false}},
 }};
 
 static Frame Run(const Feed& feed, bool row, bool half) {
@@ -193,7 +193,7 @@ static Frame Run(const Feed& feed, bool row, bool half) {
   graphics::requested_mode.store(half ? graphics::AAMode::DLSS_PERFORMANCE : graphics::AAMode::DLAA);
   graphics::preset.store(feed.preset);
   graphics::upscaler.store(static_cast<int>(feed.dlss ? twattila::dlaa_bridge::UPSCALER_DLSS : twattila::dlaa_bridge::UPSCALER_FSR));
-  graphics::dlss_square_root.store(row);
+  graphics::dlss_input.store(row ? 2 : 1);
   graphics::state.device = &mock_device;
   graphics::state.display_width = WIDTH;
   graphics::state.display_height = HEIGHT;
@@ -226,12 +226,12 @@ static Frame Run(const Feed& feed, bool row, bool half) {
 }
 
 #elif defined(GAME_ROME)
-constexpr std::array<Feed, 5> FEEDS = {{
+// The two After choices of DLSS Input. FSR always runs before the tone mapper (tw_romer_before_tm).
+constexpr std::array<Feed, 4> FEEDS = {{
     {"K", true, 11, false, 0.f, {false, false}},
     {"M", true, 13, false, 0.f, {true, true}},
     {"L", true, 12, false, 0.f, {true, true}},
     {"NVIDIA's choice (K at 100 %, M at 50 %)", true, 0, false, 0.f, {false, true}},
-    {"FSR, L picked", false, 12, false, 0.f, {false, false}},
 }};
 
 static Frame Run(const Feed& feed, bool row, bool half) {
@@ -247,10 +247,10 @@ static Frame Run(const Feed& feed, bool row, bool half) {
     depth = Make(width, height, DXGI_FORMAT_R32_FLOAT, SRV_UAV);
     Fill(depth.uav, .5f);
   }
-  dlaa::sliders = {.method = (feed.dlss ? 5.f : 6.f),
+  dlaa::sliders = {.method = 5.f,
+                   .dlss_input = (row ? 2.f : 1.f),
                    .dlaa_preset = (feed.preset == 11 ? 0.f : (feed.preset == 13 ? 1.f : (feed.preset == 12 ? 2.f : 3.f)))};
   REQUIRE(twattila::feature_settings::AaSettings(dlaa::sliders).dlaa_preset == feed.preset);
-  dlaa::dlss_square_root = row ? 1.f : 0.f;
   bridge.upscaler = twattila::anti_aliasing::UpscalerOf(twattila::feature_settings::AaSettings(dlaa::sliders).method);
   bridge.fg_backend = twattila::feature_settings::AaSettings(dlaa::sliders).frame_backend;
   ++state.frame;

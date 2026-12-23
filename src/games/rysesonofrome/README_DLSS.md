@@ -1022,3 +1022,29 @@ shaders' bytecode (when an addon keeps it). Found the sun shadow mask's cascade 
   Reconstruction and frame generation unrounded. FSR and XeSS take 16-bit.
 - The motion of soldiers and objects is kept in 16 bits (the game: 8): a crowd that stands still no longer shimmers while the
   camera turns.
+
+## DLSS before the tone mapper (2026-12-23; not run in game)
+
+NVIDIA's place [NV: DLSS Programming Guide 310.9.16 3.1 "as close to the start of post processing as possible", 3.1.1 every post
+effect takes the larger size; DLSS-RR Integration Guide 3.1 "Depth of Field absolutely needs to be after DLSS-RR"]. Row **DLSS
+Input (Experimental)** (`[Ryse AA] AntiAliasingDlssInput`): 0 Before Tone Mapping (default), 1 After, Linear, 2 After, Square
+Root (the place until now, behind the tone mapper). FSR and XeSS always before; Ray Reconstruction follows the row. The old
+`DlssSquareRoot` is not read any more.
+
+- **Inputs**: the game's velocity pack (0x799A5EB8, motion blur on) has the TAA's vertex stage, constants, depth (t0) and object
+  velocity (t2): depth and motion are drawn there (`0x5259450B`: near and far one row later). Without it (motion blur off):
+  `0x5259450C` with view rays and last frame's camera from the two camera matrices, and the textures the last TAA read.
+- **Place**: the first draw after it that declares and reads the finished scene (the tone mapper's t0 of the last frame) or the
+  game's copy of it (0x3BA5B162, never the place itself). The first frame with a known scene stays the game's and shows which
+  textures the passes need; from the next one on they exist before the upscaler runs.
+- **After it**: the game's targets have the render size, so each pass reads and writes "twins" at the display's size
+  (`twattila/display_twins.hpp`, its rules there): motion blur, depth of field, bloom, measured light, sun shafts, tone mapper,
+  lens flares, post pass. Steps of texels and sizes in the passes' constants are scaled in a buffer of our own; depth and packed
+  velocity are stretched, nearest [NV: ibid. 1400]. The game's own draw is replaced, never drawn twice. SMAA and both TAAs are left
+  out. A frame without a result is the game's own; the first one after good ones copies the TAA's colour (its history is old).
+- The table (`graphics.hpp` `display::PASSES`) comes from the one-frame traces and the machine code: which t slots a shader
+  declares, which constants are steps. CryEngine leaves old bindings in place, so only declared slots count. A pass the table
+  doesn't know follows by its sizes and is logged once.
+- **Exposure** for preset K and XeSS: the tone mapper's own factor (`0x5259450A`), last frame's, 1 before the first [NV: RTX Remix
+  rtx_context.cpp:790-830, rtx_auto_exposure.cpp:226-236; the guide's 3.9: only J and K read it].
+- The rays' copy of last frame's light stays the one made before the place.
