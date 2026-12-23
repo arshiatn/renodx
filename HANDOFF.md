@@ -1645,6 +1645,7 @@
 - [x] 12-23 04:0x: the batch is reviewed, one list for all steps Owner: coord.
 - [x] 12-23 04:0x: ray scene: one plan, ten briefs Owner: coord.
 - [x] 12-23 04:0x: R-2812: 12-23: ATN: "sound and look good" (calculated picture); two readers, code, then real pictures Owner: coord.
+- [x] 12-23 04:0x: R-854: 12-23: both reviews joined, patches ready (N/smoke_chance_join); coder after step 17d Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
