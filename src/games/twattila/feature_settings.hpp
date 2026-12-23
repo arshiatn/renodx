@@ -696,11 +696,11 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .section = AA_SECTION,
                                             .tooltip = "Caps the rendered frame rate with NVIDIA Reflex (frame generation multiplies it). A cap\n"
                                                        "the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                                                       "Needs Reflex or frame generation on. 0: off.",
+                                                       "0: off.",
                                             .min = 0.f,
                                             .max = 240.f,
                                             .format = "%d fps",
-                                            .is_enabled = [sliders] { return sliders->reflex != 0.f || (Upscaling(*sliders) && sliders->frame_generation != 0.f); },
+                                            .is_enabled = [sliders] { return dlaa_bridge::OnNvidia() || (Upscaling(*sliders) && sliders->frame_generation != 0.f); },
                                         },
                                         new renodx::utils::settings::Setting{
                                             .key = "FrameGenerationHudRecomposition",

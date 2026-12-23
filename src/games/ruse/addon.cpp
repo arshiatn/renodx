@@ -1620,11 +1620,11 @@ void ConfigureAddon() {
           .section = AA_SECTION,
           .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                      "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                     "Needs Reflex or frame generation on. 0: off.",
+                     "0: off.",
           .min = 0.f,
           .max = 240.f,
           .format = "%d fps",
-          .is_enabled = [generating] { return generation_sliders.reflex != 0.f || generating(); },
+          .is_enabled = [generating] { return twattila::dlaa_bridge::OnNvidia() || generating(); },
           // Attila's: what paces it, Reflex on NVIDIA's GPUs or XeSS frame generation's Xe Low Latency.
           .is_visible = [] {
             return twattila::dlaa_bridge::OnNvidia() || twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS;

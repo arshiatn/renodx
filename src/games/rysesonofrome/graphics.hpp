@@ -3766,16 +3766,14 @@ inline void DrawAntiAliasing(bool advanced) {
           "needs it. Boost also keeps the GPU's clocks up. Always on with frame generation.");
   }
   if (nvidia || (generating && twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS)) {
-    ImGui::BeginDisabled(reflex.load() == 0 && !generating);
     if (int limit = static_cast<int>(frame_limit.load()); ImGui::SliderInt("Frame rate limit", &limit, 0, 240, limit == 0 ? "Off" : "%d fps")) {
       frame_limit.store(static_cast<uint32_t>(std::clamp(limit, 0, 240)));
       reshade::set_config_value(nullptr, "Ryse AA", "FrameGenerationFrameLimit", frame_limit.load());
     }
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                         "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                        "Needs Reflex or frame generation on. 0: off.");
+                        "0: off.");
     }
   }
 

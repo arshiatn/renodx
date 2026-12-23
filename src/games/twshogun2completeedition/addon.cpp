@@ -1750,11 +1750,11 @@ void BuildRuntimeData() {
           .section = aa_section,
           .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                      "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                     "Needs Reflex or frame generation on. 0: off.",
+                     "0: off.",
           .min = 0.f,
           .max = 240.f,
           .format = "%d fps",
-          .is_enabled = [] { return aa_sliders.reflex != 0.f || (HelperUpscaling() && aa_sliders.frame_generation != 0.f); },
+          .is_enabled = [] { return twattila::dlaa_bridge::OnNvidia() || (HelperUpscaling() && aa_sliders.frame_generation != 0.f); },
           .is_visible = [] {
             return twattila::dlaa_bridge::OnNvidia() || twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS;
           },
