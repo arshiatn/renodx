@@ -3679,9 +3679,9 @@ inline void DrawAntiAliasing(bool advanced) {
       reshade::set_config_value(nullptr, "Ryse AA", "FrameGeneration", enabled);
     }
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("More frames shown per rendered frame, with an AA mode on. Turn the game's VSync off; windowed or\n"
-                        "borderless. DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to\n"
-                        "4x on Intel Arc.");
+      ImGui::SetTooltip("More frames shown per rendered frame, with an AA mode on. Windowed or borderless.\n"
+                        "V-Sync works with it; off: less input lag.\n"
+                        "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc.");
     }
     if (frame_generation.load()) {
       constexpr std::array<std::pair<uint32_t, const char*>, 7> FRAME_GENERATION_MODES = {

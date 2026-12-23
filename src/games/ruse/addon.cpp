@@ -1592,7 +1592,7 @@ void ConfigureAddon() {
           .default_value = 0.f,
           .label = "Frame Generation (Experimental)",
           .section = AA_SECTION,
-          .tooltip = "Frames shown per rendered frame. Turn the game's VSync off.\n"
+          .tooltip = "Frames shown per rendered frame. V-Sync works with it; off: less input lag.\n"
                      "NVIDIA DLSS Frame Generation (2x: RTX 40 or newer; 3x to 6x and Dynamic: RTX 50), else AMD's or Intel's.\n"
                      "Needs Anti-Aliasing at DLAA, FSR or XeSS and a windowed or borderless game.",
           .labels = {"Off", "2x", "3x", "4x", "5x", "6x", "Dynamic"},

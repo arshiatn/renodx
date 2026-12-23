@@ -668,7 +668,7 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .default_value = 0.f,
                                             .label = "Frame Generation (Experimental)",
                                             .section = AA_SECTION,
-                                            .tooltip = "NVIDIA DLSS Frame Generation: frames shown per rendered frame. Turn the game's VSync off.\n"
+                                            .tooltip = "NVIDIA DLSS Frame Generation: frames shown per rendered frame. V-Sync works with it; off: less input lag.\n"
                                                        "2x: RTX 40 or newer. 3x to 6x and Dynamic (as many as the display's refresh rate takes): RTX 50.\n"
                                                        "Needs DLAA, a windowed or borderless game,\n"
                                                        "and Streamline's files next to renodx-tw-dlaa64.exe.",

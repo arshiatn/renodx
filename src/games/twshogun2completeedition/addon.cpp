@@ -1719,7 +1719,8 @@ void BuildRuntimeData() {
              "Motion Vectors: the motion the upscaler gets over the picture (colour: direction, brighter: faster).", {"Off", "Motion Vectors"}, {},
              HelperUpscaling),
       choice("HelperFrameGeneration", &aa_sliders.frame_generation, 0.f, "Frame generation (Experimental)", aa_section,
-             "Frames shown per rendered frame (the RenoDX helper presents). Turn the game's VSync off; windowed or borderless.\n"
+             "Frames shown per rendered frame (the RenoDX helper presents). Windowed or borderless.\n"
+             "V-Sync works with it; off: less input lag.\n"
              "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc.",
              {"Off", "2x", "3x", "4x", "5x", "6x", "Dynamic"}, {}, helper),
       twattila::graphics_page::Note("Frame generation pauses while this menu is open.", aa_section, twattila::graphics_page::NOTICE_TINT,

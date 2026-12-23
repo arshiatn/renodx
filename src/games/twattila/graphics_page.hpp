@@ -755,7 +755,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .tooltip = "NVIDIA's denoiser for ray tracing in place of DLSS's usual model: much less noise in everything\n"
                           "ray-traced. Runs only while something is ray-traced. Needs nvngx_dlssd.dll next to nvngx_dlss.dll."});
     page.Take({.match = "FrameGeneration", .section = section, .shown = upscaling, .label = "Frame Generation (Experimental)",
-               .tooltip = "Frames shown per rendered frame. Turn the game's VSync off. Needs a windowed or borderless game.\n"
+               .tooltip = "Frames shown per rendered frame. V-Sync works with it; off: less input lag.\n"
+                          "Needs a windowed or borderless game.\n"
                           "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc."});
     page.Add(new Setting{
         .key = "FrameGenerationMethod",
