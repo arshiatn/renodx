@@ -1885,6 +1885,7 @@
 - [x] 12-23 22:3x: R-2788: ATN 12-23: NVIDIA's form is the default for Path-Traced (the game's flat ambient off, the bounce added); the published swap becomes an experimental option, off; R-2925: told ATN: with NVIDIA's form the two back lights still stay; case to settle after R-2788; R-2638: ATN asked for the disadvantages; answer given, his word still open Owner: coord.
 - [x] 12-23 22:4x: R-2916: ATN: today's form stays (the distance to the cloth is given to NVIDIA's filter); closes with the last small patch and its card test; R-2638: ATN: NVIDIA's lift with Blender's edge rule, NVIDIA's alone as a second choice in the same row; off until he has seen three pictures Owner: coord.
 - [x] 12-23 22:5x: R-2949: NVIDIA's libraries are searched as a whole first (NVID); R-2950: NVIDIA's libraries are searched as a whole first (NVID); strands from hair cards asked by name Owner: coord.
+- [x] 12-23 22:5x: R-1851: 12-23: a processor model finds two losses: the filter against single bright dots cuts a tiny sun, and 16-bit history cuts a little at each store (NVIDIA has a switch for 32 bit); reader, then one card run Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
