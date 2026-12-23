@@ -137,7 +137,7 @@ struct RAB_Surface {
 #endif
 };
 #if defined(PT_LAST_NUMBERS)
-// The temporal pass's pixel: its surface today and whether it moved by itself.
+// The temporal pass's pixel: its surface today and whether it moved by itself across the view.
 #define SURFACE_GAME_MOTION ((g_Const.flags & PT_GAME_MOTION) != 0u)
 #include "./rt_surface_moved.hlsli"
 static RAB_Surface pt_today;
@@ -501,7 +501,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
 #if defined(PT_LAST_NUMBERS)
   // A pixel whose surface moved asks from where that surface is now, in today's scene, with last frame's normal and material: RTX
   // Remix's (dxvk-remix RtxdiApplicationBridge.slangh:1026-1050), until the draw names the triangle and Falcor's own hit is known.
-  if (previous && pt_today_moved) {
+  if (previous && RAB_IsSurfaceValid(pt_today) && (pt_today_moved || SurfaceGone(position, surface.origin))) {
     surface.position = pt_today.position;
     surface.origin = pt_today.origin;
     surface.behind = pt_today.behind;

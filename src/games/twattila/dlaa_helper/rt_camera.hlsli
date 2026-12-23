@@ -245,6 +245,35 @@ float QuarterPixel(float3 position) {
   return QuarterPixel(position, view_projection[1], view_projection[3]);
 }
 
+// Whether the surface the last trace showed at `place` (w its distance), its rays' start `start`, is gone from there in this
+// trace's picture: a body that moved, what RTX Remix has from its objects (hasStaticObjectMotion, rtxdi_temporal_reuse.comp.slang:93).
+// From its last place its own body blocks its rays now, so they start at this trace's [NV: RTX Remix
+// RtxdiApplicationBridge.slangh:1026-1050]. [OURS OP-010: the test for it; no object is known here (R-2381).] It is still there where one
+// of the four pixels around the place has it on its plane, within half of what the start stands off it: the start's part along the
+// normal, not its length, for a start toward a low sun runs along the surface and a step under half that length already covers it.
+// No nearer than either place is known (DepthPlaceError, along the camera's way). A place off this picture says nothing: still, as
+// Remix's objects without a motion. Asked of the history's own surface: of a pixel's last place instead, every place just uncovered
+// counts as moved (0.8 % of the torches' light lost there under a moving camera).
+bool SurfaceGone(float4 place, float3 start) {
+  const float4 clip = ClipOf(place.xyz, view_projection);
+  if (!(clip.w > 0.f)) return false;
+  const float2 seen = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f + jitter_words.xy + jitter.zw / clip.w;
+  const int2 last = int2(width, height) - 1;
+  if (any(seen < 0.f) || any(seen > (float2)last)) return false;
+  const float3 error = normalize(sun[uint2(1, 0)].xyz - place.xyz) * DepthPlaceError(place.w);
+  const int2 nearest = int2(seen + 0.5f);
+  const int2 beside = select(seen > (float2)nearest, 1, -1);
+  for (int corner = 0; corner < 4; ++corner) {
+    const int2 at = clamp(nearest + int2(corner & 1, corner >> 1) * beside, 0, last);
+    const float4 now = positions[at];
+    if (!(now.w > 0.f)) continue;
+    const float3 normal = SurfaceNormal(at, now);  // the depth's, no normal map in it
+    const float stands_off = min(abs(dot(start - place.xyz, normal)), SurfaceOffset(place.w));
+    if (abs(dot(now.xyz - place.xyz, normal)) <= max(0.5f * stands_off, abs(dot(error, normal)))) return false;
+  }
+  return true;
+}
+
 // Where a ray leaves the surface a pixel shows: from the pixel's own place along `offset_direction` (the sun's direction for the
 // sun's ray) [NV: NRD-Sample GetXoffset, RaytracingShared.hlsli:126-132; TraceOpaque.cs.hlsl:665-666], by
 // - a quarter of a pixel at its depth;

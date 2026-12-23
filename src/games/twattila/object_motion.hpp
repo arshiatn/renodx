@@ -82,13 +82,15 @@ enum class MotionKind : uint8_t {
   SPRITE = 5,    // a soldier drawn as a card
   STRIP = 6,     // a projectile's trail
   PARTICLE = 7,  // a particle's card
+  SEA = 8,       // the battle sea: a grid the CPU makes anew each frame round a middle that goes with the camera (motion_sea.hlsli)
 };
 
 // A game's vertex shader whose draws move on their own and its motion version; rigid: and its record version
 // (motion_record_*.vs: its instances' rows for stream output), deformed: its capture version (motion_capture_*.vs);
 // history: the game's vertex shader texture slots (bits) whose last frame's copies the motion shader reads (at
 // HISTORY_SRV_SLOT + slot); its in-draw version (motion_draw_*.vs), if any. Without a motion version (a row with the in-draw
-// one alone) a draw whose pixel shader cannot be patched has no motion of its own.
+// one alone) a draw whose pixel shader cannot be patched has no motion of its own. sea: the compute shader that puts its vertices
+// where the draw does (motion_sea_places.cs).
 struct MotionShader {
   uint32_t hash = 0;
   std::span<const uint8_t> motion_shader;
@@ -96,6 +98,7 @@ struct MotionShader {
   std::span<const uint8_t> record_shader;
   uint8_t history_textures = 0;
   std::span<const uint8_t> draw_shader;
+  std::span<const uint8_t> places_shader;
 };
 
 // The game's moving shaders, the motion pixel shaders (motion_wind.ps, motion_unit.ps, motion_capture.ps) and the rigid
@@ -113,6 +116,9 @@ struct Shaders {
   // With it (motion_past.cs; the rows' shaders their `_past` versions) the rigid objects' pasts are found by place, every
   // frame, instead of rigid_compute_shader's, and every motion says whether it is known. Without it nothing changes.
   std::span<const uint8_t> past_compute_shader;
+  // With past_compute_shader and a row of MotionKind::SEA: motion_sea_pixels.cs, which finds each sea pixel's water in last frame's
+  // grid after the draws (Target).
+  std::span<const uint8_t> sea_pixels_shader;
   // With past_compute_shader: told the camera constants of the frame's first moving draw of the main view (it comes before
   // the draws that tell the camera cut: anti_aliasing.hpp NoteMainCamera).
   void (*note_camera)(ID3D11Buffer* camera) = nullptr;
@@ -175,6 +181,8 @@ uint32_t MeshKey(ID3D11Buffer* index_buffer, UINT index_offset, const Arguments&
 namespace internal {
 
 constexpr UINT MOTION_SLOT = 12;
+// The battle sea's vertex: where it is, its resting place, its share of the waves (motion_sea_places.cs).
+constexpr UINT SEA_VERTEX_FLOATS = 7;
 // Last frame's camera constants, whole (DeviceObjects::cameras), beside them: with Shaders::past_compute_shader. As the game's
 // buffer held them: its projection and view-projection with last frame's jitter (anti_aliasing.hpp JitterCamera writes it
 // into the buffer).
@@ -453,7 +461,7 @@ inline HRESULT MakeMotionRing(ID3D11Device* device, MotionRing* ring) {
 
 // The fallbacks that went on without a word (G23 2i-5): each says once per process what it gave up and the failed
 // creation's HRESULT; no per-frame lines.
-enum class Fallback : uint32_t { RING, RING_GROWN, TARGETS, TABLES, HISTORY, DEPTH_STATE, RASTERIZER, BLEND, SURFACE, SOLDIER_RECORDS, SOLDIER_MESH, SOLDIER_PASSES, SOLDIER_TARGETS };
+enum class Fallback : uint32_t { RING, RING_GROWN, TARGETS, TABLES, HISTORY, DEPTH_STATE, RASTERIZER, BLEND, SURFACE, SOLDIER_RECORDS, SOLDIER_MESH, SOLDIER_PASSES, SOLDIER_TARGETS, SEA };
 static std::atomic<uint32_t> fallbacks_said = 0;
 
 inline void SayFallback(Fallback fallback, std::string_view what, HRESULT result) {
@@ -581,6 +589,25 @@ struct DeviceObjects {
   UINT deformed_draw_count = 0;
   // The ocean: its displacement textures by slot.
   std::array<TextureHistory, HISTORY_SLOTS> texture_histories;
+  // The battle sea (MotionKind::SEA): the compute shaders (as Shaders::shaders; `pixels` null: no sea), a copy of the vertices the
+  // game's buffer holds at the frame's first sea draw, where that draw puts them and their resting places (in turn:
+  // places[frame & 1] is of `frame`), that draw's buffer (compared only) and grid, whether the other places are of the same grid a
+  // frame before, and the constants of the pixels that wait for their pass.
+  struct Sea {
+    std::vector<ComPtr<ID3D11ComputeShader>> places_shaders;
+    ComPtr<ID3D11ComputeShader> pixels;
+    ComPtr<ID3D11Buffer> pixel_constants;
+    BufferViews vertices;
+    std::array<BufferViews, 2> places;
+    const ID3D11Buffer* drawn_vertices = nullptr;
+    UINT drawn_offset = 0;
+    uint32_t spokes = 0;
+    uint32_t rings = 0;
+    uint64_t frame = UINT64_MAX;
+    bool continued = false;
+    bool waiting = false;
+    MotionConstants constants = {};
+  } sea;
   // Units' streamed records (Shaders::unit_records_compute_shader): the recording, its range, this frame's records, the
   // draws they came from (the first `unit_record_draws_recorded` of them recorded) and the thread that drew them (the
   // immediate context's).
@@ -603,8 +630,8 @@ struct DeviceObjects {
   ComPtr<ID3D11Texture2D> drawn_depth;
   ComPtr<ID3D11RenderTargetView> drawn_depth_rtv;
   ComPtr<ID3D11ShaderResourceView> drawn_depth_srv;
-  // With the soldiers' passes (Soldiers::passes) a second pair: they read the one the draws wrote and write the other, which is
-  // then the frame's; the draws after them go on in it (Target).
+  // With the soldiers' passes (Soldiers::passes) or the sea's (Sea::pixels) a second pair: they read the one the draws wrote and write
+  // the other, which is then the frame's; the draws after them go on in it (Target).
   ComPtr<ID3D11UnorderedAccessView> drawn_motion_uav;
   ComPtr<ID3D11UnorderedAccessView> drawn_depth_uav;
   struct OtherDrawn {
@@ -844,6 +871,9 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const auto pixel = [&](std::span<const uint8_t> code, ComPtr<ID3D11PixelShader>* shader) {
     return code.empty() || SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader->GetAddressOf()));
   };
+  const auto compute = [&](std::span<const uint8_t> code, ComPtr<ID3D11ComputeShader>* shader) {
+    return code.empty() || SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->GetAddressOf()));
+  };
   const D3D11_BUFFER_DESC motion_desc = {.ByteWidth = sizeof(MotionConstants), .Usage = D3D11_USAGE_DEFAULT,
                                          .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC rigid_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
@@ -857,7 +887,8 @@ inline bool PrepareDevice(ID3D11Device* device) {
     constexpr UINT STRIDE = RIGID_RECORD_BYTES;
     constexpr UINT UNIT_STRIDE = UNIT_RECORD_BYTES;
     auto& motion_shader = objects.motion_shaders.emplace_back();
-    return (shader.motion_shader.empty()
+    return compute(shader.places_shader, &objects.sea.places_shaders.emplace_back())
+           && (shader.motion_shader.empty()
             || SUCCEEDED(device->CreateVertexShader(shader.motion_shader.data(), shader.motion_shader.size(), nullptr,
                                                     motion_shader.GetAddressOf())))
            && (shader.record_shader.empty()
@@ -902,6 +933,8 @@ inline bool PrepareDevice(ID3D11Device* device) {
                      || (SUCCEEDED(device->CreateComputeShader(shaders.past_compute_shader.data(), shaders.past_compute_shader.size(),
                                                                nullptr, objects.past.compute.GetAddressOf()))
                          && SUCCEEDED(device->CreateBuffer(&past_desc, nullptr, objects.past.constants.GetAddressOf()))))
+                 && compute(shaders.sea_pixels_shader, &objects.sea.pixels)
+                 && (!objects.sea.pixels || SUCCEEDED(device->CreateBuffer(&motion_desc, nullptr, objects.sea.pixel_constants.GetAddressOf())))
                  && SUCCEEDED(device->CreateBuffer(&motion_desc, nullptr, objects.motion_constants.GetAddressOf()));
   if (!objects.made) {
     renodx::utils::log::w("[Total War] Object motion: could not create its shaders.");
@@ -1772,8 +1805,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
            && succeeded(device->CreateShaderResourceView(texture->Get(), nullptr, srv->GetAddressOf()))
            && (uav == nullptr || succeeded(device->CreateUnorderedAccessView(texture->Get(), nullptr, uav->GetAddressOf())));
   };
-  // Whole numbers of records and triangles need 32 bits.
-  const DXGI_FORMAT drawn_format = (soldiers.shaders ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format.load(std::memory_order_relaxed));
+  // Whole numbers of records and triangles, and the sea's resting places, need 32 bits.
+  const DXGI_FORMAT drawn_format = ((soldiers.shaders || objects.sea.pixels) ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format.load(std::memory_order_relaxed));
   const DXGI_FORMAT depth_format = drawn_depth_format.load(std::memory_order_relaxed);
   if (objects.motion_size[0] != texture_desc.Width || objects.motion_size[1] != texture_desc.Height
       || (objects.drawn_motion && (objects.drawn_motion_format != drawn_format || objects.drawn_depth_format != depth_format))) {
@@ -1791,8 +1824,9 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     objects.drawn_depth_uav.Reset();
     objects.drawn_other = {};
     auto& other = objects.drawn_other;
-    const bool passes = soldiers.passes.has_value();
+    const bool passes = soldiers.passes.has_value() || objects.sea.pixels;
     soldiers.targets_missing = false;
+    objects.sea.waiting = false;
     if ((!has_word && !make_target(DXGI_FORMAT_R32G32_UINT, &objects.motion, &objects.motion_rtv, &objects.motion_srv))
         || (has_in_draw
             && (!make_target(drawn_format, &objects.drawn_motion, &objects.drawn_motion_rtv, &objects.drawn_motion_srv,
@@ -1810,7 +1844,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     if (has_in_draw && passes
         && (!make_target(drawn_format, &other.motion, &other.motion_rtv, &other.motion_srv, &other.motion_uav)
             || !make_target(depth_format, &other.depth, &other.depth_rtv, &other.depth_srv, &other.depth_uav))) {
-      SayFallback(Fallback::SOLDIER_TARGETS, "no room for the soldiers' second pair of targets, their motion as before at this size", failure);
+      SayFallback(Fallback::SOLDIER_TARGETS, "no room for the second pair of targets, the soldiers' motion as before and the sea's not known at this size", failure);
       other = {};
       soldiers.targets_missing = true;
     }
@@ -2101,6 +2135,77 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       history_views = textures_now;
     }
   }
+  // The battle sea: its vertices kept at the frame's first draw, whether it may be known or not (the next frame looks into them), as
+  // the draw puts them: the game's own function with its constants, sea bed and clock. The game writes the buffer again next frame.
+  // [NV: RTX Mega Geometry's sample, demo/shaders/motion_vectors.hlsl:122-156, last frame's surface at the pixel's own surface place]
+  if (shader.kind == MotionKind::SEA) {
+    auto& sea = objects.sea;
+    ComPtr<ID3D11Buffer> vertex_buffer;
+    UINT stride = 0;
+    UINT offset = 0;
+    native->IAGetVertexBuffers(0, 1, vertex_buffer.GetAddressOf(), &stride, &offset);
+    D3D11_BUFFER_DESC buffer_desc = {};
+    if (vertex_buffer) {
+      vertex_buffer->GetDesc(&buffer_desc);
+    }
+    bool whole = stride == SEA_VERTEX_FLOATS * sizeof(float) && buffer_desc.ByteWidth > offset;
+    if constexpr (INDEXED) {
+      whole = whole && arguments.instance_count == 1 && arguments.first_index == 0 && arguments.vertex_offset == 0;
+    } else {
+      whole = false;
+    }
+    // Spokes x rings vertices make spokes x (2 rings - 3) triangles: both from the draw's own sizes.
+    const uint32_t vertices = (whole ? (buffer_desc.ByteWidth - offset) / stride : 0);
+    const uint32_t beyond = (2 * vertices > vertex_count / 3 ? (2 * vertices) - (vertex_count / 3) : 0);
+    const uint32_t spokes = beyond / 3;
+    const bool fits = vertex_count % 3 == 0 && beyond % 3 == 0 && spokes >= 3 && vertices % spokes == 0 && vertices / spokes >= 2;
+    const uint32_t rings = (fits ? vertices / spokes : 0);
+    if (!fits) {
+      static bool said = false;
+      if (!said) {
+        renodx::utils::log::i("[Total War] Object motion: a sea that is no grid of spokes and rings has the camera's motion.");
+        said = true;
+      }
+    } else if (sea.frame != frame) {
+      auto& places = sea.places[frame & 1];
+      if (succeeded(MakeBufferViews(device, DXGI_FORMAT_R32_FLOAT, sizeof(float), vertices * SEA_VERTEX_FLOATS, &sea.vertices))
+          && succeeded(MakeBufferViews(device, DXGI_FORMAT_R32G32B32A32_FLOAT, 4 * sizeof(float), vertices * 2, &places))) {
+        sea.continued = sea.frame + 1 == frame && sea.spokes == spokes && sea.rings == rings;
+        sea.drawn_vertices = vertex_buffer.Get();
+        sea.drawn_offset = offset;
+        sea.spokes = spokes;
+        sea.rings = rings;
+        sea.frame = frame;
+        ComPtr<ID3D11Resource> copy;
+        sea.vertices.srv->GetResource(copy.GetAddressOf());
+        const D3D11_BOX box = {.left = offset, .top = 0, .front = 0, .right = offset + (vertices * stride), .bottom = 1, .back = 1};
+        native->CopySubresourceRegion(copy.Get(), 0, 0, 0, 0, vertex_buffer.Get(), 0, &box);
+        const auto game = soldier_motion::SaveComputeState(native);
+        ComPtr<ID3D11SamplerState> game_sampler;
+        native->CSGetSamplers(0, 1, game_sampler.GetAddressOf());
+        ComPtr<ID3D11Buffer> sea_constants;
+        native->VSGetConstantBuffers(1, 1, sea_constants.GetAddressOf());
+        ComPtr<ID3D11ShaderResourceView> sea_bed;
+        native->VSGetShaderResources(0, 1, sea_bed.GetAddressOf());
+        ComPtr<ID3D11SamplerState> sea_bed_sampler;
+        native->VSGetSamplers(0, 1, sea_bed_sampler.GetAddressOf());
+        const std::array<ID3D11Buffer*, 2> draw_constants = {camera, sea_constants.Get()};
+        native->CSSetConstantBuffers(0, static_cast<UINT>(draw_constants.size()), draw_constants.data());
+        native->CSSetSamplers(0, 1, sea_bed_sampler.GetAddressOf());
+        const std::array<ID3D11ShaderResourceView*, 2> read = {sea_bed.Get(), sea.vertices.srv.Get()};
+        soldier_motion::internal::BindPass(native, sea.places_shaders[index].Get(), read, std::span(places.uav.GetAddressOf(), 1));
+        native->Dispatch((vertices + 63) / 64, 1, 1);
+        native->CSSetSamplers(0, 1, game_sampler.GetAddressOf());
+        soldier_motion::RestoreComputeState(native, game);
+      } else {
+        SayFallback(Fallback::SEA, "no memory for the sea's vertices, it has the camera's motion", failure);
+      }
+    }
+    // A further draw of the frame's grid is known like the first.
+    may_know = may_know && fits && sea.frame == frame && sea.continued && sea.drawn_vertices == vertex_buffer.Get() && sea.drawn_offset == offset
+               && sea.spokes == spokes && sea.rings == rings && objects.drawn_other.motion_uav && objects.drawn_other.depth_uav;
+    draw_range = {spokes, rings, 0, 0};
+  }
   if (by_place) {
     may_know = may_know && tracked && objects.past.previous;
   } else if (tabled) {
@@ -2120,6 +2225,9 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     if (!may_know) {
       // Drawn at this frame's time twice: the camera's motion.
       constants.times[0] = constants.times[1];
+    } else if (shader.kind == MotionKind::SEA) {
+      objects.sea.constants = constants;
+      objects.sea.waiting = true;
     }
   }
   // A ring's slot of these constants (written unless the last one holds them), or the one buffer written in place for
@@ -3645,13 +3753,14 @@ inline Targets Target(uint64_t frame) {
   return {.redrawn = objects.motion_srv, .drawn_motion = objects.drawn_motion_srv, .drawn_depth = objects.drawn_depth_srv};
 }
 
-// The same on the immediate context's thread, the soldiers' pixels made motions first (soldier_passes.hpp; a host without them:
-// as above): before every reader, those drawn since the last one. The game's bindings are put back.
+// The same on the immediate context's thread, the soldiers' (soldier_passes.hpp) and the sea's pixels (motion_sea_pixels.cs) made
+// motions first (a host without both: as above): before every reader, those drawn since the last one. Either pass hands the other's
+// pixels on. The game's bindings are put back.
 inline Targets Target(ID3D11DeviceContext* native, uint64_t frame) {
   using namespace internal;
   const bool passes = [] {
     const std::shared_lock lock(state.mutex);
-    return state.objects.soldiers.passes.has_value();
+    return state.objects.soldiers.passes.has_value() || state.objects.sea.pixels;
   }();
   if (!passes) return Target(frame);
   // What is handed out is no target any more.
@@ -3660,9 +3769,16 @@ inline Targets Target(ID3D11DeviceContext* native, uint64_t frame) {
   auto& objects = state.objects;
   auto& soldiers = objects.soldiers;
   if (objects.motion_frame != frame) return {};
-  if (soldiers.frame == frame && soldiers.resolved_draws < soldiers.draws.size()) {
+  auto& other = objects.drawn_other;
+  const auto swap_pairs = [&] {
+    auto drawn = std::tie(objects.drawn_motion, objects.drawn_motion_rtv, objects.drawn_motion_srv, objects.drawn_motion_uav, objects.drawn_depth,
+                          objects.drawn_depth_rtv, objects.drawn_depth_srv, objects.drawn_depth_uav);
+    auto resolved = std::tie(other.motion, other.motion_rtv, other.motion_srv, other.motion_uav, other.depth, other.depth_rtv, other.depth_srv,
+                             other.depth_uav);
+    drawn.swap(resolved);
+  };
+  if (soldiers.passes && soldiers.frame == frame && soldiers.resolved_draws < soldiers.draws.size()) {
     LookUpSoldiers(native);
-    auto& other = objects.drawn_other;
     const auto game = soldier_motion::SaveComputeState(native);
     const HRESULT result = soldier_motion::ResolvePixels(
         objects.device.Get(), native, SoldierDraws(), std::as_bytes(std::span(&soldiers.view, 1)), objects.motion_size,
@@ -3673,13 +3789,22 @@ inline Targets Target(ID3D11DeviceContext* native, uint64_t frame) {
       SayFallback(Fallback::SOLDIER_PASSES, "no memory for the soldiers' passes, no motion of its own for what moves", result);
       return {.redrawn = objects.motion_srv};
     }
-    auto drawn = std::tie(objects.drawn_motion, objects.drawn_motion_rtv, objects.drawn_motion_srv, objects.drawn_motion_uav, objects.drawn_depth,
-                          objects.drawn_depth_rtv, objects.drawn_depth_srv, objects.drawn_depth_uav);
-    auto resolved = std::tie(other.motion, other.motion_rtv, other.motion_srv, other.motion_uav, other.depth, other.depth_rtv, other.depth_srv,
-                             other.depth_uav);
-    drawn.swap(resolved);
+    swap_pairs();
     soldiers.resolved_draws = soldiers.draws.size();
     waiting_meshes.store(0, std::memory_order_relaxed);
+  }
+  if (auto& sea = objects.sea; sea.waiting && sea.frame == frame) {
+    sea.waiting = false;
+    const auto game = soldier_motion::SaveComputeState(native);
+    native->UpdateSubresource(sea.pixel_constants.Get(), 0, nullptr, &sea.constants, 0, 0);
+    native->CSSetConstantBuffers(MOTION_SLOT, 1, sea.pixel_constants.GetAddressOf());
+    const std::array<ID3D11ShaderResourceView*, 4> read = {objects.drawn_motion_srv.Get(), objects.drawn_depth_srv.Get(), sea.places[frame & 1].srv.Get(),
+                                                           sea.places[(frame & 1) ^ 1].srv.Get()};
+    const std::array<ID3D11UnorderedAccessView*, 2> written = {other.motion_uav.Get(), other.depth_uav.Get()};
+    soldier_motion::internal::BindPass(native, sea.pixels.Get(), read, written);
+    native->Dispatch((objects.motion_size[0] + 7) / 8, (objects.motion_size[1] + 7) / 8, 1);
+    soldier_motion::RestoreComputeState(native, game);
+    swap_pairs();
   }
   return {.redrawn = objects.motion_srv, .drawn_motion = objects.drawn_motion_srv, .drawn_depth = objects.drawn_depth_srv};
 }
