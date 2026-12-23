@@ -110,6 +110,9 @@ RWTexture2D<uint4> di_members : register(u77);
 // The light history's word at a pixel the DI passes light (rt_lights): no exact pixel's (at most LIGHT_RAYS_ALWAYS of
 // its bits 0).
 static const uint DI_PIXEL_WORD = 0u;
+// path_flags in a trace: every surface pixel is a DI pixel, however few torches it reaches: the sun is in its memory (dlaa_bridge.h
+// RT_DI_SUN) [NV: RTXDI FullSample DI\GenerateInitialSamples.hlsl:52, a reservoir at every surface].
+static const uint PATH_LIGHT_MEMORY = 262144u;
 
 // Whether this frame's light can be the game's formula: the sun texture's texel 2 w holds the game's HDR state (0.004:
 // HDR, 1: its SDR constants; 0: not written yet, the first frame or a host without it: no DI, tw_point_light.hlsli).

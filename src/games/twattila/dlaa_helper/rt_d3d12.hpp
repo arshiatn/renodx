@@ -9135,6 +9135,14 @@ class RtScene12 {
     return recorded;
   }
 
+#if defined(RENODX_RTXDI_DI)
+  // A frame that asks the sun in the torches' memory (RT_DI_SUN) without `missing`: said once a process.
+  void SaySunMissing(std::string_view missing) {
+    if (static bool said = false; !std::exchange(said, true)) {
+      slow_report_ += std::format("{}[TW ray tracing] The sun in the torches' memory was asked without {}: left out.", slow_report_.empty() ? "" : "\n", missing);
+    }
+  }
+#endif
   // The DI request (bridge v35, request 4; d_s8h_1207 2, d_s8h_1211 2): Path-Traced Torch Light's RTXDI passes for the
   // frame whose trace request decided them (di_trace_), after the addon packed the light surface, in a list of their own in
   // that trace's slot (its b3, b4 and capture table; the slots' turn unchanged), with H2's positions copy. The queue waits
@@ -9154,6 +9162,9 @@ class RtScene12 {
     const DiTrace decided = std::exchange(di_trace_, {});
     const bool asked = decided.frame == shared.rt_frame && decided.size == std::array{shared.rt_width, shared.rt_height} && !Lost();
     const bool passes = asked && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
+    if (passes && decided.sun != ((shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0)) {
+      SaySunMissing(decided.sun ? "RT_DI_SUN in its DI request" : "a trace that decided it");
+    }
     if (asked) {
       Slot& slot = slots_[decided.slot];
       // Nothing used the trace's slot since (it takes three more requests to come round; a reflections request between
@@ -15714,7 +15725,23 @@ class RtScene12 {
     if (atlas_) textures.emplace_back(atlas_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     // The local lights (v9): their positions and reaches to b4, their lit bits out.
     const uint32_t light_count = SharedLightCount(shared, version);
-    const bool local_lights = (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0 && light_mask_ && light_count != 0;
+#if defined(RENODX_RTXDI_DI)
+    // The sun in the torches' memory (dlaa_bridge.h RT_DI_SUN): what it stands on without a torch too, else none, said once.
+    const bool sun_asked = version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0
+                           && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0
+                           && light_mask_ && light_surface_ && di_light_[1] && lights_di_pipelines_[0];
+    if (version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0 && !sun_asked) {
+      SaySunMissing(((shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) == 0)     ? "RT_DI_LIGHTS"
+                    : ((shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) == 0) ? "RT_LOCAL_LIGHTS"
+                    : !light_mask_                                            ? "the light mask"
+                    : !light_surface_                                         ? "the light surface"
+                    : !di_light_[1]                                           ? "the DI textures"
+                                                                              : "the DI pipelines");
+    }
+#else
+    constexpr bool sun_asked = false;
+#endif
+    const bool local_lights = (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0 && light_mask_ && (light_count != 0 || sun_asked);
     // The fog shadows (v11): a quarter of the render pixels each way.
     const bool fog = (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0 && fog_;
     if (fog) textures.emplace_back(fog_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -16313,7 +16340,7 @@ class RtScene12 {
     KeepListedLights(list, shared, version, frame, !di || lights_all, slot);
 #endif
 #if defined(RENODX_RTXDI_DI)
-    di = di && listed_lights_ != 0;
+    di = di && (listed_lights_ != 0 || sun_asked);
 #endif
     // The unified mode's primary kernel this frame (U2; unified_pt.md route table): the mode asked with its pipelines ready
     // (unified_route_ != 0), its primary and DI routes not sent back to the hybrid (they route together, Q3), DI running
@@ -16352,7 +16379,7 @@ class RtScene12 {
                                           | (tint_guides ? PATH_TINT_GUIDES : 0u) | (history_kept ? PATH_AMBIENT_KEPT : 0u)
                                           // NRD's normal is the one the AO's rays took: rt_trace's own builds (Faster AO) take the depth's.
                                           | ((nrd_guides && (ao_hit_distance || (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0)) ? PATH_GUIDES : 0u)
-                                          | (ao_nrd_parameters ? PATH_AO_NRD_PARAMETERS : 0u)
+                                          | (ao_nrd_parameters ? PATH_AO_NRD_PARAMETERS : 0u) | ((di && sun_asked) ? PATH_LIGHT_MEMORY : 0u)
                                           | (ao_hit_distance ? PATH_AO_SIGNAL : (nrd_ambient ? PATH_AO_OPEN_SHARE : 0u)),
                                  .previous_positions_slice = history_kept ? trace_positions_slice_ : 0u,
                                  // The last bounce's shadow ratio: its texels, the set it wrote.
@@ -16434,7 +16461,8 @@ class RtScene12 {
                    .history_read = history_read,
                    .history = ambient_kept,
                    .copy_positions = positions_to_di,
-                   .fused = unified_fused};
+                   .fused = unified_fused,
+                   .sun = sun_asked};
       di_decided_frame_ = frame;
     }
 #endif
@@ -20884,6 +20912,7 @@ class RtScene12 {
     bool history = false;
     bool copy_positions = false;  // H2: its positions' copy over the last ones, and ambient_frame_, are Di's
     bool fused = false;           // the unified mode's arm F ran rt_di_initial's part in the trace's primary
+    bool sun = false;             // every surface pixel has a memory for the sun (RT_DI_SUN)
   };
   DiTrace di_trace_;
 #endif

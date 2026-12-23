@@ -110,7 +110,8 @@
   // [OURS: exact: a pixel reaching at most LIGHT_RAYS_ALWAYS listed lights has a ray for each, so nothing is left to pick
   // or reuse; RTXDI samples such a pixel too (ATN 12-20, Q13). With the whole list every pixel is a DI pixel: a tile's list
   // does not hold all the torches that reach it.]
-  if (whole_list || (countbits(reached_slots) > LIGHT_RAYS_ALWAYS && DiShadedFrame())) {
+  // With the sun in the memory too (PATH_LIGHT_MEMORY).
+  if (whole_list || (((path_flags & PATH_LIGHT_MEMORY) != 0u || countbits(reached_slots) > LIGHT_RAYS_ALWAYS) && DiShadedFrame())) {
     light_mask[id.xy] = 0u;
     light_history[parity_written][id.xy] = DI_PIXEL_WORD;
 #if defined(TORCH_IRRADIANCE)

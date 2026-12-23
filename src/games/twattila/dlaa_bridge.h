@@ -113,8 +113,11 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 //   event (the denoiser's history reset, the reservoirs kept).
 // - RT_DI_UNIFIED_HYBRID_*: that feature alone back to the hybrid (the trace request's: the primary rays and the sun, the
 //   torch DI, the fog), the others stay in the mode; a change is that feature's mode event (on or off), not a route's.
-// Values proposed by U1 (ours: the design names the meanings, not the numbers); 256 kept for U6p's smoke fallback, 512 and
-// up free.
+// Values proposed by U1 (ours: the design names the meanings, not the numbers); 256 kept for U6p's smoke fallback.
+// - RT_DI_SUN (R-2545): the sun is one more light of the torches' memory. Sent with RT_DI_LIGHTS in both requests of a frame, the
+//   trace's (every surface pixel gets a memory: RT_LOCAL_LIGHTS with the light mask, the light surface and the DI textures, also
+//   by day with no torch) and the DI request's (which runs it); in one of the two alone, or without what it needs, no sun is in
+//   the memory (said once) and the torches run as without the bit.
 constexpr uint32_t RT_DI_UNIFIED = 2;
 constexpr uint32_t RT_DI_RESET = 4;
 constexpr uint32_t RT_DI_UNIFIED_RR = 8;
@@ -122,6 +125,7 @@ constexpr uint32_t RT_DI_UNIFIED_FRR = 16;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_PRIMARY = 32;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_DI = 64;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
+constexpr uint32_t RT_DI_SUN = 512;
 // Shared::rt_di_ok (the helper's): a set of values, each reader tests its own with & (never rt_di_ok != 0). The trace request
 // clears its own values at its start and sets them; the Light Bounce and reflections requests only OR theirs in, never clear
 // (a plain store from either request would clear the other's bits). Close clears every value.
