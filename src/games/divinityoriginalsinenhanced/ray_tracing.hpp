@@ -190,7 +190,7 @@ struct State {
   ComPtr<ID3D11Buffer> guide_constants;
   ComPtr<ID3D11Buffer> ambient_constants;
   ComPtr<ID3D11Buffer> sky_settings;
-  ComPtr<ID3D11Buffer> bounce_constants;  // 96 bytes: the resolve's (the most), the prepare's and the apply's
+  ComPtr<ID3D11Buffer> bounce_constants;  // 160 bytes: the resolve's (the most), the prepare's and the apply's
   // d1_rt_sky's PerFrame without the game's ambient (8 x float4) and the same as a constant buffer.
   ComPtr<ID3D11Buffer> without_ambient;
   ComPtr<ID3D11UnorderedAccessView> without_ambient_uav;
@@ -374,7 +374,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_BUFFER_DESC input_desc = {.ByteWidth = sizeof(InputConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC guide_desc = {.ByteWidth = sizeof(GuideConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC ambient_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-  const D3D11_BUFFER_DESC bounce_desc = {.ByteWidth = 96, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_BUFFER_DESC bounce_desc = {.ByteWidth = 160, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC frame_desc = {.ByteWidth = PER_FRAME_BYTES, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC without_desc = {.ByteWidth = PER_FRAME_BYTES, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
   const D3D11_UNORDERED_ACCESS_VIEW_DESC without_view = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
@@ -879,11 +879,11 @@ constexpr auto OnFog = []<typename Context>(Context& command) -> renodx::utils::
       return {};
     }
   }
-  // The prepare's, the resolve's and the apply's constants (the buffer's whole 96 bytes: a constant buffer is written whole).
+  // The prepare's, the resolve's and the apply's constants (the buffer's whole 160 bytes: a constant buffer is written whole).
   struct Constants {
     std::array<uint32_t, 4> sizes;
     std::array<float, 4> settings;
-    std::array<float, 16> rows;
+    std::array<float, 32> rows;
   };
   const std::array<uint32_t, 4> sizes = {size[0], size[1], render_size[0], render_size[1]};
   const Constants prepare_constants = {.sizes = sizes, .settings = {0.f, static_cast<float>(scale)}};
@@ -902,14 +902,16 @@ constexpr auto OnFog = []<typename Context>(Context& command) -> renodx::utils::
   const uint32_t previous = bounce.resolved_index;
   const uint32_t current = previous ^ 1u;
   {
-    // The resolve's: last frame's camera (rows acting on column vectors, without the jitter), the sizes, its settings.
+    // The resolve's: last frame's camera and this one's (rows acting on column vectors, without the jitter), the sizes, its settings.
     struct ResolveConstants {
       std::array<float, 16> previous_view_projection;
+      std::array<float, 16> view_projection;
       std::array<uint32_t, 4> sizes;
       std::array<float, 4> settings;
     };
     const ResolveConstants constants = {
         .previous_view_projection = bounce.previous_view_projection,
+        .view_projection = camera.view_projection,
         .sizes = sizes,
         .settings = {(denoised ? 1.f : BOUNCE_FRAMES),
                      (bounce.resolved_frame + 1 == frame && !twattila::camera_cut::frame_cut.load(std::memory_order_relaxed) ? 1.f : 0.f),

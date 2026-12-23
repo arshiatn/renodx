@@ -1,4 +1,4 @@
-# NRD's cameraJitter in pictures (tests.cpp): NVIDIA's NRD (build\downloads\nrd\NRD_lean_conf, as build.ps1's) through
+# NRD's cameraJitter in pictures (tests.cpp): NVIDIA's NRD (build\downloads\nrd\NRD_8f54396, as build.ps1's) through
 # dlaa_helper/nrd_d3d12.hpp. The bars must hold with the header as it is; with the jitter turned at every caller's (the
 # mutant, dlaa_helper's sign wrong) J2 must fail. amd64.
 # The runs hold a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it). Never on WARP.
@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $helper = Join-Path $root 'src\games\twattila\dlaa_helper'
 if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
-if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_lean_conf' }
+if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_8f54396' }
 $testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_jitter' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild

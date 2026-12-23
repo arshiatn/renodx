@@ -5,7 +5,7 @@
 
 // Full-Resolution Particle Edges (particle_layer.hpp; the idea of Cantlay's "High-Speed, Off-Screen Particles", GPU Gems 3
 // ch. 23): the render pixels whose layer texels were drawn against other depths (a unit's, a tree's or a wall's outline:
-// where ParticleUpsample weighs them by depth) marked in the addon's depth-stencil (stencil 1, the scene's depth there).
+// where ParticleUpsample takes the nearest in depth) marked in the addon's depth-stencil (stencil 1, the scene's depth there).
 // The particle draws are drawn again at full size there and the composite leaves those pixels alone. t52 the layer's
 // depth, t53 the scene's.
 #include "./light_bounce.hlsli"

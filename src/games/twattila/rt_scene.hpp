@@ -93,6 +93,18 @@ constexpr float LIGHT_BOUNCE_RANGE_MAX = 50.f;
 constexpr float PATH_BOUNCES_DEFAULT = 1.f;
 // Ray-Traced AO Range's default, metres: NVIDIA's (R-2000) [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius]. Before: 6 m.
 constexpr float AMBIENT_RANGE_DEFAULT = 50.f;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// SHaRC with Path Tracing [NV: RTXPT 1.9.0 SampleUI.h:359 RadianceCacheMode; dxvk-remix rtx_options.h:498 IntegrateIndirectMode::SHaRC].
+constexpr float SHARC_DEFAULT = 1.f;
+// Ray-Traced AO as NVIDIA's: one ray [NV: RTXPT 1.9.0 IntroSample/RTAOTrace.hlsl:88] for every 2 x 2 pixels [NV: AORenderer.cpp:189-190].
+constexpr float AMBIENT_RAYS_DEFAULT = 1.f;
+constexpr float AMBIENT_RATE_DEFAULT = 2.f;
+#else
+// The other add-ons keep theirs: several send no G-buffer normal at the trace, and their own ambient filter runs over NVIDIA's.
+constexpr float SHARC_DEFAULT = 0.f;
+constexpr float AMBIENT_RAYS_DEFAULT = 2.f;
+constexpr float AMBIENT_RATE_DEFAULT = 0.f;
+#endif
 
 // The settings as the addon's sliders hold them (in the anti-aliasing section: with DLAA / DLSS).
 struct Sliders {
@@ -122,7 +134,7 @@ struct Sliders {
   float river_mirror = 0.f;        // River Mirror in Rays (graphics_page.hpp's row): 0 the game's 15 %, 1 real water's 2 %
   float keep_seen_casters = 0.f;   // Keep Buildings and Trees Out of View (graphics_page.hpp's row)
   float path_ser = 0.f;
-  float sharc = 0.f;
+  float sharc = SHARC_DEFAULT;
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
   float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float reuse_lean = 1.f;
@@ -148,8 +160,8 @@ struct Sliders {
   float ambient_occlusion = 0.f;  // off, on (Attila: in place of the game's and GT-VBAO)
   float ambient_range = AMBIENT_RANGE_DEFAULT;  // metres
   float ambient_nrd_range = 1.f;                // Ray-Traced AO NVIDIA Reach: NRD's AO as far as NVIDIA's, not ambient_range
-  float ambient_rays = 2.f;
-  float ambient_quarter = 0.f;     // Rate: 0 Every pixel, 1 Quarter (a quarter of the rays), 2 Half Resolution (NVIDIA)
+  float ambient_rays = AMBIENT_RAYS_DEFAULT;
+  float ambient_quarter = AMBIENT_RATE_DEFAULT;  // Rate: 0 Every pixel, 1 Quarter (a quarter of the rays), 2 Half Resolution (NVIDIA)
 #if defined(RENODX_TW_TRACED_GI_FORM)
   float ambient_form = 1.f;        // What the rays' AO darkens: 0 as the game's own, 1 NVIDIA's (the sky's and bounced light alone)
 #endif
@@ -2769,6 +2781,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     const Settings asked = SettingsOf(*sliders, *aa, 1.f);
     return internal::SharesSamples(asked, asked.ray_reconstruction && !dlaa_bridge::bridge.rr_refused, asked.unified);
   };
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  const auto own_sky_rays_read = samples_shared;  // rt_core.hpp own_sky_rays
+#else
+  const auto own_sky_rays_read = [] { return true; };
+#endif
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).
   const auto light_bounce_on = [light_bounce_strength] {
@@ -3192,7 +3209,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedAORays",
           .binding = &sliders->ambient_rays,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 2.f,
+          .default_value = AMBIENT_RAYS_DEFAULT,
           .label = "Ray-Traced AO Rays",
           .section = section,
           .tooltip = "More rays: less noise. Heavier.",
@@ -3205,7 +3222,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedAOQuarter",
           .binding = &sliders->ambient_quarter,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 0.f,
+          .default_value = AMBIENT_RATE_DEFAULT,
           .label = "Ray-Traced AO Rate",
           .section = section,
           .tooltip = "Quarter: one pixel of each 2 x 2 traced a frame, in turn (a quarter of the rays; the upscaler\n"
@@ -3348,7 +3365,9 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "less noise, and more rays help. Off: through ReSTIR GI.\n"
                      "Only while Lean or Near ReSTIR Reuse is off or Bounce History Check is kajiya.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->path_ambient != 0.f; },
+          .is_enabled = [sliders, aa, own_sky_rays_read] {
+            return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->path_ambient != 0.f && own_sky_rays_read();
+          },
           .is_visible = [sliders] {
             return internal::ambient_cube != 0 && sliders->reuse_balanced == 2.f
                    && (sliders->reuse_lean == 0.f || sliders->reuse_near == 0.f || sliders->bounce_history == 2.f);
@@ -3389,8 +3408,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedSharc",
           .binding = &sliders->sharc,
           .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "SHaRC Radiance Cache (Experimental)",
+          .default_value = SHARC_DEFAULT,
+          .label = "SHaRC Radiance Cache",
           .section = section,
           .tooltip = SHARC_READY ? "With Path Tracing: NVIDIA's SHaRC for the light of what the screen does not show,\n"
                                    "in the reflections too (more bounces off-screen, paths end sooner)."
