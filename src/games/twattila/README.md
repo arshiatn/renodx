@@ -84,6 +84,11 @@
   what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
 - Fixed: on the campaign map screen-space reflections stretch less behind trees and coasts. (Not run in game.)
 
+## Dev, trees in the wind (2026-12-22; 64-bit; built only, not installed, not run in game)
+
+- New: trunks and branches sway in ray-traced shadows, light and reflections as their leaves do (before, the rays met them
+  standing still). In a battle in a forest this takes about 100 MB more video memory (175 MB at most), on the campaign map none.
+
 ## Dev, torches as real lights (2026-12-23; 64-bit; built only, not installed, not run in game)
 
 - New: **Torch Light** (Ray Tracing, More Options): Real or Game's Look (the default). Real: torches, fires and lamps light

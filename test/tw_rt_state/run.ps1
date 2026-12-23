@@ -80,6 +80,8 @@ $Controls = @(
   # r: the passes not told apart by what they draw into.
   @{ Name = 'one_pass'; Cases = 'r'; Texts = @(
     'for (const uint64_t value : {uint64_t{reinterpret_cast<uintptr_t>(colour_target.Get())}, uint64_t{reinterpret_cast<uintptr_t>(depth_target.Get())}}) {', 'for (const uint64_t value : {uint64_t{1}}) {') }
+  # y: a room for swaying trunks past what the others leave.
+  @{ Name = 'trunks_take_all'; Cases = 'ly'; Texts = @('MAX_TRUNK_VERTICES = 2u << 20;', 'MAX_TRUNK_VERTICES = 30u << 20;') }
 )
 if ($Small) { $Controls = @($Controls | Where-Object { $_.Cases }) }
 if ($NoControls) { $Controls = @() }
