@@ -98,7 +98,8 @@ class KeptLights {
           // Shaken or carried: by how far it is from where its count began. From one frame to the next a walking man's torch
           // moves less than 2 cm above 75 frames a second.
           if (Distance(known.stood, drawn[now].light) <= dlaa_helper::SHAKEN_LIGHT_DISTANCE) {
-            now_known_[now] = {.stood = known.stood, .steady = std::min(known.steady + 1, MOVED_FRAMES)};
+            // [OURS OP-022: Attila's flames pulse in reach where they stand; what "unchanged" means here is a place that stands]
+            now_known_[now] = {.stood = known.stood, .steady = std::min(known.steady + 1, MOVED_FRAMES), .unchanged = std::min(known.unchanged + 1, SLEEP_FRAMES)};
           } else {
             now_known_[now].steady = 0;
           }
