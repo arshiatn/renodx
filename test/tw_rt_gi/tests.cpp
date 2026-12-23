@@ -55,6 +55,9 @@
 //    in a group over the picture's edge; every reservoir's bytes stay. In all three builds of the pass.
 // 19. The tests' arm (CONTROL_GI_FRESH): a texel over 10 / 0.7 - 9 times its group's mean weight shows its own path's sample, at most 15
 //    times as heavy as the one it replaces.
+// 20, 21. Parts 14 and 15 with the places from the eye, as Attila sends them (rt_positions_eye.cs_5_0.hlsl): the rays start NRD-Sample's quarter
+//    pixel (2.5 mm here) off a scene that lies where it is drawn, the same bars, and a body that comes 4 mm a frame: past the new start, less
+//    than half of the old one's 13 mm.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
 // information alone | a part's number: it and its mutants alone]
@@ -779,7 +782,7 @@ int main(int argc, char** argv) {
     const std::string changed = mutant.file;
     const bool is_pass = source.file.find("rt_gi_") != std::string::npos;
     if (changed == "rt_gi_bridge.hlsli") return is_pass;
-    if (changed == "rt_surface_moved.hlsli") return is_pass && source.defines == std::vector<std::wstring>{L"GI_BIAS_RAYTRACED"};
+    if (changed == "rt_surface_moved.hlsli" || changed == "rt_camera.hlsli") return is_pass && source.defines == std::vector<std::wstring>{L"GI_BIAS_RAYTRACED"};
     if (changed == "rt_path.hlsli") return source.file.find("rt_path.cs") != std::string::npos;
     return is_pass && source.file.ends_with(changed);
   };
@@ -797,6 +800,7 @@ int main(int argc, char** argv) {
   const Scene high_card = level_plane(0.f, 110.f, 10.f, 1500.f);  // over the texels' own samples, 100 m up
   const Scene grass = level_plane(0.f, 0.1f, 10.f, 1500.f, 0x20);        // rt_scene.hlsli GRASS_STILL's
   const Scene plate = level_plane(-1500.f, 0.3f, 10.f, 1500.f);
+  const Scene plate_eye = level_plane(-1500.f, 0.3f - CAMERA_HEIGHT, 10.f, 1500.f);
 
   // One run of frames. The camera looks down from `height`, its picture's left and top edges at `left` and `top` (metres, in x and
   // z); a frame's scene, samples and settings by `step`.
@@ -815,6 +819,7 @@ int main(int argc, char** argv) {
     float body = 0.f;                       // the ground's height, the same picture of it
     float body_speed = 0.f;                 // its way up since last frame, in the shared motion (with moved)
     bool ray_traced = false;                // the ray-traced bias correction
+    bool from_eye = false;                  // places from the camera (at CAMERA_HEIGHT), the scene too
     bool history = true;
     float plant = 1.f;
     std::array<float, 3> direction = {0.f, 1.f, 0.f};
@@ -826,6 +831,7 @@ int main(int argc, char** argv) {
   uint32_t frame = 0;
   std::array<float, 4> positions_view = {1e30f, 1e30f, 1e30f, 1e30f};
   bool positions_moved = false;
+  bool places_from_eye = false;
   std::optional<std::array<float, 2>> even_motion;  // what render_motion holds everywhere
   const Scene* bound_scene = nullptr;
   const auto run_frame = [&](const Scene& scene, const Step& step) {
@@ -833,6 +839,14 @@ int main(int argc, char** argv) {
       for (Pass* pass : passes) bind_pass(pass, scene.tlas.Get());
       bound_scene = &scene;
     }
+    if (step.from_eye != places_from_eye) {
+      places_from_eye = step.from_eye;
+      std::array<Float4, 16> texels = sun_texels;
+      if (places_from_eye) texels[1] = {0.f, 0.f, 0.f, 1.f};
+      fill(sun.Get(), texels.data(), sizeof(Float4));
+      positions_view = {1e30f, 1e30f, 1e30f, 1e30f};
+    }
+    const float ground = step.body - (step.from_eye ? CAMERA_HEIGHT : 0.f);
     // A texel's size on the ground.
     const auto texel_size = [](float height) { return TEXEL * height / CAMERA_HEIGHT; };
     // The ground's part of the picture under a body nearer to the camera, about the picture's middle.
@@ -850,7 +864,7 @@ int main(int argc, char** argv) {
       positions_view = view;
       set(&made_positions, "Samples", "ground_left", ground_left);
       set(&made_positions, "Samples", "ground_top", ground_top);
-      set(&made_positions, "Samples", "ground_height", step.body);
+      set(&made_positions, "Samples", "ground_height", ground);
       set(&made_positions, "Samples", "texel_size", texel / SCALE);
       set(&made_positions, "Samples", "view_distance", step.height - step.body);
       dispatch(&made_positions, WIDTH, HEIGHT);
@@ -877,7 +891,7 @@ int main(int argc, char** argv) {
       return std::array<Float4, 4>{{{height / half_x, 0.f, 0.f, -(left + half_x) * height / half_x},
                                     {0.f, 0.f, -height / half_z, (top + half_z) * height / half_z},
                                     {0.f, 0.f, 0.f, 1.f},
-                                    {0.f, -1.f, 0.f, height}}};
+                                    {0.f, -1.f, 0.f, height - (step.from_eye ? CAMERA_HEIGHT : 0.f)}}};
     };
     const GiPass gi_pass = [&] {
       GiPass filled = {.temporal = temporal, .spatial = spatial, .block_row_pitch = layout.reservoirBlockRowPitch, .array_pitch = layout.reservoirArrayPitch,
@@ -910,7 +924,8 @@ int main(int argc, char** argv) {
     set(&made, "Samples", "given_direction", step.direction);
     set(&made, "Samples", "texel_size", texel);
     set(&made, "Samples", "ground_top", ground_top);
-    set(&made, "Samples", "ground_height", step.body);
+    set(&made, "Samples", "ground_height", ground);
+    set(&made, "Samples", "view_distance", step.height - step.body);
     set(&made, "Samples", "given_light", step.light);
     for (Pass* pass : run) dispatch(pass);
     return parity;
@@ -1440,7 +1455,8 @@ int main(int argc, char** argv) {
     const auto within = [](const auto& shares, double tolerance) {
       return std::all_of(shares.begin() + 1, shares.end(), [&](double share) { return std::abs(share - 1.0) <= tolerance; });
     };
-    return within(by_band(plate, step, name, plate_truth), 0.07) && within(by_band(plate, step, name, plate_truth, judged), 0.02);
+    const Scene& scene = (step.from_eye ? plate_eye : plate);
+    return within(by_band(scene, step, name, plate_truth), 0.07) && within(by_band(scene, step, name, plate_truth, judged), 0.02);
   };
   const auto part_plate = [&]() {
     const auto basic = by_band(plate, {.sample = Sample::Plate, .ceiling = 0.3f}, "Basic (NVIDIA's default)", plate_truth);
@@ -1452,18 +1468,22 @@ int main(int argc, char** argv) {
     return plate_right({.sample = Sample::Plate, .object_motion = {0.f, 2.7f * SCALE}, .moved = true, .drift = 2.7f * TEXEL, .ray_traced = true, .ceiling = 0.3f},
                        "the same, the camera moving", PLATE_FRAMES);
   };
-  const auto part_body = [&]() {
+  const auto part_plate_eye = [&]() {
+    return plate_right({.sample = Sample::Plate, .ray_traced = true, .from_eye = true, .ceiling = 0.3f}, "the same, the places from the eye", PLATE_FRAMES);
+  };
+  const auto body_right = [&](std::initializer_list<float> speeds, bool from_eye) {
     constexpr int FRAMES = 16;
     constexpr int JUDGED = 4;
-    constexpr float OFFSET = 0.013f;  // rt_scene.hlsli SurfaceOffset at 10 m
-    for (const float speed : {0.005f, 0.02f, 0.1f}) {
+    // rt_scene.hlsli SurfaceOffset at 10 m; from the eye the scene lies where it is drawn, the starts are off it.
+    const float scene_height = (from_eye ? -CAMERA_HEIGHT : -0.013f);
+    for (const float speed : speeds) {
       double light = 0.0;
       double deviation = 0.0;
       for (int index = 0; index < FRAMES; ++index) {
         const float height = index * speed;
-        const Scene scene = level_plane(0.f, height - OFFSET, 10.f, 60.f);
+        const Scene scene = level_plane(0.f, height + scene_height, 10.f, 60.f);
         bound_scene = nullptr;
-        run_frame(scene, {.moved = true, .body = height, .body_speed = speed, .ray_traced = true, .history = index > 0});
+        run_frame(scene, {.moved = true, .body = height, .body_speed = speed, .ray_traced = true, .from_eye = from_eye, .history = index > 0});
         bound_scene = nullptr;
         if (index < FRAMES - JUDGED) continue;
         std::vector<Float4> texels;
@@ -1482,6 +1502,9 @@ int main(int argc, char** argv) {
     }
     return true;
   };
+
+  const auto part_body = [&]() { return body_right({0.005f, 0.02f, 0.1f}, false); };
+  const auto part_body_eye = [&]() { return body_right({0.004f, 0.005f, 0.02f, 0.1f}, true); };
 
   const auto part_directions = [&]() {
     // Where the cube's light on a surface facing `normal` comes from: its directions weighed by light x cosine over the half sphere.
@@ -1755,7 +1778,7 @@ int main(int argc, char** argv) {
     return holds;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 20> parts = {{{"0 the host's settings", part_settings},
+  const std::array<std::pair<const char*, std::function<bool()>>, 22> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -1774,7 +1797,9 @@ int main(int argc, char** argv) {
                                                                                {"16 beside a plate, the camera moving", part_plate_drift},
                                                                                {"17 where the light comes from", part_directions},
                                                                                {"18 the shown light's filter", part_shown},
-                                                                               {"19 the tests' arm", part_fresh}}};
+                                                                               {"19 the tests' arm", part_fresh},
+                                                                               {"20 beside a plate, places from the eye", part_plate_eye},
+                                                                               {"21 a body that comes nearer, places from the eye", part_body_eye}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -1803,6 +1828,7 @@ int main(int argc, char** argv) {
       {"2b a moving body's history asked from its last place", "rt_gi_bridge.hlsli",
        "if (surface.moved || SurfaceGone(previous_surface.place, previous_surface.position)) return GiSampleVisible(surface, sample_position);", "", 15},
       {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "surface.moved || SurfaceGone(previous_surface.place, previous_surface.position)", "surface.moved", 15},
+      {"2b a body gone only past half of the old start", "rt_camera.hlsli", "min(abs(dot(start - place.xyz, normal)), SurfaceOffset(place.w));", "SurfaceOffset(place.w);", 21},
       {"2b the camera's motion taken for the ground's own", "rt_surface_moved.hlsli", "any(abs(render_motion[pixel] - camera_motion) >", "any(abs(render_motion[pixel]) >", 16},
       {"2c RTXDI's 0.2, not RTXPT's 0.35", "rt_gi_temporal.hlsl", "(gi_boil_strength > 0.f) ? gi_boil_strength : GI_BOIL_REFLECTIONS",
        "gi_boil_strength * 0.5714f", 5},
