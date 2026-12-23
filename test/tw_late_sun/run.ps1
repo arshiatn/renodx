@@ -25,15 +25,18 @@ if (-not $RunOnly) {
 if ($BuildOnly) { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 if ($Rows.Count -eq 0) {
-  # The last two are planted faults: the wiring's, and a water that blocks the bed's sun.
+  # The last four are planted faults: the wiring's, a water that blocks the bed's sun, a late surface with the bed's depths, and one with the
+  # bed's motion.
   $Rows = @('case=hard route=rr', 'case=hard route=rr view=2560', 'case=hard route=rr far=1', 'case=hard route=builtin', 'case=hard route=nrd',
-    'case=soft route=rr', 'case=soft route=builtin', 'case=soft route=nrd', 'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks')
+    'case=soft route=rr', 'case=soft route=builtin', 'case=soft route=nrd', 'case=soft route=builtin bed=1', 'case=soft route=nrd bed=1',
+    'case=soft route=nrd bed=1 move=1', 'case=soft route=nrd start=apart', 'case=soft route=nrd idle=1',
+    'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion')
 }
 $failed = @()
 $record = Enter-CardTicket 'tw_late_sun' $NeedVramGb $NeedRamGb -NoLock:$NoLock
 try {
   foreach ($row in $Rows) {
-    try { Invoke-OnCard $exe ($row -split ' ') -Minutes 1.5 -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 }
+    try { Invoke-OnCard $exe ($row -split ' ') -Minutes 3 -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 }
     # A fault's run must fail.
     if (($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
     $log = Join-Path $folder 'renodx-tw-dlaa64.log'

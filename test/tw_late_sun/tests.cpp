@@ -8,13 +8,34 @@
 //   case=soft  the same surface as the ground's own (its places) and as the late one, the sun 1 degree wide, 32 still frames. The bar
 //              (H8): the two pictures within 1/255 (built-in, no filter under Ray Reconstruction) or 4/255 (NRD) on >= 99 % of
 //              the penumbra.
+//   bed=1 (case=soft with route=nrd or builtin): the ground 2 m under the late surface, so a filter that read the bed's depths,
+//              normals or rays shows. The truth is made first: the same 33 frames with the ground at the late surface's own place and no
+//              late request, so that both denoisers (NRD turns its blur by each one's own frame count) are at the same frame of theirs,
+//              with the same rays. The bar: as above.
+//   move=1 (with bed=1 route=nrd): the camera goes 6.7 cm and turns 0.25 degrees a frame, and the shared motion holds each surface's own
+//              as the add-on writes it: the ground's for the trace, the late surface's before the late request (anti_aliasing.hpp
+//              WriteLateGuides, WriteTraceMotion). The bar: as above.
+//   start=apart (case=soft route=nrd): the late request begins one frame after the trace, as water that comes into view. The bar:
+//              the same shadow on the mean (within 0.1/255), no pixel more than 16/255 away.
+//   idle=1 (case=soft route=nrd): 610 traces without a late request in between. The bar: the helper's log has the water's denoiser made
+//              twice and given back once, the late rays given back once and no denoiser of the ropes; the shadow after it on the mean
+//              within 0.1/255 of the ground's, >= 99 % within 16/255 (the new denoiser's turns are others).
 // route=rr | nrd | builtin   view=2560 (the render size in the textures' corner; else 3840)   far=1 (1.5 km from the map's origin)
 //              And the ground under the late surface keeps the sun that comes through it: >= 99.5 % of its own shadow and light right.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
+// fault=bed (bed=1): the late depth is the bed's. It must fail.
+// fault=motion (move=1): the late request finds the ground's motion. It must fail.
 // fault=rows: the wiring's planted fault, the add-on's older rows (the world's, for the depth and not depth - 1). It must fail.
 #define main LifetimeMain
 #include "test/tw_helper_lifetime/tests.cpp"
 #undef main
+
+#include <DirectXPackedVector.h>
+#include <execution>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <numeric>
 
 namespace {
 
@@ -61,14 +82,22 @@ int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a failed check ends the process
   auto& bridge = bridge_api::bridge;
   const bool soft = HasWord(argc, argv, "case=soft");
+  const bool bed = HasWord(argc, argv, "bed=1");
   const bool by_nrd = HasWord(argc, argv, "route=nrd");
   const bool reconstructed = HasWord(argc, argv, "route=rr");
   const bool old_rows = HasWord(argc, argv, "fault=rows");
   const UINT width = (HasWord(argc, argv, "view=2560") ? 2560 : TEXTURE_WIDTH);
   const UINT height = width * 9 / 16;
   const bool blocks = HasWord(argc, argv, "fault=blocks");
+  const bool bed_depths = HasWord(argc, argv, "fault=bed");
   const bool far_away = HasWord(argc, argv, "far=1");
-  const Vector eye = {(far_away ? 1500.0 : 0.0), EYE_Y, (far_away ? -1200.0 : 0.0)};
+  const bool moving = HasWord(argc, argv, "move=1");
+  const bool ground_motion_only = HasWord(argc, argv, "fault=motion");
+  const bool apart_start = HasWord(argc, argv, "start=apart");
+  const bool idle = HasWord(argc, argv, "idle=1");
+  const Vector eye = {(far_away ? 1500.0 : 0.0), EYE_Y, (far_away ? -1200.0 : 0.0)};  // the first frame's
+  // The helper's lock step: NRD's frame time 16.66 ms, else the two runs' clocks and this test's slow frames set SIGMA's history.
+  if (bed) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
 
   Game game;
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, game.device.GetAddressOf(),
@@ -88,41 +117,52 @@ int main(int argc, char** argv) {
         "the set published, the helper ready");
   Check(bridge.rt_late_tint.texture != nullptr, "the late textures, shared by D3D11");
 
-  // The camera, 35 degrees down, along +z.
-  const double pitch = 35.0 * 3.14159265358979 / 180.0;
-  const Vector right = {1, 0, 0};
-  const Vector up = {0, std::cos(pitch), std::sin(pitch)};
-  const Vector forward = {0, -std::sin(pitch), std::cos(pitch)};
+  // The camera, 35 degrees down, along +z in the first frame.
   const double tan_y = std::tan(25.0 * 3.14159265358979 / 180.0);
   const double tan_x = tan_y * 16.0 / 9.0;
   const double depth_scale = FAR_PLANE / (FAR_PLANE - NEAR_PLANE);  // depth = depth_scale x (1 - NEAR_PLANE / view depth)
-  // rt_positions_eye's rows: (ndc, depth - 1, 1) to (the place from the eye, 1) / view depth.
-  std::array<float, 16> from_eye = {};
-  std::array<float, 16> view_projection = {};
-  for (size_t axis = 0; axis < 3; ++axis) {
-    from_eye[(axis * 4) + 0] = static_cast<float>(right[axis] * tan_x);
-    from_eye[(axis * 4) + 1] = static_cast<float>(up[axis] * tan_y);
-    from_eye[(axis * 4) + 3] = static_cast<float>(forward[axis]);
-    view_projection[axis] = static_cast<float>(right[axis] / tan_x);
-    view_projection[4 + axis] = static_cast<float>(up[axis] / tan_y);
-    view_projection[8 + axis] = static_cast<float>(forward[axis] * depth_scale);
-    view_projection[12 + axis] = static_cast<float>(forward[axis]);
-  }
-  from_eye[14] = static_cast<float>(-1.0 / (depth_scale * NEAR_PLANE));
-  from_eye[15] = static_cast<float>(1.0 / FAR_PLANE);
-  view_projection[3] = static_cast<float>(-Dot(right, eye) / tan_x);
-  view_projection[7] = static_cast<float>(-Dot(up, eye) / tan_y);
-  view_projection[11] = static_cast<float>((-Dot(forward, eye) - NEAR_PLANE) * depth_scale);
-  view_projection[15] = static_cast<float>(-Dot(forward, eye));
-  std::array<float, 16> late_rows = from_eye;
-  if (old_rows) {
-    // (ndc, depth, 1) to the place in the world, as the add-on's inverse_view_projection was before the places came from the eye.
-    late_rows[15] = static_cast<float>(1.0 / NEAR_PLANE);
+  struct View {
+    Vector eye = {};
+    Vector right = {};
+    Vector up = {};
+    Vector forward = {};
+    std::array<float, 16> from_eye = {};  // rt_positions_eye's rows: (ndc, depth - 1, 1) to (the place from the eye, 1) / view depth
+    std::array<float, 16> view_projection = {};
+    std::array<float, 16> late_rows = {};
+  };
+  const auto view_at = [&](uint32_t step) {
+    const double pitch = 35.0 * 3.14159265358979 / 180.0;
+    const double yaw = (moving ? step * 0.25 : 0.0) * 3.14159265358979 / 180.0;
+    View view = {.eye = {eye[0] + (moving ? step * 0.06 : 0.0), eye[1], eye[2] + (moving ? step * 0.03 : 0.0)},
+                 .right = {std::cos(yaw), 0.0, -std::sin(yaw)},
+                 .up = {std::sin(pitch) * std::sin(yaw), std::cos(pitch), std::sin(pitch) * std::cos(yaw)},
+                 .forward = {std::cos(pitch) * std::sin(yaw), -std::sin(pitch), std::cos(pitch) * std::cos(yaw)}};
     for (size_t axis = 0; axis < 3; ++axis) {
-      late_rows[(axis * 4) + 2] = static_cast<float>(eye[axis] * from_eye[14]);
-      late_rows[(axis * 4) + 3] = static_cast<float>(forward[axis] + (eye[axis] / NEAR_PLANE));
+      view.from_eye[(axis * 4) + 0] = static_cast<float>(view.right[axis] * tan_x);
+      view.from_eye[(axis * 4) + 1] = static_cast<float>(view.up[axis] * tan_y);
+      view.from_eye[(axis * 4) + 3] = static_cast<float>(view.forward[axis]);
+      view.view_projection[axis] = static_cast<float>(view.right[axis] / tan_x);
+      view.view_projection[4 + axis] = static_cast<float>(view.up[axis] / tan_y);
+      view.view_projection[8 + axis] = static_cast<float>(view.forward[axis] * depth_scale);
+      view.view_projection[12 + axis] = static_cast<float>(view.forward[axis]);
     }
-  }
+    view.from_eye[14] = static_cast<float>(-1.0 / (depth_scale * NEAR_PLANE));
+    view.from_eye[15] = static_cast<float>(1.0 / FAR_PLANE);
+    view.view_projection[3] = static_cast<float>(-Dot(view.right, view.eye) / tan_x);
+    view.view_projection[7] = static_cast<float>(-Dot(view.up, view.eye) / tan_y);
+    view.view_projection[11] = static_cast<float>((-Dot(view.forward, view.eye) - NEAR_PLANE) * depth_scale);
+    view.view_projection[15] = static_cast<float>(-Dot(view.forward, view.eye));
+    view.late_rows = view.from_eye;
+    if (old_rows) {
+      // (ndc, depth, 1) to the place in the world, as the add-on's inverse_view_projection was before the places came from the eye.
+      view.late_rows[15] = static_cast<float>(1.0 / NEAR_PLANE);
+      for (size_t axis = 0; axis < 3; ++axis) {
+        view.late_rows[(axis * 4) + 2] = static_cast<float>(view.eye[axis] * view.from_eye[14]);
+        view.late_rows[(axis * 4) + 3] = static_cast<float>(view.forward[axis] + (view.eye[axis] / NEAR_PLANE));
+      }
+    }
+    return view;
+  };
 
   const double sun_length = std::sqrt((0.5 * 0.5) + (0.7 * 0.7) + (0.3 * 0.3));
   const Vector sun = {0.5 / sun_length, 0.7 / sun_length, -0.3 / sun_length};
@@ -143,47 +183,75 @@ int main(int argc, char** argv) {
   std::vector<std::array<int16_t, 4>> late_surface(PIXELS, {0, 32767, 0, 32767});
   std::vector<uint8_t> expected(PIXELS, 2);  // on the late surface: 0 shadowed, 1 lit
   std::vector<uint8_t> bed_expected(PIXELS, 2);  // on the ground under it
-  for (UINT y = 0; y < height; ++y) {
-    for (UINT x = 0; x < width; ++x) {
-      const size_t pixel = (size_t{y} * TEXTURE_WIDTH) + x;
-      const double ndc_x = ((x + 0.5) / width * 2.0) - 1.0;
-      const double ndc_y = 1.0 - ((y + 0.5) / height * 2.0);
-      Vector way = {};
-      for (size_t axis = 0; axis < 3; ++axis) way[axis] = forward[axis] + (right[axis] * ndc_x * tan_x) + (up[axis] * ndc_y * tan_y);
-      const auto depth_at = [&](double plane) {
-        const double view_depth = (plane - EYE_Y) / way[1];
-        return (way[1] < 0.0 && view_depth < FAR_PLANE) ? static_cast<float>(depth_scale * (1.0 - (NEAR_PLANE / view_depth))) : 0.f;
-      };
-      // rt_positions_eye.cs_5_0.hlsl's sums.
-      const auto place_at = [&](float depth) {
-        const std::array<float, 4> clip = {static_cast<float>(ndc_x), static_cast<float>(ndc_y), depth - 1.f, 1.f};
-        std::array<float, 4> along = {};
-        for (size_t row = 0; row < 4; ++row) {
-          for (size_t column = 0; column < 4; ++column) along[row] += from_eye[(row * 4) + column] * clip[column];
-        }
-        const std::array<float, 3> place = {along[0] / along[3], along[1] / along[3], along[2] / along[3]};
-        return std::array<float, 4>{place[0], place[1], place[2], std::hypot(place[0], place[1], place[2])};
-      };
-      const float plate_depth = depth_at(PLATE_Y);
-      const float ground_depth = (soft ? plate_depth : depth_at(0.0));
-      if (ground_depth > 0.f) positions[pixel] = place_at(ground_depth);
-      const double distance = (PLATE_Y - EYE_Y) / way[1];
-      const double plate_x = way[0] * distance;
-      const double plate_z = way[2] * distance;
-      if (plate_depth > 0.f && (soft || (std::abs(plate_x) < 6.0 && plate_z > 2.0 && plate_z < 16.0))) {
-        late_depth[pixel] = plate_depth;
-        expected[pixel] = shadowed(eye[0] + plate_x, PLATE_Y, eye[2] + plate_z) ? 0 : 1;
-        const double bed_distance = (soft ? PLATE_Y - EYE_Y : -EYE_Y) / way[1];
-        bed_expected[pixel] = shadowed(eye[0] + (way[0] * bed_distance), (soft ? PLATE_Y : 0.0), eye[2] + (way[2] * bed_distance)) ? 0 : 1;
-      } else {
-        late_surface[pixel] = {};
-      }
-    }
-  }
+  // Pixels to where each surface was in the frame before: the ground's, the late surface's.
+  using HalfMotion = std::array<DirectX::PackedVector::HALF, 2>;
+  std::vector<HalfMotion> ground_motion(moving ? PIXELS : 0);
+  std::vector<HalfMotion> late_motion(moving ? PIXELS : 0);
+  std::vector<UINT> rows(height);
+  std::iota(rows.begin(), rows.end(), 0u);
+  View view;
   const auto fill = [&](ID3D11Texture2D* texture, const void* data, UINT row_bytes) { game.context->UpdateSubresource(texture, 0, nullptr, data, row_bytes, 0); };
-  fill(bridge.rt_positions.texture.Get(), positions.data(), TEXTURE_WIDTH * sizeof(positions[0]));
-  fill(bridge.rt_late_depth.texture.Get(), late_depth.data(), TEXTURE_WIDTH * sizeof(late_depth[0]));
-  fill(bridge.rt_late_surface.texture.Get(), late_surface.data(), TEXTURE_WIDTH * sizeof(late_surface[0]));
+  // One frame's surfaces into the shared textures, the ground at `ground_y`.
+  const auto look = [&](uint32_t step, double ground_y) {
+    view = view_at(step);
+    const View before = view_at(step == 0 ? 0 : step - 1);
+    std::for_each(std::execution::par, rows.begin(), rows.end(), [&](UINT y) {
+      for (UINT x = 0; x < width; ++x) {
+        const size_t pixel = (size_t{y} * TEXTURE_WIDTH) + x;
+        const double ndc_x = ((x + 0.5) / width * 2.0) - 1.0;
+        const double ndc_y = 1.0 - ((y + 0.5) / height * 2.0);
+        Vector way = {};
+        for (size_t axis = 0; axis < 3; ++axis) way[axis] = view.forward[axis] + (view.right[axis] * ndc_x * tan_x) + (view.up[axis] * ndc_y * tan_y);
+        const auto depth_at = [&](double plane) {
+          const double view_depth = (plane - EYE_Y) / way[1];
+          return (way[1] < 0.0 && view_depth < FAR_PLANE) ? static_cast<float>(depth_scale * (1.0 - (NEAR_PLANE / view_depth))) : 0.f;
+        };
+        const auto motion_at = [&](double plane) {
+          const double distance = (plane - EYE_Y) / way[1];
+          Vector from_before = {};
+          for (size_t axis = 0; axis < 3; ++axis) from_before[axis] = view.eye[axis] + (way[axis] * distance) - before.eye[axis];
+          const double depth = Dot(before.forward, from_before);
+          const double was_x = ((Dot(before.right, from_before) / (depth * tan_x)) + 1.0) * 0.5 * width;
+          const double was_y = (1.0 - (Dot(before.up, from_before) / (depth * tan_y))) * 0.5 * height;
+          return HalfMotion{DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(was_x - (x + 0.5))),
+                            DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(was_y - (y + 0.5)))};
+        };
+        const float plate_depth = depth_at(PLATE_Y);
+        const float ground_depth = depth_at(ground_y);
+        positions[pixel] = {};
+        if (ground_depth > 0.f) {
+          // rt_positions_eye.cs_5_0.hlsl's sums.
+          const std::array<float, 4> clip = {static_cast<float>(ndc_x), static_cast<float>(ndc_y), ground_depth - 1.f, 1.f};
+          std::array<float, 4> along = {};
+          for (size_t row = 0; row < 4; ++row) {
+            for (size_t column = 0; column < 4; ++column) along[row] += view.from_eye[(row * 4) + column] * clip[column];
+          }
+          const std::array<float, 3> place = {along[0] / along[3], along[1] / along[3], along[2] / along[3]};
+          positions[pixel] = {place[0], place[1], place[2], std::hypot(place[0], place[1], place[2])};
+        }
+        const double distance = (PLATE_Y - EYE_Y) / way[1];
+        const double plate_x = way[0] * distance;
+        const double plate_z = way[2] * distance;
+        const bool covered = plate_depth > 0.f && (soft || (std::abs(plate_x) < 6.0 && plate_z > 2.0 && plate_z < 16.0));
+        late_surface[pixel] = {};
+        expected[pixel] = 2;
+        if (covered) {
+          late_surface[pixel] = {0, 32767, 0, 32767};
+          late_depth[pixel] = (bed_depths ? depth_at(0.0) : plate_depth);
+          expected[pixel] = shadowed(view.eye[0] + plate_x, PLATE_Y, view.eye[2] + plate_z) ? 0 : 1;
+          const double bed_distance = (ground_y - EYE_Y) / way[1];
+          bed_expected[pixel] = shadowed(view.eye[0] + (way[0] * bed_distance), ground_y, view.eye[2] + (way[2] * bed_distance)) ? 0 : 1;
+        }
+        if (moving) {
+          ground_motion[pixel] = (ground_depth > 0.f ? motion_at(ground_y) : HalfMotion{});
+          late_motion[pixel] = (covered ? motion_at(PLATE_Y) : ground_motion[pixel]);
+        }
+      }
+    });
+    fill(bridge.rt_positions.texture.Get(), positions.data(), TEXTURE_WIDTH * sizeof(positions[0]));
+    fill(bridge.rt_late_depth.texture.Get(), late_depth.data(), TEXTURE_WIDTH * sizeof(late_depth[0]));
+    fill(bridge.rt_late_surface.texture.Get(), late_surface.data(), TEXTURE_WIDTH * sizeof(late_surface[0]));
+  };
   std::array<std::array<float, 4>, 16> sun_texels = {};
   sun_texels[0] = {static_cast<float>(sun[0]), static_cast<float>(sun[1]), static_cast<float>(sun[2]), 1.f};
   sun_texels[1] = {0.f, 0.f, 0.f, 1.f};
@@ -207,31 +275,67 @@ int main(int argc, char** argv) {
     fill(texture, zeros.data(), TEXTURE_WIDTH * pixel_bytes);
   };
 
+  // The bridge asks for the motion before each request, as it asks the add-on (WriteTraceMotion).
+  static std::function<void()> write_motion;
+  if (moving) {
+    before_trace = [](ID3D11DeviceContext*) {
+      write_motion();
+      return true;
+    };
+  }
   uint32_t frame = 0;
   const auto trace = [&] {
     Check(prepare(), "the set");
     ++frame;
+    write_motion = [&] { fill(bridge.motion.texture.Get(), ground_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
     return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (reconstructed ? RT_RECONSTRUCTED : 0u) | (by_nrd ? RT_NRD : 0u),
                                            .sun_softness = (soft ? 1.f : 0.f), .frame = frame, .width = width, .height = height, .captures = captures,
-                                           .view_projection = view_projection,
-                                           .eye = {static_cast<float>(eye[0]), static_cast<float>(eye[1]), static_cast<float>(eye[2]), 1.f}});
+                                           .view_projection = view.view_projection,
+                                           .eye = {static_cast<float>(view.eye[0]), static_cast<float>(view.eye[1]), static_cast<float>(view.eye[2]), 1.f}});
   };
   const auto late = [&](uint32_t of_frame, UINT of_width) {
     clear(bridge.rt_late_tint.texture.Get(), 4);
-    const bool answered = TraceLate(game.context.Get(), {.frame = of_frame, .size = {of_width, height}, .inverse_view_projection = late_rows});
+    if (!ground_motion_only) {
+      write_motion = [&] { fill(bridge.motion.texture.Get(), late_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
+    }
+    const bool answered = TraceLate(game.context.Get(), {.frame = of_frame, .size = {of_width, height}, .inverse_view_projection = view.late_rows});
     game.QueueTail();
     Check(game.TailReached(), "the game's GPU gets past the late request");
     return answered;
   };
-  Check(Reached(trace), "a frame traced");
+  const uint32_t settling = (soft ? 32u : 4u);
   // From the first frame on: NRD turns its blur by each denoiser's own frame count, so the two compared start together.
-  Check(late(frame, width), "the first late request answered");
-  for (unsigned settled = 0; settled < (soft ? 32u : 4u); ++settled) {
-    Check(trace(), "a frame traced");
-    Check(late(frame, width), "the late request answered");
+  const auto settle = [&](double ground_y, bool with_late) {
+    for (uint32_t step = 0; step <= settling; ++step) {
+      if (moving || step == 0) look(step, ground_y);
+      Check(step == 0 ? Reached(trace) : trace(), "a frame traced");
+      if (with_late && !(apart_start && step == 0)) Check(late(frame, width), "the late request answered");
+    }
+  };
+  std::vector<uint8_t> truth;
+  if (bed) {
+    settle(PLATE_Y, false);
+    truth = ReadBack(game, bridge.rt_visibility.texture.Get(), 1);
+    // 256 frames after the first: the same points of the sun again (rt_sun.hlsli SUN_NOISE_FRAMES), and every history starts anew.
+    frame += 255 - settling;
   }
-  const std::vector<uint8_t> ground = ReadBack(game, bridge.rt_visibility.texture.Get(), 1);
+  const double ground_y = ((soft && !bed) ? PLATE_Y : 0.0);
+  settle(ground_y, true);
+  if (idle) {
+    for (uint32_t unused = 0; unused < 610; ++unused) Check(trace(), "a frame traced without a late request");
+    settle(ground_y, true);
+  }
+  const std::vector<uint8_t> traced_ground = ReadBack(game, bridge.rt_visibility.texture.Get(), 1);
+  const std::vector<uint8_t>& ground = (bed ? truth : traced_ground);
   const std::vector<uint8_t> visibility = ReadBack(game, bridge.rt_late_visibility.texture.Get(), 1);
+  if (bed) {
+    size_t apart = 0;
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      apart += static_cast<size_t>(expected[pixel] != 2 && std::abs(int{truth[pixel]} - int{traced_ground[pixel]}) > 64);
+    }
+    std::printf("  bed: its shadow and the late surface's apart on %zu pixels\n", apart);
+    Check(apart > 100000, "the scene tells the bed from the late surface");
+  }
   const std::vector<uint8_t> tint = ReadBack(game, bridge.rt_late_tint.texture.Get(), 4);
   std::printf("  %s\n", TraceStatus().c_str());
 
@@ -273,6 +377,11 @@ int main(int argc, char** argv) {
       std::printf("  one ray: %.4f %% of %zu the same, %.1f %% dark\n", 100.0 * static_cast<double>(same) / static_cast<double>(surface), surface,
                   100.0 * static_cast<double>(dark) / static_cast<double>(surface));
       Check(dark > surface / 100 && same * 1000 >= surface * 999, "the late surface's rays are the ground's own at its place");
+    } else if (idle) {
+      Check(penumbra > 10000 && (penumbra - apart[3]) * 100 >= penumbra * 99 && std::abs(sum) * 10 <= static_cast<int64_t>(penumbra),
+            "made again: the same shadow but for noise");
+    } else if (apart_start) {
+      Check(penumbra > 10000 && apart[3] == 0 && std::abs(sum) * 10 <= static_cast<int64_t>(penumbra), "started a frame later: the same shadow but for noise");
     } else {
       Check(penumbra > 10000 && close * 100 >= penumbra * 99, "the late surface's soft shadow is the ground's own at its place");
     }
@@ -309,6 +418,19 @@ int main(int argc, char** argv) {
   }
   Shutdown();
   CheckClosed();
+  if (idle) {
+    std::ifstream file("renodx-tw-dlaa64.log", std::ios::binary);
+    const std::string log((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const auto times = [&](std::string_view line) {
+      size_t count = 0;
+      for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + line.size())) ++count;
+      return count;
+    };
+    const std::array<size_t, 4> lines = {times("NRD SIGMA (late light: water): "), times("An NRD denoiser released (unused for 600 frames)"),
+                                         times("The late light's rays history released"), times("NRD SIGMA (late light: ropes): ")};
+    std::printf("  the water's denoiser made %zu, given back %zu; its rays given back %zu; the ropes' denoiser made %zu\n", lines[0], lines[1], lines[2], lines[3]);
+    Check(lines == std::array<size_t, 4>{2, 1, 1, 0}, "the late light's memory goes 600 frames after its last request and comes back with the next");
+  }
   std::printf("PASS\n");
   return 0;
 }
