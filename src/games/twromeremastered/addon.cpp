@@ -624,8 +624,7 @@ using twromeremastered::dlaa::TONE_MAPPER_SHADERS;
 constexpr std::array<uint32_t, 2> SMAA_EDGE_AND_WEIGHT_SHADERS = {0x4167F389, 0x15857D78};
 constexpr uint32_t SMAA_BLEND_SHADER = 0x3FCAE7F4;
 constexpr std::array<uint32_t, 2> FXAA_SHADERS = {0xEEFF2F33, 0x602CD6AB};
-// The exe's upscaler below 100% Resolution Scale (VS 9F3C9B3D): DLSS's result in its place (dlaa.hpp Upscale).
-constexpr std::array<uint32_t, 4> UPSCALER_PIXEL_SHADERS = {0xF27A8C95, 0x3C19543E, 0x4770CC47, 0xC0AFE726};
+using twromeremastered::dlaa::UPSCALER_PIXEL_SHADERS;
 
 float test_sun_shadows_off = 0.f;
 float test_ao_off = 0.f;

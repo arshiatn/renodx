@@ -16,7 +16,7 @@
 // R3 The adapted exposure after 1 and after 200 frames is the game's at 100 % within 0.1 %, its counts sum to the picture's pixels, for
 //    both of its counting passes.
 // R4 One evaluation a frame, at the first pass that reads the finished scene (the haze, the bright pass, the counts, the tone mapper),
-//    with the scene's size.
+//    with the scene's size. Nothing is followed behind the last pass that reads it.
 // R5 The first frames, and a frame without the helper's answer after good ones, are the game's own bit for bit; the state after every
 //    hooked command is as the game bound it.
 // R6 The scene's 0.25 arrives as 0.25, linear, for K, L, M, FSR and XeSS; K and XeSS get the tone mapper's factor within 0.1 % with every
@@ -531,8 +531,11 @@ static ID3D11Texture2D* Play(Chain& chain, const Frame& frame) {
   return scaled ? chain.back_buffer.texture.Get() : chain.final.texture.Get();
 }
 
+static uint32_t followed_to_the_end = 0;  // the frames with a result whose commands are still followed at their end
+
 static void Present() {
   static Queue queue;
+  if (display::twins.IsOpen() && !display::twins.Learning()) ++followed_to_the_end;
   place::OnPresent(&queue, nullptr, nullptr, nullptr, 0, nullptr);
 }
 
@@ -924,6 +927,8 @@ int main(int argc, char** argv) {
     }
     // R5: the helper gone after good frames.
     for (int index = 0; index < 20; ++index) play(chain, cell.frame);
+    std::printf("R4 %s: %u frames with a result followed to their end (want 0)\n", cell.name, followed_to_the_end);
+    CHECK("R4", std::exchange(followed_to_the_end, 0u) == 0);
     answer.store(0);
     ResetExposure(chain);
     const auto alone = Halves(play(chain, cell.frame));

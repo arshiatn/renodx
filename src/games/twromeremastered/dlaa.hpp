@@ -79,6 +79,8 @@ static float frame_gamma = 2.2f;
 constexpr std::array<uint32_t, 12> TONE_MAPPER_SHADERS = {0xB72063D6, 0xEC84B8D1, 0x28D6CB27, 0x0257CFFE, 0xD32CFCB5, 0x4371A094,
                                                          0xB1E8D323, 0xFDCB3015, 0xF951F1D4, 0xEBA25E29, 0x93290942, 0x62890EAF};
 constexpr size_t EXPOSED_TONE_MAPPERS = 6;
+// The exe's upscaler below 100% Resolution Scale (VS 9F3C9B3D): DLSS's result in its place (Upscale).
+constexpr std::array<uint32_t, 4> UPSCALER_PIXEL_SHADERS = {0xF27A8C95, 0x3C19543E, 0x4770CC47, 0xC0AFE726};
 
 // The upscaler runs before the tone mapper (feature_settings.hpp dlss_input; FSR and XeSS always).
 inline bool PlacedBefore() {
@@ -270,7 +272,8 @@ constexpr Pass BRIGHT_AT_RENDER_SIZE = {.shader = BRIGHT_SHADER, .own_size = tru
 static std::mutex mutex;
 static twattila::display_twins::Twins twins;
 static UINT bloom_width = 0;                              // of the bloom's first level, when the game last drew into it
-static std::atomic_bool watching = false;                 // from the place to the end of the frame
+static std::atomic_bool watching = false;                 // from the place to the last pass that reads a twin (or the frame's end)
+static bool last_pass = false;                            // the swapped pass is that one
 static std::atomic<uint64_t> result_frame = 0;            // the last frame with a result before the tone mapper
 static uint64_t tried_frame = 0;                          // the frame whose place was reached
 static uint64_t tiles_frame = 0;                          // the frame whose exposure counts are ours
@@ -296,6 +299,12 @@ struct Exposure {
   bool summed_swapped = false;
 };
 static Exposure exposure;
+
+// Behind the last pass that reads a twin: the interface's draws aren't followed. Under `mutex`.
+inline void Close() {
+  twins.End();
+  watching.store(false);
+}
 
 }  // namespace display
 
@@ -1209,6 +1218,13 @@ inline bool FollowScene(ID3D11DeviceContext1* context, twattila::display_twins::
     command->pass = &display::BRIGHT_AT_RENDER_SIZE;
   }
   const bool swapped = display::twins.Swap(context, *command);
+  const auto is = [&](const auto& shaders) { return std::ranges::find(shaders, command->shader) != shaders.end(); };
+  const bool scaled = display::twins.Scaled();
+  if (scaled ? is(UPSCALER_PIXEL_SHADERS) : is(TONE_MAPPER_SHADERS)) {
+    display::last_pass = swapped;
+    // At 100 % it may read the game's own texture (behind the heat haze); below it Upscale still asks.
+    if (!swapped && !scaled) display::Close();
+  }
   return FollowExposure(context, *command, swapped) || swapped;
 }
 
@@ -1216,6 +1232,7 @@ inline void RestoreScene(ID3D11DeviceContext1* context) {
   const std::lock_guard lock(display::mutex);
   RestoreExposure(context);
   display::twins.Restore(context);
+  if (std::exchange(display::last_pass, false)) display::Close();
 }
 
 template <typename Context>
@@ -1237,7 +1254,7 @@ constexpr bool IS_DIRECT = std::is_same_v<typename Context::ArgumentType, renodx
                            || std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>
                            || std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DispatchArguments>;
 
-// Every command from the place to the end of the frame, before the callbacks of its own shader.
+// Every command from the place to the last pass that reads a twin, before the callbacks of its own shader.
 constexpr auto OnSceneCommand = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if constexpr (!IS_DIRECT<Context>) {
     return {};
