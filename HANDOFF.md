@@ -1719,6 +1719,7 @@
 - [x] 12-23 09:4x: R-1623: read 12-23: would have crashed in the first 3D frame (never merged, never installed); cure + a test row that catches it under way Owner: coord.
 - [x] 12-23 09:4x: R-2801: part 1 MERGED 12-23 (join_1220 42df769f3): 14 of 5.42 M samples lost, each explained, limit 20 a scene Owner: coord.
 - [x] 12-23 09:4x: R-2813: MERGED 12-23 (join_1220 fb54f3091); in the game with the next build; the sample code's licence file goes into every release zip Owner: coord.
+- [x] 12-23 09:4x: R-2769: K0 + K1 built 12-23 (cutouts_1223b 33b3fafe1), two readers; R-2770: Pharaoh and Troy built 12-23 (cutouts_games_1223b 62a08a138): 157 / 127 masks exact; their add-ons get built with the final tip Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
