@@ -771,7 +771,7 @@ int main() {
       if (mask != nullptr) {
         ComPtr<ID3D11Resource> texture;
         mask->GetResource(texture.GetAddressOf());
-        values.push_back(core::internal::AtlasKey(texture.Get(), core::SceneShader{}.mask_channel));
+        values.push_back(core::internal::MaskKey(texture.Get(), core::SceneShader{}.mask_channel, nullptr, 0));
       }
       uint64_t key = 14695981039346656037ull;
       for (const uint64_t value : values) key = (key ^ value) * 1099511628211ull;
@@ -988,7 +988,7 @@ int main() {
       core::internal::game_code[streamed.hash].assign(code, code + streamed_code->GetBufferSize());
       runtime.captured_vertices = 0;
       runtime.captures.clear();
-      runtime.slices.clear();
+      runtime.masks.clear();
       runtime.captured_keys.clear();
     }
     immediate->VSSetShader(streamed_shader.Get(), nullptr, 0);
@@ -1192,7 +1192,7 @@ int main() {
       runtime.tessellated_draws = 0;
       runtime.particles = 0;
       runtime.captures.clear();
-      runtime.slices.clear();
+      runtime.masks.clear();
       runtime.uv_scales.clear();
       runtime.drawn.clear();
       runtime.placements.clear();

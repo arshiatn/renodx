@@ -1146,9 +1146,9 @@ void Keep(Game* game) {
   frames(2 * WALK + 8, false);
   game->Bar("let go of once Keep stops", std::ranges::none_of(expected, [&](const Expected& texture) { return held(texture.id); }));
   // The next texture with this id: what is known of the one before it must not count for it.
-  const uint32_t version = game->writer.Version(ids[MASK]);
+  const uint32_t version = game->writer.textures_[ids[MASK]].version;
   game->writer.Free(ids[MASK]);
-  game->Bar("no version twice for an id", game->writer.Version(ids[MASK]) > version);
+  game->Bar("no version twice for an id", game->writer.textures_[ids[MASK]].version > version);
 }
 
 void RouteOff(Game* game) {

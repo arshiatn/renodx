@@ -87,8 +87,8 @@ $mutantList = @(
   @{ Name = 'M3'; File = 'anti_aliasing.hpp'; Kills = 'T3'; Old = '  if (!same_view && !from_copy) {'; New = '  if (false) {' },
   @{ Name = 'M4'; File = 'anti_aliasing.hpp'; Kills = 'T3'
      Old = "  internal::depth_copy.store(0, std::memory_order_relaxed);`n  // What ran last frame:"; New = '  // What ran last frame:' },
-  @{ Name = 'M5'; File = 'dlaa_bridge.hpp'; Kills = 'R1'; Old = "    shared->rt_leaf_cutoff = request.leaf_cutoff;`n"
-     New = "    shared->rt_leaf_cutoff = request.leaf_cutoff;`n    shared->rt_guides = 0;`n" },
+  @{ Name = 'M5'; File = 'dlaa_bridge.hpp'; Kills = 'R1'; Old = "    shared->rt_di_flags = request.di_flags;`n"
+     New = "    shared->rt_di_flags = request.di_flags;`n    shared->rt_guides = 0;`n" },
   @{ Name = 'M6'; File = 'anti_aliasing.hpp'; Kills = 'K4 T2'; Old = '  if (runtime.gbuffer_frame + 1 != runtime.frame) {'; New = '  if (true) {' },
   @{ Name = 'M7'; File = 'anti_aliasing.hpp'; Kills = 'G1'
      Old = '  WriteGuides(native, {control_view.Get(), runtime.guides_gbuffer[1].Get()'

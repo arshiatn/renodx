@@ -490,7 +490,6 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
   device->CreateTexture2D(&colour_desc, nullptr, &colour);
   device->CreateRenderTargetView(colour.Get(), nullptr, &colour_view);
   const auto mask = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM, 1.f);
-  bridge_api::bridge.rt_atlas = MakeTexture(device, DXGI_FORMAT_R32_FLOAT);
   constexpr UINT STRIDE = 16;
   constexpr UINT OFFSET = 0;
   immediate->ClearState();
@@ -561,7 +560,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
   const std::array soldiers = {make_mesh(300, 1), make_mesh(700, 2), make_mesh(1500, 3)};
   std::array<bridge_api::ClusterSetData, soldiers.size()> sets;
   std::ranges::transform(soldiers, sets.begin(), sorted_set);
-  expect('0', made && mask.srv && bridge_api::bridge.rt_atlas.uav && depth_view && colour_view && vertex_shader && layout, "the device's objects");
+  expect('0', made && mask.srv && depth_view && colour_view && vertex_shader && layout, "the device's objects");
 
   // i. Nothing left out, 200 frames: every step as in the header before the small forms (its digest, from this case built with
   // it: TW_RT_STATE_PARENT). Pointers (the keys) stay out of it.
@@ -639,7 +638,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     const auto books = [&] {
       return std::array<uint64_t, 13>{runtime.captures.size(), runtime.captured_keys.size(), runtime.captured_vertices, runtime.dynamic_vertices,
                                       runtime.dynamic_triangles, runtime.dynamic_clusters, runtime.unit_vertices, runtime.unit_triangles, runtime.unit_clusters,
-                                      runtime.compact.size(), runtime.placements.size(), runtime.new_sets.size(), runtime.slices.size()};
+                                      runtime.compact.size(), runtime.placements.size(), runtime.new_sets.size(), runtime.masks.size()};
     };
     const auto bound = [&] {
       ComPtr<ID3D11VertexShader> vs;
@@ -869,7 +868,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
          }, MISSING_TEXELS, all},
         {"list of captures", [] {
            runtime.captures.assign(bridge_api::RT_CAPTURES, {.flags = UINT32_MAX});
-           runtime.slices.assign(bridge_api::RT_CAPTURES, 0);
+           runtime.masks.assign(bridge_api::RT_CAPTURES, {});
          }, MISSING_CAPTURE_LIST, {1, 2, 3, 4, 5, 6, 7, 9}},
         {"list of compact draws", [] { runtime.compact.assign(bridge_api::RT_COMPACT_DRAWS, {}); }, MISSING_COMPACT_LIST, {0}},
         {"vertex texture", [] { runtime.captured_vertices = MAX_VERTICES - 1; }, MISSING_CORNER_ROOM, all},
@@ -959,6 +958,20 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       void (*fill)();
       size_t answer;
     };
+    // Views of arrays that take every id a texture can have (HIT_TEXTURE_COUNT, a layer each).
+    static std::vector<ComPtr<ID3D11ShaderResourceView>> other_textures;
+    {
+      constexpr UINT LAYERS = D3D11_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION;
+      const D3D11_TEXTURE2D_DESC layers_desc = {1, 1, 1, LAYERS, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+      ComPtr<ID3D11Texture2D> layers;
+      device->CreateTexture2D(&layers_desc, nullptr, &layers);
+      for (UINT ids = 0, first = 0; ids + 1 < HIT_TEXTURE_COUNT; ++first) {
+        const UINT count = (ids + (LAYERS - first) + twattila::hit_textures::FIRST_ID <= HIT_TEXTURE_COUNT) ? LAYERS - first : 1;
+        const CD3D11_SHADER_RESOURCE_VIEW_DESC view_desc(D3D11_SRV_DIMENSION_TEXTURE2DARRAY, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 1, first, count);
+        device->CreateShaderResourceView(layers.Get(), &view_desc, &other_textures.emplace_back());
+        ids += count;
+      }
+    }
     constexpr std::array CASES = {
         Full{"room", PLACED_GRASS_AT, [] {}, SCENE_IN},
         Full{"room (leaves)", PLACED_LEAVES_AT, [] {}, SCENE_IN},
@@ -969,20 +982,14 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         Full{"clusters", PLACED_GRASS_AT, [] { runtime.dynamic_clusters = bridge_api::RT_DYNAMIC_CLUSTERS; }, MISSING_CLUSTERS},
         Full{"list of compact draws", PLACED_GRASS_AT, [] { runtime.compact.assign(bridge_api::RT_COMPACT_DRAWS, {}); }, MISSING_COMPACT_LIST},
         Full{"list of placements", PLACED_GRASS_AT, [] { runtime.placements.assign(bridge_api::RT_PLACEMENTS, {}); }, MISSING_PLACEMENT_LIST},
-        Full{"no opacity mask's slice", PLACED_GRASS_AT, [] { runtime.atlas_slices.clear(); runtime.free_slices.clear(); }, MISSING_MASK},
+        Full{"no id for its mask", PLACED_GRASS_AT, [] {
+               twattila::hit_textures::pages.Reset();
+               for (const auto& view : other_textures) twattila::hit_textures::pages.Use(view.Get());
+             }, MISSING_MASK},
     };
     for (const Full& full : CASES) {
       fresh();
-      ComPtr<ID3D11Resource> mask_resource;
-      mask.srv->GetResource(&mask_resource);
-      const auto slice = [&] {
-        runtime.atlas_generation = bridge_api::bridge.rt_atlas_generation;
-        runtime.free_slices.clear();
-        runtime.atlas_slices.clear();
-        runtime.atlas_slices.emplace(twattila::rt_scene::internal::AtlasKey(mask_resource.Get(), 3), std::pair{mask_resource, 5u});
-      };
       for (uint32_t frame = 0; frame < PLACE_TURNS * 8; ++frame) {  // its set is looked after in its turns alone
-        slice();
         draw(full.shader, grass, INSTANCES);
         runtime.known[runtime.last_key].frame = runtime.frame;  // as after a trace that took it
         present();
@@ -991,7 +998,6 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       const bool ready = entry != nullptr && entry->remap;
       const uint64_t small_texels = ready ? entry->vertices * uint64_t{INSTANCES} : 0u;
       const uint64_t clusters = ready ? entry->clusters * uint64_t{INSTANCES} : 0u;
-      slice();
       full.fill();
       draw(full.shader, grass, INSTANCES);
       const size_t kind = (full.shader == PLACED_GRASS_AT) ? SCENE_GRASS : SCENE_REST;
@@ -1103,7 +1109,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
   //    two of them, with the same mask and cut-off one.
   {
     settings.debug_log = false;
-    ++bridge_api::bridge.rt_atlas_generation;  // l took the atlas' free slices
+    twattila::hit_textures::pages.Reset();  // l took every id
     const auto other_mask = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM, 0.5f);
     const core::MaskLimit low_cut = core::LimitAt(0.35f);
     enum : size_t { MOVING, MOVING_CUT, STILL, STILL_CUT, LEAVES };
@@ -1151,13 +1157,11 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     PrepareDevice(device);
     runtime.settings = {};
     runtime.timed = false;
-    runtime.atlas_slices.clear();
     runtime.logged_draws.clear();
     log_lines.clear();
   }
   bridge_api::bridge.shared = nullptr;
   bridge_api::bridge.cluster_data = nullptr;
-  bridge_api::bridge.rt_atlas = {};
   bridge_api::bridge.ray_tracing = ray_tracing_before;
   clip_captures = clip_before;
   host = host_before;
@@ -1299,8 +1303,6 @@ static bool CopiesRegisters(ID3D11Device* device, ID3D11DeviceContext* immediate
   device->CreateTexture2D(&depth_desc, nullptr, &depth);
   device->CreateDepthStencilView(depth.Get(), nullptr, &depth_view);
   const auto mask = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM, 1.f);
-  bridge_api::bridge.rt_atlas = MakeTexture(device, DXGI_FORMAT_R32_FLOAT);
-  ++bridge_api::bridge.rt_atlas_generation;
   constexpr UINT STRIDE = 16;
   constexpr UINT OFFSET = 0;
   immediate->ClearState();
@@ -1380,12 +1382,10 @@ static bool CopiesRegisters(ID3D11Device* device, ID3D11DeviceContext* immediate
     runtime.dynamic_triangles = 0;
     runtime.dynamic_clusters = 0;
     runtime.uv_scales.clear();
-    runtime.atlas_slices.clear();
     runtime.settings = {};
     runtime.objects = {};
     core::internal::PrepareDevice(device);
   }
-  bridge_api::bridge.rt_atlas = {};
   bridge_api::bridge.ray_tracing = ray_tracing_before;
   core::internal::clip_captures = clip_before;
   core::internal::host = host_before;
@@ -1393,6 +1393,7 @@ static bool CopiesRegisters(ID3D11Device* device, ID3D11DeviceContext* immediate
 }
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   const bool left_out_alone = argc > 1 && std::strcmp(argv[1], "left_out") == 0;
   const bool control = argc > 2 && std::strcmp(argv[2], "control") == 0;
   ComPtr<ID3D11Device> device;

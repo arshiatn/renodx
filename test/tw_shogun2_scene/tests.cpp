@@ -317,7 +317,7 @@ constexpr auto SCENE_CASES = std::to_array<SceneCase>({
 
 void TestScene() {
   constexpr float OWN_CUTOFF = 50.f / 255.f;  // the leaves' pixel shader's
-  Check(std::fabs(core::leaf_cutoff - OWN_CUTOFF) < 1e-6f, "scene: the bridge's leaf cut-off %.4f (the leaves' own %.4f)", core::leaf_cutoff, OWN_CUTOFF);
+  Check(std::fabs(rays::HOST.leaf_cutoff - OWN_CUTOFF) < 1e-6f, "scene: the host's leaf cut-off %.4f (the leaves' own %.4f)", rays::HOST.leaf_cutoff, OWN_CUTOFF);
   // The bridge as it stands with the ray tracing on, without its helper: PrepareBridge finds it made.
   bridge.started = true;
   device.As(&bridge.device);

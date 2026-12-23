@@ -1107,7 +1107,7 @@ static bool CheckCutOuts(const std::string& dump_root, const std::string& build3
 //    is below its game's cut-off, every pixel of a column or none (a column part discarded counts as apart): the units'
 //    128 / 255 (their literal 0xBF008081, the disassembly's -0.501961: alpha 0 - 127 / 255, as the helper's 0.5),
 //    17CAF4B6's 0.35 (0 - 89 / 255). Printed beside it: what the rays' cut-offs leave apart (the units at the helper's
-//    0.5; the rigid rows at their alpha_cutoff 0.35: rt_core's RT_OWN_CUTOFF, a cut-out counting as foliage there).
+//    0.5; the rigid rows at their alpha_cutoff 0.35, a cut-out counting as foliage there).
 //    CONTROLS: the overlay without its clip (ps30_alpha_overlay_no_clip_no_faction_colour: Rome II's 418A12B2, Attila's and
 //    Thrones' 173C681F) discards no column; 17CAF4B6 at the units' cut-off differs.
 static bool CheckCutOutAlphaTests(const std::string& dump_root, const std::string& tree_root, const std::vector<std::string>& cut_folders) {

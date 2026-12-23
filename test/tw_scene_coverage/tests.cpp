@@ -1,32 +1,39 @@
 // twattila/rt_core.hpp's scene_draw hosts' masked draws (SceneCoverage; Tales of Arise's prepass), on the GPU with the real
 // rt_core: a masked pixel shader (t0's alpha at a TEXCOORD, discarded below 0.3333, as Tales' masked prepass) bound, its
 // coverage as OnInitPipeline classifies it.
-// 1. Host::leaf_cutoff: a host with 0.333 gives its masked draws that cut-off (SceneShader::alpha_cutoff: their captures
-//    RT_OWN_CUTOFF) and the bridge's rt_leaf_cutoff 0.333, through InstallScene (scene_draw hosts) and
-//    InstallReplayedScene (R.U.S.E.). Default (every current host): alpha_cutoff left as scene_draw set it (0, or a value
-//    of its own) and the bridge's 0 (the helper's 0.5), as before; listed shaders' own cut-off still taken. CONTROL: the
-//    rule before (the listed shaders' largest, 0 for a scene_draw host) gives 0 for the 0.333 host.
+// 1. Host::leaf_cutoff: a host with 0.333 gives its masked draws that cut-off (SceneShader::alpha_cutoff), through InstallScene (scene_draw
+//    hosts) and InstallReplayedScene (R.U.S.E.). Default (every current host): alpha_cutoff left as scene_draw set it (0: 0.5, or a value
+//    of its own).
 // 2. ClassifyCoverage follows each discard to its texture, channel and UV: scaled, moved and turned UVs worked out from their
 //    registers (the matrix against the same sum written by hand), other slots and channels, parallax (the UV before the shift), and what makes no mask: a dissolve's noise, a see-through hole, a
 //    fade between detail levels, a dither over the screen. CONTROL: a UV scaled by a computed value: left out.
 // 3. SceneCoverage: a mask at a moved UV stays out of the scene unless Host::mask_uv_scales; then in, with its transform.
 // 4. rt_vertices on the GPU: this add-on's (Tales: RT_VERTICES_UV_SCALES) against the plain build (the include before).
-// 5. rt_core's AtlasSlice with a material's constant buffer bound at an offset: each shader's own cut-off at the helper's 0.5, a slice
-//    for each; an object's opacity whole; a constant that is not bound: Host::leaf_cutoff. Planted faults it catches: AtlasKey without the
-//    limit, BoundConstant without the first constant or with the pixel shader's buffer for a vertex register, `channel` without HAS_LIMIT, the
-//    registers copied elsewhere.
+// 5. rt_core's MaskOf with a material's constant buffer bound at an offset: the mask names the game's own texture with each shader's own
+//    cut-off and side; it is there two frames after the constants were copied, not before; a constant that is not bound:
+//    Host::leaf_cutoff. Planted faults it catches: MaskKey without the limit, BoundConstant without the first constant or with the pixel
+//    shader's buffer for a vertex register, the registers copied elsewhere.
 // 6. With <dump folder> <masked_ps.tsv> (tools/toa/rt_tests: Tales' masked prepass shaders as 3Dmigoto dumped them, and the
 //    scanner's table of their UV registers): each mask's classification against the table.
 // 7. With --cards <cards.tsv> (a line a card: its name, a game pixel shader's file, "masked" or "solid"): a card drawn with the
-//    game's own shader bytes against the same card as the rays test it: its classification, its mask through this add-on's
-//    rt_atlas, its UVs through rt_vertices, cut below 0.5 as the helper does (rt_scene.hlsli). The mask's texture has a hole in the
+//    game's own shader bytes against the same card as the rays test it: its classification, its mask read as the
+//    helper reads it (rt_scene.hlsli: the game's texture at mip 0, bilinear, against CutOffOf's cut-off and side), its UVs through rt_vertices. The mask's texture has a hole in the
 //    channel the shader is said to cut by and another hole in the other three. A masked card has the game's holes in the rays;
 //    a solid one none (what fades casts whole, NVIDIA's form). CONTROLS: the mask's alpha for another channel, the UV as it
 //    comes in for a scaled or moved one: other holes. The shader's other tests (dithers, opacities, a switch between two channels) are
 //    settled first: the first of a few values for its other inputs and constants at which the whole card shows with a white mask and
 //    none of it with one whose channel is black.
-// 8. rt_atlas on the GPU with a shader's own cut-off (MaskLimit; part 2 checks what is found): it lies at the helper's 0.5.
-// tests.exe <repository> [<dump folder> <masked_ps.tsv> | --cards <cards.tsv>]
+// 8. CutOffOf (the CPU's) against rt_steps.hlsli's steps on the GPU, one operation at a time and for each cut-off part 2 found, and
+//    against the numbers of a few tables (LimitAt). CONTROL: the next operation's numbers.
+// 9. SamplersOf: the sampler each part 2 shader reads its mask with, against ClassifyCoverage's and the compiler's own listing. With
+//    --samplers <folder>: every pixel shader there, every texture it samples, against the listing, and the time it takes. The address modes of
+//    a mask at t4 read with s3 (MaskAddressModes) once the add-on saw the shader made (OnInitPixelShader): s3's. CONTROL: the shader
+//    forgotten (OnDestroyPipeline): s4's.
+// 10. Every mesh in the rays keeps its mask (KeepMasks): a texture the game let go of, and 700 others come and gone, its id still its own, for a
+//    mesh drawn every frame by its short key and for one kept out of view. CONTROL: a mesh the walk does not know: its mask gone. A mask the
+//    game writes after its first capture (not before it: a loading): its mesh is captured again within 64 frames, once, with
+//    RT_MASK_REWRITTEN; another mask's word has no such bit.
+// tests.exe <repository> [<dump folder> <masked_ps.tsv> | --cards <cards.tsv> | --samplers <folder>]
 #include <DirectXPackedVector.h>
 #include <d3dcompiler.h>
 
@@ -37,9 +44,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <optional>
+#include <regex>
 #include <span>
 #include <sstream>
 #include <string>
@@ -50,6 +61,7 @@
 #include "../tw_device.hpp"
 
 #include "src/games/twattila/rt_core.hpp"
+#include "test/tw_particle_history/mock_reshade.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -99,7 +111,7 @@ float Constant(UINT slot, UINT index, UINT component) {
   return 1.3125f + (0.0625f * static_cast<float>(((slot * 5) + (index * 3) + component) % 11));
 }
 
-// Their constants as Capture and AtlasSlice copy them.
+// Their constants as Capture and MaskOf copy them.
 std::array<std::array<float, 4>, MaskSteps::MAX_REGISTERS> Registers(const MaskSteps& steps) {
   std::array<std::array<float, 4>, MaskSteps::MAX_REGISTERS> registers = {};
   for (size_t at = 0; at < steps.registers.size(); ++at) {
@@ -478,23 +490,37 @@ std::array<float, 2> Line(const MaskLimit& limit) {
   return {values.at(limit.factor), values.at(limit.offset)};
 }
 
-// A mask's channel as the atlas holds it (rt_atlas), `limit` as AtlasSlice hands it on.
-ComPtr<ID3D11Texture2D> Atlas(ID3D11ShaderResourceView* mask, ID3D11SamplerState* wrap, UINT channel, const MaskLimit* limit) {
-  constexpr UINT ATLAS = twattila::dlaa_bridge::RT_ATLAS_SIZE;
-  struct {
-    core::AtlasLimit limit;
-    std::array<std::array<float, 4>, MaskSteps::MAX_REGISTERS> registers;
-  } limits = {};
-  const bool limited = limit != nullptr && !limit->steps.empty();
-  if (limited) {
-    limits = {.limit = {.counts = {static_cast<uint32_t>(limit->steps.size()), limit->factor, limit->offset, std::bit_cast<uint32_t>(0.5f)}, .steps = core::PackSteps(*limit)},
-              .registers = Registers(*limit)};
+// The helper's alpha test (rt_scene.hlsli) at SIZE x SIZE places: 1 where the mask is kept.
+constexpr const char* RAY_TEST = R"(
+Texture2D<float4> mask : register(t0);
+SamplerState wrap : register(s0);
+RWTexture2DArray<unorm float> kept : register(u0);
+cbuffer constants : register(b0) { float4 corners[2]; uint channel; float cutoff; uint kept_below; uint size; }
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  const float2 at = (id.xy + 0.5f) / size / 2.f;
+  const float2 uv = corners[0].xy * (1.f - at.x - at.y) + corners[0].zw * at.x + corners[1].xy * at.y;
+  const float value = mask.SampleLevel(wrap, uv, 0.f)[channel];
+  kept[uint3(id.xy, 0)] = (kept_below != 0u ? value <= cutoff : value >= cutoff) ? 1.f : 0.f;
+})";
+
+// The first sampler the compiler's listing names with each texture of a pixel shader.
+std::map<UINT, UINT> ListedSamplers(std::span<const uint8_t> code) {
+  ComPtr<ID3DBlob> text;
+  std::map<UINT, UINT> samplers;
+  if (FAILED(D3DDisassemble(code.data(), code.size(), 0, nullptr, &text))) return samplers;
+  std::istringstream lines(std::string(static_cast<const char*>(text->GetBufferPointer())));
+  static const std::regex TEXTURE(R"(\bt(\d+)\.)");
+  static const std::regex SAMPLER(R"(\bs(\d+)\b)");
+  for (std::string line; std::getline(lines, line);) {
+    const size_t start = line.find_first_not_of(" 0123456789:");
+    if (start == std::string::npos || line.compare(start, 6, "sample") != 0) continue;
+    std::smatch texture;
+    std::smatch sampler;
+    if (!std::regex_search(line, texture, TEXTURE) || !std::regex_search(line, sampler, SAMPLER)) continue;
+    samplers.try_emplace(static_cast<UINT>(std::stoul(texture[1])), static_cast<UINT>(std::stoul(sampler[1])));
   }
-  const auto limit_view = BufferView(&limits, sizeof(limits), DXGI_FORMAT_R32G32B32A32_UINT, sizeof(limits) / 16);
-  const std::array<uint32_t, 4> constants = {0, 0, ATLAS, channel | (limited ? 4u : 0u)};
-  const D3D11_TEXTURE2D_DESC desc = {ATLAS, ATLAS, 1, 1, DXGI_FORMAT_R8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
-  const std::array<ID3D11ShaderResourceView*, 2> views = {mask, limit_view.Get()};
-  return Dispatch(__rt_atlas, views, wrap, constants.data(), sizeof(constants), desc, ATLAS / 8);
+  return samplers;
 }
 
 std::vector<uint8_t> ReadFile(const std::string& path) {
@@ -719,11 +745,11 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
     return true;
   }
 
-  // The same card in the rays: the mask's channel in the atlas, the triangle's UVs from rt_vertices.
-  constexpr UINT ATLAS = twattila::dlaa_bridge::RT_ATLAS_SIZE;
+  // The same card in the rays: the mask tested as the helper does, the triangle's UVs from rt_vertices.
+  ComPtr<ID3DBlob> ray_test;
+  if (FAILED(D3DCompile(RAY_TEST, std::strlen(RAY_TEST), "ray test", nullptr, nullptr, "main", "cs_5_0", 0, 0, &ray_test, nullptr))) return false;
   // The share of pixels where the rays' card and the game's agree.
   const auto agreement = [&](UINT channel, bool transformed, bool limited) {
-    const auto atlas = Atlas(mask.Get(), sampler.Get(), channel, limited ? &coverage.limit : nullptr);
     const std::array<std::array<float, 4>, 3> positions = {{{-1.f, 1.f, 0.5f, 1.f}, {3.f, 1.f, 0.5f, 1.f}, {-1.f, -3.f, 0.5f, 1.f}}};
     const std::array<std::array<float, 2>, 3> uvs = {{{0.f, 0.f}, {2.f, 0.f}, {0.f, 2.f}}};
     const core::Runtime::UvScale range(transform, 0, 3);
@@ -752,20 +778,27 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
                          DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(packed >> 16))};
     }
     context->Unmap(vertices.Get(), 0);
-    context->Map(atlas.Get(), 0, D3D11_MAP_READ, 0, &read);
+    const auto cut = ((limited && !coverage.limit.steps.empty()) ? twattila::rt_scene::CutOffOf(coverage.limit, Registers(coverage.limit)) : std::nullopt)
+                         .value_or(twattila::rt_scene::CutOff{});
+    struct {
+      std::array<DirectX::XMFLOAT2, 4> corners;
+      uint32_t channel;
+      float cutoff;
+      uint32_t kept_below;
+      uint32_t size;
+    } const test = {{corners[0], corners[1], corners[2], {}}, channel, cut.cutoff, cut.kept_below ? 1u : 0u, SIZE};
+    const D3D11_TEXTURE2D_DESC tested_desc = {SIZE, SIZE, 1, 1, DXGI_FORMAT_R8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+    const std::array<ID3D11ShaderResourceView*, 1> mask_view = {mask.Get()};
+    const auto tested = Dispatch({static_cast<const uint8_t*>(ray_test->GetBufferPointer()), ray_test->GetBufferSize()}, mask_view, sampler.Get(), &test, sizeof(test), tested_desc, SIZE / 8);
+    context->Map(tested.Get(), 0, D3D11_MAP_READ, 0, &read);
     size_t same = 0;
     for (UINT y = 0; y < SIZE; ++y) {
       for (UINT x = 0; x < SIZE; ++x) {
-        const float b = (static_cast<float>(x) + 0.5f) / SIZE / 2.f;
-        const float c = (static_cast<float>(y) + 0.5f) / SIZE / 2.f;
-        const float u = (corners[0].x * (1.f - b - c)) + (corners[1].x * b) + (corners[2].x * c);
-        const float v = (corners[0].y * (1.f - b - c)) + (corners[1].y * b) + (corners[2].y * c);
-        const auto texel = [](float at) { return std::min(static_cast<UINT>((at - std::floor(at)) * ATLAS), ATLAS - 1); };
-        const bool in_rays = static_cast<const uint8_t*>(read.pData)[(size_t{texel(v)} * read.RowPitch) + texel(u)] >= 128;
+        const bool in_rays = static_cast<const uint8_t*>(read.pData)[(size_t{y} * read.RowPitch) + x] != 0;
         same += (in_rays == (kept[(size_t{y} * SIZE) + x] != 0)) ? 1 : 0;
       }
     }
-    context->Unmap(atlas.Get(), 0);
+    context->Unmap(tested.Get(), 0);
     return static_cast<double>(same) / (SIZE * SIZE);
   };
   const double agree = agreement(coverage.mask_channel, true, true);
@@ -785,7 +818,7 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
 
 int main(int argc, char** argv) {
   if (argc != 2 && argc != 4) {
-    std::printf("usage: tests.exe <repository> [<dump folder> <masked_ps.tsv> | --cards <cards.tsv>]\n");
+    std::printf("usage: tests.exe <repository> [<dump folder> <masked_ps.tsv> | --cards <cards.tsv> | --samplers <folder>]\n");
     return 2;
   }
   const std::string repository = argv[1];
@@ -807,12 +840,40 @@ int main(int argc, char** argv) {
     std::printf("PASS\n");
     return 0;
   }
+  if (argc == 4 && std::string_view(argv[2]) == "--samplers") {
+    size_t shaders = 0;
+    size_t textures = 0;
+    size_t other_number = 0;
+    std::chrono::steady_clock::duration took = {};
+    size_t wrong = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(argv[3])) {
+      const auto code = ReadFile(entry.path().string());
+      if (code.size() < 32 || std::memcmp(code.data(), "DXBC", 4) != 0 || (twattila::dxbc::Read(code).tokens.empty())) continue;
+      const auto listed = ListedSamplers(code);
+      if (listed.empty()) continue;
+      ++shaders;
+      const auto start = std::chrono::steady_clock::now();
+      const auto samplers = twattila::rt_scene::SamplersOf(code);
+      took += std::chrono::steady_clock::now() - start;
+      other_number += static_cast<size_t>(std::ranges::count_if(samplers, [](const auto& pair) { return pair[0] != pair[1]; }));
+      for (const auto& [slot, sampler] : listed) {
+        ++textures;
+        const auto found = std::ranges::find(samplers, slot, [](const auto& pair) -> UINT { return pair[0]; });
+        if (found != samplers.end() && (*found)[1] == sampler) continue;
+        if (++wrong <= 10) std::printf("part 9: %s t%u: s%d, the listing's s%u\n", entry.path().filename().string().c_str(), slot, found != samplers.end() ? (*found)[1] : -1, sampler);
+      }
+    }
+    std::printf("part 9: %zu shaders, %zu textures they sample, %zu with another number than their sampler (CONTROL: the texture's own number would be wrong there), %zu wrong; %.1f ms in all\n",
+                shaders, textures, other_number, wrong, std::chrono::duration<double, std::milli>(took).count());
+    CHECK(shaders > 0 && textures > 0 && other_number > 0 && wrong == 0);
+    std::printf("PASS\n");
+    return 0;
+  }
   core::PixelCoverage coverage;
   const auto masked = Bind(VERTEX_LIMIT, &coverage);
   CHECK(masked && coverage.coverage == core::Coverage::MASKED && coverage.uv_semantic == "TEXCOORD" && coverage.uv_index == 0);
 
   // 1. Host::leaf_cutoff.
-  const std::array<SceneShader, 2> listed = {SceneShader{.hash = 1, .alpha_cutoff = 0.01f}, SceneShader{.hash = 2}};
   for (const bool replayed : {false, true}) {
     const auto install = [replayed](const Host& host, std::span<const SceneShader> shaders) {
       if (replayed) {
@@ -824,26 +885,16 @@ int main(int argc, char** argv) {
     install(Host{.scene_draw = NoDraw, .leaf_cutoff = 0.333f}, {});
     SceneShader shader;
     CHECK(twattila::rt_scene::SceneCoverage(context.Get(), &shader));
-    CHECK(shader.foliage && shader.mask_limit == nullptr && shader.alpha_cutoff == 0.333f && core::leaf_cutoff == 0.333f);
-    // CONTROL: the rule before for this host (no listed shaders: 0).
-    const float before = 0.f;
-    CHECK(before != core::leaf_cutoff);
+    CHECK(shader.foliage && shader.mask_limit == nullptr && shader.alpha_cutoff == 0.333f);
     // Default: as before.
     install(Host{.scene_draw = NoDraw}, {});
     SceneShader plain;
     SceneShader own = {.alpha_cutoff = 0.01f};
     CHECK(twattila::rt_scene::SceneCoverage(context.Get(), &plain) && twattila::rt_scene::SceneCoverage(context.Get(), &own));
-    CHECK(plain.foliage && plain.alpha_cutoff == 0.f && own.alpha_cutoff == 0.01f && core::leaf_cutoff == 0.f);
-    std::printf("part 1 (%s): host 0.333: draw %.3f, bridge %.3f (CONTROL the rule before: %.3f); default: draw %.3f / own %.3f kept, bridge %.3f\n",
-                replayed ? "InstallReplayedScene" : "InstallScene", shader.alpha_cutoff, 0.333f, before, plain.alpha_cutoff, own.alpha_cutoff,
-                core::leaf_cutoff);
+    CHECK(plain.foliage && plain.alpha_cutoff == 0.f && own.alpha_cutoff == 0.01f);
+    std::printf("part 1 (%s): host 0.333: draw %.3f; default: draw %.3f / own %.3f kept\n", replayed ? "InstallReplayedScene" : "InstallScene", shader.alpha_cutoff,
+                plain.alpha_cutoff, own.alpha_cutoff);
   }
-  // Listed shaders (the TW games: no scene_draw): their largest cut-off, as before.
-  twattila::rt_scene::InstallScene(listed, Host{});
-  CHECK(core::leaf_cutoff == 0.01f);
-  twattila::rt_scene::InstallScene(listed, Host{.leaf_cutoff = 0.333f});
-  CHECK(core::leaf_cutoff == 0.333f);
-  std::printf("part 1: listed shaders 0.01 -> bridge %.3f as before; with the host's 0.333 the larger\n", 0.01f);
 
   // 2. ClassifyCoverage.
   struct Shape {
@@ -1069,34 +1120,19 @@ int main(int argc, char** argv) {
     CHECK(none_apart == 0 && scaled_apart == 0 && control_apart > moved_vertices / 2);
   }
 
-  // 5. AtlasSlice itself, with a game's shaders as ClassifyCoverage reads them and their material's constant buffer bound at an offset
-  //    (PSSetConstantBuffers1): a ramp from 0 to 1 in alpha, from 1 to 0 in red, kept at the helper's 0.5 from each shader's own
-  //    cut-off on, a slice for each. An object's opacity below 1 leaves the mask whole; a constant that is not bound gives the
+  // 5. MaskOf itself, with a game's shaders as ClassifyCoverage reads them and their material's constant buffer bound at an offset
+  //    (PSSetConstantBuffers1): the texture's own id, each shader's own cut-off and side, from the second frame after its first draw on
+  //    where the game's constants hold it. An object's opacity below 1 leaves the mask whole; a constant that is not bound gives the
   //    host's one cut-off. BoundConstant is what Capture copies a moved UV's registers by.
   {
-    constexpr UINT SIZE = 1024;
-    constexpr UINT ATLAS = twattila::dlaa_bridge::RT_ATLAS_SIZE;
     constexpr UINT FIRST = 16;
     constexpr UINT COUNT = 16;
-    std::vector<std::array<uint16_t, 4>> ramp(size_t{SIZE} * SIZE);
-    for (size_t i = 0; i < ramp.size(); ++i) {
-      const auto value = static_cast<uint16_t>(i % SIZE * 65535 / (SIZE - 1));
-      ramp[i] = {static_cast<uint16_t>(65535 - value), 0, 65535, value};
-    }
-    const D3D11_TEXTURE2D_DESC desc = {SIZE, SIZE, 1, 1, DXGI_FORMAT_R16G16B16A16_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
-    const D3D11_SUBRESOURCE_DATA init = {.pSysMem = ramp.data(), .SysMemPitch = SIZE * 8};
-    const D3D11_TEXTURE2D_DESC atlas_desc = {ATLAS, ATLAS, 1, 16, DXGI_FORMAT_R8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE, 0, 0};
-    const D3D11_TEXTURE2D_DESC read_desc = {ATLAS, ATLAS, 1, 1, DXGI_FORMAT_R8_UNORM, {1, 0}, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
-    auto& bridge = twattila::dlaa_bridge::bridge;
+    const D3D11_TEXTURE2D_DESC desc = {4, 4, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
     ComPtr<ID3D11Texture2D> texture;
-    ComPtr<ID3D11Texture2D> read;
     ComPtr<ID3D11ShaderResourceView> view;
     ComPtr<ID3D11DeviceContext1> context1;
-    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, &init, &texture)) && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view))
-          && SUCCEEDED(device->CreateTexture2D(&read_desc, nullptr, &read)) && SUCCEEDED(context.As(&context1))
-          && SUCCEEDED(device->CreateTexture2D(&atlas_desc, nullptr, &bridge.rt_atlas.texture))
-          && SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_atlas.texture.Get(), nullptr, &bridge.rt_atlas.uav)));
-    ++bridge.rt_atlas_generation;
+    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture)) && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view))
+          && SUCCEEDED(context.As(&context1)));
     twattila::rt_scene::InstallReplayedScene(Host{.scene_draw = NoDraw, .leaf_cutoff = 0.3333f, .mask_uv_scales = true});
     CHECK(core::PrepareDevice(device.Get()));
 
@@ -1113,36 +1149,43 @@ int main(int argc, char** argv) {
     struct Cut {
       const char* name;
       const char* clip;
-      float kept_from;
+      float cutoff;
+      bool kept_below = false;
       bool bound = true;
       bool vertex = false;  // its register the vertex shader's (Ryse's PBAlphaTest)
     };
-    constexpr std::array<Cut, 10> CUTS = {{
+    constexpr std::array<Cut, 11> CUTS = {{
         {"alpha - c[3].y", "clip(t.Sample(s, uv).a - c[3].y);", 0.3f},
         {"alpha - c[3].y x c[5].z", "clip(t.Sample(s, uv).a - c[3].y * c[5].z);", 0.15f},
         {"alpha - 0.7", "clip(t.Sample(s, uv).a - 0.7);", 0.7f},
-        {"red - 0.2 (kept up to 0.8)", "clip(t.Sample(s, uv).r - 0.2);", 0.f},
+        {"red - 0.2", "clip(t.Sample(s, uv).r - 0.2);", 0.2f},
         {"alpha x an opacity of 0.55", "clip(t.Sample(s, uv).a * c[3].x - 0.5);", 0.5f},
         {"(alpha - 0.6) x 0.55", "clip((t.Sample(s, uv).a - 0.6) * c[3].x);", 0.6f},
         {"alpha below 1 dropped", "if (t.Sample(s, uv).a < 1) discard;", 1.f},
-        {"alpha - c[4].w, not bound", "clip(t.Sample(s, uv).a - c[4].w);", 0.3333f, false},
-        {"alpha - c[4].x + c[3].y, not bound", "clip(t.Sample(s, uv).a - c[4].x + c[3].y);", 0.3333f, false},
-        {"alpha - the vertex shader's c[5].z", "clip(t.Sample(s, uv).a - c[5].z);", 0.5f, false, true},
+        {"c[3].y - alpha, kept below", "clip(c[3].y - t.Sample(s, uv).a);", 0.3f, true},
+        {"alpha - c[4].w, not bound", "clip(t.Sample(s, uv).a - c[4].w);", 0.3333f, false, false},
+        {"alpha - c[4].x + c[3].y, not bound", "clip(t.Sample(s, uv).a - c[4].x + c[3].y);", 0.3333f, false, false},
+        {"alpha - the vertex shader's c[5].z", "clip(t.Sample(s, uv).a - c[5].z);", 0.5f, false, false, true},
     }};
+    auto& runtime = core::runtime;
     std::array<core::PixelCoverage, CUTS.size()> found;
-    std::vector<uint32_t> slices;
-    // The value the ramp's `slice` is kept from.
-    const auto kept_from = [&](uint32_t slice) {
-      context->CopySubresourceRegion(read.Get(), 0, 0, 0, 0, bridge.rt_atlas.texture.Get(), slice, nullptr);
-      D3D11_MAPPED_SUBRESOURCE mapped = {};
-      if (FAILED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return -1.f;
-      // Between the ramp's ends, whose filter wraps.
-      const std::span row(static_cast<const uint8_t*>(mapped.pData) + (ATLAS / 128), ATLAS - (ATLAS / 64));
-      const auto first = std::ranges::find_if(row, [](uint8_t texel) { return texel >= 128; }) - row.begin();
-      context->Unmap(read.Get(), 0);
-      return ((static_cast<float>(first) + 0.5f) / ATLAS) + (1.f / 128);
+    std::vector<uint64_t> keys;
+    // The mask once it is there, and the frames until then.
+    const auto mask_of = [&](const SceneShader& shader, const MaskLimit* limit, uint32_t* frames) {
+      keys.push_back(core::MaskKey(texture.Get(), shader.mask_channel, limit, 0));
+      for (*frames = 0; *frames < 1000; ++*frames) {
+        {
+          const std::unique_lock lock(runtime.mutex);
+          if (const auto mask = core::MaskOf(context.Get(), view.Get(), texture.Get(), shader, limit, 0)) return *mask;
+          ++runtime.frame;
+        }
+        context->Flush();
+        Sleep(1);
+      }
+      return twattila::rt_scene::internal::Mask{};
     };
     bool all_there = true;
+    uint32_t id = 0;
     for (size_t i = 0; i < CUTS.size(); ++i) {
       const Cut& cut = CUTS[i];
       const std::string source = std::format("Texture2D t : register(t0); SamplerState s; cbuffer m : register(b2) {{ float4 c[8]; }}\n"
@@ -1155,79 +1198,271 @@ int main(int argc, char** argv) {
         for (auto& constant : found[i].limit.registers) constant.vertex = true;
         found[i].limit.key = twattila::rt_scene::LimitKey(found[i].limit);
       }
-      uint32_t slice = 0;
-      CHECK(core::AtlasSlice(context.Get(), view.Get(), {.hash = 1, .mask_channel = found[i].mask_channel}, &found[i].limit, &slice));
-      slices.push_back(slice);
-      const float from = kept_from(slice);
-      const bool there = std::abs(from - std::clamp(cut.kept_from, 1.f / 128, 1.f - (1.f / 128))) < 0.01f;
+      uint32_t frames = 0;
+      const auto mask = mask_of({.hash = 1, .mask_channel = found[i].mask_channel}, &found[i].limit, &frames);
+      if (i == 0) id = mask.word & twattila::dlaa_bridge::RT_MASK_ID;
+      const bool waits = !found[i].limit.registers.empty() && (cut.bound || cut.vertex);
+      const bool there = std::abs(mask.cutoff - cut.cutoff) < 1e-5f && ((mask.word & twattila::dlaa_bridge::RT_MASK_KEPT_BELOW) != 0) == cut.kept_below
+                         && id != 0 && (mask.word & twattila::dlaa_bridge::RT_MASK_ID) == id && ((mask.word >> twattila::dlaa_bridge::RT_MASK_CHANNEL_SHIFT) & 3u) == found[i].mask_channel
+                         && mask.texture == texture.Get() && (waits ? frames >= 2 : frames == 0);
       all_there = all_there && there;
-      std::printf("part 5: %-34s slice %u, kept from %.4f (%.4f)%s\n", cut.name, slice, from, cut.kept_from, there ? "" : " NOT AS EXPECTED");
+      std::printf("part 5: %-34s id %u, kept from %.5f (%.5f)%s, after %u frames%s\n", cut.name, mask.word & twattila::dlaa_bridge::RT_MASK_ID, mask.cutoff, cut.cutoff,
+                  (mask.word & twattila::dlaa_bridge::RT_MASK_KEPT_BELOW) != 0 ? " down" : "", frames, there ? "" : " NOT AS EXPECTED");
     }
     // A material's own cut-off (PixelMask::limit) wins over its row's (0.7 here): the sprite soldiers', 96 / 255.
-    uint32_t sprite_slice = 0;
-    CHECK(core::AtlasSlice(context.Get(), view.Get(), {.hash = 1, .mask_limit = &found[2].limit}, &twattila::rt_scene::SPRITE_SOLDIER_LIMIT, &sprite_slice));
-    slices.push_back(sprite_slice);
-    const float sprite_from = kept_from(sprite_slice);
-    std::printf("part 5: the sprite soldiers' own cut-off slice %u, kept from %.4f (0.3765)\n", sprite_slice, sprite_from);
-    CHECK(std::abs(sprite_from - 0.3765f) < 0.01f);
-    std::ranges::sort(slices);
-    CHECK(all_there && std::ranges::adjacent_find(slices) == slices.end());
+    uint32_t frames = 0;
+    const auto sprite = mask_of({.hash = 1, .mask_limit = &found[2].limit}, &twattila::rt_scene::SPRITE_SOLDIER_LIMIT, &frames);
+    std::printf("part 5: the sprite soldiers' own cut-off: kept from %.5f (0.37647)\n", sprite.cutoff);
+    CHECK(std::abs(sprite.cutoff - (96.f / 255.f)) < 1e-6f && frames == 0);
+    std::ranges::sort(keys);
+    CHECK(all_there && std::ranges::adjacent_find(keys) == keys.end());
     context->ClearState();
   }
 
-  // 8. rt_atlas with a shader's own cut-off (AtlasLimit): a ramp from 0 to 1, kept at the helper's 0.5 where the shader keeps it, for
-  //    every part 2 mask with one and for a few numbers (LimitAt: a table's). CONTROLS: the ramp without the cut-off is cut at 0.5; a
-  //    cut-off that would drop everything (a constant not set yet) is AtlasLimit's own, 0.5 here.
+  // 8. The cut-off's steps on the CPU and in rt_steps.hlsli, the same operands: a / 32 + 0.5 of each operation is the cut-off.
   {
-    constexpr UINT SIZE = 256;
-    constexpr UINT ATLAS = twattila::dlaa_bridge::RT_ATLAS_SIZE;
-    std::vector<uint16_t> ramp(size_t{SIZE} * SIZE);
-    for (size_t i = 0; i < ramp.size(); ++i) ramp[i] = static_cast<uint16_t>(i % SIZE * 257);
-    const D3D11_TEXTURE2D_DESC desc = {SIZE, SIZE, 1, 1, DXGI_FORMAT_R16_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
-    const D3D11_SUBRESOURCE_DATA init = {.pSysMem = ramp.data(), .SysMemPitch = SIZE * 2};
-    const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
-                                             .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = D3D11_FLOAT32_MAX};
-    ComPtr<ID3D11Texture2D> texture;
-    ComPtr<ID3D11ShaderResourceView> view;
-    ComPtr<ID3D11SamplerState> sampler;
-    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, &init, &texture)) && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view))
-          && SUCCEEDED(device->CreateSamplerState(&sampler_desc, &sampler)));
-    // The first and the last kept texel of a row (between the ramp's ends, whose filter wraps).
-    const auto kept = [&](const MaskLimit* limit) {
-      const auto atlas = Atlas(view.Get(), sampler.Get(), 0, limit);
-      D3D11_MAPPED_SUBRESOURCE mapped = {};
-      context->Map(atlas.Get(), 0, D3D11_MAP_READ, 0, &mapped);
-      const std::span row(static_cast<const uint8_t*>(mapped.pData), ATLAS);
-      std::array<float, 2> ends = {1.f, 0.f};
-      for (UINT x = ATLAS / 128; x < ATLAS - (ATLAS / 128); ++x) {
-        if (row[x] < 128) continue;
-        const float at = (((static_cast<float>(x) + 0.5f) / ATLAS * SIZE) - 0.5f) / (SIZE - 1);
-        ends = {std::min(ends[0], at), std::max(ends[1], at)};
-      }
-      context->Unmap(atlas.Get(), 0);
-      return ends;
-    };
+    using Operation = MaskSteps::Operation;
+    constexpr size_t OPERATIONS = static_cast<size_t>(Operation::COSINE) + 1;
+    constexpr size_t PAIRS = 200;
     std::vector<MaskLimit> limits;
+    std::vector<std::array<std::array<float, 4>, MaskSteps::MAX_REGISTERS>> registers;
+    uint32_t random = 2786;
+    const auto next = [&random] {
+      random = (random * 1664525u) + 1013904223u;
+      return static_cast<float>(random >> 8) / static_cast<float>(1u << 24);
+    };
+    for (size_t operation = 0; operation < OPERATIONS; ++operation) {
+      for (size_t pair = 0; pair < PAIRS; ++pair) {
+        MaskLimit limit;
+        limit.registers = {{.slot = 0, .index = 0}, {.slot = 0, .index = 1}};
+        // Halves too: the ties of rounding.
+        const float right = (0.5f + (next() * 3.5f)) * (next() < 0.5f ? -1.f : 1.f);
+        const float left = (pair % 4 == 0) ? (static_cast<float>(pair / 4 % 16) - 8.f) / 2.f : (next() * 8.f) - 4.f;
+        auto& values = registers.emplace_back();
+        values[0] = {9.f, left, 9.f, 9.f};
+        values[1] = {9.f, 9.f, right, 9.f};
+        limit.steps = {{.operation = Operation::CONSTANT, .left = 1}, {.operation = Operation::CONSTANT, .left = 6}};
+        if (static_cast<Operation>(operation) == Operation::NUMBER) {
+          limit.steps.push_back({.operation = Operation::NUMBER, .number = std::bit_cast<uint32_t>(left)});
+        } else if (static_cast<Operation>(operation) == Operation::CONSTANT) {
+          limit.steps.push_back({.operation = Operation::CONSTANT, .left = 6});
+        } else {
+          limit.steps.push_back({.operation = static_cast<Operation>(operation), .left = 0, .right = 1});
+        }
+        limit.steps.push_back({.operation = Operation::NUMBER, .number = std::bit_cast<uint32_t>(-1.f / 32.f)});
+        limit.steps.push_back({.operation = Operation::MULTIPLY, .left = 2, .right = 3});
+        limit.steps.push_back({.operation = Operation::NUMBER, .number = std::bit_cast<uint32_t>(-0.5f)});
+        limit.steps.push_back({.operation = Operation::ADD, .left = 4, .right = 5});
+        limit.steps.push_back({.operation = Operation::NUMBER, .number = std::bit_cast<uint32_t>(1.f)});
+        limit.factor = 7;
+        limit.offset = 6;
+        limits.push_back(std::move(limit));
+      }
+    }
+    const size_t made = limits.size();
     for (const core::PixelCoverage& found : coverages) {
-      if (!found.limit.steps.empty()) limits.push_back(found.limit);
+      if (found.limit.steps.empty()) continue;
+      limits.push_back(found.limit);
+      registers.push_back(Registers(found.limit));
     }
-    for (const float at : {0.0039f, 0.05f, 0.18f, 0.7f, 0.95f}) limits.push_back(twattila::rt_scene::LimitAt(at));
-    const auto plain = kept(nullptr);
-    const auto unset = kept(std::array{twattila::rt_scene::LimitAt(1.5f)}.data());
+    for (const float at : {0.0039f, 0.05f, 0.18f, 0.7f, 0.95f}) {
+      limits.push_back(twattila::rt_scene::LimitAt(at));
+      registers.emplace_back();
+      CHECK(twattila::rt_scene::CutOffOf(limits.back(), {})->cutoff == at);
+    }
+    std::vector<core::PackedSteps> packed;
+    std::ranges::transform(limits, std::back_inserter(packed), [](const MaskLimit& limit) { return core::PackSteps(limit); });
+    std::vector<std::array<uint32_t, 4>> counts;
+    std::ranges::transform(limits, std::back_inserter(counts), [](const MaskLimit& limit) { return std::array<uint32_t, 4>{static_cast<uint32_t>(limit.steps.size()), limit.factor, limit.offset, 0u}; });
+    const std::string steps_source = "#include \"rt_steps.hlsli\"\nBuffer<uint4> steps : register(t0); Buffer<uint4> constants : register(t1); Buffer<uint4> counts : register(t2);\n"
+                                     "RWTexture2D<float4> line_out : register(u0);\n[numthreads(8, 8, 1)]\nvoid main(uint3 id : SV_DispatchThreadID) {\n"
+                                     "  const uint at = id.y * 64u + id.x; uint limits; counts.GetDimensions(limits); if (at >= limits || id.x >= 64u) return;\n"
+                                     "  float values[MAX_STEPS];\n  TakeSteps(steps, at * (MAX_STEPS / 2u), counts[at].x, constants, at * MAX_REGISTERS, values);\n"
+                                     "  line_out[id.xy] = float4(values[counts[at].y], values[counts[at].z], 0.f, 0.f);\n}\n";
+    const std::string beside = repository + "\\src\\games\\twattila\\steps_test.hlsl";  // the include is looked for beside it
+    ComPtr<ID3DBlob> steps_code;
+    ComPtr<ID3DBlob> steps_errors;
+    if (FAILED(D3DCompile(steps_source.data(), steps_source.size(), beside.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &steps_code, &steps_errors))) {
+      std::printf("part 8: %s\n", steps_errors ? static_cast<const char*>(steps_errors->GetBufferPointer()) : "?");
+      return 1;
+    }
+    static_assert(sizeof(core::PackedSteps) == MaskSteps::MAX_STEPS / 2 * 16);
+    const auto uint_view = [](const auto& list) {
+      const auto bytes = static_cast<UINT>(list.size() * sizeof(list[0]));
+      return BufferView(list.data(), bytes, DXGI_FORMAT_R32G32B32A32_UINT, bytes / 16);
+    };
+    const auto steps_view = uint_view(packed);
+    const auto registers_view = uint_view(registers);
+    const auto counts_view = uint_view(counts);
+    const std::array<ID3D11ShaderResourceView*, 3> views = {steps_view.Get(), registers_view.Get(), counts_view.Get()};
+    const auto rows = static_cast<UINT>((limits.size() + 63) / 64);
+    const D3D11_TEXTURE2D_DESC lines_desc = {64, rows, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+    const std::array<uint32_t, 4> unused = {};
+    const auto lines = Dispatch({static_cast<const uint8_t*>(steps_code->GetBufferPointer()), steps_code->GetBufferSize()}, views, nullptr, unused.data(), sizeof(unused), lines_desc,
+                                std::max(8u, (rows + 7) / 8));
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    CHECK(SUCCEEDED(context->Map(lines.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+    const auto on_gpu = [&](size_t at) -> std::optional<twattila::rt_scene::CutOff> {
+      const auto* line = reinterpret_cast<const std::array<float, 4>*>(static_cast<const char*>(mapped.pData) + ((at / 64) * mapped.RowPitch)) + (at % 64);
+      const float cutoff = -(*line)[1] / (*line)[0];
+      const bool below = (*line)[0] < 0.f;
+      if ((*line)[0] == 0.f || !std::isfinite(cutoff) || (below ? cutoff < 0.f : cutoff > 1.f)) return {};
+      return twattila::rt_scene::CutOff{cutoff, below};
+    };
     float worst = 0.f;
-    float worst_plain = 0.f;
-    for (const MaskLimit& limit : limits) {
-      const auto [factor, offset] = Line(limit);
-      const float at = -offset / factor;
-      const auto [first, last] = kept(&limit);
-      const float apart = std::abs(((factor > 0.f) ? first : last) - std::clamp(at, 1.f / 128, 1.f - (1.f / 128)));
-      worst = std::max(worst, apart);
-      worst_plain = std::max(worst_plain, std::abs(plain[0] - at));
-      std::printf("part 8: %g x mask + %g: kept from %.4f to %.4f, its cut-off %.4f\n", factor, offset, first, last, at);
+    size_t wrong = 0;
+    std::array<size_t, OPERATIONS> control = {};
+    for (size_t at = 0; at < limits.size(); ++at) {
+      const auto here = twattila::rt_scene::CutOffOf(limits[at], registers[at]);
+      const auto there = on_gpu(at);
+      const bool same = here.has_value() == there.has_value() && (!here || (here->kept_below == there->kept_below && std::abs(here->cutoff - there->cutoff) < 1e-4f));
+      if (here && there) worst = std::max(worst, std::abs(here->cutoff - there->cutoff));
+      wrong += same ? 0 : 1;
+      if (!same && wrong < 10) std::printf("part 8: cut-off %zu (operation %zu): %.6f here, %.6f there\n", at, at / PAIRS, here ? here->cutoff : -1.f, there ? there->cutoff : -1.f);
+      if (at < made) {
+        const auto other = on_gpu((at + PAIRS) % made);
+        control[at / PAIRS] += (here && other && std::abs(here->cutoff - other->cutoff) >= 1e-4f) ? 1 : 0;
+      }
     }
-    std::printf("part 8: %zu cut-offs, the atlas' at most %.4f away (CONTROLS: without one kept from %.4f on, up to %.4f away; one of 1.5: from %.4f on)\n",
-                limits.size(), worst, plain[0], worst_plain, unset[0]);
-    CHECK(worst < 0.01f && std::abs(plain[0] - 0.5f) < 0.01f && worst_plain > 0.4f && unset == plain);
+    context->Unmap(lines.Get(), 0);
+    std::printf("part 8: %zu cut-offs on the CPU and the GPU: %zu apart, at most %.7f (CONTROL the next operation: %zu to %zu of %zu apart)\n", limits.size(), wrong, worst,
+                std::ranges::min(control), std::ranges::max(control), PAIRS);
+    CHECK(wrong == 0 && std::ranges::min(control) > PAIRS / 2);
+  }
+
+  // 9. The mask's sampler.
+  {
+    constexpr const char* THREE_SAMPLERS = R"(
+Texture2D<float4> t0 : register(t0);
+Texture2D<float4> t4 : register(t4);
+SamplerState s1 : register(s1);
+SamplerState s3 : register(s3);
+SamplerState s5 : register(s5);
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0, out float4 colour : SV_Target) {
+  colour = t0.Sample(s1, uv);
+  if (t4.SampleBias(s3, uv, -1.f).w - 0.3333f < 0.f) discard;
+  colour += t4.Sample(s5, uv * 2.f);
+})";
+    core::PixelCoverage three;
+    CHECK(Bind(THREE_SAMPLERS, &three) && three.coverage == core::Coverage::MASKED && three.mask_slot == 4 && three.mask_sampler == 3);
+    std::vector<const char*> sources = {THREE_SAMPLERS};
+    std::vector<const core::PixelCoverage*> known = {&three};
+    for (size_t i = 0; i < shapes.size(); ++i) {
+      if (coverages[i].coverage != core::Coverage::MASKED) continue;
+      sources.push_back(shapes[i].source);
+      known.push_back(&coverages[i]);
+    }
+    size_t wrong = 0;
+    for (size_t i = 0; i < sources.size(); ++i) {
+      ComPtr<ID3DBlob> code;
+      CHECK(SUCCEEDED(D3DCompile(sources[i], std::strlen(sources[i]), "test", nullptr, nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, nullptr)));
+      const std::span<const uint8_t> bytes(static_cast<const uint8_t*>(code->GetBufferPointer()), code->GetBufferSize());
+      const auto listed = ListedSamplers(bytes);
+      const auto samplers = twattila::rt_scene::SamplersOf(bytes);
+      const auto found = std::ranges::find(samplers, known[i]->mask_slot, [](const auto& pair) -> UINT { return pair[0]; });
+      wrong += (found != samplers.end() && (*found)[1] == known[i]->mask_sampler && listed.contains(known[i]->mask_slot) && listed.at(known[i]->mask_slot) == (*found)[1]) ? 0 : 1;
+    }
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3D11PixelShader> made;
+    CHECK(SUCCEEDED(D3DCompile(THREE_SAMPLERS, std::strlen(THREE_SAMPLERS), "test", nullptr, nullptr, "main", "ps_5_0", 0, 0, &code, nullptr))
+          && SUCCEEDED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &made)));
+    std::array<ComPtr<ID3D11SamplerState>, 5> states;
+    for (UINT slot = 0; slot < states.size(); ++slot) {
+      const D3D11_TEXTURE_ADDRESS_MODE mode = (slot == 3 ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP);
+      const D3D11_SAMPLER_DESC desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = mode, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP, .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = D3D11_FLOAT32_MAX};
+      CHECK(SUCCEEDED(device->CreateSamplerState(&desc, &states[slot])));
+      context->PSSetSamplers(slot, 1, states[slot].GetAddressOf());
+    }
+    context->PSSetShader(made.Get(), nullptr, 0);
+    mock::Device game_device;
+    const reshade::api::shader_desc shader_code = {.code = code->GetBufferPointer(), .code_size = code->GetBufferSize()};
+    const reshade::api::pipeline_subobject subobject = {.type = reshade::api::pipeline_subobject_type::pixel_shader, .count = 1, .data = const_cast<reshade::api::shader_desc*>(&shader_code)};
+    const reshade::api::pipeline handle = {reinterpret_cast<uint64_t>(made.Get())};
+    core::OnInitPixelShader(&game_device, {}, 1, &subobject, handle);
+    const uint32_t seen = core::MaskAddressModes(context.Get(), {}, 4);
+    core::OnDestroyPipeline(&game_device, handle);
+    const uint32_t forgotten = core::MaskAddressModes(context.Get(), {}, 4);
+    const uint32_t clamped = twattila::rt_material::MaterialAddress(D3D11_TEXTURE_ADDRESS_CLAMP) | (twattila::rt_material::MaterialAddress(D3D11_TEXTURE_ADDRESS_WRAP) << 2);
+    const uint32_t wrapped = twattila::rt_material::MaterialAddress(D3D11_TEXTURE_ADDRESS_WRAP) | (twattila::rt_material::MaterialAddress(D3D11_TEXTURE_ADDRESS_WRAP) << 2);
+    std::printf("part 9: %zu masks' samplers, %zu wrong; a mask at t4 read with s3: s%u, address modes %u of %u (CONTROL the shader not known: %u, s4's %u)\n", sources.size(), wrong,
+                three.mask_sampler, seen, clamped, forgotten, wrapped);
+    CHECK(wrong == 0 && seen == clamped && forgotten == wrapped && clamped != wrapped);
+  }
+
+  // 10. The masks of what is in the rays.
+  {
+    auto& runtime = core::runtime;
+    auto& pages = twattila::hit_textures::pages;
+    twattila::dlaa_bridge::bridge.ray_tracing = true;
+    twattila::rt_scene::InstallReplayedScene(Host{.scene_draw = NoDraw});
+    const auto new_mask = [&] {
+      const D3D11_TEXTURE2D_DESC desc = {4, 4, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+      ComPtr<ID3D11Texture2D> texture;
+      ComPtr<ID3D11ShaderResourceView> view;
+      device->CreateTexture2D(&desc, nullptr, &texture);
+      device->CreateShaderResourceView(texture.Get(), nullptr, &view);
+      return view;
+    };
+    const auto mask_of = [&](const ComPtr<ID3D11ShaderResourceView>& view) {
+      ComPtr<ID3D11Resource> texture;
+      view->GetResource(&texture);
+      const std::unique_lock lock(runtime.mutex);
+      return core::MaskOf(context.Get(), view.Get(), texture.Get(), {}, nullptr, 0).value_or(twattila::rt_scene::internal::Mask{});
+    };
+    const auto frames = [&](int count, const auto& each) {
+      for (int frame = 0; frame < count; ++frame) {
+        each();
+        twattila::rt_scene::Update({.sun_shadows = true});
+      }
+    };
+    constexpr uint64_t MESH = 77;
+    const auto keeps = [&](bool drawn, bool known_mask) {
+      core::ForgetScene();
+      auto view = new_mask();
+      const auto mask = mask_of(view);
+      view.Reset();  // the game's
+      runtime.known[MESH] = {.frame = runtime.frame, .mask = known_mask ? mask : twattila::rt_scene::internal::Mask{}};
+      bool own = mask.word != 0;
+      frames(700, [&] {
+        own = own && (pages.Use(new_mask().Get()) != (mask.word & twattila::dlaa_bridge::RT_MASK_ID));
+        if (drawn) runtime.known.at(MESH).Drawn(runtime.frame);
+      });
+      return own && pages.Keep(mask.word & twattila::dlaa_bridge::RT_MASK_ID) && pages.Holds(mask.texture) && !runtime.known.at(MESH).gone;
+    };
+    const bool drawn_keeps = keeps(true, true);
+    const bool unseen_keeps = keeps(false, true);
+    const bool control = keeps(true, false);
+    std::printf("part 10: 700 frames with 700 other textures: a drawn mesh's mask its own %d, an unseen one's %d (CONTROL a mesh the walk does not know: %d)\n", drawn_keeps, unseen_keeps, control);
+    CHECK(drawn_keeps && unseen_keeps && !control);
+
+    core::ForgetScene();
+    const auto view = new_mask();
+    const auto other_view = new_mask();
+    ComPtr<ID3D11Resource> texture;
+    view->GetResource(&texture);
+    pages.Use(view.Get());
+    pages.Written(texture.Get());  // a loading
+    const auto capture = [&](uint64_t key, const ComPtr<ID3D11ShaderResourceView>& of) {
+      const auto mask = mask_of(of);
+      runtime.known[key] = {.frame = runtime.frame, .mask = mask};
+      return (mask.word & twattila::dlaa_bridge::RT_MASK_REWRITTEN) != 0;
+    };
+    const bool first = capture(MESH, view);
+    const bool first_other = capture(MESH + 1, other_view);
+    const auto nothing = [] {};
+    frames(130, nothing);
+    const bool still_known = !runtime.known.at(MESH).gone && twattila::rt_scene::MarkDrawn(MESH);
+    pages.Written(texture.Get());
+    frames(64, nothing);
+    const bool seen = runtime.known.at(MESH).gone && !twattila::rt_scene::MarkDrawn(MESH) && !runtime.known.at(MESH + 1).gone;
+    const bool again = capture(MESH, view);
+    const bool again_other = capture(MESH + 1, other_view);
+    frames(130, nothing);
+    const bool once = !runtime.known.at(MESH).gone && runtime.rewritten_masks == 1;
+    std::printf("part 10: written before its first capture: %s; after it: captured again %d, the word's bit %d (another mask's %d), once %d\n",
+                (!first && !first_other && still_known) ? "nothing" : "CAPTURED AGAIN", seen, again, again_other, once);
+    CHECK(!first && !first_other && still_known && seen && again && !again_other && once);
+    core::ForgetScene();
   }
 
   // 6. Tales' dumped masks against the scanner's table (its scale: (slot, register, 'uv components') or None).

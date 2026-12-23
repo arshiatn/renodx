@@ -417,7 +417,7 @@ int main(int argc, char** argv) {
     }
     runtime.captures.clear();
     runtime.captured_keys.clear();
-    runtime.slices.clear();
+    runtime.masks.clear();
     runtime.placements.clear();
     runtime.drawn.clear();
     runtime.captured_vertices = 0;
@@ -434,7 +434,6 @@ int main(int argc, char** argv) {
     // A placed mesh rests in some frames under a still camera, and this scene has one alone: no main-view capture at all then,
     // which the shadow pass waits for (the game's terrain, dynamic, is captured every frame).
     runtime.camera_moving = true;
-    runtime.atlas_generation = bridge.rt_atlas_generation;
   }
   // A frame before the first: the main view alone (the shadow pass's test takes its camera).
   draw(ship, main_depth.Get(), WHOLE, false);

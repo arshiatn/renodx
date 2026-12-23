@@ -303,7 +303,6 @@ int main(int argc, char** argv) {
   const auto colour = make_texture(DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
   const auto depth = make_texture(DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL);
   const auto leaf_map = make_texture(DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
-  const auto atlas = make_texture(DXGI_FORMAT_R8_UNORM, D3D11_BIND_UNORDERED_ACCESS);
   ComPtr<ID3D11RenderTargetView> colour_view;
   ComPtr<ID3D11DepthStencilView> depth_view;
   ComPtr<ID3D11ShaderResourceView> leaf_view;
@@ -316,16 +315,12 @@ int main(int argc, char** argv) {
   bridge.ray_tracing = true;
   bridge.width = TARGET_SIZE;
   bridge.height = TARGET_SIZE;
-  // The leaf's map has its slice already (the atlas's copy is not this test's).
-  device.native->CreateUnorderedAccessView(atlas.Get(), nullptr, bridge.rt_atlas.uav.GetAddressOf());
   core::internal::host = {.camera = [](ID3D11Buffer*, core::Camera*) { return true; }};
   {
     const std::unique_lock lock(runtime.mutex);
     runtime.settings = {.sun_shadows = true};
     runtime.frame = 100;
     runtime.traced_frame = 0;
-    runtime.atlas_generation = bridge.rt_atlas_generation;
-    runtime.atlas_slices.emplace(twattila::rt_scene::internal::AtlasKey(leaf_map.Get(), 3), std::pair{ComPtr<ID3D11Resource>(leaf_map), 0u});
   }
 
   const auto read_buffer = [&](ID3D11Buffer* source, UINT first, UINT count) {
@@ -470,7 +465,7 @@ int main(int argc, char** argv) {
     }
     runtime.captures.clear();
     runtime.captured_keys.clear();
-    runtime.slices.clear();
+    runtime.masks.clear();
     runtime.placements.clear();
     runtime.drawn.clear();
     runtime.captured_vertices = 0;

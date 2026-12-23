@@ -3,12 +3,9 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Keep Buildings and Trees Out of View (R-2508), the add-on's half on the processor: twattila/rt_core.hpp's own Update,
-// KeptFramesForSlices and FreeKeptSlices over a known scene put into its runtime (no device, no helper: a trace is played by
-// the helper's own release rule, rt_d3d12.hpp "Meshes unseen for long"), and kept_casters.hpp alone.
+// Keep Buildings and Trees Out of View (R-2508), the add-on's half on the processor: twattila/rt_core.hpp's own Update
+// over a known scene put into its runtime (no device, no helper: a trace is played by the helper's own release rule, rt_d3d12.hpp "Meshes unseen for long"), and kept_casters.hpp alone.
 // Bars (written before any run) and, with each, the planted fault that must fail it:
-//   C5  six leaf masks unseen for 5,000 frames while 256 other textures ask for a slice: each kept leaf's slice still its own.
-//       Fault: the row off (today's 3600 frames).
 //   C6  3 M alpha-tested triangles placed one after the other: the corners held never pass the helper's STATIC_UVS, and the
 //       oldest go first. Fault: Warhammer III's two limits.
 //   C7  Warhammer III's four combinations of its two rows, 300 random scenes: the frames sent equal to the old code's (its
@@ -19,22 +16,17 @@
 //   C10 a load behind another window (2 s without the scene): 300 frames after the new scene starts nothing of the old one is
 //       known or held by the helper, and what the new one drew is. Fault: frames without SceneReturn.
 //   C10 also: a tree's facts of the old battle are gone at the report 3,601 frames into the new one.
-//   C12 all 256 slices taken, new leaves come into view: as many are free in the next frame, none of a mesh still held by the
-//       helper, none of a drawn one. Fault: only the walk every 64 frames.
 //   C16 a tree unseen for 5,000 frames, then seen: its facts, its cluster set and itself still known: the same key, nothing
 //       captured again. Fault: the row off.
-//   C18 a second battle after a loading screen: nothing known, no slice held, the helper told to drop all. Fault: the loading
+//   C18 a second battle after a loading screen: nothing known, the helper told to drop all. Fault: the loading
 //       screen's rule off.
-//   C19 a frame that drew the scene was not traced, then a leaf asks for a slice: 5,000 frames later no mesh is known here that the
-//       helper let go. Fault: the houses' frame as drawn.
-//   C20 the row turned off in mid-battle: no slice stays held. Fault: they stay.
-//   C21 houses unseen for 1,000 frames come into view in a frame that is not traced: none known here that the helper let go. Fault: they
-//       keep the last traced frame.
-//   C22 six standing trees drawn once, then only marked (MarkDrawn: R.U.S.E.'s replay) for 5,000 frames, while 256 other textures ask for a
-//       slice: each tree's slice still its own. Fault: the same trees not marked.
+//   C19 houses drawn up to a load behind another window and in the first frame after it, which is not traced: 1,000 frames later no mesh
+//       is known here that the helper let go. Fault: the houses' frame as drawn.
+//   C21 houses out of view for 100 frames before such a load come into view in the second frame after it, which is not traced: none known
+//       here that the helper let go. Fault: they keep the last traced frame.
 //   age every frame of every bar above: no mesh known past its time (the walk is left out while none can be). Fault: that
 //       frame found too late.
-//   wire Trace's and AtlasSlice's lines that this test copies stand in rt_core.hpp as copied.
+//   wire Trace's lines that this test copies stand in rt_core.hpp as copied.
 //   sky a wall 30 km off is no sky for the bounce's reuse, the sky mark is (rt_gi_bridge.hlsli's and rt_path.hlsli's own
 //       numbers). Fault: half the mark's distance.
 // tests.exe <repository>
@@ -43,7 +35,6 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
-#include <bitset>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -84,10 +75,6 @@ static std::map<uint64_t, uint64_t> helper;
 static Runtime& Fresh(bool scene_release, bool row) {
   Runtime& runtime = core::internal::runtime;
   core::internal::ForgetScene();
-  runtime.atlas_slices.clear();
-  runtime.free_slices.clear();
-  runtime.slice_used = {};
-  runtime.slices_wanted.clear();
   runtime.scene_return = {};
   runtime.scene_gone = false;
   runtime.kept_frames = 0;
@@ -108,15 +95,11 @@ static Runtime& Fresh(bool scene_release, bool row) {
   return runtime;
 }
 
-static void Draw(Runtime& runtime, uint64_t key, uint32_t triangles = 100, uint32_t slice = kept::NO_SLICE, bool grass = false) {
+static void Draw(Runtime& runtime, uint64_t key, uint32_t triangles = 100) {
   auto& seen = runtime.known[key];
   seen.Drawn(runtime.frame);
   seen.triangles = triangles;
   seen.placed_mesh = true;
-  seen.corners = (slice == kept::NO_SLICE ? 0u : triangles * 3);
-  seen.slice = slice;
-  seen.grass = grass;
-  if (slice != kept::NO_SLICE) runtime.slice_used[slice] = runtime.frame;
   helper[key] = runtime.frame;
 }
 
@@ -133,103 +116,18 @@ static size_t past_their_time = 0;
 // A frame with the scene: its trace, then its present. The number of frames the trace was sent.
 static uint32_t Frame(Runtime& runtime) {
   runtime.scene_frame = runtime.frame;
-  const uint32_t asked = core::internal::KeptFramesForSlices();
-  const uint32_t sent = (runtime.scene_gone ? 1u : asked);
+  const uint32_t sent = (runtime.scene_gone ? 1u : runtime.kept_frames);
   std::erase_if(helper, [&](const auto& entry) { return entry.second + (sent != 0 ? sent : core::internal::RELEASE_FRAMES) < runtime.frame; });
   runtime.scene_gone = false;
-  core::internal::FreeKeptSlices(asked);
   runtime.traced_frame = runtime.frame;
   core::Update(settings);
   past_their_time += PastTheirTime(runtime);
   return sent;
 }
 
-static uint64_t Texture(size_t number) { return core::internal::AtlasKey(reinterpret_cast<ID3D11Resource*>((number + 1) * 0x1000), 3); }
-
-// AtlasSlice's choice of a slice for `texture` without its copy (it needs the card): the same free list, the same reuse rule.
-static bool TakeSlice(Runtime& runtime, uint64_t texture, uint32_t* slice) {
-  if (runtime.free_slices.empty()) {
-    const auto last_used = [&](const auto& entry) {
-      return runtime.kept_slices.test(entry.second.second) ? runtime.frame : runtime.slice_used[entry.second.second];
-    };
-    const auto oldest = std::ranges::min_element(runtime.atlas_slices, {}, last_used);
-    if (oldest == runtime.atlas_slices.end() || last_used(*oldest) + core::internal::RELEASE_FRAMES >= runtime.frame) {
-      if (runtime.keep_seen) runtime.slices_wanted.insert(texture);
-      return false;
-    }
-    runtime.free_slices.push_back(oldest->second.second);
-    runtime.atlas_slices.erase(oldest);
-  }
-  *slice = runtime.free_slices.back();
-  runtime.free_slices.pop_back();
-  runtime.atlas_slices.emplace(texture, std::pair{Microsoft::WRL::ComPtr<ID3D11Resource>(), *slice});
-  runtime.slice_used[*slice] = runtime.frame;
-  return true;
-}
-
-static void FillAtlas(Runtime& runtime) {
-  for (uint32_t slice = bridge::RT_ATLAS_SLICES; slice > 0; --slice) runtime.free_slices.push_back(slice - 1);
-}
-
 int main(int argc, char** argv) {
   if (argc < 2) return 2;
   bridge::bridge.ray_tracing = true;
-
-  // C5.
-  const auto kept_slices_hold = [](bool row) {
-    Runtime& runtime = Fresh(true, row);
-    FillAtlas(runtime);
-    std::array<uint32_t, 6> slices = {};
-    for (size_t leaf = 0; leaf < slices.size(); ++leaf) {
-      TakeSlice(runtime, Texture(leaf), &slices[leaf]);
-      Draw(runtime, 1 + leaf, 100, slices[leaf]);
-    }
-    for (int frame = 0; frame < 5000; ++frame) {
-      if (frame % 1000 == 0) runtime.new_static_time = 0;  // the report's walks
-      Frame(runtime);
-    }
-    for (size_t other = 0; other < 256; ++other) {
-      uint32_t slice = 0;
-      TakeSlice(runtime, Texture(100 + other), &slice);
-    }
-    size_t held = 0;
-    for (size_t leaf = 0; leaf < slices.size(); ++leaf) {
-      const auto found = runtime.atlas_slices.find(Texture(leaf));
-      held += (found != runtime.atlas_slices.end() && found->second.second == slices[leaf] && runtime.known.contains(1 + leaf) && helper.contains(1 + leaf)) ? 1 : 0;
-    }
-    return held;
-  };
-  const size_t held = kept_slices_hold(true);
-  const size_t held_off = kept_slices_hold(false);
-  Bar("C5", held == 6, held_off != 6, std::format("{} of 6 slices their own, {} with the row off", held, held_off));
-
-  // C22.
-  const auto marked_slices_hold = [](bool mark) {
-    Runtime& runtime = Fresh(false, false);
-    FillAtlas(runtime);
-    std::array<uint32_t, 6> slices = {};
-    for (size_t tree = 0; tree < slices.size(); ++tree) {
-      TakeSlice(runtime, Texture(tree), &slices[tree]);
-      Draw(runtime, 1 + tree, 100, slices[tree]);
-      runtime.known[1 + tree].placed_mesh = false;
-    }
-    for (int frame = 0; frame < 5000; ++frame) {
-      if (frame % 1000 == 0) runtime.new_static_time = 0;  // the report's walks
-      Frame(runtime);
-      for (size_t tree = 0; mark && tree < slices.size(); ++tree) core::MarkDrawn(1 + tree);
-    }
-    for (size_t other = 0; other < 256; ++other) {
-      uint32_t slice = 0;
-      TakeSlice(runtime, Texture(100 + other), &slice);
-    }
-    return static_cast<size_t>(std::ranges::count_if(slices, [&](const uint32_t& slice) {
-      const auto found = runtime.atlas_slices.find(Texture(static_cast<size_t>(&slice - slices.data())));
-      return found != runtime.atlas_slices.end() && found->second.second == slice;
-    }));
-  };
-  const size_t marked = marked_slices_hold(true);
-  const size_t unmarked = marked_slices_hold(false);
-  Bar("C22", marked == 6, unmarked != 6, std::format("{} of 6 standing trees' slices their own, {} of those nobody marks", marked, unmarked));
 
   // C6: the walk's limits, 1500 meshes of 2000 triangles, one a frame.
   const auto most_corners = [](const kept::Limits& limits, bool* oldest_first) {
@@ -241,7 +139,7 @@ int main(int argc, char** argv) {
       placed[frame] = 6000;
       if (frame % 64 == 0) {
         std::vector<kept::Mesh> meshes;
-        for (const auto& [drawn, corners] : placed) meshes.push_back({.frame = drawn, .triangles = 2000, .corners = static_cast<uint32_t>(corners), .slice = static_cast<uint32_t>(drawn % 40)});
+        for (const auto& [drawn, corners] : placed) meshes.push_back({.frame = drawn, .triangles = 2000, .corners = static_cast<uint32_t>(corners)});
         frames = kept::Fit(&meshes, frame, limits).frames;
       }
       std::erase_if(placed, [&](const auto& entry) { return entry.first + frames < frame; });
@@ -294,20 +192,19 @@ int main(int argc, char** argv) {
         seen.frame = runtime.frame - std::uniform_int_distribution<uint32_t>(0, 9000)(random);
         seen.triangles = std::uniform_int_distribution<uint32_t>(1, most)(random);
         seen.placed_mesh = mesh % 7 != 0;
-        seen.slice = mesh % 256;
         seen.corners = seen.triangles * 3;
         seen.grass = mesh % 5 == 0;
       }
       std::vector<kept::Mesh> meshes;
       for (const auto& [key, seen] : runtime.known) {
-        if (seen.placed_mesh) meshes.push_back({.frame = seen.frame, .triangles = seen.triangles, .corners = seen.corners, .slice = seen.slice, .grass = seen.grass});
+        if (seen.placed_mesh) meshes.push_back({.frame = seen.frame, .triangles = seen.triangles, .corners = seen.corners, .grass = seen.grass});
       }
       ++runtime.frame;
       const uint32_t expected = (rows == 3 ? old_frames(runtime) : 0u);
       const uint32_t with_new_limits = (rows == 3 ? kept::Fit(&meshes, runtime.frame, kept::SEEN_LIMITS).frames : 0u);
       --runtime.frame;
       core::Update(settings);
-      unequal += (runtime.kept_frames != expected || runtime.keep_seen || runtime.kept_slices.any() || runtime.kept.unseen_slices != 0) ? 1 : 0;
+      unequal += (runtime.kept_frames != expected || runtime.keep_seen) ? 1 : 0;
       cut += (expected != 0 && expected != 0xFFFFFFu) ? 1 : 0;
       new_limits_unequal += (with_new_limits != expected) ? 1 : 0;
     }
@@ -397,69 +294,6 @@ int main(int argc, char** argv) {
   Bar("C10", left == 0 && fresh == 50 && facts_gone, left_fault != 0 && !facts_gone_fault,
       std::format("{} old left, {} of 50 new kept, the old tree's facts {}; {} old left with the fault", left, fresh, facts_gone ? "gone" : "LEFT", left_fault));
 
-  // C12: 256 leaves, one more of them out of view each frame until `unseen` are; two share the oldest one's mask. Past 64 unseen the
-  // limit has let the oldest go before the new ones come: their slices are free without a mesh more leaving.
-  {
-    const auto run = [](bool asked, size_t unseen, size_t wanted, std::string* note) {
-      Runtime& runtime = Fresh(true, true);
-      FillAtlas(runtime);
-      std::array<uint32_t, 256> slices = {};
-      for (size_t leaf = 0; leaf < 256; ++leaf) TakeSlice(runtime, Texture(leaf), &slices[leaf]);
-      for (size_t frame = 0; frame < unseen; ++frame) {
-        for (size_t leaf = frame; leaf < 256; ++leaf) Draw(runtime, leaf, 100, slices[leaf]);
-        if (frame < 60) Draw(runtime, 900, 100, slices[0]);  // the oldest slice's second mesh, seen longer
-        Frame(runtime);
-      }
-      const auto draw_all = [&] {
-        for (size_t leaf = unseen; leaf < 256; ++leaf) Draw(runtime, leaf, 100, slices[leaf]);
-      };
-      for (int frame = 0; frame < 20; ++frame) {
-        draw_all();
-        Frame(runtime);
-      }
-      while (runtime.frame % 64 != 5) {
-        draw_all();
-        Frame(runtime);
-      }
-      const size_t before = runtime.known.size();
-      std::bitset<bridge::RT_ATLAS_SLICES> held_slices;
-      for (const auto& [key, seen] : runtime.known) held_slices.set(seen.slice);
-      const size_t spare = bridge::RT_ATLAS_SLICES - held_slices.count();
-      const size_t needed = wanted - std::min(wanted, spare);
-      draw_all();
-      uint32_t slice = 0;
-      for (size_t leaf = 0; leaf < wanted; ++leaf) TakeSlice(runtime, Texture(1000 + leaf), &slice);
-      if (!asked) runtime.slices_wanted.clear();
-      const uint32_t sent = Frame(runtime);
-      draw_all();
-      size_t taken = 0;
-      bool clean = true;
-      for (size_t leaf = 0; leaf < wanted; ++leaf) {
-        if (!TakeSlice(runtime, Texture(1000 + leaf), &slice)) continue;
-        ++taken;
-        for (const auto& [key, drawn] : helper) {
-          clean = clean && slices[key == 900 ? 0 : key] != slice;
-        }
-      }
-      const size_t gone = before - runtime.known.size();
-      *note += std::format("{} unseen, {} held by none, {} wanted: {} taken, {} meshes gone, sent {}{}; ", unseen, spare, wanted, taken, gone, sent, clean ? "" : ", A HELD SLICE GIVEN");
-      bool same = runtime.known.size() == helper.size();
-      for (const auto& [key, seen] : runtime.known) same = same && helper.contains(key);
-      // The rest stays: the next frames send the whole time again.
-      const uint32_t after = Frame(runtime);
-      return taken == wanted && clean && same && gone >= needed && gone <= needed + (needed != 0 ? 1 : 0) && after == kept::KEPT_FOREVER;
-    };
-    std::string note;
-    const bool one = run(true, 56, 1, &note);
-    const bool five = run(true, 56, 5, &note);
-    const bool many = run(true, 56, 40, &note);
-    const bool spare = run(true, 156, 70, &note);
-    const bool past_spare = run(true, 156, 120, &note);
-    std::string fault_note;
-    const bool fault = !run(false, 56, 1, &fault_note);
-    Bar("C12", one && five && many && spare && past_spare, fault, note + "without the ask: " + fault_note);
-  }
-
   // C16.
   const auto tree_known = [](bool row) {
     Runtime& runtime = Fresh(true, row);
@@ -486,12 +320,7 @@ int main(int argc, char** argv) {
   const auto second_battle = [](bool scene_release) {
     Runtime& runtime = Fresh(scene_release, true);
     if (!scene_release) core::internal::host.moving_indexed = nullptr;
-    FillAtlas(runtime);
-    for (uint64_t key = 0; key < 50; ++key) {
-      uint32_t slice = 0;
-      TakeSlice(runtime, Texture(key), &slice);
-      Draw(runtime, key, 100, slice);
-    }
+    for (uint64_t key = 0; key < 50; ++key) Draw(runtime, key);
     for (int frame = 0; frame < 200; ++frame) Frame(runtime);
     runtime.plants[1] = {};
     if (!scene_release) in_front = false;  // the loading screen's rule cannot see it
@@ -500,117 +329,73 @@ int main(int argc, char** argv) {
     core::Update(settings);
     core::Update(settings);
     if (!scene_release) runtime.scene_gone = false;
-    const bool empty = runtime.known.empty() && runtime.atlas_slices.empty() && !runtime.kept_slices.any() && runtime.plants.empty() && runtime.kept.unseen == 0
-                       && runtime.free_slices.size() == bridge::RT_ATLAS_SLICES;
+    const bool empty = runtime.known.empty() && runtime.plants.empty() && runtime.kept.unseen == 0;
     in_front = true;
     const uint32_t sent = Frame(runtime);
     return empty && sent == 1 && helper.empty();
   };
   Bar("C18", second_battle(true), !second_battle(false), "a loading screen between two battles");
 
-  // C19: leaves 0 to 9 leave the view, then 20 solid houses, whose last frame is not traced; then a new leaf wants a slice.
-  const auto lost_here = [](bool fault) {
-    Runtime& runtime = Fresh(true, true);
-    FillAtlas(runtime);
-    std::array<uint32_t, 256> slices = {};
-    for (size_t leaf = 0; leaf < 256; ++leaf) TakeSlice(runtime, Texture(leaf), &slices[leaf]);
-    const auto draw_leaves = [&](size_t first) {
-      for (size_t leaf = first; leaf < 256; ++leaf) Draw(runtime, leaf, 100, slices[leaf]);
-    };
-    const auto draw_houses = [&] {
-      for (uint64_t house = 1000; house < 1020; ++house) Draw(runtime, house);
-    };
-    draw_leaves(0);
-    draw_houses();
-    Frame(runtime);
+  // C19, C21: ten trees always in view, 20 houses, a load behind another window (2 s without the scene).
+  const auto draw_all = [](Runtime& runtime, bool houses) {
+    for (uint64_t tree = 0; tree < 10; ++tree) Draw(runtime, tree);
+    for (uint64_t house = 1000; houses && house < 1020; ++house) Draw(runtime, house);
+  };
+  const auto frames = [&](Runtime& runtime, int count, bool houses) {
+    for (int frame = 0; frame < count; ++frame) {
+      draw_all(runtime, houses);
+      Frame(runtime);
+    }
+  };
+  const auto load = [](Runtime& runtime) {
+    in_front = false;
+    for (int present = 0; present < 40; ++present) core::Update(settings);
+    runtime.scene_tick -= 2000;
+    in_front = true;
+  };
+  // A frame with everything in view that the helper never hears of.
+  const auto untraced = [&](Runtime& runtime) {
     const std::map<uint64_t, uint64_t> told = helper;
-    draw_leaves(10);
-    draw_houses();
+    draw_all(runtime, true);
     helper = told;
     runtime.scene_frame = runtime.frame;
+    core::Update(settings);
+  };
+  const auto known_here_alone = [](const Runtime& runtime) {
+    return static_cast<size_t>(std::ranges::count_if(runtime.known, [](const auto& entry) { return !helper.contains(entry.first); }));
+  };
+  const auto lost_here = [&](bool fault) {
+    Runtime& runtime = Fresh(true, true);
+    frames(runtime, 100, true);
+    load(runtime);
     const uint64_t drawn = runtime.frame;
-    core::Update(settings);  // no trace
+    untraced(runtime);
     if (fault) {
       for (uint64_t house = 1000; house < 1020; ++house) runtime.known.at(house).frame = drawn;
     }
-    for (int frame = 0; frame < 30; ++frame) {
-      draw_leaves(10);
-      Frame(runtime);
-    }
-    draw_leaves(10);
-    uint32_t slice = 0;
-    TakeSlice(runtime, Texture(5000), &slice);
-    for (int frame = 0; frame < 5000; ++frame) {
-      if (frame != 0) draw_leaves(10);
-      Frame(runtime);
-    }
-    return static_cast<size_t>(std::ranges::count_if(runtime.known, [](const auto& entry) { return !helper.contains(entry.first); }));
+    frames(runtime, 1000, false);
+    return known_here_alone(runtime);
   };
   const size_t lost = lost_here(false);
   const size_t lost_fault = lost_here(true);
   Bar("C19", lost == 0, lost_fault != 0, std::format("{} known here alone, {} with the fault", lost, lost_fault));
 
-  // C21: 20 solid houses unseen for 1,000 frames come into view for one frame, which is not traced; leaves 0 to 9 are out of view since
-  // 100 frames. Then a new leaf wants a slice: what is unseen for longer than one of those leaves goes. Fault: the houses keep the last traced frame.
-  const auto seen_untraced = [](bool fault) {
+  const auto seen_untraced = [&](bool fault) {
     Runtime& runtime = Fresh(true, true);
-    FillAtlas(runtime);
-    std::array<uint32_t, 256> slices = {};
-    for (size_t leaf = 0; leaf < 256; ++leaf) TakeSlice(runtime, Texture(leaf), &slices[leaf]);
-    const auto draw_leaves = [&](size_t first) {
-      for (size_t leaf = first; leaf < 256; ++leaf) Draw(runtime, leaf, 100, slices[leaf]);
-    };
-    const auto draw_houses = [&] {
-      for (uint64_t house = 1000; house < 1020; ++house) Draw(runtime, house);
-    };
-    draw_houses();
-    for (int frame = 0; frame < 1000; ++frame) {
-      draw_leaves(frame < 900 ? 0 : 10);
-      Frame(runtime);
-    }
-    const std::map<uint64_t, uint64_t> told = helper;
-    draw_leaves(10);
-    draw_houses();
-    helper = told;
-    runtime.scene_frame = runtime.frame;
-    core::Update(settings);  // no trace
+    frames(runtime, 1, true);
+    frames(runtime, 100, false);
+    load(runtime);
+    frames(runtime, 1, false);
+    untraced(runtime);
     if (fault) {
       for (uint64_t house = 1000; house < 1020; ++house) runtime.known.at(house).frame = runtime.traced_frame;
     }
-    for (int frame = 0; frame < 30; ++frame) {
-      draw_leaves(10);
-      Frame(runtime);
-    }
-    draw_leaves(10);
-    uint32_t slice = 0;
-    TakeSlice(runtime, Texture(5000), &slice);
-    for (int frame = 0; frame < 5000; ++frame) {
-      if (frame != 0) draw_leaves(10);
-      Frame(runtime);
-    }
-    return static_cast<size_t>(std::ranges::count_if(runtime.known, [](const auto& entry) { return !helper.contains(entry.first); }));
+    frames(runtime, 1000, false);
+    return known_here_alone(runtime);
   };
   const size_t alone = seen_untraced(false);
   const size_t alone_fault = seen_untraced(true);
   Bar("C21", alone == 0, alone_fault != 0, std::format("{} known here alone, {} with the fault", alone, alone_fault));
-
-  // C20: the row turned off in mid-battle: no slice is held any more, and the next report's walk gives them back.
-  const auto turned_off = [](bool fault) {
-    Runtime& runtime = Fresh(true, true);
-    FillAtlas(runtime);
-    uint32_t slice = 0;
-    TakeSlice(runtime, Texture(1), &slice);
-    Draw(runtime, 1, 100, slice);
-    for (int frame = 0; frame < 4000; ++frame) Frame(runtime);
-    const auto held = runtime.kept_slices;
-    settings.keep_seen_casters = false;
-    Frame(runtime);
-    if (fault) runtime.kept_slices = held;
-    runtime.new_static_time = 0;
-    Frame(runtime);
-    return held.any() && !runtime.kept_slices.any() && runtime.atlas_slices.empty();
-  };
-  Bar("C20", turned_off(false), !turned_off(true), "the row off in mid-battle: its slices free");
 
   // age.
   {
@@ -624,16 +409,15 @@ int main(int argc, char** argv) {
     Bar("age", past == 0, past_their_time != past, std::format("{} meshes known past their time in all the frames above", past));
   }
 
-  // wire: the lines of Trace and AtlasSlice that this test copies (they need the card), by the source itself.
+  // wire: the lines of Trace that this test copies (they need the card), by the source itself.
   {
     std::ifstream stream(std::string(argv[1]) + "\\src\\games\\twattila\\rt_core.hpp");
     const std::string text((std::istreambuf_iterator<char>(stream)), {});
     const auto once = [&](const char* line) { return text.find(line) != std::string::npos && text.find(line) == text.rfind(line); };
     constexpr std::array WIRES = {
-        "const uint32_t kept_frames = KeptFramesForSlices();", ".kept_frames = (runtime.scene_gone ? 1u : kept_frames),", "    FreeKeptSlices(kept_frames);",
+        ".kept_frames = (runtime.scene_gone ? 1u : runtime.kept_frames),",
         "((runtime.keep_seen && (host.moving_indexed != nullptr || host.unreal != nullptr)) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)",
-        "seen.slice = (alpha_tested ? runtime.slices[index] : kept_casters::NO_SLICE);",
-        "return runtime.kept_slices.test(used_slice) ? runtime.frame : runtime.slice_used[used_slice];",
+        "seen.mask = (alpha_tested ? runtime.masks[index] : Mask{});",
         "        seen.set_key = set_key;", "seen.corners = (alpha_tested ? capture.vertex_count : 0u);", "seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;",
     };
     // And the helper's, which card.cpp plays: the table's bits 64 and 128, the row's bit, the boxes' slot.
@@ -650,8 +434,8 @@ int main(int argc, char** argv) {
         "SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, kept_boxes_->GetGPUVirtualAddress());",
     };
     Bar("wire", std::ranges::all_of(WIRES, once) && std::ranges::all_of(HELPER_WIRES, helper_once),
-        !once(".kept_frames = (runtime.scene_gone ? 1u : runtime.kept_frames),") && !helper_once("(mesh.rested_frame == scene_frame ? 0u : 128u)"),
-        "Trace's, Capture's, AtlasSlice's and the helper's own lines");
+        !once(".kept_frames = (runtime.scene_gone ? 1u : kept_frames),") && !helper_once("(mesh.rested_frame == scene_frame ? 0u : 128u)"),
+        "Trace's, Capture's and the helper's own lines");
   }
 
   // sky.
