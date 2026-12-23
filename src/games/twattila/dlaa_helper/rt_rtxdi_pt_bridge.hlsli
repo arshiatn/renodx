@@ -29,8 +29,6 @@
 //    are taken at every surface wherever the trace has their list, whatever Torch Light in Path-Traced GI says;
 //  - [OURS] 45 the primary has no face rule until step P-1 brings its F0 (RAB_GetGBufferSurface); then where F0 is not 0, by
 //    the plane through its neighbours' positions (PtFaceNormal), until R-2381's own normal from the G-buffer pass;
-//  - [OURS] 43 a local light's shadow ray ends LIGHT_CLEARANCE short of it (rt_lights.hlsli: the game's lamps stand inside
-//    their own meshes), until R-2379;
 //  - [OURS] 40 the sky's light is scaled at the surface its ray left (SkyCalibration), and a shift that moves that surface
 //    keeps the neighbour's scale: a small known bias, until R-2383's environment map.
 // Path length (the unit rule, [OURS] 25): RTXDI counts the primary surface as vertex 1, a path's surfaces from 2
@@ -239,7 +237,7 @@ float3 RAB_GetReflectedBsdfRadianceForSurface(float3 light_position, float3 ligh
 }
 
 // A light sample's shadow ray, UnseenLight's: the sun's (SunReaches: from the surface's front, or from behind it through
-// a leaf, cloth or sail), a point light's (LightReaches: from the front, stopping LIGHT_CLEARANCE short of its lamp).
+// a leaf, cloth or sail), a point light's (LightReaches: from the front).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility.
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
 #if defined(MUTANT_BRIDGE_VIS_1)
