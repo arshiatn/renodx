@@ -58,9 +58,19 @@ void ForgetEndedHelper() {
 }
 
 constexpr std::string_view RECONSTRUCTION_MADE = "ms, NVIDIA's runtime ";
-constexpr std::string_view RAYS_MADE = " ms on its own thread";
+// Ray tracing's programs: started and not waited for (the warm-ahead, a request past its 3 s), made since, or made inside a
+// request's wait.
+constexpr std::string_view RAYS_STARTED = "ray tracing still being made on its own thread";
+constexpr std::string_view RAYS_MADE = "Ray tracing's device and pipelines made on their own thread in ";
+constexpr std::string_view RAYS_MADE_WAITED = " ms on its own thread";
+constexpr std::string_view RAYS_OPENED = "Ray tracing opened in";
+constexpr std::string_view HISTORY_RESTARTED = "the upscaler's history starts again";
 constexpr std::string_view RAYS_RELEASED = "[TW ray tracing] Off for 10 s: its memory released";
 constexpr std::string_view RECONSTRUCTION_RELEASED = "NVIDIA's runtime shut down";
+
+unsigned RaysMade() {
+  return Lines(RAYS_MADE) + Lines(RAYS_MADE_WAITED);
+}
 
 // A game of 1920 x 1080: its menus' presents (WarmAhead each) and its frames.
 struct Menus {
@@ -100,7 +110,7 @@ struct Menus {
     const auto started = Clock::now();
     Check(PresentUntil([&] {
             return bridge_api::bridge.shared != nullptr && bridge_api::bridge.shared->ready == bridge_api::READY_WARMED
-                   && Lines("Warmed ahead (the settings)") > before;
+                   && Lines("Warmed ahead (the settings)") > before && Lines(RAYS_MADE) >= Lines(RAYS_STARTED);
           }),
           what);
     std::printf("  %s: %.0f ms after it was told\n", what, MsSince(started));
@@ -174,7 +184,7 @@ int RunCase(std::string_view name) {
     menus.EvaluateSoon(true, "the battle's first picture");
     for (unsigned frame = 0; frame < 60; ++frame) menus.Evaluate(true);
     menus.Trace();
-    Check(Lines(RECONSTRUCTION_MADE) == 1 && Lines(RAYS_MADE) == 1 && Lines("Opened side by side") == 0, "nothing made twice");
+    Check(Lines(RECONSTRUCTION_MADE) == 1 && RaysMade() == 1 && Lines("Opened side by side") == 0, "nothing made twice");
     Check(Lines(RAYS_RELEASED) == 0, "nothing let go at the first request");
     return end();
   }
@@ -248,7 +258,7 @@ int RunCase(std::string_view name) {
     menus.Trace();
     Check(menus.PresentUntil([] { return Lines(RAYS_RELEASED) == 1; }, 20000), "the first battle's scene let go");
     menus.Tell(WARM_RECONSTRUCTION | WARM_RAY_TRACING, "a changed setting: made again at an idle wake");
-    const unsigned made = Lines(RAYS_MADE);
+    const unsigned made = RaysMade();
     menus.PresentFor(12000);
     menus.width = 1600;
     menus.height = 900;
@@ -258,7 +268,7 @@ int RunCase(std::string_view name) {
       menus.Evaluate(true);
       menus.Trace();
     }
-    Check(Lines(RAYS_RELEASED) == 1 && Lines(RAYS_MADE) == made, "the scene made ahead serves the second battle");
+    Check(Lines(RAYS_RELEASED) == 1 && RaysMade() == made, "the scene made ahead serves the second battle");
     return end();
   }
   if (name == "change_and_back") {
@@ -363,7 +373,7 @@ int RunCase(std::string_view name) {
     // RENODX_TW_TEST_FREE_COMMIT_GB=3: DLSS made ahead, ray tracing not (said once), a trace makes it.
     menus.Tell(WARM_DLSS | WARM_RAY_TRACING, "DLSS's runtime made in the menus");
     menus.PresentFor(4000);
-    Check(Lines("ray tracing not made ahead (tried again)") == 1 && Lines(RAYS_MADE) == 0 && Lines("DLSS's runtime in") == 1,
+    Check(Lines("ray tracing not made ahead (tried again)") == 1 && RaysMade() == 0 && Lines("DLSS's runtime in") == 1,
           "no ray tracing ahead on low memory, said once, DLSS's runtime made once");
     menus.rays = true;
     menus.EvaluateSoon(false, "the battle");
@@ -422,6 +432,74 @@ int RunCase(std::string_view name) {
     Check(Lines("Ray tracing opened in") == 1, "ray tracing's set opened once it was made");
     return end();
   }
+  if (name == "rays_late") {
+    // The battle starts while ray tracing's programs are still made (RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000): DLSS from the
+    // first request on, none of them held up, the rays from the moment they are made, the upscaler's history started again
+    // once with them.
+    menus.features = WARM_DLSS | WARM_RAY_TRACING;
+    menus.rays = true;
+    const auto started = Clock::now();
+    Check(menus.PresentUntil([&] { return bridge.shared != nullptr && bridge.shared->ready == READY_WARMED; }), "warmed ahead");
+    std::printf("RESULT rays_late: ready for requests after %.0f ms\n", MsSince(started));
+    Check(RaysMade() == 0, "ready before the rays' programs are made");
+    unsigned skipped = 0;
+    unsigned frames_before = 0;
+    unsigned frames_with = 0;
+    unsigned not_traced = 0;
+    double longest_before = 0.0;
+    double opening_frame = 0.0;
+    std::string progress;
+    constexpr unsigned FRAMES_WITH_RAYS = 120;
+    constexpr unsigned SKIPPED_TRACE = 60;  // one frame without its trace: no second reset
+    while (frames_with < FRAMES_WITH_RAYS && MsSince(started) < END_LIMIT) {
+      bool traced = false;
+      double longest_request = 0.0;
+      const auto timed = [&](const auto& request) {
+        const auto asked = Clock::now();
+        const bool ran = request();
+        longest_request = std::max(longest_request, MsSince(asked));
+        return ran;
+      };
+      const unsigned frame = frames_before + frames_with;
+      const bool evaluated = menus.Frame([&] {
+        if (frames_with != SKIPPED_TRACE) {
+          traced = timed([&] {
+            return TraceScene(menus.game.context.Get(), {.flags = RT_SUN_SHADOWS, .frame = frame, .width = menus.width / 2, .height = menus.height / 2});
+          });
+        }
+        return timed([&] { return Evaluate(menus.game.context.Get(), menus.width / 2, menus.height / 2, 0.f, 0.f, frame == 0, 12, nullptr); });
+      });
+      skipped += (evaluated ? 0 : 1);
+      if (Lines(RAYS_OPENED) == 0) {
+        ++frames_before;
+        longest_before = std::max(longest_before, longest_request);
+        progress = TraceStatus();
+        Check(progress.starts_with("Ray tracing starts: "), "the row says that the rays start");
+      } else {
+        if (frames_with == 0) opening_frame = longest_request;
+        if (!traced && frames_with != SKIPPED_TRACE) ++not_traced;
+        ++frames_with;
+      }
+    }
+    std::printf("RESULT rays_late: %u frames before the rays (the longest request %.1f ms, the last status '%s'), %u with them (the opening one %.1f ms), "
+                "%u without DLSS, %u without their trace; history restarts %u\n",
+                frames_before, longest_before, progress.c_str(), frames_with, opening_frame, skipped, not_traced, Lines(HISTORY_RESTARTED));
+    Check(frames_before > 100 && skipped == 0, "DLSS answers from the first request on");
+    Check(longest_before <= 500.0, "no request before the rays held up");
+    Check(frames_with == FRAMES_WITH_RAYS && Lines(RAYS_OPENED) == 1 && not_traced == 0, "ray tracing opened once, every trace since answered");
+    Check(Lines(HISTORY_RESTARTED) == 1, "the upscaler's history started again once");
+    for (const std::string_view word : {"failed", "refused", "lost"}) Check(Lines(word) == 0, "nothing failed");
+    return end();
+  }
+  if (name == "generation_beside_rays") {
+    // Frame generation chosen while the rays' programs are made (RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000): made at once.
+    menus.features = WARM_DLSS | WARM_RAY_TRACING;
+    Check(menus.PresentUntil([&] { return Lines(RAYS_STARTED) == 1 && bridge.shared->ready == READY_WARMED; }), "the rays started");
+    menus.features |= WARM_FRAME_GENERATION;
+    Check(menus.PresentUntil([] { return Lines("frame generation's Streamline in") == 1; }) && RaysMade() == 0, "Streamline up before the rays");
+    Check(menus.PresentUntil([] { return RaysMade() == 1; }), "the rays made beside it");
+    return end();
+  }
   if (name == "untold") {
     // An add-on that tells nothing (every other game; WarmAhead with nothing to make writes nothing): Ray Reconstruction ran,
     // then DLSS goes off without a new set (Ryse, Tales, Expeditions, Shogun 2): its runtime goes after 10 s, as before v41.
@@ -451,12 +529,12 @@ int RunCase(std::string_view name) {
   if (name == "low_memory_ends") {
     // RENODX_TW_TEST_FREE_COMMIT_GB="3 15": low memory for the first 15 s, then enough: ray tracing made at a later idle wake.
     menus.Tell(WARM_DLSS | WARM_RAY_TRACING, "DLSS's runtime made in the menus");
-    Check(Lines("ray tracing not made ahead (tried again)") == 1 && Lines(RAYS_MADE) == 0, "no ray tracing ahead on low memory");
-    Check(menus.PresentUntil([] { return Lines(RAYS_MADE) == 1; }, 60000), "ray tracing made once there is memory");
+    Check(Lines("ray tracing not made ahead (tried again)") == 1 && RaysMade() == 0, "no ray tracing ahead on low memory");
+    Check(menus.PresentUntil([] { return RaysMade() == 1; }, 60000), "ray tracing made once there is memory");
     return end();
   }
   if (name == "cold_start" || name == "cold_start_4") {
-    // The first start after a new driver, its driver left alone: the driver keeps a shader cache for each program's name, so a
+    // The first start after a new driver, its driver left alone (report only: when requests are answered, when the rays are made): the driver keeps a shader cache for each program's name, so a
     // copy with a new name starts with none. Everything the menus make, then the same copy again, its shaders known. `_4`: on
     // four of the PC's threads, two cores where a core has two (the helper inherits them).
     if (name == "cold_start_4") Check(SetProcessAffinityMask(GetCurrentProcess(), 0xF) != FALSE, "four threads");
@@ -468,10 +546,14 @@ int RunCase(std::string_view name) {
     for (const char* start : {"the first start", "the second start"}) {
       menus.features = WARM_DLSS | WARM_RECONSTRUCTION | WARM_RAY_TRACING;
       const auto started = Clock::now();
+      double ready_ms = 0.0;
       Check(menus.PresentUntil([&] {
-              return bridge.failed || (bridge.shared != nullptr && bridge.shared->ready == READY_WARMED && Lines(RAYS_MADE) == 1);
+              const bool ready = bridge.shared != nullptr && bridge.shared->ready == READY_WARMED;
+              if (ready && ready_ms == 0.0) ready_ms = MsSince(started);
+              return bridge.failed || (ready && RaysMade() == 1);
             }, 1000000.0) && !bridge.failed, start);
-      std::printf("RESULT %.*s: %s: all made after %.1f s\n", static_cast<int>(name.size()), name.data(), start, MsSince(started) / 1000.0);
+      std::printf("RESULT %.*s: %s: requests answered after %.1f s, all made after %.1f s\n", static_cast<int>(name.size()), name.data(), start,
+                  ready_ms / 1000.0, MsSince(started) / 1000.0);
       Shutdown();
       CheckClosed();
     }

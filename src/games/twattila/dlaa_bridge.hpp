@@ -677,8 +677,9 @@ inline bool Start(ID3D11Device* device) {
 
   const std::wstring path = internal::HelperPath();
   // "restarts <n>": the fresh helpers so far, which decide whether this one ends for another after a GPU reset.
+  // "warm_whole": a harness's (first_answer_ms) also waits for ray tracing's programs before its first answer.
   std::wstring command = L"\"" + path + L"\" " + std::to_wstring(GetCurrentProcessId()) + L" restarts "
-                        + std::to_wstring(bridge.restarts);
+                        + std::to_wstring(bridge.restarts) + (first_answer_ms != 0 ? L" warm_whole" : L"");
   STARTUPINFOW startup = {.cb = sizeof(STARTUPINFOW)};
   if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
                       nullptr, &startup, &information)) {

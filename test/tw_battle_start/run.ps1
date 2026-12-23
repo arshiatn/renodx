@@ -35,6 +35,7 @@ if ($Rows.Count -eq 0) {
     'case=rays_turned_off|RENODX_TW_TEST_WARM_DELAY_MS=8000', 'case=never_ends_off|RENODX_TW_TEST_WARM_DELAY_MS=30000',
     'case=unload', 'case=low_memory|RENODX_TW_TEST_FREE_COMMIT_GB=3', 'case=low_memory_ends|RENODX_TW_TEST_FREE_COMMIT_GB=3 15', 'case=untold',
     'case=changed_while_warming|RENODX_TW_TEST_WARM_DELAY_MS=3000', 'case=making_taken|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=6000',
+    'case=rays_late|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000', 'case=generation_beside_rays|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000',
     'case=generation', 'case=generation_loss|RENODX_TW_TEST_DEVICE_REMOVAL=20')
 }
 $folder = (Resolve-Path -LiteralPath $RealHelper).Path

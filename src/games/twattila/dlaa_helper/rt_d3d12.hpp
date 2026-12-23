@@ -1760,11 +1760,13 @@ class RtScene12 {
         add_ahead(RT_OMM_UVS);
       }
 #endif
+      programs_.fetch_add(uint64_t{made_ahead_.size()} << 32);
       OnCompilerThreads(made_ahead_.size(), [&](size_t index) {
         MadeAhead& ahead = made_ahead_[index];
         const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(),
                                                         .CS = {.pShaderBytecode = ahead.code.data(), .BytecodeLength = ahead.code.size()}};
         device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(ahead.state.GetAddressOf()));
+        programs_.fetch_add(1);
       });
     };
     make_ahead();
@@ -2817,6 +2819,13 @@ class RtScene12 {
         used(free_templates_, clusters_ ? TEMPLATE_POOL_BYTES / template_bytes_ : 0), placed_written_,
         100.0 * static_cast<double>(placed_written_) / static_cast<double>(std::max(placed_limit_, 1u)), placed_limit_, placed_capacity_,
         video.CurrentUsage >> 20, video.Budget >> 20);
+  }
+
+  // How many of Initialize's programs the compiler threads have finished, and of how many asked so far, read while another
+  // thread runs it [NV: RTX Remix a437ee8 rtx_options.h:395 enableAsyncCompilationUI, the progress shown].
+  [[nodiscard]] std::pair<uint32_t, uint32_t> ProgramsReady() const {
+    const uint64_t programs = programs_.load();
+    return {static_cast<uint32_t>(programs), static_cast<uint32_t>(programs >> 32)};
   }
 
   [[nodiscard]] std::string Status() const {
@@ -19402,6 +19411,7 @@ class RtScene12 {
       paths->table.Reset();
       return;
     }
+    programs_.fetch_add(uint64_t{states.size()} << 32);
     // As Initialize's pipelines (each thread writes only its own state and record).
     OnCompilerThreads(states.size(), [&](size_t index) {
       const D3D12_DXIL_LIBRARY_DESC library = {.DXILLibrary = {.pShaderBytecode = codes[index].data(), .BytecodeLength = codes[index].size()},
@@ -19423,6 +19433,7 @@ class RtScene12 {
       } else {
         states[index]->Reset();
       }
+      programs_.fetch_add(1);
     });
     paths->table->Unmap(0, nullptr);
     if (!paths->general) *paths = {};
@@ -21791,6 +21802,7 @@ class RtScene12 {
     ComPtr<ID3D12PipelineState> state;
   };
   std::vector<MadeAhead> made_ahead_;
+  std::atomic<uint64_t> programs_ = 0;  // ProgramsReady: asked << 32 | finished
   ComPtr<ID3D12PipelineState> trace_pipeline_;
   ComPtr<ID3D12PipelineState> trace_ao_hit_pipeline_;  // NRD Hit Distance AO's (rt_trace_ao_hit)
 #if defined(RENODX_RRG)
