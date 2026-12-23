@@ -271,6 +271,7 @@ struct World {
     std::ranges::copy(written.defines, input.defines.begin());
     std::ranges::copy(written.runs, input.runs.begin());
     std::ranges::copy(written.releases, input.releases.begin());
+    input.value = serial;
     sent = std::exchange(written, {});
   }
 
@@ -452,7 +453,7 @@ struct World {
     std::vector<bool> loaded;
     for (const auto& texture : manager->textures_) loaded.push_back(texture.load.resource != nullptr);
     card.views.clear();
-    manager->Record(list.Get(), value, card.completed);
+    manager->Record(list.Get(), value, card.completed, block->to_helper.value);
     const bool took = manager->taken_ != taken;
     if ((reset || manager->session_ != session_before) && !manager->rows_reset_) {
       rows.clear();

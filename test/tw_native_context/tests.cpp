@@ -754,7 +754,7 @@ int main() {
     };
     // v166's: the shader, the arguments (a placed draw's instances 0), VS b1-b4 and their first constants, VS t0-t3, the
     // identity's vertex buffers with their strides and offsets (a placed draw's slot 0 alone), the index buffer, the mask's view,
-    // and what its micromaps are made of: its texture, channel and cut-off (none of its own here).
+    // and what its micromaps are made of: its texture, channel, cut-off (none of its own here) and address modes.
     const auto full_key = [&](uint32_t hash, ID3D11Buffer* first, bool placed, ID3D11ShaderResourceView* mask = nullptr) {
       std::vector<uint64_t> values = {hash, arguments.index_count, placed ? 0u : arguments.instance_count, arguments.first_index,
                                       static_cast<uint32_t>(arguments.vertex_offset), placed ? 0u : arguments.first_instance};
@@ -771,7 +771,9 @@ int main() {
       if (mask != nullptr) {
         ComPtr<ID3D11Resource> texture;
         mask->GetResource(texture.GetAddressOf());
-        values.push_back(core::internal::MaskKey(texture.Get(), core::SceneShader{}.mask_channel, nullptr, 0));
+        // No sampler bound: D3D clamps.
+        constexpr uint32_t CLAMPED = twattila::rt_material::MaterialAddress(0) * 5u;
+        values.push_back(core::internal::MaskKey(texture.Get(), core::SceneShader{}.mask_channel, nullptr, CLAMPED));
       }
       uint64_t key = 14695981039346656037ull;
       for (const uint64_t value : values) key = (key ^ value) * 1099511628211ull;
