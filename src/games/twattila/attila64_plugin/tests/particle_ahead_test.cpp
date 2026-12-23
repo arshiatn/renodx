@@ -250,6 +250,10 @@ void TestRandom(uint64_t rounds, uint32_t load) {
   uint64_t jobs_not_done = 0;
   uint64_t answered = 0;
   const uint64_t game_total_before = particle_sum.misses;
+  const uint64_t waits = wait_count::particle_fence.waits.load();
+  const uint64_t past = wait_count::particle_fence.past_pauses.load();
+  const int64_t past_ticks = wait_count::particle_fence.past_ticks.load();
+  wait_count::particle_fence.past_longest.store(0);
   while (asked < rounds) {
     if (particle_sum.frames % 64 == 0) {
       // Another battle: other nodes at other places.
@@ -304,6 +308,17 @@ void TestRandom(uint64_t rounds, uint32_t load) {
   Expect(wrong == 0 && jobs_not_done == 0 && !particle_sum.ended && particle_sum.mismatches == 0,
          "random effects: every answer is the game's own sum");
   Expect(answered * 2 > asked, "random effects: most first questions are answered ahead");
+  if constexpr (wait_count::ON) {
+    const wait_count::Totals& fence = wait_count::particle_fence;
+    const auto milliseconds = [&](int64_t counted) {
+      return static_cast<double>(counted) * 1000.0 / static_cast<double>(frequency.QuadPart);
+    };
+    std::printf("  wait count, %u busy threads: %llu fences, past the pauses %llu (%.3f ms, longest %.4f ms)\n", load,
+                fence.waits.load() - waits, fence.past_pauses.load() - past,
+                milliseconds(fence.past_ticks.load() - past_ticks), milliseconds(fence.past_longest.load()));
+    Expect(fence.waits.load() - waits == particle_ahead::state.fence_waits.load(),
+           "wait count: as many fences as the row's own count");
+  }
 }
 
 // Tables at and over the slot limit.
@@ -544,6 +559,10 @@ void TestFence() {
       WaitForSingleObject(go_on, INFINITE);
     }
   };
+  const uint64_t waits = wait_count::particle_fence.waits.load();
+  const uint64_t past = wait_count::particle_fence.past_pauses.load();
+  const uint64_t waits_elsewhere = wait_count::particle_fence_elsewhere.waits.load();
+  const uint64_t past_elsewhere = wait_count::particle_fence_elsewhere.past_pauses.load();
   // The way out: 0 the pass's end, 1 a node update inside the pass, 2 an effect walk inside it, 3 an update on another
   // thread. In every second set of four nobody asks first, so the way out finds the job running and not told to stop.
   for (uint32_t round = 0; round < 40; ++round) {
@@ -594,6 +613,16 @@ void TestFence() {
            "fence: it ends only when the thread has gone on");
     Expect(visits.load() == hold_at.load() + 1 && particle_ahead::state.job.load() == particle_ahead::IDLE,
            "fence: a stopped job counts no further type and is not a finished one");
+  }
+  // The lab build's count: each of the 40 held fences is past the pauses, a quarter of them on another thread.
+  if constexpr (wait_count::ON) {
+    LARGE_INTEGER frequency = {};
+    QueryPerformanceFrequency(&frequency);
+    Expect(wait_count::particle_fence.waits.load() == waits + 30 && wait_count::particle_fence.past_pauses.load() == past + 30
+               && wait_count::particle_fence_elsewhere.waits.load() == waits_elsewhere + 10
+               && wait_count::particle_fence_elsewhere.past_pauses.load() == past_elsewhere + 10
+               && wait_count::particle_fence.past_longest.load() > frequency.QuadPart / 100,
+           "wait count: 30 fences on the main thread and 10 on others, all past the pauses, the longest over 10 ms");
   }
   emitter_hook = [] {};
 }
