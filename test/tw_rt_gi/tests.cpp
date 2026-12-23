@@ -1785,7 +1785,7 @@ int main(int argc, char** argv) {
       {"2b the motion's y turned round", "rt_gi_bridge.hlsli", "return float3(moved / (float)bounce_scale,", "return float3(moved * float2(1.f, -1.f) / (float)bounce_scale,", 3},
       {"2b the motion in render pixels", "rt_gi_bridge.hlsli", "return float3(moved / (float)bounce_scale,", "return float3(moved,", 3},
       {"2b the depth's change turned round", "rt_gi_bridge.hlsli", "depth_before - surface.depth);", "surface.depth - depth_before);", 3},
-      {"2b the objects' motion left out", "rt_gi_bridge.hlsli", "((gi_roles & GI_OBJECT_MOTION) != 0u)", "false", 3},
+      {"2b the objects' motion left out", "rt_gi_bridge.hlsli", "const float2 moved = ((gi_roles & GI_OBJECT_MOTION) != 0u)", "const float2 moved = false", 3},
       {"2b last frame's surfaces read as this one's", "rt_gi_bridge.hlsli", "previous ? 1u - REUSE_SET : REUSE_SET;", "REUSE_SET;", 11},
       {"2b the age never varies", "rt_gi_temporal.hlsl", "parameters.maxReservoirAge *= (0.5f + RTXDI_GetNextRandom(rng) * 0.5f);", "", 13},
       {"2b an age limit five times as long", "rt_gi_temporal.hlsl", "parameters.maxReservoirAge *= (0.5f + RTXDI_GetNextRandom(rng) * 0.5f);",
