@@ -1748,6 +1748,7 @@
 - [x] 12-23 12:2x: R-2849: GPU errors of 10:32 explained: test mix of two trees, cured in the test; K2's own kernels: 0 addresses outside; GPU-based validation run due before the merge Owner: coord.
 - [x] 12-23 12:3x: R-2873: read: YES, no MUST; merges with M17f; open: naval take with a moving camera, The Dawnless Days' two sea shaders run in no test Owner: coord.
 - [x] 12-23 12:3x: R-2815: read: YES, no MUST; two small patches, then the merge Owner: coord.
+- [x] 12-23 12:3x: R-1636: unified_row_1223b dedc22e5c: experimental row works, off; two readers (which of hybrid / unified is right in brightness), then the merge Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
