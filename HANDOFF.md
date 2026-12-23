@@ -1850,6 +1850,7 @@
 - [x] 12-23 17:4x: R-2745: the place branches of Ryse and Rome are done, tests pass; merge together with Warhammer III's Owner: coord.
 - [x] 12-23 17:5x: R-2812: built (15e268f06): works with the game's MSAA, only the light spots the river bed reads are drawn (7 to 24 %), same picture; one test bar is red and goes to the reader; speed not measured Owner: coord.
 - [x] 12-23 18:0x: R-2522: step 0 built (965ff05b1): torch light on smoke at RTX Remix's strength as an experimental row, off; ATN judges it once a night recording with smoke beside torches exists; steps 1 to 3 next; R-2408: the store and the smoke's torch light moved to R-2522; left: march, light cells, sun and fog on the puff Owner: coord.
+- [x] 12-23 18:0x: R-2652: fix round done, all tests pass; one reader, then it lands after the ride; needs one replay with Proximity Fading on and one off Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
