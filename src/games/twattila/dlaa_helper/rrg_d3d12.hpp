@@ -294,10 +294,11 @@ class RrgLibrary {
   }
 
   // Ray tracing's scene was lost (`how`: the card removed, a request not recorded, a stall) with a dispatch of AMD's in the
-  // work that failed or never ended: NRD for this session, and for good where RrgMarker::Lost says so.
-  void SceneLost(ID3D12Device* device, const std::string& how, bool first_frames, uint32_t code) {
+  // work that failed or never ended: NRD for this session, and for good where RrgMarker::Lost says so (`counts`: not a stall on
+  // a live device, whose queue waits for the game's own fence before AMD's work even starts).
+  void SceneLost(ID3D12Device* device, const std::string& how, bool first_frames, uint32_t code, bool counts) {
     session_off_ = true;
-    {
+    if (counts) {
       const std::scoped_lock lock(mark_mutex_);
       if (marker_.Lost(first_frames, code)) {
         stopped_ = true;

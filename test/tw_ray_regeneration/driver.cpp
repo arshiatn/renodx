@@ -1530,7 +1530,7 @@ void ErrorCells(Card* card) {
     card->Wait(card->value);
     const bool in_it = helper->context->LastDispatch() > card->fence->GetCompletedValue();
     const bool early = helper->context->LastFirstFrame() > card->fence->GetCompletedValue();
-    library->SceneLost(card->device.Get(), "a request was not recorded", early, 0x80004005);
+    library->SceneLost(card->device.Get(), "a request was not recorded", early, 0x80004005, true);
     if (card->told) card->told->ClearStoredMessages();
     const uint32_t bits = library->Bits();
     helper->Close();

@@ -2740,7 +2740,7 @@ class RtScene12 {
       const HRESULT reason = RemovedReason();
       rrg_library_->SceneLost(device_.Get(),
                               (FAILED(reason) ? "the graphics card was reset" : (timed_out_ ? "the graphics card stood still" : "a request could not be recorded")),
-                              first_frame_lost, static_cast<uint32_t>(reason));
+                              first_frame_lost, static_cast<uint32_t>(reason), FAILED(reason) || !timed_out_);
     }
     return device_.Get();
   }
