@@ -1469,7 +1469,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       }
       all.insert(all.end(), field.mesh.indices.begin(), field.mesh.indices.end());
       field.mesh.buffer = buffer(all.data(), all.size() * 4, D3D11_BIND_INDEX_BUFFER, D3D11_USAGE_DEFAULT);
-      // The bytes: -0 for every second vertex's 0.
+      // The bytes: -0 for every second vertex's x of 0 (the capture above adds to x alone, so it comes out as 0).
       std::vector<uint8_t> bytes(BUFFER_OFFSET + ((BASE_VERTEX + field.content.size() + 1) * VERTEX_BYTES), 0xA5);
       const auto half = [](float value) {
         const auto bits = std::bit_cast<uint32_t>(value);
@@ -1484,7 +1484,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         };
         for (size_t axis = 0; axis < (half_place ? 4u : 3u); ++axis) {
           float value = (axis == 3 ? 1.f : std::bit_cast<float>(content[axis]));
-          if (value == 0.f && vertex % 2 != 0) value = -0.f;
+          if (value == 0.f && axis == 0 && vertex % 2 != 0) value = -0.f;
           if (half_place) {
             put(half(value));
           } else {
