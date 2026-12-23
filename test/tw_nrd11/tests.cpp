@@ -548,16 +548,16 @@ struct Refusing {
     textures_left = -1;
     shaders_left = -1;
     typed_shaders = 0;
-    table[CREATE_TEXTURE] = reinterpret_cast<void*>(static_cast<CreateTexture>([](ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** made) STDMETHODCALLTYPE -> HRESULT {
+    table[CREATE_TEXTURE] = reinterpret_cast<void*>(static_cast<CreateTexture>([](ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** made) -> HRESULT {
       if (textures_left >= 0 && textures_left-- == 0) return E_OUTOFMEMORY;
       return reinterpret_cast<CreateTexture>(original[CREATE_TEXTURE])(self, desc, data, made);
     }));
-    table[CREATE_COMPUTE_SHADER] = reinterpret_cast<void*>(static_cast<CreateShader>([](ID3D11Device* self, const void* code, SIZE_T bytes, ID3D11ClassLinkage* linkage, ID3D11ComputeShader** made) STDMETHODCALLTYPE -> HRESULT {
+    table[CREATE_COMPUTE_SHADER] = reinterpret_cast<void*>(static_cast<CreateShader>([](ID3D11Device* self, const void* code, SIZE_T bytes, ID3D11ClassLinkage* linkage, ID3D11ComputeShader** made) -> HRESULT {
       if (shaders_left >= 0 && shaders_left-- == 0) return E_OUTOFMEMORY;
       typed_shaders += NeedsTypedReads(code) ? 1 : 0;
       return reinterpret_cast<CreateShader>(original[CREATE_COMPUTE_SHADER])(self, code, bytes, linkage, made);
     }));
-    table[CHECK_FEATURE] = reinterpret_cast<void*>(static_cast<CheckFeature>([](ID3D11Device* self, D3D11_FEATURE feature, void* data, UINT bytes) STDMETHODCALLTYPE -> HRESULT {
+    table[CHECK_FEATURE] = reinterpret_cast<void*>(static_cast<CheckFeature>([](ID3D11Device* self, D3D11_FEATURE feature, void* data, UINT bytes) -> HRESULT {
       const HRESULT result = reinterpret_cast<CheckFeature>(original[CHECK_FEATURE])(self, feature, data, bytes);
       if (!typed_reads && feature == D3D11_FEATURE_D3D11_OPTIONS2) static_cast<D3D11_FEATURE_DATA_D3D11_OPTIONS2*>(data)->TypedUAVLoadAdditionalFormats = FALSE;
       return result;
@@ -771,7 +771,7 @@ int main(int argc, char** argv) {
   if (argc < 3) return 2;
   folder = argv[1];
   const std::string parts = argv[2];
-  const bool small = argc > 3 && std::string(argv[3]) == "small";
+  const bool small_alone = argc > 3 && std::string(argv[3]) == "small";
   const HMODULE dll = LoadLibraryA((folder + "\\helper.dll").c_str());
   auto* const helper = (dll != nullptr) ? reinterpret_cast<scene::HelperPlay*>(GetProcAddress(dll, "HelperPlay")) : nullptr;
   if (helper == nullptr) return 2;
@@ -779,7 +779,7 @@ int main(int argc, char** argv) {
   if (has('1')) D1();
   if (has('2')) {
     D2(helper, SMALL);
-    if (!small) D2(helper, LARGE);
+    if (!small_alone) D2(helper, LARGE);
   }
   if (has('3')) D3();
   if (has('6')) D6();
