@@ -3797,15 +3797,19 @@ class RtScene12 {
       recorded_nrd_[signal].reset();
       const auto found = fields.find(std::format("nrd{}", signal));
       if (found == fields.end()) continue;
-      // (A recording before the eye ends before Kept's last member.)
-      constexpr size_t OLDER_BYTES = sizeof(RecordedNrd::size) + offsetof(Nrd12::Kept, last_eye);
-      if (constexpr size_t NRD_BYTES = sizeof(RecordedNrd::size) + sizeof(Nrd12::Kept); found->second.size() != NRD_BYTES && found->second.size() != OLDER_BYTES) {
+      if (constexpr size_t NRD_BYTES = sizeof(RecordedNrd::size) + sizeof(Nrd12::Kept); found->second.size() != NRD_BYTES) {
         layout_report += std::format("; nrd{} has {} bytes recorded, {} here: that denoiser starts cold", signal, found->second.size(), NRD_BYTES);
         continue;
       }
       RecordedNrd& nrd = recorded_nrd_[signal].emplace();
       std::memcpy(nrd.size.data(), found->second.data(), sizeof(nrd.size));
-      std::memcpy(&nrd.kept, found->second.data() + sizeof(nrd.size), found->second.size() - sizeof(nrd.size));
+      std::memcpy(&nrd.kept, found->second.data() + sizeof(nrd.size), sizeof(nrd.kept));
+      // Another NRD's history has the same textures with another meaning (8f54396: the hit distances).
+      if (nrd.kept.library != Nrd12::LIBRARY) {
+        layout_report += std::format("; nrd{} is NRD {:x}'s, {:x} here: that denoiser starts cold", signal, nrd.kept.library, Nrd12::LIBRARY);
+        recorded_nrd_[signal].reset();
+        continue;
+      }
       for (auto texture = resources.find(std::format("nrd{}_0", signal)); texture != resources.end();
            texture = resources.find(std::format("nrd{}_{}", signal, nrd.history.size()))) {
         nrd.history.emplace_back(texture->second.begin(), texture->second.end());
@@ -7101,12 +7105,12 @@ class RtScene12 {
               {nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_REFLECT_SIGNAL},
               {nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, 0},
           }};
-          // R16_UNORM: NVIDIA's for an occlusion signal [NV: NRD-Sample NRDSample.cpp:2936-2937, sandbox 515d0d5].
+          // R16_FLOAT: the hit distances go to 2 [NV: NRD 8f54396 NRDDescs.h IN_SPEC_HITDIST "R16f+"].
           static constexpr std::array<NrdTexture, 4> OCCLUSION_TEXTURES = {{
               {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_OCCLUSION_VIEW_Z},
               {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_OCCLUSION_NORMAL_ROUGHNESS},
-              {nrd::ResourceType::IN_SPEC_HITDIST, DXGI_FORMAT_R16_UNORM, NRD_OCCLUSION_SIGNAL},
-              {nrd::ResourceType::OUT_SPEC_HITDIST, DXGI_FORMAT_R16_UNORM, 0},
+              {nrd::ResourceType::IN_SPEC_HITDIST, DXGI_FORMAT_R16_FLOAT, NRD_OCCLUSION_SIGNAL},
+              {nrd::ResourceType::OUT_SPEC_HITDIST, DXGI_FORMAT_R16_FLOAT, 0},
           }};
           const auto nrd_width = static_cast<uint32_t>(visibility_->GetDesc().Width);
           const uint32_t nrd_height = visibility_->GetDesc().Height;
@@ -7191,9 +7195,13 @@ class RtScene12 {
       // NRD's hit distances' constant part in world units, both ends' (0 without NRD: that word is 0 as before).
       const float units_per_metre = UnitsPerMetre(shared, version);
       const float nrd_reach = denoised_light ? NRD_HIT_DISTANCE_METRES * units_per_metre : 0.f;
+      // Whether the Light Bounce's hit distances are traced compressed, by the builds made for NRD (rt_nrd_front.hlsl
+      // bounce_guides 2); the others' are metres. The reflections' occlusion rays are NRD's by TRACE_NRD_AMBIENT.
+      bool hit_compressed = !uses_paths && !rrg_runs;
       const std::array<uint32_t, 12> settings = {
           frame,
-          ((!reflections && denoised_light) ? TRACE_NRD_BOUNCE : 0u) | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u),
+          ((!reflections && denoised_light) ? TRACE_NRD_BOUNCE : 0u) | ((reflections && nrd_light && !rrg_runs) ? TRACE_NRD_AMBIENT : 0u)
+              | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u),
           std::bit_cast<uint32_t>(bounce_range),
           std::clamp(shared.rt_bounce_rays, 1u, 32u),
           shared.rt_width,
@@ -8833,8 +8841,7 @@ class RtScene12 {
         const SerPaths* ser_paths = std::addressof(path_ser_);
 #if defined(RENODX_NRD)
         // NRD's Light Bounce takes the paths' NRD builds (with SER its own library alone: not made, their compute twins).
-        // Not beside AMD, which takes a ray's own distance: theirs ends at REBLUR's normalization, a few metres, a miss's too
-        // (rt_path.hlsli NRD_HIT_CLAMP). The own builds' ends at the rays' reach.
+        // Not beside AMD, which takes a ray's own distance: theirs is compressed for REBLUR (rt_path.hlsli NRD_HIT_CLAMP).
         const bool nrd_paths = nrd_light && !rrg_runs && !unified_gi && !test_rows;
         if (nrd_paths) {
           ser_paths = std::addressof(nrd_path_ser_);
@@ -8870,6 +8877,7 @@ class RtScene12 {
             nrd_build = true;
           }
         }
+        hit_compressed = nrd_build;
         if (nrd_signal != nullptr && !reflections) {
           // Whether the direction this request leaves in u119 is that of the light it leaves in the bounce: the paths' NRD builds
           // write their own rays' (rt_path.hlsli nrd_direction), RTXDI's final shading the chosen sample's (rt_gi_final.hlsl) [NV:
@@ -9525,6 +9533,9 @@ class RtScene12 {
         // Their inputs (on this list's bindings), then REBLUR (on its own: nothing below needs these).
         list->ResourceBarrier(1, &uav_barrier);
         Mark(list, L"NRD inputs");
+        if (hit_compressed) {
+          list->SetComputeRoot32BitConstant(ROOT_BOUNCE, bounce[19] | 2u, 19);
+        }
         for (const NrdSignal* signal : {nrd_signal, nrd_occlusion}) {
           if (signal == nullptr) continue;
           list->SetPipelineState(signal->front.Get());
@@ -9541,7 +9552,13 @@ class RtScene12 {
         // (lab, R-2322 Y8, untimed): the reflections' without anti-firefly and with the fast history as long as the whole
         // (NRDSettings.h: ">= maxAccumulatedFrameNum disable fast history").
         nrd::ReblurSettings reblur = NrdRadianceSettings(nrd_signal->denoiser->Fps(nrd_clock_), nrd_signal->denoiser->FramesSinceReset(frame, restart), units_per_metre,
-                                                         !reflections && shared.rt_bounce_scale > 1);
+                                                         !reflections && shared.rt_bounce_scale > 1, NRD_LIGHT_SECONDS, bounce_sh ? NRD_RESOLVED_LOBE_FACTOR : 1.f);
+        if (!reflections && !path_traced) {
+          // The Light Bounce's Rays step brings light only where a ray's hit is on the screen, a texel in ten: NVIDIA's own
+          // switch for light that sparse [NV: NRD 8f54396 NRDSettings.h:338-343 "Diffuse pre-pass can be just disabled"]. A
+          // numpy port of REBLUR on night1 kept 0.85 of the rays' light without it, 0.79 with it.
+          reblur.diffusePrepassBlurRadius = 0.f;
+        }
 #if defined(DIAGNOSTIC_REBLUR_HISTORY)
         if (reflections) {
           reblur.maxFastAccumulatedFrameNum = reblur.maxAccumulatedFrameNum;
@@ -9574,11 +9591,11 @@ class RtScene12 {
       }
       if (nrd_occlusion != nullptr) {
         Mark(list, L"NRD REBLUR (specular occlusion)");
-        // The rays' mean of min(t, range) / range, a miss 1, by the same parameters both ends [NV: NRD.hlsli:55-58; README.md
-        // :936]. [OURS: A = the occlusion rays' range, B = 0, C = 1, as the AO's. NVIDIA's 3 m / 0.1 / 20 (NRDSettings.h:221-231)
-        // stretch the distance with the view depth and with smoothness, to keep a smooth lobe's far hits apart; these rays end
-        // at the range, so one distance means the same on every surface. B = 0 is outside :226's "(> 0)": nothing divides by it
-        // (Reblur.cpp:334, NRD.hlsli:601).]
+        // The rays' mean of 2 t / (t + range), a miss 2, by the same parameters both ends [NV: NRD 8f54396 NRD.hlsli:800-805;
+        // README.md:942]. [OURS: A = the reflections' occlusion range, B = 0, C = 1, as the AO's. NVIDIA's 3 m / 0.1 / 20
+        // (NRDSettings.h:216-226) stretch the distance with the view depth and with smoothness, to keep a smooth lobe's far hits
+        // apart; with the range one distance means the same on every surface. B = 0 is outside NRDSettings.h's "(> 0)": nothing
+        // divides by it (NRD.hlsli:574-579).]
         const bool restart = frame == denoisers_reset_frame_ || form_reset;
         nrd::ReblurSettings reblur =
             NrdOcclusionSettings(nrd_occlusion->denoiser->Fps(nrd_clock_), nrd_occlusion->denoiser->FramesSinceReset(frame, restart), units_per_metre, false);
@@ -17136,9 +17153,9 @@ class RtScene12 {
       static constexpr std::array<NrdTexture, 4> AMBIENT_TEXTURES = {{
           {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_AMBIENT_VIEW_Z},
           {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_AMBIENT_NORMAL_ROUGHNESS},
-          // R16_UNORM: NVIDIA's for an occlusion signal [NV: NRD-Sample NRDSample.cpp:2936-2937, sandbox 515d0d5].
-          {nrd::ResourceType::IN_DIFF_HITDIST, DXGI_FORMAT_R16_UNORM, NRD_AMBIENT_SIGNAL},
-          {nrd::ResourceType::OUT_DIFF_HITDIST, DXGI_FORMAT_R16_UNORM, 0},
+          // R16_FLOAT: the hit distances go to 2 [NV: NRD 8f54396 NRDDescs.h IN_DIFF_HITDIST "R16f+"].
+          {nrd::ResourceType::IN_DIFF_HITDIST, DXGI_FORMAT_R16_FLOAT, NRD_AMBIENT_SIGNAL},
+          {nrd::ResourceType::OUT_DIFF_HITDIST, DXGI_FORMAT_R16_FLOAT, 0},
       }};
       const D3D12_SHADER_BYTECODE sun_finish = (nrd_finish_view_z ? D3D12_SHADER_BYTECODE{RT_NRD_FINISH_SUN_VIEW_Z, sizeof(RT_NRD_FINISH_SUN_VIEW_Z)}
                                                                   : D3D12_SHADER_BYTECODE{RT_NRD_FINISH_SUN, sizeof(RT_NRD_FINISH_SUN)});
@@ -17991,11 +18008,11 @@ class RtScene12 {
       nrd_ambient_ran = true;
     } else if (nrd_ambient) {
       Mark(list, L"NRD REBLUR (AO)");
-      // Its hit distance is rt_trace's mean of each ray's min(t, range) / range, a miss 1 (NRD's "normalized hit distance
-      // is AO" [NV: NRD.hlsli:55-58; README.md:333-344]), by the same parameters both ends.
-      // NVIDIA's (ao_nrd_parameters), or the Ray-Traced AO Range row's own [OURS: A = that range, a player setting, where the rays
-      // end, so a miss is exactly 1 and the AO keeps a world-space radius; B = 0, C = 1. B = 0 is outside NRDSettings.h:226's
-      // "(> 0)": nothing divides by it (Reblur.cpp:334, NRD.hlsli:601).]
+      // Its hit distance is rt_trace's mean of each ray's 2 t / (t + f), a miss 2 [NV: NRD 8f54396 NRD.hlsli:800-805;
+      // README.md:333-373], by the same parameters both ends.
+      // NVIDIA's (ao_nrd_parameters), or the Ray-Traced AO Range row's own [OURS: A = that range, a player setting, so the AO
+      // keeps a world-space radius; B = 0, C = 1. B = 0 is outside NRDSettings.h's "(> 0)": nothing divides by it
+      // (NRD.hlsli:574-579).]
       nrd::ReblurSettings reblur = NrdOcclusionSettings(nrd_ambient_.denoiser->Fps(nrd_clock_),
                                                         nrd_ambient_.denoiser->FramesSinceReset(frame, frame == denoisers_reset_frame_), units_per_metre,
                                                         (shared.rt_flags & dlaa_bridge::RT_AMBIENT_QUARTER) != 0 && !ao_checkerboard);
@@ -22413,9 +22430,8 @@ class RtScene12 {
 #endif
   bool rows_failed_ = false;
 #if defined(RENODX_NRD)
-  // The paths' builds for NRD's Light Bounce (`path_state`; build.ps1's NRD_HIT_CLAMP ones): each path's hit distance to
-  // REBLUR's normalization f before their mean [NV: NRD-Sample TraceOpaque.cs.hlsl:672-680, sandbox 515d0d5; README.md
-  // :333-344]. Builds apart, not a branch: the paths' own, Ray Reconstruction's, keep their code. Under ReSTIR GI too the
+  // The paths' builds for NRD's Light Bounce (`path_state`; build.ps1's NRD_HIT_CLAMP ones): each path's hit distance
+  // compressed as REBLUR's before their mean [NV: NRD 8f54396 README.md:333-373]. Builds apart, not a branch: the paths' own, Ray Reconstruction's, keep their code. Under ReSTIR GI too the
   // distance is the path's own first ray's [NV: RTXDI FullSample GI/FinalShading.hlsl:127-128 hands 0, for which
   // ShadingHelpers.hlsli:148-149 keeps the traced one]. The test rows' twins and
   // the unified mode's have none.
