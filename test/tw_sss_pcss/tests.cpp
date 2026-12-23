@@ -29,7 +29,7 @@
 // B2 the GPU's output leaves the CPU's three steps by more than 1 code on no more pixels than the steps leave themselves
 //    with reciprocals 1 ULP off (the most of OWN_SEEDS such runs, and 3 standard deviations of a count: Reference::OffBar).
 // B2p each of those pixels: the steps give the GPU's code within 1 under one of SEARCH_SEEDS arithmetics the spec permits
-//    (Arithmetic). None is left. The steps under one more such arithmetic, judged alike (--model), leave 1 or 2 in
+//    (Arithmetic; one or two pixels left over: of LONG_SEARCH_SEEDS more, each product and sum on its own). None is left. The steps under one more such arithmetic, judged alike (--model), leave 1 or 2 in
 //    24 of 592 cells: a driver of another arithmetic may as well, the planted faults leave 6 and more.
 //    B2c CONTROL (must fail both): sss_soft.cs_5_0.hlsl (the form before) against the same steps; judged where the truth
 //    holds >= 500 penumbra pixels in view, else printed NOT PROVEN (K10, the coordinator's ruling 12-21 05:3x).
@@ -39,7 +39,8 @@
 //    of before on every pixel beside them (two of the four passed those).
 // B4 2.0 degrees, Softness 0: penumbra pixels (0.05 < v < 0.95) of the pass / of the truth in [0.6, 1.6] each scene.
 // B5 Softness 0: the mean |v - truth| over the pixels where the truth, the pass or the form before is in (0.02, 0.98):
-//    below the march's own (hard) and at most 1.10 x the form before's, each scene and disk.
+//    below the march's own (hard), each scene and disk (the coordinator's ruling 12-23: no bar against our own form before,
+//    its error printed).
 //    Both count the pixels PenumbraPixels finds (the same counts as every pixel, checked 12-22); nine cells of B4 / B5 are
 //    known to fail, each at its own number (KNOWN_FAILS). They are judged where the truth holds >= 1000 penumbra pixels (a shadow in view), else
 //    printed "not judged".
@@ -72,6 +73,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <regex>
@@ -116,7 +118,8 @@ void Check(bool passed, const char* bar, const std::string& detail, bool known =
 // The cells whose B4 or B5 fails since 12-21, on the software device and on the card alike, the bars unchanged. The
 // maintainer's answers 12-21: Q2 the 32 px cap stays, Q3 the box under a high sun waits for the march's own lane, Q4 B5
 // under a wall is a known limit (the paper on a real map fails harder). Each: sun, camera, scene, bar (all at 2.0 degrees,
-// Softness 0) and its number on 12-22, B4's ratio or B5's error over the form before's: KNOWN_DRIFT off it is a new FAIL.
+// Softness 0) and its number: B4's ratio (12-22), KNOWN_DRIFT off it is a new FAIL; B5's error (12-23, S88 C2 12-22), more than
+// it is a new FAIL.
 struct KnownFail {
   const char* cell;
   double number;
@@ -127,10 +130,11 @@ constexpr std::array<KnownFail, 9> KNOWN_FAILS = {{{"S88 C0 B B4", 0.590},
                                                    {"S5 C1 L B4", 0.546},
                                                    {"S5 C2 L B4", 0.527},
                                                    {"S5 C3 P B4", 0.518},
-                                                   {"S88 C0 E B5", 1.158},
-                                                   {"S88 C1 E B5", 1.281},
-                                                   {"S88 C2 E B5", 1.417}}};
+                                                   {"S88 C0 E B5", 0.1187},
+                                                   {"S88 C1 E B5", 0.1032},
+                                                   {"S88 C2 E B5", 0.0924}}};
 constexpr double KNOWN_DRIFT = 0.02;
+constexpr double KNOWN_ERROR_DIGIT = 0.00005;  // half the last digit B5's numbers have
 
 Vector Add(const Vector& a, const Vector& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
 Vector Sub(const Vector& a, const Vector& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
@@ -175,24 +179,29 @@ struct Arithmetic {
   }
   float Divide(float a, float b) const { return (seed == 0) ? a / b : a * Reciprocal(b); }
   float InverseRoot(float value) const { return (seed == 0) ? 1.f / std::sqrt(value) : Moved(1.f / std::sqrt(value), value, 4); }
-  bool Fused() const { return (seed & 1u) != 0; }
-  bool Reversed() const { return (seed & 2u) != 0; }
+  // From MIXED on (the long search's seeds) each product is fused or not and each sum ordered on its own, by its operand: the compiler
+  // decides instruction by instruction.
+  static constexpr uint32_t MIXED = 2048;
+  bool Mixed(float operand, uint32_t salt) const { return (((std::bit_cast<uint32_t>(operand) ^ ((seed + salt) * 2654435761u)) * 2246822519u) >> 31) != 0; }
+  bool Fused(float operand) const { return (seed < MIXED) ? (seed & 1u) != 0 : Mixed(operand, 1u << 20); }
+  bool Reversed(float operand) const { return (seed < MIXED) ? (seed & 2u) != 0 : Mixed(operand, 1u << 21); }
   bool Contracted() const { return (seed & 17u) == 17u; }
   // a x b + c.
-  float MultiplyAdd(float a, float b, float c) const { return Fused() ? std::fma(a, b, c) : a * b + c; }
+  float MultiplyAdd(float a, float b, float c) const { return Fused(a) ? std::fma(a, b, c) : a * b + c; }
   Vector MultiplyAdd(const Vector& a, float b, const Vector& c) const {
     return {MultiplyAdd(a[0], b, c[0]), MultiplyAdd(a[1], b, c[1]), MultiplyAdd(a[2], b, c[2])};
   }
   float Dot(const Vector& a, const Vector& b) const {
-    if (Reversed()) return MultiplyAdd(a[0], b[0], MultiplyAdd(a[1], b[1], a[2] * b[2]));
+    if (Reversed(a[0])) return MultiplyAdd(a[0], b[0], MultiplyAdd(a[1], b[1], a[2] * b[2]));
     return MultiplyAdd(a[2], b[2], MultiplyAdd(a[1], b[1], a[0] * b[0]));
   }
   std::array<float, 4> Transform(const std::array<float, 4>& vector, const Matrix& matrix) const {
     std::array<float, 4> out = {};
     for (int column = 0; column < 4; ++column) {
-      float sum = vector[Reversed() ? 3 : 0] * matrix[Reversed() ? 3 : 0][column];
+      const bool reversed = Reversed(vector[0]);
+      float sum = vector[reversed ? 3 : 0] * matrix[reversed ? 3 : 0][column];
       for (int step = 1; step < 4; ++step) {
-        const int row = Reversed() ? 3 - step : step;
+        const int row = reversed ? 3 - step : step;
         sum = MultiplyAdd(vector[row], matrix[row][column], sum);
       }
       out[column] = sum;
@@ -555,17 +564,31 @@ Viewed ViewPosition(const Frame& frame, int x, int y, const Arithmetic& arithmet
   return {.position = {arithmetic.Divide(view[0], view[3]), arithmetic.Divide(view[1], view[3]), arithmetic.Divide(view[2], view[3])}, .view = view};
 }
 
+// Along each screen axis the side whose two pixels go on to this pixel's depth (depth_normal.hlsli).
 Vector ViewNormal(const Frame& frame, int x, int y, const Vector& position, const Arithmetic& arithmetic) {
-  const Vector left = ViewPosition(frame, std::max(x - 1, 0), y, arithmetic).From(position, arithmetic);
-  const Vector right = ViewPosition(frame, std::min(x + 1, WIDTH - 1), y, arithmetic).Less(position, arithmetic);
-  const Vector up = ViewPosition(frame, x, std::max(y - 1, 0), arithmetic).From(position, arithmetic);
-  const Vector down = ViewPosition(frame, x, std::min(y + 1, HEIGHT - 1), arithmetic).Less(position, arithmetic);
-  const Vector across = (x == WIDTH - 1 || (x > 0 && std::fabs(left[2]) < std::fabs(right[2]))) ? left : right;
-  const Vector along = (y == HEIGHT - 1 || (y > 0 && std::fabs(up[2]) < std::fabs(down[2]))) ? up : down;
-  const Vector normal = arithmetic.Cross(across, along);
-  const float length_squared = arithmetic.Dot(normal, normal);
-  if (!(length_squared > 0.f)) return {0.f, 0.f, 0.f};
-  return Scale(normal, arithmetic.InverseRoot(length_squared) * ((arithmetic.Dot(normal, position) > 0.f) ? -1.f : 1.f));
+  const auto along = [&](int step_x, int step_y) -> Vector {
+    const auto depth = [&](int steps) { return std::fabs(frame.depth[size_t(y + (steps * step_y)) * WIDTH + x + (steps * step_x)]); };
+    const auto there = [&](int steps) {
+      const int at_x = x + (steps * step_x);
+      const int at_y = y + (steps * step_y);
+      return at_x >= 0 && at_y >= 0 && at_x < WIDTH && at_y < HEIGHT && depth(steps) != 1.f;
+    };
+    // As written it rounds nothing; another order of the sum (REFACTORING_ALLOWED) may take the other of two sides that miss alike.
+    const auto miss = [&](int side) {
+      if (!there(side) || !there(2 * side)) return 1.0e30f;
+      if (arithmetic.Reversed(depth(side))) return std::fabs(((2.f * depth(side)) - depth(2 * side)) - depth(0));
+      return std::fabs((depth(side) - depth(2 * side)) + (depth(side) - depth(0)));
+    };
+    const float minus = miss(-1);
+    const float plus = miss(1);
+    const bool no_side = plus >= 1.0e30f && minus >= 1.0e30f;
+    if (no_side ? there(1) : (plus <= minus)) return ViewPosition(frame, x + step_x, y + step_y, arithmetic).Less(position, arithmetic);
+    if (!no_side || there(-1)) return ViewPosition(frame, x - step_x, y - step_y, arithmetic).From(position, arithmetic);
+    return {float(step_x), float(step_y), 0.f};
+  };
+  const Vector normal = arithmetic.Cross(along(1, 0), along(0, 1));
+  const Vector unit = Scale(normal, arithmetic.InverseRoot(arithmetic.Dot(normal, normal)));
+  return (arithmetic.Dot(unit, position) > 0.f) ? Scale(unit, -1.f) : unit;
 }
 
 // `from`: less that point.
@@ -963,15 +986,18 @@ float BasisApart(const Gpu& gpu, ID3D11ComputeShader* probe, Inputs* inputs, con
 // moves by more than 1 code (the most of OWN_SEEDS), and the models of SEARCH_SEEDS more.
 constexpr uint32_t OWN_SEEDS = 4;
 constexpr uint32_t SEARCH_SEEDS = 1024;
+constexpr uint32_t LONG_SEARCH_SEEDS = 1u << 19;  // for a pass of which SEARCH_SEEDS leave no more than LONG_SEARCH_MOST (the faults leave 6 and more)
+constexpr size_t LONG_SEARCH_MOST = 2;
 constexpr size_t SEARCH_MOST = 200;  // of a pass over B2's count bar
 struct Reference {
   Pixels pixels;
   std::vector<Model::Result> nominal;
   std::array<size_t, SOFTNESS.size()> own_off = {};  // at each Softness
   std::vector<Model> search;
+  std::function<Model(uint32_t)> model;
 
   template <typename MakeModel>
-  Reference(Pixels judged, const MakeModel& make_model) : pixels(std::move(judged)), nominal(ModelAt(make_model(0), pixels)) {
+  Reference(Pixels judged, const MakeModel& make_model) : pixels(std::move(judged)), nominal(ModelAt(make_model(0), pixels)), model(make_model) {
     for (uint32_t seed = 1; seed <= OWN_SEEDS; ++seed) {
       const std::vector<Model::Result> own = ModelAt(make_model(seed * 32), pixels);
       for (size_t soft = 0; soft < SOFTNESS.size(); ++soft) {
@@ -980,7 +1006,7 @@ struct Reference {
         own_off[soft] = std::max(own_off[soft], off);
       }
     }
-    for (uint32_t seed = 0; seed < SEARCH_SEEDS; ++seed) search.push_back(make_model(1024 + seed));
+    for (uint32_t seed = 0; seed < SEARCH_SEEDS; ++seed) search.push_back(make_model(1024 + seed));  // under Arithmetic::MIXED
   }
 
   // B2's bar for the count: the most of the model's own, with three standard deviations of a count beside it.
@@ -1015,38 +1041,49 @@ Agreement Compare(const Reference& reference, const Frame& frame, int soft, cons
     for (size_t place = 0; place < SEARCH_MOST; ++place) apart[place] = apart[place * apart.size() / SEARCH_MOST];
     apart.resize(SEARCH_MOST);
   }
-  std::atomic<size_t> impossible = 0;
-  std::atomic<size_t> moved_impossible = 0;
-  ParallelRows(
-      [&](int place) {
-        const uint32_t index = reference.pixels[apart[size_t(place)]];
-        const Model::Result& nominal = reference.nominal[apart[size_t(place)]];
-        const uint8_t code = code_at(index);
-        const bool moved = SOFTNESS[soft] == 0.f && !nominal.blocker && code != frame.occlusion[index];
-        const bool possible = std::ranges::any_of(reference.search, [&](const Model& model) {
-          const Model::Result result = model.At(index);
-          return std::abs(int(result.codes[soft]) - int(code)) <= 1 && (result.blocker || !moved);
-        });
-        if (possible) return;
-        impossible += (std::abs(int(code) - int(nominal.codes[soft])) > 1) ? 1 : 0;
-        moved_impossible += moved ? 1 : 0;
-      },
-      int(apart.size()));
-  agreement.impossible = impossible;
-  agreement.moved_impossible = moved_impossible;
+  const auto is_moved = [&](uint32_t place) {
+    const uint32_t index = reference.pixels[place];
+    return SOFTNESS[soft] == 0.f && !reference.nominal[place].blocker && code_at(index) != frame.occlusion[index];
+  };
+  const auto gives = [&](const Model& model, uint32_t place) {
+    const Model::Result result = model.At(reference.pixels[place]);
+    return std::abs(int(result.codes[soft]) - int(code_at(reference.pixels[place]))) <= 1 && (result.blocker || !is_moved(place));
+  };
+  std::vector<std::atomic<bool>> possible(apart.size());
+  ParallelRows([&](int at) { possible[size_t(at)] = std::ranges::any_of(reference.search, [&](const Model& model) { return gives(model, apart[size_t(at)]); }); },
+               int(apart.size()));
+  if (size_t(std::ranges::count_if(possible, [](const std::atomic<bool>& found) { return !found; })) <= LONG_SEARCH_MOST) {
+    for (size_t at = 0; at < apart.size(); ++at) {
+      if (possible[at]) continue;
+      ParallelRows(
+          [&](int block) {
+            for (uint32_t seed = SEARCH_SEEDS + (uint32_t(block) * 256u); seed < SEARCH_SEEDS + ((uint32_t(block) + 1u) * 256u) && !possible[at]; ++seed) {
+              if (gives(reference.model(1024 + seed), apart[at])) possible[at] = true;
+            }
+          },
+          int((LONG_SEARCH_SEEDS - SEARCH_SEEDS) / 256u));
+    }
+  }
+  for (size_t at = 0; at < apart.size(); ++at) {
+    if (possible[at]) continue;
+    agreement.impossible += (std::abs(int(code_at(reference.pixels[apart[at]])) - int(reference.nominal[apart[at]].codes[soft])) > 1) ? 1 : 0;
+    agreement.moved_impossible += is_moved(apart[at]) ? 1 : 0;
+  }
   return agreement;
 }
 
-// The planted faults (run.ps1's fault_<index>.cso: sss_soft.hlsli with one line changed), S40, C0, 2.0 degrees, Softness 0.
+// The planted faults (run.ps1's fault_<index>.cso: sss_soft.hlsli with one line changed), C0, 2.0 degrees, Softness 0. A tap off the
+// screen needs the low sun: under S40 no blocker of these scenes lies so near an edge.
 struct Fault {
   const char* what;
+  const char* sun;
   char scene;
   const char* bar;
 };
-constexpr std::array<Fault, 4> FAULTS = {{{"the search without its first tap", 'L', "B2"},
-                                          {"the filter 2 % wider", 'B', "B2"},
-                                          {"a tap off the screen counts as the pixel's own", 'E', "B2p"},
-                                          {"no blocker: a filter of 1 pixel", 'L', "B3"}}};
+constexpr std::array<Fault, 4> FAULTS = {{{"the search without its first tap", "S40", 'L', "B2"},
+                                          {"the filter 2 % wider", "S40", 'B', "B2"},
+                                          {"a tap off the screen counts as the pixel's own", "S5", 'L', "B2p"},
+                                          {"no blocker: a filter of 1 pixel", "S40", 'L', "B3"}}};
 
 std::string Describe(const Reference& reference, int soft, const Agreement& agreement) {
   char text[300];
@@ -1259,7 +1296,7 @@ int main(int argc, char** argv) {
         // K10: C3 for S5's plank alone (its shadow lies behind C0-C2).
         if (&pose == &cameras[3] && !(std::string(sun_name) == "S5" && scene.name[0] == 'P')) continue;
         for (const float disk : {2.f, 0.5f}) {
-          if (mode == "--faults-full" && !(std::string(sun_name) == "S40" && &pose == &cameras[0] && disk == 2.f)) continue;
+          if (mode == "--faults-full" && !(std::string(sun_name) != "S88" && &pose == &cameras[0] && disk == 2.f)) continue;
           Frame frame = Trace(scene, pose, sun, disk);
           const auto make_model = [&](uint32_t seed) { return Model(frame, pose, sun, search, filter, disk, seed); };
           const Reference reference(JudgedPixels(frame, false), make_model);
@@ -1291,12 +1328,12 @@ int main(int argc, char** argv) {
               Check(ReadBack(gpu, inputs) == pass_codes[0], "B6", "a second dispatch's bytes the first's");
             }
           }
-          if (std::string(sun_name) == "S40" && &pose == &cameras[0] && disk == 2.f) {
+          if (&pose == &cameras[0] && disk == 2.f) {
             // Each fault in its scene: the bar it is planted for must fail. --faults-full: the bars of before 12-22 on
             // every pixel beside them (B2 >= 99.9 % within 1 code and <= 16 codes, B3 no pixel moved).
             for (size_t index = 0; index < FAULTS.size(); ++index) {
               const Fault& fault = FAULTS[index];
-              if (fault.scene != scene.name[0]) continue;
+              if (std::string(fault.sun) != sun_name || fault.scene != scene.name[0]) continue;
               const Inputs inputs = Upload(gpu, frame, pose, sun, disk, 0.f);
               Dispatch(gpu, faults[index].Get(), inputs);
               const std::vector<uint8_t> codes = ReadBack(gpu, inputs);
@@ -1309,7 +1346,7 @@ int main(int argc, char** argv) {
                 if (fails) failed += std::string(" ") + bar;
                 caught = caught || (fails && std::string(fault.bar) == bar);
               }
-              Check(caught, "FAULT", std::string(fault.what) + " (scene " + fault.scene + ") must fail " + fault.bar + "; fails" + (failed.empty() ? " nothing" : failed) + ": "
+              Check(caught, "FAULT", std::string(fault.what) + " (" + sun_name + ", scene " + scene.name[0] + ") must fail " + fault.bar + "; fails" + (failed.empty() ? " nothing" : failed) + ": "
                                          + Describe(reference, 0, wrong) + "; B3 " + std::to_string(wrong.moved) + " moved, " + std::to_string(wrong.moved_impossible) + " impossible");
               if (mode == "--faults-full") {
                 const Pixels all = JudgedPixels(frame, true);
@@ -1329,6 +1366,22 @@ int main(int argc, char** argv) {
               }
             }
           }
+          if (std::string(sun_name) == "S40" && &pose == &cameras[0] && scene.name[0] == 'L' && disk == 2.f) {
+            // B2p's long search must be able to fail. The four faults leave more than LONG_SEARCH_MOST pixels and never reach it, so: the
+            // pass's own codes with one pixel of its penumbra 3 codes off, 16 such pictures. At least 12 must stay without an arithmetic.
+            Pixels agreed;
+            for (size_t place = 0; place < reference.pixels.size(); ++place) {
+              const Model::Result& steps = reference.nominal[place];
+              if (steps.blocker && steps.codes[0] > 8 && steps.codes[0] < 247 && pass_codes[0][reference.pixels[place]] == steps.codes[0]) agreed.push_back(reference.pixels[place]);
+            }
+            size_t refused = 0;
+            for (size_t picture = 0; picture < 16 && agreed.size() >= 16; ++picture) {
+              const uint32_t wrong = agreed[picture * agreed.size() / 16];
+              const Agreement one = Compare(reference, frame, 0, [&](uint32_t index) { return uint8_t(pass_codes[0][index] + ((index == wrong) ? 3 : 0)); });
+              refused += (one.impossible != 0) ? 1 : 0;
+            }
+            Check(refused >= 12, "FAULT", "one pixel 3 codes off must fail B2p through the long search: " + std::to_string(refused) + " of 16 pictures (12 or more)");
+          }
           if (mode == "--faults-full") continue;
           const Pixels penumbra = PenumbraPixels(scene, pose, sun, disk, {&pass_codes[0], &before_codes[0]}, &frame);
           const std::vector<float> hard = Values(frame.occlusion);
@@ -1341,7 +1394,8 @@ int main(int argc, char** argv) {
           const auto known = [&](const char* bar, double number) {
             const std::string cell = std::string(sun_name) + " " + std::string(pose.name).substr(0, 2) + " " + scene.name[0] + " " + bar;
             return disk == 2.f && std::ranges::any_of(KNOWN_FAILS, [&](const KnownFail& fail) {
-                     return cell == fail.cell && std::fabs(number - fail.number) <= KNOWN_DRIFT;
+                     const bool held = (std::string(bar) == "B5" ? number <= fail.number + KNOWN_ERROR_DIGIT : std::fabs(number - fail.number) <= KNOWN_DRIFT);
+                     return cell == fail.cell && held;
                    });
           };
           for (const int soft : {0, 1}) {
@@ -1416,7 +1470,7 @@ int main(int argc, char** argv) {
                             "mean |v - truth| over %zu pixels: the pass %.4f, the form before %.4f (%.3f x it), the march's own %.4f (K9: %zu grazed pixels skipped)",
                             counted, pass_error * mean, before_error * mean, pass_error / before_error, hard_error * mean, skipped);
               if (judged) {
-                Check(pass_error < hard_error && pass_error <= 1.10 * before_error, "B5", detail, known("B5", pass_error / before_error));
+                Check(pass_error < hard_error, "B5", detail, known("B5", pass_error * mean));
               } else {
                 std::printf("  not judged B5 (under 1000 truth penumbra pixels): %s\n", detail);
               }

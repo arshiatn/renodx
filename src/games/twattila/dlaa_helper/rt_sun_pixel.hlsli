@@ -140,6 +140,8 @@
     // Without RR the interleaved gradient noise as before. CONTROL_SUN_TURN_GRADIENT: the gradient noise under RR too.
 #if defined(CONTROL_SUN_TURN_GRADIENT)
     const float turn = InterleavedGradientNoise(float2(id.xy) + 37.f);
+#elif defined(WHITE_NOISE_SITES)
+    const float turn = Random(uint4(id.xy, frame, DIM_SUN_DISK + 2048u));
 #else
     const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_SUN_DISK + 2048u))
                                                        : InterleavedGradientNoise(float2(id.xy) + 37.f);
@@ -172,7 +174,7 @@
                                  InterleavedGradientNoise(float2(id.yx) + 9.f + 7.137f * float(frame & 7u) + float(ray) * 29.f))
 #endif
 #define SUN_DISK_WHITE float2(Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u)), Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u + 1u)))
-#if defined(CONTROL_SIGMA_WHITE)
+#if defined(CONTROL_SIGMA_WHITE) || defined(WHITE_NOISE_SITES)  // the second: AMD FSR Ray Regeneration's rays (R-2413)
         const float2 disk = SUN_DISK_WHITE;
 #else
 #if defined(NOISE_SEED_TERM)

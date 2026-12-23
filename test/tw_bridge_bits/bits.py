@@ -27,8 +27,8 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIG
              "RT_DYNAMIC_UVS", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS"}
 FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_RANGE_SHIFT": 2}  # a shift and its field's width in bits
 # Values that waiting branches and written designs have taken; each goes when its constant lands (R-2412, coordinator 12-22).
-RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 16: "FSR RR", 64: "guided paths", 256: "FSR RR inside",
-                         512: "FSR RR stopped", 1024: "sun in the memory", 2048: "short history", 4096: "fog volume",
+RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 64: "guided paths",
+                         1024: "sun in the memory", 2048: "short history", 4096: "fog volume",
                          8192: "fog volume array", 1 << 31: "control"},
             "rt_di_flags": {256: "smoke fallback", 512: "sun in the memory", 1024: "fog smoke", 2048: "before the bounce",
                             4096: "NRD torches", 8192: "fog volume"},
@@ -52,7 +52,7 @@ BASELINE = [
   (30, "TRACE_PART_SUN", "LIGHTS_GRADIENT_NOISE", r"on the local lights' dispatch alone \(rt_trace's PART_SUN there\)",
    "helper vs helper: PART_SUN on rt_trace's dispatch, GRADIENT_NOISE on rt_lights'; the bridge never claims bit 30")]
 # The trace's b0 word 1: the bridge's rt_flags without these.
-TRACE_MASK = re.compile(r"\brt_flags & ~\(([^()]*)\)")
+TRACE_MASK = re.compile(r"\brt_flags & ~\(((?:[^()]|\([^()]*\))*)\)")
 CONST = re.compile(r"^\s*(?:static\s+)?constexpr uint32_t (\w+) = ([0-9xXa-fA-F]+u?(?: << \d+)?);")
 
 

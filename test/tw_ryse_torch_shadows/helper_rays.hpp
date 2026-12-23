@@ -38,6 +38,7 @@ struct Request {
   std::vector<LPCWSTR> defines;      // of another build of the shader ("LIGHTS_DI")
   float hdr_state = 0.f;             // the sun texture's texel 2 w (DiShadedFrame)
   uint32_t lights_in_bounce = 0;     // b3's word, where the build reads it
+  std::array<float, 16> view_projection = {};  // b3's camera, for the surfaces' normals: the picture's axes and the view's in rows 0, 1 and 3
 };
 
 inline void Need(HRESULT result, const char* what) {
@@ -251,6 +252,7 @@ inline std::vector<uint32_t> Trace(const std::string& repository, const std::str
   set("Lights", "light_previous", all_new.data(), all_new.size());
   set_uint("Lights", "light_count", static_cast<uint32_t>(request.lights.size()));
 
+  set("Paths", "view_projection", request.view_projection.data(), sizeof(request.view_projection));
   if (request.lights_in_bounce != 0) {
     set_uint("Paths", "lights_in_bounce", request.lights_in_bounce);
   }
