@@ -34,75 +34,27 @@ SunPixel SunPixelAt(int2 pixel, float4 position, bool near_grass) {
   result.normal = SurfaceNormal(pixel, position);
   result.sheet = NO_SHEET;
   result.near_grass = near_grass;
-  if ((flags & SHEETS_UNSELFED) != 0u) {
-    const float offset = SurfaceOffset(position.w);
-    const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
-    RayDesc shown;
-    shown.Origin = position.xyz + to_camera * (2.f * offset);
-    shown.Direction = -to_camera;
-    shown.TMin = 0.f;
-    shown.TMax = 4.f * offset;
-    TRACE_SURFACE(query, shown)
-    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-      const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
-      if (((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) result.sheet = record;
-    }
-  }
+  if ((flags & SHEETS_UNSELFED) != 0u && (flags & SHEETS_MET) != 0u) result.sheet = ShownSheet(position);
   return result;
 }
 
-// Whether a solid thing the ray met blocks the exact ray wholly. `record_flags`: the met record's.
-bool SunBlocks(uint record_flags, float met) {
-  if ((flags & LEAF_LIGHT) != 0u) return (record_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (record_flags & RECORD_GRASS) != 0u;
-  // Without Light Through Leaves only the pixel's own banner lets the sun through (SunRay's `sheet`). The memory does not
-  // know which one that was, so near the start every banner counts as it.
-  return (flags & SHEETS_UNSELFED) == 0u || met >= SHEET_SELF_REACH || (record_flags & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) != RECORD_THIN;
-}
-
-// The solid ray: no only where the exact ray from the same start (PixelSunStart) would be blocked wholly. One gap, the exact
-// ray's: SunRay goes on 1 cm past each cloth or swaying leaf, so it can pass a solid plate right behind one; this ray is
-// blocked there, as the sun is (sun_seen_cs.hlsl counts those pixels apart).
-// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli, over
-// RAB_GetConservativeVisibility: "if unsure, assume the light is visible"; its rays leave out see-through and cut-out things by
-// instance mask. [OURS: the met record beside the mask] here swaying leaves and soldiers' cloth share an instance, so one mask,
-// with solids (rt_d3d12.hpp, the units' instance).
-// CONTROL_SUN_SOLID_ALL (tests): the torches' solid ray, cloth and leaves block. CONTROL_SUN_SOLID_MASK (tests): the leaves'
-// instances left out, the records not asked. Both must fail A-8c.
+// The solid ray: "if unsure, assume the light is visible"; see-through and cut-out things are left out (cloth is built not
+// opaque). [NV: RTXDI RAB_VisibilityTest.hlsli GetConservativeVisibility]
+// CONTROL_SUN_SOLID_ALL (tests): cloth and leaves block too. Must fail A-8c.
 bool SunSeenConservative(float3 origin, float3 direction) {
 #if defined(CONTROL_SUN_SOLID_ALL)
-  const uint instances = NO_GRASS_SMOKE;
+  return !Occluded(origin, direction, 1.0e4f, NO_GRASS_SMOKE);
 #else
-  const uint instances = ((flags & LEAF_LIGHT) != 0u) ? (NO_GRASS_SMOKE & NO_LEAVES) : NO_GRASS_SMOKE;
-#endif
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
   ray.TMin = 0.f;
   ray.TMax = 1.0e4f;
-  {
-    SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) solid;
-    solid.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
-    solid.Proceed();
-    if (solid.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return true;
-#if defined(CONTROL_SUN_SOLID_ALL) || defined(CONTROL_SUN_SOLID_MASK)
-    return false;
-#else
-    if (SunBlocks(records[solid.CommittedInstanceID() + solid.CommittedGeometryIndex()].z >> 16, solid.CommittedRayT())) return false;
+  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) solid;
+  solid.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+  solid.Proceed();
+  return solid.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 #endif
-  }
-  // A thing that lets light through was met first: the nearest one each time, as SunRay steps.
-  [loop]
-  for (uint layer = 0u; layer < THIN_HITS; ++layer) {
-    SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) nearest;
-    nearest.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
-    nearest.Proceed();
-    if (nearest.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return true;
-    const float met = nearest.CommittedRayT();
-    if (SunBlocks(records[nearest.CommittedInstanceID() + nearest.CommittedGeometryIndex()].z >> 16, met)) return false;
-    if (met + 0.01f >= ray.TMax) return true;
-    ray.TMin = met + 0.01f;
-  }
-  return true;
 }
 
 // The exact ray of one point of the disk: V (leaves, cloth, grass, smoke) and, with Coloured Shadows, `colour`, the colour the

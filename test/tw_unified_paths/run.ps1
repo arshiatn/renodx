@@ -65,6 +65,10 @@ $mutants = @(
      Edit = "if (traced || tw_unified_mutant == 43) {`n    if (tw_unified_mutant != 19)" },
   @{ N = 21; Gate = 5; File = 'rt_core.hpp'; What = 'any answer taken for ReSTIR PT''s'; Anchor = "dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;"
      Edit = "dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u || tw_unified_mutant == 21;" },
+  @{ N = 55; Gate = 5; File = 'rt_core.hpp'; What = 'too little video memory not said'; Anchor = 'if (runtime.unified_no_room) return'
+     Edit = 'if (runtime.unified_no_room && tw_unified_mutant != 55) return' },
+  @{ N = 56; Gate = 5; File = 'rt_core.hpp'; What = 'the pause after a GPU reset not said'; Anchor = 'if (runtime.unified_paused) return'
+     Edit = 'if (runtime.unified_paused && tw_unified_mutant != 56) return' },
   @{ N = 22; Gate = 6; File = 'graphics_page.hpp'; What = 'ReSTIR PT taken for leaving the paths'; Anchor = '== AO_PATHS && method < GI_PATHS;'
      Edit = '== AO_PATHS && (tw_unified_mutant == 22 ? method != GI_PATHS : method < GI_PATHS);' },
   @{ N = 23; Gate = 6; File = 'graphics_page.hpp'; What = 'another ambient occlusion method keeps ReSTIR PT'; Anchor = 'if (b.unified && method != AO_PATHS)'

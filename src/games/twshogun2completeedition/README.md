@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
+  have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, NVIDIA's NRD as the denoiser, Ray-Traced Shadow Softness. Set them again if you liked
   yours better.

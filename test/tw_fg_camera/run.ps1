@@ -10,7 +10,8 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 Set-Location -LiteralPath $Out
 $setConstants = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\dlaa_helper\fg_d3d12.hpp')), '(?s)void SetConstants\(.*?\n  \}\r?\n').Value
 foreach ($line in 'MotionBetweenClips(shared.fg_view_projection, shared.fg_previous_view_projection,', 'std::span<const float, 3>(shared.fg_camera, 3)',
-                  'constants.clipToPrevClip = to_matrix(clip_motion.to_previous.data());', 'constants.prevClipToClip = to_matrix(clip_motion.from_previous.data());') {
+                  'constants.clipToPrevClip = to_matrix(clip_motion.to_previous.data());', 'constants.prevClipToClip = to_matrix(clip_motion.from_previous.data());',
+                  'sl::float3(camera[0] + shared.fg_world[0], camera[1] + shared.fg_world[1], camera[2] + shared.fg_world[2])') {
   if (-not $setConstants.Contains($line)) { throw "FAIL: SetConstants does not say: $line" }
 }
 'PASS: SetConstants takes both matrices from MotionBetweenClips'

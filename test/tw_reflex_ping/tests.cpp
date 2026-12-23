@@ -31,6 +31,8 @@
 // P14 (R-2759, before any run) a ping read after the frame's first Direct3D call: the next frame's id, right after its 0, before the game's
 //    next frame begins.
 // P15 (R-2759, before any run) a ping read on another thread than the presenting one, before the frame's first call: as P14.
+// P16 (12-23, before any run) the frame rate limit without Reflex: 60 with Reflex off gives the driver 16666 us, low latency off; none while
+//    DLSS's frame generation paces the game, again after it; 0 takes it off; another vendor's GPU gets no call.
 // CONTROLS: run.ps1's copies of reflex.hpp with one fault each, every one refused; -Before: the reflex.hpp before R-2759, refused by every
 // check of a ping read first and by nothing else.
 #include <windows.h>
@@ -188,9 +190,11 @@ struct Sent {
 };
 std::vector<Sent> sent;
 int sleep_mode_answer = 0;
+uint32_t sleep_interval = UINT32_MAX;  // microseconds, as last set
 uint32_t driver_version = 0;
 int __cdecl TestSetSleepMode(IUnknown*, reflex::SleepModeParams* params) {
   sent.push_back({'M', 0, params->low_latency_mode + 2ull * params->low_latency_boost});
+  sleep_interval = params->minimum_interval_us;
   return sleep_mode_answer;
 }
 int __cdecl TestSleep(IUnknown*) {
@@ -240,6 +244,7 @@ int Markers(const std::string_view kind) {
   swapchain.window = CreateWindowExW(0, L"TwReflexMarkers", L"", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, nullptr, nullptr, window_class.hInstance, nullptr);
   ping = RegisterWindowMessageW(L"PC_Latency_Stats_Ping");
   uint32_t mode = 0;
+  uint32_t limit = 0;
   bool update_first = true;
   // One frame of the game: its messages, its first Direct3D call (`late`: before the messages), its present (anti_aliasing.hpp calls Update
   // there, before OnPresent; Ryse and Warhammer III after it). The window's own thread runs its procedure.
@@ -248,11 +253,11 @@ int Markers(const std::string_view kind) {
     if (draws) reflex::OnFrameCall(static_cast<reshade::api::device*>(&device));
     if (message != 0 && late) SendMessageW(swapchain.window, message, 0, 0);
     if (update_first) {
-      twattila::reflex::Update(&swapchain, mode, 0);
+      twattila::reflex::Update(&swapchain, mode, limit);
     }
     reflex::OnPresent(nullptr, &swapchain, nullptr, nullptr, 0, nullptr);
     if (!update_first) {
-      twattila::reflex::Update(&swapchain, mode, 0);
+      twattila::reflex::Update(&swapchain, mode, limit);
     }
     reflex::OnFinishPresent(nullptr, &swapchain);
   };
@@ -363,6 +368,10 @@ int Markers(const std::string_view kind) {
     test_presents();
     run("P12 whole frames after them", {}, false, false, false);
     Check(marker_lines() == 1, "P13 the log says it once");
+    mode = 0;
+    limit = 60;
+    frame();
+    Check(sleep_interval == UINT32_MAX, "P16 another vendor's GPU: no limit sent");
     return failures;
   }
   const bool flash = driver_version >= 51123;
@@ -444,6 +453,25 @@ int Markers(const std::string_view kind) {
   frame();
   frame();
   run("a device again", {}, true, true, flash);
+  const auto limited = [&](uint32_t interval) {
+    return sleep_interval == interval && std::ranges::find(sent, Sent{'M', 0, 0}) != sent.end() && std::ranges::count(sent, 'M', &Sent::where) == 1;
+  };
+  mode = 0;
+  limit = 60;
+  sent.clear();
+  frame();
+  Check(limited(16666), "P16 Reflex off, limit 60: the driver gets " + std::to_string(sleep_interval) + " us, low latency off");
+  run("P16 whole frames, Sleep in each", {}, true, true, flash);
+  sent.clear();
+  generation(true, twattila::dlaa_bridge::FG_BACKEND_DLSS);
+  Check(limited(0), "P16 DLSS's frame generation paces the game: no limit here");
+  sent.clear();
+  generation(false, twattila::dlaa_bridge::FG_BACKEND_DLSS);
+  Check(limited(16666), "P16 off again: the limit is back");
+  limit = 0;
+  sent.clear();
+  frame();
+  Check(limited(0), "P16 limit 0: taken off");
   return failures;
 }
 // This program again with `arguments`, on this thread's desktop: its exit code.

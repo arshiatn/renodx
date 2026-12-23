@@ -272,6 +272,7 @@ struct GuidesCamera {
 constexpr uint32_t LATE_BED = 1;         // t6-t10 and b1 are this frame's (WaterBed)
 constexpr uint32_t LATE_SEA = 2;         // b2 too
 constexpr uint32_t LATE_PASS_DEPTH = 4;  // t5 is (Runtime::pass_depth)
+constexpr uint32_t LATE_FILLED = 8;      // no reflection wrote the hit distances: they are the sun light draws' (WriteGuides)
 static_assert(sizeof(GuidesCamera) == 112 && offsetof(GuidesCamera, water_guide) == 96
               && offsetof(GuidesCamera, water_fade_motion) == 100 && offsetof(GuidesCamera, water_census) == 104);
 
@@ -985,7 +986,8 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   if (drawn_depth != nullptr) {
     late_layers = (runtime.pass_depth ? LATE_PASS_DEPTH : 0u)
                   | ((water_bed.frame == runtime.frame && runtime.settings.water_guide != WATER_GUIDE_WATER_ONLY) ? LATE_BED : 0u)
-                  | (water_bed.sea_frame == runtime.frame ? LATE_SEA : 0u);
+                  | (water_bed.sea_frame == runtime.frame ? LATE_SEA : 0u)
+                  | ((bridge.hit_distance_filled && !bridge.hit_distance_written) ? LATE_FILLED : 0u);
   }
   const GuidesCamera guides_camera = {
       .inverse_view_projection = runtime.camera.inverse_view_projection,
@@ -1007,8 +1009,16 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   }
   std::array<ID3D11ShaderResourceView*, VIEWS> inputs = {gbuffer[0], gbuffer[1], gbuffer[2], water_motion};
   std::array<ID3D11Buffer*, CONSTANTS> constants = {runtime.objects.guides_camera.Get()};
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // What a pixel's hit distance is without a reflection traced there (the shader's u5), before this frame's reflections; a
+  // frame that has theirs keeps them. Evaluate's own fill is then not needed.
+  if (drawn_depth == nullptr && targets == nullptr && bridge.hit_distance_fill && !bridge.hit_distance_written) {
+    guides[5] = bridge.rr_hit_distance.uav.Get();
+    bridge.hit_distance_filled = true;
+  }
+#endif
   if (drawn_depth != nullptr) {
-    if (bridge.hit_distance_written) guides[5] = bridge.rr_hit_distance.uav.Get();
+    if (bridge.hit_distance_written || bridge.hit_distance_filled) guides[5] = bridge.rr_hit_distance.uav.Get();
     inputs[4] = drawn_depth;
     inputs[5] = runtime.pass_depth.Get();
     for (size_t index = 0; index < water_bed.textures.size(); ++index) inputs[6 + index] = water_bed.textures[index].srv.Get();
@@ -2194,7 +2204,8 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       bind(objects.rr_surface_guides.Get(),
            {surface[surface_export::NORMAL].Get(), surface[surface_export::ALBEDO].Get(), surface[surface_export::SPECULAR].Get(),
             surface[surface_export::DEPTH].Get(), depth_view},
-           {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(), bridge.roughness.uav.Get()});
+           {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(), bridge.roughness.uav.Get(),
+            ((bridge.hit_distance_written || bridge.hit_distance_filled) ? bridge.rr_hit_distance.uav.Get() : nullptr)});
       native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
       bind(nullptr, {}, {});
       native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());

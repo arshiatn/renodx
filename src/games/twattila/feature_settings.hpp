@@ -76,6 +76,7 @@ struct AaSliders {
   float frame_limit = 0.f;         // Reflex's limit, rendered frames per second (0: off)
   float frame_preset = 0.f;        // frame generation's: the driver's, A, B, C
   float hud_recomposition = 1.f;   // frame generation's: the UI laid over the generated frames
+  float hud_recomposition_xess = 0.f;  // XeSS's own: off as Intel ships it (XeSS-FG guide "Recommendations for UI Handling")
   float frame_debug_view = 0.f;    // frame generation's: off, the HUD-less image, the UI layer
   float texture_lod_bias = 2.f;    // DLSS's: off, matched, sharper, sharpest
   float object_motion = 1.f;       // DLAA's: units', props' and cloth's own motion
@@ -180,7 +181,7 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       .reflex = static_cast<uint32_t>(std::clamp(sliders.reflex, 0.f, 2.f)),
       .frame_limit = static_cast<uint32_t>(std::clamp(sliders.frame_limit, 0.f, 240.f)),
       .frame_preset = static_cast<uint32_t>(std::clamp(sliders.frame_preset, 0.f, 3.f)),
-      .hud_recomposition = (sliders.hud_recomposition != 0.f),
+      .hud_recomposition = ((dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS ? sliders.hud_recomposition_xess : sliders.hud_recomposition) != 0.f),
       .frame_debug_view = static_cast<uint32_t>(std::clamp(sliders.frame_debug_view, 0.f, 2.f)),
       .texture_lod_bias = std::clamp(static_cast<int>(sliders.texture_lod_bias), 0, 3),
       .object_motion = ((sliders.method == 4.f ? sliders.taa_motion : sliders.object_motion) != 0.f),
@@ -668,7 +669,7 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .default_value = 0.f,
                                             .label = "Frame Generation (Experimental)",
                                             .section = AA_SECTION,
-                                            .tooltip = "NVIDIA DLSS Frame Generation: frames shown per rendered frame. Turn the game's VSync off.\n"
+                                            .tooltip = "NVIDIA DLSS Frame Generation: frames shown per rendered frame. V-Sync works with it; off: less input lag.\n"
                                                        "2x: RTX 40 or newer. 3x to 6x and Dynamic (as many as the display's refresh rate takes): RTX 50.\n"
                                                        "Needs DLAA, a windowed or borderless game,\n"
                                                        "and Streamline's files next to renodx-tw-dlaa64.exe.",
@@ -696,11 +697,11 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .section = AA_SECTION,
                                             .tooltip = "Caps the rendered frame rate with NVIDIA Reflex (frame generation multiplies it). A cap\n"
                                                        "the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                                                       "Needs Reflex or frame generation on. 0: off.",
+                                                       "0: off.",
                                             .min = 0.f,
                                             .max = 240.f,
                                             .format = "%d fps",
-                                            .is_enabled = [sliders] { return sliders->reflex != 0.f || (Upscaling(*sliders) && sliders->frame_generation != 0.f); },
+                                            .is_enabled = [sliders] { return dlaa_bridge::OnNvidia() || (Upscaling(*sliders) && sliders->frame_generation != 0.f); },
                                         },
                                         new renodx::utils::settings::Setting{
                                             .key = "FrameGenerationHudRecomposition",
@@ -712,6 +713,20 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .tooltip = "Lays the HUD over the generated frames instead of warping it with the scene (no HUD smears).",
                                             .labels = {"Off", "On"},
                                             .is_enabled = [sliders] { return Upscaling(*sliders) && sliders->frame_generation != 0.f; },
+                                            .is_visible = [] { return dlaa_bridge::FrameGenerationBackend() != dlaa_bridge::FG_BACKEND_XESS; },
+                                        },
+                                        new renodx::utils::settings::Setting{
+                                            .key = "FrameGenerationHudRecompositionXess",
+                                            .binding = &sliders->hud_recomposition_xess,
+                                            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                                            .default_value = 0.f,
+                                            .label = "HUD Recomposition",
+                                            .section = AA_SECTION,
+                                            .tooltip = "Off, as Intel recommends: XeSS moves the HUD with the picture, as smooth as the generated frames.\n"
+                                                       "On: the HUD is laid over them unchanged: no smears, but markers move only with the rendered frames.",
+                                            .labels = {"Off", "On"},
+                                            .is_enabled = [sliders] { return Upscaling(*sliders) && sliders->frame_generation != 0.f; },
+                                            .is_visible = [] { return dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS; },
                                         },
                                         new renodx::utils::settings::Setting{
                                             .key = "FrameGenerationPreset",

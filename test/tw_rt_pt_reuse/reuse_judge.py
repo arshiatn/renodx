@@ -1,6 +1,6 @@
 # Copyright (C) 2026 ArshiaTN
 # SPDX-License-Identifier: MIT
-"""The one judge of the path reuse arms (R-2560, R-2561, R-2562, R-2564, R-2565): bars A, B1 / B2, C, M and D.
+"""The one judge of the path reuse arms (R-2560, R-2561, R-2562, R-2564, R-2565): bars A, B1 / B2, C, M, D and N.
 
 python -I reuse_judge.py selftest         made-up planes with known answers, no card, under a minute
 python -I reuse_judge.py judge <file>     one word a line: PASS, FAIL, UNJUDGED (no verdict) or INVALID (no measurement)
@@ -16,6 +16,8 @@ The file, a line each, key=value; paths from its own folder:
   judge bar=A|B|C|D|M|COLOUR|FRESH view=<one, or for C several with commas> setting= arm= [base=near1]
   judge bar=BODY|NOISE view=<one, or several: the worst counts> setting= arm= [expect=FAIL: a control, caught in one view at least] and for BODY
         report=1 | against=<form> | [whole=<share>] [within=<errors>] [ahead=<errors>] [behind=<errors, or a name in limits.txt>] [third=<form>]
+        for C: [rule=good] as good is enough; [axis=0|1|2] brightness or a colour axis; base= another form than near1: both read on the near curve
+        bar=N setting= arm= curve=<forms with commas> [clock=t4k]   noise after Ray Reconstruction, start against start (the plays have rr=)
 Exit: 0 PASS, 1 FAIL, 2 UNJUDGED, 3 INVALID; the worst line decides, in the order INVALID, FAIL, UNJUDGED, PASS.
 """
 import glob, hashlib, os, re, shlex, struct, sys
@@ -24,13 +26,15 @@ import numpy as np
 PASS, FAIL, UNJUDGED, INVALID = "PASS", "FAIL", "UNJUDGED", "INVALID"
 EXIT = {PASS: 0, FAIL: 1, UNJUDGED: 2, INVALID: 3}
 WORST = (INVALID, FAIL, UNJUDGED, PASS)
-WORDS = re.compile(r"(none|base|near[123468]|pair1ec?|pair[13]r?c?)(\+list[fw])?|list[fw]|check6[ns]?|cellsnew")
+WORDS = re.compile(r"(none|base|match1|near[123468]|pair1ec?|pair[13]r?c?|pair3t[cv]?)(\+list[fw])?|list[fw]|check6[ns]?|cellsnew")
 LUMA = np.array([.2126, .7152, .0722])
 # Luminance and the two colour axes of YCoCg.
 AXES = np.array([LUMA, [.5, 0, -.5], [-.25, .5, -.25]])
 CLASSES = {1: "joined at the first hit", 2: "drawn again", 3: "joined at a light or the sky"}
 ROWS, COLUMNS, DRAWS, BAND = 4, 6, 2000, 64
 COUNT_ERRORS = 5.  # standard errors
+AS_GOOD = 1.05  # "as good": the range holds 1.00 or lies below it, and its upper end is not above this (else too noisy to say so)
+BLOCK = 64  # pixels, bar N's draws
 
 
 class Invalid(Exception):
@@ -168,9 +172,12 @@ def light(truth, labels, base, again, arm, moving=False, names=None):
         text += f", the picture as one {total[0] / light_of_all - 1:+.2%}, its margin {bar / light_of_all:.2%}{' OVER' if whole_off else ''}"
     if names:
         text += "; " + ", ".join(f"{n} {share[tiles + i]:+.2%}{'' if judged[tiles + i] else ' (unjudged)'}{' OVER' if over[tiles + i] else ''}" for i, n in enumerate(names))
+    # Where the base itself is off, the setting, its wiring or the truth is asked first: no arm fails beside it.
+    if not moving and wrong > 2:
+        return UNJUDGED, text + f"; NO VERDICT: the base itself is off in {wrong} tiles"
     if whole_off or (over.any() and not nearer):
         return FAIL, text
-    if blind or over.any() or judged[:tiles].sum() < 12 or (not moving and wrong > 2) or (moving and names and not judged[tiles:tiles + 2].any()):
+    if blind or over.any() or judged[:tiles].sum() < 12 or (moving and names and not judged[tiles:tiles + 2].any()):
         return UNJUDGED, text
     return PASS, text
 
@@ -332,47 +339,58 @@ def curve(points, time):
 
 
 def equal_time(view, times=("t4k", "town")):
-    """Bar C on one view. view: truth, near {form: (samples, play)}, again (near1's A / A samples), arm (samples, play), classes."""
+    """Bar C on one view. view: truth, near {form: (samples, play)}, again (near1's A / A samples), arm (samples, play), classes,
+    base (samples, play): the arm against it, each over the near curve at its own time; axis: of AXES."""
     truth, near, (arm, fields) = view["truth"], view["near"], view["arm"]
     keys = [k for k, _ in arm]
-    if any([k for k, _ in s] != keys for s, _ in near.values()):
+    base, axis = view.get("base"), view.get("axis", 0)
+    if any([k for k, _ in s] != keys for s, _ in [*near.values()] + ([base] if base else [])):
         raise Invalid("the arm's samples and the base's are not of the same starts and frames")
     lines, worst = [], correlation(near["near1"][0], truth)
-    products = {name: gram(s, truth)[0] for name, (s, _) in near.items()} | {"arm": gram(arm, truth)[0], "again": gram(view["again"], truth)[0]}
-    own = truth.own[0]
+    played = {name: s for name, (s, _) in near.items()} | {"arm": arm, "again": view["again"]} | ({"base": base[0]} if base else {})
+    products = {name: gram(s, truth, None, AXES[axis:axis + 1])[0] for name, s in played.items()}
+    own = truth.own[axis]
     values = {name: error_and_bias(g, own) for name, g in products.items()}
     draws = np.random.default_rng(1).integers(0, len(arm), (DRAWS, len(arm)))
     # A / A: one difference can be near 0 by chance, so its size is that of 95 % of the draws.
     pairs = [(error_and_bias(products["again"], own, d), error_and_bias(products["near1"], own, d)) for d in draws]
     floor, bias_floor = (np.percentile(np.abs(d), 95) for d in ([a[0] / b[0] - 1 for a, b in pairs], [a[1] - b[1] for a, b in pairs]))
-    out = {"floor": floor, "verdicts": []}
+    out = {"floor": floor, "verdicts": [], "ranges": []}
     lines.append(f"correlation of samples {worst:+.2f}; E " + ", ".join(f"{n} {v[0]:.4g} (bias {v[1]:.2g})" for n, v in values.items()) + f"; A / A {floor:.2%}")
     for name in times:
-        if name not in fields:
+        if name not in fields or base and name not in base[1]:
             continue
         time, clock = float(fields[name]), {n: float(p[name]) for n, (_, p) in near.items()}
         first = clock["near1"]
-        at = lambda source, part: curve([(clock[n], source[n][part]) for n in near], time)
-        if time < first:
+        at = lambda source, part, time=time: curve([(clock[n], source[n][part]) for n in near], time)
+        if base:
+            other = float(base[1][name])
+            if at(values, 0) is None or at(values, 0, other) is None:
+                out["verdicts"].append("outside")
+                lines.append(f"{name}: {time:.3f} or the base's {other:.3f} is outside the curve ({first:.3f} to {max(clock.values()):.3f})")
+                continue
+            against = lambda some: some["arm"][0] / at(some, 0) / (some["base"][0] / at(some, 0, other))
+            limit = values["base"][1]
+        elif time < first:
             ratio = values["arm"][0] / values["near1"][0]
             won = ratio - 1 <= floor and first - time > float(fields.get("spread", 0)) and values["arm"][1] <= values["near1"][1] + bias_floor
             out["verdicts"].append("win" if won else "loss")
             lines.append(f"{name}: {time:.3f}, faster than near1's {first:.3f}; E {ratio:.4f} of near1's: {out['verdicts'][-1]}")
             continue
-        if at(values, 0) is None:
+        elif at(values, 0) is None:
             out["verdicts"].append("outside")
             lines.append(f"{name}: {time:.3f} is past the curve's last point {max(clock.values()):.3f}: play near6 / near8, nothing is read outside the points")
             continue
-        ratio = values["arm"][0] / at(values, 0)
-        drawn = []
-        for draw in draws:
-            some = {n: error_and_bias(products[n], own, draw) for n in (*near, "arm")}
-            drawn.append(some["arm"][0] / at(some, 0))
+        else:
+            against, limit = lambda some: some["arm"][0] / at(some, 0), at(values, 1)
+        ratio = against(values)
+        drawn = [against({n: error_and_bias(products[n], own, draw) for n in products if n != "again"}) for draw in draws]
         low, high = np.percentile(drawn, (2.5, 97.5))
-        biased = values["arm"][1] > at(values, 1) + bias_floor
+        biased = values["arm"][1] > limit + bias_floor
         out["verdicts"].append("biased" if biased and ratio < 1 else "win" if high < 1 - 1e-9 else "loss" if ratio - 1 > floor else "even")
-        lines.append(f"{name}: {time:.3f}; E / the curve's {ratio:.4f} ({low:.4f} to {high:.4f}), bias {values['arm'][1]:.3g} against {at(values, 1):.3g} + {bias_floor:.2g}: {out['verdicts'][-1]}")
+        lines.append(f"{name}: {time:.3f}; E / {'the base, both over ' if base else ''}the curve's {ratio:.4f} ({low:.4f} to {high:.4f}), bias {values['arm'][1]:.3g} against {limit:.3g} + {bias_floor:.2g}: {out['verdicts'][-1]}")
         out["range"] = ratio, low, high
+        out["ranges"].append((low, high))
     if view.get("classes") is not None:
         for number, what in CLASSES.items():
             inside = (view["classes"] == number) & truth.lit
@@ -386,12 +404,14 @@ def equal_time(view, times=("t4k", "town")):
     return out, lines
 
 
-def win(views, moves=False):
-    """WIN: below 1.00 with its whole range in at least two of the three views, in none above it by more than A / A."""
-    lines, kinds, bad = [], [], False
+def win(views, moves=False, good=False):
+    """WIN: below 1.00 with its whole range in at least two of the three views, in none above it by more than A / A.
+    good: AS GOOD is enough: in every view the range holds 1.00 or lies below it, none above by more than A / A."""
+    lines, kinds, ranges, bad = [], [], [], False
     for name, view in views.items():
         out, text = equal_time(view)
         lines += [f"{name}: {line}" for line in text]
+        ranges += out["ranges"]
         bad = bad or out["correlated"] or "outside" in out["verdicts"] or len(out["verdicts"]) < 2
         # A win must hold with both times.
         kinds.append("loss" if {"loss", "biased"} & set(out["verdicts"]) else "win" if set(out["verdicts"]) == {"win"} else "even")
@@ -399,6 +419,10 @@ def win(views, moves=False):
         return UNJUDGED, lines + ["against the moves a pixel, not against time: a first look, no verdict"]
     if bad:
         return UNJUDGED, lines + ["samples too close together, a time outside the curve, or one of the two times not given"]
+    if good:
+        worse, unsure = "loss" in kinds or any(low > 1 for low, _ in ranges), any(high > AS_GOOD for _, high in ranges)
+        verdict, said = (FAIL, "not as good") if worse else (UNJUDGED, f"a range reaches above {AS_GOOD}: more samples") if unsure else (PASS, "AS GOOD")
+        return verdict, lines + [f"views: {', '.join(kinds)}: {said}"]
     won = "loss" not in kinds and kinds.count("win") >= 2
     return (PASS if won else FAIL), lines + [f"views: {', '.join(kinds)}: {'WIN' if won else 'no win'}"]
 
@@ -525,13 +549,46 @@ def denoised(arm, arm_again, base, base_again):
     return (PASS if (a <= b + floor).all() else FAIL), "; ".join(f"{n} {x:.5f} against {y:.5f} + {f:.5f}" for n, x, y, f in zip(("change", "noise"), a, b, floor))
 
 
+# ---- bar N (after Ray Reconstruction, start against start) ---------------------------------------------------------------------
+def apart(starts):
+    """Two starts at the same frames, a block's mean of (a - b)^2 / 2 over the light there: a pixel's, and after the 7 x 7 blur.
+    What stands still in one start (reuse makes such patterns) is noise here; bar D, inside one start, calls it calm."""
+    if len(starts) != 2 or len(starts[0]) != len(starts[1]):
+        raise Invalid("bar N needs two starts with the same frames")
+    total = 0.
+    for pair in zip(*starts):
+        if np.array_equal(*pair):
+            raise Invalid("two starts show one picture, bit for bit")
+        a, b = (r11(np.asarray(p)).astype("f8") for p in pair)
+        light = box((a + b) / 2)
+        scale, (rows, columns) = light + .1 * light.mean(), (n // BLOCK for n in light.shape)
+        each = np.array([(a - b)[3:-3, 3:-3], box(a - b)]) / scale
+        total = total + (each ** 2 / 2)[:, :rows * BLOCK, :columns * BLOCK].reshape(2, rows, BLOCK, columns, BLOCK).mean((2, 4)).reshape(2, -1)
+    return total / len(starts[0])
+
+
+def quiet(arm, points, time=0.):
+    """The arm's noise over the points' ({form: (time, starts)}) at the arm's own time; past an end point: against that point."""
+    mine, line = apart(arm), sorted(((t, apart(s)) for t, s in points.values()), key=lambda p: p[0])
+    clock = min(max(time, line[0][0]), line[-1][0])
+    draws = np.random.default_rng(4).integers(0, mine.shape[1], (DRAWS, mine.shape[1]))
+    kinds, said = [], [] if clock == time or len(line) == 1 else [f"{time:.3f} is outside the curve, against its end at {clock:.3f}"]
+    for kind, what in enumerate(("pixel", "7 x 7")):
+        of = lambda noise, draw=np.s_[:]: float(noise[kind][draw].mean() ** .5)
+        base = lambda draw=np.s_[:]: curve([(t, of(n, draw)) for t, n in line], clock) if len(line) > 1 else of(line[0][1], draw)
+        low, high = np.percentile([of(mine, d) / base(d) for d in draws], (2.5, 97.5))
+        kinds.append("quieter" if high < 1 else "noisier" if low > 1 else "as quiet" if high <= AS_GOOD else "unsure")
+        said.append(f"{what} {of(mine):.5f}, over the curve's {of(mine) / base():.4f} ({low:.4f} to {high:.4f}): {kinds[-1]}")
+    return (FAIL if "noisier" in kinds else UNJUDGED if "unsure" in kinds else PASS), "; ".join(said)
+
+
 # ---- the file of plays ---------------------------------------------------------------------------------------------------------
 def judge(path):
     folder, views, plays, verdicts = os.path.dirname(os.path.abspath(path)), {}, [], []
     load = lambda name: np.load(os.path.join(folder, name), mmap_mode="r")
     truth_of = lambda v, key="file": Truth(load(views[v]["truth"][key]), [int(n) for n in views[v]["truth"]["paths"].split(",")])
 
-    def pick(view, setting, form, again=0):
+    def chosen(view, setting, form, again=0):
         found = [p for p in plays if (p["view"], p["setting"], p["form"], int(p.get("set", 0))) == (view, setting, form, again)]
         if not found:
             raise Invalid(f"no play of {form} ({setting}, set {again}) on {view}")
@@ -540,9 +597,16 @@ def judge(path):
         for play in found:
             if not WORDS.fullmatch(play.get("word", form)):
                 raise Invalid(f"unknown reuse word {play.get('word', form)}")
+        return found
+
+    def pictures(play):
+        w, h = (int(n) for n in play.get("size", "3840x2160").split("x"))
+        return np.memmap(os.path.join(folder, play["rr"]), "<u4", "r").reshape(-1, h, w)
+
+    def pick(view, setting, form, again=0):
+        found = chosen(view, setting, form, again)
         if "rr" in found[0]:
-            w, h = (int(n) for n in found[0].get("size", "3840x2160").split("x"))
-            return np.memmap(os.path.join(folder, found[0]["rr"]), "<u4", "r").reshape(-1, h, w), found[0]
+            return pictures(found[0]), found[0]
         samples = sorted((s for p in found for s in samples_of(p, folder)), key=lambda s: s[0])
         return samples, found[0]
 
@@ -567,14 +631,21 @@ def judge(path):
             return verdict, said
         if line["bar"] == "D":
             return denoised(*(pick(names[0], setting, f, again)[0] for f in (arm, base) for again in (0, 1)))
+        if line["bar"] == "N":
+            clock, plays_of = line.get("clock", "t4k"), {f: chosen(names[0], setting, f) for f in (arm, *line["curve"].split(","))}
+            time = {f: float(found[0].get(clock, 0) if len(plays_of) == 2 else found[0][clock]) for f, found in plays_of.items()}
+            sets = {f: (time[f], [pictures(p) for p in found]) for f, found in plays_of.items()}
+            return quiet(sets[arm][1], {f: s for f, s in sets.items() if f != arm}, time[arm])
         if line["bar"] == "C":
             sets = {}
             for name in names:
                 near = {f: pick(name, setting, f) for f in sorted({p["form"] for p in plays if p["view"] == name and re.fullmatch("near[1-8]", p["form"])})}
                 sets[name] = {"truth": truth_of(name), "near": near, "again": pick(name, setting, "near1", 1)[0], "arm": pick(name, setting, arm),
-                              "classes": load(views[name]["classes"]) if "classes" in views[name] else None}
-                check_samples([s for s, _ in near.values()] + [sets[name]["again"], sets[name]["arm"][0]] if arm not in near else [s for s, _ in near.values()] + [sets[name]["again"]])
-            return win(sets, views[names[0]].get("clock") == "moves")
+                              "classes": load(views[name]["classes"]) if "classes" in views[name] else None,
+                              "base": pick(name, setting, base) if base != "near1" else None, "axis": int(line.get("axis", 0))}
+                others = {f: sets[name][key][0] for f, key in ((arm, "arm"), (base, "base")) if f not in near}
+                check_samples([s for s, _ in near.values()] + [sets[name]["again"], *others.values()])
+            return win(sets, views[names[0]].get("clock") == "moves", line.get("rule") == "good")
         view, truth, tested = views[names[0]], truth_of(names[0]), pick(names[0], setting, arm)[0]
         if line["bar"] == "B":
             own = pick(names[0], setting, base)[0] if arm != base else None
@@ -710,7 +781,42 @@ def more_cases(expect):
     twins = [(k, .5 * p + .5 * first[max(i - 1, 0)][1]) for i, (k, p) in enumerate(first)]
     expect(win({"a": view(better, 3., .3) | {"near": near | {"near1": (twins, near["near1"][1])}}})[0] == UNJUDGED, "C: neighbouring samples hang together: UNJUDGED")
 
+    # As good, another base, a colour axis (views of their own numbers: the same numbers three times would hide a chance).
+    half = 1 / 2 ** .5
+    good = lambda *arms, **more: win({str(i): view(play(1., s) if isinstance(s, float) else s, 3., .3, **more) for i, s in enumerate(arms)}, False, True)[0]
+    even = [play(1., .995 * half) for _ in range(3)]
+    expect(good(*even) == PASS and win({str(i): view(s, 3., .3) for i, s in enumerate(even)})[0] == FAIL, "C as good: a tie in three views is AS GOOD and no WIN")
+    expect(good(.5, .5, .9) == FAIL and good(.5, .5, half * 1.05) == FAIL, "C as good: one view above it is told apart")
+    uneven = [(k, p) for i in range(8) for k, p in play(1., (.3 if i % 2 else 1.33) * half)[2 * i:2 * i + 2]]
+    expect(good(.5, .5, uneven) == UNJUDGED, "C as good: a range that reaches above 1.05 is UNJUDGED, not as good")
+    base_at = lambda spread, time: (play(1., spread), {"t4k": time, "town": time / 10})
+    expect(win({str(i): view(play(1., .5), 3., .3, base=base_at(.5, 4.5)) for i in range(3)})[0] == PASS, "C with a base: the same E in less time wins")
+    expect(good(.5, .5, .5, base=base_at(.5, 3.)) == PASS and good(.55, .55, .55, base=base_at(.5, 3.)) == FAIL, "C with a base: itself is as good, a tenth more error is not")
+    expect(good(.5, .5, .5, base=base_at(.5, 1.5)) == UNJUDGED, "C with a base: its time outside the curve is UNJUDGED")
+    grey_part = lambda p: ((p - picture) @ LUMA)[..., None]
+    calmer = [(k, picture + grey_part(p) + .5 * (p - picture - grey_part(p))) for k, p in near["near2"][0]]
+    seen = [equal_time(view(calmer, 3., .3, axis=axis))[0]["range"][0] for axis in (0, 1, 2)]
+    expect(abs(seen[0] - 1) < 1e-6 and seen[1] < .9 and seen[2] < .9, "C a colour axis: half the colour error at the same brightness: " + ", ".join(f"{s:.3f}" for s in seen))
+    expect(all(WORDS.fullmatch(w) for w in ("match1", "pair3t", "pair3tc", "pair3tv")) and not any(WORDS.fullmatch(w) for w in ("pair3tx", "match2", "pair1t")), "the words of the papers' forms")
+
     pack = lambda level: np.uint32(np.clip((np.log2(level) + 15) * 64, 1, 1983)) << 11
+    big = (390, 646)
+    shown = lambda standing, moving, frames=6: np.array([pack(.2 * np.exp(own + random.normal(0, moving, big))) for own in [random.normal(0, standing, big)] for _ in range(frames)])
+    starts = lambda standing, moving: [shown(standing, moving) for _ in (0, 1)]
+    plain, frozen = starts(0., .05), starts(.1, .01)
+    expect(quiet(starts(0., .05), {"near1": (1., plain)})[0] == PASS and quiet(starts(0., .06), {"near1": (1., plain)})[0] == FAIL, "N: the base with other samples, and a fifth more noise")
+    expect(quiet(frozen, {"near1": (1., plain)})[0] == FAIL and denoised(*frozen, *plain)[0] == PASS, "N: a pattern that stands still in each start is noise (bar D calls it calm)")
+    points = {"D1": (1., starts(0., .08)), "D3": (3., starts(0., .04))}
+    seen = quiet(starts(0., .08 / 2 ** .5), points, 3 ** .5)
+    expect(seen[0] == PASS, "N: read at the arm's own time between two points: " + seen[1])
+    seen = quiet(starts(0., .045), points, 9.)
+    expect(seen[0] == FAIL and "against its end" in seen[1], "N: slower than the last point: against that point, and said")
+    try:
+        quiet([plain[0], plain[0]], {"near1": (1., plain)})
+        refused = False
+    except Invalid:
+        refused = True
+    expect(refused, "N: one start twice: INVALID")
     still = lambda: np.array([pack(.2 * np.exp(random.normal(0, .1, (90, 160)))) for _ in range(24)])
     drift = lambda: np.array([pack(.2 * np.exp(random.normal(0, .02, (90, 160))) * (1 + .15 * np.sin(np.pi * i / 23) * np.sin(np.arange(160) / 15)[None, :])) for i in range(24)])
     expect(denoised(drift(), drift(), still(), still())[0] == FAIL, "D: less change a frame, more slow wander: told apart")
@@ -791,6 +897,8 @@ def selftest():
     expect(one[0] == PASS and "of 23 judged" in one[1] and "base misses 1" in one[1], "A: a tile the base misses is UNJUDGED, not PASS or FAIL")
     wrong = np.where(tiles < 3, 1.05, 1.)[..., None]
     expect(light(t, tiles, [(k, p * wrong) for k, p in first], [(k, p * wrong) for k, p in again], play())[0] == UNJUDGED, "A: three such tiles: the view is UNJUDGED")
+    seen = light(t, tiles, [(k, p * wrong) for k, p in first], [(k, p * wrong) for k, p in again], play(.95))
+    expect(seen[0] == UNJUDGED and "NO VERDICT" in seen[1], "A: beside a base that is off in three tiles no arm fails: " + seen[1])
     expect(light(truth(blotch=np.where(tiles == 5, 1.05, 1.)), tiles, first, again, play())[0] == UNJUDGED, "A: a truth whose halves differ is UNJUDGED")
 
     regions = np.where((x > 200) & (x < 260) & (y > 60) & (y < 140), 1, np.where((x >= 260) & (x < 300) & (y > 60) & (y < 140), 2, 4))
@@ -848,6 +956,12 @@ def selftest():
         expect(write([*plays, "play view=v setting=u form=pear1 path=p0.npy", "judge bar=A view=v setting=u arm=pear1"]) == INVALID, "the file: an unknown reuse word is INVALID")
         expect(write([*plays, "judge bar=A view=v setting=u arm=pair3"]) == INVALID and write(plays) == INVALID, "the file: an empty selection, or nothing asked, is INVALID")
         expect(write([*plays, ask.replace("bar=A", "bar=E")]) == INVALID, "the file: an unknown bar is INVALID")
+        pictures(.1).repeat(5, 1).repeat(4, 2).tofile(folder + "/r0.raw")
+        pictures(.1).repeat(5, 1).repeat(4, 2).tofile(folder + "/r1.raw")
+        shown = [f"play view=v setting=s form={form} word=base start={s} rr=r{s ^ turn}.raw size=640x450" for form, turn in (("D1", 0), ("D2", 1)) for s in (0, 1)]
+        after = "judge bar=N view=v setting=s arm=D2 curve=D1"
+        expect(write([*shown, after]) == PASS and write([*shown[:3], after]) == INVALID, "the file: bar N over two starts each, and with one start missing")
+        expect(write([*shown, after + ",D3"]) == INVALID, "the file: bar N with a point of the curve missing is INVALID")
         expect(write([*plays[:4], plays[4].replace("p0", "gone"), plays[5], ask]) == INVALID, "the file: a picture that is not there is INVALID")
         expect(write([*plays[:4], plays[4].replace(",320", ""), plays[5], ask]) == INVALID, "the file: another number of frames than the pictures' is INVALID")
         expect(write([*(p + " of=2" for p in plays), ask]) == PASS and write([*plays[:4], plays[4] + " of=2", ask]) == INVALID, "the file: one of two starts missing is INVALID")

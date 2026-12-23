@@ -1190,7 +1190,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (version >= 23) shared->rt_nrd_off = scene->NrdOff();
     if (version >= 32) {
-      uint32_t answer = scene->DiOk();
+      uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
 #if defined(RENODX_RRG)
       if (ray_regeneration != nullptr) {
         answer |= ray_regeneration->Bits();
@@ -1769,8 +1769,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         reconstruction_idle = true;
       }
     }
-    // The worker's scene goes only with the worker idle (checked above; only this thread gives it work).
-    if (!worker_busy && scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE && !held_for_first_use(twattila::dlaa_bridge::WARM_RAY_TRACING)) {
+    // The worker's scene goes only with the worker idle (checked above; only this thread gives it work). ReSTIR PT's pipelines still being
+    // made: at a later wake, once made. Its end would wait for them, and the next request for its end, past the add-on's wait.
+#if defined(RENODX_UNIFIED_PT_MODULE)
+    const bool unified_making = !worker_busy && scene_live && scene->MakingUnified();
+#else
+    constexpr bool unified_making = false;
+#endif
+    if (!worker_busy && scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE && !unified_making
+        && !held_for_first_use(twattila::dlaa_bridge::WARM_RAY_TRACING)) {
       // Its pools' high-water marks at the end (PKG-F F0: a battle's peak), its memory line with the release's.
       if (const std::string pools = scene->PoolsLine("the idle release"); !pools.empty()) {
         LogWithTime(pools.c_str());

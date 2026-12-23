@@ -21,14 +21,15 @@ namespace twattila::dlaa_bridge {
 // v39 (R-2382): NGX's Ultra Quality sizes, at the block's end (render_sizes_ultra_quality).
 // v40 (no bytes, as v38): RT_SCENE_BOUNCE_SH asked. An older helper would leave the bounce at its texels and say nothing.
 // v41 (R-2647): what the settings will ask for, at the block's end (warm_features), made by the helper in the menus.
-// v42: no block has it (it was kept for RT_UNIFIED_PATHS); v44 and v45: neither (other branches' numbers).
+// v42, v44, v45 and v47 to v63: no block has them (other branches' numbers).
 // v43 (R-2381): the camera's place that the positions are relative to, the rest of the picture's jitter and the drawn triangles'
 // own normals, at the block's end (rt_eye). An older helper would take places from the eye for places in the world: refused.
 // v46 (R-2536): the whole list of torches in its own mapping, its length and the scene's middle grey at the block's end
 // (rt_light_total).
-// VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
-// bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 46;
+// v64 (R-2411; no bytes, as v38): NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS). A helper before it is refused, it would run
+// the older unified GI.
+// v65: the world place of the origin that frame generation's camera is given around, at the block's end (fg_world).
+constexpr uint32_t VERSION = 65;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -136,6 +137,10 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 // - RT_DI_OK_UNIFIED: the trace request ran the unified primary (its route's pipelines ready): never without listed torches.
 // - RT_DI_OK_UNIFIED_PATHS: the last Light Bounce request ran ReSTIR PT; that request alone sets and clears it (a trace
 //   request without RT_DI_UNIFIED clears it too).
+// - RT_DI_OK_UNIFIED_NO_ROOM: ReSTIR PT was asked and the card had too little free video memory for it; set and cleared where
+//   _PATHS is. It is looked at again at a new set, in a new scene and when the mode is chosen again.
+// - RT_DI_OK_UNIFIED_PAUSED: a GPU reset removed ray tracing's device in this game session: ReSTIR PT stays off until the game
+//   restarts. The helper adds it to every request's answer.
 // - RT_DI_OK_RAY_REGENERATION, _INSIDE and _STOPPED are AMD FSR Ray Regeneration's (R-2413), the helper's library's and no
 //   request's: neither the trace request's clear nor Close touches them. _INSIDE is written into the block around each call into
 //   AMD's code, from any thread, so every other writer keeps it as it finds it. On another card none is ever set.
@@ -144,6 +149,8 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
 constexpr uint32_t RT_DI_OK_UNIFIED = 2;
 constexpr uint32_t RT_DI_OK_UNIFIED_PATHS = 128;
+constexpr uint32_t RT_DI_OK_UNIFIED_NO_ROOM = 16384;
+constexpr uint32_t RT_DI_OK_UNIFIED_PAUSED = 32768;
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_INSIDE = 256;   // AMD's code is running now: a helper that ends with it stopped there
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_STOPPED = 512;  // it stopped an earlier helper or the graphics card: NRD, until the row moves
@@ -169,9 +176,9 @@ constexpr uint32_t RT_RESTIR_SHARC_DEPTH_3 = 128;
 // limit, NVIDIA's; 1 100 m, 2 50 m, 3 25 m). [OURS: the numbers and the three shorter reaches]
 constexpr uint32_t RT_RESTIR_UNIFIED_QUALITY_SHIFT = 8;
 constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
-// The helper this header is built with has ReSTIR PT (R-1865's host commit turns it on with VERSION <N>). Off, the add-on
-// asks for none of the unified mode: its helper would run the older unified GI.
-constexpr bool RT_UNIFIED_PATHS = false;
+// The helper this header is built with has ReSTIR PT (R-1865). Off, the add-on asks for none of the unified mode: its helper would
+// run the older unified GI.
+constexpr bool RT_UNIFIED_PATHS = true;
 static_assert(!RT_UNIFIED_PATHS || VERSION > 46, "ReSTIR PT needs a VERSION of its own: a v46 helper would run the older unified GI");
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
@@ -256,8 +263,10 @@ struct RtClusterSet {
   uint32_t triangles = 0;
   uint32_t offset = 0;
 };
-// Thin (v11): cloth and sails; with RT_LEAF_LIGHT a share of the sun passes them as it passes leaves.
+// Thin (v11): cloth and sails; with RT_LEAF_LIGHT a share of the sun passes them.
 constexpr uint32_t RT_THIN = 16;
+// With RT_THIN: the game culls its back faces, so each side of the sheet has triangles of its own (older helpers ignore it).
+constexpr uint32_t RT_THIN_TWICE = 8192;
 // Smoke (with RT_DYNAMIC | RT_FOLIAGE): particles as quads facing the sun, one radius toward it, each corner's UV (+-1)
 // times (1 + the particle's opacity, its radius); the sun's rays pass them dimmed, nothing else meets them.
 constexpr uint32_t RT_SMOKE = 32;
@@ -287,7 +296,8 @@ constexpr uint32_t RT_AMBIENT_OCCLUSION = 2;
 constexpr uint32_t RT_AMBIENT_QUARTER = 4;
 // The local lights' shadows (v9): rt_lights into rt_light_mask.
 constexpr uint32_t RT_LOCAL_LIGHTS = 8;
-// Light through leaves (v11): leaves on the way to the sun let a share of it through each (else they block it).
+// Light through cloth (v11): cloth and sails on the way to the sun let a share of it through; sent with RT_COLOURED_SHADOWS
+// (helpers before Coloured Shadows took RTXDI's form let it through leaves too).
 constexpr uint32_t RT_LEAF_LIGHT = 16;
 // Fog shadows (v11): the sun's mean visibility along each camera ray into rt_fog (a quarter of the textures' size each
 // way, R8: the texel's centre at render pixel 4 x + 2).
@@ -816,7 +826,8 @@ struct Shared {
   uint32_t rt_dynamic_uvs = 0;  // the helper's alpha-tested corners a request (by its GPU's memory; 0: RT_DYNAMIC_UVS / 2)
   // The addon's (v17): Ray Reconstruction's specular hit distance (R16F at the textures' size, made with the reflections'
   // textures, opened with the others; 0: none), which a reflections request with RT_REFLECTIONS_RAW writes (metres to
-  // what each pixel's reflection rays met; RR_SKY_HIT_DISTANCE where none met or none were traced). An evaluation with
+  // what each pixel's reflection rays met; RR_SKY_HIT_DISTANCE where none met, rr_specular.hlsli
+  // RrHitDistanceWithoutRay where none were traced). An evaluation with
   // `rr_hit_distance_written` 1 (written this frame, or the add-on's fill: Prepare's `hit_distance_fill`) gives it Ray
   // Reconstruction.
   uint64_t rr_hit_distance = 0;
@@ -963,6 +974,12 @@ struct Shared {
   uint32_t rt_light_flags = 0;
   float rt_middle_grey = 0.f;
   uint32_t rt_light_fill = 0;
+  // v65, frame generation. The addon's: where the origin of `fg_view_projection`, `fg_previous_view_projection` and `fg_camera`'s
+  // position stands in the world, metres; 0: they are the world's own. A game that keeps its camera near 0 (UE's translated
+  // world) hands its matrices over as they are, and the generators still get the camera's world position [NV: dxvk-remix
+  // rtx_ngx_wrapper.cpp:1087-1102, the motion between the clips apart from cameraPos; AMD: frame-interpolation-ml.md "Camera
+  // data"]. In world matrices float32 would lose up to 0.2 pixel at 1 km from the middle, 3 m away, 4K, near plane 0.1 m.
+  float fg_world[4] = {};  // xyz, w 0 (the block ends on 8 bytes)
 };
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -970,7 +987,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 46) return sizeof(Shared);
+  if (version >= 65) return sizeof(Shared);
+  if (version >= 46) return offsetof(Shared, fg_world);  // v64: no bytes
   if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes
   if (version >= 41) return offsetof(Shared, rt_eye);  // v42: no bytes
   if (version >= 39) return offsetof(Shared, warm_features);
@@ -1023,7 +1041,9 @@ static_assert(offsetof(Shared, rt_geo_normal) == offsetof(Shared, rt_jitter) + s
               "no padding before v43's 64-bit handle in the 32- and 64-bit builds");
 static_assert(SharedBytes(45) == offsetof(Shared, rt_geo_normal) + sizeof(uint64_t),
               "v46 starts right after v43's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
+static_assert(SharedBytes(46) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
+              "v65 starts right after v46's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, fg_world) + sizeof(Shared::fg_world),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.
