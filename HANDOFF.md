@@ -1816,6 +1816,7 @@
 - [x] 12-23 15:0x: R-2737: first contest decided: Light Bounce's 2023 paper stays, NVIDIA's 2016 radiosity loses in every scene (.65 to .78 against .78 to .90, exact room .04 against .58), fairness checks done; second contest: test host works; R-1835: first numbers: paired neighbours (HPG 2026) have 0.54 times the squared error of one neighbour, three neighbours 0.93; no verdict yet: the light test misses tiles for the shipped form too, and the paper's half over time is not built Owner: coord.
 - [x] 12-23 15:2x: R-2872: read 12-23: both cures right, nothing counts twice; one safety path gets a patch before the merge Owner: coord.
 - [x] 12-23 15:2x: R-2861: built and tested (e2a3adc5d): two layers of cloth 31 of 255 instead of 89, a leaf blocks; sun trace at 4K 5.88 to 4.83 ms in the forest; two readers next Owner: coord.
+- [x] 12-23 15:3x: R-870: The tower windows are not a hole in a texture: they lie behind the back of one-sided walls that the game doesn't draw but our rays hit (15 of 19 windows followed). RTX Remix lets path rays pass such backs and sun rays not: own design next, out of the cut-outs lane; R-2520: reviewed (one memory for sun and torches): merges after the unified row, with today's place for sample, target and ray as RTX Remix Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
