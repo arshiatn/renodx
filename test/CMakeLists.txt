@@ -9,7 +9,7 @@ add_custom_command(
     -DRENODX_TEST_RESHADE_DIR=${RENODX_TEST_RESHADE_DIR}
     -P ${CMAKE_CURRENT_SOURCE_DIR}/download_reshade.cmake
   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/download_reshade.cmake
-  COMMENT "Preparing ReShade 6.7.3 for runtime tests"
+  COMMENT "Preparing ReShade 6.9.0 for runtime tests"
   VERBATIM
 )
 add_custom_target(renodx_test_reshade_runtime DEPENDS ${RENODX_TEST_RESHADE_DLL})

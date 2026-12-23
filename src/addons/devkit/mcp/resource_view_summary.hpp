@@ -22,6 +22,8 @@ struct BufferViewSummary {
   std::uint64_t offset = 0u;
   std::optional<std::uint64_t> size = std::nullopt;
   bool full_range = false;
+  std::optional<std::uint32_t> structured_count = std::nullopt;
+  std::optional<std::uint32_t> structured_stride = std::nullopt;
 };
 
 // NOLINTNEXTLINE(readability-identifier-naming)
@@ -30,6 +32,8 @@ inline void to_json(json& j, const BufferViewSummary& value) {
       {"offset", value.offset},
       {"size", value.size.has_value() ? json(value.size.value()) : json(nullptr)},
       {"fullRange", value.full_range},
+      {"structuredCount", value.structured_count.has_value() ? json(value.structured_count.value()) : json(nullptr)},
+      {"structuredStride", value.structured_stride.has_value() ? json(value.structured_stride.value()) : json(nullptr)},
   };
 }
 
@@ -66,13 +70,22 @@ struct ViewSummary {
       case reshade::api::resource_view_type::unknown:
         break;
       case reshade::api::resource_view_type::buffer:
-        buffer = BufferViewSummary{
-            .offset = resource_view_desc.buffer.offset,
-            .size = resource_view_desc.buffer.size == UINT64_MAX
-                        ? std::nullopt
-                        : std::optional<std::uint64_t>(resource_view_desc.buffer.size),
-            .full_range = resource_view_desc.buffer.size == UINT64_MAX,
-        };
+        if (resource_view_desc.format == reshade::api::format::unknown) {
+          // Since ReShade 6.8 (API 20), structured views store count and stride in place of size.
+          buffer = BufferViewSummary{
+              .offset = resource_view_desc.buffer.offset,
+              .structured_count = resource_view_desc.buffer.structured.count,
+              .structured_stride = resource_view_desc.buffer.structured.stride,
+          };
+        } else {
+          buffer = BufferViewSummary{
+              .offset = resource_view_desc.buffer.offset,
+              .size = resource_view_desc.buffer.size == UINT64_MAX
+                          ? std::nullopt
+                          : std::optional<std::uint64_t>(resource_view_desc.buffer.size),
+              .full_range = resource_view_desc.buffer.size == UINT64_MAX,
+          };
+        }
         break;
       case reshade::api::resource_view_type::texture_1d:
       case reshade::api::resource_view_type::texture_1d_array:
@@ -85,9 +98,9 @@ struct ViewSummary {
       case reshade::api::resource_view_type::texture_cube_array:
         texture = TextureViewSummary{
             .first_level = resource_view_desc.texture.first_level,
-            .level_count = resource_view_desc.texture.level_count,
+            .level_count = resource_view_desc.texture.levels,
             .first_layer = resource_view_desc.texture.first_layer,
-            .layer_count = resource_view_desc.texture.layer_count,
+            .layer_count = resource_view_desc.texture.layers,
         };
         break;
     }

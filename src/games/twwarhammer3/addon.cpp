@@ -261,7 +261,7 @@ reshade::api::resource_view CopyFrame(reshade::api::command_list* cmd_list, resh
         frame_desc.texture.levels,
         frame_desc.texture.format,
         1,
-        reshade::api::memory_heap::gpu_only,
+        reshade::api::memory_heap::default_,
         reshade::api::resource_usage::shader_resource | reshade::api::resource_usage::copy_dest);
     if (!device->create_resource(data.desc, nullptr, reshade::api::resource_usage::shader_resource, &data.texture)) {
       data.texture = {0u};
@@ -834,7 +834,9 @@ bool OnCopyTextureRegion(
     reshade::api::resource source, uint32_t source_subresource, const reshade::api::subresource_box* source_box,
     reshade::api::resource dest, uint32_t dest_subresource, const reshade::api::subresource_box* dest_box,
     reshade::api::filter_mode) {
-  if (source_subresource != 0u || dest_subresource != 0u || dest_box != nullptr) return false;
+  if (source_subresource != 0u || dest_subresource != 0u) return false;
+  // Since ReShade 6.9 a copy with a source box brings its destination box at the origin too, not only elsewhere.
+  if (dest_box != nullptr && (dest_box->left != 0 || dest_box->top != 0 || dest_box->front != 0)) return false;
   return TryCopy(cmd_list, source, dest, source_box);
 }
 

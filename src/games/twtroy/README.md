@@ -1,5 +1,7 @@
 # A Total War Saga: TROY (RenoDX HDR, ATN)
 
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on). Remove RenoDX add-ons made for older ReShade versions from the game folder first: never mix old and new RenoDX add-ons.
+
 ### Review fixes: HDR picture, smoke, photo mode, sky (2026-12-22; built only, not run in game)
 
 - Fixed: **HDR (Extended)** changed the normal tones too. Up to about two thirds of SDR white (Highlight Expansion on) or

@@ -1,5 +1,7 @@
 # RenoDX — Tales of Arise (UE4 4.21, DX11)
 
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on). Remove RenoDX add-ons made for older ReShade versions from the game folder first: never mix old and new RenoDX add-ons.
+
 ## Next release: notes draft
 
 - Changed: settings saved at an old standard value move to the new one once: Screen-Space Shadows, the Light Bounce (GT-VBGI),

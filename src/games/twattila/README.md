@@ -1,7 +1,10 @@
 # Total War: ATTILA (RenoDX HDR, ATN)
 
+The 64-bit version requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on). The 32-bit version stays on ReShade 6.8. Remove RenoDX add-ons made for older ReShade versions from the game folder first: never mix old and new RenoDX add-ons. This includes the RenoDX DevKit, FPS Limiter and DLSS Fix: an old one still loads beside the new add-on, but the two do not fit together.
+
 ## Next release: notes draft
 
+- 64-bit: requires ReShade 6.9.0 or newer with add-on support. Remove RenoDX add-ons made for older ReShade versions from the game folder first, the RenoDX DevKit, FPS Limiter and DLSS Fix included. The 32-bit version stays on ReShade 6.8.
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light

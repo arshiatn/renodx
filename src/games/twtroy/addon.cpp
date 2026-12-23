@@ -273,7 +273,7 @@ reshade::api::resource_view CopyFrame(reshade::api::command_list* cmd_list, resh
         frame_desc.texture.levels,
         frame_desc.texture.format,
         1,
-        reshade::api::memory_heap::gpu_only,
+        reshade::api::memory_heap::default_,
         reshade::api::resource_usage::shader_resource | reshade::api::resource_usage::copy_dest);
     // A failed create stays until the frame's size, format or device changes (no retry a frame), logged once for each.
     if (!device->create_resource(data.desc, nullptr, reshade::api::resource_usage::shader_resource, &data.texture)) {
@@ -384,7 +384,7 @@ void Keep(reshade::api::command_list* cmd_list) {
       std::array<float, 4> traced = {1.f, 0.2f, 0.f, 0.5f};
       const reshade::api::subresource_data initial = {.data = traced.data(), .row_pitch = SIZE, .slice_pitch = SIZE};
       if (!device->create_resource(
-              reshade::api::resource_desc(SIZE, reshade::api::memory_heap::gpu_only,
+              reshade::api::resource_desc(SIZE, reshade::api::memory_heap::default_,
                                           reshade::api::resource_usage::constant_buffer | reshade::api::resource_usage::copy_dest),
               &initial, reshade::api::resource_usage::constant_buffer, &data.buffer)) {
         data.buffer = {0u};

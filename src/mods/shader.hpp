@@ -346,7 +346,7 @@ static void OnInitDevice(reshade::api::device* device) {
     if (constants_buffer_size != 0u) {
       const reshade::api::resource_desc desc(
           constants_buffer_size,
-          reshade::api::memory_heap::cpu_to_gpu,
+          reshade::api::memory_heap::upload,
           reshade::api::resource_usage::constant_buffer);
       if (device->create_resource(
               desc,
@@ -441,7 +441,7 @@ static void OnInitDevice(reshade::api::device* device) {
                   if (!device->create_resource(
                           reshade::api::resource_desc(
                               size,
-                              reshade::api::memory_heap::cpu_to_gpu,
+                              reshade::api::memory_heap::upload,
                               reshade::api::resource_usage::constant_buffer),
                           nullptr,
                           reshade::api::resource_usage::constant_buffer,
@@ -962,12 +962,12 @@ static bool OnCreatePipelineLayout(
           cbv_index = param.push_descriptors.dx_register_index + param.push_descriptors.count;
         }
       }
-    } else if (is_dx && param.type == reshade::api::pipeline_layout_param_type::descriptor_table_with_static_samplers) {
+    } else if (is_dx && param.type == reshade::api::pipeline_layout_param_type::descriptor_table_with_flags) {
       if (device_api == reshade::api::device_api::d3d12) {
-        if (param.descriptor_table_with_static_samplers.count != 0u
-            && param.descriptor_table_with_static_samplers.ranges[0].count != 0u) {
-          for (uint32_t range_index = 0; range_index < param.descriptor_table_with_static_samplers.count; ++range_index) {
-            const auto& range = param.descriptor_table_with_static_samplers.ranges[range_index];
+        if (param.descriptor_table_with_flags.count != 0u
+            && param.descriptor_table_with_flags.ranges[0].count != 0u) {
+          for (uint32_t range_index = 0; range_index < param.descriptor_table_with_flags.count; ++range_index) {
+            const auto& range = param.descriptor_table_with_flags.ranges[range_index];
             if (range.count == 0u) continue;
             if (range.type == reshade::api::descriptor_type::sampler && range.static_samplers != nullptr) continue;
             dword_count += 1u;
@@ -977,8 +977,8 @@ static bool OnCreatePipelineLayout(
       } else {
         dword_count += 1u;
       }
-      for (uint32_t range_index = 0; range_index < param.descriptor_table_with_static_samplers.count; ++range_index) {
-        const auto& range = param.descriptor_table_with_static_samplers.ranges[range_index];
+      for (uint32_t range_index = 0; range_index < param.descriptor_table_with_flags.count; ++range_index) {
+        const auto& range = param.descriptor_table_with_flags.ranges[range_index];
         if (range.type == reshade::api::descriptor_type::constant_buffer) {
           if (
               range.dx_register_space == data->expected_constant_buffer_space
@@ -987,19 +987,19 @@ static bool OnCreatePipelineLayout(
           }
         }
       }
-    } else if (is_dx && param.type == reshade::api::pipeline_layout_param_type::push_descriptors_with_static_samplers) {
-      const bool static_sampler_param = param.descriptor_table_with_static_samplers.count != 0u
-                                        && param.descriptor_table_with_static_samplers.ranges[0].static_samplers != nullptr;
+    } else if (is_dx && param.type == reshade::api::pipeline_layout_param_type::push_descriptors_with_ranges_and_flags) {
+      const bool static_sampler_param = param.descriptor_table_with_flags.count != 0u
+                                        && param.descriptor_table_with_flags.ranges[0].static_samplers != nullptr;
       if (static_sampler_param && pdss_index == -1) pdss_index = param_index;
       if (static_sampler_param) {
         // Static samplers are not root parameters and do not count against the D3D12 root signature DWORD budget.
       } else if (device_api == reshade::api::device_api::d3d12) {
-        if (param.descriptor_table_with_static_samplers.count != 0u
-            && param.descriptor_table_with_static_samplers.ranges[0].count != 0u) {
-          if (param.descriptor_table_with_static_samplers.count == 1u
-              && param.descriptor_table_with_static_samplers.ranges[0].count == 1u
-              && param.descriptor_table_with_static_samplers.ranges[0].binding == 0u) {
-            switch (param.descriptor_table_with_static_samplers.ranges[0].type) {
+        if (param.descriptor_table_with_flags.count != 0u
+            && param.descriptor_table_with_flags.ranges[0].count != 0u) {
+          if (param.descriptor_table_with_flags.count == 1u
+              && param.descriptor_table_with_flags.ranges[0].count == 1u
+              && param.descriptor_table_with_flags.ranges[0].binding == 0u) {
+            switch (param.descriptor_table_with_flags.ranges[0].type) {
               case reshade::api::descriptor_type::constant_buffer:
               case reshade::api::descriptor_type::buffer_shader_resource_view:
               case reshade::api::descriptor_type::buffer_unordered_access_view:
@@ -1011,8 +1011,8 @@ static bool OnCreatePipelineLayout(
                 break;
             }
           } else {
-            for (uint32_t range_index = 0; range_index < param.descriptor_table_with_static_samplers.count; ++range_index) {
-              const auto& range = param.descriptor_table_with_static_samplers.ranges[range_index];
+            for (uint32_t range_index = 0; range_index < param.descriptor_table_with_flags.count; ++range_index) {
+              const auto& range = param.descriptor_table_with_flags.ranges[range_index];
               if (range.count == 0u) continue;
               if (range.type == reshade::api::descriptor_type::sampler && range.static_samplers != nullptr) continue;
               dword_count += 1u;
@@ -1023,8 +1023,8 @@ static bool OnCreatePipelineLayout(
       } else {
         dword_count += 2;
       }
-      for (uint32_t range_index = 0; range_index < param.descriptor_table_with_static_samplers.count; ++range_index) {
-        auto range = param.descriptor_table_with_static_samplers.ranges[range_index];
+      for (uint32_t range_index = 0; range_index < param.descriptor_table_with_flags.count; ++range_index) {
+        auto range = param.descriptor_table_with_flags.ranges[range_index];
         if (range.type == reshade::api::descriptor_type::constant_buffer) {
           if (
               range.dx_register_space == data->expected_constant_buffer_space
@@ -1451,20 +1451,20 @@ static void OnInitPipelineLayout(
           cbv_index = param.push_descriptors.dx_register_index + param.push_descriptors.count;
         }
       }
-    } else if (param.type == reshade::api::pipeline_layout_param_type::descriptor_table_with_static_samplers) {
+    } else if (param.type == reshade::api::pipeline_layout_param_type::descriptor_table_with_flags) {
       if (device_api == reshade::api::device_api::d3d12
-          && param.descriptor_table_with_static_samplers.count != 0u
-          && param.descriptor_table_with_static_samplers.ranges[0].count != 0u) {
-        for (uint32_t range_index = 0; range_index < param.descriptor_table_with_static_samplers.count; ++range_index) {
-          const auto& range = param.descriptor_table_with_static_samplers.ranges[range_index];
+          && param.descriptor_table_with_flags.count != 0u
+          && param.descriptor_table_with_flags.ranges[0].count != 0u) {
+        for (uint32_t range_index = 0; range_index < param.descriptor_table_with_flags.count; ++range_index) {
+          const auto& range = param.descriptor_table_with_flags.ranges[range_index];
           if (range.count == 0u) continue;
           if (range.type == reshade::api::descriptor_type::sampler && range.static_samplers != nullptr) continue;
           dword_count += 1u;
           break;
         }
       }
-      for (uint32_t range_index = 0; range_index < param.descriptor_table_with_static_samplers.count; ++range_index) {
-        auto range = param.descriptor_table_with_static_samplers.ranges[range_index];
+      for (uint32_t range_index = 0; range_index < param.descriptor_table_with_flags.count; ++range_index) {
+        auto range = param.descriptor_table_with_flags.ranges[range_index];
         if (range.type == reshade::api::descriptor_type::constant_buffer) {
           if (
               range.dx_register_space == data->expected_constant_buffer_space
@@ -1473,17 +1473,17 @@ static void OnInitPipelineLayout(
           }
         }
       }
-    } else if (param.type == reshade::api::pipeline_layout_param_type::push_descriptors_with_static_samplers) {
-      const bool static_sampler_param = param.descriptor_table_with_static_samplers.count != 0u
-                                        && param.descriptor_table_with_static_samplers.ranges[0].static_samplers != nullptr;
+    } else if (param.type == reshade::api::pipeline_layout_param_type::push_descriptors_with_ranges_and_flags) {
+      const bool static_sampler_param = param.descriptor_table_with_flags.count != 0u
+                                        && param.descriptor_table_with_flags.ranges[0].static_samplers != nullptr;
       if (!static_sampler_param
           && device_api == reshade::api::device_api::d3d12
-          && param.descriptor_table_with_static_samplers.count != 0u
-          && param.descriptor_table_with_static_samplers.ranges[0].count != 0u) {
-        if (param.descriptor_table_with_static_samplers.count == 1u
-            && param.descriptor_table_with_static_samplers.ranges[0].count == 1u
-            && param.descriptor_table_with_static_samplers.ranges[0].binding == 0u) {
-          switch (param.descriptor_table_with_static_samplers.ranges[0].type) {
+          && param.descriptor_table_with_flags.count != 0u
+          && param.descriptor_table_with_flags.ranges[0].count != 0u) {
+        if (param.descriptor_table_with_flags.count == 1u
+            && param.descriptor_table_with_flags.ranges[0].count == 1u
+            && param.descriptor_table_with_flags.ranges[0].binding == 0u) {
+          switch (param.descriptor_table_with_flags.ranges[0].type) {
             case reshade::api::descriptor_type::constant_buffer:
             case reshade::api::descriptor_type::buffer_shader_resource_view:
             case reshade::api::descriptor_type::buffer_unordered_access_view:
@@ -1495,8 +1495,8 @@ static void OnInitPipelineLayout(
               break;
           }
         } else {
-          for (uint32_t range_index = 0; range_index < param.descriptor_table_with_static_samplers.count; ++range_index) {
-            const auto& range = param.descriptor_table_with_static_samplers.ranges[range_index];
+          for (uint32_t range_index = 0; range_index < param.descriptor_table_with_flags.count; ++range_index) {
+            const auto& range = param.descriptor_table_with_flags.ranges[range_index];
             if (range.count == 0u) continue;
             if (range.type == reshade::api::descriptor_type::sampler && range.static_samplers != nullptr) continue;
             dword_count += 1u;
@@ -1505,8 +1505,8 @@ static void OnInitPipelineLayout(
         }
       }
       if (static_sampler_param && pdss_index == -1) pdss_index = param_index;
-      for (uint32_t range_index = 0; range_index < param.descriptor_table_with_static_samplers.count; ++range_index) {
-        auto range = param.descriptor_table_with_static_samplers.ranges[range_index];
+      for (uint32_t range_index = 0; range_index < param.descriptor_table_with_flags.count; ++range_index) {
+        auto range = param.descriptor_table_with_flags.ranges[range_index];
         if (range.type == reshade::api::descriptor_type::constant_buffer) {
           if (
               range.dx_register_space == data->expected_constant_buffer_space
@@ -2049,7 +2049,9 @@ inline void OnBindDescriptorTables(
     reshade::api::pipeline_layout layout,
     uint32_t first,
     uint32_t count,
-    const reshade::api::descriptor_table* tables) {
+    const reshade::api::descriptor_table* tables,
+    uint32_t,
+    const uint32_t*) {
   const bool is_vulkan = cmd_list->get_device()->get_api() == reshade::api::device_api::vulkan;
   reshade::api::pipeline_layout cloned_layout;
   {
@@ -2538,6 +2540,8 @@ inline constexpr auto OnCommandAction = []<typename T, typename Context>(
                                  : static_cast<const void*>(descriptor_views.data()),
           };
 
+#if RESHADE_API_VERSION < 21
+          // ReShade 6.9.0 (API 21) binds these root descriptors as UAVs itself.
           if (descriptor_stages == reshade::api::shader_stage::all_graphics
                      && context.cmd_list->get_device()->get_api() == reshade::api::device_api::d3d12
                      && first_view_push.type == reshade::api::descriptor_type::buffer_unordered_access_view
@@ -2557,6 +2561,13 @@ inline constexpr auto OnCommandAction = []<typename T, typename Context>(
                 first_view_push.layout_param,
                 update);
           }
+#else
+          context.cmd_list->push_descriptors(
+              descriptor_stages,
+              state.pipeline_details->injection_layout,
+              first_view_push.layout_param,
+              update);
+#endif
 
           span_begin = span_end;
         }
