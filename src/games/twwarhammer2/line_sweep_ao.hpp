@@ -305,9 +305,9 @@ inline bool DispatchInstead(reshade::api::command_list* cmd_list, std::span<cons
   return true;
 }
 
-// The result and its distance DispatchInstead drew since the last call, on `context`'s device; none: null.
-inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> TakeResult(ID3D11DeviceContext* context) {
-  internal::SameDevice(context);
+// The result and its distance DispatchInstead drew since the last call; none: null. Of the device the frame's sweep and
+// collect ran on (another one's went with their SameDevice).
+inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> TakeResult() {
   if (!std::exchange(internal::result_kept, false)) return nullptr;
   return internal::half_srv;
 }

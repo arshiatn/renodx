@@ -5,8 +5,12 @@
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
-  Textures and NVIDIA Reflex on, NVIDIA's NRD as the denoiser, Ray-Traced Shadow Softness. Set them again if you liked
-  yours better.
+  Textures and NVIDIA Reflex on, NVIDIA's NRD as the denoiser, Ray-Traced Shadow Softness, the ambient occlusion's Temporal
+  Smoothing and Denoiser. Set them again if you liked yours better.
+- Changed: **GT-VBAO** ambient occlusion is cleaned up the way NVIDIA's own sample does it: **Temporal Smoothing** and
+  **Denoiser** are on by default, without the fixed blur it always had. Both off: its plain result, with its noise. Under Ray
+  Reconstruction at Full resolution neither runs, as NVIDIA asks. Temporal Edge Fix is gone: the new form keeps old shading off
+  outlines by itself. (Tested on an RTX 5090, not run in game.)
 
 ### Fault round (2026-12-22; built, shaders tested on an RTX 5090, not run in game)
 
@@ -1181,7 +1185,9 @@ On atn-mods b435a0e6, the parity round 2 brief (ledger tools/tw/parity/shogun2.t
 - **GT-VBAO Temporal Smoothing, Temporal Edge Fix, Denoiser** (DLSS addon, Ambient Occlusion; Attila's keys ssao_temporal,
   ssao_edge_fix, ssao_denoise): twattila/ao_filter.hpp on the AO the sun light draws read (their t_ssao two slots below the
   G-buffer slot, the depth three above, camera_VS_PS copied into Attila's layout), as Warhammer II's; its noise moves each frame
-  only with Temporal Smoothing on (ssao_frame 0: the noise as before). No shared code changed.
+  only with Temporal Smoothing on (ssao_frame 0: the noise as before). No shared code changed. (Replaced on 2026-12-23 by
+  RTXPT's order: the collect draws with GTAO's 4 x 4 tile of 6 turns into the add-on's own target, ao_filter's denoise is the 4 x 4
+  filter on it, its resolve the history and the upsample; the 5 x 5 mean and Temporal Edge Fix are gone. test/tw_shogun2_ao.)
 - **Rarer objects in the rays** (DLSS addon, Ray Tracing; Attila's RayTracedUntracedCasters, 0 in Reset and RT/PT as
   Attila's): with the game's Tessellation on, rigid objects (rigidcommon vs30_displacement 5074655A) and the near terrain
   (terraintile vs30_infield_silouette_sm5 C24D8705) were left out of the rays (3-control-point patches); now their patches go
