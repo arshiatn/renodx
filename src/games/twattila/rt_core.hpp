@@ -1502,8 +1502,7 @@ struct Runtime {
   std::vector<std::array<float, 4>> lights;
   std::vector<std::array<float, 4>> light_colours;
   std::vector<uint8_t> light_kinds;
-  // Trace's pick: each candidate's score with its place; the candidates in the picked order for a trace not taken (both
-  // kept between frames for their room).
+  // Trace's pick: each candidate's score with its place (kept between frames for its room).
   struct LightRank {
     float score = 0.f;
     uint32_t index = 0;
@@ -1511,7 +1510,6 @@ struct Runtime {
   std::vector<LightRank> light_ranks;
   std::vector<uint32_t> lights_picked;  // the frame's list: places in lights_last (its room kept, as the workspace's)
   light_stacks::Workspace stack_workspace;
-  std::vector<LocalLight> lights_ranked;
   bool lights_traced = false;
   // This frame's trace's Torch and Fire Light in the Light Bounce: 0 none, 1 the lights' light in the bounce, 3 the
   // bounce's shadow ratio (the Light Bounce request asks the same).
@@ -5142,8 +5140,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     const size_t count = std::min<size_t>({candidates.size(), runtime.settings.light_count, light_ratio ? dlaa_bridge::RT_MAX_LIGHTS : dlaa_bridge::RT_ALL_LIGHTS});
     // Each light scored once, with its place. partial_sort's moves follow its comparisons alone, so the same lights land
     // in the same places, ties and NaN too (the scores SSE floats, the same bits each time; std::max({...}) kept: the
-    // STL's vectorized max_element picks among NaN and -0 / +0 otherwise than std::max of std::max). lights_last takes
-    // that whole order only when the helper does not take the trace (below): it is tried again this frame from there.
+    // STL's vectorized max_element picks among NaN and -0 / +0 otherwise than std::max of std::max). lights_last keeps its
+    // own order: a trace the helper does not take is not tried again this frame (refused_frame).
     auto& ranks = runtime.light_ranks;
     ranks.resize(candidates.size());
     for (uint32_t index = 0; index < ranks.size(); ++index) {
@@ -5426,17 +5424,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   if (!traced) {
     runtime.refused_frame = runtime.frame;
     NotTraced("the helper did not trace: " + dlaa_bridge::TraceStatus());
-  }
-  // Not taken: lights_last in the pick's whole order, as partial_sort of the lights themselves left it before (a trace
-  // again this frame starts from there). Taken: left filtered, not reordered, which is exact only because nothing reads
-  // it before Update swaps in the next frame's lights (both Trace overloads return once traced_frame is this frame).
-  // No lights picked: in its order.
-  if (!traced && lights) {
-    runtime.lights_ranked.clear();
-    for (const Runtime::LightRank& rank : runtime.light_ranks) {
-      runtime.lights_ranked.push_back(runtime.lights_last[rank.index]);
-    }
-    std::swap(runtime.lights_last, runtime.lights_ranked);
   }
   runtime.lights_traced = traced && lights;
   runtime.lights_in_bounce = (runtime.lights_traced && lights_in_bounce) ? (light_ratio ? 3u : 1u) : 0u;
