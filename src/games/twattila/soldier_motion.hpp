@@ -295,8 +295,9 @@ inline HRESULT TakePage(ID3D11Device* device, ID3D11DeviceContext* native, uint6
   return S_OK;
 }
 
-// The triangle's number: its own as NVIDIA's, or its first vertex' [OURS: on an NVIDIA card while its fast geometry shader is being
-// checked, the first second after a start, and behind a pixel shader that can not take SV_PrimitiveID].
+// The triangle's number: its own as NVIDIA's, or its first vertex' [OURS: only behind a pixel shader that can not take SV_PrimitiveID
+// (none known) and with SoldierNumber=vertex, a test. Triangles may share that vertex; the published form without that, meshoptimizer
+// 1.3's meshopt_generateProvokingIndexBuffer (meshoptimizer.h:187-198), needs an index buffer of our own for each of the game's meshes].
 enum class NumberForm : uint8_t { VERTEX, PRIMITIVE };
 struct VertexLayout {
   UINT position = 0;  // four halves
