@@ -274,6 +274,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sa
 #if defined(PT_LAB_IDENTITY)
 // The identity kernel asks a vertex's visibility again along the direction the path drew: the same start, mask and reach.
 static float3 pt_drawn_direction = 0.f;  // 0: the vertex's own
+static float3 pt_drawn_rays[16];         // the initial path's own directions, by the length of the vertex each went to
 #if defined(MUTANT_VERTEX_RAY_BACK)
 #define PT_VERTEX_DIRECTION(direction) (any(pt_drawn_direction != 0.f) ? pt_drawn_direction : -(direction))  // tests only: away from the vertex
 #else
@@ -550,6 +551,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     ray.Direction = ray_sample.outDirection;
     ray.TMin = 0.f;
     ray.TMax = PT_REACH;
+#if defined(PT_LAB_IDENTITY)
+    if (initial) pt_drawn_rays[min((uint)ctx.GetBounceDepth(), 15u)] = ray.Direction;
+#endif
     // A path surface's segment is the traced ray (its start lies 4 fp32 ulps off the surface: RTXPT's, LeavingOrigin).
     // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/
     // RAB_PathTracer.hlsli:488-494 (the ray recorded, then the reconnection's test, then the trace).

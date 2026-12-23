@@ -206,8 +206,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 prefix = 1.f;
     if (reservoir.rcVertexLength > 2u) RandomReplay(context, reservoir, replayed, replay, prefix, user_data);
     if (blocked) {
-      // The replay's sampler stands before the receiver's own draw.
-      RAB_SurfaceImportanceSampleBrdf(replayed, replay.replayRandomSamplerState, pt_drawn_direction);
+      // As the initial path kept it: drawn again from the replay's sampler it is a last digit off, enough for some of these.
+      pt_drawn_direction = pt_drawn_rays[min((uint)reservoir.rcVertexLength, 15u)];
       drawn_open = RAB_GetConservativeVisibility(replayed, reservoir.translatedWorldPosition);
     }
     const float scatter_pdf = RAB_SurfaceEvaluateBrdfPdf(receiver, direction);
