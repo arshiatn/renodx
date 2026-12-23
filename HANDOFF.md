@@ -1778,6 +1778,7 @@
 - [x] 12-23 13:4x: R-2059: S2 (N\unified_shine_join) is NVIDIA's own form of the mirrors; R-1945 folded in here; R-1945: closed into R-2059 Owner: coord.
 - [x] 12-23 13:4x: R-2381: step S0 (exact_places_1223b) passed its reader; merges right after surface_moved_1223b; step V next Owner: coord.
 - [x] 12-23 13:4x: R-2417: part B's call takes map places; order in N\fog_fold2\order.md Owner: coord.
+- [x] 12-23 13:4x: R-2880: so far 440 wiring rows read, 8 wrong, all small; bounced light's table still runs Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
