@@ -540,6 +540,9 @@ struct SceneShader {
   // A dynamic draw captured even when one with its key was this frame: its own transform lies outside the key (Rome
   // Remastered: one object buffer at VS b7 written again for each draw). False: one capture a key a frame.
   bool every_draw = false;
+  // A dynamic mesh the game draws in several passes of a frame at the same places (Attila's custom ground tiles: their depth, then their
+  // material): in the scene once, as its first pass drew it. Each pass draws the instances of one mesh in the same order.
+  bool drawn_in_passes = false;
   // The mesh drawn, by the host's own name for it (0: none given). Once a draw of it is dynamic (a door that opens, a cart that
   // starts), the still copies captured before leave the scene: the helper keeps a mesh no longer drawn for a while, and a
   // moving one would cast from where it stood too.
@@ -1263,6 +1266,9 @@ struct Runtime {
   std::vector<dlaa_bridge::RtCapture> captures;
   // Flat: its clear keeps its room, so a frame's inserts allocate nothing once a frame as large was seen.
   gtl::flat_hash_set<uint64_t> captured_keys;
+  // SceneShader::drawn_in_passes, this frame: how often a mesh was captured, and how often each pass has drawn it.
+  gtl::flat_hash_map<uint64_t, uint32_t> pass_mesh_captures;
+  gtl::flat_hash_map<uint64_t, uint32_t> pass_mesh_draws;
   // Host::mask_uv_scales: this frame's masks at a moved UV by first captured vertex, as rt_vertices reads them (their constants in
   // DeviceObjects::uv_scales in this order).
   struct UvScale {
@@ -1324,7 +1330,12 @@ struct Runtime {
   uint32_t unit_triangles = 0;
   uint32_t unit_clusters = 0;
   uint32_t grass_vertices = 0;  // and grass's (its swaying copies' with rows: placed grass)
-  uint32_t alpha_corners = dlaa_bridge::RT_DYNAMIC_UVS / 2;  // the helper's alpha-tested corners a frame (grass, swaying leaves)
+  // The helper's alpha-tested corners a frame: grass's share, and the swaying leaves' with the soldiers' cut-outs (Update).
+  uint32_t grass_share = dlaa_bridge::RT_DYNAMIC_UVS / 4;
+  uint32_t tree_share = dlaa_bridge::RT_DYNAMIC_UVS / 4;
+  uint32_t grass_asked = 0;      // this frame's corners that asked for each, those left out too
+  uint32_t tree_asked = 0;
+  uint32_t capture_corners = 0;  // and those in neither share (cards, sprite soldiers, smoke)
   std::vector<uint64_t> drawn;
   bool drawn_full_logged = false;
   // This frame's draws of placed meshes in the scene: their instances' rows in the captured vertices (bridge v14).
@@ -1519,8 +1530,7 @@ struct Runtime {
   std::vector<std::array<float, 4>> lights;
   std::vector<std::array<float, 4>> light_colours;
   std::vector<uint8_t> light_kinds;
-  // Trace's pick: each candidate's score with its place; the candidates in the picked order for a trace not taken (both
-  // kept between frames for their room).
+  // Trace's pick: each candidate's score with its place (kept between frames for its room).
   struct LightRank {
     float score = 0.f;
     uint32_t index = 0;
@@ -1528,7 +1538,6 @@ struct Runtime {
   std::vector<LightRank> light_ranks;
   std::vector<uint32_t> lights_picked;  // the frame's list: places in lights_last (its room kept, as the workspace's)
   light_stacks::Workspace stack_workspace;
-  std::vector<LocalLight> lights_ranked;
   bool lights_traced = false;
   // This frame's trace's Torch and Fire Light in the Light Bounce: 0 none, 1 the lights' light in the bounce, 3 the
   // bounce's shadow ratio (the Light Bounce request asks the same).
@@ -3216,10 +3225,37 @@ void Capture(Context& command, const SceneShader& shader) {
                                       what, shader.hash, static_cast<uint32_t>(result)));
   };
   runtime.scene_frame = runtime.frame;
+  uint64_t pass_mesh = 0;  // the mesh of a draw that comes in several passes (0: none)
   // Not a lock's scope (the lock above holds on): the scene state's names stay in it.
   {
     if (!Enabled() || !dlaa_bridge::bridge.ray_tracing) return;
     ForgetGoneBuffers();
+    if constexpr (INDEXED) {
+      if (shader.drawn_in_passes && dynamic) {
+        // The same mesh at the same place drawn again in a frame is one instance [REF: RTX Remix, rtx_draw_call_tracker.cpp:237-241].
+        // The places stand in a buffer the game writes for the GPU, in other bytes of it for each pass: a pass's n-th draw of a mesh is the
+        // n-th captured one [OURS OP-281: the order in place of the transform Remix compares, which is not known here].
+        pass_mesh = set_key;
+        for (const uint64_t value : {uint64_t{reinterpret_cast<uintptr_t>(input.vertex_buffers[0])}, (uint64_t{input.strides[0]} << 32) | input.offsets[0],
+                                     uint64_t{static_cast<uint32_t>(arguments.vertex_offset)}, uint64_t{arguments.instance_count}}) {
+          pass_mesh = (pass_mesh ^ value) * 1099511628211ull;
+        }
+        ComPtr<ID3D11RenderTargetView> colour_target;
+        ComPtr<ID3D11DepthStencilView> depth_target;
+        native->OMGetRenderTargets(1, colour_target.GetAddressOf(), depth_target.GetAddressOf());
+        uint64_t pass_draw = pass_mesh;
+        for (const uint64_t value : {uint64_t{reinterpret_cast<uintptr_t>(colour_target.Get())}, uint64_t{reinterpret_cast<uintptr_t>(depth_target.Get())}}) {
+          pass_draw = (pass_draw ^ value) * 1099511628211ull;
+        }
+        const uint32_t drawn_in_pass = ++runtime.pass_mesh_draws[pass_draw];
+        if (drawn_in_pass <= runtime.pass_mesh_captures[pass_mesh]) {
+          if (traced) {
+            Count(CENSUS_DYNAMIC_REDRAWN);
+          }
+          return;
+        }
+      }
+    }
     if (cut_out_texture_asked) {
       cut_out = CutOutTexture(read_mask_resource());
     }
@@ -3321,13 +3357,17 @@ void Capture(Context& command, const SceneShader& shader) {
       clusters = block_clusters;
     }
     if (dynamic) {
+      if (shader.grass) {
+        runtime.grass_asked += triangles * 3;
+      }
       const std::array<bool, SHARE_NAMES.size()> full = {
           runtime.dynamic_vertices + texels + runtime.tessellated_reserved > MAX_DYNAMIC_VERTICES,
           runtime.dynamic_triangles + triangles + (runtime.tessellated_reserved / 3) > dlaa_bridge::RT_DYNAMIC_TRIANGLES,
           runtime.dynamic_clusters + clusters + (runtime.tessellated_reserved / 3 / dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES) > dlaa_bridge::RT_DYNAMIC_CLUSTERS,
-          shader.grass && runtime.grass_vertices + (triangles * 3) > runtime.alpha_corners / 2,
+          shader.grass && runtime.grass_vertices + (triangles * 3) > runtime.grass_share,
           unit
-              && (runtime.unit_vertices + texels > MAX_DYNAMIC_VERTICES / 4 * 3
+              // (With a world part the clip-space texels end at WORLD_BASE: a quarter of those stays for the ground and the walls.)
+              && (runtime.unit_vertices + texels > (world_captures ? WORLD_BASE : MAX_DYNAMIC_VERTICES) / 4 * 3
                   || runtime.unit_triangles + triangles > dlaa_bridge::RT_DYNAMIC_TRIANGLES / 4 * 3
                   || runtime.unit_clusters + clusters > dlaa_bridge::RT_DYNAMIC_CLUSTERS / 4 * 3),
       };
@@ -3376,10 +3416,12 @@ void Capture(Context& command, const SceneShader& shader) {
       // placed still: grass was left out, whole fields without shadows with Grass Always Drawn, ATN 2026-10-29); else not
       // its turn, its instances no more than last frame's (none came into sight), they did not change the frame before.
       if (blocks && (!shader.grass || runtime.settings.grass_sway)) {
-        if (shader.grass && runtime.grass_vertices + (block_triangles * 3) > runtime.alpha_corners / 2) {
+        uint32_t& corners_asked = (shader.grass ? runtime.grass_asked : runtime.tree_asked);
+        corners_asked += block_triangles * 3;
+        if (shader.grass && runtime.grass_vertices + (block_triangles * 3) > runtime.grass_share) {
           sway_answer = MISSING_GRASS_SHARE;
         } else if (!shader.grass && (runtime.tree_vertices + block_texels > MAX_TREE_VERTICES
-                                     || runtime.tree_corners + (block_triangles * 3) > runtime.alpha_corners - (runtime.alpha_corners / 2))) {
+                                     || runtime.tree_corners + (block_triangles * 3) > runtime.tree_share)) {
           sway_answer = MISSING_TREE_SHARE;
         } else if (runtime.dynamic_vertices + block_texels > MAX_DYNAMIC_VERTICES) {
           sway_answer = MISSING_TEXELS;
@@ -3592,7 +3634,10 @@ void Capture(Context& command, const SceneShader& shader) {
   // skip alpha tests would pass through it for good), and leaves a quarter of the atlas to leaves and rigid cut-outs (a slice
   // in use is never reused; without one they leave the scene). Slices only unseen things hold do not count: they give way.
   if (cut_out && (shader.dynamic || shader.clip_cut_outs)) {
-    if (!runtime.settings.micromaps || runtime.tree_corners + (triangles * 3) > runtime.alpha_corners - (runtime.alpha_corners / 2)
+    if (unit) {
+      runtime.tree_asked += triangles * 3;
+    }
+    if (!runtime.settings.micromaps || runtime.tree_corners + (triangles * 3) > runtime.tree_share
         || (!runtime.atlas_slices.contains(AtlasKey(read_mask_resource(), shader.mask_channel, mask_limit)) && runtime.atlas_slices.size() >= (dlaa_bridge::RT_ATLAS_SLICES / 4 * 3) + runtime.kept.unseen_slices)
         || !AtlasSlice(native, mask.Get(), shader, mask_limit, &slice)) {
       cut_out = false;
@@ -4005,15 +4050,16 @@ void Capture(Context& command, const SceneShader& shader) {
       native->GSSetShader(stream_output, nullptr, 0);
       native->SOSetTargets(clip_uv ? 2 : 1, targets.data(), stream_offsets.data());
     }
-    // A capture version turned to the sun reads rt_sun (a geometry capture at its geometry shader, the game's view there put back
-    // after); the game's shadow vertex shader (a cascade draw) turns its cards to the sun itself, and its t0 stays as the game set it
-    // for the next draw.
-    ComPtr<ID3D11ShaderResourceView> game_geometry_view;
+    // A capture version turned to the sun reads rt_sun (a geometry capture at its geometry shader), the game's view there put back
+    // after: the game does not set again what its next draw shares. The game's shadow vertex shader (a cascade draw) turns its cards
+    // to the sun itself.
+    ComPtr<ID3D11ShaderResourceView> game_sun_slot_view;
     if (shader.sun_facing && !cascade_draw) {
       if (geometry_capture) {
-        native->GSGetShaderResources(shader.sun_slot, 1, game_geometry_view.GetAddressOf());
+        native->GSGetShaderResources(shader.sun_slot, 1, game_sun_slot_view.GetAddressOf());
         native->GSSetShaderResources(shader.sun_slot, 1, dlaa_bridge::bridge.rt_sun.srv.GetAddressOf());
       } else {
+        native->VSGetShaderResources(shader.sun_slot, 1, game_sun_slot_view.GetAddressOf());
         native->VSSetShaderResources(shader.sun_slot, 1, dlaa_bridge::bridge.rt_sun.srv.GetAddressOf());
       }
     }
@@ -4167,10 +4213,9 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     if (shader.sun_facing && !cascade_draw) {
       if (geometry_capture) {
-        native->GSSetShaderResources(shader.sun_slot, 1, game_geometry_view.GetAddressOf());
+        native->GSSetShaderResources(shader.sun_slot, 1, game_sun_slot_view.GetAddressOf());
       } else {
-        ID3D11ShaderResourceView* no_view = nullptr;
-        native->VSSetShaderResources(shader.sun_slot, 1, &no_view);
+        native->VSSetShaderResources(shader.sun_slot, 1, game_sun_slot_view.GetAddressOf());
       }
     }
   }
@@ -4431,6 +4476,9 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   runtime.captured_keys.insert(key);
+  if (pass_mesh != 0) {
+    ++runtime.pass_mesh_captures[pass_mesh];
+  }
   if (!dynamic) {
     note_buffers(key);
     if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
@@ -4468,7 +4516,11 @@ void Capture(Context& command, const SceneShader& shader) {
       runtime.unit_clusters += clusters;
       if (cut_out) runtime.tree_corners += triangles * 3;
     }
-    if (shader.grass) runtime.grass_vertices += triangles * 3;
+    if (shader.grass) {
+      runtime.grass_vertices += triangles * 3;
+    } else if (foliage && !(unit && cut_out)) {
+      runtime.capture_corners += triangles * 3;
+    }
     runtime.dynamic_triangles += triangles;
     runtime.dynamic_clusters += clusters;
     if (!shader.dynamic && runtime.settings.debug_log) {
@@ -5126,6 +5178,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       runtime.slices.push_back(0);
       runtime.captured_vertices += smoke_quads * 6;
       runtime.dynamic_vertices += smoke_quads * 6;
+      runtime.capture_corners += smoke_quads * 6;
       runtime.particles = 0;
     }
     part_done(1);
@@ -5212,8 +5265,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     const size_t count = std::min<size_t>({candidates.size(), runtime.settings.light_count, light_ratio ? dlaa_bridge::RT_MAX_LIGHTS : dlaa_bridge::RT_ALL_LIGHTS});
     // Each light scored once, with its place. partial_sort's moves follow its comparisons alone, so the same lights land
     // in the same places, ties and NaN too (the scores SSE floats, the same bits each time; std::max({...}) kept: the
-    // STL's vectorized max_element picks among NaN and -0 / +0 otherwise than std::max of std::max). lights_last takes
-    // that whole order only when the helper does not take the trace (below): it is tried again this frame from there.
+    // STL's vectorized max_element picks among NaN and -0 / +0 otherwise than std::max of std::max). lights_last keeps its
+    // own order: a trace the helper does not take is not tried again this frame (refused_frame).
     auto& ranks = runtime.light_ranks;
     ranks.resize(candidates.size());
     for (uint32_t index = 0; index < ranks.size(); ++index) {
@@ -5506,17 +5559,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     runtime.refused_frame = runtime.frame;
     NotTraced("the helper did not trace: " + dlaa_bridge::TraceStatus());
   }
-  // Not taken: lights_last in the pick's whole order, as partial_sort of the lights themselves left it before (a trace
-  // again this frame starts from there). Taken: left filtered, not reordered, which is exact only because nothing reads
-  // it before Update swaps in the next frame's lights (both Trace overloads return once traced_frame is this frame).
-  // No lights picked: in its order.
-  if (!traced && lights) {
-    runtime.lights_ranked.clear();
-    for (const Runtime::LightRank& rank : runtime.light_ranks) {
-      runtime.lights_ranked.push_back(runtime.lights_last[rank.index]);
-    }
-    std::swap(runtime.lights_last, runtime.lights_ranked);
-  }
   runtime.lights_traced = traced && lights_asked;
   runtime.lights_in_bounce = (runtime.lights_traced && lights_in_bounce) ? (light_ratio ? 3u : 1u) : 0u;
   if (traced) {
@@ -5558,6 +5600,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   }
   runtime.captures.clear();
   runtime.captured_keys.clear();
+  runtime.pass_mesh_captures.clear();
+  runtime.pass_mesh_draws.clear();
   runtime.uv_scales.clear();
   runtime.world_uvs.clear();
   runtime.slices.clear();
@@ -6893,6 +6937,8 @@ inline void Update(const Settings& settings) {
   }
   runtime.captures.clear();
   runtime.captured_keys.clear();
+  runtime.pass_mesh_captures.clear();
+  runtime.pass_mesh_draws.clear();
   runtime.uv_scales.clear();
   runtime.world_uvs.clear();
   runtime.slices.clear();
@@ -6904,7 +6950,16 @@ inline void Update(const Settings& settings) {
   runtime.unit_triangles = 0;
   runtime.unit_clusters = 0;
   runtime.grass_vertices = 0;
-  runtime.alpha_corners = dlaa_bridge::DynamicUvs();
+  // The last frame's cards, sprite soldiers and smoke keep their room: the helper serves the compact draws (grass, leaves) first, and
+  // past the room a card is a solid board and the smoke is left out, while grass and leaves stand still there. Of what they leave, each
+  // share is half, or all that the other did not ask for, at most half the helper's room: nothing is taken off while all of it fits.
+  const uint32_t alpha_corners = dlaa_bridge::DynamicUvs();
+  const uint32_t shared_corners = alpha_corners - std::min(std::exchange(runtime.capture_corners, 0u), alpha_corners / 2);
+  const auto share = [&](uint32_t other_asked) {
+    return std::min(alpha_corners / 2, std::max(shared_corners / 2, shared_corners - std::min(other_asked, shared_corners)));
+  };
+  runtime.grass_share = share(std::exchange(runtime.tree_asked, 0u));
+  runtime.tree_share = share(std::exchange(runtime.grass_asked, 0u));
   runtime.dynamic_triangles = 0;
   runtime.dynamic_clusters = 0;
   runtime.tree_vertices = 0;

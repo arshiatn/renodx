@@ -13,8 +13,9 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
 $triple = if ($Architecture -eq 'amd64') { 'x86_64-pc-windows-msvc' } else { 'i686-pc-windows-msvc' }
 $detours = if ($Architecture -eq 'amd64') { 'lib.X64' } else { 'lib.X86' }
-# Test programs only in the maintainer's excluded folder.
+# Test programs only in the maintainer's excluded folder, one a worktree: two lanes may build this test at once.
 $testBuild = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_state_$Architecture"
+$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 $Controls = @(
@@ -61,7 +62,21 @@ $Controls = @(
     '} else if (compactable && !(mesh != runtime.cluster_meshes.end() && mesh->second.failed && mesh->second.rewritten_frame == 0)) {', '} else if (compactable) {',
     'sway_answer = MISSING_TREE_SHARE;', 'sway_answer = SCENE_IN;') },
   # p: a mesh's set told apart by its index range alone, a still mesh by its mask's view alone.
-  @{ Name = 'set_any_mask'; Cases = 'p'; Texts = @('      set_key = (set_key ^ mask_key) * 1099511628211ull;', '', '        mix(mask_key);', '') }
+  @{ Name = 'set_any_mask'; Cases = 'p'; Texts = @('      set_key = (set_key ^ mask_key) * 1099511628211ull;', '', '        mix(mask_key);', '') },
+  # r: each pass's draw of a tile in again; s: the cards' corners not counted; t: the card's texture input left empty; u: the share of the
+  # whole texture.
+  @{ Name = 'passes_again'; Cases = 'rstu'; Texts = @(
+    'if (drawn_in_pass <= runtime.pass_mesh_captures[pass_mesh]) {', 'if (false) {',
+    'runtime.capture_corners += triangles * 3;', '',
+    'native->VSSetShaderResources(shader.sun_slot, 1, game_sun_slot_view.GetAddressOf());', 'ID3D11ShaderResourceView* no_view = nullptr; native->VSSetShaderResources(shader.sun_slot, 1, &no_view);',
+    '(world_captures ? WORLD_BASE : MAX_DYNAMIC_VERTICES) / 4 * 3', 'MAX_DYNAMIC_VERTICES / 4 * 3') },
+  # s: each share half of what the cards leave, also while all of it fits.
+  @{ Name = 'room_halved'; Cases = 's'; Texts = @('std::max(shared_corners / 2, shared_corners - std::min(other_asked, shared_corners))', 'shared_corners / 2') },
+  # r: a pass's second place of a tile taken for its first (a hole in the ground).
+  @{ Name = 'place_lost'; Cases = 'r'; Texts = @('const uint32_t drawn_in_pass = ++runtime.pass_mesh_draws[pass_draw];', 'const uint32_t drawn_in_pass = 1;') },
+  # r: the passes not told apart by what they draw into.
+  @{ Name = 'one_pass'; Cases = 'r'; Texts = @(
+    'for (const uint64_t value : {uint64_t{reinterpret_cast<uintptr_t>(colour_target.Get())}, uint64_t{reinterpret_cast<uintptr_t>(depth_target.Get())}}) {', 'for (const uint64_t value : {uint64_t{1}}) {') }
 )
 if ($Small) { $Controls = @($Controls | Where-Object { $_.Cases }) }
 if ($NoControls) { $Controls = @() }
