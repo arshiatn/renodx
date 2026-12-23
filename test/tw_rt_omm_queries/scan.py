@@ -7,7 +7,7 @@ RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS that meets a triangle with an OMM is undef
 the flag in allocateRayQuery2's third operand (bit 0), a 6.5 shader's allocateRayQuery has none.
 
 Rules:
-- a DXR 1.2 header (name *_omm, or a shader model 6.9 build: SER, SHaRC) opts in at every ray query, and has one;
+- a DXR 1.2 header (name *_omm, or a shader model 6.9 build: SER) opts in at every ray query, and has one;
 - a DXR 1.1 header that traces has its _omm twin (the helper runs the twin when the device has DXR 1.2: its TLAS may be
   micromapped), the test builds' too (rt_probe, rt_reference_paths / _reflect: a build with RENODX_TW_REFERENCE_BUILD
   set holds them);
@@ -22,7 +22,7 @@ import pathlib
 import re
 import sys
 
-SM69 = {'rt_path_ser', 'rt_path_ser_one', 'rt_path_sharc', 'rt_path_sharc_one', 'rt_sharc_update', 'rt_sharc_update_regir'}
+SM69 = 'rt_path_ser'  # the SER builds' names begin so
 PLAIN = re.compile(r'@dx\.op\.allocateRayQuery\(i32 178, i32 \d+\)')
 FLAGGED = re.compile(r'@dx\.op\.allocateRayQuery2\(i32 258, i32 \d+, i32 (\d+)\)')
 
@@ -37,7 +37,7 @@ for header in sorted(folder.glob('*.h')):
     queries[header.stem] = (plain, sum(1 for flag in flags if flag & 1), sum(1 for flag in flags if not flag & 1))
 failures = []
 for name, (plain, with_omm, without_omm) in queries.items():
-  if name.endswith('_omm') or name in SM69:
+  if name.endswith('_omm') or name.startswith(SM69):
     if plain or without_omm or not with_omm:
       failures.append(f'{name}: DXR 1.2 build with {plain} plain and {without_omm} unflagged ray queries ({with_omm} flagged)')
     if host is not None and not re.search(r'\b' + name.upper() + r'\b', host):

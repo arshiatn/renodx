@@ -19,12 +19,14 @@
 #include <cstdint>
 #include <format>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <type_traits>
 #include <utility>
 
 #include "../dlaa_bridge.h"
+#include "./fsr_create_lock.hpp"
 #include "./gpu_completion.hpp"
 #include "./rr_d3d12.hpp"
 // AMD's FSR SDK (build.ps1 adds it when build\downloads\fsr holds it): loaded at run time, its amd_fidelityfx_loader_dx12.dll
@@ -223,7 +225,8 @@ class Upscaler12 {
               .maxUpscaleSize = {.width = made_width_, .height = made_height_},
           };
           if (backend_ == dlaa_bridge::UPSCALER_FSR) {
-            if (const ffxReturnCode_t made = fsr_.CreateContext(&fsr_context_, &create.header, nullptr); made != FFX_API_RETURN_OK) {
+            const std::unique_lock create_lock(rrg_create_lock, RRG_CREATE_WAIT);
+            if (const ffxReturnCode_t made = FfxCaught([&] { return fsr_.CreateContext(&fsr_context_, &create.header, nullptr); }); made != FFX_API_RETURN_OK) {
               make_error_ = std::format("AMD FSR Upscaling could not start (code {})", made);
             }
           }
@@ -360,7 +363,7 @@ class Upscaler12 {
       };
       last_time_ = now;
       if (backend_ == dlaa_bridge::UPSCALER_FSR) {
-        evaluated = fsr_.Dispatch(&fsr_context_, &dispatch.header) == FFX_API_RETURN_OK;
+        evaluated = FfxCaught([&] { return fsr_.Dispatch(&fsr_context_, &dispatch.header); }) == FFX_API_RETURN_OK;
         if (!evaluated) status_ = "AMD FSR Upscaling: its evaluation failed";
       }
 #endif
@@ -414,7 +417,7 @@ class Upscaler12 {
 
   void DestroyContext() {
 #if defined(RENODX_FSR_SDK)
-    if (fsr_context_ != nullptr) fsr_.DestroyContext(&fsr_context_, nullptr);
+    if (fsr_context_ != nullptr) FfxCaught([&] { return fsr_.DestroyContext(&fsr_context_, nullptr); });
     fsr_context_ = nullptr;
 #endif
 #if defined(RENODX_XESS_SDK)
