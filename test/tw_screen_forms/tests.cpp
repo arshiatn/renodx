@@ -9,8 +9,12 @@
 //    interface's own colour, frame - (1 - alpha) x HUD-less, never below 0 by more than a step of the format.
 // 4. The traced bounce light kept over frames (rt_bounce_resolve.hlsli: Divinity 1 and 2, Expeditions: Rome) with NRD's test for the
 //    same surface: ground seen at 80 degrees from its normal while the camera slides keeps every tap, a wall that stood 1 m farther
-//    last frame none, a surface turned away none; a camera that stands still reads its own texel at every scale.
-// CONTROLS, each must fail its part: the older weights by depth; corners rounded at 25; no decoding to light; the tilt left out.
+//    last frame none, a surface turned away none; a camera that stands still reads its own texel at every scale. A texel that arrives
+//    without a number leaves none in the history.
+// 5. The bounce light's prepared light (rt_bounce_prepare.hlsli) of an even picture whose size the scale does not divide: even to
+//    its last column and row.
+// CONTROLS, each must fail its part: the older weights by depth; corners rounded at 25; no decoding to light; the tilt left out; a light
+// without a number taken as it comes; the prepared light read past the picture's edge.
 // screen_forms.exe <repository>
 #include <windows.h>
 #include <d3d11.h>
@@ -27,6 +31,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <random>
@@ -433,7 +438,8 @@ void KeptLight() {
   };
   const std::string source = "#include \"./rt_bounce_resolve.hlsli\"\n";
   // One frame's resolve; `last`: the frame before it (its light replaced by each texel's own column, so what was read shows).
-  const auto resolve = [&](const View& view, const std::vector<Float4>& seen, UINT scale, const View* last_view, const Resolved* last, const std::vector<Change>& changes) {
+  const auto resolve = [&](const View& view, const std::vector<Float4>& seen, UINT scale, const View* last_view, const Resolved* last, const std::vector<Change>& changes,
+                           const std::vector<Float4>* arriving = nullptr) {
     const UINT size = RENDER / scale;
     std::vector<Float4> columns(size_t{size} * size), nothing(size_t{size} * size, Float4{});
     for (size_t texel = 0; texel < columns.size(); ++texel) columns[texel] = {static_cast<float>(texel % size), static_cast<float>(texel / size), 0.f, 1.f};
@@ -445,7 +451,7 @@ void KeptLight() {
                         {FRAMES, (last != nullptr) ? 1.f : 0.f, static_cast<float>(scale), 0.f}};
     constexpr DXGI_FORMAT FORMAT = DXGI_FORMAT_R32G32B32A32_FLOAT;
     const auto constants = Constants(&settings, sizeof(settings));
-    const auto traced = Texture(size, size, FORMAT, nothing.data(), 16);
+    const auto traced = Texture(size, size, FORMAT, (arriving != nullptr) ? arriving->data() : nothing.data(), 16);
     const auto positions = Texture(RENDER, RENDER, FORMAT, seen.data(), 16);
     const auto history = Texture(size, size, FORMAT, columns.data(), 16);
     const auto history_positions = Texture(size, size, FORMAT, (last != nullptr) ? last->surfaces.data() : nothing.data(), 16);
@@ -511,6 +517,47 @@ void KeptLight() {
     Say("kept light, scale " + std::to_string(scale) + ", a wall 1 m nearer than last frame: " + std::to_string(kept_step) + " texels kept, turned away: " + std::to_string(kept_turned)
             + ", the same wall: " + std::to_string(kept_same),
         kept_step == 0 && kept_turned == 0 && kept_same == static_cast<long long>(same.light.size()));
+    // One texel's light arrives without a number: 0 with no history, else what the history holds (its own column and row).
+    const UINT size = RENDER / scale, column = size / 2, row = size / 3;
+    std::vector<Float4> arriving(size_t{size} * size, {1.f, 1.f, 1.f, 1.f});
+    arriving[size_t{row} * size + column][0] = std::numeric_limits<float>::quiet_NaN();
+    const auto stored = [&](const Resolved* last, const std::vector<Change>& changes) {
+      return resolve(before, wall, scale, (last != nullptr) ? &before : nullptr, last, changes, &arriving).light[size_t{row} * size + column];
+    };
+    const Float4 fresh = stored(nullptr, {}), held = stored(&same, {});
+    Say("kept light, scale " + std::to_string(scale) + ", a texel without a number: " + std::to_string(fresh[0]) + " with no history, else " + std::to_string(held[0]) + ", "
+            + std::to_string(held[1]) + " of " + std::to_string(column) + ", " + std::to_string(row),
+        fresh[0] == 0.f && std::fabs(held[0] - static_cast<float>(column)) < 0.02f && std::fabs(held[1] - static_cast<float>(row)) < 0.02f);
+    Say("CONTROL kept light, scale " + std::to_string(scale) + ", taken as it comes: no number stored",
+        !std::isfinite(stored(nullptr, {{"rt_bounce_resolve.hlsli", "all(isfinite(traced[id.xy].rgb))", "true"}})[0]));
+  }
+}
+
+void PreparedLight() {
+  // The pixel shader's body, called for each texel.
+  const std::string source =
+      "#define main Prepared\n#include \"./rt_bounce_prepare.hlsli\"\n#undef main\nRWTexture2D<float4> written : register(u0);\n"
+      "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { if (all(id.xy < sizes.xy)) written[id.xy] = Prepared(float4(id.xy + .5f, 0.f, 1.f)); }\n";
+  constexpr UINT WIDTH = 253, HEIGHT = 142;  // a quarter: 3 columns and 2 rows past the edge; half: 1 column
+  const std::vector<Float4> even(size_t{WIDTH} * HEIGHT, {0.5f, 0.25f, 2.f, 1.f});
+  const auto scene = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, even.data(), 16);
+  for (const UINT scale : {1u, 2u, 4u}) {
+    const UINT width = (WIDTH + scale - 1) / scale, height = (HEIGHT + scale - 1) / scale;
+    const struct {
+      std::array<uint32_t, 4> sizes;
+      std::array<float, 4> settings;
+    } settings = {{width, height, WIDTH, HEIGHT}, {0.f, static_cast<float>(scale), 0.f, 0.f}};
+    const auto uneven = [&](const std::vector<Change>& changes) {
+      const auto written = Texture(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 16);
+      Run(Compile(source, changes).Get(), {scene.Get()}, {written.Get()}, 0, Constants(&settings, sizeof(settings)).Get(), width, height);
+      return std::ranges::count_if(Read<Float4>(written.Get()), [&](const Float4& texel) { return texel != even[0]; });
+    };
+    const auto off = uneven({});
+    Say("prepared light, scale " + std::to_string(scale) + ", an even picture: " + std::to_string(off) + " of " + std::to_string(width * height) + " texels differ", off == 0);
+    if (scale == 1) continue;  // no texel reaches past the edge
+    const auto planted = uneven({{"rt_bounce_prepare.hlsli", "min(pixel + int2(x, y), last)", "pixel + int2(x, y)"}});
+    Say("CONTROL prepared light, scale " + std::to_string(scale) + ", read past the edge: " + std::to_string(planted) + " differ",
+        planted == ((scale == 2) ? height : (width + height - 1)));
   }
 }
 
@@ -525,6 +572,7 @@ int main(int argc, char** argv) {
   Corners();
   InterfaceMask();
   KeptLight();
+  PreparedLight();
   Say("the device stands", device->GetDeviceRemovedReason() == S_OK);
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
   return failures == 0 ? 0 : 1;
