@@ -24,11 +24,13 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <format>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <sstream>
 #include <string>
@@ -447,6 +449,8 @@ class FrameGeneration12 {
       preset_ = shared->fg_preset;
       preset_writer_.Request(preset_);
     }
+    // On again between ReleaseIdle's steps: its next one starts from the first again.
+    collecting_since_.reset();
     if (!PrepareWindow(game_window, shared->fg_sdr != 0)) {
       SignalOnly(value);
       return false;
@@ -461,7 +465,8 @@ class FrameGeneration12 {
       reflex.idThread = GetThreadId(window_.thread.native_handle());
       set_reflex_(reflex);
     }
-    const uint32_t frame = shared->fg_frame_index;
+    const uint32_t frame = shared->fg_frame_index + index_shift_;
+    last_index_ = frame;
     sl::FrameToken* token = nullptr;
     uint32_t frame_index = frame;
     frame_token_(token, &frame_index);
@@ -669,20 +674,45 @@ class FrameGeneration12 {
   }
 
   // Off for long (main.cpp's IDLE_RELEASE): as NVIDIA's guide asks of a feature turned off in the settings, its resources
-  // freed (eRetainResourcesWhenOff keeps them through menus: MFG's video memory did not come back, ATN 2026-11-01), the
-  // window and swap chain gone too. The next present with it on makes them again. Streamline stays: stopping it here (v126)
-  // left the helper silent at the first Ray Reconstruction + ray tracing start after it (ATN's log, 2026-11-01).
-  void FreeResources() {
-    StopGenerating();
-    motion_xy_.Release();
-    own_motion_xy_.Release();
-    if (free_resources_ != nullptr) free_resources_(sl::kFeatureDLSS_G, VIEWPORT);
-    chain_.Reset();
-    // The ping's thread ends with the window: not posted to its id meanwhile (Windows reuses ids).
-    if (set_pcl_options_ != nullptr) {
-      set_pcl_options_(sl::PCLOptions{});
+  // freed [NV: ProgrammingGuideDLSS_G.md 6.4 :596-601] (eRetainResourcesWhenOff keeps them through menus: MFG's video memory
+  // did not come back, ATN 2026-11-01), the window and swap chain gone too. The next present with it on makes them again.
+  // Streamline stays: stopping it here (v126) left the helper silent at the first Ray Reconstruction + ray tracing start
+  // after it (ATN's log, 2026-11-01). True: all let go; false: to be called again (step 2 a second later).
+  // Streamline frees only inside a present [NV: ProgrammingGuide.md 2.2.2.3 :375-379], what it copied of the inputs only once
+  // unused for more than 1000 ms (sl.common commonInterface.cpp:719-724, sl.chi generic.cpp:258-300): a chain closed at once
+  // left about 440 MB with it. [OURS OP-286: NVIDIA's callers go on presenting the game's picture (RTXPT Sample.cpp
+  // :2398-2421); this window lies over the game's and has none while off: nine presents of it hidden, its buffers 64 x 64 (else
+  // Streamline's copies of the old ones wait for a present after the chain that never comes).]
+  [[nodiscard]] bool ReleaseIdle() {
+    if (chain_ && IsWindow(window_.window) && !Lost()) {
+      if (collecting_since_) {
+        if (std::chrono::steady_clock::now() - *collecting_since_ < std::chrono::milliseconds(1100)) return false;
+        CollectPresents(5);
+        WaitIdle();
+        CloseChain();
+        return true;
+      }
+      // Requests that ended with it on (no Off before) left the window shown.
+      window_.Hide();
+      FreeFeature();
+      if (SUCCEEDED(chain_->ResizeBuffers(BUFFER_COUNT, 64, 64, format_, tearing_))) {
+        chain_width_ = 64;
+        chain_height_ = 64;
+        chain_format_ = format_;
+        CollectPresents(4);
+        collecting_since_ = std::chrono::steady_clock::now();
+        return false;
+      }
     }
-    window_.Close();
+    FreeResources();
+    return true;
+  }
+
+  // The same at once, without the presents that let Streamline free its copies: Streamline stops, another backend takes
+  // over, or its device or window is gone.
+  void FreeResources() {
+    FreeFeature();
+    CloseChain();
   }
 
   // The window and swap chain gone, Streamline stopped (the helper quits, or a GPU reset; its resources first: not freed, it
@@ -774,6 +804,59 @@ class FrameGeneration12 {
 
   HRESULT PresentChain(UINT interval) {
     return chain_->Present(interval, (interval == 0 && tearing_ != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0));
+  }
+
+  // Generation stopped, DLSS-G's resources freed and the motion's copies with them.
+  void FreeFeature() {
+    StopGenerating();
+    motion_xy_.Release();
+    own_motion_xy_.Release();
+    if (free_resources_ != nullptr) free_resources_(sl::kFeatureDLSS_G, VIEWPORT);
+  }
+
+  // The swap chain and its window gone (the GPU done with them).
+  void CloseChain() {
+    collecting_since_.reset();
+    chain_.Reset();
+    // The ping's thread ends with the window: not posted to its id meanwhile (Windows reuses ids).
+    if (set_pcl_options_ != nullptr) {
+      set_pcl_options_(sl::PCLOptions{});
+    }
+    window_.Close();
+  }
+
+  // `count` presents of the hidden window, each a frame of its own, for what Streamline does in a present (ReleaseIdle): the
+  // inputs' copies are let go two frames behind the PRESENT_START marker's, up to the first missing number (sl.common
+  // resourceTaggingForFrame.cpp:343-378), so the numbers follow the last present's and the add-on's go on behind them
+  // (index_shift_). The first empties the inputs' tags [NV: ProgrammingGuideDLSS_G.md 5.2 :351].
+  // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_RELEASE_NO_PRESENTS none of them, CONTROL_FG_RELEASE_NO_MARKERS none
+  // of their markers.
+  void CollectPresents(uint32_t count) {
+#if defined(CONTROL_FG_RELEASE_NO_PRESENTS)
+    count = 0;
+#endif
+    for (uint32_t present = 0; present < count; ++present) {
+      ++index_shift_;
+      uint32_t frame_index = ++last_index_;
+      sl::FrameToken* token = nullptr;
+      frame_token_(token, &frame_index);
+      if (present == 0 && token != nullptr) {
+        const std::array<sl::ResourceTag, 4> tags = {
+            sl::ResourceTag(nullptr, sl::kBufferTypeDepth, sl::ResourceLifecycle::eOnlyValidNow),
+            sl::ResourceTag(nullptr, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eOnlyValidNow),
+            sl::ResourceTag(nullptr, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow),
+            sl::ResourceTag(nullptr, sl::kBufferTypeUIAlpha, sl::ResourceLifecycle::eOnlyValidNow),
+        };
+        Report(set_tags_(*token, VIEWPORT, tags.data(), static_cast<uint32_t>(tags.size()), nullptr), "its empty inputs");
+      }
+#if defined(CONTROL_FG_RELEASE_NO_MARKERS)
+      token = nullptr;
+#endif
+      Marker(sl::PCLMarker::ePresentStart, token);
+      chain_->GetCurrentBackBufferIndex();
+      PresentChain(0);
+      Marker(sl::PCLMarker::ePresentEnd, token);
+    }
   }
 
   // Generation off before the window, the buffers or its resources go, by a Present of the live swap chain (the options
@@ -1222,6 +1305,9 @@ class FrameGeneration12 {
   UINT tearing_ = 0;
   uint32_t reflex_boost_ = 0;
   uint32_t frame_limit_ = 0;  // Reflex's frame rate limit as last set (rendered frames per second; 0: none)
+  uint32_t last_index_ = 0;   // Streamline's number of the last frame presented
+  uint32_t index_shift_ = 0;  // Streamline's frame numbers ahead of the add-on's: CollectPresents' own
+  std::optional<std::chrono::steady_clock::time_point> collecting_since_;  // ReleaseIdle's first step done (none: not begun)
   uint32_t presents_after_resize_ = 0;  // frame generation stays off for these presents
   bool after_hidden_ = false;           // the next frame has no connection to the last one presented
   std::string failure_;                 // a failed call since the last UpdateStatus
