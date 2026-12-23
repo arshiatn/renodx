@@ -32,6 +32,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   // which would spread its 0 over its neighbours (the add-on's light_bounce_apply.hlsli).
   const float3 colour = PtLobeColour(surface);
   bounce[pixel] = any(colour > 0.f) ? float4(PtDemodulate(reservoir.weightSum * reservoir.targetFunction, colour), positions[pixel].w) : 0.f;
+#if defined(MUTANT_SKY_TWICE)
+  bounce[pixel] += float4(own_sky[((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u][pixel].rgb, 0.f);  // tests only
+#endif
 
   const uint2 material = PtPackMaterial(RAB_GetMaterial(surface));
   pt_previous_normals[pixel] = OctahedralEncode(surface.normal);

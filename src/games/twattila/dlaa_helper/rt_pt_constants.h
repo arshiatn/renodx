@@ -35,6 +35,10 @@ RT_PT_BIT PT_HISTORY = 1u;
 RT_PT_BIT PT_SMOOTHED_SET = 2u;
 // PT_GAME_MOTION: render_motion (t16) holds this frame's motion, its objects' too (dlaa_bridge.h RT_SCENE_TRACE_MOTION).
 RT_PT_BIT PT_GAME_MOTION = 4u;
+// PT_SKY_FIRST: the sky a path's first ray meets is a sample of the path, for the frame's direct light does not bring it.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/SharedShaderInclude/SharedShaderInclude/PTParameters.h:49
+// sampleEnvMapOnSecondaryMiss.
+RT_PT_BIT PT_SKY_FIRST = 1024u;
 
 struct PtConstants {
   // The library's per-pass parameters. The name is NVIDIA's sample's: the library's neighbour choice reads

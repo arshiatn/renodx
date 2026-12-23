@@ -7,18 +7,18 @@
 // (the game's camera upload through JitterCamera, TW_HOST's camera, rt_core's Trace, the shader on the card), for five of
 // Attila's battle cameras (cameras.hpp), each without a jitter and with two.
 // The right place: the same depth value through the inverse, in doubles, of the rows JitterCamera uploaded (the ones the frame is
-// drawn with), the camera's place taken off after it. Every 7th pixel of both ways; distances from 2 m to 8 km.
+// drawn with), the camera's place taken off after it: the shader's places are from the camera. Every 7th pixel of both ways; distances from 2 m to 8 km.
 // P1 across the view: 99.9 % of the places from 20 m on within 0.01 pixels (nearer, a float32 place at the map's coordinates holds
 //    no more: S).
 // P2 along the view: 99.9 % within one step of the 24-bit depth and four roundings of the place.
 // P3 the whole frame's common shift (each axis' median error) within two roundings of the map's coordinates.
 // S  every place, the near ones too, within float32's own roundings: 2^-24 x (the camera's distance from the origin + 21 x the
-//    pixel's), counted from the arithmetic: the camera's place added 1; the three dots, a product and three sums of terms up to 1.73
+//    pixel's), counted from the arithmetic: the uploaded rows' own 1; the three dots, a product and three sums of terms up to 1.73
 //    x the result, 6.9; the matrix's rounding 1.7; the pixel's clip place 5.3; clip w 3; its reciprocal and the product 3.
-// Z  the sky (depth 1) and an empty texel (0) are 0; w is the distance; the sun texture's texel 1 the camera.
+// Z  the sky (depth 1) and an empty texel (0) are 0; w is the distance; the sun texture's texel 1 the camera, 0.
 // C  the constants the game's shaders read: without a jitter not one byte is changed; with one, both inverses are the doubles'
 //    to the last place.
-// Each edited line (run.ps1's mutants; the first two are the code before 12-22) has to fail every gate it names.
+// Each edited line (run.ps1's mutants) has to fail every gate it names.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -222,7 +222,7 @@ std::optional<Verdict> Judge(Scene* scene, const DumpedCamera& dumped, const std
   context->CopyResource(scene->sun.Get(), bridge.rt_sun.texture.Get());
   D3D11_MAPPED_SUBRESOURCE sun_read = {};
   if (FAILED(context->Map(scene->sun.Get(), 0, D3D11_MAP_READ, 0, &sun_read))) return std::nullopt;
-  verdict.z = std::memcmp(static_cast<const float*>(sun_read.pData) + 4, eye.data(), sizeof(float) * 3) == 0;
+  verdict.z = std::ranges::all_of(std::span(static_cast<const float*>(sun_read.pData) + 4, 3), [](float axis) { return axis == 0.f; });
   context->Unmap(scene->sun.Get(), 0);
   D3D11_MAPPED_SUBRESOURCE read = {};
   if (FAILED(context->Map(scene->places.Get(), 0, D3D11_MAP_READ, 0, &read))) return std::nullopt;
@@ -259,7 +259,7 @@ std::optional<Verdict> Judge(Scene* scene, const DumpedCamera& dumped, const std
       std::array<double, 3> error;
       double along = 0.;
       for (size_t axis = 0; axis < 3; ++axis) {
-        error[axis] = double{got[axis]} - double{eye[axis]} - right[axis];
+        error[axis] = double{got[axis]} - right[axis];
         along += error[axis] * right[axis] / distance;
         errors[axis].push_back(error[axis]);
       }

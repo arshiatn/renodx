@@ -1367,9 +1367,13 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     runtime.main_camera = camera.Get();
     runtime.scene_depth = texture;
 #if defined(RENODX_TW_TRACED_GI_FORM)
-    // The Light Bounce composite's lighting models (this callback runs before the Light Bounce's own on the draw).
-    if (light_bounce::internal::composite_form.load(std::memory_order_relaxed) == light_bounce::internal::FORM_COMPOSITE) {
-      material_id::Write(native, runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get(), {runtime.render_width, runtime.render_height});
+    // The Light Bounce composite's lighting models (this callback runs before the Light Bounce's own on the draw), only where
+    // it can take the draw.
+    if (light_bounce::internal::takes_runs.load(std::memory_order_relaxed)) {
+      // Not runtime.objects.device: PrepareDevice sets it after these draws, so the first 3D frame has none yet.
+      ComPtr<ID3D11Device> device;
+      native->GetDevice(device.GetAddressOf());
+      material_id::Write(native, device.Get(), runtime.guides_gbuffer[3].Get(), {runtime.render_width, runtime.render_height});
     }
 #endif
     // Ray Reconstruction's and the paths' guides from the kept channels, once a frame.

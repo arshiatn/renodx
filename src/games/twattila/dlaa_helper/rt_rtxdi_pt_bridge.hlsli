@@ -15,9 +15,9 @@
 // It feeds no radiance cache (FullSample's paths feed none): R-2380's own update pass has to be there before a frame runs it.
 // The path is FullSample's: at every surface the sun and the local lights (NEE), then the next ray, to the last bounce or a
 // miss; no light of the screen or of a cache ends it; its rays have no end; FullSample's minimum throughput and Russian
-// roulette; the primary surface's real base colour in the throughput and the target; the primary's own sky is not a path's
-// (its direct light owns it). Its pieces are the helper's shared functions (rt_path.hlsli: TRACE_SURFACE, HitAlbedo,
-// SurfaceTransmittance, SunLit, SunReaches, PickTorchLight, PickLocalLight, LightReaches, EscapedSky).
+// roulette; the primary surface's real base colour in the throughput and the target; the primary's own sky is a path's only
+// where no direct light brings it (PT_SKY_FIRST). Its pieces are the helper's shared functions (rt_path.hlsli: TRACE_SURFACE,
+// HitAlbedo, SurfaceTransmittance, SunLit, SunReaches, PickTorchLight, PickLocalLight, LightReaches, EscapedSky).
 // Still ours, each with its end:
 //  - [OURS] 30 the primary's segment runs from its surface point (RAB_PathTrace below), until R-2381;
 //  - [OURS] 35 the primary's base colour is at least 0.04 a channel (rt_pt_common.hlsli PtBaseColour);
@@ -29,8 +29,9 @@
 //    are taken at every surface wherever the trace has their list, whatever Torch Light in Path-Traced GI says;
 //  - [OURS] 45 the primary has no face rule until step P-1 brings its F0 (RAB_GetGBufferSurface); then where F0 is not 0, by
 //    the plane through its neighbours' positions (PtFaceNormal), until R-2381's own normal from the G-buffer pass;
-//  - [OURS] 40 the sky's light is scaled at the surface its ray left (SkyCalibration), and a shift that moves that surface
-//    keeps the neighbour's scale: a small known bias, until R-2383's environment map.
+//  - [OURS] 40 the sky's light is scaled by the normal of the surface that takes it (SkyCalibration), until R-2383's
+//    environment map. With PT_SKY_FIRST a shift that moves that surface works it out anew; without it the neighbour's scale
+//    stays with the sample: a small known bias.
 // Path length (the unit rule, [OURS] 25): RTXDI counts the primary surface as vertex 1, a path's surfaces from 2
 // (PathTracerState.hlsli:158) and a light sample as a vertex of its own (InitialSamplingPathTracerContext.hlsli:200-203);
 // the depth convention and its counts at PT_MAX_BOUNCE_DEPTH below.
@@ -85,6 +86,14 @@ static const uint PT_SUN_LIGHT = PT_POINT_LIGHTS;
 #define PT_MAX_BOUNCE_DEPTH (PATH_BOUNCES + 2u)
 #else
 #define PT_MAX_BOUNCE_DEPTH (PATH_BOUNCES + 3u)
+#endif
+// Tests only: the sky read 5 degrees off about x, or with its z mirrored, its calibration right (test\tw_rt_pt, part sky).
+#if defined(MUTANT_SKY_TURNED_X)
+#define PT_SKY_DIRECTION(direction) float3((direction).x, 0.99619470f * (direction).y - 0.08715574f * (direction).z, 0.08715574f * (direction).y + 0.99619470f * (direction).z)
+#elif defined(MUTANT_SKY_MIRROR_Z)
+#define PT_SKY_DIRECTION(direction) ((direction) * float3(1.f, 1.f, -1.f))
+#else
+#define PT_SKY_DIRECTION(direction) (direction)
 #endif
 // No NvReorderThread in the shift: compute kernels (PT\HybridShift.hlsli:357-360).
 #define RTXDI_PATHTRACER_USE_REORDERING 0
@@ -233,6 +242,11 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
 
 // The surface's response to a light sample: its base colour times the light arriving (RAB_LightSample's radiance).
 float3 RAB_GetReflectedBsdfRadianceForSurface(float3 light_position, float3 light_radiance, RAB_Surface surface) {
+#if defined(MUTANT_SUN_AS_SKY)
+  // tests only: the sun's vertex, which lies as far as the sky's, read as the sky.
+  const float3 to_light = EyePlace(light_position) - surface.position;
+  if (length(to_light) >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) light_radiance = SkyLight(normalize(to_light), KeptShade()) * SkyCalibration(surface.normal);
+#endif
   return PtClearOfFace(surface, EyePlace(light_position) - surface.position) ? PtLobeColour(surface) * light_radiance : 0.f;
 }
 
@@ -254,6 +268,20 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sa
 #define PT_VERTEX_CLEARANCE 0.002f
 #endif
 
+#if defined(PT_LAB_IDENTITY)
+// The identity kernel asks a vertex's visibility again along the direction the path drew: the same start, mask and reach.
+static float3 pt_drawn_direction = 0.f;  // 0: the vertex's own
+static float3 pt_asked_direction = 0.f;  // the last vertex ray's
+static float3 pt_drawn_rays[16];         // the initial path's own directions, by the length of the vertex each went to
+#if defined(MUTANT_VERTEX_RAY_BACK)
+#define PT_VERTEX_DIRECTION(direction) (pt_asked_direction = any(pt_drawn_direction != 0.f) ? pt_drawn_direction : -(direction))  // tests only: away from the vertex
+#else
+#define PT_VERTEX_DIRECTION(direction) (pt_asked_direction = any(pt_drawn_direction != 0.f) ? pt_drawn_direction : (direction))
+#endif
+#else
+#define PT_VERTEX_DIRECTION(direction) (direction)
+#endif
+
 // A reconnection segment's visibility: from the surface's ray origin (the back one toward a point behind a leaf) to the
 // vertex at `position`; the sky's vertex (RAB_DISTANT_LIGHT_DISTANCE) is open when nothing lies within a ray's reach.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility (the position form,
@@ -265,17 +293,23 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
   position = EyePlace(position);
 #if defined(MUTANT_LEAF_START)
   const float3 start = surface.origin;  // tests only: from a leaf's front, also toward a vertex behind it
+#elif defined(MUTANT_VERTEX_START_UNDER)
+  const float3 start = surface.origin - surface.normal * 0.02f;  // tests only: inside the solid the surface bounds
 #else
   const float3 start = (dot(position - surface.position, surface.normal) >= 0.f) ? surface.origin : surface.behind;
 #endif
   const float vertex_distance = distance(position, start);
-  const float3 direction = (position - start) / max(vertex_distance, 1e-6f);
   if (vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
-#if defined(MUTANT_PRIMARY_SKY_RECORDED)
-    if (RAB_IsSurfaceValid(surface) && !FirstSkyOpen(start, direction, PT_REACH)) return false;
-#endif
+    // The sky's vertex stands for a direction, taken from the surface point as it was made there and as NVIDIA's ray takes it.
+    // From `start`, a thousandth of the view distance off the surface, the ray would turn against the one that was drawn.
+    // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/InitialSamplingPathTracerContext.hlsli:271; spec:rtxdi@fdbd9b3:Samples/
+    // FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:21-26.
+    const float3 direction = PT_VERTEX_DIRECTION(normalize(position - surface.position));
+    // Grass near the start blocks the first surface's sky, as when its ray brought it (EscapedSky).
+    if (PT_FIRST_SKY && RAB_IsSurfaceValid(surface) && !FirstSkyOpen(start, direction, PT_REACH)) return false;
     return !SURFACE_OCCLUDED(start, direction, PT_REACH);
   }
+  const float3 direction = PT_VERTEX_DIRECTION((position - start) / max(vertex_distance, 1e-6f));
 #if defined(MUTANT_FAR_END_RELATIVE)
   return !SURFACE_OCCLUDED(start, direction, vertex_distance * 0.9985f);  // tests only: RTXPT's end, 30 cm short at 200 m
 #endif
@@ -287,6 +321,13 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 // rays end there, so such a vertex is outside its paths.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_LightSampling.hlsli:96
 // RAB_GetPTSampleTargetPdfForSurface (the reflected radiance, BSDF x cosine).
+// With PT_SKY_FIRST the sky's light is worked out for `surface`, not taken as stored [OURS, with 40: the game gives its sky by
+// the receiver's normal, so the two planes of a roof get different light from one direction; NVIDIA's sample keeps the stored
+// light, right for a sky by direction alone]. Only a sky's vertex lies that far here: the passes leave the lights' samples
+// out (PT\TemporalResampling.hlsli:228-231, PT\SpatialResampling.hlsli:145-148). The rule itself is NVIDIA's newest: a kept
+// endpoint, its light worked out for each receiver.
+// src: NVlabs falcor2@897e642:docs/design/lighting-and-sampling.md:140 "Retained endpoints"; Falcor@759aad0:Source/Modules/
+// ReSTIRPathTracing/HybridShiftTraceRays.slang:302-307 (its option temporalUpdateForDynamicScene, off as shipped).
 float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_Surface surface) {
   position = EyePlace(position);
   const float3 to_vertex = position - surface.position;
@@ -302,6 +343,12 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
   float lobe = PtClearOfFace(surface, to_vertex) ? RAB_SurfaceEvaluateBrdfPdf(surface, to_vertex / max(vertex_distance, 1e-6f)) : 0.f;
 #if defined(CONTROL_CONTACT_SHADE)
   if (RAB_IsSurfaceValid(surface)) lobe *= ContactShade(distance(position, surface.origin));
+#endif
+#if !defined(MUTANT_SENDERS_SKY)
+  if (PT_FIRST_SKY && vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
+    const float3 direction = to_vertex / vertex_distance;
+    radiance = SkyLight(PT_SKY_DIRECTION(direction), KeptShade()) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);
+  }
 #endif
   // precise: the initial path's and the shift's targets must contract alike (K-U9-0's identity, relative 1e-5).
   precise const float3 target = max(colour * radiance * lobe, 0.f);
@@ -490,6 +537,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     ray.Direction = ray_sample.outDirection;
     ray.TMin = 0.f;
     ray.TMax = PT_REACH;
+#if defined(PT_LAB_IDENTITY)
+    if (initial) pt_drawn_rays[min((uint)ctx.GetBounceDepth(), 15u)] = ray.Direction;
+#endif
     // A path surface's segment is the traced ray (its start lies 4 fp32 ulps off the surface: RTXPT's, LeavingOrigin).
     // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/
     // RAB_PathTracer.hlsli:488-494 (the ray recorded, then the reconnection's test, then the trace).
@@ -548,14 +598,13 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         break;
       }
 #endif
-#if !defined(MUTANT_PRIMARY_SKY_RECORDED)
-      // The primary's sky is its direct light's (R-1942's environment light), not a path's.
+      // The primary's sky is a path's only where the frame's direct light does not bring it. A replay takes none at its first ray
+      // (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/HybridShiftPathTracerContext.hlsli RecordEnvironmentMapLightSample).
       // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/
-      // RAB_PathTracer.hlsli:425-439; UserInterface.cpp:360.
-      if (primary) break;
-#endif
+      // RAB_PathTracer.hlsli:425-439; UserInterface.cpp:360 (off there: its ReSTIR DI samples the sky).
+      if (primary && !(PT_FIRST_SKY && initial)) break;
       float3 sky;
-      if (EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, ray.Direction, ray.TMax, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky)
+      if (EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky)
           && any(sky > 0.f)) {
         ctx.RecordEnvironmentMapLightSample(sky, from, random.initialRandomSamplerState);
       }
@@ -608,6 +657,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     ctx.RecordPathIntersection(surface);
     if (ctx.IsPathTerminated()) break;
     if (ctx.ShouldSampleNee()) {
+      // The context's copy, its normal normalized once more: the surface a shift reads back for the same light.
+      // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:407.
+      surface = ctx.GetIntersectionSurface();
       PtSampleLight(ctx, surface, PT_SUN_LIGHT, 1.f, random.initialRandomSamplerState);
       // The local lights at every surface, wherever the trace has their list (FullSample's NEE draws from every light of its
       // scene: RAB_PathTracer.hlsli:305-321, :345-376). Not UnseenLocalLights: it leaves them out where the light of the screen
