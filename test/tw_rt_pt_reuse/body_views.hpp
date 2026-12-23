@@ -252,7 +252,8 @@ class BodyPlays {
   bool WalkingBox() {
     const View view = Walking("body_walk", WALK);
     const std::string rules = "bar=BODY whole=.01 ahead=5 behind=body_walk";
-    bool ran = Tell(view, 36) && Judged(view, World(), {36}, "bar=BODY report=1") && Judged(view, Bodies(), {36}, rules);
+    // 64 starts leave 3.2 % of error behind the box, over the 3 % the bar asks for.
+    bool ran = Tell(view, 36) && Judged(view, World(), {36}, "bar=BODY report=1", 2 * STARTS) && Judged(view, Bodies(), {36}, rules, 2 * STARTS);
     plays_.Line("judge bar=NOISE view=body_walk_36 setting=u arm=bodies");
     Form last_scene = World();
     last_scene.name = "last_scene";
