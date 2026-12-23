@@ -178,7 +178,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float roughness = GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA)) : 1.f;
   view_z[pixel] = depth;
   normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, 0.f);
-  // The matte light's distance: the two mixed by the torch's share of the light, at most half [NV: NRD README.md:850-857
+  // The matte light's distance: the two mixed by the torch's share of the light, at most half [NV: NRD README.md:856-863
   // "COMBINED DENOISING OF DIRECT AND INDIRECT LIGHTING"]; one of them unknown: the other's [NV: ShadingHelpers.hlsli:148,
   // "lightDistance == 0"]. [OURS OP-246: mixed after the compression, as REBLUR blurs that one: a sky path's 65504 m would
   // outweigh any torch in metres.]
@@ -186,7 +186,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float paths_hit = compressed ? paths.w : PairHit(paths.w, depth, 1.f);
   const float share = min(Luminance(torch.rgb) / max(Luminance(torch.rgb) + Luminance(paths.rgb), 1e-6f), 0.5f);
   const float hit = (torch_hit == 0.f) ? paths_hit : ((paths_hit == 0.f) ? torch_hit : lerp(paths_hit, torch_hit, share));
-  // The shine's: the paths' where they have shine [NV: README.md:844], else the torch's own [NV: ShadingHelpers.hlsli:195].
+  // The shine's: the paths' where they have shine [NV: README.md:850], else the torch's own [NV: ShadingHelpers.hlsli:195].
   const float shine_hit = PairHit(((pair_flags & PAIR_PATHS_SHINE) != 0u && paths.w > 0.f) ? paths_metres : shine.w, depth, roughness);
   pair_out_diffuse[pixel] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(matte, hit, true);
   pair_out_specular[pixel] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(shine.rgb, shine_hit, true);
@@ -206,7 +206,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   const float4 position = positions[pixel];
   // With the game's environment each pixel is one signal's: its rays' light (share 1) or its occlusion. The other's lie
-  // beyond the denoising range, neither denoised nor read by their neighbours [NV: NRD README.md:874]. The reflections'
+  // beyond the denoising range, neither denoised nor read by their neighbours [NV: NRD README.md:880]. The reflections'
   // own input says which: rt_path.hlsli ReflectPixel's hit distance -1 at a pixel without traced rays (R-2322 Y14: no
   // second texture read a pixel; the sky's pixels read nothing more).
 #if defined(NRD_FRONT_REFLECT)

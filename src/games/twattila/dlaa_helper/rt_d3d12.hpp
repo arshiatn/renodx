@@ -7093,7 +7093,7 @@ class RtScene12 {
           if (!nrd_bounce_hit_distance_ && Texture(DXGI_FORMAT_R16_FLOAT, &nrd_bounce_hit_distance_)) {
             Written(nrd_bounce_hit_distance_.Get(), DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
           }
-          // SH mode (RT_SCENE_BOUNCE_SH) below the render size [NV: NRD README.md:657], with the normals its resolve needs and a
+          // SH mode (RT_SCENE_BOUNCE_SH) below the render size [NV: NRD README.md:659], with the normals its resolve needs and a
           // light direction that belongs to the light: whether this request's passes write one is known only at them (below),
           // so the last request's answer picks here, and a pick that proves wrong is changed there.
           // While Torch and Fire Light in the Light Bounce is asked, and HISTORY_FRAMES on (the add-on asks it only in frames
@@ -8838,7 +8838,7 @@ class RtScene12 {
         if (nrd_signal != nullptr && !reflections) {
           // Whether the direction this request leaves in u119 is that of the light it leaves in the bounce: the paths' NRD builds
           // write their own rays' (rt_path.hlsli nrd_direction), RTXDI's final shading the chosen sample's (rt_gi_final.hlsl) [NV:
-          // NRD README.md:702 "get light direction in the current pixel from RESTIR"]. Nothing else writes one: not the test
+          // NRD README.md:704 "get light direction in the current pixel from RESTIR"]. Nothing else writes one: not the test
           // rows' twins, the unified mode, the tests' builds, the rays without paths; and rt_path.hlsli's fused reuse leaves
           // another sample's light beside the texel's own ray. Those take REBLUR_DIFFUSE.
           bool direction_written = path_traced && nrd_build && !probe_frame && (!reuse_suspects || sharc) && (!reuse || gi_rtxdi);

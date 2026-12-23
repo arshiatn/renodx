@@ -6,7 +6,7 @@
 // NVIDIA's NRD's denoised outputs (nrd_d3d12.hpp) into the shared textures the addon reads, on NRD's root signature: what
 // the denoiser keeps as its history stays its own, encoded; NRD does not write the sky. NRD_FINISH_SUN (SIGMA_SHADOW_
 // TRANSLUCENCY; SIGMA_BackEnd_UnpackShadow is the square) into the visibility: the translucency channel alone, as NVIDIA's
-// rule (NRD.hlsli:1022-1027; NRD-Sample Composition.cs.hlsl:58-63, SIGMA_TRANSLUCENCY 1 reads .yzw only). The front packs
+// rule (NRD.hlsli:1026-1031; NRD-Sample Composition.cs.hlsl:58-63, SIGMA_TRANSLUCENCY 1 reads .yzw only). The front packs
 // the rays' lit share as the translucency (rt_nrd_front.hlsl:128, as NRD-Sample TraceOpaque.cs.hlsl:677-692), so the
 // earlier lerp(y, 1, x) counted the lit share twice (2v - v^2: R-1850, sigk 12-12 +37 / 255 in the penumbra) into the
 // visibility. NRD_FINISH_AMBIENT (REBLUR's occlusion) into the ambient. NRD_FINISH_BOUNCE (REBLUR) into the bounce's rgb,
@@ -103,7 +103,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   }
 #if defined(NRD_FINISH_SUN)
-  const float4 shadow = SIGMA_BackEnd_UnpackShadow(denoised[id.xy]);  // NRD.hlsli:1022-1027: x shadow, yzw translucency
+  const float4 shadow = SIGMA_BackEnd_UnpackShadow(denoised[id.xy]);  // NRD.hlsli:1026-1031: x shadow, yzw translucency
   written[id.xy] = shadow.y;
 #elif defined(NRD_FINISH_AMBIENT) || defined(NRD_FINISH_REFLECT_OCCLUSION)
   // The denoised mean of 2 t / (t + f) read out as t / (t + f), a miss 1.

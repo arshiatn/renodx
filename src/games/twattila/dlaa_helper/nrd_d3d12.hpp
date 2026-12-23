@@ -81,10 +81,10 @@ static constexpr float NRD_LIGHT_SECONDS = 0.33f;     // main :29, :1775
 static constexpr float NRD_OCCLUSION_SECONDS = 0.5f;  // sandbox :29; also the library's default (NRDSettings.h:214)
 static constexpr uint32_t NRD_MAX_FRAMES = 60;        // main :38
 // The blur's lobe where the denoised SH is resolved at the pixel's own normal, which brings the detail back [NV: main
-// :3751-3752; NRD README.md:932].
+// :3751-3752; NRD README.md:938].
 static constexpr float NRD_RESOLVED_LOBE_FACTOR = 1.333f;
 // The antilag's luminance sigma where one pixel of four is traced (Quarter rates, the Light Bounce's coarser grids) [NV: NRD
-// README.md:930 "recommended to increase sigmaScale in antilag settings", without a number; the sample traces no quarter
+// README.md:936 "recommended to increase sigmaScale in antilag settings", without a number; the sample traces no quarter
 // rate]. [OURS: the number: NVIDIA's own larger one, NRDSettings.h's "old default was 4.0"; the library's is 2.]
 static constexpr float NRD_QUARTER_SIGMA_SCALE = 4.f;
 
@@ -287,8 +287,7 @@ class Nrd12 {
   // its z too (float3, times motionVectorScale.z = 0 here): an RGBA32F one's z must stay finite (the add-on's typed store
   // fills it with a copy of x / y, which aa_dlaa_prepare keeps finite).
   // `restart`: this frame resets every denoiser's history (NRD-Sample's global reset, CLEAR_AND_RESTART [NV:
-  // NRDSample.cpp:3951]). A new rect size continues it: NRD reprojects from rectSizePrev [NV: NRDSample.cpp:3940-3941,
-  // :3951].
+  // main :3481]). A new rect size continues it: NRD reprojects from rectSizePrev [NV: main :3472-3473, :3481].
   bool Run(ID3D12GraphicsCommandList* list, UINT slot, const std::array<float, 16>& view_projection, const std::array<float, 4>& eye,
            const std::array<float, 2>& drawn_jitter, uint32_t frame,
            bool restart, uint32_t width, uint32_t height, const void* settings, ID3D12Resource* screen_motion) {
@@ -328,7 +327,7 @@ class Nrd12 {
                                                 0.f, 0.f, depth_row[3] - depth_scale * forward[3], 0.f};
     const bool first = frame_index_ == 0;
     // Last frame's view for places from this frame's eye: x = R (p - last eye) + t is R (p - eye) + t + R (eye - last eye), in doubles
-    // [NV: NRDSample.cpp:3925-3926, both views moved by the current camera's place].
+    // [NV: main :3457-3458, both views moved by the current camera's place].
     std::array<float, 16> world_to_view_before = first ? world_to_view : last_world_to_view_;
     for (size_t row = 0; !first && eye != last_eye_ && row < 3; ++row) {
       double along = world_to_view_before[12 + row];
@@ -346,10 +345,10 @@ class Nrd12 {
     const std::array<float, 2> jitter = {std::clamp(-((x_shear * 0.5f) + drawn_jitter[0]) * static_cast<float>(width), -0.5f, 0.5f),
                                          std::clamp(((y_shear * 0.5f) - drawn_jitter[1]) * static_cast<float>(height), -0.5f, 0.5f)};
     // Motion [OFFICIAL: NRD README IN_MV "old = new + MV", non-jittered; NRDSettings.h motionVectorScale "pixelUvPrev =
-    // pixelUv + mv.xy"; NRDSample.cpp:3927-3928]: the caller's pixels over the rect. Without it, zero world-space motion
+    // pixelUv + mv.xy"; main :3459-3460]: the caller's pixels over the rect. Without it, zero world-space motion
     // [OFFICIAL: README "NRD can track camera motion internally"]: NRD reprojects by the matrices alone.
-    // [OURS: z 0, 2D motion, where the sample's is 2.5D (MV_25D, :281, :3929): the add-ons' motion holds no view depth's
-    // change yet; it comes with the motion lane (R-2381). NRD README.md:884: 2D motion "can lead to massive history reset on
+    // [OURS OP-257: z 0, 2D motion, where the sample's is 2.5D (main :3461): the add-ons' motion holds no view depth's
+    // change yet; it comes with the motion lane (R-2381). NRD README.md:890: 2D motion "can lead to massive history reset on
     // moving objects".]
     const bool screen_space = screen_motion != nullptr;
 #if defined(CONTROL_NRD_MOTION_UNSCALED)
@@ -375,8 +374,8 @@ class Nrd12 {
     common.rectSizePrev[0] = static_cast<uint16_t>(first ? width : last_width_);
     common.rectSizePrev[1] = static_cast<uint16_t>(first ? height : last_height_);
     common.denoisingRange = denoising_range;
-    common.disocclusionThresholdAlternate = 0.1f;  // :3945, hair's: no pixel is marked as a strand
-    // [OURS: isHistoryConfidenceAvailable stays off, where the sample has it with SHaRC (:3953): its confidence is made of
+    common.disocclusionThresholdAlternate = 0.1f;  // main :3477, hair's: no pixel is marked as a strand
+    // [OURS OP-258: isHistoryConfidenceAvailable stays off, where the sample has it with SHaRC (main :3483): its confidence is made of
     // SHaRC's gradient, which the helper does not have yet (R-2380).]
     common.frameIndex = frame_index_;
     common.accumulationMode = (frames_since_reset == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE;
@@ -464,8 +463,8 @@ class Nrd12 {
     return true;
   }
 
-  // The frames since this denoiser's history last began, 0 where Run for `frame` clears it [NV: NRDSample.cpp:1150,
-  // :2192-2198, :3951]: its first, a `restart`, and one that does not follow the last. Once a frame [OFFICIAL:
+  // The frames since this denoiser's history last began, 0 where Run for `frame` clears it [NV: main :946,
+  // :1760-1767, :3481]: its first, a `restart`, and one that does not follow the last. Once a frame [OFFICIAL:
   // NRDSettings.h CommonSettings::frameIndex, "incremented by 1 on each frame, not on each SetCommonSettings call"]: NRD
   // steps a denoiser's history at every GetComputeDispatches (InstanceImpl.cpp UpdatePingPong), so a second call in one
   // frame (no host sends one today) clears it too [OURS: continuing would accumulate the frame twice].
@@ -479,7 +478,7 @@ class Nrd12 {
     return (frame_index_ != 0 && !restart && follows) ? frames_since_reset_ + 1 : 0u;
   }
 
-  // What NRD-Sample caps its settings' frame rate at [NV: NRDSample.cpp:2201-2202], by `clock` or the fixed frame time.
+  // What NRD-Sample caps its settings' frame rate at [NV: main :1771-1772], by `clock` or the fixed frame time.
   float Fps(const NrdFrameClock& clock) const {
     return std::min(1000.f / ((fixed_frame_ms > 0.f) ? fixed_frame_ms : clock.SmoothedMs()), 121.f);
   }
@@ -622,7 +621,7 @@ class Nrd12 {
   static constexpr float STEADY_FRAME_MS = 16.66f;
   float fixed_frame_ms = 0.f;
   // World units: the view depth from which a pixel is no surface (the sky's, rt_nrd_front.hlsl SKY_VIEW_Z, is past it).
-  // [OURS: no caller sets it: past every surface, where the sample's is 4 x its scene's radius (NRDSample.cpp:402-404, :3943).
+  // [OURS OP-259: no caller sets it: past every surface, where the sample's is 4 x its scene's radius (main :391-393, :3475).
   // NRD's shaders ask it only whether a pixel is a surface; the screen shows surfaces that no ray tracing scene here holds,
   // and by that scene's radius those would count as sky.]
   float denoising_range = 1.0000831e6f;

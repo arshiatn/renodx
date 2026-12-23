@@ -107,7 +107,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #define AMBIENT_GRASS near_grass
 #endif
   // At a quarter rate the block's other pixels leave their ambient to the one tracing this frame. [OURS: ATN 12-12
-  // R-1581: under NRD's AO too, although NVIDIA advises against such a rotated grid (README.md:930: it "significantly
+  // R-1581: under NRD's AO too, although NVIDIA advises against such a rotated grid (README.md:936: it "significantly
   // bumps entropy of non-noisy inputs"; its form, quarter-resolution tracing and denoising at pixelPos / 2, is R-1852,
   // parked by the same ruling). A block with a sky or missing corner leans to the surface after it in the turn, which traces
   // in that corner's frame too (two of the four).]
