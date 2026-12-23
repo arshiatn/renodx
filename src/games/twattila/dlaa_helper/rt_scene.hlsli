@@ -344,6 +344,9 @@ static const uint FAR_CANDIDATES = 256u;
 // The share of the light left at which smoke counts as dark: its ray goes no further [NV: RTX Remix a437ee8 rtx_options.h:719
 // resolveOpaquenessThreshold, 254 / 255; visibility.slangh:415-436].
 static const float SMOKE_OPAQUE = 1.f / 255.f;
+// What such a ray hands a denoiser that reads distances: shown as 0, but not 0, which without a distance is a side turned away
+// from the light (SIGMA_Common.hlsli IsBackfaced). [OURS: a mark.]
+static const float SMOKE_DARK_SHARE = 1.f / 1024.f;
 
 // The TLAS's instance masks (rt_d3d12.hpp: solids 1, the smoke's own instance 2, the leaves' meshes 4): the rays toward
 // the sun meet all (ALL_INSTANCES); the others (the ambient, the local lights, the paths, the reflections) leave the
@@ -383,7 +386,11 @@ static const float GRASS_AMBIENT_RANGE = 0.5f;
 // one candidate a particle: NO_DUPLICATE_ANYHIT_INVOCATION (rt_d3d12.hpp, a masked capture's geometry).
 // The smoke stays apart from the scene: as candidates of the main sun and fog rays it cost 138 and 143 ms (ATN's 2026-11-01
 // Constantinople profile, 120K-235K particles; its own ray since helper63).
-float SmokeTransmittance(float3 origin, float3 direction, float range) {
+// `nearest`: the ray's denoiser reads the blocker's distance, so `stopped_at` is the nearest card's [NV: NRD README.md:526];
+// 0: nothing solid met. Smoke alone never is a blocker, dark smoke neither: the last particle's distance would follow the
+// BLAS's order [NV: RTXDI's sample above, never a commit].
+float SmokeTransmittance(float3 origin, float3 direction, float range, bool nearest, out float stopped_at) {
+  stopped_at = 0.f;
   if ((flags & SMOKE_MET) == 0u) return 1.f;
   RayDesc ray;
   ray.Origin = origin;
@@ -421,10 +428,21 @@ float SmokeTransmittance(float3 origin, float3 direction, float range) {
     } else if (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {
       // A sprite soldier or far tree with it (RT_SUN_ONLY) blocks where its alpha test passes.
       query.CommitNonOpaqueTriangleHit();
-      query.Abort();
+      if (!nearest || cards > MAX_CANDIDATES) query.Abort();
     }
   }
-  return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || transmittance <= SMOKE_OPAQUE) ? 0.f : transmittance;
+  if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    stopped_at = query.CommittedRayT();
+    return 0.f;
+  }
+  if (transmittance > SMOKE_OPAQUE) return transmittance;
+  return nearest ? SMOKE_DARK_SHARE : 0.f;
+}
+
+// The light alone.
+float SmokeTransmittance(float3 origin, float3 direction, float range) {
+  float stopped_at;
+  return SmokeTransmittance(origin, direction, range, false, stopped_at);
 }
 
 // Whether a sprite soldier or far tree only the sun meets (RT_SUN_ONLY) stands toward it: SmokeTransmittance without the

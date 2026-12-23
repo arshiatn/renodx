@@ -269,8 +269,13 @@
           result = float2(0.f, blocker);
         }
       }
-      // The smoke apart where the sun still comes through.
-      if (asks && result.x > 0.f) result.x *= SmokeTransmittance(start, toward, 1.0e4f);
+      // The smoke apart where the sun still comes through; a far tree's or sprite soldier's card there is a blocker with its
+      // distance.
+      if (asks && result.x > 0.f) {
+        float stopped_at;
+        result.x *= SmokeTransmittance(start, toward, 1.0e4f, filtered, stopped_at);
+        if (stopped_at > 0.f) result.y = (result.y > 0.f) ? min(result.y, stopped_at) : stopped_at;
+      }
       sum += result;
       tint_sum += result.x * sun_tint;
     }

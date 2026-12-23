@@ -37,7 +37,8 @@ $mutants = @(
   @('no flags SUN_AMBIENT.signal', '  if ((path_flags & PATH_AO_SIGNAL) == 0u) ambient_signal[id.xy] = ambient[id.xy];', ''),
   @('SUN_AMBIENT.signal', '    ambient_signal[id.xy] = 0.f;', ''),
   @('SUN.penumbra', 'SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone)', 'SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone * 2.f)'),
-  @('SUN.penumbra', '(ray.x >= LIT_FROM) ? NRD_FP16_MAX : ray.y', '(ray.x >= LIT_FROM || ray.y <= 0.f) ? NRD_FP16_MAX : ray.y'),
+  @('SUN.penumbra', 'const bool open = ray.x >= LIT_FROM || (ray.x > 0.f && !(ray.y > 0.f));', 'const bool open = ray.x >= LIT_FROM || !(ray.y > 0.f);'),  # a side turned away taken for lit
+  @('SUN.penumbra', 'const bool open = ray.x >= LIT_FROM || (ray.x > 0.f && !(ray.y > 0.f));', 'const bool open = ray.x >= LIT_FROM;'),  # through smoke alone taken for turned away (R-854)
   @('SUN.penumbra', '    penumbra[id.xy] = NRD_FP16_MAX;', '    penumbra[id.xy] = 0.f;'),
   @('SUN.translucency', 'SIGMA_FrontEnd_PackTranslucency(occluder, ray.x)', 'SIGMA_FrontEnd_PackTranslucency(occluder, 1.f - ray.x)'),
   @('SUN_AMBIENT.translucency', '    translucency[id.xy] = 1.f;', '    translucency[id.xy] = 0.f;'),

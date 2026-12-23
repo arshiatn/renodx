@@ -455,8 +455,8 @@ int main(int argc, char** argv) {
   const auto half_of = [](uint16_t value) { return DirectX::PackedVector::XMConvertHalfToFloat(value); };
   const Vec3 plane_normal = Normalize({-0.25f, 1.f, 0.f});
   constexpr std::array<float, 6> ROUGHNESS = {0.f, 0.02f, 0.049f, 0.3f, 0.6f, 1.f};
-  // Lit, blocked at 0 m, at 4 m, half through at 2000 m, a quarter through past half's largest radius, almost lit.
-  constexpr std::array<std::array<float, 2>, 6> SUN_RAYS = {{{1.f, 0.f}, {0.f, 0.f}, {0.f, 4.f}, {0.5f, 2000.f}, {0.25f, 60000.f}, {0.99f, 12.f}}};
+  // Lit, blocked at 0 m, at 4 m, half through at 2000 m, a quarter through past half's largest radius, almost lit, through smoke alone.
+  constexpr std::array<std::array<float, 2>, 7> SUN_RAYS = {{{1.f, 0.f}, {0.f, 0.f}, {0.f, 4.f}, {0.5f, 2000.f}, {0.25f, 60000.f}, {0.99f, 12.f}, {0.6f, 0.f}}};
   std::vector<std::array<float, 4>> lane_normal(WIDTH * HEIGHT);
   std::vector<float> lane_rough(WIDTH * HEIGHT);
   std::vector<std::array<float, 2>> lane_rays(WIDTH * HEIGHT);
@@ -558,13 +558,14 @@ int main(int argc, char** argv) {
     std::vector<uint16_t> penumbras(WIDTH * HEIGHT);
     std::vector<uint32_t> through(WIDTH * HEIGHT);
     if (!copy(penumbra_texture.Get(), penumbras.data(), 2, false) || !copy(translucency_texture.Get(), through.data(), 4, false)) return false;
-    const auto lit = [&](size_t index) { return positions[index][3] <= 0.f || lane_rays[index][0] >= 0.999f; };
+    const auto open = [&](size_t index) { return positions[index][3] <= 0.f || lane_rays[index][0] >= 0.999f; };
+    const auto lit = [&](size_t index) { return open(index) || (lane_rays[index][0] > 0.f && lane_rays[index][1] == 0.f); };
     expect(row + ".penumbra", [&](size_t index) {
       const float expected = lit(index) ? 65504.f : std::min(lane_rays[index][1] * SUN_CONE * 0.5f, 32768.f);
       return !(std::abs(half_of(penumbras[index]) - expected) <= expected * 1e-3f);
     });
     expect(row + ".translucency", [&](size_t index) {
-      const uint32_t share = static_cast<uint32_t>(std::lround((lit(index) ? 1.f : lane_rays[index][0]) * 255.f));
+      const uint32_t share = static_cast<uint32_t>(std::lround((open(index) ? 1.f : lane_rays[index][0]) * 255.f));
       const uint32_t expected = (lit(index) ? 255u : 0u) | (share << 8) | (share << 16) | (share << 24);
       bool same = true;
       for (uint32_t shift = 0; shift < 32; shift += 8) same = same && std::abs(static_cast<int>((through[index] >> shift) & 255u) - static_cast<int>((expected >> shift) & 255u)) <= 1;
