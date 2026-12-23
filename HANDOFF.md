@@ -1817,6 +1817,7 @@
 - [x] 12-23 15:2x: R-2872: read 12-23: both cures right, nothing counts twice; one safety path gets a patch before the merge Owner: coord.
 - [x] 12-23 15:2x: R-2861: built and tested (e2a3adc5d): two layers of cloth 31 of 255 instead of 89, a leaf blocks; sun trace at 4K 5.88 to 4.83 ms in the forest; two readers next Owner: coord.
 - [x] 12-23 15:3x: R-870: The tower windows are not a hole in a texture: they lie behind the back of one-sided walls that the game doesn't draw but our rays hit (15 of 19 windows followed). RTX Remix lets path rays pass such backs and sun rays not: own design next, out of the cut-outs lane; R-2520: reviewed (one memory for sun and torches): merges after the unified row, with today's place for sample, target and ray as RTX Remix Owner: coord.
+- [x] 12-23 15:4x: R-2882: recorded and judged: five takes, 32 frames in 4K, 9,300 to 31,000 smoke puffs, arrows, burning shots with trails, their smoke shadows, one take with a moving camera Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
