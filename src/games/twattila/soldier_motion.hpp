@@ -54,6 +54,7 @@ struct PassShaders {
   std::span<const uint8_t> past;     // soldier_past.cs
   std::span<const uint8_t> corners;  // soldier_corners.cs
   std::span<const uint8_t> pixels;   // soldier_pixels.cs
+  std::span<const uint8_t> pixels_depth;  // soldier_pixels_depth.cs
 };
 
 // A host's soldiers whose triangles a geometry shader numbers where it can (fast_geometry_shader.hpp's Ask and Find; none: the

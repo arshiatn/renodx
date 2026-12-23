@@ -1406,6 +1406,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     if (!temporal) return {};
     runtime.main_camera = camera.Get();
     runtime.scene_depth = texture;
+    object_motion::NoteSceneDepth(texture.Get());
 #if defined(RENODX_TW_TRACED_GI_FORM)
     // The Light Bounce composite's lighting models (this callback runs before the Light Bounce's own on the draw), only where
     // it can take the draw.
@@ -3221,6 +3222,8 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   object_motion::SetActive(object_motion_on);
   // The in-draw targets' format from the next moving draw on (a change makes them again).
   object_motion::internal::drawn_motion_format.store(internal::MotionFormatsFor(settings).drawn, std::memory_order_relaxed);
+  object_motion::internal::drawn_depth_format.store((settings.ray_tracing && object_motion::KnowsPast() ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32_FLOAT),
+                                                    std::memory_order_relaxed);
   object_motion::SetSurfaceTargets(object_motion_on && Upscales(settings.method) && settings.ray_reconstruction
                                    && !surface_guides_shader.empty());
   object_motion::ClearMotionTargets();
@@ -3261,6 +3264,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   if (auto& bridge = dlaa_bridge::bridge; !Upscales(settings.method) && bridge.width != 0 && bridge.shared != nullptr && bridge.shared->ready != 0
       && frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
     dlaa_bridge::Release(true);
+  }
+  if (runtime.display_width != display.texture.width || runtime.display_height != display.texture.height) {
+    object_motion::NoteSceneDepth(nullptr);
   }
   runtime.display_width = display.texture.width;
   runtime.display_height = display.texture.height;

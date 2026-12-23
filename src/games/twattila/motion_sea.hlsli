@@ -14,6 +14,8 @@
 
 // A sea pixel's stored depth until the pass has run: -2 - its depth (a soldier's: 2 + it, soldier_pixels.cs; motions: -1 to 1). Read
 // by nobody else: MotionDepthMatches refuses it, so without the pass the pixel has the camera's motion.
+// What stands says so below -2 too (dxbc.hpp STANDING_WORD: its depth times 2^128, below -4 from a depth of 2^-126 on): no sea.
 static const float MOTION_SEA_MARK = 2.f;
+static const float MOTION_SEA_LAST = -4.f;
 
 #endif  // SRC_GAMES_TWATTILA_MOTION_SEA_HLSLI_

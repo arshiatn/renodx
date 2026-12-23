@@ -694,6 +694,9 @@ struct Host {
   // from `view_projection` and `jitter_clip` (frame_history::UploadedRowsFromEye). For a host whose rows are, to the bit, those
   // the depth was drawn with, and whose depth is 0 near. Empty: from the map's origin, through inverse_view_projection.
   std::span<const uint8_t> positions_code;
+  // With them: the surface each opaque draw wrote (object_motion.hpp Target's `drawn_depth`: its word and view depth), no target any more.
+  // Null, or without a view depth: the places come from the depth alone.
+  ComPtr<ID3D11ShaderResourceView> (*drawn_depth)(ID3D11DeviceContext* native) = nullptr;
   // Whether the host calls FlushUnitCaptures before the game writes the bones its unit draws read again (Attila's PackAnimations
   // hook): Batched Unit Capture makes their corners later than the draw. Null: never batched.
   bool (*flushes_unit_captures)() = nullptr;
@@ -5219,12 +5222,13 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       }
     }
     if (runtime.eye[3] != 0.f) {
+      const ComPtr<ID3D11ShaderResourceView> drawn_depth = (host.drawn_depth != nullptr ? host.drawn_depth(native) : nullptr);
       // The game's targets off for it, as for WriteMotion's (anti_aliasing.hpp): what it reads may be among them.
       BoundSlots<ID3D11RenderTargetView, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
       ComPtr<ID3D11DepthStencilView> game_depth_target;
       native->OMGetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), game_depth_target.GetAddressOf());
       native->OMSetRenderTargets(0, nullptr, nullptr);
-      Dispatch(native, objects.positions_eye_shader.Get(), {depth, nullptr},
+      Dispatch(native, objects.positions_eye_shader.Get(), {depth, drawn_depth.Get()},
                {dlaa_bridge::bridge.rt_positions.uav.Get(), dlaa_bridge::bridge.rt_sun.uav.Get()}, &runtime.positions,
                sizeof(runtime.positions), (render_size[0] + 7) / 8, (render_size[1] + 7) / 8);
       native->OMSetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), game_depth_target.Get());
@@ -6127,9 +6131,11 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         {
           // The game's bindings back before the guides read the positions and before the helper's signal (TraceReflections).
           // Left bound as UAVs, the runtime unbinds the game's view of a resource bound again for input (D3D11.3 spec 5.3.9.4).
+          const ComPtr<ID3D11ShaderResourceView> drawn_depth =
+              (internal::host.drawn_depth != nullptr && runtime.eye[3] != 0.f ? internal::host.drawn_depth(native) : nullptr);
           const internal::ComputeState kept(native);
           internal::Dispatch(native, (runtime.eye[3] != 0.f ? objects.positions_eye_shader : objects.positions_shader).Get(),
-                             {objects.surface_depth.Get(), nullptr},
+                             {objects.surface_depth.Get(), drawn_depth.Get()},
                              {bridge.rt_positions.uav.Get(), bridge.rt_sun.uav.Get()}, &runtime.positions, sizeof(runtime.positions),
                              (runtime.positions.size[0] + 7) / 8, (runtime.positions.size[1] + 7) / 8);
         }

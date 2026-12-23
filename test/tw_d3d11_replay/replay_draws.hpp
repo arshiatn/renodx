@@ -22,6 +22,7 @@ struct Outcome {
   size_t different = 0;       //   of them with other bytes
   size_t counted = 0;         // draws with statistics
   size_t count_apart = 0;     //   of them with other vertex, primitive, pixel or compute counts
+  std::map<int, std::array<uint64_t, 11>> counts;  // a counted event's statistics
   std::vector<std::string> notes;
   std::map<std::string, Live> live;  // by native id
 
@@ -32,7 +33,14 @@ struct Outcome {
   }
 };
 
-static Outcome Replay(Frame* frame) {
+// Another test's part in a frame made again (test\tw_surface_targets): before each draw and dispatch, all of it bound, and after
+// it; the frame's own resource of a copy by `live`.
+struct Around {
+  std::function<void(const json& event, Outcome* outcome)> before;
+  std::function<void(const json& event, Outcome* outcome)> after;
+};
+
+static Outcome Replay(Frame* frame, const Around& around = {}) {
   Outcome outcome;
   const auto& manifest = frame->manifest;
   std::map<int, std::vector<uint64_t>> statistics;
@@ -116,6 +124,9 @@ static Outcome Replay(Frame* frame) {
     if (event["before"].contains("arguments")) {
       arguments = static_cast<ID3D11Buffer*>(of_frame(frame->copies[event["before"]["arguments"].get<size_t>()]));
     }
+    if (around.before) {
+      around.before(event, &outcome);
+    }
     context->Begin(query.Get());
     if (kind == "draw") {
       context->DrawInstanced(draw["vertex_count"], draw["instance_count"], draw["first_vertex"], draw["first_instance"]);
@@ -143,11 +154,15 @@ static Outcome Replay(Frame* frame) {
       }
     }
     context->End(query.Get());
+    if (around.after) {
+      around.after(event, &outcome);
+    }
     ++outcome.drawn;
     if (!known) continue;
     std::array<uint64_t, 11> counts = {};
     while (context->GetData(query.Get(), counts.data(), sizeof(counts), 0) == S_FALSE) std::this_thread::yield();
     ++outcome.counted;
+    outcome.counts[index] = counts;
     // What the inputs alone decide: vertices and primitives in, vertex, pixel and compute shader runs.
     for (const size_t count : {size_t{0}, size_t{1}, size_t{2}, size_t{7}, size_t{10}}) {
       if (counts[count] == found->second[count]) continue;

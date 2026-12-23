@@ -5,16 +5,17 @@
 
 // A pixel of the battle sea (motion_sea.hlsli's mark in the depth's target, its resting place from the eye in the motion's) gets
 // its motion: from where this frame's drawn surface has that water to where last frame's had it, and its depth back. Every other
-// pixel is handed on. What is written goes into the other pair of targets, as soldier_pixels.cs's.
+// pixel is handed on. What is written goes into the other pair of targets, as soldier_pixels.cs's. The depth's second channel is
+// the view depth while rays are traced (object_motion.hpp drawn_depth_format), a target with one channel drops it.
 #include "./motion_past.hlsli"
 #include "./motion_sea.hlsli"
 
 Texture2D<float2> sea_rests : register(t0);
-Texture2D<float> sea_marks : register(t1);
+Texture2D<float2> sea_marks : register(t1);
 Buffer<float4> sea_now : register(t2);   // motion_sea_places.cs's, this frame's
 Buffer<float4> sea_then : register(t3);  // and last frame's
 RWTexture2D<float2> sea_motion : register(u0);
-RWTexture2D<float> sea_depth : register(u1);
+RWTexture2D<float2> sea_depth : register(u1);
 
 // motion_draw.x: the grid's spokes, .y: its rings (vertex: spoke x rings + ring; every spoke's first is the middle). Spoke s points
 // (sin, cos)(2 pi s / spokes) along x and z; the triangles of a spoke's ring k: (s, k) (s, k + 1) (s + 1, k + 1) and
@@ -80,14 +81,14 @@ bool SeaPlace(Buffer<float4> places, float2 rest, out float4 place)
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID)
 {
-  const float mark = sea_marks[pixel];
+  const float2 mark = sea_marks[pixel];
   const float2 written = sea_rests[pixel];
   [branch]
-  if (mark > -MOTION_SEA_MARK) {
+  if (mark.x > -MOTION_SEA_MARK || mark.x < MOTION_SEA_LAST) {
     sea_motion[pixel] = written;
     sea_depth[pixel] = mark;
   } else {
-    const float depth = -mark - MOTION_SEA_MARK;
+    const float depth = -mark.x - MOTION_SEA_MARK;
     float4 now;
     float4 then;
     const bool known = SeaPlace(sea_now, written, now) && SeaPlace(sea_then, written, then);
@@ -97,6 +98,6 @@ void main(uint2 pixel : SV_DispatchThreadID)
     precise const float2 motion = (previous.xy / previous.w - current.xy / current.w) * float2(0.5f, -0.5f) * motion_times.zw;
     // Behind last frame's camera: none, as dxbc.hpp's AddMotionTargets.
     sea_motion[pixel] = (previous.w > 0.f && all(isfinite(motion))) ? motion : 0.f;
-    sea_depth[pixel] = known ? depth : -depth;
+    sea_depth[pixel] = float2(known ? depth : -depth, mark.y);
   }
 }

@@ -382,6 +382,7 @@ static std::vector<True> Truth(const Drawn& now, const Drawn& then, const Matrix
 struct Written {
   std::vector<uint8_t> motion;
   std::vector<uint8_t> depth;
+  std::vector<float> view_depth;  // where the target has it
   [[nodiscard]] std::array<float, 2> Motion(size_t at) const {
     std::array<float, 2> value = {};
     std::memcpy(value.data(), &motion[at * 8], 8);
@@ -399,7 +400,16 @@ static Written ReadTarget() {
   const auto targets = om::Target(context.Get(), frame_number);
   const auto& objects = om::internal::state.objects;
   Require(targets.drawn_motion && targets.drawn_motion == objects.drawn_motion_srv && targets.drawn_depth == objects.drawn_depth_srv, "the frame's motion");
-  return {.motion = ReadTexture(objects.drawn_motion.Get(), 8), .depth = ReadTexture(objects.drawn_depth.Get(), 4)};
+  if (objects.drawn_depth_format != DXGI_FORMAT_R32G32_FLOAT) return {.motion = ReadTexture(objects.drawn_motion.Get(), 8), .depth = ReadTexture(objects.drawn_depth.Get(), 4)};
+  Written written = {.motion = ReadTexture(objects.drawn_motion.Get(), 8)};
+  const auto both = ReadTexture(objects.drawn_depth.Get(), 8);
+  written.depth.resize(both.size() / 2);
+  written.view_depth.resize(both.size() / 8);
+  for (size_t at = 0; at < written.view_depth.size(); ++at) {
+    std::memcpy(&written.depth[at * 4], &both[at * 8], 4);
+    std::memcpy(&written.view_depth[at], &both[(at * 8) + 4], 4);
+  }
+  return written;
 }
 
 struct Case {
@@ -412,6 +422,7 @@ struct Case {
   bool other_grid = false;  // the second frame's of 72 spokes, and a third's
   bool still = false;
   bool drawn_twice = false;
+  bool view_depth = false;  // as while rays are traced, and something that stands in the picture's corner
 };
 
 struct Verdict {
@@ -475,6 +486,7 @@ static Verdict Judge(const Written& written, const Drawn& now, const Drawn& then
 static std::vector<Verdict> RunCase(Host* host, const Row& row, const Case& of, std::string* faults) {
   Start(host, row);
   om::internal::make_view.store(&SeaView);
+  om::internal::drawn_depth_format.store(of.view_depth ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32_FLOAT);
   Rig rig(*host);
   rig.Follow();
   camera_jitters = true;
@@ -517,7 +529,29 @@ static std::vector<Verdict> RunCase(Host* host, const Row& row, const Case& of, 
     context->CSSetSamplers(0, 1, game_sampler.GetAddressOf());
     rig.Bind(*host, spokes, of.render);
     rig.Draw(spokes, host->rows.data());
-    const Written written = ReadTarget();
+    // What stands (dxbc.hpp STANDING_WORD: below the sea's marks) and its view depth: handed on to the bit.
+    constexpr UINT STANDS = 64;
+    const std::array<uint32_t, 2> standing = {std::bit_cast<uint32_t>(0.95f) | twattila::dxbc::STANDING_WORD, std::bit_cast<uint32_t>(20.f)};
+    if (of.view_depth) {
+      om::internal::RestoreBindings(context.Get());
+      const std::vector<std::array<uint32_t, 2>> corner(size_t{STANDS} * STANDS, standing);
+      constexpr D3D11_BOX CORNER = {.left = 0, .top = 0, .front = 0, .right = STANDS, .bottom = STANDS, .back = 1};
+      context->UpdateSubresource(om::internal::state.objects.drawn_depth.Get(), 0, &CORNER, corner.data(), STANDS * 8, 0);
+    }
+    Written written = ReadTarget();
+    if (of.view_depth) {
+      size_t lost = 0;
+      size_t without = 0;
+      for (size_t at = 0; at < written.view_depth.size(); ++at) {
+        if (at / WIDTH < STANDS && at % WIDTH < STANDS) {
+          lost += (std::bit_cast<uint32_t>(written.Depth(at)) != standing[0] || std::bit_cast<uint32_t>(written.view_depth[at]) != standing[1] ? 1u : 0u);
+          std::memset(&written.depth[at * 4], 0, 4);  // no sea: not judged with it
+        } else if (written.Depth(at) != 0.f) {
+          without += (written.view_depth[at] < 1.f ? 1u : 0u);  // nearer than the near plane: the word in its place
+        }
+      }
+      if (lost + without != 0) *faults += std::format(" {} standing pixels changed, {} of the sea without their view depth;", lost, without);
+    }
     if (of.drawn_twice && !first) {
       rig.Bind(*host, spokes, of.render);
       rig.Draw(spokes, host->rows.data());
@@ -538,6 +572,7 @@ static std::vector<Verdict> RunCase(Host* host, const Row& row, const Case& of, 
   camera_jitters = false;
   cut_told = false;
   view_render = {WIDTH, HEIGHT};
+  om::internal::drawn_depth_format.store(DXGI_FORMAT_R32_FLOAT);
   return verdicts;
 }
 
@@ -601,7 +636,7 @@ static std::vector<Change> ByNumber() {
 
 static void Test() {
   Host host = MakeHost(ROW, true, true);
-  const std::array<Case, 9> cases = {{{.name = "the camera and the clock stand", .step = 0.0, .still = true},
+  const std::array<Case, 10> cases = {{{.name = "the camera and the clock stand", .step = 0.0, .still = true},
                                       {.name = "the camera stands, the waves move"},
                                       {.name = "0.05 m a frame", .moved = {0.03, 0.0, 0.04}},
                                       {.name = "0.5 m a frame, drawn twice", .moved = {0.3, 0.0, 0.4}, .drawn_twice = true},
@@ -609,7 +644,8 @@ static void Test() {
                                       {.name = "1 degree a frame", .turned = std::numbers::pi / 180.0},
                                       {.name = "0.5 m a frame at half the size", .moved = {0.3, 0.0, 0.4}, .render = {WIDTH / 2, HEIGHT / 2}},
                                       {.name = "a camera cut", .moved = {0.3, 0.0, 0.4}, .cut = true},
-                                      {.name = "another grid", .moved = {0.3, 0.0, 0.4}, .other_grid = true}}};
+                                      {.name = "another grid", .moved = {0.3, 0.0, 0.4}, .other_grid = true},
+                                       {.name = "0.5 m a frame, the view depth beside the depth", .moved = {0.3, 0.0, 0.4}, .view_depth = true}}};
   for (const Case& of : cases) {
     std::string faults;
     const auto verdicts = RunCase(&host, ROW, of, &faults);
