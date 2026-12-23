@@ -63,7 +63,7 @@ $faults = @(
   @('sleeps_too_soon', 'SLEEP_FRAMES = 50', 'SLEEP_FRAMES = 49'),
   @('sleeps_too_late', 'SLEEP_FRAMES = 50', 'SLEEP_FRAMES = 51'),
   @('awake_when_back', '(kept_[nearest].light.light == light) ? kept_[nearest].unchanged : 0', '0'),
-  @('a_fire_sleeps', '.steady = std::min(known.steady + 1, MOVED_FRAMES)};', '.steady = std::min(known.steady + 1, MOVED_FRAMES), .unchanged = std::min(known.unchanged + 1, SLEEP_FRAMES)};'),
+  @('a_fire_never_sleeps', '            now_known_[now] = {.stood = known.stood, .steady = std::min(known.steady + 1, MOVED_FRAMES), .unchanged = std::min(known.unchanged + 1, SLEEP_FRAMES)};', '            now_known_[now] = {.stood = known.stood, .steady = std::min(known.steady + 1, MOVED_FRAMES)};'),
   @('from_the_last_frame', 'if (Distance(known.stood, drawn[now].light) <=', 'if (Distance(light, drawn[now].light) <='),
   @('cut_not_looked_at', 'if (cut || picture_ == 0 || last_frame_ + 1 != frame)', 'if ((cut && frame == 0) || picture_ == 0 || last_frame_ + 1 != frame)'),
   @('gap_not_looked_at', 'if (cut || picture_ == 0 || last_frame_ + 1 != frame)', 'if (cut || picture_ == 0)'),
