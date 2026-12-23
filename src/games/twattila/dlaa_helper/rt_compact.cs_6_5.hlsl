@@ -122,6 +122,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   const uint first_triangle = instance * block.y + desc.z;  // of the draw's
   const uint corners = draw.z + draw.w * 16u + desc.z * 3u;
   const bool masked = ((kind.x >> 16) & RECORD_MASKED) != 0u;
+  const bool asked = ((kind.x >> 16) & (RECORD_MASKED | RECORD_THIN)) != 0u;  // rt_d3d12.hpp RECORDS_ASKED
   if (thread.x == 0u) {
     if (cluster < templated_clusters) {
       // Its cluster id and geometry index past the template's (0), the template, its vertices (16-byte stride).
@@ -131,7 +132,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     } else {
       const uint arguments = built_arguments + (cluster - templated_clusters) * 64u;
       cluster_args.Store4(arguments, uint4(cluster, 0u, desc.w | (desc.y << 9) | (INDEX_FORMAT_8BIT << 24),
-                                           cluster | (masked ? GEOMETRY_NO_DUPLICATE_ANYHIT : GEOMETRY_OPAQUE)));
+                                           cluster | (asked ? GEOMETRY_NO_DUPLICATE_ANYHIT : GEOMETRY_OPAQUE)));
       cluster_args.Store4(arguments + 16u, uint4(1u | (16u << 16), 0u, Address(sets_address, corners)));
       cluster_args.Store4(arguments + 32u, uint4(Address(vertices_address, first_vertex * 16u), 0u, 0u));
       cluster_args.Store4(arguments + 48u, uint4(0u, 0u, 0u, left_out ? 1u : 0u));

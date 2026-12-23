@@ -188,6 +188,7 @@ struct FrameRequest {
   std::array<float, 16> view_projection = {};
   std::array<float, 16> previous_view_projection = {};
   std::array<float, 12> camera = {};  // position, right, up, forward
+  std::array<float, 3> world = {};    // the matrices' and the position's origin in the world (Shared::fg_world)
   float near_plane = 0.f;
   float far_plane = 0.f;
   uint32_t sync_interval = 0;  // the game's at this present (0: V-Sync off)
@@ -359,8 +360,9 @@ struct Bridge {
   Texture rt_environment;  // v37: the game's environment cube, RT_ENVIRONMENT_SIZE square slices (PrepareOptions::environment)
   Texture rr_hit_distance;
   bool hit_distance_written = false;
-  // D-17 F1 (R-684): Prepare's `hit_distance_fill`; the texture holds RR_SKY_HIT_DISTANCE (cleared by Evaluate, until a
-  // reflections request may have written it).
+  // D-17 F1 (R-684): Prepare's `hit_distance_fill`; the texture holds what a pixel without a traced reflection gets: all
+  // RR_SKY_HIT_DISTANCE (cleared by Evaluate) or, 64-bit Attila, by its roughness (anti_aliasing WriteGuides), until a reflections
+  // request may have written it.
   bool hit_distance_fill = false;
   bool hit_distance_filled = false;
   // PrepareOptions::torch_di's (v32 fields): the light surface the add-on packs, the two DI textures the helper writes.
@@ -2223,6 +2225,7 @@ inline bool PresentFrame(ID3D11DeviceContext* context, const FrameRequest& reque
     std::copy_n(request.view_projection.begin(), 16, shared->fg_view_projection);
     std::copy_n(request.previous_view_projection.begin(), 16, shared->fg_previous_view_projection);
     std::copy_n(request.camera.begin(), 12, shared->fg_camera);
+    std::copy_n(request.world.begin(), 3, shared->fg_world);
     shared->fg_near = request.near_plane;
     shared->fg_far = request.far_plane;
   });

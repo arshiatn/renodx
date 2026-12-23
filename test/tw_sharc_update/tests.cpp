@@ -1342,7 +1342,8 @@ int main(int argc, char** argv) {
          "    internal::Trace(native, depth.Get(), camera.Get());\n  }\n"},
         {"the paths ask for it", "| (runtime.settings.sharc ? dlaa_bridge::RT_PATH_SHARC : 0u)\n",
          "\n"},
-        {"a new scene gives the buffers back", "    if (version >= 24 && shared.rt_kept_frames == 1) {\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n", "    if (version >= 24 && shared.rt_kept_frames == 1) {\n"},
+        {"a new scene gives the buffers back", "      pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n",
+         "      pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now\n"},
     };
     const auto broken = [&](const std::string& text) {
       std::string names;

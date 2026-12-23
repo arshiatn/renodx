@@ -113,8 +113,8 @@ enum ChunkKind : uint32_t {
   // Torch and Fire Lights "All" (bridge v46): the frame's whole list of torches as sent, dlaa_bridge.h RtLight after RtLight, in the
   // file of the frame's first request. Without it a play has the block's 128 alone.
   CHUNK_LIGHTS,
-  // The masks of alpha-tested draws that are new or changed with this request (bridge v67): RecordedMask after RecordedMask, each
-  // one's texture a CHUNK_TEXTURE "mask_<id>" with its mips from `first_mip` on. Before v67: the atlas.
+  // The masks of alpha-tested draws that are new or changed with this request (bridge v70): RecordedMask after RecordedMask, each
+  // one's texture a CHUNK_TEXTURE "mask_<id>" with its mips from `first_mip` on. Before v70: the atlas.
   CHUNK_MASKS,
 };
 static_assert(CHUNK_LAYOUT == 12 && CHUNK_LIGHTS == 13 && CHUNK_MASKS == 14);  // the recordings' numbers

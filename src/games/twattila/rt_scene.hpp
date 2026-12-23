@@ -282,8 +282,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa,
       .reflection_graze = sliders.reflection_graze != 0.f,
       // Ray-traced sun shadows are every shadow: the point lights' too (games whose light draws InstallPointLights hooks),
-      // the game's sun shadow maps not drawn (games that InstallShadowsOnly).
-      .local_lights = sliders.local_lights != 0.f && sliders.sun_shadows != 0.f && dlaa,
+      // the game's sun shadow maps not drawn (games that InstallShadowsOnly). ReSTIR PT takes the torches whatever Shadows says:
+      // its paths know no other torch light [NV: RTXDI FullSample App/SceneRenderer.cpp:1476: every light, every frame].
+      .local_lights = (sliders.local_lights != 0.f && sliders.sun_shadows != 0.f && dlaa) || unified,
       .light_count = dlaa_bridge::RT_MAX_LIGHTS << std::clamp(static_cast<int>(sliders.light_count), 0, 2),
 #if defined(RT_LIGHT_LIST)
       // "All": the range row is greyed, so it cuts nothing (the 128 of the lit mask neither).
@@ -292,8 +293,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
 #else
       .light_range = sliders.light_range,
 #endif
-      .leaf_light = sliders.leaf_light != 0.f,
-      .coloured_shadows = sliders.coloured_shadows != 0.f && sliders.leaf_light != 0.f && internal::ambient_cube != 0 && internal::ThinInScene(),
+      .coloured_shadows = sliders.coloured_shadows != 0.f && internal::ambient_cube != 0 && internal::ThinInScene(),
       .grass_sway = sliders.grass_sway != 0.f,
       .sway_range = sliders.sway_range,
       .sway_off_screen = sliders.sway_off_screen != 0.f,
@@ -504,7 +504,7 @@ inline void OnReflectionDrawn(reshade::api::command_list* cmd_list) {
     }
   }
   const bool keep_rays = internal::pass_reflected && bridge.hit_distance_written;
-  bool hits_written = ssr_hiz::OnReflectionDrawn(cmd_list, hit_distance.Get(), keep_rays);
+  bool hits_written = ssr_hiz::OnReflectionDrawn(cmd_list, hit_distance.Get(), keep_rays, bridge.roughness.srv.Get());
 #if defined(RENODX_TW_TRACED_GI_FORM)
   hits_written = ssr_nvidia::OnReflectionDrawn(cmd_list, hit_distance.Get(), bridge.roughness.srv.Get(), keep_rays) || hits_written;
 #endif
@@ -3037,11 +3037,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Leaves, cloth and sails let some sunlight through ray-traced shadows (where they reach past the game's).",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
-          // Shown where the scene has alpha-tested leaves or cloth.
-          .is_visible = [] {
-            return std::ranges::any_of(internal::scene_shaders,
-                                       [](const SceneShader& shader) { return (shader.foliage && !shader.dynamic) || shader.thin; });
-          },
+          // Hidden: leaves block the sun's rays. Kept for the light a leaf lets through where a ray meets it (R-2749).
+          .is_visible = [] { return false; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedColouredShadows",
@@ -3050,9 +3047,9 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Coloured Shadows",
           .section = section,
-          .tooltip = "Sunlight through cloth, sails and banners takes their colour.\nNeeds Light Through Leaves and DLSS Ray Reconstruction (NVIDIA only).",
+          .tooltip = "Some sunlight passes through cloth, sails and banners, in their colour.\nThe colour needs Ray Reconstruction or Path Tracing.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->leaf_light != 0.f; },
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
           .is_visible = [] { return internal::ambient_cube != 0 && internal::ThinInScene(); },
       },
       new renodx::utils::settings::Setting{

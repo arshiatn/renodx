@@ -68,6 +68,7 @@ struct Inputs {
   std::array<float, 16> view_projection = {};
   std::array<float, 16> previous_view_projection = {};
   std::array<float, 12> camera = {};
+  std::array<float, 3> world = {};  // dlaa_bridge.h fg_world
   float near_plane = 0.f;
   float far_plane = 0.f;
   bool motion = false;  // frame generation's own motion vectors were written too (dlaa_bridge::Bridge::fg_motion)
@@ -376,6 +377,7 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
       request.view_projection = inputs.view_projection;
       request.previous_view_projection = inputs.previous_view_projection;
       request.camera = inputs.camera;
+      request.world = inputs.world;
       request.near_plane = inputs.near_plane;
       request.far_plane = inputs.far_plane;
       request.motion = inputs.motion;

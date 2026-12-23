@@ -1733,7 +1733,8 @@ constexpr std::array<twattila::rt_scene::SceneShader, 47> SCENE_SHADERS = {{
     // One vertex shader for the main and the shadow pass (vs30_main = vs30_shadow; no low quality build of the shadow
     // pass), TEXCOORD0 the world. [OURS] every_draw: their instances' rows come from a dynamic buffer outside a draw's
     // key, and a banner dropped as "the same draw" would be missing in the acceleration structure. A banner in several
-    // cascades is there as often, at the same place: no ray counts it twice (rt_sun.hlsli SunRay). [OURS] whole cloth:
+    // cascades is there as often, at the same place: with Light Through All Banners each copy takes its share of the sun
+    // (rt_sun.hlsli SunRay: 0.35 a copy; two copies 0.12). RTXDI's scene holds each thing once. [OURS OP-213] whole cloth:
     // the flags' shadow pixel shader 3ACDFE9B cuts the torn lower edge by up to eight masks, each with a rectangle of
     // its own (3 to 12 % of the cloth); a row holds one mask. The poles' shader also draws ships' damage parts in the
     // main view: the row above. Test: test/tw_rome2_banners.

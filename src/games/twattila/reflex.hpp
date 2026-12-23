@@ -322,7 +322,8 @@ inline void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchai
 }  // namespace internal
 
 // Every present (anti_aliasing.hpp): Reflex `mode` (0 off, 1 on, 2 on + boost) and its `frame_limit` (rendered frames
-// per second, 0 none) on the game's device, while no frame generation paces the game itself (DLSS's Reflex, XeSS's Xe Low
+// per second, 0 none; without Reflex too [NV: nvapi.h NvAPI_D3D_SetSleepMode "The settings are not dependent to each
+// other"]) on the game's device, while no frame generation paces the game itself (DLSS's Reflex, XeSS's Xe Low
 // Latency, which takes no other [Intel: XeLL developer guide 1.3 :135, "must disable other latency reduction solutions"]);
 // the markers as trace events while Streamline does not send them (DLSS's). The GPU's vendor read from that device first
 // (once: every add-on with Reflex, its NVIDIA-only rows by it).
@@ -339,7 +340,7 @@ inline void Update(reshade::api::swapchain* swapchain, uint32_t mode, uint32_t f
   const bool marking = device != nullptr && !(presenting && backend == dlaa_bridge::FG_BACKEND_DLSS);
   // On by default (the rows' NVIDIA QA default): another vendor's GPU stays off, its row hidden.
   const uint32_t wanted = ((paced || !dlaa_bridge::OnNvidia()) ? 0u : mode);
-  const uint32_t wanted_limit = (wanted != 0 ? frame_limit : 0u);
+  const uint32_t wanted_limit = ((paced || !dlaa_bridge::OnNvidia()) ? 0u : frame_limit);
   const std::unique_lock lock(state.mutex);
   if (state.loaded && wanted == state.mode && wanted_limit == state.frame_limit && paced == state.paced
       && marking == state.marking && device == state.device.Get()) {
@@ -378,7 +379,7 @@ inline void Update(reshade::api::swapchain* swapchain, uint32_t mode, uint32_t f
   }
   if (state.set_sleep_mode == nullptr || state.sleep == nullptr || device == nullptr) {
     state.running = false;
-    if (wanted != 0) {
+    if (wanted != 0 || wanted_limit != 0) {
       renodx::utils::log::w("[Total War] Reflex: NVIDIA's NVAPI is not available (not an NVIDIA GPU?).");
     }
     return;

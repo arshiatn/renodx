@@ -12,14 +12,26 @@
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
   (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
+- New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
+  newest path tracer does bounced light, torches and sky in one; reflections and water keep their own rays. It needs Ray Reconstruction and up to 1.8 GB more video memory (4K
+  DLAA; 0.8 GB at Quality). Until it is ready, and wherever it can not run, path tracing goes on as before. (Not run in game.)
 - Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m (32-bit: 50 m), Resolution Full and
   Path Tracing Bounces 1.
+- Changed: **Ray Reconstruction** is told that a rough surface no reflection ray was sent from has no reflection, as NVIDIA's
+  own programs do (with ray-traced reflections the roughest ground, cloth and grass; 64-bit without them: what the game
+  gives none, as skin); before, it was told one infinitely far away. Where a ray was sent it gets the real length, as
+  before. (Not run in game.)
 - New (64-bit): **Reflection Method** is **NVIDIA**, the default: the screen's reflections as NVIDIA's RTXPT makes them, one
   ray a pixel without history. Rough things reflect softly, smooth ones sharply. Game's: the original. Reflection Rays and
   Reflection Denoiser are gone with the method they belonged to. (Not run in game.)
 - New (64-bit): **Ray-Traced AO Darkens** (Ambient Occlusion's **Darkens**). NVIDIA's, the default: only light from the sky and
   light that bounced gets darker. Game's Look: torch light and reflections too, as before. Reflections on the game's lowest
   shader level keep the game's look.
+- Changed: **Coloured Shadows** work alone: with ray-traced sun shadows a third of the sunlight passes each layer of cloth, a
+  sail or a banner, in its colour (the colour needs Ray Reconstruction or Path Tracing). Two layers let through less than one, so
+  a banner's emblem casts a darker shadow. **Light Through Leaves** is gone: leaves block the sun's rays, so the shade under
+  trees is darker. (Not run in game.)
+- Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
 - Fixed: a new building or tree could keep the ray-traced shadow of one that was gone. Torches no longer blink, or light
   twice, for a frame when a trace is late.
@@ -190,6 +202,20 @@
 - Fixed: with in-game shadows off, fences, nets and tents cast solid ray-traced shadows. Light goes through their holes now, in
   The Dawnless Days too.
 - Fixed: with **Anti-Aliasing** off, a small 3D view (a portrait) could take the main picture's ambient occlusion.
+
+## Dev, frame generation details (2026-12-23; 64-bit helper; built only, not installed, not run in game)
+
+- Fixed: **Frame Rate Limit** works with **NVIDIA Reflex** off too. It did nothing then, and its row was greyed. A limit you
+  saved earlier works again.
+- Changed: with Intel XeSS Frame Generation, **HUD Recomposition** has a setting of its own, off as Intel ships it: XeSS
+  moves the interface with the picture, so markers move as smoothly as the rest. Your choice for DLSS stays as it is.
+- Fixed: after a pause or an HDR / SDR change, DLSS Frame Generation could blend its first picture with an old one.
+- Fixed: XeSS Frame Generation ignored it when a setting was refused. It asks again or starts anew now, and the status line says
+  why; if that fails too, the game goes on without it.
+- Changed: warnings of NVIDIA's frame generation are in renodx-tw-dlaa64.log too.
+- Frame generation works with V-Sync; the tooltips no longer ask to turn it off.
+- Tales of Arise and Expeditions Rome: frame generation gets the camera's real place in the world (it always got 0). FSR 4 and
+  XeSS need it. Their add-ons get it with their next build.
 
 ## Dev, V-Sync with frame generation (2026-12-23; 64-bit helper; built only, not installed, not run in game)
 
