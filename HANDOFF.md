@@ -1832,6 +1832,7 @@
 - [x] 12-23 16:2x: R-2903: DUPLICATE of R-2579: the fold was measured and refused 12-22; the proven form is the cluster built from triangles for that frame; ten recordings hold no bad corner Owner: coord.
 - [x] 12-23 16:2x: R-2909: waits for the merge of sun through cloth and smoke Owner: coord.
 - [x] 12-23 16:2x: R-2759: the frame generation cures of the small round are merged (aa9ca2cf8) Owner: coord.
+- [x] 12-23 16:2x: R-2900: proven on the card: bush .29 -> .75 of the right light, meadow at 70 m .37 -> 1.10, at 220 m .12 -> .33; solids get worse, so plants only (needs the plant mark); R-2901: proven on the card: 2.374 % -> 0.000 % with NVIDIA's rule; goes in with step N Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
