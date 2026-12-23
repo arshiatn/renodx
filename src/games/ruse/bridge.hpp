@@ -36,12 +36,13 @@
 #include "../twattila/frame_history.hpp"
 #include "../twattila/upscaler_feed.hpp"
 
-// R.U.S.E.'s D3D9 bridge (tools/nontw/ruse/plan.md 10b W2, W3, D2-D5): DLAA, FSR or XeSS (native) through the TW helper
+// R.U.S.E.'s D3D9 bridge (tools/nontw/ruse/plan.md 10b W2, W3, D2-D5): DLSS (DLAA), FSR or XeSS through the TW helper
 // on the DX11 proxy's device. The game's D3D9Ex device (the swap chain mod's upgrade) and the proxy share four textures
 // (D3D9Ex makes them with a KMT handle, D3D11 opens it). Each frame, before the bloom reads the resolved main target: one
 // D3D9 pass writes the scene as light, the INTZ depth and the camera's motion into them; the proxy copies them into the
 // helper's textures, the upscaler runs, and a second D3D9 pass writes the result back into the resolved target in the
-// game's encoding.
+// game's encoding. Under the game's Render size reduction the upscaler brings the scene to the back buffer's size: the
+// result goes into a texture of our own and, scaled down, into the resolved target for the bloom.
 // The scene draws (a viewport of the render size, an INTZ depth) get the jitter in their camera registers c0-c3. Each side
 // waits for the other's writes on the CPU, or (the GPU Sync row) on the GPU through utils/gpu_fence's shared fences.
 // Frame generation (twattila/frame_generation.hpp, the helper presents): the final post's target (the back buffer's FP16
@@ -158,7 +159,12 @@ struct State {
   SharedTexture color;
   SharedTexture depth;
   SharedTexture motion;
-  SharedTexture output;
+  SharedTexture output;  // the display's size (so is `hudless`)
+  // Below the display's size: the upscaler's result in the game's encoding and format, the game's texture (the final
+  // post's s0) it stands for, and the frame it is of.
+  ComPtr<IDirect3DTexture9> display_scene;
+  uint64_t upscaled_scene = 0;
+  uint32_t upscaled_frame = UINT32_MAX;
   // Frame generation: the final post's target until its HUD-less image is copied (at the next draw or the present), the
   // copy (made with the first), the frames it and Evaluate's inputs are of, and whether the proxy's present takes them.
   ComPtr<IDirect3DSurface9> post_surface;
@@ -190,11 +196,14 @@ inline void StampPass(IDirect3DDevice9* host, PassBound bound) {
 
 // D3D9Ex makes the shared texture and the proxy opens it (a render target and shader resource there): one the proxy
 // makes opens in D3D9Ex only in surface sharing's few formats (RGBA16F, RGB10A2, BGRA8; R32F and RG16F refused,
-// E_INVALIDARG: test/tw_ruse_bridge H1, 2026-11-16).
+// E_INVALIDARG: test/tw_ruse_bridge H1, 2026-11-16). `size` {}: the render size.
 inline bool MakeShared(ID3D11Device* proxy, IDirect3DDevice9Ex* host, D3DFORMAT host_format, SharedTexture* texture,
-                       bool unordered_access = false) {
+                       bool unordered_access = false, std::array<UINT, 2> size = {}) {
+  if (size[0] == 0) {
+    size = {state.width, state.height};
+  }
   HANDLE handle = nullptr;
-  if (FAILED(host->CreateTexture(state.width, state.height, 1, D3DUSAGE_RENDERTARGET, host_format, D3DPOOL_DEFAULT,
+  if (FAILED(host->CreateTexture(size[0], size[1], 1, D3DUSAGE_RENDERTARGET, host_format, D3DPOOL_DEFAULT,
                                  texture->host.ReleaseAndGetAddressOf(), &handle))
       || FAILED(texture->host->GetSurfaceLevel(0, texture->host_surface.ReleaseAndGetAddressOf()))
       || FAILED(proxy->OpenSharedResource(handle, IID_PPV_ARGS(texture->proxy.ReleaseAndGetAddressOf())))) {
@@ -312,12 +321,18 @@ inline void DrawQuad(IDirect3DDevice9* host, std::span<IDirect3DSurface9* const>
   host->SetViewport(&saved_viewport);
 }
 
+// Whether the game draws the scene below the back buffer's size (its Render size reduction): the upscaler scales.
+inline bool Upscales() {
+  return state.width < state.display_width || state.height < state.display_height;
+}
+
 // The Anti-Aliasing row's upscaler, as the log names it.
 inline const char* UpscalerName() {
+  const bool upscales = Upscales();
   switch (state.upscaler) {
-    case twattila::dlaa_bridge::UPSCALER_FSR:  return "FSR Native AA";
-    case twattila::dlaa_bridge::UPSCALER_XESS: return "XeSS Native AA";
-    default:                                   return "DLAA";
+    case twattila::dlaa_bridge::UPSCALER_FSR:  return upscales ? "FSR" : "FSR Native AA";
+    case twattila::dlaa_bridge::UPSCALER_XESS: return upscales ? "XeSS" : "XeSS Native AA";
+    default:                                   return upscales ? "DLSS" : "DLAA";
   }
 }
 
@@ -327,7 +342,7 @@ inline const char* UpscalerName() {
 // restarts; not saved, so DLSS comes back once it can: Attila's AaSettings).
 inline bool PrepareHelper(ID3D11Device* proxy) {
   return twattila::dlaa_bridge::Prepare(
-      proxy, state.width, state.height, state.guides, state.ray_tracing, twattila::frame_generation::Format(), state.reflections,
+      proxy, state.display_width, state.display_height, state.guides, state.ray_tracing, twattila::frame_generation::Format(), state.reflections,
       ((state.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS && twattila::dlaa_bridge::DlssRefused()) ? twattila::dlaa_bridge::UPSCALER_FSR
                                                                                                           : state.upscaler),
       twattila::dlaa_bridge::FG_BACKEND_AUTO);
@@ -433,7 +448,7 @@ inline bool MakeObjects(IDirect3DDevice9* host, std::span<const uint8_t> quad, s
                     && MakeShared(proxy, host_ex.Get(), D3DFMT_A16B16G16R16F, &state.color)
                     && MakeShared(proxy, host_ex.Get(), D3DFMT_R32F, &state.depth)
                     && MakeShared(proxy, host_ex.Get(), D3DFMT_G16R16F, &state.motion)
-                    && MakeShared(proxy, host_ex.Get(), D3DFMT_A16B16G16R16F, &state.output);
+                    && MakeShared(proxy, host_ex.Get(), D3DFMT_A16B16G16R16F, &state.output, false, {state.display_width, state.display_height});
   if (!made) state.output = {};
   return made;
 }
@@ -522,9 +537,11 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
 
   auto& helper = twattila::dlaa_bridge::bridge;
   twattila::dlaa_bridge::BeforeSharedWrites(context.Get());
-  context->CopyResource(helper.color.texture.Get(), state.color.proxy.Get());
-  context->CopyResource(helper.depth.texture.Get(), state.depth.proxy.Get());
-  context->CopyResource(helper.motion.texture.Get(), state.motion.proxy.Get());
+  // The helper's textures have the display's size: the inputs at their top left [NV: DLSS Programming Guide 310.9.16 3.2.2,
+  // 5.4], their size told with the request.
+  context->CopySubresourceRegion(helper.color.texture.Get(), 0, 0, 0, 0, state.color.proxy.Get(), 0, nullptr);
+  context->CopySubresourceRegion(helper.depth.texture.Get(), 0, 0, 0, 0, state.depth.proxy.Get(), 0, nullptr);
+  context->CopySubresourceRegion(helper.motion.texture.Get(), 0, 0, 0, 0, state.motion.proxy.Get(), 0, nullptr);
   // FSR and XeSS take near, far and the field of view from a row-vector projection: this frame's view-projection (rows
   // P00 x view.x, P11 x view.y, P22 x view.z + P23, view.z: a unit view) holds them as its rows' lengths. In metres: P23 is
   // its one length.
@@ -609,9 +626,32 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
   context->CopyResource(state.output.proxy.Get(), helper.output.texture.Get());
   HandToHost(proxy, context.Get(), host);
 
-  const std::array<IDirect3DSurface9*, 1> target = {scene_surface.Get()};
+  // Below the display's size the result stays whole for the final post (OnFinalPostDrawn) [NV: DLSS Programming Guide
+  // 310.9.16 3.1.1: DLSS before the post processing, which then runs at the display's size], and the game's small scene
+  // takes it scaled down: the bloom's input, and what shows if the post can't be moved.
+  ComPtr<IDirect3DSurface9> display_surface;
+  if (Upscales()) {
+    D3DSURFACE_DESC scene_desc = {};
+    scene_surface->GetDesc(&scene_desc);
+    D3DSURFACE_DESC kept_desc = {};
+    if (state.display_scene != nullptr) {
+      state.display_scene->GetLevelDesc(0, &kept_desc);
+    }
+    if (kept_desc.Format != scene_desc.Format) {
+      host->CreateTexture(state.display_width, state.display_height, 1, D3DUSAGE_RENDERTARGET, scene_desc.Format, D3DPOOL_DEFAULT,
+                          state.display_scene.ReleaseAndGetAddressOf(), nullptr);
+    }
+    if (state.display_scene != nullptr) {
+      state.display_scene->GetSurfaceLevel(0, display_surface.GetAddressOf());
+    }
+  }
+  const std::array<IDirect3DSurface9*, 1> target = {display_surface != nullptr ? display_surface.Get() : scene_surface.Get()};
   const std::array<IDirect3DBaseTexture9*, 1> result = {state.output.host.Get()};
   DrawQuad(host, target, state.writeback.Get(), result, constants);
+  if (display_surface != nullptr && SUCCEEDED(host->StretchRect(display_surface.Get(), nullptr, scene_surface.Get(), nullptr, D3DTEXF_LINEAR))) {
+    state.upscaled_scene = state.pixel_texture_0;
+    state.upscaled_frame = state.frame;
+  }
 }
 
 // Readable Scene Depth's INTZ depths by the handle the binds give: ReShade's init_resource names an INTZ depth by its
@@ -759,6 +799,8 @@ inline void Release() {
   state.depth = {};
   state.motion = {};
   state.output = {};
+  state.display_scene.Reset();
+  state.upscaled_frame = UINT32_MAX;
   state.post_surface.Reset();
   state.hudless = {};
   state.hudless_failed = false;
@@ -835,9 +877,9 @@ inline void KeepHudless(IDirect3DDevice9* host) {
     D3DSURFACE_DESC desc = {};
     ComPtr<IDirect3DDevice9Ex> host_ex;
     auto* proxy = reinterpret_cast<ID3D11Device*>(renodx::utils::device_proxy::proxy_device_reshade->get_native());
-    if (FAILED(source->GetDesc(&desc)) || desc.Format != D3DFMT_A16B16G16R16F || desc.Width != state.width || desc.Height != state.height
+    if (FAILED(source->GetDesc(&desc)) || desc.Format != D3DFMT_A16B16G16R16F || desc.Width != state.display_width || desc.Height != state.display_height
         || FAILED(host->QueryInterface(IID_PPV_ARGS(host_ex.GetAddressOf())))
-        || !MakeShared(proxy, host_ex.Get(), D3DFMT_A16B16G16R16F, &state.hudless)) {
+        || !MakeShared(proxy, host_ex.Get(), D3DFMT_A16B16G16R16F, &state.hudless, false, {state.display_width, state.display_height})) {
       state.hudless = {};
       state.hudless_failed = true;
       reshade::log::message(reshade::log::level::warning,

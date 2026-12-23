@@ -1158,6 +1158,7 @@ inline void OnBloom(reshade::api::command_list* cmd_list) {
       default:
         break;
     }
+    bridge.upscaled_frame = UINT32_MAX;  // the final post shows this scene, not the upscaler's result
     ComPtr<IDirect3DSurface9> scene;
     if (SUCCEEDED(reinterpret_cast<IDirect3DTexture9*>(bridge.pixel_texture_0)->GetSurfaceLevel(0, scene.GetAddressOf()))) {
       if (shown != nullptr) {
