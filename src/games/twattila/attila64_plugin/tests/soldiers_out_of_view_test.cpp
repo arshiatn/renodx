@@ -44,6 +44,10 @@ using Vector = std::array<float, 3>;
 constexpr uintptr_t QUESTION = 0xa56860;
 constexpr uintptr_t SCENE_QUESTION = 0x30b5110;
 constexpr uintptr_t MAIN_VIEW_TEST = 0x3303e10;
+// The main view's planes as the game makes them: six planes, then what they were made of.
+constexpr uintptr_t PLANES_MAKER = 0x30163b0;
+using PlanesMakerFn = void(ATTILA64_GAME_CALL*)(void* planes, const float* eye, const float* view, const float* projection,
+                                                float field_of_view, float aspect, float near_metres, float far_metres) noexcept;
 constexpr size_t VIEW_PLANES = 0x150;
 constexpr size_t SOLDIERS = 20000;
 constexpr size_t THREADS = 8;
@@ -105,7 +109,7 @@ void** environment = environment_table.data();
 void*** environment_place = &environment;
 std::vector<Soldier> soldiers;
 Vector eye = {};
-std::array<std::array<float, 4>, 6> planes = {};  // the inside is where a plane's value is above 0
+std::array<std::array<float, 4>, 6> planes = {};  // the game's; the inside is where a plane's value is above 0
 
 ATTILA64_GAME_CALL void* MadeScene(void*) noexcept { return scene.data(); }
 ATTILA64_GAME_CALL bool MadeOn(void*) noexcept { return true; }
@@ -208,11 +212,31 @@ void SetCamera(const Camera& camera) {
       side(right, camera.half_height * WIDE), side(minus(right), camera.half_height * WIDE),
       side(up, camera.half_height), side(minus(up), camera.half_height), forward, minus(forward),
   };
-  for (size_t index = 0; index < planes.size(); ++index) {
+  using Matrix = std::array<std::array<float, 4>, 4>;
+  const auto row = [](const Vector& axis) { return std::array<float, 4>{axis[0], axis[1], axis[2], -Dot(axis, eye)}; };
+  const Matrix to_view = {{row(right), row(up), row(forward), {0.f, 0.f, 0.f, 1.f}}};
+  constexpr float DEPTH = FAR_METRES / (FAR_METRES - NEAR_METRES);
+  const Matrix projection = {{{1.f / (camera.half_height * WIDE)}, {0.f, 1.f / camera.half_height}, {0.f, 0.f, DEPTH, -NEAR_METRES * DEPTH},
+                              {0.f, 0.f, 1.f, 0.f}}};
+  reinterpret_cast<PlanesMakerFn>(PLANES_MAKER)(view.data() + VIEW_PLANES, eye.data(), to_view[0].data(), projection[0].data(),
+                                                2.f * std::atan(camera.half_height), WIDE, NEAR_METRES, FAR_METRES);
+  std::memcpy(planes.data(), view.data() + VIEW_PLANES, sizeof(planes));
+  // Ours from the same camera: a plane's value is the distance in metres (its normal is one long), so a reach in metres can be
+  // added to a ball's radius, and the inside is the same side.
+  bool in_metres = true;
+  for (size_t index = 0; index < normals.size(); ++index) {
     const float from_eye = (index == 4) ? -NEAR_METRES : ((index == 5) ? FAR_METRES : 0.f);
-    planes[index] = {normals[index][0], normals[index][1], normals[index][2], from_eye - Dot(normals[index], eye)};
+    in_metres = in_metres && std::ranges::any_of(planes, [&](const std::array<float, 4>& plane) {
+      const Vector normal = {plane[0], plane[1], plane[2]};
+      return std::abs(std::sqrt(Dot(normal, normal)) - 1.f) < .0001f && Dot(normal, normals[index]) > .9999f
+             && std::abs(Dot(normal, eye) + plane[3] - from_eye) < std::max(.05f, .01f * std::abs(from_eye));
+    });
   }
-  std::memcpy(view.data() + VIEW_PLANES, planes.data(), sizeof(planes));
+  Expect(in_metres, "the game's six planes are the camera's, their values are metres, and the inside is above 0");
+  if (!in_metres) {
+    for (const auto& plane : planes) std::printf("  plane %f %f %f %f, at the eye %f\n", plane[0], plane[1], plane[2], plane[3],
+                                                 Dot({plane[0], plane[1], plane[2]}, eye) + plane[3]);
+  }
 }
 // The proof's own test: a ball is out when it lies wholly behind one of the six planes.
 bool Holds(Soldier* soldier, float reach) {
