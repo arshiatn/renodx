@@ -6298,13 +6298,16 @@ class RtScene12 {
               Sleep(std::wcstoul(value.data(), nullptr, 10));
             }
 #endif
-            for (size_t index = 0; index < kernels.size() && !unified_stop_; ++index) {
-              const std::span<const uint8_t> code = ((traced_twins && !kernels[index].code_omm.empty()) ? kernels[index].code_omm : kernels[index].code);
+            // On one compiler thread: at the lowest priority, for the game draws beside it.
+            OnCompilerThreads(1, [&](size_t) {
+              for (size_t index = 0; index < kernels.size() && !unified_stop_; ++index) {
+                const std::span<const uint8_t> code = ((traced_twins && !kernels[index].code_omm.empty()) ? kernels[index].code_omm : kernels[index].code);
 #if defined(RENODX_UNIFIED_PT_MODULE) && (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE))
-              if (index >= unified_module_first_ && PtPieceRefused(L"pipeline")) break;
+                if (index >= unified_module_first_ && PtPieceRefused(L"pipeline")) break;
 #endif
-              if (!MakePso(code.data(), code.size(), &made[index], &unified_failure_)) break;
-            }
+                if (!MakePso(code.data(), code.size(), &made[index], &unified_failure_)) break;
+              }
+            });
             return made;
           });
         }
