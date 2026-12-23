@@ -6015,7 +6015,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
     }
     const bool light_missing = runtime.settings.reflections && light_buffer != nullptr && !light_copied;
     if (light_missing && !std::exchange(runtime.light_missing_logged, true)) {
-      renodx::utils::log::w("[Total War] Ray-traced reflections: the pass's light could not be copied; what the screen does not light reads the radiance cache.");
+      renodx::utils::log::w("[Total War] Ray-traced reflections: the pass's light could not be copied; the hits read the radiance cache, without path tracing last frame's picture.");
     }
     const dlaa_bridge::ReflectRequest request = {
         .frame = static_cast<uint32_t>(runtime.frame),

@@ -7512,8 +7512,10 @@ class RtScene12 {
         if (light_frame_ == frame || final_light) flags |= PATH_LIGHT;
         if (final_light) flags |= PATH_LIGHT_FINAL;
         // Its light buffer not copied (RT_REFLECTION_LIGHT_MISSING) and no prepared light: PATH_LIGHT_FINAL alone, with which nothing
-        // reads last frame's picture as light (rt_path.hlsli HitLight); the cache takes none from it below.
-        const bool light_missing = reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_LIGHT_MISSING) != 0 && (flags & PATH_LIGHT) == 0;
+        // reads last frame's picture as light (rt_path.hlsli HitLight); the cache takes none from it below. Only while the paths fill
+        // the cache (last frame's did): without them nobody does, nor learns the sun's light (rt_cache_resolve), and every hit was black.
+        const bool light_missing = reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_LIGHT_MISSING) != 0 && (flags & PATH_LIGHT) == 0
+                                   && light_frame_ != UINT32_MAX && light_frame_ + 1 == frame;
         if (light_missing) {
           flags |= PATH_LIGHT_FINAL;
         }

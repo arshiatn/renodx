@@ -477,7 +477,8 @@ constexpr uint32_t RT_REFLECTION_LOBE_GUIDE = 256;
 constexpr uint32_t RT_REFLECTION_WHOLE = 512;
 // The pass has a light buffer but no copy of it came (RT_REFLECTIONS_LIGHT off; older helpers ignore the bit): last frame's picture
 // must not stand in for it (in Attila it is tone-mapped, other units than light); what no light of this frame covers asks the
-// radiance cache. A game that passes no light buffer never sets it.
+// radiance cache, while the paths fill it (without them the picture stays: nothing else is there). A game that passes no light
+// buffer never sets it.
 constexpr uint32_t RT_REFLECTION_LIGHT_MISSING = 8192;
 // Scene flags (Shared::rt_scene_flags, a trace request's). Smoke BLAS Fast Build (helpers before 113 ignore it): the smoke's
 // BLAS, built anew each request, built for a fast build, not fast rays (which particles a ray meets first, and so counts, can
