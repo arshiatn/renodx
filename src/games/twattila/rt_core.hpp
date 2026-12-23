@@ -5075,6 +5075,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                        camera.jitter_clip[1] * -0.5f * static_cast<float>(render_size[1])};
   // What stays unseen is dropped where the camera jumped since the last traced frame, RTX Remix's cut: by the way alone, for a quick
   // look back must find its shadows [NV: dxvk-remix rtx_camera.cpp:126-128]. Not camera_cut::Test, which is for the histories.
+  // [OURS: since the last traced frame, not the last frame: the helper's instances are of that one, so frames it refused add up.]
   constexpr float KEPT_MOVE_LIMIT = 3.f;
   const bool kept_cut = host.unreal != nullptr
                         && std::hypot(camera.position[0] - runtime.traced_position[0], camera.position[1] - runtime.traced_position[1],

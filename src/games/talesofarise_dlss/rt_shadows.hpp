@@ -1378,7 +1378,8 @@ inline void GiveBack(uint64_t completed) {
 constexpr uint32_t VIEW_TIME = 132;
 
 // Where an instanced Unreal draw's instances start (its row of the bound b0), from the game's last upload; false: not known this
-// frame. Two groups of one mesh with the same count differ in it alone.
+// frame. Two groups of one mesh with the same count differ in it alone. [OURS: RTX Remix tells objects apart by the matrix in the
+// draw call (rtx_draw_call_tracker.cpp:87-100, computeIdentityHash); an instanced draw of Unreal's carries none, only this start.]
 inline bool GroupStart(ID3D11DeviceContext* context, const twattila::unreal_meshes::Layout& layout, uint32_t* start) {
   ComPtr<ID3D11DeviceContext1> context1;
   if (FAILED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return false;
