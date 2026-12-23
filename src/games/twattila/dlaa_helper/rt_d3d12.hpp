@@ -14611,71 +14611,6 @@ class RtScene12 {
             .compact = compact};
   }
 
-  // RENODX_TW_PLAY_BODIES' file: the soldiers in the rays and the TLAS's instances by what the table knows of last frame's scene
-  // (`same`: with the number they had), then the pixels by what their shown bounce point lies on. `draws`: rt_compact's entries.
-  static void WriteBodyCounts(const std::vector<Readback>& reads, std::span<const std::array<uint32_t, 16>> draws, uint32_t instances, uint32_t list,
-                              const std::filesystem::path& path) {
-    std::vector<std::span<const uint32_t>> words;  // the table, the answers, this scene's instances, last scene's, the reservoirs
-    for (const Readback& read : reads) {
-      void* mapped = nullptr;
-      if (!read.name.starts_with("body_") || FAILED(read.buffer->Map(0, nullptr, &mapped))) continue;
-      words.emplace_back(static_cast<const uint32_t*>(mapped), read.buffer->GetDesc().Width / 4);
-    }
-    if (words.size() != 5) return;
-    const std::span<const uint32_t> map = words[0];
-    const auto pair = [&](uint32_t number) {
-      return ((number & BODY_CLUSTER) != 0) ? &map[(BODY_MAP_CLUSTERS / 4) + (size_t{number & ~BODY_CLUSTER} * 2)] : &map[(BODY_MAP_PLACED / 4) + (size_t{number} * 2)];
-    };
-    const auto last_of = [&](uint32_t now) {
-      const uint32_t last = pair(now)[1];
-      return (last < BODY_STILL && pair(last)[0] == now) ? last : BODY_NONE;
-    };
-    std::array<uint32_t, 4> soldiers = {};  // known, with the same number, with another set, new
-    for (uint32_t record = 0; record < BODY_SOLDIER_ROOM; ++record) {
-      const uint32_t* now = &map[(BODY_MAP_SOLDIERS / 4) + (size_t{(list * BODY_SOLDIER_ROOM) + record} * 2)];
-      if (now[0] == BODY_NONE) continue;
-      const uint32_t last = last_of(now[0]);
-      const uint32_t past = words[1][record] - 1;
-      const uint32_t* then = &map[(BODY_MAP_SOLDIERS / 4) + (size_t{((1 - list) * BODY_SOLDIER_ROOM) + std::min(past, BODY_SOLDIER_ROOM - 1)} * 2)];
-      ++soldiers[(last != BODY_NONE) ? 0 : ((past < BODY_SOLDIER_ROOM && then[0] != BODY_NONE && then[1] != now[1]) ? 2 : 3)];
-      soldiers[1] += (last == now[0]) ? 1u : 0u;
-    }
-    const uint32_t first_placed = std::min(map[BODY_MAP_FIRST_PLACED / 4], instances);
-    std::array<std::array<uint32_t, 3>, 2> things = {};  // the processor's, the placed ones: all, known, with the same number
-    for (uint32_t number = 0; number < instances; ++number) {
-      auto& counted = things[(number >= first_placed) ? 1 : 0];
-      const uint32_t last = last_of(number);
-      ++counted[0];
-      counted[1] += (last != BODY_NONE) ? 1u : 0u;
-      counted[2] += (last == number) ? 1u : 0u;
-    }
-    // A soldier, cloth, a plant, a placed thing that moved, one that stands, a new one, the processor's; a place in the world.
-    std::array<uint64_t, 8> points = {};
-    using Words = std::array<uint32_t, PT_RESERVOIR_BYTES / sizeof(uint32_t)>;
-    // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Reservoir.hlsli:255-297 (the packed words), with rt_pt_reservoir.hlsli's body.
-    for (const Words& kept : std::span(reinterpret_cast<const Words*>(words[4].data()), words[4].size_bytes() / sizeof(Words))) {
-      if (!(DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(kept[5] >> 16)) > 0.f) || !(std::bit_cast<float>(kept[3]) > 0.f)) continue;
-      const uint32_t number = kept[0];
-      if (((kept[11] >> 5) & 1u) == 0) {
-        ++points[7];
-      } else if ((number & BODY_CLUSTER) != 0) {
-        const auto after = std::ranges::upper_bound(draws, number & ~BODY_CLUSTER, {}, [](const auto& draw) { return draw[0]; });
-        const uint32_t flags = (after != draws.begin()) ? (*std::prev(after))[10] : 0u;
-        ++points[((flags & dlaa_bridge::RT_UNIT) != 0) ? 0 : (((flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_INSTANCED)) != 0) ? 2 : 1)];
-      } else if (number < first_placed || number >= instances) {
-        ++points[6];
-      } else {
-        const uint32_t last = last_of(number);
-        ++points[(last == BODY_NONE) ? 5 : ((std::memcmp(&words[2][size_t{number} * 16], &words[3][size_t{last} * 16], 48) != 0) ? 3 : 4)];
-      }
-    }
-    std::ofstream(path) << std::format(
-        "scene {}: soldiers known {} (same number {}), another set {}, new {}; the processor's instances {}: known {} (same number {}); placed {}: known {} (same number {})\n"
-        "bounce points on: soldiers {}, cloth {}, plants {}, placed things that moved {}, that stand {}, that are new {}, the processor's {}, places in the world {}\n",
-        map[BODY_MAP_SCENE / 4], soldiers[0], soldiers[1], soldiers[2], soldiers[3], things[0][0], things[0][1], things[0][2], things[1][0], things[1][1], things[1][2],
-        points[0], points[1], points[2], points[3], points[4], points[5], points[6], points[7]);
-  }
-
   // Its answers: every record is last frame's of the same number.
   void MakePlayedAnswers(ID3D12GraphicsCommandList* list) {
     const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
@@ -14803,14 +14738,14 @@ class RtScene12 {
     // partitioned TLAS or the drop tool, whose instances have other numbers.
     const BodyRecords body_records = BodyRecordsOf(shared, version);
     bool bodies = bodies_asked_ && body_pipelines_ && ptlas_ == nullptr && !drop_.on && body_records.frame != 0;
-    if (bodies && (!body_table_.map || body_table_.placed_room != placed_capacity_)) {
+    if (bodies && (!body_table_.map || body_table_.instances != placed_instances_[0])) {
       // One table of views for every slot: changed once the GPU is past every list that may read it. The paths kept so far know the
       // scene before this one, and nothing here does: two scenes on.
       bodies = WaitFor(own_value_);
       if (bodies) {
         const uint64_t map_bytes = Align(uint64_t{BODY_MAP_PLACED} + (uint64_t{placed_capacity_} * BODY_PAIR_BYTES), 16);
         body_table_ = {.map = Buffer(map_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
-                       .placed_room = placed_capacity_, .scene = body_table_.scene + 1};
+                       .instances = placed_instances_[0], .scene = body_table_.scene + 1};
         if (player_ && !body_answers_) MakePlayedAnswers(list);
         bodies = body_table_.map != nullptr && body_answers_ != nullptr;
         bodies_asked_ = bodies;
@@ -17129,7 +17064,7 @@ class RtScene12 {
                                                  | (mesh.thin ? PLACE_THIN : 0u),
 #if defined(RENODX_PT_REUSE_TESTS)
                                              mesh.record, first_body,
-                                             (bodies && std::ranges::contains(built_placed, draw.key, &dlaa_bridge::RtPlacement::key)) ? BODY_RIGID_NEW : 0u,
+                                             (bodies && std::ranges::find(built_placed, draw.key, &dlaa_bridge::RtPlacement::key) != built_placed.end()) ? BODY_RIGID_NEW : 0u,
                                              bodies ? body_list : 0u};
 #else
                                              mesh.record, first_body, 0u, 0u};
@@ -20385,6 +20320,72 @@ class RtScene12 {
     uint32_t columns = 0;  // 0: whole rows
     bool hash_only = false;  // its SHA-256 alone (a live take's DI request: RecordRequest)
   };
+#if defined(RENODX_PT_REUSE_TESTS)
+  // RENODX_TW_PLAY_BODIES' file: the soldiers in the rays and the TLAS's instances by what the table knows of last frame's scene
+  // (`same`: with the number they had), then the pixels by what their shown bounce point lies on. `draws`: rt_compact's entries.
+  static void WriteBodyCounts(const std::vector<Readback>& reads, std::span<const std::array<uint32_t, 16>> draws, uint32_t instances, uint32_t list,
+                              const std::filesystem::path& path) {
+    std::vector<std::span<const uint32_t>> words;  // the table, the answers, this scene's instances, last scene's, the reservoirs
+    for (const Readback& read : reads) {
+      void* mapped = nullptr;
+      if (!read.name.starts_with("body_") || FAILED(read.buffer->Map(0, nullptr, &mapped))) continue;
+      words.emplace_back(static_cast<const uint32_t*>(mapped), read.buffer->GetDesc().Width / 4);
+    }
+    if (words.size() != 5) return;
+    const std::span<const uint32_t> map = words[0];
+    const auto pair = [&](uint32_t number) {
+      return ((number & BODY_CLUSTER) != 0) ? &map[(BODY_MAP_CLUSTERS / 4) + (size_t{number & ~BODY_CLUSTER} * 2)] : &map[(BODY_MAP_PLACED / 4) + (size_t{number} * 2)];
+    };
+    const auto last_of = [&](uint32_t now) {
+      const uint32_t last = pair(now)[1];
+      return (last < BODY_STILL && pair(last)[0] == now) ? last : BODY_NONE;
+    };
+    std::array<uint32_t, 4> soldiers = {};  // known, with the same number, with another set, new
+    for (uint32_t record = 0; record < BODY_SOLDIER_ROOM; ++record) {
+      const uint32_t* now = &map[(BODY_MAP_SOLDIERS / 4) + (size_t{(list * BODY_SOLDIER_ROOM) + record} * 2)];
+      if (now[0] == BODY_NONE) continue;
+      const uint32_t last = last_of(now[0]);
+      const uint32_t past = words[1][record] - 1;
+      const uint32_t* then = &map[(BODY_MAP_SOLDIERS / 4) + (size_t{((1 - list) * BODY_SOLDIER_ROOM) + std::min(past, BODY_SOLDIER_ROOM - 1)} * 2)];
+      ++soldiers[(last != BODY_NONE) ? 0 : ((past < BODY_SOLDIER_ROOM && then[0] != BODY_NONE && then[1] != now[1]) ? 2 : 3)];
+      soldiers[1] += (last == now[0]) ? 1u : 0u;
+    }
+    const uint32_t first_placed = std::min(map[BODY_MAP_FIRST_PLACED / 4], instances);
+    std::array<std::array<uint32_t, 3>, 2> things = {};  // the processor's, the placed ones: all, known, with the same number
+    for (uint32_t number = 0; number < instances; ++number) {
+      auto& counted = things[(number >= first_placed) ? 1 : 0];
+      const uint32_t last = last_of(number);
+      ++counted[0];
+      counted[1] += (last != BODY_NONE) ? 1u : 0u;
+      counted[2] += (last == number) ? 1u : 0u;
+    }
+    // A soldier, cloth, a plant, a placed thing that moved, one that stands, a new one, the processor's; a place in the world.
+    std::array<uint64_t, 8> points = {};
+    using Words = std::array<uint32_t, PT_RESERVOIR_BYTES / sizeof(uint32_t)>;
+    // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Reservoir.hlsli:255-297 (the packed words), with rt_pt_reservoir.hlsli's body.
+    for (const Words& kept : std::span(reinterpret_cast<const Words*>(words[4].data()), words[4].size_bytes() / sizeof(Words))) {
+      if (!(DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(kept[5] >> 16)) > 0.f) || !(std::bit_cast<float>(kept[3]) > 0.f)) continue;
+      const uint32_t number = kept[0];
+      if (((kept[11] >> 5) & 1u) == 0) {
+        ++points[7];
+      } else if ((number & BODY_CLUSTER) != 0) {
+        const auto after = std::ranges::upper_bound(draws, number & ~BODY_CLUSTER, {}, [](const auto& draw) { return draw[0]; });
+        const uint32_t flags = (after != draws.begin()) ? (*std::prev(after))[10] : 0u;
+        ++points[((flags & dlaa_bridge::RT_UNIT) != 0) ? 0 : (((flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_INSTANCED)) != 0) ? 2 : 1)];
+      } else if (number < first_placed || number >= instances) {
+        ++points[6];
+      } else {
+        const uint32_t last = last_of(number);
+        ++points[(last == BODY_NONE) ? 5 : ((std::memcmp(&words[2][size_t{number} * 16], &words[3][size_t{last} * 16], 48) != 0) ? 3 : 4)];
+      }
+    }
+    std::ofstream(path) << std::format(
+        "scene {}: soldiers known {} (same number {}), another set {}, new {}; the processor's instances {}: known {} (same number {}); placed {}: known {} (same number {})\n"
+        "bounce points on: soldiers {}, cloth {}, plants {}, placed things that moved {}, that stand {}, that are new {}, the processor's {}, places in the world {}\n",
+        map[BODY_MAP_SCENE / 4], soldiers[0], soldiers[1], soldiers[2], soldiers[3], things[0][0], things[0][1], things[0][2], things[1][0], things[1][1], things[1][2],
+        points[0], points[1], points[2], points[3], points[4], points[5], points[6], points[7]);
+  }
+#endif
   // The output files (a play's RENODX_TW_PLAY_OUTPUTS / _RAW / _COMPARE, ReadOutputForm; d_r1966_1217.md 6.4): `on`
   // each request's output_*.bin and each trace's digest_*.txt; `hashed` their chunks as SHA-256s (CHUNK_HASH, the own
   // cache's map as one: CACHE_MAP; SHaRC's three raw alone, their floor counts rows; WriteRecordingFile), `raw`'s groups
@@ -22217,7 +22218,7 @@ class RtScene12 {
       }
 #if defined(RENODX_UNIFIED_PT_MODULE)
 #if defined(RENODX_PT_REUSE_TESTS)
-      if (std::ranges::contains(*digest_reads, "body_map", &Readback::name)) {
+      if (std::ranges::find(*digest_reads, "body_map", &Readback::name) != digest_reads->end()) {
         WriteBodyCounts(*digest_reads, compact_draws, counted_scene.tlas_instances, counted_list, folder / ("bodies_" + stem + ".txt"));
       }
 #endif
@@ -22812,7 +22813,7 @@ class RtScene12 {
   // Which body of last frame's scene is which of this one's (rt_body_map.h).
   struct BodyTable {
     ComPtr<ID3D12Resource> map;
-    uint32_t placed_room = 0;  // the placed instances it has pairs for
+    ComPtr<ID3D12Resource> instances;  // the TLAS's descs that it was made for (placed_instances_[0]): its room and the views beside it
     uint32_t scene = 0;        // the scenes counted, the last one in it
     uint32_t frame = UINT32_MAX;
     uint32_t list = 0;         // its lists by record, and the add-on's number of their frame (0: none)

@@ -71,7 +71,8 @@ struct Thing {
 struct RigidDraw {
   uint32_t mesh;
   std::vector<Thing> things;
-  bool built = false;  // its mesh captured in this request
+  bool built = false;     // its mesh captured in this request
+  bool answered = true;   // false: the add-on has no records of it (grass)
 };
 struct GroundMesh {
   uint32_t mesh;
@@ -207,15 +208,17 @@ class Scene {
     for (const RigidDraw& draw : frame.rigid) {
       table[draw.mesh * 2] |= 4;
       jobs.push_back({drawn, static_cast<uint32_t>(draw.things.size()), static_cast<uint32_t>(rows.size()), 0, draw.mesh,
-                      static_cast<uint32_t>(now.thing_records.size()) + ((fault_ == Fault::FIRST_RECORD_ONE_ON) ? 1u : 0u), draw.built ? BODY_RIGID_NEW : 0u, list});
+                      draw.answered ? static_cast<uint32_t>(now.thing_records.size()) + ((fault_ == Fault::FIRST_RECORD_ONE_ON) ? 1u : 0u) : BODY_NONE,
+                      draw.built ? BODY_RIGID_NEW : 0u, list});
       for (const Thing& thing : draw.things) {
+        rows.insert(rows.end(), {{1.f, 0.f, 0.f, thing.x}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {}});
+        if (!draw.answered) continue;
         const auto record = static_cast<uint32_t>(now.thing_records.size());
         now.thing_records[thing.id] = record;
         now.things[thing.id] = {draw.mesh, std::bit_cast<uint32_t>(thing.x)};
         if (const auto last = last_.thing_records.find(thing.id); last != last_.thing_records.end()) {
           answers[(size_t{BODY_ANSWERS_RIGID_ROW} * BODY_ANSWERS_WIDTH) + last->second] = (5u << 17) | record;  // the match's cost above it
         }
-        rows.insert(rows.end(), {{1.f, 0.f, 0.f, thing.x}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {}});
       }
       drawn += static_cast<uint32_t>(draw.things.size());
     }
@@ -285,6 +288,7 @@ class Scene {
         {"body_answers", {.resource = answers_.Get(), .format = DXGI_FORMAT_R32_UINT}},
     };
     std::array<uint32_t, 20> camera = {};  // no view: nothing is left out of it
+    camera[16] = 8;  // PLACE_OWN_MOTION, as the add-on asks: no guess by a thing's neighbours that it moved
     camera[18] = ENTRIES;
     const uint32_t items = drawn + CAPACITY;
     for (const auto& [mode, threads] : {std::pair{0u, CAPACITY}, std::pair{1u, items}, std::pair{2u, items}, std::pair{3u, items}}) {
@@ -398,19 +402,21 @@ class Scene {
 };
 
 // The meshes' records: fences 10, stakes 11, carts 12, one drawn twice 13, one captured again 14, one under a new record 15 then 16,
-// walls that are drawn no more 17, a new one 18, one gone with its mesh 19.
+// walls that are drawn no more 17, a new one 18, one gone with its mesh 19, plants without a record 20.
 inline std::vector<Frame> Frames() {
   const Frame first = {
       .units = {{0, true, {{1}, {2}, {3}, {4}, {5}, {6, true}}}, {1, true, {{7}, {8}, {9}, {10}, {11}, {12}}}, {1, false, {{0}, {0}}}},
       .rigid = {{10, {{1, 0.f}, {2, 5.f}, {3, 10.f}}}, {11, {{4, 0.f}, {5, 1.f}, {6, 2.f}, {7, 3.f}}}, {12, {{8, 0.f}, {9, 20.f}}}, {13, {{10, 7.f}}}, {13, {{11, 7.f}}},
-                {14, {{12, 0.f}}}, {15, {{13, 0.f}}}, {17, {{14, 0.f}, {15, 4.f}}}, {19, {{16, 0.f}}}},
+                {14, {{12, 0.f}}}, {15, {{13, 0.f}}}, {17, {{14, 0.f}, {15, 4.f}}}, {19, {{16, 0.f}}},
+                {20, {{0, 30.f}, {0, 40.f}}, false, false}},
       .ground = {{1, 1, 40, 900}, {2, 3, 41, 20}, {3, 1, 42, 30}, {4, 1, 43, 50}, {5, 3, 44, 60}},
   };
-  // Mesh 2 is gone, 6 is new, 3 has other triangles, 4 was built again; mesh 5's instances stood past the processor's last one of now.
+  // The processor's: mesh 2 is gone, 6 is new, 3 has other triangles, 4 was built again; mesh 5's stood where the plants stand now, whom no
+  // answer links again: pairs copied too late would take theirs.
   const Frame second = {
       .units = {{1, true, {{20}, {9}, {7}, {8, true}}}, {1, false, {{0}, {0}}}, {2, true, {{2}, {21}, {10}}},
                 {0, true, {{22, false, 0, MOVED | 3}, {5}, {1}, {3}, {6}}}, {1, true, {{30, false, 7}}}},
-      .rigid = {{12, {{9, 21.f}, {8, 2.f}}}, {10, {{3, 10.f}, {1, 0.f}, {2, 5.f}}}, {18, {{17, 0.f}}}, {11, {{4, 1.f}, {7, 4.f}, {5, 2.f}, {6, 3.f}}}, {13, {{11, 7.f}}},
+      .rigid = {{20, {{0, 40.f}, {0, 30.f}}, false, false}, {12, {{9, 21.f}, {8, 2.f}}}, {10, {{3, 10.f}, {1, 0.f}, {2, 5.f}}}, {18, {{17, 0.f}}}, {11, {{4, 1.f}, {7, 4.f}, {5, 2.f}, {6, 3.f}}}, {13, {{11, 7.f}}},
                 {13, {{10, 7.f}}}, {14, {{12, 0.f}}, true}, {16, {{13, 0.f}}, true}},
       .ground = {{6, 1, 45, 70}, {1, 1, 40, 900}, {5, 3, 44, 60}, {3, 1, 42, 31}, {4, 1, 46, 50}},
       .cloth = true,
@@ -424,13 +430,17 @@ inline std::vector<Frame> Frames() {
   return {first, second, third, fourth};
 }
 
-// A shader with one text of it, or of a file it includes, changed: in a folder of its own beside the program.
+// The shaders with one text changed, in a folder of their own beside the program: the helper's, and those of the folder above it that
+// they include.
 inline std::string Changed(const std::filesystem::path& sources, const std::string& name, const std::string& file, const std::string& from, const std::string& to) {
-  const std::filesystem::path folder = std::filesystem::current_path() / "changed" / name;
+  const std::filesystem::path above = std::filesystem::current_path() / "changed" / name;
+  const std::filesystem::path folder = above / "helper";
   std::filesystem::create_directories(folder);
-  for (const auto& entry : std::filesystem::directory_iterator(sources)) {
-    if (entry.path().extension() == ".hlsl" || entry.path().extension() == ".hlsli" || entry.path().extension() == ".h") {
-      std::filesystem::copy_file(entry.path(), folder / entry.path().filename(), std::filesystem::copy_options::overwrite_existing);
+  for (const auto& [source, target] : {std::pair{sources, folder}, std::pair{sources.parent_path(), above}}) {
+    for (const auto& entry : std::filesystem::directory_iterator(source)) {
+      const std::filesystem::path extension = entry.path().extension();
+      if (extension != ".hlsl" && extension != ".hlsli" && extension != ".h") continue;
+      std::filesystem::copy_file(entry.path(), target / entry.path().filename(), std::filesystem::copy_options::overwrite_existing);
     }
   }
   std::ifstream input(sources / file, std::ios::binary);
@@ -500,10 +510,10 @@ int main(int count, char** arguments) {
     Scene scene(&gpu, &kernels, Fault::NONE);
     const std::vector<Frame> frames = Frames();
     // Counted by hand. Clusters: frame 2: soldiers 9 and 7 (2 each; 30 has 7's past too), 5, 1 and 3 (3 each), the cloth's 4; frame 4: the
-    // 11 in the rays but 30, 3 of 2 clusters and 8 of 3. The TLAS: frame 2: 4 of the processor's, 2 carts, 3 fences, 4 stakes, the one
-    // drawn twice, 2 walls; frames 3 and 4: the processor's 7, and all 18 that are placed (the carts' and the last stake's old places too).
+    // 11 in the rays but 30, 3 of 2 clusters and 8 of 3. The TLAS: frame 2: 4 of the processor's, 2 plants, 2 carts, 3 fences, 4 stakes,
+    // the one drawn twice, 2 walls; frames 3 and 4: the processor's 7, and all 20 that are placed (the carts' and the last stake's old places too).
     constexpr std::array<uint32_t, 4> CLUSTERS_KNOWN = {0, 17, 0, 30};
-    constexpr std::array<uint32_t, 4> THINGS_KNOWN = {0, 16, 25, 25};
+    constexpr std::array<uint32_t, 4> THINGS_KNOWN = {0, 18, 27, 27};
     for (size_t index = 0; index < frames.size(); ++index) {
       if (index == 1) scene.Release({15, 19});
       const auto tables = scene.Play(frames[index]);

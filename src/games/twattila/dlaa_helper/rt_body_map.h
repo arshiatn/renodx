@@ -5,7 +5,7 @@
 
 // Which body of last frame's ray scene is which of this one's (R-2735): the layout of the raw buffer `body_map`, one for the
 // shaders (rt_body_place.hlsli) and what writes it. A table last -> this for every surface, standing or moving, "none" where it is
-// gone: RTX Remix's (dxvk-remix rtx_accel_manager.cpp:2236-2297).
+// gone: RTX Remix's (dxvk-remix rtx_accel_manager.cpp:2233-2297).
 // A body's number: its instance's place in the TLAS, or BODY_CLUSTER + its compact cluster's number in this scene.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_BODY_MAP_H_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_BODY_MAP_H_
