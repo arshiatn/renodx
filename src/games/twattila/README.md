@@ -19,6 +19,8 @@
 - Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
 - Fixed: a new building or tree could keep the ray-traced shadow of one that was gone. Torches no longer blink, or light
   twice, for a frame when a trace is late.
+- Fixed: with ray-traced or path-traced torch and fire shadows, a torch on a wall no longer lights what is behind that wall:
+  its rays end 2 cm before the flame, NVIDIA's ray end (they ended half a metre before it). (Not run in game.)
 - Fixed (64-bit): parts of soldiers could leave the ray tracing at the edge of Units Ray Tracing Range; the sun's disc is now
   smoothed like the rest.
 - Fixed (64-bit): with DLSS, FSR or XeSS below 100%, the fog of war, the depth blur and heat haze no longer read past the

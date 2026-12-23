@@ -1040,10 +1040,10 @@ struct LightPick {
   float weight;
 };
 
-// Whether a ray from `surface` reaches a local light `light_distance` away toward `direction` (it stops LIGHT_CLEARANCE
-// short of the lamp). MUTANT_BRIDGE_PATHRADIANCE_REACH (U9-0's per-function control, tests only, unified builds): inverted.
+// Whether a ray from `surface` reaches a local light `light_distance` away toward `direction` (it ends at
+// VisibilityReach). MUTANT_BRIDGE_PATHRADIANCE_REACH (U9-0's per-function control, tests only, unified builds): inverted.
 bool LightReaches(float3 surface, float3 direction, float light_distance) {
-  const bool reaches = !NEE_OCCLUDED(surface, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE);
+  const bool reaches = !NEE_OCCLUDED(surface, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE);
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_REACH) && defined(UNIFIED_PT)
   return MUTANT_LIVE ? !reaches : reaches;
 #else

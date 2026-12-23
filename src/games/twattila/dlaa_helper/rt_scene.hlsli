@@ -202,8 +202,12 @@ bool LightLinear(uint index) { return (LightKind(index) & LIGHT_LINEAR) != 0u; }
 // Whether light `index` is a real one (torch_falloff.hlsli): that falloff is then the one its brightness was fitted to.
 bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
 
-// Where the rays toward a local light stop before it (metres; at most half the way): its lamp, torch or fire's wood.
-static const float LIGHT_CLEARANCE = 0.5f;
+// Where a ray toward a point `reach` away ends, a light's point too: two offsets short of it, so the wall a torch hangs on
+// blocks its light [NV: RTXDI FullSample RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:25]. Attila's lamps stand in no mesh of
+// their own (213 places in four recordings: a torch's stand ends 0.64 m below its lamp, what is nearer is a wall).
+static const float SHADE_RAY_OFFSET = 0.01f;   // a ray that shades [NV: the same, :84]
+static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse [NV: the same, :19, :34] or at a path's hit [NV: RAB_PathTracer.hlsli:365]
+float VisibilityReach(float reach, float offset) { return max(offset, reach - 2.f * offset); }
 // ours: the nearest a light's point may be to a ray's origin and still get a ray (metres; nearer, or a NaN distance, the ray
 // has no direction): rt_lights' reach test leaves such a light its bit and DiVisible reads it visible, one value for both.
 static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;
