@@ -1788,6 +1788,7 @@
 - [x] 12-23 13:4x: R-2386: briefs read whole on today's code and cured (N\hit_materials_read_c\new): S4a, S4b, S5, S6, S8 with wiring tables; after K3 Owner: coord.
 - [x] 12-23 13:5x: R-2409: A1's helper half exists on no branch: own lane after ATN's switch (N\late_things_join), shader half ready; R-2829: step 4 + 5 written anew (N\nrd_d3d11_s4): NRD as second choice behind NVIDIA's screen reflections, after step 3 Owner: coord.
 - [x] 12-23 13:5x: R-2735: cures the light round a walking box too (N\puz (a)); R-2381: day battle with the exact ray starts: 1.029 to 1.010; the plant mark goes into step V Owner: coord.
+- [x] 12-23 13:5x: R-2879: all seven readings in: formulas right; faults found: R-2883, R-2884, R-2886, R-2887, torches behind a flat pixel's plane, a campaign fire lit twice; one coder puts all cures in (OCF) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
