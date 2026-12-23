@@ -320,7 +320,7 @@ class FrameGeneration12 {
     const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
          .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = 4}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = 5}},
     }};
     const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 4,
@@ -354,7 +354,7 @@ class FrameGeneration12 {
         || !open(shared.depth, IID_PPV_ARGS(depth_.GetAddressOf())) || !open(shared.motion, IID_PPV_ARGS(motion_.GetAddressOf()))
         || (version >= 36 && shared.fg_motion != 0
             && !open(shared.fg_motion, IID_PPV_ARGS(own_motion_.GetAddressOf())))
-        || (version >= 75 && shared.fg_haze != 0 && !open(shared.fg_haze, IID_PPV_ARGS(haze_.GetAddressOf())))
+        || (version >= 66 && shared.fg_haze != 0 && !open(shared.fg_haze, IID_PPV_ARGS(haze_.GetAddressOf())))
         || !open(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf()))) {
       Close();
       // The addon stops asking: the game's own image shows, not the window's last frame.
@@ -566,10 +566,10 @@ class FrameGeneration12 {
       slot.list->SetComputeRootSignature(ui_signature_.Get());
       slot.list->SetPipelineState(ui_pipeline_.Get());
       slot.list->SetComputeRootDescriptorTable(0, ui_heap_->GetGPUDescriptorHandleForHeapStart());
-      // Any difference past rounding is UI, its alpha 1 (fg_ui.cs_6_0.hlsl says why): 2.5 of the swap chain format's steps
-      // (HDR10 10 bits, SDR 8).
+      // A difference past rounding is UI (fg_ui.cs_6_0.hlsl): 2.5 of the swap chain format's steps (HDR10 10 bits, SDR 8).
       const float threshold = 2.5f / (format_ == DXGI_FORMAT_R10G10B10A2_UNORM ? 1023.f : 255.f);
-      const std::array<uint32_t, 4> constants = {width_, height_, std::bit_cast<uint32_t>(threshold), (tinted ? 1u : 0u)};
+      const std::array<uint32_t, 5> constants = {width_, height_, std::bit_cast<uint32_t>(threshold), (tinted ? 1u : 0u),
+                                                 (format_ == DXGI_FORMAT_R10G10B10A2_UNORM && !chain_sdr_ ? 1u : 0u)};
       slot.list->SetComputeRoot32BitConstants(1, static_cast<UINT>(constants.size()), constants.data(), 0);
       slot.list->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
       barriers[0] = transition(ui_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);

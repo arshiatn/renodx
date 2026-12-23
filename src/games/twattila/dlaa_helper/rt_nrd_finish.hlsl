@@ -6,7 +6,7 @@
 // NVIDIA's NRD's denoised outputs (nrd_d3d12.hpp) into the shared textures the addon reads, on NRD's root signature: what
 // the denoiser keeps as its history stays its own, encoded; NRD does not write the sky. NRD_FINISH_SUN (SIGMA_SHADOW_
 // TRANSLUCENCY; SIGMA_BackEnd_UnpackShadow is the square) into the visibility: the translucency channel alone, as NVIDIA's
-// rule (NRD.hlsli:1022-1027; NRD-Sample Composition.cs.hlsl:58-63, SIGMA_TRANSLUCENCY 1 reads .yzw only). The front packs
+// rule (NRD.hlsli:1026-1031; NRD-Sample Composition.cs.hlsl:58-63, SIGMA_TRANSLUCENCY 1 reads .yzw only). The front packs
 // the rays' lit share as the translucency (rt_nrd_front.hlsl:128, as NRD-Sample TraceOpaque.cs.hlsl:677-692), so the
 // earlier lerp(y, 1, x) counted the lit share twice (2v - v^2: R-1850, sigk 12-12 +37 / 255 in the penumbra) into the
 // visibility. NRD_FINISH_AMBIENT (REBLUR's occlusion) into the ambient. NRD_FINISH_BOUNCE (REBLUR) into the bounce's rgb,
@@ -45,13 +45,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (torch_light_written) torch_light[id.xy] = 0.f;
     return;
   }
-  const float3 matte = REBLUR_BackEnd_UnpackRadianceAndNormHitDist(denoised[id.xy]).rgb;
+  const float3 matte = REBLUR_BackEnd_UnpackRadiance(denoised[id.xy]).rgb;
   if (torch_light_written) {
     const TwPointLightSurface surface = DiLightSurface(light_surface[id.xy], positions[id.xy].xyz);
     float3 light = 0.f;
     // [OURS: 0 at a pixel of neither light model, which the game's torches skip: the blur leaves its neighbours' light there.]
     if (surface.model == TW_POINT_LIGHT_SLM || surface.model == TW_POINT_LIGHT_SKIN) {
-      light = REBLUR_BackEnd_UnpackRadianceAndNormHitDist(denoised_shine[id.xy]).rgb * TwPointLightShineColour(surface);
+      light = REBLUR_BackEnd_UnpackRadiance(denoised_shine[id.xy]).rgb * TwPointLightShineColour(surface);
       if ((pair_flags & PAIR_PATHS) == 0u) light += matte * TwPointLightMatteColour(surface);
     }
     torch_light[id.xy] = float4(DiRounded(DiKept(light), (pair_flags & PAIR_R11G11B10) != 0u), 0.f);
@@ -75,7 +75,10 @@ static const float SKY_VIEW_Z = 1.0e7f;  // rt_nrd_front.hlsl's
 #else
 Texture2D<float4> positions : register(t1);
 #endif
-#if defined(NRD_FINISH_SUN) || defined(NRD_FINISH_AMBIENT)
+#if defined(NRD_FINISH_SUN)
+RWTexture2D<unorm float> written : register(u0);
+RWTexture2D<unorm float4> tint : register(u1);  // Coloured Shadows' filter, 1 - the colour; a null view without it
+#elif defined(NRD_FINISH_AMBIENT)
 RWTexture2D<unorm float> written : register(u0);
 #elif defined(NRD_FINISH_REFLECT_OCCLUSION)
 RWTexture2D<float> written : register(u0);  // R16_FLOAT (rt_path.hlsli specular_open)
@@ -88,7 +91,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(NRD_FINISH_BOUNCE)
   const float4 before = written[id.xy];
   if (before.w <= 0.f) return;
-  written[id.xy] = float4(REBLUR_BackEnd_UnpackRadianceAndNormHitDist(denoised[id.xy]).rgb, before.w);
+  written[id.xy] = float4(REBLUR_BackEnd_UnpackRadiance(denoised[id.xy]).rgb, before.w);
 #else
 #if defined(NRD_FINISH_VIEW_Z)
   if (view_z[id.xy] >= SKY_VIEW_Z) {
@@ -103,10 +106,22 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   }
 #if defined(NRD_FINISH_SUN)
-  const float4 shadow = SIGMA_BackEnd_UnpackShadow(denoised[id.xy]);  // NRD.hlsli:1022-1027: x shadow, yzw translucency
-  written[id.xy] = shadow.y;
+  const float4 shadow = SIGMA_BackEnd_UnpackShadow(denoised[id.xy]);  // NRD.hlsli:1026-1031: x shadow, yzw translucency
+  // The addon multiplies the sun by the visibility and by 1 - tint: together the denoised light, colour and all.
+  const float brightest = max(shadow.y, max(shadow.z, shadow.w));
+  written[id.xy] = brightest;
+  // No light: no filter, as rt_sun_pixel.hlsli leaves it (some of the game's lights read the colour without the shadow).
+  tint[id.xy] = float4((brightest > 0.f) ? 1.f - shadow.yzw / brightest : 0.f, 0.f);
 #elif defined(NRD_FINISH_AMBIENT) || defined(NRD_FINISH_REFLECT_OCCLUSION)
-  written[id.xy] = denoised[id.xy].x;
+  // The denoised mean of 2 t / (t + f) read out as t / (t + f), a miss 1.
+  // [OURS OP-243: NVIDIA's is saturate(2 t / (t + f)) (README.md:942), 1 already where half the rays met something at f: 0.882
+  // on night1 against the rays' exact open share 0.737; this 0.763, the form before 8f54396 0.777. "Of course you can choose
+  // any AO formula" (NRD's author, issue #100 no. 126).] NRD_AO_SATURATE (tests; the maintainer's picture pair): NVIDIA's.
+#if defined(NRD_AO_SATURATE)
+  written[id.xy] = REBLUR_BackEnd_UnpackOcclusion(denoised[id.xy].x);
+#else
+  written[id.xy] = REBLUR_BackEnd_UnpackOcclusion(0.5f * denoised[id.xy].x);
+#endif
 #elif defined(NRD_FINISH_REFLECT)
   // [OURS] Share 0 (no ray met): REBLUR's blur still leaves the neighbours' light there and the divide made it x 1000 (the
   // fp16 store clamps it at 65504, D3D11.3 functional spec 3.2.2: never INF / NaN, but a bright value nothing should read).
@@ -114,7 +129,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   // remodulation has no such case: it keeps its factors off 0 (NRD.hlsli NRD_MaterialFactors).
   const float share = written[id.xy].a;
   const float3 light =
-      (share > 0.f) ? (REBLUR_BackEnd_UnpackRadianceAndNormHitDist(denoised[id.xy]).rgb / max(share, 1e-3f)) : 0.f;
+      (share > 0.f) ? (REBLUR_BackEnd_UnpackRadiance(denoised[id.xy]).rgb / max(share, 1e-3f)) : 0.f;
   written[id.xy] = float4(light, share);
 #endif
 #endif

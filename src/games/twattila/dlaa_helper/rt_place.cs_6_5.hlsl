@@ -72,13 +72,16 @@ static const uint PLACE_FOLIAGE = 1u;  // alpha-tested: not forced opaque
 static const uint PLACE_HIDDEN = 2u;   // mask 0 while drawn
 static const uint PLACE_GRASS = 4u;    // GRASS_INSTANCE (most rays pass it), kept GRASS_KEPT_FRAMES off-screen
 static const uint PLACE_CUT_OUT = 8u;  // with PLACE_FOLIAGE: CUT_OUT_INSTANCE (a fence, a thatched wall: no light through it)
+static const uint PLACE_THIN = 16u;    // cloth: SOLID_INSTANCE, but the rays ask about it (rt_d3d12.hpp RECORDS_ASKED)
 // In `sway_flags` beside rt_sway.hlsli's (dlaa_bridge.h RT_ONE_AT_A_PLACE): a kept instance goes where the frame placed another mesh.
 static const uint PLACE_ONE_AT_A_PLACE = 4u;
 // And dlaa_bridge.h RT_SCENE_OWN_MOTION: a kept instance judged by its own mesh's motion and its box.
 static const uint PLACE_OWN_MOTION = 8u;
 static const uint INSTANCE_CULL_DISABLE = 1u;  // D3D12_RAYTRACING_INSTANCE_FLAG_*
 static const uint INSTANCE_FORCE_OPAQUE = 4u;
-// Instance masks (rt_d3d12.hpp): a solid mesh's, a leaves' mesh's (alpha-tested; Light Through Leaves counts them apart),
+static const uint INSTANCE_FORCE_NON_OPAQUE = 8u;  // cloth's: its geometry is not opaque anyway, a kept instance is known by it
+static const uint INSTANCE_SOLIDS = INSTANCE_FORCE_OPAQUE | INSTANCE_FORCE_NON_OPAQUE;  // either: SOLID_INSTANCE's
+// Instance masks (rt_d3d12.hpp): a solid mesh's, a leaves' mesh's (alpha-tested),
 // grass's.
 static const uint SOLID_INSTANCE = 0x01u;
 static const uint LEAF_INSTANCE = 0x04u;
@@ -266,7 +269,8 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   key = PlaceKey(record, translation, (job.w & PLACE_GRASS) != 0u);
   // InstanceID (the record) and mask (its group; 0 hidden); the frame drawn and the flags; the BLAS (its moving bit
   // cleared).
-  const uint flags = INSTANCE_CULL_DISABLE | (((job.w & PLACE_FOLIAGE) != 0u) ? 0u : INSTANCE_FORCE_OPAQUE);
+  const uint flags = INSTANCE_CULL_DISABLE
+                     | (((job.w & PLACE_FOLIAGE) != 0u) ? 0u : ((job.w & PLACE_THIN) != 0u) ? INSTANCE_FORCE_NON_OPAQUE : INSTANCE_FORCE_OPAQUE);
   const bool hidden = (job.w & PLACE_HIDDEN) != 0u
                       && ((sway_flags & SWAY_CUT) == 0u || SwayTraced(position, view_projection[0], view_projection[1], view_projection[3], sway_range, sway_flags));
   const uint mask = hidden                          ? (((job.w & PLACE_GRASS) != 0u) ? GRASS_STILL_INSTANCE : 0u)
@@ -334,7 +338,7 @@ bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, ou
   key = PlaceKey(record, asfloat(uint3(row0.w, row1.w, row2.w)), grass);
   const uint kept_mask = grass                                                  ? GRASS_INSTANCE
                          : ((blas.x & 32u) != 0u)                                ? CUT_OUT_INSTANCE
-                         : ((((before.y >> 24) & INSTANCE_FORCE_OPAQUE) != 0u) ? SOLID_INSTANCE : LEAF_INSTANCE);
+                         : ((((before.y >> 24) & INSTANCE_SOLIDS) != 0u) ? SOLID_INSTANCE : LEAF_INSTANCE);
   tail = uint4(record | (kept_mask << 24), before.y, blas.x & ~0xFFu, blas.y);
   return true;
 }
@@ -461,7 +465,7 @@ void main(uint3 id : SV_DispatchThreadID) {
           if (InTable(ThingKey(cell + int3(corner & 1u, (corner >> 1) & 1u, corner >> 2)))) owner = false;
         }
       }
-      if (owner && MovedByNeighbours() && !grass && ((tail.y >> 24) & INSTANCE_FORCE_OPAQUE) != 0u
+      if (owner && MovedByNeighbours() && !grass && ((tail.y >> 24) & INSTANCE_SOLIDS) != 0u
           && ((frame - tail.y) & FRAME_MASK) <= KEPT_IN_VIEW_FRAMES) {
         const int2 cell = int2(floor(place.xz / MOVED_CELL_METRES));
         [loop]

@@ -88,8 +88,8 @@ Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_fog.h" -Vn RT_FOG "$PSScriptRoot\
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_fog_omm.h" -Vn RT_FOG_OMM "$PSScriptRoot\rt_fog.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_bounce.h" -Vn RT_BOUNCE "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_omm.h" -Vn RT_BOUNCE_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_5 -E main -O3 -D CONTROL_NRD_HIT_UNCLAMPED -Fh "$out\rt_bounce_far.h" -Vn RT_BOUNCE_FAR "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_9 -E main -O3 -D CONTROL_NRD_HIT_UNCLAMPED -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_far_omm.h" -Vn RT_BOUNCE_FAR_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 -D HIT_DISTANCE_WORLD -Fh "$out\rt_bounce_far.h" -Vn RT_BOUNCE_FAR "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_9 -E main -O3 -D HIT_DISTANCE_WORLD -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_far_omm.h" -Vn RT_BOUNCE_FAR_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_path.h" -Vn RT_PATH "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 @regir -D OPACITY_MICROMAPS -Fh "$out\rt_path_omm.h" -Vn RT_PATH_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT -Fh "$out\rt_reflect.h" -Vn RT_REFLECT "$PSScriptRoot\rt_path.cs_6_5.hlsl"
@@ -102,8 +102,8 @@ Dxc -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MICROMA
 # (TORCHES_IN_BOUNCE: the reuse with a local light's sample a bounce texel, the local lights' trace that leaves them to it)
 # Lean Reuse (REUSE_LEAN: the reuse's neighbours with fewer fetches), Near Reuse (REUSE_NEAR: fewer, nearer neighbours),
 # the reflections of one sample a pixel (REFLECT_ONE_SAMPLE) and the paths of one ray a texel (PATH_ONE_SAMPLE): the same
-# picture in fewer registers; Balanced ReSTIR Light's reuse (REUSE_BALANCED: G1 Basic, since R-1940 the plain builds' bytes;
-# REUSE_BALANCED_RAYTRACED: G1 Raytraced) as each of the four reuse builds; Grazing-Angle Reflections' twins of the reflections, of their one sample a pixel and of
+# picture in fewer registers; Balanced ReSTIR Light's Raytraced reuse
+# (REUSE_BALANCED_RAYTRACED: G1 Raytraced; its Basic is the plain builds since R-1940) as each of the four reuse builds; Grazing-Angle Reflections' twins of the reflections, of their one sample a pixel and of
 # Own ReSTIR's reservoirs (rt_path.hlsli BACK_FACING_COSINE at 0.05, RTXPT's; the builds above keep 1e-3).
 # The test rows' twins (PATH_TEST_ROWS: Sky Light at Path End and Short Ray Light Fix, rt_path.hlsli): of the paths, of
 # their one ray a texel and of every reflection build above (with SHaRC its paths' below), made on the first request
@@ -112,10 +112,6 @@ Dxc -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MICROMA
 # reuse with PT DI step 2's suspects and bias correction, rt_path.hlsli REUSE_SUSPECTS; tests only, a player's helper has none).
 $variants = @(@('rt_path', 'TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights', 'RT_REUSE_LIGHTS'), @('rt_lights', 'TORCHES_IN_BOUNCE', 'rt_lights_bounce', 'RT_LIGHTS_BOUNCE'),
               @('rt_path', 'REUSE_LEAN REUSE', 'rt_reuse_lean', 'RT_REUSE_LEAN'), @('rt_path', 'REUSE_NEAR REUSE', 'rt_reuse_near', 'RT_REUSE_NEAR'),
-              @('rt_path', 'REUSE_BALANCED REUSE', 'rt_reuse_balanced', 'RT_REUSE_BALANCED'),
-              @('rt_path', 'REUSE_BALANCED TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights_balanced', 'RT_REUSE_LIGHTS_BALANCED'),
-              @('rt_path', 'REUSE_BALANCED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced', 'RT_REUSE_LEAN_BALANCED'),
-              @('rt_path', 'REUSE_BALANCED REUSE_NEAR REUSE', 'rt_reuse_near_balanced', 'RT_REUSE_NEAR_BALANCED'),
               @('rt_path', 'REUSE_BALANCED_RAYTRACED REUSE', 'rt_reuse_balanced_raytraced', 'RT_REUSE_BALANCED_RAYTRACED'),
               @('rt_path', 'REUSE_BALANCED_RAYTRACED TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights_balanced_raytraced', 'RT_REUSE_LIGHTS_BALANCED_RAYTRACED'),
               @('rt_path', 'REUSE_BALANCED_RAYTRACED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_raytraced', 'RT_REUSE_LEAN_BALANCED_RAYTRACED'),
@@ -162,9 +158,7 @@ if ($env:RENODX_TW_PATH_PROBE_BUILD) {
     Dxc -nologo -T cs_6_5 -E main -O3 @regir -D PATH_PROBE -D UNIFIED_PT -Fh "$out\rt_path_probe_unified.h" -Vn RT_PATH_PROBE_UNIFIED "$PSScriptRoot\rt_path.cs_6_5.hlsl"
     Dxc -nologo -T cs_6_9 -E main -O3 @regir -D PATH_PROBE -D UNIFIED_PT -D OPACITY_MICROMAPS -Fh "$out\rt_path_probe_unified_omm.h" -Vn RT_PATH_PROBE_UNIFIED_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
     # U9-0 (b_u3d_1215 3.1): the ReSTIR PT bridge's lab kernel (rt_rtxdi_pt_bridge.hlsli under RTXDI's PT module;
-    # K-U9-0: K stream through GenerateInitialSamples, PT_LAB_IDENTITY: the identity hybrid shift). uint16_t: 16-bit types.
-    Dxc -nologo -T cs_6_5 -E main -O3 -enable-16bit-types @regir -D PATH_PROBE -D UNIFIED_PT -Fh "$out\rt_pt_bridge_lab.h" -Vn RT_PT_BRIDGE_LAB "$PSScriptRoot\rt_pt_bridge_lab.hlsl"
-    Dxc -nologo -T cs_6_9 -E main -O3 -enable-16bit-types @regir -D PATH_PROBE -D UNIFIED_PT -D OPACITY_MICROMAPS -Fh "$out\rt_pt_bridge_lab_omm.h" -Vn RT_PT_BRIDGE_LAB_OMM "$PSScriptRoot\rt_pt_bridge_lab.hlsl"
+    # K-U9-0: PT_LAB_IDENTITY, the identity hybrid shift). uint16_t: 16-bit types.
     Dxc -nologo -T cs_6_5 -E main -O3 -enable-16bit-types @regir -D PATH_PROBE -D UNIFIED_PT -D PT_LAB_IDENTITY -Fh "$out\rt_pt_bridge_lab_identity.h" -Vn RT_PT_BRIDGE_LAB_IDENTITY "$PSScriptRoot\rt_pt_bridge_lab.hlsl"
     Dxc -nologo -T cs_6_9 -E main -O3 -enable-16bit-types @regir -D PATH_PROBE -D UNIFIED_PT -D PT_LAB_IDENTITY -D OPACITY_MICROMAPS -Fh "$out\rt_pt_bridge_lab_identity_omm.h" -Vn RT_PT_BRIDGE_LAB_IDENTITY_OMM "$PSScriptRoot\rt_pt_bridge_lab.hlsl"
   }
@@ -200,6 +194,13 @@ if ($rtxdi_found) {
 $module_passes = @(@('rt_pt_initial', '', 'rt_pt_initial', $true), @('rt_pt_temporal', '', 'rt_pt_temporal', $true), @('rt_pt_spatial', '', 'rt_pt_spatial', $true),
                    @('rt_pt_spatial', 'PT_MATCHED', 'rt_pt_spatial_matched', $true), @('rt_pt_select', 'PT_MATCHED', 'rt_pt_select', $false),
                    @('rt_pt_dupmap', '', 'rt_pt_dupmap', $false), @('rt_pt_dupmap_smooth', '', 'rt_pt_dupmap_smooth', $false), @('rt_pt_final', '', 'rt_pt_final', $false))
+# RENODX_TW_RECORDER_BUILD set: the path reuse forms that tests play against NVIDIA's shipped one too (rt_pt_host.hpp PtReuse; a
+# player's helper has none).
+$module_tests = @(@('rt_pt_pair_shift', 'PT_PARTNERS=3', 'rt_pt_pair_shift', $true), @('rt_pt_pair_spatial', 'PT_PARTNERS=3', 'rt_pt_pair_spatial', $false),
+                  @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_COLOUR', 'rt_pt_pair_spatial_colour', $false), @('rt_pt_final', 'PT_COLOUR', 'rt_pt_final_colour', $false),
+                  @('rt_pt_truth', '', 'rt_pt_truth', $false))
+foreach ($module in $module_tests) { Remove-Item "$out\$($module[2]).h", "$out\$($module[2])_omm.h" -ErrorAction SilentlyContinue }
+if ($env:RENODX_TW_RECORDER_BUILD) { $module_passes += $module_tests }
 foreach ($module in $module_passes) { Remove-Item "$out\$($module[2]).h", "$out\$($module[2])_omm.h" -ErrorAction SilentlyContinue }
 if ($rtxdi_found) {
   foreach ($module in $module_passes) {
@@ -333,9 +334,8 @@ if ($rtxdi_found) {
   }
 }
 # Matched ReSTIR Neighbours' reuse (REUSE_COMPATIBLE, PT DI step 5's G5: RTXDI's compatibility score; its PT header's
-# uncalled selection pass gets its surface read and buffer name from rt_path.hlsli) and its Balanced ReSTIR Light twins.
+# uncalled selection pass gets its surface read and buffer name from rt_path.hlsli) and its Balanced ReSTIR Light Raytraced twin.
 $compatible = @(@('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible', 'RT_REUSE_COMPATIBLE'),
-                @('REUSE_BALANCED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced', 'RT_REUSE_COMPATIBLE_BALANCED'),
                 @('REUSE_BALANCED_RAYTRACED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_raytraced', 'RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED'))
 foreach ($variant in $compatible) {
   Remove-Item "$out\$($variant[1]).h", "$out\$($variant[1])_omm.h" -ErrorAction SilentlyContinue
@@ -345,22 +345,20 @@ foreach ($variant in $compatible) {
   Dxc -nologo -T cs_6_9 -E main -O3 @defines @regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[1])_omm.h" -Vn "$($variant[2])_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
 # The unified mode's GI stream (unified_pt.md U3, A8.2; rt_d3d12.hpp UNIFIED_KERNELS after the primary's): -D UNIFIED_PT
-# twins of the GI kernels the mode can pick (the paths, their one ray a texel, the reuse and its Lean / Near / Balanced /
+# twins of the GI kernels the mode can pick (the paths, their one ray a texel, the reuse and its Lean / Near /
 # Balanced Raytraced / Matched builds, each with its OMM twin; the boiling filter, which traces nothing). No twins of
 # rt_reuse_lights* (Torch and Fire Light in the Light Bounce: the hybrid's GI runs those frames), SHaRC's, SER's or the
 # tests' (U3's optional pairs, not built yet). RTXDI builds, as the mode's primary. Part 1's twins were byte-equal
 # to the hybrid's but the boil's (R-1796 NIT 8); part 2's UNIFIED_PT blocks differ where they compile in: the path twins'
 # items 3 (temporal and B6 cuts), 5, 6, 9; the reuse twins' 3 (spatial cuts) and 4; both 10 and R-1812 (RTXDI GI Basic,
-# rt_path.hlsli UNIFIED_BIAS_BASIC: in the mode the *_balanced_unified twins compile to their plain twins' bytes). Item 2
+# rt_path.hlsli UNIFIED_BIAS_BASIC). Item 2
 # is in every build (x 1 folds in the hybrid's: the H gate holds it byte-equal).
 $unified_gi = @(@('', 'rt_path_unified'), @('PATH_ONE_SAMPLE', 'rt_path_one_unified'), @('REUSE', 'rt_reuse_unified'),
                 @('REUSE_LEAN REUSE', 'rt_reuse_lean_unified'), @('REUSE_NEAR REUSE', 'rt_reuse_near_unified'),
-                @('REUSE_BALANCED REUSE', 'rt_reuse_balanced_unified'), @('REUSE_BALANCED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_unified'),
-                @('REUSE_BALANCED REUSE_NEAR REUSE', 'rt_reuse_near_balanced_unified'),
                 @('REUSE_BALANCED_RAYTRACED REUSE', 'rt_reuse_balanced_raytraced_unified'),
                 @('REUSE_BALANCED_RAYTRACED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_raytraced_unified'),
                 @('REUSE_BALANCED_RAYTRACED REUSE_NEAR REUSE', 'rt_reuse_near_balanced_raytraced_unified'),
-                @('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_unified'), @('REUSE_BALANCED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_unified'),
+                @('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_unified'),
                 @('REUSE_BALANCED_RAYTRACED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_raytraced_unified'))
 Remove-Item "$out\rt_path_unified*.h", "$out\rt_path_one_unified*.h", "$out\rt_reuse_*unified*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
@@ -493,20 +491,20 @@ if ((Test-Path "$xess\inc\xess\xess_d3d12.h") -and ((Test-Path $xess_dlls) -notc
 } else {
   $sdk_missing += "XeSS SDK 3.0.2, xess_d3d12.h and its three DLLs ($xess)"
 }
-# NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, commit 5a28bc7, source only) for the
-# Denoiser setting when it sits built in build\downloads\nrd\NRD_lean_conf: git clone, git checkout 5a28bc7, then cmake
+# NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, commit 8f54396, source only) for the
+# Denoiser setting when it sits built in build\downloads\nrd\NRD_8f54396: git clone, git checkout 8f54396, then cmake
 # -S . -B _Build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER=clang-cl
 # -DCMAKE_CXX_FLAGS=-mssse3 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DNRD_STATIC_LIBRARY=ON
 # -DNRD_EMBEDS_SPIRV_SHADERS=OFF -DNRD_EMBEDS_DXBC_SHADERS=OFF -DSHADERMAKE_FXC_PATH=<fxc.exe>
-# -DNRD_SUPPORTS_CHECKERBOARD=OFF -DNRD_SUPPORTS_HISTORY_CONFIDENCE=ON -DNRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX=OFF,
-# cmake --build _Build --target NRD. The two off are NVIDIA's own switches (its README: "prefer to disable unused
-# functionality to increase performance") for what the helper never asks: every Reblur / SigmaSettings::checkerboardMode
-# stays OFF, CommonSettings::isDisocclusionThresholdMixAvailable false (no IN_DISOCCLUSION_THRESHOLD_MIX). Anti-firefly
+# -DNRD_SUPPORTS_CHECKERBOARD=ON -DNRD_SUPPORTS_HISTORY_CONFIDENCE=ON -DNRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX=OFF,
+# cmake --build _Build --target NRD. The one off is NVIDIA's own switch (its README: "prefer to disable unused
+# functionality to increase performance") for what the helper never asks:
+# CommonSettings::isDisocclusionThresholdMixAvailable false (no IN_DISOCCLUSION_THRESHOLD_MIX). Anti-firefly
 # (REBLUR's default, used) and quad intrinsics stay in. RENODX_TW_NRD_PERFORMANCE_BUILD set:
-# build\downloads\nrd\NRD_lean_perf, v4.18.0 without history confidence plus -DREBLUR_PERFORMANCE_MODE=ON (NVIDIA:
+# build\downloads\nrd\NRD_8f54396_perf, the same plus -DREBLUR_PERFORMANCE_MODE=ON (NVIDIA:
 # "better performance and worse image quality"; every REBLUR: AO, Light Bounce, reflections; tests only until ATN picks
 # it). Its library goes into the helper (else the build fails).
-$nrd = Join-Path $root "build\downloads\nrd\$(if ($env:RENODX_TW_NRD_PERFORMANCE_BUILD) { 'NRD_lean_perf' } else { 'NRD_lean_conf' })"
+$nrd = Join-Path $root "build\downloads\nrd\$(if ($env:RENODX_TW_NRD_PERFORMANCE_BUILD) { 'NRD_8f54396_perf' } else { 'NRD_8f54396' })"
 $nrd_include = @()
 $nrd_library = @()
 $nrd_defines = @()
@@ -539,7 +537,7 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
   }
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$rtxdi\Include" -D NRD_SH -Fh "$out\rt_gi_final_nrd.h" -Vn RT_GI_FINAL_NRD "$PSScriptRoot\rt_gi_final.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 -I "$rtxdi\Include" -D NRD_SH -D OPACITY_MICROMAPS -Fh "$out\rt_gi_final_nrd_omm.h" -Vn RT_GI_FINAL_NRD_OMM "$PSScriptRoot\rt_gi_final.hlsl"
-  # The paths' builds for NRD's Light Bounce (rt_path.hlsli NRD_HIT_CLAMP: each path's hit distance as NVIDIA normalizes it;
+  # The paths' builds for NRD's Light Bounce (rt_path.hlsli NRD_HIT_CLAMP: each path's hit distance as NVIDIA compresses it;
   # rt_d3d12.hpp nrd_path_twins_, made at the first request that denoises it with NRD), so the builds above, Ray
   # Reconstruction's, carry none of its code.
   foreach ($rays in @(@('', @()), @('_one', @('-D', 'PATH_ONE_SAMPLE')), @('_gi', @('-D', 'PATH_ONE_SAMPLE', '-D', 'GI_RTXDI')))) {
@@ -558,7 +556,7 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FINISH_$signal" -D NRD_FINISH_VIEW_Z -Fh "$out\rt_nrd_finish_${signal}_VIEW_Z.h" -Vn "RT_NRD_FINISH_${signal}_VIEW_Z" "$PSScriptRoot\rt_nrd_finish.hlsl"
   }
 } else {
-  $sdk_missing += "NRD 4.18.1, built ($nrd\_Bin\NRD.lib)"
+  $sdk_missing += "NRD 8f54396 (4.18.1), built ($nrd\_Bin\NRD.lib)"
 }
 # NVIDIA's DLSS SDK (the external\DLSS submodule): its static NGX library and headers.
 $ngx_lib = "$root\external\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib"
@@ -577,7 +575,9 @@ Add-Type -AssemblyName PresentationCore
 $pairing = [System.Text.StringBuilder]::new()
 $null = $pairing.AppendLine('#pragma once').AppendLine('// Generated by build.ps1 from pairing\*.png (NVIDIA Falcor, BSD-3: pairing\LICENSE.md). Do not edit.')
 $null = $pairing.AppendLine('#include <array>').AppendLine('#include <cstdint>').AppendLine('namespace twattila::dlaa_helper::pairing {')
-foreach ($set in @(@('DEFAULT', 'neighborCount5-stdev5.3', 5), @('NEAR', 'neighborCount3-stdev2.7', 3))) {
+$pairing_sets = @(@('DEFAULT', 'neighborCount5-stdev5.3', 5), @('NEAR', 'neighborCount3-stdev2.7', 3))
+if ($env:RENODX_TW_RECORDER_BUILD) { $pairing_sets += @(@('PT_PAIR3', 'neighborCount3-stdev16.0', 3), @('PT_PAIR3R', 'neighborCount3-stdev10.6', 3)) }
+foreach ($set in $pairing_sets) {
   $sizes = @()
   $values = [System.Collections.Generic.List[string]]::new()
   foreach ($tile in 0..($set[2] - 1)) {

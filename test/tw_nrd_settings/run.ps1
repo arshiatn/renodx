@@ -4,30 +4,28 @@
 # holds it). amd64.
 # -Out: the test programs' folder (default: testbin\tw_nrd_settings).
 # -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the runs.
-# -Nrd: NRD's Include folder. -Sample: a clone of NVIDIA-RTX/NRD-Sample holding $sampleCommit: the lines the test's
+# -Nrd: NRD's Include folder. -Sample: a clone of NVIDIA-RTX/NRD-Sample holding $sampleCommit and $sandboxCommit: the lines the test's
 # numbers come from are looked up in it ('' or no such folder: said, not checked).
-param([string]$Nrd = '', [string]$Sample = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nvsdk\newest_1221\NRD-Sample'),
+param([string]$Nrd = '', [string]$Sample = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nvsdk\newest_1221\NRD-Sample_1222'),
       [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-$sampleCommit = '515d0d5'
+$sampleCommit = 'a4f1be9'
+$sandboxCommit = '9262280'  # the occlusion signals' settings, which main no longer has
 $header = Join-Path $root 'src\games\twattila\dlaa_helper\nrd_d3d12.hpp'
-if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_lean_conf\Include' }
+if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_8f54396\Include' }
 
 # NVIDIA's lines, so a newer sample that changed one of them is seen.
 $lines = @(
-  'constexpr float ACCUMULATION_TIME = 0.5f;'
+  'constexpr float ACCUMULATION_TIME = 0.33f;'
   'constexpr int32_t MAX_HISTORY_FRAME_NUM = (int32_t)std::min(60u,'
   'return 4.0f * m_Scene.aabb.GetRadius();'
   'defaults.fastHistoryClampingSigmaScale = 1.5f;'
-  'defaults.historyFixFrameNum = 2;'
-  'defaults.fastHistoryClampingSigmaScale = 1.1f;'
-  'defaults.minBlurRadius = 5.0f;'
-  'defaults.lobeAngleFraction = 0.5f;'
+  'settings.lobeAngleFraction *= 1.333f;'
   'm_FramesSinceHistoryReset++;'
   'float fps = 1000.0f / m_Timer.GetVerySmoothedFrameTime();'
   'fps = min(fps, 121.0f);'
-  'min(max(nrd::GetMaxAccumulatedFrameNum(accumulationTime, fps), 1u), m_FramesSinceHistoryReset);'
+  'min(max(nrd::GetMaxAccumulatedFrameNum(ACCUMULATION_TIME, fps), 1u), m_FramesSinceHistoryReset);'
   'm_Settings.maxAccumulatedFrameNum = min(maxAccumulatedFrameNum, MAX_HISTORY_FRAME_NUM);'
   'm_Settings.maxFastAccumulatedFrameNum = m_Settings.maxAccumulatedFrameNum / 5;'
   'm_ReblurSettings.maxStabilizedFrameNum = m_Settings.maxAccumulatedFrameNum;'
@@ -38,18 +36,27 @@ $lines = @(
   'commonSettings.denoisingRange = GetDenoisingRange();'
   'commonSettings.disocclusionThreshold = 0.01f;'
   'commonSettings.disocclusionThresholdAlternate = 0.1f;'
-  'commonSettings.motionVectorScale[2] = m_Settings.mvType != MV_2D ? 1.0f : 0.0f;'
-  'int32_t mvType = MV_25D;'
+  'commonSettings.motionVectorScale[2] = 1.0f;'
+  'defaults.checkerboardMode = nrd::CheckerboardMode::OFF;'
   'defaults.minMaterialForDiffuse = MATERIAL_ID_DEFAULT;'
   'defaults.minMaterialForSpecular = MATERIAL_ID_METAL;'
   'm_FramesSinceHistoryReset == 0 ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE;'
   'hitDistanceParameters.A = m_Settings.hitDistScale * m_Settings.meterToUnitsMultiplier;'
 )
+$sandboxLines = @(
+  'constexpr float ACCUMULATION_TIME = 0.5f;'
+  'defaults.historyFixFrameNum = 2;'
+  'defaults.fastHistoryClampingSigmaScale = 1.1f;'
+  'defaults.minBlurRadius = 5.0f;'
+  'defaults.lobeAngleFraction = 0.5f;'
+)
 if ($Sample -ne '' -and (Test-Path -LiteralPath $Sample)) {
-  $source = (& git -C $Sample show "${sampleCommit}:Source/NRDSample.cpp") -join "`n"
-  if ($LASTEXITCODE -ne 0) { throw "NRD-Sample $sampleCommit is not in $Sample" }
-  foreach ($line in $lines) { if (-not $source.Contains($line)) { throw "NRD-Sample $sampleCommit no longer says: $line" } }
-  "NRD-Sample ${sampleCommit}: $($lines.Count) lines found"
+  foreach ($said in @(@($sampleCommit, $lines), @($sandboxCommit, $sandboxLines))) {
+    $source = (& git -C $Sample show "$($said[0]):Source/NRDSample.cpp") -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "NRD-Sample $($said[0]) is not in $Sample" }
+    foreach ($line in $said[1]) { if (-not $source.Contains($line)) { throw "NRD-Sample $($said[0]) does not say: $line" } }
+    "NRD-Sample $($said[0]): $($said[1].Count) lines found"
+  }
 } else {
   "No NRD-Sample clone at '$Sample': its lines are not checked."
 }
@@ -100,8 +107,9 @@ $mutants = @(
   @('reset_same_frame', "#else`n    const bool follows = (frame == last_frame_ + 1);", "#else`n    const bool follows = (frame == last_frame_ + 1 || frame == last_frame_);"),
   @('reset_first_mode', '(frames_since_reset == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART', '(frames_since_reset == 0) ? nrd::AccumulationMode::RESTART'),
   @('continues', 'frames_since_reset_ = frames_since_reset;', ''),
-  @('radiance.maxAccumulatedFrameNum', 'NRD_ACCUMULATION_SECONDS = 0.5f', 'NRD_ACCUMULATION_SECONDS = 0.33f'),
-  @('radiance.maxAccumulatedFrameNum', 'NRD_MAX_FRAMES = 60', 'NRD_MAX_FRAMES = 63'),
+  @('radiance.maxAccumulatedFrameNum', 'NRD_LIGHT_SECONDS = 0.33f', 'NRD_LIGHT_SECONDS = 0.5f'),
+  @('occlusion.maxAccumulatedFrameNum', 'NRD_OCCLUSION_SECONDS = 0.5f', 'NRD_OCCLUSION_SECONDS = 0.33f'),
+  @('occlusion.maxAccumulatedFrameNum', 'NRD_MAX_FRAMES = 60', 'NRD_MAX_FRAMES = 63'),
   @('radiance.maxAccumulatedFrameNum', '1u), frames_since_reset, NRD_MAX_FRAMES', '1u), NRD_MAX_FRAMES'),
   @('occlusion.maxAccumulatedFrameNum', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.maxAccumulatedFrameNum = 30;'),
   @('one_frame_at_least', '1u), frames_since_reset', '0u), frames_since_reset'),
@@ -129,7 +137,8 @@ $mutants = @(
   @('occlusion.historyFixFrameNum', 'settings.historyFixFrameNum = 2;', ''),
   @('radiance.minBlurRadius', '.fastHistoryClampingSigmaScale = 1.5f,', '.fastHistoryClampingSigmaScale = 1.5f, .minBlurRadius = 5.f,'),
   @('occlusion.minBlurRadius', 'settings.minBlurRadius = 5.f;', ''),
-  @('radiance.lobeAngleFraction', '.fastHistoryClampingSigmaScale = 1.5f,', '.fastHistoryClampingSigmaScale = 1.5f, .lobeAngleFraction = 0.5f,'),
+  @('radiance.lobeAngleFraction', 'nrd::ReblurSettings{}.lobeAngleFraction * lobe_factor', '0.5f * lobe_factor'),
+  @('resolved.lobeAngleFraction', 'NRD_RESOLVED_LOBE_FACTOR = 1.333f', 'NRD_RESOLVED_LOBE_FACTOR = 1.f'),
   @('occlusion.lobeAngleFraction', 'settings.lobeAngleFraction = 0.5f;', ''),
   @('sigma.maxStabilizedFrameNum', 'nrd::SIGMA_DEFAULT_ACCUMULATION_TIME', '0.05f'),
   @('sigma.maxStabilizedFrameNum', 'nrd::SIGMA_MAX_HISTORY_FRAME_NUM', '5u'),
@@ -172,7 +181,7 @@ $mutants = @(
   @('J2e', '(x_shear * 0.5f) + drawn_jitter[0]', '(x_shear * 0.5f) + 0.f'),
   @('J2e', '(x_shear * 0.5f) + drawn_jitter[0]', '(x_shear * 0.5f) - drawn_jitter[0]'),
   # The pair's (R-2412).
-  @('resampled.maxAccumulatedFrameNum', '(0.334f * fps)', '(NRD_ACCUMULATION_SECONDS * fps)'),  # NRD-Sample's history
+  @('resampled.maxAccumulatedFrameNum', '(0.334f * fps)', '(NRD_OCCLUSION_SECONDS * fps)'),  # a longer history
   @('resampled.maxAccumulatedFrameNum', '+ 0.5f), 40u)', '+ 0.5f), 63u)'),
   @('resampled.maxFastAccumulatedFrameNum', 'std::max(history / 6, 2u)', 'history / 6'),
   @('resampled.maxFastAccumulatedFrameNum', 'std::max(history / 6, 2u)', 'std::max(history / 5, 2u)'),

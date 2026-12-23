@@ -15,6 +15,9 @@
 - Fixed: the sky under DLSS Ray Reconstruction gets the values NVIDIA's guide asks for.
 - Fixed: Sky Debanding works on the battle sky's shader model 4.1 version; PsychoV31's Gamut Compression moves smoothly from
   0 to 1; the unit markers' highlight is no longer cut at white by the add-on.
+- Changed: **SMAA** at Low and Medium leaves corners as they are, like SMAA's own Low and Medium (they were rounded a little).
+- Changed: half-size particles: at an edge (smoke behind a soldier) a pixel takes the one smoke texel nearest in depth, NVIDIA's
+  way, instead of a mix: less smoke bleeds over edges.
 - Changed: **Exposure Meter Fix** is on by default (Extra; a saved Off is cleared once): the same view gets the same
   exposure every time on NVIDIA cards.
 - Changed: **Recommended** sets PsychoV30's Highlight Hue Shift to 1 (was 2). PsychoV35, which Recommended uses, ignores
@@ -46,6 +49,8 @@ Size 16384 at the second highest Shadows setting (log: "shadow map size found").
 
 ## Next release: notes draft
 
+- Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
+  have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
   units) follow the map's scale: one map unit counts as 10 m.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All

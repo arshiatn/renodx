@@ -288,10 +288,10 @@ std::unique_ptr<Denoisers> MakeDenoisers(const Card& card) {
       made->sun.Add(nrd::ResourceType::IN_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM),
       made->ambient.Add(nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT),
       made->ambient.Add(nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM),
-      made->ambient.Add(nrd::ResourceType::IN_DIFF_HITDIST, DXGI_FORMAT_R16_UNORM),
+      made->ambient.Add(nrd::ResourceType::IN_DIFF_HITDIST, DXGI_FORMAT_R16_FLOAT),
   };
   if (std::ranges::find(made->inputs, nullptr) != made->inputs.end() || made->sun.Add(nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM) == nullptr
-      || made->ambient.Add(nrd::ResourceType::OUT_DIFF_HITDIST, DXGI_FORMAT_R16_UNORM) == nullptr) {
+      || made->ambient.Add(nrd::ResourceType::OUT_DIFF_HITDIST, DXGI_FORMAT_R16_FLOAT) == nullptr) {
     return nullptr;
   }
   made->sun.fixed_frame_ms = made->ambient.fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
@@ -303,7 +303,7 @@ void DrawScene(const Card& card, const Constants& constants, const Denoisers* de
   const D3D12_CPU_DESCRIPTOR_HANDLE start = card.heap->GetCPUDescriptorHandleForHeapStart();
   const UINT step = card.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   constexpr std::array<DXGI_FORMAT, 9> FORMATS = {DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM,
-                                                  DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R32G32_FLOAT,
+                                                  DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_R32G32_FLOAT,
                                                   DXGI_FORMAT_R32G32_FLOAT};
   for (size_t index = 0; index < FORMATS.size(); ++index) {
     ID3D12Resource* const resource = (index == 7)   ? card.motion.Get()

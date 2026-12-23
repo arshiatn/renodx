@@ -10,11 +10,11 @@
 // reflections' is the G-buffer's as it is, since the paths' rays spread around that one (rt_path.hlsli). NRD_FRONT_SUN (SIGMA;
 // rt_trace.cs_6_5.hlsl: each pixel's ray toward a point of the sun's disk, its lit share and blocker's distance): the
 // penumbra's world radius and the share that came through what blocked it (leaves, cloth, smoke; one ray under NRD) as its
-// translucency. NRD_FRONT_AMBIENT (REBLUR's occlusion): the rays' mean normalized hit distance as rt_trace made it
-// (the range is its 1). NRD_FRONT_BOUNCE (REBLUR on the Light Bounce, a texel each bounce_scale render pixels): its
+// translucency. NRD_FRONT_AMBIENT (REBLUR's occlusion): the rays' mean compressed hit distance as rt_trace made it
+// (a miss 2). NRD_FRONT_BOUNCE (REBLUR on the Light Bounce, a texel each bounce_scale render pixels): its
 // light and hit distance. NRD_FRONT_REFLECT (REBLUR on the reflections): their light and hit distance packed in place.
 // NRD_FRONT_REFLECT_OCCLUSION (REBLUR's specular occlusion, with the game's environment in the rays' light alone): the
-// rays' mean normalized hit distance as rt_path.hlsli ReflectPixel left it in the specular occlusion. NRD_FRONT_PAIR
+// rays' mean compressed hit distance, half of it left by rt_path.hlsli ReflectPixel in the specular occlusion. NRD_FRONT_PAIR
 // (REBLUR_DIFFUSE_SPECULAR, R-2412): the torches' raw pair (rt_di_shade.hlsl DI_PAIR) and the paths' light and hit distance
 // joined in the denoiser's own two inputs, one denoiser for both [NV: RTXDI FullSample fdbd9b3 ShadingHelpers.hlsli:125-205].
 // Build (build.ps1, with NRD's Shaders folder): dxc -T cs_6_5 -D NRD_FRONT_<signal> -Vn RT_NRD_FRONT_<signal>.
@@ -56,6 +56,7 @@ RWTexture2D<float> view_z : register(u40);
 RWTexture2D<unorm float4> normal_roughness : register(u41);
 RWTexture2D<float> penumbra : register(u42);
 RWTexture2D<unorm float4> translucency : register(u43);
+RWTexture2D<unorm float4> tint : register(u35);  // Coloured Shadows (PATH_TINT): 1 - the sun light's filter, as rt_trace wrote it
 static const float LIT_FROM = 0.999f;
 #elif defined(NRD_FRONT_BOUNCE)
 RWTexture2D<float4> bounce : register(u9);
@@ -73,9 +74,9 @@ cbuffer Bounce : register(b2) {
   uint bounce_width;
   uint bounce_height;
   uint bounce_scale;
-  uint bounce_guides;  // 1: the G-buffer guides hold this frame's (0: none, or an older host)
+  uint bounce_guides;  // 1: the G-buffer guides hold this frame's; 2: hit_distance is compressed already, else metres
 };
-bool GuidesHeld() { return bounce_guides != 0u; }
+bool GuidesHeld() { return (bounce_guides & 1u) != 0u; }
 #if defined(NRD_BOUNCE_MOTION)
 // R-1814 (swd_1211 B3): the Light Bounce REBLUR's IN_MV, surface motion with the objects' ("old = new + MV", 2D
 // screen-space, non-jittered) [NV: NRD README.md:437-442], at its grid: the render pixels' motion (rt_d3d12.hpp
@@ -112,12 +113,12 @@ RWTexture2D<float4> reflection : register(u20);
 RWTexture2D<float> specular_open : register(u96);
 RWTexture2D<float> view_z : register(u97);
 RWTexture2D<unorm float4> normal_roughness : register(u98);
-RWTexture2D<unorm float> signal : register(u99);
+RWTexture2D<float> signal : register(u99);
 #elif defined(NRD_FRONT_AMBIENT)
 RWTexture2D<unorm float> ambient : register(u1);
 RWTexture2D<float> view_z : register(u51);
 RWTexture2D<unorm float4> normal_roughness : register(u52);
-RWTexture2D<unorm float> signal : register(u53);
+RWTexture2D<float> signal : register(u53);
 #endif
 #if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
 // Both at once (R-876: rt_nrd_front_SUN_AMBIENT; RENODX_TW_TEST_NRD_OLD_FRONT: two): the AO's inputs beside the sun's,
@@ -125,14 +126,14 @@ RWTexture2D<unorm float> signal : register(u53);
 RWTexture2D<unorm float> ambient : register(u1);
 RWTexture2D<float> ambient_view_z : register(u51);
 RWTexture2D<unorm float4> ambient_normal_roughness : register(u52);
-RWTexture2D<unorm float> ambient_signal : register(u53);
+RWTexture2D<float> ambient_signal : register(u53);
 #endif
 
 #if defined(NRD_FRONT_PAIR)
-// Metres as REBLUR's normalized hit distance; 0 metres (none known) stays 0, which NRD fills from the pixels beside it
+// Metres as REBLUR's compressed hit distance; 0 metres (none known) stays 0, which NRD fills from the pixels beside it
 // (nrd_d3d12.hpp NrdResampledSettings, AREA_3X3).
 float PairHit(float metres, float depth, float roughness) {
-  return (metres > 0.f) ? REBLUR_FrontEnd_GetNormHitDist(metres, depth, ReblurHitDistanceParameters(), roughness) : 0.f;
+  return (metres > 0.f) ? REBLUR_FrontEnd_CompressHitDist(metres, depth, ReblurHitDistanceParameters(), roughness) : 0.f;
 }
 
 [numthreads(8, 8, 1)]
@@ -162,12 +163,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (!isfinite(paths.w)) paths.w = 0.f;
   }
   const float3 matte = paths.rgb + torch.rgb;
+  const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);  // "linear view space Z", as the fronts below
+  // The paths' distance in both forms: their NRD builds store it compressed, the others (the unified mode's) in metres.
+  const bool compressed = (pair_flags & PAIR_COMPRESSED) != 0u;
+  const float paths_metres = compressed ? REBLUR_DecompressHitDist(paths.w, depth, ReblurHitDistanceParameters(), 1.f) : paths.w;
   if (!pack) {  // plain light and metres [NV: ShadingHelpers.hlsli:201-204, enableDenoiserInputPacking off]
-    pair_out_diffuse[pixel] = float4(matte, (paths.w > 0.f) ? paths.w : torch.w);  // one unknown: the other's (:148)
+    pair_out_diffuse[pixel] = float4(matte, (paths.w > 0.f) ? paths_metres : torch.w);  // one unknown: the other's (:148)
     pair_out_specular[pixel] = shine;
     return;
   }
-  const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);  // "linear view space Z", as the fronts below
   const float3 guide = GuidesHeld() ? guide_normals[pixel].xyz : 0.f;
   // Never under the lobes' narrowest: the guide's 0 marks a mirror for the reflections' rays, a torch's highlight there has the
   // game's width, as NRD_FRONT_REFLECT hands it [NV: ShadingHelpers.hlsli:195, the roughness the light was shaded with].
@@ -175,18 +179,18 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float roughness = GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA)) : 1.f;
   view_z[pixel] = depth;
   normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, 0.f);
-  // The matte light's distance: the two mixed by the torch's share of the light, at most half [NV: NRD README.md:850-857
+  // The matte light's distance: the two mixed by the torch's share of the light, at most half [NV: NRD README.md:856-863
   // "COMBINED DENOISING OF DIRECT AND INDIRECT LIGHTING"]; one of them unknown: the other's [NV: ShadingHelpers.hlsli:148,
-  // "lightDistance == 0"]. [OURS: mixed after the normalisation, as REBLUR blurs that one: a sky path's 65504 m would
-  // outweigh any torch in metres.]
+  // "lightDistance == 0"]. Both are compressed before they are mixed [NV: NRD .agents/skills/nrd-integration-review/SKILL.md:230;
+  // README.md:333-344]: in metres a sky path's 65504 m would outweigh any torch.
   const float torch_hit = PairHit(torch.w, depth, 1.f);
-  const float paths_hit = PairHit(paths.w, depth, 1.f);
+  const float paths_hit = compressed ? paths.w : PairHit(paths.w, depth, 1.f);
   const float share = min(Luminance(torch.rgb) / max(Luminance(torch.rgb) + Luminance(paths.rgb), 1e-6f), 0.5f);
   const float hit = (torch_hit == 0.f) ? paths_hit : ((paths_hit == 0.f) ? torch_hit : lerp(paths_hit, torch_hit, share));
-  // The shine's: the paths' where they have shine [NV: README.md:844], else the torch's own [NV: ShadingHelpers.hlsli:195].
-  const float shine_hit = PairHit(((pair_flags & PAIR_PATHS_SHINE) != 0u && paths.w > 0.f) ? paths.w : shine.w, depth, roughness);
-  pair_out_diffuse[pixel] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(matte, hit, true);
-  pair_out_specular[pixel] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(shine.rgb, shine_hit, true);
+  // The shine's: the paths' where they have shine [NV: README.md:850], else the torch's own [NV: ShadingHelpers.hlsli:195].
+  const float shine_hit = PairHit(((pair_flags & PAIR_PATHS_SHINE) != 0u && paths.w > 0.f) ? paths_metres : shine.w, depth, roughness);
+  pair_out_diffuse[pixel] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(matte, hit, true);
+  pair_out_specular[pixel] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(shine.rgb, shine_hit, true);
 }
 #else
 [numthreads(8, 8, 1)]
@@ -203,7 +207,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   const float4 position = positions[pixel];
   // With the game's environment each pixel is one signal's: its rays' light (share 1) or its occlusion. The other's lie
-  // beyond the denoising range, neither denoised nor read by their neighbours [NV: NRD README.md:874]. The reflections'
+  // beyond the denoising range, neither denoised nor read by their neighbours [NV: NRD README.md:880]. The reflections'
   // own input says which: rt_path.hlsli ReflectPixel's hit distance -1 at a pixel without traced rays (R-2322 Y14: no
   // second texture read a pixel; the sky's pixels read nothing more).
 #if defined(NRD_FRONT_REFLECT)
@@ -238,7 +242,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   // src: NRD.hlsli:20-21 (NRD 4.18), NRDDescs.h:49 (IN_VIEWZ): "linear view space Z", in the matrices' space. That is
   // ClipOf(position, view_projection).w (rt_camera.hlsli; row 3 is the forward axis nrd_d3d12.hpp Run makes the view's z),
   // not position.w: the camera distance (rt_positions.cs_5_0.hlsl), 1 / cos(off-axis angle) larger (x1.54 at a 16:9
-  // corner with a 60-degree vertical FOV). Also REBLUR's hit distance normalisation's viewZ (NRD.hlsli:597-601).
+  // corner with a 60-degree vertical FOV). Also REBLUR's hit distance compression's viewZ (NRD 8f54396 NRD.hlsli:574-579).
   // NRD_FRONT_DISTANCE_Z (test/tw_nrd_front's control only): the camera distance, as before X19.
 #if defined(NRD_FRONT_DISTANCE_Z)
   const float depth = position.w;
@@ -260,10 +264,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   // mirror's [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5, hands the material's roughness, no delta of its own].
   const float roughness = sqrt(ReflectAlpha(GuideRoughness(saturate(guide_roughness[pixel]))));
 #if defined(NRD_FRONT_REFLECT)
-  const float reflect_hit = REBLUR_FrontEnd_GetNormHitDist(traced.a, depth, ReblurHitDistanceParameters(), roughness);
-  signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(traced.rgb, reflect_hit, true);
+  const float reflect_hit = REBLUR_FrontEnd_CompressHitDist(traced.a, depth, ReblurHitDistanceParameters(), roughness);
+  signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(traced.rgb, reflect_hit, true);
 #else
-  signal[id.xy] = specular_open[id.xy];
+  // Without NRD_AMBIENT the rays were AMD's, min(t, range) / range (rt_path.hlsli nrd_occlusion): compressed here.
+  const float open = specular_open[id.xy];
+  signal[id.xy] = ((flags & NRD_AMBIENT) != 0u) ? 2.f * open : ReblurCompressed((open < 1.f) ? open : 1e30f, 1.f);
 #endif
 #else
   const float roughness = 1.f;
@@ -273,30 +279,32 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
   ambient_view_z[id.xy] = depth;
   ambient_normal_roughness[id.xy] = packed_normal_roughness;
-  if ((path_flags & PATH_AO_SIGNAL) == 0u) ambient_signal[id.xy] = ambient[id.xy];
+  if ((path_flags & PATH_AO_SIGNAL) == 0u) ambient_signal[id.xy] = 2.f * ambient[id.xy];
 #endif
 #if defined(NRD_FRONT_SUN)
   const float2 ray = sun_rays[id.xy];
   const float occluder = (ray.x >= LIT_FROM) ? NRD_FP16_MAX : ray.y;
   penumbra[id.xy] = SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone);
-  translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, ray.x);
+  // The light that came through, with its colour [NV: NRD.hlsli SIGMA_FrontEnd_PackTranslucency's float3; NRD-Sample
+  // Composition.cs.hlsl:58-66 multiplies the sun by the denoised yzw].
+  translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, ((path_flags & PATH_TINT) != 0u) ? ray.x * (1.f - tint[id.xy].rgb) : ray.x);
 #elif defined(NRD_FRONT_BOUNCE)
   // The sky's part rides in it, as NRD-Sample's misses [OFFICIAL: NRD-Sample RaytracingShared.hlsli:337-339,
   // TraceOpaque.cs.hlsl:265, :354-355, :845].
-  const float bounce_hit =
-      REBLUR_FrontEnd_GetNormHitDist(hit_distance[id.xy], depth, ReblurHitDistanceParameters(), 1.f);
+  const float bounce_hit = ((bounce_guides & 2u) != 0u) ? hit_distance[id.xy]
+                                                        : REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, ReblurHitDistanceParameters(), 1.f);
 #if defined(NRD_SH)
   float4 packed_direction;
   signal[id.xy] = REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, bounce_hit, signal_direction[id.xy].xyz, packed_direction, true);
   signal_direction[id.xy] = packed_direction;
 #else
-  signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(bounce[id.xy].rgb, bounce_hit, true);
+  signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[id.xy].rgb, bounce_hit, true);
 #endif
 #elif defined(NRD_FRONT_AMBIENT)
-  // With NRD Hit Distance AO (rt_trace_ao_hit, the default where the add-on sets the bit) NRD's own, each ray's normalized
-  // hit distance averaged (min(hit, range) / range; a miss 1) [NV: NRD.hlsli:55-58 "normalized hit distance is AO",
-  // README.md:333-373]; without it rt_trace's open share, ATN 11-22's [OURS] (Faster AO, older add-ons: rt_trace.cs_6_5.hlsl).
-  if ((path_flags & PATH_AO_SIGNAL) == 0u) signal[id.xy] = ambient[id.xy];
+  // With NRD Hit Distance AO (rt_trace_ao_hit, the default where the add-on sets the bit) NRD's own, each ray's compressed
+  // hit distance averaged [NV: NRD 8f54396 NRD.hlsli:28-41, README.md:333-373]; without it twice rt_trace's open share (a
+  // ray that met something 0, a miss 2), ATN 11-22's `[OURS]` (Faster AO, older add-ons: rt_trace.cs_6_5.hlsl).
+  if ((path_flags & PATH_AO_SIGNAL) == 0u) signal[id.xy] = 2.f * ambient[id.xy];
 #endif
 }
 #endif

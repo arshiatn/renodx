@@ -563,9 +563,9 @@ inline bool HitsAsked() {
 // After it: the game's view back in the pyramid's place (which is written again next frame); with the hit target, the
 // game's targets back, the resolve, and Ray Reconstruction's hit distance into `hit_distance_target` (R16F, the display's
 // size, its top-left render size; `keep_rays`: it holds the ray-traced reflections' distances of this frame, kept where
-// the march drew nothing). True: it was written.
+// the march drew nothing; else those get a distance by Ray Reconstruction's `roughness` guide, null: smooth). True: it was written.
 inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11UnorderedAccessView* hit_distance_target = nullptr,
-                              bool keep_rays = false) {
+                              bool keep_rays = false, ID3D11ShaderResourceView* roughness = nullptr) {
   auto* native = internal::ImmediateContext(cmd_list);
   if (native == nullptr) return false;
   auto& runtime = internal::runtime;
@@ -606,15 +606,15 @@ inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11Unorde
   ComPtr<ID3D11Resource> resource;
   hit_distance_target->GetResource(resource.GetAddressOf());
   if (ComPtr<ID3D11Texture2D> texture; SUCCEEDED(resource.As(&texture))) texture->GetDesc(&target_desc);
-  const std::array<ID3D11ShaderResourceView*, 4> views = {objects.hit_srv.Get(), depth_view.Get(), normals.Get(), stencil.Get()};
+  const std::array<ID3D11ShaderResourceView*, 5> views = {objects.hit_srv.Get(), depth_view.Get(), normals.Get(), stencil.Get(), roughness};
   const std::array<ID3D11Buffer*, 3> constants = {camera.Get(), parameters.Get(), objects.hit_distance_settings.Get()};
-  constexpr std::array<ID3D11ShaderResourceView*, 4> NO_VIEWS = {};
-  const ComputeBindings<4, 3> game_bindings(native);
+  constexpr std::array<ID3D11ShaderResourceView*, 5> NO_VIEWS = {};
+  const ComputeBindings<5, 3> game_bindings(native);
   const pass_timing::OwnPass mark(native, "ssr_rr_hits", pass_timing::Stage::COMPUTE);
   native->CSSetShader(objects.hit_distance.Get(), nullptr, 0);
-  native->CSSetShaderResources(0, 4, NO_VIEWS.data());
+  native->CSSetShaderResources(0, 5, NO_VIEWS.data());
   native->CSSetUnorderedAccessViews(0, 1, &hit_distance_target, nullptr);
-  native->CSSetShaderResources(0, 4, views.data());
+  native->CSSetShaderResources(0, 5, views.data());
   native->CSSetConstantBuffers(0, 3, constants.data());
   native->Dispatch((target_desc.Width + 7) / 8, (target_desc.Height + 7) / 8, 1);
   return true;

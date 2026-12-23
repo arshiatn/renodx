@@ -67,6 +67,11 @@
 // files: its camera, light buffer, normals and depth): every texel of every frame finite, the sky's texels as with today's
 // reach, and what the sky would add as a light (the published reach without its sky test). Its pictures go to `--pictures <folder>` (else
 // beside the frame's files), there also "nvidia.bin", the mean bounce with Back-Face Rejection on as Attila draws it.
+// `--radiosity` with `--shipped`, `--frame` and `--pictures`: no gate; paper against paper (R-2800): GT-VBGI as shipped, with points for its
+// samples, and NVIDIA's Deep G-Buffer radiosity whole (test/nvidia_deep_gbuffer_radiosity.ps_5_0.hlsl) with one layer and, where the folder
+// holds a second one (behind_light, behind_normal, behind_view_depth .bin), with two. For each its mean light and its noise of one frame
+// (<form>.bin, <form>_noise.bin: float rgb and the luminance's standard deviation, a trace texel), beside them the inputs and one raw frame
+// for a second writing of her text (raw_*.bin). `--time N` instead: each form's draw time.
 // `--dense` with `--shipped <folder>` [`--frame <planes folder>`]: no gate; each reach's 32-step trace against the same
 // integral marched at nearly every texel of the published disk (2048 steps a side; the shipped slab and S's element), which
 // on the rooms of block A is itself held to the exact E_vis (disk) first.
@@ -91,6 +96,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -2891,6 +2897,7 @@ int main(int argc, char** argv) {
   bool motion = false;
   std::string only_take;  // --take
   double speed = 0.05;    // --speed: metres a frame
+  bool radiosity = false;
   bool light_forms = false;
   int timed_rounds = 0;
   bool first_only = false;
@@ -2903,6 +2910,7 @@ int main(int argc, char** argv) {
     if (arg == "--shipped" && i + 1 < argc) shipped = argv[++i];
     if (arg == "--frame" && i + 1 < argc) recorded = argv[++i];
     if (arg == "--dense") dense = true;
+    if (arg == "--radiosity") radiosity = true;
     if (arg == "--steps") step_counts = true;
     if (arg == "--trim") trim = true;
     if (arg == "--own" && i + 1 < argc) own = argv[++i];
@@ -3123,7 +3131,7 @@ int main(int argc, char** argv) {
         || std::ranges::count(texts_found, false) != 0) {
       return 3;
     }
-    if (compile_only) {
+    if (compile_only && !radiosity) {
       std::printf("COMPILED: %d INVALID  [%.0f s]\n", invalid, elapsed());
       return (invalid == 0) ? 0 : 1;
     }
@@ -3208,6 +3216,201 @@ int main(int argc, char** argv) {
         std::ofstream(picture_folder + "\\" + name + ".bin", std::ios::binary)
             .write(reinterpret_cast<const char*>(traced.mean.data()), static_cast<std::streamsize>(traced.mean.size() * sizeof(traced.mean[0])));
       };
+      if (radiosity) {
+        // The second layer, the pixel of each texel whose place its depth is (her minify's rule for a level's texel).
+        Texture behind_light = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, LEVELS);
+        Texture behind = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32G32_UINT, LEVELS);
+        const auto behind_light_file = ReadFile(recorded + "\\behind_light.bin");
+        const auto behind_normal_file = ReadFile(recorded + "\\behind_normal.bin");
+        const auto behind_depth_file = ReadFile(recorded + "\\behind_view_depth.bin");
+        const bool two_layers = behind_light_file.size() == count * 4 && behind_normal_file.size() == count * 4 && behind_depth_file.size() == count * 4;
+        if (two_layers) {
+          const auto* lights = reinterpret_cast<const uint32_t*>(behind_light_file.data());
+          const auto* normals = reinterpret_cast<const std::array<uint16_t, 2>*>(behind_normal_file.data());
+          const auto* depths = reinterpret_cast<const float*>(behind_depth_file.data());
+          const auto* registers = reinterpret_cast<const std::array<float, 4>*>(recorded_camera.data());
+          std::vector<uint32_t> light_texels(size_t{TRACE_WIDTH} * TRACE_HEIGHT);
+          std::vector<std::array<uint32_t, 2>> geometry_texels(light_texels.size());
+          for (UINT y = 0; y < TRACE_HEIGHT; ++y) {
+            for (UINT x = 0; x < TRACE_WIDTH; ++x) {
+              const size_t pixel = (size_t{y} * SCALE * WIDTH) + (size_t{x} * SCALE);
+              const size_t texel = (size_t{y} * TRACE_WIDTH) + x;
+              light_texels[texel] = lights[pixel];
+              const double a = HalfToFloat(normals[pixel][0]);
+              const double b = HalfToFloat(normals[pixel][1]);
+              V3 world = {a, b, 1 - std::abs(a) - std::abs(b)};
+              if (world.z < 0) world = {(1 - std::abs(b)) * ((a >= 0) ? 1 : -1), (1 - std::abs(a)) * ((b >= 0) ? 1 : -1), world.z};
+              // light_bounce.hlsli BounceViewNormal: the view matrix's columns stand in registers 1 to 3.
+              const auto along = [&](int column) { return (world.x * registers[1 + column][0]) + (world.y * registers[1 + column][1]) + (world.z * registers[1 + column][2]); };
+              V3 seen = Unit({along(0), along(1), along(2)});
+              const double sum = std::abs(seen.x) + std::abs(seen.y) + std::abs(seen.z);
+              std::array<double, 2> octahedron = {seen.x / sum, seen.y / sum};
+              if (seen.z < 0) {
+                octahedron = {(1 - std::abs(seen.y / sum)) * ((seen.x >= 0) ? 1 : -1), (1 - std::abs(seen.x / sum)) * ((seen.y >= 0) ? 1 : -1)};
+              }
+              const auto unorm = [](double value) { return static_cast<uint32_t>(std::lround(std::clamp((value * 0.5) + 0.5, 0., 1.) * 65535.)); };
+              geometry_texels[texel] = {std::bit_cast<uint32_t>(depths[pixel]), unorm(octahedron[0]) | (unorm(octahedron[1]) << 16)};
+            }
+          }
+          context->UpdateSubresource(behind_light.texture.Get(), 0, nullptr, light_texels.data(), TRACE_WIDTH * 4, 0);
+          context->UpdateSubresource(behind.texture.Get(), 0, nullptr, geometry_texels.data(), TRACE_WIDTH * 8, 0);
+          SetCamera(prepared.near_plane);
+          const LightBounceConstants lb = Settings(20, THICKNESS, 32, false, false);
+          SetConstants(12, &lb, sizeof(lb));
+          for (UINT level = 1; level < LEVELS; ++level) {
+            Draw(passes.shipped_levels.Get(), {behind_light.rtvs[level].Get(), behind.rtvs[level].Get()},
+                 {{46, behind_light.level_srvs[level - 1].Get()}, {47, behind.level_srvs[level - 1].Get()}}, std::max(TRACE_WIDTH >> level, 1u),
+                 std::max(TRACE_HEIGHT >> level, 1u));
+          }
+        }
+        struct Form {
+          std::string name;
+          ComPtr<ID3D11PixelShader> shader;
+          double radius;
+          Views views;
+        };
+        const char* const HERS = "..\\..\\..\\test\\nvidia_deep_gbuffer_radiosity.ps_5_0.hlsl";
+        const auto set_to = [](const char* name, int from, int to) {
+          return Mutation{"nvidia_deep_gbuffer_radiosity.ps_5_0.hlsl", std::format("static const int {} = {};", name, from), std::format("static const int {} = {};", name, to)};
+        };
+        // The taps' own direction from the depth, as the shipped question takes it, or the G-buffer's normal (both papers' text).
+        const Views planes = TraceViews(prepared, Inputs::SHIPPED_PLANES);
+        const Views stored = TraceViews(prepared, Inputs::SHIPPED_LEVELS);
+        const auto with_behind = [&](Views views) {
+          views.emplace_back(50, behind_light.srv.Get());
+          views.emplace_back(51, behind.srv.Get());
+          return views;
+        };
+        std::vector<Form> forms = {{"vbgi", shipped_published, 20, planes}, {"vbgi_points", shipped_points, 20, planes}, {"vbgi_stored", shipped_published, 20, stored}};
+        bool whole = true;
+        const auto hers = [&](const std::string& name, const std::vector<Mutation>& changes, double radius, Views views) {
+          bool matched = true;
+          const auto shader = PixelShader(Compile(HERS, "ps_5_0", changes, &matched));
+          whole = whole && shader != nullptr && matched;
+          forms.push_back({name, shader, radius, std::move(views)});
+        };
+        for (int layers = 1; layers <= (two_layers ? 2 : 1); ++layers) {
+          std::vector<Mutation> changes;
+          if (layers == 2) changes.push_back(set_to("LAYERS", 1, 2));
+          for (const auto& [text, radius] : {std::pair{"2", 2.}, std::pair{"7", 7.4}, std::pair{"20", 20.}}) {
+            const std::string name = std::format("hers{}_r{}", layers, text);
+            const Views views = (layers == 2) ? with_behind(planes) : planes;
+            hers(name, changes, radius, views);
+            // As many taps as fit into the other paper's time are chosen by the judge from these (the most the paper's Listing 3 has turns for).
+            auto more = changes;
+            more.push_back(set_to("NUM_SAMPLES", 30, 98));
+            more.push_back(set_to("NUM_SPIRAL_TURNS", 11, 27));
+            hers(name + "_98", more, radius, views);
+            hers(name + "_stored", changes, radius, (layers == 2) ? with_behind(stored) : stored);
+            auto demo = changes;
+            demo.push_back(set_to("DEMO", 0, 1));
+            hers(name + "_demo", demo, radius, views);
+          }
+        }
+        if (!whole || compile_only) return whole ? 0 : 3;
+        SetCamera(prepared.near_plane);
+        const auto constants = [](double radius, UINT frame) {
+          LightBounceConstants lb = Settings(radius, SHIPPED_BACKFACE.thickness, 32, SHIPPED_BACKFACE.auto_thickness, true);
+          lb.frame = static_cast<float>(frame);
+          SetConstants(12, &lb, sizeof(lb));
+        };
+        if (timed_rounds > 0) {
+          D3D11_QUERY_DESC query_desc = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
+          ComPtr<ID3D11Query> disjoint;
+          ComPtr<ID3D11Query> begin;
+          ComPtr<ID3D11Query> end;
+          device->CreateQuery(&query_desc, &disjoint);
+          query_desc.Query = D3D11_QUERY_TIMESTAMP;
+          device->CreateQuery(&query_desc, &begin);
+          device->CreateQuery(&query_desc, &end);
+          std::vector<std::vector<double>> milliseconds(forms.size());
+          for (int round = -8; round < timed_rounds; ++round) {
+            for (size_t i = 0; i < forms.size(); ++i) {
+              constants(forms[i].radius, static_cast<UINT>(round + 8) % 64);
+              context->Begin(disjoint.Get());
+              context->End(begin.Get());
+              Draw(forms[i].shader.Get(), {prepared.traced.rtvs[0].Get()}, forms[i].views, TRACE_WIDTH, TRACE_HEIGHT);
+              context->End(end.Get());
+              context->End(disjoint.Get());
+              D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
+              UINT64 first = 0;
+              UINT64 last = 0;
+              while (context->GetData(disjoint.Get(), &clock, sizeof(clock), 0) != S_OK) Sleep(0);
+              while (context->GetData(begin.Get(), &first, sizeof(first), 0) != S_OK) Sleep(0);
+              while (context->GetData(end.Get(), &last, sizeof(last), 0) != S_OK) Sleep(0);
+              if (round >= 0 && !clock.Disjoint) milliseconds[i].push_back(1000. * static_cast<double>(last - first) / static_cast<double>(clock.Frequency));
+            }
+          }
+          for (size_t i = 0; i < forms.size(); ++i) {
+            std::ranges::sort(milliseconds[i]);
+            if (!milliseconds[i].empty()) std::printf("@time %s %.4f %.4f %.4f\n", forms[i].name.c_str(), milliseconds[i][milliseconds[i].size() / 2], milliseconds[i].front(), milliseconds[i].back());
+          }
+          return 0;
+        }
+        const auto write = [&](const std::string& name, const void* data, size_t bytes) {
+          std::ofstream(picture_folder + "\\" + name + ".bin", std::ios::binary).write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
+        };
+        // The second writing's inputs, and one raw frame of hers with its planted fault.
+        const auto level_files = [&](const std::string& name, const Texture& texture) {
+          for (UINT level = 0; level < LEVELS; ++level) {
+            Texture one = Make(std::max(TRACE_WIDTH >> level, 1u), std::max(TRACE_HEIGHT >> level, 1u), texture.format);
+            context->CopySubresourceRegion(one.texture.Get(), 0, 0, 0, 0, texture.texture.Get(), level, nullptr);
+            const auto texels = ReadBack(one);
+            write(std::format("raw_{}_{}", name, level), texels.data(), texels.size() * sizeof(texels[0]));
+          }
+        };
+        level_files("light", prepared.shipped_light);
+        level_files("planes", prepared.shipped_planes);
+        level_files("receiver", prepared.geometry);
+        if (two_layers) {
+          level_files("behind_light", behind_light);
+          level_files("behind", behind);
+        }
+        const Texture raw = Make(TRACE_WIDTH, TRACE_HEIGHT, RGBA32);
+        for (int layers = 1; layers <= (two_layers ? 2 : 1); ++layers) {
+          for (const bool fault : {false, true}) {
+            std::vector<Mutation> changes = {set_to("RAW", 0, 1)};
+            if (layers == 2) changes.push_back(set_to("LAYERS", 1, 2));
+            if (fault) changes.push_back(set_to("LOG_MAX_OFFSET", 4, 3));
+            const auto shader = PixelShader(Compile(HERS, "ps_5_0", changes));
+            if (!shader) return 3;
+            constants(7.4, 5);
+            Draw(shader.Get(), {raw.rtvs[0].Get()}, (layers == 2) ? with_behind(planes) : planes, TRACE_WIDTH, TRACE_HEIGHT);
+            const auto texels = ReadBack(raw);
+            write(std::format("raw_hers{}{}", layers, fault ? "_fault" : ""), texels.data(), texels.size() * sizeof(texels[0]));
+          }
+        }
+        for (const Form& form : forms) {
+          std::vector<std::array<double, 3>> mean(sky.size());
+          std::vector<double> squares(sky.size());
+          bool finite = true;
+          for (UINT frame = 0; frame < frames; ++frame) {
+            constants(form.radius, frame);
+            Draw(form.shader.Get(), {prepared.traced.rtvs[0].Get()}, form.views, TRACE_WIDTH, TRACE_HEIGHT);
+            const auto texels = ReadBack(prepared.traced);
+            for (size_t i = 0; i < texels.size(); ++i) {
+              std::array<double, 3> bounce = {};
+              for (int c = 0; c < 3; ++c) {
+                bounce[c] = std::bit_cast<float>(texels[i][c]);
+                finite = finite && std::isfinite(bounce[c]);
+                mean[i][c] += bounce[c] / frames;
+              }
+              const double luminance = Luminance(bounce[0], bounce[1], bounce[2]);
+              squares[i] += luminance * luminance / frames;
+            }
+          }
+          double light_sum = 0;
+          for (size_t i = 0; i < mean.size(); ++i) {
+            const double luminance = Luminance(mean[i][0], mean[i][1], mean[i][2]);
+            squares[i] = std::sqrt(std::max(0., squares[i] - (luminance * luminance)) * frames / (frames - 1.));
+            light_sum += luminance;
+          }
+          write(form.name, mean.data(), mean.size() * sizeof(mean[0]));
+          write(form.name + "_noise", squares.data(), squares.size() * sizeof(double));
+          Invalid(finite, "   %s: mean bounce %.5f, every texel of every frame finite", form.name.c_str(), light_sum / static_cast<double>(mean.size()));
+        }
+        return 0;
+      }
       if (!dense) {
         std::printf("%s, radius 20 m, %s:\n", recorded.c_str(), SHIPPED_BACKFACE.name);
         conforms(prepared, 20);

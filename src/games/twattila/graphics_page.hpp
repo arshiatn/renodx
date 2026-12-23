@@ -1518,7 +1518,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     gi_methods.insert(gi_methods.end(), {GI_RAYS, GI_PATHS});
     if (b.unified) gi_methods.push_back(GI_UNIFIED);
     const std::array<std::string, 5> gi_labels = {"Off", screen_space_label("GT-VBGI"), rays_label("Ray-Traced (One Bounce)"),
-                                                  rays_label("Path-Traced (ReSTIR GI)"), rays_label("Path-Traced (ReSTIR PT)")};
+                                                  rays_label("Path-Traced (ReSTIR GI)"), "Path-Traced (ReSTIR PT, Experimental)"};
     std::vector<std::string> gi_places;
     for (const int method : gi_methods) gi_places.push_back(gi_labels[method]);
     page.Add(MethodSlider(section,
@@ -1529,8 +1529,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                               : "One Bounce: DXR rays through the scene, nothing guessed behind what the camera sees.\n"
                                                 "ReSTIR GI: path tracing, several bounces, also from off screen, its samples reused over frames\n"
                                                 "and between neighbours. Heavy. Both need an upscaler.")
-                              + (b.unified ? "\nReSTIR PT: NVIDIA's newest path tracer. It also takes over the torches and the sky's light. Needs Ray\n"
-                                             "Reconstruction; at DLAA also more video memory."
+                              + (b.unified ? "\nReSTIR PT (Experimental): NVIDIA's newest path tracer does bounced light, torches and sky in one (needs\n"
+                                             "Ray Reconstruction and up to 1.8 GB more video memory). Reflections and water stay as they are."
                                            : "")
                               + b.texts->gi_tooltip_end,
                           std::move(gi_places),
@@ -1556,9 +1556,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                     [able] { return able() && screen_space_shadows::AmbientNotAsExpected(); }));
       status("ReSTIR PT is running.", rt_scene::UnifiedState::RUNS);
       status("ReSTIR PT is getting ready.", rt_scene::UnifiedState::GETTING_READY);
+      status("ReSTIR PT is off until the game restarts: the graphics card was reset. ReSTIR GI runs.", rt_scene::UnifiedState::PAUSED);
+      status("ReSTIR PT needs more free video memory. ReSTIR GI runs: lower the render scale or free some, then choose it again.",
+             rt_scene::UnifiedState::NO_ROOM);
       status("ReSTIR PT does not run (Log Details says why).", rt_scene::UnifiedState::FALLS_BACK);
-      page.Add(Note("Torches keep the game's light: Shadows is not Ray-Traced.", section, MORE_TINT,
-                    [able, b] { return able() && ShadowMethodOf(b) != SHADOW_RAYS; }));
       settings->push_back(new Setting{
           .key = "PathTracedUnified",
           .binding = &b.rt->unified,

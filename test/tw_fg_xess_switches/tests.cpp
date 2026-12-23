@@ -5,7 +5,7 @@
 // A1 each "enable 1" comes before its frame's inputs (Intel: basic_sample.cpp:295, :1283-1329).
 // A2 a cut in the first frame after a pause resets that frame alone.
 // A3 the HUD-less picture is handed over while the HUD's recomposition was never asked for; asked for, it is switched on once.
-// A4 (with block version 72) the view is the scene's: a camera at the origin of its matrices, that origin at (100, 20, -3000) metres in
+// A4 (with block version 65) the view is the scene's: a camera at the origin of its matrices, that origin at (100, 20, -3000) metres in
 //    the world, looking along z: its last row is (-100, -20, 3000).
 // B  "enable" refused once with a device error: one new start, then it generates.
 // C  "enable" refused each time with a device error: one new start, then the helper gives XeSS up and says why.

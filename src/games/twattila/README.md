@@ -7,19 +7,31 @@
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
   Bounce Range 1000 m (was 50 m; 64-bit), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the
-  Rays on (64-bit).
+  Rays on (64-bit), and SHaRC, Own Sky Rays and Ray-Traced AO's Rays and Rate at NVIDIA's (64-bit).
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
   (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
+- New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
+  newest path tracer does bounced light, torches and sky in one; reflections and water keep their own rays. It needs Ray Reconstruction and up to 1.8 GB more video memory (4K
+  DLAA; 0.8 GB at Quality). Until it is ready, and wherever it can not run, path tracing goes on as before. (Not run in game.)
 - Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m (32-bit: 50 m), Resolution Full and
   Path Tracing Bounces 1.
+- Changed: **Ray Reconstruction** is told that a rough surface no reflection ray was sent from has no reflection, as NVIDIA's
+  own programs do (with ray-traced reflections the roughest ground, cloth and grass; 64-bit without them: what the game
+  gives none, as skin); before, it was told one infinitely far away. Where a ray was sent it gets the real length, as
+  before. (Not run in game.)
 - New (64-bit): **Reflection Method** is **NVIDIA**, the default: the screen's reflections as NVIDIA's RTXPT makes them, one
   ray a pixel without history. Rough things reflect softly, smooth ones sharply. Game's: the original. Reflection Rays and
   Reflection Denoiser are gone with the method they belonged to. (Not run in game.)
 - New (64-bit): **Ray-Traced AO Darkens** (Ambient Occlusion's **Darkens**). NVIDIA's, the default: only light from the sky and
   light that bounced gets darker. Game's Look: torch light and reflections too, as before. Reflections on the game's lowest
   shader level keep the game's look.
+- Changed: **Coloured Shadows** work alone: with ray-traced sun shadows a third of the sunlight passes each layer of cloth, a
+  sail or a banner, in its colour (the colour needs Ray Reconstruction or Path Tracing). Two layers let through less than one, so
+  a banner's emblem casts a darker shadow. **Light Through Leaves** is gone: leaves block the sun's rays, so the shade under
+  trees is darker. (Not run in game.)
+- Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
 - Fixed: a new building or tree could keep the ray-traced shadow of one that was gone. Torches no longer blink, or light
   twice, for a frame when a trace is late.
@@ -33,6 +45,13 @@
   picture's right and bottom edge.
 - Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
   light there.
+- Changed: **SMAA** at Low and Medium leaves corners as they are, like SMAA's own Low and Medium (they were rounded a little).
+- Changed: **Half-Size Particles**: at an edge (smoke behind a soldier) a pixel takes the one smoke texel nearest in depth, NVIDIA's
+  way, instead of a mix: less smoke bleeds over edges.
+- Changed: Frame Generation's interface layer follows AMD's rule: very faint glows and shades (under a tenth of the brightness)
+  blend with the made picture; everything stronger counts as solid interface, as before.
+- Changed (64-bit): which leaves get opacity maps for the rays follows NVIDIA's rule (RTX Remix: at most 64 texels a
+  micro-triangle, three quarters of the mesh). The picture stays the same.
 - Needs Windows 10 (version 1607) or newer; DLSS Frame Generation needs Windows 10 version 2004 or newer.
 - 64-bit: untick **Waving flags** in the start window for full ray tracing. With it on, flags, props and (with
   1212 AD) buildings are missing in the rays, and flags and props smear with DLSS, FSR, XeSS and TAA. The add-on warns of the
@@ -104,6 +123,28 @@
 - Works with TAA or an upscaler only: they tell which things move. Without them things leave after 300 frames.
 - Processor cost: one frame in 64 walks the list of everything kept (about 0.3 ms in today's cities, about 2 ms at the most).
 - Needs the new helper; with an older one, long rows of equal pieces can still leave while the camera turns.
+
+## Dev, NVIDIA's forms as defaults (2026-12-22; 64-bit; built only, not installed, not run in game)
+
+| Row | Before | Now |
+|---|---|---|
+| SHaRC Radiance Cache | Off | On, also in **RT/PT** (NVIDIA's path tracer and RTX Remix) |
+| Path-Traced AO: Own Sky Rays | On in **RT/PT** | not in **RT/PT**: the paths bring the sky's light themselves |
+| Ray-Traced AO Rays | 2 | 1 |
+| Ray-Traced AO Rate | Every pixel | Half Resolution (NVIDIA) |
+
+- Changed: Own Sky Rays is greyed with **Ray Reconstruction**, where each frame's own paths go to the denoiser.
+- Two differences to NVIDIA's path tracer stay there: it traces three quarters of the pixels in turns and stops after two
+  matte bounces, here every pixel is traced.
+- With Half Resolution (NVIDIA), grass and leaves no longer darken themselves: a ray starts on the side of the blade it points
+  to, as in NVIDIA's forest sample. Sails and flags seen from behind, and grass past its range rows, stay as bright as before
+  the change of the default. (For leaves NVIDIA's sample spreads the rays round the world's up; here round the leaf's own
+  normal, as its path tracer.)
+- Rows that still had the old standard values follow NVIDIA's now. What you chose yourself stays. A value you chose that is
+  the same as the old standard one can't be told apart: 2 AO rays at every pixel, SHaRC off, Radiance Cache Detail 35, Own
+  Sky Rays on and 4 Light Bounce Rays (now 1) move too. Set them again if you liked them better.
+- Manual check: `renodx-twattila.addon64`, press **RT/PT**: under Global Illumination's More Options SHaRC Radiance Cache is
+  On; with Ray-Traced AO, Rays is 1 and Rate is Half Resolution (NVIDIA).
 
 ## Dev, bounce light in big battles (2026-12-22; 64-bit; built only, not installed, not run in game)
 
@@ -1744,7 +1785,7 @@ Only builds and the GPU harness (103 modes) after the last changes; parts of it 
 
 ## v106 (2026-10-29, untested in game; renodx-tw-dlaa64.exe helper44: ship them together)
 
-- **SHaRC Radiance Cache (Experimental, with Path Tracing)**: NVIDIA's SHaRC holds the light of what the screen does not
+- **SHaRC Radiance Cache (with Path Tracing)**: NVIDIA's SHaRC holds the light of what the screen does not
   show (more bounces off-screen, paths end sooner); about 0.4 ms at 4K in the test scene. The reflections keep the old
   cache (SHaRC there hung the GPU at 4K in tests).
 - **Importance-Sampled Torch Shadows (Experimental)**: two torch / fire shadow rays a pixel, picked by how much light

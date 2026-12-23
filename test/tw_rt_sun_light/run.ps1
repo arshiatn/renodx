@@ -41,7 +41,7 @@ if ($Step -ne 'run') {
   $taken = Select-String -Path (Join-Path $repairRoot 'src\games\twattila\dlaa_helper\*.hlsl*') -Pattern 'register\(u131\)'
   if ($taken) { throw "sun_seen_cs.hlsl's u131 is taken: $($taken[0].Path)" }
   foreach ($form in @(@('cs_6_5'), @('cs_6_9', '-D', 'OPACITY_MICROMAPS'))) {
-    foreach ($fault in @(@(), @('-D', 'CONTROL_SUN_SOLID_ALL'), @('-D', 'CONTROL_SUN_SOLID_MASK'))) {
+    foreach ($fault in @(@(), @('-D', 'CONTROL_SUN_SOLID_ALL'))) {
       & (Join-Path $Bin 'dxc.exe') -nologo -E main -O3 -T @form @fault -Fo (Join-Path $Out 'sun_seen.cso') (Join-Path $PSScriptRoot 'sun_seen_cs.hlsl')
       if ($LASTEXITCODE -ne 0) { throw 'sun_seen_cs.hlsl does not compile' }
     }
