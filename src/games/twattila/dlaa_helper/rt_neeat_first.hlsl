@@ -48,8 +48,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint ray = 0u; ray < NEEAT_RAYS; ++ray) {
       const NeeatPick pick = NeeatPickLight(light_sampler, first, rng);
       if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
-      // The torch's sphere with and without Ray Reconstruction, NVIDIA's one form (rt_light_point.hlsli); RTXDI's passes still
-      // aim at the centre without it (rt_rtxdi_bridge.hlsli RAB_SamplePolymorphicLight).
+      // The torch's sphere with and without Ray Reconstruction, NVIDIA's one form (rt_light_point.hlsli); RTXDI's passes
+      // aim at the centre of one that is not real without it (rt_rtxdi_bridge.hlsli RAB_SamplePolymorphicLight).
       const float2 random = float2(NeeatRandom(rng), NeeatRandom(rng));
       float point_chance;
       const DiLocalLight torch = DiLightOf(pick.light, false);

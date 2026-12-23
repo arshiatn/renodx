@@ -110,7 +110,7 @@ constexpr float AMBIENT_RATE_DEFAULT = 0.f;
 struct Sliders {
   float sun_shadows = 0.f;
   float sun_softness = graphics_page::SUN_SOFTNESS_DEFAULT;  // the sun's angular radius in degrees (0: hard)
-  float light_softness = 0.25f;    // the torches' and fires' radius (metres; 0: hard)
+  float light_softness = graphics_page::LIGHT_SOFTNESS_DEFAULT;  // the torches' and fires' radius (metres; 0: hard)
   float light_glow = 1.f;          // torch and fire light in fog and smoke (0: none)
   float output_rays = 0.f;         // Rays a Pixel: 0 one, 1 the output pixels a render pixel stands for, 2-8 that many
   float rays_shadows = 1.f;        // what it counts for
@@ -150,6 +150,8 @@ struct Sliders {
   float path_torch_light = 0.f;    // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
   float path_short_range = 0.f;    // Short Ray Light Fix: its row in graphics_page.hpp (Global Illumination's)
   float torch_di = 0.f;            // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
+  float torch_light = 1.f;         // Torch Light (the same hosts' row after it): 0 Real, 1 Game's Look; a host without the row: the game's
+  float torch_brightness = graphics_page::TORCH_BRIGHTNESS_DEFAULT;  // Torch Brightness: its row after that one, percent
   // Path-Traced (ReSTIR PT), the Global Illumination slider's place (graphics_page.hpp ChooseGi), and its two rows.
   float unified = 0.f;
   float unified_quality = 1.f;  // 0 Fast, 1 Medium (NVIDIA's default), 2 Ultra
@@ -243,6 +245,11 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   const auto density = static_cast<uint32_t>(
       (sliders.output_rays == 1.f) ? std::clamp(std::lround(1.f / (render_scale * render_scale)), 1l, 8l)
                                    : std::clamp(std::lround(sliders.output_rays), 1l, 8l));
+#if defined(RT_LIGHT_LIST)
+  // Real torches: where the helper lights them, not where only their shadows come from the paths (light_ratio).
+  const bool torch_real = sliders.torch_light == 0.f && (TorchDiOn(sliders, ray_reconstruction) || unified)
+                          && !(sliders.light_ratio != 0.f && !unified && sliders.light_bounce == 2.f && bounce);
+#endif
   const auto rays_of = [density](float on) { return (on != 0.f) ? density : 1u; };
   Settings settings = {
       .sun_shadows = sliders.sun_shadows != 0.f && dlaa,
@@ -287,9 +294,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .local_lights = (sliders.local_lights != 0.f && sliders.sun_shadows != 0.f && dlaa) || unified,
       .light_count = dlaa_bridge::RT_MAX_LIGHTS << std::clamp(static_cast<int>(sliders.light_count), 0, 2),
 #if defined(RT_LIGHT_LIST)
-      // "All": the range row is greyed, so it cuts nothing (the 128 of the lit mask neither).
-      .light_range = (sliders.light_count == 3.f) ? 0.f : sliders.light_range,
-      .all_lights = sliders.light_count == 3.f,
+      // "All": the range row is greyed, so it cuts nothing (the 128 of the lit mask neither). Real torches' light has no end: every one.
+      .light_range = (sliders.light_count == 3.f || torch_real) ? 0.f : sliders.light_range,
+      .all_lights = sliders.light_count == 3.f || torch_real,
 #else
       .light_range = sliders.light_range,
 #endif
@@ -328,6 +335,10 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .path_torch_light = sliders.path_torch_light != 0.f,
       .path_short_range = sliders.path_short_range != 0.f && !unified,
       .torch_di = sliders.torch_di != 0.f || unified,
+#if defined(RT_LIGHT_LIST)
+      .torch_real = torch_real,
+      .torch_brightness = std::clamp(sliders.torch_brightness / 100.f, 0.25f, 4.f),
+#endif
       .unified = unified,
       .unified_quality = std::array<uint32_t, 3>{1u, 0u, 2u}[std::clamp(static_cast<int>(sliders.unified_quality), 0, 2)],
       .unified_range = static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.unified_range), 0, 3)),
@@ -1794,6 +1805,7 @@ struct PointShadowKept {
   ComPtr<ID3D11ShaderResourceView> map;
   ComPtr<ID3D11SamplerState> sampler;
   ComPtr<ID3D11SamplerState> comparison;
+  bool map_replaced = false;
 };
 static thread_local PointShadowKept point_shadow_kept;
 static std::atomic_bool point_shadows_applied = false;
@@ -1874,7 +1886,8 @@ inline bool LightIdWanted() {
 // screen-space shadows' Torch and Fire Shadows' (screen_space_lights.hpp) where on.
 constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   const auto& light_instances = command.template GetCallbackData<LightInstances>();
-  if (light_instances.enabled != nullptr && *light_instances.enabled == 0.f) return {};
+  // Real torches are lit by the whole list, so its row does not leave a family out.
+  if (light_instances.enabled != nullptr && *light_instances.enabled == 0.f && !internal::TorchReal()) return {};
   // The callback data is one for every hash of a family: the falloff by the draw's own shader.
   const uint8_t falloff = (std::ranges::find(internal::linear_falloff_shaders, command.matched_shader_hash)
                                    != internal::linear_falloff_shaders.end()
@@ -2219,16 +2232,17 @@ constexpr std::array<uint32_t, 20> LINEAR_FALLOFF_LIGHT_SHADERS = {
 
 // A point-shadowed light draw with the traced lights bound at t42 (OnPointLightDraw, registered before, bound them: the row on
 // and something traced or screen-space shadowed): our build of its shader in place of the game's, its point shadow map lit
-// (the 1 x 1 stand-in, its samplers), so the traced visibility alone shadows it; the game's put back after. Otherwise the
-// game's bytes draw.
+// (the 1 x 1 stand-in, its samplers), so the traced visibility alone shadows it; the game's put back after. Real torches without
+// a mask: our build, which knows their light, with the game's own shadow map. Otherwise the game's bytes draw.
 constexpr auto OnPointShadowLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   const auto& light = command.template GetCallbackData<PointShadowLight>();
-  if (*internal::point_shadow_instances.enabled == 0.f) return {};
+  const bool torch_real = internal::TorchReal();
+  if (*internal::point_shadow_instances.enabled == 0.f && !torch_real) return {};
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr) return {};
   ComPtr<ID3D11ShaderResourceView> mask;
   native->PSGetShaderResources(42, 1, mask.GetAddressOf());
-  if (!mask) return {};
+  if (!mask && !torch_real) return {};
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   auto& objects = internal::point_shadow_objects;
@@ -2261,7 +2275,8 @@ constexpr auto OnPointShadowLightDraw = []<typename Context>(Context& command) -
   if (!objects.lit_map || (!shader && FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf())))) return {};
   auto& kept = internal::point_shadow_kept;
   native->PSGetShader(kept.shader.ReleaseAndGetAddressOf(), nullptr, nullptr);
-  if (light.map_slot != UINT_MAX) {
+  kept.map_replaced = mask != nullptr && light.map_slot != UINT_MAX;
+  if (kept.map_replaced) {
     native->PSGetShaderResources(light.map_slot, 1, kept.map.ReleaseAndGetAddressOf());
     native->PSGetSamplers(light.sampler_slot, 1, kept.sampler.ReleaseAndGetAddressOf());
     native->PSSetShaderResources(light.map_slot, 1, objects.lit_map.GetAddressOf());
@@ -2282,7 +2297,7 @@ constexpr auto OnPointShadowLightDraw = []<typename Context>(Context& command) -
             auto* post_native = internal::NativeContext(post.cmd_list);
             if (post_native != nullptr) {
               post_native->PSSetShader(game.shader.Get(), nullptr, 0);
-              if (drawn.map_slot != UINT_MAX) {
+              if (game.map_replaced) {
                 post_native->PSSetShaderResources(drawn.map_slot, 1, game.map.GetAddressOf());
                 post_native->PSSetSamplers(drawn.sampler_slot, 1, game.sampler.GetAddressOf());
                 if (drawn.comparison_slot != UINT_MAX) post_native->PSSetSamplers(drawn.comparison_slot, 1, game.comparison.GetAddressOf());
@@ -2921,7 +2936,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
       new renodx::utils::settings::Setting{
           .key = "RayTracedLightSoftness",
           .binding = &sliders->light_softness,
-          .default_value = 0.25f,
+          .default_value = graphics_page::LIGHT_SOFTNESS_DEFAULT,
           .label = "Torch and Fire Shadow Softness",
           .section = section,
           .tooltip = "How big torches and fires are for their soft shadows. 0: sharp.\n"

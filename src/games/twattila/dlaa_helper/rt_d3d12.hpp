@@ -7855,11 +7855,17 @@ class RtScene12 {
         // mode for the next trace. Mode 2 (a measurement) always carries.
         const uint32_t carried_mode = (lights_mode == 1u && lights_dark_frame_ != frame ? 0u : lights_mode);
         // Their soft shadows under Ray Reconstruction: the lights' radius (rt_path.hlsli ReuseTexel's rays to their disk).
-        // SHaRC's passes take it with every denoiser (rt_path.hlsli HitTorchLight).
+        // SHaRC's passes take it with every denoiser (rt_path.hlsli HitTorchLight), and real torches (kind bit RT_LIGHT_REAL; a frame's have
+        // one form) in every pass: they are spheres [NV: RTXPT PolymorphicLight.hlsli:107].
         const auto set_light_size = [&](float metres) {
           list->SetComputeRoot32BitConstant(ROOT_SETTINGS, std::bit_cast<uint32_t>(std::clamp(metres, 0.f, 2.f)), 8);
         };
-        const float carried_light_size = ((carried_mode != 0 && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? shared.rt_light_size : 0.f);
+        uint32_t first_kind = (light_count != 0 && version >= 32) ? shared.rt_light_kinds[0] : dlaa_bridge::RT_LIGHT_SMOOTH;
+#if defined(RENODX_REGIR)
+        if (const auto sent = SentLights(shared, version); !sent.empty()) first_kind = sent[0].kind;
+#endif
+        const float carried_light_size = (((first_kind & dlaa_bridge::RT_LIGHT_REAL) != 0 || (carried_mode != 0 && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0))
+                                              ? shared.rt_light_size : 0.f);
         set_light_size(carried_light_size);
         // Their ratio's history shorter while the camera moves (RT_PATH_RATIO_FOLLOW): its registers changed since the last
         // paths' beyond a jitter, which adds a multiple of the w row to the x and y rows (what is left over a row's length:
@@ -7977,9 +7983,9 @@ class RtScene12 {
         const bool history_rtxdi = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_RTXDI) != 0;
         const bool history_kajiya = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA) != 0;
         // ReSTIR PT's paths meet the local lights at every hit, whatever Torch Light in Path-Traced GI says. The reflections' too
-        // where they read SHaRC: its voxels hold the torches' later light, the hit's own is theirs to make.
-        const bool torch_light = (path_traced || (reflections && (requested & dlaa_bridge::RT_PATH_SHARC) != 0)) && torches
-                                 && (pt_module || (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0);
+        // where the add-on asks: with SHaRC (its voxels hold the torches' later light, the hit's own is theirs to make) and with real
+        // torches (rt_path.hlsli TORCH_LIGHT_IN_PATHS).
+        const bool torch_light = (path_traced || reflections) && torches && (pt_module || (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0);
 #if defined(RENODX_REGIR)
         const bool regir = torch_light && listed_lights_ != 0 && EnsureTorchCells();
         // T1: the trace's torch light at the render pixels this frame (the last paths' row on); only with T2, which covers
@@ -17188,7 +17194,12 @@ class RtScene12 {
     if (atlas_) textures.emplace_back(atlas_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     // The local lights (v9): their positions and reaches to b4, their lit bits out.
     const uint32_t light_count = SharedLightCount(shared, version);
-    const bool local_lights = (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0 && light_mask_ && light_count != 0;
+    bool lights_sent = light_count != 0;
+#if defined(RENODX_REGIR)
+    // Path-Traced Torch Light also without a torch in the view: a sphere light's light has no end, so the whole list's others light the picture.
+    lights_sent = lights_sent || (!SentLights(shared, version).empty() && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0);
+#endif
+    const bool local_lights = (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0 && light_mask_ && lights_sent;
     // The fog shadows (v11): a quarter of the render pixels each way.
     const bool fog = (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0 && fog_;
     if (fog) textures.emplace_back(fog_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);

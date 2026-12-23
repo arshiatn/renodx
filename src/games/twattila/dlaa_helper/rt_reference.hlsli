@@ -770,7 +770,31 @@ bool RefLightReaches(uint index, float3 origin, float3 direction, float light_di
   return !blocked;
 }
 
-// Local light `index` for the sums below: of the whole list (`whole`, the PATH_REGIR builds'), else of b4's.
+#include "./rt_light_point.hlsli"
+// Whether local light `index` (as RefArriving's) is a real torch: then `light_point` is the point of its sphere that its light and
+// its ray both take, drawn as RefLightReaches draws a disk's, seen from `surface`; else its centre.
+bool RefRealPoint(bool whole, uint index, float3 surface, float2 u, out float3 light_point) {
+#if defined(PATH_REGIR)
+  const ListedLight torch = ListedLightOf(index, false);
+  const bool real = whole ? (torch.kind & TORCH_REAL) != 0u : LightReal(index);
+  light_point = whole ? torch.place.xyz : lights[index].xyz;
+#else
+  const bool real = LightReal(index);
+  light_point = lights[index].xyz;
+#endif
+  float chance;
+  if (real) light_point = LightPoint(surface, light_point, light_size, frac(u + float2(0.7548777f, 0.5698403f) * (float)index), true, chance);
+  return real;
+}
+
+// Local light `index` for the sums below: of the whole list (`whole`, the PATH_REGIR builds'), else of b4's; the second form's
+// is a real torch's from `light_point` (RefRealPoint).
+float3 RefArriving(bool whole, uint index, float3 surface, float3 normal, float3 light_point, out float3 direction, out float light_distance) {
+#if defined(PATH_REGIR)
+  if (whole) return RealListedLightArriving(ListedLightOf(index, false), surface, normal, light_point, direction, light_distance);
+#endif
+  return LightArriving(index, surface, normal, light_point, direction, light_distance);
+}
 float3 RefArriving(bool whole, uint index, float3 surface, float3 normal, out float3 direction, out float light_distance) {
 #if defined(PATH_REGIR)
   if (whole) return ListedLightArriving(index, surface, normal, direction, light_distance);
@@ -787,7 +811,8 @@ float3 RefArriving(bool whole, uint index, float3 surface, float3 normal, out fl
 
 // Every local light's direct light at a surface (pbrt's sum over all lights, each with its own ray; `whole`: all of them, in
 // `full`; else the paths' first 32 of b4's, `same_route` without the cells): the game's falloff by LightArriving, RefLightReaches' ray
-// (`u` its disk point with `on_disk` and REF_LIGHT_DISK; REF_DIRECT's exact sum passes false: every light's centre).
+// (`u` its disk point with `on_disk` and REF_LIGHT_DISK; REF_DIRECT's exact sum passes false: every light's centre). A real torch
+// with `on_disk` is a sphere, REF_LIGHT_DISK set or not: RefRealPoint's point.
 float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2 u, inout uint overflow) {
   float3 total = 0.f;
   const uint count = whole ? REF_WHOLE_COUNT : min(light_count, 32u);
@@ -795,9 +820,16 @@ float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2
   for (uint index = 0u; index < ((RefBreak() == REF_BREAK_ONELIGHT) ? min(count, 1u) : count); ++index) {
     float3 direction;
     float light_distance;
-    const float3 arriving = RefArriving(whole, index, surface, normal, direction, light_distance);
+    float3 light_point = 0.f;
+    const bool real = on_disk && RefRealPoint(whole, index, surface, u, light_point);
+    float3 arriving;
+    if (real) {
+      arriving = RefArriving(whole, index, surface, normal, light_point, direction, light_distance);
+    } else {
+      arriving = RefArriving(whole, index, surface, normal, direction, light_distance);
+    }
     if (all(arriving <= 0.f)) continue;
-    if (RefLightReaches(index, surface, direction, light_distance, on_disk, u, overflow)) total += arriving;
+    if (RefLightReaches(index, surface, direction, light_distance, on_disk && !real, u, overflow)) total += arriving;
   }
   return total;
 }
@@ -824,19 +856,21 @@ float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed) {
 // plane's normal instead moved the ray's start sideways and showed the light past the occluders' edges (round 1: every
 // lit region of e7plift / e7pswap high, z 5-9); along the ray the visibility test is the point's own. src: the
 // design's E7-P reference ("every light's colour x falloff, x V for (ii)"). ours: isotropic, no phase function (the
-// helper's particle shading is NQ5's arm to measure against it).
+// helper's particle shading is NQ5's arm to measure against it). A real torch: the point of its sphere drawn from `position`.
 float3 RefParticleLight(float3 position, float3 normal, bool shadowed, float2 u, inout uint overflow) {
   float3 total = 0.f;
   [loop]
   for (uint index = 0u; index < REF_WHOLE_COUNT; ++index) {
     float3 direction;
     float light_distance;
-#if defined(PATH_REGIR)
-    const float3 place = ListedLightOf(index, false).place.xyz;
-#else
-    const float3 place = lights[index].xyz;
-#endif
-    const float3 arriving = RefArriving(true, index, position, normalize(place - position), direction, light_distance);
+    float3 place;
+    const bool real = RefRealPoint(true, index, position, u, place);
+    float3 arriving;
+    if (real) {
+      arriving = RefArriving(true, index, position, normalize(place - position), place, direction, light_distance);
+    } else {
+      arriving = RefArriving(true, index, position, normalize(place - position), direction, light_distance);
+    }
     if (all(arriving <= 0.f)) continue;
     if (shadowed) {
       // ours: the 1/16 cosine floor caps the step at 16x RTXPT's for lights grazing the plane.
@@ -844,7 +878,7 @@ float3 RefParticleLight(float3 position, float3 normal, bool shadowed, float2 u,
       const float3 origin = position + direction * step;
       const float3 from_origin = place - origin;
       const float reach = length(from_origin);
-      if (!RefLightReaches(index, origin, from_origin / reach, reach, true, u, overflow)) continue;
+      if (!RefLightReaches(index, origin, from_origin / reach, reach, !real, u, overflow)) continue;
     }
     total += arriving;
   }

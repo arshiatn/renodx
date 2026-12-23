@@ -29,6 +29,8 @@ namespace twattila::dlaa_bridge {
 // v64 (R-2411; no bytes, as v38): NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS). A helper before it is refused, it would run
 // the older unified GI.
 // v65: the world place of the origin that frame generation's camera is given around, at the block's end (fg_world).
+// v66 (a placeholder until the merge; no bytes): lights of the kind RT_LIGHT_REAL. An older helper would light them by the game's curve
+// or lose those out of reach: refused.
 // v71 (a placeholder until the merge): the smoke's maps for the fog, at the block's end (rt_smoke_map).
 constexpr uint32_t VERSION = 71;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older

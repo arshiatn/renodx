@@ -114,7 +114,7 @@ struct PickedLights {
   std::vector<std::array<float, 4>> lights;
   std::vector<std::array<float, 4>> colours;
   std::vector<uint8_t> kinds;
-  std::array<std::array<float, 4>, (twattila::dlaa_bridge::RT_ALL_LIGHTS * 2) + 1> constants = {};
+  core::internal::LightConstants constants = {};  // the last row, the real torches', stays 0 with the game's
   bool written = false;
 };
 
@@ -1171,7 +1171,7 @@ int main() {
     bridge.height = 32;
     bridge.rt_light_tile_row = 32;
     core::internal::host = {.render_size = [] { return std::array<UINT, 2>{64, 32}; }};
-    constexpr UINT CONSTANT_BYTES = ((rt_bridge::RT_ALL_LIGHTS * 2) + 1) * 16;
+    constexpr UINT CONSTANT_BYTES = sizeof(core::internal::LightConstants);
     ComPtr<ID3D11Buffer> constants_read;
     const D3D11_BUFFER_DESC read_desc = {.ByteWidth = CONSTANT_BYTES, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
     CHECK(SUCCEEDED(device->CreateBuffer(&read_desc, nullptr, constants_read.GetAddressOf())));

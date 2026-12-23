@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's parts 12-17, 19 and 23-26: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
+// tests.cpp's parts 12-17, 19, 23-26 and 29: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
 // where tests.cpp reads it.
 #if defined(PROBE_LAST_SCENE)
 #define LAST_SCENE_PASS
@@ -114,6 +114,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   a.texel = asuint(first);
   b.texel = asuint(second);
   probe_out[id.x] = RAB_AreMaterialsSimilar(RAB_GetMaterial(a), RAB_GetMaterial(b)) ? 1.f : 0.f;
+#elif defined(PROBE_NEIGHBOUR)
+  // A pixel, in the picture or past its edge.
+  probe_out[id.x] = float4(RAB_ClampSamplePositionIntoView(int2(first.xy), false), 0.f, 0.f);
 #elif defined(PROBE_BIAS_RAY)
   // The current and the previous surface's ray origins; the light 0's centre.
   SceneRayFlags();

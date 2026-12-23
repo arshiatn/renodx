@@ -96,6 +96,15 @@
 //    Mutants: torches that reach over 12 m without a power; the ray to the last candidate's sample (planted: the library's out
 //    sample keeps every candidate's, as a dxc fault once left it); shuffled with only the map back; shuffled with neither
 //    (each torch another, one to one: the mean holds then, the noise does not: over 10 % more).
+// 27. The torches' own bits (rt_lights, a ray a torch): torches over and under a floor with a wall on it, against the geometry: every
+//    torch in reach is asked, also behind the pixel's plane (the game lights bumps and grass from there); a tile's list has those
+//    before the plane first. Mutants: none asked behind a flat pixel's plane; one order for all.
+// 28. Importance-Sampled Torch Shadows' kept bits: a wall is put up after the first trace; 64 traces later no pixel at an edge, or with
+//    its torch behind its own face, keeps the old light, still and in a pan. Mutant: the picks weighed by the pixel's normal.
+// 29. A spatial neighbour past the picture's edge is the pixel mirrored there (RTXDI FullSample). Mutant: held at the edge.
+// 30. Torch and Fire Light in the Light Bounce (rt_reuse_lights, its lights alone): a real torch's light is of the very point of its
+//    sphere that the ray goes to, four surfaces against the sphere added up in pieces; the game's light with the sphere's share in
+//    view. Mutant: the light from the lamp's middle.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -1539,11 +1548,12 @@ int main(int argc, char** argv) {
     std::array<uint32_t, 3> uneven = {};
     CHECK(place_points(sphere, RECONSTRUCTED, &lit[0], &lit[1], &lit[2]));
     CHECK(place_points(sphere, 0, &centre[0], &centre[1], &centre[2]));
-    CHECK(place_points(with_mutant(sphere, BRIDGE,
-                                   "surface.origin + direction * (light_distance * cosine - sqrt(max(radius_squared - distance_squared * sine_squared, 0.f)));",
-                                   "light_sample.position + DiskPoint(axis, light_size, uv);"),
+    constexpr const wchar_t* LIGHT_POINT = L"rt_light_point.hlsli";
+    CHECK(place_points(with_mutant(sphere, LIGHT_POINT,
+                                   "return origin + direction * (center_distance * cosine - sqrt(max(radius_squared - distance_squared * sine_squared, 0.f)));",
+                                   "return center + DiskPoint(axis, radius, random);"),
                        RECONSTRUCTED, &disk[0], &disk[1], &disk[2]));
-    CHECK(place_points(with_mutant(sphere, BRIDGE, "lerp(least_cosine, 1.f, uv.y)", "lerp(least_cosine, 1.f, uv.y * uv.y)"), RECONSTRUCTED, &uneven[0], &uneven[1],
+    CHECK(place_points(with_mutant(sphere, LIGHT_POINT, "lerp(edge_cosine, 1.f, random.y)", "lerp(edge_cosine, 1.f, random.y * random.y)"), RECONSTRUCTED, &uneven[0], &uneven[1],
                        &uneven[2]));
     const bool part13 = lit == std::array<uint32_t, 3>{} && centre == std::array<uint32_t, 3>{} && disk[0] > 0 && uneven[1] > 0;
     std::printf("%s 13 the lights' spheres: %u points off their near side, %u of 4 distances uneven, %u pdfs wrong; without Ray Reconstruction %u off "
@@ -2634,6 +2644,492 @@ int main(int argc, char** argv) {
                 part25 ? "PASS" : "FAIL", last[0], last[1], last[2], last[3], now[0], now[1], now[2], now[3], wrong_scene[0], wrong_scene[1], wrong_scene[2],
                 wrong_scene[3], wrong_surface[0], wrong_surface[1], wrong_surface[2], wrong_surface[3]);
     failures += part25 ? 0 : 1;
+  }
+
+  // 27-30 (their own floor, lights and scenes; every constant and texture back at their end). The camera 20 m over the picture's middle,
+  // its pixels 1.2 cm apart on the floor, `step` (metres) further along x than at the last trace.
+  {
+    constexpr float APART = 0.012f;
+    constexpr float EYE_HEIGHT = 20.f;
+    constexpr uint32_t LIGHT_IMPORTANCE = 16384;
+    constexpr uint32_t LIGHT_HISTORY = 131072;
+    constexpr uint32_t PARITY = 32768;
+    const float across_view = 2.f * EYE_HEIGHT / (WIDTH * APART);
+    const float down_view = 2.f * EYE_HEIGHT / (HEIGHT * APART);
+    const auto set_view = [&](Pass* pass, uint32_t path_flags, float step) {
+      std::array<float, 16> rows = {across_view, 0.f, 0.f, 0.f, 0.f, 0.f, -down_view, 0.f, 0.f, -1.f, 0.f, EYE_HEIGHT - 0.1f, 0.f, -1.f, 0.f, EYE_HEIGHT};
+      set_bytes(pass, "Paths", "view_projection", rows.data(), sizeof(rows));
+      rows[3] = across_view * step;  // this frame's places are `step` nearer the last camera's right
+      set_bytes(pass, "Paths", "previous_view_projection", rows.data(), sizeof(rows));
+      set_uint(pass, "Paths", "path_flags", path_flags);
+      const Float4 moved = {-step, 0.f, 0.f, 1.f};
+      set_bytes(pass, "Paths", "trace_step", moved.data(), sizeof(moved));
+    };
+    // The place a pixel shows of a surface `height` over the floor there.
+    const auto shown = [&](uint32_t x, uint32_t y, float height) {
+      const float nearer = 1.f - (height / EYE_HEIGHT);
+      const Float4 at = {(static_cast<float>(x) + 0.5f - (WIDTH / 2)) * APART * nearer, height, (static_cast<float>(y) + 0.5f - (HEIGHT / 2)) * APART * nearer, 0.f};
+      return Float4{at[0], at[1], at[2], std::hypot(at[0], EYE_HEIGHT - height, at[2])};
+    };
+    sun[1] = {0.f, EYE_HEIGHT, 0.f, 1.f};
+    fill(sun_texture.Get(), sun.data(), 16);
+    light_size = 0.f;
+    kinds = {};
+    const auto wall_at = [](float x) {
+      const std::array<std::array<float, 3>, 4> corners = {{{x, -1.f, -4.f}, {x, -1.f, 4.f}, {x, 3.f, 4.f}, {x, 3.f, -4.f}}};
+      return std::vector<std::array<float, 3>>{corners[0], corners[1], corners[2], corners[0], corners[2], corners[3]};
+    };
+    // Whether the wall (at `wall_x`) stands between `place` and `lamp`; 0 or 1, or 2 within 5 cm of its rim.
+    const auto behind_wall = [](const Float4& place, const std::array<float, 4>& lamp, float wall_x) {
+      if ((place[0] < wall_x) == (lamp[0] < wall_x)) return (std::abs(place[0] - wall_x) < 0.05f) ? 2 : 0;
+      const float share = (wall_x - place[0]) / (lamp[0] - place[0]);
+      const float over = std::min({std::lerp(place[1], lamp[1], share) + 1.f, 3.f - std::lerp(place[1], lamp[1], share), 4.f - std::abs(std::lerp(place[2], lamp[2], share))});
+      return (std::abs(over) < 0.05f || std::abs(place[0] - wall_x) < 0.05f) ? 2 : (over > 0.f ? 1 : 0);
+    };
+    const auto away = [](const std::array<float, 4>& lamp, const Float4& at) {
+      return std::sqrt(((lamp[0] - at[0]) * (lamp[0] - at[0])) + ((lamp[1] - at[1]) * (lamp[1] - at[1])) + ((lamp[2] - at[2]) * (lamp[2] - at[2])));
+    };
+    constexpr const wchar_t* TORCH_BITS = L"rt_lights.cs_6_5.hlsl";
+    const Shader bits_shader = {.file = TORCH_BITS, .defines = {}};
+    const std::vector<uint32_t> unwritten(size_t{WIDTH} * MASK_ROWS, 0u);
+    // The bit of `lamp` in a pixel's word by its tile's list; one a list with room leaves out is lit in the game (1); -1: left out of a
+    // full list.
+    const auto bit_of = [&](const std::vector<uint32_t>& words, uint32_t x, uint32_t y, uint32_t lamp) {
+      for (uint32_t slot = 0; slot < 32; ++slot) {
+        const uint32_t word = words[(size_t{HEIGHT + ((y / TILE) * 2) + (slot >> 4)} * WIDTH) + ((x / TILE) * 4) + ((slot >> 2) & 3)];
+        const uint32_t listed = (word >> ((slot & 3) * 8)) & 0xFFu;
+        if (listed == lamp) return static_cast<int>((words[(size_t{y} * WIDTH) + x] >> slot) & 1u);
+        if (listed == 0xFFu) return 1;
+      }
+      return -1;
+    };
+    const auto bits_read = [&] {
+      const std::vector<uint8_t> bytes = read_texture(mask_texture.Get(), 4);
+      std::vector<uint32_t> words(bytes.size() / 4);
+      std::memcpy(words.data(), bytes.data(), bytes.size());
+      return words;
+    };
+
+    // 27. The torches' own bits (rt_lights), every reached torch asked: 100 torches, half of them under the floor, a wall on it. Right of
+    // x = 12 m the picture shows a flat surface the scene does not have (a blade of grass, which no torch's ray meets).
+    {
+      constexpr uint32_t TORCHES = 100;
+      constexpr float FLOOR_END = 12.f;
+      constexpr float WALL = 3.f;
+      std::vector<std::array<float, 3>> solid = wall_at(WALL);
+      const std::array<std::array<float, 3>, 4> ground = {{{-60.f, 0.f, -60.f}, {FLOOR_END, 0.f, -60.f}, {FLOOR_END, 0.f, 60.f}, {-60.f, 0.f, 60.f}}};
+      for (const size_t corner : {0, 1, 2, 0, 2, 3}) solid.push_back(ground[corner]);
+      Scene cellar;
+      CHECK(make_scene(solid, &cellar));
+      scene_tlas = cellar.tlas.Get();
+      std::mt19937 draw(2904);
+      std::uniform_real_distribution<float> unit(0.f, 1.f);
+      for (uint32_t torch = 0; torch < TORCHES; ++torch) {
+        lights[torch] = {-24.f + (48.f * unit(draw)), ((torch & 1) != 0) ? 0.5f + (2.f * unit(draw)) : -0.5f - (2.f * unit(draw)), -14.f + (28.f * unit(draw)), 4.f + (16.f * unit(draw))};
+      }
+      std::vector<Float4> flat(size_t{WIDTH} * HEIGHT);
+      for (size_t pixel = 0; pixel < flat.size(); ++pixel) flat[pixel] = shown(static_cast<uint32_t>(pixel % WIDTH), static_cast<uint32_t>(pixel / WIDTH), 0.f);
+      fill(positions_texture.Get(), flat.data(), 16);
+      CHECK(execute());
+      struct Bits {
+        size_t under = 0, under_wrong = 0;  // torches under the floor, whose ray meets it: dark
+        size_t open = 0, open_wrong = 0;    // the same where nothing stands between: lit
+        size_t over = 0, over_wrong = 0;    // torches over it: the wall's shadow
+        size_t tiles = 0, lists_wrong = 0;  // tiles whose list is not its torches over the plane, then those under it
+        size_t full = 0;                    // tiles that reach over 32
+      };
+      const auto judge = [&](const Shader& shader, Bits* found) {
+        Pass pass;
+        if (!make_pass(shader, &pass)) return false;
+        bind_pass(&pass, di_bound());
+        light_total = TORCHES;
+        set_constants(&pass, 1, 0, 0);
+        set_view(&pass, 0, 0.f);
+        fill(mask_texture.Get(), unwritten.data(), 4);
+        const bool ran = execute() && dispatch(&pass);
+        light_total = LIGHTS;
+        if (!ran) return false;
+        const std::vector<uint32_t> words = bits_read();
+        for (uint32_t tile = 0; tile < TILES_X * TILES_Y; ++tile) {
+          const uint32_t left = (tile % TILES_X) * TILE;
+          const uint32_t top = (tile / TILES_X) * TILE;
+          std::array<uint32_t, TORCHES> list = {};
+          uint32_t listed_over = 0;
+          uint32_t listed_all = 0;
+          bool certain = true;
+          for (const bool over : {true, false}) {
+            for (uint32_t torch = 0; torch < TORCHES; ++torch) {
+              if ((lights[torch][1] > 0.f) != over) continue;
+              float nearest = 1e9f;
+              for (uint32_t pixel = 0; pixel < TILE * TILE; ++pixel) {
+                const Float4& at = flat[(size_t{top + (pixel / TILE)} * WIDTH) + left + (pixel % TILE)];
+                nearest = std::min(nearest, away(lights[torch], at));
+              }
+              certain = certain && std::abs(nearest - lights[torch][3]) > 0.02f;
+              if (nearest < lights[torch][3]) list[listed_all++] = torch;
+            }
+            if (over) listed_over = listed_all;
+          }
+          if (!certain) continue;
+          ++found->tiles;
+          found->full += (listed_all > 32 && listed_over > 0 && listed_over < listed_all) ? 1 : 0;
+          bool same = true;
+          for (uint32_t slot = 0; slot < 32; ++slot) {
+            const uint32_t word = words[(size_t{HEIGHT + ((tile / TILES_X) * 2) + (slot >> 4)} * WIDTH) + ((tile % TILES_X) * 4) + ((slot >> 2) & 3)];
+            const uint32_t expected = (slot < listed_all) ? list[slot] : 0xFFu;
+            same = same && ((word >> ((slot & 3) * 8)) & 0xFFu) == expected;
+          }
+          found->lists_wrong += same ? 0 : 1;
+        }
+        for (uint32_t y = 3; y < HEIGHT; y += 7) {
+          for (uint32_t x = 3; x < WIDTH; x += 7) {
+            const Float4& at = flat[(size_t{y} * WIDTH) + x];
+            const float lifted = 0.0029994224f + (at[3] * 0.001f);  // rt_scene.hlsli SurfaceOffset: where the ray starts over the plane
+            for (uint32_t torch = 0; torch < TORCHES; ++torch) {
+              const float distance = away(lights[torch], at);
+              const int walled = behind_wall(at, lights[torch], WALL);
+              const int bit = bit_of(words, x, y, torch);
+              if (bit < 0 || walled == 2 || distance > lights[torch][3] - 0.02f) continue;
+              const float floor_met = at[0] + ((lights[torch][0] - at[0]) * lifted / (lifted - lights[torch][1]));
+              if (lights[torch][1] > 0.f) {
+                ++found->over;
+                found->over_wrong += (bit == 1 - walled) ? 0 : 1;
+              } else if (std::abs(floor_met - FLOOR_END) < 0.05f) {
+                continue;
+              } else if (floor_met < FLOOR_END) {
+                ++found->under;
+                found->under_wrong += (bit == 0) ? 0 : 1;
+              } else {
+                ++found->open;
+                found->open_wrong += (bit == 1 - walled) ? 0 : 1;
+              }
+            }
+          }
+        }
+        return true;
+      };
+      Bits now;
+      Bits not_asked;
+      Bits one_order;
+      CHECK(judge(bits_shader, &now));
+      CHECK(judge(with_mutant(bits_shader, L"rt_lights_pixel.hlsli", "reached = WithBit(reached, light);", "if (!planar || dot(to_light, normal) > 0.f) reached = WithBit(reached, light);"), &not_asked));
+      CHECK(judge(with_mutant(bits_shader, L"rt_lights_pixel.hlsli", "front = WithBit(front, light);", "front = reached;"), &one_order));
+      const bool part27 = now.under > 100000 && now.under_wrong == 0 && now.open > 100000 && now.open_wrong == 0 && now.over > 100000 && now.over_wrong == 0
+                          && now.tiles > 10000 && now.lists_wrong == 0 && now.full > 1000 && not_asked.under_wrong > 0 && one_order.lists_wrong > 0;
+      const auto told = [](const Bits& found) {
+        return std::format("{} of {} bits of torches under the floor lit, {} of {} with nothing between wrong, {} of {} of torches over it wrong, {} of {} lists wrong",
+                           found.under_wrong, found.under, found.open_wrong, found.open, found.over_wrong, found.over, found.lists_wrong, found.tiles);
+      };
+      std::printf("%s 27 the torches' bits: %s (0 each; %zu tiles reach over 32)\n   mutant (none asked behind a flat pixel's plane, as before): %s\n   mutant (one order for all): %s\n",
+                  part27 ? "PASS" : "FAIL", told(now).c_str(), now.full, told(not_asked).c_str(), told(one_order).c_str());
+      failures += part27 ? 0 : 1;
+    }
+
+    // 28. Importance-Sampled Torch Shadows: six torches and ridges across the picture, 12 pixels each, which no ray meets. The wall
+    // is put up after the first trace; 64 traces later every torch at a pixel on a ridge's or a valley's line, or behind its pixel's
+    // own face, must have its shadow; still, and with the camera 12 pixels further each frame.
+    {
+      constexpr uint32_t RIDGE = 12;
+      constexpr uint32_t TORCHES = 6;
+      constexpr uint32_t TRACES = 64;
+      constexpr float SLOPE = 0.3f;
+      std::vector<Float4> ridges(size_t{WIDTH} * HEIGHT);
+      for (size_t pixel = 0; pixel < ridges.size(); ++pixel) {
+        const uint32_t x = static_cast<uint32_t>(pixel % WIDTH);
+        const uint32_t phase = x % RIDGE;
+        ridges[pixel] = shown(x, static_cast<uint32_t>(pixel / WIDTH), SLOPE * APART * static_cast<float>(std::min(phase, RIDGE - phase)));
+      }
+      fill(positions_texture.Get(), ridges.data(), 16);
+      fill(last_positions_texture.Get(), ridges.data(), 16);
+      CHECK(execute());
+      constexpr std::array<std::array<float, 4>, TORCHES> PLACES = {{{14.f, 1.2f, -3.f, 60.f}, {17.f, 1.5f, 2.f, 60.f}, {12.f, 1.f, 5.f, 60.f}, {-13.f, 1.4f, 1.f, 60.f}, {16.f, 1.1f, -1.f, 60.f}, {13.f, -1.5f, 0.f, 60.f}}};
+      struct Kept {
+        size_t uncertain = 0, uncertain_wrong = 0;  // at a line, or behind the pixel's face
+        size_t faced = 0, faced_wrong = 0;          // before it (its few rays go by its light there: told)
+        size_t first_wrong = 0;                     // after the first trace, which asks for every torch
+      };
+      const auto judge = [&](const Shader& shader, float step, Kept* found) {
+        Pass pass;
+        if (!make_pass(shader, &pass)) return false;
+        scene_tlas = floor_scene.tlas.Get();
+        bind_pass(&pass, di_bound());
+        light_total = TORCHES;
+        Scene wall;
+        float wall_x = 0.f;
+        std::array<std::array<float, 4>, TORCHES> now = {};
+        bool ran = true;
+        const auto count = [&](size_t* line, size_t* line_wrong, size_t* face, size_t* face_wrong, bool wall_there) {
+          const std::vector<uint32_t> words = bits_read();
+          for (uint32_t y = 5; y < HEIGHT; y += 11) {
+            for (uint32_t x = 1; x < WIDTH; ++x) {
+              const uint32_t phase = x % RIDGE;
+              const Float4& at = ridges[(size_t{y} * WIDTH) + x];
+              for (uint32_t torch = 0; torch < TORCHES; ++torch) {
+                const int walled = wall_there ? behind_wall(at, now[torch], wall_x) : 0;
+                if (walled == 2) continue;
+                const bool wrong = bit_of(words, x, y, torch) != 1 - walled;
+                // The rising face's normal is (-SLOPE, 1, 0), the falling one's (SLOPE, 1, 0), each times one number.
+                const float face_x = (phase < RIDGE / 2) ? -SLOPE : SLOPE;
+                const bool behind = (face_x * (now[torch][0] - at[0])) + (now[torch][1] - at[1]) < 0.f;
+                const bool on_line = phase == 0 || phase == RIDGE / 2;
+                ++*((on_line || behind) ? line : face);
+                *((on_line || behind) ? line_wrong : face_wrong) += wrong ? 1 : 0;
+              }
+            }
+          }
+        };
+        for (uint32_t trace = 0; ran && trace <= TRACES; ++trace) {
+          for (uint32_t torch = 0; torch < TORCHES; ++torch) {
+            now[torch] = PLACES[torch];
+            now[torch][0] += step * (static_cast<float>(TRACES / 2) - static_cast<float>(trace));
+            lights[torch] = now[torch];
+          }
+          wall_x = step * (static_cast<float>(TRACES / 2) - static_cast<float>(trace));
+          if (trace > 0) {
+            if (trace == 1 || step != 0.f) ran = make_scene(wall_at(wall_x), &wall);
+          } else {
+            const std::array<std::array<float, 3>, 3> far_away = {{{0.f, -500.f, 0.f}, {1.f, -500.f, 0.f}, {0.f, -500.f, 1.f}}};
+            ran = make_scene(far_away, &wall);
+          }
+          scene_tlas = wall.tlas.Get();
+          bind_pass(&pass, di_bound());
+          previous.fill(0xFFFFFFFFu);
+          previous[0] = 0x03020100u;
+          previous[1] = 0xFFFF0504u;
+          set_constants(&pass, trace + 1, 0, LIGHT_IMPORTANCE);
+          set_view(&pass, ((trace > 0) ? LIGHT_HISTORY : 0u) | (((trace & 1) != 0) ? PARITY : 0u), step);
+          ran = ran && dispatch(&pass);
+          if (ran && trace == 0) {
+            Kept first;
+            count(&first.uncertain, &first.uncertain_wrong, &first.faced, &first.faced_wrong, false);
+            found->first_wrong = first.uncertain_wrong + first.faced_wrong;
+          }
+        }
+        if (ran) count(&found->uncertain, &found->uncertain_wrong, &found->faced, &found->faced_wrong, true);
+        previous.fill(0xFFFFFFFFu);
+        light_total = LIGHTS;
+        scene_tlas = floor_scene.tlas.Get();
+        return ran;
+      };
+      bool part28 = true;
+      std::string lines;
+      for (const float step : {0.f, static_cast<float>(RIDGE) * APART}) {
+        Kept now;
+        Kept by_angle;
+        CHECK(judge(bits_shader, step, &now));
+        CHECK(judge(with_mutant(bits_shader, L"rt_lights.hlsli", "(planar && dot(to_light, normal) > 0.f) ? normal : normalize(to_light)", "normal"), step, &by_angle));
+        const auto share = [](size_t wrong, size_t all) { return 100.0 * static_cast<double>(wrong) / static_cast<double>(all); };
+        part28 = part28 && now.first_wrong == 0 && now.uncertain > 100000 && share(now.uncertain_wrong, now.uncertain) <= 0.1 && share(by_angle.uncertain_wrong, by_angle.uncertain) > 1.0;
+        lines += std::format("\n   {}: {:.4f} % of {} bits at lines or behind the face still the old ones (at most 0.1), {:.3f} % of {} before it; mutant (weighed by the pixel's normal, as before): "
+                             "{:.3f} % (over 1) and {:.3f} %; {} wrong after the first trace (0)",
+                             (step == 0.f) ? "still" : "12 pixels a frame", share(now.uncertain_wrong, now.uncertain), now.uncertain, share(now.faced_wrong, now.faced), now.faced,
+                             share(by_angle.uncertain_wrong, by_angle.uncertain), share(by_angle.faced_wrong, by_angle.faced), now.first_wrong);
+      }
+      std::printf("%s 28 the picked torches' kept bits, 64 traces after a wall is put up:%s\n", part28 ? "PASS" : "FAIL", lines.c_str());
+      failures += part28 ? 0 : 1;
+    }
+
+    // 29. The neighbour of a pixel past the picture's edge is the one mirrored there: a disk of 32 pixels round every pixel of the
+    // left and the lower edge's last 32, and how many of those outside end on the edge's own row of pixels.
+    {
+      std::mt19937 draw(320);
+      std::uniform_int_distribution<int> offset(-32, 32);
+      std::vector<Float4> asked;
+      while (asked.size() < size_t{2} * 65536) {
+        const std::array<int, 2> by = {offset(draw), offset(draw)};
+        if ((by[0] * by[0]) + (by[1] * by[1]) > 32 * 32) continue;
+        const int x = static_cast<int>(draw() % 32) + by[0];
+        const int y = static_cast<int>(HEIGHT) - 1 - static_cast<int>(draw() % 32) + by[1];
+        asked.push_back({static_cast<float>(x), static_cast<float>(y), 0.f, 0.f});
+        asked.push_back({});
+      }
+      const auto judge = [&](const Shader& shader, uint32_t* wrong, double* on_edge) {
+        std::vector<Float4> found;
+        if (!probe(shader, asked, RECONSTRUCTED, &found)) return false;
+        uint32_t outside = 0;
+        uint32_t edge = 0;
+        *wrong = 0;
+        for (size_t at = 0; at < found.size(); ++at) {
+          const int x = static_cast<int>(asked[at * 2][0]);
+          const int y = static_cast<int>(asked[at * 2][1]);
+          const int bottom = static_cast<int>(HEIGHT);
+          *wrong += (found[at][0] == static_cast<float>(std::abs(x)) && found[at][1] == static_cast<float>((y < bottom) ? y : ((2 * bottom) - 1 - y))) ? 0 : 1;
+          outside += (x < 0 || y >= bottom) ? 1 : 0;
+          edge += ((x < 0 && found[at][0] == 0.f) || (y >= bottom && found[at][1] == static_cast<float>(bottom - 1))) ? 1 : 0;
+        }
+        *on_edge = 100.0 * edge / outside;
+        return true;
+      };
+      const Shader neighbours = probe_shader({L"PROBE_NEIGHBOUR"});
+      uint32_t wrong = 0;
+      uint32_t wrong_clamped = 0;
+      double on_edge = 0.0;
+      double on_edge_clamped = 0.0;
+      CHECK(judge(neighbours, &wrong, &on_edge));
+      Shader clamped = with_mutant(neighbours, BRIDGE, "pixel = select(pixel < 0, -pixel, pixel);", "");
+      clamped.second = {BRIDGE, "return select(pixel >= size, 2 * size - pixel - 1, pixel);", "return clamp(pixel, 0, size - 1);"};
+      CHECK(judge(clamped, &wrong_clamped, &on_edge_clamped));
+      const bool part29 = wrong == 0 && wrong_clamped > 0;
+      std::printf("%s 29 neighbours past the picture's edge: %u of %zu not the mirrored pixel (0), %.2f %% of those outside end on the edge's own pixels; mutant (held at the edge): %u, %.2f %%\n",
+                  part29 ? "PASS" : "FAIL", wrong, asked.size() / 2, on_edge, wrong_clamped, on_edge_clamped);
+      failures += part29 ? 0 : 1;
+    }
+
+    // 30. Torch and Fire Light in the Light Bounce (ReuseTexel, its lights alone): two lamps of 0.25 m at four surfaces, one of them half
+    // behind a board, each a quarter of the texels, over 8 frames; against the lamps' spheres added up in small pieces: a real torch's
+    // even radiance times the piece's own angle, the game's light (its centre's) times the share of the sphere in view.
+    {
+      constexpr uint32_t SIDE = 1024;
+      constexpr uint32_t CASE_ROWS = SIDE / 4;
+      constexpr uint32_t BOUNCE_FRAMES = 8;
+      constexpr double RADIUS = 0.25;
+      constexpr double BOARD = 1.6;  // its height; it covers x over 0
+      using Double3 = std::array<double, 3>;
+      constexpr std::array<Double3, 4> ORIGINS = {{{-3.0, 1.2, 0.4}, {-1.0, 2.0, 0.0}, {0.0, 0.9, 0.0}, {-0.15, 1.95, 0.0}}};
+      constexpr std::array<Double3, 4> NORMALS = {{{0.0, 1.0, 0.0}, {0.0, 1.0, 0.0}, {0.8, 0.6, 0.0}, {0.6, 0.8, 0.0}}};
+      constexpr std::array<const char*, 4> CASES = {"in the open", "its plane through the lamp's middle", "half behind the board", "inside the lamp's sphere"};
+      const std::vector<std::array<float, 3>> board = {{0.f, 1.6f, -2.f}, {2.f, 1.6f, -2.f}, {2.f, 1.6f, 2.f}, {0.f, 1.6f, -2.f}, {2.f, 1.6f, 2.f}, {0.f, 1.6f, 2.f}};
+      Scene shade;
+      CHECK(make_scene(board, &shade));
+      lights[0] = {0.f, 2.f, 0.f, 12.f};
+      lights[1] = {-4.f, 3.f, 1.f, 10.f};
+      colours[0] = {1000.f, 1000.f, 1000.f, 1.f};
+      colours[1] = {300.f, 300.f, 300.f, 1.f};
+      std::vector<Float4> origins(size_t{SIDE} * SIDE);
+      std::vector<Float4> normals(origins.size());
+      for (size_t texel = 0; texel < origins.size(); ++texel) {
+        const size_t at = texel / (size_t{SIDE} * CASE_ROWS);
+        origins[texel] = {static_cast<float>(ORIGINS[at][0]), static_cast<float>(ORIGINS[at][1]), static_cast<float>(ORIGINS[at][2]), 1.f};
+        normals[texel] = {static_cast<float>(NORMALS[at][0]), static_cast<float>(NORMALS[at][1]), static_cast<float>(NORMALS[at][2]), 0.f};
+      }
+      const ComPtr<ID3D12Resource> origins_texture = texture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const ComPtr<ID3D12Resource> normals_texture = texture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const ComPtr<ID3D12Resource> bounce_texture = texture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      fill(origins_texture.Get(), origins.data(), 16);
+      fill(normals_texture.Get(), normals.data(), 16);
+      CHECK(execute());
+      const auto dot = [](const Double3& a, const Double3& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); };
+      // The light of both lamps at case `at`.
+      const auto exact_light = [&](size_t at, bool real) {
+        constexpr uint32_t PIECES = 1500;
+        double sum = 0.0;
+        for (uint32_t lamp = 0; lamp < 2; ++lamp) {
+          const Double3 to_lamp = {lights[lamp][0] - ORIGINS[at][0], lights[lamp][1] - ORIGINS[at][1], lights[lamp][2] - ORIGINS[at][2]};
+          const double squared = dot(to_lamp, to_lamp);
+          const double distance = std::sqrt(squared);
+          const double radius_squared = real ? std::min(RADIUS * RADIUS, 0.99 * squared) : (RADIUS * RADIUS);
+          const Double3 axis = {to_lamp[0] / distance, to_lamp[1] / distance, to_lamp[2] / distance};
+          const Double3 other = (std::abs(axis[1]) < 0.9) ? Double3{0.0, 1.0, 0.0} : Double3{1.0, 0.0, 0.0};
+          Double3 side = {(axis[1] * other[2]) - (axis[2] * other[1]), (axis[2] * other[0]) - (axis[0] * other[2]), (axis[0] * other[1]) - (axis[1] * other[0])};
+          const double side_length = std::sqrt(dot(side, side));
+          for (double& part : side) part /= side_length;
+          const Double3 up = {(axis[1] * side[2]) - (axis[2] * side[1]), (axis[2] * side[0]) - (axis[0] * side[2]), (axis[0] * side[1]) - (axis[1] * side[0])};
+          const bool inside = squared <= radius_squared;  // the game's lamp from inside: its centre
+          const double edge = inside ? 1.0 : std::sqrt(1.0 - (radius_squared / squared));
+          double angles = 0.0;
+          double seen = 0.0;
+          for (uint32_t ring = 0; ring < PIECES; ++ring) {
+            const double cosine = std::lerp(edge, 1.0, (ring + 0.5) / PIECES);
+            const double sine = std::sqrt(1.0 - (cosine * cosine));
+            for (uint32_t turn = 0; turn < PIECES; ++turn) {
+              const double angle = 2.0 * std::numbers::pi * (turn + 0.5) / PIECES;
+              Double3 way = {};
+              for (size_t axis_of = 0; axis_of < 3; ++axis_of) way[axis_of] = (axis[axis_of] * cosine) + (((side[axis_of] * std::cos(angle)) + (up[axis_of] * std::sin(angle))) * sine);
+              const double reach = inside ? distance : ((distance * cosine) - std::sqrt(std::max(radius_squared - (squared * sine * sine), 0.0)));
+              const double board_at = (BOARD - ORIGINS[at][1]) / way[1];
+              const bool blocked = board_at > 0.0 && board_at < reach && ORIGINS[at][0] + (way[0] * board_at) > 0.0;
+              seen += blocked ? 0.0 : 1.0;
+              angles += blocked ? 0.0 : std::max(dot(NORMALS[at], way), 0.0);
+            }
+          }
+          const double pieces = double{PIECES} * PIECES;
+          const double colour = colours[lamp][0] * double{sun[2][3]};
+          const double left = std::max(1.0 - (distance / lights[lamp][3]), 0.0);
+          sum += real ? (colour * 0.0131040977 * lights[lamp][3] * lights[lamp][3] / (std::numbers::pi * radius_squared) * (2.0 * std::numbers::pi * (1.0 - edge)) * angles / pieces)
+                      : (colour * left * left * std::max(dot(NORMALS[at], axis), 0.0) * seen / pieces);
+        }
+        return sum;
+      };
+      struct Bounce {
+        std::array<double, 4> mean = {};   // over the exact light
+        std::array<double, 4> error = {};  // its standard error
+      };
+      const auto measure = [&](const Shader& shader, bool real, Bounce* found) {
+        Pass pass;
+        if (!make_pass(shader, &pass)) return false;
+        scene_tlas = shade.tlas.Get();
+        bind_pass(&pass, {{"positions", {positions_texture.Get()}},
+                          {"sun", {sun_texture.Get()}},
+                          {"surface_normal", {normals_texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
+                          {"surface_origins[0]", {origins_texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
+                          {"surface_origins[1]", {origins_texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
+                          {"bounce", {bounce_texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}}});
+        light_total = 2;
+        light_size = static_cast<float>(RADIUS);
+        kinds[0] = real ? 0x0808u : 0u;
+        std::array<double, 4> sums = {};
+        std::array<double, 4> squares = {};
+        bool ran = true;
+        for (uint32_t frame = 1; ran && frame <= BOUNCE_FRAMES; ++frame) {
+          set_constants(&pass, frame, 0, RECONSTRUCTED);
+          set_view(&pass, 8192u, 0.f);  // PATH_LOCAL_LIGHTS
+          set_uint(&pass, "Paths", "bounce_width", SIDE);
+          set_uint(&pass, "Paths", "bounce_height", SIDE);
+          set_uint(&pass, "Paths", "bounce_scale", 1);
+          set_uint(&pass, "Paths", "lights_in_bounce", 2);  // the lights' light alone
+          ran = dispatch(&pass, SIDE / 8, SIDE / 8);
+          const std::vector<uint8_t> bytes = read_texture(bounce_texture.Get(), 16);
+          for (size_t texel = 0; texel < origins.size(); ++texel) {
+            float light = 0.f;
+            std::memcpy(&light, bytes.data() + (texel * 16), 4);
+            sums[texel / (size_t{SIDE} * CASE_ROWS)] += light;
+            squares[texel / (size_t{SIDE} * CASE_ROWS)] += double{light} * light;
+          }
+        }
+        light_total = LIGHTS;
+        light_size = 0.f;
+        kinds = {};
+        scene_tlas = floor_scene.tlas.Get();
+        constexpr double SAMPLES = double{SIDE} * CASE_ROWS * BOUNCE_FRAMES;
+        for (size_t at = 0; at < 4; ++at) {
+          const double exact = exact_light(at, real);
+          const double mean = sums[at] / SAMPLES;
+          found->mean[at] = mean / exact;
+          found->error[at] = std::sqrt(std::max((squares[at] / SAMPLES) - (mean * mean), 0.0) / SAMPLES) / exact;
+        }
+        return ran;
+      };
+      const Shader bounce_shader = {.file = L"rt_path.cs_6_5.hlsl", .defines = {L"TORCHES_IN_BOUNCE", L"REUSE"}};
+      const Shader centre_light = with_mutant(bounce_shader, L"rt_path.hlsli", "const float3 here = LightArriving(index, origin, normal, light_point, direction, light_distance);",
+                                              "const float3 here = LightArriving(index, origin, normal, direction, light_distance);\n"
+                                              "      light_distance = length(light_point - origin);\n      direction = (light_point - origin) / light_distance;");
+      bool part30 = true;
+      std::string lines;
+      for (const bool real : {true, false}) {
+        Bounce now;
+        Bounce before;
+        CHECK(measure(bounce_shader, real, &now));
+        CHECK(measure(centre_light, real, &before));
+        double worst_before = 0.0;
+        for (size_t at = 0; at < 4; ++at) {
+          const bool right = std::abs(now.mean[at] - 1.0) <= (4.0 * now.error[at]) + 2e-4 && now.error[at] <= 0.002;
+          part30 = part30 && right;
+          worst_before = std::max(worst_before, std::abs(before.mean[at] - 1.0));
+          lines += std::format("\n   {} {}, {}: {:.5f} of the exact light (standard error {:.5f}); the light from the lamp's middle, as before: {:.5f}", right ? "right" : "WRONG",
+                               real ? "real torches" : "the game's light", CASES[at], now.mean[at], now.error[at], before.mean[at]);
+        }
+        part30 = part30 && (!real || worst_before > 0.03);  // the planted fault
+      }
+      std::printf("%s 30 the Light Bounce's own torches:%s\n", part30 ? "PASS" : "FAIL", lines.c_str());
+      failures += part30 ? 0 : 1;
+    }
+    light_size = 0.1f;
+    sun[1] = {camera[0], camera[1], camera[2], 1.f};
+    fill(sun_texture.Get(), sun.data(), 16);
+    fill(positions_texture.Get(), positions.data(), 16);
+    fill(last_positions_texture.Get(), last_positions.data(), 16);
+    CHECK(execute());
+    staging.clear();
   }
 
   // 23. Its own surfaces, lights and lists; nothing runs after it.

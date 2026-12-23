@@ -33,7 +33,8 @@
 //     taken back (12-22, reviews a and b): by such a blend made after the switch, or because the sun draws stayed in the game's
 //     buffer, the clone is off for the buffer and its views, slots and targets hold the game's again, with the twin's light bit
 //     for bit (in the second case its own, untouched). A refusal is for that buffer alone; a resize or a lost device leaves no
-//     twin, refusal, material plane, blend note or reference to a texture of ours or the game's.
+//     twin, refusal, material plane, blend note or reference to a texture of ours or the game's. The path-traced torches ask for
+//     it as a sun draw does (12-23), with the Light Bounce off and none of its objects made.
 //  9. (the NVIDIA check, 12-22) The RT/PT preset's bounce rays reach 1000 m (RTXPT RTGI.hlsl:108 TMax).
 // 10. (12-22, R-2610; written before its data) Each lighting model's diffuse colour: every sun shader of the table, the game's own
 //     bytes, drawn under a black sun and a grey ambient (no environment specular, sky sheen or overlay; HDR on and off; the _ms
@@ -1383,8 +1384,8 @@ void Twin() {
   };
   // A present: `seen` the game's own light buffer the frame's sun draws went to.
   const auto present = [&](ID3D11Texture2D* seen) {
-    runtime.objects.device = device;
     runtime.light_seen = seen;
+    runtime.light_device = device;
     bounce::Update(nullptr, {});
   };
   constexpr Float4 LATER = {2.5f, 0.375f, 6.f, 1.f};
@@ -1475,6 +1476,30 @@ void Twin() {
     if (!lost) Bar(8, clone_on() == 0, "a buffer the game keeps over a resize is in its own format again");
     module::DropRun();  // a planted fault's: the next cases draw nothing with it
   }
+
+  // The torches' light alone: the present after it makes the twin, one in per-draw form or into the twin itself asks for none.
+  for (const int form : {module::FORM_PER_DRAW, module::FORM_COMPOSITE}) {
+    context->ClearState();
+    bounce::OnDestroySwapchain(&swapchain, true);
+    runtime.objects = {};
+    context->ClearRenderTargetView(light.rtv.Get(), LATER.data());
+    const int before_form = module::composite_form.exchange(form);
+    context->OMSetRenderTargets(1, light.rtv.GetAddressOf(), nullptr);
+    bounce::TorchesJoinLight(context.Get());
+    bounce::Update(nullptr, {});
+    const bool asked = form == module::FORM_COMPOSITE;
+    ComPtr<ID3D11RenderTargetView> bound;
+    context->OMGetRenderTargets(1, &bound, nullptr);
+    Bar(8, (runtime.twin.texture == clone.texture) == asked && !runtime.twin.refused && !runtime.objects.device && !runtime.light_device
+               && bound == (asked ? clone.rtv : light.rtv) && all(read_again(asked ? clone : light), LATER),
+        asked ? "the Light Bounce off, the torches' light: the twin on, with the light" : "per draw: the torches ask for no twin");
+    context->OMSetRenderTargets(1, clone.rtv.GetAddressOf(), nullptr);
+    bounce::TorchesJoinLight(context.Get());
+    Bar(8, runtime.light_seen == nullptr, "torches into the twin: nothing new asked");
+    module::composite_form.store(before_form);
+  }
+  context->ClearState();
+  bounce::OnDestroySwapchain(&swapchain, true);
 
   // A new light buffer beside a refusal and beside a twin of the last one.
   const Texture next_light = Make(WIDTH, HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);

@@ -4801,6 +4801,18 @@ bool AttachAddon() {
   if (attached) return true;
   twattila::pass_timing::Install("attila");
   if constexpr (ATTILA64) {
+    // The game's exposure for a pass dump (RENODX_TW_PASS_DUMP): the draw that writes the white point (0x00016F65: the last one and
+    // its four limits) and the bloom's first (0xCB39FE73: its source), as they are bound.
+    if (twattila::pass_dump::internal::enabled.load()) {
+      static constexpr auto DUMP = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+        auto* native = twattila::anti_aliasing::internal::ImmediateContext(command.cmd_list);
+        twattila::pass_dump::Begin(native, (command.matched_shader_hash == 0x00016F65u) ? "game.points" : "game.bloom_source");
+        return {};
+      };
+      for (const uint32_t shader_hash : {0x00016F65u, 0xCB39FE73u}) {
+        renodx::utils::command_action::Register(DUMP, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+      }
+    }
     // A dump of every draw looks before the motion's own callback puts the game's bindings back.
     twattila::pass_dump::internal::restore_game_state = twattila::object_motion::internal::RestoreBindings;
     twattila::pass_dump::internal::game_shaders = [](reshade::api::command_list* cmd_list) {
@@ -4931,8 +4943,9 @@ bool AttachAddon() {
   // revision they test). 6, Faster Fatigue Lookups on. 7, Battle Hand-over on (no player could set it before: its row
   // was hidden, then greyed reading Off, so a saved Off is the old default's). 8, Denoise Before Tone Mapping On (its row
   // hidden). 9, Rarer Objects in the Rays On. 10, Back-Face Rejection on, by the planes (its line after 9's: ClearSavedRows
-  // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). A later port default change takes the
-  // next number, its line after the last one's: a lower number after a higher one never runs.
+  // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). 14 (a placeholder until the merge),
+  // Torch and Fire Shadow Softness saved at its old default, 0.25 m: 0.04 since; any other value is a choice and stays. A later port
+  // default change takes the next number, its line after the last one's: a lower number after a higher one never runs.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -5009,6 +5022,10 @@ bool AttachAddon() {
       }
       reshade::set_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", 13);
     }
+    twattila::graphics_page::ClearSavedRows(14, {"RayTracedLightSoftness"}, "Attila64SettingsRevision", [](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedLightSoftness", saved) && saved != 0.25f;
+    });
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
@@ -5172,7 +5189,7 @@ bool AttachAddon() {
   twattila::rt_scene::InstallPointShadowLights(&rt_sliders.game_point_shadows);
   twattila::rt_scene::InstallLinearFalloff(twattila::rt_scene::LINEAR_FALLOFF_LIGHT_SHADERS);
   if constexpr (ATTILA64) {
-    twattila::torch_di_host::Install();
+    twattila::torch_di_host::Install(LIGHT_BOUNCE_DRAWS);
   }
   // The battle fog's ray-traced shadows (its shader replaced: shaders/battlefog00).
   twattila::rt_scene::InstallFogShadows(twattila::rt_scene::FOG_SHADERS);

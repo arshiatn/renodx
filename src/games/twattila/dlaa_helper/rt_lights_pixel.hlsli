@@ -30,14 +30,20 @@
   const uint count = min(light_count, 128u);
   const bool tiled = light_tile_row != 0u;
   SceneRayFlags();
-  // Lights out of reach or behind a planar surface keep their bit: their own shading leaves those pixels dark (at
-  // corners, cracks and edges the normal from the depth can be wrong: traced).
+  // A light out of reach keeps its bit: the game's own fall-off leaves the pixel dark. Every other light is asked by a ray,
+  // whichever way the surface is turned, as the sun is (rt_sun_pixel.hlsli, 90bebfa1a): the game shades with its own
+  // normal, so a bump, a blade of grass or skin takes light from behind the depth's plane, and what is thick blocks that
+  // ray by itself [NV: RTXPT Rtxpt\Shaders\PathTracer\PathTracerNEE.hlsli ComputeVisibilityRay: a light before the shading
+  // normal gets its ray from the face's front side, also where it stands behind the triangle].
+  // `front`: the lights before the pixel's plane (at corners, cracks and edges all: the normal from the depth can be wrong),
+  // first in the tile's list.
   float3 normal = 0.f;
   bool planar = false;
   float3 light_origin = 0.f;
   float4 start_place = position;
   uint4 reached = 0u;
   if (surface) {
+    uint4 front = 0u;
     normal = SurfaceNormal(int2(id.xy), position);
     planar = Planar(int2(id.xy), position, normal);
     start_place = StartPlace(position);
@@ -46,9 +52,11 @@
     for (uint light = 0u; light < count; ++light) {
       const float3 to_light = lights[light].xyz - light_origin;
       const float light_distance = length(to_light);
-      if (light_distance < lights[light].w && light_distance > LIGHT_RAY_FLOOR && (!planar || dot(to_light, normal) > 0.f)) reached = WithBit(reached, light);
+      if (!(light_distance < lights[light].w && light_distance > LIGHT_RAY_FLOOR)) continue;
+      reached = WithBit(reached, light);
+      if (!planar || dot(to_light, normal) > 0.f) front = WithBit(front, light);
     }
-    TileReach(reached);
+    TileReach(front, reached);
   }
   GroupMemoryBarrierWithGroupSync();
   TileList(index, count, tiled);
@@ -76,8 +84,7 @@
     light_history[parity_written][TileWord(group.xy, index)] = tile_list[index];
   }
 #if defined(LIGHTS_DI)
-  // The listed lights (after TileList's barrier): tile_reach with only its first TILE_LIGHTS set bits (without tiles the
-  // first TILE_LIGHTS lights).
+  // The listed lights (after TileList's barrier) as a set.
   if (index == 0u) di_members[group.xy] = uint4(tile_members[0], tile_members[1], tile_members[2], tile_members[3]);
 #endif
 #if defined(PT_DI_FUSED)
@@ -290,19 +297,15 @@
       float total = 0.f;
       [loop]
       for (uint slot = 0u; slot < size; ++slot) {
-        float3 direction;
-        float light_distance;
-        if (((reached_slots >> slot) & 1u) != 0u) total += Luminance(LightArriving(ListLight(slot), light_origin, normal, direction, light_distance));
+        if (((reached_slots >> slot) & 1u) != 0u) total += PickWeight(ListLight(slot), light_origin, normal, planar);
       }
       const float step = total / (float)LIGHT_IMPORTANCE_RAYS;
       float next = Random(uint4(OWN_TURNS ? id.xy : (id.xy >> 3u), frame, DIM_LIGHT_IMPORTANCE)) * step;
       float running = 0.f;
       [loop]
       for (uint slot = 0u; slot < size && total > 0.f; ++slot) {
-        float3 direction;
-        float light_distance;
         if (((reached_slots >> slot) & 1u) == 0u) continue;
-        running += Luminance(LightArriving(ListLight(slot), light_origin, normal, direction, light_distance));
+        running += PickWeight(ListLight(slot), light_origin, normal, planar);
         if (running > next) {
           chosen |= 1u << slot;
           next += step * ceil((running - next) / step);
@@ -324,11 +327,11 @@
     traced = reached_slots & chosen;
     lit = ~(reached_slots & kept_dark);
   }
-  // Soft shadows under Ray Reconstruction: each ray to a point of the light's disk (light_size). Several rays a pixel
+  // Soft shadows under Ray Reconstruction: each ray to a point of the light's sphere (light_size). Several rays a pixel
   // (Rays a Pixel) each from its own spot of a planar pixel, the spots turned per pixel; the bit lit where the share
   // of rays that reached the light beats a threshold uniform in [0, 1) (P(lit) = the share), which RR, or off RR the
   // game's own TAA / DLSS, averages into the share. With one ray neither threshold nor turn decides anything (the bit is
-  // the ray's; its disk point is Random already). Steady: each ray to the light's centre, most of a pixel's rays decide.
+  // the ray's; its point is Random already). Steady: each ray to the light's centre, most of a pixel's rays decide.
   // X20 (off RR too: R-2379, ATN Q32): the threshold and the turn are white noise, new each frame, draws of the pixel's own
   // [NV: RTXDI-Library Include/Rtxdi/Utils/RandomSamplerState.hlsli:30-38] (src: DLSS-RR Integration Guide 3.5,
   // p17-18: "DLSS RR assumes independent samples", "Do use high quality hash functions and white noise", avoid "screen
@@ -382,7 +385,7 @@
     float light_distance;
     if ((((reached_slots & lit) >> slot) & 1u) != 0u) torch += LightArriving(ListLight(slot), light_origin, normal, direction, light_distance);
   }
-  const uint reaching = tiled ? countbits(tile_reach[0]) + countbits(tile_reach[1]) + countbits(tile_reach[2]) + countbits(tile_reach[3]) : count;
+  const uint reaching = tiled ? SetCount(uint4(tile_front[0], tile_front[1], tile_front[2], tile_front[3])) : count;
 #if defined(TORCHES_IN_BOUNCE)
   const bool listed = reaching <= TILE_LIGHTS && bounce_slots == 0u;
 #else

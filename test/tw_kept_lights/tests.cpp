@@ -136,8 +136,11 @@ void KnownAnswers() {
   for (int step = 0; step < 80; ++step) fire.push_back({{{{3, 0, 20, 4.f + 0.05f * static_cast<float>(step % 5)}, 1}}, AHEAD});
   fire.push_back({{}, BEHIND, 999});
   Case("a fire that pulsed for 80 frames: there after 999", fire, {1});
-  fire.back().frames = 1000;
-  Case("gone after 1,000", fire, {});
+  fire.back().frames = 5000;
+  Case("it stood where it pulsed, so it sleeps: there after 5,000 frames", fire, {1});
+  std::vector<Step> short_fire(fire.begin(), fire.begin() + 50);
+  short_fire.push_back({{}, BEHIND, 1000});
+  Case("a fire that pulsed for 49 changes: gone after 1,000", short_fire, {});
   Case("999 frames since it was drawn, 499 of them without a readback: still there", {{{near_one}, AHEAD, 12}, {{}, BEHIND, 500, 499}}, {1});
   Case("1,000 frames since it was drawn, 499 of them without a readback: gone", {{{near_one}, AHEAD, 12}, {{}, BEHIND, 501, 499}}, {});
   Case("torches above and below the view stay", {{{{{0, 30, 20, 4}, 1}, {{0, -30, 20, 4}, 2}}, AHEAD, 12}, {{}, AHEAD, 5}}, {1, 2});
