@@ -47,13 +47,14 @@ RWByteAddressBuffer pt_selection : register(u112);
 
 #include "Rtxdi/Utils/Math.hlsli"
 
-// The path tracer's four values of the constants, each a macro so that the lab's kernels, which no pass of the module
+// The path tracer's five values of the constants, each a macro so that the lab's kernels, which no pass of the module
 // feeds (rt_pt_bridge_lab.hlsl), give theirs.
 #if !defined(PT_REACH)
 #define PT_REACH g_Const.reach
 #define PT_EYE g_Const.eye.xyz
 #define PT_MINIMUM_THROUGHPUT g_Const.minimum_throughput
 #define PT_ROULETTE_CONTINUE g_Const.roulette_continue
+#define PT_FIRST_SKY ((g_Const.flags & PT_SKY_FIRST) != 0u)
 #endif
 
 // The three eyes the library's footprint rule takes, into a pass's runtime parameters.

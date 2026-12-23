@@ -40,6 +40,11 @@
 #define PT_EYE Camera()
 #define PT_MINIMUM_THROUGHPUT ((float)((probe_mode >> 27) & 15u) * 0.01f)
 #define PT_ROULETTE_CONTINUE (((probe_mode >> 31) != 0u) ? 0.8f : 1.f)
+#if defined(PT_LAB_IDENTITY)
+#define PT_FIRST_SKY true  // the first ray's sky too goes back onto its own surface
+#else
+#define PT_FIRST_SKY false  // the K stream adds the first rays' sky itself (user_data.sky_sum)
+#endif
 // Tests only: every ray of a texel the same one (G-15's control: more rays must then bring no less noise).
 #if defined(MUTANT_REPEATED_RAYS)
 #define PROBE_RAY(ray) 0u
