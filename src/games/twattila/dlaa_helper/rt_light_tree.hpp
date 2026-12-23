@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -42,11 +43,11 @@ inline constexpr uint32_t LIGHT_TREE_LEAF = 0x80000000u;
 
 class LightTree {
  public:
-  // The tree over `lights` as sent (true places, all finite); valid until the next Update. `current_to_previous`: MatchLights'
+  // The tree over `lights` as sent (true places); valid until the next Update. `current_to_previous`: MatchLights'
   // map to the list of the last Update; empty when any list came between the two, or none did: a new tree. `eye`: what the
   // surfaces' places are counted from (0 when nothing is taken off them). `radius`: the torches' (rt_scene.hlsli light_size).
   // The same torches keep their tree, with new boxes and powers [NV: LightBVHSampler.cpp:50-72: a new layout is built, moved
-  // lights are refitted].
+  // lights are refitted], until it is worn out (below).
   std::span<const LightTreeNode> Update(std::span<const dlaa_bridge::RtLight> lights, std::span<const uint32_t> current_to_previous,
                                         const std::array<float, 3>& eye, float radius) {
     if (lights.empty()) {
@@ -66,6 +67,16 @@ class LightTree {
       if ((light.kind & dlaa_bridge::RT_LIGHT_REAL) == 0) return luminance;
       return luminance * light.reach * light.reach * ((light.kind & dlaa_bridge::RT_LIGHT_LINEAR) != 0 ? LINEAR_FIT : 1.);
     });
+    // A torch with a number that is not finite gives no light and stands at the eye: summed up to the root it would take every
+    // torch's chance with it [NV: Falcor 2 emissive_triangle_tree.cpp:581-594 refuses a tree with such a node].
+    places_.resize(lights.size());
+    for (size_t number = 0; number < lights.size(); ++number) {
+      const dlaa_bridge::RtLight& light = lights[number];
+      places_[number] = {light.place[0], light.place[1], light.place[2]};
+      if (std::ranges::all_of(light.place, [](float axis) { return std::isfinite(axis); }) && std::isfinite(light.reach) && std::isfinite(powers_[number])) continue;
+      places_[number] = {eye[0], eye[1], eye[2]};
+      powers_[number] = 0.;
+    }
 
     // Where each torch of the tree is in this list: only when each of them is there once and no other torch is.
     bool same = links_.size() + 1 == lights.size() * 2 && current_to_previous.size() == lights.size();
@@ -81,37 +92,60 @@ class LightTree {
       for (uint32_t& link : links_) {
         if ((link & LIGHT_TREE_LEAF) != 0) link = LIGHT_TREE_LEAF + moved_[link - LIGHT_TREE_LEAF];
       }
-    } else {
+    }
+    const auto new_tree = [&] {
       torches_.resize(lights.size());
       for (uint32_t number = 0; number < lights.size(); ++number) {
-        const float* place = lights[number].place;
-        torches_[number] = {.place = {place[0], place[1], place[2]}, .power = powers_[number], .number = number};
+        torches_[number] = {.place = places_[number], .power = powers_[number], .number = number};
       }
       links_.clear();
       links_.reserve((lights.size() * 2) - 1);
       Build(0, lights.size(), 0);
-    }
+    };
 
     // From the leaves up, in the full numbers [NV: LightBVHRefit.cs.slang updateLeafNodes, updateInternalNodes]: a child's
-    // number is always higher than its parent's.
-    sums_.resize(links_.size());
-    for (size_t node = links_.size(); node-- > 0;) {
-      if ((links_[node] & LIGHT_TREE_LEAF) != 0) {
-        const uint32_t number = links_[node] - LIGHT_TREE_LEAF;
-        const dlaa_bridge::RtLight& light = lights[number];
-        const bool real = (light.kind & dlaa_bridge::RT_LIGHT_REAL) != 0;
-        sums_[node] = {.power = powers_[number], .reach = (real ? std::numeric_limits<double>::infinity() : light.reach)};
-        for (size_t axis = 0; axis < 3; ++axis) {
-          sums_[node].box.low[axis] = light.place[axis] - radius_;
-          sums_[node].box.high[axis] = light.place[axis] + radius_;
+    // number is always higher than its parent's. Returns how far the middles of a node's two children are apart, all nodes' sum.
+    const auto sum_up = [&]() -> double {
+      double apart = 0.;
+      sums_.resize(links_.size());
+      for (size_t node = links_.size(); node-- > 0;) {
+        if ((links_[node] & LIGHT_TREE_LEAF) != 0) {
+          const uint32_t number = links_[node] - LIGHT_TREE_LEAF;
+          const dlaa_bridge::RtLight& light = lights[number];
+          const bool real = (light.kind & dlaa_bridge::RT_LIGHT_REAL) != 0;
+          sums_[node] = {.power = powers_[number], .reach = (real ? std::numeric_limits<double>::infinity() : (std::isfinite(light.reach) ? light.reach : 0.))};
+          for (size_t axis = 0; axis < 3; ++axis) {
+            sums_[node].box.low[axis] = places_[number][axis] - radius_;
+            sums_[node].box.high[axis] = places_[number][axis] + radius_;
+          }
+        } else {
+          const Sum& left = sums_[node + 1];
+          const Sum& right = sums_[links_[node]];
+          double apart_squared = 0.;
+          for (size_t axis = 0; axis < 3; ++axis) {
+            const double along = (left.box.low[axis] + left.box.high[axis] - right.box.low[axis] - right.box.high[axis]) * 0.5;
+            apart_squared += along * along;
+          }
+          apart += std::sqrt(apart_squared);
+          sums_[node] = {.box = left.box, .power = left.power + right.power, .reach = std::max(left.reach, right.reach)};
+          sums_[node].box.Add(right.box);
         }
-      } else {
-        const Sum& left = sums_[node + 1];
-        const Sum& right = sums_[links_[node]];
-        sums_[node] = {.box = left.box, .power = left.power + right.power, .reach = std::max(left.reach, right.reach)};
-        sums_[node].box.Add(right.box);
       }
+      return apart;
+    };
+
+    // A tree whose torches went far picks badly (its noise doubles where 5 % of them went 50 m), so once its subtrees are a
+    // tenth farther apart than at their nearest it is made anew [REF: Sosnowski + Szajerman, "BVH Trees of Many Dynamic Lights
+    // for Real-Time Ray Tracing", ICCS 2025, section 3: algorithm 2, its "distance of subtrees", S = 1.1. NVIDIA's paper leaves
+    // the question open: Moreau + Pharr + Clarberg, "Dynamic Many-Light Sampling for Real-Time Ray Tracing", HPG 2019, section 5].
+    if (!same) new_tree();
+    double apart = sum_up();
+    if (same && apart > least_apart_ * 1.1) {
+      same = false;
+      new_tree();
+      apart = sum_up();
     }
+    least_apart_ = same ? std::min(least_apart_, apart) : apart;
 
     const auto half_up = [](double value) -> uint32_t {
       const double held = std::min(value, 65504.);  // the largest half
@@ -197,22 +231,30 @@ class LightTree {
       }
       // A side's cost: its power x its box's area [NV: :671 evalSAOH].
       const auto cost_of = [&](const Bin& side) {
-        if (side.torches == 0) return 0.;
         const double x = side.places.high[0] - side.places.low[0] + (2. * radius_);
         const double y = side.places.high[1] - side.places.low[1] + (2. * radius_);
         const double z = side.places.high[2] - side.places.low[2] + (2. * radius_);
         return side.power * ((x * y) + (y * z) + (z * x));
       };
+      // An empty bin (13 of 16 on average: eight nodes in ten hold at most 8 torches) leaves the side and its cost as they are.
       std::array<double, BINS - 1> costs;
       Bin left;
+      double side_cost = 0.;
       for (size_t bin = 0; bin < costs.size(); ++bin) {
-        left.Add(bins[bin]);
-        costs[bin] = cost_of(left);
+        if (bins[bin].torches != 0) {
+          left.Add(bins[bin]);
+          side_cost = cost_of(left);
+        }
+        costs[bin] = side_cost;
       }
       Bin right;
+      side_cost = 0.;
       for (size_t bin = costs.size(); bin > 0; --bin) {
-        right.Add(bins[bin]);
-        costs[bin - 1] += cost_of(right);
+        if (bins[bin].torches != 0) {
+          right.Add(bins[bin]);
+          side_cost = cost_of(right);
+        }
+        costs[bin - 1] += side_cost;
       }
       const size_t cheapest = static_cast<size_t>(std::ranges::min_element(costs) - costs.begin());
       size_t axis_cut = begin;
@@ -232,9 +274,11 @@ class LightTree {
   }
 
   double radius_ = 0.;
+  double least_apart_ = 0.;      // sum_up's since the tree was made
   std::vector<uint32_t> links_;  // the nodes' links: the tree itself, kept while the torches stay the same
   std::vector<uint32_t> moved_;  // the last list's torches in this one
   std::vector<double> powers_;   // the list's torches
+  std::vector<std::array<double, 3>> places_;
   std::vector<Torch> torches_;   // the same in the order of the leaves
   std::vector<Sum> sums_;
   std::vector<LightTreeNode> nodes_;

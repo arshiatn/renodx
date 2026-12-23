@@ -260,6 +260,19 @@ void Trees() {
     kept += (leaf ? LIGHT_TREE_LEAF + map[links_moved[node] - LIGHT_TREE_LEAF] : links_moved[node]) == links_first[node] ? 1 : 0;
   }
   Report(shape.wrong.empty() && kept == links_moved.size(), std::format("A shuffled, 100 moved: {} of {} links are the old tree's {}", kept, links_moved.size(), shape.wrong));
+  // One torch in twenty goes 10 m, then 70 m on: the tree stays (its subtrees 1.01 times as far apart), then it is a new one (1.36).
+  std::vector<uint32_t> still(first.size());
+  std::iota(still.begin(), still.end(), 0u);
+  std::vector<RtLight> walking = first;
+  LightTree followed;
+  followed.Update(first, {}, EYE, RADIUS);
+  std::vector<std::vector<uint32_t>> links_walking;
+  for (const float way : {10.f, 70.f}) {
+    for (size_t torch = 0; torch < walking.size(); torch += 20) walking[torch].place[2] += way;
+    links_walking.push_back(links_of(followed.Update(walking, still, EYE, RADIUS)));
+  }
+  LightTree anew;
+  Report(links_walking[0] == links_first && links_walking[1] != links_first && links_walking[1] == links_of(anew.Update(walking, {}, EYE, RADIUS)), "A torches that go far from where the tree was made: a new tree");
   // Two leaves that name each other's torch.
   std::vector<LightTreeNode> swapped(moved.begin(), moved.end());
   std::vector<size_t> leaves;
@@ -296,6 +309,22 @@ void Trees() {
   const bool none = tree.Update({}, {}, EYE, RADIUS).empty();
   wrong += Check(tree.Update(first, {}, EYE, RADIUS), first, false).wrong;
   Report(wrong.empty() && none, "A a new torch, one matched twice, fewer torches, an empty list " + wrong);
+
+  // Three torches with a number that is none: the others keep their light, these have none.
+  std::vector<RtLight> broken = first;
+  broken[5].place[1] = std::numeric_limits<float>::quiet_NaN();
+  broken[6].colour[0] = std::numeric_limits<float>::infinity();
+  broken[7].reach = std::numeric_limits<float>::quiet_NaN();
+  bool finite = true;
+  bool others_only = true;
+  const std::span<const LightTreeNode> held = tree.Update(broken, {}, EYE, RADIUS);
+  for (const LightTreeNode& node : held) {
+    for (size_t axis = 0; axis < 3; ++axis) finite = finite && std::isfinite(node.low[axis]) && std::isfinite(node.high[axis]);
+    if ((node.link & LIGHT_TREE_LEAF) == 0) continue;
+    const uint32_t torch = node.link - LIGHT_TREE_LEAF;
+    others_only = others_only && ((HalfOf(node.power_reach & 0xFFFF) > 0.) == ((torch < 5 || torch > 7) && PowerOf(first[torch]) > 0.));
+  }
+  Report(finite && others_only && HalfOf(held[0].power_reach & 0xFFFF) == 60000., "A three torches with NaN and infinite numbers: only they are dark");
 
   for (const size_t count : {9576, 32768}) {
     const std::vector<RtLight> lights = Town(count, true, 7);
