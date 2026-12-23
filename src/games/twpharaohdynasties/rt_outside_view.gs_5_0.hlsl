@@ -15,6 +15,7 @@
 //     z + 0.005): TEXCOORD0 the world.
 //   RT_UNIT: BC8DA38B, 731EF7DD, 039A9620 (fx__weighted vs40_shadow): TEXCOORD1 the UV, TEXCOORD2 the world.
 //   RT_BRANCH: 5AFB107C (rigidbranch_v3 vs40_shadow): TEXCOORD1 the UV, TEXCOORD5's xyz the world.
+//   RT_KEEP_UV with either: its UV in w too, for the draws whose pixel shader cuts holes (rt_cut_outs.hpp); a solid draw's w is not read.
 //   RT_LEAF: A709F459 (rigidleaf_v3 vs40_shadow): TEXCOORD1 the UV of 6CA31B12's t0 test, TEXCOORD2's xyz the world.
 //   RT_CARD: EB2A56A1 (rigidtreebillboard vs40_shadow, turned to the shadow camera): TEXCOORD0 the card's UV and view (z; -1
 //     one face) of 31718466's t2 test, TEXCOORD1's xyz the world.
@@ -25,7 +26,7 @@
 //   RT_COLOR_WORLD: Warhammer's 3888C71F (rigidcampaigntrees vs40_shadow): COLOR0 first, TEXCOORD0 the world.
 // CMake's shader rule takes no gs_ target: after a change run from the repository's root, once a variant
 // bin\fxc.exe src\games\twpharaohdynasties\rt_outside_view.gs_5_0.hlsl -T gs_5_0 -E main /O3 /Qstrip_reflect /nologo /D RT_WORLD /Vn __rt_outside_view_world /Fh src\games\twpharaohdynasties\rt_outside_view_world_gs.h
-// (RT_UNIT __rt_outside_view_unit _unit_gs.h, RT_BRANCH __rt_outside_view_branch _branch_gs.h, RT_LEAF __rt_outside_view_leaf
+// (RT_UNIT __rt_outside_view_unit _unit_gs.h, RT_BRANCH __rt_outside_view_branch _branch_gs.h; both with /D RT_KEEP_UV: _uv, _uv_gs.h; RT_LEAF __rt_outside_view_leaf
 // _leaf_gs.h, RT_CARD __rt_outside_view_card _card_gs.h); Troy's leaves: /D RT_LEAF /D RT_NO_FADE /Vn __rt_outside_view_leaf
 // /Fh src\games\twtroy\rt_outside_view_leaf_gs.h; Warhammer II's campaign trees: /D RT_WORLD_UV /Vn __rt_outside_view_world_uv
 // /Fh src\games\twwarhammer2\rt_outside_view_world_uv_gs.h, its far cards: /D RT_CARD_SPLIT /Vn __rt_outside_view_card_split
@@ -130,7 +131,7 @@ void main(triangle Corner corners[3], inout TriangleStream<Output> stream) {
   for (uint vertex = 0u; vertex < 3u; ++vertex) {
     const Corner kept = corners[shown ? vertex : 0u];
     Output output;
-#if defined(RT_LEAF) || defined(RT_WORLD_UV)
+#if defined(RT_LEAF) || defined(RT_WORLD_UV) || defined(RT_KEEP_UV)
     output.position = RtWorldUv(kept.world.xyz, kept.uv);
 #elif defined(RT_CARD)
     // 31718466 blends the two of the card's four views around z (a quarter of the UV each); the nearest here, as the main

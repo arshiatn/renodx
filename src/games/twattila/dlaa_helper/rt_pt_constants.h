@@ -35,6 +35,10 @@ RT_PT_BIT PT_HISTORY = 1u;
 RT_PT_BIT PT_SMOOTHED_SET = 2u;
 // PT_GAME_MOTION: render_motion (t16) holds this frame's motion, its objects' too (dlaa_bridge.h RT_SCENE_TRACE_MOTION).
 RT_PT_BIT PT_GAME_MOTION = 4u;
+// PT_BODIES: body_map (rt_body_map.h) holds last frame's bodies by this frame's numbers and back; PT_BODIES_SAME_SCENE: nothing was built
+// anew since the last trace, its numbers are this one's. Neither: every kept path on a body is gone (-D PT_BODY_POINTS builds).
+RT_PT_BIT PT_BODIES = 256u;
+RT_PT_BIT PT_BODIES_SAME_SCENE = 512u;
 // PT_SKY_FIRST: the sky a path's first ray meets is a sample of the path, for the frame's direct light does not bring it.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/SharedShaderInclude/SharedShaderInclude/PTParameters.h:49
 // sampleEnvMapOnSecondaryMiss.

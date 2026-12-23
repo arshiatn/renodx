@@ -1131,6 +1131,17 @@ int main(int argc, char** argv) {
     }};
     std::array<core::PixelCoverage, CUTS.size()> found;
     std::vector<uint32_t> slices;
+    // The value the ramp's `slice` is kept from.
+    const auto kept_from = [&](uint32_t slice) {
+      context->CopySubresourceRegion(read.Get(), 0, 0, 0, 0, bridge.rt_atlas.texture.Get(), slice, nullptr);
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      if (FAILED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return -1.f;
+      // Between the ramp's ends, whose filter wraps.
+      const std::span row(static_cast<const uint8_t*>(mapped.pData) + (ATLAS / 128), ATLAS - (ATLAS / 64));
+      const auto first = std::ranges::find_if(row, [](uint8_t texel) { return texel >= 128; }) - row.begin();
+      context->Unmap(read.Get(), 0);
+      return ((static_cast<float>(first) + 0.5f) / ATLAS) + (1.f / 128);
+    };
     bool all_there = true;
     for (size_t i = 0; i < CUTS.size(); ++i) {
       const Cut& cut = CUTS[i];
@@ -1145,20 +1156,20 @@ int main(int argc, char** argv) {
         found[i].limit.key = twattila::rt_scene::LimitKey(found[i].limit);
       }
       uint32_t slice = 0;
-      CHECK(core::AtlasSlice(context.Get(), view.Get(), {.hash = 1, .mask_channel = found[i].mask_channel, .mask_limit = &found[i].limit}, &slice));
+      CHECK(core::AtlasSlice(context.Get(), view.Get(), {.hash = 1, .mask_channel = found[i].mask_channel}, &found[i].limit, &slice));
       slices.push_back(slice);
-      context->CopySubresourceRegion(read.Get(), 0, 0, 0, 0, bridge.rt_atlas.texture.Get(), slice, nullptr);
-      D3D11_MAPPED_SUBRESOURCE mapped = {};
-      CHECK(SUCCEEDED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
-      // Between the ramp's ends, whose filter wraps.
-      const std::span row(static_cast<const uint8_t*>(mapped.pData) + (ATLAS / 128), ATLAS - (ATLAS / 64));
-      const auto first = std::ranges::find_if(row, [](uint8_t texel) { return texel >= 128; }) - row.begin();
-      const float from = ((static_cast<float>(first) + 0.5f) / ATLAS) + (1.f / 128);
-      context->Unmap(read.Get(), 0);
+      const float from = kept_from(slice);
       const bool there = std::abs(from - std::clamp(cut.kept_from, 1.f / 128, 1.f - (1.f / 128))) < 0.01f;
       all_there = all_there && there;
       std::printf("part 5: %-34s slice %u, kept from %.4f (%.4f)%s\n", cut.name, slice, from, cut.kept_from, there ? "" : " NOT AS EXPECTED");
     }
+    // A material's own cut-off (PixelMask::limit) wins over its row's (0.7 here): the sprite soldiers', 96 / 255.
+    uint32_t sprite_slice = 0;
+    CHECK(core::AtlasSlice(context.Get(), view.Get(), {.hash = 1, .mask_limit = &found[2].limit}, &twattila::rt_scene::SPRITE_SOLDIER_LIMIT, &sprite_slice));
+    slices.push_back(sprite_slice);
+    const float sprite_from = kept_from(sprite_slice);
+    std::printf("part 5: the sprite soldiers' own cut-off slice %u, kept from %.4f (0.3765)\n", sprite_slice, sprite_from);
+    CHECK(std::abs(sprite_from - 0.3765f) < 0.01f);
     std::ranges::sort(slices);
     CHECK(all_there && std::ranges::adjacent_find(slices) == slices.end());
     context->ClearState();

@@ -43,7 +43,7 @@ def main():
       "flags": cut(helper, r"[*] 32, (sway_flags [^,]+), std::bit_cast<uint32_t>[(]shared[.]rt_sway_range[)]", "the dispatch's flags"),
       "asked": cut(compact, r"else if [(]([^\n]+)[)] [{]\n(?:[^\n]+\n){1,3}?    left_out = [^\n]+, sway_view\[2\], f16", "the shader's test"),
       "read": cut(compact, r"left_out = [^\n]*!InViewRange[(][^\n]+?, sway_view\[2\], (f16[^\n]+?)[)];\n", "the shader's units range"),
-      "sea": cut(core, r"[.]size = [{]render_size\[0\], render_size\[1\], (.+?), 0[}],\n", "rt_positions' sea"),
+      "sea": cut(core, r"[.]size = [{]render_size\[0\], render_size\[1\], (.+?),\n", "rt_positions' sea"),
       "screen": cut(screen, r"settings[.]light_range = ([^;]+);", "the screen-space lights' range"),
       "units": cut(helper, r"static float UnitsPerMetre[(][^\n]+\n    return ([^;]+);", "UnitsPerMetre"),
       "bounce": cut(helper, r"const float bounce_range = (std::clamp[^;]+);", "the bounce's range"),

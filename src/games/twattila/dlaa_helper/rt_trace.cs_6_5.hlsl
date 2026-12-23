@@ -134,7 +134,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   float ambient_visibility = 1.f;
   if ((flags & AMBIENT_OCCLUSION) != 0u && ambient_rays != 0u) {
     // By the depth's normal, whatever the sun's part took (R-061: `exact`, a control's alone).
-    const float3 ambient_origin = StartPast(RayOrigin(position, depth_normal, exact ? Planar(int2(id.xy), position, depth_normal) : planar), position);
+    const float3 ambient_origin = StartPast(RayOrigin(start_place, depth_normal, exact ? Planar(int2(id.xy), position, depth_normal) : planar), start_place);
     // The rays spread over the hemisphere: each its band of the cosine-weighted disk's radius, the golden angle from
     // the last, the set turned per pixel and jittered within the bands.
     // Under Ray Reconstruction the turn is white noise, new each frame, NVIDIA's form [NV: DLSS-RR Integration Guide 3.5,
