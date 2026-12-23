@@ -659,6 +659,17 @@ class ProxyFrameGeneration12 {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, FENCE_TIMEOUT, "frame generation (FSR / XeSS)");
   }
 
+  // HDR10 for an R10 chain that is not SDR; every other keeps the chain's default. A refusal is no failure: said once, as fg_d3d12.hpp's.
+  void SetHdr10() {
+    if (chain_format_ != DXGI_FORMAT_R10G10B10A2_UNORM || chain_sdr_) return;
+    if (const HRESULT applied = chain_->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020); FAILED(applied) && !std::exchange(color_space_refused_, true)) {
+      reshade::log::message(reshade::log::level::warning,
+                            std::format("Frame generation: its swap chain did not take the HDR10 color space (0x{:08X}); the colors can be off.",
+                                        static_cast<uint32_t>(applied))
+                                .c_str());
+    }
+  }
+
   // The chain at chain_width_ x chain_height_ in chain_format_ on the window, beside the requests.
   void MakeChain() {
     make_error_.clear();
@@ -708,7 +719,7 @@ class ProxyFrameGeneration12 {
           } else {
             chain_.Attach(proxy);
             // HDR10 as the game's chain shows it; SDR keeps the chain's default (fg_d3d12.hpp). Its luminance range: the display's.
-            if (chain_format_ == DXGI_FORMAT_R10G10B10A2_UNORM && !chain_sdr_) chain_->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+            SetHdr10();
             ffxCreateBackendDX12Desc create_backend = {.header = {.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12}, .device = device_.Get()};
             ffxCreateContextDescFrameGenerationVersion version = {
                 .header = {.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION, .pNext = &create_backend.header},
@@ -746,7 +757,7 @@ class ProxyFrameGeneration12 {
           } else if (FAILED(xefg_.chain(xefg_context_, IID_PPV_ARGS(chain_.GetAddressOf())))) {
             make_error_ = "XeSS Frame Generation: no swap chain";
           } else {
-            if (chain_format_ == DXGI_FORMAT_R10G10B10A2_UNORM && !chain_sdr_) chain_->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+            SetHdr10();
             xefg_.properties(xefg_context_, &properties);
             xefg_most_ = std::max(properties.maxSupportedInterpolations, 1u);
             xefg_frames_ = xefg_most_;
@@ -829,6 +840,7 @@ class ProxyFrameGeneration12 {
   UINT chain_height_ = 0;
   DXGI_FORMAT chain_format_ = DXGI_FORMAT_UNKNOWN;
   bool chain_sdr_ = false;
+  bool color_space_refused_ = false;  // logged
   bool chain_infinite_far_ = false;  // its FSR generation context's DEPTH_INFINITE
   UINT tearing_ = 0;
   bool after_hidden_ = false;  // the next frame has no connection to the last one presented
