@@ -1052,7 +1052,8 @@ inline bool MakeMotionTargets(const D3D11_TEXTURE2D_DESC& size, uint64_t frame) 
   auto& soldiers = objects.soldiers;
   const bool has_word = static_cast<bool>(objects.past.compute);
   HRESULT failure = S_OK;
-  const auto make_target = [&](DXGI_FORMAT format, auto* texture, auto* rtv, auto* srv, ComPtr<ID3D11UnorderedAccessView>* uav = nullptr) {
+  const auto make_target = [&](DXGI_FORMAT format, ComPtr<ID3D11Texture2D>* texture, ComPtr<ID3D11RenderTargetView>* rtv, ComPtr<ID3D11ShaderResourceView>* srv,
+                               ComPtr<ID3D11UnorderedAccessView>* uav = nullptr) {
     failure = MakeTarget(objects.device.Get(), size, format, texture, rtv, srv, uav);
     return SUCCEEDED(failure);
   };
