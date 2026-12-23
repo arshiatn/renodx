@@ -72,8 +72,9 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
   picture.sky_cube = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
   picture.more_defines = {"PICTURE_FLAT"};
   const PictureCamera camera = PictureCameraAt({-9., 4., 13.}, 2.35, -0.25);
-  const ComPtr<ID3D12Resource> told = gpu->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R16_FLOAT);  // as the helper's
-  picture.added["nrd_hit_distance"] = {.resource = told.Get(), .format = DXGI_FORMAT_R16_FLOAT};
+  // The helper's is R16_FLOAT, which cuts the value down to its last step; here the value itself is judged.
+  const ComPtr<ID3D12Resource> told = gpu->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_FLOAT);
+  picture.added["nrd_hit_distance"] = {.resource = told.Get(), .format = DXGI_FORMAT_R32_FLOAT};
   if (!picture.CreateUnderSky(SkyScene::HOUSE)) return Check(false, "N-1: the corner");
   for (const auto& [paths, sky_first] : {std::pair{1u, true}, std::pair{4u, true}, std::pair{1u, false}}) {
     const double met_nothing_told = sky_first ? MET_NOTHING : 0.;
@@ -95,13 +96,14 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
       const std::vector<Stored> stored = picture.Reservoirs(slot);
       const std::vector<Row4> sky = picture.OwnSky();
       const bool same = std::memcmp(stored.data(), plain.data(), stored.size() * sizeof(Stored)) == 0 && std::memcmp(sky.data(), plain_sky.data(), sky.size() * sizeof(Row4)) == 0;
-      const std::vector<uint8_t> bytes = gpu->ReadTexture(told.Get(), 2);
+      const std::vector<uint8_t> bytes = gpu->ReadTexture(told.Get(), 4);
       size_t judged = 0;
       size_t off = 0;
       size_t skipped = 0;
       size_t nothing = 0;
       size_t by_later_path = 0;
       double worst = 0.;
+      std::string examples;
       for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
         const Row4* const row = &rays[pixel * 6];
         if (row[0][3] <= 0.f) continue;
@@ -116,21 +118,25 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
           ++skipped;
           continue;
         }
-        uint16_t half = 0;
-        std::memcpy(&half, &bytes[pixel * 2], sizeof(half));
-        const double read = DirectX::PackedVector::XMConvertHalfToFloat(half);
-        const double step = double{DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(half + 1))} - read;  // at 65504: infinite, so equal alone
+        float read = 0.f;
+        std::memcpy(&read, &bytes[pixel * 4], sizeof(read));
+        const uint16_t half = DirectX::PackedVector::XMConvertFloatToHalf(read);
+        const double step = double{DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(half + 1))} - DirectX::PackedVector::XMConvertHalfToFloat(half);  // the helper's format's
         const double error = std::abs(read - expected);
         ++judged;
         nothing += (expected == MET_NOTHING) ? 1 : 0;
         const bool right = (expected == MET_NOTHING) ? (read == met_nothing_told) : (read != MET_NOTHING && error <= std::max(1e-3, step));
         off += right ? 0 : 1;
+        if (!right && off <= 6 && mutant.empty()) {
+          examples += std::format("\n    pixel {} {}: told {}, its ray's {:.5f}, its way {} {} {}, from {} {} {}", pixel % PICTURE_WIDTH, pixel / PICTURE_WIDTH, read, expected,
+                                  row[2][0], row[2][1], row[2][2], row[1][0], row[1][1], row[1][2]);
+        }
         if (right && expected != MET_NOTHING) worst = std::max(worst, error);
       }
       const std::string text = std::format("{}{} first path{}: {} of {} pixels told another distance than their first ray's (the right ones within {:.4f} m; {} met nothing, {} took a later path's, {} at an edge left out)",
                                            sky_first ? "" : "without its first ray's sky, ", paths, (paths == 1) ? "" : "s", off, judged, worst, nothing, by_later_path, skipped);
       if (mutant.empty()) {
-        Check(off == 0 && judged >= 20000 && nothing >= 500 && skipped * 50 <= judged && (paths == 1 || by_later_path >= 500), "N-1: " + text);
+        Check(off == 0 && judged >= 20000 && nothing >= 500 && skipped * 50 <= judged && (paths == 1 || by_later_path >= 500), "N-1: " + text + examples);
         Check(same, std::format("N-2: {} first path{}: the reservoirs and the kept sky are the plain kernel's, byte for byte", paths, (paths == 1) ? "" : "s"));
       } else if (paths != 1 || !sky_first) {
         Check(off * 10 >= judged, std::format("N-1 control, {}: ", sky_first ? "the last path's distance" : "the farthest where nothing was met") + text);
