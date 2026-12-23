@@ -1809,6 +1809,7 @@
 - [x] 12-23 14:4x: R-324: coded and proven (e6c99a3b5), one reader; preset L stays below 100 %; R-2815: second choice: AMD's whole form done (9d65298a0), one reader; then rough shine; R-2671: coded and proven (0305fc70e): 33 to 43 % less error under smoke, about 0.17 ms with FSR; one reader; R-2555: measured: it reads hit distance, specular motion, the see-through layer's motion (23 % less error), not the particle, animated and bias masks; R-2858: measured: rough ground keeps the real length, handing no distance is worst everywhere; R-870: Attila's tower windows are still shut in the rays (29 of 33): the wall's shader has to be named and added; Warhammer III's lone dots: one idea killed Owner: coord.
 - [x] 12-23 14:4x: R-870: join_1220 1f44cee70 holds all cures so far; the tower wall's shader is still missing Owner: coord.
 - [x] 12-23 14:4x: R-2671: on by default (ATN 12-23); R-2841: ATN leans to ours: same cost as NVIDIA's read-out, one factor; second search first Owner: coord.
+- [x] 12-23 14:5x: R-2841: decided 12-23: ours is the default (.035 off exact rays, NVIDIA's read-out .28); a blind second search follows Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
