@@ -35,6 +35,7 @@ struct RAB_Surface {
   float view_depth;
   uint4 texel;
   uint4 members;
+  float3 sun_origin;  // its sun rays' start (DI_SUN: di_sun_origin)
 #endif
 };
 struct RAB_LightInfo {
@@ -49,6 +50,7 @@ struct RAB_LightSample {
   uint light;  // its light (RTXDI_InvalidLightIndex: none)
   bool last;   // as RAB_LightInfo's
   float solid_angle_pdf;  // the cone's (tw_rt_di 13 reads it; RTXDI skips an analytic light's, and every light here is one)
+  float3 direction;       // SUN_LIGHT: the way toward its point (it has no position)
 #endif
 };
 
@@ -117,10 +119,19 @@ RAB_LightSample RAB_EmptyLightSample() {
 // target stays the game's light, which its shader takes from the light's centre (RAB_GetLightSampleTargetPdfForSurface):
 // that sphere's radiance over this pdf, so every point of it weighs the same. [OURS: a surface inside the sphere takes its
 // centre: RTXPT's gets no light there, the game lights it.]
+// The sun: a point of its disk, evenly over it, as the hybrid's own sun ray takes them [NV: RTXDI FullSample
+// PolymorphicLight.hlsli DirectionalLight::calcSample].
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
   RAB_LightSample light_sample = RAB_EmptyLightSample();
-  // (A light of the last list is a place in it: RAB_TranslateLightIndex, or the last trace's own reservoir's.)
-  if (light.last || light.index < listed_lights) {
+  if (light.index == SUN_LIGHT) {
+    if ((di_flags & DI_SUN) != 0u) {
+      light_sample.direction = SunLightPoint(DiSunOf(light.last).toward.xyz, uv);
+      light_sample.solid_angle_pdf = 1.f;
+      light_sample.light = light.index;
+      light_sample.last = light.last;
+    }
+    // (A light of the last list is a place in it: RAB_TranslateLightIndex, or the last trace's own reservoir's.)
+  } else if (light.last || light.index < listed_lights) {
     light_sample.position = DiLightOf(light.index, light.last).place.xyz;
     light_sample.solid_angle_pdf = 1.f;
     const float3 to_light = light_sample.position - surface.origin;
@@ -168,6 +179,18 @@ bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamp
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148 RAB_GetLightSampleTargetPdfForSurface.
 float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Surface surface) {
   if (light_sample.light == RTXDI_InvalidLightIndex) return 0.f;
+  if (light_sample.light == SUN_LIGHT) {
+    // What the game's sun shader adds with the whole sun, by its own unscaled colour and the way the light travels
+    // (tw_sun_light.hlsli SunLightWeight).
+    const DiSun given = DiSunOf(light_sample.last);
+    if (given.toward.w == 0.f || !(given.light.w > 0.f)) return 0.f;
+#if defined(CONTROL_DI_SUN_UNDIVIDED)
+    const float3 colour = given.light.rgb;  // tests only: must fail A-6
+#else
+    const float3 colour = given.light.rgb / given.light.w;
+#endif
+    return SunLightWeight(DiLightSurface(surface.texel, surface.position), -given.toward.xyz, colour, sun[uint2(1, 0)].xyz, given.light.w);
+  }
   // dev: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148: target 0 for a light the tile does not list; such a
   // light keeps the game's unshadowed light. The tiles list this trace's lights: one of the last trace's by its place here.
   if ((lights_in_bounce & LIGHTS_ALL) == 0u) {
@@ -195,7 +218,9 @@ float RAB_EvaluateEnvironmentMapSamplingPdf(float3 direction) { return 0.f; }
 #if defined(PATH_DI)
 // A ray from the surface to the sample's point of the light (DiVisible: alpha-tested, grass and smoke passed).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility.
+// The sun's is the solid ray in every pass: its exact ray is rt_di_shade's own.
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(surface.sun_origin, light_sample.direction);
   return DiVisible(surface.origin, light_sample.position);
 }
 #else
@@ -270,6 +295,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   if ((model != TW_POINT_LIGHT_SLM && model != TW_POINT_LIGHT_SKIN) || !(dot(normal, normal) > 9.99895e-7f)) return surface;
   surface.normal = normalize(normal);
   surface.origin = position.xyz + di_origin[previous ? 1u - DiParity() : DiParity()][at].xyz;
+  if ((di_flags & DI_SUN) != 0u) surface.sun_origin = position.xyz + di_sun_origin[previous ? 1u - DiParity() : DiParity()][at].xyz;
   surface.position = position.xyz;
   surface.depth = position.w;
   // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:103 RAB_GetSurfaceLinearDepth (motion .z must be this depth's
@@ -328,6 +354,7 @@ int2 RAB_ClampSamplePositionIntoView(int2 pixel, bool previous) {
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139, :141 RAB_TranslateLightIndex; [NV: RTXDI FullSample
 // RtxdiApplicationBridge\RAB_LightInfo.hlsli:50 one read of the frame's index map].
 int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
+  if (index == SUN_LIGHT) return ((di_flags & DI_SUN) != 0u) ? (int)SUN_LIGHT : -1;  // the one sun, the same in every trace
   return (int)OtherListed(index, current_to_previous);  // NO_LISTED_LIGHT is -1
 }
 
@@ -339,8 +366,15 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
 //   surface where the object moved, else the ray may start inside it (its light comes out too bright); no ray-tracing shader
 //   here knows an object's motion yet (R-2381).
 // The ray and the history's length are one pair: DiTemporalParameters.
+// - The sun asks this trace's scene also with DI_LAST_SCENE, until that scene's leaves and cloth can be asked (their records):
+//   RTX Remix's form without the kept scene for this light, with it for the torches.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:174 RAB_GetTemporalConservativeVisibility.
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface previous, RAB_LightSample light_sample) {
+#if defined(CONTROL_DI_BIAS_RAY_CURRENT)
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(current.sun_origin, light_sample.direction);
+#else
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(previous.sun_origin, light_sample.direction);
+#endif
 #if defined(CONTROL_DI_BIAS_RAY_CURRENT)
   // Tests only: from the current surface [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:703-712, "transient bias"]: a
   // history pixel's own shadow is not asked for, 1-2 % of the light lost where a light is shadowed (R-2379).

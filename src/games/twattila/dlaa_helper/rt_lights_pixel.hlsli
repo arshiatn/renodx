@@ -128,6 +128,11 @@
       const float3 di_offset = f16tof32(f32tof16(light_origin - position.xyz));
       di_origin[DiParity()][id.xy] = float4(di_offset, 0.f);
       di_surface.origin = position.xyz + di_offset;
+      if ((di_flags & DI_SUN) != 0u) {
+        const float3 sun_offset = f16tof32(f32tof16(PixelSunStart(position, normal, sun[uint2(0, 0)].xyz) - position.xyz));
+        di_sun_origin[DiParity()][id.xy] = float4(sun_offset, 0.f);
+        di_surface.sun_origin = position.xyz + sun_offset;
+      }
 #if defined(CONTROL_PT_DI_SEED)
       // Test (M2, a control build's fused arms): another seed.
       RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL + 1u));

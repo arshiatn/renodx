@@ -16,7 +16,10 @@
 #if defined(DI_PAIR)
 #define TW_POINT_LIGHT_PARTS
 #endif
+#include "../tw_sun_light.hlsli"
 #include "./rt_di_store.hlsli"
+#include "./rt_sun.hlsli"
+#include "./rt_sun_light.hlsli"
 
 RWTexture2D<uint> light_mask : register(u22);
 RWTexture2D<uint> light_history[2] : register(u32);
@@ -44,6 +47,9 @@ static const uint DI_NO_SPATIAL = 16u;
 // The DI textures' formats (rt_d3d12.hpp; rt_di_shade.hlsl DiStore): the slm texture R11G11B10_FLOAT, the skinlm one
 // at the next bit; each else R16G16B16A16_FLOAT (dlaa_bridge.h's two).
 static const uint DI_LIGHT_R11G11B10 = 32u;
+// The sun is one more light of the memory (bridge RT_DI_SUN, R-2545): SUN_LIGHT, the solid ray for every pick, the exact ray
+// for the shading alone (rt_sun_light.hlsli).
+static const uint DI_SUN = 256u;
 // The last trace's scene is bound whole at `scene_previous`: the temporal bias ray asks it (rt_d3d12.hpp; R-2520: not set
 // before the host keeps that scene; t15 is bound in every list that runs these passes, set or not).
 static const uint DI_LAST_SCENE = 512u;
@@ -51,6 +57,17 @@ static const uint DI_LAST_SCENE = 512u;
 // switch that leaves the second, a turned surface's, out.
 static const uint DI_HISTORY_REMIX = 1024u;
 static const uint DI_NO_TURNING = 2048u;
+
+// The sun's index among the lights (rt_light_list.hpp SUN_LIGHT): behind every torch, the same in each trace.
+static const uint SUN_LIGHT = 32768u;
+// The start of each DI pixel's sun rays from its position (PixelSunStart toward the disk's middle), this trace's at DiParity(),
+// the last's at the other, as di_origin has the torches' [NV: RTXDI FullSample RAB_VisibilityTest.hlsli:19-29, one start a
+// surface for every shadow ray] [OURS: a texture of its own: the sun's rays and the torches' of a pixel start at different
+// places here, and working it out again would cost a ray at every ask and, for a last surface, the last camera].
+RWTexture2D<float4> di_sun_origin[2] : register(u129);
+// The sun as the last DI request had it: two texels (the way toward it, its colour) a half, in turns by DiParity(). Written by
+// rt_di_shade, colour 0 without the sun [NV: RTXDI FullSample RAB_LightInfo.hlsli:30, the last frame's lights kept].
+RWStructuredBuffer<float4> di_last_sun : register(u181);
 
 // The reservoirs' arrays (rt_d3d12.hpp DI_RESERVOIR_ARRAYS).
 #if defined(DI_FUSED)
@@ -76,6 +93,18 @@ static const uint DI_NO_TURNING = 2048u;
 // ours: the light history's two sets alternate each trace, as rt_lights writes them.
 uint DiParity() {
   return ((path_flags & PATH_AMBIENT_PARITY) != 0u) ? 0u : 1u;
+}
+
+// The sun of this trace, or `last`: of the last DI request.
+struct DiSun {
+  float4 toward;  // the way toward the middle of its disk, w 0: no sun
+  float4 light;   // its colour times the game's diffuse scale, which is w
+};
+DiSun DiSunOf(bool last) {
+  DiSun result;
+  result.toward = last ? di_last_sun[2u * (1u - DiParity())] : sun[uint2(0, 0)];
+  result.light = last ? di_last_sun[2u * (1u - DiParity()) + 1u] : sun[uint2(SUN_LIGHT_TEXEL, 0)];
+  return result;
 }
 
 // Torch `index` of this trace's whole list, or `last`: of the last trace's as that trace had it (rt_scene.hlsli lights_all).

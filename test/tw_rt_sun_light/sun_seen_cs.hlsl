@@ -95,7 +95,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const SunPixel pixel = SunPixelAt(int2(id.xy), position, near_grass);
   float3 colour;
   float smoke;
-  const float seen = SunSeen(pixel, SunLightPoint(float2(Random(uint4(id.xy, frame, DIM_SUN_DISK)), Random(uint4(id.xy, frame, DIM_SUN_DISK + 1u)))), colour, smoke);
+  const float3 shown = SunLightPoint(sun[uint2(0, 0)].xyz, float2(Random(uint4(id.xy, frame, DIM_SUN_DISK)), Random(uint4(id.xy, frame, DIM_SUN_DISK + 1u))));
+  const float seen = SunSeen(pixel, PixelSunStart(position, pixel.normal, shown), shown, colour, smoke);
   InterlockedAdd(probe[COMPARED], 1u);
   if (asuint(seen) != asuint(sun_visibility)) InterlockedAdd(probe[DIFFERENT_V], 1u);
   // tint_out is 1 - V x colour / V: two roundings.
@@ -107,14 +108,16 @@ void main(uint3 id : SV_DispatchThreadID) {
   [loop]
   for (uint point_index = 0u; point_index < POINTS; ++point_index) {
     const float2 uv = float2((point_index + 0.5f) / POINTS, frac(point_index * 0.61803399f + Random(uint4(id.xy, frame, DIM_SUN_DISK + 2u))));
-    const float3 direction = SunLightPoint(uv);
+    const float3 direction = SunLightPoint(sun[uint2(0, 0)].xyz, uv);
     const float3 start = PixelSunStart(position, pixel.normal, direction);
     const uint kind = (dot(depth_normal, direction) < 0.f) ? FROM_BEHIND : KindMet(start, direction);
     if (kind == 4u) continue;
     found[kind] |= 1u;
-    if (SunSeen(pixel, direction, colour, smoke) <= 0.f) continue;
-    if (!SunSeenConservative(start, direction)) found[kind] |= StepsOverSolid(pixel, start, direction) ? (1u << LEAK) : (1u << BLOCKED);
-    if (!SunSeenConservative(kept_start, direction)) found[kind] |= StepsOverSolid(pixel, kept_start, direction) ? (1u << KEPT_LEAK) : (1u << KEPT_BLOCKED);
+    if (SunSeen(pixel, start, direction, colour, smoke) > 0.f && !SunSeenConservative(start, direction)) {
+      found[kind] |= StepsOverSolid(pixel, start, direction) ? (1u << LEAK) : (1u << BLOCKED);
+    }
+    // The memory's final ray starts at the kept start too (rt_di_shade).
+    if (SunSeen(pixel, kept_start, direction, colour, smoke) > 0.f && !SunSeenConservative(kept_start, direction)) found[kind] |= StepsOverSolid(pixel, kept_start, direction) ? (1u << KEPT_LEAK) : (1u << KEPT_BLOCKED);
   }
   [unroll]
   for (uint kind = 0u; kind < 4u; ++kind) {

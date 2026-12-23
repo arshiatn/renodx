@@ -12,8 +12,9 @@
 // whole list, a power tile's outside the onion [NV: RTXDI FullSample DI\GenerateInitialSamples.hlsl:38-55, ReGIR_RIS].
 // [OURS, by the game, the steps up to 128: the picks come from the tile's list, uniformly, not from every light or a ReGIR
 // cell: the game's light shaders read one bit for each listed light, an unlisted one keeps the game's light. In every step local
-// lights alone, no BRDF ray (the game's lights are points, no ray can hit one), the sun and the sky in their own passes (ATN
-// 12-20, Q10, Q11).]
+// lights alone, no BRDF ray (the game's lights are points, no ray can hit one), the sky in its own passes (ATN 12-20, Q10).]
+// With DI_SUN the sun is the second kind of light: RTXDI's one try of its infinite lights, joined with the torches' pick as
+// RTXDI joins its kinds [NV: DI\InitialSampling.hlsli:605-668 RTXDI_SampleLightsForSurface, UserInterface.cpp:252, :278].
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_INITIAL_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_INITIAL_HLSLI_
 
@@ -38,10 +39,9 @@ RTXDI_DIReservoir DiInitialSample(uint2 pixel, RAB_Surface surface, inout RTXDI_
     }
   } else {
     const uint listed = countbits(surface.members.x) + countbits(surface.members.y) + countbits(surface.members.z) + countbits(surface.members.w);
-    if (listed == 0u) return reservoir;
     // As many picks however few lights the tile lists [NV: RTXDI-Library DI\InitialSampling.hlsli:272], pick i from the
-    // i-th of as many equal parts of the list [NV: DI\InitialSampling.hlsli:27, :280].
-    const uint tries = di_settings.initialSamplingParams.numLocalLightSamples;
+    // i-th of as many equal parts of the list [NV: DI\InitialSampling.hlsli:27, :280]. None without a listed light.
+    const uint tries = (listed != 0u) ? di_settings.initialSamplingParams.numLocalLightSamples : 0u;
     [loop]
     for (uint candidate = 0u; candidate < tries; ++candidate) {
       const float stratified = (RTXDI_GetNextRandom(rng) + (float)candidate) / (float)tries;
@@ -58,8 +58,26 @@ RTXDI_DIReservoir DiInitialSample(uint2 pixel, RAB_Surface surface, inout RTXDI_
         picked = light_sample;
       }
     }
-    RTXDI_FinalizeResampling(reservoir, 1.f, reservoir.M);
-    reservoir.M = 1.f;
+    if (tries != 0u) {
+      RTXDI_FinalizeResampling(reservoir, 1.f, reservoir.M);
+      reservoir.M = 1.f;
+    }
+  }
+  if ((di_flags & DI_SUN) != 0u) {
+    RTXDI_LightBufferRegion region = (RTXDI_LightBufferRegion)0;
+    region.firstLightIndex = SUN_LIGHT;
+    region.numLights = 1u;
+    RAB_LightSample candidate;  // not read, as the cells' last one above
+    const RTXDI_DIReservoir sun_pick = RTXDI_SampleInfiniteLights(rng, surface, di_settings.initialSamplingParams.numInfiniteLightSamples, region, candidate);
+    RTXDI_DIReservoir joined = RTXDI_EmptyDIReservoir();
+    RTXDI_CombineDIReservoirs(joined, reservoir, 0.5f, reservoir.targetPdf);
+    RTXDI_CombineDIReservoirs(joined, sun_pick, RTXDI_GetNextRandom(rng), sun_pick.targetPdf);
+    RTXDI_FinalizeResampling(joined, 1.f, 1.f);
+    joined.M = 1.f;
+    reservoir = joined;
+    if (RTXDI_IsValidDIReservoir(reservoir)) {
+      picked = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false), surface, RTXDI_GetDIReservoirSampleUV(reservoir));
+    }
   }
   if (di_settings.initialSamplingParams.enableInitialVisibility != 0u && RTXDI_IsValidDIReservoir(reservoir) && !RAB_GetConservativeVisibility(surface, picked)) {
     RTXDI_StoreVisibilityInDIReservoir(reservoir, 0.f, true);

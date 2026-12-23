@@ -26,9 +26,11 @@ namespace twattila::dlaa_bridge {
 // own normals, at the block's end (rt_eye). An older helper would take places from the eye for places in the world: refused.
 // v46 (R-2536): the whole list of torches in its own mapping, its length and the scene's middle grey at the block's end
 // (rt_light_total).
+// v62 (R-2545): the sun's share of each pixel out of the torches' memory, at the block's end (rt_sun_share). 47 to 60: no block has
+// them; 61 is another branch's.
 // VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
 // bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 46;
+constexpr uint32_t VERSION = 62;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -116,8 +118,9 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 // Values proposed by U1 (ours: the design names the meanings, not the numbers); 256 kept for U6p's smoke fallback.
 // - RT_DI_SUN (R-2545): the sun is one more light of the torches' memory. Sent with RT_DI_LIGHTS in both requests of a frame, the
 //   trace's (every surface pixel gets a memory: RT_LOCAL_LIGHTS with the light mask, the light surface and the DI textures, also
-//   by day with no torch) and the DI request's (which runs it); in one of the two alone, or without what it needs, no sun is in
-//   the memory (said once) and the torches run as without the bit.
+//   by day with no torch, and rt_sun_share) and the DI request's (which runs it); in one of the two alone, or without what it
+//   needs, no sun is in the memory (said once), RT_DI_OK_SUN stays clear and the game keeps its sun shadow. Not with RT_DI_NRD
+//   (NRD's shadow denoiser can not clean a share above 1).
 constexpr uint32_t RT_DI_UNIFIED = 2;
 constexpr uint32_t RT_DI_RESET = 4;
 constexpr uint32_t RT_DI_UNIFIED_RR = 8;
@@ -137,12 +140,15 @@ constexpr uint32_t RT_DI_SUN = 512;
 // - RT_DI_OK_UNIFIED: the trace request ran the unified primary (its route's pipelines ready): never without listed torches.
 // - RT_DI_OK_UNIFIED_PATHS: the last Light Bounce request ran ReSTIR PT; that request alone sets and clears it (a trace
 //   request without RT_DI_UNIFIED clears it too).
+// - RT_DI_OK_SUN (v62): the last DI request wrote rt_sun_share; cleared, set and kept as RT_DI_OK_LIGHTS. Only then K may stand in
+//   the game's sun draw.
 // The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 16 can run FSR
 // Ray Regeneration, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
 // test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
 constexpr uint32_t RT_DI_OK_UNIFIED = 2;
 constexpr uint32_t RT_DI_OK_UNIFIED_PATHS = 128;
+constexpr uint32_t RT_DI_OK_SUN = 1024;
 // Shared::rt_restir_flags (v32, a Light Bounce request's; helpers read RT_RESTIR_COMPATIBLE alone): ReSTIR GI's neighbours by
 // compatibility, Ray Reconstruction's decorrelation; the unified mode's GI stream (helpers from U1 on), and that stream alone
 // back to the hybrid. 8 is path guiding's (RT_RESTIR_GUIDE, restir_pg.md): kept free.
@@ -945,6 +951,13 @@ struct Shared {
   uint32_t rt_light_flags = 0;
   float rt_middle_grey = 0.f;
   uint32_t rt_light_fill = 0;
+  // The addon's (v62; 0: none), both with UAV access at least at the render size, written by the DI request that answers
+  // RT_DI_OK_SUN: the sun's share of each pixel (R16G16_FLOAT). x K: what the game's sun draw takes in place of its shadow (0
+  // where the pixel's one pick was a torch, above 1 where it was the sun; no shadow map, no other reader). y V: how much of the
+  // sun arrives, 0 to 1. Sky: both 1.
+  uint64_t rt_sun_share = 0;
+  // K's colour with Coloured Shadows (R8G8B8A8_UNORM: 1 - the filter, as rt_tint); rt_tint stays the trace's own ray's.
+  uint64_t rt_sun_share_tint = 0;
 };
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -952,7 +965,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 46) return sizeof(Shared);
+  if (version >= 62) return sizeof(Shared);
+  if (version >= 46) return offsetof(Shared, rt_sun_share);
   if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes
   if (version >= 41) return offsetof(Shared, rt_eye);  // v42: no bytes
   if (version >= 39) return offsetof(Shared, warm_features);
@@ -1005,7 +1019,9 @@ static_assert(offsetof(Shared, rt_geo_normal) == offsetof(Shared, rt_jitter) + s
               "no padding before v43's 64-bit handle in the 32- and 64-bit builds");
 static_assert(SharedBytes(45) == offsetof(Shared, rt_geo_normal) + sizeof(uint64_t),
               "v46 starts right after v43's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
+static_assert(SharedBytes(46) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
+              "no padding before v62's 64-bit handles in the 32- and 64-bit builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_sun_share_tint) + sizeof(uint64_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

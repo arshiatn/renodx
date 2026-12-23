@@ -14,9 +14,8 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SUN_LIGHT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SUN_LIGHT_HLSLI_
 
-// The direction to the point `uv` of the sun's disk, evenly over it: rt_sun_pixel.hlsli's.
-float3 SunLightPoint(float2 uv) {
-  const float3 centre = sun[uint2(0, 0)].xyz;
+// The direction to the point `uv` of the sun's disk around `centre`, evenly over it: rt_sun_pixel.hlsli's.
+float3 SunLightPoint(float3 centre, float2 uv) {
   return (sun_cone > 0.f) ? normalize(centre + DiskPoint(centre, sun_cone, uv)) : centre;
 }
 
@@ -105,12 +104,12 @@ bool SunSeenConservative(float3 origin, float3 direction) {
   return true;
 }
 
-// The exact ray of one point of the disk: V (leaves, cloth, grass, smoke) and, with Coloured Shadows, `colour`, the colour the
-// light took on its way (1: none). `smoke`: the smoke's part of V.
-float SunSeen(SunPixel pixel, float3 direction, out float3 colour, out float smoke) {
+// The exact ray of one point of the disk from `start` (PixelSunStart, or the start the memory keeps for the pixel): V (leaves,
+// cloth, grass, smoke) and, with Coloured Shadows, `colour`, the colour the light took on its way (1: none). `smoke`: the
+// smoke's part of V.
+float SunSeen(SunPixel pixel, float3 start, float3 direction, out float3 colour, out float smoke) {
   colour = 1.f;
   smoke = 1.f;
-  const float3 start = PixelSunStart(pixel.position, pixel.normal, direction);
   sun_tint = 1.f;
   float seen = SunRay(start, direction, NO_GRASS_SMOKE, ((flags & SHEETS_UNSELFED) != 0u) ? pixel.sheet : NO_SHEET).x;
   colour = sun_tint;

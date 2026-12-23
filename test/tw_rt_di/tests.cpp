@@ -1957,7 +1957,7 @@ int main(int argc, char** argv) {
     // The host's two lines, then what they do: after a shift the next trace reads the array the snapshot's last trace shaded.
     const std::string host = text_of(helper + "rt_d3d12.hpp");
     const bool host_lines =
-        host.find("(((frame % DI_RESERVOIR_ARRAYS) * 2) + di_array_turn) % DI_RESERVOIR_ARRAYS}") != std::string::npos
+        host.find("di_last_array = (((frame % DI_RESERVOIR_ARRAYS) * 2) + di_array_turn) % DI_RESERVOIR_ARRAYS;") != std::string::npos
         && host.find("di_array_turn_ = (objects.di_array_turn + (((objects.di_frame + 1) % DI_RESERVOIR_ARRAYS) * 2) + (DI_RESERVOIR_ARRAYS * 2)\n"
                      "                      - (((di_frame_ + 1) % DI_RESERVOIR_ARRAYS) * 2))\n                     % DI_RESERVOIR_ARRAYS;")
                != std::string::npos;
