@@ -288,8 +288,9 @@ struct Settings {
   // Smoke shadows: the lit particles drawn since the last trace (InstallSmokeShadows' shaders: smoke and dust) dim the
   // ray-traced sun, a frame late (CaptureParticles, rt_smoke).
   bool smoke_shadows = false;
-  // Ray-Traced Smoke Shadow Quality: the smoke's room (MAX_SMOKE_QUADS), 0 and 1, Low and Medium, the same; 4 and 5, Extreme and Maximum:
-  // twice and four times Ultra's particles too. A ray counts every particle it meets (R-854).
+  // Ray-Traced Smoke Shadow Quality: 0, Low: no smoke in the rays, its shadow read from the smoke's map (rt_scene.hpp
+  // SmokeMapStrength); from 1, Medium, the smoke's room (MAX_SMOKE_QUADS); 4 and 5, Extreme and Maximum: twice and four times
+  // Ultra's particles too. A ray counts every particle it meets (R-854).
   uint32_t smoke_quality = 1;
   bool nrd = false;            // Ray Tracing Denoiser: NRD without Ray Reconstruction (dlaa_bridge.h RT_NRD)
   // Faster AO (Experimental, R-1820): off (the default), NRD's AO reads each AO ray's hit distance (bridge

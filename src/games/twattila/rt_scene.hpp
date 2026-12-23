@@ -155,7 +155,7 @@ struct Sliders {
   float micromaps = 1.f;
   float gpu_micromaps = 1.f;
   float smoke_shadows = 0.f;  // games whose particles InstallSmokeShadows hooks
-  float smoke_quality = 1.f;
+  float smoke_quality = (graphics_page::SMOKE_MAP_BY_DEFAULT ? 0.f : 1.f);
   float smoke_fast_build = 0.f;  // SmokeFastBuildRow's (every game's graphics page)
   float tlas_fast_build = 0.f;   // TLAS Build (graphics_page.hpp's row): 0 Fast Trace, 1 Fast Build
   float denoiser = 1.f;  // Ray Tracing Denoiser (Attila's page): Built-in, NRD
@@ -2674,6 +2674,19 @@ inline void Uninstall() {
   UninstallScene();
 }
 
+// The strength of the smoke's map (smoke_map.hpp) under these settings, and the particles streamed for it: without the rays'
+// sun the map's own row, `strength`; with it the rays bring the smoke, but at Smoke Shadow Quality Low the map does in their
+// place: one read a pixel at any number of particles [NVIDIA: Particle Shadow Mapping, Bavoil and Jansen, GDC 2013].
+inline float SmokeMapStrength(Settings* settings, float strength) {
+  if (settings->sun_shadows) {
+    const bool from_map = settings->smoke_shadows && settings->smoke_quality == 0;
+    settings->smoke_shadows = settings->smoke_shadows && !from_map;
+    strength = (from_map ? 1.f : 0.f);
+  }
+  settings->stream_particles = strength > 0.f;
+  return strength;
+}
+
 // Smoke BLAS Fast Build (Experimental, off; helper113, Settings::smoke_fast_build): every game's graphics page makes the row
 // (graphics_page::Apply), next to Ray-Traced Smoke Shadow Quality, shown where Smoke Shadows are installed.
 inline renodx::utils::settings::Setting* SmokeFastBuildRow(Sliders* sliders, const feature_settings::AaSliders* aa) {
@@ -2687,7 +2700,10 @@ inline renodx::utils::settings::Setting* SmokeFastBuildRow(Sliders* sliders, con
       .tooltip = "Smoke Shadows' particles are made ready for the rays faster each frame (about 0.6 ms in thick smoke).\n"
                  "The shadows stay the same.",
       .labels = {"Off", "On"},
-      .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->smoke_shadows != 0.f; },
+      .is_enabled =
+          [sliders, aa] {
+            return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->smoke_shadows != 0.f && sliders->smoke_quality != 0.f;
+          },
       .is_visible = [] { return internal::smoke_shadows_installed; },
   };
 }
@@ -3276,12 +3292,13 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedSmokeQuality",
           .binding = &sliders->smoke_quality,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 1.f,
+          .default_value = (graphics_page::SMOKE_MAP_BY_DEFAULT ? 0.f : 1.f),
           .label = "Ray-Traced Smoke Shadow Quality",
           .section = section,
-          .tooltip = "Higher: more of the smoke casts a shadow, slower in thick smoke.\n"
-                     "Particles with a shadow at most: Low and Medium 32,768, High 65,536, Ultra 131,072, Extreme 262,144,\n"
-                     "Maximum 524,288. Past that the smallest give way. Extreme and Maximum also follow 2 and 4 times the particles.",
+          .tooltip = "Low: a shadow map of the smoke instead of rays: fast in any smoke, coarser close to it, none past 1 km.\n"
+                     "Medium and up: rays through every particle. Higher: more of the smoke casts a shadow, slower in thick smoke.\n"
+                     "Particles with a shadow at most: Medium 32,768, High 65,536, Ultra 131,072, Extreme 262,144, Maximum 524,288.\n"
+                     "Past that the smallest give way. Extreme and Maximum also follow 2 and 4 times the particles.",
           .labels = {"Low", "Medium", "High", "Ultra", "Extreme", "Maximum"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->smoke_shadows != 0.f; },
           .is_visible = [] { return internal::smoke_shadows_installed; },
