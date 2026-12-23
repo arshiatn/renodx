@@ -7,7 +7,7 @@
 // body known, and this frame's lists empty. BODY_PASS_UNLINK, then BODY_PASS_LINK, after them: a rigid thing by the add-on's answer,
 // which wins over rt_place's link (the same mesh at the same place: in a row of equal stakes that move up, the next one).
 // BODY_PASS_CLOTH: runs of clusters that the processor pairs.
-// src: spec:dxvk-remix@rtx_accel_manager.cpp:2236-2297 (every surface's last number, invalid where it is gone).
+// src: spec:dxvk-remix@a437ee8:src/dxvk/rtx_render/rtx_accel_manager.cpp:2233-2297 (this frame's number by last frame's, invalid where it is gone).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_body_links.h -Vn RT_BODY_LINKS.
 #include "./rt_body_map.hlsli"
 

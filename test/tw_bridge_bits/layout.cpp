@@ -14,6 +14,8 @@ static_assert(SharedBytes(43) == 964976);
 static_assert(SharedBytes(45) == 964976);
 static_assert(SharedBytes(46) == 964992);
 static_assert(SharedBytes(65) == 965008);
+static_assert(SharedBytes(66) == 1100208);
+static_assert(offsetof(Shared, rt_bodies_texture) == 965008 && offsetof(Shared, rt_placement_bodies) == 965036);
 static_assert(offsetof(Shared, rt_light_total) == 964976 && offsetof(Shared, rt_light_fill) == 964988);
 static_assert(offsetof(Shared, rt_eye) == 964936 && sizeof(Shared::rt_eye) == 16);
 static_assert(offsetof(Shared, rt_jitter) == 964952 && sizeof(Shared::rt_jitter) == 16);
