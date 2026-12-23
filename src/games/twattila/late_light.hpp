@@ -13,7 +13,8 @@
 // Here, between the game's first such draw and the first reader of its light buffer:
 // 1. The game's draw runs with t49 / t50 null: the surface fully lit in the light buffer.
 // 2. Right after it the same draw with t49 = 1 in the shader's whole-light build: the surface in full shadow, into `dark`.
-//    [OURS] NVIDIA shades such a surface in the ray pass; the game's water is its own D3D11 pixel shader, whose inputs stand at
+//    [NV: GPU Gems 1, chapter 9, 9.2.1 and Listing 9-1: the light in a pass of its own over the ambient] NVIDIA's newer samples
+//    shade such a surface in the ray pass; the game's water is its own D3D11 pixel shader, whose inputs stand at
 //    that draw alone and which can not trace. Its light is A + visibility x B, so the two draws hold all of it.
 // 3. The same draw with our geometry and pixel shader: the surface's depth and its triangle's normal, for the helper.
 // 4. At the first copy of the depth or the light, bind of other targets, or reader of the light: the helper's request (the
