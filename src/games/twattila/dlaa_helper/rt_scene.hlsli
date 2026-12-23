@@ -495,11 +495,13 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
   return nearest ? SMOKE_DARK_SHARE : 0.f;
 }
 
-// The light alone.
-float SmokeTransmittance(float3 origin, float3 direction, float range, float faint = 0.f, float chance = 0.f) {
+// The light alone; by chance (`faint`, `chance`) in a form of its own: with their defaults here a call of the form before R-854,
+// whose fourth argument was a count of particles (2u), would compile and give twice the sun's light.
+float SmokeTransmittance(float3 origin, float3 direction, float range, float faint, float chance) {
   float stopped_at;
   return SmokeTransmittance(origin, direction, range, false, 0u, stopped_at, faint, chance);
 }
+float SmokeTransmittance(float3 origin, float3 direction, float range) { return SmokeTransmittance(origin, direction, range, 0.f, 0.f); }
 
 // Whether a sprite soldier or far tree only the sun meets (RT_SUN_ONLY) stands toward it: SmokeTransmittance without the
 // smoke, for the fog, which reads the smoke from a map (rt_smoke_map.hlsli).
