@@ -7749,10 +7749,13 @@ int wmain(int argc, wchar_t** argv) {
     const Site& lod_site = SITES[LOD_HOOK];
     const Site& sprite_site = SITES[SPRITE_MID];
     // The sound guard row's written fields and the effect calls' two too: a case before this one may have pointed them at
-    // its relay and its jumps.
+    // its relay and its jumps; and the shadow length's no-op.
     const auto restore_sites = [&] {
       for (const Site& site : SITES) {
-        if (site.kind != SITE_HOOK && site.kind != SITE_MID && site.row != ROW_SOUND_GUARD) continue;
+        if (site.kind != SITE_HOOK && site.kind != SITE_MID && site.row != ROW_SOUND_GUARD
+            && site.label != LABEL_SHADOW_LENGTH_UNDER) {
+          continue;
+        }
         std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
       }
       for (const effect_calls::Call& call : {effect_calls::ADD_CALL, effect_calls::TYPE_CALL}) {

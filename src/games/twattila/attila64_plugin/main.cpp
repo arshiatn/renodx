@@ -799,7 +799,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     // A size site's two floats become the key's size at every level, a cascade site's number Medium's (2 cascades, 0), as
     // the 32-bit add-on writes them (graphics_hooks.hpp shadow_map::Set; its sizes keep Medium at half), the shadow
-    // length's a no-op (steady_shadows.hpp). A site whose key asks for nothing is only checked: the row is in once all of its sites are the game's, so a later key applies at the next start.
+    // length's a no-op (steady_shadows.hpp). A site whose key asks for nothing is only checked: the row is in once all of
+    // its sites are the game's, so a later key applies at the next start.
     const bool size_rewritten = (shadow_sizes_written && IsShadowSizeSite(site));
     // The four cascade sites by name: another patch site of the row would not get a cascade number.
     const uint8_t* own_bytes = nullptr;
