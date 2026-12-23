@@ -1828,10 +1828,12 @@ static std::string BindHost(const Frame& frame, const json& event, HostResources
     }
     const auto& code = frame.copies[host["vs"]["shader"].get<size_t>()].subresources[0].data;
     ComPtr<ID3D11InputLayout> layout;
-    if (!keep("layout", std::format("{} {}", code_of(code), ia["layout"].dump()), std::addressof(layout),
-              [&](ID3D11InputLayout** made) {
-                return device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), code.data(), code.size(), made);
-              })) {
+    // A vertex shader without inputs (the smoke's, which reads its puffs from buffers) has an empty layout: none is bound.
+    if (!elements.empty()
+        && !keep("layout", std::format("{} {}", code_of(code), ia["layout"].dump()), std::addressof(layout),
+                 [&](ID3D11InputLayout** made) {
+                   return device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), code.data(), code.size(), made);
+                 })) {
       refuse("its input layout could not be made");
     }
     context->IASetInputLayout(layout.Get());
