@@ -1873,6 +1873,7 @@
 - [x] 12-23 19:3x: R-2654: every test green; one review next, then one traced game frame (12-24) decides Owner: coord.
 - [x] 12-23 19:5x: R-2574: 12-23 19:5x: step P1 (tree, walk, test) reviewed: yes, may merge after the reader's patches 1_empty_bins, 2_not_finite, 3_worn_tree (N/light_tree_read) and one test run; then P2 with the 7 points of its review.md; NVIDIA's switch splitAlongLargest = one timing arm; two levels only on ATN's word Owner: coord.
 - [x] 12-23 20:5x: R-2654: ready to merge: the three red pixel rows were a fixed rounding bound in the test; 0 of 329,423 pixels off; one traced start (12-24) decides whether every far soldier is named; R-2574: P1 ready to merge (38 of 38 lines, all planted faults caught); P2's brief is being read; R-610: frame generation's memory after switching off: 45 MB stay (before 354), both planted faults caught; one reader, then the whole-card test in a quiet hour; R-2818: ReSTCV: both red checks were the test's own (pixels without a surface, rounding); runs again with NVIDIA's packed normals; R-2920: the faster helper build is in the common branch since 20:25 Owner: coord.
+- [x] 12-23 20:5x: R-2409: water caustics are in the common branch (off until their cost is measured); R-2520: last frame's scene for the torches is in the common branch since 20:54 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
