@@ -132,6 +132,9 @@ class RrgMarker {
     return true;
   }
 
+  // The helper ends itself, the game gone, its graphics card alive: no call was stopped. Verdict and losses stay.
+  void EndedHere() { file_->running = {}; }
+
   // To the disk: a whole PC that stops loses a mapped page. Slow; not on a request thread.
   void Flush() const {
     FlushViewOfFile(file_, sizeof(RrgMarkerFile));

@@ -193,6 +193,16 @@ class RrgLibrary {
     word_ = nullptr;
   }
 
+  // The helper ends by itself (the game is gone, the card is not lost), a start or a context's first frames perhaps still
+  // running: they were not stopped, and nothing is counted after this.
+  void EndsOrdinarily() {
+    const std::scoped_lock lock(mark_mutex_);
+    ended_ = true;
+    if (marker_.Opened()) {
+      marker_.EndedHere();
+    }
+  }
+
   // Around every call into AMD's denoiser: the marker's count of `step` and RRG_OK_INSIDE stand while one lives.
   class Inside {
    public:
@@ -438,14 +448,18 @@ class RrgLibrary {
 
   void Raise(RrgStep step) {
     const std::scoped_lock lock(mark_mutex_);
-    marker_.Raise(step);
+    if (!ended_) {
+      marker_.Raise(step);
+    }
     if (inside_++ == 0 && word_ != nullptr) {
       InterlockedOr(word_, static_cast<LONG>(RRG_OK_INSIDE));
     }
   }
   void Lower(RrgStep step) {
     const std::scoped_lock lock(mark_mutex_);
-    marker_.Lower(step);
+    if (!ended_) {
+      marker_.Lower(step);
+    }
     if (--inside_ == 0 && word_ != nullptr) {
       InterlockedAnd(word_, ~static_cast<LONG>(RRG_OK_INSIDE));
     }
@@ -670,8 +684,9 @@ class RrgLibrary {
 
   const Setup setup_;
 
-  std::mutex mark_mutex_;  // marker_'s counts, inside_ and word_ are one thing
+  std::mutex mark_mutex_;  // marker_'s counts, ended_, inside_ and word_ are one thing
   RrgMarker marker_;
+  bool ended_ = false;
   uint32_t inside_ = 0;
   volatile LONG* word_ = nullptr;
 

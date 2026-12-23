@@ -2695,6 +2695,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   rt_work.changed.notify_all();
   rt_worker.join();
+#if defined(RENODX_RRG)
+  // Not with the card lost: the game may have gone with it, in AMD's first frames, before a request here could tell.
+  if (ray_regeneration != nullptr && exit_code == twattila::dlaa_bridge::HELPER_EXIT_DONE && !(scene && scene->Removed())) {
+    ray_regeneration->EndsOrdinarily();
+  }
+#endif
   wait_release(&scene_release);
   wait_release(&reconstruction_release);
   // The game and its window are gone: nothing to wait for on FSR's or XeSS's swap chain, nor for a parked one's making.

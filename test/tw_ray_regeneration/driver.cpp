@@ -1687,6 +1687,30 @@ void LibraryCells(Card* card) {
     Line(steady.ran.faults.empty() && marked && counted && steady.ran.slowest_ms < 50. && (word & static_cast<LONG>(RRG_OK_INSIDE)) == 0,
          std::format("a slow start beside another place's frames: marks {} and {}, frames {:.2f} ms, slowest {:.2f} ({})", marked, counted, steady.ran.usual_ms, steady.ran.slowest_ms, Told(steady.ran.faults)));
   }
+  // The helper ends while a start runs: the marker holds nothing, neither then nor once the start came back.
+  {
+    const std::filesystem::path marker = folder / L"ended.mark";
+    std::error_code ignored;
+    std::filesystem::remove(marker, ignored);
+    mock.Start({});
+    library = NewLibrary(card, folder, marker);
+    mock.state->plan.create_ms = 500;
+    Helper helper(card, library, Cell{.name = "ended"});
+    helper.Step();
+    std::this_thread::sleep_for(std::chrono::milliseconds{100});
+    const auto create_count = [&] {
+      const std::vector<uint8_t> bytes = ReadAll(marker);
+      return (bytes.size() == sizeof(RrgMarkerFile) ? int{reinterpret_cast<const RrgMarkerFile*>(bytes.data())->running[static_cast<size_t>(RrgStep::CREATE)]} : -1);
+    };
+    const int before = create_count();
+    library->EndsOrdinarily();
+    const int ended = create_count();
+    helper.WaitMade();
+    const int after = create_count();
+    mock.state->plan.create_ms = 0;
+    helper.Close();
+    Line(before == 1 && ended == 0 && after == 0, std::format("the helper ends beside a start: the marker's count {}, {}, {}", before, ended, after));
+  }
   // AMD's own checks run with Log Details alone.
   for (const bool details : {false, true}) {
     mock.Start({});
