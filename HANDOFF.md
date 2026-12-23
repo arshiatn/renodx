@@ -1743,6 +1743,7 @@
 - [x] 12-23 12:1x: R-2826: landed in join_1220 d0b6199d5 (surface normal + direction of the bounce); open: Full rate .944 below its bar .96, see R-2877 Owner: coord.
 - [x] 12-23 12:1x: R-2849: K2: two GPU error events (nvlddmkm 153) at 10:32 on 12-23 while its scene 'captures past a row of groups' ran: cause + cure + failing test before the merge Owner: coord.
 - [x] 12-23 12:2x: R-2815: S1 finished on reflect_s1_1223b 11eb290a2: start off the surface + the hit's own shine; full size 0.48 / 0.88 / 1.21 ms at roughness 0.03 / 0.4 / 0.8; merge after reader RS2 Owner: coord.
+- [x] 12-23 12:2x: R-2435: both cures in steady_shadows_1223b fe5916765; two readers; merges after the ride Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
