@@ -3,7 +3,7 @@
 // W1 the map of the waves, all 10 battle waters: >= 99.9 % of the texels within 0.0045 of the normal the uncut shader itself writes to the
 //    G-buffer from the same place (0.004 + its 16-bit colour); the water's height within 1 mm.
 // W2 the patched shader, 10 waters, the refraction whole and half as large: with a picture X on the bed it draws what the game's own shader
-//    draws over the refraction x (1 + X): >= 99.9 % of the pixels within 0.3 %. Arm: X two texels to the side.
+//    draws over the refraction x (1 + X): >= 99.9 % of the pixels within 0.3 %. With nothing laid >= 99.9 % have the game's bits. Arm: X two texels to the side.
 // W3 everything the draw had bound is bound after it; the objects freed (the row at 0) are held by nothing; no water in any map: nothing laid.
 // The rest is written into <out> for judge.py (its bars stand there): slices over still, leaning and recorded waves, a sine, half the map
 // without water, planted faults, a bed over all levels, and a recorded river (the game's camera, depth and normals) against exact light.
@@ -195,7 +195,7 @@ struct Scene {
   ComPtr<ID3D11Buffer> camera_constants, water_constants, lighting_constants, sea_constants, shadow_constants, own_constants;
   ComPtr<ID3D11Texture2D> normal;
   std::array<ComPtr<ID3D11RenderTargetView>, 4> targets;
-  ComPtr<ID3D11ShaderResourceView> bed_depth, refraction, waves, sea_waves, swell, cube, white, lit, dark_array;
+  ComPtr<ID3D11ShaderResourceView> bed_depth, refraction, waves, sea_waves, swell, cube, white, black, lit, dark_array;
   ComPtr<ID3D11SamplerState> wrap, compare;
   ComPtr<ID3D11RasterizerState> both_sides;
   std::map<uint32_t, ComPtr<ID3D11VertexShader>> vertices;
@@ -226,6 +226,7 @@ struct Scene {
     lighting[2] = static_cast<float>(-std::sin(e));
     lighting[3] = static_cast<float>(-std::cos(e) * std::sin(a));
     lighting[4] = lighting[5] = lighting[6] = 1.f;  // no sky: the sun is all of the light
+    std::ranges::copy(std::array{0.91f, 0.9f, 0.87f, 0.4f}, lighting.begin() + 40);  // what a metre of water lets through, a recorded day's
     lighting_constants = Constants(lighting.data(), sizeof(lighting));
   }
   // The water: its middle's x and z, height, half its size in x and in z.
@@ -269,6 +270,8 @@ void MakeScene(const fs::path& game_shaders, const fs::path& waves) {
   }
   constexpr std::array<float, 4> WHITE = {1.f, 1.f, 1.f, 1.f};
   scene.white = ViewOf(Texture(1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, WHITE.data(), 16).Get());
+  constexpr std::array<float, 4> BLACK = {};
+  scene.black = ViewOf(Texture(1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, BLACK.data(), 16).Get());
   scene.lit = ViewOf(Texture(1, 1, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, WHITE.data(), 4).Get());
   // The seas' swell holds angles, 0.5: none; up to 17 degrees each here.
   constexpr UINT SWELL = 64;
@@ -302,8 +305,9 @@ void MakeScene(const fs::path& game_shaders, const fs::path& waves) {
   Must(device->CreateSamplerState(&compare, scene.compare.GetAddressOf()), "a sampler");
   constexpr D3D11_RASTERIZER_DESC BOTH_SIDES = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
   Must(device->CreateRasterizerState(&BOTH_SIDES, scene.both_sides.GetAddressOf()), "a state");
-  // OceanSharedConstants, the other constants the shaders declare: ones, so no wave is scaled away.
+  // OceanSharedConstants: ones, so no wave is scaled away. The others the shaders declare: nothing, no fog.
   std::vector<float> ones(1024, 1.f);
+  ones[12] = 0.1f;  // g_transparency_exponential_scale: clear water, its bed seen
   scene.sea_constants = Constants(ones.data(), ones.size() * 4);
   std::vector<float> none(1024, 0.f);
   scene.shadow_constants = Constants(none.data(), none.size() * 4);
@@ -370,10 +374,12 @@ const water::WaterShader& Bind(uint32_t hash) {
   if (sea) {
     context->PSSetShaderResources(0, 1, scene.sea_waves.GetAddressOf());
     context->PSSetShaderResources(4, 1, scene.cube.GetAddressOf());
+    for (UINT slot = 6; slot < 13; ++slot) context->PSSetShaderResources(slot, 1, scene.black.GetAddressOf());  // overlays and foam: none
     context->PSSetShaderResources(1, 1, scene.swell.GetAddressOf());
     context->PSSetShaderResources(2, 1, scene.swell.GetAddressOf());
-    context->PSSetShaderResources(9, 1, scene.dark_array.GetAddressOf());
+    // The foam's array: at t9 in the one that reads the shadow map at t8, else at t8.
     if (hash == 0x2BD86A89) context->PSSetShaderResources(8, 1, scene.lit.GetAddressOf());
+    if (hash == 0x2BD86A89) context->PSSetShaderResources(9, 1, scene.dark_array.GetAddressOf());
     if (hash != 0x2BD86A89) context->PSSetShaderResources(8, 1, scene.dark_array.GetAddressOf());
   } else {
     context->PSSetShaderResources(1, 1, scene.cube.GetAddressOf());
@@ -386,9 +392,9 @@ const water::WaterShader& Bind(uint32_t hash) {
   for (UINT slot = 0; slot < 16; ++slot) context->PSSetSamplers(slot, 1, scene.wrap.GetAddressOf());
   if (hash == 0x2E9F5935) context->PSSetSamplers(2, 1, scene.compare.GetAddressOf());
   if (hash == 0x2BD86A89 || hash == PLANE) context->PSSetSamplers(1, 1, scene.compare.GetAddressOf());
-  for (UINT slot = 1; slot < 8; ++slot) context->PSSetConstantBuffers(slot, 1, scene.sea_constants.GetAddressOf());
+  for (UINT slot = 1; slot < 8; ++slot) context->PSSetConstantBuffers(slot, 1, scene.shadow_constants.GetAddressOf());
+  if (sea) context->PSSetConstantBuffers(shader.sea_slot, 1, scene.sea_constants.GetAddressOf());
   context->PSSetConstantBuffers(0, 1, scene.camera_constants.GetAddressOf());
-  if (shader.lighting_slot == 2) context->PSSetConstantBuffers(1, 1, scene.shadow_constants.GetAddressOf());
   context->PSSetConstantBuffers(shader.lighting_slot, 1, scene.lighting_constants.GetAddressOf());
   if (hash == OWN) context->PSSetConstantBuffers(6, 1, scene.own_constants.GetAddressOf());
   return shader;
@@ -561,8 +567,9 @@ void ShaderTests(const fs::path& game_shaders) {
       const auto dark = draw(scene.pixels[shader.hash].Get(), plain_view, nullptr);
       const auto ours = draw(with_light.Get(), plain_view, laid_view);
       const auto off = draw(with_light.Get(), plain_view, nullptr);
+      const auto again = draw(scene.pixels[shader.hash].Get(), plain_view, nullptr);
       const auto arm = draw(with_light.Get(), plain_view, aside_view);
-      size_t drawn = 0, right = 0, same = 0, arm_right = 0, seen = 0;
+      size_t drawn = 0, right = 0, same = 0, arm_right = 0, seen = 0, itself = 0;
       for (size_t at = 0; at < truth.size(); ++at) {
         if (truth[at][0] == -1.f || !std::isfinite(truth[at][0])) continue;
         ++drawn;
@@ -575,11 +582,12 @@ void ShaderTests(const fs::path& game_shaders) {
         arm_right += near_to(arm) ? 1 : 0;
         seen += near_to(dark) ? 0 : 1;
         same += (off[at] == dark[at]) ? 1 : 0;
+        itself += (again[at] == dark[at]) ? 1 : 0;
       }
       const double count = static_cast<double>(std::max<size_t>(drawn, 1));
-      Bar(drawn > 1000000 && right >= 0.999 * count && same == drawn && seen >= 0.5 * count && arm_right <= 0.5 * count,
-          std::format("W2 {:08X}, refraction 1 / {}: {:.3f} % of {} pixels as the game's shader over the lit bed; nothing laid: {:.3f} % the game's bits; the light shows in {:.0f} %; "
-                      "arm two texels aside: {:.1f} % right (must be under 50)", shader.hash, divided, 100. * right / count, drawn, 100. * same / count, 100. * seen / count, 100. * arm_right / count));
+      Bar(drawn > 1000000 && right >= 0.999 * count && same >= 0.999 * count && seen >= 0.5 * count && arm_right <= 0.5 * count,
+          std::format("W2 {:08X}, refraction 1 / {}: {:.3f} % of {} pixels as the game's shader over the lit bed; nothing laid: {:.3f} % the game's bits (the game's own shader drawn twice: {:.3f} %); the light shows in {:.0f} %; "
+                      "arm two texels aside: {:.1f} % right (must be under 50)", shader.hash, divided, 100. * right / count, drawn, 100. * same / count, 100. * itself / count, 100. * seen / count, 100. * arm_right / count));
     }
   }
 }
@@ -803,6 +811,11 @@ int main(int argc, char** argv) {
     };
     time("a lake, one draw, three maps", PLANE, 1);
     time("a river strip, 33 draws, four maps", 0x2E9F5935, 33);
+    light::internal::runtime = {};
+    Draw(PLANE);
+    Plant(source, "float2(-1.f, 1.f), 0.5f, 1.f)", "float2(-1.f, 1.f), 2.f, 1.f)");
+    time("a lake, the footprints' corners worked out, none drawn", PLANE, 1);
+    Plant(source, "float2(-1.f, 1.f), 0.5f, 1.f)", "float2(-1.f, 1.f), 0.5f, 1.f)");
     scene.SetWater(EYE[0] + 300., EYE[2], SURFACE, 100., 100.);
     time("no water in any map", PLANE, 1);
     return 0;
