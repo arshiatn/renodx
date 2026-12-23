@@ -230,6 +230,9 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
   const ListedLight torch = ListedLightOf(light.index, false);
   light_sample.position = torch.place.xyz;
   if ((torch.kind & TORCH_REAL) != 0u) {
+#if defined(MUTANT_POINT_LOST)
+    uv = 0.f;  // tests only: a shift that does not land on the path's own point
+#endif
     float chance;
     light_sample.position = LightPoint(surface.origin, torch.place.xyz, light_size, uv, true, chance);
     light_sample.radiance = RealListedLightArriving(torch, surface.origin, surface.normal, light_sample.position, direction, light_distance);
@@ -638,20 +641,21 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         for (uint pick_number = 0u; pick_number < picks; ++pick_number) {
           LightPick pick;
           float factor = 0.f;
+          // The points of the real torches: a sampler of their own, started from the picks', which it leaves where it is.
+          const RTXDI_RandomSamplerState picks_rng = random.initialRandomSamplerState;
+          RTXDI_RandomSamplerState point_rng =
+              RTXDI_CreateRandomSamplerFromDirectSeed(Pcg4d(uint4(picks_rng.seed, picks_rng.index, LIGHT_POINT_KIND_SHIFT, 0u)).y, 0u);
           if (TORCH_REGIR) {
             const RabRegirSurface at = {surface.origin, surface.normal};
             const RTXDI_LocalLightSelectionContext cell = RTXDI_InitializeLocalLightSelectionContextReGIRRIS(
                 random.initialCoherentRandomSamplerState, RegirLights(), RegirLightTiles(), regir, at);
-            // The points' own sampler starts from the picks' and leaves it where it is.
-            const RTXDI_RandomSamplerState picks_rng = random.initialRandomSamplerState;
-            RTXDI_RandomSamplerState point_rng =
-                RTXDI_CreateRandomSamplerFromDirectSeed(Pcg4d(uint4(picks_rng.seed, picks_rng.index, LIGHT_POINT_KIND_SHIFT, 0u)).y, 0u);
             pick = PickTorchLight(cell, surface.origin, surface.normal, random.initialRandomSamplerState, point_rng);
             factor = pick.weight;
           } else {
             float total;
             pick = PickLocalLight(surface.origin, surface.normal, RTXDI_GetNextRandom(random.initialRandomSamplerState), total);
             if (pick.weight > 0.f) factor = total / (pick.weight * (float)LOCAL_LIGHT_PICKS);
+            if (LightReal(pick.index)) pick.uv = TorchPointWord(point_rng);  // picked by its centre's light, lit from this point
 #if defined(MUTANT_LIGHT_FACTOR)
             factor *= (float)LOCAL_LIGHT_PICKS;  // tests only: each pick counted as the only one
 #endif

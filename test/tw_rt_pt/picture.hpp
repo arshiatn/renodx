@@ -30,6 +30,7 @@
 
 #include <Rtxdi/RtxdiUtils.h>
 
+#include "../../src/games/twattila/dlaa_bridge.h"
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
 #include "./gpu.hpp"
 
@@ -96,6 +97,7 @@ struct LightConstants {
   uint32_t listed_lights_last = 0;
   std::array<Row4, 128> light_colours = {};
   std::array<uint8_t, 128> light_previous = {};
+  std::array<uint8_t, 128> light_kinds = {};
 };
 
 // A torch of the whole list (rt_scene.hlsli ListedLight) and the room of a trace's half of it.
@@ -171,6 +173,9 @@ class Picture {
   bool lamps_mapped = true;
   // What each lamp's light is multiplied by, and a test's own buffers by their shader names (they go before the picture's).
   std::array<float, 3> lamp_power = {1.f, 1.f, 1.f};
+  // The lamps' kind byte (dlaa_bridge.h RT_LIGHT_*) and their sphere's radius in metres (a real one's).
+  uint8_t lamp_kind = 0;
+  float lamp_radius = 0.f;
   std::map<std::string, Bound> added;
 
   Picture(Gpu* gpu, std::string repository, std::string include)
@@ -264,6 +269,7 @@ class Picture {
     for (size_t lamp = 0; lamp < lamp_power.size(); ++lamp) {
       for (float& channel : lights.light_colours[lamp]) channel *= lamp_power[lamp];
     }
+    lights.light_kinds.fill(lamp_kind);
     lights.light_previous.fill(255);
     lights.light_previous[0] = 0;
     lights.light_previous[1] = 1;
@@ -273,7 +279,7 @@ class Picture {
     const auto list_lamps = [&](uint32_t half) {
       for (uint32_t lamp = 0; lamp < lights.light_count; ++lamp) {
         const Row4& colour = lights.light_colours[lamp];
-        listed_written_[half + lamp] = {.place = lights.lights[lamp], .colour = {colour[0], colour[1], colour[2]}};
+        listed_written_[half + lamp] = {.place = lights.lights[lamp], .colour = {colour[0], colour[1], colour[2]}, .kind = lamp_kind};
       }
     };
     list_lamps(LISTED_ROOM);
@@ -290,7 +296,7 @@ class Picture {
       maps_written_[LISTED_ROOM + lights.light_previous[lamp]] = lamp;
     }
     constexpr uint32_t LEAF_MICROMAPS = 128;  // rt_scene.hlsli
-    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT};
+    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT, 0, 0, std::bit_cast<uint32_t>(lamp_radius)};
     const auto texture = [](const ComPtr<ID3D12Resource>& resource) { return Bound{.resource = resource.Get(), .format = resource->GetDesc().Format}; };
     std::map<std::string, Bound> bound = {
         {"scene", {.resource = top_.Get()}},

@@ -1173,6 +1173,14 @@ static const uint TORCH_CANDIDATES = 2u;
 // reaches it; its numbers RTXDI's sampler on the seed's kind + TORCH_KIND_SHIFT. Else LocalLights (the RTXDI-less builds:
 // LocalLights itself, today's shaders to the byte; a function around it reordered dxc's SHaRC paths).
 #if defined(PATH_REGIR)
+// A point of a real torch's sphere for one sample, in the 16 bits a side that a path's reservoir keeps of it.
+uint TorchPointWord(inout RTXDI_RandomSamplerState rng) {
+  RTXDI_SampledLightData at = RTXDI_SampledLightData_CreateInvalidData();
+  const float u = RTXDI_GetNextRandom(rng);
+  RTXDI_SampledLightData_SetUVData(at, float2(u, RTXDI_GetNextRandom(rng)));
+  return at.uvData;
+}
+
 // TorchLight's pick for a surface: TORCH_CANDIDATES of the ReGIR `cell`'s picks (its caller's sampler built it) resampled
 // by what each gives it (LightArriving, RTXDI's streaming RIS) on `rng`; the pick's weight its RIS weight. A real torch gives it
 // what the candidate's own point of its sphere does, drawn on `point_rng` [NV: RTXDI-Library DI\InitialSampling.hlsli:284 a uv
@@ -1198,8 +1206,7 @@ LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, 
     if (weight > 0.f) {
       const ListedLight torch = ListedLightOf(index, false);
       if ((torch.kind & TORCH_REAL) != 0u) {
-        const float u = RTXDI_GetNextRandom(point_rng);
-        RTXDI_SampledLightData_SetUVData(at, float2(u, RTXDI_GetNextRandom(point_rng)));
+        at.uvData = TorchPointWord(point_rng);
         float chance;
         arriving = RealListedLightArriving(torch, surface, normal,
                                            LightPoint(surface, torch.place.xyz, light_size, RTXDI_SampledLightData_GetUVDataFloat2(at), true, chance),
