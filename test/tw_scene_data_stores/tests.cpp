@@ -21,7 +21,7 @@
 //    of the instance keeps the instance's one answer, also those that read the vertex after it was emptied (the pass run
 //    twice, a barrier between: the second's marks are what the last group of the first could write), and an instance whose
 //    first vertex came as a NaN (its bones gone) stays out.
-// 9. A puff of smoke's square comes out at 0.75 of its size (rt_scene.hlsli SMOKE_CORE) round its own middle, within PUFF_OFF.
+// 9. A puff of smoke's square comes out as large as its opacity needs (rt_scene.hlsli SmokeReach) round its own middle, within PUFF_OFF.
 //    CONTROL: the middle of the wrong side of its two triangles.
 // Cases: captures of 1..200 triangles off the vertex texture's threes, slots adjacent and apart, unplaced and short ones, every
 // kind, far-off and stretched triangles, grass past its range; clusters of 1, 85, 127 and 128 triangles, from templates and
@@ -139,6 +139,12 @@ Uint4 Vertex(float x, float y, float z) {
 }
 
 enum class Garbage { NO, FAR_OFF, STRETCHED };
+
+// rt_scene.hlsli SmokeReach. `word`: a puff's corner, its low half +-(1 + opacity).
+double SmokeReach(uint32_t word) {
+  const double opacity = std::abs(static_cast<double>(DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(word)))) - 1.0;
+  return 0.75 * (0.5 - std::sin(std::asin((2.0 * std::min((1.0 / 255.0) / std::max(0.7 * opacity, 1.0e-6), 1.0)) - 1.0) / 3.0));
+}
 
 // A triangle near (`x`, 0, `depth`) with edges of a few metres; `part`: MAX_PART's 200 m or MAX_EDGE's 5000 m stretch it.
 std::array<Uint4, 3> Triangle(float x, float depth, bool part, Garbage garbage) {
@@ -285,6 +291,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
         for (const Uint4& corner : Triangle(Between(-900.f, 900.f), Between(-900.f, 900.f), part,
                                             (garbage == 0) ? Garbage::FAR_OFF : ((garbage == 1) ? Garbage::STRETCHED : Garbage::NO))) {
           scene.vertices.push_back(corner);
+          if ((capture.kind.record_flags & RECORD_SMOKE) != 0) scene.vertices.back()[3] |= 0xBC00u;  // -(1 + opacity), 0 to 1
         }
         if (updated) {
           const std::span corners = std::span(scene.vertices).last(3);
@@ -365,7 +372,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
           std::array<double, 3> place = {};
           for (size_t axis = 0; axis < 3; ++axis) {
             const double middle = 0.5 * (static_cast<double>(std::bit_cast<float>(scene.vertices[first][axis])) + std::bit_cast<float>(scene.vertices[first + opposite][axis]));
-            place[axis] = middle + (0.75 * (std::bit_cast<float>(scene.vertices[first + corner][axis]) - middle));
+            place[axis] = middle + (SmokeReach(scene.vertices[first][3]) * (std::bit_cast<float>(scene.vertices[first + corner][axis]) - middle));
           }
           return place;
         };

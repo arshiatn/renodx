@@ -273,7 +273,8 @@
       // distance.
       if (asks && result.x > 0.f) {
         float stopped_at;
-        result.x *= SmokeTransmittance(start, toward, 1.0e4f, filtered, stopped_at);
+        result.x *= SmokeTransmittance(start, toward, 1.0e4f, filtered, stopped_at, ((flags & RECONSTRUCTED) != 0u) ? SMOKE_FAINT : 0.f,
+                                       Random(uint4(id.xy, frame, DIM_SUN_DISK + 3072u + ray)));
         if (stopped_at > 0.f) result.y = (result.y > 0.f) ? min(result.y, stopped_at) : stopped_at;
       }
       sum += result;

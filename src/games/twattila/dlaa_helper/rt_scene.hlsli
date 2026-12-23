@@ -348,9 +348,12 @@ static const float SMOKE_OPAQUE = 1.f / 255.f;
 // What such a ray hands a denoiser that reads distances: shown as 0, but not 0, which without a distance is a side turned away
 // from the light (SIGMA_Common.hlsli IsBackfaced). [OURS OP-087: a mark.]
 static const float SMOKE_DARK_SHARE = 1.f / 1024.f;
-// A puff's disc is clear past this share of its radius (SmokeTransmittance's fall-off): rt_scene_data makes the puff's square only
-// as large, so no ray asks what lets all light through.
+// A puff's disc is clear past this share of its radius (SmokeTransmittance's fall-off).
 static const float SMOKE_CORE = 0.75f;
+// The light under which a sun ray through smoke goes on by chance alone, where the picture's noise is taken out (Ray
+// Reconstruction): a twentieth [Pharr, Jakob, Humphreys: pbrt-v4 VolPathIntegrator::SampleLd, "Possibly terminate transmittance
+// computation using Russian roulette", Tr < 0.05].
+static const float SMOKE_FAINT = 0.05f;
 
 // The TLAS's instance masks (rt_d3d12.hpp: solids 1, the smoke's own instance 2, the leaves' meshes 4): the rays toward
 // the sun meet all (ALL_INSTANCES); the others (the ambient, the local lights, the paths, the reflections) leave the
@@ -381,6 +384,14 @@ static const float GRASS_AMBIENT_RANGE = LAB_GRASS_AMBIENT_RANGE;
 static const float GRASS_AMBIENT_RANGE = 0.5f;
 #endif
 
+// How far a puff's disc reaches, a share of its radius: to where what it takes falls under SMOKE_OPAQUE, less far for a thin puff.
+// rt_scene_data makes its square only as large, so that few rays ask what lets all light through [NVIDIA: 3D Gaussian Ray Tracing,
+// SIGGRAPH Asia 2024, 4.1 "adaptive clamping"; RTX Remix a437ee8 rtx_options.h:717, opacity up to 1 / 255 "may be safely
+// skipped"]. The smoothstep of the disc turned round. `opacity`: as the puff's words hold it.
+float SmokeReach(float opacity) {
+  return SMOKE_CORE * (0.5f - sin(asin(2.f * saturate(SMOKE_OPAQUE / max(0.7f * opacity, 1.0000004e-6f)) - 1.f) / 3.f));
+}
+
 // The share of the light the smoke along a ray lets through (the sun's; the fog reads a map, rt_smoke_map.hlsli, but at Rays: Maximum),
 // in the smoke's own TLAS:
 // each particle lets its share through, all of them, so the light follows neither a count nor the order the BLAS, rebuilt
@@ -393,7 +404,13 @@ static const float GRASS_AMBIENT_RANGE = 0.5f;
 // `nearest`: the ray's denoiser reads the blocker's distance, so `stopped_at` is the nearest card's [NV: NRD README.md:526];
 // 0: nothing solid met. Smoke alone never is a blocker, dark smoke neither: the last particle's distance would follow the
 // BLAS's order [NV: RTXDI's sample above, never a commit].
-float SmokeTransmittance(float3 origin, float3 direction, float range, bool nearest, out float stopped_at) {
+// `faint`, `chance`: Russian roulette. A ray with less than `faint` of its light left goes on with the odds left / faint and then
+// counts as `faint`: right on average, noise of at most `faint`. 1: stochastic transparency [NVIDIA: Enderton et al., I3D 2010;
+// Falcor 2 897e642 render/intersector.slang:75-86, :227-238; vk_gltf_renderer ec55fd4 gltf_pathtrace.slang:1593-1595]. `chance` is
+// one random number a ray: it ends at the puff that takes the light below faint x chance, which has the same odds as a number a
+// puff (what the puff takes of what was left), and at the same light whatever the order of the puffs. 0: no roulette.
+float SmokeTransmittance(float3 origin, float3 direction, float range, bool nearest, out float stopped_at, float faint = 0.f,
+                         float chance = 0.f) {
   stopped_at = 0.f;
   if ((flags & SMOKE_MET) == 0u) return 1.f;
   RayDesc ray;
@@ -404,6 +421,7 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
   query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SMOKE | SUN_CARDS, ray);
   float transmittance = 1.f;
+  const float dark = max(SMOKE_OPAQUE, faint * chance);
   // The sun-only cards: a far tree's card is mostly clear. Past MAX_CANDIDATES of them it counts as blocked, as Occluded does:
   // the same whatever their order (D-3 keeps it here).
   uint cards = 0u;
@@ -417,7 +435,7 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
       const float2 hit = query.CandidateTriangleBarycentrics();
       const float2 scale = abs(UnpackUv(uv_pool[record.x + primitive * 3u]));
       const float2 at = ((primitive & 1u) == 0u) ? float2(hit.x + hit.y, hit.y) : float2(hit.x, hit.x + hit.y);
-      const float across = SMOKE_CORE * length(2.f * at - 1.f);
+      const float across = SmokeReach(scale.x - 1.f) * length(2.f * at - 1.f);
       if (across < SMOKE_CORE) {
         const float half_chord = scale.y * sqrt(1.f - across * across);
         // The disc of smoke_map_splat.ps_5_0.hlsl: the mean opacity and fall-off of the game's smoke and dust pictures
@@ -428,7 +446,7 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
 #if defined(CONTROL_SMOKE_TWICE)  // tests only: a particle met twice
         transmittance *= 1.f - density;
 #endif
-        if (transmittance <= SMOKE_OPAQUE) query.Abort();
+        if (transmittance <= dark) query.Abort();
       }
     } else if (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {
       // A sprite soldier or far tree with it (RT_SUN_ONLY) blocks where its alpha test passes.
@@ -440,14 +458,14 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
     stopped_at = query.CommittedRayT();
     return 0.f;
   }
-  if (transmittance > SMOKE_OPAQUE) return transmittance;
+  if (transmittance > dark) return max(transmittance, faint);
   return nearest ? SMOKE_DARK_SHARE : 0.f;
 }
 
 // The light alone.
-float SmokeTransmittance(float3 origin, float3 direction, float range) {
+float SmokeTransmittance(float3 origin, float3 direction, float range, float faint = 0.f, float chance = 0.f) {
   float stopped_at;
-  return SmokeTransmittance(origin, direction, range, false, stopped_at);
+  return SmokeTransmittance(origin, direction, range, false, stopped_at, faint, chance);
 }
 
 // Whether a sprite soldier or far tree only the sun meets (RT_SUN_ONLY) stands toward it: SmokeTransmittance without the

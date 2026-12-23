@@ -94,15 +94,15 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
         left_out_triangle = WriteTriangle(thread.x, vertex, (placement.w & (CAPTURE_DYNAMIC | CAPTURE_TERRAIN)) == CAPTURE_DYNAMIC, low,
                                           capture.z + local, masked ? capture.w + local * 3u : NO_UVS, !sun_alone);
         // A puff's square (rt_smoke's CORNERS: its middle halves the side its two triangles share) as large as its disc gives
-        // shade; its corners keep their UVs. [NV: RTX Remix a437ee8 rtx_options.h:717, opacity up to 1 / 255 "may be safely
-        // skipped"; there micromaps skip it, here the square's size.]
+        // shade (SmokeReach); its corners keep their UVs.
         if (((placement.y >> 16) & RECORD_SMOKE) != 0u && !left_out_triangle) {
           const float3 middle = 0.5f * (asfloat(vertices_written.Load3(vertex.x * 16u))
                                         + asfloat(vertices_written.Load3((((local & 1u) == 0u) ? vertex.z : vertex.y) * 16u)));
+          const float reach = SmokeReach(abs(UnpackUv(vertices_written.Load(vertex.x * 16u + 12u))).x - 1.f);
           [unroll]
           for (uint corner = 0u; corner < 3u; ++corner) {
             const uint place = vertex[corner] * 16u;
-            vertices_written.Store3(place, asuint(lerp(middle, asfloat(vertices_written.Load3(place)), SMOKE_CORE)));
+            vertices_written.Store3(place, asuint(lerp(middle, asfloat(vertices_written.Load3(place)), reach)));
           }
         }
         // One that came empty (the add-on's, under strips and tessellated terrain) is no garbage, but no triangle for an update.

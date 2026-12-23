@@ -117,8 +117,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float along = (index + jitter) / FOG_SAMPLES;
     const float3 at = camera + direction * min(along * along * range, last);
     if (toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
-      if ((flags & FOG_SMOKE_RAYS) == FOG_SMOKE_RAYS) {  // exact, through every particle: 92 to 300 a ray where all stands in smoke
-        lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE);
+      if ((flags & FOG_SMOKE_RAYS) == FOG_SMOKE_RAYS) {
+        // By rays, let through or not by chance [NVIDIA: stochastic transparency, SmokeTransmittance]: the points of the march are
+        // random too, and all the particles a ray would be 92 to 300 where all stands in smoke.
+        lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE, 1.f, Random(uint4(id.xy, frame, DIM_FOG_JITTER + 1u + index)));
       } else if (!SunCardsBlock(at, toward_sun.xyz, FOG_SUN_RANGE)) {
         // Without the map (a game that sends none, or none made) the smoke lets the fog's sun through, as RTX Remix's particles do
         // [NVIDIA: RTX Remix a437ee8 volume_integrator_helpers.slangh:20-25].
