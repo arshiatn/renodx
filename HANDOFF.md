@@ -1698,6 +1698,7 @@
 - [x] 12-23 06:1x: R-851: checked from the ground 12-23 (N/matte_recheck): code right, nothing calls it yet. Not yet tested as good: 6 % behind Frostbite on paints and cloth; stone, plaster, earth: M3b decides (two small files). Then S9b, S5 (the sun), S3 rewritten; R-1693: fair test done: 2 % nearer than plain on materials it never saw, 17 % only with six own numbers a material, which no game file gives; stays parked; R-2394: parked; no automatic way to find the values; R-2386: cell D's text replaced (no truth rendered with an arm); Frostbite keeps 71 % of the light on matte surfaces: ATN decides the default; R-110: vMF slider: 40 % stays until M3b; if it passes, 65 % Owner: coord.
 - [x] 12-23 06:2x: R-2867: he switches first; I start the task myself on the new account and link its session, he clicks allow Owner: coord.
 - [x] 12-23 06:2x: R-2814: reported to Microsoft: github.com/microsoft/DirectXShaderCompiler/issues/9237 (from Claude); not tested with DXC 1.10.2611 yet; R-851: ATN 12-23: the two CUReT files may be fetched for test M3b only; hybrid keeps the plain form until then, unified Frostbite Owner: coord.
+- [x] 12-23 06:2x: restart rehearsal; then readers and designers, then the batch Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
