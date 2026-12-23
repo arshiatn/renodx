@@ -846,6 +846,7 @@ int main(int argc, char** argv) {
       set_float(pass, "Settings", "sun_cone", 0.005f);
       set_uint(pass, "Settings", "width", WIDTH);
       set_uint(pass, "Settings", "height", HEIGHT);
+      set_constant(pass, "Paths", "view_projection", VIEW_PROJECTION.data(), sizeof(VIEW_PROJECTION));  // the rays' start takes the depth buffer's error from it
       dispatch(pass, WIDTH, HEIGHT);
       const std::vector<uint8_t> bytes = read(sun_rays.Get(), 8);
       std::vector<std::array<float, 2>> texels(size_t{WIDTH} * HEIGHT);
@@ -863,8 +864,11 @@ int main(int argc, char** argv) {
       uint64_t off = 0;
       double lit = 0.0;
       double distance = 0.0;
-      // The ray starts two offsets from its surface (off its normal, then toward the sun).
-      const double nearest = 0.6 - 2.0 * SurfaceOffset(camera_distance(index));
+      // The ray starts off its surface toward the sun by a quarter of a pixel and twice the depth buffer's error there: 4 steps of its
+      // 24 bits at VIEW_PROJECTION's near plane of 0.5 m, 16 of float32's (rt_camera.hlsli PixelRayStart, rt_start_place.hlsli
+      // DepthPlaceError; past 60 m nothing along the normal).
+      const double away = camera_distance(index);
+      const double nearest = 0.6 - (0.25 * patches[index].depth * 2.0 / HEIGHT) - (2.0 * ((away * away * (4.0 / 16777216.0) / 0.5) + (away * (16.0 / 8388608.0))));
       for (uint32_t y = 2; y < HEIGHT - 2; ++y) {
         for (uint32_t x = static_cast<uint32_t>(index) * column + 2; x < (index + 1) * column - 2; ++x) {
           const size_t texel = (size_t{y} * WIDTH) + x;
