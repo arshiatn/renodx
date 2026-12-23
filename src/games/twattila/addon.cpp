@@ -99,6 +99,7 @@
 #include "./test_hooks.hpp"
 #include "./torch_di_host.hpp"
 #include "./water_effects.hpp"
+#include "./water_light.hpp"
 #include "./worker_pool.hpp"
 #include "./smoke_map.hpp"
 #include "./ssr_hiz.hpp"
@@ -2078,6 +2079,9 @@ constexpr std::array<uint32_t, 173> UNIT_CUT_OUT_PIXEL_SHADERS = {
 constexpr auto RIVER_BEND = (ATTILA64 ? twattila::water_effects::Bend::RIVER : twattila::water_effects::Bend::NONE);
 constexpr auto SEA_BEND = (ATTILA64 ? twattila::water_effects::Bend::SEA : twattila::water_effects::Bend::NONE);
 
+// Water Caustics is the light through the game's own waves (water_light.hpp), as bright as it is.
+constexpr bool WATER_LIGHT_SHOWN = ATTILA64 && twattila::water_light::SHOWN;
+
 // The campaign's rivers (1B25BD46) are no water in the view: painted into a map overlay, nothing under them to see.
 constexpr std::array<twattila::water_effects::WaterShader, 15> WATER_SHADERS = {{
     {.hash = 0x2E9F5935, .lighting_slot = 2, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND},  // battle river
@@ -3608,10 +3612,11 @@ void ConfigureAddon() {
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "WaterCaustics",
       .binding = &twattila::water_effects::water_caustics,
-      .default_value = 0.5f,
+      .default_value = (WATER_LIGHT_SHOWN ? 1.f : 0.5f),
       .label = "Water Caustics (Experimental)",
       .section = twattila::feature_settings::AA_SECTION,
-      .tooltip = "Rippling light on river, lake and shallow sea beds in battles. 0: off.",
+      .tooltip = (WATER_LIGHT_SHOWN ? "Sunlight bent by the waves onto the beds of rivers, lakes and shallow seas in battles.\n1: as in nature. 0: off."
+                                    : "Rippling light on river, lake and shallow sea beds in battles. 0: off."),
       .max = 2.f,
       .format = "%.2f",
   });
@@ -3746,7 +3751,8 @@ void ConfigureAddon() {
                                              .river_mirror = ATTILA64 && twattila::dlaa_bridge::RT_WATER_HITS,
                                              .keep_seen_casters = ATTILA64,
                                              .texts = &PAGE_TEXTS,
-                                             .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true});
+                                             .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true,
+                                             .water_caustics_preset = (WATER_LIGHT_SHOWN ? 1.f : 0.5f)});
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
     // The game-code rows wait for the 64-bit engine plugin: wrapped (never replaced) before AssignPages wraps them in
@@ -4890,6 +4896,13 @@ bool AttachAddon() {
     float saved = 0.f;
     return reshade::get_config_value(nullptr, preset.c_str(), "WaterCaustics", saved) && saved != 1.f;
   });
+  // 2, with the light through the game's own waves: a saved 0.5, the tile's default, becomes 1, the light as it is.
+  if constexpr (WATER_LIGHT_SHOWN) {
+    twattila::graphics_page::ClearSavedRows(2, {"WaterCaustics"}, "WaterCausticsRevision", [](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "WaterCaustics", saved) && saved != 0.5f;
+    });
+  }
   if constexpr (ATTILA64) {
     twattila::graphics_page::ClearSavedRows(1, {"FewerConstantUploads"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(2, {"EffectsOnAllCores", "KeepRenderCoreFree"}, "Attila64SettingsRevision");
@@ -5002,6 +5015,9 @@ bool AttachAddon() {
   // The G-buffer's colour squared (gamma 2).
   twattila::screen_space_shadows::InstallThin(THIN_SHADERS, 2.f);
   twattila::water_effects::water_shaders = WATER_SHADERS;
+  if constexpr (ATTILA64) {
+    twattila::water_effects::light_from_waves = twattila::water_light::SHOWN || GetEnvironmentVariableW(L"RENODX_TW_WATER_LIGHT", nullptr, 0) != 0;
+  }
   renodx::utils::pipeline::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twattila::grass_fade::Install(GRASS_FADE_SHADERS);
   // The AO pass before the ray tracing (the rays' AO goes over the pass's own output), both before the Light Bounce (it
@@ -5119,6 +5135,10 @@ bool AttachAddon() {
     if constexpr (ATTILA64) {
       renodx::utils::command_action::Register(
           twattila::water_effects::OnWaterBed, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+      if (water.caustics) {
+        renodx::utils::command_action::Register(
+            twattila::water_light::OnWaterLightDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+      }
     }
   }
   if constexpr (ATTILA64) {
@@ -5142,6 +5162,9 @@ bool AttachAddon() {
   twattila::anti_aliasing::InstallSharpener(&SharpenFrame);
 
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
+  if constexpr (ATTILA64) {
+    reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_light::OnDestroyDevice);
+  }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
   twattila::device_loss::InstallLast();
 
@@ -5156,6 +5179,9 @@ void DetachAddon() {
   twattila::buffer_pool::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
+  if constexpr (ATTILA64) {
+    reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_light::OnDestroyDevice);
+  }
   twattila::particle_layer::Uninstall();
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
@@ -5214,6 +5240,7 @@ void DetachAddon() {
   }
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
   if constexpr (ATTILA64) {
+    renodx::utils::command_action::Unregister(twattila::water_light::OnWaterLightDraw);
     renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterBed);
     renodx::utils::command_action::Unregister(twattila::anti_aliasing::OnLateDepthDraw);
   }

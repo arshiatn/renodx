@@ -2350,20 +2350,26 @@ constexpr std::array<uint32_t, 2> CAMPAIGN_SEA_SHADERS = {0x05A111E1, 0x450F6992
 constexpr std::array<uint32_t, 4> FORWARD_SHADOW_READERS = {0xC9FBACCB, 0x2E9F5935, CAMPAIGN_SEA_SHADERS[0], CAMPAIGN_SEA_SHADERS[1]};
 constexpr std::array<uint32_t, 2> PARTICLE_SHADOW_READERS = {0xACE33D5D, 0xF5379F78};
 
+// The rays' sun occlusion of the main view this frame, where it replaces the game's shadow map (Ray-Traced Shadows Only); else null.
+// Valid until the scene's next dispatch or device change: bind it at once.
+inline ID3D11ShaderResourceView* SunOcclusion() {
+  if (!internal::active.load(std::memory_order_relaxed)) return nullptr;
+  const std::shared_lock lock(internal::runtime.mutex);
+  const bool traced = internal::runtime.settings.shadows_only && internal::runtime.occlusion_frame == internal::runtime.frame;
+  return (traced ? internal::runtime.objects.occlusion_srv.Get() : nullptr);
+}
+
 // A forward pass's draw reading the sun's shadow map: under Ray-Traced Shadows Only (its map empty) the rays' occlusion
 // at t49 (the patched sun draws', this frame's), else none (t49 reads 0: the game's shadow).
 constexpr auto OnShadowReaderDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr) return {};
-  ID3D11ShaderResourceView* occlusion = nullptr;
+  ID3D11ShaderResourceView* occlusion = SunOcclusion();
   ID3D11ShaderResourceView* tint = nullptr;  // Coloured Shadows' filter (t50)
   ID3D11Buffer* lights = nullptr;  // the particles' (vfx00): torches and fires light the smoke and dust near them
   if (internal::active.load(std::memory_order_relaxed)) {
     const std::shared_lock lock(internal::runtime.mutex);
-    if (internal::runtime.settings.shadows_only && internal::runtime.occlusion_frame == internal::runtime.frame) {
-      occlusion = internal::runtime.objects.occlusion_srv.Get();
-      if (internal::runtime.settings.coloured_shadows) tint = dlaa_bridge::bridge.rt_tint.srv.Get();
-    }
+    if (occlusion != nullptr && internal::runtime.settings.coloured_shadows) tint = dlaa_bridge::bridge.rt_tint.srv.Get();
     if (internal::runtime.lights_traced && internal::runtime.traced_frame == internal::runtime.frame) {
       lights = internal::runtime.objects.light_constants.Get();
     }

@@ -3249,6 +3249,21 @@ struct HistoryCameras {
   std::array<float, 3> previous_eye = {};
 };
 
+// The frame, and the camera `bound` (a draw's camera constants) was uploaded with in it; none: not watched, or another view's.
+struct DrawnCamera {
+  uint64_t frame = 0;
+  std::optional<internal::Camera> camera;
+};
+
+inline DrawnCamera CameraOf(ID3D11Buffer* bound) {
+  const std::shared_lock lock(internal::runtime.mutex);
+  const auto& runtime = internal::runtime;
+  DrawnCamera drawn = {.frame = runtime.frame};
+  const auto upload = std::ranges::find(runtime.uploads, bound, &internal::Upload::buffer);
+  if (upload != runtime.uploads.end() && upload->frame == runtime.frame && upload->camera.valid) drawn.camera = upload->camera;
+  return drawn;
+}
+
 // What a history of the main view reads at its pass after NoteMainCamera (ao_pass.hpp's AO draw, ssr_hiz.hpp's resolve), in
 // one look: the cameras above, whether the camera jitters this frame, and the frame (object_motion::Target's).
 struct HistoryNow {

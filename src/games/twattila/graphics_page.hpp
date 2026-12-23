@@ -219,6 +219,7 @@ struct Bindings {
   bool far_cards_tested = true;  // false: Sprite Soldier and Far Tree Shadows the same (their defaults the game's to set)
   bool sprites_tested = true;  // false: Sprite Soldier Shadows Experimental and left out of RT/PT (its default the game's to set)
   bool water_caustics_tested = true;  // false: Water Caustics left out of RT/PT (its default the game's to set)
+  float water_caustics_preset = 0.5f;  // Water Caustics in RT/PT
   bool banner_light_tested = true;  // false: Light Through All Banners left out of RT/PT (its default the game's to set)
   // RT/PT as Attila's whatever the *_tested flags above say (ATN 2026-11-14): the rows they leave out in it, Light Through
   // Foliage and the smoke's shadows without rays at Attila's defaults (both rest under the rays' sun shadows), Shadow
@@ -971,6 +972,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                || (key == "RayTracedSpriteShadows" && !(cards && sprites)) || (key == "RayTracedFarTreeShadows" && !cards)
                || (key == "RayTracedBannerLight" && !banners);
       });
+    }
+    for (auto& [key, value] : rays_values) {
+      if (key == "WaterCaustics") value = b.water_caustics_preset;
     }
     auto* rays_preset = preset_button("RT/PT", b.texts->rays_tooltip, rays_values);
     // Ray Reconstruction where it was off: the presets leave the rest of the upscaler alone, and without it the rays have
