@@ -624,6 +624,9 @@ class FrameGeneration12 {
     SetGeneration((generates ? frames - 1 : 0), shared->fg_hudless_valid != 0, dynamic, ui);
     if (presents_after_resize_ != 0) --presents_after_resize_;
     if (inputs) SetConstants(*shared, *token);
+    // DLSS-G keeps its memory while it is off: the next frame it generates from has no connection to that one, whatever a
+    // present in between already said [NV: DLSS-FG guide 310.7 Parameter_Reset "unrelated to the previous frame"].
+    if (!generates) after_hidden_ = true;
     Marker(sl::PCLMarker::eRenderSubmitEnd, token);
     Marker(sl::PCLMarker::ePresentStart, token);
     // The game's V-Sync where this DLSS-G takes it [NV: ProgrammingGuideDLSS_G.md 22.1-22.2 :1097-1127].
@@ -1042,7 +1045,7 @@ class FrameGeneration12 {
     constants.depthInverted = sl::Boolean::eFalse;
     constants.cameraMotionIncluded = sl::Boolean::eTrue;
     constants.motionVectors3D = sl::Boolean::eFalse;
-    constants.reset = ((shared.reset != 0 || std::exchange(after_hidden_, false)) ? sl::Boolean::eTrue : sl::Boolean::eFalse);
+    constants.reset = ((std::exchange(after_hidden_, false) || shared.reset != 0) ? sl::Boolean::eTrue : sl::Boolean::eFalse);
     constants.motionVectorsJittered = sl::Boolean::eFalse;
     Report(set_constants_(constants, token, VIEWPORT), "its camera");
   }
