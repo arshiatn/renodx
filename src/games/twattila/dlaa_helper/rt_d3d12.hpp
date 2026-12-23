@@ -6809,7 +6809,10 @@ class RtScene12 {
     const bool reset = !Lost() && SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(slot.list->Reset(slot.allocator.Get(), nullptr));
     // No trace, so no such scene: this object ends (Lost), as after every other trace that is not sent. Its followers would ask the
     // scene before, whose things go.
-    if (!reset) request_failed_ = true;
+    if (!reset && !Lost()) {
+      request_failed_ = true;
+      status_ = std::format("Ray tracing: request {}'s list could not be reset", own_value_ + 1);
+    }
     if (reset) {
       slot.marks.clear();
       slot.micromap_builds.clear();
@@ -15015,7 +15018,7 @@ class RtScene12 {
       pending_set_frees_.push_back({.value = own_value_ + 1, .offset = set->offset, .units = set->units, .template_first = set->template_first,
                                     .templates = set->clusters});
       for (auto* kept : {std::addressof(set->micromaps), std::addressof(set->micromap_inputs)}) {
-        if (*kept) HoldByScene("micromaps", {.resource = std::move(*kept)});
+        if (*kept) HoldByScene((kept == std::addressof(set->micromaps)) ? "micromaps" : nullptr, {.resource = std::move(*kept)});
       }
     };
     for (uint32_t index = 0; index < new_set_count; ++index) {
@@ -16033,7 +16036,7 @@ class RtScene12 {
                                             .templates = (set->template_first != UINT32_MAX) ? set->clusters : 0u});
               set->template_first = UINT32_MAX;
               for (auto* kept : {std::addressof(set->micromaps), std::addressof(set->micromap_inputs)}) {
-                if (*kept) HoldByScene("micromaps", {.resource = std::move(*kept)});
+                if (*kept) HoldByScene((kept == std::addressof(set->micromaps)) ? "micromaps" : nullptr, {.resource = std::move(*kept)});
               }
               set->micromaps = std::move(array);
               set->micromap_inputs = std::move(inputs);
@@ -19209,12 +19212,14 @@ class RtScene12 {
     slots_[slot_index].stamped = false;
   }
 
-  // Lets go of a thing a finished bottom or top level may point at (SceneHold; `kind`: the log's word). Everything else goes to releases_.
+  // Lets go of a thing a finished bottom or top level may point at (SceneHold; `kind`: the log's word, null: it has no line). Everything
+  // else goes to releases_.
   void HoldByScene([[maybe_unused]] const char* kind, Release release) {
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-    // Not a set's micromap indices: a GPU bake's are shared by its sets, and they go with their array.
-    if (const uint64_t number = (release.resource ? LifeNumber(release.resource.Get()) : release.life); life_ && number != 0) {
-      life_->Line(std::format("held {} {} {}", kind, number, scene_));
+    // No line for a set's micromap indices: a GPU bake's are shared by its sets, and they go with their array. Number 0: the place that
+    // made the thing forgot LifeMade, so nothing would tell its end; the checker refuses the line.
+    if (life_ && kind != nullptr) {
+      life_->Line(std::format("held {} {} {}", kind, (release.resource ? LifeNumber(release.resource.Get()) : release.life), scene_));
     }
 #endif
     held_by_scene_.push_back({.scene = scene_, .release = std::move(release)});

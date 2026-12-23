@@ -78,3 +78,11 @@ says nothing about "the card still ran". Take logs of live scenes without lock s
 | `micromaps` | a cluster set is baked again, or sent again under its key | `RENODX_TW_OMM_CHURN=<frames>` with Opacity Micromaps on, or the sets sent twice |
 
 For each kind take its `held` lines out of a copy: the checker must fail by "never put away" and name that kind.
+
+**What no log shows.** The checker judges what is let go, not what is made:
+
+- a structure or micromap array made without `LifeMade` and let go of without `HoldByScene` has no line at all. `held <kind> 0` (the
+  first forgotten, the second not) is refused. So a change that makes one of these buffers names both calls in its hand-back;
+- a place in a chunk that nobody lets go of (a leak): its memory stays, the log says nothing;
+- the partitioned top level (`RENODX_TW_PTLAS`): its requests have no `request` line, so "asked a scene that is over" can't show;
+- the smoke's bottom and top level: no scene's, they go by request number.
