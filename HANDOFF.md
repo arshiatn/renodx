@@ -1631,6 +1631,7 @@
 - [x] 12-23 03:1x: R-2801: 12-23: part 1 of 4 coded (2188ecd3e): closed-form tests pass, planted faults caught; 15 of 5.4 million samples break the strict rule, a reader looks for the cause Owner: coord.
 - [x] 12-23 03:2x: R-1542: 12-23: recording version ready (01a471cd2), pins and trial run started Owner: coord.
 - [x] 12-23 03:2x: 87 old branches checked: 48 can go, 39 stay Owner: coord.
+- [x] 12-23 03:2x: R-2815: 12-23: two official forms are compared: NVIDIA's complete rule and AMD's complete SSSR; nothing of ours; a tie is NVIDIA's Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
