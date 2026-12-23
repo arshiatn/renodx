@@ -163,6 +163,8 @@ struct Settings {
   bool torch_di = false;
   // The smoke's maps for the fog in the set (dlaa_bridge PrepareOptions::fog_smoke; rt_scene.hpp Configure).
   bool fog_smoke = false;
+  // Torch light for smoke in the set, its cells (dlaa_bridge PrepareOptions::volume_cells; rt_scene.hpp Configure).
+  std::array<uint32_t, 2> volume_cells = {};
   // The upscaler on the lit scene before the tone mapper, just before the first pass that reads it, so the game's bloom,
   // automatic exposure and tone mapper all read its result at the display's size [NV: DLSS Programming Guide 310.9.16
   // 3.1: in post-processing before tone mapping, as close to its start as possible; DLSS-RR Integration Guide 3.1]. Needs
@@ -1909,7 +1911,8 @@ inline bool PrepareBridge(ID3D11Device* device) {
        .depth_format = formats.depth,
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
        .torch_di = settings.torch_di,
-       .fog_smoke = settings.fog_smoke});
+       .fog_smoke = settings.fog_smoke,
+       .volume_cells = settings.volume_cells});
   // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
   if (prepared && dlaa_bridge::bridge.value == 0) {
     runtime.size_asks = {};

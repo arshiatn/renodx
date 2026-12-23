@@ -1449,6 +1449,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     page.Take({.match = "RayTracedLightGlow", .section = section, .shown = b.lights_own_row ? std::function<bool()>(more_lights) : std::function<bool()>(more_rays),
                .label = b.texts->light_glow_label, .tooltip = b.texts->light_glow_tooltip});
+    page.Take({.match = "RayTracedSmokeLight", .section = section, .shown = b.lights_own_row ? std::function<bool()>(more_lights) : std::function<bool()>(more_rays),
+               .only_some_games = true});
     page.Take({.match = "RayTracedSmokeTorchLevel", .section = section, .shown = b.lights_own_row ? std::function<bool()>(more_lights) : std::function<bool()>(more_rays),
                .only_some_games = true});
     page.Take({.match = "RayTracedGrassSway", .section = section, .shown = more_rays});

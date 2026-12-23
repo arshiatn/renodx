@@ -132,6 +132,9 @@ struct Settings {
   // Resolution the output pixels a render pixel stands for (the ambient's and the reflections' rays likewise).
   uint32_t shadow_rays = 1;
   float light_glow = 1.f;  // torch and fire light in fog (RT_FOG_LIGHTS) and on the particles near them (b9's y)
+  // Smoke Light: the step of the store of torch light in space the smoke reads (dlaa_bridge.h RT_VOLUME_LOW to _ULTRA, Auto's already
+  // the helper's answer); 0: none, the brightest torches of the frame (rt_smoke_light.hlsli).
+  uint32_t smoke_light = 0;
   // The Light Bounce's light found with rays (light_bounce.hpp's trace replaced; it needs the Light Bounce on).
   bool light_bounce = false;
   uint32_t light_bounce_rays = 4;
@@ -942,6 +945,8 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> combine_shader;
   // The traced local lights' positions (RT_MAX_LIGHTS, then their count: rt_local_lights.hlsli's b12).
   ComPtr<ID3D11Buffer> light_constants;
+  // The camera and the cells of the frame's store of torch light for smoke (rt_smoke_light.hlsli rt_fog_view, b10).
+  ComPtr<ID3D11Buffer> smoke_light_constants;
   // The same for the lights in a kept bounce (Runtime::bounced_lights) of the frame `kept_lights_frame`, and a texel of 0 as
   // their lit bits: dark at every pixel (a Load outside a texture is 0). BindLocalLights.
   ComPtr<ID3D11Buffer> kept_light_constants;
@@ -1574,6 +1579,7 @@ struct Runtime {
   // The frame the sun texture's texels 10 to 13 were written in (OnFogDraw). They stay, their mark too, in frames without a fog
   // draw: a request may ask for them only while this is its own frame or the one before.
   uint64_t fog_numbers_frame = UINT64_MAX;
+  uint64_t smoke_light_frame = UINT64_MAX;  // the frame whose trace asked for the store of torch light for smoke
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
@@ -2254,6 +2260,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
          && compute(__rt_ambient_combine, &objects.combine_shader, "rt_ambient_combine")
          && created(device->CreateSamplerState(&wrap_desc, objects.linear_wrap.GetAddressOf()), "the wrapping sampler")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.light_constants.GetAddressOf()), "the lights' constants")
+         && created(device->CreateBuffer(&constants_desc, nullptr, objects.smoke_light_constants.GetAddressOf()), "the smoke light's constants")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.kept_light_constants.GetAddressOf()), "the kept lights' constants")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.real_light_constants.GetAddressOf()), "the real lights' constants")
          && created(device->CreateTexture2D(&no_lit_bits_desc, &no_lit_bits_data, no_lit_bits.GetAddressOf()), "the kept lights' texel")
@@ -5345,6 +5352,13 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.bounce_sh_asked = resolved_bounce_shown && dlaa_bridge::bridge.nrd_bounce && runtime.settings.path_tracing && runtime.bounce_scale > 1
                             && host.guides_written != nullptr && host.guides_written() && dlaa_bridge::bridge.shared != nullptr
                             && (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE_SH) == 0;
+  // Torch light for smoke into the set's arrays, made for this render size (Configure). Real torches' light has no end, so it waits
+  // for the fog's light cells: the smoke keeps the brightest torches.
+  const std::array<uint32_t, 2> smoke_light_cells = dlaa_bridge::VolumeCells(std::max(runtime.settings.smoke_light, dlaa_bridge::RT_VOLUME_LOW),
+                                                                             render_size[0], render_size[1]);
+  const bool smoke_light_ask = runtime.settings.smoke_light != 0 && lights && !torch_real && runtime.settings.light_glow > 0.f && runtime.eye[3] != 0.f
+                               && objects.smoke_light_constants && dlaa_bridge::bridge.rt_volume_light[0].texture
+                               && dlaa_bridge::bridge.options.volume_cells == smoke_light_cells;
   const uint32_t kept_frames = KeptFramesForSlices();
   const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),
                                        camera.jitter_clip[1] * -0.5f * static_cast<float>(render_size[1])};
@@ -5452,9 +5466,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
       .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
+                  | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
       .all_lights = listed_lights,
       .middle_grey = middle_grey::latest.load(std::memory_order_relaxed),
+      .volume_quality = runtime.settings.smoke_light,
   };
   part_done(3);
   // The last Light Bounce request's answer, before this frame's requests.
@@ -5479,6 +5495,23 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     runtime.unified_late_logged = true;
   }
   const bool traced = dlaa_bridge::TraceScene(native, request);
+  runtime.smoke_light_frame = ((traced && smoke_light_ask) ? runtime.frame : UINT64_MAX);
+  if (traced && smoke_light_ask) {
+    struct SmokeLightView {  // rt_smoke_light.hlsli rt_fog_view
+      std::array<uint32_t, 4> state;
+      std::array<float, 4> grid;
+      std::array<std::array<float, 4>, 3> rows;
+      std::array<uint32_t, 4> cells;
+    } view = {.state = {2u, 0u, 0u, request.frame},
+              .grid = {dlaa_bridge::VolumeNear(request.view_projection.data()), dlaa_bridge::RT_VOLUME_RANGE, dlaa_bridge::RT_VOLUME_SLICES,
+                       1.f / dlaa_bridge::RT_VOLUME_SLICES},
+              .cells = {smoke_light_cells[0], smoke_light_cells[1], dlaa_bridge::RT_VOLUME_SLICES, 0u}};
+    static_assert(sizeof(view) == 96, "objects.smoke_light_constants' bytes");
+    for (size_t row = 0; row < view.rows.size(); ++row) {
+      std::copy_n(request.view_projection.begin() + ((row == 2) ? 12 : (row * 4)), 4, view.rows[row].begin());
+    }
+    native->UpdateSubresource(objects.smoke_light_constants.Get(), 0, nullptr, &view, 0, 0);
+  }
   if (traced) {
     camera_cut::untold_cut.store(false, std::memory_order_relaxed);
   }
@@ -6001,6 +6034,7 @@ inline std::string GameMemory() {
                              &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_sun, &bridge.rt_visibility,
                              &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
                              &bridge.rt_smoke_map, &bridge.rt_smoke_views,
+                             &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1],
                              &bridge.rt_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.rr_hit_distance,
                              &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.rt_atlas}) {
     if (!shared->texture) continue;

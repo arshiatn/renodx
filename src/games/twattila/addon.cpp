@@ -5221,6 +5221,11 @@ bool AttachAddon() {
   twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_BUILD_READERS);
+  if constexpr (ATTILA64) {
+    // After the readers' own hook, which also serves surface shaders.
+    twattila::rt_scene::InstallSmokeLight(twattila::rt_scene::PARTICLE_SHADOW_READERS);
+    twattila::rt_scene::InstallSmokeLight(twattila::rt_scene::PARTICLE_BUILD_READERS);
+  }
   for (const auto& water : WATER_SHADERS) {
     renodx::utils::command_action::Register(
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
