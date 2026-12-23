@@ -658,7 +658,7 @@ constexpr std::array<std::array<float, 3>, SURFACES> CHANNEL_LIGHTS = {
 
 constexpr UINT TRACE_WIDTH = WIDTH / SCALE;
 constexpr UINT TRACE_HEIGHT = HEIGHT / SCALE;
-const UINT LEVELS = std::min<UINT>(6, std::bit_width(std::max(TRACE_WIDTH, TRACE_HEIGHT)));
+const UINT LEVELS = std::min<UINT>((SCALE == 1) ? 7 : 6, std::bit_width(std::max(TRACE_WIDTH, TRACE_HEIGHT)));  // light_bounce.hpp's
 
 // The light a prepared texel holds. MEAN: today's, the mean of its block of pixels, each level the mean of 2 x 2, while its
 // place and normal are ONE pixel's. PICKED: that pixel's own light at every level, as NVIDIA Research's screen-space radiosity
@@ -3111,7 +3111,7 @@ int main(int argc, char** argv) {
     passes.shipped_planes = PixelShader(Compile("light_bounce_planes.ps_5_0.hlsl", "ps_5_0"));
     passes.shipped_levels = PixelShader(Compile("light_bounce_levels_texel.ps_5_0.hlsl", "ps_5_0"));
     if (!passes.shipped_planes || !passes.shipped_levels) return 3;
-    std::array<bool, 6> texts_found = {true, true, true, true, true, true};
+    std::array<bool, 8> texts_found = {true, true, true, true, true, true, true, true};
     const auto nvidia_question = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", NVIDIA_QUESTION, &texts_found[0]));
     const auto turned_question = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", TURNED_QUESTION, &texts_found[1]));
     passes.other_planes = {PixelShader(Compile("light_bounce_planes.ps_5_0.hlsl", "ps_5_0", NVIDIA_PLANES, &texts_found[2])),
@@ -3119,6 +3119,16 @@ int main(int argc, char** argv) {
     // What the snapshot's forms are compared with: the shipped entry with points for its samples. That proves nothing else moved.
     const auto shipped_points = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", SAMPLE_POINTS, &texts_found[4]));
     const auto torn_patches = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", TORN_PATCHES, &texts_found[5]));
+    // Directional Light Bounce: the first moment of the light the trace finds, in the bounce's place (judge_moments.py against rays), and
+    // the planted fault: every sector a sample covers, also those an earlier one took.
+    const Mutation directional_on = {"light_bounce_trace.hlsli", "const bool directional = BOUNCE_DIRECTIONAL;", "const bool directional = true;"};
+    const Mutation moment_out = {"light_bounce_trace.hlsli", "      moments /= slices;\n",
+                                 "      moments /= slices;\n      bounce = moments.xyz;\n"};
+    const Mutation covered_too = {"light_bounce_trace.hlsli", "uint left = fresh;", "uint left = covered;"};
+    const auto moments = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", {directional_on, moment_out}, &texts_found[6]));
+    const auto moments_covered =
+        PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", {directional_on, moment_out, covered_too}, &texts_found[7]));
+    if (!moments || !moments_covered) return 3;
     if (!nvidia_question || !turned_question || !shipped_points || !torn_patches || !passes.other_planes[0] || !passes.other_planes[1]
         || std::ranges::count(texts_found, false) != 0) {
       return 3;
@@ -3213,7 +3223,8 @@ int main(int argc, char** argv) {
         conforms(prepared, 20);
         if (!pictures.empty()) {
           // As Attila draws it, and the two planted faults the judges must refuse (the points in a room, the torn patches at a bush).
-          for (const auto& [name, shader] : {std::pair{"nvidia", shipped_published.Get()}, std::pair{"point", shipped_points.Get()}, std::pair{"torn", torn_patches.Get()}}) {
+          for (const auto& [name, shader] : {std::pair{"nvidia", shipped_published.Get()}, std::pair{"point", shipped_points.Get()}, std::pair{"torn", torn_patches.Get()},
+                                              std::pair{"moments", moments.Get()}, std::pair{"moments_covered", moments_covered.Get()}}) {
             keep(Trace(prepared, passes, shader, Inputs::SHIPPED_PLANES, Settings(20, SHIPPED_BACKFACE.thickness, 32, SHIPPED_BACKFACE.auto_thickness, true), every), name);
           }
         }
