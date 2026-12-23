@@ -11778,9 +11778,9 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
   // R-1968's lab mutants (recorder builds only: each plants a wrong queue or a wrong bake, a bar's control; set and not 0):
   // RENODX_TW_MUTANT_KEEP_STALE (no cancel, no walk: C2d's KS), RENODX_TW_MUTANT_DEFER_DROP (no room, no queue entry: the
-  // rule before R-1968, C2c's DD), RENODX_TW_MUTANT_KEPT_SHIFT (a queued bake's rebuild from its kept positions + 48 B, one triangle fewer: P1's FP), RENODX_TW_MUTANT_NEW_BAKES=ft|fo (a
-  // queued bake links every triangle to the special index fully transparent / fully opaque instead of its array: P1's FT,
-  // P2's FO) and RENODX_TW_MUTANT_BAKE_CUTOFF (R-1613's MUTANT_BAKE_CUTOFF: +0.05 on the bakes' cut-off alone, both
+  // rule before R-1968, C2c's DD), RENODX_TW_MUTANT_KEPT_SHIFT (a queued bake's rebuild from its kept positions + 48 B, one
+  // triangle fewer: P1's FP), RENODX_TW_MUTANT_NEW_BAKES=ft|fo (a queued bake links every triangle to the special index fully
+  // transparent / fully opaque instead of its array: P1's FT, P2's FO) and RENODX_TW_MUTANT_BAKE_CUTOFF (R-1613's MUTANT_BAKE_CUTOFF: +0.05 on the bakes' cut-off alone, both
   // bakers and the player's rebake: C2b's control).
   enum : uint32_t {
     BAKE_MUTANT_KEEP_STALE = 1,
