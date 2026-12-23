@@ -37,6 +37,8 @@
 // CONTROL: the same passes built with -D NRD_FRONT_DISTANCE_Z (the code before X19) must fail 1 and 2 at the off-centre
 // texels (the corner's distance is >= 1.2 x its view z), so the checks see the bug.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder> [values | pair]: part 6 (and 7) alone, part 7 alone.
+// ... translate [values | pair]: only those runs' shaders, several at once, into the tests' shader cache (tw_shader_cache.hpp);
+// needs no graphics card.
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -59,6 +61,7 @@
 
 #include "../../src/games/twattila/dlaa_helper/rt_nrd_pair.h"
 #include "../tw_device.hpp"
+#include "../tw_shader_cache.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -115,9 +118,45 @@ int main(int argc, char** argv) {
   ComPtr<IDxcUtils> utils;
   ComPtr<IDxcCompiler3> compiler;
   CHECK(SUCCEEDED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&utils))));
-  CHECK(SUCCEEDED(dxc_create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler))));
-  ComPtr<IDxcIncludeHandler> includes;
-  CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
+  CHECK(SUCCEEDED(tw_test::CreateCompiler(dxc_create, dxc_folder, &compiler)));
+
+  // A pass of the helper's `file` with `defines`, as build.ps1 compiles it; null: no such file. From any thread.
+  const auto translate = [&](const std::wstring& file, const std::vector<std::wstring>& defines) {
+    ComPtr<IDxcResult> result;
+    const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
+    ComPtr<IDxcUtils> own_utils;
+    ComPtr<IDxcIncludeHandler> includes;
+    ComPtr<IDxcBlobEncoding> source;
+    if (FAILED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&own_utils))) || FAILED(own_utils->CreateDefaultIncludeHandler(&includes)) || FAILED(own_utils->LoadFile(path.c_str(), nullptr, &source))) return result;
+    std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3", L"-I", nrd_shaders.c_str()};
+    for (const std::wstring& define : defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});
+    const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
+    compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
+    return result;
+  };
+  const std::vector<std::wstring> pair_apart = {L"NRD_FRONT_PAIR", L"PAIR_TARGET_APART", L"PAIR_OUT_DIFFUSE=u140", L"PAIR_OUT_SPECULAR=u141"};
+  if (argc > 4 && std::strcmp(argv[4], "translate") == 0) {
+    // What the parts below ask for; one that is missing here is translated by the run that asks for it.
+    struct Asked {
+      const wchar_t* file;
+      std::vector<std::wstring> defines;
+    };
+    constexpr const wchar_t* FRONT = L"rt_nrd_front.hlsl";
+    constexpr const wchar_t* FINISH = L"rt_nrd_finish.hlsl";
+    std::vector<Asked> asked = {{FRONT, {L"NRD_FRONT_PAIR"}}, {FRONT, pair_apart}, {FINISH, {L"NRD_FINISH_PAIR"}}};
+    const std::string runs = (argc > 5) ? argv[5] : "";
+    if (runs != "pair") {
+      asked.insert(asked.end(), {{FRONT, {L"NRD_FRONT_AMBIENT"}}, {FRONT, {L"NRD_FRONT_SUN"}}, {FRONT, {L"NRD_FRONT_SUN", L"NRD_FRONT_AMBIENT"}}, {FRONT, {L"NRD_FRONT_BOUNCE"}},
+                                 {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_SH"}}, {FRONT, {L"NRD_FRONT_REFLECT"}}, {L"rt_nrd_finish_sh.hlsl", {}}});
+    }
+    if (runs.empty()) {
+      asked.insert(asked.end(), {{FRONT, {L"NRD_FRONT_AMBIENT", L"NRD_FRONT_DISTANCE_Z"}}, {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_FRONT_DISTANCE_Z"}}, {FRONT, {L"NRD_FRONT_REFLECT_OCCLUSION"}},
+                                 {FINISH, {L"NRD_FINISH_REFLECT_OCCLUSION"}}, {FINISH, {L"NRD_FINISH_REFLECT_OCCLUSION", L"NRD_AO_SATURATE"}}});
+    }
+    tw_test::InParallel(asked.size(), [&](size_t index) { translate(asked[index].file, asked[index].defines); });
+    std::printf("%zu shaders: %u translated, %u kept from before\n", asked.size(), tw_test::shader_cache::counts.translated.load(), tw_test::shader_cache::counts.kept.load());
+    return 0;
+  }
 
   // Checked: D3D12CreateDevice(nullptr) would take the default adapter.
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
@@ -276,14 +315,8 @@ int main(int argc, char** argv) {
   const auto run = [&](const std::vector<std::wstring>& defines, const std::map<std::string, ID3D12Resource*>& bound, Signal kind, bool dispatch,
                        uint32_t path_flags = 0u, const wchar_t* file = L"rt_nrd_front.hlsl", float reblur_a = 0.f) {
     Result out;
-    const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
-    ComPtr<IDxcBlobEncoding> source;
-    if (FAILED(utils->LoadFile(path.c_str(), nullptr, &source))) return out;
-    std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3", L"-I", nrd_shaders.c_str()};
-    for (const std::wstring& define : defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});
-    const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
-    ComPtr<IDxcResult> result;
-    compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
+    const ComPtr<IDxcResult> result = translate(file, defines);
+    if (result == nullptr) return out;
     HRESULT status = E_FAIL;
     result->GetStatus(&status);
     if (FAILED(status)) {
@@ -314,7 +347,7 @@ int main(int argc, char** argv) {
                                                                                     : D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
       // The SH finishing pass runs on NRD's own root signature (nrd_d3d12.hpp Create): textures in space 0, constants at b0,
       // space 1 (NRD.hlsli NRD_CONSTANT_BUFFER_AND_SAMPLERS_SPACE_INDEX). This test's follows the shader and would not notice.
-      if (path.find(L"rt_nrd_finish_sh") != std::wstring::npos
+      if (std::wstring_view(file) == L"rt_nrd_finish_sh.hlsl"
           && bind.Space != ((type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) ? 1u : 0u)) {
         std::printf("FAIL SH_FINISH.layout: %s is not where NRD's root signature has it\n", bind.Name);
         return out;
@@ -526,8 +559,13 @@ int main(int argc, char** argv) {
   };
   // A row's texels that are wrong, `wrong(index)`; every texel is asked.
   const auto expect = [&](const std::string& row, const auto& wrong) {
-    uint32_t count = 0;
-    for (size_t index = 0; index < positions.size(); ++index) count += wrong(index) ? 1u : 0u;
+    std::atomic_uint32_t all_wrong = 0;
+    tw_test::InParallel(HEIGHT, [&](size_t y) {
+      uint32_t row_wrong = 0;
+      for (size_t index = y * WIDTH; index < (y + 1) * WIDTH; ++index) row_wrong += wrong(index) ? 1u : 0u;
+      all_wrong += row_wrong;
+    }, 8);
+    const uint32_t count = all_wrong;
     std::printf("%s %s: wrong at %u of %u texels\n", (count == 0) ? "ok  " : "FAIL", row.c_str(), count, WIDTH * HEIGHT);
     failures += (count == 0) ? 0 : 1;
     return count;
@@ -927,9 +965,7 @@ int main(int argc, char** argv) {
       if (!execute()) return false;
       out->diffuse_texture = apart ? texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT) : torch_texture;
       out->specular_texture = apart ? texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT) : shine_texture;
-      std::vector<std::wstring> defines = {L"NRD_FRONT_PAIR"};
-      if (apart) defines.insert(defines.end(), {L"PAIR_TARGET_APART", L"PAIR_OUT_DIFFUSE=u140", L"PAIR_OUT_SPECULAR=u141"});
-      out->result = run(defines, {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"guide_normals", lane_normal_texture.Get()},
+      out->result = run(apart ? pair_apart : std::vector<std::wstring>{L"NRD_FRONT_PAIR"}, {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"guide_normals", lane_normal_texture.Get()},
                                   {"guide_roughness", lane_rough_texture.Get()}, {"bounce", paths_texture.Get()},
                                   {"hit_distance", ((flags & COMPRESSED) != 0) ? compressed_texture.Get() : metres_texture.Get()}, {"pair_diffuse", torch_texture.Get()}, {"pair_specular", shine_texture.Get()},
                                   {"pair_out_diffuse", out->diffuse_texture.Get()}, {"pair_out_specular", out->specular_texture.Get()}},
