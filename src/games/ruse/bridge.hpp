@@ -113,9 +113,13 @@ struct State {
   // off: that pass is its own): the red line in the Anti-Aliasing section.
   uint32_t frames_without_bloom = 0;
   int jittered_group = -1;    // the first of the four vertex constants that hold the jittered camera now (OnDraw; -1: the game's)
-  // The game's own bias of each sampler while the scene draws are jittered (SamplerBias), and whether they are biased now.
-  // `sampler_hook`: SetSamplerState comes through SamplerBias (addon.cpp); without it no bias.
+  // The game's own bias of each sampler as it last set it (SamplerBias; 0, D3D9's default, for one it hasn't: the game's
+  // device is pure, D3DCREATE_PUREDEVICE, and doesn't answer GetSamplerState), those it has set, whether they are biased
+  // now and by how much. `sampler_hook`: SetSamplerState comes through SamplerBias (addon.cpp); without it no bias.
   std::array<DWORD, BIASED_SAMPLERS> game_sampler_bias = {};
+  uint32_t game_samplers_set = 0;  // a bit each
+  float texture_bias = 0.f;
+  bool texture_bias_logged = false;
   bool samplers_biased = false;
   bool sampler_hook = false;
   bool reset = true;
@@ -718,21 +722,31 @@ inline std::array<float, 2> DrawnJitter() {
 }
 
 // Textures sharper while the scene draws are jittered, for the upscaler to find the detail: the game's own bias (0 or
-// -0.5 by material) - 1 with DLSS [NV: DLSS Programming Guide 310.9.16 3.5: NativeBias + log2(Render / Display) - 1] and
-// FSR [REF: FidelityFX SDK 2.4.0 super-resolution-upscaler.md, the same form]; XeSS asks for log2(Render / Display)
-// alone: none at native resolution.
+// -0.5 by material) + log2(Render / Display) - 1 with DLSS [NV: DLSS Programming Guide 310.9.16 3.5] and FSR [REF:
+// FidelityFX SDK 2.4.0 super-resolution-upscaler.md, the same form]; XeSS asks for log2(Render / Display) alone: none at
+// native resolution.
 inline DWORD SamplerBias(DWORD sampler, DWORD game_bias) {
-  if (!state.samplers_biased || sampler >= BIASED_SAMPLERS) return game_bias;
+  if (sampler >= BIASED_SAMPLERS) return game_bias;
   state.game_sampler_bias[sampler] = game_bias;
-  return std::bit_cast<DWORD>(std::bit_cast<float>(game_bias) - 1.f);
+  state.game_samplers_set |= 1u << sampler;
+  if (!state.samplers_biased) return game_bias;
+  return std::bit_cast<DWORD>(std::bit_cast<float>(game_bias) + state.texture_bias);
 }
 
 // The jitter coming or going: every sampler's bias with it.
 inline void BiasSamplers(IDirect3DDevice9* host, bool biased) {
-  if (biased == state.samplers_biased || (biased && (!state.sampler_hook || state.upscaler == twattila::dlaa_bridge::UPSCALER_XESS))) return;
+  if (biased == state.samplers_biased || (biased && !state.sampler_hook)) return;
   if (biased) {
-    for (DWORD sampler = 0; sampler < BIASED_SAMPLERS; ++sampler) {
-      if (FAILED(host->GetSamplerState(sampler, D3DSAMP_MIPMAPLODBIAS, &state.game_sampler_bias[sampler]))) return;
+    // At its start, not with the size: ChooseUpscaler may change the upscaler after it.
+    state.texture_bias = std::log2(static_cast<float>(state.width) / static_cast<float>(state.display_width))
+                         - (state.upscaler == twattila::dlaa_bridge::UPSCALER_XESS ? 0.f : 1.f);
+    if (state.texture_bias == 0.f) return;
+    if (!state.texture_bias_logged) {
+      state.texture_bias_logged = true;
+      reshade::log::message(reshade::log::level::info,
+                            std::format("[R.U.S.E.] Anti-aliasing: texture bias {:.2f} over the game's own ({} of {} samplers seen set by it)",
+                                        state.texture_bias, std::popcount(state.game_samplers_set), BIASED_SAMPLERS)
+                                .c_str());
     }
   }
   state.samplers_biased = biased;

@@ -583,12 +583,18 @@ void OnDestroyGameSwapchain(reshade::api::swapchain* swapchain, bool) {
   // A D3D9 Reset (a resolution change, a lost device) ends the game's swap chain, not its device: the bridge's and the
   // rays' objects at the old size go (made again at the new one). The replay's buffer mirrors stay (managed buffers
   // survive a Reset).
-  if (swapchain->get_device() == ruse::bridge::state.host_device) {
+  const bool game_ends = swapchain->get_device() == ruse::bridge::state.host_device;
+  if (game_ends) {
     ruse::ray_tracing::ReleaseHost();
     ruse::bridge::Release();
     ruse::bridge::state.game_samples = 0;  // its depths are made again after the Reset
   }
   UninstallPresentHooks();
+  if (game_ends) {
+    // The Reset puts the samplers back to D3D9's defaults; the hooks' end has just given the game its own values.
+    ruse::bridge::state.game_sampler_bias = {};
+    ruse::bridge::state.game_samplers_set = 0;
+  }
   frame_latched = false;
 }
 
