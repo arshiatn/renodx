@@ -14,9 +14,6 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_
 
-#if defined(DI_PAIR)
-#define TW_POINT_LIGHT_PARTS
-#endif
 #include "../tw_sun_light.hlsli"
 #include "./rt_di_store.hlsli"
 #include "./rt_sun.hlsli"
