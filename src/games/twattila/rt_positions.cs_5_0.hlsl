@@ -29,7 +29,7 @@ cbuffer rt_positions : register(b0)
 
 #ifdef RT_PLACES_FROM_EYE
 // The view depth the pixel's own draw wrote [NV: RTXDI FullSample RasterizedGBuffer.hlsl:204]; 0: none, or of another surface than the depth's.
-// [OURS OP-230: she needs no such question, each of her draws writes the target; here a draw without a pixel shader, or one the
+// [OURS OP-273: she needs no such question, each of her draws writes the target; here a draw without a pixel shader, or one the
 // list does not hold, leaves the older surface's.] The word holds the draw's depth: of what stands to the bit before the depth's 24 bits
 // round it (dxbc.hpp STANDING_WORD), of what moves as its own clip place has it.
 float DrawnViewDepth(uint2 pixel, float z)
