@@ -18371,7 +18371,6 @@ class RtScene12 {
                                     "samples take the gradient noise until the ray tracing restarts.",
                                     slow_report_.empty() ? "" : "\n", static_cast<uint32_t>(made), static_cast<uint32_t>(map_result));
         sun_blue_noise_unmade_ = true;
-    if (neeat) neeat_wanted_frame_ = frame;
       } else {
 #if !defined(CONTROL_SIGMA_S2B)
         const auto texel = [](std::span<const uint32_t> mask, size_t index) { return static_cast<uint8_t>(mask[index / 4] >> ((index % 4) * 8)); };
@@ -18518,6 +18517,7 @@ class RtScene12 {
     const bool whole_list = di_asked && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty();
 #if defined(RENODX_NEEAT)
     bool neeat = whole_list && !unified_ready && !sun_asked && EnsureNeeat(shared.rt_width, shared.rt_height, slot);
+    if (neeat) neeat_wanted_frame_ = frame;
 #else
     constexpr bool neeat = false;
 #endif
