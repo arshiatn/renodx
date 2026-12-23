@@ -1,6 +1,7 @@
 # The pictures AMD's and Intel's frame generation make in the real helper (tests.cpp), and one warning of Streamline in its log.
-# -Helper: a folder with a whole helper build (its DLLs beside it). On the card, on a desktop of its own (no window on the screen).
-param([Parameter(Mandatory)][string]$Helper, [Parameter(Mandatory)][string]$Out, [string]$Parts = 'fxd', [switch]$NoBuild, [switch]$NoLock)
+# -Helper: a folder with a whole helper build (its DLLs beside it). On the card, on a desktop of its own (no window on the screen);
+# -Screen: on the player's own (DLSS's generation wants the foreground), only on the maintainer's word.
+param([Parameter(Mandatory)][string]$Helper, [Parameter(Mandatory)][string]$Out, [string]$Parts = 'fxd', [switch]$Screen, [switch]$NoBuild, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -39,7 +40,7 @@ foreach ($pair in @('amd_fidelityfx_loader_dx12', 'watch_fsr'), @('libxess_fg', 
 Copy-Item "$Out\fg_pictures.exe" $folder -Force
 Remove-Item "$folder\*.log" -ErrorAction SilentlyContinue
 . "$root\test\tw_run_on_card.ps1"
-Invoke-OnCard -Exe "$folder\fg_pictures.exe" -Arguments $Parts -Minutes 10 -VramGb 5 -RamGb 4 -NoLock:$NoLock
+Invoke-OnCard -Exe "$folder\fg_pictures.exe" -Arguments $(if ($Screen) { $Parts, 'screen' } else { $Parts }) -Minutes 10 -VramGb 6 -RamGb 4 -NoLock:$NoLock
 $code = $LASTEXITCODE
 $(if ($code -eq 0) { 'VERDICT PASS' } else { "VERDICT FAIL: exit $code" })
 exit $code

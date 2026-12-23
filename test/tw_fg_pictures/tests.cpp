@@ -12,10 +12,13 @@
 // 4 the field: its way back is the haze's own to 1e-5 of the picture, its way there misses by at most NVIDIA's own stop (a loss slope of
 //   1e-3: 5e-4 of the picture).
 // 5 XeSS, the marker of a HUD: composition off, within 4 pixels of its middle place.
-// 6 Streamline: a camera place left out gives its warning in the helper's log.
+// 6 DLSS Frame Generation: the haze as in 3 (its answers are not the same bits twice). It generates for the foreground window only: on
+//   the hidden desktop it may show no generated picture, which is said and not judged; "screen" as the second argument (only on the
+//   maintainer's word) runs the parts on the player's own desktop.
+// 7 Streamline: a camera place left out gives its warning in the helper's log.
 // Reported: which inputs change nothing (jitter, near / far, camera place, axes, frame time), XeSS's middle between two flat SDR
 // greys, the marker with composition on, the field's cost.
-// tests.exe [child <f | x | d>]: exit code = the parts that failed as bits (f 1, x 2, d 4), 16 not run.
+// tests.exe [<parts of fxd> [screen]] | [child <f | x | d>]: exit code = the parts that failed as bits (f 1, x 2, d 4), 16 not run.
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -238,13 +241,15 @@ int Child(char part) {
 
   uint32_t frame_index = 0;
   uint32_t taken = 0;  // of the proxies' files
+  bool place_left_out = false;
+  const uint32_t upscaler = (part == 'd' ? bridge_api::UPSCALER_FSR : bridge_api::UPSCALER_DLSS);
   double field_ms = 0.;
   bridge_api::first_answer_ms = 65000;
   // One frame of `cell` through the helper. False: not presented.
   const auto present = [&](const Cell& cell, SceneConstants constants, int half, int frame, bool reset, bool copy) {
     MSG message;
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
-    if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, false, DXGI_FORMAT_R10G10B10A2_UNORM, false, bridge_api::UPSCALER_DLSS, backend, 0u, false, {.fg_haze = true})) return false;
+    if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, false, DXGI_FORMAT_R10G10B10A2_UNORM, false, upscaler, backend, 0u, false, {.fg_haze = true})) return false;
     const UINT render_width = WIDTH >> half, render_height = HEIGHT >> half;
     constants.render[0] = static_cast<float>(render_width);
     constants.render[1] = static_cast<float>(render_height);
@@ -316,7 +321,7 @@ int Child(char part) {
     }
     if (cell.place) request.world = {1000.f, 20.f, -700.f};
     if (cell.axes) request.camera = {x, 0, 0, 0, 0, -1, 0, 1, 0, 1, 0, 0};
-    if (part == 'd') request.camera[0] = FLT_MAX;
+    if (place_left_out) request.camera[0] = FLT_MAX;
     if (copy) SetEvent(copying);
     const bool shown = bridge_api::PresentFrame(context.Get(), request);
     context->Flush();
@@ -415,8 +420,25 @@ int Child(char part) {
     return answer;
   };
 
-  // Its start beside the first requests.
   const ULONGLONG asked = GetTickCount64();
+  if (part == 'd') {
+    // The player's desktop: DLSS Frame Generation wants the foreground window.
+    SetForegroundWindow(window);
+    constexpr std::array<float, 16> VIEW_TO_CLIP = {FOCAL * 0.5625f, 0, 0, 0, 0, FOCAL, 0, 0, 0, 0, 1.0005f, 1, 0, 0, -1.0005f, 0};
+    bool watched = false;
+    while (!watched && GetTickCount64() - asked < 60000) {
+      if (bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, false, DXGI_FORMAT_R10G10B10A2_UNORM, false, upscaler, backend, 0u, false, {.fg_haze = true})) {
+        watched = bridge_api::Evaluate(context.Get(), WIDTH, HEIGHT, 0.f, 0.f, true, 0u, nullptr, &VIEW_TO_CLIP);
+      }
+      Sleep(20);
+    }
+    if (!watched) {
+      std::printf("NOT RUN: FSR's upscaler did not run: %s\n", bridge_api::bridge.status.c_str());
+      bridge_api::Shutdown();
+      return NOT_RUN;
+    }
+  }
+  // Its start beside the first requests.
   const Cell plain = {.name = "right inputs"};
   while (!present(plain, {}, 0, 0, true, false)) {
     if (bridge_api::FrameGenerationFailed() || GetTickCount64() - asked > 60000) {
@@ -427,13 +449,32 @@ int Child(char part) {
     Sleep(30);
   }
   if (part == 'd') {
+    const auto row = [&](const Cell& cell) {
+      Answer answer = run(cell, 0);
+      std::printf("  %-18s whole %.5f box %.5f%s\n", cell.name, answer.whole, answer.box, (answer.shown ? "" : " (no generated picture)"));
+      return answer;
+    };
+    run(plain, 0);
+    if (const Answer right = row(plain); right.shown) {
+      const Answer turned_motion = row({.name = "motion turned", .motion_scale = -1.f});
+      check(turned_motion.box >= 3. * right.box, "motion turned: " + std::to_string(turned_motion.box / right.box) + " x the error (3)");
+      const Answer bare = row({.name = "haze, no field", .haze = 1.f});
+      const Answer kept = row({.name = "haze, field", .haze = 1.f, .haze_field = 1.f});
+      const Answer turned = row({.name = "haze, field turned", .haze = 1.f, .haze_field = -1.f});
+      check(kept.shown && kept.box < bare.box && kept.box < turned.box,
+            "haze: around the box " + std::to_string(kept.box) + " with the field, " + std::to_string(bare.box) + " without, " + std::to_string(turned.box) + " turned");
+    } else {
+      std::printf("  NOT JUDGED: DLSS Frame Generation showed no generated picture here (foreground window: %s)\n", (GetForegroundWindow() == window ? "this one" : "another"));
+    }
+    place_left_out = true;
     for (int frame = 0; frame < 20; ++frame) {
       present(plain, {.time = static_cast<float>(frame)}, 0, frame, false, false);
       Sleep(45);
     }
     std::printf("  status: %s\n", bridge_api::FrameGenerationStatus().c_str());
     bridge_api::Shutdown();
-    return 0;  // main reads the helper's log once the helper has ended
+    DestroyWindow(window);
+    return (failures == 0) ? 0 : 1;  // main reads the helper's log once the helper has ended
   }
   for (int half = 0; half < 2; ++half) {
     const char* scale = (half != 0 ? "50 %" : "100 %");
@@ -529,6 +570,7 @@ int main(int argc, char** argv) {
   path.resize(GetModuleFileNameW(nullptr, path.data(), MAX_PATH));
   const std::wstring folder = path.substr(0, path.find_last_of(L'\\') + 1);
   const std::string wanted = (argc > 1 ? argv[1] : "fxd");
+  const bool screen = argc > 2 && std::strcmp(argv[2], "screen") == 0;
   int failed = 0;
   for (size_t index = 0; index < 3; ++index) {
     const char part = "fxd"[index];
@@ -539,7 +581,7 @@ int main(int argc, char** argv) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_PRESENTS_EVENT", L"Local\\renodx_tw_fg_pictures");
     ResetEvent(copying);
     std::wstring command = L"\"" + path + L"\" child " + static_cast<wchar_t>(part);
-    STARTUPINFOW startup = {.cb = sizeof(startup), .lpDesktop = desktop_name, .dwFlags = STARTF_USESTDHANDLES,
+    STARTUPINFOW startup = {.cb = sizeof(startup), .lpDesktop = (screen ? nullptr : desktop_name), .dwFlags = STARTF_USESTDHANDLES,
                             .hStdInput = GetStdHandle(STD_INPUT_HANDLE), .hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE), .hStdError = GetStdHandle(STD_ERROR_HANDLE)};
     PROCESS_INFORMATION child = {};
     if (CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &child) == FALSE) {
@@ -559,7 +601,7 @@ int main(int argc, char** argv) {
     // The next helper opens the same log: this one's must have let go of it.
     Sleep(3000);
     CopyFileW((folder + L"renodx-tw-dlaa64.log").c_str(), (folder + L"helper_" + static_cast<wchar_t>(part) + L".log").c_str(), FALSE);
-    if (part == 'd' && code == 0) {
+    if (part == 'd' && code != NOT_RUN) {
       std::ifstream file(folder + L"helper_d.log");
       std::stringstream text;
       text << file.rdbuf();
@@ -571,7 +613,7 @@ int main(int argc, char** argv) {
       }
       const bool passed = left_out != 0 && text.str().find("[streamline][info]") == std::string::npos;
       std::printf("%s: d Streamline's warnings in the helper's log: %zu, of the camera place left out %zu; none of its information lines\n", (passed ? "PASS" : "FAIL"), lines, left_out);
-      code = (passed ? 0 : 1);
+      if (!passed) code = 1;
     }
     if (code == NOT_RUN) {
       failed |= NOT_RUN;

@@ -1,5 +1,6 @@
 // AMD's loader (amd_fidelityfx_loader_dx12.dll) for the test's folder: every call goes on to the real one; the factory its frame
-// generation makes the swap chain with is watched (watch.hpp).
+// generation makes the swap chain with is watched (watch.hpp). So is every factory of the process from its first call on: the test
+// has DLSS Frame Generation's chain copied by running FSR's upscaler, which loads this library, before that chain is made.
 #define FFX_API_ENTRY __declspec(dllexport)
 #include "./watch.hpp"
 #include <dx12/ffx_api_dx12.h>
@@ -11,6 +12,8 @@ static const ffxFunctions& Real() {
   static const ffxFunctions functions = [] {
     ffxFunctions loaded = {};
     ffxLoadFunctions(&loaded, watch::Real(L"real_amd_fidelityfx_loader_dx12.dll"));
+    watch::ComPtr<IDXGIFactory2> factory;
+    if (SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)))) watch::Factory(factory.Get());
     return loaded;
   }();
   return functions;
