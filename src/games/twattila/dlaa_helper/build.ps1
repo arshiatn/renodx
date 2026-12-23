@@ -88,6 +88,8 @@ Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_fog.h" -Vn RT_FOG "$PSScriptRoot\
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_fog_omm.h" -Vn RT_FOG_OMM "$PSScriptRoot\rt_fog.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_bounce.h" -Vn RT_BOUNCE "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_omm.h" -Vn RT_BOUNCE_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 -D CONTROL_NRD_HIT_UNCLAMPED -Fh "$out\rt_bounce_far.h" -Vn RT_BOUNCE_FAR "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_9 -E main -O3 -D CONTROL_NRD_HIT_UNCLAMPED -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_far_omm.h" -Vn RT_BOUNCE_FAR_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_path.h" -Vn RT_PATH "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 @regir -D OPACITY_MICROMAPS -Fh "$out\rt_path_omm.h" -Vn RT_PATH_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT -Fh "$out\rt_reflect.h" -Vn RT_REFLECT "$PSScriptRoot\rt_path.cs_6_5.hlsl"

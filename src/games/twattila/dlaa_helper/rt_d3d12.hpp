@@ -222,6 +222,8 @@
 #include "rt_trace_ao_hit_omm.h"  // dxc -Fh (build.ps1)
 #include "rt_trace_ao_hit_white.h"      // dxc -Fh (build.ps1)
 #include "rt_trace_ao_hit_white_omm.h"  // dxc -Fh (build.ps1)
+#include "rt_bounce_far.h"          // dxc -Fh (build.ps1)
+#include "rt_bounce_far_omm.h"      // dxc -Fh (build.ps1)
 #include "rt_rrg_check.h"           // dxc -Fh (build.ps1)
 #include "rt_rrg_finish_bounce.h"   // dxc -Fh (build.ps1)
 #include "rt_rrg_finish_reflect.h"  // dxc -Fh (build.ps1)
@@ -1646,6 +1648,7 @@ class RtScene12 {
 #if defined(RENODX_RRG)
       if (rrg_library_ != nullptr) {
         add_query_ahead(RT_TRACE_AO_HIT_WHITE, RT_TRACE_AO_HIT_WHITE_OMM);
+        add_query_ahead(RT_BOUNCE_FAR, RT_BOUNCE_FAR_OMM);
       }
 #endif
       add_query_ahead(RT_BOUNCE, RT_BOUNCE_OMM);
@@ -1775,6 +1778,12 @@ class RtScene12 {
         && !(dxr12_ ? MakePso(RT_TRACE_AO_HIT_WHITE_OMM, sizeof(RT_TRACE_AO_HIT_WHITE_OMM), &trace_ao_hit_white_pipeline_)
                     : MakePso(RT_TRACE_AO_HIT_WHITE, sizeof(RT_TRACE_AO_HIT_WHITE), &trace_ao_hit_white_pipeline_))) {
       rrg_library_->Say("AMD FSR Ray Regeneration: our white noise trace failed: the sun and the ambient occlusion stay with NRD.");
+    }
+    // Light Bounce without paths, its rays' own lengths (a miss NRD's reach counts 3 m + 0.1 z would be a near hit to AMD).
+    if (rrg_library_ != nullptr
+        && !(dxr12_ ? MakePso(RT_BOUNCE_FAR_OMM, sizeof(RT_BOUNCE_FAR_OMM), &bounce_far_pipeline_)
+                    : MakePso(RT_BOUNCE_FAR, sizeof(RT_BOUNCE_FAR), &bounce_far_pipeline_))) {
+      rrg_library_->Say("AMD FSR Ray Regeneration: our Light Bounce for it failed: without path tracing Light Bounce stays with NRD.");
     }
 #endif
     if ((!trace_pipeline_ && !MakePso(RT_TRACE, sizeof(RT_TRACE), &trace_pipeline_))
@@ -6643,7 +6652,7 @@ class RtScene12 {
         const bool unified = (restir_flags & (dlaa_bridge::RT_RESTIR_UNIFIED | dlaa_bridge::RT_RESTIR_UNIFIED_HYBRID)) == dlaa_bridge::RT_RESTIR_UNIFIED;
         const RrgDecision decision = BeginRrg(
             place, shared, version,
-            {.asked = (requested & dlaa_bridge::RT_PATH_NRD) != 0 && rrg_signals != 0 && !raw && !unified,
+            {.asked = (requested & dlaa_bridge::RT_PATH_NRD) != 0 && rrg_signals != 0 && !raw && !unified && (path_traced || reflections || bounce_far_pipeline_),
              .on_nrd = !guide_normals_ || !guide_specular_albedo_ || version < 8 || shared.rt_guides == 0,
              .cut = reflections && nrd_reflections_whole_.has_value() && *nrd_reflections_whole_ != environment,  // the light's form (below)
              .size = (reflections ? std::array{shared.rt_width, shared.rt_height} : std::array{shared.rt_bounce_width, shared.rt_bounce_height}),
@@ -6946,9 +6955,15 @@ class RtScene12 {
       }
 #endif
 
+      ID3D12PipelineState* bounce_pipeline = bounce_pipeline_.Get();
+#if defined(RENODX_RRG)
+      if (rrg_runs) {
+        bounce_pipeline = bounce_far_pipeline_.Get();
+      }
+#endif
       if (!uses_paths) {
         Mark(list, L"bounce");
-        list->SetPipelineState(bounce_pipeline_.Get());
+        list->SetPipelineState(bounce_pipeline);
         list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         for (const size_t part : {size_t{0}, size_t{1}, size_t{2}}) ProfileStamp(list, slot_index, part);
       } else {
@@ -8690,7 +8705,7 @@ class RtScene12 {
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (fills_cache) {
           Mark(list, L"bounce");
-          list->SetPipelineState(bounce_pipeline_.Get());
+          list->SetPipelineState(bounce_pipeline);
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         }
         if (sky_written) {
@@ -20470,6 +20485,7 @@ class RtScene12 {
   bool rrg_white_noise_ = false;              // t17 is null (SetRrgWhiteNoise)
   ComPtr<ID3D12Resource> rrg_reflect_light_;  // the reflections' rays' light while NRD's input is not there (NRD_REFLECT_SIGNAL)
   ComPtr<ID3D12PipelineState> trace_ao_hit_white_pipeline_;  // rt_trace_ao_hit_white
+  ComPtr<ID3D12PipelineState> bounce_far_pipeline_;          // rt_bounce_far
 #endif
   ComPtr<ID3D12PipelineState> soft_pipeline_;
 #if defined(RENODX_NRD)
