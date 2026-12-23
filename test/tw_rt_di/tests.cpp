@@ -95,22 +95,26 @@
 //    round give the same bits; the list shuffled each frame the same mean light and history, and the same noise within 2 %.
 //    Mutants: torches that reach over 12 m without a power; the ray to the last candidate's sample (planted: the library's out
 //    sample keeps every candidate's, as a dxc fault once left it); shuffled with only the map back; shuffled with neither
-//    (each torch another, one to one: the mean holds then, the noise does not: over 10 % more).
+//    (each torch another, one to one: the mean holds then, the noise does not: over 10 % more). The sun beside 3, 29 and 9,576 of
+//    them, NVIDIA's set with the cells (Ultra): the same bar.
 // 27. The sun in the memory (R-2545, DI_SUN): the shipped passes with NVIDIA's set for it over the floor beside 0, 3 and 29
 //    torches, under a solid plate's soft shadow and cut-out cards (rays that pass them: the solid ones); every 16th pixel's
 //    light over 512 frames against 1,024 points of the disk and a ray to every torch: within 0.5 % in the open sun, 1 % in the
 //    soft edges, between the cards and in the shadow, three standard errors included; a frame's noise in the open at most 0.02
 //    without torches (beside them it is the pick among the torches');
-//    K and V as rt_di_shade.hlsl promises them, beside a torch, on a surface without a memory and in the sky. Mutants, each off
-//    in a mean or over 1.2 times the noise (0.02): K kept where a torch was; blocked light thrown out of the memory; Medium's
+//    K and V as rt_di_shade.hlsl promises them, beside a torch, on a surface without a memory, on skin turned off the sun and in
+//    the sky; the torches in another order each frame: the same; under a sun without light: the torches' own light and noise.
+//    Mutants, each off in a mean, in a promise or over 1.2 times the noise (0.02): K kept from the frame before; K kept where a torch was; blocked light thrown out of the memory; Medium's
 //    neighbours without a ray; the last sun not found; the first pick's ray exact; the last frame's ray exact; the sun's
 //    colour with the game's scale left in.
 // 28. A body that comes 2 cm a frame toward the sun (part 27's scene, every surface of it 2 cm lower in the last trace), with
-//    0 and 29 torches: part 27's bars, the open sun's noise too. Its last place lies inside it now, so the history's rays start
-//    at this trace's place (DiMoved). Mutant: they start at the last one. The same body still: no pixel counts as moved.
+//    0 and 29 torches: part 27's bars for the open sun, its noise too. Its last place lies inside it now, so the history's rays
+//    start at this trace's place (DiMoved). At shadow edges that start loses up to 2 % of the light (told; RTXPT's "transient
+//    bias", R-2379). Mutant: they start at the last one. The same body still: no pixel counts as moved.
 // 29. The sun's bias ray with DI_LAST_SCENE: a board of cloth in the last trace's scene lets it pass and a solid one blocks it, by
 //    the last trace's records, whatever this trace's say at that place. Mutants: this trace's records; this trace's scene; the
 //    current surface.
+// 30. The sun's share under red cloth: its colour (sun_share_tint) and K. Mutant: the filter instead of 1 - it.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -2364,6 +2368,8 @@ int main(int argc, char** argv) {
       constexpr uint32_t CHAIN_FRAMES = 32;  // a block's
       constexpr uint32_t LIGHTS_ALL = 32768;
       constexpr uint32_t DI_NO_BOIL = 128;
+      constexpr float WIDE_CONE = 0.02f;
+      constexpr std::array<Float4, 4> WIDE_CAMERA = {{{60.f / (WIDE * WIDTH / 2), 0.f, 0.f, 0.f}, {0.f, 0.f, -60.f / (WIDE * HEIGHT / 2), 0.f}, {0.f, -1.f, 0.f, 59.5f}, {0.f, -1.f, 0.f, 60.f}}};
       std::vector<Float4> wide(size_t{WIDTH} * HEIGHT);
       for (uint32_t y = 0; y < HEIGHT; ++y) {
         for (uint32_t x = 0; x < WIDTH; ++x) {
@@ -2390,6 +2396,7 @@ int main(int argc, char** argv) {
       struct Arm {
         Cells cells;
         bool whole_list = true;  // LIGHTS_ALL; else the tiles' lists
+        bool sun = false;        // the sun in the memory too, NVIDIA's set with the cells
         List order = List::HELD;
         uint32_t first_half = 0;
       };
@@ -2404,9 +2411,10 @@ int main(int argc, char** argv) {
       };
       const auto chain = [&](const Shader& powers_build, const Arm& arm, Chain* found, const Shader& first_build) {
         const Shader cells_build = {.file = L"rt_regir_presample.hlsl", .defines = {}};
-        const Shader measure_build = {.file = L"..\\..\\..\\..\\test\\tw_rt_di\\di_probe.hlsl",
+        Shader measure_build = {.file = L"..\\..\\..\\..\\test\\tw_rt_di\\di_probe.hlsl",
                                       .defines = {L"PATH_DI", L"PROBE_FIRST_SURFACES", L"BLOCK_FRAMES=" + std::to_wstring(CHAIN_FRAMES),
                                                   L"FIRST_FRAME=" + std::to_wstring(SETTLE + 1), L"STEP=" + std::to_wstring(STEP)}};
+        if (arm.sun) measure_build.defines.emplace_back(L"PROBE_WITH_SUN");
         const std::array<const Shader*, 9> builds = {&powers_build, &large_mips_shader, &small_mips_shader, &tiles_shader, &cells_build,
                                                      &first_build,  &shipped[1],        &shipped[2],        &measure_build};
         std::array<Pass, 9> steps;
@@ -2419,6 +2427,14 @@ int main(int argc, char** argv) {
         std::map<std::string, Bound> bound = bind_powers(di_bound());
         bound["regir_cells"] = {cells.Get(), DXGI_FORMAT_R32G32_UINT, elements};
         bound["probe_out"] = {output.Get(), DXGI_FORMAT_UNKNOWN, MEASURED * BLOCKS, sizeof(Float4)};
+        const std::array<Float4, 4> both_suns = {sun[0], sun[2], sun[0], sun[2]};
+        const ComPtr<ID3D12Resource> last_sun = default_buffer(both_suns.data(), sizeof(both_suns));
+        const std::array<ComPtr<ID3D12Resource>, 2> starts = {texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT), texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT)};
+        if (arm.sun) {
+          bound["di_sun_origin[0]"] = {starts[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT};
+          bound["di_sun_origin[1]"] = {starts[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT};
+          bound["di_last_sun"] = {last_sun.Get(), DXGI_FORMAT_UNKNOWN, 4, sizeof(Float4)};
+        }
         for (size_t step = 0; step < steps.size(); ++step) {
           if (!make_pass(*builds[step], &steps[step])) return false;
           bind_pass(&steps[step], bound);
@@ -2452,7 +2468,19 @@ int main(int argc, char** argv) {
             if (arm.order == List::SHUFFLED_ONE_MAP) std::ranges::copy(last_place, maps_written);
           }
           for (size_t step = 0; step < steps.size(); ++step) {
-            set_constants(&steps[step], frame, ((frame == 1) ? 0u : DI_HISTORY) | DI_NO_BOIL, RECONSTRUCTED);
+            set_constants(&steps[step], frame, ((frame == 1) ? 0u : DI_HISTORY) | DI_NO_BOIL | (arm.sun ? twattila::dlaa_helper::DI_SUN : 0u), RECONSTRUCTED);
+            if (arm.sun && steps[step].mapped.contains("DiPass")) {
+              using namespace twattila::dlaa_helper;
+              const RTXDI_Parameters settings = MakeDiParameters(WithoutSky(FULLSAMPLE_ULTRA), HISTORY_R, DI_NO_BOIL,
+                                                                 {.reservoirs = layout, .arrays = {}, .permutation_random = frame * 2654435761u});
+              set_bytes(&steps[step], "Lights", "di_settings", &settings, sizeof(settings));
+              set_bytes(&steps[step], "Settings", "sun_cone", &WIDE_CONE, sizeof(WIDE_CONE));
+            }
+            // (Without a camera every surface counts as moved: DiMoved.)
+            if (has(steps[step], "Paths", "previous_view_projection")) {
+              set_bytes(&steps[step], "Paths", "view_projection", WIDE_CAMERA.data(), sizeof(WIDE_CAMERA));
+              set_bytes(&steps[step], "Paths", "previous_view_projection", WIDE_CAMERA.data(), sizeof(WIDE_CAMERA));
+            }
             set_bytes(&steps[step], "Lights", "regir", &regir, sizeof(regir));
             set_uint(&steps[step], "Paths", "lights_in_bounce", arm.whole_list ? LIGHTS_ALL : 0u);
           }
@@ -2463,6 +2491,10 @@ int main(int argc, char** argv) {
             // Every pixel's ray starts where the last trace's did: the first frame's origins in both sets (parity 1 writes set 1).
             const std::vector<uint8_t> origins = read_texture(origin_textures[1].Get(), 8);
             fill(origin_textures[0].Get(), origins.data(), 8);
+            if (arm.sun) {
+              const std::vector<uint8_t> sun_starts = read_texture(starts[1].Get(), 8);
+              fill(starts[0].Get(), sun_starts.data(), 8);
+            }
             ran = ran && execute();
           }
           last_array = (last_array + 2) % ARRAYS;
@@ -2560,6 +2592,23 @@ int main(int argc, char** argv) {
                   "without a power %.5f (%.5f) (each off 1 by over 3 standard errors), without maps %.5f, noise %+.3f (over 0.1)\n",
                   rest ? "PASS" : "FAIL", dark ? 1 : 0, same_bits ? 1 : 0, shuffled.mean, shuffled.error, shuffled.history, shuffled.history_error, alike(shuffled) ? 1 : 0,
                   noisier, one_map.mean, one_map.error, out_sample.mean, out_sample.error, short_reach.mean, short_reach.error, no_maps.mean, noisier_no_maps);
+      // The sun beside the cells' torches: Ultra's real path in a battle with Torch and Fire Lights "All".
+      const std::array<std::array<float, 4>, 2> no_sun = {sun[0], sun[2]};
+      const float sun_length = std::sqrt(0.36f + 1.f + 0.04f);
+      sun[0] = {0.6f / sun_length, 1.f / sun_length, 0.2f / sun_length, 1.f};
+      sun[2] = {2.f * 0.004f, 1.8f * 0.004f, 1.5f * 0.004f, 0.004f};
+      fill(sun_texture.Get(), sun.data(), 16);
+      CHECK(execute());
+      for (const Cells& cells : {Cells{0.5f, 1.7f, 3}, Cells{0.5f, 1.7f, 29}, Cells{0.5f, 1.7f, 9576}}) {
+        Chain now;
+        CHECK(chain(powers_shader, {.cells = cells, .sun = true}, &now, shipped[0]));
+        const bool passed = std::abs(now.mean - 1.0) <= 3.0 * now.error && 3.0 * now.error <= 0.005;
+        part26 = part26 && passed;
+        std::printf("%s 26 the sun beside %u torches of the whole list, FullSample's Ultra: %.5f of the exact sum (standard error %.5f, %.1f of them off), a frame's noise %.3f\n",
+                    passed ? "PASS" : "FAIL", cells.lights, now.mean, now.error, std::abs(now.mean - 1.0) / now.error, now.noise);
+      }
+      sun[0] = no_sun[0];
+      sun[2] = no_sun[1];
       failures += part26 ? 0 : 1;
       light_size = 0.1f;
       sun[1] = {camera[0], camera[1], camera[2], 1.f};
@@ -2582,6 +2631,7 @@ int main(int argc, char** argv) {
     constexpr uint32_t BLOCK_FRAMES = 32;
     constexpr uint32_t PARITY = 32768;  // rt_camera.hlsli PATH_AMBIENT_PARITY
     constexpr uint32_t SKY_ROWS = 32;
+    constexpr uint32_t SKIN_ROWS = 1960;   // from here skin turned 95 degrees off the sun, which its light still reaches
     constexpr uint32_t PLAIN_ROWS = 2040;  // from here surfaces without a light model
     constexpr float CONE = 0.02f;
     constexpr float PLATE_END = 1.2f;  // of its shadow's soft edge, metres
@@ -2608,7 +2658,11 @@ int main(int argc, char** argv) {
     std::vector<std::array<float, 4>> sunny_positions = positions;
     std::fill_n(sunny_positions.begin(), size_t{SKY_ROWS} * WIDTH, std::array<float, 4>{});
     std::vector<std::array<uint32_t, 4>> sunny_surface = surface;
-    for (size_t pixel = size_t{PLAIN_ROWS} * WIDTH; pixel < sunny_surface.size(); ++pixel) sunny_surface[pixel][3] = 3;
+    for (size_t pixel = size_t{SKIN_ROWS} * WIDTH; pixel < size_t{PLAIN_ROWS} * WIDTH; ++pixel) {
+      sunny_surface[pixel][0] = (sunny_surface[pixel][0] & 0xFF000000u) | 17u | (186u << 8) | (102u << 16);
+      sunny_surface[pixel][3] = 3;
+    }
+    for (size_t pixel = size_t{PLAIN_ROWS} * WIDTH; pixel < sunny_surface.size(); ++pixel) sunny_surface[pixel][3] = 0;
     std::vector<std::array<float, 4>> sunny = sun;
     const float length = std::sqrt(0.36f + 1.f + 0.04f);
     sunny[0] = {0.6f / length, 1.f / length, 0.2f / length, 1.f};
@@ -2623,10 +2677,11 @@ int main(int argc, char** argv) {
     }
     light_size = 0.f;
     ComPtr<ID3D12Resource> share = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
-    ComPtr<ID3D12Resource> seen_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
+    // The trace's own shadow, another one each frame.
+    std::array<ComPtr<ID3D12Resource>, 2> seen_textures = {texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM), texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM)};
     std::array<ComPtr<ID3D12Resource>, 2> starts = {texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT), texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT)};
-    const std::vector<uint8_t> trace_seen(size_t{WIDTH} * HEIGHT, 77);
-    fill(seen_texture.Get(), trace_seen.data(), 1);
+    fill(seen_textures[0].Get(), std::vector<uint8_t>(size_t{WIDTH} * HEIGHT, 77).data(), 1);
+    fill(seen_textures[1].Get(), std::vector<uint8_t>(size_t{WIDTH} * HEIGHT, 120).data(), 1);
     fill(positions_texture.Get(), sunny_positions.data(), 16);
     fill(last_positions_texture.Get(), sunny_positions.data(), 16);
     fill(surface_texture.Get(), sunny_surface.data(), 16);
@@ -2643,9 +2698,11 @@ int main(int argc, char** argv) {
       std::array<double, CLASSES> noise = {};  // a frame's deviation over the class's exact light
       uint32_t unpromised = 0;
       double plain = 0.0;  // the pixels without a memory: K's mean over the exact V's
+      double skin = 0.0;   // the skin's
+      uint32_t skin_dark = 0;  // its pixels the whole sun gives nothing (none)
       double most = 0.0;   // the largest mean K of a pixel
     };
-    const auto measure = [&](uint32_t torches, const std::array<Shader, 4>& shaders, const DiPreset& preset, Found* found) {
+    const auto measure = [&](uint32_t torches, const std::array<Shader, 4>& shaders, const DiPreset& preset, Found* found, bool shuffled = false) {
       const Shader sums_build = {.file = L"..\\..\\..\\..\\test\\tw_rt_di\\di_probe.hlsl",
                                  .defines = {L"PATH_DI", L"PROBE_SUN", L"BLOCK_FRAMES=" + std::to_wstring(BLOCK_FRAMES), L"FIRST_FRAME=" + std::to_wstring(SETTLE + 1),
                                              L"STEP=" + std::to_wstring(STEP)}};
@@ -2665,7 +2722,7 @@ int main(int argc, char** argv) {
       const ComPtr<ID3D12Resource> last_sun = default_buffer(no_sun.data(), sizeof(no_sun));
       std::map<std::string, Bound> bound = di_bound();
       bound["sun_share"] = {share.Get(), DXGI_FORMAT_R16G16_FLOAT};
-      bound["visibility"] = {seen_texture.Get(), DXGI_FORMAT_R8_UNORM};
+      bound["visibility"] = {seen_textures[0].Get(), DXGI_FORMAT_R8_UNORM};
       bound["di_sun_origin[0]"] = {starts[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT};
       bound["di_sun_origin[1]"] = {starts[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT};
       bound["di_last_sun"] = {last_sun.Get(), DXGI_FORMAT_UNKNOWN, 4, sizeof(Float4)};
@@ -2686,7 +2743,18 @@ int main(int argc, char** argv) {
       listed_last = torches;
       write_list(whole, last_place);
       bool ran = true;
+      std::mt19937 shuffle(2545);
       for (uint32_t frame = 1; ran && frame <= SETTLE + (BLOCKS * BLOCK_FRAMES); ++frame) {
+        if (shuffled) {
+          std::vector<uint32_t> order(torches);
+          std::iota(order.begin(), order.end(), 0u);
+          std::ranges::shuffle(order, shuffle);
+          const std::vector<ListedTorch> last = whole;
+          for (size_t at = 0; at < order.size(); ++at) whole[at] = last[order[at]];
+          write_list(whole, order);
+        }
+        bound["visibility"].resource = seen_textures[frame % 2].Get();
+        for (const size_t step : {size_t{3}, size_t{4}}) bind_pass(&steps[step], bound);
         const RTXDI_Parameters settings =
             MakeDiParameters(preset, HISTORY_R, 0, {.reservoirs = layout, .arrays = {}, .permutation_random = frame * 2654435761u});
         for (Pass& step : steps) {
@@ -2721,6 +2789,8 @@ int main(int argc, char** argv) {
       std::array<double, CLASSES> exact = {};
       double plain = 0.0;
       double plain_exact = 0.0;
+      double skin = 0.0;
+      double skin_exact = 0.0;
       for (uint32_t pixel = 0; pixel < MEASURED; ++pixel) {
         const uint32_t row = ((pixel / COLUMNS) * STEP) + (STEP / 2);
         const Float4& truth = sums[(size_t{pixel} * 2) + 1];
@@ -2740,6 +2810,12 @@ int main(int argc, char** argv) {
           plain_exact += truth[0];
           continue;
         }
+        if (row >= SKIN_ROWS) {
+          skin += factor / RUN;
+          skin_exact += truth[0];
+          found->skin_dark += (truth[1] > 0.f) ? 0 : 1;
+          continue;
+        }
         found->most = std::max(found->most, factor / RUN);
         const bool under_plate = (static_cast<float>(((pixel % COLUMNS) * STEP) + (STEP / 2)) * SPACING) < PLATE_END;
         const Class kind = (truth[0] >= 1.f) ? OPEN : ((truth[0] <= 0.f) ? SHADOW : (under_plate ? SOFT : CARDS));
@@ -2749,6 +2825,7 @@ int main(int argc, char** argv) {
         found->noise[kind] += std::sqrt(std::max((squares / RUN) - ((sum / RUN) * (sum / RUN)), 0.0));
       }
       found->plain = plain / plain_exact;
+      found->skin = skin / skin_exact;
       for (size_t kind = 0; kind < CLASSES; ++kind) {
         const double over = (exact[kind] > 0.0) ? exact[kind] : 1.0;
         for (const double block : blocks[kind]) found->mean[kind] += block / over / BLOCKS;
@@ -2771,17 +2848,42 @@ int main(int argc, char** argv) {
         line += std::format("; {} ({} px) {:.5f} (standard error {:.5f}), noise {:.4f}", CLASS_NAMES[kind], found.pixels[kind], found.mean[kind], found.error[kind],
                             found.noise[kind]);
       }
-      return line + std::format("; shares not as promised {}; without a memory {:.4f}; most mean K {:.1f}", found.unpromised, found.plain, found.most);
+      return line + std::format("; shares not as promised {}; without a memory {:.4f}; skin turned off the sun {:.4f} (no light at {}); most mean K {:.1f}", found.unpromised, found.plain, found.skin,
+                                found.skin_dark, found.most);
     };
     std::map<uint32_t, Found> right;
     bool part27 = true;
     for (const uint32_t torches : {0u, 3u, 29u}) {
       Found& now = right[torches];
       CHECK(measure(torches, shipped, set_for(torches), &now));
-      bool passed = now.unpromised == 0 && std::abs(now.plain - 1.0) <= 0.01 && (torches != 0 || now.noise[OPEN] <= 0.02);
+      bool passed = now.unpromised == 0 && std::abs(now.plain - 1.0) <= 0.01 && std::abs(now.skin - 1.0) <= 0.01 && now.skin_dark == 0 && (torches != 0 || now.noise[OPEN] <= 0.02);
       for (size_t kind = 0; kind < CLASSES; ++kind) passed = passed && now.pixels[kind] >= 300 && !off(torches, now, kind);
       part27 = part27 && passed;
       std::printf("%s 27 the sun beside %u torches%s\n", passed ? "PASS" : "FAIL", torches, say(now).c_str());
+    }
+    // The torches in another order each frame: the same means and noise.
+    {
+      Found shuffled;
+      CHECK(measure(29, shipped, set_for(29), &shuffled, true));
+      const double noisier = (shuffled.noise[OPEN] / right[29].noise[OPEN]) - 1.0;
+      bool passed = shuffled.unpromised == 0 && std::abs(noisier) <= 0.02;
+      for (size_t kind = 0; kind < CLASSES; ++kind) passed = passed && !off(29, shuffled, kind);
+      part27 = part27 && passed;
+      std::printf("%s 27 29 torches shuffled each frame, noise in the open sun %+.4f of the kept order's (within 0.02)%s\n", passed ? "PASS" : "FAIL", noisier, say(shuffled).c_str());
+      // The same torches under a sun without light: what of the noise is the torches' own (told).
+      const std::array<float, 4> light = sunny[2];
+      sunny[2] = {0.f, 0.f, 0.f, light[3]};
+      fill(sun_texture.Get(), sunny.data(), 16);
+      CHECK(execute());
+      Found dark;
+      CHECK(measure(29, shipped, set_for(29), &dark));
+      sunny[2] = light;
+      fill(sun_texture.Get(), sunny.data(), 16);
+      CHECK(execute());
+      bool alone = dark.most == 0.0;
+      for (size_t kind = 0; kind < CLASSES; ++kind) alone = alone && !off(29, dark, kind);
+      part27 = part27 && alone;
+      std::printf("%s 27 29 torches, the sun without light%s\n", alone ? "PASS" : "FAIL", say(dark).c_str());
     }
     constexpr size_t NO_PASS = 4;
     constexpr size_t EVERY_PASS = 5;
@@ -2805,7 +2907,8 @@ int main(int argc, char** argv) {
     };
     const std::string first_exact = exact_from("surface.sun_origin");
     const std::string last_exact = exact_from("previous.sun_origin");
-    const std::array<Fault, 7> faults = {{
+    const std::array<Fault, 8> faults = {{
+        {"K kept from the frame before", 3, 3, L"rt_di_shade.hlsl", "  sun_share[pixel] = DiRounded(", "  if ((frame & 1u) == 0u) sun_share[pixel] = DiRounded("},
         {"K kept where a torch was", 3, 3, L"rt_di_shade.hlsl", "share = float2(0.f, visibility[pixel]);", "share = visibility[pixel];"},
         {"blocked light thrown out of the memory", 0, 3, L"rt_di_shade.hlsl", "      share = float2(in_memory ?",
          "      if (in_memory && seen <= 0.f) RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(), DiReservoirParameters(), pixel, DI_SHADE_ARRAY);\n      share = float2(in_memory ?"},
@@ -2829,6 +2932,7 @@ int main(int argc, char** argv) {
       Found now;
       CHECK(measure(fault.torches, shaders, preset, &now));
       std::string by;
+      if (now.unpromised != 0) by += " the shares promised;";
       for (size_t kind = 0; kind < CLASSES; ++kind) {
         if (off(fault.torches, now, kind)) by += std::format(" mean, {};", CLASS_NAMES[kind]);
         if (now.noise[kind] > std::max(1.2 * right[fault.torches].noise[kind], 0.02)) by += std::format(" noise, {};", CLASS_NAMES[kind]);
@@ -2872,8 +2976,7 @@ int main(int argc, char** argv) {
       for (const uint32_t torches : {0u, 29u}) {
         Found now;
         CHECK(measure(torches, shipped, set_for(torches), &now));
-        bool passed = now.unpromised == 0 && (torches != 0 || now.noise[OPEN] <= 0.02);
-        for (size_t kind = 0; kind < CLASSES; ++kind) passed = passed && now.pixels[kind] >= 300 && !off(torches, now, kind);
+        const bool passed = now.unpromised == 0 && now.pixels[OPEN] >= 300 && !off(torches, now, OPEN) && (torches != 0 || now.noise[OPEN] <= 0.02);
         part28 = part28 && passed;
         std::printf("%s 28 a body that comes toward the sun, %u torches%s\n", passed ? "PASS" : "FAIL", torches, say(now).c_str());
       }
@@ -2885,6 +2988,85 @@ int main(int argc, char** argv) {
       part28 = part28 && caught;
       std::printf("%s 28 mutant (the last trace's start), noise in the open sun over 0.02%s\n", caught ? "PASS" : "FAIL", say(flickers).c_str());
       failures += part28 ? 0 : 1;
+    }
+
+    // 30. Red cloth 8 cm over the floor, near enough to show its colour (the guide's) there: K 0.35 and 1 - its filter under it.
+    {
+      constexpr float CLOTH_SEEN = 0.35f;  // rt_scene.hlsli THIN_TRANSMITTANCE
+      constexpr uint32_t LEAF_LIGHT = 16u;
+      constexpr uint32_t TINTED = 1048576u | 2097152u;  // rt_camera.hlsli PATH_TINT, PATH_TINT_GUIDES
+      std::vector<std::array<float, 3>> low = triangles;
+      add_quad(&low, 0.9f, 0.4f, 1.5f, 1.8f);
+      for (size_t corner = triangles.size(); corner < low.size(); ++corner) low[corner][1] = 0.08f;
+      Scene cloth_scene;
+      CHECK(make_scene(low, &cloth_scene));
+      scene_tlas = cloth_scene.tlas.Get();
+      const std::array<uint32_t, 4> cloth = {0, 0, 2u << 16, 0};  // RECORD_THIN
+      const ComPtr<ID3D12Resource> kinds_of_things = default_buffer(cloth.data(), sizeof(cloth));
+      const ComPtr<ID3D12Resource> guide = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const ComPtr<ID3D12Resource> tint = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+      fill(guide.Get(), std::vector<Float4>(size_t{WIDTH} * HEIGHT, {0.8f, 0.2f, 0.1f, 1.f}).data(), 16);
+      CHECK(execute());
+      const std::array<Float4, 4> no_sun = {};
+      const ComPtr<ID3D12Resource> last_sun = default_buffer(no_sun.data(), sizeof(no_sun));
+      std::map<std::string, Bound> bound = di_bound();
+      bound["sun_share"] = {share.Get(), DXGI_FORMAT_R16G16_FLOAT};
+      bound["sun_share_tint"] = {tint.Get(), DXGI_FORMAT_R8G8B8A8_UNORM};
+      bound["guide_albedo"] = {guide.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT};
+      bound["records"] = {kinds_of_things.Get(), DXGI_FORMAT_R32G32B32A32_UINT, 1};
+      bound["visibility"] = {seen_textures[0].Get(), DXGI_FORMAT_R8_UNORM};
+      bound["di_sun_origin[0]"] = {starts[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT};
+      bound["di_sun_origin[1]"] = {starts[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT};
+      bound["di_last_sun"] = {last_sun.Get(), DXGI_FORMAT_UNKNOWN, 4, sizeof(Float4)};
+      // The mean K and colour over 64 x 64 pixels under the cloth's middle and beside it.
+      const auto shades = [&](const Shader& last_pass, std::array<std::array<double, 4>, 2>* found) {
+        std::array<Pass, 4> steps;
+        for (size_t step = 0; step < steps.size(); ++step) {
+          if (!make_pass((step == 3) ? last_pass : shipped[step], &steps[step])) return false;
+          bind_pass(&steps[step], bound);
+        }
+        light_total = 0;
+        const RTXDI_Parameters settings = MakeDiParameters(set_for(0), HISTORY_R, 0, {.reservoirs = layout, .arrays = {}, .permutation_random = 1u});
+        for (Pass& step : steps) {
+          set_constants(&step, 1, DI_SUN, RECONSTRUCTED | LEAF_LIGHT);
+          set_bytes(&step, "Lights", "di_settings", &settings, sizeof(settings));
+          set_bytes(&step, "Settings", "sun_cone", &CONE, sizeof(CONE));
+          set_uint(&step, "Paths", "path_flags", TINTED);
+          set_bytes(&step, "Paths", "view_projection", LOOKING_DOWN.data(), sizeof(LOOKING_DOWN));
+          set_bytes(&step, "Paths", "previous_view_projection", LOOKING_DOWN.data(), sizeof(LOOKING_DOWN));
+          if (!dispatch(&step)) return false;
+        }
+        light_total = LIGHTS;
+        const std::vector<uint8_t> shares = read_texture(share.Get(), 4);
+        const std::vector<uint8_t> filters = read_texture(tint.Get(), 4);
+        for (size_t place_of = 0; place_of < 2; ++place_of) {
+          const uint32_t left = (place_of == 0) ? 1350u : 3000u;  // x 1.13 m, 2.5 m
+          for (uint32_t y = 1300; y < 1364; ++y) {
+            for (uint32_t x = left; x < left + 64; ++x) {
+              const size_t pixel = (size_t{y} * WIDTH) + x;
+              (*found)[place_of][0] += half(shares, pixel * 2) / 4096.0;
+              for (size_t channel = 0; channel < 3; ++channel) (*found)[place_of][channel + 1] += filters[(pixel * 4) + channel] / 255.0 / 4096.0;
+            }
+          }
+        }
+        return true;
+      };
+      const auto as_promised = [&](const std::array<std::array<double, 4>, 2>& found) {
+        constexpr std::array<std::array<double, 4>, 2> PROMISED = {{{CLOTH_SEEN, 0.0, 0.75, 0.875}, {1.0, 0.0, 0.0, 0.0}}};
+        bool good = true;
+        for (size_t place_of = 0; place_of < 2; ++place_of) {
+          for (size_t value = 0; value < 4; ++value) good = good && std::abs(found[place_of][value] - PROMISED[place_of][value]) <= ((value == 0) ? 0.01 : 0.003);
+        }
+        return good;
+      };
+      std::array<std::array<double, 4>, 2> found = {};
+      std::array<std::array<double, 4>, 2> planted = {};
+      CHECK(shades(shipped[3], &found));
+      CHECK(shades(with_mutant(shipped[3], L"rt_di_shade.hlsl", "float4(1.f - colour, 0.f)", "float4(colour, 0.f)"), &planted));
+      const bool part30 = as_promised(found) && !as_promised(planted);
+      std::printf("%s 30 under red cloth K %.4f, its colour %.4f, %.4f, %.4f (0.35; 0, 0.75, 0.875), beside it K %.4f, %.4f, %.4f, %.4f (1; 0, 0, 0); mutant (the filter itself) caught %d\n",
+                  part30 ? "PASS" : "FAIL", found[0][0], found[0][1], found[0][2], found[0][3], found[1][0], found[1][1], found[1][2], found[1][3], as_promised(planted) ? 0 : 1);
+      failures += part30 ? 0 : 1;
     }
     lights = kept_lights;
     colours = kept_colours;

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's parts 12-17, 19 and 23-28: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
+// tests.cpp's parts 12-17, 19 and 23-29: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
 // where tests.cpp reads it.
 #if defined(PROBE_LAST_SCENE)
 #define LAST_SCENE_PASS
@@ -70,10 +70,21 @@ void main(uint3 id : SV_DispatchThreadID) {
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   const RTXDI_DIReservoir reservoir = RTXDI_LoadDIReservoir(DiReservoirParameters(), pixel, DI_SHADE_ARRAY);
   float light = 0.f;
+#if defined(PROBE_WITH_SUN)
+  const SunPixel seen_from = SunPixelAt(int2(pixel), positions[pixel], false);
+  const float whole_sun = RAB_GetLightSampleTargetPdfForSurface(RAB_SamplePolymorphicLight(RAB_LoadLightInfo(SUN_LIGHT, false), surface, 0.5f), surface);
+  float3 colour;
+  float smoke;
+#endif
   if (RTXDI_IsValidDIReservoir(reservoir)) {
     const RAB_LightInfo picked = RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false);
     const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(picked, surface, RTXDI_GetDIReservoirSampleUV(reservoir));
     const float weight = RTXDI_GetDIReservoirInvPdf(reservoir);
+#if defined(PROBE_WITH_SUN)
+    if (light_sample.light == SUN_LIGHT) {
+      light = whole_sun * weight * SunSeen(seen_from, surface.sun_origin, light_sample.direction, colour, smoke);
+    } else
+#endif
     if (light_sample.light != RTXDI_InvalidLightIndex && weight > 0.f && RAB_GetConservativeVisibility(surface, light_sample)) {
       light = Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false), light_sample.position)) * weight;
     }
@@ -86,6 +97,13 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float arriving = Luminance(DiLight(surface.texel, surface.position, lit, lit.place.xyz));
       if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact += arriving;
     }
+#if defined(PROBE_WITH_SUN)
+    [loop]
+    for (uint point_index = 0u; point_index < 256u; ++point_index) {
+      const float2 uv = (float2(point_index % 16u, point_index / 16u) + float2(Random(uint4(pixel, point_index, 77u)), Random(uint4(pixel, point_index, 78u)))) / 16.f;
+      exact += whole_sun / 256.f * SunSeen(seen_from, surface.sun_origin, SunLightPoint(sun[uint2(0, 0)].xyz, uv), colour, smoke);
+    }
+#endif
   }
   probe_out[((frame - FIRST_FRAME) / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x] += float4(light, light * light, exact, reservoir.M);
 }
