@@ -5859,7 +5859,7 @@ class RtScene12 {
 #if defined(RENODX_RTXDI_DI)
     // So do Path-Traced Torch Light's rt_lights_di builds while its resources are held (asked within HISTORY_FRAMES) or a
     // loaded request asks it.
-    if (stem == "rt_lights" && !code.empty() && (di_reservoirs_ || playback_.di)) {
+    if (stem == "rt_lights" && !code.empty() && (di_members_ || playback_.di)) {
       *why = "rt_lights_di runs in rt_lights' place while Path-Traced Torch Light (rt_di_flags) is on";
       return false;
     }
@@ -9838,16 +9838,20 @@ class RtScene12 {
           // The profile's parts: initial, temporal, spatial (the shading and the surface's copy to the end).
           if (pass + 1 < di_passes.size()) ProfileStamp(list, slot_index, pass);
         }
-        // The light surface for the next DI request's temporal pass; the DI textures back to COMMON.
-        const std::array<D3D12_RESOURCE_BARRIER, 2> to_copy = {
-            Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
-            Transition(light_surface_previous_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST),
-        };
-        list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
-        list->CopyResource(light_surface_previous_.Get(), light_surface_.Get());
-        const std::array<D3D12_RESOURCE_BARRIER, 4> after_di = {
-            Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON),
-            Transition(light_surface_previous_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+        // The light surface for the next DI request's temporal pass (NEE-AT has none, and no copy of it is made for it); the DI
+        // textures back to COMMON.
+        if (decided.neeat == nullptr) {
+          const std::array<D3D12_RESOURCE_BARRIER, 2> to_copy = {
+              Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
+              Transition(light_surface_previous_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST),
+          };
+          list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
+          list->CopyResource(light_surface_previous_.Get(), light_surface_.Get());
+          const D3D12_RESOURCE_BARRIER copied = Transition(light_surface_previous_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          list->ResourceBarrier(1, &copied);
+        }
+        const std::array<D3D12_RESOURCE_BARRIER, 3> after_di = {
+            Transition(light_surface_.Get(), (decided.neeat == nullptr ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_UNORDERED_ACCESS), D3D12_RESOURCE_STATE_COMMON),
             Transition(di_light_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
             Transition(di_light_[1].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
         };
@@ -14269,7 +14273,7 @@ class RtScene12 {
     // Path-Traced Torch Light's own resources: the last trace that decided DI (not the last DI request's: a decided frame
     // without its DI request would release and make them again each trace; the addon's light surface and DI textures stay
     // the set's).
-    if (di_reservoirs_ && (di_decided_frame_ == UINT32_MAX || di_decided_frame_ + HISTORY_FRAMES < frame)) {
+    if (di_members_ && (di_decided_frame_ == UINT32_MAX || di_decided_frame_ + HISTORY_FRAMES < frame)) {
       release("Path-Traced Torch Light's",
               {std::addressof(di_members_), std::addressof(light_surface_previous_), std::addressof(di_reservoirs_), std::addressof(di_offsets_),
                std::addressof(di_origin_[0]), std::addressof(di_origin_[1])},
@@ -14281,6 +14285,16 @@ class RtScene12 {
     }
 #endif
 #if defined(RENODX_NEEAT)
+    // RTXDI's part of them, about 820 MB at 3840 x 2160, once NEE-AT has picked in its place that long [NV: RTXPT Sample.cpp:2834-2837
+    // drops RTXDI's pass, buffers and all, in every frame that does not use it].
+    if (di_reservoirs_ && neeat_frame_ != UINT32_MAX && neeat_frame_ + 1 == frame && (di_frame_ == UINT32_MAX || di_frame_ + HISTORY_FRAMES < frame)) {
+      release("RTXDI reservoirs'",
+              {std::addressof(light_surface_previous_), std::addressof(di_reservoirs_), std::addressof(di_offsets_), std::addressof(di_origin_[0]), std::addressof(di_origin_[1])},
+              {LIGHT_SURFACE_PREVIOUS, DI_ORIGIN, DI_ORIGIN + 1});
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_OFFSETS_NULL, Descriptor(DI_OFFSETS));
+      di_frame_ = UINT32_MAX;
+    }
     if (neeat_frame_ != UINT32_MAX && neeat_frame_ + HISTORY_FRAMES < frame && WaitFor(own_value_)) {
       neeat_.Release();
       neeat_.WriteViews(device_.Get(), Descriptor(NEEAT_PASS_VIEWS), Descriptor(NEEAT_READ));
@@ -17686,60 +17700,8 @@ class RtScene12 {
     const D3D12_RESOURCE_DESC di_size = positions_->GetDesc();
     const RTXDI_ReservoirBufferParameters di_layout =
         rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(di_size.Width), di_size.Height, rtxdi::CheckerboardMode::Off);
-    // Its own resources, made at the first request (released after HISTORY_FRAMES unused: ExpireHistory): the tiles'
-    // members, the light surface's copy (its own desc), the reservoirs and the neighbour offsets
-    // (uploaded once). A piece that cannot be made: said, no DI for this set (its light surface dropped).
-    if (di_asked && !di_reservoirs_) {
-      D3D12_RESOURCE_DESC surface_desc = light_surface_->GetDesc();
-      surface_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-      const uint64_t reservoir_bytes = uint64_t{di_layout.reservoirArrayPitch} * DI_RESERVOIR_ARRAYS * DI_RESERVOIR_BYTES;
-      di_reservoirs_ = Buffer(reservoir_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-      di_offsets_ = Buffer(uint64_t{NEIGHBOR_OFFSETS} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-      // The first piece that could not be made (none: all of them).
-      const char* failed = nullptr;
-      if (!di_reservoirs_) {
-        failed = "reservoirs";
-      } else if (!Texture(DXGI_FORMAT_R32G32B32A32_UINT, &di_members_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, dlaa_bridge::RT_LIGHT_TILE)) {
-        failed = "tile members";
-      } else if (!Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &di_origin_[0]) || !Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &di_origin_[1])) {
-        failed = "ray origins";
-      } else if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &surface_desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
-                                                         IID_PPV_ARGS(light_surface_previous_.GetAddressOf())))) {
-        failed = "light surface's copy";
-      } else if (!di_offsets_ || !UploadNeighborOffsets(list, di_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy)) {
-        failed = "neighbour offsets";  // the last piece: its copy is in the list then, which a later failure's reset would free
-      }
-      if (failed != nullptr) {
-        slow_report_ += std::format("{}[TW ray tracing] Path-Traced Torch Light: its {} could not be made ({} MB of reservoirs): off for this set",
-                                    slow_report_.empty() ? "" : "\n", failed, reservoir_bytes >> 20);
-        di_reservoirs_.Reset();
-        di_offsets_.Reset();
-        di_members_.Reset();
-        di_origin_ = {};
-        light_surface_previous_.Reset();
-        light_surface_.Reset();
-      }
-    }
-    bool di = di_asked && di_reservoirs_;
-    if (di) {
-      const D3D12_UNORDERED_ACCESS_VIEW_DESC reservoirs_view = {
-          .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
-          .Buffer = {.NumElements = static_cast<UINT>(di_reservoirs_->GetDesc().Width / DI_RESERVOIR_BYTES), .StructureByteStride = DI_RESERVOIR_BYTES}};
-      const D3D12_UNORDERED_ACCESS_VIEW_DESC offsets_view = {.Format = DXGI_FORMAT_R32G32_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
-                                                             .Buffer = {.NumElements = NEIGHBOR_OFFSETS}};
-      device_->CreateUnorderedAccessView(di_reservoirs_.Get(), nullptr, &reservoirs_view, Descriptor(DI_RESERVOIRS));
-      device_->CreateUnorderedAccessView(di_offsets_.Get(), nullptr, &offsets_view, Descriptor(DI_OFFSETS));
-      Written(di_members_.Get(), DXGI_FORMAT_R32G32B32A32_UINT, DI_MEMBERS);
-      Written(light_surface_.Get(), DXGI_FORMAT_R32G32B32A32_UINT, LIGHT_SURFACE);
-      Written(light_surface_previous_.Get(), DXGI_FORMAT_R32G32B32A32_UINT, LIGHT_SURFACE_PREVIOUS);
-      Written(di_light_[0].Get(), di_light_[0]->GetDesc().Format, DI_LIGHT);
-      Written(di_light_[1].Get(), di_light_[1]->GetDesc().Format, DI_LIGHT + 1);
-      Written(di_origin_[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, DI_ORIGIN);
-      Written(di_origin_[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, DI_ORIGIN + 1);
-    }
 #else
-    constexpr bool di = false;
+    [[maybe_unused]] constexpr bool di_asked = false;
 #endif
     // The unified mode's primary kernel this frame (U2; unified_pt.md route table): the mode asked with its pipelines ready
     // (unified_route_ != 0), its primary and DI routes not sent back to the hybrid (they route together, Q3), DI running
@@ -17759,21 +17721,81 @@ class RtScene12 {
     // The torches' list for the frame's picks. With Torch and Fire Lights "All" the first surfaces pick from the whole list
     // (LIGHTS_ALL), by NEE-AT, else from its cells; without either, or without the mask's rows for the marker that tells the
     // game's light shaders, they pick from the tiles' lists, and the frame's list is b4's 128.
-    const bool whole_list = di && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty();
+    const bool whole_list = di_asked && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty();
 #if defined(RENODX_NEEAT)
     bool neeat = whole_list && !unified_ready && EnsureNeeat(shared.rt_width, shared.rt_height, slot);
 #else
     constexpr bool neeat = false;
 #endif
     bool lights_all = whole_list && (neeat || EnsureTorchCells());
-    KeepListedLights(list, shared, version, frame, !di || lights_all, slot);
+    KeepListedLights(list, shared, version, frame, !di_asked || lights_all, slot);
     lights_all = lights_all && listed_whole_;
 #if defined(RENODX_NEEAT)
     neeat = neeat && lights_all;
 #endif
 #endif
 #if defined(RENODX_RTXDI_DI)
-    di = di && listed_lights_ != 0;
+    // Its own resources, made at the first request that needs them (released after HISTORY_FRAMES unused: ExpireHistory): the
+    // tiles' members; for RTXDI's passes alone (about 820 MB at 3840 x 2160) the light surface's copy (its own desc), the
+    // reservoirs, the ray origins and the neighbour offsets (uploaded once); a frame without a torch needs none. A piece that
+    // cannot be made: said, no DI for this set (its light surface dropped).
+    if (di_asked && listed_lights_ != 0 && (!di_members_ || (!neeat && !di_reservoirs_))) {
+      D3D12_RESOURCE_DESC surface_desc = light_surface_->GetDesc();
+      surface_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      const uint64_t reservoir_bytes = uint64_t{di_layout.reservoirArrayPitch} * DI_RESERVOIR_ARRAYS * DI_RESERVOIR_BYTES;
+      if (!neeat) {
+        di_reservoirs_ = Buffer(reservoir_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        di_offsets_ = Buffer(uint64_t{NEIGHBOR_OFFSETS} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+      }
+      // The first piece that could not be made (none: all of them).
+      const char* failed = nullptr;
+      if (!di_members_ && !Texture(DXGI_FORMAT_R32G32B32A32_UINT, &di_members_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, dlaa_bridge::RT_LIGHT_TILE)) {
+        failed = "tile members";
+      } else if (neeat) {
+        // NEE-AT keeps nothing between its pixels or frames but its own lists.
+      } else if (!di_reservoirs_) {
+        failed = "reservoirs";
+      } else if (!Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &di_origin_[0]) || !Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &di_origin_[1])) {
+        failed = "ray origins";
+      } else if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &surface_desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                         IID_PPV_ARGS(light_surface_previous_.GetAddressOf())))) {
+        failed = "light surface's copy";
+      } else if (!di_offsets_ || !UploadNeighborOffsets(list, di_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy)) {
+        failed = "neighbour offsets";  // the last piece: its copy is in the list then, which a later failure's reset would free
+      }
+      if (failed != nullptr) {
+        slow_report_ += std::format("{}[TW ray tracing] Path-Traced Torch Light: its {} could not be made ({} MB of reservoirs): off for this set",
+                                    slow_report_.empty() ? "" : "\n", failed, reservoir_bytes >> 20);
+        di_reservoirs_.Reset();
+        di_offsets_.Reset();
+        di_origin_ = {};
+        light_surface_previous_.Reset();
+        // NEE-AT's pass of the last frame may still read it.
+        releases_.push_back({.value = own_value_ + 1, .resource = std::move(light_surface_)});
+      }
+    }
+    const bool di = di_asked && di_members_ && (neeat || di_reservoirs_) && light_surface_ && listed_lights_ != 0;
+    if (di && !neeat) {
+      const D3D12_UNORDERED_ACCESS_VIEW_DESC reservoirs_view = {
+          .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+          .Buffer = {.NumElements = static_cast<UINT>(di_reservoirs_->GetDesc().Width / DI_RESERVOIR_BYTES), .StructureByteStride = DI_RESERVOIR_BYTES}};
+      const D3D12_UNORDERED_ACCESS_VIEW_DESC offsets_view = {.Format = DXGI_FORMAT_R32G32_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                             .Buffer = {.NumElements = NEIGHBOR_OFFSETS}};
+      device_->CreateUnorderedAccessView(di_reservoirs_.Get(), nullptr, &reservoirs_view, Descriptor(DI_RESERVOIRS));
+      device_->CreateUnorderedAccessView(di_offsets_.Get(), nullptr, &offsets_view, Descriptor(DI_OFFSETS));
+      Written(light_surface_previous_.Get(), DXGI_FORMAT_R32G32B32A32_UINT, LIGHT_SURFACE_PREVIOUS);
+      Written(di_origin_[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, DI_ORIGIN);
+      Written(di_origin_[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, DI_ORIGIN + 1);
+    }
+    if (di) {
+      Written(di_members_.Get(), DXGI_FORMAT_R32G32B32A32_UINT, DI_MEMBERS);
+      Written(light_surface_.Get(), DXGI_FORMAT_R32G32B32A32_UINT, LIGHT_SURFACE);
+      Written(di_light_[0].Get(), di_light_[0]->GetDesc().Format, DI_LIGHT);
+      Written(di_light_[1].Get(), di_light_[1]->GetDesc().Format, DI_LIGHT + 1);
+    }
+#else
+    constexpr bool di = false;
 #endif
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
     const bool unified_primary = unified_ready && di;
