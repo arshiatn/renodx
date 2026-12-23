@@ -228,7 +228,7 @@ void main(uint2 texel : SV_DispatchThreadID)
   const float hit_inverse_depth = t_pyramid.Load(int3(hit_pixel, 0));
   if (!(confidence > 0.f) || hit_inverse_depth == 0.f) return;
   const float weight = RayWeight(roughness, saturate(dot(normal, to_eye)), saturate(dot(normal, direction_world)));
-  const float3 hit = ViewPosition(hit_uv, lerp(start_inverse_depth, further_inverse_depth, way / line_length));
+  const float3 hit = ViewPosition(hit_uv, hit_inverse_depth);
   float3 light = t_light.Load(int3(hit_pixel, 0)).rgb;
   [branch]
   if ((t_stencil.Load(int3(hit_pixel, 0)).y & 15u) == 1u)
@@ -241,5 +241,5 @@ void main(uint2 texel : SV_DispatchThreadID)
   }
   // max: also a not-a-number of the game's to 0, which the chain would spread.
   t_rw_reflection[texel] = float4(max(light, 0.f) * weight, confidence);
-  t_rw_length[texel] = float2(length(ViewPosition(hit_uv, hit_inverse_depth) - surface), confidence);
+  t_rw_length[texel] = float2(length(hit - surface), confidence);
 }

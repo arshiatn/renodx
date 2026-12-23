@@ -41,8 +41,11 @@ void main(uint2 texel : SV_DispatchThreadID)
   Count(0u, true);
   Count(1u, shown);
   Count(2u, other);
-  Count(3u, shown && !other && abs(ours.a - hers.a) > 2e-3f);
+  const bool confidence_off = shown && !other && abs(ours.a - hers.a) > 2e-3f;
+  Count(3u, confidence_off);
   Count(4u, shown && !other && abs(ours.b - hers.b) > 1e-3f * max(hers.b, 1e-6f));
   Count(5u, t_depth.Load(int3(pixel, 0)) < 1.f);
   Count(6u, ours.a > 0.5f);
+  // A hit less than 30 times as far away as the ray's start (1 / view depth = 1 - depth): farther ones hold little but rounding.
+  Count(7u, confidence_off && 1.f - t_depth.Load(int3(pixel, 0)) < 30.f * (1.f - t_depth.Load(int3(HitPixel(ours), 0))));
 }
