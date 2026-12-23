@@ -1679,6 +1679,7 @@
 - [x] 12-23 05:5x: R-2422: 12-23: brief + patch ready (N/truth_no_end), after the grass_exact merge; 35 to 50 min of card at night; R-2515: 12-23: part of N/truth_no_end (sun, torches, sky and bounce as separate pictures); R-2557: 12-23: still open in grass_exact: no_grass sends the sun ray through every blade and its still copy; cured in N/truth_no_end/noend.patch Owner: coord.
 - [x] 12-23 05:5x: R-2849: ATN 12-23: yes, should be done: the rays read each material's own see-through rule out of the finished shaders; coder after cut-outs K0 to K2 Owner: coord.
 - [x] 12-23 05:5x: R-2555: 12-23: sheet done (N/rr_inputs): 12 of 15 points as NVIDIA's; open: read test for specular motion and 5 optional inputs (2 short card runs); R-2709: 12-23: Warhammer III is right by reading; Warhammer I and II need one line each (reflection_squared_lobe) and one run each; R-2834: 12-23: C2 step 3 replaced by N/rr_inputs/brief_1; R-2829: 12-23: read: yes with changes, steps 0 to 3 ready for the coder after amd_rrg_host and R-2808; step 4 is written anew after reflections S1 Owner: coord.
+- [x] 12-23 05:5x: R-1959: ATN 12-23: yes, NVIDIA's pixel patch goes in with the check of its ends (OP-221), after its card test Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
