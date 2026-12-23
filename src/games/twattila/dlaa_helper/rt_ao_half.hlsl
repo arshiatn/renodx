@@ -12,13 +12,14 @@
 //   [OURS-3] smoke never occludes (NO_GRASS_SMOKE);
 //   [OURS-4] the start: StartPast(RayOrigin(...)) (CONTROL_AO_HALF_START_NV: RTXPT's position + normal x 0.01 m, :44, :82);
 //   [OURS-5] the normal: the G-buffer's where the request carries this frame's guides [NV: :66], else the depth's
-//            (CONTROL_AO_HALF_DEPTH_NORMAL: always the depth's);
+//            (CONTROL_AO_HALF_DEPTH_NORMAL: always the depth's), turned to the side the camera sees as RTXPT's is (NrdNormal);
 //   [OURS-6] the hash: the helper's Random (pcg4d), white per texel and frame, lanes (h, frame, DIM_AO_HALF + 2r (+ 1));
 //   [OURS-7] the basis: CosineDirection's;
 //   [OURS-8] `ambient_rays` rays a texel (the Rays row; RTXPT 1).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_ao_half.h -Vn RT_AO_HALF; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_AO_HALF_OMM.
 // A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
 #include "./rt_ao_half.hlsli"
+#include "./rt_nrd_normal.hlsli"
 
 static const uint DIM_AO_HALF = 45u << 12;  // rt_scene.hlsli's DIM_* (45: reserved there for it): ray x 2 + 0 / 1
 
@@ -39,8 +40,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   SceneRayFlags();
   const bool near_grass = grass_shadow_range <= 0.f || position.w <= grass_shadow_range;
+  const float3 depth_normal = SurfaceNormal(int2(pixel), position);
 #if defined(CONTROL_AO_HALF_DEPTH_NORMAL)
-  const float3 normal = SurfaceNormal(int2(pixel), position);
+  const float3 normal = depth_normal;
 #else
   // t12 read only where the request bound it (AO_GUIDES): a real branch, no speculated load.
   float3 guide = (float3)0.f;
@@ -48,7 +50,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if ((ao_form & AO_GUIDES) != 0u) {
     guide = guide_normals[pixel].xyz;
   }
-  const float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(int2(pixel), position);
+  const float3 normal = NrdNormal(guide, depth_normal, sun[uint2(1, 0)].xyz - position.xyz);
 #endif
 #if defined(CONTROL_AO_HALF_START_NV)
   const float3 origin = position.xyz + normal * 0.01f;
@@ -57,17 +59,33 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 origin = StartPast(RayOrigin(start_place, normal, Planar(int2(pixel), position, normal)), start_place);
 #endif
   uint escaped = 0u;
+  bool card_asked = false;
+  bool card = false;
   [loop]
   for (uint ray = 0u; ray < ambient_rays; ++ray) {
     const float3 direction = CosineDirection(normal, Random(uint4(id.xy, frame, DIM_AO_HALF + ray * 2u)), Random(uint4(id.xy, frame, DIM_AO_HALF + ray * 2u + 1u)));
+    // A leaf's or a blade's ray starts on the side of the card it points to [NV: dx12_forest_ray_tracing
+    // raytrace_beauty_gi.rgen.hlsl:472-473], else the card blocks half of an upright blade's rays, whose normal is the ground's.
+    // Every other ray as RTXPT's, from the one start, traced also where it points below the depth's plane (RTAOTrace.hlsl:80-93):
+    // what no card is found at (a sail, grass past Grass Ray Tracing Range) is not dark for it.
+    float3 start = origin;
+#if !defined(MUTANT_AO_HALF_ONE_START)
+    if (dot(depth_normal, direction) < 0.f) {
+      if (!card_asked) {
+        card_asked = true;
+        card = ShowsCard(position, LEAVES | GRASS | GRASS_STILL);
+      }
+      if (card) start = position.xyz + (position.xyz - RayOrigin(position, depth_normal, Planar(int2(pixel), position, depth_normal)));
+    }
+#endif
     RayDesc ao_ray;
-    ao_ray.Origin = origin;
+    ao_ray.Origin = start;
     ao_ray.Direction = direction;
     ao_ray.TMin = 0.f;
     ao_ray.TMax = ambient_range;
     OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
     if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
-        && !(near_grass && Occluded(origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
+        && !(near_grass && Occluded(start, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
       ++escaped;
     }
   }

@@ -5,6 +5,8 @@
 - Changed: **at 100 % render scale DLSS's presets L and M and Ray Reconstruction get the scene's light as it is**, NVIDIA's form
   before a tone mapper, as in Attila; below 100 % (after the tone mapper) its square root stays. New row **DLSS Square Root
   (Experimental, off)**: L and M at 100 % get the root again, steadier blacks, a little less fine detail.
+- Changed: half-size particles: at an edge (smoke behind a soldier) a pixel takes the one smoke texel nearest in depth, NVIDIA's
+  way, instead of a mix: less smoke bleeds over edges.
 - New: **Dead Unit Detail Distance** (after Unit Detail Distance): how far dead soldiers keep their full model; 1 is the
   game's. Only units with a flat far model change. `test/tw_warhammer3_dead_units` runs it on the shipped game code.
 - Fixed: **PsychoV35's shadows** are the game's own at every map's tone mapping burn: below mid grey its curve is used as it is

@@ -1,9 +1,11 @@
-// Frame generation's UI layer (fg_d3d12.hpp, user interface recomposition): where the presented frame differs from its
-// HUD-less image the frame is UI (alpha 1), elsewhere nothing (0). DLSS-G takes it as its UI alpha and lays that UI over
-// the frames it generates instead of warping it with the scene [OURS: not the alpha of the UI's own draws (NV:
-// ProgrammingGuideDLSS_G.md 5.1 :269, 0.0 to 1.0): the helper sees only the final frame and the HUD-less copy; alpha 1
-// keeps Streamline's blend formula exact, the UI's colour being the frame's (Final = UI + (1 - alpha) x HUD-less)]. With
-// `debug`, the frame with that layer tinted magenta too (the debug view the helper presents).
+// Frame generation's UI layer (fg_d3d12.hpp, user interface recomposition): how far the presented frame's light is from its
+// HUD-less image's, 1 from a tenth on [AMD: FidelityFX SDK 2.4.0 ffx_frameinterpolation_common.h:199-208
+// CalculateStaticContentFactor on linear colours, ffx_frameinterpolation_inpainting.h:121-124; MIT]. DLSS-G takes it as its
+// UI alpha and lays that UI over the frames it generates instead of warping it with the scene (NV:
+// ProgrammingGuideDLSS_G.md 5.1 :269 asks for the alpha of the UI's own draws, 0.0 to 1.0, which the helper never sees:
+// only the final frame and the HUD-less copy). The alpha is never under 1 - frame / HUD-less, so the UI's colour in
+// Streamline's blend formula (Final = UI + (1 - alpha) x HUD-less) is never negative. With `debug`, the frame with that
+// layer tinted magenta too (the debug view the helper presents).
 Texture2D<float4> frame : register(t0);
 Texture2D<float4> hudless : register(t1);
 RWTexture2D<unorm float> ui : register(u0);
@@ -13,13 +15,30 @@ cbuffer Constants : register(b0) {
   uint2 size;
   float threshold;  // in the swap chain format's steps: differences below it (rounding) are the scene's
   uint debug;
+  uint pq;  // the swap chain holds PQ (HDR10), else sRGB
 };
+
+// A swap chain colour's light, up to a factor (AMD: ffx_frameinterpolation_common.h:53-71 RawRGBToLinear).
+float3 LightOf(float3 color) {
+  if (pq == 0u) return select(color <= 0.04045f, color / 12.92f, pow((color + 0.055f) / 1.055f, 2.4f));
+  const float3 root = pow(color, 1.f / 78.84375f);
+  return pow(max(root - 0.8359375f, 0.f) / (18.8515625f - 18.6875f * root), 1.f / 0.1593017578125f);
+}
 
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
   if (any(pixel >= size)) return;
   const float3 presented = frame[pixel].rgb;
-  const bool drawn = any(abs(presented - hudless[pixel].rgb) > threshold);
-  ui[pixel] = (drawn ? 1.f : 0.f);
-  if (debug != 0) debug_view[pixel] = float4(drawn ? lerp(presented, float3(0.6f, 0.f, 0.6f), 0.6f) : presented, 1.f);
+  const float3 scene = hudless[pixel].rgb;
+  float alpha = 0.f;
+  if (any(abs(presented - scene) > threshold)) {
+    const float3 light = LightOf(presented);
+    const float3 scene_light = LightOf(scene);
+    const float3 most = max(light, scene_light);
+    const float3 share = select(most != 0.f, min(light, scene_light) / most, 0.f);
+    const float3 factor = saturate((1.f - share) / 0.1f);
+    alpha = max(factor.x, max(factor.y, factor.z));
+  }
+  ui[pixel] = alpha;
+  if (debug != 0) debug_view[pixel] = float4(lerp(presented, float3(0.6f, 0.f, 0.6f), 0.6f * alpha), 1.f);
 }

@@ -4943,7 +4943,8 @@ bool AttachAddon() {
   // revision they test). 6, Faster Fatigue Lookups on. 7, Battle Hand-over on (no player could set it before: its row
   // was hidden, then greyed reading Off, so a saved Off is the old default's). 8, Denoise Before Tone Mapping On (its row
   // hidden). 9, Rarer Objects in the Rays On. 10, Back-Face Rejection on, by the planes (its line after 9's: ClearSavedRows
-  // raises the revision it tests). A later port default change takes the next number.
+  // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). A later port default change takes the
+  // next number, its line after the last one's: a lower number after a higher one never runs.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -4987,6 +4988,39 @@ bool AttachAddon() {
     twattila::graphics_page::ClearSavedRows(8, {"RayReconstructionBeforeToneMap"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(9, {"RayTracedUntracedCasters"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(10, {"light_bounce_backface"}, "Attila64SettingsRevision");
+    // 13, NVIDIA's forms as defaults: a row saved at its old default, or at the old RT / PT preset's value, follows the new
+    // one. Any other saved value is a choice and stays.
+    if (int saved = 0;
+        !reshade::get_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", saved) || saved < 13) {
+      for (const char* suffix : {"-preset1", "-preset2", "-preset3"}) {
+        const std::string preset = global + suffix;
+        // A key an older version never wrote stands at the old default.
+        const auto at_old = [&preset](const char* key, float old_value) {
+          float value = old_value;
+          reshade::get_config_value(nullptr, preset.c_str(), key, value);
+          return value == old_value;
+        };
+        for (const auto& [key, old_value] : {std::pair{"RayTracedSharc", 0.f}, std::pair{"RayTracedSharcDetail", 0.f},
+                                             std::pair{"RayTracedPathSkyApart", 1.f}, std::pair{"RayTracedLightBounceRays", 4.f}}) {
+          if (at_old(key, old_value)) {
+            reshade::set_config_value(nullptr, preset.c_str(), key, static_cast<const char*>(nullptr));
+          }
+        }
+        // The rays and the size are one choice: both fall or both stay, and a missing half of a kept pair is written down.
+        const bool old_rays = at_old("RayTracedAORays", 2.f);
+        const bool old_size = at_old("RayTracedAOQuarter", 0.f);
+        if (old_rays && old_size) {
+          for (const char* key : {"RayTracedAORays", "RayTracedAOQuarter"}) {
+            reshade::set_config_value(nullptr, preset.c_str(), key, static_cast<const char*>(nullptr));
+          }
+        } else if (old_rays) {
+          reshade::set_config_value(nullptr, preset.c_str(), "RayTracedAORays", 2);
+        } else if (old_size) {
+          reshade::set_config_value(nullptr, preset.c_str(), "RayTracedAOQuarter", 0);
+        }
+      }
+      reshade::set_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", 13);
+    }
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);

@@ -93,10 +93,10 @@ static const uint NRD_AMBIENT = 8388608u;  // rt_trace: the ambient as traced fo
 // from NearestBlocker over at most GRASS_BLOCKER_CANDIDATES blades (fix 1a); neither, from NearestBlocker.
 static const uint TEST_GRASS_BLOCKER_CAP = 16777216u;
 static const uint GRASS_BLOCKER_FIRST = 134217728u;
-// REBLUR's hit distance parameters (A, B, C) as nrd::ReblurHitDistanceParameters' defaults [OFFICIAL: NRD
-// Include/NRDSettings.h:221-231]: both ends of the pair must equal them, this constant (the Light Bounce's writers'
-// clamp) and rt_d3d12.hpp's REBLUR settings (nrd_d3d12.hpp NrdRadianceSettings); another value at one end would split the
-// writers' clamp from REBLUR's decode (D-25).
+// REBLUR's hit distance parameters (A, B, C) as nrd::ReblurHitDistanceParameters' defaults [NV: NRD 8f54396
+// NRDSettings.h:216-226]: both ends of the pair must equal them, this constant (the Light Bounce's writers' scale) and
+// rt_d3d12.hpp's REBLUR settings (nrd_d3d12.hpp NrdRadianceSettings); another value at one end would split the writers'
+// distances from REBLUR's decode (D-25).
 static const float3 REBLUR_HIT_DISTANCE_PARAMETERS = float3(3.f, 0.1f, 20.f);
 // The same with A, 3 m, in world units as a Light Bounce's or reflections' request brings it: the campaign's unit is 25 m
 // [NV: NRDSettings.h "if "unit" is not "meter", all default values must be converted"; NRD-Sample NRDSample.cpp:3759,
@@ -104,19 +104,18 @@ static const float3 REBLUR_HIT_DISTANCE_PARAMETERS = float3(3.f, 0.1f, 20.f);
 static float3 ReblurHitDistanceParameters() {
   return float3((grass_shadow_range > 0.f) ? grass_shadow_range : REBLUR_HIT_DISTANCE_PARAMETERS.x, REBLUR_HIT_DISTANCE_PARAMETERS.yz);
 }
-// REBLUR's hit distance normalization at roughness 1 (A + |viewZ| B; C drops out there) [OFFICIAL: NRD
-// NRD.hlsli:588-602], at `position` seen through `view_row` (the caller's camera row 3: viewZ). Static: a library
-// (rt_path_ser.lib_6_9) emits its external functions unused too, which moved its bytes in builds without the clamp.
-static float ReblurHitNormalization(float3 position, float4 view_row) {
-  return REBLUR_HIT_DISTANCE_PARAMETERS.x
-         + abs(dot(float4(position, 1.f), view_row)) * REBLUR_HIT_DISTANCE_PARAMETERS.y;
-}
-// The same with the request's own A: the paths' NRD builds (rt_path.hlsli NRD_HIT_CLAMP). rt_bounce.cs_6_5.hlsl keeps the
-// one above, whose code runs under Ray Reconstruction too: on the campaign its clamp ends at 3 units, not 3 m.
+// The scale REBLUR compresses a hit distance by at roughness 1 (A + |viewZ| B with the request's A; C drops out there)
+// [NV: NRD 8f54396 NRD.hlsli:574-579], at `position` seen through `view_row` (the caller's camera row 3: viewZ). Static: a
+// library (rt_path_ser.lib_6_9) emits its external functions unused too, which moved its bytes in builds without it.
 static float ReblurRequestHitNormalization(float3 position, float4 view_row) {
   const float3 parameters = ReblurHitDistanceParameters();
   return parameters.x + abs(dot(float4(position, 1.f), view_row)) * parameters.y;
 }
+// REBLUR's hit distance [NV: NRD 8f54396 NRD.hlsli:800-805 REBLUR_FrontEnd_CompressHitDist]: 0 to 2, 1 at `scale`, a miss
+// (1e30) 2. Each ray's first, then their mean [NV: README.md:333-373]. A ray whose distance it takes ends nowhere, whatever
+// range its light has [NV: NRD-Sample main a4f1be9 TraceOpaque.cs.hlsl:188 INF, Shared.hlsli:127].
+static float ReblurCompressed(float distance, float scale) { return 2.f * (distance / (distance + scale)); }
+static const float NRD_RAY_REACH = 1e5f;
 static const uint SMOKE_MET = 262144u;  // Smoke Shadows' particles are in the scene (the helper: their instance built)
 // Banners Without Self-Shadows (v29, dlaa_bridge.h RT_SHEETS_UNSELFED): cloth and sails don't shade themselves (rt_trace.cs_6_5.hlsl).
 static const uint SHEETS_UNSELFED = 67108864u;

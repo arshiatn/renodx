@@ -17,7 +17,7 @@ int ParticleLayerScale() {
 }
 
 // The share of a pixel's distance past which its layer texels count as drawn against something else (the rule of Warhammer
-// III's own filtered composite, 1EF17B33): ParticleUpsample weighs them by depth there, Full-Resolution Particle Edges
+// III's own filtered composite, 1EF17B33): ParticleUpsample takes the nearest in depth there, Full-Resolution Particle Edges
 // (particle_edges) draws the particles at full size there.
 static const float PARTICLE_EDGE_SHARE = 0.1f;
 
@@ -41,9 +41,10 @@ float4 ParticleLayerDifferences(Texture2D<float> layer_depth, int2 base, float d
 
 // The 2 x 2 layer texels around `coordinate` (in layer texels, a texel's centre at a whole number) for a render pixel `distance`
 // from the camera, in the order (0, 0), (1, 0), (0, 1), (1, 1) from `base`: bilinear where all four were drawn against about
-// the pixel's own depth (the game's look), else each by how near its depth is (where one differs by more than
-// PARTICLE_EDGE_SHARE, 1 / (the difference + 1 mm)), so smoke behind a soldier stays off his edge and smoke in front of him
-// stays on it.
+// the pixel's own depth (the game's look), else the one texel whose depth is nearest (where one differs by more than
+// PARTICLE_EDGE_SHARE), so smoke behind a soldier stays off his edge and smoke in front of him stays on it [NV: Jansen and
+// Bavoil 2011, Fast Rendering of Opacity-Mapped Particles using DirectX 11 Tessellation and Mixed Resolutions, p. 5-6:
+// nearest-depth filter at edges, bilinear elsewhere].
 float4 ParticleUpsample(Texture2D<float> layer_depth, float2 coordinate, float distance, out int2 base) {
   base = int2(floor(coordinate));
   const float2 blend = coordinate - float2(base);
@@ -51,9 +52,10 @@ float4 ParticleUpsample(Texture2D<float> layer_depth, float2 coordinate, float d
                                  blend.x * blend.y);
   const float4 differences = ParticleLayerDifferences(layer_depth, base, distance);
   if (!(max(max(differences.x, differences.y), max(differences.z, differences.w)) > PARTICLE_EDGE_SHARE * distance)) return bilinear;
-  const float4 near = 1.f / (differences + 0.001f);
-  const float total = dot(near, 1.f);
-  return (total > 0.f) ? (near / total) : bilinear;
+  const float nearest = min(min(differences.x, differences.y), min(differences.z, differences.w));
+  if (differences.x == nearest) return float4(1.f, 0.f, 0.f, 0.f);
+  if (differences.y == nearest) return float4(0.f, 1.f, 0.f, 0.f);
+  return (differences.z == nearest) ? float4(0.f, 0.f, 1.f, 0.f) : float4(0.f, 0.f, 0.f, 1.f);
 }
 
 // `layer` at the 2 x 2 texels from `base` by `weights` (ParticleUpsample's).
