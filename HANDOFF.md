@@ -1790,6 +1790,7 @@
 - [x] 12-23 13:5x: R-2735: cures the light round a walking box too (N\puz (a)); R-2381: day battle with the exact ray starts: 1.029 to 1.010; the plant mark goes into step V Owner: coord.
 - [x] 12-23 13:5x: R-2879: all seven readings in: formulas right; faults found: R-2883, R-2884, R-2886, R-2887, torches behind a flat pixel's plane, a campaign fire lit twice; one coder puts all cures in (OCF) Owner: coord.
 - [x] 12-23 13:5x: R-2584: design whole (N\far_trees_join): three cards baked from the tree's own mesh as NVIDIA does; two readers, then 7a + 7b after the cut-outs Owner: coord.
+- [x] 12-23 13:5x: R-2509: soldiers out of view: done in the test program (240,000 answers, 0 wrong), two readers, then merge after the ride Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
