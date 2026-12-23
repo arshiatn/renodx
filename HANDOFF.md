@@ -1648,6 +1648,7 @@
 - [x] 12-23 04:0x: R-854: 12-23: both reviews joined, patches ready (N/smoke_chance_join); coder after step 17d Owner: coord.
 - [x] 12-23 04:0x: recording version read and right Owner: coord.
 - [x] 12-23 04:0x: R-2801: 12-23: part 1 fixed (c314f03ce): 14 of 5.42 million samples lost with known causes; one reader, then part 2 Owner: coord.
+- [x] 12-23 04:0x: second reader: NVIDIA's AO was judged unfairly, one old line of ours to fix Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
