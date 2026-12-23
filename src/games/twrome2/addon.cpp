@@ -1684,7 +1684,7 @@ constexpr std::array<uint32_t, 55> RIGID_CUT_OUT_PIXEL_SHADERS = {
 
 // The units' and rigid objects' cut-out captures (cut_out_shader): the plain capture with the UV (RT_CAPTURE_UV, o2.xy =
 // TEXCOORD1). The units' at the helper's 0.5: the game's 128 / 255 cuts the same 8-bit alphas (the 88 before 7AD5D079,
-// WARP: test/tw_rays_captures L; 7AD5D079 the same 0.501961 cut). The rigid rows', leaves', grass' and far trees' at their alpha_cutoff (RT_OWN_CUTOFF), the game's own alpha
+// WARP: test/tw_rays_captures L; 7AD5D079 the same 0.501961 cut). The rigid rows', leaves', grass' and far trees' at their alpha_cutoff, the game's own alpha
 // test, 0.35 (leaves A7EAEBD9, grass BAAE081B, far trees C5AED7B7; rigidcommon ps30_shadow_alpha_test 17CAF4B6: the same 8-bit alphas; at 0.5, 38 apart). The plain captures' programs are
 // unchanged (fxc disassembly, 12 of 12).
 constexpr std::array<twattila::rt_scene::SceneShader, 47> SCENE_SHADERS = {{

@@ -196,6 +196,7 @@ constexpr uint32_t RT_MASK_CHANNEL_SHIFT = 16;  // two bits
 constexpr uint32_t RT_MASK_KEPT_BELOW = 1u << 18;
 constexpr uint32_t RT_MASK_ADDRESS_U_SHIFT = 19;  // two bits each
 constexpr uint32_t RT_MASK_ADDRESS_V_SHIFT = 21;
+constexpr uint32_t RT_MASK_REWRITTEN = 1u << 23;  // the game wrote it after its first capture: alpha-tested alone, no micromap (as RTX Remix)
 // Terrain: only in frames that draw it (its older levels of detail would shadow this one). Dynamic (units): captured
 // every frame, in that frame's scene only. Foliage (leaves): alpha-tested against its opacity mask (the vertex
 // texture's w its UV as two halves, rt_capture_slices its mask).

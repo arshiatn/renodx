@@ -232,19 +232,6 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     if (depth_resource.Get() != state.scene_depth) return false;
   }
   if (!twattila::rt_scene::SceneCoverage(native, shader)) return false;
-  // Masks at a tiled UV leave a quarter of the opacity atlas to the plain ones (soldiers' clothing, leaves), as rt_core's cut-out
-  // units do: a masked mesh without a slice is out of the rays, without any sun shadow. One view of the camp has 160 masks.
-  if (shader->mask_transform != nullptr) {
-    ComPtr<ID3D11ShaderResourceView> mask;
-    ComPtr<ID3D11Resource> mask_texture;
-    native->PSGetShaderResources(shader->mask_slot, 1, mask.GetAddressOf());
-    if (mask) {
-      mask->GetResource(mask_texture.GetAddressOf());
-    }
-    auto& runtime = twattila::rt_scene::internal::runtime;
-    const std::shared_lock lock(runtime.mutex);
-    if (runtime.atlas_slices.size() >= twattila::dlaa_bridge::RT_ATLAS_SLICES / 4 * 3 && !runtime.atlas_slices.contains(twattila::rt_scene::internal::AtlasKey(mask_texture.Get(), shader->mask_channel, shader->mask_limit))) return false;
-  }
   // Skinned: bone indices, or a vertex buffer compute writes (the skin cache).
   ComPtr<ID3D11Buffer> vertices;
   UINT stride = 0;

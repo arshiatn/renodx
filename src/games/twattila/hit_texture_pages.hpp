@@ -140,11 +140,12 @@ class PageWriter {
     return true;
   }
 
-  // One more with every write of the game's into it: what was baked from an older one is out of date. No id has a version twice, not
-  // even for another texture (Free), until Reset.
-  [[nodiscard]] uint32_t Version(uint32_t id) const {
+  // The game's writes into a texture this class held at the time (its address: ids come and go with Merge and Written): one more means that
+  // what was captured or baked from it is out of date.
+  [[nodiscard]] uint32_t Version(ID3D11Resource* resource) const {
     const std::shared_lock lock(mutex_);
-    return id < textures_.size() ? textures_[id].version : 0;
+    const auto found = writes_.find(resource);
+    return found != writes_.end() ? found->second : 0;
   }
 
   // A material reads `related` where it reads `sampled`: a sample of the one asks for the other's mips too. Remix says it with
@@ -184,6 +185,7 @@ class PageWriter {
   void Written(ID3D11Resource* resource) {
     if (!Holds(resource)) return;
     const std::unique_lock lock(mutex_);
+    ++writes_[resource];
     const auto [begin, end] = by_resource_.equal_range(resource);
     std::vector<uint32_t> ids;
     std::transform(begin, end, std::back_inserter(ids), [](const auto& entry) { return entry.second; });
@@ -1190,7 +1192,7 @@ class PageWriter {
   uint32_t session_ = 0;
   uint32_t serial_ = 0;
   uint32_t epoch_ = 0;
-  uint32_t frame_ = 0;
+  uint32_t frame_ = 1;  // 0: never (Texture::kept)
   bool written_ = false;  // Write ran since the last present
   bool unaligned_blocks_ = false;
 
@@ -1213,6 +1215,7 @@ class PageWriter {
   std::atomic_bool holds_any_ = false;      // by_resource_ has any (cleared at a LetGo that finds none)
   std::atomic_bool holds_targets_ = false;  // ... and any with a render target's or UAV's bind flag
   std::unordered_multimap<ID3D11Resource*, uint32_t> by_resource_;
+  std::unordered_map<ID3D11Resource*, uint32_t> writes_;  // Version; never erased: its callers compare across a Reset
   std::unordered_map<Content, uint32_t, ContentHash> contents_;
   std::unordered_set<uint64_t> relations_;
   std::vector<Relation> new_relations_;

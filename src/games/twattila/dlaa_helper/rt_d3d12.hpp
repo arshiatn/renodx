@@ -10886,11 +10886,14 @@ class RtScene12 {
   // A record's third word (rt_scene.hlsli RECORD_*): the mask's id, the record's flags, how the mask is read
   // (dlaa_bridge::RT_MASK_*). RecordMask: the mask in it.
   static constexpr uint32_t RECORD_MASK_SHIFT = 21;
+  // The channel, the side and the address modes; RT_MASK_REWRITTEN is for the bakes alone (the record's bits above are not the masks').
+  static constexpr uint32_t RECORD_MASK_BITS = 0x7F;
+  static_assert((RECORD_MASK_BITS << 16) == dlaa_bridge::RT_MASK_REWRITTEN - (1u << dlaa_bridge::RT_MASK_CHANNEL_SHIFT), "the bits below the bakes' own");
   static_assert((RECORD_LEAF << 16) == 1u << (RECORD_MASK_SHIFT - 1), "the leaves' flag is the last one below the mask's bits");
   static constexpr uint32_t RecordWord(uint32_t mask, uint32_t record_flags) {
-    return (mask & dlaa_bridge::RT_MASK_ID) | (record_flags << 16) | ((mask >> 16) << RECORD_MASK_SHIFT);
+    return (mask & dlaa_bridge::RT_MASK_ID) | (record_flags << 16) | (((mask >> 16) & RECORD_MASK_BITS) << RECORD_MASK_SHIFT);
   }
-  static constexpr uint32_t RecordMask(uint32_t word) { return (word & dlaa_bridge::RT_MASK_ID) | ((word >> RECORD_MASK_SHIFT) << 16); }
+  static constexpr uint32_t RecordMask(uint32_t word) { return (word & dlaa_bridge::RT_MASK_ID) | (((word >> RECORD_MASK_SHIFT) & RECORD_MASK_BITS) << 16); }
   // A captured draw's words for rt_scene_data.cs_6_5.hlsl and rt_kept_boxes.cs_6_5.hlsl.
   using CaptureEntry = std::array<uint32_t, 12>;
   // b4 (rt_scene.hlsli Lights): RT_ALL_LIGHTS of world position and reach, their count, their colours, their places in
@@ -11586,7 +11589,9 @@ class RtScene12 {
   static constexpr bool SameAddressing(uint32_t mask) {
     return ((mask >> dlaa_bridge::RT_MASK_ADDRESS_U_SHIFT) & 3u) == ((mask >> dlaa_bridge::RT_MASK_ADDRESS_V_SHIFT) & 3u);
   }
-  bool MaskBakes(uint32_t mask) const { return SameAddressing(mask) && hit_textures_.Whole(mask & dlaa_bridge::RT_MASK_ID).resource != nullptr; }
+  // Never one for a mask the game wrote again [NV: RTX Remix, dxvk_image.h:158-184, rtx_opacity_micromap_manager.cpp:1518, :1740].
+  static constexpr bool MayBake(uint32_t mask) { return (mask & dlaa_bridge::RT_MASK_ID) != 0 && (mask & dlaa_bridge::RT_MASK_REWRITTEN) == 0 && SameAddressing(mask); }
+  bool MaskBakes(uint32_t mask) const { return MayBake(mask) && hit_textures_.Whole(mask & dlaa_bridge::RT_MASK_ID).resource != nullptr; }
   // A GPU bake's work: its triangles, each as often as its mask has 512 x 512 texels.
   uint64_t GpuBakeWork(const MicromapBake& bake) const {
     const HitTextures::WholeTexture mask = hit_textures_.Whole(bake.mask & dlaa_bridge::RT_MASK_ID);
@@ -15624,7 +15629,7 @@ class RtScene12 {
           built_placed.push_back({.key = capture.key, .first_vertex = capture.first_vertex + capture.vertex_count, .instances = capture.instances});
         }
         if (const uint32_t mask = shared.rt_capture_slices[index]; placement.masked && bake_micromaps_ && dxr12_ && mesh.triangles <= MICROMAP_TRIANGLES
-                                                                   && (mask & dlaa_bridge::RT_MASK_ID) != 0 && SameAddressing(mask)
+                                                                   && MayBake(mask)
                                                                    && (micromap_room != 0 || !defer_drop)) {
           const bool bakes_now = micromap_room != 0 && MaskBakes(mask);
           micromap_reads.push_back({.key = capture.key, .build = mesh.build, .first_vertex = capture.first_vertex, .triangles = mesh.triangles,
