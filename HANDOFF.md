@@ -1610,67 +1610,22 @@
 - [x] 12-22 22:4x: R-2797: design ready: proven from 48 saved frames with and 48 without rays (grass +3.39 ms); every grass triangle goes in twice, NVIDIA's forest sample traces one for both faces. Step 1 each triangle once (about -1.7 ms), step 2 the helper makes the blades itself as in NVIDIA's vk_animated_clusters (3.4 to about 0.3 ms); all gains are estimates; two readers next. Owner: coord.
 - [x] 12-22 22:4x: R-2509: the exact picture learns grass (41fa49958): its card test passes at 4K, the player's shaders are byte for byte the same; the plays with recordings are still open. Owner: coord.
 - [x] 12-22 22:5x: R-2797: step 1 uses meshoptimizer 1.3's duplicate filter (MIT) with fully sorted corners; NVIDIA's advice = one triangle for both sides (design.md section 11) Owner: coord.
-- [x] 12-22 22:5x:  Owner: coord.
-- [x] 12-22 23:0x:  Owner: coord.
-- [x] 12-22 23:0x:  Owner: coord.
-- [x] 12-22 23:1x:  Owner: coord.
-- [x] 12-22 23:2x:  Owner: coord.
-- [x] 12-22 23:2x:  Owner: coord.
-- [x] 12-22 23:2x:  Owner: coord.
-- [x] 12-22 23:3x:  Owner: coord.
-- [x] 12-22 23:3x:  Owner: coord.
-- [x] 12-22 23:3x:  Owner: coord.
-- [x] 12-22 23:3x:  Owner: coord.
 - [x] 12-22 23:3x: R-2785: waits for R-2801 (both readers 12-22 23:4x): not coded; if the hybrid by the whole ReSTIR PT passes, closed unbuilt; R-2565: takes 'a torch goes out' too: light stored at a bounce hit gets old in NVIDIA's PT module; Falcor's radiance update is NVIDIA's cure; test row in light_change_review_a A5 / _b MUST 2; the part for torches needs a search record first Owner: coord.
-- [x] 12-22 23:3x:  Owner: coord.
-- [x] 12-22 23:3x:  Owner: coord.
-- [x] 12-22 23:3x:  Owner: coord.
-- [x] 12-22 23:3x:  Owner: coord.
-- [x] 12-22 23:3x:  Owner: coord.
 - [x] 12-22 23:3x: R-842: NVIDIA's sample page + GDC 2013 talk are public (own_sweep/S10_processor.md points 7 and 8): record, then replay on the main context is NVIDIA's own published form; command lists only when processor-bound with over about 3000 draws and a dozen draws a list Owner: coord.
 - [x] 12-22 23:3x: R-2797: reader B: NVIDIA's own code exists (Falcor 2 collapse_exact_opposite_triangles); with Swaying Shadows Range 50 m 95 to 98 % of the copied vertices are thrown away; the helper asks the range before it makes vertices; no question to the maintainer left Owner: coord.
-- [x] 12-22 23:3x:  Owner: coord.
 - [x] 12-22 23:4x: R-2801: designed (hybrid_pt, briefs P1 to P4): RTXDI FullSample's own default, same kernels as unified; two readers next, then P1 Owner: coord.
 - [x] 12-22 23:4x: R-1979: falls (12-22 23:5x, both fog readers): NVIDIA's particles have no lit and dark side Owner: coord.
 - [x] 12-22 23:4x: R-2797: both readers in: Falcor 2's rule after the sort, vertex bytes copied as RTX Remix does, the range asked before a vertex is made; coder next Owner: coord.
-- [x] 12-22 23:4x:  Owner: coord.
-- [x] 12-22 23:4x:  Owner: coord.
 - [x] 12-22 23:4x: R-2718: release gate: until the start check is in, AMD and Intel cards use the card's own triangle number in every draw (exact, price there unknown) Owner: coord.
-- [x] 12-22 23:4x:  Owner: coord.
-- [x] 12-22 23:4x:  Owner: coord.
-- [x] 12-22 23:4x:  Owner: coord.
-- [x] 12-22 23:4x:  Owner: coord.
-- [x] 12-22 23:4x:  Owner: coord.
 - [x] 12-22 23:5x: R-2514: 12-22 23:5x: MUST for the next steps: cluster templates get the rest pose's corners (NVIDIA's skinned sample always gives them); the build moves behind the corners' copy. The measured 8 to 23 % lead of plain triangle clusters is measured again with this hint.; R-2542: 12-22 23:5x: the helper commit gives the cluster templates the rest pose's corners, as NVIDIA's skinned sample does (see R-2514).; R-2588: 12-22 23:5x: two NVIDIA forms added: one partition structure built in place instead of two in turn (her cluster and forest samples), and past 524,288 placed things her forest sample's budget by distance instead of leaving the rest out.; R-2700: 12-22 23:5x: added from NVIDIA's memory page: pools grow in 2 MB steps, 2 MB aligned; residency priority and the budget event.; R-895: 12-22 23:5x: NVIDIA's newest samples use the card's upload heap by default where the card has it; so it becomes the default, the measurement is a report.; R-897: 12-22 23:5x: 'every other frame' for far soldiers: NVIDIA's best practice page has the form (by ray hits, R-2572); picture change, so a player option.; R-854: 12-22 23:5x: smoke in sun and fog rays: Falcor 2's form: each puff stops the ray with a chance equal to its opacity; Remix's product is arm 2, today's limits the control; thick smoke timed first.; R-2805: 12-22 23:5x: seven official ways found for fog; light left in shadowed fog, fog stored at quarter size and the fog's light store follow NVIDIA's forest sample and Remix's published method (own writing, her licence forbids copying); all with the fog fold.; R-2795: 12-22 23:5x: read: the mend holds; six points left, the main one: seven cost readers count a refused table as 0 ms. One small round before the next quiet window; NVIDIA's cure (a larger event buffer) first.; R-2803: 12-22 23:5x: design and three briefs ready (Ryse, Rome Remastered, Warhammer III); two readers next.; R-2802: 12-22 23:5x: cause found: a surface lights itself, because we ask per sector of the hemisphere; NVIDIA asks once per sample. Deep grass 6.1 x -> 2.8 x, day battle 1.56 x -> 1.42 x, but two night scenes get a fifth too dark; two readers first.; R-1607: 12-22 23:5x: a candidate for the second truth: Falcor 2's reference path tracer on the control scenes (Apache-2.0, loads glTF and USD), beside pbrt and RTXPT's own.; R-2534: 12-22 23:5x: for ropes in the rays: Falcor 2 traces them as round swept lines (built into RTX 50 cards, a computed shape on older ones) with the round shape's own normal as the denoiser's guide. Owner: coord.
-- [x] 12-22 23:5x:  Owner: coord.
-- [x] 12-22 00:0x:  Owner: coord.
-- [x] 12-22 00:0x: R-2784: 12-23 00:1x: built (bounce + AO test arm), not merged: flicker below 'no rejection' in three of four takes, the town take ties inside the noise; judged again with four times the frames together with R-2802's step A, bar unchanged. AO: 6 cells better, 6 same, 5 worse (all under Ray Reconstruction at Full or at the stress scene's edges): test arm, fairness checks before a verdict. Seven more places in five games use the old form (list in the result file). Owner: coord.
-- [x] 12-22 00:0x: R-2560: 12-23 00:0x: passed twice, byte for byte the same: beside a walking body our arms give the light NVIDIA's own form gives (384 starts, limits unchanged, the darker ground is caught at every frame). NVIDIA's own loss stays: ground within 1 m of the body about 35 % too dark. Its cure (Falcor's bounce point that moves with the body) is next.; R-2753: 12-23 00:0x: with the barrier 0 of 1,728 walking pictures differ between two runs; without it 10 of 512 were other pictures.; R-2564: 12-23 00:0x: by the uncovered view alone the rule applies to 71 % of its pixels in the first frame only, then to none; the walking box's view is no test.; R-2565: 12-23 00:0x: board 0.26 m +- 0.03, undecided against 0.25; NVIDIA's own settings answer it: longest history 4 leaves 5.0 % after 8 frames, longest age 4 without the map 0.0 %, noise no higher before Ray Reconstruction; after it not measured.; R-2436: 12-23 00:0x: steady shadow maps: all four must points are in (4096 at every Shadows level, also with Shadows Redrawn at 2 to 4, the campaign smoke keeps the game's form, no endless restart note); tests pass; not run in the game; merge after the ride. Owner: coord.
-- [x] 12-22 00:0x:  Owner: coord.
-- [x] 12-22 00:1x:  Owner: coord.
-- [x] 12-22 00:2x:  Owner: coord.
-- [x] 12-22 00:2x:  Owner: coord.
-- [x] 12-22 00:2x:  Owner: coord.
-- [x] 12-22 00:2x:  Owner: coord.
-- [x] 12-22 00:3x:  Owner: coord.
-- [x] 12-22 00:3x:  Owner: coord.
-- [x] 12-22 00:5x: R-2718: 12-23 00:5x: a published exact form exists for cards where the card's own triangle number is slow: meshoptimizer 1.3's provoking index buffer (NVIDIA ships the library in her samples). It takes the place of our own vertex number, unless proven impossible; also timed on NVIDIA cards. Until then every AMD and Intel card uses the card's own number (exact). Owner: coord.
-- [x] 12-22 00:5x:  Owner: coord.
-- [x] 12-22 01:0x:  Owner: coord.
-- [x] 12-22 01:0x:  Owner: coord.
-- [x] 12-22 01:0x:  Owner: coord.
-- [x] 12-22 01:1x:  Owner: coord.
-- [x] 12-22 01:2x:  Owner: coord.
-- [x] 12-22 01:2x: R-2803: 12-23: read by two: place right for Ryse, Rome Remastered, Warhammer III; corrections being joined into the coder briefs; Warhammer III's second step split off as R-2816 Owner: coord.
-- [x] 12-22 01:2x: R-2588: 12-23: brief written; the budget by distance waits for a count (at most 184,000 of 524,288 placed things noted so far) Owner: coord.
-- [x] 12-22 01:2x:  Owner: coord.
-- [x] 12-22 01:4x:  Owner: coord.
-- [x] 12-22 02:1x: R-2815: 12-23: test plan written: NVIDIA's 2 % share and Unity HDRP's 1 % of the distance, both at the hit's own texel; then a picture pair for ATN Owner: coord.
-- [x] 12-22 02:4x:  Owner: coord.
-- [x] 12-22 02:5x:  Owner: coord.
-- [x] 12-22 02:5x:  Owner: coord.
-- [x] 12-22 03:0x: R-2811: ATN 12-23: yes to meshoptimizer 1.3 as source files; branch meshoptimizer_1223 Owner: coord.
-- [x] 12-22 03:1x:  Owner: coord.
+- [x] 12-23 00:0x: R-2784: 12-23 00:1x: built (bounce + AO test arm), not merged: flicker below 'no rejection' in three of four takes, the town take ties inside the noise; judged again with four times the frames together with R-2802's step A, bar unchanged. AO: 6 cells better, 6 same, 5 worse (all under Ray Reconstruction at Full or at the stress scene's edges): test arm, fairness checks before a verdict. Seven more places in five games use the old form (list in the result file). Owner: coord.
+- [x] 12-23 00:0x: R-2560: 12-23 00:0x: passed twice, byte for byte the same: beside a walking body our arms give the light NVIDIA's own form gives (384 starts, limits unchanged, the darker ground is caught at every frame). NVIDIA's own loss stays: ground within 1 m of the body about 35 % too dark. Its cure (Falcor's bounce point that moves with the body) is next.; R-2753: 12-23 00:0x: with the barrier 0 of 1,728 walking pictures differ between two runs; without it 10 of 512 were other pictures.; R-2564: 12-23 00:0x: by the uncovered view alone the rule applies to 71 % of its pixels in the first frame only, then to none; the walking box's view is no test.; R-2565: 12-23 00:0x: board 0.26 m +- 0.03, undecided against 0.25; NVIDIA's own settings answer it: longest history 4 leaves 5.0 % after 8 frames, longest age 4 without the map 0.0 %, noise no higher before Ray Reconstruction; after it not measured.; R-2436: 12-23 00:0x: steady shadow maps: all four must points are in (4096 at every Shadows level, also with Shadows Redrawn at 2 to 4, the campaign smoke keeps the game's form, no endless restart note); tests pass; not run in the game; merge after the ride. Owner: coord.
+- [x] 12-23 00:5x: R-2718: 12-23 00:5x: a published exact form exists for cards where the card's own triangle number is slow: meshoptimizer 1.3's provoking index buffer (NVIDIA ships the library in her samples). It takes the place of our own vertex number, unless proven impossible; also timed on NVIDIA cards. Until then every AMD and Intel card uses the card's own number (exact). Owner: coord.
+- [x] 12-23 01:2x: R-2803: 12-23: read by two: place right for Ryse, Rome Remastered, Warhammer III; corrections being joined into the coder briefs; Warhammer III's second step split off as R-2816 Owner: coord.
+- [x] 12-23 01:2x: R-2588: 12-23: brief written; the budget by distance waits for a count (at most 184,000 of 524,288 placed things noted so far) Owner: coord.
+- [x] 12-23 02:1x: R-2815: 12-23: test plan written: NVIDIA's 2 % share and Unity HDRP's 1 % of the distance, both at the hit's own texel; then a picture pair for ATN Owner: coord.
+- [x] 12-23 03:0x: R-2811: ATN 12-23: yes to meshoptimizer 1.3 as source files; branch meshoptimizer_1223 Owner: coord.
+- [x] 12-23 03:1x: old branches: 87 being checked one by one, 20 newer ones merge after the recordings Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
