@@ -1752,6 +1752,12 @@ class RtScene12 {
       add_query_ahead(RT_DI_SPATIAL, RT_DI_SPATIAL_OMM);
       add_query_ahead(RT_DI_SHADE, RT_DI_SHADE_OMM);
 #endif
+#if defined(RENODX_NEEAT)
+      add_ahead(RT_NEEAT_INPUTS);
+      add_query_ahead(RT_NEEAT_FIRST_3_2, RT_NEEAT_FIRST_3_2_OMM);
+      add_query_ahead(RT_NEEAT_FIRST_5_1, RT_NEEAT_FIRST_5_1_OMM);
+      add_query_ahead(RT_NEEAT_FIRST_3_1, RT_NEEAT_FIRST_3_1_OMM);
+#endif
 #if defined(RENODX_RTXDI_GI)
       add_ahead(RT_REUSE_RTXDI_PACK);
       add_query_ahead(RT_REUSE_RTXDI, RT_REUSE_RTXDI_OMM);
@@ -2102,7 +2108,9 @@ class RtScene12 {
       const std::span<const unsigned char> code = (dxr12_ ? build.code_omm : build.code);
       neeat_made = neeat_made && MakePso(code.data(), code.size(), build.state);
     }
-    if (!(neeat_made && neeat_.MakePipelines(device_.Get()))) neeat_inputs_pipeline_.Reset();
+    if (!(neeat_made && neeat_.MakePipelines(device_.Get(), [](size_t count, const auto& make) { OnCompilerThreads(count, make); }))) {
+      neeat_inputs_pipeline_.Reset();
+    }
 #endif
 #if defined(RENODX_RTXDI_GI)
     // The RTXDI GI contest's (REUSE_RTXDI_PACK: no ray tracing, one build; REUSE_RTXDI: the reuse's).

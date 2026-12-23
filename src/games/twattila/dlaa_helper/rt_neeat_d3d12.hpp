@@ -63,8 +63,9 @@ class Neeat12 {
   NeeatState state;
 
   // NVIDIA's passes' pipelines. False: this card or driver can not run one of them (they need shader model 6.5 with wave
-  // operations and 16-bit types); none is kept then.
-  bool MakePipelines(ID3D12Device* device) {
+  // operations and 16-bit types); none is kept then. `on_threads(count, make)`: calls make(0) to make(count - 1) on compiler
+  // threads, back when all are done.
+  bool MakePipelines(ID3D12Device* device, const auto& on_threads) {
     const std::array<D3D12_DESCRIPTOR_RANGE, 3> ranges = {{
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 20, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 0},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 3, .BaseShaderRegister = 10, .OffsetInDescriptorsFromTableStart = 20},
@@ -99,16 +100,16 @@ class Neeat12 {
         {.entry = "ProcessFeedbackHistoryP2", .code = RT_NEEAT_PROCESSFEEDBACKHISTORYP2},
         {.entry = "ProcessFeedbackHistoryP3", .code = RT_NEEAT_PROCESSFEEDBACKHISTORYP3},
     }};
-    for (const Pass& pass : passes) {
+    pipelines_.resize(passes.size());
+    on_threads(passes.size(), [&](size_t index) {
+      const Pass& pass = passes[index];
       const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.pRootSignature = root_.Get(),
                                                           .CS = {.pShaderBytecode = pass.code.data(), .BytecodeLength = pass.code.size()}};
-      Pipeline& made = pipelines_.emplace_back(Pipeline{.entry = pass.entry});
-      if (FAILED(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(made.state.GetAddressOf())))) {
-        pipelines_.clear();
-        return false;
-      }
-    }
-    return true;
+      pipelines_[index].entry = pass.entry;
+      device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(pipelines_[index].state.GetAddressOf()));
+    });
+    if (std::ranges::any_of(pipelines_, [](const Pipeline& made) { return made.state == nullptr; })) pipelines_.clear();
+    return Ready();
   }
   [[nodiscard]] bool Ready() const { return !pipelines_.empty(); }
 
