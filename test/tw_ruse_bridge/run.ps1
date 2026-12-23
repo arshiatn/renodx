@@ -16,6 +16,8 @@ param(
   [string]$Helper = '',
   [string]$Ngx = 'C:\Users\arshi\Documents\Nvidia(myself)\streamline-sdk-v2.14.16\bin\x64',
   [ValidateSet('dlss', 'fsr', 'xess')][string]$Upscaler = 'dlss',
+  # -AntiAliasing's DLSS preset (N: NVIDIA's own choice); L and M darken a flat bright area by themselves below 100 %.
+  [ValidateSet('K', 'M', 'L', 'N')][string]$Preset = 'L',
   [switch]$Replay,
   # H2's anti-aliasing alone (tests 1 to 5 and 7): a shared ticket, no frame generation.
   [switch]$AntiAliasing,
@@ -158,7 +160,7 @@ if ($Scale) {
 }
 if ($AntiAliasing) {
   Invoke-GpuJob 'tw_ruse_bridge H2 anti-aliasing (GPU)' shared {
-    & (Join-Path $testBuild 'ruse_bridge.exe') $Census $Upscaler aa
+    & (Join-Path $testBuild 'ruse_bridge.exe') $Census $Upscaler aa $Preset
     if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. anti-aliasing test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
   }
   return

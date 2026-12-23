@@ -114,9 +114,9 @@ struct State {
   uint32_t frames_without_bloom = 0;
   uint32_t frames_without_result = 0;  // the bloom came, the upscaler gave nothing
   int jittered_group = -1;    // the first of the four vertex constants that hold the jittered camera now (OnDraw; -1: the game's)
-  // The game's own bias of each sampler as it last set it (SamplerBias; 0, D3D9's default, for one it hasn't: the game's
-  // device is pure, D3DCREATE_PUREDEVICE, and doesn't answer GetSamplerState), those it has set, whether they are biased
-  // now and by how much. `sampler_hook`: SetSamplerState comes through SamplerBias (addon.cpp); without it no bias.
+  // The game's own bias of each sampler as it last set it (SamplerBias), those it was seen setting (the device is asked for
+  // the others; a pure device, D3DCREATE_PUREDEVICE as the game's, needn't answer: 0, D3D9's default), whether they are
+  // biased now and by how much. `sampler_hook`: SetSamplerState comes through SamplerBias (addon.cpp); without it no bias.
   std::array<DWORD, BIASED_SAMPLERS> game_sampler_bias = {};
   uint32_t game_samplers_set = 0;  // a bit each
   float texture_bias = 0.f;
@@ -766,6 +766,13 @@ inline void BiasSamplers(IDirect3DDevice9* host, bool biased) {
     state.texture_bias = std::log2(static_cast<float>(state.width) / static_cast<float>(state.display_width))
                          - (state.upscaler == twattila::dlaa_bridge::UPSCALER_XESS ? 0.f : 1.f);
     if (state.texture_bias == 0.f) return;
+    // Set before the hook was there.
+    for (DWORD sampler = 0; sampler < BIASED_SAMPLERS; ++sampler) {
+      DWORD game_bias = 0;
+      if ((state.game_samplers_set & (1u << sampler)) == 0u && SUCCEEDED(host->GetSamplerState(sampler, D3DSAMP_MIPMAPLODBIAS, &game_bias))) {
+        state.game_sampler_bias[sampler] = game_bias;
+      }
+    }
     if (!state.texture_bias_logged) {
       state.texture_bias_logged = true;
       reshade::log::message(reshade::log::level::info,

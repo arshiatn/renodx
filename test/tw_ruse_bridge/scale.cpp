@@ -9,7 +9,8 @@
 //     told by the main pass, not by the shadow map; Rays Replace Shadow Maps leaves the water simulation's draws.
 // T2. The depth and the motion (tests.cpp 2 and 4) read from a pooled depth larger than the scene; the ground's copy too.
 // T3. The jitter at 1920 x 1080 (tests.cpp 5) and its pattern's length: 8 positions at 100 %, 32 at 50 %.
-// T4. The upscaler from 1920 x 1080 to 3840 x 2160: a result each frame after the first, flat pixels within 3 codes, the
+// T4. The upscaler from 1920 x 1080 to 3840 x 2160: a result each frame after the first, flat pixels within 3 codes (with
+//     DLSS by preset K; its presets L and M darken a flat bright area by themselves, at 100 % too, and are printed), the
 //     game's small scene the mean of the result's 2 x 2 pixels within 1 code; at 100 % the result in the scene alone.
 // T5. The final post once more over the back buffer's HDR copy: its whole picture above 1, corners too, from the game's
 //     scene and from the upscaler's; the game's copy left out, the next draw kept; the device's state as it was; the
@@ -558,10 +559,23 @@ int main(int argc, char** argv) {
         }
       }
     }
-    for (const bool upscales : {true, false}) {
+    struct Mode {
+      bool upscales;
+      uint32_t preset;  // DLSS's
+      bool keeps_tones;
+    };
+    std::vector<Mode> modes = {{.upscales = true, .preset = twattila::upscaler_feed::PRESET_K, .keeps_tones = true},
+                               {.upscales = false, .preset = bridge::State{}.dlss_preset, .keeps_tones = true}};
+    if (upscaler == "dlss") {
+      for (const uint32_t preset : {twattila::upscaler_feed::PRESET_L, twattila::upscaler_feed::PRESET_M}) {
+        modes.push_back({.upscales = true, .preset = preset, .keeps_tones = false});
+      }
+    }
+    for (const auto& [upscales, preset, keeps_tones] : modes) {
       const UINT width = upscales ? HALF_WIDTH : DISPLAY_WIDTH;
       const UINT height = upscales ? HALF_HEIGHT : DISPLAY_HEIGHT;
       fresh(DISPLAY_WIDTH, DISPLAY_HEIGHT, width, height);
+      state.dlss_preset = preset;
       const ComPtr<IDirect3DTexture9> scene = MakeTarget(host, D3DFMT_A2R10G10B10, D3DUSAGE_RENDERTARGET, width, height);
       // The main pass's own depth is the pool's (at 100 % of 3840 x 2160 exactly the screen's size).
       const UINT pool_width = upscales ? POOL : DISPLAY_WIDTH;
@@ -607,9 +621,14 @@ int main(int argc, char** argv) {
       const std::vector<uint8_t> result = upscales ? ReadHost(host, Level(state.display_scene.Get()).Get(), 4) : reduced;
       size_t flat_count = 0;
       size_t flat_kept = 0;
+      std::array<double, 2> error_sum = {};  // the background's, the foreground's
+      std::array<size_t, 2> tone_count = {};
       for (size_t index = 0; index < flat.size(); ++index) {
         if (flat[index] == 0) continue;
         ++flat_count;
+        const size_t tone = red(drawn, index) > 512 ? 1 : 0;
+        ++tone_count[tone];
+        error_sum[tone] += red(result, index) - red(drawn, index);
         flat_kept += std::abs(red(result, index) - red(drawn, index)) <= 3 ? 1 : 0;
       }
       double worst_mean = 0;
@@ -622,10 +641,14 @@ int main(int argc, char** argv) {
           }
         }
       }
-      std::printf("T4 %s: flat %zu (within 3 codes %zu), the small scene off the result's 2 x 2 mean by %.2f codes at most\n", upscaler.c_str(), flat_count,
-                  flat_kept, worst_mean);
-      CHECK(flat_count > flat.size() / 2 && flat_kept >= flat_count * 99 / 100 && worst_mean <= 1.0);
-      if (upscales) {
+      std::printf("T4 %s%s: flat %zu (within 3 codes %.2f %%; the dark tone off by %.2f codes in the mean, the bright one by %.2f), the small scene off "
+                  "the result's 2 x 2 mean by %.2f codes at most\n",
+                  upscaler.c_str(), upscaler == "dlss" ? std::format(" preset {}", preset).c_str() : "", flat_count,
+                  100.0 * static_cast<double>(flat_kept) / static_cast<double>(flat_count), error_sum[0] / static_cast<double>(tone_count[0]),
+                  error_sum[1] / static_cast<double>(tone_count[1]), worst_mean);
+      CHECK(flat_count > flat.size() / 2 && tone_count[1] > 1000000 && worst_mean <= 1.0);
+      CHECK(!keeps_tones || flat_kept >= flat_count * 99 / 100);
+      if (upscales && keeps_tones) {
         const std::array<float, 44> constants = bridge::PrepareConstants(state.camera, width, height, 1.f, false, {.Width = POOL, .Height = POOL});
         const std::array<IDirect3DSurface9*, 3> inputs = {state.color.host_surface.Get(), state.depth.host_surface.Get(), state.motion.host_surface.Get()};
         const std::array<IDirect3DBaseTexture9*, 2> sources = {scene.Get(), depth.Get()};
