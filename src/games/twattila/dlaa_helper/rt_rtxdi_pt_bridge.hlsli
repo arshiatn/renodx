@@ -90,6 +90,14 @@ static const uint PT_SUN_LIGHT = PT_POINT_LIGHTS;
 #else
 #define PT_MAX_BOUNCE_DEPTH (PATH_BOUNCES + 3u)
 #endif
+// Tests only: the sky read 5 degrees off about x, or with its z mirrored, its calibration right (test\tw_rt_pt, part sky).
+#if defined(MUTANT_SKY_TURNED_X)
+#define PT_SKY_DIRECTION(direction) float3((direction).x, 0.99619470f * (direction).y - 0.08715574f * (direction).z, 0.08715574f * (direction).y + 0.99619470f * (direction).z)
+#elif defined(MUTANT_SKY_MIRROR_Z)
+#define PT_SKY_DIRECTION(direction) ((direction) * float3(1.f, 1.f, -1.f))
+#else
+#define PT_SKY_DIRECTION(direction) (direction)
+#endif
 // No NvReorderThread in the shift: compute kernels (PT\HybridShift.hlsli:357-360).
 #define RTXDI_PATHTRACER_USE_REORDERING 0
 
@@ -324,7 +332,7 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
 #if !defined(MUTANT_SENDERS_SKY)
   if (PT_FIRST_SKY && vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
     const float3 direction = to_vertex / vertex_distance;
-    radiance = SkyLight(direction, KeptShade()) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);
+    radiance = SkyLight(PT_SKY_DIRECTION(direction), KeptShade()) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);
   }
 #endif
   // precise: the initial path's and the shift's targets must contract alike (K-U9-0's identity, relative 1e-5).
@@ -590,7 +598,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       // RAB_PathTracer.hlsli:425-439; UserInterface.cpp:360 (off there: its ReSTIR DI samples the sky).
       if (primary && !(PT_FIRST_SKY && initial)) break;
       float3 sky;
-      if (EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, ray.Direction, ray.TMax, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky)
+      if (EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky)
           && any(sky > 0.f)) {
         ctx.RecordEnvironmentMapLightSample(sky, from, random.initialRandomSamplerState);
       }

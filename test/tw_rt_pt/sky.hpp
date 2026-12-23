@@ -47,7 +47,8 @@ class SkyTest {
   using Vector = std::array<double, 3>;
   using Cube = std::array<float, 6>;
   static constexpr Cube EVEN = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
-  static constexpr Cube UNEVEN = {4.f, 1.f, 1.f, 0.25f, 1.f, 1.f};
+  // Six colours of which no turn or mirroring of the sky keeps every row's light.
+  static constexpr Cube UNEVEN = {4.f, 1.f, 1.f, 0.25f, 2.f, 0.5f};
   static constexpr uint32_t FRAMES = 4;
 
   // Part of the picture, and the light each of its pixels should show.
@@ -196,7 +197,7 @@ class SkyTest {
     const double expected = OpenSky(UNEVEN, {0., 1., 0.});
     const std::vector<Region> regions = {{"all", [](const Row4&, size_t) { return true; }, [expected](const Row4&) { return expected; }}};
     Judge("Sky, open ground", &picture, camera, regions, 0.005, 8);
-    for (const std::string mutant : {"MUTANT_BRIDGE_PATHRADIANCE_SKY_OPEN", "MUTANT_SKY_TWICE"}) Judge("Sky, open ground", &picture, camera, regions, 0.005, 4, mutant);
+    for (const std::string mutant : {"MUTANT_BRIDGE_PATHRADIANCE_SKY_OPEN", "MUTANT_SKY_TWICE", "MUTANT_SKY_TURNED_X"}) Judge("Sky, open ground", &picture, camera, regions, 0.005, 4, mutant);
   }
 
   static PictureCamera BesideTheWall() { return PictureCameraAt({9.5, 6., 0.}, -1.5707963, -0.8726646); }
@@ -227,11 +228,13 @@ class SkyTest {
     const auto on_x = [](const Row4& at) { return std::abs(at[0]) < 0.001f && at[1] > 0.01f; };
     const auto on_z = [](const Row4& at) { return std::abs(at[2]) < 0.001f && at[1] > 0.01f; };
     const auto at_edge = [](size_t pixel) { return pixel % PICTURE_WIDTH >= (PICTURE_WIDTH / 2) - 8 && pixel % PICTURE_WIDTH < (PICTURE_WIDTH / 2) + 8; };
-    Judge("Sky, two walls over black ground", &picture, PictureCameraAt({3., 2., -3.}, -0.78539816, 0.),
-          {{"the wall facing +x, closed form", [=](const Row4& at, size_t) { return on_x(at); }, [=](const Row4&) { return closed; }},
-           {"8 pixels at the edge facing +x", [=](const Row4& at, size_t pixel) { return on_x(at) && at_edge(pixel); }, [=](const Row4&) { return facing_x; }},
-           {"8 pixels at the edge facing -z", [=](const Row4& at, size_t pixel) { return on_z(at) && at_edge(pixel); }, [=](const Row4&) { return facing_z; }}},
-          0.01, 72);
+    const PictureCamera camera = PictureCameraAt({3., 2., -3.}, -0.78539816, 0.);
+    const std::vector<Region> regions = {
+        {"the wall facing +x, closed form", [=](const Row4& at, size_t) { return on_x(at); }, [=](const Row4&) { return closed; }},
+        {"8 pixels at the edge facing +x", [=](const Row4& at, size_t pixel) { return on_x(at) && at_edge(pixel); }, [=](const Row4&) { return facing_x; }},
+        {"8 pixels at the edge facing -z", [=](const Row4& at, size_t pixel) { return on_z(at) && at_edge(pixel); }, [=](const Row4&) { return facing_z; }}};
+    Judge("Sky, two walls over black ground", &picture, camera, regions, 0.01, 72);
+    Judge("Sky, two walls over black ground", &picture, camera, regions, 0.01, 4, "MUTANT_SKY_MIRROR_Z");
   }
 
   // Two roof planes with nothing before them: each has the whole sky, by its own normal. The passes join them, so both have one
