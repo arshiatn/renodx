@@ -361,39 +361,13 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
   return (int)OtherListed(index, current_to_previous);  // NO_LISTED_LIGHT is -1
 }
 
-#if defined(LAST_SCENE_PASS)
-// Whether the history's surface moved by itself since the last trace, what Remix has from its objects (hasStaticObjectMotion).
-// [OURS OP-010: the test for it; no object is known here (R-2381).] Where that surface was, this trace's picture must still show it: one
-// of the four pixels around the place has it on its plane, within half its rays' offset (the smaller one of the torches' and the sun's).
-// A place off this picture says nothing: still, as Remix's objects without a motion. (Asked of the pixel's own surface at its last
-// place instead, every place just uncovered counts as moved: 0.8 % of the torches' light lost there under a moving camera.)
-bool DiMoved(RAB_Surface previous) {
-  const float4 clip = ClipOf(previous.position, view_projection);
-  if (!(clip.w > 0.f)) return false;
-  const float2 place = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f;
-  const int2 last = int2(width, height) - 1;
-  if (any(place < 0.f) || any(place > (float2)last)) return false;
-  float offset = SurfaceOffset(previous.depth);
-  if ((di_flags & DI_SUN) != 0u) offset = min(offset, length(previous.sun_origin - previous.position));
-  const int2 nearest = int2(place + 0.5f);
-  const int2 beside = select(place > (float2)nearest, 1, -1);
-  for (int corner = 0; corner < 4; ++corner) {
-    const int2 at = clamp(nearest + int2(corner & 1, corner >> 1) * beside, 0, last);
-    const float4 now = positions[at];
-    if (!(now.w > 0.f)) continue;
-    if (abs(dot(now.xyz - previous.position, SurfaceNormal(at, now))) <= 0.5f * offset) return false;  // the depth's normal, no normal map in it
-  }
-  return true;
-}
-#endif
-
 // The temporal pass's bias ray: from the history's surface (its own stored ray origin) toward the sample.
 // - DI_LAST_SCENE: in the last trace's scene, for every surface, moving or not: RTXDI's first choice [NV: RTXDI FullSample
 //   RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:71-77; RTX Remix with its kept scene,
 //   shaders\rtx\algorithm\rtxdi\RtxdiApplicationBridge.slangh:1026-1050].
 // - Else in this trace's scene [NV: RTX Remix without the kept scene, the same function], a still surface from its last place, one
-//   that moved (DiMoved) from this trace's: at its last place its own body now blocks the ray, and a sunlit body that comes toward
-//   the sun would flicker between 0 and 5 times its light (test/tw_rt_di part 28; rt_gi_bridge.hlsli has the same rule).
+//   that moved (rt_camera.hlsli SurfaceGone, each light by its own start) from this trace's: at its last place its own body now
+//   blocks the ray, and a sunlit body that comes toward the sun would flicker between 0 and 5 times its light (test/tw_rt_di part 28).
 // The ray and the history's length are one pair: DiTemporalParameters.
 // - The sun's ray asks the same scene, there by the last trace's records: cloth and swaying leaves let it pass (SunSeenConservative).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:174 RAB_GetTemporalConservativeVisibility.
@@ -405,7 +379,8 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface prev
   return DiVisible(current.origin, light_sample.position);
 #elif defined(LAST_SCENE_PASS)
   const bool last_scene = (di_flags & DI_LAST_SCENE) != 0u;
-  const bool last_place = last_scene || !DiMoved(previous);
+  const bool last_place = last_scene || !SurfaceGone(float4(previous.position, previous.depth),
+                                                     (light_sample.light == SUN_LIGHT) ? previous.sun_origin : previous.origin);
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, last_scene);
   return DiVisible(last_place ? previous.origin : current.origin, light_sample.position, last_scene);
 #else

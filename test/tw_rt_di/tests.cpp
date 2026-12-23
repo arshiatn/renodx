@@ -109,8 +109,9 @@
 //    colour with the game's scale left in.
 // 28. A body that comes 2 cm a frame toward the sun (part 27's scene, every surface of it 2 cm lower in the last trace), with
 //    0 and 29 torches: part 27's bars for the open sun, its noise too. Its last place lies inside it now, so the history's rays
-//    start at this trace's place (DiMoved). At shadow edges that start loses up to 2 % of the light (told; RTXPT's "transient
-//    bias", R-2379). Mutant: they start at the last one. The same body still: no pixel counts as moved.
+//    start at this trace's place (SurfaceGone). At shadow edges that start loses up to 2 % of the light (told; RTXPT's "transient
+//    bias", R-2379). Mutant: they start at the last one. The same body still: no pixel counts as moved. By 3 mm a frame with starts
+//    80 degrees off the normal: every pixel does. Mutant: the start's length asked, not what it stands off the surface.
 // 29. The sun's bias ray with DI_LAST_SCENE: a board of cloth in the last trace's scene lets it pass and a solid one blocks it, by
 //    the last trace's records, whatever this trace's say at that place. Mutants: this trace's records; this trace's scene; the
 //    current surface.
@@ -2946,33 +2947,49 @@ int main(int argc, char** argv) {
     // 28. Part 27's scene as a body that comes 2 cm a frame toward the sun: seen from it the last trace's surfaces lie 2 cm lower.
     {
       constexpr float COMES = 0.02f;
-      std::vector<std::array<float, 4>> came = sunny_positions;
-      for (size_t pixel = size_t{SKY_ROWS} * WIDTH; pixel < came.size(); ++pixel) {
-        came[pixel][1] -= COMES;
-        came[pixel][3] = std::hypot(came[pixel][0] - camera[0], camera[1] + COMES, came[pixel][2] - camera[2]);
-      }
-      // The pixels DiMoved calls moved: the floor's under 9 x 9 of the picture's.
-      const auto moved_pixels = [&](uint32_t* moved) {
+      constexpr float CREEPS = 0.003f;  // over what a start leaning LOW stands off the floor (9 mm x its cosine), under half its length
+      constexpr float LOW = 1.396f;
+      // The last trace's surfaces `by` metres lower.
+      const auto lower = [&](float by) {
+        std::vector<std::array<float, 4>> came = sunny_positions;
+        for (size_t pixel = size_t{SKY_ROWS} * WIDTH; pixel < came.size(); ++pixel) {
+          came[pixel][1] -= by;
+          came[pixel][3] = std::hypot(came[pixel][0] - camera[0], camera[1] + by, came[pixel][2] - camera[2]);
+        }
+        fill(last_positions_texture.Get(), came.data(), 16);
+        return execute();
+      };
+      // The pixels SurfaceGone calls moved, their rays' starts leaning `lean` off the normal: the floor's under 9 x 9 of the picture's.
+      const Shader moved_shader = probe_shader({L"PROBE_MOVED", L"DI_CONSERVATIVE"});
+      const auto moved_pixels = [&](const Shader& shader, float lean, uint32_t* moved) {
         std::vector<Float4> asked;
         for (uint32_t y = 1; y <= 9; ++y) {
           for (uint32_t x = 1; x <= 9; ++x) {
-            asked.push_back({static_cast<float>(x * WIDTH / 10), static_cast<float>(y * HEIGHT / 10), 0.f, 0.f});
+            asked.push_back({static_cast<float>(x * WIDTH / 10), static_cast<float>(y * HEIGHT / 10), std::sin(lean), std::cos(lean)});
             asked.push_back({});
           }
         }
         std::vector<Float4> results;
-        if (!probe(probe_shader({L"PROBE_MOVED", L"DI_CONSERVATIVE"}), asked, RECONSTRUCTED, &results, 0, LOOKING_DOWN)) return false;
+        if (!probe(shader, asked, RECONSTRUCTED, &results, 0, LOOKING_DOWN)) return false;
         *moved = static_cast<uint32_t>(std::ranges::count_if(results, [](const Float4& result) { return result[0] != 0.f; }));
         return true;
       };
       uint32_t moved_still = 0;
+      uint32_t moved_still_low = 0;
       uint32_t moved_coming = 0;
-      CHECK(moved_pixels(&moved_still));
-      fill(last_positions_texture.Get(), came.data(), 16);
-      CHECK(execute());
-      CHECK(moved_pixels(&moved_coming));
-      bool part28 = moved_still == 0 && moved_coming == 81;
-      std::printf("%s 28 of 81 pixels %u moved on a still body (must be 0), %u on one that comes toward the sun (81)\n", part28 ? "PASS" : "FAIL", moved_still, moved_coming);
+      uint32_t moved_creeping = 0;
+      uint32_t moved_by_length = 0;
+      CHECK(moved_pixels(moved_shader, 0.f, &moved_still));
+      CHECK(moved_pixels(moved_shader, LOW, &moved_still_low));
+      CHECK(lower(CREEPS));
+      CHECK(moved_pixels(moved_shader, LOW, &moved_creeping));
+      CHECK(moved_pixels(with_mutant(moved_shader, L"rt_camera.hlsli", "abs(dot(start - place.xyz, normal))", "length(start - place.xyz)"), LOW, &moved_by_length));
+      CHECK(lower(COMES));
+      CHECK(moved_pixels(moved_shader, 0.f, &moved_coming));
+      bool part28 = moved_still == 0 && moved_still_low == 0 && moved_coming == 81 && moved_creeping == 81 && moved_by_length != 81;
+      std::printf("%s 28 of 81 pixels %u and %u moved on a still body (must be 0), %u on one that comes toward the sun (81), %u on one that comes 3 mm, its starts 80 "
+                  "degrees off the normal (81); mutant (the starts' length) %u (not 81)\n",
+                  part28 ? "PASS" : "FAIL", moved_still, moved_still_low, moved_coming, moved_creeping, moved_by_length);
       for (const uint32_t torches : {0u, 29u}) {
         Found now;
         CHECK(measure(torches, shipped, set_for(torches), &now));
