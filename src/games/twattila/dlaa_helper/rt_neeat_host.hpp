@@ -111,18 +111,18 @@ struct NeeatResource {
   uint32_t height;
 };
 
-// The rooms of the buffers that hold the list, NVIDIA's sums [NV: NEEATBaker.hlsli:33-37, LightsBaker.hlsl:1171 (the proxies'
-// number, 1/256 of their buffer kept free)] for the longest list there is, MAX_LISTED_TORCHES, in place of its own 2 M
-// (NEEAT_MAX_LIGHTS: 5 MB in place of 228). Its shaders ask none of these sizes: they go by the frame's counts and offsets.
+// One half of the weights' room: the halves take turns (NeeatState), for the longest list there is.
 inline constexpr uint32_t NEEAT_WEIGHTS_ROOM = MAX_LISTED_TORCHES + 1;
-inline constexpr uint32_t NEEAT_PROXIES_ROOM = MAX_LISTED_TORCHES * RTXPT_LIGHTING_OPTIMAL_PROXIES_PER_LIGHT / 128 * 129;
-inline constexpr uint32_t NEEAT_JOBS_ROOM = MAX_LISTED_TORCHES + ((NEEAT_PROXIES_ROOM + LLB_MAX_PROXIES_PER_TASK - 1) / LLB_MAX_PROXIES_PER_TASK);
-static_assert(MAX_LISTED_TORCHES <= NEEAT_MAX_LIGHTS && NEEAT_PROXIES_ROOM <= RTXPT_LIGHTING_MAX_SAMPLING_PROXIES);
 
 // What the caller makes for a render size, NVIDIA's sizes and formats [NV: LBC:280-430]. The sky's (u10, t12) and the two
 // debug outputs (u125, u126) stay null views: no sky is in the list (NeeatState), and nothing is drawn for DebugDrawType 0.
-inline std::vector<NeeatResource> NeeatResources(uint32_t width, uint32_t height) {
+// `lights`: the longest list the caller sends, the room of the buffers that hold it: NVIDIA's own 2 M (NEEAT_MAX_LIGHTS) make
+// 228 MB of them, 32,768 make 5. Its shaders ask none of these sizes: they go by the frame's counts and offsets.
+inline std::vector<NeeatResource> NeeatResources(uint32_t width, uint32_t height, uint32_t lights = MAX_LISTED_TORCHES) {
   using Kind = NeeatResource::Kind;
+  // NVIDIA's sums [NV: NEEATBaker.hlsli:33-37, LightsBaker.hlsl:1171: 1/256 of the proxies' buffer kept free above their budget].
+  const uint32_t proxies = std::min<uint32_t>(lights * RTXPT_LIGHTING_OPTIMAL_PROXIES_PER_LIGHT / 128 * 129, RTXPT_LIGHTING_MAX_SAMPLING_PROXIES);
+  const uint32_t jobs = lights + ((proxies + LLB_MAX_PROXIES_PER_TASK - 1) / LLB_MAX_PROXIES_PER_TASK);
   const uint32_t half_width = (width + RTXPT_NEEAT_EARLY_FEEDBACK_TILE_SIZE - 1) / RTXPT_NEEAT_EARLY_FEEDBACK_TILE_SIZE;
   const uint32_t half_height = (height + RTXPT_NEEAT_EARLY_FEEDBACK_TILE_SIZE - 1) / RTXPT_NEEAT_EARLY_FEEDBACK_TILE_SIZE;
   const uint32_t tiles = ((width + RTXPT_LIGHTING_SAMPLING_BUFFER_TILE_SIZE - 1) / RTXPT_LIGHTING_SAMPLING_BUFFER_TILE_SIZE + 1)
@@ -130,15 +130,15 @@ inline std::vector<NeeatResource> NeeatResources(uint32_t width, uint32_t height
   const uint32_t vote_rows = height * LLB_PREPROCESS_PINGPONG_SLICES;
   return {
       {"u_controlBuffer", 0, Kind::STRUCTURED, DXGI_FORMAT_UNKNOWN, sizeof(nvidia::NEEAT::ControlData), 1, 0},
-      {"u_lightsBuffer", 1, Kind::STRUCTURED, DXGI_FORMAT_UNKNOWN, sizeof(nvidia::PolymorphicLightInfo), MAX_LISTED_TORCHES, 0},
-      {"u_lightsExBuffer", 2, Kind::STRUCTURED, DXGI_FORMAT_UNKNOWN, sizeof(nvidia::PolymorphicLightInfoEx), MAX_LISTED_TORCHES, 0},
-      {"u_scratchBuffer", 3, Kind::RAW, DXGI_FORMAT_R32_TYPELESS, 4, NEEAT_JOBS_ROOM * (sizeof(nvidia::NEEAT::SamplingProxyBuildProcTask) / 4), 0},
-      {"u_scratchList", 4, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, MAX_LISTED_TORCHES + 1, 0},
-      {"u_lightWeights", 5, Kind::TYPED, DXGI_FORMAT_R32_FLOAT, 4, 2 * NEEAT_WEIGHTS_ROOM, 0},
-      {"u_historyRemapCurrentToPast", 6, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, MAX_LISTED_TORCHES + 1, 0},
-      {"u_historyRemapPastToCurrent", 7, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, MAX_LISTED_TORCHES + 1, 0},
-      {"u_perLightProxyCounters", 8, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, MAX_LISTED_TORCHES + 1, 0},
-      {"u_lightSamplingProxies", 9, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, NEEAT_PROXIES_ROOM, 0},
+      {"u_lightsBuffer", 1, Kind::STRUCTURED, DXGI_FORMAT_UNKNOWN, sizeof(nvidia::PolymorphicLightInfo), lights, 0},
+      {"u_lightsExBuffer", 2, Kind::STRUCTURED, DXGI_FORMAT_UNKNOWN, sizeof(nvidia::PolymorphicLightInfoEx), lights, 0},
+      {"u_scratchBuffer", 3, Kind::RAW, DXGI_FORMAT_R32_TYPELESS, 4, jobs * static_cast<uint32_t>(sizeof(nvidia::NEEAT::SamplingProxyBuildProcTask) / 4), 0},
+      {"u_scratchList", 4, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, lights + 1, 0},
+      {"u_lightWeights", 5, Kind::TYPED, DXGI_FORMAT_R32_FLOAT, 4, 2 * (lights + 1), 0},
+      {"u_historyRemapCurrentToPast", 6, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, lights + 1, 0},
+      {"u_historyRemapPastToCurrent", 7, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, lights + 1, 0},
+      {"u_perLightProxyCounters", 8, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, lights + 1, 0},
+      {"u_lightSamplingProxies", 9, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, proxies, 0},
       {"u_feedbackTotalWeight", 11, Kind::TEXTURE, DXGI_FORMAT_R32_FLOAT, 4, width, vote_rows},
       {"u_feedbackCandidates", 12, Kind::TEXTURE, DXGI_FORMAT_R32_UINT, 4, width, vote_rows},
       {"u_feedbackTotalWeightScratch", 13, Kind::TEXTURE, DXGI_FORMAT_R32_FLOAT, 4, width, height},
@@ -147,7 +147,7 @@ inline std::vector<NeeatResource> NeeatResources(uint32_t width, uint32_t height
       {"u_feedbackCandidatesBlended", 16, Kind::TEXTURE, DXGI_FORMAT_R32_UINT, 4, half_width, half_height},
       {"u_historyDepth", 17, Kind::TEXTURE, DXGI_FORMAT_R32_FLOAT, 4, width, height},
       {"u_localSamplingBuffer", 18, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, tiles * RTXPT_LIGHTING_LOCAL_PROXY_COUNT, 0},
-      {"u_lightWeightsBoost", 19, Kind::TYPED, DXGI_FORMAT_R32_FLOAT, 4, NEEAT_WEIGHTS_ROOM, 0},
+      {"u_lightWeightsBoost", 19, Kind::TYPED, DXGI_FORMAT_R32_FLOAT, 4, lights + 1, 0},
       // rt_neeat_inputs.hlsl's.
       {"t_depthBuffer", 10, Kind::TEXTURE, DXGI_FORMAT_R32_FLOAT, 4, width, height},
       {"t_motionVectors", 11, Kind::TEXTURE, DXGI_FORMAT_R16G16_FLOAT, 4, width, height},
