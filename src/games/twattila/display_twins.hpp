@@ -380,6 +380,7 @@ class Twins {
   [[nodiscard]] bool Learning() const { return open_ && learning_; }
   [[nodiscard]] bool Learnt() const { return learnt_ && !failed_; }
   [[nodiscard]] bool Scaled() const { return render_ != display_; }
+  [[nodiscard]] Size Display() const { return display_; }
 
   // Whether `texture` is one of ours (what Swap bound), not a game's.
   [[nodiscard]] bool Owns(const ID3D11Resource* texture) const {

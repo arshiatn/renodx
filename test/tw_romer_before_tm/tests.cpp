@@ -10,7 +10,7 @@
 // before any run:
 // R0 The test shows something: 80 % of the picture is neither black nor white, and every pass gives light.
 // R1 The frame at 67 % (2572x1446) and 50 % is the frame of the game's own passes at 100 % on that picture with the same nearest
-//    depth: every value within 1 / 1023. With and without the heat haze (both of its shaders), each of the 12 tone mappers, SDR and
+//    depth and the bloom's levels of that render size: every value within 1 / 1023. With and without the heat haze (both of its shaders), each of the 12 tone mappers, SDR and
 //    HDR, SMAA and FXAA.
 // R2 The scene through an upscaler that changes nothing comes back within 1 step of its own format, 0 and 1e-4 to 60.
 // R3 The adapted exposure after 1 and after 200 frames is the game's at 100 % within 0.1 %, its counts sum to the picture's pixels, for
@@ -75,9 +75,7 @@ constexpr uint32_t LIT_ADAPT_SHADER = 0x957AC07D;
 constexpr uint32_t SMAA_SHADER = 0x3FCAE7F4;
 constexpr uint32_t FXAA_SHADER = 0xEEFF2F33;
 constexpr uint32_t UPSCALE_SHADER = 0xC0AFE726;
-constexpr UINT ATLAS_WIDTH = 1536;
-constexpr UINT ATLAS_HEIGHT = 864;
-constexpr UINT ATLAS_LEVELS = 6;
+constexpr UINT ATLAS_LEVELS = 6;  // the most
 
 // ---- The passes
 static std::filesystem::path embed_folder;
@@ -149,18 +147,24 @@ static std::vector<T> ReadNumbers(const Numbers& numbers) {
   return values;
 }
 
-// A bloom texture: a level each for its sizes.
+// A bloom texture: a level each for its sizes. The game's traces: 1536 x 864 with six levels at a render width of 3840 and 2572, 768 x
+// 432 with five at 1920.
+constexpr bool HasSmallBloom(UINT render_width) { return render_width <= 1920; }
 struct Atlas {
+  UINT width = 0;
+  UINT height = 0;
+  UINT levels = 0;
   ComPtr<ID3D11Texture2D> texture;
   std::array<ComPtr<ID3D11ShaderResourceView>, ATLAS_LEVELS> srvs;
   std::array<ComPtr<ID3D11RenderTargetView>, ATLAS_LEVELS> rtvs;
 };
-static Atlas MakeAtlas() {
-  const D3D11_TEXTURE2D_DESC desc = {.Width = ATLAS_WIDTH, .Height = ATLAS_HEIGHT, .MipLevels = ATLAS_LEVELS, .ArraySize = 1, .Format = SCENE_FORMAT,
+static Atlas MakeAtlas(UINT render_width) {
+  const bool small = HasSmallBloom(render_width);
+  Atlas atlas = {.width = small ? 768u : 1536u, .height = small ? 432u : 864u, .levels = small ? ATLAS_LEVELS - 1 : ATLAS_LEVELS};
+  const D3D11_TEXTURE2D_DESC desc = {.Width = atlas.width, .Height = atlas.height, .MipLevels = atlas.levels, .ArraySize = 1, .Format = SCENE_FORMAT,
                                      .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = TEXTURE};
-  Atlas atlas;
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, atlas.texture.GetAddressOf())));
-  for (UINT level = 0; level < ATLAS_LEVELS; ++level) {
+  for (UINT level = 0; level < atlas.levels; ++level) {
     const D3D11_SHADER_RESOURCE_VIEW_DESC srv = {.Format = SCENE_FORMAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MostDetailedMip = level, .MipLevels = 1}};
     const D3D11_RENDER_TARGET_VIEW_DESC rtv = {.Format = SCENE_FORMAT, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D, .Texture2D = {.MipSlice = level}};
     REQUIRE(SUCCEEDED(device->CreateShaderResourceView(atlas.texture.Get(), &srv, atlas.srvs[level].GetAddressOf())));
@@ -192,22 +196,27 @@ struct Chain {
   UINT height = 0;
   Made source, scene, haze, half, tonemapped, weights, final, back_buffer, depth;
   Atlas bloom, blurred;
+  std::array<UINT, 2> bright = {};  // the picture's size whose half and step the bright pass has
   Numbers tiles, sums, adapted;
   Made dsv;
   ComPtr<ID3D11DepthStencilView> depth_view;
   ComPtr<ID3D11Buffer> camera;
   const Made* last_scene = nullptr;  // what the last frame's tone mapper read
 };
+static void SetBloom(Chain* chain, UINT render_width, const std::array<UINT, 2>& bright) {
+  chain->bright = bright;
+  chain->half = Make(bright[0] / 2, bright[1] / 2, SCENE_FORMAT, TEXTURE);
+  chain->bloom = MakeAtlas(render_width);
+  chain->blurred = MakeAtlas(render_width);
+}
 static Chain MakeChain(UINT width, UINT height, DXGI_FORMAT scene_format = SCENE_FORMAT) {
   Chain chain = {.width = width, .height = height};
   for (Made* made : {&chain.source, &chain.scene}) *made = Make(width, height, scene_format, TEXTURE);
   chain.haze = Make(width, height, SCENE_FORMAT, TEXTURE);
-  chain.half = Make(width / 2, height / 2, SCENE_FORMAT, TEXTURE);
   for (Made* made : {&chain.tonemapped, &chain.final}) *made = Make(width, height, HALF_FORMAT, TEXTURE);
   chain.weights = Make(width, height, DXGI_FORMAT_R8G8B8A8_UNORM, TEXTURE);
   chain.back_buffer = Make(WIDTH, HEIGHT, HALF_FORMAT, TEXTURE);
-  chain.bloom = MakeAtlas();
-  chain.blurred = MakeAtlas();
+  SetBloom(&chain, width, {width, height});
   chain.tiles = MakeNumbers(((width + 15) / 16) * ((height + 15) / 16) * 64, 4);
   chain.sums = MakeNumbers(64, 4);
   chain.adapted = MakeNumbers(1, 16);
@@ -460,17 +469,17 @@ static ID3D11Texture2D* Play(Chain& chain, const Frame& frame) {
   chain.last_scene = scene;
   if (frame.bloom) {
     Run(chain, {.shader = BRIGHT_SHADER, .inputs = {{0, scene->srv.Get()}, {1, world.noise.srv.Get()}}, .target = chain.half.rtv.Get(),
-                .constants = {{0, {.4f, 1.f, 4.f, 0.f, 1.f / w, 1.f / h, .5f, 0.f}}}}, hooks);
-    for (UINT level = 0; level < ATLAS_LEVELS; ++level) {
+                .constants = {{0, {.4f, 1.f, 4.f, 0.f, 1.f / static_cast<float>(chain.bright[0]), 1.f / static_cast<float>(chain.bright[1]), .5f, 0.f}}}}, hooks);
+    for (UINT level = 0; level < chain.bloom.levels; ++level) {
       Run(chain, {.shader = COPY_SHADER, .inputs = {{0, (level == 0) ? chain.half.srv.Get() : chain.bloom.srvs[level - 1].Get()}}, .target = chain.bloom.rtvs[level].Get(), .level = level}, hooks);
     }
-    for (UINT level = 0; level < ATLAS_LEVELS; ++level) {
-      const std::map<UINT, std::vector<float>> constants = {{0, {whole(9), .5f, 1.f / static_cast<float>(ATLAS_WIDTH >> level), 1.f / static_cast<float>(ATLAS_HEIGHT >> level)}}};
+    for (UINT level = 0; level < chain.bloom.levels; ++level) {
+      const std::map<UINT, std::vector<float>> constants = {{0, {whole(9), .5f, 1.f / static_cast<float>(chain.bloom.width >> level), 1.f / static_cast<float>(chain.bloom.height >> level)}}};
       Run(chain, {.shader = BLUR_ACROSS_SHADER, .inputs = {{0, chain.bloom.srvs[level].Get()}}, .target = chain.blurred.rtvs[level].Get(), .level = level, .constants = constants}, hooks);
       Run(chain, {.shader = BLUR_DOWN_SHADER, .inputs = {{0, chain.blurred.srvs[level].Get()}}, .target = chain.bloom.rtvs[level].Get(), .level = level, .constants = constants}, hooks);
     }
     const std::map<UINT, std::vector<float>> constants = {{0, {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, .3f, 0.f}}};
-    for (UINT level = ATLAS_LEVELS - 1; level > 0; --level) {
+    for (UINT level = chain.bloom.levels - 1; level > 0; --level) {
       Run(chain, {.shader = ADD_SHADER, .inputs = {{0, chain.bloom.srvs[level].Get()}, {1, world.noise.srv.Get()}}, .target = chain.bloom.rtvs[level - 1].Get(), .level = level - 1,
                   .constants = constants, .added = true}, hooks);
     }
@@ -722,6 +731,8 @@ int main(int argc, char** argv) {
     Chain chain = MakeChain(width, height);
     chain.depth = DepthAt(width, height, width, height);
     reference.depth = DepthAt(WIDTH, HEIGHT, width, height);
+    // The bloom has the render size's levels; where those are the small ones the bright pass fills that size's half (dlaa.hpp).
+    SetBloom(&reference, width, HasSmallBloom(width) ? std::array{width, height} : std::array{WIDTH, HEIGHT});
     return chain;
   };
   // `count` frames of the game's own passes at 100 % on the known picture.

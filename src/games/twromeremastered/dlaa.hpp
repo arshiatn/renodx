@@ -225,6 +225,8 @@ constexpr uint32_t EXPOSURE_SUM_SHADER = 0x3C355C35;                            
 constexpr std::array<uint32_t, 2> EXPOSURE_ADAPT_SHADERS = {0x957AC07D, 0x6A1D2178};  // the adapted exposure
 constexpr uint32_t LIT_EXPOSURE_TILE_SHADER = EXPOSURE_TILE_SHADERS[0];               // the light without its shadows: the depth too
 
+constexpr uint32_t BRIGHT_SHADER = 0x8199AACD;
+constexpr uint32_t BLOOM_COPY_SHADER = 0x58795F87;
 // The bright pass's four taps, half a texel off (0x8199AACD's cb0[1].xy).
 constexpr std::array<Constant, 1> BRIGHT_STEP = {{{.row = 1, .components = {Scale::STEP, Scale::STEP, Scale::KEEP, Scale::KEEP}}}};
 
@@ -232,8 +234,8 @@ constexpr std::array<Constant, 1> BRIGHT_STEP = {{{.row = 1, .components = {Scal
 constexpr auto PASSES = std::to_array<Pass>({
     {.shader = 0x6923EB5A},  // the heat haze into a second scene texture
     {.shader = 0x33841788},
-    {.shader = 0x8199AACD, .constants = BRIGHT_STEP},
-    {.shader = 0x58795F87, .own_size = true},  // the bright half into the bloom's atlas (1536 x 864)
+    {.shader = BRIGHT_SHADER, .constants = BRIGHT_STEP},
+    {.shader = BLOOM_COPY_SHADER, .own_size = true},  // the bright half into the bloom's first level (1536 x 864 or 768 x 432)
     {.shader = 0x0E3C89F9, .covers = false},   // its last draw: the bloom added to the scene
     {.shader = EXPOSURE_TILE_SHADERS[0], .guides = 1u << 2},
     {.shader = EXPOSURE_TILE_SHADERS[1]},
@@ -262,8 +264,12 @@ constexpr auto PASSES = std::to_array<Pass>({
     {.shader = 0xC0AFE726},
 });
 
+// The bright pass from the display's picture into the game's own half, with the game's own step (FollowScene).
+constexpr Pass BRIGHT_AT_RENDER_SIZE = {.shader = BRIGHT_SHADER, .own_size = true};
+
 static std::mutex mutex;
 static twattila::display_twins::Twins twins;
+static UINT bloom_width = 0;                              // of the bloom's first level, when the game last drew into it
 static std::atomic_bool watching = false;                 // from the place to the end of the frame
 static std::atomic<uint64_t> result_frame = 0;            // the last frame with a result before the tone mapper
 static uint64_t tried_frame = 0;                          // the frame whose place was reached
@@ -1182,6 +1188,26 @@ inline bool FollowScene(ID3D11DeviceContext1* context, twattila::display_twins::
   const std::lock_guard lock(display::mutex);
   const auto pass = std::ranges::find(display::PASSES, command->shader, &twattila::display_twins::Pass::shader);
   command->pass = (pass != display::PASSES.end()) ? &*pass : nullptr;
+  if (command->shader == display::BLOOM_COPY_SHADER) {
+    ComPtr<ID3D11RenderTargetView> level;
+    context->OMGetRenderTargets(1, level.GetAddressOf(), nullptr);
+    ComPtr<ID3D11Resource> resource;
+    if (level) level->GetResource(resource.GetAddressOf());
+    if (ComPtr<ID3D11Texture2D> texture; resource && SUCCEEDED(resource.As(&texture))) {
+      D3D11_TEXTURE2D_DESC desc = {};
+      texture->GetDesc(&desc);
+      display::bloom_width = desc.Width;
+    }
+  }
+  // The game fills the bloom's first level with one sample a texel. It is 1536 wide at a render width of 3840 and 2572, 768 at 1920:
+  // there a display-size half has 2.5 texels to a sample, and the glow of a light up to 2 pixels wide went from none to 3.5 times
+  // as it moved (the game at 100 %, 1.25 texels: 0.9 to 1.2). So the bright pass keeps the game's half: its four samples, half a
+  // render pixel off, are the mean of the display's 4 x 4 pixels at 50 %. [OURS: past 1.5 texels to a sample; DLSS Programming Guide
+  // 310.9.16 3.1.1 wants the larger size, which the levels the game made don't have.]
+  if (command->shader == display::BRIGHT_SHADER && display::twins.Scaled() && display::bloom_width != 0
+      && display::twins.Display().width > 3 * display::bloom_width) {
+    command->pass = &display::BRIGHT_AT_RENDER_SIZE;
+  }
   const bool swapped = display::twins.Swap(context, *command);
   return FollowExposure(context, *command, swapped) || swapped;
 }
