@@ -15,7 +15,6 @@
 #include <mutex>
 #include <shared_mutex>
 #include <span>
-#include <vector>
 
 #include <include/reshade.hpp>
 
@@ -26,8 +25,10 @@
 #include "../../utils/log.hpp"
 #include "./compute_bindings.hpp"
 #include "./frame_history.hpp"
+#include "./levelled_texture.hpp"
 #include "./pass_dump.hpp"
 #include "./pass_timing.hpp"
+#include "./ssr_amd.hpp"
 #include "./ssr_hiz.hpp"
 
 // NVIDIA's screen-space reflections in place of the game's march (ssr_nvidia.hlsli; Attila 64's Reflection Method "NVIDIA",
@@ -37,12 +38,16 @@
 // environment, and our build of the second lays the chain over it (OnBlurDraw). Every pixel is traced, not only those the
 // draw shines on: the blur weighs by confidence, and untraced neighbours would thin out a small shiny thing. Under Ray
 // Reconstruction ssr_rr_hits_nvidia makes its specular hit distance from the march's lengths. D3D11, single-sample.
+// The row's other method, AMD's (ssr_amd.hpp), takes the same way: its picture lies in the chain's place, confidence 1 where
+// it reflects; the flags' last level 0 tells it from a chain.
 namespace twattila::ssr_nvidia {
 
 using Microsoft::WRL::ComPtr;
 
 // reflections_blur_x, _y and _y_half.
 inline constexpr std::array<uint32_t, 3> BLUR_SHADERS = {0xAEA114D4, 0xEAF8F13B, 0x81D33CEF};
+// The row (ssr_hierarchical).
+enum class Method : uint8_t { GAME, NVIDIA, AMD };
 // Our builds of them (the add-on's custom shaders', taken out there: the game's own draw in every other frame).
 static std::array<std::span<const uint8_t>, BLUR_SHADERS.size()> blur_codes = {};
 
@@ -65,14 +70,6 @@ struct MarchSettings {
   int32_t top_level = 0;
 };
 static_assert(sizeof(MarchSettings) == 2 * 16);
-
-// A texture whose levels are written one by one and read together.
-struct LevelledTexture {
-  std::array<UINT, 2> size = {};
-  ComPtr<ID3D11ShaderResourceView> view;
-  std::vector<ComPtr<ID3D11ShaderResourceView>> level_views;
-  std::vector<ComPtr<ID3D11UnorderedAccessView>> level_uavs;
-};
 
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
@@ -98,7 +95,8 @@ struct DeviceObjects {
 
 struct Runtime {
   std::shared_mutex mutex;
-  bool enabled = false;
+  Method method = Method::GAME;
+  ssr_amd::Settings amd;
   uint32_t steps = 0;
   uint32_t frame = 0;
   uint32_t idle_frames = 0;     // since the last chain
@@ -108,7 +106,11 @@ struct Runtime {
   bool failed = false;          // objects could not be made: the game's march until the row is switched or the device ends
   bool measures = false;        // the lengths of this frame's march are there
   bool half_size = false;
-  UINT last_level = 0;          // the full-size chain's
+  UINT last_level = 0;          // the full-size chain's; 0: AMD's picture
+  std::array<UINT, 2> view_size = {};
+  // The method's own, for the blurs and Ray Reconstruction's distance.
+  ComPtr<ID3D11ShaderResourceView> chain_view;
+  ComPtr<ID3D11ShaderResourceView> lengths_view;
   // The draw between OnReflectionDraw and OnReflectionDrawn: the game's targets while the mark is bound with them.
   bool drawing = false;
   std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
@@ -140,44 +142,8 @@ inline void ReleaseFrame() {
   runtime.rays_view.Reset();
   runtime.material_view.Reset();
   runtime.stencil_view.Reset();
-}
-
-inline bool MakeLevels(ID3D11Device* device, std::array<UINT, 2> size, UINT levels, DXGI_FORMAT format, LevelledTexture* made) {
-  if (made->view && made->size == size) return true;
-  *made = {};
-  const D3D11_TEXTURE2D_DESC desc = {
-      .Width = size[0],
-      .Height = size[1],
-      .MipLevels = levels,
-      .ArraySize = 1,
-      .Format = format,
-      .SampleDesc = {.Count = 1},
-      .Usage = D3D11_USAGE_DEFAULT,
-      .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
-  };
-  ComPtr<ID3D11Texture2D> texture;
-  bool complete = SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()))
-                  && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, made->view.GetAddressOf()));
-  for (UINT level = 0; complete && level < levels; ++level) {
-    const D3D11_SHADER_RESOURCE_VIEW_DESC view = {
-        .Format = format,
-        .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-        .Texture2D = {.MostDetailedMip = level, .MipLevels = 1},
-    };
-    const D3D11_UNORDERED_ACCESS_VIEW_DESC uav = {
-        .Format = format,
-        .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
-        .Texture2D = {.MipSlice = level},
-    };
-    complete = SUCCEEDED(device->CreateShaderResourceView(texture.Get(), &view, made->level_views.emplace_back().GetAddressOf()))
-               && SUCCEEDED(device->CreateUnorderedAccessView(texture.Get(), &uav, made->level_uavs.emplace_back().GetAddressOf()));
-  }
-  if (!complete) {
-    *made = {};
-    return false;
-  }
-  made->size = size;
-  return true;
+  runtime.chain_view.Reset();
+  runtime.lengths_view.Reset();
 }
 
 // The device's shaders, buffers and sampler; false: not all of them.
@@ -322,7 +288,7 @@ constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::ut
   native->PSGetConstantBuffers(FLAGS_SLOT, 1, game.flags.ReleaseAndGetAddressOf());
   const auto shader = std::ranges::find(BLUR_SHADERS, command.matched_shader_hash) - BLUR_SHADERS.begin();
   const std::array<ID3D11ShaderResourceView*, 4> views = {runtime.rays_view.Get(), runtime.material_view.Get(),
-                                                          objects.chain.view.Get(),
+                                                          runtime.chain_view.Get(),
                                                           (runtime.half_size ? runtime.stencil_view : objects.mark_view).Get()};
   native->PSSetShader(objects.game_blurs[shader].Get(), nullptr, 0);
   native->PSSetShaderResources(FIRST_BLUR_SLOT, static_cast<UINT>(views.size()), views.data());
@@ -355,7 +321,7 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure)
   auto& runtime = internal::runtime;
   auto& objects = runtime.objects;
   const std::unique_lock lock(runtime.mutex);
-  if (!runtime.enabled || runtime.failed) return false;
+  if (runtime.method == Method::GAME || runtime.failed) return false;
   auto* native = ssr_hiz::internal::ImmediateContext(cmd_list);
   if (native == nullptr) return false;
   // The pass's normals and gloss, colour, material and depth, its environment and terrain map, its light, its stencil.
@@ -391,29 +357,63 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure)
     ComPtr<ID3D11Device> device;
     native->GetDevice(device.GetAddressOf());
     runtime.half_size = target_desc.Width < depth_desc.Width;
-    if (!internal::PrepareDevice(device.Get())
-        || !internal::MakeLevels(device.Get(), view_size, levels(view_size), DXGI_FORMAT_R32_FLOAT, &objects.pyramid)
-        || !internal::MakeLevels(device.Get(), chain_size, levels(chain_size), DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.chain)
-        || (!runtime.half_size && !internal::PrepareMark({target_desc.Width, target_desc.Height}))) {
+    const bool amd = runtime.method == Method::AMD;
+    const float buffers_scale = runtime.half_size ? 0.5f : 1.f;
+    bool made = internal::PrepareDevice(device.Get())
+                && (runtime.half_size || internal::PrepareMark({target_desc.Width, target_desc.Height}));
+    if (amd) {
+      const auto built = made ? ssr_amd::Build(native, device.Get(),
+                                               {.normals = views[0].Get(),
+                                                .material = views[2].Get(),
+                                                .depth = views[3].Get(),
+                                                .cube = views[4].Get(),
+                                                .map = views[5].Get(),
+                                                .light = views[6].Get(),
+                                                .depth_stencil = views[8].Get(),
+                                                .constants = {constants[0].Get(), constants[1].Get(), constants[2].Get()}},
+                                               {.view_size = view_size,
+                                                .size = chain_size,
+                                                .buffers_scale = buffers_scale,
+                                                .frame = runtime.frame,
+                                                .steps = runtime.steps,
+                                                .measure = measure},
+                                               runtime.amd)
+                              : ssr_amd::Built{};
+      made = built.picture != nullptr;
+      runtime.measures = built.lengths != nullptr;
+      runtime.last_level = 0;
+      runtime.chain_view = built.picture;
+      runtime.lengths_view = built.lengths;
+    } else {
+      made = made && MakeLevels(device.Get(), view_size, levels(view_size), DXGI_FORMAT_R32_FLOAT, &objects.pyramid)
+             && MakeLevels(device.Get(), chain_size, levels(chain_size), DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.chain);
+      runtime.measures = made && measure
+                         && MakeLevels(device.Get(), chain_size, 1, DXGI_FORMAT_R16G16_FLOAT, &objects.lengths);
+    }
+    if (!made) {
       runtime.failed = true;
       objects = {};
-      renodx::utils::log::w("[Total War] Reflections: NVIDIA's could not be made (", view_size[0], " x ", view_size[1],
-                            "): the game's march.");
+      ssr_amd::Release();
+      renodx::utils::log::w("[Total War] Reflections: ", (amd ? "AMD's" : "NVIDIA's"), " could not be made (", view_size[0], " x ",
+                            view_size[1], "): the game's march.");
       return false;
     }
-    runtime.measures = measure
-                       && internal::MakeLevels(device.Get(), chain_size, 1, DXGI_FORMAT_R16G16_FLOAT, &objects.lengths);
-    internal::Build(native, views[3].Get(), {constants[0].Get(), constants[1].Get(), constants[2].Get()},
-                    {views[0].Get(), nullptr, views[6].Get(), views[2].Get(), views[1].Get(), views[4].Get(), views[5].Get(),
-                     views[8].Get()},
-                    {.view_size = view_size,
-                     .chain_size = chain_size,
-                     .buffers_scale = (runtime.half_size ? 0.5f : 1.f),
-                     .frame = runtime.frame,
-                     .steps = runtime.steps,
-                     .top_level = static_cast<int32_t>(std::min(internal::TOP_LEVEL, levels(view_size)))},
-                    runtime.measures);
-    runtime.last_level = levels(view_size) - 1;
+    runtime.view_size = view_size;
+    if (!amd) {
+      internal::Build(native, views[3].Get(), {constants[0].Get(), constants[1].Get(), constants[2].Get()},
+                      {views[0].Get(), nullptr, views[6].Get(), views[2].Get(), views[1].Get(), views[4].Get(), views[5].Get(),
+                       views[8].Get()},
+                      {.view_size = view_size,
+                       .chain_size = chain_size,
+                       .buffers_scale = buffers_scale,
+                       .frame = runtime.frame,
+                       .steps = runtime.steps,
+                       .top_level = static_cast<int32_t>(std::min(internal::TOP_LEVEL, levels(view_size)))},
+                      runtime.measures);
+      runtime.last_level = levels(view_size) - 1;
+      runtime.chain_view = objects.chain.view;
+      runtime.lengths_view = objects.lengths.view;
+    }
     // x and y stay 0: the rays traced neither the water (then nothing is left to march) nor whole reflections.
     const std::array<uint32_t, 4> flags = {0u, 0u, 1u, runtime.last_level};
     native->UpdateSubresource(objects.flags.Get(), 0, nullptr, flags.data(), 0, 0);
@@ -476,7 +476,7 @@ inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11Unorde
   if (!depth || !stencil || !camera || !parameters) return false;
   const ssr_hiz::internal::HitDistanceSettings settings = {.keep_rays = (keep_rays ? 1u : 0u)};
   native->UpdateSubresource(objects.hit_distance_settings.Get(), 0, nullptr, &settings, 0, 0);
-  const std::array<ID3D11ShaderResourceView*, 5> views = {objects.lengths.view.Get(), depth.Get(), roughness, stencil.Get(),
+  const std::array<ID3D11ShaderResourceView*, 5> views = {runtime.lengths_view.Get(), depth.Get(), roughness, stencil.Get(),
                                                           runtime.material_view.Get()};
   const std::array<ID3D11Buffer*, 3> constants = {camera.Get(), parameters.Get(), objects.hit_distance_settings.Get()};
   constexpr std::array<ID3D11ShaderResourceView*, 5> NO_VIEWS = {};
@@ -487,25 +487,26 @@ inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11Unorde
   native->CSSetUnorderedAccessViews(0, 1, &hit_distance_target, nullptr);
   native->CSSetShaderResources(0, 5, views.data());
   native->CSSetConstantBuffers(0, 3, constants.data());
-  native->Dispatch((objects.pyramid.size[0] + 7) / 8, (objects.pyramid.size[1] + 7) / 8, 1);
+  native->Dispatch((runtime.view_size[0] + 7) / 8, (runtime.view_size[1] + 7) / 8, 1);
   return true;
 }
 
-// Every present: the row, its Quality (x the most steps), a new frame. Off: the memory back; no pass for long (the game's
-// reflections off, or the rays reflect everything): the textures'.
-inline void Update(bool enabled, float quality) {
+// Every present: the row, its Quality (x the most steps), AMD's own settings, a new frame. Another method: the memory back; no
+// pass for long (the game's reflections off, or the rays reflect everything): the textures'.
+inline void Update(Method method, float quality, const ssr_amd::Settings& amd = {}) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
-  if (enabled != runtime.enabled) {
-    runtime.enabled = enabled;
+  if (method != runtime.method) {
+    runtime.method = method;
     runtime.failed = false;
-    if (!enabled) {
-      runtime.objects = {};
-    }
+    runtime.objects = {};
+    ssr_amd::Release();
   }
-  runtime.steps = static_cast<uint32_t>(std::max(internal::MOST_STEPS * quality, 1.f));
+  runtime.amd = amd;
+  runtime.steps = static_cast<uint32_t>(std::max((method == Method::AMD ? ssr_amd::MOST_STEPS : internal::MOST_STEPS) * quality, 1.f));
   runtime.idle_frames = runtime.built ? 0u : (runtime.idle_frames + 1u);
-  if (auto& objects = runtime.objects; runtime.idle_frames >= internal::IDLE_FRAMES && objects.pyramid.view) {
+  if (auto& objects = runtime.objects; runtime.idle_frames == internal::IDLE_FRAMES) {
+    ssr_amd::Release();
     objects.pyramid = {};
     objects.chain = {};
     objects.lengths = {};
@@ -526,6 +527,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   const std::unique_lock lock(runtime.mutex);
   if (runtime.objects.device.Get() != native) return;
   runtime.objects = {};
+  ssr_amd::Release();
   runtime.failed = false;
   internal::ReleaseFrame();
   runtime.game_blur = {};

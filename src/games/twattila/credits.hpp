@@ -25,6 +25,7 @@ struct Shipped {
   bool smaa = false;
   bool cmaa2 = false;
   bool sssr = false;       // the reflections' FidelityFX SSSR ray march
+  bool dnsr = false;       // the whole of it with its denoiser (Attila 64's Reflection Method)
   bool detours = false;    // hooks through Microsoft Detours
   bool core_math = false;  // the 64-bit Attila plugin's atan2 rational (CORE-MATH)
 };
@@ -50,6 +51,8 @@ inline std::string Methods(const Shipped& shipped) {
            std::pair{shipped.smaa, "SMAA: Jimenez, Echevarria, Masia, Navarro and Gutierrez (2013), MIT License."},
            std::pair{shipped.cmaa2, "CMAA2: Filip Strugar, Copyright (c) 2018 Intel Corporation, Apache License 2.0."},
            std::pair{shipped.sssr, "Reflections' ray march: AMD FidelityFX SSSR, Copyright (c) 2021 Advanced Micro Devices, MIT License."},
+           std::pair{shipped.dnsr, "AMD FidelityFX reflections: AMD FidelityFX SSSR and its denoiser, Copyright (c) 2024 Advanced Micro Devices, MIT License; "
+                                   "part of the denoiser after Temporal Reprojection Anti-Aliasing, Copyright (c) 2015 Playdead, MIT License."},
            std::pair{shipped.detours, "Hooks: Microsoft Detours, Copyright (c) Microsoft Corporation, MIT License."},
            std::pair{shipped.core_math, "Game-code atan2: CORE-MATH, Copyright (c) 2022-2026 Alexei Sibidanov and Paul Zimmermann, MIT License."},
        }) {
@@ -66,7 +69,8 @@ constexpr const char* HELPER =
     "NVIDIA DLSS (Super Resolution, Ray Reconstruction and Frame Generation), NVIDIA Reflex, Streamline, "
     "NVAPI, the Opacity Micro-Map SDK, SHaRC, RTXDI, RTXPT and NRD: NVIDIA Corporation, under NVIDIA's licenses (this "
     "software contains source code provided by NVIDIA Corporation). NRD's sampling sequence: NVIDIA MathLib, Copyright (c) 2021 "
-    "NVIDIA CORPORATION, MIT License. The Nsight Graphics SDK: NVIDIA Corporation (Apache "
+    "NVIDIA CORPORATION, MIT License. The reflections' bent normal: NVIDIA RTX Remix, Copyright (c) 2023-2024 NVIDIA "
+    "CORPORATION, MIT License. The Nsight Graphics SDK: NVIDIA Corporation (Apache "
     "License 2.0). NVIDIA, GeForce "
     "RTX, DLSS and Reflex are trademarks and/or registered trademarks of NVIDIA Corporation. DirectX "
     "Agility SDK: Microsoft. Ray tracing: ideas from Embark Studios' kajiya (MIT) and Bustanity's "

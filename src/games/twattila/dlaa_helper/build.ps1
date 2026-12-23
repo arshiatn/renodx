@@ -133,10 +133,9 @@ $variants = @(@('rt_path', 'TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights', 'RT_REU
               @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_one_graze_rows', 'RT_REFLECT_ONE_GRAZE_ROWS'),
               @('rt_path', 'REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_reservoir_graze_rows', 'RT_REFLECT_RESERVOIR_GRAZE_ROWS'))
 # The whole form's twins (REFLECT_WHOLE_FORM, rt_path.hlsli: bit 512's samples as they come, the game's environment,
-# NVIDIA's bounded cap) of every reflection build above, made on the first request that asks it (rt_d3d12.hpp), so the
+# NVIDIA's bounded cap) of the two reflection builds, whose own lobe pulls from 0.05 (no graze twins), made on the first request that asks it (rt_d3d12.hpp), so the
 # builds above carry none of its code (R-2322 Y13).
-foreach ($reflect in @(@('REFLECT', 'rt_reflect'), @('REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one'), @('REFLECT BACK_FACING_COSINE=0.05f', 'rt_reflect_graze'),
-                       @('REFLECT_ONE_SAMPLE REFLECT BACK_FACING_COSINE=0.05f', 'rt_reflect_one_graze'))) {
+foreach ($reflect in @(@('REFLECT', 'rt_reflect'), @('REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one'))) {
   foreach ($rows in @(@('', ''), @(' PATH_TEST_ROWS', '_rows'))) {
     $variants += , @('rt_path', "$($reflect[0]) REFLECT_WHOLE_FORM$($rows[0])", "$($reflect[1])_whole$($rows[1])", "$($reflect[1])_whole$($rows[1])".ToUpper())
   }
@@ -284,6 +283,7 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
   $sharc_reflect = foreach ($reflect in @(@('REFLECT', 'rt_reflect'), @('REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one'))) {
     foreach ($graze in @(@('', ''), @(' BACK_FACING_COSINE=0.05f', '_graze'))) {
       foreach ($whole in @(@('', ''), @(' REFLECT_WHOLE_FORM', '_whole'))) {
+        if ($graze[0] -and $whole[0]) { continue }
         , @('rt_path.cs_6_5', "SHARC_QUERY=1 $($reflect[0])$($graze[0])$($whole[0])", "$($reflect[1])$($graze[1])$($whole[1])_sharc", "$($reflect[1])$($graze[1])$($whole[1])_sharc".ToUpper())
       }
     }
@@ -469,6 +469,7 @@ foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve',
 # The filter's whole-form twin (REFLECT_WHOLE_FORM: its specular occlusion into the R16_FLOAT one too, StoreOpen), for an
 # add-on whose occlusion is that format (the environment's); the build above keeps the R8_UNORM store alone (R-2322 Y13).
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_WHOLE_FORM -Fh "$out\rt_reflect_filter_whole.h" -Vn RT_REFLECT_FILTER_WHOLE "$PSScriptRoot\rt_reflect_filter.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_WHOLE_FORM -Fh "$out\rt_reflect_normal.h" -Vn RT_REFLECT_NORMAL "$PSScriptRoot\rt_reflect_normal.cs_6_5.hlsl"
 # rt_cache_fill's ray queries (SeenDiffuseLight's rays) meet the micromapped TLAS: its DXR 1.2 twin (without
 # RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS a query that meets an OMM is undefined, D3D12 Raytracing spec "Opacity micromaps and
 # TraceRayInline"). rt_cache_resolve and rt_reflect_filter trace nothing (no ray query in their DXIL): no twin.

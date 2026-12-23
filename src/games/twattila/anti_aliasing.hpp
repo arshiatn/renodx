@@ -2465,6 +2465,19 @@ inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3
   return true;
 }
 
+// WriteMotion from the texture of `depth_view` where it has the format of the sun light draws' depth (else CopyDepth would
+// make its copy again twice a frame). With runtime.mutex held.
+inline bool WriteMotionOf(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_view, ID3D11UnorderedAccessView* motion) {
+  ComPtr<ID3D11Resource> resource;
+  depth_view->GetResource(resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> depth;
+  D3D11_TEXTURE2D_DESC depth_desc = {};
+  if (SUCCEEDED(resource.As(&depth))) depth->GetDesc(&depth_desc);
+  D3D11_TEXTURE2D_DESC scene_desc = {};
+  if (runtime.scene_depth) runtime.scene_depth->GetDesc(&scene_desc);
+  return depth && depth_desc.Format == scene_desc.Format && WriteMotion(native, depth.Get(), motion);
+}
+
 // True (dlaa_bridge::RT_SCENE_TRACE_MOTION, R-1022): the bridge's motion is this frame's against last frame's camera. Not
 // where it could not be written, on a frame without a last one (its motion is 0: the frame after one without DLSS and TAA),
 // on a camera cut or before this frame's camera was seen (a cut not told yet), nor for a host whose objects' motion is not
@@ -3839,15 +3852,7 @@ inline void RewriteGuides(ID3D11DeviceContext* native) {
       // host that shares it. In the sun light draws' depth's format only (runtime.scene_depth), or CopyDepth would
       // make its copy again twice a frame (here and in Apply): Faded gives NVIDIA's then. No camera cut test here
       // (WriteMotion's): a cut's one frame takes the Constant end on the water while Ray Reconstruction resets.
-      ComPtr<ID3D11Resource> resource;
-      depth_view->GetResource(resource.GetAddressOf());
-      ComPtr<ID3D11Texture2D> depth;
-      D3D11_TEXTURE2D_DESC depth_desc = {};
-      if (SUCCEEDED(resource.As(&depth))) depth->GetDesc(&depth_desc);
-      D3D11_TEXTURE2D_DESC scene_desc = {};
-      if (runtime.scene_depth) runtime.scene_depth->GetDesc(&scene_desc);
-      if (target.texture && depth && depth_desc.Format == scene_desc.Format
-          && internal::WriteMotion(native, depth.Get(), target.uav.Get())) {
+      if (target.texture && internal::WriteMotionOf(native, depth_view.Get(), target.uav.Get())) {
         water_motion_view = target.srv.Get();
       }
     }
@@ -3856,6 +3861,14 @@ inline void RewriteGuides(ID3D11DeviceContext* native) {
   for (auto* view : gbuffer) {
     if (view != nullptr) view->Release();
   }
+}
+
+// This frame's motion at the reflection pass, of the depth-stencil it reads its stencil from (`depth_stencil`: the water is in
+// it), in pixels to where each was in the last frame, into `motion` (two channels, the render size). False: not written
+// (no upscaler runs, or its camera is not known yet).
+inline bool WriteReflectionMotion(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_stencil, ID3D11UnorderedAccessView* motion) {
+  const std::unique_lock lock(internal::runtime.mutex);
+  return internal::WriteMotionOf(native, depth_stencil, motion);
 }
 
 // A draw of a host's shaders that write depth after its reflection pass (Settings::late_guides).

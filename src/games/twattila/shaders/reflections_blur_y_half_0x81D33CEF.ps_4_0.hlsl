@@ -3,7 +3,7 @@
 // added to the light. From the 3Dmigoto decompile; the first four reads' mip (uv.y) is the game's own.
 // RenoDX: where the rays' own light stands (rt_reflection_blur.hlsli) it is taken instead of the taps, x the same factor with
 // no occlusion: t5 is read between half-size texels, so a neighbour's (the sky's 0) would darken the outlines.
-// NVIDIA's screen-space reflections (ssr_nvidia.hlsli) are laid over the blurred environment, without the pass's occlusion.
+// NVIDIA's screen-space reflections, or AMD's, (ssr_nvidia.hlsli) are laid over the blurred environment, without the pass's occlusion.
 
 cbuffer camera_VS_PS : register(b0)
 {
@@ -180,7 +180,13 @@ void main(
   if (SsrNvidiaBound() && (t_ssr_stencil.Load(int3(v0.xy, 0)).y & 15u) == 1u
       && !(RtReflectionsBound() && (!SsrNvidiaWater(material) || RtWaterReflections()) && !RtWholeBarred(g_flags))) {
     const float roughness = SsrNvidiaRoughness(gbuffer_channel_1_sampler.Load(int3(v0.xy, 0)).w, material);
-    const float4 chain = SsrNvidiaChain(v0.xy * g_viewport_dimensions.zw, roughness, rt_reflection_flags.w, true);
+    float4 chain;
+    [branch]
+    if (rt_reflection_flags.w == 0u) {
+      chain = SsrAmdHalfSize(v0.xy, roughness);
+    } else {
+      chain = SsrNvidiaChain(v0.xy * g_viewport_dimensions.zw, roughness, rt_reflection_flags.w, true);
+    }
     o0.xyz = lerp(o0.xyz, chain.rgb * (fresnel * r2.xyz), chain.a);
   }
 #endif

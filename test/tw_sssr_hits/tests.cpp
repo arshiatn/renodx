@@ -2,7 +2,9 @@
 // 1.5 m above a ground plane, a wall 40 m away and a box (g1_scene.hlsli kind 0), ray cast on the GPU into the depth
 // (its min pyramid, t10, by the shipped ssr_hiz_copy / ssr_hiz_reduce) and the normals; every ground pixel's mirror ray
 // marched at a step cap of 8 (and 64, the game's default, for the numbers only).
-// tests.exe <repo root> [<base root>] [--g1 | --units]
+// tests.exe <repo root> [<base root>] [--g1 | --units | --whole]
+// --whole (R-2815 S2): --g1's views and judge for AMD's whole march (ssr_amd.hpp) at nine thicknesses, T0 beside them: which one
+//   that method takes (the least hole + streak, the smaller of two alike).
 // - AMD's valid_hit (FFX_SSSR_CONTROL_CAP_ENDED_HITS, the CONTROL): true for every ray; some rays that ran out of steps
 //   get a confidence > 0 (a mid-air point taken for a hit). The control must show them.
 // - Today's: no ray that ran out of steps has a confidence > 0; every other ray's confidence the control's to the bit.
@@ -44,6 +46,7 @@
 #include <iterator>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -576,7 +579,16 @@ struct Candidate {
   std::vector<D3D_SHADER_MACRO> macros;
 };
 
-std::vector<Candidate> Candidates(bool smoke, bool units) {
+// What G1 runs: every candidate; a world of other units; AMD's whole march.
+enum class Sweep { FORMS, UNITS, WHOLE };
+
+std::vector<Candidate> Candidates(bool smoke, Sweep sweep) {
+  if (sweep == Sweep::WHOLE) {
+    std::vector<Candidate> candidates = {{.name = "T0 D1"}};
+    for (const char* metres : {"0.015f", "0.25f", "0.5f", "1.f", "2.f", "4.f", "8.f", "16.f", "32.f"}) candidates.push_back({.name = std::string("W") + metres, .macros = {{"G1_WHOLE", metres}}});
+    return candidates;
+  }
+  const bool units = sweep == Sweep::UNITS;
   // T0 today; T1 AMD / McGuire & Mara's constant form at our floor; T2 / T3 / T7 depth-relative (HDRP's form; 0.5 % =
   // UE5 Lumen's reflection cvar, 1 % = HDRP's default); T6 McGuire & Mara's interval form, ours: soft, factor 2, floor
   // 0.25 m; T8 NVIDIA Research's constant (Mara et al. 2016, Deep G-Buffers, 3.6: 0.5 m); T9 the rule of NVIDIA's sample (RTXPT SSRPasses.hlsl); controls T4 (AMD's 0.015 m: holes) and T5 (1e6: streaks); NR = T0 without the halvings (G2).
@@ -612,7 +624,8 @@ double Sum(const std::vector<UINT>& counters, int quantity, int band = -1) {
 
 // R-690's G1 / G2 (see the file's head).
 void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesystem::path& root,
-        const SceneShaders& scene_shaders, bool units) {
+        const SceneShaders& scene_shaders, Sweep sweep) {
+  const bool units = sweep == Sweep::UNITS;
   char smoke_value[2] = {};
   const bool smoke = GetEnvironmentVariableA("RENODX_TW_SSSR_G1_SMOKE", smoke_value, sizeof(smoke_value)) == 1
                      && smoke_value[0] == '1';
@@ -621,7 +634,7 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
   const std::filesystem::path march_path = root / "test\\tw_sssr_hits\\g1_march.cs_5_0.hlsl";
   const auto reference = Compile(device, scene_path, "reference", {});
   const auto compare = Compile(device, march_path, "compare", {});
-  std::vector<Candidate> candidates = Candidates(smoke, units);
+  std::vector<Candidate> candidates = Candidates(smoke, sweep);
   const size_t judged = candidates.size();
   // --units' rows, after the candidates (which are judged against the reference).
   enum UnitsRow : size_t { EXACT, NEAR_ONE, MAP, FIELD_ONE, FIELD_ZERO, SHIPPED_END, UNITS_ROWS };
@@ -662,7 +675,7 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
     }
     if (!units) views.push_back(MakeView("old 100%", WIDTH, HEIGHT, 1.f, 0, TAN_HALF_Y, 0.f, 0.f));
   }
-  std::ofstream table(units ? "units_numbers.tsv" : "g1_numbers.tsv");
+  std::ofstream table(units ? "units_numbers.tsv" : ((sweep == Sweep::WHOLE) ? "whole_numbers.tsv" : "g1_numbers.tsv"));
   table << "view\tcandidate\tband\tclass\tpixels\tvisible\tcorrect\tfound\thole\thole_even_rows\tstreak\n";
   const Buffer counters = MakeBuffer(device, COUNTERS, true);
   const Buffer compared = MakeBuffer(device, 4, true);
@@ -805,6 +818,13 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
     std::printf("Total War views, hole / streak mass:");
     for (const auto& [name, totals] : tw_totals) std::printf(" %s %.0f/%.0f", name.c_str(), totals[0], totals[1]);
     std::printf("\n");
+    if (sweep == Sweep::WHOLE) {
+      const auto least = std::ranges::min_element(candidates, {}, [&](const Candidate& candidate) {
+        return candidate.name.starts_with("W") ? tw_totals[candidate.name][0] + tw_totals[candidate.name][1] : 1e30;
+      });
+      std::printf("VERDICT whole march: %s, hole + streak %.0f\n", least->name.c_str(), tw_totals[least->name][0] + tw_totals[least->name][1]);
+      return;
+    }
     Check(tw_totals["T4 D1"][0] > tw_totals["T0 D1"][0], "CONTROL: T4 (AMD's 0.015) more hole mass than T0");
     Check(tw_totals["T5 D1"][1] > tw_totals["T0 D1"][1], "CONTROL: T5 (1e6) more streak mass than T0");
     for (const auto& [name, good] : as_good) std::printf("VERDICT %s (R-2800): %s\n", name.c_str(), good ? "AS GOOD AS T0" : "NOT AS GOOD AS T0");
@@ -815,7 +835,7 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::printf("usage: tests.exe <repo root> [<base root>] [--g1 | --units]\n");
+    std::printf("usage: tests.exe <repo root> [<base root>] [--g1 | --units | --whole]\n");
     return 2;
   }
   ComPtr<ID3D11Device> device;
@@ -828,13 +848,14 @@ int main(int argc, char** argv) {
   }
   const std::filesystem::path root = argv[1];
   std::filesystem::path base_root;
-  bool g1 = false;
-  bool units = false;
+  std::optional<Sweep> sweep;
   for (int index = 2; index < argc; ++index) {
     if (std::string(argv[index]) == "--g1") {
-      g1 = true;
+      sweep = Sweep::FORMS;
     } else if (std::string(argv[index]) == "--units") {
-      units = true;
+      sweep = Sweep::UNITS;
+    } else if (std::string(argv[index]) == "--whole") {
+      sweep = Sweep::WHOLE;
     } else {
       base_root = argv[index];
     }
@@ -952,7 +973,7 @@ int main(int argc, char** argv) {
     }
     ResolveProof(device.Get(), context.Get(), root, base_root);
   }
-  if (g1 || units) G1(device.Get(), context.Get(), root, scene_shaders, units);
+  if (sweep) G1(device.Get(), context.Get(), root, scene_shaders, *sweep);
   std::printf("%s\n", (failures == 0) ? "ALL OK" : "FAILED");
   return (failures == 0) ? 0 : 1;
 }

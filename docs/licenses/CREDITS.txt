@@ -26,6 +26,9 @@ Ambient occlusion, light bounce, shadows and reflections on the screen
   MIT License. Changed by this mod. [RTX_REMIX_DONUT_LICENSE.txt]
 - Ray march of the screen-space reflections: AMD FidelityFX SSSR, Copyright (c) 2021 Advanced Micro Devices, Inc.,
   MIT License. Changed by this mod. [FFX_SSSR_LICENSE.txt]
+- The AMD FidelityFX choice of those reflections and its denoiser: AMD FidelityFX SDK 1.1.4 (SSSR), Copyright (C) 2024
+  Advanced Micro Devices, Inc., MIT License. Changed by this mod. Part of the denoiser is after Temporal Reprojection
+  Anti-Aliasing, Copyright (c) 2015 Playdead, MIT License. [FFX_DNSR_LICENSE.txt]
 
 
 Anti-aliasing and sharpening
@@ -64,6 +67,8 @@ Upscaling, frame generation and ray tracing (the full download)
 - Turning the game's shine into metalness: after Khronos' glTF examples, Copyright (c) 2016-2017 Gary Hsu, by way of
   NVIDIA's Donut, Copyright (c) 2014-2021 NVIDIA CORPORATION, both MIT License.
   [GLTF_SPECULAR_GLOSSINESS_LICENSE.txt]
+- The normal a ray-traced reflection bends around, so that it leaves its own surface: after NVIDIA's RTX Remix, Copyright (c)
+  2023-2024 NVIDIA CORPORATION, MIT License. [RTX_REMIX_DONUT_LICENSE.txt]
 
 This software contains source code provided by NVIDIA Corporation.
 NVIDIA, NVIDIA RTX, NVIDIA GeForce RTX, DLSS and Reflex are trademarks and/or registered trademarks of NVIDIA Corporation
