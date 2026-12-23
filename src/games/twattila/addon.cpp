@@ -2571,10 +2571,11 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                      twattila::soldier_reach::METRES.size() - 1)],
           (soldiers_wanted ? twattila::rt_scene::UnitRoom() : std::nullopt));
       if (graphics_found) {
-        // The game's quick test drops who is far outside before it asks: off with the row and the rays on, the game's value
-        // back without them. Through the player's own test row, whose choice wins.
+        // The game's quick test drops who is far outside before it asks, and before all his other work: off only while the
+        // reach is above 0 (none with the rays off or their room full), else the game's value. Through the player's own test
+        // row, whose choice wins.
         const float player_culling = fast_soldier_culling->scale;
-        if (soldier_reach_state.setting > 0.f && player_culling == CULLING_GAME) {
+        if (soldier_reach > 0.f && player_culling == CULLING_GAME) {
           fast_soldier_culling->scale = CULLING_OFF;
         }
         tw::engine_tweaks::Update(L"empire.retail.dll", graphics_options, nullptr, &graphics_found, graphics_status);
