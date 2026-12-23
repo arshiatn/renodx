@@ -1668,6 +1668,7 @@
 - [x] 12-23 05:2x: the big merge is the new base; every planned review and design runs Owner: coord.
 - [x] 12-23 05:3x: R-2810: designed 12-23 (chi2_test), cures.patch as second commit, coder after the batch Owner: coord.
 - [x] 12-23 05:3x: R-2812: both readers yes with changes 12-23: NVIDIA's photon footprints in the depth slices replace her light mesh; rulings in water_caustics design, fold + new preview next; R-2745: read 12-23: no fault in the code; test bar + briefs mended, merges with the three DLSS place branches Owner: coord.
+- [x] 12-23 05:3x: R-2381: step V designed 12-23 (eye_places_vn brief_V): merges after one recorded every-draw frame (next Attila start, not in the batch), two blind readers; R-2725: steps S0 + N designed (eye_places_vn); solids at 1 to 2 km under their surface: cause was our float32 camera inverse, step P cures it (4.45 -> 0.15 %) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
