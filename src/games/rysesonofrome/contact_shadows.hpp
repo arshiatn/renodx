@@ -8,7 +8,9 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -24,9 +26,12 @@
 #include "./create_failed.hpp"
 
 // Contact shadows (Experimental): before Ryse's tiled lighting (cs 0x897232B5: t0 linear depth, t4 the shadow mask
-// array, t32 its light list, b0 its camera), the sun's shadow mask gets short screen-space shadows toward the sun: which
-// slice and channels are the sun's from the light list (0x52C5E001), then a full-screen pass (0x52C5E002 / 0x52C5E003)
-// max-blended into slice 0 of the mask (1 = shadow). With ray tracing's sun visibility (ray_tracing.hpp) the same pass
+// array, t32 its light list, b0 its camera), the sun's shadow mask gets Bend Studio's screen-space shadows toward the sun
+// (Apache 2.0, Copyright 2023 Sony Interactive Entertainment; the Total War games' twattila/sss_bend.cs_5_0.hlsl, its core
+// twattila/bend_sss_gpu.hlsli; in talesofarise_dlss/ue_screen_space_shadows.hpp's order: the depth it takes, contact_depth;
+// its dispatch list on the GPU as the game's camera is, contact_setup; its dispatches): which slice and channels are the
+// sun's from the light list (0x52C5E001), then a full-screen pass (0x52C5E002 / 0x52C5E003) max-blended into slice 0 of the
+// mask (1 = shadow). With ray tracing's sun visibility (ray_tracing.hpp) the same pass
 // also writes its shadow, the darker, or alone (Rays Replace Shadow Maps: rt_sun_keep first multiplies the sun's
 // channels by 0, the others by 1; the clouds' shadow, which the game draws into the same channel and no ray meets, is
 // drawn apart for it as the game draws it: KeepClouds); with its ambient visibility, the lighting's directional occlusion (t5) too: added
@@ -37,13 +42,39 @@ namespace rysesonofrome::contact_shadows {
 using Microsoft::WRL::ComPtr;
 
 struct Settings {
-  float length = 0.5f;     // metres
-  float thickness = 0.2f;  // metres
-  float strength = 1.f;    // 0: off
-  float frame = 0.f;       // the noise's frame
+  float samples = 240.f;       // the shadow's length in output pixels
+  float thickness = 0.005f;    // Bend's SurfaceThickness: a share of the depth left to the far plane
+  float strength = 1.f;        // 0: off
+  uint32_t output_width = 0u;  // the upscaler's output (0: the lighting's own size)
 };
 
 namespace internal {
+
+constexpr UINT DISPATCH_COUNT = 8;  // Bend's BuildDispatchList's most
+
+// twattila/sss.hlsli's sss_settings.
+struct BendSettings {
+  float width = 0.f;
+  float height = 0.f;
+  float inverse_width = 0.f;
+  float inverse_height = 0.f;
+  float thickness = 0.f;
+  float samples = 0.f;
+  float contrast = 4.f;  // from here to along_ray Bend's own starting values (bend_sss_gpu.hlsli SetDefaults)
+  float edge_threshold = 0.02f;
+  float hard_samples = 4.f;
+  float fade_samples = 8.f;
+  float ignore_edges = 0.f;
+  float precision_offset = 0.f;
+  float along_ray = 0.f;
+  float softness = 0.f;
+  float debug_view = 0.f;
+  float mirror_edges = 0.f;
+  float sun_direction = 0.f;
+  float render_width = 0.f;
+  float render_height = 0.f;
+  std::array<float, 5> not_read = {};  // the foliage's, the debug view's
+};
 
 struct Objects {
   ComPtr<ID3D11Device> device;
@@ -69,7 +100,26 @@ struct Objects {
   ComPtr<ID3D11RenderTargetView> clouds_target;
   ComPtr<ID3D11ShaderResourceView> clouds_srv;
   bool clouds_drawn = false;
-  Settings uploaded = {.strength = -1.f};
+  std::array<float, 4> uploaded = {-1.f};  // `constants`: the strength
+  // Bend's: its depth, its shadow and their size, its list of dispatches.
+  ComPtr<ID3D11ComputeShader> bend_depth_shader;
+  ComPtr<ID3D11ComputeShader> bend_setup;
+  ComPtr<ID3D11ComputeShader> bend;
+  ComPtr<ID3D11SamplerState> border;
+  ComPtr<ID3D11Buffer> bend_settings;
+  BendSettings uploaded_bend = {};
+  ComPtr<ID3D11Buffer> arguments;
+  ComPtr<ID3D11UnorderedAccessView> arguments_uav;
+  ComPtr<ID3D11Buffer> parameters;
+  ComPtr<ID3D11UnorderedAccessView> parameters_uav;
+  ComPtr<ID3D11ShaderResourceView> parameters_srv;
+  std::array<ComPtr<ID3D11Buffer>, DISPATCH_COUNT> dispatch_indexes;
+  UINT width = 0;
+  UINT height = 0;
+  ComPtr<ID3D11UnorderedAccessView> bend_depth_uav;
+  ComPtr<ID3D11ShaderResourceView> bend_depth_srv;
+  ComPtr<ID3D11UnorderedAccessView> contact_uav;
+  ComPtr<ID3D11ShaderResourceView> contact_srv;
   bool failed = false;
 };
 static Objects objects;
@@ -88,7 +138,7 @@ inline bool Create(ID3D11Device* device) {
   D3D11_SHADER_RESOURCE_VIEW_DESC sun_srv_desc = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
   sun_srv_desc.Buffer.NumElements = 2;
   const D3D11_BUFFER_DESC constants_desc = {
-      .ByteWidth = sizeof(Settings),
+      .ByteWidth = sizeof(objects.uploaded),
       .Usage = D3D11_USAGE_DEFAULT,
       .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
   };
@@ -120,6 +170,40 @@ inline bool Create(ID3D11Device* device) {
       .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL,
   };
   const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE};
+  const D3D11_BUFFER_DESC bend_settings_desc = {
+      .ByteWidth = sizeof(BendSettings),
+      .Usage = D3D11_USAGE_DEFAULT,
+      .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+  };
+  const D3D11_BUFFER_DESC arguments_desc = {
+      .ByteWidth = DISPATCH_COUNT * 12,
+      .Usage = D3D11_USAGE_DEFAULT,
+      .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+      .MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS,
+  };
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC arguments_uav_desc = {
+      .Format = DXGI_FORMAT_R32_TYPELESS,
+      .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+      .Buffer = {.FirstElement = 0, .NumElements = DISPATCH_COUNT * 3, .Flags = D3D11_BUFFER_UAV_FLAG_RAW},
+  };
+  // The light's place, then each dispatch's offset.
+  const D3D11_BUFFER_DESC parameters_desc = {
+      .ByteWidth = (1 + DISPATCH_COUNT) * 16,
+      .Usage = D3D11_USAGE_DEFAULT,
+      .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
+      .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
+      .StructureByteStride = 16,
+  };
+  // Off screen: the far depth (Bend reads past the edges on purpose).
+  const D3D11_SAMPLER_DESC border_desc = {
+      .Filter = D3D11_FILTER_MIN_MAG_MIP_POINT,
+      .AddressU = D3D11_TEXTURE_ADDRESS_BORDER,
+      .AddressV = D3D11_TEXTURE_ADDRESS_BORDER,
+      .AddressW = D3D11_TEXTURE_ADDRESS_BORDER,
+      .ComparisonFunc = D3D11_COMPARISON_NEVER,
+      .BorderColor = {1.f, 1.f, 1.f, 1.f},
+      .MaxLOD = D3D11_FLOAT32_MAX,
+  };
   const auto failed = [](HRESULT result, const char* object) { return CreateFailed(result, "Contact Shadows", object); };
   objects.failed =
       failed(talesofarise::dlss::MakeContextState(device, &objects.private_state) ? S_OK : E_FAIL, "private_state")
@@ -134,7 +218,24 @@ inline bool Create(ID3D11Device* device) {
       || failed(device->CreateBlendState(&blend_desc, objects.max_blend.GetAddressOf()), "max_blend")
       || failed(device->CreateBlendState(&replacing_desc, objects.replacing_blend.GetAddressOf()), "replacing_blend")
       || failed(device->CreateBlendState(&keep_desc, objects.keep_blend.GetAddressOf()), "keep_blend")
-      || failed(device->CreateRasterizerState(&rasterizer_desc, objects.no_cull.GetAddressOf()), "no_cull");
+      || failed(device->CreateRasterizerState(&rasterizer_desc, objects.no_cull.GetAddressOf()), "no_cull")
+      || failed(device->CreateComputeShader(__contact_depth.data(), __contact_depth.size(), nullptr, objects.bend_depth_shader.GetAddressOf()), "bend_depth_shader")
+      || failed(device->CreateComputeShader(__contact_setup.data(), __contact_setup.size(), nullptr, objects.bend_setup.GetAddressOf()), "bend_setup")
+      || failed(device->CreateComputeShader(__sss_bend_noskip.data(), __sss_bend_noskip.size(), nullptr, objects.bend.GetAddressOf()), "bend")
+      || failed(device->CreateSamplerState(&border_desc, objects.border.GetAddressOf()), "border")
+      || failed(device->CreateBuffer(&bend_settings_desc, nullptr, objects.bend_settings.GetAddressOf()), "bend_settings")
+      || failed(device->CreateBuffer(&arguments_desc, nullptr, objects.arguments.GetAddressOf()), "arguments")
+      || failed(device->CreateUnorderedAccessView(objects.arguments.Get(), &arguments_uav_desc, objects.arguments_uav.GetAddressOf()), "arguments_uav")
+      || failed(device->CreateBuffer(&parameters_desc, nullptr, objects.parameters.GetAddressOf()), "parameters")
+      || failed(device->CreateUnorderedAccessView(objects.parameters.Get(), nullptr, objects.parameters_uav.GetAddressOf()), "parameters_uav")
+      || failed(device->CreateShaderResourceView(objects.parameters.Get(), nullptr, objects.parameters_srv.GetAddressOf()), "parameters_srv");
+  // sss_bend's b3: which of the list's dispatches it is.
+  for (UINT index = 0; !objects.failed && index < DISPATCH_COUNT; ++index) {
+    const std::array<UINT, 4> value = {index, 0, 0, 0};
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(value), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = value.data()};
+    objects.failed = failed(device->CreateBuffer(&desc, &data, objects.dispatch_indexes[index].GetAddressOf()), "dispatch_indexes");
+  }
   return !objects.failed;
 }
 
@@ -310,12 +411,61 @@ inline Applied Apply(ID3D11DeviceContext* context, const Settings& settings, ID3
       occlusion.Reset();
     }
   }
-  // Under the traced sun (its visibility given) the march steps aside: the rays have the contact detail.
-  Settings used = settings;
-  if (sun_visibility != nullptr) used.strength = 0.f;
-  if (std::memcmp(&used, &objects.uploaded, sizeof(Settings)) != 0) {
-    context->UpdateSubresource(objects.constants.Get(), 0, nullptr, &used, 0, 0);
-    objects.uploaded = used;
+  // Under the traced sun (its visibility given) Bend's shadows step aside: the rays have the contact detail.
+  bool marches = settings.strength > 0.f && sun_visibility == nullptr;
+  if (marches && (objects.width != mask_desc.Width || objects.height != mask_desc.Height)) {
+    const auto make = [&](DXGI_FORMAT format, ComPtr<ID3D11UnorderedAccessView>* uav, ComPtr<ID3D11ShaderResourceView>* srv) {
+      const D3D11_TEXTURE2D_DESC desc = {
+          .Width = mask_desc.Width,
+          .Height = mask_desc.Height,
+          .MipLevels = 1,
+          .ArraySize = 1,
+          .Format = format,
+          .SampleDesc = {.Count = 1},
+          .Usage = D3D11_USAGE_DEFAULT,
+          .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
+      };
+      ComPtr<ID3D11Texture2D> texture;
+      return SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()))
+             && SUCCEEDED(device->CreateUnorderedAccessView(texture.Get(), nullptr, uav->ReleaseAndGetAddressOf()))
+             && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, srv->ReleaseAndGetAddressOf()));
+    };
+    objects.width = mask_desc.Width;
+    objects.height = mask_desc.Height;
+    if (!make(DXGI_FORMAT_R32_FLOAT, &objects.bend_depth_uav, &objects.bend_depth_srv)
+        || !make(DXGI_FORMAT_R8_UNORM, &objects.contact_uav, &objects.contact_srv)) {
+      objects.contact_srv.Reset();
+      renodx::utils::log::e("[Ryse] Contact Shadows: no textures of ", mask_desc.Width, "x", mask_desc.Height, ", off.");
+    }
+  }
+  marches = marches && objects.contact_srv != nullptr;
+  const std::array<float, 4> constants_data = {(marches ? settings.strength : 0.f)};
+  if (constants_data != objects.uploaded) {
+    context->UpdateSubresource(objects.constants.Get(), 0, nullptr, constants_data.data(), 0, 0);
+    objects.uploaded = constants_data;
+  }
+  if (marches) {
+    // Below 100 % render scale the same length on screen: fewer render pixels, one sample each, Bend's own (not that host's
+    // screen pixel steps: sss_bend takes their size from a picture smaller than its depth texture, Ryse's fills it); the edge
+    // threshold tells neighboring render pixels apart, whose depths differ more (as talesofarise_dlss/ue_screen_space_shadows.hpp's).
+    const float share = (settings.output_width > mask_desc.Width)
+                            ? static_cast<float>(mask_desc.Width) / static_cast<float>(settings.output_width)
+                            : 1.f;
+    internal::BendSettings bend_settings = {
+        .width = static_cast<float>(mask_desc.Width),
+        .height = static_cast<float>(mask_desc.Height),
+        .inverse_width = 1.f / static_cast<float>(mask_desc.Width),
+        .inverse_height = 1.f / static_cast<float>(mask_desc.Height),
+        .thickness = settings.thickness,
+        .samples = std::max(std::round(settings.samples * share), 12.f),  // Bend's hard and fade-out samples at least
+        .render_width = static_cast<float>(mask_desc.Width),
+        .render_height = static_cast<float>(mask_desc.Height),
+    };
+    bend_settings.edge_threshold /= share;
+    if (std::memcmp(&bend_settings, &objects.uploaded_bend, sizeof(bend_settings)) != 0) {
+      context->UpdateSubresource(objects.bend_settings.Get(), 0, nullptr, &bend_settings, 0, 0);
+      objects.uploaded_bend = bend_settings;
+    }
   }
 
   const talesofarise::dlss::ContextStateScope scope(context1.Get(), objects.private_state.Get());
@@ -325,8 +475,34 @@ inline Applied Apply(ID3D11DeviceContext* context, const Settings& settings, ID3
   context->CSSetShaderResources(0, 1, &light_list);
   context->CSSetUnorderedAccessViews(0, 1, &sun_output, nullptr);
   context->Dispatch(1, 1, 1);
-  ID3D11UnorderedAccessView* no_output = nullptr;
-  context->CSSetUnorderedAccessViews(0, 1, &no_output, nullptr);
+  constexpr std::array<ID3D11UnorderedAccessView*, 2> NO_OUTPUTS = {};
+  if (marches) {
+    context->CSSetShader(objects.bend_depth_shader.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, 1, depth.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, 1, objects.bend_depth_uav.GetAddressOf(), nullptr);
+    context->Dispatch((mask_desc.Width + 7) / 8, (mask_desc.Height + 7) / 8, 1);
+    const std::array<ID3D11UnorderedAccessView*, 2> list = {objects.arguments_uav.Get(), objects.parameters_uav.Get()};
+    context->CSSetShader(objects.bend_setup.Get(), nullptr, 0);
+    context->CSSetConstantBuffers(0, 1, camera.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, 2, list.data(), nullptr);
+    context->CSSetShaderResources(0, 1, objects.sun_srv.GetAddressOf());
+    context->Dispatch(1, 1, 1);
+    // The outputs unbound before they are read; the shadow cleared (Bend leaves the pixels it skips as they were).
+    constexpr std::array<FLOAT, 4> ZEROS = {};
+    context->ClearUnorderedAccessViewFloat(objects.contact_uav.Get(), ZEROS.data());
+    const std::array<ID3D11UnorderedAccessView*, 2> bend_outputs = {objects.contact_uav.Get(), nullptr};
+    const std::array<ID3D11ShaderResourceView*, 2> bend_inputs = {objects.bend_depth_srv.Get(), objects.parameters_srv.Get()};
+    context->CSSetUnorderedAccessViews(0, 2, bend_outputs.data(), nullptr);
+    context->CSSetShaderResources(0, 2, bend_inputs.data());
+    context->CSSetSamplers(0, 1, objects.border.GetAddressOf());
+    context->CSSetConstantBuffers(2, 1, objects.bend_settings.GetAddressOf());
+    context->CSSetShader(objects.bend.Get(), nullptr, 0);
+    for (UINT index = 0; index < internal::DISPATCH_COUNT; ++index) {
+      context->CSSetConstantBuffers(3, 1, objects.dispatch_indexes[index].GetAddressOf());
+      context->DispatchIndirect(objects.arguments.Get(), index * 12);
+    }
+  }
+  context->CSSetUnorderedAccessViews(0, 2, NO_OUTPUTS.data(), nullptr);
 
   const D3D11_VIEWPORT viewport = {
       .Width = static_cast<float>(mask_desc.Width),
@@ -334,12 +510,13 @@ inline Applied Apply(ID3D11DeviceContext* context, const Settings& settings, ID3
       .MaxDepth = 1.f,
   };
   ID3D11ShaderResourceView* inputs[] = {depth.Get(), objects.sun_srv.Get(), sun_visibility, occlusion ? ambient_visibility : nullptr,
-                                        (clouds_drawn && sun_visibility != nullptr && replaces_sun) ? objects.clouds_srv.Get() : nullptr};
+                                        (clouds_drawn && sun_visibility != nullptr && replaces_sun) ? objects.clouds_srv.Get() : nullptr,
+                                        marches ? objects.contact_srv.Get() : nullptr};
   ID3D11Buffer* constants[] = {camera.Get(), objects.constants.Get()};
   ID3D11RenderTargetView* targets[] = {objects.mask_target.Get(), occlusion ? objects.occlusion_target.Get() : nullptr};
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(objects.vertex_shader.Get(), nullptr, 0);
-  context->PSSetShaderResources(0, 5, inputs);
+  context->PSSetShaderResources(0, 6, inputs);
   context->PSSetConstantBuffers(0, 2, constants);
   context->RSSetState(objects.no_cull.Get());
   context->RSSetViewports(1, &viewport);

@@ -5243,4 +5243,10 @@ inline void Uninstall() {
   attached = false;
 }
 
+// The back buffer's width (0: none yet).
+inline uint32_t DisplayWidth() {
+  const std::shared_lock lock(state.mutex);
+  return state.display_width;
+}
+
 }  // namespace rysesonofrome::graphics

@@ -598,3 +598,12 @@ in NVIDIA's sample (wider on skin turned away); without it all lie on the skin, 
 Tests: `test/tw_ryse_skin` (against the game's two shaders and the exact curve; `-Pictures`, `-Time`, `-Ball`, `-Arms`).
 To check in game: a face close up in a cutscene with the row off and on: the shadow's edge on the cheek, the nostrils, the
 hairline and the eyelids (no dark or bright rim), an arm in front of a body; the same with Ray Reconstruction (no grain).
+
+Two looks in published forms (2026-12-23; tested on made pictures, not run in game; both still default Off):
+Changed: Contact Shadows are Bend Studio's screen-space shadows (Apache 2.0), as in the Total War games, instead of 16 steps
+along the ray: finer, without noise. Length is in screen pixels now (60 to 1920, default 240) and Thickness a share of the
+depth (default 0.005); the old values in metres are not taken over, the strength is.
+Changed: Specular Anti-Aliasing follows NVIDIA's method (its paper of 2016, the neighbours as in RTX Remix): stronger on small
+folds, unchanged at edges in depth.
+Test: `test/tw_ryse_forms`.
+To check in game: Contact Shadows on feet, armour folds and stones; Specular Anti-Aliasing on armour in motion.

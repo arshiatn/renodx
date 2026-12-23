@@ -64,8 +64,8 @@ struct ShaderInjectData {
   float ssao_frame;       // the noise's frame
   // Contact shadows (appended; contact_shadows.hpp, read on the CPU).
   float contact_shadows;           // strength, 0 off
-  float contact_shadow_length;     // metres
-  float contact_shadow_thickness;  // metres
+  float contact_shadow_length;     // 60 x 2^this output pixels
+  float contact_shadow_thickness;  // Bend's SurfaceThickness
   // Light Bounce (appended; light_bounce.hpp, read on the CPU).
   float light_bounce;              // strength, 0 off
   float light_bounce_radius;       // metres
