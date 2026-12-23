@@ -290,8 +290,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
             const float share = countbits(fresh) / (float)BITMASK_SECTORS;
             const float3 light = t_prepared_light.Load(int3(sample_texel, level)).rgb;
             bounce += light * share;
-            // Its whole arc, x the share of its sectors still fresh (shg_ S0 11.2: within 3.4% where half the samples
-            // are partly fresh).
+            // Its whole arc, x the share of its sectors still fresh (one slice's direction by that, on a floor before walls: 14 to 18 %
+            // and 4 degrees off its fresh sectors' own; as points, sectors left open between them, 39 to 78 %).
             [branch]
             if (directional) {
               slice_moments += BitmaskShArc(arc_front, arc_back, view_direction, side, slice_info.normal_angle)

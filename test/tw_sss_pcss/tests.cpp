@@ -39,7 +39,8 @@
 //    of before on every pixel beside them (two of the four passed those).
 // B4 2.0 degrees, Softness 0: penumbra pixels (0.05 < v < 0.95) of the pass / of the truth in [0.6, 1.6] each scene.
 // B5 Softness 0: the mean |v - truth| over the pixels where the truth, the pass or the form before is in (0.02, 0.98):
-//    below the march's own (hard) and at most 1.10 x the form before's, each scene and disk.
+//    below the march's own (hard), each scene and disk (the coordinator's ruling 12-23: no bar against our own form before,
+//    its error printed).
 //    Both count the pixels PenumbraPixels finds (the same counts as every pixel, checked 12-22); nine cells of B4 / B5 are
 //    known to fail, each at its own number (KNOWN_FAILS). They are judged where the truth holds >= 1000 penumbra pixels (a shadow in view), else
 //    printed "not judged".
@@ -117,7 +118,8 @@ void Check(bool passed, const char* bar, const std::string& detail, bool known =
 // The cells whose B4 or B5 fails since 12-21, on the software device and on the card alike, the bars unchanged. The
 // maintainer's answers 12-21: Q2 the 32 px cap stays, Q3 the box under a high sun waits for the march's own lane, Q4 B5
 // under a wall is a known limit (the paper on a real map fails harder). Each: sun, camera, scene, bar (all at 2.0 degrees,
-// Softness 0) and its number on 12-22, B4's ratio or B5's error over the form before's: KNOWN_DRIFT off it is a new FAIL.
+// Softness 0) and its number: B4's ratio (12-22), KNOWN_DRIFT off it is a new FAIL; B5's error (12-23, S88 C2 12-22), more than
+// it is a new FAIL.
 struct KnownFail {
   const char* cell;
   double number;
@@ -128,10 +130,11 @@ constexpr std::array<KnownFail, 9> KNOWN_FAILS = {{{"S88 C0 B B4", 0.590},
                                                    {"S5 C1 L B4", 0.546},
                                                    {"S5 C2 L B4", 0.527},
                                                    {"S5 C3 P B4", 0.518},
-                                                   {"S88 C0 E B5", 1.158},
-                                                   {"S88 C1 E B5", 1.281},
-                                                   {"S88 C2 E B5", 1.417}}};
+                                                   {"S88 C0 E B5", 0.1187},
+                                                   {"S88 C1 E B5", 0.1032},
+                                                   {"S88 C2 E B5", 0.0924}}};
 constexpr double KNOWN_DRIFT = 0.02;
+constexpr double KNOWN_ERROR_DIGIT = 0.00005;  // half the last digit B5's numbers have
 
 Vector Add(const Vector& a, const Vector& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
 Vector Sub(const Vector& a, const Vector& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
@@ -1375,7 +1378,8 @@ int main(int argc, char** argv) {
           const auto known = [&](const char* bar, double number) {
             const std::string cell = std::string(sun_name) + " " + std::string(pose.name).substr(0, 2) + " " + scene.name[0] + " " + bar;
             return disk == 2.f && std::ranges::any_of(KNOWN_FAILS, [&](const KnownFail& fail) {
-                     return cell == fail.cell && std::fabs(number - fail.number) <= KNOWN_DRIFT;
+                     const bool held = (std::string(bar) == "B5" ? number <= fail.number + KNOWN_ERROR_DIGIT : std::fabs(number - fail.number) <= KNOWN_DRIFT);
+                     return cell == fail.cell && held;
                    });
           };
           for (const int soft : {0, 1}) {
@@ -1450,7 +1454,7 @@ int main(int argc, char** argv) {
                             "mean |v - truth| over %zu pixels: the pass %.4f, the form before %.4f (%.3f x it), the march's own %.4f (K9: %zu grazed pixels skipped)",
                             counted, pass_error * mean, before_error * mean, pass_error / before_error, hard_error * mean, skipped);
               if (judged) {
-                Check(pass_error < hard_error && pass_error <= 1.10 * before_error, "B5", detail, known("B5", pass_error / before_error));
+                Check(pass_error < hard_error, "B5", detail, known("B5", pass_error * mean));
               } else {
                 std::printf("  not judged B5 (under 1000 truth penumbra pixels): %s\n", detail);
               }

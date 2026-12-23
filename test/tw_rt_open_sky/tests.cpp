@@ -2006,6 +2006,8 @@ int main(int argc, char** argv) {
     // rt_scene.hlsli
     constexpr uint32_t AMBIENT_OCCLUSION = 2u;
     constexpr uint32_t AMBIENT_QUARTER = 4u;
+    // The camera 10 m up, straight down, for the surfaces' normals (rt_surface_normal.hlsli): the picture's axes and the view's in rows 0, 1, 3.
+    constexpr std::array<std::array<float, 4>, 4> DOWN = {{{1.f, 0.f, 0.f, 0.f}, {0.f, 0.f, -1.f, 0.f}, {}, {0.f, -1.f, 0.f, 10.f}}};
     // A block's sky corners: each of the 16 patterns.
     const auto sky = [](uint32_t x, uint32_t y) {
       return x < QUARTER_WIDTH && y < QUARTER_HEIGHT && ((((x / 2) + (y / 2) * 5) >> ((x & 1u) + (y & 1u) * 2u)) & 1u) != 0u;
@@ -2036,6 +2038,7 @@ int main(int argc, char** argv) {
                          {"positions", block_positions_texture.Get()},
                          {"sun", camera_texture.Get()},
                          {"ambient", ambient_texture.Get()}});
+      set_constant(&trace, "Paths", "view_projection", DOWN.data(), sizeof(DOWN));
       set_uint(&trace, "Settings", "flags", AMBIENT_OCCLUSION | AMBIENT_QUARTER);
       set_uint(&trace, "Settings", "width", QUARTER_WIDTH);
       set_uint(&trace, "Settings", "height", QUARTER_HEIGHT);
@@ -2107,6 +2110,7 @@ int main(int argc, char** argv) {
     constexpr uint32_t RECONSTRUCTED = 256u;
     constexpr uint32_t LIGHT_IMPORTANCE = 16384u;
     constexpr uint32_t PATH_LIGHT_HISTORY = 131072u;
+    constexpr std::array<std::array<float, 4>, 4> DOWN = {{{1.f, 0.f, 0.f, 0.f}, {0.f, 0.f, -1.f, 0.f}, {}, {0.f, -1.f, 0.f, 10.f}}};  // part 6's
     std::vector<std::array<float, 4>> floor_positions(size_t{SIDE} * SIDE);
     for (uint32_t y = 0; y < SIDE; ++y) {
       for (uint32_t x = 0; x < SIDE; ++x) {
@@ -2153,6 +2157,7 @@ int main(int argc, char** argv) {
       CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", defines, &ao));
       CHECK(make_pass(L"rt_lights.cs_6_5.hlsl", defines, &torches));
       bind_pass(&ao, {{"scene", wall_scene.tlas.Get()}, {"positions", floor_texture.Get()}, {"sun", camera_texture.Get()}, {"ambient", ambient_texture.Get()}});
+      set_constant(&ao, "Paths", "view_projection", DOWN.data(), sizeof(DOWN));
       set_uint(&ao, "Settings", "ambient_rays", 1);
       set_float(&ao, "Settings", "ambient_range", 1000.f);
       bind_pass(&torches, {{"scene", wall_scene.tlas.Get()},
@@ -2167,6 +2172,7 @@ int main(int argc, char** argv) {
       set_constant(&torches, "Lights", "light_previous", light_previous.data(), sizeof(light_previous));
       set_uint(&torches, "Lights", "light_count", LIGHTS);
       set_uint(&torches, "Paths", "path_flags", PATH_LIGHT_HISTORY);
+      set_constant(&torches, "Paths", "view_projection", DOWN.data(), sizeof(DOWN));
       set_constant(&torches, "Paths", "previous_view_projection", above.data(), sizeof(above));
       for (size_t site = 0; site < names.size(); ++site) {
         for (const bool reconstructed : {true, false}) {
