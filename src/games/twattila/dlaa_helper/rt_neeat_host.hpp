@@ -70,7 +70,7 @@ static_assert(NO_MATCHING_LIGHT == NEEAT_INVALID_LIGHT_INDEX);
 // with its mean light as the grey, 0.2 / 0.7 / 0.8 / 2.6 / 3.2 % with ten times that, 1.9 / 4.0 / 19 / 37 / 76 % with RTXPT's
 // automatic exposure, whose grey is 0.044 of it there (much of that floor is black).
 // SHaRC's training paths take none of these rows: SHARC_FIREFLY_FILTER and 1 ray in every mode [NV: SharcIntegration.h:56-58].
-// [OURS: Ultra Quality has Quality's row. RTXPT has no preset for that DLSS mode (its preset of that name is DLAA's); 77 % of
+// [OURS OP-045: Ultra Quality has Quality's row. RTXPT has no preset for that DLSS mode (its preset of that name is DLAA's); 77 % of
 // the output's width is nearer to Quality's 67 % than to 100 %.]
 // Every pixel traces, NVIDIA's rule beside ReSTIR GI: its presets' share of traced pixels (SampleUI.cpp:54-83 SubSamp) counts
 // without ReSTIR alone [NV: SampleUI.h:165].
@@ -197,7 +197,7 @@ inline constexpr float TORCH_FIT_LINEAR = 0.0256234743f;
 // packing: 8 bits a channel of the brightest, that one as a 16-bit logarithm]. NEE-AT reads its place and its power alone;
 // the light itself is the game's.
 // A torch with a size too: RTXPT makes a sphere light of it, whose power, all that is read, is the same (:88-260).
-// [OURS: the flux. RTXPT's point light gives flux / distance^2 for ever; the game's torch ends at its reach. So the flux
+// [OURS OP-026: the flux. RTXPT's point light gives flux / distance^2 for ever; the game's torch ends at its reach. So the flux
 // with which RTXPT's light, over the ball of that reach, gives as much in all as the game's: colour x reach^2 x 1/30 (the
 // smooth fall-off's integral of (1 - x)^2 x^2) or 1/12 (the linear one's of (1 - x) x^2), x pi, which the game's diffuse
 // light leaves out.]
@@ -238,7 +238,7 @@ class NeeatState {
   // The next trace's lists. Starts over (no votes, the lists by power alone) after a gap in `trace`, a late part that did
   // not run, another size, or a trace without torches; the caller's Forget (a lost device, new buffers) does too.
   // [NV: LBC:1074-1083 a gap and ResetFeedback, :404 textures made again.]
-  // [OURS: no sky in the list yet (RTXPT keeps it there): the sky has its own sampler until step N3. That is NVIDIA's host
+  // [OURS OP-045: no sky in the list yet (RTXPT keeps it there): the sky has its own sampler until step N3. That is NVIDIA's host
   // with NEEAT_ENABLE_ENVMAP_PROCESSING 0: no sky lights, none of the EnvLights passes.]
   NeeatFrame Begin(const NeeatView& view, const NeeatSettings& settings) {
     // The torches alone, never LISTED_LIGHTS: room counted as black torches makes every torch's part of the list coarser.

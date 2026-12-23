@@ -19,7 +19,7 @@
 struct NeeatFirstSurface {
   RAB_Surface surface;
   // Without LIGHTS_ALL a torch the pixel's tile does not list keeps the game's own unshadowed light, so it is not to be
-  // picked. [OURS: a pick of such a torch is thrown away; right on average.]
+  // picked. [OURS OP-045: a pick of such a torch is thrown away; right on average.]
   float3 LightAt(uint light, float2 random, out float3 light_point, out float point_chance) {
     light_point = 0.f;
     point_chance = 1.f;
