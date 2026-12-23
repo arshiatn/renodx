@@ -532,6 +532,9 @@ struct SceneShader {
   // A dynamic draw captured even when one with its key was this frame: its own transform lies outside the key (Rome
   // Remastered: one object buffer at VS b7 written again for each draw). False: one capture a key a frame.
   bool every_draw = false;
+  // A dynamic mesh the game draws in several passes of a frame at the same places (Attila's custom ground tiles: their depth, then their
+  // material): in the scene once, as its first pass drew it. Each pass draws the instances of one mesh in the same order.
+  bool drawn_in_passes = false;
   // The mesh drawn, by the host's own name for it (0: none given). Once a draw of it is dynamic (a door that opens, a cart that
   // starts), the still copies captured before leave the scene: the helper keeps a mesh no longer drawn for a while, and a
   // moving one would cast from where it stood too.
@@ -1245,6 +1248,9 @@ struct Runtime {
   std::vector<dlaa_bridge::RtCapture> captures;
   // Flat: its clear keeps its room, so a frame's inserts allocate nothing once a frame as large was seen.
   gtl::flat_hash_set<uint64_t> captured_keys;
+  // SceneShader::drawn_in_passes, this frame: how often a mesh was captured, and how often each pass has drawn it.
+  gtl::flat_hash_map<uint64_t, uint32_t> pass_mesh_captures;
+  gtl::flat_hash_map<uint64_t, uint32_t> pass_mesh_draws;
   // Host::mask_uv_scales: this frame's masks at a moved UV by first captured vertex, as rt_vertices reads them (their constants in
   // DeviceObjects::uv_scales in this order).
   struct UvScale {
@@ -3167,10 +3173,37 @@ void Capture(Context& command, const SceneShader& shader) {
                                       what, shader.hash, static_cast<uint32_t>(result)));
   };
   runtime.scene_frame = runtime.frame;
+  uint64_t pass_mesh = 0;  // the mesh of a draw that comes in several passes (0: none)
   // Not a lock's scope (the lock above holds on): the scene state's names stay in it.
   {
     if (!Enabled() || !dlaa_bridge::bridge.ray_tracing) return;
     ForgetGoneBuffers();
+    if constexpr (INDEXED) {
+      if (shader.drawn_in_passes && dynamic) {
+        // The same mesh at the same place drawn again in a frame is one instance [REF: RTX Remix, rtx_draw_call_tracker.cpp:237-241].
+        // The places stand in a buffer the game writes for the GPU, in other bytes of it for each pass: a pass's n-th draw of a mesh is the
+        // n-th captured one [OURS OP-281: the order in place of the transform Remix compares, which is not known here].
+        pass_mesh = set_key;
+        for (const uint64_t value : {uint64_t{reinterpret_cast<uintptr_t>(input.vertex_buffers[0])}, (uint64_t{input.strides[0]} << 32) | input.offsets[0],
+                                     uint64_t{static_cast<uint32_t>(arguments.vertex_offset)}, uint64_t{arguments.instance_count}}) {
+          pass_mesh = (pass_mesh ^ value) * 1099511628211ull;
+        }
+        ComPtr<ID3D11RenderTargetView> colour_target;
+        ComPtr<ID3D11DepthStencilView> depth_target;
+        native->OMGetRenderTargets(1, colour_target.GetAddressOf(), depth_target.GetAddressOf());
+        uint64_t pass_draw = pass_mesh;
+        for (const uint64_t value : {uint64_t{reinterpret_cast<uintptr_t>(colour_target.Get())}, uint64_t{reinterpret_cast<uintptr_t>(depth_target.Get())}}) {
+          pass_draw = (pass_draw ^ value) * 1099511628211ull;
+        }
+        const uint32_t drawn_in_pass = ++runtime.pass_mesh_draws[pass_draw];
+        if (drawn_in_pass <= runtime.pass_mesh_captures[pass_mesh]) {
+          if (traced) {
+            Count(CENSUS_DYNAMIC_REDRAWN);
+          }
+          return;
+        }
+      }
+    }
     if (cut_out_texture_asked) {
       cut_out = CutOutTexture(read_mask_resource());
     }
@@ -4383,6 +4416,9 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   runtime.captured_keys.insert(key);
+  if (pass_mesh != 0) {
+    ++runtime.pass_mesh_captures[pass_mesh];
+  }
   if (!dynamic) {
     note_buffers(key);
     if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
@@ -5466,6 +5502,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   }
   runtime.captures.clear();
   runtime.captured_keys.clear();
+  runtime.pass_mesh_captures.clear();
+  runtime.pass_mesh_draws.clear();
   runtime.uv_scales.clear();
   runtime.world_uvs.clear();
   runtime.slices.clear();
@@ -6791,6 +6829,8 @@ inline void Update(const Settings& settings) {
   }
   runtime.captures.clear();
   runtime.captured_keys.clear();
+  runtime.pass_mesh_captures.clear();
+  runtime.pass_mesh_draws.clear();
   runtime.uv_scales.clear();
   runtime.world_uvs.clear();
   runtime.slices.clear();
