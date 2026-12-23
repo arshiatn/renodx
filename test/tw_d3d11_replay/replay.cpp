@@ -55,7 +55,8 @@
 // Every DIFFERS line has its decoded differences: pixels apart, the largest (and its steps: unorm / uint steps, a
 // float's ulps) and per channel a |delta| histogram (0 / <= 1 step / <= 4 / <= 16 / <= 2^-10 relative / more).
 //   --older (--exact, --time): a recording from before fields were added at the end of the modules' settings (sss::Settings,
-//     ShaderInjectData, LightBounceConstants, ssr_hiz's ResolveSettings) is read too, those fields at their defaults; no
+//     ShaderInjectData, LightBounceConstants, ssr_hiz's ResolveSettings) is read too, those fields at their defaults, and an
+//     ao.draw whose host shader is another build's replacement of ssao00; no
 //     constant bytes are checked then and the dump compare is another build's: for --time and for --against, never H0
 // Listed, not replayed: smoke.map (its list's order differs run to run: an input).
 // Before each pass the constant bytes it builds must be the dumped ones (pass_dump::Bytes against the expected): else
@@ -1945,10 +1946,11 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
   const int game_shader = host["ps"]["shader"];
   if (game_shader < 0) return {.why = "no host pixel shader"};
   // ssao00: the game's code (its CRC32, as ReShade hashes it) or the add-on's replacement of it, which the device made
-  // and so the dump kept (pass_dump.hpp: a replacement's code).
+  // and so the dump kept (pass_dump.hpp: a replacement's code). --older: another build's replacement, whose bytes are not known
+  // here (the pass draws with its own shader; the event is only ever recorded in ssao00's draw).
   const auto& game_code = frame.copies[static_cast<size_t>(game_shader)].subresources[0].data;
   if (renodx::utils::hash::ComputeCRC32(game_code.data(), game_code.size()) != ao_draw.shader_hash
-      && !std::ranges::equal(game_code, std::span<const uint8_t>(__0xBD389EF1))) {
+      && !std::ranges::equal(game_code, std::span<const uint8_t>(__0xBD389EF1)) && !accept_older) {
     return {.why = "the host's pixel shader is not ssao00 (nor the add-on's replacement of it)"};
   }
   auto settings = Bytes(frame, event, "ao.settings");
@@ -3909,8 +3911,33 @@ static bool SelfTest(const fs::path& folder) {
       std::printf("  CONTROL ao.raw on a host binding's id: %s\n", refused.replayed ? "replayed" : refused.why.c_str());
     }
     {
+      // The host's s0 reaches the pass. It reads the depth at pixel centres, where a filter changes nothing: both runs have the
+      // camera's g_vpos_texel_offset (c28.x) a quarter of a pixel on, so between them only the filter differs.
       Frame changed = frame;
       json& ao_event = changed.manifest["events"][index_of("ao.draw")];
+      bool offset = false;
+      for (auto& item : ao_event["host"]["ps"]["cb"]) {
+        if (item[0] != 0) continue;
+        changed.copies.push_back(changed.copies[item[1].get<size_t>()]);
+        changed.copies.back().id = "0xcafe";
+        constexpr float QUARTER = 0.25f;
+        std::memcpy(changed.copies.back().subresources[0].data.data() + (size_t{28} * 16), &QUARTER, sizeof(QUARTER));
+        item[1] = changed.copies.size() - 1;
+        offset = true;
+      }
+      CHECK(offset);
+      Copy raw = *Find(changed, ao_event, "after", "ao.raw");
+      const auto read_raw = [&] {
+        Kept kept;
+        const auto replayed = Replay(changed, ao_event, &kept, false);
+        CHECK(replayed.replayed);
+        const auto found = std::ranges::find(replayed.outputs, "ao.raw", &Outputs::value_type::first);
+        return (found != replayed.outputs.end()) ? Read(found->second, raw) : std::vector<std::vector<uint8_t>>{};
+      };
+      const auto with_point = read_raw();
+      CHECK(with_point.size() == raw.subresources.size());
+      for (size_t sub = 0; sub < with_point.size(); ++sub) raw.subresources[sub].data = with_point[sub];
+      const auto again = Compare(read_raw(), raw).bytes;
       bool point = false;
       for (auto& item : ao_event["host"]["ps"]["sampler"]) {
         if (item[0] != 0 || item[1][0] != D3D11_FILTER_MIN_MAG_MIP_POINT) continue;
@@ -3918,13 +3945,9 @@ static bool SelfTest(const fs::path& folder) {
         point = true;
       }
       CHECK(point);
-      Kept kept;
-      const auto linear = Replay(changed, ao_event, &kept, false);
-      CHECK(linear.replayed);
-      const bool control = Check("CONTROL host s0 linear", changed, ao_event, linear, [&](const std::string& name) {
-        return (name == "ao.raw") ? Find(changed, ao_event, "after", name) : nullptr;
-      }, nullptr);
-      CHECK(!control);
+      const auto linear = Compare(read_raw(), raw).bytes;
+      std::printf("  CONTROL host s0 between pixels: point again %zu bytes apart (must be 0), linear %zu (must differ)\n", again, linear);
+      CHECK(again == 0 && linear != 0);
     }
     {
       // R-090's key parts on a changed copy (the frame's objects kept from the runs above): another host VS's bytes make
