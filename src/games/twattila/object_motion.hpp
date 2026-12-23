@@ -1895,20 +1895,23 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   // Attila's write their view depth too, whether the target has room for it now or not.
   const auto patch_pixel_shader = [&](uint32_t copy, uint32_t motion_register, std::span<const uint8_t> game_code) {
     const bool view_depth = by_past.load(std::memory_order_relaxed);
-    const bool plant = [&] {
+    const uint32_t hash = [&] {
       const std::shared_lock pixel_lock(pixel_shaders.mutex);
       const auto game = pixel_shaders.shaders.find(reinterpret_cast<uint64_t>(game_pixel_shader));
-      return game != pixel_shaders.shaders.end() && drawn_surface::Plant(game->second.hash);
+      return game != pixel_shaders.shaders.end() ? game->second.hash : 0u;
     }();
+    const bool plant = drawn_surface::Plant(hash);
+    const uint32_t face_mark = drawn_surface::FaceMark(hash);
     GamePixelShader::Patched patched = {.copy = copy};
     std::vector<uint8_t> code;
     if ((copy & PRIMITIVE_COPY) != 0) {
       patched.number_source = dxbc::NumberSource::PRIMITIVE_ID;
-      code = dxbc::AddDrawNumbersToPixel(game_code, patched.number_source, view_depth, plant);
+      code = dxbc::AddDrawNumbersToPixel(game_code, patched.number_source, view_depth, plant, face_mark);
     }
     if (code.empty()) {
       patched.number_source = dxbc::NumberSource::REGISTER;
-      code = (numbered ? dxbc::AddDrawNumbersToPixel(game_code, patched.number_source, view_depth, plant) : dxbc::AddMotionTargets(game_code, motion_register, view_depth, plant));
+      code = (numbered ? dxbc::AddDrawNumbersToPixel(game_code, patched.number_source, view_depth, plant, face_mark)
+                       : dxbc::AddMotionTargets(game_code, motion_register, view_depth, plant, face_mark));
     }
     if (!code.empty() && FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, patched.shader.GetAddressOf()))) {
       renodx::utils::log::w("[Total War] Object motion: a patched pixel shader was refused (its draws drawn again; with the word none of their own).");

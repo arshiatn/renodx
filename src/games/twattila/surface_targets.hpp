@@ -126,6 +126,16 @@ struct Runtime {
 
 static Runtime runtime;
 
+// What a shader writes in place of its triangle's normal (dxbc.hpp FACE_MARKS), 0: the normal. Both are cards turned to the camera or the sun, whose
+// plane is no surface of what they show: the six far trees', the three flat soldiers'.
+constexpr uint32_t FaceMark(uint32_t hash) {
+  constexpr std::array<uint32_t, 6> FAR_TREES = {0x14CB6E11u, 0x3A7472C5u, 0xBD3C1E56u, 0xC4457EC4u, 0xCECDA82Au, 0xE0D24DBBu};
+  constexpr std::array<uint32_t, 3> FLAT_SOLDIERS = {0x85C25FF9u, 0xACAE1C55u, 0xF0A6A81Fu};
+  if (std::ranges::contains(FAR_TREES, hash)) return dxbc::FACE_FAR_TREE;
+  if (std::ranges::contains(FLAT_SOLDIERS, hash)) return dxbc::FACE_FLAT_SOLDIER;
+  return 0u;
+}
+
 // The game's surface shaders with their surface, and its blend states: a solid one writes it (the game's own closes the entries it has no
 // target for: most of its surfaces, its far trees and the depth-first pass of the campaign's), one that blends leaves what the surface under it wrote.
 inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipeline_layout, uint32_t subobject_count,
@@ -159,7 +169,7 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
     const std::unique_lock lock(runtime.mutex);
     auto known = std::ranges::find_if(runtime.patched, [&](const Patched& patched) { return patched.hash == hash && std::ranges::equal(patched.before, code); });
     if (known == runtime.patched.end()) {
-      known = runtime.patched.insert(known, {.hash = hash, .before = {code.begin(), code.end()}, .after = dxbc::AddSurfaceTargets(code, Plant(hash))});
+      known = runtime.patched.insert(known, {.hash = hash, .before = {code.begin(), code.end()}, .after = dxbc::AddSurfaceTargets(code, Plant(hash), FaceMark(hash))});
       if (known->after.empty()) {
         renodx::utils::log::w(std::format("[Total War] Exact places: shader 0x{:08X} could not be patched, its places come from the scene's depth.", hash));
       }
