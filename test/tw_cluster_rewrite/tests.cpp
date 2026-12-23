@@ -349,7 +349,7 @@ int main() {
       {
         const std::unique_lock lock(runtime.mutex);
         std::erase(runtime.free_slices, SLICE);
-        runtime.atlas_slices.emplace(mask.Get(), std::pair{ComPtr<ID3D11Resource>(mask), SLICE});
+        runtime.atlas_slices.emplace(twattila::rt_scene::internal::AtlasKey(mask.Get(), 3), std::pair{ComPtr<ID3D11Resource>(mask), SLICE});
         scene::internal::NoteCutOutTexture(mask.Get());
         runtime.known[KNOWN_KEY] = {.frame = runtime.frame};
         runtime.short_keys[KNOWN_KEY] = {.key = KNOWN_KEY};
@@ -364,7 +364,7 @@ int main() {
     // The set, the slice, the cut-out texture, the known mesh.
     const auto held = [&] {
       const std::unique_lock lock(runtime.mutex);
-      return std::array{runtime.cluster_meshes.contains(key_of(buffer.Get())), runtime.atlas_slices.contains(mask.Get()),
+      return std::array{runtime.cluster_meshes.contains(key_of(buffer.Get())), runtime.atlas_slices.contains(twattila::rt_scene::internal::AtlasKey(mask.Get(), 3)),
                         scene::internal::CutOutTexture(mask.Get()), runtime.known.contains(KNOWN_KEY)};
     };
     constexpr std::array ALL = {true, true, true, true};

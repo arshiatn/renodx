@@ -63,6 +63,9 @@ light_bounce::Sliders LightBounceSliders(const ShaderInjection& data) {
   if constexpr (HAS_DIRECTIONAL<ShaderInjection>) {
     sliders.directional = data.light_bounce_directional;
   }
+  if constexpr (requires { data.units_per_metre; }) {
+    sliders.units_per_metre = data.units_per_metre;
+  }
   return sliders;
 }
 

@@ -29,11 +29,11 @@
 #include "./nvapi.hpp"
 
 // NVIDIA Reflex for the game's own presents (frame generation off, or FSR's; DLSS's and XeSS's pace the game in the helper):
-// NVAPI's low latency sleep mode on the game's D3D11 device, its Sleep right after each present (the next frame starts
-// only as the GPU will need it) and the frame's latency markers around them. With Reflex Off the sleep mode is set off
-// and Sleep and the markers still run (no pacing: src: Streamline ProgrammingGuideReflex.md:171, :177, :374, Sleep and
-// the markers "must always be called even when Reflex Low Latency mode is Off", the HUD's App Called Sleep 1). NVIDIA
-// GPUs only.
+// NVAPI's low latency sleep mode on the game's D3D11 device, its Sleep right after each present = the frame's start [NV: RTX
+// Remix rtx_reflex.h:103-104] (it starts only as the GPU will need it) and the frame's latency markers around them. With
+// Reflex Off the sleep mode is set off and Sleep and the markers still run (no pacing: src: Streamline
+// ProgrammingGuideReflex.md:171, :177, :374, Sleep and the markers "must always be called even when Reflex Low Latency mode
+// is Off", the HUD's App Called Sleep 1). NVIDIA GPUs only.
 // On every GPU NVIDIA's PC Latency Stats, for FrameView and the NVIDIA overlay [NV: ProgrammingGuidePCL.md:115-116, "supported
 // on all GPU hardwares, vendors, and driver versions"; ProgrammingGuideReflex.md:251]: the markers as its trace events, and
 // its ping, a window message whose wait in the game's message queue stands for an input's (PC_LATENCY_PING below). Beside
@@ -99,16 +99,20 @@ static std::atomic_bool submission_waits = false;
 // PC Latency Stats [NV: ProgrammingGuidePCL.md :13-20; what Streamline's sl.pcl does inside the game with frame generation
 // off, so without Streamline it is done here: its provider, event names and fields are the tools' interface]. While a tool
 // listens and the game's window is in front, every 100-300 ms: a PCLStatsInput event, and the message posted to that
-// window. The window's procedure notes it and passes it on; the next simulation start is the frame that picks it up.
+// window. The window's procedure notes it and passes it on. The marker's frame is the one that picks the message up: read on
+// the presenting thread before the frame's first commands, the frame that has started (StartSubmission); read later, or on
+// another thread, the next one (OnFinishPresent).
 TRACELOGGING_DEFINE_PROVIDER(pcl_provider, "PCLStatsTraceLoggingProvider",
                              (0x0d216f06, 0x82a6, 0x4d49, 0xbc, 0x4f, 0x8f, 0x38, 0xae, 0x56, 0xef, 0xab));
 
 struct Pinger {
-  std::atomic_bool wanted = false;     // a tool listens (OnProviderControl)
-  std::atomic_bool active = false;     // State::marking
-  std::atomic_bool pinged = false;     // the message left the game's queue since the last simulation start
-  std::atomic_bool clicked = false;    // the left mouse button went down since the last submission start
-  std::atomic<HWND> window = nullptr;  // the game's, WindowProcedure in it
+  std::atomic_bool wanted = false;        // a tool listens (OnProviderControl)
+  std::atomic_bool active = false;        // State::marking
+  std::atomic_bool pinged = false;        // the message left the game's queue on another thread than the presenting one
+  std::atomic_bool pinged_here = false;   // it left the queue on the presenting thread
+  std::atomic<DWORD> present_thread = 0;  // the thread of the last present
+  std::atomic_bool clicked = false;       // the left mouse button went down since the last submission start
+  std::atomic<HWND> window = nullptr;     // the game's, WindowProcedure in it
   UINT message = 0;
   PTP_TIMER timer = nullptr;
   std::atomic_bool stopping = false;
@@ -130,7 +134,11 @@ inline void WINAPI OnProviderControl(const GUID*, ULONG control, UCHAR, ULONGLON
 inline LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w, LPARAM l) {
   const auto next = reinterpret_cast<WNDPROC>(GetPropW(window, PROCEDURE_PROPERTY));
   if (message == pinger.message) {
-    pinger.pinged = true;
+    if (GetCurrentThreadId() == pinger.present_thread) {
+      pinger.pinged_here = true;
+    } else {
+      pinger.pinged = true;
+    }
   }
   if (pinger.active && (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK)) {
     pinger.clicked = true;
@@ -233,6 +241,11 @@ inline void Mark(uint32_t type) {
 // bound) count as simulation.]
 inline void StartSubmission() {
   if (!submission_waits.exchange(false, std::memory_order_relaxed)) return;
+  // The game read its messages after this frame's simulation start: this frame's number [NV: ProgrammingGuidePCL.md :17-20,
+  // :163-167; RTX Remix rtx_reflex.cpp:205-242].
+  if (pinger.pinged_here.exchange(false)) {
+    Mark(PC_LATENCY_PING);
+  }
   Mark(SIMULATION_END);
   // [NV: ProgrammingGuideReflex.md:142-147, the application "should always check for left mouse button clicks and send the
   // trigger flash markers"; its place as the helper's with frame generation (fg_d3d12.hpp).]
@@ -286,6 +299,7 @@ inline void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchai
   if (!std::exchange(state.in_present, false) || !state.marking) return;
   Mark(PRESENT_END);
   ++state.frame;
+  pinger.present_thread = GetCurrentThreadId();
   FollowWindow(static_cast<HWND>(swapchain->get_hwnd()));
   if (state.running && state.sleep != nullptr) {
     const ComPtr<ID3D11Device> device = state.device;
@@ -294,10 +308,12 @@ inline void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchai
     sleep(device.Get());
     lock.lock();
   }
-  // Taken before the simulation starts: a ping after it counts for the frame after.
-  const bool pinged = pinger.pinged.exchange(false);
+  // Both taken before the simulation starts: a message read on another thread, and one read here after the last frame's
+  // first commands, belong to the frame that starts now.
+  const bool pinged_elsewhere = pinger.pinged.exchange(false);
+  const bool pinged_late = pinger.pinged_here.exchange(false);
   Mark(SIMULATION_START);
-  if (pinged) {
+  if (pinged_elsewhere || pinged_late) {
     Mark(PC_LATENCY_PING);
   }
   submission_waits.store(state.marking, std::memory_order_relaxed);
@@ -353,6 +369,7 @@ inline void Update(reshade::api::swapchain* swapchain, uint32_t mode, uint32_t f
     // A click or a ping from before: with DLSS's frame generation the helper sends its own.
     internal::pinger.clicked = false;
     internal::pinger.pinged = false;
+    internal::pinger.pinged_here = false;
     // The frame that stopped halfway keeps its number.
     ++state.frame;
     if (marking && !dlaa_bridge::OnNvidia()) {
@@ -408,6 +425,7 @@ inline void OnDestroyDevice(ID3D11Device* device) {
   internal::state.running = false;
   internal::pinger.active = false;
   internal::pinger.clicked = false;
+  internal::pinger.pinged_here = false;
 }
 
 }  // namespace twattila::reflex

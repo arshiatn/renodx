@@ -147,7 +147,7 @@ struct ShaderInjectData {
   float reflection_occlusion;      // ssr00 / ssr01: the specular occlusion's (t46) strength (Path-Traced Reflection Occlusion; 1 whole)
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
 
-  float units_per_metre;  // GT-VBAO: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
+  float units_per_metre;  // GT-VBAO, the bounce, the reflections: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
 };
 
 #define SI shader_injection

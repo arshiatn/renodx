@@ -38,6 +38,7 @@
 #include "../../utils/resource_upgrade.hpp"
 #include "../../utils/state.hpp"
 #include "./context_hooks.hpp"
+#include "./pass_dump.hpp"
 #include "./vertex_fetch.hpp"
 
 // Debug (ReShade.ini [renodx] FrameTrace=1, read at start): one frame, 600 presents after the DLSS render scale began
@@ -179,6 +180,7 @@ struct State {
   Options options;
   std::filesystem::path folder;  // the exe's: the trace and the marker
   uint32_t presents = 0;         // on demand: the marker looked for at every 60th
+  uint64_t asked_from = 0;       // its frame (0: none asked)
   std::vector<uint32_t> values_written;
   std::vector<std::pair<uint32_t, const ID3D11BlendState*>> blends_written;  // the pixel shader, its state
   bool indirect_values_written = false;
@@ -2287,7 +2289,16 @@ inline void OnPresent(bool scaled, bool view_3d = false) {
   bool counted = scaled || (state.options.at_100 && view_3d);
   if (state.options.on_demand) {
     ++state.presents;
-    if (state.presents % 60 == 0 && DeleteFileW((state.folder / L"renodx_trace_now").c_str()) != 0) {
+    if (state.presents % 60 == 0) {
+      // A number in it: the ray tracing's frame to trace (test_hooks.hpp's key "record").
+      uint64_t from = 0;
+      std::ifstream(state.folder / L"renodx_trace_now") >> from;
+      if (DeleteFileW((state.folder / L"renodx_trace_now").c_str()) != 0) {
+        state.asked_from = std::max<uint64_t>(from, 1);
+      }
+    }
+    if (state.asked_from != 0 && pass_dump::LastTraceFrame() + 1 >= state.asked_from) {
+      state.asked_from = 0;
       const std::lock_guard lock(state.mutex);
       state.wanted = true;
       state.scaled_presents = internal::SCALED_PRESENTS - 1;
@@ -2328,7 +2339,8 @@ inline void OnPresent(bool scaled, bool view_3d = false) {
     state.scaled_presents = counted ? state.scaled_presents + 1 : 0;
     if (state.scaled_presents >= internal::SCALED_PRESENTS) {
       state.wanted = false;
-      state.text = "One frame at the DLSS render scale: draws, dispatches, copies (vs / ps / cs, targets, viewport, inputs, camera).\n";
+      state.text = std::format("One frame at the DLSS render scale: draws, dispatches, copies (vs / ps / cs, targets, viewport, inputs, camera); the ray "
+                               "tracing's last frame before it {}.\n", pass_dump::LastTraceFrame());
       state.lines = 0;
       state.values_written.clear();
       state.blends_written.clear();

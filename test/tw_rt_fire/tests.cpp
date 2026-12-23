@@ -836,7 +836,7 @@ class RayProbe {
     for (const auto& row : floor) places.push_back({static_cast<float>(row[0]), 0.f, static_cast<float>(row[1]), 0.f});
     gpu_->Write(buffers_->Get("probe_floor"), places.data(), places.size() * sizeof(places[0]));
     gpu_->Execute();
-    gpu::Device::Set(&rays_, "NeeatFirefly", "neeat_firefly_threshold", 0.f);
+    gpu::Device::Set(&rays_, "Paths", "neeat_firefly_threshold", 0.f);
     return Run(&rays_, static_cast<uint32_t>(places.size()), triangles, ways, samples, slots, 0.f);
   }
 

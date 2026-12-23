@@ -23,6 +23,8 @@ BUILDS = [
     # off: the table's bits 64 and 128, which the helper always sends, heard without the row.
     ("PLACE_ONCE_WITHOUT", "rt_place", "rt_place.cs_6_5.hlsl", "(own_motion && (blas.x & 64u) != 0u)", "((blas.x & 64u) != 0u)"),
     ("PLACE_REST_WITHOUT", "rt_place", "rt_place.cs_6_5.hlsl", "(!own_motion || (blas.x & 128u) == 0u)", "((blas.x & 128u) == 0u)"),
+    # A6: a view without a far plane (Unreal's), as the box test took it before: the near plane for the far one.
+    ("PLACE_NO_FAR", "rt_place", "rt_kept_view.hlsli", "abs(slope) < 1e-6f ? 1e6f : -start / slope", "-start / slope"),
     # nobox: a mesh without a box never in view.
     ("PLACE_NO_BOX", "rt_place", "rt_place.cs_6_5.hlsl", "in_view = NearView(", "in_view = !own_motion && NearView("),
     # off: rt_place as it was before the row (BASE).

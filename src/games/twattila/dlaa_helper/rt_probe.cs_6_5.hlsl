@@ -12,6 +12,7 @@ StructuredBuffer<float4> rays : register(t8);  // a ray: origin and TMax, then d
 RWStructuredBuffer<uint4> hits : register(u0, space1);
 cbuffer Dispatch : register(b1) {
   uint ray_count;
+  float3 eye;  // the request's (0: none): the scene is seen from there, the list's rays start at world places
 };
 
 [numthreads(64, 1, 1)]
@@ -20,7 +21,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float4 origin = rays[id.x * 2u];
   const float4 direction = rays[id.x * 2u + 1u];
   RayDesc ray;
-  ray.Origin = origin.xyz;
+  ray.Origin = origin.xyz - eye;
   ray.TMin = 0.f;
   ray.Direction = direction.xyz;
   ray.TMax = origin.w;

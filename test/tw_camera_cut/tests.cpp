@@ -2,6 +2,10 @@
 // (each must fail a case), the unchanged copy (must pass and equal the header bit for bit), an A/A run, ns per call,
 // every path again in campaign units (25 m each, the limit 25 m in them: the same cuts; CONTROL the battle's limit, 25
 // units, must miss C5's jump; R-2322a N6);
+// E1 (R-972, C1): the engine's own word for a cut (NoteEngineCut, TakeEngineCut) in frames run as the add-on runs them:
+// this frame's word, last frame's, another thread's, a jump that moves nothing, two in one frame, one beside the limit's cut.
+// CONTROL: the word a frame late must miss. Each word's serial and places are the newest told ones.
+// E3 (C3): without a word 100,000 frames give the limit's decisions alone;
 // and anti_aliasing.hpp's CameraView (was Apply's view_of) against the three view products it replaced (same floats, bit for bit).
 // `tw_camera_cut.exe replay <camera_cut.tsv> [move_limit]`: recomputes every decision of a
 // RENODX_TW_TEST_CAMERA_CUT=log: file (must equal the add-on's bit for bit at the header's limit) and prints the move /
@@ -29,6 +33,7 @@
 
 namespace {
 
+using twattila::camera_cut::EngineCut;
 using twattila::camera_cut::Measure;
 using twattila::camera_cut::MOVE_LIMIT;
 using twattila::camera_cut::Pose;
@@ -287,6 +292,7 @@ int Replay(const char* file, float move_limit) {
   size_t tested = 0;
   size_t cuts = 0;
   size_t mismatches = 0;
+  std::array<size_t, 5> engine_words = {};  // by EngineCut
   struct Band {
     const char* name = nullptr;
     std::vector<float> move = {};
@@ -305,8 +311,21 @@ int Replay(const char* file, float move_limit) {
       values.push_back(value);
       at = end + 1;
     }
-    if (values.size() != 30) continue;
+    // 31: with the engine's word (R-972); 38: and what came with it.
+    if (values.size() != 30 && values.size() != 31 && values.size() != 38) continue;
     ++lines;
+    if (values.size() >= 31) {
+      const auto word = static_cast<size_t>(values[30]);
+      if (word < engine_words.size()) ++engine_words[word];
+      if (word != 0) {
+        std::printf("  frame %.0f: the engine's word %zu (1 cut, 2 still, 3 another frame's, 4 another thread's), moved %g, turned %g"
+                    " degrees, the limit's cut %g\n", values[0], word, values[27], values[28], values[29]);
+        if (values.size() == 38) {
+          std::printf("    jump %.0f: place %g %g %g, target %g %g %g\n", values[31], values[32], values[33], values[34], values[35],
+                      values[36], values[37]);
+        }
+      }
+    }
     if (values[1] == 0.f) {
       tracker = {};
       continue;
@@ -333,7 +352,8 @@ int Replay(const char* file, float move_limit) {
   }
   std::printf("replay %s at move limit %g: %zu lines, %zu tested, %zu cuts", file, move_limit, lines, tested, cuts);
   if (compare) std::printf(", %zu decisions differ from the add-on's", mismatches);
-  std::printf("\n");
+  std::printf("; the engine's words: %zu cuts, %zu still, %zu another frame's, %zu another thread's\n", engine_words[1],
+              engine_words[2], engine_words[3], engine_words[4]);
   const auto stats = [](std::vector<float> values) {
     if (values.empty()) return std::string("-");
     std::ranges::sort(values);
@@ -428,6 +448,110 @@ int main(int argc, char** argv) {
     std::printf("%s %s %-36s fails:%s (must fail %s)\n", (caught ? "PASS" : "FAIL"), run.id, run.what,
                 (list.empty() ? " none" : list.c_str()), run.must_fail);
     ok = ok && caught;
+  }
+  // E1: the engine's word. Each frame: the present (the number goes up), the words of the game's code, the first sight of
+  // the camera (Test, then the word), one mark or none; a word can also come after that sight.
+  {
+    constexpr uint32_t THREAD = 77;
+    struct EngineFrame {
+      double x = 0.;
+      double yaw = 0.;
+      double scale = 1.;
+      int words = 0;               // told before the camera is seen
+      int late_words = 0;          // told after it
+      uint32_t thread = THREAD;
+      bool joined = true;
+      bool cut = false;            // expected
+      EngineCut word = EngineCut::NONE;
+    };
+    struct EngineCase {
+      const char* name;
+      std::vector<EngineFrame> frames;
+      bool must_fail = false;
+      float metres_per_unit = 1.f;
+    };
+    // A 5 m jump: under the limit, so the word alone can tell it.
+    const std::vector<EngineCase> engine_cases = {
+        {"this frame's word, a 5 m jump", {{}, {}, {.x = 5., .words = 1, .cut = true, .word = EngineCut::CUT}, {.x = 5.}, {.x = 5.}}},
+        {"the same jump without a word", {{}, {}, {.x = 5.}, {.x = 5.}}},
+        {"last frame's word: refused", {{}, {.late_words = 1}, {.x = 5., .word = EngineCut::OTHER_FRAME}, {.x = 5.}}},
+        {"another thread's word: refused", {{}, {}, {.x = 5., .words = 1, .thread = 78, .word = EngineCut::OTHER_THREAD}, {.x = 5.}}},
+        {"a jump that moves nothing", {{.yaw = 37.3}, {.yaw = 37.3}, {.yaw = 37.3, .scale = 3.7, .words = 1, .word = EngineCut::STILL}, {.yaw = 37.3}}},
+        {"half a centimetre and 0.05 degrees: still", {{}, {}, {.x = 0.005, .yaw = 0.05, .words = 1, .word = EngineCut::STILL}}},
+        {"two centimetres: a cut", {{}, {}, {.x = 0.02, .words = 1, .cut = true, .word = EngineCut::CUT}}},
+        {"0.2 degrees: a cut", {{}, {}, {.yaw = 0.2, .words = 1, .cut = true, .word = EngineCut::CUT}}},
+        {"0.001 units of 25 m: a cut", {{}, {}, {.x = 0.001, .words = 1, .cut = true, .word = EngineCut::CUT}}, false, 25.f},
+        {"two words in one frame: one mark", {{}, {}, {.x = 5., .words = 2, .cut = true, .word = EngineCut::CUT}, {.x = 5.}, {.x = 5.}}},
+        {"the word and the limit together: one mark", {{}, {}, {.x = 500., .words = 1, .cut = true, .word = EngineCut::CUT}, {.x = 500.}}},
+        {"the limit alone", {{}, {}, {.x = 500., .cut = true}, {.x = 500.}}},
+        {"a word in the first frame after a gap", {{}, {}, {.words = 1, .joined = false, .cut = true, .word = EngineCut::CUT}, {}}},
+        {"CONTROL: the word a frame late", {{}, {}, {.x = 5., .late_words = 1, .cut = true, .word = EngineCut::CUT}, {.x = 5.}}, true},
+    };
+    for (const EngineCase& entry : engine_cases) {
+      twattila::camera_cut::engine_cut.store(0);
+      uint32_t frame = 0xfffffffe;  // the number wraps at 2^32
+      uint32_t serial = 0;
+      const auto tell = [&serial](uint32_t thread) {
+        ++serial;
+        const auto value = static_cast<float>(serial);
+        twattila::camera_cut::NoteEngineCut(
+            thread, {.serial = serial, .place = {value, value + 0.25f, value + 0.5f}, .target = {-value, 0.f, value}});
+      };
+      Tracker path = {};
+      bool pass = true;
+      std::string marks;
+      for (size_t index = 0; index < entry.frames.size(); ++index) {
+        const EngineFrame& now = entry.frames[index];
+        const EngineFrame& last = entry.frames[index == 0 ? 0 : index - 1];
+        twattila::camera_cut::frame_number.store(++frame);
+        for (int word = 0; word < now.words; ++word) tell(now.thread);
+        const bool joined = now.joined && index != 0;
+        Measure measure = {};
+        if (joined) {
+          measure = twattila::camera_cut::Test(At({last.x, 0., 0.}, last.yaw, 0., 0., last.scale),
+                                               At({now.x, 0., 0.}, now.yaw, 0., 0., now.scale), 1.f / 60.f,
+                                               MOVE_LIMIT / entry.metres_per_unit, &path);
+        } else {
+          path = {};
+        }
+        const EngineCut word =
+            twattila::camera_cut::TakeEngineCut(frame, THREAD, (joined ? &measure : nullptr), entry.metres_per_unit);
+        const bool cut = measure.cut || word == EngineCut::CUT;
+        const twattila::camera_cut::EngineJump& jump = twattila::camera_cut::engine_jump;
+        const auto newest = static_cast<float>(serial);
+        pass = pass && (word == EngineCut::NONE
+                        || (jump.serial == serial && jump.place == std::array{newest, newest + 0.25f, newest + 0.5f}
+                            && jump.target == std::array{-newest, 0.f, newest}));
+        for (int late = 0; late < now.late_words; ++late) tell(now.thread);
+        pass = pass && cut == now.cut && word == now.word;
+        if (cut) marks += std::format(" {}", index);
+      }
+      const bool right = pass != entry.must_fail;
+      std::printf("%s E1 %-45s marks:%s%s\n", (right ? "PASS" : "FAIL"), entry.name, (marks.empty() ? " none" : marks.c_str()),
+                  (entry.must_fail ? (pass ? " (NOT CAUGHT)" : " (caught)") : ""));
+      ok = ok && right;
+    }
+    // E3: no word, a camera that wanders and jumps: every frame's decision is the limit's.
+    twattila::camera_cut::engine_cut.store(0);
+    std::mt19937 random(972);
+    std::uniform_real_distribution<double> step(-1., 1.);
+    Tracker path = {};
+    size_t words = 0;
+    size_t limit_cuts = 0;
+    double x = 0.;
+    Pose last = At({x, 0., 0.});
+    for (uint32_t frame = 1; frame <= 100000; ++frame) {
+      twattila::camera_cut::frame_number.store(frame);
+      x += (frame % 500 == 0 ? 400. : step(random));
+      const Pose now = At({x, 0., 0.}, step(random));
+      const Measure measure = twattila::camera_cut::Test(last, now, 1.f / 60.f, MOVE_LIMIT, &path);
+      words += (twattila::camera_cut::TakeEngineCut(frame, THREAD, &measure, 1.f) != EngineCut::NONE) ? 1 : 0;
+      limit_cuts += measure.cut ? 1 : 0;
+      last = now;
+    }
+    std::printf("%s E3 no word: 100000 frames, %zu of the engine's, %zu cuts by the limit\n",
+                (words == 0 && limit_cuts > 0 ? "PASS" : "FAIL"), words, limit_cuts);
+    ok = ok && words == 0 && limit_cuts > 0;
   }
   // Cost per call (report).
   const Pose a = At({0., 0., 0.});

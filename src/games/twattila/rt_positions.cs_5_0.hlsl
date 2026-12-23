@@ -8,11 +8,12 @@
 // the helper's trace; and the camera's position in the sun texture (texel 1). On the campaign map a pixel below its sea is the
 // sea floor: its rays start on the water above it (its forward pass takes their shadows, and the floor's tile edges shaded
 // themselves: a thin stepped line over the open sea, debug view, 2026-10-31).
+// RT_PLACES_FROM_EYE (rt_positions_eye.cs_5_0.hlsl, Attila's): the places from this frame's eye, which is 0 in texel 1.
 Texture2D<float> depth : register(t0);
 RWTexture2D<float4> positions : register(u0);
 RWTexture2D<float4> sun : register(u1);
 
-static const uint POSITIONS_FROM_EYE = 2u;  // rt_core.hpp's: the rows give the offset from the camera, for 1 - depth
+static const uint POSITIONS_FROM_EYE = 2u;  // the rows give the offset from the camera, for 1 - depth (no host sets it now)
 
 cbuffer rt_positions : register(b0)
 {
@@ -24,7 +25,11 @@ cbuffer rt_positions : register(b0)
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
+#ifdef RT_PLACES_FROM_EYE
+  if (all(id.xy == 0u)) sun[uint2(1, 0)] = float4(0.f, 0.f, 0.f, 1.f);
+#else
   if (all(id.xy == 0u)) sun[uint2(1, 0)] = float4(camera.xyz, 1.f);
+#endif
   if (any(id.xy >= size.xy)) return;
   const float z = depth[id.xy];
   if (z <= 0.f || z >= 1.f) {
@@ -32,6 +37,16 @@ void main(uint3 id : SV_DispatchThreadID)
     return;
   }
   const float2 ndc = (float2(id.xy) + 0.5f) / float2(size.xy) * float2(2.f, -2.f) + float2(-1.f, 1.f);
+#ifdef RT_PLACES_FROM_EYE
+  // rows: (ndc.xy, depth - 1, 1) to (the place from the eye, 1) / view depth. depth - 1: the depth from the far plane, exact
+  // in float32 for depth >= 0.5.
+  const float4 clip = float4(ndc, z - 1.f, 1.f);
+  const float4 along = float4(dot(inverse_view_projection[0], clip), dot(inverse_view_projection[1], clip),
+                              dot(inverse_view_projection[2], clip), dot(inverse_view_projection[3], clip));
+  float3 position = along.xyz * (1.f / along.w);  // the pixel's ray x its view depth [NV: RTXDI FullSample GBufferHelpers.hlsli:101-113]
+  if (size.z != 0u && position.y < -camera.y && camera.y > 0.f) position *= -camera.y / position.y;  // the campaign's sea at -E.y
+  positions[id.xy] = float4(position, length(position));
+#else
   const bool from_eye = (size.w & POSITIONS_FROM_EYE) != 0u;
   const float4 clip = float4(ndc, from_eye ? 1.f - z : z, 1.f);
   const float4 world = float4(dot(inverse_view_projection[0], clip), dot(inverse_view_projection[1], clip),
@@ -39,4 +54,5 @@ void main(uint3 id : SV_DispatchThreadID)
   float3 position = world.xyz / world.w + (from_eye ? camera.xyz : 0.f);
   if (size.z != 0u && position.y < 0.f && camera.y > 0.f) position = lerp(camera.xyz, position, camera.y / (camera.y - position.y));
   positions[id.xy] = float4(position, length(position - camera.xyz));
+#endif
 }

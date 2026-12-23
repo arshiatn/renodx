@@ -11,6 +11,8 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_
 
+#include "../torch_falloff.hlsli"
+
 RaytracingAccelerationStructure scene : register(t0);
 RaytracingAccelerationStructure smoke_scene : register(t15);  // the smoke alone (SMOKE_MET: built)
 // The passes that ask the last trace's scene (LAST_SCENE_PASS; none of them reads smoke): the host binds it at the smoke's
@@ -142,9 +144,14 @@ RWTexture2D<float4> torch_irradiance : register(u75);
 cbuffer Lights : register(b4) {
   float4 lights[128];
   uint light_count;
+#if defined(PATH_REGIR)
+  uint listed_lights;       // the whole list's torches this trace (lights_all below)
+  uint listed_first;        // where its half begins: 0 or LISTED_ROOM
+  uint listed_lights_last;  // the last trace's torches, in the other half
+#endif
   float4 light_colours[128];  // rgb
   uint4 light_previous[8];    // each light's place in the last trace's list, a byte each (255: new)
-  uint4 light_kinds[8];       // each light's falloff, a byte each (bridge v32 RT_LIGHT_*: 0 smooth, 1 linear)
+  uint4 light_kinds[8];       // each light's falloff, a byte each (bridge v32 RT_LIGHT_*: 0 smooth, 1 linear; + 8 a real light)
 #if defined(PATH_REGIR)
   ReGIR_Parameters regir;  // a paths request's onion around the camera (rt_d3d12.hpp REGIR_OFFSET)
 #endif
@@ -152,21 +159,56 @@ cbuffer Lights : register(b4) {
 
 static const uint LIGHT_LINEAR = 1u;  // dlaa_bridge.h RT_LIGHT_LINEAR
 
+#if defined(PATH_REGIR)
+// The torches' whole list (R-2536; rt_light_list.hpp): every torch the add-on sends (dlaa_bridge.h RtLight), else b4's 128.
+// Its numbers are not b4's (they are the same only while it is filled from b4's): RTXDI's picks, reservoirs and cells and the
+// reference read this list alone; rt_lights' tiles, LocalLights, the bounce's own torch rays and the fog read b4.
+// This trace's in one half, the last trace's in the other [NV: RTXDI fdbd9b3 FullSample PrepareLightsPass.cpp: one light
+// buffer, the frames take its halves in turns].
+struct ListedLight {
+  float4 place;  // xyz its place, from its own trace's eye as that trace's surfaces, w its reach
+  float3 colour;
+  uint kind;  // dlaa_bridge.h RT_LIGHT_*
+};
+StructuredBuffer<ListedLight> lights_all : register(t32);
+// Each torch's number in the other trace's list, or NO_LISTED_LIGHT: this trace's to the last one's from 0, back from LISTED_ROOM.
+Buffer<uint> light_maps : register(t33);
+static const uint LISTED_ROOM = 32768u;  // rt_light_list.hpp MAX_LISTED_TORCHES
+static const uint NO_LISTED_LIGHT = 0xFFFFFFFFu;
+
+// Torch `index` of this trace's list, or (`last`) of the last trace's as that trace had it.
+ListedLight ListedLightOf(uint index, bool last) {
+  return lights_all[(last ? LISTED_ROOM - listed_first : listed_first) + index];
+}
+// The number of this trace's torch `index` in the last trace's list (`to_last`), or of that list's torch in this one's.
+uint OtherListed(uint index, bool to_last) {
+  if (index >= (to_last ? listed_lights : listed_lights_last)) return NO_LISTED_LIGHT;
+  return light_maps[(to_last ? 0u : LISTED_ROOM) + index];
+}
+#endif
+
+// Light `index`'s kind byte (its word selected, not indexed).
+uint LightKind(uint index) {
+  const uint4 words = light_kinds[index >> 4u];
+  const uint lane = (index >> 2u) & 3u;
+  return (((lane == 0u) ? words.x : (lane == 1u) ? words.y : (lane == 2u) ? words.z : words.w) >> ((index & 3u) * 8u)) & 0xFFu;
+}
+
 // Whether light `index` falls off linearly, 1 - distance / reach, as the game's shader that drew it; else squared (smooth;
 // an older addon's lights all). Each site picks between its linear form and its smooth one written as before the kinds, so
 // the compiler orders the smooth lights' products as it did and their bytes stay.
-bool LightLinear(uint index) {
-  // Its byte (selected, not indexed).
-  const uint4 words = light_kinds[index >> 4u];
-  const uint lane = (index >> 2u) & 3u;
-  const uint kind = (((lane == 0u) ? words.x : (lane == 1u) ? words.y : (lane == 2u) ? words.z : words.w)
-                     >> ((index & 3u) * 8u))
-                    & 0xFFu;
-  return kind == LIGHT_LINEAR;
-}
+bool LightLinear(uint index) { return (LightKind(index) & LIGHT_LINEAR) != 0u; }
 
-// Where the rays toward a local light stop before it (metres; at most half the way): its lamp, torch or fire's wood.
-static const float LIGHT_CLEARANCE = 0.5f;
+// Whether light `index` is a real one (torch_falloff.hlsli): that falloff is then the one its brightness was fitted to.
+bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
+
+// Where a ray toward a point `reach` away ends, a light's point too: two offsets short of it, so the wall a torch hangs on
+// blocks its light [NV: RTXDI FullSample RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:25]. Attila's torches stand in
+// no mesh of their own (their stand ends 0.64 m below the lamp, what is nearer is a wall); one to three lamps in a hundred of a town
+// sit inside a beam or wall of their house and lose most of their light (8,381 places in two recordings).
+static const float SHADE_RAY_OFFSET = 0.01f;   // a ray that shades [NV: the same, :84]
+static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse [NV: the same, :19, :34] or at a path's hit [NV: RAB_PathTracer.hlsli:365]
+float VisibilityReach(float reach, float offset) { return max(offset, reach - 2.f * offset); }
 // ours: the nearest a light's point may be to a ray's origin and still get a ray (metres; nearer, or a NaN distance, the ray
 // has no direction): rt_lights' reach test leaves such a light its bit and DiVisible reads it visible, one value for both.
 static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;
@@ -181,24 +223,78 @@ float Luminance(float3 color) {
 // rt_core.hpp Host::local_light_scale).
 static const uint SUN_LIGHT_TEXEL = 2u;
 
-// What local light `index` gives a surface at `surface` facing `normal` (its colour at the game's diffuse scale, its
-// shader's falloff (LightLinear), its angle; 0 out of reach or behind), its direction and distance. Unscaled, the paths'
-// torch light in Attila came out 250 times the game's (walls blown out white, ATN's debug44).
-float3 LightArriving(uint index, float3 surface, float3 normal, out float3 direction, out float light_distance) {
-  const float3 to_light = lights[index].xyz - surface;
-  light_distance = length(to_light);
-  direction = to_light / max(light_distance, 1e-6f);
-  if (light_distance >= lights[index].w || light_distance <= 1e-3f) return 0.f;
-  const float n_dot_l = dot(normal, direction);
-  if (n_dot_l <= 0.f) return 0.f;
-  const float falloff = 1.f - light_distance / lights[index].w;
-  const float diffuse_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
-  if (LightLinear(index)) {
-    return max(light_colours[index].rgb, 0.f) * (falloff * n_dot_l) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);
-  }
-  return max(light_colours[index].rgb, 0.f) * (falloff * falloff * n_dot_l) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);
+// A real light's falloff at `surface` toward `light_point`: a point LightPoint picked on its sphere, or its centre for no picked
+// point (the two are the same where LightPoint gives the centre). `place` its centre and reach, `colour` with the diffuse scale.
+float RealLightFalloff(float4 place, float3 colour, bool linear_falloff, float3 surface, float3 light_point) {
+  if (!TorchGivesLight(colour)) return 0.f;
+  const float center_distance = distance(place.xyz, surface);
+  return all(light_point == place.xyz) ? TorchFalloff(linear_falloff, center_distance, place.w)
+                                       : TorchFalloffAtPoint(linear_falloff, center_distance, place.w, light_size);
 }
 
+// LIGHT_ARRIVING's light of a real light, aimed at `light_point` as RealLightFalloff takes it.
+float3 RealLightArriving(float4 place, float3 light_colour, bool linear_falloff, float3 surface, float3 normal, float3 light_point, out float3 direction, out float light_distance) {
+  const float3 to_light = light_point - surface;
+  light_distance = length(to_light);
+  direction = to_light / max(light_distance, 1e-6f);
+  const float n_dot_l = dot(normal, direction);
+  if (n_dot_l <= 0.f) return 0.f;
+  const float diffuse_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
+  const float3 colour = max(light_colour, 0.f) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);
+  return colour * (RealLightFalloff(place, colour, linear_falloff, surface, light_point) * n_dot_l);
+}
+
+// What a local light at `place` (its reach w) gives a surface at `surface` facing `normal` (its colour at the game's diffuse
+// scale, its shader's falloff, its angle; 0 out of reach or behind), its direction and distance. Unscaled, the paths'
+// torch light in Attila came out 250 times the game's (walls blown out white, ATN's debug44). A real light has no reach
+// (RealLightArriving). A macro, so that b4's builds without the list keep their bytes (rt_light_tiles.hlsli
+// LIGHT_PREVIOUS_WORDS: dxc orders a called function's code anew).
+#define LIGHT_ARRIVING(place, colour, linear_falloff)                                                                   \
+  const float3 to_light = place.xyz - surface;                                                                          \
+  light_distance = length(to_light);                                                                                    \
+  direction = to_light / max(light_distance, 1e-6f);                                                                    \
+  if (light_distance >= place.w || light_distance <= 1e-3f) return 0.f;                                                 \
+  const float n_dot_l = dot(normal, direction);                                                                         \
+  if (n_dot_l <= 0.f) return 0.f;                                                                                       \
+  const float falloff = 1.f - light_distance / place.w;                                                                 \
+  const float diffuse_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;                                                         \
+  if (linear_falloff) {                                                                                                 \
+    return max(colour.rgb, 0.f) * (falloff * n_dot_l) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);                  \
+  }                                                                                                                     \
+  return max(colour.rgb, 0.f) * (falloff * falloff * n_dot_l) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);
+
+// b4's light `index`.
+float3 LightArriving(uint index, float3 surface, float3 normal, out float3 direction, out float light_distance) {
+  if (LightReal(index)) {
+    return RealLightArriving(lights[index], light_colours[index].rgb, LightLinear(index), surface, normal, lights[index].xyz, direction,
+                             light_distance);
+  }
+  LIGHT_ARRIVING(lights[index], light_colours[index], LightLinear(index))
+}
+#if defined(PATH_REGIR)
+// Torch `index` of the whole list.
+float3 ListedLightArriving(uint index, float3 surface, float3 normal, out float3 direction, out float light_distance) {
+  const ListedLight torch = ListedLightOf(index, false);
+  const bool linear_falloff = (torch.kind & LIGHT_LINEAR) != 0u;
+  if ((torch.kind & TORCH_REAL) != 0u) {
+    return RealLightArriving(torch.place, torch.colour, linear_falloff, surface, normal, torch.place.xyz, direction, light_distance);
+  }
+  LIGHT_ARRIVING(torch.place, torch.colour, linear_falloff)
+}
+#endif
+
+// The same with the direction and the distance toward `light_point`, a point of its sphere (rt_light_point.hlsli LightPoint).
+// The game's light stays the centre's; a real light is the point's, over its chance.
+float3 LightArriving(uint index, float3 surface, float3 normal, float3 light_point, out float3 direction, out float light_distance) {
+  if (LightReal(index)) {
+    return RealLightArriving(lights[index], light_colours[index].rgb, LightLinear(index), surface, normal, light_point, direction, light_distance);
+  }
+  const float3 arriving = LightArriving(index, surface, normal, direction, light_distance);
+  const float3 to_point = light_point - surface;
+  light_distance = length(to_point);
+  direction = to_point / max(light_distance, 1e-6f);
+  return arriving;
+}
 
 #if defined(OPACITY_MICROMAPS)
 #define SCENE_QUERY(query_flags) RayQuery<(query_flags), RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS>
@@ -778,10 +874,18 @@ float4 StoredHalf(float4 value) {
 #endif
 }
 
-// A hit triangle's normal (the record's pool, in its BLAS's space: turned by the instance's transform), facing back
-// along the ray.
+// A normal of the BLAS's space in the world, not of unit length: by the cofactors of the instance's transform (its inverse transpose
+// times its determinant). By the transform itself, RTXPT's way (DonutGeometryHelpers.hlsli:216, :235), it is right only for one scale
+// on all axes: Unreal's instances are stretched, up to 58 degrees off at 0.5 to 1.8 [NV: dxvk-remix rtx_instance_manager.cpp:301,
+// falcor2 triangle_geometry.slang:477-485]. A mirrored one's sign turns: both callers face it back along the ray.
+float3 WorldNormal(float3 normal, float3x4 object_to_world) {
+  const float3x3 turn = (float3x3)object_to_world;
+  return mul(float3x3(cross(turn[1], turn[2]), cross(turn[2], turn[0]), cross(turn[0], turn[1])), normal);
+}
+
+// A hit triangle's normal (the record's pool, in its BLAS's space: WorldNormal), facing back along the ray.
 float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 object_to_world) {
-  const float3 normal = normalize(mul((float3x3)object_to_world, OctahedralDecode(normal_pool[records[record_index].y + primitive])));
+  const float3 normal = normalize(WorldNormal(OctahedralDecode(normal_pool[records[record_index].y + primitive]), object_to_world));
   return (dot(normal, direction) > 0.f) ? -normal : normal;
 }
 
@@ -789,8 +893,8 @@ float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 o
 // pool's, at HitNormal's slot: the BLAS / CLAS inputs, in its vertex order) and the hit's barycentrics. src: RTXPT 1.9.0
 // Rtxpt/Shaders: the object-space vertices interpolated with (1 - u - v, u, v) (DonutGeometryHelpers.hlsli:153-155,
 // :161-164) through the instance's transform (PathTracerSurfaceBridgeDonut.hlsli:303); the error scale max(max |posW|,
-// the vertices' per-axis max |v| through |M|) (:306-308); the face normal SafeNormalize(cross) in object space, through
-// the transform, SafeNormalize again (DonutGeometryHelpers.hlsli:61-65, :193, :235), turned by its own dot with the ray
+// the vertices' per-axis max |v| through |M|) (:306-308); the face normal SafeNormalize(cross) in object space, into
+// the world (WorldNormal), SafeNormalize again (DonutGeometryHelpers.hlsli:61-65, :193, :235), turned by its own dot with the ray
 // (:237, PathTracerSurfaceBridgeDonut.hlsli:360). A degenerate triangle's zero cross stays zero (SafeNormalize): its
 // starts are posW itself, as RTXPT's.
 struct SurfacePoint {
@@ -812,7 +916,7 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
                                   max(extent.x, max(extent.y, extent.z)));
   const float3 object_cross = cross(v1 - v0, v2 - v0);
   const float3 object_normal = object_cross * rsqrt(max(1.175494351e-38f, dot(object_cross, object_cross)));
-  const float3 world_normal = mul((float3x3)object_to_world, object_normal);
+  const float3 world_normal = WorldNormal(object_normal, object_to_world);
   const float3 flat_normal = world_normal * rsqrt(max(1.175494351e-38f, dot(world_normal, world_normal)));
   surface_point.face_normal = (dot(-direction, flat_normal) >= 0.f) ? flat_normal : -flat_normal;
   return surface_point;
@@ -838,7 +942,8 @@ Neighbours LoadNeighbours(int2 pixel) {
   return neighbours;
 }
 
-// The surface's normal from the neighbour nearer in depth on each axis (none across depth edges), facing the camera.
+// The surface's normal from the neighbour nearer in depth on each axis (none across depth edges), facing the camera. The sky has no
+// place (rt_positions writes 0: the map's origin, or the camera with places from the eye), so no step is taken toward it.
 float3 SurfaceNormalOf(int2 pixel, float4 position, Neighbours neighbours) {
   const int2 last = int2(width, height) - 1;
   const float4 left = neighbours.left;
@@ -847,8 +952,12 @@ float3 SurfaceNormalOf(int2 pixel, float4 position, Neighbours neighbours) {
   const float4 below = neighbours.below;
   // At the screen's edge the neighbour past it is the pixel itself: the one inside (else no normal, and a reflection's ray turned
   // back toward the camera: a black line down each side of the water, ATN 2026-11-03).
-  const float3 along_x = (pixel.x == 0 || (pixel.x != last.x && abs(right.w - position.w) < abs(left.w - position.w))) ? right.xyz - position.xyz : position.xyz - left.xyz;
-  const float3 along_y = (pixel.y == 0 || (pixel.y != last.y && abs(below.w - position.w) < abs(above.w - position.w))) ? below.xyz - position.xyz : position.xyz - above.xyz;
+  const float3 along_x = (pixel.x == 0 || (pixel.x != last.x && abs(right.w - position.w) < abs(left.w - position.w)))
+                             ? ((right.w > 0.f) ? right.xyz - position.xyz : 0.f)
+                             : ((left.w > 0.f) ? position.xyz - left.xyz : 0.f);
+  const float3 along_y = (pixel.y == 0 || (pixel.y != last.y && abs(below.w - position.w) < abs(above.w - position.w)))
+                             ? ((below.w > 0.f) ? below.xyz - position.xyz : 0.f)
+                             : ((above.w > 0.f) ? position.xyz - above.xyz : 0.f);
   const float3 to_camera = sun[uint2(1, 0)].xyz - position.xyz;
   float3 normal = cross(along_y, along_x);
   const float normal_length = length(normal);

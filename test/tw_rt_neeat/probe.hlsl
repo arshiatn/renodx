@@ -7,6 +7,10 @@
 // floor of one pixel a metre, torches with the game's smooth fall-off, each blocked in half of the floor's 8 m squares.
 // Pick: a frame of picks, votes and all. Truth: every torch at every pixel. The floor's colour is not in LightAt, as at a
 // path's hit. PROBE_SHIFT (a fault of the picture, not of the bridge): a pixel's light lands that far aside.
+cbuffer Paths : register(b3) {  // rt_camera.hlsli's last two
+  float neeat_firefly_threshold;
+  float neeat_firefly_training;
+};
 #include NEEAT_BRIDGE
 
 StructuredBuffer<float4> probe_lights : register(t0);   // place, reach

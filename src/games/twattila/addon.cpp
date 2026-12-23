@@ -16,6 +16,7 @@
 // The traced global illumination's official form (R-2385): Attila 64 alone; the other Total War add-ons and 32-bit Attila share the
 // headers without it.
 #define RENODX_TW_TRACED_GI_FORM
+#define RT_LIGHT_LIST 1  // Torch and Fire Lights "All" (rt_light_table.h)
 #endif
 
 #include <algorithm>
@@ -4751,6 +4752,31 @@ bool AttachAddon() {
   if (attached) return true;
   twattila::pass_timing::Install("attila");
   if constexpr (ATTILA64) {
+    // A dump of every draw looks before the motion's own callback puts the game's bindings back.
+    twattila::pass_dump::internal::restore_game_state = twattila::object_motion::internal::RestoreBindings;
+    twattila::pass_dump::internal::game_shaders = [](reshade::api::command_list* cmd_list) {
+      using enum reshade::api::pipeline_stage;
+      return std::format(R"("vs":"0x{:08X}","ps":"0x{:08X}","cs":"0x{:08X}")", renodx::utils::state::GetCurrentShaderHash(cmd_list, vertex_shader),
+                         renodx::utils::state::GetCurrentShaderHash(cmd_list, pixel_shader),
+                         renodx::utils::state::GetCurrentShaderHash(cmd_list, compute_shader));
+    };
+    twattila::pass_dump::internal::constant_frame_rate = [](uint32_t frames_per_second) {
+      // The frame update's own read of it ("mov ecx, [rip + 0x46A3557]", "test ecx, ecx") tells the game's build.
+      constexpr uintptr_t READ_AT = 0x570773;
+      constexpr std::array<uint8_t, 8> READ = {0x8B, 0x0D, 0x57, 0x35, 0x6A, 0x04, 0x85, 0xC9};
+      constexpr uintptr_t FRAME_RATE = 0x4C13CD0;
+      constexpr DWORD READABLE = PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE;
+      MEMORY_BASIC_INFORMATION code = {};
+      MEMORY_BASIC_INFORMATION data = {};
+      if (VirtualQuery(reinterpret_cast<const void*>(READ_AT), &code, sizeof(code)) == 0 || code.State != MEM_COMMIT || (code.Protect & READABLE) == 0
+          || std::memcmp(reinterpret_cast<const void*>(READ_AT), READ.data(), READ.size()) != 0
+          || VirtualQuery(reinterpret_cast<const void*>(FRAME_RATE), &data, sizeof(data)) == 0 || data.State != MEM_COMMIT
+          || (data.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE)) == 0) {
+        return false;
+      }
+      InterlockedExchange(reinterpret_cast<volatile LONG*>(FRAME_RATE), static_cast<LONG>(frames_per_second));
+      return true;
+    };
     twattila::forward_census::Install(LIGHT_BOUNCE_DRAWS);
   }
 
@@ -4993,6 +5019,9 @@ bool AttachAddon() {
     host.unit_flush_offered = twattila::attila64_plugin_link::UnitFlushOffered;
     // With the page's `.torch_di = ATTILA64` (the row) and torch_di_host's light draws below: this host packs the light surface.
     host.torch_di_ask = twattila::torch_di_host::Ask;
+    if (twattila::dlaa_bridge::RecorderAsked()) {
+      host.record_surface = twattila::torch_di_host::RecordSurface;
+    }
     // With the page's `.unified` (the slider's place).
     twattila::rt_scene::internal::unified_installed = twattila::dlaa_bridge::RT_UNIFIED_PATHS;
   } else {

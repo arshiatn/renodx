@@ -60,8 +60,11 @@ with DLSS: no smear.
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
   units) follow the map's scale: one map unit counts as 10 m.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
-  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: **Balanced ReSTIR Light** is Ray Traced by default, with Reset and with **RT/PT**, as RTX Remix at its High and
+  Ultra quality: bounce light right beside objects is no longer a little dark. A little heavier than Basic. A preset saved at
+  Basic, the old default, takes it once; pick Basic again under Global Illumination's More Options if you want it. Off stays.
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: Sky Debanding saved as on is off once, and Shadow Casters Out of View is on once.
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
@@ -71,6 +74,8 @@ with DLSS: no smear.
   light there.
 - Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
   foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
+- Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
+  what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
@@ -492,7 +497,7 @@ Not done (what, why, smallest step):
 - Checked, nothing changed: the campaign's global terrain (026CBC61) isn't in the rays, so nothing is doubled under the
   terrain tiles (377DE0D5); every tile lies inside its chunks' bounds, so it stays out until a trace shows its mesh has holes
   there.
-- **Not done:** the torch softness, the rays' 0.5 m clearance and the AO / Light Bounce ranges are in map units on the
+- **Not done:** the torch softness, the torch rays' end (2 cm before the lamp) and the AO / Light Bounce ranges are in map units on the
   campaign (Pharaoh has no campaign scale for them); Troy, Rome II, Thrones and WH1-2 still don't draw the Debug View; run
   in game.
 

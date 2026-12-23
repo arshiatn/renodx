@@ -23,7 +23,7 @@
 //    the fix (DiStore zeroed a pixel with any negative channel) fails every pixel.
 // 6. Light translation (review pdi4cr_ S9): a permuted light_previous with one light new and one of the last trace's
 //    gone; the history's picks (marked by their uv) follow their light to its new index (RAB_TranslateLightIndex, the
-//    temporal group's DiCurrentBuild) and the gone light's history is killed. CONTROL: light_previous each its own place
+//    list's map back, light_maps) and the gone light's history is killed. CONTROL: light_previous each its own place
 //    (the lights not moved) must carry none to the new index and pick the gone light's history.
 // 7. A light at a pixel's point (d = 0, review pdi4cr_ S10): DiLight is 0 there, so no NaN reaches the target or the
 //    reservoirs, with or without the target guard; that pixel never picks it, every pixel's slm light finite and > 0. It
@@ -54,17 +54,19 @@
 //    mode and the table rt_d3d12.hpp uploads agree. Mutants: the controls.
 // 17. The paths' torch light (B2, G2-G5): rt_path's TorchLight over rt_light_pdf's and rt_regir_presample's passes, over 1024
 //    frames and a cloud of surfaces among walls, in and out of the cells, against the sum over all lights: the mean within
-//    3 standard errors (of 16 blocks of frames; at most 0.5 %) at 29 and 128 lights, cells of 0.5 m (and the 2 m before
-//    R-2379), the cells' centre 1.7 m and (128) 40 m up. The draws are the same each run; should a change put a cell past 3
+//    3 standard errors (of 16 blocks of frames; at most 0.5 %) at 29 and 128 lights, 1,000 and 9,576 of the whole list, cells of
+//    0.5 m (and the 2 m before R-2379; for 1,000 and more with RTXDI's 32 samples a slot too), the cells' centre 1.7 m and (128)
+//    40 m up. The draws are the same each run; should a change put a cell past 3
 //    (0.9 % by chance), judge it over 1024 other frames (1025-2048) too: past 3 again on the same side fails. A surface's
 //    noise is told, with another repository's (its uniform candidates) beside it. Mutants: lights left out that do not
 //    reach a cell's centre, or its volume.
-// 18. The lights' powers (G3, G4): every MIP of light_pdf against the CPU's averages; the power tiles' picks in proportion to
-//    the powers (chi-square over their 131072, |z| <= 4), each pick's weight one over its light's share, no light of power
-//    0 picked. Mutants: powers without the reach; MIPs of the wrong lights.
-// 19. The last trace's lights (B1): di_last_lights' 128 lights read as b4's are; and a light twice as bright as in the last
+// 18. The torches' powers (G3, G4, R-2536) at 1, 128, 129, 9,576 and all 32,768 of the list: every MIP of light_pdf against the
+//    CPU's averages (a texel past the list 0, so the last MIP holds the sum); the power tiles' picks in proportion to the powers
+//    (chi-square over their 131072, |z| <= 4), each pick's weight one over its torch's share, none of power 0 picked. Mutants:
+//    powers without the reach; every torch a column off; the small MIPs written before the large ones.
+// 19. The last trace's lights (B1): 128 lights of the list's other half read as b4's are; and a light twice as bright as in the last
 //    trace, its history M 20 counted as 4: W is 5 / 6 (the history's pick) or 5 / 3 (this trace's, in 1 / 5 of the pixels),
-//    mean 1. Mutants: the colours read a light off; the last light's colour this trace's (W 1 everywhere).
+//    mean 1. Mutants: this trace's half read; the last light's colour this trace's (W 1 everywhere).
 // 20. The three reservoir arrays (S1): RTXDI's own ReSTIRDIContext turns them as rt_d3d12.hpp's di_last_array and the
 //    shaders do, after a play's frame shift too (both lines read from rt_d3d12.hpp; CONTROL: no turn); at each of the
 //    three turns the passes leave the last trace's array as it was and carry its picks. Mutant: the shading over the
@@ -86,6 +88,14 @@
 //    the cosine.
 // 25. The temporal bias ray's scene: with DI_LAST_SCENE the last trace's, from the last trace's surface; without it this
 //    trace's. Mutants: this trace's scene with the flag; the current surface.
+// 26. The first surfaces' torch light from the whole list (R-2536, LIGHTS_ALL): powers, cells, then the initial, temporal and
+//    spatial passes over a floor of 173 x 97 m among part 17's walls, each frame's list in the other half; every 16th pixel's
+//    light over 512 frames, no boiling filter, against the sum over all torches with rays, within 3 standard errors (at most
+//    0.5 %) at 29 (beside the tiles' lists), 128, 1,000 and 9,576 torches; no torch: no light. The halves begun the other way
+//    round give the same bits; the list shuffled each frame the same mean light and history, and the same noise within 2 %.
+//    Mutants: torches that reach over 12 m without a power; the ray to the last candidate's sample (planted: the library's out
+//    sample keeps every candidate's, as a dxc fault once left it); shuffled with only the map back; shuffled with neither
+//    (each torch another, one to one: the mean holds then, the noise does not: over 10 % more).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -167,30 +177,32 @@ struct Bound {
   UINT mips = 1;
 };
 
-// b4 up to its falloffs (rt_scene.hlsli Lights), what di_last_lights keeps.
-struct Lights {
-  std::array<std::array<float, 4>, 128> places;
-  uint32_t count;
-  std::array<uint32_t, 3> unused;
-  std::array<std::array<float, 4>, 128> colours;
-  std::array<uint32_t, 32> previous;
-  std::array<uint32_t, 32> kinds;
+// A torch of the whole list (dlaa_bridge.h RtLight, rt_scene.hlsli ListedLight), the room of a trace's list, no such torch.
+struct ListedTorch {
+  std::array<float, 3> place;
+  float reach;
+  std::array<float, 3> colour;
+  uint32_t kind;
 };
+constexpr uint32_t LISTED_ROOM = 32768;
+constexpr uint32_t NO_TORCH = 0xFFFFFFFFu;
 
 // A shader's build: its file in the helper's folder, more defines and a mutant's change (`from`, once, to `to` in the
-// file named `file`).
+// file named `file`), with a second one in another file where one text is not enough.
 struct Shader {
   std::wstring file;
   std::vector<std::wstring> defines = {L"PATH_DI"};
-  struct {
+  struct Mutant {
     std::wstring file;
     std::string from;
     std::string to;
-  } mutant = {};
+  };
+  Mutant mutant = {};
+  Mutant second = {};
   std::string repository = {};  // empty: the repository under test
 };
 
-// DXC's own include handler, the mutant's file changed.
+// DXC's own include handler, the mutant's files changed.
 class Includes final : public IDxcIncludeHandler {
  public:
   Includes(IDxcUtils* utils, IDxcIncludeHandler* files, const Shader& shader) : utils_(utils), files_(files), shader_(shader) {}
@@ -198,26 +210,32 @@ class Includes final : public IDxcIncludeHandler {
     const HRESULT loaded = files_->LoadSource(name, source);
     return SUCCEEDED(loaded) ? Change(name, source) : loaded;
   }
-  // `source` (the file `name`) with the mutant's change if it is that file.
+  // `source` (the file `name`) with the mutant's changes if it is one of their files.
   HRESULT Change(std::wstring_view name, IDxcBlob** source) {
-    if (shader_.mutant.file.empty() || !name.ends_with(shader_.mutant.file)) return S_OK;
+    const HRESULT first = Change(shader_.mutant, name, source, &applied_);
+    return SUCCEEDED(first) ? Change(shader_.second, name, source, &second_applied_) : first;
+  }
+  HRESULT Change(const Shader::Mutant& mutant, std::wstring_view name, IDxcBlob** source, bool* applied) {
+    if (mutant.file.empty() || !name.ends_with(mutant.file)) return S_OK;
     std::string text(static_cast<const char*>((*source)->GetBufferPointer()), (*source)->GetBufferSize());
     std::erase(text, '\r');
-    const size_t at = text.find(shader_.mutant.from);
-    if (at == std::string::npos || text.find(shader_.mutant.from, at + 1) != std::string::npos) {
-      std::printf("mutant: its text is not once in %ls\n", shader_.mutant.file.c_str());
+    const size_t at = text.find(mutant.from);
+    if (at == std::string::npos || text.find(mutant.from, at + 1) != std::string::npos) {
+      std::printf("mutant: its text is not once in %ls\n", mutant.file.c_str());
       return E_FAIL;
     }
-    text.replace(at, shader_.mutant.from.size(), shader_.mutant.to);
+    text.replace(at, mutant.from.size(), mutant.to);
     ComPtr<IDxcBlobEncoding> changed;
     const HRESULT made = utils_->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &changed);
     if (FAILED(made)) return made;
     (*source)->Release();
     *source = changed.Detach();
-    applied_ = true;
+    *applied = true;
     return S_OK;
   }
-  [[nodiscard]] bool Applied() const { return applied_ || shader_.mutant.file.empty(); }
+  [[nodiscard]] bool Applied() const {
+    return (applied_ || shader_.mutant.file.empty()) && (second_applied_ || shader_.second.file.empty());
+  }
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** object) override {
     if (id != __uuidof(IDxcIncludeHandler) && id != __uuidof(IUnknown)) return E_NOINTERFACE;
     *object = this;
@@ -231,6 +249,7 @@ class Includes final : public IDxcIncludeHandler {
   IDxcIncludeHandler* files_;
   const Shader& shader_;
   bool applied_ = false;
+  bool second_applied_ = false;
 };
 
 }  // namespace
@@ -487,7 +506,15 @@ int main(int argc, char** argv) {
   const uint64_t array_bytes = uint64_t{layout.reservoirArrayPitch} * sizeof(RTXDI_PackedDIReservoir);
   ComPtr<ID3D12Resource> reservoirs = buffer(array_bytes * ARRAYS, D3D12_HEAP_TYPE_DEFAULT,
                                              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-  ComPtr<ID3D12Resource> last_lights = buffer(sizeof(Lights), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  // The torches' whole list, this trace's half and the last trace's (t32), and its two maps (t33): written here between the passes.
+  const ComPtr<ID3D12Resource> torch_list = buffer(sizeof(ListedTorch) * LISTED_ROOM * 2, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+  const ComPtr<ID3D12Resource> torch_maps = buffer(sizeof(uint32_t) * LISTED_ROOM * 2, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+  ListedTorch* list_written = nullptr;
+  uint32_t* maps_written = nullptr;
+  CHECK(SUCCEEDED(torch_list->Map(0, nullptr, reinterpret_cast<void**>(&list_written))));
+  CHECK(SUCCEEDED(torch_maps->Map(0, nullptr, reinterpret_cast<void**>(&maps_written))));
+  const std::map<std::string, Bound> list_bound = {{"lights_all", {torch_list.Get(), DXGI_FORMAT_UNKNOWN, LISTED_ROOM * 2, sizeof(ListedTorch)}},
+                                                   {"light_maps", {torch_maps.Get(), DXGI_FORMAT_R32_UINT, LISTED_ROOM * 2}}};
   std::array<uint8_t, OFFSETS * 2> offset_bytes = {};
   rtxdi::FillNeighborOffsetBuffer(offset_bytes.data(), OFFSETS, ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy);
   std::array<float, OFFSETS * 2> offset_floats = {};
@@ -547,7 +574,7 @@ int main(int argc, char** argv) {
       return false;
     }
     if (!handler.Applied()) {
-      std::printf("mutant: %ls was not read\n", shader.mutant.file.c_str());
+      std::printf("mutant: %ls or %ls was not read\n", shader.mutant.file.c_str(), shader.second.file.c_str());
       return false;
     }
     ComPtr<IDxcBlob> object;
@@ -597,7 +624,7 @@ int main(int argc, char** argv) {
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     return SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&pass->heap)));
   };
-  // The views: `bound` by name (an array's elements as name[i]), the rest null; the cbuffers as zeros.
+  // The views: `bound` by name (an array's elements as name[i]), the torches' list, the rest null; the cbuffers as zeros.
   const auto bind_pass = [&](Pass* pass, const std::map<std::string, Bound>& bound) {
     D3D12_SHADER_DESC shader_desc = {};
     pass->reflection->GetDesc(&shader_desc);
@@ -610,7 +637,8 @@ int main(int argc, char** argv) {
       for (UINT element = 0; element < std::max(bind.BindCount, 1u); ++element) {
         const std::string name = (bind.BindCount > 1) ? std::format("{}[{}]", bind.Name, element) : std::string(bind.Name);
         const auto found = bound.find(name);
-        const Bound view_of = (found != bound.end()) ? found->second : Bound{};
+        const auto in_list = list_bound.find(name);
+        const Bound view_of = (found != bound.end()) ? found->second : ((in_list != list_bound.end()) ? in_list->second : Bound{});
         if (bind.Type == D3D_SIT_CBUFFER) {
           ID3D12ShaderReflectionConstantBuffer* cbuffer = pass->reflection->GetConstantBufferByName(bind.Name);
           D3D12_SHADER_BUFFER_DESC cbuffer_desc = {};
@@ -653,8 +681,13 @@ int main(int argc, char** argv) {
                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = view_of.mips}};
           if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-            view.Buffer = {.NumElements = 1};
-            if (format == DXGI_FORMAT_R32G32B32A32_FLOAT) view.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+            view.Buffer = {.NumElements = view_of.elements};
+            if (bind.Type == D3D_SIT_STRUCTURED) {
+              view.Format = DXGI_FORMAT_UNKNOWN;
+              view.Buffer.StructureByteStride = std::max(view_of.stride, 4u);
+            } else if (format == DXGI_FORMAT_R32G32B32A32_FLOAT) {
+              view.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+            }
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             view.Texture2DArray = {.MipLevels = 1, .ArraySize = 1};
@@ -761,6 +794,29 @@ int main(int argc, char** argv) {
   uint32_t light_total = LIGHTS;
   uint32_t last_array = 2;
   float light_size = 0.1f;
+  // The torches' list of this trace: `whole` (written by write_whole), or empty: b4's lights with light_previous' places in the last.
+  std::vector<ListedTorch> whole;
+  uint32_t listed_first = 0;
+  uint32_t listed_last = 0;
+  const auto list_of_b4 = [&] {
+    std::vector<ListedTorch> torches(lights.size());
+    for (uint32_t light = 0; light < torches.size(); ++light) {
+      torches[light] = {.place = {lights[light][0], lights[light][1], lights[light][2]},
+                        .reach = lights[light][3],
+                        .colour = {colours[light][0], colours[light][1], colours[light][2]},
+                        .kind = (kinds[light >> 2] >> ((light & 3) * 8)) & 0xFFu};
+    }
+    return torches;
+  };
+  // This trace's half and both maps; `last_place`: each torch's number in the last trace's list.
+  const auto write_list = [&](std::span<const ListedTorch> torches, std::span<const uint32_t> last_place) {
+    std::ranges::copy(torches, list_written + listed_first);
+    std::fill_n(maps_written, LISTED_ROOM * 2, NO_TORCH);
+    for (uint32_t torch = 0; torch < last_place.size(); ++torch) {
+      maps_written[torch] = last_place[torch];
+      if (last_place[torch] != NO_TORCH) maps_written[LISTED_ROOM + last_place[torch]] = torch;
+    }
+  };
   // The constants a pass reads (set_bytes leaves out a cbuffer it does not).
   const auto set_constants = [&](Pass* pass, uint32_t frame, uint32_t di_flags, uint32_t flags) {
     set_uint(pass, "Settings", "frame", frame);
@@ -774,6 +830,17 @@ int main(int argc, char** argv) {
     set_bytes(pass, "Lights", "light_colours", colours.data(), sizeof(colours));
     set_bytes(pass, "Lights", "light_previous", previous.data(), sizeof(previous));
     set_bytes(pass, "Lights", "light_kinds", kinds.data(), sizeof(kinds));
+    if (whole.empty()) {
+      std::vector<uint32_t> last_place(light_total);
+      for (uint32_t light = 0; light < light_total; ++light) {
+        const uint32_t byte = (previous[light >> 2] >> ((light & 3) * 8)) & 0xFFu;
+        last_place[light] = (byte == 255) ? NO_TORCH : byte;
+      }
+      write_list(list_of_b4(), last_place);
+    }
+    // b4's listed_lights, listed_first and listed_lights_last by their place: another repository's b4 may not name them.
+    const std::array<uint32_t, 3> listed_words = {whole.empty() ? light_total : static_cast<uint32_t>(whole.size()), listed_first, listed_last};
+    if (pass->mapped.contains("Lights")) std::memcpy(pass->mapped["Lights"] + sizeof(lights) + sizeof(light_total), listed_words.data(), sizeof(listed_words));
     set_uint(pass, "DiPass", "di_block_row_pitch", layout.reservoirBlockRowPitch);
     set_uint(pass, "DiPass", "di_array_pitch", layout.reservoirArrayPitch);
     set_uint(pass, "DiPass", "di_flags", di_flags);
@@ -781,12 +848,32 @@ int main(int argc, char** argv) {
     set_uint(pass, "DiPass", "di_offset_mask", OFFSETS - 1);
     set_uint(pass, "DiPass", "di_last_array", last_array);
   };
-  // This frame's lights as the last trace's (di_last_lights).
+  // This frame's lights as the last trace's (the list's other half).
   const auto keep_lights = [&] {
-    const Lights kept = {.places = lights, .count = light_total, .unused = {}, .colours = colours, .previous = previous, .kinds = kinds};
-    const ComPtr<ID3D12Resource> source = upload(&kept, sizeof(kept));
-    list->CopyBufferRegion(last_lights.Get(), 0, source.Get(), 0, sizeof(kept));
-    return execute();
+    std::ranges::copy(list_of_b4(), list_written + (LISTED_ROOM - listed_first));
+    listed_last = static_cast<uint32_t>(lights.size());
+  };
+  // The DI passes' textures and buffers by name.
+  const auto di_bound = [&] {
+    return std::map<std::string, Bound>{
+        {"positions", {positions_texture.Get()}},
+        {"ambient_positions", {last_positions_texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
+        {"sun", {sun_texture.Get()}},
+        {"light_mask", {mask_texture.Get(), DXGI_FORMAT_R32_UINT}},
+        {"light_history[0]", {history_textures[0].Get(), DXGI_FORMAT_R32_UINT}},
+        {"light_history[1]", {history_textures[1].Get(), DXGI_FORMAT_R32_UINT}},
+        {"di_members", {members_texture.Get(), DXGI_FORMAT_R32G32B32A32_UINT}},
+        {"light_surface", {surface_texture.Get(), DXGI_FORMAT_R32G32B32A32_UINT}},
+        {"light_surface_previous", {previous_surface_texture.Get(), DXGI_FORMAT_R32G32B32A32_UINT}},
+        {"di_reservoirs", {reservoirs.Get(), DXGI_FORMAT_UNKNOWN, layout.reservoirArrayPitch * ARRAYS, sizeof(RTXDI_PackedDIReservoir)}},
+        {"di_offsets", {offsets.Get(), DXGI_FORMAT_R32G32_FLOAT, OFFSETS}},
+        {"di_light[0]", {light_textures[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
+        {"di_light[1]", {light_textures[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
+        {"pair_diffuse", {pair_textures[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
+        {"pair_specular", {pair_textures[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
+        {"di_origin[0]", {origin_textures[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
+        {"di_origin[1]", {origin_textures[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
+    };
   };
   // The tiles' lists to the GPU, and `targets` bound and with their constants.
   const auto prepare = [&](std::span<Pass> targets, bool members_off, uint32_t frame, uint32_t di_flags) {
@@ -797,26 +884,7 @@ int main(int argc, char** argv) {
     fill(members_texture.Get(), members.data(), 16);
     if (!execute()) return false;
     staging.clear();  // the uploads copied (41 MB a run at 4K)
-    const std::map<std::string, Bound> bound = {
-        {"positions", {positions_texture.Get()}},
-        {"ambient_positions", {last_positions_texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
-        {"sun", {sun_texture.Get()}},
-        {"light_mask", {mask_texture.Get(), DXGI_FORMAT_R32_UINT}},
-        {"light_history[0]", {history_textures[0].Get(), DXGI_FORMAT_R32_UINT}},
-        {"light_history[1]", {history_textures[1].Get(), DXGI_FORMAT_R32_UINT}},
-        {"di_members", {members_texture.Get(), DXGI_FORMAT_R32G32B32A32_UINT}},
-        {"light_surface", {surface_texture.Get(), DXGI_FORMAT_R32G32B32A32_UINT}},
-        {"light_surface_previous", {previous_surface_texture.Get(), DXGI_FORMAT_R32G32B32A32_UINT}},
-        {"di_last_lights", {last_lights.Get(), DXGI_FORMAT_UNKNOWN, sizeof(Lights) / 4}},
-        {"di_reservoirs", {reservoirs.Get(), DXGI_FORMAT_UNKNOWN, layout.reservoirArrayPitch * ARRAYS, sizeof(RTXDI_PackedDIReservoir)}},
-        {"di_offsets", {offsets.Get(), DXGI_FORMAT_R32G32_FLOAT, OFFSETS}},
-        {"di_light[0]", {light_textures[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
-        {"di_light[1]", {light_textures[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
-        {"pair_diffuse", {pair_textures[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
-        {"pair_specular", {pair_textures[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
-        {"di_origin[0]", {origin_textures[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
-        {"di_origin[1]", {origin_textures[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
-    };
+    const std::map<std::string, Bound> bound = di_bound();
     for (Pass& pass : targets) {
       bind_pass(&pass, bound);
       set_constants(&pass, frame, di_flags, RECONSTRUCTED);
@@ -933,7 +1001,7 @@ int main(int argc, char** argv) {
   for (uint32_t light = 0; light < LIGHTS; ++light) {
     previous[light >> 2] = (previous[light >> 2] & ~(0xFFu << ((light & 3) * 8))) | (light << ((light & 3) * 8));
   }
-  CHECK(keep_lights());
+  keep_lights();
   // A last trace's reservoirs into every array (the temporal pass reads DI_HISTORY_ARRAY's), copied before the upload buffer
   // goes.
   const auto load_history = [&](const std::vector<RTXDI_PackedDIReservoir>& history) {
@@ -1293,8 +1361,7 @@ int main(int argc, char** argv) {
     bind_pass(&pass, {{"positions", {positions_texture.Get()}},
                       {"sun", {sun_texture.Get()}},
                       {"probe_in", {input.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), sizeof(Float4)}},
-                      {"probe_out", {output.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size() / 2), sizeof(Float4)}},
-                      {"di_last_lights", {last_lights.Get(), DXGI_FORMAT_UNKNOWN, sizeof(Lights) / 4}}});
+                      {"probe_out", {output.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size() / 2), sizeof(Float4)}}});
     set_constants(&pass, 1, di_flags, flags);
     if (!dispatch(&pass, static_cast<UINT>((inputs.size() / 2 + 63) / 64), 1)) return false;
     const std::vector<uint8_t> bytes = read_buffer(output.Get(), 0, size);
@@ -1611,14 +1678,15 @@ int main(int argc, char** argv) {
     failures += part16 ? 0 : 1;
   }
 
-  // The lights' powers' two passes (rt_light_pdf.hlsl) and what they write: light_pdf, 16 x 8 with 5 MIPs, and the power tiles
+  // The torches' powers' four passes (rt_light_pdf.hlsl) and what they write: light_pdf, 256 x 128 with 9 MIPs, and the power tiles
   // at regir_cells' start (rt_d3d12.hpp LIGHT_PDF_*, LIGHT_POWER_TILE*).
   constexpr uint32_t TILE_PICKS = 1024 * 128;
-  constexpr UINT POWER_MIPS = 5;
+  constexpr UINT POWER_MIPS = 9;
+  constexpr UINT LARGE_MIPS = 5;
   ComPtr<ID3D12Resource> powers;
   {
     const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = 16, .Height = 8, .DepthOrArraySize = 1,
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = 256, .Height = 128, .DepthOrArraySize = 1,
                                       .MipLevels = POWER_MIPS, .Format = DXGI_FORMAT_R32_FLOAT, .SampleDesc = {.Count = 1},
                                       .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
     CHECK(SUCCEEDED(device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&powers))));
@@ -1626,107 +1694,126 @@ int main(int argc, char** argv) {
   const auto bind_powers = [&](std::map<std::string, Bound> bound) {
     bound["light_pdf"] = {.resource = powers.Get(), .format = DXGI_FORMAT_R32_FLOAT, .mips = POWER_MIPS};
     for (UINT mip = 0; mip < POWER_MIPS; ++mip) {
-      bound[std::format("light_pdf_mips[{}]", mip)] = {.resource = powers.Get(), .format = DXGI_FORMAT_R32_FLOAT, .mip = mip};
+      bound[(mip < LARGE_MIPS) ? std::format("light_pdf_mips[{}]", mip) : std::format("light_pdf_mips_small[{}]", mip - LARGE_MIPS)] = {.resource = powers.Get(), .format = DXGI_FORMAT_R32_FLOAT, .mip = mip};
     }
     return bound;
   };
   const Shader powers_shader = {.file = L"rt_light_pdf.hlsl", .defines = {}};
+  const Shader large_mips_shader = {.file = L"rt_light_pdf.hlsl", .defines = {L"LIGHT_POWER_MIPS=0"}};
+  const Shader small_mips_shader = {.file = L"rt_light_pdf.hlsl", .defines = {L"LIGHT_POWER_MIPS=5"}};
   const Shader tiles_shader = {.file = L"rt_light_pdf.hlsl", .defines = {L"LIGHT_POWER_TILES"}};
+  // The four's groups (rt_d3d12.hpp BuildTorchCells).
+  constexpr std::array<std::array<UINT, 2>, 4> POWER_GROUPS = {{{32, 16}, {8, 4}, {1, 1}, {4, 128}}};
+  constexpr const char* TORCH_POWER = " * torch.place.w * torch.place.w";
   std::uniform_real_distribution<float> even(0.f, 1.f);
 
-  // 18. 128 random lights, every fifth dark, every third linear.
+  // 18. Random torches, every fifth dark, every third linear.
   {
-    std::vector<double> power(128);
-    for (uint32_t light = 0; light < 128; ++light) {
-      const float reach = 8.f + (17.f * even(random));
-      const bool linear = light % 3 == 0;
-      lights[light] = {0.f, 0.f, 0.f, reach};
-      colours[light] = {3.f * even(random), 3.f * even(random), 3.f * even(random), 1.f};
-      if (light % 5 == 0) colours[light] = {0.f, 0.f, 0.f, 1.f};
-      kinds[light >> 2] = (kinds[light >> 2] & ~(0xFFu << ((light & 3) * 8))) | ((linear ? 1u : 0u) << ((light & 3) * 8));
-      const double luminance = (0.2126 * colours[light][0]) + (0.7152 * colours[light][1]) + (0.0722 * colours[light][2]);
-      power[light] = luminance * std::pow(double{reach}, 2.0) * (linear ? 2.5 : 1.0);
-    }
-    const double total = std::accumulate(power.begin(), power.end(), 0.0);
-    // A light's texel (the Z curve): its even bits x, its odd ones y.
-    const auto texel_of = [](uint32_t index) {
-      std::array<uint32_t, 2> texel = {};
-      for (uint32_t bit = 0; bit < 7; ++bit) texel[bit & 1] |= ((index >> bit) & 1u) << (bit >> 1);
-      return texel;
-    };
     struct Powers {
       uint32_t wrong_texels = 0;
       uint32_t wrong_weights = 0;
       double z = 0.0;
     };
     const ComPtr<ID3D12Resource> tiles = default_buffer(nullptr, size_t{TILE_PICKS} * 8);
-    const auto measure = [&](const Shader& shader, Powers* found) {
-      std::array<Pass, 2> steps;
-      if (!make_pass(shader, &steps[0]) || !make_pass(tiles_shader, &steps[1])) return false;
-      light_total = 128;
-      for (Pass& step : steps) {
-        bind_pass(&step, bind_powers({{"regir_cells", {tiles.Get(), DXGI_FORMAT_R32G32_UINT, TILE_PICKS}}}));
-        set_constants(&step, 1, 0, RECONSTRUCTED);
+    // The first `count` of `torches`; `small_first`: MIPs 6 to 8 before 1 to 5.
+    std::vector<ListedTorch> torches(LISTED_ROOM);
+    std::vector<double> power(LISTED_ROOM);
+    for (uint32_t light = 0; light < LISTED_ROOM; ++light) {
+      ListedTorch& torch = torches[light];
+      torch = {.reach = 8.f + (17.f * even(random)), .kind = (light % 3 == 0) ? 1u : 0u};
+      if (light % 5 != 4) torch.colour = {3.f * even(random), 3.f * even(random), 3.f * even(random)};
+      power[light] = ((0.2126 * torch.colour[0]) + (0.7152 * torch.colour[1]) + (0.0722 * torch.colour[2])) * std::pow(double{torch.reach}, 2.0)
+                     * (torch.kind == 1u ? 2.5 : 1.0);
+    }
+    // A torch's texel (the Z curve): its even bits x, its odd ones y.
+    const auto texel_of = [](uint32_t index) {
+      std::array<uint32_t, 2> texel = {};
+      for (uint32_t bit = 0; bit < 16; ++bit) texel[bit & 1] |= ((index >> bit) & 1u) << (bit >> 1);
+      return texel;
+    };
+    const auto measure = [&](const Shader& shader, uint32_t count, bool small_first, Powers* found) {
+      std::array<Pass, 4> steps;
+      const std::array<const Shader*, 4> shaders = {&shader, &large_mips_shader, &small_mips_shader, &tiles_shader};
+      whole.assign(torches.begin(), torches.begin() + count);
+      write_list(whole, {});
+      for (size_t step = 0; step < steps.size(); ++step) {
+        if (!make_pass(*shaders[step], &steps[step])) return false;
+        bind_pass(&steps[step], bind_powers({{"regir_cells", {tiles.Get(), DXGI_FORMAT_R32G32_UINT, TILE_PICKS}}}));
+        set_constants(&steps[step], 1, 0, RECONSTRUCTED);
       }
-      light_total = LIGHTS;
-      if (!dispatch(&steps[0], 1, 1) || !dispatch(&steps[1], 4, 128)) return false;
+      whole.clear();
+      for (const size_t step : small_first ? std::array<size_t, 4>{0, 2, 1, 3} : std::array<size_t, 4>{0, 1, 2, 3}) {
+        if (!dispatch(&steps[step], POWER_GROUPS[step][0], POWER_GROUPS[step][1])) return false;
+      }
       *found = {};
+      const double total = std::accumulate(power.begin(), power.begin() + count, 0.0);
       for (UINT mip = 0; mip < POWER_MIPS; ++mip) {
-        ComPtr<ID3D12Resource> readback = buffer(4096, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+        ComPtr<ID3D12Resource> readback = buffer(1024 * 128, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
         const D3D12_TEXTURE_COPY_LOCATION to = {
             .pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32_FLOAT, .Width = 16u >> mip, .Height = std::max(8u >> mip, 1u), .Depth = 1, .RowPitch = 256}}};
+            .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32_FLOAT, .Width = 256u >> mip, .Height = std::max(128u >> mip, 1u), .Depth = 1, .RowPitch = 1024}}};
         const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = powers.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = mip};
         list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
         if (!execute()) return false;
         const uint8_t* mapped = nullptr;
         readback->Map(0, nullptr, const_cast<void**>(reinterpret_cast<const void**>(&mapped)));
         const uint32_t below = 1u << (2 * mip);
-        for (uint32_t index = 0; index * below < 128; ++index) {
+        for (uint32_t index = 0; index * below < LISTED_ROOM; ++index) {
           const auto [x, y] = texel_of(index);
-          const uint32_t last = std::min((index + 1) * below, 128u);
-          const double mean = std::accumulate(power.begin() + (index * below), power.begin() + last, 0.0) / (last - (index * below));
+          const uint32_t first = std::min(index * below, count);
+          const double mean = std::accumulate(power.begin() + first, power.begin() + std::min(first + below, count), 0.0) / below;
           float texel = 0.f;
-          std::memcpy(&texel, mapped + (size_t{y} * 256) + (size_t{x} * 4), 4);
+          std::memcpy(&texel, mapped + (size_t{y} * 1024) + (size_t{x} * 4), 4);
           found->wrong_texels += (std::abs(texel - mean) <= 1e-4 * mean) ? 0 : 1;
         }
         readback->Unmap(0, nullptr);
       }
       const std::vector<uint8_t> bytes = read_buffer(tiles.Get(), 0, size_t{TILE_PICKS} * 8);
-      std::vector<double> picked(128);
+      std::vector<double> picked(count);
       for (uint32_t pick = 0; pick < TILE_PICKS; ++pick) {
         std::array<uint32_t, 2> slot = {};
         std::memcpy(slot.data(), bytes.data() + (size_t{pick} * 8), 8);
         const double weight = std::bit_cast<float>(slot[1]);
-        const bool right = slot[0] < 128 && power[slot[0]] > 0.0 && std::abs((weight * power[slot[0]] / total) - 1.0) <= 1e-4;
+        const bool right = slot[0] < count && power[slot[0]] > 0.0 && std::abs((weight * power[slot[0]] / total) - 1.0) <= 1e-4;
         found->wrong_weights += right ? 0 : 1;
-        if (slot[0] < 128) picked[slot[0]] += 1.0;
+        if (slot[0] < count) picked[slot[0]] += 1.0;
       }
+      // Chi-square, the torches of fewer than five picks expected in groups that reach five.
       double chi_square = 0.0;
       double freedom = -1.0;
-      for (uint32_t light = 0; light < 128; ++light) {
-        const double expected = TILE_PICKS * power[light] / total;
-        if (expected <= 0.0) continue;
-        chi_square += (picked[light] - expected) * (picked[light] - expected) / expected;
+      double group_expected = 0.0;
+      double group_picked = 0.0;
+      for (uint32_t light = 0; light < count; ++light) {
+        group_expected += TILE_PICKS * power[light] / total;
+        group_picked += picked[light];
+        if (group_expected < 5.0) continue;
+        chi_square += (group_picked - group_expected) * (group_picked - group_expected) / group_expected;
         freedom += 1.0;
+        group_expected = group_picked = 0.0;
       }
-      found->z = (chi_square - freedom) / std::sqrt(2.0 * freedom);
+      if (freedom > 0.0) found->z = (chi_square - freedom) / std::sqrt(2.0 * freedom);
       return true;
     };
-    Powers now;
+    bool part18 = true;
+    std::string counts;
+    for (const uint32_t count : {1u, 128u, 129u, 9576u, LISTED_ROOM}) {
+      Powers now;
+      CHECK(measure(powers_shader, count, false, &now));
+      part18 = part18 && now.wrong_texels == 0 && now.wrong_weights == 0 && std::abs(now.z) <= 4.0;
+      counts += std::format(" {}: {} texels of 9 MIPs wrong, {} of {} picks without one over their torch's share, z {:.2f};", count, now.wrong_texels, now.wrong_weights,
+                            TILE_PICKS, now.z);
+    }
     Powers no_reach;
-    Powers wrong_mips;
-    CHECK(measure(powers_shader, &now));
-    CHECK(measure(with_mutant(powers_shader, L"rt_light_pdf.hlsl", " * reach * reach", ""), &no_reach));
-    CHECK(measure(with_mutant(powers_shader, L"rt_light_pdf.hlsl", "const uint first = light << (2u * mip);", "const uint first = light;"), &wrong_mips));
-    const bool part18 = now.wrong_texels == 0 && now.wrong_weights == 0 && std::abs(now.z) <= 4.0 && no_reach.wrong_texels > 0 && std::abs(no_reach.z) > 4.0
-                        && wrong_mips.wrong_texels > 0;
-    std::printf("%s 18 the lights' powers: %u texels of 5 MIPs wrong, %u of %u picks without one over their light's share, z %.2f; mutants: no reach %u texels, z "
-                "%.1f; MIPs of the wrong lights %u texels (each must be > 0, z past 4)\n",
-                part18 ? "PASS" : "FAIL", now.wrong_texels, now.wrong_weights, TILE_PICKS, now.z, no_reach.wrong_texels, no_reach.z, wrong_mips.wrong_texels);
+    Powers column_off;
+    Powers small_first;
+    CHECK(measure(with_mutant(powers_shader, L"rt_light_pdf.hlsl", TORCH_POWER, ""), 9576, false, &no_reach));
+    CHECK(measure(with_mutant(powers_shader, L"rt_light_pdf.hlsl", "RTXDI_ZCurveToLinearIndex(id.xy)", "RTXDI_ZCurveToLinearIndex(id.xy + uint2(1u, 0u))"), 128, false,
+                  &column_off));
+    CHECK(measure(powers_shader, 9576, true, &small_first));
+    part18 = part18 && no_reach.wrong_texels > 0 && std::abs(no_reach.z) > 4.0 && column_off.wrong_texels > 0 && small_first.wrong_texels > 0;
+    std::printf("%s 18 the torches' powers:%s mutants: no reach %u texels, z %.1f; a column off %u texels; the small MIPs first %u texels (each must be > 0, z past 4)\n",
+                part18 ? "PASS" : "FAIL", counts.c_str(), no_reach.wrong_texels, no_reach.z, column_off.wrong_texels, small_first.wrong_texels);
     failures += part18 ? 0 : 1;
-    kinds = {};
-    place_lights();
   }
 
   // Parts 19 and 20: the lights far off to a side (no highlight on the floor), so that a permuted history pixel is lit as
@@ -1753,7 +1840,7 @@ int main(int argc, char** argv) {
       expected.push_back(lights[light]);
       expected.push_back({colours[light][0], colours[light][1], colours[light][2], static_cast<float>(kind)});
     }
-    CHECK(keep_lights());
+    keep_lights();
     lights = {};  // this trace's others
     colours = {};
     kinds = {};
@@ -1767,12 +1854,12 @@ int main(int argc, char** argv) {
     uint32_t misread = 0;
     uint32_t misread_mutant = 0;
     CHECK(unlike(probe_shader({L"PROBE_LAST_LIGHT"}), &misread));
-    CHECK(unlike(with_mutant(probe_shader({L"PROBE_LAST_LIGHT"}), SURFACE, "di_last_lights.Load3(2064u + index * 16u)", "di_last_lights.Load3(2048u + index * 16u)"),
+    CHECK(unlike(with_mutant(probe_shader({L"PROBE_LAST_LIGHT"}), L"rt_scene.hlsli", "(last ? LISTED_ROOM - listed_first : listed_first)", "listed_first"),
                  &misread_mutant));
 
     place_far_lights();
     for (auto& tile_list : tile_lists) tile_list = {0u};
-    CHECK(keep_lights());
+    keep_lights();
     for (uint32_t light = 0; light < LIGHTS; ++light) {
       colours[light] = {2.f, 2.f, 2.f, 1.f};
       previous[light >> 2] = (previous[light >> 2] & ~(0xFFu << ((light & 3) * 8))) | (light << ((light & 3) * 8));
@@ -1826,7 +1913,7 @@ int main(int argc, char** argv) {
     Weights last;
     Weights this_trace;
     CHECK(brighter(shipped[1], &last));
-    CHECK(brighter(with_mutant(shipped[1], BRIDGE, "DiLightOf(light_sample.light, light_sample.last)", "DiLightOf(listed, false)"), &this_trace));
+    CHECK(brighter(with_mutant(shipped[1], BRIDGE, "DiLightOf(light_sample.light, light_sample.last)", "DiLightOf(light_sample.last ? OtherListed(light_sample.light, false) : light_sample.light, false)"), &this_trace));
     const double error = 4.0 * std::sqrt(OWN_SHARE * (1.0 - OWN_SHARE) / PIXELS);
     const bool part19 = misread == 0 && misread_mutant > 0 && last.wrong == 0 && std::abs(last.second - OWN_SHARE) <= error && std::abs(last.mean - 1.0) <= 2e-4 + error
                         && this_trace.wrong > 0;
@@ -1874,7 +1961,7 @@ int main(int argc, char** argv) {
       unturned_wrong += ((((shifted + 1) % ARRAYS) * 2) + turn) % ARRAYS == next ? 0 : 1;
     }
     place_far_lights();
-    CHECK(keep_lights());
+    keep_lights();
     // The last trace's array changed, and pixels without its marked pick after the passes.
     const auto turn = [&](const std::array<Shader, 4>& shaders, uint32_t* changed, uint32_t* not_carried) {
       std::array<Pass, 4> turned;
@@ -2052,21 +2139,16 @@ int main(int argc, char** argv) {
       float size;
       float centre;  // their centre's height
       uint32_t lights;
+      uint32_t samples = 8;  // a slot's candidates (REGIR_BUILD_SAMPLES; RTXDI's own 32)
     };
-    // `root` another repository (before R-2379: uniform candidates, no powers); empty: this one.
-    const auto torch = [&](const std::string& root, const std::array<std::string, 2>& change, const Cells& scene, Torch* found) {
-      const bool by_power = root.empty();
-      Shader build = {.file = L"rt_regir_presample.hlsl", .defines = {}, .repository = root};
-      Shader paths = {.file = L"..\\..\\..\\..\\test\\tw_rt_di\\di_probe.hlsl",
-                      .defines = {L"PROBE_TORCH", L"BLOCK_FRAMES=" + std::to_wstring(BLOCK_FRAMES)}, .repository = root};
-      if (!change[0].empty()) build.mutant = {BRIDGE, change[0], change[1]};
-      Pass cells_pass;
-      Pass torch_pass;
-      Pass powers_pass;
-      Pass tiles_pass;
-      if (!make_pass(build, &cells_pass) || !make_pass(paths, &torch_pass)) return false;
-      if (by_power && (!make_pass(powers_shader, &powers_pass) || !make_pass(tiles_shader, &tiles_pass))) return false;
-      // rt_d3d12.hpp's onion (its defaults, REGIR_LIGHTS_PER_CELL, REGIR_BUILD_SAMPLES, REGIR_SAMPLING_JITTER).
+    // The whole list past b4's 128: torches as theirs.
+    std::vector<ListedTorch> many(9576);
+    for (ListedTorch& torch : many) {
+      torch = {.place = {within(-85.f, 85.f), within(1.f, 5.f), within(-85.f, 85.f)}, .reach = within(8.f, 25.f),
+               .colour = {within(0.2f, 3.f), within(0.2f, 3.f), within(0.2f, 3.f)}, .kind = scene_random() & 1u};
+    }
+    // rt_d3d12.hpp's onion (its defaults, REGIR_LIGHTS_PER_CELL, REGIR_BUILD_SAMPLES, REGIR_SAMPLING_JITTER) and its slots.
+    const auto onion = [&](const Cells& scene, bool by_power, uint32_t* slots) {
       constexpr uint32_t LIGHTS_PER_CELL = 512;
       rtxdi::RISBufferSegmentAllocator segments;
       if (by_power) segments.AllocateSegment(TILE_PICKS);
@@ -2081,7 +2163,7 @@ int main(int argc, char** argv) {
                                                  .samplingJitter = 2.f,
                                                  .localLightPresamplingMode = static_cast<uint32_t>(by_power ? REGIR_LOCAL_LIGHT_PRESAMPLING_MODE_POWER_RIS
                                                                                                               : REGIR_LOCAL_LIGHT_PRESAMPLING_MODE_UNIFORM),
-                                                 .numRegirBuildSamples = 8}};
+                                                 .numRegirBuildSamples = scene.samples}};
       for (size_t index = 0; index < calculated.regirOnionLayers.size(); ++index) {
         regir.onionParams.layers[index] = calculated.regirOnionLayers[index];
         regir.onionParams.layers[index].innerRadius *= scene.size;
@@ -2091,8 +2173,30 @@ int main(int argc, char** argv) {
       regir.onionParams.numLayerGroups = static_cast<uint32_t>(calculated.regirOnionLayers.size());
       regir.onionParams.cubicRootFactor = calculated.regirOnionCubicRootFactor;
       regir.onionParams.linearFactor = calculated.regirOnionLinearFactor;
-      const uint32_t slots = context.GetReGIRLightSlotCount();
-      const uint32_t elements = context.GetReGIRCellOffset() + slots;
+      *slots = context.GetReGIRLightSlotCount();
+      return regir;
+    };
+    // `root` another repository (before R-2379: uniform candidates, no powers); empty: this one.
+    const auto torch = [&](const std::string& root, const Shader& powers_build, const std::array<std::string, 2>& change, const Cells& scene, Torch* found) {
+      const bool by_power = root.empty();
+      Shader build = {.file = L"rt_regir_presample.hlsl", .defines = {}, .repository = root};
+      Shader paths = {.file = L"..\\..\\..\\..\\test\\tw_rt_di\\di_probe.hlsl",
+                      .defines = {L"PROBE_TORCH", L"BLOCK_FRAMES=" + std::to_wstring(BLOCK_FRAMES)}, .repository = root};
+      if (by_power) paths.defines.emplace_back(L"PROBE_LIST");
+      if (!change[0].empty()) build.mutant = {BRIDGE, change[0], change[1]};
+      Pass cells_pass;
+      Pass torch_pass;
+      std::array<Pass, 4> powers_passes;
+      if (!make_pass(build, &cells_pass) || !make_pass(paths, &torch_pass)) return false;
+      if (by_power) {
+        const std::array<const Shader*, 4> builds = {&powers_build, &large_mips_shader, &small_mips_shader, &tiles_shader};
+        for (size_t step = 0; step < builds.size(); ++step) {
+          if (!make_pass(*builds[step], &powers_passes[step])) return false;
+        }
+      }
+      uint32_t slots = 0;
+      const ReGIR_Parameters regir = onion(scene, by_power, &slots);
+      const uint32_t elements = regir.commonParams.risBufferOffset + slots;
       const ComPtr<ID3D12Resource> cells = default_buffer(nullptr, size_t{elements} * 8);
       const std::vector<Float4> zeros(size_t{SURFACES} * BLOCKS);
       const ComPtr<ID3D12Resource> output = default_buffer(zeros.data(), zeros.size() * sizeof(Float4));
@@ -2102,9 +2206,15 @@ int main(int argc, char** argv) {
           {"probe_in", {input.Get(), DXGI_FORMAT_UNKNOWN, SURFACES * 2, sizeof(Float4)}},
           {"probe_out", {output.Get(), DXGI_FORMAT_UNKNOWN, SURFACES * BLOCKS, sizeof(Float4)}},
       });
-      light_total = scene.lights;
+      light_total = std::min(scene.lights, 128u);
+      if (scene.lights > 128) {
+        whole.assign(many.begin(), many.begin() + scene.lights);
+        write_list(whole, {});
+      }
       std::vector<Pass*> steps = {&cells_pass, &torch_pass};
-      if (by_power) steps.insert(steps.begin(), {&powers_pass, &tiles_pass});
+      if (by_power) {
+        for (Pass& pass : powers_passes) steps.push_back(&pass);
+      }
       for (Pass* pass : steps) bind_pass(pass, bound);
       for (uint32_t frame = 1; frame <= BLOCKS * BLOCK_FRAMES; ++frame) {
         for (Pass* pass : steps) {
@@ -2112,10 +2222,13 @@ int main(int argc, char** argv) {
           set_bytes(pass, "Lights", "regir", &regir, sizeof(regir));
           set_uint(pass, "Paths", "lights_in_bounce", 128u | 512u);  // LIGHTS_IN_PATHS, LIGHTS_REGIR
         }
-        if (by_power && (!dispatch(&powers_pass, 1, 1) || !dispatch(&tiles_pass, 4, 128))) return false;
+        for (size_t step = 0; by_power && step < powers_passes.size(); ++step) {
+          if (!dispatch(&powers_passes[step], POWER_GROUPS[step][0], POWER_GROUPS[step][1])) return false;
+        }
         if (!dispatch(&cells_pass, (slots + 63) / 64, 1) || !dispatch(&torch_pass, (SURFACES + 63) / 64, 1)) return false;
       }
       light_total = LIGHTS;
+      whole.clear();
       const std::vector<uint8_t> bytes = read_buffer(output.Get(), 0, zeros.size() * sizeof(Float4));
       std::vector<Float4> sums(zeros.size());
       std::memcpy(sums.data(), bytes.data(), bytes.size());
@@ -2151,34 +2264,248 @@ int main(int argc, char** argv) {
     };
     bool part17 = true;
     for (const Cells& scene : {Cells{0.5f, 1.7f, 29}, Cells{0.5f, 1.7f, 128}, Cells{0.5f, 40.f, 128}, Cells{2.f, 1.7f, 29}, Cells{2.f, 1.7f, 128},
-                               Cells{2.f, 40.f, 128}}) {
+                               Cells{2.f, 40.f, 128}, Cells{0.5f, 1.7f, 1000}, Cells{2.f, 1.7f, 1000, 32}, Cells{0.5f, 1.7f, 9576}, Cells{2.f, 1.7f, 9576, 32}}) {
       Torch now;
-      CHECK(torch({}, {}, scene, &now));
+      CHECK(torch({}, powers_shader, {}, scene, &now));
       const bool passed = std::abs(now.mean - 1.0) <= 3.0 * now.error && 3.0 * now.error <= 0.005;
       part17 = part17 && passed;
       std::string beside;
-      if (argc > 4) {
+      if (argc > 4 && scene.lights <= 128) {
         Torch other;
-        CHECK(torch(argv[4], {}, {.size = 2.f, .centre = scene.centre, .lights = scene.lights}, &other));
+        CHECK(torch(argv[4], powers_shader, {}, {.size = 2.f, .centre = scene.centre, .lights = scene.lights}, &other));
         beside = std::format("; the other repository's (2 m, uniform) {:.5f} (standard error {:.5f}), noise {:.3f} / {:.3f}", other.mean, other.error, other.noise_50,
                              other.noise_75);
       }
-      std::printf("%s 17 the paths' torch light, %u lights, cells of %g m, their centre %g m up: %.5f of the exact sum (standard error %.5f, %.1f of them off), noise %.3f / %.3f "
+      std::printf("%s 17 the paths' torch light, %u lights, cells of %g m (%u samples a slot), their centre %g m up: %.5f of the exact sum (standard error %.5f, %.1f of them off), noise %.3f / %.3f "
                   "(median / p75 of %zu lit surfaces)%s\n",
-                  passed ? "PASS" : "FAIL", scene.lights, scene.size, scene.centre, now.mean, now.error, std::abs(now.mean - 1.0) / now.error,
+                  passed ? "PASS" : "FAIL", scene.lights, scene.size, scene.samples, scene.centre, now.mean, now.error, std::abs(now.mean - 1.0) / now.error,
                   now.noise_50, now.noise_75, now.lit, beside.c_str());
     }
     const std::array<std::pair<const char*, const char*>, 2> mutants = {{{"the volume's centre alone", "if (light_distance >= reach) return 0.f;"},
                                                                         {"the volume", "if (inside >= reach) return 0.f;"}}};
     for (const auto& [lights_left_out, reach_test] : mutants) {
       Torch left_out;
-      CHECK(torch({}, {REACH_TEST, reach_test}, {2.f, 40.f, 128}, &left_out));
+      CHECK(torch({}, powers_shader, {REACH_TEST, reach_test}, {2.f, 40.f, 128}, &left_out));
       const bool caught = left_out.mean < 1.0 - (3.0 * left_out.error);
       part17 = part17 && caught;
       std::printf("%s 17 mutant (only the lights that reach %s): %.5f (standard error %.5f; must be under 1 by over 3)\n", caught ? "PASS" : "FAIL",
                   lights_left_out, left_out.mean, left_out.error);
     }
     failures += part17 ? 0 : 1;
+
+    // 26. The floor's pixels 4.5 cm apart, the camera 60 m over its middle, the cells' centre 1.7 m up there.
+    {
+      constexpr float WIDE = 0.045f;
+      constexpr uint32_t STEP = 16;  // of the pixels measured, each way
+      constexpr uint32_t MEASURED = (WIDTH / STEP) * (HEIGHT / STEP);
+      constexpr uint32_t SETTLE = 32;
+      constexpr uint32_t CHAIN_FRAMES = 32;  // a block's
+      constexpr uint32_t LIGHTS_ALL = 32768;
+      constexpr uint32_t DI_NO_BOIL = 128;
+      std::vector<Float4> wide(size_t{WIDTH} * HEIGHT);
+      for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) {
+          const float at[2] = {(static_cast<float>(x) + 0.5f - (WIDTH / 2)) * WIDE, (static_cast<float>(y) + 0.5f - (HEIGHT / 2)) * WIDE};
+          wide[(size_t{y} * WIDTH) + x] = {at[0], 0.f, at[1], std::hypot(at[0], 60.f, at[1])};
+        }
+      }
+      sun[1] = {0.f, 60.f, 0.f, 1.f};
+      fill(sun_texture.Get(), sun.data(), 16);
+      fill(positions_texture.Get(), wide.data(), 16);
+      fill(last_positions_texture.Get(), wide.data(), 16);
+      for (auto& tile_list : tile_lists) {
+        tile_list.resize(29);
+        std::iota(tile_list.begin(), tile_list.end(), 0u);
+      }
+      std::vector<uint32_t> mask;
+      std::vector<std::array<uint32_t, 4>> members;
+      mask_and_members(false, &mask, &members);
+      fill(mask_texture.Get(), mask.data(), 4);
+      fill(members_texture.Get(), members.data(), 16);
+      CHECK(execute());
+      light_size = 0.f;
+      enum class List { HELD, SHUFFLED, SHUFFLED_ONE_MAP, SHUFFLED_NO_MAPS };
+      struct Arm {
+        Cells cells;
+        bool whole_list = true;  // LIGHTS_ALL; else the tiles' lists
+        List order = List::HELD;
+        uint32_t first_half = 0;
+      };
+      struct Chain {
+        double mean = 0.0;   // the frames' light over the exact sum
+        double error = 0.0;
+        double history = 0.0;  // the shaded reservoirs' mean M
+        double history_error = 0.0;
+        double noise = 0.0;  // a frame's deviation over the exact light, the middle pixel's
+        double exact = 0.0;
+        std::vector<Float4> sums;
+      };
+      const auto chain = [&](const Shader& powers_build, const Arm& arm, Chain* found, const Shader& first_build) {
+        const Shader cells_build = {.file = L"rt_regir_presample.hlsl", .defines = {}};
+        const Shader measure_build = {.file = L"..\\..\\..\\..\\test\\tw_rt_di\\di_probe.hlsl",
+                                      .defines = {L"PATH_DI", L"PROBE_FIRST_SURFACES", L"BLOCK_FRAMES=" + std::to_wstring(CHAIN_FRAMES),
+                                                  L"FIRST_FRAME=" + std::to_wstring(SETTLE + 1), L"STEP=" + std::to_wstring(STEP)}};
+        const std::array<const Shader*, 9> builds = {&powers_build, &large_mips_shader, &small_mips_shader, &tiles_shader, &cells_build,
+                                                     &first_build,  &shipped[1],        &shipped[2],        &measure_build};
+        std::array<Pass, 9> steps;
+        uint32_t slots = 0;
+        const ReGIR_Parameters regir = onion(arm.cells, true, &slots);
+        const uint32_t elements = regir.commonParams.risBufferOffset + slots;
+        const ComPtr<ID3D12Resource> cells = default_buffer(nullptr, size_t{elements} * 8);
+        const std::vector<Float4> zeros(size_t{MEASURED} * BLOCKS);
+        const ComPtr<ID3D12Resource> output = default_buffer(zeros.data(), zeros.size() * sizeof(Float4));
+        std::map<std::string, Bound> bound = bind_powers(di_bound());
+        bound["regir_cells"] = {cells.Get(), DXGI_FORMAT_R32G32_UINT, elements};
+        bound["probe_out"] = {output.Get(), DXGI_FORMAT_UNKNOWN, MEASURED * BLOCKS, sizeof(Float4)};
+        for (size_t step = 0; step < steps.size(); ++step) {
+          if (!make_pass(*builds[step], &steps[step])) return false;
+          bind_pass(&steps[step], bound);
+        }
+        std::vector<ListedTorch> torches = list_of_b4();
+        if (arm.cells.lights > 128) torches = many;
+        torches.resize(arm.cells.lights);
+        light_total = std::min(arm.cells.lights, 128u);
+        // Every torch its own number in the last list, or (shuffled) a new order each frame with its map.
+        std::vector<uint32_t> last_place(torches.size());
+        std::iota(last_place.begin(), last_place.end(), 0u);
+        std::mt19937 shuffle(2536);
+        listed_first = arm.first_half;
+        whole = torches;
+        write_list(whole, last_place);
+        listed_first = LISTED_ROOM - listed_first;
+        listed_last = static_cast<uint32_t>(whole.size());
+        write_list(whole, last_place);
+        const std::array<std::array<UINT, 2>, 9> groups = {{POWER_GROUPS[0], POWER_GROUPS[1], POWER_GROUPS[2], POWER_GROUPS[3], {(slots + 63) / 64, 1},
+                                                            {WIDTH / 8, HEIGHT / 8}, {WIDTH / 8, HEIGHT / 8}, {WIDTH / 8, HEIGHT / 8},
+                                                            {((WIDTH / STEP) + 7) / 8, ((HEIGHT / STEP) + 7) / 8}}};
+        bool ran = true;
+        for (uint32_t frame = 1; ran && frame <= SETTLE + (BLOCKS * CHAIN_FRAMES); ++frame) {
+          if (arm.order != List::HELD) {
+            std::vector<uint32_t> order(whole.size());
+            std::iota(order.begin(), order.end(), 0u);
+            std::ranges::shuffle(order, shuffle);
+            const std::vector<ListedTorch> last = whole;
+            for (size_t at = 0; at < order.size(); ++at) whole[at] = last[order[at]];
+            write_list(whole, (arm.order == List::SHUFFLED_NO_MAPS) ? last_place : order);
+            if (arm.order == List::SHUFFLED_ONE_MAP) std::ranges::copy(last_place, maps_written);
+          }
+          for (size_t step = 0; step < steps.size(); ++step) {
+            set_constants(&steps[step], frame, ((frame == 1) ? 0u : DI_HISTORY) | DI_NO_BOIL, RECONSTRUCTED);
+            set_bytes(&steps[step], "Lights", "regir", &regir, sizeof(regir));
+            set_uint(&steps[step], "Paths", "lights_in_bounce", arm.whole_list ? LIGHTS_ALL : 0u);
+          }
+          for (size_t step = 0; ran && step < steps.size(); ++step) {
+            if (step + 1 < steps.size() || frame > SETTLE) ran = dispatch(&steps[step], groups[step][0], groups[step][1]);
+          }
+          if (frame == 1) {
+            // Every pixel's ray starts where the last trace's did: the first frame's origins in both sets (parity 1 writes set 1).
+            const std::vector<uint8_t> origins = read_texture(origin_textures[1].Get(), 8);
+            fill(origin_textures[0].Get(), origins.data(), 8);
+            ran = ran && execute();
+          }
+          last_array = (last_array + 2) % ARRAYS;
+          listed_first = LISTED_ROOM - listed_first;
+        }
+        last_array = 2;
+        listed_first = 0;
+        light_total = LIGHTS;
+        whole.clear();
+        staging.clear();
+        if (!ran) return false;
+        const std::vector<uint8_t> bytes = read_buffer(output.Get(), 0, zeros.size() * sizeof(Float4));
+        found->sums.resize(zeros.size());
+        std::memcpy(found->sums.data(), bytes.data(), bytes.size());
+        std::array<double, BLOCKS> light_blocks = {};
+        std::array<double, BLOCKS> history_blocks = {};
+        std::vector<double> noise;
+        for (uint32_t pixel = 0; pixel < MEASURED; ++pixel) {
+          double sum = 0.0;
+          double squares = 0.0;
+          for (uint32_t block = 0; block < BLOCKS; ++block) {
+            const Float4& part = found->sums[(size_t{block} * MEASURED) + pixel];
+            light_blocks[block] += part[0] / double{CHAIN_FRAMES};
+            history_blocks[block] += part[3] / double{CHAIN_FRAMES} / MEASURED;
+            sum += part[0];
+            squares += part[1];
+          }
+          const double light = found->sums[pixel][2];
+          found->exact += light;
+          constexpr double RUN = double{BLOCKS} * CHAIN_FRAMES;
+          if (light > 0.0) noise.push_back(std::sqrt(std::max((squares / RUN) - ((sum / RUN) * (sum / RUN)), 0.0)) / light);
+        }
+        const auto mean_of = [&](const std::array<double, BLOCKS>& blocks, double over, double* mean, double* error) {
+          double deviation = 0.0;
+          for (const double block : blocks) *mean += block / over / BLOCKS;
+          for (const double block : blocks) deviation += ((block / over) - *mean) * ((block / over) - *mean) / (BLOCKS - 1);
+          *error = std::sqrt(deviation / BLOCKS);
+        };
+        mean_of(light_blocks, (found->exact > 0.0) ? found->exact : 1.0, &found->mean, &found->error);
+        mean_of(history_blocks, 1.0, &found->history, &found->history_error);
+        std::ranges::sort(noise);
+        if (!noise.empty()) found->noise = noise[noise.size() / 2];
+        return true;
+      };
+      bool part26 = true;
+      Chain held;
+      for (const Arm& arm : {Arm{{0.5f, 1.7f, 29}, false}, Arm{{0.5f, 1.7f, 29}}, Arm{{0.5f, 1.7f, 128}}, Arm{{0.5f, 1.7f, 1000}}, Arm{{2.f, 1.7f, 1000, 32}},
+                             Arm{{2.f, 1.7f, 9576, 32}}, Arm{{0.5f, 1.7f, 9576}}}) {
+        Chain now;
+        CHECK(chain(powers_shader, arm, &now, shipped[0]));
+        const bool passed = std::abs(now.mean - 1.0) <= 3.0 * now.error && 3.0 * now.error <= 0.005;
+        part26 = part26 && passed;
+        std::printf("%s 26 the first surfaces' torch light, %u torches from %s, cells of %g m (%u samples a slot): %.5f of the exact sum (standard error %.5f, %.1f of "
+                    "them off), a frame's noise %.3f, the reservoirs' M %.3f\n",
+                    passed ? "PASS" : "FAIL", arm.cells.lights, arm.whole_list ? "the whole list" : "the tiles' lists", arm.cells.size, arm.cells.samples, now.mean, now.error,
+                    std::abs(now.mean - 1.0) / now.error, now.noise, now.history);
+        held = std::move(now);
+      }
+      const Cells most = {0.5f, 1.7f, 9576};
+      Chain none;
+      Chain halves;
+      Chain shuffled;
+      Chain one_map;
+      Chain no_maps;
+      Chain out_sample;
+      Chain short_reach;
+      CHECK(chain(powers_shader, {{0.5f, 1.7f, 0}}, &none, shipped[0]));
+      CHECK(chain(powers_shader, {.cells = most, .first_half = LISTED_ROOM}, &halves, shipped[0]));
+      CHECK(chain(powers_shader, {.cells = most, .order = List::SHUFFLED}, &shuffled, shipped[0]));
+      CHECK(chain(powers_shader, {.cells = most, .order = List::SHUFFLED_ONE_MAP}, &one_map, shipped[0]));
+      CHECK(chain(powers_shader, {.cells = most, .order = List::SHUFFLED_NO_MAPS}, &no_maps, shipped[0]));
+      Shader last_sample = with_mutant(shipped[0], L"rt_di_initial.hlsli",
+                                       "picked = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false), surface, "
+                                       "RTXDI_GetDIReservoirSampleUV(reservoir));",
+                                       "picked = last_candidate;");
+      last_sample.second = {L"InitialSampling.hlsli", "if (selected) {\n        o_selectedSample = candidateSample;\n    }\n    return true;",
+                            "o_selectedSample = candidateSample;\n    return true;"};
+      CHECK(chain(powers_shader, {.cells = most}, &out_sample, last_sample));
+      CHECK(chain(with_mutant(powers_shader, L"rt_light_pdf.hlsl", TORCH_POWER, " * torch.place.w * torch.place.w * (torch.place.w <= 12.f ? 1.f : 0.f)"), {.cells = most},
+                  &short_reach, shipped[0]));
+      const bool dark = std::ranges::all_of(none.sums, [](const Float4& sum) { return sum[0] == 0.f && sum[2] == 0.f; });
+      const bool same_bits = std::memcmp(halves.sums.data(), held.sums.data(), held.sums.size() * sizeof(Float4)) == 0;
+      const auto alike = [&](const Chain& other) {
+        return std::abs(other.mean - held.mean) <= 3.0 * std::hypot(other.error, held.error)
+               && std::abs(other.history - held.history) <= 3.0 * std::hypot(other.history_error, held.history_error);
+      };
+      const double noisier = (shuffled.noise / held.noise) - 1.0;
+      const double noisier_no_maps = (no_maps.noise / held.noise) - 1.0;
+      const auto off = [](const Chain& other) { return std::abs(other.mean - 1.0) > 3.0 * other.error; };
+      const bool caught = off(one_map) && noisier_no_maps > 0.1 && off(out_sample) && off(short_reach);
+      const bool rest = dark && same_bits && alike(shuffled) && std::abs(noisier) <= 0.02 && caught;
+      part26 = part26 && rest;
+      std::printf("%s 26 no torch: dark %d; the halves begun the other way round: the same bits %d; shuffled each frame: %.5f (standard error %.5f), M %.3f (%.4f), alike %d (1 "
+                  "each), noise %+.4f of it (within 0.02); mutants: with the map back alone %.5f (%.5f), the ray to the last candidate's sample %.5f (%.5f), torches over 12 m "
+                  "without a power %.5f (%.5f) (each off 1 by over 3 standard errors), without maps %.5f, noise %+.3f (over 0.1)\n",
+                  rest ? "PASS" : "FAIL", dark ? 1 : 0, same_bits ? 1 : 0, shuffled.mean, shuffled.error, shuffled.history, shuffled.history_error, alike(shuffled) ? 1 : 0,
+                  noisier, one_map.mean, one_map.error, out_sample.mean, out_sample.error, short_reach.mean, short_reach.error, no_maps.mean, noisier_no_maps);
+      failures += part26 ? 0 : 1;
+      light_size = 0.1f;
+      sun[1] = {camera[0], camera[1], camera[2], 1.f};
+      fill(sun_texture.Get(), sun.data(), 16);
+      fill(positions_texture.Get(), positions.data(), 16);
+      fill(last_positions_texture.Get(), last_positions.data(), 16);
+      CHECK(execute());
+    }
     scene_tlas = floor_scene.tlas.Get();
   }
 

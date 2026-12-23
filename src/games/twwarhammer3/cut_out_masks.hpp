@@ -270,7 +270,7 @@ inline constexpr std::array<twattila::rt_scene::PixelMask, 633> CUT_OUT_MASKS = 
     {.pixel_shader = 0x6317E854, .slot = 4, .uv_semantic_index = 1, .row = &unseen_cut_outs_row},
     {.pixel_shader = 0x631BE124, .slot = 10, .uv_semantic_index = 1},
     {.pixel_shader = 0x631D47A1, .slot = 10, .uv_semantic_index = 1},
-    {.pixel_shader = 0x637E69EE, .slot = 0, .uv_semantic_index = 2},
+    {.pixel_shader = 0x637E69EE, .slot = 0, .uv_semantic_index = 1},
     {.pixel_shader = 0x643669D7, .slot = 0, .uv_semantic_index = 1},
     {.pixel_shader = 0x6480FE77, .slot = 12, .uv_semantic_index = 2},
     {.pixel_shader = 0x64DCE6E5, .slot = 10, .uv_semantic_index = 1},

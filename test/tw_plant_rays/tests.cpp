@@ -325,7 +325,7 @@ int main(int argc, char** argv) {
     runtime.frame = 100;
     runtime.traced_frame = 0;
     runtime.atlas_generation = bridge.rt_atlas_generation;
-    runtime.atlas_slices.emplace(leaf_map.Get(), std::pair{ComPtr<ID3D11Resource>(leaf_map), 0u});
+    runtime.atlas_slices.emplace(twattila::rt_scene::internal::AtlasKey(leaf_map.Get(), 3), std::pair{ComPtr<ID3D11Resource>(leaf_map), 0u});
   }
 
   const auto read_buffer = [&](ID3D11Buffer* source, UINT first, UINT count) {

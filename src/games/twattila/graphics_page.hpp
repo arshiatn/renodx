@@ -165,7 +165,7 @@ struct Bindings {
   float* rays_one_at_a_place = nullptr;  // A kept caster goes where another mesh is placed (dlaa_bridge.h RT_ONE_AT_A_PLACE); null: no such row
   float* rays_cascade_unit_cut_outs = nullptr;  // Units from the shadow maps' draws cut out by their mask; null: no such row; on by default: test its masks on the game's bytes before giving it
   float* rays_banner_light = nullptr;  // Every banner lets light through; null: no such row
-  float* rays_branch_cut_outs = nullptr;  // Trunks and branches cut out in the rays as drawn; null: no such row
+  float* rays_branch_cut_outs = nullptr;  // Trunks and branches cut out in the rays as drawn; null: no such row; on by default as the units' above
   float* rays_unseen_cut_outs = nullptr;  // Cut-out masks no trace has shown drawn (rt_core.hpp PixelMask::row); null: no such row
   bool unseen_cut_outs_tested = false;  // true: on by default, not Experimental (a test ran its masks on the game's bytes)
   float* rays_untraced_casters = nullptr;  // Families drawn in no trace (rt_core.hpp SceneShader::held_row); null: no such row
@@ -1305,8 +1305,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "RayTracedBranchCutOuts",
           .binding = b.rays_branch_cut_outs,
           .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Tree Trunk Cut-outs (Experimental)",
+          .default_value = 1.f,
+          .label = "Tree Trunk Cut-outs",
           .section = section,
           .tooltip = "Rays see trunks and branches with the holes the game cuts in them.",
           .is_visible = more_rays,
@@ -1553,8 +1553,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       page.Add(Note("Waiting: another mod changed the game's ambient light.", section, WARNING_TINT,
                     [able] { return able() && screen_space_shadows::AmbientNotAsExpected(); }));
       status("ReSTIR PT is running.", rt_scene::UnifiedState::RUNS);
-      status("ReSTIR PT is getting ready, ReSTIR GI runs until then.", rt_scene::UnifiedState::GETTING_READY);
-      status("ReSTIR GI runs (Log Details says why).", rt_scene::UnifiedState::FALLS_BACK);
+      status("ReSTIR PT is getting ready.", rt_scene::UnifiedState::GETTING_READY);
+      status("ReSTIR PT does not run (Log Details says why).", rt_scene::UnifiedState::FALLS_BACK);
       page.Add(Note("Torches keep the game's light: Shadows is not Ray-Traced.", section, MORE_TINT,
                     [able, b] { return able() && ShadowMethodOf(b) != SHADOW_RAYS; }));
       settings->push_back(new Setting{

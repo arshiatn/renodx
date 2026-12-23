@@ -281,15 +281,19 @@ void PartHost() {
   Report(names(one.early) == first_early && names(one.late) == late && names(two.early) == next_early && names(two.late) == late, "1 the steps of a first and of a second trace");
   if (names(two.early) != next_early || names(one.early) != first_early) std::printf("  %s\n  %s\n", names(one.early).c_str(), names(two.early).c_str());
   // [NV: Sample.cpp:2202-2208] the preset's strength x grey x 1,000 / sqrt(0.18).
-  bool thresholds_right = NeeatState().Begin(ViewOf(1, 200, 100, 1), NO_FILTER).firefly_threshold == 0.f;
+  const NeeatFrame unfiltered = NeeatState().Begin(ViewOf(1, 200, 100, 1), NO_FILTER);
+  const NeeatFrame no_grey = NeeatState().Begin(ViewOf(1, 200, 100, 1, 0.f), {});
+  bool thresholds_right = unfiltered.firefly_threshold == 0.f && unfiltered.firefly_training == 0.f && no_grey.firefly_threshold == 0.f && no_grey.firefly_training == 0.f;
   std::string thresholds;
   constexpr std::array<double, NEEAT_PICKS.size()> THRESHOLDS = {424.2641, 84.8528, 42.4264, 21.2132, 4.2426, 84.8528};
   for (uint32_t mode = 0; mode < THRESHOLDS.size(); ++mode) {
-    const float threshold = NeeatState().Begin(ViewOf(1, 200, 100, 1, 0.18f, mode), {}).firefly_threshold;
-    thresholds_right = thresholds_right && std::abs(threshold - THRESHOLDS[mode]) < 1e-3;
+    const NeeatFrame filtered = NeeatState().Begin(ViewOf(1, 200, 100, 1, 0.18f, mode), {});
+    const float threshold = filtered.firefly_threshold;
+    // SHaRC's training paths: 0.50 in every mode.
+    thresholds_right = thresholds_right && std::abs(threshold - THRESHOLDS[mode]) < 1e-3 && std::abs(filtered.firefly_training - 212.1320) < 1e-3;
     thresholds += std::format(" {:.4f}", threshold);
   }
-  Report(thresholds_right, "1 the firefly filter is on by default, its threshold at a middle grey of 0.18 by the DLSS mode:" + thresholds + "; 0 with the filter off");
+  Report(thresholds_right, "1 the firefly filter is on by default, its threshold at a middle grey of 0.18 by the DLSS mode:" + thresholds + "; SHaRC's training 212.1320 in each; 0 with the filter off or no grey");
   const auto starts_over = [](const NeeatFrame& frame) {
     return frame.control.LastFrameTemporalFeedbackAvailable == 0 && frame.control.HistoricTotalLightCount == 0 && frame.control.BakerConstants.UpdateCounter == 1 && frame.control.GlobalFeedbackUseWeight == 0.f;
   };
@@ -364,14 +368,15 @@ struct ProbeBuffers {
   gpu::ComPtr<ID3D12Resource> lights, colours, blocks, squares, last, colour;
 };
 
-void SetProbe(gpu::Pass* pass, uint32_t count, uint32_t frame, uint32_t block, bool near_screen, float firefly_threshold = 0.f) {
+void SetProbe(gpu::Pass* pass, uint32_t count, uint32_t frame, uint32_t block, bool near_screen, float firefly_threshold = 0.f, float firefly_training = 0.f) {
   gpu::Device::Set(pass, "Probe", "probe_width", WIDTH);
   gpu::Device::Set(pass, "Probe", "probe_height", HEIGHT);
   gpu::Device::Set(pass, "Probe", "probe_count", count);
   gpu::Device::Set(pass, "Probe", "probe_frame", frame);
   gpu::Device::Set(pass, "Probe", "probe_block", block);
   gpu::Device::Set(pass, "Probe", "probe_near", uint32_t{near_screen ? 1u : 0u});
-  gpu::Device::Set(pass, "NeeatFirefly", "neeat_firefly_threshold", firefly_threshold);
+  gpu::Device::Set(pass, "Paths", "neeat_firefly_threshold", firefly_threshold);
+  gpu::Device::Set(pass, "Paths", "neeat_firefly_training", firefly_training);
 }
 
 struct TileCheck {
@@ -588,7 +593,8 @@ void PartVotes(gpu::Device* gpu, Lists* lists, const HostFault& host_fault = {},
 }
 
 // A frame of picks with the filter off, then the same one with it on: each pixel's light by RTXPT's rule, the votes untouched.
-void PartFirefly(gpu::Device* gpu, Lists* lists, Probe* probe, ProbeBuffers* buffers, const std::string& fault = "") {
+// `training`: a build of SHaRC's training paths (SHARC_UPDATE), whose number is the frame's other one.
+void PartFirefly(gpu::Device* gpu, Lists* lists, Probe* probe, ProbeBuffers* buffers, const std::string& fault = "", bool training = false) {
   std::mt19937 random(1);
   const std::vector<Torch> town = Town(300, 160.f, &random);
   buffers->Load(gpu, town);
@@ -604,7 +610,7 @@ void PartFirefly(gpu::Device* gpu, Lists* lists, Probe* probe, ProbeBuffers* buf
   const auto run = [&](const NeeatSettings& settings) {
     lists->state.Forget();
     lists->Trace(1, town, settings);
-    SetProbe(&probe->pick, 300, 3, 0, true, lists->frame.firefly_threshold);
+    SetProbe(&probe->pick, 300, 3, 0, true, lists->frame.firefly_threshold, lists->frame.firefly_training);
     gpu->Dispatch(&probe->pick, WIDTH / 8, HEIGHT / 8, 1);
     gpu->Execute();
     return Picked{gpu->Read<std::array<float, 4>>(buffers->last.Get(), PIXELS), gpu->Read<std::array<float, 4>>(buffers->colour.Get(), PIXELS), gpu->ReadTexture<float>(lists->Get("u_feedbackTotalWeight"))};
@@ -617,9 +623,9 @@ void PartFirefly(gpu::Device* gpu, Lists* lists, Probe* probe, ProbeBuffers* buf
   }
   std::ranges::sort(lit);
   // The grey that puts the threshold at the middle of the lit pixels' light.
-  lists->middle_grey = static_cast<float>(lit[lit.size() / 2] / (NEEAT_PICKS[BALANCED].firefly_filter * 1000. / std::sqrt(0.18)));
+  lists->middle_grey = static_cast<float>(lit[lit.size() / 2] / ((training ? 0.5 : NEEAT_PICKS[BALANCED].firefly_filter) * 1000. / std::sqrt(0.18)));
   const Picked on = run({});
-  const double threshold = lists->frame.firefly_threshold;
+  const double threshold = training ? lists->frame.firefly_training : lists->frame.firefly_threshold;
   lists->middle_grey = 0.18f;
   // RTXPT's rule with its quick functions as they are (Utils.hlsli FastSqrt, FastACos): its root of 1 is 0.989.
   const auto quick_root = [](double value) { return double{std::bit_cast<float>(0x1FBD1DF5u + (std::bit_cast<uint32_t>(static_cast<float>(value)) >> 1))}; };
@@ -644,7 +650,7 @@ void PartFirefly(gpu::Device* gpu, Lists* lists, Probe* probe, ProbeBuffers* buf
   // 0.1 %: its factor is a 16-bit number.
   const bool right = worst <= 1e-3 && other_votes == 0 && cut > lit.size() / 4 && cut < lit.size();
   const std::string what = std::format("{} of {} lit pixels cut, at most {:.1e} off RTXPT's rule, {} votes changed", cut, lit.size(), worst, other_votes);
-  Report(right == fault.empty(), fault.empty() ? "2 the firefly filter: " + what : std::format("2 fault {}: {}", fault, what));
+  Report(right == fault.empty(), fault.empty() ? std::format("2 the firefly filter{}: ", training ? " of a training build" : "") + what : std::format("2 fault {}: {}", fault, what));
 }
 
 // A moved camera (the third trace is the first to follow motion): the left half voted for one torch, the right for another,
@@ -984,16 +990,18 @@ void PartFaults(gpu::Device* gpu, const Paths& paths, Lists* lists, ProbeBuffers
       Probe probe = faulty(name, changes, {5, 1});
       PartFirstFrame(gpu, lists, &probe, buffers, name);
     }
-    const std::string cut = "FireflyFilterShort(Average(light), neeat_firefly_threshold, firefly_k)";
+    const std::string cut = "FireflyFilterShort(Average(light), neeat_firefly, firefly_k)";
     const std::vector<std::pair<std::string, Changes>> firefly_faults = {
-        {"firefly_before_the_vote", {{"NeeatNvidiaLuminance(light) * path.throughput", "NeeatNvidiaLuminance(light * FireflyFilterShort(Average(light), max(neeat_firefly_threshold, 1e-9f), 1.f)) * path.throughput"}}},
-        {"firefly_without_the_chance", {{cut, "FireflyFilterShort(Average(light), neeat_firefly_threshold, 1.f)"}}},
-        {"firefly_by_luminance", {{cut, "FireflyFilterShort(NeeatNvidiaLuminance(light), neeat_firefly_threshold, firefly_k)"}}},
+        {"firefly_before_the_vote", {{"NeeatNvidiaLuminance(light) * path.throughput", "NeeatNvidiaLuminance(light * FireflyFilterShort(Average(light), max(neeat_firefly, 1e-9f), 1.f)) * path.throughput"}}},
+        {"firefly_without_the_chance", {{cut, "FireflyFilterShort(Average(light), neeat_firefly, 1.f)"}}},
+        {"firefly_by_luminance", {{cut, "FireflyFilterShort(NeeatNvidiaLuminance(light), neeat_firefly, firefly_k)"}}},
     };
     for (const auto& [name, changes] : firefly_faults) {
       Probe probe = faulty(name, changes, {5, 1});
       PartFirefly(gpu, lists, &probe, buffers, name);
     }
+    Probe wrong_number(gpu, paths, Faulty(paths, "rt_neeat.hlsli", "training_with_the_modes_number", {{"neeat_firefly = neeat_firefly_training;", "neeat_firefly = neeat_firefly_threshold;"}}), {5, 1}, {"-D", "SHARC_UPDATE=1"});
+    PartFirefly(gpu, lists, &wrong_number, buffers, "training_with_the_modes_number", true);
   }
   if (!Asked(parts, '3')) return;
   const auto without = [](const char* entry) {
@@ -1063,13 +1071,13 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   sun[1] = {6.4f, 8.f, 4.8f, 1.f};
   sun[2] = {1.f, 1.f, 1.f, 0.004f};
   std::vector<Torch> torches;
-  std::array<std::array<float, 4>, 128> lights = {};
-  std::array<std::array<float, 4>, 128> colours = {};
+  // The helper's list (rt_scene.hlsli ListedLight): place and reach, then colour and falloff (0 smooth).
+  std::array<std::array<float, 4>, 80> listed_torches = {};
   for (uint32_t light = 0; light < 40; ++light) {
     const auto number = [&random](float low, float high) { return std::uniform_real_distribution<float>(low, high)(random); };
     torches.push_back({.light = {.place = {number(-2.f, 15.f), number(1.5f, 4.f), number(-2.f, 12.f)}, .reach = number(4.f, 12.f)}, .colour = {number(100.f, 400.f), number(50.f, 200.f), number(10.f, 80.f)}});
-    lights[light] = {torches[light].light.place[0], torches[light].light.place[1], torches[light].light.place[2], torches[light].light.reach};
-    colours[light] = {torches[light].colour[0], torches[light].colour[1], torches[light].colour[2], 1.f};
+    listed_torches[light * 2] = {torches[light].light.place[0], torches[light].light.place[1], torches[light].light.place[2], torches[light].light.reach};
+    listed_torches[(light * 2) + 1] = {torches[light].colour[0], torches[light].colour[1], torches[light].colour[2], 0.f};
   }
   std::vector<std::array<uint32_t, 4>> members(TILES, {0u, 0u, 0u, 0u});
   for (auto& tile : members) {
@@ -1092,6 +1100,10 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   views.merge(lists.BridgeViews());
   const gpu::ComPtr<ID3D12Resource> points = gpu->Buffer(64 * 64 * 16);
   views["light_points"] = {points.Get(), DXGI_FORMAT_UNKNOWN, 64 * 64, 16};
+  const gpu::ComPtr<ID3D12Resource> list_buffer = gpu->Buffer(sizeof(listed_torches));
+  gpu->Write(list_buffer.Get(), listed_torches.data(), sizeof(listed_torches));
+  gpu->Execute();
+  views["lights_all"] = {list_buffer.Get(), DXGI_FORMAT_UNKNOWN, 40, 32};
   const auto flags_of = [&](NeeatPickCounts picks) {
     std::vector<std::string> flags = PickFlags(paths, picks);
     flags.insert(flags.end(), {"-D", "PATH_DI", "-D", "PATH_REGIR"});
@@ -1102,9 +1114,7 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
     gpu->Bind(&pass, views, scene);
     gpu::Device::Set(&pass, "Settings", "width", W);
     gpu::Device::Set(&pass, "Settings", "height", H);
-    gpu::Device::Set(&pass, "Lights", "lights", lights);
-    gpu::Device::Set(&pass, "Lights", "light_colours", colours);
-    gpu::Device::Set(&pass, "Lights", "light_count", 40u);
+    gpu::Device::Set(&pass, "Lights", "listed_lights", 40u);
     return pass;
   };
   gpu::Pass truth = set_up(gpu->Compile(truth_file, "Truth", flags_of({5, 1})));
@@ -1139,7 +1149,7 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
     for (uint32_t frame = 0; frame < frames; ++frame) {
       lists.Trace(frame + 1, torches, NO_FILTER);
       gpu::Device::Set(&first, "Settings", "frame", frame);
-      gpu::Device::Set(&first, "NeeatFirefly", "neeat_firefly_threshold", lists.frame.firefly_threshold);
+      gpu::Device::Set(&first, "Paths", "neeat_firefly_threshold", lists.frame.firefly_threshold);
       gpu->Dispatch(&first, W / 8, H / 8, 1);
       gpu->Execute();
       const Picture light = picture();
@@ -1194,10 +1204,31 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   run(first_pass(own_file, {3, 2}), 0.25f, 384, 1, "3 looked at, 2 rays");
   run(first_pass(own_file, {3, 1}), 0.25f, 384, 1, "3 looked at, 1 ray");
   run(first_pass(own_file, {5, 1}), 1.f, 3072, 256, "5 looked at, 1 ray");
-  const std::string grey_bridge = Faulty(paths, "rt_neeat.hlsli", "grey", {{"  if (neeat_firefly_threshold == 0.f) return light;", "  if (neeat_firefly_threshold == 0.f) return NeeatNvidiaLuminance(light);"}});
+  // b3's end (rt_camera.hlsli) as this build sees it: where the host writes (rt_d3d12.hpp PathConstants), behind the SHaRC
+  // block, whether or not the build reads that.
+  const auto last_two = [&](const std::string& file) {
+    const gpu::Pass pass = gpu->Compile(file, "main", flags_of({3, 2}));
+    ID3D12ShaderReflectionConstantBuffer* const camera = pass.reflection->GetConstantBufferByName("Paths");
+    const auto offset = [&](const char* name) {
+      D3D12_SHADER_VARIABLE_DESC variable = {};
+      return FAILED(camera->GetVariableByName(name)->GetDesc(&variable)) ? 0u : variable.StartOffset;
+    };
+    const uint32_t behind = offset("sharc_jitter") + 8;
+    D3D12_SHADER_INPUT_BIND_DESC bind = {};
+    pass.reflection->GetResourceBindingDescByName("Paths", &bind);
+    return std::tuple(bind.BindPoint == 3 && bind.Space == 0 && offset("neeat_firefly_threshold") == 232 && offset("neeat_firefly_training") == 236,
+                      std::format("b{} space {}, bytes {} and {}, SHaRC's end at {}", bind.BindPoint, bind.Space, offset("neeat_firefly_threshold"), offset("neeat_firefly_training"), behind));
+  };
+  const auto [placed, places] = last_two(own_file);
+  Report(placed, "5 the filter's two numbers: " + places);
+  const std::string short_camera = Faulty(paths, "rt_camera.hlsli", "no_room", {{"  float2 sharc_jitter; ", "  // float2 sharc_jitter; "}, {"\"../rr_specular.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rr_specular.hlsli")) + "\""}});
+  const std::string short_shade = Faulty(paths, "rt_di_shade.hlsl", "no_room", {{"\"./rt_camera.hlsli\"", "\"" + short_camera + "\""}});
+  const auto [misplaced, wrong_places] = last_two(Faulty(paths, "rt_neeat_first.hlsl", "no_room", {{"\"./rt_di_shade.hlsl\"", "\"" + short_shade + "\""}}));
+  Report(!misplaced, "5 fault no_room_for_sharcs_numbers: " + wrong_places);
+  const std::string grey_bridge = Faulty(paths, "rt_neeat.hlsli", "grey", {{"  if (neeat_firefly == 0.f) return light;", "  if (neeat_firefly == 0.f) return NeeatNvidiaLuminance(light);"}});
   const std::vector<std::tuple<std::string, Changes, float>> faults = {
-      {"every_ray_to_the_centre", {{"lights[pick.light].xyz, light_size, random", "lights[pick.light].xyz, 0.f, random"}}, 1.f},
-      {"torches_the_tile_does_not_list", {{"if (light >= 128u || SetBit(surface.members, light) == 0u) return 0.f;", "if (light >= 128u) return 0.f;"}}, 0.25f},
+      {"every_ray_to_the_centre", {{"torch.place.xyz, light_size, random", "torch.place.xyz, 0.f, random"}}, 1.f},
+      {"torches_the_tile_does_not_list", {{"(light >= 128u || SetBit(surface.members, light) == 0u)", "light >= 128u"}}, 0.25f},
       {"grey_light", {{"\"./rt_neeat.hlsli\"", "\"" + grey_bridge + "\""}}, 0.25f},
   };
   for (const auto& [name, changes, size] : faults) {
@@ -1205,8 +1236,8 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   }
 
   // A torch of 25 cm 3 m away: each point on its sphere, on this side, the mean direction (1 + cos of its edge) / 2 along the axis.
-  lights[0] = {1.f + 2.f, 1.f, 2.f + 2.f, 5.f};
-  gpu::Device::Set(&point_pass, "Lights", "lights", lights);
+  listed_torches[0] = {1.f + 2.f, 1.f, 2.f + 2.f, 5.f};
+  gpu->Write(list_buffer.Get(), listed_torches.data(), sizeof(listed_torches));
   const auto aim = [&](float radius) {
     gpu::Device::Set(&point_pass, "Settings", "light_size", radius);
     gpu->Dispatch(&point_pass, 8, 8, 1);
@@ -1263,6 +1294,8 @@ int main(int argc, char** argv) {
     if (Asked(parts, '2')) {
       PartFirstFrame(&gpu, &lists, &probes.at(51), &buffers);
       PartFirefly(&gpu, &lists, &probes.at(51), &buffers);
+      Probe training(&gpu, paths, bridge, {5, 1}, {"-D", "SHARC_UPDATE=1"});
+      PartFirefly(&gpu, &lists, &training, &buffers, "", true);
       done("part 2");
     }
     if (Asked(parts, '3')) {

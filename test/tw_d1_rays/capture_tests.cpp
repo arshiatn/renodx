@@ -396,7 +396,7 @@ int main(int argc, char** argv) {
   const Matrix there = Placed(352.5, 2.0, 315.0, 1.7);
 
   // 1.
-  REQUIRE(rays::WHOLE_PIXEL_SHADERS.size() == 20);
+  REQUIRE(rays::WHOLE_PIXEL_SHADERS.size() == 11);
   {
     size_t whole = 0;
     for (const uint32_t hash : rays::WHOLE_PIXEL_SHADERS) {
@@ -430,6 +430,10 @@ int main(int argc, char** argv) {
     const int cut_alpha = (cut.vertices != 0) ? slice_alpha(cut.slice) : -1;
     const auto blood = pixel_shader_of(BLOOD);
     const Captured surface = Draw(barrel, blood.Get(), here);
+    const size_t overlays_in = static_cast<size_t>(std::ranges::count_if(rays::OVERLAY_PIXEL_SHADERS, [&](uint32_t hash) {
+      const auto overlay = pixel_shader_of(hash);
+      return Draw(barrel, overlay.Get(), here).vertices != 0;
+    }));
     const auto wall = pixel_shader_of(WALL);
     const auto tree = pixel_shader_of(rays::TREE_PIXEL_SHADERS[0]);
     const auto known = [&] {
@@ -440,13 +444,13 @@ int main(int argc, char** argv) {
     for (auto* shader : {wall.Get(), tree.Get()}) rays::internal::OnDestroyPipeline(&game_device, {reinterpret_cast<uint64_t>(shader)});
     const bool let_go = known() == 0;
     std::printf("1. whole for the rays: %zu of %zu; trees by t1's alpha: %zu of %zu; CONTROLS a cut-out at t0: %u corners, mask %d (t0's %d), blood: "
-                "%u corners, a wall's shader noted %d and let go %d\n",
+                "%u corners, %zu of %zu overlays in, a wall's shader noted %d and let go %d\n",
                 whole, rays::WHOLE_PIXEL_SHADERS.size(), trees, rays::TREE_PIXEL_SHADERS.size(), cut.vertices, cut_alpha, T0_ALPHA,
-                surface.vertices, noted, let_go);
+                surface.vertices, overlays_in, rays::OVERLAY_PIXEL_SHADERS.size(), noted, let_go);
     CHECK(whole == rays::WHOLE_PIXEL_SHADERS.size());
     CHECK(trees == rays::TREE_PIXEL_SHADERS.size());
     CHECK(cut.vertices == INDICES && (cut.flags & twattila::dlaa_bridge::RT_FOLIAGE) != 0u && cut_alpha == T0_ALPHA);
-    CHECK(surface.vertices == 0);
+    CHECK(surface.vertices == 0 && overlays_in == 0);
     CHECK(noted && let_go);
   }
 

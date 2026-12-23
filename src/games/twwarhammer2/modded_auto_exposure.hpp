@@ -27,8 +27,7 @@
 // frame of a device). With the row on, the sum it still holds at the clear (last frame's) is copied into `sum` first, and
 // our compute_luma_stats (shaders/autoexposure00) reads it at t1 to cap the metered maximum.
 // Exposure Meter Fix (Experimental, off; Warhammer, Warhammer II, Pharaoh, Troy): the add-on's autoexposure00_meter_fix
-// (the luma statistics with a barrier after the groupshared set) in the game's place; a separate shader, since a skipped
-// barrier in ours would change how the race runs.
+// (the luma statistics with a barrier after the groupshared set) in the game's place. Modded Auto Exposure's has the barrier too.
 // With both rows off the game's own bytes run (R-642): our recompile of them met another minimum far more often on the
 // 5090 (test/tw_warhammer_shaders part 25). mods::shader gives a hash one runtime replacement, but the luma statistics have
 // two codes (ours and the fix), so both come through get_replacement_pipeline (LumaStatsPipeline) as add-on-owned shaders

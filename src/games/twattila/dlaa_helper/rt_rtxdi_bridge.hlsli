@@ -8,7 +8,7 @@
 // SDKs License; build.ps1 compiles its headers from the unmodified copy in build\downloads\rtxdi: not part of this
 // file; the helper's notices, credits.hpp, carry NVIDIA's sentence). This software contains source code provided by
 // NVIDIA Corporation.
-// The local lights are b4's (rt_scene.hlsli Lights), a light the index of one: the ReGIR cells (an onion around the
+// The local lights are the whole list's (rt_scene.hlsli lights_all), a light the index of one: the ReGIR cells (an onion around the
 // camera, b4's regir) hold RIS picks of them by what each could give the cell, chosen among a power tile's (picks by the
 // lights' powers alone, rt_light_pdf.hlsl; REGIR_LOCAL_LIGHT_PRESAMPLING_MODE_POWER_RIS). A surface the paths meet
 // resamples a few of its cell's picks, outside the onion of a power tile's, by what they give it (rt_path.hlsli
@@ -83,8 +83,9 @@ float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) { return surface.origin; }
 // colour at its falloff from the volume's average distance (:107, a fitted curve)], the falloff the game's (LightLinear's
 // kinds).
 float RAB_GetLightTargetPdfForVolume(RAB_LightInfo light, float3 center, float radius) {
-  const float reach = lights[light.index].w;
-  const float light_distance = distance(lights[light.index].xyz, center);
+  const ListedLight torch = ListedLightOf(light.index, false);
+  const float reach = torch.place.w;
+  const float light_distance = distance(torch.place.xyz, center);
   const float inside = max(light_distance - radius, 0.f);
   const float outside = max(light_distance - 4.3f * radius, 0.f);
   if (outside >= reach) return 0.f;
@@ -99,7 +100,7 @@ float RAB_GetLightTargetPdfForVolume(RAB_LightInfo light, float3 center, float r
   const float falloff = 1.f - min(average, min(0.5f * (inside + reach), lerp(reach, outside, 0.0625f))) / reach;
   // guard output: a negative colour the addon sends counts as 0, as LightArriving's (rt_scene.hlsli) and DiLight's
   // (B2); box O-MA3 (the census of AddLocalLight colours).
-  return Luminance(max(light_colours[light.index].rgb, 0.f)) * (LightLinear(light.index) ? falloff : falloff * falloff);
+  return Luminance(max(torch.colour, 0.f)) * (((torch.kind & LIGHT_LINEAR) != 0u) ? falloff : falloff * falloff);
 }
 
 // InitialSampling.hlsli's others (not called here).
@@ -113,15 +114,13 @@ RAB_LightSample RAB_EmptyLightSample() {
 // radius light_size, even over the solid angle it covers there (its near side), else its centre.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight. [NV: RTXPT
 // Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107 SphereLight::CalcSample, :278 PointLight::CalcSample]. The
-// target stays the game's light, which its shader takes from the light's centre (RAB_GetLightSampleTargetPdfForSurface):
-// that sphere's radiance over this pdf, so every point of it weighs the same. [OURS: a surface inside the sphere takes its
-// centre: RTXPT's gets no light there, the game lights it.]
+// target is the light from that point over this pdf (RAB_GetLightSampleTargetPdfForSurface): the game's light, which its shader
+// takes from the light's centre, is the same for every point; a real one (torch_falloff.hlsli) is the point's. A surface inside
+// the sphere takes its centre [NV: the forest sample's shaders/scene/light_sampling.h:44-46; RTXPT's gets no light there].
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
   RAB_LightSample light_sample = RAB_EmptyLightSample();
-  // guard inert: a light_count past b4's 128 lights; proof pdf_1127-S5G (rt_di_surface.hlsli DiCurrentBuild's); trace
-  // HARNESS_LIGHT_STRESS=125 (128 lights). (A light of the last list is a place in it: RAB_TranslateLightIndex, or the last
-  // trace's own reservoir's.)
-  if (light.last || light.index < min(light_count, 128u)) {
+  // (A light of the last list is a place in it: RAB_TranslateLightIndex, or the last trace's own reservoir's.)
+  if (light.last || light.index < listed_lights) {
     light_sample.position = DiLightOf(light.index, light.last).place.xyz;
     light_sample.solid_angle_pdf = 1.f;
     const float3 to_light = light_sample.position - surface.origin;
@@ -165,14 +164,17 @@ bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamp
 }
 #if defined(PATH_DI)
 // RTXDI's target: the light's game light's luminance where the surface's tile lists it (`members`), else 0 (an unlisted
-// light keeps the game's unshadowed light); NaN and negative 0.
+// light keeps the game's unshadowed light); NaN and negative 0. With LIGHTS_ALL every torch of the list is the pick's to light.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148 RAB_GetLightSampleTargetPdfForSurface.
 float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Surface surface) {
+  if (light_sample.light == RTXDI_InvalidLightIndex) return 0.f;
   // dev: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148: target 0 for a light the tile does not list; such a
   // light keeps the game's unshadowed light. The tiles list this trace's lights: one of the last trace's by its place here.
-  const uint listed = light_sample.last ? DiCurrentLight(light_sample.light) : light_sample.light;
-  if (listed >= 128u || SetBit(surface.members, listed) == 0u) return 0.f;
-  const float target = Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, light_sample.last)));
+  if ((lights_in_bounce & LIGHTS_ALL) == 0u) {
+    const uint listed = light_sample.last ? OtherListed(light_sample.light, false) : light_sample.light;
+    if (listed >= 128u || SetBit(surface.members, listed) == 0u) return 0.f;
+  }
+  const float target = Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, light_sample.last), light_sample.position));
   // guard inert: a NaN target, only from a non-finite colour the addon sends (inf x 0): at d = 0 DiLight is 0, not NaN
   // (its NaN direction meets max / saturate, which return the other operand / 0:
   // spec:dxspecs@ba0b51c:d3d/archive/D3D11_3_FunctionalSpec.htm:442, :28865); proof pdf_1127-W4-7 (W4 part 7 passes
@@ -210,13 +212,10 @@ RTXDI_RandomSamplerState RabSampler(uint4 lanes) {
   return RTXDI_CreateRandomSamplerFromDirectSeed(Pcg4d(lanes).y, 0u);
 }
 
-// b4's lights as RTXDI's local-light region (the presample's candidates, a surface outside the onion's picks).
+// The whole list as RTXDI's local-light region (the presample's candidates, a surface outside the onion's picks).
 RTXDI_LightBufferRegion RegirLights() {
   RTXDI_LightBufferRegion region = (RTXDI_LightBufferRegion)0;
-  // guard inert: a light_count past b4's 128 lights (rt_scene.hlsli Lights' arrays); proof pdf_1127-S5G (as
-  // rt_di_surface.hlsli DiCurrentBuild's: every b4 count is at most RT_ALL_LIGHTS = 128); trace
-  // HARNESS_LIGHT_STRESS=125 (128 lights).
-  region.numLights = min(light_count, 128u);
+  region.numLights = listed_lights;
   return region;
 }
 // The power tiles' part of regir_cells (rt_light_pdf.hlsl fills it; the cells follow, regir's risBufferOffset).
@@ -325,14 +324,11 @@ int2 RAB_ClampSamplePositionIntoView(int2 pixel, bool previous) {
   return clamp(pixel, 0, int2(width, height) - 1);
 }
 
-// This trace's light index as the last trace's (b4's light_previous) or back (DiCurrentLight); -1: none.
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139 RAB_TranslateLightIndex.
+// This trace's light index as the last trace's or back (light_maps); -1: none.
+// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139, :141 RAB_TranslateLightIndex; [NV: RTXDI FullSample
+// RtxdiApplicationBridge\RAB_LightInfo.hlsli:50 one read of the frame's index map].
 int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
-  // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:141 -1 for a light with no index in the other list.
-  if (index >= 128u) return -1;
-  const uint translated = current_to_previous ? LightInLastList(index) : DiCurrentLight(index);
-  // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:141 (-1: none)
-  return (translated < 128u) ? (int)translated : -1;
+  return (int)OtherListed(index, current_to_previous);  // NO_LISTED_LIGHT is -1
 }
 
 // The temporal pass's bias ray: from the history's surface (its own stored ray origin) toward the sample.

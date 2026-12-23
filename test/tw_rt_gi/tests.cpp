@@ -32,7 +32,8 @@
 // 9. Uneven light, a ceiling 2 m up in strips of two colours over a ground in squares of a coloured and a black surface, under a
 //    camera moving in x, z and height: each colour on each surface against the strips' closed form.
 // 10. Two faces 45 degrees apart side by side under the uneven ambient cube: each texel band's sky light against the game's ambient at
-//    its own face.
+//    its own face, 0.98 to 1.005 of it: the mean over 16 starts with other random numbers, 96 frames each, whose standard error has to be
+//    a quarter of the upper bar's 0.005 at most (24 frames of one start stray by 0.01, twice the bar).
 // 11. One merge's W, texel by texel, of samples 2 cm over the ground: last frame's W x RTXDI's Jacobian from last frame's surface to
 //    this one's, held to a third and 3, nothing from 10 and a tenth on.
 // 12. Four materials in squares, each pair apart in one of albedo, roughness and specular albedo at least: no sample of another
@@ -1228,14 +1229,18 @@ int main(int argc, char** argv) {
 
   // 24 frames of `step` and `judged` more (a multiple of 24), the mean of the bounce's green over these and the inner rows against `truth`
   // (by column), in bands of texels from the picture's middle. Over 24: the first judged band's standard error too, from the means of
-  // each 24 frames (frames beside each other share their history).
+  // each 24 frames (frames beside each other share their history). `starts` over 1: that many runs, each without a history first and with
+  // its own frame numbers (the random numbers'), the errors from their means, the largest band's into `largest_error`.
   constexpr std::array<int, 11> BANDS = {-64, -32, -16, -8, -3, 0, 3, 8, 16, 32, 64};
-  const auto by_band = [&](const Scene& scene, const Step& step, const char* name, const std::function<double(uint32_t)>& truth, int judged = 24) {
+  const auto by_band = [&](const Scene& scene, const Step& step, const char* name, const std::function<double(uint32_t)>& truth, int judged = 24, int starts = 1,
+                           double* largest_error = nullptr) {
     constexpr uint32_t FIRST = BOUNCE_WIDTH / 2 + BANDS.front();
     constexpr uint32_t COLUMNS = BANDS.back() - BANDS.front();
-    std::vector<std::array<double, BANDS.size() - 1>> blocks(judged / 24);
+    const int block_frames = (starts > 1) ? judged : 24;
+    std::vector<std::array<double, BANDS.size() - 1>> blocks(starts * (judged / block_frames));
     std::vector<Float4> texels;
-    for (int index = 0; index < 24 + judged; ++index) {
+    for (int run = 0; run < starts * (24 + judged); ++run) {
+      const int index = run % (24 + judged);
       Step now = step;
       now.history = index > 0;
       now.top = index * step.drift;
@@ -1250,7 +1255,7 @@ int main(int argc, char** argv) {
           for (uint32_t y = 40; y < BOUNCE_HEIGHT - 40; ++y) light += texels[size_t{y} * COLUMNS + x].y;
           right += truth(FIRST + x) * (BOUNCE_HEIGHT - 80);
         }
-        blocks[(index / 24) - 1][band] += light / right / 24.0;
+        blocks[((run / (24 + judged)) * (judged / block_frames)) + ((index - 24) / block_frames)][band] += light / right / block_frames;
       }
     }
     std::array<double, BANDS.size() - 1> shares = {};
@@ -1260,9 +1265,18 @@ int main(int argc, char** argv) {
     std::printf("   %s:", name);
     for (const double share : shares) std::printf(" %.4f", share);
     if (blocks.size() > 1) {
-      double squares = 0.0;
-      for (const auto& block : blocks) squares += (block[1] - shares[1]) * (block[1] - shares[1]);
-      std::printf(" (%d frames, the second +- %.4f)", judged, std::sqrt(squares / (blocks.size() - 1) / blocks.size()));
+      std::array<double, BANDS.size() - 1> errors = {};
+      for (size_t band = 0; band < errors.size(); ++band) {
+        double squares = 0.0;
+        for (const auto& block : blocks) squares += (block[band] - shares[band]) * (block[band] - shares[band]);
+        errors[band] = std::sqrt(squares / (blocks.size() - 1) / blocks.size());
+      }
+      if (starts > 1) {
+        *largest_error = std::ranges::max(errors);
+        std::printf(" (%d starts of %d frames, +- %.4f at most)", starts, judged, *largest_error);
+      } else {
+        std::printf(" (%d frames, the second +- %.4f)", judged, errors[1]);
+      }
     }
     std::printf("\n");
     return shares;
@@ -1332,9 +1346,10 @@ int main(int argc, char** argv) {
                                         {"45 degrees down | a wall", {0.f, -d, d}, {0.f, 0.f, 1.f}}}};
     bool holds = true;
     for (const Pair& pair : pairs) {
+      double error = 0.0;
       const auto shares = by_band(far_below, {.sample = Sample::Faces, .direction = pair.left, .light = pair.right}, pair.name,
-                                  [&](uint32_t column) { return open_sky((column < BOUNCE_WIDTH / 2) ? pair.left : pair.right); });
-      holds = holds && std::ranges::all_of(shares, [](double share) { return share >= 0.98 && share <= 1.005; });
+                                  [&](uint32_t column) { return open_sky((column < BOUNCE_WIDTH / 2) ? pair.left : pair.right); }, 96, 16, &error);
+      holds = holds && error <= 0.005 / 4.0 && std::ranges::all_of(shares, [](double share) { return share >= 0.98 && share <= 1.005; });
     }
     return holds;
   };
@@ -1855,6 +1870,7 @@ int main(int argc, char** argv) {
   CHECK(make_passes(nullptr));
   for (const auto& [name, part] : parts) {
     if (only_part >= 0 && std::atoi(name) != only_part) continue;
+    frame = 0;  // the same random numbers alone and in the whole order
     const bool passed = part();
     std::printf("%s %s\n", passed ? "PASS" : "FAIL", name);
     std::fflush(stdout);
@@ -1867,12 +1883,14 @@ int main(int argc, char** argv) {
     if (every_part) {
       std::string seen;
       for (size_t part = (mutant.part == 1) ? 1 : 2; part < parts.size(); ++part) {
+        frame = 0;
         if (!parts[part].second()) seen += std::string(" [") + parts[part].first + "]";
       }
       std::printf("SEEN %s:%s\n", mutant.name, seen.empty() ? " by no part" : seen.c_str());
       std::fflush(stdout);
       continue;
     }
+    frame = 0;
     const bool passed = parts[mutant.part].second();
     std::printf("%s CONTROL %s: part %s %s\n", passed ? "FAIL" : "PASS", mutant.name, parts[mutant.part].first, passed ? "still passes" : "fails");
     std::fflush(stdout);

@@ -5,6 +5,9 @@
 // 3Dmigoto decompile, its gather offsets from the disassembly, its temporaries precise and each x * y + z a mad (the
 // game's instructions: bit for bit on WARP, also below 100% against view_share's patch; tools/tw/testbin/g4_point_shadows).
 #include "../render_scale.hlsli"
+#if !defined(RT_NO_LIGHT_LIST)
+#define RT_LIGHT_LIST 1  // Torch and Fire Lights "All"
+#endif
 #include "../rt_local_lights.hlsli"
 
 cbuffer camera_VS_PS : register(b0)

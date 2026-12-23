@@ -24,6 +24,8 @@
 // B11 the texture LOD bias: -1 at DLAA, -2 at 50 %, 0 Off, XeSS 0 and -1; the main view alone (not a shadow map's viewport,
 //     not after the scene was read).
 // B12 one history reset on a camera cut, a preset change that changes the exposure, and none on a steady frame.
+// B12c (R-972, C2a) the engine's own word for a cut, a 5 m jump the limit does not see: DLSS's reset and frame generation's on
+//     that very frame, on the next none; the same jump without the word, or the word without a move: none.
 // B14 a Debug View at 50 %: over the whole display; the same evaluations as without.
 // B15 from a cold start at 50 %: every evaluation asks for the same feature (size, preset, exposure): one is ever made.
 // B15c (R-2647) the sizes asked for are those of the feature in use alone: Ray Reconstruction's once, when it is picked; none on the way
@@ -39,6 +41,8 @@
 // B6  coloured texels (each channel its own value) before the tone mapper: the upscaler's input is the scene as it is.
 // B8b a frame whose points pass does not draw (the game cleared the texture): the next exposure is what the tone mapper reads;
 //     no line about other points.
+// B21 a pass dump (every draw, or one frame's passes; at 100 % and 50 %) holds the motion the upscaler got in that frame, byte for
+//     byte, and not the frame before's.
 // B16 frame generation on, DLSS and Ray Reconstruction: the HUD-less image comes from the pass after the tone mapper, not from
 //     the tone mapper's linear output.
 // B17 2227 x 1253 (odd, not the display's exact aspect): 0 motion on a still jittered camera, at every pixel (a moved camera
@@ -97,6 +101,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -1847,6 +1852,60 @@ float4 ps(float4 position : SV_Position) : SV_Target {
     cold();
   }
 
+  // B21.
+  {
+    namespace dump = twattila::pass_dump::internal;
+    const std::filesystem::path folder = std::filesystem::absolute("dump_b21");
+    std::error_code ignored;
+    std::filesystem::remove_all(folder, ignored);
+    dump::Start(folder);
+    context->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 0.9991f, 0);
+    // The copy that the event "aa.motion" names, as the dump's file holds it.
+    const auto dumped = [](const std::filesystem::path& frame) {
+      const auto whole = [](const std::filesystem::path& path) {
+        std::ifstream file(path, std::ios::binary);
+        return std::string{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+      };
+      const std::string text = whole(frame / "manifest.json");
+      constexpr std::string_view EVENT = R"("before":{"aa.motion":)";
+      constexpr std::string_view COPIES = "\"copies\":[\n";
+      constexpr std::string_view BLOB = R"("blob":")";
+      const size_t event = text.find(EVENT);
+      size_t line = text.find(COPIES);
+      if (event == std::string::npos || line == std::string::npos) return std::string();
+      for (int copy = std::atoi(text.c_str() + event + EVENT.size()); copy > 0; --copy) line = text.find(",\n", line) + 1;
+      const size_t name = text.find(BLOB, line) + BLOB.size();
+      return whole(frame / "blobs" / text.substr(name, text.find('"', name) - name));
+    };
+    for (const auto& [settings, mode] : {std::pair{native, " draws"}, std::pair{half, " draws"}, std::pair{native, ""}}) {
+      cold();
+      std::vector<uint8_t> last;
+      for (int index = 0; index < 6; ++index) {
+        auto registers = camera_registers({(index == 5) ? 0.1f : 0.f, 23.f, -40.f}, {0.4f, -0.3f, 0.85f}, {0.5f, 4000.f}, float(W), float(H));
+        if (index == 5) {
+          last = Read(bridge.motion.texture.Get(), 4);
+          const std::unique_lock lock(dump::state.mutex);
+          dump::Arm(std::format("1 motion{}", mode));
+        }
+        dump::Present(context.Get());
+        camera_frame(settings, &registers, [] {});
+      }
+      const auto frame = folder / "motion" / std::format("frame_{}", dump::state.presents);
+      const std::vector<uint8_t> motion = Read(bridge.motion.texture.Get(), 4);
+      dump::Present(context.Get());
+      dump::Present(context.Get());
+      for (int waited = 0; waited < 1000 && !std::filesystem::exists(frame / "done.txt"); ++waited) Sleep(10);
+      const std::string bytes = dumped(frame);
+      std::printf("  B21: %s, %u x %u: %zu bytes of the upscaler's motion in the dump, %zu in its texture\n", (mode[0] == 0 ? "one frame" : "every draw"),
+                  runtime.render_width, runtime.render_height, bytes.size(), motion.size());
+      CHECK("B21", std::filesystem::exists(frame / "done.txt") && std::ranges::equal(bytes, motion, {}, [](char byte) { return static_cast<uint8_t>(byte); }));
+      CHECK("B21", motion != last);  // this frame's, not the one before's
+    }
+    CHECK("B21", dump::Stop(5000));
+    std::filesystem::remove_all(folder, ignored);
+    cold();
+  }
+
   // B19.
   {
     static std::vector<std::pair<ID3D11Texture2D*, float>> sharpened;
@@ -2304,6 +2363,54 @@ float4 ps(float4 position : SV_Position) : SV_Target {
     }
     present(half);
     bridge_ns::gpu_vendor.store(vendor);
+    cold();
+  }
+
+  // B12c (last: its frames would move the jitter's phase of B18). Frame generation on, as in B16.
+  {
+    static std::array<float, 64> injection = {};
+    auto& generation = twattila::frame_generation::internal::state;
+    generation.vertex_code = __swap_chain_proxy_vertex_shader_dx11;
+    generation.pixel_code = __swap_chain_proxy_pixel_shader_dx11;
+    generation.hdr10_pixel_code = __fg_hdr10;
+    generation.injection = injection.data();
+    generation.injection_bytes = sizeof(injection);
+    generation.format = DXGI_FORMAT_R10G10B10A2_UNORM;
+    cold();
+    aa::Settings settings = half;
+    settings.frame_generation = 2;
+    for (int index = 0; index < 6; ++index) frame(settings, scene);
+    const std::array<float, 3> place = main_camera.position;
+    struct Reset { bool upscaler; bool generated; };
+    const auto next = [&](float x, bool told) {
+      main_camera.position[0] = x;
+      present(settings);
+      // As the plug-in's callback does it, in the game's code before the frame's draws.
+      if (told) twattila::camera_cut::NoteEngineCut(GetCurrentThreadId());
+      const size_t before = evaluations.size();
+      sun_draw();
+      game_viewport(FULL);
+      read(LUMA, scene.srv.Get(), downsample.rtv.Get());
+      read(T00, scene.srv.Get(), output.rtv.Get());
+      aa::OnTonemapDrawn(&commands);
+      CHECK("B12c", evaluations.size() == before + 1 && generation.kept);
+      return Reset{evaluations.back().reset, generation.inputs.reset};
+    };
+    const auto none = [](const Reset& reset) { return !reset.upscaler && !reset.generated; };
+    const auto both = [](const Reset& reset) { return reset.upscaler && reset.generated; };
+    CHECK("B12c", none(next(0.f, false)));
+    CHECK("B12c", both(next(5.f, true)));
+    CHECK("B12c", twattila::camera_cut::untold_cut.load());
+    CHECK("B12c", none(next(5.f, false)));
+    CHECK("B12c", none(next(10.f, false)));
+    CHECK("B12c", none(next(10.f, true)));
+    CHECK("B12c", none(next(10.f, false)));
+    CHECK("B12c", both(next(500.f, false)));  // the limit as before
+    CHECK("B12c", none(next(500.f, false)));
+    main_camera.position = place;
+    generation.format = DXGI_FORMAT_UNKNOWN;
+    generation.vertex_code = {};
+    generation.objects = {};
     cold();
   }
 

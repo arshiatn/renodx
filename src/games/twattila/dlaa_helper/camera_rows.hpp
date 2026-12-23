@@ -63,6 +63,22 @@ std::array<Element, 16> InverseMatrix(const Element* matrix) {
   return result;
 }
 
+// How far a camera's picture is moved by its jitter: xy render pixels (x right, y down), zw pixels x view depth.
+struct FrameJitter {
+  std::array<float, 4> whole = {};
+  std::array<float, 2> words = {};  // of whole's xy, what the camera's rows do not hold
+};
+
+// From what the rows do not hold of it (`words`): the shear the rows have is the rest.
+inline FrameJitter FrameJitterOf(std::span<const float, 16> rows, const std::array<float, 4>& words, float width, float height) {
+  const auto along_view = [&](size_t row) {
+    return ((rows[row * 4] * rows[12]) + (rows[(row * 4) + 1] * rows[13]) + (rows[(row * 4) + 2] * rows[14]))
+           / std::max((rows[12] * rows[12]) + (rows[13] * rows[13]) + (rows[14] * rows[14]), 1e-12f);
+  };
+  return {.whole = {(along_view(0) * 0.5f * width) + words[0], (along_view(1) * -0.5f * height) + words[1], words[2], words[3]},
+          .words = {words[0], words[1]}};
+}
+
 // This frame's clip space to last frame's and back, for row vectors.
 struct ClipMotion {
   std::array<float, 16> to_previous = {};

@@ -4,7 +4,7 @@
 
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
-  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
   Bounce Range 1000 m (was 50 m; 64-bit), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the
   Rays on (64-bit).
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
@@ -19,6 +19,10 @@
 - Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
 - Fixed: a new building or tree could keep the ray-traced shadow of one that was gone. Torches no longer blink, or light
   twice, for a frame when a trace is late.
+- Fixed: with ray-traced or path-traced torch and fire shadows, a torch on a wall lights far less of what is behind that wall:
+  its rays end 2 cm before the flame, NVIDIA's ray end (they ended half a metre before it). What is left comes from **Torch and
+  Fire Shadow Softness** (0.25 m: the flame reaches through the wall; 0.04 m: almost nothing). A few lamps the game put inside a
+  wall or beam get darker. (Not run in game.)
 - Fixed (64-bit): parts of soldiers could leave the ray tracing at the edge of Units Ray Tracing Range; the sun's disc is now
   smoothed like the rest.
 - Fixed (64-bit): with DLSS, FSR or XeSS below 100%, the fog of war, the depth blur and heat haze no longer read past the
@@ -38,6 +42,9 @@
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 - Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
   foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
+- Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
+  what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
+- Fixed: on the campaign map screen-space reflections stretch less behind trees and coasts. (Not run in game.)
 
 ## Dev, plants on cards with less memory (2026-12-22; 64-bit helper; built only, not installed, not run in game)
 
@@ -46,7 +53,7 @@
   the two. On cards with up to 12 GB the largest battles still have more soldiers than room: some are in no ray (R-2713).
   Happens in big battles on cards with up to about 16 GB, and for a moment on any card while that room grows.
 
-## Dev, battles start sooner (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+## Dev, battles start sooner (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Changed: **DLSS**, **Ray Reconstruction**, ray tracing and NVIDIA's frame generation get ready in the main menu instead of in the
   first battle's first picture, so that battle no longer stands still for seconds. The helper runs in the menus for it: about 0.3 GB of
@@ -74,7 +81,7 @@
   The motion's in-draw targets are 32 bits a channel then, whatever Motion Vector Precision says, and there are two pairs of them
   (12 more bytes a pixel of the render size: 100 MB at 4K DLAA, 44 MB at DLSS Quality). No room for the second pair: the old way at that size.
 - New: **Fast Soldier Vertices** (on, NVIDIA cards): the soldiers' vertex shaders read their vertices themselves.
-- ReShade.ini, for tests: [Attila] SoldierMotion=old, SoldierNumber=vertex / primitive / nvidia.
+- ReShade.ini, for tests: [Attila] SoldierMotion=old, SoldierNumber=first (the default: SV_PrimitiveID while NVIDIA's shader is checked) / vertex / primitive / nvidia.
 
 ## Dev, buildings and trees out of view (2026-12-22; 64-bit; built only, not installed, not run in game)
 
@@ -155,6 +162,8 @@
 
 - Changed: PC latency tools such as FrameView now get their markers on AMD and Intel cards too, and on NVIDIA cards
   Reflex's flash square also works without frame generation.
+- Fixed: without DLSS Frame Generation these tools showed about one frame too much latency. The number is lower now; the
+  game itself feels the same as before.
 
 ## Dev, sharpness (2026-12-22; 32-bit; built only, not installed, not run in game)
 
