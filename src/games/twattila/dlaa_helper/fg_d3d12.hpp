@@ -630,6 +630,7 @@ class FrameGeneration12 {
     const UINT interval = (version_ >= 36 && vsync_supported_ ? std::min(shared->fg_sync_interval, 1u) : 0u);
     const HRESULT presented = (TEST_PRESENT_FAILS ? E_FAIL : PresentChain(interval));
     Marker(sl::PCLMarker::ePresentEnd, token);
+    synced_ = SUCCEEDED(presented) && interval != 0;
     if (SUCCEEDED(presented)) {
       failed_presents_ = 0;
       window_.Show();
@@ -684,8 +685,10 @@ class FrameGeneration12 {
   }
 
   const std::string& Status() const { return status_; }
-  // Shared::fg_presented: the frames it last presented per rendered frame, the most the GPU and driver take.
-  [[nodiscard]] uint32_t Presented() const { return presented_ | (std::min(max_frames_, 255u) << 8); }
+  // Shared::fg_presented: the frames it last presented per rendered frame, the most the GPU and driver take, V-Sync.
+  [[nodiscard]] uint32_t Presented() const {
+    return presented_ | (std::min(max_frames_, 255u) << 8) | (synced_ ? 1u << 16 : 0u);
+  }
   // It gave up on this device or driver (its chain could not be made, ...).
   [[nodiscard]] bool Failed() const { return failed_; }
   // A GPU reset removed its device (the helper starts Streamline again on a new one).
@@ -1219,6 +1222,7 @@ class FrameGeneration12 {
   uint32_t presented_ = 0;  // frames presented per rendered frame at the last status line (0: none generated)
   bool dynamic_supported_ = false;  // Dynamic frame generation (DLSS 4.5, RTX 50)
   bool vsync_supported_ = false;
+  bool synced_ = false;  // the last present went out with V-Sync
   uint64_t presents_ = 0;
 };
 

@@ -144,6 +144,10 @@ class ProxyFrameGeneration12 {
       }
       const xell_sleep_params_t sleep_mode = {.bLowLatencyMode = 1};
       xell_.mode(xell_context_, &sleep_mode);
+      // Test switch: Xe Low Latency's own times of its last 64 frames in the log, once every 64 presents.
+      if (GetEnvironmentVariableW(L"RENODX_TW_TEST_XELL_REPORT", nullptr, 0) != 0) {
+        load(xell_library_, &xell_.reports, "xellGetFramesReports");
+      }
 #else
       return Fail("XeSS Frame Generation is not in this helper's build");
 #endif
@@ -160,6 +164,7 @@ class ProxyFrameGeneration12 {
   bool Open(const dlaa_bridge::Shared& shared, uint32_t version) {
     Close();
     if (!device_) return false;
+    version_ = version;
     const auto open = [&](uint64_t handle, REFIID id, void** object) {
       return SUCCEEDED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(handle), id, object));
     };
@@ -277,6 +282,16 @@ class ProxyFrameGeneration12 {
     }
     window_.Fit(window_.ClientSize());
     const uint32_t frame = shared->fg_frame_index;
+#if defined(RENODX_XESS_FG)
+    // The game's frame (its simulation and its own submission, no hook in its loop to split them) ran since its simulation
+    // start at the last answer; the helper's submission of it starts now, as fg_d3d12.hpp's [Intel: XeLL developer guide
+    // :294-339, all six marks each frame, each end after its start; NV: RTX Remix d3d9_swapchain.cpp:1184, :1302-1312].
+    const bool marked = backend_ == dlaa_bridge::FG_BACKEND_XESS && marked_frame_ == frame;
+    if (marked) {
+      xell_.marker(xell_context_, frame, XELL_SIMULATION_END);
+      xell_.marker(xell_context_, frame, XELL_RENDERSUBMIT_START);
+    }
+#endif
     // Its own GPU work not proven done on a live device: nothing is executed for this present, the game's own image shows
     // and the next present asks again (the game's GPU can be seconds behind; giving up here left frame generation off
     // until the game restarted).
@@ -517,14 +532,19 @@ class ProxyFrameGeneration12 {
     }
 
 #if defined(RENODX_XESS_FG)
-    const bool marked = backend_ == dlaa_bridge::FG_BACKEND_XESS && marked_frame_ == frame;
     if (marked) {
       xell_.marker(xell_context_, frame, XELL_RENDERSUBMIT_END);
       xell_.marker(xell_context_, frame, XELL_PRESENT_START);
     }
     if (backend_ == dlaa_bridge::FG_BACKEND_XESS) xefg_.present_id(xefg_context_, frame);
 #endif
-    const HRESULT presented = TEST_PRESENT_FAILS ? E_FAIL : chain_->Present(0, tearing_ != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    // The game's V-Sync, an interval of 1 at most [Intel: XeLL developer guide :107-108, :127; AMD: FidelityFX 2.4.0
+    // FrameInterpolationSwapchainDX12.cpp:691-716 presents with the interval it is given].
+    const UINT interval = (version_ >= 36 ? std::min(shared->fg_sync_interval, 1u) : 0u);
+    const HRESULT presented =
+        (TEST_PRESENT_FAILS ? E_FAIL
+                            : chain_->Present(interval, (interval == 0 && tearing_ != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0)));
+    synced_ = SUCCEEDED(presented) && interval != 0;
     if (SUCCEEDED(presented)) {
       failed_presents_ = 0;
       window_.Show();
@@ -534,13 +554,24 @@ class ProxyFrameGeneration12 {
     }
 #if defined(RENODX_XESS_FG)
     if (marked) xell_.marker(xell_context_, frame, XELL_PRESENT_END);
-    // The next frame's sleep, simulation and submission start (the game waits for this answer).
+    if (xell_.reports != nullptr && presents_ % 64 == 0) {
+      std::array<xell_frame_report_t, 64> reports = {};
+      const xell_result_t read = xell_.reports(xell_context_, reports.data());
+      reshade::log::message(reshade::log::level::info, std::format("[TW DLAA helper] XeLL report at frame {} (code {})", frame, static_cast<int>(read)).c_str());
+      for (const xell_frame_report_t& report : reports) {
+        // Copies: the packed struct's members take no reference.
+        const std::array<uint64_t, 6> times = {report.m_sim_start_ts, report.m_sim_end_ts, report.m_render_submit_start_ts,
+                                               report.m_render_submit_end_ts, report.m_present_start_ts, report.m_present_end_ts};
+        reshade::log::message(reshade::log::level::info, std::format("[TW DLAA helper] XeLL frame {} ns {} {} {} {} {} {}", uint32_t{report.m_frame_id}, times[0],
+                                                                     times[1], times[2], times[3], times[4], times[5])
+                                                             .c_str());
+      }
+    }
+    // The next frame's sleep and simulation start (the game waits for this answer).
     if (backend_ == dlaa_bridge::FG_BACKEND_XESS) {
       marked_frame_ = frame + 1;
       xell_.sleep(xell_context_, marked_frame_);
       xell_.marker(xell_context_, marked_frame_, XELL_SIMULATION_START);
-      xell_.marker(xell_context_, marked_frame_, XELL_SIMULATION_END);
-      xell_.marker(xell_context_, marked_frame_, XELL_RENDERSUBMIT_START);
     }
 #endif
     return SUCCEEDED(presented);
@@ -573,7 +604,8 @@ class ProxyFrameGeneration12 {
   [[nodiscard]] const std::string& Status() const { return status_; }
   // Its chain still being made on its own thread: FreeResources and the destructor would wait for it.
   [[nodiscard]] bool Making() const { return making_.load(); }
-  // Shared::fg_presented: the frames it last presented per rendered frame, the most it presents here (FSR: one generated frame).
+  // Shared::fg_presented: the frames it last presented per rendered frame, the most it presents here (FSR: one generated
+  // frame), V-Sync.
   [[nodiscard]] uint32_t Presented() const {
     uint32_t most = 2u;
     // Without XeSS's SDK an XeSS object never starts (Initialize fails): its most stays 2, as with the SDK before a chain
@@ -583,7 +615,7 @@ class ProxyFrameGeneration12 {
       most = std::min(xefg_most_ + 1u, 255u);
     }
 #endif
-    return presented_ | (most << 8);
+    return presented_ | (most << 8) | (synced_ ? 1u << 16 : 0u);
   }
   // It gave up on this device or driver (its chain could not be made, ...).
   [[nodiscard]] bool Failed() const { return failed_; }
@@ -771,6 +803,8 @@ class ProxyFrameGeneration12 {
   std::string started_;  // how long its start took, for the status line
   uint64_t presents_ = 0;
   uint32_t presented_ = 0;  // frames presented per rendered frame at the last status line (0: none generated)
+  bool synced_ = false;     // the last present went out with V-Sync
+  uint32_t version_ = 0;    // the addon's bridge version
   UINT fsr_present_count_ = 0;  // at the last status line
 
   // The addon's objects, FSR's copy of the HUD-less image.
@@ -834,6 +868,7 @@ class ProxyFrameGeneration12 {
     decltype(&xellSleep) sleep = nullptr;
     decltype(&xellAddMarkerData) marker = nullptr;
     decltype(&xellDestroyContext) destroy = nullptr;
+    decltype(&xellGetFramesReports) reports = nullptr;  // tests only
   } xell_;
   HMODULE xell_library_ = nullptr;
   xefg_swapchain_handle_t xefg_context_ = nullptr;
