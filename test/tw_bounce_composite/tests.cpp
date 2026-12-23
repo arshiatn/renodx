@@ -1415,6 +1415,10 @@ void Twin() {
   bounce::OnDestroySwapchain(&swapchain, true);
   present(light.texture.Get());
   Bar(8, !runtime.twin.refused && runtime.twin.texture == clone.texture && clone_on() == 3, "a refusal does not outlive a resize");
+  Bar(8, !module::takes_runs.load(), "the Light Bounce off: its sun draws are not asked for the lighting models");
+  bounce::Update(&swapchain, {.strength = 1.f});
+  Bar(8, module::takes_runs.load() && runtime.twin.texture == clone.texture, "the Light Bounce on and the clone there: they are");
+  present(nullptr);
 
   // A blend that reads the target's alpha, made after the switch: the twin back at the next present, its light with it.
   for (const bool as_target : {true, false}) {

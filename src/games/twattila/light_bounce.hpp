@@ -488,6 +488,9 @@ static std::atomic<MaterialView> material_id_of = nullptr;
 static std::atomic_bool run_pending = false;
 static std::atomic<const ID3D11Buffer*> run_camera = nullptr;
 static std::atomic_bool run_camera_changed = false;
+// Whether this frame's sun draws can join a run (Update: the composite, the Light Bounce on, the light buffer in its twin): no
+// other frame needs material_id.hpp's plane.
+static std::atomic_bool takes_runs = false;
 // The device the game made a blend state on that reads the target's alpha (OnInitPipeline); null: none.
 static std::atomic<const reshade::api::device*> alpha_reader = nullptr;
 #endif
@@ -1829,6 +1832,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
     internal::runtime.objects.device->GetImmediateContext(context.GetAddressOf());
     internal::SwitchTwin(context.Get(), internal::runtime.objects.device.Get(), light);
   }
+  internal::takes_runs.store(internal::composite_form.load(std::memory_order_relaxed) == internal::FORM_COMPOSITE
+                                 && sliders.strength > 0.f && internal::runtime.twin.texture,
+                             std::memory_order_relaxed);
 #endif
   internal::runtime.settings = {
       .strength = sliders.strength,
