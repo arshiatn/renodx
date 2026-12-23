@@ -130,7 +130,7 @@ RWTexture2D<float> ambient_signal : register(u53);
 
 #if defined(NRD_FRONT_PAIR)
 // Metres as REBLUR's compressed hit distance; 0 metres (none known) stays 0, which NRD fills from the pixels beside it
-// (nrd_d3d12.hpp NrdResampledSettings, AREA_3X3).
+// (nrd_settings.hpp NrdResampledSettings, AREA_3X3).
 float PairHit(float metres, float depth, float roughness) {
   return (metres > 0.f) ? REBLUR_FrontEnd_CompressHitDist(metres, depth, ReblurHitDistanceParameters(), roughness) : 0.f;
 }

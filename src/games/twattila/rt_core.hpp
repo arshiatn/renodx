@@ -552,7 +552,7 @@ struct SceneShader {
 // The main view's camera as ray tracing needs it (rows acting on column vectors): its view-projection, either without the
 // upscaler's jitter, which `jitter_clip` then names (the TW games' shared anti-aliasing), or with it and `jitter_clip` 0
 // (every other host; R.U.S.E.: minus D3D9's half pixel, which its matrix holds too), in the positions' unit throughout (clip w
-// the view depth, row 3 of length 1: NRD refuses any other, nrd_d3d12.hpp RigidView); the helper takes the jitter out of NRD's
+// the view depth, row 3 of length 1: NRD refuses any other, nrd_settings.hpp RigidView); the helper takes the jitter out of NRD's
 // matrices either way ("non jittered!", NRDSettings.h:96); its inverse with the jitter, as the depth was drawn, and its
 // position. rt_positions unprojects the depth at D3D11's texel centres, so a host gives the inverse of the matrix the depth
 // was drawn with: the draws' jitter in it, and a game with other pixel centres moved onto D3D11's (D3D9's lie half a pixel

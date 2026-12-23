@@ -17687,7 +17687,7 @@ class RtScene12 {
         if (ao_half) {
           list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1], 1);
           // Its history (4.5) [OURS-10]: the chain ran the frame before at this trace size, and both cameras pass the NRD
-          // wrapper's rigid-view check (nrd_d3d12.hpp RigidView), which C' assumes (S7); else none this frame, RTXPT's first
+          // wrapper's rigid-view check (nrd_settings.hpp RigidView), which C' assumes (S7); else none this frame, RTXPT's first
           // frame (a refusal said once). The truth form keeps none, nor a frame that resets every denoiser (Ray
           // Reconstruction turned on or off: the chain ran the frame before).
           const std::array<uint32_t, 2> trace_size = {shared.rt_width, shared.rt_height};

@@ -6,7 +6,7 @@
  * sun_direction.hlsli's TowardSun (0x7A1E0D12's, the in-process rays' sun) on the GPU over random ScreenToShadow /
  * ScreenToWorld rows; ViewCamera's metres against TranslatedWorldToClip on (centimetres + PreViewTranslation), its clip a
  * hundredth of the game's (w the view depth in metres). Of 64 of the game's cameras (a perspective view with a jitter) the
- * length of its forward row is 1 within 0.5 %, NRD's own check takes it (dlaa_helper/nrd_d3d12.hpp RigidView), and clip w is
+ * length of its forward row is 1 within 0.5 %, NRD's own check takes it (nrd_settings.hpp RigidView), and clip w is
  * the view depth in metres. Controls: the direction negated (what TowardSun without its sign test gives in about half the
  * cases), the camera without PreViewTranslation, and the matrix as it was before 2026-12-22 (columns 0 to 2 x 100, w in
  * centimetres: the forward row 100 long, refused by NRD), all caught.

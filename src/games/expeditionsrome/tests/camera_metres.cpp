@@ -4,7 +4,7 @@
  *
  * The rays' camera (matrix.hpp ViewProjectionInMetres) from cameras as Unreal 4.23 makes them: WorldToClip in centimetres,
  * row vectors, depth reversed without a far plane. On the processor. Bars, set before the first run:
- * 1. the forward row's length (row 3, xyz) is 1 within 0.5 %: NRD's own condition here (dlaa_helper/nrd_d3d12.hpp RigidView);
+ * 1. the forward row's length (row 3, xyz) is 1 within 0.5 %: NRD's own condition here (nrd_settings.hpp RigidView);
  * 2. a point's clip w is its view depth in metres within 0.01 %;
  * 3. the same point lands on the game's pixel within 0.01 px, and the inverse takes that pixel and depth back to it within 1 mm
  *    + 0.01 % of its distance.
