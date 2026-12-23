@@ -205,7 +205,8 @@ int main(int argc, char** argv) {
                                       .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
     return pool.Texture(device.Get(), list.Get(), desc);
   };
-  std::vector<ComPtr<ID3D12Resource>> staging;
+  std::vector<ComPtr<ID3D12Resource>> staging;  // of copies that have not run yet
+  uint64_t staged = 0;
   // A texture's texels (texel_size bytes each, rows packed) in, or out after the work recorded so far.
   const auto copy = [&](ID3D12Resource* target, void* texels, uint32_t texel_size, bool in) {
     const D3D12_RESOURCE_DESC desc = target->GetDesc();
@@ -222,13 +223,20 @@ int main(int argc, char** argv) {
       for (uint32_t y = 0; y < desc.Height; ++y) std::memcpy(mapped + y * footprint.Footprint.RowPitch, static_cast<uint8_t*>(texels) + y * row, row);
       staging.back()->Unmap(0, nullptr);
       list->CopyTextureRegion(&texture_place, 0, 0, 0, &buffer_place, nullptr);
-      return true;
+      staged += total;
+      if (staged < (1u << 29)) return true;
+      const bool ran = execute();
+      staging.clear();
+      staged = 0;
+      return ran;
     }
     list->CopyTextureRegion(&buffer_place, 0, 0, 0, &texture_place, nullptr);
     if (!execute()) return false;
     staging.back()->Map(0, nullptr, reinterpret_cast<void**>(&mapped));
     for (uint32_t y = 0; y < desc.Height; ++y) std::memcpy(static_cast<uint8_t*>(texels) + y * row, mapped + y * footprint.Footprint.RowPitch, row);
     staging.back()->Unmap(0, nullptr);
+    staging.clear();
+    staged = 0;
     return true;
   };
 

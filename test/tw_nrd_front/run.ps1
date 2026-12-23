@@ -136,7 +136,7 @@ foreach ($fault in $faults) { $null = & $exe @given translate @($fault.Arguments
 $runs = @(@{ Exe = $exe; Arguments = $given; Note = 'tw_nrd_front (GPU)' }) + @($faults | ForEach-Object { @{ Exe = $exe; Arguments = $given + $_.Arguments; Note = $_.Note } })
 $missed = 0
 $index = -1
-Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 3 -RamGb 2 -Script $PSCommandPath -Lock $Lock -NoLock:$NoLock | ForEach-Object {
+Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 3 -RamGb 3 -Script $PSCommandPath -Lock $Lock -NoLock:$NoLock | ForEach-Object {
   if ($index -lt 0) {
     $_.Lines | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
     if ($_.Code -ne 0) { throw 'NRD front test failed' }

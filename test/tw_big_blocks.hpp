@@ -19,7 +19,7 @@
 namespace tw_test::big_blocks {
 
 constexpr size_t BIG = 1u << 20;
-constexpr size_t ROOM = 1ull << 30;  // of freed ones, the longest kept go beyond
+constexpr size_t ROOM = 1ull << 29;  // of freed ones, the longest kept go beyond
 
 struct alignas(16) Head {
   size_t size;
