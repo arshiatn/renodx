@@ -1115,6 +1115,9 @@ class RtScene12 {
     if (const HRESULT made = device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(own_fence_.GetAddressOf())); FAILED(made)) {
       return Fail(std::format("Ray tracing: no D3D12 fence (0x{:08X})", static_cast<uint32_t>(made)));
     }
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_LIFETIMES", nullptr, 0) != 0) life_ = std::make_shared<LifeLog>(own_fence_);
+#endif
     event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (event_ == nullptr) return Fail(std::format("Ray tracing: no completion event (error {})", GetLastError()));
 #if defined(RENODX_RRG)
@@ -1390,6 +1393,7 @@ class RtScene12 {
             const uint64_t bytes = Align(std::max<uint64_t>(most.bytes[index], 256), POOL_MAP_STEP_BYTES);
             *members[index] = pool_buffer(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, CLUSTER_ROOM_STATES[index]);
             if (!*members[index]) return false;
+            if (IsAskedClusterBuffer(index)) LifeMade("clusters", members[index]->Get());
             pool_regions_[POOL_ROOM + index] = {.buffer = members[index]->Get(), .room = bytes};
           }
           cluster_reserved_ = cluster_limit_;
@@ -4258,6 +4262,7 @@ class RtScene12 {
           *why = "a mesh's micromaps could not be built";
           break;
         }
+        LifeMade("micromaps", mesh.micromaps.Get());
         list->ResourceBarrier(1, &uav_barrier);
         linkage = {.OpacityMicromapIndexBuffer = {.StartAddress = inputs->GetGPUVirtualAddress() + indices_offset, .StrideInBytes = 4},
                    .OpacityMicromapIndexFormat = DXGI_FORMAT_R32_UINT, .OpacityMicromapBaseLocation = 0,
@@ -4342,6 +4347,7 @@ class RtScene12 {
                                      &set.micromap_indices, LOAD_KEPT, &uploads)) {
         *why = "a cluster set's micromaps could not be built";
       }
+      LifeMade("micromaps", set.micromaps.Get());
     }
     // RENODX_TW_PLAY_POSES=<file> (test\tw_recut writes it): the sets' first poses, which a recording older than v70 does not hold: for each its key
     // (8 bytes), its vertices (4), 0 (4) and their places in its block's order (12 each). They go into set_pool_ at units of their own (a
@@ -6756,12 +6762,27 @@ class RtScene12 {
       slow_report_ += std::format("{}[TW ray tracing] One Model per Place {}: {} placed instances with those kept, {} before.",
                                   (slow_report_.empty() ? "" : "\n"), (placed_rule_ ? "on" : "off"), placed_written_, placed_before_rule_);
     }
+    // A new scene, the one this trace's top level will be. What was let go in a scene no request asks any more goes at the end of this
+    // request: every request that could ask one was sent before it on the same queue.
+    ++scene_;
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    if (life_) life_->Line(std::format("begin {} off {} {}", scene_, own_value_ + 1, completed));
+#endif
+    const auto kept_from = std::ranges::find_if(held_by_scene_, [&](const SceneHold& hold) { return hold.scene + SCENES_KEPT > scene_; });
+    for (auto hold = held_by_scene_.begin(); hold != kept_from; ++hold) {
+      hold->release.value = own_value_ + 1;
+      releases_.push_back(std::move(hold->release));
+    }
+    held_by_scene_.erase(held_by_scene_.begin(), kept_from);
     std::erase_if(releases_, [&](const Release& release) {
       if (release.value > completed) return false;
       if (release.units != 0) {
         // A chunk left empty (but a pool's first) lets its buffer go: a burst of builds keeps no memory.
         BlasChunk& chunk = blas_pools_[release.pool][release.chunk];
         chunk.free.Give(release.offset, release.units);
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+        if (life_) life_->Line(std::format("back blas {} {}", release.life, own_fence_->GetCompletedValue()));
+#endif
         if (release.chunk != 0 && chunk.free.free.size() == 1 && chunk.free.free.begin()->second == BLAS_CHUNK_UNITS) chunk.buffer.Reset();
       }
       return true;
@@ -6786,6 +6807,9 @@ class RtScene12 {
     // A removed device's slots keep their last request and passes (LostReport: the lists the GPU stopped in; debug30's
     // named the request after the loss, whose recording failed).
     const bool reset = !Lost() && SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(slot.list->Reset(slot.allocator.Get(), nullptr));
+    // No trace, so no such scene: this object ends (Lost), as after every other trace that is not sent. Its followers would ask the
+    // scene before, whose things go.
+    if (!reset) request_failed_ = true;
     if (reset) {
       slot.marks.clear();
       slot.micromap_builds.clear();
@@ -6800,6 +6824,9 @@ class RtScene12 {
     test_bad_list_ = reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0;
     const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot);
     if (!recorded) slot.capture_keys.clear();
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    if (life_ && !recorded) life_->Line(std::format("unsubmitted {}", scene_));
+#endif
     if (const std::string messages = DrainMessages(); !messages.empty()) {
       slow_report_ += (slow_report_.empty() ? "" : "\n") + messages;
     }
@@ -7090,6 +7117,9 @@ class RtScene12 {
       // it) at the scene, as the trace's without smoke.
       list->SetComputeRootShaderResourceView(ROOT_SMOKE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot.table->GetGPUVirtualAddress());
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      if (life_) life_->Ask((ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress(), 0);
+#endif
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
         list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
       }
@@ -9850,6 +9880,9 @@ class RtScene12 {
       WaitFor(own_value_);
     }
     slot.value = own_value_;
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    if (life_) life_->Asked(reflections ? "reflections" : "bounce", own_value_);
+#endif
 #if defined(RENODX_RRG)
     EndRrg(reflections ? RrgPlaceKind::REFLECT : RrgPlaceKind::BOUNCE);
 #endif
@@ -9945,6 +9978,9 @@ class RtScene12 {
       list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
       list->SetComputeRootShaderResourceView(ROOT_SCENE, decided.scene);
       list->SetComputeRootShaderResourceView(ROOT_SMOKE, decided.smoke);
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      if (life_) life_->Ask(decided.scene, decided.smoke);
+#endif
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot.table->GetGPUVirtualAddress());
       list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS, ROOT_SCRATCH}) {
@@ -10039,6 +10075,9 @@ class RtScene12 {
 #if defined(RENODX_RTXDI_DI)
     if (recorded_slot != nullptr) {
       recorded_slot->value = own_value_;
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      if (life_) life_->Asked("torches", own_value_);
+#endif
       // The next trace's DI history (its passes ran), and its AO and lights' history (H2's copy made).
       if (passes) {
         di_frame_ = decided.frame;
@@ -10071,6 +10110,12 @@ class RtScene12 {
       ++own_value_;
     }
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, FENCE_TIMEOUT, "ray tracing");
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    if (life_) {
+      life_->Line(std::format("drop {} {}", own_value_, own_fence_->GetCompletedValue()));
+      life_->ended = true;
+    }
+#endif
     if (event_ != nullptr) CloseHandle(event_);
     for (auto& baking : micromap_baking_) {
       if (baking.valid()) baking.wait();
@@ -11548,6 +11593,9 @@ class RtScene12 {
     uint32_t offset = 0;  // units
     uint32_t units = 0;   // 0: none (or its own)
     uint64_t address = 0;  // GPU (0: none)
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    uint64_t life = 0;  // LifeLog's number of a place in a chunk
+#endif
   };
   struct Mesh {
     BlasPlace blas;
@@ -11587,7 +11635,63 @@ class RtScene12 {
     uint32_t chunk = 0;
     uint32_t offset = 0;
     uint32_t units = 0;
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    uint64_t life = 0;  // the place's (BlasPlace)
+#endif
   };
+  // A thing a finished bottom or top level points at, let go while `scene` was the newest: kept until no request can ask that scene
+  // [NV: dxvk-remix rtx_gpu_resident_scene.cpp:698-708, :1877-1898, :2014-2016: bottom levels kept by the top level's generation].
+  struct SceneHold {
+    uint64_t scene = 0;
+    Release release;
+  };
+  static constexpr uint64_t SCENES_KEPT = 1;  // traces a scene is asked for: its own (its followers' requests until the next one)
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+  // RENODX_TW_TEST_LIFETIMES=<file>: the lines test\tw_scene_lifetimes judges (its README.md), of every scene object of the process in
+  // one file. A thing's `back` line comes from its own end (a callback on the buffer, the chunk that takes a place back), so a place that
+  // forgets HoldByScene shows.
+  class LifeLog {
+   public:
+    explicit LifeLog(ComPtr<ID3D12Fence> own_fence) : fence(std::move(own_fence)) {}
+    void Line(const std::string& text) const {
+      static std::shared_mutex mutex;
+      static std::ofstream file = [] {
+        std::array<wchar_t, 1024> path = {};
+        GetEnvironmentVariableW(L"RENODX_TW_TEST_LIFETIMES", path.data(), static_cast<DWORD>(path.size()));
+        return std::ofstream(path.data(), std::ios::app);
+      }();
+      const std::unique_lock lock(mutex);
+      file << std::format("[life {}] {}\n", object, text) << std::flush;
+    }
+    // The scenes a request's list binds, by the addresses it binds; told once the request is sent.
+    void Ask(D3D12_GPU_VIRTUAL_ADDRESS scene, D3D12_GPU_VIRTUAL_ADDRESS second) {
+      const auto built = [&](D3D12_GPU_VIRTUAL_ADDRESS address) {
+        const auto top = tops.find(address);
+        return (top != tops.end()) ? top->second : uint64_t{0};
+      };
+      asked = {built(scene), (second != scene) ? built(second) : 0};
+    }
+    void Asked(const char* name, uint64_t request) {
+      if (const auto [scene, last] = std::exchange(asked, {}); scene != 0 || last != 0) Line(std::format("request {} {} {} {}", request, name, scene, last));
+    }
+
+    static inline std::atomic_uint64_t things = 0;  // numbers given to things, in every object
+    static constexpr GUID THING = {0x6f0b2f6e, 0x5b0c, 0x4c5e, {0x9b, 0x0e, 0x2a, 0x52, 0x25, 0x20, 0x4c, 0x01}};  // a buffer's number (its private data)
+    const ComPtr<ID3D12Fence> fence;
+    std::atomic_bool ended = false;
+    std::unordered_map<D3D12_GPU_VIRTUAL_ADDRESS, uint64_t> tops;  // each top level's place: the scene built there last
+
+   private:
+    static inline std::atomic_uint32_t objects = 0;
+    const uint32_t object = ++objects;
+    std::pair<uint64_t, uint64_t> asked;
+  };
+  struct LifeThing {
+    std::shared_ptr<const LifeLog> log;
+    const char* kind = nullptr;
+    uint64_t number = 0;
+  };
+#endif
   // A new leaf mesh's micromaps on their way: its UVs and opacity mask (its atlas slice) read back from the request that
   // built its BLAS, its positions kept; baked on a thread (NVIDIA's OMM SDK), then built into a micromap array with its
   // BLAS again (AdvanceMicromaps, Record).
@@ -11797,16 +11901,14 @@ class RtScene12 {
     return corners != 0 && wrong == 0;
   }
 #endif
-  // A replaced or dropped set's units, templates and micromaps, given back once the GPU is past the requests that read
-  // them.
+  // A replaced or dropped set's units and templates, given back once the GPU is past the builds that read them (its micromaps go by
+  // scene, HoldByScene).
   struct PendingSetFree {
     uint64_t value = 0;
     uint32_t offset = 0;
     uint32_t units = 0;
     uint32_t template_first = UINT32_MAX;
     uint32_t templates = 0;
-    ComPtr<ID3D12Resource> micromaps;
-    ComPtr<ID3D12Resource> micromap_inputs;
   };
   // A micromap bake's read: a static alpha-tested mesh's (a new one's positions copied from its build request, or a bake
   // queue entry's kept ones) or an alpha-tested cluster set's (its first instance's UVs this request, in its templates'
@@ -12310,7 +12412,7 @@ class RtScene12 {
     return made->instances[0] && made->instances[1] && made->state && made->scratch && made->tlas && made->tlas_scratch;
   }
 
-  // In place of the room before (released once the GPU is past this request).
+  // In place of the room before (released once the GPU is past this request, its top level once no request can ask it).
   void UsePlacedRoom(PlacedRoom* made) {
     const std::array<std::pair<ComPtr<ID3D12Resource>*, ComPtr<ID3D12Resource>*>, 6> room = {{
         {std::addressof(placed_instances_[0]), std::addressof(made->instances[0])},
@@ -12320,12 +12422,14 @@ class RtScene12 {
         {std::addressof(tlas_), std::addressof(made->tlas)},
         {std::addressof(tlas_scratch_), std::addressof(made->tlas_scratch)},
     }};
+    if (tlas_) HoldByScene("top", {.resource = std::move(tlas_)});
     for (const auto& [now, next] : room) {
       if (*now) {
         releases_.push_back({.value = own_value_ + 1, .resource = std::move(*now)});
       }
       *now = std::move(*next);
     }
+    LifeMade("top", tlas_.Get());
     placed_capacity_ = made->capacity;
   }
 
@@ -12499,8 +12603,12 @@ class RtScene12 {
     return true;
   }
 
+  // ClusterRoomMembers a scene's rays read: the clusters and their structures but the smoke's (its own top level is no scene's).
+  static constexpr bool IsAskedClusterBuffer(size_t index) { return index == 0 || (index >= 4 && index != 4 + 3); }
+
   // In place of the room before: its tiles mapped (before the lists recorded after this run), else its buffers (the old
-  // ones released once the GPU is past this request). False: no memory for its tiles (the room stays as it was).
+  // ones released once the GPU is past this request, those its rays read once no request can ask them). False: no memory
+  // for its tiles (the room stays as it was).
   [[nodiscard]] bool UseClusterRoom(ClusterRoom* made) {
     if (tiled_pools_) {
       for (ComPtr<ID3D12Heap>& heap : made->new_heaps.heaps) pool_heaps_.push_back(std::move(heap));
@@ -12512,10 +12620,14 @@ class RtScene12 {
     } else {
       const std::array<ComPtr<ID3D12Resource>*, 4 + CLUSTER_BLASES> room = ClusterRoomMembers();
       for (size_t index = 0; index < room.size(); ++index) {
-        if (*room[index]) {
+        const bool asked = IsAskedClusterBuffer(index);
+        if (*room[index] && asked) {
+          HoldByScene("clusters", {.resource = std::move(*room[index])});
+        } else if (*room[index]) {
           releases_.push_back({.value = own_value_ + 1, .resource = std::move(*room[index])});
         }
         *room[index] = std::move(made->buffers[index]);
+        if (asked) LifeMade("clusters", room[index]->Get());
       }
     }
     clas_inputs_ = made->clas_inputs;
@@ -14897,11 +15009,14 @@ class RtScene12 {
 #endif
     uint64_t set_upload = COMPACT_SETS_OFFSET;
     bool sets_dropped = false;
-    // A set out of sets_: its units, templates and micromaps freed once the GPU is past this request.
+    // A set out of sets_: its units and templates freed once the GPU is past this request, its micromaps once no request can ask a
+    // scene whose clusters point at them.
     const auto free_set = [&](ClusterSet* set) {
       pending_set_frees_.push_back({.value = own_value_ + 1, .offset = set->offset, .units = set->units, .template_first = set->template_first,
-                                    .templates = set->clusters, .micromaps = std::move(set->micromaps),
-                                    .micromap_inputs = std::move(set->micromap_inputs)});
+                                    .templates = set->clusters});
+      for (auto* kept : {std::addressof(set->micromaps), std::addressof(set->micromap_inputs)}) {
+        if (*kept) HoldByScene("micromaps", {.resource = std::move(*kept)});
+      }
     };
     for (uint32_t index = 0; index < new_set_count; ++index) {
       const dlaa_bridge::RtClusterSet& sent = shared.rt_new_sets[index];
@@ -15917,10 +16032,8 @@ class RtScene12 {
               pending_set_frees_.push_back({.value = own_value_ + 1, .template_first = set->template_first,
                                             .templates = (set->template_first != UINT32_MAX) ? set->clusters : 0u});
               set->template_first = UINT32_MAX;
-              // Past this request's followers too: Path-Traced Torch Light's, the Light Bounce's and the reflections' requests trace its
-              // scene (three, as many as SLOTS).
               for (auto* kept : {std::addressof(set->micromaps), std::addressof(set->micromap_inputs)}) {
-                if (*kept) releases_.push_back({.value = own_value_ + 1 + SLOTS, .resource = std::move(*kept)});
+                if (*kept) HoldByScene("micromaps", {.resource = std::move(*kept)});
               }
               set->micromaps = std::move(array);
               set->micromap_inputs = std::move(inputs);
@@ -15947,6 +16060,7 @@ class RtScene12 {
             list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
           }
           list->ResourceBarrier(1, &uav_barrier);
+          for (const ClusterSet* set : array_sets) LifeMade("micromaps", set->micromaps.Get());
           // One line a device: the first bake's micromaps built (proof for the harness, the tally needs Log Details).
           if (!micromaps_said_) {
             micromaps_said_ = true;
@@ -16189,7 +16303,9 @@ class RtScene12 {
         mesh.blas = std::move(blas);
         mesh.bytes = bytes;
         mesh.build = ++builds_;
+        if (mesh.micromaps) HoldByScene("micromaps", {.resource = std::move(mesh.micromaps)});
         mesh.micromaps = std::move(made.array);
+        LifeMade("micromaps", mesh.micromaps.Get());
         slot->compactions.emplace_back(made.bake->key, mesh.build);
 #if defined(RENODX_RECORDER)
         mesh.baked = true;
@@ -16257,7 +16373,7 @@ class RtScene12 {
         device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
         if (!refit && info.ResultDataMaxSizeInBytes > dynamic->bytes) {
           if (dynamic->blas) {
-            releases_.push_back({.value = own_value_ + 1, .resource = std::move(dynamic->blas)});
+            HoldByScene("units", {.resource = std::move(dynamic->blas)});
           }
           dynamic->bytes = info.ResultDataMaxSizeInBytes + info.ResultDataMaxSizeInBytes / 4;
           dynamic->blas = Buffer(dynamic->bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
@@ -16265,12 +16381,14 @@ class RtScene12 {
           if (!dynamic->blas) {
             dynamic->bytes = 0;
           }
+          LifeMade("units", dynamic->blas.Get());
         }
         if (!dynamic->blas) return false;
         if (refit) {
           inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
         }
         dynamic->used_frame = scene_frame;
+        LifeWritten("units", dynamic->blas.Get());
         builds.push_back({.desc = {.DestAccelerationStructureData = dynamic->blas->GetGPUVirtualAddress(), .Inputs = inputs,
                                    .SourceAccelerationStructureData = refit ? dynamic->blas->GetGPUVirtualAddress() : 0,
                                    .ScratchAccelerationStructureData = scratch_needed}});
@@ -16540,6 +16658,10 @@ class RtScene12 {
           to_pack = {Transition(sway_counts_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
                      Transition(sway_arguments_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)};
           list->ResourceBarrier(static_cast<UINT>(to_pack.size()), to_pack.data());
+        }
+        LifeWritten("clusters", clas_.Get());
+        for (size_t blas = 0; blas < CLUSTER_BLASES; ++blas) {
+          if (IsAskedClusterBuffer(4 + blas)) LifeWritten("clusters", cluster_blases_[blas].Get());
         }
         // The instantiated CLASes into the first batch (their addresses first), those built from triangles after (with the
         // sway: the kept ones, by its counts, the built ones' addresses after the instantiated ones' room).
@@ -17400,6 +17522,10 @@ class RtScene12 {
       };
       Mark(list, L"TLAS");
       list->BuildRaytracingAccelerationStructure(&top_build, 0, nullptr);
+      LifeWritten("top", tlas_.Get());
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      if (life_) life_->tops[top_build.DestAccelerationStructureData] = scene_;
+#endif
     }
     if (smoke_scene) {
       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC smoke_build = {
@@ -18868,7 +18994,7 @@ class RtScene12 {
     // session; drawn_grass_release_frames_: RELEASE_FRAMES, or the KAT's switch, Initialize).
     for (DynamicBlas& idle : drawn_grass_) {
       if (!idle.blas || idle.used_frame + drawn_grass_release_frames_ >= scene_frame) continue;
-      releases_.push_back({.value = own_value_ + 1, .resource = std::move(idle.blas)});
+      HoldByScene("units", {.resource = std::move(idle.blas)});
       idle = {};
     }
 #if defined(RENODX_RECORDER)
@@ -19080,10 +19206,48 @@ class RtScene12 {
     slots_[slot_index].stamped = false;
   }
 
-  // A mesh's BLAS and micromaps released, its record and pool ranges given back, once the GPU is past this request.
+  // Lets go of a thing a finished bottom or top level may point at (SceneHold; `kind`: the log's word). Everything else goes to releases_.
+  void HoldByScene([[maybe_unused]] const char* kind, Release release) {
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    // Not a set's micromap indices: a GPU bake's are shared by its sets, and they go with their array.
+    if (const uint64_t number = (release.resource ? LifeNumber(release.resource.Get()) : release.life); life_ && number != 0) {
+      life_->Line(std::format("held {} {} {}", kind, number, scene_));
+    }
+#endif
+    held_by_scene_.push_back({.scene = scene_, .release = std::move(release)});
+  }
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+  static uint64_t LifeNumber(ID3D12Resource* resource) {
+    uint64_t number = 0;
+    UINT size = sizeof(number);
+    resource->GetPrivateData(LifeLog::THING, &size, &number);
+    return number;
+  }
+#endif
+  // LifeLog: a buffer HoldByScene will be given is in use from here on (null: none); this trace builds into it.
+  void LifeMade([[maybe_unused]] const char* kind, [[maybe_unused]] ID3D12Resource* resource) {
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    ComPtr<ID3DDestructionNotifier> notifier;
+    if (!life_ || resource == nullptr || FAILED(resource->QueryInterface(IID_PPV_ARGS(notifier.GetAddressOf())))) return;
+    auto thing = std::make_unique<LifeThing>(LifeThing{.log = life_, .kind = kind, .number = ++LifeLog::things});
+    resource->SetPrivateData(LifeLog::THING, sizeof(thing->number), &thing->number);
+    const auto end = [](void* data) {
+      const std::unique_ptr<const LifeThing> thing(static_cast<const LifeThing*>(data));
+      if (!thing->log->ended) thing->log->Line(std::format("back {} {} {}", thing->kind, thing->number, thing->log->fence->GetCompletedValue()));
+    };
+    if (SUCCEEDED(notifier->RegisterDestructionCallback(end, thing.get(), nullptr))) thing.release();
+#endif
+  }
+  void LifeWritten([[maybe_unused]] const char* kind, [[maybe_unused]] ID3D12Resource* resource) {
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    if (life_ && resource != nullptr) life_->Line(std::format("write {} {}", kind, LifeNumber(resource)));
+#endif
+  }
+
+  // A mesh's BLAS and micromaps let go by scene; its record and pool ranges given back once the GPU is past this request.
   void ReleaseMesh(Mesh* mesh) {
     ReleaseBlas(&mesh->blas);
-    if (mesh->micromaps) releases_.push_back({.value = own_value_ + 1, .resource = std::move(mesh->micromaps)});
+    if (mesh->micromaps) HoldByScene("micromaps", {.resource = std::move(mesh->micromaps)});
     pending_frees_.push_back({.value = own_value_ + 1, .record = mesh->record, .normal_offset = mesh->normal_offset,
                               .triangles = mesh->triangles, .uv_offset = mesh->uv_offset, .first_instance = mesh->first_instance,
                               .instances = static_cast<uint32_t>(mesh->transforms.size())});
@@ -19096,6 +19260,7 @@ class RtScene12 {
     if (bytes > BLAS_OWN_BYTES) {
       place.own = Buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
       if (place.own) place.address = place.own->GetGPUVirtualAddress();
+      LifeMade("blas", place.own.Get());
       return place;
     }
     const auto units = static_cast<uint32_t>((bytes + D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT - 1)
@@ -19117,15 +19282,20 @@ class RtScene12 {
     place.chunk = chunk;
     place.units = units;
     place.address = chunks[chunk].buffer->GetGPUVirtualAddress() + (uint64_t{place.offset} * D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    if (life_) place.life = ++LifeLog::things;
+#endif
     return place;
   }
 
-  // A static BLAS's place given back once the GPU is past this request.
+  // A static BLAS's place given back once no request can ask a scene that holds it.
   void ReleaseBlas(BlasPlace* place) {
-    if (place->own) {
-      releases_.push_back({.value = own_value_ + 1, .resource = std::move(place->own)});
-    } else if (place->units != 0) {
-      releases_.push_back({.value = own_value_ + 1, .pool = place->pool, .chunk = place->chunk, .offset = place->offset, .units = place->units});
+    if (place->own || place->units != 0) {
+      Release release = {.resource = std::move(place->own), .pool = place->pool, .chunk = place->chunk, .offset = place->offset, .units = place->units};
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      release.life = place->life;
+#endif
+      HoldByScene("blas", std::move(release));
     }
     *place = {};
   }
@@ -23288,6 +23458,11 @@ class RtScene12 {
   std::vector<uint64_t> record_blas_ = std::vector<uint64_t>(STATIC_RECORDS);
   uint64_t builds_ = 0;
   std::vector<Release> releases_;
+  uint64_t scene_ = 0;  // the newest top level's number: the n-th trace builds scene n
+  std::vector<SceneHold> held_by_scene_;  // by scene
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+  std::shared_ptr<LifeLog> life_;  // null: not asked
+#endif
   // The static BLASes' pools (BlasPlace): the builds' and the compacted ones', each its chunks.
   struct BlasChunk {
     ComPtr<ID3D12Resource> buffer;
