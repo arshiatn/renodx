@@ -6,38 +6,34 @@
 #ifndef SRC_GAMES_TWATTILA_SMOKE_MAP_HLSLI_
 #define SRC_GAMES_TWATTILA_SMOKE_MAP_HLSLI_
 
-// Smoke shadows without rays (smoke_map.hpp): the settings and the map's view from the sun, its size and its splats.
-#define SMOKE_MAP_SIZE 1024.f
-#define SMOKE_MAP_COVERAGE 1024.f     // metres across
-#define SMOKE_MAP_HEIGHT_SCALE 64.f   // metres: the heights in the moments stay near 1
+// Smoke shadows without rays (smoke_map.hpp): NVIDIA's Particle Shadow Mapping (Bavoil and Jansen, GDC 2013) in the nested
+// maps of NVIDIA's Donut (CascadedShadowMap.cpp SetupForPlanarViewStable; MIT). One texture array, two slices a texel (red
+// the one nearer the sun): its first layer says which columns hold smoke, then each map's slices, the nearest map first. An
+// array, not the slides' 3D texture: the same reads (they blend between slices by hand), and Direct3D 11 shares only 2D
+// textures with the helper, whose fog reads it.
+#include "./smoke_map_read.hlsli"
+#define SMOKE_MAP_REACH 1024.f  // metres of view the last map covers; each one before it a quarter
+#define SMOKE_MAP_TILE 8u       // texels of a map across one texel of the first layer, and smoke_map_carry's group
 
 cbuffer smoke_map_settings : register(b2)
 {
-  float g_smoke_sun_direction;  // its first float in lighting_VS_PS
+  float g_smoke_sun_direction;  // its first float in lighting_VS_PS; -1: the rays' sun texture has it (smoke_map_setup)
   float g_smoke_strength;
-  float g_smoke_softness;       // metres
-  uint g_smoke_particles;       // streamed out last frame
+  uint g_smoke_map_size;        // texels across a map
+  uint g_smoke_slices;          // of a map, even
   float2 g_smoke_render_size;   // the 3D image's (DLSS: the depth's top-left corner)
+  uint g_smoke_particles;       // streamed out last frame
+  float g_smoke_padding;
+  float3 g_smoke_eye;           // the helper's places are from here (rt_core.hpp Runtime::eye; 0: the map's origin)
+  float g_smoke_padding2;
 }
 
-struct SmokeView
+struct SmokePuff
 {
-  float3 right;    // across the sun's rays
-  float coverage;  // metres across the map (0: none, the sun too low)
-  float3 up;
-  float padding0;
-  float2 origin;   // the map's centre along right and up, on whole texels
-  float2 padding1;
-  float height;    // the height its moments are relative to (only their precision depends on it)
-  float3 padding2;
-};
-
-struct SmokeSplat
-{
-  float2 centre;    // in the map's clip space
-  float radius;     // in it too
-  float padding;
-  float4 optical;   // at its middle: optical depth, x height, x (height^2 + extent^2 / 3), 0 (heights / SMOKE_MAP_HEIGHT_SCALE)
+  float3 place;       // its centre along right, up and toward the sun
+  float radius;
+  float opacity;      // at its middle
+  float3 padding;
 };
 
 #endif  // SRC_GAMES_TWATTILA_SMOKE_MAP_HLSLI_
