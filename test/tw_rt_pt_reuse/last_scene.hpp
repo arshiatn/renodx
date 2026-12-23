@@ -232,7 +232,7 @@ class LastSceneLight {
       }
     };
     bool ran = true;
-    for (uint32_t start = 0; ran && start < (fault.empty() ? 8u : 1u); ++start) ran = Each(view, fault.empty() ? "LAB_KEPT_WAY_TRACED" : fault, start, FRAMES, seen);
+    for (uint32_t start = 0; ran && start < (fault.empty() ? 10u : 1u); ++start) ran = Each(view, fault.empty() ? "LAB_KEPT_WAY_TRACED" : fault, start, FRAMES, seen);
     if (!ran) return false;
     std::string by_frame;
     for (uint32_t number = JUDGED_FROM; number < FRAMES; ++number) by_frame += std::format(" {}", off[number]);
