@@ -23,13 +23,18 @@
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_place.h -Vn RT_PLACE.
 #include "./rt_kept_view.hlsli"
 #include "./rt_sway.hlsli"
+#if defined(BODIES)
+// Which of last frame's placed things each one is (rt_body_map.h).
+#include "./rt_body_map.hlsli"
+#endif
 
 ByteAddressBuffer instances_before : register(t0);  // the last dispatch's descs (the kept ones' source)
 Buffer<float4> vertex_positions : register(t7);     // the request's vertices: an instance's rows 0-2 in four texels
 // The records' BLAS addresses (two uints each: 0 not a placed mesh now, bit 0 drawn moving now, bit 1 grass, bit 2 drawn
 // this frame, bit 3 all its instances placed this frame, bit 4 ever drawn moving, bit 5 a solid cut-out, bit 6 drawn in one
 // frame alone so far, bit 7 drawn, its turn rested this frame), then the jobs (two uint4 each: first drawn instance, instances,
-// rows texel, flags; record, 0, 0, 0).
+// rows texel, flags; record, with BODIES its first instance's record of the add-on's (BODY_NONE: none), BODY_RIGID_NEW where its mesh
+// was built in this request, and which of body_map's lists by record is this frame's).
 ByteAddressBuffer table : register(t8);
 RWByteAddressBuffer instances_written : register(u6);  // D3D12_RAYTRACING_INSTANCE_DESC, 64 bytes each
 RWStructuredBuffer<float4> build_rows : register(u7);  // three per record
@@ -216,6 +221,21 @@ uint Claim(uint key, uint item) {
   return slot + 1u;
 }
 
+// The job a drawn instance (`drawn_index` of this request's) belongs to; the jobs start at `jobs`.
+uint DrawnJob(uint jobs, uint drawn_index) {
+  uint low = 0u;
+  uint high = job_count - 1u;
+  while (low < high) {
+    const uint middle = (low + high + 1u) / 2u;
+    if (table.Load(jobs + middle * 32u) <= drawn_index) {
+      low = middle;
+    } else {
+      high = middle - 1u;
+    }
+  }
+  return low;
+}
+
 // A drawn instance (`drawn_index` of this request's): its desc, its key, its job's flags and its place (false: left out).
 bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 row2, out uint4 tail, out uint key, out uint job_flags,
                    out float3 position) {
@@ -227,16 +247,7 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   job_flags = 0u;
   position = 0.f;
   const uint jobs = record_count * 8u;
-  uint low = 0u;
-  uint high = job_count - 1u;
-  while (low < high) {
-    const uint middle = (low + high + 1u) / 2u;
-    if (table.Load(jobs + middle * 32u) <= drawn_index) {
-      low = middle;
-    } else {
-      high = middle - 1u;
-    }
-  }
+  const uint low = DrawnJob(jobs, drawn_index);
   const uint4 job = table.Load4(jobs + low * 32u);
   const uint record = table.Load(jobs + low * 32u + 16u);
   const uint instance = drawn_index - job.x;
@@ -342,6 +353,20 @@ bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, ou
   tail = uint4(record | (kept_mask << 24), before.y, blas.x & ~0xFFu, blas.y);
   return true;
 }
+
+#if defined(BODIES)
+// Where the count pass put the desc of the item `lane` of `group`, as MODE_WRITE finds its own (there in place: as a call it changed
+// the bytes of the build without BODIES). False: it is no owner, or past the room.
+bool WrittenPlace(uint group, uint lane, out uint written) {
+  written = 0u;
+  const uint4 group_owners = scratch.Load4(ScratchGroups() + group * 16u);
+  if (((((lane < 32u) ? group_owners.x : group_owners.y) >> (lane & 31u)) & 1u) == 0u) return false;
+  const uint before = (lane < 32u) ? countbits(group_owners.x & ((1u << lane) - 1u))
+                                   : countbits(group_owners.x) + countbits(group_owners.y & ((1u << (lane - 32u)) - 1u));
+  written = first_instance + scratch.Load(ScratchBlocks() + (group / 64u) * 16u + 8u) + group_owners.w + before;
+  return written < max_instances;
+}
+#endif
 
 // A group's values in `shared_values` (one a thread) turned into their exclusive prefix sums; their total. Every thread of
 // the group calls it.
@@ -523,6 +548,38 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   // MODE_WRITE: an owner's desc at the place of its group's and block's owners before it.
   if (item >= item_count) return;
+#if defined(BODIES)
+  // An item that owns no desc is the thing its key's owner stands for: a second draw at one place, or last frame's desc of a thing
+  // drawn again now. So a drawn one says where its record's thing is, a kept one links last frame's place to this one's.
+  const uint slot_word = scratch.Load(ScratchItems() + item * 4u);
+  if (slot_word != 0u) {
+    const uint owner = (slot_word == ITEM_UNSLOTTED) ? item : ~scratch.Load(SCRATCH_OWNERS + (slot_word - 1u) * 4u);
+    uint place;
+    if (WrittenPlace(owner / 64u, owner & 63u, place)) {
+      const uint jobs = record_count * 8u;
+      if (item < instance_count) {
+        const uint job = jobs + DrawnJob(jobs, item) * 32u;
+        const uint3 body = table.Load3(job + 20u);
+        const uint record = body.x + (item - table.Load(job));
+        if (body.x != BODY_NONE && record < BODY_RIGID_ROOM) {
+          body_map_out.Store(BodyRigidAt(body.z, record), place | body.y);
+        }
+      } else {
+        const uint cpu_before = state.Load(STATE_CPU_BEFORE);
+        const uint last = cpu_before + (item - instance_count);
+        uint owner_mesh = BODY_NONE;
+        if (owner >= instance_count) {
+          owner_mesh = instances_before.Load((cpu_before + (owner - instance_count)) * 64u + 48u) & FRAME_MASK;
+        } else {
+          const uint job = jobs + DrawnJob(jobs, owner) * 32u;
+          if (table.Load(job + 24u) == 0u) owner_mesh = table.Load(job + 16u);
+        }
+        // The key is a hash: linked where it is the same mesh, with the triangles it had.
+        if (owner_mesh == (instances_before.Load(last * 64u + 48u) & FRAME_MASK)) BodyLink(last, place);
+      }
+    }
+  }
+#endif
   const uint4 group_owners = scratch.Load4(ScratchGroups() + group * 16u);
   if (((((lane < 32u) ? group_owners.x : group_owners.y) >> (lane & 31u)) & 1u) == 0u) return;
   const uint before = (lane < 32u) ? countbits(group_owners.x & ((1u << lane) - 1u))
