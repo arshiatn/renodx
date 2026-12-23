@@ -14,12 +14,15 @@
 #if !defined(SURFACE_FILE)
 #define SURFACE_FILE "../../src/games/twattila/dlaa_helper/rt_di_surface.hlsli"
 #endif
+#if !defined(POINT_FILE)
+#define POINT_FILE "../../src/games/twattila/dlaa_helper/rt_light_point.hlsli"
+#endif
 #include FALLOFF_FILE
 #include SCENE_FILE
 #include "../../src/games/twattila/dlaa_helper/rt_camera.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_light_tiles.hlsli"
 #include SURFACE_FILE
-#include "../../src/games/twattila/dlaa_helper/rt_light_point.hlsli"
+#include POINT_FILE
 
 // Two a case: the surface's place and its light; its normal. A case's radius is light_size (a dispatch a radius).
 StructuredBuffer<float4> cases : register(t0, space9);
@@ -34,8 +37,10 @@ void Light(uint3 id : SV_DispatchThreadID) {
   const uint index = (uint)cases[id.x * 2u].w;
   const float3 normal = cases[id.x * 2u + 1u].xyz;
   const DiLocalLight light = DiLightOf(index, false);
+  // Of the sphere as this surface sees it: shrunk to 0.99 of the distance (squared) where the surface is in it.
+  const float3 to_center = light.place.xyz - surface;
   const float falloff_radiance = (light.linear_falloff ? TORCH_FIT_LINEAR : TORCH_FIT_SMOOTH) * light.place.w * light.place.w
-                                 / (3.14159265f * light_size * light_size);
+                                 / (3.14159265f * min(light_size * light_size, 0.99f * dot(to_center, to_center)));
   float2 mean = 0.f;     // at a hit, at the first surface
   float worst = 0.f;     // the sphere's radiance over LightPoint's chance against the falloff toward that point
   [loop]
@@ -62,7 +67,7 @@ void Light(uint3 id : SV_DispatchThreadID) {
   DiLocalLight game = light;
   game.real = false;
   const float reach_left = 1.f - saturate(distance(light.place.xyz, surface) / light.place.w);
-  const float share = TorchFalloff(light.linear_falloff, distance(light.place.xyz, surface), light.place.w, light_size)
+  const float share = TorchFalloff(light.linear_falloff, distance(light.place.xyz, surface), light.place.w)
                       / max(light.linear_falloff ? reach_left : (reach_left * reach_left), 1e-30f);
   float2 material = 0.f;
   for (uint model = 0u; model < 2u; ++model) {

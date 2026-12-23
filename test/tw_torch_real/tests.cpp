@@ -7,7 +7,8 @@
 // 1. its two fits worked out from Remix's five samples; the kind byte's bit the same in C++ and HLSL;
 // 2. the kinds 0 to 15 as the shaders read them, in this trace's list and in the last one's;
 // 3. one torch over a surface, the mean over its sphere (LightPoint) against the closed form, on the graphics card: a sphere
-//    whole above the horizon gives exactly I cos / d^2, one the surface stands in I cos / radius^2;
+//    whole above the horizon gives exactly I cos / d^2, one partly below it the part above; a surface in the sphere sees one
+//    shrunk to 0.99 of the distance (squared) that gives the same light in all (Falcor 2);
 // 4. a surface behind a wall of 5 cm that stands 0.3 m before the torch: reported, no bar (its rays end 0.5 m short of it).
 // Each planted fault must fail part 3.
 #include <DirectXPackedVector.h>
@@ -31,6 +32,7 @@ namespace {
 
 constexpr double PI = 3.14159265358979323846;
 constexpr double BAR = 1e-3;
+constexpr double PARTLY_BELOW_BAR = 1e-4;  // a sphere partly below the horizon
 constexpr double DIFFUSE_SCALE = 0.004;
 constexpr double COLOUR = 800.;
 
@@ -89,11 +91,26 @@ struct Case {
   bool linear;
   double colour = COLOUR;
   bool tilted = true;  // the torch 35 degrees off the normal, else on it
+  double degrees = 35.;  // `tilted`: how far off the normal
   Vector toward = {};
-  // The closed form, over the colour that arrives.
+  // The distance over the radius of the sphere the surface sees.
+  double Held() const { return std::max(light_distance / radius, 1. / std::sqrt(0.99)); }
+  bool PartlyBelow(const Vector& normal) const { return Dot(normal, toward) * Held() < 1.; }
+  // The closed form, over the colour that arrives. A sphere partly below the horizon: the part above it (Lagarde and de Rousiers,
+  // "Moving Frostbite to PBR", the sphere light's form factor).
   double Expected(const Vector& normal) const {
     if (light_distance <= 1e-3 || colour * DIFFUSE_SCALE < 1. / 255.) return 0.;
-    return Fit(linear) * reach * reach / std::max(light_distance * light_distance, radius * radius) * colour * DIFFUSE_SCALE * Dot(normal, toward);
+    const double cosine = Dot(normal, toward);
+    const double held = Held();
+    double seen = cosine / (held * held);
+    if (PartlyBelow(normal)) {
+      const double sine = std::sqrt(1. - cosine * cosine);
+      const double x = std::sqrt(held * held - 1.);
+      const double y = -x * cosine / sine;
+      const double across = sine * std::sqrt(1. - y * y);
+      seen = ((cosine * std::acos(y) - x * across) / (held * held) + std::atan2(across, x)) / PI;
+    }
+    return Fit(linear) * reach * reach * held * held / (light_distance * light_distance) * colour * DIFFUSE_SCALE * seen;
   }
 };
 
@@ -106,8 +123,7 @@ class Test {
     for (double& axis : normal_) axis /= length;
     Vector aside = {normal_[1], -normal_[0], 0.};
     const double aside_length = std::sqrt(Dot(aside, aside));
-    const double angle = 35. / 180. * PI;
-    for (int axis = 0; axis < 3; ++axis) tilted_[axis] = normal_[axis] * std::cos(angle) + aside[axis] / aside_length * std::sin(angle);
+    for (int axis = 0; axis < 3; ++axis) aside_[axis] = aside[axis] / aside_length;
 
     for (const auto& [radius, reach] : {std::pair{0.04, 80.}, {0.04, 16.}, {0.25, 4.09}, {1., 10.8}}) {
       for (const bool linear : {false, true}) {
@@ -124,6 +140,12 @@ class Test {
         add("1.001 radii", 1.001 * radius, false);
         add("0.9999 radii", 0.9999 * radius, false);
         add("1.0001 radii", 1.0001 * radius, false);
+        add("0.5 radii", 0.5 * radius);
+        // The sphere starts to shrink at 1.00504 radii.
+        for (const auto& [share, degrees] : {std::pair{0.3, 60.}, {0.999, 60.}, {1.001, 60.}, {1.005, 60.}, {1.0051, 60.}, {0.999, 100.}, {1.001, 100.}, {1.005, 100.}, {1.0051, 100.}, {2., 75.}}) {
+          add(std::format("{} radii, {:.0f} degrees off", share, degrees), share * radius);
+          cases_.back().degrees = degrees;
+        }
         cases_.push_back({std::format("a lamp darker than 1 / 255, {}", linear ? "linear" : "smooth"), radius, reach, 1.5, linear, 0.97});
         cases_.push_back({std::format("a lamp just brighter, {}", linear ? "linear" : "smooth"), radius, reach, 2.5, linear, 0.99});
         cases_.push_back({std::format("0.9 mm away, {}", linear ? "linear" : "smooth"), radius, reach, 0.0009, linear});
@@ -163,7 +185,8 @@ class Test {
       std::array<uint8_t, 128> kinds = {};
       for (size_t index = 0; index < some.size(); ++index) {
         Case& one = some[index];
-        one.toward = one.tilted ? tilted_ : normal_;
+        const double angle = (one.tilted ? one.degrees : 0.) / 180. * PI;
+        for (int axis = 0; axis < 3; ++axis) one.toward[axis] = normal_[axis] * std::cos(angle) + aside_[axis] * std::sin(angle);
         for (int axis = 0; axis < 3; ++axis) lights[index][axis] = static_cast<float>(one.toward[axis] * one.light_distance);
         lights[index][3] = static_cast<float>(one.reach);
         colours[index] = {static_cast<float>(one.colour), static_cast<float>(one.colour * 0.5), static_cast<float>(one.colour * 0.1), 0.f};
@@ -194,27 +217,30 @@ class Test {
           continue;
         }
         double off = 0.;
-        for (const float value : light) off = std::isfinite(value) ? std::max(off, std::abs(value / expected - 1.)) : 1e9;
+        // (Its centre's light alone does not know the horizon.)
+        const bool partly_below = one.PartlyBelow(normal_);
+        for (size_t form = 0; form < (partly_below ? 2u : 4u); ++form) off = std::isfinite(light[form]) ? std::max(off, std::abs(light[form] / expected - 1.)) : 1e9;
         worst = std::max(worst, off);
         const std::array<float, 4>& more = got[index * 3 + 1];
-        check(off <= BAR, std::format("3 {}: {:.6g} at a hit, {:.6g} at the first surface, to its centre {:.6g} and {:.6g}; the closed form {:.6g}, at most {:.4f} % off", one.name, light[0], light[1], light[2], light[3], expected, off * 100.));
+        check(off <= (partly_below ? PARTLY_BELOW_BAR : BAR), std::format("3 {}: {:.6g} at a hit, {:.6g} at the first surface, to its centre {:.6g} and {:.6g}; the closed form {:.6g}, at most {:.4f} % off", one.name, light[0], light[1], light[2], light[3], expected, off * 100.));
         // LightPoint's chance gives that light too; the material's light is the game's, but for the falloff.
         if (one.colour == COLOUR) check(more[0] <= BAR, std::format("3 {}: the sphere's radiance over its point's chance, {:.4f} % off the falloff", one.name, more[0] * 100.));
-        if (one.light_distance == 0.5 * one.reach) {
+        if (one.colour == COLOUR && one.degrees == 35. && one.light_distance <= 0.5 * one.reach) {
           check(more[1] >= 1.f && more[1] <= 1.f + 1e-4f && more[2] >= 1.f && more[2] <= 1.f + 1e-4f,
                 std::format("3 {}: a glossy surface and skin, the game's light x the two falloffs' ratio to {:.1e} and {:.1e}", one.name, more[1] - 1.f, more[2] - 1.f));
         }
       }
-      // Across the sphere's edge: what the light does there beyond the 1 / d^2 between the two places.
+      // Across the sphere's edge and where it starts to shrink: what the light does there beyond the closed form's own step.
       for (size_t index = 0; index + 1 < some.size(); ++index) {
         const Case& inside = some[index];
         const Case& outside = some[index + 1];
-        if (!inside.name.ends_with("0.999 radii") && !inside.name.ends_with("0.9999 radii")) continue;
+        const auto stands_at = [&inside](const std::string& place) { return inside.name.find(" " + place + " radii") != std::string::npos; };
+        if (!stands_at("0.999") && !stands_at("0.9999") && !stands_at("1.005")) continue;
         for (int form = 0; form < 2; ++form) {
           const double step = got[index * 3][form] / got[(index + 1) * 3][form] - 1.;
-          const double curve = outside.light_distance * outside.light_distance / (radius * radius) - 1.;
-          check(std::abs(step - curve) <= BAR && (inside.name.ends_with("0.999 radii") || std::abs(step) <= BAR),
-                std::format("3 {} against {}, {}: a step of {:.4f} %, of it the curve's own {:.4f} %", inside.name, outside.name.substr(outside.name.rfind(',') + 2), (form == 0) ? "at a hit" : "at the first surface", step * 100., curve * 100.));
+          const double curve = inside.Expected(normal_) / outside.Expected(normal_) - 1.;
+          check(std::abs(step - curve) <= BAR && (!stands_at("0.9999") || std::abs(step) <= BAR),
+                std::format("3 {} against {:.4f} radii, {}: a step of {:.4f} %, of it the curve's own {:.4f} %", inside.name, outside.light_distance / radius, (form == 0) ? "at a hit" : "at the first surface", step * 100., curve * 100.));
         }
       }
     }
@@ -327,7 +353,7 @@ class Test {
   std::string rtxdi_;
   std::vector<Case> cases_;
   Vector normal_ = {};
-  Vector tilted_ = {};
+  Vector aside_ = {};  // across the normal
   gpu::ComPtr<ID3D12Resource> sun_;
   gpu::ComPtr<ID3D12Resource> results_;
 };
@@ -371,7 +397,10 @@ int main(int argc, char** argv) {
   fault("P6_the_centres_angle_at_a_hit", "dlaa_helper\\rt_scene.hlsli", "SCENE_FILE", {{"const float3 to_light = light_point - surface;", "const float3 to_light = lights[index].xyz - surface;"}});
   fault("P6_the_centres_angle_at_the_first_surface", "dlaa_helper\\rt_di_surface.hlsli", "SURFACE_FILE", {{"normalize(position - light_point)", "normalize(position - light.place.xyz)"}});
   fault("P11_no_diffuse_scale", "dlaa_helper\\rt_scene.hlsli", "SCENE_FILE", {{"const float3 colour = max(light_colours[index].rgb, 0.f) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);", "const float3 colour = max(light_colours[index].rgb, 0.f);"}});
-  fault("P15_no_light_inside", "torch_falloff.hlsli", "FALLOFF_FILE", {{"if (!(light_distance > 1e-3f)) return 0.f;", "if (!(light_distance > max(1e-3f, radius))) return 0.f;"}});
+  const std::string at_point = "return TorchFalloff(linear_falloff, center_distance, reach) * 2.f";
+  fault("P15_no_light_inside", "torch_falloff.hlsli", "FALLOFF_FILE", {{at_point, "return ((center_distance > radius) ? TorchFalloff(linear_falloff, center_distance, reach) : 0.f) * 2.f"}});
+  fault("light_held_at_the_radius", "torch_falloff.hlsli", "FALLOFF_FILE", {{at_point, "return TorchFalloff(linear_falloff, max(center_distance, radius), reach) * 2.f"}});
+  fault("the_centre_from_inside", "dlaa_helper\\rt_light_point.hlsli", "POINT_FILE", {{"(real ? TorchSeenRadiusSquared(distance_squared, radius) : (radius * radius))", "radius * radius"}});
 
   std::printf("%s\n", (failures == 0) ? "ALL OK" : std::format("FAILED: {}", failures).c_str());
   return (failures == 0) ? 0 : 1;

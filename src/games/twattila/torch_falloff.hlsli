@@ -23,22 +23,27 @@ bool TorchGivesLight(float3 colour) {
   return max(colour.r, max(colour.g, colour.b)) >= 1.f / 255.f;
 }
 
-// The light per colour toward the sphere's centre, no angle: fit x reach^2 / distance^2. From inside the sphere the light at its
-// radius [NV: the forest sample's shaders/scene/light_sampling.h:133, max(distance^2, radius^2)]; none within 1 mm, as today.
-float TorchFalloff(bool linear_falloff, float light_distance, float reach, float radius) {
+// The sphere's radius, squared, as a surface sees it: from inside the sphere or right at it the sphere shrinks to just under the
+// distance and gives the same light in all, so no wall it cuts is dark or has a ring [NV: Falcor 2
+// slang/falcor2/render/lights/sphere_light.slang:22-29, :60-75, its virtual sphere shrinking].
+float TorchSeenRadiusSquared(float distance_squared, float radius) {
+  return min(radius * radius, 0.99f * distance_squared);
+}
+
+// The light per colour toward the sphere's centre, no angle: fit x reach^2 / distance^2, whatever the radius. None within 1 mm
+// [OURS: a guard, there is no direction at the centre; Falcor 2's is at 1 micrometre, there :66].
+float TorchFalloff(bool linear_falloff, float light_distance, float reach) {
   if (!(light_distance > 1e-3f)) return 0.f;
-  return (linear_falloff ? TORCH_FIT_LINEAR : TORCH_FIT_SMOOTH) * reach * reach
-         / max(light_distance * light_distance, radius * radius);
+  return (linear_falloff ? TORCH_FIT_LINEAR : TORCH_FIT_SMOOTH) * reach * reach / (light_distance * light_distance);
 }
 
 // The same toward a point of the sphere that rt_light_point.hlsli LightPoint picked: the sphere's radiance over the point's
 // chance, the radius cancelled [NV: RTXPT Rtxpt/Shaders/PathTracer/Lighting/PolymorphicLight.hlsli:107-172]. Times the point's
-// angle its mean over the sphere is TorchFalloff times the centre's.
+// angle its mean over a sphere above the horizon is TorchFalloff times the centre's.
 float TorchFalloffAtPoint(bool linear_falloff, float center_distance, float reach, float radius) {
-  const float falloff = TorchFalloff(linear_falloff, center_distance, reach, radius);
-  if (!(center_distance > radius)) return falloff;
-  const float radius_share = radius / center_distance;
-  return falloff * 2.f / (1.f + sqrt(1.f - radius_share * radius_share));
+  const float distance_squared = max(center_distance * center_distance, 1e-6f);  // TorchFalloff's 1 mm
+  return TorchFalloff(linear_falloff, center_distance, reach) * 2.f
+         / (1.f + sqrt(1.f - TorchSeenRadiusSquared(distance_squared, radius) / distance_squared));
 }
 
 #endif  // SRC_GAMES_TWATTILA_TORCH_FALLOFF_HLSLI_

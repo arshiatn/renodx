@@ -113,9 +113,9 @@ RAB_LightSample RAB_EmptyLightSample() {
 // radius light_size, even over the solid angle it covers there (its near side), else its centre.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight. [NV: RTXPT
 // Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107 SphereLight::CalcSample, :278 PointLight::CalcSample]. The
-// target stays the game's light, which its shader takes from the light's centre (RAB_GetLightSampleTargetPdfForSurface):
-// that sphere's radiance over this pdf, so every point of it weighs the same. [OURS: a surface inside the sphere takes its
-// centre: RTXPT's gets no light there, the game lights it.]
+// target is the light from that point over this pdf (RAB_GetLightSampleTargetPdfForSurface): the game's light, which its shader
+// takes from the light's centre, is the same for every point; a real one (torch_falloff.hlsli) is the point's. A surface inside
+// the sphere takes its centre [NV: the forest sample's shaders/scene/light_sampling.h:44-46; RTXPT's gets no light there].
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
   RAB_LightSample light_sample = RAB_EmptyLightSample();
   // guard inert: a light_count past b4's 128 lights; proof pdf_1127-S5G (rt_di_surface.hlsli DiCurrentBuild's); trace

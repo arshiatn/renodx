@@ -185,7 +185,7 @@ static const uint SUN_LIGHT_TEXEL = 2u;
 float RealLightFalloff(float4 place, float3 colour, bool linear_falloff, float3 surface, float3 light_point) {
   if (!TorchGivesLight(colour)) return 0.f;
   const float center_distance = distance(place.xyz, surface);
-  return all(light_point == place.xyz) ? TorchFalloff(linear_falloff, center_distance, place.w, light_size)
+  return all(light_point == place.xyz) ? TorchFalloff(linear_falloff, center_distance, place.w)
                                        : TorchFalloffAtPoint(linear_falloff, center_distance, place.w, light_size);
 }
 
