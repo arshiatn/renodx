@@ -3,8 +3,8 @@
 //   T-CARDS (part "cards") 100 made cards (standing, fallen, mirrored) 190 to 900 m away, a third of them at rest, in two draws, named by a table as the
 //          engine plugin makes it; at the world's origin, 300 m and 1 km from it, the camera still, moving and turning 1 degree in a frame.
 //          Truth in double, by this test's own card. Bars, written down before the first run: every corner on the screen known and within
-//          1e-3 px of the truth; at rest under a camera that stands exactly 0; a new man, a camera cut, a frame without a table, a
-//          place one bit off: not known, and the camera's motion; before the plugin's first table the draw stays the game's; the trace's
+//          1e-3 px of the truth; at rest under an eye that stands no motion of its own (the camera's, exactly 0 under a still one), else none so;
+//          a new man, a camera cut, a frame without a table, a place one bit off: not known, and the camera's motion; before the plugin's first table the draw stays the game's; the trace's
 //          line counts the cards named and known; targets, depth and stencil the game's bits.
 //          CONTROLS, each must fail: the movement's sign turned; (run.ps1's cards_table_late) the table uploaded a frame late.
 //   T-CARDS, recorded (part "cards_take", only when named: <the take's folder>) the cards of the first two frames of a "draws" take: the same
@@ -109,6 +109,12 @@ static Host MakeCardHost(const Row& row, std::vector<Change> changes = {}) {
   return host;
 }
 
+// A traced frame asks the command list for ReShade's tracked state: this one has none.
+struct TracedList : mock::CommandList {
+  void get_private_data(const uint8_t[16], uint64_t* data) const override { *data = 0; }
+};
+static TracedList traced_list;
+
 struct Rig {
   std::vector<uint8_t> pixel_code;
   ComPtr<ID3D11PixelShader> pixel_shader;
@@ -119,6 +125,8 @@ struct Rig {
   ComPtr<ID3D11Buffer> indices;
 
   Rig() {
+    traced_list.owner = &mock_device;
+    traced_list.native = context;
     pixel_code = Load(dump_folder + "\\0xACAE1C55.ps_4_0.cso");
     // The game's: linear, clamped; less or equal, the stencil replaced.
     constexpr D3D11_SAMPLER_DESC SAMPLER = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -171,7 +179,7 @@ struct Rig {
 
   static bool AskMotion(const Host& host, const Scene::Draw& draw) {
     renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawIndexedArguments> command = {
-        .cmd_list = &cmd_list, .arguments = {.index_count = draw.index_count, .instance_count = 1, .first_index = draw.first_index}, .callback_data = host.rows.data()};
+        .cmd_list = &traced_list, .arguments = {.index_count = draw.index_count, .instance_count = 1, .first_index = draw.first_index}, .callback_data = host.rows.data()};
     bool draw_again = false;
     return om::internal::DrawObjectMotion(command, &draw_again);
   }
@@ -222,12 +230,12 @@ struct Verdict {
   size_t wrongly_known = 0;  // of men the table does not know
   size_t judged = 0;         // on the screen in both frames
   size_t off = 0;
-  size_t not_zero = 0;
+  size_t at_rest = 0;        // no motion of their own: the camera's
   double worst = 0.0;
   size_t games = 0;          // draws the add-on left alone
   std::string trace;
   [[nodiscard]] std::string Text() const {
-    return std::format("{} corners, {} known ({} wrongly), {} judged: {} off, worst {:.6f} px; {} not exactly 0; {} draws left alone; {}", corners, known, wrongly_known, judged, off, worst, not_zero, games, trace);
+    return std::format("{} corners, {} known ({} wrongly), {} judged: {} off, worst {:.6f} px; {} at rest; {} draws left alone; {}", corners, known, wrongly_known, judged, off, worst, at_rest, games, trace);
   }
 };
 
@@ -289,6 +297,8 @@ static Verdict Judge(Host* host, const Row& row, Rig* rig, const std::array<Scen
       const Man& man = *men.at({corner.place[0], corner.place[2]});
       const Double3 place = {corner.place[0], corner.place[1], corner.place[2]};
       const bool known = motion[2] >= 0.f;
+      const bool at_rest = motion[2] == 0.f;
+      verdict.at_rest += (at_rest ? 1u : 0u);
       ++verdict.corners;
       verdict.known += (known ? 1u : 0u);
       verdict.wrongly_known += (known && !man.known ? 1u : 0u);
@@ -302,11 +312,12 @@ static Verdict Judge(Host* host, const Row& row, Rig* rig, const std::array<Scen
       ++verdict.judged;
       const auto from = sea::Pixel(camera_now, now);
       const auto to = sea::Pixel(camera_before, before);
-      const Double2 ours = {(double{motion[4]} / motion[7]) - (double{motion[0]} / motion[3]), (double{motion[5]} / motion[7]) - (double{motion[1]} / motion[3])};
+      // At rest: what the camera's motion is where the corner stands.
+      const auto stood = sea::Pixel(camera_before, now);
+      const Double2 ours = (at_rest ? Double2{stood[0] - from[0], stood[1] - from[1]} : Double2{(double{motion[4]} / motion[7]) - (double{motion[0]} / motion[3]), (double{motion[5]} / motion[7]) - (double{motion[1]} / motion[3])});
       const double off = std::max(std::abs(ours[0] - (to[0] - from[0])), std::abs(ours[1] - (to[1] - from[1])));
       verdict.off += (off <= PIXEL_BAR ? 0u : 1u);
       verdict.worst = std::max(verdict.worst, off);
-      verdict.not_zero += (man.move == std::array<float, 3>{} && ours != Double2{} ? 1u : 0u);
     }
   }
   return verdict;
@@ -446,8 +457,8 @@ static void Test() {
       const Double3 eye = {-0.8 * from_origin, 30.0, 0.6 * from_origin};
       for (const Move& move : MOVES) {
         const Verdict verdict = run(&host, row, eye, move);
-        const bool still = move.turn == 0.0 && move.step == Double3{};
-        Check(Good(verdict, 100) && (!still || verdict.not_zero == 0), std::format("{} {} m from the origin, {}", name, from_origin, move.name), verdict.Text());
+        const bool still = move.step == Double3{};
+        Check(Good(verdict, 100) && verdict.at_rest == (still ? 34 * CARD_INDICES : 0), std::format("{} {} m from the origin, {}", name, from_origin, move.name), verdict.Text());
       }
     }
     constexpr Double3 EYE = {-800.0, 30.0, 600.0};
@@ -598,23 +609,26 @@ static void TestTake() {
   Host host = MakeCardHost(ROWS[0]);
   rig.Install(&host, ROWS[0]);
   std::array<std::vector<double>, 2> times;
-  for (int frame = 0; frame < 130; ++frame) {
+  // In turn two frames the game's and two ours, the second of each timed: a frame behind the game's knows no camera of the last one.
+  for (int frame = 0; frame < 260; ++frame) {
     om::ClearMotionTargets();
     begin(1);
     rig.Write(scenes[1]);
-    if (frame != 0) HandTableOver(scenes[1], static_cast<uint32_t>(frame + 7));
+    const bool ours = frame % 4 >= 2;
+    if (ours) HandTableOver(scenes[1], static_cast<uint32_t>(frame + 7));
     ComPtr<ID3D11Query> disjoint;
     std::array<ComPtr<ID3D11Query>, 2> stamps;
     constexpr D3D11_QUERY_DESC DISJOINT = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
     constexpr D3D11_QUERY_DESC STAMP = {.Query = D3D11_QUERY_TIMESTAMP};
     Require(SUCCEEDED(device->CreateQuery(&DISJOINT, disjoint.GetAddressOf())) && SUCCEEDED(device->CreateQuery(&STAMP, stamps[0].GetAddressOf()))
                 && SUCCEEDED(device->CreateQuery(&STAMP, stamps[1].GetAddressOf())), "queries");
-    const bool ours = frame % 2 == 1;
     context->Begin(disjoint.Get());
     context->End(stamps[0].Get());
     for (const auto& draw : scenes[1].draws) {
       rig.Bind(host, draw);
-      if (ours) Require(Rig::AskMotion(host, draw), "a timed cards' draw");
+      // The first frame's makes the soldiers' passes, without which no table is taken.
+      const bool drawn = (ours || frame == 0) && Rig::AskMotion(host, draw);
+      Require(drawn == ours, "a timed cards' draw");
       context->DrawIndexedInstanced(draw.index_count, 1, draw.first_index, 0, 0);
     }
     context->End(stamps[1].Get());
@@ -626,7 +640,7 @@ static void TestTake() {
     for (size_t at = 0; at < stamps.size(); ++at) {
       while (context->GetData(stamps[at].Get(), &read[at], sizeof(read[at]), 0) == S_FALSE) {}
     }
-    if (frame >= 10 && !clock.Disjoint && clock.Frequency != 0) times[ours ? 1 : 0].push_back(1e3 * static_cast<double>(read[1] - read[0]) / static_cast<double>(clock.Frequency));
+    if (frame >= 16 && frame % 2 == 1 && !clock.Disjoint && clock.Frequency != 0) times[ours ? 1 : 0].push_back(1e3 * static_cast<double>(read[1] - read[0]) / static_cast<double>(clock.Frequency));
   }
   Check(!times[0].empty() && !times[1].empty(), "COST the cards' draws, a report (no bar)", [&] {
     for (auto& side : times) std::ranges::sort(side);

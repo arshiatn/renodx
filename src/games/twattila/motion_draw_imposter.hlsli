@@ -29,15 +29,17 @@ StructuredBuffer<SoldierKeySlot> card_keys : register(t9);
 Buffer<float4> card_moves : register(t10);  // plugin_block.h SoldierMove: his last place - this one, 1: drawn last frame
 
 // The game's corner of a card at `place`, upright either way: standing, or fallen (v1.w below 0: its picture lies). Its side is
-// not normalized, as the game's: seen from above the card gets narrower.
+// not normalized, as the game's: seen from above the card gets narrower. precise, with the game's own mads: the card's depth is
+// the game's to the bit.
 float3 CardCorner(float3 place, float3 eye, float4 v1, float4 v2, float4 v3, out float3 way)
 {
-  const float3 to_eye = eye - place;
-  way = rsqrt(dot(to_eye, to_eye)) * to_eye;
-  const float3 side = way.yzx * float3(0, 0, 1) - way.zxy * float3(1, 0, 0);
-  float3 corner = side * v2.z + place;
+  precise const float3 to_eye = eye - place;
+  precise const float3 toward = rsqrt(dot(to_eye, to_eye)) * to_eye;
+  way = toward;
+  precise const float3 side = mad(toward.yzx, float3(0, 0, 1), -(toward.zxy * float3(1, 0, 0)));
+  precise float3 corner = mad(side, v2.zzz, place);
   corner.y += v3.w;
-  const float3 fallen = side * v3.y + float3(corner.x, corner.y - v3.z, corner.z);
+  precise const float3 fallen = mad(side, v3.yyy, float3(corner.x, corner.y - v3.z, corner.z));
   return (v1.w >= 0) ? corner : fallen;
 }
 
@@ -68,7 +70,8 @@ void main(
   o0.y = dot(world, view_projection._m01_m11_m21_m31);
   o0.z = dot(world, view_projection._m02_m12_m22_m32);
   o0.w = dot(world, view_projection._m03_m13_m23_m33);
-  const float3 raised = way + float3(0, 0.699999988, 0);
+  precise const float3 to_eye = camera_position - v0.xyz;
+  precise const float3 raised = mad(to_eye, rsqrt(dot(to_eye, to_eye)), float3(0, 0.699999988, 0));
   o1 = stands ? (rsqrt(dot(raised, raised)) * raised) : way;
   o4 = way;
   float4 r0, r1;
@@ -108,6 +111,9 @@ void main(
   }
   const bool known = move.w != 0;
   MotionSetKnown(known);
+  // He and the eye stand, so the card does: no motion of its own, as a rigid object at rest (motion_past.hlsli). By what is one for
+  // all its corners: with an eye that moves, single corners of a far card may round to the same place.
+  motion_stands = known && all(move.xyz == 0) && all(last_camera_position == camera_position);
   float3 unused;
   const float4 previous_world = known ? float4(CardCorner(v0.xyz + move.xyz, last_camera_position, v1, v2, v3, unused), 1) : world;
   // As the other in-draw versions: this frame's clip position without the jitter, last frame's beside it.
@@ -115,4 +121,5 @@ void main(
   motion_now = float4((o0.xy - motion_game_jitter.xy * o0.w) * motion_scale, o0.zw);
   motion_before = MotionBefore(motion_now, motion_scale, MotionFromEye(world), MotionFromEye(previous_world));
   MOTION_WORD(motion_now);
+  if (motion_stands) motion_now.z = 0.f;
 }
