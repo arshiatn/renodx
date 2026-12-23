@@ -78,8 +78,8 @@ struct Built {
 
 namespace internal {
 
-// Metres. [OURS OP-253: AMD's sample's 0.015 is for a room; of 0.015 to 2 this left the least holes and streaks in six of
-// Attila's recorded views (tw_sssr_hits --whole)]
+// Metres. [OURS OP-253: AMD's sample's 0.015 is for a room; of 0.015 to 32 this left the least holes and streaks in six
+// made views of a battlefield (tw_sssr_hits --whole)]
 constexpr float THICKNESS = 2.f;
 constexpr UINT LEVELS = 7;     // the march goes no higher [ffx_sssr_intersect.h SSSR_DEPTH_HIERARCHY_MAX_MIP 6]
 constexpr UINT NOISE = 128;    // texels a side

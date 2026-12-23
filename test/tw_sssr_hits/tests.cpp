@@ -3,7 +3,7 @@
 // (its min pyramid, t10, by the shipped ssr_hiz_copy / ssr_hiz_reduce) and the normals; every ground pixel's mirror ray
 // marched at a step cap of 8 (and 64, the game's default, for the numbers only).
 // tests.exe <repo root> [<base root>] [--g1 | --units | --whole]
-// --whole (R-2815 S2): --g1's views and judge for AMD's whole march (ssr_amd.hpp) at five thicknesses, T0 beside them: which one
+// --whole (R-2815 S2): --g1's views and judge for AMD's whole march (ssr_amd.hpp) at nine thicknesses, T0 beside them: which one
 //   that method takes (the least hole + streak, the smaller of two alike).
 // - AMD's valid_hit (FFX_SSSR_CONTROL_CAP_ENDED_HITS, the CONTROL): true for every ray; some rays that ran out of steps
 //   get a confidence > 0 (a mid-air point taken for a hit). The control must show them.
@@ -585,7 +585,7 @@ enum class Sweep { FORMS, UNITS, WHOLE };
 std::vector<Candidate> Candidates(bool smoke, Sweep sweep) {
   if (sweep == Sweep::WHOLE) {
     std::vector<Candidate> candidates = {{.name = "T0 D1"}};
-    for (const char* metres : {"0.015f", "0.25f", "0.5f", "1.f", "2.f"}) candidates.push_back({.name = std::string("W") + metres, .macros = {{"G1_WHOLE", metres}}});
+    for (const char* metres : {"0.015f", "0.25f", "0.5f", "1.f", "2.f", "4.f", "8.f", "16.f", "32.f"}) candidates.push_back({.name = std::string("W") + metres, .macros = {{"G1_WHOLE", metres}}});
     return candidates;
   }
   const bool units = sweep == Sweep::UNITS;
