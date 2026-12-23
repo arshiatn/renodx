@@ -159,6 +159,7 @@ constexpr std::array<Group, dlaa_bridge::RT_LATE_LAYERS> GROUPS = {{
     {.pixel_shaders = SOLID_PIXEL_SHADERS, .light_target = 0, .light_formats = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT}, .solid = true},
 }};
 constexpr UINT LIGHT_TARGETS = 4;  // the most a group's draw has up to its light
+constexpr uint64_t UNUSED_FRAMES = 600;  // a group's textures go this long after its last draw, as the helper's (HISTORY_FRAMES)
 static_assert(std::ranges::all_of(GROUPS, [](const Group& group) { return group.light_target < LIGHT_TARGETS; }));
 
 // late_light.hlsli's.
@@ -571,6 +572,10 @@ inline void OnPresent() {
     if (!frame.shadows_only || frame.textures.depth_target == nullptr || frame.textures.width != internal::objects.width
         || frame.textures.height != internal::objects.height) {
       internal::objects = {};
+    }
+    // Most maps have no water and most views no rope [NV: RTXPT Sample.cpp:2797, "clean up the memory if not used"].
+    for (size_t layer = 0; layer < internal::GROUPS.size(); ++layer) {
+      if (internal::reports[layer].frame + internal::UNUSED_FRAMES < frame.number) internal::objects.layers[layer] = {};
     }
   }
   if (!internal::waiting.exchange(false, std::memory_order_relaxed)) return;

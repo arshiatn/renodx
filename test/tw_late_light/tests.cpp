@@ -1328,6 +1328,24 @@ Result OldSize() {
   return {size && textures && setting, std::format("let go at another size {}, without the late textures {}, with Shadows Only off {}", size, textures, setting)};
 }
 
+// A group's textures stand for 600 frames after its last draw, go with the next present, and its next draw makes them again.
+Result Unused() {
+  MakeScene(FULL);
+  const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
+  const auto held = [] { return late_light::internal::objects.layers[0].dark.texture != nullptr; };
+  const auto first = Late(draws, Between);
+  host_state.frame.number += 600;
+  late_light::OnPresent();
+  const bool kept = held();
+  ++host_state.frame.number;
+  late_light::OnPresent();
+  const bool gone = !held();
+  auto result = Within(Late(draws, Between), first, 2);
+  result.pass = result.pass && kept && gone && held();
+  result.text += std::format("; after 600 frames kept {}, after 601 given back {}", kept, gone);
+  return result;
+}
+
 // S1: with one condition missing the draw is today's: t49 and t50 as they were, one draw, no request, none of our passes.
 struct Condition {
   const char* name;
@@ -1772,6 +1790,7 @@ void Bars(std::span<const std::filesystem::path> dumps) {
   Report("S3", "waits before the shared writes", Waits(), false);
   Report("S3", "a new resolution", NewSize(), false);
   Report("S3", "a new resolution and no water since", OldSize(), false);
+  Report("S3", "no water for 600 frames", Unused(), false);
   Ropes();
 }
 
@@ -1930,6 +1949,7 @@ void Faults() {
   plant("S3", "our textures stay at the old size", 25, NewSize);
   plant("S3", "the old size's textures wait for the next water", 31, OldSize);
   plant("S3", "only another size lets them go", 34, OldSize);
+  plant("S3", "the textures kept without water", 35, Unused);
 }
 #endif
 

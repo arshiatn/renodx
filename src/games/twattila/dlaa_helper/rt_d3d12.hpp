@@ -2674,7 +2674,6 @@ class RtScene12 {
       signal->denoiser.reset();
       signal->failed = false;
     }
-    late_asked_ = {true, false};
     nrd_bounce_hit_distance_.Reset();
     nrd_bounce_motion_.Reset();
     nrd_bounce_motion_failed_ = false;
@@ -2690,6 +2689,7 @@ class RtScene12 {
     tint_.Reset();
     ResetLateTextures();
     late_rays_.Reset();
+    late_rays_refused_ = false;
     late_trace_ = {};
     ambient_history_ = {};
     ambient_positions_.Reset();
@@ -9898,15 +9898,51 @@ class RtScene12 {
       std::memcpy(recorded->constants_data, &traced.constants, sizeof(traced.constants));
       std::memcpy(recorded->constants_data + sizeof(PathConstants), shared.rt_late_unproject, sizeof(shared.rt_late_unproject));
       std::memcpy(recorded->constants_data + sizeof(PathConstants) + sizeof(shared.rt_late_unproject), &layer, sizeof(layer));
+      std::array<uint32_t, 12> settings = traced.settings;
+      bool filtered = traced.filtered;
+      if (filtered) {
+        // Made at the first request and given back HISTORY_FRAMES after the last one (ExpireHistory), and each layer's denoiser by its
+        // own (TraceScene): most maps have no water [NV: RTXPT Sample.cpp:2797, "clean up the memory if not used"].
+        late_rays_used_ = traced.frame;
+        // No memory for them: hard shadows there until the next set tries again, as the ground without sun_rays_.
+        if (!late_rays_ && !late_rays_refused_) {
+          if (Texture(DXGI_FORMAT_R16G16_FLOAT, &late_rays_)) {
+            Written(late_rays_.Get(), DXGI_FORMAT_R16G16_FLOAT, LATE_RAYS);
+          } else {
+            late_rays_refused_ = true;
+            slow_report_ += std::format("{}[TW ray tracing] No memory for the late light's rays: hard shadows there until the next set.",
+                                        slow_report_.empty() ? "" : "\n");
+          }
+        }
+        filtered = late_rays_ != nullptr;
+        if (!filtered) settings[6] = 0;
+      }
       bool denoised = false;
 #if defined(RENODX_NRD)
-      if (traced.by_nrd) {
-        late_asked_[layer] = true;
-        denoised = EnsureLateNrd(layer, traced.frame);
+      if (filtered && traced.by_nrd) {
+        // A layer's own SIGMA [NV: RTXPT Sample.cpp:3598-3633], as the ground's (nrd_sun_).
+        static constexpr auto TEXTURES = [] {
+          std::array<std::array<NrdTexture, 5>, dlaa_bridge::RT_LATE_LAYERS> textures = {};
+          for (UINT index = 0; index < textures.size(); ++index) {
+            const UINT views = LATE_VIEW_Z + (index * (LATE_VIEW_Z_SOLID - LATE_VIEW_Z));
+            textures[index] = {{{nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, views},
+                                {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, views + 1},
+                                {nrd::ResourceType::IN_PENUMBRA, DXGI_FORMAT_R16_FLOAT, views + 2},
+                                {nrd::ResourceType::IN_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM, views + 3},
+                                {nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM, 0}}};
+          }
+          return textures;
+        }();
+        static constexpr std::array<const char*, dlaa_bridge::RT_LATE_LAYERS> NAMES = {"NRD SIGMA (late light: water)", "NRD SIGMA (late light: ropes)"};
+        const std::array<D3D12_SHADER_BYTECODE, dlaa_bridge::RT_LATE_LAYERS> fronts = {{{RT_NRD_FRONT_LATE_SUN, sizeof(RT_NRD_FRONT_LATE_SUN)},
+                                                                                      {RT_NRD_FRONT_LATE_SUN_SOLID, sizeof(RT_NRD_FRONT_LATE_SUN_SOLID)}}};
+        const D3D12_RESOURCE_DESC size = late_visibility_->GetDesc();
+        denoised = EnsureNrd(&nrd_late_[layer], nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, NAMES[layer], fronts[layer],
+                             {RT_NRD_FINISH_SUN_VIEW_Z, sizeof(RT_NRD_FINISH_SUN_VIEW_Z)}, static_cast<uint32_t>(size.Width), size.Height, TEXTURES[layer],
+                             traced.frame);
       }
 #endif
       // SIGMA's rays (its masks, its hit distances) or the built-in filter's.
-      std::array<uint32_t, 12> settings = traced.settings;
       settings[1] = (settings[1] & ~(TRACE_PART_AMBIENT | dlaa_bridge::RT_NRD)) | TRACE_PART_SUN | (denoised ? dlaa_bridge::RT_NRD : 0u);
       ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
       list->SetDescriptorHeaps(1, heaps);
@@ -9944,7 +9980,7 @@ class RtScene12 {
         }
       }
 #endif
-      if (traced.filtered && !denoised) {
+      if (filtered && !denoised) {
         Mark(list, L"late light soft");
         list->SetPipelineState(late_soft_pipeline_.Get());
         list->Dispatch(groups[0], groups[1], 1);
@@ -11230,29 +11266,6 @@ class RtScene12 {
     }
     entry.profile.clear();
   }
-#if defined(RENODX_NRD)
-  // A layer's own SIGMA [NV: RTXPT Sample.cpp:3598-3633], as the ground's (nrd_sun_).
-  bool EnsureLateNrd(uint32_t layer, uint32_t frame) {
-    static constexpr auto TEXTURES = [] {
-      std::array<std::array<NrdTexture, 5>, dlaa_bridge::RT_LATE_LAYERS> textures = {};
-      for (UINT index = 0; index < textures.size(); ++index) {
-        const UINT views = LATE_VIEW_Z + (index * (LATE_VIEW_Z_SOLID - LATE_VIEW_Z));
-        textures[index] = {{{nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, views},
-                            {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, views + 1},
-                            {nrd::ResourceType::IN_PENUMBRA, DXGI_FORMAT_R16_FLOAT, views + 2},
-                            {nrd::ResourceType::IN_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM, views + 3},
-                            {nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM, 0}}};
-      }
-      return textures;
-    }();
-    static constexpr std::array<const char*, dlaa_bridge::RT_LATE_LAYERS> NAMES = {"NRD SIGMA (late light: water)", "NRD SIGMA (late light: ropes)"};
-    const std::array<D3D12_SHADER_BYTECODE, dlaa_bridge::RT_LATE_LAYERS> fronts = {{{RT_NRD_FRONT_LATE_SUN, sizeof(RT_NRD_FRONT_LATE_SUN)},
-                                                                                  {RT_NRD_FRONT_LATE_SUN_SOLID, sizeof(RT_NRD_FRONT_LATE_SUN_SOLID)}}};
-    const D3D12_RESOURCE_DESC size = late_visibility_->GetDesc();
-    return EnsureNrd(&nrd_late_[layer], nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, NAMES[layer], fronts[layer],
-                     {RT_NRD_FINISH_SUN_VIEW_Z, sizeof(RT_NRD_FINISH_SUN_VIEW_Z)}, static_cast<uint32_t>(size.Width), size.Height, TEXTURES[layer], frame);
-  }
-#endif
 
   void ResetLateTextures() {
     for (ComPtr<ID3D12Resource>* texture : {std::addressof(late_depth_), std::addressof(late_surface_), std::addressof(late_visibility_), std::addressof(late_tint_)}) {
@@ -14290,6 +14303,9 @@ class RtScene12 {
     // shifts it): Ray Reconstruction filters none after its set's first traced frame.
     if (sun_rays_ && sun_rays_used_ + HISTORY_FRAMES < frame) {
       release("soft shadows' rays", {std::addressof(sun_rays_)}, {SUN_RAYS});
+    }
+    if (late_rays_ && late_rays_used_ + HISTORY_FRAMES < frame) {
+      release("late light's rays", {std::addressof(late_rays_)}, {LATE_RAYS});
     }
     if (reuse_samples_[0] && unused(HISTORY_REUSE)) {
       release("ReSTIR GI", {std::addressof(reuse_samples_[0]), std::addressof(reuse_samples_[1]), std::addressof(reuse_data_[0]), std::addressof(reuse_data_[1]),
@@ -17361,7 +17377,10 @@ class RtScene12 {
     static const bool nrd_one_front = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FRONT", nullptr, 0) == 0;
     static const bool nrd_finish_view_z = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FINISH", nullptr, 0) == 0;
     for (NrdSignal* signal : EveryNrd()) {
-      if (signal->denoiser && signal->used_frame + NRD_RELEASE_FRAMES < frame) {
+      // Late light's come and go with the view, not with a setting: kept longer, each making stalls the frame.
+      const uint32_t unused_frames =
+          std::ranges::any_of(nrd_late_, [signal](const NrdSignal& late) { return &late == signal; }) ? HISTORY_FRAMES : NRD_RELEASE_FRAMES;
+      if (signal->denoiser && signal->used_frame + unused_frames < frame) {
         if (!WaitFor(own_value_)) break;
         signal->denoiser.reset();
         if (signal == &nrd_bounce_sh_) Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
@@ -17381,7 +17400,7 @@ class RtScene12 {
           device_->CreateUnorderedAccessView(nullptr, nullptr, &BOUNCE_MOTION_VIEW, Descriptor(BOUNCE_MOTION));
           bounce_motion_views_[1] = nullptr;
         }
-        slow_report_ += std::format("{}[TW ray tracing] An NRD denoiser released (unused for {} frames).\n{}", slow_report_.empty() ? "" : "\n", NRD_RELEASE_FRAMES,
+        slow_report_ += std::format("{}[TW ray tracing] An NRD denoiser released (unused for {} frames).\n{}", slow_report_.empty() ? "" : "\n", unused_frames,
                                     MemoryLine(memory_adapter_.Get(), "an NRD release"));
       }
     }
@@ -17917,10 +17936,8 @@ class RtScene12 {
       di_decided_frame_ = frame;
     }
 #endif
-    // The frame's late request (Late): what the sun's part traces with, made ready here with the ground's.
+    // The frame's late request (Late): what the sun's part traces with.
     if (late_tint_ && (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0) {
-      const bool filtered = soft && !reconstructed;
-      if (filtered && !late_rays_ && Texture(DXGI_FORMAT_R16G16_FLOAT, &late_rays_)) Written(late_rays_.Get(), DXGI_FORMAT_R16G16_FLOAT, LATE_RAYS);
       late_trace_ = {.frame = frame,
                      .size = {shared.rt_width, shared.rt_height},
                      .slot = slot_index,
@@ -17931,19 +17948,11 @@ class RtScene12 {
                      .textures = textures,
                      .drawn_jitter = DrawnJitterOf(shared),
                      .sun_toward = sun_toward_,
-                     .filtered = filtered && late_rays_,
-                     .by_nrd = filtered && late_rays_ && ambient_by_nrd,
+                     .filtered = soft && !reconstructed,
+                     // Also while AMD FSR Ray Regeneration draws the ground's: it cleans signals, not the finished picture, and has none
+                     // of these.
+                     .by_nrd = ambient_by_nrd,
                      .nearest = ao_hit_distance};
-      // No memory for its rays: hard shadows on them, as the ground without sun_rays_.
-      if (filtered && !late_rays_) late_trace_.settings[6] = 0;
-#if defined(RENODX_NRD)
-      // Also while AMD FSR Ray Regeneration draws the ground's: it cleans signals, not the finished picture, and has none of these.
-      // Made with the ground's denoiser and kept as long, whether such a surface shows or not [NV: RTXPT Sample.cpp:3585-3593]; the
-      // solid layer's from its first request on.
-      for (uint32_t layer = 0; late_trace_.by_nrd && layer < dlaa_bridge::RT_LATE_LAYERS; ++layer) {
-        if (late_asked_[layer]) EnsureLateNrd(layer, frame);
-      }
-#endif
     }
     // Torch Shadow Sampling Gradient (bridge RT_SCENE_LIGHT_GRADIENT_NOISE, the addon's only under Ray Reconstruction): the
     // lights' dispatch (rt_lights, or the mode's primary) with LIGHTS_GRADIENT_NOISE.
@@ -22161,7 +22170,6 @@ class RtScene12 {
 #if defined(RENODX_NRD)
   NrdSignal nrd_sun_;
   std::array<NrdSignal, dlaa_bridge::RT_LATE_LAYERS> nrd_late_;
-  std::array<bool, dlaa_bridge::RT_LATE_LAYERS> late_asked_ = {true, false};
   NrdSignal nrd_ambient_;
   NrdSignal nrd_bounce_;
   NrdSignal nrd_reflections_;
@@ -22210,6 +22218,8 @@ class RtScene12 {
   ComPtr<ID3D12Resource> late_visibility_;
   ComPtr<ID3D12Resource> late_tint_;
   ComPtr<ID3D12Resource> late_rays_;
+  uint32_t late_rays_used_ = 0;  // their last filtered late request's frame
+  bool late_rays_refused_ = false;  // no memory for them in this set (tried again at the next)
   // The ambient visibility kept over frames (v11): its two sets, the last trace's positions, camera, frame and set.
   std::array<ComPtr<ID3D12Resource>, 2> ambient_history_;
   ComPtr<ID3D12Resource> ambient_positions_;
@@ -22648,7 +22658,7 @@ class RtScene12 {
     std::array<float, 2> drawn_jitter = {};
     std::array<float, 3> sun_toward = {};
     bool filtered = false;  // soft shadows with a filter after them
-    bool by_nrd = false;    // which is SIGMA
+    bool by_nrd = false;    // which is SIGMA then
     bool nearest = false;   // by rt_trace_ao_hit's build
   };
   LateTrace late_trace_;

@@ -91,6 +91,7 @@ if ($Step -ne 'run') {
     @(30, 'native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, constants.GetAddressOf());', 'if (!Planted(30)) native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, constants.GetAddressOf());'),
     @(31, 'if (!frame.shadows_only || frame.textures.depth_target == nullptr ||', 'if (Planted(31)) {} else if (!frame.shadows_only || frame.textures.depth_target == nullptr ||'),
     @(34, '!frame.shadows_only || frame.textures.depth_target == nullptr || frame.textures.width', '(!Planted(34) && (!frame.shadows_only || frame.textures.depth_target == nullptr)) || frame.textures.width'),
+    @(35, 'internal::reports[layer].frame + internal::UNUSED_FRAMES < frame.number)', 'internal::reports[layer].frame + internal::UNUSED_FRAMES < frame.number && !Planted(35))'),
     @(32, '.camera = frame.camera,', '.camera = (Planted(32) ? std::array<float, 3>{} : frame.camera),'),
     @(33, '(drawn.plane ? objects.plane_surface', '((drawn.plane && !Planted(33)) ? objects.plane_surface'),
     @(23, 'const particle_history::DrawState kept(native);',
