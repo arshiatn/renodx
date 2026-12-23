@@ -347,6 +347,9 @@ static const float SMOKE_OPAQUE = 1.f / 255.f;
 // What such a ray hands a denoiser that reads distances: shown as 0, but not 0, which without a distance is a side turned away
 // from the light (SIGMA_Common.hlsli IsBackfaced). [OURS: a mark.]
 static const float SMOKE_DARK_SHARE = 1.f / 1024.f;
+// A puff's disc is clear past this share of its radius (SmokeTransmittance's fall-off): rt_scene_data makes the puff's square only
+// as large, so no ray asks what lets all light through.
+static const float SMOKE_CORE = 0.75f;
 
 // The TLAS's instance masks (rt_d3d12.hpp: solids 1, the smoke's own instance 2, the leaves' meshes 4): the rays toward
 // the sun meet all (ALL_INSTANCES); the others (the ambient, the local lights, the paths, the reflections) leave the
@@ -407,17 +410,18 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
     const uint4 record = records[query.CandidateInstanceID() + query.CandidateGeometryIndex()];
     if (((record.z >> 16) & RECORD_SMOKE) != 0u) {
       // rt_smoke: corners +-(1 + opacity, radius), the quad one radius toward the sun of the centre: a soft sphere, only
-      // the share of its chord ahead of the ray's start dims (no straight edge where it meets the ground).
-      const uint first = record.x + query.CandidatePrimitiveIndex() * 3u;
+      // the share of its chord ahead of the ray's start dims (no straight edge where it meets the ground). The place on the
+      // quad from its two triangles' corners there (CORNERS): one read a puff.
+      const uint primitive = query.CandidatePrimitiveIndex();
       const float2 hit = query.CandidateTriangleBarycentrics();
-      const float2 corner = UnpackUv(uv_pool[first]);
-      const float2 scale = abs(corner);
-      const float across = length((corner * (1.f - hit.x - hit.y) + UnpackUv(uv_pool[first + 1u]) * hit.x + UnpackUv(uv_pool[first + 2u]) * hit.y) / scale);
-      if (across < 1.f) {
+      const float2 scale = abs(UnpackUv(uv_pool[record.x + primitive * 3u]));
+      const float2 at = ((primitive & 1u) == 0u) ? float2(hit.x + hit.y, hit.y) : float2(hit.x, hit.x + hit.y);
+      const float across = SMOKE_CORE * length(2.f * at - 1.f);
+      if (across < SMOKE_CORE) {
         const float half_chord = scale.y * sqrt(1.f - across * across);
         // The disc of smoke_map_splat.ps_5_0.hlsl: the mean opacity and fall-off of the game's smoke and dust pictures
         // [OURS OP-228, kept: until the picture itself is read (R-2553)].
-        const float density = (scale.x - 1.f) * 0.7f * (1.f - smoothstep(0.f, 0.75f, across))
+        const float density = (scale.x - 1.f) * 0.7f * (1.f - smoothstep(0.f, SMOKE_CORE, across))
                               * saturate((query.CandidateTriangleRayT() - scale.y + half_chord) / (2.f * half_chord));
         transmittance *= 1.f - density;
 #if defined(CONTROL_SMOKE_TWICE)  // tests only: a particle met twice
