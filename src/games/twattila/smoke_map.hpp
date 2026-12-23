@@ -121,6 +121,10 @@ struct DeviceObjects {
   UINT height = 0;
   ComPtr<ID3D11UnorderedAccessView> dimmed_uav;
   ComPtr<ID3D11ShaderResourceView> dimmed_srv;
+  // OnSurface's: the sun draws' camera (the game writes its own buffer again within a frame) and its own t49.
+  ComPtr<ID3D11Buffer> kept_camera;
+  ComPtr<ID3D11UnorderedAccessView> late_uav;
+  ComPtr<ID3D11ShaderResourceView> late_srv;
   // The bridge's texture of the fog's maps and its views.
   ComPtr<ID3D11Texture2D> fog_map;
   ComPtr<ID3D11RenderTargetView> fog_rtv;
@@ -220,6 +224,17 @@ inline bool MakeViews(ID3D11Device* device, ID3D11Texture2D* map, UINT layers, C
                                                        .Texture2DArray = {.ArraySize = layers}};
   return SUCCEEDED(device->CreateRenderTargetView(map, &target_desc, target->ReleaseAndGetAddressOf()))
          && SUCCEEDED(device->CreateUnorderedAccessView(map, &write_desc, write->ReleaseAndGetAddressOf()));
+}
+
+// A t49 with the smoke in it, `width` x `height`, and its views.
+inline bool MakeShade(ID3D11Device* device, UINT width, UINT height, ComPtr<ID3D11UnorderedAccessView>* write, ComPtr<ID3D11ShaderResourceView>* read) {
+  const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1,
+                                     .Format = DXGI_FORMAT_R16_UNORM, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                     .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
+  ComPtr<ID3D11Texture2D> texture;
+  return SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()))
+         && SUCCEEDED(device->CreateUnorderedAccessView(texture.Get(), nullptr, write->ReleaseAndGetAddressOf()))
+         && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, read->ReleaseAndGetAddressOf()));
 }
 
 // Each pass a Time Each Pass line (`name`: its shader's).
@@ -372,13 +387,10 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     objects.width = 0;
     objects.dimmed_uav.Reset();
     objects.dimmed_srv.Reset();
-    const D3D11_TEXTURE2D_DESC desc = {.Width = depth_desc.Width, .Height = depth_desc.Height, .MipLevels = 1, .ArraySize = 1,
-                                       .Format = DXGI_FORMAT_R16_UNORM, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
-                                       .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
-    ComPtr<ID3D11Texture2D> texture;
-    if (FAILED(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()))
-        || FAILED(device->CreateUnorderedAccessView(texture.Get(), nullptr, objects.dimmed_uav.GetAddressOf()))
-        || FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, objects.dimmed_srv.GetAddressOf()))) {
+    objects.late_uav.Reset();
+    objects.late_srv.Reset();
+    if (!internal::MakeShade(device.Get(), depth_desc.Width, depth_desc.Height, std::addressof(objects.dimmed_uav),
+                             std::addressof(objects.dimmed_srv))) {
       return nullptr;
     }
     objects.width = depth_desc.Width;
@@ -415,6 +427,7 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   };
   if (!pass_dump::Bytes("smoke.settings", &settings, sizeof(settings))) return nullptr;
   ID3D11Buffer* camera = frame_history::AttilaCamera(device.Get(), native, game_camera.Get(), draw.camera_layout, std::addressof(objects.camera));
+  frame_history::KeepCamera(device.Get(), native, camera, std::addressof(objects.kept_camera));
   // Not bound for the pixel shaders while written.
   ID3D11ShaderResourceView* no_view = nullptr;
   native->PSSetShaderResources(screen_space_shadows::internal::MASK_SLOT, 1, &no_view);
@@ -444,6 +457,34 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
 inline ID3D11ShaderResourceView* Dimmed() {
   const std::shared_lock lock(internal::runtime.mutex);
   return (internal::runtime.dimmed && internal::runtime.computed_frame == internal::runtime.frame) ? internal::runtime.objects.dimmed_srv.Get() : nullptr;
+}
+
+// The smoke on a surface the game draws after the sun draws (late light's battle water and ropes): `depth`, its own, of their size.
+// 1 - what this frame's map lets through to it, for its light after the rays' denoiser as the ground's [NVIDIA: the same slides,
+// "Step 4: Sample from PSM", at the surface that is lit]. Null as Dimmed: the rays bring the smoke, or there is none.
+inline ID3D11ShaderResourceView* OnSurface(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth) {
+  auto& runtime = internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  auto& objects = runtime.objects;
+  ComPtr<ID3D11DeviceContext1> context1;
+  if (!runtime.dimmed || runtime.computed_frame != runtime.frame || !objects.kept_camera
+      || FAILED(native->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) {
+    return nullptr;
+  }
+  if (!objects.late_srv
+      && !internal::MakeShade(objects.device.Get(), objects.width, objects.height, std::addressof(objects.late_uav), std::addressof(objects.late_srv))) {
+    return nullptr;
+  }
+  ComPtr<ID3DDeviceContextState> game_state;
+  context1->SwapDeviceContextState(objects.state.Get(), game_state.GetAddressOf());
+  // The maps, their places and the settings are still Occlusion's of this frame (MakeForFog runs at the trace, before it).
+  const std::array<ID3D11Buffer*, 3> constants = {objects.kept_camera.Get(), nullptr, objects.settings.Get()};
+  native->CSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
+  native->CSSetSamplers(0, 1, objects.linear_clamp.GetAddressOf());
+  internal::Run(native, "smoke_map_apply_late", objects.apply.Get(), {objects.map_srv.Get(), depth, nullptr, objects.view_srv.Get()},
+                {objects.late_uav.Get()}, (objects.width + 7) / 8, (objects.height + 7) / 8, 1);
+  context1->SwapDeviceContextState(game_state.Get(), nullptr);
+  return objects.late_srv.Get();
 }
 
 // The fog's maps (rt_scene::SetFogSmoke; the helper's rt_smoke_map.hlsli reads them): `frame`'s smoke into the bridge's textures
@@ -519,6 +560,8 @@ inline void Update(const Sliders& sliders) {
     objects.width = 0;
     objects.dimmed_uav.Reset();
     objects.dimmed_srv.Reset();
+    objects.late_uav.Reset();
+    objects.late_srv.Reset();
   } else {
     objects = {};
   }

@@ -26,6 +26,9 @@
 //   T5 what is drawn between the AO pass and the first request after the sun light draws is in that request's motion (a
 //      patch of moving pixels appears in between), and a third request of the frame writes nothing again. Its CONTROL: the
 //      first request's motion does not have the patch, so one write alone would miss it.
+//   T6 water drawn over the ground after the frame's last trace request, its depth with it: the late request's motion (WriteLateGuides,
+//      TraceLate) is the water's at five pixels, 10 pixels from the ground's, the bit on, and a second late request writes nothing again.
+//      Its CONTROL: a late request without WriteLateGuides finds the ground's motion.
 // CONTROLS, other rules on the same requests, each must give the bit to a motion that is not this frame's:
 //   C1 the bit always on: wrong under TAA, without a depth and without a target, each.
 //   C2 "WriteMotion wrote this frame" alone: wrong on the frame after a gap (its motion is 0), and nowhere else.
@@ -419,6 +422,56 @@ int main() {
     object_state.objects.drawn_motion_srv = kept_views[0];
     object_state.objects.drawn_depth_srv = kept_views[1];
     object_state.objects.motion_frame = UINT64_MAX;
+    const std::unique_lock lock(runtime.mutex);
+    runtime.applied_frame = runtime.frame;
+  }
+
+  // T6: the picture shifts by its depth here (x += shear x depth), so that the ground's motion and the water's differ.
+  {
+    constexpr float GROUND = 0.5f;
+    constexpr float WATER = 0.25f;
+    constexpr float SHIFT = 40.f;  // pixels a unit of depth between the two frames
+    const aa::internal::Camera kept_camera = main_camera;
+    std::array<int, 2> place = {};
+    const auto frame = [&](const std::array<int, 2>& step, float shift) {
+      const std::array<float, 2> moved = move_camera(&place, step);
+      const float shear = 2.f * shift / static_cast<float>(W);
+      main_camera.view_projection[2] = shear;
+      main_camera.view_projection[3] -= shear * main_camera.position[2];  // the depth is the way from the camera's place
+      main_camera.inverse_view_projection[2] = -shear;
+      CHECK("setup", present(aa::Method::DLAA));
+      bridge.motion = {.texture = motion, .uav = motion_uav};
+      sun_draw();
+      return moved;
+    };
+    frame({4, -3}, 0.f);
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.applied_frame = runtime.frame;
+    }
+    const std::array<float, 2> moved = frame({9, -6}, SHIFT);
+    const auto motion_of = [&](float at_depth) {
+      return MotionIs(motion.Get(), texel.Get(), {moved[0] - (SHIFT * at_depth), moved[1]});
+    };
+    const auto late = [&] {
+      return bridge_ns::TraceLate(context.Get(), {.size = {W, H}}) && (shared.rt_scene_flags & bridge_ns::RT_SCENE_TRACE_MOTION) != 0;
+    };
+    bridge.rt_late_tint.texture = traced;
+    const bool ground = bridge_ns::TraceScene(context.Get(), {.width = W, .height = H, .scene_flags = SCENE_FLAGS}) && motion_of(GROUND);
+    context->ClearDepthStencilView(clear_dsv.Get(), D3D11_CLEAR_DEPTH, WATER, 0);
+    const bool missed = late() && motion_of(GROUND);
+    aa::WriteLateGuides(context.Get(), false);
+    const bool water = late() && motion_of(WATER);
+    constexpr std::array<float, 4> MARK = {99.f, 99.f, 0.f, 0.f};
+    context->ClearUnorderedAccessViewFloat(motion_uav.Get(), MARK.data());
+    const bool once = late() && MotionIs(motion.Get(), texel.Get(), {99.f, 99.f});
+    std::printf("T6 late light: the ground's motion at the trace %d; CONTROL: a late request alone finds the ground's %d; after WriteLateGuides the water's "
+                "%d; a second one writes nothing again %d\n",
+                ground ? 1 : 0, missed ? 1 : 0, water ? 1 : 0, once ? 1 : 0);
+    CHECK("T6", ground && missed && water && once);
+    bridge.rt_late_tint.texture.Reset();
+    context->ClearDepthStencilView(clear_dsv.Get(), D3D11_CLEAR_DEPTH, GROUND, 0);
+    main_camera = kept_camera;
     const std::unique_lock lock(runtime.mutex);
     runtime.applied_frame = runtime.frame;
   }

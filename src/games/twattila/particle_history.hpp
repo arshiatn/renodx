@@ -36,7 +36,7 @@ using Microsoft::WRL::ComPtr;
 // reads), constants at b8-b11, sampler at s12 (particle_layer.hlsli, particle_history.hlsli).
 constexpr UINT VIEWS_SLOT = 50;
 constexpr UINT VIEW_COUNT = 6;
-constexpr UINT KEPT_VIEWS = VIEWS_SLOT + VIEW_COUNT;
+constexpr UINT KEPT_VIEWS = VIEWS_SLOT + VIEW_COUNT + 1;  // and t56, late_light.hpp's last
 constexpr UINT CONSTANTS_SLOT = 8;
 constexpr UINT CONSTANTS_COUNT = 4;  // b8 the layer's, b9 none, b10 the last frame's camera, b11 the camera
 constexpr UINT SAMPLER_SLOT = 12;

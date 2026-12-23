@@ -155,7 +155,7 @@ constexpr std::array<uint32_t, 2> FOG_PASSES = {0xA538288B, 0xA6A0F887};
 
 // A frame's steps between its draws: the helper's requests (dlaa_bridge::RequestKind), then the add-on's own.
 enum Step : size_t { SUN_OCCLUSION = dlaa_bridge::REQUEST_KINDS, GUIDES, TRACE_MOTION, UPSCALED, STEPS };
-constexpr std::array<std::string_view, STEPS> STEP_NAMES = {"evaluate", "scene", "bounce", "reflections", "di", "present",
+constexpr std::array<std::string_view, STEPS> STEP_NAMES = {"evaluate", "scene", "bounce", "reflections", "di", "late", "present",
                                                             "sizes", "sun occlusion", "guides", "trace motion", "upscaled"};
 constexpr uint32_t REQUESTS = (1u << dlaa_bridge::REQUEST_KINDS) - 1;
 
@@ -396,7 +396,7 @@ inline void NoteSteps(std::string_view place) {
     if (bridge.shared->fg_request != 0) {
       last = dlaa_bridge::PRESENT_FRAME;
     } else if (bridge.shared->rt_request != 0) {
-      last = bridge.shared->rt_request;  // 1 to 4: TRACE_SCENE to TRACE_DI
+      last = bridge.shared->rt_request;  // 1 to 5: TRACE_SCENE to TRACE_LATE
     } else if (bridge.shared->render_sizes_request != 0) {
       last = dlaa_bridge::ASK_RENDER_SIZES;
     }

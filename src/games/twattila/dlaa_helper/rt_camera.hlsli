@@ -55,6 +55,11 @@ cbuffer Paths : register(b3) {
   float4 jitter;        // how far this frame's picture is moved: xy render pixels (x right, y down), zw pixels x view depth
   float4 last_jitter;   // the frame before's
   float4 jitter_words;  // xy: the part of jitter.xy `view_projection` does not hold, zw: of last_jitter.xy `previous_view_projection`
+#if defined(LATE_SURFACE)
+  // Behind PathConstants, in the late request's own buffer (rt_d3d12.hpp Late): rt_positions' rows, then which surfaces.
+  float4 late_unproject[4];
+  uint late_layer;  // rt_late_surface.hlsli LATE_SOLID
+#endif
 };
 
 // A place from the map's origin, the frame of what outlives this one (kept samples, the caches' and the lights' keys) and of

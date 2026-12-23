@@ -13,7 +13,8 @@
 //           `planar` (bool), `start_place` (float4, StartPlace's), and its own locals (toward_sun, normal, offset, sun_part, edge_on, unselfed, sheets, sheet,
 //           sun_unlit, sun_visibility, blocker_distance, tint_out): a second body in the same scope needs braces around one
 //           of them.
-// Includers: rt_trace (the hybrid) and rt_pt_primary (the unified path tracing mode).
+// Includers: rt_trace (the hybrid), rt_pt_primary (the unified path tracing mode) and rt_late_sun (LATE_SURFACE: from `late`, a
+// LateSurface of rt_late_surface.hlsli, in place of the screen's positions; water is in no ray tracing structure).
 // Deviation (U2, ours + why): text, not the design's function with two callers: DXC 1.9.2609 optimises a function
 // before inlining it and reorders blocks and dx.op declarations, so every function form changed rt_trace.h (W0); the
 // text form keeps it byte-equal.
@@ -25,7 +26,11 @@
   // The depth's normal: the AO's at every pixel (below). R-061: the AO took the triangle's normal where the sun's part
   // swapped it in (edge-on to the sun), so the AO changed with the sun's direction and the camera's distance (the band
   // EDGE_ON_PER_METRE widens). ours: one normal source for the AO; the sun keeps the exact one.
+#if defined(LATE_SURFACE)
+  const float3 depth_normal = late.normal;  // the triangle's own
+#else
   const float3 depth_normal = SurfaceNormal(int2(id.xy), position);
+#endif
   float3 normal = depth_normal;
   const float offset = SurfaceOffset(position.w);
   const bool sun_part = (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f;
@@ -42,7 +47,11 @@
   // Banners Without Self-Shadows: the cloth or sail the pixel shows, lit from either side as the game lights it: its
   // rays toward the sun from the camera's side, through itself. Without it the sheet traces as any surface (the control's
   // pixels turned away from the sun ask too while the scene holds a sheet, sun_side below: A-51, bug4.md (e)).
+#if defined(LATE_SURFACE)
+  const bool unselfed = late_layer == LATE_SOLID && (flags & SHEETS_UNSELFED) != 0u;  // water is no sheet; a sail's edge lies on one
+#else
   const bool unselfed = (flags & SHEETS_UNSELFED) != 0u;
+#endif
 #if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool sheets = sun_part && (unselfed || ((flags & SHEETS_MET) != 0u && dot(normal, toward_sun.xyz) <= 0.f));
 #else
@@ -75,8 +84,13 @@
       }
     }
   }
+#if defined(LATE_SURFACE)
+  const bool planar = true;
+  const float4 start_place = position;
+#else
   const bool planar = Planar(int2(id.xy), position, normal);
   const float4 start_place = StartPlace(position);
+#endif
 #if defined(CONTROL_SUN_START_TWO_STEPS) || defined(PT_ORIGIN_DUMP)
   const float3 origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
 #endif
@@ -101,6 +115,7 @@
   // here holds none.] R-2609: this ray meets leaves too, so the record tells them apart: what blocks the sun as a solid does
   // (RECORD_GRASS: soldiers' and buildings' cut-outs too; the blades' own instances are not asked) is lit as one.
   bool sun_unlit = false;
+#if !defined(LATE_SURFACE)  // the ray would meet the bed under the water, not the water; its shading is the game's own draw
   if (sun_part && sheet == NO_SHEET && (flags & NRD_SUN) != 0u && (path_flags & PATH_GUIDES) != 0u) {
     const float3 shading_normal = guide_normals[id.xy].xyz;
     if (dot(shading_normal, shading_normal) > 0.5f && dot(shading_normal, toward_sun.xyz) <= 0.f && !(near_grass && ShowsGrass(position))) {
@@ -116,6 +131,7 @@
       }
     }
   }
+#endif
   if (sun_unlit) sun_visibility = 0.f;
 #define SUN_TRACED (sun_part && !sun_unlit)
 #else
@@ -205,7 +221,11 @@
         toward = normalize(toward + DiskPoint(toward, sun_cone, disk));
 #endif
       }
+#if defined(LATE_SURFACE)
+      const float3 spot = (rays > 1u) ? LateSpot(int2(id.xy), late, SpotOf(ray, turn)) : 0.f;
+#else
       const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f;
+#endif
 #if defined(CONTROL_SUN_START_TWO_STEPS)
       // Off along the normal and toward the sun; where not planar toward the camera. Grass apart, over the ray's first
       // stretch only (rays skimming whole fields toward a low sun cost the sun 22-27 ms zoomed into grass, ATN's
@@ -297,7 +317,11 @@
     blocker_distance = sum.y / rays;
   }
   if ((flags & PART_AMBIENT) == 0u) {
+#if defined(LATE_SURFACE)
+    tint[id.xy] = float4(tint_out, 1.f);  // also without Coloured Shadows: alpha is the answer
+#else
     if ((path_flags & PATH_TINT) != 0u) tint[id.xy] = float4(tint_out, 0.f);
+#endif
     if (filtered) {
       sun_rays[id.xy] = float2(sun_visibility, blocker_distance);
     } else {

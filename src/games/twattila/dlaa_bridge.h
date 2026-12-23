@@ -37,7 +37,8 @@ namespace twattila::dlaa_bridge {
 // v70 (no bytes in the block, R-2514): a new cluster set's data ends with its first pose (RT_SET_POSES_VERSION). An older helper
 // would read a set's end short.
 // v71: the finished picture's distortion field for frame generation, at the block's end (fg_haze).
-constexpr uint32_t VERSION = 71;
+// v72 (R-2409): the late request's four textures and rows (rt_late_depth), at the block's end.
+constexpr uint32_t VERSION = 72;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -1044,14 +1045,30 @@ struct Shared {
   uint64_t fg_haze = 0;
   uint32_t fg_haze_written = 0;
   uint32_t fg_haze_end = 0;  // 0 (the block ends on 8 bytes)
+  // v72, late light (R-2409; `rt_request` 5, sent after the frame's last late draws, answered in the same frame): the sun on what
+  // the game draws over its finished sun light, traced from the surface the add-on drew into the first two. It needs the trace
+  // of the same `rt_frame`, `rt_width` and `rt_height`; else nothing runs and the tint's alpha stays the add-on's 0. All four are of
+  // the shared textures' size, the picture in their top-left corner; 0: none.
+  uint64_t rt_late_depth = 0;       // R32_FLOAT, the surface's SV_Position.z (read where rt_late_surface's w is not 0)
+  uint64_t rt_late_surface = 0;     // R16G16B16A16_SNORM: xyz the triangle's normal, world, toward the camera; w 1 (0: no surface)
+  uint64_t rt_late_visibility = 0;  // R8_UNORM: the sun that arrives (1: all)
+  uint64_t rt_late_tint = 0;        // R8G8B8A8_UNORM: rgb 1 - the light's colour filter, a 1: traced in this request
+  float rt_late_unproject[16] = {};  // rt_positions.cs_5_0.hlsl's inverse_view_projection of this frame, its four rows
+  // Which surfaces: each layer has a denoiser of its own [NV: RTXPT Sample.cpp:3598-3633]. RT_LATE_*.
+  uint32_t rt_late_layer = 0;
+  uint32_t rt_late_fill = 0;
 };
+constexpr uint32_t RT_LATE_WATER = 0;
+constexpr uint32_t RT_LATE_SOLID = 1;  // ropes, nets, sail edges (R-2321)
+constexpr uint32_t RT_LATE_LAYERS = 2;
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
 constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 71) return sizeof(Shared);
+  if (version >= 72) return sizeof(Shared);
+  if (version >= 71) return offsetof(Shared, rt_late_depth);
   if (version >= 69) return offsetof(Shared, fg_haze);  // v70: no bytes
   if (version >= 68) return offsetof(Shared, fsr_masks);
   if (version >= 67) return offsetof(Shared, rt_smoke_map);
@@ -1119,7 +1136,9 @@ static_assert(SharedBytes(68) == offsetof(Shared, rt_smoke_views) + sizeof(uint6
               "v69 starts right after v68's block in both builds");
 static_assert(SharedBytes(69) == offsetof(Shared, fsr_inputs) + sizeof(uint32_t),
               "v71 starts right after v69's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, fg_haze_end) + sizeof(uint32_t),
+static_assert(SharedBytes(71) == offsetof(Shared, fg_haze_end) + sizeof(uint32_t),
+              "v72 starts right after v71's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_late_fill) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

@@ -50,7 +50,23 @@ cbuffer Pair : register(b2) {  // behind the request's own words (rt_d3d12.hpp)
 bool GuidesHeld() { return (pair_flags & PAIR_GUIDES) != 0u; }
 #endif
 
-#if defined(NRD_FRONT_SUN)
+#if defined(NRD_FRONT_SUN) && defined(LATE_SURFACE)
+// The late surfaces' own SIGMA (rt_late_sun.hlsl) [NV: RTXPT Sample.cpp:3598-3633, one denoiser a layer]; without one: the sky's.
+#include "./rt_late_surface.hlsli"
+RWTexture2D<float2> sun_rays : register(u135);
+#if defined(LATE_SOLID_VIEWS)  // the solid layer's
+RWTexture2D<float> view_z : register(u140);
+RWTexture2D<unorm float4> normal_roughness : register(u141);
+RWTexture2D<float> penumbra : register(u142);
+RWTexture2D<unorm float4> translucency : register(u143);
+#else
+RWTexture2D<float> view_z : register(u136);
+RWTexture2D<unorm float4> normal_roughness : register(u137);
+RWTexture2D<float> penumbra : register(u138);
+RWTexture2D<unorm float4> translucency : register(u139);
+#endif
+static const float LIT_FROM = 0.999f;
+#elif defined(NRD_FRONT_SUN)
 RWTexture2D<float2> sun_rays : register(u2);
 RWTexture2D<float> view_z : register(u40);
 RWTexture2D<unorm float4> normal_roughness : register(u41);
@@ -206,7 +222,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= width || id.y >= height) return;
   const int2 pixel = int2(id.xy);
 #endif
+#if defined(LATE_SURFACE)
+  const LateSurface late = LateSurfaceAt(pixel);
+  const float4 position = late.position;
+#else
   const float4 position = positions[pixel];
+#endif
   // With the game's environment each pixel is one signal's: its rays' light (share 1) or its occlusion. The other's lie
   // beyond the denoising range, neither denoised nor read by their neighbours [NV: NRD README.md:880]. The reflections'
   // own input says which: rt_path.hlsli ReflectPixel's hit distance -1 at a pixel without traced rays (R-2322 Y14: no
@@ -251,9 +272,16 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);
 #endif
   view_z[id.xy] = depth;
+#if defined(LATE_SURFACE)
+  // The add-on writes the water into the guides before its request; behind a rope they hold the ground.
+  const float4 guide_texel = (late_layer != LATE_SOLID && GuidesHeld()) ? guide_normals[pixel] : 0.f;
+#else
   const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;
+#endif
   const float3 guide = guide_texel.xyz;
-#if defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
+#if defined(LATE_SURFACE)
+  const float3 normal = NrdNormal(guide, late.normal, sun[uint2(1, 0)].xyz - position.xyz);
+#elif defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
   const float3 normal = NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz);
 #else
   // By the pass's own camera (b2 for the Light Bounce, else b3).
@@ -298,7 +326,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   penumbra[id.xy] = SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone);
   // The light that came through, with its colour [NV: NRD.hlsli SIGMA_FrontEnd_PackTranslucency's float3; NRD-Sample
   // Composition.cs.hlsl:58-66 multiplies the sun by the denoised yzw].
+#if defined(LATE_SURFACE)
+  // The late surface's colour stays in late_tint, which late_combine.ps_5_0.hlsl multiplies in.
+  translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, ray.x);
+#else
   translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, ((path_flags & PATH_TINT) != 0u) ? ray.x * (1.f - tint[id.xy].rgb) : ray.x);
+#endif
 #elif defined(NRD_FRONT_BOUNCE)
   // The sky's part rides in it, as NRD-Sample's misses [OFFICIAL: NRD-Sample RaytracingShared.hlsli:337-339,
   // TraceOpaque.cs.hlsl:265, :354-355, :845].
