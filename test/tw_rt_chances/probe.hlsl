@@ -58,6 +58,7 @@ cbuffer Case : register(b0, space9) {
   uint seed;
   uint count;
   bool real_light;
+  bool whole_cap;  // the lobe without the bounded cap: Own ReSTIR's reservoirs, LobeDensity, hosts without the environment
 };
 
 // Numbers of the test's own, no two draws' alike; 24 bits, as Random's.
@@ -93,7 +94,7 @@ float Claim(float3 direction) {
 #elif defined(CASE_LOBE)
   if (direction.z <= 0.f) return 0.f;
   float cap_k, cap_share;
-  LobeCap(view, view.z, a, true, cap_k, cap_share);
+  LobeCap(view, view.z, a, !whole_cap, cap_k, cap_share);
   return GgxReflectionDensity(view.z, saturate(normalize(view + direction).z), a) / cap_share;
 #else
   return 0.f;
@@ -111,7 +112,8 @@ void DrawMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
   drawn.chance = Claim(drawn.place);
   drawn.weight = 1.f;
 #elif defined(CASE_BOUNCE)
-  // PathTraceTexel's first ray with its own two numbers, and the initial sample's W: pi over the cosine.
+  // PathTraceTexel's first ray with its own two numbers. The chance is written again here: PathTraceTexel's W (pi over the cosine) stands
+  // inside it, no test can call it.
   const float3 normal = DrawnNormal();
   const uint2 texel = uint2(index & 4095u, index >> 12);
   drawn.place = CosineDirection(normal, Random(uint4(texel, seed, DIM_FIRST_DIRECTION)), Random(uint4(texel, seed, DIM_FIRST_DIRECTION + 1u)));
@@ -125,7 +127,7 @@ void DrawMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
   drawn.weight = 1.f;
 #elif defined(CASE_LOBE)
   float cap_k, cap_share;
-  LobeCap(view, view.z, a, true, cap_k, cap_share);
+  LobeCap(view, view.z, a, !whole_cap, cap_k, cap_share);
   const float3x3 basis = float3x3(1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f);
   drawn.place = GgxDirection(basis, view, view, a, random, cap_k);
   drawn.chance = (drawn.place.z > 0.f) ? Claim(drawn.place) : -1.f;  // below the horizon: counted with nothing (rt_path.hlsli)

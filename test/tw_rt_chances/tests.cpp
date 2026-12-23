@@ -10,13 +10,15 @@
 //    same; finite, unit length [tests/python/render/scattering_tests.slang:27-97];
 // 3. mean: the mean weight = the lobe's integral from other random numbers, 6 standard errors + 2e-5; a rejected draw counts
 //    as 0 [scattering_tests.py:143-188].
-// The bounce's first ray goes the whole way: the surface's normal from its neighbours' places, the shipped random numbers, the
-// sample's weight, and the chance by ReSTIR GI's lobe through the packed surface. Every planted fault must fail its legs. The
-// shader writes the draws, everything is judged here in doubles.
+// The bounce's first ray goes the whole way: the surface's normal from its neighbours' places, the shipped random numbers, and the
+// chance by ReSTIR GI's lobe through the packed surface (the sample's own W is written again in the probe). Every planted fault must
+// fail its legs. The shader writes the draws, everything is judged here in doubles.
+// Not here: the leaf's coin written inline in the paths, the sun ray's own text (rt_sun_pixel.hlsli), the bounce with the G-buffer's normal.
 // [OURS: 1. a narrow lobe's own square of cells: a lobe of alpha 0.03 is smaller than one cell of the sphere (Falcor 2 tests
 //  broad ones alone, test_bsdfs.py:322-323). 2. The sphere's cells summed to 10 x 3 as well: a claim 2 % too large passes among
 //  5,100 cells. 3. The contract's tolerance + 1e-6 / alpha^2: a narrow lobe magnifies the rounding of n.h. No official test has
-//  such narrow lobes.]
+//  such narrow lobes. 4. A p between 1e-6 and the level asks three more seeds, all of which must pass; Falcor 2 rejects at once. No row
+//  has needed it.]
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -40,7 +42,7 @@ namespace {
 constexpr double PI = 3.14159265358979323846;
 constexpr uint32_t DRAWS = 500000u;  // test_phase_functions.py:95-97, as the sphere's cells and points
 constexpr uint32_t SEED = 20261223u;
-constexpr int CHI_SQUARES = 64;  // run 2's; Sidak's level for a family of them (chi2.py:634-692)
+constexpr int CHI_SQUARES = 71;  // all rows'; Sidak's level for a family of them (chi2.py:634-692)
 constexpr double RETRY_ABOVE = 1e-6;  // a p between this and the level: three more seeds, each must pass
 
 using Vector = std::array<double, 3>;
@@ -130,7 +132,7 @@ Verdict ChiSquare(const std::string& leg, const std::vector<double>& observed, c
   double sum = 0.;
   std::vector<std::pair<double, double>> cells;
   for (size_t cell = 0; cell < expected.size(); ++cell) {
-    if (!std::isfinite(expected[cell])) return {leg, false, "a chance that is not finite"};
+    if (!std::isfinite(expected[cell]) || expected[cell] < 0.) return {leg, false, "a chance below 0 or not finite"};  // chi2.py:319-322
     if (expected[cell] == 0. && observed[cell] != 0.) return {leg, false, "draws where the chance is 0"};
     sum += expected[cell] / DRAWS;
     if (expected[cell] != 0.) cells.emplace_back(expected[cell], observed[cell]);
@@ -234,6 +236,7 @@ struct Row {
   float a = 0.f;
   Vector32 view = {0.f, 0.f, 1.f};
   bool real = false;
+  bool whole_cap = false;
   std::function<double(const Vector&)> lobe = nullptr;  // the value, over solid angle
   double tolerance = 1e-3;
   double absolute = 1e-8;  // scattering_tests.slang's
@@ -409,6 +412,7 @@ class Test {
     gpu::Device::Set(pass, "Case", "seed", seed);
     gpu::Device::Set(pass, "Case", "count", count);
     gpu::Device::Set(pass, "Case", "real_light", row.real ? 1u : 0u);
+    gpu::Device::Set(pass, "Case", "whole_cap", row.whole_cap ? 1u : 0u);
     gpu::Device::Set(pass, "Settings", "frame", seed);
     gpu::Device::Set(pass, "Settings", "width", 5u);
     gpu::Device::Set(pass, "Settings", "height", 5u);
@@ -535,6 +539,7 @@ class Test {
     double unit_off = 0.;
     for (const Drawn& drawn : draws) {
       if (drawn.chance < 0.f) continue;
+      if (drawn.chance == 0.f) return {"contract", false, "a draw of chance 0"};  // scattering_tests.slang:44-46
       const Vector direction = Wide(drawn.place);
       unit_off = std::max(unit_off, std::abs(Dot(direction, direction) - 1.));
       const auto off = [&row](double one, double other) { return std::abs(one - other) / (row.absolute + row.tolerance * std::max(one, other)); };
@@ -704,6 +709,12 @@ int main(int argc, char** argv) {
   run(lobe_row(0.0064, 0.5));
   for (const double alpha : {0.03, 0.12, 0.3, 1.}) {
     for (const double cosine : {0.05, 0.5, 0.98}) run(lobe_row(alpha, cosine));
+  }
+  for (const double alpha : {0.12, 0.3, 1.}) {
+    Row row = lobe_row(alpha, 0.5);
+    row.name += ", the whole cap";
+    row.whole_cap = true;
+    run(row);
   }
   run(sun_row);
   for (const double distance : {0.3, 1., 5., 20., 40., 60.}) run(lamp_row(distance, false));
