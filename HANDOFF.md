@@ -1859,6 +1859,7 @@
 - [x] 12-23 18:3x: R-2809: reviewed: yes with changes: the marks move to other stencil bits (else soldiers, plants and cloth lose their reflections with NRD), then checkerboard Owner: coord.
 - [x] 12-23 18:3x: R-2812: reviewed: yes with small changes; the red bar was wrong, not the picture; gives its memory back when no water is near; then speed, then default on Owner: coord.
 - [x] 12-23 18:3x: R-2522: step 0 reviewed: yes, three small patches (words, notes, the numbers' frame); steps 1 to 3 start 18:41 Owner: coord.
+- [x] 12-23 18:3x: R-2909: reviewed: yes with one real cure (room for smoke was taken off grass and soldiers although all of it fitted) and one small one; both patches ready; R-2910: reviewed: holds, no hole in 1,482 repeated ground draws Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
