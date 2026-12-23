@@ -31,6 +31,9 @@
 namespace tw_rt_pt {
 
 inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std::string& include) {
+  using twattila::dlaa_helper::MakePtConstants;
+  using twattila::dlaa_helper::PtConstants;
+  using twattila::dlaa_helper::PtFrame;
   constexpr double MET_NOTHING = 65504.;
   // Where a ray from `from` along `direction` meets the scene, as its distance from `surface`; `near_edge`: within a millimetre of a
   // wall's end, where the triangle test may say either.
