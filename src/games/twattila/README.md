@@ -33,6 +33,15 @@
   picture's right and bottom edge.
 - Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
   light there.
+- Changed: **Ambient Occlusion** (GT-VBAO) keeps its size on screen past 100 m instead of fading: far units, trees and buildings
+  get contact shade again (its Radius and Thickness grow with the distance there, NVIDIA's way).
+- Changed: **SMAA** at Low and Medium leaves corners as they are, like SMAA's own Low and Medium (they were rounded a little).
+- Changed: **Half-Size Particles**: at an edge (smoke behind a soldier) a pixel takes the one smoke texel nearest in depth, NVIDIA's
+  way, instead of a mix: less smoke bleeds over edges.
+- Changed: Frame Generation's interface layer has soft edges: see-through panels, glows and letter edges are kept as far as they
+  cover the picture, AMD's way (every touched pixel counted as solid interface).
+- Changed (64-bit): leaves whose texture repeats over two or three widths get their opacity maps for the rays too, by NVIDIA's
+  rule (RTX Remix: at most 64 texels a micro-triangle): same picture, less work for the rays in such trees.
 - Needs Windows 10 (version 1607) or newer; DLSS Frame Generation needs Windows 10 version 2004 or newer.
 - 64-bit: untick **Waving flags** in the start window for full ray tracing. With it on, flags, props and (with
   1212 AD) buildings are missing in the rays, and flags and props smear with DLSS, FSR, XeSS and TAA. The add-on warns of the
