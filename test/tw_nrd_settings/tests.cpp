@@ -5,7 +5,7 @@
 // fill it (from the library's defaults, the literals worked out by hand from its lines, not the header's): FIELDS lists them,
 // so a field NRD adds stops the build.
 // The helper's own departures are said where they are filled in below: 2D motion, no history confidence, the denoising
-// range (each [OURS] in nrd_d3d12.hpp), no hit distance reconstruction (every texel holds its own ray's).
+// range (each [OURS] in nrd_settings.hpp), no hit distance reconstruction (every texel holds its own ray's).
 // 1. CommonSettings, a row each, over a moving, turned camera with a jittered projection. The jitter's sign and unit come
 //    from the projection: a point's pixel with the jitter and without ([NV: NRDSettings.h:124 "sampleUv = pixelUv +
 //    cameraJitter"]: the jittered picture shows at pixel p what lies at p + cameraJitter), the same whether the rows hold it or

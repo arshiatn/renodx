@@ -115,7 +115,7 @@ class Nrd12 {
     const auto pool = [&](const nrd::TextureDesc* textures, uint32_t count, std::vector<Texture>* made) {
       made->resize(count);
       for (uint32_t index = 0; index < count; ++index) {
-        if (!Make(FORMATS[static_cast<size_t>(textures[index].format)], textures[index].downsampleFactor, &(*made)[index])) return false;
+        if (!Make(NRD_FORMATS[static_cast<size_t>(textures[index].format)], textures[index].downsampleFactor, &(*made)[index])) return false;
       }
       return true;
     };
@@ -178,40 +178,17 @@ class Nrd12 {
     NrdView view = {};
     if (!NrdCamera(view_projection, eye, drawn_jitter, width, height, first ? nullptr : &last_view_, &view, &common)) return false;
     const uint32_t frames_since_reset = FramesSinceReset(frame, restart);
-    // Motion [OFFICIAL: NRD README IN_MV "old = new + MV", non-jittered; NRDSettings.h motionVectorScale "pixelUvPrev =
-    // pixelUv + mv.xy"; main :3459-3460]: the caller's pixels over the rect. Without it, zero world-space motion
-    // [OFFICIAL: README "NRD can track camera motion internally"]: NRD reprojects by the matrices alone.
-    // [OURS OP-257: z 0, 2D motion, where the sample's is 2.5D (main :3461): the add-ons' motion holds no view depth's
-    // change yet; it comes with the motion lane (R-2381). NRD README.md:890: 2D motion "can lead to massive history reset on
-    // moving objects".]
     const bool screen_space = screen_motion != nullptr;
-#if defined(CONTROL_NRD_MOTION_UNSCALED)
-    // CONTROL (tests only, R-1022's A/B): the pixels taken as uv.
-    common.motionVectorScale[0] = screen_space ? 1.f : 0.f;
-    common.motionVectorScale[1] = screen_space ? 1.f : 0.f;
-#else
-    common.motionVectorScale[0] = screen_space ? 1.f / static_cast<float>(std::max(width, 1u)) : 0.f;
-    common.motionVectorScale[1] = screen_space ? 1.f / static_cast<float>(std::max(height, 1u)) : 0.f;
-#endif
-    common.motionVectorScale[2] = 0.f;
-    common.isMotionVectorInWorldSpace = !screen_space;
-    common.resourceSize[0] = static_cast<uint16_t>(width_);
-    common.resourceSize[1] = static_cast<uint16_t>(height_);
-    common.resourceSizePrev[0] = static_cast<uint16_t>(width_);
-    common.resourceSizePrev[1] = static_cast<uint16_t>(height_);
-    common.rectSize[0] = static_cast<uint16_t>(width);
-    common.rectSize[1] = static_cast<uint16_t>(height);
-    common.rectSizePrev[0] = static_cast<uint16_t>(first ? width : last_width_);
-    common.rectSizePrev[1] = static_cast<uint16_t>(first ? height : last_height_);
-    common.denoisingRange = denoising_range;
-    common.disocclusionThresholdAlternate = 0.1f;  // main :3477
-    common.strandMaterialID = NRD_STRAND_MATERIAL;
-    common.strandThickness = NRD_STRAND_METRES * units_per_metre;
-    // [OURS OP-258: isHistoryConfidenceAvailable stays off, where the sample has it with SHaRC (main :3483): its confidence is made of
-    // SHaRC's gradient, which the helper does not have yet (R-2380).]
-    common.frameIndex = frame_index_;
-    common.accumulationMode = (frames_since_reset == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE;
-    common.timeDeltaBetweenFrames = fixed_frame_ms;
+    NrdCommon({.textures = {width_, height_},
+               .rect = {width, height},
+               .last_rect = {first ? width : last_width_, first ? height : last_height_},
+               .units_per_metre = units_per_metre,
+               .screen_motion = screen_space,
+               .index = frame_index_,
+               .since_reset = frames_since_reset,
+               .denoising_range = denoising_range,
+               .fixed_ms = fixed_frame_ms},
+              &common);
     if (nrd::SetCommonSettings(*instance_, common) != nrd::Result::SUCCESS || nrd::SetDenoiserSettings(*instance_, IDENTIFIER, settings) != nrd::Result::SUCCESS) return false;
     const nrd::DispatchDesc* dispatches = nullptr;
     uint32_t dispatch_count = 0;
@@ -442,11 +419,8 @@ class Nrd12 {
   // (rt_d3d12.hpp EnsureNrd, RENODX_TW_NRD_FIXED_FRAME_TIME).
   static constexpr float STEADY_FRAME_MS = 16.66f;
   float fixed_frame_ms = 0.f;
-  // World units: the view depth from which a pixel is no surface (the sky's, rt_nrd_front.hlsl SKY_VIEW_Z, is past it).
-  // [OURS OP-259: no caller sets it: past every surface, where the sample's is 4 x its scene's radius (main :391-393, :3475).
-  // NRD's shaders ask it only whether a pixel is a surface; the screen shows surfaces that no ray tracing scene here holds,
-  // and by that scene's radius those would count as sky.]
-  float denoising_range = 1.0000831e6f;
+  // NrdFrame's.
+  float denoising_range = NRD_DENOISING_RANGE;
 
 #if __has_include("rt_recorder_build.h")
   // The recorder's (rt_d3d12.hpp): the history (the permanent pool's textures, resting in their states), the last frame's
@@ -501,20 +475,6 @@ class Nrd12 {
   static constexpr nrd::Identifier IDENTIFIER = 1;
   // At most this many dispatches a request (with its clearing frame and the finishing pass).
   static constexpr UINT MAX_TABLES = 96;
-  // nrd::Format's order.
-  static constexpr std::array<DXGI_FORMAT, static_cast<size_t>(nrd::Format::MAX_NUM)> FORMATS = {
-      DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_SNORM, DXGI_FORMAT_R8_UINT, DXGI_FORMAT_R8_SINT,
-      DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8_SNORM, DXGI_FORMAT_R8G8_UINT, DXGI_FORMAT_R8G8_SINT,
-      DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_SNORM, DXGI_FORMAT_R8G8B8A8_UINT, DXGI_FORMAT_R8G8B8A8_SINT, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-      DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16_SNORM, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R16_SINT, DXGI_FORMAT_R16_FLOAT,
-      DXGI_FORMAT_R16G16_UNORM, DXGI_FORMAT_R16G16_SNORM, DXGI_FORMAT_R16G16_UINT, DXGI_FORMAT_R16G16_SINT, DXGI_FORMAT_R16G16_FLOAT,
-      DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R16G16B16A16_SNORM, DXGI_FORMAT_R16G16B16A16_UINT, DXGI_FORMAT_R16G16B16A16_SINT, DXGI_FORMAT_R16G16B16A16_FLOAT,
-      DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32_SINT, DXGI_FORMAT_R32_FLOAT,
-      DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R32G32_SINT, DXGI_FORMAT_R32G32_FLOAT,
-      DXGI_FORMAT_R32G32B32_UINT, DXGI_FORMAT_R32G32B32_SINT, DXGI_FORMAT_R32G32B32_FLOAT,
-      DXGI_FORMAT_R32G32B32A32_UINT, DXGI_FORMAT_R32G32B32A32_SINT, DXGI_FORMAT_R32G32B32A32_FLOAT,
-      DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R10G10B10A2_UINT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R9G9B9E5_SHAREDEXP,
-  };
 
   bool Make(DXGI_FORMAT format, uint32_t downsample, Texture* texture) const {
     const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
