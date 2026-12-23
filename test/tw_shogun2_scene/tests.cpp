@@ -6,8 +6,8 @@
 //    w) is apart. Banner plates' last clip position is their corner's by last frame's rows, which their instances carry (inputs 9-11);
 //    with those rows 0, by this frame's.
 // 2. The rays' scene (TestScene): Install's own init_pipeline handlers classify the shaders, then SceneDraw takes each draw as listed:
-//    soldiers and horses every frame, ropes whole and every frame, models in the shroud whole, leaves and campaign trees with their
-//    own cut-off, the others (dithered grass too) with the helper's; both far tree card sets facing the sun; the campaign's flags in a shadow map
+//    soldiers and horses every frame, ropes whole and every frame, models in the shroud whole, each mask with its pixel shader's
+//    cut-off (the leaves' and the campaign trees' against the numbers in their code); both far tree card sets facing the sun; the campaign's flags in a shadow map
 //    through their out-of-view capture, in the main view's own depth-only draws not at all.
 //    The campaign's trees out of view (TestCampaignTree): SCENE_SHADERS has their shadow pass's draws (0xBBB96766 with 0xC50046F7, its t0)
 //    placed; the capture puts every corner where the game's TEXCOORD0 does (1e-5 of the terms' sum) with the game's UV (as halves), an
@@ -284,12 +284,15 @@ struct SceneCase {
   bool taken = true;
   bool foliage = false;
   bool dynamic = false;
-  bool own_cutoff = false;
+  float own_cutoff = 0.f;   // where its pixel shader keeps its mask (0: printed alone)
   bool card = false;        // its capture version, facing the sun
   int targets = 3;          // G-buffer targets bound (0: a depth alone)
   UINT depth_size = WIDTH;  // its depth's width
   bool out_of_view = false;
 };
+
+constexpr float LEAVES_CUTOFF = 50.f / 255.f;         // the leaves' pixel shader's: its `add l(-0.196078)`
+constexpr float CAMPAIGN_TREE_CUTOFF = 64.f / 255.f;  // the campaign trees': `add l(-0.250980)`
 
 constexpr auto SCENE_CASES = std::to_array<SceneCase>({
     {.name = "soldiers", .vertex_shader = "F4247819", .pixel_shader = "82ADE3FD", .foliage = true, .dynamic = true},
@@ -300,9 +303,9 @@ constexpr auto SCENE_CASES = std::to_array<SceneCase>({
     {.name = "models in the shroud", .vertex_shader = "41913E64", .pixel_shader = "DA00B8BA"},
     {.name = "models with symbols", .vertex_shader = "FDDE447A", .pixel_shader = "71813898"},
     {.name = "ships", .vertex_shader = "3E7B4490", .pixel_shader = "6312754C"},
-    {.name = "leaves", .vertex_shader = "F04F45BE", .pixel_shader = "09117812", .foliage = true, .own_cutoff = true},
+    {.name = "leaves", .vertex_shader = "F04F45BE", .pixel_shader = "09117812", .foliage = true, .own_cutoff = LEAVES_CUTOFF},
     {.name = "grass", .vertex_shader = "B7A0270E", .pixel_shader = "8A716BD4", .foliage = true},
-    {.name = "campaign trees", .vertex_shader = "BBB96766", .pixel_shader = "7E28C38F", .foliage = true, .own_cutoff = true},
+    {.name = "campaign trees", .vertex_shader = "BBB96766", .pixel_shader = "7E28C38F", .foliage = true, .own_cutoff = CAMPAIGN_TREE_CUTOFF},
     {.name = "cloth", .vertex_shader = "BDFF60D4", .pixel_shader = "0FBCC65A", .foliage = true},
     {.name = "sprite soldiers", .vertex_shader = "03FB2979", .pixel_shader = "F2EA92DF", .foliage = true, .dynamic = true, .card = true},
     {.name = "models with a cut-out", .vertex_shader = "41913E64", .pixel_shader = "AECABA3F", .foliage = true},
@@ -318,8 +321,7 @@ constexpr auto SCENE_CASES = std::to_array<SceneCase>({
 });
 
 void TestScene() {
-  constexpr float OWN_CUTOFF = 50.f / 255.f;  // the leaves' pixel shader's
-  Check(std::fabs(rays::HOST.leaf_cutoff - OWN_CUTOFF) < 1e-6f, "scene: the host's leaf cut-off %.4f (the leaves' own %.4f)", rays::HOST.leaf_cutoff, OWN_CUTOFF);
+  Check(std::fabs(rays::HOST.leaf_cutoff - LEAVES_CUTOFF) < 1e-6f, "scene: the host's leaf cut-off %.4f (the leaves' own %.4f)", rays::HOST.leaf_cutoff, LEAVES_CUTOFF);
   // The bridge as it stands with the ray tracing on, without its helper: PrepareBridge finds it made.
   bridge.started = true;
   device.As(&bridge.device);
@@ -364,12 +366,15 @@ void TestScene() {
       Check(!taken, "scene: %s: %s", scene_case.name, taken ? "taken" : "left out");
       continue;
     }
-    Check(taken && shader.foliage == scene_case.foliage && shader.dynamic == scene_case.dynamic
-              && std::fabs(shader.alpha_cutoff - (scene_case.own_cutoff ? OWN_CUTOFF : 0.f)) < 1e-6f && shader.sun_facing == scene_case.card
+    // A masked draw's cut-off is its pixel shader's own (SceneShader::mask_limit); -1: none known, or a constant's.
+    const auto cut = (shader.mask_limit != nullptr && shader.mask_limit->registers.empty()) ? twattila::rt_scene::CutOffOf(*shader.mask_limit, {}) : std::nullopt;
+    const float cutoff = (cut ? cut->cutoff : -1.f);
+    Check(taken && shader.foliage == scene_case.foliage && shader.dynamic == scene_case.dynamic && shader.alpha_cutoff == 0.f
+              && (scene_case.own_cutoff == 0.f || std::fabs(cutoff - scene_case.own_cutoff) < 1e-5f) && shader.sun_facing == scene_case.card
               && shader.capture_shader.empty() == !(scene_case.card || scene_case.out_of_view)
               && shader.cascade_keep.empty() == !scene_case.out_of_view && shader.cascade_world == scene_case.out_of_view,
           "scene: %s: %s, %s, %s, cut-off %.4f, %s, %s", scene_case.name, taken ? "in" : "LEFT OUT", shader.foliage ? "masked" : "whole",
-          shader.dynamic ? "every frame" : "once", shader.alpha_cutoff, shader.sun_facing ? "facing the sun" : "as drawn",
+          shader.dynamic ? "every frame" : "once", cutoff, shader.sun_facing ? "facing the sun" : "as drawn",
           shader.cascade_keep.empty() ? "in view" : "out of view");
   }
 }

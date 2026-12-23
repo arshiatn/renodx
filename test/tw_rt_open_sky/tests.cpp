@@ -2536,7 +2536,7 @@ int main(int argc, char** argv) {
     std::vector<std::array<uint32_t, 4>> ground_records;
     uint32_t first_triangle = 0;
     for (const Shape& shape : shapes) {
-      ground_records.push_back({0u, first_triangle, (shape.flags == D3D12_RAYTRACING_GEOMETRY_FLAG_NONE) ? 1u << 16 : 0u, 0u});  // RECORD_MASKED, solid at any alpha
+      ground_records.push_back({0u, first_triangle, (shape.flags == D3D12_RAYTRACING_GEOMETRY_FLAG_NONE) ? (1u | 8192u) << 16 : 0u, 0u});  // RECORD_MASKED | RECORD_SOLID_CUT_OUT: solid, no mask is bound
       first_triangle += static_cast<uint32_t>(shape.triangles.size() / 3);
     }
     ComPtr<ID3D12Resource> ground_records_buffer = upload(ground_records.data(), ground_records.size() * sizeof(ground_records[0]));

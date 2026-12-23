@@ -154,6 +154,7 @@ struct TestBlock {
   uint32_t targets_given = 0;
   uint32_t lists = 0;           // that read the textures, a request (Game sets 1: the mapping is zeroed memory)
   uint32_t worker = 0;          // 1: a request is answered at once and its lists are recorded only when the next one is there, as the helper's worker behind its queue
+  uint32_t making_set = 0;      // 1: a new set of the bridge's is being made: that request waits for the new set's first one, however long the making takes
   uint32_t wait_for_first = 0;  // 1: the second one is recorded once the GPU is done with the first one of the request before
   std::array<std::array<uint8_t, MAX_TEXTURES>, MAX_FRAMES> targets = {};
   std::array<std::array<uint16_t, MAX_TEXTURES>, MAX_FRAMES> versions = {};
@@ -321,7 +322,9 @@ class Helper {
     for (;;) {
       const DWORD woken = WaitForMultipleObjects(2, handles.data(), FALSE, 50);
       if (woken == WAIT_TIMEOUT) {
-        RunWaiting();
+        if (test_->making_set == 0) {
+          RunWaiting();
+        }
         hold_->Signal(value_);  // no list follows: the last trace may run
         continue;
       }
@@ -824,6 +827,7 @@ struct Game {
     const bool new_set = frames_a_set != 0 && command == TRACE && writes % frames_a_set == frames_a_set - 1;
     if (new_set) {
       ++sets;
+      test->making_set = 1;
       if (!bridge_api::Prepare(device.Get(), (sets % 2 != 0) ? 128 : 64, 64)) End("a new set");
       frames.clear();  // the last fence's values
     }
@@ -843,6 +847,7 @@ struct Game {
         ++unread_at_set;
         written_over += (writer.block_->to_helper.serial != last_list) ? 1u : 0u;
       }
+      test->making_set = 0;
       test->command = command;
       test->no_result = no_result ? 1u : 0u;
       test->decoded = (writer.Route() == hit::ROUTE_DECODED) ? 1u : 0u;
