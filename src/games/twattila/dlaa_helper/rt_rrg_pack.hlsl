@@ -72,6 +72,8 @@ float HitMetres(float hit) { return clamp(hit * rrg.metres_per_unit, 0.f, RRG_FA
 
 #if defined(RRG_TRACE)
 // A checkerboard's traced pixel goes to (x >> 1, y), the other of its pair is left out (S PathTracing.cs.hlsl:383-386, 524-533).
+// The last column of an odd width has no other: in the frames it is not traced its texel keeps the pixel's own value of the
+// dispatch before, as in the sample.
 void StoreAmbient(uint2 pixel, float open) {
   if ((rrg.flags & RRG_CHECKERBOARD) == 0u) {
     packed_ambient[pixel] = open;

@@ -125,6 +125,11 @@ struct RrgHandle {
   std::atomic<State> state = State::MAKING;
 };
 
+// A context's signals in the log's and the status line's words: a tester's log is all we get from an AMD card.
+inline std::string RrgSignalWords(uint32_t signals, uint32_t checkerboard) {
+  return (checkerboard != 0 ? std::format("signals {}, checkerboard {}", signals, checkerboard) : std::format("signals {}", signals));
+}
+
 // AMD's DLLs, one a process: it outlives ray tracing's scenes and is never deleted (its thread is not joined: AMD's code may
 // hang in it). No caller waits for it but DropDevice's.
 class RrgLibrary {
@@ -260,7 +265,7 @@ class RrgLibrary {
       refused_sizes_.push_back(key);
     }
     forgiven_ = false;
-    Say(std::format("AMD FSR Ray Regeneration is off at {} x {} (signals {}): {}. NRD denoises.", size[0], size[1], signals, why), true);
+    Say(std::format("AMD FSR Ray Regeneration is off at {} x {} ({}): {}. NRD denoises.", size[0], size[1], RrgSignalWords(signals, checkerboard), why), true);
   }
   [[nodiscard]] bool Refused(RrgPlaceKind place, const std::array<uint32_t, 2>& size, uint32_t signals, uint32_t checkerboard) {
     if (refused_[static_cast<size_t>(place)]) return true;
@@ -585,7 +590,8 @@ class RrgLibrary {
           && FfxCaught([&] { return functions_.Query(nullptr, &usage.header); }) == FFX_API_RETURN_OK) {
         const uint64_t room = (video.Budget > video.CurrentUsage ? video.Budget - video.CurrentUsage : 0);
         const std::string need = std::format("it needs {} MB of the graphics card's memory, {} MB are free", memory.totalUsageInBytes >> 20, room >> 20);
-        Say(std::format("AMD FSR Ray Regeneration at {} x {} (signals {}): {}", size[0], size[1], handle->create.signalFlags, need));
+        Say(std::format("AMD FSR Ray Regeneration at {} x {} ({}): {}", size[0], size[1],
+                        RrgSignalWords(handle->create.signalFlags, handle->create.checkerboardSignalFlags), need));
         if (memory.totalUsageInBytes > room) {
           no_room = need;
         }
@@ -629,7 +635,8 @@ class RrgLibrary {
     }
     marker_.Flush();
     if (code == FFX_API_RETURN_OK && handle->context != nullptr) {
-      Say(std::format("AMD FSR Ray Regeneration {} started at {} x {} (signals {}) in {:.1f} s", version, size[0], size[1], handle->create.signalFlags,
+      Say(std::format("AMD FSR Ray Regeneration {} started at {} x {} ({}) in {:.1f} s", version, size[0], size[1],
+                      RrgSignalWords(handle->create.signalFlags, handle->create.checkerboardSignalFlags),
                       std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count()));
       handle->state = RrgHandle::State::READY;
     } else {

@@ -15927,7 +15927,9 @@ class RtScene12 {
     bool rrg_runs = false;
     bool rrg_shows = false;
     // RT AO at Half Resolution while AMD runs: AMD's own half rate, the checkerboard (denoising.md 2.5.1), in the place of NVIDIA's
-    // chain, whose half-size picture is denoised already. Traced so once AMD's is shown; until then every pixel is, for NRD.
+    // chain, whose half-size picture is denoised already. Traced so once AMD's is shown; until then every pixel is, for NRD. That
+    // REBLUR starts without a history (its last run was not the frame before: Nrd12::FramesSinceReset), and so does the chain when
+    // it comes back (ao_half_frame_). AoDenoisingOf says HALF until AMD's is shown: the other denoisers keep theirs till then.
     bool ao_checkerboard = false;
     uint32_t ao_checkerboard_flags = 0;
 #if defined(RENODX_RRG)
@@ -15954,7 +15956,12 @@ class RtScene12 {
         ao_half = false;
         ao_checkerboard = true;
         if (rrg_shows) {
+#if defined(CONTROL_RRG_PARITY)
+          // Tests: the rays go to the pixels AMD is not told of.
+          const bool odd = rrg_hosts_[static_cast<size_t>(RrgPlaceKind::TRACE)].context->CheckerboardOrigin() == 0;
+#else
           const bool odd = rrg_hosts_[static_cast<size_t>(RrgPlaceKind::TRACE)].context->CheckerboardOrigin() != 0;
+#endif
           ao_checkerboard_flags = PATH_AO_CHECKERBOARD | (odd ? PATH_AO_CHECKERBOARD_ODD : 0u);
         }
       }
