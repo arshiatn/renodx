@@ -56,6 +56,7 @@ Texture2D<float4> s_blur_parameters_buffer : register(t5);
 #include "../rt_reflection_blur.hlsli"
 #ifdef RENODX_ATTILA_REFLECT
 #include "../ssr_nvidia.hlsli"
+Texture2D<uint4> t_ssr_stencil : register(t50);  // the pass's: 1 what it draws
 #endif
 
 
@@ -172,10 +173,11 @@ void main(
   r0.xyz = r0.xxx * r2.xyz;
   o0.xyz = r3.xzw * r0.xyz;
 #ifdef RENODX_ATTILA_REFLECT
-  // Not where the rays reflect, by this pixel itself: the half-size pass's texel is one of its four.
+  // Not where the rays reflect, nor on what the pass leaves out (the sky), by this pixel itself: the half-size pass's texel
+  // is one of its four, and the chain's further levels reach over outlines.
   const float material = gbuffer_channel_3_sampler.Load(int3(v0.xy, 0)).w;
   [branch]
-  if (SsrNvidiaBound()
+  if (SsrNvidiaBound() && (t_ssr_stencil.Load(int3(v0.xy, 0)).y & 15u) == 1u
       && !(RtReflectionsBound() && (!SsrNvidiaWater(material) || RtWaterReflections()) && !RtWholeBarred(g_flags))) {
     const float roughness = SsrNvidiaRoughness(gbuffer_channel_1_sampler.Load(int3(v0.xy, 0)).w, material);
     const float4 chain = SsrNvidiaChain(v0.xy * g_viewport_dimensions.zw, roughness, rt_reflection_flags.w, true);

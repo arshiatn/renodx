@@ -4,8 +4,8 @@
  */
 
 // NVIDIA's screen-space reflections (ssr_nvidia.hlsli), each further level of the reflections' chain: 3 x 3 texels (1 2 1) of
-// the level before (t0), the light weighed by its confidence [NV: RTXPT IntroSample/SSRPasses.hlsl:629-667]. Hers cuts the
-// light to 0 .. 1, her sample's range; the game's light buffer goes past 1: at least 0 alone.
+// the level before (t0), the light weighed by its confidence [NV: RTXPT IntroSample/SSRPasses.hlsl:629-667].
+// [OURS OP-237: hers also cuts the light to 0 .. 1, her sample's range; the game's light buffer goes past 1: at least 0 alone]
 Texture2D<float4> t_previous : register(t0);
 SamplerState s_linear_clamp : register(s0);
 RWTexture2D<float4> t_rw_level : register(u0);

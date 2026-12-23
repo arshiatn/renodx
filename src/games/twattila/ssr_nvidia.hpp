@@ -49,7 +49,7 @@ static std::array<std::span<const uint8_t>, BLUR_SHADERS.size()> blur_codes = {}
 namespace internal {
 
 constexpr UINT FLAGS_SLOT = 10;         // rt_reflection.hlsli rt_reflection_flags
-constexpr UINT FIRST_BLUR_SLOT = 47;    // the blurs': the rays' light, the material, the chain, the mark
+constexpr UINT FIRST_BLUR_SLOT = 47;    // the blurs': the rays' light, the material, the chain, the mark (half size: the stencil)
 constexpr UINT CHAIN_SAMPLER_SLOT = 8;  // ssr_nvidia.hlsli s_ssr_chain
 constexpr float MOST_STEPS = 512.f;     // the march's, at Reflection Quality 1 [NV: RTXPT IntroSample/ReflectionRenderer.cpp RenderSSR]
 constexpr UINT TOP_LEVEL = 11;          // the march's highest level at most [NV: SSRPasses.hlsl:490]
@@ -109,9 +109,10 @@ struct Runtime {
   bool drawing = false;
   std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
   ComPtr<ID3D11DepthStencilView> game_depth;
-  // The reflection pass's, for this frame's blurs: the rays' light (null without) and the material.
+  // The reflection pass's, for this frame's blurs: the rays' light (null without), the material and (half size) the stencil.
   ComPtr<ID3D11ShaderResourceView> rays_view;
   ComPtr<ID3D11ShaderResourceView> material_view;
+  ComPtr<ID3D11ShaderResourceView> stencil_view;
   // The game's bindings a blur draw changed, put back after it.
   struct {
     ComPtr<ID3D11PixelShader> shader;
@@ -293,6 +294,7 @@ inline void ReleaseGame() {
   runtime.game_depth.Reset();
   runtime.rays_view.Reset();
   runtime.material_view.Reset();
+  runtime.stencil_view.Reset();
   runtime.game_blur = {};
 }
 
@@ -313,7 +315,7 @@ constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::ut
   const auto shader = std::ranges::find(BLUR_SHADERS, command.matched_shader_hash) - BLUR_SHADERS.begin();
   const std::array<ID3D11ShaderResourceView*, 4> views = {runtime.rays_view.Get(), runtime.material_view.Get(),
                                                           objects.chain.view.Get(),
-                                                          (runtime.half_size ? nullptr : objects.mark_view.Get())};
+                                                          (runtime.half_size ? runtime.stencil_view : objects.mark_view).Get()};
   native->PSSetShader(objects.game_blurs[shader].Get(), nullptr, 0);
   native->PSSetShaderResources(FIRST_BLUR_SLOT, static_cast<UINT>(views.size()), views.data());
   native->PSSetSamplers(CHAIN_SAMPLER_SLOT, 1, objects.trilinear_clamp.GetAddressOf());
@@ -348,8 +350,8 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure)
   if (!runtime.enabled || runtime.failed) return false;
   auto* native = ssr_hiz::internal::ImmediateContext(cmd_list);
   if (native == nullptr) return false;
-  // The pass's normals and gloss, colour, material and depth, and its light.
-  std::array<ComPtr<ID3D11ShaderResourceView>, 7> views;
+  // The pass's normals and gloss, colour, material and depth, its light, its stencil.
+  std::array<ComPtr<ID3D11ShaderResourceView>, 9> views;
   for (UINT slot = 0; slot < views.size(); ++slot) native->PSGetShaderResources(slot, 1, views[slot].GetAddressOf());
   ComPtr<ID3D11Buffer> camera;
   native->PSGetConstantBuffers(0, 1, camera.GetAddressOf());
@@ -358,7 +360,7 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure)
   native->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depth_stencil.GetAddressOf());
   std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
   for (size_t index = 0; index < targets.size(); ++index) game_targets[index].Attach(targets[index]);
-  if (!views[0] || !views[2] || !views[3] || !views[6] || !camera || !game_targets[0]) return false;
+  if (!views[0] || !views[2] || !views[3] || !views[6] || !views[8] || !camera || !game_targets[0]) return false;
   const auto texture_desc = [](ID3D11View* view) {
     ComPtr<ID3D11Resource> resource;
     view->GetResource(resource.GetAddressOf());
@@ -409,6 +411,7 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure)
       native->ClearRenderTargetView(objects.mark_rtv.Get(), NOT_DRAWN);
     }
     runtime.material_view = views[2];
+    runtime.stencil_view = views[8];
     native->PSGetShaderResources(internal::FIRST_BLUR_SLOT, 1, runtime.rays_view.ReleaseAndGetAddressOf());
     runtime.built = true;
   }
@@ -491,6 +494,7 @@ inline void Update(bool enabled, float quality) {
   // The game's views of this frame: held longer they would keep its textures over a resize.
   runtime.rays_view.Reset();
   runtime.material_view.Reset();
+  runtime.stencil_view.Reset();
   ++runtime.frame;
 }
 
