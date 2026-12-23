@@ -2809,7 +2809,7 @@ class RtScene12 {
 #endif
 #if defined(RENODX_NEEAT)
     neeat_.Release();
-    neeat_unmade_ = false;
+    neeat_refused_pixels_ = UINT64_MAX;
     neeat_frame_ = UINT32_MAX;
 #endif
     if (descriptors_) WriteNullPathDescriptors();
@@ -11317,8 +11317,8 @@ class RtScene12 {
   }
 #endif
 #if defined(RENODX_NEEAT)
-  // NEE-AT's buffers at the render size and `slot`'s upload; false: none, or no memory for them (said once; RTXDI's passes
-  // pick then). RENODX_TW_TEST_TORCH_PICKER=rtxdi (tests): RTXDI's passes always.
+  // NEE-AT's buffers at the render size and `slot`'s upload; false: none, or no memory for them (said; tried again
+  // for fewer pixels or a new set; RTXDI's passes pick then). RENODX_TW_TEST_TORCH_PICKER=rtxdi (tests): RTXDI's passes always.
   bool EnsureNeeat(uint32_t width, uint32_t height, Slot* slot) {
 #if defined(RENODX_RECORDER)
     static const bool rtxdi_picks = [] {
@@ -11328,28 +11328,29 @@ class RtScene12 {
     }();
     if (rtxdi_picks) return false;
 #endif
-    if (!neeat_inputs_pipeline_ || neeat_unmade_) return false;
+    if (!neeat_inputs_pipeline_ || uint64_t{width} * height >= neeat_refused_pixels_) return false;
+    bool made = true;
     if (slot->neeat_data == nullptr) {
       slot->neeat = Buffer(Neeat12::UPLOAD_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-      if (slot->neeat && SUCCEEDED(slot->neeat->Map(0, nullptr, reinterpret_cast<void**>(&slot->neeat_data)))) {
+      made = slot->neeat && SUCCEEDED(slot->neeat->Map(0, nullptr, reinterpret_cast<void**>(&slot->neeat_data)));
+      if (made) {
         std::ranges::fill_n(reinterpret_cast<nvidia::PolymorphicLightInfoEx*>(slot->neeat_data + Neeat12::LIGHTS_EX_OFFSET), MAX_LISTED_TORCHES,
                             nvidia::PolymorphicLightInfoEx::empty());
-      } else {
-        neeat_unmade_ = true;
       }
     }
-    if (!neeat_unmade_ && !neeat_.Holds(width, height)) {
+    if (made && !neeat_.Holds(width, height)) {
       // Their views are written over the old ones: no list on the GPU may still read those.
       if (!WaitFor(own_value_)) return false;
-      neeat_unmade_ = !neeat_.MakeResources(device_.Get(), width, height, &neeat_bytes_);
+      made = neeat_.MakeResources(device_.Get(), width, height, &neeat_bytes_);
       neeat_.WriteViews(device_.Get(), Descriptor(NEEAT_PASS_VIEWS), Descriptor(NEEAT_READ));
       neeat_said_ = {};
     }
-    if (neeat_unmade_) {
+    if (!made) {
+      neeat_refused_pixels_ = uint64_t{width} * height;
       slow_report_ += std::format("{}[TW ray tracing] NEE-AT: no memory for its lists at {} x {}: RTXDI's passes pick the torches.",
                                   slow_report_.empty() ? "" : "\n", width, height);
     }
-    return !neeat_unmade_;
+    return made;
   }
 
   // The frame's row of rt_neeat_host.hpp NEEAT_PICKS: NVIDIA's mode for its size (ngx_mode.hpp), by the sizes NGX gave for Ray
@@ -22536,13 +22537,13 @@ class RtScene12 {
 #if defined(RENODX_NEEAT)
   // NEE-AT in their place (rt_neeat_first; RecordNeeat): its builds (3 torches looked at and 2 rays, 5 and 1, 3 and 1), its inputs'
   // pass (null: not one of its builds could be made), NVIDIA's passes and buffers, the memory they take, the last trace that
-  // ran them, whether there was none for them (until Close), what the log last said.
+  // ran them, the fewest pixels there was none for (until Close), what the log last said.
   std::array<ComPtr<ID3D12PipelineState>, 3> neeat_first_pipelines_;
   ComPtr<ID3D12PipelineState> neeat_inputs_pipeline_;
   Neeat12 neeat_;
   uint64_t neeat_bytes_ = 0;
   uint32_t neeat_frame_ = UINT32_MAX;
-  bool neeat_unmade_ = false;
+  uint64_t neeat_refused_pixels_ = UINT64_MAX;
   std::array<uint32_t, 4> neeat_said_ = {};
 #endif
   ComPtr<ID3D12Resource> light_surface_;
