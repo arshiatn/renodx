@@ -50,6 +50,9 @@
 #include "./screen_space_lights.hpp"
 #include "./settings_pages.hpp"
 #include "./ssr_hiz.hpp"
+#if defined(RENODX_TW_TRACED_GI_FORM)
+#include "./ssr_nvidia.hpp"
+#endif
 
 // Ray tracing in the Total War games (rt_core.hpp's core with the TW games' passes and settings): at the game's ambient
 // occlusion pass (its depth and camera bound) the frame's trace; its ambient visibility then goes over the pass's
@@ -369,7 +372,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
                              RayTracedLightBouncePerPixel(aa->ray_reconstruction));
   aa->water_roughness = settings.water_soft ? WATER_SOFT_ROUGHNESS : 0.f;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
-  aa->reflection_squared_lobe = settings.reflections && settings.reflection_squared_lobe;
+  aa->reflection_squared_lobe = settings.reflection_squared_lobe && (settings.reflections || settings.screen_chain);
 }
 
 // The TW games' view: DLAA's (anti_aliasing.hpp); a rigid draw DLAA's motion saw moving stays out of the scene.
@@ -425,7 +428,8 @@ static bool far_tree_shadows_installed = false;
 // their hits' light: the light buffer it reads at t6),
 // and the screen-space march's pyramid and resolve (ssr_hiz.hpp) for what keeps the march (everything without them;
 // with them water, with Ray-Traced Water Reflections off), its hits asked for where Ray Reconstruction runs. True: draw.
-inline bool OnReflectionDraw(reshade::api::command_list* cmd_list) {
+// `screen_chain`: NVIDIA's screen-space reflections (ssr_nvidia.hpp) in the march's place where their row is on.
+inline bool PrepareReflectionDraw(reshade::api::command_list* cmd_list, [[maybe_unused]] bool screen_chain) {
   internal::water_pass = true;
   ComPtr<ID3D11ShaderResourceView> depth_stencil;
   ComPtr<ID3D11ShaderResourceView> light_buffer;
@@ -469,8 +473,18 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list) {
   // OnReflectionDrawn's target, where the march's hits become Ray Reconstruction's distances (they need its shader).
   const auto& bridge = dlaa_bridge::bridge;
   internal::hit_distance_target = ((bridge.reconstructing && !ssr_hiz::hit_distance_shader.empty()) ? bridge.rr_hit_distance.uav : nullptr);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  if (screen_chain && !(reflected && water_traced)
+      && ssr_nvidia::OnReflectionDraw(cmd_list, internal::hit_distance_target != nullptr)) {
+    return true;
+  }
+#endif
   return ssr_hiz::OnReflectionDraw(cmd_list, ssr_hiz::internal::DEPTH_SLOT, !(reflected && water_traced),
                                    internal::hit_distance_target != nullptr);
+}
+
+inline bool OnReflectionDraw(reshade::api::command_list* cmd_list) {
+  return PrepareReflectionDraw(cmd_list, false);
 }
 
 // After its draws: the views unbound, the screen-space march's resolve when it ran, and its hits as Ray Reconstruction's
@@ -479,12 +493,21 @@ inline void OnReflectionDrawn(reshade::api::command_list* cmd_list) {
   auto& bridge = dlaa_bridge::bridge;
   const ComPtr<ID3D11UnorderedAccessView> hit_distance = std::move(internal::hit_distance_target);
   // The target is shared with the helper: only a pass that marched writes it.
-  if (hit_distance && ssr_hiz::HitsAsked()) {
+  bool hits_asked = ssr_hiz::HitsAsked();
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  hits_asked = hits_asked || ssr_nvidia::HitsAsked();
+#endif
+  if (hit_distance && hits_asked) {
     if (auto* native = internal::NativeContext(cmd_list); native != nullptr) {
       dlaa_bridge::BeforeSharedWrites(native);
     }
   }
-  if (ssr_hiz::OnReflectionDrawn(cmd_list, hit_distance.Get(), internal::pass_reflected && bridge.hit_distance_written)) {
+  const bool keep_rays = internal::pass_reflected && bridge.hit_distance_written;
+  bool hits_written = ssr_hiz::OnReflectionDrawn(cmd_list, hit_distance.Get(), keep_rays);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  hits_written = ssr_nvidia::OnReflectionDrawn(cmd_list, hit_distance.Get(), bridge.roughness.srv.Get(), keep_rays) || hits_written;
+#endif
+  if (hits_written) {
     bridge.hit_distance_written = true;
     bridge.hit_distance_filled = false;
   }

@@ -45,7 +45,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   const float3 normal = SurfaceNormalBy(pixel, int2(width, height), position, LoadNeighbours(pixel), view_projection, sun[uint2(1, 0)].xyz);
-  const float3 origin = RayOrigin(StartPlace(position), normal, Planar(pixel, position, normal));
+  const float3 origin = BounceOrigin(StartPlace(position), normal, Planar(pixel, position, normal), view_projection[1], view_projection[3]);
   const uint rays = max(ambient_rays, 1u);
   // NRD's hit distance (NRD_BOUNCE; #57, R-1820, swd_1211 B2: the default since 12-11, D-25 G2b's form): each ray
   // clamped at f and a miss counted as f, f = REBLUR's normalization at roughness 1 at this texel's surface

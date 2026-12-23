@@ -317,8 +317,11 @@ void BuildRuntimeData() {
   // The point lights with the game's point light shadows (pointlight08-39): the game's bytes but at a traced draw.
   twattila::rt_scene::TakePointShadowLightCodes(&custom_shaders);
   // The reflections' two blurs (reflections_blur_x, _y, _y_half): the game's own shaders draw, ours are for whole ray-traced
-  // reflections alone.
-  for (const uint32_t hash : {0xAEA114D4u, 0xEAF8F13Bu, 0x81D33CEFu}) {
+  // reflections (and NVIDIA's screen-space ones: ssr_nvidia.hpp binds them) alone.
+  for ([[maybe_unused]] size_t index = 0; const uint32_t hash : {0xAEA114D4u, 0xEAF8F13Bu, 0x81D33CEFu}) {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    twattila::ssr_nvidia::blur_codes[index++] = custom_shaders[hash].code;
+#endif
     custom_shaders.erase(hash);
   }
   // The reflections' draws (ssr00, ssr01; ssr02-05 their Shader Model 4 / 4.1 builds): the ray-traced reflections, else the
@@ -327,6 +330,12 @@ void BuildRuntimeData() {
     custom_shaders[hash].on_draw = twattila::rt_scene::OnReflectionDraw;
     custom_shaders[hash].on_drawn = twattila::rt_scene::OnReflectionDrawn;
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The Shader Model 5 builds alone have NVIDIA's screen-space reflections.
+  for (const uint32_t hash : {0x66006BEAu, 0x47D75349u}) {
+    custom_shaders[hash].on_draw = [](reshade::api::command_list* cmd_list) { return twattila::rt_scene::PrepareReflectionDraw(cmd_list, true); };
+  }
+#endif
 
   // Lens flares 00-03 and the vignette: part of frame generation's HUD-less image.
   for (const uint32_t hash : {0x37FA1283u, 0x177AC333u, 0xF0153CB5u, 0x1125AA01u, 0x2C002375u}) {
@@ -1287,6 +1296,15 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = [] {
                      "RTAO: from rays through the scene, in place of both. Needs an upscaler.\n"
                      "ReSTIR GI: Global Illumination's paths bring the sky's light in place of the game's ambient;\n"
                      "turns it on below. Needs an upscaler.";
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  texts.reflections_tooltip =
+      "Reflections on water, armour and metal. Need in-game Screen Space Reflections on.\n"
+      "Game's SSR: the original. NVIDIA SSR: rough things reflect softly, smooth ones sharply.\n"
+      "DXR: from rays, also what is off screen or hidden. Needs an upscaler.";
+  texts.reflections_middle_label = "NVIDIA SSR";
+  texts.no_rays_tooltip = "Bend Screen-Space Shadows (Length 480), NVIDIA SSR, GT-VBAO and GT-VBGI at their Recommended\n"
+                          "settings. The rest of this page at its default.";
+#endif
   return texts;
 }();
 
@@ -1606,10 +1624,19 @@ constexpr auto MOTION_SHADERS = WithTwins<8, &twattila::anti_aliasing::MotionSha
      .kind = MotionKind::RIGID,
      .record_shader = __motion_record_rigid_blend_wind_sm3,
      .draw_shader = __motion_draw_rigid_blend_wind_sm3_past},
-    {.hash = 0xAB20418F, .motion_shader = __motion_ocean_past, .draw_shader = __motion_draw_ocean_past},
+    // The old ocean finds its water again in last frame's grid in 64-bit Attila alone (motion_sea.hlsli): the 32-bit add-on is frozen.
+    {.hash = 0xAB20418F,
+     .motion_shader = __motion_ocean_past,
+     .kind = (ATTILA64 ? MotionKind::SEA : MotionKind::WIND),
+     .draw_shader = (ATTILA64 ? std::span<const uint8_t>(__motion_draw_ocean_sea) : std::span<const uint8_t>(__motion_draw_ocean_past)),
+     .places_shader = (ATTILA64 ? std::span<const uint8_t>(__motion_sea_places) : std::span<const uint8_t>())},
     // The Dawnless Days' old ocean, not a twin (TDD_TWINS' note): the game's without the sink over land, its own motion
     // versions.
-    {.hash = 0xF80C6EEE, .motion_shader = __motion_ocean_tdd_past, .draw_shader = __motion_draw_ocean_tdd_past},
+    {.hash = 0xF80C6EEE,
+     .motion_shader = __motion_ocean_tdd_past,
+     .kind = (ATTILA64 ? MotionKind::SEA : MotionKind::WIND),
+     .draw_shader = (ATTILA64 ? std::span<const uint8_t>(__motion_draw_ocean_tdd_sea) : std::span<const uint8_t>(__motion_draw_ocean_tdd_past)),
+     .places_shader = (ATTILA64 ? std::span<const uint8_t>(__motion_sea_places_tdd) : std::span<const uint8_t>())},
     {.hash = 0x772B26FF, .motion_shader = __motion_cloth_sm3_past, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_cloth_sm3, .draw_shader = __motion_draw_cloth_sm3_past},
     {.hash = 0x902253FD, .motion_shader = __motion_cloth_sm41_past, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_cloth_sm41, .draw_shader = __motion_draw_cloth_sm41_past},
     {.hash = 0xD11B5EC7, .motion_shader = __motion_sail_sm3_past, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sm3, .draw_shader = __motion_draw_sail_sm3_past},
@@ -2328,7 +2355,14 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   rt_settings.stream_particles = smoke_map_settings.strength > 0.f;
   // Ray Reconstruction is the only denoiser: the reflections' denoiser (and its history) off under it.
   twattila::feature_settings::UpdateSsr(&shader_injection, (twattila::dlaa_bridge::bridge.reconstructing || twattila::dlaa_bridge::bridge.nrd_reflections) ? 0.f : ssr_denoiser,
-                                        twattila::feature_settings::Reconstructing(aa_sliders));
+                                        twattila::feature_settings::Reconstructing(aa_sliders), ATTILA64);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  const bool nvidia_reflections = shader_injection.ssr_hierarchical != 0.f;
+  twattila::ssr_nvidia::Update(nvidia_reflections, shader_injection.ssr_quality);
+  // Ray Reconstruction's guide holds the roughness the reflections were blurred by [NV: RTXPT PrepareGuideBuffers.hlsl:44-50].
+  rt_settings.screen_chain = nvidia_reflections && !rt_settings.reflections && twattila::dlaa_bridge::bridge.reconstructing;
+  rt_settings.reflection_squared_lobe = rt_settings.reflection_squared_lobe || rt_settings.screen_chain;
+#endif
   twattila::grass_fade::Update(shader_injection.grass_height_distance);
   // Path-Traced Reflection Occlusion: the specular occlusion traced for the reflections under Path-Traced Ambient (its own
   // row keeps it whole).
@@ -3090,7 +3124,7 @@ void ConfigureAddon() {
                     });
   }
   {
-    const auto reflections = twattila::feature_settings::SsrSettings(&shader_injection, &ssr_denoiser);
+    const auto reflections = twattila::feature_settings::SsrSettings(&shader_injection, &ssr_denoiser, ATTILA64);
     settings.insert(settings.end(), reflections.begin(), reflections.end());
   }
   // Sharp Ray-Traced Reflections (Experimental, off: the game's look, also in Reset and every preset; ATN 2026-11-16):
@@ -4874,6 +4908,9 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::ssr_nvidia::Install();
+#endif
   if constexpr (ATTILA64) {
     twattila::ssr_hiz::hit_distance_shader = __ssr_rr_hits;
     twattila::ssr_hiz::resolve_shader = __ssr_resolve_scene_pixel;
@@ -5001,6 +5038,7 @@ bool AttachAddon() {
                                                         .unit_records_compute_shader = __motion_unit_records,
                                                         .capture_pixel_shader = __motion_capture_past,
                                                         .past_compute_shader = __motion_past,
+                                                        .sea_pixels_shader = (ATTILA64 ? std::span<const uint8_t>(__motion_sea_pixels) : std::span<const uint8_t>()),
                                                         .soldiers = soldiers},
                                    RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, FULL_DEPTH_SHADERS,
                                    twattila::view_share::WHOLE_TEXTURES, {.on_demand = true,
@@ -5201,6 +5239,9 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::ssr_nvidia::Uninstall();
+#endif
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
   twattila::engine_tests::StopAtStart(&at_start_stop);
   tw::engine_tweaks::Uninstall(graphics_options);

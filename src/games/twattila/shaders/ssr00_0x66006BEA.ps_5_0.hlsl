@@ -215,7 +215,7 @@ void main(
   r2.z = r2.w + -r2.x;
   r1.w = r1.w * r2.z + r2.x;
   r1.w = cmp(0 < r1.w);
-  if (r1.w != 0 && !rt_reflected) {
+  if (r1.w != 0 && !rt_reflected && !SsrNvidiaBound()) {
     r1.w = g_depth_falloff_range.y + -r3.z;
     r2.x = g_depth_falloff_range.y + -g_depth_falloff_range.x;
     r1.w = saturate(r1.w / r2.x);
