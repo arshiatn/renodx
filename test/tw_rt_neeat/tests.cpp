@@ -721,10 +721,14 @@ void PartInputs(gpu::Device* gpu, const Paths& paths, const std::string& file, c
   const auto place = gpu->Texture(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const auto depth = gpu->Texture(W, H, DXGI_FORMAT_R32_FLOAT);
   const auto motion = gpu->Texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  // The game's motion, 3 to the left and 5 down for every pixel.
+  const auto game = gpu->Texture(W, H, DXGI_FORMAT_R32G32_FLOAT);
+  const std::vector<std::array<float, 2>> game_motion(size_t{W} * H, {-3.f, 5.f});
+  gpu->WriteTexture(game.Get(), game_motion.data(), 8);
   gpu->WriteTexture(place.Get(), positions.data(), 16);
   gpu->Execute();
   gpu::Pass pass = gpu->Compile(file, "main", {});
-  gpu->Bind(&pass, {{"positions", {place.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}}, {"neeat_depth", {depth.Get(), DXGI_FORMAT_R32_FLOAT}}, {"neeat_motion", {motion.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}}});
+  gpu->Bind(&pass, {{"positions", {place.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}}, {"neeat_depth", {depth.Get(), DXGI_FORMAT_R32_FLOAT}}, {"neeat_motion", {motion.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}}, {"render_motion", {game.Get(), DXGI_FORMAT_R32G32_FLOAT}}});
   gpu::Device::Set(&pass, "Settings", "width", W);
   gpu::Device::Set(&pass, "Settings", "height", H);
   gpu::Device::Set(&pass, "Paths", "view_projection", now);
@@ -745,8 +749,15 @@ void PartInputs(gpu::Device* gpu, const Paths& paths, const std::string& file, c
     worst_depth = std::max(worst_depth, std::abs(depths[pixel] - (sky ? 0. : see(now, positions[pixel])[2])));
     longest = std::max(longest, std::hypot(x, y));
   }
-  const bool right = worst_motion < 0.01 && worst_depth < 1e-4 && longest > 3.;
-  const std::string what = std::format("at most {:.1e} pixels off the last camera's (up to {:.1f} long), the view depth {:.1e} m", worst_motion, longest, worst_depth);
+  gpu::Device::Set(&pass, "NeeatInputs", "neeat_game_motion", 1u);
+  gpu->Dispatch(&pass, W / 8, H / 8, 1);
+  gpu->Execute();
+  const std::vector<uint64_t> followed = gpu->ReadTexture<uint64_t>(motion.Get());
+  const uint64_t moved = DirectX::PackedVector::XMConvertFloatToHalf(-3.f) | (uint64_t{DirectX::PackedVector::XMConvertFloatToHalf(5.f)} << 16);
+  bool game_right = true;
+  for (uint32_t pixel = 0; pixel < W * H; ++pixel) game_right = game_right && followed[pixel] == ((positions[pixel][3] == 0.f) ? 0 : moved);
+  const bool right = worst_motion < 0.01 && worst_depth < 1e-4 && longest > 3. && game_right;
+  const std::string what = std::format("at most {:.1e} pixels off the last camera's (up to {:.1f} long), the view depth {:.1e} m; the game's motion {}", worst_motion, longest, worst_depth, game_right ? "taken as sent" : "WRONG");
   Report(right == fault.empty(), fault.empty() ? "3 rt_neeat_inputs' motion and depth: " + what : std::format("3 fault {}: {}", fault, what));
 }
 
@@ -1034,6 +1045,7 @@ void PartFaults(gpu::Device* gpu, const Paths& paths, Lists* lists, ProbeBuffers
   for (const auto& [name, host_fault] : host_faults) PartVotes(gpu, lists, host_fault, name);
   PartPan(gpu, paths, {.frame = [](NeeatFrame* frame) { frame->control.BakerConstants.EnableMotionReprojection = 0; }}, "the votes stay where they were");
   PartInputs(gpu, paths, Faulty(paths, "rt_neeat_inputs.hlsl", "motion_turned", {{"neeat_motion[id.xy] = float4(motion,", "neeat_motion[id.xy] = float4(-motion,"}}), "the motion's sign turned");
+  PartInputs(gpu, paths, Faulty(paths, "rt_neeat_inputs.hlsl", "game_motion_dropped", {{"neeat_game_motion != 0u", "false"}}), "the game's motion not read");
 }
 
 // Part 5: rt_neeat_first.hlsl over a floor and a wall, 40 torches, each 8 x 8 tile listing 1 to 32 of them.
@@ -1217,7 +1229,8 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   run(first_pass(own_file, {3, 2}), 0.25f, 384, 1, "3 looked at, 2 rays");
   run(first_pass(own_file, {3, 1}), 0.25f, 384, 1, "3 looked at, 1 ray");
   run(first_pass(own_file, {5, 1}), 1.f, 3072, 256, "5 looked at, 1 ray");
-  run(first_pass(own_file, {3, 2}), 0.25f, 384, 1, "real torches, 3 looked at, 2 rays", "", RT_LIGHT_REAL);
+  // 64 truths: a real torch has no reach, so more pixels see a sliver of one, which 256 points can miss.
+  run(first_pass(own_file, {3, 2}), 0.25f, 384, 64, "real torches, 3 looked at, 2 rays", "", RT_LIGHT_REAL);
   // b3's end (rt_camera.hlsli) as this build sees it: where the host writes (rt_d3d12.hpp PathConstants), behind the SHaRC
   // block, whether or not the build reads that.
   const auto last_two = [&](const std::string& file) {

@@ -11412,8 +11412,14 @@ class RtScene12 {
     const std::array<float, 2> thresholds = {lists.firefly_threshold, lists.firefly_training};
     std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), thresholds.data(), sizeof(thresholds));
     Mark(list, L"NEE-AT lists");
+    ID3D12Resource* const motion = NamedMotion(shared);
+    D3D12_RESOURCE_BARRIER motion_read = Transition(motion, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (motion != nullptr) list->ResourceBarrier(1, &motion_read);
     list->SetPipelineState(neeat_inputs_pipeline_.Get());
+    list->SetComputeRoot32BitConstant(ROOT_BOUNCE, (motion != nullptr) ? 1 : 0, 0);
     list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+    std::swap(motion_read.Transition.StateBefore, motion_read.Transition.StateAfter);
+    if (motion != nullptr) list->ResourceBarrier(1, &motion_read);
     D3D12_GPU_DESCRIPTOR_HANDLE table = descriptors_->GetGPUDescriptorHandleForHeapStart();
     table.ptr += uint64_t{NEEAT_PASS_VIEWS} * descriptor_size_;
     neeat_.Record(list, lists, table, slot->neeat.Get());
@@ -13608,6 +13614,17 @@ class RtScene12 {
     static const bool camera_only = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_CAMERA_MOTION", nullptr, 0) != 0;
     if (camera_only || (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_TRACE_MOTION) == 0) return nullptr;
     return motion_.Get();
+  }
+  // It at t16, named once the GPU is past every list that may read the slot (one table for every slot), as the bounce front
+  // names it; null: none.
+  ID3D12Resource* NamedMotion(const dlaa_bridge::Shared& shared) {
+    ID3D12Resource* const motion = NrdMotion(shared);
+    if (motion != nullptr && bounce_motion_views_[0] != motion) {
+      if (!WaitFor(own_value_)) return nullptr;
+      device_->CreateShaderResourceView(motion, nullptr, Descriptor(RENDER_MOTION));
+      bounce_motion_views_[0] = motion;
+    }
+    return motion;
   }
 
 #if defined(RENODX_NRD)
@@ -17961,14 +17978,8 @@ class RtScene12 {
                                         "of unit length): no history on such frames (said once).",
                                         slow_report_.empty() ? "" : "\n", frame);
           }
-          // The bridge's motion where the request has it (RT_SCENE_TRACE_MOTION; NrdMotion) at t16, named once the GPU is past
-          // every list that may read the slot (one table for every slot), as the bounce front names it.
-          ID3D12Resource* const ao_motion = NrdMotion(shared);
-          if (ao_motion != nullptr && bounce_motion_views_[0] != ao_motion && WaitFor(own_value_)) {
-            device_->CreateShaderResourceView(ao_motion, nullptr, Descriptor(RENDER_MOTION));
-            bounce_motion_views_[0] = ao_motion;
-          }
-          const bool ao_moved = ao_motion != nullptr && bounce_motion_views_[0] == ao_motion;
+          ID3D12Resource* const ao_motion = NamedMotion(shared);
+          const bool ao_moved = ao_motion != nullptr;
           // b2 (rt_ao_half.hlsli AoHalf): the chain's last registers as sent, the half grid, the form's bits.
           const uint32_t half_width = (shared.rt_width + 1) / 2;
           const uint32_t half_height = (shared.rt_height + 1) / 2;
