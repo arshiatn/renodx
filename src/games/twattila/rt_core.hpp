@@ -383,7 +383,12 @@ struct PixelMask {
   UINT slot = 0;
   UINT uv_semantic_index = 0;  // cut_out_masks: the row's uv_semantic_index it needs
   const float* row = nullptr;  // cut_out_masks: only with this row on (null: always)
+  // This material's own cut-off (RTXPT: a material's alphaCutoff, OmmBuildQueue.cpp:79-84). Null: SceneShader::mask_limit.
+  const MaskLimit* limit = nullptr;
 };
+
+// Sprite soldiers: every Total War game's imposter shaders drop below 96 / 255.
+inline const MaskLimit SPRITE_SOLDIER_LIMIT = LimitAt(96.f / 255.f);
 
 // A lit particle pixel shader (InstallSmokeShadows). With a quad shader its draw's views and samplers reach the quad shader
 // `view_shift` and `sampler_shift` slots higher than the pixel shader binds them: one quad shader for pixel shaders binding
@@ -2429,9 +2434,9 @@ inline void FreeKeptSlices(uint32_t kept_frames) {
   }
 }
 
-// The atlas slice holding the opacity mask, `channel` of `texture` (copied into a free slice when new; the least recently used
+// The atlas slice holding the opacity mask, `channel` of `texture`, kept from `mask_limit` on (copied into a free slice when new; the least recently used
 // one unused for RELEASE_FRAMES, and no kept mesh's, reused); false: none free, or no atlas.
-inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* texture, const SceneShader& shader, uint32_t* slice) {
+inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* texture, const SceneShader& shader, const MaskLimit* mask_limit, uint32_t* slice) {
   auto& objects = runtime.objects;
   auto& atlas = dlaa_bridge::bridge.rt_atlas;
   if (!atlas.uav) return false;
@@ -2444,7 +2449,7 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
   }
   ComPtr<ID3D11Resource> resource;
   texture->GetResource(resource.GetAddressOf());
-  const uint64_t key = AtlasKey(resource.Get(), shader.mask_channel, shader.mask_limit);
+  const uint64_t key = AtlasKey(resource.Get(), shader.mask_channel, mask_limit);
   if (const auto found = runtime.atlas_slices.find(key); found != runtime.atlas_slices.end()) {
     *slice = found->second.second;
     runtime.slice_used[*slice] = runtime.frame;
@@ -2479,17 +2484,17 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
   ComPtr<ID3D11SamplerState> game_sampler;
   native->CSGetSamplers(0, 1, game_sampler.GetAddressOf());
   native->CSSetSamplers(0, 1, objects.linear_wrap.GetAddressOf());
-  const bool limited = shader.mask_limit != nullptr && objects.atlas_limit_srv;
+  const bool limited = mask_limit != nullptr && objects.atlas_limit_srv;
   if (limited) {
     AtlasLimit limit = {
-        .counts = {static_cast<uint32_t>(shader.mask_limit->steps.size()), shader.mask_limit->factor, shader.mask_limit->offset,
+        .counts = {static_cast<uint32_t>(mask_limit->steps.size()), mask_limit->factor, mask_limit->offset,
                    std::bit_cast<uint32_t>(host.leaf_cutoff != 0.f ? host.leaf_cutoff : 0.5f)},
-        .steps = PackSteps(*shader.mask_limit),
+        .steps = PackSteps(*mask_limit),
     };
-    for (size_t index = 0; index < shader.mask_limit->registers.size(); ++index) {
+    for (size_t index = 0; index < mask_limit->registers.size(); ++index) {
       ComPtr<ID3D11Buffer> buffer;
       D3D11_BOX bytes = {};
-      if (!BoundConstant(native, shader.hash, shader.mask_limit->registers[index], &buffer, &bytes)) {
+      if (!BoundConstant(native, shader.hash, mask_limit->registers[index], &buffer, &bytes)) {
         limit.counts[0] = 0;  // no steps: the game's one cut-off
         break;
       }
@@ -2978,6 +2983,7 @@ void Capture(Context& command, const SceneShader& shader) {
     return mask_resource;
   };
   bool cut_out = false;
+  const MaskLimit* mask_limit = shader.mask_limit;
   // A static mesh's mask counts only where the game alpha-tests its texture (CutOutTexture):
   // looked up in the scene's lock below, not a lock of its own (its writer, OnCutOutShadowDraw, is a draw callback on this
   // thread's context too: the same answer); the key takes the mask there, the mask dropped after it when not a cut-out.
@@ -2989,6 +2995,9 @@ void Capture(Context& command, const SceneShader& shader) {
         && (found->row == nullptr || *found->row != 0.f)) {
       native->PSGetShaderResources(found->slot, 1, mask.GetAddressOf());
       cut_out = static_cast<bool>(mask);
+      if (found->limit != nullptr) {
+        mask_limit = found->limit;
+      }
       if (runtime.settings.debug_log) {
         const std::unique_lock lock(runtime.mutex);
         if (runtime.left_out_logged.insert(pixel_shader).second) {
@@ -3212,6 +3221,16 @@ void Capture(Context& command, const SceneShader& shader) {
     // The mask as kept (a static mesh's only as its cut-out): the key's last value.
     ID3D11ShaderResourceView* const kept_mask = ((cut_out_texture_asked && !cut_out) ? nullptr : mask.Get());
     mix(reinterpret_cast<uintptr_t>(kept_mask));
+    if (kept_mask != nullptr) {
+      // The set carries the micromaps of the mask it was first drawn with: another texture, channel or cut-off is another set
+      // (RTXPT: OmmBakeInputKey.h:22-45; dxvk-remix: OpacityMicromapHashSourceData).
+      const uint64_t mask_key = AtlasKey(read_mask_resource(), shader.mask_channel, mask_limit);
+      set_key = (set_key ^ mask_key) * 1099511628211ull;
+      // A mesh drawn in both passes (key_family) stays one: its first pass' cut-off counts.
+      if (shader.key_family == 0u) {
+        mix(mask_key);
+      }
+    }
     runtime.last_key = key;
     if (short_path) {
       const auto [entry, added] = runtime.short_keys.try_emplace(short_key, Runtime::ShortKey{.key = key});
@@ -3271,7 +3290,7 @@ void Capture(Context& command, const SceneShader& shader) {
       }
       // A leaf's slice stays in use while it is drawn.
       if (kept_mask != nullptr) {
-        if (const auto found = runtime.atlas_slices.find(AtlasKey(read_mask_resource(), shader.mask_channel, shader.mask_limit)); found != runtime.atlas_slices.end()) {
+        if (const auto found = runtime.atlas_slices.find(AtlasKey(read_mask_resource(), shader.mask_channel, mask_limit)); found != runtime.atlas_slices.end()) {
           runtime.slice_used[found->second.second] = runtime.frame;
         }
       }
@@ -3515,8 +3534,8 @@ void Capture(Context& command, const SceneShader& shader) {
   // in use is never reused; without one they leave the scene). Slices only unseen things hold do not count: they give way.
   if (cut_out && (shader.dynamic || shader.clip_cut_outs)) {
     if (!runtime.settings.micromaps || runtime.tree_corners + (triangles * 3) > runtime.alpha_corners - (runtime.alpha_corners / 2)
-        || (!runtime.atlas_slices.contains(AtlasKey(read_mask_resource(), shader.mask_channel, shader.mask_limit)) && runtime.atlas_slices.size() >= (dlaa_bridge::RT_ATLAS_SLICES / 4 * 3) + runtime.kept.unseen_slices)
-        || !AtlasSlice(native, mask.Get(), shader, &slice)) {
+        || (!runtime.atlas_slices.contains(AtlasKey(read_mask_resource(), shader.mask_channel, mask_limit)) && runtime.atlas_slices.size() >= (dlaa_bridge::RT_ATLAS_SLICES / 4 * 3) + runtime.kept.unseen_slices)
+        || !AtlasSlice(native, mask.Get(), shader, mask_limit, &slice)) {
       cut_out = false;
       foliage = false;
       mask.Reset();
@@ -3662,7 +3681,7 @@ void Capture(Context& command, const SceneShader& shader) {
     return;
   }
   // Leaves wait for a slice of the atlas (none: not in the scene this frame).
-  if (!place && foliage && (!mask || !AtlasSlice(native, mask.Get(), shader, &slice))) {
+  if (!place && foliage && (!mask || !AtlasSlice(native, mask.Get(), shader, mask_limit, &slice))) {
     if (dynamic) {
       count_scene(MISSING_MASK);
     }
@@ -3672,7 +3691,7 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     return;
   }
-  if (sway && (!mask || !AtlasSlice(native, mask.Get(), shader, &slice))) {
+  if (sway && (!mask || !AtlasSlice(native, mask.Get(), shader, mask_limit, &slice))) {
     sway = false;
     sway_answer = MISSING_MASK;
   }
@@ -4619,6 +4638,9 @@ void CaptureDraw(Context& command, const void*) {
   // A copy with this material's slot (Capture finds its place in the table by its hash).
   SceneShader masked = listed;
   masked.mask_slot = material->slot;
+  if (material->limit != nullptr) {
+    masked.mask_limit = material->limit;
+  }
   Capture(command, masked);
 }
 
