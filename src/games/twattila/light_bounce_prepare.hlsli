@@ -20,7 +20,8 @@
 // and, where the light buffer holds the sky already, BOUNCE_SKY_DEPTH, the depth buffer value where nothing is drawn: a surface's
 // light is then the mean of its block's surfaces alone. The samples are the surfaces' light (Therrien, Levesque and Gilet 2023,
 // Algorithm 1 lines 20-23; NVIDIA's minify takes one texel's, DeepGBufferRadiosity_minify.pix:50), the sky comes through the open
-// sectors: with it in the mean, crowns and roofs before the sky sent out 1.3 to 1.6 times their light at Quarter.
+// sectors: with it in the mean, crowns and roofs before the sky sent out 1.3 to 1.6 times their light at Quarter. [OURS OP-265: the mean
+// of a block at the first level, where NVIDIA's has the G-buffer's size.]
 // Directional Light Bounce: the normal the mean of the block's on the top-left's surface (bitmask_sh.hlsli
 // BitmaskShBlockNormal), so the texel's light is traced where its pixels face on average.
 // Only where the host builds it (light_bounce.h): included in every host, it moved Expeditions: Rome's prepare code.

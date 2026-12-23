@@ -11945,7 +11945,7 @@ class RtScene12 {
     }();
     return on;
   }
-  // R-058: NvAPI refused a template call, so no template is built or instantiated again in this process: the call's desc is
+  // R-058 [OURS OP-268]: NvAPI refused a template call, so no template is built or instantiated again in this process: the call's desc is
   // the same each request, so a refusal would repeat, and the compact draws are built from triangles instead. A new
   // RtScene12 (main.cpp's idle release, device loss) keeps it. [NV: nvapi.h :21182-21206 Execute's status; NV:
   // vk_animated_clusters "Use templates" off = direct CLAS build; REF: DirectX-Specs Raytracing2.md :196-206 an
@@ -14630,7 +14630,7 @@ class RtScene12 {
     // rays, and the draws without a still copy (soldiers, the ground) have the room first (owed_clusters: theirs still to come).
     // NVIDIA's form: the coarsest level is always there, only the finer ones share the room (vk_lod_clusters docs/streaming.md:41-48);
     // RTX Mega Geometry goes coarser at 85 % of its clusters, to 75 %, and back below 60 % by 3 % a build (RTXMG update_tess_rate.hlsl
-    // :21-26). [OURS] the coarser form is the still copy, as the game picks the level of detail; and the band: a mesh that stood still
+    // :21-26). [OURS OP-270] the coarser form is the still copy, as the game picks the level of detail; and the band: a mesh that stood still
     // sways again once it had room with a sixteenth to spare STILL_REQUESTS times in a row (the sixteenth alone let a mesh change form
     // every request while the room swung by 4 to 15 %; their 60 % would keep plants still beside free room).
     constexpr uint32_t STILL_REQUESTS = 32;
@@ -18572,7 +18572,7 @@ class RtScene12 {
       return false;
     }
     auto& gpu = omm_gpu_;
-    // [OURS] R-1863: the SDK hands its samplers over as static ones (omm.h staticSamplers), but its shaders declare them as
+    // [OURS OP-269: forced] R-1863: the SDK hands its samplers over as static ones (omm.h staticSamplers), but its shaders declare them as
     // an unbounded array (omm_platform.hlsli: SamplerState s_samplers[] : register(s0)). The D3D12 spec never allowed that
     // mapping [DirectX-Specs d3d/ResourceBinding.md:1042 "Arrays of static samplers are not permitted"]; Agility 1.621.0
     // enforces it (CreateComputePipelineState E_INVALIDARG: "Resource arrays must be mapped to descriptor tables"). So the
