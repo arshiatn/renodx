@@ -1,0 +1,83 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// tests.cpp proofs B and C: many walks through the light tree against every torch's light, no walls. TREE_FILE: rt_light_tree.hlsli
+// or a copy with a planted fault.
+#ifndef TREE_FILE
+#define TREE_FILE "../../src/games/twattila/dlaa_helper/rt_light_tree.hlsli"
+#endif
+#include "../../src/games/twattila/torch_falloff.hlsli"
+#include TREE_FILE
+
+struct Point {
+  float3 place;  // from the eye
+  float random;  // its own part of every walk's random number
+  float3 normal;
+  float unused;
+};
+struct Torch {  // dlaa_bridge.h RtLight, its place from the eye
+  float3 place;
+  float reach;
+  float3 colour;
+  uint kind;
+};
+struct Pick {
+  uint torch;
+  float chance;
+};
+
+cbuffer Constants : register(b0) {
+  uint first_point;
+  uint torch_count;
+};
+StructuredBuffer<Point> points : register(t0);
+StructuredBuffer<Torch> torches : register(t1);
+RWStructuredBuffer<float> truths : register(u0);   // a point's light of all torches
+RWStructuredBuffer<float> sums : register(u1);     // a thread's 64 walks: light / chance
+RWStructuredBuffer<Pick> picks : register(u2);     // a thread's first walk
+
+static const uint THREADS = 64u;  // a point's
+static const uint WALKS = 64u;    // a thread's
+
+float LightOf(uint index, Point surface) {
+  const Torch torch = torches[index];
+  const float3 to_torch = torch.place - surface.place;
+  const float light_distance = length(to_torch);
+  const bool linear_falloff = (torch.kind & 1u) != 0u;
+  float falloff = max(1.f - light_distance / torch.reach, 0.f);
+  if (!linear_falloff) falloff *= falloff;
+  if ((torch.kind & TORCH_REAL) != 0u) falloff = TorchFalloff(linear_falloff, light_distance, torch.reach);
+  const float cosine = all(surface.normal == 0.f) ? 1.f : saturate(dot(surface.normal, to_torch / light_distance));
+  return dot(torch.colour, float3(0.2126f, 0.7152f, 0.0722f)) * falloff * cosine;
+}
+
+[numthreads(THREADS, 1, 1)]
+void AllTorches(uint3 id : SV_DispatchThreadID) {
+  const Point surface = points[id.x];
+  float light = 0.f;
+  for (uint index = 0u; index < torch_count; ++index) light += LightOf(index, surface);
+  truths[id.x] = light;
+}
+
+// A group a point.
+[numthreads(THREADS, 1, 1)]
+void Walks(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
+  const uint index = first_point + group.x;
+  const Point surface = points[index];
+  float sum = 0.f;
+  for (uint walk = 0u; walk < WALKS; ++walk) {
+    const float random = (float(thread * WALKS + walk) + surface.random) / float(THREADS * WALKS);
+    float chance = 0.f;
+    const uint torch = LightTreePick(surface.place, surface.normal, random, chance);
+    if (torch != NO_TREE_LIGHT) sum += LightOf(torch, surface) / chance;
+    if (walk == 0u) {
+      Pick pick;
+      pick.torch = torch;
+      pick.chance = chance;
+      picks[index * THREADS + thread] = pick;
+    }
+  }
+  sums[index * THREADS + thread] = sum;
+}
