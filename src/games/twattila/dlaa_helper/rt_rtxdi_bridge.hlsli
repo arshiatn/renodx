@@ -88,11 +88,11 @@ float RAB_GetLightTargetPdfForVolume(RAB_LightInfo light, float3 center, float r
   const ListedLight torch = ListedLightOf(light.index, false);
   const float reach = torch.place.w;
   const float light_distance = distance(torch.place.xyz, center);
+  const float inside = max(light_distance - radius, 0.f);
+  const float outside = max(light_distance - 4.3f * radius, 0.f);
   const float spread = light_distance + 1.1547f * radius;
   const float average = light_distance + radius * radius * radius / (spread * spread);
   if ((torch.kind & TORCH_REAL) != 0u) return Luminance(max(torch.colour, 0.f)) * TorchFalloff((torch.kind & LIGHT_LINEAR) != 0u, average, reach);
-  const float inside = max(light_distance - radius, 0.f);
-  const float outside = max(light_distance - 4.3f * radius, 0.f);
   if (outside >= reach) return 0.f;
   // [OURS: the game's lights end at their reach, RTXDI's inverse square never reaches 0, so the weight keeps a least value
   // where a surface could still take the light. Halfway from the volume's nearest point to the reach: a light gives a
