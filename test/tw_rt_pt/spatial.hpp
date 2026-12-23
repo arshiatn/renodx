@@ -270,6 +270,9 @@ class SpatialTest {
                             {.name = "S-2b control: beside, no shadow rays", .arm = PtArm::SPATIAL_ONLY, .lean = false, .beside = true, .defines = {"MUTANT_BRIDGE_VIS_1"}, .change = OneWithin(60.f), .brighter = true, .seeds = 96},
                             {.name = "S-2b control: weighed on a white surface", .arm = PtArm::SPATIAL_ONLY, .lean = false, .defines = {"MUTANT_TARGET_WHITE"}, .change = OneWithin(60.f), .seeds = 24}});
     for (const uint32_t sheet : {CLOTH, LEAVES}) IsUnbiasedBeside(sheet);
+    picture_->LightWithRealTorches(true);
+    CompareLight(picture_, {{.name = "S-2d real torches: both reuse passes, one neighbour", .lean = false, .change = OneWithin(32.f), .good = true}});
+    picture_->LightWithRealTorches(false);
   }
 
   // Frames of one still camera from a cut on, the whole picture's light of each: a run a seed.

@@ -397,6 +397,7 @@ class TemporalTest {
     LeavesItsFace();
     AddsUp();
     for (const uint32_t sheet : {0u, CLOTH, LEAVES}) IsCarried(sheet);
+    IsCarried(0, true);
     FindsItsPixel();
     if constexpr (!ODD_PICTURE) {
       IsUnbiased();
@@ -413,9 +414,11 @@ class TemporalTest {
   // Frame 2 without a new path: the light it keeps of frame 1's, with and without a sheet a share of the paths passes: the same
   // draw of the pass-through again, the start behind the sheet toward a vertex there. Beside a sheet with Bounces 2: a path is
   // drawn again up to the surface before its joined vertex, so only one joined past its second hit draws a bounce at a sheet.
-  void IsCarried(uint32_t sheet) {
+  // `real_torches`: the lamps are spheres, and a path that ends at one keeps its light only at the path's own point of it.
+  void IsCarried(uint32_t sheet, bool real_torches = false) {
+    picture_->LightWithRealTorches(real_torches);
     if (!picture_->HangSheet(sheet)) return Check(false, "T-2: the sheet");
-    const std::string test = (sheet == 0) ? "T-2" : ("T-2 beside " + picture_->SheetName());
+    const std::string test = real_torches ? "T-2 with real torches" : (sheet == 0) ? "T-2" : ("T-2 beside " + picture_->SheetName());
     // The share off is read in half percents: at the odd size 12 pairs drew so few paths again that one decided it. Leaves with
     // holes: the control needs its 300 paths joined past their second hit, and half the sheet is not there.
     const uint32_t pairs = ODD_PICTURE ? 48 : (sheet == HOLED_LEAVES) ? 24 : 12;
@@ -480,6 +483,13 @@ class TemporalTest {
             std::format("{}: a path {}: {} of {} keep other light ({:.3f} %), all together {:.6f} of it", test, at.name, at.off, at.lit, Share(at.off, at.lit), at.kept / at.light));
     }
     std::printf("     %s\n", std::format("{}: left out, {} paths on their own pixel's face, {:.3f} % of the light", test, own_face, 100. * own_light / (own_light + classes[0].light + classes[1].light + classes[2].light)).c_str());
+    if (real_torches) {
+      const bool ran = carry({"MUTANT_POINT_LOST"}, &classes);
+      Check(ran && classes[2].lit >= 300 && classes[2].off * 2 >= classes[2].lit,
+            std::format("{} control: the shift takes another point of the torch, {:.1f} % of the {} paths at a light keep other light", test, Share(classes[2].off, classes[2].lit), classes[2].lit));
+      picture_->LightWithRealTorches(false);
+      return;
+    }
     if (sheet != 0) {
       if (!carry({"MUTANT_LEAF_COIN"}, &classes)) return Check(false, test + ": the passes");
       Check(deep >= 300 && deep_off * 100 >= deep, std::format("{} control: the pass-through drawn otherwise, {:.1f} % of the {} paths joined past their second hit keep other light", test, Share(deep_off, deep), deep));

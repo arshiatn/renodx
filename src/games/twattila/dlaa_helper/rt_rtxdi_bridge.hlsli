@@ -56,6 +56,8 @@ struct RAB_LightSample {
 #include "Rtxdi/DI/ReSTIRDIParameters.h"
 
 #if defined(PATH_DI)
+#include "./rt_light_point.hlsli"
+
 // With `previous` a light of the last trace's list, by its index there and with that trace's place and colour.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:117 RAB_LoadLightInfo. [NV: RTXDI FullSample
 // RtxdiApplicationBridge\RAB_LightInfo.hlsli:30: the light data keeps the last frame's lights too]
@@ -81,16 +83,17 @@ float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) { return surface.origin; }
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:154 RAB_GetLightTargetPdfForVolume. [NV: RTXDI FullSample
 // PolymorphicLight.hlsli:266-275, RTXPT Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:304-313: a point light's
 // colour at its falloff from the volume's average distance (:107, a fitted curve)], the falloff the game's (LightLinear's
-// kinds).
+// kinds). A real torch's own is that inverse square, the same average distance, without an end [NV: RTXPT the same, :70-80, :304-313].
 float RAB_GetLightTargetPdfForVolume(RAB_LightInfo light, float3 center, float radius) {
   const ListedLight torch = ListedLightOf(light.index, false);
   const float reach = torch.place.w;
   const float light_distance = distance(torch.place.xyz, center);
   const float inside = max(light_distance - radius, 0.f);
   const float outside = max(light_distance - 4.3f * radius, 0.f);
-  if (outside >= reach) return 0.f;
   const float spread = light_distance + 1.1547f * radius;
   const float average = light_distance + radius * radius * radius / (spread * spread);
+  if ((torch.kind & TORCH_REAL) != 0u) return Luminance(max(torch.colour, 0.f)) * TorchFalloff((torch.kind & LIGHT_LINEAR) != 0u, average, reach);
+  if (outside >= reach) return 0.f;
   // [OURS: the game's lights end at their reach, RTXDI's inverse square never reaches 0, so the weight keeps a least value
   // where a surface could still take the light. Halfway from the volume's nearest point to the reach: a light gives a
   // surface of the volume at most 4 (2: linear) times its weight. And a 16th for a light that reaches none of the volume but
@@ -115,13 +118,22 @@ RAB_LightSample RAB_EmptyLightSample() {
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight. [NV: RTXPT
 // Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107 SphereLight::CalcSample, :278 PointLight::CalcSample]. The
 // target is the light from that point over this pdf (RAB_GetLightSampleTargetPdfForSurface): the game's light, which its shader
-// takes from the light's centre, is the same for every point; a real one (torch_falloff.hlsli) is the point's. A surface inside
-// the sphere takes its centre [NV: the forest sample's shaders/scene/light_sampling.h:44-46; RTXPT's gets no light there].
+// takes from the light's centre, is the same for every point. A surface inside the sphere takes its centre [NV: the forest
+// sample's shaders/scene/light_sampling.h:44-46; RTXPT's gets no light there].
+// A real torch (torch_falloff.hlsli) is a sphere with every denoiser, its light the point's own, so the point is the one the lit
+// place sees [NV: RTXPT the same file, :107]; the shadow ray goes to it from the ray origin.
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
   RAB_LightSample light_sample = RAB_EmptyLightSample();
   // (A light of the last list is a place in it: RAB_TranslateLightIndex, or the last trace's own reservoir's.)
   if (light.last || light.index < listed_lights) {
-    light_sample.position = DiLightOf(light.index, light.last).place.xyz;
+    const DiLocalLight torch = DiLightOf(light.index, light.last);
+    light_sample.light = light.index;
+    light_sample.last = light.last;
+    if (torch.real) {
+      light_sample.position = LightPoint(surface.position, torch.place.xyz, light_size, uv, true, light_sample.solid_angle_pdf);
+      return light_sample;
+    }
+    light_sample.position = torch.place.xyz;
     light_sample.solid_angle_pdf = 1.f;
     const float3 to_light = light_sample.position - surface.origin;
     const float distance_squared = dot(to_light, to_light);
@@ -138,8 +150,6 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
           surface.origin + direction * (light_distance * cosine - sqrt(max(radius_squared - distance_squared * sine_squared, 0.f)));
       light_sample.solid_angle_pdf = 1.f / (6.28318531f * (1.f - least_cosine));
     }
-    light_sample.light = light.index;
-    light_sample.last = light.last;
   }
   return light_sample;
 }

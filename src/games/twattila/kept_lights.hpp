@@ -40,9 +40,9 @@
 namespace twattila::kept_lights {
 
 inline constexpr uint64_t KEPT_FRAMES = 1000;
-// One drawn with the same place and reach in so many frames in a row is kept past them too, until its place is looked at
+// One drawn at the same place in so many frames in a row is kept past them too, until its place is looked at
 // [NV: a light that slept is never let go for its age, rtx_light_manager.cpp:129 with :692 and :602; the number:
-// rtx_options.h:1530, :633]. A fire's reach pulses, so it does not sleep.
+// rtx_options.h:1530, :633]. A fire whose reach pulses where it stands sleeps too (OP-022, Update).
 inline constexpr uint32_t SLEEP_FRAMES = 50;
 // A torch that moved within so many of the frames it was last seen in is not kept. [OURS]
 inline constexpr uint32_t MOVED_FRAMES = 10;
@@ -98,7 +98,8 @@ class KeptLights {
           // Shaken or carried: by how far it is from where its count began. From one frame to the next a walking man's torch
           // moves less than 2 cm above 75 frames a second.
           if (Distance(known.stood, drawn[now].light) <= dlaa_helper::SHAKEN_LIGHT_DISTANCE) {
-            now_known_[now] = {.stood = known.stood, .steady = std::min(known.steady + 1, MOVED_FRAMES)};
+            // [OURS OP-022: Attila's flames pulse in reach where they stand; what "unchanged" means here is a place that stands]
+            now_known_[now] = {.stood = known.stood, .steady = std::min(known.steady + 1, MOVED_FRAMES), .unchanged = std::min(known.unchanged + 1, SLEEP_FRAMES)};
           } else {
             now_known_[now].steady = 0;
           }

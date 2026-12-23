@@ -7,6 +7,7 @@
 #include "../render_scale.hlsli"
 #if !defined(RT_NO_LIGHT_LIST)
 #define RT_LIGHT_LIST 1  // Torch and Fire Lights "All"
+#define RT_LIGHT_REAL_FORM 1  // Torch Light "Real"
 #endif
 #include "../rt_local_lights.hlsli"
 
@@ -223,6 +224,7 @@ void main(
   r0.y = rsqrt(r0.x);
   r5.xyz = r5.xyz * r0.yyy;
   r0.x = sqrt(r0.x);
+  const float real_distance = r0.x;
   r0.x = saturate(r0.x / v3.w);
   r0.x = 1 + -r0.x;
   r0.y = cmp(0 < g_hdr_on);
@@ -326,11 +328,19 @@ void main(
   r3.xyz = v2.xyz * r3.xyz;
   r1.xyz = r3.xyz * r1.xyz;
   r1.xyz = r1.xyz * r6.xxx;
+  const float3 real_matte = r1.xyz;
+  const float3 real_shine = r2.xyz * v2.xyz;
+  const float real_shadow = r0.z;
   r1.xyz = mad(r2.xyz, v2.xyz, r1.xyz);
   r1.xyz = r1.xyz * r0.zzz;
   r1.xyz = r1.xyz * r0.xxx;
   r1.w = 1;
   o0.xyzw = saturate(r1.xyzw * r0.wwww);
+#if defined(RT_LIGHT_REAL_FORM)
+  if ((rt_light_count.w & RT_LIGHT_WORDS_REAL) != 0u) {
+    o0.xyz = RtRealLight(real_matte, real_shine, true, real_distance, v3.w, v2.xyz * (0 < g_hdr_on ? 0.00400000019 : 1)) * real_shadow * RtLocalLightOcclusion(r0.w);
+  }
+#endif
   o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3);
   return;
 }

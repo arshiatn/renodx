@@ -221,7 +221,10 @@ bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
 // sit inside a beam or wall of their house and lose most of their light (8,381 places in two recordings).
 static const float SHADE_RAY_OFFSET = 0.01f;   // a ray that shades [NV: the same, :84]
 static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse [NV: the same, :19, :34] or at a path's hit [NV: RAB_PathTracer.hlsli:365]
-float VisibilityReach(float reach, float offset) { return max(offset, reach - 2.f * offset); }
+// A light nearer than two offsets gets a ray of no length and is seen: NVIDIA's same text holds the end at the offset, where its
+// rays begin (:24-25), so its ray is empty too; ours begin at 0. (Ended at the offset, they went past a near lamp's point into
+// the lit wall itself: a wall 3 to 5 m from the eye lost 9/10 of the light of a 0.25 m torch less than that before it.)
+float VisibilityReach(float reach, float offset) { return max(0.f, reach - 2.f * offset); }
 // ours: the nearest a light's point may be to a ray's origin and still get a ray (metres; nearer, or a NaN distance, the ray
 // has no direction): rt_lights' reach test leaves such a light its bit and DiVisible reads it visible, one value for both.
 static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;
@@ -294,9 +297,13 @@ float3 ListedLightArriving(uint index, float3 surface, float3 normal, out float3
   }
   LIGHT_ARRIVING(torch.place, torch.colour, linear_falloff)
 }
+// The same of a real one from `light_point`, the point of its sphere that LightPoint picked, over the point's chance.
+float3 RealListedLightArriving(ListedLight torch, float3 surface, float3 normal, float3 light_point, out float3 direction, out float light_distance) {
+  return RealLightArriving(torch.place, torch.colour, (torch.kind & LIGHT_LINEAR) != 0u, surface, normal, light_point, direction, light_distance);
+}
 #endif
 
-// The same with the direction and the distance toward `light_point`, a point of its sphere (rt_light_point.hlsli LightPoint).
+// b4's light with the direction and the distance toward `light_point`, a point of its sphere (rt_light_point.hlsli LightPoint).
 // The game's light stays the centre's; a real light is the point's, over its chance.
 float3 LightArriving(uint index, float3 surface, float3 normal, float3 light_point, out float3 direction, out float light_distance) {
   if (LightReal(index)) {
@@ -1214,7 +1221,8 @@ static const uint DIM_PATH_ROULETTE = 48u << 12;
 // Torch Light in Path-Traced GI's ReGIR picks (rt_path.hlsli TorchLight): its caller's seed with the kind moved up by this,
 // so each caller's kind k takes kind k + 64 of its own (every kind above stays below 64).
 static const uint TORCH_KIND_SHIFT = 64u << 12;
-// Where a path hit's torch ray aims (rt_path.hlsli HitTorchLight, SHaRC's builds): two numbers, kinds k + 128 and k + 192.
+// Where a path hit's torch ray aims: two numbers, kinds k + 128 and k + 192 (rt_path.hlsli HitTorchLight, SHaRC's builds); a real
+// torch's: a sampler on kind k + 128 (PickTorchLight's points).
 static const uint LIGHT_POINT_KIND_SHIFT = 128u << 12;
 
 // A number in [0, 1) of lanes (x, y, frame, dimension): pcg4d's lane .y (the reference's RefRandom reads lane .x, a

@@ -91,9 +91,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     // [OURS: the game's lights have no fixed flux, their falloff ends at their reach. NVIDIA's point light: 4 pi x its light
     // x the distance squared, the same at every distance (PolymorphicLight.hlsli:201-204, :261-264 GetPower). Here its mean
     // over the distances to the reach: the colour x 4 pi reach^2 / 30 (linear / 12); the constant falls out of the picks.]
+    // A real torch's is NVIDIA's: its light at 1 m, the same at every distance [NV: RTXPT PolymorphicLight.hlsli:299-301]; a
+    // list's torches are all real or none, so the smooth fit falls out too.
     // guard output: a negative colour the addon sends counts as 0, as LightArriving's (rt_scene.hlsli); box O-MA3 (the
     // census of AddLocalLight colours).
-    power = Luminance(max(torch.colour, 0.f)) * torch.place.w * torch.place.w * (((torch.kind & LIGHT_LINEAR) != 0u) ? 2.5f : 1.f);
+    const float linear_share = ((torch.kind & TORCH_REAL) != 0u) ? (TORCH_FIT_LINEAR / TORCH_FIT_SMOOTH) : 2.5f;
+    power = Luminance(max(torch.colour, 0.f)) * torch.place.w * torch.place.w * (((torch.kind & LIGHT_LINEAR) != 0u) ? linear_share : 1.f);
   }
   light_pdf_mips[0][id.xy] = power;
 }

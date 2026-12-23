@@ -46,4 +46,19 @@ float TorchFalloffAtPoint(bool linear_falloff, float center_distance, float reac
          / (1.f + sqrt(1.f - TorchSeenRadiusSquared(distance_squared, radius) / distance_squared));
 }
 
+// The most one lobe of one light sample may bring, as a luminance, in the lit scene's own unit (after the game's diffuse scale,
+// before exposure); the colour stays. The share of `light` that is kept [NV: dxvk-remix src/dxvk/rtx_render/rtx_options.h:337
+// fireflyFilteringLuminanceThreshold; src/dxvk/shaders/rtx/utility/common.slangh:37-48 fireflyFiltering].
+// TORCH_SAMPLE_UNCUT (tests only): all of it, to compare with the exact light.
+static const float TORCH_SAMPLE_MOST = 1000.f;
+float TorchSampleShare(float3 light) {
+#if defined(TORCH_SAMPLE_UNCUT)
+  return 1.f;
+#else
+  const float luminance = dot(light, float3(0.2126f, 0.7152f, 0.0722f));
+  return (luminance > TORCH_SAMPLE_MOST) ? (TORCH_SAMPLE_MOST / luminance) : 1.f;
+#endif
+}
+float3 TorchSampleKept(float3 light) { return light * TorchSampleShare(light); }
+
 #endif  // SRC_GAMES_TWATTILA_TORCH_FALLOFF_HLSLI_

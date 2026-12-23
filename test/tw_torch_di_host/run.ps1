@@ -5,14 +5,15 @@
 # it ships unless tw_host_mutant names that mutant, so one program holds them all.
 # The run is on the GPU, under a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it), never on the
 # software device.
-param([string]$Include = '', [string]$External = '', [switch]$NoLock, [switch]$BuildOnly)
+param([string]$Include = '', [string]$External = '', [switch]$NoLock, [switch]$BuildOnly, [string]$Out = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($External -eq '') { $External = Join-Path $repairRoot 'external' }
 $twattila = Join-Path $repairRoot 'src\games\twattila'
-# Test programs only in the maintainer's excluded folder.
+# Test programs only in the maintainer's excluded folder; -Out: another folder there, so that two trees' runs do not meet.
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_torch_di_host'
+if ($Out -ne '') { $testBuild = $Out }
 $copies = Join-Path $testBuild 'copies\src\games\twattila'
 New-Item -ItemType Directory -Force -Path $copies | Out-Null
 
@@ -33,11 +34,11 @@ $mutants = @(
   @{ N = 6; Gate = 5; File = 'rt_core.hpp'; What = 'a refused trace counted as asked'; Anchor = 'runtime.di_frame = ((traced && di_ask) ?'
      Edit = 'runtime.di_frame = (((traced || tw_host_mutant == 6) && di_ask) ?' },
   @{ N = 7; Gate = 3; File = 'rt_core.hpp'; What = 'the later light draws of a refused frame bound'
-     Anchor = 'if (runtime.lights_back_frame == runtime.frame) return false;'
-     Edit = 'if (runtime.lights_back_frame == runtime.frame && tw_host_mutant != 7) return false;' },
+     Anchor = 'const bool given_back = runtime.lights_back_frame == runtime.frame;'
+     Edit = 'const bool given_back = runtime.lights_back_frame == runtime.frame && tw_host_mutant != 7;' },
   @{ N = 8; Gate = 4; File = 'rt_core.hpp'; What = 'the refused draw''s mask left bound'
-     Anchor = "runtime.lights_back_frame = runtime.frame;`n    UnbindLocalLights(native);"
-     Edit = "runtime.lights_back_frame = runtime.frame;`n    if (tw_host_mutant != 8) UnbindLocalLights(native);" },
+     Anchor = "    if (at_light_draw) {`n      UnbindLocalLights(native);"
+     Edit = "    if (at_light_draw) {`n      if (tw_host_mutant != 8) UnbindLocalLights(native);" },
   @{ N = 9; Gate = 4; File = 'rt_core.hpp'; What = 'the refused frame not noted'; Anchor = '    runtime.lights_back_frame = runtime.frame;'
      Edit = '    if (tw_host_mutant != 9) runtime.lights_back_frame = runtime.frame;' },
   @{ N = 10; Gate = 9; File = 'rt_core.hpp'; What = 'a feature ended after the ask: the lights not given back'; Anchor = 'bool lights_back = asked;'
@@ -69,10 +70,10 @@ $mutants = @(
      Edit = '.di_flags = (tw_host_mutant == 22 ? 0u : di_flags)}' },
   @{ N = 23; Gate = 2; File = 'torch_di_host.hpp'; What = 'the light request of another frame'; Anchor = '{.frame = static_cast<uint32_t>(frame),'
      Edit = '{.frame = static_cast<uint32_t>(frame) + (tw_host_mutant == 23 ? 1u : 0u),' },
-  @{ N = 24; Gate = 2; File = 'torch_di_host.hpp'; What = 'the draw''s shader not named'; Anchor = '.shader_hash = command.matched_shader_hash,'
-     Edit = '.shader_hash = (tw_host_mutant == 24 ? 0u : command.matched_shader_hash),' },
-  @{ N = 25; Gate = 10; File = 'rt_core.hpp'; What = 'an ask with the row off'; Anchor = 'di_ask = count != 0 && runtime.settings.torch_di &&'
-     Edit = 'di_ask = count != 0 && (runtime.settings.torch_di || tw_host_mutant == 25) &&' },
+  @{ N = 24; Gate = 2; File = 'torch_di_host.hpp'; What = 'the draw''s shader not named'; Anchor = '.shader_hash = shader_hash, .frame = frame,'
+     Edit = '.shader_hash = (tw_host_mutant == 24 ? 0u : shader_hash), .frame = frame,' },
+  @{ N = 25; Gate = 10; File = 'rt_core.hpp'; What = 'an ask with the row off'; Anchor = 'di_ask = (count != 0 || (torch_real && listed)) && runtime.settings.torch_di &&'
+     Edit = 'di_ask = (count != 0 || (torch_real && listed && tw_host_mutant != 43)) && (runtime.settings.torch_di || tw_host_mutant == 25) &&' },
   @{ N = 26; Gate = 10; File = 'rt_core.hpp'; What = 'an ask without Ray Reconstruction'
      Anchor = "dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di`n             && host.torch_di_ask"
      Edit = "(dlaa_bridge::bridge.reconstructing || tw_host_mutant == 26) && (dlaa_bridge::bridge.options.torch_di || tw_host_mutant == 27)`n             && host.torch_di_ask" },
@@ -81,16 +82,17 @@ $mutants = @(
      Anchor = "&& runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing`n                  && dlaa_bridge::bridge.options.torch_di;"
      Edit = "&& runtime.settings.torch_di && (dlaa_bridge::bridge.reconstructing || tw_host_mutant == 28)`n                  && dlaa_bridge::bridge.options.torch_di;" },
   @{ N = 29; Gate = 3; File = 'rt_core.hpp'; What = 'the refusal ignored'; Anchor = "  if (lights_back) {`n"; Edit = "  if (lights_back && tw_host_mutant != 29) {`n" },
-  @{ N = 30; Gate = 15; File = 'rt_core.hpp'; What = 'the list cut anywhere'; Anchor = "    if (!di_ask) {`n      const auto best"
-     Edit = "    if (!di_ask || tw_host_mutant == 30) {`n      const auto best" },
+  @{ N = 30; Gate = 15; File = 'rt_core.hpp'; What = 'the list cut anywhere'; Anchor = "    if (!di_ask || picked.empty()) {`n      const auto best"
+     Edit = "    if (!di_ask || picked.empty() || tw_host_mutant == 30) {`n      const auto best" },
   @{ N = 31; Gate = 15; File = 'rt_core.hpp'; What = 'lights at one place told by reach with both rows on'; Anchor = 'count, light_ratio,'
      Edit = 'count, light_ratio && tw_host_mutant != 31,' },
-  @{ N = 32; Gate = 15; File = 'rt_core.hpp'; What = 'an ask without a list'; Anchor = 'di_ask = !picked.empty();'; Edit = 'di_ask = !picked.empty() || tw_host_mutant == 32;' },
+  @{ N = 32; Gate = 15; File = 'rt_core.hpp'; What = 'an ask without a list'; Anchor = 'di_ask = !picked.empty() || (torch_real && listed);'
+     Edit = 'di_ask = !picked.empty() || (torch_real && listed) || tw_host_mutant == 32;' },
   @{ N = 33; Gate = 16; File = 'rt_scene.hpp'; What = 'both torch lights at once'
      Anchor = '!TorchDiOn(sliders, ray_reconstruction)'
      Edit = '(tw_host_mutant == 33 || !TorchDiOn(sliders, ray_reconstruction))' },
-  @{ N = 34; Gate = 17; File = 'rt_core.hpp'; What = 'b9 without the whole list''s bit'; Anchor = '| (all_ask ? 4u : 0u))};'
-     Edit = '| ((all_ask && tw_host_mutant != 34) ? 4u : 0u))};' },
+  @{ N = 34; Gate = 17; File = 'rt_core.hpp'; What = 'b9 without the whole list''s bit'; Anchor = '| (all_ask ? 4u : 0u)'
+     Edit = '| ((all_ask && tw_host_mutant != 34) ? 4u : 0u)' },
   @{ N = 35; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not sent'; Anchor = 'native->UpdateSubresource(objects.light_table_buffer.Get(), 0, &box, words.data(), 0, 0);'
      Edit = 'if (tw_host_mutant != 35) native->UpdateSubresource(objects.light_table_buffer.Get(), 0, &box, words.data(), 0, 0);' },
   @{ N = 36; Gate = 17; File = 'rt_core.hpp'; What = 'the place table left bound'; Anchor = 'native->PSSetShaderResources(60, 1, &no_mask);'
@@ -98,7 +100,26 @@ $mutants = @(
   @{ N = 37; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not bound'; Anchor = 'native->PSSetShaderResources(60, 1, &table);'
      Edit = 'if (tw_host_mutant != 37) native->PSSetShaderResources(60, 1, &table);' },
   @{ N = 38; Gate = 17; File = 'rt_core.hpp'; What = 'the bit without the list''s mapping'; Anchor = '&& dlaa_bridge::bridge.light_data != nullptr;'
-     Edit = '&& (dlaa_bridge::bridge.light_data != nullptr || tw_host_mutant == 38);' }
+     Edit = '&& (dlaa_bridge::bridge.light_data != nullptr || tw_host_mutant == 38);' },
+  @{ N = 39; Gate = 18; File = 'torch_di_host.hpp'; What = 'the light buffer not told'; Anchor = 'if (pass == "rt_di_composite") {'
+     Edit = 'if (pass == "rt_di_composite" && tw_host_mutant != 39) {' },
+  @{ N = 40; Gate = 19; File = 'rt_core.hpp'; What = 'rule 1: b9''s form from the whole list''s ask'; Anchor = '| (torch_real ? LIGHT_WORDS_REAL : 0u))};'
+     Edit = '| ((tw_host_mutant == 40 ? all_ask : torch_real) ? LIGHT_WORDS_REAL : 0u))};' },
+  @{ N = 41; Gate = 19; File = 'rt_core.hpp'; What = 'rule 1: the lights'' form from the frame''s ask'; Anchor = 'falloff | (torch_real ? dlaa_bridge::RT_LIGHT_REAL : 0u)'
+     Edit = 'falloff | ((tw_host_mutant == 41 ? di_ask : torch_real) ? dlaa_bridge::RT_LIGHT_REAL : 0u)' },
+  @{ N = 42; Gate = 19; File = 'rt_core.hpp'; What = 'rule 2: a real frame''s draw without b9'; Anchor = '} else if (internal::TorchReal() && objects.real_light_constants) {'
+     Edit = '} else if (internal::TorchReal() && objects.real_light_constants && tw_host_mutant != 42) {' },
+  @{ N = 43; Gate = 19; What = 'rule 5: no ask without a torch of the view' },
+  @{ N = 44; Gate = 19; File = 'torch_di.hpp'; What = 'rule 5: an ask only after a torch draw'; Anchor = 'if (!torch_real && (state.slm_frame'
+     Edit = 'if ((!torch_real || tw_host_mutant == 44) && (state.slm_frame' },
+  @{ N = 45; Gate = 19; File = 'rt_core.hpp'; What = 'rule 4: a start-over from the slider'; Anchor = 'if (runtime.settings.torch_real != settings.torch_real) {'
+     Edit = 'if (runtime.settings.torch_real != settings.torch_real || (tw_host_mutant == 45 && runtime.settings.torch_brightness != settings.torch_brightness)) {' },
+  @{ N = 46; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 0: Real without the whole list'; Anchor = '.all_lights = sliders.light_count == 3.f || torch_real,'
+     Edit = '.all_lights = sliders.light_count == 3.f || (torch_real && tw_host_mutant != 46),' },
+  @{ N = 47; Gate = 19; File = 'torch_di_host.hpp'; What = 'the sun draws'' end at the unlit model''s'; Anchor = 'pixel_shader) != UNLIT_SUN_SHADERS.end() &&'
+     Edit = 'pixel_shader) != UNLIT_SUN_SHADERS.end() && tw_host_mutant != 47 &&' },
+  @{ N = 48; Gate = 19; File = 'rt_core.hpp'; What = 'a real smooth torch told as a linear one'; Anchor = 'colour[2], static_cast<float>(falloff)};'
+     Edit = 'colour[2], static_cast<float>(tw_host_mutant == 48 ? runtime.light_kinds.back() : falloff)};' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

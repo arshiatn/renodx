@@ -1062,7 +1062,7 @@ int main(int count, char** /*arguments*/) {
   core::internal::unified_installed = true;  // as an add-on whose helper has ReSTIR PT
   core::internal::host = core::TW_HOST;
   core::internal::host.guides_written = [] { return false; };
-  core::internal::host.torch_di_ask = [](uint64_t) { return torches; };
+  core::internal::host.torch_di_ask = [](uint64_t, bool) { return torches; };
   core::internal::host.camera = [](ID3D11Buffer* buffer, core::Camera* main) {
     for (size_t axis = 0; axis < 4; ++axis) {
       main->view_projection[axis * 5] = 1.f;

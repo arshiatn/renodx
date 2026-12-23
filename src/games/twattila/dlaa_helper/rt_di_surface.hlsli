@@ -13,9 +13,6 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_
 
-#if defined(DI_PAIR)
-#define TW_POINT_LIGHT_PARTS
-#endif
 #include "./rt_di_store.hlsli"
 
 RWTexture2D<uint> light_mask : register(u22);
@@ -103,9 +100,9 @@ DiLocalLight DiLightOf(uint index, bool last) {
 // `light_point`: the point of the light's sphere that the pass picked, or its centre. The game's light is the same for every
 // point; a real one (torch_falloff.hlsli) lights the same material from that point, its light there over the point's chance.
 // src: commit:01010d235 TwPointLight, the game's 40 point-light shaders (bit-exact on WARP, test/tw_point_light).
-// DI_PAIR (rt_di_shade): in TwPointLight's two parts as well.
+// TW_POINT_LIGHT_PARTS (rt_di_shade): in TwPointLight's two parts as well.
 float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_point
-#if defined(DI_PAIR)
+#if defined(TW_POINT_LIGHT_PARTS)
                , out float3 matte, out float3 shine
 #endif
                ) {
@@ -127,12 +124,12 @@ float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_po
     falloff = RealLightFalloff(light.place, colour * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f), light.linear_falloff, position, light_point);
   }
   return TwPointLightAlong(surface, light_to_pixel, falloff, colour, sun[uint2(1, 0)].xyz, diffuse_scale, 1.f, false
-#if defined(DI_PAIR)
+#if defined(TW_POINT_LIGHT_PARTS)
                            , matte, shine
 #endif
                            );
 }
-#if defined(DI_PAIR)
+#if defined(TW_POINT_LIGHT_PARTS)
 // The whole light alone: the pick's target (rt_rtxdi_bridge.hlsli).
 float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_point) {
   float3 matte, shine;

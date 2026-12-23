@@ -9,8 +9,9 @@
 // 3. one torch over a surface, the mean over its sphere (LightPoint) against the closed form, on the graphics card: a sphere
 //    whole above the horizon gives exactly I cos / d^2, one partly below it the part above; a surface in the sphere sees one
 //    shrunk to 0.99 of the distance (squared) that gives the same light in all (Falcor 2);
-// 4. a wall of 5 cm that stands 0.3 m from the torch: a surface behind it gets no ray through, one on the torch's side all.
-// Each planted fault must fail part 3, the two of the rays' end part 4.
+// 4. a wall of 5 cm that stands 0.3 m from the torch: a surface behind it gets no ray through, one on the torch's side all; so
+//    does the wall's own face from a torch 2 cm before it (its rays start 5 mm off the face, its points lie nearer to it).
+// Each planted fault must fail part 3, the three of the rays' end part 4.
 #include <DirectXPackedVector.h>
 
 #include <algorithm>
@@ -271,7 +272,7 @@ class Test {
   }
 
   // Part 4: the torch at (0, 2, 0), the wall's two faces at x = 0.3 and 0.35 m, surfaces behind it and on the torch's own side
-  // that face the torch; how many are wrong. `fault`: only that number is said.
+  // that face the torch, and the wall's face with a torch at (0.28, 2, 0); how many are wrong. `fault`: only that number is said.
   int Wall(const std::vector<std::string>& flags = {}, const std::string& fault = "") {
     std::vector<std::array<float, 3>> vertices;
     for (const float x : {0.3f, 0.35f}) {
@@ -303,17 +304,19 @@ class Test {
     gpu::Pass pass = Compile("Wall", flags);
     std::vector<std::array<float, 4>> inputs;
     for (const float x : {0.4f, 0.55f, 0.7f, 0.9f, 1.f, 2.f, 4.f, 30.f, -0.1f, -1.f, -4.f, -30.f}) inputs.insert(inputs.end(), {{x, 2.f, 0.f, 0.f}, {(x > 0.f) ? -1.f : 1.f, 0.f, 0.f, 0.f}});
+    inputs.insert(inputs.end(), {{0.3f, 2.f, 0.f, 1.f}, {-1.f, 0.f, 0.f, 0.005f}});
     const gpu::ComPtr<ID3D12Resource> input_buffer = gpu_->Upload(inputs.data(), inputs.size() * 16);
     gpu_->Bind(&pass, {{"cases", {input_buffer.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), 16}},
                        {"sun", {sun_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
                        {"results", {results_.Get(), DXGI_FORMAT_UNKNOWN, 128 * 3, 16}}}, scene);
-    SetLights(&pass, {{{0.f, 2.f, 0.f, 80.f}}}, {{{static_cast<float>(COLOUR), 0.f, 0.f, 0.f}}}, {twattila::dlaa_bridge::RT_LIGHT_REAL}, 0.04f);
+    SetLights(&pass, {{{0.f, 2.f, 0.f, 80.f}, {0.28f, 2.f, 0.f, 80.f}}}, {{{static_cast<float>(COLOUR), 0.f, 0.f, 0.f}, {static_cast<float>(COLOUR), 0.f, 0.f, 0.f}}},
+              {twattila::dlaa_bridge::RT_LIGHT_REAL, twattila::dlaa_bridge::RT_LIGHT_REAL}, 0.04f);
     gpu_->Dispatch(&pass, static_cast<uint32_t>(inputs.size() / 2), 1, 1);
     gpu_->Execute();
     const auto got = gpu_->Read<std::array<float, 4>>(results_.Get(), inputs.size() / 2);
     int wrong = 0;
     for (size_t index = 0; index < got.size(); ++index) {
-      const bool behind = inputs[index * 2][0] > 0.f;
+      const bool behind = inputs[index * 2][0] > 0.35f;
       const bool right = got[index][0] == (behind ? 0.f : 1.f);
       if (!right) ++wrong;
       if (fault.empty()) {
@@ -423,10 +426,11 @@ int main(int argc, char** argv) {
   fault("light_held_at_the_radius", "torch_falloff.hlsli", "FALLOFF_FILE", {{at_point, "return TorchFalloff(linear_falloff, max(center_distance, radius), reach) * 2.f"}});
   fault("the_centre_from_inside", "dlaa_helper\\rt_light_point.hlsli", "POINT_FILE", {{"(real ? TorchSeenRadiusSquared(distance_squared, radius) : (radius * radius))", "radius * radius"}});
   const auto wall_fault = [&](const std::string& name, const std::string& end) {
-    test.Wall({"-D", "SCENE_FILE=" + test.Faulty("dlaa_helper\\rt_scene.hlsli", name, {{"max(offset, reach - 2.f * offset)", end}})}, name);
+    test.Wall({"-D", "SCENE_FILE=" + test.Faulty("dlaa_helper\\rt_scene.hlsli", name, {{"max(0.f, reach - 2.f * offset)", end}})}, name);
   };
   wall_fault("rays_end_half_a_metre_short", "reach - min(0.5f, 0.5f * reach)");
   wall_fault("rays_go_past_the_lamp", "reach + 0.5f");
+  wall_fault("rays_never_shorter_than_their_offset", "max(offset, reach - 2.f * offset)");
 
   std::printf("%s\n", (failures == 0) ? "ALL OK" : std::format("FAILED: {}", failures).c_str());
   return (failures == 0) ? 0 : 1;
