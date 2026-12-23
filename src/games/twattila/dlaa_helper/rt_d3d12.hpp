@@ -20308,7 +20308,7 @@ class RtScene12 {
     for (size_t index = 0; index < DI_LIGHT_NAMES.size(); ++index) {
       block->rt_di_light[index] = playback_.di_light_handles[index];
     }
-    // Nor are the smoke's maps recorded: without them the take's fog has no smoke (the truth by rays: a request with RT_SMOKE_QUALITY_FOG_RAYS).
+    // Nor are the smoke's maps recorded: without them the take's fog has no smoke (the truth by rays: a request at RT_SMOKE_QUALITY_SHIFT's highest value).
     block->rt_smoke_map = 0;
     block->rt_smoke_views = 0;
     block->rt_frame += frame_offset;

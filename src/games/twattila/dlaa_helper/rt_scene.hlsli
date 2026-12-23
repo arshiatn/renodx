@@ -120,7 +120,7 @@ static float ReblurRequestHitNormalization(float3 position, float4 view_row) {
 static const uint SMOKE_MET = 262144u;  // Smoke Shadows' particles are in the scene (the helper: their instance built)
 // Banners Without Self-Shadows (v29, dlaa_bridge.h RT_SHEETS_UNSELFED): cloth and sails don't shade themselves (rt_trace.cs_6_5.hlsl).
 static const uint SHEETS_UNSELFED = 67108864u;
-// Bits 19 and 20 both (dlaa_bridge.h RT_SMOKE_QUALITY_FOG_RAYS): the fog's smoke by rays (rt_fog.cs_6_5.hlsl).
+// Bits 19 and 20 both (dlaa_bridge.h RT_SMOKE_QUALITY_SHIFT, value 3): the fog's smoke by rays (rt_fog.cs_6_5.hlsl).
 static const uint FOG_SMOKE_RAYS = 1572864u;
 static const uint RECORD_MASKED = 1u;  // flags: alpha-tested (leaves)
 static const uint RECORD_THIN = 2u;    // cloth and sails

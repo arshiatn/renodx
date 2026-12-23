@@ -5331,8 +5331,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | (runtime.profile.file.is_open() ? dlaa_bridge::RT_PROFILE : 0u)
                | (runtime.settings.debug_log ? dlaa_bridge::RT_DETAILS : 0u)
                | (runtime.settings.smoke_shadows
-                      ? (std::array<uint32_t, SMOKE_QUALITY_MAXIMUM + 1>{0u, 1u, 2u, 2u, 2u, dlaa_bridge::RT_SMOKE_QUALITY_FOG_RAYS}
-                             [std::min(runtime.settings.smoke_quality, SMOKE_QUALITY_MAXIMUM)]
+                      ? (std::array<uint32_t, SMOKE_QUALITY_MAXIMUM + 1>{0u, 1u, 2u, 2u, 2u, 3u}[std::min(runtime.settings.smoke_quality, SMOKE_QUALITY_MAXIMUM)]
                          << dlaa_bridge::RT_SMOKE_QUALITY_SHIFT)
                       : 0u),
       .kept_frames = (runtime.scene_gone ? 1u : kept_frames),
