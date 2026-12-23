@@ -1634,6 +1634,7 @@
 - [x] 12-23 03:2x: R-2815: 12-23: two official forms are compared: NVIDIA's complete rule and AMD's complete SSSR; nothing of ours; a tie is NVIDIA's Owner: coord.
 - [x] 12-23 03:3x: steps for the two Attila starts ready, their builds started Owner: coord.
 - [x] 12-23 03:3x: left-over tests of the recording version pass Owner: coord.
+- [x] 12-23 03:4x: R-2801: 12-23: part 1 read: the lost samples are rounding of the far sky; one wrong surface for lights found in the shared kernel, fix tried on the card Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
