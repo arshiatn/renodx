@@ -1307,6 +1307,7 @@ struct Runtime {
   uint32_t unit_clusters = 0;
   uint32_t grass_vertices = 0;  // and grass's (its swaying copies' with rows: placed grass)
   uint32_t alpha_corners = dlaa_bridge::RT_DYNAMIC_UVS / 2;  // the helper's alpha-tested corners a frame (grass, swaying leaves)
+  uint32_t capture_corners = 0;                              // this frame's in neither share (cards, sprite soldiers, smoke)
   std::vector<uint64_t> drawn;
   bool drawn_full_logged = false;
   // This frame's draws of placed meshes in the scene: their instances' rows in the captured vertices (bridge v14).
@@ -4420,7 +4421,11 @@ void Capture(Context& command, const SceneShader& shader) {
       runtime.unit_clusters += clusters;
       if (cut_out) runtime.tree_corners += triangles * 3;
     }
-    if (shader.grass) runtime.grass_vertices += triangles * 3;
+    if (shader.grass) {
+      runtime.grass_vertices += triangles * 3;
+    } else if (foliage && !(unit && cut_out)) {
+      runtime.capture_corners += triangles * 3;
+    }
     runtime.dynamic_triangles += triangles;
     runtime.dynamic_clusters += clusters;
     if (!shader.dynamic && runtime.settings.debug_log) {
@@ -5063,6 +5068,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       runtime.slices.push_back(0);
       runtime.captured_vertices += smoke_quads * 6;
       runtime.dynamic_vertices += smoke_quads * 6;
+      runtime.capture_corners += smoke_quads * 6;
       runtime.particles = 0;
     }
     part_done(1);
@@ -6808,7 +6814,9 @@ inline void Update(const Settings& settings) {
   runtime.unit_triangles = 0;
   runtime.unit_clusters = 0;
   runtime.grass_vertices = 0;
-  runtime.alpha_corners = dlaa_bridge::DynamicUvs();
+  // Less what the last frame's cards, sprite soldiers and smoke took: the helper serves the compact draws (grass, leaves) first, and
+  // past the room a card is a solid board and the smoke is left out, while grass and leaves stand still there.
+  runtime.alpha_corners = dlaa_bridge::DynamicUvs() - std::min(std::exchange(runtime.capture_corners, 0u), dlaa_bridge::DynamicUvs() / 2);
   runtime.dynamic_triangles = 0;
   runtime.dynamic_clusters = 0;
   runtime.tree_vertices = 0;
