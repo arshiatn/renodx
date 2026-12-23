@@ -2097,12 +2097,8 @@ class RtScene12 {
       reference_.direct = number("RENODX_TW_REF_DIRECT", 0) != 0;
       reference_.light_disk = number("RENODX_TW_REF_LIGHT_DISK", 0) != 0;
       reference_.light = number("RENODX_TW_REF_LIGHT", 0) != 0;
-      std::array<char, 32> variant = {};
-      GetEnvironmentVariableA("RENODX_TW_REF_VARIANT", variant.data(), static_cast<DWORD>(variant.size()));
-      const auto variant_found = std::ranges::find(REF_VARIANTS, std::string_view(variant.data()));
-      reference_.variant = (variant_found != REF_VARIANTS.end())
-                               ? static_cast<uint32_t>(variant_found - REF_VARIANTS.begin())
-                               : 0u;
+      reference_.no_end = number("RENODX_TW_REF_NO_END", 0) != 0;
+      reference_.drawn_normal = number("RENODX_TW_REF_DRAWN_NORMAL", 0) != 0;
       // A value longer than its buffer (GetEnvironmentVariableA returns the size it needs, the buffer's bytes
       // undefined: its last one zeroed for the refusal's line) or not in its table reads as unknown (the table's
       // size): no run (ReferenceRequest).
@@ -2112,6 +2108,9 @@ class RtScene12 {
         return fits ? static_cast<uint32_t>(std::ranges::find(table, std::string_view(asked.data())) - table.begin())
                     : static_cast<uint32_t>(table.size());
       };
+      if (GetEnvironmentVariableA("RENODX_TW_REF_VARIANT", nullptr, 0) != 0) {
+        reference_.variant = asked_index("RENODX_TW_REF_VARIANT", reference_.variant_asked, REF_VARIANTS);
+      }
       reference_.code_break = asked_index("RENODX_TW_REF_BREAK", reference_.code_break_asked, REF_BREAKS);
       reference_.mask_mode = asked_index("RENODX_TW_REF_MASK", reference_.mask_asked, REF_MASKS);
       reference_.inside_mode = asked_index("RENODX_TW_REF_INSIDE", reference_.inside_asked, REF_INSIDE_MODES);
@@ -2166,7 +2165,8 @@ class RtScene12 {
       reference_.note = std::format(
           "\n[TW reference] {} {} {} {} samples ({} a frame), settle {}, window {}, {} groups, seed {}{}{}{}",
           made ? "on:" : "its shaders failed:",
-          (reference_.effect == ReferenceEffect::PATHS) ? "paths" : (reference_.light ? "reflect_light" : "reflect"), REF_VARIANTS[reference_.variant],
+          (reference_.effect == ReferenceEffect::PATHS) ? "paths" : (reference_.light ? "reflect_light" : "reflect"),
+          (reference_.variant < REF_VARIANTS.size()) ? REF_VARIANTS[reference_.variant] : std::string_view("unknown variant"),
           reference_.total_samples, reference_.slice_samples, reference_.settle, reference_.frames, reference_.groups,
           reference_.seed, (reference_.scale != 1.f) ? std::format(", x{:.3f}", reference_.scale) : std::string(),
           (REF_AUX_CENSUS != "none") ? std::format(", census {}", REF_AUX_CENSUS) : std::string(),
@@ -11761,10 +11761,12 @@ class RtScene12 {
   // request (a slice on a frame whose digest is not the freeze frame's is dropped and counted); then every sum, the frozen
   // inputs (their hashes) and the state into `folder`: meta.json, census.json, a .bin a texture (rows packed).
   // RENODX_TW_REF_SETTLE (S, 150), _FRAMES (K, 384, a multiple of 16), _GROUPS (G, 8), _SEED, _VARIANT (full, same_start,
-  // furnace, lout, contact, same_route, contact_sky, particle, particle_shadowed: rt_reference.hlsli REF_*), _SCALE
+  // furnace, lout, contact, same_route, contact_sky, particle, particle_shadowed, first_sky, bounce, sun, torches:
+  // rt_reference.hlsli REF_*), _NO_END (1: no ray ends, REF_NO_END; with same_route or the break range_half no run),
+  // _DRAWN_NORMAL (1: around the drawn normal, REF_DRAWN_NORMAL), _SCALE
   // (the synthetic control: the reference x it), _BREAK (the code-break control: the reference wrong in one known way,
   // REF_BREAKS; a name not there: no run), _INSIDE (count, the default: hits inside a solid counted; dark: they end
-  // their paths too, REF_INSIDE_DARK; else no run), _MASK (no_grass, the default; all: every ray meets the grass; all_still: the
+  // their paths too, REF_INSIDE_DARK; else no run), _MASK (no_grass; all: every ray meets the grass; all_still: the
   // control; a name not there, or with same_route: no run), _FURNACE (<albedo>,<light>), _LIGHT_DISK (1: each local light's ray
   // to a point of its disk, REF_LIGHT_DISK), _LIGHT (1, reflect only: the light the lobe meets, REF_REFLECT_LIGHT, its
   // candidate the reflection's rgb x a, meta.json's effect "reflect_light"), _DUMP (the folder), _FILES (the .bin files
@@ -11812,11 +11814,13 @@ class RtScene12 {
   static constexpr std::array<std::string_view, 7> REF_RAY_KINDS = {"camera", "first_path", "later_path", "sun", "light", "first_reflection", "sky_contact"};
   static constexpr uint32_t REF_BREAK_SHIFT = 10;  // rt_reference.hlsli REF_BREAK_*: their index in REF_BREAKS ("": none)
   static constexpr std::array<std::string_view, 7> REF_BREAKS = {"", "nocal", "range_half", "cone2", "onelight", "no_g2g1", "uniform"};
-  // RENODX_TW_REF_MASK: which grass the reference's rays meet, no_grass where unset (rt_reference.hlsli REF_MASK_*: the index in
+  // RENODX_TW_REF_MASK: which grass the reference's rays meet, the helper's own where unset (rt_reference.hlsli REF_MASK_*: the index in
   // REF_MASKS).
   static constexpr uint32_t REF_MASK_SHIFT = 17;
   static constexpr std::array<std::string_view, 4> REF_MASKS = {"", "no_grass", "all", "all_still"};
   static constexpr uint32_t REF_INSIDE_DARK = 1u << 14;  // rt_reference.hlsli's: REF_INSIDE_MODES's "dark"
+  static constexpr uint32_t REF_NO_END = 1u << 19;       // rt_reference.hlsli's
+  static constexpr uint32_t REF_DRAWN_NORMAL = 1u << 20;  // rt_reference.hlsli's
   static constexpr std::array<std::string_view, 3> REF_INSIDE_MODES = {"", "count", "dark"};
   static constexpr uint32_t REF_SOURCE_BOUNCE = 0;
   static constexpr uint32_t REF_SOURCE_REFLECTION = 1;
@@ -11832,8 +11836,8 @@ class RtScene12 {
   static constexpr std::array<std::string_view, 6> REF_CANDIDATES = {
       "bounce", "reflection", "specular_occlusion", "visibility", "ambient", "fog"};
   static constexpr uint64_t REF_GROUP_PICTURES_MAX = uint64_t{1920} * 1080;  // grids up to this keep each group's mean (G3)
-  static constexpr std::array<std::string_view, 9> REF_VARIANTS = {
-      "full", "same_start", "furnace", "lout", "contact", "same_route", "contact_sky", "particle", "particle_shadowed"};
+  static constexpr std::array<std::string_view, 13> REF_VARIANTS = {
+      "full", "same_start", "furnace", "lout", "contact", "same_route", "contact_sky", "particle", "particle_shadowed", "first_sky", "bounce", "sun", "torches"};
   // REF_CENSUS's outputs (rt_reference.hlsli REF_OUT_*).
   static constexpr std::array<std::string_view, 12> REF_OUTPUTS = {"bounce", "reflection", "specular", "own_sky_0", "own_sky_1", "reuse_0", "reuse_1",
                                                                   "fog_lights", "ref_mean", "candidate_mean", "ref_m2", "candidate_m2"};
@@ -11875,11 +11879,14 @@ class RtScene12 {
     uint32_t frames = 384;
     uint32_t groups = 8;
     uint32_t seed = 0;
-    uint32_t variant = 0;
+    std::array<char, 32> variant_asked = {};  // RENODX_TW_REF_VARIANT
+    uint32_t variant = 0;                     // its index in REF_VARIANTS (0: unset, REF_VARIANTS.size(): unknown)
     float scale = 1.f;
     bool direct = false;  // RENODX_TW_REF_DIRECT: the texel's own direct light of the bounce's lights too (REF_DIRECT)
     bool light_disk = false;  // RENODX_TW_REF_LIGHT_DISK: each light's ray to a point of its disk (REF_LIGHT_DISK)
     bool light = false;       // RENODX_TW_REF_LIGHT: the reflections' met light (REF_REFLECT_LIGHT)
+    bool no_end = false;      // RENODX_TW_REF_NO_END (REF_NO_END)
+    bool drawn_normal = false;  // RENODX_TW_REF_DRAWN_NORMAL (REF_DRAWN_NORMAL)
     std::array<char, 32> candidate_asked = {};   // RENODX_TW_REF_CANDIDATE
     uint32_t candidate = 0;                      // its index in REF_CANDIDATES (REF_CANDIDATES.size(): unknown)
     std::array<char, 32> code_break_asked = {};  // RENODX_TW_REF_BREAK
@@ -11942,6 +11949,11 @@ class RtScene12 {
   void ReferenceRequest(ID3D12GraphicsCommandList4* list, const ReferenceCall& call) {
     Reference& run = reference_;
     if (run.phase == ReferencePhase::OFF || run.phase == ReferencePhase::DONE) return;
+    if (run.variant >= REF_VARIANTS.size()) {
+      run.phase = ReferencePhase::OFF;
+      slow_report_ += std::format("\n[TW reference] RENODX_TW_REF_VARIANT '{}' unknown or too long: off", run.variant_asked.data());
+      return;
+    }
     // A break the shaders do not know would run unbroken and read as a control that failed to fail.
     if (run.code_break >= REF_BREAKS.size() || run.inside_mode >= REF_INSIDE_MODES.size() || run.mask_mode >= REF_MASKS.size()) {
       run.phase = ReferencePhase::OFF;
@@ -11954,6 +11966,12 @@ class RtScene12 {
     if (run.mask_mode > 1 && REF_VARIANTS[run.variant] == "same_route") {
       run.phase = ReferencePhase::OFF;
       slow_report_ += std::format("\n[TW reference] RENODX_TW_REF_MASK '{}' with the variant same_route (the helper's route meets no grass): off", run.mask_asked.data());
+      return;
+    }
+    // same_route's later rays are the helper's reach, and half of no end is no end: the control would not fail.
+    if (run.no_end && (REF_VARIANTS[run.variant] == "same_route" || REF_BREAKS[run.code_break] == "range_half")) {
+      run.phase = ReferencePhase::OFF;
+      slow_report_ += "\n[TW reference] RENODX_TW_REF_NO_END with the variant same_route or the break range_half: off";
       return;
     }
     // The grass-set census sums bits under 2^22 x the samples into ref_aux.y (32 bits): past 1024 samples a texel it
@@ -12112,7 +12130,7 @@ class RtScene12 {
           "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
           "  \"sharc_scene_scale\": {},\n"
           "  \"direct\": {},\n  \"light_disk\": {},\n  \"light_set\": \"{}\",\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"census_built\": \"{}\",\n"
-          "  \"mask\": \"{}\",\n  \"grass_albedo\": \"guessed\",\n  \"off_pixel\": \"{}\",\n{}{}"
+          "  \"mask\": \"{}\",\n  \"grass_albedo\": \"guessed\",\n  \"off_pixel\": \"{}\",\n  \"no_end\": {},\n  \"drawn_normal\": {},\n{}{}"
           "  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
           "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n"
           "  \"settle\": {},\n  \"frames\": {},\n  \"batch\": {},\n"
@@ -12126,9 +12144,9 @@ class RtScene12 {
           run.frozen_sharc_scene_scale, run.direct, run.light_disk, (run.effect != ReferenceEffect::REFLECT) ? REF_LIGHT_SET
                                                                              : (!run.light ? "none" : (((paths.flags & PATH_REFLECT_ENVIRONMENT) != 0) ? REF_LIGHT_SET_ENVIRONMENT : REF_LIGHT_SET)),
           REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : (run.light ? REF_SOURCE_REFLECTION : REF_SOURCE_SPECULAR_OCCLUSION)],
-          REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, REF_MASKS[std::max(run.mask_mode, 1u)],
+          REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, (run.mask_mode != 0) ? REF_MASKS[run.mask_mode] : std::string_view("unset"),
           (run.mask_mode != 0 || REF_AUX_CENSUS == "grass_hits") ? "0.001 of the distance" : "not told apart",  // RefPrimary's 2 in ref_aux.x
-          grass_hits, dropped, REF_BREAKS[run.code_break],
+          run.no_end, run.drawn_normal, grass_hits, dropped, REF_BREAKS[run.code_break],
           (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
           run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.settle, run.frames,
           REF_BATCH, run.seed, run.grid[0], run.grid[1], run.freeze_frame, settings, paths.flags,
@@ -12484,7 +12502,8 @@ class RtScene12 {
               {run.variant | ((run.scale != 1.f) ? REF_SCALED : 0u) | (run.direct ? REF_DIRECT : 0u)
                    | (run.light_disk ? REF_LIGHT_DISK : 0u) | (run.light ? REF_REFLECT_LIGHT : 0u) | (run.code_break << REF_BREAK_SHIFT)
                    | (run.mask_mode << REF_MASK_SHIFT)
-                   | ((REF_INSIDE_MODES[run.inside_mode] == "dark") ? REF_INSIDE_DARK : 0u),
+                   | ((REF_INSIDE_MODES[run.inside_mode] == "dark") ? REF_INSIDE_DARK : 0u) | (run.no_end ? REF_NO_END : 0u)
+                   | (run.drawn_normal ? REF_DRAWN_NORMAL : 0u),
                samples, first, group,
                per_group, run.seed, grid[0], grid[1]});
     if (first + samples >= per_group) {
