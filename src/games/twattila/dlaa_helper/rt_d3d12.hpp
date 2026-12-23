@@ -1361,7 +1361,8 @@ class RtScene12 {
           most.bytes[3] = uint64_t{cluster_limit_} * 64;
           const std::array<ComPtr<ID3D12Resource>*, 4 + CLUSTER_BLASES> members = ClusterRoomMembers();
           for (size_t index = 0; index < members.size(); ++index) {
-            const uint64_t bytes = Align(std::max<uint64_t>(most.bytes[index], 256), POOL_TILE_BYTES);
+            // Whole map steps: the next reserved buffer then starts on one where the driver places them one behind the other.
+            const uint64_t bytes = Align(std::max<uint64_t>(most.bytes[index], 256), POOL_MAP_STEP_BYTES);
             *members[index] = pool_buffer(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, CLUSTER_ROOM_STATES[index]);
             if (!*members[index]) return false;
             pool_regions_[POOL_ROOM + index] = {.buffer = members[index]->Get(), .room = bytes};
