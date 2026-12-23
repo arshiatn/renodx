@@ -1857,6 +1857,7 @@
 - [x] 12-23 18:2x: R-1968: the cut-outs' new form is finished (b1e9a7b10), its two readers start 18:41; step C1 is built on it; R-2386: the cut-outs' transfer it builds on is finished (b1e9a7b10); step S4a starts 18:41 Owner: coord.
 - [x] 12-23 18:2x: R-2652: last review: yes, nothing that must change; three small patches go in at the merge after the ride Owner: coord.
 - [x] 12-23 18:3x: R-2809: reviewed: yes with changes: the marks move to other stencil bits (else soldiers, plants and cloth lose their reflections with NRD), then checkerboard Owner: coord.
+- [x] 12-23 18:3x: R-2812: reviewed: yes with small changes; the red bar was wrong, not the picture; gives its memory back when no water is near; then speed, then default on Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
