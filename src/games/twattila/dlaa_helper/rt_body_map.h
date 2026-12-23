@@ -28,6 +28,7 @@ RT_BODY_NUMBER BODY_MAP_FIRST_CLUSTER_RECORD = 0u;  // the record of this scene'
 RT_BODY_NUMBER BODY_MAP_FIRST_PLACED = 4u;          // the first placed instance's place in the TLAS (0xFFFFFFFF: none)
 RT_BODY_NUMBER BODY_MAP_PLACED_LAST = 8u;           // which of `scene_instances` was written last: this frame's
 RT_BODY_NUMBER BODY_MAP_SCENE = 12u;                // the scene's number
+RT_BODY_NUMBER BODY_MAP_FIRST_CLUSTER_RECORD_LAST = 16u;  // word 0 of last frame's scene, for its records
 RT_BODY_NUMBER BODY_MAP_HEADER_BYTES = 256u;
 
 // A pair a number: {last frame's -> this frame's, this frame's -> last frame's}. The placed ones at the end: their room grows.

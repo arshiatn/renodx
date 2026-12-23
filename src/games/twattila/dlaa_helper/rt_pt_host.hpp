@@ -72,6 +72,7 @@ struct PtFrame {
   std::array<float, 4> eye = {};    // PtConstants' three
   std::array<float, 4> previous_eye = {};
   std::array<float, 4> second_previous_eye = {};
+  uint32_t bodies = 0;  // the temporal pass's -D PT_BODY_POINTS
   // Tests: the arm, its chance of the initial sample, and the path tracer's two cuts.
   PtArm arm = PtArm::SHIPPED;
   float decorrelation_factor = 0.4f;
@@ -80,6 +81,10 @@ struct PtFrame {
   float roulette_continue = 0.8f;
   uint32_t disocclusion_samples = 4;
 };
+
+// The path lengths' room in a reservoir (rt_pt_reservoir.hlsli Data2.w, -D PT_BODY_POINTS=3): 4 bits. SetPtQuality's most bounces, 8, and
+// MakePtConstants' maxRcVertexLength.
+static_assert(8 + 3 + 1 < 16);
 
 // The preset's values for the player's Bounces (1 or 2: NVIDIA's own depth, and one more).
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:366-383 (Fast), :384-401 (Medium), :402-426 (Ultra); its
@@ -182,6 +187,12 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
     case PtArm::SKY_UNCHECKED:
       temporal.enableVisibilityBeforeCombine = 0;
       break;
+  }
+
+  // Falcor's option for moving scenes: a kept path's stored target is its way back's, so it holds the shadow test of its joint in every
+  // frame (Falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:384-391), also in one that has no last scene.
+  if (frame.bodies == 3) {
+    temporal.enableVisibilityBeforeCombine = 1;
   }
 
   // The reservoir's one age field is the duplication map's stagnancy too, so its age limit is off whenever the map runs.

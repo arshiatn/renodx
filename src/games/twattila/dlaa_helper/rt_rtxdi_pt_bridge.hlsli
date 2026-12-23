@@ -68,7 +68,8 @@
 // -D PT_BODY_POINTS=1 (R-2735): a hit on a thing that can move is kept as a triangle of its body and moves with it, as Falcor's
 // ReSTIR PT, the paper's code, keeps every hit (rt_pt_reservoir.hlsli). [OURS] a, storage only: the ground and the meshes the
 // processor places, which can not move, and clusters without a number keep their place in the world: the same point. =2: every
-// hit, Falcor's letter (tests).
+// hit, Falcor's letter (tests). =3: Falcor's option for moving scenes: every hit but a cluster's without a number, with the light
+// it was lit by, so that the temporal pass can trace that light anew and ask last frame's scene (PT_LAST_SCENE).
 #if defined(PT_BODY_POINTS)
 #define BODIES_SAME_SCENE ((g_Const.flags & PT_BODIES_SAME_SCENE) != 0u)
 #define BODIES_KNOWN      ((g_Const.flags & PT_BODIES) != 0u)
@@ -86,6 +87,19 @@ static uint pt_named_arriving;
 static float pt_named_share;
 static uint pt_chosen_body;
 static bool pt_way_back;
+#if PT_BODY_POINTS == 3
+// The number of the light the new path's kept sample ends at, and what its sampling divided it by.
+static uint pt_named_light;
+static float pt_named_odds;
+static const uint PT_SKY_LIGHT = 0xFFFFu;
+static const uint PT_LIGHT_GONE = 0xFFFEu;  // a kept path's lamp is not in today's list: no light
+static const uint PT_BODY_GEOMETRIES = 256u;  // body.w's bits 8 to 15: the triangle's geometry in its instance
+// The chance of the ray that left the point, where the path went on from there (PtSampleLight, the sky).
+float PtOddsPast(float factor) { return (pt_main_share > 0.f) ? factor / pt_main_share : 0.f; }
+#endif
+#if defined(PT_LAST_SCENE_BUILD)
+static bool pt_way_back_known = false;  // the way back of the kept path is its stored target: the library's calls after it change nothing
+#endif
 #endif
 
 // b4's point lights (RT_ALL_LIGHTS): indices 0-127; the sun's index just past them.
@@ -142,6 +156,12 @@ struct RAB_Surface {
 #include "./rt_surface_moved.hlsli"
 static RAB_Surface pt_today;
 static bool pt_today_moved;
+// With last frame's scene last frame's surface is asked as it was, as Falcor's (TemporalResampling.cs.slang:175).
+#if defined(PT_LAST_SCENE_BUILD)
+#define PT_KEEPS_LAST_PLACE ((g_Const.flags & PT_LAST_SCENE) == 0u)
+#else
+#define PT_KEEPS_LAST_PLACE true
+#endif
 #endif
 
 // A light's point and what it gives the surface it was sampled for. ours: `radiance` holds the light arriving with its
@@ -231,6 +251,8 @@ bool PtClearOfFace(RAB_Surface surface, float3 direction) {
 bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamplerState rng, out float3 direction) {
 #if defined(MUTANT_LEAF_COIN)
   const bool through = surface.transmittance > 0.f && RTXDI_GetNextRandom(rng) >= 1.f - surface.transmittance;  // tests only
+#elif PT_BODY_POINTS == 3
+  const bool through = RTXDI_GetNextRandom(rng) < surface.transmittance;  // always drawn: three numbers a surface (PtLightAnew counts them)
 #else
   const bool through = surface.transmittance > 0.f && RTXDI_GetNextRandom(rng) < surface.transmittance;
 #endif
@@ -276,11 +298,11 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
     light_sample.radiance = SunLit(surface.origin, surface.behind, surface.normal, 1.f, surface.transmittance, 1.f);
     return light_sample;
   }
-  if (light.index >= listed_lights) return light_sample;
+  if (light.index >= SCENE_TORCHES) return light_sample;
   float3 direction;
   float light_distance;
   light_sample.radiance = ListedLightArriving(light.index, surface.origin, surface.normal, direction, light_distance);
-  light_sample.position = ListedLightOf(light.index, false).place.xyz;
+  light_sample.position = SCENE_TORCH(light.index).place.xyz;
   light_sample.light = light.index;
   return light_sample;
 }
@@ -335,6 +357,9 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 #if defined(MUTANT_BRIDGE_VIS_1)
   return true;
 #endif
+#if defined(PT_LAST_SCENE_BUILD)
+  if (pt_way_back_known) return true;
+#endif
   position = EyePlace(position);
 #if defined(MUTANT_LEAF_START)
   const float3 start = surface.origin;  // tests only: from a leaf's front, also toward a vertex behind it
@@ -374,6 +399,9 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 // src: NVlabs falcor2@897e642:docs/design/lighting-and-sampling.md:140 "Retained endpoints"; Falcor@759aad0:Source/Modules/
 // ReSTIRPathTracing/HybridShiftTraceRays.slang:302-307 (its option temporalUpdateForDynamicScene, off as shipped).
 float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_Surface surface) {
+#if defined(PT_LAST_SCENE_BUILD)
+  if (pt_way_back_known) return 1.f;
+#endif
 #if defined(PT_BODY_POINTS)
   // Last frame's pixel had no way to a body that was not there: a path that can not be moved over is not in the other frame's
   // set [Lin et al. 2022, GRIS].
@@ -501,7 +529,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
 #if defined(PT_LAST_NUMBERS)
   // A pixel whose surface moved asks from where that surface is now, in today's scene, with last frame's normal and material: RTX
   // Remix's (dxvk-remix RtxdiApplicationBridge.slangh:1026-1050), until the draw names the triangle and Falcor's own hit is known.
-  if (previous && RAB_IsSurfaceValid(pt_today) && (pt_today_moved || SurfaceGone(position, surface.origin))) {
+  if (PT_KEEPS_LAST_PLACE && previous && RAB_IsSurfaceValid(pt_today) && (pt_today_moved || SurfaceGone(position, surface.origin))) {
     surface.position = pt_today.position;
     surface.origin = pt_today.origin;
     surface.behind = pt_today.behind;
@@ -560,6 +588,10 @@ void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface
       pt_named_arriving = OctahedralEncode(normalize(light_sample.position - surface.position));
       pt_named_share = RAB_SurfaceEvaluateBrdfPdf(surface, OctahedralDecode(pt_named_arriving));
     }
+#if PT_BODY_POINTS == 3
+    pt_named_light = index;
+    pt_named_odds = (ctx.GetSelectedRcVertexLength() == ctx.GetSelectedPathLength() - 1u) ? factor : PtOddsPast(factor);
+#endif
   }
 #else
   ctx.RecordNeeLightSample(light_data, light, 1.f / factor,
@@ -699,6 +731,10 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         if (ctx.RecordEnvironmentMapLightSample(sky, from, random.initialRandomSamplerState)) {
           pt_named_arriving = pt_main_arriving;
           pt_named_share = pt_main_share;
+#if PT_BODY_POINTS == 3
+          pt_named_light = PT_SKY_LIGHT;
+          pt_named_odds = PtOddsPast(1.f);
+#endif
         }
 #else
         ctx.RecordEnvironmentMapLightSample(sky, from, random.initialRandomSamplerState);
@@ -748,7 +784,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       continue;
     }
 #endif
-    surface.transmittance = SurfaceTransmittance(records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16);
+    surface.transmittance = SurfaceTransmittance(SCENE_RECORD(query.CommittedInstanceID() + query.CommittedGeometryIndex()).z >> 16);
     surface.albedo = HitAlbedo(surface.position, surface.normal);
 #if defined(PT_BODY_POINTS)
     if (initial) {
@@ -759,10 +795,17 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       if (record >= first_cluster) {
         const uint number = BODY_CLUSTER | (record - first_cluster);
         if (PT_BODY_POINTS == 2 || BodyLast(number) != BODY_STILL) surface.body = uint4(number, query.CommittedPrimitiveIndex(), barycentrics, w);
+#if PT_BODY_POINTS == 3
+      } else if (query.CommittedGeometryIndex() < PT_BODY_GEOMETRIES) {
+        surface.body = uint4(query.CommittedInstanceIndex(), records[record].y + query.CommittedPrimitiveIndex() - records[query.CommittedInstanceID()].y, barycentrics,
+                             w | (query.CommittedGeometryIndex() << 8));
+      }
+#else
       } else if (PT_BODY_POINTS == 2 || query.CommittedInstanceIndex() >= body_map.Load(BODY_MAP_FIRST_PLACED)) {
         // The triangle in the whole mesh: the instance's records follow each other, a geometry each.
         surface.body = uint4(query.CommittedInstanceIndex(), records[record].y + query.CommittedPrimitiveIndex() - records[query.CommittedInstanceID()].y, barycentrics, w);
       }
+#endif
     }
 #endif
     ctx.RecordPathIntersection(surface);
