@@ -2326,7 +2326,48 @@ constexpr std::array<uint32_t, 1> FOG_SHADERS = {0xA6A0F887};
 constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!internal::active.load(std::memory_order_relaxed)) return {};
   auto* native = internal::NativeContext(command.cmd_list);
-  if (native == nullptr || !BindFogShadows(native)) return {};
+  if (native == nullptr) return {};
+  if (!internal::host.fog_numbers.empty()) {
+    // The fog's numbers for the helper, at a frame's first fog draw. Before BindFogShadows, which returns early with Fog
+    // Shadows off and takes this lock itself.
+    auto& runtime = internal::runtime;
+    auto& objects = runtime.objects;
+    const std::unique_lock lock(runtime.mutex);
+    const auto& bridge = dlaa_bridge::bridge;
+    ComPtr<ID3D11Buffer> lighting;
+    ComPtr<ID3D11Buffer> fog;
+    native->PSGetConstantBuffers(1, 1, lighting.GetAddressOf());
+    native->PSGetConstantBuffers(2, 1, fog.GetAddressOf());
+    // Who reads the numbers: Fog in Reflections. Each new reader adds its own: the fog's march, lit smoke, Ray
+    // Reconstruction's guides, real torches.
+    const bool wanted = runtime.settings.reflections && runtime.settings.reflection_fog;
+    if (wanted && runtime.fog_numbers_frame != runtime.frame && bridge.ray_tracing && bridge.rt_sun.uav && objects.constants && lighting && fog) {
+      if (!objects.fog_numbers_shader) {
+        ComPtr<ID3D11Device> device;
+        native->GetDevice(device.GetAddressOf());
+        device->CreateComputeShader(internal::host.fog_numbers.data(), internal::host.fog_numbers.size(), nullptr, objects.fog_numbers_shader.GetAddressOf());
+      }
+      if (objects.fog_numbers_shader) {
+        const internal::ComputeState kept(native);  // the shader, b0, t0, t1, u0, u1
+        ComPtr<ID3D11Buffer> game_second;
+        ComPtr<ID3D11Buffer> game_third;
+        native->CSGetConstantBuffers(1, 1, game_second.GetAddressOf());
+        native->CSGetConstantBuffers(2, 1, game_third.GetAddressOf());
+        const std::array<float, 24> numbers = {*internal::host.fog_strength};  // objects.constants' 96 bytes
+        native->UpdateSubresource(objects.constants.Get(), 0, nullptr, numbers.data(), 0, 0);
+        dlaa_bridge::BeforeSharedWrites(native);
+        const std::array<ID3D11Buffer*, 3> constants = {lighting.Get(), fog.Get(), objects.constants.Get()};
+        native->CSSetConstantBuffers(0, 3, constants.data());
+        native->CSSetUnorderedAccessViews(0, 1, bridge.rt_sun.uav.GetAddressOf(), nullptr);
+        native->CSSetShader(objects.fog_numbers_shader.Get(), nullptr, 0);
+        native->Dispatch(1, 1, 1);
+        native->CSSetConstantBuffers(1, 1, game_second.GetAddressOf());
+        native->CSSetConstantBuffers(2, 1, game_third.GetAddressOf());
+        runtime.fog_numbers_frame = runtime.frame;
+      }
+    }
+  }
+  if (!BindFogShadows(native)) return {};
   return {.post_callback = [](Context& post, const void*) {
     auto* post_native = internal::NativeContext(post.cmd_list);
     if (post_native != nullptr) UnbindFogShadows(post_native);

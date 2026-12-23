@@ -15,6 +15,11 @@
 // C. in a half-size layer (viewport W/2 x H/2, b8 layer_scale 2) with t49 = 1 on the right half of a full-size map: its
 //    pixels from W/4 on equal B's failing game draw at that viewport, the rest the game's; CONTROL b8 unbound differs.
 // ps_main builds: D. t49 = 1 ignored (no shadow).
+// L. one torch over every puff (b9), both kinds of emitter (ps_lighting_legacy_params.x 0, the modern one, and 1): the
+//    replacement equals the GAME's shader with the torch's light, times the level worked out here, on every side of its
+//    ambient cube. The level: Stronger Torch Light on Smoke on 0.8862 (sqrt(pi) / 2: RTX Remix's 0.28209 of the irradiance,
+//    the game's colours that over pi), off 1 / (4 pi) for the modern kind and 1 for the old. CONTROLS: each arm against the
+//    other's level misses. A game without the row (Thrones): off's level in both arms. RENODX_TW_TEST_TORCH=1: L alone.
 // X. CONTROL: another build's game shader (another shadow method or path, the same bindings) against the replacement differs.
 // A / F: a smoke bar (no NaN, no discard missed), their bits information (see ByteGate). D stays bit for bit.
 // The battle fog (battlefog00 A6A0F887 and its MSAA build battlefog01 A538288B, per sample on a 4x multisampled depth), random
@@ -26,7 +31,7 @@
 // The rays' captures of draws no trace has shown (Rarer Objects in the Rays), through stream output with the game's input layout
 // (CheckCaptures): the tessellated rigid 9AEE504E as triangles (T1-T4), the ropes 8D0D26B9 (R) and 3926A823 (Q).
 // tests.exe <the game's dumped csos> <the add-on's built csos (build32\<game>.include\embed)> <VFX Brightness's float in b13>
-//           <Fog Strength's float in b13 (-1: no fog builds)> [builds: every build's replacement must be there; all: and the captures]
+//           <Fog Strength's float in b13 (-1: no fog builds)> <Stronger Torch Light on Smoke's (-1: not this game's)> [builds: every build's replacement must be there; all: and the captures]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -61,6 +66,7 @@ static ID3D11Buffer* brighter_2 = nullptr;  // VFX Brightness 2
 static ID3D11Buffer* brighter_3 = nullptr;  // VFX Brightness 3
 static ID3D11Buffer* fog_half = nullptr;    // Fog Strength 0.5
 static ID3D11Buffer* sky_smooth = nullptr;  // Fog & Sky Smoothing Medium, Strength 1
+static ID3D11Buffer* torch_level = nullptr;  // Stronger Torch Light on Smoke (null: a game without it)
 static float Range(float lo, float hi) { return lo + (hi - lo) * std::uniform_real_distribution<float>(0.f, 1.f)(rng); }
 
 static std::vector<uint8_t> Load(const std::string& path) {
@@ -287,11 +293,18 @@ struct Fixture {
     return true;
   }
 
+  // Part L's emitters, all lit: `legacy` their ps_lighting_legacy_params.x, `ambient` added to every side of the ambient cube.
+  struct Lit {
+    float legacy = 0.f;
+    std::array<float, 3> ambient = {};
+  };
+
   void Inputs(int run, bool fog, float receive, bool failing_map, std::array<ID3D11Buffer*, 8>* buffers,
-              std::array<ID3D11ShaderResourceView*, 24>* views) const {
+              std::array<ID3D11ShaderResourceView*, 24>* views, const Lit* lit = nullptr) const {
     rng.seed(7000 + run);
     std::vector<float> constants(4096 * 4);
-    D3D11_SHADER_INPUT_BIND_DESC shadowmap = {}, fog_bind = {}, emitters = {}, emitters_ps = {};
+    D3D11_SHADER_INPUT_BIND_DESC shadowmap = {}, fog_bind = {}, emitters = {}, emitters_ps = {}, lighting = {};
+    const bool has_lighting = SUCCEEDED(reflection->GetResourceBindingDescByName("lighting_VS_PS", &lighting));
     const bool has_shadowmap = SUCCEEDED(reflection->GetResourceBindingDescByName("shadowmap_PS", &shadowmap));
     const bool has_fog = SUCCEEDED(reflection->GetResourceBindingDescByName("fog_VS_PS", &fog_bind));
     const bool has_emitters = SUCCEEDED(reflection->GetResourceBindingDescByName("cb_vfx_emitter_constants_common", &emitters));
@@ -320,13 +333,21 @@ struct Fixture {
         for (int element = 0; start >= 0 && element < 512; ++element) {
           uint32_t bits = 0;
           std::memcpy(&bits, &constants[start + element * 4], 4);
-          bits |= 0x00140000u;
+          bits |= (lit != nullptr ? 0x00340000u : 0x00140000u);
           std::memcpy(&constants[start + element * 4], &bits, 4);
         }
       }
       if (has_emitters_ps && emitters_ps.BindPoint == slot) {
         const int start = offset("cb_vfx_emitter_constants_ps", "ps_receive_shadows_high_quality_params");
         for (int element = 0; start >= 0 && element < 512; ++element) constants[start + element * 4] = receive;
+        const int legacy = offset("cb_vfx_emitter_constants_ps", "ps_lighting_legacy_params");
+        for (int element = 0; lit != nullptr && legacy >= 0 && element < 512; ++element) constants[legacy + element * 4] = lit->legacy;
+      }
+      if (lit != nullptr && has_lighting && lighting.BindPoint == slot) {
+        const int start = offset("lighting_VS_PS", "ambient_cube_lr");  // its six sides, a register each
+        for (int side = 0; start >= 0 && side < 6; ++side) {
+          for (int channel = 0; channel < 3; ++channel) constants[start + side * 4 + channel] += lit->ambient[channel];
+        }
       }
       if (has_shadowmap && shadowmap.BindPoint == slot) {
         set("g_vHardShadowBufferSize", {float(W), float(H), 1.f / W, 1.f / H}, 1);
@@ -348,8 +369,7 @@ struct Fixture {
 
   std::vector<float> Draw(ID3D11PixelShader* shader, const std::array<ID3D11Buffer*, 8>& buffers, const std::array<ID3D11ShaderResourceView*, 24>& views,
                           ID3D11ShaderResourceView* occlusion, ID3D11Buffer* layer, UINT width = W, UINT height = H,
-                          ID3D11Buffer* settings = nullptr) const {
-    ID3D11Buffer* lights = nullptr;
+                          ID3D11Buffer* settings = nullptr, ID3D11Buffer* lights = nullptr) const {
     context->PSSetConstantBuffers(0, 8, buffers.data());
     context->PSSetConstantBuffers(8, 1, &layer);
     context->PSSetConstantBuffers(9, 1, &lights);
@@ -519,6 +539,71 @@ static bool Check(const Build& build, const std::string& dump, const std::string
   }
   smoke_only_builds += (ok && smoke_alone) ? 1 : 0;
   std::printf("  %s%s\n", ok ? "PASSED" : "FAILED", ok && smoke_alone ? " (GPU: A / F on the smoke bar alone)" : "");
+  return ok;
+}
+
+// L (above).
+static bool CheckTorch(const Build& build, const std::string& dump, const std::string& built) {
+  const auto game_code = Load(dump + "/" + build.game);
+  ID3D11PixelShader* game = Shader(game_code);
+  ID3D11PixelShader* replacement = Shader(Load(built + "/" + build.built));
+  Fixture fixture;
+  if (game == nullptr || replacement == nullptr || !fixture.Make(game_code)) {
+    std::printf("%s: shaders not loaded (%s, %s)\n  FAILED\n", build.name, build.game, build.built);
+    return false;
+  }
+  // rt_local_lights' buffer: one torch whose reach is so long that it is as bright at every puff; the glow slider at 1.
+  constexpr std::array<float, 3> TORCH = {400.f, 300.f, 200.f};
+  std::vector<float> list(((128 * 2) + 1) * 4);
+  list[3] = 1e9f;
+  list[128 * 4] = std::bit_cast<float>(1u);
+  list[(128 * 4) + 1] = 1.f;
+  for (int channel = 0; channel < 3; ++channel) list[(129 * 4) + channel] = TORCH[channel];
+  ID3D11Buffer* torch = MakeConstants(list);
+  const double remix = std::sqrt(3.14159265358979) / 2.0;
+  bool ok = true;
+  for (const float legacy : {0.f, 1.f}) {
+    const double today = (legacy != 0.f) ? 1.0 : 1.0 / (4.0 * 3.14159265358979);
+    Tally on, off, crossed;
+    uint64_t moved = 0;
+    for (int run = 0; run < 2; ++run) {
+      std::array<std::vector<float>, 2> wanted;  // the game's at the row's level, at today's
+      std::vector<float> got_on, got_off, dark;
+      for (int arm = 0; arm < 2; ++arm) {
+        const double level = (arm == 0 && torch_level != nullptr) ? remix : today;
+        // The shaders take the ambient cube times 360 (lighting_VS_PS g_hdr_on above 0, as here).
+        Fixture::Lit lit = {.legacy = legacy};
+        for (int channel = 0; channel < 3; ++channel) lit.ambient[channel] = float(TORCH[channel] * level / 360.0);
+        std::array<ID3D11Buffer*, 8> buffers = {};
+        std::array<ID3D11ShaderResourceView*, 24> views = {};
+        fixture.Inputs(run, false, 1.f, false, &buffers, &views, &lit);
+        wanted[arm] = fixture.Draw(game, buffers, views, nullptr, nullptr);
+        Release(&buffers, &views);
+      }
+      const Fixture::Lit unlit = {.legacy = legacy};
+      std::array<ID3D11Buffer*, 8> buffers = {};
+      std::array<ID3D11ShaderResourceView*, 24> views = {};
+      fixture.Inputs(run, false, 1.f, false, &buffers, &views, &unlit);
+      dark = fixture.Draw(game, buffers, views, nullptr, nullptr);
+      got_on = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, (torch_level != nullptr) ? torch_level : injection, torch);
+      got_off = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, injection, torch);
+      Release(&buffers, &views);
+      context->Flush();
+      for (size_t i = 0; i < got_on.size(); ++i) {
+        on.Add(got_on[i], wanted[0][i]);
+        off.Add(got_off[i], wanted[1][i]);
+        crossed.Add(got_on[i], wanted[1][i]);
+        if (wanted[0][i] != dark[i]) ++moved;
+      }
+    }
+    std::printf("%s, %s emitters: the torch moves %llu values\n", build.name, (legacy != 0.f) ? "old" : "modern", (unsigned long long)moved);
+    on.Print("L row on vs the game's with the torch in its ambient cube x 0.8862");
+    off.Print("L row off, x today's level");
+    crossed.Print("L CONTROL row on vs today's level (misses > 0; a game without the row: none)");
+    ok = ok && moved > 0 && on.Same() && off.Same() && (crossed.misses > 0) == (torch_level != nullptr);
+  }
+  for (IUnknown* object : {static_cast<IUnknown*>(torch), static_cast<IUnknown*>(game), static_cast<IUnknown*>(replacement)}) object->Release();
+  std::printf("  %s\n", ok ? "PASSED" : "FAILED");
   return ok;
 }
 
@@ -1127,15 +1212,16 @@ static bool CheckParticles(const std::string& dump) {
 }
 
 int main(int argc, char** argv) {
-  if (argc < 5) {
-    std::printf("usage: tests.exe <the game's dumped csos> <the add-on's built csos> <VFX Brightness's float in b13> <Fog Strength's (-1 none)> [builds | all]\n");
+  if (argc < 6) {
+    std::printf("usage: tests.exe <the game's dumped csos> <the add-on's built csos> <VFX Brightness's float in b13> <Fog Strength's (-1 none)> <Stronger Torch Light on Smoke's (-1 none)> [builds | all]\n");
     return 2;
   }
   const std::string dump = argv[1];
   const std::string built = argv[2];
   const int brightness = std::atoi(argv[3]);
   const int fog_strength = std::atoi(argv[4]);
-  const std::string mode = argc > 5 ? argv[5] : "";
+  const int torch_row = std::atoi(argv[5]);
+  const std::string mode = argc > 6 ? argv[6] : "";
   const bool all = mode == "builds" || mode == "all";
   D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
@@ -1154,6 +1240,11 @@ int main(int argc, char** argv) {
     sky_smooth = MakeConstants(settings);
     settings[fog_strength - 2] = 0.f;
     settings[fog_strength - 1] = 0.f;
+  }
+  if (torch_row >= 0) {
+    settings[torch_row] = 1.f;
+    torch_level = MakeConstants(settings);
+    settings[torch_row] = 0.f;
   }
   settings[brightness] = 2.f;
   brighter_2 = MakeConstants(settings);
@@ -1179,6 +1270,7 @@ int main(int argc, char** argv) {
   // look at a few.
   char only_text[64] = {};
   const std::string only = GetEnvironmentVariableA("RENODX_TW_TEST_ONLY", only_text, sizeof(only_text)) != 0 ? only_text : "";
+  const bool torch_alone = GetEnvironmentVariableW(L"RENODX_TW_TEST_TORCH", nullptr, 0) != 0;
   for (const Build& build : BUILDS) {
     if (!only.empty() && std::string(build.name).find(only) == std::string::npos) continue;
     if (!all && !std::ifstream(built + "/" + build.built).good()) {
@@ -1186,14 +1278,14 @@ int main(int argc, char** argv) {
       continue;
     }
     ++checked;
-    passed += Check(build, dump, built) ? 1 : 0;
+    passed += ((torch_alone || Check(build, dump, built)) && CheckTorch(build, dump, built)) ? 1 : 0;
   }
   constexpr std::array<Build, 2> FOG_BUILDS = {{
       {"battlefog00, sm_3_0", "0xA6A0F887.ps_4_0.cso", "0xA6A0F887.cso", Kind::PS_MAIN, ""},
       {"battlefog01 MSAA, sm_4_1", "0xA538288B.ps_4_1.cso", "0xA538288B.cso", Kind::PS_MAIN, ""},
   }};
   for (const Build& build : FOG_BUILDS) {
-    if (fog_strength < 2 || !only.empty()) break;
+    if (fog_strength < 2 || !only.empty() || torch_alone) break;
     if (!all && !std::ifstream(built + "/" + build.built).good()) {
       std::printf("%s: not in this add-on (skipped)\n", build.name);
       continue;
@@ -1203,6 +1295,8 @@ int main(int argc, char** argv) {
   }
   if (!only.empty()) {
     std::printf("RENODX_TW_TEST_ONLY=%s: fog builds, captures and particles skipped\n", only.c_str());
+  } else if (torch_alone) {
+    std::printf("RENODX_TW_TEST_TORCH: part L alone\n");
   } else {
     if (mode == "all" || std::ifstream(built + "/rt_capture_rope_sm3.cso").good()) {
       ++checked;
