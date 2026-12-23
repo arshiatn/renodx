@@ -20,7 +20,7 @@ uint ffxWaveLaneIndex() { return own_lane; }
 #define ffxWavePrefixCountBits(value) 0u  // no list to place the ray in
 #define ffxWaveReadLaneFirstU1(value) 0u
 
-bool IsReflectiveSurface(uint2 pixel, float roughness) { return t_pyramid.Load(int3(pixel, 0)) < 1.f; }
+bool IsReflectiveSurface(uint2 pixel, float roughness) { return t_pyramid.Load(int3(pixel, 0)) > 0.f; }
 float FFX_SSSR_LoadVarianceHistory(int3 pixel) { return t_variance_history.Load(pixel); }
 void FFX_SSSR_StoreRadiance(uint2 pixel, float4 value) { t_rw_radiance[pixel] = value; }
 void IncrementRayCounter(uint value, out uint before) { before = 0u; }

@@ -10,7 +10,7 @@
 
 #define FFX_HLSL 1
 #define FFX_HALF 0
-#define FFX_SSSR_OPTION_INVERTED_DEPTH 0
+#define FFX_SSSR_OPTION_INVERTED_DEPTH 1  // 1 near, 0 far, as AMD's own sample runs [SDK 1.1.4 cauldronconfig.json]
 #define FFX_SSSR_NO_WAVE_OPS
 #define FfxBoolean bool
 #define FfxFloat32 float

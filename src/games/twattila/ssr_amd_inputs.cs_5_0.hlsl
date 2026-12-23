@@ -4,10 +4,10 @@
  */
 
 // AMD's screen-space reflections (ssr_amd.hlsli), first: the frame as AMD's passes read it, at the reflections' own size (at
-// the game's half size each texel its one full-size pixel, reflection_pixel.hlsli). The depth (the first level of the
-// pyramid), the world normal x 0.5 + 0.5, and the roughness as AMD keeps it: squared, the lobe's alpha, in 8 bits [ffx_sssr.cpp
+// the game's half size each texel its one full-size pixel, reflection_pixel.hlsli). The depth turned round (the first level of
+// the pyramid), the world normal x 0.5 + 0.5, and the roughness as AMD keeps it: squared, the lobe's alpha, in 8 bits [ffx_sssr.cpp
 // R8_UNORM; ffx_sssr_callbacks_hlsl.h LoadRoughnessFromMaterialParametersInput]. Water's is ssr_nvidia.hlsli's 0.03, whose
-// square those bits hold as 0: a mirror to AMD. The sky: 1, no reflection.
+// square those bits hold as 0: a mirror to AMD. The sky: depth 0, roughness 1, no reflection.
 #include "./ssr_amd.hlsli"
 #include "./reflection_pixel.hlsli"
 #include "./ssr_nvidia.hlsli"
@@ -27,7 +27,7 @@ void main(uint2 texel : SV_DispatchThreadID)
   const float depth = t_depth.Load(pixel);
   const float4 normal_gloss = t_normal.Load(pixel);
   const float roughness = SsrNvidiaRoughness(normal_gloss.w, t_material.Load(pixel).w);
-  t_rw_depth[texel] = depth;
+  t_rw_depth[texel] = 1.f - depth;
   t_rw_normal[texel] = float4(normal_gloss.xyz, 0.f);
   t_rw_roughness[texel] = (depth < 1.f) ? (roughness * roughness) : 1.f;
 }

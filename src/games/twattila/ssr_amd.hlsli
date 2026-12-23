@@ -11,6 +11,8 @@
 // by its own number, 0: Shader Model 5 has no wave intrinsics. The picture is the same.
 // The camera is the game's (b0), its projection with DLSS's jitter in it, in metres from this frame's eye: AMD's thickness and
 // depth weight count in metres, and the campaign map's units are none; places from the map's origin lose digits.
+// The depth is turned round, 1 near and 0 far [AMD's sample: InvertedDepth]: the game's is a number near 1 a few hundred metres
+// away, where 32 bits have no digits left for a ray's way in it.
 #ifndef SRC_GAMES_TWATTILA_SSR_AMD_HLSLI_
 #define SRC_GAMES_TWATTILA_SSR_AMD_HLSLI_
 
@@ -68,14 +70,17 @@ float2 InverseRenderSize() { return 1.f / g_size; }
 
 float4x4 Projection()
 {
-  return float4x4(projection[0] * g_units_per_metre, projection[1] * g_units_per_metre, projection[2] * g_units_per_metre, projection[3]);
+  float4x4 turned = projection;
+  turned._m02_m12_m22_m32 = projection._m03_m13_m23_m33 - projection._m02_m12_m22_m32;
+  return float4x4(turned[0] * g_units_per_metre, turned[1] * g_units_per_metre, turned[2] * g_units_per_metre, turned[3]);
 }
 
+// The distance from the projection above: the game's inverse has lost those digits.
 float4x4 InvProjection()
 {
-  float4x4 metres = inv_projection;
-  metres._m03_m13_m23_m33 *= g_units_per_metre;
-  return metres;
+  const float2 depth = projection._m23_m33 - projection._m22_m32;  // x + y / the distance
+  return float4x4(inv_projection[0], inv_projection[1], float4(0.f, 0.f, 0.f, g_units_per_metre / depth.y),
+                  float4(inv_projection[3].xyz, -depth.x / depth.y * g_units_per_metre));
 }
 
 float4x4 ViewMatrix() { return view; }  // AMD turns directions by it alone

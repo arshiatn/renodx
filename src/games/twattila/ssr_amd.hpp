@@ -175,7 +175,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_SUBRESOURCE_DATA table_data = {.pSysMem = std::data(FFX_SSSR_SCRAMBLING_TILE), .SysMemPitch = NOISE * 2};
   ComPtr<ID3D11Texture2D> table;
   return compute(__ssr_amd_noise, &objects.noise_shader) && compute(__ssr_amd_inputs, &objects.inputs_shader)
-         && compute(__ssr_amd_depth_down, &objects.depth_down_shader) && compute(__ssr_amd_classify, &objects.classify_shader)
+         && compute(__ssr_depth_down, &objects.depth_down_shader) && compute(__ssr_amd_classify, &objects.classify_shader)
          && compute(__ssr_amd_intersect, &objects.intersect_shader) && compute(__ssr_amd_reproject, &objects.reproject_shader)
          && compute(__ssr_amd_prefilter, &objects.prefilter_shader) && compute(__ssr_amd_temporal, &objects.temporal_shader)
          && SUCCEEDED(device->CreateBuffer(&settings_desc, nullptr, objects.settings.GetAddressOf()))

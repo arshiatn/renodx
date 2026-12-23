@@ -12,7 +12,7 @@
 #include "./ssr_environment.hlsli"
 
 Texture2D<float> t_roughness : register(t0);
-Texture2D<float> t_pyramid : register(t1);  // the depth, each further level the nearest of 2 x 2
+Texture2D<float> t_pyramid : register(t1);  // the depth (1 near, 0 far), each further level the nearest of 2 x 2
 Texture2D<float4> t_normal : register(t2);
 RWTexture2D<float4> t_rw_radiance : register(u0);
 

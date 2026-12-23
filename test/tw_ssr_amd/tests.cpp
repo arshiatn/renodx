@@ -3,9 +3,10 @@
 // textures of the test's) are the truth; nothing here compares AMD's method with NVIDIA's. Bars, written before the first run:
 // P0 the camera: every matrix ssr_amd.hlsli makes against the same in doubles, over a place 2 to 500 m away: on the screen
 //    within 0.01 pixels from this frame's eye and from the kept copy of the last camera (3 km from the map's origin), in the
-//    view within 1e-4 of its distance; a map of 1 and of 0.05 units a metre.
+//    view within 1e-4 of its distance; a map of 1 and of 0.05 units a metre. A ray's step of a metre away from the eye, 100 to
+//    3,000 m off, in the depth of 32 bits: within 1 % of the same in doubles (the depth with 1 far: 7 % and more off at 1,500 m).
 // P0n the random pairs: the sequence and the table on the processor, every one of 128 x 128 within one step of 8 bits, 3 frames.
-// P0i the inputs: each level of the depth the nearest of 2 x 2 below, bit for bit; the roughness squared in 8 bits, 1 on the sky.
+// P0i the inputs: the depth turned round, each level the nearest of 2 x 2 below, bit for bit; the roughness squared in 8 bits, 1 on the sky.
 // P1 the march against AMD's, every pixel with a ray and every pixel it lights: another confidence, another light or a length off
 //    by more than 1e-5 of its size on no pixel, or, where AMD's own compiled without the optimizer differs from itself, on at
 //    most 1.1 x that share; the same again by more than a step of 16 bits (1/1024 of its size), where the optimizer's noise is
@@ -178,6 +179,7 @@ void TestCamera() {
       double worst_screen = 0.;
       double worst_view = 0.;
       double worst_round = 0.;
+      double worst_step = 0.;
       const auto to_screen = [&](const std::array<double, 4>& clip) { return std::array<double, 2>{clip[0] / clip[3] * W / 2., clip[1] / clip[3] * H / 2.}; };
       const Double view_now = wide(View(now));
       for (const double distance : {2., 20., 100., 500.}) {
@@ -202,9 +204,16 @@ void TestCamera() {
           }
         }
       }
-      Bar(worst_screen <= 0.01 && worst_view <= 1e-4 && worst_round <= 1e-4, false,
-          std::format("P0 the camera, {} units a metre, {}: the last frame's place off by {:.5f} pixels, the view's by {:.1e} and the world's by {:.1e} of the distance",
-                      units, from_eye ? "from this eye" : "the kept copy", worst_screen, worst_view, worst_round));
+      const auto& projected = made[1];
+      for (const float distance : {100.f, 500.f, 1500.f, 3000.f}) {
+        const auto depth = [&](float away) -> float { return (away * projected[2][2] + projected[3][2]) / (away * projected[2][3] + projected[3][3]); };
+        const float step = depth(distance + 1.f) - depth(distance);
+        const double truth = 1. / (double{units} * (double{distance} + 1.)) - 1. / (double{units} * double{distance});
+        worst_step = std::max(worst_step, std::abs(step / truth - 1.));
+      }
+      Bar(worst_screen <= 0.01 && worst_view <= 1e-4 && worst_round <= 1e-4 && worst_step <= 0.01, false,
+          std::format("P0 the camera, {} units a metre, {}: the last frame's place off by {:.5f} pixels, the view's by {:.1e} and the world's by {:.1e} of the distance, a metre's step in the depth by {:.1e} of itself",
+                      units, from_eye ? "from this eye" : "the kept copy", worst_screen, worst_view, worst_round, worst_step));
     }
   }
 }
@@ -251,7 +260,7 @@ void TestInputs(bool half_size) {
       const std::array<UINT, 2> own = half_size ? std::array<UINT, 2>{std::min(x * 2 + (y & 1), 3000u), std::min(y * 2 + (x & 1), 1710u)} : std::array<UINT, 2>{x, y};
       const float depth = full[size_t{own[1]} * W + own[0]];
       const size_t index = size_t{y} * size[0] + x;
-      wrong += (below[index] != depth) ? 1 : 0;
+      wrong += (below[index] != 1.f - depth) ? 1 : 0;
       surfaces += (depth < 1.f) ? 1 : 0;
       wrong_roughness += (std::abs(roughness[index] - ((depth < 1.f) ? 0.35 * 0.35 * 255. : 255.)) > 0.51) ? 1 : 0;
     }
@@ -262,7 +271,7 @@ void TestInputs(bool half_size) {
     for (UINT y = 0; y < next[1]; ++y) {
       for (UINT x = 0; x < next[0]; ++x) {
         const size_t at = size_t{y} * 2 * size[0] + size_t{x} * 2;
-        wrong += (above[size_t{y} * next[0] + x] != std::min({below[at], below[at + 1], below[at + size[0]], below[at + size[0] + 1]})) ? 1 : 0;
+        wrong += (above[size_t{y} * next[0] + x] != std::max({below[at], below[at + 1], below[at + size[0]], below[at + size[0] + 1]})) ? 1 : 0;
       }
     }
     below = above;
@@ -385,7 +394,7 @@ void TestClassify(const MarchCell& cell) {
   const auto rays = Read<uint8_t>(objects.rays.view.Get());
   const auto tiles = Read<uint8_t>(objects.tiles.view.Get());
   const auto at = [&size](UINT x, UINT y) { return size_t{y} * size[0] + x; };
-  const auto denoised = [&](UINT x, UINT y) { return x < size[0] && y < size[1] && depth[at(x, y)] < 1.f && roughness[at(x, y)] < 51; };
+  const auto denoised = [&](UINT x, UINT y) { return x < size[0] && y < size[1] && depth[at(x, y)] > 0.f && roughness[at(x, y)] < 51; };
   const auto mirror = [&](UINT x, UINT y) { return roughness[at(x, y)] == 0; };
   const auto base = [&](UINT x, UINT y) { return cell.rays == 4 || (cell.rays == 2 ? ((x ^ y) & 1u) == 0u : ((x | y) & 1u) == 0u); };
   const auto traced = [&](UINT x, UINT y) { return denoised(x, y) && (mirror(x, y) || base(x, y) || variance[at(x, y)] != 0); };

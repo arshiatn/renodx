@@ -54,11 +54,12 @@ uint MostDetailedMip() { return 0u; }
 uint MinTraversalOccupancy() { return 0u; }
 uint MaxTraversalIntersections() { return 128u; }
 float DepthBufferThickness() { return G1_WHOLE; }
-float4x4 Projection() { return float4x4(1.f / g_projection.x, 0.f, 0.f, 0.f, 0.f, 1.f / g_projection.y, 0.f, 0.f, 0.f, 0.f, g_projection.z, 1.f, 0.f, 0.f, g_projection.w, 0.f); }
+// The depth turned round, 1 near and 0 far, as ssr_amd.hlsli's.
+float4x4 Projection() { return float4x4(1.f / g_projection.x, 0.f, 0.f, 0.f, 0.f, 1.f / g_projection.y, 0.f, 0.f, 0.f, 0.f, 1.f - g_projection.z, 1.f, 0.f, 0.f, -g_projection.w, 0.f); }
 float4x4 InvProjection()
 {
-  return float4x4(g_projection.x, 0.f, 0.f, 0.f, 0.f, g_projection.y, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f / g_projection.w, 0.f, 0.f, 1.f,
-                  -g_projection.z / g_projection.w);
+  return float4x4(g_projection.x, 0.f, 0.f, 0.f, 0.f, g_projection.y, 0.f, 0.f, 0.f, 0.f, 0.f, -1.f / g_projection.w, 0.f, 0.f, 1.f,
+                  (1.f - g_projection.z) / g_projection.w);
 }
 // The scene's normals are the view's: the world is it.
 static const float4x4 SAME = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
@@ -66,7 +67,7 @@ float4x4 ViewMatrix() { return SAME; }
 float4x4 InvView() { return SAME; }
 float4x4 InvViewProjection() { return InvProjection(); }
 
-float FFX_SSSR_LoadDepth(int2 pixel, int mip) { return t_ssr_hiz.Load(int3(pixel, mip)); }
+float FFX_SSSR_LoadDepth(int2 pixel, int mip) { return 1.f - t_ssr_hiz.Load(int3(pixel, mip)); }
 float FFX_SSSR_LoadExtractedRoughness(int3 pixel) { return 0.f; }
 float2 FFX_SSSR_SampleRandomVector2D(uint2 pixel) { return 0.f; }
 float3 FFX_SSSR_SampleEnvironmentMap(float3 direction, float roughness) { return 0.f; }
@@ -183,7 +184,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
     return;
   }
   // As ssr_hiz.hlsli's SsrHierarchical: the view-space reflection of the view ray, its end in front of the near plane.
-  const float3 origin = float3((float2(pixel) + 0.5f) / g_view_size, t_ssr_hiz.Load(int3(pixel, 0)));
+  const float3 origin = float3((float2(pixel) + 0.5f) / g_view_size, FFX_SSSR_LoadDepth(int2(pixel), 0));
   const float3 start_view = FFX_SSSR_ScreenSpaceToViewSpace(origin);
   const float3 direction_view = reflect(normalize(start_view), t_normal.Load(int3(pixel, 0)).xyz);
 #ifdef G1_WHOLE
@@ -191,7 +192,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
   own_hit = 0.f;
   Intersect(0u, 0u);
   const float c = own_hit.z;
-  const float3 hit = float3((own_hit.xy + 0.5f) / g_view_size, (c > 0.f) ? t_ssr_hiz.Load(int3(own_hit.xy, 0)) : 1.f);
+  const float3 hit = float3((own_hit.xy + 0.5f) / g_view_size, (c > 0.f) ? FFX_SSSR_LoadDepth(int2(own_hit.xy), 0) : 0.f);
 #else
   float ray_length = G1_RAY_END;
   const float near_plane = -(g_projection.w * G1_UNITS) / g_projection.z;
