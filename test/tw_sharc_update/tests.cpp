@@ -891,10 +891,10 @@ int main(int argc, char** argv) {
       return std::pair<const char*, gpu::Pass>{name, update_of(own_file ? Changes{{from, to}} : Changes{}, REMIX.depth, false, false, own_file ? Files{} : Files{{in, {{from, to}}}})};
     };
     std::vector<std::pair<const char*, gpu::Pass>> torch_faults;
-    torch_faults.push_back(lit_fault("the torch a point, not a sphere", "rt_path.hlsli", "xyz, light_size, random, chance)", "xyz, 0.f, random, chance)"));
+    torch_faults.push_back(lit_fault("the torch a point, not a sphere", "rt_path.hlsli", "= LightPoint(surface, place, light_size, random, ", "= LightPoint(surface, place, 0.f, random, "));
     std::vector<std::pair<const char*, gpu::Pass>> outside_faults;
     outside_faults.push_back(lit_fault("the sun left out", "rt_path.hlsli", "float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f);", "float3 emitted = 0.f;"));
-    outside_faults.push_back(lit_fault("the first torch only", "rt_path.hlsli", "min(light_count, 32u)", "min(light_count, 1u)"));
+    outside_faults.push_back(lit_fault("the first torch only", "rt_path.hlsli", "index < min(light_count, 32u)", "index < min(light_count, 1u)"));
     outside_faults.push_back(lit_fault("a torch's odds not put back", "rt_path.hlsli", "weight = total / max(pick.weight, 1e-30f);", "weight = 1.f;"));
     const std::string update_file = "rt_sharc_update.hlsli";
     outside_faults.push_back(lit_fault("cloth passes no sun and no path", update_file, "const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);", "const float transmittance = 0.f;"));
@@ -1310,7 +1310,7 @@ int main(int argc, char** argv) {
          "        if (sharc_fill_.scene_scale > 0.f && (reflections || sharc_frame_ == frame)) {\n"},
         {"the paths alone fill it", "          if (!reflections && sharc_frame_ != frame && !sharc_held) {\n", "          if (sharc_frame_ != frame && !sharc_held) {\n"},
         {"the reflections read this frame's or the last one's", "          sharc = sharc && sharc_buffers_[0] && sharc_uncleared_ == 0 && (sharc_held || frame - sharc_frame_ <= 1u);\n", "          sharc = sharc && sharc_buffers_[0];\n"},
-        {"their hits get the torches' own light", "(path_traced || (reflections && (requested & dlaa_bridge::RT_PATH_SHARC) != 0)) && light_count != 0\n", "path_traced && light_count != 0\n"},
+        {"their hits get the torches' own light", "const bool torch_light = (path_traced || (reflections && (requested & dlaa_bridge::RT_PATH_SHARC) != 0))", "const bool torch_light = path_traced"},
         {"in their SHaRC builds", "#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(SHARC)\n#define TORCH_LIGHT_IN_PATHS false\n", "#if defined(REFLECT) || defined(REFLECT_RESERVOIR)\n#define TORCH_LIGHT_IN_PATHS false\n"},
         {"a diffuse ray's width and roughness", "path_start = ScreenCone(position.w, dot(normal, direction) / 3.14159265f, 1.f);\n", "path_start = ScreenCone(position.w, 1.f, 1.f);\n"},
         {"a reflected ray's", "    path_start = ScreenCone(position.w, mirror ? 1e30f : (GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha) / cap_share),\n"
@@ -1322,7 +1322,7 @@ int main(int argc, char** argv) {
         {"the reflections ask for the cache with the paths' torches", "                 | ((runtime.settings.reflections && runtime.settings.sharc && runtime.settings.path_tracing)\n"
                                                                     "                        ? (dlaa_bridge::RT_PATH_SHARC | (runtime.settings.path_torch_light ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u))\n",
          "                 | (runtime.settings.sharc\n                        ? dlaa_bridge::RT_PATH_SHARC\n"},
-        {"one it saw waits for a trace", "  if (measure.cut) {\n    camera_cut::untold_cut.store(true, std::memory_order_relaxed);\n  }\n", ""},
+        {"one it saw waits for a trace", "  if (cut) {\n    camera_cut::untold_cut.store(true, std::memory_order_relaxed);\n  }\n", ""},
         {"that was made", "  if (traced) {\n    camera_cut::untold_cut.store(false, std::memory_order_relaxed);\n  }\n", "  camera_cut::untold_cut.store(false, std::memory_order_relaxed);\n"},
         {"the trace's own pass looks for it", "      anti_aliasing::NoteMainCamera(camera.Get());\n    }\n    internal::Trace(native, depth.Get(), camera.Get());\n",
          "    }\n    internal::Trace(native, depth.Get(), camera.Get());\n"},
@@ -1330,8 +1330,8 @@ int main(int argc, char** argv) {
          ""},
         {"their torches have their size", "        if (sharc && reflections) {\n          set_light_size(shared.rt_light_size);\n        }\n",
          ""},
-        {"the torches' cells are this frame's", "          if (!reflections || regir_frame_ != frame) {\n",
-         "          if (regir_frame_ == UINT32_MAX) {\n"},
+        {"the torches' cells are this frame's", "    if (regir_frame_ == frame) return;\n",
+         "    if (regir_frame_ != UINT32_MAX) return;\n"},
         {"its buffers are bound for every reader", "        if (sharc) {\n          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());\n",
          "        if (sharc && !reflections) {\n          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());\n"},
         {"the sun draw's trace looks for the cut too", "    anti_aliasing::NoteMainCamera(camera.Get());\n    internal::Trace(native, depth.Get(), camera.Get());\n  }\n",
@@ -1458,7 +1458,7 @@ int main(int argc, char** argv) {
         {"twice the picture", {{"* 2.f - 1.f) * float2(1.f, -1.f);", "* 4.f - 2.f) * float2(1.f, -1.f);"}}, {}, 1},
         {"the paths start at the world's origin", {{"  float3 origin = camera;\n", "  float3 origin = 0.f;\n"}}, {}, 1},
         {"voxels at a scale of 35", {}, {{"rt_path.hlsli", {}}, {"rt_sharc.hlsli", {{"sceneScale = sharc_scene_scale;", "sceneScale = 35.f;"}}}}, 2},
-        {"levels around the world's origin", {}, {{"rt_path.hlsli", {}}, {"rt_sharc.hlsli", {{"cameraPosition = Camera();", "cameraPosition = 0.f;"}}}}, 2},
+        {"levels around the world's origin", {}, {{"rt_path.hlsli", {}}, {"rt_sharc.hlsli", {{"cameraPosition = GlobalPlace(Camera());", "cameraPosition = 0.f;"}}}}, 2},
     };
     closed_cache.Show(turned);
     for (const Looked& look : looks) {
