@@ -17,9 +17,10 @@
   DLAA; 0.8 GB at Quality). Until it is ready, and wherever it can not run, path tracing goes on as before. (Not run in game.)
 - Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m (32-bit: 50 m), Resolution Full and
   Path Tracing Bounces 1.
-- Changed: **Ray Reconstruction** is told that a rough surface no reflection ray was sent from (ground, cloth, grass) has no
-  reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. Where a ray was sent it gets the real
-  length, as before. 64-bit: without ray tracing too. (Not run in game.)
+- Changed: **Ray Reconstruction** is told that a rough surface no reflection ray was sent from has no reflection, as NVIDIA's
+  own programs do (with ray-traced reflections the roughest ground, cloth and grass; 64-bit without them: what the game
+  gives none, as skin); before, it was told one infinitely far away. Where a ray was sent it gets the real length, as
+  before. (Not run in game.)
 - New (64-bit): **Reflection Method** is **NVIDIA**, the default: the screen's reflections as NVIDIA's RTXPT makes them, one
   ray a pixel without history. Rough things reflect softly, smooth ones sharply. Game's: the original. Reflection Rays and
   Reflection Denoiser are gone with the method they belonged to. (Not run in game.)
