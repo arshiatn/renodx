@@ -16,7 +16,8 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   if (index == 0u) gs_any = 0u;
   GroupMemoryBarrierWithGroupSync();
   const float2 uv = (id.xy + 0.5f) / g_output_size;
-  if (all(uv < RenderScale()) && DiscRadius(uv, g_output_size, g_output_size) >= DISC_TABLE_RADIUS) InterlockedOr(gs_any, 1u);
+  // A little early: two shaders may round one radius apart, and a whole region of one blur size would read a table nobody filled.
+  if (all(uv < RenderScale()) && DiscRadius(uv, g_output_size, g_output_size) >= DISC_TABLE_RADIUS * 0.999f) InterlockedOr(gs_any, 1u);
   GroupMemoryBarrierWithGroupSync();
   if (index == 0u && gs_any != 0u) u_arguments.InterlockedMax(0u, g_table_groups_x);
 }

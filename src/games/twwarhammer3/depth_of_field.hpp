@@ -104,16 +104,21 @@ inline bool OnDispatch(ID3D11DeviceContext* native, std::span<const std::byte> i
   const ComPtr<ID3D11Texture2D> output = texture_of(output_view.Get());
   D3D11_SHADER_RESOURCE_VIEW_DESC picture_view_desc = {};
   if (picture) views[0]->GetDesc(&picture_view_desc);
+  D3D11_TEXTURE2D_DESC picture_desc = {};
+  if (picture) picture->GetDesc(&picture_desc);
+  D3D11_TEXTURE2D_DESC output_desc = {};
+  if (output) output->GetDesc(&output_desc);
 
   const std::unique_lock lock(state.mutex);
   const bool expected = picture && output && views[1] && views[2] && blur_size_sampler && kernel.buffer
                         && picture_view_desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D && picture_view_desc.Texture2D.MostDetailedMip == 0
-                        && picture_view_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+                        && picture_view_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT
+                        && picture_desc.Width == output_desc.Width && picture_desc.Height == output_desc.Height;  // the disc's centre is the output's pixel
   if (!expected) {
     if (!state.refusal_logged) {
       state.refusal_logged = true;
-      renodx::utils::log::w(std::format("[Warhammer III] Depth of field: other inputs than expected (picture format {}), the game's own blur runs.",
-                                        static_cast<uint32_t>(picture_view_desc.Format)));
+      renodx::utils::log::w(std::format("[Warhammer III] Depth of field: other inputs than expected (picture format {}, {} x {} into {} x {}), the game's own blur runs.",
+                                        static_cast<uint32_t>(picture_view_desc.Format), picture_desc.Width, picture_desc.Height, output_desc.Width, output_desc.Height));
     }
     return true;
   }
@@ -148,10 +153,6 @@ inline bool OnDispatch(ID3D11DeviceContext* native, std::span<const std::byte> i
   }
   if (objects.failed) return true;
 
-  D3D11_TEXTURE2D_DESC picture_desc = {};
-  picture->GetDesc(&picture_desc);
-  D3D11_TEXTURE2D_DESC output_desc = {};
-  output->GetDesc(&output_desc);
   // The rendered part in whole pixels, as the shaders take it (HLSL's round: a half goes to the even neighbour).
   const bool scale_known = render_scale[0] > 0.f && render_scale[1] > 0.f;
   const auto rendered = [&](UINT size, float scale) {
