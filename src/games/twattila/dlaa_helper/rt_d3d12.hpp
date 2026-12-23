@@ -13097,7 +13097,7 @@ class RtScene12 {
       const double free_gb = (known ? (static_cast<double>(free_bytes.QuadPart) / (1ull << 30)) : 0.0);
       const double file_gb = static_cast<double>(bytes) / (1ull << 30);
       if (known && free_gb >= keep_free_gb + file_gb) {
-        // NTFS packs what is written into this folder from here on (4K float pictures: a tenth to a half of their bytes; readers
+        // NTFS packs what is written into this folder from here on (4K float pictures: about half of their bytes; readers
         // see plain files). RENODX_TW_DUMP_PLAIN set: as before.
         const std::filesystem::path folder = file.has_parent_path() ? file.parent_path() : L".";
         if ((GetFileAttributesW(folder.c_str()) & FILE_ATTRIBUTE_COMPRESSED) == 0 && GetEnvironmentVariableW(L"RENODX_TW_DUMP_PLAIN", nullptr, 0) == 0) {
