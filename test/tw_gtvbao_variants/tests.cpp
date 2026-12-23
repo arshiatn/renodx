@@ -22,11 +22,11 @@
 // the frames aren't deterministic and the counts say nothing).
 // tests.exe <tree> <base copies folder or -> <png folder>
 // `--direction` (R-2784; run.ps1 -Direction): no gate of the variants; the pass's surface direction (depth_normal.hlsli) against NVIDIA's
-// own text in its place (test/nvidia_viewnormal.hlsli), in part 2's scene with a depth buffer cleared to 1 as the game's, at full and at
-// half size, with the tile's noise and Ray Reconstruction's white one, 4 frames each. Pass, frozen before the first run: at most 10 of a
+// own text in its place (test/nvidia_viewnormal.hlsli), in part 2's scene with a depth buffer cleared to 1 as the game's, at full,
+// 3/4, half and quarter size, with the tile's noise and Ray Reconstruction's white one, 4 frames each. Pass, frozen before the first run: at most 10 of a
 // million pixels over half a sector of one slice apart (both compiled without reordering), and the planted fault, the tangent from the
 // side that misses more, over 100 pixels.
-// And (R-2826) a near sample's place, at full and at half size: the same pass with NVIDIA's two lines in the shipped one's place (the
+// And (R-2826) a near sample's place, at the same sizes: the same pass with NVIDIA's two lines in the shipped one's place (the
 // pixel a sample falls on, read there, its centre the place: vk_animated_clusters hbao_calc.comp.glsl:119-131). Pass, frozen before the
 // first run: no pixel over half a sector apart, and the planted fault, that pixel's depth at the sample's own place, over 100 pixels under
 // the white noise at full size.
@@ -307,8 +307,8 @@ class Pass {
     device->CreateTexture2D(&target_desc, nullptr, &staging_);
   }
 
-  // Frame `frame`'s AO into `values` (W x H; `scale` 2: at half size, in the corner).
-  void Draw(ID3D11PixelShader* ps, int frame, bool auto_thickness, std::vector<float>* values, UINT scale = 1) {
+  // Frame `frame`'s AO into `values` (W x H; `scale` 2: at half size, in the corner; 4 / 3: at 3/4).
+  void Draw(ID3D11PixelShader* ps, int frame, bool auto_thickness, std::vector<float>* values, float scale = 1.f) {
     attila::ShaderInjectData injection = {};
     injection.ssao_strength = 1.f;
     injection.ssao_radius = 1.f;
@@ -318,15 +318,15 @@ class Pass {
     injection.ssao_directions = 2.f;
     injection.ssao_auto_thickness = auto_thickness ? 1.f : 0.f;
     injection.ssao_frame = static_cast<float>(frame);
-    injection.ssao_scale = static_cast<float>(scale);
+    injection.ssao_scale = scale;
     const auto injection_buffer = Constants(&injection, sizeof(injection));
     // b11 (bitmask_ssao.hlsli ao_history_motion, ao_pass.hpp HistoryConstants): the view's pixels and the AO's texels at
     // c9, which AoPointOf reads (AoPixelOf, d_ao_noise.md 3.3).
     std::array<uint32_t, 15 * 4> history = {};
     history[9 * 4 + 0] = W;
     history[9 * 4 + 1] = H;
-    history[9 * 4 + 2] = W / scale;
-    history[9 * 4 + 3] = H / scale;
+    history[9 * 4 + 2] = static_cast<UINT>(std::lround(W / scale));
+    history[9 * 4 + 3] = static_cast<UINT>(std::lround(H / scale));
     const auto history_buffer = Constants(history.data(), sizeof(history));
     context->VSSetShader(vs_.Get(), nullptr, 0);
     context->PSSetShader(ps, nullptr, 0);
@@ -337,7 +337,7 @@ class Pass {
     context->PSSetConstantBuffers(13, 1, injection_buffer.GetAddressOf());
     context->PSSetShaderResources(0, 1, depth_view_.GetAddressOf());
     context->PSSetSamplers(0, 1, sampler_.GetAddressOf());
-    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(W / scale), .Height = static_cast<float>(H / scale), .MaxDepth = 1.f};
+    const D3D11_VIEWPORT viewport = {.Width = std::round(W / scale), .Height = std::round(H / scale), .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
     context->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
     context->Draw(3, 0);
@@ -446,7 +446,7 @@ int main(int argc, char** argv) {
     Pass pass(scene, true);
     std::array<std::vector<float>, 5> drawn;
     constexpr float SECTOR = 1.f / (32.f * 4.f);  // one sector of one slice
-    for (const UINT scale : {1u, 2u}) {
+    for (const auto& [scale, size] : {std::pair{1.f, "full size"}, std::pair{4.f / 3.f, "3/4 size"}, std::pair{2.f, "half size"}, std::pair{4.f, "quarter size"}}) {
       for (const int noise : {1, -1}) {
         std::array<uint64_t, 4> apart = {};
         uint64_t bits = 0;
@@ -454,8 +454,8 @@ int main(int argc, char** argv) {
         double sum = 0.0;
         for (int frame = 1; frame <= 4; ++frame) {
           for (size_t form = 0; form < passes.size(); ++form) pass.Draw(passes[form].Get(), noise * frame, true, &drawn[form], scale);
-          for (UINT y = 0; y < H / scale; ++y) {
-            for (UINT x = 0; x < W / scale; ++x) {
+          for (UINT y = 0; y < std::lround(H / scale); ++y) {
+            for (UINT x = 0; x < std::lround(W / scale); ++x) {
               const size_t at = size_t{y} * W + x;
               ++pixels;
               sum += drawn[0][at];
@@ -468,12 +468,12 @@ int main(int argc, char** argv) {
         const bool same = apart[0] * 100000 <= pixels && mean > 0.05 && mean < 0.999;
         const bool caught = apart[1] > 100;
         std::printf("%s, %s noise: %llu of %llu pixels over half a sector from NVIDIA's own text (%llu not the same bits), mean %.4f: %s; CONTROL the side that misses more: %llu: %s\n",
-                    (scale == 1) ? "full size" : "half size", (noise == 1) ? "the tile's" : "white", static_cast<unsigned long long>(apart[0]),
+                    size, (noise == 1) ? "the tile's" : "white", static_cast<unsigned long long>(apart[0]),
                     static_cast<unsigned long long>(pixels), static_cast<unsigned long long>(bits), mean, same ? "ok" : "FAIL",
                     static_cast<unsigned long long>(apart[1]), caught ? "ok" : "FAIL");
         const bool near_same = apart[2] == 0;
         const bool near_caught = apart[3] > 100;
-        const bool near_judged = scale == 1 && noise == -1;
+        const bool near_judged = scale == 1.f && noise == -1;
         std::printf("  near samples: %llu pixels over half a sector from NVIDIA's lines: %s; CONTROL the sample's own place: %llu: %s\n", static_cast<unsigned long long>(apart[2]),
                     near_same ? "ok" : "FAIL", static_cast<unsigned long long>(apart[3]), near_judged ? (near_caught ? "ok" : "FAIL") : "not judged");
         failures += (same ? 0 : 1) + (caught ? 0 : 1) + (near_same ? 0 : 1) + ((near_judged && !near_caught) ? 1 : 0);
