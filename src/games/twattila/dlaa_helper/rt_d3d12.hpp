@@ -3342,12 +3342,9 @@ class RtScene12 {
     const BakeCounts& counts = bake_counts_;
     return std::format(
         "Bake census frame {}: {} static masked meshes baked, {} unbaked, {} waiting, {} failed, {} kept at their build; queue: {} dropped (gone {}, "
-        "rebuilt {}, stale {}, past their build age {}), {} cancelled at a new scene, {} queued at load ({} non-placed); {} bakes in flight, lab "
-        "mutants 0x{:X}",
+        "rebuilt {}), {} cancelled at a new scene, {} queued at load; {} bakes in flight, lab mutants 0x{:X}",
         frame, baked, masked - baked, micromap_waiting_.size(), counts.failed, counts.kept_at_build,
-        counts.gone + counts.rebuilt + counts.stale + counts.past_build_age, counts.gone, counts.rebuilt, counts.stale, counts.past_build_age,
-        counts.cancelled, counts.queued_at_load, counts.non_placed_at_load,
-        micromap_reads_.size() + micromap_queue_.size() + MicromapsBaking() + micromaps_baked_.size(), BakeMutants());
+        counts.gone + counts.rebuilt, counts.gone, counts.rebuilt, counts.cancelled, counts.queued_at_load, MicromapsUnderWay(), BakeMutants());
   }
 
   // The scene between two frames (none of its work on its way) into `folder`/state.bin, `frame` the first recorded: its
@@ -4096,8 +4093,7 @@ class RtScene12 {
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
     // RENODX_TW_PLAY_BAKE_UNBAKED=1 (R-1968 3.2, tests): the recording's unbaked static masked meshes into the bake queue
     // in record (build) order, their loaded vertices kept as their positions [OURS-3], so the play's requests bake them as
-    // the live queue does (lock step: over the first 30 to 60 requests). Placed ones only: a non-placed mesh's capture
-    // frame is not recorded, so the walk's (c3) could not judge it (counted). Unset: the recording's bakes alone.
+    // the live queue does (lock step: over the first 30 to 60 requests). Unset: the recording's bakes alone.
     std::array<wchar_t, 16> bake_unbaked_value = {};
     const bool bake_unbaked = GetEnvironmentVariableW(L"RENODX_TW_PLAY_BAKE_UNBAKED", bake_unbaked_value.data(), static_cast<DWORD>(bake_unbaked_value.size())) != 0
                               && _wtoi(bake_unbaked_value.data()) != 0;
@@ -4183,16 +4179,13 @@ class RtScene12 {
         uploads.push_back(std::move(inputs));
         mesh.baked = true;
       } else if (bake_unbaked && mesh.foliage && record.triangles <= MICROMAP_TRIANGLES && bake_micromaps_ && dxr12_) {
-        if (!mesh.placed) {
-          ++bake_counts_.non_placed_at_load;
-        } else if (const uint8_t* entry = buffer_part("records", uint64_t{record.record} * 16, 16); entry != nullptr) {
-          // Its record: UV offset, normal offset, RecordWord, its alpha cut-off (as the rebake reads it). Its
-          // build's frame is not recorded: a placed entry is judged by its drawn frame alone (c2).
+        if (const uint8_t* entry = buffer_part("records", uint64_t{record.record} * 16, 16); entry != nullptr) {
+          // Its record: UV offset, normal offset, RecordWord, its alpha cut-off (as the rebake reads it).
           std::array<uint32_t, 4> placement = {};
           std::memcpy(placement.data(), entry, sizeof(placement));
           micromap_waiting_.push_back({.key = record.key, .build = record.build, .triangles = record.triangles, .uv_offset = record.uv_offset,
                                        .mask = RecordMask(placement[2]), .grass = mesh.grass, .cutoff = std::bit_cast<float>(placement[3]),
-                                       .positions = vertices, .built_frame = record.drawn_frame});
+                                       .positions = vertices});
           ++bake_counts_.queued_at_load;
         }
       }
@@ -5634,7 +5627,7 @@ class RtScene12 {
   // True: nothing on its way that a snapshot cannot hold (micromap bakes, a room growing); else `why` says what.
   bool Settled(std::string* why) {
     for (Slot& slot : slots_) TakeJournalReads(&slot);
-    const size_t bakes = micromap_reads_.size() + micromap_queue_.size() + MicromapsBaking() + micromaps_baked_.size();
+    const size_t bakes = MicromapsUnderWay();
 #if defined(RENODX_NVAPI_CLUSTERS)
     const bool growing = placed_growing_.valid() || cluster_growing_.valid();
 #else
@@ -11403,6 +11396,13 @@ class RtScene12 {
     std::vector<uint32_t> indices;
     std::vector<D3D12_RAYTRACING_OPACITY_MICROMAP_HISTOGRAM_ENTRY> histogram;
   };
+  // A bake a request takes up: its array (none when every triangle has a special index) and what its linkage reads.
+  struct MicromapArray {
+    std::unique_ptr<MicromapBake> bake;
+    ComPtr<ID3D12Resource> array;
+    ComPtr<ID3D12Resource> inputs;  // a CPU bake's upload (data, descs, indices), a GPU bake's indices
+    uint64_t indices_offset = 0;
+  };
 #if defined(RENODX_OMM_SDK)
   // The OMM SDK's CPU baker and the calls the bakes use (omm-lib.dll's).
   struct OmmSdk {
@@ -11535,9 +11535,9 @@ class RtScene12 {
   // queue entry's kept ones) or an alpha-tested cluster set's (its first instance's UVs this request, in its templates'
   // triangle order). Also the bake queue's entries (micromap_waiting_, R-1968): a static mesh waiting for its bake with its
   // kept positions (`positions` at `positions_offset`: its build request's copy, or a play's loaded vertices; none: that
-  // copy found no memory, its rebuild reads the position pool, which holds them as long as the mesh lives) and the scene
-  // frame of its build (the queue walk's (c3), Record). `kept`: a new mesh's read without room this request, its
-  // positions copied for its queue entry alone. `waited`: a read taken from the queue.
+  // copy found no memory, its rebuild reads the position pool, which holds them as long as the mesh lives). `kept`: a new
+  // mesh's read without room this request, its positions copied for its queue entry alone. `waited`: a read taken from the
+  // queue.
   struct MicromapRead {
     uint64_t key = 0;
     uint64_t build = 0;
@@ -11551,7 +11551,6 @@ class RtScene12 {
     bool gpu = false;  // baked on the GPU (BakeMicromapsOnGpu), else read back for the CPU
     ComPtr<ID3D12Resource> positions;
     uint64_t positions_offset = 0;
-    uint32_t built_frame = 0;
     bool kept = false;
     bool waited = false;
   };
@@ -11604,15 +11603,13 @@ class RtScene12 {
   }
 #if defined(RENODX_RECORDER)
   // R-1968's lab mutants (recorder builds only: each plants a wrong queue or a wrong bake, a bar's control; set and not 0):
-  // RENODX_TW_MUTANT_KEEP_STALE (no cancel, no walk: C2d's KS), RENODX_TW_MUTANT_PLACED_RULE_ALL (no (c3): C2d (c)'s PA),
-  // RENODX_TW_MUTANT_DEFER_DROP (no room, no queue entry: today's rule, C2c's DD), RENODX_TW_MUTANT_KEPT_SHIFT (a queued
+  // RENODX_TW_MUTANT_KEEP_STALE (no cancel, no walk: C2d's KS), RENODX_TW_MUTANT_DEFER_DROP (no room, no queue entry: today's rule, C2c's DD), RENODX_TW_MUTANT_KEPT_SHIFT (a queued
   // bake's rebuild from its kept positions + 48 B, one triangle fewer: P1's FP), RENODX_TW_MUTANT_NEW_BAKES=ft|fo (a
   // queued bake links every triangle to the special index fully transparent / fully opaque instead of its array: P1's FT,
   // P2's FO) and RENODX_TW_MUTANT_BAKE_CUTOFF (R-1613's MUTANT_BAKE_CUTOFF: +0.05 on the bakes' cut-off alone, both
   // bakers and the player's rebake: C2b's control).
   enum : uint32_t {
     BAKE_MUTANT_KEEP_STALE = 1,
-    BAKE_MUTANT_PLACED_RULE_ALL = 2,
     BAKE_MUTANT_DEFER_DROP = 4,
     BAKE_MUTANT_KEPT_SHIFT = 8,
     BAKE_MUTANT_NEW_BAKES_FT = 16,
@@ -11641,13 +11638,30 @@ class RtScene12 {
         return !text.empty() && text != L"0";
       };
       const std::wstring new_bakes = value(L"RENODX_TW_MUTANT_NEW_BAKES");
-      return (on(L"RENODX_TW_MUTANT_KEEP_STALE") ? BAKE_MUTANT_KEEP_STALE : 0u) | (on(L"RENODX_TW_MUTANT_PLACED_RULE_ALL") ? BAKE_MUTANT_PLACED_RULE_ALL : 0u)
+      return (on(L"RENODX_TW_MUTANT_KEEP_STALE") ? BAKE_MUTANT_KEEP_STALE : 0u)
              | (on(L"RENODX_TW_MUTANT_DEFER_DROP") ? BAKE_MUTANT_DEFER_DROP : 0u) | (on(L"RENODX_TW_MUTANT_KEPT_SHIFT") ? BAKE_MUTANT_KEPT_SHIFT : 0u)
              | ((new_bakes == L"ft") ? BAKE_MUTANT_NEW_BAKES_FT : 0u) | ((new_bakes == L"fo") ? BAKE_MUTANT_NEW_BAKES_FO : 0u)
              | (on(L"RENODX_TW_MUTANT_BAKE_CUTOFF") ? BAKE_MUTANT_CUTOFF : 0u);
     }();
     return mutants;
   }
+  // RENODX_TW_TEST_BAKE_NO_ROOM=<1 or 2>:<times> (tests): that often no scratch memory for the bakes' arrays (1) or no room
+  // for a BLAS with its micromaps (2). True: this time.
+  static bool TestBakeNoRoom(uint32_t place) {
+    static std::array<uint32_t, 3> left = [] {
+      std::array<uint32_t, 3> times = {};
+      std::array<wchar_t, 16> text = {};
+      if (GetEnvironmentVariableW(L"RENODX_TW_TEST_BAKE_NO_ROOM", text.data(), static_cast<DWORD>(text.size())) != 0 && (text[0] == L'1' || text[0] == L'2') && text[1] == L':') {
+        times[static_cast<size_t>(text[0] - L'0')] = static_cast<uint32_t>(_wtoi(text.data() + 2));
+      }
+      return times;
+    }();
+    if (left[place] == 0) return false;
+    --left[place];
+    return true;
+  }
+#else
+  static constexpr bool TestBakeNoRoom(uint32_t) { return false; }
 #endif
 
   bool Fail(std::string status) {
@@ -14745,8 +14759,7 @@ class RtScene12 {
     size_t set_micromap_room = (cluster_micromaps_ && bake_micromaps_ && dxr12_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0 && !templates_off
                                 && !TestNoSetMicromaps())
                                    ? std::min<size_t>((gpu_bakes ? MICROMAP_GPU_BAKES : 0u) + SET_MICROMAP_READS,
-                                                      MICROMAP_BAKES - std::min(MICROMAP_BAKES, micromap_reads_.size() + micromap_queue_.size()
-                                                                                                    + MicromapsBaking() + micromaps_baked_.size()))
+                                                      MICROMAP_BAKES - std::min(MICROMAP_BAKES, MicromapsUnderWay()))
                                    : 0u;
 #if defined(RENODX_RECORDER)
     // A snapshot waiting for the bakes in flight: no new ones meanwhile.
@@ -15020,7 +15033,7 @@ class RtScene12 {
     // Micromaps baked, or a waiting mesh whose mask is whole by now, in a still view (no capture, no compact draw): the part below
     // runs for them all the same, as RTXPT takes its bake queue up every frame [OmmBuildQueue.cpp:723-741], with one row of vertices
     // nothing reads (the buffer's states stay those of a request with captures).
-    const bool micromap_work = dxr12_ && (!micromaps_baked_.empty()
+    const bool micromap_work = dxr12_ && (!micromaps_baked_.empty() || !micromap_links_.empty()
                                           || (bake_micromaps_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0
                                               && std::ranges::any_of(micromap_waiting_, [this](const MicromapRead& waiting) { return MaskBakes(waiting.mask); })));
     if (micromap_work) vertex_end = std::max(vertex_end, 1u);
@@ -15049,36 +15062,26 @@ class RtScene12 {
       };
       list->ResourceBarrier(static_cast<UINT>(copied.size()), copied.data());
     }
-    // R-1968 3.1 (c2) / (c3): the bake queue's entries whose mask may be another texture by now go, before anything is
-    // taken and before this request's drawn frames are written: a gone or rebuilt mesh (Record's rule for a bake), a mesh
-    // undrawn for RELEASE_FRAMES and a non-placed one RELEASE_FRAMES after its build (only its capture provably holds the
-    // mask's id) [OURS OP-241: RTXPT's tasks hold their textures, OmmBuildQueue.h:44, :131; the ids here are the addon's].
+    // R-1968 3.1 (c): the bake queue's entries of a gone or rebuilt mesh go (Record's rule for a bake), before anything is
+    // taken. The others wait as long as their mesh is in the scene, drawn or not, and their mask's id with them: the add-on
+    // holds the texture of every mesh it knows (rt_core.hpp KeepMasks), and it forgets a mesh by the number the helper
+    // forgets it by (rt_kept_frames) [RTXPT's tasks hold their textures: OmmBuildQueue.h:44, :131].
 #if defined(RENODX_RECORDER)
     const bool walk = (BakeMutants() & BAKE_MUTANT_KEEP_STALE) == 0;
-    const bool build_age_rule = (BakeMutants() & BAKE_MUTANT_PLACED_RULE_ALL) == 0;
 #else
     constexpr bool walk = true;
-    constexpr bool build_age_rule = true;
 #endif
     if (walk) {
       std::erase_if(micromap_waiting_, [&](const MicromapRead& waiting) {
         const auto mesh = meshes_.find(waiting.key);
         const bool gone = mesh == meshes_.end();
-        const bool rebuilt = !gone && mesh->second.build != waiting.build;
-        const bool stale = !gone && !rebuilt && uint64_t{mesh->second.drawn_frame} + RELEASE_FRAMES < scene_frame;
-        const bool past_build_age = !gone && !rebuilt && !stale && build_age_rule && !mesh->second.placed
-                                    && uint64_t{waiting.built_frame} + RELEASE_FRAMES < scene_frame;
-        if (!gone && !rebuilt && !stale && !past_build_age) return false;
+        if (!gone && mesh->second.build == waiting.build) return false;
         releases_.push_back({.value = own_value_ + 1, .resource = waiting.positions});
 #if defined(RENODX_RECORDER)
         if (gone) {
           ++bake_counts_.gone;
-        } else if (rebuilt) {
-          ++bake_counts_.rebuilt;
-        } else if (stale) {
-          ++bake_counts_.stale;
         } else {
-          ++bake_counts_.past_build_age;
+          ++bake_counts_.rebuilt;
         }
 #endif
         return true;
@@ -15320,28 +15323,18 @@ class RtScene12 {
       // Opacity micromaps (DXR 1.2) baked for leaves built two rounds of the slots back or more (their first compaction and
       // rows read: that slot's next trace, the third after with two requests a frame): their arrays built now from the bakes'
       // upload buffers (none when every triangle has a special index), their BLASes again below.
-      struct MicromapArray {
-        std::unique_ptr<MicromapBake> bake;
-        ComPtr<ID3D12Resource> array;
-        ComPtr<ID3D12Resource> inputs;  // upload: the data, descs, indices (read by the builds alone)
-        uint64_t indices_offset = 0;
-      };
       std::vector<MicromapArray> micromap_arrays;
       if (dxr12_ && !micromaps_baked_.empty()) {
         std::vector<D3D12_RAYTRACING_OPACITY_MICROMAP_ARRAY_DESC> array_descs(micromaps_baked_.size());
         std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC> array_builds;
-        std::vector<std::unique_ptr<MicromapBake>> set_bakes;  // their histograms read by the builds below
-        std::vector<ClusterSet*> array_sets;                   // the sets given an array of array_builds
         uint64_t array_scratch = 0;
         for (std::unique_ptr<MicromapBake>& baked : micromaps_baked_) {
-          ClusterSet* set = nullptr;
           if (baked->set) {
-            const auto found = sets_.find(baked->key);
-            if (found == sets_.end() || found->second.generation != baked->build) {
+            const auto set = sets_.find(baked->key);
+            if (set == sets_.end() || set->second.generation != baked->build) {
               baked.reset();
               continue;
             }
-            set = &found->second;
           } else if (const auto mesh = meshes_.find(baked->key); mesh == meshes_.end() || mesh->second.build != baked->build) {
             releases_.push_back({.value = own_value_ + 1, .resource = std::move(baked->positions)});
             baked.reset();
@@ -15401,36 +15394,14 @@ class RtScene12 {
                                     .ScratchAccelerationStructureData = array_scratch});
             array_scratch = Align(array_scratch + info.ScratchDataSizeInBytes, 256);
           }
-          if (set != nullptr) {
-            // Its templates again, with the micromaps (the old ones given back once the GPU is past this request); a set
-            // whose triangles are all wholly opaque or clear keeps its templates (no array).
-            if (array) {
-              pending_set_frees_.push_back({.value = own_value_ + 1, .template_first = set->template_first,
-                                            .templates = (set->template_first != UINT32_MAX) ? set->clusters : 0u});
-              set->template_first = UINT32_MAX;
-              // Past this request's followers too: the Light Bounce's and reflections' requests trace its scene.
-              for (auto* kept : {std::addressof(set->micromaps), std::addressof(set->micromap_inputs)}) {
-                if (*kept) releases_.push_back({.value = own_value_ + 1 + SLOTS, .resource = std::move(*kept)});
-              }
-              set->micromaps = std::move(array);
-              set->micromap_inputs = std::move(inputs);
-              set->micromap_indices = indices_offset;
-              array_sets.push_back(set);
-              ++micromap_tally_[3];
-#if defined(RENODX_RECORDER)
-              if (journal_on_) {
-                set_journal_[baked->key] = {.build = set->generation, .unread = baked->gpu && baked->indices.empty(), .data = baked->data, .descs = baked->descs,
-                                            .indices = baked->indices, .histogram = baked->histogram};
-              }
-#endif
-            }
-            set_bakes.push_back(std::move(baked));
+          if (baked->set && !array) {
+            baked.reset();  // all its triangles wholly opaque or clear: it keeps its templates
             continue;
           }
           micromap_arrays.push_back({.bake = std::move(baked), .array = std::move(array), .inputs = std::move(inputs), .indices_offset = indices_offset});
         }
         std::erase(micromaps_baked_, nullptr);
-        if (!array_builds.empty() && ensure_scratch(array_scratch)) {
+        if (!array_builds.empty() && !TestBakeNoRoom(1) && ensure_scratch(array_scratch)) {
           Mark(list, L"micromaps");
           for (auto& build : array_builds) {
             build.ScratchAccelerationStructureData += scratch_->GetGPUVirtualAddress();
@@ -15443,19 +15414,43 @@ class RtScene12 {
             slow_report_ += std::format("{}[TW ray tracing] Micromaps: the first bake's arrays built at request {} ({} arrays).",
                                         (slow_report_.empty() ? "" : "\n"), own_value_ + 1, array_builds.size());
           }
-        } else if (!array_builds.empty()) {
+          for (MicromapArray& made : micromap_arrays) {
+            if (!made.bake->set) continue;
+            // The set's templates again, with the micromaps (the old ones given back once the GPU is past this request).
+            ClusterSet& set = sets_.at(made.bake->key);
+            pending_set_frees_.push_back({.value = own_value_ + 1, .template_first = set.template_first,
+                                          .templates = (set.template_first != UINT32_MAX) ? set.clusters : 0u});
+            set.template_first = UINT32_MAX;
+            // Past this request's followers too: the Light Bounce's and reflections' requests trace its scene.
+            for (auto* kept : {std::addressof(set.micromaps), std::addressof(set.micromap_inputs)}) {
+              if (*kept) releases_.push_back({.value = own_value_ + 1 + SLOTS, .resource = std::move(*kept)});
+            }
+            set.micromaps = std::move(made.array);
+            set.micromap_inputs = std::move(made.inputs);
+            set.micromap_indices = made.indices_offset;
+            ++micromap_tally_[3];
 #if defined(RENODX_RECORDER)
-          bake_counts_.failed += static_cast<uint64_t>(std::ranges::count_if(micromap_arrays, [](const MicromapArray& made) { return made.array.Get() != nullptr; }));
+            if (journal_on_) {
+              set_journal_[made.bake->key] = {.build = set.generation, .unread = made.bake->gpu && made.bake->indices.empty(), .data = made.bake->data,
+                                              .descs = made.bake->descs, .indices = made.bake->indices, .histogram = made.bake->histogram};
+            }
 #endif
-          std::erase_if(micromap_arrays, [](const MicromapArray& made) { return made.array.Get() != nullptr; });
-          // No list builds the sets' arrays: their next templates are made without them.
-          for (ClusterSet* set : array_sets) {
-            set->micromaps.Reset();
-            set->micromap_inputs.Reset();
           }
-          micromap_tally_[3] -= static_cast<uint32_t>(array_sets.size());
+          std::erase_if(micromap_arrays, [](const MicromapArray& made) { return made.bake->set; });
+        } else if (!array_builds.empty()) {
+          // No scratch memory now: the bakes stay listed [NVIDIA RTX Remix, rtx_opacity_micromap_manager.cpp:2468-2470].
+          for (MicromapArray& made : micromap_arrays) {
+            if (made.array) {
+              micromaps_baked_.push_back(std::move(made.bake));
+            }
+          }
+          std::erase_if(micromap_arrays, [](const MicromapArray& made) { return made.bake == nullptr; });
         }
       }
+      // The arrays built by an earlier request whose BLAS found no room then [as RTX Remix keeps its built micromaps for the next
+      // BLAS build: rtx_opacity_micromap_manager.cpp:2443-2450, rtx_accel_manager.cpp:1226, :1239].
+      micromap_arrays.insert(micromap_arrays.end(), std::make_move_iterator(micromap_links_.begin()), std::make_move_iterator(micromap_links_.end()));
+      micromap_links_.clear();
 
       // The BLASes, built together: static ones once (for tracing, then compacted), the units' one refitted to this
       // request's poses while its draws are the same (rebuilt every UNITS_REBUILD_FRAMES or when they change).
@@ -15520,8 +15515,7 @@ class RtScene12 {
       std::vector<MicromapRead> micromap_reads = std::move(set_micromap_reads);
       leaf_micromaps_ = bake_micromaps_ && dxr12_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0;
       size_t micromap_room = leaf_micromaps_
-                                 ? MICROMAP_BAKES - std::min(MICROMAP_BAKES, micromap_reads_.size() + micromap_queue_.size()
-                                                                                 + MicromapsBaking() + micromaps_baked_.size())
+                                 ? MICROMAP_BAKES - std::min(MICROMAP_BAKES, MicromapsUnderWay())
                                  : 0u;
 #if defined(RENODX_RECORDER)
       if (SnapshotWaiting()) micromap_room = 0;
@@ -15605,7 +15599,7 @@ class RtScene12 {
           const bool bakes_now = micromap_room != 0 && MaskBakes(mask);
           micromap_reads.push_back({.key = capture.key, .build = mesh.build, .first_vertex = capture.first_vertex, .triangles = mesh.triangles,
                                     .uv_offset = placement.uv_offset, .mask = mask, .grass = mesh.grass, .cutoff = cutoff_of(shared.rt_capture_cutoffs[index]),
-                                    .gpu = gpu_bakes, .built_frame = scene_frame, .kept = !bakes_now});
+                                    .gpu = gpu_bakes, .kept = !bakes_now});
           if (bakes_now) {
             --micromap_room;
           }
@@ -15675,11 +15669,15 @@ class RtScene12 {
             .OmmTriangles = {.pTriangles = &micromap_triangles[index], .pOmmLinkage = &micromap_linkages[index]},
         };
         uint64_t bytes = 0;
-        BlasPlace blas = build_static(&micromap_geometries[index], &bytes);
+        BlasPlace blas;
+        if (!TestBakeNoRoom(2)) {
+          blas = build_static(&micromap_geometries[index], &bytes);
+        }
         if (blas.address == 0) {
-#if defined(RENODX_RECORDER)
-          ++bake_counts_.failed;
-#endif
+          // Read by the array's build alone, and let go past it above.
+          made.bake->gpu_arrays.Reset();
+          made.bake->gpu_descs.Reset();
+          micromap_links_.push_back(std::move(made));
           continue;
         }
         if (details_) {
@@ -15702,9 +15700,9 @@ class RtScene12 {
 #endif
         ++micromaps_built;
       }
-      // What they did not keep (their positions and inputs; the arrays of leaves gone or without room) goes once the GPU
-      // is past this request.
+      // What they did not keep (their positions and inputs; the arrays of leaves gone) goes once the GPU is past this request.
       for (MicromapArray& made : micromap_arrays) {
+        if (!made.bake) continue;  // in micromap_links_
         for (ComPtr<ID3D12Resource>* resource : {std::addressof(made.array), std::addressof(made.inputs), std::addressof(made.bake->positions)}) {
           if (*resource) releases_.push_back({.value = own_value_ + 1, .resource = std::move(*resource)});
         }
@@ -16266,8 +16264,7 @@ class RtScene12 {
         const auto keep = [&](const MicromapRead& read, uint64_t positions_offset) {
           if (defer_drop) return;
           micromap_waiting_.push_back({.key = read.key, .build = read.build, .triangles = read.triangles, .uv_offset = read.uv_offset, .mask = read.mask,
-                                       .grass = read.grass, .cutoff = read.cutoff, .positions = positions, .positions_offset = positions_offset,
-                                       .built_frame = read.built_frame});
+                                       .grass = read.grass, .cutoff = read.cutoff, .positions = positions, .positions_offset = positions_offset});
 #if defined(RENODX_RECORDER)
           ++bake_counts_.kept_at_build;
           // Read by its BLAS rebuild requests later (not logged), as a bake's inputs below.
@@ -18237,7 +18234,7 @@ class RtScene12 {
                                   static_cast<double>((units_built || units_clustered) ? terrain_triangles : 0u) / 1.0e6,
                                   static_cast<double>((units_built || units_clustered) ? grass_triangles : 0u) / 1.0e6, drawn_grass_word, clusters_built,
                                   templated_built, compact_drawn, sets_.size(), new_set_count, template_builds, meshes_.size(), built, micromaps_built,
-                                  micromap_reads_.size() + micromap_queue_.size() + micromaps_baked_.size(), instance_count, placed_drawn,
+                                  MicromapsUnderWay(), instance_count, placed_drawn,
                                   cluster_room_, bytes >> 20);
     if (profiling_) {
       NeedSum asked;
@@ -18451,9 +18448,10 @@ class RtScene12 {
 
   // The leaves' micromaps on their way: read once the GPU is past their request (their readbacks released), baked one at
   // a time on a thread, then waiting for a request to build them (Record).
-  // The bakes on their way on the workers.
-  size_t MicromapsBaking() const {
-    return static_cast<size_t>(std::ranges::count_if(micromap_baking_, [](const auto& baking) { return baking.valid(); }));
+  // The bakes begun and not in a BLAS yet.
+  size_t MicromapsUnderWay() const {
+    const auto on_workers = static_cast<size_t>(std::ranges::count_if(micromap_baking_, [](const auto& baking) { return baking.valid(); }));
+    return micromap_reads_.size() + micromap_queue_.size() + on_workers + micromaps_baked_.size() + micromap_links_.size();
   }
 
   void AdvanceMicromaps(uint64_t completed) {
@@ -21770,30 +21768,29 @@ class RtScene12 {
   LeftOut left_out_;
   // The opacity micromaps (NVIDIA's OMM SDK; none without omm-lib.dll) of the static alpha-tested meshes and cluster sets:
   // the static meshes waiting for a bake's room in build order (R-1968's bake queue: MicromapRead), then on their way: read
-  // back by a request in flight, read (waiting for the bake thread), on it, baked (waiting for a request to build them).
+  // back by a request in flight, read (waiting for the bake thread), on it, baked (waiting for a request to build them), their
+  // arrays built (waiting for a BLAS's room).
   bool bake_micromaps_ = false;
   std::vector<MicromapRead> micromap_waiting_;
   std::vector<std::unique_ptr<MicromapBake>> micromap_reads_;
   std::vector<std::unique_ptr<MicromapBake>> micromap_queue_;
   std::array<std::future<std::unique_ptr<MicromapBake>>, MICROMAP_WORKERS> micromap_baking_;
   std::vector<std::unique_ptr<MicromapBake>> micromaps_baked_;
+  std::vector<MicromapArray> micromap_links_;
   // Since the last log line: meshes baked, their data's bytes, failed (or refused: EnoughTrianglesKept), of them
   // alpha-tested sets (their templates rebuilt).
   std::array<uint64_t, 4> micromap_tally_ = {};
 #if defined(RENODX_RECORDER)
   // R-1968's bake census (BakeCensus) since the scene began: static masked meshes' bakes failed, new meshes kept at their
-  // build (no room), queue entries dropped (mesh gone, rebuilt, undrawn RELEASE_FRAMES, non-placed past its build age),
-  // cancelled at a new scene, queued at a play's load (RENODX_TW_PLAY_BAKE_UNBAKED) and non-placed records left out there.
+  // build (no room), queue entries dropped (mesh gone, rebuilt), cancelled at a new scene and queued at a play's load
+  // (RENODX_TW_PLAY_BAKE_UNBAKED).
   struct BakeCounts {
     uint64_t failed = 0;
     uint64_t kept_at_build = 0;
     uint64_t gone = 0;
     uint64_t rebuilt = 0;
-    uint64_t stale = 0;
-    uint64_t past_build_age = 0;
     uint64_t cancelled = 0;
     uint64_t queued_at_load = 0;
-    uint64_t non_placed_at_load = 0;
   };
   BakeCounts bake_counts_;
 #endif
