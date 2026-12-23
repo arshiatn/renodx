@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_soldier_passes' }
-$Controls = @('pose_now', 'next_record', 'place_of_depth', 'no_jitter', 'no_base', 'every_dispatch', 'front_only', 'not_turned', 'two_corners', 'no_further', 'depth_before', 'no_raster_rule', 'no_sums', 'no_check')
+$Controls = @('pose_now', 'next_record', 'place_of_depth', 'no_jitter', 'no_base', 'every_dispatch', 'front_only', 'not_turned', 'two_corners', 'no_further', 'depth_before', 'no_raster_rule', 'no_sums', 'no_check', 'no_box')
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'soldier_passes.exe'
 if ($Step -ne 'run') {
@@ -25,11 +25,15 @@ if (-not $NoLock) {
 $failed = @()
 try {
   $folder = Join-Path $repoRoot 'src\games\twattila'
+  # Some scenes with the vertex number, which only SoldierNumber=vertex draws with: their rows are told, the controls compare with them (1: a row failed).
   $plain = @(& $exe $folder | ForEach-Object { Write-Host $_; $_ })
-  if ($LASTEXITCODE -ne 0) { $failed += 'the test' }
+  if ($LASTEXITCODE -notin 0, 1) { $failed += 'the test' }
   # A run's rows in their order: whether each held.
   $rowsOf = { param($lines) @($lines | Where-Object { $_ -cmatch '^  (ok|FAIL) ' } | ForEach-Object { $_ -cmatch '^  ok ' }) }
   $plainRows = & $rowsOf $plain
+  # What the add-on draws with (SoldierNumber=first, the default): every row holds.
+  & $exe $folder first | ForEach-Object { Write-Host $_ }
+  if ($LASTEXITCODE -ne 0) { $failed += 'the arm first' }
   if (-not $NoControls) {
     foreach ($control in $Controls) {
       $lines = @(& $exe $folder $control)

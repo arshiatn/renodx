@@ -93,7 +93,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     // over the distances to the reach: the colour x 4 pi reach^2 / 30 (linear / 12); the constant falls out of the picks.]
     // guard output: a negative colour the addon sends counts as 0, as LightArriving's (rt_scene.hlsli); box O-MA3 (the
     // census of AddLocalLight colours).
-    power = Luminance(max(torch.colour, 0.f)) * torch.place.w * torch.place.w * ((torch.kind == LIGHT_LINEAR) ? 2.5f : 1.f);
+    power = Luminance(max(torch.colour, 0.f)) * torch.place.w * torch.place.w * (((torch.kind & LIGHT_LINEAR) != 0u) ? 2.5f : 1.f);
   }
   light_pdf_mips[0][id.xy] = power;
 }

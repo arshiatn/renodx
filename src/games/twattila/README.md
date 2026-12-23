@@ -38,6 +38,9 @@
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 - Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
   foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
+- Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
+  what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
+- Fixed: on the campaign map screen-space reflections stretch less behind trees and coasts. (Not run in game.)
 
 ## Dev, plants on cards with less memory (2026-12-22; 64-bit helper; built only, not installed, not run in game)
 
@@ -74,7 +77,7 @@
   The motion's in-draw targets are 32 bits a channel then, whatever Motion Vector Precision says, and there are two pairs of them
   (12 more bytes a pixel of the render size: 100 MB at 4K DLAA, 44 MB at DLSS Quality). No room for the second pair: the old way at that size.
 - New: **Fast Soldier Vertices** (on, NVIDIA cards): the soldiers' vertex shaders read their vertices themselves.
-- ReShade.ini, for tests: [Attila] SoldierMotion=old, SoldierNumber=vertex / primitive / nvidia.
+- ReShade.ini, for tests: [Attila] SoldierMotion=old, SoldierNumber=first (the default: SV_PrimitiveID while NVIDIA's shader is checked) / vertex / primitive / nvidia.
 
 ## Dev, buildings and trees out of view (2026-12-22; 64-bit; built only, not installed, not run in game)
 
@@ -155,6 +158,8 @@
 
 - Changed: PC latency tools such as FrameView now get their markers on AMD and Intel cards too, and on NVIDIA cards
   Reflex's flash square also works without frame generation.
+- Fixed: without DLSS Frame Generation these tools showed about one frame too much latency. The number is lower now; the
+  game itself feels the same as before.
 
 ## Dev, sharpness (2026-12-22; 32-bit; built only, not installed, not run in game)
 

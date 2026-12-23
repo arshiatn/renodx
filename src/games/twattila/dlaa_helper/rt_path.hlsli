@@ -1240,6 +1240,7 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
     LightPick pick;
     float weight;
     float3 place;
+    bool real;
 #if defined(PATH_REGIR)
     if (TORCH_REGIR) {
       RTXDI_RandomSamplerState rng = RabSampler(own_seed + uint4(0u, 0u, 0u, TORCH_KIND_SHIFT));
@@ -1248,7 +1249,9 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
           RTXDI_InitializeLocalLightSelectionContextReGIRRIS(rng, RegirLights(), RegirLightTiles(), regir, at);
       pick = PickTorchLight(cell, surface, normal, rng);
       weight = pick.weight;
-      place = ListedLightOf(pick.index, false).place.xyz;
+      const ListedLight torch = ListedLightOf(pick.index, false);
+      place = torch.place.xyz;
+      real = (torch.kind & TORCH_REAL) != 0u;
     } else
 #endif
     {
@@ -1256,12 +1259,13 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
       pick = PickLocalLight(surface, normal, Random(own_seed), total);
       weight = total / max(pick.weight, 1e-30f);
       place = lights[pick.index].xyz;
+      real = LightReal(pick.index);
     }
     if (pick.weight <= 0.f) continue;
     float chance;
     const float2 random = float2(Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT)),
                                  Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT + TORCH_KIND_SHIFT)));
-    const float3 to_point = LightPoint(surface, place, light_size, random, chance) - surface;
+    const float3 to_point = LightPoint(surface, place, light_size, random, real, chance) - surface;
     const float point_distance = length(to_point);
     if (LightReaches(surface, to_point / point_distance, point_distance)) sum += pick.arriving * weight;
   }
@@ -4336,16 +4340,20 @@ void ReflectPixel(uint2 id) {
   // and a ray toward the wall folded off it came back open (the reference: concave edges 1.35x its open share, traced
   // reflections leaking at the bases of walls). The neighbours on its surface only (the sky and those past a depth edge
   // left out, ReuseTexel's 10 %): water beside a wading unit, a hull or the horizon still folds (ATN's debug36).
+  // Nor is there a plane without a neighbour on each axis (a tree's tip before the sky; at the screen's edge one is the pixel itself).
   bool fold = true;
+  bool2 beside = false;
   const float4 sides[4] = {neighbours.left, neighbours.right, neighbours.above, neighbours.below};
   [unroll]
   for (uint side = 0u; side < 4u; ++side) {
     const float3 to_neighbour = sides[side].xyz - position.xyz;
+    beside[side / 2u] = beside[side / 2u] || (sides[side].w > 0.f && any(to_neighbour != 0.f));
     if (sides[side].w > 0.f && abs(sides[side].w - position.w) <= 0.1f * position.w
         && abs(dot(to_neighbour, surface_normal)) > 0.2f * length(to_neighbour)) {
       fold = false;
     }
   }
+  fold = fold && all(beside);
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
   const float3 origin = RayOrigin(position, normal, PlanarOf(position, normal, neighbours));
   const float roughness = GuideRoughness(saturate(raw_roughness));

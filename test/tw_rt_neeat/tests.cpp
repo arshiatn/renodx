@@ -1227,7 +1227,7 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   Report(!misplaced, "5 fault no_room_for_sharcs_numbers: " + wrong_places);
   const std::string grey_bridge = Faulty(paths, "rt_neeat.hlsli", "grey", {{"  if (neeat_firefly == 0.f) return light;", "  if (neeat_firefly == 0.f) return NeeatNvidiaLuminance(light);"}});
   const std::vector<std::tuple<std::string, Changes, float>> faults = {
-      {"every_ray_to_the_centre", {{"ListedLightOf(pick.light, false).place.xyz, light_size, random", "ListedLightOf(pick.light, false).place.xyz, 0.f, random"}}, 1.f},
+      {"every_ray_to_the_centre", {{"torch.place.xyz, light_size, random", "torch.place.xyz, 0.f, random"}}, 1.f},
       {"torches_the_tile_does_not_list", {{"(light >= 128u || SetBit(surface.members, light) == 0u)", "light >= 128u"}}, 0.25f},
       {"grey_light", {{"\"./rt_neeat.hlsli\"", "\"" + grey_bridge + "\""}}, 0.25f},
   };

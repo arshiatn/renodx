@@ -234,16 +234,16 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   if (!twattila::rt_scene::SceneCoverage(native, shader)) return false;
   // Masks at a tiled UV leave a quarter of the opacity atlas to the plain ones (soldiers' clothing, leaves), as rt_core's cut-out
   // units do: a masked mesh without a slice is out of the rays, without any sun shadow. One view of the camp has 160 masks.
-  if (shader->uv_scale_slot != twattila::rt_scene::NO_UV_SCALE) {
+  if (shader->mask_transform != nullptr) {
     ComPtr<ID3D11ShaderResourceView> mask;
     ComPtr<ID3D11Resource> mask_texture;
-    native->PSGetShaderResources(0, 1, mask.GetAddressOf());
+    native->PSGetShaderResources(shader->mask_slot, 1, mask.GetAddressOf());
     if (mask) {
       mask->GetResource(mask_texture.GetAddressOf());
     }
     auto& runtime = twattila::rt_scene::internal::runtime;
     const std::shared_lock lock(runtime.mutex);
-    if (runtime.atlas_slices.size() >= twattila::dlaa_bridge::RT_ATLAS_SLICES / 4 * 3 && !runtime.atlas_slices.contains(mask_texture.Get())) return false;
+    if (runtime.atlas_slices.size() >= twattila::dlaa_bridge::RT_ATLAS_SLICES / 4 * 3 && !runtime.atlas_slices.contains(twattila::rt_scene::internal::AtlasKey(mask_texture.Get(), shader->mask_channel, shader->mask_limit))) return false;
   }
   // Skinned: bone indices, or a vertex buffer compute writes (the skin cache).
   ComPtr<ID3D11Buffer> vertices;
@@ -863,8 +863,8 @@ inline const twattila::rt_scene::Host HOST = {
     .capture_camera = [](ID3D11DeviceContext*, twattila::rt_scene::Camera*) { return true; },
     .scene_draw = internal::SceneDraw,
     // The masked prepass shaders that dither (134 of the packs' 290 at a plain UV, 457 of 465 at a tiled one) discard where
-    // alpha + dither / 6 - 0.5 < 0.3333, the dither 0 to 5 over a few frames: half covered at this alpha, its mean. The others cut
-    // at 0.3333 itself; the rays have one cut-off a game. Masks at a tiled UV are in the scene.
+    // alpha + dither / 6 - 0.5 < 0.3333, the dither 0 to 5 over a few frames: half covered at this alpha, its mean. The others'
+    // own cut-off is read from their code (SceneShader::mask_limit). Masks at a tiled UV are in the scene.
     .leaf_cutoff = 0.4167f,
     .mask_uv_scales = true,
     .skinned_code = internal::Skinned,

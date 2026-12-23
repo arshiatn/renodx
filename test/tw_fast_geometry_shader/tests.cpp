@@ -87,8 +87,14 @@ static BOOL RecordedFlush(HANDLE file) {
 
 #include "../tw_particle_history/mock_reshade.hpp"
 
-// The keys of ReShade.ini, none of them set.
-extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
+// ReShade.ini's [Attila] SoldierNumber, empty: not there. No other key is set.
+static std::string soldier_number;
+extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char* key, char* value, size_t* size) {
+  if (soldier_number.empty() || std::string_view(key) != "SoldierNumber" || *size <= soldier_number.size()) return false;
+  std::memcpy(value, soldier_number.c_str(), soldier_number.size() + 1);
+  *size = soldier_number.size();
+  return true;
+}
 static std::vector<void*> destroy_listeners;
 extern "C" __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event event, void* listener) {
   if (event == reshade::addon_event::destroy_device) destroy_listeners.push_back(listener);
@@ -448,11 +454,13 @@ static void Presents(Game* game, int frames) {
 // Until the check has its word (at most 5 s).
 static void Settle(Game* game) {
   using fgs::internal::Phase;
+  const uint64_t start = GetTickCount64();
   for (int count = 0; count < 1000; ++count) {
     Present(game);
     const Phase phase = fgs::internal::state.phase;
     if (phase == Phase::RESTING) {
       Present(game);  // the shaders asked for meanwhile get their places
+      std::printf("time: %zu shaders checked after %d presents, %llu ms by the clock\n", fgs::internal::state.checked, count + 1, GetTickCount64() - start);
       return;
     }
     if (phase == Phase::STOPPED) return;
@@ -952,6 +960,16 @@ static void DevicePart() {
 
 static void HostPart() {
   namespace host = twattila::soldier_host;
+  // While NVIDIA's shader has no answer: SV_PrimitiveID, but with SoldierNumber=vertex.
+  for (const char* number : {"", "first", "nvidia", "vertex"}) {
+    NewProcess();
+    soldier_number = number;
+    const auto numbers = host::Install({}, fgs::shaders);
+    const bool vertex = soldier_number == "vertex";
+    Row(numbers && numbers->primitive_id_first == !vertex && (numbers->find == nullptr) == vertex, std::format("SoldierNumber={}: {} first", number, vertex ? "the vertex number" : "SV_PrimitiveID"));
+    host::Uninstall();
+  }
+  soldier_number.clear();
   const auto start = [] {
     NewProcess();
     const auto numbers = host::Install({}, fgs::shaders);

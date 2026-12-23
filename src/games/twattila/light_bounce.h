@@ -9,7 +9,7 @@
 // Light Bounce (Experimental): the constants of its passes (b12), set by the addon (light_bounce.hpp).
 struct LightBounceConstants {
   float strength;   // x the bounced light (0: off)
-  float radius;     // metres
+  float radius;     // the view's units (metres x units_per_metre)
   float thickness;  // metres behind each depth sample (the ambient occlusion's Thickness)
   float steps;      // samples per side of a slice
   float slices;     // directions around the view vector
@@ -41,8 +41,10 @@ struct LightBounceConstants {
   // specular toward the camera included.
   float diffuse_light;
   float sun_direction_first;  // SunDraw::sun_direction: where lighting_VS_PS' sun direction starts (0 c0.x, 1 c0.y)
+  // The view's units a metre (the campaign map's scale; 1: a battle, every other engine) [NV: RTX Remix raytrace_args.h:426
+  // metersToWorldUnitScale: a length given in metres x it].
+  float units_per_metre;
   // To a multiple of 16 bytes (D3D11 refuses other constant buffer sizes); plain floats (an HLSL array pads each one).
-  float padding0;
   float padding1;
 };
 

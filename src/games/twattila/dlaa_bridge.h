@@ -62,7 +62,7 @@ struct RtLight {
   float place[3];
   float reach;
   float colour[3];
-  uint32_t kind;  // RT_LIGHT_SMOOTH, RT_LIGHT_LINEAR
+  uint32_t kind;  // RT_LIGHT_SMOOTH, RT_LIGHT_LINEAR, beside it RT_LIGHT_REAL
 };
 static_assert(sizeof(RtLight) == 32);
 // The lit mask's tiles (v31): a tile's RT_MAX_LIGHTS lights a byte each (RT_NO_LIGHT past the last), its eight words at
@@ -74,6 +74,9 @@ constexpr uint32_t LightTileRows(uint32_t height) { return ((height + RT_LIGHT_T
 // d and reach r.
 constexpr uint8_t RT_LIGHT_SMOOTH = 0;  // (1 - d / r)^2 (older addons: every light)
 constexpr uint8_t RT_LIGHT_LINEAR = 1;  // 1 - d / r
+// A bit beside the falloff's (kinds 8 and 9; bits 1 and 2 are R-1639's): the light is a real one, RTX Remix's sphere light fitted
+// to that falloff (torch_falloff.hlsli).
+constexpr uint8_t RT_LIGHT_REAL = 8;
 // Shared::rt_di_flags (v32, the addon's; helpers from PT DI step 4c on): Path-Traced Torch Light, NVIDIA's RTXDI lighting
 // the listed torches of each pixel that reaches more than four; their mask words 0, the addon adds the helper's light at
 // the point lights' draw. The addon's rules with it:
@@ -539,6 +542,10 @@ constexpr uint32_t RT_SCENE_RIVER_REAL_WATER = 2048;
 // too, NVIDIA's at once (:563). At a jump of the camera everything stays, where NVIDIA drops all it does not see (:549, :565):
 // it is the same battle; a new one is told by the loading screen.] Without it (Warhammer III's kept meshes) the old rules.
 constexpr uint32_t RT_SCENE_OWN_MOTION = 1u << 20;
+// The camera moved more than 3 m since the last traced frame in a host of Unreal's (rt_core Host::unreal; older helpers ignore it):
+// a placed instance this frame does not draw is gone, seen or not, where the Total War games keep it (RT_SCENE_OWN_MOTION) [NV:
+// dxvk-remix rtx_draw_call_tracker.cpp:549, its cut rtx_camera.cpp:126-128]. A mesh captured as drawn stays its 300 frames.
+constexpr uint32_t RT_SCENE_CAMERA_CUT = 1u << 22;
 // The helper this header is built with gives water at a ray's hit its own mirror (R-2386 S4 and its water part turn it on
 // and read RT_SCENE_RIVER_REAL_WATER). Off, the add-on has no row for it.
 constexpr bool RT_WATER_HITS = false;

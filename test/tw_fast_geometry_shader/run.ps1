@@ -41,6 +41,7 @@ $Faults = @(
       @('  if (state.checked == 0) return', '  if (state.checked == 0 && !Fault("form_claimed")) return')) },
   @{ Name = 'once_a_start'; Parts = , 'device'; Places = @(, @("  state = {};`n  internal::last_draw_frame.store(0);", "  if (!Fault(`"once_a_start`")) state = {};`n  internal::last_draw_frame.store(0);")) },
   @{ Name = 'unload_left_out'; Parts = , 'host'; File = 'soldier_host.hpp'; Places = @(, @("  fast_geometry_shader::Uninstall();`n", "  if (!Fault(`"unload_left_out`")) fast_geometry_shader::Uninstall();`n")) },
+  @{ Name = 'vertex_number_first'; Parts = , 'host'; File = 'soldier_host.hpp'; Places = @(, @('.primitive_id_first = number != "vertex",', '.primitive_id_first = number != "vertex" && !Fault("vertex_number_first"),')) },
   @{ Name = 'loss_not_told'; Parts = , 'host'; File = 'soldier_host.hpp'; Places = @(, @('    device_loss::note_removed.store(fast_geometry_shader::NoteDeviceLoss', '    if (!Fault("loss_not_told")) device_loss::note_removed.store(fast_geometry_shader::NoteDeviceLoss')) },
   @{ Name = 'any_vendor'; Parts = , 'vendor'; Places = @(, @('  if (!dlaa_bridge::OnNvidia() || device == nullptr', '  if ((!dlaa_bridge::OnNvidia() && !Fault("any_vendor")) || device == nullptr')) },
   @{ Name = 'bindings_left'; Parts = , 'bindings'; Places = @(

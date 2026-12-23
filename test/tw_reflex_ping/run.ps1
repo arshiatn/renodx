@@ -1,5 +1,5 @@
 # PC Latency Stats' ping and markers (tests.cpp: no draws, its windows on a desktop of their own; the marker cases make a D3D11 device).
-# -Before: an older reflex.hpp, whose NVIDIA markers have to be today's and which P7 has to refuse (it sent none on another vendor's GPU).
+# -Before: the reflex.hpp before R-2759 (a ping read first carried the next frame's number): each check of such a ping has to refuse it, no other.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$OutDir, [string]$Before, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -33,6 +33,10 @@ $faults = [ordered]@{
   driver_beside_xell    = @('(result == 0 && !paced)', '(result == 0)')
   number_from_before    = @("    ++state.frame;`n    if (marking", '    if (marking')
   ping_from_before      = @("    internal::pinger.pinged = false;`n", '')
+  own_ping_from_before  = @("    internal::pinger.pinged_here = false;`n", '')
+  ping_to_the_next      = @('if (GetCurrentThreadId() == pinger.present_thread)', 'if (false)')
+  ping_thread_not_asked = @('if (GetCurrentThreadId() == pinger.present_thread)', 'if (true)')
+  late_ping_not_taken   = @('const bool pinged_late = pinger.pinged_here.exchange(false);', 'const bool pinged_late = false;')
   test_present_counts   = @('!std::exchange(state.in_present, false) || ', '')
   no_line_in_the_log    = @('if (marking && !dlaa_bridge::OnNvidia())', 'if (false)')
 }
@@ -59,7 +63,7 @@ if (-not $NoBuild) {
   }
   if ($Before) {
     Copy-Header ([IO.File]::ReadAllText($Before)) 'reflex_copy'
-    & $clang @flags /I $testBuild /DREFLEX_COPY /DREFLEX_BEFORE "$PSScriptRoot\tests.cpp" /Fe:reflex_before.exe @libraries
+    & $clang @flags /I $testBuild /DREFLEX_COPY "$PSScriptRoot\tests.cpp" /Fe:reflex_before.exe @libraries
     if ($LASTEXITCODE -ne 0) { throw 'the older reflex.hpp: compile failed' }
   }
 }
@@ -76,11 +80,12 @@ foreach ($name in $faults.Keys) {
 }
 if ($Before) {
   $lines = @(& "$testBuild\reflex_before.exe")
-  $other = @($lines -match '^FAIL: P7').Count
-  $nvidia = @($lines -match '^FAIL' -notmatch 'P7').Count
+  $read_first = @($lines -match '^(PASS|FAIL): .*a ping read first')
+  $refused = @($read_first -match '^FAIL').Count
+  $others = @($lines -match '^FAIL' -notmatch 'a ping read first').Count
   $passed = @($lines -match '^PASS').Count
-  $held = $other -eq 3 -and $nvidia -eq 0 -and $passed -ne 0
-  "$(if ($held) { 'PASS' } else { 'FAIL' }): the older reflex.hpp: P7 refuses it ($other of 3); its NVIDIA markers are today's ($passed the same, $nvidia not)"
+  $held = $refused -ne 0 -and $refused -eq $read_first.Count -and $others -eq 0 -and $passed -ne 0
+  "$(if ($held) { 'PASS' } else { 'FAIL' }): the older reflex.hpp: $refused of $($read_first.Count) checks of a ping read first refuse it, $others others do; $passed pass"
   if (-not $held) { $failed += 'the older reflex.hpp' }
 }
 if ($failed.Count) { throw "Reflex ping test failed: $($failed -join ', ')" }

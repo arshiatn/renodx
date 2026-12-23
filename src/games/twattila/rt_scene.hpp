@@ -386,7 +386,9 @@ inline const Host TW_HOST = {
     .main_view = frame_history::MainViewport,
     .rewrite_guides = anti_aliasing::RewriteGuides,
     .trace_guides = anti_aliasing::TraceGuides,
-    .positions_code = __rt_positions_eye,
+#if __has_include(<embed/rt_positions_eye.h>)
+    .positions_code = __rt_positions_eye,  // a game without the shader keeps rt_positions
+#endif
 };
 
 namespace internal {

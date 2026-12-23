@@ -839,6 +839,7 @@ inline const twattila::rt_scene::Host HOST = {
         },
     .scene_draw = internal::SceneDraw,
     .leaf_cutoff = LEAF_CUTOFF,
+    .mask_uv_scales = true,
     // Soldiers and horses: their vertices named bones by no input semantic (every frame's instances and bones come as POSITION /
     // TEXCOORD rows with the animation map, or a matrix stack), so by the names of those two in the shader's own description.
     .skinned_code = [](std::span<const uint8_t> code) {

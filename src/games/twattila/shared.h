@@ -150,7 +150,7 @@ struct ShaderInjectData {
 
   float game_mid_tones;  // Game's Own Mid Tones (Experimental): 1 the S-curve and the colour matrix read AttilaMidToneScale's copy
 
-  float units_per_metre;  // GT-VBAO: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
+  float units_per_metre;  // GT-VBAO, the bounce, the reflections: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
 };
 
 #define SI shader_injection

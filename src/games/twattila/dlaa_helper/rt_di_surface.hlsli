@@ -112,10 +112,11 @@ struct DiLocalLight {
   float4 place;  // xyz its world position, w its reach
   float3 colour;
   bool linear_falloff;
+  bool real;  // torch_falloff.hlsli
 };
 DiLocalLight DiLightOf(uint index, bool last) {
   const ListedLight torch = ListedLightOf(index, last);
-  DiLocalLight light = {torch.place, torch.colour, torch.kind == LIGHT_LINEAR};
+  DiLocalLight light = {torch.place, torch.colour, (torch.kind & LIGHT_LINEAR) != 0u, (torch.kind & TORCH_REAL) != 0u};
   if (last && trace_step.w != 0.f) light.place.xyz += trace_step.xyz;  // kept from the last trace's eye
   return light;
 }
@@ -126,9 +127,11 @@ DiLocalLight DiLightOf(uint index, bool last) {
 // the lowdef shaders' lights to the game (none drawn in any timing capture), so no lowdef light reaches DI. Deviation
 // from the game's shader (it takes the colour as sent, unclamped): the colour at 0 and up, as the paths' LightArriving
 // takes it (rt_scene.hlsli), so no light is negative (fa9_ U3: the one source of negative DI light found; B2).
+// `light_point`: the point of the light's sphere that the pass picked, or its centre. The game's light is the same for every
+// point; a real one (torch_falloff.hlsli) lights the same material from that point, its light there over the point's chance.
 // src: commit:01010d235 TwPointLight, the game's 40 point-light shaders (bit-exact on WARP, test/tw_point_light).
 // DI_PAIR (rt_di_shade): in TwPointLight's two parts as well.
-float3 DiLight(uint4 texel, float3 position, DiLocalLight light
+float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_point
 #if defined(DI_PAIR)
                , out float3 matte, out float3 shine
 #endif
@@ -142,18 +145,25 @@ float3 DiLight(uint4 texel, float3 position, DiLocalLight light
   surface.position = position;
   surface.model = texel.w & 0xFFu;
   // dev: commit:5c04b1019: the colour at 0 and up, the game's shader takes it unclamped; no DI light is negative (B2).
-  return TwPointLight(surface, light.place, max(light.colour, 0.f), light.linear_falloff, sun[uint2(1, 0)].xyz,
-                      sun[uint2(SUN_LIGHT_TEXEL, 0)].w, 1.f, false
+  const float3 colour = max(light.colour, 0.f);
+  const float diffuse_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
+  float3 light_to_pixel;
+  float falloff = TwPointLightFalloff(position, light.place, light.linear_falloff, light_to_pixel);
+  if (light.real) {
+    light_to_pixel = normalize(position - light_point);
+    falloff = RealLightFalloff(light.place, colour * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f), light.linear_falloff, position, light_point);
+  }
+  return TwPointLightAlong(surface, light_to_pixel, falloff, colour, sun[uint2(1, 0)].xyz, diffuse_scale, 1.f, false
 #if defined(DI_PAIR)
-                      , matte, shine
+                           , matte, shine
 #endif
-                      );
+                           );
 }
 #if defined(DI_PAIR)
 // The whole light alone: the pick's target (rt_rtxdi_bridge.hlsli).
-float3 DiLight(uint4 texel, float3 position, DiLocalLight light) {
+float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_point) {
   float3 matte, shine;
-  return DiLight(texel, position, light, matte, shine);
+  return DiLight(texel, position, light, light_point, matte, shine);
 }
 #endif
 

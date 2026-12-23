@@ -22,6 +22,9 @@
 // inv_projection, inv_view_projection, g_screen_size, g_vpos_texel_offset, g_viewport_dimensions; ssao_resolve_PS with
 // g_AOResolution and g_VerticalFieldOfView; gbuffer_channel_4_sampler and its sampler); the camera's view_projection at c9
 // in every one of them. AO_TEST_NOISE_OFFSET (test builds alone): b9 moves the noise's pixel (the comparison's replicates).
+// AO_NVIDIA_NORMAL (Attila's builds, R-2784): the surface's direction as NVIDIA's ambient occlusion finds it (depth_normal.hlsli), not
+// from the nearer neighbour, which Rome II's and Thrones of Britannia's still take until their next round. The same numbers as NVIDIA's own
+// text: tw_gtvbao_variants --direction.
 #include "./bitmask.hlsli"
 #include "./depth_levels.hlsli"
 #include "./noise.hlsli"
@@ -153,6 +156,21 @@ float2 AoPointOf(uint2 texel)
   return AoPixelOf(texel, AoScale(), ao_view_pixels) + 0.5f;
 }
 
+#if defined(AO_NVIDIA_NORMAL)
+// The texture uv of a full-size pixel's centre.
+float2 AoPixelUv(int2 pixel)
+{
+  return g_screen_size.zw * (pixel + 0.5f + g_vpos_texel_offset);
+}
+
+// The depth buffer is cleared to 1 (standard z).
+#define DEPTH_NORMAL_DEPTH(texel) gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, AoPixelUv(texel), 0).x
+#define DEPTH_NORMAL_POSITION(texel, depth) AoViewPositionOf(AoPixelUv(texel), depth, AoTanHalfFov())
+#define DEPTH_NORMAL_SIZE int2(ao_view_pixels)
+#define DEPTH_NORMAL_SKY 1.f
+#include "./depth_normal.hlsli"
+#endif
+
 // The pass's noise (BitmaskNoise's three numbers) as SI.ssao_frame asks (ao_pass.hpp Update): n < 0 white, of frame -n, for
 // Ray Reconstruction [NV: DLSS-RR Integration Guide 3.5 Sampling and Noise: white noise or a high-quality hash, no sampling
 // pattern shared across the screen]; 0 the tile, still; n > 0 the tile at turn n - 1 [NV: RTXPT IntroSampleCommon.hlsli:158-174,
@@ -209,6 +227,11 @@ float4 BitmaskAmbientOcclusion(float4 v0)
 #endif
   [branch]
   if (position.z > 0.f && radius_pixels >= 1.f) {
+#if defined(AO_NVIDIA_NORMAL)
+    const float3 view = normalize(-position);
+    const int2 pixel = AoPixelOf(uint2(v0.xy), AoScale(), ao_view_pixels);
+    const float3 normal = NvidiaPlaneNormal(pixel, DEPTH_NORMAL_DEPTH(pixel), position);
+#else
     // The normal from the nearer neighbour on each axis (no normals bound here, as the game's); at the view's edge the one
     // inside (past it the depth is no neighbour's: at 100% this pixel's again, by the sampler's clamp).
     const float2 view_before = (uv - texel) * AoViewScale();
@@ -222,6 +245,7 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     const float3 view = normalize(-position);
     float3 normal = normalize(cross(tangent_x, tangent_y));
     if (dot(normal, view) < 0.f) normal = -normal;
+#endif
 
     // Thin surfaces: a constant thickness behind each depth sample, growing with distance (the paper's option against
     // occlusion fading far away) [REF: Therrien et al. 2023: one constant world-space thickness, or one that grows linearly
