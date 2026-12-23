@@ -45,6 +45,10 @@ class BodyPlays {
     if (part_ == "body_unit") return Unit(false);
     if (part_ == "body_unit_gone") return Unit(true);
     if (part_ == "body_wall") return FallingWall();
+    if (part_ == "body_fall") return FallingLight();
+    if (part_ == "body_rays") return Rays();
+    if (part_ == "body_noise") return Spread();
+    if (part_ == "body_sky") return SkysPoint();
     if (part_ == "body_stretch") return Stretching();
     if (part_ == "body_mark") return Marked();
     return part_ == "body_start" && StartAndStop();
@@ -166,7 +170,11 @@ class BodyPlays {
     }
     return ran;
   }
-  bool Control(const View& view, const Form& form, const std::vector<uint32_t>& frames, const std::string& rules) { return Judged(view, form, frames, rules + " expect=FAIL", CONTROL_STARTS); }
+  // Beside form A's own plays of the same starts, so that what form A itself loses proves nothing (rulings of 12-23, 05:12, (d)).
+  static constexpr const char* BESIDE = "bar=BODY against=bodies";
+  bool Control(const View& view, const Form& form, const std::vector<uint32_t>& frames, const std::string& rules, uint32_t first = 0) {
+    return Judged(view, form, frames, rules + " expect=FAIL", CONTROL_STARTS, first);
+  }
 
   // T0: what a cell of M-1 costs; nothing is judged.
   bool Price() {
@@ -191,6 +199,37 @@ class BodyPlays {
     swapped.name = "swapped";
     swapped.module_defines.emplace_back("MUTANT_BODY_SWAPPED");
     return Tell(view, 36) && Judged(view, World(), {36}, "") && Judged(view, all, {36}, "bar=BODY against=near1") && Judged(view, all, {36}, "bar=NOISE") && Control(view, swapped, {36}, "bar=NOISE");
+  }
+
+  // What last frame's scene costs in rays (form B): the ways a path goes on from its kept point to its light, which form B traces anew,
+  // beside the rays the temporal pass sends today (the replay to the vertex before the kept point, then the way to that point).
+  bool Rays() {
+    for (const View& view : {Walking("body_walk", WALK), Walking("body_horse", 0.1)}) {
+      for (const Setting setting : {Setting::UNBIASED, Setting::SHIPPED}) {
+        const bool ran = stage_->Play(view, Bodies(setting), CAUSE_FIRST, 37, [](uint32_t, Chain*) { return true; }, [&](uint32_t number, Chain* chain) {
+          if (number != 36) return true;
+          const auto count = [](const std::vector<Stored>& paths, const char* whose) {
+            double paths_there = 0., after = 0., before = 0., apart = 0.;
+            for (const Stored& path : paths) {
+              if (!(path.Weight() > 0.f) || path.PathLength() == 0) continue;
+              ++paths_there;
+              const auto point = static_cast<double>(path.ReconnectionLength());
+              const auto length = static_cast<double>(path.PathLength());
+              after += std::max(length - point, 0.);
+              before += std::min(point, length) - 2.;
+              apart += (point > 2.) ? 1. : 0.;
+            }
+            std::printf("     %s: %.1f %% of the pixels have a path; from its kept point on %.3f rays, before it %.3f (%.1f %% are replayed)\n", whose, 100. * paths_there / paths.size(), after / paths_there, before / paths_there, 100. * apart / paths_there);
+          };
+          std::printf("     rays: %s, setting %c\n", view.name.c_str(), static_cast<char>(setting));
+          count(stage_->Shown()->Reservoirs(chain->Slot()), "kept");
+          count(stage_->Shown()->Reservoirs(2), "new");
+          return true;
+        });
+        if (!ran) return false;
+      }
+    }
+    return true;
   }
 
   // M-1's three plays before its limit is written.
@@ -222,6 +261,12 @@ class BodyPlays {
     joined.always_joined = true;
     return Tell(Sky(), 36) && Judged(Sky(), joined, {36}, "bar=BODY ahead=5", STARTS, CAUSE_FIRST) && Tell(Sky(0.), 36) && Judged(Sky(0.), Bodies(), {36}, "bar=BODY ahead=5 behind=5", STARTS, CAUSE_FIRST)
            && Judged(Sky(0.), joined, {36}, "bar=BODY ahead=5 behind=5", STARTS, CAUSE_FIRST);
+  }
+
+  // The sky's own point kept as a triangle of the surface its ray left: M-1's fifth control, which shows only where the sky is the light.
+  bool SkysPoint() {
+    const View sky = Sky();
+    return Tell(sky, 36) && Judged(sky, Bodies(), {36}, "bar=BODY report=1", 2 * STARTS, STARTS) && Judged(sky, Broken("of_the_sky", "MUTANT_BODY_OF_THE_SKY"), {36}, std::string(BESIDE) + " expect=FAIL", 2 * STARTS, STARTS);
   }
 
   // Which light the plays (ii) and (iii) lose: a kept point's is what arrived there when its path was made (Falcor's default). Where it
@@ -258,8 +303,8 @@ class BodyPlays {
     Form last_scene = World();
     last_scene.name = "last_scene";
     last_scene.no_word = last_scene.temporal_in_last_scene = true;
-    for (const Form& form : {last_scene, Broken("factor_1", "MUTANT_BODY_JACOBIAN_1"), Broken("factor_turned", "MUTANT_BODY_JACOBIAN_TURNED"), Broken("next_triangle", "", TableFault::NEXT_TRIANGLE), Broken("of_the_sky", "MUTANT_BODY_OF_THE_SKY")}) {
-      ran = ran && Control(view, form, {36}, rules);
+    for (const Form& form : {last_scene, Broken("factor_1", "MUTANT_BODY_JACOBIAN_1"), Broken("factor_turned", "MUTANT_BODY_JACOBIAN_TURNED"), Broken("next_triangle", "", TableFault::NEXT_TRIANGLE)}) {
+      ran = ran && Control(view, form, {36}, BESIDE);
     }
     ran = ran && Judged(view, Broken("no_body_history", "MUTANT_BODY_NO_HISTORY"), {36}, "bar=NOISE expect=FAIL", CONTROL_STARTS);
     return ran && Judged(view, World(Setting::SHIPPED), {36}, "bar=BODY report=1") && Judged(view, Bodies(Setting::SHIPPED), {36}, "bar=BODY report=1");
@@ -311,10 +356,65 @@ class BodyPlays {
     if (!Tell(view, LAST, -1., 0.)) return false;
     if (!gone) {
       const std::string rules = "bar=BODY whole=.01 ahead=5 behind=body_unit";
-      return Judged(view, World(), {LAST}, "bar=BODY report=1") && Judged(view, Bodies(), {LAST}, rules) && Control(view, Broken("order_kept", "", TableFault::ORDER_KEPT), {LAST}, rules);
+      return Judged(view, World(), {LAST}, "bar=BODY report=1") && Judged(view, Bodies(), {LAST}, rules) && Control(view, Broken("order_kept", "", TableFault::ORDER_KEPT), {LAST}, BESIDE);
     }
-    return Judged(view, World(), {LAST}, "bar=BODY report=1", CONTROL_STARTS) && Judged(view, Bodies(), {LAST}, "bar=BODY", CONTROL_STARTS)
-           && Control(view, Broken("new_ignored", "MUTANT_BODY_NEW_IGNORED"), {LAST}, "bar=BODY") && Control(view, Broken("gone_kept", "", TableFault::GONE_KEPT), {LAST}, "bar=BODY");
+    // Starts 0 to 15 were seen before this forecast was written.
+    return Judged(view, World(), {LAST}, "bar=BODY report=1", STARTS, STARTS) && Judged(view, Bodies(), {LAST}, "bar=BODY", STARTS, STARTS)
+           && Control(view, Broken("new_ignored", "MUTANT_BODY_NEW_IGNORED"), {LAST}, BESIDE, STARTS) && Control(view, Broken("gone_kept", "", TableFault::GONE_KEPT), {LAST}, BESIDE, STARTS);
+  }
+
+  // M-5's measure without a judge (moving_bounce_c6\\noise.py): the walk's last frame and the same frame with the box standing there from
+  // the start, which loses no light, after 0 to 36 frames of history.
+  bool Spread() {
+    const View walking = Walking("body_spread", WALK);
+    const View still = {.name = "body_spread_still", .at = [](uint32_t) { return Moment{.camera = Front(), .bodies = {WalkedBox(WALK * 36)}}; }};
+    Form fresh = Bodies();
+    fresh.name = "no_history";
+    fresh.no_history = true;
+    const std::vector<uint32_t> starts = StartsFrom(CAUSE_FIRST, STARTS);
+    bool ran = Tell(walking, 36) && plays_.At(still, World(), 0, starts, {0, 1, 2, 4, 8, 12, 16, 20, 28, 36}, true);
+    for (const Form& form : {World(), Bodies(), fresh}) ran = ran && plays_.At(walking, form, 0, starts, {36}, true);
+    return ran;
+  }
+
+  // Why the falling wall is too bright on itself (M-4). Its front faces the ground it falls on. One lamp low before it, whose light on
+  // that ground nothing changes on the way: the wall has to be exact. Sky and sun alone, whose light there the wall takes away: too
+  // bright by what the kept points hold of it, and exact again where the ray from the point toward its light is traced anew.
+  bool FallingLight() {
+    const auto falling = [](bool lamp) {
+      return [lamp](uint32_t number) {
+        Moment moment = {.camera = Front(), .lamps = {}, .bodies = {Posed(0, {-2., 0., 0.}, {4., 3., 0.3}, {-2., 0., 1.}, PI / 2. * number / 45.)}};
+        if (lamp) {
+          moment.lamps = {0.f, 1.f, 0.f};
+          moment.lamps_moved = {-5.f, -2.8f, -3.f};
+          moment.sun = false;
+        }
+        return moment;
+      };
+    };
+    const View near_lamp = {.name = "body_fall_lamp", .at = falling(true), .bounces = 0, .shade = false};
+    const View far_light = {.name = "body_fall_far", .at = falling(false), .bounces = 0};
+    Form all = Bodies();
+    all.name = "all";
+    all.module_defines = {"PT_BODY_POINTS=2"};
+    Form anew = all;
+    anew.name = "light_anew";
+    anew.module_defines.emplace_back("CONTROL_LIGHT_ANEW");
+    // And every point joined, however near: what is left then is not the library's threshold.
+    Form joined = Bodies();
+    joined.name = "always_joined";
+    joined.always_joined = true;
+    Form anew_joined = anew;
+    anew_joined.name = "light_anew_joined";
+    anew_joined.always_joined = true;
+    bool ran = true;
+    for (const View& view : {near_lamp, far_light}) {
+      ran = ran && Tell(view, 20, 0., -1.);
+      for (const Form& form : (view.name == near_lamp.name) ? std::vector<Form>{World(), Bodies(), all, joined} : std::vector<Form>{World(), Bodies(), all, anew, anew_joined}) {
+        ran = ran && Judged(view, form, {20}, "bar=BODY report=1", STARTS, CAUSE_FIRST);
+      }
+    }
+    return ran;
   }
 
   // M-4: 4 x 3 x 0.3 m, falls toward the camera in 45 frames and is 12 pieces that drift apart from frame 30 on.
@@ -342,7 +442,7 @@ class BodyPlays {
     const std::string rules = "bar=BODY whole=.015";
     ran = ran && Judged(view, World(), frames, "bar=BODY report=1") && Judged(view, Bodies(), frames, rules);
     for (const Form& form : {Broken("old_numbers", "", TableFault::GONE_KEPT), Broken("last_normal", "MUTANT_BODY_LAST_NORMAL"), Broken("gone_uncounted", "MUTANT_BODY_GONE_M_0"), Broken("light_leaving", "MUTANT_BODY_LIGHT_LEAVING")}) {
-      ran = ran && Control(view, form, frames, rules);
+      ran = ran && Control(view, form, frames, BESIDE);
     }
     return ran;
   }
@@ -354,7 +454,7 @@ class BodyPlays {
     bool ran = true;
     for (const uint32_t frame : frames) ran = ran && Tell(view, frame);
     const std::string rules = "bar=BODY within=5 ahead=5 behind=5";
-    return ran && Judged(view, World(), frames, "bar=BODY report=1") && Judged(view, Bodies(), frames, rules) && Control(view, Broken("without_area", "MUTANT_BODY_NO_AREA"), frames, rules);
+    return ran && Judged(view, World(), frames, "bar=BODY report=1") && Judged(view, Bodies(), frames, rules) && Control(view, Broken("without_area", "MUTANT_BODY_NO_AREA"), frames, BESIDE);
   }
 
   // M-7 (a): nothing moves; the motion tells of the box in frames 20 to 60.

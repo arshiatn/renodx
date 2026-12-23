@@ -172,6 +172,14 @@ RTXDI_PTReservoir RTXDI_LoadPTReservoir(RTXDI_ReservoirBufferParameters paramete
     if (last != BODY_STILL && (last == BODY_NONE || BodyNow(last) != reservoir.body.x)) reservoir.body.w |= PT_BODY_NEW;
   }
 #endif
+#if defined(PT_LAST_NUMBERS) && defined(CONTROL_LIGHT_ANEW)
+  // tests only: a kept path that ends at the sky or the sun, straight from its kept point: whether that way is still open.
+  if (reservoir.body.w != 0u && reservoir.pathLength == reservoir.rcVertexLength + 1u && slot == g_Const.restirPT.bufferIndices.temporalResamplingInputBufferIndex) {
+    const float3 direction = OctahedralDecode(reservoir.arriving);
+    const float3 leaving = (dot(reservoir.worldNormal, direction) >= 0.f) ? reservoir.worldNormal : -reservoir.worldNormal;
+    if (SURFACE_OCCLUDED(LeavingOrigin(EyePlace(reservoir.translatedWorldPosition), leaving, 64.f), direction, PT_REACH)) reservoir.radiance = 0.f;
+  }
+#endif
 #if defined(PT_LAST_NUMBERS) && (defined(MUTANT_BODY_JACOBIAN_1) || defined(MUTANT_BODY_JACOBIAN_TURNED))
   // tests only: the move's factor 1, or upside down, where the point is joined to the pixel's own surface.
   if (reservoir.body.w != 0u && reservoir.rcVertexLength == 2u && slot == g_Const.restirPT.bufferIndices.temporalResamplingInputBufferIndex) {
