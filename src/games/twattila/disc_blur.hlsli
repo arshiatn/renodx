@@ -37,7 +37,9 @@
 
 #define DISC_BLOCK 32  // cs_sat_sum's WARP_SIZE
 #define DISC_COLUMNS (DISC_BLOCK + 1)  // a block's 0 first, its total last: the two texels around an end are its own
-#define DISC_TABLE_RADIUS 4.f  // picture pixels: below it the rows are read off the picture (her page: small radii too)
+// Picture pixels: below it the rows are read off the picture. [OURS OP-250: her switch is at 1.5 texels with 5 linear taps, 21 % off on
+// leaves at 2 pixels; the half-size table is 5 to 40 % off there below 4]
+#define DISC_TABLE_RADIUS 4.f
 
 // Half the disc's mean width in the part t0 to t1 of a row (from the disc's centre), by Simpson's rule: the width at the part's middle
 // alone is up to 10% off below 1 pixel.

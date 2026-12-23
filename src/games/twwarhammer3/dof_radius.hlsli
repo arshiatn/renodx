@@ -28,6 +28,7 @@ float DiscRadius(float2 uv, float2 output_size, float2 image_size) {
   blur *= g_summed_area_table_blur_kernel_radius * 3.07692313f / output_size.x * RenderScale().y;  // scaled: as wide on screen as native
   if (!(blur >= 1.f / max(image_size.x, image_size.y))) return 0.f;
   // The taps are linear samples: a disc of whole pixels is as soft with 1/3 more (4 x the tent's 1/6 less the pixel's 1/12).
+  // [OURS OP-250: her sample has no disc]
   const float radius = 0.5f * blur * output_size.y;
   return min(sqrt(radius * radius + 1.f / 3.f), 64.f);
 }

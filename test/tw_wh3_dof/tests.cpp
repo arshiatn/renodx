@@ -3,7 +3,7 @@
 // Every dispatch of ours goes through the add-on's own OnDispatch / OnDispatched. The picture: 1024 x 576 RGBA16F, dark ground, a
 // quarter of leaves (every pixel another value), a bright sky with 2 px poles before it, 60 sparks of 20 to 2000 on the ground.
 // B1 right sum: ours = reference.cs_5_0.hlsl (every texel of the disc's rows added, no table) within 0.1 % of (local light + 0.01) at
-//    every pixel: both shaders, the whole picture and a corner of 683 x 384, slider 0.5 / 1 / 2, the interface's blur on half the picture.
+//    every pixel (one over it is judged against the same sum in 64 bits, ExactMean): both shaders, the whole picture and a corner of 683 x 384, slider 0.5 / 1 / 2, the interface's blur on half the picture.
 // B2 the game's disc: ours against the mean of 1024 frames of the game's own bytes, |ours - mean| / (mean + 0.02), rms on the leaves:
 //    foreground at most 3 % at 0.3 px, 7 % at 1, 4 % from 1.5, 2 % from 8; background (coverage at least 0.2) 3, 8, 6, 3 %; the mean of
 //    all pixels at least 24 px from the border within 0.3 %. 0.6 px is a report.
@@ -92,6 +92,11 @@ uint16_t ToHalf(float value) {
   return static_cast<uint16_t>(std::min(((biased - 1) << 10) + static_cast<int>(std::lrint(mantissa * 2048.f)), 0x7bff));
 }
 
+double FromHalf(uint16_t half) {
+  const int exponent = (half >> 10) & 31;
+  return (exponent == 0) ? std::ldexp(static_cast<double>(half & 1023), -24) : std::ldexp(static_cast<double>((half & 1023) + 1024), exponent - 25);
+}
+
 struct Texture {
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11ShaderResourceView> srv;
@@ -138,6 +143,8 @@ struct Inputs {
   UINT height = HEIGHT;
   Texture blur;      // R16F
   Texture override;  // RG8
+  std::vector<uint16_t> blur_halves;
+  std::vector<std::array<uint8_t, 2>> override_bytes;
   ShaderInjectData injection = {};
 };
 
@@ -156,6 +163,8 @@ Inputs MakeInputs(const Texture& picture, UINT width, UINT height, std::array<fl
   }
   inputs.blur = MakeTexture(width, height, DXGI_FORMAT_R16_FLOAT, blur.data(), width * 2);
   inputs.override = MakeTexture(width, height, DXGI_FORMAT_R8G8_UNORM, override.data(), width * 2);
+  inputs.blur_halves = std::move(blur);
+  inputs.override_bytes = std::move(override);
   inputs.injection.dof = dof;
   inputs.injection.render_scale_x = scale[0];
   inputs.injection.render_scale_y = scale[1];
@@ -314,10 +323,70 @@ Ours Load(const std::string& folder) {
 
 constexpr std::array<const char*, 2> BLUR_NAMES = {"foreground", "background"};
 
+// The disc's mean at one pixel in 64 bits, as reference.cs_5_0.hlsl in 32: rgb by coverage for `layer`, a the coverage.
+std::array<double, 4> ExactMean(const Inputs& inputs, const Pixels& picture, bool layer, UINT x, UINT y) {
+  const auto light_at = [&](UINT column, UINT row, size_t c) { return FromHalf(ToHalf(picture[(size_t{row} * inputs.width) + column][c])); };
+  const double scale_x = inputs.injection.render_scale_x;
+  const double scale_y = inputs.injection.render_scale_y;
+  const size_t index = (size_t{y} * inputs.width) + x;
+  const double interface_size = inputs.override_bytes[index][0] / 255.0;
+  const double interface_share = inputs.override_bytes[index][1] / 255.0;
+  double blur = std::max(FromHalf(inputs.blur_halves[index]) * inputs.injection.dof, interface_size);
+  blur += (interface_size - blur) * interface_share;
+  blur *= static_cast<double>(KERNEL) * 3.07692313 / inputs.width * scale_y;
+  std::array<double, 4> mean = {light_at(x, y, 0), light_at(x, y, 1), light_at(x, y, 2), light_at(x, y, 3)};
+  if (blur >= 1.0 / std::max(inputs.width, inputs.height)) {
+    const double half = 0.5 * blur * inputs.height;
+    const double pixels_radius = std::sqrt((half * half) + (1.0 / 3.0));
+    const double texel = (pixels_radius < 4.0) ? 1.0 : 2.0;
+    const double radius = pixels_radius / texel;
+    const std::array<double, 2> centre = {(x + 0.5) / texel, (y + 0.5) / texel};
+    const std::array<double, 2> rendered = {std::nearbyint(inputs.width * scale_x), std::nearbyint(inputs.height * scale_y)};
+    // The one or two pixels whose mean a half-size texel is, along one axis.
+    const auto pixels_of = [](int at, double size) {
+      const double position = std::min((at * 2.0) + 1.0, size - 0.5);
+      const UINT last = static_cast<UINT>(std::floor(position));
+      return std::array{(position == std::floor(position) ? last - 1 : last), last};
+    };
+    std::array<double, 4> sum = {};
+    double area = 0.0;
+    for (int row = std::max(static_cast<int>(std::floor(centre[1] - radius)), 0); row < std::min(centre[1] + radius, rendered[1] / texel); ++row) {
+      const double top = std::max(row - centre[1], -radius);
+      const double bottom = std::min(std::min(row + 1.0, rendered[1] / texel) - centre[1], radius);
+      const auto width_at = [&](double t) { return std::sqrt(std::max((radius * radius) - (t * t), 0.0)); };
+      const double half_width = (width_at(top) + (4.0 * width_at(0.5 * (top + bottom))) + width_at(bottom)) / 6.0;
+      const double left = std::max(centre[0] - half_width, 0.0);
+      const double right = std::min(centre[0] + half_width, rendered[0] / texel);
+      for (int column = static_cast<int>(std::floor(left)); column < right; ++column) {
+        const double weight = (std::min(column + 1.0, right) - std::max(static_cast<double>(column), left)) * (bottom - top);
+        area += weight;
+        for (size_t c = 0; c < 4; ++c) {
+          double light = 0.0;
+          if (texel == 1.0) {
+            light = light_at(column, row, c);
+          } else {
+            for (const UINT py : pixels_of(row, rendered[1])) {
+              for (const UINT px : pixels_of(column, rendered[0])) light += 0.25 * light_at(px, py, c);
+            }
+          }
+          sum[c] += light * weight;
+        }
+      }
+    }
+    for (size_t c = 0; c < 4; ++c) mean[c] = sum[c] / area;
+  }
+  if (layer) {
+    for (size_t c = 0; c < 3; ++c) mean[c] /= std::max(mean[3], 1e-9);
+  }
+  return mean;
+}
+
 struct WorstPixel {
   double error = 0.0;
   size_t over = 0;
   size_t judged = 0;
+  size_t recomputed = 0;         // over the bar against the 32-bit reference: judged against ExactMean
+  double reference_error = 0.0;  // the 32-bit reference's own worst error there
   UINT x = 0;
   UINT y = 0;
   float ours = 0.f;
@@ -326,7 +395,8 @@ struct WorstPixel {
 };
 
 // B1's measure over the rendered part. A pixel only one of the two wrote counts as over, except where the coverage sits on the bar itself.
-WorstPixel AgainstReference(const Pixels& ours, const Pixels& right, UINT width, UINT rendered_width, UINT rendered_height) {
+WorstPixel AgainstReference(const Pixels& ours, const Pixels& right, const Inputs& inputs, const Pixels& picture, bool layer, UINT rendered_width, UINT rendered_height) {
+  const UINT width = inputs.width;
   WorstPixel worst;
   for (UINT y = 0; y < rendered_height; ++y) {
     for (UINT x = 0; x < rendered_width; ++x) {
@@ -344,6 +414,19 @@ WorstPixel AgainstReference(const Pixels& ours, const Pixels& right, UINT width,
           if (!(off <= error)) {
             error = off;
             channel = c;
+          }
+        }
+        if (!(error <= 0.001)) {
+          const auto exact = ExactMean(inputs, picture, layer, x, y);
+          ++worst.recomputed;
+          error = 0.0;
+          for (size_t c = 0; c < 3; ++c) {
+            const double off = std::abs(a[c] - exact[c]) / (exact[c] + 0.01);
+            if (!(off <= error)) error = off;
+            worst.reference_error = std::max(worst.reference_error, std::abs(b[c] - exact[c]) / (exact[c] + 0.01));
+          }
+          if (worst.recomputed <= 2) {
+            std::printf("  64-bit at (%u, %u): %.7g; ours %.7g, the 32-bit reference %.7g\n", x, y, exact[channel], a[channel], b[channel]);
           }
         }
       }
@@ -501,7 +584,8 @@ int main(int argc, char** argv) {
   const std::array<ComPtr<ID3D11ComputeShader>, 2> reference = {Shader(our_folder + "\\reference.cso"), Shader(our_folder + "\\reference_masked.cso")};
   const auto accumulate = Shader(our_folder + "\\accumulate.cso");
   Ours ours = Load(our_folder);
-  const std::array<Texture, 2> pictures = {Picture(Scene(false), WIDTH, HEIGHT), Picture(Scene(true), WIDTH, HEIGHT)};
+  const std::array<Pixels, 2> scenes = {Scene(false), Scene(true)};
+  const std::array<Texture, 2> pictures = {Picture(scenes[0], WIDTH, HEIGHT), Picture(scenes[1], WIDTH, HEIGHT)};
   const std::array<float, 2> whole = {1.f, 1.f};
   const std::array<float, 2> corner = {683.f / WIDTH, 384.f / HEIGHT};
   const auto steps = [&](std::array<float, 2> scale) {
@@ -527,13 +611,13 @@ int main(int argc, char** argv) {
             RunOurs(inputs, shaders.blurs[blur].Get());
             const Pixels a = ReadOutput(WIDTH, HEIGHT);
             RunPlain(inputs, reference[blur].Get());
-            const WorstPixel worst = AgainstReference(a, ReadOutput(WIDTH, HEIGHT), WIDTH, (is_corner ? 683u : WIDTH), (is_corner ? 384u : HEIGHT));
+            const WorstPixel worst = AgainstReference(a, ReadOutput(WIDTH, HEIGHT), inputs, scenes[blur], blur == 1, (is_corner ? 683u : WIDTH), (is_corner ? 384u : HEIGHT));
             const bool pass = worst.over == 0 && worst.judged > 100000;
             all &= pass;
             if (!quick) {
-              Judge(pass, std::format("B1 {}, {}, {}, {}: worst {:.4f} % at ({}, {}): {:.6g} for {:.6g}, coverage {:.4f}; {} of {} pixels over 0.1 %", BLUR_NAMES[blur],
+              Judge(pass, std::format("B1 {}, {}, {}, {}: worst {:.4f} % at ({}, {}): {:.6g} for {:.6g}, coverage {:.4f}; {} of {} pixels over 0.1 % ({} recomputed in 64 bits, the reference off by up to {:.3f} % there)", BLUR_NAMES[blur],
                                       (is_corner ? "corner 683 x 384" : "whole"), name, (is_ramp ? "ramp" : "steps"), worst.error * 100.0, worst.x, worst.y,
-                                      worst.ours, worst.right, worst.coverage, worst.over, worst.judged));
+                                      worst.ours, worst.right, worst.coverage, worst.over, worst.judged, worst.recomputed, worst.reference_error * 100.0));
             }
           }
         }
@@ -561,8 +645,8 @@ int main(int argc, char** argv) {
     for (size_t blur = 0; blur < 2; ++blur) {
       for (const float radius : RADII) {
         const Inputs& inputs = game_inputs[{blur, radius}] = MakeInputs(pictures[blur], WIDTH, HEIGHT, whole, 1.f, false, uniform(radius));
-        const std::array<float, 4> zero = {};
-        context->ClearUnorderedAccessViewFloat(sum_view.Get(), zero.data());
+        const std::array<UINT, 4> zero = {};
+        context->ClearUnorderedAccessViewUint(sum_view.Get(), zero.data());
         for (int frame = 0; frame < 1024; ++frame) {
           RunPlain(inputs, game[blur].Get(), unit(random));
           context->CSSetShader(accumulate.Get(), nullptr, 0);
@@ -705,14 +789,19 @@ int main(int argc, char** argv) {
     context->ClearState();
   }
 
-  // The planted faults: each changes one value inside the bounds.
+  // The planted faults: each changes one value inside the bounds. A bar ours does not hold on the same cells catches nothing.
+  const std::array<float, 2> two_radii = {0.3f, 8.f};
+  const auto holds = [&](const std::string& bar, const Ours& shaders) {
+    return (bar == "B1") ? right_sum(shaders, true) : ((bar == "B2") ? games_disc(shaders, two_radii, true) : nothing_from_outside(shaders, true));
+  };
+  const std::map<std::string, bool> ours_hold = {{"B1", holds("B1", ours)}, {"B2", holds("B2", ours)}, {"B6", holds("B6", ours)}};
   size_t next = 3;
   for (; next + 1 < arguments.size() && arguments[next] != "picture"; next += 2) {
     const Ours faulty = Load(fault_folder + "\\" + arguments[next]);
     const std::string& bar = arguments[next + 1];
-    const std::array<float, 2> two_radii = {0.3f, 8.f};
-    const bool passes = (bar == "B1") ? right_sum(faulty, true) : ((bar == "B2") ? games_disc(faulty, two_radii, true) : nothing_from_outside(faulty, true));
-    Judge(!passes, std::format("fault {}: {} {}", arguments[next], bar, (passes ? "does NOT see it" : "catches it")));
+    const bool passes = holds(bar, faulty);
+    Judge(!passes && ours_hold.at(bar), std::format("fault {}: {} {} (ours holds the same cells: {})", arguments[next], bar, (passes ? "does NOT see it" : "catches it"),
+                                                    ours_hold.at(bar)));
   }
   ours = Load(our_folder);
 
@@ -772,7 +861,7 @@ int main(int argc, char** argv) {
     const auto game_blur = Shader(game_folder + "\\0x6307144B.cs_5_0.cso");
     ours = Load(our_folder);
     const Texture picture = Picture(Pixels(size_t{WIDE} * TALL, {0.2f, 0.3f, 0.4f, 1.f}), WIDE, TALL);
-    for (const float radius : {0.f, 1.f, 2.f, 3.9f, 4.f, 6.f, 11.f}) {
+    for (const float radius : {0.f, 1.f, 2.f, 3.9f, 4.f, 6.f, 11.f, 22.f}) {
       const Inputs inputs = MakeInputs(picture, WIDE, TALL, whole, 1.f, false, uniform(radius));
       Bind(inputs, game_blur.Get(), 0.5f);
       const double before = Milliseconds([&] { Dispatch(inputs); });

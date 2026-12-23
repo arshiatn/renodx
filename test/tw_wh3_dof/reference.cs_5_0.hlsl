@@ -28,10 +28,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     const int2 last = min(int2(floor(centre + radius)) + 1, int2(ceil(size)) - 1);
     [loop]
     for (int row = first.y; row <= last.y; ++row) {
-      const float top = max(row, centre.y - radius);
-      const float bottom = min(min(row + 1.f, size.y), centre.y + radius);
+      // From the centre on: at the disc's rim the square root below makes a rounding of 0.00001 a hundredth of a pixel.
+      const float top = max(row - centre.y, -radius);
+      const float bottom = min(min(row + 1.f, size.y) - centre.y, radius);
       if (bottom <= top) continue;
-      const float3 distances = float3(top, 0.5f * (top + bottom), bottom) - centre.y;
+      const float3 distances = float3(top, 0.5f * (top + bottom), bottom);
       const float3 widths = sqrt(max(radius * radius - distances * distances, 0.f));
       const float half_width = (widths.x + 4.f * widths.y + widths.z) / 6.f;
       precise float4 row_sum = 0.f;

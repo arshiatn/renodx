@@ -1,9 +1,9 @@
 # Warhammer III's depth of field without noise on the card, against the game's own bytes and a plain sum (tests.cpp).
 # -GameShaders: the game's dumped csos, only read. The planted faults: our shaders copied into the output folder, one value changed each.
-# -Step build / run: one half alone (a build slot is not held while the run waits for its ticket). -Picture <raw RGBA32F>,<width>,<height>:
+# -Step shaders / build / run: the shaders alone (they need no build slot), all but the run, or the run alone. -Picture <raw RGBA32F>,<width>,<height>:
 # also one picture under the game's blur and under ours. The verdict: PASS or FAIL as verdict.txt's first word.
 param([string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso', [string]$OutDir = '',
-      [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Picture = '', [switch]$NoLock)
+      [ValidateSet('all', 'shaders', 'build', 'run')][string]$Step = 'all', [string]$Picture = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($OutDir -eq '') { $OutDir = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_wh3_dof' }
@@ -40,15 +40,17 @@ function Compile-Ours([string]$Games, [string]$Out) {
 if ($Step -ne 'run') {
   Set-Content -LiteralPath $verdict -Value 'FAIL not run' -Encoding ascii
   $games = Join-Path $repo 'src\games'
+  $tree = "$($repo.Replace('\', '/'))/src"
   Compile-Ours $games $ours
   Compile "$PSScriptRoot\reference.cs_5_0.hlsl" "$ours\reference.cso"
   Compile "$PSScriptRoot\reference.cs_5_0.hlsl" "$ours\reference_masked.cso" @('/DMASKED')
   Compile "$PSScriptRoot\accumulate.cs_5_0.hlsl" "$ours\accumulate.cso"
   foreach ($fault in $faultList) {
     $copy = Join-Path $faults "$($fault.Name)\games"
-    foreach ($file in 'twattila\disc_blur.hlsli', 'twattila\disc_table.hlsli', 'twattila\frame_gamma.hlsli', 'twwarhammer3\shared.h', 'twwarhammer3\dof_radius.hlsli', 'twwarhammer3\dof_any.cs_5_0.hlsl',
+    foreach ($file in 'twattila\disc_blur.hlsli', 'twattila\disc_table.hlsli', 'twwarhammer3\shared.h', 'twwarhammer3\dof_radius.hlsli', 'twwarhammer3\dof_any.cs_5_0.hlsl',
              'twwarhammer3\disc_table.cs_5_0.hlsl', 'twwarhammer3\shaders\dof00_0x6307144B.cs_5_0.hlsl', 'twwarhammer3\shaders\dofbg00_0xC7EBC4DD.cs_5_0.hlsl') {
-      $text = [IO.File]::ReadAllText((Join-Path $games $file)).Replace('"../../shaders/renodx.hlsl"', "`"$($repo.Replace('\', '/'))/src/shaders/renodx.hlsl`"")
+      $text = [IO.File]::ReadAllText((Join-Path $games $file))
+      $text = $text.Replace('"../../shaders/renodx.hlsl"', "`"$tree/shaders/renodx.hlsl`"").Replace('"../twattila/frame_gamma.hlsli"', "`"$tree/games/twattila/frame_gamma.hlsli`"")
       if ($file -eq $fault.File) {
         if (([regex]::Matches($text, [regex]::Escape($fault.Old))).Count -ne 1) { throw "$($fault.Name): its text is not in $file exactly once" }
         $text = $text.Replace($fault.Old, $fault.New)
@@ -58,6 +60,7 @@ if ($Step -ne 'run') {
     }
     Compile-Ours $copy (Join-Path $faults $fault.Name)
   }
+  if ($Step -eq 'shaders') { 'shaders built'; exit 0 }
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Set-Location -LiteralPath $OutDir
