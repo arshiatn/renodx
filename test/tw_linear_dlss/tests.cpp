@@ -10,6 +10,7 @@
 //    "not a root" (the paths read last frame's colour by it). On: as 0.50 for L and M, for Ray Reconstruction after the tone mapper,
 //    and for NVIDIA's own preset where that is M (50 %); all else stays 0.25. Off by 0.002 at most (a half float's rounding).
 // L2 The exposure sent does not follow the row: Ryse 1 for K and FSR, none for L, M and Ray Reconstruction; the others none.
+//    Warhammer III hands K the game's exposure as a texture, before the tone mapper alone.
 // L3 The row's frame starts the upscaler's history again, on and off; the frames between go on (Ryse also while the rays' copy of
 //    last frame's light clears the bridge's flag every frame). Warhammer III at 100 %: never, the row does nothing there.
 // L4 The upscaler's 0.5 comes back as 0.5 with the row off and as 0.25 (its square) with it on.
@@ -318,6 +319,8 @@ static ID3D11Texture2D* Hook(const Feed& feed, bool row, bool half) {
   bridge.upscaler = twattila::anti_aliasing::UpscalerOf(state.settings.method);
   bridge.fg_backend = state.settings.frame_backend;
   bridge.guides = feed.reconstruct;
+  // Before the tone mapper K takes the game's own exposure, here K and NVIDIA's choice at 100 %.
+  bridge.options.exposure_texture = !half && !feed.reconstruct && (feed.preset == 11 || feed.preset == 0);
   const auto bit = [](twattila::dlaa_bridge::RrExtraInput input) { return 1u << input; };
   bridge.rr_extra = feed.reconstruct ? ((dlss::rr_particle_layer_row != 0.f ? bit(twattila::dlaa_bridge::RR_EXTRA_PARTICLE_LAYER) : 0u)
                                         | (dlss::rr_color_before_row != 0.f && dlss::rr_particle_layer_row == 0.f ? bit(twattila::dlaa_bridge::RR_EXTRA_COLOR_BEFORE) : 0u)
@@ -466,6 +469,8 @@ int main() {
   bridge.motion = Bridged(DXGI_FORMAT_R16G16_FLOAT);
   bridge.output = Bridged(DXGI_FORMAT_R16G16B16A16_FLOAT);
 #if defined(GAME_WH3)
+  const Made exposure = Make(1, 1, DXGI_FORMAT_R16_FLOAT, SRV_UAV);
+  bridge.dlss_exposure_texture = {.texture = exposure.texture, .srv = exposure.srv, .uav = exposure.uav};
   REQUIRE(dlss::internal::Create(device.Get()));
 #endif
 
@@ -482,6 +487,9 @@ int main() {
         CHECK("L1", frame.says_root == root);
         CHECK("setup", (shared.ray_reconstruction != 0) == feed.reconstruct);
         CHECK("L2", shared.dlss_exposure == feed.exposure);
+#if defined(GAME_WH3)
+        CHECK("L2", (shared.dlss_exposure_written != 0) == bridge.options.exposure_texture);
+#endif
         CHECK("L4", std::abs(frame.output - (root ? .25f : .5f)) < .002f);
       }
     }
