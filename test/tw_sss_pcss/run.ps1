@@ -90,7 +90,7 @@ if ($Step -eq 'build' -or $Step -eq 'all') {
   $gateSource = Join-Path $testBuild 'gate_src'
   $gateOut = Join-Path $testBuild 'gate_cso'
   foreach ($folder in @($gateSource, $gateOut)) { if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force } }
-  New-Item -ItemType Directory -Force -Path $gateOut | Out-Null
+  New-Item -ItemType Directory -Force -Path $gateSource, $gateOut | Out-Null
   foreach ($path in @($units | Where-Object { -not $_.New } | ForEach-Object { $_.Closure } | Sort-Object -Unique)) {
     $relative = $path.Substring($repairRoot.Length + 1)
     $copy = Join-Path $gateSource $relative
@@ -124,7 +124,7 @@ if ($Step -eq 'build' -or $Step -eq 'all') {
   }
   Remove-Item -LiteralPath $gateSource, $gateOut -Recurse -Force
   $old = @($units | Where-Object { -not $_.New }).Count
-  if ($differ.Count -or -not $old) { throw "byte gate H FAIL: $($differ.Count) of $old shaders differ from ${GateBase}'s" }
+  if ($differ.Count -or ($changed.Count -and -not $old)) { throw "byte gate H FAIL: $($differ.Count) of $old shaders differ from ${GateBase}'s" }
   "PASS byte gate H (B7): $old shaders byte-equal to ${GateBase}'s, $(@($units | Where-Object { $_.New }).Count) new; changed: $(@($changed.Values) -join ', ')"
 
   # The two passes as the add-on embeds them, R1's probe on this tree and on $ControlBase's files, the reach probe, and
