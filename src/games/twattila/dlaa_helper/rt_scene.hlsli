@@ -203,8 +203,9 @@ bool LightLinear(uint index) { return (LightKind(index) & LIGHT_LINEAR) != 0u; }
 bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
 
 // Where a ray toward a point `reach` away ends, a light's point too: two offsets short of it, so the wall a torch hangs on
-// blocks its light [NV: RTXDI FullSample RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:25]. Attila's lamps stand in no mesh of
-// their own (213 places in four recordings: a torch's stand ends 0.64 m below its lamp, what is nearer is a wall).
+// blocks its light [NV: RTXDI FullSample RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:25]. Attila's torches stand in
+// no mesh of their own (their stand ends 0.64 m below the lamp, what is nearer is a wall); one to three lamps in a hundred of a town
+// sit inside a beam or wall of their house and lose most of their light (8,381 places in two recordings).
 static const float SHADE_RAY_OFFSET = 0.01f;   // a ray that shades [NV: the same, :84]
 static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse [NV: the same, :19, :34] or at a path's hit [NV: RAB_PathTracer.hlsli:365]
 float VisibilityReach(float reach, float offset) { return max(offset, reach - 2.f * offset); }
