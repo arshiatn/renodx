@@ -15918,7 +15918,8 @@ class RtScene12 {
     bool nrd_sun = false;
     bool nrd_ambient = false;
     // AMD FSR Ray Regeneration (R-2413): what it takes of this trace; `rrg_runs`: it denoises this frame's rays, unseen beside NRD or
-    // (`rrg_shows`) in its place. The rays are its own form then (white noise, the AO's open share), for NRD beside it too.
+    // (`rrg_shows`) in its place. The rays are white noise then, for NRD beside it too; the AO keeps
+    // NRD's form and reach (`ao_hit_distance`).
     [[maybe_unused]] bool rrg_asked = false;
     [[maybe_unused]] uint32_t rrg_signals = 0;
     bool rrg_runs = false;
@@ -16057,7 +16058,9 @@ class RtScene12 {
     // NRD Hit Distance AO (RT_SCENE_AO_HIT_DISTANCE, under NRD's AO): rt_trace_ao_hit, NRD's hit-distance input. Its reach
     // (R-2378 N20): the player's own range, or NVIDIA's hit distance parameters where the add-on asks for them
     // (RT_SCENE_AO_NRD_RANGE; not with a test's range, nor with REBLUR's AO under Ray Reconstruction, which NVIDIA does not run).
-    const bool ao_hit_distance = nrd_ambient && !rrg_runs && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE) != 0;
+    // AMD FSR Ray Regeneration gets the same number: its sample's AO is saturate(hit distance / (A + B x the pixel's distance)) too
+    // (PathTracing.cs.hlsl:508; its A is 0.5 m, NVIDIA's 3 m stays).
+    const bool ao_hit_distance = denoised_ambient && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE) != 0;
     const bool ao_nrd_parameters = ao_hit_distance && !reconstructed && ao_test.range <= 0.f && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_NRD_RANGE) != 0;
     const float units_per_metre = UnitsPerMetre(shared, version);
     // v18: rays a pixel toward the sun and each light, the lights' radius for soft shadows (rt_lights: under RR).
@@ -16423,7 +16426,7 @@ class RtScene12 {
                                           // NRD's normal is the one the AO's rays took: rt_trace's own builds (Faster AO) take the depth's.
                                           | ((nrd_guides && (ao_hit_distance || rrg_runs || (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0)) ? PATH_GUIDES : 0u)
                                           | (ao_nrd_parameters ? PATH_AO_NRD_PARAMETERS : 0u)
-                                          | (ao_hit_distance ? PATH_AO_SIGNAL : (denoised_ambient ? PATH_AO_OPEN_SHARE : 0u)),
+                                          | (ao_hit_distance ? (nrd_ambient ? PATH_AO_SIGNAL : 0u) : (denoised_ambient ? PATH_AO_OPEN_SHARE : 0u)),
                                  .previous_positions_slice = history_kept ? trace_positions_slice_ : 0u,
                                  // The last bounce's shadow ratio: its texels, the set it wrote.
                                  .lights_in_bounce = (light_ratio ? (3u | ((ratio_parity_ == 0) ? 16u : 0u) | (ratio_kept ? 32u : 0u) | (ratio_bits ? LIGHTS_RATIO_BITS : 0u)) : 0u)};
@@ -16542,7 +16545,7 @@ class RtScene12 {
     } else {
       Mark(list, L"trace");
 #if defined(RENODX_NRD)
-      if (ao_hit_distance) {
+      if (ao_hit_distance && nrd_ambient) {
         nrd_ambient_.denoiser->ToWritten(list);  // the trace writes REBLUR's input (PATH_AO_SIGNAL)
       }
 #endif
