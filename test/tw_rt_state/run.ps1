@@ -60,6 +60,9 @@ $Controls = @(
     'runtime.scene.Count(scene_kind, answer, set_state, sum);', 'runtime.scene.Count(scene_kind, answer, set_state, sum); runtime.captured_vertices += 3;',
     '} else if (compactable && !(mesh != runtime.cluster_meshes.end() && mesh->second.failed && mesh->second.rewritten_frame == 0)) {', '} else if (compactable) {',
     'sway_answer = MISSING_TREE_SHARE;', 'sway_answer = SCENE_IN;') },
+  # q: the first pose read after the sort, which moves the triangles and not their corners.
+  @{ Name = 'pose_after_sort'; Cases = 'q'; Texts = @('    std::vector<std::array<float, 3>> positions;', '    dlaa_bridge::SortTriangles(indices, corners); std::vector<std::array<float, 3>> positions;',
+    "    dlaa_bridge::SortTriangles(indices, corners);`n    dlaa_bridge::ClusterSetData set", '    dlaa_bridge::ClusterSetData set') },
   # p: a mesh's set told apart by its index range alone, a still mesh by its mask's view alone.
   @{ Name = 'set_any_mask'; Cases = 'p'; Texts = @('      set_key = (set_key ^ mask_key) * 1099511628211ull;', '', '        mix(mask_key);', '') }
 )

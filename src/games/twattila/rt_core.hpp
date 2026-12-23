@@ -2554,6 +2554,10 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
     const D3D11_BUFFER_DESC remap_desc = {.ByteWidth = static_cast<UINT>(set.remap.size() * 4), .Usage = D3D11_USAGE_IMMUTABLE,
                                           .BindFlags = D3D11_BIND_INDEX_BUFFER};
     const D3D11_SUBRESOURCE_DATA remap_data = {.pSysMem = set.remap.data()};
+    if (set.data.size() > dlaa_bridge::RT_CLUSTER_DATA_BYTES) {
+      renodx::utils::log::i(std::format("[Total War] Ray tracing: a mesh of {} triangles is too large for a cluster set ({} bytes, {} at most): captured as triangles.",
+                                   set.triangles, set.data.size(), dlaa_bridge::RT_CLUSTER_DATA_BYTES));
+    }
     mesh.failed = set.triangles == 0 || set.data.size() > dlaa_bridge::RT_CLUSTER_DATA_BYTES
                   || FAILED(device->CreateBuffer(&remap_desc, &remap_data, mesh.remap.GetAddressOf()));
     if (mesh.failed) return;
@@ -2625,8 +2629,18 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
     LARGE_INTEGER started;
     LARGE_INTEGER ended;
     QueryPerformanceCounter(&started);
+    // Its first pose by mesh vertex, read before SortTriangles puts the triangles, not their corners, in another order. None
+    // where the captures are clip-space (SV_Position). [OURS OP-244: NVIDIA's samples give the model's resting places, which only
+    // the game's own vertex shaders can unpack here; the shape counts, not the place.]
+    std::vector<std::array<float, 3>> positions;
+    if (!clip_captures && !indices.empty() && corners.size() >= indices.size()) {
+      if (const uint32_t highest = std::ranges::max(indices); highest < (1u << 24)) {
+        positions.resize(size_t{highest} + 1, std::array<float, 3>{NAN, NAN, NAN});
+        for (size_t corner = 0; corner < indices.size(); ++corner) std::copy_n(corners[corner].begin(), 3, positions[indices[corner]].begin());
+      }
+    }
     dlaa_bridge::SortTriangles(indices, corners);
-    dlaa_bridge::ClusterSetData set = dlaa_bridge::MakeClusterSet(indices);
+    dlaa_bridge::ClusterSetData set = dlaa_bridge::MakeClusterSet(indices, positions);
     QueryPerformanceCounter(&ended);
     runtime.set_ticks += ended.QuadPart - started.QuadPart;
     return set;

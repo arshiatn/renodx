@@ -1013,7 +1013,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     size_t bytes = 0;
     for (uint32_t index = 0; version >= 16 && from.rt_request == 1 && index < std::min(from.rt_new_set_count, twattila::dlaa_bridge::RT_NEW_SETS); ++index) {
       const auto& set = from.rt_new_sets[index];
-      bytes = std::max(bytes, size_t{set.offset} + (size_t{set.clusters} * 16) + (size_t{set.triangles} * 3));
+      bytes = std::max(bytes, size_t{set.offset} + static_cast<size_t>(twattila::dlaa_bridge::ClusterSetBytes(set, version)));
     }
     return (cluster_data != nullptr) ? std::span(cluster_data, std::min<size_t>(bytes, twattila::dlaa_bridge::RT_CLUSTER_DATA_BYTES))
                                      : std::span<const uint8_t>();

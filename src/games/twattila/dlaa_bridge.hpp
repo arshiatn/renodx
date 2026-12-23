@@ -1965,19 +1965,21 @@ inline void SortTriangles(std::span<uint32_t> indices, std::span<const std::arra
 // A mesh's cluster set (v16) from its index list (three a triangle; degenerate ones left out): its triangles in order,
 // in clusters of at most RT_CLUSTER_TRIANGLES over at most RT_CLUSTER_VERTICES vertices; `remap` the mesh vertex each
 // texel of a block streams (each cluster's vertices in turn: a vertex in two clusters streams twice), `data` the set's
-// data as RtClusterSet has it. Empty: none (indices past 2^24, garbage).
+// data as RtClusterSet has it, its first pose from `positions` (a mesh vertex each, by the numbers in `indices`; NaN
+// past their end). Empty: none (indices past 2^24, garbage).
 struct ClusterSetData {
   std::vector<uint32_t> remap;
   std::vector<uint8_t> data;
   uint32_t clusters = 0;
   uint32_t triangles = 0;
 };
-inline ClusterSetData MakeClusterSet(std::span<const uint32_t> indices) {
+inline ClusterSetData MakeClusterSet(std::span<const uint32_t> indices, std::span<const std::array<float, 3>> positions = {}) {
   ClusterSetData set;
   const uint32_t highest = indices.empty() ? 0u : *std::ranges::max_element(indices);
   if (indices.size() < 3 || highest >= (1u << 24)) return set;
   std::vector<std::array<uint32_t, 4>> clusters;  // first vertex in the block, vertices, first triangle, triangles
   std::vector<uint8_t> corners;
+  std::vector<std::array<float, 3>> poses;  // one a `remap` entry
   // Each mesh vertex's cluster when it was last given a place in one, and that place; the cluster being filled.
   std::vector<uint32_t> cluster_of(size_t{highest} + 1, UINT32_MAX);
   std::vector<uint8_t> place(cluster_of.size());
@@ -1996,6 +1998,7 @@ inline ClusterSetData MakeClusterSet(std::span<const uint32_t> indices) {
         cluster_of[vertex] = current;
         place[vertex] = static_cast<uint8_t>(cluster[1]++);
         set.remap.push_back(vertex);
+        poses.push_back((vertex < positions.size()) ? positions[vertex] : std::array<float, 3>{NAN, NAN, NAN});
       }
       corners.push_back(place[vertex]);
     }
@@ -2003,9 +2006,11 @@ inline ClusterSetData MakeClusterSet(std::span<const uint32_t> indices) {
     ++set.triangles;
   }
   set.clusters = static_cast<uint32_t>(clusters.size());
-  set.data.resize((clusters.size() * 16) + corners.size());
+  const size_t poses_at = (clusters.size() * 16) + ((corners.size() + 3) / 4 * 4);
+  set.data.resize(poses_at + (poses.size() * 12));
   std::memcpy(set.data.data(), clusters.data(), clusters.size() * 16);
   std::memcpy(set.data.data() + (clusters.size() * 16), corners.data(), corners.size());
+  std::memcpy(set.data.data() + poses_at, poses.data(), poses.size() * 12);
   return set;
 }
 

@@ -29,7 +29,9 @@ namespace twattila::dlaa_bridge {
 // v64 (R-2411; no bytes, as v38): NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS). A helper before it is refused, it would run
 // the older unified GI.
 // v65: the world place of the origin that frame generation's camera is given around, at the block's end (fg_world).
-constexpr uint32_t VERSION = 65;
+// v66 (no bytes in the block, R-2514): a new cluster set's data ends with its first pose (RT_SET_POSES_VERSION). An older helper
+// would read a set's end short.
+constexpr uint32_t VERSION = 66;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -255,7 +257,11 @@ struct RtCompactDraw {
 };
 // A new cluster set's data at `offset` in the second mapping: its clusters (four uint32 each: its first vertex in the
 // block, its vertices, its first triangle in the set, its triangles), then its triangles (three bytes each: vertices of
-// their cluster).
+// their cluster). From RT_SET_POSES_VERSION on, at the next multiple of 4 behind them, its first pose: three floats a vertex
+// of the block, where the first captured instance had it, a hint for its cluster templates. A pose with one part that is not finite
+// (a vertex not captured is NaN) or past 200 km is no pose: the helper builds the templates without it.
+constexpr uint32_t RT_SET_POSES_VERSION = 66;
+static_assert(VERSION >= RT_SET_POSES_VERSION);
 struct RtClusterSet {
   uint64_t key = 0;
   uint32_t vertices = 0;  // a block's
@@ -263,6 +269,11 @@ struct RtClusterSet {
   uint32_t triangles = 0;
   uint32_t offset = 0;
 };
+// The bytes of a new set's data as an addon of `version` sends it.
+constexpr uint64_t ClusterSetBytes(const RtClusterSet& set, uint32_t version) {
+  const uint64_t bytes = (uint64_t{set.clusters} * 16) + (uint64_t{set.triangles} * 3);
+  return (version >= RT_SET_POSES_VERSION) ? ((bytes + 3) / 4 * 4) + (uint64_t{set.vertices} * 12) : bytes;
+}
 // Thin (v11): cloth and sails; with RT_LEAF_LIGHT a share of the sun passes them.
 constexpr uint32_t RT_THIN = 16;
 // With RT_THIN: the game culls its back faces, so each side of the sheet has triangles of its own (older helpers ignore it).
