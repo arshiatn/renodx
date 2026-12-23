@@ -172,6 +172,8 @@ class Picture {
   // What each lamp's light is multiplied by, and a test's own buffers by their shader names (they go before the picture's).
   std::array<float, 3> lamp_power = {1.f, 1.f, 1.f};
   std::map<std::string, Bound> added;
+  // The module's passes are built with these too (not the picture's own).
+  std::vector<std::string> module_defines;
 
   Picture(Gpu* gpu, std::string repository, std::string include)
       : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {}
@@ -228,6 +230,9 @@ class Picture {
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
   bool Run(const std::string& file, std::vector<std::string> defines, const twattila::dlaa_helper::PtConstants& constants, const PictureCamera& now, const PictureCamera& before) {
     defines.insert(defines.end(), shared_defines_.begin(), shared_defines_.end());
+    if (!file.empty()) {
+      defines.insert(defines.end(), module_defines.begin(), module_defines.end());
+    }
     const bool micromaps = form_ != LeafForm::ALPHA_TESTED;
     if (micromaps) {
       defines.emplace_back(MICROMAPS_DEFINE);

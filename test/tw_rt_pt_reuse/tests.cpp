@@ -5,7 +5,7 @@
 
 // The path reuse arms' tests on the ReSTIR PT module's small picture, on the graphics card (R-2560, R-2562, R-2564, R-2565).
 // tests.exe <repository> <dxc folder> <RTXDI Include folder> <part>; the pictures go to planes\, their list to planes\<part>.txt
-// for reuse_judge.py. Parts: truth (rt_pt_truth.hlsl's sum against the processor's), price (what a frame costs), still, edge,
+// for reuse_judge.py. Parts: bodies (a bounce point as a triangle of its body, without a ray: bodies.hpp), truth (rt_pt_truth.hlsl's sum against the processor's), price (what a frame costs), still, edge,
 // walk, horse (the views' truths and NVIDIA's shipped form on them), boost, lag, board (three readings of NVIDIA's shipped form);
 // pairs (P-1 to P-3, C-1, C-3), pair_even, pair_above (P-4 where a partner counts more often), pair_still, pair_alone, pair_edge, pair_fresh, pair_walk, pair_horse (the arms with neighbours in
 // pairs on the same views: their lists are read behind still, edge, walk and horse).
@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "../tw_rt_pt/check.hpp"
+#include "./bodies.hpp"
 #include "./pairs.hpp"
 #include "./views.hpp"
 
@@ -672,6 +673,17 @@ int main(int argc, char** argv) {
   CreateDirectoryA("planes", nullptr);
   constexpr size_t WORKERS = 16;
   const std::string part = argv[4];
+  if (part == "bodies") {
+    Gpu gpu;
+    if (gpu.Create(argv[2])) {
+      BodyTest(&gpu, argv[1], argv[3]).Run();
+      gpu.PrintMessages();
+    } else {
+      Check(false, "the graphics card and DXC");
+    }
+    std::printf("%d FAIL\n", failures);
+    return (failures == 0) ? 0 : 1;
+  }
   std::vector<Worker> workers((part == "truth" || part == "pairs") ? 1 : WORKERS);
   std::atomic<bool> made = true;
   {
