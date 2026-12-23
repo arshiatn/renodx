@@ -4,7 +4,8 @@
 // units, must miss C5's jump; R-2322a N6);
 // E1 (R-972, C1): the engine's own word for a cut (NoteEngineCut, TakeEngineCut) in frames run as the add-on runs them:
 // this frame's word, last frame's, another thread's, a jump that moves nothing, two in one frame, one beside the limit's cut.
-// CONTROL: the word a frame late must miss. E3 (C3): without a word 100,000 frames give the limit's decisions alone;
+// CONTROL: the word a frame late must miss. Each word's serial and places are the newest told ones.
+// E3 (C3): without a word 100,000 frames give the limit's decisions alone;
 // and anti_aliasing.hpp's CameraView (was Apply's view_of) against the three view products it replaced (same floats, bit for bit).
 // `tw_camera_cut.exe replay <camera_cut.tsv> [move_limit]`: recomputes every decision of a
 // RENODX_TW_TEST_CAMERA_CUT=log: file (must equal the add-on's bit for bit at the header's limit) and prints the move /
@@ -310,15 +311,19 @@ int Replay(const char* file, float move_limit) {
       values.push_back(value);
       at = end + 1;
     }
-    // 31: with the engine's word (R-972).
-    if (values.size() != 30 && values.size() != 31) continue;
+    // 31: with the engine's word (R-972); 38: and what came with it.
+    if (values.size() != 30 && values.size() != 31 && values.size() != 38) continue;
     ++lines;
-    if (values.size() == 31) {
+    if (values.size() >= 31) {
       const auto word = static_cast<size_t>(values[30]);
       if (word < engine_words.size()) ++engine_words[word];
       if (word != 0) {
         std::printf("  frame %.0f: the engine's word %zu (1 cut, 2 still, 3 another frame's, 4 another thread's), moved %g, turned %g"
                     " degrees, the limit's cut %g\n", values[0], word, values[27], values[28], values[29]);
+        if (values.size() == 38) {
+          std::printf("    jump %.0f: place %g %g %g, target %g %g %g\n", values[31], values[32], values[33], values[34], values[35],
+                      values[36], values[37]);
+        }
       }
     }
     if (values[1] == 0.f) {
@@ -485,6 +490,13 @@ int main(int argc, char** argv) {
     for (const EngineCase& entry : engine_cases) {
       twattila::camera_cut::engine_cut.store(0);
       uint32_t frame = 0xfffffffe;  // the number wraps at 2^32
+      uint32_t serial = 0;
+      const auto tell = [&serial](uint32_t thread) {
+        ++serial;
+        const auto value = static_cast<float>(serial);
+        twattila::camera_cut::NoteEngineCut(
+            thread, {.serial = serial, .place = {value, value + 0.25f, value + 0.5f}, .target = {-value, 0.f, value}});
+      };
       Tracker path = {};
       bool pass = true;
       std::string marks;
@@ -492,7 +504,7 @@ int main(int argc, char** argv) {
         const EngineFrame& now = entry.frames[index];
         const EngineFrame& last = entry.frames[index == 0 ? 0 : index - 1];
         twattila::camera_cut::frame_number.store(++frame);
-        for (int word = 0; word < now.words; ++word) twattila::camera_cut::NoteEngineCut(now.thread);
+        for (int word = 0; word < now.words; ++word) tell(now.thread);
         const bool joined = now.joined && index != 0;
         Measure measure = {};
         if (joined) {
@@ -505,7 +517,12 @@ int main(int argc, char** argv) {
         const EngineCut word =
             twattila::camera_cut::TakeEngineCut(frame, THREAD, (joined ? &measure : nullptr), entry.metres_per_unit);
         const bool cut = measure.cut || word == EngineCut::CUT;
-        for (int late = 0; late < now.late_words; ++late) twattila::camera_cut::NoteEngineCut(now.thread);
+        const twattila::camera_cut::EngineJump& jump = twattila::camera_cut::engine_jump;
+        const auto newest = static_cast<float>(serial);
+        pass = pass && (word == EngineCut::NONE
+                        || (jump.serial == serial && jump.place == std::array{newest, newest + 0.25f, newest + 0.5f}
+                            && jump.target == std::array{-newest, 0.f, newest}));
+        for (int late = 0; late < now.late_words; ++late) tell(now.thread);
         pass = pass && cut == now.cut && word == now.word;
         if (cut) marks += std::format(" {}", index);
       }

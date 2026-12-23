@@ -436,7 +436,7 @@ static void OnSoldierMoves(uint32_t frame, const plugin::SoldierKeySlot* keys, u
 
 // ROW_CAMERA_CUT's jumps, before the frame's draw calls. No lock, no log: NoteCamera (anti_aliasing.hpp) takes it.
 static void OnCameraCut(const plugin::CameraCut& cut) noexcept {
-  camera_cut::NoteEngineCut(cut.thread);
+  camera_cut::NoteEngineCut(cut.thread, {.serial = cut.serial, .place = cut.place, .target = cut.target});
 }
 
 static constexpr plugin::Callbacks CALLBACKS = {.before_pack = &BeforePack,

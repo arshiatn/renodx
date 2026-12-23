@@ -1166,8 +1166,9 @@ inline void NoteCamera(const Camera& camera) {
   }
   if (cut_log.is_open()) {
     // frame, joined, seconds, the previous and this pose (position, right, up, forward), move, turn, the jump test's cut,
-    // the engine's word (camera_cut::EngineCut): shortest round-trip floats, so the replay recomputes every decision of
-    // the test bit for bit.
+    // the engine's word (camera_cut::EngineCut) and what came with it on this thread (camera_cut::EngineJump: serial,
+    // place, target; 0 without a word): shortest round-trip floats, so the replay recomputes every decision of the test
+    // bit for bit.
     std::string line = std::format("{}\t{}\t{}", runtime.frame, (joined ? 1 : 0), seconds);
     for (const camera_cut::Pose* logged : {&previous_pose, &pose}) {
       line += std::format("\t{}\t{}\t{}", logged->position[0], logged->position[1], logged->position[2]);
@@ -1175,8 +1176,17 @@ inline void NoteCamera(const Camera& camera) {
         line += std::format("\t{}\t{}\t{}", axis[0], axis[1], axis[2]);
       }
     }
-    cut_log << line << std::format("\t{}\t{}\t{}\t{}\n", measure.move, measure.turn_degrees, (measure.cut ? 1 : 0),
-                                   static_cast<uint32_t>(engine_cut))
+    line += std::format("\t{}\t{}\t{}\t{}", measure.move, measure.turn_degrees, (measure.cut ? 1 : 0),
+                        static_cast<uint32_t>(engine_cut));
+    camera_cut::EngineJump jump = {};
+    if (engine_cut != camera_cut::EngineCut::NONE && engine_cut != camera_cut::EngineCut::OTHER_THREAD) {
+      jump = camera_cut::engine_jump;
+    }
+    line += std::format("\t{}", jump.serial);
+    for (const std::array<float, 3>& point : {jump.place, jump.target}) {
+      line += std::format("\t{}\t{}\t{}", point[0], point[1], point[2]);
+    }
+    cut_log << line << '\n'
             << std::flush;
   }
   camera_cut::frame_cut.store(cut, std::memory_order_relaxed);

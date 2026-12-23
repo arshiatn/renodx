@@ -138,7 +138,17 @@ enum class EngineCut : uint8_t {
 constexpr float STILL_MOVE = 0.01f;
 constexpr float STILL_TURN_DEGREES = 0.1f;
 
-inline void NoteEngineCut(uint32_t thread) {
+// What the engine said with its word, for the log of NoteCamera alone: no decision reads it. Each thread keeps its own
+// newest, so the thread that draws reads its own whole, without a lock.
+struct EngineJump {
+  uint32_t serial = 0;  // the jumps so far, this one included; 0: none
+  std::array<float, 3> place = {};
+  std::array<float, 3> target = {};
+};
+inline thread_local EngineJump engine_jump = {};
+
+inline void NoteEngineCut(uint32_t thread, const EngineJump& jump = {}) {
+  engine_jump = jump;
   engine_cut.store((uint64_t{frame_number.load(std::memory_order_relaxed)} << 32) | thread, std::memory_order_relaxed);
 }
 
