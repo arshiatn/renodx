@@ -1085,6 +1085,7 @@ class RtScene12 {
       clusters_ = NvAPI_D3D12_SetCreatePipelineStateOptions(device_.Get(), &options) == NVAPI_OK;
     }
 #endif
+    device_ready_.store(true);
     const Clock::time_point device_made = Clock::now();
     const Clock::duration device_took = device_made - initialize_started - bakers_took;  // the CPU bakers' load apart
     const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
@@ -2820,6 +2821,9 @@ class RtScene12 {
         100.0 * static_cast<double>(placed_written_) / static_cast<double>(std::max(placed_limit_, 1u)), placed_limit_, placed_capacity_,
         video.CurrentUsage >> 20, video.Budget >> 20);
   }
+
+  // Initialize is past its process-wide calls (D3D12's factory and device, NVAPI's start), read while another thread runs it.
+  [[nodiscard]] bool DeviceReady() const { return device_ready_.load(); }
 
   // How many of Initialize's programs the compiler threads have finished, and of how many asked so far, read while another
   // thread runs it [NV: RTX Remix a437ee8 rtx_options.h:395 enableAsyncCompilationUI, the progress shown].
@@ -21803,6 +21807,7 @@ class RtScene12 {
   };
   std::vector<MadeAhead> made_ahead_;
   std::atomic<uint64_t> programs_ = 0;  // ProgramsReady: asked << 32 | finished
+  std::atomic<bool> device_ready_ = false;
   ComPtr<ID3D12PipelineState> trace_pipeline_;
   ComPtr<ID3D12PipelineState> trace_ao_hit_pipeline_;  // NRD Hit Distance AO's (rt_trace_ao_hit)
 #if defined(RENODX_RRG)

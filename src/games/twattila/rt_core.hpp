@@ -5418,7 +5418,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   }
   if (!traced) {
     runtime.refused_frame = runtime.frame;
-    NotTraced("the helper did not trace: " + dlaa_bridge::TraceStatus());
+    // One line for the whole start: each count of its programs would be a reason of its own.
+    NotTraced("the helper did not trace: " + (dlaa_bridge::TraceStarting() ? "ray tracing starts" : dlaa_bridge::TraceStatus()));
   }
   // Not taken: lights_last in the pick's whole order, as partial_sort of the lights themselves left it before (a trace
   // again this frame starts from there). Taken: left filtered, not reordered, which is exact only because nothing reads
@@ -6577,7 +6578,8 @@ inline void Update(const Settings& settings) {
                                         profile.frames, profile.path.string()));
     }
   }
-  if (runtime.status_line_without_helper && runtime.status_log_time == 0 && !dlaa_bridge::TraceStatus().empty()) {
+  if (runtime.status_line_without_helper && runtime.status_log_time == 0 && !dlaa_bridge::TraceStatus().empty()
+      && !dlaa_bridge::TraceStarting()) {
     runtime.status_line_without_helper = false;
     runtime.status_log_time = GetTickCount64() + STATUS_LINE_DELAY_MS;
   }
@@ -6596,7 +6598,7 @@ inline void Update(const Settings& settings) {
     // Before the helper's first status, why there is none (a missing status line is a finding: no trace point, or every
     // request refused).
     std::string status = dlaa_bridge::TraceStatus();
-    runtime.status_line_without_helper = status.empty();
+    runtime.status_line_without_helper = status.empty() || dlaa_bridge::TraceStarting();
     if (status.empty()) {
       status = (runtime.trace_asked ? "no status from the helper yet (see the \"no trace this frame\" lines)"
                                     : "no trace asked yet (the pass that asks for it has not run)");

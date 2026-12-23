@@ -2106,6 +2106,11 @@ inline std::string TraceStatus() {
   return (bridge.shared != nullptr) ? std::string(bridge.shared->rt_status) : std::string();
 }
 
+// The helper still makes ray tracing's device or programs (its main.cpp scene_status): no trace runs yet, their count grows.
+inline bool TraceStarting() {
+  return bridge.shared != nullptr && std::string_view(bridge.shared->rt_status).starts_with("Ray tracing starts");
+}
+
 // False: only the HDR addon is installed (no renodx-tw-dlaa64.exe next to it): no DLSS, frame generation or ray tracing.
 inline bool HelperInstalled() {
   static const bool installed = GetFileAttributesW(internal::HelperPath().c_str()) != INVALID_FILE_ATTRIBUTES;

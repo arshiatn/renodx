@@ -850,6 +850,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   std::unique_ptr<twattila::dlaa_helper::RtScene12> making_scene;
   std::future<SceneMaking> scene_making;  // valid: making_scene's making runs, or is done and not yet taken
   std::chrono::steady_clock::time_point scene_making_started;
+  std::chrono::steady_clock::time_point scene_making_said;  // when the log last had that it goes on (first: its start)
   std::chrono::milliseconds scene_making_wait = SCENE_MAKING_WAIT;  // what a request waits for it, from its start
   SceneMaking scene_made;  // the last making taken
   bool scene_tried = false;  // `scene` came from a making: a failed one is tried again inline when opened, as before
@@ -1359,6 +1360,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     give_ray_regeneration(making_scene.get());
 #endif
     scene_making_started = std::chrono::steady_clock::now();
+    scene_making_said = scene_making_started;
     scene_making = std::async(std::launch::async, [making = making_scene.get(), on = adapter.Get(), &folder,
                                                    details = (shared->rt_flags & twattila::dlaa_bridge::RT_DETAILS) != 0,
                                                    any_gpu = other_upscaler(), delay_ms, ms_since] {
@@ -1367,24 +1369,35 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       const bool ready = making->Initialize(on, folder, details, any_gpu);
       return SceneMaking{.ready = ready, .ms = ms_since(started)};
     });
+    // Its device first, alone, then its programs beside what the settings and the game's requests make (Ray Reconstruction's
+    // runtime, Streamline, FSR's and XeSS's devices) [NV: RTX Remix a437ee8 starts NGX (rtx_ngx_wrapper.cpp:349) and its programs
+    // on threads of their own once its device is made]. Not where a request waits for the making itself or a test holds it.
+    while (!in_request && delay_ms == 0 && !making_scene->DeviceReady()
+           && scene_making.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+    }
+  };
+  // A making that goes on (R-2595): its count of programs growing, the driver compiles ones it does not know; standing still, it
+  // hangs.
+  const auto say_scene_making = [&] {
+    FILETIME created = {};
+    FILETIME exited = {};
+    FILETIME kernel = {};
+    FILETIME user = {};
+    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+    const auto seconds = [](FILETIME time) { return ((uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime) / 10'000'000; };
+    const auto [ready, asked] = making_scene->ProgramsReady();
+    LogWithTime(std::format("[TW DLAA helper] Ray tracing's device and pipelines still being made after {} s ({} of {} programs, {} s of processor time).",
+                            ms_since(scene_making_started) / 1000, ready, asked, seconds(kernel) + seconds(user))
+                    .c_str());
   };
   // The made scene becomes `scene` (false: still being made). `whole`: a harness's warm-ahead (warm_whole); else at most
   // scene_making_wait from the making's start.
   const auto take_made_scene = [&](bool whole) {
     if (!scene_making.valid()) return true;
     if (whole) {
-      // This wait has no limit of its own. So it says that it goes on (R-2595): with its processor time growing the driver
-      // compiles pipelines it does not know, without it the driver hangs.
+      // This wait has no limit of its own.
       while (scene_making.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
-        FILETIME created = {};
-        FILETIME exited = {};
-        FILETIME kernel = {};
-        FILETIME user = {};
-        GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
-        const auto seconds = [](FILETIME time) { return ((uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime) / 10'000'000; };
-        LogWithTime(std::format("[TW DLAA helper] Ray tracing's device and pipelines still being made after {} s ({} s of processor time).",
-                                ms_since(scene_making_started) / 1000, seconds(kernel) + seconds(user))
-                        .c_str());
+        say_scene_making();
       }
     } else if (scene_making.wait_until(scene_making_started + scene_making_wait) != std::future_status::ready) {
       return false;
@@ -1448,7 +1461,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     const bool removed = scene->Removed();
     if (!removed && !(worker_idle && scene->Lost())) return;
-    const bool reopen = scene_open && shared->generation == opened_generation && (!removed || replayable);
+    // Lost while its programs were made, it never opened this set's fence: opened here on the new device, unless another removed
+    // device left that fence at all ones (a new set follows then).
+    const bool lost_unopened = !scene_open && scene_wanted() && !scene_idle && fence && fence->GetCompletedValue() != UINT64_MAX;
+    const bool reopen = shared->generation == opened_generation && (lost_unopened || (scene_open && (!removed || replayable)));
     replace_lost_scene();
     capture_again_at_open = true;
     if (reopen) {
@@ -1456,9 +1472,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
   };
   // A making nobody waits for, the warm-ahead's or one its request stopped waiting for (R-748): taken once made, its set opened
-  // if it still asks for ray tracing.
+  // if it still asks for ray tracing. No limit; the log has each minute that it goes on, as of a slow start (dlaa_bridge.hpp
+  // WarmAhead).
   const auto finish_scene_making = [&] {
-    if (!scene_making.valid() || scene_making.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    if (!scene_making.valid()) return;
+    if (scene_making.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+      if (const auto now = std::chrono::steady_clock::now(); now - scene_making_said >= std::chrono::minutes(1)) {
+        scene_making_said = now;
+        say_scene_making();
+      }
+      return;
+    }
     take_made_scene(false);
     LogWithTime(std::format("[TW DLAA helper] Ray tracing's device and pipelines made on their own thread in {} ms{}{}.", scene_made.ms,
                             (scene_making_wait == WARM_MAKING_WAIT ? "" : ", after its request stopped waiting"),
@@ -1497,10 +1521,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Reconstruction's here, so NVIDIA's runtime is only ever called from this thread (DLSS Programming Guide 5.2.4: NGX's
   // API is not thread safe; the DLSS and frame generation calls run here too). Ray Reconstruction's device first, alone:
   // both makings go through D3D12's process-wide entry points (D3D12GetInterface, D3D12CreateDevice), for which Microsoft
-  // documents no thread safety (ours: in order, not a lock rt_d3d12.hpp would have to share). That order covers only our
-  // own process-wide calls (MakeOwnDevice done before the thread starts). What NGX does inside
-  // NVSDK_NGX_D3D12_Init_with_ProjectID while the thread runs D3D12GetInterface, CreateDeviceFactory and NvAPI_Initialize
-  // is undocumented: that they run side by side safely is shown by runs only (GL-a: 40 starts, GF10), not by any guarantee.
+  // documents no thread safety (ours: in order, not a lock rt_d3d12.hpp would have to share); a device's own methods, pipelines
+  // too, are free-threaded [DirectX-Specs CPUEfficiency.md, Threading Model]. The warm-ahead waits for the scene's device as well
+  // (start_scene_making). A request's making does not: what NGX does inside NVSDK_NGX_D3D12_Init_with_ProjectID while the thread
+  // runs D3D12GetInterface, CreateDeviceFactory and NvAPI_Initialize is undocumented, shown safe by runs only (GL-a: 40 starts, GF10).
   // The thread reads nothing shared (its values copied first), writes only its scene and is joined before anything else
   // uses either object.
   // Ray tracing's pipelines are compiled at the lowest priority, as NVIDIA's RTX Remix does beside a running game
@@ -2038,8 +2062,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // wake after a change in a menu. On this thread: NGX's API is not thread safe (DLSS Programming Guide 5.2.4). The game's
   // requests are skipped meanwhile (READY_WARMING), but not for ray tracing's programs: started here, taken by
   // finish_scene_making. Frame generation's Streamline first, as in a set with DLSS alone
-  // (open_generation before the first DLSS request) [NV: Streamline ProgrammingGuide.md 2.2.1, ProgrammingGuideDLSS_G.md 2.0:
-  // slInit before any D3D call; this helper's D3D11 device alone comes earlier], its swap chain with the set (the game's window).
+  // (open_generation before the first DLSS request), its swap chain with the set (the game's window). A setting changed later
+  // starts it beside ray tracing's programs: with manual hooking the devices may come before slInit, only Streamline's own hooks
+  // (its swap chain, its device's queues) must come after it [NV: Streamline ProgrammingGuideManualHooking.md 3.0]; its calls that
+  // are not thread safe (slInit, slSetD3DDevice: ProgrammingGuide.md 2.2) all run on this thread.
   // [OURS] Under 2 GB of commit left (log_memory's low line) nothing is made ahead, under 2 + 1.5 GB (what ray tracing's
   // rooms and pipelines take) no ray tracing: asked again at each idle wake, a request makes it meanwhile, as before. NVIDIA's
   // samples have no such case.
@@ -2510,7 +2536,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (kind(*shared) == 0) {
         const twattila::dlaa_helper::AoDenoising asked = twattila::dlaa_helper::AoDenoisingOf(
             *shared, (shared->rt_scene_flags & twattila::dlaa_bridge::RT_SCENE_RAY_REGENERATION) != 0 && scene->RayRegenerationShows());
-        ao_denoiser_reset = ao_denoising.has_value() && *ao_denoising != asked;
+        // One not taken yet stays (a frame traced and not upscaled).
+        ao_denoiser_reset = ao_denoiser_reset || (ao_denoising.has_value() && *ao_denoising != asked);
         ao_denoising = asked;
       }
 #if defined(RENODX_UNIFIED_PT_MODULE)
@@ -2796,5 +2823,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   scene.release();
   making_scene.release();
   backend.Abandon();
+  // Ray tracing's programs still being made: the process ends without them. The future's own end would hold it until the last one
+  // is made (20 s on a cold driver, minutes on 4 cores), and the addon's watcher, which frees the game's GPU once it sees the exit
+  // [NV: RTX Remix a437ee8 dxvk_state_cache.cpp:400-424 ends its compiler threads after the program in hand].
+  if (scene_making.valid()) {
+    TerminateProcess(GetCurrentProcess(), exit_code);
+  }
   return static_cast<int>(exit_code);
 }

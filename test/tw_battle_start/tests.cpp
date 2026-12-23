@@ -150,6 +150,15 @@ struct Menus {
   }
 };
 
+// The helper under a name of its own: the driver keeps a shader cache for each program's name, so it starts with none.
+void CopyHelper() {
+  std::wstring helper(MAX_PATH, L'\0');
+  helper.resize(GetModuleFileNameW(nullptr, helper.data(), MAX_PATH));
+  helper = helper.substr(0, helper.find_last_of(L"\\/") + 1) + L"renodx-tw-dlaa64";
+  helper_copy = helper + L"-cold" + std::to_wstring(GetTickCount64()) + L".exe";
+  Check(CopyFileW((helper + L".exe").c_str(), helper_copy.c_str(), TRUE) != FALSE, "the helper's copy");
+}
+
 int RunCase(std::string_view name) {
   using namespace bridge_api;
   auto& bridge = bridge_api::bridge;
@@ -525,6 +534,35 @@ int RunCase(std::string_view name) {
     Check(menus.PresentUntil([] { return RaysMade() == 1; }), "the rays made beside it");
     return end();
   }
+  if (name == "cold_battle") {
+    // rays_late and generation_beside_rays hold the making before its device, so little or nothing is compiled beside them. Here
+    // the driver knows none of the shaders: Streamline's start and DLSS's frames beside the programs' real making (20 s).
+    CopyHelper();
+    menus.features = WARM_DLSS | WARM_RAY_TRACING;
+    menus.rays = true;
+    Check(menus.PresentUntil([&] { return Lines(RAYS_STARTED) == 1 && bridge.shared->ready == READY_WARMED; }), "the rays started");
+    menus.features |= WARM_FRAME_GENERATION;
+    Check(menus.PresentUntil([] { return Lines("frame generation's Streamline in") == 1; }) && RaysMade() == 0, "Streamline up while they compile");
+    menus.EvaluateSoon(false, "DLSS answers while they compile");
+    menus.longest_request = 0.0;
+    unsigned frames = 0;
+    unsigned skipped = 0;
+    double longest = 0.0;
+    for (const auto started = Clock::now(); Lines(RAYS_OPENED) == 0 && MsSince(started) < END_LIMIT; ++frames) {
+      longest = menus.longest_request;  // without the opening one
+      skipped += (menus.Evaluate(false) ? 0 : 1);
+    }
+    std::printf("RESULT cold_battle: %u frames beside the programs' making, %u without DLSS, the longest request %.1f ms\n", frames, skipped, longest);
+    Check(frames > 100 && skipped == 0, "DLSS answers every frame meanwhile");
+    Check(longest <= 500.0, "no request held up");
+    menus.Trace();
+    Check(Lines(RAYS_OPENED) == 1 && Lines(HISTORY_RESTARTED) == 1, "ray tracing opened once, the history started again once");
+    for (const std::string_view word : {"failed", "refused", "lost"}) Check(Lines(word) == 0, "nothing failed");
+    Shutdown();
+    CheckClosed();
+    Check(DeleteFileW(helper_copy.c_str()) != FALSE, "the copy removed");
+    return end();
+  }
   if (name == "untold") {
     // An add-on that tells nothing (every other game; WarmAhead with nothing to make writes nothing): Ray Reconstruction ran,
     // then DLSS goes off without a new set (Ryse, Tales, Expeditions, Shogun 2): its runtime goes after 10 s, as before v41.
@@ -559,15 +597,11 @@ int RunCase(std::string_view name) {
     return end();
   }
   if (name == "cold_start" || name == "cold_start_4") {
-    // The first start after a new driver, its driver left alone (report only: when requests are answered, when the rays are made): the driver keeps a shader cache for each program's name, so a
-    // copy with a new name starts with none. Everything the menus make, then the same copy again, its shaders known. `_4`: on
-    // four of the PC's threads, two cores where a core has two (the helper inherits them).
+    // The first start after a new driver, its driver left alone (report only: when requests are answered, when the rays are made).
+    // Everything the menus make, then the same copy again, its shaders known. `_4`: on four of the PC's threads, two cores where a
+    // core has two (the helper inherits them).
     if (name == "cold_start_4") Check(SetProcessAffinityMask(GetCurrentProcess(), 0xF) != FALSE, "four threads");
-    std::wstring helper(MAX_PATH, L'\0');
-    helper.resize(GetModuleFileNameW(nullptr, helper.data(), MAX_PATH));
-    helper = helper.substr(0, helper.find_last_of(L"\\/") + 1) + L"renodx-tw-dlaa64";
-    helper_copy = helper + L"-cold" + std::to_wstring(GetTickCount64()) + L".exe";
-    Check(CopyFileW((helper + L".exe").c_str(), helper_copy.c_str(), TRUE) != FALSE, "the helper's copy");
+    CopyHelper();
     for (const char* start : {"the first start", "the second start"}) {
       menus.features = WARM_DLSS | WARM_RECONSTRUCTION | WARM_RAY_TRACING;
       const auto started = Clock::now();
