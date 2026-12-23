@@ -5211,9 +5211,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     constants.back()[0] = (torch_real ? torch_brightness : 0.f);
     for (size_t index = 0; index < picked.size(); ++index) {
       const LocalLight& light = candidates[picked[index]];
-      std::array<float, 4> colour = {};
-      if (!light.shadows_only) {
-        colour = {light.colour[0] * torch_brightness, light.colour[1] * torch_brightness, light.colour[2] * torch_brightness, light.colour[3]};
+      std::array<float, 4> colour = (light.shadows_only ? std::array<float, 4>{} : light.colour);
+      if (torch_real) {
+        for (float& channel : std::span(colour).first<3>()) channel *= torch_brightness;
       }
       const uint8_t falloff = (squared_falloff ? dlaa_bridge::RT_LIGHT_SMOOTH : light.falloff);
       runtime.lights.push_back(light.light);
