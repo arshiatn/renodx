@@ -1724,6 +1724,7 @@
 - [x] 12-23 09:5x: R-1623: crash cured 12-23 (f751492e9), a new test row catches the old line; merge ordered Owner: coord.
 - [x] 12-23 10:0x: R-2413: 12-23: marker rule + camera places cured (90558880c), 44 of 44 planted faults, being read; R-2873: being coded 12-23 (sea_motion_1223b) Owner: coord.
 - [x] 12-23 10:1x: R-2769: K0 + K1 read and cured 12-23 (0a67f4cc9), merge ordered; K2 being coded Owner: coord.
+- [x] 12-23 10:1x: R-1623: step 1 MERGED 12-23 (join_1220 809188034); needs one Attila start to see its log lines before the ride; step 2 waits for R-1623's next coder Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
