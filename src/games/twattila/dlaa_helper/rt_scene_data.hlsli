@@ -31,6 +31,7 @@ static const float LEAF_ALPHA_CUTOFF = 0.5f;  // the leaves' prepass shader: dif
 static const uint CAPTURE_TERRAIN = 1u;  // dlaa_bridge.h RT_TERRAIN
 static const uint CAPTURE_DYNAMIC = 2u;  // RT_DYNAMIC
 static const uint CAPTURE_OWN_CUTOFF = 1024u;  // RT_OWN_CUTOFF: alpha-tested at the Dispatch's own_cutoff
+// What counts as garbage [OURS OP-280: the numbers; that a NaN corner leaves a triangle out is DXR's].
 static const float MAX_COORDINATE = 2.0e5f;  // metres (battle maps: a few kilometres)
 static const float MAX_PART = 200.f;         // a unit's, grass's or cloth's triangle edge at most
 static const float MAX_EDGE = 5000.f;

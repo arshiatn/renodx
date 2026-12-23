@@ -61,7 +61,7 @@ static const uint NO_ROWS = 0xFFFFFFFFu;
 static const uint DRAW_GRASS = 64u;  // dlaa_bridge.h RT_GRASS, in a draw's bridge flags
 static const uint DRAW_UNIT = 2048u;  // RT_UNIT
 // A left-out triangle's vertices in a unit's block inside Units Ray Tracing Range: another NaN, so a group that reads the
-// block's first vertex after another emptied it still learns the block's answer. [OURS: no official form; the answer
+// block's first vertex after another emptied it still learns the block's answer. [OURS OP-278: no official form; the answer
 // travels in the vertex, no pass or buffer before this one.]
 static const uint3 INACTIVE_IN_RANGE = 0x7FC00001u;
 static const uint INDEX_FORMAT_8BIT = 1u;  // NVAPI's cluster index format
