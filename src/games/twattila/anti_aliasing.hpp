@@ -161,6 +161,8 @@ struct Settings {
   // Path-Traced Torch Light's textures in the set (dlaa_bridge PrepareOptions::torch_di; rt_scene.hpp Configure: the row with
   // Ray Reconstruction).
   bool torch_di = false;
+  // The smoke's maps for the fog in the set (dlaa_bridge PrepareOptions::fog_smoke; rt_scene.hpp Configure).
+  bool fog_smoke = false;
   // The upscaler on the lit scene before the tone mapper, just before the first pass that reads it, so the game's bloom,
   // automatic exposure and tone mapper all read its result at the display's size [NV: DLSS Programming Guide 310.9.16
   // 3.1: in post-processing before tone mapping, as close to its start as possible; DLSS-RR Integration Guide 3.1]. Needs
@@ -1896,7 +1898,8 @@ inline bool PrepareBridge(ID3D11Device* device) {
       {.motion_format = formats.upscaler,
        .depth_format = formats.depth,
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
-       .torch_di = settings.torch_di});
+       .torch_di = settings.torch_di,
+       .fog_smoke = settings.fog_smoke});
   // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
   if (prepared && dlaa_bridge::bridge.value == 0) {
     runtime.size_asks = {};

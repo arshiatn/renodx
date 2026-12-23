@@ -4752,6 +4752,18 @@ inline void NotTraced(const std::string& reason) {
 // draw's): the captures, the positions, the request; false: none.
 // `depth` null: the bridge's positions (and the camera in the sun texture's texel 1) were written by the addon's own pass
 // (Ryse's, from its linear depth).
+// The smoke over the fog (SetFogSmoke; smoke_map.hpp MakeForFog): its maps into the bridge's textures, for this trace's request.
+struct FogSmokeFrame {
+  ID3D11ShaderResourceView* particles = nullptr;  // the streamed ones
+  ID3D11Buffer* behaviours = nullptr;
+  UINT count = 0;  // 0: no smoke
+  std::array<float, 16> inverse_view_projection = {};
+  std::array<float, 4> camera = {};
+  std::array<float, 4> eye = {};  // Runtime::eye, where the helper's places are from
+};
+using FogSmoke = void (*)(ID3D11DeviceContext*, const FogSmokeFrame&);
+static FogSmoke fog_smoke = nullptr;
+
 inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, const Camera& camera) {
   auto& objects = runtime.objects;
   // A refused request let the frame's captures go: a second one this frame would send an empty scene.
@@ -5014,6 +5026,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       runtime.captures = std::move(ordered);
       runtime.slices = std::move(ordered_slices);
     }
+    // For the fog's maps below: the rays' quads take the particles.
+    const UINT smoke_particles = (runtime.particles_frame + 1 >= runtime.frame ? runtime.particles : 0);
     // Smoke Shadows: the lit particles streamed out since the last trace, those with opacity as quads facing the sun after
     // the captures (rt_smoke; its second dispatch empties the quads left): a capture whose particles dim the helper's sun rays.
     const UINT smoke_room = MAX_SMOKE_QUADS << (std::max(runtime.settings.smoke_quality, 1u) - 1u);
@@ -5095,6 +5109,15 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       Dispatch(native, objects.positions_shader.Get(), {depth, nullptr},
                {dlaa_bridge::bridge.rt_positions.uav.Get(), dlaa_bridge::bridge.rt_sun.uav.Get()}, &runtime.positions,
                sizeof(runtime.positions), (render_size[0] + 7) / 8, (render_size[1] + 7) / 8);
+    }
+    // After rt_sun and the eye, which the maps are placed by.
+    if (fog_smoke != nullptr && dlaa_bridge::bridge.rt_smoke_map.texture) {
+      fog_smoke(native, {.particles = runtime.particle_stream.srv.Get(),
+                         .behaviours = runtime.particle_stream.behaviours.Get(),
+                         .count = smoke_particles,
+                         .inverse_view_projection = camera.inverse_view_projection,
+                         .camera = runtime.positions.camera,
+                         .eye = runtime.eye});
     }
   }
   part_done(2);
@@ -5896,6 +5919,7 @@ inline std::string GameMemory() {
   for (const auto* shared : {&bridge.color, &bridge.depth, &bridge.motion, &bridge.output, &bridge.diffuse_albedo, &bridge.specular_albedo,
                              &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_sun, &bridge.rt_visibility,
                              &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
+                             &bridge.rt_smoke_map, &bridge.rt_smoke_views,
                              &bridge.rt_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.rr_hit_distance,
                              &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.rt_atlas}) {
     if (!shared->texture) continue;
@@ -6997,6 +7021,12 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   if (!internal::active.load(std::memory_order_relaxed)) return false;
   internal::Trace(native, depth, camera);
   return internal::runtime.traced_frame == internal::runtime.frame;
+}
+
+// Who makes the fog's smoke maps from now on (null: nobody, no smoke in the fog).
+inline void SetFogSmoke(internal::FogSmoke function) {
+  const std::unique_lock lock(internal::runtime.mutex);
+  internal::fog_smoke = function;
 }
 
 // Batched Unit Capture: before the game writes the bones its unit draws read again (Host::flushes_unit_captures: Attila's

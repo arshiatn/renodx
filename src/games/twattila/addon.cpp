@@ -5132,6 +5132,7 @@ bool AttachAddon() {
   twattila::light_bounce::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
   twattila::screen_space_shadows::SetSmokeOcclusion(&twattila::smoke_map::Occlusion);
+  twattila::rt_scene::SetFogSmoke(&twattila::smoke_map::MakeForFog);
   // After the smoke's capture on the same draws (it sees the game's targets and camera).
   twattila::particle_layer::Install(twattila::rt_scene::PARTICLE_VERTEX_SHADER_HASHES, PARTICLE_LAYER_READERS);
   // After the particles' layer on the same draws: the upscaler takes the scene with them in it.
@@ -5230,6 +5231,7 @@ void DetachAddon() {
   twattila::rt_scene::Uninstall();
   twattila::screen_space_shadows::SetExtraOcclusion(nullptr);
   twattila::screen_space_shadows::SetSmokeOcclusion(nullptr);
+  twattila::rt_scene::SetFogSmoke(nullptr);
   twattila::smoke_map::Uninstall();
   talesofarise::pixel_trace::Stop();
 

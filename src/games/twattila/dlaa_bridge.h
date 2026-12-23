@@ -28,7 +28,7 @@ namespace twattila::dlaa_bridge {
 // (rt_light_total).
 // VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
 // bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 46;
+constexpr uint32_t VERSION = 71;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -46,6 +46,11 @@ constexpr uint32_t RT_DRAWN = 16384;
 // The leaves' opacity masks (v6): an R8 texture array of RT_ATLAS_SLICES slices RT_ATLAS_SIZE square.
 constexpr uint32_t RT_ATLAS_SIZE = 512;
 constexpr uint32_t RT_ATLAS_SLICES = 256;
+// Shared::rt_smoke_map (v71): texels across a map and layers, 1 + 4 maps x 128 slices / 2 (smoke_map_read.hlsli SmokeLayer:
+// smoke_map.hpp's step Low, 67 MB); Shared::rt_smoke_views' texels, 4 a map.
+constexpr uint32_t RT_SMOKE_MAP_SIZE = 256;
+constexpr uint32_t RT_SMOKE_MAP_LAYERS = 257;
+constexpr uint32_t RT_SMOKE_VIEW_TEXELS = 16;
 // The game's environment for the reflections (v37, Shared::rt_environment): its faces' largest size.
 constexpr uint32_t RT_ENVIRONMENT_SIZE = 512;
 // Local lights' shadows (v9): at most this many lights a request (a bit each in the lit mask); v31: RT_ALL_LIGHTS, each
@@ -958,6 +963,11 @@ struct Shared {
   uint32_t rt_light_flags = 0;
   float rt_middle_grey = 0.f;
   uint32_t rt_light_fill = 0;
+  // v71, the fog's smoke (dlaa_helper/rt_smoke_map.hlsli): the smoke's nested maps seen from the sun (smoke_map.hpp; R16G16
+  // array) and their places (RGBA32F, four texels a map, from the eye; radius 0: no smoke), or 0: the smoke lets the fog's
+  // sun through.
+  uint64_t rt_smoke_map = 0;
+  uint64_t rt_smoke_views = 0;
 };
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -965,7 +975,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 46) return sizeof(Shared);
+  if (version >= 71) return sizeof(Shared);
+  if (version >= 46) return offsetof(Shared, rt_smoke_map);
   if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes
   if (version >= 41) return offsetof(Shared, rt_eye);  // v42: no bytes
   if (version >= 39) return offsetof(Shared, warm_features);
@@ -1018,7 +1029,9 @@ static_assert(offsetof(Shared, rt_geo_normal) == offsetof(Shared, rt_jitter) + s
               "no padding before v43's 64-bit handle in the 32- and 64-bit builds");
 static_assert(SharedBytes(45) == offsetof(Shared, rt_geo_normal) + sizeof(uint64_t),
               "v46 starts right after v43's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
+static_assert(offsetof(Shared, rt_smoke_map) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
+              "no padding before v71's 64-bit handles in the 32- and 64-bit builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_smoke_views) + sizeof(uint64_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

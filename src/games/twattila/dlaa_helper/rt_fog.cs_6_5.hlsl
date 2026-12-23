@@ -6,21 +6,24 @@
 // The Total War ray-traced fog shadows (dlaa_helper/rt_d3d12.hpp, bridge v11): per fog texel (a quarter of the render
 // pixels each way) the sun's visibility along the camera's ray to the texel's surface: FOG_SAMPLES points, closer
 // together near the camera (where shafts show; each weighted by the stretch it stands for), each one ray toward the
-// sun (dimmed by the smoke it meets). The games' fog pass (twattila/rt_fog.hlsli) dims the sun's share of its colour by
-// it: light shafts through gaps, the fog in shadow darker. A sky texel marches its camera ray FOG_RANGE far, as a
+// sun, dimmed by the smoke over it (rt_smoke_map.hlsli). The games' fog pass (twattila/rt_fog.hlsli) dims the sun's share of
+// its colour by it: light shafts through gaps, the fog in shadow darker. A sky texel marches its camera ray FOG_RANGE far, as a
 // surface beyond it does. Frames without a sun: 1. Noise moves every frame (DLAA / DLSS settle it). With FOG_LIGHTS (v18)
 // the local lights' light at the same points into fog_lights (rgb): torches and fires glowing in the fog, their shafts
 // and shadows too (rt_fog.hlsli adds it to the fog's colour).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_fog.h -Vn RT_FOG; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_FOG_OMM.
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
+#include "./rt_smoke_map.hlsli"
 
 RWTexture2D<unorm float> fog : register(u27);
 RWTexture2D<float4> fog_lights : register(u34);
 
 // The local lights' light at a point of the fog: one light picked by what it gives there (its colour's brightness times
 // its shader's falloff, rt_scene.hlsli LightLinear; reservoir sampling with one number), weighted back by its odds,
-// through a shadow ray that the smoke it meets dims. Its shadow ray and the sun's below are kind A (D-3 O-3, R-711):
+// through a shadow ray that meets no smoke, as this light on the surfaces [NVIDIA: RTX Remix keeps its particles out of its
+// volumes' light rays: rtx_instance_manager.cpp:1426-1437, volume_integrator_helpers.slangh:11-42]. Its shadow ray and the
+// sun's below are kind A (D-3 O-3, R-711):
 // OCCLUDED_KIND_A.
 // [OURS until R-1942 8.1 G2 / U6f: the first 32 in importance order, the request's old light list size]
 float3 FogLightAt(float3 at, float u) {
@@ -51,13 +54,7 @@ float3 FogLightAt(float3 at, float u) {
     return 0.f;
   }
   const float falloff = saturate(1.f - (light_distance / max(lights[picked].w, 1e-3f)));
-  // The smoke apart (rt_scene.hlsli SmokeTransmittance): here, not along the quads' normal, the chord's share is only near
-  // enough.
-  if (LightLinear(picked)) {
-    return light_colours[picked].rgb * (falloff * total / picked_weight * SmokeTransmittance(at, to_light / light_distance, reach));
-  }
-  return light_colours[picked].rgb
-         * (falloff * falloff * total / picked_weight * SmokeTransmittance(at, to_light / light_distance, reach));
+  return light_colours[picked].rgb * ((LightLinear(picked) ? falloff : (falloff * falloff)) * total / picked_weight);
 }
 
 static const uint FOG_SAMPLES = 8u;
@@ -109,6 +106,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   const float jitter = Random(uint4(id.xy, frame, DIM_FOG_JITTER));
+  uint smoke_map_slices;
+  const bool smoke_map = SmokeMapSent(smoke_map_slices);
   float lit = 0.f;
   float3 glow = 0.f;
   float weights = 0.f;
@@ -118,7 +117,18 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float along = (index + jitter) / FOG_SAMPLES;
     const float3 at = camera + direction * min(along * along * range, last);
     if (toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
+#if defined(FOG_SMOKE_BY_RAYS)  // tests only: the truth, a ray through every particle
       lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE);
+#else
+      // Without the map (a game that sends none, or none made) the smoke lets the fog's sun through, as RTX Remix's particles do
+      // [NVIDIA: RTX Remix a437ee8 volume_integrator_helpers.slangh:20-25]: rays through every particle, 92 to 300 a ray, are
+      // never the way here.
+      if (!SunCardsBlock(at, toward_sun.xyz, FOG_SUN_RANGE)) {
+        float smoke_light = 1.f;
+        if (smoke_map) smoke_light = SmokeMapLightAt(at, smoke_map_slices);
+        lit += along * smoke_light;
+      }
+#endif
     }
     if (glowing) glow += along * FogLightAt(at, Random(uint4(id.xy, frame, DIM_FOG_LIGHT + index)));
     weights += along;

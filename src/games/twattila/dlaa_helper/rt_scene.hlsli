@@ -351,6 +351,8 @@ static const float SMOKE_OPAQUE = 1.f / 255.f;
 static const uint ALL_INSTANCES = 0xFFu;
 static const uint NO_LEAVES = 0xFBu;
 static const uint SMOKE = 0x02u;
+// In the smoke's own TLAS beside it: the sprite soldiers and far trees only the sun meets (dlaa_bridge.h RT_SUN_ONLY).
+static const uint SUN_CARDS = 0x01u;
 static const uint LEAVES = 0x04u;
 // Grass's instances (0x08 placed and shown, 0x10 the swaying grass's cluster BLAS, 0x20 the still copies of what sways there)
 // met only by the sun's rays (GRASS) and the ambient's short ones (GRASS_STILL: contact shade needs no sway, and these
@@ -372,11 +374,12 @@ static const float GRASS_AMBIENT_RANGE = LAB_GRASS_AMBIENT_RANGE;
 static const float GRASS_AMBIENT_RANGE = 0.5f;
 #endif
 
-// The share of the light the smoke along a ray lets through (the sun's, a torch's, a fog point's), in the smoke's own TLAS:
+// The share of the light the smoke along a ray lets through (the sun's, a torch's; the fog reads a map, rt_smoke_map.hlsli),
+// in the smoke's own TLAS:
 // each particle lets its share through, all of them, so the light follows neither a count nor the order the BLAS, rebuilt
 // each frame, hands them in (R-854) [NV: RTXDI fdbd9b3 FullSample RAB_VisibilityTest.hlsli:82-139 GetFinalVisibility +
 // RAB_RTShaders.hlsli:33-38, throughput *= 1 - opacity, never a commit; for smoke itself Falcor 759aad0
-// GridVolumeSampler.h:51, its default; for a game's fog rays RTX Remix a437ee8 volume_integrator_helpers.slangh:24]. Needs
+// GridVolumeSampler.h:51, its default]. Needs
 // one candidate a particle: NO_DUPLICATE_ANYHIT_INVOCATION (rt_d3d12.hpp, a masked capture's geometry).
 // The smoke stays apart from the scene: as candidates of the main sun and fog rays it cost 138 and 143 ms (ATN's 2026-11-01
 // Constantinople profile, 120K-235K particles; its own ray since helper63).
@@ -388,7 +391,7 @@ float SmokeTransmittance(float3 origin, float3 direction, float range) {
   ray.TMin = 0.f;
   ray.TMax = range;
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SMOKE, ray);
+  query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SMOKE | SUN_CARDS, ray);
   float transmittance = 1.f;
   // The sun-only cards: a far tree's card is mostly clear. Past MAX_CANDIDATES of them it counts as blocked, as Occluded does:
   // the same whatever their order (D-3 keeps it here).
@@ -422,6 +425,24 @@ float SmokeTransmittance(float3 origin, float3 direction, float range) {
     }
   }
   return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || transmittance <= SMOKE_OPAQUE) ? 0.f : transmittance;
+}
+
+// Whether a sprite soldier or far tree only the sun meets (RT_SUN_ONLY) stands toward it: SmokeTransmittance without the
+// smoke, for the fog, which reads the smoke from a map (rt_smoke_map.hlsli).
+bool SunCardsBlock(float3 origin, float3 direction, float range) {
+  if ((flags & SMOKE_MET) == 0u) return false;
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = direction;
+  ray.TMin = 0.f;
+  ray.TMax = range;
+  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
+  query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SUN_CARDS, ray);
+  uint cards = 0u;
+  while (query.Proceed()) {
+    if (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
+  }
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
 // Whether anything among `instances` lies along `direction` from `origin` within `range` (alpha-tested: leaves, grass
