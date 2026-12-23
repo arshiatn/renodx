@@ -1588,6 +1588,15 @@ static bool SameBytes(const Copy& first, const Copy& second) {
 // A host state's replay resources by native id, each with the copy it was made from.
 using HostResources = std::map<std::string, std::pair<ID3D11Resource*, const Copy*>>;
 
+// Another test's changes to what BindHost makes, where the add-on's pipeline callbacks change what the game makes
+// (test\tw_surface_targets): a pixel shader's code, a blend state, and each pixel shader once it is made.
+struct MadeObjects {
+  std::function<std::span<const uint8_t>(std::span<const uint8_t> code)> pixel_code;
+  std::function<void(ID3D11PixelShader* shader, std::span<const uint8_t> code, std::span<const uint8_t> made_from)> pixel_shader;
+  std::function<void(D3D11_BLEND_DESC* desc)> blend_state;
+};
+static MadeObjects made_objects;
+
 // The game's state at a draw-hosted event's Begin (its host block, pass_dump.hpp's HostState) bound again on the context
 // after ClearState (3.1): one replay resource a native id (two copies of one id with other bytes refuse the event), every
 // view and state from its dumped desc words, each stage's shader from its dumped bytes, the input layout from its dumped
@@ -1672,7 +1681,21 @@ static std::string BindHost(const Frame& frame, const json& event, HostResources
     } else if (index >= 0) {
       const auto& code = frame.copies[static_cast<size_t>(index)].subresources[0].data;
       if (!keep(std::format("{} shader", key), code_of(code), std::addressof(shader),
-                [&](auto** made) { return (device.Get()->*create)(code.data(), code.size(), nullptr, made); })) {
+                [&](auto** made) {
+                  std::span<const uint8_t> made_from = code;
+                  if constexpr (std::is_same_v<decltype(made), ID3D11PixelShader**>) {
+                    if (made_objects.pixel_code) {
+                      made_from = made_objects.pixel_code(code);
+                    }
+                  }
+                  const HRESULT result = (device.Get()->*create)(made_from.data(), made_from.size(), nullptr, made);
+                  if constexpr (std::is_same_v<decltype(made), ID3D11PixelShader**>) {
+                    if (SUCCEEDED(result) && made_objects.pixel_shader) {
+                      made_objects.pixel_shader(*made, code, made_from);
+                    }
+                  }
+                  return result;
+                })) {
         refuse(std::format("the {} shader failed", key));
       }
       (context.Get()->*set_shader)(shader.Get(), nullptr, 0);
@@ -1747,7 +1770,12 @@ static std::string BindHost(const Frame& frame, const json& event, HostResources
       !om["blend"].is_null()
       && (!from_words(om["blend"], &desc)
           || !keep("blend", om["blend"].dump(), std::addressof(blend),
-                   [&](ID3D11BlendState** made) { return device->CreateBlendState(&desc, made); }))) {
+                   [&](ID3D11BlendState** made) {
+                     if (made_objects.blend_state) {
+                       made_objects.blend_state(&desc);
+                     }
+                     return device->CreateBlendState(&desc, made);
+                   }))) {
     refuse("no blend state");
   }
   const auto blend_factor = om["blend_factor"].get<std::array<FLOAT, 4>>();

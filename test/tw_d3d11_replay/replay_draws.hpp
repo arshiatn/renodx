@@ -32,7 +32,14 @@ struct Outcome {
   }
 };
 
-static Outcome Replay(Frame* frame) {
+// Another test's part in a frame made again (test\tw_surface_targets): before each draw and dispatch, all of it bound, and after
+// it; the frame's own resource of a copy by `live`.
+struct Around {
+  std::function<void(const json& event, Outcome* outcome)> before;
+  std::function<void(const json& event, Outcome* outcome)> after;
+};
+
+static Outcome Replay(Frame* frame, const Around& around = {}) {
   Outcome outcome;
   const auto& manifest = frame->manifest;
   std::map<int, std::vector<uint64_t>> statistics;
@@ -116,6 +123,9 @@ static Outcome Replay(Frame* frame) {
     if (event["before"].contains("arguments")) {
       arguments = static_cast<ID3D11Buffer*>(of_frame(frame->copies[event["before"]["arguments"].get<size_t>()]));
     }
+    if (around.before) {
+      around.before(event, &outcome);
+    }
     context->Begin(query.Get());
     if (kind == "draw") {
       context->DrawInstanced(draw["vertex_count"], draw["instance_count"], draw["first_vertex"], draw["first_instance"]);
@@ -143,6 +153,9 @@ static Outcome Replay(Frame* frame) {
       }
     }
     context->End(query.Get());
+    if (around.after) {
+      around.after(event, &outcome);
+    }
     ++outcome.drawn;
     if (!known) continue;
     std::array<uint64_t, 11> counts = {};
