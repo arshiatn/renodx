@@ -1673,6 +1673,7 @@
 - [x] 12-23 05:4x: R-2819: designed 12-23 (orca): gate first, no coder; NVIDIA's own cures R-2843 + R-2380 come before it; R-1939: DO NOT OPEN the repository: its licence file says NVIDIA NDA (12-23) Owner: coord.
 - [x] 12-23 05:4x: R-2735: falling wall explained 12-23: old light in kept ground points (model equals the card); form B is the cure Owner: coord.
 - [x] 12-23 05:4x: R-2554: step A left (fg_small brief A): 75 MB and about 0.1 ms at 4K; R-2798: fg_small brief B, testable on the 5090; R-2556: fg_small brief C: frame generation stops while the pause menu is open Owner: coord.
+- [x] 12-23 05:4x: R-2786: designed 12-23 (cutout_forms K1 to K3): the material's own texture at mip 0 as NVIDIA; the 512 atlas goes; R-2769: K0: set_key.patch (cutout_forms); R-2770: K0: set_key.patch (cutout_forms) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
