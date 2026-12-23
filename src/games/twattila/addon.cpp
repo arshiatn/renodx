@@ -1692,6 +1692,12 @@ float keep_battle_core_row = KEEP_BATTLE_CORE_DEFAULT;
 // core_wanted bits (attila64_plugin_link::Update). Automatic by default (ATN 11-28, after the batch's PK9 starts).
 constexpr float EFFECTS_ON_ALL_CORES_DEFAULT = 1.f;
 float effects_on_all_cores_row = EFFECTS_ON_ALL_CORES_DEFAULT;
+// Faster New Particles and Effects by Kind (the port only): Effects on All Cores' two calls at the next start, through
+// the engine plugin (attila64_plugin_link::MirrorSwitch). Their defaults are the plugin's keys'.
+constexpr float PARTICLE_ADD_ROW_DEFAULT = (twattila::attila64_plugin::PARTICLE_ADD_DEFAULT != 0 ? 1.f : 0.f);
+float particle_add_row = PARTICLE_ADD_ROW_DEFAULT;
+constexpr float EFFECT_TYPES_ROW_DEFAULT = (twattila::attila64_plugin::EFFECT_TYPES_DEFAULT != 0 ? 1.f : 0.f);
+float effect_types_row = EFFECT_TYPES_ROW_DEFAULT;
 // Faster Battle Step (the port only): the 64-bit engine plugin's battle step, its CORE_STEP core_wanted bit
 // (attila64_plugin_link::Update). Its default is the plugin's (PK8 11.1: On; S-C passed in the 11-28 batch).
 constexpr float FASTER_BATTLE_STEP_DEFAULT = (twattila::attila64_plugin_link::BATTLE_STEP_DEFAULT ? 1.f : 0.f);
@@ -2561,6 +2567,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    sound_guard_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::CONTACT_PREFETCH,
                                                    contact_prefetch_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::PARTICLE_ADD,
+                                                   particle_add_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::EFFECT_TYPES,
+                                                   effect_types_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(
           twattila::attila64_plugin_link::RestartSwitch::CACHED_PARTICLE_COUNT, particle_count_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX2,
@@ -4007,7 +4017,7 @@ void ConfigureAddon() {
         .default_value = EFFECTS_ON_ALL_CORES_DEFAULT,
         .label = "Effects on All Cores (Experimental)",
         .section = CPU_SECTION,
-        .tooltip = "Runs battle effects on all CPU cores. Automatic: only in big battles.\n"
+        .tooltip = "Runs battle effects on all CPU cores. Automatic: only where many are active.\n"
                    "+ About 6% higher fps in big battles. - Small effect details can change; more CPU threads busy.",
         .labels = {"Off", "Automatic", "On"},
         .is_visible = [] {
@@ -4505,6 +4515,31 @@ void ConfigureAddon() {
         .plugin_row = PluginRow::CONTACT_SPLIT,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::CONTACT_PREFETCH,
         .is_enabled = [] { return multithreaded_collisions_row != 0.f; },
+    });
+    // Greyed while Effects on All Cores is off (both) or On (the second: only Automatic decides).
+    add_switch_row({
+        .key = "ParticleAddWithoutLock",
+        .binding = &particle_add_row,
+        .default_value = PARTICLE_ADD_ROW_DEFAULT,
+        .label = "Faster New Particles (restart)",
+        .tooltip = "CPU cores no longer wait for each other to add particles. Needs Effects on All Cores.\n"
+                   "+ Less CPU time in arrow volleys and big fires.\n"
+                   "- Small effect details can change; not measured in the game yet.",
+        .plugin_row = PluginRow::PARALLEL_EFFECTS,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PARTICLE_ADD,
+        .is_enabled = [] { return effects_on_all_cores_row != 0.f; },
+    });
+    add_switch_row({
+        .key = "EffectKindLimit",
+        .binding = &effect_types_row,
+        .default_value = EFFECT_TYPES_ROW_DEFAULT,
+        .label = "Effects by Kind (restart)",
+        .tooltip = "Uses all CPU cores only for kinds of effects with many copies, in any battle.\n"
+                   "Needs Effects on All Cores: Automatic.\n"
+                   "+ Effects are ready sooner. - More CPU threads busy; not measured in the game yet.",
+        .plugin_row = PluginRow::PARALLEL_EFFECTS,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::EFFECT_TYPES,
+        .is_enabled = [] { return effects_on_all_cores_row == 1.f; },
     });
     // The 32-bit row's key (hidden there, not built here): one key, this row. Off until its check run has passed.
     add_switch_row({
@@ -5338,7 +5373,13 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   switch (fdw_reason) {
     case DLL_PROCESS_ATTACH:
       addon_module_handle = h_module;
-      if (!reshade::register_addon(h_module)) return FALSE;
+      if (!reshade::register_addon(h_module)) {
+        // Without ReShade in the process there is no log to write to.
+        if (reshade::internal::get_reshade_module_handle() != nullptr) {
+          renodx::utils::log::e("[Total War] RenoDX is not loaded (reason in the line above). It needs ReShade 6.9.0 or newer with add-on support: https://reshade.me");
+        }
+        return FALSE;
+      }
       addon_registered = true;
       break;
 

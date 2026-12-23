@@ -1,5 +1,7 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on). Remove RenoDX add-ons made for older ReShade versions from the game folder first: never mix old and new RenoDX add-ons.
+
 ### Fix round (2026-12-22; built only, not run in game)
 
 - Changed: **at 100 % render scale DLSS's presets L and M and Ray Reconstruction get the scene's light as it is**, NVIDIA's form

@@ -1,5 +1,7 @@
 # Divinity: Original Sin 2 DE — calibrated rendering modes
 
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on). Remove RenoDX add-ons made for older ReShade versions from the game folder first: never mix old and new RenoDX add-ons.
+
 One add-on, `renodx-divinity2originalsindefinitive.addon64` (target
 `divinity2originalsindefinitive`). t00 and t01 talk through the LUT's metadata:
 never mix its shaders with another build's.

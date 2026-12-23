@@ -162,8 +162,8 @@ inline void Use(DWORD reason) {
 }
 
 // Returns owned ready-to-record commands, or nullptr. No queue or GPU wait is needed.
-// The caller must retire and release before device/addon teardown. ReShade 6.7.3
-// private-data GUIDs resolve the proxy; an explicit D3D12 creator must be that
+// The caller must retire and release before device/addon teardown. ReShade's
+// private-data GUIDs (unchanged from 6.7.3 to 6.9.0) resolve the proxy; an explicit D3D12 creator must be that
 // published proxy. Command-list creation never uses the downstream device.
 // Only DIRECT lists and DIRECT submission queues are supported.
 template <reshade::api::device_api Api>

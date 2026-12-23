@@ -100,12 +100,14 @@ struct CommandList : command_list {
   void end_debug_event() override { UNEXPECTED("end_debug_event") }
   void insert_debug_marker(const char* label, const float color[4] = nullptr) override { UNEXPECTED("insert_debug_marker") }
   void dispatch_mesh(uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z) override { UNEXPECTED("dispatch_mesh") }
-  void dispatch_rays(resource raygen, uint64_t raygen_offset, uint64_t raygen_size, resource miss, uint64_t miss_offset, uint64_t miss_size, uint64_t miss_stride, resource hit_group, uint64_t hit_group_offset, uint64_t hit_group_size, uint64_t hit_group_stride, resource callable, uint64_t callable_offset, uint64_t callable_size, uint64_t callable_stride, uint32_t width, uint32_t height, uint32_t depth) override { UNEXPECTED("dispatch_rays") }
+  void dispatch_rays(uint64_t raygen_gpu_address, uint64_t raygen_size, uint64_t miss_gpu_address, uint64_t miss_size, uint64_t miss_stride, uint64_t hit_group_gpu_address, uint64_t hit_group_size, uint64_t hit_group_stride, uint64_t callable_gpu_address, uint64_t callable_size, uint64_t callable_stride, uint32_t width, uint32_t height, uint32_t depth) override { UNEXPECTED("dispatch_rays") }
   void copy_acceleration_structure(resource_view source, resource_view dest, acceleration_structure_copy_mode mode) override { UNEXPECTED("copy_acceleration_structure") }
   void build_acceleration_structure(acceleration_structure_type type, acceleration_structure_build_flags flags, uint32_t input_count, const acceleration_structure_build_input* inputs, resource scratch, uint64_t scratch_offset, resource_view source, resource_view dest, acceleration_structure_build_mode mode) override { UNEXPECTED("build_acceleration_structure") }
   void query_acceleration_structures(uint32_t count, const resource_view* acceleration_structures, query_heap heap, query_type type, uint32_t first) override { UNEXPECTED("query_acceleration_structures") }
   void update_buffer_region(const void* data, resource dest, uint64_t dest_offset, uint64_t size) override { UNEXPECTED("update_buffer_region") }
   void update_texture_region(const subresource_data& data, resource dest, uint32_t dest_subresource, const subresource_box* dest_box = nullptr) override { UNEXPECTED("update_texture_region") }
+  void begin_render_pass2(uint32_t count, const render_pass_render_target_desc* rts, const render_pass_depth_stencil_desc* ds, render_pass_flags flags) override { UNEXPECTED("begin_render_pass2") }
+  void bind_descriptor_tables2(shader_stage stages, pipeline_layout layout, uint32_t first, uint32_t count, const descriptor_table* tables, uint32_t dynamic_offset_count, const uint32_t* dynamic_offsets) override { UNEXPECTED("bind_descriptor_tables2") }
 };
 
 // A 1280x720 texture: its record and one shader resource view made with it (before any copy, as UE4's RHI makes a render
@@ -150,9 +152,9 @@ int main() {
     for (const Texture* texture : {&source, &dest}) {
       res::UpsertResourceInfo({texture->handle}, [texture](res::ResourceInfo* info, bool) {
         *info = {
-            .desc = resource_desc(1280u, 720u, 1u, 1u, texture->format, 1u, memory_heap::gpu_only,
+            .desc = resource_desc(1280u, 720u, 1u, 1u, texture->format, 1u, memory_heap::default_,
                                   resource_usage::render_target | resource_usage::shader_resource | resource_usage::copy_dest),
-            .clone_desc = resource_desc(1280u, 720u, 1u, 1u, format::r16g16b16a16_float, 1u, memory_heap::gpu_only,
+            .clone_desc = resource_desc(1280u, 720u, 1u, 1u, format::r16g16b16a16_float, 1u, memory_heap::default_,
                                         resource_usage::render_target | resource_usage::shader_resource | resource_usage::copy_dest),
             .resource = {texture->handle},
             .clone = {texture->handle + CLONE},
