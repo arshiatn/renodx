@@ -11,9 +11,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <span>
 #include <string>
 #include <vector>
 
+#include "./camera_rows.hpp"
 #include "./nrd_d3d12.hpp"  // RigidView
 #include "./rt_rrg_constants.h"
 
@@ -272,11 +274,16 @@ struct RrgCamera {
   std::array<float, 2> shift = {};
 };
 
-// The camera registers without that shear: what the pack takes the motion from ("PreviousUV - CurrentUV" of the unjittered
-// picture).
-inline std::array<float, 16> RrgWithoutShift(const float* view_projection) {
+// The camera registers without that shear: what the pack takes the depth and the motion from ("PreviousUV - CurrentUV" of the
+// unjittered picture). `eye`: this frame's, which the positions are from (w 0: from the map's origin); last frame's registers
+// take this frame's too, for a place is moved by nothing but the camera [NV: NRDSample.cpp:3925-3926]. What AMD is told of the
+// camera stays in the world: its two frames would not have one origin else.
+inline std::array<float, 16> RrgWithoutShift(const float* view_projection, const std::array<float, 4>& eye) {
   std::array<float, 16> rows = {};
   std::copy_n(view_projection, rows.size(), rows.begin());
+  if (eye[3] != 0.f) {
+    std::ranges::transform(frame_history::RowsFromEye(rows, std::span(eye).first<3>()), rows.begin(), [](double element) { return static_cast<float>(element); });
+  }
   for (size_t line = 0; line < 8; line += 4) {
     const float shear = (rows[line] * rows[12]) + (rows[line + 1] * rows[13]) + (rows[line + 2] * rows[14]);
     for (size_t column = 0; column < 4; ++column) rows[line + column] -= shear * rows[12 + column];

@@ -12831,6 +12831,7 @@ class RtScene12 {
     ask.view_projection = shared.rt_view_projection;
     const std::array<float, 16> last_view_projection = host.last_view_projection;
     ask.previous_view_projection = ((host.last_frame != UINT32_MAX && host.last_frame + 1 == shared.rt_frame) ? last_view_projection.data() : nullptr);
+    ask.eye = eye_;
     ask.metres_per_unit = 1.f / UnitsPerMetre(shared, version);
     host.last_frame = shared.rt_frame;
     std::copy_n(shared.rt_view_projection, host.last_view_projection.size(), host.last_view_projection.begin());

@@ -815,6 +815,7 @@ struct RrgAsk {
   uint32_t checkerboard = 0;          // those of them traced at half rate, AMD's checkerboard (G 2.5.1), by the settings too
   const float* view_projection = nullptr;           // the camera registers, world units, with the jitter or without
   const float* previous_view_projection = nullptr;  // null: unknown, which is a cut
+  std::array<float, 4> eye = {};                    // what this frame's positions are from (dlaa_bridge.h rt_eye); w 0: the map's origin
   float metres_per_unit = 1.f;
 };
 
@@ -993,9 +994,9 @@ class RrgContext {
     if (decision_.dispatch) {
       frame_ = ask.frame;
       constants_now_ = {.flags = (ask.previous_view_projection != nullptr ? RRG_LAST_CAMERA : 0u), .metres_per_unit = ask.metres_per_unit};
-      std::memcpy(constants_now_.view_projection, RrgWithoutShift(ask.view_projection).data(), sizeof(constants_now_.view_projection));
+      std::memcpy(constants_now_.view_projection, RrgWithoutShift(ask.view_projection, ask.eye).data(), sizeof(constants_now_.view_projection));
       if (ask.previous_view_projection != nullptr) {
-        std::memcpy(constants_now_.previous_view_projection, RrgWithoutShift(ask.previous_view_projection).data(), sizeof(constants_now_.previous_view_projection));
+        std::memcpy(constants_now_.previous_view_projection, RrgWithoutShift(ask.previous_view_projection, ask.eye).data(), sizeof(constants_now_.previous_view_projection));
       }
     }
     return decision_;

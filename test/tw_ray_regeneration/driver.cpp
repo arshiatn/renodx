@@ -423,6 +423,7 @@ struct Cell {
   RrgJitter jitter_mode = RrgJitter::PIXELS;
   float in_matrix = 0.f;  // the share of the jitter the camera registers hold, the rest is in the request's words
   bool view_down_z = false;
+  bool from_eye = false;    // the positions are from the camera's place, as a bridge v43 add-on sends them
   bool few_smooth = false;  // REFLECT: a land battle's, 1 / 16 of the pixels hold the light
 };
 
@@ -925,6 +926,7 @@ class Helper {
   bool held = false;  // the frame is recorded and never handed to the card
   bool skip = false;  // the request ends between Begin and Record
   std::vector<double> times;
+  std::function<void(ID3D12GraphicsCommandList*)> after_record;
   std::function<void(uint32_t, RrgAsk*, RrgRequest*)> lie;  // the request as a faulty caller would send it (the request is null in Begin's turn)
 
   Helper(Card* with, RrgLibrary* of, const Cell& cell, RrgSets* shared = nullptr) : card(with), library(of) {
@@ -1080,11 +1082,23 @@ class Helper {
     const UINT index = frame % Card::SLOTS;
     Card::Slot* slot = card->Open(index);
     Judge(index);
+    // The stage's own positions stay in the world: everything AMD is told is judged by them.
+    const std::vector<uint8_t> in_world = stage.positions.data;
+    if (cell.from_eye) {
+      const std::array<float, 3> eye = {stage.camera.position.x, stage.camera.position.y, stage.camera.position.z};
+      auto* place = stage.positions.As<std::array<float, 4>>();
+      for (size_t pixel = 0; pixel < size_t{cell.render[0]} * cell.render[1]; ++pixel) {
+        for (size_t axis = 0; place[pixel][3] > 0.f && axis < 3; ++axis) place[pixel][axis] -= eye[axis];
+      }
+      stage.sun.As<std::array<float, 4>>()[1] = {};
+    }
     for (const Texture* texture : stage.Uploads()) card->Upload(slot, *texture);
+    stage.positions.data = in_world;
     const std::array<float, 16> now = stage.Sent(stage.camera, stage.jitter);
     const std::array<float, 16> before = stage.Sent(stage.last_camera, stage.last_jitter);
     const bool cut = cell.cut_at != 0 && local == cell.cut_at;
     RrgAsk ask = {.frame = frame, .asked = asked, .row_moved = !asked, .cut = cut, .size = stage.grid, .signals = cell.signals, .checkerboard = cell.checkerboard, .view_projection = now.data(), .previous_view_projection = before.data(), .metres_per_unit = cell.metres_per_unit};
+    if (cell.from_eye) ask.eye = {stage.camera.position.x, stage.camera.position.y, stage.camera.position.z, 1.f};
     if (lie) lie(frame, &ask, nullptr);
     const auto started = std::chrono::steady_clock::now();
     RrgDecision decision = context->Begin(ask);
@@ -1137,6 +1151,7 @@ class Helper {
         Compare(decision, must_reset);
         any_dispatch = true;
         last_dispatch = frame;
+        if (after_record) after_record(slot->list.Get());
       } else {
         if (mock.state->dispatches != calls && std::ranges::find(recorded, "finish") != recorded.end()) Fault("a refused frame was finished");
         amd = false;
@@ -1304,6 +1319,79 @@ void WordCells(Card* card) {
          std::format("{}: {}; AMD's from frame {}, {} of {} frames; {:.2f} ms a frame", cell.name, Told(ran.faults), ran.first_shown - ran.made_at, ran.shown, cell.frames, ran.usual_ms));
     if (ran.first_shown == 0) {
       for (const std::string& line : ran.lines) std::printf("  %s\n", line.c_str());
+    }
+  }
+  // The depth and the motion AMD reads, read back, against the stage's cameras: positions from the map's origin and from the eye.
+  // Bars: depth 1 / 10000, motion 0.02 pixels and 2 mm.
+  for (Cell cell : {Cell{.name = "a walk", .path = Path::WALK}, Cell{.name = "a pan, 25 m a unit, the jitter in the matrix", .metres_per_unit = 25.f, .path = Path::PAN, .in_matrix = 1.f},
+                    Cell{.name = "a turn, bounce at 1/2", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {640, 360}, .scale = 2}}) {
+    for (const bool from_eye : {false, true}) {
+      cell.from_eye = from_eye;
+      mock.Start({});
+      Helper helper(card, NewLibrary(card, folder), cell);
+      helper.WaitMade();
+      std::array<Texture, 2> sent;
+      planted = [&](ffxDispatchDescHeader* head) {
+        const auto* desc = reinterpret_cast<const ffxDispatchDescDenoiser*>(head);
+        size_t part = 0;
+        for (const FfxApiResource& resource : {desc->linearDepth, desc->motionVectors}) {
+          auto* texture = static_cast<ID3D12Resource*>(resource.resource);
+          sent[part++] = {.resource = texture, .format = texture->GetDesc().Format, .size = helper.stage.grid, .texel = (texture->GetDesc().Format == DXGI_FORMAT_R32_FLOAT ? 4u : 8u),
+                          .state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+        }
+      };
+      std::array<ComPtr<ID3D12Resource>, 2> back;
+      std::array<const uint8_t*, 2> bytes = {};
+      for (size_t part = 0; part < back.size(); ++part) {
+        back[part] = card->Buffer(D3D12_HEAP_TYPE_READBACK, Card::SPACE);
+        back[part]->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&bytes[part])));
+      }
+      bool copied = false;
+      helper.after_record = [&](ID3D12GraphicsCommandList* list) {
+        for (size_t part = 0; part < back.size(); ++part) card->ReadBack(list, sent[part], back[part].Get());
+        copied = true;
+      };
+      float depth_off = 0.f;
+      std::array<float, 2> motion_off = {};  // pixels, metres
+      uint32_t frames = 0;
+      uint64_t texels = 0;
+      for (uint32_t step = 0; step < 24; ++step) {
+        copied = false;
+        helper.Step();
+        if (!copied) continue;
+        card->Wait(card->value);
+        ++frames;
+        const Stage& stage = helper.stage;
+        const std::array<float, 16> now = stage.camera.Rows();
+        const std::array<float, 16> before = stage.last_camera.Rows();
+        for (uint32_t y = 0; y < stage.grid[1]; ++y) {
+          for (uint32_t x = 0; x < stage.grid[0]; ++x) {
+            const size_t pixel = (size_t{(y * cell.scale) + (cell.scale / 2)} * cell.render[0]) + (x * cell.scale) + (cell.scale / 2);
+            const std::array<float, 4>& at = reinterpret_cast<const std::array<float, 4>*>(stage.positions.data.data())[pixel];
+            if (at[3] <= 0.f) continue;
+            ++texels;
+            const auto row = [&](const std::array<float, 16>& rows, size_t line) { return (at[0] * rows[line * 4]) + (at[1] * rows[(line * 4) + 1]) + (at[2] * rows[(line * 4) + 2]) + rows[(line * 4) + 3]; };
+            const auto texel = [&](size_t part) { return bytes[part] + (size_t{y} * Card::Footprint(sent[part], 0).Footprint.RowPitch) + (size_t{x} * sent[part].texel); };
+            float depth = 0.f;
+            std::memcpy(&depth, texel(0), sizeof(depth));
+            std::array<uint16_t, 4> motion = {};
+            std::memcpy(motion.data(), texel(1), sizeof(motion));
+            const float z = row(now, 3);
+            const float z_before = row(before, 3);
+            depth_off = std::max(depth_off, std::abs((depth / (z * cell.metres_per_unit)) - 1.f));
+            const float right = ((row(before, 0) / z_before) - (row(now, 0) / z)) * 0.5f;
+            const float down = ((row(before, 1) / z_before) - (row(now, 1) / z)) * -0.5f;
+            motion_off[0] = std::max({motion_off[0], std::abs(FromHalf(motion[0]) - right) * static_cast<float>(cell.render[0]), std::abs(FromHalf(motion[1]) - down) * static_cast<float>(cell.render[1])});
+            motion_off[1] = std::max(motion_off[1], std::abs(FromHalf(motion[2]) - ((z_before - z) * cell.metres_per_unit)));
+          }
+        }
+      }
+      planted = {};
+      helper.after_record = {};
+      helper.Close();
+      Line(helper.ran.faults.empty() && frames > 8 && texels > 100000 && depth_off < 1e-4f && motion_off[0] < 0.02f && motion_off[1] < 0.002f,
+           std::format("AMD's depth and motion, {}, places from {}: {} frames, {} texels, depth {:.1e} off, motion {:.4f} pixels and {:.4f} m ({})", cell.name, (from_eye ? "the eye" : "the map's origin"), frames,
+                       texels, depth_off, motion_off[0], motion_off[1], Told(helper.ran.faults)));
     }
   }
 }

@@ -41,6 +41,8 @@ $changes = @(
   @('checkerboard_even', 'words', 'rrg_d3d12.hpp', '(CheckerboardOrigin() != 0 ? RRG_CHECKERBOARD_ODD : 0u)', '0u'),
   @('checkerboard_still', 'words', 'rrg_d3d12.hpp', '((checkerboard_ & parts[part]) != 0 ? CheckerboardOrigin() : 0u)', '0u'),
   @('view_depth_left', 'words', 'rrg_d3d12.hpp', '(request.view_down_z ? RRG_VIEW_DOWN_Z : 0u)', '0u'),
+  @('eye_left', 'words', 'rrg_place.hpp', '  if (eye[3] != 0.f) {', '  if (false) {'),
+  @('last_eye_left', 'words', 'rrg_d3d12.hpp', 'RrgWithoutShift(ask.previous_view_projection, ask.eye)', 'RrgWithoutShift(ask.previous_view_projection, {})'),
   @('view_projection_left', 'words', 'rrg_d3d12.hpp', 'sent_camera_.projection[8 + column] *= -1.f;', 'sent_camera_.projection[8 + column] *= 1.f;'),
   @('bindings_left', 'words', 'rrg_d3d12.hpp', '      bind(FINISH, finish_.Get());', '      list->SetPipelineState(finish_.Get());'),
   @('shown_unchecked', 'pictures', 'rrg_place.hpp', '      decision.show = state_ == RrgState::SHOWN;', '      decision.show = true;'),
