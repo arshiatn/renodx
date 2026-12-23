@@ -76,7 +76,8 @@ void TestReach() {
   Expect(Next(&state, 100.f, Room{.share = .4f, .left_out = true}) == 0.f, "reach: a moving draw left out: none in the same frame");
   bool grew = false;
   for (int frame = 0; frame < 1000; ++frame) grew = grew || Next(&state, 100.f, Room{.share = .7f}) > 0.f;
-  Expect(!grew, "reach: it never grows while the fullest limit is over 60 %");
+  for (int frame = 0; frame < 1000; ++frame) grew = grew || Next(&state, 100.f, Room{.share = .4f, .total = .9f}) > 0.f;
+  Expect(!grew, "reach: it never grows while the fullest limit is over 60 %, or the whole scene's over 85 %");
   Expect(Next(&state, 100.f, std::nullopt) == 0.f && Next(&state, 200.f, Room{}) == 200.f, "reach: none without the rays, the setting when they start");
   Expect(Next(&state, 50.f, Room{.share = .7f}) == 50.f, "reach: a new setting counts at once");
   Expect(Next(&state, 0.f, Room{}) == 0.f && state.setting == 0.f, "reach: Off is none");

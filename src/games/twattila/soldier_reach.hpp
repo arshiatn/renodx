@@ -24,6 +24,7 @@ constexpr float DEFAULT_PLACE = 2.f;
 // A frame's room for soldiers in the ray scene.
 struct Room {
   float share = 0.f;      // how full the fullest of its limits is (1: full)
+  float total = 0.f;      // and the fullest of all moving draws' together
   bool left_out = false;  // a moving draw found no room
 };
 
@@ -51,7 +52,11 @@ struct State {
   if (state->setting != setting) {
     *state = {.setting = setting, .reach = setting};
   }
-  state->roomy_frames = ((!room->left_out && room->share < ROOMY_SHARE) ? std::min(state->roomy_frames + 1, ROOMY_FRAMES) : 0);
+  // Grass, trees and walls can fill the scene before the soldiers fill their own part of it: no growing into that, or a draw
+  // is left out for a frame each time.
+  state->roomy_frames = ((!room->left_out && room->share < ROOMY_SHARE && room->total < FULL_SHARE)
+                             ? std::min(state->roomy_frames + 1, ROOMY_FRAMES)
+                             : 0);
   if (room->left_out) {
     state->reach = 0.f;
   } else if (room->share > FULL_SHARE) {

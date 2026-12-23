@@ -6772,6 +6772,9 @@ inline void Update(const Settings& settings) {
     runtime.unit_room = {.share = std::max({static_cast<float>(runtime.unit_vertices) / internal::MAX_UNIT_VERTICES,
                                             static_cast<float>(runtime.unit_triangles) / internal::MAX_UNIT_TRIANGLES,
                                             static_cast<float>(runtime.unit_clusters) / internal::MAX_UNIT_CLUSTERS}),
+                         .total = std::max({static_cast<float>(runtime.dynamic_vertices) / internal::MAX_DYNAMIC_VERTICES,
+                                            static_cast<float>(runtime.dynamic_triangles) / dlaa_bridge::RT_DYNAMIC_TRIANGLES,
+                                            static_cast<float>(runtime.dynamic_clusters) / dlaa_bridge::RT_DYNAMIC_CLUSTERS}),
                          .left_out = runtime.dynamic_left_out};
   }
   runtime.dynamic_left_out = false;
