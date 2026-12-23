@@ -286,10 +286,15 @@ renodx::mods::shader::CustomShaders custom_shaders;
 renodx::utils::settings::Settings settings;
 
 // Late light's triggers (late_light.hpp): what of the game's ends its late draws.
+// ReShade names the game's own texture; the late draws went into its RGBA16F twin where that is on (light_bounce.hpp SwitchTwin).
 bool OnLateLightCopy(reshade::api::command_list* cmd_list, reshade::api::resource source, reshade::api::resource) {
   if (twattila::late_light::Waiting()) {
     if (auto* native = twattila::rt_scene::internal::NativeContext(cmd_list); native != nullptr) {
-      twattila::late_light::OnCopy(native, reinterpret_cast<ID3D11Resource*>(source.handle));
+      auto copied = source;
+      renodx::utils::resource::GetResourceInfo(source, [&copied](const renodx::utils::resource::ResourceInfo& info) {
+        if (info.clone_enabled && info.clone.handle != 0u) copied = info.clone;
+      });
+      twattila::late_light::OnCopy(native, reinterpret_cast<ID3D11Resource*>(copied.handle));
     }
   }
   return false;
@@ -4900,6 +4905,8 @@ bool AttachAddon() {
   if constexpr (ATTILA64) {
     // Before swapchain::Use's resource upgrade registers its copy_resource: the clone is on when it copies.
     reshade::register_event<reshade::addon_event::copy_resource>(OnCopyPresentPicture);
+    // And the late light is in what it copies.
+    reshade::register_event<reshade::addon_event::copy_resource>(OnLateLightCopy);
     reshade::register_event<reshade::addon_event::destroy_resource>(OnDestroyPresentPicture);
     reshade::register_event<reshade::addon_event::update_texture_region>(OnUpdateOverlay);
   }
@@ -5260,7 +5267,6 @@ bool AttachAddon() {
           return twattila::dlaa_bridge::TraceLate(native, request);
         },
     });
-    reshade::register_event<reshade::addon_event::copy_resource>(OnLateLightCopy);
     reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnLateLightBind);
     reshade::register_event<reshade::addon_event::destroy_device>(twattila::late_light::OnDestroyDevice);
   }
