@@ -3216,6 +3216,8 @@ int main(int argc, char** argv) {
           for (const auto& [name, shader] : {std::pair{"nvidia", shipped_published.Get()}, std::pair{"point", shipped_points.Get()}, std::pair{"torn", torn_patches.Get()}}) {
             keep(Trace(prepared, passes, shader, Inputs::SHIPPED_PLANES, Settings(20, SHIPPED_BACKFACE.thickness, 32, SHIPPED_BACKFACE.auto_thickness, true), every), name);
           }
+          // Every surface lit the same from both sides, as the game's leaves and grass are: no sample is asked whether it faces the texel.
+          keep(Trace(prepared, passes, shipped_published.Get(), Inputs::SHIPPED_PLANES, Settings(20, SHIPPED.thickness, 32, SHIPPED.auto_thickness, false), every), "both_sides");
         }
       }
       if (dense && timed_rounds > 0) {

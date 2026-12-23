@@ -40,6 +40,7 @@ class BodyPlays {
     if (part_ == "body_cause") return Cause();
     if (part_ == "body_light") return OldLight();
     if (part_ == "body_near") return Nearness();
+    if (part_ == "body_ring") return Ring();
     if (part_ == "body_walk") return WalkingBox();
     if (part_ == "body_horse") return Horse();
     if (part_ == "body_unit") return Unit(false);
@@ -261,6 +262,21 @@ class BodyPlays {
     joined.always_joined = true;
     return Tell(Sky(), 36) && Judged(Sky(), joined, {36}, "bar=BODY ahead=5", STARTS, CAUSE_FIRST) && Tell(Sky(0.), 36) && Judged(Sky(0.), Bodies(), {36}, "bar=BODY ahead=5 behind=5", STARTS, CAUSE_FIRST)
            && Judged(Sky(0.), joined, {36}, "bar=BODY ahead=5 behind=5", STARTS, CAUSE_FIRST);
+  }
+
+  // What the ground round the walking box loses in all of its light: the kept points that come under the library's threshold, whose way
+  // back is asked in today's scene; then without the threshold; last without history, whose loss is the test's own.
+  bool Ring() {
+    const View view = Walking("body_walk", WALK);
+    Form joined = Bodies();
+    joined.name = "always_joined";
+    joined.always_joined = true;
+    Form fresh = Bodies();
+    fresh.name = "no_history";
+    fresh.no_history = true;
+    bool ran = Tell(view, 36);
+    for (const Form& form : {Bodies(), joined, fresh}) ran = ran && Judged(view, form, {36}, "bar=BODY report=1", STARTS, CAUSE_FIRST + 128);
+    return ran;
   }
 
   // The sky's own point kept as a triangle of the surface its ray left: M-1's fifth control, which shows only where the sky is the light.
