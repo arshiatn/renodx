@@ -13096,7 +13096,22 @@ class RtScene12 {
       const bool known = GetDiskFreeSpaceExW(file.has_parent_path() ? file.parent_path().c_str() : L".", &free_bytes, nullptr, nullptr) != 0;
       const double free_gb = (known ? (static_cast<double>(free_bytes.QuadPart) / (1ull << 30)) : 0.0);
       const double file_gb = static_cast<double>(bytes) / (1ull << 30);
-      if (known && free_gb >= keep_free_gb + file_gb) return true;
+      if (known && free_gb >= keep_free_gb + file_gb) {
+        // NTFS packs what is written into this folder from here on (4K float pictures: a tenth to a half of their bytes; readers
+        // see plain files). RENODX_TW_DUMP_PLAIN set: as before.
+        const std::filesystem::path folder = file.has_parent_path() ? file.parent_path() : L".";
+        if ((GetFileAttributesW(folder.c_str()) & FILE_ATTRIBUTE_COMPRESSED) == 0 && GetEnvironmentVariableW(L"RENODX_TW_DUMP_PLAIN", nullptr, 0) == 0) {
+          const HANDLE handle = CreateFileW(folder.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+          if (handle != INVALID_HANDLE_VALUE) {
+            USHORT format = COMPRESSION_FORMAT_DEFAULT;
+            DWORD returned = 0;
+            DeviceIoControl(handle, FSCTL_SET_COMPRESSION, &format, sizeof(format), nullptr, 0, &returned, nullptr);
+            CloseHandle(handle);
+          }
+        }
+        return true;
+      }
       if (!disk_stopped_.exchange(true)) {
         *stop += std::format("DISK STOP {:.1f} GB < {:g} + {:.3f} GB ({}){}; ", free_gb, keep_free_gb, file_gb, file.string(),
                              known ? "" : ": its free space unknown");
