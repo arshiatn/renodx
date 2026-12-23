@@ -792,6 +792,8 @@ int main(int argc, char** arguments) {
   if (ramp) {
     control("the ramp at the next card's cut-off", 0, cards[1], made[0].held[3]);
     std::printf("%s: %s\n", arguments[1], (failed == 0 ? "PASS" : "FAIL"));
+    writer.Reset();
+    bridge_api::Shutdown();  // else its helper still has the log the next cell reads
     std::fflush(stdout);
     std::_Exit(failed == 0 ? 0 : 1);
   }
