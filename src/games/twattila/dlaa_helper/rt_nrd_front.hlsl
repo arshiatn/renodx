@@ -180,7 +180,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, 0.f);
   // The matte light's distance: the two mixed by the torch's share of the light, at most half [NV: NRD README.md:850-857
   // "COMBINED DENOISING OF DIRECT AND INDIRECT LIGHTING"]; one of them unknown: the other's [NV: ShadingHelpers.hlsli:148,
-  // "lightDistance == 0"]. [OURS: mixed after the compression, as REBLUR blurs that one: a sky path's 65504 m would
+  // "lightDistance == 0"]. [OURS OP-246: mixed after the compression, as REBLUR blurs that one: a sky path's 65504 m would
   // outweigh any torch in metres.]
   const float torch_hit = PairHit(torch.w, depth, 1.f);
   const float paths_hit = compressed ? paths.w : PairHit(paths.w, depth, 1.f);
@@ -300,7 +300,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #elif defined(NRD_FRONT_AMBIENT)
   // With NRD Hit Distance AO (rt_trace_ao_hit, the default where the add-on sets the bit) NRD's own, each ray's compressed
   // hit distance averaged [NV: NRD 8f54396 NRD.hlsli:28-41, README.md:333-373]; without it twice rt_trace's open share (a
-  // ray that met something 0, a miss 2), ATN 11-22's [OURS] (Faster AO, older add-ons: rt_trace.cs_6_5.hlsl).
+  // ray that met something 0, a miss 2), ATN 11-22's `[OURS]` (Faster AO, older add-ons: rt_trace.cs_6_5.hlsl).
   if ((path_flags & PATH_AO_SIGNAL) == 0u) signal[id.xy] = 2.f * ambient[id.xy];
 #endif
 }

@@ -170,7 +170,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     // the mean is the input)], the rays ended nowhere (NRD_RAY_REACH), with the HitDistanceParameters the host gives this
     // REBLUR (rt_d3d12.hpp "NRD REBLUR (AO)"; README.md:942: the same parameters both ends). PATH_AO_NRD_PARAMETERS:
     // NVIDIA's own, f = A + 0.1 viewZ with A = 3 m [NV: NRD-Sample main a4f1be9 NRDSample.cpp:255, :3745; C is 1 at a
-    // diffuse ray's roughness]. Without it (the AO reach row's own steps): f = the range [OURS: A = the player's range, B = 0
+    // diffuse ray's roughness]. Without it (the AO reach row's own steps): f = the range [OURS OP-245: A = the player's range, B = 0
     // (NRDSettings.h asks > 0; nothing divides by it, NRD.hlsli:574-579), C = 1: the AO keeps that world-space radius].
     // `ambient` takes half of it, 0 to 1, as the finish reads the denoised one out (rt_nrd_finish.hlsl). WHITE_NOISE_SITES
     // (AMD FSR Ray Regeneration's rays): `ambient` is min(t, f) / f and the rays end at f; NRD, which draws them until AMD's

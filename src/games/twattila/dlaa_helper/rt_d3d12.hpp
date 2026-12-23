@@ -9592,7 +9592,7 @@ class RtScene12 {
       if (nrd_occlusion != nullptr) {
         Mark(list, L"NRD REBLUR (specular occlusion)");
         // The rays' mean of 2 t / (t + range), a miss 2, by the same parameters both ends [NV: NRD 8f54396 NRD.hlsli:800-805;
-        // README.md:942]. [OURS: A = the reflections' occlusion range, B = 0, C = 1, as the AO's. NVIDIA's 3 m / 0.1 / 20
+        // README.md:942]. [OURS OP-245: A = the reflections' occlusion range, B = 0, C = 1, as the AO's. NVIDIA's 3 m / 0.1 / 20
         // (NRDSettings.h:216-226) stretch the distance with the view depth and with smoothness, to keep a smooth lobe's far hits
         // apart; with the range one distance means the same on every surface. B = 0 is outside NRDSettings.h's "(> 0)": nothing
         // divides by it (NRD.hlsli:574-579).]
@@ -18010,7 +18010,7 @@ class RtScene12 {
       Mark(list, L"NRD REBLUR (AO)");
       // Its hit distance is rt_trace's mean of each ray's 2 t / (t + f), a miss 2 [NV: NRD 8f54396 NRD.hlsli:800-805;
       // README.md:333-373], by the same parameters both ends.
-      // NVIDIA's (ao_nrd_parameters), or the Ray-Traced AO Range row's own [OURS: A = that range, a player setting, so the AO
+      // NVIDIA's (ao_nrd_parameters), or the Ray-Traced AO Range row's own [OURS OP-245: A = that range, a player setting, so the AO
       // keeps a world-space radius; B = 0, C = 1. B = 0 is outside NRDSettings.h's "(> 0)": nothing divides by it
       // (NRD.hlsli:574-579).]
       nrd::ReblurSettings reblur = NrdOcclusionSettings(nrd_ambient_.denoiser->Fps(nrd_clock_),
