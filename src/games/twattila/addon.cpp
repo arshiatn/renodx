@@ -16,6 +16,7 @@
 // The traced global illumination's official form (R-2385): Attila 64 alone; the other Total War add-ons and 32-bit Attila share the
 // headers without it.
 #define RENODX_TW_TRACED_GI_FORM
+#define RT_LIGHT_LIST 1  // Torch and Fire Lights "All" (rt_light_table.h)
 #endif
 
 #include <algorithm>
@@ -102,6 +103,7 @@
 #include "./smoke_map.hpp"
 #include "./ssr_hiz.hpp"
 #include "./shared.h"
+#include "./soldier_host.hpp"
 #include "./frame_gamma.hlsli"
 #include "./nis_sharpen.hpp"
 
@@ -1657,6 +1659,8 @@ float color_before_row = 1.f;
 // Motion Vector Precision (graphics_page.hpp): anti_aliasing.hpp Settings::motion_format, 0: R32G32_FLOAT (the default),
 // 1: R16G16_FLOAT.
 float motion_precision_row = 0.f;
+// Fast Soldier Vertices (64-bit only; object_motion.hpp SetFetchVertices): NVIDIA's form (Donut's useInputAssembler = false).
+float fetch_soldier_vertices_row = 1.f;
 
 // DLSS Sharpness on hdr_to_screen's output (anti_aliasing.hpp InstallSharpener).
 void SharpenFrame(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness) {
@@ -2350,6 +2354,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if (aa_settings.method != twattila::anti_aliasing::Method::DLAA || aa_settings.dlss_sharpness == 0.f) twattila::nis_sharpen::Release();
   aa_settings.motion_format = (motion_precision_row == 0.f ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
   if constexpr (ATTILA64) {
+    twattila::object_motion::SetFetchVertices(fetch_soldier_vertices_row != 0.f);
     aa_settings.water_guide = std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)),
                                        twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY);
     aa_settings.color_before_transparency = color_before_row != 0.f;
@@ -2658,7 +2663,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                : 0u)
           | (pass_draw ? plugin::RowBit(plugin::ROW_PASS_DRAW) : 0u)
           // E-ID0's windows (rt_scene.hpp LightIdLog): the light identity's rows.
-          | (twattila::rt_scene::LightIdWanted() ? plugin::RowBit(plugin::ROW_LIGHT_ID) : 0u),
+          | (twattila::rt_scene::LightIdWanted() ? plugin::RowBit(plugin::ROW_LIGHT_ID) : 0u)
+          | (twattila::soldier_host::WantsKeys() ? plugin::RowBit(plugin::ROW_SOLDIER_ID) : 0u),
           keep_battle_core_row != 0.f,
           // Hidden until measured: the plugin's own bit stays (a saved On, from a copied 32-bit ini say, waits too).
           (RENDER_CORE_ROW_MEASURED ? keep_render_core_row != 0.f : twattila::attila64_plugin_link::RENDER_CORE_DEFAULT),
@@ -3731,6 +3737,7 @@ void ConfigureAddon() {
                                              .rays_untraced_casters = &rays_untraced_casters_row, .untraced_casters_on = ATTILA64,
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
+                                             .fetch_soldier_vertices = (ATTILA64 ? &fetch_soldier_vertices_row : nullptr),
                                              .motion_precision = &motion_precision_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce,
                                              .light_ratio = &rt_sliders.light_ratio, .torch_di = ATTILA64,
@@ -4745,6 +4752,31 @@ bool AttachAddon() {
   if (attached) return true;
   twattila::pass_timing::Install("attila");
   if constexpr (ATTILA64) {
+    // A dump of every draw looks before the motion's own callback puts the game's bindings back.
+    twattila::pass_dump::internal::restore_game_state = twattila::object_motion::internal::RestoreBindings;
+    twattila::pass_dump::internal::game_shaders = [](reshade::api::command_list* cmd_list) {
+      using enum reshade::api::pipeline_stage;
+      return std::format(R"("vs":"0x{:08X}","ps":"0x{:08X}","cs":"0x{:08X}")", renodx::utils::state::GetCurrentShaderHash(cmd_list, vertex_shader),
+                         renodx::utils::state::GetCurrentShaderHash(cmd_list, pixel_shader),
+                         renodx::utils::state::GetCurrentShaderHash(cmd_list, compute_shader));
+    };
+    twattila::pass_dump::internal::constant_frame_rate = [](uint32_t frames_per_second) {
+      // The frame update's own read of it ("mov ecx, [rip + 0x46A3557]", "test ecx, ecx") tells the game's build.
+      constexpr uintptr_t READ_AT = 0x570773;
+      constexpr std::array<uint8_t, 8> READ = {0x8B, 0x0D, 0x57, 0x35, 0x6A, 0x04, 0x85, 0xC9};
+      constexpr uintptr_t FRAME_RATE = 0x4C13CD0;
+      constexpr DWORD READABLE = PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE;
+      MEMORY_BASIC_INFORMATION code = {};
+      MEMORY_BASIC_INFORMATION data = {};
+      if (VirtualQuery(reinterpret_cast<const void*>(READ_AT), &code, sizeof(code)) == 0 || code.State != MEM_COMMIT || (code.Protect & READABLE) == 0
+          || std::memcmp(reinterpret_cast<const void*>(READ_AT), READ.data(), READ.size()) != 0
+          || VirtualQuery(reinterpret_cast<const void*>(FRAME_RATE), &data, sizeof(data)) == 0 || data.State != MEM_COMMIT
+          || (data.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE)) == 0) {
+        return false;
+      }
+      InterlockedExchange(reinterpret_cast<volatile LONG*>(FRAME_RATE), static_cast<LONG>(frames_per_second));
+      return true;
+    };
     twattila::forward_census::Install(LIGHT_BOUNCE_DRAWS);
   }
 
@@ -4819,6 +4851,13 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_at_sun::OnDestroyDevice);
+  // Its own handler of a device's end comes before the anti-aliasing's.
+  std::optional<twattila::soldier_motion::GeometryNumbers> soldiers;
+  if constexpr (ATTILA64) {
+    soldiers = twattila::soldier_host::Install(
+        {.lists = __soldier_lists, .past = __soldier_past, .corners = __soldier_corners, .pixels = __soldier_pixels},
+        {.check_vertex_shader = __soldier_check_vs, .check_pixel_shader = __soldier_check, .check_parts_pixel_shader = __soldier_check_parts});
+  }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
@@ -4944,7 +4983,8 @@ bool AttachAddon() {
                                                         .unit_pixel_shader = __motion_unit_recorded_past,
                                                         .unit_records_compute_shader = __motion_unit_records,
                                                         .capture_pixel_shader = __motion_capture_past,
-                                                        .past_compute_shader = __motion_past},
+                                                        .past_compute_shader = __motion_past,
+                                                        .soldiers = soldiers},
                                    RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, FULL_DEPTH_SHADERS,
                                    twattila::view_share::WHOLE_TEXTURES, {.on_demand = true,
                                                                           .at_100 = true,
@@ -4979,6 +5019,9 @@ bool AttachAddon() {
     host.unit_flush_offered = twattila::attila64_plugin_link::UnitFlushOffered;
     // With the page's `.torch_di = ATTILA64` (the row) and torch_di_host's light draws below: this host packs the light surface.
     host.torch_di_ask = twattila::torch_di_host::Ask;
+    if (twattila::dlaa_bridge::RecorderAsked()) {
+      host.record_surface = twattila::torch_di_host::RecordSurface;
+    }
     // With the page's `.unified` (the slider's place).
     twattila::rt_scene::internal::unified_installed = twattila::dlaa_bridge::RT_UNIFIED_PATHS;
   } else {
@@ -4991,6 +5034,9 @@ bool AttachAddon() {
 #endif
   // aa_rr_guides' roughness: the traced lobe's linear roughness (R-2033).
   host.lobe_roughness_guide = true;
+  if constexpr (ATTILA64) {
+    host.game_input_layout = twattila::object_motion::RestoreInputLayout;
+  }
   // The campaign map's scale [OURS: no official number, the map has no one scale]: Thrones' map, of this engine, is the makers'
   // own 25 m a unit (its sea's absorption against a battle's), and this map's trees stand at 0.04 to 0.055 units a metre (drawn
   // at 0.4 of their model). Its buildings and wonders stand at 0.012 to 0.017 (0.42 and 0.4 of their models).
@@ -5117,6 +5163,7 @@ void DetachAddon() {
     reshade::unregister_event<reshade::addon_event::copy_resource>(OnCopyPresentPicture);
     reshade::unregister_event<reshade::addon_event::destroy_resource>(OnDestroyPresentPicture);
     reshade::unregister_event<reshade::addon_event::update_texture_region>(OnUpdateOverlay);
+    twattila::soldier_host::Uninstall();
     // Before the modules its callbacks call are uninstalled (a present still in flight looks up and registers nothing
     // after it).
     twattila::attila64_plugin_link::Uninstall();

@@ -17,6 +17,7 @@ $Controls = @(
   @{ Name = 'size_refused'; Part = 'pages'; From = 'if (std::ranges::any_of(pages->free_from, [frame](uint64_t from) { return from > frame; })) return'; To = 'if (true) return' },
   @{ Name = 'size_at_once'; Part = 'pages'; From = 'if (std::ranges::any_of(pages->free_from, [frame](uint64_t from) { return from > frame; })) return'; To = 'if (false) return' },
   @{ Name = 'copied_every_draw'; Part = 'hold'; From = 'if (!dynamic) {'; To = 'if (false) {' },
+  @{ Name = 'dynamic_itself'; Part = 'hold'; From = 'if (!dynamic && (desc.BindFlags'; To = 'if ((desc.BindFlags' },
   @{ Name = 'dynamic_once'; Part = 'hold'; From = 'if (!dynamic) {'; To = 'if (true) {' },
   @{ Name = 'not_held'; Part = 'hold'; From = 'ComPtr<ID3D11Buffer> vertex_buffer;'; To = 'ID3D11Buffer* vertex_buffer = nullptr;' },
   @{ Name = 'views_stay'; Part = 'hold'; From = 'view.asked = frame;'; To = 'view.asked = UINT64_MAX / 2;' },
@@ -38,7 +39,7 @@ if ($Step -ne 'run') {
       $changed = Join-Path $OutDir "$($build.Name)\src\games\twattila"
       New-Item -ItemType Directory -Force -Path $changed | Out-Null
       # Its own includes from this tree.
-      $text = $header.Replace($build.From, $build.To).Replace('"../../utils/', '"src/utils/').Replace('"./dxbc.hpp"', '"src/games/twattila/dxbc.hpp"')
+      $text = $header.Replace($build.From, $build.To).Replace('"../../utils/', '"src/utils/').Replace('"./dxbc.hpp"', '"src/games/twattila/dxbc.hpp"').Replace('"./vertex_fetch.hpp"', '"src/games/twattila/vertex_fetch.hpp"')
       [IO.File]::WriteAllText((Join-Path $changed 'soldier_motion.hpp'), $text)
       $includes = @('/I', (Join-Path $OutDir $build.Name)) + $includes
     }

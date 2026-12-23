@@ -5,11 +5,15 @@
 # 8,192), ring (POINT_LIGHT_BYTES 512 KB), old (both; for -Time), screen (the
 # screen-space copy alone 512 KB: the two sizes apart), room (a draw's count not limited by the room left in
 # the ring: copies past its end; always alone on the card).
+# Of Torch and Fire Lights "All": turn (no turn before the trace), cut (not told to the history), views (a torch of two views by its
+# first record), off (the list kept with the row off).
+# Of the light log: camera (from the frame that reads), unlit (none for a frame without a light draw).
 # -Time: a frame's cost in place of the check. -Logs: renodx_light_records_*.bin, night1's window 1 first.
+# -Step: build alone (inside build_lock.py's hold), run alone (what was built).
 # -Out: the build folder (test programs only in the maintainer's excluded folder).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('new', 'list', 'ring', 'old', 'screen', 'room')][string]$Limits = 'new', [switch]$Time,
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('new', 'list', 'ring', 'old', 'screen', 'room', 'turn', 'cut', 'views', 'off', 'battle', 'note', 'late', 'dark', 'camera', 'unlit')][string]$Limits = 'new', [switch]$Time,
       [string[]]$Logs = @(), [string]$Include = '', [string]$Out = '',
-      [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
+      [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_light_records'
@@ -25,7 +29,7 @@ if ($Out -eq '') { $Out = Join-Path $testbin 'tw_light_records' }
 $build = Join-Path $Out "${Limits}_$Architecture"
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 $sources = @()
-if ($Limits -ne 'new') {
+if ($Limits -ne 'new' -and $Step -ne 'run') {
   $copy = Join-Path $build 'src\games\twattila'
   New-Item -ItemType Directory -Force -Path $copy | Out-Null
   Get-ChildItem -LiteralPath (Join-Path $repairRoot 'src\games\twattila') -File | Where-Object { $_.Extension -in '.h', '.hpp' } |
@@ -34,7 +38,17 @@ if ($Limits -ne 'new') {
     @{ File = 'rt_core.hpp'; New = 'MAX_LOCAL_LIGHTS = 32768;'; Old = 'MAX_LOCAL_LIGHTS = 8192;'; In = 'list', 'old' },
     @{ File = 'screen_space_lights.hpp'; New = 'POINT_LIGHT_BYTES = 1024 * 1024;'; Old = 'POINT_LIGHT_BYTES = 512 * 1024;'; In = 'ring', 'old', 'screen' },
     @{ File = 'rt_scene.hpp'; New = 'using screen_space_lights::POINT_LIGHT_BYTES;'; Old = 'constexpr UINT POINT_LIGHT_BYTES = 1024 * 1024;'; In = @('screen') },
-    @{ File = 'rt_scene.hpp'; New = 'std::min(instance_count, (internal::POINT_LIGHT_BYTES - used) / stride)'; Old = 'std::min(instance_count, internal::POINT_LIGHT_BYTES / stride)'; In = @('room') }
+    @{ File = 'rt_scene.hpp'; New = 'std::min(instance_count, (internal::POINT_LIGHT_BYTES - used) / stride)'; Old = 'std::min(instance_count, internal::POINT_LIGHT_BYTES / stride)'; In = @('room') },
+    @{ File = 'rt_scene.hpp'; New = '  TurnLightRing(native, traced_light_frame >> 1);'; Old = ''; In = @('turn') },
+    @{ File = 'rt_scene.hpp'; New = 'history.BeginFrame(frame, camera_cut::frame_cut.load(std::memory_order_relaxed))'; Old = 'history.BeginFrame(frame, false)'; In = @('cut') },
+    @{ File = 'rt_scene.hpp'; New = ' || std::ranges::binary_search(main_places, light.light)'; Old = ''; In = @('views') },
+    @{ File = 'rt_core.hpp'; New = '    runtime.light_history.Clear();'; Old = ''; In = @('off') },
+    @{ File = 'rt_scene.hpp'; New = '        copies.clear();'; Old = ''; In = @('battle') },
+    @{ File = 'rt_scene.hpp'; New = '  anti_aliasing::NoteMainCamera(main_camera.Get());'; Old = ''; In = @('note') },
+    @{ File = 'rt_scene.hpp'; New = '  if (camera_cut::frame_cut.load(std::memory_order_relaxed)) {'; Old = '  if (false) {'; In = @('late') },
+    @{ File = 'rt_scene.hpp'; New = ' && red >= 0.f && green >= 0.f && blue >= 0.f && red + green + blue > 0.f'; Old = ''; In = @('dark') },
+    @{ File = 'rt_scene.hpp'; New = '.view_projection = light_id_fill.view_projection,'; Old = '.view_projection = internal::runtime.traced_view_projection,'; In = @('camera') },
+    @{ File = 'rt_scene.hpp'; New = '      if (light_id_logged && light_id_fill.copies.empty()) {'; Old = '      if (false) {'; In = @('unlit') }
   )
   foreach ($edit in $edits | Where-Object { $Limits -in $_.In }) {
     $file = Join-Path $copy $edit.File
@@ -45,14 +59,18 @@ if ($Limits -ne 'new') {
   # The copies' includes of files that aren't copied: ../../utils and the folders below twattila.
   $sources = @("/I$build", "/I$repairRoot\src\games\twattila")
 }
-$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
-& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
-Set-Location -LiteralPath $build
-$triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-$detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @sources "/I$repairRoot" "/I$Include" "/I$repairRoot\external\reshade" "/I$repairRoot\external\frozen\include" "/I$repairRoot\external\Detours\include" "/I$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:light_records.exe /link /OPT:REF /OPT:ICF "$repairRoot\external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
-if ($LASTEXITCODE -ne 0) { throw 'Light records test compile failed' }
+if ($Step -ne 'run') {
+  $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
+  Set-Location -LiteralPath $build
+  $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+  $detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @sources "/I$repairRoot" "/I$Include" "/I$repairRoot\external\reshade" "/I$repairRoot\external\frozen\include" "/I$repairRoot\external\Detours\include" "/I$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:light_records.exe /link /OPT:REF /OPT:ICF "$repairRoot\external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'Light records test compile failed' }
+}
+if ($Step -eq 'build') { return }
 $mode = if ($Time) { 'time' } else { 'check' }
+if (-not $Time) { $env:RENODX_TW_LIGHT_ID_LOG = '4' }  # this shell's test exe alone: the row "log"
 $record = $null
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 if (Test-Path -LiteralPath $lockModule) {
@@ -76,7 +94,9 @@ $code = $run.ExitCode
 if ($Time -or $Limits -eq 'new') {
   if ($code -ne 0) { throw 'Light records test failed' }
 } else {
-  $expected = @{ list = 'FAIL logs: .* window 1, .*: 1384 missing there'; ring = 'FAIL two battles'; old = 'FAIL limits|FAIL logs'; screen = 'FAIL screen: .*524288 bytes beside a ring of 1048576'; room = 'FAIL (device|full)' }[$Limits]
+  $expected = @{ list = 'FAIL logs: .* window 1, .*: 1384 missing there'; ring = 'FAIL two battles'; old = 'FAIL limits|FAIL logs'; screen = 'FAIL screen: .*524288 bytes beside a ring of 1048576'; room = 'FAIL (device|full)'
+                 turn = 'FAIL all: the last torch'; cut = 'FAIL all: after a camera cut'; views = 'FAIL all: a torch of two views'; off = 'FAIL all: the row off'; battle = 'FAIL all: the next battle'; note = 'FAIL all: a camera 1 km away'; late = 'FAIL all: after a camera cut seen only'; dark = 'FAIL all: torches that are off'
+                 camera = 'FAIL log view: .* 0 hold their own'; unlit = 'FAIL log unlit: 0 of' }[$Limits]
   if ($code -ne 1 -or -not ($printed -match $expected)) { throw "The old limit ($Limits) was not caught" }
   "CAUGHT: $Limits"
 }

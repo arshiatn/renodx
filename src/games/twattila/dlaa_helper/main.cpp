@@ -607,6 +607,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     cluster_data = static_cast<const uint8_t*>(MapViewOfFile(clusters, FILE_MAP_READ, 0, 0, twattila::dlaa_bridge::RT_CLUSTER_DATA_BYTES));
     CloseHandle(clusters);
   }
+  const twattila::dlaa_bridge::RtLight* light_data = nullptr;
+  if (HANDLE lights = (version >= 46) ? OpenFileMappingW(FILE_MAP_READ, FALSE, (name + L"_lights").c_str()) : nullptr; lights != nullptr) {
+    light_data = static_cast<const twattila::dlaa_bridge::RtLight*>(MapViewOfFile(lights, FILE_MAP_READ, 0, 0, sizeof(twattila::dlaa_bridge::RtLight) * twattila::dlaa_bridge::RT_LISTED_LIGHTS));
+    CloseHandle(lights);
+  }
 
   // A device on the game's GPU (again after a GPU reset removed it: every request waits and signals on it).
   ComPtr<IDXGIFactory4> factory;
@@ -918,9 +923,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // fence value is always the next; v16: with their new cluster sets' data, which the addon writes again for its next)
   // and recorded in order by a worker of their own while the game goes on; the rest, and anything that opens or closes
   // the scene, wait for the worker to be done.
+  using LightList = std::vector<twattila::dlaa_bridge::RtLight>;
   struct Work {
     std::unique_ptr<twattila::dlaa_bridge::Shared> shared;
     std::vector<uint8_t> sets;
+    std::shared_ptr<const LightList> lights;
   };
   struct RtWork {
     std::mutex mutex;
@@ -946,10 +953,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     return (cluster_data != nullptr) ? std::span(cluster_data, std::min<size_t>(bytes, twattila::dlaa_bridge::RT_CLUSTER_DATA_BYTES))
                                      : std::span<const uint8_t>();
   };
+  // The whole list of torches (v46), copied at a frame's first request: the add-on writes the next frame's into the mapping
+  // once it has the answer.
+  std::shared_ptr<const LightList> frame_lights = std::make_shared<LightList>();
+  uint32_t frame_lights_frame = UINT32_MAX;
+  const auto lights_of = [&](const twattila::dlaa_bridge::Shared& from) {
+    if (light_data != nullptr && (from.rt_frame != frame_lights_frame || from.rt_request == 1)) {
+      frame_lights_frame = from.rt_frame;
+      frame_lights = std::make_shared<LightList>(light_data, light_data + std::min(from.rt_light_total, twattila::dlaa_bridge::RT_LISTED_LIGHTS));
+    }
+    return frame_lights;
+  };
 #if defined(RENODX_RECORDER)
   // The bridge recorder (the recorder build; rt_d3d12.hpp SaveRecordingState): with RENODX_TW_RECORD=<folder> (relative: the
   // helper's) set when the game starts, a recording starts at the trace of frame RENODX_TW_RECORD_AT (or the first after it)
-  // or at the first after renodx_record_now appears next to the helper (looked for every 30 traces, then deleted): the
+  // or at the first after renodx_record_now appears next to the helper (looked for at every trace, then deleted; a number in
+  // it: the first frame, the add-on's one trigger, test_hooks.hpp's key "record"; a second one: how many frames): the
   // snapshot, then the requests of RENODX_TW_RECORD_FRAMES frames (2) into <folder>\frame_<frame> (with
   // RENODX_TW_RECORD_HISTORIES=1 the last frame's histories too).
   const std::filesystem::path record_folder = [&] {
@@ -971,7 +990,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const twattila::dlaa_helper::RtScene12* scene = nullptr;  // the recording's (null: none on its way)
     uint32_t traces = 0;
     uint32_t waits = 0;
-  } recorder = {.at = record_number(L"RENODX_TW_RECORD_AT", UINT32_MAX), .frames = std::max(record_number(L"RENODX_TW_RECORD_FRAMES", 2), 1u)};
+  };
+  const uint32_t record_frames = std::max(record_number(L"RENODX_TW_RECORD_FRAMES", 2), 1u);
+  Recorder recorder = {.at = record_number(L"RENODX_TW_RECORD_AT", UINT32_MAX), .frames = record_frames};
   const std::filesystem::path record_marker = std::filesystem::path(folder) / L"renodx_record_now";
   // A recorder's line into the helper's log and <folder>\recorder.log (kept when the helper's log is not: another process
   // holding it, a helper started again).
@@ -1002,9 +1023,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return;
       }
       // The marker stays until a recording starts or is refused (a helper started again finds it too).
-      if (++recorder.traces % 30 == 0 && recorder.at == UINT32_MAX && GetFileAttributesW(record_marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        recorder.at = frame;
-        say(std::format("[TW recorder] renodx_record_now found at frame {}.", frame));
+      ++recorder.traces;
+      if (recorder.at == UINT32_MAX && GetFileAttributesW(record_marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        std::ifstream marker(record_marker);
+        uint32_t named = 0;
+        if (!(marker >> named)) {
+          named = 0;  // no number, or one no frame has: at once
+        }
+        if (!(marker >> recorder.frames) || recorder.frames == 0) {
+          recorder.frames = record_frames;
+        }
+        recorder.at = std::max(frame, named);
+        say(std::format("[TW recorder] renodx_record_now found at frame {}: {} frames from frame {} on.", frame, recorder.frames, recorder.at));
       }
       if (recorder.at == UINT32_MAX || frame < recorder.at) return;
       std::string why;
@@ -1052,8 +1082,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Set by a request that lost its scene (a removed device, a failed or timed-out request), on the worker or here: the
   // request loop's wait wakes for it (R-738, restart_lost_scene below).
   const HANDLE scene_lost = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets) {
+  const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets, const std::shared_ptr<const LightList>& lights) {
     bool ran = false;
+    scene->UseLightList(lights);
     // The DI request (v35): answered also in a helper built without RTXDI (Di's no-op there), never run as a paths request.
     if (version >= 35 && from.rt_request == 4) {
       ran = scene->Di(from);
@@ -1104,7 +1135,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       rt_work.pending.pop_front();
       rt_work.busy = true;
       lock.unlock();
-      const bool ran = run(*work.shared, work.sets);
+      const bool ran = run(*work.shared, work.sets, work.lights);
       publish();
       lock.lock();
       rt_work.ran[kind(*work.shared)] = ran;
@@ -2395,7 +2426,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           auto copy = std::make_unique<twattila::dlaa_bridge::Shared>();
           std::memcpy(copy.get(), shared, twattila::dlaa_bridge::SharedBytes(version));
           const auto sets = new_sets(*shared);
-          rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}});
+          rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}, .lights = lights_of(*shared)});
           queued = true;
         }
       }
@@ -2419,7 +2450,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (replayable && scene_open) {
           twattila::dlaa_helper::WaitForGpu(fence.Get(), replay_wait, shared->value, 5000);
         }
-        evaluated = scene_open && run(*shared, new_sets(*shared));
+        evaluated = scene_open && run(*shared, new_sets(*shared), lights_of(*shared));
         if (scene_open) {
           const std::unique_lock lock(rt_work.mutex);
           rt_work.ran[kind(*shared)] = evaluated;

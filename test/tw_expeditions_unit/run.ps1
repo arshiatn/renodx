@@ -3,8 +3,8 @@
 # build\<Game>.include: configure and build the add-on first) and run with the add-on's source folder (the shader tests
 # read it). -OutDir: where the exes are built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else
 # build\. -Tests: a subset (file names without .cpp, A,B). Each test holds a shared ticket of tools/tw's GPU
-# lock (-Lock: another lock file; '' = the default gpu_job.lock); Rome's tests that judge no shader (addon_*, constant_readback*, performance,
-# temporal_capture_smoke) still make a WARP device themselves. -CompileOnly / -RunOnly: the two halves apart (the first
+# lock (-Lock: another lock file; '' = the default gpu_job.lock).
+# -CompileOnly / -RunOnly: the two halves apart (the first
 # inside the build lock, which must not wait for the GPU's). -Extra: more arguments for the tests (A,B). -NoLock: the caller already holds the GPU lock (gpu_lock.py has no
 # re-entry: it would wait on itself).
 param([string]$OutDir = '', [string]$Tests = '', [string]$Game = 'expeditionsrome', [string]$Lock = '',

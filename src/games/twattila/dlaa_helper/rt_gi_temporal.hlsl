@@ -59,7 +59,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   // sample back there [RTX Remix takes those out of its reservoirs too: restir_gi_final_shading.comp.slang:107-111], so its copy is
   // the filtered one.
   Reservoir shown = (Reservoir)0;
-  const float sample_distance = distance(filtered.position, surface.position);
+  const float sample_distance = distance(EyePlace(filtered.position), surface.position);
   if (filtered.weightSum > 0.f && !GiSampleIsSky(sample_distance)) {
     shown.hit = filtered.position;
     shown.hit_normal = filtered.normal;

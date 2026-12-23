@@ -2,7 +2,7 @@
 // code from the assembly) with a barrier after the groupshared set. The game's has none: where a group runs as two waves
 // (NVIDIA's 2 warps) a late set wipes the other's adds and the metered sum changes run to run. The add-on binds this in the
 // game's place while the row is on (twwarhammer2/modded_auto_exposure.hpp LumaStatsCode); off, the game's own bytes run.
-// The same code without the barrier gives the game's sum on WARP (test/tw_warhammer_shaders part 25).
+// It gives, bit for bit, what the game's own bytes give with a barrier there (test/tw_warhammer_shaders part 25).
 
 cbuffer camera : register(b0)
 {

@@ -46,6 +46,7 @@
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./light_bounce.hpp"
+#include "./middle_grey.hpp"
 #if defined(RENODX_TW_TRACED_GI_FORM)
 #include "./material_id.hpp"
 #include "./output_bindings.hpp"
@@ -316,6 +317,8 @@ struct Camera {
   bool valid = false;
 };
 
+using frame_history::UploadedRowsFromEye;
+
 // A constant buffer that has held the main view's camera, and its last upload's (not valid: another camera since).
 struct Upload {
   ID3D11Buffer* buffer = nullptr;
@@ -509,6 +512,9 @@ struct Runtime {
   // The exposure's points: the last noted and those before; the tone mapper drew and none were noted (AutoExposure then).
   std::array<ExposurePoints, 2> points;
   bool no_points = false;
+  middle_grey::Readback grey_readback;
+  uint32_t no_grey_frames = 0;  // in a row: the points known, no grey from them
+  bool logged_no_grey = false;
   bool logged_points = false;
   std::optional<UpscalerInput> upscaler_input;  // the last evaluation's
   // The set has the texture for ColorBefore (Update: the settings and the upscaler's place alone, not what the helper answers,
@@ -564,6 +570,8 @@ static std::atomic_bool before_tone_map = false;
 static std::atomic_bool exposure_wanted = false;
 // Runtime::color_before_asked and Ray Reconstruction runs: the frame's copy is made (OnFogDrawn, OnDrawnBeforeTransparency).
 static std::atomic_bool color_before_wanted = false;
+// The tone mapper's points noted for the torches' firefly filter too (middle_grey.hpp): with Path-Traced Torch Light.
+static std::atomic_bool grey_wanted = false;
 // The display's width << 32 | height at the last present (0: no method that reads it), for the settings of the next one.
 static std::atomic<uint64_t> display_size = 0;
 // The host's sharpener (InstallSharpener).
@@ -724,7 +732,7 @@ inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
   camera.jitter_clip = {jitter_x, jitter_y};
   // The inverses again, in doubles: float32 cofactors of rows that hold the map's coordinates put every place a pixel shows 5 to
   // 40 mm off at 200 m, the whole frame the same way. Stored as the game reads them, the most of it is about halved, a single
-  // frame can be worse (places from the camera have none of it: InverseFromEye).
+  // frame can be worse (places from the camera have none of it: UploadedRowsFromEye).
   const auto invert = [&](size_t from, size_t to) {
     std::array<double, 16> rows;
     std::copy_n(&c[from * 4], rows.size(), rows.begin());
@@ -2030,7 +2038,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
   // Rigid objects: which meshes move (object_motion.hpp); the frame's motion targets for DLAA's and TAA's motion (none
   // written: the camera's alone).
   object_motion::Resolve(native, runtime.frame);
-  const auto object_motion_views = object_motion::Target(runtime.frame);
+  const auto object_motion_views = object_motion::Target(native, runtime.frame);
 
   if (method == Method::SMAA || t2x) {
     bind(objects.smaa_edges.Get(), {objects.color_srv.Get()}, {objects.smaa_edges_uav.Get()});
@@ -2100,6 +2108,14 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
           motion_census.Get()});
     native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
     bind(nullptr, {}, {});
+    if (pass_dump::Recording()) {
+      // For test\tw_game_draws (test only): the motion the upscaler gets, and what moved on its own in it.
+      const pass_dump::Pass dump(native, "aa.motion");
+      pass_dump::Resource(native, "aa.motion", dlaa_bridge::bridge.motion.texture.Get());
+      pass_dump::Resource(native, "aa.redrawn", object_motion_views.redrawn.Get());
+      pass_dump::Resource(native, "aa.drawn_motion", object_motion_views.drawn_motion.Get());
+      pass_dump::Resource(native, "aa.drawn_depth", object_motion_views.drawn_depth.Get());
+    }
     if (motion_census) {
       if (const std::vector<uint32_t> counts = ReadCensus(native, motion_census.Get(), MOTION_CENSUS); counts.size() == 8) {
         frame_trace::Mark(std::format(
@@ -2278,7 +2294,7 @@ inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3
   native->CSGetConstantBuffers(0, static_cast<UINT>(game_constants.size()), game_constants.data());
   constexpr std::array<UINT, 4> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
   constexpr std::array<ID3D11ShaderResourceView*, 5> NO_VIEWS = {};
-  const auto object_motion_views = object_motion::Target(runtime.frame);
+  const auto object_motion_views = object_motion::Target(native, runtime.frame);
   const std::array<ID3D11ShaderResourceView*, 5> views = {nullptr, depth_view, object_motion_views.redrawn.Get(),
                                                           object_motion_views.drawn_motion.Get(),
                                                           object_motion_views.drawn_depth.Get()};
@@ -2448,6 +2464,25 @@ inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, I
   runtime.scene_scaled = scaling.exchange(false);
   main_view.store(false, std::memory_order_relaxed);
   if (runtime.scene_scaled) RestoreGameViewportsAndScissors(native);
+  if (grey_wanted.load(std::memory_order_relaxed)) {
+    const auto& points = FramePoints();
+    ComPtr<ID3D11Resource> resource;
+    if (points.texture) {
+      points.texture->GetResource(&resource);
+    } else if (points.constants) {
+      resource = points.constants;
+    }
+    const float grey = runtime.grey_readback.Update(native, resource.Get());
+    middle_grey::latest.store(grey, std::memory_order_relaxed);
+    // Its first frames have none yet: the readback is three frames late.
+    runtime.no_grey_frames = (resource && grey == 0.f) ? (runtime.no_grey_frames + 1) : 0;
+    if (constexpr uint32_t NO_GREY_FRAMES = 60; runtime.no_grey_frames == NO_GREY_FRAMES && !std::exchange(runtime.logged_no_grey, true)) {
+      D3D11_SHADER_RESOURCE_VIEW_DESC points_desc = {};
+      if (points.texture) points.texture->GetDesc(&points_desc);
+      renodx::utils::log::i(std::format("[Total War] The scene's middle grey is not known (the tone mapper's points: {}): no firefly filter for the torches.",
+                                        (points.texture ? std::format("format {}", static_cast<uint32_t>(points_desc.Format)) : std::string("constants"))));
+    }
+  }
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   const Method method = runtime.settings.method;
@@ -2493,7 +2528,7 @@ inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, I
 inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) {
   auto& objects = runtime.objects;
   const auto& bridge = dlaa_bridge::bridge;
-  const auto motion = object_motion::Target(runtime.frame);
+  const auto motion = object_motion::Target(native, runtime.frame);
   UploadSettings(native, {
                              .metrics = Metrics(objects.width, objects.height),
                              .dlaa_debug = {static_cast<float>(runtime.settings.debug_view), static_cast<float>(runtime.render_width),
@@ -2540,7 +2575,7 @@ inline void NotePoints(ComPtr<ID3D11ShaderResourceView> texture, ComPtr<ID3D11Bu
 
 // A draw that writes the next frame's black and white points (SceneReaders::points_shaders): its 1x1 target noted.
 constexpr auto OnPointsDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (!exposure_wanted.load(std::memory_order_relaxed)) return {};
+  if (!(exposure_wanted.load(std::memory_order_relaxed) || grey_wanted.load(std::memory_order_relaxed))) return {};
   auto* native = ImmediateContext(command.cmd_list);
   if (native == nullptr) return {};
   ComPtr<ID3D11RenderTargetView> target;
@@ -2587,7 +2622,7 @@ inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader)
   }
   const ComPtr<ID3D11Texture2D> scene = MainViewTexture(view.Get(), &desc);
   if (!scene || (desc.Format != DXGI_FORMAT_R11G11B10_FLOAT && !IsRgba16(desc.Format))) return false;
-  if (reader.constant_points && exposure_wanted.load(std::memory_order_relaxed)) {
+  if (reader.constant_points && (exposure_wanted.load(std::memory_order_relaxed) || grey_wanted.load(std::memory_order_relaxed))) {
     ComPtr<ID3D11Buffer> constants;
     native->PSGetConstantBuffers(1, 1, constants.GetAddressOf());
     if (constants) NotePoints(nullptr, constants, true);
@@ -2597,7 +2632,7 @@ inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader)
     if (runtime.objects.late_scene_draws && !reader.tone_mapper) return false;
     EvaluateScene(native, scene.Get(), view.Get());
   }
-  if (reader.points_slot && exposure_wanted.load(std::memory_order_relaxed)) {
+  if (reader.points_slot && (exposure_wanted.load(std::memory_order_relaxed) || grey_wanted.load(std::memory_order_relaxed))) {
     ComPtr<ID3D11ShaderResourceView> points;
     native->PSGetShaderResources(*reader.points_slot, 1, points.GetAddressOf());
     ComPtr<ID3D11Resource> read;
@@ -2900,7 +2935,7 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
     frame_trace::Mark(own_draw ? "tone mapper drawn: the upscaler ran before it" : "tone mapper drawn");
     if (own_draw) {
       // This frame's passes noted no points and neither did one before: this tone mapper has none (AutoExposure).
-      runtime.no_points = internal::exposure_wanted.load(std::memory_order_relaxed) && !runtime.points[0].Known();
+      runtime.no_points = (internal::exposure_wanted.load(std::memory_order_relaxed) || internal::grey_wanted.load(std::memory_order_relaxed)) && !runtime.points[0].Known();
       const uint32_t view = runtime.settings.debug_view;
       if (runtime.upscaled_frame == runtime.frame) {
         if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());
@@ -2971,8 +3006,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     const std::unique_lock lock(object_motion::internal::state.mutex);
     if (object_motion::internal::state.objects.device) {
       object_motion::internal::state.objects = {};
-      object_motion::internal::drawn_target_views[0].store(0, std::memory_order_relaxed);
-      object_motion::internal::drawn_target_views[1].store(0, std::memory_order_relaxed);
+      for (auto& view : object_motion::internal::drawn_target_views) {
+        view.store(0, std::memory_order_relaxed);
+      }
     }
   }
   frame_generation::Update({
@@ -3041,6 +3077,11 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   internal::color_before_wanted.store(color_before, std::memory_order_relaxed);
   runtime.objects.color_before.source.Reset();
   if (!color_before) runtime.objects.color_before = {};
+  const bool wants_grey = before_tone_map && !internal::scene_readers.exposure_shader.empty() && settings.torch_di;
+  if (internal::grey_wanted.exchange(wants_grey, std::memory_order_relaxed) && !wants_grey) {
+    middle_grey::latest.store(0.f, std::memory_order_relaxed);
+    runtime.grey_readback = {};
+  }
   // An upscaler's render size: the picked share at the display's exact aspect (whole aspect units), DLSS's named modes
   // before the tone mapper NGX's own [NV: DLSS Programming Guide 310.9.16 3.2.1; Ray Reconstruction's: DLSS-RR
   // Integration Guide 3.2].
@@ -3191,7 +3232,7 @@ inline HistoryNow HistoryCamerasNow(ID3D11Buffer* bound) {
       || upload->camera.position != camera.position) {
     return now;
   }
-  const auto inverse = frame_history::InverseFromEye(camera.view_projection, camera.jitter_clip, camera.position);
+  const auto inverse = frame_history::Inverse(internal::UploadedRowsFromEye(camera));
   if (!inverse) return now;
   auto& cameras = now.cameras.emplace(HistoryCameras{
       .view_projection = frame_history::Stored(frame_history::RowsFromEye(camera.view_projection, camera.position)),
@@ -3334,6 +3375,7 @@ inline void Uninstall() {
   internal::runtime.scene.Reset();
   internal::runtime.objects.color_before = {};
   internal::runtime.points = {};
+  internal::runtime.grey_readback = {};
   internal::runtime.full_depth_copy = false;
   internal::runtime.guides_gbuffer = {};
   internal::kept_depth.store(0, std::memory_order_relaxed);
@@ -3378,6 +3420,21 @@ inline bool GuidesWritten() {
 inline const ID3D11Resource* DepthCopySource(const ID3D11Resource* copy) {
   if (copy == nullptr || reinterpret_cast<uintptr_t>(copy) != internal::depth_copy.load(std::memory_order_relaxed)) return nullptr;
   return reinterpret_cast<const ID3D11Resource*>(internal::kept_depth.load(std::memory_order_relaxed));
+}
+
+// The kept G-buffer's channels 1-3 (normal, colour, constants) where `depth` is of it, as TraceGuides asks below; empty: not.
+inline std::array<ComPtr<ID3D11ShaderResourceView>, 3> TraceGbuffer(ID3D11ShaderResourceView* depth) {
+  ComPtr<ID3D11Resource> resource;
+  depth->GetResource(resource.GetAddressOf());
+  const auto depth_texture = reinterpret_cast<uintptr_t>(resource.Get());
+  const std::unique_lock lock(internal::runtime.mutex);
+  const auto& runtime = internal::runtime;
+  const uintptr_t kept = internal::kept_depth.load(std::memory_order_relaxed);
+  if (runtime.gbuffer_frame + 1 < runtime.frame || kept == 0
+      || (depth_texture != kept && depth_texture != internal::depth_copy.load(std::memory_order_relaxed))) {
+    return {};
+  }
+  return {runtime.guides_gbuffer[0], runtime.guides_gbuffer[1], runtime.guides_gbuffer[2]};
 }
 
 // rt_core's Host::trace_guides, before a trace request under Settings::trace_guides: the G-buffer guides from the kept
@@ -3647,6 +3704,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   internal::runtime.scene.Reset();
   internal::runtime.reader_view.Reset();
   internal::runtime.points = {};
+  internal::runtime.grey_readback = {};
   internal::runtime.upscaler_input.reset();
   internal::runtime.guides_gbuffer = {};
   internal::kept_depth.store(0, std::memory_order_relaxed);

@@ -99,7 +99,7 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
     }
   }
 #endif
-  const float3 to_sample = reservoir.position - surface.position;
+  const float3 to_sample = EyePlace(reservoir.position) - surface.position;
   const float sample_distance = length(to_sample);
   const float3 direction = to_sample / sample_distance;
   float3 arriving = 0.f;
@@ -108,7 +108,7 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
 #endif
   if (RTXDI_IsValidGIReservoir(reservoir)) {
     arriving = GiArriving(surface, reservoir, direction, sample_distance);
-    if ((gi_roles & GI_FINAL_VISIBILITY) != 0u && any(arriving > 0.f) && !GiSampleVisible(surface, reservoir.position)) arriving = 0.f;
+    if ((gi_roles & GI_FINAL_VISIBILITY) != 0u && any(arriving > 0.f) && !GiSampleVisible(surface, direction, sample_distance)) arriving = 0.f;
   }
   // Before the own path's sample comes in, on the light with the surface's colour, only where the history is full and in groups
   // that lie whole in the bounce [REF restir_gi_final_shading.comp.slang:105, :341-342]. A blocked sample counts, with light 0.
@@ -130,7 +130,7 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
 #endif
     if ((gi_roles & GI_FINAL_MIS) != 0u) {
       const RTXDI_GIReservoir initial = GiInitialReservoir(id.xy);
-      const float3 to_initial = initial.position - surface.position;
+      const float3 to_initial = EyePlace(initial.position) - surface.position;
       const float initial_distance = length(to_initial);
       const float3 initial_direction = to_initial / initial_distance;
       // Each sample weighed by its own direction's rough lobe [REF RTXDI Samples\FullSample\Shaders\LightingPasses\GI\

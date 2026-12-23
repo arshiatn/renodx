@@ -7,9 +7,12 @@
 // past SET's 8 KB, a second entry on a line warned about and not used), the live "env." and "mt_trace" keys through the
 // add-on's LiveHooks, and the refusals: both lists set, no hooks, a file that cannot be read, a UTF-8 byte order mark or
 // a UTF-16 file (one error, no entries).
+// Mode record: the key "record" once, from renodx_set_now (a runner's file): the four markers hold one frame number,
+// RECORD_LEAD after the last trace, each only where its switch is set (recordoff: without the dump's and the light log's).
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -336,9 +339,62 @@ static int RunSetFile(const std::string& mode) {
   return 0;
 }
 
+static int RunRecord(bool all) {
+  SetEnvironmentVariableA("RENODX_TW_SET", "900:bloom=2");
+  SetEnvironmentVariableA("RENODX_TW_RECORD", "2");
+  SetEnvironmentVariableA("RENODX_TW_PASS_DUMP", all ? "x" : nullptr);
+  SetEnvironmentVariableA("RENODX_TW_LIGHT_ID_LOG", all ? "240" : nullptr);
+  mock::Device device;
+  device.native = 0x9000;
+  mock::Runtime runtime;
+  runtime.owner = &device;
+  proxy::use_device_proxy = false;
+  hooks::Install(&rows, true, "[Test]");
+  const std::filesystem::path folder = hooks::internal::exe_folder;
+  const std::array<const wchar_t*, 4> markers = {L"renodx_record_now", L"renodx_pass_dump_now", L"renodx_light_id_now", L"renodx_trace_now"};
+  for (const wchar_t* marker : markers) std::filesystem::remove(folder / marker);
+  const auto read = [&](const wchar_t* marker) {
+    std::ifstream file(folder / marker, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  };
+  twattila::pass_dump::TraceFrame(1000);
+  hooks::internal::OnReshadePresent(&runtime);
+  CHECK(!std::filesystem::exists(folder / markers[0]) && bloom == 1.f);
+  std::ofstream(folder / L"renodx_set_now", std::ios::binary) << "0:record=2 p1 draws;0:bloom=0.5;";
+  hooks::internal::OnReshadePresent(&runtime);
+  CHECK(!std::filesystem::exists(folder / L"renodx_set_now") && bloom == 0.5f);
+  CHECK(read(markers[0]) == "1150" && read(markers[3]) == "1150");
+  CHECK(read(markers[1]) == (all ? "2 p1 draws @1150" : "") && read(markers[2]) == (all ? "1150" : ""));
+  CHECK(std::filesystem::exists(folder / markers[1]) == all && std::filesystem::exists(folder / markers[2]) == all);
+  // Once: the next presents write nothing.
+  for (const wchar_t* marker : markers) std::filesystem::remove(folder / marker);
+  twattila::pass_dump::TraceFrame(1001);
+  hooks::internal::OnReshadePresent(&runtime);
+  for (const wchar_t* marker : markers) CHECK(!std::filesystem::exists(folder / marker));
+  // The helper alone for more frames: their number in its own marker, the dump holds the game's clock over them.
+  std::ofstream(folder / L"renodx_set_now", std::ios::binary) << "0:record_frames=8;";
+  hooks::internal::OnReshadePresent(&runtime);
+  CHECK(read(markers[0]) == "1151 8" && read(markers[1]) == (all ? "8 clock @1151" : "") && read(markers[2]) == (all ? "1151" : "") && read(markers[3]) == "1151");
+  for (const wchar_t* marker : markers) std::filesystem::remove(folder / marker);
+  // The dump's reading of its marker: the same number, the words apart.
+  {
+    auto& dump = twattila::pass_dump::internal::state;
+    const std::unique_lock lock(dump.mutex);
+    twattila::pass_dump::internal::Arm("2 p1 draws @1150");
+    CHECK(dump.armed == 2 && dump.armed_draws && !dump.armed_clock && dump.armed_from == 1150 && dump.label == "p1");
+    dump.armed = 0;
+    twattila::pass_dump::internal::Arm("8 clock @1151");
+    CHECK(dump.armed == 8 && !dump.armed_draws && dump.armed_clock && dump.armed_from == 1151);
+  }
+  hooks::Uninstall();
+  std::printf("PASS record%s: one frame number in every marker, asked for once\n", all ? "" : " without the dump and the light log");
+  return 0;
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   const std::string mode = (argc > 1) ? argv[1] : "proxy";
+  if (mode == "record" || mode == "recordoff") return RunRecord(mode == "record");
   if (mode == "setfile" || mode == "bothset" || mode == "nohooks" || mode == "nofile" || mode == "bom" || mode == "utf16") return RunSetFile(mode);
   // A D3D9 game behind the proxy, the case the filter is for; the control expects it without the proxy.
   const bool expect_proxy = (mode == "proxy" || mode == "control");

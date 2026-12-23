@@ -347,7 +347,7 @@ static const float REF_ERROR_SCALE = 128.f;
 // |o| <= |position| + t. ours: the 2 t (that bound plus t's own error, relative to the vertices taken to the ray's
 // origin, ~t, in the watertight test), RTXPT's 4 ulps kept; below 128 m the step is unchanged (every harness scene).
 float RefErrorStep(float3 position, float ray_t) {
-  return max(max(abs(position.x), max(abs(position.y), abs(position.z))) + 2.f * ray_t, REF_ERROR_SCALE) * (4.f / 8388608.f);
+  return max(length(eye.xyz) + max(abs(position.x), max(abs(position.y), abs(position.z))) + 2.f * ray_t, REF_ERROR_SCALE) * (4.f / 8388608.f);
 }
 
 // The reference's path starts (REF_PATHS): every path vertex, its pass-through and the re-hit primary
@@ -503,7 +503,8 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
 
 // A texel's primary surface as the reference sees it: the camera's ray toward its frozen position,
 // to half a metre (or 8 depth steps) past it, against the solids (the G-buffer's surface): its exact point
-// and geometric normal facing the camera (false: nothing there within the half metre, or 8 depth steps, either side, a coverage gap: the position and its depth normal then); `inside`: RefNearest's.
+// and geometric normal facing the camera (false: nothing there within the half metre, or 8 depth steps, either side, a
+// coverage gap: the position and its depth normal then); `inside`: RefNearest's.
 // `surface_point`: RefNearest's (R-1974); in a gap the position with max |p| and the depth normal (RTXPT's overload for a
 // point without a triangle, PathTracerHelpers.hlsli:34-38).
 bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 normal, out SurfacePoint surface_point, out bool inside, inout uint overflow) {
@@ -524,7 +525,7 @@ bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
   normal = SurfaceNormal(int2(pixel), position);
   if (!met) {
     surface_point.position = surface;
-    surface_point.error_scale = max(abs(surface.x), max(abs(surface.y), abs(surface.z)));
+    surface_point.error_scale = length(eye.xyz) + max(abs(surface.x), max(abs(surface.y), abs(surface.z)));
     surface_point.face_normal = normal;
     return false;
   }
@@ -592,16 +593,32 @@ bool RefLightReaches(uint index, float3 origin, float3 direction, float light_di
   return !RefBlocked(origin, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE, overflow);
 }
 
-// Every local light's direct light at a surface (pbrt's sum over all lights, each with its own ray; the first `most` of b4's:
-// all 128 in `full`, the paths' first 32 in `same_route`): the game's falloff by LightArriving, RefLightReaches' ray
+// Local light `index` for the sums below: of the whole list (`whole`, the PATH_REGIR builds'), else of b4's.
+float3 RefArriving(bool whole, uint index, float3 surface, float3 normal, out float3 direction, out float light_distance) {
+#if defined(PATH_REGIR)
+  if (whole) return ListedLightArriving(index, surface, normal, direction, light_distance);
+#endif
+  return LightArriving(index, surface, normal, direction, light_distance);
+}
+#if defined(PATH_REGIR)
+#define REF_WHOLE_COUNT listed_lights
+#define REF_ROUTE_WHOLE TORCH_REGIR
+#else
+#define REF_WHOLE_COUNT min(light_count, 128u)
+#define REF_ROUTE_WHOLE false
+#endif
+
+// Every local light's direct light at a surface (pbrt's sum over all lights, each with its own ray; `whole`: all of them, in
+// `full`; else the paths' first 32 of b4's, `same_route` without the cells): the game's falloff by LightArriving, RefLightReaches' ray
 // (`u` its disk point with `on_disk` and REF_LIGHT_DISK; REF_DIRECT's exact sum passes false: every light's centre).
-float3 RefLights(float3 surface, float3 normal, uint most, bool on_disk, float2 u, inout uint overflow) {
+float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2 u, inout uint overflow) {
   float3 total = 0.f;
+  const uint count = whole ? REF_WHOLE_COUNT : min(light_count, 32u);
   [loop]
-  for (uint index = 0u; index < min(light_count, (RefBreak() == REF_BREAK_ONELIGHT) ? 1u : most); ++index) {
+  for (uint index = 0u; index < ((RefBreak() == REF_BREAK_ONELIGHT) ? min(count, 1u) : count); ++index) {
     float3 direction;
     float light_distance;
-    const float3 arriving = LightArriving(index, surface, normal, direction, light_distance);
+    const float3 arriving = RefArriving(whole, index, surface, normal, direction, light_distance);
     if (all(arriving <= 0.f)) continue;
     if (RefLightReaches(index, surface, direction, light_distance, on_disk, u, overflow)) total += arriving;
   }
@@ -612,11 +629,11 @@ float3 RefLights(float3 surface, float3 normal, uint most, bool on_disk, float2 
 // RefSeenTorchLight's capped rays (RefBlocked's `overflow`), handed to RefRouteIncoming's after its HitLight: the call has
 // SeenDiffuseLight's arguments, which hold no overflow.
 static uint ref_seen_overflow = 0u;
-// A seen hit's torch term: RefLights over the helper's TORCH_LIGHT_COUNT, its disk point drawn from SeenDiffuseLight's
+// A seen hit's torch term: RefLights over the lights TorchLight covers, its disk point drawn from SeenDiffuseLight's
 // `light_seed` (the hit's position, T2's own seed).
 float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed) {
   const float2 u = float2(Random(light_seed), Random(uint4(light_seed.xyz, light_seed.w + 1u)));
-  return RefLights(surface, normal, TORCH_LIGHT_COUNT, true, u, ref_seen_overflow);
+  return RefLights(surface, normal, REF_ROUTE_WHOLE, true, u, ref_seen_overflow);
 }
 #endif
 
@@ -634,16 +651,21 @@ float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed) {
 float3 RefParticleLight(float3 position, float3 normal, bool shadowed, float2 u, inout uint overflow) {
   float3 total = 0.f;
   [loop]
-  for (uint index = 0u; index < min(light_count, 128u); ++index) {
+  for (uint index = 0u; index < REF_WHOLE_COUNT; ++index) {
     float3 direction;
     float light_distance;
-    const float3 arriving = LightArriving(index, position, normalize(lights[index].xyz - position), direction, light_distance);
+#if defined(PATH_REGIR)
+    const float3 place = ListedLightOf(index, false).place.xyz;
+#else
+    const float3 place = lights[index].xyz;
+#endif
+    const float3 arriving = RefArriving(true, index, position, normalize(place - position), direction, light_distance);
     if (all(arriving <= 0.f)) continue;
     if (shadowed) {
       // ours: the 1/16 cosine floor caps the step at 16x RTXPT's for lights grazing the plane.
       const float step = RefErrorStep(position, 0.f) /(any(normal) ? max(abs(dot(normal, direction)), 1.f / 16.f) : 1.f);
       const float3 origin = position + direction * step;
-      const float3 from_origin = lights[index].xyz - origin;
+      const float3 from_origin = place - origin;
       const float reach = length(from_origin);
       if (!RefLightReaches(index, origin, from_origin / reach, reach, true, u, overflow)) continue;
     }
@@ -675,7 +697,7 @@ float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 alb
   } else if (transmittance > 0.f) {
     emitted = RefSunLight() * (-n_dot_l * transmittance) * RefSunVisibility(LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale), -normal, u, overflow);
   }
-  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(front, normal, 128u, true, u, overflow);
+  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(front, normal, true, true, u, overflow);
   return albedo * emitted;
 }
 
@@ -796,7 +818,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     const bool relearn = RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
 #endif
     float3 light_there;
-    if (HitLight(hit, normal, light_there, !relearn && hit_distance >= CacheCellSize(hit))) {
+    if (HitLight(hit, GlobalPlace(hit), normal, light_there, !relearn && hit_distance >= CacheCellSize(hit))) {
 #if !defined(CONTROL_REF_SEEN_TORCH_T2)
       overflow += ref_seen_overflow;
       ref_seen_overflow = 0u;
@@ -813,7 +835,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     float3 emitted = SunLit(front, LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale), normal, albedo, transmittance, -1.f);
     if (unseen_lights) {
       const float2 light_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
-      emitted += albedo * RefLights(front, normal, TORCH_LIGHT_COUNT, true, light_point, overflow);
+      emitted += albedo * RefLights(front, normal, REF_ROUTE_WHOLE, true, light_point, overflow);
     }
 #if defined(CONTROL_PATH_TAIL_KEPT) || defined(MUTANT_TAIL_X3)
     if (vertex == path_bounces) {

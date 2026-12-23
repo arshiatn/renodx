@@ -25,8 +25,6 @@ RWTexture2D<uint> light_history[2] : register(u32);
 // TW_POINT_LIGHT_SKIN; else no point light lights it). Last trace's: the helper's copy.
 RWTexture2D<uint4> light_surface : register(u78);
 RWTexture2D<uint4> light_surface_previous : register(u79);
-// The last DI trace's b4 (rt_scene.hlsli Lights) up to its falloffs: the helper's copy (rt_d3d12.hpp di_last_lights_).
-RWByteAddressBuffer di_last_lights : register(u113);
 
 // The DI passes' constants (b2, rt_d3d12.hpp DiConstants).
 cbuffer DiPass : register(b2) {
@@ -82,24 +80,16 @@ uint DiParity() {
   return ((path_flags & PATH_AMBIENT_PARITY) != 0u) ? 0u : 1u;
 }
 
-// A local light as this trace has it (b4), or `last`: light `index` of the last trace's list as that trace had it.
+// Torch `index` of this trace's whole list, or `last`: of the last trace's as that trace had it (rt_scene.hlsli lights_all).
 struct DiLocalLight {
   float4 place;  // xyz its world position, w its reach
   float3 colour;
   bool linear_falloff;
 };
 DiLocalLight DiLightOf(uint index, bool last) {
-  DiLocalLight light;
-  if (last) {
-    // rt_scene.hlsli Lights' layout: the places from 0, the colours from 2064, a falloff byte a light from 4240.
-    light.place = asfloat(di_last_lights.Load4(index * 16u));
-    light.colour = asfloat(di_last_lights.Load3(2064u + index * 16u));
-    light.linear_falloff = ((di_last_lights.Load(4240u + (index & ~3u)) >> ((index & 3u) * 8u)) & 0xFFu) == LIGHT_LINEAR;
-  } else {
-    light.place = lights[index];
-    light.colour = light_colours[index].rgb;
-    light.linear_falloff = LightLinear(index);
-  }
+  const ListedLight torch = ListedLightOf(index, last);
+  DiLocalLight light = {torch.place, torch.colour, torch.kind == LIGHT_LINEAR};
+  if (last && trace_step.w != 0.f) light.place.xyz += trace_step.xyz;  // kept from the last trace's eye
   return light;
 }
 
@@ -177,6 +167,7 @@ bool DiVisible(float3 origin, float3 light_point) {
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
 #if defined(LAST_SCENE_PASS)
   if (last) {
+    ray.Origin -= trace_step.xyz;  // that scene stands from its own trace's eye (0: none)
     query.TraceRayInline(scene_previous, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
   } else {
     query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
@@ -189,40 +180,6 @@ bool DiVisible(float3 origin, float3 light_point) {
 #else
   return !OCCLUDED_KIND_A(origin, to_light / light_distance, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE);
 #endif
-}
-
-// Light `light`'s place in the last trace's list (NO_LIGHT: new): rt_light_tiles.hlsli LIGHT_PREVIOUS_WORDS / _BYTE.
-uint LightInLastList(uint light) {
-  LIGHT_PREVIOUS_WORDS(light, words, lane)
-  return LIGHT_PREVIOUS_BYTE(light, words, lane);
-}
-
-// The last trace's lights' places in this one's list (the temporal pass's group builds it: DiCurrentClear, barrier,
-// DiCurrentBuild, barrier); 0xFFFFFFFF: gone. Two lights at one place (equal position and reach) keep the first.
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139 RAB_TranslateLightIndex's previous-to-current map, built by
-// each group from light_previous.
-groupshared uint di_current_of[128];
-void DiCurrentClear(uint index) {
-  di_current_of[index] = 0xFFFFFFFFu;
-  di_current_of[index + 64u] = 0xFFFFFFFFu;
-}
-void DiCurrentBuild(uint index) {
-  // guard inert: a light_count past b4's 128 lights; proof pdf_1127-S5G (every b4 count is CopyLights'
-  // SharedLightCount, at most RT_ALL_LIGHTS = 128, or the upload heap's zeroed start); trace HARNESS_LIGHT_STRESS=125
-  // (128 lights).
-  const uint count = min(light_count, 128u);
-  [unroll]
-  for (uint pair = 0u; pair < 2u; ++pair) {
-    const uint light = index + (pair * 64u);
-    if (light >= count) continue;
-    const uint previous = LightInLastList(light);
-    if (previous != NO_LIGHT) InterlockedMin(di_current_of[previous], light);
-  }
-}
-// The last trace's light `previous`'s index in this trace's list (0xFFFFFFFF: gone).
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139 RAB_TranslateLightIndex, previous to current.
-uint DiCurrentLight(uint previous) {
-  return (previous < 128u) ? di_current_of[previous] : 0xFFFFFFFFu;
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_

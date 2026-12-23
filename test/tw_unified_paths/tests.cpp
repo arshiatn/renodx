@@ -9,7 +9,7 @@
 //    without the paths' sky unless they were before it; frames without Ray Reconstruction inside it keep the game's cube.
 // T4 A camera jump is in that frame's trace word at both places a trace starts (the ambient occlusion pass, the sun draw),
 //    once; none in steady frames; with the mode and the torch light off the camera is noted there too (SHaRC's cache starts again).
-// T5 What the page's line reads: getting ready, running, ReSTIR GI in its place, not asked; and the log's one line once its
+// T5 What the page's line reads: getting ready, running, path tracing without it, not asked; and the log's one line once its
 //    time to get ready is over.
 // T6 Every move between the Global Illumination slider's places, after every ambient occlusion method: the place asked for,
 //    path-traced AO with ReSTIR PT, its key 0 elsewhere; another AO method falls back to ReSTIR GI; a game without the place.
@@ -69,7 +69,7 @@ extern "C" {
 __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
 __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* text) {
-  late_lines += (std::string_view(text).find("ReSTIR GI runs in its place") != std::string_view::npos ? 1 : 0);
+  late_lines += (std::string_view(text).find("path tracing goes on without it") != std::string_view::npos ? 1 : 0);
 }
 __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
 __declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}

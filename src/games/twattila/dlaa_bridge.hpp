@@ -85,6 +85,8 @@ struct TraceRequest {
   std::span<const uint8_t> light_kinds;                  // v32: as `lights`, RT_LIGHT_* (none: smooth)
   std::array<float, 16> view_projection = {};            // v11: the camera's registers (the ambient's history)
   std::array<float, 2> jitter = {};                      // RT_SCENE_JITTER: pixels, x right, y down
+  std::array<float, 4> eye = {};                         // v43: rt_eye
+  std::array<float, 4> drawn_jitter = {};                // v43: rt_jitter
   std::span<const RtPlacement> placements;               // v14: the known placed draws (RT_PLACEMENTS at most)
   // v16: the compact draws and the cluster sets new to the helper, each one's data as `new_set_data` (copied into the
   // second mapping, the offsets packed there; once the helper answered the last request it no longer reads it).
@@ -100,6 +102,8 @@ struct TraceRequest {
   uint32_t scene_flags = 0;  // Shared::rt_scene_flags: RT_SCENE_*
   float leaf_cutoff = 0.f;   // Shared::rt_leaf_cutoff: RT_OWN_CUTOFF's alpha cut-off (0: the helper's 0.5)
   uint32_t di_flags = 0;     // Shared::rt_di_flags: RT_DI_LIGHTS when this frame asks Path-Traced Torch Light
+  std::span<const RtLight> all_lights;  // v46, Torch and Fire Lights "All": RT_LISTED_LIGHTS at most; empty: only `lights`
+  float middle_grey = 0.f;              // Shared::rt_middle_grey
 };
 
 // A ray-traced Light Bounce request (light_bounce.hpp through rt_scene.hpp): the render size, the bounce's size and its
@@ -116,6 +120,8 @@ struct BounceRequest {
   float range = 10.f;
   std::array<float, 16> view_projection = {};
   std::array<float, 2> jitter = {};  // as TraceRequest's
+  std::array<float, 4> eye = {};
+  std::array<float, 4> drawn_jitter = {};
   // v8: path tracing (RT_PATH_TRACING), its surfaces past the first and paths a texel; the guides written this frame.
   uint32_t path_flags = 0;
   uint32_t path_bounces = 2;
@@ -149,6 +155,8 @@ struct ReflectRequest {
   float reflection_range = 10.f;
   std::array<float, 16> view_projection = {};
   std::array<float, 2> jitter = {};  // as TraceRequest's
+  std::array<float, 4> eye = {};
+  std::array<float, 4> drawn_jitter = {};
   bool guides = false;
   // The faces' size in `bridge.rt_environment` and how many times they were written (PrepareOptions::environment; 0: none).
   uint32_t environment_size = 0;
@@ -301,6 +309,9 @@ struct Bridge {
   // The cluster sets' data (v16): the second mapping, RT_CLUSTER_DATA_BYTES.
   HANDLE cluster_mapping = nullptr;
   uint8_t* cluster_data = nullptr;
+  // Torch and Fire Lights "All" (v46): the third mapping, RT_LISTED_LIGHTS lights (RT_LIGHT_LIST's builds alone).
+  HANDLE light_mapping = nullptr;
+  RtLight* light_data = nullptr;
   bool started = false;
   bool failed = false;
   // Fresh helpers started after GPU resets this game session (HELPER_EXIT_RESTART; Shutdown keeps both) and the next
@@ -494,6 +505,13 @@ inline void ReadGpuVendor(ID3D11Device* device) {
 // for that warm-ahead (20.1-20.7 s on a cold driver, hs2_1204 T2, past the answers' 20 s); harnesses set 65000.
 inline DWORD first_answer_ms = 0;
 
+// A recording is made this session (RENODX_TW_RECORD set for the recorder build's helper, dlaa_helper/main.cpp; tests only):
+// what a later mode needs of a frame is written whatever the rows are.
+inline bool RecorderAsked() {
+  static const bool asked = GetEnvironmentVariableW(L"RENODX_TW_RECORD", nullptr, 0) != 0;
+  return asked;
+}
+
 namespace internal {
 
 // renodx-tw-dlaa64.exe next to this addon.
@@ -576,10 +594,13 @@ inline void StopSession() {
   if (bridge.cluster_data != nullptr) {
     UnmapViewOfFile(std::exchange(bridge.cluster_data, nullptr));
   }
+  if (bridge.light_data != nullptr) {
+    UnmapViewOfFile(std::exchange(bridge.light_data, nullptr));
+  }
   if (bridge.shared != nullptr) {
     UnmapViewOfFile(std::exchange(bridge.shared, nullptr));
   }
-  for (HANDLE* handle : {&bridge.watcher_stop, &bridge.process, &bridge.cluster_mapping,
+  for (HANDLE* handle : {&bridge.watcher_stop, &bridge.process, &bridge.cluster_mapping, &bridge.light_mapping,
                          &bridge.done, &bridge.request, &bridge.mapping}) {
     if (*handle != nullptr) {
       CloseHandle(std::exchange(*handle, nullptr));
@@ -633,6 +654,18 @@ inline bool Start(ID3D11Device* device) {
   if (bridge.cluster_mapping != nullptr) {
     bridge.cluster_data = static_cast<uint8_t*>(MapViewOfFile(bridge.cluster_mapping, FILE_MAP_ALL_ACCESS, 0, 0, RT_CLUSTER_DATA_BYTES));
   }
+#if defined(RT_LIGHT_LIST)
+  bridge.light_mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(RtLight) * RT_LISTED_LIGHTS, (name + L"_lights").c_str());
+  if (bridge.light_mapping != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
+    return fail_start("DLAA: light mapping is already in use.");
+  }
+  if (bridge.light_mapping != nullptr) {
+    bridge.light_data = static_cast<RtLight*>(MapViewOfFile(bridge.light_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(RtLight) * RT_LISTED_LIGHTS));
+  }
+  if (bridge.light_data == nullptr) {
+    renodx::utils::log::i("[Total War] No room for the whole list of torches: the nearest 128 alone.");
+  }
+#endif
   ComPtr<IDXGIDevice> dxgi_device;
   ComPtr<IDXGIAdapter> adapter;
   DXGI_ADAPTER_DESC adapter_desc = {};
@@ -1263,7 +1296,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   options.environment = options.environment && reflections;
-  options.torch_di = options.torch_di && ray_tracing;
+  options.torch_di = (options.torch_di || RecorderAsked()) && ray_tracing;
   // The motion's share: R32G32_FLOAT motion goes as R32G32B32A32_FLOAT (xy written) where D3D11 does not share R32G32_FLOAT
   // by NT handle (FORMAT_SUPPORT2_SHAREABLE 0 on an RTX 5090 12-21, its CreateTexture2D E_INVALIDARG), the helper copying xy
   // into an R32G32_FLOAT of its own for the upscalers (dlaa_helper/motion_xy.hpp) [OURS: D3D11 cannot share RG32F]; neither
@@ -1842,9 +1875,18 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       if (light < request.light_colours.size()) std::copy_n(request.light_colours[light].begin(), 4, colour);
       shared->rt_light_kinds[light] = (light < request.light_kinds.size() ? request.light_kinds[light] : RT_LIGHT_SMOOTH);
     }
+    const auto count = static_cast<uint32_t>(std::min<size_t>(request.all_lights.size(), RT_LISTED_LIGHTS));
+    if (bridge.light_data != nullptr) {
+      std::copy_n(request.all_lights.begin(), count, bridge.light_data);
+    }
+    shared->rt_light_total = (bridge.light_data != nullptr) ? count : 0u;
+    shared->rt_light_flags = (bridge.light_data != nullptr) ? RT_LIST_WHOLE : 0u;
+    shared->rt_middle_grey = request.middle_grey;
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->jitter_x = request.jitter[0];
     shared->jitter_y = request.jitter[1];
+    std::ranges::copy(request.eye, shared->rt_eye);
+    std::ranges::copy(request.drawn_jitter, shared->rt_jitter);
     shared->rt_placement_count = static_cast<uint32_t>(std::min<size_t>(request.placements.size(), RT_PLACEMENTS));
     std::copy_n(request.placements.begin(), shared->rt_placement_count, shared->rt_placements);
     shared->rt_compact_count = static_cast<uint32_t>(std::min<size_t>(request.compact.size(), RT_COMPACT_DRAWS));
@@ -1983,6 +2025,8 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->jitter_x = request.jitter[0];
     shared->jitter_y = request.jitter[1];
+    std::ranges::copy(request.eye, shared->rt_eye);
+    std::ranges::copy(request.drawn_jitter, shared->rt_jitter);
     shared->rt_path_flags = request.path_flags | (bridge.color_square_root ? RT_PATH_COLOR_SQUARE_ROOT : 0u);
     shared->rt_path_bounces = request.path_bounces;
     shared->rt_path_samples = request.path_samples;
@@ -2013,6 +2057,8 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->jitter_x = request.jitter[0];
     shared->jitter_y = request.jitter[1];
+    std::ranges::copy(request.eye, shared->rt_eye);
+    std::ranges::copy(request.drawn_jitter, shared->rt_jitter);
     shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
   });
   constexpr uint32_t RAW_REFLECTIONS = RT_REFLECTIONS | RT_REFLECTIONS_RAW;

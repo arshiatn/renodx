@@ -65,11 +65,10 @@
 #undef RAB_LightSample
 #undef RAB_EmptyLightSample
 #undef RAB_LoadLightInfo
-#include "./rt_light_tiles.hlsli"  // LIGHT_PREVIOUS_WORDS / _BYTE, NO_LIGHT (RAB_TranslateLightIndex)
 #include "./rt_pt_common.hlsli"
 
 // b4's point lights (RT_ALL_LIGHTS): indices 0-127; the sun's index just past them.
-static const uint PT_POINT_LIGHTS = 128u;
+static const uint PT_POINT_LIGHTS = LISTED_ROOM;  // the whole list's torches (rt_scene.hlsli lights_all); rt_light_list.hpp SUN_LIGHT
 static const uint PT_SUN_LIGHT = PT_POINT_LIGHTS;
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/PolymorphicLight.hlsli:21 (DISTANT_LIGHT_DISTANCE 1e7): where a
 // sky or sun sample's vertex stands.
@@ -133,8 +132,9 @@ void RAB_PathTracerUserDataSetPathType(inout RAB_PathTracerUserData user_data, u
 
 RAB_Surface RAB_EmptySurface() { return (RAB_Surface)0; }
 bool RAB_IsSurfaceValid(RAB_Surface surface) { return surface.view_depth > 0.f; }
-float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) { return surface.position; }
-void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) { surface.position = position; }
+// The library's places, its eyes (PtConstants) and the kept vertices are from the map's origin, a surface's from this frame's eye.
+float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) { return GlobalPlace(surface.position); }
+void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) { surface.position = EyePlace(position); }
 float3 RAB_GetSurfaceNormal(RAB_Surface surface) { return surface.normal; }
 void RAB_SetSurfaceNormal(inout RAB_Surface surface, float3 normal) { surface.normal = normal; }
 float3 RAB_GetSurfaceViewDir(RAB_Surface surface) { return surface.view_direction; }
@@ -192,7 +192,7 @@ RAB_LightSample RAB_EmptyLightSample() {
   light_sample.light = RTXDI_InvalidLightIndex;
   return light_sample;
 }
-float3 RAB_LightSamplePosition(RAB_LightSample light_sample) { return light_sample.position; }
+float3 RAB_LightSamplePosition(RAB_LightSample light_sample) { return GlobalPlace(light_sample.position); }
 float3 RAB_LightSampleRadiance(RAB_LightSample light_sample) { return light_sample.radiance; }
 // [NV: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/PolymorphicLight.hlsli:251-256] RAB_LightSampleSolidAnglePdf:
 // 1 for the point lights, their radiance the limit radiance / pdf (flux / d^2 there, LightArriving here); the sun, a
@@ -207,7 +207,7 @@ float RAB_LightSampleSolidAnglePdf(RAB_LightSample light_sample) { return 1.f; }
 RAB_LightInfo RAB_LoadLightInfo(uint index, bool previous) {
 #if defined(MUTANT_LIGHT_PREVIOUS)
   // tests only: a loader that reads the last frame's list, a list whose lights stand one place on.
-  if (previous && index < PT_POINT_LIGHTS) index = (index + 1u) % max(light_count, 1u);
+  if (previous && index < PT_POINT_LIGHTS) index = (index + 1u) % max(listed_lights, 1u);
 #endif
   return (RAB_LightInfo)index;
 }
@@ -224,19 +224,18 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
     light_sample.radiance = SunLit(surface.origin, surface.behind, surface.normal, 1.f, surface.transmittance, 1.f);
     return light_sample;
   }
-  // guard inert: a light_count past b4's 128 lights (rt_rtxdi_bridge.hlsli RAB_SamplePolymorphicLight's).
-  if (light.index >= min(light_count, PT_POINT_LIGHTS)) return light_sample;
+  if (light.index >= listed_lights) return light_sample;
   float3 direction;
   float light_distance;
-  light_sample.radiance = LightArriving(light.index, surface.origin, surface.normal, direction, light_distance);
-  light_sample.position = lights[light.index].xyz;
+  light_sample.radiance = ListedLightArriving(light.index, surface.origin, surface.normal, direction, light_distance);
+  light_sample.position = ListedLightOf(light.index, false).place.xyz;
   light_sample.light = light.index;
   return light_sample;
 }
 
 // The surface's response to a light sample: its base colour times the light arriving (RAB_LightSample's radiance).
 float3 RAB_GetReflectedBsdfRadianceForSurface(float3 light_position, float3 light_radiance, RAB_Surface surface) {
-  return PtClearOfFace(surface, light_position - surface.position) ? PtLobeColour(surface) * light_radiance : 0.f;
+  return PtClearOfFace(surface, EyePlace(light_position) - surface.position) ? PtLobeColour(surface) * light_radiance : 0.f;
 }
 
 // A light sample's shadow ray, UnseenLight's: the sun's (SunReaches: from the surface's front, or from behind it through
@@ -265,6 +264,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 #if defined(MUTANT_BRIDGE_VIS_1)
   return true;
 #endif
+  position = EyePlace(position);
 #if defined(MUTANT_LEAF_START)
   const float3 start = surface.origin;  // tests only: from a leaf's front, also toward a vertex behind it
 #else
@@ -290,6 +290,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_LightSampling.hlsli:96
 // RAB_GetPTSampleTargetPdfForSurface (the reflected radiance, BSDF x cosine).
 float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_Surface surface) {
+  position = EyePlace(position);
   const float3 to_vertex = position - surface.position;
   const float vertex_distance = length(to_vertex);
 #if !defined(MUTANT_TARGET_PAST_RANGE)
@@ -318,25 +319,11 @@ float RAB_GetMISWeightForNEE(uint light, RAB_LightSample light_sample, float3 li
 // No denoiser guides from the shift ([OURS] 28: no primary surface replacement).
 void RAB_LastBounceDenoiserCallback(float3 light_position, RAB_Surface surface, inout RAB_PathTracerUserData user_data) {}
 
-// This trace's light index as the last trace's (b4's light_previous) or back; -1: none. The sun is the sun.
+// This trace's light index as the last trace's or back (light_maps); -1: none. The sun is the sun.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139 RAB_TranslateLightIndex.
-// dev: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139: back (previous to current) by a search of this trace's
-// list, not PT DI's group map (rt_di_surface.hlsli DiCurrentBuild: a barrier the module's passes do not have); called
-// once per temporal shift onto a point light (HybridShift.hlsli:243); the first match, as PT DI's InterlockedMin.
 int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
   if (index == PT_SUN_LIGHT) return (int)PT_SUN_LIGHT;
-  if (index >= PT_POINT_LIGHTS) return -1;
-  if (current_to_previous) {
-    LIGHT_PREVIOUS_WORDS(index, words, lane)
-    const uint previous = LIGHT_PREVIOUS_BYTE(index, words, lane);
-    return (previous != NO_LIGHT) ? (int)previous : -1;
-  }
-  [loop]
-  for (uint light = 0u; light < min(light_count, PT_POINT_LIGHTS); ++light) {
-    LIGHT_PREVIOUS_WORDS(light, words, lane)
-    if (LIGHT_PREVIOUS_BYTE(light, words, lane) == index) return (int)light;
-  }
-  return -1;
+  return (int)OtherListed(index, current_to_previous);  // NO_LISTED_LIGHT is -1
 }
 
 // The pixel's face: the plane through its neighbours' positions, facing `eye`, where all four lie on it; else 0, not known.
@@ -368,12 +355,12 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   Neighbours neighbours;
   if (previous) {
     const int2 last = int2(width, height) - 1;
-    position = previous_positions[uint3(at, previous_positions_slice)];
-    neighbours.left = previous_positions[uint3(clamp(pixel - int2(1, 0), 0, last), previous_positions_slice)];
-    neighbours.right = previous_positions[uint3(clamp(pixel + int2(1, 0), 0, last), previous_positions_slice)];
-    neighbours.above = previous_positions[uint3(clamp(pixel - int2(0, 1), 0, last), previous_positions_slice)];
-    neighbours.below = previous_positions[uint3(clamp(pixel + int2(0, 1), 0, last), previous_positions_slice)];
-    eye = PT_PREVIOUS_EYE;
+    position = KeptPosition(at);
+    neighbours.left = KeptPosition(clamp(pixel - int2(1, 0), 0, last));
+    neighbours.right = KeptPosition(clamp(pixel + int2(1, 0), 0, last));
+    neighbours.above = KeptPosition(clamp(pixel - int2(0, 1), 0, last));
+    neighbours.below = KeptPosition(clamp(pixel + int2(0, 1), 0, last));
+    eye = EyePlace(PT_PREVIOUS_EYE);
     surface.normal = OctahedralDecode(pt_previous_normals[at]);
     const uint2 words = uint2(pt_previous_base_colour[at], pt_previous_specular_rough[at]);
     planar = (words.x & PT_PLANAR) != 0u;
@@ -387,7 +374,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
 #endif
   } else {
     position = positions[at];
-    eye = PT_EYE;
+    eye = EyePlace(PT_EYE);
     neighbours = LoadNeighbours(pixel);
     surface.normal = PixelNormalOf(at, position, GuideNormal(at), neighbours);
     planar = PlanarOf(position, surface.normal, neighbours);
@@ -422,7 +409,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
 bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out float3 world_position, out float view_depth) {
   const RAB_Surface surface = RAB_GetGBufferSurface(pixel, false);
   world_normal = surface.normal;
-  world_position = surface.position;
+  world_position = RAB_GetSurfaceWorldPos(surface);
   view_depth = surface.view_depth;
   return RAB_IsSurfaceValid(surface);
 }
@@ -446,7 +433,7 @@ template <typename PTContextType>
 void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface surface, uint index, float factor,
                    inout RTXDI_RandomSamplerState rng) {
   const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(index, false), surface, 0.f);
-  const float3 light = RAB_GetReflectedBsdfRadianceForSurface(light_sample.position, light_sample.radiance, surface) * factor;
+  const float3 light = RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, surface) * factor;
   if (!any(light > 0.f) || !RAB_GetConservativeVisibility(surface, light_sample)) return;
   RTXDI_SampledLightData light_data = RTXDI_SampledLightData_CreateInvalidData();  // no uv: no area
   RTXDI_SampledLightData_SetLightData(light_data, index);
@@ -509,7 +496,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/
     // RAB_PathTracer.hlsli:488-494 (the ray recorded, then the reconnection's test, then the trace).
     if (!primary) {
-      ctx.SetContinuationRay(ray);
+      RayDesc segment = ray;
+      segment.Origin = GlobalPlace(ray.Origin);
+      ctx.SetContinuationRay(segment);
       if (!ctx.AnalyzePathReconnectibilityBeforeTrace()) break;
     }
     TRACE_SURFACE(query, ray)
@@ -539,7 +528,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       // onto a path's own surface would not return the path. The break fires only at a degenerate segment: a hit behind
       // the surface's plane, from a start moved toward the camera at an edge pixel.
       RayDesc segment = ray;
-      segment.Origin = from.position;
+      segment.Origin = RAB_GetSurfaceWorldPos(from);
       if (hit) {
         payload.hit_distance = distance(surface_point.position, from.position);
         segment.Direction = (surface_point.position - from.position) / max(payload.hit_distance, 1e-6f);
@@ -627,7 +616,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       // answers for the surface once it is seen, and no path here takes the screen's light.
       // TORCH_REGIR's pick (its ReGIR cell built on the coherent sampler, as FullSample's NEE: :355 passes
       // initialCoherentRandomSamplerState as RTXDI_SampleLightsForSurface's tile sampler), else LOCAL_LIGHT_PICKS picks among
-      // the first 32, each 1 / LOCAL_LIGHT_PICKS of its light; a light's odds the inverse of its factor.
+      // the first 32, each 1 / LOCAL_LIGHT_PICKS of its light; a light's odds the inverse of its factor. (b4's first 32 are the
+      // list's own only while it is filled from b4: with Torch and Fire Lights "All" the host builds the cells for this module.)
 #if defined(MUTANT_LAMPS_BY_ROW)
       if (UnseenLocalLights()) {  // tests only: none with Path-Traced Ambient on and Torch Light in Path-Traced GI off
 #else

@@ -287,7 +287,7 @@ int main() {
             .written = runtime.objects.trace_motion_frame == runtime.frame,
             .right = MotionIs(motion.Get(), texel.Get(), expected_motion),
             .others = shared.rt_scene_flags & ~bridge_ns::RT_SCENE_TRACE_MOTION,
-            .scene_flags = scene_flags,
+            .scene_flags = scene_flags | bridge_ns::RT_SCENE_JITTER,  // every scene request carries its frame's jitter
         });
       };
 
