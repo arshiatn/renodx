@@ -63,7 +63,7 @@ float3 SsrHierarchical(float2 pixel, float3 start_view, float3 direction_view, f
     return environment;
   }
   // Its end in front of the near plane: the screen-space line is then the projection of the straight one.
-  float ray_length = 10000.f;
+  float ray_length = 10000.f * SI.units_per_metre;
   if (direction_view.z < 0.f)
   {
     ray_length = min(ray_length, (start_view.z - camera_near_far.x * 1.01f) / -direction_view.z);

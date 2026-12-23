@@ -7,17 +7,17 @@
 // SsrTrace, as ssr_hiz.hlsli calls it) on every reflecting pixel, compiled per candidate (SSR_HIT_THICKNESS,
 // FFX_SSSR_VALIDATE_AT_MIP0, SSR_NO_REFINEMENT), judged against g1_scene.cs's reference.
 // G1_UNITS: the march in a world of that many units a metre (a campaign map), G1_FIELD: what SI.units_per_metre says of it;
-// G1_RAY_END: where its ray ends, in units (the shipped 10000; else 10000 m).
+// G1_RAY_END: where its ray ends, in units (10000 m by SI.units_per_metre, as shipped).
 // main: per pixel (u0) the march's hit (view pixels), its confidence and the hit pixel's id; the counters (u1, below).
 // compare: two main outputs (t0, t1): the pixels apart, those whose confidence differs, the largest hit move in texels, the
-// pixels to see: a hit over half a texel or a confidence over 1/256 away.
+// pixels to see: something shown in one of them, and a hit over half a texel or a confidence over 1/256 away.
 #include "./g1_scene.hlsli"
 
 #ifndef G1_FIELD
 #define G1_FIELD G1_UNITS
 #endif
 #ifndef G1_RAY_END
-#define G1_RAY_END (10000.f * G1_UNITS)
+#define G1_RAY_END (10000.f * SI.units_per_metre)
 #endif
 
 struct TestSettings
@@ -25,7 +25,8 @@ struct TestSettings
   float ssr_hierarchical;
   float units_per_metre;
 };
-static const TestSettings SI = {1.f, G1_FIELD};
+// The scale as a value the compiler does not know (the add-on reads it from a constant buffer).
+static const TestSettings SI = {1.f, G1_FIELD * min(g_view_size.x, 1.f)};
 
 Texture2D<float4> t_normal : register(t0);  // view space (g1_scene.cs main)
 Texture2D<uint> t_id : register(t1);
@@ -72,8 +73,8 @@ float DepthShareConfidence(float3 hit, float3 origin, float3 direction, float3 d
 // T9, the rule of NVIDIA's sample (RTXPT IntroSample SSRPasses.hlsl, SSRCS; its method, not its text): how far the ray has gone
 // behind the surface where it leaves the texel it hits, as a share of the surface's own depth: full confidence at 0, falling in a
 // straight line to none at 2 %; and rays that come back toward the eye fade out over a tenth of their unit length. No length in
-// metres: the same at every scale. T9R (G1_FORM 10): the share alone, at our refined hit, without the fade toward the eye [OURS, for
-// information]. What the
+// metres: the same at every scale. T9R (G1_FORM 10): the share alone, at our refined hit against its own texel (as the D0 arms),
+// without the fade toward the eye [OURS, for information]. What the
 // march rejects (off the screen, beside the start, the sky, back faces) stays AMD's: a thickness without end keeps only that.
 float DepthShareConfidence(float3 hit, float3 origin, float3 direction, float3 direction_view, float along, float2 screen_size)
 {
@@ -189,5 +190,5 @@ void compare(uint index : SV_DispatchThreadID)
   u_counters.InterlockedAdd(0u, 1u);
   if (asuint(a.z) != asuint(b.z)) u_counters.InterlockedAdd(4u, 1u);
   u_counters.InterlockedMax(8u, asuint(length(a.xy - b.xy)));
-  if (length(a.xy - b.xy) > 0.5f || abs(a.z - b.z) > 1.f / 256.f) u_counters.InterlockedAdd(12u, 1u);
+  if ((a.z > 0.f || b.z > 0.f) && (length(a.xy - b.xy) > 0.5f || abs(a.z - b.z) > 1.f / 256.f)) u_counters.InterlockedAdd(12u, 1u);
 }

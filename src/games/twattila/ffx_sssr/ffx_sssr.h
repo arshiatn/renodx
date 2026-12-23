@@ -176,6 +176,14 @@ float FFX_SSSR_ValidateHit(float3 hit, float2 uv, float3 world_space_ray_directi
     // RenoDX: test-only hook (R-690's G1): the distance against the hit's own texel; the sky test above stays at mip 1.
 #ifdef FFX_SSSR_VALIDATE_AT_MIP0
     float distance_z = FFX_SSSR_LoadDepth(texel_coords, 0);
+    // The sky in the hit's own texel is no hit either (NVIDIA's march, RTXPT SSRPasses.hlsl SSRCS, never stops on it).
+#ifdef FFX_SSSR_INVERTED_DEPTH_RANGE
+    if (distance_z == 0.0) {
+#else
+    if (distance_z == 1.0) {
+#endif
+        return 0;
+    }
 #else
     float distance_z = surface_z;
 #endif
@@ -185,8 +193,9 @@ float FFX_SSSR_ValidateHit(float3 hit, float2 uv, float3 world_space_ray_directi
 
     // RenoDX [OURS: no fade near the screen's borders (FidelityFX's 5%): water's reflections stopped short of its sides].
 
-    // RenoDX [OURS: a distance that is no number is no hit; AMD's smoothstep leaves it to the compiler, none or full confidence (it
-    // changed when the thickness was no longer a constant plus a share)]. Every number keeps AMD's confidence: 0 from the thickness on.
+    // RenoDX [OURS: a distance that is no number, or as endless as the thickness, is no hit; AMD's smoothstep leaves it to the
+    // compiler, none or full confidence (it changed when the thickness was no longer a constant plus a share)]. Every number keeps
+    // AMD's confidence: 0 from the thickness on.
     if (!(distance < depth_buffer_thickness)) {
         return 0;
     }

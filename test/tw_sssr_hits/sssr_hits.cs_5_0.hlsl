@@ -6,7 +6,8 @@
 // test/tw_sssr_hits: the screen-space reflections' march (twattila/ssr_march.hlsli over FidelityFX SSSR's traversal) on a
 // ground plane's pixels, each its mirror ray at g_cap steps. Per pixel (u0): x 1 where the ray ran out of steps (it never
 // went below mip 0; FFX_SSSR_HierarchicalRaymarch's valid_hit as this build defines it), y SsrTrace's confidence, z 1 where
-// the g_cap march's end is the g_long_cap march's (a ray that found its hit stops there), w 1 where valid_hit was true;
+// the g_cap march's end is the g_long_cap march's (a ray that found its hit stops there), w 1 where valid_hit was true,
+// + 2 where a hit at infinite depth (distance and thickness both endless) got any confidence;
 // x -1: not traced (not the ground). FFX_SSSR_CONTROL_CAP_ENDED_HITS: AMD's valid_hit (the control).
 cbuffer test : register(b0)
 {
@@ -25,7 +26,8 @@ struct TestSettings
   float ssr_hierarchical;
   float units_per_metre;
 };
-static const TestSettings SI = {1.f, 1.f};
+// 1 unit a metre, as a value the compiler does not know (the add-on reads it from a constant buffer).
+static const TestSettings SI = {1.f, (float)min(g_width, 1u)};
 
 float3 FFX_SSSR_LoadWorldSpaceNormal(int2 pixel)
 {
@@ -71,5 +73,10 @@ void main(uint2 pixel : SV_DispatchThreadID)
 #else
   const float ran_out = valid_hit ? 0.f : 1.f;
 #endif
-  u_out[index] = float4(ran_out, confidence, all(capped == longer) ? 1.f : 0.f, valid_hit ? 1.f : 0.f);
+  // A hit 16 rows away at infinite depth, met from the front (the ray toward the ground).
+  const float3 endless = float3(origin.xy + float2(0.f, (pixel.y + 16u < g_height) ? 16.f : -16.f) / size, g_projection.z);
+  const float of_endless = FFX_SSSR_ValidateHit(endless, origin.xy, -reflected, size,
+                                                SSR_HIT_THICKNESS(length(FFX_SSSR_ScreenSpaceToViewSpace(endless)), 0.f));
+  u_out[index] = float4(ran_out, confidence, all(capped == longer) ? 1.f : 0.f,
+                        (valid_hit ? 1.f : 0.f) + ((of_endless > 0.f) ? 2.f : 0.f));
 }

@@ -35,7 +35,8 @@ float FFX_SSSR_LoadDepth(int2 pixel, int mip)
 // keeps a constant (ffx_sssr.h "Add constant in linear space ..."); R-690's G1 sweep (test/tw_sssr_hits) measures it
 // against other forms.] The metres x the world's units a metre [NV: RTX Remix particle_system_evolve.comp.slang:96,
 // collisionThickness x sceneScale]; the 2 % is a share. NVIDIA Research's form is a constant (Deep G-Buffers 2016, 3.6:
-// 0.5 m); NVIDIA's sample (RTXPT IntroSample SSRPasses.hlsl, SSRCS) fades over 2 % of the depth, without a constant. The
+// 0.5 m); NVIDIA's sample (RTXPT IntroSample SSRPasses.hlsl, SSRCS) fades over 2 % of the depth, without a constant, against the
+// hit's own texel; Unity HDRP's default is 1 % of the depth: on the own texel (tw_sssr_hits' T7 D0) better than ours (R-2815). The
 // share stands first: a battle's rounding stays the one it had without the scale. Test builds define their own; the
 // default ignores `ray_step`.
 #ifndef SSR_HIT_THICKNESS

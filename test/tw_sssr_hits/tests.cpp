@@ -26,7 +26,8 @@
 //   At 0.04 (a map's, no exact float): at most 2 x the share of the reflecting pixels a world of 1.04 units a metre has,
 //   + 0.1 %, of the pixels apart and of those to see. CONTROLS that must be seen: SI.units_per_metre 1 and 0 there. T8
 //   (Deep G-Buffers' 0.5 m) and T9 (NVIDIA's sample: a fade over 2 % of the depth; g1_march.cs) beside T0, T4, T5: as good as T0
-//   only with hole AND streak mass at most 1.05 x T0's in every view. T9R: T9's share alone at our refined hit, for information.
+//   only with hole AND streak mass at most 1.05 x T0's in every view. For information, all against the hit's own texel: T9R
+//   (T9's share alone at our refined hit), T0 D0 (today's thickness), T2 D0 and T7 D0 (2 % and Unity HDRP's 1 % of the distance, AMD's fall-off).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -585,8 +586,9 @@ std::vector<Candidate> Candidates(bool smoke, bool units) {
   std::vector<Candidate> candidates;
   for (const bool mip0 : {false, true}) {
     for (const auto& [name, form] : forms) {
-      if ((smoke || units) && (mip0 || (std::string(name) != "T0" && !(units && (std::string(name) == "T8" || std::string(name).starts_with("T9")))))) continue;
       Candidate candidate = {.name = std::string(name) + (mip0 ? " D0" : " D1")};
+      const bool units_arm = mip0 ? (candidate.name == "T0 D0" || candidate.name == "T2 D0" || candidate.name == "T7 D0") : (candidate.name.starts_with("T8") || candidate.name.starts_with("T9"));
+      if ((smoke || units) && candidate.name != "T0 D1" && !(units && units_arm)) continue;
       if (form != nullptr) candidate.macros.push_back({"G1_FORM", form});
       if (mip0) candidate.macros.push_back({"FFX_SSSR_VALIDATE_AT_MIP0", "1"});
       candidates.push_back(candidate);
@@ -725,7 +727,7 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
         tw_totals[candidate.name][0] += hole;
         tw_totals[candidate.name][1] += streak;
       }
-      if (units && (candidate.name.starts_with("T8") || candidate.name.starts_with("T9"))) {
+      if (units && (candidate.name.ends_with(" D0") || candidate.name.starts_with("T8") || candidate.name.starts_with("T9"))) {
         const double hole_share = hole / (Sum(t0, 4) / 256.);
         const double streak_share = streak / (Sum(t0, 6) / 256.);
         as_good.try_emplace(candidate.name, true).first->second &= hole_share <= 1.05 && streak_share <= 1.05;
@@ -889,10 +891,12 @@ int main(int argc, char** argv) {
       int fixed_taken = 0;
       int hits_moved = 0;
       int others_apart = 0;
+      int endless_taken = 0;
       for (size_t pixel = 0; pixel < fixed.size(); ++pixel) {
         if (fixed[pixel][0] < 0.f) continue;
         ++traced;
         amd_valid += (amd[pixel][3] != 0.f) ? 1 : 0;
+        endless_taken += (fixed[pixel][3] >= 2.f) ? 1 : 0;
         if (fixed[pixel][0] != 0.f) {
           ++ran_out;
           ran_out_moved += (fixed[pixel][2] == 0.f) ? 1 : 0;
@@ -921,6 +925,7 @@ int main(int argc, char** argv) {
         std::printf("   R1: %zu pixels apart from the base tree's\n", apart);
         Check(apart == 0, "R1: the march equal to the base tree's to the bit");
       }
+      Check(endless_taken == 0, "no hit at infinite depth has any confidence");
       if (cap != 8u) continue;
       Check(traced > 10000 * AREA_OVER_BEFORE, "the ground's rays traced");
       Check(amd_valid == traced, "AMD's valid_hit true for every ray (its check is dead)");
