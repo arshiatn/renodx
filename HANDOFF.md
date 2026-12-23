@@ -1871,6 +1871,7 @@
 - [x] 12-23 19:2x: R-2520: both readers say yes: nothing is given back too early; merges after the soldiers' clusters; R-2496: first card test red: 354 MB stay, because Streamline frees its copies after 10 s, not after 1.1 s; small cure next; R-2592: measured: a changed shader builds in 15 to 19 s instead of 65 to 98 s; its own test runs again Owner: coord.
 - [x] 12-23 19:2x: R-2812: all 98 test rows green, add-on builds; merges with the next round; then the speed test, then default on Owner: coord.
 - [x] 12-23 19:3x: R-2654: every test green; one review next, then one traced game frame (12-24) decides Owner: coord.
+- [x] 12-23 19:5x: R-2574: 12-23 19:5x: step P1 (tree, walk, test) reviewed: yes, may merge after the reader's patches 1_empty_bins, 2_not_finite, 3_worn_tree (N/light_tree_read) and one test run; then P2 with the 7 points of its review.md; NVIDIA's switch splitAlongLargest = one timing arm; two levels only on ATN's word Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
