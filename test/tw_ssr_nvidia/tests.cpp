@@ -6,7 +6,9 @@
 //    1921 x 1079, 3840 x 1600.
 // P1 the march against hers (both start off the surface, as her sample's other bounces), over the same pyramid, normals and light: another hit pixel (or one shows something, the other
 //    not) on at most 0.1 % of all pixels and 0.3 % of those either shows something on; of the rest, confidence within 2e-3 on
-//    99 % of the shown and 99.9 % of all, weight within 1e-3 of its size on 99 % of the shown. Three cameras, full and half
+//    99 % of the shown and 99.9 % of all, weight within 1e-3 of its size on 99 % of the shown. Where hers against hers compiled
+//    without the optimizer is itself off on more (rounding alone, x 50, of far hits' 1 / depth): 1.1 x that share, and the 99 % for
+//    the hits less than 30 times as far away as their ray's start. Three cameras, full and half
 //    size, roughness 0 / 0.1 / 0.4 / 0.8, four frames; a turned camera; water; waves (P8's). A cell under 1 % shown is void.
 // P1j the same with DLSS's jitter in the projection (hers with it in her two projection lines); and a mirror floor before a
 //    wall: the hit within 1 pixel of the exact reflection for 99.9 % of what meets the wall.
@@ -499,7 +501,7 @@ void HerMarch(const Scene& scene, ID3D11ComputeShader* shader, uint32_t frame, c
 
 constexpr char MARCH[] = "src/games/twattila/ssr_nvidia.cs_5_0.hlsl";
 
-enum Count { ALL, SHOWN, OTHER, CONFIDENCE, WEIGHT, SURFACE, SURE, COUNTS };
+enum Count { ALL, SHOWN, OTHER, CONFIDENCE, WEIGHT, SURFACE, SURE, CONFIDENCE_NEAR, COUNTS };
 
 std::array<uint32_t, COUNTS> Compare(const Scene& scene, const Surface& ours, const Surface& hers, bool half_size) {
   static const auto SHADER = Compute(Compile("test/tw_ssr_nvidia/compare.cs_5_0.hlsl", "cs_5_0"));
@@ -532,18 +534,21 @@ std::array<uint32_t, COUNTS> Compare(const Scene& scene, const Surface& ours, co
   return counts;
 }
 
-bool JudgeMarch(const std::array<uint32_t, COUNTS>& counts, bool must_fail, const std::string& name) {
+// `confidence_off`: the most of the shown whose confidence may be off.
+bool JudgeMarch(const std::array<uint32_t, COUNTS>& counts, bool must_fail, const std::string& name, double confidence_off = 0.01) {
   const double all = counts[ALL];
   const double shown = std::max(counts[SHOWN], 1u);
-  const std::string text = std::format("{}: {:.1f} % shown; another hit {:.4f} % of all, {:.4f} % of the shown; confidence off {:.4f} %, weight off {:.4f} %", name,
+  const std::string text = std::format("{}: {:.1f} % shown; another hit {:.4f} % of all, {:.4f} % of the shown; confidence off {:.4f} % (at most {:.4f} %; hits near enough {:.4f} %), weight off {:.4f} %", name,
                                        100. * counts[SHOWN] / all, 100. * counts[OTHER] / all, 100. * counts[OTHER] / shown,
-                                       100. * counts[CONFIDENCE] / shown, 100. * counts[WEIGHT] / shown);
+                                       100. * counts[CONFIDENCE] / shown, 100. * confidence_off, 100. * counts[CONFIDENCE_NEAR] / shown,
+                                       100. * counts[WEIGHT] / shown);
   if (counts[SHOWN] < 0.01 * all) {
     std::printf("VOID %s\n", text.c_str());
     ++failures;
     return false;
   }
-  return Bar(counts[OTHER] <= 0.001 * all && counts[OTHER] <= 0.003 * shown && counts[CONFIDENCE] <= 0.01 * shown && counts[CONFIDENCE] <= 0.001 * all
+  return Bar(counts[OTHER] <= 0.001 * all && counts[OTHER] <= 0.003 * shown && counts[CONFIDENCE] <= confidence_off * shown
+                 && counts[CONFIDENCE_NEAR] <= 0.01 * shown && counts[CONFIDENCE] <= 0.001 * all
                  && counts[WEIGHT] <= 0.01 * shown,
              must_fail, text);
 }
@@ -606,8 +611,10 @@ void TestMarch() {
   };
   const auto hers = load("hers.cso");
   const auto hers_jitter = load("hers_jitter.cso");
+  const auto hers_strict = load("hers_strict.cso");
   const Surface our_light = Storage(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const Surface her_light = Storage(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const Surface strict_light = Storage(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const Surface length = Storage(W, H, DXGI_FORMAT_R32G32_FLOAT);
   std::vector<Shot> shots;
   for (const float roughness : {0.f, 0.1f, 0.4f, 0.8f}) {
@@ -626,8 +633,14 @@ void TestMarch() {
     DrawReflections(scene, MakePass(scene, false), false);  // the pyramid
     const bool jittered = shot.jitter != std::array<float, 2>{};
     std::array<std::array<uint32_t, COUNTS>, 2> sums = {};
+    std::array<uint32_t, COUNTS> strict = {};  // hers against hers without the optimizer
     for (uint32_t frame = 0; frame < 4; ++frame) {
       HerMarch(scene, (jittered ? hers_jitter : hers).Get(), frame, her_light);
+      if (!jittered) {
+        HerMarch(scene, hers_strict.Get(), frame, strict_light);
+        const auto counts = Compare(scene, strict_light, her_light, false);
+        for (size_t index = 0; index < COUNTS; ++index) strict[index] += counts[index];
+      }
       for (const bool half_size : {false, true}) {
         March(scene, ours.Get(), half_size, frame, our_light, length);
         const auto counts = Compare(scene, our_light, her_light, half_size);
@@ -636,7 +649,8 @@ void TestMarch() {
     }
     for (const bool half_size : {false, true}) {
       JudgeMarch(sums[half_size ? 1 : 0], false,
-                 std::format("{} {}, roughness {:.1f}, {} size, 4 frames", jittered ? "P1j" : "P1", shot.name, shot.roughness, half_size ? "half" : "full"));
+                 std::format("{} {}, roughness {:.1f}, {} size, 4 frames", jittered ? "P1j" : "P1", shot.name, shot.roughness, half_size ? "half" : "full"),
+                 std::max(0.01, 1.1 * strict[CONFIDENCE] / std::max(strict[SHOWN], 1u)));
     }
     if ((shot.kind == 3 || shot.name == "eye 1.5 m") && shot.roughness >= 0.4f) {
       // Reports: what one float step of the ray's start on the screen alone moves, ours against ours; hers against hers with
