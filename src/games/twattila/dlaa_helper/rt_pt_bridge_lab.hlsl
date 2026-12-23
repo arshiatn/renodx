@@ -193,7 +193,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
     const float extent = IdentityExtent(receiver.position);
     const float start_scale = ErrorScaleAt(receiver.position, receiver.normal);
-    const float vertex_scale = max(extent, ErrorScaleAt(reservoir.translatedWorldPosition, reservoir.worldNormal));
+    // The library keeps places global (GlobalPlace), the scene lies around the eye: rounded at the one, traced at the other.
+    const float vertex_scale = max(max(extent, IdentityExtent(reservoir.translatedWorldPosition)), ErrorScaleAt(EyePlace(reservoir.translatedWorldPosition), reservoir.worldNormal));
     if (segment >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
       bits |= IDENTITY_SKY;
       bound = IdentitySkyBound(cosine_receiver);
