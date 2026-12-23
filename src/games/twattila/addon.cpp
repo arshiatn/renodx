@@ -5085,6 +5085,10 @@ bool AttachAddon() {
 #if defined(RENODX_TW_TRACED_GI_FORM)
   host.light_copy = __rt_light_copy;  // the light buffer's twin for the reflections' hits
 #endif
+  if constexpr (ATTILA64) {
+    host.fog_numbers = __rt_fog_numbers;  // the battle fog's numbers for the helper
+    host.fog_strength = &shader_injection.fog_strength;
+  }
   // aa_rr_guides' roughness: the traced lobe's linear roughness (R-2033).
   host.lobe_roughness_guide = true;
   if constexpr (ATTILA64) {
