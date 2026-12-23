@@ -60,7 +60,7 @@ namespace internal {
 
 constexpr UINT MAPS = 4;      // smoke_map_read.hlsli SMOKE_MAPS
 constexpr UINT MAP_TILE = 8;  // smoke_map.hlsli SMOKE_MAP_TILE
-constexpr UINT MAX_SPLATS = 1u << 17;
+constexpr UINT MAX_SPLATS = 1u << 18;  // the game's whole pool of particles: none is ever left out, nothing to count
 
 struct Quality {
   UINT size = 0;    // texels across a map
@@ -103,9 +103,6 @@ struct DeviceObjects {
   ComPtr<ID3D11ShaderResourceView> splats_srv;
   ComPtr<ID3D11Buffer> arguments;  // DrawInstancedIndirect's
   ComPtr<ID3D11UnorderedAccessView> arguments_uav;
-  ComPtr<ID3D11Buffer> count_read;  // the arguments of a frame whose list may be past MAX_SPLATS
-  bool count_copied = false;
-  bool count_told = false;
   bool small_memory = false;  // 8 GB of the card's own or less: Auto is Low
   Quality map_quality;        // the map's, made or refused
   ComPtr<ID3D11RenderTargetView> map_rtv;
@@ -205,7 +202,6 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                              .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
                                              .MaxLOD = D3D11_FLOAT32_MAX};
-    const D3D11_BUFFER_DESC count_desc = {.ByteWidth = arguments_desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
     const bool made = SUCCEEDED(device1->CreateDeviceContextState(state_flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr,
                                                                   objects.state.GetAddressOf()))
                       && compute(__smoke_map_setup, &objects.setup) && compute(__smoke_map_list, &objects.list)
@@ -222,7 +218,6 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
                       && structured(32, internal::MAX_SPLATS, &objects.splats_uav, &objects.splats_srv)
                       && SUCCEEDED(device->CreateBuffer(&arguments_desc, nullptr, objects.arguments.GetAddressOf()))
                       && SUCCEEDED(device->CreateUnorderedAccessView(objects.arguments.Get(), &arguments_view, objects.arguments_uav.GetAddressOf()))
-                      && SUCCEEDED(device->CreateBuffer(&count_desc, nullptr, objects.count_read.GetAddressOf()))
                       && SUCCEEDED(device->CreateBlendState(&multiply_desc, objects.multiply.GetAddressOf()))
                       && SUCCEEDED(device->CreateRasterizerState(&rasterizer_desc, objects.rasterizer.GetAddressOf()))
                       && SUCCEEDED(device->CreateSamplerState(&sampler_desc, objects.linear_clamp.GetAddressOf()));
@@ -321,16 +316,6 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   };
   if (!pass_dump::Bytes("smoke.settings", &settings, sizeof(settings))) return nullptr;
   native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &settings, 0, 0);
-  // A list past the room loses puffs in an order that changes each frame: said once. Only a stream that long can hold one.
-  if (D3D11_MAPPED_SUBRESOURCE mapped = {}; objects.count_copied
-                                            && SUCCEEDED(native->Map(objects.count_read.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
-    objects.count_copied = false;
-    if (const UINT puffs = *static_cast<const UINT*>(mapped.pData); puffs > internal::MAX_SPLATS) {
-      objects.count_told = true;
-      renodx::utils::log::w("[Total War] Smoke shadows: ", puffs, " puffs, room for ", internal::MAX_SPLATS, ".");
-    }
-    native->Unmap(objects.count_read.Get(), 0);
-  }
   // A vertex a splat, none yet (smoke_map_list counts them).
   constexpr std::array<UINT, 4> NO_SPLATS = {0, 1, 0, 0};
   native->UpdateSubresource(objects.arguments.Get(), 0, nullptr, NO_SPLATS.data(), 0, 0);
@@ -363,10 +348,6 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   run("smoke_map_setup", objects.setup.Get(), {}, {objects.view_uav.Get()}, 1, 1, 1);
   run("smoke_map_list", objects.list.Get(), {particles.Get(), objects.view_srv.Get()}, {objects.splats_uav.Get(), objects.arguments_uav.Get()},
       (particle_count + 63) / 64, 1, 1);
-  if (particle_count > internal::MAX_SPLATS && !objects.count_copied && !objects.count_told) {
-    native->CopyResource(objects.count_read.Get(), objects.arguments.Get());
-    objects.count_copied = true;
-  }
 
   constexpr std::array<FLOAT, 4> NO_SMOKE = {1.f, 1.f, 1.f, 1.f};
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(quality.size), .Height = static_cast<float>(quality.size), .MaxDepth = 1.f};
