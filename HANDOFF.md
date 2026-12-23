@@ -1656,6 +1656,7 @@
 - [x] 12-23 04:1x: AMD's denoiser read once more: right, two small safety fixes Owner: coord.
 - [x] 12-23 04:3x: R-2545: 12-23: steps A3 to A5 designed (N/one_memory_a4); unified's first game start needs only R-2801 part 2 Owner: coord.
 - [x] 12-23 04:3x: R-2617: Ryse (c5_ryse), Divinity 1 + 2 + Expeditions, Shogun 2 (c6_c7_games) have their swap briefs, 12-23; R-2741: in swap_plan C1; ours goes out, NVIDIA's replaces it; R-933: in R-2835 Owner: coord.
+- [x] 12-23 04:3x: R-2815: design done 12-23: S1 NVIDIA whole as the default, S2 AMD whole beside it, then one picture pair; two readers first; R-2799: goes away in Attila 64 with R-2815 S1; Thrones: one line at its port; R-2538: 3b after grass_exact is merged; 3c read and right, brief rev 5 in reflect_official Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
