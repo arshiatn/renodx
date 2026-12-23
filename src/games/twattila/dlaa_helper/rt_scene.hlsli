@@ -727,16 +727,20 @@ struct SurfaceHit {
   uint status;
   float ray_t;
   uint instance_id;
+  uint instance_index;
   uint geometry_index;
   uint primitive_index;
   float3x4 object_to_world;
+  float3x4 world_to_object;
   float2 barycentrics;
   uint CommittedStatus() { return status; }
   float CommittedRayT() { return ray_t; }
   uint CommittedInstanceID() { return instance_id; }
+  uint CommittedInstanceIndex() { return instance_index; }
   uint CommittedGeometryIndex() { return geometry_index; }
   uint CommittedPrimitiveIndex() { return primitive_index; }
   float3x4 CommittedObjectToWorld3x4() { return object_to_world; }
+  float3x4 CommittedWorldToObject3x4() { return world_to_object; }
   float2 CommittedTriangleBarycentrics() { return barycentrics; }
 #if defined(START_CENSUS) && defined(PATH_PROBE)
   // R-1974's census (rt_path.hlsli START_CENSUS_ON): the object-space ray of the chain scale.
@@ -766,9 +770,11 @@ struct SurfaceHit {
   hit.status = COMMITTED_TRIANGLE_HIT;                          \
   hit.ray_t = query.CommittedRayT();                            \
   hit.instance_id = query.CommittedInstanceID();                \
+  hit.instance_index = query.CommittedInstanceIndex();          \
   hit.geometry_index = query.CommittedGeometryIndex();          \
   hit.primitive_index = query.CommittedPrimitiveIndex();        \
   hit.object_to_world = query.CommittedObjectToWorld3x4();      \
+  hit.world_to_object = query.CommittedWorldToObject3x4();      \
   hit.barycentrics = query.CommittedTriangleBarycentrics();     \
   SURFACE_TAKE_CENSUS(hit, query)                               \
   SURFACE_TAKE_HIT_OBJECT(query)
