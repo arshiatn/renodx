@@ -123,6 +123,7 @@ struct Form {
   // A bounce point as a triangle of its body (R-2735): every pass's defines (none: the kernels without), and its faults.
   std::vector<std::string> module_defines;
   TableFault table = TableFault::NONE;
+  bool last_scene = false;  // Falcor's option for moving scenes (-D PT_BODY_POINTS=3 with PT_LAST_SCENE)
   bool temporal_in_last_scene = false;  // the temporal pass meets the bodies where they were
   bool no_history = false;
   bool always_joined = false;  // every point may be joined to any surface, however near (the library's thresholds at 0)
@@ -175,8 +176,11 @@ class Stage {
     chain.object_normals = true;
     chain.one_material = view.one_material;
     picture_->module_defines = form.module_defines;
+    const bool as_triangles = std::ranges::find(form.module_defines, "PT_BODY_POINTS=3") != form.module_defines.end();
+    chain.frame.bodies = as_triangles ? 3 : 0;
     chain.change = [&form, shipped](PtConstants* constants) {
       constants->flags |= form.module_defines.empty() ? 0u : twattila::dlaa_helper::PT_BODIES;
+      constants->flags |= (form.last_scene && (constants->flags & twattila::dlaa_helper::PT_HISTORY) != 0) ? twattila::dlaa_helper::PT_LAST_SCENE : 0u;
       if (form.always_joined) {
         constants->restirPT.reconnection.reconnectionMode = RTXDI_PTReconnectionMode::FixedThreshold;
         constants->restirPT.reconnection.roughnessThreshold = 0.f;
@@ -200,7 +204,11 @@ class Stage {
     Moment last;
     for (uint32_t number = 0; number < frames; ++number) {
       const Moment now = view.at(number);
+      const ComPtr<ID3D12Resource> last_top = picture_->TopLevel();
       if (!Place(now, view)) return false;
+      if (as_triangles) {
+        picture_->TellLastScene((number > 0) ? last_top : picture_->TopLevel());
+      }
       if (!form.module_defines.empty()) {
         TellBodies(form.table, number, now, last);
       }

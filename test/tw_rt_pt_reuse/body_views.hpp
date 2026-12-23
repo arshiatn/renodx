@@ -35,6 +35,8 @@ class BodyPlays {
   static bool Has(const std::string& part) { return part.starts_with("body_"); }
 
   bool Run() {
+    if (part_ == "body_last") return LastScene();
+    if (part_ == "body_last_off") return LastSceneMissing();
     if (part_ == "body_price") return Price();
     if (part_ == "body_all") return AllAsTriangles();
     if (part_ == "body_cause") return Cause();
@@ -110,6 +112,11 @@ class BodyPlays {
       form.module_defines.push_back(define);
     }
     return form;
+  }
+
+  // Falcor's option for moving scenes; without `last_scene` a frame that has none.
+  static Form Anew(bool last_scene = true, Setting setting = Setting::UNBIASED) {
+    return {.name = last_scene ? "anew" : "anew_off", .setting = setting, .no_word = true, .module_defines = {"PT_BODY_POINTS=3"}, .last_scene = last_scene};
   }
 
   // A view's frame as the judge knows it: its exact picture and its regions.
@@ -308,6 +315,22 @@ class BodyPlays {
     }
     ran = ran && Judged(view, Broken("no_body_history", "MUTANT_BODY_NO_HISTORY"), {36}, "bar=NOISE expect=FAIL", CONTROL_STARTS);
     return ran && Judged(view, World(Setting::SHIPPED), {36}, "bar=BODY report=1") && Judged(view, Bodies(Setting::SHIPPED), {36}, "bar=BODY report=1");
+  }
+
+  // M-1 and M-2 with last frame's scene: the ground ahead and behind as exact as each other.
+  bool LastScene() {
+    const View walk = Walking("body_walk", WALK);
+    const View horse = Walking("body_horse", 0.1);
+    Form today = Anew();
+    today.name = "place_today";
+    today.module_defines.emplace_back("MUTANT_LAST_PLACE_TODAY");
+    return Tell(walk, 36) && Judged(walk, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5", 2 * STARTS) && Tell(horse, 36)
+           && Judged(horse, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5") && Judged(horse, today, {36}, "bar=BODY whole=.01 ahead=5 behind=5 expect=FAIL");
+  }
+  // A frame without last frame's scene is form A, in the other words: M-1 beside form A's own play of the same starts.
+  bool LastSceneMissing() {
+    const View walk = Walking("body_walk", WALK);
+    return Tell(walk, 36) && Judged(walk, Bodies(), {36}, "bar=BODY report=1") && Judged(walk, Anew(false), {36}, BESIDE);
   }
 
   // M-2.

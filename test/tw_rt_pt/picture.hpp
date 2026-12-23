@@ -410,6 +410,14 @@ class Picture {
     return BuildTopLevel();
   }
   const std::vector<D3D12_RAYTRACING_INSTANCE_DESC>& Instances() const { return instances_; }
+  ComPtr<ID3D12Resource> TopLevel() const { return top_; }
+  // Last frame's scene for the temporal pass (-D PT_BODY_POINTS=3): `top` it had; its records are today's, and no mesh here changes its corners.
+  void TellLastScene(ComPtr<ID3D12Resource> top) {
+    last_top_ = std::move(top);
+    added["smoke_scene"] = {.resource = last_top_.Get()};
+    added["records_last"] = {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = NEXT_TRIANGLE_RECORD + 1};
+    added["corners_last"] = {.resource = vertices_.Get(), .elements = static_cast<UINT>(corners_.size())};
+  }
   static constexpr uint32_t NEXT_TRIANGLE_RECORD = 4;  // tests only: the box's, one triangle on
 
   // The sheet hung up as LEAVES, CLOTH or HOLED_LEAVES, or taken down (0).
@@ -635,7 +643,7 @@ class Picture {
   std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances_;  // the TLAS's
   static constexpr size_t HOLED_MESH = 3;           // and its record; built once a LeafForm from here on
   std::array<ComPtr<ID3D12Resource>, 6> bottom_;
-  ComPtr<ID3D12Resource> vertices_, normals_, records_, kept_light_, sun_, top_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
+  ComPtr<ID3D12Resource> vertices_, normals_, records_, kept_light_, sun_, top_, last_top_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
   ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
