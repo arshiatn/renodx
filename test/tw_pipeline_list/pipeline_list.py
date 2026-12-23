@@ -74,6 +74,8 @@ def faults(text):
 
 def main():
     text = open(sys.argv[1], encoding='utf-8').read().replace('\r\n', '\n')
+    # The shader bytes stand in an object of their own: a kernel is taken as std::data(RT_X), std::size(RT_X).
+    text = re.sub(r'std::(?:data|size)\((RT_[A-Z0-9_]+)\)', r'\1', text)
     bad = faults(text)
     for line in bad:
         print('FAIL:', line)

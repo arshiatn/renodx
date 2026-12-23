@@ -99,6 +99,7 @@
 #include "./test_hooks.hpp"
 #include "./torch_di_host.hpp"
 #include "./water_effects.hpp"
+#include "./water_light.hpp"
 #include "./worker_pool.hpp"
 #include "./smoke_map.hpp"
 #include "./ssr_hiz.hpp"
@@ -252,6 +253,12 @@ void ApplyRecommendedPreset() {
   ApplyHDRPreset(3.f, 1.f, 1.00f, 0.35f, 0.f, AUTO_EXPOSURE_HEADROOM_DEFAULT, 1.f, 1.f, 1.f, 2.f, 0.2f);
 }
 
+void OnToneMapperDrawn(reshade::api::command_list* cmd_list) {
+  twattila::screen_space_shadows::OnTonemapDrawn(cmd_list);
+  twattila::anti_aliasing::OnTonemapDrawn(cmd_list);
+  twattila::rt_scene::OnTonemapDrawn(cmd_list);
+}
+
 #define UpgradeRTVReplaceShader(value)                                                                \
   {                                                                                                   \
       value,                                                                                          \
@@ -274,10 +281,7 @@ void ApplyRecommendedPreset() {
               renodx::mods::swapchain::RewriteRenderTargets(cmd_list, rtvs.size(), rtvs.data(), {0}); \
             }                                                                                         \
             return true; },                                                                           \
-          .on_drawn = [](auto* cmd_list) {                                                            \
-            twattila::screen_space_shadows::OnTonemapDrawn(cmd_list);                                 \
-            twattila::anti_aliasing::OnTonemapDrawn(cmd_list);                                        \
-            twattila::rt_scene::OnTonemapDrawn(cmd_list); },                                          \
+          .on_drawn = OnToneMapperDrawn,                                                              \
       },                                                                                              \
   }
 
@@ -299,6 +303,13 @@ void BuildRuntimeData() {
       UpgradeRTVReplaceShader(0x6E20B0EF),  // t10 constant tone mapper
       __ALL_CUSTOM_SHADERS,
   };
+  // Those with the game's Distortion: the haze that bends the picture goes to frame generation too.
+  for (const uint32_t haze_shader : {0xFEA9F9E2, 0xB7FBF3E2, 0xCC79C76F, 0xF42FDDC6}) {
+    custom_shaders[haze_shader].on_drawn = [](auto* cmd_list) {
+      OnToneMapperDrawn(cmd_list);
+      twattila::anti_aliasing::OnHazeDrawn(cmd_list);
+    };
+  }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // The tone mappers of the light buffer's twin: its light at least 0 and its alpha 1, as R11G11B10F reads (the same picture there).
   custom_shaders[0x8BF6B657].code = __light_twin_tone_mapper_t00;
@@ -1990,6 +2001,54 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     {.hash = 0x4657DA8A, .capture_shader = __rt_capture_campaign_tree, .rows_shader = __rt_rows_campaign_tree, .foliage = true, .still = true},
 }});
 
+// NRD's material ids (material_id.hpp InstallMarks). Not the ropes: thousands of draws at sea.
+constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShader::hash>(
+    std::array<twattila::material_id::MarkedShader, 38>{{
+    // Grass (shader models 5 and 4), leaves, branches.
+    {.hash = 0xF3741248, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x01FA9CDE, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x46C616F0, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x5B880546, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xCABCB9D1, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x77B993FD, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xB8C3E83D, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x6EEF4062, .mark = twattila::material_id::MARK_STRAND},
+    // Far trees' cards; the campaign's plants and trees.
+    {.hash = 0x4D50E1C7, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x398BD3DF, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xB2585ABA, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x924D7813, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x819A414C, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x4657DA8A, .mark = twattila::material_id::MARK_STRAND},
+    // Cloth, sails, the symbols drawn on them, the unit banners.
+    {.hash = 0x772B26FF, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x902253FD, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xD11B5EC7, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x202FA188, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xB2CCA764, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xE9C34FAB, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xB06CB969, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x10FE7EBC, .mark = twattila::material_id::MARK_STRAND},
+    // The ships' skinned sails and flags: weightedcloth.hlsl's six G-buffer pixel shaders (rt_material_writers.hpp).
+    {.hash = 0x11EF5BB2, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x1EC6B741, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x56DC88E4, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x74AAF9AD, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xA1170369, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xA1534802, .mark = twattila::material_id::MARK_STRAND},
+    // Soldiers and animals, and the soldiers drawn as cards.
+    {.hash = 0x5F9CD405, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0x0ECFE74C, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0xDAC80ECC, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0xC2AA8FDA, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0xA691CFF4, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0x372628AB, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0xEA1AEB0E, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0x31B66A15, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0x1B9E7692, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0xE42AE09F, .mark = twattila::material_id::MARK_UNIT},
+}});
+
 // The screen-space shadows' Light Through Banners: cloth and sails, the unit banners with Light Through All Banners (as the rays).
 constexpr std::array<twattila::screen_space_shadows::ThinShader, 6> THIN_SHADERS = {{
     {.hash = 0x772B26FF},
@@ -2104,6 +2163,10 @@ constexpr std::array<uint32_t, 173> UNIT_CUT_OUT_PIXEL_SHADERS = {
 // The water shaders write their wave's normal for Ray Reconstruction (water_effects.hpp PatchWaveNormal) in 64-bit Attila alone.
 constexpr auto RIVER_BEND = (ATTILA64 ? twattila::water_effects::Bend::RIVER : twattila::water_effects::Bend::NONE);
 constexpr auto SEA_BEND = (ATTILA64 ? twattila::water_effects::Bend::SEA : twattila::water_effects::Bend::NONE);
+
+// Water Caustics is the light through the game's own waves (water_light.hpp), as bright as it is: SHOWN, or a start with
+// RENODX_TW_WATER_LIGHT in its environment.
+const bool water_light_shown = ATTILA64 && (twattila::water_light::SHOWN || GetEnvironmentVariableW(L"RENODX_TW_WATER_LIGHT", nullptr, 0) != 0);
 
 // The campaign's rivers (1B25BD46) are no water in the view: painted into a map overlay, nothing under them to see.
 constexpr std::array<twattila::water_effects::WaterShader, 15> WATER_SHADERS = {{
@@ -2336,6 +2399,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::rt_scene::multi_bounce_ao = shader_injection.light_bounce_strength == 0.f;
 #endif
   twattila::particle_layer::Update(swapchain);
+  if constexpr (ATTILA64) {
+    twattila::water_light::OnPresent();
+  }
   // Before any setting is read this frame: DLSS never starts on another vendor's GPU, a saved DLSS or a preset's is XeSS
   // on Intel's, else FSR.
   twattila::dlaa_bridge::ReadGpuVendor(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));
@@ -2348,11 +2414,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   auto sss_settings = twattila::feature_settings::SssSettings(sss_sliders);
   sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;
   twattila::screen_space_shadows::Update(swapchain, sss_settings);
-  // The rays bring their own smoke.
+  // The rays bring their own smoke; at Smoke Shadow Quality's Shadow Map it comes from the map.
   auto smoke_map_settings = smoke_map_sliders;
-  if (rt_settings.sun_shadows) smoke_map_settings.strength = 0.f;
+  smoke_map_settings.strength = twattila::rt_scene::SmokeMapStrength(&rt_settings, smoke_map_settings.strength);
   twattila::smoke_map::Update(smoke_map_settings);
-  rt_settings.stream_particles = smoke_map_settings.strength > 0.f;
   // Ray Reconstruction is the only denoiser: the reflections' denoiser (and its history) off under it.
   twattila::feature_settings::UpdateSsr(&shader_injection, (twattila::dlaa_bridge::bridge.reconstructing || twattila::dlaa_bridge::bridge.nrd_reflections) ? 0.f : ssr_denoiser,
                                         twattila::feature_settings::Reconstructing(aa_sliders), ATTILA64);
@@ -3642,10 +3707,11 @@ void ConfigureAddon() {
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "WaterCaustics",
       .binding = &twattila::water_effects::water_caustics,
-      .default_value = 0.5f,
+      .default_value = (water_light_shown ? 1.f : 0.5f),
       .label = "Water Caustics (Experimental)",
       .section = twattila::feature_settings::AA_SECTION,
-      .tooltip = "Rippling light on river, lake and shallow sea beds in battles. 0: off.",
+      .tooltip = (water_light_shown ? "Sunlight bent by the waves onto the beds of rivers, lakes and shallow seas in battles.\n1: as in nature. 0: off."
+                                    : "Rippling light on river, lake and shallow sea beds in battles. 0: off."),
       .max = 2.f,
       .format = "%.2f",
   });
@@ -3780,7 +3846,8 @@ void ConfigureAddon() {
                                              .river_mirror = ATTILA64 && twattila::dlaa_bridge::RT_WATER_HITS,
                                              .keep_seen_casters = ATTILA64,
                                              .texts = &PAGE_TEXTS,
-                                             .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true});
+                                             .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true,
+                                             .water_caustics_preset = (water_light_shown ? 1.f : 0.5f)});
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
     // The game-code rows wait for the 64-bit engine plugin: wrapped (never replaced) before AssignPages wraps them in
@@ -4786,6 +4853,18 @@ bool AttachAddon() {
   if (attached) return true;
   twattila::pass_timing::Install("attila");
   if constexpr (ATTILA64) {
+    // The game's exposure for a pass dump (RENODX_TW_PASS_DUMP): the draw that writes the white point (0x00016F65: the last one and
+    // its four limits) and the bloom's first (0xCB39FE73: its source), as they are bound.
+    if (twattila::pass_dump::internal::enabled.load()) {
+      static constexpr auto DUMP = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+        auto* native = twattila::anti_aliasing::internal::ImmediateContext(command.cmd_list);
+        twattila::pass_dump::Begin(native, (command.matched_shader_hash == 0x00016F65u) ? "game.points" : "game.bloom_source");
+        return {};
+      };
+      for (const uint32_t shader_hash : {0x00016F65u, 0xCB39FE73u}) {
+        renodx::utils::command_action::Register(DUMP, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+      }
+    }
     // A dump of every draw looks before the motion's own callback puts the game's bindings back.
     twattila::pass_dump::internal::restore_game_state = twattila::object_motion::internal::RestoreBindings;
     twattila::pass_dump::internal::game_shaders = [](reshade::api::command_list* cmd_list) {
@@ -4916,7 +4995,8 @@ bool AttachAddon() {
   // revision they test). 6, Faster Fatigue Lookups on. 7, Battle Hand-over on (no player could set it before: its row
   // was hidden, then greyed reading Off, so a saved Off is the old default's). 8, Denoise Before Tone Mapping On (its row
   // hidden). 9, Rarer Objects in the Rays On. 10, Back-Face Rejection on, by the planes (its line after 9's: ClearSavedRows
-  // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). A later port default change takes the
+  // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). 14, Torch and Fire Shadow Softness
+  // saved at its old default, 0.25 m: 0.04 since; any other value is a choice and stays. A later port default change takes the
   // next number, its line after the last one's: a lower number after a higher one never runs.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
@@ -4928,6 +5008,14 @@ bool AttachAddon() {
     float saved = 0.f;
     return reshade::get_config_value(nullptr, preset.c_str(), "WaterCaustics", saved) && saved != 1.f;
   });
+  // 2, with the light through the game's own waves: a saved 0.5, the tile's default, becomes 1, the light as it is. A start that
+  // shows it by its environment alone has a revision of its own: the tile's 0.5 may be saved again after it.
+  if (water_light_shown) {
+    twattila::graphics_page::ClearSavedRows(2, {"WaterCaustics"}, (twattila::water_light::SHOWN ? "WaterCausticsRevision" : "WaterCausticsTestRevision"), [](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "WaterCaustics", saved) && saved != 0.5f;
+    });
+  }
   if constexpr (ATTILA64) {
     twattila::graphics_page::ClearSavedRows(1, {"FewerConstantUploads"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(2, {"EffectsOnAllCores", "KeepRenderCoreFree"}, "Attila64SettingsRevision");
@@ -4994,6 +5082,10 @@ bool AttachAddon() {
       }
       reshade::set_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", 13);
     }
+    twattila::graphics_page::ClearSavedRows(14, {"RayTracedLightSoftness"}, "Attila64SettingsRevision", [](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedLightSoftness", saved) && saved != 0.25f;
+    });
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
@@ -5048,6 +5140,7 @@ bool AttachAddon() {
     // 64-bit only: the 32-bit add-on is frozen.
     twattila::view_share::SetTargetSizes(std::array<const char*, 1>{"g_page_touch_constants"});
   }
+  twattila::material_id::InstallMarks(MARKED_SHADERS);  // before the object motion's: it draws the moving draws itself
   // Before the Light Bounce's (its callback draws the sun draw again).
   twattila::anti_aliasing::Install(LIGHT_BOUNCE_DRAWS, {.shaders = MOTION_SHADERS,
                                                         .wind_pixel_shader = __motion_wind_past,
@@ -5065,6 +5158,7 @@ bool AttachAddon() {
   twattila::frame_generation::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &shader_injection,
                                       sizeof(shader_injection), __fg_hdr10, twattila::frame_generation::internal::INJECTION_SLOT, __fg_sdr,
                                       &shader_injection.sdr_linear_output);
+  twattila::frame_generation::InstallHaze({.code = __fg_haze, .strength = &shader_injection.uvdistort});
   // Ray tracing's sun draw hooks first: the screen-space shadows read its trace.
   // Their lighting buffer's ambient cube at c2 (lighting_VS_PS): the paths' sky; its sun_colour at c1 (B6DA03C5, C64DB947,
   // 9ECED7F8: N.L x the G-buffer's albedo^2 x (1 - its reflectivity) x c1 x 0.004 with c11.x, the shadow): their sun.
@@ -5074,6 +5168,7 @@ bool AttachAddon() {
   // The G-buffer's colour squared (gamma 2).
   twattila::screen_space_shadows::InstallThin(THIN_SHADERS, 2.f);
   twattila::water_effects::water_shaders = WATER_SHADERS;
+  twattila::water_effects::light_from_waves = water_light_shown;
   renodx::utils::pipeline::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twattila::grass_fade::Install(GRASS_FADE_SHADERS);
   // The AO pass before the ray tracing (the rays' AO goes over the pass's own output), both before the Light Bounce (it
@@ -5153,7 +5248,7 @@ bool AttachAddon() {
   twattila::rt_scene::InstallPointShadowLights(&rt_sliders.game_point_shadows);
   twattila::rt_scene::InstallLinearFalloff(twattila::rt_scene::LINEAR_FALLOFF_LIGHT_SHADERS);
   if constexpr (ATTILA64) {
-    twattila::torch_di_host::Install();
+    twattila::torch_di_host::Install(LIGHT_BOUNCE_DRAWS);
   }
   // The battle fog's ray-traced shadows (its shader replaced: shaders/battlefog00).
   twattila::rt_scene::InstallFogShadows(twattila::rt_scene::FOG_SHADERS);
@@ -5191,6 +5286,10 @@ bool AttachAddon() {
     if constexpr (ATTILA64) {
       renodx::utils::command_action::Register(
           twattila::water_effects::OnWaterBed, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+      if (water.caustics) {
+        renodx::utils::command_action::Register(
+            twattila::water_light::OnWaterLightDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+      }
     }
   }
   if constexpr (ATTILA64) {
@@ -5204,8 +5303,16 @@ bool AttachAddon() {
   twattila::light_bounce::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
   twattila::screen_space_shadows::SetSmokeOcclusion(&twattila::smoke_map::Occlusion);
+  twattila::rt_scene::SetFogSmoke(&twattila::smoke_map::MakeForFog);
+  twattila::rt_scene::SetSmokeDimmed(&twattila::smoke_map::Dimmed);
   // After the smoke's capture on the same draws (it sees the game's targets and camera).
   twattila::particle_layer::Install(twattila::rt_scene::PARTICLE_VERTEX_SHADER_HASHES, PARTICLE_LAYER_READERS);
+  if constexpr (ATTILA64) {
+    // FSR's masks for the lit particles. Not the particles' overlay (B7F72E2D, AC4F3EC6, BEFF28E2), distortion, shadow and wireframe
+    // passes, the borders and the fire arcs: they write no cover, and what reaches the lit scene shows in the picture before particles.
+    twattila::anti_aliasing::InstallFsrMasks(twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADER_HASHES, __aa_fsr_masks);
+    twattila::particle_layer::cover_source = {.target = twattila::anti_aliasing::LayerCover, .blend = twattila::anti_aliasing::LayerCoverBlend};
+  }
   // After the particles' layer on the same draws: the upscaler takes the scene with them in it.
   if constexpr (ATTILA64) {
     twattila::anti_aliasing::InstallSceneReaders(
@@ -5214,6 +5321,9 @@ bool AttachAddon() {
   twattila::anti_aliasing::InstallSharpener(&SharpenFrame);
 
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
+  if constexpr (ATTILA64) {
+    reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_light::OnDestroyDevice);
+  }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
   twattila::device_loss::InstallLast();
 
@@ -5228,6 +5338,9 @@ void DetachAddon() {
   twattila::buffer_pool::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
+  if constexpr (ATTILA64) {
+    reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_light::OnDestroyDevice);
+  }
   twattila::particle_layer::Uninstall();
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
@@ -5289,6 +5402,7 @@ void DetachAddon() {
   }
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
   if constexpr (ATTILA64) {
+    renodx::utils::command_action::Unregister(twattila::water_light::OnWaterLightDraw);
     renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterBed);
     renodx::utils::command_action::Unregister(twattila::anti_aliasing::OnLateDepthDraw);
   }
@@ -5305,6 +5419,8 @@ void DetachAddon() {
   twattila::rt_scene::Uninstall();
   twattila::screen_space_shadows::SetExtraOcclusion(nullptr);
   twattila::screen_space_shadows::SetSmokeOcclusion(nullptr);
+  twattila::rt_scene::SetFogSmoke(nullptr);
+  twattila::rt_scene::SetSmokeDimmed(nullptr);
   twattila::smoke_map::Uninstall();
   talesofarise::pixel_trace::Stop();
 

@@ -1733,7 +1733,8 @@ constexpr std::array<twattila::rt_scene::SceneShader, 47> SCENE_SHADERS = {{
     // One vertex shader for the main and the shadow pass (vs30_main = vs30_shadow; no low quality build of the shadow
     // pass), TEXCOORD0 the world. [OURS] every_draw: their instances' rows come from a dynamic buffer outside a draw's
     // key, and a banner dropped as "the same draw" would be missing in the acceleration structure. A banner in several
-    // cascades is there as often, at the same place: no ray counts it twice (rt_sun.hlsli SunRay). [OURS] whole cloth:
+    // cascades is there as often, at the same place: with Light Through All Banners each copy takes its share of the sun
+    // (rt_sun.hlsli SunRay: 0.35 a copy; two copies 0.12). RTXDI's scene holds each thing once. [OURS OP-213] whole cloth:
     // the flags' shadow pixel shader 3ACDFE9B cuts the torn lower edge by up to eight masks, each with a rectangle of
     // its own (3 to 12 % of the cloth); a row holds one mask. The poles' shader also draws ships' damage parts in the
     // main view: the row above. Test: test/tw_rome2_banners.
@@ -2135,11 +2136,10 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   twattila::texture_lod_bias::SetWrappingTrilinear(lod_bias_trilinear_row != 0.f);
   rt_settings.shadows_only = rt_settings.shadows_only && rays_skip_cascades_row != 0.f;
   SetShadowCascades(shadow_cascades_row != 0.f && rt_settings.shadows_only);
-  // The smoke's shadows without rays: the rays bring their own smoke.
+  // The smoke's shadows without rays: the rays bring their own smoke; at Smoke Shadow Quality's Shadow Map it comes from the map.
   auto smoke_map_settings = smoke_map_sliders;
-  if (rt_settings.sun_shadows) smoke_map_settings.strength = 0.f;
+  smoke_map_settings.strength = twattila::rt_scene::SmokeMapStrength(&rt_settings, smoke_map_settings.strength);
   twattila::smoke_map::Update(smoke_map_settings);
-  rt_settings.stream_particles = smoke_map_settings.strength > 0.f;
   twattila::rt_scene::Update(rt_settings);
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;

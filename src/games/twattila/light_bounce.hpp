@@ -250,7 +250,7 @@ constexpr UINT CONSTANTS_COUNT = 4;
 constexpr size_t LIGHTING_CONSTANTS = 0;
 constexpr size_t CAMERA_CONSTANTS = 2;
 constexpr float HISTORY_SHARE = 0.95f;  // at most (about the last 20 frames; fewer where newly seen; none under RR: Update)
-constexpr UINT PREPARED_LEVELS = 6;     // the prepared textures' own size and 1/2 to 1/32 of it
+constexpr UINT PREPARED_LEVELS = 6;     // the prepared textures' own size and 1/2 to 1/32 of it (1/64 too: Prepare)
 // Directional Light Bounce's views at t56-t59: a bounce target's (g, w) and zonal amplitude (t56-t57: the trace's for the
 // resolve, the resolve's for the denoiser, the apply's), the last history's (t58-t59: the trace's Checkerboard, the
 // resolve).
@@ -273,8 +273,8 @@ struct ShTargets {
 // reads every level.
 struct PreparedTarget {
   ComPtr<ID3D11Texture2D> texture;
-  std::array<ComPtr<ID3D11RenderTargetView>, PREPARED_LEVELS> level_rtvs;
-  std::array<ComPtr<ID3D11ShaderResourceView>, PREPARED_LEVELS> level_srvs;
+  std::array<ComPtr<ID3D11RenderTargetView>, PREPARED_LEVELS + 1> level_rtvs;
+  std::array<ComPtr<ID3D11ShaderResourceView>, PREPARED_LEVELS + 1> level_srvs;
   ComPtr<ID3D11ShaderResourceView> srv;  // every level
 };
 
@@ -444,7 +444,8 @@ struct Runtime {
   std::span<const SunDraw> draws;  // Install's
   Run run;
   LightTwin twin;
-  ID3D11Texture2D* light_seen = nullptr;  // the game's own light buffer behind a main view's sun draw since the last present
+  ID3D11Texture2D* light_seen = nullptr;  // the game's own light buffer behind a main view's sun draw or torch light since the last present
+  ComPtr<ID3D11Device> light_device;      // and its device
   bool fallback_logged = false;
 #endif
 };
@@ -456,8 +457,8 @@ inline float PowerOfTwo(float exponent, float most) {
 
 static Runtime runtime;
 
-// Our Denoiser smooths the bounce the frame shows: not one NRD cleaned (the rays'; its resolve over frames stays, NRD's texels are
-// coarser). The screen-space trace that stands in for rays that gave none is no signal of NRD's.
+// Our Denoiser smooths the bounce the frame shows: not one NRD cleaned (the rays'; below Full its resolve over frames stays, NRD's
+// texels are coarser). The screen-space trace that stands in for rays that gave none is no signal of NRD's.
 inline bool DenoiserSmooths() {
   const auto& objects = runtime.objects;
   const bool rays = (objects.held_frame == runtime.frame ? objects.held_rays : objects.traced_rays);
@@ -487,6 +488,11 @@ static std::atomic<MaterialView> material_id_of = nullptr;
 static std::atomic_bool run_pending = false;
 static std::atomic<const ID3D11Buffer*> run_camera = nullptr;
 static std::atomic_bool run_camera_changed = false;
+// The path-traced torches' own pass at the end of the main view's sun draws (torch_di_host.hpp OnSunEnd; null: none), after the
+// pending run's composite and before the next command, while it is due. `pixel_shader`: that command's, 0 where it is no draw.
+using SunEnd = void (*)(reshade::api::command_list* cmd_list, uint32_t pixel_shader);
+static std::atomic<SunEnd> sun_end = nullptr;
+static std::atomic_bool sun_end_due = false;
 // Whether this frame's sun draws can join a run (Update: the composite, the Light Bounce on, the light buffer in its twin): no
 // other frame needs material_id.hpp's plane.
 static std::atomic_bool takes_runs = false;
@@ -611,7 +617,12 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   };
   const UINT width = (light_desc.Width + scale - 1) / scale;
   const UINT height = (light_desc.Height + scale - 1) / scale;
-  objects.prepared_levels = std::min<UINT>(PREPARED_LEVELS, std::bit_width(std::max(width, height)));
+  // The published reach's samples cover their level's texel (light_bounce_trace.hlsli), which grows with the distance to the last level:
+  // NVIDIA's own ends at 32 pixels at 1920 x 1080 (Mara, McGuire, Nowrouzezahrai and Luebke 2016, section 3.4, its MAX_MIP_LEVEL 5), so 64
+  // at 3840 x 2160. Six levels have that at Half and more at Quarter; at Full they end at 32, and the far samples left gaps between them (a
+  // plain room got 0.94 of its light, at Quarter 0.98): one level more there, at every render size (measured at 4K alone; at 1920 x 1080 it is
+  // one past NVIDIA's end, for samples 512 pixels away and more).
+  objects.prepared_levels = std::min<UINT>(PREPARED_LEVELS + ((PLANES_BUILT && scale == 1u) ? 1u : 0u), std::bit_width(std::max(width, height)));
   const auto make_prepared = [&](DXGI_FORMAT format, PreparedTarget* prepared) {
     const D3D11_TEXTURE2D_DESC desc = {
         .Width = width,
@@ -848,8 +859,17 @@ inline void DropRun() {
   runtime.run = {};
   runtime.twin = {};
   runtime.light_seen = nullptr;
+  runtime.light_device.Reset();
   run_pending.store(false, std::memory_order_relaxed);
   run_camera.store(nullptr, std::memory_order_relaxed);
+}
+
+// A main view's `light` drawn into: the next present's SwitchTwin takes it where it is the game's R11G11B10_FLOAT. Under the lock.
+inline void SeeLight(ID3D11Device* device, ID3D11Texture2D* light, const D3D11_TEXTURE2D_DESC& desc) {
+  if (composite_form.load(std::memory_order_relaxed) != FORM_PER_DRAW && desc.SampleDesc.Count == 1 && desc.Format == DXGI_FORMAT_R11G11B10_FLOAT) {
+    runtime.light_seen = light;
+    runtime.light_device = device;
+  }
 }
 
 // `twin_of` in the add-on. Under the lock (OnSunDraw).
@@ -1024,6 +1044,25 @@ inline bool EndRun(ID3D11DeviceContext* native) {
   return internal::EndRun(native);
 }
 
+// The path-traced torches are about to be added to the light buffer in target 0 (torch_di_host.hpp): its RGBA16F twin is asked for
+// as a sun draw's is, so that what they add up to is not cut by R11G11B10, also with the Light Bounce off (each of the torches' own
+// two textures still is: dlaa_bridge.hpp).
+inline void TorchesJoinLight(ID3D11DeviceContext* native) {
+  ComPtr<ID3D11RenderTargetView> target;
+  native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+  if (target == nullptr) return;
+  ComPtr<ID3D11Resource> resource;
+  target->GetResource(resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> light;
+  if (FAILED(resource.As(&light))) return;
+  D3D11_TEXTURE2D_DESC desc = {};
+  light->GetDesc(&desc);
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  const std::unique_lock lock(internal::runtime.mutex);
+  internal::SeeLight(device.Get(), light.Get(), desc);
+}
+
 // The game wrote `buffer`'s constants (anti_aliasing.hpp's camera uploads): a run that began with them takes no more
 // draws. Takes no lock (the caller holds its own).
 inline void CameraUploaded(const ID3D11Buffer* buffer) {
@@ -1042,18 +1081,22 @@ inline ID3D11DeviceContext* NativeContext(reshade::api::command_list* cmd_list) 
 }
 
 // Every draw, dispatch and indirect command, before the callbacks of its own shader (which may read the light): the
-// pending run ends, but at a sun draw of the main view's, which OnSunDraw takes into it or ends it for.
+// pending run ends, but at a sun draw of the main view's, which OnSunDraw takes into it or ends it for. Then the torches' pass.
 constexpr auto OnRunEnd = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (!run_pending.load(std::memory_order_relaxed)) return {};
+  if (!run_pending.load(std::memory_order_relaxed) && !sun_end_due.load(std::memory_order_relaxed)) return {};
   auto* native = NativeContext(command.cmd_list);
   if (native == nullptr) return {};
   using Arguments = typename Context::ArgumentType;
+  uint32_t hash = 0;
   if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
                 || std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
-    const uint32_t hash = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader);
+    hash = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader);
     if (std::ranges::find(runtime.draws, hash, &SunDraw::shader_hash) != runtime.draws.end() && frame_history::MainViewport(native)) return {};
   }
   light_bounce::EndRun(native);
+  if (sun_end_due.load(std::memory_order_relaxed)) {
+    sun_end.load(std::memory_order_relaxed)(command.cmd_list, hash);
+  }
   return {};
 };
 
@@ -1065,6 +1108,9 @@ struct RunEndEvent<Result (*)(reshade::api::command_list*, Arguments...)> {
   static Result On(reshade::api::command_list* cmd_list, Arguments... /*arguments*/) {
     if (run_pending.load(std::memory_order_relaxed)) {
       light_bounce::EndRun(NativeContext(cmd_list));
+    }
+    if (sun_end_due.load(std::memory_order_relaxed)) {
+      sun_end.load(std::memory_order_relaxed)(cmd_list, 0u);
     }
     return Result();
   }
@@ -1188,10 +1234,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
 
 #if defined(RENODX_TW_TRACED_GI_FORM)
     left_out.native = nullptr;
-    if (internal::composite_form.load(std::memory_order_relaxed) != internal::FORM_PER_DRAW && !msaa
-        && light_desc.Format == DXGI_FORMAT_R11G11B10_FLOAT) {
-      runtime.light_seen = light_texture.Get();
-    }
+    internal::SeeLight(device.Get(), light_texture.Get(), light_desc);
     // The draw taken into a run: its bounce then comes with the run's composite. False: per draw, as before. A draw the pending
     // run cannot hold (another view, G-buffer or camera, a stencil value an earlier draw of it takes, a ninth) ends that run
     // first: the game's sun draws replace the light under them, so one composite after both would add the earlier draw's bounce
@@ -1528,6 +1571,12 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // Directional Light Bounce: the screen-space trace's (the rays' have none: the bounce as without it).
       objects.sh_traced = objects.directional && !rays;
       runtime.settings.directional = (objects.sh_traced ? 1.f : 0.f);
+      // NRD's bounce at a texel a render pixel is finished: no second average over frames behind it [NV: NRD-Sample
+      // Composition.cs.hlsl:74, one load of the denoised light]. Below Full without its SH mode the resolve stays: the texels are
+      // coarser than the pixels.
+      if (rays && scale == 1 && dlaa_bridge::bridge.nrd_bounce) {
+        runtime.settings.history = 0.f;
+      }
       upload("bounce.constants_trace");
       // Else the prepared light and geometry's levels, each from the one above (that level only, at t46-t47): Attila 64's trace takes
       // the planes' in the geometry's place, drawn first (its samples' patches lie on them, light_bounce_trace.hlsli).
@@ -1814,14 +1863,15 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
     internal::EndRun(context.Get());
   }
   ID3D11Texture2D* const light = std::exchange(internal::runtime.light_seen, nullptr);
+  const ComPtr<ID3D11Device> light_device = std::exchange(internal::runtime.light_device, nullptr);
   if (internal::runtime.twin.texture && internal::alpha_reader.load(std::memory_order_relaxed) != nullptr) {
     internal::TakeTwinBack(true);
     renodx::utils::log::i("[Total War] Light Bounce: the light buffer is R11G11B10 again: the game made a blend that reads its alpha.");
   } else if (light != nullptr && !(internal::runtime.twin.refused && internal::runtime.twin.original == light)
-             && internal::runtime.objects.device) {
+             && light_device) {
     ComPtr<ID3D11DeviceContext> context;
-    internal::runtime.objects.device->GetImmediateContext(context.GetAddressOf());
-    internal::SwitchTwin(context.Get(), internal::runtime.objects.device.Get(), light);
+    light_device->GetImmediateContext(context.GetAddressOf());
+    internal::SwitchTwin(context.Get(), light_device.Get(), light);
   }
   internal::takes_runs.store(internal::composite_form.load(std::memory_order_relaxed) == internal::FORM_COMPOSITE
                                  && sliders.strength > 0.f && internal::runtime.twin.texture,
@@ -1967,7 +2017,8 @@ inline void Install(std::span<const SunDraw> draws) {
                                              | renodx::utils::command_action::COMMAND_TYPE_DISPATCH
                                              | renodx::utils::command_action::COMMAND_TYPE_INDIRECT});
     renodx::utils::command_action::fast::SetGate(internal::OnRunEnd, {.active = [](reshade::api::command_list*) {
-                                                   return internal::run_pending.load(std::memory_order_relaxed);
+                                                   return internal::run_pending.load(std::memory_order_relaxed)
+                                                          || internal::sun_end_due.load(std::memory_order_relaxed);
                                                  }});
     reshade::register_event<reshade::addon_event::destroy_swapchain>(OnDestroySwapchain);
   }

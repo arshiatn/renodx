@@ -8,11 +8,20 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v46's block read as v43's", "  if (version >= 46) return sizeof(Shared);\n", ""),
+  ("v71's block read as v69's", "  if (version >= 71) return sizeof(Shared);\n", ""),
+  ("v69's block read as v68's", "  if (version >= 69) return offsetof(Shared, fg_haze);  // v70: no bytes\n", ""),
+  ("v68's block read as v67's", "  if (version >= 68) return offsetof(Shared, fsr_masks);\n", ""),
+  ("v67's block read as v65's", "  if (version >= 67) return offsetof(Shared, rt_smoke_map);\n", ""),
+  ("v65's block read as v46's", "  if (version >= 65) return offsetof(Shared, rt_sun_share);  // v66: no bytes\n", ""),
+  ("v46's block read as v43's", "  if (version >= 46) return offsetof(Shared, fg_world);  // v64: no bytes\n", ""),
   ("v43's block read as v42's", "  if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes\n", ""),
   ("v42's block read as v43's", "return offsetof(Shared, rt_eye);  // v42", "return sizeof(Shared);  // v42"),
   ("a field before the block's end", "  float rt_eye[4] = {};\n", "  uint32_t rt_new[2] = {};\n  float rt_eye[4] = {};\n"),
-  ("a field after it without a version", "  uint32_t rt_light_fill = 0;\n", "  uint32_t rt_light_fill = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v65's without a version", "xyz, w 0 (v67's handles start on 8 bytes)\n", "\n  uint64_t rt_new = 0;\n"),
+  ("a field after v67's without a version", "  uint64_t rt_sun_share_tint = 0;\n", "  uint64_t rt_sun_share_tint = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v68's without a version", "  uint64_t rt_smoke_views = 0;\n", "  uint64_t rt_smoke_views = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v69's without a version", "  uint32_t fsr_inputs = 0;\n", "  uint32_t fsr_inputs = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v71's without a version", "  uint32_t fg_haze_end = 0;  // 0 (the block ends on 8 bytes)\n", "  uint32_t fg_haze_end = 0;\n  uint64_t rt_new = 0;\n"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 
@@ -33,10 +42,12 @@ def main(root, out):
       print(text[:2000])
       failed = True
   source = (header / "dlaa_bridge.h").read_text(encoding="utf-8")
-  # The number moves with each merge: read here. In the copies the poses' version is lowered too, or its own assertion answers for the block's.
+  # The number moves with each merge: read here. The fault is the number before the last field's, no lower: another constant's own
+  # assertion (RT_UNIFIED_PATHS) would answer for the block's. In the copies the poses' version is lowered for the same reason.
   version = re.search(r"^constexpr uint32_t VERSION = \d+;", source, re.M).group()
+  fields = int(re.search(r"if \(version >= (\d+)\) return sizeof\(Shared\);", source).group(1))
   source = re.sub(r"^(constexpr uint32_t RT_SET_POSES_VERSION) = \d+;", r"\1 = 45;", source, flags=re.M)
-  faults = [*FAULTS, ("the fields without their version", version, "constexpr uint32_t VERSION = 45;")]
+  faults = [*FAULTS, ("the fields without their version", version, f"constexpr uint32_t VERSION = {fields - 1};")]
   for index, (name, old, new) in enumerate(faults):
     if source.count(old) != 1:
       print(f"INVALID: {name}: its text is there {source.count(old)} times")

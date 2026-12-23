@@ -35,6 +35,7 @@ struct RAB_Surface {
   float view_depth;
   uint4 texel;
   uint4 members;
+  float3 sun_origin;  // its sun rays' start (DI_SUN: di_sun_origin)
 #endif
 };
 struct RAB_LightInfo {
@@ -49,6 +50,10 @@ struct RAB_LightSample {
   uint light;  // its light (RTXDI_InvalidLightIndex: none)
   bool last;   // as RAB_LightInfo's
   float solid_angle_pdf;  // the cone's (tw_rt_di 13 reads it; RTXDI skips an analytic light's, and every light here is one)
+  float3 direction;       // SUN_LIGHT: the way toward its point (it has no position)
+#endif
+#if defined(LAST_SCENE_PASS)
+  bool moved;  // asked for a history whose surface moved: DiMovedSurface's
 #endif
 };
 
@@ -56,6 +61,8 @@ struct RAB_LightSample {
 #include "Rtxdi/DI/ReSTIRDIParameters.h"
 
 #if defined(PATH_DI)
+#include "./rt_light_point.hlsli"
+
 // With `previous` a light of the last trace's list, by its index there and with that trace's place and colour.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:117 RAB_LoadLightInfo. [NV: RTXDI FullSample
 // RtxdiApplicationBridge\RAB_LightInfo.hlsli:30: the light data keeps the last frame's lights too]
@@ -81,16 +88,17 @@ float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) { return surface.origin; }
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:154 RAB_GetLightTargetPdfForVolume. [NV: RTXDI FullSample
 // PolymorphicLight.hlsli:266-275, RTXPT Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:304-313: a point light's
 // colour at its falloff from the volume's average distance (:107, a fitted curve)], the falloff the game's (LightLinear's
-// kinds).
+// kinds). A real torch's own is that inverse square, the same average distance, without an end [NV: RTXPT the same, :70-80, :304-313].
 float RAB_GetLightTargetPdfForVolume(RAB_LightInfo light, float3 center, float radius) {
   const ListedLight torch = ListedLightOf(light.index, false);
   const float reach = torch.place.w;
   const float light_distance = distance(torch.place.xyz, center);
   const float inside = max(light_distance - radius, 0.f);
   const float outside = max(light_distance - 4.3f * radius, 0.f);
-  if (outside >= reach) return 0.f;
   const float spread = light_distance + 1.1547f * radius;
   const float average = light_distance + radius * radius * radius / (spread * spread);
+  if ((torch.kind & TORCH_REAL) != 0u) return Luminance(max(torch.colour, 0.f)) * TorchFalloff((torch.kind & LIGHT_LINEAR) != 0u, average, reach);
+  if (outside >= reach) return 0.f;
   // [OURS: the game's lights end at their reach, RTXDI's inverse square never reaches 0, so the weight keeps a least value
   // where a surface could still take the light. Halfway from the volume's nearest point to the reach: a light gives a
   // surface of the volume at most 4 (2: linear) times its weight. And a 16th for a light that reaches none of the volume but
@@ -110,36 +118,58 @@ RAB_LightSample RAB_EmptyLightSample() {
   light_sample.light = RTXDI_InvalidLightIndex;
   return light_sample;
 }
+#if defined(LAST_SCENE_PASS)
+static RAB_Surface di_today;  // the pass's own pixel's, set by its main
+// Whether the history's surface is gone from its last place (rt_camera.hlsli SurfaceGone, each light by its own start). With the last
+// trace's scene never: it is still there.
+bool DiHistoryMoved(RAB_Surface history, uint light) {
+  return (di_flags & DI_LAST_SCENE) == 0u
+         && SurfaceGone(float4(history.position, history.depth), (light == SUN_LIGHT) ? history.sun_origin : history.origin);
+}
+// The surface such a history is weighed at, its light sample, its target and its ray: this pixel's place and material of today, the
+// history's shading normal [NV: RTX Remix RtxdiApplicationBridge.slangh:1026-1068, which NVIDIA's reuse asks for all three: its RTXDI's
+// ResamplingFunctions.slangh:716-752], and the history's tile list [Lin et al. 2022 eq. 15, Wyman et al. 2023 Tip 3.11 + 7.1.1: a sample
+// counts where its own pixel could have picked it].
+RAB_Surface DiMovedSurface(RAB_Surface history) {
+  RAB_Surface surface = di_today;
+  surface.normal = history.normal;
+  surface.texel.x = (di_today.texel.x & 0xFF000000u) | (history.texel.x & 0xFFFFFFu);  // the game's light reads the normal there
+  surface.members = history.members;
+  return surface;
+}
+#endif
 // A point of the light seen from the surface's ray origin, `uv` in 0-1 each: under Ray Reconstruction of a sphere of
 // radius light_size, even over the solid angle it covers there (its near side), else its centre.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight. [NV: RTXPT
 // Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107 SphereLight::CalcSample, :278 PointLight::CalcSample]. The
 // target is the light from that point over this pdf (RAB_GetLightSampleTargetPdfForSurface): the game's light, which its shader
-// takes from the light's centre, is the same for every point; a real one (torch_falloff.hlsli) is the point's. A surface inside
-// the sphere takes its centre [NV: the forest sample's shaders/scene/light_sampling.h:44-46; RTXPT's gets no light there].
+// takes from the light's centre, is the same for every point. A surface inside the sphere takes its centre [NV: the forest
+// sample's shaders/scene/light_sampling.h:44-46; RTXPT's gets no light there].
+// A real torch (torch_falloff.hlsli) is a sphere with every denoiser, its light the point's own, so the point is the one the lit
+// place sees [NV: RTXPT the same file, :107]; the shadow ray goes to it from the ray origin.
+// The sun: a point of its disk, evenly over it, as the hybrid's own sun ray takes them [NV: RTXDI FullSample
+// PolymorphicLight.hlsli DirectionalLight::calcSample].
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
   RAB_LightSample light_sample = RAB_EmptyLightSample();
-  // (A light of the last list is a place in it: RAB_TranslateLightIndex, or the last trace's own reservoir's.)
-  if (light.last || light.index < listed_lights) {
-    light_sample.position = DiLightOf(light.index, light.last).place.xyz;
-    light_sample.solid_angle_pdf = 1.f;
-    const float3 to_light = light_sample.position - surface.origin;
-    const float distance_squared = dot(to_light, to_light);
-    const float radius_squared = light_size * light_size;
-    if (light_size > 0.f && (flags & RECONSTRUCTED) != 0u && distance_squared > radius_squared) {
-      const float light_distance = sqrt(distance_squared);
-      const float3 axis = to_light / light_distance;
-      const float least_cosine = sqrt(1.f - radius_squared / distance_squared);  // the sphere's edge
-      const float cosine = lerp(least_cosine, 1.f, uv.y);
-      const float sine_squared = max(1.f - cosine * cosine, 0.f);
-      // DiskPoint's point of the unit disk at that angle is the direction's part across the axis.
-      const float3 direction = axis * cosine + DiskPoint(axis, 1.f, float2(sine_squared, uv.x));
-      light_sample.position =
-          surface.origin + direction * (light_distance * cosine - sqrt(max(radius_squared - distance_squared * sine_squared, 0.f)));
-      light_sample.solid_angle_pdf = 1.f / (6.28318531f * (1.f - least_cosine));
+#if defined(LAST_SCENE_PASS)
+  // (A light of the last list is asked for at a history's surface alone, RTXDI's bias correction.)
+  light_sample.moved = light.last && DiHistoryMoved(surface, light.index);
+  if (light_sample.moved) surface = DiMovedSurface(surface);  // the light's point
+#endif
+  if (light.index == SUN_LIGHT) {
+    if ((di_flags & DI_SUN) != 0u) {
+      light_sample.direction = SunLightPoint(DiSunOf(light.last).toward.xyz, uv);
+      light_sample.solid_angle_pdf = 1.f;
+      light_sample.light = light.index;
+      light_sample.last = light.last;
     }
+    // (A light of the last list is a place in it: RAB_TranslateLightIndex, or the last trace's own reservoir's.)
+  } else if (light.last || light.index < listed_lights) {
+    const DiLocalLight torch = DiLightOf(light.index, light.last);
     light_sample.light = light.index;
     light_sample.last = light.last;
+    light_sample.position = LightPoint(torch.real ? surface.position : surface.origin, torch.place.xyz,
+                                       (torch.real || (flags & RECONSTRUCTED) != 0u) ? light_size : 0.f, uv, torch.real, light_sample.solid_angle_pdf);
   }
   return light_sample;
 }
@@ -168,6 +198,21 @@ bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamp
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148 RAB_GetLightSampleTargetPdfForSurface.
 float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Surface surface) {
   if (light_sample.light == RTXDI_InvalidLightIndex) return 0.f;
+#if defined(LAST_SCENE_PASS)
+  if (light_sample.moved) surface = DiMovedSurface(surface);  // the target
+#endif
+  if (light_sample.light == SUN_LIGHT) {
+    // What the game's sun shader adds with the whole sun, by its own unscaled colour and the way the light travels
+    // (tw_sun_light.hlsli SunLightWeight).
+    const DiSun given = DiSunOf(light_sample.last);
+    if (given.toward.w == 0.f || !(given.light.w > 0.f)) return 0.f;
+#if defined(CONTROL_DI_SUN_UNDIVIDED)
+    const float3 colour = given.light.rgb;  // tests only: must fail A-6
+#else
+    const float3 colour = given.light.rgb / given.light.w;
+#endif
+    return SunLightWeight(DiLightSurface(surface.texel, surface.position), -given.toward.xyz, colour, sun[uint2(1, 0)].xyz, given.light.w);
+  }
   // dev: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148: target 0 for a light the tile does not list; such a
   // light keeps the game's unshadowed light. The tiles list this trace's lights: one of the last trace's by its place here.
   if ((lights_in_bounce & LIGHTS_ALL) == 0u) {
@@ -195,7 +240,9 @@ float RAB_EvaluateEnvironmentMapSamplingPdf(float3 direction) { return 0.f; }
 #if defined(PATH_DI)
 // A ray from the surface to the sample's point of the light (DiVisible: alpha-tested, grass and smoke passed).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility.
+// The sun's is the solid ray in every pass: its exact ray is rt_di_shade's own.
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(surface.sun_origin, light_sample.direction);
   return DiVisible(surface.origin, light_sample.position);
 }
 #else
@@ -209,6 +256,9 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sa
 // discrepancy, Rtxpt\Shaders\PathTracer\Utils\StatelessSampleGenerators.hlsli:79, :92, :105]; the first hash Pcg4d, every
 // helper pass's (rt_scene.hlsli Random), the draws RTXDI's own [NV: RTXDI-Library Utils\RandomSamplerState.hlsli:77, :85].
 RTXDI_RandomSamplerState RabSampler(uint4 lanes) {
+#if defined(NOISE_SEED_TERM)
+  lanes.w ^= noise_seed * 0x9E3779B9u;  // a harness seed (lab builds; 0: the game's numbers), rt_scene.hlsli noise_seed
+#endif
   return RTXDI_CreateRandomSamplerFromDirectSeed(Pcg4d(lanes).y, 0u);
 }
 
@@ -270,6 +320,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   if ((model != TW_POINT_LIGHT_SLM && model != TW_POINT_LIGHT_SKIN) || !(dot(normal, normal) > 9.99895e-7f)) return surface;
   surface.normal = normalize(normal);
   surface.origin = position.xyz + di_origin[previous ? 1u - DiParity() : DiParity()][at].xyz;
+  if ((di_flags & DI_SUN) != 0u) surface.sun_origin = position.xyz + di_sun_origin[previous ? 1u - DiParity() : DiParity()][at].xyz;
   surface.position = position.xyz;
   surface.depth = position.w;
   // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:103 RAB_GetSurfaceLinearDepth (motion .z must be this depth's
@@ -317,17 +368,20 @@ bool RAB_AreMaterialsSimilar(RAB_Material a, RAB_Material b) {
          && abs(a.specular - b.specular) <= 0.25f && abs(a.albedo - b.albedo) <= 0.25f;
 }
 
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:109 RAB_ClampSamplePositionIntoView.
+// A neighbour past the picture's edge is the one mirrored at that edge (as rt_pt_common.hlsli's), so no edge pixel is taken by
+// every pixel near it ("prevents the spread of colorful blobs from screen edges").
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_SpatialHelpers.hlsli:20-33.
 int2 RAB_ClampSamplePositionIntoView(int2 pixel, bool previous) {
-  // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:111 the pixel clamped into the render size, the function's
-  // contract.
-  return clamp(pixel, 0, int2(width, height) - 1);
+  const int2 size = int2(width, height);
+  pixel = select(pixel < 0, -pixel, pixel);
+  return select(pixel >= size, 2 * size - pixel - 1, pixel);
 }
 
 // This trace's light index as the last trace's or back (light_maps); -1: none.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139, :141 RAB_TranslateLightIndex; [NV: RTXDI FullSample
 // RtxdiApplicationBridge\RAB_LightInfo.hlsli:50 one read of the frame's index map].
 int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
+  if (index == SUN_LIGHT) return ((di_flags & DI_SUN) != 0u) ? (int)SUN_LIGHT : -1;  // the one sun, the same in every trace
   return (int)OtherListed(index, current_to_previous);  // NO_LISTED_LIGHT is -1
 }
 
@@ -335,19 +389,25 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
 // - DI_LAST_SCENE: in the last trace's scene, for every surface, moving or not: RTXDI's first choice [NV: RTXDI FullSample
 //   RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:71-77; RTX Remix with its kept scene,
 //   shaders\rtx\algorithm\rtxdi\RtxdiApplicationBridge.slangh:1026-1050].
-// - Else in this trace's scene [NV: RTX Remix without the kept scene, the same function]. Open: Remix takes the current
-//   surface where the object moved, else the ray may start inside it (its light comes out too bright); no ray-tracing shader
-//   here knows an object's motion yet (R-2381).
+// - Else in this trace's scene [NV: RTX Remix without the kept scene, the same function], a still surface from its last place, one
+//   that moved from this trace's, as its light sample and its target (DiMovedSurface): at its last place its own body now
+//   blocks the ray, and a sunlit body that comes toward the sun would flicker between 0 and 5 times its light (test/tw_rt_di part 28).
 // The ray and the history's length are one pair: DiTemporalParameters.
+// - The sun's ray asks the same scene; cloth and swaying leaves, not opaque in either, let it pass (SunSeenConservative).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:174 RAB_GetTemporalConservativeVisibility.
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface previous, RAB_LightSample light_sample) {
 #if defined(CONTROL_DI_BIAS_RAY_CURRENT)
   // Tests only: from the current surface [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:703-712, "transient bias"]: a
   // history pixel's own shadow is not asked for, 1-2 % of the light lost where a light is shadowed (R-2379).
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(current.sun_origin, light_sample.direction);
   return DiVisible(current.origin, light_sample.position);
 #elif defined(LAST_SCENE_PASS)
-  return DiVisible(previous.origin, light_sample.position, (di_flags & DI_LAST_SCENE) != 0u);
+  const bool last_scene = (di_flags & DI_LAST_SCENE) != 0u;
+  const bool last_place = !light_sample.moved;
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, last_scene);
+  return DiVisible(last_place ? previous.origin : current.origin, light_sample.position, last_scene);
 #else
+  if (light_sample.light == SUN_LIGHT) return SunSeenConservative(previous.sun_origin, light_sample.direction);
   return DiVisible(previous.origin, light_sample.position);
 #endif
 }
@@ -369,27 +429,13 @@ RTXDI_RuntimeParameters DiRuntimeParameters() {
   parameters.frameIndex = frame;
   return parameters;
 }
-// The bias correction the test switches choose (RTXDI_BIAS_CORRECTION_*; default ray traced; pairwise is the temporal
-// pass's basic).
-// ours: a test switch (RENODX_TW_DI_TEST) over RTXDI's four bias correction modes.
-uint DiBiasCorrection() {
-  const uint mode = (di_flags >> DI_BIAS_SHIFT) & 3u;
-  return (mode == 0u) ? RTXDI_BIAS_CORRECTION_RAY_TRACED
-         : (mode == 1u) ? RTXDI_BIAS_CORRECTION_BASIC
-         : (mode == 2u) ? RTXDI_BIAS_CORRECTION_PAIRWISE
-                        : RTXDI_BIAS_CORRECTION_OFF;
-}
-
-// The history's length in frames, for the temporal reuse and the spatial reuse's target.
-// src: spec:dxvk-remix@a437ee8:src/dxvk/rtx_render/rtx_rtxdi_rayquery.h:95 maxHistoryLength 4 (no preset changes it).
-static const uint DI_HISTORY_FRAMES = 4u;
-// The temporal reuse's settings (the split temporal pass's and the fused pass's): nine tries around the reprojected pixel
-// and a fallback, the permutation. The history's length goes with the bias ray (RAB_GetTemporalConservativeVisibility);
-// NVIDIA's pairs:
-// - RTX Remix's, this one: 4 frames, the history's surface in this trace's scene. Remix drops the last frame's scene only
+// The temporal reuse's settings (the split temporal pass's and the fused pass's) at a pixel: the host's block (rt_di_settings.hpp)
+// and the two rules of RTX Remix's that NVIDIA's block has no field for (DI_HISTORY_REMIX). The history's length goes with the
+// bias ray (RAB_GetTemporalConservativeVisibility); NVIDIA's pairs:
+// - RTX Remix's, the default (HISTORY_R): 4 frames, the history's surface in this trace's scene. Remix drops the last frame's scene only
 //   under Ray Reconstruction with a bounce other than ReSTIR GI (rtx_options.h:652-654); else 4 frames in the last frame's
 //   scene. The helper's path-traced bounce is ReSTIR GI, so the last frame's scene (R-2520) is the open step.
-// - RTXDI FullSample's, not built (R-2520): 20 frames, the ray in the last frame's scene (LightingPasses.h:81
+// - RTXDI FullSample's (HISTORY_F20; runs with R-2520's scene alone): 20 frames, the ray in the last frame's scene (LightingPasses.h:81
 //   enablePrevTLAS; the library's default, ReSTIRDI.cpp:56), so no trail behind a moving shadow. Its direct pass sets that
 //   scene but does not run the ray: its DI\TemporalResampling.hlsl never defines RTXDI_ALLOWED_BIAS_CORRECTION (RTXDI
 //   MinimalSample's does, TemporalResampling.hlsl:16).
@@ -405,18 +451,24 @@ static const uint DI_HISTORY_FRAMES = 4u;
 // src: spec:dxvk-remix@a437ee8:src/dxvk/shaders/rtx/pass/rtxdi/rtxdi_temporal_reuse.comp.slang:90 (the cosine), :109-110.
 // src: spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:53 GetDefaultReSTIRDITemporalResamplingParams (permutation on,
 // at every pixel as RTXPT's Rtxpt\RTXDI\TemporalResampling.hlsl:46-51, whose test for thin, detailed surfaces is commented
-// out; Remix's Ray Reconstruction preset too, rtx_options.cpp:285), the bias correction ray traced (DiBiasCorrection).
-// Not taken from Remix: the history of a surface that the last camera saw flatter dropped by chance
-// (enableDiscardEnlargedPixels, RtxdiApplicationBridge.slangh:995-1023: it needs the last trace's camera; open); its
-// search of eight looks within 5 pixels, each permuted (RTXDI's nine within 4, the first permuted, stand in NVIDIA's
-// unmodified function); a reservoir the final ray finds blocked thrown out (integrator_direct.slangh:536-544); the last
-// frame's best light a candidate more (rtx_rtxdi_rayquery.h:55); spatial radius 30, two neighbours after a disocclusion too
-// (rtx_options.cpp:289); no boiling filter (:307).
-RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surface surface) {
-  RTXDI_DITemporalResamplingParameters parameters = (RTXDI_DITemporalResamplingParameters)0;
-  parameters.maxHistoryLength = DI_HISTORY_FRAMES;
-  parameters.biasCorrectionMode = DiBiasCorrection();
-  const float3 view = normalize(surface.position - sun[uint2(1, 0)].xyz);
+// out; Remix's Ray Reconstruction preset too, rtx_options.cpp:285).
+// The history of a surface that the last camera saw flatter is dropped by chance [NV: RTX Remix
+// shaders\rtx\algorithm\rtxdi\RtxdiApplicationBridge.slangh:995-1023, on by default (rtx_rtxdi_rayquery.h:81)]: a length of 0
+// counts the old sample 0 times. Its place counts as still until the torches know an object's motion (R-2381).
+// Not taken from Remix: its search of eight looks within 5 pixels, each permuted (RTXDI's nine within 4, the first permuted, stand in NVIDIA's
+// unmodified function); a reservoir the final ray finds blocked thrown out (integrator_direct.slangh:536-544: only right where every
+// ray sees the same things, rt_di_presets.hpp drop_blocked_light); the last frame's best light a candidate more (rtx_rtxdi_rayquery.h:55);
+// spatial radius 30, two neighbours after a disocclusion too (rtx_options.cpp:289); no boiling filter (:307): the first pick and the
+// neighbours are FullSample's set, whole.
+// Not taken from FullSample: its final ray's answer kept in the reservoir (ShadingHelpers.hlsli:95), which only sets with
+// reuse_final_ray or skip_fresh_history_ray read (none runs); the picked place and brightness for its denoisers' confidence
+// (TemporalResampling.hlsl:82, ShadeSamples.hlsl:78), an input of NRD that no pass here takes (nrd_d3d12.hpp).
+// `rng`: the pass's own, one number of it drawn where the rule for a turned surface runs.
+RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surface surface, inout RTXDI_RandomSamplerState rng) {
+  RTXDI_DITemporalResamplingParameters parameters = di_settings.temporalResamplingParams;
+  if ((di_flags & DI_HISTORY_REMIX) == 0u) return parameters;
+  const float3 eye = sun[uint2(1, 0)].xyz;
+  const float3 view = normalize(surface.position - eye);
   // [OURS: at a spear, a blade or a helmet's edge both neighbours on an axis belong to other things and the depth has no
   // plane: its "normal" stands across the view and the test lets everything pass (4 % of a battle's surfaces); there the
   // light surface's normal, the nearest to Remix's triangle normal]
@@ -425,64 +477,48 @@ RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surfa
   const float4 gaps = abs(float4(neighbours.left.w, neighbours.right.w, neighbours.above.w, neighbours.below.w) - surface.depth);
   const bool plane = max(min(gaps.x, gaps.y), min(gaps.z, gaps.w)) <= 0.02f * surface.depth;
   const float3 geometry_normal = plane ? SurfaceNormalOf(at, float4(surface.position, surface.depth), neighbours) : surface.normal;
-  parameters.depthThreshold = 0.01f / max(abs(dot(view, geometry_normal)), 0.01f);
-  parameters.normalThreshold = 0.8f;
-  parameters.enablePermutationSampling = 1u;
-  parameters.uniformRandomNumber = di_uniform_random;
-  parameters.enableFallbackSampling = 1u;
+  parameters.depthThreshold /= max(abs(dot(view, geometry_normal)), 0.01f);
+  if ((di_flags & DI_NO_TURNING) == 0u && any(di_last_eye != 0.f)) {
+    const float now = sqrt(saturate(-dot(view, geometry_normal)));
+    const float before = sqrt(saturate(dot(normalize(di_last_eye - surface.position), geometry_normal)));
+    if (RTXDI_GetNextRandom(rng) < min(0.5f, 20.f * (now - before))) parameters.maxHistoryLength = 0u;
+  }
   return parameters;
 }
-// The spatial reuse's (the split spatial pass's and the fused pass's): neighbours within 32 pixels, eight on a history
-// shorter than the temporal reuse's longest, similar materials only; none at all with DI_NO_SPATIAL.
-// src: the library's settings [NV: RTXDI-Library Source\ReSTIRDI.cpp:74-89: two stratified neighbours, boost 8, 32 px, 0.1,
-// 0.5, similar materials], ray traced [NV: RTXDI FullSample's Unbiased preset; RTXPT Rtxpt\RTXDI\RtxdiApplicationSettings.cpp
-// :52-65], the target history RTXPT's [NV: Rtxpt\RTXDI\SpatialResampling.hlsl:49]. discountNaiveSamples the
-// library's default, 0 [NV: RTXDI-Library Source\ReSTIRDI.cpp:85; RTXDI FullSample LightingPasses.cpp:116], not RTXPT's 1
-// (:61): with the ray-traced bias correction the library leaves a naive neighbour's light out but counts its M
+// The spatial reuse's (the split spatial pass's and the fused pass's): the host's block (rt_di_settings.hpp; no neighbour at all
+// with DI_NO_SPATIAL). The offsets' mode is the one di_offsets was filled with (rt_d3d12.hpp FillNeighborOffsetBuffer): the
+// stratified one, which takes even counts alone [NV: RTXDI ChangeLog.md:9, :35; FullSample makes its presets' 1 a 2 with it,
+// UserInterface.cpp:66-71]. discountNaiveSamples stays the library's default, 0, not RTXPT's 1 (RtxdiApplicationSettings.cpp:61):
+// with the ray-traced bias correction the library leaves a naive neighbour's light out but counts its M
 // (DI\SpatialResampling.hlsli:249, :258, :290, :326), so the first two frames without a history come out at 1 / 9 to 1 / 4 of
 // their light and the history carries that on (R-2379: with 20 frames of it the first 56 frames 23 % too dark).
 RTXDI_DISpatialResamplingParameters DiSpatialParameters() {
-  RTXDI_DISpatialResamplingParameters parameters = (RTXDI_DISpatialResamplingParameters)0;
-  const bool spatial = (di_flags & DI_NO_SPATIAL) == 0u;
-  // The offsets' mode is the one di_offsets was filled with (rt_d3d12.hpp FillNeighborOffsetBuffer): the stratified one,
-  // which takes even counts alone [NV: RTXDI ChangeLog.md:9, :35; FullSample makes its presets' 1 a 2 with it,
-  // UserInterface.cpp:66-71].
+  RTXDI_DISpatialResamplingParameters parameters = di_settings.spatialResamplingParams;
+  // Tests only: DI_OFFSETS_LOW_DISCREPANCY (with the plain table in rt_d3d12.hpp) RTXPT's one neighbour [NV:
+  // RtxdiApplicationSettings.cpp:56, RtxdiResources.cpp:164], CONTROL_DI_TARGET_HISTORY_0 the library's default (ReSTIRDI.cpp:86,
+  // no boost), CONTROL_DI_TARGET_HISTORY_20 the library's history (every pixel boosted: none here is ever that old),
+  // CONTROL_DI_DISCOUNT_NAIVE RTXPT's discountNaiveSamples.
 #if defined(DI_OFFSETS_LOW_DISCREPANCY)
-  // Tests only (with the plain table in rt_d3d12.hpp): RTXPT's one neighbour [NV: RtxdiApplicationSettings.cpp:56,
-  // RtxdiResources.cpp:164].
-  parameters.numSamples = spatial ? 1u : 0u;
+  parameters.numSamples = min(parameters.numSamples, 1u);
   parameters.neighborOffsetSamplingMode = RTXDI_DI_NEIGHBOR_OFFSET_SAMPLING_MODE_LOW_DISCREPANCY;
-#else
-  parameters.numSamples = spatial ? 2u : 0u;
-  parameters.neighborOffsetSamplingMode = RTXDI_DI_NEIGHBOR_OFFSET_SAMPLING_MODE_STRATIFIED_LOW_DISCREPANCY;
 #endif
-  parameters.numDisocclusionBoostSamples = spatial ? 8u : 0u;
-  parameters.samplingRadius = 32.f;
-  parameters.biasCorrectionMode = DiBiasCorrection();
-  parameters.depthThreshold = 0.1f;
-  parameters.normalThreshold = 0.5f;
-  // Tests only: CONTROL_DI_TARGET_HISTORY_0 the library's default (ReSTIRDI.cpp:86, no boost), CONTROL_DI_TARGET_HISTORY_20
-  // the library's history (every pixel boosted: none here is ever that old), CONTROL_DI_DISCOUNT_NAIVE RTXPT's discountNaiveSamples.
 #if defined(CONTROL_DI_TARGET_HISTORY_0)
   parameters.targetHistoryLength = 0u;
 #elif defined(CONTROL_DI_TARGET_HISTORY_20)
   parameters.targetHistoryLength = 20u;
-#else
-  parameters.targetHistoryLength = DI_HISTORY_FRAMES;
 #endif
 #if defined(CONTROL_DI_DISCOUNT_NAIVE)
   parameters.discountNaiveSamples = 1u;
 #endif
-  parameters.enableMaterialSimilarityTest = 1u;
   return parameters;
 }
 // The pixel's motion to where the last trace's camera saw its surface (pixel centres), and its depth's change (0:
 // behind that camera). Ours: the camera's motion only (RTXDI takes the application's full motion vectors), as every
-// helper history reprojects (rt_camera.hlsli SeenByLastTrace, the Light Bounce's reuse): no helper ray-tracing shader
-// reads the game's object motion. A moved unit's surface fails the temporal pass's depth / normal tests
+// helper history reprojects (rt_camera.hlsli SeenByLastTrace, the Light Bounce's reuse): the game's object motion (t16, the
+// denoisers', the bounce's and AO's) is not sent to the DI request yet (R-2381). A moved unit's surface fails the temporal pass's depth / normal tests
 // (DiTemporalParameters) and takes fresh samples: less reuse there, no stale light (fa1_ U1 measures it).
 // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/TemporalResampling.hlsli:29: the camera's motion only, not the game's
-// object motion; no helper ray-tracing shader reads the game's motion vectors.
+// object motion (R-2381).
 float3 DiMotion(uint2 pixel, RAB_Surface surface) {
   const float4 clip = ClipOf(surface.position, previous_view_projection);
   // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/TemporalResampling.hlsli:29: behind the last camera no motion; the
@@ -491,6 +527,7 @@ float3 DiMotion(uint2 pixel, RAB_Surface surface) {
   const float2 seen = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f;
   return float3(seen - float2(pixel), clip.w - ClipOf(surface.position, view_projection).w);
 }
+
 #endif
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_RTXDI_BRIDGE_HLSLI_

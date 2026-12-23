@@ -173,6 +173,21 @@ inline constexpr DiPreset TORCHES_ONLY = {
     .drop_blocked_light = false,                   // UI:253: FullSample's one switch for both ("Discard Invisible Samples", UI:928)
 };
 
+// `preset` while the sky is no light of the memory: its try and the surface ray's, which only the sky pays for (step A4), are 0,
+// so RTXDI's balance between a kind's own tries and the surface ray's counts none that does not run.
+constexpr DiPreset WithoutSky(DiPreset preset) {
+  preset.sky_tries = 0;
+  preset.surface_ray_tries = 0;
+  return preset;
+}
+
+// `preset` with its torches from the cells: a request whose torches no tile's list bounds. Its tries stay: Medium's are 8 from the
+// cells too (UI:221, :224-225).
+constexpr DiPreset FromCells(DiPreset preset) {
+  preset.torch_pick = TorchPick::CELLS;
+  return preset;
+}
+
 // FullSample's start preset (UserInterface.h:214): no ray at the neighbours, the final ray kept for a few frames.
 inline constexpr DiPreset FULLSAMPLE_MEDIUM = {
     .torch_tries = 8,                // UI:224-225

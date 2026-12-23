@@ -162,6 +162,12 @@ float4 ClipOf(float3 world, float4 registers[4]) {
   return float4(dot(position, registers[0]), dot(position, registers[1]), dot(position, registers[2]), dot(position, registers[3]));
 }
 
+// What this frame's picture is moved by past `view_projection`, at view depth `view_z` (of 1 across the picture): the pixel of a
+// place is where `view_projection` puts it plus this.
+float2 PictureShift(float view_z) {
+  return (jitter_words.xy + jitter.zw / view_z) / float2(width, height);
+}
+
 // What last frame's picture was moved by past `previous_view_projection`, at view depth `view_z` (of 1 across the picture).
 float2 LastPictureShift(float view_z) {
   return (jitter_words.zw + last_jitter.zw / view_z) / float2(width, height);
@@ -238,7 +244,8 @@ static const float START_PAST_REACH = 1.5f;
 
 // A pixel the camera sees has nothing before it on that way, but a placed mesh is one instance's shape at every place: another instance's trunk
 // can stand thinner inside it (ATN's debug8: AO 0 on a trunk with a good normal, every ray hit; the same trunks without Placed Objects: none). A
-// start inside sees only that shape's inside. With Rays Start Past Hidden Shapes it starts past it, the way the camera came.
+// start inside sees only that shape's inside. With Rays Start Past Hidden Shapes it starts past it, the way the camera came
+// [NV: UE5 Raytracing Guideline v5.4, p. 6-7: a longer trace distance where the drawn and the traced shape differ].
 float3 StartPast(float3 origin, float4 position) {
   if ((path_flags & PATH_START_PAST) == 0u) return origin;
   const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);

@@ -626,7 +626,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
                       && !std::ranges::equal(std::span(sets[index].data).first(triangles_end), std::span(unsorted.data).first(triangles_end));
       if (const auto* entry = held(soldiers[index]); entry != nullptr) captured_sets[index] = entry->data;
     }
-    // q. Behind each set's triangles its first pose (v63): the first instance's corner of the mesh vertex each place streams, bit for bit.
+    // q. Behind each set's triangles its first pose (v70): the first instance's corner of the mesh vertex each place streams, bit for bit.
     size_t places = 0;
     size_t wrong_places = 0;
     bool whole = true;

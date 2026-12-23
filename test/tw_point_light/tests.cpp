@@ -42,7 +42,13 @@
 //            forced false (the 20 lowdef), C-W2 the SSAO after the saturate (the 10 slm lowdef at s 0.5 and 0.25), C-W3
 //            lowdef read from bit 0 (the 10 smooth lowdef and the 10 linear highdef), C-W5 the slm bit read for every
 //            model (the 10 skinlm lowdef).
-// tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll> [parts: that part alone]; exit 0
+//   real     (alone: `real`) Torch Light "Real" in the 40 shaders of src/games/twattila/shaders, the ones the add-on puts in the game's
+//            place, at 4K on the graphics card: without the bit their pixels equal, bit for bit, those of the same shader built
+//            without the row's code (RT_NO_LIGHT_LIST); with it they are the light of point_light_ps.hlsl PROBE_REAL within 0.1 %,
+//            also above 1 in the lowdef ones, past each lobe's limit of 1000, without the ambient occlusion in a frame of
+//            Path-Traced Torch Light, and 0 in the shadow of the game's point shadow map. Every run lights at least 5 % of the
+//            pixels. Controls: no window, the other falloff's number, the limit on the lobes' sum, no limit, no bit.
+// tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll> [parts | real: that part alone]; exit 0
 // when every gate passes and every control fails.
 #include <windows.h>
 #include <d3d11.h>
@@ -66,6 +72,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <random>
 #include <span>
@@ -386,6 +393,8 @@ std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, cons
         key = "shadow_map";
       } else if (name == "probe_models") {
         key = name;
+      } else if (name == "t_rt_light_mask") {
+        continue;  // the shaders of the add-on: no light traced
       } else if (name.find("ssao") != std::string::npos) {
         key = "ssao";
       } else {
@@ -526,6 +535,166 @@ struct ProbeRecord {
 };
 static_assert(sizeof(ProbeRecord) == 128);
 
+struct Shader {
+  ComPtr<ID3DBlob> code;
+  ComPtr<ID3D11PixelShader> made;
+};
+// Each include beside the file that names it, as fxc.exe finds it (the runtime's own handler looks beside the first file alone).
+struct Includes : ID3DInclude {
+  explicit Includes(std::filesystem::path root_folder) : root(std::move(root_folder)) {}
+  HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) override {
+    const auto folder = std::ranges::find(files, static_cast<const char*>(parent), [](const auto& file) { return file.second->data(); });
+    const std::filesystem::path path = (folder == files.end() ? root : folder->first) / name;
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return E_FAIL;
+    const auto& text = files.emplace_back(path.parent_path(), std::make_unique<std::string>(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>())).second;
+    *data = text->data();
+    *bytes = static_cast<UINT>(text->size());
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE Close(LPCVOID) override { return S_OK; }
+  std::filesystem::path root;
+  std::vector<std::pair<std::filesystem::path, std::unique_ptr<std::string>>> files;
+};
+Shader CompilePixel(const std::filesystem::path& file, const char* target, std::vector<D3D_SHADER_MACRO> defines) {
+  Shader shader;
+  Includes includes(file.parent_path());
+  ComPtr<ID3DBlob> errors;
+  defines.push_back({});
+  if (FAILED(D3DCompileFromFile(file.c_str(), defines.data(), &includes, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &shader.code, &errors))
+      || FAILED(device->CreatePixelShader(shader.code->GetBufferPointer(), shader.code->GetBufferSize(), nullptr, &shader.made))) {
+    std::printf("FAIL setup: %s %s\n", file.string().c_str(), errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+    return {};
+  }
+  return shader;
+}
+
+// How many of the lit rgb values of `light` are more than 0.1 % from `truth`'s, how many are lit and the largest.
+struct RealRow {
+  size_t lit = 0;
+  size_t apart = 0;
+  float largest = 0.f;
+  void Add(const std::vector<float>& light, const std::vector<float>& truth) {
+    for (size_t value = 0; value < PIXELS * 4; ++value) {
+      if (value % 4 == 3 || (std::isnan(light[value]) && std::isnan(truth[value]))) continue;
+      lit += (truth[value] > 1e-7f) ? 1 : 0;
+      largest = std::max(largest, truth[value]);
+      apart += (std::abs(light[value] - truth[value]) <= (1e-3f * std::abs(truth[value])) + 1e-7f) ? 0 : 1;
+    }
+  }
+};
+
+// Torch Light "Real" (tests.cpp's head: real); the number of wrong gates and controls.
+int RealLights(const std::filesystem::path& repository) {
+  int wrong = 0;
+  const auto say = [&](bool right, const std::string& text) {
+    std::printf("%s %s\n", right ? "PASS" : "FAIL", text.c_str());
+    wrong += right ? 0 : 1;
+  };
+  const std::filesystem::path probe = repository / "test" / "tw_point_light" / "point_light_ps.hlsl";
+  // The reference at the variants' three targets, right and with each fault.
+  std::map<std::string, std::array<Shader, 5>> truths;
+  for (const char* target : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
+    for (size_t fault = 0; fault < 5; ++fault) {
+      const std::string number = std::to_string(fault);
+      truths[target][fault] = CompilePixel(probe, target, {{"PROBE_REAL", "1"}, {"REAL_FAULT", number.c_str()}});
+      if (truths[target][fault].made == nullptr) return 1;
+    }
+  }
+  std::map<int, std::array<Shader, 2>> shaders;  // as the add-on's, and without the row's code
+  for (const Variant& variant : VARIANTS) {
+    const std::filesystem::path file = repository / "src" / "games" / "twattila" / "shaders" / Format("pointlight%02d_0x%08X.%s.hlsl", variant.index, variant.hash, variant.target);
+    shaders[variant.index] = {CompilePixel(file, variant.target, {}), CompilePixel(file, variant.target, {{"RT_NO_LIGHT_LIST", "1"}})};
+    if (shaders[variant.index][0].made == nullptr || shaders[variant.index][1].made == nullptr) return 1;
+  }
+  struct Run {
+    const char* what;
+    uint32_t seed;
+    bool hdr;
+    float colour;      // x the light's
+    float brightness;
+    uint32_t words;    // b9's w
+    bool dark = false;  // the game's point shadow map shadows every pixel
+  };
+  constexpr std::array<Run, 5> RUNS = {{
+      {.what = "HDR", .seed = 1, .hdr = true, .colour = 100.f, .brightness = 1.f, .words = 8},
+      {.what = "SDR, brightness 4", .seed = 2, .hdr = false, .colour = 16.f, .brightness = 4.f, .words = 8},
+      {.what = "past the limit", .seed = 3, .hdr = true, .colour = 1e8f, .brightness = 1.f, .words = 8},
+      {.what = "a frame of Path-Traced Torch Light", .seed = 4, .hdr = true, .colour = 100.f, .brightness = 1.f, .words = 8 | 2},
+      {.what = "in the game's shadow", .seed = 1, .hdr = true, .colour = 100.f, .brightness = 1.f, .words = 8, .dark = true},
+  }};
+  for (const Run& run : RUNS) {
+    context->Flush();
+    Inputs inputs = MakeInputs(run.seed, run.hdr, false);
+    if (inputs.views.empty()) return 1;
+    for (int channel = 0; channel < 3; ++channel) inputs.colour[channel] *= run.colour;
+    if (run.dark) {
+      const std::vector<float> near_depth(32 * 32, -3.4e38f);  // nearer than any pixel's, the light's projection as MakeInputs has it
+      std::array<D3D11_SUBRESOURCE_DATA, 6> initial;
+      initial.fill({.pSysMem = near_depth.data(), .SysMemPitch = 32 * 4});
+      const D3D11_TEXTURE2D_DESC desc = {.Width = 32, .Height = 32, .MipLevels = 1, .ArraySize = 6, .Format = DXGI_FORMAT_R32_FLOAT, .SampleDesc = {.Count = 1},
+                                         .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      ComPtr<ID3D11Texture2D> map;
+      if (FAILED(device->CreateTexture2D(&desc, initial.data(), &map))
+          || FAILED(device->CreateShaderResourceView(map.Get(), nullptr, inputs.views["shadow_map"].ReleaseAndGetAddressOf()))) return 1;
+    }
+    const auto words = [&](uint32_t bits) {
+      return Constants{{"rt_light_count", {0u, 0u, 0u, bits}}, {"rt_light_real", {std::bit_cast<uint32_t>(run.brightness), 0u, 0u, 0u}}};
+    };
+    size_t same = 0;
+    size_t right = 0;
+    size_t least_lit = PIXELS * 3;
+    float largest = 0.f;
+    std::array<size_t, 5> caught = {};
+    for (const Variant& variant : VARIANTS) {
+      const auto& [ours, without] = shaders[variant.index];
+      const auto real = Draw(ours.made.Get(), ours.code.Get(), inputs, words(run.words));
+      const auto off = Draw(ours.made.Get(), ours.code.Get(), inputs, words(run.words & ~8u));
+      const auto before = Draw(without.made.Get(), without.code.Get(), inputs, words(run.words & ~8u));
+      if (real.size() != 1 || off.size() != 1 || before.size() != 1) return 1;
+      const bool no_light = run.dark && variant.shadow;
+      const Distance distance = Compare(before[0], off[0], false);
+      const bool equal = distance.apart == 0 && (no_light || distance.lit > PIXELS / 20);
+      same += equal ? 1 : 0;
+      if (!equal) std::printf("  %s, %s, without the bit: %s, %zu pixels lit\n", run.what, Name(variant).c_str(), distance.Text().c_str(), distance.lit);
+      const Constants constants = {{"probe_model", {variant.skin ? MODEL_SKIN : MODEL_SLM}}, {"probe_linear", {variant.linear_falloff ? 1u : 0u}},
+                                   {"probe_brightness", {std::bit_cast<uint32_t>(run.brightness)}}, {"probe_no_occlusion", {(run.words & 2u) != 0u ? 1u : 0u}}};
+      if (no_light) {
+        const bool dark = std::ranges::all_of(real[0], [&, index = size_t{0}](float value) mutable { return (index++ % 4) == 3 || value == 0.f || std::isnan(value); });
+        right += dark ? 1 : 0;
+        if (!dark) std::printf("  %s, %s: light\n", run.what, Name(variant).c_str());
+        continue;
+      }
+      std::array<RealRow, 5> rows;
+      for (size_t fault = 0; fault < rows.size(); ++fault) {
+        const Shader& truth = truths[variant.target][fault];
+        const auto drawn = Draw(truth.made.Get(), truth.code.Get(), inputs, constants);
+        if (drawn.size() != 4) return 1;
+        rows[fault].Add(real[0], drawn[0]);
+        // One in 1000 lit values: where the game's own lobe sums end in another order than the include's, at the edge of a rounding.
+        caught[fault] += (rows[fault].apart > rows[fault].lit / 100) ? 1 : 0;
+      }
+      RealRow no_bit;
+      no_bit.Add(off[0], real[0]);
+      caught[0] += (no_bit.apart > no_bit.lit / 100) ? 1 : 0;
+      const bool within = rows[0].apart <= rows[0].lit / 1000 && rows[0].lit > PIXELS * 3 / 20;
+      right += within ? 1 : 0;
+      if (!within) std::printf("  %s, %s: %zu of %zu lit values apart, largest %g\n", run.what, Name(variant).c_str(), rows[0].apart, rows[0].lit, rows[0].largest);
+      least_lit = std::min(least_lit, rows[0].lit);
+      largest = std::max(largest, rows[0].largest);
+    }
+    const size_t compared = run.dark ? static_cast<size_t>(std::ranges::count(VARIANTS, false, &Variant::shadow)) : VARIANTS.size();
+    say(same == 40, Format("real, %s: %zu of 40 shaders without the bit are the same shader without the row's code, bit for bit", run.what, same));
+    say(right == 40, Format("real, %s: %zu of 40 within 0.1 %%; at least %zu values lit, the largest %g", run.what, right, least_lit, largest));
+    // caught[0]: the draws without the bit (and rows[0], which `right` holds at 0).
+    say(caught[0] == compared && caught[1] == compared && caught[2] == compared, Format("CONTROL real, %s: no bit, no window, the other falloff caught in %zu, %zu, %zu of %zu", run.what, caught[0], caught[1], caught[2], compared));
+    if (run.colour > 1e5f) say(caught[3] >= 20 && caught[4] == compared, Format("CONTROL real, %s: the limit on the sum caught in %zu, no limit in %zu", run.what, caught[3], caught[4]));
+    std::fflush(stdout);
+  }
+  std::printf("%s\n", (wrong == 0) ? "ALL OK (real)" : "FAILED (real)");
+  return wrong;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -570,6 +739,7 @@ int main(int argc, char** argv) {
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
     return setup_failed("no D3D11 device");
   }
+  if (argc > 4 && std::string(argv[4]) == "real") return (RealLights(repository) == 0) ? 0 : 1;
   const std::filesystem::path probe_ps = repository / "test" / "tw_point_light" / "point_light_ps.hlsl";
   const std::filesystem::path probe_cs = repository / "test" / "tw_point_light" / "point_light_cs.hlsl";
 

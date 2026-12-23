@@ -29,6 +29,7 @@
 
 #include "../tw_device.hpp"
 #define RT_LIGHT_LIST 1  // Attila 64's: Torch and Fire Lights "All"
+#define RENODX_TW_TRACED_GI_FORM  // and its light buffer's twin
 #include "src/games/twattila/torch_di_host.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -64,6 +65,9 @@ constexpr uint32_t SLM = 0x6426B042;
 constexpr uint32_t SKIN = 0x90981DA1;
 constexpr uint32_t LOWDEF = 0x89FF812E;
 constexpr uint32_t LIGHTS = 6;
+constexpr uint32_t SUN = 0xC64DB947;
+constexpr uint32_t UNLIT_SUN = 0xD54F2D3F;
+static constexpr std::array<twattila::light_bounce::SunDraw, 1> SUN_DRAWS = {{{.shader_hash = SUN, .standard = true}}};
 
 // What the stand-in helper was asked.
 struct Request {
@@ -119,6 +123,8 @@ struct Seen {
   bool mask_after = false;
   bool table = false;
   bool table_after = false;
+  uint32_t words = 0;       // the bound b9's w and its last row's x (0: nothing bound)
+  float brightness = 0.f;
 };
 static Seen RunLightDraw(Scene* scene, const LightDraw& light) {
   auto* context = scene->context.Get();
@@ -152,6 +158,16 @@ static Seen RunLightDraw(Scene* scene, const LightDraw& light) {
   };
   Seen seen;
   std::tie(seen.mask, seen.lights, seen.table) = std::tuple_cat(bound());
+  if (ComPtr<ID3D11Buffer> lights; context->PSGetConstantBuffers(9, 1, &lights), lights != nullptr) {
+    context->CopyResource(scene->constants_read.Get(), lights.Get());
+    if (D3D11_MAPPED_SUBRESOURCE mapped = {}; SUCCEEDED(context->Map(scene->constants_read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+      core::internal::LightConstants rows;
+      std::memcpy(rows.data(), mapped.pData, sizeof(rows));
+      context->Unmap(scene->constants_read.Get(), 0);
+      seen.words = std::bit_cast<uint32_t>(rows[bridge_api::RT_ALL_LIGHTS][3]);
+      seen.brightness = rows.back()[0];
+    }
+  }
   for (const auto& [result, data] : posts) {
     draw.callback_data = data;
     result.post_callback(draw, result.post_data);
@@ -173,6 +189,13 @@ struct FrameIn {
   std::vector<core::LocalLight> lights = {};  // drawn this frame, the next one's list; none: LIGHTS of them, 1 m apart
   bool all = false;               // Torch and Fire Lights "All": the last frame's lights are the whole list too
   bool all_mapped = true;         // its mapping is there
+  bool real = false;              // Torch Light "Real", at this Torch Brightness
+  float brightness = 1.f;
+  bool reconstructing = true;     // Ray Reconstruction this frame
+  bool none_drawn = false;        // `lights` all stand outside the view: the whole list's alone
+  bool traced = true;             // a frame without a trace: false
+  uint32_t sun_draws = 0;         // the main view's, before the light draws; 2: the game's unlit model's between them
+  ID3D11Predicate* predicate = nullptr;  // the game's over the light draws, skipping them where its result is FALSE
 };
 struct FrameOut {
   uint32_t words = 0;   // b9's word of the mask's kind
@@ -184,6 +207,12 @@ struct FrameOut {
   bool fog_lights = false;
   bool smoke_lights = false;
   bool composited = false;
+  std::vector<uint8_t> kinds;                 // the request's lights'
+  std::vector<bridge_api::RtLight> all;       // the whole list as sent
+  std::array<float, 4> colour = {};           // b9's first
+  bool lit_early = false;                     // composited before the last sun draw
+  bool bindings_back = true;                  // what the command after the sun draws has bound, as it was
+  bool predicate_back = false;                // the game's predicate after the light draws, as it was
 };
 static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   auto& runtime = core::internal::runtime;
@@ -198,12 +227,17 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   scene->settings.path_tracing = in.ratio;
   scene->settings.light_ratio = in.ratio;
   scene->settings.all_lights = in.all;
+  scene->settings.torch_real = in.real;
+  scene->settings.torch_brightness = in.brightness;
+  if (!in.reconstructing) bridge.reconstructing = false;
   static std::vector<bridge_api::RtLight> mapping(bridge_api::RT_LISTED_LIGHTS);
   bridge.light_data = (in.all && in.all_mapped) ? mapping.data() : nullptr;
-  for (uint32_t light = 0; light < LIGHTS && in.lights.empty(); ++light) {
+  for (uint32_t light = 0; light < LIGHTS && in.lights.empty() && !in.none_drawn; ++light) {
     core::AddLocalLight({.light = {static_cast<float>(light), 0.f, 0.f, 4.f}, .colour = {1.f, 1.f, 1.f, 0.f}});
   }
-  for (const core::LocalLight& light : in.lights) core::AddLocalLight(light);
+  if (!in.none_drawn) {
+    for (const core::LocalLight& light : in.lights) core::AddLocalLight(light);
+  }
   core::Update(scene->settings);
   aa::internal::depth_copy.store(0);
   aa::internal::kept_depth.store(reinterpret_cast<uintptr_t>(scene->depth.Get()));
@@ -215,8 +249,12 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   {
     const std::unique_lock lock(runtime.mutex);
     if (in.ratio) runtime.applied_bounce_frame = runtime.frame;
-    if (in.all) runtime.light_history.TakeIn(runtime.lights_last, runtime.light_history.BeginFrame(runtime.frame, true));
-    core::internal::Trace(context, (in.copies_depth ? scene->depth_copy_srv : scene->depth_srv).Get(), scene->camera.Get());
+    if (in.all) runtime.light_history.TakeIn(in.none_drawn ? in.lights : runtime.lights_last, runtime.light_history.BeginFrame(runtime.frame, true));
+    if (in.traced) {
+      core::internal::Trace(context, (in.copies_depth ? scene->depth_copy_srv : scene->depth_srv).Get(), scene->camera.Get());
+      out.kinds.assign(bridge.shared->rt_light_kinds, bridge.shared->rt_light_kinds + bridge.shared->rt_light_count);
+      if (bridge.light_data != nullptr) out.all.assign(mapping.begin(), mapping.begin() + bridge.shared->rt_light_total);
+    }
     if (runtime.objects.light_constants) {
       context->CopyResource(scene->constants_read.Get(), runtime.objects.light_constants.Get());
     }
@@ -241,6 +279,7 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     std::array<uint32_t, 4> row = {};
     std::memcpy(row.data(), static_cast<const std::byte*>(mapped.pData) + (size_t{bridge_api::RT_ALL_LIGHTS} * 16), sizeof(row));
     std::memcpy(out.list.data(), mapped.pData, sizeof(out.list));
+    std::memcpy(out.colour.data(), static_cast<const std::byte*>(mapped.pData) + ((size_t{bridge_api::RT_ALL_LIGHTS} + 1) * 16), sizeof(out.colour));
     context->Unmap(scene->constants_read.Get(), 0);
     out.lights = row[0];
     out.words = row[3];
@@ -248,8 +287,47 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   if (in.copy_overwritten) {
     aa::internal::OnCopyResource(&scene->cmd_list, {reinterpret_cast<uint64_t>(scene->other.Get())}, {reinterpret_cast<uint64_t>(scene->depth_copy.Get())});
   }
+  const auto composited = [&] {
+    const std::shared_lock lock(host::internal::state.mutex);
+    return host::internal::state.composited_frame == runtime.frame;
+  };
+  for (uint32_t draw = 0; draw < in.sun_draws; ++draw) {
+    RunLightDraw(scene, {.hash = SUN});
+    if (draw + 1 < in.sun_draws) {
+      host::OnSunEnd(&scene->cmd_list, UNLIT_SUN);
+      out.lit_early = out.lit_early || composited();
+    }
+  }
+  if (in.sun_draws != 0) {
+    // The next command, its own bindings in place: the sun draws' end comes before it.
+    const D3D11_VIEWPORT own = {0.f, 0.f, 7.f, 5.f, 0.f, 1.f};
+    ID3D11ShaderResourceView* const read = scene->channels[2].Get();
+    context->OMSetRenderTargets(1, scene->target.GetAddressOf(), nullptr);
+    context->RSSetViewports(1, &own);
+    context->PSSetShaderResources(0, 1, &read);
+    twattila::light_bounce::internal::RunEndEvent<bool (*)(reshade::api::command_list*, int)>::On(&scene->cmd_list, 0);
+    UINT count = 1;
+    D3D11_VIEWPORT now = {};
+    context->RSGetViewports(&count, &now);
+    ComPtr<ID3D11ShaderResourceView> bound;
+    context->PSGetShaderResources(0, 1, &bound);
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11DepthStencilView> depth;
+    context->OMGetRenderTargets(1, &target, &depth);
+    ComPtr<ID3D11Buffer> constants;
+    context->PSGetConstantBuffers(9, 1, &constants);
+    out.bindings_back = now.Width == own.Width && now.Height == own.Height && bound.Get() == read && target == scene->target && depth == nullptr && constants == nullptr;
+  }
   if (in.reconstruction_ends) bridge.reconstructing = false;
+  context->SetPredication(in.predicate, FALSE);
   for (const LightDraw& light : in.draws) out.seen.push_back(RunLightDraw(scene, light));
+  {
+    ComPtr<ID3D11Predicate> predicate;
+    BOOL value = TRUE;
+    context->GetPredication(&predicate, &value);
+    out.predicate_back = predicate.Get() == in.predicate && value == FALSE;
+    context->SetPredication(nullptr, FALSE);
+  }
   if (in.reconstruction_ends) bridge.reconstructing = true;
   // The lights in fog (t44, b9) and in smoke (b9).
   if (core::BindFogShadows(context)) {
@@ -270,10 +348,7 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   context->ClearState();
   refused_kind.store(0);
   bridge.light_data = nullptr;
-  {
-    const std::shared_lock lock(host::internal::state.mutex);
-    out.composited = host::internal::state.composited_frame == runtime.frame;
-  }
+  out.composited = composited();
   const std::unique_lock lock(requests_mutex);
   out.asked = requests;
   return out;
@@ -312,6 +387,7 @@ static void Restart(Scene* scene) {
   scene->settings.torch_di = true;
   // The light draws before the first frame are read with the row on.
   core::Update(scene->settings);
+  twattila::camera_cut::untold_cut.store(false);
 }
 
 static size_t Kinds(const FrameOut& frame, uint32_t kind) {
@@ -611,7 +687,187 @@ static bool WholeList(Scene* scene) {
   return ok && unmapped.words == 2u && left_out && Lit(RunFrame(scene, {}));
 }
 
-static constexpr std::array<Gate, 18> GATES = {{
+// A frame whose torches join the light buffer asks for its twin (light_bounce.hpp), one whose torches are left out does not.
+static bool AsksForTwin(Scene* scene) {
+  namespace bounce = twattila::light_bounce::internal;
+  bounce::composite_form.store(bounce::FORM_COMPOSITE);
+  const auto seen = [&](const FrameIn& in) {
+    bounce::runtime.light_seen = nullptr;
+    const bool lit = Lit(RunFrame(scene, in));
+    ComPtr<ID3D11Resource> target;
+    scene->target->GetResource(&target);
+    return std::pair{lit, bounce::runtime.light_seen == static_cast<ID3D11Texture2D*>(target.Get()) && bounce::runtime.light_device == scene->device};
+  };
+  RunFrame(scene, {});
+  const auto lit = seen({});
+  const auto refused = seen({.refuse = 4});
+  bounce::composite_form.store(bounce::FORM_PER_DRAW);
+  return lit == std::pair{true, true} && refused == std::pair{false, false};
+}
+
+// Torch Light "Real" (N rules of its design): the form of every light sent and of every light draw is the setting's, whatever became
+// of the frame: Ray Reconstruction, torches in the view, the list's mapping, the helper's refusals, a low-detail draw, no trace.
+static bool RealTorches(Scene* scene) {
+  constexpr uint32_t REAL = core::internal::LIGHT_WORDS_REAL;
+  static_assert(REAL == bridge_api::RT_LIGHT_REAL);
+  std::vector<core::LocalLight> torches;
+  for (uint32_t light = 0; light < LIGHTS; ++light) {
+    torches.push_back({.light = {static_cast<float>(light), 0.f, 0.f, 4.f}, .colour = {2.f, 3.f, 4.f, 0.f},
+                       .falloff = ((light % 2) != 0) ? bridge_api::RT_LIGHT_LINEAR : bridge_api::RT_LIGHT_SMOOTH});
+  }
+  uint32_t states = 0;
+  std::array<uint32_t, 6> wrong = {};  // by rule
+  for (uint32_t state = 0; state < 192; ++state) {
+    auto choice = [rest = state](uint32_t count) mutable { return std::exchange(rest, rest / count) % count; };
+    FrameIn in = {.lights = torches, .all = true, .sun_draws = 1};
+    in.real = choice(2) != 0;
+    in.reconstructing = choice(2) != 0;
+    in.none_drawn = choice(2) != 0;
+    in.all_mapped = choice(2) != 0;
+    const bool lowdef = choice(2) != 0;
+    const std::array<uint32_t, 3> refusals = {0u, 1u, 4u};
+    const uint32_t refuse = refusals[choice(3)];
+    in.traced = choice(2) != 0;
+    in.brightness = in.real ? 2.f : 1.f;
+    Restart(scene);
+    if (lowdef) in.draws.push_back({.hash = LOWDEF});
+    FrameIn warm = in;
+    warm.traced = true;
+    warm.none_drawn = false;
+    RunFrame(scene, warm);
+    RunFrame(scene, warm);
+    if (in.none_drawn) {
+      in.draws.clear();
+      RunFrame(scene, in);
+      in.draws = {{.hash = SLM}};  // a torch new in this frame
+    }
+    in.refuse = refuse;
+    const FrameOut frame = RunFrame(scene, in);
+    ++states;
+    const bool real = in.real && in.reconstructing;
+    const float brightness = real ? 2.f : 1.f;
+    const bool answered = in.traced && refuse != 1u;
+    const bool listed = in.all_mapped;
+    // Rule 1, the lights sent and b9's mark at every draw.
+    bool forms = std::ranges::all_of(frame.kinds, [&](uint8_t kind) { return ((kind & REAL) != 0u) == real; })
+                 && std::ranges::all_of(frame.all, [&](const auto& light) { return ((light.kind & REAL) != 0u) == real && light.colour[1] == 3.f * brightness; })
+                 && std::ranges::all_of(frame.seen, [&](const Seen& seen) { return ((seen.words & REAL) != 0u) == real; });
+    if (in.traced && !in.none_drawn) {
+      forms = forms && frame.kinds.size() == LIGHTS && frame.kinds[0] % 8 != frame.kinds[1] % 8 && frame.colour[1] == 3.f * brightness
+              && frame.colour[3] == static_cast<float>(frame.kinds[0] & 1u);
+    }
+    if (in.traced && listed) forms = forms && frame.all.size() == LIGHTS;
+    wrong[1] += forms ? 0 : 1;
+    // Rule 2: no draw of a real frame without b9 and its brightness; the mask only from a trace whose light came.
+    const bool di_answered = answered && refuse != 4u;
+    const bool masked = real ? (di_answered && (listed || !in.none_drawn)) : std::ranges::any_of(frame.seen, &Seen::mask);
+    const bool bound = std::ranges::all_of(frame.seen, [&](const Seen& seen) {
+      return !real || (seen.words != 0u && seen.brightness == 2.f && seen.mask == masked && !seen.mask_after);
+    });
+    wrong[2] += (bound && !frame.seen.empty()) ? 0 : 1;
+    // Rule 5: with the list a real frame asks and is lit without a torch in the view, and with a low-detail one.
+    const bool asks = real && in.traced && (listed || !in.none_drawn);
+    const Request* scene_request = Asked(frame, 1);
+    bool lit = Kinds(frame, 4) == ((asks && answered) ? 1u : 0u) && frame.composited == (asks && di_answered) && frame.bindings_back;
+    if (asks) lit = lit && scene_request != nullptr && (scene_request->di_flags & bridge_api::RT_DI_LIGHTS) != 0u;
+    if (real) wrong[5] += lit ? 0 : 1;
+    if (tw_host_mutant == 0 && (!forms || !bound || (real && !lit))) {
+      std::printf("  state real %d RR %d, no torch %d, list %d, low detail %d, refused %u, traced %d: forms %d, bound %d, lit %d (kinds %zu, all %zu, words %x, mask %d, bindings %d)\n",
+                  in.real, in.reconstructing, in.none_drawn, in.all_mapped, lowdef, refuse, in.traced, forms, bound, lit, frame.kinds.size(), frame.all.size(),
+                  frame.seen.empty() ? 0u : frame.seen[0].words, !frame.seen.empty() && frame.seen[0].mask, frame.bindings_back);
+    }
+  }
+  // The sun draws' end is after the game's unlit model's; nothing is run twice.
+  Restart(scene);
+  const FrameIn unlit = {.all = true, .real = true, .sun_draws = 2};
+  RunFrame(scene, unlit);
+  const FrameOut two = RunFrame(scene, unlit);
+  wrong[5] += (!two.lit_early && two.composited && Kinds(two, 4) == 1) ? 0 : 1;
+  // Without one torch drawn since the row went on: checked at the first frame's sun draws, asked in the second.
+  Restart(scene);
+  const FrameIn empty = {.draws = {}, .all = true, .real = true, .sun_draws = 1};
+  const FrameOut first = RunFrame(scene, empty);
+  const FrameOut second = RunFrame(scene, empty);
+  wrong[5] += (Kinds(first, 4) == 0 && second.composited && Kinds(second, 4) == 1) ? 0 : 1;
+  // Rule 4: a start-over at a change of the form, none from the slider.
+  const auto starts_over = [&](bool real, float brightness) {
+    const FrameOut frame = RunFrame(scene, {.all = true, .real = real, .brightness = brightness, .sun_draws = 1});
+    return (Asked(frame, 1)->di_flags & bridge_api::RT_DI_RESET) != 0u;
+  };
+  RunFrame(scene, empty);
+  const std::array<bool, 6> starts = {starts_over(true, 2.f), starts_over(true, 0.5f), starts_over(false, 0.5f), starts_over(false, 0.5f), starts_over(true, 0.5f), starts_over(true, 4.f)};
+  wrong[4] += (starts == std::array<bool, 6>{false, false, true, false, true, false}) ? 0 : 1;
+  // Rule 0: Real brings the whole list, only where the helper lights the torches; its rows' counts stay.
+  const auto settings_of = [](float torch_light, float torch_di, float ray_reconstruction, float ratio) {
+    core::Sliders sliders;
+    sliders.torch_light = torch_light;
+    sliders.torch_di = torch_di;
+    sliders.light_ratio = ratio;
+    sliders.light_bounce = 2.f;
+    sliders.light_range = 30.f;
+    twattila::feature_settings::AaSliders aa_sliders;
+    aa_sliders.method = 5.f;
+    aa_sliders.ray_reconstruction = ray_reconstruction;
+    const core::Settings settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    return std::tuple{settings.torch_real, settings.all_lights, settings.light_range, settings.light_count};
+  };
+  const std::tuple on = {true, true, 0.f, 32u};
+  const std::tuple off = {false, false, 30.f, 32u};
+  wrong[0] += (settings_of(0.f, 1.f, 1.f, 0.f) == on && settings_of(1.f, 1.f, 1.f, 0.f) == off && settings_of(0.f, 0.f, 1.f, 0.f) == off
+               && settings_of(0.f, 1.f, 0.f, 0.f) == off && settings_of(0.f, 1.f, 1.f, 1.f) == off)
+                  ? 0
+                  : 1;
+  Restart(scene);
+  if (tw_host_mutant == 0) {
+    std::printf("  real torches: %u states; wrong by rule 0: %u, 1: %u, 2: %u, 4: %u, 5: %u\n", states, wrong[0], wrong[1], wrong[2], wrong[4], wrong[5]);
+  }
+  return states == 192 && std::ranges::all_of(wrong, [](uint32_t count) { return count == 0; });
+}
+
+// Light draws the game's own predicate skips: the clears and the pack run all the same (the torches are dark in the game's shaders
+// already), and the game has its predicate back.
+static bool UnderPredicate(Scene* scene) {
+  auto* context = scene->context.Get();
+  const auto& bridge = bridge_api::bridge;
+  constexpr D3D11_QUERY_DESC DESC = {D3D11_QUERY_OCCLUSION_PREDICATE, 0};
+  ComPtr<ID3D11Predicate> nothing_drawn;
+  if (FAILED(scene->device->CreatePredicate(&DESC, &nothing_drawn))) return false;
+  context->Begin(nothing_drawn.Get());
+  context->End(nothing_drawn.Get());
+  constexpr std::array<FLOAT, 4> OLD_LIGHT = {5.f, 5.f, 5.f, 5.f};
+  constexpr std::array<FLOAT, 4> SKIPPED_LIGHT = {7.f, 7.f, 7.f, 7.f};
+  constexpr std::array<UINT, 4> OLD_SURFACE = {171u, 171u, 171u, 171u};
+  const auto first_word = [&](ID3D11Texture2D* source) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    source->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> read;
+    uint32_t word = 0u;
+    if (FAILED(scene->device->CreateTexture2D(&desc, nullptr, &read))) return word;
+    context->CopyResource(read.Get(), source);
+    if (D3D11_MAPPED_SUBRESOURCE mapped = {}; SUCCEEDED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+      std::memcpy(&word, mapped.pData, sizeof(word));
+      context->Unmap(read.Get(), 0);
+    }
+    return word;
+  };
+  RunFrame(scene, {});
+  context->ClearUnorderedAccessViewFloat(bridge.rt_di_light[0].uav.Get(), OLD_LIGHT.data());
+  context->ClearUnorderedAccessViewUint(bridge.rt_light_surface.uav.Get(), OLD_SURFACE.data());
+  const uint32_t old_light = first_word(bridge.rt_di_light[0].texture.Get());
+  // This predicate does skip.
+  context->SetPredication(nothing_drawn.Get(), FALSE);
+  context->ClearUnorderedAccessViewFloat(bridge.rt_di_light[0].uav.Get(), SKIPPED_LIGHT.data());
+  context->SetPredication(nullptr, FALSE);
+  const bool skips = old_light != 0u && first_word(bridge.rt_di_light[0].texture.Get()) == old_light;
+  const FrameOut frame = RunFrame(scene, {.predicate = nothing_drawn.Get()});
+  return skips && frame.composited && frame.predicate_back && first_word(bridge.rt_di_light[0].texture.Get()) == 0u
+         && first_word(bridge.rt_light_surface.texture.Get()) != OLD_SURFACE[0];
+}
+
+static constexpr std::array<Gate, 21> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -630,6 +886,9 @@ static constexpr std::array<Gate, 18> GATES = {{
     {"a burning house at the list's end: whole or not at all", StacksWhole},
     {"the bounce's torch light gives way to the row", Mapping},
     {"the whole list: its bit, its place table", WholeList},
+    {"the light buffer's twin asked for", AsksForTwin},
+    {"real torches: one form a frame, lit without a torch in the view", RealTorches},
+    {"light draws the game's predicate skips: our passes run", UnderPredicate},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.
@@ -715,7 +974,7 @@ int main() {
   std::ranges::fill(core::internal::point_shadow_codes, std::span<const uint8_t>(NOT_MADE));
   core::InstallPointLights(core::POINT_LIGHT_SHADERS);
   core::InstallPointShadowLights(&POINT_SHADOWS_REPLACED);
-  host::Install();
+  host::Install(SUN_DRAWS);
   {
     const std::unique_lock lock(runtime.mutex);
     CHECK(core::internal::PrepareDevice(device) && runtime.objects.light_constants);
@@ -773,13 +1032,13 @@ int main() {
     // The hooks after ours (the add-on's own order is attach_pairs.py's): the order gate fails.
     action::Unregister(host::OnLightDraw);
     action::Unregister(core::OnPointLightDraw);
-    host::Install();
+    host::Install(SUN_DRAWS);
     core::InstallPointLights(core::POINT_LIGHT_SHADERS);
     const bool order_unseen = Registered(&scene);
     std::printf("CONTROL the mask's hook after ours: %s\n", order_unseen ? "PASSED (wrong)" : "fails as it must");
     failed += order_unseen ? 1 : 0;
     action::Unregister(host::OnLightDraw);
-    host::Install();
+    host::Install(SUN_DRAWS);
     // The add-on's end: no callback and no object of ours left; with the callbacks or the objects left, this fails.
     Restart(&scene);
     RunFrame(&scene, {});

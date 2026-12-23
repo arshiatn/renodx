@@ -220,6 +220,25 @@ inline std::array<float, 16> Stored(const std::array<double, 16>& matrix) {
   return elements;
 }
 
+// anti_aliasing.hpp HistoryCamerasNow's.
+struct HistoryCameras {
+  std::array<float, 16> view_projection = {};
+  std::array<float, 16> previous_view_projection = {};
+  std::array<float, 16> inverse_view_projection = {};
+  std::array<float, 16> previous_uploaded = {};
+  std::array<float, 3> previous_eye = {};
+  std::array<float, 2> jitter = {};  // this frame's, clip x / y per w (y up), of the uploaded rows; the first two cameras are without it
+  std::array<float, 2> previous_jitter = {};
+};
+
+// What a history of the main view reads at its pass after NoteMainCamera (ao_pass.hpp's AO draw, ssr_hiz.hpp's resolve), in
+// one look: the cameras above, whether the camera jitters this frame, and the frame (object_motion::Target's).
+struct HistoryNow {
+  std::optional<HistoryCameras> cameras;
+  bool jittered = false;
+  uint64_t frame = 0;
+};
+
 // A run of bytes of a game's camera constants at their place in Attila's camera_VS_PS (c0-c29), for the games whose
 // layout differs (Warhammer III).
 struct CameraRun {

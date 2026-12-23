@@ -75,7 +75,10 @@ static const float SKY_VIEW_Z = 1.0e7f;  // rt_nrd_front.hlsl's
 #else
 Texture2D<float4> positions : register(t1);
 #endif
-#if defined(NRD_FINISH_SUN) || defined(NRD_FINISH_AMBIENT)
+#if defined(NRD_FINISH_SUN)
+RWTexture2D<unorm float> written : register(u0);
+RWTexture2D<unorm float4> tint : register(u1);  // Coloured Shadows' filter, 1 - the colour; a null view without it
+#elif defined(NRD_FINISH_AMBIENT)
 RWTexture2D<unorm float> written : register(u0);
 #elif defined(NRD_FINISH_REFLECT_OCCLUSION)
 RWTexture2D<float> written : register(u0);  // R16_FLOAT (rt_path.hlsli specular_open)
@@ -104,7 +107,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
 #if defined(NRD_FINISH_SUN)
   const float4 shadow = SIGMA_BackEnd_UnpackShadow(denoised[id.xy]);  // NRD.hlsli:1026-1031: x shadow, yzw translucency
-  written[id.xy] = shadow.y;
+  // The addon multiplies the sun by the visibility and by 1 - tint: together the denoised light, colour and all.
+  const float brightest = max(shadow.y, max(shadow.z, shadow.w));
+  written[id.xy] = brightest;
+  // No light: no filter, as rt_sun_pixel.hlsli leaves it (some of the game's lights read the colour without the shadow).
+  tint[id.xy] = float4((brightest > 0.f) ? 1.f - shadow.yzw / brightest : 0.f, 0.f);
 #elif defined(NRD_FINISH_AMBIENT) || defined(NRD_FINISH_REFLECT_OCCLUSION)
   // The denoised mean of 2 t / (t + f) read out as t / (t + f), a miss 1.
   // [OURS OP-243: NVIDIA's is saturate(2 t / (t + f)) (README.md:942), 1 already where half the rays met something at f: 0.882

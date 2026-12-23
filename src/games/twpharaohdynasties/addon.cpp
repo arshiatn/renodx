@@ -2588,12 +2588,10 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   // Fog Shadows alone light no surface: no Ray Reconstruction for them (as Warhammer III's).
   rt_settings.cheap_fog_alone = true;
   twattila::texture_lod_bias::SetWrappingTrilinear(lod_bias_trilinear_row != 0.f);
-  // Smoke Shadows without rays (as Attila's): off under the rays' sun shadows (their own Smoke Shadows); the particles
-  // streamed for it without rays too.
+  // Smoke Shadows without rays (as Attila's): off under the rays' sun shadows (their own Smoke Shadows, the map's too at Low).
   auto smoke_map_settings = smoke_map_sliders;
-  if (rt_settings.sun_shadows) smoke_map_settings.strength = 0.f;
+  smoke_map_settings.strength = twattila::rt_scene::SmokeMapStrength(&rt_settings, smoke_map_settings.strength);
   twattila::smoke_map::Update(smoke_map_settings);
-  rt_settings.stream_particles = smoke_map_settings.strength > 0.f;
   // The game's reflections fall on the water alone (its apply DE4F92CD): twattila/water_reflections.hpp's gate.
   twattila::water_reflections::GateSettings(&rt_settings);
   // Ray-traced shadows replace the screen-space ones (the Shadows method, as Attila's).

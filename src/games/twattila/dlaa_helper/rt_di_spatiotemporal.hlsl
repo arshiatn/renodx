@@ -160,7 +160,8 @@ RTXDI_DIReservoir DiSpatioTemporalResampling(uint2 pixel, RAB_Surface surface, R
         float ps = RAB_GetLightSampleTargetPdfForSurface(at_neighbour, neighbour);
 #if RTXDI_ALLOWED_BIAS_CORRECTION >= RTXDI_BIAS_CORRECTION_RAY_TRACED
         // Each merged sample's ray from its own last-trace surface (the temporal sample's too, as the split temporal
-        // pass).
+        // pass). A neighbour whose surface moved is weighed at this pixel's place of today, not at its own: no form of NVIDIA's, for
+        // this build is a test's alone (RTXDI's own ones ask last frame's scene, and RTX Remix has no fused pass).
         if (temporal.biasCorrectionMode == RTXDI_BIAS_CORRECTION_RAY_TRACED && ps > 0.f
             && !RAB_GetTemporalConservativeVisibility(surface, neighbour, at_neighbour)) {
           ps = 0.f;
@@ -190,19 +191,21 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   // rt_di_temporal's order (FullSample's): every thread reaches the boiling filter's barriers, a pixel off the screen or
   // without a DI surface with an empty reservoir.
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
+  di_today = surface;
   const RTXDI_ReservoirBufferParameters reservoirs = DiReservoirParameters();
   RTXDI_DIReservoir reservoir = RTXDI_EmptyDIReservoir();
   if (RAB_IsSurfaceValid(surface)) {
     reservoir = RTXDI_LoadDIReservoir(reservoirs, id.xy, DI_INITIAL_ARRAY);
     if ((di_flags & (DI_HISTORY | DI_NO_TEMPORAL)) == DI_HISTORY) {
       RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_SPATIOTEMPORAL));
+      const RTXDI_DITemporalResamplingParameters history = DiTemporalParameters(id.xy, surface, rng);
       reservoir = DiSpatioTemporalResampling(id.xy, surface, reservoir, rng, DiRuntimeParameters(), reservoirs, DiMotion(id.xy, surface),
-                                             DiTemporalParameters(id.xy, surface), DiSpatialParameters());
+                                             history, DiSpatialParameters());
     }
   }
   // As rt_di_temporal's (its [OURS] wave test).
-  if ((di_flags & (DI_NO_TEMPORAL | DI_NO_BOIL)) == 0u && WaveGetLaneCount() >= RTXDI_BOILING_FILTER_MIN_LANE_COUNT) {
-    RTXDI_BoilingFilter(uint2(index % 8u, index / 8u), DI_BOIL_STRENGTH, reservoir);
+  if ((di_flags & DI_NO_TEMPORAL) == 0u && di_settings.boilingFilterParams.enableBoilingFilter != 0u && WaveGetLaneCount() >= RTXDI_BOILING_FILTER_MIN_LANE_COUNT) {
+    RTXDI_BoilingFilter(uint2(index % 8u, index / 8u), di_settings.boilingFilterParams.boilingFilterStrength, reservoir);
   }
   // Every thread stores, a pixel without a DI surface its empty reservoir (as rt_di_temporal).
   RTXDI_StoreDIReservoir(reservoir, reservoirs, id.xy, DI_SHADE_ARRAY);

@@ -1,12 +1,12 @@
-# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B21; W1-W13: the picture before particles, R-203).
+# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B21; W1-W13: the picture before particles, R-203; F1-F6: FSR's masks, R-2671).
 # Static bars here: the addon registers the scene's readers after the particles' layer (B1c), its table is tests.cpp's.
 # -Mutants: each mutant applied to a mirror of this tree's src folders in the test folder (the worktree is never
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
 # not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those alone.
 # Needs a twattila build's include folder (-Include, by default build\twattila.include). The programs in -OutDir (by
-# default the maintainer's excluded folder tools\tw\testbin\tw_before_tonemap). On the GPU under a shared ticket of
-# tools\tw's GPU lock at 3840 x 2160; -NoLock: the caller holds it.
-# Each build goes through tools\tw's build queue (lab\build_lock.py); runs wait for 7 GB free RAM (each 60 s, 30 min at most).
+# default the maintainer's excluded folder tools\tw\testbin\tw_before_tonemap). On the GPU at 3840 x 2160, each run
+# under its own shared ticket of tools\tw's GPU lock (2 GB VRAM, 2 GB RAM); -NoLock: the caller holds it.
+# Each build goes through tools\tw's build queue (lab\build_lock.py) and holds no ticket.
 param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
@@ -36,15 +36,6 @@ $before = $addon.IndexOf('twattila::anti_aliasing::InstallColorBefore(')
 if ($fogShadows -lt 0 -or $before -lt $fogShadows -or $layer -lt $before) { throw 'W10 static bar: InstallColorBefore is not between InstallFogShadows and particle_layer::Install' }
 'W10 static bar: ok'
 
-function Wait-Floor([double]$Gb) {
-  for ($minute = 0; $minute -le 30; ++$minute) {
-    $free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
-    if ($free -ge $Gb) { return }
-    Write-Host ("waiting: free RAM {0:N1} GB (floor {1})" -f $free, $Gb)
-    Start-Sleep -Seconds 60
-  }
-  throw "the RAM floor was not met in 30 min"
-}
 $buildLock = Join-Path $tools 'lab\build_lock.py'
 if (-not (Test-Path -LiteralPath $buildLock)) { throw "missing $buildLock" }
 
@@ -66,9 +57,14 @@ function Build-Test([string]$Root, [string]$Exe) {
 
 # A program's run (`W`: the picture before particles' bars alone): its output lines (also shown) and exit code.
 function Invoke-Test([string]$Exe, [string[]]$Arguments = @()) {
-  Wait-Floor 7
-  $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
-  $code = $LASTEXITCODE
+  $record = $null
+  if (-not $NoLock) { $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_before_tonemap (GPU)' -Kind shared -NeedVramGb 2 -NeedRamGb 2 -SettleS 0 -Lock $Lock }
+  try {
+    $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+  } finally {
+    if ($record) { Exit-GpuLock -Record $record -Lock $Lock | Out-Host }
+  }
   $lines | Out-Host
   return @{ Lines = $lines; Code = $code }
 }
@@ -140,47 +136,53 @@ $mutantList = @(
   @{ Name = 'M40'; Arguments = 'W'; Kills = 'W10'; Old = "`n                               && std::ranges::find(COLOR_BEFORE_PRESETS, settings.ray_reconstruction_preset) != COLOR_BEFORE_PRESETS.end();"; New = ";`n" },
   @{ Name = 'M41'; Arguments = 'W'; Kills = 'W10'; Old = " && settings.ray_reconstruction && before_tone_map`n                               && !runtime.objects.late_scene_draws`n"; New = " && settings.ray_reconstruction`n                               && !runtime.objects.late_scene_draws`n" },
   @{ Name = 'M42'; Arguments = 'W'; Kills = 'W11'; Old = " && settings.ray_reconstruction && before_tone_map`n                               && !runtime.objects.late_scene_draws`n"; New = " && settings.ray_reconstruction && before_tone_map`n                               `n" },
-  @{ Name = 'M43'; Arguments = 'W'; Kills = 'W12'; Old = 'runtime.color_before_asked && !dlaa_bridge::bridge.rr_refused;'; New = 'runtime.color_before_asked;' },
+  @{ Name = 'M43'; Arguments = 'W'; Kills = 'W12'; Old = '(runtime.color_before_asked && !dlaa_bridge::bridge.rr_refused)'; New = 'runtime.color_before_asked' },
   @{ Name = 'M44'; Arguments = 'W'; Kills = 'W12'; Old = " && settings.ray_reconstruction && before_tone_map`n                               && !runtime.objects.late_scene_draws`n"; New = " && settings.ray_reconstruction && before_tone_map`n                               && !runtime.objects.late_scene_draws && !dlaa_bridge::bridge.rr_refused`n" }
+  # FSR's masks: the cover kept from the frame before; none out of the particles' layer; the game's blend not put back.
+  @{ Name = 'M50'; Arguments = 'F'; Kills = 'F2'; Old = '  if (cover.rtv && cover.frame != runtime.frame) {'; New = '  if (cover.rtv && cover.frame == UINT64_MAX) {' },
+  @{ Name = 'M51'; Arguments = 'F'; Kills = 'F3'; Old = '  return internal::FrameCover(native);'; New = '  return nullptr;' },
+  @{ Name = 'M52'; Arguments = 'F'; Kills = 'W8'; Old = '    context->OMSetBlendState(put_back.blend.Get(), put_back.blend_factor.data(), put_back.sample_mask);'; New = '    ;' },
+  # Wiring: the tone mapper's scale not handed over.
+  @{ Name = 'M53'; Arguments = 'F'; Kills = 'F1'; Old = '            (difference ? exposure.srv.Get() : nullptr)},'; New = '            nullptr},' }
 )
-if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
+if ($Only) { $Only = Get-PartNames $Only @(@($mutantList.Name) + 'factor' + 'white') }
 
-$record = $null
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
 if ($NoLock) {
   'The GPU runs under the caller''s lock (-NoLock).'
 } else {
   Import-Module $lockModule -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_before_tonemap (GPU)' -Kind shared -SettleS 0 -Lock $Lock
 }
 $failed = @()
-try {
-  $run = Invoke-Test $exe
-  if ($run.Code -ne 0 -or -not ($run.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "this tree's run: exit $($run.Code)" }
+$run = Invoke-Test $exe
+if ($run.Code -ne 0 -or -not ($run.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "this tree's run: exit $($run.Code)" }
 
-  if ($Mutants) {
-    $mirror = Join-Path $OutDir 'mutant_src'
-    foreach ($mutant in $mutantList) {
-      if ($Only -and $Only -notcontains $mutant.Name) { continue }
-      foreach ($folder in 'games\twattila', 'utils', 'shaders', 'mods') {
-        & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
-        if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
-      }
-      $file = Join-Path $mirror 'src\games\twattila\anti_aliasing.hpp'
-      $text = [IO.File]::ReadAllText($file).Replace("`r`n", "`n")
-      if (([regex]::Matches($text, [regex]::Escape($mutant.Old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
-      [IO.File]::WriteAllText($file, $text.Replace($mutant.Old, $mutant.New))
-      $mutantExe = Join-Path $OutDir "before_tonemap_$($mutant.Name).exe"
-      if ((Build-Test $mirror $mutantExe) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
-      $mutantRun = Invoke-Test $mutantExe @($mutant.Arguments | Where-Object { $_ })
-      $kills = @($mutant.Kills -split ' ')
-      $killed = @($mutantRun.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
-      Remove-Item -LiteralPath $mutantExe -Force
-      if ($mutantRun.Code -eq 0 -or $killed -eq 0) { $failed += "$($mutant.Name): NOT KILLED (by $($mutant.Kills))" } else { "$($mutant.Name): killed by $($mutant.Kills)" }
-    }
+if ($Mutants) {
+  # FSR's masks: the shader's own faults (tests.cpp: the reactive mask at factor 1; the pictures not cut at white).
+  foreach ($fault in 'factor', 'white') {
+    if ($Only -and $Only -notcontains $fault) { continue }
+    $faultRun = Invoke-Test $exe @('F', $fault, (Join-Path $repairRoot 'src\games\twattila'))
+    if (@($faultRun.Lines | Where-Object { $_ -match '^FAIL F1 line' }).Count -eq 0) { $failed += "${fault}: NOT KILLED (by F1)" } else { "${fault}: killed by F1" }
   }
-} finally {
-  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $mirror = Join-Path $OutDir 'mutant_src'
+  foreach ($mutant in $mutantList) {
+    if ($Only -and $Only -notcontains $mutant.Name) { continue }
+    foreach ($folder in 'games\twattila', 'utils', 'shaders', 'mods') {
+      & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+      if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
+    }
+    $file = Join-Path $mirror 'src\games\twattila\anti_aliasing.hpp'
+    $text = [IO.File]::ReadAllText($file).Replace("`r`n", "`n")
+    if (([regex]::Matches($text, [regex]::Escape($mutant.Old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
+    [IO.File]::WriteAllText($file, $text.Replace($mutant.Old, $mutant.New))
+    $mutantExe = Join-Path $OutDir "before_tonemap_$($mutant.Name).exe"
+    if ((Build-Test $mirror $mutantExe) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
+    $mutantRun = Invoke-Test $mutantExe @($mutant.Arguments | Where-Object { $_ })
+    $kills = @($mutant.Kills -split ' ')
+    $killed = @($mutantRun.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
+    Remove-Item -LiteralPath $mutantExe -Force
+    if ($mutantRun.Code -eq 0 -or $killed -eq 0) { $failed += "$($mutant.Name): NOT KILLED (by $($mutant.Kills))" } else { "$($mutant.Name): killed by $($mutant.Kills)" }
+  }
 }
 if ($failed.Count) {
   $failed | ForEach-Object { "FAIL $_" }

@@ -142,6 +142,11 @@ constexpr uint32_t WATER_GUIDE_WATER_ONLY = 3;  // a test arm: the bed under the
 // aa_rr_late_guides.cs_5_0.hlsl, a host's under Settings::late_guides (set before the device's objects are made).
 static std::span<const uint8_t> late_guides_shader = {};
 
+// FSR's masks (InstallFsrMasks; empty: a host without them): aa_fsr_masks.cs_5_0.hlsl, and the particles' pixel shaders that write
+// their cover to SV_Target1.
+static std::span<const uint8_t> fsr_masks_shader = {};
+static std::span<const uint32_t> masked_particle_shaders = {};
+
 struct Settings {
   Method method = Method::OFF;
   int quality = 2;               // 0 low, 1 medium, 2 high, 3 ultra
@@ -161,6 +166,8 @@ struct Settings {
   // Path-Traced Torch Light's textures in the set (dlaa_bridge PrepareOptions::torch_di; rt_scene.hpp Configure: the row with
   // Ray Reconstruction).
   bool torch_di = false;
+  // The smoke's maps for the fog in the set (dlaa_bridge PrepareOptions::fog_smoke; rt_scene.hpp Configure).
+  bool fog_smoke = false;
   // The upscaler on the lit scene before the tone mapper, just before the first pass that reads it, so the game's bloom,
   // automatic exposure and tone mapper all read its result at the display's size [NV: DLSS Programming Guide 310.9.16
   // 3.1: in post-processing before tone mapping, as close to its start as possible; DLSS-RR Integration Guide 3.1]. Needs
@@ -272,6 +279,7 @@ struct GuidesCamera {
 constexpr uint32_t LATE_BED = 1;         // t6-t10 and b1 are this frame's (WaterBed)
 constexpr uint32_t LATE_SEA = 2;         // b2 too
 constexpr uint32_t LATE_PASS_DEPTH = 4;  // t5 is (Runtime::pass_depth)
+constexpr uint32_t LATE_FILLED = 8;      // no reflection wrote the hit distances: they are the sun light draws' (WriteGuides)
 static_assert(sizeof(GuidesCamera) == 112 && offsetof(GuidesCamera, water_guide) == 96
               && offsetof(GuidesCamera, water_fade_motion) == 100 && offsetof(GuidesCamera, water_census) == 104);
 
@@ -394,6 +402,17 @@ struct DeviceObjects {
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11ShaderResourceView> srv;
   } color_before;
+  // FSR's masks: the share of the lit scene `frame`'s particles leave (R8_UNORM, the display's size; 1: none drawn), and the
+  // game's particle blends with that share as their second target.
+  struct ParticleCover {
+    uint64_t frame = UINT64_MAX;
+    std::array<UINT, 2> size = {};  // that it was made for, or could not be (no `rtv` then)
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ComPtr<ID3D11ShaderResourceView> srv;
+  } particle_cover;
+  std::vector<std::pair<ComPtr<ID3D11BlendState>, ComPtr<ID3D11BlendState>>> cover_blends;
+  dlaa_bridge::Texture mask_exposure;  // the tone mapper's scale for the masks alone, 1x1 (no share: FSR keeps its own exposure)
+  ComPtr<ID3D11ComputeShader> fsr_masks;
   // WATER_GUIDE_FADED: the water's motion, made at RewriteGuides as the AA pass makes Ray Reconstruction's (the bridge's
   // size; the bridge's own motion is not written there: the helper's traces read it). Freed under the other guides.
   dlaa_bridge::Texture water_motion;
@@ -521,6 +540,15 @@ struct Runtime {
   // or a refused Ray Reconstruction would make the set again and again).
   bool color_before_asked = false;
   bool logged_color_before = false;  // no copy for an evaluation (until there is one again)
+  bool logged_masks = false;         // FSR's masks: made from now on
+  // What a particle draw with the cover beside the scene replaced (OnMaskedParticleDraw).
+  struct MaskedDraw {
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11DepthStencilView> depth;
+    ComPtr<ID3D11BlendState> blend;
+    std::array<float, 4> blend_factor = {};
+    UINT sample_mask = 0;
+  } masked_draw;
   bool full_depth_copy = false;
   Camera camera;
   Camera previous_camera;
@@ -568,10 +596,13 @@ static std::atomic<uintptr_t> depth_copy = 0;
 // Settings::before_tone_map for this frame (OnSceneRead), and whether the tone mapper's points are noted for it.
 static std::atomic_bool before_tone_map = false;
 static std::atomic_bool exposure_wanted = false;
-// Runtime::color_before_asked and Ray Reconstruction runs: the frame's copy is made (OnFogDrawn, OnDrawnBeforeTransparency).
+// Runtime::color_before_asked and Ray Reconstruction runs, or FSR's masks: the frame's copy is made (OnFogDrawn,
+// OnDrawnBeforeTransparency).
 static std::atomic_bool color_before_wanted = false;
 // The tone mapper's points noted for the torches' firefly filter too (middle_grey.hpp): with Path-Traced Torch Light.
 static std::atomic_bool grey_wanted = false;
+// FSR runs and takes masks (Shared::fsr_inputs): the particles' cover is drawn and the masks are made (InstallFsrMasks).
+static std::atomic_bool masks_wanted = false;
 // The display's width << 32 | height at the last present (0: no method that reads it), for the settings of the next one.
 static std::atomic<uint64_t> display_size = 0;
 // The host's sharpener (InstallSharpener).
@@ -985,7 +1016,8 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   if (drawn_depth != nullptr) {
     late_layers = (runtime.pass_depth ? LATE_PASS_DEPTH : 0u)
                   | ((water_bed.frame == runtime.frame && runtime.settings.water_guide != WATER_GUIDE_WATER_ONLY) ? LATE_BED : 0u)
-                  | (water_bed.sea_frame == runtime.frame ? LATE_SEA : 0u);
+                  | (water_bed.sea_frame == runtime.frame ? LATE_SEA : 0u)
+                  | ((bridge.hit_distance_filled && !bridge.hit_distance_written) ? LATE_FILLED : 0u);
   }
   const GuidesCamera guides_camera = {
       .inverse_view_projection = runtime.camera.inverse_view_projection,
@@ -1007,8 +1039,16 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   }
   std::array<ID3D11ShaderResourceView*, VIEWS> inputs = {gbuffer[0], gbuffer[1], gbuffer[2], water_motion};
   std::array<ID3D11Buffer*, CONSTANTS> constants = {runtime.objects.guides_camera.Get()};
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // What a pixel's hit distance is without a reflection traced there (the shader's u5), before this frame's reflections; a
+  // frame that has theirs keeps them. Evaluate's own fill is then not needed.
+  if (drawn_depth == nullptr && targets == nullptr && bridge.hit_distance_fill && !bridge.hit_distance_written) {
+    guides[5] = bridge.rr_hit_distance.uav.Get();
+    bridge.hit_distance_filled = true;
+  }
+#endif
   if (drawn_depth != nullptr) {
-    if (bridge.hit_distance_written) guides[5] = bridge.rr_hit_distance.uav.Get();
+    if (bridge.hit_distance_written || bridge.hit_distance_filled) guides[5] = bridge.rr_hit_distance.uav.Get();
     inputs[4] = drawn_depth;
     inputs[5] = runtime.pass_depth.Get();
     for (size_t index = 0; index < water_bed.textures.size(); ++index) inputs[6 + index] = water_bed.textures[index].srv.Get();
@@ -1462,6 +1502,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
                     && compute(__aa_rr_guides, &objects.rr_guides)
 #endif
                     && (late_guides_shader.empty() || compute(late_guides_shader, &objects.rr_late_guides))
+                    && (fsr_masks_shader.empty() || compute(fsr_masks_shader, &objects.fsr_masks))
                     && (surface_guides_shader.empty() || compute(surface_guides_shader, &objects.rr_surface_guides))
                     && sampler(D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, &objects.linear_clamp)
                     && sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, &objects.point_clamp)
@@ -1896,7 +1937,10 @@ inline bool PrepareBridge(ID3D11Device* device) {
       {.motion_format = formats.upscaler,
        .depth_format = formats.depth,
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
-       .torch_di = settings.torch_di});
+       .fg_haze = frame_generation::HazeInstalled(),
+       .torch_di = settings.torch_di,
+       .fog_smoke = settings.fog_smoke,
+       .fsr_masks = settings.method == Method::FSR && !fsr_masks_shader.empty()});
   // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
   if (prepared && dlaa_bridge::bridge.value == 0) {
     runtime.size_asks = {};
@@ -1926,6 +1970,32 @@ inline void KeepWarpHistory(ID3D11DeviceContext* native, ID3D11Texture2D* source
     }
   }
   native->CopyResource(objects.warp_history.Get(), source);
+}
+
+// FSR's masks: this frame's cover target (DeviceObjects::particle_cover), white at the frame's first use; null: it could not be
+// made at this size. With runtime.mutex held, after PrepareDevice.
+inline ID3D11RenderTargetView* FrameCover(ID3D11DeviceContext* native) {
+  auto& cover = runtime.objects.particle_cover;
+  if (const std::array<UINT, 2> size = {runtime.display_width, runtime.display_height}; cover.size != size) {
+    cover = {.size = size};
+    const D3D11_TEXTURE2D_DESC desc = {.Width = size[0], .Height = size[1], .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8_UNORM,
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                       .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE};
+    ComPtr<ID3D11Texture2D> texture;
+    auto* device = runtime.objects.device.Get();
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()))
+        || FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, cover.srv.GetAddressOf()))
+        || FAILED(device->CreateRenderTargetView(texture.Get(), nullptr, cover.rtv.GetAddressOf()))) {
+      cover = {.size = size};
+      renodx::utils::log::w("[Total War] Anti-aliasing: the particles' cover could not be made (video memory?): FSR gets no masks.");
+    }
+  }
+  if (cover.rtv && cover.frame != runtime.frame) {
+    cover.frame = runtime.frame;
+    constexpr std::array<float, 4> NOTHING_DRAWN = {1.f, 1.f, 1.f, 1.f};
+    native->ClearRenderTargetView(cover.rtv.Get(), NOTHING_DRAWN.data());
+  }
+  return cover.rtv.Get();
 }
 
 // SMAA, CMAA2, SMAA T2x, TAA or an upscaler on `target` (`scaled`: below 100%, its top-left render size holds the frame),
@@ -2174,6 +2244,48 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     } else if (reconstruct && color_before_wanted.load(std::memory_order_relaxed) && !std::exchange(runtime.logged_color_before, true)) {
       renodx::utils::log::i("[Total War] Anti-aliasing: no fog was drawn into this scene: Ray Reconstruction gets no picture before particles.");
     }
+    // The tone mapper's scale (exposure.cs_5_0.hlsl) into `output`, 1x1.
+    const auto write_exposure = [&](ID3D11UnorderedAccessView* output) {
+      const auto& points = FramePoints();
+      native->CSSetConstantBuffers(0, 1, points.constants.GetAddressOf());
+      bind(objects.exposure.Get(), {points.texture.Get()}, {output});
+      native->Dispatch(1, 1, 1);
+      bind(nullptr, {}, {});
+      native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
+    };
+    // FSR's masks: the particles' cover, and on the scene's own light what differs from the picture before what is see-through, with
+    // the tone mapper's scale on both (Unreal's scene, which AMD's form reads, is exposed already [AMD: FFXFSRTemporalUpscaler.cpp
+    // 4.1.2 :1783, View.PreExposure]). FSR's own exposure stays automatic: this one goes nowhere else.
+    const bool fsr_masks = method == Method::FSR && masks_wanted.load(std::memory_order_relaxed) && dlaa_bridge::bridge.options.fsr_masks
+                           && FrameCover(native) != nullptr;
+    if (fsr_masks) {
+      auto& exposure = objects.mask_exposure;
+      if (!exposure.uav) {
+        const D3D11_TEXTURE2D_DESC desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16_FLOAT,
+                                           .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                           .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, exposure.texture.GetAddressOf()))
+            || FAILED(device->CreateShaderResourceView(exposure.texture.Get(), nullptr, exposure.srv.GetAddressOf()))
+            || FAILED(device->CreateUnorderedAccessView(exposure.texture.Get(), nullptr, exposure.uav.GetAddressOf()))) {
+          exposure = {};
+        }
+      }
+      const bool difference = scene_linear && before.frame == runtime.frame && before.source.Get() == target && FramePoints().Known()
+                              && objects.exposure && exposure.uav;
+      if (difference) write_exposure(exposure.uav.Get());
+      bind(objects.fsr_masks.Get(),
+           {frame_view, (difference ? before.srv.Get() : nullptr), objects.particle_cover.srv.Get(),
+            (difference ? exposure.srv.Get() : nullptr)},
+           {dlaa_bridge::bridge.fsr_masks[dlaa_bridge::FSR_MASK_COMPOSITION].uav.Get(),
+            dlaa_bridge::bridge.fsr_masks[dlaa_bridge::FSR_MASK_REACTIVE].uav.Get()});
+      native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
+      bind(nullptr, {}, {});
+      frame_trace::Mark(difference ? "FSR's masks: from the particles' cover and the picture before them" : "FSR's masks: from the particles' cover alone");
+      if (!std::exchange(runtime.logged_masks, true)) {
+        renodx::utils::log::i(std::format("[Total War] Anti-aliasing: FSR gets masks for smoke, fire and what else is see-through ({}).",
+                                          (difference ? "their cover and light" : "their cover")));
+      }
+    }
     if (scaled) UploadSettings(native, settings);
     // The guides are the sun light draws' G-buffer's (on water RewriteGuides', the water's alone, as its rays need them); the
     // depth and motion above have what was drawn since, or Ray Reconstruction gets two surfaces in one pixel.
@@ -2193,18 +2305,14 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       bind(objects.rr_surface_guides.Get(),
            {surface[surface_export::NORMAL].Get(), surface[surface_export::ALBEDO].Get(), surface[surface_export::SPECULAR].Get(),
             surface[surface_export::DEPTH].Get(), depth_view},
-           {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(), bridge.roughness.uav.Get()});
+           {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(), bridge.roughness.uav.Get(),
+            ((bridge.hit_distance_written || bridge.hit_distance_filled) ? bridge.rr_hit_distance.uav.Get() : nullptr)});
       native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
       bind(nullptr, {}, {});
       native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
     }
     if (input.exposure) {
-      const auto& points = FramePoints();
-      native->CSSetConstantBuffers(0, 1, points.constants.GetAddressOf());
-      bind(objects.exposure.Get(), {points.texture.Get()}, {dlaa_bridge::bridge.dlss_exposure_texture.uav.Get()});
-      native->Dispatch(1, 1, 1);
-      bind(nullptr, {}, {});
-      native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
+      write_exposure(dlaa_bridge::bridge.dlss_exposure_texture.uav.Get());
     }
     // Ray Reconstruction (its guides written this frame): its camera (CameraView), given NVIDIA as row-vector matrices
     // (their transposes). FSR and XeSS: the projection alone.
@@ -2228,7 +2336,8 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
         (method != Method::DLAA ? &reconstruction.view_to_clip : nullptr),
         {.extra_written = (color_before ? (1u << dlaa_bridge::RR_EXTRA_COLOR_BEFORE) : 0u),
          .fsr_sharpness = runtime.settings.fsr_sharpness,
-         .exposure_texture = input.exposure});
+         .exposure_texture = input.exposure,
+         .fsr_masks_written = fsr_masks});
     if (resolved) {
       bind(objects.dlaa_finish.Get(),
            {dlaa_bridge::bridge.output.srv.Get(), frame_view, dlaa_bridge::bridge.motion.srv.Get(),
@@ -2589,6 +2698,12 @@ inline ComPtr<ID3D11Texture2D> MainViewTexture(ID3D11View* view, D3D11_TEXTURE2D
   return main ? texture : nullptr;
 }
 
+// Whether the tone mapper's points are noted: for the upscaler's exposure, the torches' filter or FSR's masks.
+inline bool PointsWanted() {
+  return exposure_wanted.load(std::memory_order_relaxed) || grey_wanted.load(std::memory_order_relaxed)
+         || masks_wanted.load(std::memory_order_relaxed);
+}
+
 constexpr bool IsRgba16(DXGI_FORMAT format) {
   return format == DXGI_FORMAT_R16G16B16A16_FLOAT || format == DXGI_FORMAT_R16G16B16A16_TYPELESS;
 }
@@ -2605,7 +2720,7 @@ inline void NotePoints(ComPtr<ID3D11ShaderResourceView> texture, ComPtr<ID3D11Bu
 
 // A draw that writes the next frame's black and white points (SceneReaders::points_shaders): its 1x1 target noted.
 constexpr auto OnPointsDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (!(exposure_wanted.load(std::memory_order_relaxed) || grey_wanted.load(std::memory_order_relaxed))) return {};
+  if (!PointsWanted()) return {};
   auto* native = ImmediateContext(command.cmd_list);
   if (native == nullptr) return {};
   ComPtr<ID3D11RenderTargetView> target;
@@ -2652,7 +2767,7 @@ inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader)
   }
   const ComPtr<ID3D11Texture2D> scene = MainViewTexture(view.Get(), &desc);
   if (!scene || (desc.Format != DXGI_FORMAT_R11G11B10_FLOAT && !IsRgba16(desc.Format))) return false;
-  if (reader.constant_points && (exposure_wanted.load(std::memory_order_relaxed) || grey_wanted.load(std::memory_order_relaxed))) {
+  if (reader.constant_points && PointsWanted()) {
     ComPtr<ID3D11Buffer> constants;
     native->PSGetConstantBuffers(1, 1, constants.GetAddressOf());
     if (constants) NotePoints(nullptr, constants, true);
@@ -2662,7 +2777,7 @@ inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader)
     if (runtime.objects.late_scene_draws && !reader.tone_mapper) return false;
     EvaluateScene(native, scene.Get(), view.Get());
   }
-  if (reader.points_slot && (exposure_wanted.load(std::memory_order_relaxed) || grey_wanted.load(std::memory_order_relaxed))) {
+  if (reader.points_slot && PointsWanted()) {
     ComPtr<ID3D11ShaderResourceView> points;
     native->PSGetShaderResources(*reader.points_slot, 1, points.GetAddressOf());
     ComPtr<ID3D11Resource> read;
@@ -2795,7 +2910,8 @@ constexpr auto OnFogDrawn = []<typename Context>(Context&) -> renodx::utils::com
           || FAILED(device->CreateShaderResourceView(copy.texture.Get(), nullptr, copy.srv.GetAddressOf()))) {
         copy = {};
         if (!std::exchange(runtime.logged_color_before, true)) {
-          renodx::utils::log::w("[Total War] Anti-aliasing: the picture before particles could not be made (video memory?): Ray Reconstruction gets none.");
+          renodx::utils::log::w("[Total War] Anti-aliasing: the picture before particles could not be made (video memory?): ",
+                                (runtime.color_before_asked ? "Ray Reconstruction gets none." : "FSR's masks take the particles' cover alone."));
         }
         return;
       }
@@ -2832,6 +2948,73 @@ constexpr auto OnDrawnBeforeTransparency = []<typename Context>(Context&) -> ren
   } else {
     return {};
   }
+};
+
+// FSR's masks: the game's particle blend `game` with the particles' cover as its second target, made once: what is left there
+// x (1 - alpha), as the scene under them. Another blend than over (added light): the cover stays.
+inline ID3D11BlendState* CoverBlend(ID3D11Device* device, ID3D11BlendState* game) {
+  auto& blends = runtime.objects.cover_blends;
+  if (const auto known = std::ranges::find(blends, game, [](const auto& entry) { return entry.first.Get(); }); known != blends.end()) {
+    return known->second.Get();
+  }
+  D3D11_BLEND_DESC desc = CD3D11_BLEND_DESC(D3D11_DEFAULT);
+  if (game != nullptr) game->GetDesc(&desc);
+  if (!desc.IndependentBlendEnable) {
+    std::ranges::fill(desc.RenderTarget, D3D11_RENDER_TARGET_BLEND_DESC(desc.RenderTarget[0]));
+    desc.IndependentBlendEnable = TRUE;
+  }
+  const bool over = desc.RenderTarget[0].BlendEnable && desc.RenderTarget[0].DestBlend == D3D11_BLEND_INV_SRC_ALPHA;
+  desc.RenderTarget[1] = {
+      .BlendEnable = TRUE,
+      .SrcBlend = D3D11_BLEND_ZERO,
+      .DestBlend = D3D11_BLEND_INV_SRC_COLOR,
+      .BlendOp = D3D11_BLEND_OP_ADD,
+      .SrcBlendAlpha = D3D11_BLEND_ZERO,
+      .DestBlendAlpha = D3D11_BLEND_ONE,
+      .BlendOpAlpha = D3D11_BLEND_OP_ADD,
+      .RenderTargetWriteMask = static_cast<UINT8>(over ? D3D11_COLOR_WRITE_ENABLE_RED : 0),
+  };
+  ComPtr<ID3D11BlendState> cover;
+  device->CreateBlendState(&desc, cover.GetAddressOf());
+  blends.emplace_back(game, cover);
+  return cover.Get();
+}
+
+// FSR's masks: a particle draw into the lit scene (one of masked_particle_shaders': the add-on's replacement, which writes its cover
+// to SV_Target1, is what the game made at their creation) gets the cover beside it. Registered after the hooks that ask for one
+// target. The game's targets and blend go back at finalize (a bypass runs no post callback).
+constexpr auto OnMaskedParticleDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!masks_wanted.load(std::memory_order_relaxed)) return {};
+  auto* native = ImmediateContext(command.cmd_list);
+  if (native == nullptr) return {};
+  const std::unique_lock lock(runtime.mutex);
+  if (runtime.scene_end_frame == runtime.frame) return {};
+  auto& game = runtime.masked_draw;
+  // Particle Resolution's layer is bound instead: its composite has the cover (LayerCover).
+  if (!BoundLitScene(native, &game.target, &game.depth)) {
+    game = {};
+    return {};
+  }
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  native->OMGetBlendState(game.blend.ReleaseAndGetAddressOf(), game.blend_factor.data(), &game.sample_mask);
+  ID3D11RenderTargetView* cover = (PrepareDevice(device.Get()) ? FrameCover(native) : nullptr);
+  ID3D11BlendState* blend = (cover != nullptr ? CoverBlend(device.Get(), game.blend.Get()) : nullptr);
+  if (blend == nullptr) {
+    game = {};
+    return {};
+  }
+  const std::array targets = {game.target.Get(), cover};
+  native->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), game.depth.Get());
+  native->OMSetBlendState(blend, game.blend_factor.data(), game.sample_mask);
+  return {.finalize_callback = [](Context& drawn, const void*) {
+    auto* context = ImmediateContext(drawn.cmd_list);
+    const std::unique_lock finalize_lock(runtime.mutex);
+    auto& put_back = runtime.masked_draw;
+    context->OMSetRenderTargets(1, put_back.target.GetAddressOf(), put_back.depth.Get());
+    context->OMSetBlendState(put_back.blend.Get(), put_back.blend_factor.data(), put_back.sample_mask);
+    put_back = {};
+  }};
 };
 
 // A draw or dispatch of a scene reader (InstallSceneReaders). The game's view goes back at finalize: also when a later
@@ -2872,6 +3055,18 @@ inline void OnOutputEffectDrawn(reshade::api::command_list* cmd_list) {
   target_view->GetResource(resource.GetAddressOf());
   ComPtr<ID3D11Texture2D> target;
   if (SUCCEEDED(resource.As(&target))) frame_generation::KeepOutput(native, target.Get());
+}
+
+// The main view's output pass drew with the heat haze (its shader's on_drawn, after OnTonemapDrawn, which keeps the HUD-less image).
+inline void OnHazeDrawn(reshade::api::command_list* cmd_list) {
+  auto* native = internal::ImmediateContext(cmd_list);
+  if (native == nullptr || !frame_generation::Wanted()) return;
+  ComPtr<ID3D11RenderTargetView> target;
+  native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+  const std::unique_lock lock(internal::runtime.mutex);
+  if (D3D11_TEXTURE2D_DESC desc = {}; internal::MainViewTexture(target.Get(), &desc)) {
+    frame_generation::KeepHaze(native);
+  }
 }
 
 // The sun disc's jitter (sun00_0x72799792.vs_4_0.hlsl register(b9)). [OURS] b9: no vertex shader of the game's packs
@@ -2965,7 +3160,7 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
     frame_trace::Mark(own_draw ? "tone mapper drawn: the upscaler ran before it" : "tone mapper drawn");
     if (own_draw) {
       // This frame's passes noted no points and neither did one before: this tone mapper has none (AutoExposure).
-      runtime.no_points = (internal::exposure_wanted.load(std::memory_order_relaxed) || internal::grey_wanted.load(std::memory_order_relaxed)) && !runtime.points[0].Known();
+      runtime.no_points = internal::PointsWanted() && !runtime.points[0].Known();
       const uint32_t view = runtime.settings.debug_view;
       if (runtime.upscaled_frame == runtime.frame) {
         if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());
@@ -3104,7 +3299,24 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   runtime.color_before_asked = settings.color_before_transparency && settings.ray_reconstruction && before_tone_map
                                && !runtime.objects.late_scene_draws
                                && std::ranges::find(COLOR_BEFORE_PRESETS, settings.ray_reconstruction_preset) != COLOR_BEFORE_PRESETS.end();
-  const bool color_before = runtime.color_before_asked && !dlaa_bridge::bridge.rr_refused;
+  // FSR's masks, once the version that runs says that it takes one (a new set or context: asked again); without the copy at the tone
+  // mapper's own read and after it, from the cover alone. RENODX_TW_TEST_FSR_MASKS=0 (a test switch): none.
+  static const bool no_masks_test = [] {
+    std::array<char, 4> value = {};
+    const DWORD length = GetEnvironmentVariableA("RENODX_TW_TEST_FSR_MASKS", value.data(), static_cast<DWORD>(value.size()));
+    return std::string_view(value.data(), (length < value.size() ? length : 0)) == "0";
+  }();
+  const bool masks_wanted = settings.method == Method::FSR && !no_masks_test && dlaa_bridge::bridge.options.fsr_masks && internal::HelperAnswers()
+                            && (std::atomic_ref(dlaa_bridge::bridge.shared->fsr_inputs).load(std::memory_order_relaxed)
+                                & (dlaa_bridge::FSR_INPUT_REACTIVE | dlaa_bridge::FSR_INPUT_COMPOSITION)) != 0u;
+  internal::masks_wanted.store(masks_wanted, std::memory_order_relaxed);
+  if (!masks_wanted) {
+    runtime.objects.particle_cover = {};
+    runtime.objects.mask_exposure = {};
+    runtime.objects.cover_blends.clear();
+  }
+  const bool color_before = (runtime.color_before_asked && !dlaa_bridge::bridge.rr_refused)
+                            || (masks_wanted && before_tone_map && !runtime.objects.late_scene_draws);
   internal::color_before_wanted.store(color_before, std::memory_order_relaxed);
   runtime.objects.color_before.source.Reset();
   if (!color_before) runtime.objects.color_before = {};
@@ -3232,21 +3444,24 @@ inline void NoteMainCamera(ID3D11Buffer* camera) {
 // seen yet at a pass after NoteMainCamera (not watched, or its upload not found), an eye that is not a number, rows
 // without an inverse, or the pass's camera constants (`bound`) that hold no upload of it this frame (the game's matrices
 // then, the caller's own).
-struct HistoryCameras {
-  std::array<float, 16> view_projection = {};
-  std::array<float, 16> previous_view_projection = {};
-  std::array<float, 16> inverse_view_projection = {};
-  std::array<float, 16> previous_uploaded = {};
-  std::array<float, 3> previous_eye = {};
+// (The structs: frame_history.hpp, for light_bounce.hpp, which this file includes.)
+using frame_history::HistoryCameras;
+using frame_history::HistoryNow;
+
+// The frame, and the camera `bound` (a draw's camera constants) was uploaded with in it; none: not watched, or another view's.
+struct DrawnCamera {
+  uint64_t frame = 0;
+  std::optional<internal::Camera> camera;
 };
 
-// What a history of the main view reads at its pass after NoteMainCamera (ao_pass.hpp's AO draw, ssr_hiz.hpp's resolve), in
-// one look: the cameras above, whether the camera jitters this frame, and the frame (object_motion::Target's).
-struct HistoryNow {
-  std::optional<HistoryCameras> cameras;
-  bool jittered = false;
-  uint64_t frame = 0;
-};
+inline DrawnCamera CameraOf(ID3D11Buffer* bound) {
+  const std::shared_lock lock(internal::runtime.mutex);
+  const auto& runtime = internal::runtime;
+  DrawnCamera drawn = {.frame = runtime.frame};
+  const auto upload = std::ranges::find(runtime.uploads, bound, &internal::Upload::buffer);
+  if (upload != runtime.uploads.end() && upload->frame == runtime.frame && upload->camera.valid) drawn.camera = upload->camera;
+  return drawn;
+}
 
 inline HistoryNow HistoryCamerasNow(ID3D11Buffer* bound) {
   const std::shared_lock lock(internal::runtime.mutex);
@@ -3271,6 +3486,8 @@ inline HistoryNow HistoryCamerasNow(ID3D11Buffer* bound) {
       .inverse_view_projection = frame_history::Stored(*inverse),
       .previous_uploaded = frame_history::Stored(
           frame_history::RowsFromEye(frame_history::JitteredRows(previous.view_projection, previous.jitter_clip), camera.position)),
+      .jitter = camera.jitter_clip,
+      .previous_jitter = previous.jitter_clip,
   });
   for (size_t axis = 0; axis < 3; ++axis) {
     cameras.previous_eye[axis] = static_cast<float>(double{previous.position[axis]} - double{camera.position[axis]});
@@ -3368,6 +3585,42 @@ inline void InstallColorBefore(std::span<const uint32_t> fog_shaders, std::span<
   }
 }
 
+// FSR's masks for what is see-through (aa_fsr_masks.cs_5_0.hlsl `shader`; `particle_shaders`: the particles' pixel shaders that write
+// their cover to SV_Target1), kept while installed. After every hook of those draws that asks for one target (particle_layer.hpp's,
+// the smoke's capture), before the device.
+inline void InstallFsrMasks(std::span<const uint32_t> particle_shaders, std::span<const uint8_t> shader) {
+  fsr_masks_shader = shader;
+  masked_particle_shaders = particle_shaders;
+  for (const uint32_t hash : particle_shaders) {
+    renodx::utils::command_action::Register(
+        internal::OnMaskedParticleDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+}
+
+// particle_layer.hpp's cover_source (called under its lock: its mutex before this one, never the other way): the cover beside `light`,
+// the lit scene the layer goes into; null: no masks.
+inline ComPtr<ID3D11RenderTargetView> LayerCover(ID3D11DeviceContext* native, ID3D11RenderTargetView* light) {
+  if (!internal::masks_wanted.load(std::memory_order_relaxed)) return nullptr;
+  const std::unique_lock lock(internal::runtime.mutex);
+  D3D11_TEXTURE2D_DESC desc = {};
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  if (!internal::MainViewTexture(light, &desc) || !internal::PrepareDevice(device.Get())) return nullptr;
+  return internal::FrameCover(native);
+}
+
+// Its particle draw again at the edges: the game's blend with the cover; null: no masks, or a shader that writes no cover.
+inline ComPtr<ID3D11BlendState> LayerCoverBlend(ID3D11DeviceContext* native, ID3D11BlendState* game, uint32_t pixel_shader) {
+  if (!internal::masks_wanted.load(std::memory_order_relaxed)
+      || std::ranges::find(masked_particle_shaders, pixel_shader) == masked_particle_shaders.end()) {
+    return nullptr;
+  }
+  const std::unique_lock lock(internal::runtime.mutex);
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  return internal::PrepareDevice(device.Get()) ? internal::CoverBlend(device.Get(), game) : nullptr;
+}
+
 inline void Uninstall() {
   view_share::Uninstall();
   renodx::utils::command_action::Unregister(internal::OnFullDepthDraw);
@@ -3376,6 +3629,7 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(internal::OnLateSceneDraw);
   renodx::utils::command_action::Unregister(internal::OnFogDrawn);
   renodx::utils::command_action::Unregister(internal::OnDrawnBeforeTransparency);
+  renodx::utils::command_action::Unregister(internal::OnMaskedParticleDraw);
   reshade::unregister_event<reshade::addon_event::map_buffer_region>(internal::OnMapBufferRegion);
   reshade::unregister_event<reshade::addon_event::unmap_buffer_region>(internal::OnUnmapBufferRegion);
   reshade::unregister_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
@@ -3397,6 +3651,7 @@ inline void Uninstall() {
   internal::scaling.store(false);
   internal::before_tone_map.store(false, std::memory_order_relaxed);
   internal::color_before_wanted.store(false, std::memory_order_relaxed);
+  internal::masks_wanted.store(false, std::memory_order_relaxed);
   internal::sharpener.store(nullptr, std::memory_order_relaxed);
   const std::unique_lock lock(internal::runtime.mutex);
   internal::scene_readers = {};
@@ -3405,6 +3660,8 @@ inline void Uninstall() {
   internal::runtime.water_refraction.Reset();
   internal::runtime.scene.Reset();
   internal::runtime.objects.color_before = {};
+  internal::runtime.objects.particle_cover = {};
+  internal::runtime.masked_draw = {};
   internal::runtime.points = {};
   internal::runtime.grey_readback = {};
   internal::runtime.full_depth_copy = false;

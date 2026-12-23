@@ -16,10 +16,11 @@
 // the scene g_taa_jitter away from where it sits) weighted by their distance to it (Blackman-Harris as a Gaussian, as
 // UE's TAA): where the history is cut away (swaying trees and grass: the camera's motion is not theirs) the picture
 // no longer jitters (ATN). Out: the result (u0) and this frame's distances (u1) for the next.
-// [OURS: this resolve as a whole, for players without an NVIDIA, AMD or Intel upscaler. NVIDIA's sample TAA (NRD-Sample
-// Taa.cs.hlsl) is the demo's own, not an SDK product. Departures from it: the clip box is the range capped at mean +- 1.5
-// deviations (WARP: the best on thin stripes and a moving box), half the history where the surface's distance changed by
-// more than 5 %, and this frame's 3 x 3 texels weighted to the pixel's centre as UE's TAA does.]
+// For players without an NVIDIA, AMD or Intel upscaler (OP-146), from published pieces: the clip box is variance clipping [NV:
+// Salvi, "Temporal Supersampling", GDC 2016: mean +- gamma x deviation, held inside the old box; gamma 1 there, 1.5 here:
+// the best on thin stripes and a moving box], YCoCg [Playdead's TAA], the Catmull-Rom history and less of it where the
+// surface's distance changed (here by more than 5 %: half) [Intel's TAA], this frame's 3 x 3 texels weighted to the pixel's
+// centre [UE's TAA]. NVIDIA's Donut and NRD-Sample have resolves of their own.
 #include "./aa.hlsli"
 #include "./motion.hlsli"
 

@@ -40,10 +40,10 @@ std::string Replaced(std::string text, std::string_view from, std::string_view t
 }
 
 constexpr std::string_view ASKED_BLOCK = "if (sharc_depth_asked && !sharc_depth_tried_) {";
-constexpr std::string_view MAKE_DEPTH = "(dxr12_ ? MakePso(RT_SHARC_UPDATE_D3R2_OMM, sizeof(RT_SHARC_UPDATE_D3R2_OMM), &sharc_update_depth_pipeline_)";
-constexpr std::string_view MAKE_DEPTH_PLAIN = ": MakePso(RT_SHARC_UPDATE_D3R2, sizeof(RT_SHARC_UPDATE_D3R2), &sharc_update_depth_pipeline_));";
-constexpr std::string_view MAKE_DEPTH_REGIR = "(dxr12_ ? MakePso(RT_SHARC_UPDATE_D3R2_REGIR_OMM, sizeof(RT_SHARC_UPDATE_D3R2_REGIR_OMM), &sharc_update_depth_regir_pipeline_)";
-constexpr std::string_view MAKE_DEPTH_REGIR_PLAIN = ": MakePso(RT_SHARC_UPDATE_D3R2_REGIR, sizeof(RT_SHARC_UPDATE_D3R2_REGIR), &sharc_update_depth_regir_pipeline_));";
+constexpr std::string_view MAKE_DEPTH = "(dxr12_ ? MakePso(std::data(RT_SHARC_UPDATE_D3R2_OMM), std::size(RT_SHARC_UPDATE_D3R2_OMM), &sharc_update_depth_pipeline_)";
+constexpr std::string_view MAKE_DEPTH_PLAIN = ": MakePso(std::data(RT_SHARC_UPDATE_D3R2), std::size(RT_SHARC_UPDATE_D3R2), &sharc_update_depth_pipeline_));";
+constexpr std::string_view MAKE_DEPTH_REGIR = "(dxr12_ ? MakePso(std::data(RT_SHARC_UPDATE_D3R2_REGIR_OMM), std::size(RT_SHARC_UPDATE_D3R2_REGIR_OMM), &sharc_update_depth_regir_pipeline_)";
+constexpr std::string_view MAKE_DEPTH_REGIR_PLAIN = ": MakePso(std::data(RT_SHARC_UPDATE_D3R2_REGIR), std::size(RT_SHARC_UPDATE_D3R2_REGIR), &sharc_update_depth_regir_pipeline_));";
 constexpr std::string_view ASKED = "const bool sharc_depth_asked = sharc && (restir_flags & dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3) != 0;";
 constexpr std::string_view DEPTH_ON = "const bool sharc_depth_3 = sharc_depth_asked && sharc_update_depth_pipeline_;";
 constexpr std::string_view PLAIN_PICK = "(sharc_depth_3 ? sharc_update_depth_pipeline_ : sharc_update_pipeline_)";
@@ -107,7 +107,7 @@ int main(int argc, char** argv) {
   const bool control_twin_pick = !HelperRules(Replaced(host, TWIN_PICK, "((regir && regir_update) ? sharc_update_regir_pipeline_ : plain_update)"));
   const bool control_twin_guard = !HelperRules(Replaced(host, TWIN_GUARD, "if (made) {"));
   // 12-22: the builds without micromaps on a card that has them, whose rays must not meet them.
-  const bool control_micromaps = !HelperRules(Replaced(host, MAKE_DEPTH, "(false ? MakePso(RT_SHARC_UPDATE_D3R2_OMM, sizeof(RT_SHARC_UPDATE_D3R2_OMM), &sharc_update_depth_pipeline_)"));
+  const bool control_micromaps = !HelperRules(Replaced(host, MAKE_DEPTH, "(false ? MakePso(std::data(RT_SHARC_UPDATE_D3R2_OMM), std::size(RT_SHARC_UPDATE_D3R2_OMM), &sharc_update_depth_pipeline_)"));
   std::printf("%s CONTROL: the depth-3 build without micromaps on every card must fail\n", control_micromaps ? "PASS" : "FAIL");
   const bool controls_ok = control_bit && control_start && control_pick && control_build && control_twin_pick && control_twin_guard && control_micromaps;
   std::printf("%s CONTROL: bit ignored %s, depth 3 at start %s, pick forced %s, depth-2 build changed %s, today's twin picked %s, twin made without today's %s (each must fail)\n",

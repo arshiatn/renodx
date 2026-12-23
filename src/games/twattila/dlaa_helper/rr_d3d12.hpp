@@ -100,6 +100,7 @@ struct Request {
   float sharpness = 0.f;
   float metres_per_unit = 1.f;
   bool exposure = false;  // XeSS's: the addon's exposure texture holds this frame's
+  bool fsr_masks = false;  // FSR's: the addon's two masks hold this frame's
 };
 
 class RayReconstruction12 {

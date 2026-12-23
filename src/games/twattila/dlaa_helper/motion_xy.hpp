@@ -33,7 +33,8 @@
 // area they read [NV: DLSS PG 310.9.16 :925-930, InRenderSubrectDimensions "the area of the input buffer to use for the
 // current frame", its base 0 here]; frame generation gets the whole texture (WHOLE: not run by a test here). The copy is
 // made at its consumer's first run (R16G16_FLOAT when R32G32_FLOAT cannot be made) and let go with its feature. Any other
-// format passes as it is.
+// format passes as it is. The heat haze's field (Shared::fg_haze) goes to FSR's frame generation the same way, its
+// R16G16B16A16_FLOAT's xy as R16G16_FLOAT.
 namespace twattila::dlaa_helper {
 
 using Microsoft::WRL::ComPtr;
@@ -91,20 +92,22 @@ class MotionXy {
  public:
   static constexpr UINT WHOLE = UINT_MAX;  // Record's rect: the whole texture
 
-  void Open(ID3D12Device* device, ID3D12Resource* shared) {
+  // `format`: the four channels it copies from (another passes as it is), and the copy's name in the log.
+  void Open(ID3D12Device* device, ID3D12Resource* shared, DXGI_FORMAT format = DXGI_FORMAT_R32G32B32A32_FLOAT, const char* name = "motion") {
     Close();
     device_ = device;
     shared_ = shared;
+    name_ = name;
     if (shared != nullptr) {
       const D3D12_RESOURCE_DESC desc = shared->GetDesc();
-      copies_ = desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT;
+      copies_ = desc.Format == format;
       size_ = {static_cast<UINT>(desc.Width), desc.Height};
     }
   }
 
   void Release() {
     if (xy_) {
-      reshade::log::message(reshade::log::level::info, "[TW DLAA helper] The D3D12 motion copy let go.");
+      reshade::log::message(reshade::log::level::info, std::format("[TW DLAA helper] The D3D12 {} copy let go.", name_).c_str());
     }
     root_.Reset();
     pipeline_.Reset();
@@ -137,7 +140,6 @@ class MotionXy {
     if (!xy_) {
       D3D12_RESOURCE_DESC desc = shared_->GetDesc();
       desc.Alignment = 0;
-      desc.Format = DXGI_FORMAT_R32G32_FLOAT;
       desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
       desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
@@ -149,7 +151,8 @@ class MotionXy {
                         && SUCCEEDED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(heap_.GetAddressOf())));
       // R32G32_FLOAT, else R16G16_FLOAT (short of memory): the consumer keeps this set's motion, at 16 bits, instead of
       // none (NVIDIA takes no R32G32B32A32_FLOAT motion).
-      for (const DXGI_FORMAT format : {DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R16G16_FLOAT}) {
+      const bool wide = desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT;
+      for (const DXGI_FORMAT format : {(wide ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT), DXGI_FORMAT_R16G16_FLOAT}) {
         desc.Format = format;
         if (!made || SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
                                                                 IID_PPV_ARGS(xy_.GetAddressOf())))) {
@@ -160,8 +163,9 @@ class MotionXy {
         Release();
         refused_ = true;
         reshade::log::message(reshade::log::level::warning,
-                              "[TW DLAA helper] The D3D12 motion copy could not be made: the shared R32G32B32A32_FLOAT goes as it is "
-                              "(NVIDIA takes R32G32_FLOAT or R16G16_FLOAT motion).");
+                              std::format("[TW DLAA helper] The D3D12 {} copy could not be made{}", name_,
+                                          (wide ? ": the shared R32G32B32A32_FLOAT goes as it is (NVIDIA takes R32G32_FLOAT or R16G16_FLOAT motion)." : "."))
+                                  .c_str());
         return shared_;
       }
       D3D12_CPU_DESCRIPTOR_HANDLE place = heap_->GetCPUDescriptorHandleForHeapStart();
@@ -169,7 +173,7 @@ class MotionXy {
       place.ptr += device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
       device_->CreateUnorderedAccessView(xy_.Get(), nullptr, nullptr, place);
       reshade::log::message(reshade::log::level::info,
-                            std::format("[TW DLAA helper] The D3D12 motion copy made: {} {} x {}.",
+                            std::format("[TW DLAA helper] The D3D12 {} copy made: {} {} x {}.", name_,
                                         (desc.Format == DXGI_FORMAT_R32G32_FLOAT ? "R32G32_FLOAT" : "R16G16_FLOAT"), desc.Width, desc.Height)
                                 .c_str());
     }
@@ -236,9 +240,10 @@ class MotionXy {
  private:
   ID3D12Device* device_ = nullptr;    // the consumer's (it holds it)
   ID3D12Resource* shared_ = nullptr;  // likewise
-  bool copies_ = false;               // the share is R32G32B32A32_FLOAT
+  bool copies_ = false;               // the share has four channels
   bool refused_ = false;              // its making failed on this set (said once)
   std::array<UINT, 2> size_ = {};     // the share's
+  const char* name_ = "motion";
   ComPtr<ID3D12RootSignature> root_;
   ComPtr<ID3D12PipelineState> pipeline_;
   ComPtr<ID3D12DescriptorHeap> heap_;

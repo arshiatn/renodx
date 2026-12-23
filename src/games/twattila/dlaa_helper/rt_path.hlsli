@@ -203,6 +203,8 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // G1 Raytraced in the REUSE_BALANCED_RAYTRACED twins (rt_reuse*_balanced_raytraced: RT_PATH_REUSE_BALANCED_RAYTRACED),
 // Validate's kept light read in the paths (the host sets it with the row); the other builds read none (0: the bits' code
 // compiled out, the shipped code to the byte).
+// UNIFIED_PT, here and below: "the mode" and "the mode's default" are these twins, which only the tests run since R-1865
+// (rt_d3d12.hpp GiTwinTest); a player's unified mode is RTXDI's ReSTIR PT (rt_pt_*, rt_rtxdi_pt_bridge.hlsli).
 // R-1812 (fbu3 S1, ATN + coord 12-11: NVIDIA's own default): the unified mode's GI twins correct their bias with RTXDI
 // GI's Basic mode, its default for GI temporal, spatial and spatio-temporal (RTXDI-Library 3.2 Source\ReSTIRGI.cpp
 // :38, :54, :71; RtxdiParameters.h :34, :36: 1 / M "very biased", Basic "MIS-like normalization but assume that every
@@ -460,11 +462,14 @@ static const float CACHE_RELEARN = 0.f;
 static const float CACHE_RELEARN = 0.125f;  // the share of the paths that leaves the cache out (PathRadiance)
 #endif
 // The learned lighting's 32-bit sums (rt_cache_fill: one bounce texel in eight adds x, x^2 and a base colour of 0 to 1, and
-// y up to LIGHT_FIT_MAX_Y): at most 1024 an add for each, 2^32 / 1024 = 4.2 M adds, 33.5 M bounce texels, just over an 8K
-// screen at scale 1. At 4096 x and the base colour wrapped past 8.4 M texels, the 4K screen's 8.3 M just under it.
+// y, the light over the base colour, up to LIGHT_FIT_MAX_Y). x and the base colour: at most 1024 an add, 2^32 / 1024 = 4.2 M
+// adds, 33.5 M bounce texels, just over an 8K screen at scale 1. y: at most 2048 an add, 16.8 M bounce texels all at the
+// limit, so never at 4K, and at 8K scale 1 only past a mean y of 32 (21 in the brightest recording, the sea by day).
+// Attila's day sun is 50 / 30 / 17 there: with y cut at 16 the sun learned from the screen came out 37 to 63 % too dark in one
+// channel, the shade too bright.
 static const float LIGHT_FIT_X = 1024.f;
-static const float LIGHT_FIT_Y = 64.f;
-static const float LIGHT_FIT_MAX_Y = 16.f;
+static const float LIGHT_FIT_Y = 32.f;
+static const float LIGHT_FIT_MAX_Y = 64.f;
 static const float LIGHT_FIT_BLEND = 0.1f;
 static const float UNSEEN_ALBEDO = 0.35f;
 static const float CONTACT_RANGE = 0.3f;  // metres (ContactShade)
@@ -638,7 +643,7 @@ bool SeenNow(float3 world, float3 normal, out uint2 pixel) {
   pixel = 0u;
   const float4 clip = ClipOf(world, view_projection);
   if (clip.w <= 0.f) return false;
-  const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+  const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f + PictureShift(clip.w);
   if (any(uv < 0.f) || any(uv >= 1.f)) return false;
   pixel = min(uint2(uv * float2(width, height)), uint2(width, height) - 1u);
   const float4 seen = positions[pixel];
@@ -667,7 +672,7 @@ float3 HitAlbedo(float3 hit, float3 hit_normal) {
   if (CacheAlbedo(hit, hit_normal, albedo)) return albedo;
   const float4 clip = ClipOf(hit, view_projection);
   if ((path_flags & PATH_GUIDES) != 0u && clip.w > 0.f) {
-    const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+    const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f + PictureShift(clip.w);
     const uint2 edge = min(uint2(saturate(uv) * float2(width, height)), uint2(width, height) - 1u);
     if (any(uv != saturate(uv)) && positions[edge].w > 0.f) return guide_albedo[edge].rgb;
   }
@@ -1030,9 +1035,11 @@ static bool probe_running = false;
 // A local light picked for a surface (LocalLight's and TorchLight's picks; RTXDI ReSTIR PT's bridge records it as an NEE
 // candidate, rt_rtxdi_pt_bridge.hlsli): its index, the light arriving from it (LightArriving: toward `direction`, from
 // `light_distance` away) and its weight: PickLocalLight's resampling weight (its odds weight / total), PickTorchLight's RIS
-// weight (the light's factor); 0: none picked.
+// weight (the light's factor); 0: none picked. `uv`: the point of a real torch's sphere that the three are of, as a path's
+// reservoir keeps it (RTXDI_SampledLightData); 0 for the others, whose light and direction are the centre's.
 struct LightPick {
   uint index;
+  uint uv;
   float3 arriving;
   float3 direction;
   float light_distance;
@@ -1118,10 +1125,11 @@ float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float
   return albedo * light_kept[1].rgb * sun_share;
 }
 
-// Torch Light in Path-Traced GI (a paths request's LIGHTS_IN_PATHS): not in the reflections' builds, which never ask for
-// it (its light loops in their code cost them 0.02 ms at 4K with the row off), but for their SHaRC twins: a voxel holds the
-// torches' later light, so the hit's own is made fresh beside it [NV: dxvk-remix integrator_indirect.slangh:938-951].
-#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(SHARC)
+// Torch Light in Path-Traced GI (a request's LIGHTS_IN_PATHS). The reflections are asked with it where they read SHaRC (a voxel holds
+// the torches' later light, so the hit's own is made fresh beside it [NV: dxvk-remix integrator_indirect.slangh:938-951]) and with
+// real torches, which have no end: every hit then picks from all of them [NV: RTXPT PathTracer\PathTracerNEE.hlsli:315-357, at every
+// vertex of a path, a mirror's too]. Without RTXDI's cells the reflections never are.
+#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(SHARC) && !defined(PATH_REGIR)
 #define TORCH_LIGHT_IN_PATHS false
 #else
 #define TORCH_LIGHT_IN_PATHS ((lights_in_bounce & LIGHTS_IN_PATHS) != 0u)
@@ -1144,6 +1152,8 @@ float3 LocalLights(float3 surface, float3 normal, uint4 seed) {
 // (rt_regir_presample.hlsl, LIGHTS_REGIR).
 #if defined(PATH_REGIR)
 #include "./rt_rtxdi_bridge.hlsli"
+#include "Rtxdi/Utils/SampledLightData.hlsli"
+#include "./rt_light_point.hlsli"
 #define TORCH_REGIR (TORCH_LIGHT_IN_PATHS && (lights_in_bounce & LIGHTS_REGIR) != 0u)
 // A surface's picks from its cell, resampled.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:58-59 RTXDI's path
@@ -1168,10 +1178,21 @@ static const uint TORCH_CANDIDATES = 2u;
 // reaches it; its numbers RTXDI's sampler on the seed's kind + TORCH_KIND_SHIFT. Else LocalLights (the RTXDI-less builds:
 // LocalLights itself, today's shaders to the byte; a function around it reordered dxc's SHaRC paths).
 #if defined(PATH_REGIR)
+// A point of a real torch's sphere for one sample, in the 16 bits a side that a path's reservoir keeps of it.
+uint TorchPointWord(inout RTXDI_RandomSamplerState rng) {
+  RTXDI_SampledLightData at = RTXDI_SampledLightData_CreateInvalidData();
+  const float u = RTXDI_GetNextRandom(rng);
+  RTXDI_SampledLightData_SetUVData(at, float2(u, RTXDI_GetNextRandom(rng)));
+  return at.uvData;
+}
+
 // TorchLight's pick for a surface: TORCH_CANDIDATES of the ReGIR `cell`'s picks (its caller's sampler built it) resampled
-// by what each gives it (LightArriving, RTXDI's streaming RIS) on `rng`; the pick's weight its RIS weight.
+// by what each gives it (LightArriving, RTXDI's streaming RIS) on `rng`; the pick's weight its RIS weight. A real torch gives it
+// what the candidate's own point of its sphere does, drawn on `point_rng` [NV: RTXDI-Library DI\InitialSampling.hlsli:284 a uv
+// a candidate; RTXPT PathTracer\PathTracerNEE.hlsli:118-122], and the pick is that point: one RTXDI keeps, in 16 bits a side.
 // MUTANT_BRIDGE_PATHRADIANCE_TORCH_PICK (tests only, unified builds): the picked light x 1.001.
-LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, float3 normal, inout RTXDI_RandomSamplerState rng) {
+LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, float3 normal, inout RTXDI_RandomSamplerState rng,
+                         inout RTXDI_RandomSamplerState point_rng) {
   RTXDI_DIReservoir kept = RTXDI_EmptyDIReservoir();
   LightPick pick = (LightPick)0;
   [loop]
@@ -1185,9 +1206,23 @@ LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, 
     // 96 (+18% on its pass, R-1952).
     float3 direction = 0.f;
     float light_distance = 0.f;
-    const float3 arriving = (weight > 0.f) ? ListedLightArriving(index, surface, normal, direction, light_distance) : 0.f;
+    float3 arriving = 0.f;
+    RTXDI_SampledLightData at = RTXDI_SampledLightData_CreateInvalidData();
+    if (weight > 0.f) {
+      const ListedLight torch = ListedLightOf(index, false);
+      if ((torch.kind & TORCH_REAL) != 0u) {
+        at.uvData = TorchPointWord(point_rng);
+        float chance;
+        arriving = RealListedLightArriving(torch, surface, normal,
+                                           LightPoint(surface, torch.place.xyz, light_size, RTXDI_SampledLightData_GetUVDataFloat2(at), true, chance),
+                                           direction, light_distance);
+      } else {
+        arriving = ListedLightArriving(index, surface, normal, direction, light_distance);
+      }
+    }
     if (RTXDI_StreamSample(kept, index, 0.f, RTXDI_GetNextRandom(rng), Luminance(arriving), weight / (float)TORCH_CANDIDATES)) {
       pick.index = index;
+      pick.uv = at.uvData;
       pick.arriving = arriving;
       pick.direction = direction;
       pick.light_distance = light_distance;
@@ -1207,7 +1242,8 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
     const RAB_Surface at = {surface, normal};
     const RTXDI_LocalLightSelectionContext cell =
         RTXDI_InitializeLocalLightSelectionContextReGIRRIS(rng, RegirLights(), RegirLightTiles(), regir, at);
-    const LightPick pick = PickTorchLight(cell, surface, normal, rng);
+    RTXDI_RandomSamplerState point_rng = RabSampler(seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT));
+    const LightPick pick = PickTorchLight(cell, surface, normal, rng, point_rng);
     if (pick.weight <= 0.f || !LightReaches(surface, pick.direction, pick.light_distance)) return 0.f;
     return pick.arriving * pick.weight;
   }
@@ -1222,6 +1258,7 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
 // Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107, always]. [OURS: the light stays its shader's, the
 // centre's, where RTXPT weighs the point aimed at: the game's torches are points with a falloff of their own, the sphere is ours
 // and softens their shadow alone.] The update takes one torch a hit [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:56 NEEFullSamples].
+// A real torch's pick is of such a point already, its light the point's, as RTXPT has it.
 // A surface the screen shows keeps TorchLight's centre: the older reuse forms' Validate asks for that same light again. Else
 // TorchLight, those builds' bytes.
 #if defined(SHARC)
@@ -1246,7 +1283,8 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
       const RAB_Surface at = {surface, normal};
       const RTXDI_LocalLightSelectionContext cell =
           RTXDI_InitializeLocalLightSelectionContextReGIRRIS(rng, RegirLights(), RegirLightTiles(), regir, at);
-      pick = PickTorchLight(cell, surface, normal, rng);
+      RTXDI_RandomSamplerState point_rng = RabSampler(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT));
+      pick = PickTorchLight(cell, surface, normal, rng, point_rng);
       weight = pick.weight;
       const ListedLight torch = ListedLightOf(pick.index, false);
       place = torch.place.xyz;
@@ -1261,10 +1299,14 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
       real = LightReal(pick.index);
     }
     if (pick.weight <= 0.f) continue;
+    if (real) {
+      if (LightReaches(surface, pick.direction, pick.light_distance)) sum += pick.arriving * weight;
+      continue;
+    }
     float chance;
     const float2 random = float2(Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT)),
                                  Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT + TORCH_KIND_SHIFT)));
-    const float3 to_point = LightPoint(surface, place, light_size, random, real, chance) - surface;
+    const float3 to_point = LightPoint(surface, place, light_size, random, false, chance) - surface;
     const float point_distance = length(to_point);
     if (LightReaches(surface, to_point / point_distance, point_distance)) sum += pick.arriving * weight;
   }
@@ -1290,11 +1332,24 @@ bool UnseenLocalLights() {
 #endif
 }
 
+// The torch light a path's hit sends back, `light` with its base colour in it: a real torch's sample is cut to TORCH_SAMPLE_MOST
+// there, before the path's throughput (the reservoirs of RTXDI's ReSTIR PT take it whole). [NV: the place RTXPT's,
+// PathTracer\PathTracerNEE.hlsli:240-261, the number RTX Remix's (torch_falloff.hlsli): two NVIDIA forms joined; RTXPT's holds
+// the hit's whole reflectance, a path's hit here has no shine.] A frame's torches are all real or none.
+float3 TorchLightSent(float3 light) {
+#if defined(PATH_REGIR)
+  const uint kind = TORCH_REGIR ? ListedLightOf(0u, false).kind : LightKind(0u);
+#else
+  const uint kind = LightKind(0u);
+#endif
+  return ((kind & TORCH_REAL) != 0u) ? TorchSampleKept(light) : light;
+}
+
 // The light a surface the screen never saw sends back (its base colour lit): the sun's (SunLit) and, where
 // UnseenLocalLights, the local lights' (TorchLight by `light_seed`).
 float3 UnseenLight(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, uint4 light_seed) {
   float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f);
-  if (UnseenLocalLights()) emitted += albedo * HitTorchLight(surface, normal, light_seed);
+  if (UnseenLocalLights()) emitted += TorchLightSent(albedo * HitTorchLight(surface, normal, light_seed));
   return emitted;
 }
 
@@ -1385,7 +1440,7 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
     const float4 traced = ((lights_in_bounce & LIGHTS_TORCH_IRRADIANCE) != 0u) ? torch_irradiance[pixel] : 0.f;
     if (traced.a > 0.f) return light_leaving + albedo * traced.rgb;
 #endif
-    light_leaving += albedo * TorchLight(surface, normal, light_seed);
+    light_leaving += TorchLightSent(albedo * TorchLight(surface, normal, light_seed));
 #endif
   }
   return light_leaving;
@@ -2799,10 +2854,16 @@ void PathTraceTexel(uint2 id) {
 #if defined(GI_RTXDI)
   // RTXDI ReSTIR GI's initial sample (rt_gi_bridge.hlsli GiInitialReservoir), W one over its cosine density [REF RTXPT's
   // u_SecondarySurfacePositionNormal and u_SecondarySurfaceRadiance], in the set the passes leave free: the other takes the
-  // temporal pass's result for the reflections. The origin and the normal read back as below.
+  // temporal pass's result for the reflections. The origin and the normal read back as below, but held in the SER build
+  // (PATH_REORDER): past a reorder a thread sees its own earlier write only with [reordercoherent] and a REORDER_SCOPE
+  // barrier [OFFICIAL: hlsl-specs 0027, "Memory coherence and visibility"].
+#if !defined(PATH_REORDER)
+  origin = THIS_SURFACE_ORIGIN[id].xyz;
+  normal = surface_normal[id].xyz;
+#endif
   const bool escaped = ray_distance >= 1e29f;
-  const float cosine = dot(surface_normal[id].xyz, ray_direction);
-  reservoir.hit = GlobalPlace(escaped ? THIS_SURFACE_ORIGIN[id].xyz + ray_direction * GI_SKY_DISTANCE : first_position);
+  const float cosine = dot(normal, ray_direction);
+  reservoir.hit = GlobalPlace(escaped ? origin + ray_direction * GI_SKY_DISTANCE : first_position);
   reservoir.hit_normal = escaped ? -ray_direction : ray_normal;
   reservoir.light = ray_light;
   reservoir.count = 1.f;
@@ -2812,9 +2873,9 @@ void PathTraceTexel(uint2 id) {
 #if defined(TEXEL_READ_AGAIN)
   // D-2 P2: the rays' origin and the normal as this thread wrote them before the path (THIS_SURFACE_ORIGIN, u86 / u87
   // or the controls' u58, and surface_normal, u59: all R32G32B32A32_FLOAT, the same bits). A thread's own UAV write
-  // read back needs no barrier [OFFICIAL: D3D11.3 Functional Spec 7.14.4: the first cache level is per thread group;
-  // only another group's writes need globallycoherent]; the path's sample merges here, after them (the reservoir is
-  // read only in this branch; Merge is pure, Random a hash).
+  // read back needs no barrier where no thread is reordered (PATH_REORDER: above) [OFFICIAL: D3D11.3 Functional Spec
+  // 7.14.4: the first cache level is per thread group; only another group's writes need globallycoherent]; the path's
+  // sample merges here, after them (the reservoir is read only in this branch; Merge is pure, Random a hash).
   // MUTANT_D2_ORIGIN (tests only, D2-C: must change the picture): the origin one ulp off.
   origin = THIS_SURFACE_ORIGIN[id].xyz;
 #if defined(MUTANT_D2_ORIGIN)
@@ -3250,7 +3311,7 @@ void ProbeTexel(uint2 id) {
       for (uint ray = 0u; ray < rays; ++ray) value += base * TorchLight(surface, normal, uint4(id, frame, DIM_PROBE_LIGHTS + ray * 2u));
       value /= rays;
     }
-    if (kind == PROBE_LIGHTS_ALL) {
+    if (kind == PROBE_LIGHTS_ALL) {  // every torch from its centre, a real one too
       value = 0.f;
       [loop]
       for (uint index = 0u; index < TORCH_LIGHT_COUNT; ++index) {
@@ -3670,6 +3731,9 @@ float3 ColourShare(float3 origin, Reservoir candidate, float weight) {
 }
 #endif
 
+#if defined(TORCHES_IN_BOUNCE)
+#include "./rt_light_point.hlsli"
+#endif
 // ReSTIR GI's spatial reuse: a texel's reservoir merged with neighbours' on the same surface (their samples' density
 // moved to this texel: the Jacobian of their surfaces' solid angles); the chosen surface's light, if in view, is the
 // bounce.
@@ -3967,9 +4031,11 @@ void ReuseTexel(uint2 id) {
   // Torch and Fire Light in the Light Bounce (helper111; 2: the local lights' light alone, a measurement) and Torch and
   // Fire Shadows from the Light Bounce (3), only in this build (rt_reuse_lights: every other is helper110's to the byte):
   // one of the first BOUNCE_LIGHTS local lights a texel each frame, picked by the light it would give unshadowed, apart
-  // from the reservoir (in it the sun's bounce outweighed the torches: their samples seldom chosen); its shadow ray to a
-  // point of its disk under Ray Reconstruction (light_size: the helper sets it then, as rt_lights' rays), stopping short
-  // of its lamp.
+  // from the reservoir (in it the sun's bounce outweighed the torches: their samples seldom chosen). Each candidate is a
+  // point of its light's sphere (light_size: the helper sets it under Ray Reconstruction and for real torches), and the
+  // light, the pick and the shadow ray are all of that point [NV: RTXDI-Library DI\InitialSampling.hlsli:272-284, a point and a
+  // number a candidate; RTXPT PathTracer\PathTracerNEE.hlsli:118-122] (the game's light stays its shader's, the
+  // centre's, as HitTorchLight's); the ray stops short of its lamp.
   const uint lights_mode = lights_in_bounce & LIGHTS_MODE;
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u && lights_mode != 2u) ? bounce[id].rgb : 0.f;
   if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
@@ -3978,36 +4044,47 @@ void ReuseTexel(uint2 id) {
   float total = 0.f;  // the lights' unshadowed light here (luminance)
   bool lit = false;
   if (lights_mode != 0u && (path_flags & PATH_LOCAL_LIGHTS) != 0u) {
-    const uint light_total = min(light_count, BOUNCE_LIGHTS);
-    float3 direction;
-    float light_distance;
+    float3 picked_light = 0.f;
+    float3 toward_lamp = 0.f;
+    float lamp_distance = 0.f;
+    uint picked = 0u;
     [loop]
-    for (uint index = 0u; index < light_total; ++index) total += Luminance(LightArriving(index, origin, normal, direction, light_distance));
-    if (total > 0.f) {
-      const float next = Random(uint4(id, frame, DIM_REUSE_LIGHT)) * total;
-      float running = 0.f;
-      uint picked = 0u;
-      float3 picked_light = 0.f;
-      [loop]
-      for (uint index = 0u; index < light_total && running <= next; ++index) {
-        const float3 here = LightArriving(index, origin, normal, direction, light_distance);
-        if (Luminance(here) <= 0.f) continue;
-        running += Luminance(here);
-        picked = index;
+    for (uint index = 0u; index < min(light_count, BOUNCE_LIGHTS); ++index) {
+      const uint4 lanes = uint4(id, frame, DIM_REUSE_LIGHT + index * 3u);
+      // The game's light is the same for every point of its sphere: its point is made for the picked one alone, below.
+      float3 light_point = lights[index].xyz;
+      if (LightReal(index)) {
+        float chance;
+        light_point = LightPoint(origin, light_point, light_size, float2(Random(lanes), Random(lanes + uint4(0u, 0u, 0u, 1u))), true, chance);
+      }
+      float3 direction;
+      float light_distance;
+      const float3 here = LightArriving(index, origin, normal, light_point, direction, light_distance);
+      const float weight = Luminance(here);
+      if (!(weight > 0.f)) continue;
+      total += weight;
+      if (Random(lanes + uint4(0u, 0u, 0u, 2u)) * total < weight) {
         picked_light = here;
+        toward_lamp = direction;
+        lamp_distance = light_distance;
+        picked = index;
       }
-      float3 to_lamp = lights[picked].xyz - origin;
-      if (light_size > 0.f) {
-        to_lamp += DiskPoint(normalize(to_lamp), light_size, float2(Random(uint4(id, frame, DIM_REUSE_LIGHT + 1u)), Random(uint4(id, frame, DIM_REUSE_LIGHT + 2u))));
+    }
+    if (total > 0.f) {
+      if (!LightReal(picked)) {
+        const uint4 lanes = uint4(id, frame, DIM_REUSE_LIGHT + picked * 3u);
+        float chance;
+        const float3 to_point = LightPoint(origin, lights[picked].xyz, light_size, float2(Random(lanes), Random(lanes + uint4(0u, 0u, 0u, 1u))), false, chance) - origin;
+        lamp_distance = length(to_point);
+        toward_lamp = to_point / max(lamp_distance, 1e-6f);
       }
-      const float lamp_distance = length(to_lamp);
       // A lamp point within LIGHT_RAY_FLOOR of the origin (or a NaN distance) gets no ray and is lit, the rule of
       // rt_lights' reach test (rt_lights.cs_6_5.hlsl:85) and DiVisible (rt_di_surface.hlsli); CONTROL_LAMP_FLOOR_UNLIT:
       // unlit there, as before (LAMP 1 MM RULE).
 #if defined(CONTROL_LAMP_FLOOR_UNLIT)
-      lit = lamp_distance > 1e-3f && LightReaches(origin, to_lamp / lamp_distance, lamp_distance);
+      lit = lamp_distance > 1e-3f && LightReaches(origin, toward_lamp, lamp_distance);
 #else
-      lit = !(lamp_distance > LIGHT_RAY_FLOOR) || LightReaches(origin, to_lamp / lamp_distance, lamp_distance);
+      lit = !(lamp_distance > LIGHT_RAY_FLOOR) || LightReaches(origin, toward_lamp, lamp_distance);
 #endif
       // Its light over its odds (its luminance over the sum).
       if (lit && lights_mode != LIGHTS_RATIO_MODE) arriving += picked_light * (total / Luminance(picked_light));
@@ -4509,6 +4586,7 @@ void ReflectPixel(uint2 id) {
       open += weight;
     }
   }
+  const bool sent = lobe > 0.f;  // a draw stayed above the horizon: a ray left (`lobe` is another number below)
   // `bounded`: over every draw x the lobe's mean weight, so a draw below the horizon counts with nothing in the shares too,
   // the split's (light x the share that met, the open share) as the whole light [NV: RTXPT BxDF.hlsli:340-356; NRD-Sample
   // TraceOpaque.cs.hlsl:792-794]. Over the kept draws' weights alone a split pixel whose one draw fell below kept no ray
@@ -4522,16 +4600,28 @@ void ReflectPixel(uint2 id) {
 #endif
   }
   // Ray Reconstruction's specular hit distance: from this surface to the nearest one its own rays met (the sky's where none
-  // did, as where none were traced: the game's reflection is the sky's or a cube map's) [NV: DLSS-RR Integration Guide
-  // 3.4.9, rrg.txt:531: the distance from the ray's origin to its hit, 65504 for the sky]. The guide names one ray only (the
-  // default: every form below gives its distance). For several NVIDIA has two forms: the nearest of them, which NRD-Sample
-  // hands Ray Reconstruction [NV: NRD-Sample Shaders/TraceOpaque.cs.hlsl:718, :766 -> DlssBefore.cs.hlsl:54-60; NRD
+  // did: the game's reflection is the sky's or a cube map's), at every roughness; where none were traced
+  // RrHitDistanceWithoutRay's [NV: DLSS-RR Integration Guide 3.4.9, rrg.txt:531: the distance from the ray's origin to its
+  // hit, 65504 for the sky]. 0 where every draw fell below the horizon: no ray left, the pixel has no reflection this frame
+  // [NV: vk_denoise_dlssrr primary_rgen.slang:440, :447 "if first hit creates absorption event, provide a hitdist of 0";
+  // vk_gltf_renderer gltf_pathtrace.slang:775; NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:173-174, :557].
+  // The guide names one ray only (the default: every form below gives its distance). For several NVIDIA has two forms: the
+  // nearest of them, which NRD-Sample handed Ray Reconstruction while it had several (today one path a pixel) [NV: NRD-Sample
+  // of 12-08 Shaders/TraceOpaque.cs.hlsl:718, :766 -> DlssBefore.cs.hlsl:54-60; NRD
   // README.md:521, NRD.hlsli:780-784], taken here, and one sample's [NV: RTXPT Rtxpt/Shaders/PathTracerBridgeDonut.hlsli:
   // 316-335: its comment says the first's, but each sample's Start writes over it, so the last specular one's]. The
   // reservoir's sample below never joins it: that distance is no ray's of this
   // lobe, and a resampled sample's "cannot be simply passed" [NV: NRD README.md:523]. A mean of several rays' (before 12-19)
   // lay behind what the nearest of them showed.
-  if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = nearest;
+  if ((path_flags & PATH_RAW) != 0u) {
+#if defined(CONTROL_RR_DISTANCE_BY_ROUGHNESS)
+    specular_hit_distance[id] = (sqrt(alpha) < 0.25f) ? nearest : 0.f;  // tests only: RTXPT's rule for the motion, on a traced length
+#elif defined(CONTROL_RR_DISTANCE_NO_RAY_FAR)
+    specular_hit_distance[id] = nearest;  // tests only: 65504 too where no ray left, as before 12-23
+#else
+    specular_hit_distance[id] = traced ? (sent ? nearest : 0.f) : RrHitDistanceWithoutRay(sqrt(alpha));
+#endif
+  }
   float met_weights = weights;  // before Own ReSTIR below sets `weights` to 1
 #if defined(REUSE_CLAMP_TRACE)
   float clamp_mark = 0.f;  // 1: Own ReSTIR clamped a merge here (REUSE_W_CLAMP's trace)
@@ -4730,7 +4820,8 @@ void ReflectPixel(uint2 id) {
   // blurred more near contact). Not the reservoir's: a resampled sample's distance is filtered by the lobe or, rejected, "in-lobe
   // hit distance must be used as the fallback" [NV: NRD README.md:523]; RTXDI's GI keeps the own ray's too [NV: RTXDI
   // FullSample LightingPasses/GI/FinalShading.hlsl:127-128 gives distance 0, for which ShadingHelpers.hlsli:151-152 keeps the
-  // prior], as the Light Bounce here. `whole`: a pixel without traced rays is the occlusion's alone, and -1 in place of its
+  // prior], as the Light Bounce here. 0 where every draw fell below the horizon and no ray left [NV: NRD 8f54396
+  // NRD.hlsli:786-789; NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:173-174, :557]. `whole`: a pixel without traced rays is the occlusion's alone, and -1 in place of its
   // hit distance tells the reflections' front so (rt_nrd_front.hlsl `left_out`). NRD never sees the -1: the front writes
   // such a pixel past the denoising range and its signal 0 [NV: NRD README.md:880, :432, :508]; the front read the
   // reflection's share (u20) at every pixel for it before, +63 to +78 us at 4K (R-2322 Y14, d7hb b).
@@ -4738,7 +4829,7 @@ void ReflectPixel(uint2 id) {
 #if defined(MUTANT_REFLECT_NO_LEFT_OUT_MARK)
     nrd_reflection[id] = float4(current.rgb * current.a, nearest);  // MUTANT (tw_rt_open_sky part 11's control): no -1 mark
 #else
-    nrd_reflection[id] = float4(current.rgb * current.a, (whole && current.a <= 0.f) ? -1.f : nearest);
+    nrd_reflection[id] = float4(current.rgb * current.a, (whole && current.a <= 0.f) ? -1.f : (sent ? nearest : 0.f));
 #endif
   }
   // Ray Reconstruction is the one denoiser (PATH_REFLECT_WHOLE): this frame's samples, stored here, no history before it

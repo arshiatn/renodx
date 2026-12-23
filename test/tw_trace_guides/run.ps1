@@ -1,4 +1,4 @@
-# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, L1-L3, N1, R1; R1's static bar here).
+# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, L1-L3, N1, S1, S2, R1; R1's static bar here).
 # Builds tests.cpp twice:
 # against this tree (TW_TRACE_GUIDES_NEW: every part; then once more in "control" mode, C5) and against -Base, the base's
 # src folders (git archive of R-1994 A1's base: src\games\twattila, src\utils, src\shaders, src\mods), part T5 alone.
@@ -8,10 +8,10 @@
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
 # not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those alone.
 # Needs a twattila build's include folder (-Include, by default build\twattila.include). The programs in -OutDir (by
-# default the maintainer's excluded folder tools\tw\testbin\tw_trace_guides). On the GPU under a shared ticket of
-# tools\tw's GPU lock at 3840 x 2160; -NoLock: the caller holds it.
+# default the maintainer's excluded folder tools\tw\testbin\tw_trace_guides). On the GPU at 3840 x 2160, each run
+# under its own shared ticket of tools\tw's GPU lock (3 GB VRAM, 3 GB RAM); -NoLock: the caller holds it.
 # Each build goes through tools\tw's build queue (lab\build_lock.py: one build on the PC at a time; at once inside a
-# queue hold); runs wait for 7 GB free RAM (polled each 60 s, 30 min at most).
+# queue hold) and holds no ticket.
 param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock,
       [switch]$Mutants, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
@@ -33,15 +33,6 @@ $flagForm = '((runtime.settings.ambient_half || (nrd && host.trace_guides != nul
 if ($flagLines.Count -ne 1 -or -not $flagLines[0].Contains($flagForm)) { throw "R1 static bar: rt_core.hpp's RT_SCENE_AO_GUIDES lines $($flagLines.Count) (want 1: $flagForm)" }
 'R1 static bar: ok'
 
-function Wait-Floor([double]$Gb) {
-  for ($minute = 0; $minute -le 30; ++$minute) {
-    $free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
-    if ($free -ge $Gb) { return }
-    Write-Host ("waiting: free RAM {0:N1} GB (floor {1})" -f $free, $Gb)
-    Start-Sleep -Seconds 60
-  }
-  throw "the RAM floor was not met in 30 min"
-}
 $buildLock = Join-Path $tools 'lab\build_lock.py'
 if (-not (Test-Path -LiteralPath $buildLock)) { throw "missing $buildLock" }
 
@@ -64,9 +55,14 @@ function Build-Test([string]$Root, [string]$Exe, [bool]$New) {
 
 # A program's run: its output lines (also shown) and exit code.
 function Invoke-Test([string]$Exe, [string[]]$Arguments) {
-  Wait-Floor 7
-  $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
-  $code = $LASTEXITCODE
+  $record = $null
+  if (-not $NoLock) { $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_trace_guides (GPU)' -Kind shared -NeedVramGb 3 -NeedRamGb 3 -SettleS 0 -Lock $Lock }
+  try {
+    $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+  } finally {
+    if ($record) { Exit-GpuLock -Record $record -Lock $Lock | Out-Host }
+  }
   $lines | Out-Host
   return @{ Lines = $lines; Code = $code }
 }
@@ -121,63 +117,61 @@ static ComPtr<ID3D11Texture2D> first;
 '@ },
   # The lighting models at the sun draw with anti_aliasing's own device, which the first 3D frame has not got yet.
   @{ Name = 'M12'; File = 'anti_aliasing.hpp'; Kills = 'N1'; Old = 'material_id::Write(native, device.Get(), '
-     New = 'material_id::Write(native, runtime.objects.device.Get(), ' }
+     New = 'material_id::Write(native, runtime.objects.device.Get(), ' },
+  # The mark left bound after its draw: the next solid is a plant.
+  @{ Name = 'M13'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'marked_reference & ~drawn.template GetCallbackData<T>().mark'; New = 'marked_reference' },
+  # A mark in the four bits the game's reflections ask for 1.
+  @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
-$record = $null
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
 if ($NoLock) {
   'The GPU runs under the caller''s lock (-NoLock).'
 } else {
   Import-Module $lockModule -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_trace_guides (GPU)' -Kind shared -SettleS 0 -Lock $Lock
 }
 $failed = @()
-try {
-  $new = Invoke-Test $newExe @()
-  $controlRun = Invoke-Test $newExe @('control')
-  $baseRun = Invoke-Test $baseExe @()
-  if ($new.Code -ne 0) { $failed += "this tree's run: exit $($new.Code)" }
-  if ($controlRun.Code -ne 0) { $failed += "the control run: exit $($controlRun.Code)" }
-  if ($baseRun.Code -ne 0) { $failed += "the base's run: exit $($baseRun.Code)" }
-  $t5 = { param($run) @($run.Lines | Where-Object { $_ -match '^T5 frame \d' }) }
-  $newT5, $controlT5, $baseT5 = (& $t5 $new), (& $t5 $controlRun), (& $t5 $baseRun)
-  if ($baseT5.Count -ne 6 -or $newT5.Count -ne 6 -or $controlT5.Count -ne 6) {
-    $failed += "T5 lines: new $($newT5.Count), control $($controlT5.Count), base $($baseT5.Count) (want 6 each)"
-  } else {
-    $equal = @(0..5 | Where-Object { $newT5[$_] -eq $baseT5[$_] }).Count
-    $controlEqual = @(0..5 | Where-Object { $controlT5[$_] -eq $baseT5[$_] })
-    "T5: $equal of 6 lines equal to the base's; C5: lines equal to the base's: $(($controlEqual | ForEach-Object { $_ + 1 }) -join ', ')"
-    if ($equal -ne 6) { $failed += 'T5: the off path differs from the base' }
-    if ($controlEqual.Count -ne 5 -or $controlEqual -contains 2) { $failed += 'C5: the control does not discriminate' }
-  }
+$new = Invoke-Test $newExe @()
+$controlRun = Invoke-Test $newExe @('control')
+$baseRun = Invoke-Test $baseExe @()
+if ($new.Code -ne 0) { $failed += "this tree's run: exit $($new.Code)" }
+if ($controlRun.Code -ne 0) { $failed += "the control run: exit $($controlRun.Code)" }
+if ($baseRun.Code -ne 0) { $failed += "the base's run: exit $($baseRun.Code)" }
+$t5 = { param($run) @($run.Lines | Where-Object { $_ -match '^T5 frame \d' }) }
+$newT5, $controlT5, $baseT5 = (& $t5 $new), (& $t5 $controlRun), (& $t5 $baseRun)
+if ($baseT5.Count -ne 6 -or $newT5.Count -ne 6 -or $controlT5.Count -ne 6) {
+  $failed += "T5 lines: new $($newT5.Count), control $($controlT5.Count), base $($baseT5.Count) (want 6 each)"
+} else {
+  $equal = @(0..5 | Where-Object { $newT5[$_] -eq $baseT5[$_] }).Count
+  $controlEqual = @(0..5 | Where-Object { $controlT5[$_] -eq $baseT5[$_] })
+  "T5: $equal of 6 lines equal to the base's; C5: lines equal to the base's: $(($controlEqual | ForEach-Object { $_ + 1 }) -join ', ')"
+  if ($equal -ne 6) { $failed += 'T5: the off path differs from the base' }
+  if ($controlEqual.Count -ne 5 -or $controlEqual -contains 2) { $failed += 'C5: the control does not discriminate' }
+}
 
-  if ($Mutants) {
-    $mirror = Join-Path $OutDir 'mutant_src'
-    foreach ($mutant in $mutantList) {
-      if ($Only -and $Only -notcontains $mutant.Name) { continue }
-      foreach ($folder in 'games\twattila', 'utils', 'shaders', 'mods') {
-        & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
-        if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
-      }
-      $file = Join-Path $mirror "src\games\twattila\$($mutant.File)"
-      $text = [IO.File]::ReadAllText($file)
-      $old, $new = $mutant.Old, $mutant.New
-      if (-not $text.Contains($old) -and $text.Contains($old.Replace("`n", "`r`n"))) { $old, $new = $old.Replace("`n", "`r`n"), $new.Replace("`n", "`r`n") }
-      if (([regex]::Matches($text, [regex]::Escape($old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
-      [IO.File]::WriteAllText($file, $text.Replace($old, $new))
-      $exe = Join-Path $OutDir "trace_guides_$($mutant.Name).exe"
-      if ((Build-Test $mirror $exe $true) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
-      $run = Invoke-Test $exe @()
-      $kills = @($mutant.Kills -split ' ')
-      $killed = @($run.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
-      Remove-Item -LiteralPath $exe -Force
-      if ($run.Code -eq 0 -or $killed -eq 0) { $failed += "$($mutant.Name): NOT KILLED (by $($mutant.Kills))" } else { "$($mutant.Name): killed by $($mutant.Kills)" }
+if ($Mutants) {
+  $mirror = Join-Path $OutDir 'mutant_src'
+  foreach ($mutant in $mutantList) {
+    if ($Only -and $Only -notcontains $mutant.Name) { continue }
+    foreach ($folder in 'games\twattila', 'utils', 'shaders', 'mods') {
+      & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+      if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
     }
+    $file = Join-Path $mirror "src\games\twattila\$($mutant.File)"
+    $text = [IO.File]::ReadAllText($file)
+    $old, $new = $mutant.Old, $mutant.New
+    if (-not $text.Contains($old) -and $text.Contains($old.Replace("`n", "`r`n"))) { $old, $new = $old.Replace("`n", "`r`n"), $new.Replace("`n", "`r`n") }
+    if (([regex]::Matches($text, [regex]::Escape($old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
+    [IO.File]::WriteAllText($file, $text.Replace($old, $new))
+    $exe = Join-Path $OutDir "trace_guides_$($mutant.Name).exe"
+    if ((Build-Test $mirror $exe $true) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
+    $run = Invoke-Test $exe @()
+    $kills = @($mutant.Kills -split ' ')
+    $killed = @($run.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
+    Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue  # a virus scan may still hold it
+    if ($run.Code -eq 0 -or $killed -eq 0) { $failed += "$($mutant.Name): NOT KILLED (by $($mutant.Kills))" } else { "$($mutant.Name): killed by $($mutant.Kills)" }
   }
-} finally {
-  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
 }
 if ($failed.Count) {
   $failed | ForEach-Object { "FAIL $_" }

@@ -30,7 +30,7 @@ static const float SKY_VIEW_Z = 1.0e7f;  // metres: past NRD's range (nrd_d3d12.
 #endif
 #include "./rt_nrd_normal.hlsli"
 
-Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none)
+Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none); a: NRD's material id (aa_rr_guides.cs MaterialId)
 #if defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
 static const uint PATH_GUIDES = 64u;  // rt_path.hlsli's bit, in the trace's path_flags: the rays took the guides' normals
 bool GuidesHeld() { return (path_flags & PATH_GUIDES) != 0u; }
@@ -56,6 +56,7 @@ RWTexture2D<float> view_z : register(u40);
 RWTexture2D<unorm float4> normal_roughness : register(u41);
 RWTexture2D<float> penumbra : register(u42);
 RWTexture2D<unorm float4> translucency : register(u43);
+RWTexture2D<unorm float4> tint : register(u35);  // Coloured Shadows (PATH_TINT): 1 - the sun light's filter, as rt_trace wrote it
 static const float LIT_FROM = 0.999f;
 #elif defined(NRD_FRONT_BOUNCE)
 RWTexture2D<float4> bounce : register(u9);
@@ -130,7 +131,7 @@ RWTexture2D<float> ambient_signal : register(u53);
 
 #if defined(NRD_FRONT_PAIR)
 // Metres as REBLUR's compressed hit distance; 0 metres (none known) stays 0, which NRD fills from the pixels beside it
-// (nrd_d3d12.hpp NrdResampledSettings, AREA_3X3).
+// (nrd_settings.hpp NrdResampledSettings, AREA_3X3).
 float PairHit(float metres, float depth, float roughness) {
   return (metres > 0.f) ? REBLUR_FrontEnd_CompressHitDist(metres, depth, ReblurHitDistanceParameters(), roughness) : 0.f;
 }
@@ -171,17 +172,18 @@ void main(uint3 id : SV_DispatchThreadID) {
     pair_out_specular[pixel] = shine;
     return;
   }
-  const float3 guide = GuidesHeld() ? guide_normals[pixel].xyz : 0.f;
+  const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;
+  const float3 guide = guide_texel.xyz;
   // Never under the lobes' narrowest: the guide's 0 marks a mirror for the reflections' rays, a torch's highlight there has the
   // game's width, as NRD_FRONT_REFLECT hands it [NV: ShadingHelpers.hlsli:195, the roughness the light was shaded with].
   // Without guides 1: the slot reads 0 then.
   const float roughness = GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA)) : 1.f;
   view_z[pixel] = depth;
-  normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, 0.f);
+  normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, guide_texel.a);
   // The matte light's distance: the two mixed by the torch's share of the light, at most half [NV: NRD README.md:856-863
   // "COMBINED DENOISING OF DIRECT AND INDIRECT LIGHTING"]; one of them unknown: the other's [NV: ShadingHelpers.hlsli:148,
-  // "lightDistance == 0"]. [OURS OP-246: mixed after the compression, as REBLUR blurs that one: a sky path's 65504 m would
-  // outweigh any torch in metres.]
+  // "lightDistance == 0"]. Both are compressed before they are mixed [NV: NRD .agents/skills/nrd-integration-review/SKILL.md:230;
+  // README.md:333-344]: in metres a sky path's 65504 m would outweigh any torch.
   const float torch_hit = PairHit(torch.w, depth, 1.f);
   const float paths_hit = compressed ? paths.w : PairHit(paths.w, depth, 1.f);
   const float share = min(Luminance(torch.rgb) / max(Luminance(torch.rgb) + Luminance(paths.rgb), 1e-6f), 0.5f);
@@ -249,7 +251,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);
 #endif
   view_z[id.xy] = depth;
-  const float3 guide = GuidesHeld() ? guide_normals[pixel].xyz : 0.f;
+  const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;
+  const float3 guide = guide_texel.xyz;
 #if defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
   const float3 normal = NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz);
 #else
@@ -273,7 +276,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
   const float roughness = 1.f;
 #endif
-  const float4 packed_normal_roughness = NRD_FrontEnd_PackNormalAndRoughness(normal, roughness, 0.f);
+  const float4 packed_normal_roughness = NRD_FrontEnd_PackNormalAndRoughness(normal, roughness, guide_texel.a);
   normal_roughness[id.xy] = packed_normal_roughness;
 #if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
   ambient_view_z[id.xy] = depth;
@@ -282,9 +285,20 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
 #if defined(NRD_FRONT_SUN)
   const float2 ray = sun_rays[id.xy];
-  const float occluder = (ray.x >= LIT_FROM) ? NRD_FP16_MAX : ray.y;
+  // A share without a distance came through smoke alone: lit, the share its translucency [NV: NRD-Sample TraceOpaque.cs.hlsl:
+  // 491-514, the miss is added to the distance]. 0 without one stays a side turned away, which SIGMA leaves out of its
+  // neighbours' blur. Leaves and cloth keep their distance: their edges need a width (as before; R-2749 is about them)
+  // [OURS OP-285: the cloth's distance where the ray went on to the sun; NRD-Sample's (:478-518) counts as lit there].
+#if defined(CONTROL_SMOKE_DISTANCE_0)  // tests only
+  const bool open = ray.x >= LIT_FROM;
+#else
+  const bool open = ray.x >= LIT_FROM || (ray.x > 0.f && !(ray.y > 0.f));
+#endif
+  const float occluder = open ? NRD_FP16_MAX : ray.y;
   penumbra[id.xy] = SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone);
-  translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, ray.x);
+  // The light that came through, with its colour [NV: NRD.hlsli SIGMA_FrontEnd_PackTranslucency's float3; NRD-Sample
+  // Composition.cs.hlsl:58-66 multiplies the sun by the denoised yzw].
+  translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, ((path_flags & PATH_TINT) != 0u) ? ray.x * (1.f - tint[id.xy].rgb) : ray.x);
 #elif defined(NRD_FRONT_BOUNCE)
   // The sky's part rides in it, as NRD-Sample's misses [OFFICIAL: NRD-Sample RaytracingShared.hlsli:337-339,
   // TraceOpaque.cs.hlsl:265, :354-355, :845].

@@ -205,7 +205,7 @@ class Card {
     MakeRoots();
     descs_ = {Buffer(uint64_t{CAPACITY} * 64), Buffer(uint64_t{CAPACITY} * 64)};
     state_ = Buffer(16 + (uint64_t{ENTRIES} * 4));
-    scratch_ = Buffer((uint64_t{ENTRIES} * 9) + 4096);
+    scratch_ = Buffer((uint64_t{ENTRIES} * 13) + 4096);
     build_rows_ = Buffer(uint64_t{RECORDS} * 48);
     boxes_ = Buffer(uint64_t{RECORDS} * 32);
     vertices_ = Upload(uint64_t{VERTICES} * 16, &vertex_data_);

@@ -1190,7 +1190,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (version >= 23) shared->rt_nrd_off = scene->NrdOff();
     if (version >= 32) {
-      uint32_t answer = scene->DiOk();
+      uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
 #if defined(RENODX_RRG)
       if (ray_regeneration != nullptr) {
         answer |= ray_regeneration->Bits();
@@ -1769,8 +1769,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         reconstruction_idle = true;
       }
     }
-    // The worker's scene goes only with the worker idle (checked above; only this thread gives it work).
-    if (!worker_busy && scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE && !held_for_first_use(twattila::dlaa_bridge::WARM_RAY_TRACING)) {
+    // The worker's scene goes only with the worker idle (checked above; only this thread gives it work). ReSTIR PT's pipelines still being
+    // made: at a later wake, once made. Its end would wait for them, and the next request for its end, past the add-on's wait.
+#if defined(RENODX_UNIFIED_PT_MODULE)
+    const bool unified_making = !worker_busy && scene_live && scene->MakingUnified();
+#else
+    constexpr bool unified_making = false;
+#endif
+    if (!worker_busy && scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE && !unified_making
+        && !held_for_first_use(twattila::dlaa_bridge::WARM_RAY_TRACING)) {
       // Its pools' high-water marks at the end (PKG-F F0: a battle's peak), its memory line with the release's.
       if (const std::string pools = scene->PoolsLine("the idle release"); !pools.empty()) {
         LogWithTime(pools.c_str());
@@ -2285,6 +2292,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 32) keep({shared->rt_light_surface, shared->rt_di_light[0], shared->rt_di_light[1]});
       if (version >= 36) keep({shared->dlss_exposure_texture, shared->fg_motion});
       if (version >= 37) keep({shared->rt_environment});
+      if (version >= 67) keep({shared->rt_sun_share, shared->rt_sun_share_tint});
+      if (version >= 68) keep({shared->rt_smoke_map, shared->rt_smoke_views});
+      if (version >= 69) {
+        keep({shared->fsr_masks[0], shared->fsr_masks[1]});
+        shared->fsr_inputs = 0;  // FSR's own answer with its next request, if it is this set's upscaler
+      }
+      if (version >= 71) keep({shared->fg_haze});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);
@@ -2571,7 +2585,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         upscaler_live = true;
         upscaler_open = upscaler->Initialize(adapter.Get(), folder, shared->upscaler)
                         && upscaler->Open({shared->color, shared->depth, shared->motion, shared->output}, shared->fence,
-                                          (version >= 36) ? shared->dlss_exposure_texture : 0u);
+                                          (version >= 36) ? shared->dlss_exposure_texture : 0u,
+                                          (version >= 69) ? std::to_array(shared->fsr_masks) : std::array<uint64_t, twattila::dlaa_bridge::FSR_MASKS>{});
       }
       if (super_resolution_ran) {
         release_super_resolution("FSR / XeSS took over", true);
@@ -2589,6 +2604,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           .sharpness = shared->fsr_sharpness,
           .metres_per_unit = metres_per_unit(),
           .exposure = version >= 36 && shared->dlss_exposure_written != 0,
+          .fsr_masks = version >= 69 && shared->fsr_masks_written != 0,
       };
       std::copy_n(shared->view_to_clip, 16, upscale.view_to_clip.begin());
       evaluated = upscaler_open && upscaler->Evaluate(upscale);
@@ -2598,6 +2614,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         context->Flush();
       }
       set_status(upscaler->Status().c_str());
+      if (version >= 69) shared->fsr_inputs = upscaler->FsrInputs();
     } else if (fence && reconstruction_open && shared->ray_reconstruction != 0 && !reconstruction->Refuses(reconstruction_key())) {
       // Ray Reconstruction (D3D12): its queue waits for the addon's value and signals the next.
       twattila::dlaa_helper::Request reconstruct = {

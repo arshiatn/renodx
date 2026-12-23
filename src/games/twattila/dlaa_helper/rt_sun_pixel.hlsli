@@ -46,7 +46,9 @@
 #if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool sheets = sun_part && (unselfed || ((flags & SHEETS_MET) != 0u && dot(normal, toward_sun.xyz) <= 0.f));
 #else
-  const bool sheets = sun_part && unselfed;
+  // Before the rays only for SIGMA's facing test below. Else after a ray that met cloth near its start (the rays' loop): the
+  // same picture, no search where no cloth stands in the way. Interim (OP-058): it goes with the soft shadow edge of R-2638.
+  const bool sheets = sun_part && unselfed && (flags & SHEETS_MET) != 0u && (flags & NRD_SUN) != 0u;
 #endif
   // Both ask the triangle the pixel shows (the surface the camera's way meets at it; none there: a blade of grass) with
   // one ray: its normal, facing the camera, for an edge-on surface; its record for the sheet.
@@ -131,7 +133,8 @@
   // in other objects' shadows (grass behind a city wall, a tower's edge, ATN 2026-10-29). Corners, cracks and edges
   // (normal from the depth wrong: the sun into the cracks where wall parts meet) start toward the camera.
   if (SUN_TRACED) {
-    // With several rays a pixel (Ray Tracing at Output Resolution) each from its own spot of a planar pixel, averaged.
+    // With several rays a pixel (Ray Tracing at Output Resolution) each from its own spot of a planar pixel, averaged
+    // [Cook, Porter, Carpenter 1984, distributed ray tracing].
     // NRD's SIGMA one: it takes a ray's blocker distance and what came through blockers (their mean counted the lit
     // rays' distances as 0 and passed the lit share as translucency).
     const uint rays = ((flags & NRD_SUN) != 0u) ? 1u : clamp(shadow_rays, 1u, 8u);
@@ -148,6 +151,9 @@
 #endif
     float2 sum = 0.f;
     float3 tint_sum = 0.f;
+#if !defined(CONTROL_SUN_START_TWO_STEPS)
+    bool sheet_asked = false;  // once a pixel
+#endif
     [loop]
     for (uint ray = 0u; ray < rays; ++ray) {
       sun_tint = 1.f;
@@ -225,6 +231,11 @@
                                                               : PixelSunStart(start_place, depth_normal, toward) + spot;
 #endif
       float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
+      if (unselfed && !sheets && sun_sheet_near) {
+        if (!sheet_asked) sheet = ShownSheet(position);
+        sheet_asked = true;
+        if (sheet != NO_SHEET) result = SunRay(start, toward, NO_GRASS_SMOKE, sheet);
+      }
 #endif
       if (asks && near_grass && result.x > 0.f) {
         RayDesc grass_ray;
@@ -269,9 +280,15 @@
           result = float2(0.f, blocker);
         }
       }
-      // The smoke apart where the sun still comes through: Smoke Shadow Quality's particles that dim it (8, 16, 32 or
-      // 64: 8u << its 2 bits).
-      if (asks && result.x > 0.f) result.x *= SmokeTransmittance(start, toward, 1.0e4f, 8u << ((flags >> SMOKE_QUALITY_SHIFT) & 3u));
+      // The smoke apart where the sun still comes through; a far tree's or sprite soldier's card there is a blocker with its
+      // distance.
+      if (asks && result.x > 0.f) {
+        float stopped_at;
+        result.x *= SmokeTransmittance(start, toward, 1.0e4f, filtered, uint3(id.x | (id.y << 16u), frame, DIM_SMOKE + ray), stopped_at,
+                                       ((flags & RECONSTRUCTED) != 0u) ? SMOKE_FAINT : 0.f,
+                                       Random(uint4(id.xy, frame, DIM_SUN_DISK + 3072u + ray)));
+        if (stopped_at > 0.f) result.y = (result.y > 0.f) ? min(result.y, stopped_at) : stopped_at;
+      }
       sum += result;
       tint_sum += result.x * sun_tint;
     }

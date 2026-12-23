@@ -1,5 +1,18 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### Depth of field without noise (2026-12-23; built only, not run in game)
+
+- Fixed: **the game's depth of field no longer flickers with grain.** The game blurs each pixel with 29 or 30 random taps in a disc,
+  other ones every frame; the add-on takes the exact mean of the same disc, so the blur looks the same, stands still, and gives
+  DLSS and Ray Reconstruction a clean picture. In every Rendering Mode, for the background, the foreground and the blur behind the
+  interface; the Depth of Field slider works as before. The method: running sums of NVIDIA's Compute Filter sample, read over the
+  disc row by row (Kosloff, Tao and Barsky, UCB/EECS-2008-187); below 4 pixels of radius the rows come straight off the picture.
+  34 MB of video memory at 4K. To see it: a campaign map or a battle with the in-game depth of field on, the camera standing still.
+  The log says "First run: the depth of field without noise" once; "the game's own blur runs" means it could not be used.
+  `test/tw_wh3_dof` holds it against the game's own shaders and a plain sum.
+- Credit: NVIDIA Compute Filter sample, Copyright (c) 2014 NVIDIA Corporation, BSD 3-Clause License
+  (`../twattila/COMPUTE_FILTER_LICENSE.md`; it goes into every zip with this add-on).
+
 ### Fix round (2026-12-22; built only, not run in game)
 
 - Changed: **at 100 % render scale DLSS's presets L and M and Ray Reconstruction get the scene's light as it is**, NVIDIA's form
@@ -42,6 +55,8 @@
 
 ## Next release: notes draft
 
+- Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
+  have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
   units) follow the map's scale: one map unit counts as 20 m.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
