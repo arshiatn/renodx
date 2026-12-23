@@ -13052,6 +13052,8 @@ class RtScene12 {
     }
     if (made) {
       pt_size_ = {width, height};
+      slow_report_ += std::format("{}{}", (slow_report_.empty() ? "" : "\n"),
+                                  MemoryLine(memory_adapter_.Get(), std::format("ReSTIR PT's memory made for {} x {}", width, height)));
     } else {
       DropPt();
       pt_refused_bytes_ = bytes;
@@ -13124,7 +13126,8 @@ class RtScene12 {
     if (pt_reservoirs_ && (pt_unasked_ >= 2 || pt_used_ + HISTORY_FRAMES < frame) && WaitFor(own_value_)) {
       DropPt();
       WritePtViews();
-      slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT's memory given back.", (slow_report_.empty() ? "" : "\n"));
+      slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT's memory given back.\n{}", (slow_report_.empty() ? "" : "\n"),
+                                  MemoryLine(memory_adapter_.Get(), "ReSTIR PT's memory given back"));
     }
 #endif
     const auto unused = [&](History kind) { return history_used_[kind] + HISTORY_FRAMES < frame; };
