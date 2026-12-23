@@ -7793,7 +7793,7 @@ class RtScene12 {
         // shaders, which take the place of Near / Lean Reuse; the usual paths read only _VALIDATE_KEEP_LIGHT's, so that
         // switch alone changes a player build's paths too. The kept light is RTXDI GI's handling of the radiance (its
         // temporal reuse keeps the stored radiance, never a re-read: GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229;
-        // rt_path.hlsli:1484-1487). Validate's pass [REF kajiya: rtdgi diffuse_validate.rgen.hlsl:82, :97-104,
+        // rt_path.hlsli Validate, REUSE_TEST_VALIDATE_KEEP_LIGHT). Validate's pass [REF kajiya: rtdgi diffuse_validate.rgen.hlsl:82, :97-104,
         // restir_temporal.hlsl:328] and its refresh of the light (light_now) [REF kajiya: diffuse_validate.rgen.hlsl:89-90
         // writes the re-traced radiance; OURS: HitLight at the stored hit, no 20 % hit-distance gate]; tying the kept light
         // to the bias mode [OURS: unmeasured; R-1847's PIC-REF (Basic + kept / + _TEST_REUSE_REFRESH / + _NO_VALIDATE) picks].
@@ -7918,8 +7918,8 @@ class RtScene12 {
             .bounce_range = bounce_range,
             .reflection_range = reflection_range,
             // The reflections' request has no Path-Traced Ambient: with Reflection Reuse from ReSTIR GI its sky_range carries
-            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test). The AO's reach up to the AO's top,
-            // RTXPT's 200 m (AMBIENT_RANGE_MAX).
+            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test). The AO's reach up to 1000 m, as
+            // the Light Bounce's (the traced AO's own rays end at AMBIENT_RANGE_MAX).
             .sky_range = ((flags & PATH_REFLECT_REUSE) != 0) ? reuse_reach_ : std::clamp(shared.rt_ambient_range, 0.1f * std::min(UnitsPerMetre(shared, version), 1.f), 1000.f),
             .previous_square_root = (version >= 28 && (requested & dlaa_bridge::RT_PATH_COLOR_SQUARE_ROOT) != 0) ? 1u : 0u,
             .previous_positions_slice = previous_positions_slice_,
@@ -10290,7 +10290,7 @@ class RtScene12 {
   static constexpr UINT LIGHT_PDF_MIPS = 9;
   static constexpr UINT LIGHT_PDF_LARGE_MIPS = 5;  // MIPs 0 to 4 at u114, the smaller ones at u165
   static_assert(LIGHT_PDF_SIZE[0] * LIGHT_PDF_SIZE[1] == dlaa_bridge::RT_LISTED_LIGHTS && MAX_LISTED_TORCHES == dlaa_bridge::RT_LISTED_LIGHTS);
-  // The descriptor table: SRVs t1-t7, UAVs u0-u5.
+  // The descriptor table's places; Initialize's ranges name their registers.
   enum Descriptor : UINT {
     POSITIONS,
     SUN,
@@ -12339,7 +12339,7 @@ class RtScene12 {
     const D3D12_SHADER_RESOURCE_VIEW_DESC texture_view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                           .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                           .Texture2D = {.MipLevels = 1}};
-    for (const auto descriptor : {PREVIOUS_COLOR, GUIDE_NORMALS, GUIDE_ALBEDO, GUIDE_ROUGHNESS, GUIDE_SPECULAR_ALBEDO}) {
+    for (const auto descriptor : {LIGHT, PREVIOUS_COLOR, GUIDE_NORMALS, GUIDE_ALBEDO, GUIDE_ROUGHNESS, GUIDE_SPECULAR_ALBEDO}) {
       device_->CreateShaderResourceView(nullptr, &texture_view, Descriptor(descriptor));
     }
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_POSITIONS, Descriptor(PREVIOUS_POSITIONS));
@@ -12352,7 +12352,7 @@ class RtScene12 {
     for (const UINT descriptor : std::initializer_list<UINT>{SPECULAR_ACCUMULATED, SPECULAR_HISTORY, SPECULAR_META, SPECULAR_META_HISTORY,
                                                              REFLECTION, SPECULAR_OCCLUSION, LIGHT_MASK, FOG, AMBIENT_HISTORY,
                                                              AMBIENT_HISTORY + 1, AMBIENT_POSITIONS, HIT_DISTANCE, LIGHT_HISTORY,
-                                                             LIGHT_HISTORY + 1, FOG_LIGHTS, TINT, SURFACE_ORIGIN, SURFACE_NORMAL}) {
+                                                             LIGHT_HISTORY + 1, FOG_LIGHTS, TINT, SURFACE_ORIGIN, SURFACE_NORMAL, BOUNCE}) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
     }
     // The reference build's slots (its run writes u60-u72 there).
@@ -13663,8 +13663,8 @@ class RtScene12 {
             own_sky_ = {};
             return false;
           }
-          Written(own_sky_[set].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, OWN_SKY + set);
         }
+        for (UINT set = 0; set < 2; ++set) Written(own_sky_[set].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, OWN_SKY + set);
         sky_frame_ = UINT32_MAX;
         return true;
       case HISTORY_RATIO:
@@ -13675,8 +13675,8 @@ class RtScene12 {
             light_ratio_ = {};
             return false;
           }
-          Written(light_ratio_[set].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, LIGHT_RATIO + set);
         }
+        for (UINT set = 0; set < 2; ++set) Written(light_ratio_[set].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, LIGHT_RATIO + set);
         ratio_frame_ = UINT32_MAX;
         return true;
       case HISTORY_REFLECT:
@@ -13689,6 +13689,8 @@ class RtScene12 {
             reflect_data_ = {};
             return false;
           }
+        }
+        for (UINT set = 0; set < 2; ++set) {
           Written(reflect_samples_[set].Get(), RESERVOIR_POINTS, REFLECT_SAMPLES + set);
           Written(reflect_data_[set].Get(), RESERVOIR_DATA, REFLECT_DATA + set);
         }
@@ -17747,7 +17749,7 @@ class RtScene12 {
             bounce_motion_views_[0] = ao_motion;
           }
           const bool ao_moved = ao_motion != nullptr && bounce_motion_views_[0] == ao_motion;
-          // b2 (rt_ao_half.hlsli AoHalf): the chain's last registers as sent, the half grid, the form's bits.
+          // b2 (rt_ao_half.hlsli AoHalf): the chain's last registers for places from this frame's eye, the half grid, the form's bits.
           const uint32_t half_width = (shared.rt_width + 1) / 2;
           const uint32_t half_height = (shared.rt_height + 1) / 2;
           std::array<uint32_t, 20> ao_constants = {};
