@@ -144,6 +144,10 @@ class ProxyFrameGeneration12 {
       }
       const xell_sleep_params_t sleep_mode = {.bLowLatencyMode = 1};
       xell_.mode(xell_context_, &sleep_mode);
+      // Test switch: Xe Low Latency's own times of its last 64 frames in the log, once every 64 presents.
+      if (GetEnvironmentVariableW(L"RENODX_TW_TEST_XELL_REPORT", nullptr, 0) != 0) {
+        load(xell_library_, &xell_.reports, "xellGetFramesReports");
+      }
 #else
       return Fail("XeSS Frame Generation is not in this helper's build");
 #endif
@@ -534,6 +538,19 @@ class ProxyFrameGeneration12 {
     }
 #if defined(RENODX_XESS_FG)
     if (marked) xell_.marker(xell_context_, frame, XELL_PRESENT_END);
+    if (xell_.reports != nullptr && presents_ % 64 == 0) {
+      std::array<xell_frame_report_t, 64> reports = {};
+      const xell_result_t read = xell_.reports(xell_context_, reports.data());
+      reshade::log::message(reshade::log::level::info, std::format("[TW DLAA helper] XeLL report at frame {} (code {})", frame, static_cast<int>(read)).c_str());
+      for (const xell_frame_report_t& report : reports) {
+        // Copies: the packed struct's members take no reference.
+        const std::array<uint64_t, 6> times = {report.m_sim_start_ts, report.m_sim_end_ts, report.m_render_submit_start_ts,
+                                               report.m_render_submit_end_ts, report.m_present_start_ts, report.m_present_end_ts};
+        reshade::log::message(reshade::log::level::info, std::format("[TW DLAA helper] XeLL frame {} ns {} {} {} {} {} {}", uint32_t{report.m_frame_id}, times[0],
+                                                                     times[1], times[2], times[3], times[4], times[5])
+                                                             .c_str());
+      }
+    }
     // The next frame's sleep, simulation and submission start (the game waits for this answer).
     if (backend_ == dlaa_bridge::FG_BACKEND_XESS) {
       marked_frame_ = frame + 1;
@@ -834,6 +851,7 @@ class ProxyFrameGeneration12 {
     decltype(&xellSleep) sleep = nullptr;
     decltype(&xellAddMarkerData) marker = nullptr;
     decltype(&xellDestroyContext) destroy = nullptr;
+    decltype(&xellGetFramesReports) reports = nullptr;  // tests only
   } xell_;
   HMODULE xell_library_ = nullptr;
   xefg_swapchain_handle_t xefg_context_ = nullptr;
