@@ -1166,6 +1166,38 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .is_enabled = [ray_reconstruction, unified_on] { return ray_reconstruction() && !unified_on(); },
             .is_visible = more_lights,
         });
+        // The helper lights the torches then (rt_scene.hpp SettingsOf: torch_real).
+        const auto real_possible = [b, path_gi, torch_di_on, unified_on] {
+          return torch_di_on() && !(*b.light_ratio != 0.f && path_gi() && !unified_on());
+        };
+        page.Add(new Setting{
+            .key = "RayTracedTorchLight",
+            .binding = &b.rt->torch_light,
+            .value_type = SettingValueType::INTEGER,
+            .default_value = TORCH_LIGHT_DEFAULT,
+            .label = "Torch Light",
+            .section = section,
+            .tooltip = "How torches, fires and lamps light the world. Real: like a real flame, very bright close by and fading\n"
+                       "naturally (NVIDIA RTX Remix). Game's Look: the game's softer, wider glow.\n"
+                       "Needs Path-Traced Torch Light, or Global Illumination at ReSTIR PT. Without them the game lights its\n"
+                       "torches itself. Not used with Torch and Fire Shadows from Path Tracing on.",
+            .labels = {"Real", "Game's Look"},
+            .is_enabled = real_possible,
+            .is_visible = more_lights,
+        });
+        page.Add(new Setting{
+            .key = "RayTracedTorchBrightness",
+            .binding = &b.rt->torch_brightness,
+            .default_value = TORCH_BRIGHTNESS_DEFAULT,
+            .label = "Torch Brightness",
+            .section = section,
+            .tooltip = "How bright real torches, fires and lamps are. 100 %: NVIDIA's own brightness (RTX Remix).",
+            .min = 25.f,
+            .max = 400.f,
+            .format = "%.0f%%",
+            .is_enabled = real_possible,
+            .is_visible = [b, more_lights] { return more_lights() && b.rt->torch_light == 0.f; },
+        });
       }
     }
     page.Take({.match = "RayTracedSpriteShadows", .section = section, .shown = more_rays,

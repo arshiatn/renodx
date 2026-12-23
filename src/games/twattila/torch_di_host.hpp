@@ -7,17 +7,20 @@
 
 // Path-Traced Torch Light's host half on the 64-bit port (torch_di.hpp is its core, design d_s8_1205.md 3.2-3.6): the
 // light-draw state, asked by each trace request (rt_core.hpp Host::torch_di_ask) and fed every point-light draw (the 40
-// light shaders, any view: a lowdef one in any view stops the next asks) under the ray tracing's lock.
+// light shaders, any view: a lowdef one in any view stops the next asks) under the ray tracing's lock. With real torches also at
+// the end of the main view's sun draws, before the light draws (OnSunEnd).
 
 #include <windows.h>
 
 #include <d3d11.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <format>
 #include <mutex>
 #include <shared_mutex>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -27,6 +30,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "./anti_aliasing.hpp"
+#include "./bound_slots.hpp"
 #include "./compute_bindings.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./frame_history.hpp"
@@ -58,12 +62,25 @@ struct RecordObjects {
   }
 };
 static RecordObjects record_objects;
-}  // namespace internal
 
-constexpr auto OnLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+// What the main view's last sun draw had bound (OnSunDraw), until the next command that is none (OnSunEnd).
+struct SunBindings {
+  std::shared_mutex mutex;
+  struct Bindings {
+    ComPtr<ID3D11DeviceContext> context;  // null: nothing due
+    ComPtr<ID3D11RenderTargetView> light;
+    ComPtr<ID3D11DepthStencilView> depth;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 3> channels;
+    D3D11_VIEWPORT viewport = {};
+  } bound;
+};
+static SunBindings sun_bindings;
+
+// The frame's pass at a light draw (`shader_hash`), or at the sun draws' end (0).
+inline void RunPass(reshade::api::command_list* cmd_list, uint32_t shader_hash) {
   const bool on = rt_scene::TorchDiLightDraw(
-      command.cmd_list, [&](ID3D11DeviceContext* native, uint64_t frame, bool asked, ID3D11Resource* trace_depth, const auto& trace_di,
-                            const auto& time_part) {
+      cmd_list, shader_hash != 0u, [&](ID3D11DeviceContext* native, uint64_t frame, bool asked, ID3D11Resource* trace_depth, const auto& trace_di,
+                                       const auto& time_part) {
         // RENODX_TW_DI_LIVE_STENCIL=1 (a test switch, off): where the game made no copy (its own SSAO off), the light draws'
         // stencil read where it lies instead of through a copy of ours.
         static const bool live_stencil = [] {
@@ -74,8 +91,8 @@ constexpr auto OnLightDraw = []<typename Context>(Context& command) -> renodx::u
         const auto render_size = rt_scene::TW_HOST.render_size();
         return torch_di::OnLightDraw(
             &internal::state, native,
-            {.shader_hash = command.matched_shader_hash, .frame = frame, .main_view = frame_history::MainViewport(native),
-             .asked = asked, .render_width = render_size[0], .render_height = render_size[1],
+            {.shader_hash = shader_hash, .frame = frame, .main_view = frame_history::MainViewport(native),
+             .asked = asked, .torch_real = rt_scene::internal::TorchReal(), .sun_end = (shader_hash == 0u), .render_width = render_size[0], .render_height = render_size[1],
              // The ambient occlusion pass's depth: the game's copy of the depth-stencil the lights test. No draw writes its
              // stencil between that copy and the lights (12-21: 0 of 2066 draws in 34 frame traces, night and day, skinned
              // units, SSAO on and off; both stencils equal at every pixel of 24 dumped 4K frames).
@@ -109,14 +126,89 @@ constexpr auto OnLightDraw = []<typename Context>(Context& command) -> renodx::u
       torch_di::Release(&internal::state);
     }
   }
+}
+}  // namespace internal
+
+constexpr auto OnLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  internal::RunPass(command.cmd_list, command.matched_shader_hash);
   return {};
 };
 
+// Attila's full-screen draws of its unlit model (ps30_ulm_*) without the game's MSAA, among its sun draws and no light_bounce::SunDraw:
+// they replace the light where the stencil says unlit, which no torch lights, and one stood between two sun draws in 1 of 305 frame
+// traces (12-23), so the sun draws' end is not there. After the last of them nothing writes the light buffer before the torch draws
+// (0 of the 40 traces with torches).
+constexpr std::array<uint32_t, 6> UNLIT_SUN_SHADERS = {0x038990B2, 0x1427E095, 0x2098F7F4, 0x6EDF51B5, 0xB6D280AF, 0xD54F2D3F};
+
+// A sun draw (pre): with real torches its main view's bindings are kept for the pass at the sun draws' end.
+constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!rt_scene::internal::TorchReal()) return {};
+  auto* native = rt_scene::internal::NativeContext(command.cmd_list);
+  if (native == nullptr || !frame_history::MainViewport(native)) return {};
+  internal::SunBindings::Bindings bound = {.context = native};
+  native->OMGetRenderTargets(1, bound.light.GetAddressOf(), bound.depth.GetAddressOf());
+  BoundSlots<ID3D11ShaderResourceView, std::tuple_size_v<decltype(bound.channels)>> channels;
+  native->PSGetShaderResources(command.template GetCallbackData<T>().gbuffer_slot, static_cast<UINT>(channels.size()), channels.data());
+  std::ranges::copy(channels, bound.channels.begin());
+  UINT viewport_count = 1;
+  native->RSGetViewports(&viewport_count, &bound.viewport);
+  {
+    const std::unique_lock lock(internal::sun_bindings.mutex);
+    internal::sun_bindings.bound = std::move(bound);
+  }
+  light_bounce::internal::sun_end_due.store(true, std::memory_order_relaxed);
+  return {};
+};
+
+// light_bounce::internal::SunEnd: before the first command after the main view's sun draws, the pass with the last one's bindings;
+// the game's go back, its views of the two textures bound here too (D3D11 drops a view of a texture bound as a target).
+inline void OnSunEnd(reshade::api::command_list* cmd_list, uint32_t pixel_shader) {
+  auto* native = rt_scene::internal::NativeContext(cmd_list);
+  if (native == nullptr) return;
+  if (std::ranges::find(UNLIT_SUN_SHADERS, pixel_shader) != UNLIT_SUN_SHADERS.end() && frame_history::MainViewport(native)) return;
+  internal::SunBindings::Bindings bound;
+  {
+    const std::unique_lock lock(internal::sun_bindings.mutex);
+    if (internal::sun_bindings.bound.context.Get() != native) return;
+    std::swap(bound, internal::sun_bindings.bound);
+    light_bounce::internal::sun_end_due.store(false, std::memory_order_relaxed);
+  }
+  if (bound.light == nullptr || bound.depth == nullptr) return;
+  ComPtr<ID3D11Resource> light;
+  bound.light->GetResource(light.GetAddressOf());
+  ComPtr<ID3D11Resource> depth;
+  bound.depth->GetResource(depth.GetAddressOf());
+  const PredicateOff predicate_off(native);
+  const std::array game_reads = {light_bounce::internal::ViewsOf(native, light.Get()), light_bounce::internal::ViewsOf(native, depth.Get())};
+  {
+    const OutputsOff outputs_off(native);
+    std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> game_viewports = {};
+    auto viewport_count = static_cast<UINT>(game_viewports.size());
+    native->RSGetViewports(&viewport_count, game_viewports.data());
+    BoundSlots<ID3D11ShaderResourceView, std::tuple_size_v<decltype(bound.channels)>> game_views;
+    native->PSGetShaderResources(0, static_cast<UINT>(game_views.size()), game_views.data());
+
+    native->OMSetRenderTargets(1, bound.light.GetAddressOf(), bound.depth.Get());
+    native->RSSetViewports(1, &bound.viewport);
+    const std::array<ID3D11ShaderResourceView*, 3> channels = {bound.channels[0].Get(), bound.channels[1].Get(), bound.channels[2].Get()};
+    native->PSSetShaderResources(0, static_cast<UINT>(channels.size()), channels.data());
+    internal::RunPass(cmd_list, 0u);
+
+    native->PSSetShaderResources(0, static_cast<UINT>(game_views.size()), game_views.data());
+    native->RSSetViewports(viewport_count, game_viewports.data());
+  }
+  for (const auto& views : game_reads) {
+    for (const auto& view : views) {
+      (native->*view.set)(view.slot, 1, view.view.GetAddressOf());
+    }
+  }
+}
+
 // Host::torch_di_ask: the light draws' verdict. A low-detail draw is logged once a session; no light draw last frame is a
 // view without torches, and a failed check has torch_di::OnLightDraw's own line.
-inline bool Ask(uint64_t frame) {
+inline bool Ask(uint64_t frame, bool torch_real) {
   static bool lowdef_logged = false;
-  switch (torch_di::AskRefusal(internal::state, frame)) {
+  switch (torch_di::AskRefusal(internal::state, frame, torch_real)) {
     case torch_di::Refusal::NONE:
       return true;
     case torch_di::Refusal::LOWDEF:
@@ -191,14 +283,19 @@ inline void OnDestroyDevice(reshade::api::device* device) {
       internal::record_objects.Release();
     }
   }
+  {
+    const std::unique_lock lock(internal::sun_bindings.mutex);
+    internal::sun_bindings.bound = {};
+  }
   const std::unique_lock lock(internal::state.mutex);
   if (internal::state.objects.device == native) {
     torch_di::Release(&internal::state);
   }
 }
 
-// After rt_scene's InstallPointLights and InstallPointShadowLights: their hooks bind the trace's mask at the same draws first.
-inline void Install() {
+// After rt_scene's InstallPointLights and InstallPointShadowLights: their hooks bind the trace's mask at the same draws first; and
+// before light_bounce::Install, which draws some of `sun_draws` (its own) again itself.
+inline void Install(std::span<const light_bounce::SunDraw> sun_draws) {
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
   for (const uint32_t shader_hash : rt_scene::POINT_LIGHT_SHADERS) {
     renodx::utils::command_action::Register(
@@ -208,12 +305,23 @@ inline void Install() {
     renodx::utils::command_action::Register(
         OnLightDraw, {.shader_hash = light.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+  for (const light_bounce::SunDraw& draw : sun_draws) {
+    renodx::utils::command_action::Register(
+        OnSunDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &draw);
+  }
+  light_bounce::internal::sun_end.store(OnSunEnd);
 }
 
 // One line at the session's end once a light draw came with the row on (S-S8: the check failures <= the run's loads +
 // resizes); the game's exit included, which unloads the add-on with the device alive (no destroy_device).
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnLightDraw);
+  renodx::utils::command_action::Unregister(OnSunDraw);
+  light_bounce::internal::sun_end_due.store(false);
+  {
+    const std::unique_lock lock(internal::sun_bindings.mutex);
+    internal::sun_bindings.bound = {};
+  }
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
   {
     const std::unique_lock lock(internal::record_objects.mutex);

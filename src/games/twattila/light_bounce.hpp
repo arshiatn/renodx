@@ -488,6 +488,11 @@ static std::atomic<MaterialView> material_id_of = nullptr;
 static std::atomic_bool run_pending = false;
 static std::atomic<const ID3D11Buffer*> run_camera = nullptr;
 static std::atomic_bool run_camera_changed = false;
+// The path-traced torches' own pass at the end of the main view's sun draws (torch_di_host.hpp OnSunEnd; null: none), after the
+// pending run's composite and before the next command, while it is due. `pixel_shader`: that command's, 0 where it is no draw.
+using SunEnd = void (*)(reshade::api::command_list* cmd_list, uint32_t pixel_shader);
+static std::atomic<SunEnd> sun_end = nullptr;
+static std::atomic_bool sun_end_due = false;
 // Whether this frame's sun draws can join a run (Update: the composite, the Light Bounce on, the light buffer in its twin): no
 // other frame needs material_id.hpp's plane.
 static std::atomic_bool takes_runs = false;
@@ -1035,7 +1040,8 @@ inline bool EndRun(ID3D11DeviceContext* native) {
 }
 
 // The path-traced torches are about to be added to the light buffer in target 0 (torch_di_host.hpp): its RGBA16F twin is asked for
-// as a sun draw's is, so that their light is not cut by R11G11B10 either, also with the Light Bounce off.
+// as a sun draw's is, so that what they add up to is not cut by R11G11B10, also with the Light Bounce off (each of the torches' own
+// two textures still is: dlaa_bridge.hpp).
 inline void TorchesJoinLight(ID3D11DeviceContext* native) {
   ComPtr<ID3D11RenderTargetView> target;
   native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
@@ -1070,18 +1076,22 @@ inline ID3D11DeviceContext* NativeContext(reshade::api::command_list* cmd_list) 
 }
 
 // Every draw, dispatch and indirect command, before the callbacks of its own shader (which may read the light): the
-// pending run ends, but at a sun draw of the main view's, which OnSunDraw takes into it or ends it for.
+// pending run ends, but at a sun draw of the main view's, which OnSunDraw takes into it or ends it for. Then the torches' pass.
 constexpr auto OnRunEnd = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (!run_pending.load(std::memory_order_relaxed)) return {};
+  if (!run_pending.load(std::memory_order_relaxed) && !sun_end_due.load(std::memory_order_relaxed)) return {};
   auto* native = NativeContext(command.cmd_list);
   if (native == nullptr) return {};
   using Arguments = typename Context::ArgumentType;
+  uint32_t hash = 0;
   if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
                 || std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
-    const uint32_t hash = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader);
+    hash = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader);
     if (std::ranges::find(runtime.draws, hash, &SunDraw::shader_hash) != runtime.draws.end() && frame_history::MainViewport(native)) return {};
   }
   light_bounce::EndRun(native);
+  if (sun_end_due.load(std::memory_order_relaxed)) {
+    sun_end.load(std::memory_order_relaxed)(command.cmd_list, hash);
+  }
   return {};
 };
 
@@ -1093,6 +1103,9 @@ struct RunEndEvent<Result (*)(reshade::api::command_list*, Arguments...)> {
   static Result On(reshade::api::command_list* cmd_list, Arguments... /*arguments*/) {
     if (run_pending.load(std::memory_order_relaxed)) {
       light_bounce::EndRun(NativeContext(cmd_list));
+    }
+    if (sun_end_due.load(std::memory_order_relaxed)) {
+      sun_end.load(std::memory_order_relaxed)(cmd_list, 0u);
     }
     return Result();
   }
@@ -1993,7 +2006,8 @@ inline void Install(std::span<const SunDraw> draws) {
                                              | renodx::utils::command_action::COMMAND_TYPE_DISPATCH
                                              | renodx::utils::command_action::COMMAND_TYPE_INDIRECT});
     renodx::utils::command_action::fast::SetGate(internal::OnRunEnd, {.active = [](reshade::api::command_list*) {
-                                                   return internal::run_pending.load(std::memory_order_relaxed);
+                                                   return internal::run_pending.load(std::memory_order_relaxed)
+                                                          || internal::sun_end_due.load(std::memory_order_relaxed);
                                                  }});
     reshade::register_event<reshade::addon_event::destroy_swapchain>(OnDestroySwapchain);
   }

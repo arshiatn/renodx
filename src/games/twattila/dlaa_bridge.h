@@ -28,7 +28,9 @@ namespace twattila::dlaa_bridge {
 // (rt_light_total).
 // VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
 // bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 46;
+// v66 (a placeholder until the merge; no bytes): lights of the kind RT_LIGHT_REAL. An older helper would light them by the game's curve
+// or lose those out of reach: refused.
+constexpr uint32_t VERSION = 66;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;

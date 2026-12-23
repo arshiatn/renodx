@@ -4879,7 +4879,8 @@ bool AttachAddon() {
   // revision they test). 6, Faster Fatigue Lookups on. 7, Battle Hand-over on (no player could set it before: its row
   // was hidden, then greyed reading Off, so a saved Off is the old default's). 8, Denoise Before Tone Mapping On (its row
   // hidden). 9, Rarer Objects in the Rays On. 10, Back-Face Rejection on, by the planes (its line after 9's: ClearSavedRows
-  // raises the revision it tests). A later port default change takes the next number.
+  // raises the revision it tests). 14 (a placeholder until the merge), Torch and Fire Shadow Softness saved at its old default,
+  // 0.25 m: 0.04 since; any other value is a choice and stays. A later port default change takes the next number.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -4923,6 +4924,10 @@ bool AttachAddon() {
     twattila::graphics_page::ClearSavedRows(8, {"RayReconstructionBeforeToneMap"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(9, {"RayTracedUntracedCasters"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(10, {"light_bounce_backface"}, "Attila64SettingsRevision");
+    twattila::graphics_page::ClearSavedRows(14, {"RayTracedLightSoftness"}, "Attila64SettingsRevision", [](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedLightSoftness", saved) && saved != 0.25f;
+    });
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
@@ -5081,7 +5086,7 @@ bool AttachAddon() {
   twattila::rt_scene::InstallPointShadowLights(&rt_sliders.game_point_shadows);
   twattila::rt_scene::InstallLinearFalloff(twattila::rt_scene::LINEAR_FALLOFF_LIGHT_SHADERS);
   if constexpr (ATTILA64) {
-    twattila::torch_di_host::Install();
+    twattila::torch_di_host::Install(LIGHT_BOUNCE_DRAWS);
   }
   // The battle fog's ray-traced shadows (its shader replaced: shaders/battlefog00).
   twattila::rt_scene::InstallFogShadows(twattila::rt_scene::FOG_SHADERS);
