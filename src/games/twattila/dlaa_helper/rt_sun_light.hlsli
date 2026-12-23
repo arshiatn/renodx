@@ -21,15 +21,15 @@ float3 SunLightPoint(float3 centre, float2 uv) {
 
 // What a pixel's sun rays take (their start: rt_camera.hlsli PixelSunStart).
 struct SunPixel {
-  float4 position;
-  float3 normal;  // the depth's
+  float4 position;  // StartPlace's
+  float3 normal;  // the depth's, at the pixel's drawn place
   uint sheet;  // the cloth or sail it shows, with Banners Without Self-Shadows (NO_SHEET)
   bool near_grass;
 };
 
 SunPixel SunPixelAt(int2 pixel, float4 position, bool near_grass) {
   SunPixel result;
-  result.position = position;
+  result.position = StartPlace(position);
   result.normal = SurfaceNormal(pixel, position);
   result.sheet = NO_SHEET;
   result.near_grass = near_grass;
@@ -138,7 +138,7 @@ float SunSeen(SunPixel pixel, float3 start, float3 direction, out float3 colour,
     RayDesc ray;
     ray.Origin = start;
     ray.Direction = direction;
-    ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * SurfaceOffset(pixel.position.w), GRASS_SELF_REACH);
+    ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * SurfaceOffset(StartDistance(pixel.position)), GRASS_SELF_REACH);
     ray.TMax = min(GRASS_SHADOW_HEIGHT / max(direction.y, 1.0001413e-3f), GRASS_SHADOW_REACH);
     SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) grass;
     grass.TraceRayInline(scene, scene_ray_flags, GRASS, ray);

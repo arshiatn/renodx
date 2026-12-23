@@ -14,6 +14,8 @@ The file, a line each, key=value; paths from its own folder:
         [t4k=ms town=ms spread=ms]
         rr=<R11G11B10 pictures> [size=3840x2160]    for bar D instead of path=
   judge bar=A|B|C|D|M|COLOUR|FRESH view=<one, or for C several with commas> setting= arm= [base=near1]
+  judge bar=BODY|NOISE view=<one, or several: the worst counts> setting= arm= [expect=FAIL: a control, caught in one view at least] and for BODY
+        report=1 | against=<form> | [whole=<share>] [within=<errors>] [ahead=<errors>] [behind=<errors, or a name in limits.txt>] [third=<form>]
 Exit: 0 PASS, 1 FAIL, 2 UNJUDGED, 3 INVALID; the worst line decides, in the order INVALID, FAIL, UNJUDGED, PASS.
 """
 import glob, hashlib, os, re, shlex, struct, sys
@@ -435,6 +437,72 @@ def box(plane):
     return plane
 
 
+ERRORS = 5  # a body's light: standard errors
+
+
+def body(truth, regions, names, arm, line, limits, others):
+    """R-2735: a view's light, whole, by region (the body, the ground ahead of its walk and behind it, the rest) and by tile, against the
+    exact picture; or against another form's plays of the same starts."""
+    tiles = tiles_of(truth.y.shape)
+    whole = np.zeros_like(tiles)
+    double = lambda plane: np.stack([np.nan_to_num(np.asarray(plane, "f8"))] * 3)
+    labels = np.stack([whole, regions, tiles + len(names) + 1])
+    light_of = lambda plane: mean_of(double(np.asarray(plane[..., :3], "f8") @ LUMA), labels)
+    count = np.bincount(labels.ravel())
+    t = mean_of(double(truth.y), labels)
+    et = np.sqrt(np.bincount(labels.ravel(), double(truth.var).ravel())) / np.maximum(count, 1)
+    each = np.array([light_of(p) for _, p in arm])
+    name_of = lambda i: "whole" if i == 0 else names[i - 1] if i <= len(names) else f"tile {i - len(names) - 1}"
+    if "against" in line:
+        beside = [light_of(p) for k, p in others(line["against"]) if k in {k for k, _ in arm}]
+        if len(beside) != len(arm):
+            raise Invalid("not the same starts")
+        apart = each - np.array(beside)
+        off, error = np.abs(apart.mean(0)), apart.std(0, ddof=1) / len(arm) ** .5
+        over = (off > ERRORS * error) & (count > 0)
+        worst = np.argmax(off / np.maximum(t, 1e-9))
+        return (FAIL if over.any() else PASS), f"{int(over.sum())} of {int((count > 0).sum())} places over {ERRORS} errors from {line['against']}, the farthest {off[worst] / t[worst]:.3%} ({name_of(worst)}, its error {error[worst] / t[worst]:.3%})"
+    a, error = each.mean(0), np.hypot(each.std(0, ddof=1) / len(arm) ** .5, et)
+    share, spread = a / np.maximum(t, 1e-12) - 1, error / np.maximum(t, 1e-12)
+    faults, unsure = [], []
+    rules = 1 + len(names)
+    lit = (count > 0) & (t > 1e-5)
+    faults += [f"{name_of(i)} brighter" for i in range(rules) if lit[i] and share[i] > ERRORS * spread[i]]
+    if "whole" in line and abs(share[0]) > float(line["whole"]):
+        faults.append("whole")
+    if "within" in line and abs(share[0]) > float(line["within"]) * spread[0]:
+        faults.append("whole")
+    for side in ("ahead", "behind"):
+        if side not in line:
+            continue
+        i, rule = 1 + names.index(side), line[side]
+        if count[i] < 60 or spread[i] > .03:
+            unsure.append(f"{side}: {count[i]} pixels, error {spread[i]:.1%}")
+        if rule in limits:
+            if share[i] < limits[rule] - ERRORS * spread[i]:
+                faults.append(f"{side} under {limits[rule]:+.1%} - {ERRORS} errors")
+        elif abs(share[i]) > float(rule) * spread[i]:
+            faults.append(f"{side} over {rule} errors")
+    if "third" in line:
+        base = np.array([light_of(p) for _, p in others(line["third"])]).mean(0)[0] / t[0] - 1
+        if abs(share[0]) > abs(base) / 3:
+            faults.append(f"whole over a third of {base:+.2%}")
+    text = ", ".join(f"{name_of(i)} {share[i]:+.2%} +- {spread[i]:.2%}" + (f" ({count[i]} px, light {t[i]:.4f})" if i else "") for i in range(rules) if count[i])
+    if "report" in line:
+        return PASS, "REPORT " + text
+    return (FAIL if faults else UNJUDGED if unsure else PASS), text + "".join(f"; {word.upper()}" for word in faults) + "".join(f"; unsure {word}" for word in unsure)
+
+
+def body_noise(truth, regions, names, arm, base):
+    """M-5: the spread over the starts in the ground within 1 m of the body, over the light squared, against the base's: at most 1.10 x."""
+    ring = np.isin(regions, [1 + names.index("ahead"), 1 + names.index("behind")]) & truth.lit
+    def spread(samples):
+        planes = np.array([np.nan_to_num(np.asarray(p[..., :3], "f8")) @ LUMA for _, p in samples])[:, ring]
+        return (planes.var(0, ddof=1) / truth.scale[ring] ** 2).mean()
+    ratio = spread(arm) / spread(base)
+    return (PASS if ratio <= 1.10 else FAIL), f"{ratio:.3f} x the base's noise in the ring ({int(ring.sum())} pixels, {len(arm)} and {len(base)} starts)"
+
+
 def noise(pictures):
     """The 7 x 7 blur's frame-to-frame change and its distance from the pictures' mean, over the mean light."""
     mean = box(sum(r11(np.asarray(p)).astype("f8") for p in pictures) / len(pictures))
@@ -480,6 +548,23 @@ def judge(path):
 
     def one(line):
         names, setting, arm, base = line["view"].split(","), line["setting"], line["arm"], line.get("base", "near1")
+        if line["bar"] in ("BODY", "NOISE"):
+            limits = {}
+            if os.path.exists(os.path.join(folder, "limits.txt")):
+                with open(os.path.join(folder, "limits.txt"), encoding="utf-8") as text:
+                    limits = {w[0]: float(w[1]) for w in (raw.split("#")[0].split() for raw in text) if w}
+            said, worst = [], []
+            for name in names:
+                view, tested = views[name], pick(name, setting, arm)[0]
+                check_samples([tested])
+                about = (truth_of(name), np.asarray(load(view["regions"])), view["names"].split(","), tested)
+                verdict, words = body(*about, line, limits, lambda form: pick(name, setting, form)[0]) if line["bar"] == "BODY" else body_noise(*about, pick(name, setting, base)[0])
+                worst.append(verdict)
+                said.append(f"{verdict} {name}: {words}")
+            verdict = next(w for w in WORST if w in worst)
+            if line.get("expect") == FAIL:
+                return (PASS if verdict == FAIL else FAIL), ["a control, " + ("caught" if verdict == FAIL else "NOT CAUGHT"), *said]
+            return verdict, said
         if line["bar"] == "D":
             return denoised(*(pick(names[0], setting, f, again)[0] for f in (arm, base) for again in (0, 1)))
         if line["bar"] == "C":

@@ -54,7 +54,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
       const float arriving = Luminance(LightArriving(index, surface, normal, direction, light_distance));
 #endif
-      if (arriving > 0.f && !NEE_OCCLUDED(surface, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE)) exact += arriving;
+      if (arriving > 0.f && !NEE_OCCLUDED(surface, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE)) exact += arriving;
     }
   }
   probe_out[((frame - 1u) / BLOCK_FRAMES) * points + id.x] += float4(light, light * light, exact, 0.f);
@@ -146,7 +146,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float3 direction = SunLightPoint(sun[uint2(0, 0)].xyz, (float2(point_index % DISK_POINTS, point_index / DISK_POINTS) + jitter) / DISK_POINTS);
       float3 colour;
       float smoke;
-      exact.x += SunSeen(seen_from, in_memory ? surface.sun_origin : PixelSunStart(position, seen_from.normal, direction), direction, colour, smoke);
+      exact.x += SunSeen(seen_from, in_memory ? surface.sun_origin : PixelSunStart(seen_from.position, seen_from.normal, direction), direction, colour, smoke);
     }
     exact.x /= DISK_POINTS * DISK_POINTS;
     [loop]
@@ -154,7 +154,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float3 direction = SunLightPoint(sun[uint2(0, 0)].xyz, float2(1.f, float(rim_index) / RIM_POINTS));
       float3 colour;
       float smoke;
-      if (SunSeen(seen_from, in_memory ? surface.sun_origin : PixelSunStart(position, seen_from.normal, direction), direction, colour, smoke) > 0.f) exact.x = RIM;
+      if (SunSeen(seen_from, in_memory ? surface.sun_origin : PixelSunStart(seen_from.position, seen_from.normal, direction), direction, colour, smoke) > 0.f) exact.x = RIM;
     }
     exact.y = whole_sun;
     [loop]

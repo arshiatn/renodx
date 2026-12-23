@@ -53,7 +53,7 @@ void StoreSun(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
         // A surface without a memory (no light model, no normal, no HDR state yet) takes its own pick and one exact ray: the
         // game's sun draw lights it too [NV: RTX Remix shaders\rtx\algorithm\integrator_direct.slangh:501-520].
         direction = SunLightPoint(sun[uint2(0, 0)].xyz, float2(Random(uint4(pixel, frame, DIM_SUN_DISK)), Random(uint4(pixel, frame, DIM_SUN_DISK + 1u))));
-        start = PixelSunStart(position, seen_from.normal, direction);
+        start = PixelSunStart(seen_from.position, seen_from.normal, direction);
       }
       float smoke;
       const float seen = SunSeen(seen_from, start, direction, colour, smoke);

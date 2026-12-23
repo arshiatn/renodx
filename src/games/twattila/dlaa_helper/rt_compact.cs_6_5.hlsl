@@ -12,7 +12,8 @@
 // `built_arguments` bytes). A swaying placed draw's instance SwayTraced turns down (rt_sway.hlsli), grass's past
 // InViewRange, or a unit's (RT_UNIT, no rows: its block's first vertex) past Units Ray Tracing Range: its clusters'
 // arguments marked in their last word (rt_sway.cs_6_5.hlsl leaves them out), its triangles not written (but its first
-// instance's: the set's micromap bake reads those UVs).
+// instance's: the set's micromap bake reads those UVs). SCENE_DROP (recorder builds' drop tool, rt_drop.cs_6_5.hlsl's far): the
+// swaying copies past `drop_far` metres of the camera left out the same way.
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_compact.h -Vn RT_COMPACT.
 #define SCENE_GROUP 128
 #include "./rt_scene_data.hlsli"
@@ -48,6 +49,13 @@ cbuffer Templates : register(b2) {
   float grass_range;        // Grass Ray Tracing Range (rt_sway.hlsli InViewRange; 0: any)
   float4 sway_view[3];  // the view-projection's rows 0, 1 and 3
 };
+
+#if defined(SCENE_DROP)
+cbuffer Drop : register(b0) {
+  float3 drop_camera;
+  float drop_far;
+};
+#endif
 
 static const uint NO_ROWS = 0xFFFFFFFFu;
 static const uint DRAW_GRASS = 64u;  // dlaa_bridge.h RT_GRASS, in a draw's bridge flags
@@ -101,6 +109,13 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     left_out = !any(place == INACTIVE_IN_RANGE) && !InViewRange(asfloat(place), sway_view[2], f16tof32(sway_flags >> 16));
     emptied = left_out ? INACTIVE : INACTIVE_IN_RANGE;
   }
+#if defined(SCENE_DROP)
+  if (rows != NO_ROWS) {
+    const uint row = (rows + (instance * 4u)) * 16u;
+    const float3 place = asfloat(uint3(vertices_written.Load(row + 12u), vertices_written.Load(row + 28u), vertices_written.Load(row + 44u)));
+    left_out = left_out || distance(place, drop_camera) > drop_far;
+  }
+#endif
   const uint4 desc = sets.Load4(draw.z + (local - instance * draw.w) * 16u);
   const uint first_vertex = draw.y + instance * block.x + desc.x;
   const uint first_triangle = instance * block.y + desc.z;  // of the draw's

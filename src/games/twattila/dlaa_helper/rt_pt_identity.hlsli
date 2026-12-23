@@ -29,11 +29,16 @@ float IdentityErrorScale(float3 position, float3 corner0, float3 corner1, float3
   return asfloat((asuint(scale) + 0xFFFFu) & 0xFFFF0000u);
 }
 
-// A path that reconnects across a segment recorded from a traced ray. `start_scale`: the error scale at the surface it leaves
-// (NVIDIA's start lies 4 fp32 ulps of max(1/1024, scale) off it, spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/
+// How far a segment's direction may turn (radians) by the rounding of its ends. `start_scale`: the error scale at the surface it
+// leaves (NVIDIA's start lies 4 fp32 ulps of max(1/1024, scale) off it, spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/
 // PathTracerHelpers.hlsli:27-32); `rounding_scale`: the size its two points are rounded at.
+float IdentityTurn(float segment, float start_scale, float rounding_scale) {
+  return IDENTITY_UNIT + 2.f * (max(1.f / 1024.f, start_scale) * (4.f / 8388608.f) + rounding_scale * (1.f / 4194304.f)) / segment;
+}
+
+// A path that reconnects across a segment recorded from a traced ray (IdentityTurn's scales).
 IdentityBound IdentitySegmentBound(float segment, float cosine_receiver, float cosine_vertex, float start_scale, float rounding_scale) {
-  const float eta = IDENTITY_UNIT + 2.f * (max(1.f / 1024.f, start_scale) * (4.f / 8388608.f) + rounding_scale * (1.f / 4194304.f)) / segment;
+  const float eta = IdentityTurn(segment, start_scale, rounding_scale);
   IdentityBound bound;
   bound.target = IDENTITY_PLAIN + eta * (1.f + 1.f / cosine_receiver);
   bound.jacobian = IDENTITY_PLAIN + eta * (3.f + 1.f / cosine_vertex);

@@ -212,8 +212,13 @@ bool LightLinear(uint index) { return (LightKind(index) & LIGHT_LINEAR) != 0u; }
 // Whether light `index` is a real one (torch_falloff.hlsli): that falloff is then the one its brightness was fitted to.
 bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
 
-// Where the rays toward a local light stop before it (metres; at most half the way): its lamp, torch or fire's wood.
-static const float LIGHT_CLEARANCE = 0.5f;
+// Where a ray toward a point `reach` away ends, a light's point too: two offsets short of it, so the wall a torch hangs on
+// blocks its light [NV: RTXDI FullSample RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:25]. Attila's torches stand in
+// no mesh of their own (their stand ends 0.64 m below the lamp, what is nearer is a wall); one to three lamps in a hundred of a town
+// sit inside a beam or wall of their house and lose most of their light (8,381 places in two recordings).
+static const float SHADE_RAY_OFFSET = 0.01f;   // a ray that shades [NV: the same, :84]
+static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse [NV: the same, :19, :34] or at a path's hit [NV: RAB_PathTracer.hlsli:365]
+float VisibilityReach(float reach, float offset) { return max(offset, reach - 2.f * offset); }
 // ours: the nearest a light's point may be to a ray's origin and still get a ray (metres; nearer, or a NaN distance, the ray
 // has no direction): rt_lights' reach test leaves such a light its bit and DiVisible reads it visible, one value for both.
 static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;
@@ -731,16 +736,20 @@ struct SurfaceHit {
   uint status;
   float ray_t;
   uint instance_id;
+  uint instance_index;
   uint geometry_index;
   uint primitive_index;
   float3x4 object_to_world;
+  float3x4 world_to_object;
   float2 barycentrics;
   uint CommittedStatus() { return status; }
   float CommittedRayT() { return ray_t; }
   uint CommittedInstanceID() { return instance_id; }
+  uint CommittedInstanceIndex() { return instance_index; }
   uint CommittedGeometryIndex() { return geometry_index; }
   uint CommittedPrimitiveIndex() { return primitive_index; }
   float3x4 CommittedObjectToWorld3x4() { return object_to_world; }
+  float3x4 CommittedWorldToObject3x4() { return world_to_object; }
   float2 CommittedTriangleBarycentrics() { return barycentrics; }
 #if defined(START_CENSUS) && defined(PATH_PROBE)
   // R-1974's census (rt_path.hlsli START_CENSUS_ON): the object-space ray of the chain scale.
@@ -770,9 +779,11 @@ struct SurfaceHit {
   hit.status = COMMITTED_TRIANGLE_HIT;                          \
   hit.ray_t = query.CommittedRayT();                            \
   hit.instance_id = query.CommittedInstanceID();                \
+  hit.instance_index = query.CommittedInstanceIndex();          \
   hit.geometry_index = query.CommittedGeometryIndex();          \
   hit.primitive_index = query.CommittedPrimitiveIndex();        \
   hit.object_to_world = query.CommittedObjectToWorld3x4();      \
+  hit.world_to_object = query.CommittedWorldToObject3x4();      \
   hit.barycentrics = query.CommittedTriangleBarycentrics();     \
   SURFACE_TAKE_CENSUS(hit, query)                               \
   SURFACE_TAKE_HIT_OBJECT(query)
@@ -906,6 +917,9 @@ struct SurfacePoint {
   float3 position;     // posW
   float error_scale;   // LeavingOrigin's (rounded up to bfloat16 there)
   float3 face_normal;  // facing back along the ray that met it
+#if defined(PT_BODY_POINTS)
+  bool turned;         // the face normal is turned against the corners' order (rt_body_place.hlsli)
+#endif
 };
 
 SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentrics, float3x4 object_to_world, float3 direction) {
@@ -924,6 +938,9 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
   const float3 world_normal = WorldNormal(object_normal, object_to_world);
   const float3 flat_normal = world_normal * rsqrt(max(1.175494351e-38f, dot(world_normal, world_normal)));
   surface_point.face_normal = (dot(-direction, flat_normal) >= 0.f) ? flat_normal : -flat_normal;
+#if defined(PT_BODY_POINTS)
+  surface_point.turned = !(dot(-direction, flat_normal) >= 0.f);
+#endif
   return surface_point;
 }
 
@@ -1046,10 +1063,28 @@ bool Planar(int2 pixel, float4 position, float3 normal) {
   return true;
 }
 
+// A StartPlace (rt_start_place.hlsli) holds its distance to the camera in w, below 0 where it lies on the traced ground: only in the
+// builds that start there.
+bool OnTracedGround(float4 start_place) {
+#if defined(GROUND_START_TRACED)
+  return start_place.w < 0.f;
+#else
+  return false;
+#endif
+}
+float StartDistance(float4 start_place) {
+#if defined(GROUND_START_TRACED)
+  return abs(start_place.w);
+#else
+  return start_place.w;
+#endif
+}
+
 // Where a pixel's own rays leave from: off its surface along the normal where it is planar, else toward the camera,
 // whose way is clear (along a wrong normal a start can land in or past the geometry beside it: light in the cracks
-// where wall parts meet, ATN 2026-10-29).
+// where wall parts meet, ATN 2026-10-29). A StartPlace on the traced ground is the start itself.
 float3 RayOrigin(float4 position, float3 normal, bool planar) {
+  if (OnTracedGround(position)) return position.xyz;
   return position.xyz + (planar ? normal : normalize(sun[uint2(1, 0)].xyz - position.xyz)) * SurfaceOffset(position.w);
 }
 

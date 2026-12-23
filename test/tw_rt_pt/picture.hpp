@@ -7,9 +7,10 @@
 // G-buffer from camera rays (picture.hlsl), then the module's own passes as the host will bind them. Behind the camera a wall
 // 200 m away, a plate 5 cm before its left half. Its second scene (CreateFarCorners): two planes 3 m apart, their corners 3 km
 // away, level or tilted (level, a point's height takes no rounding from its triangle's size). The box is an instance of its
-// own, so that it can move between two frames. HangSheet: a sheet of cloth (or sail) or of leaves, 1.2 m high along the
+// own, so that it can move between two frames; or there are more of it, each with a whole pose (PlaceBodies). HangSheet: a sheet of cloth (or sail) or of leaves, 1.2 m high along the
 // view between the two halves of the ground, through which a share of the paths passes; or leaves with holes, squares of
 // 0.3 m, solid or clear, which the kernels find by their alpha test or, in their _omm form, as known micromap states.
+// CreateUnderSky: the scenes whose light from the sky alone has a known answer (sky.hpp).
 
 #pragma once
 
@@ -24,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -87,6 +89,13 @@ inline constexpr uint32_t HOLED_LEAVES = 4;
 enum class LeafForm : uint8_t { ALPHA_TESTED,
                                 MICROMAPS,
                                 MICROMAPS_SOLID };
+
+// CreateUnderSky's scenes. WALL: a wall 4 m high along z at x 0 on the ground. HOUSE: the corner of two walls 12 m high at
+// x 0 (z above 0) and z 0 (x under 0), on the ground. RIDGE: two roof planes that meet at 45 degrees along z, no ground.
+enum class SkyScene : uint8_t { OPEN,
+                                WALL,
+                                HOUSE,
+                                RIDGE };
 
 struct LightConstants {
   std::array<Row4, 128> lights = {};
@@ -155,6 +164,18 @@ inline PictureCamera PictureCameraAt(const std::array<double, 3>& eye, double ya
   return camera;
 }
 
+// The box's mesh (3 x 2.5 x 3 m, its low corner at BOX_CORNER) with the rows of its instance. `name`: which body it is, whatever its
+// place in the frame's order.
+struct BodyPose {
+  uint32_t name = 0;
+  std::array<Row4, 3> rows = {{{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}}};
+
+  bool operator==(const BodyPose&) const = default;
+};
+inline constexpr std::array<double, 3> BOX_CORNER = {2., 0., 2.};
+inline constexpr std::array<double, 3> BOX_SIZE = {3., 2.5, 3.};
+inline constexpr uint32_t BODY_INSTANCE = 1;  // the first body's place in the TLAS; the ground and the walls are 0
+
 // The picture's scene and its buffers under the shaders' names.
 class Picture {
   using Vector = std::array<float, 3>;
@@ -171,7 +192,17 @@ class Picture {
   bool lamps_mapped = true;
   // What each lamp's light is multiplied by, and a test's own buffers by their shader names (they go before the picture's).
   std::array<float, 3> lamp_power = {1.f, 1.f, 1.f};
+  std::array<float, 3> lamp_shift = {};  // all three lamps this far from their places
   std::map<std::string, Bound> added;
+  bool lamps_lit = true;
+  bool sun_up = true;
+  // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
+  // it the sky is the learned shade.
+  std::optional<std::array<float, 6>> sky_cube;
+  std::vector<std::string> more_defines;               // every kernel's, on top of its own
+  Row4 hit_colour = {0.40f, 0.36f, 0.30f, 1.f};        // the base colour of the paths' hits off the screen; before Create*
+  // The module's passes are built with these too (not the picture's own).
+  std::vector<std::string> module_defines;
 
   Picture(Gpu* gpu, std::string repository, std::string include)
       : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {}
@@ -225,9 +256,30 @@ class Picture {
     return Fill();
   }
 
+  bool CreateUnderSky(SkyScene scene) {
+    constexpr float FAR_AWAY = 3000.f;
+    if (scene == SkyScene::RIDGE) {
+      constexpr Vector DOWN = {0.92387953f * 60.f, -0.38268343f * 60.f, 0.f};
+      for (const float side : {1.f, -1.f}) Quad({0.f, 0.f, -60.f}, {0.f, 0.f, 120.f}, {DOWN[0] * side, DOWN[1], 0.f});
+      return Fill();
+    }
+    Quad({-FAR_AWAY, 0.f, -FAR_AWAY}, {0.f, 0.f, 2.f * FAR_AWAY}, {2.f * FAR_AWAY, 0.f, 0.f});
+    if (scene == SkyScene::WALL) {
+      Quad({0.f, 0.f, -FAR_AWAY}, {0.f, 4.f, 0.f}, {0.f, 0.f, 2.f * FAR_AWAY});
+    } else if (scene == SkyScene::HOUSE) {
+      Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {0.f, 0.f, 60.f});
+      Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {-60.f, 0.f, 0.f});
+    }
+    return Fill();
+  }
+
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
   bool Run(const std::string& file, std::vector<std::string> defines, const twattila::dlaa_helper::PtConstants& constants, const PictureCamera& now, const PictureCamera& before) {
+    defines.insert(defines.end(), more_defines.begin(), more_defines.end());
     defines.insert(defines.end(), shared_defines_.begin(), shared_defines_.end());
+    if (!file.empty()) {
+      defines.insert(defines.end(), module_defines.begin(), module_defines.end());
+    }
     const bool micromaps = form_ != LeafForm::ALPHA_TESTED;
     if (micromaps) {
       defines.emplace_back(MICROMAPS_DEFINE);
@@ -241,9 +293,12 @@ class Picture {
       kernel = kernels_.emplace(name, std::move(compiled)).first;
     }
     std::array<Row4, 16> sun = {};
-    sun[0] = {0.36f, 0.8f, 0.48f, 1.f};
+    sun[0] = {0.36f, 0.8f, 0.48f, sun_up ? 1.f : 0.f};
     sun[1] = now.eye;
     if (game_sun_given) sun[2] = {3.f, 2.8f, 2.4f, 1.f};
+    if (sky_cube) {
+      for (size_t side = 0; side < 6; ++side) sun[3 + side] = {(*sky_cube)[side], (*sky_cube)[side], (*sky_cube)[side], 1.f};  // w: known (3), the scale (4), Attila's normal (6)
+    }
     gpu_->Fill(sun_.Get(), 0, sun.data(), 16);
     constexpr uint32_t PATH_TRACING = 1;
     constexpr uint32_t PATH_GUIDES = 64;
@@ -258,10 +313,11 @@ class Picture {
                                  .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u),
                                  .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u};
     LightConstants lights;
-    lights.light_count = 3;
+    lights.light_count = lamps_lit ? 3 : 0;
     lights.lights = {{{-6.f, 2.5f, 6.f, 14.f}, {3.f, 4.f, -2.f, 12.f}, {-20.f, 3.f, 20.f, 18.f}}};
     lights.light_colours = {{{9.f, 5.f, 2.f, 0.f}, {2.f, 5.f, 9.f, 0.f}, {6.f, 6.f, 6.f, 0.f}}};
     for (size_t lamp = 0; lamp < lamp_power.size(); ++lamp) {
+      for (size_t axis = 0; axis < 3; ++axis) lights.lights[lamp][axis] += lamp_shift[axis];
       for (float& channel : lights.light_colours[lamp]) channel *= lamp_power[lamp];
     }
     lights.light_previous.fill(255);
@@ -298,7 +354,7 @@ class Picture {
         {"picture_positions", texture(positions_)},
         {"previous_positions", texture(previous_positions_)},
         {"sun", texture(sun_)},
-        {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 4}},
+        {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = NEXT_TRIANGLE_RECORD + 1}},
         {"uv_pool", {.resource = uv_pool_.Get(), .elements = static_cast<UINT>(uvs_.size())}},
         {"alpha_atlas", texture(alpha_)},
         {"normal_pool", {.resource = normals_.Get(), .elements = static_cast<UINT>(packed_normals_.size())}},
@@ -343,9 +399,18 @@ class Picture {
 
   // The box this far along x and z from where it was built.
   bool MoveBox(float along_x, float along_z = 0.f) {
-    box_offset_ = {along_x, along_z};
+    BodyPose box;
+    box.rows[0][3] = along_x;
+    box.rows[2][3] = along_z;
+    return PlaceBodies({box});
+  }
+  // These in the box's place, in this order.
+  bool PlaceBodies(const std::vector<BodyPose>& bodies) {
+    bodies_ = bodies;
     return BuildTopLevel();
   }
+  const std::vector<D3D12_RAYTRACING_INSTANCE_DESC>& Instances() const { return instances_; }
+  static constexpr uint32_t NEXT_TRIANGLE_RECORD = 4;  // tests only: the box's, one triangle on
 
   // The sheet hung up as LEAVES, CLOTH or HOLED_LEAVES, or taken down (0).
   bool HangSheet(uint32_t sheet) {
@@ -455,7 +520,7 @@ class Picture {
     alpha_ = gpu_->Texture(ALPHA_SIZE, ALPHA_SIZE, DXGI_FORMAT_R8_UNORM);
     gpu_->Fill(alpha_.Get(), 0, alpha.data(), 1);
     // light_kept: the light in shade, the sun's (known), and the mean base colour.
-    const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, {3.f, 2.8f, 2.4f, 1.f}, {}, {0.40f, 0.36f, 0.30f, 1.f}}};
+    const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, {3.f, 2.8f, 2.4f, 1.f}, {}, hit_colour}};
     kept_light_ = gpu_->Writable(sizeof(kept));
     const ComPtr<ID3D12Resource> kept_upload = gpu_->Upload(kept.data(), sizeof(kept));
     gpu_->List()->CopyBufferRegion(kept_light_.Get(), 0, kept_upload.Get(), 0, sizeof(kept));
@@ -498,7 +563,7 @@ class Picture {
   }
 
   void SetRecords() {
-    const std::array<std::array<uint32_t, 4>, 4> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, LEAVES << 16, std::bit_cast<uint32_t>(0.5f)}}};
+    const std::array<std::array<uint32_t, 4>, NEXT_TRIANGLE_RECORD + 1> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, LEAVES << 16, std::bit_cast<uint32_t>(0.5f)}, {0, box_triangle_ + 1, 0, 0}}};
     records_ = gpu_->Upload(records.data(), sizeof(records));
   }
 
@@ -529,7 +594,7 @@ class Picture {
 
   // The scene's meshes, each with its record's number as its instance's (`records`).
   bool BuildTopLevel() {
-    std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
+    instances_.clear();
     for (size_t mesh = 0; mesh <= HOLED_MESH; ++mesh) {
       const bool holed = mesh == HOLED_MESH;
       const ComPtr<ID3D12Resource>& built = bottom_[holed ? mesh + static_cast<size_t>(form_) : mesh];
@@ -537,14 +602,17 @@ class Picture {
       // The leaves' mask: rt_scene.hlsli LEAVES.
       D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = static_cast<UINT>(mesh), .InstanceMask = holed ? 4u : 1u, .AccelerationStructure = built->GetGPUVirtualAddress()};
       for (size_t axis = 0; axis < 3; ++axis) instance.Transform[axis][axis] = 1.f;
-      if (mesh == 1) {
-        instance.Transform[0][3] = box_offset_[0];
-        instance.Transform[2][3] = box_offset_[1];
+      if (mesh == BODY_INSTANCE) {
+        for (const BodyPose& body : bodies_) {
+          std::memcpy(instance.Transform, body.rows.data(), sizeof(instance.Transform));
+          instances_.push_back(instance);
+        }
+      } else {
+        instances_.push_back(instance);
       }
-      instances.push_back(instance);
     }
-    const ComPtr<ID3D12Resource> upload = gpu_->Upload(instances.data(), instances.size() * sizeof(D3D12_RAYTRACING_INSTANCE_DESC));
-    return Build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = static_cast<UINT>(instances.size()), .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = upload->GetGPUVirtualAddress()}, &top_);
+    const ComPtr<ID3D12Resource> upload = gpu_->Upload(instances_.data(), instances_.size() * sizeof(instances_[0]));
+    return Build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = static_cast<UINT>(instances_.size()), .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = upload->GetGPUVirtualAddress()}, &top_);
   }
 
   Gpu* gpu_;
@@ -563,7 +631,8 @@ class Picture {
   uint32_t holed_triangle_ = 0;  // the leaves with holes'
   uint32_t sheet_ = 0;           // HangSheet's; 0: not there
   LeafForm form_ = LeafForm::ALPHA_TESTED;
-  std::array<float, 2> box_offset_ = {};
+  std::vector<BodyPose> bodies_ = {BodyPose{}};
+  std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances_;  // the TLAS's
   static constexpr size_t HOLED_MESH = 3;           // and its record; built once a LeafForm from here on
   std::array<ComPtr<ID3D12Resource>, 6> bottom_;
   ComPtr<ID3D12Resource> vertices_, normals_, records_, kept_light_, sun_, top_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;

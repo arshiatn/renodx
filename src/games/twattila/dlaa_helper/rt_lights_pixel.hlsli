@@ -35,11 +35,13 @@
   float3 normal = 0.f;
   bool planar = false;
   float3 light_origin = 0.f;
+  float4 start_place = position;
   uint4 reached = 0u;
   if (surface) {
     normal = SurfaceNormal(int2(id.xy), position);
     planar = Planar(int2(id.xy), position, normal);
-    light_origin = StartPast(RayOrigin(position, normal, planar), position);
+    start_place = StartPlace(position);
+    light_origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
     [loop]
     for (uint light = 0u; light < count; ++light) {
       const float3 to_light = lights[light].xyz - light_origin;
@@ -125,11 +127,15 @@
     // pixel's light_origin: rt_di_initial's own StartPast(RayOrigin(...)) from the same position, normal and planar.
     RAB_Surface di_surface = RAB_GetGBufferSurface(int2(id.xy), false);
     if (RAB_IsSurfaceValid(di_surface)) {
-      const float3 di_offset = f16tof32(f32tof16(light_origin - position.xyz));
+      float3 di_start = light_origin;
+      if (OnTracedGround(start_place)) di_start += normal * (length(light_origin - position.xyz) * (1.f / 1024.f));  // rt_di_initial.hlsl's
+      const float3 di_offset = f16tof32(f32tof16(di_start - position.xyz));
       di_origin[DiParity()][id.xy] = float4(di_offset, 0.f);
       di_surface.origin = position.xyz + di_offset;
       if ((di_flags & DI_SUN) != 0u) {
-        const float3 sun_offset = f16tof32(f32tof16(PixelSunStart(position, normal, sun[uint2(0, 0)].xyz) - position.xyz));
+        float3 sun_start = PixelSunStart(start_place, normal, sun[uint2(0, 0)].xyz);
+        if (OnTracedGround(start_place)) sun_start += normal * (length(sun_start - position.xyz) * (1.f / 1024.f));  // rt_di_initial.hlsl's
+        const float3 sun_offset = f16tof32(f32tof16(sun_start - position.xyz));
         di_sun_origin[DiParity()][id.xy] = float4(sun_offset, 0.f);
         di_surface.sun_origin = position.xyz + sun_offset;
       }

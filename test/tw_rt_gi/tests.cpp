@@ -773,11 +773,13 @@ int main(int argc, char** argv) {
                                               {helper + "rt_gi_final.hlsl", {L"NRD_SH"}, &final_nrd},
                                               {helper + "rt_gi_final.hlsl", {L"CONTROL_GI_FRESH"}, &final_fresh},
                                               {helper + "rt_path.cs_6_5.hlsl", {L"NRD_HIT_CLAMP", L"PATH_ONE_SAMPLE"}, &paths_nrd}}};
-  // Whether `mutant` changes `source`: the bridge's and the camera's text in every pass, the paths' and a pass's own in that one.
+  // Whether `mutant` changes `source`: the bridge's text in every pass, the moved surfaces' in the ray-traced ones, the paths' and a
+  // pass's own in that one.
   const auto changes = [](const Mutant& mutant, const PassSource& source) {
     const std::string changed = mutant.file;
     const bool is_pass = source.file.find("rt_gi_") != std::string::npos;
     if (changed == "rt_gi_bridge.hlsli") return is_pass;
+    if (changed == "rt_surface_moved.hlsli") return is_pass && source.defines == std::vector<std::wstring>{L"GI_BIAS_RAYTRACED"};
     if (changed == "rt_path.hlsli") return source.file.find("rt_path.cs") != std::string::npos;
     return is_pass && source.file.ends_with(changed);
   };
@@ -1798,10 +1800,10 @@ int main(int argc, char** argv) {
       {"2b the ray-traced correction without its rays", "rt_gi_bridge.hlsli", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_RAY_TRACED", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_BASIC", 14},
       {"2b the history's visibility asked from this frame's surface", "rt_gi_bridge.hlsli", "GiSampleVisible(previous_surface, sample_position)",
        "GiSampleVisible(surface, sample_position)", 14},
-      {"2b a moving body's history asked from its last place", "rt_gi_bridge.hlsli", "if (surface.moved) return GiSampleVisible(surface, sample_position);", "", 15},
-      {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "return !(abs(dot(lerp(above, below, part.y) - position.xyz, surface.normal)) <= 0.5f * SurfaceOffset(position.w));",
-       "return false;", 15},
-      {"2b the camera's motion taken for the ground's own", "rt_gi_bridge.hlsli", "any(abs(render_motion[pixel] - camera_motion) >", "any(abs(render_motion[pixel]) >", 16},
+      {"2b a moving body's history asked from its last place", "rt_gi_bridge.hlsli",
+       "if (surface.moved || SurfaceGone(previous_surface.place, previous_surface.position)) return GiSampleVisible(surface, sample_position);", "", 15},
+      {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "surface.moved || SurfaceGone(previous_surface.place, previous_surface.position)", "surface.moved", 15},
+      {"2b the camera's motion taken for the ground's own", "rt_surface_moved.hlsli", "any(abs(render_motion[pixel] - camera_motion) >", "any(abs(render_motion[pixel]) >", 16},
       {"2c RTXDI's 0.2, not RTXPT's 0.35", "rt_gi_temporal.hlsl", "(gi_boil_strength > 0.f) ? gi_boil_strength : GI_BOIL_REFLECTIONS",
        "gi_boil_strength * 0.5714f", 5},
       {"2c the reflections' copy not filtered", "rt_gi_temporal.hlsl", "    RTXDI_GIBoilingFilter(local.xy,", "    if (gi_boil_strength > 0.f) RTXDI_GIBoilingFilter(local.xy,", 5},

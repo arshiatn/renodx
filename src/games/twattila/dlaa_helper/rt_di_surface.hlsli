@@ -172,7 +172,7 @@ float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_po
 #error "LAST_SCENE_PASS needs DI_CONSERVATIVE: a leaf's alpha test would read a record through a hit in the last trace's scene"
 #endif
 
-// Whether a ray from `origin` reaches `light_point`, stopping LIGHT_CLEARANCE short of it (rt_lights' rays); `last`: in the
+// Whether a ray from `origin` reaches `light_point` (it ends at VisibilityReach, as rt_lights' rays); `last`: in the
 // last trace's scene, the same ray (LAST_SCENE_PASS alone) [NV: RTX Remix's two branches,
 // shaders\rtx\algorithm\visibility.slangh:390-405].
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility's ray, traced as rt_lights'
@@ -201,7 +201,7 @@ bool DiVisible(float3 origin, float3 light_point) {
   ray.Origin = origin;
   ray.Direction = to_light / light_distance;
   ray.TMin = 0.f;  // ours: the origin is already off the surface (rt_di_initial's stored origin, B1)
-  ray.TMax = light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance);
+  ray.TMax = VisibilityReach(light_distance, REUSE_RAY_OFFSET);
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
 #if defined(LAST_SCENE_PASS)
   if (last) {
@@ -216,7 +216,7 @@ bool DiVisible(float3 origin, float3 light_point) {
   query.Proceed();
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 #else
-  return !OCCLUDED_KIND_A(origin, to_light / light_distance, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE);
+  return !OCCLUDED_KIND_A(origin, to_light / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
 #endif
 }
 

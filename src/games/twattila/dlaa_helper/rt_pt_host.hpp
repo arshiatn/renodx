@@ -46,6 +46,7 @@ enum class PtArm : char {
   SPATIAL_ONLY = 'p',     // UNBIASED without the temporal pass
   INITIAL_ONLY = 'i',     // every pixel shows its preserved initial sample
   PERMUTATION = 'n',      // the temporal pass's permutation on
+  SKY_UNCHECKED = 'k',    // PtFrame::sky_first without the temporal pass's shadow check
 };
 
 // NVIDIA's three presets, by the request's values (dlaa_bridge.h RT_RESTIR_UNIFIED_QUALITY_SHIFT).
@@ -66,6 +67,7 @@ struct PtFrame {
   float reach = RTXDI_MAX_FLOAT32;  // PtConstants::reach
   bool history = false;             // PT_HISTORY
   bool game_motion = false;         // PT_GAME_MOTION
+  bool sky_first = false;           // PT_SKY_FIRST; set before SetPtQuality, whose Fast preset asks it
   uint32_t smoothed_set = 0;        // this frame's of the two smoothed duplication maps
   std::array<float, 4> eye = {};    // PtConstants' three
   std::array<float, 4> previous_eye = {};
@@ -91,7 +93,12 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
   frame->disocclusion_samples = 4;
   if (quality == PtQuality::FAST) {
     frame->lean = true;
-    frame->minimum_throughput = 0.1f;
+    // NVIDIA's 0.1 is for paths without the first ray's sky (its direct light has it): with it every surface darker than 0.058
+    // would be black. Then its Medium preset's 0.05, under the darkest first ray here (0.04 a channel: 0.069). NVIDIA's path
+    // tracers whose first ray does bring the sky end paths at 0.01 and 0.001.
+    // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:368, :386; NVIDIA-RTX RTXCR@9db7dd3:samples/pathtracer/
+    // shaders/PathtracingPass.rgs.hlsl:397-401, src/Ui/PathtracerUi.h:106; NRD-Sample@a4f1be9:Shaders/Shared.hlsli:81.
+    frame->minimum_throughput = (frame->sky_first ? 0.05f : 0.1f);
     frame->disocclusion_samples = 2;
   } else if (quality == PtQuality::ULTRA) {
     ++frame->bounces;
@@ -136,7 +143,10 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
     }
     spatial.enableSpatialHeuristicMode = (frame.matched ? 1 : 0);
   }
-  temporal.enableVisibilityBeforeCombine = (frame.balanced_raytraced ? 1 : 0);
+  // With the first surface's sky in the reservoirs its shade is asked every frame, as in each NVIDIA form that shows it: Falcor's
+  // shift, its temporal pass's too (spec:falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:384-391), or the last ray
+  // of the direct light (spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:95).
+  temporal.enableVisibilityBeforeCombine = ((frame.balanced_raytraced || frame.sky_first) ? 1 : 0);
 
   decorrelation.decorrelationFactor = frame.decorrelation_factor;
   switch (frame.arm) {
@@ -168,6 +178,9 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
       break;
     case PtArm::PERMUTATION:
       temporal.enablePermutationSampling = 1;
+      break;
+    case PtArm::SKY_UNCHECKED:
+      temporal.enableVisibilityBeforeCombine = 0;
       break;
   }
 
@@ -204,7 +217,8 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
       .minimum_throughput = frame.minimum_throughput,
       .roulette_continue = frame.roulette_continue,
       .reach = frame.reach,
-      .flags = (frame.history ? PT_HISTORY : 0u) | (frame.smoothed_set != 0 ? PT_SMOOTHED_SET : 0u) | (frame.game_motion ? PT_GAME_MOTION : 0u),
+      .flags = (frame.history ? PT_HISTORY : 0u) | (frame.smoothed_set != 0 ? PT_SMOOTHED_SET : 0u) | (frame.game_motion ? PT_GAME_MOTION : 0u)
+               | (frame.sky_first ? PT_SKY_FIRST : 0u),
   };
 }
 

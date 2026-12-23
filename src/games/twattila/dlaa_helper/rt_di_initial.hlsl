@@ -36,11 +36,17 @@ void main(uint3 id : SV_DispatchThreadID) {
   // origin is the same float.
   const float4 position = float4(surface.position, surface.depth);
   const float3 normal = SurfaceNormal(int2(id.xy), position);
-  const float3 offset = f16tof32(f32tof16(StartPast(RayOrigin(position, normal, Planar(int2(id.xy), position, normal)), position) - position.xyz));
+  const float4 start_place = StartPlace(position);
+  float3 start = StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place);
+  // On drawn ground the offset is metres (StartPlace) and its rounding past LeavingOrigin's step: that far off along the normal first.
+  if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));
+  const float3 offset = f16tof32(f32tof16(start - position.xyz));
   di_origin[DiParity()][id.xy] = float4(offset, 0.f);
   surface.origin = position.xyz + offset;
   if ((di_flags & DI_SUN) != 0u) {
-    const float3 sun_offset = f16tof32(f32tof16(PixelSunStart(position, normal, sun[uint2(0, 0)].xyz) - position.xyz));
+    float3 sun_start = PixelSunStart(start_place, normal, sun[uint2(0, 0)].xyz);
+    if (OnTracedGround(start_place)) sun_start += normal * (length(sun_start - position.xyz) * (1.f / 1024.f));
+    const float3 sun_offset = f16tof32(f32tof16(sun_start - position.xyz));
     di_sun_origin[DiParity()][id.xy] = float4(sun_offset, 0.f);
     surface.sun_origin = position.xyz + sun_offset;
   }
