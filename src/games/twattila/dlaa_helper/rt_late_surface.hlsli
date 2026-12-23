@@ -23,7 +23,11 @@ struct LateSurface {
 // A place on the camera's way through `at` (pixels) at `depth`: rt_positions.cs_5_0.hlsl's sums and rows, so that a late
 // surface and the ground stand in one space.
 float3 LatePlace(float2 at, float depth) {
-  const float2 ndc = at / float2(width, height) * float2(2.f, -2.f) + float2(-1.f, 1.f);
+  float2 extent = float2(width, height);
+#if defined(CONTROL_LATE_TEXTURE_SIZE)  // tests' planted fault: the textures' size, not the view's (tw_late_sun view=2560 must fail)
+  late_depth.GetDimensions(extent.x, extent.y);
+#endif
+  const float2 ndc = at / extent * float2(2.f, -2.f) + float2(-1.f, 1.f);
   const float4 clip = float4(ndc, (eye.w != 0.f) ? depth - 1.f : depth, 1.f);
   const float4 along = float4(dot(late_unproject[0], clip), dot(late_unproject[1], clip), dot(late_unproject[2], clip), dot(late_unproject[3], clip));
   return along.xyz * (1.f / along.w);
