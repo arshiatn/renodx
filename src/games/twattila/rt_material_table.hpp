@@ -143,11 +143,11 @@ class Surfaces {
   // The device is gone, with all that was made on it.
   void ForgetDevice() {
     on_ = false;
-    device_ = {};
-    context1_ = {};
-    vertex_values_ = {};
-    instance_values_ = {};
-    constants_ = {};
+    device_.Reset();
+    context1_.Reset();
+    vertex_values_.Reset();
+    instance_values_.Reset();
+    constants_.Reset();
     constants_shader_ = {};
     shaders_.clear();
     writers_.clear();
@@ -361,7 +361,6 @@ class Surfaces {
     device_ = device;
     ComPtr<ID3D11DeviceContext> context;
     device->GetImmediateContext(context.GetAddressOf());
-    context1_ = {};
     context.As(&context1_);
     HRESULT failure = S_OK;
     const auto share = [&](UINT bytes, ComPtr<ID3D11Buffer>* buffer, uint64_t* shared) {
