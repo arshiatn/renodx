@@ -9,6 +9,11 @@
 // colour from POSITION1. Target 0: the light and the alpha the game writes; 1-3: the position and SSAO, the light and
 // the colour as interpolated (the dxc probe's records). W-L1 (designs/d_r1639_1217.md 6.1): the falloff and lowdef from a
 // bridge v38 kind word (kind_decode.hlsli) and its controls' mutants.
+// PROBE_REAL (tests.cpp RealLights): the same surface under a real torch instead, written out here from what it must be: the light's
+// numbers literal, its window, each lobe's limit; its faults by REAL_FAULT.
+#if defined(PROBE_REAL)
+#define TW_POINT_LIGHT_PARTS 1
+#endif
 #include "./kind_decode.hlsli"
 
 cbuffer camera_VS_PS : register(b0) {
@@ -30,6 +35,8 @@ cbuffer probe : register(b4) {
   uint probe_squared_albedo;  // a control: channel 2's rgb squared
   uint probe_kind;            // W-L1: the light's v38 kind word
   uint probe_decode;          // 0: probe_linear / probe_low_def as given (W1); else kind_decode.hlsli's DECODE_*
+  float probe_brightness;     // PROBE_REAL: Torch Brightness
+  uint probe_no_occlusion;    // PROBE_REAL: the frame asked Path-Traced Torch Light
 }
 
 SamplerState s_ssao : register(s0);
@@ -65,7 +72,39 @@ void main(float4 v0 : SV_Position0, float4 v1 : TEXCOORD0, float4 v2 : POSITION1
   }
   const bool linear_falloff = (probe_decode != 0u) ? KindLinear(probe_kind) : (probe_linear != 0u);
   const bool low_def = (probe_decode != 0u) ? KindLowDef(probe_kind, surface.model, probe_decode) : (probe_low_def != 0u);
+#if defined(PROBE_REAL)
+  float3 matte, shine;
+  const float3 to_pixel = surface.position - v3.xyz;
+  const float light_distance = length(to_pixel);
+  TwPointLightAlong(surface, to_pixel / light_distance, 1.f, v2.xyz, camera_position, probe_diffuse_scale, 1.f, false, matte, shine);
+  matte *= TwPointLightMatteColour(surface);
+  const float share = light_distance / v3.w;
+#if REAL_FAULT == 1
+  const float window = 1.f;
+#else
+  const float window = max(0.f, 1.f - pow(share, 4.f));
+#endif
+#if REAL_FAULT == 2
+  const float fit = linear_falloff ? 0.0131040977f : 0.0256234743f;
+#else
+  const float fit = linear_falloff ? 0.0256234743f : 0.0131040977f;
+#endif
+  const float real_falloff = fit * v3.w * v3.w / dot(to_pixel, to_pixel) * window * window * probe_brightness;
+  matte *= real_falloff;
+  shine *= real_falloff;
+  const float3 luminance = float3(0.2126f, 0.7152f, 0.0722f);
+#if REAL_FAULT == 3
+  float3 light = (matte + shine) * min(1.f, 1000.f / max(dot(matte + shine, luminance), 1.0000153e-6f));
+#elif REAL_FAULT == 4
+  float3 light = matte + shine;
+#else
+  float3 light = matte * min(1.f, 1000.f / max(dot(matte, luminance), 1.0000153e-6f))
+                 + shine * min(1.f, 1000.f / max(dot(shine, luminance), 1.0000153e-6f));
+#endif
+  if (surface.model == TW_POINT_LIGHT_SLM && probe_no_occlusion == 0u) light *= ssao;
+#else
   const float3 light = TwPointLight(surface, v3, v2.xyz, linear_falloff, camera_position, probe_diffuse_scale, ssao, low_def);
+#endif
   float alpha = 0.f;
   if (surface.model == TW_POINT_LIGHT_SLM) {
     alpha = low_def ? saturate(ssao) : ssao;
