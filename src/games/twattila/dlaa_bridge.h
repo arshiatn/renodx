@@ -27,7 +27,8 @@ namespace twattila::dlaa_bridge {
 // v46 (R-2536): the whole list of torches in its own mapping, its length and the scene's middle grey at the block's end
 // (rt_light_total).
 // v72 (the next free number at the merge): the world place of the origin that frame generation's camera is given around, at the
-// block's end (fg_haze).
+// block's end (fg_world).
+// v75: the finished picture's distortion field for frame generation, at the block's end (fg_haze).
 // VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
 // bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
 constexpr uint32_t VERSION = 75;
