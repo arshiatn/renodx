@@ -4336,16 +4336,20 @@ void ReflectPixel(uint2 id) {
   // and a ray toward the wall folded off it came back open (the reference: concave edges 1.35x its open share, traced
   // reflections leaking at the bases of walls). The neighbours on its surface only (the sky and those past a depth edge
   // left out, ReuseTexel's 10 %): water beside a wading unit, a hull or the horizon still folds (ATN's debug36).
+  // Nor is there a plane without a neighbour on each axis (a tree's tip before the sky; at the screen's edge one is the pixel itself).
   bool fold = true;
+  bool2 beside = false;
   const float4 sides[4] = {neighbours.left, neighbours.right, neighbours.above, neighbours.below};
   [unroll]
   for (uint side = 0u; side < 4u; ++side) {
     const float3 to_neighbour = sides[side].xyz - position.xyz;
+    beside[side / 2u] = beside[side / 2u] || (sides[side].w > 0.f && any(to_neighbour != 0.f));
     if (sides[side].w > 0.f && abs(sides[side].w - position.w) <= 0.1f * position.w
         && abs(dot(to_neighbour, surface_normal)) > 0.2f * length(to_neighbour)) {
       fold = false;
     }
   }
+  fold = fold && all(beside);
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
   const float3 origin = RayOrigin(position, normal, PlanarOf(position, normal, neighbours));
   const float roughness = GuideRoughness(saturate(raw_roughness));

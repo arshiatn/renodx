@@ -883,7 +883,8 @@ Neighbours LoadNeighbours(int2 pixel) {
   return neighbours;
 }
 
-// The surface's normal from the neighbour nearer in depth on each axis (none across depth edges), facing the camera.
+// The surface's normal from the neighbour nearer in depth on each axis (none across depth edges), facing the camera. The sky has no
+// place (rt_positions writes 0: the map's origin, or the camera with places from the eye), so no step is taken toward it.
 float3 SurfaceNormalOf(int2 pixel, float4 position, Neighbours neighbours) {
   const int2 last = int2(width, height) - 1;
   const float4 left = neighbours.left;
@@ -892,8 +893,12 @@ float3 SurfaceNormalOf(int2 pixel, float4 position, Neighbours neighbours) {
   const float4 below = neighbours.below;
   // At the screen's edge the neighbour past it is the pixel itself: the one inside (else no normal, and a reflection's ray turned
   // back toward the camera: a black line down each side of the water, ATN 2026-11-03).
-  const float3 along_x = (pixel.x == 0 || (pixel.x != last.x && abs(right.w - position.w) < abs(left.w - position.w))) ? right.xyz - position.xyz : position.xyz - left.xyz;
-  const float3 along_y = (pixel.y == 0 || (pixel.y != last.y && abs(below.w - position.w) < abs(above.w - position.w))) ? below.xyz - position.xyz : position.xyz - above.xyz;
+  const float3 along_x = (pixel.x == 0 || (pixel.x != last.x && abs(right.w - position.w) < abs(left.w - position.w)))
+                             ? ((right.w > 0.f) ? right.xyz - position.xyz : 0.f)
+                             : ((left.w > 0.f) ? position.xyz - left.xyz : 0.f);
+  const float3 along_y = (pixel.y == 0 || (pixel.y != last.y && abs(below.w - position.w) < abs(above.w - position.w)))
+                             ? ((below.w > 0.f) ? below.xyz - position.xyz : 0.f)
+                             : ((above.w > 0.f) ? position.xyz - above.xyz : 0.f);
   const float3 to_camera = sun[uint2(1, 0)].xyz - position.xyz;
   float3 normal = cross(along_y, along_x);
   const float normal_length = length(normal);
