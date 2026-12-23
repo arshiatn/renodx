@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "../tw_rt_pt/check.hpp"
+#include "./last_scene.hpp"
 #include "./views.hpp"
 
 namespace tw_rt_pt {
@@ -35,8 +36,18 @@ class BodyPlays {
   static bool Has(const std::string& part) { return part.starts_with("body_"); }
 
   bool Run() {
+    if (part_ == "body_last_light") return LastSceneLight(stage_).StoredLight();
+    if (part_ == "body_last_way") return LastSceneLight(stage_).WayBack();
+    if (part_ == "body_last_rays") return LastSceneLight(stage_).Rays();
     if (part_ == "body_last") return LastScene();
     if (part_ == "body_last_off") return LastSceneMissing();
+    if (part_ == "body_last_why") return LastSceneApart();
+    if (part_ == "body_last_unit") return LastSceneUnit(false);
+    if (part_ == "body_last_unit_gone") return LastSceneUnit(true);
+    if (part_ == "body_last_wall") return LastSceneWall();
+    if (part_ == "body_last_noise") return LastSceneSpread();
+    if (part_ == "body_last_stretch") return LastSceneStretching();
+    if (part_ == "body_last_start") return LastSceneMarks();
     if (part_ == "body_price") return Price();
     if (part_ == "body_all") return AllAsTriangles();
     if (part_ == "body_cause") return Cause();
@@ -324,13 +335,97 @@ class BodyPlays {
     Form today = Anew();
     today.name = "place_today";
     today.module_defines.emplace_back("MUTANT_LAST_PLACE_TODAY");
-    return Tell(walk, 36) && Judged(walk, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5", 2 * STARTS) && Tell(horse, 36)
-           && Judged(horse, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5") && Judged(horse, today, {36}, "bar=BODY whole=.01 ahead=5 behind=5 expect=FAIL");
+    return Tell(walk, 36) && Judged(walk, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5", 4 * STARTS, 2 * STARTS) && Tell(horse, 36)
+           && Judged(horse, Anew(), {36}, "bar=BODY within=5 ahead=5 behind=5", 4 * STARTS, 2 * STARTS) && Judged(horse, today, {36}, "bar=BODY whole=.01 ahead=5 behind=5 expect=FAIL");
   }
-  // A frame without last frame's scene is form A, in the other words: M-1 beside form A's own play of the same starts.
+  // A frame without last frame's scene is form A, in the other words: M-1 and M-4 beside form A's own plays of the same starts.
   bool LastSceneMissing() {
     const View walk = Walking("body_walk", WALK);
-    return Tell(walk, 36) && Judged(walk, Bodies(), {36}, "bar=BODY report=1") && Judged(walk, Anew(false), {36}, BESIDE);
+    const View wall = Wall();
+    bool ran = Tell(walk, 36) && Judged(walk, Bodies(), {36}, "bar=BODY report=1") && Judged(walk, Anew(false), {36}, BESIDE);
+    for (const uint32_t frame : WALL_FRAMES) ran = ran && Tell(wall, frame, 0., -1.);
+    return ran && Judged(wall, Bodies(), WALL_FRAMES, "bar=BODY report=1") && Judged(wall, Anew(false), WALL_FRAMES, BESIDE);
+  }
+  // What the light on the box itself and behind it is short of or over, apart: no way over frames, every point joined however near, and
+  // the box as it stands.
+  bool LastSceneApart() {
+    const View walk = Walking("body_walk", WALK);
+    const View stands = {.name = "body_stands", .at = [](uint32_t) { return Moment{.camera = Front(), .bodies = {WalkedBox(WALK * 36)}}; }};
+    Form fresh = Anew();
+    fresh.name = "anew_no_history";
+    fresh.no_history = true;
+    Form joined = Anew();
+    joined.name = "anew_always_joined";
+    joined.always_joined = true;
+    return Tell(walk, 36) && Judged(walk, fresh, {36}, "bar=BODY report=1", 4 * STARTS, 2 * STARTS) && Judged(walk, joined, {36}, "bar=BODY report=1", 4 * STARTS, 2 * STARTS)
+           && Tell(stands, 36) && Judged(stands, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5", 4 * STARTS, 2 * STARTS);
+  }
+  // M-3a, and M-3b on starts of its own.
+  bool LastSceneUnit(bool gone) {
+    const View view = Marching(gone);
+    return Tell(view, UNIT_LAST, -1., 0.) && Judged(view, Anew(), {UNIT_LAST}, "bar=BODY whole=.01 ahead=5 behind=5", STARTS, gone ? STARTS : 0);
+  }
+  // M-4: the wall's own light too.
+  bool LastSceneWall() {
+    const View view = Wall();
+    bool ran = true;
+    for (const uint32_t frame : WALL_FRAMES) ran = ran && Tell(view, frame, 0., -1.);
+    return ran && Judged(view, Anew(), WALL_FRAMES, "bar=BODY whole=.015 body=5");
+  }
+  // M-5: beside the same box standing there from the start, after as many frames as a pixel's ground has been in sight.
+  bool LastSceneSpread() {
+    const View walking = Walking("body_spread", WALK);
+    const View still = {.name = "body_spread_still", .at = [](uint32_t) { return Moment{.camera = Front(), .bodies = {WalkedBox(WALK * 36)}}; }};
+    if (!Tell(walking, 36)) return false;
+    const Row4 eye = Front().eye;
+    std::vector<uint8_t> sight(PICTURE_PIXELS);
+    const std::vector<Row4> positions = stage_->Shown()->Positions();
+    for (size_t pixel = 0; pixel < sight.size(); ++pixel) {
+      const auto covered = [&](uint32_t frame) {
+        const BodyPose box = WalkedBox(WALK * frame);
+        double enters = 0.;
+        double leaves = 1.;
+        for (size_t axis = 0; axis < 3; ++axis) {
+          const double way = double{positions[pixel][axis]} - eye[axis];
+          const double low = (BOX_CORNER[axis] + box.rows[axis][3] - eye[axis]) / way;
+          const double high = (BOX_CORNER[axis] + BOX_SIZE[axis] + box.rows[axis][3] - eye[axis]) / way;
+          enters = std::max(enters, std::min(low, high));
+          leaves = std::min(leaves, std::max(low, high));
+        }
+        return enters < leaves;
+      };
+      while (sight[pixel] < 36 && !covered(35u - sight[pixel])) ++sight[pixel];
+    }
+    Stack("planes\\body_spread_36_sight.npy", std::format("{}, {}", PICTURE_HEIGHT, PICTURE_WIDTH), "|u1").Add(sight.data(), sight.size());
+    Form fresh = Anew();
+    fresh.name = "anew_no_history";
+    fresh.no_history = true;
+    bool ran = plays_.At(still, World(), 0, StartsFrom(CAUSE_FIRST, STARTS), {0, 1, 2, 4, 8, 12, 16, 20, 28, 36}, true);
+    for (const Form& form : {Anew(), fresh}) {
+      ran = ran && plays_.At(walking, form, 0, StartsFrom(CAUSE_FIRST, STARTS), {36}, true);
+      plays_.Line(std::format("judge bar=NOISE view=body_spread_36 setting=u arm={} still=body_spread_still sight=body_spread_36_sight.npy{}", form.name, form.no_history ? " expect=FAIL" : ""));
+    }
+    return ran;
+  }
+  // M-6.
+  bool LastSceneStretching() {
+    const View view = Breathing();
+    bool ran = true;
+    for (const uint32_t frame : BREATHS) ran = ran && Tell(view, frame);
+    return ran && Judged(view, Anew(), BREATHS, "bar=BODY within=5 ahead=5 behind=5");
+  }
+  // M-7, both.
+  bool LastSceneMarks() {
+    const View start = Starting();
+    const std::vector<uint32_t> marks = {20, 21, 40, 61, 80};
+    const std::vector<uint32_t> starts = {21, 24, 30, 41, 60};
+    Form plain = Anew();
+    plain.name = "anew_unmarked";
+    bool ran = true;
+    for (const uint32_t frame : marks) ran = ran && Tell(Standing(20, 60), frame);
+    ran = ran && Judged(Standing(1000, 0), plain, marks, "") && Judged(Standing(20, 60), Anew(), marks, "bar=BODY against=anew_unmarked");
+    for (const uint32_t frame : starts) ran = ran && Tell(start, frame);
+    return ran && Judged(start, Anew(), starts, "bar=BODY whole=.01 ahead=5 behind=5");
   }
 
   // M-2.
@@ -341,9 +436,10 @@ class BodyPlays {
 
   // M-3: 80 bodies 1 m apart march to the left at 6 m/s, every frame in another order. `gone`: of 100 places 80 are taken; each frame
   // 4 of them empty and 4 others fill.
-  bool Unit(bool gone) {
+  static constexpr uint32_t UNIT_LAST = 59;
+  static View Marching(bool gone) {
     constexpr uint32_t RANKS = 10;
-    constexpr uint32_t LAST = 59;
+    constexpr uint32_t LAST = UNIT_LAST;
     const uint32_t files = gone ? 10 : 8;
     std::vector<std::vector<int32_t>> taken(LAST + 1, std::vector<int32_t>(size_t{RANKS} * files, -1));  // a place's body in each frame
     std::mt19937 random(80);
@@ -366,7 +462,7 @@ class BodyPlays {
         taken[frame][of[0][each]] = bodies++;
       }
     }
-    const View view = {.name = part_, .at = [taken, files](uint32_t number) {
+    return {.name = gone ? "body_unit_gone" : "body_unit", .at = [taken, files](uint32_t number) {
                          Moment moment = {.camera = PictureCameraAt({-2.5, 9., -14.}, 0., -0.54)};
                          for (uint32_t place = 0; place < taken[number].size(); ++place) {
                            if (taken[number][place] < 0) continue;
@@ -376,6 +472,10 @@ class BodyPlays {
                          std::ranges::shuffle(moment.bodies, order);
                          return moment;
                        }};
+  }
+  bool Unit(bool gone) {
+    constexpr uint32_t LAST = UNIT_LAST;
+    const View view = Marching(gone);
     if (!Tell(view, LAST, -1., 0.)) return false;
     if (!gone) {
       const std::string rules = "bar=BODY whole=.01 ahead=5 behind=body_unit";
@@ -441,9 +541,10 @@ class BodyPlays {
   }
 
   // M-4: 4 x 3 x 0.3 m, falls toward the camera in 45 frames and is 12 pieces that drift apart from frame 30 on.
-  bool FallingWall() {
+  static inline const std::vector<uint32_t> WALL_FRAMES = {20, 31, 33, 44};
+  static View Wall() {
     constexpr uint32_t BREAKS = 30;
-    const View view = {.name = "body_wall", .at = [](uint32_t number) {
+    return {.name = "body_wall", .at = [](uint32_t number) {
                          Moment moment = {.camera = Front()};
                          const Vector foot = {-2., 0., 1.};
                          const double fall = PI / 2. * std::min(number, 45u) / 45.;
@@ -458,8 +559,11 @@ class BodyPlays {
                            moment.bodies.push_back(Posed(1 + piece, {-2. + column + (gap * (column - 1.5)), row + (gap * (row + 1.)), 0.}, {1., 1., 0.3}, foot, fall));
                          }
                          return moment;
-                       }};
-    const std::vector<uint32_t> frames = {20, 31, 33, 44};
+                       }, .one_material = true};
+  }
+  bool FallingWall() {
+    const View view = Wall();
+    const std::vector<uint32_t>& frames = WALL_FRAMES;
     bool ran = true;
     for (const uint32_t frame : frames) ran = ran && Tell(view, frame, 0., -1.);
     const std::string rules = "bar=BODY whole=.015";
@@ -471,9 +575,13 @@ class BodyPlays {
   }
 
   // M-6: the standing box's sides grow and shrink by a fifth in 40 frames.
+  static inline const std::vector<uint32_t> BREATHS = {31, 41, 51};
+  static View Breathing() {
+    return {.name = "body_stretch", .at = [](uint32_t number) { return Moment{.camera = Front(), .bodies = {Posed(0, BOX_CORNER, {BOX_SIZE[0], BOX_SIZE[1] * (1. + (0.2 * std::sin(2. * PI * number / 40.))), BOX_SIZE[2]})}}; }};
+  }
   bool Stretching() {
-    const View view = {.name = "body_stretch", .at = [](uint32_t number) { return Moment{.camera = Front(), .bodies = {Posed(0, BOX_CORNER, {BOX_SIZE[0], BOX_SIZE[1] * (1. + (0.2 * std::sin(2. * PI * number / 40.))), BOX_SIZE[2]})}}; }};
-    const std::vector<uint32_t> frames = {31, 41, 51};
+    const View view = Breathing();
+    const std::vector<uint32_t>& frames = BREATHS;
     bool ran = true;
     for (const uint32_t frame : frames) ran = ran && Tell(view, frame);
     const std::string rules = "bar=BODY within=5 ahead=5 behind=5";
@@ -481,13 +589,13 @@ class BodyPlays {
   }
 
   // M-7 (a): nothing moves; the motion tells of the box in frames 20 to 60.
+  // One name for both, so that their plays are beside each other: without a mark it is played as `unmarked`.
+  static View Standing(uint32_t first, uint32_t last) {
+    return {.name = "body_mark", .at = [first, last](uint32_t number) { return Moment{.camera = Front(), .marked = number >= first && number <= last}; }};
+  }
   bool Marked() {
-    const auto still = [](uint32_t first, uint32_t last) {
-      return [first, last](uint32_t number) { return Moment{.camera = Front(), .marked = number >= first && number <= last}; };
-    };
-    // The same view under one name, so that both plays are beside each other: without a mark it is played as `unmarked`.
-    const View marked = {.name = "body_mark", .at = still(20, 60)};
-    const View unmarked = {.name = "body_mark", .at = still(1000, 0)};
+    const View marked = Standing(20, 60);
+    const View unmarked = Standing(1000, 0);
     const std::vector<uint32_t> frames = {20, 21, 40, 61, 80};
     bool ran = true;
     for (const uint32_t frame : frames) ran = ran && Tell(marked, frame);
@@ -497,8 +605,11 @@ class BodyPlays {
   }
 
   // M-7 (b): the box stands to frame 20, walks to frame 40 and stands; the motion tells of it 3 frames late.
+  static View Starting() {
+    return {.name = "body_start", .at = [](uint32_t number) { return Moment{.camera = Front(), .bodies = {WalkedBox(WALK * (std::clamp(number, 20u, 40u) - 20u))}, .marked = number >= 24 && number <= 43}; }};
+  }
   bool StartAndStop() {
-    const View view = {.name = "body_start", .at = [](uint32_t number) { return Moment{.camera = Front(), .bodies = {WalkedBox(WALK * (std::clamp(number, 20u, 40u) - 20u))}, .marked = number >= 24 && number <= 43}; }};
+    const View view = Starting();
     const std::vector<uint32_t> frames = {21, 24, 30, 41, 60};
     bool ran = true;
     for (const uint32_t frame : frames) ran = ran && Tell(view, frame);

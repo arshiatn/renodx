@@ -252,7 +252,11 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from) {
   if (reservoir.light == PT_LIGHT_GONE || !(reservoir.rcWiPdf > 0.f)) return;
   from.albedo = HitAlbedo(from.position, from.normal);
   RTXDI_RandomSamplerState rng = RTXDI_GetRngForShading(reservoir);
+#if defined(MUTANT_REPLAY_PLACE)
+  rng.index += 3u * reservoir.rcVertexLength + 1u;  // tests only
+#else
   rng.index += 3u * reservoir.rcVertexLength;
+#endif
   float3 direction = OctahedralDecode(reservoir.arriving);
   float3 throughput = 1.f;
   const uint surfaces = reservoir.pathLength - reservoir.rcVertexLength - 1u;  // past the point
@@ -261,6 +265,8 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from) {
     if (met == surfaces && reservoir.light != PT_SKY_LIGHT) {
       const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(reservoir.light, false), from, 0.f);
       const float3 light = RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, from);
+      PT_NOTE(last_way, light_sample.position - from.position)
+      PT_NOTE(last_normal, from.normal)
       if (any(light > 0.f) && RAB_GetConservativeVisibility(from, light_sample)) reservoir.radiance = throughput * light * reservoir.odds;
       return;
     }
@@ -287,6 +293,7 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from) {
       return;
     }
     if (!hit) return;
+    PT_NOTE(leaving_way, (met == 0u) ? query.CommittedRayT() : pt_note_leaving_way)
     const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     const SurfacePoint surface_point =
         HitSurfacePoint(record, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), direction);

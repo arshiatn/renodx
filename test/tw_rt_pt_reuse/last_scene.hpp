@@ -1,0 +1,211 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// Falcor's option for moving scenes in the temporal pass (-D PT_BODY_POINTS=3; rt_pt_last_scene.hlsli), path by path (last_scene.hlsl):
+// T-1, a kept point's light traced anew in a scene that stands still against the light it was stored with; T-2, the kept path's way back
+// worked out in last frame's scene against its stored target, which the pass takes in its place; T-2c, that with an eye that moves and
+// every place told from it. Each with a wrong build that must miss it.
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <format>
+#include <functional>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "../tw_rt_pt/check.hpp"
+#include "./views.hpp"
+
+namespace tw_rt_pt {
+
+class LastSceneLight {
+ public:
+  explicit LastSceneLight(Stage* stage) : stage_(stage) {}
+
+  // T-1.
+  bool StoredLight() {
+    const View view = {.name = "last_still", .at = [](uint32_t) { return Moment{.camera = Camera(0.)}; }, .bounces = 3, .sheet = LEAVES};
+    for (const std::string fault : {"LAB_KEPT_WAY_TRACED", "MUTANT_REPLAY_PLACE"}) {
+      Tally first;  // paths of last frame, by class
+      Tally older;
+      constexpr std::array<const char*, 4> NAMES = {"a lamp", "the sun", "the sky", "through a leaf"};
+      for (uint32_t start = 0; start < 4; ++start) {
+        const bool ran = Each(view, fault, start, 10, [&](uint32_t, const std::array<Row4, 3>& rows) {
+          const Kept kept(rows);
+          if (!kept.anew || !(rows[2][1] > 0.f)) return;
+          if (kept.age > 1) return older["age 2 and more"].Add(rows[1][0] <= 1e-6f, rows[1][0]);
+          const bool good = rows[1][0] <= rows[1][1];
+          first[(kept.past == 0) ? NAMES[kept.light] : (kept.past == 1) ? "one surface on" : "two and more on"].Add(good, rows[1][0]);
+          if (kept.through_leaf) {
+            first[NAMES[3]].Add(good, rows[1][0]);
+          }
+        });
+        if (!ran) return false;
+      }
+      const bool good = fault == "LAB_KEPT_WAY_TRACED";
+      const auto whole = [](const auto& entry) { return entry.second.count >= 1'000 && entry.second.off * 1'000 <= entry.second.count; };
+      Check((first.size() == 6 && std::ranges::all_of(first, whole)) == good, std::format("T-1 {}: light traced anew against the stored, paths of last frame:{}", good ? "as built" : fault, Told(first)));
+      if (good) {
+        Check(older.size() == 1 && std::ranges::all_of(older, whole), std::format("T-1: paths traced anew before, 1e-6:{}", Told(older)));
+      }
+    }
+    return true;
+  }
+
+  // The temporal pass's rays as it ships; nothing is judged.
+  bool Rays() {
+    for (const Setting setting : {Setting::UNBIASED, Setting::SHIPPED}) {
+      for (const bool last_scene : {true, false}) {
+        std::array<double, 2> rays = {};
+        uint64_t paths = 0;
+        if (!Each(Walk(false), "", 0, FRAMES, [&](uint32_t number, const std::array<Row4, 3>& rows) {
+              if (number == MISSES_LAST) return;
+              ++paths;
+              for (size_t scene = 0; scene < 2; ++scene) rays[scene] += rows[2][2 + scene];
+            }, setting, last_scene)) return false;
+        std::printf("     rays a pixel with a kept path, setting %c, last frame's scene %s: %.3f into today's scene, %.3f into last frame's (%llu pixels)\n", static_cast<char>(setting), last_scene ? "given" : "not given", rays[0] / paths, rays[1] / paths, static_cast<unsigned long long>(paths));
+      }
+    }
+    return true;
+  }
+
+  // T-2 on the walking box and the marching unit, T-2c.
+  bool WayBack() {
+    return Ways("T-2 a walking box", Walk(false), {"", "MUTANT_LAST_PLACE_TODAY", "MUTANT_LIGHT_NUMBER_KEPT"}) && Ways("T-2 a marching unit", Unit(), {""}) && Ways("T-2c an eye that moves", Walk(true), {"", "MUTANT_LAST_STEP_0"});
+  }
+
+ private:
+  struct Count {
+    uint64_t count = 0;
+    uint64_t off = 0;
+    double worst = 0.;
+
+    void Add(bool good, double apart) {
+      ++count;
+      off += good ? 0 : 1;
+      worst = std::max(worst, apart);
+    }
+  };
+  using Tally = std::map<std::string, Count>;
+  static std::string Told(const Tally& tally) {
+    std::string text;
+    for (const auto& [name, count] : tally) text += std::format(" {} {} off of {} (worst {:.1e});", name, count.off, count.count, count.worst);
+    return text;
+  }
+  // A pixel's rows (last_scene.hlsl).
+  struct Kept {
+    explicit Kept(const std::array<Row4, 3>& rows)
+        : age(static_cast<uint32_t>(rows[0][0])), past(static_cast<int32_t>(rows[0][1])), light(static_cast<uint32_t>(rows[0][2])), there((static_cast<uint32_t>(rows[0][3]) & 1u) != 0), anew((static_cast<uint32_t>(rows[0][3]) & 2u) != 0), through_leaf((static_cast<uint32_t>(rows[0][3]) & 4u) != 0), back((static_cast<uint32_t>(rows[0][3]) & 8u) != 0), cluster((static_cast<uint32_t>(rows[0][3]) & 16u) != 0) {}
+
+    uint32_t age;
+    int32_t past;
+    uint32_t light;
+    bool there, anew, through_leaf, back, cluster;
+  };
+
+  static constexpr uint32_t FRAMES = 14;
+  static constexpr uint32_t BUILDS_NONE = 6;
+  static constexpr uint32_t MISSES_LAST = 10;
+  static constexpr uint32_t JUDGED_FROM = 3;
+
+  static PictureCamera Camera(double along) { return PictureCameraAt({-2. + along, 3.1, -9. + (0.2 * along)}, 0.15, -0.12); }
+  static BodyPose Placed(uint32_t name, const std::array<double, 3>& corner, const std::array<double, 3>& size) {
+    BodyPose pose = {.name = name};
+    for (size_t axis = 0; axis < 3; ++axis) {
+      const double scale = size[axis] / BOX_SIZE[axis];
+      pose.rows[axis] = {};
+      pose.rows[axis][axis] = static_cast<float>(scale);
+      pose.rows[axis][3] = static_cast<float>(corner[axis] - (BOX_CORNER[axis] * scale));
+    }
+    return pose;
+  }
+  // What moves stands still in the frame that builds no scene.
+  static double Time(uint32_t number) { return number - (number >= BUILDS_NONE ? 1. : 0.); }
+  static Moment Lit(uint32_t number, const PictureCamera& camera) {
+    return {.camera = camera, .lamps_moved = {static_cast<float>(0.05 * number), 0.f, 0.f}, .lamps_turned = (number & 1u) != 0};
+  }
+  static View Walk(bool from_eye) {
+    return {.name = from_eye ? "last_eye" : "last_walk", .at = [from_eye](uint32_t number) {
+              const double time = Time(number);
+              Moment moment = Lit(number, Camera(from_eye ? 0.3 * time : 0.));
+              const double along = 0.023 * time * std::sqrt(0.5);
+              moment.bodies = {Placed(0, {2. - along, 0., 2. + along}, BOX_SIZE)};
+              moment.cluster = Placed(99, {-5. + (0.05 * time), 0., 1.}, {1.5, 1.5, 1.5});
+              return moment;
+            }, .from_eye = from_eye, .builds_none = BUILDS_NONE, .misses_last = MISSES_LAST};
+  }
+  // M-3a's boxes, in their order's reverse every other frame.
+  static View Unit() {
+    return {.name = "last_unit", .at = [](uint32_t number) {
+              const double time = Time(number);
+              Moment moment = Lit(number, PictureCameraAt({-2.5, 9., -14.}, 0., -0.54));
+              for (uint32_t place = 0; place < 80; ++place) moment.bodies.push_back(Placed(place, {-3. + (1.3 * (place / 8)) - (0.1 * time), 0., -6.5 + (1.5 * (place % 8))}, {0.3, 1.8, 0.5}));
+              if ((static_cast<uint32_t>(time) & 1u) != 0) {
+                std::ranges::reverse(moment.bodies);
+              }
+              moment.cluster = Placed(99, {-5. + (0.05 * time), 0., -1.}, {1.5, 1.5, 1.5});
+              return moment;
+            }, .builds_none = BUILDS_NONE, .misses_last = MISSES_LAST};
+  }
+
+  // `seen` for every pixel with a kept path of the frames from JUDGED_FROM on, the kernels with `fault`.
+  bool Each(const View& view, const std::string& fault, uint32_t start, uint32_t frames, const std::function<void(uint32_t, const std::array<Row4, 3>&)>& seen, Setting setting = Setting::UNBIASED, bool last_scene = true) {
+    Form form = {.name = "anew_told", .setting = setting, .no_word = true, .module_defines = {"PT_BODY_POINTS=3", std::format("PLACED_TRIANGLES={}u", stage_->Shown()->ClusterTriangle())}, .temporal_pass = "..\\..\\..\\..\\test\\tw_rt_pt_reuse\\last_scene.hlsl", .last_scene = last_scene};
+    if (!fault.empty()) {
+      form.module_defines.push_back(fault);
+    }
+    if (fault.starts_with("MUTANT")) {
+      form.module_defines.emplace_back("LAB_KEPT_WAY_TRACED");
+    }
+    return stage_->Play(view, form, start, frames, [](uint32_t, Chain*) { return true; }, [&](uint32_t number, Chain*) {
+      if (number < JUDGED_FROM) return true;
+      const std::vector<Row4> rows = stage_->Shown()->Rows(size_t{PICTURE_PIXELS} * 3);
+      for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+        const std::array<Row4, 3> of = {rows[pixel * 3], rows[(pixel * 3) + 1], rows[(pixel * 3) + 2]};
+        if (Kept(of).there) seen(number, of);
+      }
+      return true;
+    });
+  }
+
+  bool Ways(const std::string& what, const View& view, const std::vector<std::string>& faults) {
+    for (const std::string& fault : faults) {
+      Tally ways;
+      Tally factors;
+      std::array<uint64_t, FRAMES> off = {};
+      const bool ran = Each(view, fault.empty() ? "LAB_KEPT_WAY_TRACED" : fault, 0, FRAMES, [&](uint32_t number, const std::array<Row4, 3>& rows) {
+        const Kept kept(rows);
+        if (!kept.back) return;
+        const bool first = kept.age <= 1;
+        const bool good = rows[1][2] <= (first ? rows[1][3] : 1e-3f);
+        off[number] += good ? 0 : 1;
+        ways[first ? "age 1" : "age 2 and more"].Add(good, rows[1][2]);
+        if (kept.cluster) {
+          ways["on the cluster"].Add(good, rows[1][2]);
+        }
+        if (!first) {
+          factors["the two ways' factors, 1e-3,"].Add(rows[2][0] <= 1e-3f, rows[2][0]);
+        }
+      });
+      if (!ran) return false;
+      const auto whole = [](const auto& entry) { return entry.second.count >= 1'000 && entry.second.off * 1'000 <= entry.second.count; };
+      std::string by_frame;
+      for (uint32_t number = JUDGED_FROM; number < FRAMES; ++number) by_frame += std::format(" {}", off[number]);
+      Check((ways.size() == 3 && std::ranges::all_of(ways, whole)) == fault.empty(), std::format("{} {}: the kept path's way back against its stored target:{}{} off in frames {} up:{}", what, fault, Told(ways), Told(factors), JUDGED_FROM, by_frame));
+    }
+    return true;
+  }
+
+  Stage* stage_;
+};
+
+}  // namespace tw_rt_pt

@@ -34,6 +34,9 @@ ByteAddressBuffer corners_last : register(t49);  // position_pool's triangles pa
 #endif
 static bool pt_asks_last = false;
 static float3 pt_last_step = 0.f;  // from the eye that scene stands from to today's
+#if !defined(PT_NOTE)
+#define PT_NOTE(what, value)  // tests only: test\tw_rt_pt_reuse\last_scene.hlsl keeps `value` as `what`
+#endif
 #endif
 Texture2D<float4> positions : register(t1);  // world position, its distance from the camera (rt_positions; 0: sky)
 Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid), [1] the camera
@@ -73,10 +76,12 @@ void SceneCorners(uint place, out float3 v0, out float3 v1, out float3 v2) {
   SceneCorners(place, v0, v1, v2);
 #define SCENE_TRACE(query, ray_flags, instances, ray)                              \
   if (pt_asks_last) {                                                              \
+    PT_NOTE(rays_last, 1u)                                                         \
     RayDesc query##_last = (ray);                                                  \
     query##_last.Origin -= pt_last_step;                                           \
     query.TraceRayInline(scene_previous, (ray_flags), (instances), query##_last);  \
   } else {                                                                         \
+    PT_NOTE(rays_today, 1u)                                                        \
     query.TraceRayInline(scene, (ray_flags), (instances), (ray));                  \
   }
 #else

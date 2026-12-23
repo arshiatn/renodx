@@ -79,6 +79,8 @@ struct Moment {
   bool sun = true;
   std::vector<BodyPose> bodies = {};       // in this frame's order; empty: the one box at `box`
   std::optional<bool> marked = std::nullopt;  // whether the motion tells of moved bodies; else where one did move
+  std::optional<BodyPose> cluster = std::nullopt;  // one more body, a compact cluster (Picture::WriteCluster)
+  bool lamps_turned = false;                       // the lamps' list in the other order
 
   std::vector<BodyPose> Bodies() const {
     if (!bodies.empty()) return bodies;
@@ -87,6 +89,14 @@ struct Moment {
     one.rows[2][3] = box[1];
     return {one};
   }
+  // The cluster behind them, as the scene has it.
+  std::vector<BodyPose> Drawn() const {
+    std::vector<BodyPose> all = Bodies();
+    if (cluster) {
+      all.push_back(*cluster);
+    }
+    return all;
+  }
 };
 struct View {
   std::string name;
@@ -94,6 +104,11 @@ struct View {
   uint32_t bounces = 1;                // PtFrame::bounces
   bool shade = true;                   // the light in shade at a path's hits
   bool one_material = false;           // Chain::one_material
+  uint32_t sheet = 0;                  // Picture::HangSheet
+  bool from_eye = false;               // Picture::scene_eye: the places stand from the camera
+  // With last frame's scene: the frame that builds none, where nothing may move, and the one that is not given last frame's.
+  std::optional<uint32_t> builds_none = std::nullopt;
+  std::optional<uint32_t> misses_last = std::nullopt;
 };
 
 // NVIDIA's form as it ships with Ray Reconstruction, or without what trades a little light for calm.
@@ -123,6 +138,7 @@ struct Form {
   // A bounce point as a triangle of its body (R-2735): every pass's defines (none: the kernels without), and its faults.
   std::vector<std::string> module_defines;
   TableFault table = TableFault::NONE;
+  std::string temporal_pass = "rt_pt_temporal.hlsl";  // Chain::temporal_pass
   bool last_scene = false;  // Falcor's option for moving scenes (-D PT_BODY_POINTS=3 with PT_LAST_SCENE)
   bool temporal_in_last_scene = false;  // the temporal pass meets the bodies where they were
   bool no_history = false;
@@ -178,9 +194,13 @@ class Stage {
     picture_->module_defines = form.module_defines;
     const bool as_triangles = std::ranges::find(form.module_defines, "PT_BODY_POINTS=3") != form.module_defines.end();
     chain.frame.bodies = as_triangles ? 3 : 0;
-    chain.change = [&form, shipped](PtConstants* constants) {
+    chain.temporal_pass = form.temporal_pass;
+    bool built_none = false;
+    bool misses_last = false;
+    chain.change = [&form, &built_none, &misses_last, shipped](PtConstants* constants) {
+      constants->flags |= built_none ? twattila::dlaa_helper::PT_BODIES_SAME_SCENE : 0u;
       constants->flags |= form.module_defines.empty() ? 0u : twattila::dlaa_helper::PT_BODIES;
-      constants->flags |= (form.last_scene && (constants->flags & twattila::dlaa_helper::PT_HISTORY) != 0) ? twattila::dlaa_helper::PT_LAST_SCENE : 0u;
+      constants->flags |= (form.last_scene && !misses_last && (constants->flags & twattila::dlaa_helper::PT_HISTORY) != 0) ? twattila::dlaa_helper::PT_LAST_SCENE : 0u;
       if (form.always_joined) {
         constants->restirPT.reconnection.reconnectionMode = RTXDI_PTReconnectionMode::FixedThreshold;
         constants->restirPT.reconnection.roughnessThreshold = 0.f;
@@ -202,19 +222,31 @@ class Stage {
     };
     chain.Restart(100'000 + (start * 1000));
     Moment last;
+    uint32_t scenes = 0;
     for (uint32_t number = 0; number < frames; ++number) {
       const Moment now = view.at(number);
-      const ComPtr<ID3D12Resource> last_top = picture_->TopLevel();
-      if (!Place(now, view)) return false;
+      const Picture::Scene last_scene = picture_->Kept();
+      built_none = number > 0 && view.builds_none == number;
+      misses_last = view.misses_last == number;
       if (as_triangles) {
-        picture_->TellLastScene((number > 0) ? last_top : picture_->TopLevel());
+        const Moment& before = (number > 0 ? last : now);
+        picture_->lamps_before = {.power = before.lamps, .shift = before.lamps_moved, .turned = before.lamps_turned};
       }
-      if (!form.module_defines.empty()) {
-        TellBodies(form.table, number, now, last);
+      if (built_none) {
+        picture_->lamps_turned = now.lamps_turned;
+        picture_->lamp_shift = now.lamps_moved;
+      } else if (!Place(now, view)) {
+        return false;
+      }
+      if (as_triangles) {
+        picture_->TellLastScene((number > 0 && !built_none) ? last_scene : picture_->Kept());
+      }
+      if (!form.module_defines.empty() && !built_none) {
+        TellBodies(form.table, scenes++, now, last);
       }
       if (!chain.Paths(now.camera)) return false;
-      chain.frame.game_motion = number > 0 && now.marked.value_or(now.Bodies() != last.Bodies());
-      if (chain.frame.game_motion && !TellMotion(chain, now.Bodies(), last.Bodies())) return false;
+      chain.frame.game_motion = number > 0 && now.marked.value_or(now.Drawn() != last.Drawn());
+      if (chain.frame.game_motion && !TellMotion(chain, now.Drawn(), last.Drawn())) return false;
       const auto box_as_before = [&](bool before) { return picture_->PlaceBodies(((before && number > 0) ? last : now).Bodies()); };
       if (form.temporal_in_last_scene) {
         chain.temporal_scene = box_as_before;
@@ -241,6 +273,7 @@ class Stage {
     chain.Restart(FIRST_TRUTH_FRAME + first);
     ClearSum();
     const Moment moment = view.at(number);
+    picture_->lamps_before.reset();
     if (!Place(moment, view)) return {};
     for (uint32_t frame = 0; frame < frames; ++frame) {
       if (!chain.Paths(moment.camera) || !chain.Show() || !AddToSum(chain) || (seen != nullptr && !seen(frame))) return {};
@@ -292,8 +325,20 @@ class Stage {
   bool Place(const Moment& moment, const View& view) {
     picture_->lamp_power = moment.lamps;
     picture_->lamp_shift = moment.lamps_moved;
+    picture_->lamps_turned = moment.lamps_turned;
     const std::vector<BodyPose> bodies = moment.Bodies();
-    if ((bodies != bodies_ || !placed_) && !picture_->PlaceBodies(bodies)) return false;
+    const std::optional<Row4> eye = (view.from_eye ? std::optional<Row4>(moment.camera.eye) : std::nullopt);
+    const bool other_scene = eye != picture_->scene_eye || moment.cluster.has_value() || clustered_ || view.sheet != sheet_;
+    picture_->scene_eye = eye;
+    if (view.sheet != sheet_ && !picture_->HangSheet(view.sheet)) return false;
+    if (moment.cluster) {
+      if (!picture_->WriteCluster(*moment.cluster)) return false;
+    } else if (clustered_) {
+      picture_->DropCluster();
+    }
+    if ((bodies != bodies_ || !placed_ || other_scene) && !picture_->PlaceBodies(bodies)) return false;
+    clustered_ = moment.cluster.has_value();
+    sheet_ = view.sheet;
     // Picture::Fill's light in shade, its sun's and its mean base colour.
     const Row4 shade = view.shade ? Row4{0.10f, 0.12f, 0.16f, 1.f} : Row4{0.f, 0.f, 0.f, 1.f};
     const Row4 sun = moment.sun ? Row4{3.f, 2.8f, 2.4f, 1.f} : Row4{0.f, 0.f, 0.f, 1.f};
@@ -343,7 +388,13 @@ class Stage {
       }
     }
     const uint32_t set = number & 1u;
-    header[BODY_MAP_FIRST_CLUSTER_RECORD / 4] = BODY_NONE;
+    header[BODY_MAP_FIRST_CLUSTER_RECORD / 4] = now.cluster ? picture_->ClusterRecord() : BODY_NONE;
+    header[BODY_MAP_FIRST_CLUSTER_RECORD_LAST / 4] = first_cluster_last_;
+    first_cluster_last_ = header[BODY_MAP_FIRST_CLUSTER_RECORD / 4];
+    if (sheet_ != 0 && number > 0) {
+      pairs[BODY_INSTANCE + bodies.size()][1] = BODY_INSTANCE + static_cast<uint32_t>(before.size());
+      pairs[BODY_INSTANCE + before.size()][0] = BODY_INSTANCE + static_cast<uint32_t>(bodies.size());
+    }
     header[BODY_MAP_FIRST_PLACED / 4] = (fault == TableFault::ONLY_MARKED && !now.marked.value_or(true)) ? BODY_NONE : BODY_INSTANCE;
     header[BODY_MAP_PLACED_LAST / 4] = set;
     header[BODY_MAP_SCENE / 4] = number;
@@ -365,6 +416,9 @@ class Stage {
     for (const std::array<uint32_t, 2>& pair : pairs) words.insert(words.end(), pair.begin(), pair.end());
     body_words_ = gpu_->Upload(words.data(), words.size() * 4);
     gpu_->List()->CopyBufferRegion(body_map_.Get(), 0, body_words_.Get(), 0, BODY_MAP_HEADER_BYTES);
+    const std::array<uint32_t, 2> cluster = {(last.cluster && number > 0) ? BODY_CLUSTER : BODY_NONE, (last.cluster && number > 0) ? BODY_CLUSTER : BODY_NONE};
+    const ComPtr<ID3D12Resource> cluster_words = gpu_->Upload(cluster.data(), sizeof(cluster));
+    gpu_->List()->CopyBufferRegion(body_map_.Get(), BODY_MAP_CLUSTERS, cluster_words.Get(), 0, sizeof(cluster));
     gpu_->List()->CopyBufferRegion(body_map_.Get(), BODY_MAP_PLACED, body_words_.Get(), BODY_MAP_HEADER_BYTES, ROOM * BODY_PAIR_BYTES);
     gpu_->Execute();
     picture_->added["body_map"] = {.resource = body_map_.Get(), .elements = (BODY_MAP_PLACED + (ROOM * BODY_PAIR_BYTES)) / 4};
@@ -384,11 +438,15 @@ class Stage {
       const Row4& at = positions[pixel];
       if (!(at[3] > 0.f)) continue;
       std::array<double, 3> was = {at[0], at[1], at[2]};
+      if (picture_->scene_eye) {
+        for (size_t axis = 0; axis < 3; ++axis) was[axis] += (*picture_->scene_eye)[axis];
+      }
+      const std::array<double, 3> place = was;
       const auto body = static_cast<size_t>(instances[pixel][0] - BODY_INSTANCE);
       if (instances[pixel][0] >= BODY_INSTANCE && !(*before[body] == bodies[body])) {
         was = PlaceOf(*before[body], ObjectPlace(bodies[body], was));
       }
-      const std::array<double, 3> here = PixelOf(chain.Now(), {at[0], at[1], at[2]});
+      const std::array<double, 3> here = PixelOf(chain.Now(), place);
       const std::array<double, 3> there = PixelOf(chain.Before(), was);
       texels[pixel] = {static_cast<float>(there[0] - here[0]), static_cast<float>(there[1] - here[1])};
     }
@@ -404,6 +462,9 @@ class Stage {
   std::array<ComPtr<ID3D12Resource>, 2> body_instances_;
   std::vector<D3D12_RAYTRACING_INSTANCE_DESC> last_instances_;
   bool placed_ = false;
+  bool clustered_ = false;
+  uint32_t sheet_ = 0;
+  uint32_t first_cluster_last_ = twattila::dlaa_helper::BODY_NONE;
 };
 
 // Several stages side by side, each with its own picture. A pass is far shorter than the wait for its turn on a card that other

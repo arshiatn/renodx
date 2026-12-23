@@ -81,6 +81,7 @@ class BodyTest {
   static constexpr uint32_t FACES = 12;
   static constexpr uint32_t FIRST_CLUSTER_RECORD = 100;
   static constexpr uint32_t CASES = 10'000;
+  static constexpr const char* LAST_SCENE_WORDS = "PT_BODY_POINTS=3";
 
   struct Case {
     std::array<float, 3> receiver;
@@ -200,7 +201,10 @@ class BodyTest {
   }
 
   bool Dispatch(const std::vector<std::string>& unit, const Scene& scene, const BodyMap& map, uint32_t fault, uint32_t count, uint32_t groups, const std::array<float, 3>& eye = {}, uint32_t flags = twattila::dlaa_helper::PT_BODIES) {
-    std::vector<std::string> defines = {"UNIFIED_PT", "PATH_REGIR", "PT_BODY_POINTS=1"};
+    std::vector<std::string> defines = {"UNIFIED_PT", "PATH_REGIR"};
+    if (std::ranges::find(unit, LAST_SCENE_WORDS) == unit.end()) {
+      defines.emplace_back("PT_BODY_POINTS=1");
+    }
     defines.insert(defines.end(), unit.begin(), unit.end());
     std::string name;
     for (const std::string& define : unit) name += define + " ";
@@ -456,7 +460,8 @@ class BodyTest {
                            Arm{.what = "control: the stored term not renewed", .defines = {"BODY_TERM_KEPT"}, .factor_good = false, .judge_light = false},
                            Arm{.what = "control: without the area", .defines = {"MUTANT_BODY_NO_AREA"}, .factor_good = false, .judge_light = false},
                            Arm{.what = "control: last frame's normal", .defines = {"MUTANT_BODY_LAST_NORMAL"}, .factor_good = false, .light_good = false},
-                           Arm{.what = "control: rcWiPdf not renewed", .defines = {"MUTANT_BODY_SHARE_KEPT"}, .light_good = false, .judge_factor = false}}) {
+                           Arm{.what = "control: rcWiPdf not renewed", .defines = {"MUTANT_BODY_SHARE_KEPT"}, .light_good = false, .judge_factor = false},
+                           Arm{.what = "in the words with its light", .defines = {LAST_SCENE_WORDS}}, Arm{.what = "in those words, control: last frame's normal", .defines = {LAST_SCENE_WORDS, "MUTANT_BODY_LAST_NORMAL"}, .factor_good = false, .light_good = false}}) {
       size_t factors = 0;
       size_t lights = 0;
       size_t judged = 0;
@@ -470,7 +475,8 @@ class BodyTest {
         cases_ = gpu_->Upload(cases[frame].data(), cases[frame].size() * sizeof(Case));
         std::vector<std::string> defines = arm.defines;
         if (frame == 0) {
-          defines = {"BODY_FIRST"};
+          std::erase_if(defines, [](const std::string& define) { return define != LAST_SCENE_WORDS; });
+          defines.emplace_back("BODY_FIRST");
         }
         if (!Dispatch(defines, scenes[frame], maps[frame], arm.fault, CASES, (CASES + 63) / 64)) return Check(false, "S-6: the pass");
         const std::vector<Row4> rows = Rows();

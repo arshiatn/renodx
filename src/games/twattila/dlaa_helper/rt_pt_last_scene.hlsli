@@ -28,6 +28,7 @@ void PtShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTXDI_PTHy
              RTXDI_PTHybridShiftRuntimeParameters parameters, RTXDI_PTReconnectionParameters reconnection, inout float3 target, inout float jacobian,
              inout RAB_PathTracerUserData user_data) {
   const bool on_triangle = path.body.w != 0u && path.weightSum > 0.f;
+  PT_NOTE(path, path)
   RAB_Surface point_surface = RAB_EmptySurface();
   if (on_triangle) {
     PtTakePoint(path, point_surface);
@@ -37,6 +38,7 @@ void PtShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTXDI_PTHy
   if (on_triangle) {
     if (jacobian > 0.f && any(target > 0.f)) {
       PtLightAnew(path, point_surface);
+      PT_NOTE(light_anew, path.radiance)
     } else {
       path.radiance = 0.f;
     }
@@ -102,10 +104,12 @@ void PtTemporalShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RT
   if (trace_step.w != 0.f) pt_last_step = trace_step.xyz;
 #endif
   if (PtToLastFrame(path)) PtShift(surface, path, frame_parameters, parameters, reconnection, target, jacobian, user_data);
+  PT_NOTE(way_back_jacobian, jacobian)
 }
 
 void PtTemporalEnd(inout RTXDI_PTReservoir reservoir, float numerator, float denominator) {
   if (pt_put_back) reservoir = pt_before;
+  PT_NOTE(way_back, numerator)
   pt_asks_last = false;
   pt_way_back_known = false;
   RTXDI_FinalizePTResampling(reservoir, numerator, denominator);
