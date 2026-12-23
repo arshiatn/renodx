@@ -1765,6 +1765,7 @@
 - [x] 12-23 13:2x: R-1659: close: no growth, the lists hold one entry a shader; R-1619: fold into R-1714; R-852: one short brief after the ride (N/smallr); needs older.patch first; R-698: corrected: one of the three soak checks could not be compared; 14.5 MB growth against a 20 MB floor; an End Turn adds ~115 MB, read over 5+ turns Owner: coord.
 - [x] 12-23 13:2x: R-1607: also compares Bounces 1, 2, 3 with the 8-bounce picture (N/tun); R-853: becomes one price run alone, cells in N/tun; R-1573: closed by N/tun; R-1610: waits for R-853's times Owner: coord.
 - [x] 12-23 13:2x: R-2879: OC2 (second half of the ray code): formulas hold; ray sorting with ReSTIR GI needs DirectX's mark, patch ready Owner: coord.
+- [x] 12-23 13:2x: R-2879: OC3 (RTXDI bridges, torches): NVIDIA's part right; old one-ray-a-torch path lets torches behind a wall light bumps and grass, patch ready; a soldier's shadow could stick on edges, same patch Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
