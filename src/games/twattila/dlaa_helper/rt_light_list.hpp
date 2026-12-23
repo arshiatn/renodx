@@ -178,8 +178,9 @@ inline void MatchLights(std::span<const LightPlace> current, std::span<const Lig
 
 // The torches by the ground they reach, for a place that adds up every torch near it (rt_smoke_light.hlsl): a grid on the ground
 // round the eye [NV: dx12_forest_ray_tracing 86e32b7 shaders/scene/scene_update_light_grid.comp.hlsl: each light in every cell it
-// reaches]. [OURS OP-287: made here, not on the graphics card, whose threads fill a cell in another order each time, and
-// another order is another ray and another last digit; cells of 16 m without a limit, NVIDIA's are 100 m and its fog reads 32.]
+// reaches], made on the processor [Persson 2013, "Practical Clustered Shading"; Bevy cluster/assign.rs: starts + one list; NVIDIA's own
+// warning about the card's order: scene_dx12.cpp:577-581]: another order is another ray and another last digit. No limit a cell.
+// [OURS OP-287: cells of 16 m, 160 x 160; NVIDIA's are 100 m and its fog reads 32 lights of one.]
 inline constexpr uint32_t TORCH_GRID_CELLS = 160;  // each way
 inline constexpr float TORCH_GRID_CELL = 16.f;     // metres
 struct GridTorch {

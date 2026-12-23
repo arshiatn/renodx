@@ -54,7 +54,8 @@ float3 SmokeTorchLight(float3 world, float2 pixel, float today) {
     return RtLocalLightAt(world) * level;
   }
   // The place moves up to 2.5 cells each way across the picture, another way each frame, pixel and puff [NV: 5 cells wide],
-  // held at the picture's edge [OURS OP-262: RTX Remix's reads past it are 0, a dark rim].
+  // held at the picture's edge [NV: RTX Remix's fog march, volume_composite_helpers.slangh:160 + volume_lighting.slangh:299-304:
+  // moved, held, read; its particles' look-up throws the held ones away, :343].
   const uint3 random = SmokeLightRandom(uint3(uint2(pixel), rt_fog_state.w ^ asuint(depth)));
   const float2 moved = saturate(place + (((float2)(random.xy >> 8u) * exp2(-24.f)) - 0.5f) * 5.f / (float2)rt_fog_cells.xy);
   // Smooth across by the sampler, between the two nearest slices by hand.
