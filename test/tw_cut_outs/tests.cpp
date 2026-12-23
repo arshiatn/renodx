@@ -1,7 +1,7 @@
 // Pharaoh's and Troy's (/DTROY) soldiers' and branches' cut-outs in the rays (rt_cut_outs.hpp), on the games' own bytes:
 // 1. CUT_OUT_MASKS against twattila/pixel_coverage.hpp's ClassifyCoverage over every listed pixel shader: masked by that slot's
-//    alpha at TEXCOORD1.xy as it comes, its cut-off 0.5 or 128 / 255 (or none it can tell: its row's 0.5), and SOLDIER_LIMIT no more than
-//    half a step of an 8-bit alpha from it. PLANTED FAULTS, each to be found: every row with the next slot, against another UV, with a
+//    alpha at TEXCOORD1.xy as it comes, its cut-off 0.5 or 128 / 255 (or none it can tell: its row's 0.5), and the row's
+//    own limit the same number. PLANTED FAULTS, each to be found: every row with the next slot, against another UV, with a
 //    limit of 0.3333; a solid shader's row.
 // 2. The capture versions with a UV (rt_capture_unit*_cut_out, rt_capture_branch_cut_out) and the shadow pass's geometry shaders
 //    (rt_outside_view_*_uv) streamed out from random vertices, against the game's vertex shaders: the capture's world x the camera is
@@ -38,6 +38,8 @@ namespace game = twpharaohdynasties;
 #include "src/games/twpharaohdynasties/rt_outside_view_branch_uv_gs.h"
 #include "src/games/twpharaohdynasties/rt_outside_view_unit_gs.h"
 #include "src/games/twpharaohdynasties/rt_outside_view_unit_uv_gs.h"
+#include "src/games/twpharaohdynasties/rt_outside_view_world_gs.h"
+#include "src/games/twwarhammer2/rt_outside_view_world_uv_gs.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -89,26 +91,28 @@ std::string Fault(const twattila::rt_scene::PixelMask& mask, const core::PixelCo
     return std::format("its UV {}{} + {}{}", coverage.uv_semantic, coverage.uv_index, coverage.uv_component, coverage.transform.steps.empty() ? "" : ", moved");
   }
   const double own = coverage.limit.steps.empty() ? 0.5 : Cutoff(coverage.limit);
-  // Half a step of an 8-bit alpha, and a float's rounding.
-  if (!(std::abs(own - limit) <= (0.5 / 255.0) + 1e-6)) return std::format("cut at {}, not {}", own, limit);
+  // A float's rounding.
+  if (!(std::abs(own - limit) <= 1e-6)) return std::format("cut at {}, not {}", own, limit);
   return {};
 }
 
 void TestTable(const std::string& game_folder) {
   const auto& masks = game::rt_cut_outs::CUT_OUT_MASKS;
-  const double limit = Cutoff(game::rt_cut_outs::SOLDIER_LIMIT);
   int unknown = 0;
   int at_half = 0;
+  int at_fifth = 0;
   std::array<int, 3> missed = {};
   for (const auto& mask : masks) {
     const auto code = ReadFile(std::format("{}\\0x{:08X}.ps_5_0.cso", game_folder, mask.pixel_shader));
     CHECK(!code.empty(), "%08X: no such pixel shader", mask.pixel_shader);
     if (code.empty()) continue;
     const core::PixelCoverage coverage = core::ClassifyCoverage(code);
+    const double limit = (mask.limit != nullptr ? Cutoff(*mask.limit) : 0.5);
     const std::string fault = Fault(mask, coverage, 1, limit);
     CHECK(fault.empty(), "%08X: %s", mask.pixel_shader, fault.c_str());
     if (coverage.limit.steps.empty()) ++unknown;
     if (Cutoff(coverage.limit) == 0.5) ++at_half;
+    if (std::abs(Cutoff(coverage.limit) - 0.2) < 1e-6) ++at_fifth;
     auto wrong_slot = mask;
     ++wrong_slot.slot;
     missed[0] += Fault(wrong_slot, coverage, 1, limit).empty() ? 1 : 0;
@@ -121,10 +125,10 @@ void TestTable(const std::string& game_folder) {
   constexpr uint32_t SOLID_SHADER = 0xEF5DAF67;
 #endif
   const auto solid = ReadFile(std::format("{}\\0x{:08X}.ps_5_0.cso", game_folder, SOLID_SHADER));
-  CHECK(!solid.empty() && !Fault({.pixel_shader = SOLID_SHADER}, core::ClassifyCoverage(solid), 1, limit).empty(), "PLANTED: the solid %08X passes as a cut-out", SOLID_SHADER);
+  CHECK(!solid.empty() && !Fault({.pixel_shader = SOLID_SHADER}, core::ClassifyCoverage(solid), 1, 0.5).empty(), "PLANTED: the solid %08X passes as a cut-out", SOLID_SHADER);
   CHECK(missed == (std::array<int, 3>{}), "PLANTED: not found with the next slot %d, another UV %d, a limit of 0.3333 %d", missed[0], missed[1], missed[2]);
-  std::printf("1 %zu masks: each its shader's own texture, alpha and UV; cut at 0.5 %d, at 128 / 255 %d, no plain limit %d; the four planted faults found in all\n",
-              masks.size(), at_half, static_cast<int>(masks.size()) - at_half - unknown, unknown);
+  std::printf("1 %zu masks: each its shader's own texture, alpha and UV; cut at 0.5 %d, at 128 / 255 %d, at 0.2 %d, no plain limit %d; the four planted faults found in all\n",
+              masks.size(), at_half, static_cast<int>(masks.size()) - at_half - at_fifth - unknown, at_fifth, unknown);
 }
 
 struct Random {
@@ -154,7 +158,7 @@ ComPtr<ID3D11ShaderResourceView> Map(DXGI_FORMAT format, const std::vector<T>& t
   return view;
 }
 
-enum class Kind : uint8_t { UNIT, BRANCH };
+enum class Kind : uint8_t { UNIT, BRANCH, WORLD };  // WORLD: the props and campaign trees
 struct Case {
   uint32_t hash = 0;
   Kind kind = Kind::UNIT;
@@ -165,7 +169,7 @@ constexpr std::array CASES = std::to_array<Case>({
     {0x5D27A793, Kind::UNIT, "rt_capture_unit"}, {0x26A41B7D, Kind::UNIT, "rt_capture_unit_4_bones"}, {0xB9B62F83, Kind::UNIT, "rt_capture_unit_dismember"},
     {0x3CEE34E8, Kind::UNIT, "rt_capture_unit_4_bones_dismember"}, {0xEE95696C, Kind::UNIT, "rt_capture_unit_4_bones_fur"},
     {0x5E788ED3, Kind::BRANCH, "rt_capture_branch"},
-    {0xCB8BA7B6}, {0xAEE2A80A}, {0x8624BF7C}, {0xB6BC2496}, {0x4215C70C, Kind::BRANCH},
+    {0xCB8BA7B6}, {0xAEE2A80A}, {0x8624BF7C}, {0xB6BC2496}, {0x4215C70C, Kind::BRANCH}, {0x83A7A039, Kind::WORLD},
 });
 #else
 constexpr std::array CASES = std::to_array<Case>({
@@ -173,7 +177,7 @@ constexpr std::array CASES = std::to_array<Case>({
     {0x07936F02, Kind::UNIT, "rt_capture_unit_4_bones_dismember"}, {0x621E86DD, Kind::UNIT, "rt_capture_unit_4_bones_fur"},
     {0xF81881EB, Kind::UNIT, "rt_capture_unit_8_bones"}, {0x4A82B8C2, Kind::BRANCH, "rt_capture_branch"},
     {0xBC8DA38B}, {0xABD5FCB0}, {0x731EF7DD}, {0x039A9620}, {0x6EBC9C88}, {0xA418E122}, {0x89730241}, {0x7C4E83E6}, {0x8607E8D6}, {0x3AEBF04A},
-    {0x5AFB107C, Kind::BRANCH},
+    {0x5AFB107C, Kind::BRANCH}, {0xDC5FE525, Kind::WORLD}, {0x85086BAE, Kind::WORLD},
 });
 #endif
 constexpr UINT VERTICES = 3 * 256;
@@ -212,7 +216,7 @@ std::vector<float> Vertices(const Case& test, const std::vector<Input>& inputs, 
   for (UINT vertex = 0; vertex < VERTICES; ++vertex) {
     for (const Input& input : inputs) {
       for (int component = 0; component < 4; ++component) {
-        float value = (*random)(-1.f, 1.f);
+        float value = input.semantic == "COLOR" ? (*random)(0.f, 1.f) : (*random)(-1.f, 1.f);  // a vertex colour is never negative
         if (test.kind == Kind::UNIT) {
           const bool position = input.semantic == "POSITION";
           if (position && input.index == 1) {
@@ -344,7 +348,7 @@ void TestCaptures(const std::string& game_folder, const std::string& built_folde
     const std::array<D3D11_SO_DECLARATION_ENTRY, 3> game_outputs = {{
         {.SemanticName = "SV_Position", .ComponentCount = 4},
         {.SemanticName = "TEXCOORD", .SemanticIndex = 1, .ComponentCount = 2},
-        {.SemanticName = "TEXCOORD", .SemanticIndex = test.kind == Kind::BRANCH ? 5u : 2u, .ComponentCount = 3},
+        {.SemanticName = "TEXCOORD", .SemanticIndex = test.kind == Kind::BRANCH ? 5u : (test.kind == Kind::WORLD ? 0u : 2u), .ComponentCount = 3},
     }};
     const size_t kept_outputs = shadow ? 3 : 2;
     const size_t width = shadow ? 9 : 6;
@@ -357,10 +361,17 @@ void TestCaptures(const std::string& game_folder, const std::string& built_folde
       const auto through = [&](std::span<const uint8_t> geometry, ID3D11Buffer* view) {
         return StreamOut(code, geometry, inputs, vertices, {&OUTPUT, 1}, constants, textures, view);
       };
-      const bool branch = test.kind == Kind::BRANCH;
-      const std::span<const uint8_t> with_uv = branch ? std::span<const uint8_t>(__rt_outside_view_branch_uv) : std::span<const uint8_t>(__rt_outside_view_unit_uv);
+      std::span<const uint8_t> with_uv = __rt_outside_view_unit_uv;
+      std::span<const uint8_t> without_uv = __rt_outside_view_unit;
+      if (test.kind == Kind::BRANCH) {
+        with_uv = __rt_outside_view_branch_uv;
+        without_uv = __rt_outside_view_branch;
+      } else if (test.kind == Kind::WORLD) {
+        with_uv = __rt_outside_view_world_uv;
+        without_uv = __rt_outside_view_world;
+      }
       made = through(with_uv, outside_view.Get());
-      before = through(branch ? std::span<const uint8_t>(__rt_outside_view_branch) : std::span<const uint8_t>(__rt_outside_view_unit), outside_view.Get());
+      before = through(without_uv, outside_view.Get());
       in_view = through(with_uv, inside_view.Get());
     } else {
       constexpr D3D11_SO_DECLARATION_ENTRY OUTPUT = {.SemanticName = "TEXCOORD", .ComponentCount = 4};

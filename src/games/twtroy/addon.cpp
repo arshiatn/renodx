@@ -1331,17 +1331,17 @@ constexpr std::array<twattila::rt_scene::SceneShader, 47> SCENE_SHADERS = {{
      .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row},
     {.hash = 0x4EA73F65, .capture_shader = __rt_capture_leaf, .foliage = true},
     {.hash = 0x5D27A793, .capture_shader = __rt_capture_unit, .cut_out_shader = __rt_capture_unit_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT},
+     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
     {.hash = 0x26A41B7D, .capture_shader = __rt_capture_unit_4_bones, .cut_out_shader = __rt_capture_unit_4_bones_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT},
+     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
     {.hash = 0xB9B62F83, .capture_shader = __rt_capture_unit_dismember, .cut_out_shader = __rt_capture_unit_dismember_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT},
+     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
     {.hash = 0x3CEE34E8, .capture_shader = __rt_capture_unit_4_bones_dismember, .cut_out_shader = __rt_capture_unit_4_bones_dismember_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT},
+     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
     // The fur-clad units (weighted4_fur_alpha EE95696C: 26A41B7D's skinning plus the fur's sway; the census's NOT HELD,
     // in no trace): level B, WARP test\tw_troy_shaders.
     {.hash = 0xEE95696C, .capture_shader = __rt_capture_unit_4_bones_fur, .cut_out_shader = __rt_capture_unit_4_bones_fur_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT},
+     .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
     // The sails (sail.hlsl vs40_main 18CE6F5A; in no trace, level B): thin, captured every frame (the CPU moves them), as
     // Attila's. Their emblems (sailsymbol 592E666F) lie on them: left out (a second capture of the same cloth).
     {.hash = 0x18CE6F5A, .capture_shader = __rt_capture_sail, .dynamic = true, .thin = true},
@@ -1401,11 +1401,13 @@ constexpr std::array<twattila::rt_scene::SceneShader, 47> SCENE_SHADERS = {{
     {.hash = 0x0D70D820, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world},
     {.hash = 0x38232691, .capture_shader = __rt_capture_terrain_custom, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
     {.hash = 0x86308DEA, .capture_shader = __rt_capture_terrain_global, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
-    {.hash = 0x83A7A039, .dynamic = true, .cascade_keep = __rt_outside_view_world},
-    {.hash = 0xCB8BA7B6, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT, .cascade_keep = __rt_outside_view_unit_uv},
-    {.hash = 0xAEE2A80A, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT, .cascade_keep = __rt_outside_view_unit_uv},
-    {.hash = 0x8624BF7C, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT, .cascade_keep = __rt_outside_view_unit_uv},
-    {.hash = 0xB6BC2496, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twtroy::rt_cut_outs::SOLDIER_LIMIT, .cascade_keep = __rt_outside_view_unit_uv},
+    // The cut-out ones carry [OURS OP-234: no opacity micromaps for now: they are streamed out through a geometry shader; NVIDIA bakes them for
+    // moving meshes too (dxvk-remix rtx_opacity_micromap_manager.cpp:1106: only sprite sheets and scrolling textures are left out)].
+    {.hash = 0x83A7A039, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_world_uv},
+    {.hash = 0xCB8BA7B6, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0xAEE2A80A, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0x8624BF7C, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0xB6BC2496, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
     {.hash = 0x4215C70C, .clip_cut_outs = true, .cut_out_row = &twtroy::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_branch_uv},
     {.hash = 0xB320F789, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 2, .cascade_keep = __rt_outside_view_card},
     // The sprite soldiers (imposter vs40_main_gs: points its gs_main turns into cards; in no trace, level B): streamed out through

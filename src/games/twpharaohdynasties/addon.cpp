@@ -2243,17 +2243,17 @@ constexpr std::array<twattila::rt_scene::SceneShader, 59> SCENE_SHADERS = {{
     // world through inv_view), solid, every frame as drawn, under Rarer Objects in the Rays. WARP: test\tw_pharaoh.
     {.hash = 0x655AB38D, .capture_shader = __rt_capture_rope_rigid, .dynamic = true, .held_row = &rays_untraced_casters_row},
     {.hash = 0xFF969484, .capture_shader = __rt_capture_unit, .cut_out_shader = __rt_capture_unit_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twpharaohdynasties::rt_cut_outs::SOLDIER_LIMIT},
+     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
     {.hash = 0x4A716936, .capture_shader = __rt_capture_unit_4_bones, .cut_out_shader = __rt_capture_unit_4_bones_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twpharaohdynasties::rt_cut_outs::SOLDIER_LIMIT},
+     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
     {.hash = 0x475A8CDF, .capture_shader = __rt_capture_unit_dismember, .cut_out_shader = __rt_capture_unit_dismember_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twpharaohdynasties::rt_cut_outs::SOLDIER_LIMIT},
+     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
     {.hash = 0x07936F02, .capture_shader = __rt_capture_unit_4_bones_dismember, .cut_out_shader = __rt_capture_unit_4_bones_dismember_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twpharaohdynasties::rt_cut_outs::SOLDIER_LIMIT},
+     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
     // The fur-clad units (weighted4_fur_alpha vs40_main_4_bones_fur 621E86DD: the 4-bone skinning plus the fur's sway; in no
     // trace, level B), as Troy's EE95696C: solid, as the other units. WARP: test\tw_pharaoh.
     {.hash = 0x621E86DD, .capture_shader = __rt_capture_unit_4_bones_fur, .cut_out_shader = __rt_capture_unit_4_bones_fur_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twpharaohdynasties::rt_cut_outs::SOLDIER_LIMIT},
+     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
     // The feathered helmets, horse armour and chariots (weighted_standard_2 / _4_feather_helmets, weighted_standard_2_feather, whole and
     // dismembered; in no trace, level B): the game's skinning, their cards cut out as their G-buffers clip (CUT_OUT_MASKS). Card
     // test: test\tw_pharaoh.
@@ -2272,12 +2272,14 @@ constexpr std::array<twattila::rt_scene::SceneShader, 59> SCENE_SHADERS = {{
     // The 8-bone models (weightedcommon vs40_main_8_bones F81881EB: 8 bone indices packed two to a uint; in no trace, level B):
     // solid, as the other units. WARP: test\tw_pharaoh.
     {.hash = 0xF81881EB, .capture_shader = __rt_capture_unit_8_bones, .cut_out_shader = __rt_capture_unit_8_bones_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twpharaohdynasties::rt_cut_outs::SOLDIER_LIMIT},
+     .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true},
     {.hash = 0xE710D4E7, .capture_shader = __rt_capture_grass_e710, .dynamic = true, .foliage = true, .grass = true},
     // The shadow pass's casters (pass 6 of tools\tw\pharaoh\phase2.md, into the 2 x 2 atlas): what is out of the main view still casts
     // there (rt_outside_view.gs_5_0.hlsl: the game's own draws, world positions from their vertex shaders' outputs). Every frame as drawn;
-    // solid (buildings too: DC5FE525's alpha-tested shadow draws, PS 985F8494, aren't cut out), leaves and far cards cut out by their
+    // solid but for their alpha-tested materials (props and campaign trees: DC5FE525 with PS 985F8494), leaves and far cards cut out by their
     // shadow pixel shaders' masks (6CA31B12 t0, 31718466 t2). No sprite soldiers: none drawn in any trace.
+    // The cut-out ones carry [OURS OP-234: no opacity micromaps for now: they are streamed out through a geometry shader; NVIDIA bakes them for
+    // moving meshes too (dxvk-remix rtx_opacity_micromap_manager.cpp:1106: only sprite sheets and scrolling textures are left out)].
     {.hash = 0x67E28AF9, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world},
     // The campaign's ground in the shadow pass (in 12 to 13 of 13 traces), Troy's 0D70D820, 38232691 and 86308DEA: the tiles write the world
     // at TEXCOORD0; the tiles with a mesh of their own (FAB7BA95's formula to the letter) and the meshes without a height map (026CBC61's)
@@ -2285,15 +2287,15 @@ constexpr std::array<twattila::rt_scene::SceneShader, 59> SCENE_SHADERS = {{
     {.hash = 0x0B28E4BC, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world},
     {.hash = 0xBDC503B1, .capture_shader = __rt_capture_terrain_custom, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
     {.hash = 0x35D229C0, .capture_shader = __rt_capture_terrain_global, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
-    {.hash = 0xDC5FE525, .dynamic = true, .cascade_keep = __rt_outside_view_world},
+    {.hash = 0xDC5FE525, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_world_uv},
     // The campaign's mountains and the dynamic standards (their outputs DC5FE525's).
     {.hash = 0x5DC7A874, .dynamic = true, .cascade_keep = __rt_outside_view_world},
-    {.hash = 0x85086BAE, .dynamic = true, .cascade_keep = __rt_outside_view_world},
-    {.hash = 0xBC8DA38B, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twpharaohdynasties::rt_cut_outs::SOLDIER_LIMIT, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0x85086BAE, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_world_uv},
+    {.hash = 0xBC8DA38B, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
     // weighted vs40_shadow_4_bones: the campaign's characters (its outputs BC8DA38B's).
-    {.hash = 0xABD5FCB0, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twpharaohdynasties::rt_cut_outs::SOLDIER_LIMIT, .cascade_keep = __rt_outside_view_unit_uv},
-    {.hash = 0x731EF7DD, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twpharaohdynasties::rt_cut_outs::SOLDIER_LIMIT, .cascade_keep = __rt_outside_view_unit_uv},
-    {.hash = 0x039A9620, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .mask_limit = &twpharaohdynasties::rt_cut_outs::SOLDIER_LIMIT, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0xABD5FCB0, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0x731EF7DD, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
+    {.hash = 0x039A9620, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
     // The feathered units' shadow draws (its outputs BC8DA38B's); their limit 0.5, as their main pass's.
     {.hash = 0x6EBC9C88, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
     {.hash = 0xA418E122, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_unit_uv},
