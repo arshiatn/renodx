@@ -40,9 +40,10 @@ cbuffer Reference : register(b1) {
   uint ref_d;  // a slice: the samples a group; REF_GROUP: the slices it should hold
   uint ref_e;  // a slice: the run's seed
   uint ref_f;  // the grid's width
-  uint ref_g;  // the grid's height
+  uint ref_g;  // the grid's height; a slice: its band's rows
 };
-// More of a slice's (b2): the variant's parameters (asfloat).
+// More of a slice's (b2): the variant's parameters (asfloat); [1].y the first row of its band (RENODX_TW_REF_BANDS, whole eights:
+// a slice in bands is a request a band; the sums are the whole slice's bit for bit).
 cbuffer ReferenceParameters : register(b2) {
   float4 ref_parameters[5];
 };

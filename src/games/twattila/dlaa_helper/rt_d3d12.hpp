@@ -2092,6 +2092,7 @@ class RtScene12 {
       reference_.settle = static_cast<uint32_t>(number("RENODX_TW_REF_SETTLE", 150));
       reference_.frames = std::max(static_cast<uint32_t>(number("RENODX_TW_REF_FRAMES", 384)) / REF_BATCH * REF_BATCH, REF_BATCH * 2);
       reference_.groups = std::clamp(static_cast<uint32_t>(number("RENODX_TW_REF_GROUPS", 8)), 2u, 64u);
+      reference_.bands = std::clamp(static_cast<uint32_t>(number("RENODX_TW_REF_BANDS", 1)), 1u, 64u);
       reference_.seed = static_cast<uint32_t>(number("RENODX_TW_REF_SEED", 0));
       reference_.scale = static_cast<float>(number("RENODX_TW_REF_SCALE", 1));
       reference_.direct = number("RENODX_TW_REF_DIRECT", 0) != 0;
@@ -2163,14 +2164,15 @@ class RtScene12 {
       const bool made = std::ranges::all_of(passes, [&](const auto& pass) { return MakePso(pass.first.data(), pass.first.size(), pass.second); });
       reference_.phase = made ? ReferencePhase::SETTLE : ReferencePhase::OFF;
       reference_.note = std::format(
-          "\n[TW reference] {} {} {} {} samples ({} a frame), settle {}, window {}, {} groups, seed {}{}{}{}",
+          "\n[TW reference] {} {} {} {} samples ({} a frame), settle {}, window {}, {} groups, seed {}{}{}{}{}",
           made ? "on:" : "its shaders failed:",
           (reference_.effect == ReferenceEffect::PATHS) ? "paths" : (reference_.light ? "reflect_light" : "reflect"),
           (reference_.variant < REF_VARIANTS.size()) ? REF_VARIANTS[reference_.variant] : std::string_view("unknown variant"),
           reference_.total_samples, reference_.slice_samples, reference_.settle, reference_.frames, reference_.groups,
           reference_.seed, (reference_.scale != 1.f) ? std::format(", x{:.3f}", reference_.scale) : std::string(),
           (REF_AUX_CENSUS != "none") ? std::format(", census {}", REF_AUX_CENSUS) : std::string(),
-          (reference_.mask_mode != 0) ? std::format(", mask {}", reference_.mask_asked.data()) : std::string());
+          (reference_.mask_mode != 0) ? std::format(", mask {}", reference_.mask_asked.data()) : std::string(),
+          (reference_.bands > 1) ? std::format(", a slice in {} bands", reference_.bands) : std::string());
     }
 #endif
 #if defined(RENODX_SHARC)
@@ -4771,6 +4773,12 @@ class RtScene12 {
     std::array<wchar_t, 16> hold_value = {};
     uint32_t hold = static_cast<uint32_t>(std::max(
         (GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD", hold_value.data(), static_cast<DWORD>(hold_value.size())) != 0) ? _wtoi(hold_value.data()) : 0, 0));
+#if defined(RENODX_REFERENCE)
+    // The harness holds a frame a slice of the reference; a slice in bands takes one a band.
+    if (hold != 0 && reference_.phase != ReferencePhase::OFF) {
+      hold += reference_.groups * reference_.GroupSlices() * (reference_.bands - 1);
+    }
+#endif
     // RENODX_TW_PLAY_STEPS=<file> (tests: settings changed while it plays; with RENODX_TW_PLAY_HOLD_OUTPUTS=1): the held frames
     // in steps, a line each: "<frames> <path set> <path clear> <ReSTIR set> <ReSTIR clear> <scene set> <scene clear> <bounce
     // scale> [<DI set> <DI clear> <bounces, 0: as they are> <trace set> <trace clear>]", over the masks and the scale above; of the
@@ -11758,7 +11766,8 @@ class RtScene12 {
   // candidate output is accumulated by 16-frame batches (B1) with the census of its outputs and each trace's scene digest;
   // at the window's end every input the reference reads copied into its own resources (B2), bound alone in a second
   // descriptor table; then `groups` x (`total_samples` / `groups`) samples a texel in slices of `slice_samples`, one a
-  // request (a slice on a frame whose digest is not the freeze frame's is dropped and counted); then every sum, the frozen
+  // request, or with _BANDS (B, 1) one band of its rows a request (a slice on a frame whose digest is not the freeze
+  // frame's is dropped and counted); then every sum, the frozen
   // inputs (their hashes) and the state into `folder`: meta.json, census.json, a .bin a texture (rows packed).
   // RENODX_TW_REF_SETTLE (S, 150), _FRAMES (K, 384, a multiple of 16), _GROUPS (G, 8), _SEED, _VARIANT (full, same_start,
   // furnace, lout, contact, same_route, contact_sky, particle, particle_shadowed, first_sky, bounce, sun, torches:
@@ -11878,6 +11887,7 @@ class RtScene12 {
     uint32_t settle = 150;
     uint32_t frames = 384;
     uint32_t groups = 8;
+    uint32_t bands = 1;  // RENODX_TW_REF_BANDS: the requests a slice is spread over, a band of rows each
     uint32_t seed = 0;
     std::array<char, 32> variant_asked = {};  // RENODX_TW_REF_VARIANT
     uint32_t variant = 0;                     // its index in REF_VARIANTS (0: unset, REF_VARIANTS.size(): unknown)
@@ -11923,6 +11933,9 @@ class RtScene12 {
     std::vector<uint8_t> frozen_constants;  // b0, b3 (REFERENCE_PATH_BYTES) and b4's bytes at the freeze (the frame's number left out)
     ComPtr<ID3D12Resource> readback;
     std::vector<ReferenceRead> reads;
+
+    [[nodiscard]] uint32_t GroupSamples() const { return std::max(total_samples / groups, 1u); }
+    [[nodiscard]] uint32_t GroupSlices() const { return (GroupSamples() + slice_samples - 1) / slice_samples; }
   };
   // A request's part (ReferenceRequest): its kind and frame, the sizes, what its list holds bound (put back after the
   // reference's dispatches), a trace's TLAS inputs, which shared textures it holds in shader states.
@@ -12132,7 +12145,7 @@ class RtScene12 {
           "  \"direct\": {},\n  \"light_disk\": {},\n  \"light_set\": \"{}\",\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"census_built\": \"{}\",\n"
           "  \"mask\": \"{}\",\n  \"grass_albedo\": \"guessed\",\n  \"off_pixel\": \"{}\",\n  \"no_end\": {},\n  \"drawn_normal\": {},\n{}{}"
           "  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
-          "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n"
+          "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n  \"bands\": {},\n"
           "  \"settle\": {},\n  \"frames\": {},\n  \"batch\": {},\n"
           "  \"seed\": {},\n  \"grid\": [{}, {}],\n  \"freeze_frame\": {},\n  \"settings\": [{}],\n"
           "  \"paths\": {{\"flags\": {}, \"bounces\": {}, \"samples\": {}, \"bounce_range\": {}, "
@@ -12148,7 +12161,7 @@ class RtScene12 {
           (run.mask_mode != 0 || REF_AUX_CENSUS == "grass_hits") ? "0.001 of the distance" : "not told apart",  // RefPrimary's 2 in ref_aux.x
           run.no_end, run.drawn_normal, grass_hits, dropped, REF_BREAKS[run.code_break],
           (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
-          run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.settle, run.frames,
+          run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.bands, run.settle, run.frames,
           REF_BATCH, run.seed, run.grid[0], run.grid[1], run.freeze_frame, settings, paths.flags,
           paths.bounces, paths.samples, paths.bounce_range, paths.reflection_range, paths.sky_range, paths.bounce_width,
           paths.bounce_height, paths.bounce_scale, light_count, state[132], state[133], state[134], state[135],
@@ -12486,9 +12499,14 @@ class RtScene12 {
       return;
     }
     // A slice on the frozen inputs (their table, the frozen b0, b3, b4; b1 the slice's words, b2 the variant's parameters).
-    const uint32_t per_group = std::max(run.total_samples / run.groups, 1u);
-    const uint32_t group_slices = (per_group + run.slice_samples - 1) / run.slice_samples;
-    const uint32_t slice = index - run.frames;
+    // In bands (_BANDS) a slice is one request a band: whole rows of thread groups, so that the picture's texels run once each.
+    const uint32_t per_group = run.GroupSamples();
+    const uint32_t group_slices = run.GroupSlices();
+    const uint32_t slice = (index - run.frames) / run.bands;
+    const uint32_t band = (index - run.frames) % run.bands;
+    const uint32_t row_groups = (grid[1] + 7) / 8;
+    const uint32_t first_row = row_groups * band / run.bands * 8;
+    const uint32_t band_rows = std::min(row_groups * (band + 1) / run.bands * 8, grid[1]) - first_row;
     const uint32_t group = slice / group_slices;
     const uint32_t first = (slice % group_slices) * run.slice_samples;
     const uint32_t samples = std::min(run.slice_samples, per_group - first);
@@ -12496,7 +12514,7 @@ class RtScene12 {
     list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(run.frozen_settings.size()), run.frozen_settings.data(), 0);
     list->SetComputeRootConstantBufferView(ROOT_PATHS, run.constants->GetGPUVirtualAddress());
     list->SetComputeRootConstantBufferView(ROOT_LIGHTS, run.constants->GetGPUVirtualAddress() + PATHS_BYTES);
-    const std::array<float, 20> parameters = {run.furnace[0], run.furnace[1], 0.f, 0.f, run.scale};
+    const std::array<float, 20> parameters = {run.furnace[0], run.furnace[1], 0.f, 0.f, run.scale, static_cast<float>(first_row)};
     list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(parameters.size()), parameters.data(), 0);
     grid_pass(((run.effect == ReferenceEffect::PATHS) ? run.paths : run.reflect).Get(),
               {run.variant | ((run.scale != 1.f) ? REF_SCALED : 0u) | (run.direct ? REF_DIRECT : 0u)
@@ -12505,12 +12523,13 @@ class RtScene12 {
                    | ((REF_INSIDE_MODES[run.inside_mode] == "dark") ? REF_INSIDE_DARK : 0u) | (run.no_end ? REF_NO_END : 0u)
                    | (run.drawn_normal ? REF_DRAWN_NORMAL : 0u),
                samples, first, group,
-               per_group, run.seed, grid[0], grid[1]});
-    if (first + samples >= per_group) {
+               per_group, run.seed, grid[0], band_rows});
+    const bool group_done = band + 1 == run.bands && first + samples >= per_group;
+    if (group_done) {
       grid_pass(run.group.Get(), {group, 0u, 0u, run.pictures ? 1u : 0u, 0u, 0u, grid[0], grid[1]});
       state_op(REF_OP_GROUP_DONE, group, 0);
     }
-    if (first + samples >= per_group && group + 1 >= run.groups) {
+    if (group_done && group + 1 >= run.groups) {
       // The last slice: the reference's census, then every sum, the state and the frozen inputs into a readback buffer.
       for (const uint32_t output : {8u, 10u, 11u}) grid_pass(run.census.Get(), {output, 0u, 0u, 0u, 0u, 0u, grid[0], grid[1]});
       run.reads.clear();

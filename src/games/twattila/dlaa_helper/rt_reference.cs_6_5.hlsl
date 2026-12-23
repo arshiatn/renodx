@@ -228,14 +228,19 @@ void main(uint3 id : SV_DispatchThreadID) {
   ref_mean[id.xy] = new_mean;
   ref_m2[id.xy] = ref_m2[id.xy] + delta * (group_mean - new_mean);
 #else
-  // A slice: dropped where this frame's scene digest is not the freeze frame's (counted once, by texel 0).
+  // A slice, or its band of rows: dropped where this frame's scene digest is not the freeze frame's (counted once a request, by
+  // its first thread; a slice is counted by its first band).
   const bool counter = all(id.xy == 0u);
   if (ref_state[REF_STATE_MISMATCH] != 0u) {
     if (counter) InterlockedAdd(ref_state[REF_STATE_DROPPED], 1u);
     return;
   }
-  if (counter) InterlockedAdd(ref_state[REF_STATE_GROUP_SLICES + ref_c], 1u);
+  const uint first_row = (uint)ref_parameters[1].y;
+  if (counter && first_row == 0u) InterlockedAdd(ref_state[REF_STATE_GROUP_SLICES + ref_c], 1u);
   if (id.x >= ref_f || id.y >= ref_g) return;
+#if !defined(MUTANT_REF_BAND_FIRST_ROW)  // tests only: every band at the picture's top
+  id.y += first_row;
+#endif
   const uint variant = ref_word & 0xFFu;
   uint overflow = 0u;
   uint cut = 0u;
