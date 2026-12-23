@@ -839,8 +839,8 @@ inline bool ReadPosition(std::vector<uint32_t>* tokens, uint32_t position_regist
   return first_instruction != 0;
 }
 
-// `mov o5.x, l(0)`, which the patches below write, made the drawn triangle's own normal: normalize(cross(ddy(place), ddx(place))) of the place the
-// pixel's ray x its view depth gives [NV: RTXDI FullSample RasterizedGBuffer.hlsl:146-147], packed as hers (:208 ndirToOctUnorm32; Donut utils.hlsli:59-95:
+// `mov o5.x, l(0)`, which the patches below write, made the drawn triangle's own normal: normalize(cross(ddx(place), ddy(place))) of the place the
+// pixel's ray x its view depth gives [NV: RTXDI FullSample RasterizedGBuffer.hlsl:146-147, cross(ddy, ddx) in a right-handed world], packed as hers (:208 ndirToOctUnorm32; Donut utils.hlsli:59-95:
 // an octahedron, 16 bits a part from 0 to 65534, cut off). SV_Position is read whole. The rows unbound: no number, 0. `mark` (not 0) in its place: a
 // value that is no normal. Left at 0 where the program has a buffer of its own at FACE_ROWS_SLOT. False: malformed.
 inline bool WriteFace(std::vector<uint32_t>* tokens, uint32_t position_register, uint32_t mark) {
@@ -909,9 +909,9 @@ inline bool WriteFace(std::vector<uint32_t>* tokens, uint32_t position_register,
   emit(OP_MUL, into(place, 0x7), {temp(place, XYZ), read(OPERAND_INPUT, position_register, W)});
   emit(model_5 ? OP_DERIV_RTX_COARSE : OP_DERIV_RTX, into(dx, 0x7), {temp(place, XYZ)});
   emit(model_5 ? OP_DERIV_RTY_COARSE : OP_DERIV_RTY, into(dy, 0x7), {temp(place, XYZ)});
-  // place = normalize(cross(dy, dx))
-  emit(OP_MUL, into(place, 0x7), {temp(dy, ZXY), temp(dx, YZX)});
-  emit(OP_MAD, into(place, 0x7), {temp(dy, YZX), temp(dx, ZXY), temp(place, XYZ, MODIFIER_NEGATED)});
+  // place = normalize(cross(dx, dy)): hers the other way round, as the games' world is left-handed (det(right, up, forward) > 0), so it looks to the camera
+  emit(OP_MUL, into(place, 0x7), {temp(dx, ZXY), temp(dy, YZX)});
+  emit(OP_MAD, into(place, 0x7), {temp(dx, YZX), temp(dy, ZXY), temp(place, XYZ, MODIFIER_NEGATED)});
   emit(OP_DP3, into(place, 0x8), {temp(place, XYZ), temp(place, XYZ)});
   emit(OP_RSQ, into(place, 0x8), {temp(place, W)});
   emit(OP_MUL, into(place, 0x7), {temp(place, XYZ), temp(place, W)});
