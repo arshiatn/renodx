@@ -1250,10 +1250,10 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
 
 // The local lights' light on a path's hit (UnseenLight). In SHaRC's builds its ray aims at a point of the torch's sphere,
 // whatever the denoiser: else the cache would change with it [NV: RTXPT
-// Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107, always]. A real torch's pick is of such a point already, its light
-// the point's, as RTXPT weighs it. [OURS: a game torch's light stays its shader's, the
-// centre's: the game's torches are points with a falloff of their own, the sphere is ours
+// Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107, always]. [OURS: the light stays its shader's, the
+// centre's, where RTXPT weighs the point aimed at: the game's torches are points with a falloff of their own, the sphere is ours
 // and softens their shadow alone.] The update takes one torch a hit [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:56 NEEFullSamples].
+// A real torch's pick is of such a point already, its light the point's, as RTXPT has it.
 // A surface the screen shows keeps TorchLight's centre: the older reuse forms' Validate asks for that same light again. Else
 // TorchLight, those builds' bytes.
 #if defined(SHARC)
