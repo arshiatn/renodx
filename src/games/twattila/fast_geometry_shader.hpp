@@ -548,7 +548,7 @@ inline std::string Name() {
   const internal::State& state = internal::state;
   if (state.device == nullptr) return "SV_PrimitiveID (NVIDIA's fast geometry shader not asked)";
   if (state.phase == internal::Phase::STOPPED) return std::format("SV_PrimitiveID ({})", state.stopped_by);
-  if (state.checked == 0) return "SV_PrimitiveID (NVIDIA's fast geometry shader is being checked)";
+  if (state.checked == 0) return "SV_PrimitiveID (none of NVIDIA's fast geometry shaders is checked)";
   return std::format("NVIDIA's fast geometry shader ({}, form {}, {} shaders checked, driver {})", FUNCTION_NAME, FORM_NUMBER, state.checked, state.card.driver);
 }
 
