@@ -8,7 +8,8 @@
 // FFX_SSSR_VALIDATE_AT_MIP0, SSR_NO_REFINEMENT), judged against g1_scene.cs's reference.
 // G1_UNITS: the march in a world of that many units a metre (a campaign map), G1_FIELD: what SI.units_per_metre says of it;
 // G1_RAY_END: where its ray ends, in units (10000 m by SI.units_per_metre, as shipped).
-// G1_WHOLE: AMD's own march and hit test in its place (ffx_sssr_intersect.h, as ssr_amd_intersect.cs runs it), that many metres thick.
+// G1_WHOLE: AMD's own march and hit test in its place (ffx_sssr_intersect.h, as ssr_amd_intersect.cs runs it), that many metres thick;
+// G1_GROWS: and that much of the ray's length.
 // main: per pixel (u0) the march's hit (view pixels), its confidence and the hit pixel's id; the counters (u1, below).
 // compare: two main outputs (t0, t1): the pixels apart, those whose confidence differs, the largest hit move in texels, the
 // pixels to see: something shown in one of them, and a hit over half a texel or a confidence over 1/256 away.
@@ -81,6 +82,9 @@ bool IsRayIndexValid(uint index) { return true; }
 #include "../../src/games/twattila/ffx_sssr/ffx_sssr_common.h"
 uint GetRaylist(uint index) { return PackRayCoords(own_pixel, false, false, false); }
 #define FFX_SSSR_STORE_HIT(coords, length, confidence) own_hit.z = confidence
+#ifdef G1_GROWS
+#define FFX_SSSR_THICKNESS(ray) (G1_WHOLE + G1_GROWS * length(ray))
+#endif
 #include "../../src/games/twattila/ffx_sssr/ffx_sssr_intersect.h"
 
 #else

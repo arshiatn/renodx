@@ -21,9 +21,13 @@
 // THE SOFTWARE.
 
 // Modified for RenoDX (Total War: Attila, 2026): FFX_SSSR_STORE_HIT(coords, length, confidence), what Intersect knows of its
-// hit beside the light (Ray Reconstruction's distance); nothing unless defined first.
+// hit beside the light (Ray Reconstruction's distance); nothing unless defined first. FFX_SSSR_THICKNESS(ray), the thickness for a ray
+// of that way (world space); DepthBufferThickness() unless defined first.
 #ifndef FFX_SSSR_STORE_HIT
 #define FFX_SSSR_STORE_HIT(coords, length, confidence)
+#endif
+#ifndef FFX_SSSR_THICKNESS
+#define FFX_SSSR_THICKNESS(ray) DepthBufferThickness()
 #endif
 
 #include "ffx_sssr_common.h"
@@ -313,7 +317,7 @@ void Intersect(FfxUInt32 group_index, FfxUInt32 group_id)
     FfxFloat32x3 world_space_hit      = ScreenSpaceToWorldSpace(hit);
     FfxFloat32x3 world_space_ray      = world_space_hit - world_space_origin.xyz;
 
-    FfxFloat32 confidence = valid_hit ? FFX_SSSR_ValidateHit(hit, uv, world_space_ray, screen_size, DepthBufferThickness()) : 0;
+    FfxFloat32 confidence = valid_hit ? FFX_SSSR_ValidateHit(hit, uv, world_space_ray, screen_size, FFX_SSSR_THICKNESS(world_space_ray)) : 0;  // RenoDX
     FfxFloat32 world_ray_length = max(0, length(world_space_ray));
     FFX_SSSR_STORE_HIT(coords, world_ray_length, confidence);  // RenoDX
 

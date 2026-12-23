@@ -586,6 +586,10 @@ std::vector<Candidate> Candidates(bool smoke, Sweep sweep) {
   if (sweep == Sweep::WHOLE) {
     std::vector<Candidate> candidates = {{.name = "T0 D1"}};
     for (const char* metres : {"0.015f", "0.25f", "0.5f", "1.f", "2.f", "4.f", "8.f", "16.f", "32.f"}) candidates.push_back({.name = std::string("W") + metres, .macros = {{"G1_WHOLE", metres}}});
+    // AMD's own second caller lets it grow with the ray: 0.2 + 0.01 x its length [SDK 1.1.4 samples/hybridreflections: Intersect.hlsl:359-363,
+    // hybridreflectionsrendermodule.h:189, :208; its 10 x roughness is 0 for these mirrors]; and the same over our 2 metres.
+    candidates.push_back({.name = "W0.2+1%", .macros = {{"G1_WHOLE", "0.2f"}, {"G1_GROWS", "0.01f"}}});
+    candidates.push_back({.name = "W2+1%", .macros = {{"G1_WHOLE", "2.f"}, {"G1_GROWS", "0.01f"}}});
     return candidates;
   }
   const bool units = sweep == Sweep::UNITS;
