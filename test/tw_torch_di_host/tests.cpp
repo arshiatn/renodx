@@ -29,6 +29,7 @@
 
 #include "../tw_device.hpp"
 #define RT_LIGHT_LIST 1  // Attila 64's: Torch and Fire Lights "All"
+#define RENODX_TW_TRACED_GI_FORM  // and its light buffer's twin
 #include "src/games/twattila/torch_di_host.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -611,7 +612,25 @@ static bool WholeList(Scene* scene) {
   return ok && unmapped.words == 2u && left_out && Lit(RunFrame(scene, {}));
 }
 
-static constexpr std::array<Gate, 18> GATES = {{
+// A frame whose torches join the light buffer asks for its twin (light_bounce.hpp), one whose torches are left out does not.
+static bool AsksForTwin(Scene* scene) {
+  namespace bounce = twattila::light_bounce::internal;
+  bounce::composite_form.store(bounce::FORM_COMPOSITE);
+  const auto seen = [&](const FrameIn& in) {
+    bounce::runtime.light_seen = nullptr;
+    const bool lit = Lit(RunFrame(scene, in));
+    ComPtr<ID3D11Resource> target;
+    scene->target->GetResource(&target);
+    return std::pair{lit, bounce::runtime.light_seen == static_cast<ID3D11Texture2D*>(target.Get()) && bounce::runtime.light_device == scene->device};
+  };
+  RunFrame(scene, {});
+  const auto lit = seen({});
+  const auto refused = seen({.refuse = 4});
+  bounce::composite_form.store(bounce::FORM_PER_DRAW);
+  return lit == std::pair{true, true} && refused == std::pair{false, false};
+}
+
+static constexpr std::array<Gate, 19> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -630,6 +649,7 @@ static constexpr std::array<Gate, 18> GATES = {{
     {"a burning house at the list's end: whole or not at all", StacksWhole},
     {"the bounce's torch light gives way to the row", Mapping},
     {"the whole list: its bit, its place table", WholeList},
+    {"the light buffer's twin asked for", AsksForTwin},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.

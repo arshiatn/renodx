@@ -98,7 +98,9 @@ $mutants = @(
   @{ N = 37; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not bound'; Anchor = 'native->PSSetShaderResources(60, 1, &table);'
      Edit = 'if (tw_host_mutant != 37) native->PSSetShaderResources(60, 1, &table);' },
   @{ N = 38; Gate = 17; File = 'rt_core.hpp'; What = 'the bit without the list''s mapping'; Anchor = '&& dlaa_bridge::bridge.light_data != nullptr;'
-     Edit = '&& (dlaa_bridge::bridge.light_data != nullptr || tw_host_mutant == 38);' }
+     Edit = '&& (dlaa_bridge::bridge.light_data != nullptr || tw_host_mutant == 38);' },
+  @{ N = 39; Gate = 18; File = 'torch_di_host.hpp'; What = 'the light buffer not told'; Anchor = 'if (pass == "rt_di_composite") {'
+     Edit = 'if (pass == "rt_di_composite" && tw_host_mutant != 39) {' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

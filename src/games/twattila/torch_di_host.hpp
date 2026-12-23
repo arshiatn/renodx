@@ -30,6 +30,7 @@
 #include "./compute_bindings.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./frame_history.hpp"
+#include "./light_bounce.hpp"
 #include "./output_bindings.hpp"
 #include "./pass_timing.hpp"
 #include "./rt_scene.hpp"
@@ -92,6 +93,11 @@ constexpr auto OnLightDraw = []<typename Context>(Context& command) -> renodx::u
                 decltype(time_part(false)) part;
               };
               const std::string_view pass = name;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+              if (pass == "rt_di_composite") {
+                light_bounce::TorchesJoinLight(native);
+              }
+#endif
               return TimedPass{.mark = pass_timing::OwnPass(native, name, pass_timing::Stage::NONE),
                                .part = time_part(pass == "rt_di_depth_copy" || pass == "rt_di_clears_pack")};
             });

@@ -445,7 +445,8 @@ struct Runtime {
   std::span<const SunDraw> draws;  // Install's
   Run run;
   LightTwin twin;
-  ID3D11Texture2D* light_seen = nullptr;  // the game's own light buffer behind a main view's sun draw since the last present
+  ID3D11Texture2D* light_seen = nullptr;  // the game's own light buffer behind a main view's sun draw or torch light since the last present
+  ComPtr<ID3D11Device> light_device;      // and its device
   bool fallback_logged = false;
 #endif
 };
@@ -850,8 +851,17 @@ inline void DropRun() {
   runtime.run = {};
   runtime.twin = {};
   runtime.light_seen = nullptr;
+  runtime.light_device.Reset();
   run_pending.store(false, std::memory_order_relaxed);
   run_camera.store(nullptr, std::memory_order_relaxed);
+}
+
+// A main view's `light` drawn into: the next present's SwitchTwin takes it where it is the game's R11G11B10_FLOAT. Under the lock.
+inline void SeeLight(ID3D11Device* device, ID3D11Texture2D* light, const D3D11_TEXTURE2D_DESC& desc) {
+  if (composite_form.load(std::memory_order_relaxed) != FORM_PER_DRAW && desc.SampleDesc.Count == 1 && desc.Format == DXGI_FORMAT_R11G11B10_FLOAT) {
+    runtime.light_seen = light;
+    runtime.light_device = device;
+  }
 }
 
 // `twin_of` in the add-on. Under the lock (OnSunDraw).
@@ -1026,6 +1036,24 @@ inline bool EndRun(ID3D11DeviceContext* native) {
   return internal::EndRun(native);
 }
 
+// The path-traced torches are about to be added to the light buffer in target 0 (torch_di_host.hpp): its RGBA16F twin is asked for
+// as a sun draw's is, so that their light is not cut by R11G11B10 either, also with the Light Bounce off.
+inline void TorchesJoinLight(ID3D11DeviceContext* native) {
+  ComPtr<ID3D11RenderTargetView> target;
+  native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+  if (target == nullptr) return;
+  ComPtr<ID3D11Resource> resource;
+  target->GetResource(resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> light;
+  if (FAILED(resource.As(&light))) return;
+  D3D11_TEXTURE2D_DESC desc = {};
+  light->GetDesc(&desc);
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  const std::unique_lock lock(internal::runtime.mutex);
+  internal::SeeLight(device.Get(), light.Get(), desc);
+}
+
 // The game wrote `buffer`'s constants (anti_aliasing.hpp's camera uploads): a run that began with them takes no more
 // draws. Takes no lock (the caller holds its own).
 inline void CameraUploaded(const ID3D11Buffer* buffer) {
@@ -1190,10 +1218,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
 
 #if defined(RENODX_TW_TRACED_GI_FORM)
     left_out.native = nullptr;
-    if (internal::composite_form.load(std::memory_order_relaxed) != internal::FORM_PER_DRAW && !msaa
-        && light_desc.Format == DXGI_FORMAT_R11G11B10_FLOAT) {
-      runtime.light_seen = light_texture.Get();
-    }
+    internal::SeeLight(device.Get(), light_texture.Get(), light_desc);
     // The draw taken into a run: its bounce then comes with the run's composite. False: per draw, as before. A draw the pending
     // run cannot hold (another view, G-buffer or camera, a stencil value an earlier draw of it takes, a ninth) ends that run
     // first: the game's sun draws replace the light under them, so one composite after both would add the earlier draw's bounce
@@ -1823,14 +1848,15 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
     internal::EndRun(context.Get());
   }
   ID3D11Texture2D* const light = std::exchange(internal::runtime.light_seen, nullptr);
+  const ComPtr<ID3D11Device> light_device = std::exchange(internal::runtime.light_device, nullptr);
   if (internal::runtime.twin.texture && internal::alpha_reader.load(std::memory_order_relaxed) != nullptr) {
     internal::TakeTwinBack(true);
     renodx::utils::log::i("[Total War] Light Bounce: the light buffer is R11G11B10 again: the game made a blend that reads its alpha.");
   } else if (light != nullptr && !(internal::runtime.twin.refused && internal::runtime.twin.original == light)
-             && internal::runtime.objects.device) {
+             && light_device) {
     ComPtr<ID3D11DeviceContext> context;
-    internal::runtime.objects.device->GetImmediateContext(context.GetAddressOf());
-    internal::SwitchTwin(context.Get(), internal::runtime.objects.device.Get(), light);
+    light_device->GetImmediateContext(context.GetAddressOf());
+    internal::SwitchTwin(context.Get(), light_device.Get(), light);
   }
   internal::takes_runs.store(internal::composite_form.load(std::memory_order_relaxed) == internal::FORM_COMPOSITE
                                  && sliders.strength > 0.f && internal::runtime.twin.texture,
