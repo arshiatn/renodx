@@ -1771,6 +1771,7 @@
 - [x] 12-23 13:3x: R-2879: OC1 read too: the paths are right, two faults in what is learned from the screen (R-2886, R-2887) Owner: coord.
 - [x] 12-23 13:3x: R-2828: smoke shading needs R-2888's point 1 first; row text in smap design section 6 Owner: coord.
 - [x] 12-23 13:3x: R-2880: third wiring table: frame generation and Reflex, 72 rows, 3 small ones wrong (R-2889) Owner: coord.
+- [x] 12-23 13:3x: R-1980: Corners by record and triangle, NVIDIA's own form for skinned clusters, on every card; step 2 of the memory order, brief ready; stress battle 10.0 to 7.4 GB (calculated); R-2514: C1 brief ready (step 1), then C2 and C3 (steps 3 and 4): stress 7.4 to 3.4 GB (calculated); R-2542: C1 (one region) is replaced by step 7 of the memory order; a piece may be overwritten only after the last ray request of any kind on that scene; R-2713: step 5: the count limit goes with real sizes; bar: sea1 and stress with 0 soldiers missing on a 12 GB card; R-2526: folded into R-2542 (steps 7 and 8); R-2654: motion of far soldiers drawn as flat cards: patch ready for a coder; R-2653: rays and flat soldiers: 6 MUST, first Ray Tracing Gems II chapter 28 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
