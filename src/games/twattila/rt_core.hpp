@@ -163,6 +163,9 @@ struct Settings {
   bool water_soft = false;
   // RT_REFLECTIONS_SQUARED_LOBE.
   bool reflection_squared_lobe = false;
+  // The screen-space reflections of this frame read the G-buffer's roughness as it is (ssr_nvidia.hpp): with
+  // reflection_squared_lobe the guides hold that roughness without the rays' reflections too.
+  bool screen_chain = false;
   bool reflection_fog = false;  // RT_REFLECTIONS_FOG (the host writes the fog: rt_leg_fog.hlsli)
   bool reflection_graze = false;  // Grazing-Angle Reflections (Experimental): dlaa_bridge.h RT_REFLECTION_GRAZE
   // The local lights' shadows (bridge v9): of the lights the game's light draws had (AddLocalLight) the last frame's

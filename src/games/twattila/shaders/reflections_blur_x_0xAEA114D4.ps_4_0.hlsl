@@ -90,8 +90,15 @@ void main(
 #ifdef RENODX_ATTILA_REFLECT
   if (rt_blur == RT_BLUR_LIT) r2.w = 1e-20f;  // no lit texel under any tap: 0
 #endif
+#ifdef RENODX_ATTILA_REFLECT
+  const int first_tap = (rt_blur == RT_BLUR_CENTRE) ? 4 : 0;
+  const int taps = (rt_blur == RT_BLUR_CENTRE) ? 5 : 9;
+#else
+  static const int first_tap = 0;
+  static const int taps = 9;
+#endif
   [loop]
-  for (int tap = 0; tap < 9; ++tap) {
+  for (int tap = first_tap; tap < taps; ++tap) {
     r4.zw = r1.xy * (float)(tap - 4) + r0.xy;
     r4.xz = r1.zw * (float)min(1, max(-1, tap - 4)) + r4.zw;
     r4.xz = r4.xz * r0.zz;

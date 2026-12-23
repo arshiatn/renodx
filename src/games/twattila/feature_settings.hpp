@@ -745,9 +745,10 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
 
 // The reflections' settings (ssr_hiz.hpp; the game's shader_injection: ssr_hierarchical) for its Graphics section:
 // Reflection Method; with the resolve (shader_injection with ssr_rays: environment_specular_light's reflections),
-// Reflection Denoiser (`denoiser`) and Reflection Rays.
+// Reflection Denoiser (`denoiser`) and Reflection Rays. `nvidia`: the method beside the game's is NVIDIA's (ssr_nvidia.hpp),
+// which has neither of those two.
 template <typename Injection>
-inline std::vector<renodx::utils::settings::Setting*> SsrSettings(Injection* injection, float* denoiser = nullptr) {
+inline std::vector<renodx::utils::settings::Setting*> SsrSettings(Injection* injection, float* denoiser = nullptr, bool nvidia = false) {
   std::vector<renodx::utils::settings::Setting*> settings = {
       new renodx::utils::settings::Setting{
           .key = "ssr_hierarchical",
@@ -756,11 +757,13 @@ inline std::vector<renodx::utils::settings::Setting*> SsrSettings(Injection* inj
           .default_value = 1.f,
           .label = "Reflection Method",
           .section = GRAPHICS_SECTION,
-          .tooltip = "Hierarchical: exact reflections with no gaps, reaching across the screen, usually faster\n"
-                     "(AMD FidelityFX's ray march). Game's: the original.",
-          .labels = {"Game's", "Hierarchical"},
+          .tooltip = (nvidia ? "NVIDIA: rough things reflect softly, smooth ones sharply. Game's: the original."
+                             : "Hierarchical: exact reflections with no gaps, reaching across the screen, usually faster\n"
+                               "(AMD FidelityFX's ray march). Game's: the original."),
+          .labels = {"Game's", (nvidia ? "NVIDIA" : "Hierarchical")},
       },
   };
+  if (nvidia) return settings;
   if constexpr (requires { injection->ssr_rays; }) {
     const auto hierarchical = [injection] { return injection->ssr_hierarchical != 0.f; };
     settings.insert(settings.end(), {
@@ -793,16 +796,17 @@ inline std::vector<renodx::utils::settings::Setting*> SsrSettings(Injection* inj
 }
 
 // Every present: the reflections' settings and which pixels trace this frame (ssr_frame, 0-3). `reconstructing`
+// `nvidia`: SsrSettings', the hierarchical march stays off (the Rays row is not there). `reconstructing`
 // (Reconstructing): every pixel, its Rays row hidden; RR wants no checkerboard rendering (DLSS-RR integration guide p. 18, "practices to be avoided").
 template <typename Injection>
-inline void UpdateSsr(Injection* injection, float denoiser = 0.f, bool reconstructing = false) {
+inline void UpdateSsr(Injection* injection, float denoiser = 0.f, bool reconstructing = false, bool nvidia = false) {
   if constexpr (requires { injection->ssr_rays; }) {
     static uint64_t frame = 0;
     // Effects at Output Resolution: the rays' share of pixels up by the render scale's steps per area (Quality traces
     // Half where 100% traces Quarter), and the game's reflection blur x the render share (ssr00 / ssr01).
     injection->ssr_traced = (reconstructing ? 0.f : std::clamp(injection->ssr_rays - frame_history::EffectSteps(2.f), 0.f, 2.f));
     injection->effects_share = frame_history::effect_share.load(std::memory_order_relaxed);
-    ssr_hiz::Update(injection->ssr_hierarchical != 0.f, denoiser != 0.f, static_cast<int>(injection->ssr_traced));
+    ssr_hiz::Update(injection->ssr_hierarchical != 0.f && !nvidia, denoiser != 0.f, static_cast<int>(injection->ssr_traced));
     injection->ssr_frame = static_cast<float>(++frame % 4);
   } else {
     ssr_hiz::Update(injection->ssr_hierarchical != 0.f, false, 0);

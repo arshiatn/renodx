@@ -3,6 +3,7 @@
 // added to the light. From the 3Dmigoto decompile; the first four reads' mip (uv.y) is the game's own.
 // RenoDX: where the rays' own light stands (rt_reflection_blur.hlsli) it is taken instead of the taps, x the same factor with
 // no occlusion: t5 is read between half-size texels, so a neighbour's (the sky's 0) would darken the outlines.
+// NVIDIA's screen-space reflections (ssr_nvidia.hlsli) are laid over the blurred environment, without the pass's occlusion.
 
 cbuffer camera_VS_PS : register(b0)
 {
@@ -53,6 +54,9 @@ Texture2D<float4> s_blur_parameters_buffer : register(t5);
 #include "../shared.h"
 #endif
 #include "../rt_reflection_blur.hlsli"
+#ifdef RENODX_ATTILA_REFLECT
+#include "../ssr_nvidia.hlsli"
+#endif
 
 
 void main(
@@ -91,12 +95,14 @@ void main(
   if (rt_blur == RT_BLUR_LIT) r5.z = 1e-20f;  // no lit texel under any tap: 0
 #endif
 #ifdef RENODX_ATTILA_REFLECT
-  const int taps = (rt_blur == RT_BLUR_NONE) ? 0 : 9;
+  const int first_tap = (rt_blur == RT_BLUR_CENTRE) ? 4 : 0;
+  const int taps = (rt_blur == RT_BLUR_NONE) ? 0 : ((rt_blur == RT_BLUR_CENTRE) ? 5 : 9);
 #else
+  static const int first_tap = 0;
   static const int taps = 9;
 #endif
   [loop]
-  for (int tap = 0; tap < taps; ++tap) {
+  for (int tap = first_tap; tap < taps; ++tap) {
     r7.zw = r3.xz * (float)(tap - 4) + r0.zw;
     r7.xz = r5.xy * (float)min(1, max(-1, tap - 4)) + r7.zw;
     r8.xyz = gbuffer_channel_1_sampler.SampleLevel(gbuffer_channel_1_sampler_s, r7.xz, 0).xyz;
@@ -159,8 +165,22 @@ void main(
   r0.x = r0.x * r0.y;
   r0.y = r0.z + -r2.w;
   r0.x = r0.x * r0.y + r2.w;
+#ifdef RENODX_ATTILA_REFLECT
+  const float fresnel = r0.x;
+#endif
   r0.x = r3.y * r0.x;
   r0.xyz = r0.xxx * r2.xyz;
   o0.xyz = r3.xzw * r0.xyz;
+#ifdef RENODX_ATTILA_REFLECT
+  // Not where the rays reflect, by this pixel itself: the half-size pass's texel is one of its four.
+  const float material = gbuffer_channel_3_sampler.Load(int3(v0.xy, 0)).w;
+  [branch]
+  if (SsrNvidiaBound()
+      && !(RtReflectionsBound() && (!SsrNvidiaWater(material) || RtWaterReflections()) && !RtWholeBarred(g_flags))) {
+    const float roughness = SsrNvidiaRoughness(gbuffer_channel_1_sampler.Load(int3(v0.xy, 0)).w, material);
+    const float4 chain = SsrNvidiaChain(v0.xy * g_viewport_dimensions.zw, roughness, rt_reflection_flags.w, true);
+    o0.xyz = lerp(o0.xyz, chain.rgb * (fresnel * r2.xyz), chain.a);
+  }
+#endif
   return;
 }
