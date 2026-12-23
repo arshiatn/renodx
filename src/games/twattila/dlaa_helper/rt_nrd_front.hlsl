@@ -30,7 +30,7 @@ static const float SKY_VIEW_Z = 1.0e7f;  // metres: past NRD's range (nrd_d3d12.
 #endif
 #include "./rt_nrd_normal.hlsli"
 
-Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none)
+Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none); a: NRD's material id (aa_rr_guides.cs MaterialId)
 #if defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
 static const uint PATH_GUIDES = 64u;  // rt_path.hlsli's bit, in the trace's path_flags: the rays took the guides' normals
 bool GuidesHeld() { return (path_flags & PATH_GUIDES) != 0u; }
@@ -171,13 +171,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     pair_out_specular[pixel] = shine;
     return;
   }
-  const float3 guide = GuidesHeld() ? guide_normals[pixel].xyz : 0.f;
+  const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;
+  const float3 guide = guide_texel.xyz;
   // Never under the lobes' narrowest: the guide's 0 marks a mirror for the reflections' rays, a torch's highlight there has the
   // game's width, as NRD_FRONT_REFLECT hands it [NV: ShadingHelpers.hlsli:195, the roughness the light was shaded with].
   // Without guides 1: the slot reads 0 then.
   const float roughness = GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA)) : 1.f;
   view_z[pixel] = depth;
-  normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, 0.f);
+  normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, guide_texel.a);
   // The matte light's distance: the two mixed by the torch's share of the light, at most half [NV: NRD README.md:856-863
   // "COMBINED DENOISING OF DIRECT AND INDIRECT LIGHTING"]; one of them unknown: the other's [NV: ShadingHelpers.hlsli:148,
   // "lightDistance == 0"]. [OURS OP-246: mixed after the compression, as REBLUR blurs that one: a sky path's 65504 m would
@@ -249,7 +250,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);
 #endif
   view_z[id.xy] = depth;
-  const float3 guide = GuidesHeld() ? guide_normals[pixel].xyz : 0.f;
+  const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;
+  const float3 guide = guide_texel.xyz;
 #if defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
   const float3 normal = NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz);
 #else
@@ -273,7 +275,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
   const float roughness = 1.f;
 #endif
-  const float4 packed_normal_roughness = NRD_FrontEnd_PackNormalAndRoughness(normal, roughness, 0.f);
+  const float4 packed_normal_roughness = NRD_FrontEnd_PackNormalAndRoughness(normal, roughness, guide_texel.a);
   normal_roughness[id.xy] = packed_normal_roughness;
 #if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
   ambient_view_z[id.xy] = depth;

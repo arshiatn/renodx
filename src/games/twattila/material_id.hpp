@@ -10,10 +10,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <span>
+#include <type_traits>
 
 #include <embed/shaders.h>
 
+#include "../../utils/command_action.hpp"
+#include "../../utils/directx.hpp"
 #include "./compute_bindings.hpp"
 #include "./output_bindings.hpp"
 #include "./pass_timing.hpp"
@@ -22,6 +27,10 @@
 // passes read it that have its targets off (Ray Reconstruction's guides, the Light Bounce's prepare) [NV: RTXPT's 8-bit
 // shader id in its G-buffer, GBufferBindings.hlsli:30, :41-46, :61-63: read per pixel, no copy]. Write: a copy of it, for the
 // Light Bounce's composite alone (light_bounce.hpp material_id_of).
+// Under NRD the add-on marks what each draw is in two bits the game leaves free (InstallMarks), for NRD's material id: the draw
+// knows its material, as NRD-Sample's does [NV: TraceOpaque.cs.hlsl:56-59], and one stencil bit written by the vegetation's own
+// draws is how Crysis 3 kept it for later passes (GDC 2013). The guides pass hands it on in the normals' fourth channel
+// (aa_rr_guides.cs MaterialId), where NRD's own guide holds it too [NV: NRD.hlsli NRD_FrontEnd_PackNormalAndRoughness].
 namespace twattila::material_id {
 
 struct State {
@@ -35,6 +44,66 @@ struct State {
 };
 // Only on the thread of the game's sun draws (the immediate context's), as anti_aliasing.hpp's guides.
 static State state;
+
+// The marks. Attila's own tests never see them: they read bits 0 and 1 alone, or ask the whole byte for 129 (the ground and
+// buildings, which take decals) or 0, and a marked draw writes neither (eight frames' draws: battles by day, by night and at sea,
+// a siege, the campaign).
+constexpr UINT MARK_STRAND = 0x04;  // grass, leaves, branches, far trees, cloth: NRD's strandMaterialID
+constexpr UINT MARK_UNIT = 0x08;    // soldiers and animals
+constexpr UINT TAKES_DECALS = 0x80;
+// Draws are marked (SetMarks): only NRD reads them.
+static std::atomic_bool marks_wanted = false;
+
+// A plant's, sheet's or soldier's draw writes its mark (MarkedShader) beside the game's reference, which is put back after it.
+constexpr auto OnMarkedDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!marks_wanted.load(std::memory_order_relaxed)) return {};
+  static constexpr auto NATIVE = [](const Context& context) {
+    auto* native = reinterpret_cast<ID3D11DeviceContext*>(context.cmd_list->get_native());
+    renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+    return native;
+  };
+  const UINT mark = command.template GetCallbackData<T>().mark;
+  auto* native = NATIVE(command);
+  Microsoft::WRL::ComPtr<ID3D11DepthStencilState> game_state;
+  UINT reference = 0;
+  native->OMGetDepthStencilState(game_state.GetAddressOf(), &reference);
+  if (!game_state || (reference & (mark | TAKES_DECALS)) != 0) return {};
+  D3D11_DEPTH_STENCIL_DESC desc = {};
+  game_state->GetDesc(&desc);
+  // Never where the game's own test asks the reference: it would be another test.
+  const auto asks_nothing = [](D3D11_COMPARISON_FUNC function) {
+    return function == D3D11_COMPARISON_ALWAYS || function == D3D11_COMPARISON_NEVER;
+  };
+  if (desc.StencilEnable == FALSE || (desc.StencilWriteMask & mark) == 0
+      || !asks_nothing(desc.FrontFace.StencilFunc) || !asks_nothing(desc.BackFace.StencilFunc)) {
+    return {};
+  }
+  native->OMSetDepthStencilState(game_state.Get(), reference | mark);
+  return {.finalize_callback = [](Context& drawn, const void*) {
+    auto* drawn_native = NATIVE(drawn);
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> marked_state;
+    UINT marked_reference = 0;
+    drawn_native->OMGetDepthStencilState(marked_state.GetAddressOf(), &marked_reference);
+    drawn_native->OMSetDepthStencilState(marked_state.Get(), marked_reference & ~drawn.template GetCallbackData<T>().mark);
+  }};
+};
+
+// A shader whose draws are marked: a vertex shader, or a pixel shader where that one tells more (the ships' sails are
+// skinned as soldiers are).
+struct MarkedShader {
+  uint32_t hash = 0;
+  UINT mark = 0;
+};
+
+// Before every callback that may draw such a draw itself: none after it would run. `shaders`: static.
+inline void InstallMarks(std::span<const MarkedShader> shaders) {
+  for (const MarkedShader& shader : shaders) {
+    renodx::utils::command_action::Register(
+        OnMarkedDraw, {.shader_hash = shader.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &shader);
+  }
+}
+
+inline void SetMarks(bool wanted) { marks_wanted.store(wanted, std::memory_order_relaxed); }
 
 // The stencil of the depth-stencil texture behind `depth` (a sun draw's depth channel), its byte in g. Null: none to read (the
 // game's MSAA). D3D11 binds it only while that texture is no target, read-only in its depth alone (Attila's sun draws): OutputsOff.

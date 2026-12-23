@@ -104,6 +104,13 @@ RWByteAddressBuffer water_motion_census : register(u4);  // g_water_census: a tr
 #if defined(TW_RR_MODELS)
 // The game's stencil as it is now, in g (material_id.hpp Stencil): 3 skin, 1 what the water draws over it leave. Unbound: 0.
 Texture2D<uint2> game_stencil : register(t11);
+// NRD's material id by the marks the add-on's draws leave in it (material_id.hpp MARK_STRAND, MARK_UNIT: under NRD alone, else
+// 0): 2 grass, leaves and cloth [NV: NRD-Sample Shared.hlsli:62 MATERIAL_ID_HAIR; NRDSettings.h:160 "hair (grass)"], 3 soldiers
+// [OURS OP-260: nrd_d3d12.hpp minMaterialForDiffuse]. A ship's sail has both marks.
+float MaterialId(uint stencil) {
+  if ((stencil & 0x04u) != 0u) return 2.f;
+  return ((stencil & 0x08u) != 0u) ? 3.f : 0.f;
+}
 #endif
 cbuffer guides_camera : register(b0) {
   float4x4 g_inverse_view_projection;  // as the depth was drawn (anti_aliasing.hpp GuidesCamera)
@@ -261,7 +268,11 @@ void main(uint3 id : SV_DispatchThreadID)
 #else
   const float3 f0 = colour.a * (skin ? (float3)1.f : material.rgb);
   specular_albedo[id.xy] = float4(sky ? (float3)0.f : (water ? water_specular : RrSpecularAlbedo(f0, linear_roughness, n_dot_v)), 1.f);
+#if defined(TW_RR_MODELS)
+  normals[id.xy] = float4(world_normal, MaterialId(game_stencil[id.xy].g));
+#else
   normals[id.xy] = float4(world_normal, 0.f);
+#endif
   roughness[id.xy] = sky ? 0.f : (water ? water_roughness : linear_roughness);
 #endif
 }

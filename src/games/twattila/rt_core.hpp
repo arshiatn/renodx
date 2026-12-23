@@ -59,6 +59,9 @@
 #include "./kept_casters.hpp"
 #include "./kept_lights.hpp"
 #include "./light_stacks.hpp"
+#if defined(RENODX_TW_TRACED_GI_FORM)
+#include "./material_id.hpp"
+#endif
 #include "./middle_grey.hpp"
 #include "./nvapi.hpp"
 #include "./pass_dump.hpp"
@@ -6299,6 +6302,10 @@ inline void Update(const Settings& settings) {
   const bool nrd = internal::NrdAsked(settings);
   dlaa_bridge::bridge.nrd_ask_bounce = nrd && settings.light_bounce;
   dlaa_bridge::bridge.nrd_ask_reflections = nrd && settings.reflections;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The sun's denoiser asks no material.
+  material_id::SetMarks(nrd && (settings.ambient_occlusion || settings.light_bounce || settings.reflections || settings.specular_occlusion));
+#endif
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;
   dlaa_bridge::bridge.nrd_reflections = dlaa_bridge::bridge.nrd_ask_reflections && (nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECTIONS) == 0;

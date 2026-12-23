@@ -87,6 +87,10 @@ static constexpr float NRD_RESOLVED_LOBE_FACTOR = 1.333f;
 // README.md:936 "recommended to increase sigmaScale in antilag settings", without a number; the sample traces no quarter
 // rate]. [OURS: the number: NVIDIA's own larger one, NRDSettings.h's "old default was 4.0"; the library's is 2.]
 static constexpr float NRD_QUARTER_SIGMA_SCALE = 4.f;
+// Grass, leaves and cloth in the guide, as the sample's hair [NV: main :3488-3489, Shared.hlsli:62, :100]: thinner than a pixel,
+// so their depth test takes disocclusionThresholdAlternate. Her hair's thickness in metres: every such pixel past half a metre.
+static constexpr float NRD_STRAND_MATERIAL = 2.f;
+static constexpr float NRD_STRAND_METRES = 80e-6f;
 
 // REBLUR's for the Light Bounce and the reflections (main :547-556, :1771-1789). `units_per_metre`: the campaign's world unit
 // is 25 m [NV: NRDSettings.h "if "unit" is not "meter", all default values must be converted"]; must equal the front's
@@ -102,8 +106,12 @@ inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_
       .maxStabilizedFrameNum = frames,
       .fastHistoryClampingSigmaScale = 1.5f,
       .lobeAngleFraction = nrd::ReblurSettings{}.lobeAngleFraction * lobe_factor,
-      .minMaterialForDiffuse = 0.f,   // MATERIAL_ID_DEFAULT, _METAL (:550-551); rt_nrd_front.hlsl packs material 0 everywhere
-      .minMaterialForSpecular = 1.f,
+      // The guide's ids are 0, NRD_STRAND_MATERIAL and 3, soldiers (aa_rr_guides.cs MaterialId). [OURS OP-260: 2, the least id
+      // compared, an app's to choose with its table (NRDSettings.h:326-327; the sample's has metal: 0 and 1, main :550-551): the
+      // ground and what grows on it share their history, a soldier's light never stays on the grass he leaves, whose depth test
+      // is the wide one.]
+      .minMaterialForDiffuse = NRD_STRAND_MATERIAL,
+      .minMaterialForSpecular = NRD_STRAND_MATERIAL,
   };
 }
 
@@ -290,7 +298,7 @@ class Nrd12 {
   // main :3481]). A new rect size continues it: NRD reprojects from rectSizePrev [NV: main :3472-3473, :3481].
   bool Run(ID3D12GraphicsCommandList* list, UINT slot, const std::array<float, 16>& view_projection, const std::array<float, 4>& eye,
            const std::array<float, 2>& drawn_jitter, uint32_t frame,
-           bool restart, uint32_t width, uint32_t height, const void* settings, ID3D12Resource* screen_motion) {
+           bool restart, uint32_t width, uint32_t height, float units_per_metre, const void* settings, ID3D12Resource* screen_motion) {
     const auto row = [&](size_t index) { return std::array<float, 4>{view_projection[index * 4], view_projection[index * 4 + 1], view_projection[index * 4 + 2], view_projection[index * 4 + 3]}; };
     const auto dot3 = [](const std::array<float, 4>& a, const std::array<float, 4>& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
     // clip.w is the view's z (a rigid view, column vectors: the rows' xyz are the view's axes times the projection's
@@ -374,7 +382,9 @@ class Nrd12 {
     common.rectSizePrev[0] = static_cast<uint16_t>(first ? width : last_width_);
     common.rectSizePrev[1] = static_cast<uint16_t>(first ? height : last_height_);
     common.denoisingRange = denoising_range;
-    common.disocclusionThresholdAlternate = 0.1f;  // main :3477, hair's: no pixel is marked as a strand
+    common.disocclusionThresholdAlternate = 0.1f;  // main :3477
+    common.strandMaterialID = NRD_STRAND_MATERIAL;
+    common.strandThickness = NRD_STRAND_METRES * units_per_metre;
     // [OURS OP-258: isHistoryConfidenceAvailable stays off, where the sample has it with SHaRC (main :3483): its confidence is made of
     // SHaRC's gradient, which the helper does not have yet (R-2380).]
     common.frameIndex = frame_index_;

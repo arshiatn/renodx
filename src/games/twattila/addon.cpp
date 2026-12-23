@@ -1990,6 +1990,54 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     {.hash = 0x4657DA8A, .capture_shader = __rt_capture_campaign_tree, .rows_shader = __rt_rows_campaign_tree, .foliage = true, .still = true},
 }});
 
+// NRD's material ids (material_id.hpp InstallMarks). Not the ropes: thousands of draws at sea.
+constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShader::hash>(
+    std::array<twattila::material_id::MarkedShader, 38>{{
+    // Grass (shader models 5 and 4), leaves, branches.
+    {.hash = 0xF3741248, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x01FA9CDE, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x46C616F0, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x5B880546, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xCABCB9D1, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x77B993FD, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xB8C3E83D, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x6EEF4062, .mark = twattila::material_id::MARK_STRAND},
+    // Far trees' cards; the campaign's plants and trees.
+    {.hash = 0x4D50E1C7, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x398BD3DF, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xB2585ABA, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x924D7813, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x819A414C, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x4657DA8A, .mark = twattila::material_id::MARK_STRAND},
+    // Cloth, sails, the symbols drawn on them, the unit banners.
+    {.hash = 0x772B26FF, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x902253FD, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xD11B5EC7, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x202FA188, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xB2CCA764, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xE9C34FAB, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xB06CB969, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x10FE7EBC, .mark = twattila::material_id::MARK_STRAND},
+    // The ships' skinned sails and flags: weightedcloth.hlsl's six G-buffer pixel shaders (rt_material_writers.hpp).
+    {.hash = 0x11EF5BB2, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x1EC6B741, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x56DC88E4, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x74AAF9AD, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xA1170369, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0xA1534802, .mark = twattila::material_id::MARK_STRAND},
+    // Soldiers and animals, and the soldiers drawn as cards.
+    {.hash = 0x5F9CD405, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0x0ECFE74C, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0xDAC80ECC, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0xC2AA8FDA, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0xA691CFF4, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0x372628AB, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0xEA1AEB0E, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0x31B66A15, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0x1B9E7692, .mark = twattila::material_id::MARK_UNIT},
+    {.hash = 0xE42AE09F, .mark = twattila::material_id::MARK_UNIT},
+}});
+
 // The screen-space shadows' Light Through Banners: cloth and sails, the unit banners with Light Through All Banners (as the rays).
 constexpr std::array<twattila::screen_space_shadows::ThinShader, 6> THIN_SHADERS = {{
     {.hash = 0x772B26FF},
@@ -5014,6 +5062,7 @@ bool AttachAddon() {
     // 64-bit only: the 32-bit add-on is frozen.
     twattila::view_share::SetTargetSizes(std::array<const char*, 1>{"g_page_touch_constants"});
   }
+  twattila::material_id::InstallMarks(MARKED_SHADERS);  // before the object motion's: it draws the moving draws itself
   // Before the Light Bounce's (its callback draws the sun draw again).
   twattila::anti_aliasing::Install(LIGHT_BOUNCE_DRAWS, {.shaders = MOTION_SHADERS,
                                                         .wind_pixel_shader = __motion_wind_past,
