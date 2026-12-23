@@ -2177,7 +2177,7 @@ class RtScene12 {
           char* end = nullptr;
           drop_.masks |= std::strtoul(values, &end, 16);
           rest = end;
-          count = (end != values && drop_.masks <= 0xFF) ? 1 : 0;
+          count = (end != values && drop_.masks <= 0xFF && (drop_.masks & SMOKE_INSTANCE) == 0) ? 1 : 0;  // the smoke stands in a scene of its own
         } else {
           while (count < numbers.size()) {
             char* end = nullptr;
@@ -11351,8 +11351,9 @@ class RtScene12 {
         group_slices += std::format("{}{}", group == 0 ? "" : ", ", state[REF_STATE_GROUP_SLICES + group]);
         slices += state[REF_STATE_GROUP_SLICES + group];
       }
-      // The grass census: a kind's rays, those that met grass, those that met a still copy; the first hits (every slice counts
-      // each pixel's) and those off their pixel.
+      // The grass census: a kind's rays, those that met grass, those that met a still copy (camera, paths and reflections: what they
+      // met first; the sun, the lights, the sky contact: the rays nothing but grass stops); the first hits (every slice counts each
+      // pixel's) and those off their pixel.
       std::string grass_hits;
       if (REF_AUX_CENSUS == "grass_hits") {
         const auto counted = [&state](uint32_t word) { return state[word] | (uint64_t{state[word + 1]} << 32); };

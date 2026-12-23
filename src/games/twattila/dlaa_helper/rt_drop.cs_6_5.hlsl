@@ -15,7 +15,7 @@
 // for a tree's trunk, leaves and swaying copy share their place and not their box, so a tree goes whole. `outside` goes by the box
 // as RTXPT's, with Remix's test: also what lies past the far plane.]
 // Modes: DROP_CLEAR (the counts, the table), DROP_TREES (with DROP_FAR: the places of the leaf meshes left out), DROP_WRITE,
-// DROP_BOXES (with DROP_OUTSIDE, when the meshes changed: their boxes).
+// DROP_BOXES (with DROP_OUTSIDE, when the meshes changed: their boxes; rt_kept_boxes' are not in a recording).
 // Build (build.ps1, recorder builds): dxc -T cs_6_5 -Fh rt_drop.h -Vn RT_DROP.
 
 #include "./rt_kept_view.hlsli"
