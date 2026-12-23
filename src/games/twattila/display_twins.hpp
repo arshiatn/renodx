@@ -33,7 +33,7 @@
 // 3.1 "as close to the start of post processing as possible", 3.1.1: every post effect has to take the larger size). The
 // game's targets have the render size: from the upscaler's place on, a pass reads and writes "twins" in their place, the same
 // textures at the display's size. A pass that draws into a twin does so instead of its draw into the game's target.
-// [OURS: the swap at the D3D11 call; the engines NVIDIA documents make their targets in the right size, and Skyrim
+// [OURS OP-251: the swap at the D3D11 call; the engines NVIDIA documents make their targets in the right size, and Skyrim
 // Community Shaders' PerfMode (open-shaders c852424) swaps entries of its game's own target table, which these games don't
 // offer.]
 // One set a game, on its immediate context, on the thread that draws; Declare and Forget on any thread.
@@ -62,7 +62,9 @@ struct Pass {
   bool own_hook = false;          // the game's file draws or skips it itself
   bool covers = true;             // writes every pixel of its target (where it doesn't blend)
   uint32_t guides = 0;            // bits: the pixel stage's t slots with depth or motion (rule 7: stretched, nearest)
+  uint32_t vertex_guides = 0;     // the vertex stage's
   bool sprites_per_pixel = false; // draws two triangles for each texel of its target
+  bool own_size = false;          // its target has a size of its own, even where that is the render size over 2 to 8 (an atlas)
   std::span<const Constant> constants;
 };
 
@@ -252,6 +254,7 @@ struct Command {
   uint32_t* vertex_count = nullptr;           // of a draw without indices
   std::array<uint32_t*, 3> groups = {};       // of a dispatch
   const Pass* pass = nullptr;                 // null: not known
+  uint32_t vertex_shader = 0;                  // its hash, where the add-on asked for it
   std::span<const Constant> vertex_constants;  // the bound vertex shader's own line
 };
 
@@ -321,12 +324,13 @@ class Twins {
   }
 
   // From here on `resources` (the game's) hold `output` (the display's size). `learn`: the frame stays the game's own, only
-  // the twins are made; a frame with the upscaler comes after one that learnt (Learnt).
-  void Open(std::span<ID3D11Resource* const> resources, ID3D11Texture2D* output, bool learn) {
+  // the twins are made; a frame with the upscaler comes after one that learnt (Learnt). `writable`: `output` is a copy of the
+  // game's file, which passes may add to.
+  void Open(std::span<ID3D11Resource* const> resources, ID3D11Texture2D* output, bool learn, bool writable = false) {
     open_ = true;
     learning_ = learn;
-    if (output_ == nullptr || output_->texture.Get() != output) {
-      output_ = std::make_shared<internal::Picture>(internal::Picture{.texture = output, .read_only = true});
+    if (output_ == nullptr || output_->texture.Get() != output || output_->read_only == writable) {
+      output_ = std::make_shared<internal::Picture>(internal::Picture{.texture = output, .read_only = !writable});
       if (output != nullptr) output->GetDesc(&output_->desc);
     }
     for (ID3D11Resource* resource : resources) {
@@ -428,7 +432,7 @@ class Twins {
           slots += (vertex ? " vertex t" : " t") + std::to_string(slot);
           continue;
         }
-        const bool named = !vertex && command.pass != nullptr && slot < 32 && ((command.pass->guides >> slot) & 1u) != 0;
+        const bool named = command.pass != nullptr && slot < 32 && (((vertex ? command.pass->vertex_guides : command.pass->guides) >> slot) & 1u) != 0;
         if (!Scaled() || !(named || (has_entry && found->second.guide))) continue;
         ComPtr<ID3D11Texture2D> texture;
         if (FAILED(resource.As(&texture))) continue;
@@ -489,6 +493,7 @@ class Twins {
       output.texture->GetDesc(&output.desc);
       output.key = original_(resource.Get());
       output.divisor = Divisor(output.desc);
+      if (command.pass != nullptr && command.pass->own_size && output.divisor != 1) output.divisor = 0;
       const auto found = entries_.find(output.key);
       writes_twin = writes_twin || (found != entries_.end() && found->second.holds != nullptr);
     }
@@ -765,6 +770,15 @@ class Twins {
                .linear = 1});
     }
     return true;
+  }
+
+  // `source` over the whole of `target`, each pixel its nearest texel (a picture of the render size over one of the display's).
+  void Stretch(ID3D11DeviceContext1* context, ID3D11Texture2D* source, ID3D11Texture2D* target) {
+    internal::Picture picture = {.texture = target};
+    target->GetDesc(&picture.desc);
+    D3D11_TEXTURE2D_DESC desc = {};
+    source->GetDesc(&desc);
+    Draw(context, GameInput(source, DXGI_FORMAT_UNKNOWN).Get(), {desc.Width, desc.Height}, &picture, DXGI_FORMAT_UNKNOWN);
   }
 
   // The game's pass is drawn into `target` (an R16G16B16A16_FLOAT picture of the render size) as it is, without values

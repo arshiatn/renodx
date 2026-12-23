@@ -25,7 +25,9 @@ float4 Source(float2 position) {
     t_source.GetDimensions(size.x, size.y);
     value = t_source.SampleLevel(s_linear, at / size, 0.f);
   } else {
-    value = t_source.Load(int3(at, 0));
+    // As near to two texels (every third pixel at 2/3): the later one, whichever way the division rounds. 1/512 is half of
+    // the step a sampler's texel positions have in D3D11 (8 bits below the texel).
+    value = t_source.Load(int3(at + (1.f / 512.f), 0));
   }
   // The exponent's bits: isfinite may be left out by the compiler.
   if (g_finite != 0 && any((asuint(value.rgb) & 0x7F800000u) == 0x7F800000u)) value.rgb = 0.f;

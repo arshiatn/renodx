@@ -66,6 +66,7 @@
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../twattila/camera_cut.hpp"
 #include "../twattila/display_twins.hpp"
+#include "../twattila/display_twins_events.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/reflex.hpp"
@@ -1732,16 +1733,7 @@ void SetStatus(std::string_view message) {
 }
 
 // The native immediate context of a command, or null.
-ComPtr<ID3D11DeviceContext1> ImmediateContext(reshade::api::command_list* cmd_list) {
-  auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
-  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
-  ComPtr<ID3D11DeviceContext1> context;
-  if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE
-      || FAILED(native->QueryInterface(IID_PPV_ARGS(context.GetAddressOf())))) {
-    return nullptr;
-  }
-  return context;
-}
+using twattila::display_twins::ImmediateContext;
 
 // The one-frame trace (ryse_frame_trace.txt): tonemap00's PER_BATCH (b0, 9 float4: HDRParams1, HDRColorBalance,
 // SunShafts_SunCol, HDREyeAdaptation, HDRFilmCurve, HDRParams0, HDRBloomColor, HDRParams2, PS_ScreenSize), the level's
@@ -1948,7 +1940,7 @@ constexpr auto PASSES = std::to_array<Pass>({
     {.shader = 0x3CB3A474, .guides = 1u << 1},
     // The depth of field: the scene at a quarter, a sprite for each of its texels into two layers, both over the scene.
     {.shader = HALF_SCENE_SHADER, .constants = TWO_STEP_ROWS},
-    {.shader = 0xF28B6994, .covers = false, .sprites_per_pixel = true},
+    {.shader = 0xF28B6994, .covers = false, .vertex_guides = 1u << 1, .sprites_per_pixel = true},
     {.shader = 0x910E0E0C, .guides = 1u << 3, .constants = FIELD_SIZE},
     // The bloom, the measured light and the sun shafts.
     {.shader = BLOOM_HALF_SHADER, .constants = TWO_STEP_ROWS},
@@ -1982,25 +1974,9 @@ std::atomic<uint64_t> result_frame = UINT64_MAX;  // the last frame with a resul
 std::unique_ptr<FrameInputs> prepared;            // this frame's, until the place; under runtime_mutex
 uint64_t tried_frame = UINT64_MAX;                // the frame whose place was reached; under runtime_mutex
 
-ID3D11Resource* GameResource(ID3D11Resource* resource) {
-  reshade::api::resource game = {0u};
-  renodx::utils::resource::GetResourceInfo({reinterpret_cast<uint64_t>(resource)}, [&](const renodx::utils::resource::ResourceInfo& info) {
-    if (info.is_clone) game = info.fallback;
-  });
-  return (game.handle != 0u) ? reinterpret_cast<ID3D11Resource*>(game.handle) : resource;
-}
-
-ID3D11Resource* CurrentResource(ID3D11Resource* resource) {
-  reshade::api::resource clone = {0u};
-  renodx::utils::resource::GetResourceInfo({reinterpret_cast<uint64_t>(resource)}, [&](const renodx::utils::resource::ResourceInfo& info) {
-    if (info.clone_enabled) clone = info.clone;
-  });
-  return (clone.handle != 0u) ? reinterpret_cast<ID3D11Resource*>(clone.handle) : resource;
-}
-
 // The test's own: a game's texture is never a clone there.
-twattila::display_twins::Twins::Lookup game_resource = GameResource;
-twattila::display_twins::Twins::Lookup current_resource = CurrentResource;
+twattila::display_twins::Twins::Lookup game_resource = twattila::display_twins::GameResource;
+twattila::display_twins::Twins::Lookup current_resource = twattila::display_twins::CurrentResource;
 
 ID3D11Resource* GameTexture(ID3D11View* view) {
   if (view == nullptr) return nullptr;
@@ -2794,9 +2770,14 @@ void UpscaleScene(ID3D11DeviceContext1* context, const FrameInputs& inputs, ID3D
     return give_up();
   }
   const std::array<ID3D11Resource*, 2> holders = {runtime.scene.resource, runtime.scene.copy};
+  // For passes the table doesn't know.
+  const auto set_guides = [&] {
+    for (ID3D11View* const view : {static_cast<ID3D11View*>(inputs.depth.Get()), static_cast<ID3D11View*>(inputs.velocity.Get())}) twins.SetGuide(GameTexture(view));
+  };
   if (!twins.Learnt()) {
     // This frame stays the game's: its passes only show which textures they need.
     twins.Open(holders, runtime.output.resource.Get(), true);
+    set_guides();
     if (inputs.measuring) runtime.performance.End(nullptr);
     return;
   }
@@ -2807,6 +2788,7 @@ void UpscaleScene(ID3D11DeviceContext1* context, const FrameInputs& inputs, ID3D
   }
   runtime.performance.Mark(context);
   twins.Open(holders, runtime.output.resource.Get(), false);
+  set_guides();
   result_frame.store(inputs.frame);
   // For the TAA, which would have read the same.
   runtime.scene.last_depth = inputs.depth;
@@ -2846,38 +2828,13 @@ bool FollowScene(ID3D11DeviceContext1* context, twattila::display_twins::Command
   return twins.Swap(context, *command);
 }
 
-// The bound shaders of a command, for FollowScene.
 template <typename Context>
 bool FollowCommand(Context& command) {
-  using Arguments = typename Context::ArgumentType;
-  constexpr bool COMPUTE = std::is_same_v<Arguments, command_action::DispatchArguments>;
   const auto context = ImmediateContext(command.cmd_list);
   if (!context) return false;
-  const auto pipeline = [&](reshade::api::pipeline_stage stage) {
-    return renodx::utils::state::GetBoundShaderPipeline(command.cmd_list, stage, &command.bound_state_cache).handle;
-  };
-  const auto hash = [&](reshade::api::pipeline_stage stage) {
-    const auto* info = renodx::utils::state::GetBoundPipelineInfo(command.cmd_list, stage, &command.bound_state_cache);
-    if (info == nullptr) return 0u;
-    for (const auto& details : info->shader_details) {
-      if (details.stage == stage) return details.shader_hash;
-    }
-    return 0u;
-  };
-  constexpr auto MAIN_STAGE = COMPUTE ? reshade::api::pipeline_stage::compute_shader : reshade::api::pipeline_stage::pixel_shader;
-  twattila::display_twins::Command followed = {
-      .shader = hash(MAIN_STAGE),
-      .pixel = twattila::display_twins::DeclaredBy(pipeline(MAIN_STAGE)),
-      .compute = COMPUTE,
-  };
-  if constexpr (COMPUTE) {
-    followed.groups = {&command.arguments.group_count_x, &command.arguments.group_count_y, &command.arguments.group_count_z};
-  } else {
-    followed.vertex = twattila::display_twins::DeclaredBy(pipeline(reshade::api::pipeline_stage::vertex_shader));
-    if (std::ranges::find(display::SCREEN_SIZE_VERTEX_SHADERS, hash(reshade::api::pipeline_stage::vertex_shader)) != display::SCREEN_SIZE_VERTEX_SHADERS.end()) {
-      followed.vertex_constants = display::SCREEN_SIZE;
-    }
-    if constexpr (std::is_same_v<Arguments, command_action::DrawArguments>) followed.vertex_count = &command.arguments.vertex_count;
+  twattila::display_twins::Command followed = twattila::display_twins::MakeCommand(command);
+  if (std::ranges::find(display::SCREEN_SIZE_VERTEX_SHADERS, followed.vertex_shader) != display::SCREEN_SIZE_VERTEX_SHADERS.end()) {
+    followed.vertex_constants = display::SCREEN_SIZE;
   }
   return FollowScene(context.Get(), &followed);
 }
@@ -3098,43 +3055,6 @@ constexpr auto OnTaaBehindUpscaler = []<typename Context>(Context& command) -> c
     return {.bypass = true};
   }
 };
-
-// Clears and copies of game textures from the place on, before the resource upgrades take them (their clones).
-bool OnClearTarget(reshade::api::command_list* cmd_list, reshade::api::resource_view view, const float color[4], uint32_t rect_count,
-                   const reshade::api::rect* rects) {
-  if (!display::watching.load(std::memory_order_relaxed)) return false;
-  const auto context = ImmediateContext(cmd_list);
-  if (!context) return false;
-  std::vector<D3D11_RECT> boxes;
-  for (const auto& rect : std::span(rects, rects != nullptr ? rect_count : 0u)) boxes.push_back({rect.left, rect.top, rect.right, rect.bottom});
-  const std::lock_guard runtime_lock(runtime_mutex);
-  display::twins.OnClear(context.Get(), reinterpret_cast<ID3D11RenderTargetView*>(view.handle), color, boxes);
-  return false;
-}
-
-bool OnCopyTexture(reshade::api::command_list* cmd_list, reshade::api::resource source, reshade::api::resource target) {
-  if (!display::watching.load(std::memory_order_relaxed)) return false;
-  const auto context = ImmediateContext(cmd_list);
-  if (!context) return false;
-  const std::lock_guard runtime_lock(runtime_mutex);
-  return display::twins.OnCopy(context.Get(), reinterpret_cast<ID3D11Resource*>(source.handle), reinterpret_cast<ID3D11Resource*>(target.handle), nullptr, 0, 0);
-}
-
-bool OnCopyTextureBox(reshade::api::command_list* cmd_list, reshade::api::resource source, uint32_t source_subresource,
-                      const reshade::api::subresource_box* source_box, reshade::api::resource target, uint32_t target_subresource,
-                      const reshade::api::subresource_box* target_box, reshade::api::filter_mode) {
-  if (!display::watching.load(std::memory_order_relaxed) || source_subresource != 0 || target_subresource != 0) return false;
-  const auto context = ImmediateContext(cmd_list);
-  if (!context) return false;
-  D3D11_BOX box = {.back = 1};
-  if (source_box != nullptr) {
-    box = {static_cast<UINT>(source_box->left), static_cast<UINT>(source_box->top), 0, static_cast<UINT>(source_box->right), static_cast<UINT>(source_box->bottom), 1};
-  }
-  const std::lock_guard runtime_lock(runtime_mutex);
-  return display::twins.OnCopy(context.Get(), reinterpret_cast<ID3D11Resource*>(source.handle), reinterpret_cast<ID3D11Resource*>(target.handle),
-                               (source_box != nullptr ? &box : nullptr), (target_box != nullptr ? static_cast<UINT>(target_box->left) : 0u),
-                               (target_box != nullptr ? static_cast<UINT>(target_box->top) : 0u));
-}
 
 // The game's motion draws of its blended objects, before its TAA: the hair's first into the upscalers' motion
 // (hair_motion.hpp). The draw itself is for the game's motion blur of objects: left out while the player has that off.
@@ -5105,24 +5025,6 @@ inline void DrawAudio(bool advanced) {
 // dispatch, device_loss::InstallLast its last handlers): `module` is the add-on's, for frame generation's folder.
 // Frame generation's HUD-less image goes through the HDR part's swap chain shaders with its shader constants
 // (`injection_bytes` at `injection`, register b13).
-// Before the resource upgrades' own events (addon.cpp): the game's clears and copies by its own textures, and what its shaders
-// declare.
-inline void InstallFrameEvents() {
-  reshade::register_event<reshade::addon_event::init_pipeline>(twattila::display_twins::OnInitPipeline);
-  reshade::register_event<reshade::addon_event::destroy_pipeline>(twattila::display_twins::OnDestroyPipeline);
-  reshade::register_event<reshade::addon_event::clear_render_target_view>(OnClearTarget);
-  reshade::register_event<reshade::addon_event::copy_resource>(OnCopyTexture);
-  reshade::register_event<reshade::addon_event::copy_texture_region>(OnCopyTextureBox);
-}
-
-inline void UninstallFrameEvents() {
-  reshade::unregister_event<reshade::addon_event::init_pipeline>(twattila::display_twins::OnInitPipeline);
-  reshade::unregister_event<reshade::addon_event::destroy_pipeline>(twattila::display_twins::OnDestroyPipeline);
-  reshade::unregister_event<reshade::addon_event::clear_render_target_view>(OnClearTarget);
-  reshade::unregister_event<reshade::addon_event::copy_resource>(OnCopyTexture);
-  reshade::unregister_event<reshade::addon_event::copy_texture_region>(OnCopyTextureBox);
-}
-
 inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_t> pixel_code, const void* injection, UINT injection_bytes) {
   if (attached) return;
   // Settings apply at launch, without opening the overlay.

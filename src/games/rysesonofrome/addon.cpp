@@ -2633,7 +2633,9 @@ bool AttachAddon() {
   // command_action's event handler; with the DevKit loaded first, its draw callback still runs before this one.
   reshade::register_event<reshade::addon_event::draw>(back_buffer_fix::OnDraw);
   reshade::register_event<reshade::addon_event::draw_indexed>(back_buffer_fix::OnDrawIndexed);
-  rysesonofrome::graphics::InstallFrameEvents();
+  twattila::display_twins::InstallEvents({.twins = &rysesonofrome::graphics::display::twins,
+                                          .mutex = &rysesonofrome::graphics::runtime_mutex,
+                                          .watching = &rysesonofrome::graphics::display::watching});
   renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH, &shader_injection);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   // The fast draw dispatch with the resource upgrades' gate (the swap chain mod's view cloning registers them).
@@ -2688,7 +2690,7 @@ void DetachAddon() {
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);
   renodx::mods::swapchain::Use(DLL_PROCESS_DETACH, &shader_injection);
-  rysesonofrome::graphics::UninstallFrameEvents();
+  twattila::display_twins::UninstallEvents();
   twattila::test_hooks::Uninstall();
   renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings, nullptr);
   twattila::pass_timing::Uninstall();
