@@ -3276,10 +3276,7 @@ inline void OnInitInputLayout(reshade::api::device* device, reshade::api::pipeli
     soldier_motion::InputLayout said;
     for (const auto& element : std::span(static_cast<const reshade::api::input_element*>(subobject.data), subobject.count)) {
       if (element.buffer_binding >= next_offsets.size()) continue;
-      const UINT bytes = reshade::api::format_row_pitch(element.format, 1);
-      UINT& next_offset = next_offsets[element.buffer_binding];
-      const UINT offset = (element.offset == D3D11_APPEND_ALIGNED_ELEMENT ? (next_offset + std::min(bytes, 4u) - 1) & ~(std::min(bytes, 4u) - 1) : element.offset);
-      next_offset = offset + bytes;
+      const UINT offset = vertex_fetch::ElementOffset(element.offset, reshade::api::format_row_pitch(element.format, 1), &next_offsets[element.buffer_binding]);
       auto& kept = said.elements.emplace_back(soldier_motion::InputLayout::Element{.name = (element.semantic != nullptr ? element.semantic : ""),
                                                                                    .index = element.semantic_index,
                                                                                    .format = static_cast<DXGI_FORMAT>(element.format),
