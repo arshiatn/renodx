@@ -23,7 +23,8 @@ struct NeeatFirstSurface {
   float3 LightAt(uint light) {
     if (light >= listed_lights) return 0.f;
     if ((lights_in_bounce & LIGHTS_ALL) == 0u && (light >= 128u || SetBit(surface.members, light) == 0u)) return 0.f;
-    return DiLight(surface.texel, surface.position, DiLightOf(light, false));
+    const DiLocalLight torch = DiLightOf(light, false);
+    return DiLight(surface.texel, surface.position, torch, torch.place.xyz);
   }
 };
 
@@ -50,7 +51,8 @@ void main(uint3 id : SV_DispatchThreadID) {
       // aim at the centre without it (rt_rtxdi_bridge.hlsli RAB_SamplePolymorphicLight).
       const float2 random = float2(NeeatRandom(rng), NeeatRandom(rng));
       float point_chance;
-      if (!DiVisible(origin, LightPoint(origin, ListedLightOf(pick.light, false).place.xyz, light_size, random, point_chance))) continue;
+      const DiLocalLight torch = DiLightOf(pick.light, false);
+      if (!DiVisible(origin, LightPoint(origin, torch.place.xyz, light_size, random, torch.real, point_chance))) continue;
       light += NeeatLight(light_sampler, pick, point_chance, path, rng);
     }
   }

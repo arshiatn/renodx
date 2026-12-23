@@ -1240,6 +1240,7 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
     LightPick pick;
     float weight;
     float3 place;
+    bool real;
 #if defined(PATH_REGIR)
     if (TORCH_REGIR) {
       RTXDI_RandomSamplerState rng = RabSampler(own_seed + uint4(0u, 0u, 0u, TORCH_KIND_SHIFT));
@@ -1248,7 +1249,9 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
           RTXDI_InitializeLocalLightSelectionContextReGIRRIS(rng, RegirLights(), RegirLightTiles(), regir, at);
       pick = PickTorchLight(cell, surface, normal, rng);
       weight = pick.weight;
-      place = ListedLightOf(pick.index, false).place.xyz;
+      const ListedLight torch = ListedLightOf(pick.index, false);
+      place = torch.place.xyz;
+      real = (torch.kind & TORCH_REAL) != 0u;
     } else
 #endif
     {
@@ -1256,12 +1259,13 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
       pick = PickLocalLight(surface, normal, Random(own_seed), total);
       weight = total / max(pick.weight, 1e-30f);
       place = lights[pick.index].xyz;
+      real = LightReal(pick.index);
     }
     if (pick.weight <= 0.f) continue;
     float chance;
     const float2 random = float2(Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT)),
                                  Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT + TORCH_KIND_SHIFT)));
-    const float3 to_point = LightPoint(surface, place, light_size, random, chance) - surface;
+    const float3 to_point = LightPoint(surface, place, light_size, random, real, chance) - surface;
     const float point_distance = length(to_point);
     if (LightReaches(surface, to_point / point_distance, point_distance)) sum += pick.arriving * weight;
   }

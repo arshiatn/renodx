@@ -75,7 +75,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(picked, surface, RTXDI_GetDIReservoirSampleUV(reservoir));
     const float weight = RTXDI_GetDIReservoirInvPdf(reservoir);
     if (light_sample.light != RTXDI_InvalidLightIndex && weight > 0.f && RAB_GetConservativeVisibility(surface, light_sample)) {
-      light = Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false))) * weight;
+      light = Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false), light_sample.position)) * weight;
     }
   }
   float exact = 0.f;
@@ -83,7 +83,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     [loop]
     for (uint torch = 0u; torch < listed_lights; ++torch) {
       const DiLocalLight lit = DiLightOf(torch, false);
-      const float arriving = Luminance(DiLight(surface.texel, surface.position, lit));
+      const float arriving = Luminance(DiLight(surface.texel, surface.position, lit, lit.place.xyz));
       if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact += arriving;
     }
   }

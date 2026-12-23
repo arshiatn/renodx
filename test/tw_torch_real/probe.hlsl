@@ -1,0 +1,109 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// The helper's own real light (torch_falloff.hlsli, rt_scene.hlsli, rt_light_point.hlsli, rt_di_surface.hlsli) on tests.cpp's
+// cases. A fault's build takes a changed copy of one of the files (*_FILE); the include guards leave the real one out then.
+#if !defined(FALLOFF_FILE)
+#define FALLOFF_FILE "../../src/games/twattila/torch_falloff.hlsli"
+#endif
+#if !defined(SCENE_FILE)
+#define SCENE_FILE "../../src/games/twattila/dlaa_helper/rt_scene.hlsli"
+#endif
+#if !defined(SURFACE_FILE)
+#define SURFACE_FILE "../../src/games/twattila/dlaa_helper/rt_di_surface.hlsli"
+#endif
+#if !defined(POINT_FILE)
+#define POINT_FILE "../../src/games/twattila/dlaa_helper/rt_light_point.hlsli"
+#endif
+#include FALLOFF_FILE
+#include SCENE_FILE
+#include "../../src/games/twattila/dlaa_helper/rt_camera.hlsli"
+#include "../../src/games/twattila/dlaa_helper/rt_light_tiles.hlsli"
+#include SURFACE_FILE
+#include POINT_FILE
+
+// Two a case: the surface's place and its light; its normal. A case's radius is light_size (a dispatch a radius).
+StructuredBuffer<float4> cases : register(t0, space9);
+StructuredBuffer<uint4> texels : register(t1, space9);  // a case's light surface: matte, half glossy, skin
+RWStructuredBuffer<float4> results : register(u0, space9);  // three a case
+
+static const uint SIDE = 256u;  // even points of the sphere, a side
+
+[numthreads(1, 1, 1)]
+void Light(uint3 id : SV_DispatchThreadID) {
+  const float3 surface = cases[id.x * 2u].xyz;
+  const uint index = (uint)cases[id.x * 2u].w;
+  const float3 normal = cases[id.x * 2u + 1u].xyz;
+  const DiLocalLight light = DiLightOf(index, false);
+  // Of the sphere as this surface sees it: shrunk to 0.99 of the distance (squared) where the surface is in it.
+  const float3 to_center = light.place.xyz - surface;
+  const float falloff_radiance = (light.linear_falloff ? TORCH_FIT_LINEAR : TORCH_FIT_SMOOTH) * light.place.w * light.place.w
+                                 / (3.14159265f * min(light_size * light_size, 0.99f * dot(to_center, to_center)));
+  float2 mean = 0.f;     // at a hit, at the first surface
+  float worst = 0.f;     // the sphere's radiance over LightPoint's chance against the falloff toward that point
+  [loop]
+  for (uint row = 0u; row < SIDE; ++row) {
+    float2 sum = 0.f;
+    [loop]
+    for (uint column = 0u; column < SIDE; ++column) {
+      float chance, light_distance;
+      float3 direction;
+      const float3 light_point = LightPoint(surface, light.place.xyz, light_size, (float2(row, column) + 0.5f) / SIDE, light.real, chance);
+      sum.x += LightArriving(index, surface, normal, light_point, direction, light_distance).r;
+      sum.y += DiLight(texels[id.x * 3u], surface, light, light_point).r;
+      const float falloff = TorchFalloffAtPoint(light.linear_falloff, distance(light.place.xyz, surface), light.place.w, light_size);
+      worst = max(worst, abs(falloff_radiance / (chance * max(falloff, 1e-30f)) - 1.f));
+    }
+    mean += sum / (SIDE * SIDE);
+  }
+  float3 direction;
+  float light_distance;
+  float center = LightArriving(index, surface, normal, direction, light_distance).r;
+  // The whole list's torch gives what b4's of the same number does.
+  float listed_distance;
+  const float listed = ListedLightArriving(index, surface, normal, direction, listed_distance).r;
+  if (abs(listed - center) > 1e-6f * center || listed_distance != light_distance) center = -1.f;
+  results[id.x * 3u] = float4(mean, center, DiLight(texels[id.x * 3u], surface, light, light.place.xyz).r);
+
+  // The game's light of the same lamp with its material: real / game, over the two falloffs' ratio (0: the game's is dark).
+  DiLocalLight game = light;
+  game.real = false;
+  const float reach_left = 1.f - saturate(distance(light.place.xyz, surface) / light.place.w);
+  const float share = TorchFalloff(light.linear_falloff, distance(light.place.xyz, surface), light.place.w)
+                      / max(light.linear_falloff ? reach_left : (reach_left * reach_left), 1e-30f);
+  float2 material = 0.f;
+  for (uint model = 0u; model < 2u; ++model) {
+    const float3 here = DiLight(texels[id.x * 3u + 1u + model], surface, game, light.place.xyz);
+    if (all(here > 0.f)) {
+      const float3 ratio = DiLight(texels[id.x * 3u + 1u + model], surface, light, light.place.xyz) / (here * share);
+      material[model] = 1.f + max(abs(ratio.r - 1.f), max(abs(ratio.g - 1.f), abs(ratio.b - 1.f)));
+    }
+  }
+  results[id.x * 3u + 1u] = float4(worst, material, light_distance);
+}
+
+// The kinds 0 to 15 as this trace's list and the last one's say them: linear, real, each.
+[numthreads(1, 1, 1)]
+void Kinds(uint3 id : SV_DispatchThreadID) {
+  const DiLocalLight now = DiLightOf(id.x, false);
+  const DiLocalLight last = DiLightOf(id.x, true);
+  results[id.x] = float4(now.linear_falloff, now.real, last.linear_falloff, last.real);
+}
+
+// The share of rays that reach the lamp from a surface behind a wall, and its real light without the wall.
+[numthreads(1, 1, 1)]
+void Wall(uint3 id : SV_DispatchThreadID) {
+  const float3 surface = cases[id.x * 2u].xyz;
+  const uint index = (uint)cases[id.x * 2u].w;
+  float seen = 0.f;
+  float chance;
+  [loop]
+  for (uint ray = 0u; ray < 256u; ++ray) {
+    seen += DiVisible(surface, LightPoint(surface, lights[index].xyz, light_size, (float2(ray % 16u, ray / 16u) + 0.5f) / 16.f, true, chance)) ? 1.f : 0.f;
+  }
+  float3 direction;
+  float light_distance;
+  results[id.x] = float4(seen / 256.f, LightArriving(index, surface, cases[id.x * 2u + 1u].xyz, direction, light_distance).r, light_distance, 0.f);
+}

@@ -100,7 +100,7 @@ float RAB_GetLightTargetPdfForVolume(RAB_LightInfo light, float3 center, float r
   const float falloff = 1.f - min(average, min(0.5f * (inside + reach), lerp(reach, outside, 0.0625f))) / reach;
   // guard output: a negative colour the addon sends counts as 0, as LightArriving's (rt_scene.hlsli) and DiLight's
   // (B2); box O-MA3 (the census of AddLocalLight colours).
-  return Luminance(max(torch.colour, 0.f)) * ((torch.kind == LIGHT_LINEAR) ? falloff : falloff * falloff);
+  return Luminance(max(torch.colour, 0.f)) * (((torch.kind & LIGHT_LINEAR) != 0u) ? falloff : falloff * falloff);
 }
 
 // InitialSampling.hlsli's others (not called here).
@@ -114,9 +114,9 @@ RAB_LightSample RAB_EmptyLightSample() {
 // radius light_size, even over the solid angle it covers there (its near side), else its centre.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight. [NV: RTXPT
 // Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107 SphereLight::CalcSample, :278 PointLight::CalcSample]. The
-// target stays the game's light, which its shader takes from the light's centre (RAB_GetLightSampleTargetPdfForSurface):
-// that sphere's radiance over this pdf, so every point of it weighs the same. [OURS: a surface inside the sphere takes its
-// centre: RTXPT's gets no light there, the game lights it.]
+// target is the light from that point over this pdf (RAB_GetLightSampleTargetPdfForSurface): the game's light, which its shader
+// takes from the light's centre, is the same for every point; a real one (torch_falloff.hlsli) is the point's. A surface inside
+// the sphere takes its centre [NV: the forest sample's shaders/scene/light_sampling.h:44-46; RTXPT's gets no light there].
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
   RAB_LightSample light_sample = RAB_EmptyLightSample();
   // (A light of the last list is a place in it: RAB_TranslateLightIndex, or the last trace's own reservoir's.)
@@ -174,7 +174,7 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
     const uint listed = light_sample.last ? OtherListed(light_sample.light, false) : light_sample.light;
     if (listed >= 128u || SetBit(surface.members, listed) == 0u) return 0.f;
   }
-  const float target = Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, light_sample.last)));
+  const float target = Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, light_sample.last), light_sample.position));
   // guard inert: a NaN target, only from a non-finite colour the addon sends (inf x 0): at d = 0 DiLight is 0, not NaN
   // (its NaN direction meets max / saturate, which return the other operand / 0:
   // spec:dxspecs@ba0b51c:d3d/archive/D3D11_3_FunctionalSpec.htm:442, :28865); proof pdf_1127-W4-7 (W4 part 7 passes

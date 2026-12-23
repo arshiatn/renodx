@@ -60,7 +60,7 @@ struct RtLight {
   float place[3];
   float reach;
   float colour[3];
-  uint32_t kind;  // RT_LIGHT_SMOOTH, RT_LIGHT_LINEAR
+  uint32_t kind;  // RT_LIGHT_SMOOTH, RT_LIGHT_LINEAR, beside it RT_LIGHT_REAL
 };
 static_assert(sizeof(RtLight) == 32);
 // The lit mask's tiles (v31): a tile's RT_MAX_LIGHTS lights a byte each (RT_NO_LIGHT past the last), its eight words at
@@ -72,6 +72,9 @@ constexpr uint32_t LightTileRows(uint32_t height) { return ((height + RT_LIGHT_T
 // d and reach r.
 constexpr uint8_t RT_LIGHT_SMOOTH = 0;  // (1 - d / r)^2 (older addons: every light)
 constexpr uint8_t RT_LIGHT_LINEAR = 1;  // 1 - d / r
+// A bit beside the falloff's (kinds 8 and 9; bits 1 and 2 are R-1639's): the light is a real one, RTX Remix's sphere light fitted
+// to that falloff (torch_falloff.hlsli).
+constexpr uint8_t RT_LIGHT_REAL = 8;
 // Shared::rt_di_flags (v32, the addon's; helpers from PT DI step 4c on): Path-Traced Torch Light, NVIDIA's RTXDI lighting
 // the listed torches of each pixel that reaches more than four; their mask words 0, the addon adds the helper's light at
 // the point lights' draw. The addon's rules with it:

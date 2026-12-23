@@ -24,6 +24,8 @@
 //   skinlm). This function leaves V out, so a caller can only multiply V onto its result (after lowdef's saturate):
 //   exact for a V of 0 or 1 (a ray's); a fractional V (the game's PCF) can be 1-2 ulp off, and more with lowdef.
 //   Pass the light's centre as `light.xyz` (it sets the falloff distance too), not a sample on its disk.
+// A real light (torch_falloff.hlsli) lights the same material through TwPointLightAlong, with its own falloff and the
+// direction from its point; without lowdef's saturate, which no NVIDIA light has.
 // fxc (SM4 / SM5) and dxc (SM6) alike: fp32 only, no wave intrinsics, no infinity needed. Every DXBC mad is a mad()
 // and acos is written out, and the result is precise: so fxc cannot regroup a product (it did in skinlm's wrap light)
 // and dxc keeps no fast fmul / fadd or Acos of its own (both cost bit-exactness). The precise reaches back into the
@@ -44,8 +46,17 @@ struct TwPointLightSurface {
   uint model;  // stencil & 3
 };
 
-// One light's rgb at the pixel: `light` its position (xyz) and reach (w), `colour` as the add-on sends it (unscaled),
-// `linear_falloff` its draw's falloff, `diffuse_scale` the sun texture's texel 2 w (0.004: the game's HDR, g_hdr_on > 0;
+// The game's falloff of `light` (its position, w its reach) at `position`, and the direction from it.
+float TwPointLightFalloff(float3 position, float4 light, bool linear_falloff, out float3 light_to_pixel) {
+  const float3 from_light = position - light.xyz;
+  const float distance_squared = dot(from_light, from_light);
+  light_to_pixel = from_light * rsqrt(distance_squared);
+  const float reach_left = 1.f - saturate(sqrt(distance_squared) / light.w);
+  return linear_falloff ? reach_left : (reach_left * reach_left);
+}
+
+// One light's rgb at the pixel: `light_to_pixel` the direction from it, `falloff` its share there (TwPointLightFalloff's: the
+// game's), `colour` as the add-on sends it (unscaled), `diffuse_scale` the sun texture's texel 2 w (0.004: the game's HDR, g_hdr_on > 0;
 // 1: its SDR constants; 0: unknown, the sun texel not written yet: do not shade, as any value outside (0, 1) takes the
 // SDR constants, 250x / 273x too bright for an HDR game), `ssao` the slm pixel's SSAO (1 = without SSAO; the caller
 // multiplies it later, see lowdef above), `low_def` the lowdef shaders' saturate. 0 where the model is neither slm nor
@@ -53,18 +64,13 @@ struct TwPointLightSurface {
 // TW_POINT_LIGHT_PARTS (R-2412): the same light in two parts too, without the material's colours in the first, as a denoiser
 // wants it [NV: NRD README.md "Noisy inputs", all materials de-modulated]: matte x TwPointLightMatteColour + shine is the
 // value (highdef, ssao 1). The colour is left out, not divided out: a black one loses nothing.
-float3 TwPointLight(TwPointLightSurface surface, float4 light, float3 colour, bool linear_falloff, float3 camera_position,
-                    float diffuse_scale, float ssao, bool low_def
+float3 TwPointLightAlong(TwPointLightSurface surface, float3 light_to_pixel, float falloff, float3 colour, float3 camera_position,
+                         float diffuse_scale, float ssao, bool low_def
 #if defined(TW_POINT_LIGHT_PARTS)
-                    , out float3 matte, out float3 shine
+                         , out float3 matte, out float3 shine
 #endif
-                    ) {
+                         ) {
   const bool hdr = diffuse_scale > 0.f && diffuse_scale < 1.f;
-  const float3 from_light = surface.position - light.xyz;
-  const float distance_squared = dot(from_light, from_light);
-  const float3 light_to_pixel = from_light * rsqrt(distance_squared);
-  const float reach_left = 1.f - saturate(sqrt(distance_squared) / light.w);
-  const float falloff = linear_falloff ? reach_left : (reach_left * reach_left);
   float3 normal = mad(surface.channel_1.xyz, 2.f, -1.f);
   normal = normal * rsqrt(dot(normal, normal));
   float3 camera_to_pixel = surface.position - camera_position;
@@ -154,6 +160,22 @@ float3 TwPointLight(TwPointLightSurface surface, float4 light, float3 colour, bo
   shine = shine_light;
 #endif
   return low_def ? saturate(lit) : lit;
+}
+
+// The game's light: TwPointLightAlong from `light` (its position, w its reach) with its draw's falloff.
+float3 TwPointLight(TwPointLightSurface surface, float4 light, float3 colour, bool linear_falloff, float3 camera_position,
+                    float diffuse_scale, float ssao, bool low_def
+#if defined(TW_POINT_LIGHT_PARTS)
+                    , out float3 matte, out float3 shine
+#endif
+                    ) {
+  float3 light_to_pixel;
+  const float falloff = TwPointLightFalloff(surface.position, light, linear_falloff, light_to_pixel);
+  return TwPointLightAlong(surface, light_to_pixel, falloff, colour, camera_position, diffuse_scale, ssao, low_def
+#if defined(TW_POINT_LIGHT_PARTS)
+                           , matte, shine
+#endif
+                           );
 }
 
 #if defined(TW_POINT_LIGHT_PARTS)
