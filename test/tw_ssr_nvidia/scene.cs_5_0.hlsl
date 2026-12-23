@@ -4,7 +4,8 @@
  */
 
 // test/tw_ssr_nvidia: an analytic view as the game's G-buffer and as NVIDIA's shaders want it. Kinds 0 and 1:
-// tw_sssr_hits' two scenes; kind 2: a floor (y 0) before a wall (z 60, y 0 to 40), sky above it.
+// tw_sssr_hits' two scenes; kind 2: a floor (y 0) before a wall (z 60, y 0 to 40), sky above it; kind 3: the wall at z 600, the
+// floor's normal that of waves (as the game's water: the surface itself flat).
 #include "../tw_sssr_hits/g1_scene.hlsli"
 
 cbuffer scene : register(b1)
@@ -45,18 +46,24 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const float3 direction = mul(along, (float3x3)g_to_world);  // t is the view depth
   const float3 eye = g_to_world[3].xyz;
   Nearest nearest;
-  if (g_kind == 2u)
+  if (g_kind >= 2u)
   {
     nearest.t = 1e30f;
     nearest.id = ID_SKY;
     nearest.normal = 0.f;
-    const float wall = (60.f - eye.z) / direction.z;
+    const float wall = (((g_kind == 3u) ? 600.f : 60.f) - eye.z) / direction.z;
     const float height = eye.y + wall * direction.y;
     if (direction.y < 0.f)
     {
       nearest.t = -eye.y / direction.y;
       nearest.id = ID_WATER;
       nearest.normal = float3(0.f, 1.f, 0.f);
+      if (g_kind == 3u)
+      {
+        const float2 place = eye.xz + nearest.t * direction.xz;
+        const float2 slopes = 0.1f * cos(float2(dot(place, float2(1.3f, 0.7f)), dot(place, float2(-1.9f, 3.7f))));
+        nearest.normal = normalize(float3(-slopes.x, 1.f, -slopes.y));
+      }
     }
     if (wall > 0.f && wall < nearest.t && height >= 0.f && height <= 40.f)
     {
