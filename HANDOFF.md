@@ -1661,6 +1661,7 @@
 - [x] 12-23 04:4x: R-2545: A2 coded 12-23: one_memory_a2_1223 fb0e461f1; more seeds, not-run rows and two readers before the merge Owner: coord.
 - [x] 12-23 04:5x: R-2808: design + brief_1 done 12-23 (nrd_newest); two readers first; R-2809: brief_2 done (nrd_newest); R-2546: without RR: brief_3 (nrd_newest), last commit, own switch, never default Owner: coord.
 - [x] 12-23 04:5x: merge step 17d: fifteen finished branches are one now Owner: coord.
+- [x] 12-23 04:5x: R-2818: ReSTCV designed 12-23 (paper_tests_paths brief_restcv): no further ray, 3 neighbours each, before and after Ray Reconstruction, still views until the moving bounce is in; tie = the shipped colour; 19 + 3 min of card; R-2560: one contest with match1, pair3, pair3r, + colour, 3 neighbours, pair1 out (paper_tests_paths brief_host); R-2561: comes at once if R-2560 loses at equal time by less than 28 % of its pass, else after its win; R-2564: old gate void, new 5 min gate after Ray Reconstruction; the ~970 lines only after a PASS; R-2549: judged with 1, 2 and 3 paths a pixel at equal time in R-2801 H-5; a tie stays with no reuse; R-1607: Falcor 2 proves our truth on three small scenes (download list first, then ATN), about 60 min after unified runs Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
