@@ -663,9 +663,10 @@ try {
   & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx /c @regir_cpp "/Fo$out/"
   if ($LASTEXITCODE -ne 0) { throw "RTXDI's C++ failed to build (clang-cl exit $LASTEXITCODE)" }
   # The shaders' bytes compile in an object of their own (R-2592), kernels.cpp, made here from the headers above: main.cpp
-  # finds in kernels\, before $out, headers of the same names that only declare each array with its size (its sizeof), so a
-  # C++ change reads none of the bytes' 180 MB of text. A new shader needs only its Dxc line and its #include. /Gw: the
-  # linker drops an array that nothing reads.
+  # finds in kernels\, before $out, headers of the same names that only declare them, so a C++ change reads none of the
+  # bytes' 180 MB of text. Each is a span without its size, so a changed shader leaves main.cpp's text, and its cached
+  # object, as it was; one whose sizeof the C++ asks for is an array with its size (write std::data and std::size instead).
+  # A new shader needs only its Dxc line and its #include. /Gw: the linker drops an array that nothing reads.
   New-Item -ItemType Directory -Force "$out\kernels" | Out-Null
   Remove-Item "$out\kernels\*"  # rt_d3d12.hpp asks __has_include
   Add-Type -TypeDefinition @'
@@ -695,16 +696,26 @@ public static class ShaderHeaders {
 '@
   $headers = @($kernels.Keys)
   $sizes = [ShaderHeaders]::Extract($out, $headers)
+  $sized = @{}
+  Select-String -Path "$PSScriptRoot\*.hpp", "$PSScriptRoot\*.cpp" -Pattern 'sizeof\((\w+)\)' -AllMatches | ForEach-Object { $_.Matches } | ForEach-Object { $sized[$_.Groups[1].Value] = $true }
   $source = for ($i = 0; $i -lt $headers.Count; ++$i) {
-    [IO.File]::WriteAllText("$out\kernels\$($headers[$i])", "extern const unsigned char $($kernels[$headers[$i]])[$($sizes[$i])];`n")
-    "#include `"kernels/$($headers[$i])`"`nconst unsigned char $($kernels[$headers[$i]])[] = {`n#embed `"kernels/$($headers[$i]).bin`"`n};`n"
+    $name = $kernels[$headers[$i]]
+    $bytes = "[] = {`n#embed `"kernels/$($headers[$i]).bin`"`n};`n"
+    if ($sized[$name]) {
+      [IO.File]::WriteAllText("$out\kernels\$($headers[$i])", "extern const unsigned char $name[$($sizes[$i])];`n")
+      "#include `"kernels/$($headers[$i])`"`nconst unsigned char $name$bytes"
+    } else {
+      [IO.File]::WriteAllText("$out\kernels\$($headers[$i])", "#include <span>`nextern const std::span<const unsigned char> $name;`n")
+      "#include `"kernels/$($headers[$i])`"`nstatic const unsigned char ${name}_BYTES${bytes}constinit const std::span<const unsigned char> $name(${name}_BYTES);`n"
+    }
   }
   [IO.File]::WriteAllText("$out\kernels.cpp", -join $source)
-  & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo /c /O2 /MT /Gw /Brepro -Wno-c23-extensions "/clang:-ffile-prefix-map=$out=out" "$out\kernels.cpp" "/Fo$out/"
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /c /O2 /MT /EHsc /Gw /Brepro -D_ITERATOR_DEBUG_LEVEL=0 -Wno-c23-extensions "/clang:-ffile-prefix-map=$out=out" "$out\kernels.cpp" "/Fo$out/"
   if ($LASTEXITCODE -ne 0) { throw "kernels.cpp failed to build (clang-cl exit $LASTEXITCODE)" }
-  & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx @($regir_cpp -notlike '*.cpp') "/I$out\kernels" "/I$out" "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" `
-    @($regir_cpp -like '*.cpp' | ForEach-Object { "$out\$([IO.Path]::GetFileNameWithoutExtension($_)).obj" }) "$out\kernels.obj" `
-    "/Fo$out/" "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx /c @($regir_cpp -notlike '*.cpp') "/I$out\kernels" "/I$out" "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" "/Fo$out/"
+  if ($LASTEXITCODE -ne 0) { throw "main.cpp failed to build (clang-cl exit $LASTEXITCODE)" }
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo "$out\main.obj" @($regir_cpp -like '*.cpp' | ForEach-Object { "$out\$([IO.Path]::GetFileNameWithoutExtension($_)).obj" }) "$out\kernels.obj" `
+    "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
     $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
     delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll
   if ($LASTEXITCODE -ne 0) { throw "renodx-tw-dlaa64.exe failed to build (clang-cl exit $LASTEXITCODE)" }
