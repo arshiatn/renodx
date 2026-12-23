@@ -1659,6 +1659,7 @@
 - [x] 12-23 04:3x: R-2815: design done 12-23: S1 NVIDIA whole as the default, S2 AMD whole beside it, then one picture pair; two readers first; R-2799: goes away in Attila 64 with R-2815 S1; Thrones: one line at its port; R-2538: 3b after grass_exact is merged; 3c read and right, brief rev 5 in reflect_official Owner: coord.
 - [x] 12-23 04:4x: R-2815: AMD's missing files are here (ATN's yes, 12-23) Owner: coord.
 - [x] 12-23 04:4x: R-2545: A2 coded 12-23: one_memory_a2_1223 fb0e461f1; more seeds, not-run rows and two readers before the merge Owner: coord.
+- [x] 12-23 04:5x: R-2808: design + brief_1 done 12-23 (nrd_newest); two readers first; R-2809: brief_2 done (nrd_newest); R-2546: without RR: brief_3 (nrd_newest), last commit, own switch, never default Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
