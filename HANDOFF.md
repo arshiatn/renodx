@@ -1732,6 +1732,7 @@
 - [x] 12-23 10:3x: R-2769: K0 + K1 MERGED 12-23 (join_1220 8a342cd6c); K2 being coded; R-2770: MERGED 12-23 (join_1220 8a342cd6c); Pharaoh's and Troy's add-ons get built with the final tip Owner: coord.
 - [x] 12-23 10:4x: R-2815: read 12-23: NVIDIA's own ray start and hit shine were missing in our wiring; with them 85 to 98 % of the water's rays end right (58 to 84 % before); going in Owner: coord.
 - [x] 12-23 10:4x: R-1542: read 12-23: five faults found before the ride (our probe would have switched off two processor settings in every start with it), cures ready, go in next; from ATN: Windows Update paused, a PC restart on 12-25 evening, no game on his Steam account elsewhere during the ride Owner: coord.
+- [x] 12-23 10:5x: R-2545: A2 finished 12-23 (3a2081103), being read; the sun's part stays off until last frame's scene is kept (R-2520) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
