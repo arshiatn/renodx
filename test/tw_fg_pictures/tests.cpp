@@ -422,8 +422,13 @@ int Child(char part) {
 
   const ULONGLONG asked = GetTickCount64();
   if (part == 'd') {
-    // The player's desktop: DLSS Frame Generation wants the foreground window.
+    // DLSS Frame Generation wants the foreground window, which a program started in the background may take only through the
+    // foreground thread's input queue.
+    const DWORD foreground_thread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+    const bool attached = foreground_thread != 0 && AttachThreadInput(GetCurrentThreadId(), foreground_thread, TRUE) != FALSE;
+    BringWindowToTop(window);
     SetForegroundWindow(window);
+    if (attached) AttachThreadInput(GetCurrentThreadId(), foreground_thread, FALSE);
     constexpr std::array<float, 16> VIEW_TO_CLIP = {FOCAL * 0.5625f, 0, 0, 0, 0, FOCAL, 0, 0, 0, 0, 1.0005f, 1, 0, 0, -1.0005f, 0};
     bool watched = false;
     while (!watched && GetTickCount64() - asked < 60000) {

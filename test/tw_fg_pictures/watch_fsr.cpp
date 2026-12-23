@@ -2,6 +2,7 @@
 // generation makes the swap chain with is watched (watch.hpp). So is every factory of the process from its first call on: the test
 // has DLSS Frame Generation's chain copied by running FSR's upscaler, which loads this library, before that chain is made.
 #define FFX_API_ENTRY __declspec(dllexport)
+#define _WINDOWS  // ffx_api_loader.h loads nothing without it
 #include "./watch.hpp"
 #include <dx12/ffx_api_dx12.h>
 #include <dx12/ffx_api_framegeneration_dx12.h>
