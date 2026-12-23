@@ -133,6 +133,30 @@ float4 KeptPosition(uint2 pixel) {
   return MovedPlace(previous_positions[uint3(pixel, previous_positions_slice)], history_step);
 }
 
+// LoadNeighbours' (rt_scene.hlsli) of last frame's.
+Neighbours KeptNeighbours(int2 pixel) {
+  const int2 last = int2(width, height) - 1;
+  Neighbours neighbours;
+  neighbours.left = KeptPosition(clamp(pixel - int2(1, 0), 0, last));
+  neighbours.right = KeptPosition(clamp(pixel + int2(1, 0), 0, last));
+  neighbours.above = KeptPosition(clamp(pixel - int2(0, 1), 0, last));
+  neighbours.below = KeptPosition(clamp(pixel + int2(0, 1), 0, last));
+  neighbours.left_2 = KeptPosition(clamp(pixel - int2(2, 0), 0, last));
+  neighbours.right_2 = KeptPosition(clamp(pixel + int2(2, 0), 0, last));
+  neighbours.above_2 = KeptPosition(clamp(pixel - int2(0, 2), 0, last));
+  neighbours.below_2 = KeptPosition(clamp(pixel + int2(0, 2), 0, last));
+  return neighbours;
+}
+
+// This frame's surface normal at a pixel (rt_surface_normal.hlsli).
+float3 SurfaceNormalOf(int2 pixel, float4 position, Neighbours neighbours) {
+  return SurfaceNormalBy(pixel, int2(width, height), position, neighbours, view_projection, sun[uint2(1, 0)].xyz);
+}
+
+float3 SurfaceNormal(int2 pixel, float4 position) {
+  return SurfaceNormalOf(pixel, position, LoadNeighbours(pixel));
+}
+
 float4 ClipOf(float3 world, float4 registers[4]) {
   const float4 position = float4(world, 1.f);
   return float4(dot(position, registers[0]), dot(position, registers[1]), dot(position, registers[2]), dot(position, registers[3]));

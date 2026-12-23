@@ -646,7 +646,8 @@ void OnHelper(const std::filesystem::path& repository, const std::string& dxc, c
   constexpr uint32_t WHOLE_LIST = 32768;  // rt_camera.hlsli LIGHTS_ALL
   helper_rays::Request request = {.triangles = {{-50.f, 0.f, -50.f}, {-50.f, 0.f, 50.f}, {50.f, 0.f, -50.f}, {50.f, 0.f, -50.f}, {-50.f, 0.f, 50.f}, {50.f, 0.f, 50.f}},
                                   .width = WIDTH, .height = HEIGHT, .camera = {3.2f, 6.f, 1.6f}, .mask_width = WIDTH + 32, .mask_height = TILE_ROW + ((HEIGHT / 8) * 2),
-                                  .tile_row = TILE_ROW, .defines = {L"LIGHTS_DI"}};
+                                  .tile_row = TILE_ROW, .defines = {L"LIGHTS_DI"},
+                                  .view_projection = {1.f, 0.f, 0.f, -3.2f, 0.f, 0.f, -1.f, 1.6f, 0.f, 0.f, 0.f, 0.f, 0.f, -1.f, 0.f, 6.f}};
   for (uint32_t y = 0; y < HEIGHT; ++y) {
     for (uint32_t x = 0; x < WIDTH; ++x) request.positions.push_back({(static_cast<float>(x) + 0.5f) * 0.1f, 0.f, (static_cast<float>(y) + 0.5f) * 0.1f, (y < SKY_ROWS) ? 0.f : 1.f});
   }

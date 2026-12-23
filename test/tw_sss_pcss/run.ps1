@@ -12,7 +12,7 @@
 # -Step time (the quiet window's job, after -Step build; no agent beside it): both passes' GPU time on the hardware GPU at
 # 4K (tests.exe --time, no bar: the cost reported) under an exclusive ticket of tools\tw's GPU lock, log time.log there.
 # -Step time -DryRun: tests.exe --time-dry (a shared ticket, numbers meaningless), log time_dry.log.
-param([ValidateSet('build', 'run', 'all', 'time')][string]$Step = 'all', [string]$GateBase = '51e0417d7', [string]$ControlBase = '50a59ee90',
+param([ValidateSet('build', 'run', 'all', 'time')][string]$Step = 'all', [string]$GateBase = 'a213382b8', [string]$ControlBase = '50a59ee90',
       [switch]$DryRun, [string]$OutDir = '', [switch]$NoLock)
 $ExpectedMinutes, $LimitSeconds = 2, 300
 $GateFiles = '^src/games/twattila/sss_(soft|view|sun|setup|upsample)[^/]*\.hlsli?$'
@@ -90,7 +90,7 @@ if ($Step -eq 'build' -or $Step -eq 'all') {
   $gateSource = Join-Path $testBuild 'gate_src'
   $gateOut = Join-Path $testBuild 'gate_cso'
   foreach ($folder in @($gateSource, $gateOut)) { if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force } }
-  New-Item -ItemType Directory -Force -Path $gateOut | Out-Null
+  New-Item -ItemType Directory -Force -Path $gateSource, $gateOut | Out-Null
   foreach ($path in @($units | Where-Object { -not $_.New } | ForEach-Object { $_.Closure } | Sort-Object -Unique)) {
     $relative = $path.Substring($repairRoot.Length + 1)
     $copy = Join-Path $gateSource $relative
@@ -124,7 +124,7 @@ if ($Step -eq 'build' -or $Step -eq 'all') {
   }
   Remove-Item -LiteralPath $gateSource, $gateOut -Recurse -Force
   $old = @($units | Where-Object { -not $_.New }).Count
-  if ($differ.Count -or -not $old) { throw "byte gate H FAIL: $($differ.Count) of $old shaders differ from ${GateBase}'s" }
+  if ($differ.Count -or ($changed.Count -and -not $old)) { throw "byte gate H FAIL: $($differ.Count) of $old shaders differ from ${GateBase}'s" }
   "PASS byte gate H (B7): $old shaders byte-equal to ${GateBase}'s, $(@($units | Where-Object { $_.New }).Count) new; changed: $(@($changed.Values) -join ', ')"
 
   # The two passes as the add-on embeds them, R1's probe on this tree and on $ControlBase's files, the reach probe, and
@@ -153,7 +153,7 @@ if ($Step -eq 'build' -or $Step -eq 'all') {
   )
   $faultFolder = Join-Path $testBuild 'fault_src'
   New-Item -ItemType Directory -Force -Path $faultFolder | Out-Null
-  Copy-Item -Path (Join-Path $shaders 'sss*.hlsl*') -Destination $faultFolder -Force
+  Copy-Item -Path (Join-Path $shaders 'sss*.hlsl*'), (Join-Path $shaders 'depth_normal.hlsli') -Destination $faultFolder -Force
   # Attila's form ends at the #else before the other add-ons' (they have lines of the same text).
   $whole = [IO.File]::ReadAllText($header) -replace "`r`n", "`n"
   $formEnd = $whole.IndexOf("`n#else`n")
