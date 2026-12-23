@@ -82,7 +82,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   const float3 normal = NvidiaPlaneNormal(int2(pixel), InverseViewDepth(int2(pixel)), position.xyz - EYE);
   resolved_positions[id.xy] = float4(position.xyz, PackNormal(normal));
-  const float3 current = traced[id.xy].rgb;
+  // Without a number: none this frame (kept, it would stay in the history).
+  const bool arrived = all(isfinite(traced[id.xy].rgb));
+  const float3 current = arrived ? traced[id.xy].rgb : 0.f;
   float4 kept = 0.f;
   float weights = 0.f;
   const float previous_depth = dot(previous_view_projection[3], float4(position.xyz, 1.f));
@@ -123,5 +125,5 @@ void main(uint3 id : SV_DispatchThreadID) {
   // 1 / N up to the host's frame count [REF: SVGF, Falcor's SVGFReproject.ps.slang:216, :221].
   const float frames = (weights > 1.0003477e-3f) ? min(kept.a / weights + 1.f, settings.x) : 1.f;
   const float3 previous = (weights > 1e-3f) ? kept.rgb / weights : current;
-  resolved[id.xy] = float4(lerp(previous, all(isfinite(current)) ? current : previous, 1.f / frames), frames);
+  resolved[id.xy] = float4(lerp(previous, arrived ? current : previous, 1.f / frames), frames);
 }
