@@ -31,7 +31,7 @@ $faults = @(
   @('M7', 3, $bounce, "`n      run.constants.entries[0] = entry;", "`n      entry.function = D3D11_COMPARISON_ALWAYS;`n      run.constants.entries[0] = entry;"),
   @('M8', 1, 'light_bounce_composite.cs_5_0.hlsl', 'added.rgb, 1.f);', 'added.rgb * ((material & 3u) == 3u ? 0.6f : 1.f), 1.f);',
     'light_bounce_composite_direct'),
-  @('M9', 7, $bounce, "  light_bounce::EndRun(native);`n  return {};", '  return {};'),
+  @('M9', 7, $bounce, "  light_bounce::EndRun(native);`n  if (sun_end_due", '  if (sun_end_due'),
   @('M10', 1, $bounce, '.direct = objects.bounce_scale == 1', '.direct = false && objects.bounce_scale == 1'),
   @('M11', 8, $bounce, 'alpha_reader.store(device, std::memory_order_relaxed);', 'alpha_reader.store(nullptr, std::memory_order_relaxed);'),
   @('M12', 5, $bounce, "        const PredicateOff predicate_off(native);`n        frame_history::KeepCamera", '        frame_history::KeepCamera'),
