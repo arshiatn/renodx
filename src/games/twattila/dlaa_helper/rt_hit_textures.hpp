@@ -1600,7 +1600,7 @@ class HitTextures {
   void RecordProbes(ID3D12GraphicsCommandList2* list) {
     for (const uint32_t id : std::exchange(probes_wanted_, {})) {
       Texture& texture = textures_[id];
-      Probe probe = {.kind = id - 1, .decoded = block_->to_helper.route == hit_textures::ROUTE_DECODED, .value = value_};
+      Probe probe = {.kind = id - 1, .decoded = id - 1 >= hit_textures::PAGE_DECODED_RGBA8 && block_->to_helper.route == hit_textures::ROUTE_DECODED, .value = value_};
       const D3D12_RESOURCE_DESC desc = texture.now.resource->GetDesc();
       UINT64 bytes = 0;
       device_->GetCopyableFootprints(&desc, 0, desc.MipLevels, 0, probe.places.data(), nullptr, nullptr, &bytes);
