@@ -1702,6 +1702,9 @@ enum Census : uint8_t {
 static std::array<std::atomic_uint32_t, CENSUS_COUNT> census = {};
 // The sun's shadow map bound alone for drawing (OnBindTargets, in a traced frame).
 static std::atomic_bool census_sun_map = false;
+// Ray-Traced Shadows Only: the draws now go to the sun's shadow map and are skipped (rt_scene OnBindTargets' last bind;
+// the render thread's).
+static std::atomic_bool skipping_casters = false;
 // The push_descriptors census listens while a trace is still to come (Update); false at a traced frame's end: its
 // trace started at once (the on-demand marker) and its push_descriptors went uncounted.
 static bool census_listening = false;
@@ -6067,6 +6070,11 @@ constexpr auto OnSceneDraw = []<typename T, typename Context>(Context& command) 
   using Arguments = typename Context::ArgumentType;
   if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::IndirectArguments>) {
     if (!internal::active.load(std::memory_order_relaxed) || !dlaa_bridge::bridge.ray_tracing) return {};
+    // Before the draw while Ray-Traced Shadows Only skips it, as below.
+    if (internal::skipping_casters.load(std::memory_order_relaxed)) {
+      internal::CaptureIndirect<Context>(command, nullptr);
+      return {};
+    }
     return {.post_callback = internal::CaptureIndirect<Context>};
   } else if constexpr (!std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
                        && !std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
@@ -6074,7 +6082,10 @@ constexpr auto OnSceneDraw = []<typename T, typename Context>(Context& command) 
   } else {
     // Nothing without the bridge's ray tracing textures (menus: the helper not started; ATN's debug28 menu at 140 fps).
     if (!internal::active.load(std::memory_order_relaxed) || !dlaa_bridge::bridge.ray_tracing) return {};
-    if (!command.template GetCallbackData<SceneShader>().cascade_keep.empty()) {
+    // Before the draw too while Ray-Traced Shadows Only skips it (rt_scene OnCasterDraw, a raw draw event): a post callback
+    // has command_action draw it itself, into the skipped sun map (Thrones' terrain BFD9331A / 0BF40414: 678 draws a frame).
+    if (!command.template GetCallbackData<SceneShader>().cascade_keep.empty()
+        || internal::skipping_casters.load(std::memory_order_relaxed)) {
       internal::CaptureDraw<Context>(command, nullptr);
       return {};
     }

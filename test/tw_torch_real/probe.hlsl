@@ -92,7 +92,7 @@ void Kinds(uint3 id : SV_DispatchThreadID) {
   results[id.x] = float4(now.linear_falloff, now.real, last.linear_falloff, last.real);
 }
 
-// The share of rays that reach the lamp from a surface behind a wall, and its real light without the wall.
+// The share of rays that reach the lamp from a surface behind a wall or before it, and its real light without the wall.
 [numthreads(1, 1, 1)]
 void Wall(uint3 id : SV_DispatchThreadID) {
   const float3 surface = cases[id.x * 2u].xyz;
