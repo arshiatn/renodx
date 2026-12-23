@@ -11,6 +11,9 @@
 // Not there: the checkerboard and the primary surface replacement ([OURS] 28). As in NVIDIA's pass every thread of a group
 // goes through to the store: the boiling filter's barriers wait for all, and a pixel without a surface (or past the picture's
 // edge, in the reservoirs' last block) gets an empty reservoir.
+#if defined(PT_BODY_POINTS)
+#define PT_LAST_NUMBERS  // last frame's reservoirs hold last frame's numbers of the bodies (rt_pt_reservoir.hlsli)
+#endif
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "./rt_pt_boiling.hlsli"
 #include "Rtxdi/PT/BoilingFilter.hlsli"
@@ -26,6 +29,10 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
   parameters.reservoirPosition = pixel;
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   if (RAB_IsSurfaceValid(surface)) parameters.motionVector = PtMotion(pixel, surface.position, surface.view_depth);
+#if defined(PT_LAST_NUMBERS)
+  pt_today = surface;
+  pt_today_moved = RAB_IsSurfaceValid(surface) && SurfaceMoved(pixel, surface);
+#endif
   PT_SET_EYES(parameters)
   RAB_PathTracerUserData user_data = (RAB_PathTracerUserData)0;
   bool kept_previous = false;
