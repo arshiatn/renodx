@@ -8,10 +8,13 @@
 # -Step build: the exes alone (through the build queue), run: what is built. -Cost (ruling V34): only V27's cost arm, the part
 # "cost" in this exe (the in-draw motion in R32G32_FLOAT) and in half_motion's (R16G16_FLOAT): untimed numbers, not a gate;
 # for numbers to keep, run it in a quiet window (no agents).
-param([switch]$NoLock, [switch]$Cost, [string]$Parts = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
+# -SeaTake <a recording's folder with frame_29904 and frame_29905> -SeaMotion <file>: only the part "sea_p7" (sea.hpp), which writes the file for
+# test\tw_game_draws\run.ps1 -Motion. -OutDir: where the exes are.
+param([switch]$NoLock, [switch]$Cost, [string]$SeaTake = '', [string]$SeaMotion = '', [string]$OutDir = '', [string]$Parts = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_rigid'
+if ($OutDir) { $testBuild = $OutDir }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $Rope = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\rope_net_shader'
 $twattila = Join-Path $repairRoot 'src\games\twattila'
@@ -46,7 +49,7 @@ $Controls = @(
   @{ Name = 'geometry_left'; Part = 'soldier'; From = "  } else {`n    RestoreSoldierBindings(native);`n  }"; To = '  }' },
   @{ Name = 'geometry_not_restored'; Part = 'soldier'; From = "  RestoreSoldierBindings(native);`n  ComPtr<ID3D11PixelShader> pixel_shader;"; To = '  ComPtr<ID3D11PixelShader> pixel_shader;' },
   @{ Name = 'numbers_wrong_block'; Part = 'numbers'; From = 'soldiers.draws.back().first_record * soldier_motion::RECORD_BYTES'; To = '0 * soldier_motion::RECORD_BYTES' },
-  @{ Name = 'numbers_half'; Part = 'numbers'; From = 'soldiers.shaders ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format'; To = 'false ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format' },
+  @{ Name = 'numbers_half'; Part = 'numbers'; From = '(soldiers.shaders || objects.sea.pixels) ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format'; To = 'false ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format' },
   @{ Name = 'numbers_page_kept'; Part = 'numbers'; From = 'soldier_motion::NotePageWritten(texture, &objects.soldiers.pages);'; To = '' },
   @{ Name = 'numbers_of_the_vertex'; Part = 'numbers'; From = '(by_triangle ? version.with_record : version.with_vertex_number).Get();'; To = 'version.with_vertex_number.Get();' },
   @{ Name = 'numbers_own_one_unsaid'; Part = 'numbers'; From = 'const bool by_triangle = own_number || state.soldier.geometry_shader;'; To = 'const bool by_triangle = state.soldier.geometry_shader != nullptr;' },
@@ -67,7 +70,7 @@ $Controls = @(
   @{ Name = 'passes_mesh_written'; Part = 'numbers'; From = '  Target(native.Get(), frame);'; To = '' },
   @{ Name = 'passes_waiting_left'; Part = 'numbers'; From = '  internal::LookUpSoldiers(native.Get());'; To = '' },
   @{ Name = 'passes_slots_left'; Part = 'numbers'; From = "soldier_motion::RestoreComputeState(native, game);`n    if (FAILED"; To = 'if (FAILED' },
-  @{ Name = 'passes_resolve_only'; Part = 'numbers'; From = '  if (soldiers.frame == frame && soldiers.resolved_draws < soldiers.draws.size()) {'; To = '  if (soldiers.frame == frame && soldiers.resolved_draws == 0) {' },
+  @{ Name = 'passes_resolve_only'; Part = 'numbers'; From = '  if (soldiers.passes && soldiers.frame == frame && soldiers.resolved_draws < soldiers.draws.size()) {'; To = '  if (soldiers.passes && soldiers.frame == frame && soldiers.resolved_draws == 0) {' },
   @{ Name = 'passes_any_form'; Part = 'numbers'; From = 'if (refused && refused_by_geometry) {'; To = 'if (refused) {' },
   @{ Name = 'passes_all_by_geometry'; Part = 'numbers'; From = 'std::ranges::any_of(soldiers.draws, &soldier_motion::Draw::by_geometry)'; To = 'std::ranges::all_of(soldiers.draws, &soldier_motion::Draw::by_geometry)' },
   @{ Name = 'passes_meshes_held'; Part = 'numbers'; From = 'soldiers.passes->mesh_views.views.clear();'; To = '' },
@@ -120,6 +123,9 @@ try {
     $exits = @($LASTEXITCODE)
     & (Join-Path $testBuild 'motion_rigid_half_motion.exe') $twattila $dump cost $Rope half_motion
     $exits += $LASTEXITCODE
+  } elseif ($SeaTake) {
+    & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump sea_p7 $SeaTake $SeaMotion
+    $exits = @($LASTEXITCODE)
   } else {
     & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump $Parts $Rope
     $exits = @($LASTEXITCODE)

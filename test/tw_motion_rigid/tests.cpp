@@ -86,6 +86,7 @@
 //           game's draw timed with the motion in 32 and in 16 bits (half_motion's exe). Untimed numbers, no bar.
 //   CPU     (R-2372; part "cpu", only when named: this exe and one with the header before) DrawObjectMotion's CPU time a frame over the
 //           12-20 stress replay's moving draws, and its push_descriptors listener's an event. Numbers, no bar here.
+//   T-SEA   (parts "sea", "sea_p7") the battle sea's own motion: sea.hpp has its bars; with soldiers in one frame: T-PASSES' last rows.
 // tests.exe <twattila folder> <the game's shader dump (0x347F3DD9.vs_4_0.cso)> [a part's name, as main lists them; all] [the name
 // of the line this exe's header has changed]
 #include <windows.h>
@@ -329,6 +330,8 @@ struct Host {
   std::vector<uint8_t> rigid_code;
   std::vector<uint8_t> unit_records_code;
   std::vector<uint8_t> capture_code;
+  std::vector<uint8_t> places_code;
+  std::vector<uint8_t> sea_pixels_code;
   std::array<om::MotionShader, 1> rows;
   ComPtr<ID3D11InputLayout> layout;
   ComPtr<ID3D11GeometryShader> motions_out;  // the draw's MOTION0 / MOTION1
@@ -380,7 +383,11 @@ static Host MakeHost(const Row& row, bool past, bool in_draw, std::vector<Change
     host.capture_code = CompileFile("motion_capture" + suffix + "ps_5_0", &changes);
   }
   if (in_draw) {
-    host.draw_code = CompileFile("motion_draw_" + row.name + suffix + row.profile, &changes);
+    host.draw_code = CompileFile("motion_draw_" + row.name + (row.kind == om::MotionKind::SEA ? "_sea." : suffix) + row.profile, &changes);
+  }
+  if (row.kind == om::MotionKind::SEA) {
+    host.places_code = CompileFile("motion_sea_places.cs_5_0", &changes);
+    host.sea_pixels_code = CompileFile("motion_sea_pixels.cs_5_0", &changes);
   }
   host.redraw_pixel_code = CompileFile(row.kind == om::MotionKind::UNIT ? "motion_unit_recorded_past.ps_5_0" : (past ? "motion_wind_past.ps_5_0" : "motion_wind.ps_5_0"), &changes);
   if (past) {
@@ -442,7 +449,7 @@ static void Start(Host* host, const Row& row, bool follows = true) {
   om::internal::targets_kept.store(false);
   om::internal::bindings_kept.store(false);
   host->rows[0] = {.hash = row.hash, .motion_shader = host->motion_code, .kind = row.kind, .record_shader = host->record_code,
-                   .history_textures = row.history_textures, .draw_shader = host->draw_code};
+                   .history_textures = row.history_textures, .draw_shader = host->draw_code, .places_shader = host->places_code};
   om::internal::state.shaders = {.shaders = host->rows,
                                  .wind_pixel_shader = host->redraw_pixel_code,
                                  .unit_pixel_shader = host->redraw_pixel_code,
@@ -450,6 +457,7 @@ static void Start(Host* host, const Row& row, bool follows = true) {
                                  .capture_pixel_shader = host->capture_code,
                                  .rigid_compute_shader = host->rigid_code,
                                  .past_compute_shader = host->past_code,
+                                 .sea_pixels_shader = host->sea_pixels_code,
                                  .note_camera = [](ID3D11Buffer*) {
                                    ++noted_cameras;
                                    camera_cut = cut_told;
@@ -799,6 +807,8 @@ static void Check(bool good, const std::string& name, const std::string& what = 
   std::printf("%s %s%s%s\n", (good ? "PASS" : "FAIL"), name.c_str(), (what.empty() ? "" : ": "), what.c_str());
   failures += (good ? 0 : 1);
 }
+
+#include "./sea.hpp"
 
 // A slowly moving camera 20 m before the objects.
 static Matrix NearCamera(int frame) { return Camera(0.02f * static_cast<float>(frame), 1.5f, -20.f); }
@@ -3293,8 +3303,8 @@ static size_t WrongComputeSlots(const ComputeSlots& slots) {
 // geometry shader of the game's bound (none known behind a soldier: no entry, and it stays bound). And with NVIDIA's own fast geometry shader, checked by
 // fast_geometry_shader.hpp as in the game, its picture and numbers by the same bars; without NVIDIA's functions: the vertex number.
 static void TestSoldierNumbers() {
-  enum Kind : size_t { UNITS, RIGID, WIND, FOUR_BONES, DRAPED, SEA, KINDS };
-  constexpr std::array<const Row*, KINDS> ROWS = {&SOLDIER, &RIGID_SM3, &LEAF, &SOLDIER_FOUR_BONES, &CLOTH, &OCEAN};
+  enum Kind : size_t { UNITS, RIGID, WIND, FOUR_BONES, DRAPED, SEA, BATTLE_SEA, KINDS };
+  constexpr std::array<const Row*, KINDS> ROWS = {&SOLDIER, &RIGID_SM3, &LEAF, &SOLDIER_FOUR_BONES, &CLOTH, &OCEAN, &sea::ROW};
   constexpr UINT NUMBERED = 10;  // the soldiers' draws of a frame that can have numbers
   constexpr UINT PAGE = 256;
   constexpr UINT INDEX_OFFSET = 3 * sizeof(uint16_t);
@@ -3447,6 +3457,8 @@ static void TestSoldierNumbers() {
     enum class Readers : uint8_t { END, MIDDLE, LATE } readers = Readers::END;
     float step = 0.1f;  // the game's seconds a frame
     int frames = FRAMES;
+    bool battle_sea = false;       // drawn between the soldiers
+    bool sea_alone = false;        // and nothing else
     bool other_triangles = false;  // the passes are told other triangles than the drawn ones in five frames, from the third on (the first with a last frame)
   };
   struct Seen {
@@ -3508,6 +3520,7 @@ static void TestSoldierNumbers() {
     shaders.unit_records_compute_shader = hosts[UNITS].unit_records_code;
     shaders.capture_pixel_shader = hosts[DRAPED].capture_code;
     shaders.soldiers = arm.soldiers;
+    if (arm.battle_sea) shaders.sea_pixels_shader = hosts[BATTLE_SEA].sea_pixels_code;
     om::internal::drawn_motion_format.store(arm.half ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R32G32_FLOAT);
     const uint32_t own_vendor = twattila::dlaa_bridge::gpu_vendor.load();
     if (arm.vendor != 0) twattila::dlaa_bridge::gpu_vendor.store(arm.vendor);
@@ -3529,6 +3542,11 @@ static void TestSoldierNumbers() {
     tell(reshade::api::pipeline_subobject_type::pixel_shader, reshade::api::pipeline_stage::pixel_shader, 1, game_pixel_shader.Get(), game_pixel_code);
     tell(reshade::api::pipeline_subobject_type::pixel_shader, reshade::api::pipeline_stage::pixel_shader, 3, draped_pixel_shader.Get(), draped_pixel_code);
     tell(reshade::api::pipeline_subobject_type::pixel_shader, reshade::api::pipeline_stage::pixel_shader, 2, plain_pixel_shader.Get(), plain_pixel_code);
+    std::optional<sea::Rig> sea_rig;
+    if (arm.battle_sea) {
+      sea_rig.emplace(hosts[BATTLE_SEA]);
+      tell(reshade::api::pipeline_subobject_type::pixel_shader, reshade::api::pipeline_stage::pixel_shader, 4, sea_rig->pixel_shader.Get(), sea_rig->pixel_code);
+    }
     const auto tell_layout = [&](auto told, const ComPtr<ID3D11InputLayout>& layout) {
       const reshade::api::pipeline_subobject subobject = {reshade::api::pipeline_subobject_type::input_layout, static_cast<uint32_t>(told.size()), told.data()};
       const auto* subobjects = &subobject;
@@ -3672,6 +3690,7 @@ static void TestSoldierNumbers() {
       size_t thing = 0;
       const auto place_of = [&](size_t of) { return std::array<double, 2>{-9.0 + (static_cast<double>(of % 18) * 1.0) + (0.02 * (arm.last_at_rest ? (std::min)(frame, arm.frames - 2) : frame)), -3.5 + (1.6 * static_cast<double>(of / 18))}; };
       const auto draw_other = [&](size_t kind) {
+        if (arm.sea_alone) return;
         const Host& host = hosts[kind];
         const auto [x, y] = place_of(thing++);
         const Rows placed = At(x, y, 0.0);
@@ -3706,6 +3725,7 @@ static void TestSoldierNumbers() {
       // `hidden` instances that show nothing before the `shown` ones. `again`: the game's bindings of the draw before stay.
       enum class Special : uint8_t { NONE, TWIN, FOUR, GEOMETRY };
       const auto draw_soldiers = [&](UINT hidden, UINT shown, size_t page, size_t mesh_of, bool numbers_fit = true, bool again = false, size_t row = UNITS, Special special = Special::NONE) {
+        if (arm.sea_alone) return;
         const UINT instances = hidden + shown;
         std::vector<Instance> rows_of(size_t{instances} + 2);  // from instance 2 on
         std::vector<std::array<double, 2>> places(instances, std::array<double, 2>{NAN, NAN});
@@ -3843,6 +3863,13 @@ static void TestSoldierNumbers() {
       draw_soldiers(1, 4, 0, 0, false);  // no room in its pixel shader
       draw_soldiers(0, 2, 0, 0, true, false, KINDS);  // the old way, from the page of the next one
       draw_soldiers(0, 1, 0, 0);
+      if (arm.battle_sea) {
+        // Low waves round the eye's own middle: half the things stand in them.
+        const double time = time_now;
+        sea_rig->Write(sea::MakeGrid({camera_x, EYE_Z + sea::MIDDLE}, time, sea::SPOKES, 0.1), sea::SPOKES, sea::MakeIndices(sea::SPOKES));
+        sea_rig->Bind(hosts[BATTLE_SEA], sea::SPOKES);
+        sea_rig->Draw(sea::SPOKES, &rows[BATTLE_SEA]);
+      }
       seen.resolves = 0;
       if (arm.readers == Run::Readers::MIDDLE) read(false, true);
       write_page(0, 50.f + static_cast<float>(frame));  // packed again inside the frame
@@ -4265,6 +4292,36 @@ static void TestSoldierNumbers() {
                         picture_text(seen, game), pixels, not_known, untrue, most_untrue, apart, worst, today_unknown, marks, others, others_apart, seen.bindings_apart, seen.resolves, resolves,
                         seen.views_apart, seen.wrong_bindings, seen.left, seen.kept_wrong, seen.objects_left));
       if (!control_header.empty() && failures != failures_before) break;
+    }
+    // The battle sea among them (sea.hpp): every pixel has the bits it has where the soldiers, or the sea, are drawn alone.
+    for (const auto readers : {Run::Readers::END, Run::Readers::MIDDLE}) {
+      const Seen men = run({.name = "soldiers alone", .soldiers = passes_by_vertex, .readers = readers, .step = STEP});
+      const Seen water = run({.name = "the sea alone", .soldiers = passes_by_vertex, .readers = readers, .step = STEP, .battle_sea = true, .sea_alone = true});
+      const Seen both = run({.name = "both", .soldiers = passes_by_vertex, .readers = readers, .step = STEP, .battle_sea = true});
+      std::array<size_t, 2> pixels = {};
+      size_t apart = 0;
+      size_t marks = 0;
+      size_t not_known = 0;
+      for (size_t at = 0; at < size_t{WIDTH} * HEIGHT; ++at) {
+        std::array<uint32_t, 3> depths = {};
+        for (const auto& [of, depth] : {std::pair{&men, &depths[0]}, std::pair{&water, &depths[1]}, std::pair{&both, &depths[2]}}) std::memcpy(depth, &of->pictures[3][at * 4], 4);
+        const bool of_the_sea = (depths[1] & 0xFFFFFF) < (depths[0] & 0xFFFFFF);
+        const Seen& alone = (of_the_sea ? water : men);
+        apart += (depths[2] != depths[of_the_sea ? 1 : 0] || std::memcmp(&both.pictures[4][at * 8], &alone.pictures[4][at * 8], 8) != 0
+                          || std::memcmp(&both.pictures[5][at * 4], &alone.pictures[5][at * 4], 4) != 0
+                      ? 1u
+                      : 0u);
+        float word = 0.f;
+        std::memcpy(&word, &both.pictures[5][at * 4], 4);
+        if (word == 0.f) continue;
+        ++pixels[of_the_sea ? 1 : 0];
+        marks += (std::fabs(word) > 1.f ? 1u : 0u);
+        not_known += (of_the_sea && word < 0.f ? 1u : 0u);
+      }
+      Check(pixels[0] != 0 && pixels[1] != 0 && apart == 0 && marks == 0 && not_known == 0 && both.bindings_apart == 0 && both.wrong_bindings == 0 && both.kept_wrong == 0 && both.left == 0,
+            std::format("T-SEA with soldiers before and behind it, {}", (readers == Run::Readers::END ? "one reader at the end" : "a reader in the middle too")),
+            std::format("{} pixels of things, {} of the sea: {} apart from each drawn alone, {} marks left, {} of the sea's not known; {} compute slots and {} bindings wrong", pixels[0], pixels[1], apart, marks,
+                        not_known, both.bindings_apart, both.wrong_bindings));
     }
   }
   // Without NVIDIA's functions the row of its name fails (B-FORM's planted fault): SV_PrimitiveID numbers the last frame, all else as it was.
@@ -5097,7 +5154,7 @@ int main(int argc, char** argv) try {
       {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings}, {"numbers", TestSoldierNumbers},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
-      {"surface", TestSurface}, {"dump", TestDump},
+      {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake},
   };
   if (only != "all") {
     std::vector<std::string> names;
@@ -5105,8 +5162,8 @@ int main(int argc, char** argv) try {
     renodx_test::PartNames(only, names);
   }
   for (const auto& [name, part] : parts) {
-    // Several: "word,old". "cost" and "cpu" only when named (timing arms: ruling V34, R-2372).
-    const bool wanted = (only == "all" ? name != "cost" && name != "cpu" : ("," + only + ",").find("," + name + ",") != std::string::npos);
+    // Several: "word,old". "cost" and "cpu" only when named (timing arms: ruling V34, R-2372), "sea_p7" too (it needs a recording).
+    const bool wanted = (only == "all" ? name != "cost" && name != "cpu" && name != "sea_p7" : ("," + only + ",").find("," + name + ",") != std::string::npos);
     if (!wanted) continue;
     part();
   }
