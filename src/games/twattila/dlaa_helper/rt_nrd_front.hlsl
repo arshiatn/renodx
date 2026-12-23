@@ -181,8 +181,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, 0.f);
   // The matte light's distance: the two mixed by the torch's share of the light, at most half [NV: NRD README.md:856-863
   // "COMBINED DENOISING OF DIRECT AND INDIRECT LIGHTING"]; one of them unknown: the other's [NV: ShadingHelpers.hlsli:148,
-  // "lightDistance == 0"]. [OURS OP-246: mixed after the compression, as REBLUR blurs that one: a sky path's 65504 m would
-  // outweigh any torch in metres.]
+  // "lightDistance == 0"]. Both are compressed before they are mixed [NV: NRD .agents/skills/nrd-integration-review/SKILL.md:230;
+  // README.md:333-344]: in metres a sky path's 65504 m would outweigh any torch.
   const float torch_hit = PairHit(torch.w, depth, 1.f);
   const float paths_hit = compressed ? paths.w : PairHit(paths.w, depth, 1.f);
   const float share = min(Luminance(torch.rgb) / max(Luminance(torch.rgb) + Luminance(paths.rgb), 1e-6f), 0.5f);
