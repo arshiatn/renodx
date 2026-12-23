@@ -3431,13 +3431,9 @@ inline void NoteMainCamera(ID3D11Buffer* camera) {
 // seen yet at a pass after NoteMainCamera (not watched, or its upload not found), an eye that is not a number, rows
 // without an inverse, or the pass's camera constants (`bound`) that hold no upload of it this frame (the game's matrices
 // then, the caller's own).
-struct HistoryCameras {
-  std::array<float, 16> view_projection = {};
-  std::array<float, 16> previous_view_projection = {};
-  std::array<float, 16> inverse_view_projection = {};
-  std::array<float, 16> previous_uploaded = {};
-  std::array<float, 3> previous_eye = {};
-};
+// (The structs: frame_history.hpp, for light_bounce.hpp, which this file includes.)
+using frame_history::HistoryCameras;
+using frame_history::HistoryNow;
 
 // The frame, and the camera `bound` (a draw's camera constants) was uploaded with in it; none: not watched, or another view's.
 struct DrawnCamera {
@@ -3453,14 +3449,6 @@ inline DrawnCamera CameraOf(ID3D11Buffer* bound) {
   if (upload != runtime.uploads.end() && upload->frame == runtime.frame && upload->camera.valid) drawn.camera = upload->camera;
   return drawn;
 }
-
-// What a history of the main view reads at its pass after NoteMainCamera (ao_pass.hpp's AO draw, ssr_hiz.hpp's resolve), in
-// one look: the cameras above, whether the camera jitters this frame, and the frame (object_motion::Target's).
-struct HistoryNow {
-  std::optional<HistoryCameras> cameras;
-  bool jittered = false;
-  uint64_t frame = 0;
-};
 
 inline HistoryNow HistoryCamerasNow(ID3D11Buffer* bound) {
   const std::shared_lock lock(internal::runtime.mutex);
@@ -3485,6 +3473,8 @@ inline HistoryNow HistoryCamerasNow(ID3D11Buffer* bound) {
       .inverse_view_projection = frame_history::Stored(*inverse),
       .previous_uploaded = frame_history::Stored(
           frame_history::RowsFromEye(frame_history::JitteredRows(previous.view_projection, previous.jitter_clip), camera.position)),
+      .jitter = camera.jitter_clip,
+      .previous_jitter = previous.jitter_clip,
   });
   for (size_t axis = 0; axis < 3; ++axis) {
     cameras.previous_eye[axis] = static_cast<float>(double{previous.position[axis]} - double{camera.position[axis]});

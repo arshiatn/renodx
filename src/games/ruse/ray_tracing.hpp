@@ -656,7 +656,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
 
   // The camera: the camera pass's inverse view-projection (rows acting on column vectors) and its inverse. The helper's
   // in metres (HELPER_METRES): the view-projection takes them and gives its w, the view depth, in them (its w column x the
-  // scale: NRD takes only a camera whose clip w is the view depth, nrd_d3d12.hpp RigidView), the inverse gives them (its
+  // scale: NRD takes only a camera whose clip w is the view depth, nrd_settings.hpp RigidView), the inverse gives them (its
   // x, y, z rows x the scale), and so do Host::clip_relative's rows: a clip position's offset from the eye (the
   // inverse's row less its w row x the eye), the eye below them. The water march's offset rows are the same in world units.
   // The helper's two matrices are the depth's as drawn (its positions from the depth's texel centres, its projections

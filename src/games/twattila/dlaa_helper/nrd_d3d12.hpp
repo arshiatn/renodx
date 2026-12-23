@@ -20,128 +20,10 @@
 #include <string>
 #include <vector>
 
+#include "../nrd_settings.hpp"
 #include "rt_nrd_pair.h"
 
-// NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, 8f54396, its DXIL shaders in a static library;
-// build.ps1 adds it when build\downloads\nrd holds it, built by its comment there; without it, the built-in denoisers).
-#if __has_include(<NRD.h>)
-#include <NRD.h>
-#define RENODX_NRD 1
-#endif
-
-namespace twattila::dlaa_helper {
-
-// The camera registers (clip = dot(position, row)) of a rigid view: row 3's xyz, clip.w's, of unit length within 0.01, so
-// clip.w is the view's z. Nrd12::Run takes the registers apart only for such a view; RT AO at Half Resolution (NVIDIA)'s
-// history needs one too (rt_d3d12.hpp, R-1994 4.5). Run's test as it was: a NaN length is not refused.
-inline bool RigidView(const float* view_projection) {
-  const float forward_length_squared = (view_projection[12] * view_projection[12]) + (view_projection[13] * view_projection[13])
-                                       + (view_projection[14] * view_projection[14]);
-  return !(std::abs(forward_length_squared - 1.f) > 0.010001825f);
-}
-
-// NRD-Sample's hit distance parameter A [NV: main a4f1be9 NRDSample.cpp:255, :3745]; its B 0.1 and C 20 are the library's.
-static constexpr float NRD_HIT_DISTANCE_METRES = 3.f;
-
-}  // namespace twattila::dlaa_helper
-
 #if defined(RENODX_NRD)
-namespace twattila::dlaa_helper {
-
-// The frame time NRD-Sample counts its history by [NV: NRIFramework Timer.cpp Timer::UpdateFrameTime, main a47ff2ea, its
-// "very smoothed" one; read by NRDSample.cpp:1771]: one a scene, every denoiser's.
-class NrdFrameClock {
- public:
-  // Once a request at `now_ms` (any steady clock); a game frame's later requests change nothing. [OURS: a time over
-  // frames without a request (ray tracing off, a menu) is no frame's time; the sample draws every frame.]
-  void Tick(uint32_t frame, double now_ms) {
-    if (started_ && frame == last_frame_) return;
-    if (started_ && frame == last_frame_ + 1) {
-      const auto delta = static_cast<float>(now_ms - last_ms_);
-      smoothed_ms_ += (delta - smoothed_ms_) / (1.f + ((1000.f / smoothed_ms_) * SMOOTHED_SECONDS));
-    }
-    started_ = true;
-    last_frame_ = frame;
-    last_ms_ = now_ms;
-  }
-  float SmoothedMs() const { return smoothed_ms_; }
-
- private:
-  static constexpr float SMOOTHED_SECONDS = 0.2f;
-  float smoothed_ms_ = 1.f;
-  double last_ms_ = 0.0;
-  uint32_t last_frame_ = 0;
-  bool started_ = false;
-};
-
-// NRD-Sample's settings [NV: NRDSample.cpp, main a4f1be9, and for the occlusion, which main no longer has, sandbox 9262280;
-// test/tw_nrd_settings holds each value]: its history in seconds of `fps`, never past the frames since the last reset
-// (Nrd12::FramesSinceReset).
-static constexpr float NRD_LIGHT_SECONDS = 0.33f;     // main :29, :1775
-static constexpr float NRD_OCCLUSION_SECONDS = 0.5f;  // sandbox :29; also the library's default (NRDSettings.h:214)
-static constexpr uint32_t NRD_MAX_FRAMES = 60;        // main :38
-// The blur's lobe where the denoised SH is resolved at the pixel's own normal, which brings the detail back [NV: main
-// :3751-3752; NRD README.md:938].
-static constexpr float NRD_RESOLVED_LOBE_FACTOR = 1.333f;
-// The antilag's luminance sigma where one pixel of four is traced (Quarter rates, the Light Bounce's coarser grids) [NV: NRD
-// README.md:936 "recommended to increase sigmaScale in antilag settings", without a number; the sample traces no quarter
-// rate]. [OURS: the number: NVIDIA's own larger one, NRDSettings.h's "old default was 4.0"; the library's is 2.]
-static constexpr float NRD_QUARTER_SIGMA_SCALE = 4.f;
-
-// REBLUR's for the Light Bounce and the reflections (main :547-556, :1771-1789). `units_per_metre`: the campaign's world unit
-// is 25 m [NV: NRDSettings.h "if "unit" is not "meter", all default values must be converted"]; must equal the front's
-// parameters (rt_scene.hlsli ReblurHitDistanceParameters). `quarter`: one pixel of four, or fewer, is traced. `seconds`: the
-// history's length. `lobe_factor`: NRD_RESOLVED_LOBE_FACTOR for an SH signal that is resolved, else 1.
-inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_reset, float units_per_metre, bool quarter, float seconds, float lobe_factor) {
-  const uint32_t frames = std::min({std::max(nrd::GetMaxAccumulatedFrameNum(seconds, fps), 1u), frames_since_reset, NRD_MAX_FRAMES});
-  return {
-      .hitDistanceParameters = {.A = NRD_HIT_DISTANCE_METRES * units_per_metre},
-      .antilagSettings = {.luminanceSigmaScale = quarter ? NRD_QUARTER_SIGMA_SCALE : nrd::ReblurAntilagSettings{}.luminanceSigmaScale},
-      .maxAccumulatedFrameNum = frames,
-      .maxFastAccumulatedFrameNum = frames / 5,
-      .maxStabilizedFrameNum = frames,
-      .fastHistoryClampingSigmaScale = 1.5f,
-      .lobeAngleFraction = nrd::ReblurSettings{}.lobeAngleFraction * lobe_factor,
-      .minMaterialForDiffuse = 0.f,   // MATERIAL_ID_DEFAULT, _METAL (:550-551); rt_nrd_front.hlsl packs material 0 everywhere
-      .minMaterialForSpecular = 1.f,
-  };
-}
-
-// REBLUR's for the occlusion signals (AO, specular occlusion): "cleaner by the definition" (sandbox :616-624, :2206).
-inline nrd::ReblurSettings NrdOcclusionSettings(float fps, uint32_t frames_since_reset, float units_per_metre, bool quarter) {
-  nrd::ReblurSettings settings = NrdRadianceSettings(fps, frames_since_reset, units_per_metre, quarter, NRD_OCCLUSION_SECONDS, 1.f);
-  settings.historyFixFrameNum = 2;
-  settings.fastHistoryClampingSigmaScale = 1.1f;
-  settings.minBlurRadius = 5.f;
-  settings.lobeAngleFraction = 0.5f;
-  return settings;
-}
-
-// REBLUR's for light a resampler gave (the torches' RTXDI, ReSTIR PT's paths), the pair's alone (R-2412): RTXDI FullSample's
-// own [NV: fdbd9b3 UserInterface.h:237 (its 0.334 s), UserInterface.cpp:462-464, :1730-1743], the rest the library's. Not held
-// back after a reset: that is NRD-Sample's, NRD restarts by itself.
-inline nrd::ReblurSettings NrdResampledSettings(float fps, float units_per_metre) {
-  const uint32_t history = std::min(static_cast<uint32_t>((0.334f * fps) + 0.5f), 40u);
-  return {
-      .hitDistanceParameters = {.A = NRD_HIT_DISTANCE_METRES * units_per_metre},
-      .maxAccumulatedFrameNum = history,
-      .maxFastAccumulatedFrameNum = std::max(history / 6, 2u),
-      .maxStabilizedFrameNum = history,
-      .hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3,
-      .enableAntiFirefly = true,
-  };
-}
-
-// SIGMA's (main :1783-1785, :3729-3731); its history is not held back after a reset. `toward_sun`: world space.
-inline nrd::SigmaSettings NrdShadowSettings(float fps, const std::array<float, 3>& toward_sun) {
-  return {
-      .lightDirection = {toward_sun[0], toward_sun[1], toward_sun[2]},
-      .maxStabilizedFrameNum = std::min(nrd::GetMaxAccumulatedFrameNum(nrd::SIGMA_DEFAULT_ACCUMULATION_TIME, fps), nrd::SIGMA_MAX_HISTORY_FRAME_NUM),
-  };
-}
-
-}  // namespace twattila::dlaa_helper
-
 // One NRD denoiser on the helper's D3D12 device, through NRD's own API (its compute dispatches on the caller's list, no
 // NRI, nothing at run time beyond the helper): its pipelines, its pools, its inputs and output as textures of its own at
 // the shared textures' size, one root signature (NRD's recommended shape: a root CBV, its samplers, a table of its most
@@ -290,60 +172,12 @@ class Nrd12 {
   // main :3481]). A new rect size continues it: NRD reprojects from rectSizePrev [NV: main :3472-3473, :3481].
   bool Run(ID3D12GraphicsCommandList* list, UINT slot, const std::array<float, 16>& view_projection, const std::array<float, 4>& eye,
            const std::array<float, 2>& drawn_jitter, uint32_t frame,
-           bool restart, uint32_t width, uint32_t height, const void* settings, ID3D12Resource* screen_motion) {
-    const auto row = [&](size_t index) { return std::array<float, 4>{view_projection[index * 4], view_projection[index * 4 + 1], view_projection[index * 4 + 2], view_projection[index * 4 + 3]}; };
-    const auto dot3 = [](const std::array<float, 4>& a, const std::array<float, 4>& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
-    // clip.w is the view's z (a rigid view, column vectors: the rows' xyz are the view's axes times the projection's
-    // scales), what clip.x and y hold of it is the jitter's shear.
-    if (!RigidView(view_projection.data())) return false;
-    const std::array<float, 4> forward = row(3);
-    const auto axis = [&](const std::array<float, 4>& line, float* scale, float* shear, float* to_view_translation, std::array<float, 3>* direction) {
-      *shear = dot3(line, forward);
-      const std::array<float, 4> along = {line[0] - *shear * forward[0], line[1] - *shear * forward[1], line[2] - *shear * forward[2], 0.f};
-      *scale = std::sqrt(dot3(along, along));
-      *direction = {along[0] / *scale, along[1] / *scale, along[2] / *scale};
-      *to_view_translation = (line[3] - *shear * forward[3]) / *scale;
-    };
-    float x_scale = 0.f;
-    float y_scale = 0.f;
-    float x_shear = 0.f;
-    float y_shear = 0.f;
-    float x_translation = 0.f;
-    float y_translation = 0.f;
-    std::array<float, 3> right = {};
-    std::array<float, 3> up = {};
-    axis(row(0), &x_scale, &x_shear, &x_translation, &right);
-    axis(row(1), &y_scale, &y_shear, &y_translation, &up);
-    const std::array<float, 4> depth_row = row(2);
-    const float depth_scale = dot3(depth_row, forward);
-    nrd::CommonSettings common = {};
-    const std::array<float, 16> world_to_view = {right[0],      up[0],         forward[0], 0.f,  //
-                                                 right[1],      up[1],         forward[1], 0.f,  //
-                                                 right[2],      up[2],         forward[2], 0.f,  //
-                                                 x_translation, y_translation, forward[3], 1.f};
-    const std::array<float, 16> view_to_clip = {x_scale, 0.f, 0.f, 0.f,  //
-                                                0.f, y_scale, 0.f, 0.f,  //
-                                                0.f, 0.f, depth_scale, 1.f,  //
-                                                0.f, 0.f, depth_row[3] - depth_scale * forward[3], 0.f};
+           bool restart, uint32_t width, uint32_t height, float units_per_metre, const void* settings, ID3D12Resource* screen_motion) {
     const bool first = frame_index_ == 0;
-    // Last frame's view for places from this frame's eye: x = R (p - last eye) + t is R (p - eye) + t + R (eye - last eye), in doubles
-    // [NV: main :3457-3458, both views moved by the current camera's place].
-    std::array<float, 16> world_to_view_before = first ? world_to_view : last_world_to_view_;
-    for (size_t row = 0; !first && eye != last_eye_ && row < 3; ++row) {
-      double along = world_to_view_before[12 + row];
-      for (size_t axis = 0; axis < 3; ++axis) along += double{world_to_view_before[(axis * 4) + row]} * (double{eye[axis]} - double{last_eye_[axis]});
-      world_to_view_before[12 + row] = static_cast<float>(along);
-    }
+    nrd::CommonSettings common = {};
+    NrdView view = {};
+    if (!NrdCamera(view_projection, eye, drawn_jitter, width, height, first ? nullptr : &last_view_, &view, &common)) return false;
     const uint32_t frames_since_reset = FramesSinceReset(frame, restart);
-    std::memcpy(common.viewToClipMatrix, view_to_clip.data(), sizeof(common.viewToClipMatrix));
-    std::memcpy(common.worldToViewMatrix, world_to_view.data(), sizeof(common.worldToViewMatrix));
-    std::memcpy(common.viewToClipMatrixPrev, (first ? view_to_clip : last_view_to_clip_).data(), sizeof(common.viewToClipMatrixPrev));
-    std::memcpy(common.worldToViewMatrixPrev, world_to_view_before.data(), sizeof(common.worldToViewMatrixPrev));
-    // Where a pixel's sample lies from its middle [NV: NRDSettings.h:124 "sampleUv = pixelUv + cameraJitter"; NRDSample.cpp:
-    // 3930-3933]: against the picture's own shift, which the rows hold as a shear (clip units, two across the rect, y up) or
-    // the caller names. In pixels of the rect ([-0.5, 0.5]; NRD's SetCommonSettings refuses more).
-    const std::array<float, 2> jitter = {std::clamp(-((x_shear * 0.5f) + drawn_jitter[0]) * static_cast<float>(width), -0.5f, 0.5f),
-                                         std::clamp(((y_shear * 0.5f) - drawn_jitter[1]) * static_cast<float>(height), -0.5f, 0.5f)};
     // Motion [OFFICIAL: NRD README IN_MV "old = new + MV", non-jittered; NRDSettings.h motionVectorScale "pixelUvPrev =
     // pixelUv + mv.xy"; main :3459-3460]: the caller's pixels over the rect. Without it, zero world-space motion
     // [OFFICIAL: README "NRD can track camera motion internally"]: NRD reprojects by the matrices alone.
@@ -361,10 +195,6 @@ class Nrd12 {
 #endif
     common.motionVectorScale[2] = 0.f;
     common.isMotionVectorInWorldSpace = !screen_space;
-    common.cameraJitter[0] = jitter[0];
-    common.cameraJitter[1] = jitter[1];
-    common.cameraJitterPrev[0] = first ? jitter[0] : last_jitter_[0];
-    common.cameraJitterPrev[1] = first ? jitter[1] : last_jitter_[1];
     common.resourceSize[0] = static_cast<uint16_t>(width_);
     common.resourceSize[1] = static_cast<uint16_t>(height_);
     common.resourceSizePrev[0] = static_cast<uint16_t>(width_);
@@ -374,7 +204,9 @@ class Nrd12 {
     common.rectSizePrev[0] = static_cast<uint16_t>(first ? width : last_width_);
     common.rectSizePrev[1] = static_cast<uint16_t>(first ? height : last_height_);
     common.denoisingRange = denoising_range;
-    common.disocclusionThresholdAlternate = 0.1f;  // main :3477, hair's: no pixel is marked as a strand
+    common.disocclusionThresholdAlternate = 0.1f;  // main :3477
+    common.strandMaterialID = NRD_STRAND_MATERIAL;
+    common.strandThickness = NRD_STRAND_METRES * units_per_metre;
     // [OURS OP-258: isHistoryConfidenceAvailable stays off, where the sample has it with SHaRC (main :3483): its confidence is made of
     // the gradient of paths in SHaRC's update, whose passes are planned and not built yet (R-2760).]
     common.frameIndex = frame_index_;
@@ -398,10 +230,7 @@ class Nrd12 {
     last_frame_ = frame;
     last_width_ = width;
     last_height_ = height;
-    last_view_to_clip_ = view_to_clip;
-    last_world_to_view_ = world_to_view;
-    last_eye_ = eye;
-    last_jitter_ = jitter;
+    last_view_ = view;
     next_table_ = first_table;
     slot_ = slot;
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
@@ -463,25 +292,13 @@ class Nrd12 {
     return true;
   }
 
-  // The frames since this denoiser's history last began, 0 where Run for `frame` clears it [NV: main :946,
-  // :1760-1767, :3481]: its first, a `restart`, and one that does not follow the last. Once a frame [OFFICIAL:
-  // NRDSettings.h CommonSettings::frameIndex, "incremented by 1 on each frame, not on each SetCommonSettings call"]: NRD
-  // steps a denoiser's history at every GetComputeDispatches (InstanceImpl.cpp UpdatePingPong), so a second call in one
-  // frame (no host sends one today) clears it too [OURS: continuing would accumulate the frame twice].
+  // NrdFramesSinceReset, for the settings of the Run of `frame`.
   uint32_t FramesSinceReset(uint32_t frame, bool restart) const {
-#if defined(CONTROL_NRD_SAME_FRAME_CONTINUES)
-    // CONTROL (tests only, hn_proof.ps1): the rule before R-126, a second call in one frame continued.
-    const bool follows = (frame == last_frame_ + 1 || frame == last_frame_);
-#else
-    const bool follows = (frame == last_frame_ + 1);
-#endif
-    return (frame_index_ != 0 && !restart && follows) ? frames_since_reset_ + 1 : 0u;
+    return NrdFramesSinceReset({.frames = frame_index_, .since_reset = frames_since_reset_, .last_frame = last_frame_}, frame, restart);
   }
 
-  // What NRD-Sample caps its settings' frame rate at [NV: main :1771-1772], by `clock` or the fixed frame time.
-  float Fps(const NrdFrameClock& clock) const {
-    return std::min(1000.f / ((fixed_frame_ms > 0.f) ? fixed_frame_ms : clock.SmoothedMs()), 121.f);
-  }
+  // NrdFps by `clock` or the fixed frame time.
+  float Fps(const NrdFrameClock& clock) const { return NrdFps((fixed_frame_ms > 0.f) ? fixed_frame_ms : clock.SmoothedMs()); }
 
   // The caller's finishing pass after Run, on its root signature: t0 this object's `output`, t1 the caller's `shown` as
   // the format `shown_view` says (in a state it can be read in; null: this object's IN_VIEWZ), u0 the caller's `written`
@@ -533,7 +350,7 @@ class Nrd12 {
       std::array<uint32_t, 2> pixels;
     } resolve = {.scale = scale, .grid = {last_width_, last_height_}, .pixels = {width, height}};
     // World to view is a rotation and a translation (Run): the camera is the translation taken back through the rotation.
-    const std::array<float, 16>& view = last_world_to_view_;
+    const std::array<float, 16>& view = last_view_.world_to_view;
     resolve.depth_row = {view[2], view[6], view[10], view[14]};
     for (size_t axis = 0; axis < resolve.camera.size(); ++axis) {
       resolve.camera[axis] = -((view[axis * 4] * view[12]) + (view[(axis * 4) + 1] * view[13]) + (view[(axis * 4) + 2] * view[14]));
@@ -653,7 +470,7 @@ class Nrd12 {
   }
   Kept Saved() const {
     return {.frame_index = frame_index_, .last_frame = last_frame_, .last_width = last_width_, .last_height = last_height_,
-            .last_view_to_clip = last_view_to_clip_, .last_world_to_view = last_world_to_view_, .last_jitter = last_jitter_, .last_eye = last_eye_};
+            .last_view_to_clip = last_view_.view_to_clip, .last_world_to_view = last_view_.world_to_view, .last_jitter = last_view_.jitter, .last_eye = last_view_.eye};
   }
   void Restore(const Kept& kept) {
     frame_index_ = kept.frame_index;
@@ -663,10 +480,7 @@ class Nrd12 {
     last_frame_ = kept.last_frame;
     last_width_ = kept.last_width;
     last_height_ = kept.last_height;
-    last_view_to_clip_ = kept.last_view_to_clip;
-    last_world_to_view_ = kept.last_world_to_view;
-    last_jitter_ = kept.last_jitter;
-    last_eye_ = kept.last_eye;
+    last_view_ = {.world_to_view = kept.last_world_to_view, .view_to_clip = kept.last_view_to_clip, .eye = kept.last_eye, .jitter = kept.last_jitter};
     nrd::CommonSettings common = {};
     common.resourceSize[0] = common.resourceSizePrev[0] = common.rectSize[0] = common.rectSizePrev[0] = static_cast<uint16_t>(width_);
     common.resourceSize[1] = common.resourceSizePrev[1] = common.rectSize[1] = common.rectSizePrev[1] = static_cast<uint16_t>(height_);
@@ -771,10 +585,7 @@ class Nrd12 {
   uint32_t last_frame_ = 0;
   uint32_t last_width_ = 0;
   uint32_t last_height_ = 0;
-  std::array<float, 16> last_view_to_clip_ = {};
-  std::array<float, 16> last_world_to_view_ = {};
-  std::array<float, 2> last_jitter_ = {};
-  std::array<float, 4> last_eye_ = {};  // the eye last_world_to_view_'s places are from
+  NrdView last_view_;
 #if defined(CONTROL_NRD_TWICE)
   bool second_call_ = false;
 #endif

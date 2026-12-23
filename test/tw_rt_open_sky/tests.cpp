@@ -25,7 +25,7 @@
 //    each sky pixel 1. CONTROL CONTROL_QUARTER_FRAME_CORNER (the old form): the surfaces of a block whose corner of the
 //    frame is the sky or past the edge keep what stood there before.
 // 7. Ray Reconstruction's specular hit distance (R-2322b:M8; fixed values in either mode): under part 2's roof with 8 rays
-//    a pixel it is the nearest hit, NRD's (the same texel of nrd_reflection), and 65504 on the open ground. The mean
+//    a pixel it is the nearest hit, NRD's (the same texel of nrd_reflection; both 0 where no ray left), and 65504 on the open ground. The mean
 //    before fails it: the nearest of 8 lies nearer than one ray's. Above roughness 0.75, where no ray is sent, it is 0. CONTROL
 //    CONTROL_RR_DISTANCE_BY_ROUGHNESS (0 from 0.25 on) and CONTROL_RR_DISTANCE_NO_RAY_FAR (65504 there). Then with Reflection Reuse from ReSTIR GI (PATH_REFLECT_REUSE)
 //    and a reservoir at every pixel nearer than the roof: its light joins, both distances stay the rays' own. CONTROL
@@ -55,10 +55,11 @@
 //    range), a miss 1, a draw below the horizon 0: over the open ground the bounded cap's share above, under the roof (range
 //    10 m) the same draws' integral [NV: NRD 8f54396 NRD.hlsli:800-805]; without NRD_AMBIENT the rays are AMD's and end at the
 //    range (min(t, range) / range), which must fail there; and its input's hit distance (nrd_reflection .w) -1 exactly at the untraced cells,
-//    >= 0 at the traced (R-2322 Y14's mark); under a roof of light 1 (every ray meets it, R-2322 Y16) the traced cells'
+//    >= 0 at the traced (R-2322 Y14's mark), there 0 exactly where no ray left, the frame's light 0 (the cube of 1 and the roof
+//    light every ray; NRD-Sample TraceOpaque.cs.hlsl:173-174); under a roof of light 1 (every ray meets it, R-2322 Y16) the traced cells'
 //    light 1, the rest's open share 0. CONTROLs, built here: MUTANT_REFLECT_NO_MEAN_WEIGHT (not over the lobe's mean
 //    weight) fails the cube of 1 and the roof, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the
-//    two-tone one, MUTANT_REFLECT_NO_LEFT_OUT_MARK (no -1) the mark.
+//    two-tone one, MUTANT_REFLECT_NO_LEFT_OUT_MARK (no -1, and 65504 where no ray left) the mark and the 0.
 // 12. Ground drawn off the traced one (R-2613, Attila's lift; rt_start_place.hlsli; fixed values in either mode): walls 6 cm
 //    high beside fifteen places, a low sun behind them. From the traced ground a wall blocks the sun's ray, from 9 cm over it
 //    none does. With the camera's texel marked (2) and GROUND_START_TRACED (a lab build's) the start is on the ground: where the camera's ray meets it (NVIDIA's: 20 cm
@@ -889,9 +890,8 @@ int main(int argc, char** argv) {
             float nearest = 0.f;
             std::memcpy(&distance, raw.data() + (size_t{y} * WIDTH + x) * 4, 4);
             std::memcpy(&nearest, nrd.data() + (size_t{y} * WIDTH + x) * 16 + 12, 4);
-            // Under the roof every ray that leaves meets it: NRD's 65504 there is a pixel whose draws all fell below the horizon, 0 here.
-            const bool none_left = traced && run != 2 && nearest == SKY_HIT_DISTANCE && distance == 0.f;
-            wrong[std::max(run - 2, 0)] += (!none_left && distance != (!traced ? 0.f : (run == 2) ? SKY_HIT_DISTANCE : nearest)) ? 1 : 0;
+            const bool none_left = traced && nearest == 0.f;  // every draw fell below the horizon: 0 in both
+            wrong[std::max(run - 2, 0)] += (distance != ((!traced || none_left) ? 0.f : (run == 2) ? SKY_HIT_DISTANCE : nearest)) ? 1 : 0;
             if (run > 2) continue;
             ++(traced ? texels : untraced);
             if (run < 2 && traced && !none_left && distance < SKY_HIT_DISTANCE) distances[run].Add(distance);
@@ -1354,6 +1354,8 @@ int main(int argc, char** argv) {
         std::array<std::array<Stats, 7>, 6> cells = {};
         // REBLUR's occlusion: its input's .w -1 exactly at the untraced cells, >= 0 at the traced (R-2322 Y14, d7hc S5).
         size_t marks_wrong = 0;
+        size_t unsent = 0;        // traced, no light: no ray left
+        size_t unsent_wrong = 0;  // the hit distance 0 at another pixel, or not 0 at one of these
         float mark_wrong_seen = 0.f;
         for (uint32_t frame = 1; frame <= FURNACE_FRAMES; ++frame) {
           set_uint(furnace.pass, "Settings", "frame", frame);
@@ -1370,7 +1372,13 @@ int main(int argc, char** argv) {
               cells[x / cell_width][y / cell_height].Add(traced ? half_at(light, index * 4) : half_at(open, index));
               if (furnace.nrd) {
                 float distance = 0.f;
+                float red = 0.f;
                 std::memcpy(&distance, nrd.data() + (index * 16) + 12, 4);
+                std::memcpy(&red, nrd.data() + (index * 16), 4);
+                if (traced) {
+                  unsent += (red == 0.f) ? 1 : 0;
+                  unsent_wrong += ((distance == 0.f) != (red == 0.f)) ? 1 : 0;
+                }
                 if (traced ? !(distance >= 0.f) : (distance != -1.f)) {
                   ++marks_wrong;
                   mark_wrong_seen = distance;
@@ -1406,12 +1414,16 @@ int main(int argc, char** argv) {
             }
           }
         }
-        const bool passed = (furnace.control == nullptr) ? (holds && marks_wrong == 0) : !(holds && marks_wrong == 0);
+        const bool passed = (furnace.control == nullptr) ? (holds && marks_wrong == 0 && unsent_wrong == 0 && (!furnace.nrd || unsent != 0))
+                                                         : (!holds || (marks_wrong != 0 && unsent_wrong != 0));
         std::printf("%s 11 %s lobe, %s%s%s%s%s: %s (worst %.5f off at r %.2f n.v %.3f: %.5f against %.5f)\n", passed ? "PASS" : "FAIL",
                     furnace.squared ? "squared" : "default", (furnace.tone == 0) ? "a cube of 1" : "the two-tone cube",
                     furnace.roof ? ", under a roof of light 1" : "", furnace.nrd ? ", REBLUR's occlusion" : "", (furnace.control != nullptr) ? " CONTROL " : "",
                     (furnace.control != nullptr) ? furnace.control : "", holds ? "every cell within 4 standard errors + 0.002" : "NOT every cell within 4 standard errors + 0.002",
                     worst, roughnesses[worst_column], view_cosines[worst_row], cells[worst_column][worst_row].Mean(), worst_expected);
+        if (furnace.nrd) {
+          std::printf("   no ray left at %zu texel-frames; the hit distance 0 missing there or elsewhere at %zu\n", unsent, unsent_wrong);
+        }
         if (furnace.nrd && marks_wrong == 0) {
           std::printf("   its input's hit distance: every texel-frame on the mark (-1 untraced, >= 0 traced)\n");
         } else if (furnace.nrd) {

@@ -9813,7 +9813,7 @@ class RtScene12 {
         CopyNrdInput(list, (reflections ? "reflect" : "bounce"), nrd_signal->hashed_input, nrd_width, nrd_height, frame);
 #endif
         nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, restart,
-                                                  nrd_width, nrd_height, &reblur, nrd_motion);
+                                                  nrd_width, nrd_height, units_per_metre, &reblur, nrd_motion);
         if (grid_motion) {
           const auto read = Transition(nrd_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           list->ResourceBarrier(1, &read);
@@ -9839,7 +9839,7 @@ class RtScene12 {
             NrdOcclusionSettings(nrd_occlusion->denoiser->Fps(nrd_clock_), nrd_occlusion->denoiser->FramesSinceReset(frame, restart), units_per_metre, false);
         reblur.hitDistanceParameters = {.A = reflection_range, .B = 0.f, .C = 1.f};
         const bool ran = nrd_occlusion->denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, restart,
-                                                      nrd_width, nrd_height, &reblur, nrd_motion);
+                                                      nrd_width, nrd_height, units_per_metre, &reblur, nrd_motion);
         if (ran) {
           nrd_occlusion->denoiser->Finish(list, nrd::ResourceType::OUT_SPEC_HITDIST, nullptr, POSITIONS_VIEW, specular_.Get(), DXGI_FORMAT_R16_FLOAT);
         }
@@ -18859,7 +18859,7 @@ class RtScene12 {
         if (ao_half) {
           list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1], 1);
           // Its history (4.5) [OURS-10]: the chain ran the frame before at this trace size, and both cameras pass the NRD
-          // wrapper's rigid-view check (nrd_d3d12.hpp RigidView), which C' assumes (S7); else none this frame, RTXPT's first
+          // wrapper's rigid-view check (nrd_settings.hpp RigidView), which C' assumes (S7); else none this frame, RTXPT's first
           // frame (a refusal said once). The truth form keeps none, nor a frame that resets every denoiser (Ray
           // Reconstruction turned on or off: the chain ran the frame before).
           const std::array<uint32_t, 2> trace_size = {shared.rt_width, shared.rt_height};
@@ -19085,7 +19085,7 @@ class RtScene12 {
       CopyNrdInput(list, "sun", sun_rays_.Get(), shared.rt_width, shared.rt_height, frame);
 #endif
       nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
-                                            shared.rt_width, shared.rt_height, &sigma, nrd_motion);
+                                            shared.rt_width, shared.rt_height, units_per_metre, &sigma, nrd_motion);
       if (nrd_denoised) {
         nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM,
                                   tint ? tint_.Get() : nullptr);
@@ -19134,7 +19134,7 @@ class RtScene12 {
       CopyNrdInput(list, "ao", nrd_ambient_.hashed_input, shared.rt_width, shared.rt_height, frame);
 #endif
       nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
-                                                   shared.rt_width, shared.rt_height, &reblur, nrd_motion);
+                                                   shared.rt_width, shared.rt_height, units_per_metre, &reblur, nrd_motion);
       if (nrd_ambient_ran) {
         nrd_ambient_.denoiser->Finish(list, nrd::ResourceType::OUT_DIFF_HITDIST, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, ambient_.Get(), DXGI_FORMAT_R8_UNORM);
       }

@@ -98,7 +98,7 @@ static const uint TEST_GRASS_BLOCKER_CAP = 16777216u;
 static const uint GRASS_BLOCKER_FIRST = 134217728u;
 // REBLUR's hit distance parameters (A, B, C) as nrd::ReblurHitDistanceParameters' defaults [NV: NRD 8f54396
 // NRDSettings.h:216-226]: both ends of the pair must equal them, this constant (the Light Bounce's writers' scale) and
-// rt_d3d12.hpp's REBLUR settings (nrd_d3d12.hpp NrdRadianceSettings); another value at one end would split the writers'
+// rt_d3d12.hpp's REBLUR settings (nrd_settings.hpp NrdRadianceSettings); another value at one end would split the writers'
 // distances from REBLUR's decode (D-25).
 static const float3 REBLUR_HIT_DISTANCE_PARAMETERS = float3(3.f, 0.1f, 20.f);
 // The same with A, 3 m, in world units as a Light Bounce's or reflections' request brings it: the campaign's unit is 25 m

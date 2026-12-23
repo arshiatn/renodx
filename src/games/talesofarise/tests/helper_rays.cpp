@@ -6,7 +6,7 @@
  * sun_direction.hlsli's TowardSun (0x7A1E0D12's, the in-process rays' sun) on the GPU over random ScreenToShadow /
  * ScreenToWorld rows; ViewCamera's metres against TranslatedWorldToClip on (centimetres + PreViewTranslation), its clip a
  * hundredth of the game's (w the view depth in metres). Of 64 of the game's cameras (a perspective view with a jitter) the
- * length of its forward row is 1 within 0.5 %, NRD's own check takes it (dlaa_helper/nrd_d3d12.hpp RigidView), and clip w is
+ * length of its forward row is 1 within 0.5 %, NRD's own check takes it (nrd_settings.hpp RigidView), and clip w is
  * the view depth in metres. Controls: the direction negated (what TowardSun without its sign test gives in about half the
  * cases), the camera without PreViewTranslation, and the matrix as it was before 2026-12-22 (columns 0 to 2 x 100, w in
  * centimetres: the forward row 100 long, refused by NRD), all caught.
@@ -183,7 +183,7 @@ int wmain(int argc, wchar_t** argv) {
         return std::sqrt((matrix[12] * matrix[12]) + (matrix[13] * matrix[13]) + (matrix[14] * matrix[14]));
       };
       forward_error = std::max(forward_error, std::abs(length_of(seen.view_projection) - 1.f));
-      taken = taken && twattila::dlaa_helper::RigidView(seen.view_projection.data());
+      taken = taken && twattila::RigidView(seen.view_projection.data());
       const double depth = 60.0 + (59.0 * unit(random));
       double clip_w = seen.view_projection[15];
       for (size_t axis = 0; axis < 3; ++axis) {
@@ -193,7 +193,7 @@ int wmain(int argc, wchar_t** argv) {
       auto planted = seen.view_projection;
       for (float& value : planted) value *= 100.f;
       planted_length = std::max(planted_length, length_of(planted));
-      planted_taken = planted_taken || twattila::dlaa_helper::RigidView(planted.data());
+      planted_taken = planted_taken || twattila::RigidView(planted.data());
     }
     std::cout << "The forward row's length: 1 within " << forward_error << " (limit 0.005), NRD's check " << (taken ? "takes" : "REFUSES")
               << " it; clip w against the view depth: " << depth_error << " m off at most (limit 0.001); control, the matrix with w in "

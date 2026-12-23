@@ -4820,7 +4820,8 @@ void ReflectPixel(uint2 id) {
   // blurred more near contact). Not the reservoir's: a resampled sample's distance is filtered by the lobe or, rejected, "in-lobe
   // hit distance must be used as the fallback" [NV: NRD README.md:523]; RTXDI's GI keeps the own ray's too [NV: RTXDI
   // FullSample LightingPasses/GI/FinalShading.hlsl:127-128 gives distance 0, for which ShadingHelpers.hlsli:151-152 keeps the
-  // prior], as the Light Bounce here. `whole`: a pixel without traced rays is the occlusion's alone, and -1 in place of its
+  // prior], as the Light Bounce here. 0 where every draw fell below the horizon and no ray left [NV: NRD 8f54396
+  // NRD.hlsli:786-789; NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:173-174, :557]. `whole`: a pixel without traced rays is the occlusion's alone, and -1 in place of its
   // hit distance tells the reflections' front so (rt_nrd_front.hlsl `left_out`). NRD never sees the -1: the front writes
   // such a pixel past the denoising range and its signal 0 [NV: NRD README.md:880, :432, :508]; the front read the
   // reflection's share (u20) at every pixel for it before, +63 to +78 us at 4K (R-2322 Y14, d7hb b).
@@ -4828,7 +4829,7 @@ void ReflectPixel(uint2 id) {
 #if defined(MUTANT_REFLECT_NO_LEFT_OUT_MARK)
     nrd_reflection[id] = float4(current.rgb * current.a, nearest);  // MUTANT (tw_rt_open_sky part 11's control): no -1 mark
 #else
-    nrd_reflection[id] = float4(current.rgb * current.a, (whole && current.a <= 0.f) ? -1.f : nearest);
+    nrd_reflection[id] = float4(current.rgb * current.a, (whole && current.a <= 0.f) ? -1.f : (sent ? nearest : 0.f));
 #endif
   }
   // Ray Reconstruction is the one denoiser (PATH_REFLECT_WHOLE): this frame's samples, stored here, no history before it
