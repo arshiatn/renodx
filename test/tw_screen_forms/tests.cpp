@@ -1,4 +1,4 @@
-// Three screen shaders in their published form (R-2833, R-2834), the shipped files compiled here (fxc) and run on the graphics card:
+// Four screen shaders in their published form (R-2833, R-2834), the shipped files compiled here (fxc) and run on the graphics card:
 // 1. ParticleUpsample (twattila/particle_layer.hlsli): bilinear, or at a depth edge the one layer texel nearest in depth [NV: Jansen
 //    and Bavoil 2011, Fast Rendering of Opacity-Mapped Particles, p. 5-6]: 1024 pixels, six written ones among them, against
 //    the rule worked out here.
@@ -7,7 +7,10 @@
 // 3. Frame generation's interface mask (dlaa_helper/fg_ui.cs_6_0.hlsl, HDR10 and SDR) against AMD's CalculateStaticContentFactor
 //    [FidelityFX SDK 2.4.0 ffx_frameinterpolation_common.h:53-71, :179-183, :199-208, MIT] written out here: within 1 / 255; and the
 //    interface's own colour, frame - (1 - alpha) x HUD-less, never below 0 by more than a step of the format.
-// CONTROLS, each must fail its part: the older weights by depth; corners rounded at 25; no decoding to light.
+// 4. The traced bounce light kept over frames (rt_bounce_resolve.hlsli: Divinity 1 and 2, Expeditions: Rome) with NRD's test for the
+//    same surface: ground seen at 80 degrees from its normal while the camera slides keeps every tap, a wall that stood 1 m farther
+//    last frame none, a surface turned away none; a camera that stands still reads its own texel at every scale.
+// CONTROLS, each must fail its part: the older weights by depth; corners rounded at 25; no decoding to light; the tilt left out.
 // screen_forms.exe <repository>
 #include <windows.h>
 #include <d3d11.h>
@@ -390,6 +393,127 @@ void InterfaceMask() {
   }
 }
 
+// Flat ground or a wall as `camera` sees it: the render pixels' places, exact.
+struct View {
+  std::array<float, 3> eye;                      // looks along +z, y up
+  static constexpr float COT = 1.7320508f;       // 60 degrees up and down, a square picture
+  std::array<float, 16> Rows() const {
+    return {COT, 0.f, 0.f, -COT * eye[0], 0.f, COT, 0.f, -COT * eye[1], 0.f, 0.f, 0.f, 0.1f, 0.f, 0.f, 1.f, -eye[2]};
+  }
+};
+
+void KeptLight() {
+  constexpr UINT RENDER = 512;
+  constexpr float FRAMES = 32.f;
+  // The surface: normal . place = offset.
+  struct Plane {
+    std::array<float, 3> normal;
+    float offset;
+  };
+  const auto places = [&](const View& view, const Plane& plane) {
+    std::vector<Float4> places(size_t{RENDER} * RENDER);
+    for (UINT y = 0; y < RENDER; ++y) {
+      for (UINT x = 0; x < RENDER; ++x) {
+        const std::array<double, 3> way = {((x + 0.5) / RENDER * 2.0 - 1.0) / View::COT, (1.0 - (y + 0.5) / RENDER * 2.0) / View::COT, 1.0};
+        double along = 0.0, left = plane.offset;
+        for (size_t axis = 0; axis < 3; ++axis) {
+          along += plane.normal[axis] * way[axis];
+          left -= double{plane.normal[axis]} * view.eye[axis];
+        }
+        const double depth = left / along;
+        if (!(depth > 0.1 && depth < 2000.0)) continue;  // the sky: all 0
+        places[size_t(y) * RENDER + x] = {static_cast<float>(view.eye[0] + way[0] * depth), static_cast<float>(view.eye[1] + way[1] * depth),
+                                          static_cast<float>(view.eye[2] + depth), static_cast<float>(depth * std::hypot(way[0], way[1], 1.0))};
+      }
+    }
+    return places;
+  };
+  struct Resolved {
+    std::vector<Float4> light, surfaces;
+  };
+  const std::string source = "#include \"./rt_bounce_resolve.hlsli\"\n";
+  // One frame's resolve; `last`: the frame before it (its light replaced by each texel's own column, so what was read shows).
+  const auto resolve = [&](const View& view, const std::vector<Float4>& seen, UINT scale, const View* last_view, const Resolved* last, const std::vector<Change>& changes) {
+    const UINT size = RENDER / scale;
+    std::vector<Float4> columns(size_t{size} * size), nothing(size_t{size} * size, Float4{});
+    for (size_t texel = 0; texel < columns.size(); ++texel) columns[texel] = {static_cast<float>(texel % size), static_cast<float>(texel / size), 0.f, 1.f};
+    struct {
+      std::array<float, 16> before, now;
+      std::array<uint32_t, 4> sizes;
+      std::array<float, 4> settings;
+    } const settings = {(last_view != nullptr) ? last_view->Rows() : std::array<float, 16>{}, view.Rows(), {size, size, RENDER, RENDER},
+                        {FRAMES, (last != nullptr) ? 1.f : 0.f, static_cast<float>(scale), 0.f}};
+    constexpr DXGI_FORMAT FORMAT = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    const auto constants = Constants(&settings, sizeof(settings));
+    const auto traced = Texture(size, size, FORMAT, nothing.data(), 16);
+    const auto positions = Texture(RENDER, RENDER, FORMAT, seen.data(), 16);
+    const auto history = Texture(size, size, FORMAT, columns.data(), 16);
+    const auto history_positions = Texture(size, size, FORMAT, (last != nullptr) ? last->surfaces.data() : nothing.data(), 16);
+    const auto light = Texture(size, size, FORMAT, nullptr, 16);
+    const auto surfaces = Texture(size, size, FORMAT, nullptr, 16);
+    Run(Compile(source, changes).Get(), {traced.Get(), positions.Get(), history.Get(), history_positions.Get()}, {light.Get(), surfaces.Get()}, 0, constants.Get(), size, size);
+    return Resolved{Read<Float4>(light.Get()), Read<Float4>(surfaces.Get())};
+  };
+  // The texels whose four taps all lie on the surface last frame, seen at 85 degrees from its normal at most (NRD's test gives no more room
+  // from 87 degrees on: max(0.05, N.V)), and how many of them did not read all four.
+  const auto dropped = [&](const View& last_view, const Resolved& last, const Resolved& now, const std::vector<Float4>& seen, UINT scale, uint32_t* asked) {
+    const int size = static_cast<int>(RENDER / scale);
+    uint32_t count = 0;
+    *asked = 0;
+    for (int y = 0; y < size; ++y) {
+      for (int x = 0; x < size; ++x) {
+        const Float4& place = seen[((size_t(y) * scale + scale / 2) * RENDER) + (size_t(x) * scale) + scale / 2];
+        if (place[3] <= 0.f || 4.f / place[3] < 0.0872f) continue;  // the ground lies 4 m under the camera
+        const double depth = double{place[2]} - last_view.eye[2];
+        const double column = (((((double{place[0]} - last_view.eye[0]) * View::COT / depth * 0.5) + 0.5) * RENDER) - 0.5 - scale / 2) / scale;
+        const double row = ((((0.5 - ((double{place[1]} - last_view.eye[1]) * View::COT / depth * 0.5))) * RENDER) - 0.5 - scale / 2) / scale;
+        const int left = static_cast<int>(std::floor(column + 1e-3));
+        const int top = static_cast<int>(std::floor(row + 1e-3));
+        if (left < 0 || top < 0 || left + 1 >= size || top + 1 >= size) continue;
+        bool there = true;
+        for (int tap = 0; tap < 4; ++tap) there = there && last.surfaces[(size_t(top + (tap >> 1)) * size) + left + (tap & 1)][3] > 0.f;
+        if (!there) continue;
+        ++*asked;
+        const Float4& read = now.light[size_t(y) * size + x];  // (31 / 32 .. 1 / 2) of the column read: half after one kept frame
+        count += (read[3] == 2.f && std::fabs(read[0] * 2.f - column) < 0.02 && std::fabs(read[1] * 2.f - row) < 0.02) ? 0 : 1;
+      }
+    }
+    return count;
+  };
+  const std::vector<Change> tilt_left_out = {{"rt_bounce_resolve.hlsli", "saturate(parallax / 30.f));", "1.f);"}};
+  // 80 degrees between the ground's normal and the middle of the picture's way.
+  const float angle = 10.f * 3.14159265f / 180.f;
+  const Plane ground = {{0.f, std::cos(angle), -std::sin(angle)}, -4.f};
+  for (const UINT scale : {1u, 2u, 4u}) {
+    const View before = {{0.f, 0.f, 0.f}}, slid = {{0.04f, 0.1f, 0.02f}};
+    const std::vector<Float4> seen_before = places(before, ground), seen = places(slid, ground);
+    const Resolved first = resolve(before, seen_before, scale, nullptr, nullptr, {});
+    uint32_t asked = 0;
+    const uint32_t lost = dropped(before, first, resolve(slid, seen, scale, &before, &first, {}), seen, scale, &asked);
+    Say("kept light, scale " + std::to_string(scale) + ", ground at 80 degrees, the camera slides: " + std::to_string(lost) + " of " + std::to_string(asked) + " texels lost a tap",
+        lost == 0 && asked > 1000);
+    const uint32_t planted = dropped(before, first, resolve(slid, seen, scale, &before, &first, tilt_left_out), seen, scale, &asked);
+    Say("CONTROL kept light, scale " + std::to_string(scale) + ", the tilt left out: " + std::to_string(planted) + " lost", planted > 100);
+    const uint32_t still = dropped(before, first, resolve(before, seen_before, scale, &before, &first, {}), seen_before, scale, &asked);
+    Say("kept light, scale " + std::to_string(scale) + ", a camera that stands still: " + std::to_string(still) + " of " + std::to_string(asked) + " not their own texel", still == 0);
+    // A wall 20 m away that stood at 21 m last frame; the same wall with last frame's normals turned round.
+    const std::vector<Float4> wall = places(before, {{0.f, 0.f, 1.f}, 20.f});
+    const auto kept_of = [&](const Resolved& last) {
+      const Resolved now = resolve(before, wall, scale, &before, &last, {});
+      return std::ranges::count_if(now.light, [](const Float4& texel) { return texel[3] > 1.f; });
+    };
+    const Resolved same = resolve(before, wall, scale, nullptr, nullptr, {});
+    const auto kept_step = kept_of(resolve(before, places(before, {{0.f, 0.f, 1.f}, 21.f}), scale, nullptr, nullptr, {}));
+    Resolved turned = same;
+    for (Float4& surface : turned.surfaces) surface[3] = 1.f + 2047.f + 4095.f * 2047.f;  // (0, 0, 1): away from the camera
+    const auto kept_turned = kept_of(turned);
+    const auto kept_same = kept_of(same);
+    Say("kept light, scale " + std::to_string(scale) + ", a wall 1 m nearer than last frame: " + std::to_string(kept_step) + " texels kept, turned away: " + std::to_string(kept_turned)
+            + ", the same wall: " + std::to_string(kept_same),
+        kept_step == 0 && kept_turned == 0 && kept_same == static_cast<long long>(same.light.size()));
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -400,6 +524,7 @@ int main(int argc, char** argv) {
   Particles();
   Corners();
   InterfaceMask();
+  KeptLight();
   Say("the device stands", device->GetDeviceRemovedReason() == S_OK);
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
   return failures == 0 ? 0 : 1;

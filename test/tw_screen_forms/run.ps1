@@ -1,4 +1,4 @@
-# Three screen shaders in their published form (tests.cpp): half-size particles, SMAA Low / Medium, frame generation's interface mask. amd64.
+# Four screen shaders in their published form (tests.cpp): half-size particles, SMAA Low / Medium, frame generation's interface mask, kept bounce light. amd64.
 # -OutDir: where the program is built and run. -Step build / run: one half (the build queue's part, the GPU lock's part). Never on WARP.
 param([string]$OutDir = '', [ValidateSet('both', 'build', 'run')][string]$Step = 'both')
 $ErrorActionPreference = 'Stop'
