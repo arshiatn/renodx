@@ -3723,6 +3723,9 @@ float3 ColourShare(float3 origin, Reservoir candidate, float weight) {
 }
 #endif
 
+#if defined(TORCHES_IN_BOUNCE)
+#include "./rt_light_point.hlsli"
+#endif
 // ReSTIR GI's spatial reuse: a texel's reservoir merged with neighbours' on the same surface (their samples' density
 // moved to this texel: the Jacobian of their surfaces' solid angles); the chosen surface's light, if in view, is the
 // bounce.
@@ -4020,9 +4023,11 @@ void ReuseTexel(uint2 id) {
   // Torch and Fire Light in the Light Bounce (helper111; 2: the local lights' light alone, a measurement) and Torch and
   // Fire Shadows from the Light Bounce (3), only in this build (rt_reuse_lights: every other is helper110's to the byte):
   // one of the first BOUNCE_LIGHTS local lights a texel each frame, picked by the light it would give unshadowed, apart
-  // from the reservoir (in it the sun's bounce outweighed the torches: their samples seldom chosen); its shadow ray to a
-  // point of its disk under Ray Reconstruction (light_size: the helper sets it then, as rt_lights' rays), stopping short
-  // of its lamp.
+  // from the reservoir (in it the sun's bounce outweighed the torches: their samples seldom chosen). Each candidate is a
+  // point of its light's sphere (light_size: the helper sets it under Ray Reconstruction and for real torches), and the
+  // light, the pick and the shadow ray are all of that point [NV: RTXDI-Library DI\InitialSampling.hlsli:272-284, a point and a
+  // number a candidate; RTXPT PathTracer\PathTracerNEE.hlsli:118-122] [OURS: the game's light stays its shader's, the
+  // centre's, as HitTorchLight's]; the ray stops short of its lamp.
   const uint lights_mode = lights_in_bounce & LIGHTS_MODE;
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u && lights_mode != 2u) ? bounce[id].rgb : 0.f;
   if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
@@ -4031,36 +4036,34 @@ void ReuseTexel(uint2 id) {
   float total = 0.f;  // the lights' unshadowed light here (luminance)
   bool lit = false;
   if (lights_mode != 0u && (path_flags & PATH_LOCAL_LIGHTS) != 0u) {
-    const uint light_total = min(light_count, BOUNCE_LIGHTS);
-    float3 direction;
-    float light_distance;
+    float3 picked_light = 0.f;
+    float3 toward_lamp = 0.f;
+    float lamp_distance = 0.f;
     [loop]
-    for (uint index = 0u; index < light_total; ++index) total += Luminance(LightArriving(index, origin, normal, direction, light_distance));
-    if (total > 0.f) {
-      const float next = Random(uint4(id, frame, DIM_REUSE_LIGHT)) * total;
-      float running = 0.f;
-      uint picked = 0u;
-      float3 picked_light = 0.f;
-      [loop]
-      for (uint index = 0u; index < light_total && running <= next; ++index) {
-        const float3 here = LightArriving(index, origin, normal, direction, light_distance);
-        if (Luminance(here) <= 0.f) continue;
-        running += Luminance(here);
-        picked = index;
+    for (uint index = 0u; index < min(light_count, BOUNCE_LIGHTS); ++index) {
+      const uint4 lanes = uint4(id, frame, DIM_REUSE_LIGHT + index * 3u);
+      float chance;
+      const float3 light_point = LightPoint(origin, lights[index].xyz, light_size, float2(Random(lanes), Random(lanes + uint4(0u, 0u, 0u, 1u))), LightReal(index), chance);
+      float3 direction;
+      float light_distance;
+      const float3 here = LightArriving(index, origin, normal, light_point, direction, light_distance);
+      const float weight = Luminance(here);
+      if (!(weight > 0.f)) continue;
+      total += weight;
+      if (Random(lanes + uint4(0u, 0u, 0u, 2u)) * total < weight) {
         picked_light = here;
+        toward_lamp = direction;
+        lamp_distance = light_distance;
       }
-      float3 to_lamp = lights[picked].xyz - origin;
-      if (light_size > 0.f) {
-        to_lamp += DiskPoint(normalize(to_lamp), light_size, float2(Random(uint4(id, frame, DIM_REUSE_LIGHT + 1u)), Random(uint4(id, frame, DIM_REUSE_LIGHT + 2u))));
-      }
-      const float lamp_distance = length(to_lamp);
+    }
+    if (total > 0.f) {
       // A lamp point within LIGHT_RAY_FLOOR of the origin (or a NaN distance) gets no ray and is lit, the rule of
       // rt_lights' reach test (rt_lights.cs_6_5.hlsl:85) and DiVisible (rt_di_surface.hlsli); CONTROL_LAMP_FLOOR_UNLIT:
       // unlit there, as before (LAMP 1 MM RULE).
 #if defined(CONTROL_LAMP_FLOOR_UNLIT)
-      lit = lamp_distance > 1e-3f && LightReaches(origin, to_lamp / lamp_distance, lamp_distance);
+      lit = lamp_distance > 1e-3f && LightReaches(origin, toward_lamp, lamp_distance);
 #else
-      lit = !(lamp_distance > LIGHT_RAY_FLOOR) || LightReaches(origin, to_lamp / lamp_distance, lamp_distance);
+      lit = !(lamp_distance > LIGHT_RAY_FLOOR) || LightReaches(origin, toward_lamp, lamp_distance);
 #endif
       // Its light over its odds (its luminance over the sum).
       if (lit && lights_mode != LIGHTS_RATIO_MODE) arriving += picked_light * (total / Luminance(picked_light));
