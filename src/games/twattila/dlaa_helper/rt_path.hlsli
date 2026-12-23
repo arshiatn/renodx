@@ -4509,6 +4509,7 @@ void ReflectPixel(uint2 id) {
       open += weight;
     }
   }
+  const bool sent = lobe > 0.f;  // a draw stayed above the horizon: a ray left (`lobe` is another number below)
   // `bounded`: over every draw x the lobe's mean weight, so a draw below the horizon counts with nothing in the shares too,
   // the split's (light x the share that met, the open share) as the whole light [NV: RTXPT BxDF.hlsli:340-356; NRD-Sample
   // TraceOpaque.cs.hlsl:792-794]. Over the kept draws' weights alone a split pixel whose one draw fell below kept no ray
@@ -4524,8 +4525,12 @@ void ReflectPixel(uint2 id) {
   // Ray Reconstruction's specular hit distance: from this surface to the nearest one its own rays met (the sky's where none
   // did: the game's reflection is the sky's or a cube map's), at every roughness; where none were traced
   // RrHitDistanceWithoutRay's [NV: DLSS-RR Integration Guide 3.4.9, rrg.txt:531: the distance from the ray's origin to its
-  // hit, 65504 for the sky]. The guide names one ray only (the default: every form below gives its distance). For several NVIDIA has two forms: the nearest of them, which NRD-Sample
-  // hands Ray Reconstruction [NV: NRD-Sample Shaders/TraceOpaque.cs.hlsl:718, :766 -> DlssBefore.cs.hlsl:54-60; NRD
+  // hit, 65504 for the sky]. 0 where every draw fell below the horizon: no ray left, the pixel has no reflection this frame
+  // [NV: vk_denoise_dlssrr primary_rgen.slang:440, :447 "if first hit creates absorption event, provide a hitdist of 0";
+  // vk_gltf_renderer gltf_pathtrace.slang:775; NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:173-174, :557].
+  // The guide names one ray only (the default: every form below gives its distance). For several NVIDIA has two forms: the
+  // nearest of them, which NRD-Sample handed Ray Reconstruction while it had several (today one path a pixel) [NV: NRD-Sample
+  // of 12-08 Shaders/TraceOpaque.cs.hlsl:718, :766 -> DlssBefore.cs.hlsl:54-60; NRD
   // README.md:521, NRD.hlsli:780-784], taken here, and one sample's [NV: RTXPT Rtxpt/Shaders/PathTracerBridgeDonut.hlsli:
   // 316-335: its comment says the first's, but each sample's Start writes over it, so the last specular one's]. The
   // reservoir's sample below never joins it: that distance is no ray's of this
@@ -4535,9 +4540,9 @@ void ReflectPixel(uint2 id) {
 #if defined(CONTROL_RR_DISTANCE_BY_ROUGHNESS)
     specular_hit_distance[id] = (sqrt(alpha) < 0.25f) ? nearest : 0.f;  // tests only: RTXPT's rule for the motion, on a traced length
 #elif defined(CONTROL_RR_DISTANCE_NO_RAY_FAR)
-    specular_hit_distance[id] = nearest;  // tests only: 65504 too where none were traced, as before 12-23
+    specular_hit_distance[id] = nearest;  // tests only: 65504 too where no ray left, as before 12-23
 #else
-    specular_hit_distance[id] = traced ? nearest : RrHitDistanceWithoutRay(sqrt(alpha));
+    specular_hit_distance[id] = traced ? (sent ? nearest : 0.f) : RrHitDistanceWithoutRay(sqrt(alpha));
 #endif
   }
   float met_weights = weights;  // before Own ReSTIR below sets `weights` to 1

@@ -877,10 +877,12 @@ int main(int argc, char** argv) {
             float nearest = 0.f;
             std::memcpy(&distance, raw.data() + (size_t{y} * WIDTH + x) * 4, 4);
             std::memcpy(&nearest, nrd.data() + (size_t{y} * WIDTH + x) * 16 + 12, 4);
-            wrong[std::max(run - 2, 0)] += (distance != (!traced ? 0.f : (run == 2) ? SKY_HIT_DISTANCE : nearest)) ? 1 : 0;
+            // Under the roof every ray that leaves meets it: NRD's 65504 there is a pixel whose draws all fell below the horizon, 0 here.
+            const bool none_left = traced && run != 2 && nearest == SKY_HIT_DISTANCE && distance == 0.f;
+            wrong[std::max(run - 2, 0)] += (!none_left && distance != (!traced ? 0.f : (run == 2) ? SKY_HIT_DISTANCE : nearest)) ? 1 : 0;
             if (run > 2) continue;
             ++(traced ? texels : untraced);
-            if (run < 2 && traced && distance < SKY_HIT_DISTANCE) distances[run].Add(distance);
+            if (run < 2 && traced && !none_left && distance < SKY_HIT_DISTANCE) distances[run].Add(distance);
           }
         }
       }
@@ -965,7 +967,7 @@ int main(int argc, char** argv) {
             lobes += (column_roughness >= 0.5 && column_roughness <= 0.75) ? 1 : 0;
             float distance = 0.f;
             std::memcpy(&distance, raw.data() + index * 4, 4);
-            met += (distance != SKY_HIT_DISTANCE && distance != 0.f) ? 1 : 0;  // 0: no ray was sent
+            met += (distance != ((column_roughness > 0.75) ? 0.f : SKY_HIT_DISTANCE)) ? 1 : 0;  // 0: no ray is sent there
             joined += (std::memcmp(nrd.data() + index * 16, own_nrd.data() + index * 16, 12) != 0) ? 1 : 0;
             raw_wrong += (std::memcmp(raw.data() + index * 4, own_raw.data() + index * 4, 4) != 0) ? 1 : 0;
             nrd_wrong += (std::memcmp(nrd.data() + index * 16 + 12, own_nrd.data() + index * 16 + 12, 4) != 0) ? 1 : 0;
@@ -1003,7 +1005,8 @@ int main(int argc, char** argv) {
       Pass reflect_whole;
       Pass reflect_mutant;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM"}, &reflect_whole));
-      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_WHOLE_SKY"}, &reflect_mutant));
+      // The mutant's second fault: 65504 for Ray Reconstruction where no ray left, as before 12-23.
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_WHOLE_SKY", L"CONTROL_RR_DISTANCE_NO_RAY_FAR"}, &reflect_mutant));
       // R-2322 Y13: the base build carries none of the whole form's outputs and inputs (its code compiled out), its twin all.
       {
         size_t base_has = 0;
@@ -1103,7 +1106,7 @@ int main(int argc, char** argv) {
           size_t lit = 0;  // surfaces whose light is not 0
           size_t sky = 0;  // pixels of no surface
           size_t sky_wrong = 0;
-          std::array<std::array<Stats, 7>, 6> none = {};    // under the roof, traced cells: 1 where no ray met it (the sky's hit distance)
+          std::array<std::array<Stats, 7>, 6> none = {};    // under the roof, traced cells: 1 where no ray left (Ray Reconstruction's distance 0)
           std::array<std::array<Stats, 7>, 6> shares = {};  // traced cells: the share that met; the rest: the open share
           for (uint32_t y = 0; y < HEIGHT; ++y) {
             for (uint32_t x = 0; x < WIDTH; ++x) {
@@ -1124,7 +1127,7 @@ int main(int argc, char** argv) {
               if (traced) {
                 float nearest = 0.f;
                 std::memcpy(&nearest, distance.data() + index * 4, 4);
-                none[x / cell_width][y / cell_height].Add((nearest == SKY_HIT_DISTANCE) ? 1.0 : 0.0);
+                none[x / cell_width][y / cell_height].Add((nearest == 0.f) ? 1.0 : 0.0);
               }
             }
           }
@@ -1175,7 +1178,7 @@ int main(int argc, char** argv) {
             }
           }
           const bool holds = history_untouched && sky > 0 && (sky_wrong == (mutant ? sky : 0)) && (lit > 0) == roof && exact_holds
-                             && (!roof || (!today_holds && bounded_holds && !whole_holds));
+                             && (!roof || (!today_holds && bounded_holds == !mutant && !whole_holds));
           std::printf("%s 10 %s%s: light in %zu; the sky wrong at %zu of %zu; the history's textures %s; the shares' means the lobe's %s "
                       "(worst %.5f off at r %.2f n.v %.3f: %.5f against %.5f)",
                       holds ? "PASS" : "FAIL", place, mutant ? " CONTROL MUTANT_REFLECT_WHOLE_SKY" : "", lit, sky_wrong, sky,
