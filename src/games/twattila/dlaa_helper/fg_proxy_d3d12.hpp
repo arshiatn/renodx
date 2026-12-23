@@ -395,7 +395,7 @@ class ProxyFrameGeneration12 {
         std::copy_n(camera + 3, 3, prepare.cameraRight);
         std::copy_n(camera + 6, 3, prepare.cameraUp);
         std::copy_n(camera + 9, 3, prepare.cameraForward);
-        if (const ffxReturnCode_t prepared = fsr_.Dispatch(&fsr_generation_, &prepare.header); prepared != FFX_API_RETURN_OK) {
+        if (const ffxReturnCode_t prepared = FfxCaught([&] { return fsr_.Dispatch(&fsr_generation_, &prepare.header); }); prepared != FFX_API_RETURN_OK) {
           failure_ = std::format("its prepare pass failed (code {})", prepared);
         }
       }
@@ -667,7 +667,7 @@ class ProxyFrameGeneration12 {
               .gameQueue = queue_.Get(),
           };
           std::unique_lock create_lock(rrg_create_lock, RRG_CREATE_WAIT);
-          const ffxReturnCode_t made = fsr_.CreateContext(&fsr_chain_, &create_chain.header, nullptr);
+          const ffxReturnCode_t made = FfxCaught([&] { return fsr_.CreateContext(&fsr_chain_, &create_chain.header, nullptr); });
           if (create_lock) {
             create_lock.unlock();
           }
@@ -692,7 +692,7 @@ class ProxyFrameGeneration12 {
                 .backBufferFormat = ffxApiGetSurfaceFormatDX12(chain_format_),
             };
             const std::unique_lock context_lock(rrg_create_lock, RRG_CREATE_WAIT);
-            if (const ffxReturnCode_t started_context = fsr_.CreateContext(&fsr_generation_, &create.header, nullptr); started_context != FFX_API_RETURN_OK) {
+            if (const ffxReturnCode_t started_context = FfxCaught([&] { return fsr_.CreateContext(&fsr_generation_, &create.header, nullptr); }); started_context != FFX_API_RETURN_OK) {
               make_error_ = std::format("AMD FSR Frame Generation could not start (code {})", started_context);
             }
           }
