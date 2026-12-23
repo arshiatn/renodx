@@ -14,6 +14,7 @@
 
 #include <d3d11.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <format>
@@ -21,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
@@ -391,6 +393,21 @@ thread_local D3D11_VIEWPORT saved_viewports[VIEWPORT_COUNT] = {};
 thread_local UINT saved_viewport_count = 0;
 thread_local bool viewport_swapped = false;
 
+// The levels hold a whole picture. The game's own frame after it draws only their render-size part, and its blurs would read that old
+// picture over the part's edge from then on: that frame clears each level at its first use.
+bool levels_whole = false;
+bool clearing = false;
+std::vector<ID3D11Resource*> cleared;  // this frame's, addresses only
+
+bool ClearsNow(ID3D11View* target) {
+  if (!clearing || target == nullptr) return false;
+  Microsoft::WRL::ComPtr<ID3D11Resource> level;
+  target->GetResource(level.GetAddressOf());
+  if (std::ranges::find(cleared, level.Get()) != cleared.end()) return false;
+  cleared.push_back(level.Get());
+  return true;
+}
+
 // Size of a view's mip.
 bool ViewSize(ID3D11View* view, UINT mip, UINT* width, UINT* height) {
   ID3D11Resource* resource = nullptr;
@@ -444,6 +461,7 @@ void Expand(ID3D11DeviceContext* context) {
 
 void End() {
   active = false;
+  clearing = false;
   shader_injection.bloom_remap_x = 1.f;
   shader_injection.bloom_remap_y = 1.f;
 }
@@ -457,7 +475,7 @@ bool OnDrawBright(reshade::api::command_list* cmd_list) {
   const bool own = own_share[0] < 1.f || own_share[1] < 1.f;
   shader_injection.whole_picture_share_x = own ? own_share[0] : 0.f;
   shader_injection.whole_picture_share_y = own ? own_share[1] : 0.f;
-  if (!upscaled && !own) return true;
+  if (!upscaled && !own && !levels_whole) return true;
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return true;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
 
@@ -466,6 +484,11 @@ bool OnDrawBright(reshade::api::command_list* cmd_list) {
   if (!TargetSize(context, &width, &height)) return true;
   // Main view only (full-size target).
   if (width != render_scale::back_buffer_width || height != render_scale::back_buffer_height) return true;
+  if (!upscaled && !own) {
+    clearing = std::exchange(levels_whole, false);
+    cleared.clear();
+    return true;
+  }
   D3D11_VIEWPORT viewport = {};
   UINT count = 1;
   context->RSGetViewports(&count, &viewport);
@@ -484,6 +507,7 @@ bool OnDrawBright(reshade::api::command_list* cmd_list) {
   shader_injection.bloom_remap_x = x;
   shader_injection.bloom_remap_y = y;
   active = true;
+  levels_whole = true;
   Expand(context);
   return true;
 }
@@ -491,8 +515,15 @@ bool OnDrawBright(reshade::api::command_list* cmd_list) {
 // Blurs (0x743252CD / 0x011FA545).
 bool OnDrawBlur(reshade::api::command_list* cmd_list) {
   viewport_swapped = false;
-  if (!active) return true;
-  Expand(reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()));
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  if (active) {
+    Expand(context);
+  } else if (clearing) {
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
+    context->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+    constexpr std::array<float, 4> BLACK = {};
+    if (ClearsNow(target.Get())) context->ClearRenderTargetView(target.Get(), BLACK.data());
+  }
   return true;
 }
 
@@ -505,8 +536,15 @@ void OnDrawnRestore(reshade::api::command_list* cmd_list) {
 
 // Downsample / upsample (0xCBBE3C4C / 0xF632E451, 32x32 groups): whole output instead.
 bool OnDispatch(reshade::api::command_list* cmd_list) {
-  if (!active) return true;
+  if (!active && !clearing) return true;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  if (clearing) {
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> target;
+    context->CSGetUnorderedAccessViews(0, 1, target.GetAddressOf());
+    constexpr std::array<float, 4> BLACK = {};
+    if (ClearsNow(target.Get())) context->ClearUnorderedAccessViewFloat(target.Get(), BLACK.data());
+    return true;
+  }
   ID3D11UnorderedAccessView* uav = nullptr;
   context->CSGetUnorderedAccessViews(0, 1, &uav);
   if (uav == nullptr) return true;

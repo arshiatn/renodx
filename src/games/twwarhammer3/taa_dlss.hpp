@@ -23,6 +23,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -250,6 +251,7 @@ struct State {
   uint64_t scaled_done_frame = UINT64_MAX;  // the addon's texture holds the whole picture
   uint64_t whole_picture_frame = UINT64_MAX;  // the upscaler answered below 100%, before the tone mapper
   std::array<UINT, 2> evaluated_output = {};  // its result's size then
+  bool spilled = false;                       // the TAA's output still holds it beside the render size's part
   uint64_t exposure_frame = UINT64_MAX;       // its tone mapper's exposure was kept
   uint64_t tonemap_frame = UINT64_MAX;      // the frame's first tone mapper draw came
   bool tonemap_at_render_size = false;      // it is drawing so
@@ -881,8 +883,10 @@ inline bool Resolve(ID3D11DeviceContext* native) {
     }
     auto& whole = state.objects.whole;
     if (evaluated && scaled && whole.history) {
-      // The game copies its TAA's result into the next frame's history from this texture: before the upscaler's is in it.
-      context1->CopyResource(whole.history.Get(), output.Get());
+      // The game copies its TAA's result into the next frame's history from this texture: before the upscaler's is in it, and the part
+      // its groups of 8 wrote alone, for beside it lies the last upscaled picture.
+      const D3D11_BOX part = {.right = std::min((render_width + 7) & ~7u, output_desc.Width), .bottom = std::min((render_height + 7) & ~7u, output_desc.Height), .back = 1};
+      context1->CopySubresourceRegion(whole.history.Get(), 0, 0, 0, 0, output.Get(), 0, &part);
     }
     if (evaluated) {
       ID3D11ShaderResourceView* result = bridge.output.srv.Get();
@@ -931,6 +935,7 @@ inline bool Resolve(ID3D11DeviceContext* native) {
   if (scaled) {
     state.whole_picture_frame = state.frame;
     state.evaluated_output = {output_desc.Width, output_desc.Height};
+    state.spilled = true;
     state.objects.whole.camera_named = false;
     whole_picture.store(true, std::memory_order_relaxed);
   }
@@ -1441,12 +1446,41 @@ constexpr auto OnTaa = []<typename Context>(Context& command) -> renodx::utils::
       state.taa_logged_hash = command.matched_shader_hash;
       renodx::utils::log::i(std::format("[Warhammer III] First run: the game's TAA, cs {:08X}.", command.matched_shader_hash));
     }
-    if (!twattila::anti_aliasing::Upscales(state.settings.method)) return {};
+    if (!twattila::anti_aliasing::Upscales(state.settings.method) && !state.spilled) return {};
   }
   return {.post_callback = [](Context& command, const void*) {
     auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
-    if (native != nullptr && native->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE && Resolve(native)) EndScene(command.cmd_list);
+    if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+    const bool upscales = [] {
+      const std::unique_lock lock(state.mutex);
+      return twattila::anti_aliasing::Upscales(state.settings.method);
+    }();
+    if (upscales && Resolve(native)) EndScene(command.cmd_list);
+    // The game's own frame after upscaled ones: beside the render size's part its TAA's output still holds the last of them, which the
+    // game would copy into its history and read over the part's edge from then on.
+    const std::unique_lock lock(state.mutex);
+    if (!state.spilled || state.whole_picture_frame == state.frame) return;
+    ComPtr<ID3D11UnorderedAccessView> target;
+    native->CSGetUnorderedAccessViews(1, 1, target.GetAddressOf());
+    ComPtr<ID3D11DeviceContext1> context1;
+    if (!target || FAILED(native->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return;
+    const LONG whole_width = static_cast<LONG>(state.evaluated_output[0]);
+    const LONG whole_height = static_cast<LONG>(state.evaluated_output[1]);
+    LONG width = whole_width;
+    LONG height = whole_height;
+    if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DispatchArguments>) {
+      // What the TAA's groups of 8 just wrote.
+      width = static_cast<LONG>(command.arguments.group_count_x * 8);
+      height = static_cast<LONG>(command.arguments.group_count_y * 8);
+    }
+    std::array<D3D11_RECT, 2> beside = {};
+    UINT count = 0;
+    if (width < whole_width) beside[count++] = {.left = width, .top = 0, .right = whole_width, .bottom = whole_height};
+    if (height < whole_height) beside[count++] = {.left = 0, .top = height, .right = std::min(width, whole_width), .bottom = whole_height};
+    constexpr std::array<float, 4> BLACK = {};
+    if (count != 0) context1->ClearView(target.Get(), BLACK.data(), beside.data(), count);
+    state.spilled = false;
   }};
 };
 
@@ -1719,7 +1753,7 @@ inline void Update(reshade::api::swapchain* swapchain, const twattila::anti_alia
   internal::state.settings = settings;
   internal::state.log_details = log_details;
   // Without an upscaler the game's own TAA runs, and no pass follows the size.
-  // Another place for it below 100%: one frame of the game's own, so its history starts again.
+  // Another place for it: its history holds the other place's colours and starts again.
   if (const bool scales = below_100 && twattila::anti_aliasing::Upscales(settings.method); internal::state.below_100 != scales || place_changed) {
     internal::state.below_100 = scales;
     internal::state.scale_proof = internal::ScaleProof::NONE;
@@ -1727,6 +1761,7 @@ inline void Update(reshade::api::swapchain* swapchain, const twattila::anti_alia
     internal::state.learned_share = 1.f;
     internal::state.uploaded_sizes.clear();
   }
+  if (place_changed) internal::state.evaluated_frame = UINT64_MAX;
   if (internal::state.whole_picture_frame == UINT64_MAX || internal::state.whole_picture_frame + 2 < internal::state.frame) internal::state.objects.whole = {};
   if ((settings.debug_view != 1u && (internal::state.scale_proof != internal::ScaleProof::GOOD || settings.before_tone_map))
       || !twattila::anti_aliasing::Upscales(settings.method)) {
