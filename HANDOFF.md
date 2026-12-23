@@ -1812,6 +1812,7 @@
 - [x] 12-23 14:5x: R-2841: decided 12-23: ours is the default (.035 off exact rays, NVIDIA's read-out .28); a blind second search follows Owner: coord.
 - [x] 12-23 14:5x: R-2517: built and tested on the card 12-23 (a814e98fc): .92 of the exact picture, 74 of 74 checks; 2.6 to 3.9 ms is too much: three savings first, then ATN's look; R-2888: its test recording exists: the 10,000 archers battle, up to 14,100 puffs; R-1542: the game's log shows the light buffer line the ride asks for; R-2896: also wanted: a river or lake at soldier height and a coast, day, sun Owner: coord.
 - [x] 12-23 15:0x: R-2803: Ryse and Rome Remastered built and tested: same picture proven, 39 planted faults caught; mean error lower than after the tone mapper in Ryse for every preset, in Rome level for K, higher for L and M on the dark chart (reader looks for the reason first; NVIDIA's place stays); three bugs in Rome's add-on found and fixed on the way (bloom without heat haze, exposure's size, vignette); Warhammer III next Owner: coord.
+- [x] 12-23 15:0x: R-2848: tested with real windows: with V-Sync asked, every shown picture of XeSS, FSR and DLSS frame generation waits for the screen; the old helper fails the same test; merges with the next round; R-2798: tested: Intel's library now gets the game's real simulation time (15.4 ms against 0 before); merges with the next round Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
