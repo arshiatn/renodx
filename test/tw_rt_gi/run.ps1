@@ -6,8 +6,8 @@
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Out: the test program's folder (testbin\tw_rt_gi).
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -NoLock: the caller already holds the
-# GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-param([string]$Bin = '', [string]$Rtxdi = '', [string]$Out = '', [string]$Lock = '', [switch]$NoLock, [switch]$All, [string]$Part = '')
+# GPU lock (gpu_lock.py has no re-entry: it would wait on itself). -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
+param([string]$Bin = '', [string]$Rtxdi = '', [string]$Out = '', [string]$Lock = '', [switch]$NoLock, [switch]$All, [string]$Part = '', [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_gi'
@@ -19,8 +19,11 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 if ($Out -eq '') { $Out = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_gi' }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 Set-Location -LiteralPath $Out
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "/I$Rtxdi\Include" "$testRoot\tests.cpp" "$Rtxdi\Source\RtxdiUtils.cpp" "$Rtxdi\Source\ReSTIRGI.cpp" /Fe:rt_gi.exe /link d3d12.lib dxgi.lib dxguid.lib
-if ($LASTEXITCODE -ne 0) { throw 'GI test compile failed' }
+if (-not $NoCompile) {
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "/I$Rtxdi\Include" "$testRoot\tests.cpp" "$Rtxdi\Source\RtxdiUtils.cpp" "$Rtxdi\Source\ReSTIRGI.cpp" /Fe:rt_gi.exe /link d3d12.lib dxgi.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'GI test compile failed' }
+}
+if ($CompileOnly) { return }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {

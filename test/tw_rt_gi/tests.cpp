@@ -55,6 +55,10 @@
 //    in a group over the picture's edge; every reservoir's bytes stay. In all three builds of the pass.
 // 19. The tests' arm (CONTROL_GI_FRESH): a texel over 10 / 0.7 - 9 times its group's mean weight shows its own path's sample, at most 15
 //    times as heavy as the one it replaces.
+// 20. NRD's hit distances (R-2808) from the paths' NRD_HIT_CLAMP build and rt_bounce.cs_6_5.hlsl, one ray and four, under a level ceiling 2 m
+//    up: each ray's 2 t / (t + f), f = 3 m + 0.1 x the view depth, at 1 and at 25 m a unit, texel by texel from the path's own direction and
+//    by the closed form's mean; the same where the ceiling lies past the Light Bounce Range, and the light then an open sky's; 2 with
+//    nothing to meet. AMD FSR Ray Regeneration's builds: the ray's length, the range where it meets nothing before it.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
 // information alone | a part's number: it and its mutants alone]
@@ -116,6 +120,7 @@ constexpr uint32_t PATH_REUSE_PARITY = 4096u;
 constexpr uint32_t PATH_AMBIENT = 262144u;
 constexpr uint32_t PATH_NRD = 268435456u;
 constexpr uint32_t PATH_KEEP_CUBE = 1073741824u;
+constexpr uint32_t NRD_BOUNCE = 4194304u;  // rt_scene.hlsli's
 
 // samples.cs_6_5.hlsl's kinds.
 enum class Sample : uint32_t { None, Sky, Ceiling, Own, Given, Plant, Broken, Strips, Faces, Plate, Near };
@@ -755,6 +760,8 @@ int main(int argc, char** argv) {
   Pass final_nrd;
   Pass final_fresh;
   Pass paths_nrd;
+  Pass rays_nrd;
+  Pass rays_far;
   const std::array<Pass*, 9> passes = {&made, &made_positions, &temporal_pass, &spatial_pass, &temporal_raytraced, &spatial_raytraced, &final_pass, &final_nrd, &final_fresh};
   struct PassSource {
     std::string file;
@@ -762,7 +769,7 @@ int main(int argc, char** argv) {
     Pass* pass;
   };
   const std::string helper = "src\\games\\twattila\\dlaa_helper\\";
-  const std::array<PassSource, 11> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
+  const std::array<PassSource, 13> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
                                               {"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {L"POSITIONS"}, &made_positions},
                                               {helper + "rt_gi_temporal.hlsl", {}, &temporal_pass},
                                               {helper + "rt_gi_spatial.hlsl", {}, &spatial_pass},
@@ -772,13 +779,18 @@ int main(int argc, char** argv) {
                                               {helper + "rt_path.cs_6_5.hlsl", {L"GI_RTXDI", L"PATH_ONE_SAMPLE"}, &paths},
                                               {helper + "rt_gi_final.hlsl", {L"NRD_SH"}, &final_nrd},
                                               {helper + "rt_gi_final.hlsl", {L"CONTROL_GI_FRESH"}, &final_fresh},
-                                              {helper + "rt_path.cs_6_5.hlsl", {L"NRD_HIT_CLAMP", L"PATH_ONE_SAMPLE"}, &paths_nrd}}};
-  // Whether `mutant` changes `source`: the bridge's and the camera's text in every pass, the paths' and a pass's own in that one.
+                                              {helper + "rt_path.cs_6_5.hlsl", {L"NRD_HIT_CLAMP", L"PATH_ONE_SAMPLE"}, &paths_nrd},
+                                              {helper + "rt_bounce.cs_6_5.hlsl", {}, &rays_nrd},
+                                              {helper + "rt_bounce.cs_6_5.hlsl", {L"HIT_DISTANCE_WORLD"}, &rays_far}}};
+  // Whether `mutant` changes `source`: the bridge's text in every pass, the moved surfaces' in the ray-traced ones, the paths', the
+  // Rays step's and a pass's own in that one.
   const auto changes = [](const Mutant& mutant, const PassSource& source) {
     const std::string changed = mutant.file;
     const bool is_pass = source.file.find("rt_gi_") != std::string::npos;
     if (changed == "rt_gi_bridge.hlsli") return is_pass;
+    if (changed == "rt_surface_moved.hlsli") return is_pass && source.defines == std::vector<std::wstring>{L"GI_BIAS_RAYTRACED"};
     if (changed == "rt_path.hlsli") return source.file.find("rt_path.cs") != std::string::npos;
+    if (changed == "rt_bounce.cs_6_5.hlsl") return source.file.ends_with(changed);
     return is_pass && source.file.ends_with(changed);
   };
   const auto make_passes = [&](const Mutant* mutant) {
@@ -1753,7 +1765,120 @@ int main(int argc, char** argv) {
     return holds;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 20> parts = {{{"0 the host's settings", part_settings},
+  const auto part_nrd_distances = [&]() {
+    constexpr double CEILING = 2.0;
+    constexpr double START = 0.0029994224 + (0.001 * CAMERA_HEIGHT);  // rt_scene.hlsli SurfaceOffset: the rays start that far over the ground
+    constexpr double TOLERANCE = 0.002;
+    const std::array<Float4, 4> view = {{{CAMERA_HEIGHT / (0.5f * BOUNCE_WIDTH * TEXEL), 0.f, 0.f, 0.f},
+                                         {0.f, 0.f, -CAMERA_HEIGHT / (0.5f * BOUNCE_HEIGHT * TEXEL), CAMERA_HEIGHT},
+                                         {0.f, 0.f, 0.f, 1.f},
+                                         {0.f, -1.f, 0.f, CAMERA_HEIGHT}}};
+    struct Setting {
+      const char* name;
+      const Scene* scene;
+      float range;
+      double metres_per_unit;
+    };
+    const std::array<Setting, 4> settings = {{{"a ceiling 2 m up, range 10 m", &near_ceiling, 10.f, 1.0},
+                                              {"the ceiling past the range of 1 m", &near_ceiling, 1.f, 1.0},
+                                              {"a ceiling 2 units up, 25 m a unit, range 1 unit", &near_ceiling, 1.f, 25.0},
+                                              {"nothing to meet", &far_below, 10.f, 1.0}}};
+    run_frame(far_below, {.sample = Sample::None, .history = false});  // the positions
+    const auto mean_distance = [&]() {
+      std::vector<float> distances;
+      read(nrd_hit_distance.Get(), &distances);
+      double sum = 0.0;
+      for (const float distance : distances) sum += distance;
+      return sum / static_cast<double>(distances.size());
+    };
+    bool holds = true;
+    const auto judge = [&](const char* setting, const char* build, double got, double wanted, double tolerance) {
+      const bool held = std::abs(got - wanted) <= tolerance;
+      std::printf("   %s: %s %.4f (%.4f +- %.4f)%s\n", setting, build, got, wanted, tolerance, held ? "" : "  OFF");
+      holds &= held;
+    };
+    for (const Setting& setting : settings) {
+      const bool open = setting.scene == &far_below;
+      const double scale = (3.0 / setting.metres_per_unit) + (0.1 * CAMERA_HEIGHT);  // f
+      const double height = CEILING - START;
+      // The mean over the cosine-weighted directions: 2 h / (h + f c) at the cosine c, by 2 c dc; AMD's min(h / c, range).
+      const double compressed = open ? 2.0 : 4.0 * height / scale * (1.0 - (height / scale * std::log((height + scale) / height)));
+      const double nearest = std::min(height / setting.range, 1.0);
+      const double world = open ? setting.range : (setting.range * nearest * nearest) + (2.0 * height * (1.0 - nearest));
+      const auto run_paths = [&](Pass* pass, const Scene& scene) {
+        bind_pass(pass, scene.tlas.Get());
+        set(pass, "Settings", "frame", frame);
+        set(pass, "Settings", "width", WIDTH);
+        set(pass, "Settings", "height", HEIGHT);
+        set(pass, "Settings", "grass_shadow_range", static_cast<float>(3.0 / setting.metres_per_unit));
+        set(pass, "Paths", "view_projection", view);
+        set(pass, "Paths", "bounce_width", BOUNCE_WIDTH);
+        set(pass, "Paths", "bounce_height", BOUNCE_HEIGHT);
+        set(pass, "Paths", "bounce_scale", SCALE);
+        set(pass, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_AMBIENT | PATH_KEEP_CUBE | PATH_NRD);
+        set(pass, "Paths", "path_samples", 1u);
+        set(pass, "Paths", "path_bounces", 1u);
+        set(pass, "Paths", "bounce_range", setting.range);
+        set(pass, "Paths", "sky_range", setting.range);
+        dispatch(pass);
+      };
+      ++frame;
+      run_paths(&paths_nrd, *setting.scene);
+      std::vector<Float4> directions;
+      std::vector<float> distances;
+      std::vector<Float4> light;
+      read(nrd_direction.Get(), &directions);
+      read(nrd_hit_distance.Get(), &distances);
+      read(bounce.Get(), &light);
+      double worst = 0.0;
+      double sum = 0.0;
+      for (size_t index = 0; index < TEXELS; ++index) {
+        const double cosine = directions[index].y;
+        sum += distances[index];
+        if (cosine < 0.005) continue;  // the ceiling ends 1.4 km away
+        worst = std::max(worst, std::abs(distances[index] - (open ? 2.0 : 2.0 * height / (height + (scale * cosine)))));
+      }
+      judge(setting.name, "the paths' texels, the worst off by", worst, 0.0, TOLERANCE);
+      judge(setting.name, "the paths' mean", sum / TEXELS, compressed, open ? 0.0 : TOLERANCE);
+      if (setting.scene == &near_ceiling && CEILING > setting.range) {
+        run_paths(&paths_nrd, far_below);
+        std::vector<Float4> open_light;
+        read(bounce.Get(), &open_light);
+        const auto unlike = std::ranges::count_if(light, [&](const Float4& texel) {
+          const Float4& other = open_light[static_cast<size_t>(&texel - light.data())];
+          return texel.x != other.x || texel.y != other.y || texel.z != other.z;
+        });
+        judge(setting.name, "texels whose light is not the open sky's", static_cast<double>(unlike), 0.0, 0.0);
+      }
+      run_paths(&paths, *setting.scene);
+      judge(setting.name, "AMD's paths, world units", mean_distance(), world, TOLERANCE * setting.range);
+      for (const uint32_t rays : {1u, 4u}) {
+        for (Pass* pass : {&rays_nrd, &rays_far}) {
+          bind_pass(pass, setting.scene->tlas.Get());
+          set(pass, "Settings", "frame", frame);
+          set(pass, "Settings", "width", WIDTH);
+          set(pass, "Settings", "height", HEIGHT);
+          set(pass, "Settings", "flags", NRD_BOUNCE);
+          set(pass, "Settings", "ambient_range", setting.range);
+          set(pass, "Settings", "ambient_rays", rays);
+          set(pass, "Settings", "grass_shadow_range", static_cast<float>(3.0 / setting.metres_per_unit));
+          set(pass, "Bounce", "view_projection", view);
+          set(pass, "Bounce", "bounce_width", BOUNCE_WIDTH);
+          set(pass, "Bounce", "bounce_height", BOUNCE_HEIGHT);
+          set(pass, "Bounce", "bounce_scale", SCALE);
+          dispatch(pass);
+          if (pass == &rays_nrd) {
+            judge(setting.name, (rays == 1) ? "one ray's mean" : "four rays' mean", mean_distance(), compressed, open ? 0.0 : TOLERANCE);
+          } else {
+            judge(setting.name, (rays == 1) ? "AMD's one ray, world units" : "AMD's four rays, world units", mean_distance(), world, TOLERANCE * setting.range);
+          }
+        }
+      }
+    }
+    return holds;
+  };
+
+  const std::array<std::pair<const char*, std::function<bool()>>, 21> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -1772,18 +1897,28 @@ int main(int argc, char** argv) {
                                                                                {"16 beside a plate, the camera moving", part_plate_drift},
                                                                                {"17 where the light comes from", part_directions},
                                                                                {"18 the shown light's filter", part_shown},
-                                                                               {"19 the tests' arm", part_fresh}}};
+                                                                               {"19 the tests' arm", part_fresh},
+                                                                               {"20 NRD's hit distances", part_nrd_distances}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
       {"2a the sky at 500 m", "rt_path.hlsli", "GI_SKY_DISTANCE = 50000.f;", "GI_SKY_DISTANCE = 500.f;", 1},
       {"2a the sky stored by its texel's calibration", "rt_path.hlsli", "PathRadiance(origin, direction, first_range, 1.f, id, path, true,",
        "PathRadiance(origin, direction, first_range, sky_calibration, id, path, true,", 1},
+      {"NRD: the paths' rays ended at the Light Bounce Range", "rt_path.hlsli", "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? NRD_RAY_REACH : 0.f;",
+       "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? bounce_range : 0.f;", 20},
+      {"NRD: the Rays step's ended at it", "rt_bounce.cs_6_5.hlsl", "? NRD_RAY_REACH : ambient_range;", "? ambient_range : ambient_range;", 20},
+      {"NRD: the mean of the lengths compressed once", "rt_bounce.cs_6_5.hlsl", "hit_sum += ReblurCompressed((query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : 1e30f, hit_scale);",
+       "hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : 1e5f; if (index + 1u == rays) hit_sum = rays * ReblurCompressed(hit_sum / rays, hit_scale);", 20},
+      {"NRD: 3 world units for 3 m", "rt_bounce.cs_6_5.hlsl", "const float hit_scale = ReblurRequestHitNormalization(position.xyz, view_projection[3]);",
+       "const float hit_scale = 3.f + abs(dot(float4(position.xyz, 1.f), view_projection[3])) * 0.1f;", 20},
+      {"AMD: the lengths compressed", "rt_bounce.cs_6_5.hlsl", "hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : ambient_range;",
+       "hit_sum += ReblurCompressed((query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : 1e30f, 4.f);", 20},
       {"2b the motion turned round", "rt_gi_bridge.hlsli", "return float3(moved / (float)bounce_scale,", "return float3(-moved / (float)bounce_scale,", 3},
       {"2b the motion's y turned round", "rt_gi_bridge.hlsli", "return float3(moved / (float)bounce_scale,", "return float3(moved * float2(1.f, -1.f) / (float)bounce_scale,", 3},
       {"2b the motion in render pixels", "rt_gi_bridge.hlsli", "return float3(moved / (float)bounce_scale,", "return float3(moved,", 3},
       {"2b the depth's change turned round", "rt_gi_bridge.hlsli", "depth_before - surface.depth);", "surface.depth - depth_before);", 3},
-      {"2b the objects' motion left out", "rt_gi_bridge.hlsli", "((gi_roles & GI_OBJECT_MOTION) != 0u)", "false", 3},
+      {"2b the objects' motion left out", "rt_gi_bridge.hlsli", "const float2 moved = ((gi_roles & GI_OBJECT_MOTION) != 0u)", "const float2 moved = false", 3},
       {"2b last frame's surfaces read as this one's", "rt_gi_bridge.hlsli", "previous ? 1u - REUSE_SET : REUSE_SET;", "REUSE_SET;", 11},
       {"2b the age never varies", "rt_gi_temporal.hlsl", "parameters.maxReservoirAge *= (0.5f + RTXDI_GetNextRandom(rng) * 0.5f);", "", 13},
       {"2b an age limit five times as long", "rt_gi_temporal.hlsl", "parameters.maxReservoirAge *= (0.5f + RTXDI_GetNextRandom(rng) * 0.5f);",
@@ -1798,10 +1933,10 @@ int main(int argc, char** argv) {
       {"2b the ray-traced correction without its rays", "rt_gi_bridge.hlsli", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_RAY_TRACED", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_BASIC", 14},
       {"2b the history's visibility asked from this frame's surface", "rt_gi_bridge.hlsli", "GiSampleVisible(previous_surface, sample_position)",
        "GiSampleVisible(surface, sample_position)", 14},
-      {"2b a moving body's history asked from its last place", "rt_gi_bridge.hlsli", "if (surface.moved) return GiSampleVisible(surface, sample_position);", "", 15},
-      {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "return !(abs(dot(lerp(above, below, part.y) - position.xyz, surface.normal)) <= 0.5f * SurfaceOffset(position.w));",
-       "return false;", 15},
-      {"2b the camera's motion taken for the ground's own", "rt_gi_bridge.hlsli", "any(abs(render_motion[pixel] - camera_motion) >", "any(abs(render_motion[pixel]) >", 16},
+      {"2b a moving body's history asked from its last place", "rt_gi_bridge.hlsli",
+       "if (surface.moved || SurfaceGone(previous_surface.place, previous_surface.position)) return GiSampleVisible(surface, sample_position);", "", 15},
+      {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "surface.moved || SurfaceGone(previous_surface.place, previous_surface.position)", "surface.moved", 15},
+      {"2b the camera's motion taken for the ground's own", "rt_surface_moved.hlsli", "any(abs(render_motion[pixel] - camera_motion) >", "any(abs(render_motion[pixel]) >", 16},
       {"2c RTXDI's 0.2, not RTXPT's 0.35", "rt_gi_temporal.hlsl", "(gi_boil_strength > 0.f) ? gi_boil_strength : GI_BOIL_REFLECTIONS",
        "gi_boil_strength * 0.5714f", 5},
       {"2c the reflections' copy not filtered", "rt_gi_temporal.hlsl", "    RTXDI_GIBoilingFilter(local.xy,", "    if (gi_boil_strength > 0.f) RTXDI_GIBoilingFilter(local.xy,", 5},

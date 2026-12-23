@@ -6,24 +6,27 @@
 // GPU Micromap Baking (rt_d3d12.hpp BakeMicromapsOnGpu), a triangle a thread. Before the OMM SDK's bake: a bake's UVs (a
 // packed half UV a corner from `source`, its place bound) copied to `target` for the SDK's GPU baker. The bake goes through
 // every texel a micro-triangle covers: garbage UVs (some of the game's captures carry them) made bakes run for seconds
-// (the GPU resets of ATN's game, 2026-10-28 and debug30). A triangle with a coordinate not finite or past UV_LIMIT texture
-// widths, or reaching over more than TRIANGLE_REACH of them, goes to COLLAPSED (no texels to go through). After the bake
+// (the GPU resets of ATN's game, 2026-10-28 and debug30). A triangle with a coordinate not finite, or whose micro-triangle
+// at the bake's finest level spans more than TEXELS_A_MICRO_TRIANGLE texels [NV: RTX Remix rtx_opacity_micromap_manager.cpp
+// :820-863, :957, RtxOptions.md maxTexelTapsPerMicroTriangle 64; MIT], goes to COLLAPSED (no texels to go through). After the bake
 // (`indices`): `source` the bake's UVs, `target` its micromap indices; a collapsed triangle's becomes unknown opaque (the
-// rays' alpha test decides there).
+// rays' alpha test decides there), the others are counted in `kept_triangles` (rt_micromap_texels.hpp EnoughTrianglesKept).
+// rt_micromap_texels.hpp has the same rule for the processor's bakes.
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_omm_uvs.h -Vn RT_OMM_UVS.
 
 ByteAddressBuffer source : register(t0);
 RWByteAddressBuffer target : register(u6);
+RWByteAddressBuffer kept_triangles : register(u7);  // one count
 
 cbuffer Dispatch : register(b1) {
   uint triangles;
   uint indices;
-  uint2 padding;
+  uint level;   // the bake's finest subdivision level
+  uint texels;  // the leaf texture's texels a side
 };
 
-static const float UV_LIMIT = 2.f;
-static const float TRIANGLE_REACH = 1.1f;
-static const uint COLLAPSED = 0xC200C200u;  // (-3, -3) as halves: past UV_LIMIT, so no kept corner is one
+static const float TEXELS_A_MICRO_TRIANGLE = 64.f;
+static const uint COLLAPSED = 0xC200C200u;  // (-3, -3) as halves in every corner: a kept triangle of them has no area either
 static const uint UNKNOWN_OPAQUE = 0xFFFFFFFCu;  // D3D12's special micromap index -4
 
 [numthreads(64, 1, 1)]
@@ -31,19 +34,28 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= triangles) return;
   const uint3 packed = source.Load3(id.x * 12u);
   if (indices != 0u) {
-    if (all(packed == COLLAPSED)) target.Store(id.x * 4u, UNKNOWN_OPAQUE);
+    if (all(packed == COLLAPSED)) {
+      target.Store(id.x * 4u, UNKNOWN_OPAQUE);
+    } else {
+      kept_triangles.InterlockedAdd(0u, 1u);
+    }
     return;
   }
-  float2 low = UV_LIMIT;
-  float2 high = -UV_LIMIT;
+  if (id.x == 0u) kept_triangles.Store(0u, 0u);
+  const float2 first = float2(f16tof32(packed.x), f16tof32(packed.x >> 16));
+  float2 low = first;
+  float2 high = first;
   bool kept = true;
   [unroll]
   for (uint corner = 0; corner < 3u; ++corner) {
     const float2 uv = float2(f16tof32(packed[corner]), f16tof32(packed[corner] >> 16));
-    // A NaN fails the comparison too.
-    kept = kept && all(abs(uv) <= UV_LIMIT);
-    low = min(low, uv);
-    high = max(high, uv);
+    // The largest half: a NaN fails the comparison too.
+    kept = kept && all(abs(uv) <= 65504.f);
+    // The triangle's first micro-triangle: the others have its size.
+    precise const float2 place = first + (uv - first) / float(1u << level);
+    low = min(low, place);
+    high = max(high, place);
   }
-  target.Store3(id.x * 12u, (kept && all(high - low <= TRIANGLE_REACH)) ? packed : COLLAPSED);
+  precise const float2 span = floor(high * texels + 0.501f) - floor(low * texels - 0.501f) + 1.f;
+  target.Store3(id.x * 12u, (kept && round(span.x * span.y) <= TEXELS_A_MICRO_TRIANGLE) ? packed : COLLAPSED);
 }
