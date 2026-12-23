@@ -114,9 +114,13 @@
 - Changed: Own Sky Rays is greyed with **Ray Reconstruction**, where each frame's own paths go to the denoiser.
 - Two differences to NVIDIA's path tracer stay there: it traces three quarters of the pixels in turns and stops after two
   matte bounces, here every pixel is traced.
+- With Half Resolution (NVIDIA), grass and leaves no longer darken themselves: a ray starts on the side of the blade it points
+  to, as in NVIDIA's forest sample. Sails and flags seen from behind, and grass past its range rows, stay as bright as before
+  the change of the default. (For leaves NVIDIA's sample spreads the rays round the world's up; here round the leaf's own
+  normal, as its path tracer.)
 - Rows that still had the old standard values follow NVIDIA's now. What you chose yourself stays. A value you chose that is
-  the same as the old standard one can't be told apart: 2 AO rays at every pixel, SHaRC off, Radiance Cache Detail 35 and
-  Own Sky Rays on move too. Set them again if you liked them better.
+  the same as the old standard one can't be told apart: 2 AO rays at every pixel, SHaRC off, Radiance Cache Detail 35, Own
+  Sky Rays on and 4 Light Bounce Rays (now 1) move too. Set them again if you liked them better.
 - Manual check: `renodx-twattila.addon64`, press **RT/PT**: under Global Illumination's More Options SHaRC Radiance Cache is
   On; with Ray-Traced AO, Rays is 1 and Rate is Half Resolution (NVIDIA).
 
@@ -1734,7 +1738,7 @@ Only builds and the GPU harness (103 modes) after the last changes; parts of it 
 
 ## v106 (2026-10-29, untested in game; renodx-tw-dlaa64.exe helper44: ship them together)
 
-- **SHaRC Radiance Cache (Experimental, with Path Tracing)**: NVIDIA's SHaRC holds the light of what the screen does not
+- **SHaRC Radiance Cache (with Path Tracing)**: NVIDIA's SHaRC holds the light of what the screen does not
   show (more bounces off-screen, paths end sooner); about 0.4 ms at 4K in the test scene. The reflections keep the old
   cache (SHaRC there hung the GPU at 4K in tests).
 - **Importance-Sampled Torch Shadows (Experimental)**: two torch / fire shadow rays a pixel, picked by how much light

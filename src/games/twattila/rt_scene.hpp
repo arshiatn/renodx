@@ -3386,7 +3386,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .binding = &sliders->sharc,
           .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
           .default_value = SHARC_DEFAULT,
-          .label = "SHaRC Radiance Cache (Experimental)",
+          .label = "SHaRC Radiance Cache",
           .section = section,
           .tooltip = SHARC_READY ? "With Path Tracing: NVIDIA's SHaRC for the light of what the screen does not show,\n"
                                    "in the reflections too (more bounces off-screen, paths end sooner)."

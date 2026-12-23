@@ -4879,8 +4879,8 @@ bool AttachAddon() {
   // revision they test). 6, Faster Fatigue Lookups on. 7, Battle Hand-over on (no player could set it before: its row
   // was hidden, then greyed reading Off, so a saved Off is the old default's). 8, Denoise Before Tone Mapping On (its row
   // hidden). 9, Rarer Objects in the Rays On. 10, Back-Face Rejection on, by the planes (its line after 9's: ClearSavedRows
-  // raises the revision it tests). 13, NVIDIA's forms as defaults (11 was never used, 12 is another change's: its line has to stand
-  // before 13's, a lower number after a higher one never runs). A later port default change takes the next number.
+  // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). A later port default change takes the
+  // next number, its line after the last one's: a lower number after a higher one never runs.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -4937,7 +4937,7 @@ bool AttachAddon() {
           return value == old_value;
         };
         for (const auto& [key, old_value] : {std::pair{"RayTracedSharc", 0.f}, std::pair{"RayTracedSharcDetail", 0.f},
-                                             std::pair{"RayTracedPathSkyApart", 1.f}}) {
+                                             std::pair{"RayTracedPathSkyApart", 1.f}, std::pair{"RayTracedLightBounceRays", 4.f}}) {
           if (at_old(key, old_value)) {
             reshade::set_config_value(nullptr, preset.c_str(), key, static_cast<const char*>(nullptr));
           }

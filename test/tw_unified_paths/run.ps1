@@ -148,7 +148,9 @@ $mutants = @(
   @{ N = 62; Gate = 14; File = 'addon.cpp'; What = 'a missing half not written down'; Anchor = '} else if (old_size) {'
      Edit = '} else if (old_size && tw_unified_mutant != 62) {' },
   @{ N = 63; Gate = 14; File = 'addon.cpp'; What = 'this block''s number below its neighbour''s'; Anchor = 'saved) || saved < 13) {'
-     Edit = 'saved) || saved < (tw_unified_mutant == 63 ? 10 : 13)) {' }
+     Edit = 'saved) || saved < (tw_unified_mutant == 63 ? 10 : 13)) {' },
+  @{ N = 64; Gate = 14; File = 'addon.cpp'; What = 'a saved 4 of Light Bounce Rays left'; Anchor = 'std::pair{"RayTracedLightBounceRays", 4.f}'
+     Edit = 'std::pair{"RayTracedLightBounceRays", (tw_unified_mutant == 64 ? -1.f : 4.f)}' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {
