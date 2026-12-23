@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -118,6 +119,8 @@ struct Form {
   bool over_time = false;              // the pairs' own pass over time, with `time_defines`
   std::vector<std::string> time_defines;
   bool colour = false;                 // R-2562
+  bool restcv = false;                 // ReSTCV's colour in its place (row P-1; restcv.hpp), with `initial_defines` for the new paths
+  std::vector<std::string> initial_defines;
   bool temporal_shadow_test = true;    // RTXDI's test before the temporal pass combines, which pairs need
   bool move_in_last_scene = false;     // a control: the pairs' shadow rays meet the box where it was
   std::vector<std::string> move_defines;  // the pair's moving pass's
@@ -177,7 +180,19 @@ class Stage {
     chain.object_normals = true;
     chain.one_material = view.one_material;
     picture_->module_defines = form.module_defines;
-    chain.change = [&form, shipped](PtConstants* constants) {
+    chain.initial_defines = form.initial_defines;
+    if (form.restcv) {
+      chain.initial_defines.emplace_back("PT_RESTCV");
+    }
+    if (form.colour) {
+      chain.final_defines = {"PT_COLOUR"};
+    }
+    float variance = 0.f;
+    float own_weight = 0.f;
+    chain.change = [&form, shipped, &own_weight](PtConstants* constants) {
+      if (form.restcv) {
+        constants->restirPT.bufferIndices.pad2 = std::bit_cast<uint32_t>(own_weight);
+      }
       constants->flags |= form.module_defines.empty() ? 0u : twattila::dlaa_helper::PT_BODIES;
       if (form.always_joined) {
         constants->restirPT.reconnection.reconnectionMode = RTXDI_PTReconnectionMode::FixedThreshold;
@@ -202,6 +217,7 @@ class Stage {
     Moment last;
     for (uint32_t number = 0; number < frames; ++number) {
       const Moment now = view.at(number);
+      own_weight = twattila::dlaa_helper::NextPtRestcvWeight(number > 0, &variance);
       if (!Place(now, view)) return false;
       if (!form.module_defines.empty()) {
         TellBodies(form.table, number, now, last);

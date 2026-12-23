@@ -204,7 +204,9 @@ $module_passes = @(@('rt_pt_initial', '', 'rt_pt_initial', $true), @('rt_pt_temp
 # player's helper has none).
 $module_tests = @(@('rt_pt_pair_shift', 'PT_PARTNERS=3', 'rt_pt_pair_shift', $true), @('rt_pt_pair_spatial', 'PT_PARTNERS=3', 'rt_pt_pair_spatial', $false),
                   @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_COLOUR', 'rt_pt_pair_spatial_colour', $false), @('rt_pt_final', 'PT_COLOUR', 'rt_pt_final_colour', $false),
-                  @('rt_pt_pair_temporal', '', 'rt_pt_pair_temporal', $true), @('rt_pt_truth', '', 'rt_pt_truth', $false))
+                  @('rt_pt_pair_temporal', '', 'rt_pt_pair_temporal', $true), @('rt_pt_truth', '', 'rt_pt_truth', $false),
+                  @('rt_pt_initial', 'PT_RESTCV', 'rt_pt_initial_restcv', $true), @('rt_pt_pair_temporal', 'PT_RESTCV', 'rt_pt_pair_temporal_restcv', $true),
+                  @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_COLOUR PT_RESTCV', 'rt_pt_pair_spatial_restcv', $false))
 foreach ($module in $module_tests) { Remove-Item "$out\$($module[2]).h", "$out\$($module[2])_omm.h" -ErrorAction SilentlyContinue }
 if ($env:RENODX_TW_RECORDER_BUILD) { $module_passes += $module_tests }
 foreach ($module in $module_passes) { Remove-Item "$out\$($module[2]).h", "$out\$($module[2])_omm.h" -ErrorAction SilentlyContinue }

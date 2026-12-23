@@ -11,6 +11,7 @@
 // Shift.slang:59-76, PathReservoir.slang:454-524, commit 759aad03. The search for last frame's surface, the count's cut, the moves,
 // the firefly test and the store are rt_pt_temporal.hlsl's, by RTXDI-Library 3.2 (NVIDIA RTX SDKs License; build\downloads). This
 // software contains source code provided by NVIDIA Corporation.
+// PT_RESTCV: the pixel's colour F over time beside the pick, from the same two moves (rt_pt_restcv.hlsli, whose notice holds here too).
 #if defined(PT_BODY_POINTS)
 #define PT_LAST_NUMBERS  // as rt_pt_temporal.hlsl
 #endif
@@ -21,6 +22,12 @@
 #include "Rtxdi/PT/DuplicationMap.hlsli"
 #include "Rtxdi/PT/TemporalResampling.hlsli"
 #include "Rtxdi/Utils/RandomSamplerPerPassSeeds.hlsli"
+
+#if defined(PT_RESTCV_TEST)
+// Tests only, three a pixel: the kept path here x its density change and its share; the new one there and its; where the kept one
+// was (x, y), its count after the cut, and 1.
+RWStructuredBuffer<float4> pt_restcv_rows : register(u162);
+#endif
 
 // The target function of `path` moved to `surface`, the move's density change in `jacobian`; `path` takes its own density there.
 // The surface is a copy: RTXDI's move leaves it at the path's last hit before the joint. A path without weight moves nothing
@@ -59,7 +66,13 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
     bool found = FindTemporalNeighbor(settings, g_Const.runtime, buffer, slots, random, int2(pixel), last_pixel, surface,
                                       RAB_GetSurfaceLinearDepth(surface) + motion.z, last_surface, last);
     float own_share = 1.f;
+#if defined(PT_RESTCV_TEST)
+    pt_restcv_rows[(pixel.y * bounce_width + pixel.x) * 3u + 2u] = 0.f;
+#endif
     if (found) {
+#if defined(PT_RESTCV)
+      const uint2 last_place = uint2(pt_last_place);
+#endif
       // RTXDI's shorter history where many pixels hold the same path. Falcor's form has the same, off as released.
       // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/TemporalResampling.hlsli:457-466.
       int history = settings.maxHistoryLength;
@@ -87,13 +100,46 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
         if (own_there > 0.f) own_share = 1.f - own_there * last_count / (own_there * last_count + RTXDI_Luminance(own.targetFunction) * own.M);
 #endif
         const float last_density = RTXDI_Luminance(last.targetFunction) * last.M;
+#if defined(PT_RESTCV)
+        const float3 last_target_there = last.targetFunction;
+#endif
         float last_jacobian;
         const float3 last_target_here = PtMoveOverTime(surface, BuildHSRShiftParams(parameters), RTXDI_PTPathTraceInvocationType_Temporal, last, last_jacobian);
         const float last_share = last_density / (last_density + last_jacobian * RTXDI_Luminance(last_target_here) * own.M);
         RTXDI_InternalSimplePTResample(kept, last, RTXDI_GetNextRandom(random), last_target_here, last.weightSum * last_jacobian * last_share, last.M);
+#if defined(PT_RESTCV)
+        // Last frame's colour with its kept path's light there taken away and brought here, and the new path the other way round,
+        // each by its share; the counts weigh old and new. Without a history the new path's whole light stands.
+        // src: ReSTCV TemporalReuse.cs.slang:243-275, :318; whether a move brought light: PathReservoir.slang:327-332.
+#if defined(MUTANT_RESTCV_NO_WAY_BACK)
+        const float own_share_there = 0.f;  // tests only
+#else
+        const float own_share_there = (own_there > 0.f) ? own_share : 0.f;
+#endif
+        const float last_light = RTXDI_Luminance(last_target_here) * last_jacobian * last.weightSum;
+        const bool last_moved = !isnan(last_light) && last_light != 0.f;
+        const float last_share_here = (last_moved && isfinite(last_share)) ? last_share : 0.f;
+        const float last_share_there = last_moved ? last_share_here : 1.f;
+        const float3 last_colour = pt_restcv[PtRestcvPlace(last_place, 1u)];
+        const uint place = PtRestcvPlace(pixel, 0u);
+        const float3 own_part = own.M * pt_restcv[place] + last.M * own.weightSum * (own_share * own.targetFunction - own_share_there * own_target_there * own_jacobian);
+        const float3 last_part = last.M * (last_colour + last.weightSum * (last_share_here * last_target_here * last_jacobian - last_share_there * last_target_there));
+        pt_restcv[place] = (PtRestcvFinite(own_part) + PtRestcvFinite(last_part)) / (own.M + last.M);
+#if defined(PT_RESTCV_TEST)
+        const uint row = (pixel.y * bounce_width + pixel.x) * 3u;
+        pt_restcv_rows[row] = float4(last_target_here * last_jacobian, last_share_here);
+        pt_restcv_rows[row + 1u] = float4(own_target_there * own_jacobian, own_share);
+        pt_restcv_rows[row + 2u] = float4(last_place, last.M, 1.f);
+#endif
+#endif
       }
     }
     RTXDI_InternalSimplePTResample(kept, own, RTXDI_GetNextRandom(random), own.targetFunction, own.weightSum * own_share, own.M);
+#if defined(PT_PAIR_STRICT)
+    // Tests only: as in rt_pt_pair_spatial.hlsl.
+    precise const float strict_sum = kept.weightSum;
+    kept.weightSum = strict_sum;
+#endif
     RTXDI_FinalizePTResampling(kept, 1.f, RTXDI_Luminance(kept.targetFunction));
     if (settings.duplicationBasedHistoryReduction) RTXDI_SetShouldBoostSpatialSamples(kept, !found);
   }

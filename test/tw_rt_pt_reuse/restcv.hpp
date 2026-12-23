@@ -1,0 +1,372 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// ReSTCV's colour beside the neighbours in pairs (row P-1; rt_pt_restcv.hlsli) on the test picture: V-0 the new path's whole light,
+// V-1b the colour over time and over the neighbours against ReSTCV's own lines worked out here from what the passes read, V-2 that the
+// paths kept do not change with it. Each with faults that must be caught. V-1 (the light) is reuse_judge.py's, from tests.cpp.
+// OverTime, OverNeighbours and OwnWeight follow ReSTCV (Zhong Shi, Cunhao Wu, Lifan Wu, Kun Xu, SIGGRAPH Conference Papers 2026;
+// https://github.com/Hercier/ReSTCV, commit 2fa972eca; CC BY 4.0, changed: written for this test's read-backs; its base BSD-3, NVIDIA:
+// both notices in rt_pt_restcv.hlsli).
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <format>
+#include <string>
+#include <vector>
+
+#include "./pairs.hpp"
+
+namespace tw_rt_pt {
+
+class RestcvTest {
+ public:
+  explicit RestcvTest(PairTest* pairs) : pairs_(pairs), gpu_(pairs->gpu_), picture_(pairs->picture_), stage_(pairs->stage_) {}
+
+  // The word pair3tc, or pair3tv.
+  static Form ColourForm(bool restcv, Setting setting) {
+    Form form = PairTest::PairForm(3, false, setting);
+    form.name = restcv ? "pair3tv" : "pair3tc";
+    form.over_time = true;
+    form.colour = true;
+    form.restcv = restcv;
+    return form;
+  }
+
+  // `view`: something moves, so that last frame's place is another pixel; `steady`: many partners count.
+  void Run(const View& view, const View& steady) {
+    OwnWeights();
+    WholeLight(view);
+    for (const View& of : {view, steady}) Colours(of);
+    SamePaths(steady);
+  }
+
+ private:
+  using Colour = std::array<double, 3>;
+  using Colour32 = std::array<float, 3>;
+  struct Verdict {
+    size_t judged = 0;
+    size_t off = 0;
+    size_t used = 0;  // pixels with a history, or with a partner
+    double worst = 0.;
+  };
+
+  // src: ReSTCV PathReservoir.slang:281-284, with RTXDI's luminance: the target function is this module's.
+  template <class T>
+  static double Scalar(const T& colour) { return (double{colour[0]} * 0.2126f) + (double{colour[1]} * 0.7152f) + (double{colour[2]} * 0.0722f); }
+  template <class T>
+  static Colour Times(const T& colour, double factor) { return {colour[0] * factor, colour[1] * factor, colour[2] * factor}; }
+  static void Add(Colour* sum, const Colour& part) {
+    // src: PathReservoir.slang:365.
+    for (size_t channel = 0; channel < 3; ++channel) (*sum)[channel] += std::isfinite(part[channel]) ? part[channel] : 0.;
+  }
+
+  std::vector<Colour32> Slices() { return PairTest::As<Colour32>(gpu_->ReadBuffer(pairs_->restcv_.Get(), uint64_t{PICTURE_PIXELS} * 24)); }
+
+  static void Compare(const std::vector<Colour>& right, const Colour32* shader, const std::vector<bool>& judged, Verdict* verdict) {
+    double mean = 0.;
+    for (const Colour& colour : right) mean += Scalar(colour) / PICTURE_PIXELS;
+    for (size_t pixel = 0; pixel < right.size(); ++pixel) {
+      if (!judged[pixel]) continue;
+      ++verdict->judged;
+      bool off = false;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double apart = std::abs(shader[pixel][channel] - right[pixel][channel]);
+        const double limit = std::max(1e-4 * std::abs(right[pixel][channel]), 1e-6 * mean);
+        off = off || !(apart <= limit);  // no number counts too
+        verdict->worst = std::max(verdict->worst, apart / std::max(limit, 1e-30) * 1e-4);
+      }
+      verdict->off += off ? 1 : 0;
+    }
+  }
+
+  // The weight's first eight values by hand from ReSTIRPTPass.cpp:765-801, its loop as it stands there.
+  void OwnWeights() {
+    double var_f = 0.;
+    float variance = 0.f;
+    double worst = 0.;
+    std::string said;
+    for (int frame = 0; frame < 40; ++frame) {
+      if (frame > 0) {
+        var_f += 1.;
+      } else {
+        var_f = 20 * 1.5;
+      }
+      const double k = (var_f + 1.) / var_f;
+      const double nn = 3 * 0.8;
+      var_f = var_f * ((k / (k + nn)) * (k / (k + nn))) + nn * (var_f + 1.) / ((k + nn) * (k + nn));
+      const double ours = twattila::dlaa_helper::NextPtRestcvWeight(frame > 0, &variance);
+      worst = std::max(worst, std::abs(ours - k));
+      if (frame < 8) {
+        said += std::format(" {:.3f}", ours);
+      }
+    }
+    Check(worst < 1e-5, std::format("V-1b: the own colour's weight is the authors' over 40 frames:{}", said));
+  }
+
+  // V-0.
+  void WholeLight(const View& view) {
+    for (const bool control : {false, true}) {
+      Form form = ColourForm(true, Setting::UNBIASED);
+      if (control) {
+        form.initial_defines = {"MUTANT_RESTCV_NO_FIRST_LAMPS"};
+      }
+      size_t lit = 0;
+      size_t off = 0;
+      double worst = 0.;
+      pairs_->before_time = [&](Chain* chain) {
+        const std::vector<Stored> paths = picture_->Reservoirs(chain->Constants().restirPT.bufferIndices.initialPathTracerOutputBufferIndex);
+        const std::vector<Colour32> slices = Slices();
+        for (size_t pixel = 0; pixel < paths.size(); ++pixel) {
+          const double light = Scalar(paths[pixel].Target()) * paths[pixel].Weight();
+          const double whole = Scalar(slices[pixel]);
+          const double apart = std::abs(whole - light) / std::max({whole, light, 1e-9});
+          lit += (light > 0.) ? 1 : 0;
+          off += (apart <= 1e-4) ? 0 : 1;
+          worst = std::max(worst, apart);
+        }
+        return true;
+      };
+      const bool ran = stage_->Play(view, form, 0, 4, [](uint32_t, Chain*) { return true; });
+      pairs_->before_time = nullptr;
+      if (!ran) return Check(false, "V-0: the passes");
+      const std::string text = std::format("V-0{}: at {} of {} lit pixels the whole light's luminance is not the new path's weight x its own (worst {:.2g})", control ? " control, without the lamps at the path's second surface" : "", off, lit, worst);
+      Check(control ? off * 10 > lit : (off == 0 && lit > 10'000), text);
+    }
+  }
+
+  // V-1b on a play's frames 1, 2, 3 and 20 (counted from 0: with a history), and its three faults, which must miss 1 % of the pixels.
+  void Colours(const View& view) {
+    struct Case {
+      const char* fault;
+      bool neighbours;  // which pass shows it
+    };
+    for (const Case& one : std::initializer_list<Case>{{"", true}, {"MUTANT_RESTCV_RATIO_DOWN", true}, {"MUTANT_RESTCV_OWN_WEIGHT_1", true}, {"MUTANT_RESTCV_EARLY_LAST", true}, {"MUTANT_RESTCV_NO_WAY_BACK", false}}) {
+      const bool right = one.fault[0] == '\0';
+      Form form = ColourForm(true, Setting::SHIPPED);
+      form.time_defines = {"PT_RESTCV_TEST"};
+      if (!right) {
+        std::vector<std::string>& defines = (one.neighbours ? form.defines : form.time_defines);
+        defines.emplace_back(one.fault);
+      }
+      Verdict time;
+      Verdict neighbours;
+      size_t foreign = 0;     // kept paths of last frame that are not the named place's
+      size_t from_last = 0;
+      size_t elsewhere = 0;   // histories from another pixel
+      const auto judged = [](uint32_t number) { return number == 1 || number == 2 || number == 3 || number == 20; };
+      uint32_t number = 0;
+      std::vector<Stored> initial, last;
+      std::vector<Colour32> before;
+      pairs_->before_time = [&](Chain* chain) {
+        if (!judged(number)) return true;
+        const RTXDI_PTBufferIndices slots = chain->Constants().restirPT.bufferIndices;
+        initial = picture_->Reservoirs(slots.initialPathTracerOutputBufferIndex);
+        last = picture_->Reservoirs(slots.temporalResamplingInputBufferIndex);
+        before = Slices();
+        return true;
+      };
+      pairs_->before_neighbours = [&](Chain* chain) {
+        if (!judged(number)) return true;
+        const auto rows = PairTest::As<Row4>(gpu_->ReadBuffer(pairs_->restcv_rows_.Get(), uint64_t{PICTURE_PIXELS} * 48));
+        const std::vector<Stored> kept = picture_->Reservoirs(chain->Constants().restirPT.bufferIndices.temporalResamplingOutputBufferIndex);
+        const std::vector<Row4> positions = picture_->Positions();
+        std::vector<Colour> expected(PICTURE_PIXELS);
+        std::vector<bool> asked(PICTURE_PIXELS);
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          asked[pixel] = positions[pixel][3] > 0.f;
+          if (!asked[pixel]) continue;
+          const Row4& place = rows[(pixel * 3) + 2];
+          if (place[3] != 1.f) {
+            expected[pixel] = Times(before[pixel], 1.);
+            continue;
+          }
+          const size_t there = (static_cast<size_t>(place[1]) * PICTURE_WIDTH) + static_cast<size_t>(place[0]);
+          expected[pixel] = OverTime(initial[pixel], last[there], place[2], before[pixel], before[PICTURE_PIXELS + there], rows[pixel * 3], rows[(pixel * 3) + 1]);
+          ++time.used;
+          elsewhere += (there != pixel) ? 1 : 0;
+          if (kept[pixel].Weight() > 0.f && kept[pixel].Seed() != initial[pixel].Seed()) {
+            ++from_last;
+            foreign += (kept[pixel].Seed() != last[there].Seed()) ? 1 : 0;
+          }
+        }
+        Compare(expected, Slices().data(), asked, &time);
+        return true;
+      };
+      const bool ran = stage_->Play(view, form, 0, 21, [&](uint32_t, Chain*) { ++number; return true; }, [&](uint32_t, Chain* chain) { return !judged(number) || JudgeNeighbours(chain, form, &neighbours); });
+      pairs_->before_time = nullptr;
+      pairs_->before_neighbours = nullptr;
+      if (!ran) return Check(false, "V-1b: the passes");
+      if (right) {
+        Check(time.judged > 10'000 && time.used > 10'000 && time.off == 0, std::format("V-1b {}, over time: {} of {} pixels are not the authors' colour within 1e-4 ({} with a history, {} of them from another pixel; worst {:.2g})", view.name, time.off, time.judged, time.used, elsewhere, time.worst));
+        Check(from_last > 1000 && foreign == 0, std::format("V-1b {}: {} of {} paths kept from last frame are not the named place's", view.name, foreign, from_last));
+        Check(neighbours.judged > 10'000 && neighbours.used > 1000 && neighbours.off == 0, std::format("V-1b {}, over the neighbours: {} of {} pixels are not the authors' colour within 1e-4 ({} with a partner; worst {:.2g})", view.name, neighbours.off, neighbours.judged, neighbours.used, neighbours.worst));
+        continue;
+      }
+      const Verdict& shown = one.neighbours ? neighbours : time;
+      Check(shown.off * 100 >= shown.judged, std::format("V-1b {} control {}: {} of {} pixels are off (over time {}, over the neighbours {})", view.name, one.fault, shown.off, shown.judged, time.off, neighbours.off));
+    }
+  }
+
+  // The colour after the pass over time. `here`: last frame's kept path in this pixel x its density change; `there`: the new path in
+  // last frame's surface, likewise. The authors' loop over the two paths, its sums a path each.
+  // src: ReSTCV TemporalReuse.cs.slang:158-203 (the weights), :243-275 (a path's part), :285-318 (the sum and the counts), with
+  // Shift.slang:603-609 and PathReservoir.slang:362-366. p_self / p_sum there is over the density change; here both are times it.
+  static Colour OverTime(const Stored& own, const Stored& last, double last_count, const Colour32& own_colour, const Colour32& last_colour, const Row4& here, const Row4& there) {
+    const double own_count = own.M();
+    Colour sum = {};
+    for (const bool of_own : {true, false}) {
+      double p_self = 0.;
+      double p_sum = 0.;
+      double p_there = 0.;
+      bool possible = false;
+      if (of_own) {
+        possible = own.Weight() > 0.f;
+        if (possible) {
+          p_self = Scalar(own.Target()) * own_count;
+          p_there = Scalar(there);
+          p_sum = p_self + (p_there * last_count);
+        }
+      } else {
+        const double w = Scalar(here) * last_count * last.Weight();
+        possible = !(std::isnan(w) || w == 0.);
+        if (possible) {
+          p_self = Scalar(last.Target()) * last_count;
+          p_sum = (Scalar(here) * own_count) + p_self;
+        }
+      }
+      const double mis = (p_sum == 0.) ? 0. : p_self / p_sum;
+      Colour part = {};
+      for (size_t channel = 0; channel < 3; ++channel) {
+        if (of_own) {
+          const double weight2 = (p_there == 0.) ? 0. : mis;
+          const double contribution = possible ? double{there[channel]} : 0.;
+          part[channel] = (own_count * own_colour[channel]) + (last_count * own.Weight() * ((-weight2 * contribution) + (mis * own.Target()[channel])));
+        } else {
+          const double weight1 = possible ? mis : 1.;
+          part[channel] = last_count * (last_colour[channel] + (last.Weight() * ((-weight1 * last.Target()[channel]) + (mis * (possible ? double{here[channel]} : 0.)))));
+        }
+      }
+      Add(&sum, part);
+    }
+    return Times(sum, 1. / (own_count + last_count));
+  }
+
+  // The colour after the neighbours' pass from the paths and colours before it, the slots and the surfaces' base colours.
+  // src: ReSTCV SpatialReuse.cs.slang:356-357, :396-443, :476-479, :499-507, :515, :562-566, with Shift.slang:603-609 and
+  // PathReservoir.slang:365. neighbourWeight there is over the density change; here both of its terms are times it.
+  bool JudgeNeighbours(Chain* chain, const Form& form, Verdict* verdict) {
+    if (!chain->Pass(PairTest::UNITS, {"PAIR_NUMBERS"})) return false;
+    const auto numbers = PairTest::As<std::array<uint32_t, 4>>(gpu_->ReadBuffer(pairs_->rows_.Get(), uint64_t{PICTURE_PIXELS} * 32));
+    if (!chain->Pass(PairTest::UNITS, {"PAIR_COLOURS"})) return false;
+    const auto albedo = PairTest::As<Row4>(gpu_->ReadBuffer(pairs_->rows_.Get(), uint64_t{PICTURE_PIXELS} * 16));
+    const auto slots = PairTest::As<PairSlot>(gpu_->ReadBuffer(pairs_->slots_.Get(), uint64_t{pairs_->slice_} * 3 * sizeof(PairSlot)));
+    const auto words = PairTest::As<std::array<uint32_t, 2>>(gpu_->ReadBuffer(pairs_->words_.Get(), uint64_t{pairs_->slice_} * 8));
+    const RTXDI_PTBufferIndices indices = chain->Constants().restirPT.bufferIndices;
+    const std::vector<Stored> paths = picture_->Reservoirs(indices.spatialResamplingInputBufferIndex);
+    const double central_importance = std::bit_cast<float>(indices.pad2);
+    const std::vector<Colour32> slices = Slices();
+    const std::vector<uint32_t>& pattern = pairs_->patterns_.at(PairTest::SetOf(form));
+    std::vector<Colour> expected(PICTURE_PIXELS);
+    std::vector<bool> asked(PICTURE_PIXELS);
+    for (uint32_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      asked[pixel] = numbers[(pixel * 2) + 1][1] != 0;
+      if (!asked[pixel]) continue;
+      constexpr double NEIGHBOURS = 3.;
+      const Stored& central = paths[pixel];
+      Colour sum = {};
+      int valid = 0;
+      for (uint32_t index = 0; index < 3; ++index) {
+        if ((words[PairTest::PlaceOf(pixel)][0] & (1u << index)) == 0) continue;
+        const std::array<int, 2> at = pairs_->PartnerOf(numbers[(pixel * 2) + 1][0], pixel, index, pattern);
+        const uint32_t partner = (static_cast<uint32_t>(at[1]) * PICTURE_WIDTH) + static_cast<uint32_t>(at[0]);
+        const Stored& neighbour = paths[partner];
+        const PairSlot& here = slots[(PairTest::PlaceOf(pixel) * 3) + index];
+        const PairSlot& there = slots[(PairTest::PlaceOf(partner) * 3) + index];
+        ++valid;
+        const double prefix = Scalar(there.target) * there.jacobian;
+        double local_canonical = 1.;
+        if (prefix > 0.) {
+          local_canonical = 1. - (prefix * neighbour.M() / ((prefix * neighbour.M()) + (central.M() * Scalar(central.Target()) / NEIGHBOURS)));
+        }
+        const double w = Scalar(here.target) * here.jacobian * neighbour.M() * neighbour.Weight();
+        const bool possible = !(std::isnan(w) || w == 0.);
+        double neighbour_weight = 0.;
+        if (possible) {
+          const double asked_there = Scalar(neighbour.Target()) * neighbour.M();
+          neighbour_weight = asked_there / (asked_there + (Scalar(here.target) * here.jacobian * central.M() / NEIGHBOURS));
+          if (!std::isfinite(neighbour_weight)) {
+            neighbour_weight = 0.;
+          }
+        }
+        const double weight1 = possible ? neighbour_weight : 1.;
+        const double weight2 = (prefix > 0.) ? local_canonical : 0.;
+        Colour part = {};
+        for (size_t channel = 0; channel < 3; ++channel) {
+          double ratio = double{albedo[pixel][channel]} / albedo[partner][channel];
+          ratio = std::min(std::isfinite(ratio) ? ratio : 1., 2.);
+          const double control = (slices[partner][channel] - (weight1 * neighbour.Target()[channel] * neighbour.Weight())
+                                  - (weight2 * there.target[channel] * there.jacobian * central.Weight()))
+                                 * ratio;
+          part[channel] = control + (neighbour_weight * here.target[channel] * here.jacobian * neighbour.Weight()) + (local_canonical * central.Target()[channel] * central.Weight());
+        }
+        Add(&sum, part);
+      }
+      Add(&sum, Times(slices[pixel], central_importance));
+      expected[pixel] = Times(sum, 1. / (valid + central_importance));
+      verdict->used += (valid != 0) ? 1 : 0;
+    }
+    Compare(expected, slices.data() + PICTURE_PIXELS, asked, verdict);
+    return true;
+  }
+
+  // V-2: the paths and their maps after 32 frames are the same bytes with the kept path, c's colour or ReSTCV's shown. The passes' sums
+  // in strict order, as C-3 (pairs.hpp). The control: another start.
+  void SamePaths(const View& view) {
+    const auto keep = [&](Form form, uint32_t start) {
+      std::vector<uint8_t> bytes;
+      form.defines = {"PT_PAIR_STRICT"};
+      form.time_defines = {"PT_PAIR_STRICT"};
+      if (!stage_->Play(view, form, start, 32, [](uint32_t, Chain*) { return true; })) return bytes;
+      const auto add = [&bytes](const auto& values) {
+        const auto* first = reinterpret_cast<const uint8_t*>(values.data());
+        bytes.insert(bytes.end(), first, first + (values.size() * sizeof(values[0])));
+      };
+      for (const uint32_t slot : {0u, 1u, 2u}) add(picture_->Reservoirs(slot));
+      add(picture_->SampleIds());
+      add(picture_->DuplicationMap());
+      for (const uint32_t set : {0u, 1u}) add(picture_->Smoothed(set));
+      return bytes;
+    };
+    Form plain = ColourForm(false, Setting::SHIPPED);
+    plain.colour = false;
+    const std::vector<uint8_t> base = keep(plain, 1);
+    const auto differ = [&](const std::vector<uint8_t>& other) {
+      if (base.empty() || other.size() != base.size()) return ~size_t{0};
+      size_t count = 0;
+      for (size_t byte = 0; byte < base.size(); ++byte) count += (base[byte] != other[byte]) ? 1 : 0;
+      return count;
+    };
+    for (const bool restcv : {false, true}) {
+      const size_t bytes = differ(keep(ColourForm(restcv, Setting::SHIPPED), 1));
+      Check(bytes == 0, std::format("V-2 {}: {} bytes of the paths and their maps differ from pair3t's after 32 frames", restcv ? "pair3tv" : "pair3tc", bytes));
+    }
+    const size_t other = differ(keep(plain, 2));
+    Check(other > 0 && other != ~size_t{0}, std::format("V-2 control: another start differs in {} bytes", other));
+  }
+
+  PairTest* pairs_;
+  Gpu* gpu_;
+  Picture* picture_;
+  Stage* stage_;
+};
+
+}  // namespace tw_rt_pt

@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -57,9 +58,13 @@ class PairTest {
     rows_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 3 * 16);
     colour_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 16);
     counts_ = gpu_->Writable(256);
+    restcv_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 24);
+    restcv_rows_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 48);
     picture_->added["pt_pair_slots"] = {.resource = slots_.Get(), .elements = slice_ * 3, .stride = sizeof(PairSlot)};
     picture_->added["pt_pair_words"] = {.resource = words_.Get(), .elements = slice_, .stride = 8};
     picture_->added["pt_pair_colour"] = {.resource = colour_.Get(), .elements = PICTURE_PIXELS, .stride = 16};
+    picture_->added["pt_restcv"] = {.resource = restcv_.Get(), .elements = PICTURE_PIXELS * 2, .stride = 12};
+    picture_->added["pt_restcv_rows"] = {.resource = restcv_rows_.Get(), .elements = PICTURE_PIXELS * 3, .stride = 16};
     picture_->added["pair_rows"] = {.resource = rows_.Get(), .elements = PICTURE_PIXELS * 3, .stride = 16};
     stage_->pairs = [this](Chain* chain, const Form& form, const std::function<bool(bool)>& box_as_before) { return Passes(chain, form, box_as_before); };
   }
@@ -75,7 +80,13 @@ class PairTest {
   // Chain::AllPasses with the pair's two passes in the spatial one's place.
   bool Passes(Chain* chain, const Form& form, const std::function<bool(bool)>& box_as_before) {
     const PtPasses passes = twattila::dlaa_helper::PtPassesOf(chain->Constants().restirPT);
-    if (passes.temporal && !(form.over_time ? chain->Pass("rt_pt_pair_temporal.hlsl", form.time_defines) : chain->Reuse())) return false;
+    std::vector<std::string> time_defines = form.time_defines;
+    if (form.restcv) {
+      time_defines.emplace_back("PT_RESTCV");
+    }
+    if (before_time != nullptr && !before_time(chain)) return false;
+    if (passes.temporal && !(form.over_time ? chain->Pass("rt_pt_pair_temporal.hlsl", time_defines) : chain->Reuse())) return false;
+    if (before_neighbours != nullptr && !before_neighbours(chain)) return false;
     if (passes.spatial && !(Move(chain, form, box_as_before) && Pick(chain, form))) return false;
     return (!passes.duplication_map || chain->Pass("rt_pt_dupmap.hlsl", {})) && (!passes.smoothed_map || chain->Pass("rt_pt_dupmap_smooth.hlsl", {}));
   }
@@ -220,7 +231,13 @@ class PairTest {
     }
   }
 
+  // On the way of a play's frame: before the pass over time, and between it and the neighbours' (restcv.hpp).
+  std::function<bool(Chain*)> before_time;
+  std::function<bool(Chain*)> before_neighbours;
+
  private:
+  friend class RestcvTest;
+
   struct Moved {
     size_t pairs = 0, off = 0, same = 0, lit = 0;
     double worst = 0.;
@@ -251,6 +268,9 @@ class PairTest {
     std::vector<std::string> defines = {std::format("PT_PARTNERS={}", form.partners)};
     if (form.colour) {
       defines.emplace_back("PT_COLOUR");
+    }
+    if (form.restcv) {
+      defines.emplace_back("PT_RESTCV");
     }
     defines.insert(defines.end(), form.defines.begin(), form.defines.end());
     return defines;
@@ -481,7 +501,7 @@ class PairTest {
   std::map<std::string, std::vector<uint32_t>> patterns_;
   std::map<std::string, ComPtr<ID3D12Resource>> steps_;
   std::map<std::string, Kernel> kernels_;
-  ComPtr<ID3D12Resource> slots_, words_, rows_, colour_, counts_;
+  ComPtr<ID3D12Resource> slots_, words_, rows_, colour_, counts_, restcv_, restcv_rows_;
 };
 
 }  // namespace tw_rt_pt

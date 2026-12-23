@@ -661,7 +661,7 @@ def judge(path):
             return light_regions(truth, np.asarray(load(view["regions"])), view["names"].split(","), first, again, tested)
         if line["bar"] != "A":
             raise Invalid(f"unknown bar {line['bar']}")
-        return (light_channels if re.match("pair[13][er]?c", arm) else light)(truth, tiles_of(truth.y.shape), first, again, tested)
+        return (light_channels if re.match("pair[13][er]?t?[cv]", arm) else light)(truth, tiles_of(truth.y.shape), first, again, tested)
 
     with open(path, encoding="utf-8") as text:
         for raw in text:

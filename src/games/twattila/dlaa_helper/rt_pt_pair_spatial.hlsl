@@ -11,6 +11,7 @@
 // from RTXDI. This software contains source code provided by NVIDIA Corporation.
 // PT_COLOUR (R-2562): the pixel shows the light of all the paths it weighed, not the kept one's alone (Falcor's
 // USE_DECOUPLED_SHADING, off by default there); the final pass's twin leaves that light in `bounce`.
+// PT_RESTCV (with PT_COLOUR): it shows ReSTCV's colour F instead, from the same slots (rt_pt_restcv.hlsli, whose notice holds here too).
 #include "./rt_pt_pair.hlsli"
 #include "./rt_pt_boiling.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
@@ -28,6 +29,9 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
   RTXDI_PTReservoir kept = RTXDI_EmptyPTReservoir();
   bool took_neighbour = false;
   float3 colour = 0.f;
+#if defined(PT_RESTCV)
+  uint partners = 0u;
+#endif
   // Past the picture's edge (the reservoirs' last block) too, every thread of a group goes on to the firefly test's barrier.
   const bool inside = all(pixel < size);
   RAB_Surface surface = RAB_EmptySurface();
@@ -57,14 +61,45 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       const float weight = other.weightSum * here.jacobian * (other.M / sum * other_target / (other_target + other_here * own.M));
       other.partialJacobian = here.partial_jacobian;
       if (RTXDI_InternalSimplePTResample(kept, other, RTXDI_GetNextRandom(random), here.target, weight, other.M)) took_neighbour = true;
-#if defined(PT_COLOUR)
+#if defined(PT_RESTCV)
+      // The partner's colour, with its kept path's light there taken away and brought here and the own path's the other way round. These
+      // shares are ReSTCV's, not the pick's above; its count weighs no colour. The two surfaces' base colours scale what is the partner's.
+      // src: ReSTCV SpatialReuse.cs.slang:396-443, :476-479, :499-507; whether a move brought light: PathReservoir.slang:327-332.
+      const float own_asked = own_target * own.M / PT_PARTNERS;
+      const float own_part = (own_there > 0.f) ? 1.f - own_there * other.M / (own_there * other.M + own_asked) : 1.f;
+      const float own_part_there = (own_there > 0.f) ? own_part : 0.f;
+      const float other_light = other_here * other.M * other.weightSum;
+      const bool moved = !isnan(other_light) && other_light != 0.f;
+      const float asked_there = RTXDI_Luminance(other.targetFunction) * other.M;
+      float other_part = moved ? asked_there / (asked_there + other_here * own.M / PT_PARTNERS) : 0.f;
+      if (!isfinite(other_part)) other_part = 0.f;
+      const float other_part_there = moved ? other_part : 1.f;
+#if defined(MUTANT_RESTCV_RATIO_DOWN)
+      float3 ratio = PtLobeColour(RAB_GetGBufferSurface(int2(partner), false)) / PtLobeColour(surface);  // tests only: upside down
+#else
+      float3 ratio = PtLobeColour(surface) / PtLobeColour(RAB_GetGBufferSurface(int2(partner), false));
+#endif
+      ratio = min(select(isfinite(ratio), ratio, (float3)1.f), 2.f);
+      colour += PtRestcvFinite(ratio * (pt_restcv[PtRestcvPlace(partner, 0u)] - other_part_there * other.targetFunction * other.weightSum
+                                        - own_part_there * there.target * there.jacobian * own.weightSum)
+                               + other_part * here.target * here.jacobian * other.weightSum + own_part * own.targetFunction * own.weightSum);
+      ++partners;
+#elif defined(PT_COLOUR)
       // What the pick takes as no number is none here either (RTXDI_InternalSimplePTResample), path by path.
       const float share = RTXDI_Luminance(here.target) * weight;
       if (!isnan(share) && !isinf(share)) colour += here.target * weight;
 #endif
     }
     if (RTXDI_InternalSimplePTResample(kept, own, RTXDI_GetNextRandom(random), own.targetFunction, own.weightSum * own_share, own.M)) took_neighbour = false;
-#if defined(PT_COLOUR) && !defined(MUTANT_COLOUR_WITHOUT_OWN)
+#if defined(PT_RESTCV)
+    // src: ReSTCV SpatialReuse.cs.slang:515, :562-566.
+#if defined(MUTANT_RESTCV_OWN_WEIGHT_1)
+    const float own_weight = 1.f;  // tests only
+#else
+    const float own_weight = PT_RESTCV_OWN_WEIGHT;
+#endif
+    colour = (colour + PtRestcvFinite(own_weight * pt_restcv[PtRestcvPlace(pixel, 0u)])) / (partners + own_weight);
+#elif defined(PT_COLOUR) && !defined(MUTANT_COLOUR_WITHOUT_OWN)
     const float share = own_target * own.weightSum * own_share;
     if (!isnan(share) && !isinf(share)) colour += own.targetFunction * (own.weightSum * own_share);
 #endif
@@ -75,6 +110,12 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
 #endif
     RTXDI_FinalizePTResampling(kept, 1.f, RTXDI_Luminance(kept.targetFunction));
   }
+#if defined(PT_RESTCV)
+  if (inside) pt_restcv[PtRestcvPlace(pixel, 1u)] = colour;
+#if defined(MUTANT_RESTCV_EARLY_LAST)
+  if (inside) pt_restcv[PtRestcvPlace(pixel, 1u)] = pt_restcv[PtRestcvPlace(pixel, 0u)];  // tests only: from before the neighbours
+#endif
+#endif
 #if defined(PT_COLOUR)
   if (inside) {
     // rt_pt_final.hlsl's own lines, with the sum in the kept path's place.

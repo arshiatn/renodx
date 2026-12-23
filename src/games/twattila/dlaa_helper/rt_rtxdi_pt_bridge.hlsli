@@ -432,6 +432,10 @@ float3 PtFaceNormal(int2 pixel, float4 position, float3 eye, Neighbours neighbou
   return PlanarOf(position, face_normal, neighbours) ? face_normal : 0.f;
 }
 
+#if defined(PT_RESTCV)
+static int2 pt_last_place = 0;  // the last frame's pixel asked last: the one the library's search over time stopped at
+#endif
+
 // The primary surface at render pixel `pixel` (the module runs at a texel a pixel), or the last trace's there (`previous`:
 // the previous G-buffer, while PT_HISTORY); an empty one off the screen, on the sky or without a last trace. Its rays start
 // where the helper's other passes' do (StartPlace seen from its frame's eye; RayOrigin: off the surface along the normal, or
@@ -441,6 +445,9 @@ float3 PtFaceNormal(int2 pixel, float4 position, float3 eye, Neighbours neighbou
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Surface.hlsli:110-160 (each
 // frame's surface looks toward its own eye); spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:73, :103.
 RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
+#if defined(PT_RESTCV)
+  if (previous) pt_last_place = pixel;
+#endif
   RAB_Surface surface = RAB_EmptySurface();
   if (any(pixel < 0) || any(pixel >= int2(width, height)) || (previous && (g_Const.flags & PT_HISTORY) == 0u)) return surface;
   const uint2 at = uint2(pixel);
@@ -531,6 +538,13 @@ void RAB_ReconnectionDenoiserCallback(RTXDI_PTReservoir neighbor_sample, RAB_Sur
 #include "Rtxdi/PT/PathTracerContext.hlsli"
 #include "Rtxdi/PT/PathTracerRandomContext.hlsli"
 
+#if defined(PT_RESTCV)
+#include "./rt_pt_restcv.hlsli"
+// The light of all the new path's candidates, not of the kept one alone: the library streams the same products (Include/Rtxdi/PT/
+// InitialSamplingPathTracerContext.hlsli RISStreamPathSample). src: ReSTCV PathReservoir.slang:298-300.
+static float3 pt_whole_light = 0.f;
+#endif
+
 // An NEE candidate of the path at `surface`: the light `index` picked with odds 1 / `factor`, after its shadow ray. The
 // same three functions evaluate the light when a shift moves the path (HybridShift.hlsli:267-287), so both agree.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli
@@ -543,6 +557,16 @@ void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface
   if (!any(light > 0.f) || !RAB_GetConservativeVisibility(surface, light_sample)) return;
   RTXDI_SampledLightData light_data = RTXDI_SampledLightData_CreateInvalidData();  // no uv: no area
   RTXDI_SampledLightData_SetLightData(light_data, index);
+#if defined(PT_RESTCV)
+  // The library drops a light sample past the last bounce (RecordNeeLightSample).
+#if defined(MUTANT_RESTCV_NO_FIRST_LAMPS)
+  if (ctx.GetBounceDepth() + 1u <= ctx.GetMaxPathBounce() && ctx.GetBounceDepth() != 2u) {  // tests only: none at the path's second surface
+#else
+  if (ctx.GetBounceDepth() + 1u <= ctx.GetMaxPathBounce()) {
+#endif
+    pt_whole_light += PtRestcvFinite(light * ctx.GetPathThroughput());
+  }
+#endif
 #if defined(PT_BODY_POINTS)
   if (ctx.RecordNeeLightSample(light_data, light, 1.f / factor,
                                RAB_SurfaceEvaluateBrdfPdf(surface, normalize(light_sample.position - surface.position)), light_sample, rng)) {
@@ -689,6 +713,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       float3 sky;
       if (EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky)
           && any(sky > 0.f)) {
+#if defined(PT_RESTCV)
+        pt_whole_light += PtRestcvFinite(sky * ctx.GetPathThroughput());
+#endif
 #if defined(PT_BODY_POINTS)
         if (ctx.RecordEnvironmentMapLightSample(sky, from, random.initialRandomSamplerState)) {
           pt_named_arriving = pt_main_arriving;

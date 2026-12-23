@@ -42,6 +42,8 @@ class Chain {
   bool even_hits = false;                    // one base colour for all the paths' hits, wherever the camera is
   bool object_normals = false;               // a moved object's normals move with it
   bool one_material = false;                 // one colour and roughness on every tile
+  std::vector<std::string> initial_defines;  // the initial and the final pass's
+  std::vector<std::string> final_defines;
 
   explicit Chain(Picture* picture) : picture_(picture) {}
 
@@ -80,7 +82,7 @@ class Chain {
     if (one_material) {
       defines.emplace_back("PICTURE_ONE_MATERIAL");
     }
-    return Pass("", defines) && Pass("rt_pt_initial.hlsl", {});
+    return Pass("", defines) && Pass("rt_pt_initial.hlsl", initial_defines);
   }
   bool Reuse(const std::vector<std::string>& defines = {}) {
     if (temporal_scene == nullptr) return Pass("rt_pt_temporal.hlsl", defines);
@@ -97,7 +99,7 @@ class Chain {
            && (!passes.smoothed_map || Pass("rt_pt_dupmap_smooth.hlsl", {}));
   }
   bool Show() {
-    if (!Pass("rt_pt_final.hlsl", {}) || !picture_->KeepPositions()) return false;
+    if (!Pass("rt_pt_final.hlsl", final_defines) || !picture_->KeepPositions()) return false;
     frame.history = true;
     return true;
   }

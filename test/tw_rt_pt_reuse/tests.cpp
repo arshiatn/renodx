@@ -9,7 +9,7 @@
 // walk, horse (the views' truths and NVIDIA's shipped form on them), boost, lag, board (three readings of NVIDIA's shipped form);
 // pairs (P-1 to P-3, C-1, C-3), pair_even, pair_above (P-4 where a partner counts more often), pair_still, pair_alone, pair_edge, pair_fresh, pair_walk, pair_horse (the arms with neighbours in
 // pairs on the same views: their lists are read behind still, edge, walk and horse), pair_time (pairs with their own pass over time,
-// a still view of its own); body_* (light that bounces off moving bodies:
+// a still view of its own), restcv, restcv_light (ReSTCV's colour beside them: restcv.hpp); body_* (light that bounces off moving bodies:
 // body_views.hpp).
 
 #include <atomic>
@@ -25,6 +25,7 @@
 #include "./bodies.hpp"
 #include "./body_views.hpp"
 #include "./pairs.hpp"
+#include "./restcv.hpp"
 #include "./views.hpp"
 
 namespace tw_rt_pt {
@@ -106,7 +107,7 @@ class ReuseTest {
   ReuseTest(const std::vector<Worker>& workers, std::string part) : picture_(workers[0].picture.get()), part_(std::move(part)), stage_(*workers[0].stage), pairs_(*workers[0].pairs), crew_(StagesOf(workers)) {}
 
   void Run() {
-    if (part_.starts_with("pair") && !pairs_.Ready()) return Check(false, "patterns\\ (make_patterns.py)");
+    if ((part_.starts_with("pair") || part_.starts_with("restcv")) && !pairs_.Ready()) return Check(false, "patterns\\ (make_patterns.py)");
     if (part_ == "truth") {
       SumsAlike();
     }
@@ -158,6 +159,12 @@ class ReuseTest {
     }
     if (part_ == "pair_time") {
       PairsOverTime();
+    }
+    if (part_ == "restcv") {
+      RestcvTest(&pairs_).Run(Walk("horse", 0.1), Above());
+    }
+    if (part_ == "restcv_light") {
+      RestcvLight();
     }
     if (part_ == "pair_alone") {
       PairsAlone();
@@ -587,6 +594,27 @@ class ReuseTest {
     }
     Ended(ran, "P-4 over time: the plays");
   }
+  // V-1: the light of the pairs over time, of c's and of ReSTCV's colour, each channel on its own, the lamps of three colours; and one
+  // fault: what the new path would have shown in last frame's surface is not taken away.
+  void RestcvLight() {
+    Plays plays(&crew_, part_);
+    View view = Still();
+    view.name = "restcv";
+    plays.Line("view name=restcv clock=moves");
+    if (!plays.SaveTruth("restcv_truth", crew_.Truth(view, 0))) return Ended(false, "V-1: the truth");
+    plays.Line(std::format("truth view=restcv file=restcv_truth.npy paths={},{}", TRUTH_FRAMES / 2, TRUTH_FRAMES / 2));
+    const Form base = NearForm(Setting::UNBIASED, 1);
+    bool ran = plays.Frames(view, base, 0, StartsFrom(0, 2), 40, 40, 8) && plays.Frames(view, base, 1, StartsFrom(2, 2), 40, 40, 8);
+    std::vector<Form> forms = {Named(Pair(3), "pair3t"), Named(RestcvTest::ColourForm(false, Setting::UNBIASED), "pair3tc"),
+                               Named(RestcvTest::ColourForm(true, Setting::UNBIASED), "pair3tv"), Named(RestcvTest::ColourForm(true, Setting::UNBIASED), "pair3tv_no_way_back")};
+    forms[0].over_time = true;
+    forms[3].time_defines = {"MUTANT_RESTCV_NO_WAY_BACK"};
+    for (const Form& form : forms) {
+      ran = ran && plays.Frames(view, form, 0, StartsFrom(0, 2), 40, 40, 8);
+      plays.Line("judge bar=A view=restcv setting=u arm=" + form.name);
+    }
+    Ended(ran, "V-1: the plays");
+  }
   // P-4 with the spatial pass alone: no frame hangs on another, so 64 frames in a row are 64 samples.
   void PairsAlone() {
     Plays plays(&crew_, part_);
@@ -697,7 +725,7 @@ class ReuseTest {
 int main(int argc, char** argv) {
   using namespace tw_rt_pt;
   if (argc < 5) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_even | pair_above | pair_still | pair_time | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_even | pair_above | pair_still | pair_time | restcv | restcv_light | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady\n");
     return 2;
   }
   CreateDirectoryA("planes", nullptr);
@@ -714,7 +742,7 @@ int main(int argc, char** argv) {
     std::printf("%d FAIL\n", failures);
     return (failures == 0) ? 0 : 1;
   }
-  std::vector<Worker> workers((part == "truth" || part == "pairs") ? 1 : WORKERS);
+  std::vector<Worker> workers((part == "truth" || part == "pairs" || part == "restcv") ? 1 : WORKERS);
   std::atomic<bool> made = true;
   {
     std::vector<std::jthread> threads;

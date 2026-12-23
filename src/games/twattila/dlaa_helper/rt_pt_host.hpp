@@ -60,7 +60,7 @@ enum class PtQuality : uint32_t { MEDIUM = 0, FAST = 1, ULTRA = 2 };
 // neighbours by their number, no reuse as NVIDIA's RTXPT under Ray Reconstruction, and the 2026 paper's neighbours in pairs
 // (rt_pt_pair.hlsli) with Falcor's released pictures (pair3) or the reach the paper's text asks for (pair3r); t: its own pass over
 // time too (rt_pt_pair_temporal.hlsl) in the place of RTXDI's; c: the pixel shows the light of all the paths it weighed. "": the
-// shipped passes as they are.
+// shipped passes as they are. v: the pixel shows ReSTCV's colour (rt_pt_restcv.hlsli) instead of c's, row P-1.
 struct PtReuse {
   std::string_view word;
   uint32_t neighbours = 0;  // RTXDI's spatial samples (0: the preset's)
@@ -70,8 +70,9 @@ struct PtReuse {
   bool near_pictures = false;
   bool over_time = false;
   bool colour = false;
+  bool restcv = false;  // with `partners`, `over_time` and `colour`
 };
-inline constexpr std::array<PtReuse, 16> PT_REUSES = {{
+inline constexpr std::array<PtReuse, 17> PT_REUSES = {{
     {.word = ""},
     {.word = "near1", .neighbours = 1},
     {.word = "near2", .neighbours = 2},
@@ -88,8 +89,23 @@ inline constexpr std::array<PtReuse, 16> PT_REUSES = {{
     {.word = "pair3t", .neighbours = 1, .partners = 3, .over_time = true},
     {.word = "pair3rt", .neighbours = 1, .partners = 3, .near_pictures = true, .over_time = true},
     {.word = "pair3tc", .neighbours = 1, .partners = 3, .over_time = true, .colour = true},
+    {.word = "pair3tv", .neighbours = 1, .partners = 3, .over_time = true, .colour = true, .restcv = true},
 }};
 inline constexpr uint32_t PT_PAIR_SLOT_BYTES = 20;  // rt_pt_pair.hlsli PtPairSlot
+inline constexpr uint32_t PT_RESTCV_BYTES = 24;     // a pixel's two colours (rt_pt_restcv.hlsli)
+
+// ReSTCV's weight of a pixel's own colour beside its three partners' this frame, from the `variance` of a colour it keeps from frame to
+// frame (a new path's is 1). A restart begins at 1.5 times its history of 20 frames; its test of surfaces leaves 0.8 of the partners.
+// The shader takes the weight from the library's spare word, bufferIndices.pad2.
+// src: github Hercier/ReSTCV@2fa972eca:Source/RenderPasses/ReSTIRPTPass/ReSTIRPTPass.cpp:765-801 (rt_pt_restcv.hlsli's notice).
+inline float NextPtRestcvWeight(bool history, float* variance) {
+  constexpr float PARTNERS = 3.f * 0.8f;
+  *variance = (history ? *variance + 1.f : 30.f);
+  const float weight = (*variance + 1.f) / *variance;
+  const float sum = weight + PARTNERS;
+  *variance = (*variance * (weight / sum) * (weight / sum)) + (PARTNERS * (*variance + 1.f) / (sum * sum));
+  return weight;
+}
 #endif
 
 struct PtFrame {

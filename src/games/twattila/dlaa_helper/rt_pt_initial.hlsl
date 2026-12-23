@@ -10,6 +10,7 @@
 // Not there: the checkerboard (a reservoir a pixel), its primary surface replacement ([OURS] 28) and its neighbour choice's
 // own G-buffer (RAB_GetNeighborSelectionSurface reads ours). Ours: own_sky, Path-Traced Ambient's sky for the next frame's
 // surfaces the screen shows: the first rays' mean, 0 with no weight where there is no surface (rt_path.hlsli PathTraceTexel's).
+// PT_RESTCV (tests only): the new path's whole light, for rt_pt_restcv.hlsli's colour.
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "Rtxdi/PT/InitialSampling.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
@@ -22,6 +23,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   if (!RAB_IsSurfaceValid(surface)) {
     if (sky_kept) own_sky[sky_set][pixel] = 0.f;
+#if defined(PT_RESTCV)
+    pt_restcv[PtRestcvPlace(pixel, 0u)] = 0.f;
+#endif
     return;
   }
   const RTXDI_PathTracerRandomContext random = RTXDI_InitializePathTracerRandomContext(
@@ -35,6 +39,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   if (RTXDI_PTNeedsPreservedInitialSample(g_Const.restirPT.decorrelation)) {
     RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
   }
+#if defined(PT_RESTCV)
+  pt_restcv[PtRestcvPlace(pixel, 0u)] = pt_whole_light / g_Const.restirPT.initialSampling.numInitialSamples;
+#endif
 #if defined(MUTANT_NO_OWN_SKY)
   if (sky_kept) own_sky[sky_set][pixel] = 0.f;
 #else

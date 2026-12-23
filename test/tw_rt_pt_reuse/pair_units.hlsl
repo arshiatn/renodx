@@ -59,6 +59,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   for (uint number = 0u; number < 4u; ++number) numbers[number] = asuint(RTXDI_GetNextRandom(random));
   pair_rows[first * 2u] = numbers;
   pair_rows[first * 2u + 1u] = uint4(random_bits, RAB_IsSurfaceValid(RAB_GetGBufferSurface(int2(pixel), false)) ? 1u : 0u, 0u, 0u);
+#elif defined(PAIR_COLOURS)
+  // The base colour of the pixel's light.
+  pair_rows[first] = uint4(asuint(PtLobeColour(RAB_GetGBufferSurface(int2(pixel), false))), 0u);
 #elif defined(PAIR_MOVE_BACK)
   // The pixel's own path moved to each partner here, against what the partner's slot holds: x 1 where the pair counts, y the
   // largest relative difference, z 1 where every bit is the same, w 1 where the move brings light.
