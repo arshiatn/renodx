@@ -112,7 +112,9 @@ class RestcvTest {
     Check(worst < 1e-5, std::format("V-1b: the own colour's weight is the authors' over 40 frames:{}", said));
   }
 
-  // V-0.
+  // V-0, at the pixels with a surface: like NVIDIA's and ReSTCV's (TracePass.cs.slang:53) the pass over new paths leaves the others as
+  // they are, so a pixel that has just lost its surface still has its last path there. Nobody may read that one: the passes after it keep
+  // no path there.
   void WholeLight(const View& view) {
     for (const bool control : {false, true}) {
       Form form = ColourForm(true, Setting::UNBIASED);
@@ -121,12 +123,19 @@ class RestcvTest {
       }
       size_t lit = 0;
       size_t off = 0;
+      size_t left = 0;  // paths left at a pixel without a surface
+      size_t read = 0;  // paths there after all the reuse
       double worst = 0.;
       pairs_->before_time = [&](Chain* chain) {
+        const std::vector<Row4> positions = picture_->Positions();
         const std::vector<Stored> paths = picture_->Reservoirs(chain->Constants().restirPT.bufferIndices.initialPathTracerOutputBufferIndex);
         const std::vector<Colour32> slices = Slices();
         for (size_t pixel = 0; pixel < paths.size(); ++pixel) {
           const double light = Scalar(paths[pixel].Target()) * paths[pixel].Weight();
+          if (!(positions[pixel][3] > 0.f)) {
+            left += (light > 0.) ? 1 : 0;
+            continue;
+          }
           const double whole = Scalar(slices[pixel]);
           const double apart = std::abs(whole - light) / std::max({whole, light, 1e-9});
           lit += (light > 0.) ? 1 : 0;
@@ -135,11 +144,16 @@ class RestcvTest {
         }
         return true;
       };
-      const bool ran = stage_->Play(view, form, 0, 4, [](uint32_t, Chain*) { return true; });
+      const bool ran = stage_->Play(view, form, 0, 4, [](uint32_t, Chain*) { return true; }, [&](uint32_t, Chain* chain) {
+        const std::vector<Row4> positions = picture_->Positions();
+        const std::vector<Stored> paths = picture_->Reservoirs(chain->Constants().restirPT.bufferIndices.spatialResamplingOutputBufferIndex);
+        for (size_t pixel = 0; pixel < paths.size(); ++pixel) read += (!(positions[pixel][3] > 0.f) && paths[pixel].Weight() != 0.f) ? 1 : 0;
+        return true;
+      });
       pairs_->before_time = nullptr;
       if (!ran) return Check(false, "V-0: the passes");
-      const std::string text = std::format("V-0{}: at {} of {} lit pixels the whole light's luminance is not the new path's weight x its own (worst {:.2g})", control ? " control, without the lamps at the path's second surface" : "", off, lit, worst);
-      Check(control ? off * 10 > lit : (off == 0 && lit > 10'000), text);
+      const std::string text = std::format("V-0{}: at {} of {} lit pixels the whole light's luminance is not the new path's weight x its own (worst {:.2g}); {} without a surface still have an older path, {} after the reuse", control ? " control, without the lamps at the path's second surface" : "", off, lit, worst, left, read);
+      Check(read == 0 && (control ? off * 10 > lit : (off == 0 && lit > 10'000)), text);
     }
   }
 
@@ -328,38 +342,79 @@ class RestcvTest {
     return true;
   }
 
-  // V-2: the paths and their maps after 32 frames are the same bytes with the kept path, c's colour or ReSTCV's shown. The passes' sums
-  // in strict order, as C-3 (pairs.hpp). The control: another start.
+  // V-2: the paths and their maps after 32 frames are the same bytes with the kept path, c's colour or ReSTCV's shown. Judged with the
+  // sums of the passes that have its lines done one by one as written (STRICT_DEFINE), as S-2 (bodies.hpp): a product the colour uses as
+  // well is not fused into a path's sum, which changes last bits. Printed: as the builds are, and with the new paths' pass alone so,
+  // which tells the passes apart. The control: another start.
   void SamePaths(const View& view) {
-    const auto keep = [&](Form form, uint32_t start) {
-      std::vector<uint8_t> bytes;
-      form.defines = {"PT_PAIR_STRICT"};
-      form.time_defines = {"PT_PAIR_STRICT"};
-      if (!stage_->Play(view, form, start, 32, [](uint32_t, Chain*) { return true; })) return bytes;
-      const auto add = [&bytes](const auto& values) {
+    enum class Strict : uint8_t { NONE, NEW_PATHS, ALL };
+    struct Kept {
+      std::vector<Stored> first;   // the first frame's new paths, before anything is reused
+      std::vector<uint8_t> bytes;  // all that is kept after the last frame
+    };
+    const auto keep = [&](Form form, uint32_t start, Strict strict) {
+      Kept kept;
+      const char* reuse = (strict == Strict::ALL) ? STRICT_DEFINE : "PT_PAIR_STRICT";
+      form.defines = {reuse};
+      form.time_defines = {reuse};
+      if (strict != Strict::NONE) {
+        form.initial_defines = {STRICT_DEFINE};
+      }
+      pairs_->before_time = [&](Chain* chain) {
+        if (kept.first.empty()) {
+          kept.first = picture_->Reservoirs(chain->Constants().restirPT.bufferIndices.initialPathTracerOutputBufferIndex);
+        }
+        return true;
+      };
+      const bool ran = stage_->Play(view, form, start, 32, [](uint32_t, Chain*) { return true; });
+      pairs_->before_time = nullptr;
+      if (!ran) return Kept{};
+      const auto add = [&kept](const auto& values) {
         const auto* first = reinterpret_cast<const uint8_t*>(values.data());
-        bytes.insert(bytes.end(), first, first + (values.size() * sizeof(values[0])));
+        kept.bytes.insert(kept.bytes.end(), first, first + (values.size() * sizeof(values[0])));
       };
       for (const uint32_t slot : {0u, 1u, 2u}) add(picture_->Reservoirs(slot));
       add(picture_->SampleIds());
       add(picture_->DuplicationMap());
       for (const uint32_t set : {0u, 1u}) add(picture_->Smoothed(set));
-      return bytes;
+      return kept;
+    };
+    const auto differ = [](const Kept& one, const Kept& other) {
+      if (one.bytes.empty() || other.bytes.size() != one.bytes.size()) return ~size_t{0};
+      size_t count = 0;
+      for (size_t byte = 0; byte < one.bytes.size(); ++byte) count += (one.bytes[byte] != other.bytes[byte]) ? 1 : 0;
+      return count;
+    };
+    // The first new paths: how many are not the same words, how many are another path, and how far the same ones' light is apart.
+    const auto first_paths = [](const Kept& one, const Kept& other) {
+      size_t words = 0;
+      size_t others = 0;
+      double worst = 0.;
+      for (size_t pixel = 0; pixel < std::min(one.first.size(), other.first.size()); ++pixel) {
+        const Stored& mine = one.first[pixel];
+        const Stored& beside = other.first[pixel];
+        if (mine.words == beside.words) continue;
+        ++words;
+        others += (mine.Seed() != beside.Seed() || mine.PathLength() != beside.PathLength() || mine.ReconnectionLength() != beside.ReconnectionLength() || mine.AtLight() != beside.AtLight()) ? 1 : 0;
+        worst = std::max(worst, std::abs(double{mine.Luminance()} - beside.Luminance()) / std::max({mine.Luminance(), beside.Luminance(), 1e-9f}));
+      }
+      return std::format("in the first frame {} new paths differ in a word, {} are another path, their light at most {:.2g} apart", words, others, worst);
     };
     Form plain = ColourForm(false, Setting::SHIPPED);
     plain.colour = false;
-    const std::vector<uint8_t> base = keep(plain, 1);
-    const auto differ = [&](const std::vector<uint8_t>& other) {
-      if (base.empty() || other.size() != base.size()) return ~size_t{0};
-      size_t count = 0;
-      for (size_t byte = 0; byte < base.size(); ++byte) count += (base[byte] != other[byte]) ? 1 : 0;
-      return count;
-    };
-    for (const bool restcv : {false, true}) {
-      const size_t bytes = differ(keep(ColourForm(restcv, Setting::SHIPPED), 1));
-      Check(bytes == 0, std::format("V-2 {}: {} bytes of the paths and their maps differ from pair3t's after 32 frames", restcv ? "pair3tv" : "pair3tc", bytes));
+    const Form restcv = ColourForm(true, Setting::SHIPPED);
+    for (const Strict strict : {Strict::NONE, Strict::NEW_PATHS}) {
+      const Kept one = keep(plain, 1, strict);
+      const Kept other = keep(restcv, 1, strict);
+      std::printf("     V-2 pair3tv, %s: %zu bytes differ; %s\n", (strict == Strict::NONE) ? "as the builds are" : "the new paths alone in strict order", differ(one, other), first_paths(one, other).c_str());
     }
-    const size_t other = differ(keep(plain, 2));
+    const Kept base = keep(plain, 1, Strict::ALL);
+    for (const bool own : {false, true}) {
+      const Kept other = keep(own ? restcv : ColourForm(false, Setting::SHIPPED), 1, Strict::ALL);
+      const size_t bytes = differ(base, other);
+      Check(bytes == 0, std::format("V-2 {}: in strict order {} of {} bytes of the paths and their maps differ from pair3t's after 32 frames; {}", own ? "pair3tv" : "pair3tc", bytes, base.bytes.size(), first_paths(base, other)));
+    }
+    const size_t other = differ(base, keep(plain, 2, Strict::ALL));
     Check(other > 0 && other != ~size_t{0}, std::format("V-2 control: another start differs in {} bytes", other));
   }
 
