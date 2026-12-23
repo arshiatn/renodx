@@ -1046,6 +1046,26 @@ float3 RayOrigin(float4 position, float3 normal, bool planar) {
   return position.xyz + (planar ? normal : normalize(sun[uint2(1, 0)].xyz - position.xyz)) * SurfaceOffset(position.w);
 }
 
+// A quarter of a pixel at `position` (metres), by the clip rows y and w of the camera that saw it [NV: NRD-Sample_1222
+// Shared.hlsli:89-90 PT_SHADOW_RAY_OFFSET and PT_BOUNCE_RAY_OFFSET, RaytracingShared.hlsli:56-62].
+float QuarterPixel(float3 position, float4 row_y, float4 row_w) {
+  return 0.25f * abs(dot(float4(position, 1.f), row_w)) * 2.f / (float(height) * length(row_y.xyz));
+}
+
+// Whether this frame's places are from its eye (rt_positions_eye.cs_5_0.hlsl: the camera, texel 1, is 0 then).
+bool PlacesFromEye() {
+  return all(sun[uint2(1, 0)].xyz == 0.f);
+}
+
+// Where a pixel's bounce and reflection rays leave from: a quarter of a pixel along the normal [NV: NRD-Sample_1222 GetXoffset,
+// RaytracingShared.hlsli:56-62; its mirror ray, TraceOpaque.cs.hlsl:374]. NRD-Sample's scene stands round its camera
+// (NRDSample.cpp:3925-3926). A host that still sends places from the map's origin has them through an inverse stored in float32,
+// about a depth step off for the whole frame, as much as this step (R-2609): RayOrigin there, until its places are from the eye.
+float3 BounceOrigin(float4 position, float3 normal, bool planar, float4 row_y, float4 row_w) {
+  if (OnTracedGround(position) || !PlacesFromEye()) return RayOrigin(position, normal, planar);
+  return position.xyz + normal * QuarterPixel(position.xyz, row_y, row_w);
+}
+
 // Interleaved gradient noise (Jimenez 2014, "Next Generation Post Processing in Call of Duty: Advanced Warfare"): a value
 // per pixel that is even over every few neighbours, moved each frame.
 #if defined(NOISE_SEED_TERM)
