@@ -81,6 +81,9 @@ $Controls = @(
   @{ Name = 'one_winding'; Cases = 'v'; File = 'dlaa_bridge.hpp'; Texts = @('const bool odd = ((key[0] > key[1]) != (key[0] > key[2])) != (key[1] > key[2]);', 'const bool odd = false;') },
   # w: the bytes from one vertex further.
   @{ Name = 'next_vertex'; Cases = 'w'; Texts = @('const int64_t first = int64_t{grass->offset} +', 'const int64_t first = int64_t{grass->offset} + grass->stride +') },
+  # w: grass in a dynamic buffer taken for a placed mesh; a write into grass's vertices not heard.
+  @{ Name = 'dynamic_placed'; Cases = 'w'; Texts = @('dynamic = dynamic || buffer_desc.Usage == D3D11_USAGE_DYNAMIC;', '') },
+  @{ Name = 'vertices_unwatched'; Cases = 'w'; Texts = @('watch(grass->buffer);', '') },
   # x: the still copy left as it was captured first.
   @{ Name = 'still_twice'; Cases = 'x'; Texts = @('      place = !corners_wanted && !once_wanted;', '      place = !corners_wanted;') },
   # w: the triangles told once before the sort, whose corners are the whole list's.

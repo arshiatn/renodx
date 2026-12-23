@@ -1442,8 +1442,9 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       ComPtr<ID3D11InputLayout> layout;
       Content content;
       std::vector<std::array<float, 4>> corners;  // by vertex, as captured
+      std::vector<uint8_t> bytes;                 // of `vertices`
     };
-    const auto grow = [&](bool half_place, bool half_uv, uint32_t seed, D3D11_USAGE usage = D3D11_USAGE_DEFAULT) {
+    const auto grow = [&](bool half_place, bool half_uv, uint32_t seed, D3D11_USAGE usage = D3D11_USAGE_DEFAULT, UINT bind = D3D11_BIND_VERTEX_BUFFER) {
       Field field;
       const Indices fronts = shuffled(90, seed);
       field.content.assign(LOWEST, vertex_of(-9, -9, -9, 9, 9, 9));
@@ -1505,7 +1506,8 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         field.corners.push_back({std::bit_cast<float>(content[0]), std::bit_cast<float>(content[1]), std::bit_cast<float>(content[2]),
                                  std::bit_cast<float>(uint32_t{half(uv[0])} | (uint32_t{half(uv[1])} << 16))});
       }
-      field.vertices = buffer(bytes.data(), bytes.size(), D3D11_BIND_VERTEX_BUFFER, usage);
+      field.vertices = buffer(bytes.data(), bytes.size(), bind, usage);
+      field.bytes = std::move(bytes);
       // -0 is 0 to the rule.
       for (auto& content : field.content) {
         for (uint32_t& word : content) word = (word == 0x80000000u ? 0u : word);
@@ -1597,10 +1599,11 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
              std::format("grass vertices with {}: {} triangles, {} in its set, {} asked for; a write beside its vertices heard {}, into them {}, the set made again {}",
                          half_place ? "half places and float UVs" : "float places and half UVs", pairs * 2, in_set, set.triangles, !missed, heard, again));
     }
-    enum Wrong : size_t { OTHER_BYTES, NO_LAYOUT, DYNAMIC_BUFFER, WRONGS };
+    enum Wrong : size_t { OTHER_BYTES, NO_LAYOUT, CARD_WRITES, WRONGS };
     constexpr std::array<GrassOnce, WRONGS> SAID = {ONCE_OTHER_BYTES, ONCE_NO_LAYOUT, ONCE_BUFFER_REFUSED};
     for (size_t wrong = 0; wrong < WRONGS; ++wrong) {
-      const Field field = grow(true, false, static_cast<uint32_t>(83 + wrong), wrong == DYNAMIC_BUFFER ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT);
+      const Field field = grow(true, false, static_cast<uint32_t>(83 + wrong), D3D11_USAGE_DEFAULT,
+                               D3D11_BIND_VERTEX_BUFFER | (wrong == CARD_WRITES ? D3D11_BIND_STREAM_OUTPUT : 0));
       const auto handle = reinterpret_cast<uint64_t>(field.layout.Get());
       if (wrong == OTHER_BYTES) grass_layouts.known.at(handle).uv = 16;
       if (wrong == NO_LAYOUT) grass_layouts.known.erase(handle);
@@ -1608,7 +1611,44 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       settle(field);
       const auto* entry = held(field.mesh);
       const bool good = entry != nullptr && entry->once == SAID[wrong] && is_set(field.mesh, set_of(field, true));
-      expect('w', good, std::format("grass {}: its triangles as the game has them {}", std::array{"bytes that are not the drawn vertices", "of an unknown layout", "in a dynamic buffer"}[wrong], good));
+      expect('w', good, std::format("grass {}: its triangles as the game has them {}", std::array{"bytes that are not the drawn vertices", "of an unknown layout", "in a buffer the card may write"}[wrong], good));
+    }
+    // Grass in a dynamic buffer is no placed mesh: captured every frame from the buffer's bytes of that frame, with all the game's triangles, so a
+    // write (other grass over the same indices) leaves nothing of the old one and no half set.
+    {
+      const Field field = grow(true, false, 88, D3D11_USAGE_DYNAMIC);
+      const Field later = grow(true, false, 89, D3D11_USAGE_DYNAMIC);
+      const auto set = set_of(field, true);
+      fresh();
+      settle(field);
+      const auto as_drawn = [&](const Field& drawn) {
+        draw_field(field, 6);
+        const auto* entry = held(field.mesh);
+        bool right = entry != nullptr && entry->once == ONCE_NOT_YET && !entry->kept && is_set(field.mesh, set) && runtime.captures.empty() && runtime.placements.empty()
+                     && runtime.compact.size() == 1 && runtime.compact[0].instances == 6;
+        if (right) {
+          const auto corners = read(runtime.objects.captured.Get(), runtime.compact[0].first_vertex, set.remap.size() * 6);
+          for (size_t corner = 0; corner < corners.size(); ++corner) {
+            auto wanted = drawn.corners[set.remap[corner % set.remap.size()]];
+            wanted[0] += 1000.f * static_cast<float>(corner / set.remap.size());
+            right = right && std::memcmp(&corners[corner], &wanted, 16) == 0;
+          }
+        }
+        take();
+        present();
+        return right;
+      };
+      const bool before = as_drawn(field);
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      const bool written = later.bytes.size() == field.bytes.size() && later.bytes != field.bytes
+                           && SUCCEEDED(immediate->Map(field.vertices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
+      if (written) {
+        std::memcpy(mapped.pData, later.bytes.data(), later.bytes.size());
+        immediate->Unmap(field.vertices.Get(), 0);
+      }
+      const bool after = written && as_drawn(later);
+      expect('w', before && after,
+             std::format("grass in a dynamic buffer: captured every frame with all of its {} triangles {}, after the game wrote it anew as well {}", set.triangles, before, after));
     }
     // x. The still copy: once its set is made, captured one time more with the set's own list, in the first of the frame's draws, and not
     // while there is no room for it (its placed copies go on).
