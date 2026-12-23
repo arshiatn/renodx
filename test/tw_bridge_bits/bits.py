@@ -24,7 +24,7 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIG
              "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LISTED_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT",
              "RT_PLACEMENTS", "RT_COMPACT_DRAWS", "RT_NEW_SETS", "RT_CLUSTER_DATA_BYTES", "RT_CLUSTER_TRIANGLES",
              "RT_CLUSTER_VERTICES", "RT_DYNAMIC_TRIANGLES", "RT_DYNAMIC_CLUSTERS", "RT_CAPTURE_CLUSTER_TRIANGLES",
-             "RT_DYNAMIC_UVS", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS"}
+             "RT_DYNAMIC_UVS", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS", "RT_SET_POSES_VERSION"}
 FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_RANGE_SHIFT": 2}  # a shift and its field's width in bits
 # Values that waiting branches and written designs have taken; each goes when its constant lands (R-2412, coordinator 12-22).
 RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 64: "guided paths",
