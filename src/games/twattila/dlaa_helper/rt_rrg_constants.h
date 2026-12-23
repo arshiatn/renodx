@@ -57,6 +57,8 @@ RT_RRG_UINT RRG_LOBE_GUIDE = 8u;    // rr_specular.hlsli ReflectRoughnessOf's lo
 RT_RRG_UINT RRG_SQUARED_LOBE = 16u;  // rr_specular.hlsli's squared_lobe (rt_camera.hlsli PATH_SQUARED_LOBE)
 RT_RRG_UINT RRG_CHECK_FIRST = 32u;  // the check's sums start here (else they go on)
 RT_RRG_UINT RRG_VIEW_DOWN_Z = 64u;  // AMD's view looks along -z: the packed depth and its change have the other sign
+RT_RRG_UINT RRG_CHECKERBOARD = 128u;  // TRACE: the ambient is AMD's checkerboard, packed into the left half (denoising.md 2.5.1)
+RT_RRG_UINT RRG_CHECKERBOARD_ODD = 256u;  // its checkerboardOrigin is 1: the pixels with an odd x ^ y were traced
 
 // RrgConstants::signals: AMD's own bits (ffx_denoiser.h FfxApiDenoiserSignalFlags; rrg_d3d12.hpp asserts them).
 RT_RRG_UINT RRG_SIGNAL_AMBIENT_OCCLUSION = 1u;

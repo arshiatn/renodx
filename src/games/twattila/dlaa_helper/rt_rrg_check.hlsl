@@ -63,7 +63,9 @@ void main(uint3 tile : SV_GroupID, uint3 thread : SV_GroupThreadID, uint index :
         Count(input, denoised_first[pixel].rgb, !sun, first);
       }
       if ((rrg.signals & SECOND_SIGNALS) != 0u && (!both_reflections || light_left_out)) {
-        Count(packed_second[pixel].rgb, denoised_second[pixel].rgb, second_light, second);
+        // A checkerboard's pair counts its traced pixel twice.
+        const uint2 packed_at = uint2(((rrg.flags & RRG_CHECKERBOARD) != 0u) ? (x >> 1u) : x, y);
+        Count(packed_second[packed_at].rgb, denoised_second[pixel].rgb, second_light, second);
       }
     }
   }

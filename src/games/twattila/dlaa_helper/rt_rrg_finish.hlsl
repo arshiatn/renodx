@@ -63,7 +63,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   const float sun = Shown(denoised_sun[id.xy].xxx, (packed_sun[id.xy] >= RRG_FAR) ? 1.f : 0.f).x;
   visibility[id.xy] = saturate(sun) * SmokeShare(sun_rays, int2(id.xy));
-  ambient[id.xy] = saturate(Shown(denoised_ambient[id.xy].xxx, packed_ambient[id.xy].xxx).x);
+  // A checkerboard's pair shares its traced pixel's.
+  const uint2 packed_at = uint2(((rrg.flags & RRG_CHECKERBOARD) != 0u) ? (id.x >> 1u) : id.x, id.y);
+  ambient[id.xy] = saturate(Shown(denoised_ambient[id.xy].xxx, packed_ambient[packed_at].xxx).x);
 #elif defined(RRG_BOUNCE)
   const float camera_distance = bounce[id.xy].w;
   if (!(camera_distance > 0.f)) return;

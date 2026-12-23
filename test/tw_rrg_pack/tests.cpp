@@ -1350,14 +1350,14 @@ struct Picture {
   std::array<std::vector<Float4>, 2> output;
 };
 
-void RunCheck(Suite& suite, const Picture& picture, uint32_t signals, bool first, const Texture& tiles) {
+void RunCheck(Suite& suite, const Picture& picture, uint32_t signals, bool first, const Texture& tiles, uint32_t flags = 0) {
   const auto plane = [&](const std::vector<Float4>& texels) { return suite.card.Make(picture.width, picture.height, DXGI_FORMAT_R32G32B32A32_FLOAT, texels.data()); };
   const std::array<Texture, 5> textures = {plane(picture.output[0]), plane(picture.output[1]), plane(picture.input[0]), plane(picture.input[1]), plane(picture.normals)};
   const Texture depth = suite.card.Make(picture.width, picture.height, DXGI_FORMAT_R32_FLOAT, picture.depth.data());
   RrgConstants constants = {};
   constants.size = {picture.width, picture.height};
   constants.signals = signals;
-  constants.flags = first ? RRG_CHECK_FIRST : 0u;
+  constants.flags = flags | (first ? RRG_CHECK_FIRST : 0u);
   suite.card.Run(suite.check, Settings{}, constants, {{"t40", textures.data()}, {"t41", textures.data() + 1}, {"t42", textures.data() + 2}, {"t43", textures.data() + 3}, {"t44", &depth}, {"t46", textures.data() + 4}, {"u0", &tiles}}, RRG_TILES_X, RRG_TILES_Y);
 }
 
@@ -1548,7 +1548,53 @@ bool TestRecording(Suite& suite, const std::string& path) {
   return true;
 }
 
-constexpr std::array<std::pair<const char*, void (*)(Suite&)>, 12> GROUPS = {{{"bindings", TestBindings}, {"normals", TestNormals}, {"guides", TestGuides}, {"signals", TestSignals}, {"extremes", TestExtremes}, {"scene", TestScene}, {"campaign", TestCampaign}, {"smoke", TestSmoke}, {"reflect", TestReflect}, {"finish", TestFinish}, {"check", TestCheck}, {"small", TestSmall}}};
+// AMD's checkerboard: a pixel is traced where (x ^ y) & 1 is the origin, its value lies at (x >> 1, y) (denoising.md 2.5.1; S
+// PathTracing.cs.hlsl:383-386, 524-533); our fallback and self-check take it for both pixels of its pair.
+void TestCheckerboard(Suite& suite) {
+  std::mt19937 random(12);
+  std::uniform_real_distribution<float> uniform(0.f, 1.f);
+  const Texture tiles = suite.card.Make(2 * RRG_TILES, sizeof(RrgTile), DXGI_FORMAT_UNKNOWN);
+  for (const uint32_t origin : {0u, 1u}) {
+    Inputs inputs = Flat(320, 180);
+    const size_t count = inputs.Texels();
+    for (size_t index = 0; index < count; ++index) {
+      inputs.second[index] = {uniform(random)};
+      if (index % 7 == 0) inputs.positions[index][3] = 0.f;  // the sky
+    }
+    RrgConstants constants = FlatConstants(inputs, TRACE);
+    constants.flags |= RRG_CHECKERBOARD | (origin != 0 ? RRG_CHECKERBOARD_ODD : 0u);
+    const Packed packed = suite.Pack(suite.pack[TRACE], TRACE, inputs, constants);
+    const std::vector<Float4> broken(count, Float4{NOT_A_NUMBER, 0.f, 0.f, 0.f});
+    const std::vector<Float4> held(count, Float4{9.f, 9.f, 9.f, 9.f});
+    const auto shown = Finish(suite, TRACE, packed, constants, {broken, broken}, {held, held}, inputs.first);
+    Picture picture = {.width = inputs.width, .height = inputs.height, .depth = std::vector<float>(count, 10.f), .normals = std::vector<Float4>(count, Float4{0.5f, 0.5f, 0.3f, 0.f})};
+    picture.input = {held, std::vector<Float4>(count, Float4{77.f, 0.f, 0.f, 0.f})};  // the right half is nobody's
+    picture.output = {held, held};
+    size_t pack_wrong = 0;
+    size_t shown_wrong = 0;
+    double sum = 0.0;
+    for (size_t index = 0; index < count; ++index) {
+      const size_t x = index % inputs.width;
+      const size_t y = index / inputs.width;
+      const size_t traced = (y * inputs.width) + (x & ~size_t{1}) + ((y ^ origin) & 1u);
+      const size_t at = (y * inputs.width) + (x / 2);
+      const double wanted = (traced % 7 == 0) ? 1.0 : inputs.second[traced][0];
+      pack_wrong += (std::abs(packed.open[at] - (wanted * 255.0)) > 0.6) ? 1 : 0;
+      shown_wrong += (std::abs(shown[1][index][0] - ((index % 7 == 0) ? 1.0 : (packed.open[at] / 255.0))) > 1e-5) ? 1 : 0;
+      picture.input[1][at] = {static_cast<float>(wanted)};
+      sum += wanted;
+    }
+    RunCheck(suite, picture, SIGNALS[TRACE], true, tiles, RRG_CHECKERBOARD);
+    const std::vector<RrgTile> got = suite.card.Read<RrgTile>(tiles);
+    double got_sum = 0.0;
+    for (size_t tile = 0; tile < RRG_TILES; ++tile) got_sum += got[RRG_TILES + tile].input_sum;
+    Row(pack_wrong == 0, "checkerboard pack", "origin %u: %zu texels are not their pair's traced pixel", origin, pack_wrong);
+    Row(shown_wrong == 0, "checkerboard finish", "origin %u: %zu texels do not fall back to their pair's", origin, shown_wrong);
+    Row(std::abs(got_sum - sum) <= 1e-3 * sum, "checkerboard check", "origin %u: the noisy sum %.1f, %.1f wanted", origin, got_sum, sum);
+  }
+}
+
+constexpr std::array<std::pair<const char*, void (*)(Suite&)>, 13> GROUPS = {{{"bindings", TestBindings}, {"normals", TestNormals}, {"guides", TestGuides}, {"signals", TestSignals}, {"extremes", TestExtremes}, {"scene", TestScene}, {"campaign", TestCampaign}, {"smoke", TestSmoke}, {"reflect", TestReflect}, {"finish", TestFinish}, {"check", TestCheck}, {"checkerboard", TestCheckerboard}, {"small", TestSmall}}};
 
 // Planted faults: a changed shader, and the row of a group that must fail with it. `places`: the builds the group runs.
 struct Mutant {
@@ -1631,7 +1677,11 @@ const std::vector<Mutant> MUTANTS = {
     {"finish sky", "finish", "rt_rrg_finish.hlsl", {TRACE}, "return abs(packed_depth[pixel]) < RRG_FAR;", "return packed_depth[pixel] < RRG_FAR;"},
     {"finish sky", "finish", "rt_rrg_finish.hlsl", {REFLECT}, "if (abs(packed_depth[id.xy]) >= RRG_FAR) {", "if (packed_depth[id.xy] >= RRG_FAR) {"},
     {"finish sky", "finish", "rt_rrg_finish.hlsl", {TORCHES}, "if (abs(packed_depth[id.xy]) >= RRG_FAR) return;", "if (packed_depth[id.xy] >= RRG_FAR) return;"},
-    {"sky signals", "finish", "rt_rrg_pack.hlsl", {TRACE}, "    packed_ambient[id.xy] = 1.f;", "    packed_ambient[id.xy] = 0.f;"},
+    {"sky signals", "finish", "rt_rrg_pack.hlsl", {TRACE}, "    StoreAmbient(id.xy, 1.f);", "    StoreAmbient(id.xy, 0.f);"},
+    {"checkerboard pack", "checkerboard", "rt_rrg_pack.hlsl", {TRACE}, "((rrg.flags & RRG_CHECKERBOARD_ODD) != 0u) ? 1u : 0u", "((rrg.flags & RRG_CHECKERBOARD_ODD) != 0u) ? 0u : 1u"},
+    {"checkerboard pack", "checkerboard", "rt_rrg_pack.hlsl", {TRACE}, "packed_ambient[uint2(pixel.x >> 1u, pixel.y)] = open;", "packed_ambient[pixel] = open;"},
+    {"checkerboard finish", "checkerboard", "rt_rrg_finish.hlsl", {TRACE}, "((rrg.flags & RRG_CHECKERBOARD) != 0u) ? (id.x >> 1u) : id.x", "id.x"},
+    {"checkerboard check", "checkerboard", "rt_rrg_check.hlsl", {}, "((rrg.flags & RRG_CHECKERBOARD) != 0u) ? (x >> 1u) : x", "x"},
     {"sky signals", "finish", "rt_rrg_pack.hlsl", {BOUNCE}, "    packed_light[id.xy] = float4(0.f, 0.f, 0.f, RRG_FAR);", "    packed_light[id.xy] = 0.f;"},
     // The check.
     {"check", "check", "rt_rrg_check.hlsl", {}, "abs(packed_depth[pixel]) > RRG_LARGEST_DEPTH", "packed_depth[pixel] > RRG_LARGEST_DEPTH"},

@@ -201,8 +201,9 @@ class RrgLibrary {
     RrgStep step_;
   };
 
-  // A context of `size` for `signals`, made on the library's thread: its state says when.
-  std::shared_ptr<RrgHandle> Create(const ComPtr<ID3D12Device>& device, const std::array<uint32_t, 2>& size, uint32_t signals) {
+  // A context of `size` for `signals`, those in `checkerboard` at half rate, made on the library's thread: its state says when.
+  std::shared_ptr<RrgHandle> Create(const ComPtr<ID3D12Device>& device, const std::array<uint32_t, 2>& size, uint32_t signals,
+                                    uint32_t checkerboard) {
     auto handle = std::make_shared<RrgHandle>();
     handle->device = device;
     handle->backend = {.header = {.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12}, .device = device.Get()};
@@ -211,7 +212,7 @@ class RrgLibrary {
         .version = FFX_DENOISER_VERSION,
         .maxRenderSize = {.width = size[0], .height = size[1]},  // [OURS: the exact size, the textures' (S:722: the output's)]
         .signalFlags = signals,
-        .checkerboardSignalFlags = FFX_DENOISER_SIGNAL_NONE,
+        .checkerboardSignalFlags = checkerboard,
         .flags = (setup_.details ? static_cast<uint32_t>(FFX_DENOISER_ENABLE_VALIDATION) : 0u),
     };
     {
@@ -251,21 +252,21 @@ class RrgLibrary {
     Say(std::format("AMD FSR Ray Regeneration is off for {}: {}. NRD denoises it.", RRG_PLACE_NAMES[static_cast<size_t>(place)], why), true);
   }
   // A context AMD did not make, or no memory for its textures: another size or signal set may do.
-  void RefuseSize(const std::array<uint32_t, 2>& size, uint32_t signals, const std::string& why) {
+  void RefuseSize(const std::array<uint32_t, 2>& size, uint32_t signals, uint32_t checkerboard, const std::string& why) {
     {
       const std::scoped_lock lock(report_mutex_);
-      const SizeKey key = {size[0], size[1], signals};
+      const SizeKey key = {size[0], size[1], signals, checkerboard};
       if (std::ranges::find(refused_sizes_, key) != refused_sizes_.end()) return;
       refused_sizes_.push_back(key);
     }
     forgiven_ = false;
     Say(std::format("AMD FSR Ray Regeneration is off at {} x {} (signals {}): {}. NRD denoises.", size[0], size[1], signals, why), true);
   }
-  [[nodiscard]] bool Refused(RrgPlaceKind place, const std::array<uint32_t, 2>& size, uint32_t signals) {
+  [[nodiscard]] bool Refused(RrgPlaceKind place, const std::array<uint32_t, 2>& size, uint32_t signals, uint32_t checkerboard) {
     if (refused_[static_cast<size_t>(place)]) return true;
     if (forgiven_) return false;
     const std::scoped_lock lock(report_mutex_);
-    return std::ranges::find(refused_sizes_, SizeKey{size[0], size[1], signals}) != refused_sizes_.end();
+    return std::ranges::find(refused_sizes_, SizeKey{size[0], size[1], signals, checkerboard}) != refused_sizes_.end();
   }
   // Each trace request with RrgAsk::row_moved: what was refused may be asked again when the row comes back. Not what the
   // marker holds against loading AMD's DLLs, nor a scene lost in this session.
@@ -370,7 +371,7 @@ class RrgLibrary {
   [[nodiscard]] const ffxFunctions& Functions() const { return functions_; }
 
  private:
-  using SizeKey = std::array<uint32_t, 3>;
+  using SizeKey = std::array<uint32_t, 4>;
   struct Job {
     ID3D12Device* device = nullptr;  // whose it is, for DropDevice alone
     std::function<void()> run;
@@ -637,7 +638,7 @@ class RrgLibrary {
       if (why.empty()) {
         why = (code == FFX_API_RETURN_OK ? "it made no context" : std::format("it could not start (code {})", code));
       }
-      RefuseSize(size, handle->create.signalFlags, why);
+      RefuseSize(size, handle->create.signalFlags, handle->create.checkerboardSignalFlags, why);
       handle->state = RrgHandle::State::REFUSED;
     }
   }
@@ -789,6 +790,7 @@ struct RrgAsk {
   bool cut = false;                   // RrgFrame's
   std::array<uint32_t, 2> size = {};  // the place's grid
   uint32_t signals = 0;               // RRG_SIGNAL_*, by the settings, never by one frame's content (G 2.5)
+  uint32_t checkerboard = 0;          // those of them traced at half rate, AMD's checkerboard (G 2.5.1), by the settings too
   const float* view_projection = nullptr;           // the camera registers, world units, with the jitter or without
   const float* previous_view_projection = nullptr;  // null: unknown, which is a cut
   float metres_per_unit = 1.f;
@@ -910,21 +912,22 @@ class RrgContext {
     const bool asked = ask.asked && ask.signals != 0 && library_->CanRun();
     if (asked) {
       asked_frame_ = ask.frame;
-      if (handle_ && (ask.size != size_ || ask.signals != signals_)) {
+      if (handle_ && (ask.size != size_ || ask.signals != signals_ || ask.checkerboard != checkerboard_)) {
         Release();
       }
       size_ = ask.size;
       signals_ = ask.signals;
+      checkerboard_ = ask.checkerboard;
     } else {
       ReleaseUnused(ask.frame);
     }
     const bool made_none = handle_ && handle_->state == RrgHandle::State::REFUSED;  // read before Refused: its line comes first
-    bool refused = asked && library_->Refused(kind_, size_, signals_);
+    bool refused = asked && library_->Refused(kind_, size_, signals_, checkerboard_);
     if (asked && !refused && made_none) {
       Release();  // refused while the row stood elsewhere and forgiven since: asked again
     }
     if (asked && !refused && !handle_) {
-      handle_ = library_->Create(device_, size_, signals_);
+      handle_ = library_->Create(device_, size_, signals_, checkerboard_);
     }
     bool ready = asked && !refused && handle_->state == RrgHandle::State::READY;
     bool on_nrd = ask.on_nrd || (asked && !RrgCameraOf(ask.view_projection, ask.metres_per_unit, &camera_));
@@ -947,7 +950,7 @@ class RrgContext {
                     || !RrgMakeTexture(device_.Get(), size_, out, &denoised_[part]);
       }
       if (no_memory) {
-        library_->RefuseSize(size_, signals_, "no memory for its textures");
+        library_->RefuseSize(size_, signals_, checkerboard_, "no memory for its textures");
         ready = false;
         refused = true;
       }
@@ -993,7 +996,8 @@ class RrgContext {
     constants_now_.size = size_;
     constants_now_.render_size = request.render_size;
     constants_now_.scale = request.scale;
-    constants_now_.flags |= request.flags | (decision_.check_first ? RRG_CHECK_FIRST : 0u) | (request.view_down_z ? RRG_VIEW_DOWN_Z : 0u);
+    constants_now_.flags |= request.flags | (decision_.check_first ? RRG_CHECK_FIRST : 0u) | (request.view_down_z ? RRG_VIEW_DOWN_Z : 0u)
+                            | (checkerboard_ != 0 ? RRG_CHECKERBOARD : 0u) | (CheckerboardOrigin() != 0 ? RRG_CHECKERBOARD_ODD : 0u);
     constants_now_.first_range = request.first_range;
     constants_now_.frame = frame_;
     constants_now_.signals = signals_;
@@ -1156,7 +1160,8 @@ class RrgContext {
     ffxDispatchDescHeader* last_header = &dispatch.header;
     const auto link = [&](auto* desc, uint64_t type, size_t part) {
       desc->header.type = type;
-      desc->signal = {.input = shown(packed_signals_[part]), .output = shown(denoised_[part])};
+      desc->signal = {.input = shown(packed_signals_[part]), .output = shown(denoised_[part]),
+                      .checkerboardOrigin = ((checkerboard_ & parts[part]) != 0 ? CheckerboardOrigin() : 0u)};
       last_header->pNext = &desc->header;
       last_header = &desc->header;
     };
@@ -1386,6 +1391,9 @@ class RrgContext {
   // newest value the fence gave BEFORE the loss: a removed device's reads all ones.
   [[nodiscard]] uint64_t LastDispatch() const { return value_; }
   [[nodiscard]] uint64_t LastFirstFrame() const { return first_frames_value_; }
+  // The next dispatch's checkerboardOrigin: a pixel is traced where (x ^ y) & 1 is it, the other of its pair the next frame (S
+  // PathTracing.cs.hlsl:383-386). Asked after Begin: the rays are traced before Record.
+  [[nodiscard]] uint32_t CheckerboardOrigin() const { return (checkerboard_ != 0 ? (frame_index_ & 1u) : 0u); }
 
  private:
   static constexpr D3D12_RESOURCE_STATES READ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -1442,6 +1450,7 @@ class RrgContext {
   uint32_t asked_frame_ = 0;
   std::array<uint32_t, 2> size_ = {};
   uint32_t signals_ = 0;
+  uint32_t checkerboard_ = 0;
   std::shared_ptr<RrgHandle> handle_;
   std::shared_ptr<RrgSet> set_;
   std::array<RrgTexture, 2> packed_signals_;

@@ -70,6 +70,17 @@ float HeldOcclusion(float open) { return isfinite(open) ? saturate(open) : 1.f; 
 // A distance to what a ray met, world units in, metres out.
 float HitMetres(float hit) { return clamp(hit * rrg.metres_per_unit, 0.f, RRG_FARTHEST_HIT); }
 
+#if defined(RRG_TRACE)
+// A checkerboard's traced pixel goes to (x >> 1, y), the other of its pair is left out (S PathTracing.cs.hlsl:383-386, 524-533).
+void StoreAmbient(uint2 pixel, float open) {
+  if ((rrg.flags & RRG_CHECKERBOARD) == 0u) {
+    packed_ambient[pixel] = open;
+  } else if (((pixel.x ^ pixel.y) & 1u) == (((rrg.flags & RRG_CHECKERBOARD_ODD) != 0u) ? 1u : 0u)) {
+    packed_ambient[uint2(pixel.x >> 1u, pixel.y)] = open;
+  }
+}
+#endif
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (any(id.xy >= rrg.size)) return;
@@ -90,7 +101,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     packed_diffuse_albedo[id.xy] = 0.f;
 #if defined(RRG_TRACE)
     packed_sun[id.xy] = 0.f;
-    packed_ambient[id.xy] = 1.f;
+    StoreAmbient(id.xy, 1.f);
 #elif defined(RRG_TORCHES)
     packed_diffuse[id.xy] = 0.f;
     packed_specular[id.xy] = 0.f;
@@ -179,7 +190,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     open = Random(uint4(id.xy, rrg.frame, DIM_RRG_LEAF)) * SmokeShare(sun_rays, int2(id.xy)) < ray.x;
   }
   packed_sun[id.xy] = open ? RRG_FAR : HitMetres(ray.y);
-  packed_ambient[id.xy] = HeldOcclusion(ambient[id.xy]);
+  StoreAmbient(id.xy, HeldOcclusion(ambient[id.xy]));
 #elif defined(RRG_BOUNCE)
   // The paths store the mean of the rays' distances, at most their reach, which stands for "met nothing": the test in world
   // units, first. 1 / 512: four steps of the R16F it is stored in.

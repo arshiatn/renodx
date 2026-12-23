@@ -47,7 +47,7 @@ constexpr UINT VIEWS = 11;  // t0-t6, u0-u3
 constexpr UINT COUNTS = 8;
 
 constexpr const char* SHADER = R"(
-cbuffer Words : register(b0) { uint2 size; uint picture; uint first_kind; uint second_kind; uint still; float ahead; uint keep; };  // kind: 0 none, 1 sun, 2 share, 3 light
+cbuffer Words : register(b0) { uint2 size; uint picture; uint first_kind; uint second_kind; uint still; float ahead; uint keep; uint checkered; };  // kind: 0 none, 1 sun, 2 share, 3 light; checkered: 1 the first input is a checkerboard, 2 the second
 Texture2D<float4> depth : register(t0);
 Texture2D<float4> motion : register(t1);
 Texture2D<float4> normals : register(t2);
@@ -62,9 +62,9 @@ RWByteAddressBuffer kept : register(u3);  // both pictures of the first dispatch
 bool Broken(float value) { return (asuint(value) & 0x7f800000u) == 0x7f800000u; }
 bool Broken3(float3 value) { return Broken(value.x) || Broken(value.y) || Broken(value.z); }
 void Fault(uint index, bool wrong) { if (wrong) counts.InterlockedAdd(index * 4u, 1u); }
-float4 Out(Texture2D<float4> from, uint2 pixel, uint kind, bool through) {
+float4 Out(Texture2D<float4> from, uint2 pixel, uint kind, bool through, uint halved) {
   const uint2 at = (picture == 6u) ? uint2((pixel.x + size.x / 4u) % size.x, pixel.y) : pixel;
-  float4 value = from[at];
+  float4 value = from[uint2(at.x >> halved, at.y)];  // a checkerboard: both pixels of a pair show the traced one
   if (kind == 1u) value = (value.x >= 65504.f) ? 1.f : 0.f;
   if (!through) {
     if (picture == 1u) value = 0.f;
@@ -90,14 +90,15 @@ void main(uint3 id : SV_DispatchThreadID) {
   Fault(6u, still != 0u && any(abs(motion[id.xy].xy) > 0.0001f));
   const float material = normals[id.xy].a * 3.f;
   Fault(2u, abs(material - round(material)) > 0.01f || material > 1.5f);
-  const float3 a = first_in[id.xy].rgb;
-  const float3 b = second_in[id.xy].rgb;
+  const uint2 halved = uint2(checkered & 1u, checkered >> 1u);
+  const float3 a = first_in[uint2(id.x >> halved.x, id.y)].rgb;
+  const float3 b = second_in[uint2(id.x >> halved.y, id.y)].rgb;
   Fault(3u, first_kind == 1u && (Broken(a.x) || a.x < 0.f || a.x > 65504.f));
   Fault(4u, first_kind == 3u && (Broken3(a) || any(a < 0.f)));
   Fault(5u, second_kind == 3u && (Broken3(b) || any(b < 0.f)));
   const bool through = z > 60000.f;
-  float4 first = Out(first_in, id.xy, first_kind, through);
-  float4 second = Out(second_in, id.xy, second_kind, through);
+  float4 first = Out(first_in, id.xy, first_kind, through, halved.x);
+  float4 second = Out(second_in, id.xy, second_kind, through, halved.y);
   const uint at = (id.y * size.x + id.x) * 32u;
   if (keep == 1u) {
     kept.Store4(at, asuint(first));
@@ -142,6 +143,7 @@ struct Context {
   ffxCreateContextDescDenoiser* desc = nullptr;  // the caller's own: it must stay (ffx_api.h ffxCreateContext)
   std::array<uint32_t, 2> size = {};
   uint32_t signals = 0;
+  uint32_t checkerboard = 0;
   uint32_t dispatches = 0;
   uint32_t last_index = 0;
   uint64_t last_value = 0;
@@ -191,7 +193,7 @@ bool Build(Context* context) {
       {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 4, .OffsetInDescriptorsFromTableStart = 7},
   }};
   const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
-      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.Num32BitValues = 8}},
+      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.Num32BitValues = 9}},
       {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 2, .pDescriptorRanges = ranges.data()}},
   }};
   const D3D12_ROOT_SIGNATURE_DESC root = {.NumParameters = 2, .pParameters = parameters.data()};
@@ -368,7 +370,9 @@ ffxReturnCode_t Dispatch(Context* context, const ffxApiHeader* head) {
       runs = false;
     }
     words.signals |= signal;
-    if (planes_of->checkerboardOrigin != 0) Fault("a checkerboard origin without a checkerboard");
+    const bool checkered = (context->checkerboard & signal) != 0;
+    if (!checkered && planes_of->checkerboardOrigin != 0) Fault("a checkerboard origin without a checkerboard");
+    if (checkered && planes_of->checkerboardOrigin != (desc->frameIndex & 1u)) Fault("a checkerboard origin is not the frame's");
     const bool share = (signal & (FFX_DENOISER_SIGNAL_AMBIENT_OCCLUSION | FFX_DENOISER_SIGNAL_SPECULAR_OCCLUSION)) != 0;
     const bool sun = signal == FFX_DENOISER_SIGNAL_DOMINANT_LIGHT_VISIBILITY;
     const size_t part = ((share || signal == FFX_DENOISER_SIGNAL_DIRECT_SPECULAR) ? 1 : 0);
@@ -460,8 +464,9 @@ ffxReturnCode_t Dispatch(Context* context, const ffxApiHeader* head) {
   const bool again = shown && state.plan.picture == static_cast<int32_t>(MockPicture::LAST_AGAIN);
   const uint32_t keep = (!again ? 0u : context->keeps ? 2u : 1u);
   context->keeps = again;
-  const std::array<uint32_t, 8> constants = {context->size[0], context->size[1], (shown ? static_cast<uint32_t>(state.plan.picture) : 0u), kinds[0], kinds[1],
-                                             static_cast<uint32_t>(state.plan.still), std::bit_cast<uint32_t>(words.projection[11] < 0.f ? -1.f : 1.f), keep};
+  const uint32_t checkered = ((context->checkerboard & FFX_DENOISER_SIGNAL_AMBIENT_OCCLUSION) != 0 ? 2u : 0u);
+  const std::array<uint32_t, 9> constants = {context->size[0], context->size[1], (shown ? static_cast<uint32_t>(state.plan.picture) : 0u), kinds[0], kinds[1],
+                                             static_cast<uint32_t>(state.plan.still), std::bit_cast<uint32_t>(words.projection[11] < 0.f ? -1.f : 1.f), keep, checkered};
   list->SetComputeRoot32BitConstants(0, static_cast<UINT>(constants.size()), constants.data(), 0);
   list->SetComputeRootDescriptorTable(1, {context->heap->GetGPUDescriptorHandleForHeapStart().ptr + (UINT64{frame} * VIEWS * step)});
   list->SetPipelineState(context->pipeline.Get());
@@ -513,7 +518,8 @@ ffxReturnCode_t ffxCreateContext(ffxContext* context, ffxCreateContextDescHeader
   auto* create = reinterpret_cast<ffxCreateContextDescDenoiser*>(desc);
   if (desc->type != FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER) Fault("the create chain does not start with the denoiser");
   if (create->version != FFX_DENOISER_VERSION) Fault("another header version");
-  if (create->checkerboardSignalFlags != FFX_DENOISER_SIGNAL_NONE) Fault("a checkerboard");
+  if ((create->checkerboardSignalFlags & ~create->signalFlags) != 0) Fault("a checkerboard of a signal the context has not");
+  if ((create->checkerboardSignalFlags & ~static_cast<uint32_t>(FFX_DENOISER_SIGNAL_AMBIENT_OCCLUSION)) != 0) Fault("a checkerboard the helper does not trace");
   if (create->signalFlags == 0) Fault("a context without signals");
   state.create_flags = create->flags;
   ID3D12Device* device = nullptr;
@@ -551,6 +557,7 @@ ffxReturnCode_t ffxCreateContext(ffxContext* context, ffxCreateContextDescHeader
   made->desc = create;
   made->size = {create->maxRenderSize.width, create->maxRenderSize.height};
   made->signals = create->signalFlags;
+  made->checkerboard = create->checkerboardSignalFlags;
   made->device = device;
   if (!Build(made.get())) return FFX_API_RETURN_ERROR_RUNTIME_ERROR;
   const std::scoped_lock guard(lock);

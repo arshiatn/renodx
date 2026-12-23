@@ -34,6 +34,8 @@ static const uint PATH_GUIDES = 64u;              // guide_normals hold this fra
 static const uint PATH_AO_NRD_PARAMETERS = 128u;  // ambient_range is NVIDIA's A, not the player's reach
 static const uint PATH_AO_SIGNAL = 256u;          // ambient_signal takes the mean itself, not rt_nrd_front its R8 copy
 static const uint PATH_AO_OPEN_SHARE = 512u;      // NRD's AO without its hit distances (Faster AO, older add-ons): rt_trace's own rays
+static const uint PATH_AO_CHECKERBOARD = 1024u;      // AMD's checkerboard: every second pixel traces its ambient, the others the next frame
+static const uint PATH_AO_CHECKERBOARD_ODD = 2048u;  // this frame those with an odd x ^ y
 Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none)
 // REBLUR's input (rt_nrd_front.hlsl's u53): R16_UNORM [NV: NRD-Sample NRDSample.cpp:2936-2937, sandbox 515d0d5, its
 // occlusion builds], where `ambient` is the add-on's R8.
@@ -122,6 +124,12 @@ void main(uint3 id : SV_DispatchThreadID) {
       if (pixel.x < width && pixel.y < height && positions[pixel].w > 0.f) return;
     }
   }
+#endif
+#if defined(WHITE_NOISE_SITES)
+  // RT AO at Half Resolution under AMD FSR Ray Regeneration: AMD's own half rate [denoising.md 2.5.1; its sample's PathTracing.cs.hlsl
+  // :383-386, 524-533]. The pixels left out keep the last frame's ambient, which its denoiser never reads.
+  if ((path_flags & PATH_AO_CHECKERBOARD) != 0u
+      && ((id.x ^ id.y) & 1u) != (((path_flags & PATH_AO_CHECKERBOARD_ODD) != 0u) ? 1u : 0u)) return;
 #endif
   float ambient_visibility = 1.f;
   if ((flags & AMBIENT_OCCLUSION) != 0u && ambient_rays != 0u) {

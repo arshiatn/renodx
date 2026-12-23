@@ -10122,6 +10122,8 @@ class RtScene12 {
   static constexpr uint32_t PATH_AO_NRD_PARAMETERS = 128;  // rt_trace.cs_6_5.hlsl, the trace's (the paths' words elsewhere)
   static constexpr uint32_t PATH_AO_SIGNAL = 256;          // rt_trace.cs_6_5.hlsl, the trace's
   static constexpr uint32_t PATH_AO_OPEN_SHARE = 512;      // rt_trace.cs_6_5.hlsl, the trace's
+  static constexpr uint32_t PATH_AO_CHECKERBOARD = 1024;      // rt_trace.cs_6_5.hlsl, the trace's
+  static constexpr uint32_t PATH_AO_CHECKERBOARD_ODD = 2048;  // rt_trace.cs_6_5.hlsl, the trace's
   static constexpr uint32_t PATH_LIGHT = 256;
   static constexpr uint32_t PATH_REUSE = 1024;
   static constexpr uint32_t PATH_REUSE_HISTORY = 2048;
@@ -15924,25 +15926,38 @@ class RtScene12 {
     [[maybe_unused]] uint32_t rrg_signals = 0;
     bool rrg_runs = false;
     bool rrg_shows = false;
+    // RT AO at Half Resolution while AMD runs: AMD's own half rate, the checkerboard (denoising.md 2.5.1), in the place of NVIDIA's
+    // chain, whose half-size picture is denoised already. Traced so once AMD's is shown; until then every pixel is, for NRD.
+    bool ao_checkerboard = false;
+    uint32_t ao_checkerboard_flags = 0;
 #if defined(RENODX_RRG)
     if (rrg_library_ != nullptr) {
       rrg_signals = ((soft && !reconstructed) ? RRG_SIGNAL_DOMINANT_LIGHT : 0u)
-                    | (((rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !ao_half) ? RRG_SIGNAL_AMBIENT_OCCLUSION : 0u);
+                    | (((rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !(ao_half && ao_test.truth)) ? RRG_SIGNAL_AMBIENT_OCCLUSION : 0u);
       // AO Rate Quarter: a grid that turns each frame, which it can't take [OURS: then NRD keeps the sun too: a place is one's
-      // whole]. The unified mode's trace is not its yet.
+      // whole]. Half sends that bit too, for a helper without its passes. The unified mode's trace is not its yet.
       rrg_asked = ambient_by_nrd && !reconstructed && trace_ao_hit_white_pipeline_ && rrg_signals != 0
-                  && ((rrg_signals & RRG_SIGNAL_AMBIENT_OCCLUSION) == 0 || (rt_flags & dlaa_bridge::RT_AMBIENT_QUARTER) == 0)
+                  && ((rrg_signals & RRG_SIGNAL_AMBIENT_OCCLUSION) == 0 || ao_half || (rt_flags & dlaa_bridge::RT_AMBIENT_QUARTER) == 0)
                   && (version < 32 || (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) == 0);
       const bool no_sun_yet = (rrg_signals & RRG_SIGNAL_DOMINANT_LIGHT) != 0 && sun_toward_ == std::array<float, 3>{};
       const RrgDecision decision = BeginRrg(RrgPlaceKind::TRACE, shared, version,
                                             {.asked = rrg_asked,
                                              .on_nrd = no_sun_yet || !nrd_guides || !guide_specular_albedo_,
                                              .size = {shared.rt_width, shared.rt_height},
-                                             .signals = rrg_signals});
+                                             .signals = rrg_signals,
+                                             .checkerboard = (ao_half ? (rrg_signals & RRG_SIGNAL_AMBIENT_OCCLUSION) : 0u)});
       rrg_asked = rrg_asked && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_RAY_REGENERATION) != 0;
       rrg_runs = decision.dispatch;
       rrg_shows = decision.show;
       rrg_trace_runs_ = rrg_runs;
+      if (rrg_runs && ao_half && (rrg_signals & RRG_SIGNAL_AMBIENT_OCCLUSION) != 0) {
+        ao_half = false;
+        ao_checkerboard = true;
+        if (rrg_shows) {
+          const bool odd = rrg_hosts_[static_cast<size_t>(RrgPlaceKind::TRACE)].context->CheckerboardOrigin() != 0;
+          ao_checkerboard_flags = PATH_AO_CHECKERBOARD | (odd ? PATH_AO_CHECKERBOARD_ODD : 0u);
+        }
+      }
       // SIGMA draws the sun of rays that need the masks.
       if (!rrg_runs) {
         SetRrgWhiteNoise(false);
@@ -16067,7 +16082,8 @@ class RtScene12 {
     const std::array<uint32_t, 12> settings = {
         frame,
         (rt_flags & ~(dlaa_bridge::RT_LOCAL_LIGHTS | dlaa_bridge::RT_NRD | dlaa_bridge::RT_AO_REBLUR | dlaa_bridge::RT_START_PAST | dlaa_bridge::RT_LIGHTS_IN_BOUNCE
-                             | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_ONE_AT_A_PLACE))
+                             | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_ONE_AT_A_PLACE
+                             | (ao_checkerboard ? dlaa_bridge::RT_AMBIENT_QUARTER : 0u)))
             | grass_blocker_cap
             | ((!grass_blocker_nearest && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER) == 0) ? TRACE_GRASS_BLOCKER_FIRST : 0u)
             | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
@@ -16426,7 +16442,8 @@ class RtScene12 {
                                           // NRD's normal is the one the AO's rays took: rt_trace's own builds (Faster AO) take the depth's.
                                           | ((nrd_guides && (ao_hit_distance || rrg_runs || (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0)) ? PATH_GUIDES : 0u)
                                           | (ao_nrd_parameters ? PATH_AO_NRD_PARAMETERS : 0u)
-                                          | (ao_hit_distance ? (nrd_ambient ? PATH_AO_SIGNAL : 0u) : (denoised_ambient ? PATH_AO_OPEN_SHARE : 0u)),
+                                          | (ao_hit_distance ? (nrd_ambient ? PATH_AO_SIGNAL : 0u) : (denoised_ambient ? PATH_AO_OPEN_SHARE : 0u))
+                                          | ao_checkerboard_flags,
                                  .previous_positions_slice = history_kept ? trace_positions_slice_ : 0u,
                                  // The last bounce's shadow ratio: its texels, the set it wrote.
                                  .lights_in_bounce = (light_ratio ? (3u | ((ratio_parity_ == 0) ? 16u : 0u) | (ratio_kept ? 32u : 0u) | (ratio_bits ? LIGHTS_RATIO_BITS : 0u)) : 0u)};
@@ -16847,7 +16864,7 @@ class RtScene12 {
       // "(> 0)": nothing divides by it (Reblur.cpp:334, NRD.hlsli:601).]
       nrd::ReblurSettings reblur = NrdOcclusionSettings(nrd_ambient_.denoiser->Fps(nrd_clock_),
                                                         nrd_ambient_.denoiser->FramesSinceReset(frame, frame == denoisers_reset_frame_), units_per_metre,
-                                                        (shared.rt_flags & dlaa_bridge::RT_AMBIENT_QUARTER) != 0);
+                                                        (shared.rt_flags & dlaa_bridge::RT_AMBIENT_QUARTER) != 0 && !ao_checkerboard);
       if (!ao_nrd_parameters) {
         reblur.hitDistanceParameters = {.A = std::clamp(ambient_range, 0.1f * std::min(units_per_metre, 1.f), AMBIENT_RANGE_MAX), .B = 0.f, .C = 1.f};
       }

@@ -34,10 +34,12 @@ $changes = @(
   @('refused_away_stays', 'host', 'rrg_d3d12.hpp', 'if (asked && !refused && made_none) {', 'if (false && made_none) {'),
   @('gap_unseen', 'host', 'rrg_d3d12.hpp', 'if (decision_.dispatch && !recorded_) {', 'if (false) {'),
   @('let_go', 'host', 'rrg_d3d12.hpp', '    if (library_ != nullptr) Release();', ''),
-  @('size_alone', 'errors', 'rrg_d3d12.hpp', 'std::ranges::find(refused_sizes_, SizeKey{size[0], size[1], signals}) != refused_sizes_.end()', 'std::ranges::find_if(refused_sizes_, [&](const SizeKey& key) { return key[0] == size[0] && key[1] == size[1]; }) != refused_sizes_.end()'),
+  @('size_alone', 'errors', 'rrg_d3d12.hpp', 'std::ranges::find(refused_sizes_, SizeKey{size[0], size[1], signals, checkerboard}) != refused_sizes_.end()', 'std::ranges::find_if(refused_sizes_, [&](const SizeKey& key) { return key[0] == size[0] && key[1] == size[1]; }) != refused_sizes_.end()'),
   @('validation_always', 'library', 'rrg_d3d12.hpp', '(setup_.details ? static_cast<uint32_t>(FFX_DENOISER_ENABLE_VALIDATION) : 0u)', 'static_cast<uint32_t>(FFX_DENOISER_ENABLE_VALIDATION)'),
   @('default_refused_twice', 'errors', 'rrg_d3d12.hpp', '        handle->context = nullptr;
         handle->pinned', '        handle->pinned'),
+  @('checkerboard_even', 'words', 'rrg_d3d12.hpp', '(CheckerboardOrigin() != 0 ? RRG_CHECKERBOARD_ODD : 0u)', '0u'),
+  @('checkerboard_still', 'words', 'rrg_d3d12.hpp', '((checkerboard_ & parts[part]) != 0 ? CheckerboardOrigin() : 0u)', '0u'),
   @('view_depth_left', 'words', 'rrg_d3d12.hpp', '(request.view_down_z ? RRG_VIEW_DOWN_Z : 0u)', '0u'),
   @('view_projection_left', 'words', 'rrg_d3d12.hpp', 'sent_camera_.projection[8 + column] *= -1.f;', 'sent_camera_.projection[8 + column] *= 1.f;'),
   @('bindings_left', 'words', 'rrg_d3d12.hpp', '      bind(FINISH, finish_.Get());', '      list->SetPipelineState(finish_.Get());'),

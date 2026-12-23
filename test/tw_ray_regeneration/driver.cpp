@@ -403,6 +403,7 @@ struct Cell {
   std::string name;
   RrgPlaceKind kind = RrgPlaceKind::TRACE;
   uint32_t signals = RRG_SIGNAL_DOMINANT_LIGHT | RRG_SIGNAL_AMBIENT_OCCLUSION;
+  uint32_t checkerboard = 0;  // TRACE's ambient; an even grid (a last odd column has no pair)
   std::array<uint32_t, 2> render = {320, 180};
   uint32_t scale = 1;
   float metres_per_unit = 1.f;
@@ -820,7 +821,7 @@ class Stage {
     std::vector<float> first;  // rgb's first two, a
     std::vector<float> second;
   };
-  Expected Picture(bool amd) {
+  Expected Picture(bool amd, uint32_t origin) {
     Expected expected;
     const size_t count = size_t{grid[0]} * grid[1];
     const auto* position = positions.As<std::array<float, 4>>();
@@ -847,7 +848,9 @@ class Stage {
         }
       } else if (amd) {
         a[0] = ((cell.signals & RRG_SIGNAL_DOMINANT_LIGHT) == 0 ? 0.f : !surface ? 1.f : FromHalf(first.As<std::array<uint16_t, 2>>()[index][0]));
-        b = (!surface ? 1.f : static_cast<float>(second.data[index]) / 255.f);
+        // A checkerboard: the pair's traced pixel, (x ^ y) & 1 == origin.
+        const size_t traced = (cell.checkerboard == 0 ? index : ((index & ~size_t{1}) + ((y ^ origin) & 1u)));
+        b = (!surface ? 1.f : static_cast<float>(second.data[traced]) / 255.f);
       }
       expected.first.insert(expected.first.end(), a.begin(), (light ? a.end() : a.begin() + 1));
       if (second_result != nullptr) expected.second.push_back(b);
@@ -1072,11 +1075,12 @@ class Helper {
     const std::array<float, 16> now = stage.Sent(stage.camera, stage.jitter);
     const std::array<float, 16> before = stage.Sent(stage.last_camera, stage.last_jitter);
     const bool cut = cell.cut_at != 0 && local == cell.cut_at;
-    RrgAsk ask = {.frame = frame, .asked = asked, .row_moved = !asked, .cut = cut, .size = stage.grid, .signals = cell.signals, .view_projection = now.data(), .previous_view_projection = before.data(), .metres_per_unit = cell.metres_per_unit};
+    RrgAsk ask = {.frame = frame, .asked = asked, .row_moved = !asked, .cut = cut, .size = stage.grid, .signals = cell.signals, .checkerboard = cell.checkerboard, .view_projection = now.data(), .previous_view_projection = before.data(), .metres_per_unit = cell.metres_per_unit};
     if (lie) lie(frame, &ask, nullptr);
     const auto started = std::chrono::steady_clock::now();
     RrgDecision decision = context->Begin(ask);
     bool amd = decision.show;
+    const uint32_t origin = context->CheckerboardOrigin();
     const uint64_t at = card->value + 1;
     if (decision.dispatch && skip) {
       amd = false;
@@ -1158,7 +1162,7 @@ class Helper {
       if (texture != nullptr) card->ReadBack(slot->list.Get(), *texture, readback[index][part].Get());
       ++part;
     }
-    expected[index] = stage.Picture(amd);
+    expected[index] = stage.Picture(amd, origin);
     expects[index] = true;
     expects_amd[index] = amd;
     if (amd) {
@@ -1259,6 +1263,8 @@ void WordCells(Card* card) {
       {.name = "sun and ambient, a pan, the game's motion", .render = {480, 270}, .frames = 80, .path = Path::PAN, .game_motion = true},
       {.name = "sun alone, a walk", .signals = RRG_SIGNAL_DOMINANT_LIGHT, .frames = 80, .path = Path::WALK},
       {.name = "ambient alone", .signals = RRG_SIGNAL_AMBIENT_OCCLUSION, .frames = 80},
+      {.name = "ambient as a checkerboard, a turn with a cut", .checkerboard = RRG_SIGNAL_AMBIENT_OCCLUSION, .frames = 80, .cut_at = 41, .path = Path::TURN},
+      {.name = "ambient alone as a checkerboard", .signals = RRG_SIGNAL_AMBIENT_OCCLUSION, .checkerboard = RRG_SIGNAL_AMBIENT_OCCLUSION, .frames = 80},
       {.name = "campaign map, 25 m a unit, a walk", .metres_per_unit = 25.f, .frames = 80, .path = Path::WALK},
       {.name = "jitter as the sample sends it", .frames = 40, .jitter_mode = RrgJitter::SAMPLE},
       {.name = "no jitter sent", .frames = 40, .jitter_mode = RrgJitter::NONE},
@@ -2118,8 +2124,8 @@ int Removed() {
       ComPtr<ID3D12Fence> never;
       card.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(never.GetAddressOf()));
       library->FirstFrame(card.device, never, 5);
-      library->Destroy(library->Create(card.device, {64, 64}, RRG_SIGNAL_INDIRECT_DIFFUSE), {}, card.device, never, 5);
-      library->Create(card.device, {65, 64}, RRG_SIGNAL_INDIRECT_DIFFUSE);
+      library->Destroy(library->Create(card.device, {64, 64}, RRG_SIGNAL_INDIRECT_DIFFUSE, 0), {}, card.device, never, 5);
+      library->Create(card.device, {65, 64}, RRG_SIGNAL_INDIRECT_DIFFUSE, 0);
       helper.context->Release();
       if (!library->DropDevice(card.device.Get())) return 3;
     }
