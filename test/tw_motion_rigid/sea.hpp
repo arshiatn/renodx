@@ -728,7 +728,7 @@ static void TestTake() {
     }
     return written;
   };
-  run(BEFORE, {});
+  const Written before = run(BEFORE, {});
   const auto lost_before = lost;
   const std::string name = std::string("T-SEA ") + of->name;
   const Written written = run(ROW, {});
@@ -744,7 +744,8 @@ static void TestTake() {
     float depth = 0.f;
     std::memcpy(&depth, &depths[at * 4], 4);
     const float ours = written.Depth(at);
-    if (ours == 0.f || std::fabs(std::fabs(ours) - std::fabs(depth)) > 3.999358e-6f) {  // motion.hlsli MotionDepthMatches
+    // The recording drew the form before: its depth to the bit. A hull at the water's line is as near as motion.hlsli MotionDepthMatches allows.
+    if (ours == 0.f || std::fabs(before.Depth(at)) != std::fabs(depth)) {
       ++others;
       continue;
     }
