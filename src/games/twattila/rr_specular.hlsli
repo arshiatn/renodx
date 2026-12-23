@@ -43,6 +43,13 @@ float ReflectRoughnessOf(float guide, bool lobe_guide, bool squared_lobe) {
   return max(1.f - least_linear / guide, MIRROR_ROUGHNESS);
 }
 
+// Ray Reconstruction's specular hit distance of a pixel whose roughness guide is `roughness_guide`: from 0.25 on 0, the
+// reflection moves with its surface [NV: RTXPT PathTracer.hlsli:24, DenoisingGuidesBaker.hlsl:541-553], else `hit_distance`,
+// 65504 (dlaa_bridge.h RR_SKY_HIT_DISTANCE) for a miss or the sky [NV: DLSS-RR Integration Guide 310.9.16 3.4.9].
+float RrHitDistance(float roughness_guide, float hit_distance) {
+  return (roughness_guide < 0.25f) ? hit_distance : 0.f;
+}
+
 // Ray Reconstruction's specular albedo: F0 with its Fresnel, pre-integrated at this view and roughness. NVIDIA's DLSS-RR
 // integration guide, 3.4.2 and its Appendix "Specular Albedo Calculation" (EnvBRDFApprox2, Ray Tracing Gems chapter 32;
 // Streamline's ProgrammingGuideDLSS_RR.md 4.2.1), alpha the roughness guide's square. The shaders'
