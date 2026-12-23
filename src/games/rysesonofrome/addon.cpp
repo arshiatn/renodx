@@ -571,6 +571,8 @@ void BuildRuntimeData() {
     if (!ray_tracing_installed || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
     auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&context);
+    // Behind the upscaler (before the tone mapper) this is another copy, at the display's size: the one before it stays.
+    if (rysesonofrome::graphics::display::Open()) return;
     rysesonofrome::ray_tracing::KeepColor(context);
   };
   custom_shaders[0x3BA5B162] = {.crc32 = 0x3BA5B162, .on_replace = keep_shader, .on_drawn = keep_color};
@@ -2631,6 +2633,9 @@ bool AttachAddon() {
   // command_action's event handler; with the DevKit loaded first, its draw callback still runs before this one.
   reshade::register_event<reshade::addon_event::draw>(back_buffer_fix::OnDraw);
   reshade::register_event<reshade::addon_event::draw_indexed>(back_buffer_fix::OnDrawIndexed);
+  twattila::display_twins::InstallEvents({.twins = &rysesonofrome::graphics::display::twins,
+                                          .mutex = &rysesonofrome::graphics::runtime_mutex,
+                                          .watching = &rysesonofrome::graphics::display::watching});
   renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH, &shader_injection);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   // The fast draw dispatch with the resource upgrades' gate (the swap chain mod's view cloning registers them).
@@ -2685,6 +2690,7 @@ void DetachAddon() {
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);
   renodx::mods::swapchain::Use(DLL_PROCESS_DETACH, &shader_injection);
+  twattila::display_twins::UninstallEvents();
   twattila::test_hooks::Uninstall();
   renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings, nullptr);
   twattila::pass_timing::Uninstall();

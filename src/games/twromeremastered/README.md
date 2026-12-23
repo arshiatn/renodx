@@ -10,6 +10,12 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastere
 
 ### Fixes (2026-12-22; built only, not run in game)
 
+- New: **DLSS now runs before the bloom and the heat haze, as NVIDIA recommends.** FSR and XeSS too. Below 100% Resolution
+  Scale the bloom, the heat haze, the measured light and the tone mapper then run at the display's size, sharp. New row
+  **DLSS Input (Experimental)**: Before Tone Mapping (default), After, Linear, After, Square Root: the last two run DLSS where it
+  ran before (`test/tw_romer_before_tm`, `test/tw_linear_dlss`). The row DLSS Square Root is gone, its saved value is not read.
+  In game: a day and a night battle at 100% and 50%, a fire close by (heat haze), the row at all three choices: the same
+  brightness, no flicker in bright spots; the interface where it was.
 - New: **Gamma Correction** (General). On (default): the picture as before, gamma 2.2, what this game is made for. Off:
   as gamma 2.0 shows it, lighter shadows; highlights stay.
 - Fixed: **Bend Screen-Space Shadows** never showed with Anti-Aliasing at Game's.

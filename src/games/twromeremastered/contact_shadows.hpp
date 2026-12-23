@@ -405,7 +405,9 @@ inline bool DrawDebug(ID3D11DeviceContext1* native, ID3D11Texture2D* target, uin
   target->GetDesc(&desc);
   const std::unique_lock lock(state.mutex);
   auto& objects = state.objects;
-  if (objects.drawn_frame != frame || objects.debug_frame == frame || desc.Width != objects.width || desc.Height != objects.height
+  // Behind an upscaler before the tone mapper the picture has the display's size.
+  const bool render_size = desc.Width == objects.width && desc.Height == objects.height;
+  if (objects.drawn_frame != frame || objects.debug_frame == frame || !(render_size || (dlaa::PlacedBefore() && dlaa::Evaluated()))
       || desc.SampleDesc.Count != 1 || desc.ArraySize != 1 || desc.MipLevels != 1
       || (desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT && desc.Format != DXGI_FORMAT_R16G16B16A16_TYPELESS)) {
     return false;
@@ -414,8 +416,10 @@ inline bool DrawDebug(ID3D11DeviceContext1* native, ID3D11Texture2D* target, uin
     ComPtr<ID3D11Device> device;
     native->GetDevice(device.GetAddressOf());
     D3D11_TEXTURE2D_DESC debug_desc = desc;
+    debug_desc.Width = objects.width;
+    debug_desc.Height = objects.height;
     debug_desc.Usage = D3D11_USAGE_DEFAULT;
-    debug_desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    debug_desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
     debug_desc.CPUAccessFlags = 0;
     debug_desc.MiscFlags = 0;
     const D3D11_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D};
@@ -436,7 +440,11 @@ inline bool DrawDebug(ID3D11DeviceContext1* native, ID3D11Texture2D* target, uin
     native->CSSetConstantBuffers(2, 1, objects.settings.GetAddressOf());
     native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
   }
-  native->CopyResource(target, objects.debug_texture.Get());
+  if (render_size) {
+    native->CopyResource(target, objects.debug_texture.Get());
+  } else {
+    dlaa::Stretch(native, objects.debug_texture.Get(), target);
+  }
   objects.debug_frame = frame;
   return true;
 }

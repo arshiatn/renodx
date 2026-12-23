@@ -5,10 +5,13 @@
 
 // Private DLSS input preparation, not a game replacement registration. Drawn with the game's TAA
 // (0x121C45E4) vertex shader, inputs, PER_BATCH and viewport (the whole textures, at the Rendering Resolution).
+#ifndef NEAR_FAR_ROW
+#define NEAR_FAR_ROW c5
+#endif
 cbuffer PER_BATCH : register(b0) {
   row_major float4x4 mViewProjPrev : packoffset(c0);  // world -> previous uv (x, y, w columns)
   float4 WorldViewPos : packoffset(c4);
-  float4 PS_NearFarClipDist : packoffset(c5);
+  float4 PS_NearFarClipDist : packoffset(NEAR_FAR_ROW);
 }
 
 cbuffer PassConstants : register(b12) {

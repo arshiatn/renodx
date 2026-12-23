@@ -38,6 +38,9 @@ struct BridgeUse {
   // The motion DLSS gets (Motion Vector Precision): R32G32_FLOAT or R16G16_FLOAT; FSR and XeSS take 16-bit motion
   // (twattila/anti_aliasing.hpp MotionFormatsFor).
   DXGI_FORMAT motion_format = DXGI_FORMAT_R16G16_FLOAT;
+  // The scene's exposure with every evaluation: before the tone mapper with preset K or XeSS, the two that read one [NV: DLSS
+  // Programming Guide 310.9.16 3.9].
+  bool scene_exposure = false;
 };
 
 namespace internal {
@@ -91,7 +94,7 @@ inline bool PrepareBridge(ID3D11Device* device, UINT width, UINT height) {
   return twattila::dlaa_bridge::Prepare(device, width, height, use.guides, use.ray_tracing, use.frame_format, use.reflections,
                                         upscaler, use.frame_backend, 0u,
                                         use.ray_reconstruction != 0 && use.reflection_distance_hint,
-                                        {.motion_format = use.motion_format});
+                                        {.motion_format = use.motion_format, .exposure_texture = use.scene_exposure});
 }
 
 }  // namespace rysesonofrome::upscaling

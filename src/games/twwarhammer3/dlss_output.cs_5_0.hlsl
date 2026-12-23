@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The upscaler's result into the TAA pass's output (taa_dlss.hpp; its alpha kept). Its Motion Debug View instead: the
+// The upscaler's result into the TAA pass's output (taa_dlss.hpp; its alpha kept), nothing below 0. Its Motion Debug View instead: the
 // motion the upscaler got (t1) over the tone mapper's picture (t0) dimmed, into a texture the target takes after.
 #include "../twattila/motion.hlsli"
 
@@ -30,5 +30,5 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   float3 color = t_output[id.xy].rgb;
   if (g_square_root != 0.f) color *= abs(color);
-  u_target[id.xy] = float4(color, u_target[id.xy].a);
+  u_target[id.xy] = float4(max(color, 0.f), u_target[id.xy].a);
 }

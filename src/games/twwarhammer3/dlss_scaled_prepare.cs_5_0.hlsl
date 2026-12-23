@@ -4,8 +4,8 @@
  */
 
 // Below 100% (taa_dlss.hpp): the tone mapper's picture (t0, at the render size, top-left; the frame's gamma, sign kept) as the
-// upscaler's colour (u0): linear, in BT.2020 so wide colours stay positive; NVIDIA's L, M and Ray Reconstruction take its
-// square root (dlss_scaled_finish squares it). Its alpha kept.
+// upscaler's colour (u0): linear [NV: DLSS Programming Guide 310.9.16 3.1.2], in BT.2020 so wide colours stay positive; with DLSS
+// Square Root on, its square root for presets L, M and Ray Reconstruction (dlss_scaled_finish squares it). Its alpha kept.
 #include "../../shaders/color/gamma.hlsl"
 
 Texture2D<float4> t_picture : register(t0);

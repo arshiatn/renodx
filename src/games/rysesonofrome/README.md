@@ -319,7 +319,7 @@ moves there once, and Settings Mode starts on HDR & Effects.
 preparation pass's colour, depth (turned to 0 near) and motion go into the bridge (`upscale_inputs`), the helper's DLSS /
 DLAA, FSR or XeSS (`[Ryse AA] Upscaler`) evaluates, its result comes back (`upscale_output`, `twattila/upscale_output.hlsli`) for the copy and
 the post pass as before. Ray Reconstruction (Experimental, `[Ryse AA] RayReconstructionPreset`: Off, Default or F; off by default) from the ray
-tracing's guides while a ray-traced effect is on, the colour's square root as Attila's. Frame generation is the helper's
+tracing's guides while a ray-traced effect is on, the colour linear (DLSS Input, After, Square Root: its square root). Frame generation is the helper's
 (`twattila/frame_generation.hpp`; DLSS, FSR or XeSS, `FrameGenerationMethod` Auto; HUD recomposition, its preset, Reflex
 through `twattila/reflex.hpp`) in place of Streamline in process, Tales' keys kept (FrameGeneration,
 FrameGenerationMultiplier, ReflexBoost, FrameGenerationFrameLimit); it starts without a restart. The bridge is the
@@ -434,8 +434,11 @@ the rays, contact shadows and Light Bounce. The game's edge mask (ps 0x292F2865,
 under Sun Shadow Softness (PCSS doesn't read it; six unreplaced near-mask permutations bring it back). Texture LOD bias:
 the shared `twattila::texture_lod_bias` with a main-view gate (shadow maps keep the game's levels), also with AA mode
 Off while the game renders below the display (Native Upscaling); Texture LOD Bias on All Textures on by default. DLSS
-presets L and M always get the colour's square root (squared back after), as Ray Reconstruction and the TW games' L / M
-(the "Dark tones for L / M" row is gone, ATN 2026-11-16). No RT/PT turns GT-VBAO, the Light Bounce and the
+presets L and M and Ray Reconstruction get the colour linear, NVIDIA's form, since 2026-12-22 (`test/tw_linear_dlss`). DLSS now
+runs before bloom, motion blur and depth of field, as NVIDIA recommends: they are as sharp as at 100 % at every render scale
+(**DLSS Input (Experimental)**, `[Ryse AA] AntiAliasingDlssInput`: Before Tone Mapping by default; After, Linear and After, Square
+Root: behind the tone mapper as until now, the latter with the colour's square root for L, M and Ray Reconstruction;
+README_DLSS.md). No RT/PT turns GT-VBAO, the Light Bounce and the
 Contact Shadows on in the rays' place, as Attila's (one button; ATN 2026-11-16). Into windowed: the game's own size at once. No per-frame work for debug features: the
 frame trace is a button (renodx_trace_now only in scripted runs), the jitter diagnostics only while the AA section
 shows, back_buffer_fix matches a bind by its view. rt_specular_merge exact where open. `rt_probe_sky` writes texel 6's

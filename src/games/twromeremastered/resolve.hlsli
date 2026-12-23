@@ -125,7 +125,12 @@ float4 ResolveMainColor(float2 v1)
   const int mode = (HDR < 0.5f) ? 0 : ((HDR < 1.5f) ? 1 : ((HDR < 2.5f) ? 2 : ((HDR < 3.5f) ? 3 : 4)));
 
   const float2 screen_size = (float2)asuint(cb0[0].xy);
-  const int2 pixel = (int2)(uint2)(v1.xy * screen_size);
+  // The scene's own size: the display's behind an upscaler before this pass (dlaa.hpp), where cb0 keeps the render size.
+  // The vignette's numbers in cb0 (pixels) follow it: a render size is not always exactly the display's shape.
+  uint2 scene_size;
+  t0.GetDimensions(scene_size.x, scene_size.y);
+  const int2 pixel = (int2)(uint2)(v1.xy * (float2)scene_size);
+  const float2 size_ratio = (float2)scene_size / screen_size;  // 1 but for that
 
 #if RMC_TONEMAP
   const int hdr_mode = mode;
@@ -181,12 +186,14 @@ float4 ResolveMainColor(float2 v1)
 #if RMC_VIGNETTE
   float2 centred = v1.xy * 2.f - 1.f;
   float2 dir = abs(centred) * screen_size;
+  dir *= size_ratio;
   dir *= rsqrt(dot(dir, dir));
-  float2 dir_scaled = cb0[2].zy * dir;
-  float edge_radius = (cb0[2].y * cb0[2].z) / sqrt(dot(dir_scaled, dir_scaled));
-  float centre_distance = length((float2)(asuint(cb0[0].xy) >> 1) * abs(centred));
+  const float2 half_size = cb0[2].yz * size_ratio;
+  float2 dir_scaled = half_size.yx * dir;
+  float edge_radius = (half_size.x * half_size.y) / sqrt(dot(dir_scaled, dir_scaled));
+  float centre_distance = length((float2)(asuint(cb0[0].xy) >> 1) * size_ratio * abs(centred));
   float beyond_edge = centre_distance - edge_radius;
-  float vignette = min(1.f, cb0[3].y * pow(max(beyond_edge, 0.f) / cb0[3].x, cb0[2].w));
+  float vignette = min(1.f, cb0[3].y * pow(max(beyond_edge, 0.f) / (cb0[3].x * size_ratio.x), cb0[2].w));
   if (mode != 0) vignette = saturate(vignette * SI.vignette);  // slider, HDR only
   float vignette_keep = 1.f - ((0.f < beyond_edge) ? vignette : 0.f);
 #if RMC_TINT
