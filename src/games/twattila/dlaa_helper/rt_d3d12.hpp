@@ -7067,8 +7067,8 @@ class RtScene12 {
         }
         // Where the mode is asked and ReSTIR PT can not run: under Ray Reconstruction each pixel's own paths for the denoiser alone, as the
         // hybrid there (R-2614) and NVIDIA's "BRDF" mode (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:962-967),
-        // but for the lamps above, as the hybrid's (rt_core.hpp SharesSamples); else ReSTIR GI in RTXDI's form, without its memory the own
-        // paths too.
+        // but for the lamps above (harness only: the add-on asks neither row with ReSTIR PT; mode 1 only once the trace left them dark);
+        // else ReSTIR GI in RTXDI's form, without its memory the own paths too.
         const bool pt_alone = pt_asked && !pt_module && !lights_need_reuse && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0;
         const bool gi_memory = !pt_asked || pt_module || pt_alone || !path_traced || EnsureGi(list, gi_layout, std::max(shared.rt_bounce_scale, 1u), frame);
         if (!gi_memory && !std::exchange(pt_no_gi_said_, true)) {
