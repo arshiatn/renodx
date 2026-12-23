@@ -19,6 +19,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -60,6 +61,7 @@
 #include "./building_masks.hpp"
 #include "./cut_out_masks.hpp"
 #include "./dead_units.hpp"
+#include "./depth_of_field.hpp"
 #include "./faded_pixel_shaders.hpp"
 #include "./game_gi.hpp"
 #include "./shadow_map_size.hpp"
@@ -1583,6 +1585,25 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
       },                                           \
   }
 
+// Depth of field's two blurs: the disc's exact mean, with its table (depth_of_field.hpp).
+#define DepthOfFieldShader(value)                                                                             \
+  {                                                                                                           \
+      value,                                                                                                  \
+      {                                                                                                       \
+          .crc32 = value,                                                                                     \
+          .code = __##value,                                                                                  \
+          .on_replace = &twwarhammer3::depth_of_field::Replaces,                                              \
+          .on_draw = [](auto* cmd_list) {                                                                     \
+            return twwarhammer3::depth_of_field::OnDispatch(                                                  \
+                reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()),                               \
+                std::as_bytes(std::span(&shader_injection, 1)), SHADER_INJECTION_SLOT,                        \
+                {shader_injection.render_scale_x, shader_injection.render_scale_y}); },                       \
+          .on_drawn = [](auto* cmd_list) {                                                                    \
+            twwarhammer3::depth_of_field::OnDispatched(                                                       \
+                reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())); },                           \
+      },                                                                                                      \
+  }
+
 // Fix turned off: the game's shader runs, our file (if any) is ignored.
 #define StockShader(value)                          \
   {                                                 \
@@ -1684,7 +1705,10 @@ void BuildRuntimeData() {
       RenderScaleShader(0x34719E09), //battlefog00
       RenderScaleShader(0x78E4CBF2), //battlefog01 (the half-resolution fog light's upsample)
 #endif
-#if !FIX_DOF
+#if FIX_DOF
+      DepthOfFieldShader(0xC7EBC4DD), //dofbg00
+      DepthOfFieldShader(0x6307144B), //dof00
+#else
       StockShader(0x64BC7737), //doffocus00
       StockShader(0x2A0D335C), //dofcoc00
       StockShader(0xC7EBC4DD), //dofbg00
@@ -3677,7 +3701,8 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true, .smaa = true,
-                                               .cmaa2 = true, .detours = true}),
+                                               .cmaa2 = true, .detours = true})
+                   + "\nDepth of field: NVIDIA Compute Filter sample, Copyright (c) 2014 NVIDIA Corporation, BSD 3-Clause License.",
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -3861,6 +3886,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(reflections::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(traced_lights::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twwarhammer3::object_motion::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twwarhammer3::depth_of_field::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twwarhammer3::vfx_particles::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
@@ -4022,6 +4048,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(reflections::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(traced_lights::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twwarhammer3::object_motion::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twwarhammer3::depth_of_field::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twwarhammer3::vfx_particles::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_event<reshade::addon_event::copy_resource>(aa_target::OnCopyResource);
