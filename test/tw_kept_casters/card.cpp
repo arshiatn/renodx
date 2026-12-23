@@ -513,11 +513,11 @@ int main() {
     card.Frame(kernel, 1001, {}, nullptr, FOREVER, OWN_MOTION);
     return std::array<size_t, 2>{drawn, count_of(333) + count_of(2988)};
   };
-  const std::array<size_t, 2> both = same_half(place.Get());
+  const std::array<size_t, 2> whole_key = same_half(place.Get());
   const std::array<size_t, 2> half_key = same_half(card.Pipeline(PLACE_HALF_KEY).Get());
   const std::array<size_t, 2> one_half = same_half(card.Pipeline(PLACE_BEFORE).Get());
-  Bar("key", both == std::array<size_t, 2>{2, 2}, half_key[0] == 1 && one_half[0] == 1,
-      std::format("{} of 2 drawn, {} of 2 kept; the first half alone {} and {}, as it was {} and {}", both[0], both[1], half_key[0], half_key[1], one_half[0], one_half[1]));
+  Bar("key", whole_key == std::array<size_t, 2>{2, 2}, half_key[0] == 1 && one_half[0] == 1,
+      std::format("{} of 2 drawn, {} of 2 kept; the first half alone {} and {}, as it was {} and {}", whole_key[0], whole_key[1], half_key[0], half_key[1], one_half[0], one_half[1]));
 
   // nobox: a dynamic capture's flags leave the box out.
   Mesh boxless = {.record = 5, .box = engine.box, .build = Place(300.0, 5.0, -200.0, 0.7)};

@@ -553,6 +553,11 @@ std::vector<Case> Cases() {
     std::vector<Light> stack;
     for (int index = 0; index < 6; ++index) stack.push_back({torch[0], torch[1], torch[2], 1.f + (1.9f * static_cast<float>(index))});
     cases.push_back({.name = "the last of six torches at one place", .light = stack.back(), .listed = stack, .words = ASKED, .mask = {.marker = true}, .share_at_0 = 0.f});
+    // In one cell of 1 m, the others 0.9 m and more from the last: only its own entry is it.
+    std::vector<Light> cell;
+    for (int index = 0; index < 5; ++index) cell.push_back({203.1f + (0.05f * static_cast<float>(index)), 3.1f, -151.9f, torch[3]});
+    cell.push_back({203.7f, 3.7f, -151.3f, torch[3]});
+    cases.push_back({.name = "the last of six torches in one cell", .light = cell.back(), .listed = cell, .words = ASKED, .mask = {.marker = true}, .share_at_0 = 0.f});
     cases.push_back({.name = "all three bits asked, the picker's answer there", .light = torch, .listed = {torch}, .words = 7u, .mask = {.marker = true}, .share_at_0 = 0.f});
     cases.push_back({.name = "an empty list", .light = torch, .listed = {}, .words = ASKED, .mask = {.marker = true}, .share_at_0 = 1.f});
     cases.push_back({.name = "no table bound: the game's own light", .light = torch, .listed = {torch}, .words = ASKED, .mask = {.marker = true}, .share_at_0 = 1.f, .no_table = true});
