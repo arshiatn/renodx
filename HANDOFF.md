@@ -1780,6 +1780,7 @@
 - [x] 12-23 13:4x: R-2417: part B's call takes map places; order in N\fog_fold2\order.md Owner: coord.
 - [x] 12-23 13:4x: R-2880: so far 440 wiring rows read, 8 wrong, all small; bounced light's table still runs Owner: coord.
 - [x] 12-23 13:4x: R-2522: design + brief ready (N\glow): light store in space as RTX Remix, NVIDIA's level 0.886 after ATN has seen a picture pair Owner: coord.
+- [x] 12-23 13:4x: R-2843: SHaRC's fade rule stays off as NVIDIA ships it; a test part guards it; R-2872: the double builds and two small cures are on chi2_1223b; R-1596: the tool rule is written (N\chi2_test\group_census.py), to be placed Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
