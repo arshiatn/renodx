@@ -7631,8 +7631,8 @@ class RtScene12 {
                                           ? (((requested & dlaa_bridge::RT_PATH_LIGHT_RATIO) != 0) ? 3u : std::max(lights_test, 1u))
                                           : lights_test;
         // Half the paths: every second pixel, the others the next frame, filled in by NVIDIA's denoiser (NRD's checkerboard with ReSTIR GI on
-        // RTXDI's [NV: RTXDI FullSample SceneRenderer.cpp:1499-1511: Black with BLACK]). The field is Black's, of the denoiser's own counter,
-        // so that both mean the same pixels [NV: RTXDI-Library ReSTIRDI.cpp:257-271; NRD REBLUR_Common_SpatialFilter.hlsli:76-83]. Never under Ray
+        // RTXDI's [NV: RTXDI FullSample SceneRenderer.cpp:1499-1511: Black with BLACK]). The field is Black's, of the number NRD
+        // gets too (nrd_d3d12.hpp Run), so that both mean the same pixels [NV: RTXDI-Library ReSTIRDI.cpp:257-271; NRD REBLUR_Common_SpatialFilter.hlsli:76-83]. Never under Ray
         // Reconstruction [NV: DLSS-RR Integration Guide 3.5].
         uint32_t bounce_field = 0;
 #if defined(RENODX_NRD) && defined(RENODX_RECORDER)
@@ -7640,7 +7640,7 @@ class RtScene12 {
         static const bool checkerboard_test = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_CHECKERBOARD", nullptr, 0) != 0;
         if (checkerboard_test && path_traced && !test_rows && nrd_signal == &nrd_bounce_ && !rrg_runs && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) == 0
             && shared.rt_bounce_scale <= 1 && RigidView(EyeRows(shared.rt_view_projection).data())) {
-          bounce_field = NrdCheckerboardField(nrd_signal->denoiser->FrameIndex());
+          bounce_field = NrdCheckerboardField(frame);
         }
 #endif
         const RTXDI_ReservoirBufferParameters gi_layout = rtxdi::CalculateReservoirBufferParameters(

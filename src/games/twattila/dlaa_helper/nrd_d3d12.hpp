@@ -173,7 +173,7 @@ class Nrd12 {
   bool Run(ID3D12GraphicsCommandList* list, UINT slot, const std::array<float, 16>& view_projection, const std::array<float, 4>& eye,
            const std::array<float, 2>& drawn_jitter, uint32_t frame,
            bool restart, uint32_t width, uint32_t height, float units_per_metre, const void* settings, ID3D12Resource* screen_motion) {
-    const bool first = frame_index_ == 0;
+    const bool first = runs_ == 0;
     nrd::CommonSettings common = {};
     NrdView view = {};
     if (!NrdCamera(view_projection, eye, drawn_jitter, width, height, first ? nullptr : &last_view_, &view, &common)) return false;
@@ -209,7 +209,7 @@ class Nrd12 {
     common.strandThickness = NRD_STRAND_METRES * units_per_metre;
     // [OURS OP-258: isHistoryConfidenceAvailable stays off, where the sample has it with SHaRC (main :3483): its confidence is made of
     // SHaRC's gradient, which the helper does not have yet (R-2380).]
-    common.frameIndex = frame_index_;
+    common.frameIndex = frame;  // one number for every denoiser of a frame [NV: main :3480; RTXPT Sample.cpp:3625] (R-2917)
     common.accumulationMode = (frames_since_reset == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE;
     common.timeDeltaBetweenFrames = fixed_frame_ms;
     if (nrd::SetCommonSettings(*instance_, common) != nrd::Result::SUCCESS || nrd::SetDenoiserSettings(*instance_, IDENTIFIER, settings) != nrd::Result::SUCCESS) return false;
@@ -225,7 +225,7 @@ class Nrd12 {
         || first_table + dispatch_count + 1 > MAX_TABLES) {
       return false;
     }
-    ++frame_index_;
+    ++runs_;
     frames_since_reset_ = frames_since_reset;
     last_frame_ = frame;
     last_width_ = width;
@@ -292,12 +292,9 @@ class Nrd12 {
     return true;
   }
 
-  // The index the next Run hands NRD: whose pixels a checkerboard's frame traces goes by it.
-  uint32_t FrameIndex() const { return frame_index_; }
-
   // NrdFramesSinceReset, for the settings of the Run of `frame`.
   uint32_t FramesSinceReset(uint32_t frame, bool restart) const {
-    return NrdFramesSinceReset({.frames = frame_index_, .since_reset = frames_since_reset_, .last_frame = last_frame_}, frame, restart);
+    return NrdFramesSinceReset({.frames = runs_, .since_reset = frames_since_reset_, .last_frame = last_frame_}, frame, restart);
   }
 
   // NrdFps by `clock` or the fixed frame time.
@@ -472,11 +469,11 @@ class Nrd12 {
     return history;
   }
   Kept Saved() const {
-    return {.frame_index = frame_index_, .last_frame = last_frame_, .last_width = last_width_, .last_height = last_height_,
+    return {.frame_index = runs_, .last_frame = last_frame_, .last_width = last_width_, .last_height = last_height_,
             .last_view_to_clip = last_view_.view_to_clip, .last_world_to_view = last_view_.world_to_view, .last_jitter = last_view_.jitter, .last_eye = last_view_.eye};
   }
   void Restore(const Kept& kept) {
-    frame_index_ = kept.frame_index;
+    runs_ = kept.frame_index;
     // At most this many frames since its last reset: its frames after the first (a recording's fields hold no more; they
     // stay as they are so that the older recordings still fit).
     frames_since_reset_ = std::max(kept.frame_index, 1u) - 1;
@@ -490,7 +487,7 @@ class Nrd12 {
     common.isMotionVectorInWorldSpace = true;
     common.denoisingRange = denoising_range;
     common.timeDeltaBetweenFrames = fixed_frame_ms;
-    common.frameIndex = frame_index_ - 1;
+    common.frameIndex = last_frame_;
     nrd::SetCommonSettings(*instance_, common);
   }
 #endif
@@ -583,7 +580,7 @@ class Nrd12 {
   uint32_t constants_size_ = 0;
   uint32_t width_ = 0;
   uint32_t height_ = 0;
-  uint32_t frame_index_ = 0;
+  uint32_t runs_ = 0;  // 0: none yet
   uint32_t frames_since_reset_ = 0;
   uint32_t last_frame_ = 0;
   uint32_t last_width_ = 0;
