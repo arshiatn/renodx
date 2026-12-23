@@ -75,6 +75,7 @@ struct Moment {
   PictureCamera camera;
   std::array<float, 2> box = {};
   std::array<float, 3> lamps = {1.f, 1.f, 1.f};
+  std::array<float, 3> lamps_moved = {};  // from their places
   bool sun = true;
   std::vector<BodyPose> bodies = {};       // in this frame's order; empty: the one box at `box`
   std::optional<bool> marked = std::nullopt;  // whether the motion tells of moved bodies; else where one did move
@@ -124,6 +125,7 @@ struct Form {
   TableFault table = TableFault::NONE;
   bool temporal_in_last_scene = false;  // the temporal pass meets the bodies where they were
   bool no_history = false;
+  bool always_joined = false;  // every point may be joined to any surface, however near (the library's thresholds at 0)
 
   // The moves of a path a pixel pays for.
   uint32_t Moves() const { return (partners != 0) ? partners : 2 * neighbours; }
@@ -175,6 +177,11 @@ class Stage {
     picture_->module_defines = form.module_defines;
     chain.change = [&form, shipped](PtConstants* constants) {
       constants->flags |= form.module_defines.empty() ? 0u : twattila::dlaa_helper::PT_BODIES;
+      if (form.always_joined) {
+        constants->restirPT.reconnection.reconnectionMode = RTXDI_PTReconnectionMode::FixedThreshold;
+        constants->restirPT.reconnection.roughnessThreshold = 0.f;
+        constants->restirPT.reconnection.distanceThreshold = 0.f;
+      }
       if (form.no_history) {
         constants->flags &= ~twattila::dlaa_helper::PT_HISTORY;
       }
@@ -276,6 +283,7 @@ class Stage {
  private:
   bool Place(const Moment& moment, const View& view) {
     picture_->lamp_power = moment.lamps;
+    picture_->lamp_shift = moment.lamps_moved;
     const std::vector<BodyPose> bodies = moment.Bodies();
     if ((bodies != bodies_ || !placed_) && !picture_->PlaceBodies(bodies)) return false;
     // Picture::Fill's light in shade, its sun's and its mean base colour.

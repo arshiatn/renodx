@@ -38,6 +38,8 @@ class BodyPlays {
     if (part_ == "body_price") return Price();
     if (part_ == "body_all") return AllAsTriangles();
     if (part_ == "body_cause") return Cause();
+    if (part_ == "body_light") return OldLight();
+    if (part_ == "body_near") return Nearness();
     if (part_ == "body_walk") return WalkingBox();
     if (part_ == "body_horse") return Horse();
     if (part_ == "body_unit") return Unit(false);
@@ -178,7 +180,8 @@ class BodyPlays {
     return true;
   }
 
-  // M-0: nothing moves, and every hit is kept as a triangle, the ground's too.
+  // M-0: nothing moves, and every hit is kept as a triangle, the ground's too. The control takes the light to another place of the same
+  // triangle with the right factor for it: the mean hardly shows that, the noise does.
   bool AllAsTriangles() {
     const View view = {.name = "body_still", .at = [](uint32_t) { return Moment{.camera = Front()}; }};
     Form all = Bodies();
@@ -187,7 +190,7 @@ class BodyPlays {
     Form swapped = all;
     swapped.name = "swapped";
     swapped.module_defines.emplace_back("MUTANT_BODY_SWAPPED");
-    return Tell(view, 36) && Judged(view, World(), {36}, "") && Judged(view, all, {36}, "bar=BODY against=near1") && Control(view, swapped, {36}, "bar=BODY against=near1");
+    return Tell(view, 36) && Judged(view, World(), {36}, "") && Judged(view, all, {36}, "bar=BODY against=near1") && Judged(view, all, {36}, "bar=NOISE") && Control(view, swapped, {36}, "bar=NOISE");
   }
 
   // M-1's three plays before its limit is written.
@@ -198,6 +201,51 @@ class BodyPlays {
     fresh.no_history = true;
     return Tell(view, 36) && Judged(view, fresh, {36}, "bar=BODY ahead=2 behind=2", STARTS, CAUSE_FIRST) && Tell(OneLight(false), 36) && Judged(OneLight(false), Bodies(), {36}, "bar=BODY report=1", STARTS, CAUSE_FIRST)
            && Tell(OneLight(true), 36) && Judged(OneLight(true), Bodies(), {36}, "bar=BODY report=1", STARTS, CAUSE_FIRST);
+  }
+
+  // The walk under the sky's light alone.
+  static View Sky(double step = WALK) {
+    View sky = Walking(step == WALK ? "body_sky" : "body_sky_still", step);
+    sky.at = [at = sky.at](uint32_t number) {
+      Moment moment = at(number);
+      moment.lamps = {};
+      moment.sun = false;
+      return moment;
+    };
+    return sky;
+  }
+  // Whether the ground ahead loses what may not be joined: the library joins no point nearer than its footprint's threshold, and a
+  // body's point comes nearer. With no threshold, and the shipped ones on the box as it stands.
+  bool Nearness() {
+    Form joined = Bodies();
+    joined.name = "always_joined";
+    joined.always_joined = true;
+    return Tell(Sky(), 36) && Judged(Sky(), joined, {36}, "bar=BODY ahead=5", STARTS, CAUSE_FIRST) && Tell(Sky(0.), 36) && Judged(Sky(0.), Bodies(), {36}, "bar=BODY ahead=5 behind=5", STARTS, CAUSE_FIRST)
+           && Judged(Sky(0.), joined, {36}, "bar=BODY ahead=5 behind=5", STARTS, CAUSE_FIRST);
+  }
+
+  // Which light the plays (ii) and (iii) lose: a kept point's is what arrived there when its path was made (Falcor's default). Where it
+  // does not change on the way, the sky's alone or the lamps riding with the box, the ground ahead has to be exact.
+  bool OldLight() {
+    const View sky = Sky();
+    View riding = OneLight(false);
+    riding.name = "body_riding";
+    riding.at = [at = riding.at](uint32_t number) {
+      Moment moment = at(number);
+      const auto along = static_cast<float>(WALK * number * std::sqrt(0.5));
+      moment.lamps_moved = {-along, 0.f, along};
+      return moment;
+    };
+    Form fresh = Bodies();
+    fresh.name = "no_history";
+    fresh.no_history = true;
+    const View walk = Walking("body_walk", WALK);
+    bool ran = Tell(walk, 36) && Judged(walk, fresh, {36}, "bar=BODY ahead=2 behind=2", 256, CAUSE_FIRST + 64);
+    for (const View& view : {sky, riding}) {
+      ran = ran && Tell(view, 36) && Judged(view, World(), {36}, "bar=BODY report=1", STARTS, CAUSE_FIRST) && Judged(view, Bodies(), {36}, "bar=BODY ahead=5", STARTS, CAUSE_FIRST);
+    }
+    for (const bool sun : {false, true}) ran = ran && Tell(OneLight(sun), 36) && Judged(OneLight(sun), World(), {36}, "bar=BODY report=1", STARTS, CAUSE_FIRST);
+    return ran;
   }
 
   // M-1, and M-5 on its plays.

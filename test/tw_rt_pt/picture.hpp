@@ -183,6 +183,7 @@ class Picture {
   bool lamps_mapped = true;
   // What each lamp's light is multiplied by, and a test's own buffers by their shader names (they go before the picture's).
   std::array<float, 3> lamp_power = {1.f, 1.f, 1.f};
+  std::array<float, 3> lamp_shift = {};  // all three lamps this far from their places
   std::map<std::string, Bound> added;
   // The module's passes are built with these too (not the picture's own).
   std::vector<std::string> module_defines;
@@ -279,6 +280,7 @@ class Picture {
     lights.lights = {{{-6.f, 2.5f, 6.f, 14.f}, {3.f, 4.f, -2.f, 12.f}, {-20.f, 3.f, 20.f, 18.f}}};
     lights.light_colours = {{{9.f, 5.f, 2.f, 0.f}, {2.f, 5.f, 9.f, 0.f}, {6.f, 6.f, 6.f, 0.f}}};
     for (size_t lamp = 0; lamp < lamp_power.size(); ++lamp) {
+      for (size_t axis = 0; axis < 3; ++axis) lights.lights[lamp][axis] += lamp_shift[axis];
       for (float& channel : lights.light_colours[lamp]) channel *= lamp_power[lamp];
     }
     lights.light_previous.fill(255);
