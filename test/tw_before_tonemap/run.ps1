@@ -6,7 +6,7 @@
 # not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those alone.
 # Needs a twattila build's include folder (-Include, by default build\twattila.include). The programs in -OutDir (by
 # default the maintainer's excluded folder tools\tw\testbin\tw_before_tonemap\<worktree>). On the GPU at 3840 x 2160, each run
-# under its own shared ticket of tools\tw's GPU lock (2 GB VRAM, 2 GB RAM); -NoLock: the caller holds it.
+# under its own shared ticket of tools\tw's GPU lock (3 GB VRAM, 2 GB RAM); -NoLock: the caller holds it.
 # Each build goes through tools\tw's build queue (lab\build_lock.py) and holds no ticket.
 # -Light <game folders, comma-separated>: bars G1 and G2 alone, the place after the tone mapper, each game with its own built
 # passes (build\<game>.include) and the lines of its Update() that say what the frame is. Planted faults, each its bar must name.
@@ -70,7 +70,7 @@ function Build-Test([string]$Root, [string]$Exe, [string[]]$Defines = @()) {
 # A program's run (`W`: the picture before particles' bars alone): its output lines (also shown) and exit code.
 function Invoke-Test([string]$Exe, [string[]]$Arguments = @()) {
   $record = $null
-  if (-not $NoLock) { $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_before_tonemap (GPU)' -Kind shared -NeedVramGb 2 -NeedRamGb 2 -SettleS 0 -Lock $Lock }
+  if (-not $NoLock) { $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_before_tonemap (GPU)' -Kind shared -NeedVramGb 3 -NeedRamGb 2 -SettleS 0 -Lock $Lock }
   try {
     $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
     $code = $LASTEXITCODE
