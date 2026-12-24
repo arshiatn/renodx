@@ -1,0 +1,30 @@
+{
+  "llvm": {
+    "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.exe",
+    "sha256": "16e5709785fef73c854646241c4a92c5cd574318d1b33c63330dd7721903e55c",
+    "keep": ["bin/clang-cl.exe", "bin/lld-link.exe", "bin/llvm-lib.exe", "bin/llvm-ar.exe", "bin/llvm-ranlib.exe", "bin/llvm-nm.exe", "bin/llvm-mt.exe", "bin/*.dll", "lib/clang"]
+  },
+  "cmake": {
+    "url": "https://github.com/Kitware/CMake/releases/download/v4.4.2/cmake-4.4.2-windows-x86_64.zip",
+    "sha256": "e8139d85b3813bc38833142ae1940472e9a587e9b5d2718ac1804c60f4e57a64",
+    "strip": "cmake-4.4.2-windows-x86_64",
+    "keep": ["bin/cmake.exe", "bin/*.dll", "share"]
+  },
+  "ninja": {
+    "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip",
+    "sha256": "07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65",
+    "keep": ["ninja.exe"]
+  },
+  "dxc": {
+    "url": "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip",
+    "sha256": "ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1",
+    "strip": "bin/x64",
+    "keep": ["dxc.exe", "dxcompiler.dll", "dxil.dll"]
+  },
+  "slang": {
+    "url": "https://github.com/shader-slang/slang/releases/download/v2026.14.1/slang-2026.14.1-windows-x86_64.zip",
+    "sha256": "5ed0a59d650a0af0aca45d5db4e083b3d8fb5cea05748747dd95dfbe9c580658",
+    "strip": "bin",
+    "keep": ["slangc.exe", "*.dll", "slang-standard-module-*"]
+  }
+}

@@ -1,0 +1,68 @@
+# Builds the add-ons named in ci/request.json from a commit of this repository and prints the result as text.
+# Nothing is uploaded or released.
+name: ci_builds
+
+on:
+  push:
+    branches: [ci_builds]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci_builds-${{ github.sha }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      commit: ${{ steps.plan.outputs.commit }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ci
+          persist-credentials: false
+      - id: plan
+        run: python -I ci/ci/ci_build.py plan
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tools
+          key: tools-${{ hashFiles('ci/ci/tools.json') }}
+      - run: python -I ci/ci/ci_build.py tools
+
+  build:
+    needs: plan
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: ${{ matrix.target }} ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ci
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          path: src
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tools
+          key: tools-${{ hashFiles('ci/ci/tools.json') }}
+      - run: python -I ci/ci/ci_build.py tools
+      - run: python -I ci/ci/ci_build.py externals
+      - run: python -I ci/ci/ci_build.py build
+        env:
+          CI_TARGET: ${{ matrix.target }}
+          CI_ARCH: ${{ matrix.arch }}
