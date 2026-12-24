@@ -1715,7 +1715,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       CHECK("T2", layer::internal::runtime.closed_frame == layer::internal::runtime.frame);
       const std::vector<uint8_t> with_particle = colour_plane();
       const size_t changed = differing(bare, with_particle);
-      const size_t changed_elsewhere = differing(bare, with_particle, std::array{std::array{CARD[0] - 0.01f, CARD[1] - 0.01f, CARD[2] + 0.01f, CARD[3] + 0.01f}});
+      const size_t changed_elsewhere = differing(bare, with_particle, std::to_array<std::array<float, 4>>({{CARD[0] - 0.01f, CARD[1] - 0.01f, CARD[2] + 0.01f, CARD[3] + 0.01f}}));
       std::printf("  T2 the particle changed %zu pixels of the upscaler's input, %zu of them outside its card\n", changed, changed_elsewhere);
       CHECK("T2", changed != SIZE_MAX && float(changed) > 0.9f * (CARD[2] - CARD[0]) * (CARD[3] - CARD[1]) * float(W) * float(H) && changed_elsewhere == 0);
       layer::half_resolution_row = 0.f;
