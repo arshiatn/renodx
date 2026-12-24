@@ -23,7 +23,9 @@ if ($Step -ne 'run') {
     @(1, 'offsets = {offset, offset};', 'offsets = {offset, (Planted(1) ? 0u : offset)};'),
     @(2, 'native->PSGetShaderResources(lit_shader->diffuse, 1,', 'native->PSGetShaderResources((Planted(2) && lit_shader->hash == 0xF9D9D3FB ? 4 : lit_shader->diffuse), 1,'),
     @(3, 'if (!buffers || output_code.empty()', 'if (!buffers || output_code.empty() || (Planted(3) && with_cards && index == 1)'),
-    @(4, "round puffs.`");`n      make_outputs();", "round puffs.`");`n      if (!Planted(4)) make_outputs();"))
+    @(4, "round puffs.`");`n      make_outputs();", "round puffs.`");`n      if (!Planted(4)) make_outputs();"),
+    @(5, 'if (first_draw && pictures && behaviours_copied) {', 'if (first_draw && pictures && (behaviours_copied || Planted(5))) {'),
+    @(6, '        // Round puffs for all of this frame:', "        if (Planted(6)) return;`n        // Round puffs for all of this frame:"))
   foreach ($place in $places) {
     if (($text.Length - $text.Replace($place[1], '').Length) -ne $place[1].Length) { throw "fault $($place[0]): its place in rt_core.hpp changed" }
     $text = $text.Replace($place[1], $place[2])

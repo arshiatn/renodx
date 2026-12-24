@@ -2,12 +2,13 @@
 // the graphics card, with the game's own shaders; ReShade mocked (as tw_draw_dispatch), its debug layer's errors counted.
 // stream: both particle vertex shaders, two draws in a frame, once with one stream buffer and once with two: the first buffer's
 //   bytes the same, the second's the shader's own TEXCOORD2, 4, 6 and 1 as streamed one by one, the second draw behind the first.
-// inputs: each lit pixel shader's pictures and constants at the slots its reflection names; no picture bound, buffers too small,
-//   another picture array.
+// inputs: each lit pixel shader's pictures and constants at the slots its reflection names; no picture bound, buffers too small (the
+//   vertex shader's behaviours too), another picture array: round puffs, no particle lost.
 // geometry: 4096 particles through the game's geometry shader 0x6B5F2587 (the sun as its camera) and through smoke_cards_list:
 //   the same cards across the sun, the same places in the picture, the same ones left out. Its planted fault: a mirrored card.
 // faults (a program with a changed copy of rt_core.hpp, run.ps1): the second buffer always from its start, a picture's slot read
-//   wrong, two buffers refused, and that without the outputs' second making: each caught by the check it is meant for.
+//   wrong, the cards on without their behaviours, a draw with another picture array left out, two buffers refused, and that without
+//   the outputs' second making: each caught by the check it is meant for.
 // tests.exe <folder of the game's .cso> <src\games\twattila> <stream | inputs | geometry | faults> ..
 #include <windows.h>
 #include <d3d11_1.h>
@@ -416,7 +417,7 @@ void Inputs() {
   const auto& last = scene::LIT_PARTICLE_PIXEL_SHADERS.back();
   ID3D11ShaderResourceView* const none = nullptr;
   const auto lines_with = [](const char* text) { return std::ranges::count_if(log_lines, [&](const std::string& line) { return line.contains(text); }); };
-  // Another array in the same frame: out, one line; the same array through another view: in.
+  // The same array through another view: cards; another array in the same frame: round puffs, one line.
   ComPtr<ID3D11Resource> array;
   ComPtr<ID3D11ShaderResourceView> second_view;
   D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
@@ -427,12 +428,15 @@ void Inputs() {
     context->PSSetShaderResources(last.diffuse, 1, pictures[last.diffuse].GetAddressOf());
     NextFrame();
     GameDraw(100, 0);
-    context->PSSetShaderResources(last.diffuse, 1, pictures[0].GetAddressOf());
-    GameDraw(50, 0);
-    const uint32_t without = runtime.particles;
     context->PSSetShaderResources(last.diffuse, 1, second_view.GetAddressOf());
     GameDraw(25, 0);
-    Check(without == 100 && runtime.particles == 125, std::format("a draw with another picture array stays out, one with another view of the first's is in ({}, {})", without, runtime.particles));
+    const bool before = cards.ready && runtime.particles == 125;
+    context->PSSetShaderResources(last.diffuse, 1, pictures[0].GetAddressOf());
+    GameDraw(25, 0);
+    const uint32_t without = runtime.particles;
+    context->PSSetShaderResources(last.diffuse, 1, second_view.GetAddressOf());
+    GameDraw(25, 0);  // the first's again: this frame stays round
+    Check(before && without == 150 && !cards.ready && !cards.pictures && runtime.particles == 175, std::format("another view of the first's pictures: ready; another picture array: round puffs, no particle lost ({}, {})", without, runtime.particles));
   }
   Check(lines_with("other pictures") == 1, "one log line for it");
   // No picture bound: this frame has round puffs and holds nothing of the last one's.
@@ -450,6 +454,15 @@ void Inputs() {
   }
   Check(lines_with("constants are") == 1, "one log line for it");
   context->PSSetConstantBuffers(last.constants, 1, constants[last.constants].GetAddressOf());
+  // The behaviours a row short: with zeros in their place no card would be drawn at all.
+  ComPtr<ID3D11Buffer> behaviours;
+  context->VSGetConstantBuffers(3, 1, behaviours.GetAddressOf());
+  const auto short_behaviours = MakeBuffer(std::vector<uint32_t>(size_t{511} * 4), D3D11_BIND_CONSTANT_BUFFER);
+  context->VSSetConstantBuffers(3, 1, short_behaviours.GetAddressOf());
+  NextFrame();
+  GameDraw(100, 0);
+  Check(!cards.ready && !cards.pictures && runtime.particles == 100, "behaviours too small: not ready, the particles captured");
+  context->VSSetConstantBuffers(3, 1, behaviours.GetAddressOf());
   NextFrame();
   GameDraw(100, 0);
   Check(cards.ready, "all of it bound again: ready");
@@ -797,6 +810,8 @@ void Faults() {
   };
   caught({1}, Stream, "buffer 1 is", "the second buffer always from its start");
   caught({2}, Inputs, "F9D9D3FB", "a picture's slot of another shader");
+  caught({5}, Inputs, "behaviours too small", "the cards on without their behaviours");
+  caught({6}, Inputs, "no particle lost", "a draw with another picture array left out");
   planted = {3};
   Refused();
   caught({3, 4}, Refused, "refused", "outputs of two buffers kept with one bound");

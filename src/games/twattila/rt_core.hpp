@@ -863,7 +863,7 @@ struct ParticleCards {
   ComPtr<ID3D11Buffer> legacy;       // the pixel shader's ps_lighting_legacy_params
   ComPtr<ID3D11Buffer> lighting;     // its ps_lighting_params
   ComPtr<ID3D11ShaderResourceView> pictures;  // the game's own; let go once no pass reads it (Update)
-  bool ready = false;  // this frame's constants copied, its pictures bound
+  bool ready = false;  // this frame's behaviours and constants copied, one picture array for all of its draws
   bool buffers_told = false;
   bool pictures_told = false;
 };
@@ -4982,6 +4982,7 @@ void CaptureParticles(Context& command) {
   // The quad shader reads the vertex shader's constants with their ranges (D3D11.1).
   ID3D11DeviceContext1* const native1 = (INDEXED ? Context1(native, vertex_shader->hash) : nullptr);
   if (INDEXED && native1 == nullptr) return;
+  bool behaviours_copied = false;
   if (first_draw && vertex_shader->behaviours_at_cb3) {
     // cb_vfx_emitter_constants_common (the particle vertex shader's cb3): rt_smoke and smoke_map_list tell diffuse slices 1
     // and 7 by it, so it is copied whenever either reads this stream (`wanted`).
@@ -4989,7 +4990,8 @@ void CaptureParticles(Context& command) {
     native->VSGetConstantBuffers(3, 1, behaviours.GetAddressOf());
     D3D11_BUFFER_DESC behaviours_bound = {};
     if (behaviours) behaviours->GetDesc(&behaviours_bound);
-    if (behaviours_bound.ByteWidth >= 8192) {
+    behaviours_copied = behaviours_bound.ByteWidth >= 8192;
+    if (behaviours_copied) {
       const D3D11_BOX box = {.left = 0, .top = 0, .front = 0, .right = 8192, .bottom = 1, .back = 1};
       native->CopySubresourceRegion(stream.behaviours.Get(), 0, 0, 0, 0, behaviours.Get(), 0, &box);
     }
@@ -4999,7 +5001,7 @@ void CaptureParticles(Context& command) {
     auto& cards = stream.cards;
     ComPtr<ID3D11ShaderResourceView> pictures;
     native->PSGetShaderResources(lit_shader->diffuse, 1, pictures.GetAddressOf());
-    if (first_draw && pictures) {
+    if (first_draw && pictures && behaviours_copied) {  // without its behaviours no card is drawn at all
       // cb_vfx_gs_translation, and of the pixel shader's emitter constants the rows from 1536 and from 2048 on.
       constexpr UINT TABLE = 8192;
       constexpr UINT LEGACY = 1536 * 16;
@@ -5035,9 +5037,11 @@ void CaptureParticles(Context& command) {
       if (first_pictures != own_pictures) {
         if (!cards.pictures_told) {
           cards.pictures_told = true;
-          renodx::utils::log::w(std::format("[Total War] Smoke shadows: a lit particle draw with other pictures (ps {:08X}): no shadow from it.", pixel_shader));
+          renodx::utils::log::w(std::format("[Total War] Smoke shadows: a lit particle draw with other pictures (ps {:08X}): round puffs.", pixel_shader));
         }
-        return;
+        // Round puffs for all of this frame: left out, the draw would lose its shade in the rays too, which read no picture.
+        cards.ready = false;
+        cards.pictures.Reset();
       }
     }
   }
