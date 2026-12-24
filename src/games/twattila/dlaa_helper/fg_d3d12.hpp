@@ -743,8 +743,8 @@ class FrameGeneration12 {
     CloseChain();
   }
 
-  // The window and swap chain gone, Streamline stopped (the helper quits, or a GPU reset; its resources first: not freed, it
-  // keeps a removed device, and no new one can be made: MakeOwnDevice).
+  // The window and swap chain gone, Streamline stopped after a GPU reset (its resources first: not freed, it keeps a removed
+  // device, and no new one can be made: MakeOwnDevice). Not at the helper's quit (main.cpp, R-864): the process's end frees all.
   void Shutdown() {
     FreeResources();
     streamline_queue_.Reset();
