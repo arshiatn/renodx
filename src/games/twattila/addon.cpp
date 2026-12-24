@@ -2138,6 +2138,15 @@ constexpr auto OnExposurePointsDraw = []<typename Context>(Context& command) -> 
           }};
 };
 
+// The game's exposure for a pass dump (RENODX_TW_PASS_DUMP): the draw that writes the white point (0x00016F65: the last one and
+// its four limits) and the bloom's first (0xCB39FE73: its source), as they are bound.
+constexpr std::array<uint32_t, 2> EXPOSURE_DUMP_SHADERS = {0x00016F65, 0xCB39FE73};
+constexpr auto OnExposureDumpDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  auto* native = twattila::anti_aliasing::internal::ImmediateContext(command.cmd_list);
+  twattila::pass_dump::Begin(native, (command.matched_shader_hash == EXPOSURE_DUMP_SHADERS[0]) ? "game.points" : "game.bloom_source");
+  return {};
+};
+
 // TDD_TWINS: 36 distinct pairs, no twin one of their game hashes, every twin in a table (WithTwins checks each table
 // for a hash twice).
 static_assert(DistinctHashes<&ShaderTwin::game>(TDD_TWINS) && DistinctHashes<&ShaderTwin::twin>(TDD_TWINS));
@@ -4988,16 +4997,9 @@ bool AttachAddon() {
   if (attached) return true;
   twattila::pass_timing::Install("attila");
   if constexpr (ATTILA64) {
-    // The game's exposure for a pass dump (RENODX_TW_PASS_DUMP): the draw that writes the white point (0x00016F65: the last one and
-    // its four limits) and the bloom's first (0xCB39FE73: its source), as they are bound.
     if (twattila::pass_dump::internal::enabled.load()) {
-      static constexpr auto DUMP = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-        auto* native = twattila::anti_aliasing::internal::ImmediateContext(command.cmd_list);
-        twattila::pass_dump::Begin(native, (command.matched_shader_hash == 0x00016F65u) ? "game.points" : "game.bloom_source");
-        return {};
-      };
-      for (const uint32_t shader_hash : {0x00016F65u, 0xCB39FE73u}) {
-        renodx::utils::command_action::Register(DUMP, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+      for (const uint32_t shader_hash : EXPOSURE_DUMP_SHADERS) {
+        renodx::utils::command_action::Register(OnExposureDumpDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
       }
     }
     // A dump of every draw looks before the motion's own callback puts the game's bindings back.
@@ -5651,6 +5653,9 @@ void DetachAddon() {
   }
   renodx::utils::command_action::Unregister(OnExposureMeterDraw);
   renodx::utils::command_action::Unregister(OnExposurePointsDraw);
+  // The registrations outlive this image (cross_addon::Shared), and ReShade loads the add-on again, often at another address.
+  renodx::utils::command_action::Unregister(OnExposureDumpDraw);
+  renodx::utils::command_action::Unregister(twattila::material_id::OnMarkedDraw);
   twattila::scene_exposure::Release();
   twattila::anti_aliasing::Uninstall();
   twattila::nis_sharpen::Release();
