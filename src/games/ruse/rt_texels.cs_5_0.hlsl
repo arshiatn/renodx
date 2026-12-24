@@ -25,7 +25,7 @@ RWTexture2D<float4> u_texel : register(u0);
 cbuffer texel_settings : register(b0) {
   float4 strength;  // x: the light's
   uint4 texels;   // bounce width, height, scale; render width
-  uint4 flags;    // x 1: the ambient replaced; y 1: an occlusion in t2; z render height; w 1: Keep the Game's Flat Light
+  uint4 flags;    // x 1: the ambient replaced; y 1: an occlusion in t2; z render height; w the texel's form (ground_texel.hlsli)
   float4 ambient;  // rgb: the game's ambient light, gamma 2.2
 };
 
@@ -66,11 +66,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   light = max(light * strength.x, 0.f);  // [NV: KickStart_Composite_cs.hlsl:55]
   if (flags.x != 0u) {
-    // Path-Traced Ambient: the paths' sky in, the game's ambient out [NV: RTXGI-DDGI docs/Integration.md:117, Volume
-    // Blending: ambient x (1 - the volume's weight, 1)]. No texel here (last frame showed the sky): nothing added, the
-    // ambient stays [NV: KickstartRT_Composite.cpp:127].
+    // Path-Traced Ambient: the paths' sky in, the game's ambient out; no texel here (last frame showed the sky): the ambient
+    // in its place, as light [NV: RTXGI-DDGI docs/Integration.md:117, Volume Blending: the weight 1 or 0].
     occlusion = found ? 0.f : 1.f;
   }
-  u_texel[id.xy] = GroundTexel(occlusion, light, ambient.rgb, flags.w != 0u);
+  u_texel[id.xy] = GroundTexel(occlusion, light, ambient.rgb, flags.w);
 #endif
 }

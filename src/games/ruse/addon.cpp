@@ -1793,7 +1793,7 @@ void ConfigureAddon() {
       .label = "Ground Debug View",
       .section = SHADOWS_SECTION,
       .tooltip = "Shows what the ground's shadow and ambient occlusion rows made this frame (black: shadowed or occluded;\n"
-                 "magenta: nothing made).",
+                 "magenta: nothing made). Ambient Occlusion: all black under the Path-Traced Light Bounce.",
       .labels = {"Off", "Ground Shadow Mask", "Sun Visibility", "Ambient Occlusion"},
       .is_enabled = [] { return ruse::ray_tracing::Shading(); },
   });

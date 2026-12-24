@@ -27,7 +27,7 @@ cbuffer vbao_settings : register(b0) {
   float4 range;       // radius (world units), thickness (world units), noise frame, the bounced light's strength
   row_major float4x4 to_previous;  // this frame's clip to last frame's (the bounce's light)
   float4 options;     // x: the occlusion beside the light: 0 none (1), 1 this march's (GT-VBAO), 2 the rays' (t2);
-                      // y: 1 Exact Depth Samples; z: 1 Keep the Game's Flat Light (the bounce's texel)
+                      // y: 1 Exact Depth Samples; z: the bounce's texel's form (ground_texel.hlsli)
   float4 ambient;     // rgb: the game's ambient light, gamma 2.2 (the bounce's texel)
 };
 
@@ -140,7 +140,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
 #ifdef GROUND_LIGHT_BOUNCE
   const float occlusion = (options.x == 2.f) ? t_occlusion.Load(int3(pixel, 0)) : ((options.x == 1.f) ? value : 1.f);
-  u_ground_light[pixel] = GroundTexel(occlusion, light, ambient.rgb, options.z != 0.f);
+  u_ground_light[pixel] = GroundTexel(occlusion, light, ambient.rgb, (uint)options.z);
 #else
   u_occlusion[pixel] = value;
 #endif

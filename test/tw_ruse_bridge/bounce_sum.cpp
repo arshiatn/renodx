@@ -12,12 +12,18 @@
 // b. haze 0.5: ours - the game's = half of a's step in gamma, 1 %.
 // c. no bounce: the game's bits.
 // d. Path-Traced (NVIDIA's form): dec(ours) - dec(the game's without its ambient) = A x light, 1 %.
-// e. Path-Traced, a pixel no path answered for: the game's bits, in both forms.
+// e. Path-Traced, a pixel no path answered for: dec(ours) - dec(the game's without its ambient) = A x the ambient's light,
+//    1 %; with Keep the Game's Flat Light the game's bits.
 // f. Path-Traced with Keep the Game's Flat Light: paths that bring the game's ambient give the game's pixel, 0.2 %; half
 //    of it: darker by A x half the ambient's light, 1 %.
 // g. Half occlusion with Keep the Game's Flat Light: dec(ours) - dec(game's) = A x (bounce - half the ambient's light), 1 %.
-// h. The add-on's own pass at the trace point (ShadeGround: GT-VBAO alone, and in GT-VBGI's march) over the census ground:
+// h. The add-on's own pass at the trace point (ShadeGround: GT-VBAO alone, and in GT-VBGI's march) over the census ground
+//    with a plateau floating over its middle (tests.cpp 6; GT-VBGI finds nothing on flat ground):
 //    with Keep the Game's Flat Light its texel is 1 and the ambient's light times what it kept without, less that light.
+//    Path-Traced without the paths (GT-VBGI's march in their place): x 0, the ambient's light times what it kept.
+// i. Path-Traced before the paths' sky, half occlusion: dec(ours) - dec(the game's without its ambient) = A x (bounce + half
+//    the ambient's light), 1 %.
+// The texel the add-on makes is the one its shaders read (s14).
 // The team piece: its print (alpha 0.5) the game's bits, else the bounce times its lit share.
 // Then each planted fault alone, which must fail its own letters and no letter it can't reach.
 #include "test/tw_ruse_bridge/scene.hpp"
@@ -82,6 +88,7 @@ struct Scene {
 struct Texel {
   Colour light = {};  // at the picture's middle column: x 0.5 at its left edge, x 1.5 at its right
   float occlusion = 1.f;
+  bool paths = false;     // Path-Traced, before its paths bring the sky
   bool replaced = false;  // Path-Traced Ambient
   bool flat = false;      // Keep the Game's Flat Light
   bool answered = true;   // a path answered for the pixel
@@ -211,7 +218,7 @@ int main(int argc, char** argv) {
         view_of(texture_11(DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, positions.data(), 16).Get()),
         view_of(texture_11(DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, occlusions.data(), 4).Get())};
     std::array<float, 32> values = {rays::BOUNCE_STRENGTH};
-    const std::array<UINT, 8> counts = {TEST_WIDTH, TEST_HEIGHT, 1u, TEST_WIDTH, (texel.replaced ? 1u : 0u), 1u, TEST_HEIGHT, (texel.flat ? 1u : 0u)};
+    const std::array<UINT, 8> counts = {TEST_WIDTH, TEST_HEIGHT, 1u, TEST_WIDTH, (texel.replaced ? 1u : 0u), 1u, TEST_HEIGHT, (texel.flat ? 1u : ((texel.paths || texel.replaced) ? 2u : 0u))};
     std::memcpy(values.data() + 4, counts.data(), sizeof(counts));
     std::ranges::copy(AMBIENT, values.begin() + 12);
     context->UpdateSubresource(constants.Get(), 0, nullptr, values.data(), 0, 0);
@@ -419,10 +426,17 @@ int main(int argc, char** argv) {
                               [&, lit = lit](size_t index, size_t channel) { return sky[channel] * share * Ramp(index) * lit; }),
                   0.01);
           }
-          for (const bool flat : {false, true}) {
-            judge('e', std::format("no path's answer, flat light {}, pixels apart", flat ? 1 : 0).c_str(),
-                  bits_apart(ours_with(scene, {.light = sky, .replaced = true, .flat = flat, .answered = false}).colour, game), 0.0);
-          }
+          const Pixels without_ambient = games({.sun = sun, .ambient_share = 0.f, .print = print});
+          judge('e', std::format("no path's answer, sun {}, print {}", sun ? 1 : 0, print).c_str(),
+                light_error(ours_with(scene, {.light = bounce, .replaced = true, .answered = false}), without_ambient,
+                            [&, lit = lit](size_t, size_t channel) { return sky[channel] * lit; }),
+                0.01);
+          judge('e', "no path's answer, flat light, pixels apart",
+                bits_apart(ours_with(scene, {.light = bounce, .replaced = true, .flat = true, .answered = false}).colour, game), 0.0);
+          judge('i', std::format("before the paths' sky, sun {}, print {}", sun ? 1 : 0, print).c_str(),
+                light_error(ours_with(scene, {.light = bounce, .occlusion = 0.5f, .paths = true}), without_ambient,
+                            [&, lit = lit](size_t index, size_t channel) { return ((bounce[channel] * Ramp(index)) + (0.5f * sky[channel])) * lit; }),
+                0.01);
           for (const float share : {0.f, 0.1f}) {
             const Colour bounced = scaled(SUNLIT, share);
             judge('g', std::format("flat light, half occlusion, bounce {:.0f} %, sun {}, print {}", 100.f * share, sun ? 1 : 0, print).c_str(),
@@ -503,12 +517,13 @@ int main(int argc, char** argv) {
     return all;
   };
   planted("wiring: the light in gamma", broken_texels("light = max(light * strength.x, 0.f);", "light = pow(max(light * strength.x, 0.f), 1.f / 2.2f);"),
-          letters("adfg"));
+          letters("adfgi"));
   planted("wiring: the ambient left beside the paths", broken_texels("occlusion = found ? 0.f : 1.f;", "occlusion = 1.f;"), letters("df"));
   planted("wiring: the ambient out where no path answered", broken_texels("occlusion = found ? 0.f : 1.f;", "occlusion = 0.f;"), letters("e"));
+  planted("wiring: Path-Traced's ambient left in the gamma sum", broken_texels("if (form == 2u)", "if (false)"), letters("ei"));
   planted("wiring: the occlusion left on the ambient too", broken_texels("return float4(1.f, light", "return float4(occlusion, light"), letters("fg"));
-  planted("formula: the ambient not decoded", broken_texels("pow(max(ambient, 0.f), 2.2f)", "max(ambient, 0.f)"), letters("fg"));
-  planted("formula: the surface's colour not decoded", broken_shader(0x02D5FDC4, "albedo"), {"a 02D5FDC4", "d 02D5FDC4", "f 02D5FDC4", "g 02D5FDC4"});
+  planted("formula: the ambient not decoded", broken_texels("pow(max(ambient, 0.f), 2.2f)", "max(ambient, 0.f)"), letters("efgi"));
+  planted("formula: the surface's colour not decoded", broken_shader(0x02D5FDC4, "albedo"), {"a 02D5FDC4", "d 02D5FDC4", "e 02D5FDC4", "f 02D5FDC4", "g 02D5FDC4", "i 02D5FDC4"});
   planted("formula: the bounce over the haze", broken_shader(0x0653874F, "haze"), {"b 0653874F"});
 
   // h. The add-on's pass: the bridge's shared textures alone, no helper (scale.cpp T7's frame).
@@ -531,6 +546,13 @@ int main(int argc, char** argv) {
     command_list.Bind(0);
     const std::array<float, 16> inverse_float = ToFloat(Inverse(ToDouble(VIEW_PROJECTION)));
     const Ground ground = MakeGround(ToDouble(inverse_float));
+    const float quarter_x = 0.25f * (ground.box_max[0] - ground.box_min[0]);
+    const float quarter_y = 0.25f * (ground.box_max[1] - ground.box_min[1]);
+    const Ground plateau = {
+        .box_min = {ground.box_min[0] + quarter_x, ground.box_min[1] + quarter_y, ground.box_min[2] + 1000.f, 1.f},
+        .box_max = {ground.box_max[0] - quarter_x, ground.box_max[1] - quarter_y, ground.box_max[2] + 1000.f, 1.f},
+        .height = ground.height + 1000.0,
+    };
     GroundDraw ground_draw;
     const std::vector<uint8_t> ground_vs = ReadFile(census + R"(\0xF01502EA.vs_3_0.cso)");
     REQUIRE(!ground_vs.empty());
@@ -543,7 +565,7 @@ int main(int argc, char** argv) {
     const ComPtr<IDirect3DTexture9> mask = MakeTarget(host, D3DFMT_A8R8G8B8, D3DUSAGE_RENDERTARGET, RENDER_WIDTH, RENDER_HEIGHT);
     REQUIRE(depth != nullptr && pre_pass != nullptr && mask != nullptr);
     const ComPtr<IDirect3DSurface9> depth_surface = Level(depth.Get());
-    const auto texels_of = [&](bool bounce, float flat, const Colour& ambient) {
+    const auto texels_of = [&](bool bounce, float flat, const Colour& ambient, bool paths = false) {
       rays::ReleaseHost();
       rays::state = rays::State{};
       auto& state = bridge::state;
@@ -563,6 +585,8 @@ int main(int argc, char** argv) {
       rays::state.flat_occlusion = !bounce;
       rays::state.flat_light = flat;
       rays::state.ambient_colour = ambient;
+      rays::state.ambient_frame = state.frame - 1;
+      rays::state.traced_bounce = paths ? 2u : 0u;
       rays::state.prepass_depth = handle(depth_surface);
       rays::state.ground_mask = handle(mask);
       host->SetRenderTarget(0, Level(pre_pass.Get()).Get());
@@ -572,11 +596,16 @@ int main(int argc, char** argv) {
       host->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
       host->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
       DrawGround(host, ground_draw, flat_ps.Get(), ground, &VIEW_PROJECTION, VIEW_PROJECTION);
+      DrawGround(host, ground_draw, flat_ps.Get(), plateau, &VIEW_PROJECTION, VIEW_PROJECTION);
       host->SetDepthStencilSurface(nullptr);
       REQUIRE(SUCCEEDED(host->BeginScene()));
       const bool shaded = rays::ShadeGround(&command_list);
       host->EndScene();
       REQUIRE(shaded && rays::state.bounce_frame == state.frame && rays::state.ground_light.host != nullptr);
+      rays::BindTraced(host, true);
+      ComPtr<IDirect3DBaseTexture9> bound;
+      CHECK(SUCCEEDED(host->GetTexture(14, bound.GetAddressOf())) && bound.Get() == static_cast<IDirect3DBaseTexture9*>(rays::state.ground_light.host.Get()));
+      host->SetTexture(14, nullptr);
       return ReadHost(host, rays::state.ground_light.host_surface.Get(), 8);
     };
     for (const bool bounce : {false, true}) {
@@ -601,6 +630,20 @@ int main(int argc, char** argv) {
       const auto [control, seen] = wrong(texels_of(bounce, 1.f, {}));
       std::printf("h %s: %zu pixels wrong of %zu occluded; without the ambient %zu wrong\n", bounce ? "GT-VBGI" : "GT-VBAO alone", bad, occluded, control);
       CHECK(bad == 0 && occluded > 1000 && control > 1000);
+      if (bounce) {
+        const std::vector<uint8_t> texels = texels_of(true, 0.f, AMBIENT, true);
+        size_t apart = 0;
+        for (size_t index = 0; index < size_t{RENDER_WIDTH} * RENDER_HEIGHT; ++index) {
+          bool right = Half(texels, index * 4) == 0.f;
+          for (size_t channel = 0; channel < 3; ++channel) {
+            const float light = Decode(AMBIENT[channel]);
+            right = right && std::abs(Half(texels, (index * 4) + 1 + channel) - (Half(kept, index * 4) * light)) <= 0.002f * light;
+          }
+          apart += right ? 0 : 1;
+        }
+        std::printf("h Path-Traced without the paths: %zu pixels wrong\n", apart);
+        CHECK(apart == 0);
+      }
     }
     rays::ReleaseHost();
     rays::state = rays::State{};

@@ -106,6 +106,11 @@
 //    recorded as the replay records them and traced each frame with object shadows, rt_core's profile on (ray_tracing.hpp's
 //    steps time with it); 60 frames after 40 to settle (the still ones kept after 16). Printed, every frame traced checked.
 //    No game GPU work here: the D3D9 wait is the harness's own pre-pass, the rest the add-on's and the helper's.
+// 12d. The ground's traced bounce into s14 (ShadeGround with Ground Light Bounce at Ray-Traced, then Path-Traced; bounce_sum.cpp
+//    runs the texel pass alone), on 99% of the open ground, in the first frame with a bounce and at the end: Ray-Traced (the
+//    control, 200 frames) x 1 and the bounce's own light; Path-Traced x 0 and the bounce's light with the game's ambient as light
+//    beside it until rt_core takes that out (its PATH_AMBIENT_FRAMES of paths), the bounce's alone from then on.
+//    Fault (run.ps1 -Fault replaced): the add-on never tells its pass so; the last light alone fails.
 // 13. Time Each Pass (bridge.hpp, no helper): a requested frame stamped at its start, the camera pass, the bloom, the
 //    final post and its present, the bounds it didn't reach (the trace point, the anti-aliasing) -1, in order, answered
 //    a few presents on, nothing stamped after.
@@ -117,7 +122,7 @@ int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string census = (argc > 1) ? argv[1] : R"(C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso)";
   const std::string upscaler = (argc > 2) ? argv[2] : "dlss";
-  // Tests 1 to 5 (the set-up H2 needs) and 7 alone: a short run on a shared GPU ticket (run.ps1 -AntiAliasing).
+  // Tests 1 to 5 (the set-up H2 needs), 7 and 12 alone: nothing paced, a short run on a shared GPU ticket (run.ps1 -AntiAliasing).
   const bool anti_aliasing_alone = argc > 3 && std::string(argv[3]) == "aa";
   // The DLSS Preset of 7: K, M or N (NVIDIA's); else the row's default, L.
   const char preset = (argc > 4) ? argv[4][0] : 'L';
@@ -2542,6 +2547,91 @@ int main(int argc, char** argv) {
       CHECK(bench_traced == BENCH_FRAMES && steps.frames >= BENCH_FRAMES - 1);
       CHECK(twattila::rt_scene::Status().find("NRD SIGMA") != std::string::npos);
       tiles.clear();
+
+      // 12d. The s14 texel of the ground's traced bounce, the add-on's own side of it (ShadeGround).
+      for (const uint32_t mode : {1u, 2u}) {
+        rays = ruse::ray_tracing::State{};
+        rays.ground = true;
+        rays.bounce = true;
+        rays.traced_bounce = mode;
+        rays.proxy_queue = &proxy_queue;
+        rays.toward_sun = {static_cast<float>(toward_sun[0]), static_cast<float>(toward_sun[1]), static_cast<float>(toward_sun[2])};
+        rays.ambient_colour = {0.2f, 0.17f, 0.14f};  // the recorded battle's
+        rays.ambient_frame = state.frame;
+        // The open ground's pixels: all; those a bounce texel answered for; x as it should be; the light as it should be (one of
+        // the four texels the pass picks from, with the ambient beside it where that stays); light from the bounce there.
+        struct TexelCount {
+          size_t ground = 0;
+          size_t answered = 0;
+          size_t kept_right = 0;
+          size_t light_right = 0;
+          size_t lit = 0;
+        };
+        const auto count_texels = [&](bool replaced) {
+          const std::vector<uint8_t> texels = ReadHost(host, rays.ground_light.host_surface.Get(), 8);
+          const std::vector<uint8_t> bounce = ReadProxy(devices, rays.traced_light.Get(), 8);
+          TexelCount count;
+          for (UINT y = 0; y < HEIGHT; ++y) {
+            for (UINT x = 0; x < WIDTH; ++x) {
+              const size_t index = (static_cast<size_t>(y) * WIDTH) + x;
+              if (expected[index] != 1) continue;
+              const auto light_is = [&](const std::array<float, 3>& bounced, bool ambient_beside) {
+                for (size_t channel = 0; channel < 3; ++channel) {
+                  const float wanted = (ruse::ray_tracing::BOUNCE_STRENGTH * std::max(bounced[channel], 0.f))
+                                       + (ambient_beside ? std::pow(rays.ambient_colour[channel], 2.2f) : 0.f);
+                  if (!(std::abs(Half(texels, (index * 4) + 1 + channel) - wanted) <= 2e-4f + (0.002f * wanted))) return false;
+                }
+                return true;
+              };
+              bool answered = false;
+              bool right = false;
+              bool lit = false;
+              for (UINT row = y; row < std::min(y + 2, HEIGHT); ++row) {
+                for (UINT column = x; column < std::min(x + 2, WIDTH); ++column) {
+                  const size_t texel = ((static_cast<size_t>(row) * WIDTH) + column) * 4;
+                  if (!(Half(bounce, texel + 3) > 0.f)) continue;
+                  const std::array<float, 3> bounced = {Half(bounce, texel), Half(bounce, texel + 1), Half(bounce, texel + 2)};
+                  answered = true;
+                  right = right || light_is(bounced, mode == 2 && !replaced);
+                  lit = lit || bounced[1] > 0.f;
+                }
+              }
+              if (!answered) right = light_is({}, mode == 2);
+              ++count.ground;
+              count.answered += answered ? 1 : 0;
+              count.kept_right += (Half(texels, index * 4) == (mode == 2 ? 0.f : 1.f)) ? 1 : 0;
+              count.light_right += right ? 1 : 0;
+              count.lit += lit ? 1 : 0;
+            }
+          }
+          return count;
+        };
+        TexelCount first;
+        TexelCount last;
+        bool replaced = false;
+        int bounced_frames = 0;
+        const ULONGLONG began = GetTickCount64();
+        while (last.ground == 0 && GetTickCount64() - began < 90000) {
+          if (!play_frame() || rays.bounce_frame != state.frame) {
+            Sleep(1);
+            continue;
+          }
+          ++bounced_frames;
+          replaced = ruse::ray_tracing::PathsReplaceAmbient();
+          if (bounced_frames == 1) first = count_texels(replaced);
+          if (replaced || (mode == 1 && bounced_frames == 200)) last = count_texels(replaced);
+        }
+        for (const auto& [name, count] : {std::pair{"first", first}, std::pair{"last", last}}) {
+          std::printf("Traced bounce %u, %s of %d frames (the ambient taken out in the end %d): open ground %zu pixels, answered %zu, x right %zu, "
+                      "light right %zu, lit by the bounce %zu\n",
+                      mode, name, bounced_frames, replaced ? 1 : 0, count.ground, count.answered, count.kept_right, count.light_right, count.lit);
+        }
+        CHECK(first.ground > 1000 * SCENE_AREA && first.kept_right * 100 >= first.ground * 99);
+        CHECK(first.light_right * 100 >= first.ground * 99);
+        CHECK(replaced == (mode == 2) && last.ground > 1000 * SCENE_AREA && last.kept_right * 100 >= last.ground * 99);
+        CHECK(last.answered * 100 >= last.ground * 99 && (mode == 1 || last.lit * 100 >= last.ground * 99));
+        CHECK(last.light_right * 100 >= last.ground * 99);
+      }
       rays = ruse::ray_tracing::State{};
       replay.enabled = false;
       replay.rays = false;

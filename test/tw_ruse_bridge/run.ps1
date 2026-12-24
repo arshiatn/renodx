@@ -11,7 +11,8 @@
 # -RunOnly runs them as built (no build slot held while a run waits for the GPU). -V35: the V35 fit (v35_fit.cpp) alone.
 # -Scale: the game's Render size reduction (scale.cpp) alone, on a plain device or, -Pure, on one with the game's flags;
 # -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -Light: the ground light added as light (bounce_sum.cpp)
-# with its planted faults, no helper: seconds under a shared ticket. -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
+# with its planted faults, no helper: seconds under a shared ticket. -Fault: the test built over ray_tracing.hpp with one line
+# broken, it must fail (replaced: with -AntiAliasing, tests.cpp 12d; binding: with -Light, h). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -20,7 +21,7 @@ param(
   # -AntiAliasing's DLSS preset (N: NVIDIA's own choice); L and M darken a flat bright area by themselves below 100 %.
   [ValidateSet('K', 'M', 'L', 'N')][string]$Preset = 'L',
   [switch]$Replay,
-  # H2's anti-aliasing alone (tests 1 to 5 and 7): a shared ticket, no frame generation.
+  # H2's anti-aliasing and rays alone (tests 1 to 5, 7 and 12): a shared ticket, no frame generation.
   [switch]$AntiAliasing,
   [switch]$CompileOnly,
   [switch]$RunOnly,
@@ -28,6 +29,7 @@ param(
   [switch]$Pure,
   [switch]$Options,
   [switch]$Light,
+  [ValidateSet('', 'replaced', 'binding')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -99,11 +101,28 @@ $tests = @(@('tests.cpp', 'ruse_bridge.exe'), @('replay.cpp', 'ruse_replay.exe')
 if ($Scale) { $tests = @(, @('scale.cpp', 'ruse_scale.exe')) }
 if ($Options) { $tests = @(, @('option_ini.cpp', 'ruse_option_ini.exe')) }
 if ($Light) { $tests = @(, @('bounce_sum.cpp', 'ruse_bounce_sum.exe')) }
+$suffix = ''
+$faultInclude = @()
+if ($Fault) {
+  $suffix = "_$Fault"
+  $tests = @(, $(if ($Fault -eq 'binding') { @('bounce_sum.cpp', 'ruse_bounce_sum_binding.exe') } else { @('tests.cpp', 'ruse_bridge_replaced.exe') }))
+}
 if ($RunOnly) { $tests = @() }
+if ($Fault -and -not $RunOnly) {
+  # The broken header before the tree's in the search order; what it includes beside itself, by the path from the root.
+  $from, $to = if ($Fault -eq 'binding') { "  if (LightTexel()) {`n    bind(14", "  if (state.bounce) {`n    bind(14" } else { '(replaced ? 1u : 0u)', '0u' }
+  $source = [System.IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\ruse\ray_tracing.hpp')).Replace("`r`n", "`n")
+  if ($source.Split([string[]]@($from), [System.StringSplitOptions]::None).Count -ne 2) { throw "The planted fault's line is not in ray_tracing.hpp once: $from" }
+  $source = $source.Replace($from, $to).Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/').Replace('#include "./', '#include "src/games/ruse/')
+  $faultRoot = Join-Path $testBuild "fault_$Fault"
+  New-Item -ItemType Directory -Force -Path (Join-Path $faultRoot 'src\games\ruse') | Out-Null
+  [System.IO.File]::WriteAllText((Join-Path $faultRoot 'src\games\ruse\ray_tracing.hpp'), $source)
+  $faultInclude = @('/I', $faultRoot)
+}
 $renderSize = @()
 if ($RenderWidth -gt 0) { $renderSize = @("/DRUSE_TEST_RENDER_WIDTH=$RenderWidth") }
 foreach ($test in $tests) {
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 @renderSize -Wno-deprecated-declarations -Wno-unused-command-line-argument /I $repairRoot /I "$repairRoot\build\ruse.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" /I "$repairRoot\external\minhook\include" (Join-Path $testRoot $test[0]) "$repairRoot\external\minhook\src\buffer.c" "$repairRoot\external\minhook\src\hook.c" "$repairRoot\external\minhook\src\trampoline.c" "$repairRoot\external\minhook\src\hde\hde64.c" "/Fe:$($test[1])" /link /OPT:REF /OPT:ICF advapi32.lib user32.lib gdi32.lib d3d9.lib d3d11.lib dxgi.lib d3dcompiler.lib opengl32.lib "$repairRoot\external\Detours\lib.X64\detours.lib"
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 @renderSize -Wno-deprecated-declarations -Wno-unused-command-line-argument @faultInclude /I $repairRoot /I "$repairRoot\build\ruse.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" /I "$repairRoot\external\minhook\include" (Join-Path $testRoot $test[0]) "$repairRoot\external\minhook\src\buffer.c" "$repairRoot\external\minhook\src\hook.c" "$repairRoot\external\minhook\src\trampoline.c" "$repairRoot\external\minhook\src\hde\hde64.c" "/Fe:$($test[1])" /link /OPT:REF /OPT:ICF advapi32.lib user32.lib gdi32.lib d3d9.lib d3d11.lib dxgi.lib d3dcompiler.lib opengl32.lib "$repairRoot\external\Detours\lib.X64\detours.lib"
   if ($LASTEXITCODE -ne 0) { throw "R.U.S.E. $($test[0]) compile failed" }
 }
 if ($CompileOnly) { return }
@@ -122,7 +141,7 @@ if ($Light) {
     if ($LASTEXITCODE -ne 0) { throw "The generator's proof passes the planted fault $($fault[0])" }
   }
   Invoke-GpuJob 'tw_ruse_bridge ground light as light (seconds)' shared {
-    & (Join-Path $testBuild 'ruse_bounce_sum.exe') $Census $made
+    & (Join-Path $testBuild "ruse_bounce_sum$suffix.exe") $Census $made
     if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. ground light test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
   } -NeedVramGb 1.5 -NeedRamGb 1.5
   return
@@ -161,8 +180,12 @@ if (-not $helperGiven -and (Test-Path -LiteralPath $staleHelper)) {
   Remove-Item -LiteralPath $staleHelper -Force
 }
 foreach ($file in Get-ChildItem -LiteralPath $Helper -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe', '.dll' }) {
+  $there = Get-Item -LiteralPath (Join-Path $testBuild $file.Name) -ErrorAction SilentlyContinue
+  if ($there -and $there.Length -eq $file.Length -and $there.LastWriteTimeUtc -eq $file.LastWriteTimeUtc) { continue }  # the last run's copy
   Copy-Item -LiteralPath $file.FullName -Destination $testBuild -Force
 }
+# The Agility SDK's folder, which the helper looks for beside itself.
+if (Test-Path -LiteralPath (Join-Path $Helper 'D3D12')) { Copy-Item -LiteralPath (Join-Path $Helper 'D3D12') -Destination $testBuild -Recurse -Force }
 if (Test-Path -LiteralPath (Join-Path $testBuild 'renodx-tw-dlaa64.exe')) {
   foreach ($name in 'nvngx_dlss.dll', 'nvngx_dlssd.dll', 'nvngx_dlssg.dll', 'sl.interposer.dll', 'sl.common.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll') {
     if (-not (Test-Path -LiteralPath (Join-Path $Helper $name))) { Copy-Item -LiteralPath (Join-Path $Ngx $name) -Destination $testBuild -Force }
@@ -177,10 +200,11 @@ if ($Scale) {
   return
 }
 if ($AntiAliasing) {
-  Invoke-GpuJob 'tw_ruse_bridge H2 anti-aliasing (GPU)' shared {
-    & (Join-Path $testBuild 'ruse_bridge.exe') $Census $Upscaler aa $Preset
+  # The rays at 3840 x 2160 (12, 12b, 12d) beside the anti-aliasing: a guess with room, not measured.
+  Invoke-GpuJob 'tw_ruse_bridge H2 anti-aliasing and rays (GPU)' shared {
+    & (Join-Path $testBuild "ruse_bridge$suffix.exe") $Census $Upscaler aa $Preset
     if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. anti-aliasing test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
-  }
+  } -NeedVramGb 10 -NeedRamGb 6
   return
 }
 $bridge = {

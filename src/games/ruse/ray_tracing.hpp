@@ -856,6 +856,15 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   }
   // The bounce and the reflections read last frame's scene: the bridge's colour, written at its bloom.
   const bool light_kept = bridge.depth_frame + 1 == bridge.frame;
+  // Where the s14 texel puts the game's ambient (ground_texel.hlsli `form`): 1 Keep the Game's Flat Light; 2 Path-Traced, in
+  // every frame, the paths' first PATH_AMBIENT_FRAMES and those without rays too (once the ambient is known): as light, so
+  // the picture's brightness doesn't step where the paths start or miss.
+  uint32_t texel_form = 0;
+  if (state.flat_light != 0.f) {
+    texel_form = 1;
+  } else if (state.traced_bounce == 2 && state.ambient_frame != UINT32_MAX) {
+    texel_form = 2;
+  }
   const bool rays_occlusion = state.ambient && occlusion != nullptr;
   if (rays_occlusion) {
     run(state.copy.Get(), occlusion, state.occlusion.work_uav.Get());
@@ -907,8 +916,8 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     }
   }
   // Without the rays this frame, GT-VBGI and the screen-space march. With no last frame's light (after a menu) the texel
-  // still takes the occlusion.
-  const bool bouncing = state.bounce && !bounced && (light_kept || rays_occlusion || state.vbao);
+  // still takes the occlusion, or Path-Traced's ambient as light.
+  const bool bouncing = state.bounce && !bounced && (light_kept || rays_occlusion || state.vbao || texel_form == 2);
   // GT-VBAO where the rays' ambient occlusion didn't run this frame; with the bounce GT-VBGI's march instead, its light
   // and the occlusion (the rays', else its own with the GT-VBAO row) in one texel. Their noise still without the upscaler
   // (no frames to settle it). The bounce's light: this frame's clip to last frame's (c0-c3 x c4-c7, in doubles). Not
@@ -921,7 +930,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     settings[28] = (rays_occlusion ? 2.f : (state.vbao ? 1.f : 0.f));
     // The bounce always: at the nearest pixel's depth flat ground takes its own light for a neighbour's and glows.
     settings[29] = (bouncing ? 1.f : state.vbao_exact);
-    settings[30] = state.flat_light;
+    settings[30] = static_cast<float>(texel_form);
     std::ranges::copy(state.ambient_colour, settings.begin() + 32);
     context->UpdateSubresource(state.vbao_settings.Get(), 0, nullptr, settings.data(), 0, 0);
     context->CSSetConstantBuffers(0, 1, state.vbao_settings.GetAddressOf());
@@ -948,7 +957,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     }
     std::array<float, 16> texel_settings = {BOUNCE_STRENGTH};
     const std::array<UINT, 8> counts = {bounce_width, bounce_height, BOUNCE_SCALE, bridge.width, (replaced ? 1u : 0u),
-                                        (bounce_occlusion != nullptr ? 1u : 0u), bridge.height, (state.flat_light != 0.f ? 1u : 0u)};
+                                        (bounce_occlusion != nullptr ? 1u : 0u), bridge.height, texel_form};
     std::memcpy(texel_settings.data() + 4, counts.data(), sizeof(counts));
     std::ranges::copy(state.ambient_colour, texel_settings.begin() + 12);
     context->UpdateSubresource(state.texel_settings.Get(), 0, nullptr, texel_settings.data(), 0, 0);
