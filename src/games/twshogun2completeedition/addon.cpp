@@ -3075,6 +3075,9 @@ bool AttachAddon() {
       renodx::utils::command_action::Register(
           OnSunDraw, {.shader_hash = shader.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &shader);
     }
+    renodx::utils::command_action::Register(
+        twshogun2::render_scale::OnInterfaceDraw, {.shader_hash = twshogun2::render_scale::INTERFACE_VERTEX_SHADER,
+                                                   .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
     twshogun2::object_velocity::Install();
     reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
     reshade::register_event<reshade::addon_event::present>(OnDlssPresent);
@@ -3110,6 +3113,7 @@ void DetachAddon() {
     // The game's DLSS, render scale and engine values.
     twshogun2::frame_trace::Stop();
     renodx::utils::command_action::Unregister(OnSunDraw);
+    renodx::utils::command_action::Unregister(twshogun2::render_scale::OnInterfaceDraw);
     reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
     reshade::unregister_event<reshade::addon_event::present>(OnDlssPresent);
     reshade::unregister_event<reshade::addon_event::bind_viewports>(twshogun2::render_scale::OnBindViewports);
