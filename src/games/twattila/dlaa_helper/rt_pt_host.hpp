@@ -95,12 +95,12 @@ inline constexpr uint32_t PT_PAIR_SLOT_BYTES = 20;  // rt_pt_pair.hlsli PtPairSl
 inline constexpr uint32_t PT_RESTCV_BYTES = 24;     // a pixel's two colours (rt_pt_restcv.hlsli)
 
 // ReSTCV's weight of a pixel's own colour beside its three partners' this frame, from the `variance` of a colour it keeps from frame to
-// frame (a new path's is 1). A restart begins at 1.5 times its history of 20 frames; its test of surfaces leaves 0.8 of the partners.
+// frame (a new path's is 1). A restart begins at 1.5 times the history's length; its test of surfaces leaves 0.8 of the partners.
 // The shader takes the weight from the library's spare word, bufferIndices.pad2.
 // src: github Hercier/ReSTCV@2fa972eca:Source/RenderPasses/ReSTIRPTPass/ReSTIRPTPass.cpp:765-801 (rt_pt_restcv.hlsli's notice).
-inline float NextPtRestcvWeight(bool history, float* variance) {
+inline float NextPtRestcvWeight(bool history, uint32_t history_length, float* variance) {
   constexpr float PARTNERS = 3.f * 0.8f;
-  *variance = (history ? *variance + 1.f : 30.f);
+  *variance = (history ? *variance + 1.f : 1.5f * static_cast<float>(history_length));
   const float weight = (*variance + 1.f) / *variance;
   const float sum = weight + PARTNERS;
   *variance = (*variance * (weight / sum) * (weight / sum)) + (PARTNERS * (*variance + 1.f) / (sum * sum));

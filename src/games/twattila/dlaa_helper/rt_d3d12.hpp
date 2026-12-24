@@ -8391,7 +8391,7 @@ class RtScene12 {
 #if defined(RENODX_PT_REUSE_TESTS)
           PtConstants pt_constants = MakePtConstants(pt_frame);
           if (pt_frame.reuse.restcv) {
-            pt_constants.restirPT.bufferIndices.pad2 = std::bit_cast<uint32_t>(NextPtRestcvWeight(pt_frame.history, &pt_restcv_variance_));
+            pt_constants.restirPT.bufferIndices.pad2 = std::bit_cast<uint32_t>(NextPtRestcvWeight(pt_frame.history, pt_constants.restirPT.temporalResampling.maxHistoryLength, &pt_restcv_variance_));
           }
 #else
           const PtConstants pt_constants = MakePtConstants(pt_frame);

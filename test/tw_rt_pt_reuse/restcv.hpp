@@ -103,7 +103,7 @@ class RestcvTest {
       const double k = (var_f + 1.) / var_f;
       const double nn = 3 * 0.8;
       var_f = var_f * ((k / (k + nn)) * (k / (k + nn))) + nn * (var_f + 1.) / ((k + nn) * (k + nn));
-      const double ours = twattila::dlaa_helper::NextPtRestcvWeight(frame > 0, &variance);
+      const double ours = twattila::dlaa_helper::NextPtRestcvWeight(frame > 0, 20, &variance);
       worst = std::max(worst, std::abs(ours - k));
       if (frame < 8) {
         said += std::format(" {:.3f}", ours);
