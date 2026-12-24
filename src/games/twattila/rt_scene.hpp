@@ -3094,7 +3094,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .min = 0.f,
           .max = 500.f,
           .format = "%.0f m",
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_count != 3.f; },
+          .is_enabled = [sliders, aa] {
+            return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_count != 3.f
+                   && !internal::torch_real_wanted.load(std::memory_order_relaxed);  // SettingsOf: real torches have no range
+          },
           .is_visible = [] { return internal::point_lights_installed; },
       },
       new renodx::utils::settings::Setting{
@@ -3173,7 +3176,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Rays a Pixel: Ray-Traced AO",
           .section = section,
-          .tooltip = "Ray-Traced AO takes the extra rays.",
+          .tooltip = "Ray-Traced AO takes the extra rays (up to 16 a pixel).",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->output_rays != 0.f; },
       },
@@ -3184,7 +3187,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Rays a Pixel: Reflections",
           .section = section,
-          .tooltip = "Ray-traced reflections take the extra rays.",
+          .tooltip = "Ray-traced reflections take the extra rays (up to 16 a pixel).",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->output_rays != 0.f; },
       },

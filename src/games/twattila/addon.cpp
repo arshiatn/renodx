@@ -862,7 +862,7 @@ void BuildRuntimeData() {
         .tooltip = "Brightness of snow, rain, fire sparks and probably more. Recommmendation is max 5.",
         .min = 0.01f,
         .max = 30.0f,
-        .format = "%.1f",
+        .format = "%.2f",
     },
     new renodx::utils::settings::Setting{
         .key = "some_indicators",
