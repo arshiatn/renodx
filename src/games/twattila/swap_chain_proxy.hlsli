@@ -16,7 +16,9 @@ SamplerState s0 : register(s0);
 // signal, SDR only].
 float4 SdrOutput(float3 signal, float2 position) {
 #ifdef TW_SDR_DITHER
-  if (TW_SDR_DITHER != 0.f) signal = saturate(signal + OutputDither(uint2(position), signal) * (1.f / 255.f));
+  // NVIDIA's shader stores into an 8-bit image right behind its dither. Our chain has 10 bits or float: the store's rounding is done here,
+  // so that the display's cut finds whole 8-bit codes (two roundings in a row would move the mean by up to 1/8 of a code).
+  if (TW_SDR_DITHER != 0.f) signal = round(saturate(signal + OutputDither(uint2(position), signal) * (1.f / 255.f)) * 255.f) / 255.f;
 #endif
 #ifdef TW_SDR_LINEAR_OUTPUT
   if (TW_SDR_LINEAR_OUTPUT != 0.f) return float4(renodx::color::srgb::Decode(signal), 1.f);

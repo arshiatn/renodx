@@ -9,8 +9,9 @@
 // changes there: printed, no bar). Black stays black, and without the flag the shader's value is the cube's to the bit.
 // Must fail: the half step left out (planted in the shader's text); the draw without the noise.
 // O: the swap chain proxy's SDR output (swap_chain_proxy.hlsli), 64 colours on 256 x 256 pixels each: the 10-bit chain cut to a display's
-// 8 bits keeps the signal's mean to 0.05 of a code; black and white stay exact; the float chain (linear light) holds the same signal;
-// HDR10's and scRGB's pictures have the same bits with the flag and without. Must fail: no flag; the dither planted in HDR10's branch.
+// 8 bits keeps the signal's mean to 0.05 of a code, whether the display rounds or cuts; black and white stay exact; the float chain
+// (linear light) holds the same signal; HDR10's and scRGB's pictures have the same bits with the flag and without. Must fail: no flag;
+// the dither planted in HDR10's branch.
 // tests.exe <repository>
 
 #include <algorithm>
@@ -19,8 +20,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -51,12 +55,36 @@ void Bar(bool good, const std::string& text) {
   failures += (good ? 0 : 1);
 }
 
+std::string ReadText(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), {}};
+}
+
+// Each include from beside the file that names it (D3DCompile's own handler: from beside the first file alone).
+class Includes : public ID3DInclude {
+ public:
+  explicit Includes(const std::filesystem::path& first) : first_(first.parent_path()) {}
+  HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) override {
+    const std::filesystem::path path = ((parent == nullptr) ? first_ : folders_.at(parent)) / name;
+    if (!std::filesystem::exists(path)) return E_FAIL;
+    texts_.push_back(std::make_unique<std::string>(ReadText(path)));
+    *data = texts_.back()->data();
+    *bytes = static_cast<UINT>(texts_.back()->size());
+    folders_[*data] = path.parent_path();
+    return S_OK;
+  }
+  HRESULT __stdcall Close(LPCVOID) override { return S_OK; }
+
+ private:
+  std::filesystem::path first_;
+  std::map<const void*, std::filesystem::path> folders_;
+  std::vector<std::unique_ptr<std::string>> texts_;
+};
+
 // A shader file of the repository, with one text (once in it) planted in place of another.
 ComPtr<ID3D11PixelShader> Compile(const std::string& path, const char* target, const std::string& from = "", const std::string& to = "",
                                   const std::string& first_line = "") {
-  std::ifstream file(path, std::ios::binary);
-  std::string text((std::istreambuf_iterator<char>(file)), {});
-  text.insert(0, first_line);
+  std::string text = first_line + ReadText(path);
   if (!from.empty()) {
     const size_t at = text.find(from);
     if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) {
@@ -67,8 +95,8 @@ ComPtr<ID3D11PixelShader> Compile(const std::string& path, const char* target, c
   }
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
-  // Named as the file: the standard include handler resolves its includes from there.
-  if (FAILED(D3DCompile(text.data(), text.size(), path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", target,
+  Includes includes(path);
+  if (FAILED(D3DCompile(text.data(), text.size(), path.c_str(), nullptr, &includes, "main", target,
                         D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
     Bar(false, path + ": " + (errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no such file"));
     return nullptr;
@@ -239,7 +267,8 @@ void TestOutput(const std::string& games) {
   std::mt19937 random(8);
   std::uniform_real_distribution<float> unit(0.f, 1.f);
   constexpr int COLORS = 64;
-  std::array<double, 2> worst = {};  // by the flag
+  std::array<double, 2> worst = {};  // by the flag, the display rounds
+  double worst_cut = 0.0;            // dithered, the display cuts the two low bits
   bool linear_same = true;
   bool hdr_same = true;
   bool fault_same = true;
@@ -250,7 +279,13 @@ void TestOutput(const std::string& games) {
       const std::vector<uint32_t> chain = Draw<uint32_t>(output.Get(), view.Get(), settings(2.f, dither), DXGI_FORMAT_R10G10B10A2_UNORM);
       for (size_t channel = 0; channel < 3; ++channel) {
         double sum = 0.0;
-        for (const uint32_t value : chain) sum += std::floor((((value >> (channel * 10)) & 1023u) / 1023.0 * 255.0) + 0.5);
+        double sum_cut = 0.0;
+        for (const uint32_t value : chain) {
+          const uint32_t code = (value >> (channel * 10)) & 1023u;
+          sum += std::floor((code / 1023.0 * 255.0) + 0.5);
+          sum_cut += (code >> 2);
+        }
+        if (dither) worst_cut = std::max(worst_cut, std::abs((sum_cut / static_cast<double>(chain.size())) - (color[channel] * 255.0)));
         double& largest = worst[(dither ? 1 : 0)];
         largest = std::max(largest, std::abs((sum / static_cast<double>(chain.size())) - (color[channel] * 255.0)));
       }
@@ -275,7 +310,9 @@ void TestOutput(const std::string& games) {
     }
   }
   std::printf("  the 8-bit display's mean from the signal, worst colour, in codes: %.4f dithered, %.4f not\n", worst[1], worst[0]);
+  std::printf("  the same where the display cuts: %.4f dithered\n", worst_cut);
   Bar(worst[1] <= 0.05, "O SDR on 8 bits: the mean is the signal");
+  Bar(worst_cut <= 0.05, "O SDR on 8 bits, a display that cuts: the mean is the signal");
   Bar(worst[0] > 0.05, "O must fail: without the flag");
   Bar(linear_same, "O the float chain's linear light holds the same dithered signal");
   Bar(hdr_same, "O HDR10 and scRGB: the same bits with the flag and without");
