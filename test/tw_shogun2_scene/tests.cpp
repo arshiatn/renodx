@@ -1,6 +1,6 @@
 // Shogun 2's add-on headers (ray_tracing.hpp, object_velocity.hpp) on the GPU with the game's own shaders (their csos).
 // 1. Motion (TestMotion): the shaders of moving things that write no velocity of their own, ships' 0x3E7B4490, banner plates'
-//    0xE093C89F, burning ones' 0xE872F033, are in MOTION_SHADERS, and their motion shader, through the game's input layout, puts every
+//    0xE093C89F, burning ones' 0xE872F033 and 0x1B3607AD, are in MOTION_SHADERS, and their motion shader, through the game's input layout, puts every
 //    corner (random, w too) where the game's does (SV_Position, bit for bit: the merge compares depths), its two clip positions the
 //    corner's world through both cameras (1e-5 of the terms' sum). CONTROL: 0x41913E64's motion shader on 0xE872F033's corners (their
 //    w) is apart. Banner plates' last clip position is their corner's by last frame's rows, which their instances carry (inputs 9-11);
@@ -215,13 +215,13 @@ void TestMotion() {
   for (size_t index = 0; index < corners.size(); index += 4) corners[index][9] = corners[index][10] = corners[index][11] = {};
   const auto& table = twshogun2::object_velocity::internal::MOTION_SHADERS;
   const auto common = std::ranges::find(table, 0x41913E64u, &twattila::object_motion::MotionShader::hash);
-  for (const char* name : {"41913E64", "3E7B4490", "E093C89F", "E872F033"}) {
+  for (const char* name : {"41913E64", "3E7B4490", "E093C89F", "E872F033", "1B3607AD"}) {
     const auto entry = std::ranges::find(table, static_cast<uint32_t>(std::stoul(name, nullptr, 16)), &twattila::object_motion::MotionShader::hash);
     if (entry == table.end()) {
       Check(false, "motion: 0x%s has no motion shader", name);
       continue;
     }
-    const bool burning = std::strcmp(name, "E872F033") == 0;
+    const bool burning = std::strcmp(name, "E872F033") == 0 || std::strcmp(name, "1B3607AD") == 0;
     const auto game = GameCode(name, "vs");
     const auto game_place = StreamOut(game, game, "SV_Position", 1, corners, camera_buffer.Get(), nullptr);
     const auto place = StreamOut(entry->motion_shader, game, "SV_Position", 1, corners, camera_buffer.Get(), motion_buffer.Get());
@@ -259,7 +259,7 @@ void TestMotion() {
           corners.size(), clips_apart);
     if (!burning) continue;
     const size_t control = Apart(StreamOut(common->motion_shader, game, "SV_Position", 1, corners, camera_buffer.Get(), motion_buffer.Get()), game_place);
-    Check(control > corners.size() / 2, "CONTROL motion: 0x41913E64's motion shader on burning corners: %zu not where the game's are", control);
+    Check(control > corners.size() / 2, "CONTROL motion: 0x41913E64's motion shader on 0x%s's corners: %zu not where the game's are", name, control);
   }
 }
 
