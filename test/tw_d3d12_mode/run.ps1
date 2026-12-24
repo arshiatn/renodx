@@ -3,9 +3,10 @@
 #   d3d11, d3d12                    with -Addon (Warhammer's, or -Game's; its rays' shadows and Two Shadow Cascades Under Rays on)
 #   d3d11_before, d3d12_before      with -Control, the same add-on without d3d11_alone::Configure and its API checks. In d3d12 one
 #                                   tone mapper alone is drawn there: the hooks without a check would call a D3D12 object as a D3D11 one
-# -Game twwarhammer2, twtroy, twpharaohdynasties: its shaders, waters and the readers of the particle layer, without -Control and the
-# cascades (the test's setup bytes are Warhammer's). PASS: d3d12 = d3d12_plain in every picture and its chain left RGBA8; CONTROL: in
-# d3d11 the same add-on makes an HDR chain and other pictures.
+# Without -Control, and for -Game twwarhammer2, twtroy, twpharaohdynasties (its shaders, waters and the readers of the particle layer):
+# PASS: d3d12 = d3d12_plain in every picture and its chain left RGBA8; CONTROL: in d3d11 the same add-on makes an HDR chain and other
+# pictures. Warhammer's cascades too (the test's setup bytes are its): 4 in d3d12 and, without the last session's answer that rays
+# shadow the sun, in d3d11_unanswered; 2 in d3d11.
 # PASS: d3d12 = d3d12_plain in every picture, its chain left RGBA8, 4 cascades; d3d11 = d3d11_before in every picture, its chain
 # an HDR one, some pictures not the game's, 2 cascades, the light meter's fix drawn. CONTROL: d3d12_before must fail that.
 # -Dump: the game's .cso folder (only read). -SkipBuild: the exe built before. RENODX_TW_TEST_STEP=build: the exe alone.
@@ -52,7 +53,11 @@ $arms = [ordered]@{
   d3d11 = @($Addon, 'd3d11', $meter, $shaders); d3d12 = @($Addon, 'd3d12', $meter, $shaders)
   d3d11_before = @($Control, 'd3d11', $meter, $shaders); d3d12_before = @($Control, 'd3d12', 'none', @($toneMapper))
 }
-if ($Game -ne 'twwarhammer') { $arms.Remove('d3d11_before'); $arms.Remove('d3d12_before') }
+$controlled = $Game -eq 'twwarhammer' -and $Control -ne ''
+if (-not $controlled) {
+  $arms.Remove('d3d11_before'); $arms.Remove('d3d12_before')
+  if ($Game -eq 'twwarhammer') { $arms.d3d11_unanswered = @($Addon, 'd3d11', 'none', @($toneMapper)) }
+}
 $results = @{}
 foreach ($name in $arms.Keys) {
   $library, $api, $dispatched, $drawn = $arms[$name]
@@ -63,7 +68,7 @@ foreach ($name in $arms.Keys) {
   Copy-Item -LiteralPath $reshade -Destination (Join-Path $dir 'dxgi.dll')
   if ($library -ne '') { Copy-Item -LiteralPath $library -Destination (Join-Path $dir "renodx-$Game.addon64") }
   @('[ADDON]', 'DisabledAddons=', '[GENERAL]', 'EffectSearchPaths=', 'TextureSearchPaths=', 'PresetPath=.\ReShadePreset.ini', '[OVERLAY]', 'TutorialProgress=4',
-    '[renodx]', 'SwapChainEncoding=0', 'RaysShadowTheSun=1', '[renodx-preset1]', 'tonemapper=3', 'peak_white_nits=1000', 'diffuse_white_nits=203', 'graphics_white_nits=203',
+    '[renodx]', 'SwapChainEncoding=0', "RaysShadowTheSun=$([int]($name -ne 'd3d11_unanswered'))", '[renodx-preset1]', 'tonemapper=3', 'peak_white_nits=1000', 'diffuse_white_nits=203', 'graphics_white_nits=203',
     'RayTracedShadowCascades=1', 'RayTracedSunShadows=1', 'RayTracedSkipCascades=1', 'AntiAliasing=5', 'auto_exposure_meter_fix=1') |
     Set-Content -LiteralPath (Join-Path $dir 'ReShade.ini') -Encoding ascii
   $lines = @(try { Invoke-OnCard (Join-Path $dir 'd3d12_mode.exe') (@($api, $dispatched) + $drawn) -Minutes 2 -VramGb 1 -RamGb 1.5 -NoLock:$NoLock } catch { "$_" })
@@ -90,9 +95,14 @@ $new12, $new11, $plain12, $plain11, $old12, $old11 = 'd3d12', 'd3d11', 'd3d12_pl
 $equal, $count = Get-Equal $new12 $plain12
 Test-Row "d3d12: $equal of $count pictures the game's, exit $($new12.exit)" ($new12.exit -eq 0 -and $plain12.exit -eq 0 -and $count -eq $shaders.Count -and $equal -eq $count)
 Test-Row "d3d12: the swap chain stays as the game asked, format $($new12.chain)" ($new12.chain -eq $RGBA8 -and $new12.log.Contains('ShouldModifySwapchain(Abort from ignored device api'))
-if ($Game -ne 'twwarhammer') {
+if (-not $controlled) {
   $own, $count = Get-Equal $new11 $plain11
   Test-Row "CONTROL d3d11: the add-on at work: chain format $($new11.chain), $($count - $own) of $count pictures not the game's, exit $($new11.exit)" ($new11.exit -eq 0 -and $new11.chain -ne $RGBA8 -and $count -eq $shaders.Count -and ($count - $own) -ge 10)
+  if ($Game -eq 'twwarhammer') {
+    $unanswered = $results.d3d11_unanswered
+    Test-Row "cascades: d3d12 $($new12.cascades.start) / $($new12.cascades.end), d3d11 $($new11.cascades.start) / $($new11.cascades.end), without the answer $($unanswered.cascades.start) / $($unanswered.cascades.end)" (
+      $new12.cascades.start -eq 4 -and $new12.cascades.end -eq 4 -and $new11.cascades.start -eq 2 -and $new11.cascades.end -eq 2 -and $unanswered.cascades.start -eq 4 -and $unanswered.cascades.end -eq 4)
+  }
   if ($failed) { "D3D12 MODE ${Game}: $failed FAILED"; exit 1 }
   "D3D12 MODE ${Game}: ALL PASS"
   exit 0
