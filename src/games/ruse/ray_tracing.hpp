@@ -911,7 +911,8 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
       for (size_t side = 0; side < 6; ++side) {
         for (size_t channel = 0; channel < 3; ++channel) cube[(side * 4) + channel] = std::pow(std::max(state.ambient_colour[channel], 0.f), 2.2f);
       }
-      cube[3] = 1.f;  // texel 3's w: the cube holds the game's
+      // texel 3's w: the cube holds the game's; 2: and the light handed over (last frame's picture) has the paths' sky in it already.
+      cube[3] = 2.f;
       cube[7] = 1.f;  // texel 4's w: its scale
       const D3D11_BOX cube_texels = {.left = 3, .top = 0, .front = 0, .right = 9, .bottom = 1, .back = 1};
       context->UpdateSubresource(helper.rt_sun.texture.Get(), 0, &cube_texels, cube.data(), static_cast<UINT>(cube.size() * sizeof(float)), 0);

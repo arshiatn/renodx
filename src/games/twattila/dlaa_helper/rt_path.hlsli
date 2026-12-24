@@ -693,10 +693,16 @@ static const float KEPT_CUBE_SHARE = 1.f;
 
 // The light in shade on a surface, with the game's ambient away: learned from the frames before it, so of whatever the view was
 // then (ATN: too dark until toggled), or Steady Bounce Light's: the game's cube at its scale, of no view.
+// [OURS OP-365: beside the light the screen shows (HitLight, rt_cache_fill) for hosts that hand over a light without their ambient;
+// NVIDIA's hit adds nothing to a light that is whole: LightHoldsSky]
 float3 KeptShade() {
   if ((path_flags & PATH_KEEP_CUBE) != 0u && sun[uint2(3, 0)].w != 0.f) return AmbientCubeMean() * sun[uint2(4, 0)].w * KEPT_CUBE_SHARE;
   return light_kept[0].rgb;
 }
+
+// The host's light is a finished picture with the ambient or the paths' sky in it (R.U.S.E.: texel 3's w 2): a surface sends it back as it is
+// [NV: KickstartRT docs/SDK_Integration_Guide.md:240-243, shaders/DirectLightingCache/Reflection_GI_rt.hlsli:133].
+bool LightHoldsSky() { return sun[uint2(3, 0)].w > 1.5f; }
 
 // Path-Traced Ambient with the game's sun light (RT_PATH_SUN_LIGHT, its texel written): the light a path's hit on the
 // screen sends back is SeenDiffuseLight's, and the light learned from the screen stays as learned, the sun's the game's
@@ -1468,7 +1474,7 @@ bool HitLight(float3 hit, float3 hit_key, float3 hit_normal, out float3 light_th
       return true;
     }
     const float3 screen_light = max(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)], 0.f);
-    if ((path_flags & PATH_KEEP_LIGHT) == 0u) {
+    if ((path_flags & PATH_KEEP_LIGHT) == 0u || LightHoldsSky()) {
       light_there = screen_light;
       return true;
     }
