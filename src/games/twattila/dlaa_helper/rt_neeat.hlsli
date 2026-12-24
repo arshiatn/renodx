@@ -39,8 +39,19 @@ Buffer<uint> neeat_proxies : register(t4, space2);
 Buffer<uint> neeat_tiles : register(t5, space2);
 Buffer<float> neeat_boost : register(t6, space2);
 Texture2D<uint> neeat_sky_lights : register(t7, space2);
-RWTexture2D<float> neeat_vote_weight : register(u0, space2);
-RWTexture2D<uint> neeat_vote_light : register(u1, space2);
+// Every surface of a path adds its vote to what the pixel's earlier ones left (NVIDIA's FeedbackReservoir::Add reads the sum and writes it
+// back). Where the paths are sorted (PATH_REORDER) the thread may move in between, and then it sees its own write only when the picture is
+// reordercoherent and NEEAT_VOTE_KEPT stands between the write and the next sort [DirectX: hlsl-specs 0027 "Reordercoherent"]. RTXPT
+// leaves both out: a vote gets lost there, never light.
+#if defined(PATH_REORDER)
+#define NEEAT_VOTES reordercoherent
+#define NEEAT_VOTE_KEPT Barrier(UAV_MEMORY, REORDER_SCOPE)
+#else
+#define NEEAT_VOTES
+#define NEEAT_VOTE_KEPT
+#endif
+NEEAT_VOTES RWTexture2D<float> neeat_vote_weight : register(u0, space2);
+NEEAT_VOTES RWTexture2D<uint> neeat_vote_light : register(u1, space2);
 // The firefly filter's threshold of this pass, 0: no filter. SHaRC's training paths have their own in every DLSS mode: strength
 // 0.50, and 1 ray compiled in [NV: SharcIntegration.h:56-58, SharcIntegration.cpp:355, :390-394].
 #if defined(SHARC_UPDATE) && SHARC_UPDATE
@@ -167,6 +178,7 @@ float NeeatWeight(LightSampler light_sampler, NeeatPick pick, NeeatPath path, in
   const float3 light = pick.arriving * path.reflected * weight;
   if (light_sampler.IsTemporalFeedbackRequired()) {
     light_sampler.InsertFeedbackFromNEE(pick.light, pick.from_tile ? other_chance : own_chance, NeeatNvidiaLuminance(light) * path.throughput, NeeatRandom(rng));
+    NEEAT_VOTE_KEPT;
   }
   if (neeat_firefly == 0.f) return weight;
   const float firefly_k = ComputeNewScatterFireflyFilterK((lpfloat)path.firefly_k, pick.chance * pick.point_chance, 1.f);
