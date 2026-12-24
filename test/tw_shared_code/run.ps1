@@ -14,6 +14,7 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x64') { 'x86_64-pc-windows-msvc' } else { 'i686-pc-windows-msvc' }
 $libraries = @('user32.lib', 'gdi32.lib', 'advapi32.lib', 'shell32.lib', 'ole32.lib', 'd3d9.lib', 'd3d11.lib', 'd3d12.lib', 'dxgi.lib', 'dxguid.lib', 'version.lib')
+if ($Architecture -eq 'x64') { $libraries += "$external\Detours\lib.X64\detours.lib" }
 $ErrorActionPreference = 'Continue'
 $failed = @()
 
