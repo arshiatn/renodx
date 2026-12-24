@@ -25,6 +25,7 @@
 #include <utility>
 #include <variant>
 #include <vector>
+#include <wrl/client.h>
 
 #include "./bitwise.hpp"
 #include "./cross_addon.hpp"
@@ -3319,6 +3320,9 @@ class CommandListSnapshot final {
     DWORD value;
   };
   std::vector<D3D9SamplerValue> d3d9_sampler_values;
+  // What D3D10 and D3D11 had bound: the context may hold the last reference to it, and the pass between the capture and
+  // Apply binds its own objects in the same slots.
+  std::vector<Microsoft::WRL::ComPtr<IUnknown>> bound_objects;
 
   bool ApplyD3D9Samplers(reshade::api::command_list* destination) const {
     if (d3d9_sampler_values.empty()) return true;
@@ -3961,6 +3965,30 @@ static void OnResetCommandList(reshade::api::command_list* cmd_list) {
         state->native_descriptors.emplace_back();
       }
       auto& descriptors = state->native_descriptors[0];
+      const auto hold = [&](IUnknown* object) {
+        if (object != nullptr) {
+          snapshot.bound_objects.emplace_back().Attach(object);
+        }
+      };
+
+      // The tracked pipeline binds hold no reference and may be out of date: what the context itself has bound.
+      const auto hold_bound = [&]<typename Object, typename... Rest>(void (STDMETHODCALLTYPE Native::*get_bound)(Object**, Rest...)) {
+        Object* object = nullptr;
+        (native->*get_bound)(&object, Rest{}...);
+        hold(object);
+      };
+      hold_bound(&Native::IAGetInputLayout);
+      hold_bound(&Native::VSGetShader);
+      hold_bound(&Native::GSGetShader);
+      hold_bound(&Native::PSGetShader);
+      hold_bound(&Native::RSGetState);
+      hold_bound(&Native::OMGetBlendState);
+      hold_bound(&Native::OMGetDepthStencilState);
+      if constexpr (std::is_same_v<Native, ID3D11DeviceContext>) {
+        hold_bound(&Native::HSGetShader);
+        hold_bound(&Native::DSGetShader);
+        hold_bound(&Native::CSGetShader);
+      }
 
       // RSGetViewports copies cached context records, not a table lookup or GPU
       // query. Capture here instead of duplicating every viewport bind solely
@@ -3994,9 +4022,7 @@ static void OnResetCommandList(reshade::api::command_list* cmd_list) {
           state->vertex_buffers[index] = {reinterpret_cast<uintptr_t>(buffers[index])};
           state->vertex_buffer_offsets[index] = offsets[index];
           state->vertex_buffer_strides[index] = strides[index];
-          if (buffers[index] != nullptr) {
-            buffers[index]->Release();
-          }
+          hold(buffers[index]);
         }
       };
       const auto store_index_buffer = [&](auto* native) {
@@ -4016,9 +4042,7 @@ static void OnResetCommandList(reshade::api::command_list* cmd_list) {
           state->index_size = 0u;
         }
         state->index_buffer_known = true;
-        if (buffer != nullptr) {
-          buffer->Release();
-        }
+        hold(buffer);
       };
       const auto store_stage = [&](auto* native, reshade::api::shader_stage shader_stage) {
         using Native = std::remove_pointer_t<decltype(native)>;
@@ -4074,15 +4098,11 @@ static void OnResetCommandList(reshade::api::command_list* cmd_list) {
         std::array<reshade::api::buffer_range, 14u> buffer_ranges = {};
         for (size_t index = 0u; index < samplers.size(); ++index) {
           sampler_handles[index] = {reinterpret_cast<uintptr_t>(samplers[index])};
-          if (samplers[index] != nullptr) {
-            samplers[index]->Release();
-          }
+          hold(samplers[index]);
         }
         for (size_t index = 0u; index < views.size(); ++index) {
           view_handles[index] = {reinterpret_cast<uintptr_t>(views[index])};
-          if (views[index] != nullptr) {
-            views[index]->Release();
-          }
+          hold(views[index]);
         }
         for (size_t index = 0u; index < buffers.size(); ++index) {
           buffer_ranges[index] = {
@@ -4090,9 +4110,7 @@ static void OnResetCommandList(reshade::api::command_list* cmd_list) {
               .offset = 0u,
               .size = UINT64_MAX,
           };
-          if (buffers[index] != nullptr) {
-            buffers[index]->Release();
-          }
+          hold(buffers[index]);
         }
         stage.samplers.slots.setRange(0u, sampler_handles);
         stage.srvs.slots.setRange(0u, view_handles);
@@ -4149,9 +4167,7 @@ static void OnResetCommandList(reshade::api::command_list* cmd_list) {
                               ? UINT64_MAX
                               : static_cast<uint64_t>(constant_counts[index]) * D3D11_COMMONSHADER_CONSTANT_BUFFER_COMPONENTS * sizeof(uint32_t),
               };
-              if (buffers[index] != nullptr) {
-                buffers[index]->Release();
-              }
+              hold(buffers[index]);
             }
             const auto stage_index = GetSingleTrackedShaderStageIndex(shader_stage);
             descriptors.stages[stage_index].cbvs.slots.setRange(0u, ranges);
@@ -4181,9 +4197,7 @@ static void OnResetCommandList(reshade::api::command_list* cmd_list) {
         }
         for (size_t index = 0u; index < uav_count; ++index) {
           handles[index] = {reinterpret_cast<uintptr_t>(uavs[index])};
-          if (uavs[index] != nullptr) {
-            uavs[index]->Release();
-          }
+          hold(uavs[index]);
         }
         descriptors.compute_uavs.slots.clear();
         descriptors.compute_uavs.slots.setRange(0u, {handles.data(), uav_count});
@@ -4198,7 +4212,7 @@ static void OnResetCommandList(reshade::api::command_list* cmd_list) {
           handles[index] = {reinterpret_cast<uintptr_t>(uavs[index])};
           if (uavs[index] != nullptr) {
             descriptors.graphics_uavs.slots.set(index, handles[index]);
-            uavs[index]->Release();
+            hold(uavs[index]);
           }
         }
       }
