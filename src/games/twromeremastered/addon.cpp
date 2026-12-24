@@ -1284,8 +1284,8 @@ void BuildRuntimeData() {
         .is_visible = IsAdvancedSettings,
     },
 
-    // Modded Auto Exposure (Experimental, off): shaders/autoexposure00_0x6A1D2178 (Feral's auto exposure; off and SDR
-    // the game's bytes on WARP, test/tw_romer_auto_exposure).
+    // Modded Auto Exposure (Experimental, off): shaders/autoexposure00_0x6A1D2178 (Feral's auto exposure in battles; off and
+    // SDR the game's bits, test/tw_romer_auto_exposure) and autoexposure01_0x957AC07D (the campaign map's).
     new renodx::utils::settings::Setting{
         .key = "auto_exposure_highlight_protection",
         .binding = &shader_injection.auto_exposure_highlight_protection,
