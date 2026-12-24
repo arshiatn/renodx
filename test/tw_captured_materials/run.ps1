@@ -45,7 +45,7 @@ if ($Step -eq 'build') {
     if ($fault.Name) {
       $file = if ($fault.File) { $fault.File } else { 'rt_core.hpp' }
       $header = [IO.File]::ReadAllText((Join-Path $twattila $file)).Replace("`r`n", "`n")
-      $edits = if ($fault.Edits) { $fault.Edits } else { , @($fault.From, $fault.To) }
+      $edits = @(if ($fault.Edits) { $fault.Edits } else { , @($fault.From, $fault.To) })  # without @() a single pair comes out as its two texts
       foreach ($edit in $edits) {
         if (([regex]::Matches($header, [regex]::Escape($edit[0]))).Count -ne 1) { throw "$file has no single '$($edit[0])'" }
         $header = $header.Replace($edit[0], $edit[1])

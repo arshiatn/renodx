@@ -5,7 +5,8 @@
 
 // The materials of placed draws at a ray's hit (R-2386 step S4a), end to end: the add-on's table (rt_material_table.hpp) and texture
 // pages, the bridge and the real helper (a recorder build), whose rt_hit_read pass sends the asked rays into the scene each trace built
-// and gives back what a hit reads there. The truth is the processor's own: what the test bound at each draw. The pixel shaders' maps
+// and gives back what a hit reads there. The truth is the processor's own: what the test bound at each draw; for a texture's colours what the
+// game's own view of it reads (MakeTextures). The pixel shaders' maps
 // are of two of the game's writers, read from their code: 0x05EB66BA (a rigid object's) and 0x14F490DA (a blend of textures').
 // The meshes stand out of the camera's view, so what is not drawn stays. Cells:
 //   draws  one mesh drawn twice in a frame, other textures and constants, two placements each, a blend of textures beside it; then
@@ -537,6 +538,53 @@ class Scene {
     }
     constexpr std::array<uint64_t, 1> TEXEL = {0x3C003C003C003C00u};
     MakeTexture(DXGI_FORMAT_R16G16B16A16_FLOAT, std::array{D3D11_SUBRESOURCE_DATA{.pSysMem = TEXEL.data(), .SysMemPitch = 8}}, no_page_.GetAddressOf());
+
+    // A card may read an sRGB texel up to half a code beside the formula, measured on the sRGB side (D3D11.3 functional spec 3.2.3.7): near
+    // white that is more in linear light than Differs allows. So a hit is held against what the game's own view reads, and that against the spec.
+    constexpr char COLOUR_SHADER[] =
+        "Texture2D<float4> given : register(t0); RWStructuredBuffer<float4> colours : register(u0);"
+        " [numthreads(7, 1, 1)] void main(uint3 id : SV_DispatchThreadID) { colours[id.x] = given.Load(int3(0, 0, id.x)); }";
+    static_assert(TEXTURE_MIPS == 7);
+    using Colours = std::array<std::array<float, 4>, TEXTURE_MIPS>;
+    const ComPtr<ID3DBlob> code = Compile(COLOUR_SHADER, "cs_5_0");
+    ComPtr<ID3D11ComputeShader> shader;
+    Check(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "the colours' shader");
+    constexpr Colours NOTHING = {};
+    const ComPtr<ID3D11Buffer> read = MakeBuffer(NOTHING.data(), sizeof(Colours), D3D11_BIND_UNORDERED_ACCESS, sizeof(NOTHING[0]));
+    ComPtr<ID3D11UnorderedAccessView> read_view;
+    Check(device->CreateUnorderedAccessView(read.Get(), nullptr, &read_view), "the colours' view");
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = TEXTURES * sizeof(Colours), .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Buffer> staging;
+    Check(device->CreateBuffer(&desc, nullptr, &staging), "the colours' staging");
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    context->CSSetUnorderedAccessViews(0, 1, read_view.GetAddressOf(), nullptr);
+    for (uint32_t index = 0; index < TEXTURES; ++index) {
+      context->CSSetShaderResources(0, 1, textures_[index].GetAddressOf());
+      context->Dispatch(1, 1, 1);
+      context->CopySubresourceRegion(staging.Get(), 0, index * sizeof(Colours), 0, 0, read.Get(), 0, nullptr);
+    }
+    context->ClearState();
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "the colours' map");
+    const std::span game(static_cast<const Colours*>(mapped.pData), TEXTURES);
+    const auto code_of = [](float value) { return 255.f * ((value <= 0.0031308f) ? (value * 12.92f) : ((1.055f * std::pow(value, 1.f / 2.4f)) - 0.055f)); };
+    float most_codes = 0.f;
+    float most_light = 0.f;
+    for (uint32_t index = 0; index < TEXTURES; ++index) {
+      for (uint32_t mip = 0; mip < TEXTURE_MIPS; ++mip) {
+        for (size_t channel = 0; channel < 4; ++channel) {
+          const float formula = colours_[index][mip][channel];
+          const float light = std::abs(game[index][mip][channel] - formula) * 255.f;
+          const bool srgb = index % 2 == 1 && channel != 3;
+          most_codes = std::max(most_codes, srgb ? std::abs(code_of(game[index][mip][channel]) - code_of(formula)) : light);
+          most_light = std::max(most_light, light);
+        }
+      }
+    }
+    std::ranges::copy(game, colours_.begin());
+    context->Unmap(staging.Get(), 0);
+    std::printf("  the game's own views: at most %.3f of a code from the formula, %.3f / 255 in linear light\n", most_codes, most_light);
+    if (!(most_codes <= 0.5f)) End("the game's own views read other colours than the textures were given");
   }
   // Its smallest mip is one texel.
   void MakeTexture(DXGI_FORMAT format, std::span<const D3D11_SUBRESOURCE_DATA> mips, ID3D11ShaderResourceView** view) const {
@@ -672,7 +720,7 @@ class Scene {
   ComPtr<ID3D11InputLayout> layout_;
   std::vector<ComPtr<ID3D11ShaderResourceView>> textures_;
   ComPtr<ID3D11ShaderResourceView> no_page_;
-  std::vector<std::array<std::array<float, 4>, TEXTURE_MIPS>> colours_;  // as a hit reads them
+  std::vector<std::array<std::array<float, 4>, TEXTURE_MIPS>> colours_;  // as the game's own views read them
   std::vector<std::vector<uint32_t>> constant_words_;
   std::vector<ComPtr<ID3D11Buffer>> constants_;
   std::array<ComPtr<ID3D11SamplerState>, 16> samplers_;

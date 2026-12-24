@@ -39,7 +39,7 @@
 //            its colour texture's mips all the same.
 //   related  through the add-on's own table of materials (rt_material_table.hpp MaterialOf): a rigid object's with 13 textures beside its colour
 //            map, two blends of textures (one whose first layer is an empty slot); of each only the texture that leads is sampled: every other
-//            one holds its mips after 1,200 frames. CONTROL: a texture of no material stays at its smallest. Faults in the headers' text (run.ps1):
+//            one holds its mips after 1,200 frames. CONTROL: a texture of no material gets a prefetch's mips only. Faults in the headers' text (run.ps1):
 //            eight, colour_leads.
 //   present  no Write ever, only Present (the rays off): a texture the game let go of has no reference of the writer's left after 3
 //            presents, one that is only not drawn any more after RECENT_FRAMES + 3; without Present both are still held.
@@ -1452,9 +1452,11 @@ void Related(Game* game) {
                 std::ranges::count(others, test->held[index]), others.back());
     game->Bar(materials[index].name, test->held[index] == 1 && std::ranges::count(others, 1) == std::ssize(others));
   }
-  const uint32_t smallest = hit::FirstOfMinimum(2048, 2048, 12, 4, true);
-  std::printf("  a texture of no material: from mip %u, its smallest is %u\n", test->held[alone], smallest);
-  game->Bar("CONTROL: a texture of no material stays at its smallest", test->held[alone] == smallest);
+  // Nobody samples it, and there is room: Remix raises such a texture ahead of its first sample to all but its two largest mips
+  // [RX rtx_texture_streaming.cpp:216-219 kPrefetchSkipsTopMips], here as the others would stand without their relation.
+  constexpr uint32_t PREFETCH_FIRST = 2;
+  std::printf("  a texture of no material: from mip %u, a prefetch's is %u\n", test->held[alone], PREFETCH_FIRST);
+  game->Bar("CONTROL: a texture of no material has a prefetch's mips, not the read ones'", test->held[alone] == PREFETCH_FIRST);
 }
 
 void Present(Game* game) {
