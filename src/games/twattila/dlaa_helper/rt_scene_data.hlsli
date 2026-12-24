@@ -68,6 +68,12 @@ bool3 CutCorners(float3 fourth, bool masked) {
   return masked ? (asuint(fourth) == RT_SEVERED_UV) : (fourth < 0.f);
 }
 
+// Whether nothing of a triangle with those corners is left: below 0 at all three is below 0 all over it. Else a solid part's is met and
+// tested at the hit (rt_scene.hlsli AlphaPasses); an alpha-tested part's goes as a whole [OURS OP-313 TEMP].
+bool NothingLeft(bool3 cut_corners, bool masked) {
+  return masked ? any(cut_corners) : all(cut_corners);
+}
+
 // The triangle of `vertex` (a part's: MAX_PART), garbage counted with `source` (true: StoreEmpty leaves it out); its normal
 // at `normal` and, with `positions`, its three vertices staged for 36 x `normal` (garbage's INACTIVE, as its first
 // structure gets it: a static leaf mesh's may be built again from here, rt_d3d12.hpp MicromapRead), a leaf's UVs from `uv`

@@ -10541,7 +10541,7 @@ class RtScene12 {
     return requests;
   }
   // Compact draws (v16): their cluster sets' pool (bytes, in 16-byte units; past it a word the compact pass may read),
-  // a slot's upload buffer for its draws' table (four uint4 each: rt_compact.cs_6_5.hlsl), then its new sets' data.
+  // a slot's upload buffer for its draws' table (RT_DRAW_ROWS uint4 each: rt_compact.cs_6_5.hlsl), then its new sets' data.
   static constexpr uint32_t SET_POOL_BYTES = 64u << 20;
   // Cluster templates (Mega Geometry): an opaque compact draw's clusters instantiated each frame from templates built once
   // per set (its triangles, its first pose as a hint), a request's template builds at most (their arguments, 72 bytes each, and
@@ -10780,6 +10780,7 @@ class RtScene12 {
   static constexpr uint32_t RECORD_GRASS = 8;
   static constexpr uint32_t RECORD_LEAF = 16;
   static constexpr uint32_t RECORD_THIN_TWICE = 16384;
+  static constexpr uint32_t RECORD_SEVERED = 0x80000000u;  // in a record's last word
   // Records whose triangles the rays ask about: alpha-tested ones, and cloth, which lets light through [NV: Donut builds
   // every material but its opaque ones so, for RTXDI's ConsiderTransparentMaterial].
   static constexpr uint32_t RECORDS_ASKED = RECORD_MASKED | RECORD_THIN;
@@ -12284,7 +12285,8 @@ class RtScene12 {
     float cutoff = LEAF_ALPHA_CUTOFF;  // its draw's alpha cut-off (RT_OWN_CUTOFF's own)
     bool severs = false;  // its draw's corners may be severed (RT_SEVERED)
     // Its first man was: no micromaps from him, asked again. A bake is for a mesh's own UVs [NV: RTXPT 303b408 OmmBuildQueue.cpp:326-345,
-    // shared only then; RTX Remix rtx_opacity_micromap_manager.cpp:319-329, tied to its UVs and its corners' opacity].
+    // shared only then; RTX Remix rtx_opacity_micromap_manager.cpp:325-329: its key holds the UVs' and the indices' hash, and the cut mark
+    // stands in the UVs].
     bool cut = false;
     // Its request's buffers (one of each for all its reads) and its places in them: its vertices (16 bytes each) for the
     // rebuild (none: MicromapRead's, from the position pool); read back: a packed half UV a corner, its atlas slice.
@@ -16226,7 +16228,6 @@ class RtScene12 {
     uint32_t grass_first = 0;         // the grass's clusters
     uint32_t grass_end = 0;
     uint32_t template_builds = 0;     // this request's new templates
-    bool templates_dropped = false;
     // The alpha-tested cluster sets' micromaps (grass and swaying leaves; with the Opacity Micromaps setting and Mega
     // Geometry's micromap support): a set's first instance's UVs read back once, a few sets a request, before the static
     // meshes' bake queue (the bakes' room shared with it).
@@ -16263,10 +16264,6 @@ class RtScene12 {
 #endif
     std::vector<ClusterSet*> new_templated_sets;  // the sets given templates in this request (sets_ is not changed until its end)
     std::vector<ClusterSet*> twinned_sets;        // and those given twins
-    std::unordered_set<uint64_t> severed_sets;    // those with a man who may be cut, until their first draw below
-    for (uint32_t index = 0; index < compact_count; ++index) {
-      if (Severed(shared.rt_compact[index].flags)) severed_sets.insert(shared.rt_compact[index].set);
-    }
     // Templates `first` on for this request's build: with the set's micromaps or not (TemplateArguments).
     const auto add_templates = [&](uint64_t key, const ClusterSet& set, uint32_t first, bool asked, bool micromaps) {
       for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
@@ -16306,6 +16303,58 @@ class RtScene12 {
       built_wanted_ += std::exchange(templated_wanted_, 0);
     };
 #endif
+    const auto masked_draw = [&](uint32_t flags) { return (flags & dlaa_bridge::RT_FOLIAGE) != 0 && atlas_; };
+    const auto asked_draw = [&](uint32_t flags) { return masked_draw(flags) || (version >= 11 && (flags & dlaa_bridge::RT_THIN) != 0); };  // RECORDS_ASKED
+#if defined(RENODX_NVAPI_CLUSTERS)
+    // Before the draws' loop below, which adds up the meshes' places: each set's own templates, the grass's last, then the twins, so that
+    // no twin takes the room of a set's own.
+    bool templates_dropped = false;
+    for (const bool grass_run : {false, true}) {
+      for (uint32_t index = 0; index < compact_count && !templates_off; ++index) {
+        const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
+        const auto found = sets_.find(draw.set);
+        if (found == sets_.end() || draw.instances == 0) continue;
+        ClusterSet& set = found->second;
+        const bool masked = masked_draw(draw.flags);
+        if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run) continue;
+        if (set.template_first != UINT32_MAX || template_builds + set.clusters > TEMPLATE_BUILDS) continue;
+        uint32_t first_template = 0;
+        if (free_templates_.Take(set.clusters, &first_template)) {
+          const bool asked = asked_draw(draw.flags);
+          set.template_first = first_template;
+          set.template_masked = asked;
+          new_templated_sets.push_back(&set);
+          size_requests.push_back(NewTemplates(draw.set, &set, false));
+          add_templates(draw.set, set, first_template, asked, masked && set.micromaps);
+        } else if (!templates_dropped) {
+          const std::unordered_set<uint64_t> used = used_sets();
+          for (auto& [key, other] : sets_) {
+            if (used.contains(key)) continue;
+            FreeTemplates(&other);
+          }
+          templates_dropped = true;
+        }
+      }
+    }
+    // An alpha-tested set without micromaps asks already, so its one template does [NV: vk_lod_clusters 5da505b
+    // stream_update_scene.comp.glsl:198-199, :221]. No room: a cut man's cluster stays opaque, the next request tries again.
+    std::unordered_set<uint64_t> twins_tried;
+    for (uint32_t index = 0; index < compact_count && !templates_off; ++index) {
+      const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
+      const auto found = sets_.find(draw.set);
+      if (found == sets_.end() || draw.instances == 0 || !Severed(draw.flags)) continue;
+      ClusterSet& set = found->second;
+      if (set.template_first == UINT32_MAX || set.twin_first != UINT32_MAX || (set.template_masked && !set.micromaps) || !twins_tried.insert(draw.set).second) continue;
+      if (template_builds + set.clusters <= TEMPLATE_BUILDS && free_templates_.Take(set.clusters, &set.twin_first)) {
+        twinned_sets.push_back(&set);
+        size_requests.push_back(NewTemplates(draw.set, &set, true));
+        add_templates(draw.set, set, set.twin_first, true, false);
+      }
+#if defined(RENODX_RECORDER)
+      twins_refused_ += (set.twin_first == UINT32_MAX) ? 1u : 0u;
+#endif
+    }
+#endif
     for (const auto [templated_run, grass_run] : {std::pair{true, false}, std::pair{true, true}, std::pair{false, true}, std::pair{false, false}}) {
       if (templated_run && grass_run) grass_first = compact_clusters;
       for (uint32_t index = 0; index < compact_count; ++index) {
@@ -16320,43 +16369,10 @@ class RtScene12 {
           continue;
         }
         ClusterSet& set = found->second;
-        const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0 && atlas_;
+        const bool masked = masked_draw(draw.flags);
         if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run) continue;
-        const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);  // RECORDS_ASKED
+        const bool asked = asked_draw(draw.flags);
         const bool severed = Severed(draw.flags);
-#if defined(RENODX_NVAPI_CLUSTERS)
-        uint32_t first_template = 0;
-        if (templated_run && !templates_off && set.template_first == UINT32_MAX && template_builds + set.clusters <= TEMPLATE_BUILDS) {
-          if (free_templates_.Take(set.clusters, &first_template)) {
-            set.template_first = first_template;
-            set.template_masked = asked;
-            new_templated_sets.push_back(&set);
-            size_requests.push_back(NewTemplates(draw.set, &set, false));
-            add_templates(draw.set, set, first_template, asked, masked && set.micromaps);
-          } else if (!templates_dropped) {
-            const std::unordered_set<uint64_t> used = used_sets();
-            for (auto& [key, other] : sets_) {
-              if (used.contains(key)) continue;
-              FreeTemplates(&other);
-            }
-            templates_dropped = true;
-          }
-        }
-        // The twins, once a request and before the mesh's places are added up for any draw of it. An alpha-tested set without micromaps asks
-        // already, so its one template does [NV: vk_lod_clusters 5da505b stream_update_scene.comp.glsl:198-199, :221]. No room: a cut man's
-        // cluster stays opaque, the next request tries again.
-        if (templated_run && severed_sets.erase(draw.set) != 0 && !templates_off && set.template_first != UINT32_MAX && set.twin_first == UINT32_MAX
-            && (!set.template_masked || set.micromaps)) {
-          if (template_builds + set.clusters <= TEMPLATE_BUILDS && free_templates_.Take(set.clusters, &set.twin_first)) {
-            twinned_sets.push_back(&set);
-            size_requests.push_back(NewTemplates(draw.set, &set, true));
-            add_templates(draw.set, set, set.twin_first, true, false);
-          }
-#if defined(RENODX_RECORDER)
-          twins_refused_ += (set.twin_first == UINT32_MAX) ? 1u : 0u;
-#endif
-        }
-#endif
         // Templates off (R-058): every draw built from triangles, held templates too (a refused instantiate keeps them).
         if ((!templates_off && set.template_first != UINT32_MAX && set.template_masked == asked) != templated_run) continue;
         const uint64_t clusters = uint64_t{set.clusters} * draw.instances;
@@ -17069,6 +17085,11 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
       std::vector<Slot::JournalRead> journal_copies;  // the journal's: the new static meshes (`offset`: their first vertex here)
 #endif
+      // A soldier captured as drawn who may be cut: his solid parts ask too (rt_scene.hlsli AlphaPasses) [NV: RTX Remix a437ee8
+      // visibility.slangh:392-433, opaque_surface_material_blending.slangh:73-74; not opaque: rtx_instance_manager.cpp:118-126].
+      const auto severed_solid = [](uint32_t capture_flags, bool masked) {
+        return !masked && (capture_flags & (dlaa_bridge::RT_SEVERED | dlaa_bridge::RT_FOLIAGE)) == dlaa_bridge::RT_SEVERED;
+      };
       for (const uint32_t index : capture_order) {
         const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
         const auto& placement = placements[index];
@@ -17079,7 +17100,7 @@ class RtScene12 {
             .VertexCount = capture.vertex_count / 3 * 3,
             .VertexBuffer = {.StartAddress = vertex_buffer_->GetGPUVirtualAddress() + uint64_t{capture.first_vertex} * 16, .StrideInBytes = 16},
         };
-        const bool asked = (RecordFlags(capture, placement.masked, version) & RECORDS_ASKED) != 0;
+        const bool asked = (RecordFlags(capture, placement.masked, version) & RECORDS_ASKED) != 0 || severed_solid(capture.flags, placement.masked);
         geometries[index] = {
             .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
             // The smoke's product needs one candidate a particle (rt_scene.hlsli SmokeTransmittance).
@@ -17444,7 +17465,8 @@ class RtScene12 {
         for (size_t source = 0; source < unit_count; ++source) {
           const auto& [first_vertex, unit_triangles, normal_offset, record_flags, uv_offset, slice, capture_flags] = unit_sources[source];
           const bool masked = (record_flags & RECORD_MASKED) != 0;
-          const bool asked = (record_flags & RECORDS_ASKED) != 0;
+          const bool severs = severed_solid(capture_flags, masked);
+          const bool asked = (record_flags & RECORDS_ASKED) != 0 || severs;
           const uint32_t cluster_triangles = cluster_triangles_of(capture_flags);
           const uint32_t source_clusters = cluster_count;
           for (uint32_t first = 0; first < unit_triangles && cluster_count - templated_clusters < built_limit_; first += cluster_triangles) {
@@ -17467,7 +17489,7 @@ class RtScene12 {
             };
             cluster_records[cluster_count - compact_clusters] = {(masked ? uv_offset + first * 3 : UINT32_MAX), normal_offset + first,
                                                                  slice | (record_flags << 16),
-                                                                 (masked ? std::bit_cast<uint32_t>(cutoff_of(capture_flags)) : 0u)};
+                                                                 (masked ? std::bit_cast<uint32_t>(cutoff_of(capture_flags)) : (severs ? RECORD_SEVERED : 0u))};
             corner_places[cluster_count - compact_clusters] = {first_vertex + (first * 3), CORNERS_IN_ORDER};
             ++cluster_count;
           }

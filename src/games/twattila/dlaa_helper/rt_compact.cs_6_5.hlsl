@@ -192,7 +192,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     if (severs) {
       const bool3 cut_corner = CutCorners(fourth, masked);
       // Garbage counts as standing: it goes empty alone, not the cluster to a corner that may lie far off.
-      const bool stands = left_out_triangle || (masked ? !any(cut_corner) : !all(cut_corner));
+      const bool stands = left_out_triangle || !NothingLeft(cut_corner, masked);
       state = (any(cut_corner) ? CORNER_CUT : 0u) | (stands ? STANDS : 0u);
     }
   }
