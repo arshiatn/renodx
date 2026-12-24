@@ -2773,11 +2773,20 @@ void PathTraceTexel(uint2 id) {
   const uint sky_set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u;
   Reservoir reservoir = (Reservoir)0;
   const uint2 untraced = uint2(id.x ^ 1u, id.y);  // with a checkerboard: its readers find this pixel's (rt_checkerboard.hlsli CheckerboardActive)
+  // An odd width's last column has its pair outside: there an untraced pixel takes the traced one to its left, as NRD does at the edge
+  // [NV: NRD 8f54396 REBLUR_PrePass.cs.hlsl:56-65]. NRD's other neighbour and its depth test (:61-62) are not here yet: R-3006b.
+  const uint2 beside = uint2(id.x + 1u, id.y);
+#if defined(CONTROL_LAST_COLUMN_LEFT)  // tests only: nobody writes it, an old frame's sky stays there
+  const bool serves_last_column = false;
+#else
+  const bool serves_last_column = bounce_field != 0u && (id.x & 1u) != 0u && beside.x + 1u == bounce_width;
+#endif
   if (position.w <= 0.f) {
     bounce[packed_id] = 0.f;
     if (reuse) StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, 0.f);
     if (sky_kept) own_sky[sky_set][id] = 0.f;
     if (sky_kept && bounce_field != 0u) own_sky[sky_set][untraced] = 0.f;
+    if (sky_kept && serves_last_column) own_sky[sky_set][beside] = 0.f;
     return;
   }
 #if defined(CONTROL_SUBSAMPLE)
@@ -2988,6 +2997,7 @@ void PathTraceTexel(uint2 id) {
 #undef REBLUR_PATH_HIT
   if (sky_kept) own_sky[sky_set][id] = float4(sky / samples * subsample_scale, 1.f);
   if (sky_kept && bounce_field != 0u) own_sky[sky_set][untraced] = (positions[untraced].w > 0.f) ? float4(sky / samples * subsample_scale, 1.f) : 0.f;
+  if (sky_kept && serves_last_column) own_sky[sky_set][beside] = (positions[beside].w > 0.f) ? float4(sky / samples * subsample_scale, 1.f) : 0.f;
   // REBLUR's hit distance: this texel's own rays' mean, with ReSTIR GI too (X23), not the reservoir's chosen sample's (a
   // pick by the target, which src: NRD README.md:523 says "cannot be simply passed"). CONTROL_NRD_CHOSEN_HIT: today's (the
   // reuse writes the chosen sample's, ReuseTexel).

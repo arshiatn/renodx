@@ -13,7 +13,9 @@
 //    bounce over OpenSky(n), under the harness's cube (quality_mode.hpp), a uniform cube (CONTROL: 1 either way),
 //    HARNESS_SKY's coloured cube and one brighter on +x (a sun side). Today: E_cos[cube] / Q16[cube], the cosine mean over
 //    SkyCalibration's 16 fixed directions; E_cos in closed form ((1 + n_a^2) / 8 +- n_a / 4 of each face, checked by a
-//    stratified integral). Exact: 1.
+//    stratified integral). Exact: 1. 3b (fixed values in either mode): with half the paths (a checkerboard's field 1 or 2) one frame
+//    writes the kept sky of every pixel, 42 and 43 wide; the 43rd column's is its left neighbour's where it is not traced. CONTROL
+//    CONTROL_LAST_COLUMN_LEFT: an old frame's stays there in every second row.
 // 4. The fog's sky texels (dlaa_helper/rt_fog.cs_6_5.hlsl with FOG_LIGHTS): the same view all sky, then all a wall 1000 m
 //    away (past FOG_RANGE), a roof shading part of each march from the sun and two lights. Today: a sky texel sun 1, no
 //    glow. Exact: the wall's values (the same march), within the storage's rounding.
@@ -1616,6 +1618,72 @@ int main(int argc, char** argv) {
     }
     std::printf("sky: E_cos closed form within 1e-4 of the stratified integral at the five axis normals\n");
     conclude("3 Path-Traced Ambient's sky on open surfaces", sky_verdict, true);
+
+    // 3b: on the first normal's patch.
+    {
+      constexpr uint32_t KEPT_WIDTH = 64;
+      constexpr uint32_t DOWN = 21;
+      constexpr uint32_t PATH_SUN_LIGHT = 2097152u;
+      ComPtr<ID3D12Resource> kept_texture = texture(KEPT_WIDTH, DOWN, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      const uint16_t old_light = DirectX::PackedVector::XMConvertFloatToHalf(7.f);
+      const std::array<uint16_t, 4> old_texel = {old_light, old_light, old_light, DirectX::PackedVector::XMConvertFloatToHalf(0.5f)};
+      const std::vector<std::array<uint16_t, 4>> old_sky(size_t{KEPT_WIDTH} * DOWN, old_texel);
+      bool right = true;
+      bool seen = true;
+      for (const bool control : {false, true}) {
+        std::vector<std::wstring> defines;
+        if (control) defines.push_back(L"CONTROL_LAST_COLUMN_LEFT");
+        Pass half_paths;
+        CHECK(make_pass(L"rt_path.cs_6_5.hlsl", defines, &half_paths));
+        bind_pass(&half_paths, {{"scene", scene.tlas.Get()},
+                                {"position_pool", scene.vertices.Get()},
+                                {"positions", positions_texture.Get()},
+                                {"sun", sun_texture.Get()},
+                                {"guide_normals", normals_texture.Get()},
+                                {"bounce", bounce_texture.Get()},
+                                {"own_sky", kept_texture.Get()}});
+        set_uint(&half_paths, "Settings", "height", DOWN);
+        set_uint(&half_paths, "Settings", "frame", 1);
+        set_uint(&half_paths, "Paths", "bounce_height", DOWN);
+        set_uint(&half_paths, "Paths", "bounce_scale", 1);
+        set_uint(&half_paths, "Paths", "path_flags", PATH_GUIDES | PATH_AMBIENT | PATH_KEEP_CUBE | PATH_SUN_LIGHT);
+        set_uint(&half_paths, "Paths", "path_samples", 1);
+        set_uint(&half_paths, "Paths", "path_bounces", 1);
+        set_float(&half_paths, "Paths", "bounce_range", 10.f);
+        set_float(&half_paths, "Paths", "sky_range", 10.f);
+        for (const uint32_t across : {42u, 43u}) {
+          for (const uint32_t field : {1u, 2u}) {
+            fill(kept_texture.Get(), old_sky.data(), 8);
+            CHECK(execute());
+            set_uint(&half_paths, "Settings", "width", across);
+            set_uint(&half_paths, "Paths", "bounce_width", across);
+            set_uint(&half_paths, "Paths", "bounce_field", field);
+            CHECK(dispatch(&half_paths, (across + 1) / 2, DOWN));
+            const std::vector<uint8_t> kept = read(kept_texture.Get(), 8);
+            uint32_t old_ones = 0;
+            uint32_t unlike_left = 0;
+            uint32_t untraced_rows = 0;
+            for (uint32_t y = 0; y < DOWN; ++y) {
+              const size_t row = size_t{y} * KEPT_WIDTH;
+              for (uint32_t x = 0; x < across; ++x) old_ones += (half_at(kept, (row + x) * 4 + 3) != 1.0) ? 1 : 0;
+              if (across % 2 == 0 || (y + field) % 2 == 0) continue;
+              ++untraced_rows;
+              unlike_left += (std::memcmp(kept.data() + (row + across - 1) * 8, kept.data() + (row + across - 2) * 8, 8) != 0) ? 1 : 0;
+            }
+            if (control) {
+              seen = seen && old_ones == untraced_rows && unlike_left == untraced_rows;
+            } else {
+              right = right && old_ones == 0 && unlike_left == 0;
+            }
+            std::printf("3b %u wide, field %u%s: %u pixels with an old frame's sky, %u of %u last ones unlike their left neighbour\n", across, field,
+                        control ? ", CONTROL" : "", old_ones, unlike_left, untraced_rows);
+          }
+        }
+      }
+      std::printf("%s 3b one frame of half the paths writes every pixel's kept sky: %s; CONTROL without the last column %s\n", (right && seen) ? "PASS" : "FAIL",
+                  right ? "holds" : "FAILS", seen ? "fails" : "is NOT seen");
+      if (!right || !seen) ++failures;
+    }
   }
 
   // Part 4: the fog's sky texels (rt_fog.cs_6_5.hlsl: the sun's shafts and, with FOG_LIGHTS, the torches' light along each
