@@ -1174,8 +1174,8 @@ void ConeReaches(float ray_length, inout PathCone cone) {
 #error PATH_NEEAT needs PATH_REGIR: the whole list and RTXDI's random numbers
 #endif
 #include "./rt_neeat.hlsli"
-// Builds apart, not a branch (rt_d3d12.hpp neeat_twins_): with both ways to pick in one build a day's paths, which pick no torch, took 16 %
-// longer [NV: RTXPT compiles its light picking in or out, Sample.cpp:1313 PT_NEE_ENABLED].
+// Builds apart, not a branch (rt_d3d12.hpp neeat_twins_): with both ways to pick in one build a day's paths, which pick no torch, took 9 to
+// 10 % longer [NV: RTXPT compiles its light picking in or out, Sample.cpp:1313 PT_NEE_ENABLED].
 // Where a surface stands in its path, for NEE-AT's pick there: PathRadiance and SHaRC's update keep it.
 struct PathPlace {
   uint2 pixel;        // the render pixel the path belongs to: its votes and its tile's list
