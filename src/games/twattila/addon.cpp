@@ -5071,10 +5071,11 @@ bool AttachAddon() {
       renodx::utils::log::w("[Total War] 64-bit Attila: not the port's exe or product name (", exe_name,
                             "): the add-on runs as on the port");
     }
-    // The port's other renderers: swapchain_v2 leaves their swap chains alone. Before swapchain::Use reads it.
+    // The port's other renderers: their swap chains and shaders are left alone. Before swapchain::Use and shader::Use read it.
     renodx::mods::swapchain::ignored_device_apis = {reshade::api::device_api::d3d9, reshade::api::device_api::d3d10,
                                                     reshade::api::device_api::d3d12, reshade::api::device_api::opengl,
                                                     reshade::api::device_api::vulkan};
+    renodx::mods::shader::ignored_device_apis = renodx::mods::swapchain::ignored_device_apis;
     // Ropes and nets are Ray Reconstruction's surface where they are drawn.
     twattila::anti_aliasing::surface_guides_shader = __aa_rr_surface_guides;
   }
