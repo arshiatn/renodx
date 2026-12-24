@@ -1,4 +1,5 @@
 # The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B21; W1-W13: the picture before particles, R-203; F1-F6: FSR's masks, R-2671).
+# R3, R4: Rome II's table of readers (its addon.cpp's own hashes) and exposure shader, `before_tonemap.exe R <the folder with src>`.
 # Static bars here: the addon registers the scene's readers after the particles' layer (B1c), its table is tests.cpp's.
 # -Mutants: each mutant applied to a mirror of this tree's src folders in the test folder (the worktree is never
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
@@ -9,6 +10,8 @@
 # Each build goes through tools\tw's build queue (lab\build_lock.py) and holds no ticket.
 # -Light <game folders, comma-separated>: bars G1 and G2 alone, the place after the tone mapper, each game with its own built
 # passes (build\<game>.include) and the lines of its Update() that say what the frame is. Planted faults, each its bar must name.
+# A game whose place after the tone mapper is the display's encoding (its encoded_frame line: Rome II) has bar R5 in their place;
+# planted: that line gone.
 # G1: a game's linear_frame line gone; that line for the HDR modes alone; a game whose passes are compiled for light, with
 # passes that are not (twwarhammer's). G2, in the first game: the header's hook for the frame's first draw taken at every draw.
 # -Step build: every program of the other switches, nothing run (under one hold of the build queue: build_lock.py run -- this);
@@ -97,21 +100,25 @@ if ($Light) {
   if (-not $NoLock) { Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force }
   $failed = @()
   $games = @($Light -split ',')
+  $twiceAsked = $false  # G2's fault: once, in the first game that has the bar
   foreach ($game in $games) {
     $source = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\$game\addon.cpp"))
     $update = [regex]::Match($source, '(?s)auto aa_settings = twattila::feature_settings::AaSettings\(aa_sliders\);(.*?)twattila::anti_aliasing::Update\(swapchain, aa_settings\);')
     if (-not $update.Success) { throw "$game`: its Update() has no anti-aliasing settings" }
-    $lines = @([regex]::Matches($update.Groups[1].Value, '(?m)^\s*aa_settings\.(frame_gamma|linear_frame) = [^;]*;') | ForEach-Object { $_.Value.Trim() })
+    $lines = @([regex]::Matches($update.Groups[1].Value, '(?m)^\s*aa_settings\.(frame_gamma|linear_frame|encoded_frame) = [^;]*;') | ForEach-Object { $_.Value.Trim() })
     $compiled = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\$game\aa_dlaa_prepare.cs_5_0.hlsl")).Contains('#define TW_AA_FRAME_LINEAR 1')
-    foreach ($planted in @('', 'planted') + @(if (-not $compiled) { 'hdr_alone' }) + @(if ($game -eq $games[0]) { 'twice' })) {
+    $encoded = [bool]($lines -match 'encoded_frame = true')
+    $twice = -not $encoded -and -not $twiceAsked
+    if ($twice) { $twiceAsked = $true }
+    foreach ($planted in @('', 'planted') + @(if (-not $compiled -and -not $encoded) { 'hdr_alone' }) + @(if ($twice) { 'twice' })) {
       $name = "$game$(if ($planted) { "_$planted" })"
-      $kills = $(if ($planted -eq 'twice') { 'G2' } else { 'G1' })
+      $kills = $(if ($planted -eq 'twice') { 'G2' } elseif ($encoded) { 'R5' } else { 'G1' })
       $folder = Join-Path $OutDir $name
       New-Item -ItemType Directory -Force -Path $folder | Out-Null
       $Include = Join-Path $repairRoot "build\$(if ($planted -eq 'planted' -and $compiled) { 'twwarhammer' } else { $game }).include"
       if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h" }
       $used = $lines
-      if ($planted -eq 'planted') { $used = @($lines | Where-Object { $_ -notmatch 'linear_frame' }) }
+      if ($planted -eq 'planted') { $used = @($lines | Where-Object { $_ -notmatch $(if ($encoded) { 'encoded_frame' } else { 'linear_frame' }) }) }
       if ($planted -eq 'hdr_alone') { $used = @($lines | ForEach-Object { $_ -replace 'linear_frame = .*', 'linear_frame = IsHDRMode();' }) }
       if ($kills -eq 'G1' -and $planted -and -not $compiled -and -not (Compare-Object $lines $used)) { $failed += "$name`: its fault is the game's own text"; continue }
       [IO.File]::WriteAllLines((Join-Path $folder 'frame_light_lines.inc'), [string[]]$used)
@@ -119,10 +126,10 @@ if ($Light) {
       $lightExe = Join-Path $folder 'frame_light.exe'
       $root = $repairRoot
       if ($planted -eq 'twice' -and $Step -ne 'run') {
-        $root = New-FaultyMirror @{ Old = '  } else if (first_draw || Temporal(runtime.settings.method)) {'; New = '  } else if (true || Temporal(runtime.settings.method)) {' }
+        $root = New-FaultyMirror @{ Old = '  } else if (first_draw) {'; New = '  } else {' }
         if (-not $root) { $failed += "$name`: its text is not there exactly once"; continue }
       }
-      if ((Build-Test $root $lightExe @('/DTW_FRAME_LIGHT', "/DTW_FRAME_LINEAR_PASSES=$([int]$compiled)", "/DTW_FRAME_SDR_LIGHT=$([int]($game -match '^twwarhammer2?$'))", "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
+      if ((Build-Test $root $lightExe @('/DTW_FRAME_LIGHT', "/DTW_FRAME_LINEAR_PASSES=$([int]$compiled)", "/DTW_FRAME_ENCODED=$([int]$encoded)", "/DTW_FRAME_SDR_LIGHT=$([int]($game -match '^twwarhammer2?$'))", "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
       if ($Step -eq 'build') { continue }
       $lightRun = Invoke-Test $lightExe
       if ($planted) {
@@ -180,7 +187,7 @@ $mutantList = @(
   @{ Name = 'M23'; Kills = 'B19'; Old = "  if (later) {`n    // DLSS's result"; New = "  if (!later) {`n    // DLSS's result" },
   @{ Name = 'M24'; Kills = 'B19'; Old = "  if (later) {`n    // DLSS's result"; New = "  if (later) {`n    frame_generation::KeepOutput(native, target.Get());`n    // DLSS's result" },
   @{ Name = 'M25'; Kills = 'B19'; Old = 'runtime.sharpened_frame != runtime.frame && '; New = '' },
-  @{ Name = 'M26'; Kills = 'B20'; Old = '(method == Method::DLAA && !runtime.settings.tone_mapped_root)'; New = '(false)' },
+  @{ Name = 'M26'; Kills = 'B20'; Old = '(method == Method::DLAA && !runtime.settings.tone_mapped_root && !runtime.settings.encoded_frame)'; New = '(false)' },
   @{ Name = 'M27'; Kills = 'B20'; Old = 'method == Method::DLAA, runtime.settings.tone_mapped_root),'; New = 'method == Method::DLAA, true),' },
   @{ Name = 'M28'; Kills = 'B8c'; Old = '&& upscaler_feed::NamedPreset(settings.dlaa_preset, settings.render_scale) == upscaler_feed::PRESET_K));'; New = '&& settings.dlaa_preset == upscaler_feed::PRESET_K));' },
   # The inverse without the jitter the depth was drawn with; last frame's rows from its own eye.
@@ -227,7 +234,7 @@ $mutantList = @(
   # Wiring: the tone mapper's scale not handed over.
   @{ Name = 'M53'; Arguments = 'F'; Kills = 'F1'; Old = '            (difference ? exposure.srv.Get() : nullptr)},'; New = '            nullptr},' }
 )
-if ($Only) { $Only = Get-PartNames $Only @(@($mutantList.Name) + 'factor' + 'white') }
+if ($Only) { $Only = Get-PartNames $Only @(@($mutantList.Name) + 'factor' + 'white' + 'ring' + 'points') }
 
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
 if ($NoLock) {
@@ -236,7 +243,7 @@ if ($NoLock) {
   Import-Module $lockModule -Force
 }
 $failed = @()
-foreach ($arguments in @(), @('S', $repairRoot)) {
+foreach ($arguments in @(), @('S', $repairRoot), @('R', $repairRoot)) {
   if ($Step -eq 'build') { continue }
   $run = Invoke-Test $exe $arguments
   if ($run.Code -ne 0 -or -not ($run.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "this tree's run $arguments`: exit $($run.Code)" }
@@ -248,6 +255,12 @@ if ($Mutants) {
     if ($Step -eq 'build' -or ($Only -and $Only -notcontains $fault)) { continue }
     $faultRun = Invoke-Test $exe @('F', $fault, (Join-Path $repairRoot 'src\games\twattila'))
     if (@($faultRun.Lines | Where-Object { $_ -match '^FAIL F1 line' }).Count -eq 0) { $failed += "${fault}: NOT KILLED (by F1)" } else { "${fault}: killed by F1" }
+  }
+  # Rome II's: the selection ring missing among its late draws (R4); the exposure from Attila's half of the points (R3).
+  foreach ($fault in @{ Name = 'ring'; Kills = 'R4' }, @{ Name = 'points'; Kills = 'R3' }) {
+    if ($Step -eq 'build' -or ($Only -and $Only -notcontains $fault.Name)) { continue }
+    $faultRun = Invoke-Test $exe @('R', $repairRoot, $fault.Name)
+    if (@($faultRun.Lines | Where-Object { $_ -match "^FAIL $($fault.Kills) line" }).Count -eq 0) { $failed += "$($fault.Name): NOT KILLED (by $($fault.Kills))" } else { "$($fault.Name): killed by $($fault.Kills)" }
   }
   foreach ($mutant in $mutantList) {
     if ($Only -and $Only -notcontains $mutant.Name) { continue }

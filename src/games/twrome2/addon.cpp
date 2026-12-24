@@ -543,8 +543,8 @@ void BuildRuntimeData() {
   for (const uint32_t hash : POINT_LIGHT_SHADERS) {
     custom_shaders.erase(hash);
   }
-  // The depth of field passes (16-bit targets, before the tone mapper) are not the tone mapper: anti-aliasing / DLSS
-  // and the screen-space shadows' frame end come after the tone mapper's draw only.
+  // The depth of field passes (16-bit targets, between the tone mapper EE1DA45C and hdr_to_screen) are neither of the two: the
+  // upscaler's place, anti-aliasing and the screen-space shadows' frame end go by those two alone.
   for (const uint32_t depth_of_field : {0xA674585Bu, 0x25BD6591u, 0xE0885F7Fu, 0x30F36F29u}) {
     custom_shaders[depth_of_field].on_drawn = nullptr;
   }
@@ -1547,7 +1547,7 @@ HMODULE addon_module_handle = nullptr;
 twattila::feature_settings::SssSliders sss_sliders;
 // Smoke Shadows without rays (Experimental, off; twattila/smoke_map.hpp): the particles Smoke Shadows' quad shaders stream.
 twattila::smoke_map::Sliders smoke_map_sliders;
-twattila::feature_settings::AaSliders aa_sliders;
+twattila::feature_settings::AaSliders aa_sliders = {.dlss_input = 0.f};
 // Skip the Shadow Maps (Experimental, off): Ray-Traced Shadows Only with the rays' sun shadows (rt_scene InstallShadowsOnly).
 float rays_skip_cascades_row = 0.f;
 float shadow_pass_row = 0.f;  // Skip the Game's Shadow Map Work (twattila/shadow_pass.hpp: Rome II's one-argument Render)
@@ -1803,6 +1803,26 @@ constexpr std::array<uint32_t, 10> FOLIAGE_VERTEX_SHADERS = {0x41FE62A8, 0x0DEC7
 constexpr std::array<uint32_t, 14> AFTER_FOLIAGE_VERTEX_SHADERS = {0x59431BB2, 0x658FEA51, 0xF343950E, 0x3E086AFB, 0x54FB9355,
                                                                    0xEBB7BFED, 0x95A90798, 0xB08CD963, 0xD2EC24BD, 0x2C1F0C31,
                                                                    0x60DAA886, 0xA5EA617C, 0x40551D07, 0x4F90C2B5};
+
+// The upscaler before the tone mapper (anti_aliasing.hpp Settings::before_tone_map), as Attila's (twattila/addon.cpp
+// SCENE_READERS): the passes that read the lit scene, the frame's first one first (71 frame traces). t00 reads its points from a
+// 1x1 texture that 60373D72 wrote last frame; t09 and t10, which ship and are in no trace, from their constants (b1). All three
+// as {log10 black, black, log10 white, white} (exposure.cs_5_0.hlsl).
+// Not here: D1672A46, the constant tone mappers' bright pass (bloom03): it reads the lit scene for portraits alone, behind the
+// tone mapper. The depth of field (A674585B, 25BD6591, their blurs) and the god rays (FA742BD3 and its two blurs) are drawn
+// behind the tone mapper, from its output and the depth: with the upscaler before it, at the display's size.
+constexpr std::array<twattila::anti_aliasing::SceneReader, 4> SCENE_READERS = {{
+    {.shader_hash = 0xAD818F92, .scene_slot = 0},  // luma / bloom downsample
+    {.shader_hash = 0xEE1DA45C, .scene_slot = 1, .tone_mapper = true, .points_slot = 0},         // t00
+    {.shader_hash = 0x32F67EF7, .scene_slot = 0, .tone_mapper = true, .constant_points = true},  // t09
+    {.shader_hash = 0x682B15ED, .scene_slot = 0, .tone_mapper = true, .constant_points = true},  // t10
+}};
+constexpr std::array<uint32_t, 1> SCENE_POINTS_SHADERS = {0x60373D72};
+// What the engine can draw into the lit scene between the first reader above and the tone mapper: its 3D UI materials and the unit
+// indicators. The selection ring 8466C20C is drawn there in 27 of the 71 traces: from the next frame on the upscaler runs at the
+// tone mapper, with the ring in the scene (anti_aliasing.hpp OnLateSceneDraw).
+constexpr std::array<uint32_t, 10> SCENE_LATE_DRAWS = {0x8466C20C, 0x6C744732, 0x30C1FF16, 0x04DCC8C4, 0x082B927B,
+                                                       0x151B66CB, 0x8B2DA6D2, 0x92574657, 0xBE32C366, 0xA7CDABD6};
 
 // The game's passes that read render-size textures at the display's size (texture slots), below 100%, and the
 // half-size passes drawn whole (their readers: view_share::WHOLE_TEXTURES).
@@ -2146,6 +2166,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   aa_settings.main_focal = small_soldiers_as_sprites != 0.f;
   // DLAA's and CMAA2's passes in the frame's own curve (the swap chain proxy's decode: 2.2 with Gamma Correction on).
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
+  aa_settings.encoded_frame = true;  // hdr_to_screen's output: the After places take the display's encoding
   if (game_msaa) {
     aa_settings.frame_generation = 0;
   }
@@ -2763,6 +2784,7 @@ void ConfigureAddon() {
                                              .engine_code = &engine_code_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce, .light_ratio = &rt_sliders.light_ratio,
                                              .texts = &PAGE_TEXTS,
+                                             .has_dlss_input = true,
                                              .foliage_light_tested = false,
                                              .smoke_map_tested = false,
                                              .smoke_shadows_tested = false,
@@ -2971,6 +2993,12 @@ bool AttachAddon() {
   twattila::light_bounce::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
   twattila::screen_space_shadows::SetSmokeOcclusion(&twattila::smoke_map::Occlusion);
+  // After every other hook on the same draws: the render scale's share of them is bound then, and the upscaler's goes over it.
+  twattila::anti_aliasing::InstallSceneReaders({.readers = SCENE_READERS,
+                                                .points_shaders = SCENE_POINTS_SHADERS,
+                                                .exposure_shader = __exposure,
+                                                .late_draws = SCENE_LATE_DRAWS,
+                                                .tone_mapper_format = DXGI_FORMAT_R11G11B10_FLOAT});
 
   twattila::device_loss::InstallLast();
 
