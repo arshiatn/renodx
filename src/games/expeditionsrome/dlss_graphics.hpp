@@ -731,7 +731,9 @@ inline bool Evaluate(Frame* frame, bool replace) {
               frame->generation);
     return false;
   }
-  if (frame->temporal_upscaling && (frame->source_width != frame->render_width || frame->source_height != frame->render_height)
+  // Padding to 4 (this game's: 2573x1448 in 2576x1448) keeps the steps of 4.
+  if (frame->temporal_upscaling
+      && (frame->source_width > (frame->render_width + 3) / 4 * 4 || frame->source_height > (frame->render_height + 3) / 4 * 4)
       && buffer_multiple.exchange(8) != 8) {
     renodx::utils::log::i("[Rome AA] The game pads ", frame->render_width, "x", frame->render_height, " to ",
                           frame->source_width, "x", frame->source_height, ": render sizes in multiples of 8 from now on.");

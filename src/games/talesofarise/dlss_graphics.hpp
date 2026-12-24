@@ -449,8 +449,9 @@ struct LiveScale {
 } live;
 constexpr uint32_t MAX_LIVE_RETRIES = 5;
 // UE pads its render-size buffers to multiples of 4 (8 in later versions: switched to once seen). DLSS render sizes
-// (engine_scale.hpp RenderPercentage) are whole units of the output's aspect ratio in those multiples: the view fills its buffer (the output-size
-// post-processing samples the buffer's UVs) and both axes get exactly the same scale (no custom-scale shimmer).
+// (engine_scale.hpp RenderPercentage) are whole units of the output's aspect ratio in those multiples: the view fills its
+// buffer (the output-size post-processing samples the buffer's UVs) and both axes get exactly the same scale (no
+// custom-scale shimmer).
 std::atomic<uint32_t> buffer_multiple = 4;
 
 
@@ -992,7 +993,9 @@ bool Evaluate(Frame* frame, bool replace) {
               frame->generation);
     return false;
   }
-  if (frame->temporal_upscaling && (frame->source_width != frame->render_width || frame->source_height != frame->render_height)
+  // Padding to 4 (this game's) keeps the steps of 4.
+  if (frame->temporal_upscaling
+      && (frame->source_width > (frame->render_width + 3) / 4 * 4 || frame->source_height > (frame->render_height + 3) / 4 * 4)
       && buffer_multiple.exchange(8) != 8) {
     renodx::utils::log::i("[Tales DLSS] The game pads ", frame->render_width, "x", frame->render_height, " to ",
                           frame->source_width, "x", frame->source_height, ": render sizes in multiples of 8 from now on.");
