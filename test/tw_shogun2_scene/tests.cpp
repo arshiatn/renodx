@@ -11,7 +11,7 @@
 //    through their out-of-view capture, in the main view's own depth-only draws not at all. What waves (cloth, sails, their symbols, models
 //    the wind bends, ropes, flags) every frame and never as a soldier, in the shadow passes' list too (TestSoldiers). Captured in two
 //    frames whose time, matrix or vertices alone changed, in the same buffers, each of its corners is where the game's vertex shader puts
-//    it in that frame, bit for bit (TestWaving), a shader the add-on replaces too; two ships' sails of one mesh both. CONTROL: the two
+//    it in that frame, bit for bit (TestWaving), a shader the add-on replaces too; two ships' sails of one mesh both, two cloths of one buffer too. CONTROL: the two
 //    frames are apart.
 //    The campaign's trees out of view (TestCampaignTree): SCENE_SHADERS has their shadow pass's draws (0xBBB96766 with 0xC50046F7, its t0)
 //    placed; the capture puts every corner where the game's TEXCOORD0 does (1e-5 of the terms' sum) with the game's UV (as halves), an
@@ -321,7 +321,7 @@ constexpr auto SCENE_CASES = std::to_array<SceneCase>({
     {.name = "leaves", .vertex_shader = "F04F45BE", .pixel_shader = "09117812", .foliage = true, .cutoff = 50.f / 255.f},
     {.name = "grass", .vertex_shader = "B7A0270E", .pixel_shader = "8A716BD4", .foliage = true},
     {.name = "campaign trees", .vertex_shader = "BBB96766", .pixel_shader = "7E28C38F", .foliage = true, .cutoff = 64.f / 255.f},
-    {.name = "cloth", .vertex_shader = "BDFF60D4", .pixel_shader = "0FBCC65A", .foliage = true, .dynamic = true},
+    {.name = "cloth", .vertex_shader = "BDFF60D4", .pixel_shader = "0FBCC65A", .foliage = true, .dynamic = true, .every_draw = true},
     {.name = "sails", .vertex_shader = "D5EA871E", .pixel_shader = "BD5BC56A", .foliage = true, .dynamic = true, .rigid = true, .every_draw = true},
     {.name = "sail symbols", .vertex_shader = "B6498207", .pixel_shader = "23FE98A1", .foliage = true, .dynamic = true, .rigid = true, .every_draw = true},
     {.name = "models the wind bends", .vertex_shader = "0798A33F", .pixel_shader = "557A56D5", .foliage = true, .dynamic = true, .rigid = true},
@@ -405,13 +405,16 @@ void TestScene() {
   }
 }
 
-// The shadow passes' moving draws: only the two soldiers' count as soldiers (rt_core's `unit`).
+// The shadow passes' moving draws: only the two soldiers' count as soldiers (rt_core's `unit`); each draw of the sails is taken, as in
+// view (their matrix is not in the key), of no other (a thin cloth's four cascades would shade four times).
 void TestSoldiers() {
   for (const auto& shader : rays::SCENE_SHADERS) {
     if (!shader.dynamic) continue;
     const bool soldier = !shader.rigid && !shader.thin && !shader.grass && !shader.sun_facing;
     Check(soldier == (shader.hash == 0xA22FA941u || shader.hash == 0x1E0425DEu), "scene: shadow draws of 0x%08X: %s", shader.hash,
           soldier ? "soldiers" : "no soldiers");
+    Check(shader.every_draw == (shader.hash == 0xA42F9EDEu || shader.hash == 0xF7EDF855u), "scene: shadow draws of 0x%08X: %s", shader.hash,
+          shader.every_draw ? "each draw" : "one a key");
   }
 }
 
@@ -421,16 +424,16 @@ struct WavingCase {
   const char* pixel_shader;
   size_t first_row = 0;   // the constants that move it (one buffer for b0-b4), changed between the frames
   size_t rows = 0;        // none: the processor moves it, its vertices change
-  bool ships = false;     // one mesh drawn twice a frame, each time under its own matrix
+  bool twice = false;     // drawn twice a frame too, its matrix (two ships) or its vertices written anew between the draws
   bool replaced = false;  // the add-on's own version is drawn (shaders/clothvelocity00, flagvelocity00): other bytes, the game's hash
 };
 
 constexpr auto WAVING_CASES = std::to_array<WavingCase>({
     {.name = "models the wind bends", .vertex_shader = "0798A33F", .pixel_shader = "557A56D5", .first_row = 35, .rows = 1},  // time_in_sec
     {.name = "campaign flags", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .first_row = 35, .rows = 1, .replaced = true},
-    {.name = "sails", .vertex_shader = "D5EA871E", .pixel_shader = "BD5BC56A", .rows = 3, .ships = true},  // world_matrix
-    {.name = "sail symbols", .vertex_shader = "B6498207", .pixel_shader = "23FE98A1", .rows = 3, .ships = true},
-    {.name = "cloth", .vertex_shader = "BDFF60D4", .pixel_shader = "0FBCC65A", .replaced = true},
+    {.name = "sails", .vertex_shader = "D5EA871E", .pixel_shader = "BD5BC56A", .rows = 3, .twice = true},  // world_matrix
+    {.name = "sail symbols", .vertex_shader = "B6498207", .pixel_shader = "23FE98A1", .rows = 3, .twice = true},
+    {.name = "cloth", .vertex_shader = "BDFF60D4", .pixel_shader = "0FBCC65A", .twice = true, .replaced = true},
 });
 
 // SceneDraw, then rt_core's Capture, frame after frame in the same buffers (their key stays), against the game's vertex shader streamed out
@@ -532,7 +535,7 @@ void TestWaving() {
     };
     capture(std::array<size_t, 1>{0});
     capture(std::array<size_t, 1>{1});
-    if (waving.ships) capture(std::array<size_t, 2>{0, 1});
+    if (waving.twice) capture(std::array<size_t, 2>{0, 1});
     context->ClearState();
   }
   runtime.objects = {};  // the captured vertices' 0.8 GB

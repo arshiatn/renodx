@@ -575,13 +575,6 @@ constexpr auto OnAoFilterSunDraw = []<typename Context>(Context& command) -> ren
   if (!applied_logged.exchange(true, std::memory_order_relaxed)) {
     renodx::utils::log::i(std::format("[Shogun 2] AO filter: applied at a sun light draw ({} x {})", viewport.Width, viewport.Height));
   }
-  // Once each: whether the game writes its motion vectors with every Anti-Aliasing choice is known with its DLSS alone.
-  static std::array<std::atomic_bool, 2> motion_logged = {};
-  if (const bool there = static_cast<bool>(twshogun2::game_velocity::Take());
-      !motion_logged[there ? 1 : 0].exchange(true, std::memory_order_relaxed)) {
-    renodx::utils::log::i(std::format("[Shogun 2] AO filter: the game's motion vectors at the sun light: {}",
-                                      (there ? "there" : "not there (camera motion only)")));
-  }
   return {};
 };
 
@@ -2546,8 +2539,16 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                   .take = tw::line_sweep_ao::TakeResult,
                                   .scale = (shader_injection.ssao_resolution != 0.f ? 2.f : 1.f),
                                   .motion = [] {
+                                    auto velocity = twshogun2::game_velocity::Take();
+                                    // Once each: whether the game writes its motion vectors with every Anti-Aliasing choice is known
+                                    // with its DLSS alone.
+                                    static std::array<std::atomic_bool, 2> logged = {};
+                                    if (!logged[velocity ? 1 : 0].exchange(true, std::memory_order_relaxed)) {
+                                      renodx::utils::log::i(std::format("[Shogun 2] AO filter: the game's motion vectors at the sun light: {}",
+                                                                        (velocity ? "there" : "not there (camera motion only)")));
+                                    }
                                     return twattila::ao_filter::GameMotion{
-                                        .velocity = twshogun2::game_velocity::Take(),
+                                        .velocity = std::move(velocity),
                                         .redrawn = twshogun2::object_velocity::Redrawn(),
                                     };
                                   },

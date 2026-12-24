@@ -21,6 +21,9 @@
 //      the plate the same bytes with flags 4 and 1; everything without a motion of its own the same bytes with and without the game's
 //      textures; no velocity this frame: the same bytes as without the feature, though its flags are there.
 //   5  The watcher that finds the game's velocity target (twshogun2completeedition/game_velocity.hpp).
+//   6  Part 4's frames through OnSunDraw, the game's G-buffer at the sun draw's slots, its first two targets all 255 (as flags: a motion of
+//      its own everywhere): the same bytes as part 4's way with everything handed over (bar 0), which are not those without a motion; the
+//      draw then reads the add-on's AO. FAULT, a program of its own: ao_filter.hpp with the flags read one slot too low.
 // FAULTS: each a change of our text or of what the host hands over, which must fail its part.
 // tests.exe <repository> <RTXPT's Rtxpt folder>
 #include <windows.h>
@@ -882,9 +885,14 @@ struct MotionFaults {
   bool display_pixels = false;  // the velocity in the display's pixels
 };
 
-void MovingThings(const std::array<UINT, 2>& view, const MotionFaults& faults) {
+const std::vector<MotionFrame>& MotionFrames(const std::array<UINT, 2>& view) {
   static std::map<std::array<UINT, 2>, std::vector<MotionFrame>> made;
   if (!made.contains(view)) made[view] = MakeMotionFrames(view);
+  return made[view];
+}
+
+void MovingThings(const std::array<UINT, 2>& view, const MotionFaults& faults) {
+  const std::vector<MotionFrame>& frames = MotionFrames(view);
   // What the resolve is handed: everything; the same with the plate's flags 1 for its 4; no velocity this frame, its flags all the same;
   // nothing.
   enum Arm : size_t { ALL, PLATE_LIT, NO_VELOCITY, NONE, ARMS };
@@ -904,7 +912,7 @@ void MovingThings(const std::array<UINT, 2>& view, const MotionFaults& faults) {
   std::array<size_t, THINGS.size()> texels = {}, off = {};
   std::array<double, THINGS.size()> worst = {};
   size_t plate_apart = 0, still_apart = 0, still_texels = 0, unbound_apart = 0;
-  for (const MotionFrame& frame : made[view]) {
+  for (const MotionFrame& frame : frames) {
     ++runtime.frame;
     std::array<std::vector<uint32_t>, ARMS> histories;
     std::array<std::vector<uint64_t>, ARMS> pictures;
@@ -921,7 +929,7 @@ void MovingThings(const std::array<UINT, 2>& view, const MotionFaults& faults) {
                                frame.raw.srv.Get(), inputs);
       histories[arm] = Read<uint32_t>(runtime.objects.history[runtime.objects.history_index].texture.Get());
       pictures[arm] = Read<uint64_t>(runtime.objects.output.texture.Get());
-      if (arm == ALL && &frame != &made[view].front()) {
+      if (arm == ALL && &frame != &frames.front()) {
         const std::vector<float> ours = ReadHalf(runtime.objects.history[runtime.objects.history_index].texture.Get(), 2);
         for (UINT y = 0; y < half[1]; ++y) {
           for (UINT x = 0; x < half[0]; ++x) {
@@ -1015,6 +1023,81 @@ void Watcher() {
   velocity::Uninstall();
 }
 
+// ------------------------------------------------------------------------------------------------------------------- 6
+void SunDraws(const std::array<UINT, 2>& view) {
+  // The slots of SUN_DRAWS' first (ray_tracing.hpp), its ao_slot as addon.cpp's AO_FILTER_DRAWS has it; the camera is in Attila's layout.
+  constexpr twattila::light_bounce::SunDraw SUN = {.gbuffer_slot = 7, .ao_slot = 5};
+  static ComPtr<ID3D11ShaderResourceView> drawn_ao;
+  static filter::GameMotion drawn_motion;
+  const filter::TileAo tile = {.take = [](float) { return drawn_ao; }, .scale = 2.f, .motion = [] { return drawn_motion; }};
+  mock::Swapchain swapchain;
+  swapchain.owner = &game_device;
+  game_device.back_buffer.texture.width = WIDTH;
+  game_device.back_buffer.texture.height = HEIGHT;
+  SetView(view);
+  auto& runtime = filter::internal::runtime;
+  enum Arm : size_t { SUN_DRAW, HANDED_OVER, NO_MOTION, ARMS };
+  std::array<filter::internal::DeviceObjects, ARMS> objects;
+  runtime.objects = {};
+  runtime.filtered_frame = UINT64_MAX;
+  const Texture game_ao = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, std::vector<uint8_t>(size_t{WIDTH} * HEIGHT, 0xffu).data(), 1);
+  const Texture gbuffer = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, std::vector<uint32_t>(size_t{WIDTH} * HEIGHT, ~0u).data());
+  size_t apart = 0, moved = 0, unread = 0;
+  for (const MotionFrame& frame : MotionFrames(view)) {
+    filter::Update(&swapchain, {.temporal = true, .denoise = true}, tile);
+    drawn_ao = frame.raw.srv;
+    drawn_motion = {.velocity = frame.velocity.srv, .redrawn = frame.redrawn.srv};
+    const ComPtr<ID3D11Buffer> camera = FilterCamera(*frame.camera, true);
+    std::array<std::vector<uint32_t>, ARMS> histories;
+    std::array<std::vector<uint64_t>, ARMS> pictures;
+    // The sun draw's last: it writes down that this frame is filtered.
+    for (const Arm arm : {HANDED_OVER, NO_MOTION, SUN_DRAW}) {
+      std::swap(runtime.objects, objects[arm]);
+      if (arm == SUN_DRAW) {
+        const std::array<ID3D11ShaderResourceView*, 6> views = {game_ao.srv.Get(), nullptr, gbuffer.srv.Get(), gbuffer.srv.Get(), frame.flags.srv.Get(), frame.depth.srv.Get()};
+        const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(view[0]), .Height = static_cast<float>(view[1]), .MaxDepth = 1.f};
+        context->ClearState();
+        context->PSSetShaderResources(SUN.ao_slot, static_cast<UINT>(views.size()), views.data());
+        context->PSSetConstantBuffers(SUN.camera_slot, 1, camera.GetAddressOf());
+        context->RSSetViewports(1, &viewport);
+        renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
+            .cmd_list = &cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &SUN};
+        filter::OnSunDraw.template operator()<twattila::light_bounce::SunDraw>(command);
+        ComPtr<ID3D11ShaderResourceView> read;
+        context->PSGetShaderResources(SUN.ao_slot, 1, &read);
+        unread += read != runtime.objects.output.srv || runtime.filtered_frame != runtime.frame;
+        context->ClearState();
+        if (!runtime.objects.output.texture) Stop("the sun draw's AO");
+      } else {
+        if (!filter::internal::Prepare(device.Get(), WIDTH, HEIGHT)) Stop("the filter's objects");
+        std::array<ID3D11ShaderResourceView*, 3> inputs = {};
+        if (arm == HANDED_OVER) inputs = filter::MotionInputs(drawn_motion, frame.flags.srv.Get());
+        filter::internal::Filter(context.Get(), game_ao.srv.Get(), frame.depth.srv.Get(), false, camera.Get(), nullptr, frame.raw.srv.Get(), inputs);
+      }
+      histories[arm] = Read<uint32_t>(runtime.objects.history[runtime.objects.history_index].texture.Get());
+      pictures[arm] = Read<uint64_t>(runtime.objects.output.texture.Get());
+      std::swap(runtime.objects, objects[arm]);
+    }
+    for (UINT y = 0; y < view[1]; ++y) {
+      for (size_t texel = size_t{y} * WIDTH; texel < size_t{y} * WIDTH + view[0]; ++texel) {
+        apart += pictures[SUN_DRAW][texel] != pictures[HANDED_OVER][texel];
+        moved += pictures[NO_MOTION][texel] != pictures[HANDED_OVER][texel];
+      }
+    }
+    for (UINT y = 0; y < (view[1] + 1) / 2; ++y) {
+      for (size_t texel = size_t{y} * (WIDTH / 2); texel < size_t{y} * (WIDTH / 2) + (view[0] + 1) / 2; ++texel) {
+        apart += histories[SUN_DRAW][texel] != histories[HANDED_OVER][texel];
+      }
+    }
+  }
+  const std::string start = "6 sun draw, view " + std::to_string(view[0]) + " x " + std::to_string(view[1]) + ": ";
+  Check(apart == 0, start + std::to_string(apart) + " values other than with everything handed over (bar 0)");
+  Check(moved != 0, start + "CONTROL: " + std::to_string(moved) + " pixels other without a motion (at least 1)");
+  Check(unread == 0, start + "the add-on's AO read in " + std::to_string(MotionFrames(view).size() - unread) + " of " + std::to_string(MotionFrames(view).size()) + " frames");
+  drawn_ao.Reset();
+  drawn_motion = {};
+}
+
 // A fault: the part it is run on must fail.
 void Fault(const char* name, const std::vector<Change>& changes, bool open_clamp, const std::function<void()>& part) {
   CompileOurs(changes, open_clamp);
@@ -1049,6 +1132,8 @@ int main(int argc, char** argv) {
   MovingThings(WHOLE, {});
   MovingThings(PART, {});
   Watcher();
+  SunDraws(WHOLE);
+  SunDraws(PART);
 
   Fault("wiring: the camera's jitter not handed over", {}, true, [&] { FilterAndHistory(WHOLE, {.no_jitter = true}); });
   Fault("wiring: this frame's camera kept as the last one", {}, true, [&] { FilterAndHistory(WHOLE, {.old_camera = true}); });
