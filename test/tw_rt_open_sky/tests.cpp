@@ -3292,7 +3292,7 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_sun_pixel.hlsli", "PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)", 1},
                                            {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(StartPlace(position), normal,", 1},
                                            {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(StartPlace(position), leaving,", 1},
-                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(start_place, normal, PlanarOf(position, normal, neighbours), view_projection[1], view_projection[3]), start_place);", 1},
+                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(start_place, normal, planar, view_projection[1], view_projection[3]), start_place);", 1},
                                            {"dlaa_helper\\rt_cache_fill.cs_6_5.hlsl", "StartPlace(position);", 1},
                                            {"dlaa_helper\\rt_rtxdi_pt_bridge.hlsli", "surface.position = start_place.xyz;", 1}}};
     size_t held = 0;
@@ -3517,6 +3517,10 @@ int main(int argc, char** argv) {
       return made;
     };
 
+    std::vector<std::array<float, 3>> far_away;
+    quad(&far_away, {0.0, -100.0, 0.0}, {0.5, 0.0, 0.0}, {0.0, 0.0, 0.5});
+    const Scene far_scene = build_scene(far_away);
+
     // 19.
     {
       const Texels up(places.size(), {0.f, 1.f, 0.f, 0.f});
@@ -3697,7 +3701,7 @@ int main(int argc, char** argv) {
         std::array<std::vector<uint8_t>, 3> surfaces;
         for (size_t index = 0; index < passes.size(); ++index) {
           Pass* const pass = &passes[index];
-          bind_pass(pass, {{"positions", positions.Get()}, {"sun", sun_texture.Get()}, {"guide_normals", normal_texture.Get()},
+          bind_pass(pass, {{"scene", far_scene.tlas.Get()}, {"positions", positions.Get()}, {"sun", sun_texture.Get()}, {"guide_normals", normal_texture.Get()},
                            {"texel_normal", texel_normal.Get()}, {"texel_origin", texel_origin.Get()}});
           set_uint(pass, "Settings", "width", WIDTH);
           set_uint(pass, "Settings", "height", HEIGHT);
@@ -3743,9 +3747,6 @@ int main(int argc, char** argv) {
       const ComPtr<ID3D12Resource> data = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
       const ComPtr<ID3D12Resource> bounce = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
       const ComPtr<ID3D12Resource> ratio = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
-      std::vector<std::array<float, 3>> far_away;
-      quad(&far_away, {0.0, -100.0, 0.0}, {0.5, 0.0, 0.0}, {0.0, 0.0, 0.5});
-      const Scene far_scene = build_scene(far_away);
       fill(positions.Get(), places.data(), 16);
       fill(sun_texture.Get(), sun.data(), 16);
       fill(normal_texture.Get(), up.data(), 16);
@@ -3807,9 +3808,6 @@ int main(int argc, char** argv) {
       const Texels dark(places.size(), {0.f, 0.f, 0.f, 0.f});
       const ComPtr<ID3D12Resource> base_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       const ComPtr<ID3D12Resource> light_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-      std::vector<std::array<float, 3>> far_away;
-      quad(&far_away, {0.0, -100.0, 0.0}, {0.5, 0.0, 0.0}, {0.0, 0.0, 0.5});
-      const Scene far_scene = build_scene(far_away);
       fill(positions.Get(), places.data(), 16);
       fill(sun_texture.Get(), sun.data(), 16);
       fill(normal_texture.Get(), normals.data(), 16);
