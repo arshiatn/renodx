@@ -10460,7 +10460,7 @@ class RtScene12 {
         list->ResourceBarrier(1, &uav_barrier);
         signal.denoiser->keeps_history = traced.history;
         const nrd::SigmaSettings sigma = NrdShadowSettings(signal.denoiser->Fps(nrd_clock_), {traced.sun_toward[0], traced.sun_toward[1], traced.sun_toward[2]}, traced.history);
-        denoised = !SigmaFault(L"run_refused") && signal.denoiser->Run(list, static_cast<UINT>(traced.slot + (traced.one_sigma ? SLOTS * (1 + layer) : 0)), traced.constants.view_projection, eye_, traced.drawn_jitter, traced.frame,
+        denoised = !SigmaFault(L"run_refused") && !SigmaFault(L"no_hard_sun") && signal.denoiser->Run(list, static_cast<UINT>(traced.slot + (traced.one_sigma ? SLOTS * (1 + layer) : 0)), traced.constants.view_projection, eye_, traced.drawn_jitter, traced.frame,
                                         traced.frame == denoisers_reset_frame_, traced.size[0], traced.size[1], traced.units_per_metre, &sigma, motion);
         if (denoised) {
           signal.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, POSITIONS_VIEW, late_visibility_.Get(), DXGI_FORMAT_R8_UNORM);
@@ -20151,7 +20151,7 @@ class RtScene12 {
       nrd_sun_.denoiser->keeps_history = ambient_by_nrd;
       // Without a history it serves the late lists too, but not where a test's finish reads the ground's positions.
       late_trace_.one_sigma = !ambient_by_nrd && nrd_finish_view_z;
-      nrd_denoised = !SigmaFault(L"run_refused") && nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
+      nrd_denoised = !SigmaFault(L"run_refused") && !SigmaFault(L"no_hard_sun") && nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
                                             shared.rt_width, shared.rt_height, units_per_metre, &sigma, nrd_motion);
       if (nrd_denoised) {
         nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM,
