@@ -1345,20 +1345,16 @@ inline void OnSpriteDraw(reshade::api::command_list* cmd_list) {
       // Alpha 1: the layers hold 1 - coverage there, as the game's.
       constexpr D3DCOLOR EMPTY = D3DCOLOR_ARGB(255, 0, 0, 0);
       if (sprites.good && (FAILED(host->ColorFill(sprites.albedo.Get(), nullptr, EMPTY)) || FAILED(host->ColorFill(sprites.normal.Get(), nullptr, EMPTY)))) {
-        for (auto* target : {sprites.albedo.Get(), sprites.normal.Get()}) {
-          host->SetRenderTarget(0, target);
+        // Refused with more than one sample: a clear, within a pass of ours (another target 0 resets the game's scissor and viewport).
+        const std::array<IDirect3DSurface9*, 2> layers = {sprites.albedo.Get(), sprites.normal.Get()};
+        D3DSURFACE_DESC size = {};
+        bridge::KeptState kept;
+        if (bridge::BeginPass(host, layers, &size, &kept)) {
           host->Clear(0, nullptr, D3DCLEAR_TARGET, EMPTY, 1.f, 0);
+          bridge::EndPass(host, kept);
+        } else {
+          fail("the atlas's empty albedo and normal");
         }
-        host->SetRenderTarget(0, reinterpret_cast<IDirect3DSurface9*>(bridge.render_target));
-        const D3DVIEWPORT9 viewport = {
-            .X = static_cast<DWORD>(bridge.viewport[0]),
-            .Y = static_cast<DWORD>(bridge.viewport[1]),
-            .Width = static_cast<DWORD>(bridge.viewport[2]),
-            .Height = static_cast<DWORD>(bridge.viewport[3]),
-            .MinZ = 0.f,
-            .MaxZ = 1.f,
-        };
-        host->SetViewport(&viewport);
       }
     }
     if (sprites.good && !sprites.open) {
