@@ -284,13 +284,13 @@ struct Test {
 struct Reflection {
   std::array<uint32_t, 2> size = {};
   std::array<Picture, 3> full;
-  std::array<Picture, 2> small;
+  std::array<Picture, 2> twelfth;
   std::array<Picture, 2> smallest;
   uint32_t frame = 0;
 
   Reflection(const Test& test, std::array<uint32_t, 2> new_size, bool target) : size(new_size) {
     for (auto& picture : full) picture = test.MakeRgba8(size[0], size[1], target);
-    for (auto& picture : small) picture = test.MakeRgba8(size[0] / 12u, size[1] / 12u, target);
+    for (auto& picture : twelfth) picture = test.MakeRgba8(size[0] / 12u, size[1] / 12u, target);
     for (auto& picture : smallest) picture = test.MakeRgba8((size[0] + 47u) / 48u, (size[1] + 47u) / 48u, target);
   }
 
@@ -340,7 +340,7 @@ void Draw(Test& test, Reflection& reflection, const Scene& scene, float saturati
   show("91EC6207", blurred);
   test.Dispatch(test.blur_y.Get(), full, {scene.depth.srv.Get(), blurred.srv.Get(), history.srv.Get()}, traced);
   show("3222F1EF", traced);
-  const std::array<const Picture*, 5> chain = {&traced, &reflection.small[0], &reflection.small[1], &reflection.smallest[0], &reflection.smallest[1]};
+  const std::array<const Picture*, 5> chain = {&traced, &reflection.twelfth[0], &reflection.twelfth[1], &reflection.smallest[0], &reflection.smallest[1]};
   for (size_t index = 1; index < chain.size(); ++index) {
     const float divisor = static_cast<float>(reflection.size[0]) / static_cast<float>(chain[index]->width);
     const auto constants = test.PassConstants(reflection.size, divisor, saturation, false);
