@@ -681,7 +681,7 @@ static void OnRegisterOverlay(reshade::api::effect_runtime* runtime) {
               setting->min,
               setting->max,
               setting->format.c_str(),
-              slider_flags);
+              slider_flags | ImGuiSliderFlags_AlwaysClamp);
           break;
         case SettingValueType::INTEGER:
           if (renodx::utils::bitwise::HasFlag(
