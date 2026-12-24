@@ -338,13 +338,16 @@ class BodyPlays {
     return Tell(walk, 36) && Judged(walk, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5 body=5", 4 * STARTS, 2 * STARTS) && Tell(horse, 36)
            && Judged(horse, Anew(), {36}, "bar=BODY within=5 ahead=5 behind=5", 4 * STARTS, 2 * STARTS) && Judged(horse, today, {36}, "bar=BODY whole=.01 ahead=5 behind=5 expect=FAIL");
   }
-  // A frame without last frame's scene is form A, in the other words: M-1 and M-4 beside form A's own plays of the same starts.
+  // A frame without last frame's scene is form A, in the other words: M-1 and M-4 beside form A's own plays of the same starts, its paths
+  // leaving the surface point as form A's do.
   bool LastSceneMissing() {
     const View walk = Walking("body_walk", WALK);
     const View wall = Wall();
-    bool ran = Tell(walk, 36) && Judged(walk, Bodies(), {36}, "bar=BODY report=1") && Judged(walk, Anew(false), {36}, BESIDE);
+    Form off = Anew(false);
+    off.module_defines.emplace_back("CONTROL_SURFACE_PLACE");
+    bool ran = Tell(walk, 36) && Judged(walk, Bodies(), {36}, "bar=BODY report=1") && Judged(walk, off, {36}, BESIDE);
     for (const uint32_t frame : WALL_FRAMES) ran = ran && Tell(wall, frame, 0., -1.);
-    return ran && Judged(wall, Bodies(), WALL_FRAMES, "bar=BODY report=1") && Judged(wall, Anew(false), WALL_FRAMES, BESIDE);
+    return ran && Judged(wall, Bodies(), WALL_FRAMES, "bar=BODY report=1") && Judged(wall, off, WALL_FRAMES, BESIDE);
   }
   // What the light on the box itself and behind it is short of or over, apart: no way over frames, every point joined however near (where a
   // path that left the surface point and not its ray's start loses a third of the light at the box's foot: the control), and the box as it
@@ -375,9 +378,12 @@ class BodyPlays {
     const View view = Wall();
     bool ran = true;
     for (const uint32_t frame : WALL_FRAMES) ran = ran && Tell(view, frame, 0., -1.);
-    return ran && Judged(view, Anew(), WALL_FRAMES, "bar=BODY whole=.015 body=5");
+    // 64 starts leave 4.3 % of error on the wall, over the 3 % the bar asks for.
+    return ran && Judged(view, Anew(), WALL_FRAMES, "bar=BODY whole=.015 body=5", 4 * STARTS, 2 * STARTS);
   }
-  // M-5: beside the same box standing there from the start, after as many frames as a pixel's ground has been in sight.
+  // M-5: beside the same box standing there from the start, after as many frames as a pixel's ground has been in sight. A kept path has
+  // the odds of the place it was found at: while the box walks they fit its light less each frame. With NVIDIA's 20 frames of history a
+  // model whose every step is exact is 1.78 x as noisy as beside the standing box.
   bool LastSceneSpread() {
     const View walking = Walking("body_spread", WALK);
     const View still = {.name = "body_spread_still", .at = [](uint32_t) { return Moment{.camera = Front(), .bodies = {WalkedBox(WALK * 36)}}; }};
@@ -408,7 +414,7 @@ class BodyPlays {
     bool ran = plays_.At(still, World(), 0, StartsFrom(CAUSE_FIRST, STARTS), {0, 1, 2, 4, 8, 12, 16, 20, 28, 36}, true);
     for (const Form& form : {Anew(), fresh}) {
       ran = ran && plays_.At(walking, form, 0, StartsFrom(CAUSE_FIRST, STARTS), {36}, true);
-      plays_.Line(std::format("judge bar=NOISE view=body_spread_36 setting=u arm={} still=body_spread_still sight=body_spread_36_sight.npy{}", form.name, form.no_history ? " expect=FAIL" : ""));
+      plays_.Line(std::format("judge bar=NOISE view=body_spread_36 setting=u arm={} still=body_spread_still sight=body_spread_36_sight.npy walks=1.78{}", form.name, form.no_history ? " expect=FAIL" : ""));
     }
     return ran;
   }
@@ -430,7 +436,7 @@ class BodyPlays {
     for (const uint32_t frame : marks) ran = ran && Tell(Standing(20, 60), frame);
     ran = ran && Judged(Standing(1000, 0), plain, marks, "") && Judged(Standing(20, 60), Anew(), marks, "bar=BODY against=anew_unmarked");
     for (const uint32_t frame : starts) ran = ran && Tell(start, frame);
-    return ran && Judged(start, Anew(), starts, "bar=BODY whole=.01 ahead=5 behind=5");
+    return ran && Judged(start, Anew(), starts, "bar=BODY whole=.01 ahead=5 behind=5", 4 * STARTS, 2 * STARTS);
   }
 
   // M-2.

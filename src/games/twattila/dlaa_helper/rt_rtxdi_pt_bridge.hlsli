@@ -202,7 +202,8 @@ bool RAB_IsSurfaceValid(RAB_Surface surface) { return surface.view_depth > 0.f; 
 // density its ray did not have, off by about the start's height over the distance. That cancels while neither end moves. With every point
 // joined, a box that walks away from the ground it sees lost 2.6 % of its light, a third of it at its foot, and the ground behind it
 // gained 24 %; from the start 0.5 +- 0.5 % and 1.6 +- 1.8 % (test\tw_rt_pt_reuse body_last_why).
-#if PT_BODY_POINTS == 3 && !defined(CONTROL_SURFACE_PLACE)
+// CONTROL_RAY_START, tests only: the exact picture of the other builds from there too.
+#if (PT_BODY_POINTS == 3 || defined(CONTROL_RAY_START)) && !defined(CONTROL_SURFACE_PLACE)
 #define PT_LEAVING_PLACE(surface) (RAB_IsSurfaceValid(surface) ? (surface).origin : (surface).position)
 #else
 #define PT_LEAVING_PLACE(surface) ((surface).position)
@@ -219,7 +220,7 @@ void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) {
   surface.body = 0u;  // the library makes the sky's point of the last surface
 #endif
   surface.position = EyePlace(position);
-#if PT_BODY_POINTS == 3
+#if PT_BODY_POINTS == 3 || defined(CONTROL_RAY_START)
   surface.origin = surface.position;
 #endif
 }
@@ -702,7 +703,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       payload.hit_distance = query.CommittedRayT();
     }
     if (primary) {
-      // [OURS] 30, until R-2381's eye at 0: the primary's segment runs from its surface point (RAB_GetSurfaceWorldPos) to
+      // [OURS] 30, until R-2381's eye at 0, not with PT_BODY_POINTS=3 (PT_LEAVING_PLACE): the primary's segment runs from its surface point (RAB_GetSurfaceWorldPos) to
       // the hit, with that direction's lobe density (a cosine lobe's base colour / pdf is the same in every direction, so
       // the throughput keeps its factor). Reason: its rays leave SurfaceOffset off the depth buffer's point, millimetres to
       // decimetres, so with the traced ray's own start the shift's Jacobian and reconnection, which start at the surface

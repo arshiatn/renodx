@@ -175,9 +175,9 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
     const float coarse = on_triangle ? PtNoteStep(kept) : 0.f;
     const int past = on_triangle ? int(kept.pathLength - kept.rcVertexLength) - 1 : -1;
     const bool lamp = on_triangle && kept.light < PT_SUN_LIGHT;
-    // What the formats allow. The kept point stands up to `coarse` off the hit (half a step along two edges), the kept direction about 6e-5
+    // What the formats allow. The kept point stands up to `coarse` off the hit (half a step along two edges), the kept direction up to 6.5e-5
     // (two octahedral words of 16 bits, half a step each: sqrt(18) / 65535 at the most), so the ray from there passes the first hit by up
-    // to coarse + 6e-5 x its length. A hit on the same plane lies off by that over the hit's cosine; from there the direction is drawn
+    // to coarse + 6.5e-5 x its length. A hit on the same plane lies off by that over the hit's cosine; from there the direction is drawn
     // again from the same numbers about the same normal, the same bits, so the next ray is only moved by that much, and its hit is off by
     // it over its own cosine: every hit divides by its cosine. A lamp's light goes as cosine / distance^2, whose slope is
     // sqrt(1 + 3 cosine^2) / (distance x cosine), at most 2 / (distance x cosine): 3, for the lamp's own falloff. The sun's and the sky's
@@ -185,7 +185,7 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
     float head_on = 1.0e-4f;
     float allowed = 1.0e-4f;
     if (lamp) {
-      const float at_last = 3.f * (coarse + 6.0e-5f * pt_note_leaving_way) / max(length(pt_note_way) * abs(dot(normalize(pt_note_way), pt_note_normal)), 1.0e-6f);
+      const float at_last = 3.f * (coarse + 6.5e-5f * pt_note_leaving_way) / max(length(pt_note_way) * abs(dot(normalize(pt_note_way), pt_note_normal)), 1.0e-6f);
       head_on += at_last;
       allowed += at_last * pt_note_slopes;
     }

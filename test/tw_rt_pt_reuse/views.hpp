@@ -179,6 +179,7 @@ class Stage {
   // The passes of a form whose neighbours come in pairs, in the place of Chain::AllPasses.
   std::function<bool(Chain*, const Form&, const std::function<bool(bool)>&)> pairs;
   std::atomic<uint32_t> frames_done = 0;
+  std::vector<std::string> truth_defines;  // Truth's kernels'
 
   // `form` over frames 0 to `frames` - 1 with the random numbers of `start`; `seen` after each frame, `reused` before its final pass.
   bool Play(const View& view, const Form& form, uint32_t start, uint32_t frames, const std::function<bool(uint32_t, Chain*)>& seen, const std::function<bool(uint32_t, Chain*)>& reused = nullptr) {
@@ -262,7 +263,7 @@ class Stage {
   // halves of a pixel's sum and of its luminance's squares. `seen` after each frame.
   std::vector<Row4> Truth(const View& view, uint32_t number, uint32_t frames, const std::function<bool(uint32_t)>& seen = nullptr, uint32_t first = 0) {
     Chain chain(picture_);
-    picture_->module_defines.clear();
+    picture_->module_defines = truth_defines;
     chain.frame.arm = PtArm::INITIAL_ONLY;
     chain.frame.minimum_throughput = 0.f;
     chain.frame.lean = false;
@@ -342,7 +343,7 @@ class Stage {
     // Picture::Fill's light in shade, its sun's and its mean base colour.
     const Row4 shade = view.shade ? Row4{0.10f, 0.12f, 0.16f, 1.f} : Row4{0.f, 0.f, 0.f, 1.f};
     const Row4 sun = moment.sun ? Row4{3.f, 2.8f, 2.4f, 1.f} : Row4{0.f, 0.f, 0.f, 1.f};
-    const std::array<Row4, 4> kept = {{shade, sun, {}, {0.40f, 0.36f, 0.30f, 1.f}}};
+    const std::array<Row4, 4> kept = {{shade, sun, {}, picture_->hit_colour}};
     if (kept != kept_ || !placed_) {
       const ComPtr<ID3D12Resource> upload = gpu_->Upload(kept.data(), sizeof(kept));
       gpu_->List()->CopyBufferRegion(kept_light_.Get(), 0, upload.Get(), 0, sizeof(kept));
