@@ -146,15 +146,21 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->key_family = shader->hash ^ (start * 0x9E3779B1u);
     return true;
   };
+  // A single thing in the wind is captured every frame: captured once it would stand still.
+  const auto moves_by_time = [&] {
+    const auto* const layout = twattila::unreal_meshes::Find(shader->hash);
+    return layout != nullptr && !layout->instanced && layout->Moves();
+  };
   const auto depth_shader = std::ranges::find(rt_shadows::DEPTH_SHADERS, shader->hash, &rt_shadows::DepthShader::hash);
   if (depth_shader != rt_shadows::DEPTH_SHADERS.end()) {
-    shader->dynamic = depth_shader->dynamic;
+    shader->dynamic = depth_shader->dynamic || moves_by_time();
     return by_instances();
   }
   ComPtr<ID3D11PixelShader> pixel_shader;
   native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
   if (!pixel_shader || !twattila::rt_scene::SceneCoverage(native, shader)) return false;
-  shader->dynamic = std::ranges::find(rt_shadows::SKINNED_MASKED_SHADERS, shader->hash) != rt_shadows::SKINNED_MASKED_SHADERS.end();
+  shader->dynamic = std::ranges::find(rt_shadows::SKINNED_MASKED_SHADERS, shader->hash) != rt_shadows::SKINNED_MASKED_SHADERS.end()
+                    || moves_by_time();
   return by_instances();
 }
 
@@ -269,6 +275,8 @@ inline const twattila::rt_scene::Host HOST = {
     .leaf_cutoff = 0.3333f,
     .mask_uv_scales = true,
     .characters_dynamic = true,
+    .object_engine = &twattila::object_places::UNREAL_4_21,
+    .boxes_shader = __rt_object_boxes,
     // What was seen stays until it is seen gone (dlss_graphics.hpp Graphics::hidden_culling: the game then draws all that is in view).
     .keep_placed = true,
     .unreal = &UNREAL,
