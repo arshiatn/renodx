@@ -15,6 +15,7 @@
 // D8 (12-24, OLD25 S2) one Custom Render Scale, shown under Custom alone; the live slider of its key, which made the upscaler start again
 //    at each step of a pull, is not drawn.
 // D9 (12-24, OLD25 S4, OLD26 S1) no row the page forgot: Page::Finish puts those behind the last section's empty line, always open.
+// D10 (12-24, OLD25 S5) every label's percent sign twice: a slider's labels are formats, a lone sign is not shown.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -213,6 +214,16 @@ int main() {
     forgotten += " " + ((*setting)->key.empty() ? (*setting)->label : (*setting)->key);
   }
   Check(forgotten.empty(), "D9 no row left over behind the last section:" + (forgotten.empty() ? std::string(" none") : forgotten));
+  // D10.
+  std::string lone;
+  for (const Setting* setting : attila) {
+    for (const std::string& label : setting->labels) {
+      for (size_t at = label.find('%'); at != std::string::npos; at = label.find('%', at + 2)) {
+        if (at + 1 == label.size() || label[at + 1] != '%') lone += " " + label;
+      }
+    }
+  }
+  Check(lone.empty() && mode != nullptr && mode->labels[2] == "Quality (66.7%%)", "D10 every label's percent sign is shown:" + (lone.empty() ? std::string(" all") : lone));
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;
 }

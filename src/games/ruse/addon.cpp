@@ -1497,7 +1497,7 @@ void ConfigureAddon() {
                      "Game's: the in-game Render size reduction.\n"
                      "Restart after changing this setting.",
           // No Ultra Performance: the game's menu ends at half the size.
-          .labels = {"Game's", "DLAA (100%)", "Ultra Quality (77%)", "Quality (66.7%)", "Balanced (58%)", "Performance (50%)"},
+          .labels = {"Game's", "DLAA (100%%)", "Ultra Quality (77%%)", "Quality (66.7%%)", "Balanced (58%%)", "Performance (50%%)"},
           .is_global = true,
           .is_visible = [setting] { return setting->GetValue() != 0.f; },
       };

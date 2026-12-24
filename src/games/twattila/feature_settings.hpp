@@ -545,8 +545,9 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
         .label = "DLSS Mode (Experimental)",
         .section = AA_SECTION,
         .tooltip = "DLAA: the game at your resolution. The others draw it smaller and DLSS upscales it (faster).",
-        .labels = {"DLAA (100%)", "Ultra Quality (77%)", "Quality (66.7%)", "Balanced (58%)", "Performance (50%)",
-                   "Ultra Performance (33.3%)", "Custom"},
+        // A slider's labels are formats: the sign twice.
+        .labels = {"DLAA (100%%)", "Ultra Quality (77%%)", "Quality (66.7%%)", "Balanced (58%%)", "Performance (50%%)",
+                   "Ultra Performance (33.3%%)", "Custom"},
         .is_enabled = [sliders] { return Upscaling(*sliders); },
     });
     settings->push_back(new renodx::utils::settings::Setting{

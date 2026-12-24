@@ -578,7 +578,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       // Hidden (the row below draws it), but the saved value is clamped to these labels at each start.
       if (setting->key == "AntiAliasing") setting->labels = std::vector<std::string>(b.texts->aa_labels.begin(), b.texts->aa_labels.end());
       if (setting->key == "AntiAliasingDlssMode") {
-        setting->labels[0] = "Native (100%)";
+        setting->labels[0] = "Native (100%%)";
         if (b.has_dlss_auto) setting->labels.emplace_back("Auto");
         mode_labels = setting->labels;
       }
@@ -661,8 +661,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .section = section,
           .tooltip = "The size the game draws at; the upscaler brings it up (faster). Works at once.\n"
                      "Game's: the in-game Resolution Scale. The others take over from that slider.",
-          .labels = {"Game's", "DLAA (100%)", "Ultra Quality (77%)", "Quality (66.7%)", "Balanced (58%)", "Performance (50%)",
-                     "Ultra Performance (33.3%)", "Custom"},
+          .labels = {"Game's", "DLAA (100%%)", "Ultra Quality (77%%)", "Quality (66.7%%)", "Balanced (58%%)", "Performance (50%%)",
+                     "Ultra Performance (33.3%%)", "Custom"},
           .is_visible = mode_shown,
       });
       page.Add(custom_scale([b, mode_shown] { return mode_shown() && *b.upscaling_mode == 7.f; }));
@@ -1819,7 +1819,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .section = section,
           .tooltip = "How much battle rivers and lakes mirror inside reflections and bounce light.\n"
                      "Game's: as the river you see. Real Water: mirrors less, shows more of its bed.",
-          .labels = {"Game's (15%)", "Real Water (2%)"},
+          .labels = {"Game's (15%%)", "Real Water (2%%)"},
           .is_visible = [more_rt_rows, gi_traced, reflections_are] { return more_rt_rows() && (gi_traced() || reflections_are(REFLECTION_RAYS)()); },
       });
     }
