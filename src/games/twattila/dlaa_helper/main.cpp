@@ -828,7 +828,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // it, a new one with the Experimental options that build the scene in their own way paused until the game restarts; a
   // second removal leaves ray tracing off (ATN 2026-10-29: a hang, then three new devices lost at once, and Windows then
   // refused the helper new devices: frame generation's too). A request that could not be recorded takes a new scene too,
-  // nothing paused; the fourth leaves it off (whatever made it fail would come back each time).
+  // nothing paused; the fourth leaves it off (whatever made it fail would come back each time), those before a pause of
+  // STALL_MEMORY without one not counted.
   const auto new_scene = [&] {
     auto made = std::make_unique<twattila::dlaa_helper::RtScene12>();
     made->SetGameProcess(game_id);
@@ -938,6 +939,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   uint32_t scene_failures = 0;
   uint32_t scene_stalls = 0;
   auto scene_stalled = rt_used;
+  auto scene_failed = rt_used;
   const auto scene_off = [&] { return scene_losses >= 2 || scene_failures >= 4 || scene_stalls >= 4; };
   constexpr uint32_t PAUSED_TRACE_FLAGS = twattila::dlaa_bridge::RT_GPU_MICROMAPS | twattila::dlaa_bridge::RT_SWAY_IN_VIEW;
   constexpr uint32_t PAUSED_PATH_FLAGS = twattila::dlaa_bridge::RT_PATH_SER | twattila::dlaa_bridge::RT_PATH_SHARC;
@@ -1355,6 +1357,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       return;
     }
     if (!removed) {
+      if (const auto now = std::chrono::steady_clock::now(); now - std::exchange(scene_failed, now) > STALL_MEMORY) {
+        scene_failures = 0;
+      }
       ++scene_failures;
       if (scene_off()) {
         ReShadeLogMessage(nullptr, 0, std::format("[TW ray tracing] Off until the game restarts (a fourth failed request: {}).", why).c_str());
