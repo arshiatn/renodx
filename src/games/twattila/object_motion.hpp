@@ -3764,8 +3764,8 @@ inline void OnInitInputLayout(reshade::api::device* device, reshade::api::pipeli
 inline void OnInitDevice(reshade::api::device* device) {
   if (device->get_api() != reshade::api::device_api::d3d11) return;
   auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
-  // [OURS] The soldiers' shaders read their vertices themselves on NVIDIA's cards and where provoking_index.hpp numbers their triangles (its indices need
-  // it) alone: Donut does it on every card, but on AMD's and Intel's neither the last bit nor the speed was measured yet.
+  // [OURS OP-142: which form on which card] The soldiers' shaders read their vertices themselves on NVIDIA's cards and where provoking_index.hpp numbers their
+  // triangles (its indices need it) alone: Donut does it on every card, but on AMD's and Intel's neither the last bit nor the speed was measured yet.
   dlaa_bridge::ReadGpuVendor(native);
   D3D11_FEATURE_DATA_D3D11_OPTIONS options = {};
   const bool dynamic_views = SUCCEEDED(native->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options))) && options.MapNoOverwriteOnDynamicBufferSRV != FALSE;
