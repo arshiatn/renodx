@@ -315,6 +315,7 @@ class RestcvTest {
         const Stored& neighbour = paths[partner];
         const PairSlot& here = slots[(PairTest::PlaceOf(pixel) * 3) + index];
         const PairSlot& there = slots[(PairTest::PlaceOf(partner) * 3) + index];
+        if (!(neighbour.M() > 0.f)) continue;  // emptied by RTXDI's firefly test, which the authors do not have: no say, as in the pick
         ++valid;
         const double prefix = Scalar(there.target) * there.jacobian;
         double local_canonical = 1.;
@@ -344,8 +345,9 @@ class RestcvTest {
         }
         Add(&sum, part);
       }
-      Add(&sum, Times(slices[pixel], central_importance));
-      expected[pixel] = Times(sum, 1. / (valid + central_importance));
+      const double own_weight = (central.M() > 0.f) ? central_importance : 0.;
+      Add(&sum, Times(slices[pixel], own_weight));
+      expected[pixel] = Times(sum, (valid + own_weight > 0.) ? 1. / (valid + own_weight) : 0.);
       verdict->used += (valid != 0) ? 1 : 0;
     }
     Compare(expected, slices.data() + PICTURE_PIXELS, asked, verdict);

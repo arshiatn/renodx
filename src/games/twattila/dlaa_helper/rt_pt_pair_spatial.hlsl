@@ -65,6 +65,9 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       // The partner's colour, with its kept path's light there taken away and brought here and the own path's the other way round. These
       // shares are ReSTCV's, not the pick's above; its count weighs no colour. The two surfaces' base colours scale what is the partner's.
       // src: ReSTCV SpatialReuse.cs.slang:396-443, :476-479, :499-507; whether a move brought light: PathReservoir.slang:327-332.
+      // A partner whose path the firefly test emptied (count 0; without Ray Reconstruction only) has no say, as in the pick: the light the
+      // test took away would come back through its colour. The authors have no such test.
+      if (other.M == 0.f) continue;
       const float own_asked = own_target * own.M / PT_PARTNERS;
       const float own_part = (own_there > 0.f) ? 1.f - own_there * other.M / (own_there * other.M + own_asked) : 1.f;
       const float own_part_there = (own_there > 0.f) ? own_part : 0.f;
@@ -96,9 +99,9 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
 #if defined(MUTANT_RESTCV_OWN_WEIGHT_1)
     const float own_weight = 1.f;  // tests only
 #else
-    const float own_weight = PT_RESTCV_OWN_WEIGHT;
+    const float own_weight = (own.M > 0.f) ? PT_RESTCV_OWN_WEIGHT : 0.f;
 #endif
-    colour = (colour + PtRestcvFinite(own_weight * pt_restcv[PtRestcvPlace(pixel, 0u)])) / (partners + own_weight);
+    colour = (partners + own_weight > 0.f) ? (colour + PtRestcvFinite(own_weight * pt_restcv[PtRestcvPlace(pixel, 0u)])) / (partners + own_weight) : 0.f;
 #elif defined(PT_COLOUR) && !defined(MUTANT_COLOUR_WITHOUT_OWN)
     const float share = own_target * own.weightSum * own_share;
     if (!isnan(share) && !isinf(share)) colour += own.targetFunction * (own.weightSum * own_share);
