@@ -8,8 +8,8 @@
 // PICTURE_SHINE): roughness 0, 0.05, 0.3 and 0.88 with F0 0.04 on a base colour of 0.5 and with F0 1 alone, one with its normal turned
 // by 30 degrees, a dark one. In a closed room whose walls give a light of 1 (rt_path.hlsli's furnace), and on open ground under two
 // skies: 1 for the matte part, 2 for the shine. Expected, matte and shine apart: the test's own sums over the lobe in doubles. The
-// planted faults: the matte sky given to both lobes, a sharp draw into the sky left unjoined, F0 read without its gamma, the preset's cut
-// on a dark tile.
+// planted faults: the matte sky given to both lobes, a sharp draw into the sky left unjoined, a replayed sky counted twice, F0 read without
+// its gamma, the preset's cut on a dark tile, a shiny neighbour's sky taken by the matte ground.
 
 #pragma once
 
@@ -52,9 +52,11 @@ class ShineTest {
     Judge({.name = "open ground under two skies"});
     Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_MATTE"});
     Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_APART"});
+    Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_REPLAY_2"});
     Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_F0_NO_GAMMA"});
     Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_SHINE_PRESET_CUT"});
     NothingMet();
+    MatteTakesNoShine();
     OntoItself();
   }
 
@@ -335,7 +337,7 @@ class ShineTest {
         if (at.mutant == "MUTANT_SHINE_SKY_MATTE" && shine) {
           ++looked_at;
           caught += (std::abs(share - 0.5) <= 0.02 + (3. * error)) ? 1 : 0;
-        } else if (at.mutant == "MUTANT_SHINE_SKY_APART" && region == MIRROR + 1) {  // F0 1, roughness 0.05: 1.052 before the cure
+        } else if ((at.mutant == "MUTANT_SHINE_SKY_APART" || at.mutant == "MUTANT_SHINE_SKY_REPLAY_2") && region == MIRROR + 1) {  // F0 1, roughness 0.05: 1.052 before the cure
           ++looked_at;
           caught += (share - (3. * error) > 1. + LIMIT) ? 1 : 0;
         } else if (at.mutant == "MUTANT_F0_NO_GAMMA" && shine && region >= STEEP) {
@@ -372,6 +374,45 @@ class ShineTest {
       wrong += (distances[pixel] == 65504.f && reflection[pixel] == Row4{}) ? 0 : 1;
     }
     Check(sky >= 1000 && wrong == 0, std::format("Shine, the sky itself: {} of {} pixels without the distance 65504 or with shine", wrong, sky));
+  }
+
+  // The matte sky is not the paths' (PT_SKY_FIRST off: the game's ambient or the direct light's memory brings it), the shine's is. Open
+  // ground then sends no matte light at all, and what a shiny neighbour's kept path would bring a matte pixel is that neighbour's shine.
+  void MatteTakesNoShine() const {
+    for (const std::string mutant : {"", "MUTANT_MATTE_TAKES_SKY"}) {
+      Picture picture(gpu_, repository_, include_);
+      const Case at = {.name = "the shine's sky alone", .mutant = mutant};
+      if (!Fill(&picture, at)) return Check(false, "Shine, the shine's sky alone: the scene");
+      size_t ground = 0;
+      size_t lit = 0;      // of them, with light
+      size_t tiles = 0;    // tiles' pixels with matte light
+      size_t shining = 0;  // tiles' pixels that bring their sky
+      for (uint32_t seed = 0; seed < 4; ++seed) {
+        Chain chain(&picture);
+        Set(at, &chain);
+        chain.frame.sky_first = false;
+        chain.Restart(500'000 + (seed * 8));
+        for (uint32_t number = 0; number < FRAMES; ++number) {
+          if (!chain.WholeFrame(CameraAt(number))) return Check(false, "Shine, the shine's sky alone: the passes");
+        }
+        const std::vector<Row4> positions = picture.Positions();
+        const std::vector<Row4> bounce = picture.Bounce();
+        const std::vector<Row4> reflection = picture.Reflection();
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          const size_t region = RegionOf(positions[pixel]);
+          if (region == REGIONS) continue;
+          if (region == GROUND) {
+            ++ground;
+            lit += (bounce[pixel][1] != 0.f) ? 1 : 0;
+          } else {
+            tiles += (bounce[pixel][1] != 0.f) ? 1 : 0;
+            shining += (reflection[pixel][1] > 0.f) ? 1 : 0;
+          }
+        }
+      }
+      const std::string text = std::format("Shine, the shine's sky alone: {} of {} pixels of the matte ground and {} of the tiles have matte light; {} of the tiles' shine", lit, ground, tiles, shining);
+      Check(mutant.empty() ? (ground >= 10000 && shining >= 10000 && lit == 0 && tiles == 0) : lit >= 100, mutant + (mutant.empty() ? "" : " is seen: ") + text);
+    }
   }
 
   // The identity kernel over the first scene, its bumps, lamps and sun on, every surface with F0 0.04 at its tile's roughness (0.06 to
