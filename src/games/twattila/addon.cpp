@@ -3085,12 +3085,9 @@ void ConfigureAddon() {
 #endif
   ui_mod_compatibility = shadow_size_locked ? 1 : 0;
   // Every Graphics (Experimental) setting at its default: the presets change some, the rest goes back (none left over).
-  // Not the ambient occlusion or the Light Bounce (their own sections); the tests too.
+  // Not the ambient occlusion, the Light Bounce or the reflections (Graphics 1 of 2's: its own buttons reset them); the
+  // tests too.
   std::vector<std::pair<std::string, float>> graphics_defaults = {
-      {"ssr_quality", 1.f},
-      {"ssr_hierarchical", 1.f},
-      {"ssr_rays", (ATTILA64 ? 2.f : 0.f)},
-      {"SSRDenoiser", 1.f},
       {"GraphicsUnitDetailSmall", 1.f},
       {"GraphicsUnitDetailMedium", 1.f},
       {"GraphicsUnitDetailLarge", 1.f},
@@ -3259,7 +3256,7 @@ void ConfigureAddon() {
           .label = "Reset",
           .section = "Graphics (Experimental)",
           .group = "graphics-presets",
-          .tooltip = "Every graphics setting back to its default.",
+          .tooltip = "Every setting of this page back to its default.",
           .on_change = preset(graphics_defaults, {}),
       },
   });
