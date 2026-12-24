@@ -25,7 +25,6 @@
 #include <span>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include "../../utils/device_proxy.hpp"
 #include "../../utils/state.hpp"
@@ -252,12 +251,8 @@ struct State {
   // The sprites' light (OnSpriteDraw): the game draws their atlas anew each frame, lit; its second layer's draws also write their
   // albedo and world normal into two targets beside it, copied into the halves of one texture made like the sprites' own.
   struct Sprites {
-    ComPtr<IDirect3DSurface9> albedo;  // A8R8G8B8, the atlas surface's size and samples
+    ComPtr<IDirect3DSurface9> albedo;  // A8R8G8B8, the atlas surface's size
     ComPtr<IDirect3DSurface9> normal;
-    ComPtr<IDirect3DSurface9> resolved;  // one sample, where a part of a multisampled one can't be resolved by itself
-    // An atlas of more than one sample: each layer's own depth, and SPRITE_ATLAS_SHADERS with that layer as their first colour.
-    std::array<ComPtr<IDirect3DSurface9>, 2> depths;
-    std::array<std::array<ComPtr<IDirect3DPixelShader9>, 2>, SPRITE_ATLAS_SHADERS.size()> layer_shaders;
     ComPtr<IDirect3DTexture9> pair;  // s13: albedo left, normal right
     D3DSURFACE_DESC surface = {};  // what `albedo` and `normal` were made for
     std::array<UINT, 2> size = {};  // and `pair`: the sprites' texture
@@ -1304,8 +1299,7 @@ inline void CloseSpriteLayers(IDirect3DDevice9* host) {
 // second layer in every frame that draws it, traced or not: Path-Traced's ambient is light in the texel (s14) without rays too.
 // Its first draw clears our two targets, the first sprite after it copies them into s13's halves; the sprite's other inputs are
 // c213 (the ambient in the layers, half a texel of its half) and, for the two models lit in their vertex shaders, c214.
-// `redraw`: the game's draw once more, on the device as it stands.
-inline void OnSpriteDraw(reshade::api::command_list* cmd_list, const auto& redraw) {
+inline void OnSpriteDraw(reshade::api::command_list* cmd_list) {
   if (state.traced_bounce == 0) return;
   auto& sprites = state.sprites;
   const auto& bridge = bridge::state;
@@ -1322,8 +1316,6 @@ inline void OnSpriteDraw(reshade::api::command_list* cmd_list, const auto& redra
   if (sprites.bound && !sprite) {
     BindReflection(host);
   }
-  // Alpha 1: the layers hold 1 - coverage there, as the game's.
-  constexpr D3DCOLOR EMPTY = D3DCOLOR_ARGB(255, 0, 0, 0);
   const auto fail = [&sprites](std::string_view what) {
     sprites.good = false;
     if (std::exchange(sprites.failed, true)) return;
@@ -1331,10 +1323,8 @@ inline void OnSpriteDraw(reshade::api::command_list* cmd_list, const auto& redra
                           std::format("[R.U.S.E.] Sprites: {} wasn't made: they keep the game's light", what).c_str());
   };
   if (layer) {
-    const D3DSURFACE_DESC& atlas = bridge.render_target_desc;
-    const bool multisampled = atlas.MultiSampleType != D3DMULTISAMPLE_NONE;
-    const bool first = sprites.layer_frame != bridge.frame;
-    if (first) {
+    if (sprites.layer_frame != bridge.frame) {
+      const D3DSURFACE_DESC& atlas = bridge.render_target_desc;
       sprites.layer_frame = bridge.frame;
       sprites.viewport = bridge.viewport;
       std::copy_n(bridge.vertex_constants.begin() + (found->register_index * 4), 3, sprites.ambient.begin());
@@ -1342,11 +1332,13 @@ inline void OnSpriteDraw(reshade::api::command_list* cmd_list, const auto& redra
           || atlas.MultiSampleQuality != sprites.surface.MultiSampleQuality) {
         sprites.albedo.Reset();
         sprites.normal.Reset();
-        sprites.resolved.Reset();
-        sprites.depths = {};
         sprites.surface = atlas;
       }
-      sprites.good = !sprites.failed;
+      // More than one sample: the game's own anti-aliasing (Option.ini MainRTAA), which its atlas shares with the main pass. The rays are
+      // off with it (bridge.hpp NoteViewport) and s14 is neutral: the sprites need no layers then. Nor could they be drawn: D3D9 takes
+      // several targets of one sample alone [D3D9: Multiple Render Targets, "No antialiasing is supported"], the driver answers D3D_OK
+      // and writes nothing, not even the game's own target. Not `failed`: a Reset may bring an atlas of one sample.
+      sprites.good = !sprites.failed && atlas.MultiSampleType == D3DMULTISAMPLE_NONE;
       for (auto* target : {std::addressof(sprites.albedo), std::addressof(sprites.normal)}) {
         if (sprites.good && *target == nullptr
             && FAILED(host->CreateRenderTarget(atlas.Width, atlas.Height, D3DFMT_A8R8G8B8, atlas.MultiSampleType, atlas.MultiSampleQuality, FALSE,
@@ -1354,78 +1346,14 @@ inline void OnSpriteDraw(reshade::api::command_list* cmd_list, const auto& redra
           fail("the atlas's albedo or normal");
         }
       }
-      if (sprites.good && !multisampled
+      // Alpha 1: the layers hold 1 - coverage there, as the game's.
+      constexpr D3DCOLOR EMPTY = D3DCOLOR_ARGB(255, 0, 0, 0);
+      if (sprites.good
           && (FAILED(host->ColorFill(sprites.albedo.Get(), nullptr, EMPTY)) || FAILED(host->ColorFill(sprites.normal.Get(), nullptr, EMPTY)))) {
         fail("the atlas's empty albedo and normal");
       }
     }
-    if (sprites.good && multisampled) {
-      // D3D9 takes several targets of one sample alone [D3D9: Multiple Render Targets, "No antialiasing is supported"]; with more
-      // the driver answers D3D_OK to clears and draws and writes nothing, not even the game's own target. So each layer gets the
-      // draw once more by itself, before the game's, over a depth of its own, where the game's depth test (nearer alone) answers as
-      // it does in the game's layer.
-      ComPtr<IDirect3DSurface9> game_target;
-      ComPtr<IDirect3DSurface9> game_depth;
-      ComPtr<IDirect3DPixelShader9> game_shader;
-      D3DVIEWPORT9 viewport = {};
-      RECT scissor = {};
-      host->GetRenderTarget(0, game_target.GetAddressOf());
-      host->GetDepthStencilSurface(game_depth.GetAddressOf());
-      host->GetPixelShader(game_shader.GetAddressOf());
-      host->GetViewport(&viewport);
-      host->GetScissorRect(&scissor);
-      D3DSURFACE_DESC depth = {};
-      if (game_depth != nullptr) {
-        game_depth->GetDesc(&depth);
-      }
-      const auto row = std::ranges::lower_bound(SPRITE_ATLAS_SHADERS, pixel_shader, {}, &PatchedShader::hash);
-      auto& shaders = sprites.layer_shaders[row - SPRITE_ATLAS_SHADERS.begin()];
-      for (DWORD index = 0; index < shaders.size(); ++index) {
-        if (shaders[index] == nullptr) {
-          // The shader's outputs 0 and index + 1 in each other's place (its three alphas are one: the alpha test and the blend stay).
-          std::vector<DWORD> code(row->code.size() / sizeof(DWORD));
-          std::memcpy(code.data(), row->code.data(), code.size() * sizeof(DWORD));
-          for (size_t at = 1; at < code.size() && code[at] != D3DPS_END();) {
-            const bool comment = (code[at] & D3DSI_OPCODE_MASK) == D3DSIO_COMMENT;
-            const DWORD length = comment ? ((code[at] & D3DSI_COMMENTSIZE_MASK) >> D3DSI_COMMENTSIZE_SHIFT)
-                                         : ((code[at] & D3DSI_INSTLENGTH_MASK) >> D3DSI_INSTLENGTH_SHIFT);
-            if (!comment && length != 0) {
-              DWORD& target = code[at + 1];
-              const DWORD kind = ((target & D3DSP_REGTYPE_MASK) >> D3DSP_REGTYPE_SHIFT) | ((target & D3DSP_REGTYPE_MASK2) >> D3DSP_REGTYPE_SHIFT2);
-              const DWORD output = target & D3DSP_REGNUM_MASK;
-              if (kind == D3DSPR_COLOROUT && (output == 0 || output == index + 1)) {
-                target = (target & ~static_cast<DWORD>(D3DSP_REGNUM_MASK)) | (output == 0 ? index + 1 : 0);
-              }
-            }
-            at += 1 + length;
-          }
-          host->CreatePixelShader(code.data(), shaders[index].GetAddressOf());
-        }
-        if (game_depth != nullptr && sprites.depths[index] == nullptr) {
-          host->CreateDepthStencilSurface(depth.Width, depth.Height, depth.Format, depth.MultiSampleType, depth.MultiSampleQuality, FALSE,
-                                          sprites.depths[index].GetAddressOf(), nullptr);
-        }
-        if (shaders[index] == nullptr || (game_depth != nullptr && sprites.depths[index] == nullptr)) {
-          fail("a layer of an atlas with more than one sample");
-          break;
-        }
-        // A new target 0 brings a viewport and a scissor over all of it: the clear's.
-        host->SetRenderTarget(0, (index == 0 ? sprites.albedo.Get() : sprites.normal.Get()));
-        host->SetDepthStencilSurface(game_depth != nullptr ? sprites.depths[index].Get() : nullptr);
-        if (first) {
-          host->Clear(0, nullptr, D3DCLEAR_TARGET | (game_depth != nullptr ? D3DCLEAR_ZBUFFER : 0), EMPTY, 1.f, 0);
-        }
-        host->SetViewport(&viewport);
-        host->SetScissorRect(&scissor);
-        host->SetPixelShader(shaders[index].Get());
-        redraw();
-      }
-      host->SetRenderTarget(0, game_target.Get());
-      host->SetDepthStencilSurface(game_depth.Get());
-      host->SetViewport(&viewport);
-      host->SetScissorRect(&scissor);
-      host->SetPixelShader(game_shader.Get());
-    } else if (sprites.good && !sprites.open) {
+    if (sprites.good && !sprites.open) {
       sprites.open = true;
       host->SetRenderTarget(1, sprites.albedo.Get());
       host->SetRenderTarget(2, sprites.normal.Get());
@@ -1470,13 +1398,7 @@ inline void OnSpriteDraw(reshade::api::command_list* cmd_list, const auto& redra
       for (LONG half = 0; half < 2; ++half) {
         auto* layer_surface = (half == 0 ? sprites.albedo.Get() : sprites.normal.Get());
         const RECT into = {.left = half * width, .top = 0, .right = (half + 1) * width, .bottom = static_cast<LONG>(own.Height)};
-        if (SUCCEEDED(host->StretchRect(layer_surface, &part, top.Get(), &into, D3DTEXF_NONE))) continue;
-        if (sprites.resolved == nullptr) {
-          host->CreateRenderTarget(sprites.surface.Width, sprites.surface.Height, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE,
-                                   sprites.resolved.GetAddressOf(), nullptr);
-        }
-        if (sprites.resolved == nullptr || FAILED(host->StretchRect(layer_surface, nullptr, sprites.resolved.Get(), nullptr, D3DTEXF_NONE))
-            || FAILED(host->StretchRect(sprites.resolved.Get(), &part, top.Get(), &into, D3DTEXF_NONE))) {
+        if (FAILED(host->StretchRect(layer_surface, &part, top.Get(), &into, D3DTEXF_NONE))) {
           fail("a copy of the atlas's layers");
         }
       }
@@ -1512,10 +1434,9 @@ inline void OnSpriteDraw(reshade::api::command_list* cmd_list, const auto& redra
   if (!sprites.logged && sprites.good) {
     sprites.logged = true;
     reshade::log::message(reshade::log::level::info,
-                          std::format("[R.U.S.E.] Sprites: lit from the atlas's albedo and normal, {}x{}, {} levels, drawn with {} samples; filters {} {} {}, anisotropy {} "
+                          std::format("[R.U.S.E.] Sprites: lit from the atlas's albedo and normal, {}x{}, {} levels; filters {} {} {}, anisotropy {} "
                                       "({} of {} states seen set by the game)",
                                       sprites.size[0], sprites.size[1], reinterpret_cast<IDirect3DTexture9*>(bridge.pixel_texture_0)->GetLevelCount(),
-                                      std::max(static_cast<uint32_t>(sprites.surface.MultiSampleType), 1u),
                                       states[0], states[1], states[2], states[3], std::popcount(bridge.sampler_0_set), bridge::SAMPLER_0_STATES.size())
                               .c_str());
   }
