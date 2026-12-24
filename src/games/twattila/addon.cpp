@@ -5242,6 +5242,11 @@ bool AttachAddon() {
     // revision of its own (no other row's to wait for).
     twattila::graphics_page::ClearSavedRows(1, {"SoldiersAhead", "CachedParticleCount", "StepPiecesFirst"}, "BattleRowsRevision");
     twattila::graphics_page::ClearSavedRows(2, {"PackRows", "EarlySoldierSort", "PartCopyWide"}, "BattleRowsRevision");
+    // Reflection Rays at AMD's own default, Quarter: a saved Every Pixel is the old default's, cleared once under a revision of its own.
+    twattila::graphics_page::ClearSavedRows(1, {"ssr_rays"}, "ReflectionRaysRevision", [](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "ssr_rays", saved) && saved != 0.f;
+    });
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
