@@ -636,6 +636,19 @@ inline void OwnLeaf(const Game& game, Stage* stage) {
   };
   stage->CreateLeaves();
   pass(motion::internal::state.shaders.size() == 2, "both leaves are known as moving");
+  // A program that ends in two places can't be run twice in a row.
+  const auto two_ends = stage->Compile(R"(
+cbuffer View : register(b1) { float4 view[133]; }
+void main(float4 local : ATTRIBUTE0, out float4 position : SV_Position) {
+  position = local.x * view[0] + local.y * view[1] + local.z * view[2] + view[3];
+  [branch] if (view[132].z > 1) return;
+  position.xy += sin(position.yx * view[132].z);
+})",
+                                       "vs_5_0");
+  pass(dxbc::AddLastPlace({static_cast<const uint8_t*>(two_ends->GetBufferPointer()), two_ends->GetBufferSize()},
+                          {.view_slot = 1, .view_rows = game.host->view_rows, .jitter_row = game.host->jitter_row})
+           .empty(),
+       "a shader with two ends is refused");
   scene.now = at(1);
   scene.last = at(0);
   stage->Draw(scene);
