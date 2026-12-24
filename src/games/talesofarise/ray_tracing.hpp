@@ -272,6 +272,8 @@ inline const twattila::rt_scene::Host HOST = {
     // What was seen stays until it is seen gone (dlss_graphics.hpp Graphics::hidden_culling: the game then draws all that is in view).
     .keep_placed = true,
     .unreal = &UNREAL,
+    // The lamp shader's diffuse: albedo x 1 / pi x the lamp's colour (038D003A).
+    .local_light_scale = 0.31831f,
 };
 
 // Every present: the settings and a new frame.
@@ -500,7 +502,8 @@ constexpr auto OnLocalLight = []<typename Context>(Context& command) -> renodx::
         && rows[0][3] > 0.f) {
       constexpr float METRES = 0.01f;
       twattila::rt_scene::AddLocalLight({.light = {rows[0][0] * METRES, rows[0][1] * METRES, rows[0][2] * METRES, METRES / rows[0][3]},
-                                         .colour = {rows[1][0], rows[1][1], rows[1][2], 0.f}});
+                                         .colour = {rows[1][0] * HOST.local_light_scale, rows[1][1] * HOST.local_light_scale,
+                                                    rows[1][2] * HOST.local_light_scale, 0.f}});
     }
   }
   if (!twattila::rt_scene::BindLocalLights(native)) return {};
