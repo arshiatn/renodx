@@ -2198,7 +2198,7 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
   // Its objects kept across runs (Prepare makes them again for another light, scale or device), restored below.
   // RTV 0's desc words: its format first.
   const auto light_view_format = static_cast<DXGI_FORMAT>(rtv[0][2][0].get<int>());
-  if (!bounce::internal::Prepare(context.Get(), device.Get(), light_desc, light_view_format, static_cast<UINT>(settings.scale), runtime.directional)) {
+  if (!bounce::internal::Prepare(context.Get(), device.Get(), light_desc, light_view_format, static_cast<UINT>(settings.scale), runtime.directional, {})) {
     return {.why = "Prepare failed"};
   }
   auto& objects = runtime.objects;
