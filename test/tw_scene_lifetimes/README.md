@@ -17,6 +17,7 @@ one buffer among its sets, and they go in the same statement as their array.
 | Line after `[life <object>] ` | Written |
 |---|---|
 | `begin <scene> <keep or off> <request> <done>` | where the trace starts to record, once nothing can end it any more without the object ending too, and before it lets anything go. `scene`: from 1, up by one. `keep`: the scene before it stays whole as the last trace's scene. `request`: this request's fence value. `done`: the newest value the card has finished, as read from the fence (a removed device: all ones) |
+| `unkept <scene>` | trace `<scene>` said `keep` and gives the last trace's scene up after all: once, before it builds into anything of that scene. What it let go by `keep` still goes a trace later ("late" reads the `begin` line) |
 | `unsubmitted <scene>` | that trace's list never ran |
 | `request <request> <name> <scene> <last>` | every other request (torches, late light, bounce light, reflections), with the scenes its list really binds: this trace's and the last trace's, 0 for none. From the addresses bound, not from what was meant |
 | `held <kind> <id> <scene>` | a thing is let go and put away; `scene`: the newest scene that can point at it (inside a trace, that trace's own). `id`: a number used once only, not an address (an address comes back) |
