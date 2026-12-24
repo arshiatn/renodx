@@ -102,7 +102,7 @@ struct PtFrame {
   float reach = RTXDI_MAX_FLOAT32;  // PtConstants::reach
   bool history = false;             // PT_HISTORY
   bool game_motion = false;         // PT_GAME_MOTION
-  bool sky_first = false;           // PT_SKY_FIRST; set before SetPtQuality, whose Fast preset asks it
+  bool sky_first = false;           // PT_SKY_FIRST
   uint32_t smoothed_set = 0;        // this frame's of the two smoothed duplication maps
   std::array<float, 4> eye = {};    // PtConstants' three
   std::array<float, 4> previous_eye = {};
@@ -126,32 +126,29 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
   frame->bounces = std::clamp(bounces, 1u, 8u) - 1u;
   frame->lean = false;
   frame->matched = false;
-  frame->minimum_throughput = 0.05f;
   frame->roulette_continue = 0.8f;
   frame->disocclusion_samples = 4;
   if (quality == PtQuality::FAST) {
     frame->lean = true;
-    frame->minimum_throughput = 0.1f;
     frame->disocclusion_samples = 2;
   } else if (quality == PtQuality::ULTRA) {
     ++frame->bounces;
     frame->matched = true;
-    frame->minimum_throughput = 0.02f;
     frame->roulette_continue = 1.f;
     frame->disocclusion_samples = 8;
   }
   // The presets' numbers are for paths whose surfaces take the sky as a light sample: there the cut only ends what comes after it.
-  // With the first ray's sky here the second surface's sky comes with the second ray, and the first surface's colour is in the
-  // throughput, as in NVIDIA's: at 0.05 the sky on the ground beside a wall is lost wherever the two colours' product is under
-  // 0.029, most of Attila's walls. So RTXDI's own default, 0.01, which NVIDIA's path tracer whose rays bring the sky has too.
-  // (RTXPT has no such cut, only the weighted roulette.)
+  // Here the second surface's sky comes with the second ray, whoever brings the first surface's (its first ray, or the game's own
+  // ambient in the hybrid), and the first surface's colour is in the throughput, as in NVIDIA's: at 0.05 the sky on the ground beside
+  // a wall is lost wherever the two colours' product is under 0.029, most of Attila's walls. So RTXDI's own default, 0.01, which
+  // NVIDIA's path tracer whose rays bring the sky has too, in every preset, until the sky is a light sample at the hits.
+  // [OURS OP-324: her library's default in place of her presets' numbers, while no surface picks the sky; measured, dark walls by day
+  // -1.6 % instead of -7.6 % at 0.05; ends with R-2580's picked sky.] (RTXPT has no such cut, only the weighted roulette.)
   // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:99 (the default), :104 (the sky's
   // light sample), Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:101-109, :469-472; NVIDIA-RTX
   // RTXCR@9db7dd3:samples/pathtracer/shaders/PathtracingPass.rgs.hlsl:397-401, src/Ui/PathtracerUi.h:106; RTXPT@303b408:
   // Rtxpt/Shaders/PathTracer/PathTracer.hlsli:184-210.
-  if (frame->sky_first) {
-    frame->minimum_throughput = 0.01f;
-  }
+  frame->minimum_throughput = 0.01f;
 }
 
 inline PtConstants MakePtConstants(const PtFrame& frame) {

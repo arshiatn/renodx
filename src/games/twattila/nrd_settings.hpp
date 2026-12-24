@@ -122,9 +122,9 @@ inline nrd::ReblurSettings NrdOcclusionSettings(float fps, uint32_t frames_since
   return settings;
 }
 
-// REBLUR's for light a resampler gave (the torches' RTXDI, ReSTIR PT's paths), the pair's alone (R-2412): RTXDI FullSample's
-// own [NV: fdbd9b3 UserInterface.h:237 (its 0.334 s), UserInterface.cpp:462-464, :1730-1743], the rest the library's. Not held
-// back after a reset: that is NRD-Sample's, NRD restarts by itself.
+// REBLUR's for light a resampler gave (the torches' RTXDI, ReSTIR PT's paths), the pair's (R-2412) and the hybrid's Light Bounce
+// by ReSTIR PT (R-2801): RTXDI FullSample's own [NV: fdbd9b3 UserInterface.h:237 (its 0.334 s), UserInterface.cpp:462-464,
+// :1730-1743], the rest the library's. Not held back after a reset: that is NRD-Sample's, NRD restarts by itself.
 inline nrd::ReblurSettings NrdResampledSettings(float fps, float units_per_metre) {
   const uint32_t history = std::min(static_cast<uint32_t>((0.334f * fps) + 0.5f), 40u);
   return {

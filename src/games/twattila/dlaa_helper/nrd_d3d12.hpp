@@ -174,6 +174,7 @@ class Nrd12 {
     const auto found = own_.find(type);
     return (found != own_.end() ? found->second.resource.Get() : nullptr);
   }
+  [[nodiscard]] D3D12_RESOURCE_STATES StateOf(nrd::ResourceType type) const { return own_.at(type).state; }
 
   // This frame's dispatches on `list`, once a frame (they take its descriptor heap and root signature: the caller sets
   // its own again). `view_projection`: the camera's registers (clip = dot(position, row)) for places from `eye` (0: from the
