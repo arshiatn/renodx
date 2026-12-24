@@ -166,6 +166,7 @@
                                                        : InterleavedGradientNoise(float2(id.xy) + 37.f);
 #endif
     float2 sum = 0.f;
+    float blocked = 0.f;  // rays with a blocker's distance
     float3 tint_sum = 0.f;
 #if !defined(CONTROL_SUN_START_TWO_STEPS)
     bool sheet_asked = false;  // once a pixel
@@ -310,11 +311,13 @@
         if (stopped_at > 0.f) result.y = (result.y > 0.f) ? min(result.y, stopped_at) : stopped_at;
       }
       sum += result;
+      blocked += (result.y > 0.f) ? 1.f : 0.f;
       tint_sum += result.x * sun_tint;
     }
     sun_visibility = sum.x / rays;
     if (sum.x > 0.f) tint_out = 1.f - tint_sum / sum.x;
-    blocker_distance = sum.y / rays;
+    // The blockers' mean [Fernando 2005, Percentage-Closer Soft Shadows: the average depth of the blockers alone]; a lit ray has none.
+    blocker_distance = sum.y / max(blocked, 1.f);
   }
   if ((flags & PART_AMBIENT) == 0u) {
 #if defined(LATE_SURFACE)
