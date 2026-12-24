@@ -457,6 +457,7 @@ bool addon_registered = false;
 // Lifecycle /////////////////////////////////////////////////////////////////////////////////////////
 
 void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
+  talesofarise::hdr_only::ReadDisplayScaling(static_cast<HWND>(swapchain->get_hwnd()));
   auto peak = renodx::utils::swapchain::GetPeakNits(swapchain);
   if (!peak.has_value()) {
     peak = 1000.f;
@@ -493,6 +494,7 @@ void ConfigureAddon() {
                                             .label = "Keep the game's own HDR setting off: this add-on's Output makes it HDR.",
                                             .section = "General",
                                         });
+  settings.insert(settings.begin() + 2, talesofarise::hdr_only::DisplayScalingNote("ExpeditionsRome-Win64-Shipping.exe"));
   // Section titles: one colour, Graphics 2 of 2's pink, the page's its own; then the page (Graphics 1 and 2 of 2).
   const std::vector<std::string> engine_sections = expeditionsrome::dlss_graphics::EngineSections();
   twattila::feature_settings::SetTints({"General", "Presets", "UE Extended", "PsychoV35", "PsychoV31", "Extra", "Extra (Probably not used)",
