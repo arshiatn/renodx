@@ -240,10 +240,10 @@ class PageWriter {
       if (device_) ResetUnlocked();
       device_ = device;
     }
-    if (session_ == 0) {
-      ++lists_without_masks_;
+    if (block_ == nullptr && !OpenBlock()) {
+      ++lists_without_masks_;  // with a block ReadAnswer counts
+      return;
     }
-    if (block_ == nullptr && !OpenBlock()) return;
     if (session_ == 0) {
       // The helper opens the block within a request; this empty list is what it finds there.
       list_ready_ = true;
@@ -1087,7 +1087,7 @@ class PageWriter {
     const auto& output = block_->to_addon;
     if (output.session != session_) {
       // A new texture manager (the first, a fresh helper, its device made again): it has nothing.
-      session_ = output.session;
+      const bool first_session = std::exchange(session_, output.session) == 0;
       unaligned_blocks_ = output.unaligned_blocks != 0;
       pages_made_ = false;
       probing_ = false;
@@ -1098,7 +1098,9 @@ class PageWriter {
       releases_.clear();
       changed_.clear();
       new_relations_.clear();  // each goes again as its two textures do
-      MasksWanted();
+      if (!first_session) {
+        MasksWanted();  // the first one's wait began with the first Write
+      }
       for (uint32_t id = FIRST_ID; id < textures_.size(); ++id) {
         Texture& texture = textures_[id];
         if (texture.state == State::RELEASED) {
