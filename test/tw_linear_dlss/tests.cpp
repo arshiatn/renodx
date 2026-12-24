@@ -20,6 +20,8 @@
 //    than one step of each half float in that sum (layer, its alpha, colour, picture). Picture Before Particles alone: the colour is
 //    that pass's to the bit.
 //    (Until 12-22: 0.2 % of the picture + 0.00002, finer than half floats hold: the 100 % shader, not touched here, missed it too.)
+// L6 Warhammer III takes the game's upscale over only while the helper answers.
+// L7 Warhammer III learns the share anew when the display changes and the render size does not.
 
 #include <d3d11_4.h>
 #include <wrl/client.h>
@@ -430,7 +432,7 @@ static void Particles() {
   dlss::rr_color_before_row = 0.f;
 }
 
-// L6: at 50 % after the tone mapper the add-on takes the game's upscale over only while the helper answers.
+// L6 and L7: at 50 % after the tone mapper.
 static void Waiting() {
   auto& bridge = twattila::dlaa_bridge::bridge;
   auto& state = dlss::internal::state;
@@ -453,29 +455,38 @@ static void Waiting() {
       {"opening", twattila::dlaa_bridge::READY_UP, true, false},
       {"up again", twattila::dlaa_bridge::READY_UP, false, true},
   }};
-  for (const Case& wanted : CASES) {
-    Hook(FEEDS[0], false, true);  // its settings, its set
+  // A frame's TAA whose camera draws 1920 x 1080 of `screen`.
+  const auto resolve = [&](const std::array<float, 2>& screen) {
     ++state.frame;
     state.guides_frame = state.frame - 1;
     state.below_100 = true;
-    state.uploaded_sizes[reinterpret_cast<uint64_t>(camera.Get())] = {.screen = {static_cast<float>(WIDTH), static_cast<float>(HEIGHT)},
-                                                                       .viewport = {static_cast<float>(WIDTH / 2), static_cast<float>(HEIGHT / 2)}};
-    state.good_sizes.assign(1, std::array<UINT, 2>{WIDTH / 2, HEIGHT / 2});
-    state.learned_size = {};
-    shared.ready = wanted.ready;
-    bridge.opening.active = wanted.opening;
+    state.uploaded_sizes[reinterpret_cast<uint64_t>(camera.Get())] = {.screen = screen, .viewport = {static_cast<float>(WIDTH / 2), static_cast<float>(HEIGHT / 2)}};
     const std::array<ID3D11ShaderResourceView*, 5> sources = {scene.depth.srv.Get(), nullptr, scene.velocity.srv.Get(), nullptr, scene.colour.srv.Get()};
     context->CSSetShaderResources(0, static_cast<UINT>(sources.size()), sources.data());
     context->CSSetUnorderedAccessViews(1, 1, scene.target.uav.GetAddressOf(), nullptr);
     context->CSSetConstantBuffers(0, 1, camera.GetAddressOf());
     dlss::internal::Resolve(context.Get());
     context->ClearState();
+  };
+  constexpr std::array<float, 2> SCREEN = {static_cast<float>(WIDTH), static_cast<float>(HEIGHT)};
+  for (const Case& wanted : CASES) {
+    Hook(FEEDS[0], false, true);  // its settings, its set
+    state.good_sizes.assign(1, std::array<UINT, 2>{WIDTH / 2, HEIGHT / 2});
+    state.learned_size = {};
+    shared.ready = wanted.ready;
+    bridge.opening.active = wanted.opening;
+    resolve(SCREEN);
     shared.ready = twattila::dlaa_bridge::READY_UP;
     bridge.opening.active = false;
     const bool taken = state.scaled_frame == state.frame;
     std::printf("L6 50 %%, the helper %s: the game's upscale is taken over: %d (want %d)\n", wanted.name, taken ? 1 : 0, wanted.taken ? 1 : 0);
     CHECK("L6", taken == wanted.taken);
   }
+  // L7: the same render size of a smaller display is another share: 50 % of 4K, then 75 % of 2560 x 1440.
+  const float before = state.learned_share;
+  resolve({2560.f, 1440.f});
+  std::printf("L7 1920 x 1080 of 3840 x 2160, then of 2560 x 1440: the share is %.2f, then %.2f (want 0.50, 0.75)\n", before, state.learned_share);
+  CHECK("L7", before == .5f && state.learned_share == .75f);
   state.below_100 = false;
   state.uploaded_sizes.clear();
 }

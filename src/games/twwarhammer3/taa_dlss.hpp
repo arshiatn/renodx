@@ -683,8 +683,9 @@ inline bool Resolve(ID3D11DeviceContext* native) {
       state.scale_choice = ScaleChoice::WHOLE;
       return state.scale_choice;
     }
-    if (const std::array<UINT, 2> size = {static_cast<UINT>(viewport[0]), static_cast<UINT>(viewport[1])}; size != state.learned_size) {
-      const float share = viewport[0] / screen[0];
+    const float share = viewport[0] / screen[0];
+    if (const std::array<UINT, 2> size = {static_cast<UINT>(viewport[0]), static_cast<UINT>(viewport[1])};
+        size != state.learned_size || share != state.learned_share) {
       const bool expected = screen[0] == static_cast<float>(output_desc.Width) && screen[1] == static_cast<float>(output_desc.Height)
                             && origin[0] == 0.f && origin[1] == 0.f
                             && viewport[0] > 0.f && viewport[1] > 0.f && viewport[0] <= screen[0] && viewport[1] <= screen[1]
