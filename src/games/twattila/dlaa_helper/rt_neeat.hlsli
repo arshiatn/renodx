@@ -41,7 +41,7 @@ Buffer<float> neeat_boost : register(t6, space2);
 Texture2D<uint> neeat_sky_lights : register(t7, space2);
 // Every surface of a path adds its vote to what the pixel's earlier ones left (NVIDIA's FeedbackReservoir::Add reads the sum and writes it
 // back). Where the paths are sorted (PATH_REORDER) the thread may move in between, and then it sees its own write only when the picture is
-// reordercoherent and NEEAT_VOTE_KEPT stands between the write and the next sort [DirectX: hlsl-specs 0027 "Reordercoherent"]. RTXPT
+// reordercoherent and NEEAT_VOTE_KEPT stands between the write and the next sort [OFFICIAL: hlsl-specs 0027 "Memory coherence and visibility"]. RTXPT
 // leaves both out: a vote gets lost there, never light.
 #if defined(PATH_REORDER)
 #define NEEAT_VOTES reordercoherent
