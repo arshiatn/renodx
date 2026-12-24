@@ -214,7 +214,7 @@ Test (ATN; the v13 lines first):
    (Ray Tracing Debug View Sun Shadows lines up with the picture), ReShade.log's DLSS line.
 
 Not done (the Upscaling Debug View, Softer Away from the Caster and Bend's Debug View: done above):
-- Texture LOD Bias below 100%, object motion of units and of the banners, units / banners / grass in the rays, static captures, smoke shadows:
+- Texture LOD Bias below 100%, units / banners / grass in the rays, motion of siege engines, gates and flags on poles, static captures, smoke shadows:
   each needs a fact no trace shows yet. Step: one battle trace with `[renodx] FrameTraceReads=1` at 67%, and a siege
   with fire.
 - GT-VBAO, Global Illumination, reflections, the Warscape engine pages: not in this game (proof in the table).
@@ -297,7 +297,9 @@ game's shadows still there; with the Test row on the rays' alone; then Ray-Trace
   has no TAA, jitter or motion vectors: a Halton jitter goes into the main camera (VS b5) at its upload, the camera's
   motion comes from the depth (Attila's `aa_dlaa_prepare` / `aa_dlaa_finish`), DLAA runs after ResolveMainColor and
   the game's SMAA finds no edges under it. 100% Resolution Scale only (below it the log says why it is off); the game's
-  FXAA still runs on top; MSAA: off. No object motion yet: moving units ghost more than the camera's motion.
+  FXAA still runs on top; MSAA: off.
+  Soldiers, banners and grass write their own motion (row Object Motion Vectors, `unit_motion.hpp`): their prepass draws run
+  once more on the finished depth with last frame's tables, cloth and wind.
 - Log: `[Rome Remastered] DLAA: on, WxH.` once, or `DLAA: off: ...` with the reason; a traced frame marks `DLAA ...`.
 - Test: `test/tw_romer_dlaa` (WARP: the trace's cameras, the motion against a CPU reprojection, the colour round trip).
 

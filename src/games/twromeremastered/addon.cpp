@@ -726,6 +726,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .ao_tooltip = "Soft shadows in corners and where objects meet the ground.\n"
                   "Game's SSAO: the original. RTAO: from rays through the scene, in place of the game's. Needs an upscaler\n"
                   "and the in-game SSAO on (any level). Restart the game after turning it on.",
+    .object_motion_tooltip = "Soldiers, banners and grass tell the upscaler how they move: sharper while they move.\n"
+                             "Off: a little faster with many soldiers on screen (they can smear a little when moving).",
 };
 
 void BuildRuntimeData() {
@@ -1417,6 +1419,17 @@ void ConfigureAddon() {
   // rays' rows (rt_scene::AppendSettings); this game's own rows go under Ray Tracing Extra Options (graphics_page's
   // Finish). Keys as before: AntiAliasing's DLAA 1 is DLSS 5 since SETTINGS_REVISION 1 (AttachAddon).
   twattila::feature_settings::AppendAa(&settings, &twromeremastered::dlaa::sliders, false, false, true);
+  // Object motion (unit_motion.hpp): AppendAa has this row only with its scale rows.
+  settings.push_back(new renodx::utils::settings::Setting{
+      .key = "AntiAliasingObjectMotion",
+      .binding = &twromeremastered::dlaa::sliders.object_motion,
+      .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+      .default_value = 1.f,
+      .label = "Object Motion Vectors",
+      .section = twattila::feature_settings::AA_SECTION,
+      .labels = {"Off", "On"},
+      .is_enabled = [] { return twattila::feature_settings::Upscaling(twromeremastered::dlaa::sliders); },
+  });
   // Bend's rows as Attila's (banners' and torches' rows hide themselves: not installed).
   twattila::feature_settings::AppendSss(&settings, &twromeremastered::contact_shadows::rows);
   twattila::rt_scene::AppendSettings(&settings, &twromeremastered::ray_tracing::sliders, &twromeremastered::dlaa::sliders);
@@ -1564,6 +1577,7 @@ void ConfigureAddon() {
                                              .aa_methods = AA_METHODS,
                                              .has_scale_rows = false,
                                              .has_dlss_input = true,
+                                             .has_object_motion = true,
                                              .lod_bias_at_game_scale = true,
                                              .has_foliage_light = false,
                                              .rays_preset_as_attila = true,
@@ -1575,6 +1589,11 @@ void ConfigureAddon() {
                                              .has_fog_shadows = false,
                                              .fog_shadows_defaulted_on = true,
                                              .every_row = false});
+  // The page gives a game without the scale rows the first two views alone (before settings::Use, which fits a saved value to them).
+  if (const auto view = std::ranges::find(settings, "AntiAliasingDebugView", &renodx::utils::settings::Setting::key); view != settings.end()) {
+    (*view)->labels = {"Off", "Motion Vectors", "Object Motion"};
+    (*view)->tooltip += "\nObject Motion: the soldiers', banners' and grass's own (yellow: still, red: hidden).";
+  }
   const std::vector<std::string> page_sections = twattila::graphics_page::Sections();
   for (auto* setting : settings) {
     if (std::ranges::find(page_sections, setting->section) == page_sections.end()) continue;

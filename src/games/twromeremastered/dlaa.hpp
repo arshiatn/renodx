@@ -42,6 +42,7 @@
 #include "../twattila/reflex.hpp"
 #include "../twattila/texture_lod_bias.hpp"
 #include "../twattila/upscaler_feed.hpp"
+#include "./unit_motion.hpp"
 
 // DLAA (Graphics (Experimental) > Anti-Aliasing, off by default; tools\tw\romeremastered\plan_1114.md item 3) through
 // the TW helper's bridge. The game has no TAA, jitter or motion vectors. ATN's 2026-11-14 traces (level A): every scene
@@ -49,7 +50,8 @@
 // view-projection rows 8-11); a depth prepass (D32, depth at near 0) and the forward pass on it with EQUAL; the shadow
 // mask's resolve reads that depth at t1; ResolveMainColor (the tone mapper) writes the FP16 frame at the display's size,
 // SMAA and the UI after it. Here: a Halton jitter written into every upload of the main camera (the prepass and the
-// forward pass get the same), the camera's motion from the depth (aa_dlaa_prepare), NVIDIA's DLAA into the tone
+// forward pass get the same), the camera's motion from the depth (aa_dlaa_prepare) and the soldiers', banners' and grass's own
+// (unit_motion.hpp), NVIDIA's DLAA into the tone
 // mapper's output, the game's SMAA left with nothing to do (Evaluated: its edges not drawn). Below 100% Resolution Scale
 // (ATN's 67% / 50% traces: the scene, the tone mapper and SMAA at the render size, then Feral's upscaler, VS 9F3C9B3D,
 // into an FP16 target at the display's size, the UI on it): DLSS from the tone mapper's output to the upscaler's size,
@@ -515,6 +517,9 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   if (sliders.method == 0.f && !rays && twattila::dlaa_bridge::bridge.width != 0) {
     twattila::dlaa_bridge::Release(true);
   }
+  if (sliders.method == 0.f || sliders.object_motion == 0.f) {
+    unit_motion::Release();
+  }
 }
 
 // The main view: its first viewport at the origin, the tone mapper's size (the scene's passes; not the shadow maps, the
@@ -544,6 +549,9 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     display::exposure = {};
   }
   if (objects.device.Get() == native) objects = {};
+  if (unit_motion::internal::state.device.Get() == native) {
+    unit_motion::Release();
+  }
   twattila::dlaa_bridge::OnDestroyDevice(native);
 }
 
@@ -652,6 +660,63 @@ inline void RestoreViewport(reshade::api::command_list* cmd_list) {
 }
 
 namespace internal {
+
+// The moving draws of the depth prepass (unit_motion.hpp), after the shader mod's own callbacks: a banner's viewport is still moved by
+// the jitter here (JitterViewport), put back when the draw is done, and moved again around ours.
+template <typename Context>
+void RedrawMoving(Context& drawn, const void*) {
+  const auto context = twattila::display_twins::ImmediateContext(drawn.cmd_list);
+  const auto* shader = unit_motion::Find(drawn.matched_shader_hash);
+  if (!context || shader == nullptr) return;
+  unit_motion::Frame frame;
+  {
+    const std::shared_lock lock(state.mutex);
+    frame = {
+        .index = state.frame,
+        .size = state.display,
+        .view_projection = state.camera.view_projection,
+        .previous_view_projection = state.previous_view_projection,
+        .continued = state.evaluated_frame + 1 == state.frame,
+    };
+  }
+  unit_motion::DrawCall draw = {.instances = drawn.arguments.instance_count, .first_instance = drawn.arguments.first_instance};
+  if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>) {
+    draw.indexed = true;
+    draw.count = drawn.arguments.index_count;
+    draw.first = drawn.arguments.first_index;
+    draw.base_vertex = drawn.arguments.vertex_offset;
+  } else if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawArguments>) {
+    draw.count = drawn.arguments.vertex_count;
+    draw.first = drawn.arguments.first_vertex;
+  }
+  const bool own_camera = std::ranges::find(UNJITTERED_VERTEX_SHADERS, shader->hash) != UNJITTERED_VERTEX_SHADERS.end();
+  if (own_camera) {
+    JitterViewport(drawn.cmd_list);
+  }
+  unit_motion::Redraw(context.Get(), frame, *shader, draw);
+  if (own_camera) {
+    RestoreViewport(drawn.cmd_list);
+  }
+}
+
+constexpr auto OnMovingDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawArguments>
+                || std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>) {
+    if (sliders.method == 0.f || sliders.object_motion == 0.f) return {};
+    std::array<UINT, 2> size = {};
+    {
+      const std::shared_lock lock(state.mutex);
+      // The main camera is this frame's, and the upscaler ran in one of the last two (not without the helper).
+      if (state.camera.frame != state.frame || state.evaluated_frame + 2 < state.frame) return {};
+      size = state.display;
+    }
+    const auto context = twattila::display_twins::ImmediateContext(command.cmd_list);
+    if (!context || !unit_motion::IsPrepass(context.Get(), size, game_viewport.has_value())) return {};
+    return {.replay = true, .finalize_callback = RedrawMoving<Context>};
+  } else {
+    return {};
+  }
+};
 
 // Whether the upscaler takes the scene's exposure (Objects::exposure), with every evaluation: XeSS and preset K before the tone
 // mapper [NV: DLSS Programming Guide 310.9.16 3.9: J and K read it, "Preset L always uses AutoExposure"].
@@ -888,10 +953,10 @@ inline bool RunUpscaler(ID3D11DeviceContext* native, internal::Place place, ID3D
   const bool scene_exposure = internal::ReadsSceneExposure(aa, render_scale);
   // aa_dlaa_prepare at the tone mapper's size, aa_dlaa_finish at the output's (the input size its Debug View's).
   const auto update_settings = [&](UINT pass_width, UINT pass_height) {
-    // The DLSS Debug View: its Motion Vectors (1) alone here (no object motion).
+    // The DLSS Debug View: Motion Vectors (1), Object Motion (2).
     const internal::ShaderSettings shader_settings = internal::MakeShaderSettings(
         pass_width, pass_height,
-        {(sliders.debug_view != 0.f ? 1.f : 0.f), static_cast<float>(width), static_cast<float>(height), (square_root ? 1.f : 0.f)},
+        {sliders.debug_view, static_cast<float>(width), static_cast<float>(height), (square_root ? 1.f : 0.f)},
         (before ? internal::SCENE_GAMMA : frame_gamma));
     native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &shader_settings, 0, 0);
   };
@@ -936,17 +1001,20 @@ inline bool RunUpscaler(ID3D11DeviceContext* native, internal::Place place, ID3D
   twattila::dlaa_bridge::BeforeSharedWrites(native);
   // Last frame's exposure of the scene [NV: RTX Remix, rtx_context.cpp:790-830, 1 before the first].
   if (scene_exposure) native->CopyResource(bridge.dlss_exposure_texture.texture.Get(), objects.exposure.Get());
-  bind((before ? objects.scene_prepare : objects.prepare).Get(), {objects.frame_srv.Get(), depth.Get()},
+  ID3D11ShaderResourceView* object_motion = unit_motion::Target(camera.frame);
+  bind((before ? objects.scene_prepare : objects.prepare).Get(), {objects.frame_srv.Get(), depth.Get(), object_motion},
        {bridge.color.uav.Get(), bridge.depth.uav.Get(), bridge.motion.uav.Get()});
   native->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
   bind(nullptr, {}, {});
+  unit_motion::KeepSoldiers(native, camera.frame);
+  native->CSSetConstantBuffers(0, 2, constants.data());
   const bool resolved = twattila::dlaa_bridge::Evaluate(native, width, height, camera.jitter[0], -camera.jitter[1], restart, preset,
                                                         nullptr, (dlss ? nullptr : &camera.projection),
                                                         {.fsr_sharpness = aa.fsr_sharpness, .exposure_texture = scene_exposure});
   const bool upscaled = output[0] != width;
   if (resolved) {
     update_settings(output[0], output[1]);
-    bind((before ? objects.scene_finish : objects.finish).Get(), {bridge.output.srv.Get(), objects.frame_srv.Get(), bridge.motion.srv.Get()},
+    bind((before ? objects.scene_finish : objects.finish).Get(), {bridge.output.srv.Get(), objects.frame_srv.Get(), bridge.motion.srv.Get(), object_motion, depth.Get()},
          {objects.result_uav.Get()});
     native->Dispatch((output[0] + 7) / 8, (output[1] + 7) / 8, 1);
     bind(nullptr, {}, {});
@@ -1503,6 +1571,7 @@ inline void InstallCommands(void (*upgrade_targets)(reshade::api::command_list* 
   command_action::fast::SetGate(internal::OnSceneCommand, {.active = [](reshade::api::command_list*) { return internal::display::watching.load(std::memory_order_relaxed); }});
   for (const auto& reader : internal::SCENE_READERS) command_action::Register(internal::OnSceneReader, {.shader_hash = reader.shader, .command_types = TYPES});
   for (const uint32_t shader : TONE_MAPPER_SHADERS) command_action::Register(internal::OnSceneReader, {.shader_hash = shader, .command_types = TYPES});
+  for (const auto& shader : unit_motion::SHADERS) command_action::Register(internal::OnMovingDraw, {.shader_hash = shader.hash, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
 }
 
 inline void UninstallCommands() {
@@ -1510,6 +1579,7 @@ inline void UninstallCommands() {
   command_action::fast::ClearGate(internal::OnSceneCommand);
   command_action::Unregister(internal::OnSceneCommand);
   command_action::Unregister(internal::OnSceneReader);
+  command_action::Unregister(internal::OnMovingDraw);
 }
 
 inline void Install() {
@@ -1517,6 +1587,7 @@ inline void Install() {
   reshade::register_event<reshade::addon_event::unmap_buffer_region>(internal::OnUnmapBufferRegion);
   reshade::register_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
   reshade::register_event<reshade::addon_event::present>(internal::OnPresent);
+  unit_motion::Install();
   reshade::register_event<reshade::addon_event::destroy_device>(internal::OnDestroyDevice);
   twattila::texture_lod_bias::SetMainView([] {
     return internal::main_view.load(std::memory_order_relaxed) && !internal::tone_mapped.load(std::memory_order_relaxed);
@@ -1534,6 +1605,7 @@ inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::unmap_buffer_region>(internal::OnUnmapBufferRegion);
   reshade::unregister_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
   reshade::unregister_event<reshade::addon_event::present>(internal::OnPresent);
+  unit_motion::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(internal::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::bind_viewports>(internal::OnBindViewports);
   reshade::unregister_event<reshade::addon_event::bind_viewports>(twattila::texture_lod_bias::OnBindViewports);
