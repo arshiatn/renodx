@@ -490,9 +490,9 @@ int main(int count, char** arguments) {
                   at_after.x, at_after.y, at_after.texels);
       if (name == "dof00") {
         Draw(before, screen_views(haze_alone, depth_alone, picture_alone), constants(RENDER_W, RENDER_H, nullptr), sliders, small_output, RENDER_W, RENDER_H);
-        const std::vector<uint8_t> small = Read(small_output, RENDER_W, RENDER_H);
-        const Off haze_width = Compare(drawn(after, screen_views(haze_held, depth_held, picture_held), after_half, sliders, true), small, RENDER_W);
-        const Off old_width = Compare(drawn(before, screen_views(haze_held, depth_held, picture_held), after_half, sliders, true), small, RENDER_W);
+        const std::vector<uint8_t> half_size = Read(small_output, RENDER_W, RENDER_H);
+        const Off haze_width = Compare(drawn(after, screen_views(haze_held, depth_held, picture_held), after_half, sliders, true), half_size, RENDER_W);
+        const Off old_width = Compare(drawn(before, screen_views(haze_held, depth_held, picture_held), after_half, sliders, true), half_size, RENDER_W);
         std::printf("  R2 dof00, the haze's width at After, 50 %%: %.6f off a half-size display's, before the change %.6f\n", haze_width.furthest, old_width.furthest);
         CHECK("R2", haze_width.furthest <= BAR);
         CHECK("R2", old_width.furthest > 10.f * BAR);
