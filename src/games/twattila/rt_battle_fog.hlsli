@@ -22,10 +22,14 @@ static const float BATTLE_FOG_MARK = 2.f;
 static const float FOG_KEEPS_SUN = 0.2f;
 static const float FOG_KEEPS_SKY = 0.65f;
 
-// The add-on's Fog Strength on a fog's opacity: it scales the fog's density, so what the fog lets through takes it as its
-// power (Beer-Lambert) [NV: RTX Remix rtx_global_volumetrics.cpp:562-570]. 1: the game's own number, untouched.
+// The add-on's Fog Strength on a fog's opacity: it scales the fog's density [NV: dx12_forest_ray_tracing renderer_scene.cpp:1858-1889, one
+// strength over all her densities], so what the fog lets through takes it as its power (Beer-Lambert). 1: the game's own number, untouched.
+// The game's fog hides everything from a finite way on, which no density does: what lets less than 0.001 through counts as 0.001, as
+// NVIDIA's own step from what is let through to a density has it [NV: compositing.comp.hlsl:543, -log(max(transmittance, 0.001)); her
+// march ends there too, fog_common.h:245]. Without that a strength under 1 ends in a hard wall of fog.
+static const float FOG_SOLID_LEFT = 0.001f;
 float FogOfStrength(float opacity, float strength) {
-  return (strength == 1.f) ? opacity : 1.f - pow(max(1.f - opacity, 1e-30f), strength);
+  return (strength == 1.f) ? opacity : 1.f - pow(max(1.f - opacity, FOG_SOLID_LEFT), strength);
 }
 
 // battlefog00's curve: x the opacity over a way of `way` metres, `across` of them level, that ends at `end_height`; y the

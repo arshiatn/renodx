@@ -1175,8 +1175,8 @@ int main(int argc, char** argv) {
       {"ps_main, gather 4.1, sm_4_1", "0x6DCB7DA0.ps_4_1.cso", "0x6DCB7DA0.cso", Kind::PS_MAIN, ""},
   }};
   int passed = 0, checked = 0;
-  // RENODX_TW_TEST_ONLY=<text>: only the builds whose name holds it (the fog builds, captures and particles skipped), for a
-  // look at a few.
+  // RENODX_TW_TEST_ONLY=<text>: only the builds whose name holds it ("battlefog": the fog's two; the captures and particles
+  // skipped), for a look at a few.
   char only_text[64] = {};
   const std::string only = GetEnvironmentVariableA("RENODX_TW_TEST_ONLY", only_text, sizeof(only_text)) != 0 ? only_text : "";
   for (const Build& build : BUILDS) {
@@ -1193,7 +1193,8 @@ int main(int argc, char** argv) {
       {"battlefog01 MSAA, sm_4_1", "0xA538288B.ps_4_1.cso", "0xA538288B.cso", Kind::PS_MAIN, ""},
   }};
   for (const Build& build : FOG_BUILDS) {
-    if (fog_strength < 2 || !only.empty()) break;
+    if (fog_strength < 2) break;
+    if (!only.empty() && std::string(build.name).find(only) == std::string::npos) continue;
     if (!all && !std::ifstream(built + "/" + build.built).good()) {
       std::printf("%s: not in this add-on (skipped)\n", build.name);
       continue;
@@ -1202,7 +1203,7 @@ int main(int argc, char** argv) {
     passed += CheckFog(build, dump, built) ? 1 : 0;
   }
   if (!only.empty()) {
-    std::printf("RENODX_TW_TEST_ONLY=%s: fog builds, captures and particles skipped\n", only.c_str());
+    std::printf("RENODX_TW_TEST_ONLY=%s: captures and particles skipped\n", only.c_str());
   } else {
     if (mode == "all" || std::ifstream(built + "/rt_capture_rope_sm3.cso").good()) {
       ++checked;

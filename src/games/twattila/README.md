@@ -38,7 +38,7 @@
 - Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
 - Changed: with ray-traced fog shadows, fog the sun does not reach gets darker, as in NVIDIA's forest sample: the sky's light
   in it dims too. **Fog Strength** makes the fog denser or thinner instead of more or less see-through: at 2 thin haze still doubles,
-  thick fog no longer turns solid. At 1 the fog is the game's, as before. (Not run in game.)
+  thick fog no longer turns solid; at 0.5 fog that hides everything lets 3 % through. At 1 the fog is the game's, as before. (Not run in game.)
 - Fixed: a new building or tree could keep the ray-traced shadow of one that was gone. Torches no longer blink, or light
   twice, for a frame when a trace is late.
 - Fixed: with ray-traced or path-traced torch and fire shadows, a torch on a wall lights far less of what is behind that wall:
