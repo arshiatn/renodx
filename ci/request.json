@@ -1,12 +1,8 @@
 {
- "commit": "efb901559ecf8205df2a26e820d8f2a0d3f5b657",
- "epoch": 1798154006,
- "asked": 1798154080,
+ "commit": "aabfdad8b4635b0081cf14fd624e6ca92cc841dd",
+ "epoch": 1798154014,
+ "asked": 1798154112,
  "jobs": [
-  {
-   "target": "twattila",
-   "arch": "x64"
-  },
   {
    "target": "divinity2originalsindefinitive",
    "arch": "x64"
@@ -17,6 +13,10 @@
   },
   {
    "target": "expeditionsrome",
+   "arch": "x64"
+  },
+  {
+   "target": "ruse",
    "arch": "x64"
   },
   {
@@ -64,14 +64,24 @@
    "arch": "x64"
   },
   {
+   "target": "twattila",
+   "arch": "x64"
+  },
+  {
    "target": "twrome2",
    "arch": "x86"
   },
   {
-   "target": "twthronesofbritannia",
-   "arch": "x86"
+   "target": "tests",
+   "arch": "x64"
   }
  ],
- "rows": [],
+ "rows": [
+  "bridge_bits",
+  "bridge_layout",
+  "bridge_old_block",
+  "rt_light_list",
+  "scene_lifetimes"
+ ],
  "plants": []
 }
