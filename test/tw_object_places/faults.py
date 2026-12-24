@@ -1,0 +1,99 @@
+# The planted faults: object_places.hpp and rt_core.hpp with all of them, each behind tw_fault, given to one build by the compiler's
+# file overlay. Run as `object_places_faults.exe fault <n> <bar>`: each must FAIL, `fault 0` must PASS.
+# faults.py <repository> <out folder>: writes the two files and overlay.yaml.   faults.py --list: "<n> <bar> <what>" a line.
+import json, pathlib, sys
+
+PLACES, CORE = "object_places.hpp", "rt_core.hpp"
+FAULTS = [
+    # n, bar, what, file, text, text in its place
+    (1, "B2", "a place not compared", PLACES, "if (found == nullptr && thing.mesh == mesh && SamePlace(thing.place, place)) {", "if (found == nullptr && thing.mesh == mesh && (tw_fault == 1 || SamePlace(thing.place, place))) {"),
+    (2, "B2", "a new mesh's rows not written", CORE, "for (const Runtime::BuildRows& build : runtime.build_rows) WriteRows(native, build.texel, {&build.rows, 1});",
+     "for (const Runtime::BuildRows& build : runtime.build_rows) { if (tw_fault != 2) WriteRows(native, build.texel, {&build.rows, 1}); }"),
+    (3, "B2", "what was seen once stays", PLACES, "if (thing.first_frame == thing.last_frame) {", "if (tw_fault != 3 && thing.first_frame == thing.last_frame) {"),
+    (4, "B2", "what moved stays", PLACES, "} else if (thing.moved_frame == thing.last_frame) {", "} else if (tw_fault != 4 && thing.moved_frame == thing.last_frame) {"),
+    (5, "B2", "what is gone in view stays", PLACES, "} else if (view.Holds(box->box, PlaceRows(thing.place))) {", "} else if (tw_fault != 5 && view.Holds(box->box, PlaceRows(thing.place))) {"),
+    (6, "B2", "only last frame's things are looked at", PLACES, "if (thing.last_frame == frame || !thing.boxed) return;", "if (thing.last_frame == frame || !thing.boxed || (tw_fault == 6 && thing.last_frame + 1 != frame)) return;"),
+    (7, "B6", "the pivot in place of the box's middle", PLACES, "    for (size_t row = 0; row < own.size(); ++row) {\n      for (size_t axis = 0; axis < own.size(); ++axis) middle.point[row]",
+     "    for (size_t row = 0; tw_fault != 7 && row < own.size(); ++row) {\n      for (size_t axis = 0; axis < own.size(); ++axis) middle.point[row]"),
+    (8, "B2", "only what was drawn is sent", CORE, "    if (thing.alone_frame == runtime.frame) return;\n", "    if (thing.alone_frame == runtime.frame || (tw_fault == 8 && thing.last_frame != runtime.frame)) return;\n"),
+    (9, "B3", "kept 300 frames", PLACES, "        if (thing.last_frame == frame) return false;\n", "        if (thing.last_frame == frame) return false;\n        if (tw_fault == 9 && thing.last_frame + 300 < frame) return true;\n"),
+    (10, "B4", "the cut not asked", CORE, "PlaceObjects(native, camera, kept_cut);", "PlaceObjects(native, camera, tw_fault != 10 && kept_cut);"),
+    (11, "B4", "a turn counted as a cut", CORE, "PlaceObjects(native, camera, kept_cut);", None),
+    (12, "B5", "the drawn ones not counted", PLACES, "if (cut || count_ >= OBJECTS_TO_KEEP) {", "if (cut || count_ - (tw_fault == 12 ? tw_drawn(groups_, frame) : 0) >= OBJECTS_TO_KEEP) {"),
+    (13, "B8", "the lines for an endless view left out", PLACES, "(std::abs(slope) < 1e-6f ? 1e6f : (-start / slope))", "((tw_fault != 13 && std::abs(slope) < 1e-6f) ? 1e6f : (-start / slope))"),
+    (14, "B9", "a tiny first copy captured as any", CORE, "if (!(std::abs(determinant) > 9.997891e-13f) || (smallest", "if (tw_fault != 14 && (!(std::abs(determinant) > 9.997891e-13f) || (smallest"),
+    (15, "B10", "a mesh's range by its count of indices", CORE, "vertices = (index_format == DXGI_FORMAT_R16_UINT ? 65536u : 0u);", "vertices = (tw_fault == 15 ? arguments.index_count : (index_format == DXGI_FORMAT_R16_UINT ? 65536u : 0u));"),
+    (16, "B10", "vertex buffers not watched", CORE, "      if (const auto meshes = runtime.mesh_buffers.find(dest.handle); meshes != runtime.mesh_buffers.end()) {", "      if (const auto meshes = runtime.mesh_buffers.find(dest.handle); tw_fault != 16 && meshes != runtime.mesh_buffers.end()) {"),
+    (17, "B11", "a matrix not read taken as still", CORE, "dynamic = dynamic || other_camera || !world_object.read;", "dynamic = dynamic || other_camera || (tw_fault != 17 && !world_object.read);"),
+    (18, "B12", "rows past one texture row", CORE, "    texels += size_t{width} * height;\n", "    texels += size_t{width} * (tw_fault == 18 ? 0 : height);\n"),
+    (19, "B12", "mapped counts as written", PLACES, None, None),
+    (20, "B12", "another level keeps the things", CORE, "  runtime.things.Clear();\n  runtime.view_meshes.clear();\n  runtime.mesh_ranges.clear();\n  runtime.new_sets.clear();",
+     "  if (tw_fault != 20) runtime.things.Clear();\n  runtime.view_meshes.clear();\n  runtime.mesh_ranges.clear();\n  runtime.new_sets.clear();"),
+    (21, "B13", "a new shape is a new thing", PLACES, "if (standing == 1 && found->last_frame + 1 == frame) {", "if (tw_fault != 21 && standing == 1 && found->last_frame + 1 == frame) {"),
+    (22, "B14", "the shadow maps' meshes under their own keys", CORE, "found != runtime.view_meshes.end() && runtime.things.Holds(found->second.geometry)) {", "tw_fault != 22 && found != runtime.view_meshes.end() && runtime.things.Holds(found->second.geometry)) {"),
+    (23, "B17", "a mesh for each place", CORE, "      mix(world_object.place.shape);\n", "      mix(world_object.place.shape);\n      if (tw_fault == 23) mix(object_places::PlaceKey(world_object.place));\n"),
+    (24, "B19", "the sky test by the flag", CORE, "(world_captures && capture.first_vertex >= world_first)) continue;", "(tw_fault == 24 ? (capture.flags & dlaa_bridge::RT_INSTANCED) != 0 : (world_captures && capture.first_vertex >= world_first))) continue;"),
+    (25, "B20", "a new shape takes any thing at its point", PLACES, "if (standing == 1 && found->last_frame + 1 == frame) {", None),
+    (26, "B21", "a full room counts from the next frame", CORE, "runtime.things.ForgetUndrawn(runtime.frame - 1);", "runtime.things.ForgetUndrawn(runtime.frame - (tw_fault == 26 ? 0 : 1));"),
+    (27, "B22", "the view not known without a capture", CORE, "      if (!cascade_draw && runtime.settings.casters_out_of_view && runtime.main_view_frame != runtime.frame) {\n        if (const Camera* view = object_camera(); view != nullptr) {",
+     "      if (tw_fault != 27 && !cascade_draw && runtime.settings.casters_out_of_view && runtime.main_view_frame != runtime.frame) {\n        if (const Camera* view = object_camera(); view != nullptr) {"),
+    (28, "L", "a mask's scale not in the shape", CORE, "for (const MaskTransform::Register& constant : shader.mask_transform->registers) {\n        ComPtr<ID3D11Buffer> material;",
+     "for (const MaskTransform::Register& constant : shader.mask_transform->registers) {\n        if (tw_fault == 28) break;\n        ComPtr<ID3D11Buffer> material;"),
+    # The helper's part: tests.cpp HelperFault.
+    (101, "B6", "the claim asked for things of the list", None, None, None),
+    (102, "B6", "RT_PLACE_LISTED not known to the helper", None, None, None),
+    (103, "B7", "a mesh's mark only while it is placed", None, None, None),
+]
+SHARED = {  # two faults in one text
+    (CORE, "PlaceObjects(native, camera, kept_cut);"): "PlaceObjects(native, camera, (tw_fault != 10 && kept_cut) || (tw_fault == 11 && tw_turned(camera.view_projection)));",
+    (PLACES, "if (standing == 1 && found->last_frame + 1 == frame) {"): "if (tw_fault != 21 && (standing == 1 || (tw_fault == 25 && standing != 0)) && (found->last_frame + 1 == frame || tw_fault == 25) && found->last_frame != frame) {",
+}
+ADDED = """#pragma once
+
+inline int tw_fault = 0;
+inline bool tw_turned(const auto& now) {
+  static auto before = now;
+  const bool turned = now[12] * before[12] + now[13] * before[13] + now[14] * before[14] < 0.5f;
+  before = now;
+  return turned;
+}
+inline size_t tw_drawn(const auto& groups, unsigned long long frame) {
+  size_t drawn = 0;
+  for (const auto& [key, group] : groups) {
+    for (const auto& thing : group.things) drawn += thing.last_frame == frame ? 1 : 0;
+  }
+  return drawn;
+}
+"""
+if sys.argv[1] == "--list":
+    for number, bar, what, *_ in FAULTS:
+        print(number, bar, what)
+    sys.exit(0)
+repo, out = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
+source = repo / "src/games/twattila"
+texts = {name: (source / name).read_bytes().decode("utf-8").replace("\r\n", "\n") for name in (PLACES, CORE)}
+# 19: what a mapping leaves is known at once.
+mapped = "content->second.valid = false;"
+swaps = dict(SHARED)
+for number, bar, what, name, text, new in FAULTS:
+    if name and text and (name, text) not in SHARED:
+        swaps[name, text] = new
+if texts[PLACES].count(mapped) == 1:
+    swaps[PLACES, mapped] = "content->second.valid = tw_fault == 19;"
+else:
+    sys.exit(f"fault 19: its text is {texts[PLACES].count(mapped)} times in {PLACES}")
+# 14 closes the parenthesis it opens.
+swaps[CORE, "drawn.found != object_places::Tracker::Found::SAME)) {\n          thing.alone_frame"] = "drawn.found != object_places::Tracker::Found::SAME))) {\n          thing.alone_frame"
+swaps[PLACES, "#pragma once\n"] = ADDED
+for (name, text), new in swaps.items():
+    if texts[name].count(text) != 1:
+        sys.exit(f"{texts[name].count(text)} times in {name}: {text}")
+    texts[name] = texts[name].replace(text, new)
+(out / "planted").mkdir(parents=True, exist_ok=True)
+for name, text in texts.items():
+    (out / "planted" / name).write_text(text, encoding="utf-8", newline="\n")
+overlay = {"version": 0, "case-sensitive": "false", "use-external-names": "false", "roots": [
+    {"name": str(source).replace("\\", "/"), "type": "directory", "contents": [
+        {"name": name, "type": "file", "external-contents": str(out / "planted" / name).replace("\\", "/")} for name in texts]}]}
+(out / "overlay.yaml").write_text(json.dumps(overlay, indent=1), encoding="utf-8")
+print(len(FAULTS), "faults")

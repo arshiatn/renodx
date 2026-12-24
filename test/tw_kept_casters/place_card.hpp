@@ -34,7 +34,7 @@ constexpr uint32_t CAPACITY = 32768;
 constexpr uint32_t ENTRIES = CAPACITY * 2;
 constexpr uint32_t VERTICES = 1u << 18;
 constexpr uint32_t CAPTURES = 1024;
-constexpr uint32_t JOBS = 1024;
+constexpr uint32_t JOBS = 16384;
 constexpr uint32_t FOREVER = 0xFFFFFF;
 // rt_place's sway_flags and the table's bits.
 constexpr uint32_t ONE_AT_A_PLACE = 4;
@@ -185,6 +185,7 @@ struct Draw {
   const Mesh* mesh = nullptr;
   std::vector<Rows> places;  // empty: drawn, its turn rested
   uint32_t bits = DRAWN | WHOLE;
+  uint32_t job_flags = 0;  // rt_place's PLACE_*
 };
 
 class Card {
@@ -282,7 +283,7 @@ class Card {
     for (const Draw& draw : draws) {
       table[draw.mesh->record] |= draw.bits;
       if (draw.places.empty()) continue;
-      const std::array<uint32_t, 8> job = {instances, static_cast<uint32_t>(draw.places.size()), instances * 4, 0, draw.mesh->record};
+      const std::array<uint32_t, 8> job = {instances, static_cast<uint32_t>(draw.places.size()), instances * 4, draw.job_flags, draw.mesh->record};
       std::memcpy(job_data_ + (size_t{RECORDS} * 8) + (size_t{jobs} * 32), job.data(), 32);
       for (const Rows& place : draw.places) {
         std::memcpy(vertex_data_ + (size_t{instances} * 64), place.data(), 48);
