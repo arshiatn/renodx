@@ -1807,7 +1807,7 @@ void OnInitDevice(reshade::api::device*) {
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 39> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 40> MOTION_SHADERS = {{
     {.hash = 0x0334E480, .motion_shader = __motion_rigid_rope_0334, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rope_0334},
     {.hash = 0x048B32D8, .motion_shader = __motion_ocean_deep_ocean2_048b, .kind = MotionKind::HISTORY, .history_textures = 0b1},
     {.hash = 0x0959BF4F, .motion_shader = __motion_ocean_coast_ocean2_0959, .kind = MotionKind::HISTORY, .history_textures = 0b10101},
@@ -1815,6 +1815,7 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 39> MOTION_SHADERS =
     {.hash = 0x3FCE3B26, .motion_shader = __motion_unit_weighted2_liquid_xml_3fce, .kind = MotionKind::UNIT},
     {.hash = 0x407C1E30, .motion_shader = __motion_unit_weighted_407c, .kind = MotionKind::UNIT},
     {.hash = 0x41147CD3, .motion_shader = __motion_tree_campaignvegetation_4114},
+    {.hash = 0x469520B3, .motion_shader = __motion_rigid_tidecall_wave, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_tidecall_wave},  // a spell's wave; its own clock (POSITION6.w) as 82A75475's
     {.hash = 0x56382151, .motion_shader = __motion_oldocean_ocean_5638},
     {.hash = 0x59D73E4C, .motion_shader = __motion_unit_weighted4_animated_overl_59d7, .kind = MotionKind::UNIT},
     {.hash = 0x6609B69E, .motion_shader = __motion_unit_weighted_6609, .kind = MotionKind::UNIT},
