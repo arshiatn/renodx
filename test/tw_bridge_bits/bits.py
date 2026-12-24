@@ -46,7 +46,7 @@ HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRA
                 "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce", "LIGHTS_TAIL_SKY": "lights_in_bounce",
                 "LIGHTS_SHORT_RANGE": "lights_in_bounce", "LIGHTS_RECONSTRUCTED": "lights_in_bounce",
                 "LIGHTS_LOBE_GUIDE": "lights_in_bounce", "LIGHTS_ALL": "lights_in_bounce",
-                "LIGHTS_NEEAT": "lights_in_bounce", "LIGHTS_NEEAT_CANDIDATES_SHIFT": "lights_in_bounce",
+                "LIGHTS_NEEAT_CANDIDATES_SHIFT": "lights_in_bounce",
                 "LIGHTS_NEEAT_RAYS_SHIFT": "lights_in_bounce"}
 # The baseline (12.6): bit, the two names, the helper's code that gives the reason, the reason. Added only with that code.
 BASELINE = [
