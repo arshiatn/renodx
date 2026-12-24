@@ -1075,7 +1075,7 @@ void main(
   r1.x = 1 + -r1.y;
   r1.x = r8.z * r1.x;
   o4.w = r5.y ? r1.x : 0;
-  o4.xyz = r0.www * r0.xyz;
+  o4.xyz = max(0, r0.www * r0.xyz);  // 16 bits now (light_pictures.hpp): never below 0, as the game's 8-bit target kept it
   o0.xyz = r0.xyz;
   o0.w = 0;
   o3.xyz = r4.xyz;

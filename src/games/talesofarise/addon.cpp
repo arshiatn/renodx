@@ -44,6 +44,7 @@
 #include "../twattila/pass_timing.hpp"
 #include "./dlss_graphics.hpp"
 #include "./hdr_only.hpp"
+#include "./light_pictures.hpp"
 #include "./test_hooks.hpp"
 #include "./shared.h"
 
@@ -183,6 +184,11 @@ bool LoadPostFilters(reshade::api::command_list*) {
   return true;
 }
 
+// The lighting passes also write the far sky's light into target 4.
+bool LoadLightingFilters(reshade::api::command_list* cmd_list) {
+  return LoadPostFilters(cmd_list) && talesofarise::light_pictures::OnSkyLightPass<4>(cmd_list);
+}
+
 #define PostFilterShader(value)          \
   {                                      \
       value,                             \
@@ -191,6 +197,26 @@ bool LoadPostFilters(reshade::api::command_list*) {
           .code = __##value,             \
           .on_draw = &LoadPostFilters,   \
       },                                 \
+  }
+
+#define LightingShader(value)              \
+  {                                        \
+      value,                               \
+      {                                    \
+          .crc32 = value,                  \
+          .code = __##value,               \
+          .on_draw = &LoadLightingFilters, \
+      },                                   \
+  }
+
+// Stock shader whose RGBA8 picture of scene light moves to 16 bits (light_pictures.hpp).
+#define LightPictureShader(value, callback)                    \
+  {                                                            \
+      value,                                                   \
+      {                                                        \
+          .crc32 = value,                                      \
+          .on_draw = &talesofarise::light_pictures::callback,  \
+      },                                                       \
   }
 
 // Replaced shader that writes the post-tonemap frame.
@@ -258,12 +284,27 @@ void BuildRuntimeData() {
       // UE 4.21 motion blur filters (pixel shader path; quality levels / permutations): Motion Blur slider.
       // Bandai's screen filters before the TAA, sized in render pixels: in output pixels while DLSS upscales.
       CustomShaderEntry(0x038D003A),        // locallight00 (deferred local lights: the helper's torch shadows)
-      PostFilterShader(0xF2A6E883),         // lighting00 (deferred sun lighting: Smooth Volumetric Light, shadow edge tint)
-      PostFilterShader(0x6513DC8E),         // lighting01 (lighting00, Bandai's t14.y test folded)
-      PostFilterShader(0xC28D2F1E),         // lighting02
-      PostFilterShader(0xB2726B44),         // lighting03 (no volumetric lighting)
-      PostFilterShader(0x81E3CED2),         // lighting04
-      PostFilterShader(0xF95FABAA),         // lighting05
+      LightingShader(0xF2A6E883),           // lighting00 (deferred sun lighting: Smooth Volumetric Light, shadow edge tint)
+      LightingShader(0x6513DC8E),           // lighting01 (lighting00, Bandai's t14.y test folded)
+      LightingShader(0xC28D2F1E),           // lighting02
+      LightingShader(0xB2726B44),           // lighting03 (no volumetric lighting)
+      LightingShader(0x81E3CED2),           // lighting04
+      LightingShader(0xF95FABAA),           // lighting05
+      // Bandai's screen-space reflection (water, shiny floors): its RGBA8 pictures in 16 bits.
+      {
+          0xB81E220D,  // reflection00 (the traced light; never below 0, as the 8-bit picture kept it)
+          {
+              .crc32 = 0xB81E220D,
+              .code = __0xB81E220D,
+              .on_draw = &talesofarise::light_pictures::OnReflectionPass,
+          },
+      },
+      LightPictureShader(0x91EC6207, OnReflectionPass),    // its blur, horizontal
+      LightPictureShader(0x3222F1EF, OnReflectionPass),    // its blur, vertical, with 60 % of the last frame
+      LightPictureShader(0x1408A232, OnReflectionPass),    // to 1/8 and 1/32 size for rough floors, horizontal
+      LightPictureShader(0xCD0979EF, OnReflectionPass),    // vertical
+      LightPictureShader(0x3672E8C3, OnSkyLightPass<0>),   // half-size copy of the far sky's light (lighting00-05's target 4)
+      LightPictureShader(0xA5AFEAB4, OnStageRadialBlur),   // its bleed over near plants
       // Bandai's toon lighting (characters, foliage): our AO and GI in place of Bandai's (toon00-09).
       PostFilterShader(0x0A9D482A),         // toon00
       PostFilterShader(0xDF1B494D),         // toon01
@@ -994,6 +1035,7 @@ void OnDestroyHelperDevice(reshade::api::device* device) {
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   twattila::frame_generation::OnDestroyDevice(native);
   twattila::reflex::OnDestroyDevice(native);
+  talesofarise::light_pictures::OnDestroyDevice(native);
 }
 
 bool AttachAddon(HMODULE addon_module) {
