@@ -47,10 +47,14 @@ Anti-Aliasing (Experimental): DLSS, FSR or XeSS through the TW helper (`renodx-t
 full download) on the DX11 proxy's device. The game's D3D9Ex device makes the shared textures and the proxy opens them.
 Each frame, before the bloom's first pass reads the resolved main target: a D3D9 pass writes the scene as light, the
 INTZ depth (Readable Scene Depth: the scene's single-sample D24 surfaces made INTZ) and the camera's motion
-(the camera pass `0x88292FC6`'s matrices); the helper runs; a second pass writes the result back in the game's
+(the camera pass `0x88292FC6`'s matrices, the rows the scene was drawn with in their place where they are the same
+camera); the helper runs; a second pass writes the result back in the game's
 encoding. The scene draws get a Halton jitter in their camera registers: c0-c3, c4-c7 (5
 vertex shaders) or c192-c195 (the 48 skinned ones, after their bones: tanks, soldiers, planes), `replay_shaders.h`'s
-`clip`, each proved in the shader's own bytecode (`ru_vs_transpile.py`). GPU Sync waits on shared fences instead
+`clip`, each proved in the shader's own bytecode (`ru_vs_transpile.py`).
+Object Motion Vectors (On): each unit that moved since the last frame is drawn once more over the camera's motion, its place now
+and its place then in one vertex shader (`bridge_replay.hpp` DrawObjectMotion); units shown as sprite cards keep the camera's.
+Trace One Frame writes one line about it (`Object motion:`). GPU Sync waits on shared fences instead
 of the CPU, at the anti-aliasing and at the trace point's two hand-overs (bridge.hpp HandToProxy / HandToHost). The GPU's vendor comes from the proxy's device: off NVIDIA's GPUs the row lists Game's / FSR / XeSS, and a
 saved DLSS runs (and is saved) as XeSS on Intel's, else FSR (one log line).
 

@@ -15,7 +15,7 @@
 # (sprites.cpp), likewise. -Motion: the units' own motion (motion.cpp), likewise. -Fault: the test built over the add-on's headers with one line
 # broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera: likewise, 12 and 5; binding, row, register: with -Light, h;
 # back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6;
-# swapped, shift, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
+# swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b; other_camera, lost: 14d). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -34,7 +34,7 @@ param(
   [switch]$Light,
   [switch]$Sprites,
   [switch]$Motion,
-  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach')][string]$Fault = '',
+  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -115,7 +115,7 @@ if ($Fault) {
   $tests = @(, $(switch ($Fault) {
         { $_ -in 'replaced', 'sky', 'twice', 'bare', 'maps', 'camera', 'basic' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
         { $_ -in 'binding', 'row', 'register' } { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }
-        { $_ -in 'swapped', 'shift', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach' } { @('motion.cpp', "ruse_motion_$Fault.exe") }
+        { $_ -in 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost' } { @('motion.cpp', "ruse_motion_$Fault.exe") }
         default { @('sprites.cpp', "ruse_sprites_$Fault.exe") }
       }))
 }
@@ -138,11 +138,14 @@ if ($Fault -and -not $RunOnly) {
     'register' { '(found->register_index * 4), 3, state.ambient_colour', '(found->register_index * 3), 3, state.ambient_colour' }
     'maps' { 'state.replace_maps != 0.f && state.objects) {', 'state.replace_maps != 0.f) {' }
     'swapped' { "const UINT now = redraw.first;`n      const UINT before = redraw.first + redraw.window;", "const UINT before = redraw.first;`n      const UINT now = redraw.first + redraw.window;" }
-    'shift' { '{static_cast<float>(shift_x), static_cast<float>(shift_y)}', '{static_cast<float>(shift_x * 0.0), static_cast<float>(shift_y * 0.0)}' }
+    'shift' { '{.TopLeftX = 0.5f, .TopLeftY = 0.5f, ', '{' }
+    'raster' { 'bridge::JitteredRows(camera.scene_rows, bridge::DrawnJitter())', 'camera.scene_rows' }
     'bones' { 'const float* matrix = matrix_of(draw, constants);', 'const float* matrix = draw.skinned ? constants.data() + draw.constants : matrix_of(draw, constants);' }
     'ghost' { 'if (draw.identity != 0 && past_of_identity.try_emplace(draw.identity, pasts.size()).second) {', "if (draw.identity != 0) {`n      past_of_identity.try_emplace(draw.identity, pasts.size());" }
-    'inverse' { 'if (state.scene_rows_frame != state.frame || !Invert(', 'if (true || !Invert(' }
-    'game_rows' { 'frame != UINT32_MAX && frame + 1 == state.frame) {', 'false && frame != UINT32_MAX) {' }
+    'inverse' { 'state.scene_rows_frame == state.frame && SameCamera(state.scene_rows, inverse) &&', 'false &&' }
+    'game_rows' { 'rows_frame != UINT32_MAX && rows_frame + 1 == state.frame &&', 'false &&' }
+    'other_camera' { '<= 0.01)) return false;', '<= 1e30)) return false;' }
+    'lost' { 'state.motion_objects = {};', 'state.motion_objects = {.failed = state.motion_objects.failed};' }
     # One walk in draw order: each draw its equal, else the nearest of its mesh not taken yet.
     'walk' { "    if (same == past_of_identity.end()) {`n", @'
     if (same == past_of_identity.end() || pasts[same->second].taken) {

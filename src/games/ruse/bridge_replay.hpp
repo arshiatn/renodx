@@ -164,13 +164,21 @@ struct Counts {
   uint32_t see_through = 0;
 };
 
+// The game's buffer writes copied in the logged frame until its motion step (OnUnmapBuffer).
+struct Copies {
+  std::atomic<uint64_t> writes = 0;
+  std::atomic<uint64_t> bytes = 0;
+  std::atomic<uint64_t> nanoseconds = 0;
+};
+
 // DrawObjectMotion's objects on the proxy, made on the first unit that moves.
 struct MotionObjects {
+  bool failed = false;  // not made: no try again until the proxy's device is another one (OnDestroyDevice)
   std::unordered_map<uint32_t, ComPtr<ID3D11VertexShader>> shaders;
   ComPtr<ID3D11PixelShader> pixel_shader;
   ComPtr<ID3D11RasterizerState> rasterizer;
   ComPtr<ID3D11Buffer> constants;        // each unit's vertex constants of both frames, in windows
-  ComPtr<ID3D11Buffer> raster_shift;     // b3
+  ComPtr<ID3D11Buffer> raster_rows;      // b3
   ComPtr<ID3D11Buffer> pixel_constants;  // b12, motion.hlsli's
 };
 
@@ -185,7 +193,8 @@ struct State {
   bool previous_whole = false;
   bool log_next = false;
   bool log_capture = false;
-  bool log_motion = false;
+  std::atomic<bool> log_motion = false;
+  Copies copies;
   renodx::utils::data::ParallelNodeHashMap<uint64_t, Mirror, std::shared_mutex> mirrors;
   renodx::utils::data::ParallelFlatHashMap<uint64_t, Mapping, std::shared_mutex> mappings;
   renodx::utils::data::ParallelNodeHashMap<uint64_t, Declaration, std::shared_mutex> declarations;
@@ -260,6 +269,8 @@ inline void OnMapBuffer(reshade::api::device* device, reshade::api::resource res
 
 inline void OnUnmapBuffer(reshade::api::device* device, reshade::api::resource resource) {
   if (device->get_api() != reshade::api::device_api::d3d9) return;
+  const bool timed = state.log_motion;
+  const auto started = (timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point());
   Mapping mapping;
   if (!state.mappings.erase_if(resource.handle, [&](const auto& entry) {
         const auto& [handle, written] = entry;
@@ -287,6 +298,11 @@ inline void OnUnmapBuffer(reshade::api::device* device, reshade::api::resource r
         write(&mirror);
         constructor(resource.handle, std::move(mirror));
       });
+  if (timed) {
+    ++state.copies.writes;
+    state.copies.bytes += size;
+    state.copies.nanoseconds += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count();
+  }
 }
 
 inline void OnDestroyResource(reshade::api::device* device, reshade::api::resource resource) {
@@ -631,6 +647,9 @@ inline void Replay(std::span<const float> inverse_view_projection) {
   }
   if (state.log_next && state.motion) {
     state.log_motion = true;
+    state.copies.writes = 0;
+    state.copies.bytes = 0;
+    state.copies.nanoseconds = 0;
     state.previous_written.clear();
     for (const auto& draw : state.draws) {
       uint64_t count = 0;
@@ -644,8 +663,9 @@ inline void Replay(std::span<const float> inverse_view_projection) {
   const auto keep_frame = [&] {
     state.previous_valid = inverse_view_projection.size() == 16;
     if (state.previous_valid) std::ranges::copy(inverse_view_projection, state.previous_inverse.begin());
-    state.previous = std::move(state.draws);
-    state.previous_constants = std::move(state.constants);
+    // Swapped, not moved: both keep their room.
+    std::swap(state.previous, state.draws);
+    std::swap(state.previous_constants, state.constants);
     state.previous_whole = state.recording;
     state.draws.clear();
     state.constants.clear();
@@ -904,7 +924,8 @@ inline void CaptureScene(reshade::api::command_list* cmd_list, const std::array<
 
 // At the bloom, over the camera's motion of the prepare pass: every unit that moved since the last frame drawn once more into
 // the bridge's motion texture, each vertex at its place now and at its place then in one vertex shader [NV: Donut
-// gbuffer_vs.hlsl:98-116], where it is the final depth (object_motion.ps_5_0).
+// gbuffer_vs.hlsl:98-116], rasterized with the jittered rows the game's own draw had [NV: Donut gbuffer_vs.hlsl:73, :120: the
+// view that draws], where it is the final depth (object_motion.ps_5_0).
 // Who a draw was in the last frame [NV: dxvk-remix a437ee8 rtx_draw_call_tracker.cpp], one step after the other over all of
 // the frame's draws: a. draws equal in everything are one, in both frames (:238-260); b. the last frame's equal one: it stands,
 // all bits, no tolerance (rtx_instance_manager.cpp:352-365), and keeps the camera's motion; c. the one at the same matrix with
@@ -913,9 +934,9 @@ inline void CaptureScene(reshade::api::command_list* cmd_list, const std::array<
 // here all are known; in draw order a unit that comes into view takes its neighbour's past, and that one the next one's: 46
 // standing draws in the four recorded frames would move); e. none: the camera's motion.
 inline void DrawObjectMotion(ID3D11DeviceContext* context) {
-  if (!state.motion || !state.previous_whole || state.previous.empty() || state.draws.empty()) return;
+  if (!state.motion || state.motion_objects.failed || !state.previous_whole || state.previous.empty() || state.draws.empty()) return;
   const auto started = std::chrono::steady_clock::now();
-  const bool log = std::exchange(state.log_motion, false);
+  const bool log = state.log_motion.exchange(false);
   struct Past {
     const Draw* draw = nullptr;
     bool taken = false;
@@ -1063,15 +1084,21 @@ inline void DrawObjectMotion(ID3D11DeviceContext* context) {
   };
   std::vector<Pair> pairs;
   std::vector<double> beyond_reach;  // the trace line's: the nearest past of a unit that has none within it
+  std::unordered_map<uint64_t, std::vector<std::array<double, 3>>> past_places;  // by mesh_key, in free_pasts' order
   for (size_t index = 0; index < units.size(); ++index) {
     const Draw& draw = *units[index].draw;
     const auto group = free_pasts.find(draw.mesh_key);
     if (units[index].past != nullptr || draw.shader->model < 0 || group == free_pasts.end()) continue;
     const std::array<double, 3> place = place_of(draw, state.constants);
+    std::vector<std::array<double, 3>>& places = past_places[draw.mesh_key];
+    if (places.empty()) {
+      for (const size_t past : group->second) places.push_back(place_of(*pasts[past].draw, state.previous_constants));
+    }
     double nearest = 1e30;
-    for (const size_t past : group->second) {
+    for (size_t position = 0; position < places.size(); ++position) {
+      const size_t past = group->second[position];
       if (pasts[past].taken) continue;
-      const std::array<double, 3> before = place_of(*pasts[past].draw, state.previous_constants);
+      const std::array<double, 3>& before = places[position];
       const double distance = std::hypot(place[0] - before[0], place[1] - before[1], place[2] - before[2]);
       nearest = std::min(nearest, distance);
       if (distance <= MATCH_REACH) {
@@ -1151,17 +1178,17 @@ inline void DrawObjectMotion(ID3D11DeviceContext* context) {
     }
     if (made && objects.pixel_shader == nullptr) {
       const D3D11_RASTERIZER_DESC rasterizer = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
-      const D3D11_BUFFER_DESC raster_shift = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_BUFFER_DESC raster_rows = {.ByteWidth = 2 * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
       const D3D11_BUFFER_DESC pixel_constants = {.ByteWidth = 13 * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
       made = SUCCEEDED(device->CreateRasterizerState(&rasterizer, objects.rasterizer.ReleaseAndGetAddressOf()))
-             && SUCCEEDED(device->CreateBuffer(&raster_shift, nullptr, objects.raster_shift.ReleaseAndGetAddressOf()))
+             && SUCCEEDED(device->CreateBuffer(&raster_rows, nullptr, objects.raster_rows.ReleaseAndGetAddressOf()))
              && SUCCEEDED(device->CreateBuffer(&pixel_constants, nullptr, objects.pixel_constants.ReleaseAndGetAddressOf()))
              && SUCCEEDED(device->CreatePixelShader(__object_motion.data(), __object_motion.size(), nullptr, objects.pixel_shader.GetAddressOf()));
     }
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (!made || FAILED(context->Map(objects.constants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
       reshade::log::message(reshade::log::level::warning, "[R.U.S.E.] Object motion: its objects weren't made: off, the camera's motion alone");
-      state.motion = false;
+      objects.failed = true;
       return;
     }
     for (const auto& redraw : redraws) {
@@ -1171,15 +1198,17 @@ inline void DrawObjectMotion(ID3D11DeviceContext* context) {
       std::memcpy(window + (size_t{redraw.window} * 16), state.previous_constants.data() + redraw.unit->past->constants, size);
     }
     context->Unmap(objects.constants.Get(), 0);
-    const auto [shift_x, shift_y] = bridge::RasterShift();
-    const std::array<float, 4> raster_shift = {static_cast<float>(shift_x), static_cast<float>(shift_y)};
-    context->UpdateSubresource(objects.raster_shift.Get(), 0, nullptr, raster_shift.data(), 0, 0);
+    // Every matched draw has scene_rows in bits (Record); its first two rows alone go into b3.
+    const std::array<float, 16> raster_rows = bridge::JitteredRows(camera.scene_rows, bridge::DrawnJitter());
+    context->UpdateSubresource(objects.raster_rows.Get(), 0, nullptr, raster_rows.data(), 0, 0);
     std::array<float, 13 * 4> pixel_constants = {};
     pixel_constants[34] = static_cast<float>(camera.width);  // motion_times.zw; the rest 0: the clip positions hold no jitter
     pixel_constants[35] = static_cast<float>(camera.height);
     context->UpdateSubresource(objects.pixel_constants.Get(), 0, nullptr, pixel_constants.data(), 0, 0);
 
-    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(camera.width), .Height = static_cast<float>(camera.height), .MaxDepth = 1.f};
+    // D3D9's pixel centres lie half a pixel left of and above D3D11's.
+    const D3D11_VIEWPORT viewport = {.TopLeftX = 0.5f, .TopLeftY = 0.5f, .Width = static_cast<float>(camera.width),
+                                     .Height = static_cast<float>(camera.height), .MaxDepth = 1.f};
     ID3D11Buffer* const constants = objects.constants.Get();
     context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
     context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
@@ -1190,7 +1219,7 @@ inline void DrawObjectMotion(ID3D11DeviceContext* context) {
     context->PSSetShader(objects.pixel_shader.Get(), nullptr, 0);
     context->PSSetConstantBuffers(12, 1, objects.pixel_constants.GetAddressOf());
     context->PSSetShaderResources(0, 1, depth.GetAddressOf());
-    context->VSSetConstantBuffers(3, 1, objects.raster_shift.GetAddressOf());
+    context->VSSetConstantBuffers(3, 1, objects.raster_rows.GetAddressOf());
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     constexpr UINT WINDOW = 256;
     for (const auto& redraw : redraws) {
@@ -1277,12 +1306,14 @@ inline void DrawObjectMotion(ID3D11DeviceContext* context) {
                   "matrix, {} by the nearest place (largest distance {:.0f}, {} with another one within twice theirs, largest group {}), {} drawn "
                   "again, {} not (strip or fan, no layout, unmirrored buffer), {} without a past (nearest beyond {:.0f}:{}), not matched: place "
                   "unknown{}, {} another camera; {} at one matrix with other bones, {} meshes in another number, {} boxes not read; the game's last "
-                  "camera {} float steps off the drawn one; {:.1f} MB of buffer copies, {:.3f} ms",
+                  "camera {} float steps off the drawn one; {:.1f} MB of buffer copies, {} buffer writes this frame ({:.1f} MB in {:.3f} "
+                  "ms), match and draws {:.3f} ms",
                   state.draws.size(), std::ranges::count_if(state.draws, &Draw::see_through), standing, standing_rewritten, by_matrix, by_place,
                   largest_distance, doubtful, largest_group, redraws.size(), unusable, without_past, MATCH_REACH, (nearest.empty() ? " none" : nearest),
                   (unknown_shaders.empty() ? " 0" : unknown_shaders), other_camera, other_bones,
                   std::ranges::count_if(number_changed, [](const auto& entry) { return entry.second != 0; }), boxes_not_read, camera_steps,
-                  static_cast<double>(copied) / (1 << 20), milliseconds)
+                  static_cast<double>(copied) / (1 << 20), state.copies.writes.load(), static_cast<double>(state.copies.bytes) / (1 << 20),
+                  static_cast<double>(state.copies.nanoseconds) * 1e-6, milliseconds)
           .c_str());
 }
 

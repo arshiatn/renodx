@@ -4,10 +4,12 @@
 cbuffer GameVertexConstants : register(b0) { float4 c[256]; };
 cbuffer InputConversion : register(b1) { float4 input_scale[16]; float4 input_bias[16]; };
 cbuffer LastVertexConstants : register(b2) { float4 last_c[256]; };
-cbuffer Raster : register(b3) { float4 raster_shift; };  // bridge.hpp RasterShift
-#else  // the generator's proof, one half at a time
+cbuffer Raster : register(b3) { float4 raster_row_0; float4 raster_row_1; };  // bridge.hpp JitteredRows
+#else  // the generator's proof, one copy at a time
 float4 c[CONSTANTS] : register(c0);
 #define last_c c
+#define raster_row_0 c[0]
+#define raster_row_1 c[1]
 #endif
 static const float4 c11_def = float4(1, 0, -0.5, 0.5);
 static const float4 c12_def = float4(2, -2, 0, 0);
@@ -74,6 +76,36 @@ float4 PositionBefore(Input input) {
   return o0;
 }
 
+// The same with the camera's rows the game's own draw was rasterized with.
+float4 PositionRaster(Input input) {
+#if __SHADER_TARGET_MAJOR >= 4
+  const float4 v0 = input.v0 * input_scale[0] + input_bias[0];
+  const float4 v3 = input.v3 * input_scale[3] + input_bias[3];
+#else
+  const float4 v0 = input.v0;
+  const float4 v3 = input.v3;
+#endif
+  float4 r0 = 0;
+  float4 r1 = 0;
+  int4 a0 = 0;
+  float4 o0 = 0;
+  r0.xyzw = ((v0.xyzx * c11_def.xxxy + c11_def.yyyx)).xyzw;
+  r1.x = (dot(c[4], r0).xxxx).x;
+  r1.y = (dot(c[5], r0).xxxx).y;
+  r1.z = (dot(c[6], r0).xxxx).z;
+  r1.w = (dot(c[7], r0).xxxx).w;
+  o0.z = (dot(c[2], r1).xxxx).z;
+  o0.w = (dot(c[3], r1).xxxx).w;
+  r0.x = (dot(raster_row_0, r1).xxxx).x;
+  r0.y = (dot(raster_row_1, r1).xxxx).y;
+  r0.zw = ((c11_def.zzzz + v3.xyxy)).zw;
+  r0.zw = ((r0 + r0)).zw;
+  r1.xy = ((r0.zwzw * c[10].xxxx)).xy;
+  r1.xy = ((r1 * c[8])).xy;
+  o0.xy = ((r1 * c12_def + r0)).xy;
+  return o0;
+}
+
 #if __SHADER_TARGET_MAJOR >= 4
 struct Output {
   float4 position : SV_Position;
@@ -85,9 +117,9 @@ Output main(Input input) {
   Output output;
   output.clip = PositionNow(input);
   output.previous_clip = PositionBefore(input);
-  output.position = output.clip + float4(raster_shift.xy * output.clip.w, 0.f, 0.f);
+  output.position = PositionRaster(input);
   return output;
 }
 #else
-float4 main(Input input) : POSITION { return HALF(input); }
+float4 main(Input input) : POSITION { return COPY(input); }
 #endif

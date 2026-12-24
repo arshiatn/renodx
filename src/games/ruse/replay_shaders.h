@@ -28,7 +28,8 @@ struct ReplayShader {
   int16_t clip = -1;
   // The other ones its clip position reads (bit n: cn), of a rigid draw: what tells its place beside the camera (Replay).
   uint16_t place_constants = 0;
-  // The same position from this frame's constants (b0) and last frame's (b2) in one program (DrawObjectMotion); empty: no
+  // The same position from this frame's constants (b0) and last frame's (b2) in one program, rasterized with the camera's
+  // first two rows of b3 (DrawObjectMotion); empty: no
   // camera, or its place is not known.
   std::span<const uint8_t> motion;
   // The first constant of the object's own matrix (3 rows, the fourth column its place in the world), proved; -1: none, the

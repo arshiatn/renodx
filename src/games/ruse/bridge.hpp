@@ -454,17 +454,43 @@ inline bool CurrentCamera(std::array<double, 16>* view_projection, std::array<do
   return true;
 }
 
+// Whether two cameras are one: the near and the far plane's corners through the inverse of one and the rows of the other come
+// back within 0.01 in NDC, about 100 times what the game's float inverse is off in the recorded frames (0.00011). Half the near
+// plane is 0.5.
+inline bool SameCamera(std::span<const float, 16> rows, const std::array<double, 16>& inverse) {
+  std::array<double, 16> product = {};
+  for (size_t row = 0; row < 4; ++row) {
+    for (size_t column = 0; column < 4; ++column) {
+      for (size_t k = 0; k < 4; ++k) product[(row * 4) + column] += static_cast<double>(rows[(row * 4) + k]) * inverse[(k * 4) + column];
+    }
+  }
+  for (uint32_t corner = 0; corner < 8; ++corner) {
+    const std::array<double, 4> point = {((corner & 1) != 0 ? 1.0 : -1.0), ((corner & 2) != 0 ? 1.0 : -1.0), ((corner & 4) != 0 ? 1.0 : 0.0), 1.0};
+    std::array<double, 4> back = {};
+    for (size_t row = 0; row < 4; ++row) {
+      for (size_t k = 0; k < 4; ++k) back[row] += product[(row * 4) + k] * point[k];
+    }
+    for (size_t axis = 0; axis < 3; ++axis) {
+      if (!(std::abs((back[axis] / back[3]) - point[axis]) <= 0.01)) return false;  // not a number: false too
+    }
+  }
+  return true;
+}
+
 // The camera pass's constants (0x88292FC6's c0-c8) as it draws, last frame's view-projection (c0-c3) replaced by the rows
 // last frame was drawn with: with a camera that stands the game's own is 10 float steps off them (0.005 pixel at 80 m), and
 // the motion is to where the last picture has each pixel [NV: Donut TemporalAntiAliasingPass.cpp:214, :224-225 viewPrevious,
-// the view that drew]. The game's c0-c3 where no rows of the last frame are known.
+// the view that drew]. The game's c0-c3 where no rows of the last frame are known, or its first draw had another camera.
 inline void NoteCameraPass() {
   std::copy_n(state.pixel_registers.begin(), state.camera.size(), state.camera.begin());
   std::copy_n(state.camera.begin(), 16, state.game_previous_rows.begin());
   // Nothing drawn yet this frame: the kept ones are still the last frame's.
   const bool drawn = state.scene_rows_frame == state.frame;
-  if (const uint32_t frame = (drawn ? state.last_scene_rows_frame : state.scene_rows_frame); frame != UINT32_MAX && frame + 1 == state.frame) {
-    std::ranges::copy((drawn ? state.last_scene_rows : state.scene_rows), state.camera.begin());
+  const uint32_t rows_frame = (drawn ? state.last_scene_rows_frame : state.scene_rows_frame);
+  const std::array<float, 16>& rows = (drawn ? state.last_scene_rows : state.scene_rows);
+  if (std::array<double, 16> inverse = {};
+      rows_frame != UINT32_MAX && rows_frame + 1 == state.frame && Invert(rows, &inverse) && SameCamera(state.game_previous_rows, inverse)) {
+    std::ranges::copy(rows, state.camera.begin());
   }
   state.camera_valid = true;
 }
@@ -473,11 +499,13 @@ inline void NoteCameraPass() {
 // inverse of the rows this frame's scene was drawn with [NV: Donut TemporalAntiAliasingPass.cpp:224-225 inverts the view that
 // drew], composed in doubles, so no float position passes through the world (near 2e6 units: a float round trip there moved
 // the prepare pass's motion up to 0.16 px at 3840 wide, tw_ruse_bridge 4). The camera pass's c4-c7 are the game's own float
-// inverse, 0.03 to 0.155 px off: only where nothing with a camera was drawn this frame.
+// inverse, 0.03 to 0.155 px off: only where nothing with a camera was drawn this frame, or its first draw had another one.
 inline std::array<float, 16> ClipToPreviousClip(const std::array<float, 36>& camera) {
   std::array<double, 16> inverse = {};
-  if (state.scene_rows_frame != state.frame || !Invert(state.scene_rows, &inverse)) {
-    std::copy_n(camera.begin() + 16, 16, inverse.begin());
+  std::copy_n(camera.begin() + 16, 16, inverse.begin());
+  if (std::array<double, 16> drawn = {};
+      state.scene_rows_frame == state.frame && SameCamera(state.scene_rows, inverse) && Invert(state.scene_rows, &drawn)) {
+    inverse = drawn;
   }
   std::array<float, 16> clip_to_previous_clip = {};
   for (size_t row = 0; row < 4; ++row) {
@@ -795,11 +823,19 @@ inline std::array<float, 2> DrawnJitter() {
   return (state.jittered_frame == state.frame) ? state.jitter : std::array<float, 2>{};
 }
 
-// The clip offset (x clip w) that puts the unjittered camera's picture on D3D11's pixels where the game's D3D9 draws put it
-// this frame: their jitter, and D3D9's pixel centres, half a pixel left of and above D3D11's.
-inline std::array<double, 2> RasterShift() {
-  const auto [x, y] = DrawnJitter();
-  return {((2.0 * x) + 1.0) / state.width, -((2.0 * y) + 1.0) / state.height};
+// The camera's rows a scene draw goes to the device with: `rows` moved by `jitter` (clip.xy += offset x clip.w). One function
+// for the game's draw (OnDraw) and a unit drawn again (DrawObjectMotion): near 2e6 units another order of the same sums moves a
+// vertex by up to 0.06 pixel, and the depths no longer match.
+inline std::array<float, 16> JitteredRows(std::span<const float, 16> rows, const std::array<float, 2>& jitter) {
+  std::array<float, 16> jittered = {};
+  std::ranges::copy(rows, jittered.begin());
+  const float offset_x = 2.f * jitter[0] / static_cast<float>(state.width);
+  const float offset_y = -2.f * jitter[1] / static_cast<float>(state.height);
+  for (size_t column = 0; column < 4; ++column) {
+    jittered[column] += offset_x * jittered[12 + column];
+    jittered[4 + column] += offset_y * jittered[12 + column];
+  }
+  return jittered;
 }
 
 // Textures sharper while the scene draws are jittered, for the upscaler to find the detail: the game's own bias (0 or
@@ -878,14 +914,8 @@ inline void OnDraw(reshade::api::command_list* cmd_list, int clip, bool known = 
     host->SetVertexShaderConstantF(state.jittered_group, state.vertex_constants.data() + (state.jittered_group * 4), 4);
   }
   if (group >= 0) {
-    std::array<float, 16> jittered = {};
-    std::copy_n(state.vertex_constants.begin() + (group * 4), jittered.size(), jittered.begin());
-    const float offset_x = 2.f * state.jitter[0] / static_cast<float>(state.width);
-    const float offset_y = -2.f * state.jitter[1] / static_cast<float>(state.height);
-    for (int column = 0; column < 4; ++column) {
-      jittered[column] += offset_x * jittered[12 + column];
-      jittered[4 + column] += offset_y * jittered[12 + column];
-    }
+    const std::array<float, 16> jittered =
+        JitteredRows(std::span<const float>(state.vertex_constants).subspan(static_cast<size_t>(group) * 4).first<16>(), state.jitter);
     host->SetVertexShaderConstantF(group, jittered.data(), 4);
     state.jittered_frame = state.frame;
   }

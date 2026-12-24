@@ -1,7 +1,8 @@
 // R.U.S.E.'s motion of units (src/games/ruse/bridge_replay.hpp DrawObjectMotion, bridge.hpp NoteCameraPass and
 // ClipToPreviousClip) on the GPU, no helper: argv[1] the census cso folder.
 // 14a. Every motion program (replay_shaders.h `motion`) streamed out beside its replay shader on random vertices and
-//    constants: its position now is the replay shader's on b0, its position then the replay shader's on b2, relative 1e-4.
+//    constants: its position now is the replay shader's on b0, its position then the replay shader's on b2, the rasterizer's
+//    the replay shader's on b0 with b3's two rows as the camera's first, relative 1e-4.
 // 14b. Four frames at the trace's world places (near 1.1e6 / 2.2e6) through the game's own vertex shaders on D3D9, camera
 //    moving, jitter on, at 3840 x 2160 and at 1920 x 1080: the motion texture against each pixel's answer in doubles.
 //    Moving: two boxes of one mesh 600 units apart whose draw order swaps, a box drawn twice (and a new one of its mesh 700
@@ -14,8 +15,13 @@
 //    pixels, the near soldier 0.1; b. standing ones, the jumped and the new box: the camera's motion in bits, and counted;
 //    c. the hidden box shows nowhere; d. behind the last frame's camera 0; the camera's own motion within 0.02 px and a
 //    step, 0 in bits everywhere with a camera that stands (the game's last-frame matrix 10 float steps off, as recorded).
-// 14c. The cost once, no bar: the trace's 1,806 draws, 152 moving.
-// Faults (run.ps1 -Motion -Fault): swapped, shift, bones, ghost, inverse, game_rows, walk, blended, reach.
+// 14c. The cost once, no bar: the trace's 1,806 draws, 152 moving; the same with 300 soldiers of one mesh; 83 buffer writes.
+// 14d. The frame's first draw with another camera (half the near plane): the camera's motion as the game's c4-c7 give it, and
+//    the game's c0-c3 in the frame after it; one such draw between the others: counted, nothing else changes. Everything
+//    unbound after the step. Objects that can't be made: the camera's motion, the row stays On, no second try; the
+//    proxy's device made again: the units' motion is back. The row Off: nothing recorded, the camera's motion in bits.
+// Faults (run.ps1 -Motion -Fault): swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach, other_camera,
+// lost.
 #include "test/tw_ruse_bridge/scene.hpp"
 
 #include <chrono>
@@ -48,6 +54,7 @@ struct Thing {
   std::array<float, 12> matrix = {};
   std::array<float, 12> bone = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
   bool blended = false;
+  const std::array<float, 16>* camera = nullptr;  // a camera of its own (null: the scene's)
 };
 
 const replay::ReplayShader* ShaderOf(uint32_t hash) {
@@ -113,7 +120,6 @@ int main(int argc, char** argv) {
     const std::array<ComPtr<ID3D11Buffer>, 2> frames = {make_buffer(constants[0], D3D11_BIND_CONSTANT_BUFFER),
                                                         make_buffer(constants[1], D3D11_BIND_CONSTANT_BUFFER)};
     const ComPtr<ID3D11Buffer> unscaled = make_buffer(conversion, D3D11_BIND_CONSTANT_BUFFER);
-    const ComPtr<ID3D11Buffer> no_shift = make_buffer(std::array<float, 4>{}, D3D11_BIND_CONSTANT_BUFFER);
     ComPtr<ID3D11Buffer> streamed;
     ComPtr<ID3D11Buffer> staging;
     const D3D11_BUFFER_DESC streamed_desc = {.ByteWidth = POINTS * 48, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT};
@@ -123,14 +129,14 @@ int main(int argc, char** argv) {
     constexpr std::array<D3D11_SO_DECLARATION_ENTRY, 3> ENTRIES = {{{0, "SV_Position", 0, 0, 4, 0}, {0, "TEXCOORD", 0, 0, 4, 0}, {0, "TEXCOORD", 1, 0, 4, 0}}};
     // The positions a program gives, `entries` of 4 floats a vertex.
     const auto stream = [&](std::span<const uint8_t> code, ID3D11InputLayout* layout, ID3D11Buffer* vertices, UINT stride, UINT entries,
-                            ID3D11Buffer* now, ID3D11Buffer* before) {
+                            ID3D11Buffer* now, ID3D11Buffer* before, ID3D11Buffer* raster) {
       ComPtr<ID3D11VertexShader> vertex_shader;
       ComPtr<ID3D11GeometryShader> stream_out;
       const UINT out_stride = entries * 16;
       REQUIRE(SUCCEEDED(devices.proxy->CreateVertexShader(code.data(), code.size(), nullptr, vertex_shader.GetAddressOf())));
       REQUIRE(SUCCEEDED(devices.proxy->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), ENTRIES.data(), entries, &out_stride, 1,
                                                                             D3D11_SO_NO_RASTERIZED_STREAM, nullptr, stream_out.GetAddressOf())));
-      const std::array<ID3D11Buffer*, 4> buffers = {now, unscaled.Get(), before, no_shift.Get()};
+      const std::array<ID3D11Buffer*, 4> buffers = {now, unscaled.Get(), before, raster};
       const UINT zero = 0;
       context->VSSetConstantBuffers(0, 4, buffers.data());
       context->VSSetShader(vertex_shader.Get(), nullptr, 0);
@@ -177,15 +183,24 @@ int main(int argc, char** argv) {
                                                          layout.GetAddressOf())));
       const ComPtr<ID3D11Buffer> buffer = make_buffer(vertices, D3D11_BIND_VERTEX_BUFFER);
       const UINT stride = shader.input_count * 16u;
-      const std::array<std::vector<float>, 2> wanted = {stream(shader.code, layout.Get(), buffer.Get(), stride, 1, frames[0].Get(), nullptr),
-                                                        stream(shader.code, layout.Get(), buffer.Get(), stride, 1, frames[1].Get(), nullptr)};
-      const std::vector<float> got = stream(shader.motion, layout.Get(), buffer.Get(), stride, 3, frames[0].Get(), frames[1].Get());
+      // b3: two rows neither b0 nor b2 holds.
+      std::array<float, 8> raster_rows = {};
+      std::ranges::generate(raster_rows, [&] { return spread(random); });
+      std::vector<float> raster_constants = constants[0];
+      std::ranges::copy(raster_rows, raster_constants.begin() + (static_cast<size_t>(shader.clip) * 4));
+      const std::array<ComPtr<ID3D11Buffer>, 3> inputs = {make_buffer(raster_constants, D3D11_BIND_CONSTANT_BUFFER), frames[0], frames[1]};
+      std::array<std::vector<float>, 3> wanted;
+      std::ranges::transform(inputs, wanted.begin(), [&](const auto& input) {
+        return stream(shader.code, layout.Get(), buffer.Get(), stride, 1, input.Get(), nullptr, nullptr);
+      });
+      const std::vector<float> got = stream(shader.motion, layout.Get(), buffer.Get(), stride, 3, frames[0].Get(), frames[1].Get(),
+                                            make_buffer(raster_rows, D3D11_BIND_CONSTANT_BUFFER).Get());
       double error = 0;
       bool bits = true;
       for (size_t index = 0; index < size_t{POINTS} * 4; ++index) {
-        for (size_t half = 0; half < 2; ++half) {
-          const float value = got[((index / 4) * 12) + ((half + 1) * 4) + (index % 4)];
-          const float answer = wanted[half][index];
+        for (size_t entry = 0; entry < wanted.size(); ++entry) {
+          const float value = got[((index / 4) * 12) + (entry * 4) + (index % 4)];
+          const float answer = wanted[entry][index];
           bits = bits && std::bit_cast<uint32_t>(value) == std::bit_cast<uint32_t>(answer);
           if (std::isfinite(value) != std::isfinite(answer)) {
             error = 1.0;
@@ -276,7 +291,8 @@ int main(int argc, char** argv) {
     bridge::OnPushConstants(2, first * 4, static_cast<uint32_t>(values.size()), values.data());
     host->SetVertexShaderConstantF(first, values.data(), static_cast<UINT>(values.size() / 4));
   };
-  const auto announce = [&](const Thing& thing, const std::array<float, 16>& rows) {
+  const auto announce = [&](const Thing& thing, const std::array<float, 16>& scene_rows) {
+    const std::array<float, 16>& rows = (thing.camera != nullptr ? *thing.camera : scene_rows);
     std::array<float, 16> sun = {};
     std::ranges::generate(sun, [&] { return any(random); });
     if (thing.shader == SKINNED) {
@@ -334,10 +350,10 @@ int main(int argc, char** argv) {
     return std::array<float, 12>{static_cast<float>(std::cos(angle)), 0, static_cast<float>(std::sin(angle)), x, 0, 1, 0, 10.f,
                                  static_cast<float>(-std::sin(angle)), 0, static_cast<float>(std::cos(angle)), z};
   };
-  enum Id : uint32_t { GROUND_ID = 1, PAIR_1, PAIR_2, DOUBLED, NEW_BOX, ROW_1, ROW_2, ROW_3, NEAR_SOLDIER, STANDING_LIMBS, SUN_BOX, STANDING_SOLDIER, WALL, HIDDEN, JUMPED, BLENDED, LATE_BOX, IDS };
+  enum Id : uint32_t { GROUND_ID = 1, PAIR_1, PAIR_2, DOUBLED, NEW_BOX, ROW_1, ROW_2, ROW_3, NEAR_SOLDIER, STANDING_LIMBS, SUN_BOX, STANDING_SOLDIER, WALL, HIDDEN, JUMPED, BLENDED, LATE_BOX, LABEL, IDS };
   constexpr std::array<const char*, IDS> NAMES = {"sky", "ground", "pair 1", "pair 2", "drawn twice", "new box", "row 1", "row 2", "row 3", "near soldier",
-                                                  "limbs", "sun box", "standing soldier", "wall", "hidden", "jumped", "blended", "late box"};
-  constexpr uint32_t MESH_COUNT = 11;
+                                                  "limbs", "sun box", "standing soldier", "wall", "hidden", "jumped", "blended", "late box", "label"};
+  constexpr uint32_t MESH_COUNT = 12;
   // The frame's things but the ground, in draw order; from the second frame on they stay where they are.
   const auto things_of = [&](int frame) {
     const double t = (frame == 0 ? 0.0 : 1.0);
@@ -374,6 +390,20 @@ int main(int argc, char** argv) {
     return things;
   };
 
+  // The number before `words` in the trace line.
+  const auto count_of = [](std::string_view words) {
+    for (const auto& line : logged) {
+      if (const size_t end = line.find(words); end != std::string::npos) {
+        return static_cast<uint32_t>(std::stoul(line.substr(line.rfind(' ', end - 1) + 1)));
+      }
+    }
+    return UINT32_MAX;
+  };
+  // Each frame's camera 60 and 20 units on.
+  const auto camera_at = [&](double back) {
+    return ToFloat(Multiply(last_camera, {1, 0, 0, 60 * back, 0, 1, 0, 20 * back, 0, 0, 1, 0, 0, 0, 0, 1}));
+  };
+
   // 14b.
   for (const auto [width, height] : {std::array<UINT, 2>{WIDTH, HEIGHT}, std::array<UINT, 2>{WIDTH / 2, HEIGHT / 2}}) {
     std::printf("14b at %u x %u\n", width, height);
@@ -401,17 +431,45 @@ int main(int argc, char** argv) {
     state.depth_stencil = reinterpret_cast<uint64_t>(depth_surface.Get());
     state.intz_depths.insert(state.depth_stencil);
     constexpr int FRAMES = 4;
-    // Each frame's camera 60 and 20 units on, the last two the same.
+    // The last two the same.
     std::array<std::array<float, 16>, FRAMES> cameras = {};
     for (int frame = 0; frame < FRAMES; ++frame) {
-      const double back = std::max(2 - frame, 0);
-      cameras[frame] = ToFloat(Multiply(last_camera, {1, 0, 0, 60 * back, 0, 1, 0, 20 * back, 0, 0, 1, 0, 0, 0, 0, 1}));
+      cameras[frame] = camera_at(std::max(2 - frame, 0));
     }
-    // Standing, moved at their matrix, by the nearest place, without a past.
-    constexpr std::array<std::array<uint32_t, 4>, FRAMES> COUNTS = {{{0, 0, 0, 0}, {4, 1, 8, 2}, {15, 0, 0, 1}, {16, 0, 0, 0}}};
-    for (int frame = 0; frame < FRAMES; ++frame) {
-      state.jitter = {0.31f - (0.2f * static_cast<float>(frame)), -0.17f + (0.13f * static_cast<float>(frame))};
-      const std::array<float, 16>& rows = cameras[frame];
+    const std::array<IDirect3DSurface9*, 3> inputs = {state.color.host_surface.Get(), state.depth.host_surface.Get(), state.motion.host_surface.Get()};
+    const std::array<IDirect3DBaseTexture9*, 2> sources = {id_texture.Get(), depth_texture.Get()};
+    // Evaluate's prepare pass alone: the camera's motion.
+    const auto prepare = [&](const std::array<float, 36>& camera) {
+      const std::array<float, 44> constants = bridge::PrepareConstants(camera, width, height, 1.f, {.Width = width, .Height = height});
+      host->BeginScene();
+      bridge::DrawQuad(host, inputs, state.prepare.Get(), sources, constants);
+      host->EndScene();
+      bridge::HandToProxy(host, context);
+      return ReadProxy(devices, state.motion.proxy.Get(), 4);
+    };
+    struct Shown {
+      std::vector<uint8_t> ids;
+      std::vector<uint8_t> depth;
+      std::vector<uint8_t> camera_motion;
+      std::vector<uint8_t> motion;
+    };
+    // One frame until the bloom's end: `first` (null: none), the ground pre-pass, the camera pass, the things, the prepare pass
+    // and the units' motion (`without_target`: its target gone, its objects can't be made). Replay and the next frame's number
+    // are the caller's.
+    const auto show = [&](const std::array<float, 16>& rows, const std::array<float, 16>& last_rows, const std::vector<Thing>& things,
+                          const Thing* first = nullptr, bool without_target = false) {
+      const auto draw_thing = [&](const Thing& thing) {
+        host->SetVertexShader(vertex_shaders[thing.shader].Get());
+        host->SetPixelShader(flat_ps.Get());
+        host->SetVertexDeclaration(soldier_layout.Get());
+        host->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+        host->SetRenderState(D3DRS_ALPHABLENDENABLE, thing.blended ? TRUE : FALSE);
+        const std::array<float, 4> colour = {static_cast<float>(thing.id) / 255.f, 0, 0, 1};
+        host->SetPixelShaderConstantF(0, colour.data(), 1);
+        announce(thing, rows);
+        host->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, static_cast<UINT>(box.size()), static_cast<UINT>(BOX_INDICES.size() / 3), BOX_INDICES.data(),
+                                     D3DFMT_INDEX16, box.data(), sizeof(SoldierVertex));
+      };
       host->SetRenderTarget(0, id_surface.Get());
       host->SetDepthStencilSurface(depth_surface.Get());
       host->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0, 1.f, 0);
@@ -419,10 +477,11 @@ int main(int argc, char** argv) {
                {D3DRS_ZENABLE, TRUE}, {D3DRS_ZWRITEENABLE, TRUE}, {D3DRS_ZFUNC, D3DCMP_LESSEQUAL}, {D3DRS_SRCBLEND, D3DBLEND_ONE}, {D3DRS_DESTBLEND, D3DBLEND_ZERO}}) {
         host->SetRenderState(render_state, value);
       }
-      const auto colour = [&](uint32_t id) {
-        const std::array<float, 4> value = {static_cast<float>(id) / 255.f, 0, 0, 1};
-        host->SetPixelShaderConstantF(0, value.data(), 1);
-      };
+      if (first != nullptr) {
+        host->BeginScene();
+        draw_thing(*first);
+        host->EndScene();
+      }
       // The ground pre-pass, then the camera pass: last frame's matrix as the game gives it, one number 10 float steps off.
       std::array<float, 13 * 4> ground_constants = {};
       std::ranges::copy(rows, ground_constants.begin());
@@ -439,66 +498,50 @@ int main(int argc, char** argv) {
       kept.blended = false;
       bridge::OnDraw(&command_list, 0);
       replay::Record(ShaderOf(replay::GROUND_SHADER), 6, static_cast<uint32_t>(BOX_INDICES.size()), 0);
-      colour(GROUND_ID);
+      const std::array<float, 4> ground_colour = {static_cast<float>(GROUND_ID) / 255.f, 0, 0, 1};
+      host->SetPixelShaderConstantF(0, ground_colour.data(), 1);
       DrawGround(host, ground_draw, flat_ps.Get(), ground, nullptr, rows);
-      std::ranges::copy(cameras[std::max(frame - 1, 0)], state.pixel_registers.begin());
+      std::ranges::copy(last_rows, state.pixel_registers.begin());
       state.pixel_registers[3] = std::bit_cast<float>(std::bit_cast<uint32_t>(state.pixel_registers[3]) + 10u);
       std::ranges::copy(ToFloat(Inverse(ToDouble(rows))), state.pixel_registers.begin() + 16);
       bridge::NoteCameraPass();
-      const std::vector<Thing> things = things_of(frame);
       host->BeginScene();
-      for (const auto& thing : things) {
-        host->SetVertexShader(vertex_shaders[thing.shader].Get());
-        host->SetPixelShader(flat_ps.Get());
-        host->SetVertexDeclaration(soldier_layout.Get());
-        host->SetRenderState(D3DRS_ALPHABLENDENABLE, thing.blended ? TRUE : FALSE);
-        colour(thing.id);
-        announce(thing, rows);
-        host->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, static_cast<UINT>(box.size()), static_cast<UINT>(BOX_INDICES.size() / 3), BOX_INDICES.data(),
-                                     D3DFMT_INDEX16, box.data(), sizeof(SoldierVertex));
-      }
+      std::ranges::for_each(things, draw_thing);
       host->EndScene();
       host->SetDepthStencilSurface(nullptr);
 
-      // The bloom: Evaluate's prepare pass, then the units' motion.
-      const std::array<IDirect3DSurface9*, 3> inputs = {state.color.host_surface.Get(), state.depth.host_surface.Get(), state.motion.host_surface.Get()};
-      const std::array<IDirect3DBaseTexture9*, 2> sources = {id_texture.Get(), depth_texture.Get()};
-      const auto prepare = [&](const std::array<float, 36>& camera) {
-        const std::array<float, 44> constants = bridge::PrepareConstants(camera, width, height, 1.f, {.Width = width, .Height = height});
-        host->BeginScene();
-        bridge::DrawQuad(host, inputs, state.prepare.Get(), sources, constants);
-        host->EndScene();
-        bridge::HandToProxy(host, context);
-        return ReadProxy(devices, state.motion.proxy.Get(), 4);
-      };
+      Shown shown = {.camera_motion = prepare(state.camera)};
+      shown.depth = ReadProxy(devices, state.depth.proxy.Get(), 4);
+      shown.ids = ReadHost(host, id_surface.Get(), 4);
+      kept.log_motion = true;
+      logged.clear();
+      const ComPtr<ID3D11Texture2D> target = state.motion.proxy;
+      if (without_target) {
+        state.motion.proxy.Reset();
+      }
+      replay::DrawObjectMotion(context);
+      state.motion.proxy = target;
+      shown.motion = ReadProxy(devices, state.motion.proxy.Get(), 4);
+      return shown;
+    };
+    // Standing, moved at their matrix, by the nearest place, without a past.
+    constexpr std::array<std::array<uint32_t, 4>, FRAMES> COUNTS = {{{0, 0, 0, 0}, {4, 1, 8, 2}, {15, 0, 0, 1}, {16, 0, 0, 0}}};
+    for (int frame = 0; frame < FRAMES; ++frame) {
+      state.jitter = {0.31f - (0.2f * static_cast<float>(frame)), -0.17f + (0.13f * static_cast<float>(frame))};
+      const std::array<float, 16>& rows = cameras[frame];
+      const std::vector<Thing> things = things_of(frame);
+      const auto [ids, depth, camera_motion, motion] = show(rows, cameras[std::max(frame - 1, 0)], things);
       if (frame == 1) {
         // d. Every point behind the last frame's camera.
         std::array<float, 36> behind = state.camera;
         for (size_t index = 12; index < 16; ++index) behind[index] = -behind[index];
-        const std::vector<uint8_t> motion = prepare(behind);
-        CHECK(std::ranges::all_of(motion, [](uint8_t value) { return value == 0; }));
+        const std::vector<uint8_t> none = prepare(behind);
+        CHECK(std::ranges::all_of(none, [](uint8_t value) { return value == 0; }));
       }
-      const std::vector<uint8_t> camera_motion = prepare(state.camera);
-      const std::vector<uint8_t> depth = ReadProxy(devices, state.depth.proxy.Get(), 4);
-      const std::vector<uint8_t> ids = ReadHost(host, id_surface.Get(), 4);
-      kept.log_motion = true;
-      logged.clear();
-      replay::DrawObjectMotion(context);
-      const std::vector<uint8_t> motion = ReadProxy(devices, state.motion.proxy.Get(), 4);
 
       if (frame > 0) {
-        std::array<uint32_t, 4> counts = {};
-        for (const auto& line : logged) {
-          uint32_t draws = 0;
-          uint32_t blended = 0;
-          std::sscanf(line.c_str(), "[R.U.S.E.] Object motion: %u draws (%u blended), %u standing", &draws, &blended, &counts[0]);
-          for (const auto& [words, count] : {std::pair{" moved at their matrix", &counts[1]}, std::pair{" by the nearest place", &counts[2]},
-                                             std::pair{" without a past", &counts[3]}}) {
-            const size_t end = line.find(words);
-            if (end == std::string::npos) continue;
-            *count = static_cast<uint32_t>(std::stoul(line.substr(line.rfind(' ', end - 1) + 1)));
-          }
-        }
+        const std::array<uint32_t, 4> counts = {count_of(" standing"), count_of(" moved at their matrix"), count_of(" by the nearest place"),
+                                                count_of(" without a past")};
         std::printf("frame %d: %u standing, %u at their matrix, %u by the nearest place, %u without a past\n", frame, counts[0], counts[1], counts[2], counts[3]);
         CHECK(counts == COUNTS[frame]);
 
@@ -579,30 +622,167 @@ int main(int argc, char** argv) {
       CHECK(kept.previous_whole && kept.previous.size() == things.size() + 1);
       ++state.frame;
     }
+
+    // 14d. The camera moves on, the units stand but pair 1.
+    std::printf("14d at %u x %u\n", width, height);
+    std::vector<Thing> things = things_of(FRAMES - 1);
+    int moves = 0;
+    const auto move_pair = [&] {
+      ++moves;
+      std::ranges::find(things, PAIR_1, &Thing::id)->matrix = matrix_at(-7000 + 80 - (80.0 * moves), 1060 + (60.0 * moves), 12000, 0.3);
+    };
+    double back = 0;  // camera_at's of the last frame
+    const auto next = [&](const Thing* first = nullptr, bool without_target = false) {
+      const std::array<float, 16> last_rows = camera_at(back);
+      --back;
+      return show(camera_at(back), last_rows, things, first, without_target);
+    };
+    const auto finish = [&] {
+      replay::Replay(std::span<const float>(state.camera).subspan(16, 16));
+      ++state.frame;
+    };
+    // The pixels with another motion than the camera's: pair 1's share, and everything else's number.
+    const auto own_motion = [&](const Shown& shown) {
+      size_t pair = 0;
+      size_t own = 0;
+      size_t others = 0;
+      for (size_t index = 0; index < shown.motion.size() / 4; ++index) {
+        const bool differs = std::memcmp(shown.motion.data() + (index * 4), shown.camera_motion.data() + (index * 4), 4) != 0;
+        if (shown.ids[(index * 4) + 2] == PAIR_1) {
+          ++pair;
+          own += differs ? 1u : 0u;
+        } else {
+          others += differs ? 1u : 0u;
+        }
+      }
+      CHECK(pair > 100);
+      return std::pair{static_cast<double>(own) / static_cast<double>(std::max<size_t>(pair, 1)), others};
+    };
+    using Own = std::pair<double, size_t>;
+
+    // Depth = A + B / view z: half of B is half the near plane.
+    std::array<float, 16> half_near = camera_at(-1);
+    const double depth_scale = std::hypot(half_near[8], half_near[9], half_near[10]) / std::hypot(half_near[12], half_near[13], half_near[14]);
+    half_near[11] = static_cast<float>(0.5 * (half_near[11] + (depth_scale * half_near[15])));
+    const Thing label = {.id = LABEL, .mesh = 11, .matrix = matrix_at(-2000, 3500, 12000, 0.2), .camera = &half_near};
+    CHECK(own_motion(next(&label)) == (Own{0.0, 0}));
+    CHECK(count_of(" another camera") == things.size() + 1);
+    CHECK(std::ranges::equal(std::span(state.camera).first(16), cameras[FRAMES - 1]));
+    const std::array<float, 16> composed = bridge::ClipToPreviousClip(state.camera);
+    const uint32_t rows_frame = std::exchange(state.scene_rows_frame, UINT32_MAX);
+    CHECK(composed == bridge::ClipToPreviousClip(state.camera));
+    state.scene_rows_frame = rows_frame;
+    finish();
+    // The frame after it: last frame's kept rows are the label's.
+    CHECK(own_motion(next()) == (Own{0.0, 0}));
+    CHECK(std::ranges::equal(std::span(state.camera).first(16), std::span(state.pixel_registers).first(16)));
+    CHECK(count_of(" standing") == 0 && count_of(" without a past") == COUNTS[FRAMES - 1][0]);
+    finish();
+    // Between the others.
+    move_pair();
+    things.insert(things.begin() + 8, label);
+    const auto [between, between_others] = own_motion(next());
+    std::printf("  a draw with another camera between the others: %u counted; pair 1's own motion on %.2f %% of its pixels, %zu others\n",
+                count_of(" another camera"), between * 100.0, between_others);
+    CHECK(between >= 0.995 && between_others == 0);
+    CHECK(count_of(" another camera") == 1 && count_of(" standing") == COUNTS[FRAMES - 1][0] - 1 && count_of(" by the nearest place") == 1);
+    things.erase(things.begin() + 8);
+    // Everything unbound.
+    {
+      ComPtr<ID3D11VertexShader> vertex_shader;
+      ComPtr<ID3D11PixelShader> pixel_shader;
+      ComPtr<ID3D11RenderTargetView> target;
+      ComPtr<ID3D11DepthStencilView> depth;
+      ComPtr<ID3D11RasterizerState> rasterizer;
+      ComPtr<ID3D11ShaderResourceView> texture;
+      ComPtr<ID3D11InputLayout> layout;
+      ComPtr<ID3D11Buffer> indices;
+      ComPtr<ID3D11Buffer> pixel_constants;
+      std::array<ID3D11Buffer*, 4> vertex_constants = {};
+      std::array<ID3D11Buffer*, replay::STREAMS> streams = {};
+      std::array<UINT, replay::STREAMS> strides = {};
+      std::array<UINT, replay::STREAMS> offsets = {};
+      DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
+      UINT index_offset = 0;
+      context->VSGetShader(vertex_shader.GetAddressOf(), nullptr, nullptr);
+      context->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
+      context->OMGetRenderTargets(1, target.GetAddressOf(), depth.GetAddressOf());
+      context->RSGetState(rasterizer.GetAddressOf());
+      context->PSGetShaderResources(0, 1, texture.GetAddressOf());
+      context->PSGetConstantBuffers(12, 1, pixel_constants.GetAddressOf());
+      context->VSGetConstantBuffers(0, 4, vertex_constants.data());
+      context->IAGetInputLayout(layout.GetAddressOf());
+      context->IAGetVertexBuffers(0, replay::STREAMS, streams.data(), strides.data(), offsets.data());
+      context->IAGetIndexBuffer(indices.GetAddressOf(), &index_format, &index_offset);
+      CHECK(vertex_shader == nullptr && pixel_shader == nullptr && target == nullptr && depth == nullptr && rasterizer == nullptr);
+      CHECK(texture == nullptr && layout == nullptr && indices == nullptr && pixel_constants == nullptr);
+      CHECK(std::ranges::count(vertex_constants, nullptr) == 4 && std::ranges::count(streams, nullptr) == replay::STREAMS);
+    }
+    finish();
+    // Its objects can't be made, then no second try, then the proxy's device is another one.
+    const auto warned = [] { return std::ranges::any_of(logged, [](const std::string& line) { return line.contains("weren't made"); }); };
+    move_pair();
+    CHECK(own_motion(next(nullptr, true)) == (Own{0.0, 0}));
+    CHECK(warned() && kept.motion && kept.motion_objects.failed);
+    finish();
+    move_pair();
+    CHECK(own_motion(next()) == (Own{0.0, 0}));
+    CHECK(!warned());
+    finish();
+    replay::OnDestroyDevice(&proxy_device);
+    move_pair();
+    const auto [again, again_others] = own_motion(next());
+    std::printf("  the proxy's device made again: pair 1's own motion on %.2f %% of its pixels, %zu others\n", again * 100.0, again_others);
+    CHECK(again >= 0.995 && again_others == 0);
+    finish();
+    // The row Off.
+    kept.motion = false;
+    kept.recording = false;
+    move_pair();
+    CHECK(own_motion(next()) == (Own{0.0, 0}));
+    CHECK(kept.draws.empty() && kept.constants.empty());
+    finish();
+    kept.motion = true;
+    kept.recording = true;
   }
 
   // 14c. The trace's draw counts, no D3D9 draws: what the row costs the processor (without the rays the recording is new too).
-  {
-    constexpr uint32_t STANDING = 1654;
-    constexpr uint32_t MOVING = 152;
-    constexpr uint32_t COST_MESHES = 40;
-    fill_mirrors(COST_MESHES);
+  // Then 300 soldiers of one mesh, 400 units apart, in place of its units.
+  constexpr uint32_t STANDING = 1654;
+  constexpr uint32_t COST_MESHES = 40;
+  fill_mirrors(COST_MESHES);
+  const std::vector<uint8_t> written(1 << 20);
+  for (const auto [moving, one_mesh] : {std::pair{152u, false}, std::pair{300u, true}}) {
     std::vector<double> record_ms;
     std::vector<double> motion_ms;
     for (int frame = 0; frame < 42; ++frame) {
       // Until here only the ray-free path's own calls; OnDraw's constant writes to D3D9 are the bridge's as before.
       const auto start = std::chrono::steady_clock::now();
-      for (uint32_t index = 0; index < STANDING + MOVING; ++index) {
+      for (uint32_t index = 0; index < STANDING + moving; ++index) {
         const bool moves = index >= STANDING;
+        if (moves && one_mesh) {
+          const uint32_t soldier = index - STANDING;
+          announce({.id = 1, .mesh = COST_MESHES - 1, .shader = SKINNED,
+                    .matrix = matrix_at(-4000.0 + (400.0 * (soldier % 20)) + (40.0 * frame), 400.0 * (soldier / 20), 12000, 0.1)},
+                   VIEW_PROJECTION);
+          continue;
+        }
         const double x = -8000.0 + (10.0 * index) + (moves ? 40.0 * frame : 0.0);
         announce({.id = 1, .mesh = index % COST_MESHES, .shader = (moves && index % 2 == 0) ? SKINNED : RIGID,
                   .matrix = matrix_at(x, 1000.0 + (700.0 * (index % 5)), 12000, 0.1)},
                  VIEW_PROJECTION);
       }
+      if (frame == 1) {
+        // The game's 83 writes a frame; its two rings' sizes stand in no trace: 1 MB each, the trace line has the real ones.
+        for (int write = 0; write < 83; ++write) mirror(0xBEEF, written);
+      }
       const auto recorded = std::chrono::steady_clock::now();
-      kept.log_motion = frame == 1;
+      logged.clear();
       replay::DrawObjectMotion(context);
       const auto drawn = std::chrono::steady_clock::now();
+      if (frame == 1) {
+        CHECK(count_of(" buffer writes this frame") == 83 && count_of(" by the nearest place") == moving);
+      }
       if (frame >= 2) {
         record_ms.push_back(std::chrono::duration<double, std::milli>(recorded - start).count());
         motion_ms.push_back(std::chrono::duration<double, std::milli>(drawn - recorded).count());
@@ -610,12 +790,13 @@ int main(int argc, char** argv) {
         std::printf("14c: frame %d's motion step %.3f ms (the shaders and boxes made in the second)\n", frame,
                     std::chrono::duration<double, std::milli>(drawn - recorded).count());
       }
+      kept.log_next = frame == 0;  // the next frame's line
       replay::Replay({});
       ++state.frame;
     }
     std::ranges::sort(record_ms);
     std::ranges::sort(motion_ms);
-    std::printf("14c: %u draws, %u moving: recording with the test's own constant writes %.3f ms, match and draws %.3f ms (medians)\n", STANDING + MOVING, MOVING,
+    std::printf("14c: %u draws, %u moving%s: recording with the test's own constant writes %.3f ms, match and draws %.3f ms (medians)\n", STANDING + moving, moving, (one_mesh ? " of one mesh" : ""),
                 record_ms[record_ms.size() / 2], motion_ms[motion_ms.size() / 2]);
   }
 
