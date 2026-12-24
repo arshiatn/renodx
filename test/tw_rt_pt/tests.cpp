@@ -130,6 +130,7 @@ constexpr std::array FIELDS = std::to_array<Field>({
     FIELD(roulette_continue),
     FIELD(reach),
     FIELD(flags),
+    FIELD(extra_mirror_bounces),
 });
 #undef FIELD
 
@@ -183,6 +184,7 @@ PtConstants Expected(const PtFrame& frame) {
   expected.roulette_continue = 0.8f;    // UI:388
   expected.reach = 3.402823466e+38f;    // PathTracer\RAB_PathTracer.hlsli:170: no end
   expected.flags = (frame.history ? 1u : 0u) | (frame.smoothed_set != 0 ? 2u : 0u);
+  expected.extra_mirror_bounces = 4;  // UI:390
   return expected;
 }
 
