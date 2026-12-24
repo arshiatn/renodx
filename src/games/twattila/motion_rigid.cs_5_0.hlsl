@@ -8,10 +8,11 @@
 // against last frame's table (motion.hlsli: the same mesh nearest where it was predicted to be; one not found yet is
 // looked for further out, unless something else of the mesh is nearer), then put in this frame's table where they will
 // be next frame (position + velocity), in every cell within PLACEMENT_REACH of it. Each draw's slot gets 1 when an
-// instance moved, 2 when one stood still, 4 when one was not found (the CPU reads them back: which meshes move).
+// instance moved (MOTION_OWN_CLOCK: or its own clock ran: a standing effect is then recorded and drawn every frame), 2 when
+// one stood still, 4 when one was not found (the CPU reads them back: which meshes move).
 #include "./motion.hlsli"
 
-Buffer<uint4> motion_records : register(t0);  // four per record: rows 0-2, (mesh key, draw slot, 0, 0)
+Buffer<uint4> motion_records : register(t0);  // four per record: rows 0-2, (mesh key, draw slot, its own clock or 0, 0)
 RWBuffer<uint> motion_keys : register(u0);
 RWBuffer<uint4> motion_placements : register(u1);
 RWBuffer<uint> motion_slot_flags : register(u2);
@@ -33,11 +34,18 @@ void main(uint3 id : SV_DispatchThreadID)
   const uint slot = extra.y;
   float4 rows[3] = {asfloat(motion_records[id.x * 4u]), asfloat(motion_records[id.x * 4u + 1u]), asfloat(motion_records[id.x * 4u + 2u])};
   const float3 position = float3(rows[0].w, rows[1].w, rows[2].w);
+#ifdef MOTION_OWN_CLOCK
+  const float clock = asfloat(extra.z);
+#else
+  const float clock = 0.f;
+#endif
 
   // Last frame's: by prediction within PLACEMENT_REACH, else (no velocity yet) further out.
   bool found = false;
   float3 previous_position = position;
   float4 previous_rows[3] = rows;
+  float previous_clock = clock;
+  float nearest_clock = 0.f;
   const float scale = PlacementScale(motion_rigid.z);
   if (motion_rigid.y != 0u) {
     float nearest = PLACEMENT_REACH * PLACEMENT_REACH * scale * scale;
@@ -59,13 +67,16 @@ void main(uint3 id : SV_DispatchThreadID)
             const float4 row0 = asfloat(motion_previous_placements[candidate * 4u]);
             const float4 row1 = asfloat(motion_previous_placements[candidate * 4u + 1u]);
             const float4 row2 = asfloat(motion_previous_placements[candidate * 4u + 2u]);
-            const float3 velocity = asfloat(candidate_extra.yzw);
+            const float3 velocity = MotionRigidVelocity(candidate_extra);
             // The second search only for objects without a velocity yet.
             if (search == 1 && any(velocity != 0.f)) continue;
             const float3 offset = float3(row0.w, row1.w, row2.w) + velocity - position;
             const float distance_squared = dot(offset, offset);
-            if (distance_squared < nearest) {
+            const float clock_apart = abs(MotionRigidClock(candidate_extra) - clock);
+            if (distance_squared < nearest || (distance_squared == nearest && clock_apart < nearest_clock)) {
               nearest = distance_squared;
+              nearest_clock = clock_apart;
+              previous_clock = MotionRigidClock(candidate_extra);
               previous_rows[0] = row0;
               previous_rows[1] = row1;
               previous_rows[2] = row2;
@@ -78,14 +89,20 @@ void main(uint3 id : SV_DispatchThreadID)
     }
   }
   const bool moved = found && (any(abs(rows[0] - previous_rows[0]) > 1e-4f) || any(abs(rows[1] - previous_rows[1]) > 1e-4f)
-                               || any(abs(rows[2] - previous_rows[2]) > 1e-4f));
+                               || any(abs(rows[2] - previous_rows[2]) > 1e-4f) || clock != previous_clock);
   uint ignored;
   InterlockedOr(motion_slot_flags[slot], found ? (moved ? 1u : 2u) : 4u, ignored);
 
   // This frame's record, where it will be next frame.
   const float3 velocity = found ? position - previous_position : 0.f;
   const float3 predicted = position + velocity;
-  const uint key = ((mesh * 2654435761u) ^ (asuint(rows[0].w) * 2246822519u) ^ (asuint(rows[1].w) * 3266489917u)
-                    ^ (asuint(rows[2].w) * 668265263u)) | 1u;
-  MotionRecord(motion_keys, motion_placements, key, predicted.xz, rows, uint4(mesh, asuint(velocity)), scale);
+  uint key = (mesh * 2654435761u) ^ (asuint(rows[0].w) * 2246822519u) ^ (asuint(rows[1].w) * 3266489917u)
+             ^ (asuint(rows[2].w) * 668265263u);
+#ifdef MOTION_OWN_CLOCK
+  key ^= asuint(clock) * 374761393u;  // two effects at one place: a record each
+  const uint4 placed = uint4(mesh, f32tof16(velocity.x) | (f32tof16(velocity.y) << 16), f32tof16(velocity.z), asuint(clock));
+#else
+  const uint4 placed = uint4(mesh, asuint(velocity));
+#endif
+  MotionRecord(motion_keys, motion_placements, key | 1u, predicted.xz, rows, placed, scale);
 }

@@ -1718,7 +1718,7 @@ void OnInitDevice(reshade::api::device* device) {
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 37> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 38> MOTION_SHADERS = {{
     {.hash = 0x0EA8B7F1, .motion_shader = __motion_unit_weighted_0ea8, .kind = MotionKind::UNIT},
     {.hash = 0x1857BB54, .motion_shader = __motion_ocean_shallow_ocean2_1857, .kind = MotionKind::HISTORY, .history_textures = 0b101},
     {.hash = 0x1A7891F6, .motion_shader = __motion_tree_campaignvegetation_1a78},
@@ -1736,6 +1736,7 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 37> MOTION_SHADERS =
     {.hash = 0x4CB13100, .motion_shader = __motion_sail_sailsymbol_4cb1, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sailsymbol_4cb1},
     {.hash = 0x51EDFD6E, .motion_shader = __motion_rigid_rigidstandard_51ed, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidstandard_51ed},
     {.hash = 0x52C2D565, .motion_shader = __motion_sail_sail_52c2, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sail_52c2},
+    {.hash = 0x766D159E, .motion_shader = __motion_rigid_prop_liquid, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_prop_liquid, .waves = true},  // the liquid in a held chalice
     {.hash = 0x77A5A3E5, .motion_shader = __motion_ocean_deep_ocean2_77a5, .kind = MotionKind::HISTORY, .history_textures = 0b1},
     {.hash = 0x7BD6E8CB, .motion_shader = __motion_rope_rope_7bd6, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_rope_rope_7bd6},
     {.hash = 0x84797031, .motion_shader = __motion_tree_campaignvegetation_8479},
@@ -1745,7 +1746,7 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 37> MOTION_SHADERS =
     {.hash = 0x8CC6A6C1, .motion_shader = __motion_ocean_coast_ocean2_8cc6, .kind = MotionKind::HISTORY, .history_textures = 0b10101},
     {.hash = 0xA8612F21, .motion_shader = __motion_sail_sailsymbol_a861, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sailsymbol_a861},
     {.hash = 0xC1334DA8, .motion_shader = __motion_unit_weightedwithburn_c133, .kind = MotionKind::UNIT},
-    {.hash = 0xC1E79772, .motion_shader = __motion_rigid_rigidtextureblendwind_c1e7, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblendwind_c1e7},
+    {.hash = 0xC1E79772, .motion_shader = __motion_rigid_rigidtextureblendwind_c1e7, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblendwind_c1e7, .waves = true},
     {.hash = 0xD1A96B76, .motion_shader = __motion_vertexpush_d1a9},
     {.hash = 0xD26C7B7A, .motion_shader = __motion_branch_branch_v3_d26c},
     {.hash = 0xD2CBAF72, .motion_shader = __motion_oldocean_ocean_d2cb},

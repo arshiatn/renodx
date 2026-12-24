@@ -63,7 +63,9 @@
 // Rigid objects (buildings, rocks, ships, siege engines, projectiles: mostly standing) are recorded (their instances'
 // rows through stream output; motion_rigid.cs matches them at the frame's end: Resolve) two frames when first seen and
 // every RIGID_SAMPLE_PERIOD frames, and while moving, which their records' flags (read back) tell; only moving ones are
-// drawn again. The host gives each draw its view (MakeView: the frame, the main depth's size, the cameras).
+// drawn again, and those of a row with MotionShader::waves (flags, cloth, liquids: they move where they stand), every
+// frame [NV: Donut gbuffer_vs.hlsl:101-114, Scene.cpp:1618-1619: every object's last vertex and transform, every frame].
+// The host gives each draw its view (MakeView: the frame, the main depth's size, the cameras).
 // A host with Shaders::past_compute_shader (Attila): every rigid draw is recorded and writes its motion, every frame, its
 // objects' last placement found by place (motion_past.hlsli, finished by motion_past.cs: FinishPasts), every motion says
 // whether it is known (motion.hlsli MOTION_NOT_KNOWN), and a camera cut's frame knows none.
@@ -102,6 +104,7 @@ struct MotionShader {
   uint8_t history_textures = 0;
   std::span<const uint8_t> draw_shader;
   std::span<const uint8_t> places_shader;
+  bool waves = false;  // RIGID that also moves by time: drawn again every frame, standing too
 };
 
 // The game's moving shaders, the motion pixel shaders (motion_wind.ps, motion_unit.ps, motion_capture.ps) and the rigid
@@ -1879,7 +1882,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     mesh_key = MeshKey(index_buffer.Get(), index_offset, arguments);
   }
   // Rigid objects: recorded while sampled (first seen, every RIGID_SAMPLE_PERIOD frames) or moving, drawn again while
-  // moving.
+  // moving; a waving one always (without a record of last frame at this frame's placement: motion.hlsli).
   bool record = by_place;
   bool redraw = true;
   if (shader.kind == MotionKind::RIGID && !by_place) {
@@ -1888,9 +1891,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       objects.rigid_meshes.clear();
     }
     const auto& mesh = objects.rigid_meshes.try_emplace(mesh_key, RigidMesh{.sample_until = frame + 2}).first->second;
-    redraw = frame < mesh.moving_until;
-    record = redraw || frame < mesh.sample_until || (frame + mesh_key) % RIGID_SAMPLE_PERIOD < 2;
-    if (!record) return false;
+    const bool moving = frame < mesh.moving_until;
+    redraw = moving || shader.waves;
+    record = moving || frame < mesh.sample_until || (frame + mesh_key) % RIGID_SAMPLE_PERIOD < 2;
+    if (!record && !redraw) return false;
   }
   // Deformed meshes: one instance (its vertices by vertex).
   if (shader.kind == MotionKind::DEFORMED && (arguments.instance_count != 1 || !objects.capture_pixel_shader)) return false;

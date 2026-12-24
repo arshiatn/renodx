@@ -260,8 +260,32 @@ bool MotionPreviousPlacement(float4 rows[3], out float4 previous[3], out uint4 p
 
 // A rigid object (rigidcommon's instance rows, POSITION1-3) moves on its own (motion_rigid.cs): its records are
 // (rows, (mesh key, velocity per frame)) and stand where it will be next frame (position + velocity), so fast ones
-// (projectiles) are found again too. Last frame's placement of this draw's mesh nearest `rows`' by that prediction.
-bool MotionPreviousRigidPlacement(float4 rows[3], out float4 previous[3])
+// (projectiles) are found again too.
+// MOTION_OWN_CLOCK (a game whose effects move by their instance's own clock, not by time_in_sec): the record keeps that
+// clock too, so an effect's last vertex has last frame's rows and clock [NV: Donut gbuffer_vs.hlsl:101 prevPos, the whole
+// vertex of last frame]; the velocity then is three halves (yz), the clock w. Without the define: no clock, 0.
+float3 MotionRigidVelocity(uint4 extra)
+{
+#ifdef MOTION_OWN_CLOCK
+  return float3(f16tof32(extra.y), f16tof32(extra.y >> 16), f16tof32(extra.z));
+#else
+  return asfloat(extra.yzw);
+#endif
+}
+
+float MotionRigidClock(uint4 extra)
+{
+#ifdef MOTION_OWN_CLOCK
+  return asfloat(extra.w);
+#else
+  return 0.f;
+#endif
+}
+
+// Last frame's placement of this draw's mesh nearest `rows`' by that prediction. `clock`: the instance's own now, last
+// frame's on return (none found: now's); of effects at one place (a spell's waves, one started after another) the one with
+// the nearest clock [NV: RTX Remix rtx_draw_call_tracker.cpp:274: of those that match equally well, the nearest pose].
+bool MotionPreviousRigidPlacement(float4 rows[3], out float4 previous[3], inout float clock)
 {
   previous = rows;
   if (motion_unit.y == 0u) return false;
@@ -269,6 +293,8 @@ bool MotionPreviousRigidPlacement(float4 rows[3], out float4 previous[3])
   const float scale = PlacementScale(motion_unit.z);
   const uint first = PlacementCell(int2(floor(position.xz / (PLACEMENT_CELL * scale))), motion_unit.x) * PLACEMENT_SLOTS;
   float nearest = PLACEMENT_REACH * PLACEMENT_REACH * scale * scale;
+  float nearest_clock = 0.f;
+  float previous_clock = clock;
   bool found = false;
   [loop]
   for (uint slot = first; slot < first + PLACEMENT_SLOTS; ++slot) {
@@ -278,17 +304,27 @@ bool MotionPreviousRigidPlacement(float4 rows[3], out float4 previous[3])
     const float4 row0 = asfloat(motion_previous_placements[slot * 4u]);
     const float4 row1 = asfloat(motion_previous_placements[slot * 4u + 1u]);
     const float4 row2 = asfloat(motion_previous_placements[slot * 4u + 2u]);
-    const float3 offset = float3(row0.w, row1.w, row2.w) + asfloat(extra.yzw) - position;
+    const float3 offset = float3(row0.w, row1.w, row2.w) + MotionRigidVelocity(extra) - position;
     const float distance_squared = dot(offset, offset);
-    if (distance_squared < nearest) {
+    const float clock_apart = abs(MotionRigidClock(extra) - clock);
+    if (distance_squared < nearest || (distance_squared == nearest && clock_apart < nearest_clock)) {
       nearest = distance_squared;
+      nearest_clock = clock_apart;
       previous[0] = row0;
       previous[1] = row1;
       previous[2] = row2;
+      previous_clock = MotionRigidClock(extra);
       found = true;
     }
   }
+  clock = previous_clock;
   return found;
+}
+
+bool MotionPreviousRigidPlacement(float4 rows[3], out float4 previous[3])
+{
+  float clock = 0.f;
+  return MotionPreviousRigidPlacement(rows, previous, clock);
 }
 
 // A deformed mesh (cloth, sails, ropes: vertices the CPU moves each frame) is captured each frame (motion_capture_*.vs,

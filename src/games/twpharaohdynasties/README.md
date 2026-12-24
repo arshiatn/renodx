@@ -44,6 +44,8 @@
   mountains** and the **dynamic standards** on poles.
 - Fixed: **campaign palms and trees, and standards on poles** no longer smear as they sway with DLSS, FSR, XeSS and frame
   generation.
+- Fixed: **flags and cloth in the wind** no longer smear with DLSS, FSR, XeSS and frame generation where what they hang on stands
+  still. (Not run in game.)
 - Fixed: **ray-traced sun shadows and contact shadows with in-game Shadows Off** did nothing (the sun lit everything), in every MSAA setting too.
 - Fixed: **sea waves** and house fires no longer smear with DLSS, FSR, XeSS and frame generation.
 - Fixed: **torn siege cloth** lets the ray-traced light through its holes.
