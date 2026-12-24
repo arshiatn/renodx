@@ -403,6 +403,8 @@ twattila::rt_scene::Settings RaySettings() {
   rays.ambient_rays = count(rows.ambient_rays, 1, 8);
   rays.ambient_quarter = on(rows.ambient_quarter);
   rays.faster_ao = on(rows.faster_ao);
+  rays.ambient_nrd_range = true;  // Attila's defaults: NVIDIA's reach for NRD's AO, the ray-traced reuse check
+  rays.reuse_balanced = 2;
   rays.reflections = on(rows.reflections);
   rays.specular_occlusion = on(rows.specular_occlusion);
   rays.water_reflections = on(rows.water_reflections);
@@ -441,7 +443,7 @@ twattila::rt_scene::Settings RaySettings() {
   // the ray-traced Global Illumination's paths and the Global Illumination (its apply adds them).
   rays.path_ambient = rays.path_tracing && rays.light_bounce && on(rows.path_ambient);
   if (rays.path_ambient) rays.ambient_occlusion = false;
-  // Own Sky Rays (always: Balanced ReSTIR Light is Basic here, twattila/rt_core.hpp R-162 (c)) and Steady Bounce Light
+  // The sky goes through ReSTIR GI's reservoirs, as Attila's (reuse_balanced 2: no Own Sky Rays). Steady Bounce Light
   // (rt_sun's texel 3 w 1 and 4 w 1: its cube is the sky, in the game's units).
   rays.path_kept_cube = on(rows.path_kept_cube);
   // 3 and 4 measured as 2 in Attila (twattila/rt_scene.hpp SettingsOf): the key's older values taken as 2.
@@ -2182,6 +2184,9 @@ void BuildRuntimeData() {
   const auto paths = [] { return (rt_sliders.light_bounce != 0.f || rt_sliders.reflections != 0.f) && rt_sliders.path_tracing != 0.f; };
   const auto reconstruction = [] { return DlssRayReconstruction(); };
   const auto micromaps = [] { return rt_sliders.micromaps != 0.f; };
+  // NRD cleans the ray-traced AO: with the helper's upscaler (OnPresent), not under Ray Reconstruction (NVIDIA runs no NRD
+  // there, R-1994).
+  const auto nrd_ambient = [] { return HelperUpscaling() && !DlssRayReconstruction() && rt_sliders.denoiser != 0.f; };
   // With a ray-traced effect on, as RaySettings counts them (Specular Occlusion needs the reflections; the Global
   // Illumination's rays its strength): the rows for all of them.
   const auto any_rays = [] {
@@ -2303,18 +2308,19 @@ void BuildRuntimeData() {
                  "Shade in corners and under things from rays, in place of the game's ambient occlusion and GT-VBAO.\n"
                  "Faster: the game's SSAO off in its options."),
       ray_amount("RayTracedAmbientRange", &rt_sliders.ambient_range, 2.f, "Ray-traced AO range", 0.25f, 5.f, "%.2f m",
-                 "How far its rays look for what shades a point.", ambient),
+                 "How far its rays look for what shades a point.\n"
+                 "Greyed with NRD: as far as NVIDIA's there, 3 m plus a tenth of the distance.",
+                 [nrd_ambient] { return rt_sliders.ambient_occlusion != 0.f && (!nrd_ambient() || rt_sliders.faster_ao != 0.f); }),
       ray_count("RayTracedAORays", &rt_sliders.ambient_rays, 2.f, 8.f, "Ray-traced AO rays", "More rays: less noise. Heavier.", ambient),
       ray_toggle("RayTracedAOQuarter", &rt_sliders.ambient_quarter, "Ray-traced AO at a quarter rate",
                  "One pixel of each 2 x 2 traced a frame, in turn: a quarter of the rays (DLSS smooths it). Faster.", ambient),
-      // NRD's AO only, without Ray Reconstruction (NVIDIA runs no NRD under it, R-1994; RaySettings: NRD needs the
-      // helper's upscaler; Path-Traced AO turns the rays' AO off).
+      // NRD's AO only (Path-Traced AO turns the rays' AO off).
       ray_choice("RayTracedFasterAo", &rt_sliders.faster_ao, 0.f, "Faster AO (Experimental)", off_on,
                  "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
-                 ambient, [] {
+                 ambient, [nrd_ambient] {
                    const bool path_ambient = rt_sliders.path_tracing != 0.f && rt_sliders.light_bounce != 0.f
                                              && shader_injection.light_bounce_strength > 0.f && rt_sliders.path_ambient != 0.f;
-                   return HelperUpscaling() && !DlssRayReconstruction() && rt_sliders.denoiser != 0.f && !path_ambient;
+                   return nrd_ambient() && !path_ambient;
                  }),
       ray_toggle("RayTracedLocalLights", &rt_sliders.local_lights, "Ray-traced point light shadows",
                  "Shadows from rays for the nearest, brightest point lights (fires, torches): what stands between them and the\n"

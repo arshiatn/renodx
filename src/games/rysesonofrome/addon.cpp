@@ -617,6 +617,11 @@ void BuildRuntimeData() {
         .is_visible = [] { return twattila::dlaa_bridge::HelperInstalled() && AnyRays(); },
     };
   };
+  // NRD cleans the ray-traced AO: with an AA mode on, not under Ray Reconstruction (NVIDIA runs no NRD there, R-1994).
+  const auto nrd_ambient = [] {
+    return rt_sliders.denoiser != 0.f && rysesonofrome::graphics::ray_reconstruction.load() == 0
+           && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
+  };
   const std::vector<std::string> off_on = {"Off", "On"};
   const auto paths = [] { return (rt_sliders.light_bounce != 0.f || rt_sliders.reflections != 0.f) && rt_sliders.path_tracing != 0.f; };
   const auto extra_rays = [] { return rt_sliders.output_rays != 0.f; };
@@ -1411,11 +1416,12 @@ void BuildRuntimeData() {
           .default_value = 2.f,
           .label = "Ray-Traced AO Range",
           .section = "Ray Tracing (Experimental)",
-          .tooltip = "How far its rays look for what shades a point.",
+          .tooltip = "How far its rays look for what shades a point.\n"
+                     "Greyed with NRD: as far as NVIDIA's there, 3 m plus a tenth of the distance.",
           .min = 0.25f,
           .max = 5.f,
           .format = "%.2f m",
-          .is_enabled = [] { return rt_sliders.ambient_occlusion != 0.f; },
+          .is_enabled = [nrd_ambient] { return rt_sliders.ambient_occlusion != 0.f && (!nrd_ambient() || rt_sliders.faster_ao != 0.f); },
           .is_visible = twattila::dlaa_bridge::HelperInstalled,
       },
       new renodx::utils::settings::Setting{
@@ -1635,12 +1641,7 @@ void BuildRuntimeData() {
                  "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory."),
       ray_choice("RayTracedFasterAo", &rt_sliders.faster_ao, "Faster AO (Experimental)", off_on,
                  "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
-                 [] {
-                   // NRD's AO only without Ray Reconstruction (NVIDIA runs no NRD under it, R-1994).
-                   const bool nrd_ao = rysesonofrome::graphics::ray_reconstruction.load() == 0 && rt_sliders.denoiser != 0.f;
-                   return rt_sliders.ambient_occlusion != 0.f && nrd_ao && !PathAmbientWanted()
-                          && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
-                 }),
+                 [nrd_ambient] { return rt_sliders.ambient_occlusion != 0.f && nrd_ambient() && !PathAmbientWanted(); }),
       ray_choice("RayTracingOutputResolution", &rt_sliders.output_rays, "Rays a pixel (Experimental)",
                  {"1", "Match Output", "2", "3", "4", "5", "6", "7", "8"},
                  "More rays for every rendered pixel, each from its own spot of it: less noise, finer shadow edges.\n"
@@ -1918,6 +1919,8 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     rays.bounce_history = static_cast<uint32_t>(std::clamp(rt_sliders.bounce_history, 0.f, 2.f));
     rays.nrd = rt_sliders.denoiser != 0.f && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
     rays.faster_ao = rt_sliders.faster_ao != 0.f;
+    rays.ambient_nrd_range = true;  // Attila's defaults: NVIDIA's reach for NRD's AO, the ray-traced reuse check
+    rays.reuse_balanced = 2;
     // Ray Reconstruction chosen (no NRD asked before a set's first answer, rt_core.hpp NrdAsked): the last UpdateHelper's
     // use, DLSS with the RR row on (not FSR in its place where DLSS could not start; Shogun 2's Reconstructing()).
     rays.ray_reconstruction = rysesonofrome::upscaling::CurrentUse().ray_reconstruction != 0;

@@ -1845,12 +1845,13 @@ void ConfigureAddon() {
         .default_value = ruse::ray_tracing::AMBIENT_RANGE_DEFAULT,
         .label = "Ray-Traced AO Range (Experimental)",
         .section = AO_SECTION,
-        .tooltip = "How far its rays look for something in the way.",
+        .tooltip = "How far its rays look for something in the way.\n"
+                   "Greyed with NRD: as far as NVIDIA's there, 3 m plus a tenth of the distance.",
         .min = 0.5f,
         // NVIDIA's slider's top, the helper's clamp [NV: RTXPT 1.9.0 IntroSample/IntroSampleUI.cpp:405].
         .max = 200.f,
         .format = "%.1f m",
-        .is_enabled = [] { return ruse::ray_tracing::state.ambient; },
+        .is_enabled = [] { return ruse::ray_tracing::state.ambient && ruse::ray_tracing::state.denoiser == 0.f; },
     });
     // The terrain shaders with the rays' occlusion in their ambient (each proved the game's with it at 1).
     ruse::ray_tracing::state.ambient = ruse::ray_tracing::state.ground && setting->GetValue() != 0.f;

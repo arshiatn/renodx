@@ -1302,6 +1302,7 @@ inline void OnPresent() {
       .sun_shadows = state.ground,
       .ambient_occlusion = state.ambient && !PathsReplaceAmbient(),
       .ambient_range = state.ambient_range,
+      .ambient_nrd_range = true,  // Attila's default: NVIDIA's reach for NRD's AO
       .light_bounce = state.traced_bounce != 0,
       .light_bounce_rays = BOUNCE_PATHS,
       .light_bounce_range = BOUNCE_RANGE,
