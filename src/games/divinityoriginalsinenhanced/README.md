@@ -14,8 +14,8 @@
 - **UI Off (Screenshots)** hides the interface until you turn it off again or start the game anew.
 - **Peak**, **Paper White** (how bright the game is) and **UI** (how bright menus and text are) are separate.
 
-**Setup:** turn on HDR in Windows, set Peak to your display's peak, leave the game's Gamma Correction at its default.
-Without an HDR monitor press **SDR (monitors without HDR)**.
+**Setup:** turn on HDR in Windows and leave the game's Gamma Correction at its default. Peak follows your display by itself.
+Without an HDR monitor the first start already gives the SDR picture.
 
 The D3D11 game (`EoCApp.exe`, 64-bit). Build target `divinityoriginalsinenhanced` (amd64): the add-on and every shader are
 built together, the shader-data layout (`shared.h`) is shared by all of them.
@@ -49,7 +49,8 @@ level's A, B and D, gamma 2.2, the level's colour matrix and its pull toward a t
   rows, Bloom, Vignette, Depth of Field, UI Off (Screenshots), the VFX Brightness rows, Player and Local Light Intensity, Sun Shadow
   Softness (Experimental: the PCSS light size x the row, Ultra shadows), Game's Screen-Space Reflections (Experimental, off, restart:
   see Engine facts), Output (Auto: HDR10 with Windows HDR on, else SDR; HDR10; scRGB; SDR), Trace One Frame
-  (`tw_frame_trace.txt`), Time Each Pass (`divinity_pass_timing.txt`).
+  (`tw_frame_trace.txt`). Time Each Pass (`divinity_pass_timing.txt`) is on **Graphics** under Ray Tracing Extra Options, More Options,
+  with an upscaler on.
 - **Reset to default** (HDR Extended), **Recommended** (HDR PsychoV35) and **SDR (monitors without HDR)** set the image rows and
   leave Peak, Paper White, UI and Output. Bloom is 1, with Recommended .25.
 - The interface's own pictures, portraits and inventory are SDR and stay so. Videos play at the UI row's or the picture's brightness: which draw
@@ -73,7 +74,7 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
 
 - Anti-Aliasing: the game's FXAA / SMAA, or the helper's DLSS (as DLAA), FSR or XeSS at 100% (`upscaling.hpp`). The
   game has no jitter and no motion vectors: the main view's PerView (b12, a perspective at the display's size) is
-  jittered as the game uploads it (Halton 2 / 3 over 8 frames), the depth comes from gBuffer1's linear depth (kept at
+  jittered as the game uploads it (Halton 2 / 3 over 8 frames, 32 under Ray Reconstruction), the depth comes from gBuffer1's linear depth (kept at
   the sun pass 0xCCCB7253) and the camera's motion from that depth and both frames' cameras (`d1_upscale_inputs`). At
   the tone mapper's draw its Base goes through the upscaler and the result is written back into it
   (`d1_upscale_output`): fog of war, outlines and the UI stay the game's. Every upscaler and Ray
@@ -86,8 +87,8 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
 - Ray tracing (Experimental, restart after turning the first effect on; `ray_tracing.hpp`): a host of the Total War
   helper's rt_core. Every G-buffer draw goes into the scene every frame, where it stands now (alpha-tested materials
   with their cut-out). Walls that open around a hidden hero stay whole for the rays for now: the hero behind them stands in
-  their shade (the game's shadow map has the same hole and lights the hero there). Heroes' clothes, hair and skin are
-  solid for the rays for now, without their small holes. Only what the picture shows is in the scene: things beyond its
+  their shade (the game's shadow map has the same hole and lights the hero there). Heroes' clothes, hair and skin have
+  their small holes in the rays too. Only what the picture shows is in the scene: things beyond its
   edge cast no ray-traced shadow yet (the game's shadow map has them). The frame is traced at DownsampleDepth
   (0xEB741AE5: the G-buffer done, before SSAO and the shadow casters; else at the shadow filter or the sun pass).
   Ray-Traced Shadows replace the sun's shadow filter
@@ -124,9 +125,9 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
   **Time Each Pass (One Frame)** shows the ray-traced Light Bounce's targets at the render size with Ray Reconstruction
   on, at half of it with Ray Reconstruction off, and at half of it under Ray Reconstruction with the look key set.
 
-Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): Balanced ReSTIR Light
-(Experimental) is now Basic by default: Path Tracing's ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier.
-A row saved at Off is cleared once; a saved Raytraced stays. Ray Tracing Denoiser is unchanged (NRD by default).
+Balanced ReSTIR Light is Ray Traced by default (built only, not run in game): Path Tracing's ReSTIR GI uses RTXDI's ray
+traced bias correction; Basic is faster, a little dark right beside objects. A row saved at an old default (Off, later
+Basic) is cleared once; a saved Ray Traced stays. Not used with Ray Reconstruction. Ray Tracing Denoiser is unchanged (NRD).
 
 Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game): Ray-Traced AO Rate has a third
 value, Half Resolution (NVIDIA): NVIDIA's ray-traced AO (RTXPT), one ray for every 2 x 2 pixels (here from the
@@ -134,8 +135,9 @@ depth's surface directions for now), cleaned over neighbours and frames; it need
 run it as Quarter). AO under Ray Reconstruction is removed: under Ray Reconstruction the AO always keeps Light
 History, as in NVIDIA's samples; a saved REBLUR is ignored. Ray-Traced AO Range defaults to NVIDIA's 50 m (was
 6 m; a row saved at 6 m is cleared once; 6 m and less stay on the row) and goes up to NVIDIA's 200 m (was 10 m;
-older helpers stop at 100 m). Path-Traced AO looks as far for what blocks its sky (at most the Light Bounce's
-range).
+older helpers stop at 100 m). With NRD, NVIDIA Reach (on by default) sets how far the rays look instead: 3 m plus a tenth
+of the distance; the Range counts with it off, under Ray Reconstruction, at Half Resolution and with Faster AO. Path-Traced AO looks as far as
+the Range for what blocks its sky (at most the Light Bounce's range).
 
 ## Tests (offline, on the graphics card)
 
@@ -159,7 +161,8 @@ range).
   T1's traced PerShadow / PerView (`pcss_r1_cb0.txt`, `pcss_r1_cb12.txt`; the cascades' projection, not in the trace,
   orthographic from their widths and far planes). Its output stays one value with them too: the harness's
   interpolants (not the game's view rays) put every pixel's receiver in front of the cascades, so the filter's branch
-  is still not reached offline (the game's vertex shader and a traced GBuffer1 would be needed).
+  is not reached on the card. Worked out in plain arithmetic instead, the game's listing against ours at Softness 1 over
+  4000 made-up pixels (1105 in the penumbra): no difference; a tap 1 % off and a missing blocker bias are both found.
 - `test/tw_d1_swapchain`, `test/tw_device_loss`, `test/tw_output_encoding`: the window's chains, device loss, Output.
 
 The census (`tools/nontw/divinity1/census`, the game's shaders from its .pak files and exe) stays outside the repo.
