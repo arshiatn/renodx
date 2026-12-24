@@ -1265,7 +1265,7 @@ void Bench(const LoaderApi& api) {
 
 // --- The plugin DLL's own init and game start with the row's keys ---
 
-// Variants: on; none (no key); key-0 (the value key 0); out (the install key 0); check (on, with the test key); changed
+// Variants: on; none (no key: on too); key-0 (the value key 0); out (the install key 0); check (on, with the test key); changed
 // (a byte of the wait's code changed before init); hooked (the fetch's entry); start (a byte changed between init and
 // the game's start).
 int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view variant) {
@@ -1292,7 +1292,7 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
   if (plugin.init == nullptr) return failures + 1;
   log_lines.clear();
   constexpr uint32_t ROW = RowBit(ROW_STEP_PIECES_FIRST);
-  const bool on = variant == L"on" || variant == L"check" || variant == L"start";
+  const bool on = variant == L"on" || variant == L"none" || variant == L"check" || variant == L"start";
   const auto is_games = [&site] {
     return std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN,
                        site.length)
@@ -1308,8 +1308,7 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
       Logged("step pieces first: on (relay 0x") == on && Logged(", StepPiecesCheck)") == (variant == L"check")
           && Logged("site STEP_PIECES_FETCH 0x5dfbd7: applied (game's bytes kept)") == (!on && variant != L"out")
           && Logged("site STEP_PIECES_FETCH 0x5dfbd7: skipped (OFF)") == (variant == L"out")
-          && Logged("step pieces first: off (StepPiecesFirst in [Attila64Plugin.Values])")
-                 == (variant == L"key-0" || variant == L"none")
+          && Logged("step pieces first: off (StepPiecesFirst in [Attila64Plugin.Values])") == (variant == L"key-0")
           && Logged("step pieces first: off (init: game code at 0x5df9a5 is not the game's, ranges 0x1)")
                  == (variant == L"changed")
           && Logged("step pieces first: off (init: another hook on the task fetch 0x6e88f0)") == (variant == L"hooked"),

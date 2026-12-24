@@ -322,6 +322,11 @@ bool vegetation_pool_started = false;
 AppliedSite soldier_pool_site;
 AppliedSite scenery_pool_site;
 AppliedSite vegetation_pool_site;
+// The effect update's two calls (effect_calls.hpp), and from how many effects a type runs on all cores, as the key has it.
+AppliedSite particle_add_site;
+AppliedSite effect_type_site;
+uint32_t effect_type_limit = 0;
+bool effect_calls_started = false;
 // A detail pool (detail_pool.hpp) across the game's starts: its entry as the loader's hook left it, whether a start
 // has run its checks, and the bytes the first start's probe of its list sort ran through (the sort call window, then
 // the first bytes at the window's two game functions and at a rewrite's function, zero without one).
@@ -655,8 +660,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
   }
   // The step pieces row's own check (step_pieces.hpp), with the row tried and its site the game's: whether its step
-  // below writes the site. When it does not (the add-on's value key is 0 or not there, or the game code the row stands
-  // on is not the game's), the site loop takes it as a patch site with nothing to write, and the row is in.
+  // below writes the site. When it does not (the add-on's value key is 0, or the game code the row stands on is
+  // not the game's), the site loop takes it as a patch site with nothing to write, and the row is in.
   bool step_pieces_written = false;
   if ((block.rows_tried & ~block.rows_refused & RowBit(ROW_STEP_PIECES_FIRST)) != 0) {
     if (values_int(INI_STEP_PIECES_FIRST, STEP_PIECES_FIRST_DEFAULT) != 0) {
@@ -1945,8 +1950,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // The block pools (block_pool.hpp): the soldier pool (soldier_pool.hpp), then the scenery pool (rigid_pool.hpp), then
   // the vegetation pool (vegetation_pool.hpp), then the two detail pools (detail_pool.hpp: the decal-dirt list's and
   // the billboard list's, both behind one value key), each a step of its own behind the game code row, with a value
-  // key, and this init's last requests for code
-  // near the game but the fatigue memo's. A step never writes rows_applied, rows_refused or rows_changed and no other
+  // key. Only the early sort, the soldier runs, the effect update's two jumps, the path count and the fatigue memo ask
+  // for code near the game after them. A step never writes rows_applied, rows_refused or rows_changed and no other
   // site: whatever refuses a pool leaves the row, every site of it and the other pools as they are, and the row's own
   // refusals never reach a pool's site (it is not in SITES). The hook stays the game's own function until the game's
   // start has checked the code and the list sort (block_pool::review). `functions`: the entry's replacement, then
@@ -2084,6 +2089,65 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         soldier_runs::state.check_parts = 0;
         loader->log("renodx_attila64: soldier runs: test key SoldierRunsCheck=%d", check_key);
       }
+    }
+  }
+  // The effect update's two calls (effect_calls.hpp), each a step of its own behind the parallel effects row, with a value
+  // key: our jump near the game whole first, then the call's rel32 to it. They pass every call on to the game's function
+  // until the game's start has checked the code again (below, attila64_plugin_game_started). Nothing here refuses,
+  // applies or changes a row.
+  if ((block.rows_applied & RowBit(ROW_PARALLEL_EFFECTS)) != 0) {
+    const auto call_step = [&](const effect_calls::Call& call, uintptr_t function, AppliedSite* applied) {
+      Refusal refusal = CheckSite(call.site, FOREIGN).refusal;
+      if (refusal == REFUSAL_NONE && !battle_step::CheckCodeRanges(call.ranges, call.words, call.code_line, *api)) {
+        refusal = REFUSAL_DIFFERS;
+      }
+      uint8_t* jump = nullptr;
+      DWORD close_error = 0;
+      if (refusal == REFUSAL_NONE) {
+        jump = static_cast<uint8_t*>(near_api.code_near_game(effect_calls::JUMP_BLOCK_BYTES));
+        std::array<uint8_t, effect_calls::JUMP.size() + sizeof(function)> bytes = {};
+        std::ranges::copy(effect_calls::JUMP, bytes.begin());
+        std::memcpy(bytes.data() + effect_calls::JUMP.size(), &function, sizeof(function));
+        // The site is the rel32 of a 5-byte call.
+        if (jump == nullptr || !trampoline::InJumpReach(call.site.address - 1, reinterpret_cast<uintptr_t>(jump))) {
+          refusal = REFUSAL_NO_MEMORY;
+        } else if (!WriteNearCode(jump, bytes, &close_error)) {
+          refusal = REFUSAL_WRITE_FAILED;
+        } else {
+          const auto displacement = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(jump)
+                                                          - (uintptr_t{call.site.address} + call.site.length));
+          refusal = ApplyPatch(*api, call.site, reinterpret_cast<const uint8_t*>(&displacement), applied);
+        }
+      }
+      if (refusal == REFUSAL_NONE) {
+        loader->log("renodx_attila64: effect calls: %s: site %#x: applied, jump %#zx", call.name, call.site.address,
+                    reinterpret_cast<uintptr_t>(jump));
+      } else {
+        loader->log("renodx_attila64: effect calls: %s: not used (%s)", call.name, REFUSAL_WORDS[refusal]);
+      }
+      if (close_error != 0) {
+        loader->log("renodx_attila64: effect calls: %s: its code near the game stays writable (error %lu)", call.name,
+                    close_error);
+      }
+    };
+    if (values_int(INI_PARTICLE_ADD, PARTICLE_ADD_DEFAULT) == 0) {
+      loader->log("renodx_attila64: effect calls: particle add: off (ParticleAddWithoutLock 0)");
+    } else {
+      call_step(effect_calls::ADD_CALL, reinterpret_cast<uintptr_t>(&effect_calls::AddParticle), &particle_add_site);
+    }
+    const int limit_key = values_int(INI_EFFECT_TYPE_LIMIT, EFFECT_TYPES_DEFAULT);
+    if (limit_key == 0) {
+      loader->log("renodx_attila64: effect calls: effect type: off (EffectKindLimit 0)");
+    } else if (limit_key < 0 || limit_key > EFFECT_TYPE_LIMIT_MAX) {
+      loader->log("renodx_attila64: effect calls: EffectKindLimit=%d is not 0 to %d (%d is used)", limit_key,
+                  EFFECT_TYPE_LIMIT_MAX, EFFECT_TYPE_LIMIT_DEFAULT);
+      effect_type_limit = EFFECT_TYPE_LIMIT_DEFAULT;
+    } else {
+      effect_type_limit = ((limit_key == EFFECT_TYPES_DEFAULT) ? EFFECT_TYPE_LIMIT_DEFAULT : static_cast<uint32_t>(limit_key));
+    }
+    // With the key 0 the test key EffectsTimes still needs the call, for its count of new particles.
+    if (effect_type_limit != 0 || ini_int(INI_EFFECTS_TIMES, 0) == 1) {
+      call_step(effect_calls::TYPE_CALL, reinterpret_cast<uintptr_t>(&EffectTypeEntry), &effect_type_site);
     }
   }
   // The path count (path_count.hpp), a test key's: two entry hooks of a step of its own, both or no count. Without the key
@@ -2362,8 +2426,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     list_warm_prefetches = false;
     loader->log("renodx_attila64: list warm: ListWarm 0 in [Attila64Plugin.Values], nothing is prefetched");
   }
-  // The particle sum row the same way: with its value key 0 (the default until its check run has passed) its three
-  // hooks stay in and pass every call on. RENODX_TW_COUNT_CHECK (set at all; a bench's, never a player's) is its check
+  // The particle sum row the same way: with its value key 0 its three hooks stay in and pass every
+  // call on. RENODX_TW_COUNT_CHECK (set at all; a bench's, never a player's) is its check
   // mode, under the 32-bit add-on's name for the same check.
   if ((block.rows_applied & RowBit(ROW_PARTICLE_SUM)) != 0) {
     ApplyParticleSumKey(values_int(INI_CACHED_PARTICLE_COUNT, CACHED_PARTICLE_COUNT_DEFAULT) != 0,
@@ -3183,6 +3247,26 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
                   (soldier_runs::state.sets_merge ? "yes" : "no"), static_cast<void*>(soldier_runs::state.code),
                   soldier_runs::COPY_BYTES, code.data());
       soldier_runs::state.live.store(true, std::memory_order_release);
+    }
+  }
+  // The effect update's two calls by the same rule: neither changed after we patched it, and the code behind each after
+  // the loader's late writes. At the first start only, before any game thread runs: no walk and no add is under way when
+  // they turn on, and one that stays off stays so.
+  if (!std::exchange(effect_calls_started, true)) {
+    const auto call_unchanged = [](const effect_calls::Call& call, const AppliedSite& applied) {
+      if (!SiteUnchanged(call.site, applied)) {
+        loader->log("renodx_attila64: effect calls: %s: off (site changed after we patched it)", call.name);
+        return false;
+      }
+      return battle_step::CheckCodeRanges(call.ranges, call.words, call.code_line, *loader);
+    };
+    if (particle_add_site.applied && call_unchanged(effect_calls::ADD_CALL, particle_add_site)) {
+      effect_calls::add_without_lock.store(true, std::memory_order_relaxed);
+      loader->log("renodx_attila64: effect calls: particle add: on (no lock)");
+    }
+    if (effect_type_site.applied && effect_type_limit != 0 && call_unchanged(effect_calls::TYPE_CALL, effect_type_site)) {
+      effect_walk.type_limit = effect_type_limit;
+      loader->log("renodx_attila64: effect calls: effect type: on (all cores from %u effects)", effect_type_limit);
     }
   }
   // The engine values, once: the game's static constructors have built them, and its sound start (the reader of the

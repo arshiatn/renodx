@@ -8,7 +8,7 @@
 // draw_walk_test.exe <the game's Linux executable> [rounds [walk.bin | - [copy.bin | -]]]   the stubs as game_code.hpp
 //   has them, or raw code from a file whose last four bytes are its jump back's distance (planted faults)
 // draw_walk_test.exe <the game's Linux executable> dll <dll> <case>    the plugin DLL's own placement; cases: on, off,
-//   plain, no-avx, loop-changed, copy-changed, site-taken
+//   no-key, plain, no-avx, loop-changed, copy-changed, site-taken
 
 #include <windows.h>
 
@@ -518,9 +518,11 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view nam
     WritePrivateProfileStringW(INI_VALUES_SECTION, key_name, value, ini_path.c_str());
   };
   const bool off = name == L"off";
-  if (!off) {
-    key(INI_SOLDIERS_AHEAD, L"1");
-    key(INI_PART_COPY, L"1");
+  // Without the keys: the prefetch in, the part copy out (its default until its picture is checked).
+  const bool no_key = name == L"no-key";
+  if (!no_key) {
+    key(INI_SOLDIERS_AHEAD, (off ? L"0" : L"1"));
+    key(INI_PART_COPY, (off ? L"0" : L"1"));
   }
   if (name == L"plain") key(INI_FASTER_GAME_CODE, L"0");
   if (name == L"no-avx") key(INI_GAME_CODE_AVX2, L"0");
@@ -532,12 +534,12 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view nam
   Expect(plugin.init(&api) == 0, "DLL: init");
   DeleteFileW(ini_path.c_str());
   const bool loop_on = !off && name != L"plain";
-  const bool copy_on = loop_on && name != L"no-avx";
+  const bool copy_on = loop_on && !no_key && name != L"no-avx";
   Expect((Standing(LOOP) != GameBytes(LOOP)) == loop_on && (Standing(COPY) != GameBytes(COPY)) == copy_on,
          "DLL: a site holds our jump with its key, the game's bytes without");
   const std::string loop_line = loop_on ? "soldiers ahead: on, 1 of 1 places" : "soldiers ahead: off, 0 of 1 places";
   const std::string copy_line = copy_on ? "part copy: on, 1 of 1 places" : "part copy: off, 0 of 1 places";
-  Expect(LineWith(loop_line) && LineWith(copy_line) && LineWith("(its key is 0)") == off
+  Expect(LineWith(loop_line) && LineWith(copy_line) && LineWith("(its key is 0)") == (off || no_key)
              && LineWith("(Faster Game CPU Code is 0)") == (name == L"plain") && LineWith("(AVX2 Game Code is off or not usable)") == (name == L"no-avx"),
          "DLL: the on / off lines and their reasons");
 

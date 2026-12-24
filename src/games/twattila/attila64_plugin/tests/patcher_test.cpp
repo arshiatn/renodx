@@ -455,7 +455,7 @@ inline constexpr uint32_t HOOK_SITE_COUNT = [] {
 }();
 // The fake game's sites outside the shadow row: the hooks, the mid-function sites, the check sites, the data site, the
 // sound guard row's five patch sites (the fake game has no sound mix: the row stands aside, its sites checked) and the
-// step pieces row's one (checked: no key turns it on here).
+// step pieces row's one (checked: the fake game does not hold the code the row stands on).
 inline constexpr uint32_t REST_SITE_COUNT = [] {
   uint32_t count = 0;
   for (const Site& site : SITES) {
@@ -2275,7 +2275,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(plugin.block->core_wanted.load() == (CORE_WANTED_DEFAULT | effect_bits) && Logged(mode_line)
                && Logged("EffectsMode=7 is not 0, 1 or 2 (no change)") == (mode_key == 7),
            "dll: the EffectsMode key sets the two effect bits at init and says the mode");
-    Expect(Logged("parallel effects: Automatic on from 3000, off below 2400 (test key EffectsLimit)") == (mode_key == 1)
+    Expect(Logged("parallel effects: Automatic on from 3000, off below 2400 (test key EffectsLimit, only with EffectKindLimit 0)") == (mode_key == 1)
                && Logged("effects times: on (test key EffectsTimes)") == (mode_key == 1),
            "dll: the test keys EffectsLimit and EffectsTimes are read at init, and silent without them");
     plugin.game_started(&api);
@@ -3029,7 +3029,7 @@ int wmain(int argc, wchar_t** argv) {
     set_ini_key_off(nullptr);
   }
 
-  // The particle sum row: its value key CachedParticleCount of [Attila64Plugin.Values] (off without it) and the check
+  // The particle sum row: its value key CachedParticleCount of [Attila64Plugin.Values] (on without it) and the check
   // mode's variable, each said in the row's one line, with the row and its three hooks in either way; then its three
   // sites, which go in whole or not at all.
   {
@@ -3057,8 +3057,8 @@ int wmain(int argc, wchar_t** argv) {
                   return logged.starts_with("renodx_attila64: cached particle count:");
                 }) == 1;
     };
-    Expect(key_case(L"particle_sum_absent", nullptr, nullptr, off_line),
-           "dll: without CachedParticleCount the particle sum row is in, its hooks in, and its line says off");
+    Expect(key_case(L"particle_sum_absent", nullptr, nullptr, on_line),
+           "dll: without CachedParticleCount the particle sum row is in, its hooks in, and its line says on");
     Expect(key_case(L"particle_sum_0", L"0", L"1", off_line),
            "dll: CachedParticleCount=0 is off, also with the check mode's variable set");
     Expect(key_case(L"particle_sum_1", L"1", nullptr, on_line), "dll: CachedParticleCount=1 is on");
@@ -3615,7 +3615,7 @@ int wmain(int argc, wchar_t** argv) {
   {
     const auto [plugin, result] = init_copy(L"no_memory", MODULE_NAME, api);
     // The sound guard row stands aside on the fake game (no sound mix there): in, its sites only checked. The step pieces
-    // row's site too, without its key.
+    // row's site too: the code it stands on is not there.
     constexpr uint32_t NO_CODE_ROWS =
         RowBit(ROW_SHADOW_MAP) | RowBit(ROW_ANIM_PAGES) | RowBit(ROW_SOUND_GUARD) | RowBit(ROW_STEP_PIECES_FIRST);
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == NO_CODE_ROWS

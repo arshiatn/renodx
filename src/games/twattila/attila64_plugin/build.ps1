@@ -13,16 +13,19 @@
 # (-TestOut's control folder);
 # elf_sites_test, game_code_test, pose_multiply_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of
 # battle_step_test, node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test and step_pieces_test
-# (no DLL), formation_sort_test, early_sort_test, pack_rows_test, path_count_test and draw_walk_test with -Elf <the
-# game's Linux executable>; without it, with a path that cannot be opened, or with the game's address range taken, those
-# are SKIPPED and say so in the last line, one failure more when -Elf was given); the exit code is the number of failures. -Bench has
+# (no DLL), effect_calls_test, formation_sort_test, early_sort_test, pack_rows_test, path_count_test and draw_walk_test
+# with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with the game's address range
+# taken, those are SKIPPED and say so in the last line, one failure more when -Elf was given); the exit code is the number
+# of failures. -Bench has
 # game_code_test time its code instead of its long runs (every input of the half and of each of the sprite rows'
 # lanes, about 15 minutes on four threads) and soldier_pool_test time the game's allocator against the pool's
 # (about 3 minutes, alone on a quiet PC): a -Bench run is no gate. It also builds the contact bench's exes
 # (battle_step_bench*.exe) and runs none of them.
-param([string]$Out = '', [switch]$Test, [string]$TestOut = '', [string]$Elf = '', [switch]$Bench)
+# -WaitCount: a lab build whose log counts how often the main thread's waits get past their pauses (wait_count.hpp), into
+# a folder of its own; never a player's DLL.
+param([string]$Out = '', [switch]$Test, [string]$TestOut = '', [string]$Elf = '', [switch]$Bench, [switch]$WaitCount)
 $root = Resolve-Path "$PSScriptRoot\..\..\..\.."
-if (-not $Out) { $Out = Join-Path $root "build\attila64_plugin" }
+if (-not $Out) { $Out = Join-Path $root "build\attila64_plugin$(if ($WaitCount) { '_wait_count' })" }
 # Relative folders are taken from where the script was started, before any Set-Location.
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 if ($TestOut) { $TestOut = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TestOut) }
@@ -32,6 +35,7 @@ Set-Location $Out
 trap { break }
 $clang = "C:\Program Files\LLVM\bin\clang-cl.exe"
 $flags = @('/nologo', '-std:c++20', '/O2', '/MT', '/EHsc', '/DWIN32', '/D_WINDOWS', '-DNOMINMAX')
+if ($WaitCount) { $flags += '-DATTILA64_WAIT_COUNT' }
 # The old DLL and its sidecar go first: a failed build leaves neither, nor a PDB, an object file or the reference
 # folder (the finally below), and fails the script.
 Remove-Item "$Out\renodx_attila64.dll", "$Out\renodx_attila64.dll.sha256" -ErrorAction SilentlyContinue
@@ -182,7 +186,7 @@ Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'camera_cut_test', 'soldier_id_test',
-                        'particle_ahead_test', 'formation_sort_test', 'early_sort_test', 'pack_rows_test', 'path_count_test',
+                        'particle_ahead_test', 'effect_calls_test', 'formation_sort_test', 'early_sort_test', 'pack_rows_test', 'path_count_test',
                         'draw_walk_test', 'step_pieces_test', 'battle_step_test',
                         'node_clears_test',
                         'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test', 'failed_check_test')) {
@@ -321,6 +325,19 @@ if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
 & "$TestOut\particle_ahead_test.exe" @runs_arguments
 $elf_results += if ($LASTEXITCODE -eq 77) { 'particle_ahead_test SKIPPED' } else { 'particle_ahead_test ran' }
 if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
+# The effect update's two calls on the game's own walk, updates, particle maker and add, with 14 threads; then the DLL's
+# start by key and by what differs in the game (its VARIANTS), once per process; the same 77.
+$calls_skipped = $false
+foreach ($variant in @('', 'on', 'keys-on', 'keys-0', 'add-0', 'limit-0', 'limit-0-times', 'limit-2', 'limit-most',
+                       'limit-1', 'limit-past', 'limit-minus', 'add-minus', 'row-off', 'add-foreign', 'add-window',
+                       'add-code', 'add-reader', 'add-word', 'type-foreign', 'type-code', 'add-late', 'type-late', 'sites-late')) {
+  if ($variant -and -not $Elf) { continue }
+  $call_arguments = @(if ($Elf) { $Elf })
+  if ($variant) { $call_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+  & "$TestOut\effect_calls_test.exe" @call_arguments
+  if ($LASTEXITCODE -eq 77) { $calls_skipped = $true } else { $failures += $LASTEXITCODE }
+}
+$elf_results += if ($calls_skipped) { 'effect_calls_test SKIPPED' } else { 'effect_calls_test ran' }
 # The formation sort against the game's own function on random units, then the DLL's start with the row's value key, once
 # per process: without it, the check mode, 0, and a byte of the game's swap step changed between init and the start.
 if ($Elf) {
@@ -375,7 +392,7 @@ foreach ($variant in @('', 'on', 'off', 'foreign')) {
 # The soldier walk's prefetch stub and the part copy's stub against the game's own code, then the DLL's placement of both,
 # a process per case; the same 77.
 $walk_skipped = $false
-foreach ($variant in @('', 'on', 'off', 'plain', 'no-avx', 'loop-changed', 'copy-changed', 'site-taken')) {
+foreach ($variant in @('', 'on', 'off', 'no-key', 'plain', 'no-avx', 'loop-changed', 'copy-changed', 'site-taken')) {
   $walk_arguments = @(if ($Elf) { $Elf })
   if ($Elf -and $variant) { $walk_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
   if ($variant -and -not $Elf) { continue }
@@ -383,10 +400,17 @@ foreach ($variant in @('', 'on', 'off', 'plain', 'no-avx', 'loop-changed', 'copy
   if ($LASTEXITCODE -eq 77) { $walk_skipped = $true } else { $failures += $LASTEXITCODE }
 }
 $elf_results += if ($walk_skipped) { 'draw_walk_test SKIPPED' } else { 'draw_walk_test ran' }
-# The step pieces row on the game's own task queue, wait loop and task threads; the same 77 when that part did not run.
-& "$TestOut\step_pieces_test.exe" @runs_arguments
-$elf_results += if ($LASTEXITCODE -eq 77) { 'step_pieces_test game file SKIPPED' } else { 'step_pieces_test ran' }
-if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
+# The step pieces row on the game's own task queue, wait loop and task threads, then the DLL's start with the row's keys, a
+# process per case; the same 77 when a game-file part did not run.
+$pieces_skipped = $false
+foreach ($variant in @('', 'on', 'none', 'key-0', 'out', 'check', 'changed', 'hooked', 'start')) {
+  if ($variant -and -not $Elf) { continue }
+  $pieces_arguments = @(if ($Elf) { $Elf })
+  if ($variant) { $pieces_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+  & "$TestOut\step_pieces_test.exe" @pieces_arguments
+  if ($LASTEXITCODE -eq 77) { $pieces_skipped = $true } else { $failures += $LASTEXITCODE }
+}
+$elf_results += if ($pieces_skipped) { 'step_pieces_test game file SKIPPED' } else { 'step_pieces_test ran' }
 # The battle step row against the game's pair resolver; the same 77 when its game-file part did not run.
 & "$TestOut\battle_step_test.exe" "$Out\renodx_attila64.dll" $Elf
 $step_result = if ($LASTEXITCODE -eq 77) { 'battle_step_test game file SKIPPED' } else { 'battle_step_test ran' }

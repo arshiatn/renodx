@@ -33,7 +33,7 @@ $rows = @(
   @('FillWithDrawRecording', '0.f', 'fill_fold_row', '0.f', $false),
   @('ParallelEffectUpdate', '0.f', 'effect_update_row', '0.f', $true),
   @('ParallelEffectSpawns', '0.f', 'effect_spawns_row', '0.f', $false),
-  @('CachedParticleCount', '0.f', 'particle_count_row', '0.f', $false),
+  @('CachedParticleCount', '0.f', 'particle_count_row', 'PARTICLE_COUNT_ROW_DEFAULT', $false),
   @('WorkerThreads', '1.f', 'worker_threads_row', '4.f', $true),
   @('KeepRenderCoreFree', 'KEEP_RENDER_CORE_DEFAULT', 'keep_render_core_row', 'KEEP_RENDER_CORE_DEFAULT', $true),
   @('FasterJobWakeUps', '0.f', 'job_wakeups_row', '0.f', $true),
@@ -129,11 +129,12 @@ Check ($rev3 -ge 0 -and $rev3 -lt $rev3_copy -and $rev3_copy -lt $rev4_copy -and
 # The port's revisions 5 (Skip the Game's Shadow Map Work on), 6 (Faster Fatigue Lookups on, R-1590), 7 (Battle
 # Hand-over on, R-1866) and 8 (Ray Reconstruction Before Tone Mapping on, R-2016): a saved Off cleared once each, after
 # revisions 3 / 4 (ClearSavedRows raises the key they test); then 9 (Rarer Objects in the Rays) and 10 (Back-Face Rejection), and 13
-# (NVIDIA's forms as defaults, whose cells tw_unified_paths runs) the port's last before settings::Use.
+# (NVIDIA's forms as defaults, whose cells tw_unified_paths runs) and 14 (Torch and Fire Shadow Softness) the port's last before
+# settings::Use, with the battle rows' own revision (On since the plugin's defaults are) behind them.
 $rev5 = $text.IndexOf('twattila::graphics_page::ClearSavedRows(5, {"RayTracedSkipShadowPass"}, "Attila64SettingsRevision");', [StringComparison]::Ordinal)
 Check ($rev3_write -ge 0 -and $rev5 -gt $rev3_write `
        -and $text -match 'ClearSavedRows\(5, \{"RayTracedSkipShadowPass"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(6, \{"FatigueMemo"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(7, \{"BattleHandOver"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(8, \{"RayReconstructionBeforeToneMap"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(9, \{"RayTracedUntracedCasters"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(10, \{"light_bounce_backface"\}, "Attila64SettingsRevision"\);\s*// 13, NVIDIA.s forms as defaults:' `
-       -and $text -match 'set_config_value\(nullptr, global\.c_str\(\), "Attila64SettingsRevision", 13\);\s*\}\s*\}\s*renodx::utils::settings::Use\(DLL_PROCESS_ATTACH') 'RayTracedSkipShadowPass (Attila64SettingsRevision 5), FatigueMemo (6), BattleHandOver (7), RayReconstructionBeforeToneMap (8), 9 and 10, then 13 once on the port, after 3 / 4, before settings::Use'
+       -and $text -match '(?s)set_config_value\(nullptr, global\.c_str\(\), "Attila64SettingsRevision", 13\);\s*\}\s*twattila::graphics_page::ClearSavedRows\(14, \{"RayTracedLightSoftness"\}, "Attila64SettingsRevision", .{0,300}?\}\);\s*// On by default since they were measured.{0,250}?twattila::graphics_page::ClearSavedRows\(1, \{"SoldiersAhead", "CachedParticleCount", "StepPiecesFirst"\}, "BattleRowsRevision"\);\s*\}\s*renodx::utils::settings::Use\(DLL_PROCESS_ATTACH') 'RayTracedSkipShadowPass (Attila64SettingsRevision 5), FatigueMemo (6), BattleHandOver (7), RayReconstructionBeforeToneMap (8), 9 and 10, then 13 and 14 and the battle rows once on the port, after 3 / 4, before settings::Use'
 Check ($port_clear -ge 0 -and $port_clear -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'the port clear before settings::Use'
 Check ($text.Contains('renodx::utils::log::i("[Total War] Fewer Constant Uploads: on.");')) 'Fewer Constant Uploads once-line'
 Check ($text.Contains("`n    fewer_constant_uploads_logged = false;`n")) 'Fewer Constant Uploads once-flag reset at detach'
@@ -219,6 +220,31 @@ $pieces = @(
   @('BillboardFlagAhead', 'flag_ahead_row', 'FASTER_BILLBOARD_COUNT_DEFAULT', 'FLAG_AHEAD', 'FLAG_AHEAD_DEFAULT', '.is_enabled = game_code_on,'))
 $blockText = Read-Source 'attila64_plugin\plugin_block.h'
 $pluginText = Read-Source 'attila64_plugin\main.cpp'
+# Load Soldiers Ahead, Cached Particle Count and Battle Step First on since they were measured in the game (R-1542): the plugin's
+# default 1, the add-on's binding and row from it, what a missing key means the same.
+foreach ($row in @(@('SoldiersAhead', 'soldiers_ahead_row', 'SOLDIERS_AHEAD_DEFAULT', 'SOLDIERS_AHEAD_DEFAULT'),
+                   @('CachedParticleCount', 'particle_count_row', 'PARTICLE_COUNT_ROW_DEFAULT', 'CACHED_PARTICLE_COUNT_DEFAULT'),
+                   @('StepPiecesFirst', 'step_pieces_row', 'STEP_PIECES_ROW_DEFAULT', 'STEP_PIECES_FIRST_DEFAULT'))) {
+  $key, $binding, $default, $pluginDefault = $row
+  Check ($blockText -match "(?m)^inline constexpr int $pluginDefault = 1;\r?$" -and $pluginText -match ", $pluginDefault\) != 0" -and $link.Contains(".absent = plugin::$pluginDefault}")) "$key on in the plugin, also without its key"
+  Check ($text -match "(?m)^float $binding = $default;" -and $text -match "(?s)add_switch_row\(\{\s+\.key = `"$key`",\s+\.binding = &$binding,\s+\.default_value = $default,") "$key's binding and row start at $default"
+}
+# Every switch the add-on writes for the next start: from the binding of the row that names it (a wrong one would turn the
+# row's feature off from the second start on, the row still On), under the key and with the default the plugin reads.
+$rowBindings = @{}
+foreach ($match in [regex]::Matches($text, '(?s)\.binding = &(\w+),(?:(?!\.binding = ).)*?\.restart_switch = twattila::attila64_plugin_link::RestartSwitch::(\w+),')) {
+  $rowBindings[$match.Groups[2].Value] = $match.Groups[1].Value
+}
+$mirrored = @{}
+foreach ($match in [regex]::Matches($text, 'RestartSwitch::(\w+),\s+(\w+) != 0\.f\);')) { $mirrored[$match.Groups[1].Value] = $match.Groups[2].Value }
+$switchKeys = [regex]::Matches($link, '\{\.restart_switch = RestartSwitch::(\w+),\s+\.name = (\w+)\.data\(\),\s+\.row = plugin::\w+,\s+\.absent = (?:plugin::)?(\w+)[,}]')
+Check ($switchKeys.Count -eq [regex]::Matches($link, '\{\.restart_switch = ').Count -and $switchKeys.Count -eq $mirrored.Count) "every one of the $($switchKeys.Count) restart switches mirrored"
+foreach ($match in $switchKeys) {
+  $switch, $keyName, $absent = $match.Groups[1..3].Value
+  $iniName = [regex]::Match($link, "constexpr auto $keyName = Narrow\(plugin::(\w+)\);").Groups[1].Value
+  Check ($mirrored[$switch] -and $mirrored[$switch] -eq $rowBindings[$switch]) "RestartSwitch::$switch written from its own row's binding, $($rowBindings[$switch])"
+  Check ($iniName -and $pluginText -match "\b$iniName, $absent\b") "RestartSwitch::$switch written under the plugin's $iniName, no key = $absent in both"
+}
 foreach ($piece in $pieces) {
   $key, $binding, $default, $switch, $pluginDefault, $enabled = $piece
   $row = Block ".key = ""$key""," "`n    });"
