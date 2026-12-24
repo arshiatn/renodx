@@ -10305,6 +10305,9 @@ class RtScene12 {
       ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
       list->SetDescriptorHeaps(1, heaps);
       BindTraced(list, slot, traced.scene, traced.smoke, settings, recorded->constants->GetGPUVirtualAddress());
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      if (life_) life_->Ask(traced.scene, traced.smoke);
+#endif
       const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
       std::vector<D3D12_RESOURCE_BARRIER> barriers = {uav_barrier};
       std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> textures = traced.textures;
@@ -10383,6 +10386,9 @@ class RtScene12 {
       recorded->value = own_value_;
       // The next request on the trace's slot waits for this list too: it reads that slot's table, records and scene.
       KeepTracedSlot(traced.slot);
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      if (life_) life_->Asked("late", own_value_);
+#endif
       LARGE_INTEGER submit_end;
       QueryPerformanceCounter(&submit_end);
       recorded->profile = profiling_ ? std::format("{},{},late {},{:.3f},{:.3f},{:.3f}{}", own_value_, traced.frame, layer, CpuMs(cpu_start, cpu_waited),

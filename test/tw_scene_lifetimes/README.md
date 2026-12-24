@@ -18,7 +18,7 @@ one buffer among its sets, and they go in the same statement as their array.
 |---|---|
 | `begin <scene> <keep or off> <request> <done>` | where the trace starts to record, once nothing can end it any more without the object ending too, and before it lets anything go. `scene`: from 1, up by one. `keep`: the scene before it stays whole as the last trace's scene. `request`: this request's fence value. `done`: the newest value the card has finished, as read from the fence (a removed device: all ones) |
 | `unsubmitted <scene>` | that trace's list never ran |
-| `request <request> <name> <scene> <last>` | every other request (torches, bounce light, reflections), with the scenes its list really binds: this trace's and the last trace's, 0 for none. From the addresses bound, not from what was meant |
+| `request <request> <name> <scene> <last>` | every other request (torches, late light, bounce light, reflections), with the scenes its list really binds: this trace's and the last trace's, 0 for none. From the addresses bound, not from what was meant |
 | `held <kind> <id> <scene>` | a thing is let go and put away; `scene`: the newest scene that can point at it (inside a trace, that trace's own). `id`: a number used once only, not an address (an address comes back) |
 | `back <kind> <id> <done>` | its memory is really gone: written by the thing's own end (below), whatever path let it go. It may stand before the trace's `begin` line |
 | `write <kind> <id>` | this trace builds into a structure or a set that an earlier trace built into too: the cluster set and the top level in turns, the units' structure, a refit |

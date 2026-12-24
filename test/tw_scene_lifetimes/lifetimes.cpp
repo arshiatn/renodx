@@ -30,7 +30,7 @@ namespace {
 enum class Word {
   BEGIN,        // a trace that builds `scene` starts; `keep`: the scene before it stays as the last trace's
   UNSUBMITTED,  // that trace's list never ran: there is no such scene
-  REQUEST,      // a request that asks `scene` and `last` (0: none): torches, bounce light, reflections
+  REQUEST,      // a request that asks `scene` and `last` (0: none): torches, late light, bounce light, reflections
   HELD,         // a thing is let go and put away until `scene` is asked no more
   BACK,         // a thing's memory is given back
   WRITE,        // this trace builds into a thing that an earlier trace built into too (a set in turns, a refit)
