@@ -1240,7 +1240,7 @@ class FrameGeneration12 {
     } else if (!error.empty()) {
       status_ = "Frame generation: not generating (" + error + ")";
     } else if (!inputs) {
-      status_ = "Frame generation: paused (DLAA is not running on this frame)";
+      status_ = "Frame generation: paused (no upscaled picture on this frame, or the game's menu is open)";
     } else if (applied_generated_ != 0 && state.numFramesActuallyPresented < 2) {
       status_ = "Frame generation: on, no generated frames presented yet";
     } else {

@@ -543,7 +543,7 @@ class ProxyFrameGeneration12 {
       if (!failure_.empty()) {
         status_ = "Frame generation: " + std::exchange(failure_, {});
       } else if (!inputs) {
-        status_ = "Frame generation: paused (no upscaler on this frame)";
+        status_ = "Frame generation: paused (no upscaled picture on this frame, or the game's menu is open)";
       } else {
 #if defined(RENODX_FSR_FG)
         if (backend_ == dlaa_bridge::FG_BACKEND_FSR) {
