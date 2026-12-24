@@ -210,7 +210,7 @@ RaytracingAccelerationStructure ommlodTlas()
 }
 
 // ---------------------------------------------------------------------------
-// RenoDX [OURS OP-P1: the game's leaves are pictures with holes, NVIDIA's are cut meshes]: whether the tree's own triangle is solid
+// RenoDX [OURS OP-356: the game's leaves are pictures with holes, NVIDIA's are cut meshes]: whether the tree's own triangle is solid
 // where a ray meets it, by the rule of our rays (rt_scene.hlsli AlphaPasses): alpha at level 0, at or above the leaf draws' cut-off.
 // ---------------------------------------------------------------------------
 

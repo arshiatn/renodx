@@ -49,6 +49,7 @@ class TreeCards {
   // A tree's room in the store: its blocks, then its records (both faces) at their most. Reserved for all trees, mapped where one lies.
   static constexpr uint32_t RECORDS_AT = MAX_BLOCKS * sizeof(ommlod_GpuOmmSparseBlock);
   static constexpr uint32_t TREE_ROOM = RECORDS_AT + (CARDS * (1u << (2u * MAX_LEVEL)) * 2u * sizeof(ommlod_GpuOmmSparseData));
+  static constexpr uint64_t STORE_BYTES = uint64_t{TREE_ROOM} * tree_species::MAX_SPECIES;
 
   // A tree as the rays read it. Row 0 of the rows' buffer is their head instead (7c): zeros until then.
   struct Row {
@@ -62,6 +63,7 @@ class TreeCards {
     std::array<uint8_t, 10> reserved = {};
   };
   static_assert(sizeof(Row) == 64);
+  static constexpr uint64_t ROWS_BYTES = uint64_t{tree_species::MAX_SPECIES + 1} * sizeof(Row);
 
   // A tree whose cards stand: what a hit and a placement need beside its row.
   struct Card {
@@ -79,7 +81,8 @@ class TreeCards {
     std::function<void(ID3D12GraphicsCommandList*)> bind;  // the pictures' table at root parameter ROOT_PICTURES
     std::function<uint64_t(uint32_t, uint64_t)> place;     // a place for a species' compacted bottom level of so many bytes; 0: none
     std::function<void(uint32_t)> unplace;                 // that place's list never ran, or its scene is over
-    std::function<void(Card&&)> stands;                    // the GPU is past its copy
+    // The GPU is past its copy: the cards are the owner's (its corners go up in this list). False: no room for them.
+    std::function<bool(ID3D12GraphicsCommandList*, Card&&)> stands;
     std::function<void(const std::string&)> say;           // a line for the log
   };
   enum RootParameter : UINT { ROOT_CONSTANTS, ROOT_PICTURES };
@@ -87,9 +90,10 @@ class TreeCards {
   TreeCards() = default;
   TreeCards(const TreeCards&) = delete;
   TreeCards& operator=(const TreeCards&) = delete;
-  // The GPU is idle. The add-on sends every tree again to the next helper (or this one's next device).
+  // The GPU is idle, the owner's members may be gone (no call to the host). The add-on sends every tree again to the next helper (or this
+  // one's next device).
   ~TreeCards() {
-    Forget(0);
+    for (uint32_t species = 1; species <= tree_species::MAX_SPECIES; ++species) Gone(species);
     ommlod_dx12_destroyBakeContext(context_);
     if (block_ != nullptr) {
       UnmapViewOfFile(block_);
@@ -162,7 +166,7 @@ class TreeCards {
     };
     context_ = ommlod_dx12_createBakeContext(pipeline_.Get(), signature_.Get(), push, this);
     const D3D12_RESOURCE_DESC store = BufferDesc(STORE_BYTES, D3D12_RESOURCE_FLAG_NONE);
-    rows_ = Buffer(uint64_t{tree_species::MAX_SPECIES + 1} * sizeof(Row), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE);
+    rows_ = Buffer(ROWS_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE);
     return context_ != nullptr && rows_
            && SUCCEEDED(device->CreateReservedResource(&store, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(store_.GetAddressOf())));
   }
@@ -195,7 +199,7 @@ class TreeCards {
     if (bake_ && bake_->value <= completed) {
       if (!bake_->failed) {
         if (bake_->step == Step::COMPACT) {
-          Finish();
+          Finish(list);
         } else if (bake_->step == Step::OPACITY ? Records(list) : Compact(list)) {
           bake_->value = value;
           Take();
@@ -250,14 +254,18 @@ class TreeCards {
     for (uint32_t species = 1; species <= tree_species::MAX_SPECIES; ++species) Gone(species);
   }
   // One card was let go of.
+#if defined(TEST_TREE_CARDS_GONE_READ)  // tw_tree_cards' planted fault
+  void Gone(uint32_t species) { SetState(species, tree_species::STATE_READ); }
+#else
   void Gone(uint32_t species) { SetState(species, tree_species::STATE_NONE); }
+#endif
 
   // Both in D3D12_RESOURCE_STATE_COMMON between lists.
   [[nodiscard]] ID3D12Resource* Rows() const { return rows_.Get(); }
   [[nodiscard]] ID3D12Resource* Store() const { return store_.Get(); }  // blocks and records
 
  private:
-  static constexpr uint64_t STORE_BYTES = uint64_t{TREE_ROOM} * tree_species::MAX_SPECIES;
+  friend struct TreeCardsTest;  // tw_tree_cards reads a bake's opacity bits, which nothing keeps
   static constexpr uint32_t TILE = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
   static constexpr uint32_t STORE_TILES = static_cast<uint32_t>((STORE_BYTES + TILE - 1) / TILE);
   static constexpr uint32_t HEAP_TILES = 16;
@@ -762,15 +770,19 @@ class TreeCards {
     return true;
   }
 
-  void Finish() {
+  void Finish(ID3D12GraphicsCommandList* list) {
     Bake& bake = *bake_;
     const tree_species::Head& head = bake.tree->head;
     Card card = {.species = head.species, .box_low = head.box_low, .box_high = head.box_high, .bottom_level = bake.placed, .bytes = bake.compacted, .micromaps = std::move(bake.micromaps)};
     std::copy_n(bake.cards.vertexPositions, card.corners.size(), card.corners.begin());
-    host_.stands(std::move(card));
+    const bool stands = host_.stands(list, std::move(card));
     // Not when the add-on has sent another tree under this number since: that one's state is there already.
     if (std::ranges::none_of(waiting_, [&](const std::shared_ptr<const Tree>& other) { return other->head.species == head.species; })) {
-      SetState(head.species, tree_species::STATE_BAKED);
+      if (stands) {
+        SetState(head.species, tree_species::STATE_BAKED);
+      } else {
+        Refuse(head.species, "no room for its corners");
+      }
     }
     bake_.reset();
   }

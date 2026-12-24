@@ -73,6 +73,9 @@ struct Block {
 };
 static_assert(sizeof(Attributes) == 8 && sizeof(Head) == 152 && sizeof(Block) == 16 + (12 * MAX_SPECIES) + sizeof(Head) + DATA_BYTES, "the same block in both processes");
 
+// The helper's mesh of a species' cards, beside the add-on's own keys (64-bit hashes).
+constexpr uint64_t CardMeshKey(uint32_t species) { return 0x5452454543415244ull ^ species; }
+
 constexpr uint32_t DataBytes(uint32_t vertices, uint32_t indices) { return (vertices * (12u + 8u)) + (indices * 4u) + (indices / 3u); }
 
 inline std::wstring BlockName(uint32_t game_process) { return L"Local\\RenoDX_TW_DLAA_" + std::to_wstring(game_process) + L"_species"; }

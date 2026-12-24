@@ -69,7 +69,7 @@ constexpr const char* HELPER =
     "NVAPI, the Opacity Micro-Map SDK, SHaRC, RTXDI, RTXPT and NRD: NVIDIA Corporation, under NVIDIA's licenses (this "
     "software contains source code provided by NVIDIA Corporation). NRD's sampling sequence: NVIDIA MathLib, Copyright (c) 2021 "
     "NVIDIA CORPORATION, MIT License. The Nsight Graphics SDK: NVIDIA Corporation (Apache "
-    "License 2.0). NVIDIA, GeForce "
+    "License 2.0). Far trees in the ray tracing: ommlod of the Forest Ray Tracing sample, NVIDIA Corporation (Apache License 2.0). NVIDIA, GeForce "
     "RTX, DLSS and Reflex are trademarks and/or registered trademarks of NVIDIA Corporation. DirectX "
     "Agility SDK: Microsoft. Ray tracing: ideas from Embark Studios' kajiya (MIT) and Bustanity's "
     "Phantom FX (MIT). Paired-neighbour reuse patterns and the blue-noise masks of the sun shadows and Ray-Traced AO: NVIDIA Falcor, Copyright "
