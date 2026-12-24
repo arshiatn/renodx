@@ -625,18 +625,10 @@ inline void Use(DWORD fdw_reason) {
                               "RunCallbacks.");
         return;
       }
-      bool table_full = false;
-      {
-        const std::unique_lock lock(data->mutex);
-        table_full = (data->module_count == internal::MAX_MODULES);
-        if (!table_full) {
-          data->modules[data->module_count++] = cross_addon::internal::GetModuleToken();
-        }
-      }
       // Out of room the module stays without the opt-in: attached to command_action but not here, it turns the fast
       // dispatch off for every module (RunCallbacks: correct, only slower). MAX_MODULES is part of SharedData's layout
       // (a new size needs a new uuid).
-      if (table_full) {
+      if (!cross_addon::internal::AddProtocolToken(data)) {
         reshade::log::message(reshade::log::level::warning,
                               "utils::command_action fast dispatch: all module slots taken, this module stays without the fast dispatch (off for all).");
         internal::shared.UnregisterModule();
@@ -676,14 +668,7 @@ inline void Use(DWORD fdw_reason) {
         cmd_list->set_private_data(internal::cache_guid.data(), 0u);
       });
       internal::caches.clear();
-      {
-        const std::unique_lock lock(data->mutex);
-        const auto modules = std::span(data->modules.data(), data->module_count);
-        if (const auto mine = std::ranges::find(modules, cross_addon::internal::GetModuleToken()); mine != modules.end()) {
-          *mine = modules.back();
-          --data->module_count;
-        }
-      }
+      cross_addon::internal::RemoveProtocolToken(data);
       internal::BumpEpoch();
       internal::shared.UnregisterModule();
       break;

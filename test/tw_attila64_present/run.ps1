@@ -217,6 +217,13 @@ $table['plugin_grass_tree'] = @{
             '[Total War] 64-bit Attila: engine scales active 0x3c0000') + $upgraded
   forbid = @('engine plugin not installed', 'callbacks registered', 'engine scales active 0x380000', 'engine plugin notices')
 }
+# plugin_tree_again: plugin_grass_tree, then the device released and made once more (a new image of the add-on): the value is the
+# game's 100 m at 2x, 200 m, in both images. 400 m: the second image took the first one's value for the game's (R-1795).
+$table['plugin_tree_again'] = @{
+  addon = 'current'; args = 'd3d11 fixed upgraded plugin grass_scales_tree tree_metres_200 again'; encoding = 0
+  plugin = '1 451 0 2 451 0 1'; ini = $grassIni
+  lines = $table['plugin_grass_tree'].lines; forbid = $table['plugin_grass_tree'].forbid
+}
 $table['plugin_tree_refused'] = @{
   addon = 'current'; args = 'd3d11 fixed upgraded plugin grass_scales tree_value_kept'; encoding = 0
   plugin = '1 195 0 2 451 0 1'; ini = $grassIni

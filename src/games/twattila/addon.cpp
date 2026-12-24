@@ -2689,6 +2689,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
             tweak.value = nullptr;
           }
         }
+        // As Update after its own Find: the game's own values an earlier image of the add-on kept (Uninstall).
+        if (graphics_found) {
+          tw::engine_tweaks::internal::Restore(graphics_options);
+        }
       }
       if (graphics_found) {
         tw::engine_tweaks::Update(L"empire.retail.dll", graphics_options, nullptr, &graphics_found, graphics_status);
@@ -5522,7 +5526,17 @@ void DetachAddon() {
 #endif
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
   twattila::engine_tests::StopAtStart(&at_start_stop);
-  tw::engine_tweaks::Uninstall(graphics_options);
+  if constexpr (ATTILA64) {
+    // The next image makes its own cells: only the game's memory is kept for it.
+    for (tw::engine_tweaks::Option* option : graphics_options) {
+      for (tw::engine_tweaks::Tweak& tweak : option->tweaks) {
+        if (twattila::attila64_plugin_link::IsRestartCell(tweak.value)) {
+          tweak.value = nullptr;
+        }
+      }
+    }
+  }
+  tw::engine_tweaks::Uninstall(graphics_options, !ATTILA64);
   twattila::effect_update::Detach();
   twattila::engine_code::Uninstall();
 #if defined(TWATTILA_DRAW_RECORDING)

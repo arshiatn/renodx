@@ -309,11 +309,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const HANDLE kept_log = (play || serve) ? CreateFileW(log_path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) : INVALID_HANDLE_VALUE;
 #endif
   // "<game pid> restarts <n>" (dlaa_bridge.hpp Start): the fresh helpers this game session started so far. Below
-  // HELPER_RESTARTS a GPU reset that takes Streamline's devices ends this helper for a fresh one (HELPER_EXIT_RESTART);
-  // without it (an older addon) or past them, Streamline starts again in this process.
+  // HELPER_RESTARTS a GPU reset that takes Streamline's devices ends this helper for a fresh one (HELPER_EXIT_RESTART).
+  // The last fresh helper has none to follow it, and Ray Reconstruction cannot start again in a process that stopped
+  // Streamline (fg_d3d12.hpp Initialize): it starts no Streamline, so DLSS goes on through any further reset. (An older
+  // addon gives no count and starts no fresh helper: Streamline runs, a reset can end DLSS with it.)
   const bool restarts_given = argument_count >= 4 && std::wcscmp(arguments[2], L"restarts") == 0;
   const uint32_t restarts = restarts_given ? std::wcstoul(arguments[3], nullptr, 10) : 0u;
   const bool restartable = restarts_given && restarts < twattila::dlaa_bridge::HELPER_RESTARTS;
+  twattila::dlaa_helper::FrameGeneration12::streamline_spent = restarts >= twattila::dlaa_bridge::HELPER_RESTARTS;
   // "warm_whole" after them (a harness's start alone, first_answer_ms): its pictures from the first frame on need the rays, so
   // the warm-ahead waits for the scene's whole making.
   const bool warm_whole = argument_count >= 5 && std::wcscmp(arguments[4], L"warm_whole") == 0;

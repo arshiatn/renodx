@@ -16,7 +16,8 @@
 //    detaches, the fast dispatch takes the commands again with every slot resolved anew.
 // 8. Two modules (partner.cpp, a DLL with its own command_action and opt-in): the partner registers a command-wide
 //    callback, detaches, and only then unregisters it (as resource_upgrade does after command_action's detach) while
-//    this module goes on drawing; that late Unregister must move the epoch.
+//    this module goes on drawing; that late Unregister must move the epoch. Before that this module, the first of the
+//    two, opts out and in again: the partner's token stays.
 // 9. A gate's module learns of a pipeline after command_action's init callback (view_share's order): stale until it
 //    calls fast::Invalidate(), then the same callbacks again.
 // 10. Gates full: every gate taken, one more SetGate is refused with a warning and its callback stays ungated (gated as
@@ -508,6 +509,17 @@ int main() {
   const auto partner_unregister = reinterpret_cast<void (*)()>(GetProcAddress(partner, "PartnerUnregister"));
   CHECK(partner_attach != nullptr && partner_detach != nullptr && partner_unregister != nullptr);
   partner_attach([](const char* line) { log_lines.emplace_back(line); });
+  // The first of the two leaves before the last: its own token goes, the partner's stays (RemoveProtocolToken gives up the
+  // caller's slot, not the last one); then in again behind the partner. A token already in takes no second slot.
+  auto* const opted_in = fast::internal::shared.data;
+  const auto* const own_token = renodx::utils::cross_addon::internal::GetModuleToken();
+  CHECK(opted_in->module_count == 2u && opted_in->modules[0] == own_token);
+  const auto* const partner_token = opted_in->modules[1];
+  fast::Use(DLL_PROCESS_DETACH);
+  CHECK(opted_in->module_count == 1u && opted_in->modules[0] == partner_token);
+  fast::Use(DLL_PROCESS_ATTACH);
+  CHECK(opted_in->module_count == 2u && opted_in->modules[0] == partner_token && opted_in->modules[1] == own_token);
+  CHECK(renodx::utils::cross_addon::internal::AddProtocolToken(opted_in) && opted_in->module_count == 2u);
   const size_t taken_partner = fast_taken;
   for (int i = 0; i < 6; ++i) Command(list, static_cast<Kind>(i % 3));
   partner_detach();
