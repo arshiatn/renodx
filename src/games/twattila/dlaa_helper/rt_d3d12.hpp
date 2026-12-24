@@ -11416,6 +11416,8 @@ class RtScene12 {
     LOBE_WEIGHT,
     // t28: Ray Reconstruction's specular albedo guide (rt_gi_bridge.hlsli RAB_AreMaterialsSimilar; null from an add-on without it).
     GUIDE_SPECULAR_ALBEDO,
+    // t35: the G-buffer's specular F0 (dlaa_bridge.h Shared::specular_f0; null without it).
+    SPECULAR_F0,
     // t50, t51, an SRV range of their own: the smoke's maps for the fog and their places (rt_smoke_map.hlsli; null without them).
     SMOKE_SLICES,
     SMOKE_VIEWS,
@@ -11467,8 +11469,6 @@ class RtScene12 {
     SUN_SHARE_TINT,
     // u181: the sun of the last DI request and of this one (di_last_sun; made with the reservoirs).
     DI_LAST_SUN,
-    // t35: the G-buffer's specular F0 (dlaa_bridge.h Shared::specular_f0; null without it).
-    SPECULAR_F0,
     // Space 2, NEE-AT's (rt_neeat.hlsli, rt_neeat_inputs.hlsl; Neeat12::WriteViews): t0 to t7, u0 to u3.
     NEEAT_READ,
     NEEAT_WRITTEN = NEEAT_READ + 8,
@@ -14374,9 +14374,9 @@ class RtScene12 {
   static constexpr uint32_t REF_REFLECT_LIGHT = 1u << 16;  // rt_reference.hlsli's
   // meta.json's light_set: the id of RefIncoming's light set (rt_reference.hlsli REF_REFLECT_LIGHT), REF_PATHS' and
   // REF-RL's; a change of RefEmitted or RefSky is a new id (d_u9n_psr_1217.md 9.1: T3 judges equal-set pairs only).
-  static constexpr const char* REF_LIGHT_SET = "ref_paths_1";
+  static constexpr const char* REF_LIGHT_SET = "ref_paths_2";
   // REF-RL's where the request had the game's environment: a draw that meets nothing brings it (EnvironmentLight).
-  static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "ref_paths_1_environment";
+  static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "ref_paths_2_environment";
   // The lab census built into rt_reference.cs_6_5.hlsl's ref_aux lanes (RENODX_TW_CONTROL_DEFINES; rt_reference.hlsli;
   // one at a time, the shader refuses two): meta.json's "census_built" and the run's note, so a reader never decodes one
   // census as another (gap and grass_set: the paths' runs only).
@@ -14954,6 +14954,7 @@ class RtScene12 {
       for (UINT slot = 0; slot < DESCRIPTOR_COUNT; ++slot) {
         if (slot >= REF_CANDIDATE_BATCH && slot <= REF_STATE) continue;  // the reference's own outputs (both tables, below)
         const bool written_slot = (slot >= SRV_COUNT && slot < LIGHT) || slot == BOUNCE || (slot >= CACHE_KEYS && slot < RENDER_MOTION)
+                                  || (slot >= SMOKE_LIGHT_WRITTEN && slot < PT_NEIGHBOUR_PAIRS)
                                   || (slot >= UNUSED_U113 && (slot < NEEAT_READ || slot >= NEEAT_WRITTEN));
         if (written_slot) {
           device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(DESCRIPTOR_COUNT + slot));

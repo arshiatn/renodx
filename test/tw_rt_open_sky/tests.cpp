@@ -3177,6 +3177,7 @@ int main(int argc, char** argv) {
     std::printf("%s 13 the traced corners bound beside the scene: %zu of 3 lists; CONTROL without the trace's: %zu\n", holds ? "PASS" : "FAIL", bound(source), bound(without));
     if (!holds) ++failures;
     // One lookup of a triangle's corners (rt_scene.hlsli TriangleCorners): the pool holds still meshes' alone. The drop's meshes are those.
+    // Three more in rt_scene.hlsli are last frame's scene's (SceneCorners, a lab build's alone): a still mesh's corners there too.
     std::string readers;
     for (const auto& entry : std::filesystem::directory_iterator(repository + "\\src\\games\\twattila\\dlaa_helper")) {
       if (!entry.path().extension().string().starts_with(".hlsl")) continue;
@@ -3186,7 +3187,7 @@ int main(int argc, char** argv) {
       for (size_t at = text.find("position_pool.Load"); at != std::string::npos; at = text.find("position_pool.Load", at + 1)) ++loads;
       if (loads != 0) readers += entry.path().filename().string() + " " + std::to_string(loads) + ", ";
     }
-    const bool one_lookup = readers == "rt_drop.cs_6_5.hlsl 1, rt_scene.hlsli 4, ";
+    const bool one_lookup = readers == "rt_drop.cs_6_5.hlsl 1, rt_scene.hlsli 7, ";
     std::printf("%s 13 the corners' readers: %s\n", one_lookup ? "PASS" : "FAIL", readers.c_str());
     if (!one_lookup) ++failures;
   }
