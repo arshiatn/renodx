@@ -97,6 +97,17 @@
 // 18. The normals the denoiser gets (rt_reflect_normal.cs_6_5.hlsl) on part 17's ground: each pixel's, from its own eye direction, bent
 //    as part 17 bends it, within 2/1024, its alpha kept, also where the material does not shine; those that need no bend as they came. CONTROL
 //    CONTROL_REFLECT_NORMAL_SHINING (only where it shines), and the normals as they came (the pass left out).
+// 19. The reflections' own light and history (ReflectPixel; the helper's text, and the text before each cure as CONTROL): a roof 1 m
+//    over ground no ray meets, so a ray's light is the roof's base colour x the sky below it. The sky at a surface off the
+//    screen is the game's ambient at its normal in a request without PATH_AMBIENT too, the same bytes as with it, and the shade
+//    learned from the screen does not move it. A pixel whose every draw fell below the horizon keeps last frame's light
+//    whole. An Inf a ray brings back leaves last frame's light.
+// 20. A bounce texel's surface (TexelSurface): the bits of the form that loaded every neighbour, on flat and wavy ground, with a
+//    normal in the guide and without, places from the eye and from the map's origin. CONTROL: no texel planar.
+// 21. ReuseTexel: a plate 0.5 m before a kept sample 100 m up shades it (CONTROL: a ray that ends at 99 % of the way passes it by), and
+//    the torches' kept shadow share is of the texel's own surface (CONTROL: taken across an edge by the reprojected pixel).
+// 22. Path-Traced Ambient's light in the radiance cache (rt_cache_fill, rt_cache_resolve, without the game's sun light): a cell's
+//    ambient is the game's at the surface's own normal, on ground and walls. CONTROL: the kept shade, one for all normals.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -108,6 +119,7 @@
 #include <dxcapi.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
+#include <wrl/implements.h>
 #include <DirectXPackedVector.h>
 
 #include <algorithm>
@@ -121,6 +133,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -134,6 +147,43 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
+
+// A shader source with some of its texts changed.
+struct Change {
+  const char* file;
+  std::vector<std::array<std::string, 2>> texts;  // from, to; from: once in the file
+};
+
+// dxc's includes from disk, one file's texts changed in it (none compiled where one no longer occurs once).
+class Includes : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IDxcIncludeHandler> {
+ public:
+  Includes(IDxcUtils* utils, IDxcIncludeHandler* files) : utils_(utils), files_(files) {}
+  HRESULT STDMETHODCALLTYPE LoadSource(LPCWSTR name, IDxcBlob** source) override {
+    const HRESULT result = files_->LoadSource(name, source);
+    if (FAILED(result) || change == nullptr || !std::wstring(name).ends_with(std::wstring(change->file, change->file + std::strlen(change->file)))) return result;
+    std::string text(static_cast<const char*>((*source)->GetBufferPointer()), (*source)->GetBufferSize());
+    std::erase(text, '\r');
+    (*source)->Release();
+    *source = nullptr;
+    for (const auto& [from, to] : change->texts) {
+      const size_t at = text.find(from);
+      if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) {
+        std::printf("not once in %s: %s\n", change->file, from.c_str());
+        return E_INVALIDARG;
+      }
+      text.replace(at, from.size(), to);
+    }
+    ComPtr<IDxcBlobEncoding> changed;
+    if (FAILED(utils_->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &changed))) return E_FAIL;
+    *source = changed.Detach();
+    return S_OK;
+  }
+  const Change* change = nullptr;
+
+ private:
+  ComPtr<IDxcUtils> utils_;
+  ComPtr<IDxcIncludeHandler> files_;
+};
 
 constexpr double PI = 3.14159265358979323846;
 // The game's 4K view (R-631): every part's texels. Parts 1-3 split it into a patch a cell (its outer ring left out of the
@@ -222,8 +272,9 @@ int main(int argc, char** argv) {
   ComPtr<IDxcCompiler3> compiler;
   CHECK(SUCCEEDED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&utils))));
   CHECK(SUCCEEDED(tw_test::CreateCompiler(dxc_create, dxc_folder, &compiler)));
-  ComPtr<IDxcIncludeHandler> includes;
-  CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
+  ComPtr<IDxcIncludeHandler> include_files;
+  CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&include_files)));
+  const ComPtr<Includes> changes = Microsoft::WRL::Make<Includes>(utils.Get(), include_files.Get());
 
   // The GPU with inline ray tracing. A null adapter fails here: D3D12CreateDevice(nullptr) would take the default one.
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
@@ -432,7 +483,7 @@ int main(int argc, char** argv) {
     for (const std::wstring& define : defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
     ComPtr<IDxcResult> result;
-    compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
+    compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), changes.Get(), IID_PPV_ARGS(&result));
     HRESULT status = E_FAIL;
     result->GetStatus(&status);
     if (FAILED(status)) {
@@ -2008,7 +2059,7 @@ int main(int argc, char** argv) {
     const Scene far_scene = build_scene(far_away);
     // `held` (a texel's reservoir: W 1) through ReuseTexel over the frames: the bounce's red at the texels `measured`
     // picks, their largest and mean.
-    const auto reuse_run = [&](Pass* pass, const std::vector<Held>& held, float bounce_range, uint32_t reuse_tests, const auto& measured) {
+    const auto reuse_run = [&](Pass* pass, const Scene& around, const std::vector<Held>& held, float bounce_range, uint32_t reuse_tests, const auto& measured) {
       std::vector<std::array<float, 4>> samples(held.size());
       std::vector<std::array<uint32_t, 4>> data(held.size());
       for (size_t texel = 0; texel < held.size(); ++texel) {
@@ -2021,7 +2072,7 @@ int main(int argc, char** argv) {
       fill(samples_texture.Get(), samples.data(), 16);
       fill(data_texture.Get(), data.data(), 16);
       execute();
-      bind_pass(pass, {{"scene", far_scene.tlas.Get()},
+      bind_pass(pass, {{"scene", around.tlas.Get()},
                        {"positions", positions_texture.Get()},
                        {"sun", sun_texture.Get()},
                        {"surface_origins", origins_texture.Get()},  // F-T1K's two sets (u86): both this one
@@ -2066,9 +2117,9 @@ int main(int argc, char** argv) {
       }
       const auto behind = [](uint32_t x) { return x >= WIDTH / 2 && x < WIDTH / 2 + 8; };
       const auto in_front = [](uint32_t x) { return x + 8 >= WIDTH / 2 && x < WIDTH / 2; };
-      const auto fixed = reuse_run(&reuse, held, 10.f, 0u, behind);
-      const auto control = reuse_run(&reuse, held, 10.f, REUSE_TEST_JACOBIAN_SATURATE, behind);
-      const auto front = reuse_run(&reuse, held, 10.f, 0u, in_front);
+      const auto fixed = reuse_run(&reuse, far_scene, held, 10.f, 0u, behind);
+      const auto control = reuse_run(&reuse, far_scene, held, 10.f, REUSE_TEST_JACOBIAN_SATURATE, behind);
+      const auto front = reuse_run(&reuse, far_scene, held, 10.f, 0u, in_front);
       std::printf("X06 thin card: behind it largest %.5f mean %.5f (fixed: 0); CONTROL abs: largest %.5f mean %.5f (must be lit); in front "
                   "(fixed) mean %.5f (lit)\n", fixed[0], fixed[1], control[0], control[1], front[1]);
       const bool holds = fixed[0] == 0.0 && front[1] > 1e-3;
@@ -2087,8 +2138,8 @@ int main(int argc, char** argv) {
         }
       }
       const auto even = [](uint32_t x) { return x % 2 == 0 && x >= 2 && x + 2 < WIDTH; };
-      const auto fixed = reuse_run(&reuse, held, 1.5005f, 0u, even);
-      const auto control = reuse_run(&reuse_past_range, held, 1.5005f, 0u, even);
+      const auto fixed = reuse_run(&reuse, far_scene, held, 1.5005f, 0u, even);
+      const auto control = reuse_run(&reuse_past_range, far_scene, held, 1.5005f, 0u, even);
       std::printf("X02 past FirstRange: even texels largest %.5f mean %.5f (fixed: 0); CONTROL CONTROL_TARGET_PAST_RANGE: largest %.5f mean %.5f "
                   "(must be lit)\n", fixed[0], fixed[1], control[0], control[1]);
       const bool holds = fixed[0] == 0.0;
@@ -2096,6 +2147,28 @@ int main(int argc, char** argv) {
       std::printf("%s 5 X02 ReuseTarget's range: fixed %s; CONTROL %s\n", (holds && control_fails) ? "PASS" : "FAIL", holds ? "holds" : "FAILS",
                   control_fails ? "fails the fixed values" : "holds them too (no case)");
       if (!holds || !control_fails) ++failures;
+    }
+    // 21's plate.
+    {
+      std::vector<Held> held(positions.size());
+      for (size_t texel = 0; texel < held.size(); ++texel) held[texel] = {{origins[texel][0], 100.f, origins[texel][2]}, {0.f, -1.f, 0.f}, 1.f, 1.f};
+      std::vector<std::array<float, 3>> plate;
+      quad(&plate, {0.0, 99.5, 0.0}, {500.0, 0.0, 0.0}, {0.0, 0.0, 500.0});
+      const Scene plate_scene = build_scene(plate);
+      const Change share_of_way = {"rt_path.hlsli", {{"VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {\n    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n  }\n#endif",
+                                                      "hit_distance * 0.99f)) {\n    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n  }\n#endif"}}};
+      Pass reuse_share_of_way;
+      changes->change = &share_of_way;
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REUSE", L"REUSE_TESTS"}, &reuse_share_of_way));
+      changes->change = nullptr;
+      const auto all = [](uint32_t) { return true; };
+      const auto shaded = reuse_run(&reuse, plate_scene, held, 200.f, 0u, all);
+      const auto open = reuse_run(&reuse, far_scene, held, 200.f, 0u, all);
+      const auto control = reuse_run(&reuse_share_of_way, plate_scene, held, 200.f, 0u, all);
+      const bool holds = shaded[0] == 0.0 && open[1] > 1e-3 && control[1] > 1e-3;
+      std::printf("%s 21 a plate 0.5 m before a sample 100 m up: largest %.5f (0), without it mean %.5f (lit); CONTROL 99 %% of the way: mean %.5f (lit)\n",
+                  holds ? "PASS" : "FAIL", shaded[0], open[1], control[1]);
+      if (!holds) ++failures;
     }
     // X11.
     {
@@ -3391,6 +3464,420 @@ int main(int argc, char** argv) {
       std::printf("%s 16 a hit's own pixel%s: %zu of %zu places are found where the picture has them\n", holds ? "PASS" : "FAIL",
                   told ? "" : " CONTROL not told of the picture's move", own, places.size());
       if (!holds) ++failures;
+    }
+  }
+
+  // 19 to 22. The reflections' light and history, a texel's surface, the torches' kept share, the cache's ambient.
+  {
+    staging.clear();
+    using Texels = std::vector<std::array<float, 4>>;
+    // Part 15's camera, straight over the ground.
+    constexpr float PIXEL = 0.005f;
+    const float across = 2.f * CAMERA_HEIGHT / (WIDTH * PIXEL);
+    const float along = 2.f * CAMERA_HEIGHT / (HEIGHT * PIXEL);
+    using Matrix = std::array<std::array<float, 4>, 4>;
+    const Matrix down = {{{across, 0.f, 0.f, 0.f}, {0.f, 0.f, along, 0.f}, {0.f, 0.f, 0.f, 1.f}, {0.f, -1.f, 0.f, CAMERA_HEIGHT}}};
+    constexpr uint32_t PATH_REFLECTIONS = 2u;
+    constexpr uint32_t PATH_HISTORY_VALID = 8u;
+    constexpr uint32_t PATH_SPECULAR_HISTORY = 32u;
+    constexpr uint32_t PATH_GUIDES = 64u;
+    constexpr uint32_t PATH_LIGHT = 256u;
+    constexpr uint32_t PATH_AMBIENT = 262144u;
+    constexpr uint32_t PATH_KEEP_LIGHT = 524288u;
+    constexpr uint32_t PATH_NRD = 268435456u;
+    constexpr uint32_t PATH_SQUARED_LOBE = 536870912u;
+    constexpr uint32_t PATH_KEEP_CUBE = 1073741824u;
+    Texels places(size_t{WIDTH} * HEIGHT);
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+      for (uint32_t x = 0; x < WIDTH; ++x) {
+        const float at_x = (x + 0.5f - 0.5f * WIDTH) * PIXEL;
+        const float at_z = (0.5f * HEIGHT - (y + 0.5f)) * PIXEL;
+        places[size_t{y} * WIDTH + x] = {at_x, 0.f, at_z, std::sqrt(at_x * at_x + at_z * at_z + CAMERA_HEIGHT * CAMERA_HEIGHT)};
+      }
+    }
+    const ComPtr<ID3D12Resource> positions = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const ComPtr<ID3D12Resource> normal_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const ComPtr<ID3D12Resource> sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    fill(positions.Get(), places.data(), 16);
+    // A cube of six colours (texels 3-8), its scale in texel 4's w, texel 6's w: taken at the normal with its y four times over.
+    Texels sun(16, {0.f, 0.f, 0.f, 0.f});
+    sun[1] = {0.f, CAMERA_HEIGHT, 0.f, 1.f};
+    sun[3] = {1.f, 1.5f, 2.f, 1.f};
+    sun[4] = {1.2f, 1.7f, 2.2f, 1.44f};
+    sun[5] = {4.f, 5.f, 8.f, 1.f};
+    sun[6] = {0.8f, 0.6f, 0.4f, 1.f};
+    sun[7] = {0.9f, 1.4f, 1.9f, 1.f};
+    sun[8] = {1.1f, 1.6f, 2.1f, 1.f};
+    // The game's ambient at a normal along a face of the cube.
+    const auto ambient_at = [&](size_t face, size_t channel) { return double{sun[face][channel]} * sun[4][3]; };
+    const auto filled = [&](const Texels& values) {
+      const ComPtr<ID3D12Resource> made = buffer(values.size() * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+      staging.push_back(upload(values.data(), values.size() * 16));
+      list->CopyBufferRegion(made.Get(), 0, staging.back().Get(), 0, values.size() * 16);
+      return made;
+    };
+
+    // 19.
+    {
+      const Texels up(places.size(), {0.f, 1.f, 0.f, 0.f});
+      const std::vector<float> roughnesses(places.size(), 0.75f);
+      constexpr std::array<float, 4> BEFORE = {0.25f, 0.5f, 0.75f, 0.5f};
+      const std::vector<std::array<uint16_t, 4>> before(places.size(), {DirectX::PackedVector::XMConvertFloatToHalf(BEFORE[0]), DirectX::PackedVector::XMConvertFloatToHalf(BEFORE[1]),
+                                                                        DirectX::PackedVector::XMConvertFloatToHalf(BEFORE[2]), DirectX::PackedVector::XMConvertFloatToHalf(BEFORE[3])});
+      const std::vector<std::array<uint16_t, 2>> before_meta(places.size(), {DirectX::PackedVector::XMConvertFloatToHalf(1.f), DirectX::PackedVector::XMConvertFloatToHalf(4.f)});
+      const ComPtr<ID3D12Resource> roughness_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
+      const ComPtr<ID3D12Resource> before_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      const ComPtr<ID3D12Resource> before_meta_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
+      const ComPtr<ID3D12Resource> meta_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
+      const ComPtr<ID3D12Resource> accumulated_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      const ComPtr<ID3D12Resource> nrd_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      fill(normal_texture.Get(), up.data(), 16);
+      fill(sun_texture.Get(), sun.data(), 16);
+      fill(roughness_texture.Get(), roughnesses.data(), 4);
+      fill(before_texture.Get(), before.data(), 8);
+      fill(before_meta_texture.Get(), before_meta.data(), 4);
+      std::vector<std::array<float, 3>> roof;
+      quad(&roof, {0.0, 1.0, 0.0}, {5000.0, 0.0, 0.0}, {0.0, 0.0, 5000.0});
+      const Scene roof_scene = build_scene(roof);
+      constexpr float BASE = 0.5f;
+      const auto kept_lights = [&](float shade, float base) {
+        return filled({{3.f * shade, 4.f * shade, 6.f * shade, 1.f}, {0.f, 0.f, 0.f, 0.f}, {0.5f, 0.6f, 0.7f, 1.f}, {base, BASE, BASE, 1.f}, {0.f, 0.f, 0.f, 0.f}});
+      };
+      const ComPtr<ID3D12Resource> kept = kept_lights(1.f, BASE);
+      const ComPtr<ID3D12Resource> kept_twice = kept_lights(2.f, BASE);
+      const ComPtr<ID3D12Resource> kept_inf = kept_lights(1.f, std::numeric_limits<float>::infinity());
+      CHECK(execute());
+      // The accumulated reflections and, after them, NRD's input.
+      const auto reflections = [&](Pass* pass, ID3D12Resource* lights, uint32_t more_flags, uint32_t samples) {
+        bind_pass(pass, {{"scene", roof_scene.tlas.Get()},
+                         {"position_pool", roof_scene.vertices.Get()},
+                         {"positions", positions.Get()},
+                         {"previous_positions", positions.Get()},
+                         {"sun", sun_texture.Get()},
+                         {"guide_normals", normal_texture.Get()},
+                         {"guide_roughness", roughness_texture.Get()},
+                         {"light_kept", lights},
+                         {"specular_history", before_texture.Get()},
+                         {"specular_meta_history", before_meta_texture.Get()},
+                         {"specular_meta", meta_texture.Get()},
+                         {"specular_accumulated", accumulated_texture.Get()},
+                         {"nrd_reflection", nrd_texture.Get()}});
+        set_uint(pass, "Settings", "width", WIDTH);
+        set_uint(pass, "Settings", "height", HEIGHT);
+        set_uint(pass, "Settings", "frame", 1);
+        set_uint(pass, "Paths", "path_flags", PATH_GUIDES | PATH_REFLECTIONS | PATH_NRD | more_flags);
+        set_uint(pass, "Paths", "path_samples", samples);
+        set_uint(pass, "Paths", "path_bounces", 1);
+        set_float(pass, "Paths", "bounce_range", 1.0e4f);
+        set_float(pass, "Paths", "reflection_range", 1.0e4f);
+        set_constant(pass, "Paths", "previous_view_projection", down.data(), sizeof(down));
+        if (!dispatch(pass, WIDTH, HEIGHT)) return std::vector<uint8_t>{};
+        std::vector<uint8_t> texels = read(accumulated_texture.Get(), 8);
+        const std::vector<uint8_t> nrd = read(nrd_texture.Get(), 8);
+        texels.insert(texels.end(), nrd.begin(), nrd.end());
+        return texels;
+      };
+      Pass reflect;
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT"}, &reflect));
+      const std::array<Change, 3> changed = {{{"rt_path.hlsli",
+                                               {{"if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) != 0u && scale.w > 0.f)", "if ((path_flags & PATH_AMBIENT) != 0u && scale.w > 0.f)"},
+                                                {"if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) == 0u || sun", "if ((path_flags & PATH_AMBIENT) == 0u || sun"}}},
+                                              {"rt_path.hlsli", {{"    if (weights <= 0.f) current.rgb = previous.rgb;\n", ""}}},
+                                              {"rt_path.hlsli", {{"  if (!all(isfinite(current))) current = 0.f;\n", ""}}}}};
+      std::array<Pass, 3> controls;
+      for (size_t index = 0; index < controls.size(); ++index) {
+        changes->change = &changed[index];
+        CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT"}, &controls[index]));
+      }
+      changes->change = nullptr;
+
+      // The sky at a surface off the screen.
+      for (const bool cube : {true, false}) {
+        const uint32_t kept_light = PATH_KEEP_LIGHT | (cube ? PATH_KEEP_CUBE : 0u);
+        const std::vector<uint8_t> alone = reflections(&reflect, kept.Get(), kept_light, SO_SAMPLES);
+        CHECK(!alone.empty());
+        const bool same = alone == reflections(&reflect, kept.Get(), kept_light | PATH_AMBIENT, SO_SAMPLES);
+        const bool steady = cube || alone == reflections(&reflect, kept_twice.Get(), kept_light, SO_SAMPLES);
+        const std::vector<uint8_t> control = reflections(&controls[0], kept.Get(), kept_light, SO_SAMPLES);
+        const bool caught = control != reflections(&controls[0], kept.Get(), kept_light | PATH_AMBIENT, SO_SAMPLES)
+                            && (cube || control != reflections(&controls[0], kept_twice.Get(), kept_light, SO_SAMPLES));
+        std::array<Stats, 3> sky;
+        std::array<Stats, 3> control_sky;
+        for (size_t pixel = 0; pixel < places.size(); ++pixel) {
+          if (half_at(alone, pixel * 4 + 3) <= 0.0) continue;
+          for (size_t channel = 0; channel < 3; ++channel) {
+            sky[channel].Add(half_at(alone, pixel * 4 + channel));
+            control_sky[channel].Add(half_at(control, pixel * 4 + channel));
+          }
+        }
+        bool known = true;
+        double control_off = 0.0;
+        for (size_t channel = 0; channel < 3; ++channel) {
+          const double wanted = BASE * ambient_at(6, channel);
+          known = known && std::abs(sky[channel].Mean() - wanted) <= 4.0 * sky[channel].Error() + 5e-4 * wanted;
+          control_off = std::max(control_off, std::abs(control_sky[channel].Mean() / wanted - 1.0));
+        }
+        const bool holds = same && steady && known && caught && control_off > 0.02;
+        std::printf("%s 19 the sky at a surface off the screen, Steady Bounce Light %s: with PATH_AMBIENT %s, twice the learned shade %s, %.4f %.4f %.4f (%.4f %.4f %.4f); "
+                    "CONTROL %s, %.1f%% off\n", holds ? "PASS" : "FAIL", cube ? "on" : "off", same ? "the same bytes" : "OTHER bytes", steady ? "does not move it" : "MOVES it",
+                    sky[0].Mean(), sky[1].Mean(), sky[2].Mean(), BASE * ambient_at(6, 0), BASE * ambient_at(6, 1), BASE * ambient_at(6, 2),
+                    caught ? "moves" : "holds too (no case)", control_off * 100.0);
+        if (!holds) ++failures;
+      }
+
+      // The history: pixels no ray left, then pixels whose ray brought an Inf.
+      const auto kept_whole = [&](const std::vector<uint8_t>& texels, bool no_ray, size_t* asked) {
+        size_t whole = 0;
+        *asked = 0;
+        for (size_t pixel = 0; pixel < places.size(); ++pixel) {
+          if (no_ray && half_at(texels, (places.size() + pixel) * 4 + 3) != 0.0) continue;
+          ++*asked;
+          whole += (half_at(texels, pixel * 4) == BEFORE[0] && half_at(texels, pixel * 4 + 1) == BEFORE[1] && half_at(texels, pixel * 4 + 2) == BEFORE[2]) ? 1 : 0;
+        }
+        return whole;
+      };
+      constexpr uint32_t WITH_HISTORY = PATH_KEEP_LIGHT | PATH_HISTORY_VALID | PATH_SPECULAR_HISTORY | PATH_SQUARED_LOBE;
+      for (const bool no_ray : {true, false}) {
+        ID3D12Resource* const lights = no_ray ? kept.Get() : kept_inf.Get();
+        size_t asked = 0;
+        size_t control_asked = 0;
+        const size_t whole = kept_whole(reflections(&reflect, lights, WITH_HISTORY, 1), no_ray, &asked);
+        const size_t control = kept_whole(reflections(&controls[no_ray ? 1 : 2], lights, WITH_HISTORY, 1), no_ray, &control_asked);
+        const bool holds = asked > places.size() / 1000 && whole == asked && control_asked == asked && control < asked / 2;
+        std::printf("%s 19 %s: last frame's light whole at %zu of %zu pixels; CONTROL %zu\n", holds ? "PASS" : "FAIL",
+                    no_ray ? "every draw below the horizon" : "an Inf in what a ray brings back", whole, asked, control);
+        if (!holds) ++failures;
+      }
+    }
+
+    // 20.
+    {
+      staging.clear();
+      const std::wstring file = L"..\\..\\..\\..\\test\\tw_rt_open_sky\\texel_surface.cs_6_5.hlsl";
+      const std::string from = "  normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(int2(pixel), position);\n"
+                               "  const float4 start_place = StartPlace(position);\n"
+                               "  const bool planar = !PlacesFromEye() && Planar(int2(pixel), position, normal);\n";
+      const std::array<Change, 2> changed = {{{"rt_path.hlsli",
+                                               {{from, "  const Neighbours neighbours = LoadNeighbours(int2(pixel));\n"
+                                                       "  normal = PixelNormalOf(pixel, position, guide, neighbours);\n"
+                                                       "  const float4 start_place = StartPlace(position);\n"
+                                                       "  const bool planar = PlanarOf(position, normal, neighbours);\n"}}},
+                                              {"rt_path.hlsli", {{"const bool planar = !PlacesFromEye() && Planar(int2(pixel), position, normal);", "const bool planar = false;"}}}}};
+      std::array<Pass, 3> passes;  // the helper's, before the change, CONTROL
+      for (size_t index = 0; index < passes.size(); ++index) {
+        changes->change = (index == 0) ? nullptr : &changed[index - 1];
+        CHECK(make_pass(file.c_str(), {}, &passes[index]));
+      }
+      changes->change = nullptr;
+      const ComPtr<ID3D12Resource> texel_normal = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const ComPtr<ID3D12Resource> texel_origin = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      size_t same = 0;
+      bool caught = false;
+      for (const bool from_eye : {false, true}) {
+        Texels ground = places;
+        for (size_t index = 0; index < ground.size(); ++index) {
+          // Flat on the left, waves of 2 cm on the right, sky in the last rows.
+          if (index % WIDTH >= WIDTH / 2) ground[index][1] = 0.02f * std::sin(ground[index][0] * 40.f) * std::cos(ground[index][2] * 25.f);
+          if (from_eye) ground[index][1] -= CAMERA_HEIGHT;
+          if (index / WIDTH >= HEIGHT - 16) ground[index] = {0.f, 0.f, 0.f, 0.f};
+        }
+        Texels eye = sun;
+        if (from_eye) eye[1] = {0.f, 0.f, 0.f, 1.f};
+        // A normal in the guide in every other tile.
+        Texels guides(places.size(), {0.f, 0.f, 0.f, 0.f});
+        for (size_t index = 0; index < guides.size(); ++index) {
+          if (((index % WIDTH / 64) + (index / WIDTH / 64)) % 2 == 0) guides[index] = {0.f, 0.96f, 0.28f, 0.f};
+        }
+        fill(positions.Get(), ground.data(), 16);
+        fill(sun_texture.Get(), eye.data(), 16);
+        fill(normal_texture.Get(), guides.data(), 16);
+        CHECK(execute());
+        Matrix view = down;
+        if (from_eye) view[3][3] = 0.f;
+        std::array<std::vector<uint8_t>, 3> surfaces;
+        for (size_t index = 0; index < passes.size(); ++index) {
+          Pass* const pass = &passes[index];
+          bind_pass(pass, {{"positions", positions.Get()}, {"sun", sun_texture.Get()}, {"guide_normals", normal_texture.Get()},
+                           {"texel_normal", texel_normal.Get()}, {"texel_origin", texel_origin.Get()}});
+          set_uint(pass, "Settings", "width", WIDTH);
+          set_uint(pass, "Settings", "height", HEIGHT);
+          set_uint(pass, "Paths", "bounce_width", WIDTH);
+          set_uint(pass, "Paths", "bounce_height", HEIGHT);
+          set_uint(pass, "Paths", "bounce_scale", 1);
+          set_uint(pass, "Paths", "path_flags", PATH_GUIDES);
+          set_constant(pass, "Paths", "view_projection", view.data(), sizeof(view));
+          CHECK(dispatch(pass, WIDTH, HEIGHT));
+          surfaces[index] = read(texel_normal.Get(), 16);
+          const std::vector<uint8_t> origin = read(texel_origin.Get(), 16);
+          surfaces[index].insert(surfaces[index].end(), origin.begin(), origin.end());
+        }
+        same += (surfaces[0] == surfaces[1]) ? 1 : 0;
+        caught = caught || surfaces[0] != surfaces[2];
+      }
+      const bool holds = same == 2 && caught;
+      std::printf("%s 20 a texel's surface: %zu of 2 frames the bits of the form with every load; CONTROL no texel planar: %s\n", holds ? "PASS" : "FAIL", same,
+                  caught ? "other bits" : "the same (no case)");
+      if (!holds) ++failures;
+    }
+
+    // 21's torches: bounce texels of 2 x 2 pixels, the picture a pixel to the right since last frame. A texel's own pixel was then the
+    // first of the texel beside it, whose middle pixel showed the same ground, or a surface 10 m under it.
+    {
+      staging.clear();
+      const Change across_edge = {"rt_path.hlsli",
+                                  {{"      if (HistoryDepthMatches(KeptPosition(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), position.xyz)) {\n", "      {\n"}}};
+      std::array<Pass, 2> passes;
+      for (size_t index = 0; index < passes.size(); ++index) {
+        changes->change = (index == 0) ? nullptr : &across_edge;
+        CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"TORCHES_IN_BOUNCE", L"REUSE"}, &passes[index]));
+      }
+      changes->change = nullptr;
+      Matrix moved = down;
+      for (size_t component = 0; component < 4; ++component) moved[0][component] += 2.f / WIDTH * moved[3][component];
+      const std::vector<std::array<uint16_t, 4>> shares(places.size(), {DirectX::PackedVector::XMConvertFloatToHalf(1.f), DirectX::PackedVector::XMConvertFloatToHalf(2.f),
+                                                                        DirectX::PackedVector::XMConvertFloatToHalf(3.f), DirectX::PackedVector::XMConvertFloatToHalf(CAMERA_HEIGHT)});
+      const Texels up(places.size(), {0.f, 1.f, 0.f, 0.f});
+      const Texels nothing(places.size(), {0.f, 0.f, 0.f, 0.f});
+      const ComPtr<ID3D12Resource> previous = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const ComPtr<ID3D12Resource> samples = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const ComPtr<ID3D12Resource> data = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
+      const ComPtr<ID3D12Resource> bounce = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      const ComPtr<ID3D12Resource> ratio = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      std::vector<std::array<float, 3>> far_away;
+      quad(&far_away, {0.0, -100.0, 0.0}, {0.5, 0.0, 0.0}, {0.0, 0.0, 0.5});
+      const Scene far_scene = build_scene(far_away);
+      fill(positions.Get(), places.data(), 16);
+      fill(sun_texture.Get(), sun.data(), 16);
+      fill(normal_texture.Get(), up.data(), 16);
+      fill(samples.Get(), nothing.data(), 16);
+      fill(data.Get(), nothing.data(), 16);
+      CHECK(execute());
+      // The texels whose share began anew.
+      const auto anew = [&](Pass* pass, bool other_surface) -> std::optional<size_t> {
+        Texels last = places;
+        for (size_t index = 0; index < last.size(); ++index) {
+          const size_t x = index % WIDTH;
+          if (x > 0) last[index] = places[index - 1];
+          if (other_surface && x % 2 == 1) last[index] = {2.f * places[index][0], -CAMERA_HEIGHT, 2.f * places[index][2], 2.f * places[index][3]};
+        }
+        fill(previous.Get(), last.data(), 16);
+        fill(ratio.Get(), shares.data(), 8);
+        execute();
+        bind_pass(pass, {{"scene", far_scene.tlas.Get()}, {"positions", positions.Get()}, {"previous_positions", previous.Get()}, {"sun", sun_texture.Get()},
+                         {"surface_origins", positions.Get()}, {"surface_normal", normal_texture.Get()}, {"reuse_samples", samples.Get()}, {"reuse_data", data.Get()},
+                         {"bounce", bounce.Get()}, {"light_ratio", ratio.Get()}});
+        set_uint(pass, "Settings", "width", WIDTH);
+        set_uint(pass, "Settings", "height", HEIGHT);
+        set_uint(pass, "Settings", "frame", 1);
+        set_uint(pass, "Paths", "bounce_width", WIDTH / 2);
+        set_uint(pass, "Paths", "bounce_height", HEIGHT / 2);
+        set_uint(pass, "Paths", "bounce_scale", 2);
+        set_uint(pass, "Paths", "path_flags", PATH_GUIDES | PATH_HISTORY_VALID);
+        set_uint(pass, "Paths", "lights_in_bounce", 3u | 32u);  // LIGHTS_RATIO_MODE | LIGHTS_RATIO_VALID
+        set_constant(pass, "Paths", "previous_view_projection", moved.data(), sizeof(moved));
+        if (!dispatch(pass, WIDTH / 2, HEIGHT / 2)) return std::nullopt;
+        const std::vector<uint8_t> texels = read(ratio.Get(), 8);
+        size_t count = 0;
+        for (uint32_t y = 0; y < HEIGHT / 2; ++y) {
+          for (uint32_t x = 0; x + 1 < WIDTH / 2; ++x) count += (half_at(texels, (size_t{y} * WIDTH + x) * 4 + 2) == 1.0) ? 1 : 0;
+        }
+        return count;
+      };
+      const size_t all = size_t{WIDTH / 2 - 1} * (HEIGHT / 2);
+      const std::optional<size_t> other = anew(&passes[0], true);
+      const std::optional<size_t> own = anew(&passes[0], false);
+      const std::optional<size_t> control = anew(&passes[1], true);
+      CHECK(other && own && control);
+      const bool holds = *other == all && *own == 0 && *control == 0;
+      std::printf("%s 21 the torches' kept share: begins anew at %zu of %zu texels whose history is another surface's, at %zu on their own; CONTROL %zu\n",
+                  holds ? "PASS" : "FAIL", *other, all, *own, *control);
+      if (!holds) ++failures;
+    }
+
+    // 22.
+    {
+      staging.clear();
+      constexpr uint32_t ENTRIES = 1u << 20;  // rt_path.hlsli CACHE_ENTRIES
+      constexpr std::array<float, 3> BASES = {0.2f, 0.4f, 0.6f};
+      Texels normals(places.size(), {0.f, 1.f, 0.f, 0.f});
+      for (size_t index = 0; index < normals.size(); ++index) {
+        if (index % WIDTH >= WIDTH / 2) normals[index] = {1.f, 0.f, 0.f, 0.f};
+      }
+      const Texels bases(places.size(), {BASES[0], BASES[1], BASES[2], 1.f});
+      const Texels dark(places.size(), {0.f, 0.f, 0.f, 0.f});
+      const ComPtr<ID3D12Resource> base_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const ComPtr<ID3D12Resource> light_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      std::vector<std::array<float, 3>> far_away;
+      quad(&far_away, {0.0, -100.0, 0.0}, {0.5, 0.0, 0.0}, {0.0, 0.0, 0.5});
+      const Scene far_scene = build_scene(far_away);
+      fill(positions.Get(), places.data(), 16);
+      fill(sun_texture.Get(), sun.data(), 16);
+      fill(normal_texture.Get(), normals.data(), 16);
+      fill(base_texture.Get(), bases.data(), 16);
+      fill(light_texture.Get(), dark.data(), 16);
+      CHECK(execute());
+      const Change one_shade = {"rt_path.hlsli", {{"return (sun[uint2(3, 0)].w != 0.f) ? OpenSky(normal) : KeptShade();", "return KeptShade();"}}};
+      std::array<Pass, 2> fills;
+      for (size_t index = 0; index < fills.size(); ++index) {
+        changes->change = (index == 0) ? nullptr : &one_shade;
+        CHECK(make_pass(L"rt_cache_fill.cs_6_5.hlsl", {}, &fills[index]));
+      }
+      changes->change = nullptr;
+      Pass cache_resolve;
+      CHECK(make_pass(L"rt_cache_resolve.cs_6_5.hlsl", {}, &cache_resolve));
+      for (const bool cube : {false, true}) {
+        std::array<std::array<size_t, 3>, 2> cells = {};  // the ground's, the walls', others
+        for (size_t index = 0; index < fills.size(); ++index) {
+          const auto zeros = [&](uint64_t size) { return buffer(size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS); };
+          const ComPtr<ID3D12Resource> keys = zeros(ENTRIES * 4ull);
+          const ComPtr<ID3D12Resource> radiance = zeros(ENTRIES * 16ull);
+          const ComPtr<ID3D12Resource> sums = zeros(ENTRIES * 16ull);
+          const ComPtr<ID3D12Resource> albedo = zeros(ENTRIES * 8ull);
+          const ComPtr<ID3D12Resource> owners = zeros(ENTRIES * 4ull);
+          const ComPtr<ID3D12Resource> fit = zeros(12 * 4);
+          const ComPtr<ID3D12Resource> kept = filled({{3.f, 4.f, 6.f, 1.f}, {0.f, 0.f, 0.f, 0.f}, {0.5f, 0.6f, 0.7f, 1.f}, {0.f, 0.f, 0.f, 0.f}, {0.f, 0.f, 0.f, 0.f}});
+          CHECK(execute());
+          bind_pass(&fills[index], {{"scene", far_scene.tlas.Get()}, {"positions", positions.Get()}, {"sun", sun_texture.Get()}, {"light", light_texture.Get()}, {"guide_normals", normal_texture.Get()},
+                                    {"guide_albedo", base_texture.Get()}, {"cache_keys", keys.Get()}, {"cache_sums", sums.Get()}, {"cache_owners", owners.Get()},
+                                    {"light_fit", fit.Get()}, {"light_kept", kept.Get()}});
+          bind_pass(&cache_resolve, {{"sun", sun_texture.Get()}, {"guide_albedo", base_texture.Get()}, {"cache_keys", keys.Get()}, {"cache_radiance", radiance.Get()},
+                                     {"cache_sums", sums.Get()}, {"cache_albedo", albedo.Get()}, {"cache_owners", owners.Get()}, {"light_fit", fit.Get()},
+                                     {"light_kept", kept.Get()}});
+          for (Pass* pass : {&fills[index], &cache_resolve}) {
+            set_uint(pass, "Settings", "width", WIDTH);
+            set_uint(pass, "Settings", "height", HEIGHT);
+            set_uint(pass, "Settings", "frame", 1);
+            set_uint(pass, "Paths", "bounce_width", WIDTH);
+            set_uint(pass, "Paths", "bounce_height", HEIGHT);
+            set_uint(pass, "Paths", "bounce_scale", 1);
+            set_uint(pass, "Paths", "path_flags", PATH_LIGHT | PATH_GUIDES | PATH_KEEP_LIGHT | (cube ? PATH_KEEP_CUBE : 0u));
+          }
+          CHECK(dispatch(&fills[index], WIDTH / 2, HEIGHT / 2));
+          CHECK(dispatch(&cache_resolve, ENTRIES / 8, 1));  // 64 entries a group
+          const ComPtr<ID3D12Resource> readback = buffer(ENTRIES * 16ull, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+          list->CopyBufferRegion(readback.Get(), 0, radiance.Get(), 0, ENTRIES * 16ull);
+          CHECK(execute());
+          void* mapped = nullptr;
+          CHECK(SUCCEEDED(readback->Map(0, nullptr, &mapped)));
+          Texels learned(ENTRIES);
+          std::memcpy(learned.data(), mapped, ENTRIES * 16ull);
+          readback->Unmap(0, nullptr);
+          for (const std::array<float, 4>& cell : learned) {
+            if (cell[3] == 0.f) continue;
+            const auto lit_by = [&](size_t face) {
+              for (size_t channel = 0; channel < 3; ++channel) {
+                if (std::abs(cell[channel] / (BASES[channel] * ambient_at(face, channel)) - 1.0) > 0.01) return false;
+              }
+              return true;
+            };
+            ++cells[index][lit_by(5) ? 0 : (lit_by(3) ? 1 : 2)];
+          }
+        }
+        const bool holds = cells[0][0] > 0 && cells[0][1] > 0 && cells[0][2] == 0 && cells[1][2] > 0;
+        std::printf("%s 22 the cache's ambient, Steady Bounce Light %s: %zu cells of the ground's, %zu of the walls', %zu of neither; CONTROL one shade: %zu, %zu, %zu\n",
+                    holds ? "PASS" : "FAIL", cube ? "on" : "off", cells[0][0], cells[0][1], cells[0][2], cells[1][0], cells[1][1], cells[1][2]);
+        if (!holds) ++failures;
+      }
     }
   }
 
