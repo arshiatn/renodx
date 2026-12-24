@@ -443,8 +443,9 @@ static const float REUSE_RADIUS = 12.f;       // bounce texels
 
 // The helper's own radiance cache [OURS: NVIDIA's form is SHaRC (NV: SHARC docs\Integration.md:1-3), which the SHaRC Radiance
 // Cache row runs for the Light Bounce and the reflections (rt_sharc_path.hlsli), Attila 64's default. This cache then still gives
-// the hits off the screen their base colour (HitAlbedo), without that row their light too], and the learned lighting below (LIGHT_FIT_*) [OURS: it stands in for a hit surface's own material and light, which the addon
-// does not pass for surfaces nobody saw].
+// the hits off the screen their base colour (HitAlbedo), without that row their light too], and the learned lighting below
+// (LIGHT_FIT_*) [OURS OP-004: it stands in for a hit surface's own material and light, which the addon does not pass for
+// surfaces nobody saw].
 static const uint CACHE_ENTRIES = 1u << 20;
 #if !defined(CACHE_PROBES)
 static const uint CACHE_PROBES = 8u;  // [OURS (existing): SHaRC's window is 16, HashGridTypes.h:14]
