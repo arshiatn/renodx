@@ -370,7 +370,7 @@ class PageWriter {
   // [NV: donut ApplicationBase.cpp:54-68 has no RenderScene before every texture is finalized; RTXPT MaterialsBaker.cpp:1079
   // finishes the open loads before each trace]. A load that failed is not waited for [NV: RTXPT MaterialsBaker.cpp:1012-1013:
   // without its texture a surface is solid]: no route (no mask has an id then), or no block or memory for them in PROBE_LISTS lists
-  // [OURS: the probes' count; NVIDIA's loads are on the CPU and say when they fail].
+  // [OURS OP-345: the probes' count; NVIDIA's loads are on the CPU and say when they fail].
   [[nodiscard]] bool MasksOnTheirWay() const {
     const std::shared_lock lock(mutex_);
     return !masks_there_ && !by_resource_.empty() && lists_without_masks_ < PROBE_LISTS;
