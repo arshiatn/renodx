@@ -299,7 +299,11 @@
             blocker = NearestBlocker(start, toward, GRASS, grass_ray.TMin, blocker, candidates);
           }
           // The first thing met, as SunRay's: cloth that hangs nearer than the blade keeps its distance (OP-285).
+#if defined(CONTROL_BLADE_OVER_CLOTH)  // tests only: the blade's distance, whatever hangs nearer
+          result = float2(0.f, blocker);
+#else
           result = float2(0.f, (result.y > 0.f) ? min(result.y, blocker) : blocker);
+#endif
         }
       }
       // The smoke apart where the sun still comes through; a far tree's or sprite soldier's card there is a blocker with its
@@ -318,7 +322,11 @@
     sun_visibility = sum.x / rays;
     if (sum.x > 0.f) tint_out = 1.f - tint_sum / sum.x;
     // The blockers' mean [Fernando 2005, Percentage-Closer Soft Shadows: the average depth of the blockers alone]; a lit ray has none.
+#if defined(CONTROL_BLOCKERS_OF_ALL_RAYS)  // tests only: the lit rays counted as blockers at 0
+    blocker_distance = sum.y / rays;
+#else
     blocker_distance = sum.y / max(blocked, 1.f);
+#endif
   }
   if ((flags & PART_AMBIENT) == 0u) {
 #if defined(LATE_SURFACE)
