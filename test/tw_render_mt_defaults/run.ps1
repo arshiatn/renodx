@@ -232,6 +232,8 @@ foreach ($row in @(@('SoldiersAhead', 'soldiers_ahead_row', 'SOLDIERS_AHEAD_DEFA
   $key, $binding, $default, $pluginDefault = $row
   Check ($blockText -match "(?m)^inline constexpr int $pluginDefault = 1;\r?$" -and $pluginText -match ", $pluginDefault\)( != 0|; \w+ == 0\))" -and $link.Contains(".absent = plugin::$pluginDefault}")) "$key on in the plugin, also without its key"
   Check ($text -match "(?m)^float $binding = $default;" -and $text -match "(?s)add_switch_row\(\{\s+\.key = `"$key`",\s+\.binding = &$binding,\s+\.default_value = $default,") "$key's binding and row start at $default"
+  # The constant itself is the plugin's: another one's (or a plain 0) would turn the feature off from the second start on.
+  Check ($text -match "(?m)^constexpr float $default =\s+\((\(ATTILA64 && )?twattila::attila64_plugin::$pluginDefault != 0\)? \? 1\.f : 0\.f\);") "$key's $default is the plugin's $pluginDefault"
 }
 # Every switch the add-on writes for the next start: from the binding of the row that names it (a wrong one would turn the
 # row's feature off from the second start on, the row still On), under the key and with the default the plugin reads.
