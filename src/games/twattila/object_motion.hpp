@@ -769,7 +769,7 @@ struct MotionCensus {
   uint32_t refused = 0;        // a row without a motion version whose pixel shader could not be patched; with the word, any not in the draw
   uint32_t kept_wrong = 0;     // slots kept known (kept_views, kept_buffers) that held something else: 0, or the motion is wrong
   uint32_t standing_binds = 0;  // how often what stands got its targets (BindStandingTargets): 0 with ray tracing on, places from the depth
-  uint32_t face_rows_asked = 0;  // CountFaceRows', since this frame's rows were made
+  uint32_t face_rows_asked = 0;  // CountFaceRows'
   uint32_t face_rows_gone = 0;   // of them: 0, or drawn normals are missing
   // The previous moving draw's (compared only).
   uint64_t sequence = 0;
@@ -1209,23 +1209,24 @@ inline void BindFaceRows(ID3D11DeviceContext* native, const std::optional<FaceRo
     native->UpdateSubresource(objects.face_rows.Get(), 0, nullptr, &rows, 0, 0);
     if (rows != FaceRows{}) {
       face_rows_frame.store(frame, std::memory_order_relaxed);
-      state.census.face_rows_asked = 0;
-      state.census.face_rows_gone = 0;
     }
   }
   native->PSSetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, objects.face_rows.GetAddressOf());
 }
 
-// A traced frame's, where the targets of what stands come off: are the rows still at their slot? They are bound with the targets alone, a
-// few times a frame, and every draw between counts on the game leaving the slot. Not asked anywhere else: Light Bounce has a buffer of its
-// own there while it asks for the rays. Without the lock.
+// A traced frame's, where the targets of what stands come off: are the rows still at their slot, and this frame's (else 0, as without a
+// known camera)? They are bound with the targets alone, a few times a frame, and every draw between counts on the game leaving the slot. Not
+// asked once the targets are off (`standing_bound`): Light Bounce has a buffer of its own there while it asks for the rays. Without the lock.
 inline void CountFaceRows(ID3D11DeviceContext* native) {
   if (!frame_trace::Tracing() || !standing_bound.load(std::memory_order_relaxed) || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
   ComPtr<ID3D11Buffer> bound;
   native->PSGetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, bound.GetAddressOf());
   const std::unique_lock lock(state.mutex);
   ++state.census.face_rows_asked;
-  state.census.face_rows_gone += (bound.Get() == state.objects.face_rows.Get() ? 0u : 1u);
+  state.census.face_rows_gone += (bound && bound == state.objects.face_rows
+                                          && face_rows_frame.load(std::memory_order_relaxed) == camera_cut::frame_number.load(std::memory_order_relaxed)
+                                      ? 0u
+                                      : 1u);
 }
 
 // Targets 5 to 7 for what stands beside the game's targets, which have the scene's depth. The immediate context's thread.

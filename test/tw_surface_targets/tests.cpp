@@ -439,6 +439,37 @@ static int Binding() {
   ListedDraw();
   Check(ours_now(), "and bound in the next");
   {
+    // What a traced frame says of the normals' rows (CountFaceRows), the only sign in the game that they were not there.
+    constexpr D3D11_BUFFER_DESC CAMERA = {.ByteWidth = 64, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    constexpr D3D11_VIEWPORT VIEW = {.Width = static_cast<float>(SIZE), .Height = static_cast<float>(SIZE), .MaxDepth = 1.f};
+    ComPtr<ID3D11Buffer> camera;
+    device->CreateBuffer(&CAMERA, nullptr, camera.GetAddressOf());
+    context->VSSetConstantBuffers(0, 1, camera.GetAddressOf());
+    context->RSSetViewports(1, &VIEW);
+    main_rows = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, -.1f, 0.f, 0.f, 1.f, 0.f};
+    auto& tracing = twattila::frame_trace::internal::state.tracing;
+    const auto asked_and_gone = [&](bool camera_known, bool slot_taken) {
+      om::ClearMotionTargets();
+      NextFrame();
+      draw_rows = (camera_known ? std::optional(main_rows) : std::nullopt);
+      om::internal::state.census = {};
+      tracing.store(true);
+      GameBinds(game);
+      ListedDraw();
+      if (slot_taken) context->PSSetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, camera.GetAddressOf());
+      GameBinds(game);
+      om::Target(context.Get(), frame_number);  // the targets are off already: not asked again
+      tracing.store(false);
+      return std::array{om::internal::state.census.face_rows_asked, om::internal::state.census.face_rows_gone};
+    };
+    Check(asked_and_gone(true, false) == std::array{1u, 0u}, "a traced frame: the normals' rows asked for once, where the targets come off, and there");
+    Check(asked_and_gone(true, true) == std::array{1u, 1u}, "PLANTED another buffer at the rows' slot must be found");
+    Check(asked_and_gone(false, false) == std::array{1u, 1u}, "PLANTED a frame without a known camera, its rows 0, must be found");
+    draw_rows.reset();
+    main_rows = {};
+    om::internal::state.census = {};
+  }
+  {
     ComPtr<ID3D11Texture2D> smaller_color;
     D3D11_TEXTURE2D_DESC desc = COLOR;
     desc.Width = SIZE / 2;
