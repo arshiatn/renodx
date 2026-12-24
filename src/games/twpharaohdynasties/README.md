@@ -6,6 +6,10 @@
   buildings then had no shadow under ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more.
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
   one side, at in-game SSAO 1 or 2.
+- Fixed: after a camera cut our AO and Light Bounce start fresh with Anti-Aliasing Off, SMAA and CMAA2 too; they kept the old picture.
+- Fixed: **Peak** goes down to 100 nits (was 400): a display under 400 nits can be matched, and its value stays after a restart.
+- Changed: **Reset** also resets Particle Resolution, Full-Resolution Particle Edges, Smooth Half-Size Particles and Video
+  Dithering. Peak, Paper White and UI are greyed with Output on SDR, where they do nothing.
 
 ### Parked fixes (2026-12-22; built only, not run in game)
 

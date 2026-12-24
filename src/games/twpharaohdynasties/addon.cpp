@@ -104,6 +104,11 @@ bool IsPsychoV31Mode() {
   return shader_injection.hdr == 3.f;
 }
 
+// Output SDR: Peak, Paper White and UI are the display's white (shared.h OutputShaderInjection).
+bool IsHdrOutput() {
+  return shader_injection.swap_chain_encoding != 2.f;
+}
+
 bool IsPsychoV35Mode() {
   return shader_injection.hdr == 4.f;
 }
@@ -133,6 +138,7 @@ void ApplyResetPreset() {
       {"tonemapper", 1.f},
       {"gamma_correction", 1.f},
       {"video_autohdr", 0.f},
+      {"video_dithering", 1.f},
 
       // PsychoV30
       {"exposure", 1.f},
@@ -189,6 +195,9 @@ void ApplyResetPreset() {
       {"vfx_fire_brightness", 1.f},
       {"vfx_base_brightness", 1.f},
       {"sky_deband", 0.f},
+      {"VfxHalfResolution", 0.f},
+      {"VfxFullResolutionEdges", 1.f},
+      {"VfxParticleSmoothing", 0.f},
       {"filmgrain", 1.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
@@ -631,8 +640,9 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
+        .is_enabled = IsHdrOutput,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
         // .parse = [](float value) { return value / 80.f; },
@@ -658,6 +668,7 @@ void BuildRuntimeData() {
         .tooltip = "Brightness of the scene/game.",
         .min = 1.f,
         .max = 500.f,
+        .is_enabled = IsHdrOutput,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
         // .parse = [](float value) { return value / 80.f; },
@@ -671,6 +682,7 @@ void BuildRuntimeData() {
         .tooltip = "Brightness of UI and HUD in nits.",
         .min = 1.f,
         .max = 500.f,
+        .is_enabled = IsHdrOutput,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
         // .parse = [](float value) { return value / 80.f; },
@@ -2608,6 +2620,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   twattila::rt_scene::Update(rt_settings);
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
+  aa_settings.camera_cut = true;  // the AO, reflection and Light Bounce histories start again on a camera cut under every method
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
   twpharaohdynasties::shadow_map::Set(SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
