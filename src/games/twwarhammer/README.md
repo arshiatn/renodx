@@ -2,6 +2,10 @@
 
 ## Next release: notes draft
 
+- Changed: the mod needs the game's DirectX 11 mode. In its DirectX 12 mode the picture now stays the game's own; before, its
+  colours came out wrong. (Not run in game.)
+- Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
+- Fixed: **Fog Strength** and **Fog & Sky Smoothing** also work in battles with the game's MSAA on. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
@@ -348,7 +352,7 @@ the rays capture a vertex shader's vertices with the draw's own indices, so they
 ATN's traces drew one); the particle rows (Particle Resolution, Smooth Half-Size Particles, Full-Res Edges: Attila's
 particle_layer is Attila's draws only; WH1's particles are GPU-simulated and sorted, quads from a geometry shader
 E8B4354D, composed by E88CBE3C: a port of their own, with ATN's Black Fire Pass traces); Fog Strength (Warhammer III's
-fog shaders; WH1's battle fog E684D54E never drew in ATN's 36 traces); the other 14 discarding pixel shaders' masks
+fog shaders; done since for WH1's battle fog E684D54E); the other 14 discarding pixel shaders' masks
 (fades by distance and dither, leaves 744FDFF0, far cards C5875F67, campaign plants 73C9A8D6: not a plain alpha 0.5).
 
 ### Phase I, round 2 (2026-11-14 night; built only, not run in game)
@@ -537,7 +541,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer.add
   this commit or later, not helper71.
 - **Gamma Correction** (Rendering Mode SDR, on by default). On: any in-game Gamma shown as gamma 2.2, today's picture. Off:
   the game's own picture at the in-game Gamma. Rendering Mode SDR on Output SDR ignores Paper White (as Attila).
-- **Fog & Sky Smoothing** (Off / Low / Medium / High + Strength, off by default, as Attila): the sky cube's vertical lines in thick fog. The fog shader 0xE684D54E is now replaced; it was never seen drawn in a trace, and its MSAA variant stays stock.
+- **Fog & Sky Smoothing** (Off / Low / Medium / High + Strength, off by default, as Attila): the sky cube's vertical lines in thick fog. The fog shader 0xE684D54E is now replaced (drawn in 34 of 36 traces, see above), later its MSAA variant 0x722FC32C too.
 - **Extra in Rendering Mode SDR**: Lens Flare, Vignette and Distortion work there (at 1 the picture is unchanged). Film Grain and Indicators stay HDR-only.
 - **Wrong constants from the decompiler** (checked against the game's own shaders):
   - In-game depth of field: the sharp range around the focus was about 30% too narrow (f x f, the game has 2 x f x f).
