@@ -142,7 +142,6 @@ void main(
   r0.y = dot(float3(-0.969299972,1.87600005,0.0416000001), r1.xyz);
   r0.z = dot(float3(0.0555999987,-0.203999996,1.05719995), r1.xyz);
   o0.xyz = max(float3(0,0,0), r0.xyz);
-  // The original 8-bit target's clip, on the upgraded 16-bit one.
-  o0.xyzw = saturate(o0.xyzw);
+  // No clamp at 1, as t00: the game's target is R11G11B10F here too.
   return;
 }

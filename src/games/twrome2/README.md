@@ -76,7 +76,7 @@ Fixed:
   in-game shadows on; off, the game draws no shadow of them).
 - Below 100 % render scale the bloom sits on its light and the vignette on the middle of the screen.
 - Rendering Mode SDR: the Vignette slider works on the tone mapper's vignette; bright light is no longer cut early in
-  the main output pass (one rarer pass, 32F67EF7, still cuts it).
+  the main output pass.
 - PsychoV31's Gamut Compression moves smoothly between 0 and 1. Graphics 2 of 2's Reset resets its tests too.
 - The memory of the rays' scene is given back at a loading screen. Under ray-traced AO the game's own AO is no longer computed.
 

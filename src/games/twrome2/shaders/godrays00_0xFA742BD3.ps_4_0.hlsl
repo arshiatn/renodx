@@ -40,8 +40,8 @@ void main(
   out float4 o0 : SV_Target0)
 {
   // The pixel's place in the view: this draw's viewport covers DrawRenderShare() of the target. The blurs and hdr_to_screen read
-  // the same part of theirs, so the rays stay where the draw puts them.
-  const float2 view_uv = (v0.xy + g_vpos_texel_offset) / (g_screen_size.xy * float2(0.5f, 0.5f)) / DrawRenderShare();
+  // the same part of theirs, so the rays stay where the draw puts them. One division, as the game's: at 100 % its last bits.
+  const float2 view_uv = (v0.xy + g_vpos_texel_offset) / (g_screen_size.xy * float2(0.5f, 0.5f) * DrawRenderShare());
   float2 to_pixel = view_uv - sun_position.xy;
   const float distance_to_sun = sqrt(dot(to_pixel, to_pixel));
   to_pixel = to_pixel * min(distance_to_sun, 0.100000001f) / distance_to_sun;
