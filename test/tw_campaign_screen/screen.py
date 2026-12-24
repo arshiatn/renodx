@@ -127,11 +127,12 @@ def judge(sources, folder, clang):
     if path.split("/")[1] in (*OTHER_ENGINES, HERE.name):
       continue
     text = sources[path]
-    radii = len(re.findall(r"[.]ssao_radius = ", text))
-    units = len(re.findall(r"[.]units_per_metre = 1[.]f;", text))
-    filled += radii
-    if units < radii:
-      failures.append(f"{path}: {radii} radii filled, units_per_metre {units} times")
+    names = re.findall(r"(\w+)[.]ssao_radius = ", text)
+    filled += len(names)
+    for name in sorted(set(names)):  # the same constants: another struct's scale doesn't count
+      units = len(re.findall(rf"\b{name}[.]units_per_metre = 1[.]f;", text))
+      if units < names.count(name):
+        failures.append(f"{path}: {names.count(name)} radii filled in {name}, units_per_metre {units} times")
   constants = re.search(r"DEFAULTS =\n([^;]+);", sources[EXACT])
   if constants is None or "ssao_radius=1 " not in constants.group(1) or "units_per_metre=1\"" not in constants.group(1):
     failures.append(f"{EXACT}: its DEFAULTS fill a radius without units_per_metre=1")
@@ -191,10 +192,11 @@ def plants(root):
   found.append(("tw_gtvbao_exact leaves it 0", EXACT, " units_per_metre=1\"", "\""))
   for path in sorted((root / "test").rglob("*.cpp")):
     text = path.read_text(encoding="utf-8", errors="surrogateescape")
-    if HERE in path.parents or not re.search(r"[.]ssao_radius = ", text) or path.parent.name in OTHER_ENGINES:
+    if path.parent.name in (*OTHER_ENGINES, HERE.name):
       continue
-    line = re.search(r"\n[^\n]*[.]units_per_metre = 1[.]f;", text)
-    found.append((f"{path.parent.name} leaves it 0", path.relative_to(root).as_posix(), line.group(0) if line else "", ""))
+    for name in sorted(set(re.findall(r"(\w+)[.]ssao_radius = ", text))):
+      line = re.search(rf"\n[^\n]*\b{name}[.]units_per_metre = 1[.]f;", text)
+      found.append((f"{path.parent.name} leaves {name}'s at 0", path.relative_to(root).as_posix(), line.group(0) if line else "", ""))
   return found
 
 
