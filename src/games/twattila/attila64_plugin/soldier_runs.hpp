@@ -28,10 +28,11 @@
 // find the few that start a new draw. Here the parallel write task that runs right before marks those parts (heads); a
 // copy of the game's own loop, made in memory at the game's start, then walks a list of the heads alone, and its draws
 // go through CountedSubmit (hooks.hpp), which turns "so many heads" back into the number of parts they stand for. Every
-// decision about a draw, its order and its arguments stay the game's code, and the game's loops and its submit function
-// stay as they are for every chunk the row does not play. A head too many costs a few nanoseconds; a head missing would
-// draw soldiers with the wrong mesh or texture, so a part is a head unless every field either loop looks at, in the code
-// whose bytes are checked below, is the one of the part before (Follower).
+// decision about a draw, its order and its arguments stay the game's code but for the records of passed-over parts
+// (ExpandRuns), and the game's loops and its submit function stay as they are for every chunk the row does not play. A
+// head too many costs a few nanoseconds; a head missing would draw soldiers with the wrong mesh or texture, so a part is
+// a head unless every field either loop looks at, in the code whose bytes are checked below, is the one of the part
+// before (Follower).
 // [OURS: NVIDIA's form for this (Falcor's draw list, one multi-draw call per state) needs draws of one state set to be
 // one indirect call, which D3D11 does not have for changing meshes and textures. The marks are the published batch key
 // (Haar and Aaltonen, "GPU-Driven Rendering Pipelines", SIGGRAPH 2015: a key of what is not per instance, draws merged
@@ -127,7 +128,8 @@ inline constexpr size_t MESH_PART_LIMITED = 0x80;
 inline constexpr size_t LIST_COUNT = 0x4;  // (0x354ba5c, 0x354b690)
 inline constexpr size_t LIST_PARTS = 0x8;  // (0x354bb78, 0x354b705)
 // The loops' tracker: the parts counted for the running draw, the ring offset of the next draw (raised by the submit
-// function by what it draws) and the chunk's part count, at which a loop flushes.
+// function by what it draws, in bytes), the bytes of a record and the chunk's part count, at which a loop flushes.
+inline constexpr size_t TRACKER_RECORD_BYTES = 0x88;
 inline constexpr size_t TRACKER_PENDING = 0x90;
 inline constexpr size_t TRACKER_START = 0x94;
 inline constexpr size_t TRACKER_CHUNK_PARTS = 0x9c;
@@ -195,6 +197,8 @@ struct State {
   uint32_t cursor = 0;              // the first head no draw has taken yet
   const void* last_mesh = nullptr;  // of the last draw
   bool fault = false;
+  uint32_t passed_over = 0;  // parts whose records a draw has skipped since the start
+  bool passed_over_logged = false;
   Check* check = nullptr;  // the copy runs with the game's list, draws are compared
   std::array<Check, CHECK_SIZE_COUNT> checks;
   uint32_t check_parts = START_CHECK_PARTS;  // the smallest chunk that is a big one for the checks
@@ -494,14 +498,23 @@ static void MarkRuns(const void* list, const uint8_t* const* parts, uint32_t fir
 }
 
 // CountedSubmit's part, for a draw of `count` heads (not 0) of `mesh` in Begin's copy: how many parts they stand for.
-// The loop passes over the parts of a mesh without a technique uncounted, so their heads are stepped over. In a check
-// the count is already in parts and comes back as it is; it must be the next heads' runs exactly.
-[[nodiscard]] static uint32_t ExpandRuns(const void* mesh, uint32_t count) noexcept {
+// The loop passes over the parts of a mesh without a technique uncounted, so their heads are stepped over. Their
+// records are in the ring all the same: the write task writes every part of the chunk, and the game's loop forgets it, so
+// each later draw of the chunk would read the records of the parts before its own (another soldier's matrix and place in
+// the bones page: giant shapes). `start`, the draw's ring offset, is raised past them here. In a check the count is
+// already in parts and comes back as it is; it must be the next heads' runs exactly.
+[[nodiscard]] static uint32_t ExpandRuns(const void* mesh, uint32_t count, uint32_t* start) noexcept {
   const auto is_next = [mesh] {
     return state.cursor < state.head_count && Read<const void*>(heads[state.cursor], PART_MESH) == mesh;
   };
+  uint32_t passed_over = 0;
   while (state.cursor < state.head_count && !is_next()) {
+    passed_over += positions[state.cursor + 1] - positions[state.cursor];
     ++state.cursor;
+  }
+  if (state.cursor < state.head_count) {
+    *start += passed_over * Read<uint32_t>(state.tracker, TRACKER_RECORD_BYTES);
+    state.passed_over += passed_over;
   }
   state.last_mesh = mesh;
   if (state.check != nullptr) {
@@ -529,6 +542,12 @@ static void MarkRuns(const void* list, const uint8_t* const* parts, uint32_t fir
 static void End(const LoaderApi& loader) noexcept {
   const bool drew = Read<uint32_t>(state.tracker, TRACKER_START) != state.start_before;
   state.tracker = nullptr;
+  if (state.passed_over != 0 && !state.passed_over_logged) {
+    state.passed_over_logged = true;
+    loader.log("renodx_attila64: soldiers without a shader yet: %u parts passed over in one chunk, the records behind them"
+               " stay in place",
+               state.passed_over);
+  }
   if (state.last_mesh == nullptr) {
     state.fault = state.fault || drew;
   } else {
