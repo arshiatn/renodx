@@ -4397,7 +4397,7 @@ void ConfigureAddon() {
         .default_value = SOLDIERS_AHEAD_DEFAULT,
         .label = "Load Soldiers Ahead (restart)",
         .tooltip = "Loads the next soldiers into the CPU's cache before the game draws them. Needs Faster Game CPU Code.\n"
-                   "+ About 0.4 ms less main-thread time a frame in our biggest battle, same picture. - Not measured in small battles.",
+                   "+ Less waiting for memory in big battles, same picture. - Not measured in small battles.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIERS_AHEAD,
         .is_enabled = game_code_on,
@@ -4660,7 +4660,7 @@ void ConfigureAddon() {
         .default_value = PARTICLE_ADD_ROW_DEFAULT,
         .label = "Faster New Particles (restart)",
         .tooltip = "CPU cores no longer wait for each other to add particles. Needs Effects on All Cores.\n"
-                   "+ About 0.5 ms less effect work a frame in fires with arrow volleys, together with Effects by Kind.\n"
+                   "+ Less effect work in fires with arrow volleys, together with Effects by Kind.\n"
                    "- Small effect details can change.",
         .plugin_row = PluginRow::PARALLEL_EFFECTS,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PARTICLE_ADD,
@@ -4673,7 +4673,7 @@ void ConfigureAddon() {
         .label = "Effects by Kind (restart)",
         .tooltip = "Uses all CPU cores only for kinds of effects with many copies, in any battle.\n"
                    "Needs Effects on All Cores: Automatic.\n"
-                   "+ About 0.5 ms less effect work a frame in fires with arrow volleys, together with Faster New Particles.\n"
+                   "+ Less effect work in fires with arrow volleys, together with Faster New Particles.\n"
                    "- More CPU threads busy.",
         .plugin_row = PluginRow::PARALLEL_EFFECTS,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::EFFECT_TYPES,
@@ -4686,7 +4686,7 @@ void ConfigureAddon() {
         .default_value = PARTICLE_COUNT_ROW_DEFAULT,
         .label = "Cached Particle Count (restart)",
         .tooltip = "Counts effect particles on another CPU thread. Same picture.\n"
-                   "+ About 1 ms less main-thread time a frame in our biggest battle. - Uses one more thread.",
+                   "+ Less main-thread time in big battles. - Uses one more thread.",
         .plugin_row = PluginRow::PARTICLE_SUM,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::CACHED_PARTICLE_COUNT,
     });
@@ -4706,7 +4706,7 @@ void ConfigureAddon() {
         .default_value = FORMATION_SORT_ROW_DEFAULT,
         .label = "Faster Formation Sorting (restart)",
         .tooltip = "Finds each soldier's place in the formation faster. Same places.\n"
-                   "+ Big battles keep up their speed better. - No fps gain; not measured in the game yet.",
+                   "+ Big battles keep up their speed better. - No fps gain of its own measured.",
         .plugin_row = PluginRow::FORMATION_SORT,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::FORMATION_SORT,
     });
@@ -4716,7 +4716,7 @@ void ConfigureAddon() {
         .default_value = STEP_PIECES_ROW_DEFAULT,
         .label = "Battle Step First (restart)",
         .tooltip = "Runs the battle's own work before drawing work that waits in line. Same battle results.\n"
-                   "+ The end of a battle step is about 1 ms shorter in our biggest battle. - No fps gain of its own measured.",
+                   "+ A battle step ends sooner in big battles. - A few frames a second can take slightly longer.",
         .plugin_row = PluginRow::STEP_PIECES_FIRST,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::STEP_PIECES_FIRST,
     });
@@ -5071,7 +5071,8 @@ bool AttachAddon() {
   // hidden). 9, Rarer Objects in the Rays On. 10, Back-Face Rejection on, by the planes (its line after 9's: ClearSavedRows
   // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). 14, Torch and Fire Shadow Softness
   // saved at its old default, 0.25 m: 0.04 since; any other value is a choice and stays. A later port default change takes the
-  // next number, its line after the last one's: a lower number after a higher one never runs.
+  // next number, its line after the last one's: a lower number after a higher one never runs. The battle rows measured in
+  // the game (R-1542) count under a key of their own, BattleRowsRevision, by the same rule: 1, the three on now.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",

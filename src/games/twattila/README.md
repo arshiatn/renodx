@@ -226,21 +226,21 @@
 - **Peak**'s Reset value follows the display too. Your Peak stays as it is.
 - ReShade compiles your effects again at each such change (it does so for every change of the colour space).
 
-## Dev, CPU page (2026-12-22; 64-bit; built only, not installed, not run in game)
+## Dev, CPU page (2026-12-24; 64-bit; run in our test battles, not released)
 
-- New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: a little less CPU time in battles, same
-  results. Measured in test programs only so far. Each needs Faster Game CPU Code and a restart.
-- New: **Soldier Runs**, on: soldier draws are prepared on several cores, same picture. In a test program it took about
-  1.2 ms off the drawing thread in a big battle. Needs a restart. **List Warm** does nothing while it is on.
-- New: **Soldier Pack on Several Cores (Experimental)**, off: soldier animations are prepared on several cores, same
-  picture. Not measured in the game yet. Needs a restart.
+- New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: built to save a little CPU time in
+  battles, same results. No sure gain of their own in our test battles. Each needs Faster Game CPU Code and a restart.
+- New: **Soldier Runs**, on: soldier draws are prepared on several cores, same picture. The drawing thread has less
+  to do in big battles. Needs a restart. **List Warm** does nothing while it is on.
+- New: **Soldier Pack on Several Cores (Experimental)**, off until more pictures are compared: soldier animations are
+  prepared on several cores. Needs a restart.
 - Changed: **Cached Particle Count**, on now: effect particles are counted on another CPU thread, so it no longer needs the
-  game's Distortion option to help. In our biggest test battle the main thread takes about 1 ms less a frame. Needs a restart.
-- New: **Faster New Particles** and **Effects by Kind**, both on: about 0.5 ms less effect work a frame in fires with
-  arrow volleys. Each needs a restart.
+  game's Distortion option to help. The main thread has less to do in big battles. Needs a restart.
+- New: **Faster New Particles** and **Effects by Kind**, both on: together less effect work in fires with arrow volleys.
+  Each needs a restart.
 - New, on: **Faster Formation Sorting** (same places) and **Faster Soldier Bones** (same picture; needs AVX2 Game Code).
-- New, on, same picture and battle results: **Load Soldiers Ahead** (about 0.4 ms less on the main thread in our biggest test
-  battle) and **Battle Step First** (the end of a battle step about 1 ms shorter there). Each needs a restart.
+- New, on, same picture and battle results: **Load Soldiers Ahead** (less waiting for memory in big battles) and
+  **Battle Step First** (a battle step ends sooner; a few frames a second can take slightly longer). Each needs a restart.
 - New, off for now: **Early Soldier Sort** and **Faster Soldier Part Copy**. Each needs a restart.
 
 ## Dev, low graphics settings (2026-12-22; 64-bit; built only, not installed, not run in game)
