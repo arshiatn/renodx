@@ -1328,7 +1328,7 @@ static const uint DIM_REGIR_BUILD = 36u << 12;       // rt_regir_presample: a Re
 static const uint DIM_DI_INITIAL = 37u << 12;   // rt_di_initial: its candidates and the pick
 static const uint DIM_DI_TEMPORAL = 38u << 12;  // rt_di_temporal
 static const uint DIM_DI_SPATIAL = 39u << 12;   // rt_di_spatial
-static const uint DIM_DI_SPATIOTEMPORAL = 40u << 12;  // rt_di_spatiotemporal (the fused variant: its temporal tries and neighbours)
+// 40u << 12: free.
 static const uint DIM_SUBSAMPLE = 41u << 12;  // PathTraceTexel's CONTROL_SUBSAMPLE coin (U0r, unified_pt.md A2.3 row 20)
 // The unified mode's GI (U3, A2.3: the next free kinds; its -D UNIFIED_PT twins only):
 // ReuseNeighbourTexel's paired transform a frame (lanes 0, 0, frame: one for every texel; item 4).

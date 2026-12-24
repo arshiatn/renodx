@@ -429,7 +429,7 @@ RTXDI_RuntimeParameters DiRuntimeParameters() {
   parameters.frameIndex = frame;
   return parameters;
 }
-// The temporal reuse's settings (the split temporal pass's and the fused pass's) at a pixel: the host's block (rt_di_settings.hpp)
+// The temporal reuse's settings (rt_di_temporal) at a pixel: the host's block (rt_di_settings.hpp)
 // and the two rules of RTX Remix's that NVIDIA's block has no field for (DI_HISTORY_REMIX). The history's length goes with the
 // bias ray (RAB_GetTemporalConservativeVisibility); NVIDIA's pairs:
 // - RTX Remix's, the default (HISTORY_R): 4 frames, the history's surface in this trace's scene. Remix drops the last frame's scene only
@@ -485,7 +485,7 @@ RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surfa
   }
   return parameters;
 }
-// The spatial reuse's (the split spatial pass's and the fused pass's): the host's block (rt_di_settings.hpp; no neighbour at all
+// The spatial reuse's (rt_di_spatial): the host's block (rt_di_settings.hpp; no neighbour at all
 // with DI_NO_SPATIAL). The offsets' mode is the one di_offsets was filled with (rt_d3d12.hpp FillNeighborOffsetBuffer): the
 // stratified one, which takes even counts alone [NV: RTXDI ChangeLog.md:9, :35; FullSample makes its presets' 1 a 2 with it,
 // UserInterface.cpp:66-71]. discountNaiveSamples stays the library's default, 0, not RTXPT's 1 (RtxdiApplicationSettings.cpp:61):
