@@ -625,12 +625,19 @@ void Trees(Card* card, const std::string& kept) {
   lists.emplace_back("512 torches on a line", list);
   for (RtLight& light : list) light.place[0] = 500.f;
   lists.emplace_back("512 torches at one place", list);
-  // Each cut takes only the brightest end off: the list that asks for more than 32 levels (43 without the halves).
-  list = Town(4096, true, 13);
+  // Powers over all a 32-bit number holds: 60,000 of the whole list down to 5e-37 (the card counts what is under 1.2e-38 as 0, as
+  // Falcor's 32-bit flux; the game's lists end at 1e-5).
+  list = Lights(2300);
   for (size_t index = 0; index < list.size(); ++index) {
     list[index] = {.place = {static_cast<float>(index), 0.f, 0.f}, .reach = std::pow(1.01f, static_cast<float>(index)), .colour = {0.f, 1e-3f * std::pow(1.02f, static_cast<float>(index)), 0.f}, .kind = 8};
   }
-  lists.emplace_back("4096 torches, each brighter than the last", list);
+  lists.emplace_back("2300 torches, each brighter than the last", list);
+  // Each cut takes one torch off, the farthest and brightest: 63 levels without the halves from level 32 on.
+  list.resize(64);
+  for (size_t index = 0; index < list.size(); ++index) {
+    list[index] = {.place = {std::pow(1.5f, static_cast<float>(index)), 0.f, 0.f}, .reach = 1.f, .colour = {0.f, std::ldexp(1.f, static_cast<int>(index)), 0.f}, .kind = 8};
+  }
+  lists.emplace_back("64 torches, each twice as bright and 1.5 times as far as the last", list);
   for (size_t index = 0; index < lists.size(); ++index) {
     const auto& [name, lights] = lists[index];
     const LightTree tree(LightTreeTorches(lights), RADIUS);

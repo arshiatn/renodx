@@ -10,7 +10,8 @@ if ($Bin -eq '') { $Bin = Join-Path $repository 'bin' }
 if ($Out -eq '') { $Out = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_light_tree') (Split-Path -Leaf $repository) }
 # Faults in rt_light_tree.hpp, each a program of its own, which must end red: a line and what stands there instead.
 $faults = [ordered]@{
-  map_once = @('    follow(&now_of_making_);', '')
+  # The last list's numbers stay; those past a shorter list name nobody, so the program ends red and not with a write outside its memory.
+  map_once = @('    follow(&now_of_making_);', '    std::ranges::replace_if(now_of_making_, [&](uint32_t number) { return number >= torches.size(); }, NO_MATCHING_LIGHT);')
   came_lost = @('        tree_->SetNewcomers(newcomers);', '        tree_->SetNewcomers({});')
   new_root_stays = @('    add(LIGHT_TREE_NEW_ROOT);', '    if (new_links_[0] != LIGHT_TREE_LEAF + torches_) add(LIGHT_TREE_NEW_ROOT);')
 }
