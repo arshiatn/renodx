@@ -619,6 +619,8 @@ class ReuseTest {
                                Named(RestcvTest::ColourForm(true, Setting::UNBIASED), "pair3tv"), Named(RestcvTest::ColourForm(true, Setting::UNBIASED), "pair3tv_no_way_back")};
     forms[0].over_time = true;
     forms[3].time_defines = {"MUTANT_RESTCV_NO_WAY_BACK"};
+    forms.push_back(Named(RestcvTest::ColourForm(true, Setting::UNBIASED), "pair3tv_fast"));  // the Fast preset's passes: no neighbours
+    forms.back().fast = true;
     for (const Form& form : forms) {
       ran = ran && plays.Frames(view, form, 0, StartsFrom(0, 2), 40, 40, 8);
       plays.Line("judge bar=A view=restcv setting=u arm=" + form.name);

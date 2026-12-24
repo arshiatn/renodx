@@ -128,7 +128,9 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
     const float3 base_colour = PtLobeColour(surface);
 #if defined(PT_RESTCV)
     // F is below 0 where what is taken away is more than what is there, and is right on average only with those: the authors show them as
-    // they are (ReSTCV SpatialReuse.cs.slang:568, :706), where PtDemodulate would make them 0.
+    // they are (ReSTCV SpatialReuse.cs.slang:568, :706), where PtDemodulate would make them 0. NRD gets F here too: the Light Bounce is one
+    // texture for the picture and every denoiser. [OURS OP-344: the authors' release gives NRD the kept path's light, SpatialReuse.cs.slang:717-787,
+    // as Falcor does beside its decoupled shading; with that ReSTCV would change nothing under NRD]
     bounce[pixel] = (RAB_IsSurfaceValid(surface) && any(base_colour > 0.f)) ? float4(PtRestcvFinite(colour / base_colour), positions[pixel].w) : 0.f;
 #else
     bounce[pixel] = (RAB_IsSurfaceValid(surface) && any(base_colour > 0.f)) ? float4(PtDemodulate(colour, base_colour), positions[pixel].w) : 0.f;

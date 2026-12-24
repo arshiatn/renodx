@@ -136,6 +136,7 @@ struct Form {
   bool always_joined = false;  // every point may be joined to any surface, however near (the library's thresholds at 0)
   bool never_joined = false;   // no path is joined at a surface it hit: each is walked again and reads today's light there
   bool firefly_test = false;   // RTXDI's, which Ray Reconstruction switches off, at its strictest: a path brighter than its group's mean goes
+  bool reconstructed = true;   // PtFrame::reconstructed: false = the history of 8 frames and the age limit
 
   // The moves of a path a pixel pays for.
   uint32_t Moves() const { return (partners != 0) ? partners : 2 * neighbours; }
@@ -180,6 +181,7 @@ class Stage {
     chain.frame.arm = form.arm.value_or(shipped ? PtArm::SHIPPED : PtArm::UNBIASED);
     chain.frame.minimum_throughput = shipped ? 0.05f : 0.f;
     chain.frame.lean = form.fast;
+    chain.frame.reconstructed = form.reconstructed;
     chain.frame.bounces = view.bounces;
     chain.even_hits = true;
     chain.object_normals = true;

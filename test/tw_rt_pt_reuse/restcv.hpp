@@ -184,6 +184,7 @@ class RestcvTest {
       form.time_defines = {"PT_RESTCV_TEST"};
       form.never_joined = one.walked;
       form.firefly_test = one.firefly_test;
+      form.reconstructed = !one.firefly_test;
       if (one.letter) {
         form.time_defines.emplace_back("CONTROL_TIME_STORED_VALUE");
       }
@@ -305,22 +306,31 @@ class RestcvTest {
   }
 
   // V-7: without a neighbours' pass the colour over time is what the pixel shows and what the next frame reads as last frame's. In the
-  // setting without RTXDI's swap to the new path. The control leaves last frame's slice as it was.
+  // setting without RTXDI's swap to the new path. The first control leaves last frame's slice as it was. With RTXDI's firefly test (which
+  // runs without Ray Reconstruction) a pixel whose path it emptied shows and keeps nothing, as without partners; the second control shows it.
   // src: ReSTCV ReSTIRPTPass.cpp:821-824, TemporalReuse.cs.slang:387-401.
   void WithoutNeighbours(const View& view) {
-    for (const bool control : {false, true}) {
+    struct Case {
+      std::string fault;
+      bool firefly_test = false;
+    };
+    for (const Case& one : std::initializer_list<Case>{{""}, {"MUTANT_RESTCV_FAST_NOT_KEPT"}, {"", true}, {"MUTANT_RESTCV_EMPTIED_SPEAKS", true}}) {
       Form form = ColourForm(true, Setting::UNBIASED);
       form.fast = true;
-      if (control) {
-        form.final_defines = {"MUTANT_RESTCV_FAST_NOT_KEPT"};
+      form.firefly_test = one.firefly_test;
+      form.reconstructed = !one.firefly_test;
+      if (!one.fault.empty()) {
+        form.final_defines = {one.fault};
       }
       size_t lit = 0;
       size_t not_kept = 0;
+      size_t emptied = 0;     // pixels whose colour lost its path
       size_t neighbours = 0;  // frames whose neighbours' pass ran
       Verdict shown;
       const bool ran = stage_->Play(view, form, 0, 4, [&](uint32_t, Chain* chain) {
         neighbours += twattila::dlaa_helper::PtPassesOf(chain->Constants().restirPT).spatial ? 1 : 0;
         const std::vector<Colour32> slices = Slices();
+        const std::vector<Stored> paths = picture_->Reservoirs(chain->Constants().restirPT.bufferIndices.finalShadingInputBufferIndex);
         const std::vector<Row4> positions = picture_->Positions();
         const std::vector<Row4> bounce = picture_->Bounce();
         if (!chain->Pass(PairTest::UNITS, {"PAIR_COLOURS"})) return false;
@@ -332,18 +342,23 @@ class RestcvTest {
           picture[pixel] = {bounce[pixel][0], bounce[pixel][1], bounce[pixel][2]};
           const Row4& base = base_colours[pixel];
           asked[pixel] = positions[pixel][3] > 0.f && base[0] > 0.f && base[1] > 0.f && base[2] > 0.f;
-          for (size_t channel = 0; channel < 3 && asked[pixel]; ++channel) expected[pixel][channel] = double{slices[pixel][channel]} / base[channel];
+          const Colour32 right = (paths[pixel].M() > 0.f) ? slices[pixel] : Colour32{};
+          for (size_t channel = 0; channel < 3 && asked[pixel]; ++channel) expected[pixel][channel] = double{right[channel]} / base[channel];
           if (Scalar(slices[pixel]) == 0.) continue;
           ++lit;
-          not_kept += (slices[PICTURE_PIXELS + pixel] != slices[pixel]) ? 1 : 0;
+          emptied += (paths[pixel].M() > 0.f) ? 0 : 1;
+          not_kept += (slices[PICTURE_PIXELS + pixel] != right) ? 1 : 0;
         }
         Compare(expected, picture.data(), asked, &shown);
         return true;
       });
       if (!ran) return Check(false, "V-7: the passes");
-      Check(neighbours == 0 && lit > 10'000 && shown.judged > 10'000 && shown.off == 0 && (control ? not_kept * 2 > lit : not_kept == 0),
-            std::format("V-7 without neighbours{}: {} of {} lit colours are not kept for the next frame, {} of {} pixels do not show theirs within 1e-4 (worst {:.2g})",
-                        control ? " control MUTANT_RESTCV_FAST_NOT_KEPT" : "", not_kept, lit, shown.off, shown.judged, shown.worst));
+      const bool ran_right = neighbours == 0 && lit > (one.firefly_test ? size_t{1000} : size_t{10'000}) && shown.judged > 10'000 && (one.firefly_test ? emptied > 1000 : emptied == 0);
+      const bool speaks = one.fault == "MUTANT_RESTCV_EMPTIED_SPEAKS";
+      const bool stays = one.fault == "MUTANT_RESTCV_FAST_NOT_KEPT";
+      Check(ran_right && (speaks ? shown.off * 100 >= shown.judged : shown.off == 0) && (speaks || (stays ? not_kept * 2 > lit : not_kept == 0)),
+            std::format("V-7 without neighbours{}{}: {} of {} lit colours are not kept for the next frame, {} of {} pixels do not show theirs within 1e-4 (worst {:.2g}); {} lost their path",
+                        one.firefly_test ? ", with the firefly test" : "", one.fault.empty() ? "" : " control " + one.fault, not_kept, lit, shown.off, shown.judged, shown.worst, emptied));
     }
   }
 

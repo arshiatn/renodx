@@ -9251,7 +9251,11 @@ class RtScene12 {
           const bool restcv = pt_frame.reuse.restcv;
           const PtKernel over_time = (restcv ? PT_PAIR_TEMPORAL_RESTCV : PT_PAIR_TEMPORAL);
           const PtKernel weighed = (pt_frame.reuse.colour ? PT_PAIR_SPATIAL_COLOUR : PT_PAIR_SPATIAL);
+#if defined(CONTROL_RESTCV_FAST_SHOWS_KEPT)  // tests only
+          constexpr PtKernel unpaired = PT_FINAL;
+#else
           const PtKernel unpaired = (restcv ? PT_FINAL_RESTCV : PT_FINAL);  // the Fast preset's
+#endif
           for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", (restcv ? PT_INITIAL_RESTCV : PT_INITIAL), 8},
                                                               {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
                                                               {pt_passes.temporal, L"ReSTIR PT temporal", (pt_frame.reuse.over_time ? over_time : PT_TEMPORAL), 8},

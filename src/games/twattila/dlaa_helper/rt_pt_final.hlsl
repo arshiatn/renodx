@@ -18,14 +18,19 @@
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
   if (any(pixel >= uint2(bounce_width, bounce_height))) return;
+  const uint slot = g_Const.restirPT.bufferIndices.finalShadingInputBufferIndex;
 #if defined(PT_RESTCV)
   // src: ReSTCV ReSTIRPTPass.cpp:821-824 (without neighbours the result over time is copied to last frame's).
-  const float3 restcv_colour = pt_restcv[PtRestcvPlace(pixel, 0u)];
+  float3 restcv_colour = pt_restcv[PtRestcvPlace(pixel, 0u)];
+#if !defined(MUTANT_RESTCV_EMPTIED_SPEAKS)  // tests only
+  // A path the firefly test emptied (count 0; without Ray Reconstruction only) has no say here either, as without a partner in
+  // rt_pt_pair_spatial.hlsl [OURS OP-343: the authors have no such test].
+  if (!RTXDI_IsValidPTReservoir(RTXDI_LoadPTReservoir(g_Const.restirPT.reservoirBuffer, pixel, slot))) restcv_colour = 0.f;
+#endif
 #if !defined(MUTANT_RESTCV_FAST_NOT_KEPT)  // tests only
   pt_restcv[PtRestcvPlace(pixel, 1u)] = restcv_colour;
 #endif
 #endif
-  const uint slot = g_Const.restirPT.bufferIndices.finalShadingInputBufferIndex;
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   if (!RAB_IsSurfaceValid(surface)) {
 #if !defined(MUTANT_KEEP_INVALID)
@@ -44,7 +49,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   // which would spread its 0 over its neighbours (the add-on's light_bounce_apply.hlsli).
   const float3 colour = PtLobeColour(surface);
 #if defined(PT_RESTCV)
-  // As rt_pt_pair_spatial.hlsl shows it, below 0 too. src: ReSTCV TemporalReuse.cs.slang:387-401.
+  // As rt_pt_pair_spatial.hlsl shows it, below 0 too, to NRD as well (OP-344 there). src: ReSTCV TemporalReuse.cs.slang:387-401.
   bounce[pixel] = any(colour > 0.f) ? float4(PtRestcvFinite(restcv_colour / colour), positions[pixel].w) : 0.f;
 #endif
 #if defined(PT_COLOUR)
