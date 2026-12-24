@@ -45,6 +45,8 @@
 #include "soldier_id.hpp"
 #include "soldier_pool.hpp"
 #include "soldier_runs.hpp"
+#include "soldiers_out_of_view.hpp"
+#include "steady_shadows.hpp"
 #include "trampoline.hpp"
 #include "wait_count.hpp"
 
@@ -137,6 +139,8 @@ static NearCodeWatch near_code_watch;
 // game's sort; none of them throws, and no frame above its site catches (gate 7453c0).
 // The camera cut row's hook keeps one around the game's update while the add-on wants the row, and no frame above its
 // site catches (gate b6c190).
+// The steady shadow maps' two hooks keep one around the game's own functions, and no frame above either site catches
+// (gates 30e5130 and 30e65e0).
 using PackFn = pack_rows::PackFn;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
 using ViewKindFn = uint32_t(ATTILA64_GAME_CALL*)(void* view) noexcept;
@@ -2509,6 +2513,48 @@ static ATTILA64_GAME_CALL bool CameraChangeEntry(uint8_t* change, float seconds,
   return running;
 }
 
+// ROW_STEADY_SHADOWS: the sun shadow maps' splits, and the light's camera of one map (steady_shadows.hpp). The row reads
+// core_wanted itself and ignores hooks_wanted.
+static ATTILA64_GAME_CALL void SteadySplitsEntry(uint8_t* view) {
+  LogFirstCall(LABEL_STEADY_SPLITS);
+  steady_shadows::RunSplits(reinterpret_cast<steady_shadows::SplitsFn>(originals[LABEL_STEADY_SPLITS]), view,
+                            block.core_wanted.load(std::memory_order_relaxed));
+}
+static ATTILA64_GAME_CALL void SteadyLightCameraEntry(uint8_t* view, uint8_t* light, const float* corners,
+                                                      const float* rotation, float start, const float* forward) {
+  LogFirstCall(LABEL_STEADY_LIGHT_CAMERA);
+  steady_shadows::RunLightCamera(reinterpret_cast<steady_shadows::LightCameraFn>(originals[LABEL_STEADY_LIGHT_CAMERA]),
+                                 view, light, corners, rotation, start, forward,
+                                 block.core_wanted.load(std::memory_order_relaxed));
+}
+
+// ROW_SOLDIERS_OUT_OF_VIEW: which views hold one soldier (soldiers_out_of_view.hpp Run), with the reach, or the game's own
+// answer by a tail call.
+static ATTILA64_GAME_CALL bool SoldierViewEntry(void* display, void* soldier, void* picture, const float* camera,
+                                                uint8_t* answer) {
+  const auto original = reinterpret_cast<soldiers_out_of_view::QuestionFn>(originals[LABEL_SOLDIER_VIEW_ENTRY]);
+  if ((block.scales_active.load(std::memory_order_relaxed) & (1u << SCALE_SOLDIER_REACH)) == 0 || !soldiers_out_of_view::state.on) {
+    [[clang::musttail]] return original(display, soldier, picture, camera, answer);
+  }
+  LogFirstCall(LABEL_SOLDIER_VIEW_ENTRY);
+  return soldiers_out_of_view::Run(original, display, soldier, picture, camera, answer,
+                                   block.scales[SCALE_SOLDIER_REACH].load(std::memory_order_relaxed));
+}
+
+// ROW_SOLDIERS_OUT_OF_VIEW: the game's fade of a soldier close to the camera, behind the step that leaves his distance along
+// the view in xmm1 (soldiers_out_of_view.hpp NOT_NEAR_METRES). Its gate is the reach's bit: without a reach the entry above
+// writes no mark either.
+static ATTILA64_GAME_CALL void SoldierFadeHandler(trampoline::MidContext* context) noexcept {
+  if (!soldiers_out_of_view::state.on) return;
+  const auto* const answer = reinterpret_cast<const soldiers_out_of_view::Answer*>(
+      reinterpret_cast<const uint8_t*>(context) + sizeof(trampoline::MidContext) + trampoline::RED_ZONE
+      + soldiers_out_of_view::DRAW_ANSWER);
+  // One the game never asked about has no main view here, and his mark may be the last soldier's.
+  if (answer->main_view != soldiers_out_of_view::VIEW_INSIDE || answer->added != soldiers_out_of_view::ADDED) return;
+  LogFirstCall(LABEL_SOLDIER_FADE);
+  std::memcpy(context->xmm[1].data(), &soldiers_out_of_view::NOT_NEAR_METRES, sizeof(soldiers_out_of_view::NOT_NEAR_METRES));
+}
+
 // Each hook site's hook and each mid-function site's handler, by SiteLabel; a patch site has none (patcher_test checks
 // that each label holds its own).
 static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
@@ -2548,6 +2594,10 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_SOLDIER_COLOUR_LOOP] = reinterpret_cast<void*>(&SoldierColourLoopEntry);
   hooks[LABEL_SOLDIER_DEPTH_LOOP] = reinterpret_cast<void*>(&SoldierDepthLoopEntry);
   hooks[LABEL_FORMATION_SORT_ENTRY] = reinterpret_cast<void*>(&FormationSortEntry);
+  hooks[LABEL_STEADY_SPLITS] = reinterpret_cast<void*>(&SteadySplitsEntry);
+  hooks[LABEL_STEADY_LIGHT_CAMERA] = reinterpret_cast<void*>(&SteadyLightCameraEntry);
+  hooks[LABEL_SOLDIER_VIEW_ENTRY] = reinterpret_cast<void*>(&SoldierViewEntry);
+  hooks[LABEL_SOLDIER_FADE] = reinterpret_cast<void*>(&SoldierFadeHandler);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while it is open (trampoline.hpp MidGate). The sprite
@@ -2564,6 +2614,7 @@ static constexpr std::array<trampoline::MidGate, LABEL_COUNT> MID_SITE_GATES = [
   gates[POINT_LABELS[1]] = {.word = &block.core_wanted, .mask = CORE_HAND_OVER_POINT_2};
   gates[LABEL_RIGID_PART_ADD_1] = {.thread_slot = &soldier_id::state.submit_slot};
   gates[LABEL_RIGID_PART_ADD_2] = {.thread_slot = &soldier_id::state.submit_slot};
+  gates[LABEL_SOLDIER_FADE] = {.word = &block.scales_active, .mask = 1u << SCALE_SOLDIER_REACH};
   return gates;
 }();
 

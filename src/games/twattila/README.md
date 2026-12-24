@@ -122,6 +122,38 @@
   shows it. Where it is shown the row's default is 1 (the light as it is), and a saved 0.5 becomes 1 once.
 - Test: `test/tw_water_light`.
 
+## Dev, soldiers out of view (2026-12-23; 64-bit; built only, not stamped, not installed, not run in game)
+
+- New, on at 100 m with ray tracing: **Soldiers Out of View (Experimental)**: soldiers, horses, elephants and siege engines
+  just outside the picture still cast shadows, show in reflections and bounce light. Off, 50 m, 100 m, 200 m or All (100 m is
+  what Epic suggests for Unreal Engine's ray tracing). Ships are not in it yet. When a big battle fills the ray scene's room for
+  soldiers, the distance shrinks by itself, and it doesn't grow while grass, trees and walls fill the scene; those in the
+  picture always come first. Needs the 64-bit plug-in.
+  Their dust, splashes, blood and torches run out there too.
+- With the game's **Proximity Fading** on, soldiers behind the camera count as well; those in the picture fade as the game does it.
+- While it reaches out, the game's Fast Soldier Culling is off; its value comes back without it. A choice made in that test row
+  wins. Soldiers drawn as flat pictures (far away, or on low unit settings) then cast their shadows from every side, at any
+  distance.
+- ReShade.ini, for tests: [Attila64Plugin] SoldiersOutOfView=0 takes the plug-in's part out (after a restart).
+
+## Dev, steady shadows (2026-12-23; 64-bit; built only, not stamped, not installed, not run in game)
+
+- New, on: **Steady Shadow Maps**: shadow edges no longer crawl while the camera moves (the form of NVIDIA's Donut). For
+  battles without ray-traced shadows; the campaign map keeps the game's maps. Shadows are tighter up to about 50 m and
+  from 130 to 195 m; they are softer and start up to twice as far from their objects from 50 to 95 m, up to 2.7 times from
+  195 to 330 m. Shadow Map Size 8192 makes up for nearly all of it. The last shadows end at 780 m at
+  Shadows Max (820 m before), 330 m at High, 240 m at Medium.
+- Changed: **Shadow Map Size** has a new default, **Automatic**: 4096 with Steady Shadow Maps, else the game's 2048. A
+  saved 4096 or 8192 stays; a saved 2048 was the old default and becomes Automatic: pick 2048 (Game's) again to keep it.
+- Changed: 4096 and 8192 are the maps' size at every Shadows level now; Medium got half of it before (4096: 64 MB instead
+  of 16, 8192: 256 MB instead of 64). The game makes the smoke's map at half the size: a quarter of that on top.
+- Fixed: a big building whose base lies deep in the ground no longer loses its sun shadow where that shadow reaches into
+  another shadow map. In with the Steady Shadow Maps part of the 64-bit plug-in, also while the row itself is Off.
+- Fixed: the sun shadows of far trees no longer change shape while the camera turns. Always on, also with Steady Shadow Maps
+  Off: those shadows then differ from the game's by the few degrees that the trees' flat pictures are turned.
+- ReShade.ini, for tests: [Attila64Plugin.Values] SteadyShadowSplits=1 takes the game's distances for the maps' ends;
+  [Attila64Plugin] SteadyShadows=0 takes this whole part out, the fix for deep buildings too (after a restart).
+
 ## Dev, plants on cards with less memory (2026-12-22; 64-bit helper; built only, not installed, not run in game)
 
 - Fixed: in large battles, swaying trees and grass that found no room in the ray tracing's memory cast no shadow at all.

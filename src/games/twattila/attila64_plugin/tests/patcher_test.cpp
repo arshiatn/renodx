@@ -728,7 +728,9 @@ int wmain(int argc, wchar_t** argv) {
                && REPLACEMENTS[LABEL_CAMERA_CHANGE_ENTRY] == reinterpret_cast<void*>(&CameraChangeEntry)
                && REPLACEMENTS[LABEL_SOLDIER_SUBMIT_ENTRY] == reinterpret_cast<void*>(&SoldierSubmitEntry)
                && REPLACEMENTS[LABEL_SKINNED_ADD_ENTRY] == reinterpret_cast<void*>(&SkinnedAddEntry)
-               && REPLACEMENTS[LABEL_FORMATION_SORT_ENTRY] == reinterpret_cast<void*>(&FormationSortEntry),
+               && REPLACEMENTS[LABEL_FORMATION_SORT_ENTRY] == reinterpret_cast<void*>(&FormationSortEntry)
+               && REPLACEMENTS[LABEL_STEADY_SPLITS] == reinterpret_cast<void*>(&SteadySplitsEntry)
+               && REPLACEMENTS[LABEL_STEADY_LIGHT_CAMERA] == reinterpret_cast<void*>(&SteadyLightCameraEntry),
            "labels: each holds its own hook");
     Expect(LABEL_STEP_ENTRY == 2 && SITES[LABEL_STEP_ENTRY].row == ROW_CPU_PLACEMENT
                && SITES[ROW_BONE_FLUSH].label == LABEL_PACK_ENTRY && SITES[ROW_PASS_DRAW].label == LABEL_VIEW_DRAW_ENTRY
@@ -743,9 +745,10 @@ int wmain(int argc, wchar_t** argv) {
     for (const Site& site : SITES) {
       Expect((site.kind == SITE_PATCH)
                  == (site.row == ROW_SHADOW_MAP || site.row == ROW_SOUND_GUARD || site.row == ROW_STEP_PIECES_FIRST
+                     || site.label == LABEL_SHADOW_LENGTH_UNDER
                      || std::ranges::count(CODE_PATCHES, site.label, &CodePatch::label) != 0),
-             "kinds: the patches are the shadow row's sites, the sound guard row's, the step pieces row's and the game "
-             "code row's rewrites in place");
+             "kinds: the patches are the shadow row's sites, the sound guard row's, the step pieces row's, the "
+             "shadow length's and the game code row's rewrites in place");
       shadow_sites += (site.row == ROW_SHADOW_MAP) ? 1 : 0;
     }
     Expect(shadow_sites == 7 && SITES[LABEL_SPRITE_DISTANCE].kind == SITE_MID
@@ -3808,13 +3811,13 @@ int wmain(int argc, wchar_t** argv) {
            "dll: one game run's code near the game fits the loader's page");
     Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS | RowBit(ROW_HAND_OVER))
                && plugin.block->rows_refused == OFF_ROWS && *at(SITES[LABEL_CHECK_ENTRY].address) == 0xe9
-               && *at(SITES[LABEL_TICK_ENTRY].address) == 0xe9 && shadow_sizes(4096.f, 2048.f)
+               && *at(SITES[LABEL_TICK_ENTRY].address) == 0xe9 && shadow_sizes(4096.f, 4096.f)
                && Logged("renodx_attila64: shadow map 4096: patched")
                && Logged("renodx_attila64: site SHADOW_SIZE_MAX 0x30e46eb: applied")
                && !Logged("site SHADOW_SIZE_MAX 0x30e46eb: applied (")
                && Logged("renodx_attila64: site SHADOW_EXTRA_MAX 0x30e4717: applied (game's bytes kept)")
                && !Logged("game's size"),
-           "shadow: ShadowMapSize=1 doubles the three sizes, the cascade sites are only checked");
+           "shadow: ShadowMapSize=1 makes all three sizes 4096, the cascade sites are only checked");
     plugin.game_started(&api);
     Expect(plugin.block->rows_changed.load() == 0 && Logged(every_site_unchanged),
            "shadow: game start finds the written sizes unchanged");
@@ -3825,15 +3828,18 @@ int wmain(int argc, wchar_t** argv) {
   }
   {
     const auto [plugin, result] = shadow_case(L"shadow_2", L"2", true);
-    Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && shadow_sizes(8192.f, 4096.f)
+    Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && shadow_sizes(8192.f, 8192.f)
                && Logged("renodx_attila64: shadow map 8192: patched"),
-           "shadow: ShadowMapSize=2 makes them four times the game's");
+           "shadow: ShadowMapSize=2 makes all three 8192");
   }
-  {
-    const auto [plugin, result] = shadow_case(L"shadow_0", L"0", true);
+  // 0 is Automatic: the steady shadow maps row is out here (HELD_ROWS), so it is the game's size too, as 3 is
+  // (steady_shadows_test has Automatic's other answers, on the game's own code).
+  for (const auto& [folder, key_text] : {std::pair{L"shadow_0", L"0"}, std::pair{L"shadow_3", L"3"}}) {
+    const auto [plugin, result] = shadow_case(folder, key_text, true);
     Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && shadow_sizes(2048.f, 1024.f)
-               && Logged("renodx_attila64: shadow map: game's size") && !Logged("game's size ("),
-           "shadow: ShadowMapSize=0 writes nothing, the row is in");
+               && Logged("renodx_attila64: shadow map: game's size") && !Logged("game's size (")
+               && (plugin.block->notices.load() & NOTICE_STEADY_MAP_SIZE) == 0,
+           "shadow: ShadowMapSize=0 and 3 write nothing, the row is in");
   }
   {
     const auto [plugin, result] = shadow_case(L"shadow_not_dx11", L"1", false);
@@ -3841,11 +3847,11 @@ int wmain(int argc, wchar_t** argv) {
                && Logged("renodx_attila64: shadow map: game's size (ShadowMapSize=1 not written: not DX11)"),
            "shadow: nothing is written off the DirectX 11 route");
   }
-  for (const auto& [folder, key_text] : {std::pair{L"shadow_3", L"3"}, std::pair{L"shadow_minus_1", L"-1"}}) {
+  for (const auto& [folder, key_text] : {std::pair{L"shadow_4", L"4"}, std::pair{L"shadow_minus_1", L"-1"}}) {
     const auto [plugin, result] = shadow_case(folder, key_text, true);
     Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && shadow_sizes(2048.f, 1024.f)
                && Logged("renodx_attila64: shadow map: game's size (ShadowMapSize=") && Logged(" out of range)"),
-           "shadow: a key outside 0..2 writes nothing");
+           "shadow: a key outside 0..3 writes nothing");
   }
   // Animation pages: the AnimationPages key of [Attila64Plugin.Values] on the DirectX 11 route. A count in
   // ANIMATION_PAGES_MIN..ANIMATION_PAGES_MAX is stored at the data site, at init only; anything else stores nothing.

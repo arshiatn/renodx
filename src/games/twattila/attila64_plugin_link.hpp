@@ -147,6 +147,8 @@ static std::optional<bool> render_core_written;
 static std::optional<uint32_t> effects_written;
 // Under the mutex: Faster Battle Step's CORE_STEP bit as this add-on last wrote it (none yet: nullopt).
 static std::optional<bool> battle_step_written;
+// The same for Steady Shadow Maps (CORE_STEADY_SHADOWS): none until the first present that writes the row.
+static std::optional<bool> steady_shadows_written;
 // Under the mutex: Multithreaded Collisions' CORE_SPLIT bit as this add-on last wrote it (none yet: nullopt).
 static std::optional<bool> contact_split_written;
 // Under the mutex: Battle Hand-over's CORE_HAND_OVER_POINT bit as this add-on last wrote it (none yet: nullopt).
@@ -164,7 +166,7 @@ static_assert(std::ranges::any_of(plugin::TWEAKS, [](const plugin::TweakEntry& e
 // out without their key).
 // deviation: from p8.md 8.3 (A8 removes the mask), because the hand-over row stayed greyed out until its batch: its
 // mask goes with the flag.
-inline constexpr uint32_t KNOWN_ROWS = ((1u << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT) &
+inline constexpr uint32_t KNOWN_ROWS = static_cast<uint32_t>((uint64_t{1} << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT) &
                                        ~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER)) &
                                        ~plugin::RowBit(plugin::ROW_SOUND_GUARD) & ~plugin::ROWS_OFF_BY_DEFAULT;
 
@@ -179,6 +181,7 @@ inline constexpr auto VALUES_SECTION = Narrow(plugin::INI_VALUES_SECTION);
 inline constexpr auto SOL_FRAME_CAP_KEY = Narrow(plugin::INI_SOL_FRAME_CAP);
 inline constexpr auto SHADOW_MAP_SIZE_KEY = Narrow(plugin::INI_SHADOW_MAP_SIZE);
 inline constexpr auto SHADOW_CASCADES_KEY = Narrow(plugin::INI_SHADOW_CASCADES);
+inline constexpr auto STEADY_SHADOW_MAPS_KEY = Narrow(plugin::INI_STEADY_SHADOW_MAPS);
 inline constexpr auto FASTER_GAME_CODE_KEY = Narrow(plugin::INI_FASTER_GAME_CODE);
 inline constexpr auto ANIMATION_PAGES_KEY = Narrow(plugin::INI_ANIMATION_PAGES);
 inline constexpr auto SPRITE_SHADOW_BUILD_KEY = Narrow(plugin::INI_SPRITE_SHADOW_BUILD);
@@ -233,11 +236,14 @@ static std::atomic_bool values_pending = false;
 static std::optional<bool> sol_frame_cap_at_start;
 static std::optional<int> sol_frame_cap_mirrored;
 static std::atomic_bool sol_frame_cap_pending = false;
-// Shadow Map Size the same way: the key as this start read it (a value the plugin refuses: 0, the game's sizes), the
-// key as last read or written, and whether the row differs from this start's.
+// Shadow Map Size the same way: this start's step (the key's; for Automatic the plugin's own answer, its notice; for a
+// value the plugin refuses 0, the game's sizes), the key as last read or written, and whether the row differs from this
+// start's. Beside it the key Automatic goes by (Steady Shadow Maps in use), as last read or written.
 static std::optional<int> shadow_map_size_at_start;
 static std::optional<int> shadow_map_size_mirrored;
 static std::atomic_bool shadow_map_size_pending = false;
+static bool steady_shadow_maps_read = false;
+static std::optional<int> steady_shadow_maps_mirrored;
 // Two Shadow Cascades Under Rays' key: as this start read it (as the plugin's GetPrivateProfileIntW reads it: exactly
 // 1 writes), and as last read or written (a plain decimal number; other text: none, so the mirror writes it again).
 static std::optional<bool> shadow_cascades_at_start;
@@ -730,10 +736,11 @@ inline void Lookup(bool last) {
 // attila64_plugin::Row), whether Keep Battle Core Free and Keep Render Core Free are on, Effects on All Cores' stop
 // (0 Off, 1 Automatic, 2 On), whether Faster Battle Step is on, and whether Multithreaded Collisions and Battle
 // Hand-over are on (nullopt: the row hidden or greyed out, the plugin's bit left alone; tw_unit_shadows' calls pass
-// none: Off, the plugin's default and nullopt). The callbacks are registered while any row is wanted and offered.
+// none: Off, the plugin's default and nullopt), and whether the sun shadow maps are steady ones now (Steady Shadow Maps on
+// and the rays not shadowing the sun). The callbacks are registered while any row is wanted and offered.
 inline void Update(uint32_t rows_wanted, bool battle_core, bool render_core, uint32_t effects_stop = 0,
                    bool battle_step = BATTLE_STEP_DEFAULT, std::optional<bool> contact_split = std::nullopt,
-                   std::optional<bool> hand_over = std::nullopt) {
+                   std::optional<bool> hand_over = std::nullopt, bool steady_shadows = false) {
   using internal::block;
   namespace plugin = internal::plugin;
   const std::unique_lock lock(internal::mutex);
@@ -819,6 +826,11 @@ inline void Update(uint32_t rows_wanted, bool battle_core, bool render_core, uin
       && internal::hand_over_written != hand_over) {
     write_core_bit(plugin::CORE_HAND_OVER_POINT, *hand_over, plugin::ROW_HAND_OVER, "Battle Hand-over");
     internal::hand_over_written = hand_over;
+  }
+  // Steady Shadow Maps: the add-on owns the bit, its hooks read it at every map.
+  if (BlockV2() && internal::steady_shadows_written != steady_shadows) {
+    write_core_bit(plugin::CORE_STEADY_SHADOWS, steady_shadows, plugin::ROW_STEADY_SHADOWS, "Steady Shadow Maps");
+    internal::steady_shadows_written = steady_shadows;
   }
   if (internal::callback_failed.load(std::memory_order_relaxed) && !internal::callback_failure_logged) {
     internal::callback_failure_logged = true;
@@ -959,7 +971,8 @@ inline bool IsRestartCell(const void* value) {
 }
 
 // Every present with Result() READY on a v2 block, after the values' Update (the loader's drawing thread): the next
-// start's restart-only values, Loader Frame Cap (`sol_frame_cap`), Shadow Map Size (`shadow_map_size`) and Faster Game
+// start's restart-only values, Loader Frame Cap (`sol_frame_cap`), Shadow Map Size (`shadow_map_size`, with what its
+// Automatic goes by, `steady_shadows`: Steady Shadow Maps on and the rays not shadowing the sun) and Faster Game
 // CPU Code (`faster_game_code`; these two while their row is offered: a hidden row's saved key stays) into ReShade.ini
 // [Attila64Plugin.Values], which the plugin reads at its init. A value is clamped to its slider's range first
 // (tweaks.h's, as the plugin checks: a hand-edited ReShade.ini may hold any slider value). Each key is read once, then
@@ -967,7 +980,7 @@ inline bool IsRestartCell(const void* value) {
 // Pending: a value whose next start differs from this start's
 // (the bits it applied, else the default; a key it refused or did not apply: always), and each of the three rows against
 // the key this start read.
-inline void MirrorRestartValues(bool sol_frame_cap, int shadow_map_size, bool faster_game_code) {
+inline void MirrorRestartValues(bool sol_frame_cap, int shadow_map_size, bool steady_shadows, bool faster_game_code) {
   namespace plugin = internal::plugin;
   const std::unique_lock lock(internal::mutex);
   if (internal::found.load(std::memory_order_relaxed) != Found::READY || !BlockV2()) return;
@@ -1041,24 +1054,45 @@ inline void MirrorRestartValues(bool sol_frame_cap, int shadow_map_size, bool fa
   bool shadow_pending = false;
   if ((RowsOffered() & plugin::RowBit(plugin::ROW_SHADOW_MAP)) != 0) {
     if (!internal::shadow_map_size_mirrored.has_value()) {
-      // Absent: the game's sizes.
-      const internal::ValuesKey key = internal::ReadValuesKey(internal::SHADOW_MAP_SIZE_KEY.data(), 0);
+      const internal::ValuesKey key =
+          internal::ReadValuesKey(internal::SHADOW_MAP_SIZE_KEY.data(), plugin::SHADOW_MAP_SIZE_AUTOMATIC);
       internal::shadow_map_size_mirrored = key.mirrored;
       if (!internal::shadow_map_size_at_start.has_value()) {
-        internal::shadow_map_size_at_start =
-            ((key.plugin_read >= 0 && key.plugin_read <= plugin::SHADOW_MAP_SIZE_STEPS) ? key.plugin_read : 0);
+        if (key.plugin_read == plugin::SHADOW_MAP_SIZE_AUTOMATIC) {
+          internal::shadow_map_size_at_start =
+              (((internal::block->notices.load(std::memory_order_relaxed) & plugin::NOTICE_STEADY_MAP_SIZE) != 0) ? 1 : 0);
+        } else {
+          internal::shadow_map_size_at_start =
+              ((key.plugin_read > 0 && key.plugin_read <= plugin::SHADOW_MAP_SIZE_STEPS) ? key.plugin_read : 0);
+        }
       }
+    }
+    if (!std::exchange(internal::steady_shadow_maps_read, true)) {
+      // No plain number, so the first present writes the key also where it is absent (the plugin's first-start rule ends).
+      internal::steady_shadow_maps_mirrored = internal::ReadValuesKey(internal::STEADY_SHADOW_MAPS_KEY.data(), -1).mirrored;
+    }
+    const bool steady = steady_shadows && (RowsOffered() & plugin::RowBit(plugin::ROW_STEADY_SHADOWS)) != 0;
+    if (const int key = (steady ? 1 : 0); internal::steady_shadow_maps_mirrored != key) {
+      reshade::set_config_value(nullptr, internal::VALUES_SECTION.data(), internal::STEADY_SHADOW_MAPS_KEY.data(), key);
+      internal::steady_shadow_maps_mirrored = key;
+      renodx::utils::log::i(std::format("[Total War] 64-bit Attila: engine value {}: {:#x} at the next start",
+                                        internal::STEADY_SHADOW_MAPS_KEY.data(), key));
     }
     // This start's sizes: the key's, unless the plugin wrote nothing off DX11.
     const int size_at_start = (internal::StartNotDx11() ? 0 : *internal::shadow_map_size_at_start);
-    const int size = std::clamp(shadow_map_size, 0, plugin::SHADOW_MAP_SIZE_STEPS);
+    const int size = std::clamp(shadow_map_size, plugin::SHADOW_MAP_SIZE_AUTOMATIC, plugin::SHADOW_MAP_SIZE_GAME);
     if (internal::shadow_map_size_mirrored != size) {
       reshade::set_config_value(nullptr, internal::VALUES_SECTION.data(), internal::SHADOW_MAP_SIZE_KEY.data(), size);
       internal::shadow_map_size_mirrored = size;
       renodx::utils::log::i(std::format("[Total War] 64-bit Attila: engine value {}: {:#x} at the next start (this start: {:#x})",
                                         internal::SHADOW_MAP_SIZE_KEY.data(), size, size_at_start));
     }
-    shadow_pending = (size != size_at_start);
+    // Automatic asks for a restart only for a bigger map: one that this start made too big loses nothing.
+    if (size == plugin::SHADOW_MAP_SIZE_AUTOMATIC) {
+      shadow_pending = steady && size_at_start == 0 && !internal::StartNotDx11();
+    } else {
+      shadow_pending = (((size == plugin::SHADOW_MAP_SIZE_GAME) ? 0 : size) != size_at_start);
+    }
   }
   internal::shadow_map_size_pending.store(shadow_pending, std::memory_order_relaxed);
   bool code_pending = false;
@@ -1218,17 +1252,21 @@ inline void PublishScales(const std::array<float, internal::plugin::SCALE_COUNT>
     }
   }
   active &= rows_scales;
-  if (block->scales_active.load(std::memory_order_relaxed) != active) {
+  if (const uint32_t before = block->scales_active.load(std::memory_order_relaxed); before != active) {
     block->scales_active.store(active, std::memory_order_relaxed);
-    renodx::utils::log::i(std::format("[Total War] 64-bit Attila: engine scales active {:#x}", active));
+    // The soldiers' reach comes and goes with the ray scene's room in a battle: no line for it alone.
+    if (((before ^ active) & ~(1u << plugin::SCALE_SOLDIER_REACH)) != 0) {
+      renodx::utils::log::i(std::format("[Total War] 64-bit Attila: engine scales active {:#x}", active));
+    }
   }
   if (const uint32_t notices = block->notices.load(std::memory_order_relaxed);
       (notices & ~internal::notices_logged) != 0) {
     internal::notices_logged = notices;
     renodx::utils::log::i(std::format(
-        "[Total War] 64-bit Attila: engine plugin notices {:#x} (rest pack: {}, model table full: {})", notices,
+        "[Total War] 64-bit Attila: engine plugin notices {:#x} (rest pack: {}, model table full: {}), Automatic shadow map 4096: {}", notices,
         ((notices & plugin::NOTICE_REST_PACK) != 0 ? "yes" : "no"),
-        ((notices & plugin::NOTICE_MODEL_TABLE_FULL) != 0 ? "yes" : "no")));
+        ((notices & plugin::NOTICE_MODEL_TABLE_FULL) != 0 ? "yes" : "no"),
+        ((notices & plugin::NOTICE_STEADY_MAP_SIZE) != 0 ? "yes" : "no")));
   }
   // A lane carries no address: the loader's log has the changed places.
   for (const auto& [shift, line] : {
@@ -1258,6 +1296,10 @@ inline void Install() {
 inline void Uninstall() {
   const std::unique_lock lock(internal::mutex);
   internal::Unregister();
+  // Soldiers Out of View ends with the rays; the other scales stay (PublishScales).
+  if (internal::found.load(std::memory_order_relaxed) == Found::READY && BlockV2()) {
+    internal::block->scales_active.fetch_and(~(1u << internal::plugin::SCALE_SOLDIER_REACH), std::memory_order_relaxed);
+  }
   // The block stays: the plugin is pinned, and a reader that saw READY (a row's visibility, a note) may still read it.
   internal::found.store(Found::DETACHED, std::memory_order_relaxed);
   internal::test_wanted = 0;
@@ -1267,6 +1309,7 @@ inline void Uninstall() {
   internal::render_core_written.reset();
   internal::effects_written.reset();
   internal::battle_step_written.reset();
+  internal::steady_shadows_written.reset();
   internal::contact_split_written.reset();
   internal::hand_over_written.reset();
   internal::callback_failed = false;
@@ -1280,6 +1323,7 @@ inline void Uninstall() {
   internal::sol_frame_cap_mirrored.reset();
   internal::sol_frame_cap_pending = false;
   internal::shadow_map_size_mirrored.reset();
+  internal::steady_shadow_maps_read = false;
   internal::shadow_map_size_pending = false;
   internal::shadow_cascades_mirrored.reset();
   internal::game_code_read = false;

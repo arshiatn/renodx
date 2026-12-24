@@ -29,6 +29,7 @@
 #include "../loader_api.h"
 #include "../plugin_block.h"
 #include "../sites.h"
+#include "../steady_shadows.hpp"
 #include "../tweaks.h"
 #include "../tweaks.hpp"
 
@@ -615,10 +616,10 @@ struct CaseCopy {
   }
 };
 
-// The rows whose hand-made stubs stand on held game code (sites.h HELD_RANGES): the game code row and the sprite
-// shadows row.
+// The rows whose hand-made stubs stand on held game code (sites.h HELD_RANGES), the game code row and the sprite shadows
+// row, and the two rows that go in only on the game's code as read: the steady shadow maps and Soldiers Out of View.
 inline constexpr uint32_t HELD_ROWS = [] {
-  uint32_t rows = 0;
+  uint32_t rows = RowBit(ROW_STEADY_SHADOWS) | RowBit(ROW_SOLDIERS_OUT_OF_VIEW);
   for (const HeldRange& range : HELD_RANGES) {
     rows |= RowBit(static_cast<Row>(range.row));
   }
@@ -737,8 +738,9 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     // Without a key nothing is written at these kinds but the two relays' sites: the site is in with the game's bytes.
     const bool relay_site = (site.row == ROW_SOUND_GUARD && sound_guard_in)
                             || (site.row == ROW_STEP_PIECES_FIRST && step_pieces_in);
+    const bool shadow_length = (site.label == LABEL_SHADOW_LENGTH_UNDER);
     const bool only_checked =
-        ((site.kind == SITE_PATCH && !rewritten && !relay_site) || site.kind == SITE_CHECK || site.kind == SITE_DATA);
+        ((site.kind == SITE_PATCH && !rewritten && !relay_site && !shadow_length) || site.kind == SITE_CHECK || site.kind == SITE_DATA);
     char applied_line[96];
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
                   site.address, (only_checked ? " (game's bytes kept)" : ""));
@@ -759,16 +761,17 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     char unwritten_line[112];
     std::snprintf(unwritten_line, sizeof(unwritten_line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label],
                   site.address, unwritten_words);
-    const bool held_row_check = (site.kind == SITE_CHECK && (HELD_ROWS & RowBit(static_cast<Row>(site.row))) != 0);
-    if ((site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || site.kind == SITE_SLOT_CALL || rewritten || held_row_check
+    const bool held_row_site = ((site.kind == SITE_CHECK || site.row == ROW_STEADY_SHADOWS || site.row == ROW_SOLDIERS_OUT_OF_VIEW)
+                                && (HELD_ROWS & RowBit(static_cast<Row>(site.row))) != 0);
+    if ((site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || site.kind == SITE_SLOT_CALL || rewritten || held_row_site
          || off_by_default)
         && !Logged(applied_line)) {
       Expect(Logged(unwritten_line)
                  && std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN,
                                 site.length)
                         == 0,
-             "a hand-made stub's site, call site, list sort window, check site of such a row or site of a row off by "
-             "default that is not in keeps the game's bytes and says why");
+             "a hand-made stub's site, call site, list sort window, check site of such a row, steady shadow maps' site or "
+             "site of a row off by default that is not in keeps the game's bytes and says why");
       continue;
     }
     ++sites_in;
@@ -794,6 +797,9 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     } else if (rewritten) {
       Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), code_patch->bytes.data(), site.length) == 0,
              "each rewrite in place holds its bytes");
+    } else if (shadow_length) {
+      Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), steady_shadows::POINT_SKIPPED.data(), site.length) == 0,
+             "the shadow length's site is a no-op");
     } else if (relay_site) {
       int32_t rel32 = 0;
       std::memcpy(&rel32, reinterpret_cast<const void*>(uintptr_t{site.address}), sizeof(rel32));
