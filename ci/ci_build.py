@@ -196,7 +196,7 @@ def build():
 
     code = run('configure', '--preset', f'clang-{arch}', '-DCMAKE_CXX_COMPILER=' + os.path.join(TOOLS, 'llvm', 'bin', 'clang-cl.exe').replace('\\', '/'))
     if code == 0:
-        make = ('--build', folder, '--config', 'Release', '--target', *(('twattila-shaders', 'detours') if target == 'tests' else (target,)), '--', '-k', '0')
+        make = ('--build', folder, '--config', 'Release', '--target', *(('twattila-shaders', 'detours_build') if target == 'tests' else (target,)), '--', '-k', '0')
         code = run('build', *make)
         if code != 0:  # what failed once more, with every error instead of the first 20
             run('errors', *make, CL='/clang:-ferror-limit=0')
