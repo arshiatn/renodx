@@ -1094,7 +1094,7 @@ void BuildRuntimeData() {
         .default_value = 0.f,
         .label = "Sky Debanding",
         .section = "Extra",
-        .tooltip = "Smooths the sky's banding and adds fine dither.\n"
+        .tooltip = "Smooths the battle sky's banding and adds fine dither (not the campaign map's).\n"
                    "Higher: removes wider bands, softens sky details more.",
         .labels = {"Off", "Low", "Medium", "High"},
     },
