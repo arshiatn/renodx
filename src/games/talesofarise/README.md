@@ -7,6 +7,10 @@
   Softness. Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 50 m and Path Tracing Bounces 1.
+- Fixed (Ray Tracing in the Helper): of things that look the same every one is in the rays, where it stands now, and what you
+  turned away from keeps its shadow. Use the add-on and `renodx-tw-dlaa64.exe` of one download together: with an older helper
+  things behind the camera can lose a twin's shadow, and shadows of things that are gone can stay for a while.
+  Tests: `test/tw_object_places` (the list of things against RTX Remix's rule), `test/tw_unreal_meshes` (plants beside them).
 
 The game has no HDR option; RenoDX outputs HDR10/scRGB through a swap chain proxy. Built from the
 Expeditions: Rome mod: its CombineLUTs is the same UE 4.21 shader (only two HDR output-device branches differ),
