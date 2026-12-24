@@ -5,7 +5,7 @@ param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$OutDir
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
-if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_soldier_motion' }
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_soldier_motion') (Split-Path -Leaf $repoRoot) }
 $Controls = @(
   @{ Name = 'not_copied'; Part = 'records'; From = 'native->CopySubresourceRegion(buffer.Get(), 0, 0, 0, 0, side.buffer.Get(), 0, &box);'; To = '' },
   @{ Name = 'cap'; Part = 'records'; From = 'if (end > MOST_RECORDS) return E_OUTOFMEMORY;'; To = 'if (end > FIRST_CAPACITY) return E_OUTOFMEMORY;' },

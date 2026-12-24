@@ -10,7 +10,8 @@
 // nothing to regroup).
 // Build (build.ps1): dxc -T lib_6_9 -D OPACITY_MICROMAPS -D PATH_REORDER [-D PATH_ONE_SAMPLE [-D GI_RTXDI]] -Fh
 // rt_path_ser[_one | _gi].h -Vn RT_PATH_SER[_ONE | _GI]. A value that a thread wrote to a texture is not read back past a
-// reorder without [reordercoherent] and a REORDER_SCOPE barrier (hlsl-specs 0027): hold it.
+// reorder without [reordercoherent] and a REORDER_SCOPE barrier (hlsl-specs 0027): hold it, or do as NEE-AT's votes do
+// (rt_neeat.hlsli NEEAT_VOTES).
 #define PATH_ROULETTE  // rt_path.hlsli RouletteEnds
 #include "./rt_path.hlsli"
 

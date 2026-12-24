@@ -4,7 +4,7 @@
 # dumps lack (rome2\ and thrones\, each cso\ and names.tsv as the dumps'). -CompileOnly, then -NoCompile: never the card's queue in a build slot.
 param([string]$Revision = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
   [string]$BloodPacks = "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\night_1221\shader_map\sets",
-  [string]$BuildDir = "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rome2_thrones_masks_blood",
+  [string]$BuildDir = (Join-Path "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rome2_thrones_masks_blood" (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))),
   [string]$Fxc = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe', [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
 $tree = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path

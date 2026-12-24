@@ -21,6 +21,7 @@
 #include "loader_api.h"
 #include "node_clears.hpp"
 #include "sites.h"
+#include "wait_count.hpp"
 
 // WaitOnAddress and WakeByAddressSingle, for the DLL and the tests alike.
 #pragma comment(lib, "synchronization.lib")
@@ -171,7 +172,7 @@ static void ForEachEffectType(const uint8_t* node, Visit&& visit) noexcept {
   for (uint32_t index = 0; index < capacity; ++index) {
     const uint8_t* slot = slots + (index * EFFECT_SLOT_BYTES);
     if (key_equal(slot, node + EFFECT_EMPTY_KEY) || key_equal(slot, node + EFFECT_DELETED_KEY)) continue;
-    const auto* type = *reinterpret_cast<const uint8_t* const*>(slot + EFFECT_SLOT_VALUE);
+    auto* type = *reinterpret_cast<uint8_t* const*>(slot + EFFECT_SLOT_VALUE);
     if (type != nullptr && !visit(type)) return;
   }
 }
@@ -191,6 +192,7 @@ static void Close() noexcept {
   if (seen == IDLE || seen == DONE || Cancel()) return;
   seen = RUNNING;
   if (!state.job.compare_exchange_strong(seen, STOPPING, std::memory_order_acquire) && seen != STOPPING) return;
+  wait_count::Wait wait(&wait_count::particle_fence, &wait_count::particle_fence_elsewhere);
   LARGE_INTEGER start = {};
   QueryPerformanceCounter(&start);
   uint32_t spins = 0;
@@ -199,10 +201,12 @@ static void Close() noexcept {
       ++spins;
       _mm_pause();
     } else {
+      wait.Yields();
       SwitchToThread();
     }
     seen = state.job.load(std::memory_order_acquire);
   } while (seen == RUNNING || seen == STOPPING);
+  wait.End();
   LARGE_INTEGER end = {};
   QueryPerformanceCounter(&end);
   state.fence_waits.fetch_add(1, std::memory_order_relaxed);

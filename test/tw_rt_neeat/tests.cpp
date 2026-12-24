@@ -117,12 +117,18 @@ std::string ForwardSlashes(std::string path) {
   return path;
 }
 
-using Changes = std::vector<std::pair<std::string, std::string>>;
-// A copy of a helper shader with a fault planted, its own includes still the helper's: the copy's path.
-std::string Faulty(const Paths& paths, const std::string& file, const std::string& name, const Changes& changes) {
+// A helper file's text, its lines ended by \n alone.
+std::string SourceOf(const Paths& paths, const std::string& file) {
   std::ifstream stream(paths.Helper(file), std::ios::binary);
   std::string text((std::istreambuf_iterator<char>(stream)), {});
   std::erase(text, '\r');
+  return text;
+}
+
+using Changes = std::vector<std::pair<std::string, std::string>>;
+// A copy of a helper shader with a fault planted, its own includes still the helper's: the copy's path.
+std::string Faulty(const Paths& paths, const std::string& file, const std::string& name, const Changes& changes) {
+  std::string text = SourceOf(paths, file);
   const auto replace_all = [&](const std::string& from, const std::string& to) {
     for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) text.replace(at, from.size(), to);
   };
@@ -247,7 +253,7 @@ class Lists {
   std::vector<LightPlace> last_places_;
 };
 
-void PartHost() {
+void PartHost(const Paths& paths) {
   NeeatState state;
   std::array<uint32_t, 64> seen = {};
   bool jitter_follows = true;
@@ -326,6 +332,44 @@ void PartHost() {
              && std::abs(int(real.LogRadiance - smooth.LogRadiance) + 1839) <= 1
              && (smooth.ColorTypeAndFlags & 0xFFFFFF) == 0x0040FF,
          "1 records: a NaN place and an endless reach are black, the kind, the colour, smooth against linear");
+
+  // What no picture shows: the sources' own words, each once, and a fault each of which must be seen.
+  struct Rule {
+    const char* name;
+    const char* file;
+    std::string must;
+    std::string fault;
+  };
+  const std::array rules = {
+      Rule{"the light on a surface the screen shows is picked anew each frame under NEE-AT", "rt_path.hlsli",
+           "      const bool by_frame = TORCH_NEEAT || (reuse_tests & REUSE_TEST_SEEN_LIGHTS_FRAME) != 0u;\n#else\n",
+           "      const bool by_frame = (reuse_tests & REUSE_TEST_SEEN_LIGHTS_FRAME) != 0u;\n#else\n"},
+      Rule{"its seed takes the frame then", "rt_path.hlsli",
+           "asuint(hit_key.z) ^ (by_frame ? frame * 2654435769u : 0u), DIM_SEEN_LIGHTS)",
+           "asuint(hit_key.z), DIM_SEEN_LIGHTS)"},
+      Rule{"a restored play does not take the last play's lists for its own", "rt_d3d12.hpp",
+           "    neeat_.state.Forget();\n    neeat_frame_ = UINT32_MAX;",
+           "    neeat_.state.Forget();"},
+      Rule{"the sorted paths see their own votes", "rt_neeat.hlsli",
+           "#define NEEAT_VOTES reordercoherent\n#define NEEAT_VOTE_KEPT Barrier(UAV_MEMORY, REORDER_SCOPE)\n",
+           "#define NEEAT_VOTES\n#define NEEAT_VOTE_KEPT\n"},
+      Rule{"after a pick's vote", "rt_neeat.hlsli",
+           " * path.throughput, NeeatRandom(rng));\n    NEEAT_VOTE_KEPT;\n",
+           " * path.throughput, NeeatRandom(rng));\n"},
+      Rule{"after a fire's vote", "rt_fire_hits.hlsli",
+           " by_ray, NeeatRandom(rng));\n    NEEAT_VOTE_KEPT;\n",
+           " by_ray, NeeatRandom(rng));\n"},
+  };
+  for (const Rule& rule : rules) {
+    std::string text = SourceOf(paths, rule.file);
+    const auto kept = [&text, &rule] {
+      const size_t at = text.find(rule.must);
+      return at != std::string::npos && text.find(rule.must, at + 1) == std::string::npos;
+    };
+    Report(kept(), std::format("1 {}: {}", rule.file, rule.name));
+    if (const size_t at = text.find(rule.must); at != std::string::npos) text.replace(at, rule.must.size(), rule.fault);
+    Report(!kept(), std::format("1 fault in {} caught: not \"{}\"", rule.file, rule.name));
+  }
 }
 
 double Luminance(const std::array<double, 3>& colour) {
@@ -1307,7 +1351,7 @@ int main(int argc, char** argv) {
   renodx_test::PartNames(parts, {"1", "2", "3", "4", "5"});
   const auto start = std::chrono::steady_clock::now();
   const auto done = [&start](const char* part) { std::printf("-- %s done at %.1f s\n", part, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()); };
-  if (Asked(parts, '1')) PartHost();
+  if (Asked(parts, '1')) PartHost(paths);
   gpu::Device gpu(paths.dxc);
   if (parts.find_first_of("234") != std::string::npos) {
     Lists lists(&gpu, paths, WIDTH, HEIGHT);

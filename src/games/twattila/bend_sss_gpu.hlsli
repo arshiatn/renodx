@@ -324,7 +324,7 @@ struct DispatchParameters
 	#define BEND_SSS_PRECISE
 #endif
 	// The plain march's NearLightShare (the extended forms': DispatchParameters' field) [OURS OP-051: Bend's is 0; 0.5 because
-	// of the stripes towards the sun]; tests set it (tw_screen_space_shadows case 17: 0).
+	// of the faint lines behind hills]; tests set it (tw_screen_space_shadows case 17: 0).
 #ifndef BEND_SSS_NEAR_LIGHT_SHARE
 	#define BEND_SSS_NEAR_LIGHT_SHARE 0.5
 #endif
@@ -1158,15 +1158,26 @@ struct DispatchParameters
 				{
 					// For pixels within sampling distance of the light, it is possible that sampling will
 					// overshoot the light coordinate for extended reads. We want to ignore these samples
-					// RenoDX: also those nearer the light's screen point than half the pixel's own distance: there the
-					// divide by the distance magnifies the depth's error past the shadow window (ATN, Attila: long shadows
-					// towards the sun striped along Bend's 64-pixel rings, moving with the camera).
+					// RenoDX: also those nearer the light's screen point than NearLightShare of the pixel's own distance (ATN,
+					// Attila: lines towards the sun). Over open ground they came from the sky (below); behind a hill or a wood
+					// low before the sun too few samples meet the caster there, and its shadow falls in lines too.
 #ifdef BEND_SSS_EXTENDED
 					stored_depth = sample_distance > inParameters.NearLightShare * first_sample_distance ? stored_depth : 1e10;
 #else
 					stored_depth = sample_distance > BEND_SSS_NEAR_LIGHT_SHARE * first_sample_distance ? stored_depth : 1e10;
 #endif
 				}
+#ifndef BEND_SSS_TEST_FAR_CASTS	// Test only: Bend's own march, where the far plane casts.
+				// RenoDX: the sky and the border past the screen cast nothing. Bend: a read past the screen must return "an invalid
+				// value (e.g., FarDepthValue)"; that is the sun's own depth where the far plane is at infinity, but a wall at the far
+				// plane where it is finite, which a ray to the sun passes behind near the sun's screen point: the ground was
+				// shadowed in lines. [OURS OP-322: with FarFade nothing past FarFade.y casts, where no pixel receives (below):
+				// Attila's campaign backdrop stands at 75% of the far plane.] A NaN depth stays one.
+				if (abs(inParameters.FarDepthValue - depths.x) < 1e-7
+				    || (inParameters.FarFade.y > inParameters.FarFade.x && inParameters.LightCoordinate.z > 1
+				        && inParameters.LightCoordinate.z - 1 > inParameters.FarFade.y * (inParameters.LightCoordinate.z - depths.x)))
+					stored_depth = 1e10;
+#endif
 
 				// Store the depth values in groupshared
 				int idx = (i * WAVE_SIZE) + inGroupThreadID.x;

@@ -280,7 +280,7 @@ static std::string PrepareModule(const Frame& frame, const json& event, const Ar
   twattila::frame_history::render_height.store(static_cast<uint32_t>((compute == nullptr) ? 0.0 : Value(*compute, "frame_history.render_height")));
   twattila::frame_history::effect_share.store(1.f);
   twattila::frame_history::tonemapped.store(false);
-  if (!lb::Prepare(context.Get(), device.Get(), light, light.Format, static_cast<UINT>(runtime.settings.scale), false)) return "Prepare failed";
+  if (!lb::Prepare(context.Get(), device.Get(), light, light.Format, static_cast<UINT>(runtime.settings.scale), false, {})) return "Prepare failed";
   // The bounce the event's apply read: the denoised one its own frame made (its after).
   const Copy* bounce_copy = Find(frame, event, "after", "bounce.denoised");
   if (bounce_copy == nullptr) return "no bounce.denoised after it";

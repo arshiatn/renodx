@@ -7,7 +7,7 @@
 # Out of scope (J-N1): the helper's PATH_* (its own path-constant word, translated from the bridge's, never passed raw) and
 # lights_in_bounce's unnamed literals (rt_d3d12.hpp carried_mode, 16, 32, 64): a new LIGHTS_* constant re-reads those lines.
 # Usage: bits.py <repo root> [git refs...]: the worktree's files, or each ref's (git show). Each tree must PASS and each of
-# the 11 controls applied to it must FAIL for its reason. Exit 0 PASS, 1 FAIL, 2 INVALID (a control did not fail as meant).
+# the 12 controls applied to it must FAIL for its reason. Exit 0 PASS, 1 FAIL, 2 INVALID (a control did not fail as meant).
 import re
 import subprocess
 import sys
@@ -16,22 +16,27 @@ BRIDGE = "src/games/twattila/dlaa_bridge.h"
 HELPER = "src/games/twattila/dlaa_helper/rt_d3d12.hpp"
 PREFIX = [("RT_DI_OK_", "rt_di_ok"), ("RT_DI_", "rt_di_flags"), ("RT_RESTIR_", "rt_restir_flags"),
           ("RT_PLACE_", "placement_flags"), ("RT_REFLECTION_", "rt_reflection_flags"), ("RT_SCENE_", "rt_scene_flags"),
-          ("RT_LATE_", "enum:late_layer"),
+          ("RT_LATE_", "enum:late_layer"), ("RT_VOLUME_", "enum:volume_quality"),
           ("RT_NRD_OFF_", "rt_nrd_off"), ("RT_LIST_", "rt_light_flags"), ("UPSCALER_", "enum:upscaler"), ("FG_BACKEND_", "enum:fg_backend"),  ("FSR_INPUT_", "fsr_inputs"),
-          ("HELPER_EXIT_", "enum:helper_exit"), ("READY_", "enum:ready"), ("WARM_", "warm_features")]
+          ("HELPER_EXIT_", "enum:helper_exit"), ("READY_", "enum:ready"), ("WARM_", "warm_features"),
+          ("RT_MASK_", "mask_word")]
 REGIONS = [("struct RtCapture", "capture_flags"), ("// Request flags.", "rt_flags"), ("// Path flags (v8).", "rt_path_flags"),
            ("// Reflection flags", None)]
 NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIGHT", "RT_CAPTURES", "RT_DRAWN", "RT_SMOKE_MAP_SIZE", "RT_SMOKE_MAP_LAYERS", "RT_SMOKE_VIEW_TEXELS",
-             "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LISTED_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT",
+             "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LISTED_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT", "RT_NO_BODY", "RT_BODIES_VERSION",
              "RT_PLACEMENTS", "RT_COMPACT_DRAWS", "RT_NEW_SETS", "RT_CLUSTER_DATA_BYTES", "RT_CLUSTER_TRIANGLES",
              "RT_CLUSTER_VERTICES", "RT_DYNAMIC_TRIANGLES", "RT_DYNAMIC_CLUSTERS", "RT_CAPTURE_CLUSTER_TRIANGLES",
-             "RT_DYNAMIC_UVS", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS", "RT_SET_POSES_VERSION"}
-FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_RANGE_SHIFT": 2}  # a shift and its field's width in bits
+             "RT_DYNAMIC_UVS", "MASKS_VERSION", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS", "RT_SET_POSES_VERSION",
+             "RT_VOLUME_ANSWER_FRAMES", "RT_VOLUME_VERSION", "RT_VOLUME_SLICES"}
+FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_RANGE_SHIFT": 2,
+          "LIGHTS_NEEAT_CANDIDATES_SHIFT": 3, "LIGHTS_NEEAT_RAYS_SHIFT": 2,
+          "RT_MASK_CHANNEL_SHIFT": 2, "RT_MASK_ADDRESS_U_SHIFT": 2, "RT_MASK_ADDRESS_V_SHIFT": 2}  # a shift and its field's width in bits
+FIELD_MASKS = {"RT_MASK_ID"}  # a field given by its bits
 # Values that waiting branches and written designs have taken; each goes when its constant lands (R-2412, coordinator 12-22).
 RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 64: "guided paths",
                          2048: "short history", 4096: "fog volume",
                          8192: "fog volume array", 1 << 31: "control"},
-            "rt_di_flags": {256: "smoke fallback", 1024: "fog smoke", 2048: "before the bounce",
+            "rt_di_flags": {256: "smoke fallback", 2048: "before the bounce",
                             4096: "NRD torches", 8192: "fog volume"},
             "rt_nrd_off": {16: "reflections whole", 32: "pair"}}
 HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRACE_PART_SUN": "rt_flags",
@@ -41,7 +46,9 @@ HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRA
                 "LIGHTS_RATIO_BITS": "lights_in_bounce", "LIGHTS_REGIR": "lights_in_bounce",
                 "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce", "LIGHTS_TAIL_SKY": "lights_in_bounce",
                 "LIGHTS_SHORT_RANGE": "lights_in_bounce", "LIGHTS_RECONSTRUCTED": "lights_in_bounce",
-                "LIGHTS_LOBE_GUIDE": "lights_in_bounce", "LIGHTS_ALL": "lights_in_bounce"}
+                "LIGHTS_LOBE_GUIDE": "lights_in_bounce", "LIGHTS_ALL": "lights_in_bounce",
+                "LIGHTS_NEEAT": "lights_in_bounce", "LIGHTS_NEEAT_CANDIDATES_SHIFT": "lights_in_bounce",
+                "LIGHTS_NEEAT_RAYS_SHIFT": "lights_in_bounce"}
 # The baseline (12.6): bit, the two names, the helper's code that gives the reason, the reason. Added only with that code.
 BASELINE = [
   (25, "RT_START_PAST", "TRACE_SHEETS", r"static_assert\(TRACE_SHEETS == dlaa_bridge::RT_START_PAST\)",
@@ -116,6 +123,8 @@ def check(bridge, helper):
     for name, v in members:
       if name in FIELDS:
         got = range(v, v + FIELDS[name])
+      elif name in FIELD_MASKS:
+        got = [b for b in range(32) if v >> b & 1]
       elif v == 0 or v & (v - 1):
         problems.append(f"{word}: {name} = {v} not one bit")
         continue
@@ -144,7 +153,7 @@ def sheets_pair(helper):
     "  static_assert(TRACE_SHEETS == dlaa_bridge::RT_START_PAST);  // its bit, masked out of the trace's flags")
 
 
-# The 11 controls (12.2's six, the re-check's three, J-N2; j: the unify review's U-4; k: R-2412's reserved request bits): name, edit (bridge, helper) -> (bridge, helper), expected reason.
+# The 12 controls (12.2's six, the re-check's three, J-N2; j: the unify review's U-4; k: R-2412's reserved request bits; l: a mask's word): name, edit (bridge, helper) -> (bridge, helper), expected reason.
 CONTROLS = [
   ("a: a second RT_SCENE_* on the last one's value (the merge case, hab's 8 and w1_hcp's 16 moved onto 8)",
    lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_SCENE_\w+ = (?:1u << )?\d+;(?![\s\S]*^constexpr uint32_t RT_SCENE_)",
@@ -186,6 +195,9 @@ CONTROLS = [
   ("k: RT_DI_NEW = 4096 (a reserved request value)",
    lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_START_PAST = .*$", "constexpr uint32_t RT_DI_NEW = 4096;"), he),
    r"rt_di_flags: bit 12 (reserved:NRD torches and RT_DI_NEW|\w+ and RT_DI_NEW|RT_DI_NEW and \w+)"),
+  ("l: RT_MASK_NEW at 1u << 22 (the second bit of the V address field)",
+   lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_MASK_REWRITTEN = .*$", "constexpr uint32_t RT_MASK_NEW = 1u << 22;"), he),
+   r"mask_word: bit 22 RT_MASK_ADDRESS_V_SHIFT and RT_MASK_NEW"),
 ]
 
 

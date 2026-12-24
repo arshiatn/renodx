@@ -5,8 +5,8 @@
 # -Expect exact (default: the helper since its fixes) | now (the old helper's values hold, the exact ones fail: the bias seen).
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
 # -NoLock: the caller already holds the GPU lock.
-# -CompileOnly, then -NoCompile: the exe (in a build slot), then its run.
-param([string]$Bin = '', [ValidateSet('exact', 'now')][string]$Expect = 'exact', [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile)
+# -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run. -Out: the test program's folder.
+param([string]$Bin = '', [ValidateSet('exact', 'now')][string]$Expect = 'exact', [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_open_sky'
@@ -15,7 +15,7 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder, one a worktree: two lanes may build this test at once.
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_open_sky'
-$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
+$testBuild = if ($Out -ne '') { $Out } else { Join-Path $testBuild (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 if (-not $NoCompile) {
@@ -30,7 +30,7 @@ if ($NoLock) {
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
   # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_rt_open_sky $Expect (GPU)" -Kind shared -SettleS 0 -Lock $Lock
+  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_rt_open_sky $Expect (GPU)" -Kind shared -SettleS 0 -NeedVramGb 5 -NeedRamGb 2 -Lock $Lock
 } else {
   "No $lockModule`: the GPU run without the lock."
 }

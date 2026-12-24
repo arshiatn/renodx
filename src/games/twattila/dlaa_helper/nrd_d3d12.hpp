@@ -132,7 +132,7 @@ class Nrd12 {
     const auto pool = [&](const nrd::TextureDesc* textures, uint32_t count, std::vector<Texture>* made) {
       made->resize(count);
       for (uint32_t index = 0; index < count; ++index) {
-        if (!Make(FORMATS[static_cast<size_t>(textures[index].format)], textures[index].downsampleFactor, &(*made)[index])) return false;
+        if (!Make(NRD_FORMATS[static_cast<size_t>(textures[index].format)], textures[index].downsampleFactor, &(*made)[index])) return false;
       }
       return true;
     };
@@ -190,45 +190,22 @@ class Nrd12 {
   bool Run(ID3D12GraphicsCommandList* list, UINT slot, const std::array<float, 16>& view_projection, const std::array<float, 4>& eye,
            const std::array<float, 2>& drawn_jitter, uint32_t frame,
            bool restart, uint32_t width, uint32_t height, float units_per_metre, const void* settings, ID3D12Resource* screen_motion) {
-    const bool first = frame_index_ == 0;
+    const bool first = runs_ == 0;
     nrd::CommonSettings common = {};
     NrdView view = {};
     if (!NrdCamera(view_projection, eye, drawn_jitter, width, height, first ? nullptr : &last_view_, &view, &common)) return false;
     const uint32_t frames_since_reset = FramesSinceReset(frame, restart);
-    // Motion [OFFICIAL: NRD README IN_MV "old = new + MV", non-jittered; NRDSettings.h motionVectorScale "pixelUvPrev =
-    // pixelUv + mv.xy"; main :3459-3460]: the caller's pixels over the rect. Without it, zero world-space motion
-    // [OFFICIAL: README "NRD can track camera motion internally"]: NRD reprojects by the matrices alone.
-    // [OURS OP-257: z 0, 2D motion, where the sample's is 2.5D (main :3461): the add-ons' motion holds no view depth's
-    // change yet; it comes with the motion lane (R-2381). NRD README.md:890: 2D motion "can lead to massive history reset on
-    // moving objects".]
     const bool screen_space = screen_motion != nullptr;
-#if defined(CONTROL_NRD_MOTION_UNSCALED)
-    // CONTROL (tests only, R-1022's A/B): the pixels taken as uv.
-    common.motionVectorScale[0] = screen_space ? 1.f : 0.f;
-    common.motionVectorScale[1] = screen_space ? 1.f : 0.f;
-#else
-    common.motionVectorScale[0] = screen_space ? 1.f / static_cast<float>(std::max(width, 1u)) : 0.f;
-    common.motionVectorScale[1] = screen_space ? 1.f / static_cast<float>(std::max(height, 1u)) : 0.f;
-#endif
-    common.motionVectorScale[2] = 0.f;
-    common.isMotionVectorInWorldSpace = !screen_space;
-    common.resourceSize[0] = static_cast<uint16_t>(width_);
-    common.resourceSize[1] = static_cast<uint16_t>(height_);
-    common.resourceSizePrev[0] = static_cast<uint16_t>(width_);
-    common.resourceSizePrev[1] = static_cast<uint16_t>(height_);
-    common.rectSize[0] = static_cast<uint16_t>(width);
-    common.rectSize[1] = static_cast<uint16_t>(height);
-    common.rectSizePrev[0] = static_cast<uint16_t>(first ? width : last_width_);
-    common.rectSizePrev[1] = static_cast<uint16_t>(first ? height : last_height_);
-    common.denoisingRange = denoising_range;
-    common.disocclusionThresholdAlternate = 0.1f;  // main :3477
-    common.strandMaterialID = NRD_STRAND_MATERIAL;
-    common.strandThickness = NRD_STRAND_METRES * units_per_metre;
-    // [OURS OP-258: isHistoryConfidenceAvailable stays off, where the sample has it with SHaRC (main :3483): its confidence is made of
-    // the gradient of paths in SHaRC's update, whose passes are planned and not built yet (R-2760).]
-    common.frameIndex = frame_index_;
-    common.accumulationMode = (frames_since_reset == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE;
-    common.timeDeltaBetweenFrames = fixed_frame_ms;
+    NrdCommon({.textures = {width_, height_},
+               .rect = {width, height},
+               .last_rect = {first ? width : last_width_, first ? height : last_height_},
+               .units_per_metre = units_per_metre,
+               .screen_motion = screen_space,
+               .index = frame,  // one number for every denoiser of a frame [NV: main :3480; RTXPT Sample.cpp:3625] (R-2917)
+               .since_reset = frames_since_reset,
+               .denoising_range = denoising_range,
+               .fixed_ms = fixed_frame_ms},
+              &common);
     if (nrd::SetCommonSettings(*instance_, common) != nrd::Result::SUCCESS || nrd::SetDenoiserSettings(*instance_, IDENTIFIER, settings) != nrd::Result::SUCCESS) return false;
     const nrd::DispatchDesc* dispatches = nullptr;
     uint32_t dispatch_count = 0;
@@ -242,7 +219,7 @@ class Nrd12 {
         || first_table + dispatch_count + 1 > MAX_TABLES) {
       return false;
     }
-    ++frame_index_;
+    ++runs_;
     frames_since_reset_ = frames_since_reset;
     last_frame_ = frame;
     last_width_ = width;
@@ -311,7 +288,7 @@ class Nrd12 {
 
   // NrdFramesSinceReset, for the settings of the Run of `frame`.
   uint32_t FramesSinceReset(uint32_t frame, bool restart) const {
-    return NrdFramesSinceReset({.frames = frame_index_, .since_reset = frames_since_reset_, .last_frame = last_frame_}, frame, restart);
+    return NrdFramesSinceReset({.frames = runs_, .since_reset = frames_since_reset_, .last_frame = last_frame_}, frame, restart);
   }
 
   // NrdFps by `clock` or the fixed frame time.
@@ -319,9 +296,9 @@ class Nrd12 {
 
   // The caller's finishing pass after Run, on its root signature: t0 this object's `output`, t1 the caller's `shown` as
   // the format `shown_view` says (in a state it can be read in; null: this object's IN_VIEWZ), u0 the caller's `written`
-  // (a UAV now), over the rect. `second`: u1, a UAV too (null: a null view).
+  // (a UAV now), over the rect. `second`: u1, a UAV too (null: a null view). `light_packed`: rt_nrd_finish.hlsl's.
   void Finish(ID3D12GraphicsCommandList* list, nrd::ResourceType output, ID3D12Resource* shown, const D3D12_SHADER_RESOURCE_VIEW_DESC& shown_view, ID3D12Resource* written, DXGI_FORMAT written_format,
-              ID3D12Resource* second = nullptr, DXGI_FORMAT second_format = DXGI_FORMAT_R8G8B8A8_UNORM) {
+              ID3D12Resource* second = nullptr, DXGI_FORMAT second_format = DXGI_FORMAT_R8G8B8A8_UNORM, uint32_t light_packed = 0) {
     const UINT table = TableStart();
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
     Shown(&own_[output], table, 0, &barriers);
@@ -337,11 +314,24 @@ class Nrd12 {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC second_view = {.Format = second_format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
       device_->CreateUnorderedAccessView(second, nullptr, &second_view, Cpu(table + srv_count_ + 1));
     }
+    const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;
+    std::memcpy(constants_data_ + offset, &light_packed, sizeof(light_packed));
+    list->SetComputeRootConstantBufferView(0, constants_->GetGPUVirtualAddress() + offset);
     list->SetComputeRootDescriptorTable(1, Gpu(table));
     list->SetPipelineState(finish_.Get());
     list->Dispatch((last_width_ + 7) / 8, (last_height_ + 7) / 8, 1);
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
     list->ResourceBarrier(1, &uav_barrier);
+  }
+
+  // Finish where this frame's Run refused a checkerboard's light (R16G16B16A16_FLOAT, width x height): this object's packed input, stretched
+  // over the picture. The next Run misses this frame, so it restarts, whatever the last rect was.
+  void FinishRefused(ID3D12GraphicsCommandList* list, UINT slot, ID3D12Resource* positions, const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* written,
+                     uint32_t width, uint32_t height) {
+    BindWithoutRun(list, slot);
+    last_width_ = width;
+    last_height_ = height;
+    Finish(list, nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST, positions, positions_view, written, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM, 2);
   }
 
   // The finishing pass of REBLUR_DIFFUSE_SH (rt_nrd_finish_sh.hlsl), at `width` x `height` render pixels, `scale` of them a
@@ -385,21 +375,14 @@ class Nrd12 {
   // The finishing pass of the pair (rt_nrd_finish.hlsl NRD_FINISH_PAIR; REBLUR_DIFFUSE_SPECULAR), width x height: t0 / t1 this
   // object's two outputs (`denoised` off, or a Run that refused: its packed inputs), t2 its IN_VIEWZ, t3 `light_surface`
   // (RGBA32_UINT) and t4 `positions` (as `positions_view` says), both readable now; u0 `bounce` (R16G16B16A16_FLOAT) and u1
-  // `light` (as `light_format`), UAVs now; null for what `flags` leave out. `ran`: this frame's Run on `list` returned true; if
-  // not, this pass sets the heap, the root signature and `slot`'s first table, which Run sets only when it goes through. `flags`:
+  // `light` (as `light_format`), UAVs now; null for what `flags` leave out. `ran`: this frame's Run on `list` returned true. `flags`:
   // rt_nrd_pair.h PAIR_*. `strength`: read with PAIR_PATHS alone, above 0 then (at 0 no light gets through the bounce: the
   // caller leaves PAIR_PATHS out and the torches come finished in `light`).
   void FinishPair(ID3D12GraphicsCommandList* list, UINT slot, bool ran, bool denoised, ID3D12Resource* light_surface, ID3D12Resource* positions,
                   const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* bounce, ID3D12Resource* light, DXGI_FORMAT light_format,
                   uint32_t width, uint32_t height, float strength, uint32_t flags) {
     assert(srv_count_ >= 5 && uav_count_ >= 2 && ((flags & PAIR_PATHS) == 0 || strength > 0.f));
-    if (!ran) {
-      slot_ = slot;
-      next_table_ = 0;
-      ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
-      list->SetDescriptorHeaps(1, heaps);
-      list->SetComputeRootSignature(root_.Get());
-    }
+    if (!ran) BindWithoutRun(list, slot);
     const UINT table = TableStart();
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
     Shown(&own_[(ran && denoised) ? nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST : nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST], table, 0, &barriers);
@@ -459,11 +442,8 @@ class Nrd12 {
   // (rt_d3d12.hpp EnsureNrd, RENODX_TW_NRD_FIXED_FRAME_TIME).
   static constexpr float STEADY_FRAME_MS = 16.66f;
   float fixed_frame_ms = 0.f;
-  // World units: the view depth from which a pixel is no surface (the sky's, rt_nrd_front.hlsl SKY_VIEW_Z, is past it).
-  // [OURS OP-259: no caller sets it: past every surface, where the sample's is 4 x its scene's radius (main :391-393, :3475).
-  // NRD's shaders ask it only whether a pixel is a surface; the screen shows surfaces that no ray tracing scene here holds,
-  // and by that scene's radius those would count as sky.]
-  float denoising_range = 1.0000831e6f;
+  // NrdFrame's.
+  float denoising_range = NRD_DENOISING_RANGE;
 
 #if __has_include("rt_recorder_build.h")
   // The recorder's (rt_d3d12.hpp): the history (the permanent pool's textures, resting in their states), the last frame's
@@ -486,11 +466,11 @@ class Nrd12 {
     return history;
   }
   Kept Saved() const {
-    return {.frame_index = frame_index_, .last_frame = last_frame_, .last_width = last_width_, .last_height = last_height_,
+    return {.frame_index = runs_, .last_frame = last_frame_, .last_width = last_width_, .last_height = last_height_,
             .last_view_to_clip = last_view_.view_to_clip, .last_world_to_view = last_view_.world_to_view, .last_jitter = last_view_.jitter, .last_eye = last_view_.eye};
   }
   void Restore(const Kept& kept) {
-    frame_index_ = kept.frame_index;
+    runs_ = kept.frame_index;
     // At most this many frames since its last reset: its frames after the first (a recording's fields hold no more; they
     // stay as they are so that the older recordings still fit).
     frames_since_reset_ = std::max(kept.frame_index, 1u) - 1;
@@ -504,7 +484,7 @@ class Nrd12 {
     common.isMotionVectorInWorldSpace = true;
     common.denoisingRange = denoising_range;
     common.timeDeltaBetweenFrames = fixed_frame_ms;
-    common.frameIndex = frame_index_ - 1;
+    common.frameIndex = last_frame_;
     nrd::SetCommonSettings(*instance_, common);
   }
 #endif
@@ -518,20 +498,6 @@ class Nrd12 {
   static constexpr nrd::Identifier IDENTIFIER = 1;
   // At most this many dispatches a request (with its clearing frame and the finishing pass).
   static constexpr UINT MAX_TABLES = 96;
-  // nrd::Format's order.
-  static constexpr std::array<DXGI_FORMAT, static_cast<size_t>(nrd::Format::MAX_NUM)> FORMATS = {
-      DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_SNORM, DXGI_FORMAT_R8_UINT, DXGI_FORMAT_R8_SINT,
-      DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8_SNORM, DXGI_FORMAT_R8G8_UINT, DXGI_FORMAT_R8G8_SINT,
-      DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_SNORM, DXGI_FORMAT_R8G8B8A8_UINT, DXGI_FORMAT_R8G8B8A8_SINT, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-      DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16_SNORM, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R16_SINT, DXGI_FORMAT_R16_FLOAT,
-      DXGI_FORMAT_R16G16_UNORM, DXGI_FORMAT_R16G16_SNORM, DXGI_FORMAT_R16G16_UINT, DXGI_FORMAT_R16G16_SINT, DXGI_FORMAT_R16G16_FLOAT,
-      DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R16G16B16A16_SNORM, DXGI_FORMAT_R16G16B16A16_UINT, DXGI_FORMAT_R16G16B16A16_SINT, DXGI_FORMAT_R16G16B16A16_FLOAT,
-      DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32_SINT, DXGI_FORMAT_R32_FLOAT,
-      DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R32G32_SINT, DXGI_FORMAT_R32G32_FLOAT,
-      DXGI_FORMAT_R32G32B32_UINT, DXGI_FORMAT_R32G32B32_SINT, DXGI_FORMAT_R32G32B32_FLOAT,
-      DXGI_FORMAT_R32G32B32A32_UINT, DXGI_FORMAT_R32G32B32A32_SINT, DXGI_FORMAT_R32G32B32A32_FLOAT,
-      DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R10G10B10A2_UINT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R9G9B9E5_SHAREDEXP,
-  };
 
   bool Make(DXGI_FORMAT format, uint32_t downsample, Texture* texture) const {
     const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
@@ -557,6 +523,15 @@ class Nrd12 {
                                                            .StateAfter = after}};
     texture->state = after;
     return barrier;
+  }
+  // Before a finishing pass where this frame's Run refused: the heap, the root signature and `slot`'s first table, which Run sets only when it
+  // goes through.
+  void BindWithoutRun(ID3D12GraphicsCommandList* list, UINT slot) {
+    slot_ = slot;
+    next_table_ = 0;
+    ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(root_.Get());
   }
   UINT TableStart() { return ((slot_ * MAX_TABLES) + next_table_++) * (srv_count_ + uav_count_); }
   D3D12_CPU_DESCRIPTOR_HANDLE Cpu(UINT index) const { return {heap_->GetCPUDescriptorHandleForHeapStart().ptr + (SIZE_T{index} * descriptor_size_)}; }
@@ -597,7 +572,7 @@ class Nrd12 {
   uint32_t constants_size_ = 0;
   uint32_t width_ = 0;
   uint32_t height_ = 0;
-  uint32_t frame_index_ = 0;
+  uint32_t runs_ = 0;  // 0: none yet
   uint32_t frames_since_reset_ = 0;
   uint32_t last_frame_ = 0;
   uint32_t last_width_ = 0;

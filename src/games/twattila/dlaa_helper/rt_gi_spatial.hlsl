@@ -13,13 +13,14 @@
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-  if (id.x >= bounce_width || id.y >= bounce_height) return;
-  const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
+  const uint2 texel = GiPixel(id.xy);
+  if (texel.x >= bounce_width || texel.y >= bounce_height) return;
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(texel), false);
   RTXDI_GIReservoir reservoir = RTXDI_EmptyGIReservoir();
   if (RAB_IsSurfaceValid(surface)) {
     reservoir = RTXDI_LoadGIReservoir(GiReservoirParameters(), id.xy, GI_ARRAY(GI_SPATIAL_INPUT));
-    RTXDI_RandomSamplerState rng = GiSampler(id.xy, DIM_GI_SPATIAL);
-    reservoir = RTXDI_GISpatialResampling(id.xy, surface, GI_ARRAY(GI_SPATIAL_INPUT), reservoir, rng, GiRuntimeParameters(), GiReservoirParameters(),
+    RTXDI_RandomSamplerState rng = GiSampler(texel, DIM_GI_SPATIAL);
+    reservoir = RTXDI_GISpatialResampling(texel, surface, GI_ARRAY(GI_SPATIAL_INPUT), reservoir, rng, GiRuntimeParameters(), GiReservoirParameters(),
                                           gi_spatial);
   }
   StoreGiReservoir(reservoir, id.xy, GI_SPATIAL_OUTPUT);

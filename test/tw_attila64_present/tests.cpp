@@ -18,10 +18,12 @@
 // 4. Window, device, flip swap chain (RGBA8, 2 buffers), the picture (RGBA8, SRV | RT) and its depth.
 // 5-7. Frames into the picture, the loader's copy into buffer 0 and its 8-bit overlay, a mode change, a new window.
 // Then the captures (zz_capture) against the reference of the swap chain proxy.
+// 8. again: the game's device released (every add-on unloaded and freed), then 4 to 7 once more on a new device, as after a lost
+//    card: the new image of the add-on finds the engine values as the one before left them.
 // Usage: attila64.exe d3d11 <1320|fixed> <upgraded|plain|broken|no_overlay> [pitch8]
 //        [image_none|image_badmagic|image_table] [plugin [plugin_calls] [grass_scales|grass_scales_tree]
-//        [building_lod] [tree_value_written|tree_value_kept] [sprite_scales] [core_wanted_<bits>] [soldier_scale_<value>]] [perffix] [plain_empty]
-//        [loader_shot_kept] [gpu]
+//        [building_lod] [tree_value_written|tree_value_kept] [tree_metres_<value>] [sprite_scales] [core_wanted_<bits>] [soldier_scale_<value>]] [perffix] [plain_empty]
+//        [loader_shot_kept] [again] [gpu]
 //        attila64.exe d3d11 fixed upgraded hdr_switch   (R-475: Windows HDR switched while the game runs, scripted: HdrScript)
 //        attila64.exe d3d12 [gpu]   (C4: frames written; run.ps1 compares them with a run without the add-on)
 //        attila64.exe opengl        (C6: as C4, GPU only)
@@ -1259,7 +1261,16 @@ int main(int argc, char** argv) {
     if (has("plain")) expect = Expect::PLAIN;
     if (has("broken")) expect = Expect::BROKEN;
     if (has("no_overlay")) expect = Expect::NO_OVERLAY;
-    result = RunD3D11(fixed_form, expect, has("pitch8"), has("loader_shot_kept"), has("hdr_switch"));
+    const auto run_game = [&] { return RunD3D11(fixed_form, expect, has("pitch8"), has("loader_shot_kept"), has("hdr_switch")); };
+    result = run_game();
+    if (result == 0 && has("again")) {
+      // Not freed: the second run meets the same image, which still knows the game's values, and the case proves nothing.
+      CheckAddonsFreed("the game's device", 3);
+      // The new zz_capture counts from 1 again: no frame of the first run stands in for a missing one.
+      for (uint32_t present = 1; fs::remove(here / std::format("capture_{:05}.raw", present)); ++present) {
+      }
+      result = run_game();
+    }
   }
   if (plugin != nullptr) {
     const auto block_export = reinterpret_cast<twattila::attila64_plugin::BlockExportFn>(
@@ -1324,6 +1335,15 @@ int main(int argc, char** argv) {
       if (std::format("{}", soldier_parts) != expected_value) {
         Fail(std::format("scale 25 {}, expected {}", soldier_parts, expected_value));
       }
+    }
+    // tree_metres_<value> (shortest float form): Campaign Tree Detail's value as the add-on left it: the game's 100 m times the row,
+    // once, however many images of the add-on came and went (again).
+    if (const auto expected = std::ranges::find_if(args, [](std::string_view arg) { return arg.starts_with("tree_metres_"); });
+        expected != args.end()) {
+      const auto metres_export = reinterpret_cast<float (*)()>(GetProcAddress(plugin, "renodx_f7_tree_lod_metres"));
+      const std::string metres = (metres_export != nullptr ? std::format("{}", metres_export()) : "none");
+      std::cout << "  plugin: Campaign Tree Detail's value " << metres << " m\n";
+      if (metres != expected->substr(std::string_view("tree_metres_").size())) Fail(std::format("Campaign Tree Detail's value {} m: {}", metres, *expected));
     }
     if (has("tree_value_written") || has("tree_value_kept")) {
       const auto written_export = reinterpret_cast<bool (*)()>(GetProcAddress(plugin, "renodx_f7_tree_lod_written"));

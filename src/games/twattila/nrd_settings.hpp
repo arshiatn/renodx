@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <dxgiformat.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -80,11 +82,17 @@ static constexpr float NRD_QUARTER_SIGMA_SCALE = 4.f;
 static constexpr float NRD_STRAND_MATERIAL = 2.f;
 static constexpr float NRD_STRAND_METRES = 80e-6f;
 
+// RTXDI's checkerboard field, Black's, of the frame NRD knows by `frame_index`: 1 in odd frames, 2 in even ones [NV: RTXDI-Library
+// ReSTIRDI.cpp:257-271]; with NRD's BLACK both mean the same pixels (dlaa_helper/rt_checkerboard.hlsli).
+constexpr uint32_t NrdCheckerboardField(uint32_t frame_index) { return ((frame_index & 1u) != 0) ? 1u : 2u; }
+
 // REBLUR's for the Light Bounce and the reflections (main :547-556, :1771-1789). `units_per_metre`: the campaign's world unit
 // is 25 m [NV: NRDSettings.h "if "unit" is not "meter", all default values must be converted"]; must equal the front's
 // parameters (rt_scene.hlsli ReblurHitDistanceParameters). `quarter`: one pixel of four, or fewer, is traced. `seconds`: the
-// history's length. `lobe_factor`: NRD_RESOLVED_LOBE_FACTOR for an SH signal that is resolved, else 1.
-inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_reset, float units_per_metre, bool quarter, float seconds, float lobe_factor) {
+// history's length. `lobe_factor`: NRD_RESOLVED_LOBE_FACTOR for an SH signal that is resolved, else 1. `checkerboard`: BLACK with
+// RTXDI's Black field from the same counter [NV: RTXDI FullSample SceneRenderer.cpp:1499-1511; NRD-Sample's own is off, main :549].
+inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_reset, float units_per_metre, bool quarter, float seconds, float lobe_factor,
+                                               nrd::CheckerboardMode checkerboard = nrd::CheckerboardMode::OFF) {
   const uint32_t frames = std::min({std::max(nrd::GetMaxAccumulatedFrameNum(seconds, fps), 1u), frames_since_reset, NRD_MAX_FRAMES});
   return {
       .hitDistanceParameters = {.A = NRD_HIT_DISTANCE_METRES * units_per_metre},
@@ -100,6 +108,7 @@ inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_
       // leaves, whose depth test is the wide one.
       .minMaterialForDiffuse = 0.f,
       .minMaterialForSpecular = NRD_STRAND_MATERIAL,
+      .checkerboardMode = checkerboard,
   };
 }
 
@@ -237,6 +246,75 @@ inline bool NrdCamera(const std::array<float, 16>& view_projection, const std::a
   common->cameraJitterPrev[1] = before.jitter[1];
   *now = view;
   return true;
+}
+
+// nrd::Format's order: what a denoiser's pools are made of, on either interface.
+static constexpr std::array<DXGI_FORMAT, static_cast<size_t>(nrd::Format::MAX_NUM)> NRD_FORMATS = {
+    DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_SNORM, DXGI_FORMAT_R8_UINT, DXGI_FORMAT_R8_SINT,
+    DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8_SNORM, DXGI_FORMAT_R8G8_UINT, DXGI_FORMAT_R8G8_SINT,
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_SNORM, DXGI_FORMAT_R8G8B8A8_UINT, DXGI_FORMAT_R8G8B8A8_SINT, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+    DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16_SNORM, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R16_SINT, DXGI_FORMAT_R16_FLOAT,
+    DXGI_FORMAT_R16G16_UNORM, DXGI_FORMAT_R16G16_SNORM, DXGI_FORMAT_R16G16_UINT, DXGI_FORMAT_R16G16_SINT, DXGI_FORMAT_R16G16_FLOAT,
+    DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R16G16B16A16_SNORM, DXGI_FORMAT_R16G16B16A16_UINT, DXGI_FORMAT_R16G16B16A16_SINT, DXGI_FORMAT_R16G16B16A16_FLOAT,
+    DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32_SINT, DXGI_FORMAT_R32_FLOAT,
+    DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R32G32_SINT, DXGI_FORMAT_R32G32_FLOAT,
+    DXGI_FORMAT_R32G32B32_UINT, DXGI_FORMAT_R32G32B32_SINT, DXGI_FORMAT_R32G32B32_FLOAT,
+    DXGI_FORMAT_R32G32B32A32_UINT, DXGI_FORMAT_R32G32B32A32_SINT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R10G10B10A2_UINT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R9G9B9E5_SHAREDEXP,
+};
+
+// World units: the view depth from which a pixel is no surface (the sky's, rt_nrd_front.hlsl SKY_VIEW_Z, is past it).
+// [OURS OP-259: no caller sets another: past every surface, where the sample's is 4 x its scene's radius (main :391-393, :3475).
+// NRD's shaders ask it only whether a pixel is a surface; the screen shows surfaces that no ray tracing scene here holds,
+// and by that scene's radius those would count as sky.]
+static constexpr float NRD_DENOISING_RANGE = 1.0000831e6f;
+
+// What NRD is told of a frame beside its cameras.
+struct NrdFrame {
+  std::array<uint32_t, 2> textures = {};   // the inputs' and outputs' size
+  std::array<uint32_t, 2> rect = {};       // the part of them this frame fills
+  std::array<uint32_t, 2> last_rect = {};  // the last frame's (the first frame: its own)
+  float units_per_metre = 1.f;
+  bool screen_motion = false;  // IN_MV holds this frame's motion, pixels of the rect; false: zeros, the camera's alone
+  uint32_t index = 0;          // the frame's number, 1 more each frame
+  uint32_t since_reset = 0;    // NrdFramesSinceReset
+  float denoising_range = NRD_DENOISING_RANGE;
+  float fixed_ms = 0.f;  // the frame's time; 0: NRD's own clock
+};
+
+// `common` but for NrdCamera's part.
+inline void NrdCommon(const NrdFrame& frame, nrd::CommonSettings* common) {
+  // Motion [OFFICIAL: NRD README IN_MV "old = new + MV", non-jittered; NRDSettings.h motionVectorScale "pixelUvPrev =
+  // pixelUv + mv.xy"; main :3459-3460]: the caller's pixels over the rect. Without it, zero world-space motion
+  // [OFFICIAL: README "NRD can track camera motion internally"]: NRD reprojects by the matrices alone.
+  // [OURS OP-257: z 0, 2D motion, where the sample's is 2.5D (main :3461): the add-ons' motion holds no view depth's
+  // change yet; it comes with the motion lane (R-2381). NRD README.md:890: 2D motion "can lead to massive history reset on
+  // moving objects".]
+#if defined(CONTROL_NRD_MOTION_UNSCALED)
+  // CONTROL (tests only, R-1022's A/B): the pixels taken as uv.
+  common->motionVectorScale[0] = frame.screen_motion ? 1.f : 0.f;
+  common->motionVectorScale[1] = frame.screen_motion ? 1.f : 0.f;
+#else
+  common->motionVectorScale[0] = frame.screen_motion ? 1.f / static_cast<float>(std::max(frame.rect[0], 1u)) : 0.f;
+  common->motionVectorScale[1] = frame.screen_motion ? 1.f / static_cast<float>(std::max(frame.rect[1], 1u)) : 0.f;
+#endif
+  common->motionVectorScale[2] = 0.f;
+  common->isMotionVectorInWorldSpace = !frame.screen_motion;
+  for (size_t axis = 0; axis < 2; ++axis) {
+    common->resourceSize[axis] = static_cast<uint16_t>(frame.textures[axis]);
+    common->resourceSizePrev[axis] = static_cast<uint16_t>(frame.textures[axis]);
+    common->rectSize[axis] = static_cast<uint16_t>(frame.rect[axis]);
+    common->rectSizePrev[axis] = static_cast<uint16_t>(frame.last_rect[axis]);
+  }
+  common->denoisingRange = frame.denoising_range;
+  common->disocclusionThresholdAlternate = 0.1f;  // main :3477
+  common->strandMaterialID = NRD_STRAND_MATERIAL;
+  common->strandThickness = NRD_STRAND_METRES * frame.units_per_metre;
+  // [OURS OP-258: isHistoryConfidenceAvailable stays off, where the sample has it with SHaRC (main :3483): its confidence is made of
+  // the gradient of paths in SHaRC's update, whose passes are planned and not built yet (R-2760).]
+  common->frameIndex = frame.index;
+  common->accumulationMode = (frame.since_reset == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE;
+  common->timeDeltaBetweenFrames = frame.fixed_ms;
 }
 
 #endif  // RENODX_NRD

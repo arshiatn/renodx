@@ -58,6 +58,7 @@ enum class HitTextureFault : uint32_t {
   NO_MEMORY_AT_FIRST,
   HEAPS_KEPT,
   NO_ALIASING_BARRIER,  // only where the lists are never run
+  ANY_REQUESTS_LIST,
 };
 // Milliseconds of a scope, handed to `done`.
 template <typename Done>
@@ -97,6 +98,19 @@ class HitTextures {
       UnmapViewOfFile(block_);
       CloseHandle(mapping_);
     }
+  }
+
+  // The table's and the feedback's views in the caller's heap, empty ones before Open: every row reads as nothing there.
+  void MakeViews(ID3D12Device* device, ID3D12DescriptorHeap* heap, uint32_t first_descriptor) {
+    heap_ = heap;
+    first_descriptor_ = first_descriptor;
+    descriptor_size_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const D3D12_SHADER_RESOURCE_VIEW_DESC table_view = {.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                        .Buffer = {.NumElements = HIT_TEXTURE_COUNT + 1u, .StructureByteStride = sizeof(HitTextureEntry)}};
+    device->CreateShaderResourceView(table_.Get(), &table_view, Descriptor(0));
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC feedback_view = {.ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                            .Buffer = {.NumElements = static_cast<UINT>(FEEDBACK_BYTES / sizeof(UINT)), .StructureByteStride = sizeof(UINT)}};
+    device->CreateUnorderedAccessView(feedback_.Get(), nullptr, &feedback_view, Descriptor(1));
   }
 
   // `heap`: the shader-visible heap the traces bind; this takes DESCRIPTORS places from `first_descriptor` on (RANGES). False:
@@ -224,17 +238,9 @@ class HitTextures {
       }
     }
     if (!heaps_there) return not_yet();
-    heap_ = heap;
-    first_descriptor_ = first_descriptor;
-    descriptor_size_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    MakeViews(device, heap, first_descriptor);
     D3D12_FEATURE_DATA_D3D12_OPTIONS8 options = {};
     unaligned_blocks_ = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS8, &options, sizeof(options))) && options.UnalignedBlockTexturesSupported;
-    const D3D12_SHADER_RESOURCE_VIEW_DESC table_view = {.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                                                        .Buffer = {.NumElements = HIT_TEXTURE_COUNT + 1u, .StructureByteStride = sizeof(HitTextureEntry)}};
-    device_->CreateShaderResourceView(table_.Get(), &table_view, Descriptor(0));
-    const D3D12_UNORDERED_ACCESS_VIEW_DESC feedback_view = {.ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
-                                                            .Buffer = {.NumElements = static_cast<UINT>(FEEDBACK_BYTES / sizeof(UINT)), .StructureByteStride = sizeof(UINT)}};
-    device_->CreateUnorderedAccessView(feedback_.Get(), nullptr, &feedback_view, Descriptor(1));
     QueryPerformanceFrequency(&frequency_);
     QueryPerformanceCounter(&started_);
     mapping_ = mapping;
@@ -247,10 +253,11 @@ class HitTextures {
     return true;
   }
 
-  // This frame's list of the add-on's into `list`, before its traces, in EVERY list that reads hits: a frame's later ones find
-  // the same serial and take nothing, but they read the rows as well, so what is let go of waits for them too. `value`: what
-  // the owner's fence reaches with `list`; `completed`: what it has reached. A `list` that does not run after this needs NotRun.
-  void Record(ID3D12GraphicsCommandList2* list, uint64_t value, uint64_t completed) {
+  // The add-on's list that `request` (dlaa_bridge Shared::value) carries into `list`, before its traces, in EVERY list that reads hits: a
+  // frame's later requests carry none and take nothing, but they read the rows as well, so what is let go of waits for them too.
+  // `value`: what the owner's fence reaches with `list`; `completed`: what it has reached. A `list` that does not run after this needs
+  // NotRun.
+  void Record(ID3D12GraphicsCommandList2* list, uint64_t value, uint64_t completed, uint64_t request) {
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
     if (fault_ != HitTextureFault::VALUE_OF_THE_LIST_THAT_TOOK) {
       value_ = value;
@@ -272,9 +279,14 @@ class HitTextures {
     }
 #endif
     ReadProbes(completed);
-    const auto& input = block_->to_helper;
-    if (const uint32_t epoch = input.epoch; epoch != epoch_) {
-      epoch_ = epoch;
+    auto& input = block_->to_helper;
+    // Only its own request's, and once: another one's pages are not waited for by this list, and one looked at may be written over.
+    bool carries = std::atomic_ref(input.value).load(std::memory_order_acquire) == request && std::exchange(request_, request) != request;
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    carries = carries || fault_ == HitTextureFault::ANY_REQUESTS_LIST;
+#endif
+    if (carries && input.epoch != epoch_) {
+      epoch_ = input.epoch;
       Restart();
     }
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
@@ -294,11 +306,14 @@ class HitTextures {
       std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
       list->ResourceBarrier(1, &barrier);
     }
-    if (input.session != session_ || input.serial == taken_) return;
+    if (!carries) return;
+    auto& output = block_->to_addon;
+    const auto looked = [&] { std::atomic_ref(output.looked).store(input.serial, std::memory_order_release); };
+    if (input.session != session_ || input.serial == taken_) return looked();
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
     value_ = value;  // VALUE_OF_THE_LIST_THAT_TOOK's place for it: before the pages, which the test's guard does not know
 #endif
-    if (!OpenPages(input)) return;
+    if (!OpenPages(input)) return looked();
     taken_ = input.serial;
     copies_.clear();
     moves_.clear();
@@ -326,7 +341,6 @@ class HitTextures {
     RecordCopies(list);
     RecordProbes(list);
 
-    auto& output = block_->to_addon;
     output.want_count = static_cast<uint32_t>(std::min<size_t>(wants_.size(), hit_textures::MAX_WANTS));
     std::copy_n(wants_.begin(), output.want_count, output.wants.begin());
     wants_.erase(wants_.begin(), wants_.begin() + output.want_count);
@@ -341,6 +355,7 @@ class HitTextures {
     output.used_bytes = Used();
     output.missing_samples = missing_samples_;
     output.serial = taken_;
+    looked();
   }
 
   // The list signalled with `value` did not run (its Close failed). Where it had this class's newest Record, nothing is known of
@@ -378,6 +393,60 @@ class HitTextures {
     uint32_t height = 0;
     uint32_t version = 0;
   };
+#if __has_include("rt_recorder_build.h")  // as rt_d3d12.hpp's RENODX_RECORDER
+  // The player's masks: a recording holds the textures themselves, no add-on sends pages.
+  bool OpenPlayed(ID3D12Device* device, ID3D12DescriptorHeap* heap, uint32_t first_descriptor) {
+    device_ = device;
+    if (!MakeBuffer(TABLE_BYTES, D3D12_RESOURCE_FLAG_NONE, &table_) || !MakeBuffer(FEEDBACK_BYTES, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, &feedback_)) return false;
+    MakeViews(device, heap, first_descriptor);
+    return true;
+  }
+  // `id` is `texture` from here on in `list`: of a `width` x `height` one with `mips` mips those from `first_mip` on, readable by a
+  // compute shader. A texture put in once keeps its view, and it stays with this class.
+  struct Played {
+    uint32_t id = HIT_TEXTURE_NONE;
+    DXGI_FORMAT view = DXGI_FORMAT_UNKNOWN;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t mips = 0;
+    uint32_t first_mip = 0;
+    ComPtr<ID3D12Resource> texture;
+  };
+  void Put(ID3D12GraphicsCommandList2* list, std::span<const Played> played) {
+    rows_.clear();
+    for (const Played& put : played) {
+      if (put.id >= textures_.size()) {
+        textures_.resize(size_t{put.id} + 1);
+      }
+      Texture& texture = textures_[put.id];
+      if (texture.now.resource == put.texture) continue;
+      const auto [entry, added] = played_views_.try_emplace(put.texture.Get(), next_descriptor_);
+      if (added) {
+        const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = put.view, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                      .Texture2D = {.MipLevels = put.texture->GetDesc().MipLevels}};
+        device_->CreateShaderResourceView(put.texture.Get(), &view, Descriptor(2 + next_descriptor_++));
+      }
+      texture.width = put.width;
+      texture.height = put.height;
+      texture.mips = put.mips;
+      texture.view = put.view;
+      texture.now = {.resource = put.texture, .descriptor = entry->second, .first = put.first_mip};
+      ++texture.version;
+      SetRow(put.id);
+    }
+    WriteRows(list);
+  }
+  // What a recording needs of the texture `id` (null: nothing of it is there): Played's fields.
+  [[nodiscard]] Played Recorded(uint32_t id) const {
+    if (id < hit_textures::FIRST_ID || id >= textures_.size() || !textures_[id].now.resource) return {};
+    const Texture& texture = textures_[id];
+    return {.id = id, .view = texture.view, .width = texture.width, .height = texture.height, .mips = texture.mips, .first_mip = texture.now.first,
+            .texture = texture.now.resource};
+  }
+  [[nodiscard]] uint32_t Count() const { return static_cast<uint32_t>(textures_.size()); }
+  [[nodiscard]] uint32_t ContentVersion(uint32_t id) const { return id < textures_.size() ? textures_[id].version : 0; }
+#endif
   [[nodiscard]] WholeTexture Whole(uint32_t id) const {
     if (id < hit_textures::FIRST_ID || id >= textures_.size()) return {};
     const Texture& texture = textures_[id];
@@ -1322,8 +1391,8 @@ class HitTextures {
   // pass its budget; here both are counted, by their own bytes, and it is not passed (W2, check M2). At most MAX_LOADS on their
   // way at once, the cuts among them until their larger textures are gone. A texture that waits for a heap is one of them, with
   // its bytes, so that nothing that begins after it keeps it out of the heap made for it; the bytes of one whose first ones wait
-  // are held too, but it is none of the 16, nor are the others whose first bytes found no room: they have nothing yet, and up to
-  // 32 a list would hold up the cuts that give memory back.
+  // are held too, but it is none of the 16, nor are the others whose first bytes found no room: they have nothing yet, and all
+  // of a list's (every new mask is in it) would hold up the cuts that give memory back.
   void Change() {
     auto changes = static_cast<uint32_t>(
         std::ranges::count_if(textures_, [this](const Texture& texture) { return (texture.now.resource || texture.load.resource) && Changing(texture); }));
@@ -1578,6 +1647,12 @@ class HitTextures {
       if (textures_[id].now.resource) Transition(&textures_[id].now, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     flush(barriers_);
+    WriteRows(list);
+  }
+
+  // rows_ into the table, readable by the traces after them.
+  void WriteRows(ID3D12GraphicsCommandList2* list) {
+    if (rows_.empty()) return;
     auto barrier = Barrier(table_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
     list->ResourceBarrier(1, &barrier);
     for (const auto& [id, row] : rows_) {
@@ -1667,6 +1742,7 @@ class HitTextures {
   uint32_t session_ = 0;
   uint32_t epoch_ = 0;
   uint32_t taken_ = 0;  // the last list's serial
+  uint64_t request_ = 0;  // the last one that came with a list
   uint64_t value_ = 0;  // the fence value of the newest list that reads the rows
   uint64_t completed_ = 0;
 
@@ -1684,6 +1760,9 @@ class HitTextures {
   uint64_t missing_samples_ = 0;
 
   std::vector<Texture> textures_;  // by id
+#if __has_include("rt_recorder_build.h")  // as rt_d3d12.hpp's RENODX_RECORDER
+  std::map<ID3D12Resource*, uint32_t> played_views_;  // Put's textures' descriptors
+#endif
   dxvk::TextureStreaming policy_;  // its stamps are the ids
   std::vector<std::array<uint32_t, RELATED_PER_TEXTURE>> related_;
   std::map<std::tuple<DXGI_FORMAT, uint32_t, uint32_t, uint32_t>, uint64_t> sizes_;

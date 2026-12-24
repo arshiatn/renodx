@@ -10,8 +10,9 @@ $testRoot = Join-Path $repairRoot 'test\tw_ao_blurs'
 $dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
-# Test programs only in the maintainer's excluded folder.
+# Test programs only in the maintainer's excluded folder, one a worktree.
 $testBuild = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ao_blurs_$Architecture"
+$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }

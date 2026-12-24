@@ -96,6 +96,8 @@
 #define CONTROL_GI_FRESH  // the tests' arm's bit
 #include "../../src/games/twattila/dlaa_helper/rt_reuse_bits.h"
 #include "../tw_device.hpp"
+#include "../tw_resource_pool.hpp"
+#include "../tw_shader_cache.hpp"
 
 using Microsoft::WRL::ComPtr;
 using namespace twattila::dlaa_helper;  // GI_*
@@ -240,7 +242,9 @@ int main(int argc, char** argv) {
     }
   };
 
+  tw_test::ResourcePool pool;
   const auto buffer = [&](uint64_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags) {
+    if (heap != D3D12_HEAP_TYPE_DEFAULT) return pool.Buffer(device.Get(), size, heap);
     const D3D12_HEAP_PROPERTIES properties = {.Type = heap};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
                                       .Width = std::max<uint64_t>(size, 256),
@@ -396,7 +400,7 @@ int main(int argc, char** argv) {
     ComPtr<IDxcCompiler3> compiler;
     ComPtr<IDxcUtils> own_utils;
     ComPtr<IDxcIncludeHandler> files;
-    if (FAILED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&own_utils))) || FAILED(dxc_create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)))
+    if (FAILED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&own_utils))) || FAILED(tw_test::CreateCompiler(dxc_create, dxc_folder, &compiler))
         || FAILED(own_utils->CreateDefaultIncludeHandler(&files))) {
       return;
     }
@@ -2002,8 +2006,8 @@ int main(int argc, char** argv) {
       {"the filter without the surface's colour", "rt_gi_final.hlsl", "Luminance(arriving * surface.albedo)", "Luminance(arriving)", 18},
       {"blocked samples in the filter's mean with their light", "rt_gi_final.hlsl", "const float shown = Luminance(arriving * surface.albedo);",
        "const float shown = RTXDI_IsValidGIReservoir(reservoir) ? Luminance(GiArriving(surface, reservoir, direction, sample_distance) * surface.albedo) : 0.f;", 18},
-      {"the groups over the lower edge filtered", "rt_gi_final.hlsl", "all((id.xy | 7u) < uint2(bounce_width, bounce_height)) && ", "(id.x | 7u) < bounce_width && ", 18},
-      {"the groups over the edge filtered", "rt_gi_final.hlsl", "all((id.xy | 7u) < uint2(bounce_width, bounce_height)) && ", "", 18},
+      {"the groups over the lower edge filtered", "rt_gi_final.hlsl", "all(GiPixel(id.xy | 7u) < uint2(bounce_width, bounce_height)) && ", "(id.x | 7u) < bounce_width && ", 18},
+      {"the groups over the edge filtered", "rt_gi_final.hlsl", "all(GiPixel(id.xy | 7u) < uint2(bounce_width, bounce_height)) && ", "", 18},
       {"SH: the texel's own first ray beside the chosen sample's light", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",
        "coming = initial_direction;", 17},
       {"SH: the surface's normal for the chosen sample's direction", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",

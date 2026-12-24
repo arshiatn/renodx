@@ -3,7 +3,9 @@
 // double for the reader the add-on sets (attila64_plugin_link::soldier_moves_reader).
 // 1. The row wanted, no reader set: the frames are handed over, nothing is called, nothing fails.
 // 2. A reader: one call a frame, before the frame's view draw reaches the game; each soldier drawn is found in the
-//    table by its rows and by its sprite, as itself, and its movement is the last place minus this one, bit for bit.
+//    table as itself, by its rows (drawn as a model, two of five) or by its place (drawn as a card, two of five) and by
+//    the other one never; one of five, submitted but out of view, by neither; and each one's movement is the last place
+//    minus this one, bit for bit.
 //    CONTROL: the keys of the frame before are not found.
 // 3. A reader that throws: the game's draw goes on, the failure is noted, the next frames arrive again.
 // 4. The row no longer wanted: unregistered, no call; a reader still inside is waited for. Wanted again: the first
@@ -80,6 +82,10 @@ volatile plugin::SkinnedAddFn add_hook = reinterpret_cast<plugin::SkinnedAddFn>(
 volatile plugin::SoldierSubmitFn submit_hook = reinterpret_cast<plugin::SoldierSubmitFn>(&plugin::SoldierSubmitEntry);
 volatile plugin::ViewDrawFn view_hook = reinterpret_cast<plugin::ViewDrawFn>(&plugin::ViewDrawEntry);
 
+// Which soldiers the game draws as a card, which as a model; the others are out of view.
+bool IsCard(uint32_t soldier) { return soldier % 5u < 2u; }
+bool IsModel(uint32_t soldier) { return soldier % 5u >= 3u; }
+
 ATTILA64_GAME_CALL void GameSubmit(const uint8_t* unit_display, const void* soldier, const uint8_t* record,
                                    uintptr_t /*handle*/, const float* /*first*/, const float* /*second*/,
                                    float /*third*/, float /*fourth*/, uintptr_t /*flag*/) noexcept {
@@ -88,6 +94,9 @@ ATTILA64_GAME_CALL void GameSubmit(const uint8_t* unit_display, const void* sold
   const std::array<float, 3> place = PlaceOf(index, draw_time);
   std::memcpy(own + plugin::soldier_id::RECORD_DRAWN_FRAME, unit_display + plugin::soldier_id::DISPLAY_FRAME, 4);
   std::memcpy(own + plugin::soldier_id::RECORD_PLACE, place.data(), sizeof(place));
+  own[plugin::soldier_id::RECORD_FLAGS] =
+      (IsCard(index) ? plugin::soldier_id::RECORD_DRAWN_AS_CARD : (IsModel(index) ? uint8_t{0x02} : uint8_t{0}));
+  if (!IsModel(index)) return;
   const std::array<float, 12> rows = RowsOf(index, draw_time);
   add_hook(&mesh, nullptr, nullptr, nullptr, rows.data(), nullptr, nullptr, 0);
 }
@@ -144,13 +153,15 @@ void Reader(uint32_t frame, const plugin::SoldierKeySlot* keys, uint32_t key_slo
         Find(keys, key_slots, frame, std::bit_cast<std::array<uint32_t, 12>>(RowsOf(soldier, draw_time)));
     const uint32_t by_sprite = Find(keys, key_slots, frame, SpriteWords(now));
     seen.found += (by_rows != 0 ? 1u : 0u) + (by_sprite != 0 ? 1u : 0u);
-    seen.wrong += (by_rows == soldier + 1u ? 0u : 1u) + (by_sprite == soldier + 1u ? 0u : 1u);
+    seen.wrong += (by_rows == (IsModel(soldier) ? soldier + 1u : 0u) ? 0u : 1u)
+                  + (by_sprite == (IsCard(soldier) ? soldier + 1u : 0u) ? 0u : 1u);
     const std::array<float, 3> move = {before[0] - now[0], before[1] - now[1], before[2] - now[2]};
     seen.wrong += ((moves[soldier].known == 1.f && std::memcmp(moves[soldier].move.data(), move.data(), sizeof(move)) == 0)
                        ? 0u
                        : 1u);
     seen.old_found += (Find(keys, key_slots, frame,
-                            std::bit_cast<std::array<uint32_t, 12>>(RowsOf(soldier, draw_time - 1u)))
+                            (IsCard(soldier) ? SpriteWords(before)
+                                             : std::bit_cast<std::array<uint32_t, 12>>(RowsOf(soldier, draw_time - 1u))))
                                != 0
                            ? 1u
                            : 0u);
@@ -244,10 +255,10 @@ int main() {
     before_the_draw = before_the_draw && seen.draws_before == draws;
   }
   CHECK(seen.calls == 50 && seen.frame == 54 && before_the_draw);
-  CHECK(seen.found == 50 * 2 * SOLDIERS && seen.wrong == 0);
+  CHECK(seen.found == 50 * (SOLDIERS / 5 * 4) && seen.wrong == 0);
   CHECK(seen.old_found == 0);
   std::printf("2 the reader: %u calls for 50 frames, %u keys found of %u, %u wrong; CONTROL: %u keys of the frame before\n",
-              seen.calls, seen.found, 50 * 2 * SOLDIERS, seen.wrong, seen.old_found);
+              seen.calls, seen.found, 50 * (SOLDIERS / 5 * 4), seen.wrong, seen.old_found);
 
   // 3.
   link::soldier_moves_reader.store(&ThrowingReader);

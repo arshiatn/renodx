@@ -120,12 +120,6 @@ void ClearLog() {
   log_lines.clear();
 }
 
-size_t LoggedCount(const char* text) {
-  const std::shared_lock lock(log_mutex);
-  return static_cast<size_t>(
-      std::ranges::count_if(log_lines, [&](const std::string& line) { return line.find(text) != std::string::npos; }));
-}
-
 // A battle as the tick function reads it: its beside-mode byte and its tick task.
 void SetMode(std::vector<uint8_t>* battle, uint8_t beside, uint64_t tick_task) {
   battle->resize(hand_over::BATTLE_TICK_TASK + sizeof(tick_task));

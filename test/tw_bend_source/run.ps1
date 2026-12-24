@@ -7,8 +7,8 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_bend_source'
-# Test programs only in the maintainer's excluded folder.
-$testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bend_source' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bend_source') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 # The pack stores the header as plain text: from '#ifndef BEND_SSS_GPU_H' to the NUL after it.
 $bytes = [IO.File]::ReadAllBytes($Pack)

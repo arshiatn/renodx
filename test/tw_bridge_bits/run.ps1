@@ -9,5 +9,5 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 & python -I (Join-Path $PSScriptRoot 'bits.py') $repairRoot @Ref
 if ($LASTEXITCODE -ne 0) { throw "Bridge bits test failed (exit ${LASTEXITCODE}: 1 FAIL, 2 INVALID)" }
 if ($Ref.Count) { return }
-& python -I (Join-Path $PSScriptRoot 'layout.py') $repairRoot (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bridge_bits')
+& python -I (Join-Path $PSScriptRoot 'layout.py') $repairRoot (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bridge_bits') (Split-Path -Leaf $repairRoot))
 if ($LASTEXITCODE -ne 0) { throw "Bridge layout test failed (exit ${LASTEXITCODE}: 1 FAIL, 2 INVALID)" }

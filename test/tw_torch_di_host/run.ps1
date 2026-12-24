@@ -1,19 +1,21 @@
 # Path-Traced Torch Light's host half (tests.cpp): the light draws' callbacks, the asks and what is bound, frame by frame, amd64.
 # Needs a twattila build's include folder (the add-on's embedded shaders): -Include, by default build\twattila.include.
 # -External: a checkout's external folder (a worktree's submodules can be empty). -BuildOnly: compile, do not run.
+# -OutDir: the program's folder (two runs beside each other); -Out: the same, its older name.
 # The headers it tests are copied with each mutant's line edited in place (found exactly once, else the run stops): the line as
 # it ships unless tw_host_mutant names that mutant, so one program holds them all.
 # The run is on the GPU, under a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it), never on the
 # software device.
-param([string]$Include = '', [string]$External = '', [switch]$NoLock, [switch]$BuildOnly, [string]$Out = '')
+param([string]$Include = '', [string]$External = '', [switch]$NoLock, [switch]$BuildOnly, [Alias('Out')][string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($External -eq '') { $External = Join-Path $repairRoot 'external' }
 $twattila = Join-Path $repairRoot 'src\games\twattila'
-# Test programs only in the maintainer's excluded folder; -Out: another folder there, so that two trees' runs do not meet.
+# Test programs only in the maintainer's excluded folder, one a worktree; -OutDir: another folder there, so that two runs of one tree do not meet.
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_torch_di_host'
-if ($Out -ne '') { $testBuild = $Out }
+$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
+if ($OutDir -ne '') { $testBuild = $OutDir }
 $copies = Join-Path $testBuild 'copies\src\games\twattila'
 New-Item -ItemType Directory -Force -Path $copies | Out-Null
 
@@ -31,8 +33,8 @@ $mutants = @(
      Edit = 'std::bit_cast<float>(((light_ratio && tw_host_mutant != 4) ? 1u : 0u)' },
   @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the trace request without the flag'; Anchor = '.di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)'
      Edit = '.di_flags = ((di_ask && tw_host_mutant != 5) ? dlaa_bridge::RT_DI_LIGHTS : 0u)' },
-  @{ N = 6; Gate = 5; File = 'rt_core.hpp'; What = 'a refused trace counted as asked'; Anchor = 'runtime.di_frame = ((traced && di_ask) ?'
-     Edit = 'runtime.di_frame = (((traced || tw_host_mutant == 6) && di_ask) ?' },
+  @{ N = 6; Gate = 5; File = 'rt_core.hpp'; What = 'a refused trace counted as asked'; Anchor = 'runtime.di_frame = ((counts && di_ask) ?'
+     Edit = 'runtime.di_frame = (((counts || tw_host_mutant == 6) && di_ask) ?' },
   @{ N = 7; Gate = 3; File = 'rt_core.hpp'; What = 'the later light draws of a refused frame bound'
      Anchor = 'const bool given_back = runtime.lights_back_frame == runtime.frame;'
      Edit = 'const bool given_back = runtime.lights_back_frame == runtime.frame && tw_host_mutant != 7;' },
@@ -121,7 +123,22 @@ $mutants = @(
   @{ N = 48; Gate = 19; File = 'rt_core.hpp'; What = 'a real smooth torch told as a linear one'; Anchor = 'colour[2], static_cast<float>(falloff)};'
      Edit = 'colour[2], static_cast<float>(tw_host_mutant == 48 ? runtime.light_kinds.back() : falloff)};' },
   @{ N = 49; Gate = 20; File = 'torch_di_host.hpp'; What = 'our passes under the game''s predicate'; Anchor = "const PredicateOff predicate_off(native);`n        return torch_di::OnLightDraw("
-     Edit = "std::optional<PredicateOff> predicate_off;`n        if (tw_host_mutant != 49) predicate_off.emplace(native);`n        return torch_di::OnLightDraw(" }
+     Edit = "std::optional<PredicateOff> predicate_off;`n        if (tw_host_mutant != 49) predicate_off.emplace(native);`n        return torch_di::OnLightDraw(" },
+  @{ N = 50; Gate = 21; File = 'rt_core.hpp'; What = 'the smoke''s store asked by the row''s torches'; Anchor = 'StoresSmokeLight(runtime.settings) && runtime.eye[3]'
+     Edit = 'StoresSmokeLight(runtime.settings) && (tw_host_mutant != 50 || lights) && (tw_host_mutant != 53 || !runtime.light_history.Lights().empty()) && runtime.eye[3]' },
+  @{ N = 51; Gate = 21; File = 'rt_scene.hpp'; What = 'smoke with the row''s torches alone'; Anchor = '(internal::runtime.air_apart ? objects.air_light_constants'
+     Edit = '((internal::runtime.air_apart && tw_host_mutant != 51) ? objects.air_light_constants' },
+  @{ N = 52; Gate = 21; File = 'rt_core.hpp'; What = 'smoke''s own torches without their colours'; Anchor = 'air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0]'
+     Edit = 'if (tw_host_mutant != 52) air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0]' },
+  @{ N = 53; Gate = 21; What = 'the smoke''s store not asked after the last torch' },
+  @{ N = 54; Gate = 22; File = 'rt_scene.hpp'; What = 'the store without an answer that stands'; Anchor = 'if (written == 0 || frame - written > dlaa_bridge::RT_VOLUME_ANSWER_FRAMES) return {};'
+     Edit = 'if (tw_host_mutant != 54 && (written == 0 || frame - written > dlaa_bridge::RT_VOLUME_ANSWER_FRAMES)) return {};' },
+  @{ N = 55; Gate = 22; File = 'rt_scene.hpp'; What = 'the store''s other set'; Anchor = 'const uint32_t set = frame & 1u;'
+     Edit = 'const uint32_t set = (tw_host_mutant == 55 ? ~frame : frame) & 1u;' },
+  @{ N = 56; Gate = 22; File = 'rt_scene.hpp'; What = 'the store in a frame that did not ask for it'; Anchor = 'if (runtime.smoke_light_frame != runtime.frame || '
+     Edit = 'if ((tw_host_mutant != 56 && runtime.smoke_light_frame != runtime.frame) || ' },
+  @{ N = 57; Gate = 22; File = 'rt_scene.hpp'; What = 'the game''s sampler not put back'; Anchor = 'post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());'
+     Edit = 'if (tw_host_mutant != 57) post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

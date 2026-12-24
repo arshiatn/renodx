@@ -448,6 +448,11 @@ class Backend {
     return failed_;
   }
 
+  // NGX's runtime started, or refused: the next request starts nothing.
+  bool Settled() const {
+    return initialized_ || failed_;
+  }
+
   bool Unavailable() const {
     return unavailable_;
   }

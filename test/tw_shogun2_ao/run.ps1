@@ -9,7 +9,7 @@ $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools'
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twshogun2completeedition.include' }
 if ($Rtxpt -eq '') { $Rtxpt = Join-Path $tools 'nvsdk\RTXPT\Rtxpt' }
 # Test programs only in the maintainer's excluded folder.
-$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $tools 'tw\testbin\tw_shogun2_ao' }
+$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path (Join-Path $tools 'tw\testbin\tw_shogun2_ao') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath

@@ -121,6 +121,10 @@ class PageWriter {
     }
     sources_.emplace(source, id);
     by_resource_.emplace(texture.Get(), id);
+    holds_any_.store(true, std::memory_order_relaxed);
+    if ((desc.BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS)) != 0) {
+      holds_targets_.store(true, std::memory_order_relaxed);
+    }
     views_.emplace(view, id);
     return id;
   }
@@ -136,11 +140,12 @@ class PageWriter {
     return true;
   }
 
-  // One more with every write of the game's into it: what was baked from an older one is out of date. No id has a version twice, not
-  // even for another texture (Free), until Reset.
-  [[nodiscard]] uint32_t Version(uint32_t id) const {
+  // The game's writes into a texture this class held at the time (its address: ids come and go with Merge and Written): one more means that
+  // what was captured or baked from it is out of date.
+  [[nodiscard]] uint32_t Version(ID3D11Resource* resource) const {
     const std::shared_lock lock(mutex_);
-    return id < textures_.size() ? textures_[id].version : 0;
+    const auto found = writes_.find(resource);
+    return found != writes_.end() ? found->second : 0;
   }
 
   // A material reads `related` where it reads `sampled`: a sample of the one asks for the other's mips too. Remix says it with
@@ -166,11 +171,21 @@ class PageWriter {
     }
   }
 
+  // Whether the game's writes concern this class at all: of any texture, of one it can draw or compute into.
+  [[nodiscard]] bool HoldsAny() const { return holds_any_.load(std::memory_order_relaxed); }
+  [[nodiscard]] bool HoldsTargets() const { return holds_targets_.load(std::memory_order_relaxed); }
+  [[nodiscard]] bool Holds(ID3D11Resource* resource) const {
+    const std::shared_lock lock(mutex_);
+    return by_resource_.contains(resource);
+  }
+
   // The game wrote `resource` (a copy or an update into it, a map of a dynamic one, a render target or UAV binding): what the
   // helper holds of it goes again with the next pages. Called once the write is in the immediate context: a deferred one's
   // writes at its ExecuteCommandList, else the old bytes go as the new ones.
   void Written(ID3D11Resource* resource) {
+    if (!Holds(resource)) return;
     const std::unique_lock lock(mutex_);
+    ++writes_[resource];
     const auto [begin, end] = by_resource_.equal_range(resource);
     std::vector<uint32_t> ids;
     std::transform(begin, end, std::back_inserter(ids), [](const auto& entry) { return entry.second; });
@@ -221,10 +236,14 @@ class PageWriter {
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     context->GetDevice(device.GetAddressOf());
     if (device != device_) {
-      ResetUnlocked();
+      // Not for the first one: this frame's draws came before this call, and their meshes have the ids they were given.
+      if (device_) ResetUnlocked();
       device_ = device;
     }
-    if (block_ == nullptr && !OpenBlock()) return;
+    if (block_ == nullptr && !OpenBlock()) {
+      ++lists_without_masks_;  // with a block ReadAnswer counts
+      return;
+    }
     if (session_ == 0) {
       // The helper opens the block within a request; this empty list is what it finds there.
       list_ready_ = true;
@@ -232,6 +251,10 @@ class PageWriter {
     }
     if (route_known_ && route_ == ROUTE_NONE) return;
     if (!pages_made_ && !MakePages()) return;
+    if (std::exchange(held_back_, false)) {
+      list_ready_ = true;  // Fill had to wait: the pages still have this list's bytes, and nothing new goes over them before it went
+      return;
+    }
     Again(std::exchange(list_, {}));  // of a frame whose request never went out
     shelves_ = {};
     waited_ = false;
@@ -259,11 +282,37 @@ class PageWriter {
     LetGo();
   }
 
-  // Inside the fill of the first request after Write: the last answer's part of the block is read, this list written.
+  // Inside the fill of the first request after Write: the last answer's part of the block is read, this list written. The helper's reads
+  // of the pages for the last list are before Write's copies on the GPU either way (BeforeSharedWrites).
   void Fill() {
     const std::unique_lock lock(mutex_);
     if (!list_ready_ || block_ == nullptr) return;
     list_ready_ = false;
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    if (!test_any_order_)
+#endif
+    {
+      // The helper's worker may still come to the last list: this one waits for the next frame's request. The last one's request done on
+      // the GPU without a look at it: it had no trace.
+      const bool looked_at = std::atomic_ref(block_->to_addon.looked).load(std::memory_order_acquire) == serial_;
+      bool new_set = !looked_at && out_fence_ && out_fence_ != dlaa_bridge::bridge.fence;
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+      new_set = new_set && !test_unwaited_set_;
+#endif
+      if (new_set) {
+        // The helper's worker is done with the last set's requests before it answers the first of this one: this one's answer is the one
+        // to wait for. A set's values start again: none of this one's names the list that is still there, whose pages were written over.
+        out_fence_ = dlaa_bridge::bridge.fence;
+        out_value_ = dlaa_bridge::bridge.value;
+        std::atomic_ref(block_->to_helper.value).store(0, std::memory_order_release);
+      }
+      if (!looked_at && out_fence_ && out_fence_ == dlaa_bridge::bridge.fence) {
+        if (out_fence_->GetCompletedValue() <= out_value_) {
+          held_back_ = true;
+          return;
+        }
+      }
+    }
     ReadAnswer();
     auto& input = block_->to_helper;
     if (session_ == 0) return;
@@ -291,6 +340,9 @@ class PageWriter {
     sent_.relations.assign(new_relations_.begin(), new_relations_.begin() + input.relation_count);
     new_relations_.erase(new_relations_.begin(), new_relations_.begin() + input.relation_count);
     list_ = {};
+    out_value_ = dlaa_bridge::bridge.value;
+    out_fence_ = dlaa_bridge::bridge.fence;
+    std::atomic_ref(input.value).store(out_value_, std::memory_order_release);
   }
 
   // A new scene (a battle's or map's end): the game's textures are let go of at once, so that the next map loads into free
@@ -306,6 +358,24 @@ class PageWriter {
     ResetUnlocked();
   }
 
+  // The helper's scene went and its textures with it, or is still being made: the masks are on their way again (MasksOnTheirWay),
+  // also before its next answer says so (ReadAnswer).
+  void NewScene() {
+    const std::unique_lock lock(mutex_);
+    MasksWanted();
+  }
+
+  // Whether the rays may still meet a cut-out without its mask: the helper's textures are new and it has not taken a list yet that
+  // left no mask behind. The pages are opened and probed over requests that trace, so the caller shows none of their pictures
+  // [NV: donut ApplicationBase.cpp:54-68 has no RenderScene before every texture is finalized; RTXPT MaterialsBaker.cpp:1079
+  // finishes the open loads before each trace]. A load that failed is not waited for [NV: RTXPT MaterialsBaker.cpp:1012-1013:
+  // without its texture a surface is solid]: no route (no mask has an id then), or no block or memory for them in PROBE_LISTS lists
+  // [OURS OP-345: the probes' count; NVIDIA's loads are on the CPU and say when they fail].
+  [[nodiscard]] bool MasksOnTheirWay() const {
+    const std::shared_lock lock(mutex_);
+    return !masks_there_ && !by_resource_.empty() && lists_without_masks_ < PROBE_LISTS;
+  }
+
   [[nodiscard]] uint32_t Route() const {
     const std::shared_lock lock(mutex_);
     return route_known_ ? route_ : ROUTE_NONE;
@@ -318,6 +388,8 @@ class PageWriter {
 
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
   bool test_no_wait_ = false;  // the pages written without BeforeSharedWrites
+  bool test_any_order_ = false;  // a list written while the last one may not be read yet
+  bool test_unwaited_set_ = false;  // the same, only with a new set's first request
   uint32_t test_refused_route_ = ROUTE_NONE;
   uint32_t test_wrong_probe_ = PAGE_KINDS;  // route (b)'s probe of this kind goes with one wrong byte
   std::function<bool()> test_late_;  // whether a hash is not there yet: the test's word in place of the card's
@@ -377,6 +449,7 @@ class PageWriter {
     std::vector<uint32_t> releases;
     std::vector<Relation> relations;
     bool probes = false;
+    bool every_mask = false;    // none it could have brought waits for a later one
     uint32_t pages_serial = 0;  // of the pages there when it went out
   };
   struct Shelf {
@@ -456,8 +529,7 @@ class PageWriter {
     // New memory is zeroed; `bytes` last, which the helper checks.
     serial_ = block_->to_helper.serial;
     pages_serial_ = block_->to_helper.pages_serial;
-    epoch_ = block_->to_helper.epoch + 1;
-    block_->to_helper.epoch = epoch_;
+    epoch_ = block_->to_helper.epoch + 1;  // told with the first list: one of before a Reset may still be read
     block_->version = BLOCK_VERSION;
     block_->bytes = sizeof(Block);
     return true;
@@ -525,7 +597,7 @@ class PageWriter {
     probing_ = false;
     ClosePages();
     ReleaseAllUnlocked();
-    renodx::utils::log::w(std::format("[Total War] Hit materials: off on this PC, {}.", reason));
+    renodx::utils::log::w(std::format("[Total War] Hit materials: off on this PC, {}: leaves and grass cards cast no traced shadow, fences and other cut-outs a solid one.", reason));
   }
   void NextRoute(const std::string& reason) {
     pages_made_ = false;
@@ -743,18 +815,21 @@ class PageWriter {
     waiting.erase(repeated.begin(), repeated.end());
     std::ranges::stable_partition(waiting, [&](uint32_t id) { return textures_[id].state == State::NEW || textures_[id].end == textures_[id].define.mips; });
     uint32_t first_textures = 0;
+    list_.every_mask = true;
     for (const uint32_t id : waiting) {
       Texture& texture = textures_[id];
       if (texture.state == State::NEW) {
-        if (list_.defines.size() == MAX_DEFINES || list_.runs.size() == MAX_RUNS || (!texture.held && first_textures == MAX_FIRST_TEXTURES)) {
+        const bool counted = !texture.held && (texture.define.flags & DEFINE_KEEP_TOP) == 0;
+        if (list_.defines.size() == MAX_DEFINES || list_.runs.size() == MAX_RUNS || (counted && first_textures == MAX_FIRST_TEXTURES)) {
           changed_.push_back(id);
+          list_.every_mask = list_.every_mask && (texture.define.flags & DEFINE_KEEP_TOP) == 0;
           continue;
         }
         list_.defines.push_back(texture.define);
         texture.state = State::LIVE;
         // Its smallest mips, unless the helper has some already (Merge brought it back, or it has one role more).
         if (!std::exchange(texture.held, true)) {
-          ++first_textures;
+          first_textures += counted ? 1u : 0u;
           SendSmallest(&texture);
           changed_.pop_back();
           for (const uint32_t partner : texture.partners) {
@@ -771,6 +846,7 @@ class PageWriter {
       }
       if (texture.state == State::LIVE && texture.sending && !SendRuns(&texture)) {
         changed_.push_back(id);
+        list_.every_mask = list_.every_mask && ((texture.define.flags & DEFINE_KEEP_TOP) == 0 || texture.end != texture.define.mips);
       }
     }
     Hash();  // room left: the content keys, those begun first
@@ -974,6 +1050,10 @@ class PageWriter {
       if (texture.kept != 0 && frame_ - texture.kept <= KEPT_FRAMES) continue;
       for (uint32_t layer = texture.layers; layer-- > 0;) Release(next_looked_at_ + layer);
     }
+    if (by_resource_.empty()) {
+      holds_any_.store(false, std::memory_order_relaxed);
+      holds_targets_.store(false, std::memory_order_relaxed);
+    }
   }
 
   // `list` never reached the helper's texture manager (its request did not go out, or had no trace): all of it again.
@@ -1007,7 +1087,7 @@ class PageWriter {
     const auto& output = block_->to_addon;
     if (output.session != session_) {
       // A new texture manager (the first, a fresh helper, its device made again): it has nothing.
-      session_ = output.session;
+      const bool first_session = std::exchange(session_, output.session) == 0;
       unaligned_blocks_ = output.unaligned_blocks != 0;
       pages_made_ = false;
       probing_ = false;
@@ -1018,6 +1098,9 @@ class PageWriter {
       releases_.clear();
       changed_.clear();
       new_relations_.clear();  // each goes again as its two textures do
+      if (!first_session) {
+        MasksWanted();  // the first one's wait began with the first Write
+      }
       for (uint32_t id = FIRST_ID; id < textures_.size(); ++id) {
         Texture& texture = textures_[id];
         if (texture.state == State::RELEASED) {
@@ -1033,6 +1116,7 @@ class PageWriter {
     }
     const List sent = std::exchange(sent_, {});
     if (output.serial != serial_) {
+      ++lists_without_masks_;
       Again(sent);
       return;
     }
@@ -1052,6 +1136,7 @@ class PageWriter {
         const auto wants = std::span(output.wants).first(std::min(output.want_count, MAX_WANTS));
         if (std::ranges::any_of(wants, [](const Want& want) { return want.id < FIRST_ID; })) {
           probes_sent_ = false;  // no memory for one of them yet, which says nothing of the route: they go again
+          ++lists_without_masks_;
           if (++probe_waits_ == PROBE_LISTS) {
             renodx::utils::log::w(std::format("[Total War] Hit materials: not started yet, the helper had no video memory for the first pages in {} lists; it goes on asking.", PROBE_LISTS));
           }
@@ -1073,6 +1158,7 @@ class PageWriter {
       }
       return;
     }
+    bool every_mask = sent.every_mask;
     for (const Want& want : std::span(output.wants).first(std::min(output.want_count, MAX_WANTS))) {
       if (want.id >= textures_.size() || !textures_[want.id].held) continue;
       Texture& texture = textures_[want.id];
@@ -1084,6 +1170,7 @@ class PageWriter {
         }
         continue;
       }
+      every_mask = every_mask && ((texture.define.flags & DEFINE_KEEP_TOP) == 0 || want.held_first != mips);  // no memory for its bytes: again
       const bool whole = texture.sending && texture.end == mips;  // its bytes changed: they go whole, at the new size
       if (whole && texture.target == want.first_mip && want.held_first != mips) continue;
       const uint32_t end = (whole ? mips : want.held_first);
@@ -1092,6 +1179,11 @@ class PageWriter {
       } else {
         texture.sending = false;
       }
+    }
+    if (every_mask) {
+      masks_there_ = true;
+    } else {
+      ++lists_without_masks_;
     }
     for (const uint32_t id : std::span(output.forgotten).first(std::min(output.forgotten_count, MAX_FORGOTTEN))) {
       if (id < textures_.size() && textures_[id].state == State::RELEASED) {
@@ -1104,6 +1196,12 @@ class PageWriter {
         changed_.push_back(id);
       }
     }
+  }
+
+  void MasksWanted() {
+    masks_there_ = false;
+    lists_without_masks_ = 0;
+    sent_.every_mask = false;
   }
 
   uint64_t GameBytes() {
@@ -1147,11 +1245,13 @@ class PageWriter {
     list_ = {};
     sent_ = {};
     list_ready_ = false;
+    held_back_ = false;
     pages_made_ = false;
     probing_ = false;
     route_known_ = false;
     route_ = ROUTE_NONE;
     session_ = 0;
+    MasksWanted();
   }
 
   struct Page {
@@ -1173,7 +1273,9 @@ class PageWriter {
   uint32_t session_ = 0;
   uint32_t serial_ = 0;
   uint32_t epoch_ = 0;
-  uint32_t frame_ = 0;
+  uint64_t out_value_ = 0;  // the last list's request, and the fence that value is of; kept over a Reset
+  Microsoft::WRL::ComPtr<ID3D11Fence> out_fence_;
+  uint32_t frame_ = 1;  // 0: never (Texture::kept)
   bool written_ = false;  // Write ran since the last present
   bool unaligned_blocks_ = false;
 
@@ -1193,7 +1295,10 @@ class PageWriter {
   std::vector<Texture> textures_;  // by id
   std::unordered_map<ID3D11ShaderResourceView*, uint32_t> views_;
   std::unordered_map<Source, uint32_t, SourceHash> sources_;
+  std::atomic_bool holds_any_ = false;      // by_resource_ has any (cleared at a LetGo that finds none)
+  std::atomic_bool holds_targets_ = false;  // ... and any with a render target's or UAV's bind flag
   std::unordered_multimap<ID3D11Resource*, uint32_t> by_resource_;
+  std::unordered_map<ID3D11Resource*, uint32_t> writes_;  // Version; never erased: its callers compare across a Reset
   std::unordered_map<Content, uint32_t, ContentHash> contents_;
   std::unordered_set<uint64_t> relations_;
   std::vector<Relation> new_relations_;
@@ -1205,6 +1310,9 @@ class PageWriter {
   List list_;
   List sent_;
   bool list_ready_ = false;
+  bool masks_there_ = false;          // MasksOnTheirWay
+  uint32_t lists_without_masks_ = 0;  // since they were wanted: those without a block or memory, not taken, or that left one behind
+  bool held_back_ = false;  // list_ is whole and did not go: the last one may not be read yet
   uint64_t budget_bytes_ = 0;
   uint64_t used_bytes_ = 0;
   uint64_t merged_ = 0;

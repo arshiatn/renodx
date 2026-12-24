@@ -18,7 +18,7 @@ if ($Rtxpt -eq '') { $Rtxpt = Join-Path $tools 'nvsdk\RTXPT' }
 if ($RtxptRtxdi -eq '') { $RtxptRtxdi = Join-Path $tools 'nvsdk\RTXDI-Library-a14e079c' }
 if ($Remix -eq '') { $Remix = Join-Path $tools 'nvsdk\newest_1221\dxvk-remix' }
 if ($Cso -eq '') { $Cso = Join-Path $Bin 'cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso' }
-if ($Out -eq '') { $Out = Join-Path $tools 'tw\testbin\tw_rt_sun_light' }
+if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'tw\testbin\tw_rt_sun_light') (Split-Path -Leaf $repairRoot) }
 if ($Step -ne 'run') {
   & python -I (Join-Path $PSScriptRoot 'presets_check.py') $Sample $Rtxdi $Rtxpt $RtxptRtxdi $Remix
   if ($LASTEXITCODE -ne 0) { throw 'A-0 failed' }

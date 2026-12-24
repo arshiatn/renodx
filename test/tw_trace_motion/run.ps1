@@ -1,7 +1,7 @@
 # aa_dlaa_prepare's motion (tests.cpp: R-875 F5 order, R-872 X24 causes): this tree's shader (every bar) and -Base's from
 # git (the CONTROL: X24 rows 2-3 must fail on it; row 4, FP16 saturation, passes on both). -Base default: R-872's parent
 # 02dc7fff2 (the shader without R-872's fixes; R-1969 12-17: 'atn-mods' holds them since R-872's merge). The exe in
-# tools\tw\testbin\tw_trace_motion (the maintainer's excluded folder); the base's three shader files beside it.
+# tools\tw\testbin\tw_trace_motion\<worktree> (the maintainer's excluded folder); the base's three shader files beside it.
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
 # -NoLock: the caller already holds the GPU lock. -DryRun: build,
 # compile and reflect both shaders (no device, no lock), print the rows, GPU minutes and GB, exit 0.
@@ -9,6 +9,7 @@ param([string]$Base = '02dc7fff2', [string]$Lock = '', [switch]$NoLock, [switch]
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_trace_motion'
+$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 $baseFolder = Join-Path $testBuild 'base'
 New-Item -ItemType Directory -Force -Path $baseFolder | Out-Null
 Set-Location -LiteralPath $repairRoot

@@ -13,7 +13,7 @@
 // the code the same, no NaN in off where the build before has none, and CONTROL on caught.
 // tests.exe <repository> <before root> (the before root: a copy of each add-on's embed folder, <root>\<game>\*.cso)
 //
-// tests.exe --units <before root> <after root> [<game>]: the campaign map's scale (SI.units_per_metre) in the 15 Total War passes
+// tests.exe --units <before root> <after root> [<game>]: the campaign map's scale (SI.units_per_metre) in the 13 Total War passes
 // (units.py compiles both roots, each shader alone), on the graphics card, over a depth with boxes 0.5 to 5 m high:
 //   battle    the shader before against this one at 1, Auto Thickness off and on: 0 values apart in every output
 //   1/32      the same place drawn as a world of 1 / 32 units a metre, the field 1 / 32: the battle's AO (at most 0.1 % of the
@@ -143,12 +143,6 @@ struct UnitsJob {
 constexpr const char* UNITS_ATTILA =
     "g_screen_size=3840,2160,0.000260416667,0.000462962963 g_viewport_dimensions=3840,2160,0.000260416667,0.000462962963"
     " g_vpos_texel_offset=0 g_AOResolution=3840,2160 g_VerticalFieldOfView=1.04719755 inv_projection+32=0,0,0,-5W,0,0,1,-1.00005";
-// The one pass with the Light Bounce: its records too (every second pixel's, as many as the buffers here hold).
-constexpr const char* UNITS_ONE_PASS =
-    "g_screen_size=3840,2160,0.000260416667,0.000462962963 g_viewport_dimensions=3840,2160,0.000260416667,0.000462962963"
-    " g_vpos_texel_offset=0 g_AOResolution=3840,2160 g_VerticalFieldOfView=1.04719755 inv_projection+32=0,0,0,-5W,0,0,1,-1.00005"
-    " projection+20=1.7320508 light_bounce_radius=20 gtvb_ratio=2 gtvb_gi_scale=2 gtvb_gi_width=1920 gtvb_gi_height=1080 gtvb_gi_levels=4"
-    " gtvb_record_cap=16 gtvb_near_min=4 gtvb_parity_frame=-1 gtvb_stamp=1";
 constexpr const char* UNITS_LINEAR =
     "g_Resolution=3840,2160,0.000260416667,0.000462962963 g_ToViewTransform=2.0528,-1.1547005,-1.0264,0.57735027 g_render_scale=0,0,0,0";
 constexpr const char* UNITS_MATRIX = "inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
@@ -157,11 +151,9 @@ constexpr const char* UNITS_COLLECT = "ao_inv_projection=-5.132W,0,0,0,0,-2.8867
 constexpr const char* UNITS_SHOGUN2 =
     "g_viewport_dimensions=3840,2160,0.000260416667,0.000462962963 inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
 
-constexpr std::array<UnitsJob, 15> UNITS_JOBS = {{
+constexpr std::array<UnitsJob, 13> UNITS_JOBS = {{
     {"twattila", "ao_bitmask", false, false, UNITS_ATTILA},
     {"twattila", "ao_bitmask_sky", false, false, UNITS_ATTILA},
-    {"twattila", "ao_bitmask_gtvb", false, false, UNITS_ONE_PASS},
-    {"twattila", "ao_bitmask_gtvb_sky", false, false, UNITS_ONE_PASS},
     {"twthronesofbritannia", "ao_bitmask", false, false, UNITS_ATTILA},
     {"twrome2", "ao_bitmask01", false, false, UNITS_ATTILA},
     {"twtroy", "ao_bitmask", false, true, UNITS_LINEAR},

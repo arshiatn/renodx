@@ -27,6 +27,8 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_resource_pool.hpp"
+#include "../tw_shader_cache.hpp"
 
 namespace gpu {
 
@@ -55,13 +57,13 @@ struct Pass {
 
 class Device {
  public:
-  explicit Device(const std::string& dxc_folder) {
+  explicit Device(const std::string& dxc_folder, D3D12_TEXTURE_ADDRESS_MODE past_edge = D3D12_TEXTURE_ADDRESS_MODE_WRAP) : past_edge_(past_edge) {
     if (LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) == nullptr) Fail("no dxil.dll in " + dxc_folder);
     const HMODULE dxc = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
     if (dxc == nullptr) Fail("no dxcompiler.dll in " + dxc_folder);
     const auto create = reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(dxc, "DxcCreateInstance"));
     Check(create(CLSID_DxcUtils, IID_PPV_ARGS(&utils_)), "DxcUtils");
-    Check(create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler_)), "DxcCompiler");
+    Check(tw_test::CreateCompiler(create, dxc_folder, &compiler_), "DxcCompiler");
     Check(utils_->CreateDefaultIncludeHandler(&includes_), "include handler");
     const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
     if (adapter == nullptr) Fail("no adapter");
@@ -111,9 +113,9 @@ class Device {
     return resource;
   }
 
-  ComPtr<ID3D12Resource> Texture(uint32_t width, uint32_t height, DXGI_FORMAT format) {
+  ComPtr<ID3D12Resource> Texture(uint32_t width, uint32_t height, DXGI_FORMAT format, uint16_t slices = 1) {
     const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = width, .Height = height, .DepthOrArraySize = 1, .MipLevels = 1, .Format = format, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = width, .Height = height, .DepthOrArraySize = slices, .MipLevels = 1, .Format = format, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
     ComPtr<ID3D12Resource> resource;
     Check(device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource)), "texture");
     return resource;
@@ -155,7 +157,7 @@ class Device {
   template <typename T>
   std::vector<T> Read(ID3D12Resource* source, size_t count) {
     std::vector<T> values(count);
-    const ComPtr<ID3D12Resource> readback = Buffer(count * sizeof(T), D3D12_HEAP_TYPE_READBACK);
+    const ComPtr<ID3D12Resource> readback = pool_.Buffer(device.Get(), count * sizeof(T), D3D12_HEAP_TYPE_READBACK);
     list->CopyBufferRegion(readback.Get(), 0, source, 0, count * sizeof(T));
     Finish();
     void* mapped = nullptr;
@@ -171,7 +173,7 @@ class Device {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
     uint64_t total = 0;
     device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
-    const ComPtr<ID3D12Resource> readback = Buffer(total, D3D12_HEAP_TYPE_READBACK);
+    const ComPtr<ID3D12Resource> readback = pool_.Buffer(device.Get(), total, D3D12_HEAP_TYPE_READBACK);
     const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
     const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = source, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
@@ -223,7 +225,7 @@ class Device {
         return;
       }
       if (bind.Type == D3D_SIT_SAMPLER) {
-        samplers.push_back({.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .MaxLOD = D3D12_FLOAT32_MAX, .ShaderRegister = bind.BindPoint, .RegisterSpace = bind.Space});
+        samplers.push_back({.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = past_edge_, .AddressV = past_edge_, .AddressW = past_edge_, .MaxLOD = D3D12_FLOAT32_MAX, .ShaderRegister = bind.BindPoint, .RegisterSpace = bind.Space});
         return;
       }
       const UINT count = std::max(bind.BindCount, 1u);
@@ -291,6 +293,9 @@ class Device {
           if (is_buffer) {
             desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
             desc.Buffer = {.NumElements = view.elements, .StructureByteStride = stride, .Flags = raw ? D3D12_BUFFER_UAV_FLAG_RAW : D3D12_BUFFER_UAV_FLAG_NONE};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
+            desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+            desc.Texture2DArray = {.ArraySize = (view.resource != nullptr) ? view.resource->GetDesc().DepthOrArraySize : 1u};
           }
           device->CreateUnorderedAccessView(view.resource, nullptr, &desc, handle);
         } else {
@@ -300,7 +305,7 @@ class Device {
             desc.Buffer = {.NumElements = view.elements, .StructureByteStride = stride, .Flags = raw ? D3D12_BUFFER_SRV_FLAG_RAW : D3D12_BUFFER_SRV_FLAG_NONE};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
             desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-            desc.Texture2DArray = {.MipLevels = 1, .ArraySize = 1};
+            desc.Texture2DArray = {.MipLevels = 1, .ArraySize = (view.resource != nullptr) ? view.resource->GetDesc().DepthOrArraySize : 1u};
           }
           device->CreateShaderResourceView(view.resource, &desc, handle);
         }
@@ -365,7 +370,9 @@ class Device {
     return offset;
   }
 
+  D3D12_TEXTURE_ADDRESS_MODE past_edge_;  // every sampler's
   ComPtr<IDxcUtils> utils_;
+  tw_test::ResourcePool pool_;
   ComPtr<IDxcCompiler3> compiler_;
   ComPtr<IDxcIncludeHandler> includes_;
   ComPtr<ID3D12CommandQueue> queue_;

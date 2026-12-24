@@ -49,6 +49,8 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_resource_pool.hpp"
+#include "../tw_shader_cache.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -353,7 +355,7 @@ int main(int argc, char** argv) {
   ComPtr<IDxcUtils> utils;
   ComPtr<IDxcCompiler3> compiler;
   CHECK(SUCCEEDED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&utils))));
-  CHECK(SUCCEEDED(dxc_create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler))));
+  CHECK(SUCCEEDED(tw_test::CreateCompiler(dxc_create, dxc_folder, &compiler)));
   ComPtr<IDxcIncludeHandler> includes;
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
 
@@ -387,7 +389,9 @@ int main(int argc, char** argv) {
     return device->GetDeviceRemovedReason() == S_OK;
   };
 
+  tw_test::ResourcePool pool;
   const auto buffer = [&](uint64_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags) {
+    if (heap != D3D12_HEAP_TYPE_DEFAULT) return pool.Buffer(device.Get(), size, heap);
     const D3D12_HEAP_PROPERTIES properties = {.Type = heap};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
                                       .Width = std::max<uint64_t>(size, 256),
@@ -753,11 +757,12 @@ int main(int argc, char** argv) {
     bool mask = true;
     bool amd = false;
   };
-  const std::array<Run, 10> runs = {{
+  const std::array<Run, 11> runs = {{
       {.name = "nvidia"},
       {.name = "quarter", .flags = AMBIENT_QUARTER},
       {.name = "campaign", .range = 0.12f},
-      {.name = "own_range", .path_flags = PATH_GUIDES | PATH_AO_SIGNAL, .range = 2.f},
+      {.name = "reach_row", .range = 2.f},  // the AO reach row: its range for the 3 m, NVIDIA's B on top (R-2905)
+      {.name = "own_range", .path_flags = PATH_GUIDES | PATH_AO_SIGNAL, .range = 2.f},  // CONTROL_NRD_FLAT_REACH's: without B
       {.name = "no_guides", .path_flags = PATH_AO_NRD_PARAMETERS | PATH_AO_SIGNAL},
       {.name = "no_signal", .path_flags = PATH_GUIDES | PATH_AO_NRD_PARAMETERS},
       {.name = "open_share", .path_flags = PATH_AO_OPEN_SHARE, .range = 2.f},

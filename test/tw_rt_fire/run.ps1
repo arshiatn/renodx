@@ -18,7 +18,7 @@ if ($Donut -eq '') { $Donut = Join-Path $tools 'nvsdk\newest_1221\Donut_rtxpt_pi
 if ($Truth -eq '') { $Truth = Join-Path $notes 'night_1221\r2386' }
 if ($Shaders -eq '') { $Shaders = Join-Path $repairRoot 'bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack' }
 if ($ModShaders -eq '') { $ModShaders = Join-Path $notes 'shader_census\packs\twattila_tdd\cso' }
-if ($Out -eq '') { $Out = Join-Path $tools 'tw\testbin\tw_rt_fire' }
+if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'tw\testbin\tw_rt_fire') (Split-Path -Leaf $repairRoot) }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 New-Item -ItemType Directory -Force -Path $Out | Out-Null

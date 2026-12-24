@@ -27,6 +27,8 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_resource_pool.hpp"
+#include "../tw_shader_cache.hpp"
 
 namespace tw_rt_pt {
 
@@ -61,7 +63,7 @@ class Gpu {
     const HMODULE dxc = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
     if (dxc == nullptr) return false;
     const auto create = reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(dxc, "DxcCreateInstance"));
-    if (FAILED(create(CLSID_DxcUtils, IID_PPV_ARGS(&utils_))) || FAILED(create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler_)))
+    if (FAILED(create(CLSID_DxcUtils, IID_PPV_ARGS(&utils_))) || FAILED(tw_test::CreateCompiler(create, dxc_folder, &compiler_))
         || FAILED(utils_->CreateDefaultIncludeHandler(&includes_))) {
       return false;
     }
@@ -146,7 +148,7 @@ class Gpu {
 
   // A buffer the CPU has filled, read where it lies.
   ComPtr<ID3D12Resource> Upload(const void* data, size_t size) {
-    ComPtr<ID3D12Resource> resource = Buffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    ComPtr<ID3D12Resource> resource = pool_.Buffer(device_.Get(), size, D3D12_HEAP_TYPE_UPLOAD);
     void* mapped = nullptr;
     resource->Map(0, nullptr, &mapped);
     std::memcpy(mapped, data, size);
@@ -194,7 +196,7 @@ class Gpu {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
     uint64_t total = 0;
     device_->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
-    const ComPtr<ID3D12Resource> readback = Buffer(total, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    const ComPtr<ID3D12Resource> readback = pool_.Buffer(device_.Get(), total, D3D12_HEAP_TYPE_READBACK);
     const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
     const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = source, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
     list_->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
@@ -211,7 +213,7 @@ class Gpu {
   }
 
   std::vector<uint8_t> ReadBuffer(ID3D12Resource* source, uint64_t size) {
-    const ComPtr<ID3D12Resource> readback = Buffer(size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    const ComPtr<ID3D12Resource> readback = pool_.Buffer(device_.Get(), size, D3D12_HEAP_TYPE_READBACK);
     const D3D12_RESOURCE_BARRIER to_copy = Transition(source, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     const D3D12_RESOURCE_BARRIER back = Transition(source, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     list_->ResourceBarrier(1, &to_copy);
@@ -227,7 +229,7 @@ class Gpu {
   }
 
   // A compute shader as build.ps1 compiles the module's (-O3, 16-bit types, RTXDI's headers), its root signature one table of
-  // what its reflection names. Kept in the program's folder (kernels\) by its preprocessed text: most of a run is DXC's.
+  // what its reflection names.
   bool Compile(const std::string& path, const std::string& include, const std::vector<std::string>& defines, Kernel* kernel) {
     const bool micromaps = std::ranges::find(defines, MICROMAPS_DEFINE) != defines.end();
     const std::wstring wide_path(path.begin(), path.end());
@@ -249,41 +251,19 @@ class Gpu {
       return false;
     }
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
-    const auto run = [&]() {
-      ComPtr<IDxcResult> result;
-      compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes_.Get(), IID_PPV_ARGS(&result));
-      HRESULT status = E_FAIL;
-      result->GetStatus(&status);
-      if (SUCCEEDED(status)) return result;
+    ComPtr<IDxcResult> result;
+    compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes_.Get(), IID_PPV_ARGS(&result));
+    HRESULT status = E_FAIL;
+    result->GetStatus(&status);
+    if (FAILED(status)) {
       ComPtr<IDxcBlobUtf8> errors;
       result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
       std::printf("compile failed: %s\n", (errors != nullptr) ? errors->GetStringPointer() : "");
-      return ComPtr<IDxcResult>{};
-    };
-    arguments.push_back(L"-P");
-    const ComPtr<IDxcResult> preprocessed = run();
-    arguments.pop_back();
-    ComPtr<IDxcBlob> text;
-    if (preprocessed == nullptr || FAILED(preprocessed->GetOutput(DXC_OUT_HLSL, IID_PPV_ARGS(&text), nullptr))) return false;
-    uint64_t hash = 14695981039346656037ull;  // FNV-1a
-    for (const char byte : std::span(static_cast<const char*>(text->GetBufferPointer()), text->GetBufferSize())) hash = (hash ^ static_cast<uint8_t>(byte)) * 1099511628211ull;
-    const std::wstring kept = std::format(L"kernels\\{:016x}_{}{}{}", hash, text->GetBufferSize(), micromaps ? L"_69" : L"", strict ? L"_strict" : L"");
-    const auto load = [&](const wchar_t* extension) {
-      ComPtr<IDxcBlobEncoding> file;
-      utils_->LoadFile((kept + extension).c_str(), nullptr, &file);
-      return ComPtr<IDxcBlob>(file);
-    };
-    ComPtr<IDxcBlob> object = load(L".dxil");
-    ComPtr<IDxcBlob> reflection = load(L".reflection");
-    if (object == nullptr || reflection == nullptr) {
-      const ComPtr<IDxcResult> result = run();
-      if (result == nullptr) return false;
-      CreateDirectoryW(L"kernels", nullptr);
-      if (FAILED(result->GetOutput(DXC_OUT_REFLECTION, IID_PPV_ARGS(&reflection), nullptr)) || !Keep(kept + L".reflection", reflection.Get())
-          || FAILED(result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&object), nullptr)) || !Keep(kept + L".dxil", object.Get())) {
-        return false;
-      }
+      return false;
     }
+    ComPtr<IDxcBlob> object;
+    ComPtr<IDxcBlob> reflection;
+    if (FAILED(result->GetOutput(DXC_OUT_REFLECTION, IID_PPV_ARGS(&reflection), nullptr)) || FAILED(result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&object), nullptr))) return false;
     const DxcBuffer reflection_buffer = {.Ptr = reflection->GetBufferPointer(), .Size = reflection->GetBufferSize()};
     if (FAILED(utils_->CreateReflection(&reflection_buffer, IID_PPV_ARGS(&kernel->reflection)))) return false;
     std::vector<D3D12_DESCRIPTOR_RANGE> ranges;
@@ -323,9 +303,8 @@ class Gpu {
     const std::vector<D3D12_SHADER_INPUT_BIND_DESC> bindings = Bindings(kernel);
     UINT descriptors = 0;
     for (const auto& bind : bindings) descriptors += std::max(bind.BindCount, 1u);
-    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = std::max(descriptors, 1u), .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    ComPtr<ID3D12DescriptorHeap> heap;
-    if (FAILED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)))) return false;
+    ID3D12DescriptorHeap* const heap = pool_.Descriptors(device_.Get(), std::max(descriptors, 1u));
+    if (heap == nullptr) return false;
     D3D12_CPU_DESCRIPTOR_HANDLE handle = heap->GetCPUDescriptorHandleForHeapStart();
     const UINT step = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     for (const auto& bind : bindings) {
@@ -351,8 +330,7 @@ class Gpu {
         handle.ptr += step;
       }
     }
-    ID3D12DescriptorHeap* heaps[] = {heap.Get()};
-    list_->SetDescriptorHeaps(1, heaps);
+    list_->SetDescriptorHeaps(1, &heap);
     list_->SetComputeRootSignature(kernel.root.Get());
     list_->SetPipelineState(kernel.pipeline.Get());
     list_->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
@@ -369,12 +347,6 @@ class Gpu {
   }
 
  private:
-  static bool Keep(const std::wstring& path, IDxcBlob* blob) {
-    FILE* file = _wfopen(path.c_str(), L"wb");
-    if (file == nullptr) return false;
-    const bool written = std::fwrite(blob->GetBufferPointer(), 1, blob->GetBufferSize(), file) == blob->GetBufferSize();
-    return (std::fclose(file) == 0) && written;
-  }
   static bool Writes(D3D_SHADER_INPUT_TYPE type) {
     return type == D3D_SIT_UAV_RWTYPED || type == D3D_SIT_UAV_RWSTRUCTURED || type == D3D_SIT_UAV_RWBYTEADDRESS;
   }
@@ -440,6 +412,7 @@ class Gpu {
   ComPtr<ID3D12GraphicsCommandList4> list_;
   ComPtr<ID3D12Fence> fence_;
   uint64_t fence_value_ = 0;
+  tw_test::ResourcePool pool_;
   std::vector<ComPtr<ID3D12Resource>> kept_;  // the recorded commands' uploads
 };
 

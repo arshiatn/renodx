@@ -320,13 +320,15 @@ int main() {
     };
     scene::internal::host.scene_release = true;
     constexpr uint64_t KNOWN_KEY = 0x9001;
-    constexpr uint32_t SLICE = 7;
     scene::Settings settings = {.ambient_occlusion = true};
     const ComPtr<ID3D11Buffer> buffer = make_buffer(D3D11_BIND_INDEX_BUFFER);
     const D3D11_TEXTURE2D_DESC mask_desc = {.Width = 4, .Height = 4, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
                                             .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     ComPtr<ID3D11Texture2D> mask;
     device.native->CreateTexture2D(&mask_desc, nullptr, mask.GetAddressOf());
+    ComPtr<ID3D11ShaderResourceView> mask_view;
+    device.native->CreateShaderResourceView(mask.Get(), nullptr, mask_view.GetAddressOf());
+    auto& pages = twattila::hit_textures::pages;
     const auto references = [](IUnknown* object) {
       object->AddRef();
       return object->Release();
@@ -342,16 +344,15 @@ int main() {
         scene::Update(settings);
       }
     };
-    // The scene held: the mesh's set made, the mask's atlas slice, the mask a cut-out texture, a known mesh; then a present
+    // The scene held: the mesh's set made, the mask's page, the mask a cut-out texture, a known mesh with it; then a present
     // that drew it, put SCENE_GONE_MS back (the presents alone decide); the release line allowed again or not.
     const auto hold_scene = [&](bool new_line) {
       const bool set_made = wait_made(buffer.Get(), 40);
       {
         const std::unique_lock lock(runtime.mutex);
-        std::erase(runtime.free_slices, SLICE);
-        runtime.atlas_slices.emplace(twattila::rt_scene::internal::AtlasKey(mask.Get(), 3), std::pair{ComPtr<ID3D11Resource>(mask), SLICE});
+        const auto opacity = scene::internal::MaskOf(context.Get(), mask_view.Get(), mask.Get(), {}, nullptr, 0);
         scene::internal::NoteCutOutTexture(mask.Get());
-        runtime.known[KNOWN_KEY] = {.frame = runtime.frame};
+        runtime.known[KNOWN_KEY] = {.frame = runtime.frame, .mask = opacity.value_or(scene::internal::Mask{})};
         runtime.short_keys[KNOWN_KEY] = {.key = KNOWN_KEY};
         runtime.scene_gone = false;
         if (new_line) runtime.release_line_tick = 0;
@@ -361,10 +362,10 @@ int main() {
       runtime.scene_tick -= scene::internal::SCENE_GONE_MS;
       return set_made;
     };
-    // The set, the slice, the cut-out texture, the known mesh.
+    // The set, the mask's page, the cut-out texture, the known mesh.
     const auto held = [&] {
       const std::unique_lock lock(runtime.mutex);
-      return std::array{runtime.cluster_meshes.contains(key_of(buffer.Get())), runtime.atlas_slices.contains(twattila::rt_scene::internal::AtlasKey(mask.Get(), 3)),
+      return std::array{runtime.cluster_meshes.contains(key_of(buffer.Get())), pages.Holds(mask.Get()) && runtime.mask_writes.contains(mask.Get()),
                         scene::internal::CutOutTexture(mask.Get()), runtime.known.contains(KNOWN_KEY)};
     };
     constexpr std::array ALL = {true, true, true, true};
@@ -377,24 +378,24 @@ int main() {
     // a. In front.
     const bool a_made = hold_scene(true);
     const ULONG buffer_references = references(buffer.Get());
-    const ULONG mask_references = references(mask.Get());
+    const ULONG mask_references = references(mask_view.Get());
     presents(29, true, false);
     const bool kept_29 = held() == ALL && loading_lines() == 0;
     std::string counts;
     {
       const std::unique_lock lock(runtime.mutex);
-      counts = std::format("let go {} known meshes, {} cluster sets, {} atlas slices, {} cut-out textures", runtime.known.size(),
-                           runtime.cluster_meshes.size(), runtime.atlas_slices.size(), runtime.cut_out_textures);
+      counts = std::format("let go {} known meshes, {} cluster sets, {} masks (0 the game wrote after their first capture), {} cut-out textures", runtime.known.size(),
+                           runtime.cluster_meshes.size(), runtime.mask_writes.size(), runtime.cut_out_textures);
     }
     presents(1, true, false);
     bool let_go = held() == NONE;
     {
       const std::unique_lock lock(runtime.mutex);
-      let_go = let_go && std::ranges::count(runtime.free_slices, SLICE) == 1 && runtime.scene_gone && runtime.short_keys.empty()
+      let_go = let_go && !pages.Holds(mask.Get()) && runtime.scene_gone && runtime.short_keys.empty()
                && runtime.index_buffer_sets.empty() && !scene::internal::index_buffers_held.load();
     }
     const ULONG buffer_references_after = references(buffer.Get());
-    const ULONG mask_references_after = references(mask.Get());
+    const ULONG mask_references_after = references(mask_view.Get());
     const bool references_down = buffer_references_after + 1 == buffer_references && mask_references_after + 1 == mask_references;
     const auto line = std::ranges::find_if(log_lines, [](const std::string& text) { return text.find("(a loading screen)") != std::string::npos; });
     const bool line_counts = line != log_lines.end() && line->find(counts) != std::string::npos;
@@ -541,7 +542,7 @@ int main() {
     bool empty = false;
     {
       const std::unique_lock lock(runtime.mutex);
-      empty = runtime.known.empty() && runtime.cluster_meshes.empty() && runtime.atlas_slices.empty() && runtime.cut_out_textures == 0;
+      empty = runtime.known.empty() && runtime.cluster_meshes.empty() && runtime.mask_writes.empty() && runtime.cut_out_textures == 0;
       runtime.release_line_tick = 0;
       runtime.scene_gone = false;
     }

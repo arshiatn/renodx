@@ -43,7 +43,7 @@ param(
   # The bridge run under a shared ticket: only without the helper (nothing paced or timed then).
   [switch]$Shared,
   # Test exes go to the folder Bitdefender leaves alone (tools\tw\testbin).
-  [string]$Build = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ruse_bridge'
+  [string]$Build = (Join-Path 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ruse_bridge' (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot))))
 )
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path

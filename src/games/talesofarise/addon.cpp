@@ -253,6 +253,7 @@ void BuildRuntimeData() {
       CustomShaderEntry(0x3474E3BC),        // video01 (UV region)
       CustomShaderEntry(0x5E300F3E),        // video02 (UV region, faded look)
       CustomShaderEntry(0xCB3E2B7E),        // video03 (faded look)
+      CustomShaderEntry(0x83CC60FD),        // video04 (no vertex colour, opaque)
       // UE 4.21 motion blur filters (pixel shader path; quality levels / permutations): Motion Blur slider.
       // Bandai's screen filters before the TAA, sized in render pixels: in output pixels while DLSS upscales.
       CustomShaderEntry(0x038D003A),        // locallight00 (deferred local lights: the helper's torch shadows)

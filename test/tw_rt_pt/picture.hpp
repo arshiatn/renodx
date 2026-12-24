@@ -34,6 +34,7 @@
 
 #include "../../src/games/twattila/dlaa_bridge.h"
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
+#include "../../src/games/twattila/hit_textures.h"
 #include "./gpu.hpp"
 
 namespace tw_rt_pt {
@@ -365,7 +366,8 @@ class Picture {
         {"sun", texture(sun_)},
         {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = NEXT_TRIANGLE_RECORD + 1}},
         {"uv_pool", {.resource = uv_pool_.Get(), .elements = static_cast<UINT>(uvs_.size())}},
-        {"alpha_atlas", texture(alpha_)},
+        {"hit_texture_table", {.resource = mask_table_.Get(), .elements = 2, .stride = sizeof(HitTextureEntry)}},
+        {"hit_texture_views", texture(alpha_)},
         {"normal_pool", {.resource = normals_.Get(), .elements = static_cast<UINT>(packed_normals_.size())}},
         {"position_pool", {.resource = vertices_.Get(), .elements = static_cast<UINT>(corners_.size())}},
         {"guide_normals", texture(guide_normals_)},
@@ -528,6 +530,9 @@ class Picture {
     for (size_t texel = 0; texel < alpha.size(); ++texel) alpha[texel] = (texel % ALPHA_SIZE < ALPHA_SIZE / 2) ? 255 : 0;
     alpha_ = gpu_->Texture(ALPHA_SIZE, ALPHA_SIZE, DXGI_FORMAT_R8_UNORM);
     gpu_->Fill(alpha_.Get(), 0, alpha.data(), 1);
+    std::array<HitTextureEntry, 2> table = {};
+    table[HOLED_MASK] = {.mips = 1, .size = ALPHA_SIZE | (ALPHA_SIZE << 16)};
+    mask_table_ = gpu_->Upload(table.data(), sizeof(table));
     // light_kept: the light in shade, the sun's (known), and the mean base colour.
     const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, {3.f, 2.8f, 2.4f, 1.f}, {}, hit_colour}};
     kept_light_ = gpu_->Writable(sizeof(kept));
@@ -571,8 +576,9 @@ class Picture {
     return BuildTopLevel();
   }
 
+  static constexpr uint32_t HOLED_MASK = 1;  // the leaves with holes' mask: its id in the table of hit textures
   void SetRecords() {
-    const std::array<std::array<uint32_t, 4>, NEXT_TRIANGLE_RECORD + 1> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, LEAVES << 16, std::bit_cast<uint32_t>(0.5f)}, {0, box_triangle_ + 1, 0, 0}}};
+    const std::array<std::array<uint32_t, 4>, NEXT_TRIANGLE_RECORD + 1> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, HOLED_MASK | (LEAVES << 16), std::bit_cast<uint32_t>(0.5f)}, {0, box_triangle_ + 1, 0, 0}}};
     records_ = gpu_->Upload(records.data(), sizeof(records));
   }
 
@@ -650,7 +656,7 @@ class Picture {
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
   uint8_t lamp_kind_ = 0;
   float lamp_radius_ = 0.f;
-  ComPtr<ID3D12Resource> offsets_buffer_, selection_, uv_pool_, alpha_, torch_list_, torch_maps_;
+  ComPtr<ID3D12Resource> offsets_buffer_, selection_, uv_pool_, alpha_, mask_table_, torch_list_, torch_maps_;
   ListedTorch* listed_written_ = nullptr;
   uint32_t* maps_written_ = nullptr;
   std::vector<std::array<int8_t, 2>> offsets_;
