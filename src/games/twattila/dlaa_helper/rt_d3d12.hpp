@@ -1260,7 +1260,7 @@ class RtScene12 {
     build_rows_ = Buffer(uint64_t{STATIC_RECORDS} * 48, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                          D3D12_RESOURCE_STATE_COMMON);
     kept_boxes_ = Buffer(uint64_t{STATIC_RECORDS} * 32, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-    if (PlacedRoom room; MakePlacedRoom(MAX_INSTANCES, &room)) {
+    if (PlacedRoom room; MakePlacedRoom(MAX_INSTANCES, 1, &room)) {
       UsePlacedRoom(&room);
     }
     if (!vertex_buffer_ || !left_out_start_ || !scene_sets_[0].tlas || !tlas_scratch_ || !records_ || !uvs_ || !normals_ || !position_pool_ || !build_rows_ || !kept_boxes_
@@ -13150,8 +13150,8 @@ class RtScene12 {
     last_scene_failures_ = 0;
   }
   // At a trace's start: does the second set stand in this trace (scenes_kept_ 2), is it taken into use, thrown away or asked for? True:
-  // it goes, once this trace has said so (GiveLastSceneBack). Wanted while the player's row is on and RTXDI's temporal pass runs. Not with Mega Geometry's clusters (one set of them yet) nor
-  // the partitioned top level.
+  // it goes, once this trace has said so (GiveLastSceneBack). Wanted while the player's row is on and RTXDI's temporal pass runs. Not
+  // with Mega Geometry's clusters (one set of them yet) nor the partitioned top level.
   // [OURS OP-276: last frame's scene is given back when video memory is short. NVIDIA's RTXDI FullSample and RTX Remix always keep it; a
   // mod shares the card with a game whose memory it does not own (ATN's yes, 12-23). The limits, 512 + 384 MiB, are RTX Remix's for its
   // optional opacity micromaps (rtx_opacity_micromap_manager.cpp:157-209, .h:57-62): it grows only while 896 MiB stay free, and under 512
@@ -19736,9 +19736,6 @@ class RtScene12 {
       }
 #endif
       const DiHistoryForm& di_form = ((last_scene != 0) ? HISTORY_F4 : HISTORY_R);
-      if (neeat_first == nullptr) {
-        last_scene_user_frame_ = frame;
-      }
       if (static bool said = false; di_sun && !std::exchange(said, true)) {
         slow_report_ += std::format("{}[TW ray tracing] The sun is in the torches' memory: FullSample's {} settings, a history of {} frames in {} scene, "
                                     "{} MB for its rays' starts.",
@@ -19779,6 +19776,9 @@ class RtScene12 {
 #if defined(RENODX_NEEAT)
       di_trace_.neeat = neeat_first;
 #endif
+      if (di_trace_.neeat == nullptr) {
+        last_scene_user_frame_ = frame;
+      }
       di_decided_frame_ = frame;
     }
 #endif
