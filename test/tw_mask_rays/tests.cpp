@@ -29,7 +29,9 @@
 // card is solid [NV: RTXPT MaterialsBaker.cpp:1012-1013], the walls and the leaves among them; its fault is a helper whose AlphaPasses leaves the
 // leaves out, no second argument), start (gpu; only the pictures rt_core.hpp's Trace would use, those without MasksOnTheirWay: the first one
 // is the last one [NV: donut ApplicationBase.cpp:54-68], and IDLE_AT frames in the helper lets its scene go: the same again; fault: every picture
-// is used), idle (the same; fault: NewScene is not told). A second argument `fault`: the cell's planted fault, which must fail.
+// is used), idle (the same; fault: NewScene is not told). Both with the rays' AO: its mean in the first picture that is used is the one of the
+// last, no history of the solid leaves in it [NV: RTXPT Sample.cpp:590 ResetAccumulation]; `start untold`: RT_DI_RESET is not told, must fail.
+// A second argument `fault`: the cell's planted fault, which must fail.
 #include "../no_dialogs.hpp"
 
 #include <d3d11_4.h>
@@ -387,8 +389,9 @@ int main(int argc, char** arguments) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string_view cell = (argc > 1 ? arguments[1] : "");
   const bool fault = argc > 2 && std::string_view(arguments[2]) == "fault";
+  const bool untold = argc > 2 && std::string_view(arguments[2]) == "untold";
   constexpr std::array<std::string_view, 12> CELLS = {"gpu", "cpu", "moving", "still", "ramp", "rewrite", "waiting", "grass", "hundred", "late", "start", "idle"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end()) End("mask_rays.exe gpu | cpu | moving | still | ramp | rewrite | waiting | grass | hundred | late | start | idle [fault]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end()) End("mask_rays.exe gpu | cpu | moving | still | ramp | rewrite | waiting | grass | hundred | late | start | idle [fault | untold]");
   const bool moving = cell == "moving";
   const bool ramp = cell == "ramp";
   const bool rewrite = cell == "rewrite";
@@ -559,6 +562,8 @@ int main(int argc, char** arguments) {
   uint32_t helper_device = bridge_api::RayTracingDevice();
   std::array<uint32_t, 2> uncounted = {};  // cells start and idle: before the first picture that is used, from the start and from the pause on
   std::array<uint32_t, 2> counted = {};
+  std::array<std::array<double, 2>, 2> ambient_means = {};  // the same two parts: of the first picture that is used and of the last
+  bool untold_cut = false;                                  // rt_core.hpp Trace: camera_cut::untold_cut
   for (uint32_t frame = 0; frame < frames; ++frame) {
     if (start && frame == IDLE_AT) {
       Sleep(IDLE_MS);
@@ -663,9 +668,10 @@ int main(int argc, char** arguments) {
     const bool again = rewrite && frame == CAPTURED_AGAIN_AT;
     const size_t first_capture = again ? REWRITTEN : ((moving || !sent) ? 0 : (cell == "still" ? captures.size() : CARDS));
     const size_t capture_count = again ? 1 : captures.size() - first_capture;
-    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | (frame >= bakes_from ? bridge_api::RT_MICROMAPS : 0u) | ((cell != "cpu" && !moving) ? bridge_api::RT_GPU_MICROMAPS : 0u) | (waiting ? bridge_api::RT_DRAWN_PLACED : 0u), .kept_frames = waiting ? 100000u : 0u, .frame = frame + 1, .width = WIDTH, .height = HEIGHT,
+    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | (start ? bridge_api::RT_AMBIENT_OCCLUSION : 0u) | bridge_api::RT_DETAILS | (frame >= bakes_from ? bridge_api::RT_MICROMAPS : 0u) | ((cell != "cpu" && !moving) ? bridge_api::RT_GPU_MICROMAPS : 0u) | (waiting ? bridge_api::RT_DRAWN_PLACED : 0u), .kept_frames = waiting ? 100000u : 0u, .frame = frame + 1, .width = WIDTH, .height = HEIGHT,
                                                                .captures = std::span<const bridge_api::RtCapture>(captures).subspan(first_capture, capture_count),
-                                                               .slices = std::span<const uint32_t>(masks).subspan(first_capture, capture_count), .cutoffs = std::span<const float>(cutoffs).subspan(first_capture, capture_count), .drawn = drawn_now, .view_projection = VIEW_PROJECTION, .placements = placements});
+                                                               .slices = std::span<const uint32_t>(masks).subspan(first_capture, capture_count), .cutoffs = std::span<const float>(cutoffs).subspan(first_capture, capture_count), .drawn = drawn_now, .view_projection = VIEW_PROJECTION, .placements = placements,
+                                                               .di_flags = (untold_cut && !untold) ? bridge_api::RT_DI_RESET : 0u});
     if (bridge.failed) End(bridge.status.c_str());
     if (!traced) {
       Sleep(20);
@@ -677,6 +683,7 @@ int main(int argc, char** arguments) {
     sent = true;
     if (start) {
       const size_t part = (frame < IDLE_AT ? 0 : 1);
+      untold_cut = writer.MasksOnTheirWay();
       if (writer.MasksOnTheirWay() && !(fault && cell == "start")) {
         ++uncounted[part];
         writer.Present();
@@ -684,6 +691,16 @@ int main(int argc, char** arguments) {
         continue;
       }
       ++counted[part];
+      context->CopyResource(staging.Get(), bridge.rt_ambient.texture.Get());
+      D3D11_MAPPED_SUBRESOURCE ambient = {};
+      Check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &ambient), "map the ambient");
+      uint64_t sum = 0;
+      for (uint32_t y = 0; y < HEIGHT; ++y) {
+        const std::span row(static_cast<const uint8_t*>(ambient.pData) + (size_t{y} * ambient.RowPitch), WIDTH);
+        for (const uint8_t value : row) sum += value;
+      }
+      context->Unmap(staging.Get(), 0);
+      ambient_means[part][counted[part] == 1 ? 0 : 1] = static_cast<double>(sum) / 255. / WIDTH / HEIGHT;
     }
     if (cell == "hundred") {
       if (HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, hit::BlockName(GetCurrentProcessId()).c_str()); mapping != nullptr) {
@@ -734,6 +751,9 @@ int main(int argc, char** arguments) {
     std::printf("  frames before the first picture that is used: %u from the start, %u after the pause; used %u and %u\n", uncounted[0], uncounted[1], counted[0], counted[1]);
     bar("the first picture that is used is the last one, before and after the pause", pictures.size() == 1 && counted[0] != 0 && counted[1] != 0);
     bar("the rays' pictures are used after at most 25 frames", uncounted[0] <= 25 && uncounted[1] <= 25);
+    std::printf("  the ambient's mean in the first picture that is used and in the last: %.4f and %.4f from the start, %.4f and %.4f after the pause\n", ambient_means[0][0],
+                ambient_means[0][1], ambient_means[1][0], ambient_means[1][1]);
+    bar("no history of the solid leaves in the first ambient that is used", std::ranges::all_of(ambient_means, [](const auto& mean) { return std::abs(mean[0] - mean[1]) <= 0.01; }));
   }
   if (waiting) {
     std::printf("  %u other textures came, %zu of them there at the end\n", passed, passing.size());
