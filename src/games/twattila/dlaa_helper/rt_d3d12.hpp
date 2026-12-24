@@ -6916,7 +6916,9 @@ class RtScene12 {
       cpu_timings_ += std::format(" | CPU ms: wait {:.2f}, record {:.2f}", CpuMs(cpu_start, cpu_waited), CpuMs(cpu_waited, cpu_recorded));
     }
     traced_ = traced_ || recorded;
-    if (recorded) traced_frame_ = shared.rt_frame;
+    if (recorded) {
+      traced_frame_ = shared.rt_frame;
+    }
     if (recorded && (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0) sun_traced_frame_ = shared.rt_frame;
     LARGE_INTEGER submit_start;
     QueryPerformanceCounter(&submit_start);
@@ -9836,8 +9838,14 @@ class RtScene12 {
       if (nrd_signal != nullptr) {
         Mark(list, L"NRD REBLUR");
         // ReSTIR PT's light (RTXDI FullSample's settings for it), and the history starts again where it comes in or goes: other light.
+        // [OURS: NVIDIA's samples have no such change while they run; the form is NRD's own for a history that no longer fits,
+        // NRDSettings.h AccumulationMode::RESTART.]
         const bool resampled = !reflections && pt_frame_ == frame;
+#if defined(CONTROL_RESTART_EVERY_FRAME)  // tests only: the histories never last
+        const bool restart = form_reset || true;
+#else
         const bool restart = frame == denoisers_reset_frame_ || form_reset || (!reflections && nrd_bounce_resampled_.value_or(resampled) != resampled);
+#endif
         if (!reflections) {
           nrd_bounce_resampled_ = resampled;
         }
@@ -9846,9 +9854,19 @@ class RtScene12 {
         // (lab, R-2322 Y8, untimed): the reflections' without anti-firefly and with the fast history as long as the whole
         // (NRDSettings.h: ">= maxAccumulatedFrameNum disable fast history").
         nrd::ReblurSettings reblur =
-            resampled ? NrdResampledSettings(nrd_signal->denoiser->Fps(nrd_clock_), units_per_metre)
-                      : NrdRadianceSettings(nrd_signal->denoiser->Fps(nrd_clock_), nrd_signal->denoiser->FramesSinceReset(frame, restart), units_per_metre,
-                                            !reflections && shared.rt_bounce_scale > 1, NRD_LIGHT_SECONDS, bounce_sh ? NRD_RESOLVED_LOBE_FACTOR : 1.f);
+#if !defined(CONTROL_PT_NRD_RADIANCE)  // tests only: ReSTIR PT's light by the other light's settings
+            resampled ? NrdResampledSettings(nrd_signal->denoiser->Fps(nrd_clock_), units_per_metre) :
+#endif
+                      NrdRadianceSettings(nrd_signal->denoiser->Fps(nrd_clock_), nrd_signal->denoiser->FramesSinceReset(frame, restart), units_per_metre,
+                                          !reflections && shared.rt_bounce_scale > 1, NRD_LIGHT_SECONDS, bounce_sh ? NRD_RESOLVED_LOBE_FACTOR : 1.f);
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+        if (!reflections && nrd_signal->denoiser->FramesSinceReset(frame, restart) == 0) {
+          slow_report_ += std::format("{}[TW ray tracing] Test: the Light Bounce's NRD starts without a history at frame {}: history {}, fast {}, "
+                                      "distance mode {}, anti-firefly {}.",
+                                      (slow_report_.empty() ? "" : "\n"), frame, reblur.maxAccumulatedFrameNum, reblur.maxFastAccumulatedFrameNum,
+                                      static_cast<uint32_t>(reblur.hitDistanceReconstructionMode), reblur.enableAntiFirefly);
+        }
+#endif
         if (!reflections && !path_traced) {
           // The Light Bounce's Rays step brings light only where a ray's hit is on the screen, a texel in ten: NVIDIA's own
           // switch for light that sparse [NV: NRD 8f54396 NRDSettings.h:338-343 "Diffuse pre-pass can be just disabled"]. A
@@ -14742,7 +14760,8 @@ class RtScene12 {
     // memory: nothing new from the last 512 + 384 MiB, one line in the log [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209,
     // .h:57-62]. Remix asks Windows' budget alone, for it is the only big process; here the game's memory is another process's and
     // that budget does not see it (20,958 MB "left" with 7,297 MB free on the card, RTX 5090), so the card's own number counts too
-    // [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. A card without NVAPI has no Ray Reconstruction, so no ReSTIR PT.
+    // [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. Without NVAPI (AMD, Intel; NRD asks ReSTIR PT there too) only Windows'
+    // budget is read, which does not see the game's memory: R-2801 step 7 cures it before ReSTIR PT is the default there.
     const uint64_t pixels = uint64_t{width} * height;
     const uint64_t needed = (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
                             + (pt_previous_surface_[0] ? 0u : pixels * 12)      // three R32

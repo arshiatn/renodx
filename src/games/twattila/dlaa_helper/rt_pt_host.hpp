@@ -142,7 +142,8 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
   // ambient in the hybrid), and the first surface's colour is in the throughput, as in NVIDIA's: at 0.05 the sky on the ground beside
   // a wall is lost wherever the two colours' product is under 0.029, most of Attila's walls. So RTXDI's own default, 0.01, which
   // NVIDIA's path tracer whose rays bring the sky has too, in every preset, until the sky is a light sample at the hits.
-  // (RTXPT has no such cut, only the weighted roulette.)
+  // [OURS OP-324: her library's default in place of her presets' numbers, while no surface picks the sky; measured, dark walls by day
+  // -1.6 % instead of -7.6 % at 0.05; ends with R-2580's picked sky.] (RTXPT has no such cut, only the weighted roulette.)
   // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:99 (the default), :104 (the sky's
   // light sample), Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:101-109, :469-472; NVIDIA-RTX
   // RTXCR@9db7dd3:samples/pathtracer/shaders/PathtracingPass.rgs.hlsl:397-401, src/Ui/PathtracerUi.h:106; RTXPT@303b408:

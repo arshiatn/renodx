@@ -87,7 +87,7 @@ int main(int argc, char** argv) {
   }
   using namespace twattila::dlaa_bridge;
   constexpr uint32_t OTHERS = RT_RESTIR_COMPATIBLE | RT_RESTIR_DECORRELATE | RT_RESTIR_UNIFIED | RT_RESTIR_UNIFIED_HYBRID
-                              | RT_RESTIR_HISTORY_RTXDI | RT_RESTIR_HISTORY_KAJIYA | 8u;
+                              | RT_RESTIR_HISTORY_RTXDI | RT_RESTIR_HISTORY_KAJIYA | RT_RESTIR_PT_BOUNCE | 8u;
   const bool bit_ok = RT_RESTIR_SHARC_DEPTH_3 != 0 && (RT_RESTIR_SHARC_DEPTH_3 & (RT_RESTIR_SHARC_DEPTH_3 - 1)) == 0 && (RT_RESTIR_SHARC_DEPTH_3 & OTHERS) == 0;
   std::printf("%s dlaa_bridge.h: RT_RESTIR_SHARC_DEPTH_3 = %u, one bit apart from the others (0x%X)\n", bit_ok ? "PASS" : "FAIL", RT_RESTIR_SHARC_DEPTH_3, OTHERS);
 
