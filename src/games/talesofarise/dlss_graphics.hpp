@@ -3891,6 +3891,10 @@ inline void Uninstall() {
     if (!camera_jitter.halton_multiply.applied) {
       talesofarise::code_patch::ApplyCodePatch(&camera_jitter.patch, false);
     }
+    if (live.controlling) {
+      live.finder.Set(live.game_value);
+      live.controlling = false;
+    }
     for (auto& entry : graphics.entries) {
       if (entry.controlling) entry.cvar.Set(entry.game_value);
       entry.controlling = false;
