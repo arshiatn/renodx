@@ -1597,9 +1597,9 @@ constexpr uint32_t LAST_PLACE_TEXCOORD = 6;
 
 // WH3's velocity (twwarhammer3/object_motion.hpp), for a G-buffer pixel shader that writes none: as the game's own (ps 761079CC,
 // fx_rigid's end), SV_Target3.xy from its previous world position (`last_register`, v1.xyz) and world position (`now_register`, v2.xyz), with
-// `camera` at b0; first thing, in temporaries of its own; and the flag byte in o2.w's literals with bit 4 ("this draw wrote its motion", ps
-// D409F9B5) set and bit 16 ("no motion") clear. LAST_PLACE_REGISTER is added to its inputs. Empty: not patched (not the G-buffer's layout,
-// flag not from literals, interpolation not its own).
+// `camera` at b0; first thing, in temporaries of its own; and the flag byte in o2.w, literals or a marked model's computed one, with bit 4 ("this
+// draw wrote its motion", ps D409F9B5) set and bit 16 ("no motion") clear. LAST_PLACE_REGISTER is added to its inputs. Empty: not patched (not
+// the G-buffer's layout, a flag from anything else, interpolation not its own).
 inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code, uint32_t last_register = 1, uint32_t now_register = 2) {
   constexpr uint32_t CAMERA_REGISTERS = 66;
   constexpr uint32_t TEMP = 0;
@@ -1662,8 +1662,17 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code, uin
   }
   if (!camera_declared) return {};
 
-  // The flag's literals.
+  const auto masked = [](uint32_t type, uint32_t mask) { return 2u | (mask << 4) | (type << 12) | (1u << 20); };
+  const auto swizzled = [](uint32_t type, uint32_t x, uint32_t y, uint32_t z, uint32_t w) {
+    return 2u | (1u << 2) | ((x | (y << 2) | (z << 4) | (w << 6)) << 4) | (type << 12) | (1u << 20);
+  };
+  const uint32_t r0 = (temps_at != 0 ? tokens[temps_at] : 0u);
+  const uint32_t r1 = r0 + 1;
+  const uint32_t r2 = r0 + 2;
+
+  // The flag.
   bool flag_written = false;
+  size_t instruction_before = first_instruction;
   for (size_t at = first_instruction; at < tokens.size();) {
     const size_t length = Length(tokens, at);
     if (length == 0) return {};
@@ -1674,8 +1683,37 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code, uin
       Operand destination;
       const bool has_destination = next < end && ParseOperand(tokens, next, end, &destination) != 0;
       if (has_destination && destination.type == OUTPUT && destination.index[0] == FLAG_OUTPUT && destination.mode == 0 && ((destination.select >> 3) & 1) != 0) {
-        if (opcode != OP_MOV && opcode != OP_MOVC) return {};
         next += destination.length;
+        if (opcode == OP_MUL) {
+          // Computed: utof r#, <the byte>; mul o2.w, r#, l(1/255). The byte's bits are set between the two, in r0 (its use for the velocity is over).
+          constexpr uint32_t ONE_255TH = 0x3B808081u;
+          Operand value;
+          Operand share;
+          Operand converted;
+          Operand byte;
+          if ((tokens[instruction_before] & 0x7FF) != OP_UTOF || ParseOperand(tokens, next, end, &value) == 0
+              || ParseOperand(tokens, next + value.length, end, &share) == 0
+              || ParseOperand(tokens, internal::FirstOperand(tokens, instruction_before), at, &converted) == 0
+              || ParseOperand(tokens, converted.at + converted.length, at, &byte) == 0) {
+            return {};
+          }
+          const uint32_t component = (value.mode == 1 ? value.select >> 6 : value.select) & 3;
+          if (value.type != TEMP || value.modified || share.type != OPERAND_IMMEDIATE || share.values[3] != ONE_255TH || converted.type != TEMP
+              || converted.index[0] != value.index[0] || converted.select != 1u << component || byte.type != TEMP || byte.length != 2) {
+            return {};
+          }
+          const std::array<uint32_t, 14> bits = {
+              OP_AND | (7u << 24), masked(TEMP, converted.select), r0, tokens[byte.at], tokens[byte.at + 1], IMMEDIATE_SCALAR, ~16u,
+              OP_OR | (7u << 24), masked(TEMP, converted.select), r0, swizzled(TEMP, 0, 1, 2, 3), r0, IMMEDIATE_SCALAR, 4u,
+          };
+          tokens[byte.at] = swizzled(TEMP, 0, 1, 2, 3);
+          tokens[byte.at + 1] = r0;
+          tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(instruction_before), bits.begin(), bits.end());
+          at += bits.size();
+          next = end;
+        } else if (opcode != OP_MOV && opcode != OP_MOVC) {
+          return {};
+        }
         // movc's condition: its first source, not a value.
         if (opcode == OP_MOVC) {
           Operand condition;
@@ -1698,14 +1736,11 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code, uin
         flag_written = true;
       }
     }
+    instruction_before = at;
     at += length;
   }
   if (!flag_written) return {};
 
-  const auto masked = [](uint32_t type, uint32_t mask) { return 2u | (mask << 4) | (type << 12) | (1u << 20); };
-  const auto swizzled = [](uint32_t type, uint32_t x, uint32_t y, uint32_t z, uint32_t w) {
-    return 2u | (1u << 2) | ((x | (y << 2) | (z << 4) | (w << 6)) << 4) | (type << 12) | (1u << 20);
-  };
   // cb0's register: two immediate indices.
   const auto camera = [](uint32_t x, uint32_t y, uint32_t z, uint32_t w) {
     return 2u | (1u << 2) | ((x | (y << 2) | (z << 4) | (w << 6)) << 4) | (CONSTANT_BUFFER << 12) | (2u << 20);
@@ -1713,10 +1748,6 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code, uin
   constexpr uint32_t NEGATED = 0x80000000u;
   constexpr uint32_t NEGATE = 1u | (1u << 6);
   constexpr uint32_t ONE_FLOAT = 0x3F800000u;
-  const uint32_t temp = (temps_at != 0 ? tokens[temps_at] : 0u);
-  const uint32_t r0 = temp;
-  const uint32_t r1 = temp + 1;
-  const uint32_t r2 = temp + 2;
   std::vector<uint32_t> velocity = {OP_DCL_OUTPUT | (3u << 24), masked(OUTPUT, 0x3), VELOCITY};
   for (size_t place = 0; place < places.size(); ++place) {
     if (!input_declared[place]) {
@@ -1724,7 +1755,7 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code, uin
     }
   }
   if (temps_at != 0) {
-    tokens[temps_at] = temp + 3;
+    tokens[temps_at] = r0 + 3;
   } else {
     velocity.insert(velocity.end(), {OP_DCL_TEMPS | (2u << 24), 3u});
   }

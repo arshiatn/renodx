@@ -2141,9 +2141,10 @@ static void TestFarTrees(const std::string& pack, const std::string& built, cons
 //     stream without last frame's rows.
 //     PLANTED, each must miss A: this frame's time (where the shader reads it), each of the four loads left out alone, this frame's pose; with the rows
 //     in the vertex stream each of the three this frame's, and the game's own last place (its wave left out).
-//     C (the banners and the chalice's liquid, each of their pixel shaders): drawn over 3840 x 2160 under two cameras with jitter, rt3 = the closed form
+//     C (the banners, the chalice's liquid and marked weapons, each of their pixel shaders): drawn over 3840 x 2160 under two cameras with jitter, rt3 = the closed form
 //     of both places (as they reach the pixel, read by a shader of ours) within 1e-3 px, the game's flag byte with bit 4, every other target the game's
-//     bits. PLANTED: last and now the wrong way round; for the marked banner's also the other families' registers (v1 and v2, here the normal).
+//     bits. PLANTED: last and now the wrong way round; for the marked banner's also the other families' registers (v1 and v2, here the normal); for a
+//     computed flag byte also its bit 4 left out.
 constexpr UINT PLACE_VERTICES = 3;
 constexpr UINT PLACE_INSTANCES = 6;
 constexpr UINT RECORD_BYTES = 184;
@@ -2639,6 +2640,7 @@ static void TestLastPlaces(const std::string& pack) {
   put_number(&scene.records, 0, 96, 30.f);
   put_number(&scene.records, 0, 180, 60.f);
   put_number(&scene.records, 0, 116, 1.f);  // opaque: the fading shader throws away what is below its dither map
+  constexpr PlaceShader MARKED_WEAPON = {.hash = "8EE34EC5", .what = "a marked weapon", .last = "TEXCOORD0", .now = "TEXCOORD1", .time = false, .material_slot = 0, .material_stride = 0, .stream = true};
   struct DrawnFamily {
     const char* what;
     const PlaceShader& shader;
@@ -2646,6 +2648,7 @@ static void TestLastPlaces(const std::string& pack) {
     uint32_t last_register;
     uint32_t now_register;
     const char* probe_inputs;  // the vertex shader's outputs
+    bool computed_flag = false;
   };
   constexpr size_t PIXELS = size_t{PASS_WIDTH} * PASS_HEIGHT;
   const std::array families = {
@@ -2654,11 +2657,14 @@ static void TestLastPlaces(const std::string& pack) {
                   "float4 now : TEXCOORD0; float4 t1 : TEXCOORD1; float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3; float2 t4 : TEXCOORD4; float4 t5 : TEXCOORD5;"
                   "float4 c0 : COLOR0; float4 c1 : COLOR1; float4 c2 : COLOR2; float4 c3 : COLOR3; nointerpolation uint number : POSITION1; float3 last : TEXCOORD6;"},
       DrawnFamily{"chalice", PLACE_SHADERS[4], {"C8E424B4", "F367EAB1"}, 1, 2, "float3 last : TEXCOORD0; float4 now : TEXCOORD1;"},
+      // Its vertex shader stays the game's.
+      DrawnFamily{"marked weapon", MARKED_WEAPON, {"7612C28E", "A9F842D5", "AE052520", "C8C4A924", "CCB437C0", "FD3D7A89"}, 1, 2, "float3 last : TEXCOORD0; float4 now : TEXCOORD1;", true},
   };
   for (const DrawnFamily& family : families) {
     const PlaceShader& shader = family.shader;
     const std::vector<uint8_t> game_vs = ReadFile(pack + "\\0x" + shader.hash + ".vs_5_0.cso");
-    const std::vector<uint8_t> our_vs = dxbc::AddPreviousPosition(game_vs, (shader.stream ? dxbc::PastPlacement::INSTANCE_STREAM : dxbc::PastPlacement::INSTANCE_RECORD));
+    std::vector<uint8_t> our_vs = game_vs;
+    if (!family.computed_flag) our_vs = dxbc::AddPreviousPosition(game_vs, (shader.stream ? dxbc::PastPlacement::INSTANCE_STREAM : dxbc::PastPlacement::INSTANCE_RECORD));
     const std::string probe_source = std::string("struct I { float4 position : SV_Position; ") + family.probe_inputs
                                      + " }; struct O { float4 now : SV_Target0; float4 last : SV_Target1; };"
                                        "O main(I i) { O o; o.now = float4(i.now.xyz, 1); o.last = float4(i.last, 1); return o; }";
@@ -2692,7 +2698,24 @@ static void TestLastPlaces(const std::string& pack) {
       const auto swapped_drawn = draw_planted(dxbc::AddVelocityTarget(game_ps, family.now_register, family.last_register));
       const auto normal_drawn = (marked ? draw_planted(dxbc::AddVelocityTarget(game_ps)) : std::nullopt);
       const auto game_drawn = DrawPlaces(game_vs, game_vs, game_ps, shader, scene);
-      const auto ours_drawn = DrawPlaces(our_vs, game_vs, dxbc::AddVelocityTarget(game_ps, family.last_register, family.now_register), shader, scene);
+      const std::vector<uint8_t> our_ps = dxbc::AddVelocityTarget(game_ps, family.last_register, family.now_register);
+      const auto ours_drawn = DrawPlaces(our_vs, game_vs, our_ps, shader, scene);
+      std::vector<uint32_t> without_bit;  // the flag bytes with bit 4 left out: rt2's w
+      if (family.computed_flag) {
+        const std::vector<uint8_t> planted = EditProgram(our_ps, [](std::vector<uint32_t>* tokens, size_t) {
+          size_t changed = 0;
+          size_t temps_at = 0;
+          for (size_t at = dxbc::internal::FirstInstruction(*tokens, &temps_at); at < tokens->size(); at += dxbc::Length(*tokens, at)) {
+            if ((*tokens)[at] != (dxbc::OP_OR | (7u << 24)) || (*tokens)[at + 5] != dxbc::IMMEDIATE_SCALAR || (*tokens)[at + 6] != 4u) continue;
+            (*tokens)[at + 6] = 0u;
+            ++changed;
+          }
+          return changed == 1;
+        });
+        const auto planted_drawn = DrawPlaces(our_vs, game_vs, planted, shader, scene);
+        CHECK(planted_drawn, "ps %s: PLANTED bit 4 left out is refused", hash);
+        if (planted_drawn) without_bit = planted_drawn->targets[2];
+      }
       const bool drawn = game_drawn && ours_drawn && swapped_drawn && (normal_drawn || !marked);
       CHECK(drawn, "ps %s: the pair is refused (%d %d %d %d)", hash, game_drawn.has_value(), ours_drawn.has_value(), swapped_drawn.has_value(), normal_drawn.has_value());
       if (!drawn) continue;
@@ -2701,6 +2724,7 @@ static void TestLastPlaces(const std::string& pack) {
       size_t others_wrong = 0;
       size_t swapped_right = 0;
       size_t normal_right = 0;
+      size_t bitless_right = 0;
       std::set<long> game_flags;
       double worst = 0.0;
       double largest = 0.0;
@@ -2733,8 +2757,11 @@ static void TestLastPlaces(const std::string& pack) {
         // The game's fill (ps D409F9B5) reads the byte: 4 "wrote its motion", 16 "no motion".
         const long game_flag = std::lround(AsFloat(game_drawn->targets[2][(pixel * 4) + 3]) * 255.f);
         game_flags.insert(game_flag);
-        const float ours_flag = AsFloat(ours_drawn->targets[2][(pixel * 4) + 3]) * 255.f;
-        flags_wrong += (std::fabs(ours_flag - static_cast<float>((game_flag | 4) & ~16)) < 1e-3f && (game_flag & 4) == 0 ? 0 : 1);
+        const auto flag_right = [&](const std::vector<uint32_t>& target) {
+          return std::fabs((AsFloat(target[(pixel * 4) + 3]) * 255.f) - static_cast<float>((game_flag | 4) & ~16)) < 1e-3f && (game_flag & 4) == 0;
+        };
+        flags_wrong += (flag_right(ours_drawn->targets[2]) ? 0 : 1);
+        if (!without_bit.empty()) bitless_right += (flag_right(without_bit) ? 1 : 0);
         bool same = ours_drawn->targets[5][pixel] == game_drawn->targets[5][pixel] && ours_drawn->targets[6][pixel] == game_drawn->targets[6][pixel];
         for (const size_t target : {0u, 1u, 2u}) {
           for (size_t part = 0; part < (target == 2 ? 3u : 4u); ++part) same = same && ours_drawn->targets[target][(pixel * 4) + part] == game_drawn->targets[target][(pixel * 4) + part];
@@ -2752,6 +2779,10 @@ static void TestLastPlaces(const std::string& pack) {
       CHECK(flags_wrong == 0, "ps %s: %zu flags", hash, flags_wrong);
       CHECK(others_wrong == 0, "ps %s: %zu pixels' other targets", hash, others_wrong);
       CHECK(swapped_right < PIXELS / 100, "ps %s: PLANTED last and now swapped passes on %zu pixels", hash, swapped_right);
+      if (!without_bit.empty()) {
+        std::printf("  PLANTED bit 4 left out: %zu pixels right\n", bitless_right);
+        CHECK(bitless_right == 0, "ps %s: PLANTED bit 4 left out passes on %zu pixels", hash, bitless_right);
+      }
       if (marked) {
         std::printf("  PLANTED the registers of the other families: %zu pixels right\n", normal_right);
         CHECK(normal_right < PIXELS / 100, "ps %s: PLANTED the registers of the other families passes on %zu pixels", hash, normal_right);

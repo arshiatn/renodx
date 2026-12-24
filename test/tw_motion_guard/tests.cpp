@@ -14,7 +14,8 @@
 //      lt r.z, l(0), v(MOTION1).w; and o6.xy, r.xyxx, r.zzzz` and its length 14 tokens more; the container's size 56
 //      bytes more and its checksum dxbc::Checksum's.
 //   G3 per shader, its lowest patched register: D3DDisassemble shows the three lines, and CreatePixelShader takes it.
-//   G4 AddVelocityTarget and AddPreviousPosition (WH3) give the base's bytes on every .cso.
+//   G4 AddVelocityTarget and AddPreviousPosition (WH3) give the base's bytes on every .cso. AddVelocityTarget also patches what the base refused for
+//      its computed flag byte alone (`utof r#, r#; mul o2.w, r#, l(1/255)`, R-3041): each has that pair once, and CreatePixelShader takes it.
 // Values (a 3840 x 2160 draw per row, the motion target R32G32_FLOAT to read the shader's own floats, a game-like pixel
 // shader compiled as ps_4_0, ps_4_1 and ps_5_0, MOTION0 / MOTION1 at v2 / v3 as the in-draw vertex shaders write them):
 //   A last frame's w 1.5 (seen, moved): this tree's motion bit-equal to the base's on every pixel and within
@@ -246,7 +247,7 @@ static void GiveBack() {
 
 static void ByteGate(const std::vector<std::filesystem::path>& folders) {
   std::printf("Byte gate (G1-G4)\n");
-  size_t files = 0, pairs = 0, disassembled = 0, other_patched = 0;
+  size_t files = 0, pairs = 0, disassembled = 0, other_patched = 0, computed_flags = 0;
   std::unordered_set<std::string> created;  // the containers' own checksums: the packs hold the same shader many times
   size_t surfaces = 0;
   int gate_failures = 0;
@@ -320,14 +321,28 @@ static void ByteGate(const std::vector<std::filesystem::path>& folders) {
       const std::vector<uint8_t> velocity = twattila::dxbc::AddVelocityTarget(code);
       const std::vector<uint8_t> previous_base = twattila::dxbc_base::AddPreviousPosition(code);
       const std::vector<uint8_t> previous = twattila::dxbc::AddPreviousPosition(code);
-      if (velocity != velocity_base) fail(entry.path(), "G4 AddVelocityTarget");
+      if (velocity_base.empty() && !velocity.empty()) {
+        const std::vector<uint32_t> tokens = twattila::dxbc::Read(code).tokens;
+        size_t found = 0;
+        // utof r#, r#: 5 tokens; mul o2.w, r#, l(1/255): 0x07000038, o2.w, 2, r#, #, l, 1/255.
+        for (size_t k = 2; k + 12 <= tokens.size(); ++k) {
+          found += (tokens[k] == 0x05000056u && tokens[k + 5] == 0x07000038u && tokens[k + 6] == 0x00102082u && tokens[k + 7] == 2u && tokens[k + 9] == tokens[k + 2]
+                    && tokens[k + 10] == 0x00004001u && tokens[k + 11] == 0x3B808081u ? 1 : 0);
+        }
+        ComPtr<ID3D11PixelShader> shader;
+        if (found != 1) fail(entry.path(), "G4 AddVelocityTarget patches what the base refuses, computed flag found " + std::to_string(found) + " times");
+        if (FAILED(device->CreatePixelShader(velocity.data(), velocity.size(), nullptr, shader.GetAddressOf()))) fail(entry.path(), "G4 CreatePixelShader refused the computed flag's patch");
+        ++computed_flags;
+      } else if (velocity != velocity_base) {
+        fail(entry.path(), "G4 AddVelocityTarget");
+      }
       if (previous != previous_base) fail(entry.path(), "G4 AddPreviousPosition");
       other_patched += (velocity.empty() ? 0 : 1) + (previous.empty() ? 0 : 1);
     }
   }
-  std::printf("  %zu .cso, %zu patched (shader, register) pairs, %zu disassembled, %zu different ones created, %zu of them with the view depth, %zu WH3 patches compared\n",
-              files, pairs, disassembled, created.size(), surfaces, other_patched);
-  Check(gate_failures == 0 && files > 0 && pairs > 0 && other_patched > 0,
+  std::printf("  %zu .cso, %zu patched (shader, register) pairs, %zu disassembled, %zu different ones created, %zu of them with the view depth, %zu WH3 patches compared, %zu new ones for a computed flag byte\n",
+              files, pairs, disassembled, created.size(), surfaces, other_patched, computed_flags);
+  Check(gate_failures == 0 && files > 0 && pairs > 0 && other_patched > 0 && computed_flags > 0,
         "byte gate: " + std::to_string(gate_failures) + " failures (G1-G4; none = only the guard's tokens differ)");
 }
 
