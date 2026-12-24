@@ -744,12 +744,14 @@ void CheckPicture(Gpu* gpu, const std::string& repository, const std::string& in
   // G-10e: this frame's surfaces, then the same ones read as the last frame's by the next frame, another camera's.
   if (!run("", {"PICTURE_SURFACE"})) return Check(false, "G-10e: the surfaces");
   const std::vector<Row4> now = picture.Rows(size_t{PICTURE_PIXELS} * 6);
+  if (!run("", {"PICTURE_SURFACE", "MUTANT_NORMAL_UNPACKED"})) return Check(false, "G-10e: the surfaces with their unpacked normals");
+  const std::vector<Row4> now_unpacked = picture.Rows(size_t{PICTURE_PIXELS} * 6);
   frame.index = 2;
   frame.history = true;
   frame.eye = second.eye;
   const PtConstants next = MakePtConstants(frame);
   if (!picture.KeepPositions() || !picture.Run("", {"PICTURE_GBUFFER"}, next, second, first)) return Check(false, "G-10e: the next frame's G-buffer");
-  for (const std::string mutant : {"", "MUTANT_PREV_DEPTH_W", "MUTANT_PREV_EYE_NOW", "MUTANT_PREV_MATERIAL_NOW", "MUTANT_PREV_START_0"}) {
+  for (const std::string mutant : {"", "MUTANT_PREV_DEPTH_W", "MUTANT_PREV_EYE_NOW", "MUTANT_PREV_MATERIAL_NOW", "MUTANT_PREV_START_0", "MUTANT_NORMAL_UNPACKED"}) {
     std::vector<std::string> defines = {"PICTURE_SURFACE"};
     if (!mutant.empty()) defines.push_back(mutant);
     if (!picture.Run("", defines, next, second, first)) return Check(false, "G-10e: the last frame's surfaces");
@@ -758,11 +760,11 @@ void CheckPicture(Gpu* gpu, const std::string& repository, const std::string& in
     size_t dropped = 0;
     std::array<float, 7> worst = {};  // position, view depth (relative), starts, normal, view direction, base colour, roughness
     for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
-      const Row4* a = &now[pixel * 6];
+      const Row4* a = &(mutant == "MUTANT_NORMAL_UNPACKED" ? now_unpacked : now)[pixel * 6];
       const Row4* b = &before[pixel * 6];
       const auto distance = [&](size_t row) { return std::max({std::abs(a[row][0] - b[row][0]), std::abs(a[row][1] - b[row][1]), std::abs(a[row][2] - b[row][2])}); };
       const std::array<float, 7> error = {distance(0), std::abs(a[0][3] - b[0][3]) / std::max(a[0][3], 1e-6f), std::max(distance(1), distance(2)), distance(3), distance(4), distance(5), std::abs(a[1][3] - b[1][3])};
-      constexpr std::array<float, 7> BARS = {0.f, 1e-6f, 2e-5f, 1e-4f, 1e-5f, 1e-6f, 1e-6f};
+      constexpr std::array<float, 7> BARS = {0.f, 1e-6f, 2e-5f, 3e-7f, 1e-5f, 1e-6f, 1e-6f};  // the normal: its last bits
       bool same = true;
       for (size_t field = 0; field < BARS.size(); ++field) {
         same = same && error[field] <= BARS[field];

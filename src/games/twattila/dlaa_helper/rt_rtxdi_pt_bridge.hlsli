@@ -474,12 +474,14 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     position = positions[at];
     eye = EyePlace(PT_EYE);
     neighbours = LoadNeighbours(pixel);
-    surface.normal = PixelNormalOf(at, position, GuideNormal(at), neighbours);
-#if defined(PT_NORMAL_AS_KEPT)
-    // Tests only until ruled on: today's normal through the packing last frame's comes back from, so a path drawn again starts from the
-    // same numbers in both frames. NVIDIA reads both frames' normals from one packed G-buffer.
-    // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Surface.hlsli:131, :151, :161.
-    surface.normal = OctahedralDecode(OctahedralEncode(surface.normal));
+#if defined(MUTANT_NORMAL_UNPACKED)
+    surface.normal = PixelNormalOf(at, position, GuideNormal(at), neighbours);  // tests only
+#else
+    // In the packing rt_pt_final.hlsl keeps for the next frame, as NVIDIA's one packed G-buffer that both frames read: a path drawn again
+    // over time starts from the same numbers. Unpacked, 2e-5 rad off, the way back found .97 of a path's light (stress_1220, steady hits).
+    // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Surface.hlsli:131, :151, :161;
+    // spec:rtxpt@303b408:Rtxpt/RTXDI/SurfaceData.hlsli:64-68.
+    surface.normal = OctahedralDecode(OctahedralEncode(PixelNormalOf(at, position, GuideNormal(at), neighbours)));
 #endif
     planar = PlanarOf(position, surface.normal, neighbours);
     surface.albedo = guide_albedo[at].rgb;
