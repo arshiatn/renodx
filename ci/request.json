@@ -1,8 +1,28 @@
 {
- "commit": "ea38605f1c2311342b7ebff40864636dccdca558",
- "epoch": 1798154660,
- "asked": 1798154907,
+ "commit": "cc9daba1856cdfc32a6586658485e90fb1915c01",
+ "epoch": 1798154577,
+ "asked": 1798154911,
  "jobs": [
+  {
+   "target": "twwarhammer2",
+   "arch": "x64"
+  },
+  {
+   "target": "divinityoriginalsinenhanced",
+   "arch": "x64"
+  },
+  {
+   "target": "divinity2originalsindefinitive",
+   "arch": "x64"
+  },
+  {
+   "target": "expeditionsrome",
+   "arch": "x64"
+  },
+  {
+   "target": "rysesonofrome",
+   "arch": "x64"
+  },
   {
    "target": "twshogun2completeedition",
    "arch": "x64"
