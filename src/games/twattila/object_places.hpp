@@ -73,7 +73,7 @@ struct Place {
 };
 
 // The same place: within a millimetre and what a float holds that far out, the matrix within a ten-thousandth of its scale (a
-// millimetre at ten metres). [OURS: Remix compares the matrix bit for bit, :237-260; CryEngine's has the camera added and taken out, a
+// millimetre at ten metres). [OURS OP-335: Remix compares the matrix bit for bit, :237-260; CryEngine's has the camera added and taken out, a
 // sum of two.]
 constexpr float PLACE_ROOM = 0.001f;
 constexpr float AXIS_ROOM = 0.0001f;
@@ -122,7 +122,7 @@ struct Box {
 };
 
 // [NV: dxvk-remix rtx_options.h:527 uniqueObjectDistance: how far a thing goes in a frame at most, a game's own setting: too far, and
-// things that stand in a row take each other's places. Here fence pieces stand 2 m apart, stakes closer.]
+// things that stand in a row take each other's places.] [OURS OP-341: the number; here fence pieces stand 2 m apart, stakes closer.]
 constexpr float UNIQUE_OBJECT_DISTANCE = 0.5f;  // metres
 constexpr size_t OBJECTS_TO_KEEP = 10'000;      // [NV: rtx_options.h:668 numObjectsToKeep: all things, drawn or not]
 
@@ -333,8 +333,9 @@ class Tracker {
   }
 
   // One mesh had two keys, `from` as the shadow maps drew it and `to` as the view does: `from`'s things of this shape are `to`'s from now on,
-  // each once. [OURS: hers has one key, the shadow maps' draws aren't in her scene (d3d9_rtx.cpp:522-536). Undrawn under the old key, those
-  // out of view would stay beside what is drawn under the new one.]
+  // each once. [NV: rtx_draw_call_tracker.cpp:153-178 reassociateMatch: the same thing under a new key, the old one is gone.] [OURS OP-336: all
+  // of a mesh at once; the shadow maps' draws aren't in her scene (d3d9_rtx.cpp:522-536). Undrawn under the old key, those out of view would
+  // stay beside what is drawn under the new one.]
   void HandOver(uint64_t from, uint64_t to, uint64_t shape, uint64_t mesh) {
     const auto source = groups_.find(from);
     if (source == groups_.end()) return;
@@ -412,7 +413,7 @@ class Tracker {
         } else if (!there || box == nullptr || (box->back && !box->box.any_corner)) {
           why = &gone.mesh;
         } else if (!box->back) {
-          // [OURS: hers has a box at the draw and drops what has none; ours is two or three frames behind.]
+          // [OURS OP-337: hers has a box at the draw and drops what has none; ours is two or three frames behind.]
           ++gone.no_box;
         } else if (view.Holds(box->box, PlaceRows(thing.place))) {
           why = &gone.in_view;

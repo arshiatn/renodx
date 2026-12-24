@@ -3757,7 +3757,7 @@ void Capture(Context& command, const SceneShader& shader) {
       object_places::Instance& thing = *drawn.thing;
       const auto known_mesh = runtime.known.find(key);
       const bool known = (known_mesh != runtime.known.end() && !known_mesh->second.gone) || runtime.captured_keys.contains(key);
-      // [OURS O7: hers captures a mesh in its own space, ours is streamed out in the world and its first copy's matrix taken out: without an
+      // [OURS OP-338: hers captures a mesh in its own space, ours is streamed out in the world and its first copy's matrix taken out: without an
       // inverse there is none, and from a tiny one's corners every other copy would be wrong by many times theirs.]
       if (!known) {
         constexpr float SMALL = 0.1f;
@@ -3798,7 +3798,7 @@ void Capture(Context& command, const SceneShader& shader) {
                                             thing.middle[0], thing.middle[1], thing.middle[2], game[0], game[1], game[2]));
         }
       }
-      // [OURS: her budget (rtx_blas_build_budget.h:51-72) is for replacement meshes, whose original is drawn meanwhile; what waits here is
+      // [OURS OP-339: her budget (rtx_blas_build_budget.h:51-72) is for replacement meshes, whose original is drawn meanwhile; what waits here is
       // missing for some frames.]
       if (waits) return;
       if (known && caster != 0u && caster != geometry) {
@@ -5436,7 +5436,7 @@ inline void WriteRows(ID3D11DeviceContext* native, uint32_t texel, std::span<con
 }
 
 // The boxes of the frame's new things' meshes in their own space, asked of the graphics card: the corners it captured are in the clip space
-// of this frame's view. [OURS: hers are made from the processor's copy of the vertices at the draw (d3d9_rtx_geometry.cpp:222-296), which
+// of this frame's view. [OURS OP-337: hers are made from the processor's copy of the vertices at the draw (d3d9_rtx_geometry.cpp:222-296), which
 // D3D11 doesn't give; these come back two or three frames later.]
 inline void AskBoxes(ID3D11DeviceContext* native, const Camera& camera) {
   auto& objects = runtime.objects;
@@ -6639,7 +6639,7 @@ inline void OnIndexWrite(reshade::api::device* device, reshade::api::resource de
   uint32_t marked = 0;
   {
     const std::unique_lock lock(runtime.mutex);
-    // [OURS O9: NVIDIA hashes the vertices at each draw.] A thing's mesh whose bytes these are is captured again at its next draw. A compute
+    // [OURS OP-340: NVIDIA hashes the vertices at each draw.] A thing's mesh whose bytes these are is captured again at its next draw. A compute
     // shader's writes aren't seen; a mapped buffer's meshes are captured every frame anyway.
     if (host.object_engine != nullptr) {
       if (const auto meshes = runtime.mesh_buffers.find(dest.handle); meshes != runtime.mesh_buffers.end()) {
@@ -7892,7 +7892,7 @@ inline void Update(const Settings& settings) {
       runtime.kept = kept_casters::Fit(&meshes, runtime.frame, runtime.keep_seen ? kept_casters::SEEN_LIMITS : kept_casters::OLD_LIMITS);
       runtime.kept_cut_most = std::max(runtime.kept_cut_most, runtime.kept.cut);
       // A room is full of what the list holds alone: all of it that is unseen goes, as at 10,000 [NV: rtx_options.h:667-668: her number
-      // stands for a limit of memory].
+      // stands for a limit of memory] [OURS OP-342: the helper's rooms are that limit].
       if (runtime.kept.limit != kept_casters::LIMIT_COUNT && runtime.kept.frames <= kept_casters::UNSEEN_FRAMES) {
         runtime.things.ForgetUndrawn(runtime.frame - 1);  // the frame just drawn: Update has counted on
       }
