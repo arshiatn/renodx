@@ -152,7 +152,7 @@ static int SdrFirstStart() {
   CHECK(recommended_applied == 1 && sdr_applied == 1);
   CHECK(tonemapper == 3.f && Saved("tonemapper") == "3" && Saved("bloom") == "0.35");
   CHECK(State().starts_with("hdr "));
-  CHECK(last_log.find("the Recommended preset applied") != std::string::npos);
+  CHECK(last_log.find("the HDR preset applied") != std::string::npos);
 
   Start();
   output::Decide(HDR_ON);

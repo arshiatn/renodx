@@ -196,7 +196,7 @@ void ApplySdrPreset() {
   renodx::utils::settings::UpdateSettings({{"tonemapper", 0.f}});
 }
 
-// The Recommended button; Output Auto takes it once when Windows HDR comes on after a first start without HDR.
+// The Recommended button.
 void ApplyRecommendedPreset() {
   ApplyResetPreset();
   // Recommended (ATN 2026-11-12: PsychoV35, its sliders at their defaults).
@@ -2430,7 +2430,7 @@ void ConfigureAddon() {
           return (output == twattila::output_encoding::SCRGB && !frame_generation) ? twattila::output_encoding::SCRGB : twattila::output_encoding::HDR10;
         },
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = &ApplyRecommendedPreset,
+        .recommended_preset = &ApplyResetPreset,
         .log_name = "[Ryse]",
     });
     settings.push_back(setting);

@@ -1501,7 +1501,7 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = static_cast<int>(setting->GetValue()),
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = &ApplyPsychoRecommended,
+        .recommended_preset = &ApplyResetPreset,
     });
     settings.push_back(setting);
   }
