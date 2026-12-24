@@ -167,7 +167,7 @@ class RestcvTest {
       bool walked = false;        // Form::never_joined, where a lamp's light changes: what a kept path is asked to be worth is not what it was kept with
       bool firefly_test = false;  // Form::firefly_test, on the same view
     };
-    for (const Case& one : std::initializer_list<Case>{{"", true, true}, {"", true}, {"MUTANT_RESTCV_RATIO_DOWN", true}, {"MUTANT_RESTCV_OWN_WEIGHT_1", true}, {"MUTANT_RESTCV_EARLY_LAST", true}, {"MUTANT_RESTCV_NO_WAY_BACK", false}, {.fault = "", .neighbours = true, .walked = true},
+    for (const Case& one : std::initializer_list<Case>{{"", true, true}, {"", true}, {"MUTANT_RESTCV_RATIO_DOWN", true}, {"MUTANT_RESTCV_OWN_WEIGHT_1", true}, {"MUTANT_RESTCV_EARLY_LAST", true}, {"MUTANT_RESTCV_NO_WAY_BACK", false}, {"MUTANT_RESTCV_CUT_COUNT", false}, {.fault = "", .neighbours = true, .walked = true},
                                                              {.fault = "MUTANT_RESTCV_TAKES_TODAYS", .neighbours = false, .walked = true}, {.fault = "", .neighbours = true, .firefly_test = true},
                                                              {.fault = "MUTANT_RESTCV_EMPTIED_SPEAKS", .neighbours = true, .firefly_test = true}}) {
       if ((one.walked || one.firefly_test) && view.at(0).lamps == view.at(1).lamps) continue;
@@ -206,6 +206,7 @@ class RestcvTest {
         const auto rows = PairTest::As<Row4>(gpu_->ReadBuffer(pairs_->restcv_rows_.Get(), uint64_t{PICTURE_PIXELS} * 64));
         const std::vector<Stored> kept = picture_->Reservoirs(chain->Constants().restirPT.bufferIndices.temporalResamplingOutputBufferIndex);
         const std::vector<Row4> positions = picture_->Positions();
+        const double longest = chain->Constants().restirPT.temporalResampling.maxHistoryLength;
         std::vector<Colour> expected(PICTURE_PIXELS);
         std::vector<bool> asked(PICTURE_PIXELS);
         for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
@@ -217,7 +218,7 @@ class RestcvTest {
             continue;
           }
           const size_t there = (static_cast<size_t>(place[1]) * PICTURE_WIDTH) + static_cast<size_t>(place[0]);
-          expected[pixel] = OverTime(initial[pixel], last[there], place[2], before[pixel], before[PICTURE_PIXELS + there], rows[pixel * 4], rows[(pixel * 4) + 1], one.letter ? nullptr : &rows[(pixel * 4) + 3]);
+          expected[pixel] = OverTime(initial[pixel], last[there], place[2], std::min(double{last[there].M()}, longest), before[pixel], before[PICTURE_PIXELS + there], rows[pixel * 4], rows[(pixel * 4) + 1], one.letter ? nullptr : &rows[(pixel * 4) + 3]);
           ++time.used;
           elsewhere += (there != pixel) ? 1 : 0;
           if (kept[pixel].Weight() > 0.f && kept[pixel].Seed() != initial[pixel].Seed()) {
@@ -251,8 +252,9 @@ class RestcvTest {
   // src: ReSTCV TemporalReuse.cs.slang:158-203 (the weights), :243-275 (a path's part), :285-318 (the sum and the counts), with
   // Shift.slang:603-609 and PathReservoir.slang:362-366. p_self / p_sum there is over the density change; here both are times it.
   // `asked`: the kept path in last frame's surface as today's scene lights it x the same density change, for its weight alone (RTXDI
-  // PT/TemporalResampling.hlsli:346-359); what is taken from last frame's colour stays the value it was kept with.
-  static Colour OverTime(const Stored& own, const Stored& last, double last_count, const Colour32& own_colour, const Colour32& last_colour, const Row4& here, const Row4& there, const Row4* asked) {
+  // PT/TemporalResampling.hlsli:346-359); what is taken from last frame's colour stays the value it was kept with. `last_count`: the kept
+  // path's count after RTXDI's cut by copies, for the shares; `colour_count`: last frame's colour's, cut to the history's length alone (:151).
+  static Colour OverTime(const Stored& own, const Stored& last, double last_count, double colour_count, const Colour32& own_colour, const Colour32& last_colour, const Row4& here, const Row4& there, const Row4* asked) {
     const double own_count = own.M();
     Colour sum = {};
     for (const bool of_own : {true, false}) {
@@ -282,15 +284,15 @@ class RestcvTest {
         if (of_own) {
           const double weight2 = (p_there == 0.) ? 0. : mis;
           const double contribution = possible ? double{there[channel]} : 0.;
-          part[channel] = (own_count * own_colour[channel]) + (last_count * own.Weight() * ((-weight2 * contribution) + (mis * own.Target()[channel])));
+          part[channel] = (own_count * own_colour[channel]) + (colour_count * own.Weight() * ((-weight2 * contribution) + (mis * own.Target()[channel])));
         } else {
           const double weight1 = possible ? mis : 1.;
-          part[channel] = last_count * (last_colour[channel] + (last.Weight() * ((-weight1 * last.Target()[channel]) + (mis * (possible ? double{here[channel]} : 0.)))));
+          part[channel] = colour_count * (last_colour[channel] + (last.Weight() * ((-weight1 * last.Target()[channel]) + (mis * (possible ? double{here[channel]} : 0.)))));
         }
       }
       Add(&sum, part);
     }
-    return Times(sum, 1. / (own_count + last_count));
+    return Times(sum, 1. / (own_count + colour_count));
   }
 
   // The colour after the neighbours' pass from the paths and colours before it, the slots and the surfaces' base colours.

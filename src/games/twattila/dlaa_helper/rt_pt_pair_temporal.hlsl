@@ -77,6 +77,10 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       // src: ReSTCV TemporalReuse.cs.slang:51-57, :146.
       const bool alike = RTXDI_IsValidNeighbor(RAB_GetSurfaceNormal(surface), RAB_GetSurfaceNormal(last_surface), RAB_GetSurfaceLinearDepth(surface) + motion.z,
                                                RAB_GetSurfaceLinearDepth(last_surface), settings.normalThreshold, settings.depthThreshold);
+      // What last frame's colour counts: at most the history's length. RTXDI's cut by copies below is for the paths: many pixels with the
+      // same path know little, but their colours still hold every path that came before; and a count that follows the copies follows the light.
+      // src: ReSTCV TemporalReuse.cs.slang:151, :285-318.
+      float colour_count = min(last.M, (float)settings.maxHistoryLength);
 #endif
       // RTXDI's shorter history where many pixels hold the same path. Falcor's form has the same, off as released.
       // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/TemporalResampling.hlsli:407-415.
@@ -90,6 +94,9 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
 #endif
       found = ValidateTemporalNeighbor(settings, last, surface, last_surface, history);
       if (found) {
+#if defined(MUTANT_RESTCV_CUT_COUNT)
+        colour_count = last.M;  // tests only: the paths' count, cut by copies, for the colour too
+#endif
         RTXDI_PTTemporalResamplingRuntimeParameters parameters = RTXDI_EmptyPTTemporalResamplingRuntimeParameters();
         PT_SET_EYES(parameters)
         RTXDI_PTReservoir own_moved = own;
@@ -162,9 +169,9 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
         const float last_share_there = (last_share_here > 0.f) ? last_share_here : 1.f;
         const float3 last_colour = pt_restcv[PtRestcvPlace(last_place, 1u)];
         const uint place = PtRestcvPlace(pixel, 0u);
-        const float3 own_part = own.M * pt_restcv[place] + last.M * own.weightSum * (own_share * own.targetFunction - own_share_there * own_target_there * own_jacobian);
-        const float3 last_part = last.M * (last_colour + last.weightSum * (last_share_here * last_target_here * last_jacobian - last_share_there * last_target_there));
-        if (alike) pt_restcv[place] = (PtRestcvFinite(own_part) + PtRestcvFinite(last_part)) / (own.M + last.M);
+        const float3 own_part = own.M * pt_restcv[place] + colour_count * own.weightSum * (own_share * own.targetFunction - own_share_there * own_target_there * own_jacobian);
+        const float3 last_part = colour_count * (last_colour + last.weightSum * (last_share_here * last_target_here * last_jacobian - last_share_there * last_target_there));
+        if (alike) pt_restcv[place] = (PtRestcvFinite(own_part) + PtRestcvFinite(last_part)) / (own.M + colour_count);
 #if defined(PT_RESTCV_TEST)
         const uint row = (pixel.y * bounce_width + pixel.x) * 4u;
         pt_restcv_rows[row] = float4(last_target_here * last_jacobian, last_share_here);
