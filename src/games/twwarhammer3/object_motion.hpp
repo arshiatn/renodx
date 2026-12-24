@@ -475,12 +475,19 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnGameMotion);
 }
 
-inline void OnDestroyDevice(reshade::api::device*) {
+inline void OnDestroyDevice(reshade::api::device* device) {
+  auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   const std::unique_lock lock(mutex);
   for (auto* shaders : {&vertex_shaders, &pixel_shaders}) {
     for (auto& [handle, entry] : *shaders) entry.shader.Reset();
   }
-  tested_shaders.clear();
+  // Made while the game loads, never again at a draw: another device's end (the lost one's after a GPU reset) leaves them.
+  std::erase_if(tested_shaders, [native](const auto& entry) {
+    ComPtr<ID3D11Device> owner;
+    entry.second->GetDevice(owner.GetAddressOf());
+    return owner.Get() == native;
+  });
   depth_view.Reset();
   depth_texture.Reset();
   swapped = {};

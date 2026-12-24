@@ -1,7 +1,7 @@
 // Warhammer III's shaders against the game's on the GPU at 3840 x 2160 (src/games/twwarhammer3; R-618, R-631).
 // tests.exe <the game's dumped csos (dump_shader_twwarhammer3_pack\cso)> <the add-on's built csos (build\twwarhammer3.include\embed)> <repo>
 //   [<an older build's csos>]; WH3_SHADERS_PART=shadows: parts 4 and 8 to 12 alone; =reflections: parts 6, 7 and 13 alone;
-//   =motion: part 14 alone.
+//   =motion: parts 14 and 15 alone.
 // 1. Casters the rays take as dynamic (rt_scene streams the game's vertex shader out and makes world positions of its
 //    SV_Position with the frame's camera, RT_HOST.camera: the camera buffer's c10-c13 and its inverse): 03298FD5 (campaign
 //    rigid texture blend), 1C3500F0 (siege vertex-push tentacles, against its own world output TEXCOORD1) and 70F4C9F9
@@ -39,6 +39,8 @@
 //    CONTROLS: the older build's rays take the AO, and so does the game's water without the rays.
 // 14. The motion of unit banners and of three shaders with a push behind the bones: last frame's place out of their instance record
 //     (dxbc.hpp), against the game's own draw of last frame. And the game's own motion with the test on last frame's w.
+// 15. The end of a device takes its own shaders with the test on last frame's w (object_motion.hpp), not another device's: they are made
+//     while the game loads, never again at a draw.
 // Parts 8 to 11 compare on the GPU (their bars leave the driver's rounding its room).
 #include <windows.h>
 #include <d3d11.h>
@@ -73,9 +75,17 @@
 #include "sun_patch.h"  // run.ps1: this tree's screen_space_shadows::Patch / PatchAmbient, and Patch before 2026-12-22
 
 #include "../tw_device.hpp"
+#include "../tw_particle_history/mock_reshade.hpp"
+#include "../../src/games/twwarhammer3/object_motion.hpp"
 #include "../../src/games/twwarhammer3/shared.h"
 #include "../../src/games/twwarhammer3/sun_shadows.hpp"
 #include "../../src/games/twwarhammer3/velocity_pixel_shaders.hpp"
+
+// The add-on's log needs a module with ReShade's names: this program.
+extern "C" __declspec(dllexport) const char* const NAME = "Warhammer III shader test";
+extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
+extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
 
 using Microsoft::WRL::ComPtr;
 using Matrix = std::array<double, 16>;  // rows acting on column vectors (the camera buffer's registers, row by row)
@@ -3119,6 +3129,59 @@ static void TestGameMotion(const std::string& pack) {
   }
 }
 
+// 15. The game's device and another one of its process (the lost one after a GPU reset, an overlay's), each with the game's motion fill.
+static void TestDeviceEnd(const std::string& pack) {
+  namespace motion = twwarhammer3::object_motion;
+  namespace action = renodx::utils::command_action;
+  const std::vector<uint8_t> code = ReadFile(std::format("{}\\0x{:08X}.ps_5_0.cso", pack, motion::MOTION_FILL_PS));
+  const reshade::api::shader_desc desc = {.code = code.data(), .code_size = code.size()};
+  const reshade::api::pipeline_subobject subobject = {.type = reshade::api::pipeline_subobject_type::pixel_shader, .count = 1, .data = const_cast<reshade::api::shader_desc*>(&desc)};
+  motion::active = [] { return true; };
+
+  struct Game {
+    mock::Device owner;
+    mock::CommandList commands;
+    ComPtr<ID3D11PixelShader> fill;
+  };
+  std::array<Game, 2> games;
+  games[0].owner.native = device;
+  games[0].commands.native = context;
+  const HRESULT made = D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &games[1].owner.native, nullptr, &games[1].commands.native);
+  CHECK(SUCCEEDED(made), "no second device");
+  if (FAILED(made)) return;
+  for (Game& game : games) {
+    game.commands.owner = &game.owner;
+    CHECK(SUCCEEDED(game.owner.native->CreatePixelShader(code.data(), code.size(), nullptr, &game.fill)), "the game's fill");
+    renodx::utils::pipeline::PipelineInfo info = {.pipeline = {reinterpret_cast<uint64_t>(game.fill.Get())}, .device = &game.owner};
+    info.shader_details.push_back({.subobject_index = 0, .shader_hash = motion::MOTION_FILL_PS, .stage = reshade::api::pipeline_stage::pixel_shader});
+    motion::OnInitPipeline(&info, 1, &subobject);
+  }
+  // Does the fill's draw get ours? The game's is back after it.
+  const auto ours_draws = [](Game* game) {
+    ID3D11DeviceContext* native = game->commands.native.Get();
+    native->PSSetShader(game->fill.Get(), nullptr, 0);
+    action::CommandContext<action::DrawArguments> command = {.cmd_list = &game->commands};
+    const auto result = motion::OnGameMotion(command);
+    ComPtr<ID3D11PixelShader> drawing;
+    native->PSGetShader(&drawing, nullptr, nullptr);
+    if (result.finalize_callback != nullptr) result.finalize_callback(command, nullptr);
+    ComPtr<ID3D11PixelShader> after;
+    native->PSGetShader(&after, nullptr, nullptr);
+    CHECK(after == game->fill, "the game's fill is not back after its draw");
+    return drawing != game->fill;
+  };
+  const std::array<bool, 2> made_for = {ours_draws(&games[0]), ours_draws(&games[1])};
+  motion::OnDestroyDevice(&games[1].owner);
+  const std::array<bool, 2> other_ended = {ours_draws(&games[0]), ours_draws(&games[1])};
+  motion::OnDestroyDevice(&games[0].owner);
+  const bool both_ended = ours_draws(&games[0]);
+  std::printf("device end: the fill's draw gets ours on the game's device and on another one: %d %d (want 1 1); after the other one's end: %d %d (want 1 0); after the game's: %d (want 0)\n",
+              made_for[0], made_for[1], other_ended[0], other_ended[1], both_ended);
+  CHECK(made_for[0] && made_for[1], "not made");
+  CHECK(other_ended[0], "another device's end takes the game's device's shaders");
+  CHECK(!other_ended[1] && !both_ended, "a device's end leaves its shaders");
+}
+
 int main(int argc, char** argv) {
   if (argc < 4) {
     std::printf("usage: tests <the game's csos> <the add-on's built csos> <repo> [<the older build's csos>]\n");
@@ -3139,12 +3202,14 @@ int main(int argc, char** argv) {
   if (std::string_view(part.data()) == "motion") {
     TestLastPlaces(argv[1], argv[3]);
     TestGameMotion(argv[1]);
+    TestDeviceEnd(argv[1]);
     std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
   }
   if (std::string_view(part.data()) != "shadows") {
     TestLastPlaces(argv[1], argv[3]);
     TestGameMotion(argv[1]);
+    TestDeviceEnd(argv[1]);
     for (const char* spec : {"03298FD5", "1C3500F0:TEXCOORD:1", "70F4C9F9"}) TestCaster(argv[1], spec);
     TestMarch(argv[1], argv[2]);
     TestAutoExposure(argv[1], argv[2]);
