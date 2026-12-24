@@ -411,7 +411,7 @@ void BuildRuntimeData() {
       slider("volumetric_fog", &shader_injection.volumetric_fog, "Volumetric Fog (Experimental)", "Extra",
              "Volumetric fog multiplier, 0 = off. Fog on translucent objects (particles, glass) stays\n"
              "unchanged, and the fog's cost remains: Graphics 2 of 2's Volumetric fog 0 is the cheaper off.\n"
-             "Only shadows High/Ultra should have volumetric fog on.",
+             "The game has volumetric fog only with Shadows at High or Ultra.",
              IsHDRMode),
       slider("sharpening", &shader_injection.sharpening, "Sharpening", "Extra",
              "Multiplier on the game's sharpening (CAS pass and tonemapper). Default is 1.0. Recommendation: 0",

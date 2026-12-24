@@ -111,7 +111,7 @@ Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
   AO and the trace at the sun draw as before. tests/base_pass_ao (WARP): the game's 192686A0 after 0x7A1E0D46 gives the
   scene colour x lerp(1, ours, 0.8) exactly; the control (192686A0 on the game's AO) is caught.
 
-## Install (release)
+## Install of the former separate add-on (history; today `README.md`: one add-on, no `nvngx_dlss.dll` beside it)
 
 1. Put `renodx-expeditionsrome_dlss.addon64` and NVIDIA's latest
    `nvngx_dlss.dll` (310.5 or newer; TechPowerUp or `lib/Windows_x86_64/rel` of
@@ -128,8 +128,7 @@ Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
 5. Windows display scaling above 100%: "ExpeditionsRome-Win64-Shipping.exe" (`ExpeditionsRome\Binaries\Win64`) ->
    Properties -> Compatibility -> Change high DPI settings -> Override high DPI scaling behavior, scaled by Application.
    Without it the game renders at the scaled size (4K at 175%: 2194x1234), Unreal's buffers are rounded up to 4 pixels
-   (2196x1236), and neither HDR (the tonemap output's aspect no longer matches the swap chain: it stays 8/10-bit and
-   clips) nor DLSS ("Stock TAA: unsupported source/output texture layout") applies.
+   (2196x1236). HDR works there since 2026-12-22, the upscalers since 2026-12-24 (built only, not run in game).
 
 The overlay warns when `nvngx_dlss.dll` is missing or older than 310.5 (its file
 version; an NVIDIA app or Profile Inspector override may load another one). The
