@@ -11,8 +11,8 @@
 param([string]$Only = '', [string]$Base = '', [string[]]$Change = @(), [string]$OutDir = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
-$IntendedShaders = @('twattila/ao_bitmask.ps_5_0.hlsl', 'twattila/ao_bitmask_sky.ps_5_0.hlsl', 'twattila/ao_bitmask_gtvb.ps_5_0.hlsl',
-  'twattila/ao_bitmask_gtvb_sky.ps_5_0.hlsl', 'twattila/ao_denoise.ps_5_0.hlsl', 'twattila/ao_resolve.ps_5_0.hlsl', 'twattila/ao_upsample.ps_5_0.hlsl',
+$IntendedShaders = @('twattila/ao_bitmask.ps_5_0.hlsl', 'twattila/ao_bitmask_sky.ps_5_0.hlsl',
+  'twattila/ao_denoise.ps_5_0.hlsl', 'twattila/ao_resolve.ps_5_0.hlsl', 'twattila/ao_upsample.ps_5_0.hlsl',
   'twthronesofbritannia/ao_bitmask.ps_5_0.hlsl', 'twthronesofbritannia/ao_denoise.ps_5_0.hlsl', 'twthronesofbritannia/ao_resolve.ps_5_0.hlsl',
   'twthronesofbritannia/ao_upsample.ps_5_0.hlsl', 'twrome2/ao_bitmask01.ps_5_0.hlsl', 'twrome2/ao_denoise01.ps_5_0.hlsl',
   'twrome2/ao_resolve01.ps_5_0.hlsl', 'twrome2/ao_upsample01.ps_5_0.hlsl') + $Change

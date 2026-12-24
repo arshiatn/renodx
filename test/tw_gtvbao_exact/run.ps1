@@ -3,7 +3,7 @@
 # build32). Reads build\ and build32\ of this repository.
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock).
 # -NoLock: the caller already holds the GPU lock.
-# -UnitsBase <commit before the campaign map's scale>: tests.cpp's --units part alone (the 15 Total War passes, compiled here by
+# -UnitsBase <commit before the campaign map's scale>: tests.cpp's --units part alone (the 13 Total War passes, compiled here by
 # units.py from that commit and from this tree; no add-on build), on the card. -OutDir: another folder than testbin's.
 # -Fxc: the compiler (a cached one). RENODX_TW_TEST_STEP=build: compiled, not run.
 param([string]$Before, [string]$Lock = '', [switch]$NoLock, [string]$UnitsBase = '', [string]$OutDir = '', [string]$Fxc = '')
