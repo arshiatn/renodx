@@ -89,7 +89,7 @@ static const uint LIGHTS_RECONSTRUCTED = 8192u;
 // (rt_di_initial.hlsli), no tile's list bounds them.
 static const uint LIGHTS_ALL = 32768u;
 // A reflections request's: ReSTIR PT's paths brought this frame's shine and hit distances (PT_LOBES), of all but the water.
-static const uint LIGHTS_SHINE_IN_PATHS = 65536u;
+static const uint LIGHTS_SHINE_IN_PATHS = 1u << 24;
 // A reflections request's (every build): the roughness guide holds the traced lobe's linear roughness (dlaa_bridge.h
 // RT_REFLECTION_LOBE_GUIDE; GuideRoughness below).
 static const uint LIGHTS_LOBE_GUIDE = 16384u;
