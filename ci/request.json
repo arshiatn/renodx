@@ -1,7 +1,7 @@
 {
  "commit": "8fa635107c55d6f69fc52943c7f59a6ea20d370e",
  "epoch": 1798142295,
- "asked": 1798144203,
+ "asked": 1798144341,
  "jobs": [
   {
    "target": "tests",
@@ -9,17 +9,10 @@
   }
  ],
  "rows": [
-  "bridge_bits",
-  "bridge_layout",
-  "bridge_old_block",
-  "dxbc_tokens",
-  "dlss_rows"
+  "campaign_ranges",
+  "addon_rows",
+  "divinity_pages",
+  "bridge_bits"
  ],
- "plants": [
-  {
-   "file": "src/games/twattila/dlaa_bridge.h",
-   "old": "if (version >= 75) return sizeof(Shared);",
-   "new": ""
-  }
- ]
+ "plants": []
 }
