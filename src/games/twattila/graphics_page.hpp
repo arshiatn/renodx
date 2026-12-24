@@ -514,7 +514,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   const auto scale_rows = [b] { return b.has_scale_rows && feature_settings::Upscaling(*b.aa); };
   // A rays' method's name ("Ray-Traced (DXR)"), its "Experimental" in it where they are untested (rays_tested).
   const auto rays_label = [&b](std::string label) {
-    if (!b.rays_tested) label.insert(label.size() - 1, ", Experimental");
+    if (b.rays_tested) return label;
+    if (label.ends_with(')')) {
+      label.insert(label.size() - 1, ", Experimental");
+    } else {
+      label += " (Experimental)";
+    }
     return label;
   };
   // A screen-space method's name ("GT-VBAO"), "(Experimental)" after it where they are untested (screen_space_tested).
