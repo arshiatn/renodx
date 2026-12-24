@@ -9,7 +9,7 @@
 #   T13  one SIGMA for the ground, the water and the ropes gives what one for each gave, also right after NRD.
 #   T14  one denoiser is made, 334 MiB +- 2 at 3840 x 2160.
 #   T11  the debug layer has no word on any of it, and both layers are filtered (partly lit pixels).
-# Each has its planted fault (RENODX_TW_TEST_SIGMA_FAULT, the recorder's helper reads it), which must fail it.
+# Each has its planted fault or a row that must differ (RENODX_TW_TEST_SIGMA_FAULT, the recorder's helper reads it), which must fail it.
 param(
   # Helper folders of build.ps1, all recorder builds (RENODX_TW_RECORDER_BUILD): this tree's; the same with NRD_INPUT_HASH; of before
   # the change; with one SIGMA for each light.
@@ -28,7 +28,7 @@ $rows = @(
   'plain|now||steps=B8', 'hard|now||steps=H8', 'refused|now|RENODX_TW_TEST_NRD_REFUSED=1|steps=B8', 'run_refused|now|fault=run_refused|steps=B8',
   'no_hard_sun|now|fault=no_hard_sun|steps=B8', 'plain_apart|apart||steps=B8',
   'after_nrd|now||steps=N4,B8', 'after_nrd_apart|apart||steps=N4,B8', 'views_stale|now|fault=late_views_stale|steps=N4,B8', 'after_hard|now||steps=H4,B8',
-  'history_left|now|fault=history_left|steps=N4,B8',
+  'long_nrd|now||steps=N12', 'nrd_after_hard|now||steps=H4,N8',
   'back|now||steps=N10,B10,N10', 'fresh|now||steps=H20,N10', 'no_restart|now|fault=no_restart|steps=N10,B10,N10',
   'bed|now||steps=B8 guides=slope', 'bed_normal|now|fault=late_bed_normal|steps=B8 guides=slope',
   'away|now||steps=B2 guides=away', 'guides_dropped|now|fault=guides_dropped|steps=B2 guides=away',
@@ -131,7 +131,7 @@ function NotFresh([string]$name) {
 Say ((NotFresh 'back') -eq 0) "T12 the 10 frames of NRD after Built-in are a fresh NRD's on the ground ($(NotFresh 'back') apart)"
 Say ((NotFresh 'no_restart') -gt 0) "PLANTED FAULT T12 no restart: seen ($(NotFresh 'no_restart') apart)"
 Same 'after_nrd' 'after_hard' 'T12b Built-in keeps nothing of the frames before it' @(0, 1, 2) 'B'
-Differs 'history_left' 'after_hard' 'T12b the history left on: seen' @(0, 1, 2) 'B'
+Differs 'nrd_after_hard' 'long_nrd' 'T12b a history (NRD''s) would be seen' @(0, 1, 2) 'N'
 Same 'plain' 'plain_apart' 'T13 one SIGMA for all is one for each'
 Same 'after_nrd' 'after_nrd_apart' 'T13 the same right after NRD'
 Differs 'views_stale' 'after_nrd' 'T13 the late views stay on NRD''s textures: seen' @(1, 2) 'B'
