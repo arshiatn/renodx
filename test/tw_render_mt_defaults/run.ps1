@@ -229,6 +229,22 @@ foreach ($row in @(@('SoldiersAhead', 'soldiers_ahead_row', 'SOLDIERS_AHEAD_DEFA
   Check ($blockText -match "(?m)^inline constexpr int $pluginDefault = 1;\r?$" -and $pluginText -match ", $pluginDefault\) != 0" -and $link.Contains(".absent = plugin::$pluginDefault}")) "$key on in the plugin, also without its key"
   Check ($text -match "(?m)^float $binding = $default;" -and $text -match "(?s)add_switch_row\(\{\s+\.key = `"$key`",\s+\.binding = &$binding,\s+\.default_value = $default,") "$key's binding and row start at $default"
 }
+# Every switch the add-on writes for the next start: from the binding of the row that names it (a wrong one would turn the
+# row's feature off from the second start on, the row still On), under the key and with the default the plugin reads.
+$rowBindings = @{}
+foreach ($match in [regex]::Matches($text, '(?s)\.binding = &(\w+),(?:(?!\.binding = ).)*?\.restart_switch = twattila::attila64_plugin_link::RestartSwitch::(\w+),')) {
+  $rowBindings[$match.Groups[2].Value] = $match.Groups[1].Value
+}
+$mirrored = @{}
+foreach ($match in [regex]::Matches($text, 'RestartSwitch::(\w+),\s+(\w+) != 0\.f\);')) { $mirrored[$match.Groups[1].Value] = $match.Groups[2].Value }
+$switchKeys = [regex]::Matches($link, '\{\.restart_switch = RestartSwitch::(\w+),\s+\.name = (\w+)\.data\(\),\s+\.row = plugin::\w+,\s+\.absent = (?:plugin::)?(\w+)[,}]')
+Check ($switchKeys.Count -eq [regex]::Matches($link, '\{\.restart_switch = ').Count -and $switchKeys.Count -eq $mirrored.Count) "every one of the $($switchKeys.Count) restart switches mirrored"
+foreach ($match in $switchKeys) {
+  $switch, $keyName, $absent = $match.Groups[1..3].Value
+  $iniName = [regex]::Match($link, "constexpr auto $keyName = Narrow\(plugin::(\w+)\);").Groups[1].Value
+  Check ($mirrored[$switch] -and $mirrored[$switch] -eq $rowBindings[$switch]) "RestartSwitch::$switch written from its own row's binding, $($rowBindings[$switch])"
+  Check ($iniName -and $pluginText -match "\b$iniName, $absent\b") "RestartSwitch::$switch written under the plugin's $iniName, no key = $absent in both"
+}
 foreach ($piece in $pieces) {
   $key, $binding, $default, $switch, $pluginDefault, $enabled = $piece
   $row = Block ".key = ""$key""," "`n    });"

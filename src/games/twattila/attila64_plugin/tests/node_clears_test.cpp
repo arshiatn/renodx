@@ -1680,8 +1680,7 @@ int wmain(int argc, wchar_t** argv) {
   if (variant == L"key-0") {
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PARALLEL_NODE_CLEARS, L"0", wide_ini_path.c_str());
   }
-  // The particle sum row on, as without its key, for its thread's start (`ahead_is`, below).
-  WritePrivateProfileStringW(INI_VALUES_SECTION, INI_CACHED_PARTICLE_COUNT, L"1", wide_ini_path.c_str());
+  // The particle sum row has no key here, as at a player's first start: on, for its thread's start (`ahead_is`, below).
   WriteTweakObjects();
   WriteLoaderGuards();
   const Plugin plugin = LoadPlugin(argv[1]);
