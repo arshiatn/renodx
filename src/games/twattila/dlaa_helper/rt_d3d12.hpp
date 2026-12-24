@@ -1750,7 +1750,9 @@ class RtScene12 {
       const auto add_ahead = [&](std::span<const unsigned char> code) {
         made_ahead_.push_back({.code = code});
 #if defined(RENODX_NEEAT)
-        if (const auto twin = NeeatTwinOf(code.data()); !twin.empty()) made_ahead_.push_back({.code = twin});
+        if (const auto twin = NeeatTwinOf(code.data()); !twin.empty()) {
+          made_ahead_.push_back({.code = twin});
+        }
 #endif
       };
       const auto add_query_ahead = [&](std::span<const unsigned char> code, std::span<const unsigned char> code_omm) {
@@ -21691,7 +21693,8 @@ class RtScene12 {
 
   // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use; the unified
   // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, and neeat_twins_ for a build that
-  // has a twin: none of the worker's); the RECORDER build keeps its DXIL. `result` (optional): CreateComputePipelineState's HRESULT, for a caller that names it.
+  // has a twin: none of the worker's); the RECORDER build keeps its DXIL. `result` (optional): CreateComputePipelineState's HRESULT,
+  // for a caller that names it.
   bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
     const auto note_neeat_twin = [&] {
