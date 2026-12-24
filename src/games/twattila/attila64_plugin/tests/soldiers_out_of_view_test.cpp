@@ -502,11 +502,12 @@ struct DllCase {
   bool row_in = true;
   bool runs = true;
 };
-constexpr std::array<DllCase, 5> DLL_CASES = {{
+constexpr std::array<DllCase, 6> DLL_CASES = {{
     {.name = L"on"},
     {.name = L"row-off", .row_key = L"0", .row_in = false, .runs = false},
     {.name = L"code", .changed_byte = 0x3152501, .row_in = false, .runs = false},
     {.name = L"site", .changed_byte = QUESTION + 1, .row_in = false, .runs = false},
+    {.name = L"fade-site", .changed_byte = SITES[LABEL_SOLDIER_FADE].address + 1, .row_in = false, .runs = false},
     {.name = L"code-late", .changed_late = 0x3152501, .runs = false},
 }};
 

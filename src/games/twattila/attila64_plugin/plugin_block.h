@@ -145,8 +145,8 @@ enum Row : uint32_t {
   // Number 30's place, kept for the question whether the game's pause menu is open: no site in this build.
   ROW_MENU_OPEN,
   // Soldiers Out of View: a soldier (a horse, an elephant, a siege engine) just outside the main view is posed and drawn
-  // all the same, for the rays (soldiers_out_of_view.hpp; SCALE_SOLDIER_REACH, live). One entry hook; with the scale's bit
-  // clear the game's own answer. The mask's last bit: another row needs a second word.
+  // all the same, for the rays (soldiers_out_of_view.hpp; SCALE_SOLDIER_REACH, live). One entry hook and one point in the
+  // drawing (the game's fade near the camera); with the scale's bit clear the game's own answer and fade. The mask's last bit: another row needs a second word.
   ROW_SOLDIERS_OUT_OF_VIEW,
   ROW_COUNT
 };

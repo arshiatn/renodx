@@ -1403,6 +1403,7 @@ struct Runtime {
   uint32_t unit_vertices = 0;   // of them the units' (skinned soldiers and horses), their triangles and clusters
   uint32_t unit_triangles = 0;
   uint32_t unit_clusters = 0;
+  uint32_t unit_corners = 0;      // and their alpha-tested corners (beards, fur), of tree_share
   bool dynamic_left_out = false;  // a moving draw but grass (its share is its own) found no room
   std::optional<soldier_reach::Room> unit_room;  // the last frame's (UnitRoom)
   uint32_t grass_vertices = 0;  // and grass's (its swaying copies' with rows: placed grass)
@@ -4041,6 +4042,8 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   if (room_answer != SCENE_IN) {
     if (dynamic) {
+      // A soldier the lists or the corners had no place for is left out as one past a share is (Soldiers Out of View).
+      runtime.dynamic_left_out = runtime.dynamic_left_out || unit;
       runtime.costs.no_room += texels;
       count_scene(room_answer);
     } else {
@@ -4827,7 +4830,10 @@ void Capture(Context& command, const SceneShader& shader) {
       runtime.unit_vertices += texels;
       runtime.unit_triangles += triangles;
       runtime.unit_clusters += clusters;
-      if (cut_out) runtime.tree_corners += triangles * 3;
+      if (cut_out) {
+        runtime.tree_corners += triangles * 3;
+        runtime.unit_corners += triangles * 3;
+      }
     }
     if (shader.grass) {
       runtime.grass_vertices += triangles * 3;
@@ -7483,12 +7489,15 @@ inline void Update(const Settings& settings) {
   runtime.unit_room.reset();
   if (internal::Enabled() && runtime.traced_frame != UINT64_MAX && runtime.traced_frame + internal::SCENE_GONE_FRAMES >= runtime.frame) {
     runtime.unit_room = {
-        .share = soldier_reach::FullestShare({.vertices = runtime.unit_vertices,
-                                              .triangles = runtime.unit_triangles,
-                                              .clusters = runtime.unit_clusters},
-                                             {.vertices = internal::MaxUnitVertices(),
-                                              .triangles = internal::MAX_UNIT_TRIANGLES,
-                                              .clusters = internal::MAX_UNIT_CLUSTERS}),
+        // Past the alpha-tested corners' share a soldier in the picture turns solid (Capture): a limit of the units' like the
+        // others. The share of the frame that ended: before the next one's below.
+        .share = std::max(soldier_reach::FullestShare({.vertices = runtime.unit_vertices,
+                                                       .triangles = runtime.unit_triangles,
+                                                       .clusters = runtime.unit_clusters},
+                                                      {.vertices = internal::MaxUnitVertices(),
+                                                       .triangles = internal::MAX_UNIT_TRIANGLES,
+                                                       .clusters = internal::MAX_UNIT_CLUSTERS}),
+                          static_cast<float>(runtime.unit_corners) / static_cast<float>(runtime.tree_share)),
         .total = soldier_reach::FullestShare({.vertices = runtime.dynamic_vertices,
                                               .triangles = runtime.dynamic_triangles,
                                               .clusters = runtime.dynamic_clusters},
@@ -7503,6 +7512,7 @@ inline void Update(const Settings& settings) {
   runtime.unit_vertices = 0;
   runtime.unit_triangles = 0;
   runtime.unit_clusters = 0;
+  runtime.unit_corners = 0;
   runtime.grass_vertices = 0;
   // The last frame's cards, sprite soldiers and smoke keep their room: the helper serves the compact draws (grass, leaves) first, and
   // past the room a card is a solid board and the smoke is left out, while grass and leaves stand still there. Of what they leave, each

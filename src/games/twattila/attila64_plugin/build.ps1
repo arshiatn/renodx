@@ -370,7 +370,7 @@ $elf_results += if ($steady_skipped) { 'steady_shadows_test game file SKIPPED' }
 # Soldiers Out of View: how the reach shrinks and grows, then the game's own question on made soldiers, then the DLL once per
 # case (the test's DLL_CASES).
 $soldiers_skipped = $false
-foreach ($variant in @('', 'on', 'row-off', 'code', 'site', 'code-late')) {
+foreach ($variant in @('', 'on', 'row-off', 'code', 'site', 'fade-site', 'code-late')) {
   if ($variant -and -not $Elf) { continue }
   $soldiers_arguments = @(if ($Elf) { $Elf })
   if ($variant) { $soldiers_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
