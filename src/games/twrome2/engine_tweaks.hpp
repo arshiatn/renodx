@@ -678,8 +678,9 @@ inline void StartIfRequested(std::span<Option*> options, std::span<const std::st
 // scaled values for the game's and scaled them once more with every device (a flag once set read back as the game's
 // own). The section is added to, never emptied: an image that saw no frame (a device made only to ask something, a
 // second loss before the first present) knows none of the values and must leave what the image before kept. An image
-// that stays loaded keeps what it saw.
-inline void Uninstall(std::span<Option*> options) {
+// that stays loaded keeps what it saw. `image_only`: values outside a loaded image are left out (a 32-bit game's module can be
+// gone by now); false for 64-bit Attila, whose loader maps the game's values for the process's life.
+inline void Uninstall(std::span<Option*> options, bool image_only = true) {
   const HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(internal::KeptValues),
                                             internal::KeptValuesName().c_str());
   const bool section_held = section != nullptr && GetLastError() == ERROR_ALREADY_EXISTS;
@@ -688,7 +689,7 @@ inline void Uninstall(std::span<Option*> options) {
     for (Tweak& tweak : option->tweaks) {
       if (tweak.value == nullptr || !tweak.seen) continue;
       MEMORY_BASIC_INFORMATION memory = {};
-      if (VirtualQuery(tweak.value, &memory, sizeof(memory)) == 0 || memory.State != MEM_COMMIT || memory.Type != MEM_IMAGE) continue;
+      if (VirtualQuery(tweak.value, &memory, sizeof(memory)) == 0 || memory.State != MEM_COMMIT || (image_only && memory.Type != MEM_IMAGE)) continue;
       uint32_t now = 0;
       std::memcpy(&now, tweak.value, tweak.flag ? sizeof(uint8_t) : sizeof(now));
       // The value's entry from an earlier image, or the first free one (null: no section, or full).

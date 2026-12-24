@@ -103,4 +103,20 @@ extern "C" __declspec(dllexport) int EngineValues(float* scaled, float* reset, u
   tw::engine_tweaks::Uninstall(next_options);
   return 0;
 }
+// 64-bit Attila's values: in memory the loader mapped, not in a loaded image (Uninstall's image_only false).
+extern "C" __declspec(dllexport) int MappedValue(float* value, int phase) {
+  tw::engine_tweaks::Option option = {.scale = 2.f, .tweaks = {{.name = "mapped", .value = value}}};
+  std::array<tw::engine_tweaks::Option*, 1> options = {&option};
+  tw::engine_tweaks::internal::Restore(options);
+  tw::engine_tweaks::internal::Apply(options);
+  // The game's 10 at 2x, in every image: never the 20 of the image before once more.
+  if (*value != 20.f) return 1;
+  if (phase == 1) {
+    option.scale = 1.f;
+    tw::engine_tweaks::internal::Apply(options);
+    if (*value != 10.f) return 2;
+  }
+  tw::engine_tweaks::Uninstall(options, false);
+  return (*value == (phase == 1 ? 10.f : 20.f)) ? 0 : 3;
+}
 extern "C" __declspec(dllexport) constexpr const char* NAME = "Native hook lifetime test";

@@ -939,6 +939,12 @@ inline bool FindTweaks(std::span<tw::engine_tweaks::Option* const> options) {
   return true;
 }
 
+// Whether a Tweak's value is one of FindTweaks' cells (a restart-only value's, in this image's memory), not the game's own.
+inline bool IsRestartCell(const void* value) {
+  const std::unique_lock lock(internal::mutex);
+  return std::ranges::any_of(internal::restart_values, [value](const internal::RestartValue& restart) { return value == &restart.bits; });
+}
+
 // Every present with Result() READY on a v2 block, after the values' Update (the loader's drawing thread): the next
 // start's restart-only values, Loader Frame Cap (`sol_frame_cap`), Shadow Map Size (`shadow_map_size`) and Faster Game
 // CPU Code (`faster_game_code`; these two while their row is offered: a hidden row's saved key stays) into ReShade.ini
