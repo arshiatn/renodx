@@ -12,10 +12,12 @@
 // texture than the reference (s13), D3D9's 8-bit filter weights too: 1 / 256 of the texels' spread for each of u, v and the
 // level. No percent.
 // s1. The light's texel neutral, with and without the layers: the game's pixels, equal bits.
-// s2. x 0, light D: dec(ours) = dec(C0) + dec(A0) x D. The stripes (size 1): the sum with the test's own alpha x colour.
+// s2. x 0, light D: dec(ours) = dec(C0) + dec(A0) x D. The stripes (size 1): the same sum with the test's own colour for A0, which
+//     this model's draw does not weigh by its alpha (A0 itself has the atlas's clear colour taken off there).
 // s3. x 0.5, no light: the card of an atlas with half the ambient.
 // s4. The guides at the card: the albedo as s2's; the normal within asin(sqrt(3) x roundings / 255 / coverage) of the mesh's,
-//     by the transposed turn, then toward the viewer (one and a half for the leaves: their coverage is rounded too).
+//     by the transposed turn, then toward the viewer (1 + coverage for the leaves: the card rounds the shader's colour before the
+//     blend too).
 // s5. Water before and after the cards reads the reflection's texel (the recorded order: water first).
 // s6. s2 and s4 at size 1 with the atlas's surface at 2 samples; the game's scissor stands after the layers' clear.
 // s7. The layers refused after a frame that had them: the game's bits, the guides under the card the ground's.
@@ -342,7 +344,8 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
       host->SetSamplerState(index, state, value);
     }
   };
-  // Every sprite draw blends its alpha as the game's: the target keeps 1 - coverage.
+  // The leaves' draws blend their alpha apart, as the game's; its cards don't (recorded: separate alpha off), without effect here:
+  // nothing reads the scene's or the guides' alpha.
   const auto blended = [&](DWORD source) {
     states({{D3DRS_ALPHABLENDENABLE, TRUE}, {D3DRS_SRCBLEND, source}, {D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA}, {D3DRS_BLENDOP, D3DBLENDOP_ADD},
             {D3DRS_SEPARATEALPHABLENDENABLE, TRUE}, {D3DRS_SRCBLENDALPHA, D3DBLEND_ZERO}, {D3DRS_DESTBLENDALPHA, D3DBLEND_INVSRCALPHA}, {D3DRS_BLENDOPALPHA, D3DBLENDOP_ADD}});
@@ -427,7 +430,7 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
             corners[corner].normal[axis] = static_cast<float>((normal[axis] * 0.5) + 0.5);
           }
           corners[corner].bones = {0.f, 0.f, 1.f, 0.f};
-          corners[corner].texel = {static_cast<float>(right), static_cast<float>(down)};
+          corners[corner].texel = {static_cast<float>(right), static_cast<float>(down - 1.0)};  // the shader adds (-0.5, 0.5)
           corners[corner].tile = {0.f, 0.f, 1.f, 1.f};
         }
         draw(corners);
@@ -738,7 +741,7 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
     }
   };
 
-  // The stripes at size 1 (x 0, light D): C from the game's own card, a = the test's alpha x colour. And their guides.
+  // The stripes at size 1 (x 0, light D): C0 the game's own card, a = the test's colour. And their guides.
   const auto judge_stripes = [&](const References& references, const Look& look, const Card& ours) {
     size_t looked = 0;
     size_t outside = 0;
@@ -751,14 +754,13 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
       const double within = (along - static_cast<double>(stripe)) * (TILE / 3);
       if (within < 4 || within > (TILE / 3) - 4) return;
       for (size_t channel = 0; channel < 3; ++channel) {
-        const double albedo = STRIPE_ALPHAS[stripe] * static_cast<double>(STRIPE_COLOURS[stripe][channel]) / 255.0;
-        const double whole = own_colour(references.whole.at(look), index, channel, look.haze);
-        const auto sum = [&](double a_base, double a) {
-          return Encode(Decode(whole - (a_base * AMBIENT[channel])) + (Decode(a) * BOUNCE[channel]));
-        };
+        const double albedo = static_cast<double>(STRIPE_COLOURS[stripe][channel]) / 255.0;
+        const double without = own_colour(references.without.at(look), index, channel, look.haze);
+        // Either atlas is rounded twice (the draw, 0x5734E57E), the ambient taken out once.
+        const double base_off = ((4.0 + AMBIENT[channel]) * HALF_STEP) + ARITHMETIC;
         const double off = HALF_STEP + ARITHMETIC;
-        const double low = std::min(sum(albedo - off, albedo - off), sum(albedo + off, albedo - off)) - ARITHMETIC;
-        const double high = std::max(sum(albedo - off, albedo + off), sum(albedo + off, albedo + off)) + ARITHMETIC;
+        const double low = Encode(Decode(without - base_off) + (Decode(albedo - off) * BOUNCE[channel])) - ARITHMETIC;
+        const double high = Encode(Decode(without + base_off) + (Decode(albedo + off) * BOUNCE[channel])) + ARITHMETIC;
         const double value = own_colour(ours, index, channel, look.haze);
         ++looked;
         if (!(value >= low && value <= high)) {
@@ -810,8 +812,10 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
         }
         const double length = std::sqrt(Dot(normal, normal));
         const double angle = std::acos(std::clamp(Dot(normal, wanted) / length, -1.0, 1.0));
-        // A step a rounding (x 2 - coverage); where the game blends its alpha the coverage itself is rounded: half a step more.
-        const double steps = (COPY_SHADERS[copy].leaves ? 1.5 : 1.0) * (1 + levels);
+        // A step a rounding (2 n - coverage). Where the game blends, the card rounds the shader's colour to 8 bits before the blend and
+        // the product after it: 1 + coverage steps (its alpha, rounded there too, scales the normal and the coverage alike: no turn).
+        // Each level rounds the normal (1) and the coverage (0.5).
+        const double steps = COPY_SHADERS[copy].leaves ? 1.0 + covered + (1.5 * levels) : 1.0 + levels;
         const double sine = (std::numbers::sqrt3 * steps / 255.0 / covered) + ARITHMETIC;
         const double allowed = (sine < 1) ? std::asin(sine) : std::numbers::pi;
         worst_angle = std::max(worst_angle, angle * 180.0 / std::numbers::pi);
@@ -1002,9 +1006,7 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
   std::printf("as shipped:\n");
   CHECK(run({.shaders = shipped}, true).empty());
 
-  // A device reset (its objects gone as addon.cpp lets them go), then s2 again.
-  rays::CloseSpriteLayers(host);
-  rays::BindGuides(host, false);
+  // A device reset (its objects gone as addon.cpp OnDestroyGameSwapchain lets them go: nothing unbound first), then s2 again.
   rays::ReleaseHost();
   D3DPRESENT_PARAMETERS parameters = {.BackBufferWidth = DISPLAY_WIDTH, .BackBufferHeight = DISPLAY_HEIGHT, .BackBufferFormat = D3DFMT_A8R8G8B8, .BackBufferCount = 1,
                                       .SwapEffect = D3DSWAPEFFECT_DISCARD, .hDeviceWindow = devices.window, .Windowed = TRUE};
@@ -1033,7 +1035,7 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
     return broken;
   };
   planted("formula: the albedo not decoded", broken_with("albedo", {{CARD_SHADER, "sprite_light"}}), {"s2 stiff"}, {"s1", "s3 stiff", "s4 stiff"});
-  planted("formula: the stiff copies without their alpha", broken_with("alpha", {{0xA5F4F8C5, "sprite_atlas"}}), {"s2 stripes", "s4 stripes"}, {"s1", "s2 stiff", "s4 stiff"});
+  planted("formula: the stiff copies' alpha on their colour, not on their normal", broken_with("alpha", {{0xA5F4F8C5, "sprite_atlas"}}), {"s2 stripes", "s4 stripes"}, {"s1", "s2 stiff", "s4 stiff"});
   planted("wiring: the albedo from the normals' half", broken_with("half", {{CARD_SHADER, "sprite_light"}}), {"s2 stiff"}, {"s1"});
   planted("wiring: the normal turned by the rows", broken_with("rows", {{0xCFCD91F6, "unit_normal"}, {0x71E62E26, "unit_normal"}}), {"s4 turned", "s4 turned leaves"},
           {"s1", "s2 turned", "s4 stiff", "s4 batched"});

@@ -2190,7 +2190,7 @@ inline const std::array<PatchedShader, 8> UNIT_NORMAL_SHADERS = {{
     {0xEAE9E97B, __unit_normal_EAE9E97B},
 }};
 
-// The sprite atlas's second layer: oC1 its albedo, oC2 its world normal, both weighted by the texel's alpha.
+// The sprite atlas's second layer: oC1 its albedo, weighted as the game's own layer is, oC2 its world normal, weighted by the texel's alpha.
 inline const std::array<PatchedShader, 2> SPRITE_ATLAS_SHADERS = {{
     {0x03D5EC61, __sprite_atlas_03D5EC61},
     {0xA5F4F8C5, __sprite_atlas_A5F4F8C5},
