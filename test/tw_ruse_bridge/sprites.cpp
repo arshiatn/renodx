@@ -22,7 +22,8 @@
 //     by the transposed turn, then toward the viewer (1 + coverage for the leaves: the card rounds the shader's colour before the
 //     blend too).
 // s5. Water before and after the cards reads the reflection's texel (the recorded order: water first).
-// s6. s2 and s4 at size 1 with the atlas's surface at 2 samples (each layer then drawn alone); the game's scissor stands after them.
+// s6. An atlas of 2 samples has no layers: the game's bits (the light's texel is neutral then, as the game's own anti-aliasing
+//     leaves it), the guides under the card the ground's. The game's scissor stands after every layer's first draw.
 // s7. The layers refused after a frame that had them: the game's bits, the guides under the card the ground's.
 // s8. Path-Traced in a frame without rays (ShadeGround, no helper): s2 with the texel it made.
 // Then a device reset and s2 again, and each planted fault, which must fail its own letters and none it can't reach.
@@ -340,9 +341,8 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
   const auto draw = [&](const auto& corners) {
     rays::BindUntraced(host);
     if (rays::state.guides) rays::OnGuideDraw(&command_list);
-    const auto draw_again = [&] { REQUIRE(SUCCEEDED(host->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, corners.data(), sizeof(corners[0])))); };
-    rays::OnSpriteDraw(&command_list, draw_again);
-    draw_again();
+    rays::OnSpriteDraw(&command_list);
+    REQUIRE(SUCCEEDED(host->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, corners.data(), sizeof(corners[0]))));
   };
   const auto states = [&](std::initializer_list<std::pair<D3DRENDERSTATETYPE, DWORD>> values) {
     for (const auto& [state, value] : values) host->SetRenderState(state, value);
@@ -544,7 +544,7 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
     rays::BindUntraced(host);
     if (texel != nullptr) rays::BindTexel(host, 14, texel);
     if (rays::state.guides) rays::OnGuideDraw(&command_list);
-    rays::OnSpriteDraw(&command_list, [] {});
+    rays::OnSpriteDraw(&command_list);
     if (ours && value_fault == ValueFault::AMBIENT_LEFT) {
       host->SetPixelShaderConstantF(213, Four{0.f, 0.f, 0.f, 0.5f / ATLAS}.data(), 1);
     } else if (ours && value_fault == ValueFault::NO_BIAS) {
@@ -944,15 +944,25 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
       judge("s5", "water before and after the cards", 6, wrong, 0);
     }
 
+    // The game's card: `kept` where no layers are.
+    const auto judge_kept = [&](const char* letter, const Card& kept, const Card& game_card) {
+      judge(letter, "pixels unlike the game's", kept.colour.size(), bits_apart(kept.colour, game_card.colour), 0);
+      size_t written = 0;
+      for (size_t index = 0; index < kept.albedo.size(); ++index) {
+        for (size_t channel = 0; channel < 3; ++channel) {
+          written += (std::abs(kept.albedo[index][channel] - ground_of(GROUND_ALBEDO, channel)) < 1e-6 && std::abs(kept.normal[index][channel] - ground_of(GROUND_NORMAL, channel)) < 1e-6) ? 0 : 1;
+        }
+      }
+      judge(letter, "guides unlike the ground's", kept.albedo.size() * 3, written, 0);
+    };
+
     // s6: two samples, and the game's scissor.
     if (atlas_surface_2 != nullptr) {
       start_frame(true);
       const Look look = {.size = ATLAS, .bias = -1.f};
       const Atlas atlas_2 = draw_atlas(shaders, {}, atlas_surface_2.Get());
-      CHECK(rays::state.sprites.good);
-      const Card lit = draw_card(shaders, atlas_2, look, bounce.Get(), true);
-      judge_sum("s6", references_2, look, lit, 0.0, constant_light(BOUNCE));
-      judge_guides("s6", references_2, look, lit);
+      CHECK(!rays::state.sprites.good && !rays::state.sprites.failed && !rays::state.sprites.open);
+      judge_kept("s6", draw_card(shaders, atlas_2, look, neutral.Get(), true), references_2.whole.at(look));
     } else {
       std::printf("  s6: the device makes no surface of that size with 2 samples\n");
     }
@@ -969,19 +979,11 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
       rays::state.sprites.normal.Reset();
       const auto refuse = std::exchange(bridge::state.render_target_desc, D3DSURFACE_DESC{.Width = 1u << 20, .Height = 1u << 20});
       command_list.Bind(0xCFCD91F6, 0xA5F4F8C5);
-      rays::OnSpriteDraw(&command_list, [] {});  // the layer's first draw
+      rays::OnSpriteDraw(&command_list);  // the layer's first draw
       bridge::state.render_target_desc = refuse;
       CHECK(rays::state.sprites.failed && !rays::state.sprites.good && !rays::state.sprites.open);
       const Atlas without = draw_atlas(shaders, {}, atlas_surface.Get());
-      const Card kept = draw_card(shaders, without, look, neutral.Get(), true);
-      judge("s7", "pixels unlike the game's", kept.colour.size(), bits_apart(kept.colour, references.whole.at(look).colour), 0);
-      size_t written = 0;
-      for (size_t index = 0; index < kept.albedo.size(); ++index) {
-        for (size_t channel = 0; channel < 3; ++channel) {
-          written += (std::abs(kept.albedo[index][channel] - ground_of(GROUND_ALBEDO, channel)) < 1e-6 && std::abs(kept.normal[index][channel] - ground_of(GROUND_NORMAL, channel)) < 1e-6) ? 0 : 1;
-        }
-      }
-      judge("s7", "guides unlike the ground's", kept.albedo.size() * 3, written, 0);
+      judge_kept("s7", draw_card(shaders, without, look, neutral.Get(), true), references.whole.at(look));
     }
 
     // s8: Path-Traced with no rays this frame (their retry), GT-VBGI's march in their place.

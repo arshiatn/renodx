@@ -14,7 +14,7 @@
 # with its planted faults, no helper: seconds under a shared ticket. -Sprites: the sprites under the rays' light
 # (sprites.cpp), likewise. -Motion: the units' own motion (motion.cpp), likewise. -Fault: the test built over the add-on's headers with one line
 # broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera: likewise, 12 and 5; binding, row, register: with -Light, h;
-# back, unlit, levels, gate, scissor, samples, depth: with -Sprites, s5, s7, s2, s8, s6, s6, s6;
+# back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6;
 # swapped, shift, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
@@ -34,7 +34,7 @@ param(
   [switch]$Light,
   [switch]$Sprites,
   [switch]$Motion,
-  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'scissor', 'maps', 'camera', 'samples', 'depth', 'basic', 'swapped', 'shift', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach')][string]$Fault = '',
+  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -133,9 +133,7 @@ if ($Fault -and -not $RunOnly) {
     'unlit' { '(state.sprites.good && Listed(SPRITE_LIGHT_SHADERS, pixel_shader))', 'Listed(SPRITE_LIGHT_SHADERS, pixel_shader)' }
     'levels' { 'const bool levels = sprites.good && (', 'const bool levels = false && (' }
     'gate' { 'const bool layer = hands_normal && ', 'const bool layer = SceneWanted() && hands_normal && ' }
-    'scissor' { "      host->SetScissorRect(&scissor);`n      host->SetPixelShader(game_shader.Get());", '      host->SetPixelShader(game_shader.Get());' }
-    'samples' { 'const bool multisampled = atlas.MultiSampleType != D3DMULTISAMPLE_NONE;', 'const bool multisampled = false;' }
-    'depth' { 'host->SetDepthStencilSurface(game_depth != nullptr ? sprites.depths[index].Get() : nullptr);', '' }
+    'samples' { '!sprites.failed && atlas.MultiSampleType == D3DMULTISAMPLE_NONE;', '!sprites.failed;' }
     'basic' { "      .reuse_balanced = 2,`n", '' }
     'register' { '(found->register_index * 4), 3, state.ambient_colour', '(found->register_index * 3), 3, state.ambient_colour' }
     'maps' { 'state.replace_maps != 0.f && state.objects) {', 'state.replace_maps != 0.f) {' }

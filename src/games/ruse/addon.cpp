@@ -178,7 +178,7 @@ bool OnBridgeDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_co
     }
   }
   ruse::bridge::OnDraw(cmd_list, (shader != nullptr) ? shader->clip : 0, shader != nullptr);
-  ruse::ray_tracing::OnSpriteDraw(cmd_list, [&] { cmd_list->draw_indexed(index_count, 1, first_index, vertex_offset, 0); });
+  ruse::ray_tracing::OnSpriteDraw(cmd_list);
   if (ruse::replay::state.enabled && scene_draw) {
     ruse::replay::Record(shader, index_count, first_index, vertex_offset);
   }
@@ -186,7 +186,7 @@ bool OnBridgeDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_co
 }
 
 // Frame generation: the UI's first draw when it isn't indexed (the HUD-less image before it).
-bool OnBridgeDraw(reshade::api::command_list* cmd_list, uint32_t vertex_count, uint32_t, uint32_t first_vertex, uint32_t) {
+bool OnBridgeDraw(reshade::api::command_list* cmd_list, uint32_t, uint32_t, uint32_t, uint32_t) {
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d9) return false;
   if (ruse::ray_tracing::SkipsShadowMapDraw(cmd_list)) return true;
   if (ruse::bridge::state.post_surface) {
@@ -195,7 +195,7 @@ bool OnBridgeDraw(reshade::api::command_list* cmd_list, uint32_t vertex_count, u
   if (ruse::ray_tracing::state.guides) {
     ruse::ray_tracing::OnGuideDraw(cmd_list);
   }
-  ruse::ray_tracing::OnSpriteDraw(cmd_list, [&] { cmd_list->draw(vertex_count, 1, first_vertex, 0); });
+  ruse::ray_tracing::OnSpriteDraw(cmd_list);
   return false;
 }
 
@@ -2133,20 +2133,6 @@ void ConfigureAddon() {
                    .is_global = true,
                },
                GameOption{.option_keys = {"ImposteurTextureSize"}, .values = {4096.f, 8192.f}},
-           },
-           std::pair{
-               new renodx::utils::settings::Setting{
-                   .key = "GraphicsSpriteAntiAliasing",
-                   .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-                   .default_value = 0.f,
-                   .label = "Sprite Anti-Aliasing",
-                   .section = GRAPHICS_2_SECTION,
-                   .tooltip = "Smoother edges on distant objects drawn as sprites and their shadows,\n"
-                              "at the game's highest scene anti-aliasing (8.5).",
-                   .labels = {"Game's", "8.5"},
-                   .is_global = true,
-               },
-               GameOption{.option_keys = {"ImposteurRTAA", "ImposteurShadowRTAA"}, .values = {8.5f}},
            },
            std::pair{
                new renodx::utils::settings::Setting{
