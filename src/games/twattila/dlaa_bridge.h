@@ -152,9 +152,9 @@ constexpr uint32_t RT_VOLUME_LOW = 1;
 constexpr uint32_t RT_VOLUME_MEDIUM = 2;
 constexpr uint32_t RT_VOLUME_HIGH = 3;
 constexpr uint32_t RT_VOLUME_ULTRA = 4;
-// The store's slices [NV: the same .h:95, the option's own number; its presets take 48] and its reach behind the near plane in
+// The store's slices [NV: the same .cpp:202-208, 48 in every quality step] and its reach behind the near plane in
 // metres [NV: a setting of each game (.h:106), to be raised where the store ends inside the picture; 800: Attila's smoke].
-constexpr uint32_t RT_VOLUME_SLICES = 64;
+constexpr uint32_t RT_VOLUME_SLICES = 48;
 constexpr float RT_VOLUME_RANGE = 800.f;
 // The store's cells across and down at `quality` (not Auto): one for 32, 16, 8 or 4 render pixels each way.
 constexpr std::array<uint32_t, 2> VolumeCells(uint32_t quality, uint32_t width, uint32_t height) {

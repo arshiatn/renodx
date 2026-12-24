@@ -18,7 +18,8 @@
 //    floats. At the limit most of a cell's frames bring the same light and a few far less; an average in half floats [NV: RTX Remix's
 //    store too] takes the few in and rounds the many small steps back away (a step is 1 / 133 of what is missing): the half store's
 //    distance is reported, not judged.
-// Planted faults: a grid of the first 32 torches, a reader whose slices are even, the ray's torch without its share, last frame's camera
+// The bars know no count of slices: the processor's sum goes over the store's own cells (RT_VOLUME_SLICES).
+// Planted faults: a grid of the first 32 torches, a reader whose slices are even, a reader that counts 64 slices, the ray's torch without its share, last frame's camera
 // left out while it turns, a cell new to the picture that takes the history at the picture's edge, the reset left out, the limit on
 // each colour by itself.
 #include <algorithm>
@@ -272,10 +273,12 @@ std::vector<Vector> Expected(const Town& town, uint32_t moving, double turn = TU
   const auto one = [&](size_t puff) {
     const Vector& stands = town.puffs[puff];
     const double distance = cameras[0].Seen(stands)[2];
-    // Only the torches that reach the cells about the puff.
+    // Only the torches that reach the cells about the puff. A slice is 2 sqrt(range x distance) / slices thick: within 7 of them, which 6 square
+    // roots of the distance were at 64 slices.
+    const double about = (384. / cells[2]) * std::sqrt(distance);
     Town close = town;
     std::erase_if(close.torches, [&](const Torch& torch) {
-      return std::hypot(torch.place[0] - stands[0], torch.place[1] - stands[1], torch.place[2] - stands[2]) > torch.reach + (6. * std::sqrt(distance)) + (0.15 * distance);
+      return std::hypot(torch.place[0] - stands[0], torch.place[1] - stands[1], torch.place[2] - stands[2]) > torch.reach + about + (0.15 * distance);
     });
     // How many frames before the last one its place came into the picture, and so each frame's weight.
     uint32_t born = 0;
@@ -414,6 +417,7 @@ struct Asked {
   uint32_t batches = 0;
   uint32_t first_frame = FIRST_FRAME;  // other random numbers
   std::string reader_fault;          // a changed reader, read beside the real one
+  uint32_t reader_slices = bridge::RT_VOLUME_SLICES;  // the count that one gets
   uint32_t reset_step = UINT32_MAX;  // the frame with RT_DI_RESET, as rt_d3d12.hpp takes it: the other set is not last frame's
   float diffuse_scale = DIFFUSE_SCALE;  // the sun texture's
 };
@@ -464,7 +468,11 @@ class Store {
                scene_);
     Reader real = MakeReader("Puffs", {});
     Reader bytes = MakeReader("Bytes", {});
-    Reader faulty = asked.reader_fault.empty() ? Reader{} : MakeReader("Puffs", {"-D", "READER_FILE=\"" + asked.reader_fault + "\""});
+    const bool second_reader = !asked.reader_fault.empty() || asked.reader_slices != bridge::RT_VOLUME_SLICES;
+    std::vector<std::string> reader_flags;
+    if (!asked.reader_fault.empty()) reader_flags = {"-D", "READER_FILE=\"" + asked.reader_fault + "\""};
+    Reader faulty = second_reader ? MakeReader("Puffs", reader_flags) : Reader{};
+    faulty.slices = asked.reader_slices;
 
     std::vector<std::array<float, 4>> sun(16);
     sun[2] = {1.f, 1.f, 1.f, asked.diffuse_scale};
@@ -501,11 +509,11 @@ class Store {
       last = camera;
       if (step >= asked.frames) {
         Read(&real, set, frame, world, near_plane);
-        if (!asked.reader_fault.empty()) Read(&faulty, set, frame, world, near_plane);
+        if (second_reader) Read(&faulty, set, frame, world, near_plane);
         gpu_->Execute();
         if ((step + 1 - asked.frames) % BATCH_FRAMES == 0) {
           got.real.push_back(Means(&real));
-          if (!asked.reader_fault.empty()) got.faulty.push_back(Means(&faulty));
+          if (second_reader) got.faulty.push_back(Means(&faulty));
         }
       }
       if (step + 1 == all) {
@@ -577,6 +585,7 @@ class Store {
   struct Reader {
     std::array<gpu::Pass, 2> pass;  // reads set 0, set 1
     gpu::ComPtr<ID3D12Resource> results;
+    uint32_t slices = bridge::RT_VOLUME_SLICES;
   };
 
   Reader MakeReader(const std::string& entry, const std::vector<std::string>& flags, bool store = true) {
@@ -601,20 +610,19 @@ class Store {
   }
 
   // b9's glow and b10 as the add-on fills them.
-  void SetView(gpu::Pass* pass, uint32_t frame, const Rows& world, float near_plane) const {
+  void SetView(gpu::Pass* pass, uint32_t frame, const Rows& world, float near_plane, uint32_t slices = bridge::RT_VOLUME_SLICES) const {
     std::array<float, 12> three = {};
     std::copy_n(world.begin(), 8, three.begin());
     std::copy_n(world.begin() + 12, 4, three.begin() + 8);
-    constexpr float SLICES = bridge::RT_VOLUME_SLICES;
     gpu::Device::Set(pass, "rt_local_lights", "rt_light_count", std::array<uint32_t, 4>{0, std::bit_cast<uint32_t>(GLOW), 0, 0});
     gpu::Device::Set(pass, "rt_fog_view", "rt_fog_state", std::array<uint32_t, 4>{2, 0, 0, frame});
-    gpu::Device::Set(pass, "rt_fog_view", "rt_fog_grid", std::array<float, 4>{near_plane, static_cast<float>(bridge::RT_VOLUME_RANGE), SLICES, 1.f / SLICES});
+    gpu::Device::Set(pass, "rt_fog_view", "rt_fog_grid", std::array<float, 4>{near_plane, static_cast<float>(bridge::RT_VOLUME_RANGE), static_cast<float>(slices), 1.f / static_cast<float>(slices)});
     gpu::Device::Set(pass, "rt_fog_view", "rt_fog_rows", three);
-    gpu::Device::Set(pass, "rt_fog_view", "rt_fog_cells", std::array<uint32_t, 4>{cells_[0], cells_[1], bridge::RT_VOLUME_SLICES, 0});
+    gpu::Device::Set(pass, "rt_fog_view", "rt_fog_cells", std::array<uint32_t, 4>{cells_[0], cells_[1], slices, 0});
   }
 
   void Read(Reader* reader, uint32_t set, uint32_t frame, const Rows& world, float near_plane) {
-    SetView(&reader->pass[set], frame, world, near_plane);
+    SetView(&reader->pass[set], frame, world, near_plane, reader->slices);
     gpu_->Dispatch(&reader->pass[set], PUFFS, 1, 1);
   }
 
@@ -775,6 +783,8 @@ int main(int argc, char** argv) {
   Report(store.NearOff() < 1e-3, std::format("2 the near plane out of the camera's registers: {:.6f} m off", store.NearOff()));
   const Judged slices = Judge(still.faulty, expected);
   Report(!slices.Right(), "fault, a reader with even slices: " + slices.Words());
+  const Judged counted = Judge(store.Run({.batches = 2, .reader_slices = bridge::RT_VOLUME_SLICES + 16}).faulty, expected);
+  Report(!counted.Right(), std::format("fault, a reader that counts {} slices: ", bridge::RT_VOLUME_SLICES + 16) + counted.Words());
   const Judged few = Judge(store.Run({.grid_torches = 32, .batches = 2}).real, expected);
   Report(!few.Right(), "fault, a grid of the first 32 torches: " + few.Words());
   const std::string no_share = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "no_share", "picked_light * (total / picked_weight)", "picked_light");
@@ -837,7 +847,7 @@ int main(int argc, char** argv) {
   for (const std::string& line : whole_judged.lines) std::printf("INFO 8 outside: %s\n", line.c_str());
   const Got bright = store.Run({.batches = 8, .diffuse_scale = LIMIT_SCALE});
   const Judged bright_judged = Judge(bright.real, limited);
-  std::printf("INFO 8 the same, the store of half floats (report only; a model of it on the processor: at most 3.30 %% off): %s\n", bright_judged.Words().c_str());
+  std::printf("INFO 8 the same, the store of half floats (report only; a model of it on the processor, 64 slices: at most 3.30 %% off): %s\n", bright_judged.Words().c_str());
   for (const std::string& line : bright_judged.lines) std::printf("INFO 8 outside: %s\n", line.c_str());
   const Judged unlimited = Judge(bright.real, expected);
   Report(!unlimited.Right(), "8 the limit is reached: against the light without it " + unlimited.Words());
