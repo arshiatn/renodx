@@ -11,5 +11,11 @@
  "rows": [
   "campaign_screen"
  ],
- "plants": []
+ "plants": [
+  {
+   "file": "test/tw_d3d11_replay/replay.cpp",
+   "old": "  injection.units_per_metre = 1.f;",
+   "new": "  // planted"
+  }
+ ]
 }
