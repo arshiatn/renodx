@@ -7,18 +7,20 @@
 // in rt2.a, and then the fullscreen fill (ps D409F9B5) keeps it; a draw that doesn't gets the camera's motion only. These families move
 // but take that path: capture flags, wind planes, tentacles, baked animation (their vertex shaders read time_in_sec and write a zero
 // previous position), glowing, dissolving and iridescent weapons on moving rows (their vertex shader has the rows, their pixel shader
-// doesn't use them), and unit banners (vs C0ED2883 with ps 1405BFB4: placed by rows and bones, no output for last frame's place; their
-// instance record holds last frame's rows and pose, as every skinned unit's does). The draw itself writes it: the game's pixel shader with
-// the game's own velocity lines added (dxbc.hpp AddVelocityTarget), and where needed the game's vertex shader with its position again as it
-// was last frame (dxbc.hpp AddPreviousPosition; every other output keeps the game's bits). [NV: Donut gbuffer_vs.hlsl:101-114,
-// gbuffer_ps.hlsl:86]
+// doesn't use them), and unit banners (vs C0ED2883 with ps 1405BFB4, 2E4FECBA while marked, BFCCBB2A while fading: placed by
+// rows and bones, no output for last frame's place; their instance record holds last frame's rows and pose, as every skinned unit's does).
+// The draw itself writes it: the game's pixel shader with the game's own velocity lines added (dxbc.hpp AddVelocityTarget), and where
+// needed the game's vertex shader with its position again as it was last frame (dxbc.hpp AddPreviousPosition; every other output keeps the
+// game's bits). [NV: Donut gbuffer_vs.hlsl:101-114, gbuffer_ps.hlsl:86]
 // And three whose own motion is wrong: a push behind the bones (a wave, a liquid's, a shake) that the game's previous position leaves out, so
 // the whole push counts as movement, on a standing figure too. The same copy of the vertex shader gives it its push of last frame.
 //
 // Not here: 63D8D532, DB3589E3, 033108E7, 3689A926, 22B5CCC7 (pushes too, but no model of the game's data uses them), 006F8ED8, A46C0E71
-// (scrolling props), all drawn in no trace; particles. Open, drawn and moving with nothing in
+// (scrolling props), 310E6079, 8C6AE72B (sea elemental effects, pushed too: their pixel shaders write no velocity, no material names them),
+// 51FAA6CA (waves by time, no last rows in its stream), all drawn in no trace; particles. Open, drawn and moving with nothing in
 // their bytes for where they were: the capture flags' own rows (vs 444F1190: its rows in v6-8, no last rows; only its wave gets a last
-// position above) and vs 03298FD5, which shares the unit banners' pixel shader (rows in its vertex stream, no last ones): it stays the game's.
+// position above) and vs 03298FD5, which shares the unit banners' pixel shader 1405BFB4 (rows in its vertex stream, no last ones): it
+// stays the game's.
 // Log Details reads the flags' instance data for a few draws (OnInstanceLog), so a run can say what a fix may rest on.
 #ifndef SRC_GAMES_TWWARHAMMER3_OBJECT_MOTION_HPP_
 #define SRC_GAMES_TWWARHAMMER3_OBJECT_MOTION_HPP_
@@ -73,23 +75,24 @@ constexpr std::array<uint32_t, 6> PUSHED_PS = {
     0x1B631922, 0x44E54CD9, 0x598B8E9C, 0x936B919E, 0xB57231CD, 0xCA603297,
 };
 
-// The unit banners' pair, both ours or neither: last frame's place goes from one to the other in a register of its own (dxbc.hpp
-// LAST_PLACE_REGISTER), this frame's in v1.
+// The unit banners, vertex and pixel shader both ours or neither: last frame's place goes from one to the other in a register of its own
+// (dxbc.hpp LAST_PLACE_REGISTER), this frame's in v1. The game's names of the three: gbuffer, gbuffer_highlight (a marked unit),
+// gbuffer_alpha_dither (a fading one). Its fourth, F368A426, is for MSAA: no upscaler runs with it.
 constexpr uint32_t BANNER_VS = 0xC0ED2883;
-constexpr uint32_t BANNER_PS = 0x1405BFB4;
+constexpr std::array<uint32_t, 3> BANNER_PS = {0x1405BFB4, 0x2E4FECBA, 0xBFCCBB2A};
 
 // Pixel shaders of those families with no velocity, the flag byte from literals, `camera` at b0.
-constexpr std::array<uint32_t, 84> GAP_PS = {
+constexpr std::array<uint32_t, 86> GAP_PS = {
     0x0303BB6B, 0x039AE4C1, 0x042CCA6F, 0x062AC0DC, 0x068D34EB, 0x07936934, 0x08DA2D7B, 0x09B6A2F6, 0x0A3B8E6F,
-    0x0BE7D0E2, 0x11E89FA7, 0x11FDCFFB, BANNER_PS, 0x19BE7FB4, 0x1B314D66, 0x1BA772E0, 0x1CA7B40C, 0x1D169293,
-    0x1D8EDC36, 0x206D59E7, 0x38337236, 0x3AC36B3B, 0x3B83A698, 0x3DE8DB53, 0x45EAD336, 0x46D18DFA, 0x478CEF63,
-    0x4DED19ED, 0x5018CEC5, 0x53007DD7, 0x571D1C82, 0x5B231357, 0x5BB1738B, 0x5CB4B1C2, 0x5CEE8A04, 0x6598516C,
-    0x68289A85, 0x6A5EEE23, 0x6F976263, 0x726296FB, 0x7C0470C0, 0x80ECFFB5, 0x83716A64, 0x91342F9F, 0x92263B2B,
-    0x9408D7B4, 0x989BED69, 0x99E7D053, 0x9D12EC29, 0xA134F111, 0xA5DC848E, 0xA646C789, 0xA7CE2AFD, 0xAA193E6B,
-    0xAA7B03E2, 0xAC08B6C4, 0xB0553821, 0xB93E5F40, 0xBA8D1BBC, 0xC314AC65, 0xC8DCA87A, 0xC998A3A2, 0xCC585855,
-    0xCD57DDEA, 0xD0E465B6, 0xD1C33293, 0xD280A8EE, 0xD9BECACC, 0xDD7C5040, 0xDEABDB08, 0xDEBB617F, 0xDEF3510A,
-    0xDEFAC68C, 0xE0A7FA3C, 0xE453EF19, 0xE5FFBEC1, 0xE7A95378, 0xE9C887F1, 0xEC600E7E, 0xF06F5009, 0xF17F3DF1,
-    0xF1ED86DF, 0xF6C71666, 0xFBAE4D18,
+    0x0BE7D0E2, 0x11E89FA7, 0x11FDCFFB, 0x1405BFB4, 0x19BE7FB4, 0x1B314D66, 0x1BA772E0, 0x1CA7B40C, 0x1D169293,
+    0x1D8EDC36, 0x206D59E7, 0x2E4FECBA, 0x38337236, 0x3AC36B3B, 0x3B83A698, 0x3DE8DB53, 0x45EAD336, 0x46D18DFA,
+    0x478CEF63, 0x4DED19ED, 0x5018CEC5, 0x53007DD7, 0x571D1C82, 0x5B231357, 0x5BB1738B, 0x5CB4B1C2, 0x5CEE8A04,
+    0x6598516C, 0x68289A85, 0x6A5EEE23, 0x6F976263, 0x726296FB, 0x7C0470C0, 0x80ECFFB5, 0x83716A64, 0x91342F9F,
+    0x92263B2B, 0x9408D7B4, 0x989BED69, 0x99E7D053, 0x9D12EC29, 0xA134F111, 0xA5DC848E, 0xA646C789, 0xA7CE2AFD,
+    0xAA193E6B, 0xAA7B03E2, 0xAC08B6C4, 0xB0553821, 0xB93E5F40, 0xBA8D1BBC, 0xBFCCBB2A, 0xC314AC65, 0xC8DCA87A,
+    0xC998A3A2, 0xCC585855, 0xCD57DDEA, 0xD0E465B6, 0xD1C33293, 0xD280A8EE, 0xD9BECACC, 0xDD7C5040, 0xDEABDB08,
+    0xDEBB617F, 0xDEF3510A, 0xDEFAC68C, 0xE0A7FA3C, 0xE453EF19, 0xE5FFBEC1, 0xE7A95378, 0xE9C887F1, 0xEC600E7E,
+    0xF06F5009, 0xF17F3DF1, 0xF1ED86DF, 0xF6C71666, 0xFBAE4D18,
 };
 
 constexpr uint32_t MOTION_FILL_PS = 0xD409F9B5;
@@ -147,7 +150,7 @@ inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t
     const bool gap = listed(GAP_PS);
     const bool velocity = listed(PUSHED_PS);
     if (!past && !moving && !gap && !velocity) continue;
-    Patched entry = {.banner = identity.shader_hash == BANNER_VS || identity.shader_hash == BANNER_PS, .pushed = pushed};
+    Patched entry = {.banner = identity.shader_hash == BANNER_VS || listed(BANNER_PS), .pushed = pushed};
     if (past || gap) {
       for (uint32_t subobject = 0; subobject < subobject_count; ++subobject) {
         const auto type = subobjects[subobject].type;

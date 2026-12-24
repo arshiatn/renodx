@@ -2139,8 +2139,9 @@ static void TestFarTrees(const std::string& pack, const std::string& built, cons
 //     A: the patched shader's last place = the game's own place in a second draw whose record, pose and time are last frame's, within 1e-4 m; every
 //     other output the game's bits. B: standing, the time still: last = now within 1e-5 m. Refused: a record whose pose lies elsewhere.
 //     PLANTED, each must miss A: this frame's time (where the shader reads it), each of the four loads left out alone, this frame's pose.
-//     C (the banners' pair): drawn over 3840 x 2160 under two cameras with jitter, rt3 = the closed form of both places (as they reach the pixel, read
-//     by a shader of ours) within 1e-3 px, the flag byte 228, every other target the game's bits. PLANTED: last and now the wrong way round.
+//     C (the banners, each of their three pixel shaders): drawn over 3840 x 2160 under two cameras with jitter, rt3 = the closed form of both places (as
+//     they reach the pixel, read by a shader of ours) within 1e-3 px, the flag byte 228, every other target the game's bits. PLANTED: last and now the
+//     wrong way round; for the marked unit's also the other families' registers (v1 and v2, here the normal).
 constexpr UINT PLACE_VERTICES = 3;
 constexpr UINT PLACE_INSTANCES = 6;
 constexpr UINT RECORD_BYTES = 184;
@@ -2365,14 +2366,14 @@ struct Drawn {
   std::array<std::vector<uint32_t>, 7> targets;  // each pixel's words, x to w
 };
 
-// `vs` and `ps` over the whole screen into targets 0 to 3 (rgba floats, 3: two) and 6 (a number).
+// `vs` and `ps` over the whole screen into targets 0 to 3 (rgba floats, 3: two), 5 and 6 (a number each).
 static std::optional<Drawn> DrawBanner(const std::vector<uint8_t>& vs_code, const std::vector<uint8_t>& vs_inputs, const std::vector<uint8_t>& ps_code, const PlaceScene& scene) {
   ComPtr<ID3D11PixelShader> ps;
   if (ps_code.empty() || !BindPlaces(vs_code, vs_inputs, PLACE_SHADERS[0], scene) || FAILED(device->CreatePixelShader(ps_code.data(), ps_code.size(), nullptr, &ps))) return std::nullopt;
   std::mt19937 random(4321);
   std::uniform_real_distribution<float> share(0.f, 1.f);
   std::vector<float> noise(64 * 64 * 4);
-  std::array<ComPtr<ID3D11ShaderResourceView>, 11> textures;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 12> textures;  // the fading one reads its dither map at t3, the layers one slot later
   for (UINT slot = 0; slot < textures.size(); ++slot) {
     for (float& value : noise) value = share(random);
     textures[slot] = ColourTexture(64, 64, false, noise);
@@ -2399,8 +2400,8 @@ static std::optional<Drawn> DrawBanner(const std::vector<uint8_t>& vs_code, cons
   context->RSSetViewports(1, &viewport);
   context->PSSetShader(ps.Get(), nullptr, 0);
 
-  constexpr std::array<std::pair<UINT, DXGI_FORMAT>, 5> TARGETS = {{{0, DXGI_FORMAT_R32G32B32A32_FLOAT}, {1, DXGI_FORMAT_R32G32B32A32_FLOAT}, {2, DXGI_FORMAT_R32G32B32A32_FLOAT},
-                                                                    {3, DXGI_FORMAT_R32G32_FLOAT}, {6, DXGI_FORMAT_R32_UINT}}};
+  constexpr std::array<std::pair<UINT, DXGI_FORMAT>, 6> TARGETS = {{{0, DXGI_FORMAT_R32G32B32A32_FLOAT}, {1, DXGI_FORMAT_R32G32B32A32_FLOAT}, {2, DXGI_FORMAT_R32G32B32A32_FLOAT},
+                                                                    {3, DXGI_FORMAT_R32G32_FLOAT}, {5, DXGI_FORMAT_R32_UINT}, {6, DXGI_FORMAT_R32_UINT}}};
   std::array<ComPtr<ID3D11Texture2D>, 7> targets;
   std::array<ComPtr<ID3D11RenderTargetView>, 7> views;
   std::array<ID3D11RenderTargetView*, 7> bound = {};
@@ -2423,7 +2424,7 @@ static std::optional<Drawn> DrawBanner(const std::vector<uint8_t>& vs_code, cons
   desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   for (const auto& [slot, format] : TARGETS) {
     desc.Format = format;
-    const size_t words = (slot == 6 ? 1 : (slot == 3 ? 2 : 4));
+    const size_t words = (slot >= 5 ? 1 : (slot == 3 ? 2 : 4));
     ComPtr<ID3D11Texture2D> staging;
     device->CreateTexture2D(&desc, nullptr, &staging);
     context->CopyResource(staging.Get(), targets[slot].Get());
@@ -2581,7 +2582,6 @@ static void TestLastPlaces(const std::string& pack) {
 
   // C: one banner over the whole screen, 10 m away, nearly at rest in its pose.
   const std::vector<uint8_t> game_vs = ReadFile(pack + "\\0xC0ED2883.vs_5_0.cso");
-  const std::vector<uint8_t> game_ps = ReadFile(pack + "\\0x1405BFB4.ps_5_0.cso");
   const std::vector<uint8_t> our_vs = dxbc::AddPreviousPosition(game_vs, dxbc::PastPlacement::INSTANCE_RECORD);
   PlaceScene scene = {.records = std::vector<uint8_t>(size_t{PLACE_INSTANCES} * RECORD_BYTES), .camera = camera(12.7f, 11.9f), .poses = poses(0.01f, 0.05f),
                       .positions = {{-30.f, -20.f, 0.f, 1.f}, {30.f, -20.f, 0.f, 1.f}, {0.f, 40.f, 0.f, 1.f}}};
@@ -2589,6 +2589,7 @@ static void TestLastPlaces(const std::string& pack) {
   PutRows(&scene.records, 0, 48, 0.f, {0.12f, -0.03f, 10.1f});
   put_number(&scene.records, 0, 96, 30.f);
   put_number(&scene.records, 0, 180, 60.f);
+  put_number(&scene.records, 0, 116, 1.f);  // opaque: the fading shader throws away what is below its dither map
   const char* probe_source =
       "struct I { float4 position : SV_Position; float4 t0 : TEXCOORD0; float4 t1 : TEXCOORD1; float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3; float2 t4 : TEXCOORD4;"
       "float4 t5 : TEXCOORD5; float4 c0 : COLOR0; float4 c1 : COLOR1; float4 c2 : COLOR2; float4 c3 : COLOR3; nointerpolation uint number : POSITION1; float3 last : TEXCOORD6; };"
@@ -2604,61 +2605,83 @@ static void TestLastPlaces(const std::string& pack) {
   CHECK(dxbc::FindSignatureElement(probe, dxbc::Read(probe), "ISGN",
                                    [](const dxbc::SignatureElement& candidate, uint32_t reg) { return candidate.name == "TEXCOORD" && candidate.index == 6 && reg == dxbc::LAST_PLACE_REGISTER; }, &element),
         "the probe reads last frame's place from another register");
-  const auto game_drawn = DrawBanner(game_vs, game_vs, game_ps, scene);
-  const auto ours_drawn = DrawBanner(our_vs, game_vs, dxbc::AddVelocityTarget(game_ps, dxbc::LAST_PLACE_REGISTER, 1), scene);
-  const auto swapped_drawn = DrawBanner(our_vs, game_vs, dxbc::AddVelocityTarget(game_ps, 1, dxbc::LAST_PLACE_REGISTER), scene);
   const auto places = DrawBanner(our_vs, game_vs, probe, scene);
-  CHECK(game_drawn && ours_drawn && swapped_drawn && places, "the banners' pair is refused (%d %d %d %d)", game_drawn.has_value(), ours_drawn.has_value(), swapped_drawn.has_value(),
-        places.has_value());
-  if (!game_drawn || !ours_drawn || !swapped_drawn || !places) return;
+  CHECK(places, "the banners' vertex shader is refused");
+  if (!places) return;
   constexpr size_t PIXELS = size_t{PASS_WIDTH} * PASS_HEIGHT;
-  size_t covered = 0;
-  size_t flags_wrong = 0;
-  size_t others_wrong = 0;
-  size_t swapped_right = 0;
-  double worst = 0.0;
-  double largest = 0.0;
-  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
-    if (AsFloat(places->targets[0][(pixel * 4) + 3]) != 1.f) continue;  // no pixel of the banner
-    ++covered;
-    // Both places through the camera buffer's rows, the jitter out: this frame's less last frame's, in clip units.
-    std::array<double, 2> expected = {};
-    for (const auto& [target, row, sign, jitter] : {std::tuple{0, 10, 1.0, (64 * 4) + 1}, std::tuple{1, 14, -1.0, 65 * 4}}) {
-      const auto dot = [&](int at) {
-        double sum = scene.camera[static_cast<size_t>((at * 4) + 3)];
-        for (size_t part = 0; part < 3; ++part) sum += double(scene.camera[(static_cast<size_t>(at) * 4) + part]) * AsFloat(places->targets[static_cast<size_t>(target)][(pixel * 4) + part]);
-        return sum;
-      };
-      const double w = dot(row + 3);
-      for (size_t axis = 0; axis < 2; ++axis) expected[axis] += sign * ((dot(row + static_cast<int>(axis)) / w) - scene.camera[static_cast<size_t>(jitter) + axis]);
-    }
-    const auto off = [&](const Drawn& drawn) {
-      double error = 0.0;
-      for (size_t axis = 0; axis < 2; ++axis) {
-        const double apart = std::fabs(AsFloat(drawn.targets[3][(pixel * 2) + axis]) - expected[axis]) * (axis == 0 ? PASS_WIDTH : PASS_HEIGHT) / 2.0;
-        error = (std::isfinite(apart) ? std::max(error, apart) : std::numeric_limits<double>::infinity());
+  // The game's gbuffer, gbuffer_highlight and gbuffer_alpha_dither.
+  for (const char* hash : {"1405BFB4", "2E4FECBA", "BFCCBB2A"}) {
+    const bool marked = std::string_view(hash) == "2E4FECBA";
+    const std::vector<uint8_t> game_ps = ReadFile(pack + "\\0x" + hash + ".ps_5_0.cso");
+    // Of a planted fault's draw the motion alone is kept.
+    const auto draw_planted = [&](const std::vector<uint8_t>& ps) {
+      auto drawn = DrawBanner(our_vs, game_vs, ps, scene);
+      if (drawn) {
+        for (const size_t target : {0u, 1u, 2u, 5u, 6u}) drawn->targets[target] = {};
       }
-      return error;
+      return drawn;
     };
-    worst = std::max(worst, off(*ours_drawn));
-    largest = std::max({largest, std::fabs(expected[0]) * PASS_WIDTH / 2.0, std::fabs(expected[1]) * PASS_HEIGHT / 2.0});
-    swapped_right += (off(*swapped_drawn) <= MOTION_BAR ? 1 : 0);
-    flags_wrong += (AsFloat(ours_drawn->targets[2][(pixel * 4) + 3]) == 228.f / 255.f && std::lround(AsFloat(game_drawn->targets[2][(pixel * 4) + 3]) * 255.f) == 224 ? 0 : 1);
-    bool same = ours_drawn->targets[6][pixel] == game_drawn->targets[6][pixel];
-    for (const size_t target : {0u, 1u, 2u}) {
-      for (size_t part = 0; part < (target == 2 ? 3u : 4u); ++part) same = same && ours_drawn->targets[target][(pixel * 4) + part] == game_drawn->targets[target][(pixel * 4) + part];
+    const auto swapped_drawn = draw_planted(dxbc::AddVelocityTarget(game_ps, 1, dxbc::LAST_PLACE_REGISTER));
+    const auto normal_drawn = (marked ? draw_planted(dxbc::AddVelocityTarget(game_ps)) : std::nullopt);
+    const auto game_drawn = DrawBanner(game_vs, game_vs, game_ps, scene);
+    const auto ours_drawn = DrawBanner(our_vs, game_vs, dxbc::AddVelocityTarget(game_ps, dxbc::LAST_PLACE_REGISTER, 1), scene);
+    const bool drawn = game_drawn && ours_drawn && swapped_drawn && (normal_drawn || !marked);
+    CHECK(drawn, "ps %s: the banners' pair is refused (%d %d %d %d)", hash, game_drawn.has_value(), ours_drawn.has_value(), swapped_drawn.has_value(), normal_drawn.has_value());
+    if (!drawn) continue;
+    size_t covered = 0;
+    size_t flags_wrong = 0;
+    size_t others_wrong = 0;
+    size_t swapped_right = 0;
+    size_t normal_right = 0;
+    double worst = 0.0;
+    double largest = 0.0;
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      if (AsFloat(places->targets[0][(pixel * 4) + 3]) != 1.f) continue;  // no pixel of the banner
+      ++covered;
+      // Both places through the camera buffer's rows, the jitter out: this frame's less last frame's, in clip units.
+      std::array<double, 2> expected = {};
+      for (const auto& [target, row, sign, jitter] : {std::tuple{0, 10, 1.0, (64 * 4) + 1}, std::tuple{1, 14, -1.0, 65 * 4}}) {
+        const auto dot = [&](int at) {
+          double sum = scene.camera[static_cast<size_t>((at * 4) + 3)];
+          for (size_t part = 0; part < 3; ++part) sum += double(scene.camera[(static_cast<size_t>(at) * 4) + part]) * AsFloat(places->targets[static_cast<size_t>(target)][(pixel * 4) + part]);
+          return sum;
+        };
+        const double w = dot(row + 3);
+        for (size_t axis = 0; axis < 2; ++axis) expected[axis] += sign * ((dot(row + static_cast<int>(axis)) / w) - scene.camera[static_cast<size_t>(jitter) + axis]);
+      }
+      const auto off = [&](const std::vector<uint32_t>& motion) {
+        double error = 0.0;
+        for (size_t axis = 0; axis < 2; ++axis) {
+          const double apart = std::fabs(AsFloat(motion[(pixel * 2) + axis]) - expected[axis]) * (axis == 0 ? PASS_WIDTH : PASS_HEIGHT) / 2.0;
+          error = (std::isfinite(apart) ? std::max(error, apart) : std::numeric_limits<double>::infinity());
+        }
+        return error;
+      };
+      worst = std::max(worst, off(ours_drawn->targets[3]));
+      largest = std::max({largest, std::fabs(expected[0]) * PASS_WIDTH / 2.0, std::fabs(expected[1]) * PASS_HEIGHT / 2.0});
+      swapped_right += (off(swapped_drawn->targets[3]) <= MOTION_BAR ? 1 : 0);
+      if (marked) normal_right += (off(normal_drawn->targets[3]) <= MOTION_BAR ? 1 : 0);
+      flags_wrong += (AsFloat(ours_drawn->targets[2][(pixel * 4) + 3]) == 228.f / 255.f && std::lround(AsFloat(game_drawn->targets[2][(pixel * 4) + 3]) * 255.f) == 224 ? 0 : 1);
+      bool same = ours_drawn->targets[5][pixel] == game_drawn->targets[5][pixel] && ours_drawn->targets[6][pixel] == game_drawn->targets[6][pixel];
+      for (const size_t target : {0u, 1u, 2u}) {
+        for (size_t part = 0; part < (target == 2 ? 3u : 4u); ++part) same = same && ours_drawn->targets[target][(pixel * 4) + part] == game_drawn->targets[target][(pixel * 4) + part];
+      }
+      others_wrong += (same ? 0 : 1);
     }
-    others_wrong += (same ? 0 : 1);
+    std::printf("banner drawn, ps %s: %zu of %zu pixels, motion up to %.1f px, rt3 at most %.6f px from the closed form, %zu flags wrong, %zu pixels with another target not the game's bits; "
+                "PLANTED last and now swapped: %zu pixels right\n",
+                hash, covered, PIXELS, largest, worst, flags_wrong, others_wrong, swapped_right);
+    CHECK(covered == PIXELS, "ps %s: the banner covers %zu pixels", hash, covered);
+    CHECK(worst <= MOTION_BAR, "ps %s: rt3 is %.6f px off", hash, worst);
+    CHECK(largest > 10.0, "ps %s: the banner moves %.3f px only", hash, largest);
+    CHECK(flags_wrong == 0, "ps %s: %zu flags", hash, flags_wrong);
+    CHECK(others_wrong == 0, "ps %s: %zu pixels' other targets", hash, others_wrong);
+    CHECK(swapped_right < PIXELS / 100, "ps %s: PLANTED last and now swapped passes on %zu pixels", hash, swapped_right);
+    if (marked) {
+      std::printf("  PLANTED the registers of the other families: %zu pixels right\n", normal_right);
+      CHECK(normal_right < PIXELS / 100, "ps %s: PLANTED the registers of the other families passes on %zu pixels", hash, normal_right);
+    }
   }
-  std::printf("banner drawn: %zu of %zu pixels, motion up to %.1f px, rt3 at most %.6f px from the closed form, %zu flags wrong, %zu pixels with another target not the game's bits; "
-              "PLANTED last and now swapped: %zu pixels right\n",
-              covered, PIXELS, largest, worst, flags_wrong, others_wrong, swapped_right);
-  CHECK(covered == PIXELS, "the banner covers %zu pixels", covered);
-  CHECK(worst <= MOTION_BAR, "rt3 is %.6f px off", worst);
-  CHECK(largest > 10.0, "the banner moves %.3f px only", largest);
-  CHECK(flags_wrong == 0, "%zu flags", flags_wrong);
-  CHECK(others_wrong == 0, "%zu pixels' other targets", others_wrong);
-  CHECK(swapped_right < PIXELS / 100, "PLANTED last and now swapped passes on %zu pixels", swapped_right);
 }
 
 int main(int argc, char** argv) {
