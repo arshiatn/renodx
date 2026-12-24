@@ -176,7 +176,23 @@ inline constexpr ClusterRuns GrownRooms(const ClusterRuns& rooms, uint64_t templ
   return {.templated = templated, .built = grown(rooms.built, built_wanted, templated)};
 }
 
-// The CLASes' memory, in bytes: this frame's template instances from 0, then the clusters built from triangles.
+// Where a request's runs start in clas_, in bytes: the clusters built from triangles (one IMPLICIT batch, its size known before the
+// draws are placed), the templates' instances of the draws without RT_UNIT, then the RT_UNIT ones, the open end. The first two starts
+// are known before the draw loop, the last one behind it. Each run's blocks count from its own start.
+struct ClusterStarts {
+  uint64_t built = 0;
+  uint64_t others = 0;
+  uint64_t units = 0;
+  uint64_t end = 0;
+};
+inline constexpr ClusterStarts StartsOf(uint64_t front_bytes, uint64_t built_bytes, uint64_t other_blocks, uint64_t unit_blocks) {
+  const uint64_t built = ClusterBlocks(front_bytes) * CLUSTER_BLOCK_BYTES;
+  const uint64_t others = built + (ClusterBlocks(built_bytes) * CLUSTER_BLOCK_BYTES);
+  const uint64_t units = others + (other_blocks * CLUSTER_BLOCK_BYTES);
+  return {.built = built, .others = others, .units = units, .end = units + (unit_blocks * CLUSTER_BLOCK_BYTES)};
+}
+
+// The CLASes' memory, in bytes (ClusterStarts' runs).
 struct ClusterBudget {
   // [NV: vk_lod_clusters 5da505b scene_streaming_utils.hpp:24, :45-46 and docs/clas_allocation.md:15-24, a strictly growing
   // sparse buffer in steps of 128 MiB]
@@ -206,14 +222,16 @@ struct ClusterBudget {
     return static_cast<uint32_t>(std::min<uint64_t>((mapped - used - kept_free) / instance_bytes, instances));
   }
 
-  // The bytes the template instances, placed first, leave free for the clusters built from triangles: all the last request's
-  // needed, or when both runs together needed more than is mapped, the same share of its need as the other run gets. [OURS:
-  // RTXMG lowers the detail of everything by one scale from the last build's load (update_tess_rate.hlsl); we have no detail
-  // to lower, so both runs leave clusters out by that load.]
-  [[nodiscard]] constexpr uint64_t KeptForBuilt(uint64_t last_templated_need, uint64_t last_built_need) const {
-    const uint64_t needed = last_templated_need + last_built_need;
-    if (needed <= mapped) return last_built_need;
-    return static_cast<uint64_t>(static_cast<double>(last_built_need) * (static_cast<double>(mapped) / static_cast<double>(needed)));
+  // The bytes of the clusters built from triangles, placed before the template instances: all this request's need, or when both runs
+  // together need more than is mapped behind `front`, the same share of its need as the other run gets. `templated_need`: of the
+  // draws without a still copy (a plant stands still before a soldier is left out). [OURS: RTXMG lowers the detail of everything by
+  // one scale from the last build's load (update_tess_rate.hlsl); we have no detail to lower, so both runs leave clusters out by
+  // that load.]
+  [[nodiscard]] constexpr uint64_t KeptForBuilt(uint64_t templated_need, uint64_t built_need, uint64_t front = 0) const {
+    const uint64_t room = mapped - std::min(front, mapped);
+    const uint64_t needed = templated_need + built_need;
+    if (needed <= room) return built_need;
+    return static_cast<uint64_t>(static_cast<double>(built_need) * (static_cast<double>(room) / static_cast<double>(needed)));
   }
 
   // Clusters built from triangles that fit from `built_start` on: `wanted`, or fewer, but the `admitted` ones Fits let in
