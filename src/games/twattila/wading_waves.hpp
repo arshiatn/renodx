@@ -16,6 +16,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 
 #include <embed/shaders.h>
 
@@ -217,6 +218,133 @@ struct Field {
     context->GenerateMips(shown.Get());
     has_origin = false;
     waiting = 0.f;
+  }
+};
+
+// The water's height from straight above, one frame's: 512 x 512 depths, 0 where no water is, else 0.5 at the eye's height, MAP_HEIGHTS metres from 0 to 1.
+struct HeightMap {
+  ID3D11ShaderResourceView* depths = nullptr;
+  std::array<double, 2> corner = {};
+  double side = 0.;
+  double eye_height = 0.;
+};
+constexpr UINT MAP_TEXELS = 512;
+constexpr double MAP_HEIGHTS = 2000.;  // metres
+
+// This frame's soldiers as their passes left them (soldier_passes.hpp Records and Passes::Side).
+struct SoldierViews {
+  ID3D11ShaderResourceView* records = nullptr;
+  ID3D11ShaderResourceView* blocks = nullptr;
+  ID3D11ShaderResourceView* states = nullptr;
+  UINT block_count = 0;
+  float time_step = 0.f;  // the game's time since the last frame
+};
+
+// wading_waves_who.cs `Who`.
+struct WhoConstants {
+  std::array<float, 2> map_corner = {};
+  float map_side = 0.f;
+  float map_eye = 0.f;
+  std::array<int32_t, 2> window = {};
+  float metres_a_cell = 0.f;
+  float push_a_metre = 0.f;
+  uint32_t phase = 0;
+  float time_step = 0.f;
+  float map_heights = static_cast<float>(MAP_HEIGHTS);
+  uint32_t most_pushes = 0;
+};
+static_assert(sizeof(WhoConstants) == 48);
+
+// Who pushes the water in a frame, for Field::Advance, and how many they were, a few frames later.
+struct Pushers {
+  static constexpr UINT CELLS = 262144;       // wading_waves_who.cs WHO_CELLS
+  static constexpr UINT MOST_PUSHES = 65536;  // a push past them is only counted; its quad reads zeros and adds nothing
+  static constexpr size_t READBACKS = 4;
+  ComPtr<ID3D11ComputeShader> who;
+  ComPtr<ID3D11Buffer> constants;
+  ComPtr<ID3D11UnorderedAccessView> cells_writes;
+  ComPtr<ID3D11ShaderResourceView> places;
+  ComPtr<ID3D11UnorderedAccessView> places_writes;
+  ComPtr<ID3D11Buffer> arguments;
+  ComPtr<ID3D11UnorderedAccessView> arguments_writes;
+  std::array<ComPtr<ID3D11Buffer>, READBACKS> counts;
+  size_t copied = 0;  // counts asked for, and read: a ring's two ends
+  size_t read = 0;
+
+  // False: the device refuses a part.
+  bool Make(ID3D11Device* device) {
+    *this = {};
+    constexpr D3D11_BUFFER_DESC CONSTANTS = {.ByteWidth = sizeof(WhoConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    constexpr D3D11_BUFFER_DESC CELL_WORDS = {.ByteWidth = CELLS * 4, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+    constexpr D3D11_UNORDERED_ACCESS_VIEW_DESC CELLS_VIEW = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = CELLS}};
+    constexpr D3D11_BUFFER_DESC PLACES = {.ByteWidth = MOST_PUSHES * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
+                                          .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = 16};
+    constexpr D3D11_BUFFER_DESC ARGUMENTS = {.ByteWidth = sizeof(D3D11_DRAW_INSTANCED_INDIRECT_ARGS), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+                                             .MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
+    constexpr D3D11_UNORDERED_ACCESS_VIEW_DESC ARGUMENTS_VIEW = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+                                                                 .Buffer = {.NumElements = sizeof(D3D11_DRAW_INSTANCED_INDIRECT_ARGS) / 4, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+    constexpr D3D11_BUFFER_DESC READBACK = {.ByteWidth = ARGUMENTS.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Buffer> cells;
+    ComPtr<ID3D11Buffer> made_places;
+    for (auto& count : counts) {
+      if (FAILED(device->CreateBuffer(&READBACK, nullptr, count.GetAddressOf()))) return false;
+    }
+    return SUCCEEDED(device->CreateComputeShader(__wading_waves_who.data(), __wading_waves_who.size(), nullptr, who.GetAddressOf()))
+           && SUCCEEDED(device->CreateBuffer(&CONSTANTS, nullptr, constants.GetAddressOf()))
+           && SUCCEEDED(device->CreateBuffer(&CELL_WORDS, nullptr, cells.GetAddressOf()))
+           && SUCCEEDED(device->CreateUnorderedAccessView(cells.Get(), &CELLS_VIEW, cells_writes.GetAddressOf()))
+           && SUCCEEDED(device->CreateBuffer(&PLACES, nullptr, made_places.GetAddressOf()))
+           && SUCCEEDED(device->CreateShaderResourceView(made_places.Get(), nullptr, places.GetAddressOf()))
+           && SUCCEEDED(device->CreateUnorderedAccessView(made_places.Get(), nullptr, places_writes.GetAddressOf()))
+           && SUCCEEDED(device->CreateBuffer(&ARGUMENTS, nullptr, arguments.GetAddressOf()))
+           && SUCCEEDED(device->CreateUnorderedAccessView(arguments.Get(), &ARGUMENTS_VIEW, arguments_writes.GetAddressOf()));
+  }
+
+  // The soldiers who push in this frame into `places` and `arguments`, `window` the field's first cell in it, `map` LAST frame's. The caller
+  // keeps the compute bindings.
+  void Find(ID3D11DeviceContext* context, const Size& size, const std::array<int32_t, 2>& window, const HeightMap& map, const SoldierViews& soldiers) {
+    constexpr D3D11_DRAW_INSTANCED_INDIRECT_ARGS NOBODY = {.VertexCountPerInstance = 6};
+    constexpr std::array<UINT, 4> NO_RECORD = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
+    constexpr UINT MAP_SLOT = 13;
+    context->UpdateSubresource(arguments.Get(), 0, nullptr, &NOBODY, 0, 0);
+    context->ClearUnorderedAccessViewUint(cells_writes.Get(), NO_RECORD.data());
+    WhoConstants values = {.map_corner = {static_cast<float>(map.corner[0]), static_cast<float>(map.corner[1])}, .map_side = static_cast<float>(map.side),
+                           .map_eye = static_cast<float>(map.eye_height), .window = window, .metres_a_cell = size.metres, .push_a_metre = PushOf(1.f, size),
+                           .time_step = soldiers.time_step, .most_pushes = MOST_PUSHES};
+    const std::array<ID3D11ShaderResourceView*, 5> read = {soldiers.records, soldiers.blocks, nullptr, nullptr, soldiers.states};
+    const std::array writes = {cells_writes.Get(), places_writes.Get(), arguments_writes.Get()};
+    context->CSSetShader(who.Get(), nullptr, 0);
+    context->CSSetConstantBuffers(1, 1, constants.GetAddressOf());
+    context->CSSetShaderResources(0, static_cast<UINT>(read.size()), read.data());
+    context->CSSetShaderResources(MAP_SLOT, 1, &map.depths);
+    context->CSSetUnorderedAccessViews(0, static_cast<UINT>(writes.size()), writes.data(), nullptr);
+    for (uint32_t phase = 0; phase < 2; ++phase) {  // WHO_FIRST, WHO_PUSH
+      values.phase = phase;
+      context->UpdateSubresource(constants.Get(), 0, nullptr, &values, 0, 0);
+      context->Dispatch(soldiers.block_count, 1, 1);
+    }
+    constexpr std::array<ID3D11UnorderedAccessView*, writes.size()> NO_WRITES = {};
+    constexpr std::array<ID3D11ShaderResourceView*, read.size()> NO_VIEWS = {};
+    context->CSSetUnorderedAccessViews(0, static_cast<UINT>(NO_WRITES.size()), NO_WRITES.data(), nullptr);
+    context->CSSetShaderResources(0, static_cast<UINT>(NO_VIEWS.size()), NO_VIEWS.data());
+    context->CSSetShaderResources(MAP_SLOT, 1, NO_VIEWS.data());
+    // A full ring (the card more than READBACKS frames behind): this frame's count is not asked for.
+    if (copied - read < READBACKS) {
+      context->CopyResource(counts.at(copied % READBACKS).Get(), arguments.Get());
+      ++copied;
+    }
+  }
+
+  // The oldest count not read yet, if the card is done with it: no wait.
+  std::optional<UINT> TakeCount(ID3D11DeviceContext* context) {
+    if (read == copied) return std::nullopt;
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    auto* const count = counts.at(read % READBACKS).Get();
+    if (FAILED(context->Map(count, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) return std::nullopt;
+    const UINT pushed = static_cast<const D3D11_DRAW_INSTANCED_INDIRECT_ARGS*>(mapped.pData)->InstanceCount;
+    context->Unmap(count, 0);
+    ++read;
+    return pushed;
   }
 };
 
