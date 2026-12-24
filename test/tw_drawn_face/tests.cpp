@@ -38,6 +38,8 @@
 #include <string_view>
 #include <vector>
 
+#include "../tw_drawn_normal.hpp"
+
 namespace {
 using Microsoft::WRL::ComPtr;
 using Vector = std::array<double, 3>;
@@ -69,20 +71,6 @@ Vector Round(const Vector& axis, double cosine) {
   side = Unit(Along(side, -Dot(side, axis), axis));
   return Along(Scaled(axis, cosine), std::sqrt(std::max(0.0, 1.0 - (cosine * cosine))), side);
 }
-// Donut's octahedral packing, two halves of 16 bits, as the draws write it.
-uint32_t Packed(const Vector& n) {
-  const double sum = std::abs(n[0]) + std::abs(n[1]) + std::abs(n[2]);
-  double x = n[0] / sum;
-  double y = n[1] / sum;
-  if (n[2] < 0.0) {
-    const double folded = (1.0 - std::abs(y)) * (x >= 0.0 ? 1.0 : -1.0);
-    y = (1.0 - std::abs(x)) * (y >= 0.0 ? 1.0 : -1.0);
-    x = folded;
-  }
-  const auto half = [](double value) { return static_cast<uint32_t>(std::lround(std::clamp((value * 0.5) + 0.5, 0.0, 1.0) * 65534.0)); };
-  return half(x) | (half(y) << 16);
-}
-
 std::string ReadText(const std::filesystem::path& path) {
   std::ifstream stream(path, std::ios::binary);
   std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
@@ -201,7 +189,7 @@ double Percent(size_t part, size_t whole) { return 100.0 * static_cast<double>(p
 void TestStart(const std::string& source, const std::string& functions) {
   std::vector<Ask> asks(COUNT);
   for (Ask& ask : asks) {
-    ask = {.place = Single(Scaled(AnyWay(), 0.1 * std::pow(200000.0, Uniform(0.0, 1.0)))), .texel = Packed(AnyWay()), .direction = Single(AnyWay()), .kind = START};
+    ask = {.place = Single(Scaled(AnyWay(), 0.1 * std::pow(200000.0, Uniform(0.0, 1.0)))), .texel = tw_test::PackedNormal(AnyWay()), .direction = Single(AnyWay()), .kind = START};
   }
   const auto apart = [&](const std::string& text) {
     size_t wrong = 0;
@@ -218,7 +206,7 @@ void TestStart(const std::string& source, const std::string& functions) {
 
 void TestMark(const std::string& source, const std::string& functions) {
   std::vector<Ask> asks(COUNT);
-  for (Ask& ask : asks) ask = {.place = {Uniform(0.0, 1.0) < 0.5 ? 1.f : 0.f}, .texel = Packed(AnyWay()), .kind = MARK};
+  for (Ask& ask : asks) ask = {.place = {Uniform(0.0, 1.0) < 0.5 ? 1.f : 0.f}, .texel = tw_test::PackedNormal(AnyWay()), .kind = MARK};
   // Every pair of the halves' ends: (0, 0, -1)'s corners, level leaves, the marks and "none".
   constexpr std::array<uint32_t, 11> ENDS = {0u, 1u, 2u, 3u, 0x7FFEu, 0x7FFFu, 0x8000u, 0xFFFCu, 0xFFFDu, 0xFFFEu, 0xFFFFu};
   size_t at = 0;
@@ -280,7 +268,7 @@ void TestOwnTriangle(const std::string& source, const std::string& functions) {
           const double cosine = row.cosine ? std::sqrt(Uniform(0.0, 1.0)) : Uniform(row.kind == SUN ? -1.0 : 0.0, 1.0);
           const Vector direction = Round(seen[index].normal, cosine);
           const bool point = row.kind == TORCH || row.kind == LISTED_TORCH;
-          asks[index] = {.place = Single(seen[index].place), .texel = Packed(seen[index].normal),
+          asks[index] = {.place = Single(seen[index].place), .texel = tw_test::PackedNormal(seen[index].normal),
                          .direction = Single(point ? Along(seen[index].place, Uniform(2.0, 60.0), direction) : direction), .kind = row.kind};
         }
         size_t rays = 0;
@@ -330,7 +318,7 @@ void TestTarget(const std::string& source, const std::string& functions) {
         const Seen seen = SeenAt(distance, 2160.0);
         normals[index] = seen.normal;
         const double cosine = std::sqrt(Uniform(0.0025, 1.0));
-        asks[index] = {.place = Single(seen.place), .texel = Packed(seen.normal),
+        asks[index] = {.place = Single(seen.place), .texel = tw_test::PackedNormal(seen.normal),
                        .direction = Single(Along(seen.place, 5.0 / cosine, Round(seen.normal, cosine))), .kind = row.kind};
       }
       const auto share = [&](const std::string& text) {
