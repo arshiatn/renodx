@@ -1,13 +1,16 @@
 {
- "commit": "af7f2ebb84da98ec2171b96d47f454d770d38948",
- "epoch": 1798145651,
- "asked": 1798145681,
+ "commit": "083b6d82a7dca38fecefda7b643923007ae37243",
+ "epoch": 1798117745,
+ "asked": 1798145758,
  "jobs": [
   {
-   "target": "twwarhammer2",
+   "target": "tests",
    "arch": "x64"
   }
  ],
- "rows": [],
+ "rows": [
+  "campaign_screen",
+  "campaign_ranges"
+ ],
  "plants": []
 }
