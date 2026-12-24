@@ -1,15 +1,18 @@
-"""Which DLLs can the game's folder put into the helper (R-2961)? Reads files only: no process, no card.
-python -I check.py <main.cpp> <helper folder> [<more folders of vendor DLLs> ...]; exit 0 PASS, 1 FAIL, 2 not run.
+"""Does the helper load Windows' own libraries by their full place (R-2961)? Reads files only: no process, no card.
+python -I check.py <main.cpp> <helper folder> [<more folders of vendor DLLs, the graphics driver's> ...]; exit 0 PASS, 1 FAIL,
+2 not run. Not seen here: what Windows' own files delay-load by name (run.ps1 -Step card does).
 A name Windows protects: the object folder \\KnownDlls (the registry's list and what those files import) and API sets."""
 import ctypes, glob, mmap, os, re, struct, sys
 from ctypes import wintypes as w
 
 SYSTEM = os.path.join(os.environ["SystemRoot"], "System32")
-# The Visual C++ runtime: the game's copy counts as before (a PC without the installed one runs on it).
+# The Visual C++ runtime: none of Windows' own, found as before.
 RUNTIME = {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcomp140.dll"}
 # Streamline's Vulkan half, delay-loaded, never called on D3D12.
 NEVER_CALLED = {("sl.common.dll", "nvlowlatencyvk.dll")}
 VENDOR = ("sl.*.dll", "nvngx_*.dll", "amd_fidelityfx_*.dll", "libxe*.dll", "omm-lib.dll", "GFSDK_Aftermath_Lib.x64.dll", "D3D12Core.dll", "D3D12/D3D12Core.dll")
+# The same of a graphics driver (its folder lies in System32).
+DRIVER = ("nvwgf2umx.dll", "nvldumdx.dll", "_nvngx.dll", "amdxc64.dll", "amdxx64.dll", "igd10um*.dll", "igd12um*.dll")
 
 
 class Pe:
@@ -112,7 +115,7 @@ def main():
     for function in sorted(functions):
       target = forwards(name).get(function)
       if target is not None and target not in known and not target.startswith(("api-ms-", "ext-ms-")):
-        faults.append(f"the helper imports {name}'s {function}, which is {target}'s: from the game's folder")
+        faults.append(f"the helper imports {name}'s {function}, which is {target}'s: not by its full place")
   for name in helper.imports(True):
     if name not in first:
       faults.append(f"the helper delay-loads {name}, which its first lines do not load")
@@ -120,7 +123,7 @@ def main():
     for target in sorted(set(forwards(name).values())):
       if not safe(target):
         faults.append(f"{name} forwards to {target}, which the helper's first lines do not load")
-  files = sorted({os.path.abspath(path) for folder in sys.argv[2:] for pattern in VENDOR for path in glob.glob(os.path.join(glob.escape(folder), pattern))})
+  files = sorted({os.path.abspath(path) for folder in sys.argv[2:] for pattern in (DRIVER if os.path.normcase(os.path.abspath(folder)).startswith(os.path.normcase(SYSTEM)) else VENDOR) for path in glob.glob(os.path.join(glob.escape(folder), pattern))})
   for path in files:
     dll, file = Pe(path), os.path.basename(path)
     for name in sorted(set(dll.imports()) | set(dll.imports(True))):

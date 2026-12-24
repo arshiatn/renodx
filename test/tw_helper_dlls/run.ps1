@@ -1,11 +1,11 @@
-# No DLL of the game's folder that has the name of a Windows one gets into the helper (R-2961; dlaa_helper/main.cpp's first
-# lines, build.ps1's /DEPENDENTLOADFLAG). Copies of Windows' own files lie beside the helper: harmless, and their place tells.
-# -Step files: the import tables of -Helper, a whole package folder (check.py; no process, no card).
+# The helper loads Windows' own libraries by their full place (R-2961; dlaa_helper/main.cpp's first lines, build.ps1's
+# /DEPENDENTLOADFLAG). Copies of Windows' own files lie beside the helper: harmless, and their place tells.
+# -Step files: the import tables of -Helper, a whole package folder, and of this PC's graphics driver (check.py; no process, no card).
 # -Step start: -Fault, a folder with a helper built with -DRENODX_TW_HELPER_FAULT_TEST in build.ps1's $cxx, ends in a fault
 #   before it opens a device; its small dump lists its DLLs (modules.py; no card). Its fault leaves an entry in Windows' event log.
 # -Step card: -Helper through tw_fg_idle_release (DLSS, frame generation; built before into -Program), under that test's own ticket.
 # -Control: the same kind of helper from before the change. It must fail: files on the switch, start and card on dbghelp.dll and dbgcore.dll.
-# Bars (12-24, before any run): files 0 faults; start every name from System32; card no name from the helper's folder, and
+# Bars (12-24, before any run; bcrypt.dll and the ten names after it since the first card run, which found bcrypt.dll): files 0 faults; start every name from System32; card no name from the helper's folder, and
 # dbghelp.dll, dbgcore.dll, version.dll and winmm.dll seen from System32. Exit 0 passed, 1 failed, 2 not run.
 param([ValidateSet('files', 'start', 'card')][string]$Step = 'files', [string]$Helper = '', [string]$Fault = '', [string]$Control = '',
   [Parameter(Mandatory)][string]$Out, [string]$Program = '', [switch]$NoLock)
@@ -14,9 +14,11 @@ $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $main = "$root\src\games\twattila\dlaa_helper\main.cpp"
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path -LiteralPath $Out).Path
-$loaded = 'version.dll', 'winmm.dll', 'cfgmgr32.dll', 'powrprof.dll', 'dwmapi.dll', 'dbgcore.dll', 'dbghelp.dll'
-# Beside them the other names that mod loaders take; the helper asks for none of them today.
-$names = $loaded + 'bcrypt.dll', 'wininet.dll', 'winhttp.dll', 'dinput8.dll', 'dsound.dll', 'd3d9.dll', 'xinput1_4.dll'
+$loaded = 'version.dll', 'winmm.dll', 'cfgmgr32.dll', 'powrprof.dll', 'dwmapi.dll', 'dbgcore.dll', 'dbghelp.dll',
+  'bcrypt.dll', 'cryptbase.dll', 'devobj.dll', 'drvstore.dll', 'iphlpapi.dll', 'profapi.dll', 'userenv.dll', 'wldp.dll', 'winhttp.dll', 'd3dscache.dll', 'dcomp.dll'
+# Beside them names the helper at work was seen with, always from Windows' folder so far, and some that nothing in it asks for.
+$names = $loaded + 'apphelp.dll', 'cryptnet.dll', 'cryptsp.dll', 'directxdatabasehelper.dll', 'dxcore.dll', 'gpapi.dll', 'kernel.appcore.dll', 'msasn1.dll', 'ntmarta.dll', 'rsaenh.dll',
+  'umpdc.dll', 'uxtheme.dll', 'windows.storage.dll', 'winnsi.dll', 'wininet.dll', 'dinput8.dll', 'dsound.dll', 'd3d9.dll', 'xinput1_4.dll'
 # A new folder with $Source's helper files and the copies (never into the source: vendor DLLs may be hard links).
 function New-Planted([string]$Name, [string]$Source) {
   $folder = "$Out\$Name"
@@ -28,9 +30,12 @@ function New-Planted([string]$Name, [string]$Source) {
 $codes = @{}
 switch ($Step) {
   'files' {
+    # The driver's folder, from the display adapters' keys (the first value is a full path).
+    $drivers = @(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' -Name UserModeDriverName -ErrorAction SilentlyContinue |
+        ForEach-Object { Split-Path -Parent @($_.UserModeDriverName)[0] } | Where-Object { $_ } | Sort-Object -Unique)
     foreach ($run in @(@('new', $Helper), @('control', $Control))) {
       if ($run[1] -eq '') { continue }
-      python -I "$PSScriptRoot\check.py" $main $run[1] | Out-Host
+      python -I "$PSScriptRoot\check.py" $main $run[1] @drivers | Out-Host
       $codes[$run[0]] = $LASTEXITCODE
     }
   }
@@ -73,6 +78,7 @@ switch ($Step) {
         $reader.Dispose()
       }
       $seen = @($state.seen.Keys)
+      $seen | Sort-Object | Set-Content -LiteralPath "$Out\seen_$($run[0]).txt" -Encoding utf8
       $planted = @($names | Where-Object { $seen -contains "$folder\$_" })
       $windows = @($names | Where-Object { $seen -contains "$env:SystemRoot\System32\$_" })
       "$($run[0]): $($seen.Count) DLLs seen; from the helper's folder: $($planted -join ' '); from Windows' folder: $($windows -join ' ')"
