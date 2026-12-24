@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <span>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -39,7 +40,8 @@
 // one's reach]. At the frame's first sun draw, in a context state of its own: the maps' views (smoke_map_setup), the
 // puffs (smoke_map_list), each one's share of light multiplied into the slices of each map it goes through (smoke_map_splat), the light
 // carried down through the slices (smoke_map_carry), then the sun's occlusion at t49 with the smoke's dimming multiplied
-// in (smoke_map_apply). The patched sun shaders multiply their shadow by 1 - that: the sun's light alone, with the game's
+// in (smoke_map_apply). A puff is the game's own card with its picture where the particles' stream has them (SetCardShaders,
+// rt_core.hpp ParticleCards; smoke_cards_*), else round (smoke_map_list, smoke_map_splat*). The patched sun shaders multiply their shadow by 1 - that: the sun's light alone, with the game's
 // shadows, Bend's or the rays'. D3D11.
 // The ray-traced fog's smoke is a second set of these maps, made at the trace into the bridge's shared texture (MakeForFog):
 // one read at each of the helper's points in the air in place of a ray through every puff [NVIDIA: the same slides, "Per-Voxel
@@ -61,7 +63,18 @@ struct Sliders {
   float quality = 0.f;   // 0 Auto, 1 Low, 2 High, 3 Ultra
 };
 
+// How puffs get into the maps: their list, and its draw.
+struct SplatShaders {
+  std::span<const uint8_t> list;
+  std::span<const uint8_t> vertex;
+  std::span<const uint8_t> geometry;
+  std::span<const uint8_t> pixel;
+};
+
 namespace internal {
+
+// SetCardShaders' (empty: round puffs alone).
+static SplatShaders card_shaders;
 
 constexpr UINT MAPS = 4;      // smoke_map_read.hlsli SMOKE_MAPS
 constexpr UINT MAP_TILE = 8;  // smoke_map.hlsli SMOKE_MAP_TILE
@@ -89,23 +102,29 @@ struct ShaderSettings {
   float least = 0.f;
 };
 
+// SplatShaders made, and the list they share (of their own stride).
+struct SplatSet {
+  ComPtr<ID3D11ComputeShader> list;
+  ComPtr<ID3D11VertexShader> vertex;
+  ComPtr<ID3D11GeometryShader> geometry;
+  ComPtr<ID3D11PixelShader> pixel;
+  ComPtr<ID3D11UnorderedAccessView> uav;
+  ComPtr<ID3D11ShaderResourceView> srv;
+};
+
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3DDeviceContextState> state;
   ComPtr<ID3D11ComputeShader> setup;
-  ComPtr<ID3D11ComputeShader> list;
   ComPtr<ID3D11ComputeShader> carry;
   ComPtr<ID3D11ComputeShader> apply;
   ComPtr<ID3D11ComputeShader> apply_ms;
-  ComPtr<ID3D11VertexShader> splat_vertex_shader;
-  ComPtr<ID3D11GeometryShader> splat_geometry_shader;
-  ComPtr<ID3D11PixelShader> splat_pixel_shader;
+  SplatSet discs;
+  SplatSet cards;  // empty: refused, or no card shaders
   ComPtr<ID3D11Buffer> settings;
   ComPtr<ID3D11Buffer> camera;  // the sun draw's in Attila's layout (frame_history::AttilaCamera)
   ComPtr<ID3D11UnorderedAccessView> view_uav;
   ComPtr<ID3D11ShaderResourceView> view_srv;
-  ComPtr<ID3D11UnorderedAccessView> splats_uav;
-  ComPtr<ID3D11ShaderResourceView> splats_srv;
   ComPtr<ID3D11Buffer> arguments;  // DrawInstancedIndirect's
   ComPtr<ID3D11UnorderedAccessView> arguments_uav;
   bool small_memory = false;  // 8 GB of the card's own or less: Auto is Low
@@ -138,6 +157,7 @@ struct Runtime {
   uint64_t frame = 0;
   uint64_t computed_frame = UINT64_MAX;
   bool dimmed = false;  // this frame's t49 is the map's (computed_frame)
+  uint32_t forms_told = 0;  // MakeMap's log lines: a bit a kind of puff and of map
   DeviceObjects objects;
 };
 
@@ -154,7 +174,7 @@ inline bool MakeObjects(ID3D11Device* device) {
   const UINT state_flags = ((device1->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0
                                 ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED
                                 : 0);
-  const auto compute = [&](const auto& code, ComPtr<ID3D11ComputeShader>* shader) {
+  const auto compute = [&](std::span<const uint8_t> code, ComPtr<ID3D11ComputeShader>* shader) {
     return SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->GetAddressOf()));
   };
   const auto structured = [&](UINT stride, UINT count, ComPtr<ID3D11UnorderedAccessView>* uav, ComPtr<ID3D11ShaderResourceView>* srv) {
@@ -167,6 +187,13 @@ inline bool MakeObjects(ID3D11Device* device) {
     return SUCCEEDED(device->CreateBuffer(&desc, &data, buffer.GetAddressOf()))
            && SUCCEEDED(device->CreateUnorderedAccessView(buffer.Get(), nullptr, uav->GetAddressOf()))
            && SUCCEEDED(device->CreateShaderResourceView(buffer.Get(), nullptr, srv->GetAddressOf()));
+  };
+  const auto splat_set = [&](const SplatShaders& shaders, UINT stride, SplatSet* set) {
+    return compute(shaders.list, &set->list)
+           && SUCCEEDED(device->CreateVertexShader(shaders.vertex.data(), shaders.vertex.size(), nullptr, set->vertex.GetAddressOf()))
+           && SUCCEEDED(device->CreateGeometryShader(shaders.geometry.data(), shaders.geometry.size(), nullptr, set->geometry.GetAddressOf()))
+           && SUCCEEDED(device->CreatePixelShader(shaders.pixel.data(), shaders.pixel.size(), nullptr, set->pixel.GetAddressOf()))
+           && structured(stride, MAX_SPLATS, &set->uav, &set->srv);
   };
   const D3D11_BUFFER_DESC settings_desc = {.ByteWidth = sizeof(ShaderSettings), .Usage = D3D11_USAGE_DEFAULT,
                                            .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
@@ -184,18 +211,13 @@ inline bool MakeObjects(ID3D11Device* device) {
                                            .MaxLOD = D3D11_FLOAT32_MAX};
   const bool made = SUCCEEDED(device1->CreateDeviceContextState(state_flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr,
                                                                 objects.state.GetAddressOf()))
-                    && compute(__smoke_map_setup, &objects.setup) && compute(__smoke_map_list, &objects.list)
+                    && compute(__smoke_map_setup, &objects.setup)
                     && compute(__smoke_map_carry, &objects.carry)
                     && compute(__smoke_map_apply, &objects.apply) && compute(__smoke_map_apply_ms, &objects.apply_ms)
-                    && SUCCEEDED(device->CreateVertexShader(__smoke_map_splat_vs.data(), __smoke_map_splat_vs.size(), nullptr,
-                                                            objects.splat_vertex_shader.GetAddressOf()))
-                    && SUCCEEDED(device->CreateGeometryShader(__smoke_map_splat_gs, sizeof(__smoke_map_splat_gs), nullptr,
-                                                              objects.splat_geometry_shader.GetAddressOf()))
-                    && SUCCEEDED(device->CreatePixelShader(__smoke_map_splat.data(), __smoke_map_splat.size(), nullptr,
-                                                           objects.splat_pixel_shader.GetAddressOf()))
+                    && splat_set({.list = __smoke_map_list, .vertex = __smoke_map_splat_vs, .geometry = __smoke_map_splat_gs, .pixel = __smoke_map_splat},
+                                 32, &objects.discs)
                     && SUCCEEDED(device->CreateBuffer(&settings_desc, nullptr, objects.settings.GetAddressOf()))
                     && structured(64, MAPS, &objects.view_uav, &objects.view_srv)
-                    && structured(32, MAX_SPLATS, &objects.splats_uav, &objects.splats_srv)
                     && SUCCEEDED(device->CreateBuffer(&arguments_desc, nullptr, objects.arguments.GetAddressOf()))
                     && SUCCEEDED(device->CreateUnorderedAccessView(objects.arguments.Get(), &arguments_view, objects.arguments_uav.GetAddressOf()))
                     && SUCCEEDED(device->CreateBlendState(&multiply_desc, objects.multiply.GetAddressOf()))
@@ -204,6 +226,9 @@ inline bool MakeObjects(ID3D11Device* device) {
   if (!made) {
     renodx::utils::log::w("[Total War] Smoke shadows: could not create their shaders or textures.");
     objects = {.device = device};
+  } else if (!card_shaders.list.empty() && !splat_set(card_shaders, 64, &objects.cards)) {
+    renodx::utils::log::w("[Total War] Smoke shadows: could not create the shaders or the list of the game's own cards: round puffs.");
+    objects.cards = {};
   }
   ComPtr<IDXGIDevice> dxgi_device;
   ComPtr<IDXGIAdapter> adapter;
@@ -270,10 +295,11 @@ inline float Least() {
 }
 
 // The nested maps of `settings.particles` particles into `target`, whose `write` is the same texture, in `objects.state` (the caller
-// put it on). `constants`: the camera, the game's lighting, `objects.settings`, the behaviours. `rays_sun` and `sent`: MakeForFog's.
+// put it on). `constants`: the camera, the game's lighting, `objects.settings`, the behaviours. `cards`: what `objects.cards` draws
+// the particles with (null: round puffs). `rays_sun` and `sent`: MakeForFog's.
 inline void MakeMap(ID3D11DeviceContext* native, const PassNames& names, const ShaderSettings& settings, const std::array<ID3D11Buffer*, 4>& constants,
-                    ID3D11ShaderResourceView* particles, ID3D11ShaderResourceView* rays_sun, ID3D11UnorderedAccessView* sent,
-                    ID3D11RenderTargetView* target, ID3D11UnorderedAccessView* write) {
+                    ID3D11ShaderResourceView* particles, const rt_scene::internal::ParticleCards* cards, ID3D11ShaderResourceView* rays_sun,
+                    ID3D11UnorderedAccessView* sent, ID3D11RenderTargetView* target, ID3D11UnorderedAccessView* write) {
   auto& objects = runtime.objects;
   native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &settings, 0, 0);
   // A vertex a splat, none yet (smoke_map_list counts them).
@@ -281,23 +307,42 @@ inline void MakeMap(ID3D11DeviceContext* native, const PassNames& names, const S
   native->UpdateSubresource(objects.arguments.Get(), 0, nullptr, NO_SPLATS.data(), 0, 0);
   native->CSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
   native->CSSetSamplers(0, 1, objects.linear_clamp.GetAddressOf());
+  const SplatSet& set = (cards != nullptr ? objects.cards : objects.discs);
+  // Once each: which of the two a player's frames take shows nowhere else.
+  if (const uint32_t form = 1u << ((cards != nullptr ? 1u : 0u) + (sent != nullptr ? 2u : 0u)); (runtime.forms_told & form) == 0) {
+    runtime.forms_told |= form;
+    renodx::utils::log::i(std::format("[Total War] {}: the smoke's maps are drawn with {}.", (sent != nullptr ? "Fog Shadows" : "Smoke Shadows"),
+                                      (cards != nullptr ? "the game's own cards" : "round puffs")));
+  }
+  ID3D11ShaderResourceView* card_particles = nullptr;
+  ID3D11ShaderResourceView* pictures = nullptr;
+  if (cards != nullptr) {
+    const std::array<ID3D11Buffer*, 3> emitters = {cards->translation.Get(), cards->legacy.Get(), cards->lighting.Get()};
+    native->CSSetConstantBuffers(4, static_cast<UINT>(emitters.size()), emitters.data());
+    card_particles = cards->srv.Get();
+    pictures = cards->pictures.Get();
+  }
   Run(native, names.setup, objects.setup.Get(), {rays_sun}, {objects.view_uav.Get(), sent}, 1, 1, 1);
-  Run(native, names.list, objects.list.Get(), {particles, objects.view_srv.Get()}, {objects.splats_uav.Get(), objects.arguments_uav.Get()},
+  Run(native, names.list, set.list.Get(), {particles, objects.view_srv.Get(), card_particles}, {set.uav.Get(), objects.arguments_uav.Get()},
       (settings.particles + 63) / 64, 1, 1);
 
   constexpr std::array<FLOAT, 4> NO_SMOKE = {1.f, 1.f, 1.f, 1.f};
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(settings.map_size), .Height = static_cast<float>(settings.map_size), .MaxDepth = 1.f};
-  ID3D11ShaderResourceView* no_view = nullptr;
+  // The round puffs' vertex shader reads the list, the cards' geometry shader.
+  const std::array<ID3D11ShaderResourceView*, 2> list_views = {set.srv.Get(), objects.view_srv.Get()};
+  constexpr std::array<ID3D11ShaderResourceView*, 2> NO_VIEWS = {};
   {
     const pass_timing::OwnPass mark(native, names.splat, pass_timing::Stage::PIXEL);
     native->ClearRenderTargetView(target, NO_SMOKE.data());
     native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
-    native->VSSetShader(objects.splat_vertex_shader.Get(), nullptr, 0);
-    native->VSSetShaderResources(0, 1, objects.splats_srv.GetAddressOf());
-    native->GSSetShader(objects.splat_geometry_shader.Get(), nullptr, 0);
+    native->VSSetShader(set.vertex.Get(), nullptr, 0);
+    native->VSSetShaderResources(0, 1, list_views.data());
+    native->GSSetShader(set.geometry.Get(), nullptr, 0);
     native->GSSetConstantBuffers(2, 1, objects.settings.GetAddressOf());
-    native->GSSetShaderResources(1, 1, objects.view_srv.GetAddressOf());
-    native->PSSetShader(objects.splat_pixel_shader.Get(), nullptr, 0);
+    native->GSSetShaderResources(0, static_cast<UINT>(list_views.size()), list_views.data());
+    native->PSSetShader(set.pixel.Get(), nullptr, 0);
+    native->PSSetShaderResources(0, 1, &pictures);
+    native->PSSetSamplers(0, 1, objects.linear_clamp.GetAddressOf());
     native->RSSetState(objects.rasterizer.Get());
     native->RSSetViewports(1, &viewport);
     native->OMSetBlendState(objects.multiply.Get(), nullptr, 0xFFFFFFFF);
@@ -305,12 +350,19 @@ inline void MakeMap(ID3D11DeviceContext* native, const PassNames& names, const S
     native->DrawInstancedIndirect(objects.arguments.Get(), 0);
   }
   native->OMSetRenderTargets(0, nullptr, nullptr);
-  native->VSSetShaderResources(0, 1, &no_view);
-  native->GSSetShaderResources(1, 1, &no_view);
+  native->VSSetShaderResources(0, 1, NO_VIEWS.data());
+  native->GSSetShaderResources(0, static_cast<UINT>(NO_VIEWS.size()), NO_VIEWS.data());
+  native->PSSetShaderResources(0, 1, NO_VIEWS.data());
   Run(native, names.carry, objects.carry.Get(), {}, {write}, settings.map_size / MAP_TILE, settings.map_size / MAP_TILE, MAPS);
 }
 
 }  // namespace internal
+
+// The shaders of the puffs as the game's own cards, of an add-on whose particles are streamed with them (SmokeVertexShader::cards):
+// before the first sun draw. An add-on without them never makes their list.
+inline void SetCardShaders(const SplatShaders& shaders) {
+  internal::card_shaders = shaders;
+}
 
 // A patched sun draw's occlusion (screen_space_shadows::SetSmokeOcclusion): `occlusion` (Bend's or the rays', null: none)
 // with the smoke in it, or null (off, or no particles last frame: `occlusion` as it is). `depth`: the G-buffer's depth
@@ -320,6 +372,7 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   // rt_scene's lock before this module's own, as at the trace (MakeForFog).
   ComPtr<ID3D11ShaderResourceView> particles;
   ComPtr<ID3D11Buffer> behaviours;
+  rt_scene::internal::ParticleCards cards;
   UINT particle_count = 0;
   {
     auto& scene = rt_scene::internal::runtime;
@@ -327,6 +380,7 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     if (scene.particles_frame + 1 >= scene.frame) {
       particles = scene.particle_stream.srv;
       behaviours = scene.particle_stream.behaviours;
+      cards = scene.particle_stream.cards;
       particle_count = scene.particles;
     }
   }
@@ -397,6 +451,7 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     objects.height = depth_desc.Height;
   }
 
+  const bool pictured = cards.ready && objects.cards.list;
   // Pass dump (test only): the inputs and the outputs before (and after). Its list's order differs run to run
   // (InterlockedAdd): the replay takes its result as an input.
   const pass_dump::Pass dump(native, "smoke.map");
@@ -404,12 +459,19 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     pass_dump::Value("smoke.particle_count", particle_count);
     pass_dump::Resource(native, "smoke.particles", particles.Get());
     pass_dump::Resource(native, "smoke.behaviours", behaviours.Get());
+    if (pictured) {
+      pass_dump::Resource(native, "smoke.cards", cards.srv.Get());
+      pass_dump::Resource(native, "smoke.translation", cards.translation.Get());
+      pass_dump::Resource(native, "smoke.legacy", cards.legacy.Get());
+      pass_dump::Resource(native, "smoke.lighting_params", cards.lighting.Get());
+      pass_dump::Resource(native, "smoke.pictures", cards.pictures.Get());
+    }
     pass_dump::Resource(native, "smoke.camera", game_camera.Get());
     pass_dump::Resource(native, "smoke.lighting", lighting.Get());
     pass_dump::Resource(native, "smoke.depth", depth);
     pass_dump::Resource(native, "smoke.occlusion", occlusion);
     pass_dump::Resource(native, "smoke.view", objects.view_srv.Get());
-    pass_dump::Resource(native, "smoke.splats", objects.splats_srv.Get());
+    pass_dump::Resource(native, "smoke.splats", (pictured ? objects.cards : objects.discs).srv.Get());
     pass_dump::Resource(native, "smoke.arguments", objects.arguments.Get());
     pass_dump::Resource(native, "smoke.dimmed", objects.dimmed_srv.Get());
   }
@@ -435,8 +497,8 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   ComPtr<ID3DDeviceContextState> game_state;
   context1->SwapDeviceContextState(objects.state.Get(), game_state.GetAddressOf());
   internal::MakeMap(native, {"smoke_map_setup", "smoke_map_list", "smoke_map_splat", "smoke_map_carry"}, settings,
-                    {camera, lighting.Get(), objects.settings.Get(), behaviours.Get()}, particles.Get(), nullptr, nullptr, objects.map_rtv.Get(),
-                    objects.map_uav.Get());
+                    {camera, lighting.Get(), objects.settings.Get(), behaviours.Get()}, particles.Get(), (pictured ? &cards : nullptr), nullptr, nullptr,
+                    objects.map_rtv.Get(), objects.map_uav.Get());
 
   const char* apply_name = "smoke_map_apply";
   ID3D11ComputeShader* apply = objects.apply.Get();
@@ -533,8 +595,9 @@ inline void MakeForFog(ID3D11DeviceContext* native, const rt_scene::internal::Fo
                      .particles = frame.count,
                      .eye = {frame.eye[0], frame.eye[1], frame.eye[2]},
                      .least = internal::Least()},
-                    {objects.fog_camera.Get(), nullptr, objects.settings.Get(), frame.behaviours}, frame.particles, bridge.rt_sun.srv.Get(),
-                    bridge.rt_smoke_views.uav.Get(), objects.fog_rtv.Get(), objects.fog_uav.Get());
+                    {objects.fog_camera.Get(), nullptr, objects.settings.Get(), frame.behaviours}, frame.particles,
+                    (objects.cards.list ? frame.cards : nullptr), bridge.rt_sun.srv.Get(), bridge.rt_smoke_views.uav.Get(), objects.fog_rtv.Get(),
+                    objects.fog_uav.Get());
   context1->SwapDeviceContextState(game_state.Get(), nullptr);
 }
 
