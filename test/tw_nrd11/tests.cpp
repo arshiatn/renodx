@@ -4,23 +4,26 @@
  */
 
 // NVIDIA's NRD inside the add-on (nrd_d3d11.hpp, class Nrd11) on a D3D11 device of feature level 11_0 alone, over scene.hlsl's picture
-// (one ray a pixel). Bars set before the first run, but for the two marked CHANGED.
+// (one ray a pixel). Bars set before the first run, but for the one marked CHANGED.
 // D1 REBLUR_DIFFUSE_SH, REBLUR_SPECULAR and REBLUR_SPECULAR_SH, 64 frames with a reset at frame 20, 640 x 360 and 3840 x 2160: no message
 //    of the debug layer, no pass over 8 write views, every number finite, not black.
-//    CHANGED after the first run (12-23): one message is counted by itself, NRD's own: REBLUR_TemporalAccumulation.cs.hlsl:269 gathers
-//    from its R16_UINT history, which D3D11 lists for no UINT format (D3D11.3 functional spec 19.1.4, the format list's "Shader gather4")
-//    and D3D12 does. The release runtime passes it to the driver; D2 is the proof that this card reads it right. And the validation pass,
-//    never dispatched here, has a typed read too: which shaders do is said, what is made without the option is D6's.
+//    The validation pass, never dispatched here, has a typed read too: which shaders do is said, what is made without the option is D6's.
 // D2 the proof: the same picture through Nrd12 (helper.cpp: D3D12, the helper's own library) and through Nrd11, 32 frames of 16.66 ms, three
 //    cameras (still; moving, no texture of motion; moving, a walker and his motion): mean luminance within 1 %, 99 % of the pixels within
 //    5 % (of the pixel or of the picture's mean, the larger), after frame 3 and after frame 31. NRD's DXIL shaders use quads, its DXBC ones
 //    can not: equal bits are not expected.
+//    SH1's direction the same way, against SH0's luminance.
+// D4 nrd/reblur_temporal.hlsli's loads against NRD's own shader, which gathers from a R16_UINT texture (neither D3D11 nor D3D12 lists gather4
+//    for a UINT format; this card reads it as NRD means it), after frames 3, 11 and 19, over the whole textures and over a part of them that
+//    grows, the camera moving. The same file with her gathers in the loads' place (run.ps1 makes it): every bit of every output the same.
+//    CHANGED after the first run, against NRD's own bytes: bit for bit the diffuse alone; the specular every pixel within 5 % and the mean
+//    within .01 %: fxc writes one dot product of the specular another way when the file around it changes (13 dp2 against 12), gathers or not.
 // W  the wiring: what NRD is told in each of those frames (CommonSettings) is the same on both sides: matrices within 1e-4, the jitter
 //    within 1e-5, all else equal.
 // D3 the compute stage, the render targets and the predicate are the game's again, its target's content untouched, and a predicate that
 //    would skip every dispatch changes nothing in the output.
 // D6 a device without typed reads (the stabilization's shader is never made, the picture stays), a refused shader (a reason, then the next
-//    Run starts anew), a refused texture (a reason), a camera NRD does not take (no reason: this frame alone).
+//    Run starts anew), a refused texture (a reason), a texture nobody made (a reason), a camera NRD does not take (no reason: this frame alone).
 // D7 made and destroyed 50 times with other sizes between: as many nrd::DestroyInstance as CreateInstance, the device's live objects as
 //    before.
 // D8 a rect of 2227 x 1253 in 3840 x 2160, then the whole, without a reset; beside the rect the inputs and the outputs hold a loud light:
@@ -29,7 +32,7 @@
 //    the test itself put into the output stayed in those pixels. And it is put beside the rect alone, no longer into the whole output.
 //    It found NRD reading its own memory past the rect, never cleared: the textures begin as zeros since then.
 // T  a report for a quiet card (part t alone): ms of a Run on each side at 1920 x 1080 and 3840 x 2160.
-// tests.exe <folder of scene.cso, finish.cso, helper.dll> <parts, such as 123678 or t> [small: D2 at 640 x 360 alone]
+// tests.exe <folder of scene.cso, finish.cso, helper.dll> <parts, such as 1234678 or t> [small: D2 at 640 x 360 alone]
 #include <windows.h>
 
 #include <d3d11_3.h>
@@ -50,6 +53,8 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <NRD.h>
@@ -78,6 +83,9 @@ inline void CountedDestroyInstance(Instance& instance) {
 #define CreateInstance CountedCreateInstance
 #define DestroyInstance CountedDestroyInstance
 #include "nrd_d3d11.hpp"
+#include <gathers_diffuse_sh.h>
+#include <gathers_specular.h>
+#include <gathers_specular_sh.h>
 #undef SetCommonSettings
 #undef CreateInstance
 #undef DestroyInstance
@@ -120,23 +128,17 @@ struct Card {
   ComPtr<ID3D11ComputeShader> mark;
   ComPtr<ID3D11Buffer> constants;
 
-  // Messages of the debug layer but for the plain information and NRD's own gather (D1), printed (the first ones) and taken off.
+  // Messages of the debug layer but for the plain information, printed (the first ones) and taken off.
   size_t Messages() const {
     size_t count = 0;
-    size_t gathers = 0;
     for (UINT64 index = 0; messages && index < messages->GetNumStoredMessages(); ++index) {
       SIZE_T bytes = 0;
       messages->GetMessage(index, nullptr, &bytes);
       std::vector<uint8_t> data(bytes);
       auto* const message = reinterpret_cast<D3D11_MESSAGE*>(data.data());
       if (FAILED(messages->GetMessage(index, message, &bytes)) || message->Severity == D3D11_MESSAGE_SEVERITY_INFO) continue;
-      if (message->ID == D3D11_MESSAGE_ID_DEVICE_DRAW_RESOURCE_FORMAT_GATHER_UNSUPPORTED && std::strstr(message->pDescription, "(R16_UINT)") != nullptr) {
-        ++gathers;
-        continue;
-      }
       if (++count <= 5) std::printf("  debug layer: %s\n", message->pDescription);
     }
-    if (gathers != 0) std::printf("  debug layer, NRD's own: %zu gathers from its R16_UINT history\n", gathers);
     if (messages) messages->ClearStoredMessages();
     return count;
   }
@@ -246,14 +248,16 @@ std::vector<Value> ReadBack(const Card& card, ID3D11View* view) {
 struct Difference {
   double mean = 0.0;       // `a`'s luminance
   double mean_other = 0.0;
-  double within = 0.0;     // the share of pixels within 5 % of `b`'s, or of its mean where that is more
+  double within = 0.0;     // the share of pixels within 5 % of `b`'s, or of `scale` where that is more
   size_t beyond = 0;       // the others
   double largest = 0.0;    // `a`'s most
   size_t not_finite = 0;   // in either, any channel
+  size_t other_bits = 0;   // values that are not the same bit by bit, any channel
 };
 
-// Two outputs over `rect` of a texture `width` wide: the first channel is NRD's luminance (YCoCg). With `view_z` the surfaces alone.
-Difference Compare(const uint16_t* a, const uint16_t* b, uint32_t width, const std::array<uint32_t, 2>& rect, const float* view_z = nullptr) {
+// Two outputs over `rect` of a texture `width` wide: the first channel is NRD's luminance (YCoCg). With `view_z` the surfaces alone. `scale`:
+// 0 is `b`'s mean; more is SH1's, whose first three channels are a direction: each within the bar.
+Difference Compare(const uint16_t* a, const uint16_t* b, uint32_t width, const std::array<uint32_t, 2>& rect, const float* view_z = nullptr, double scale = 0.0) {
   Difference made;
   const auto row_of = [&](const uint16_t* pixels, size_t y, std::vector<float>* row) {
     DirectX::PackedVector::XMConvertHalfToFloatStream(row->data(), sizeof(float), pixels + (y * width * 4), sizeof(uint16_t), row->size());
@@ -271,6 +275,7 @@ Difference Compare(const uint16_t* a, const uint16_t* b, uint32_t width, const s
     for (size_t x = 0; x < row_a.size(); ++x) {
       if (!judged(x / 4, y)) continue;
       made.not_finite += (std::isfinite(row_a[x]) && std::isfinite(row_b[x])) ? 0 : 1;
+      made.other_bits += (a[(y * width * 4) + x] != b[(y * width * 4) + x]) ? 1 : 0;
       if ((x % 4) != 0) continue;
       made.mean += row_a[x] / count;
       made.mean_other += row_b[x] / count;
@@ -282,8 +287,11 @@ Difference Compare(const uint16_t* a, const uint16_t* b, uint32_t width, const s
     row_of(b, y, &row_b);
     for (size_t x = 0; x < row_a.size(); x += 4) {
       if (!judged(x / 4, y)) continue;
-      const double bar = 0.05 * std::max(std::abs(double{row_b[x]}), made.mean_other);
-      made.beyond += (std::abs(double{row_a[x]} - double{row_b[x]}) <= bar) ? 0 : 1;
+      const auto beyond = [&](size_t channel) {
+        const double bar = 0.05 * std::max(std::abs(double{row_b[x + channel]}), (scale > 0.0) ? scale : made.mean_other);
+        return std::abs(double{row_a[x + channel]} - double{row_b[x + channel]}) > bar;
+      };
+      made.beyond += (beyond(0) || (scale > 0.0 && (beyond(1) || beyond(2)))) ? 1 : 0;
     }
   }
   made.within = 1.0 - (static_cast<double>(made.beyond) / count);
@@ -422,18 +430,21 @@ void D2(scene::HelperPlay* helper, const std::array<uint32_t, 2>& size) {
         }
         const auto judged = std::ranges::find(play.judged, frame);
         if (judged == play.judged.end()) continue;
+        double luminance = 0.0;
         for (uint32_t output = 0; output < outputs; ++output) {
           const std::vector<uint16_t> picture = ReadBack(*card, denoiser.outputs[output]->read.Get());
           const uint16_t* const other = others.data() + (((static_cast<size_t>(judged - play.judged.begin()) * outputs) + output) * values);
           if (picture.empty()) return Judge("D2 " + name, false, "nothing read back");
-          const Difference seen = Compare(picture.data(), other, size[0], size);
+          const Difference seen = Compare(picture.data(), other, size[0], size, nullptr, luminance);
           if (output == 0) {
+            luminance = seen.mean_other;
             Judge(Text("D2 %s, frame %u", name.c_str(), frame),
                   seen.not_finite == 0 && seen.mean_other > 0.01 && std::abs(seen.mean - seen.mean_other) <= 0.01 * seen.mean_other && seen.within >= 0.99,
                   Text("mean %.5f, D3D12 %.5f (%+.3f %%), within 5 %%: %.3f %%, %zu not finite", seen.mean, seen.mean_other,
                        100.0 * ((seen.mean / seen.mean_other) - 1.0), 100.0 * seen.within, seen.not_finite));
           } else {
-            std::printf("  SH1's x: mean %.5f, D3D12 %.5f, %zu not finite\n", seen.mean, seen.mean_other, seen.not_finite);
+            Judge(Text("D2 %s, frame %u, SH1", name.c_str(), frame), seen.not_finite == 0 && std::abs(seen.mean_other) > 0.001 && seen.within >= 0.99,
+                  Text("x's mean %.5f, D3D12 %.5f, within 5 %% of the light: %.3f %%, %zu not finite", seen.mean, seen.mean_other, 100.0 * seen.within, seen.not_finite));
           }
         }
       }
@@ -546,7 +557,7 @@ void D3() {
   const Difference seen = Compare(pictures[1].data(), pictures[0].data(), SMALL[0], SMALL);
   Judge("D3 state", same_state, same_state ? "every compute slot, the targets and the predicate as before" : "something else is bound after a Run");
   Judge("D3 target", !target_before.empty() && ReadBack(*card, target.Get()) == target_before, "the game's target's content");
-  Judge("D3 picture", seen.beyond == 0 && seen.mean > 0.01, Text("under the game's state and a predicate that skips: %zu pixels differ, mean %.4f / %.4f", seen.beyond, seen.mean, seen.mean_other));
+  Judge("D3 picture", seen.other_bits == 0 && seen.mean > 0.01, Text("under the game's state and a predicate that skips: %zu values differ, mean %.4f / %.4f", seen.other_bits, seen.mean, seen.mean_other));
   const size_t said = card->Messages();
   Judge("D3 debug layer", said == 0, Text("%zu messages", said));
 }
@@ -566,6 +577,9 @@ struct Refusing {
   static inline int textures_left = -1;  // until one is refused; below 0: never
   static inline int shaders_left = -1;
   static inline size_t typed_shaders = 0;
+  static inline std::span<const BYTE> swap_from;  // this code asked for: `swap_to` made
+  static inline std::span<const BYTE> swap_to;
+  static inline size_t swapped = 0;
 
   explicit Refusing(ID3D11Device* device) : device_(device) {
     original = *reinterpret_cast<void***>(device);
@@ -581,6 +595,10 @@ struct Refusing {
     table[CREATE_COMPUTE_SHADER] = reinterpret_cast<void*>(static_cast<CreateShader>([](ID3D11Device* self, const void* code, SIZE_T bytes, ID3D11ClassLinkage* linkage, ID3D11ComputeShader** made) -> HRESULT {
       if (shaders_left >= 0 && shaders_left-- == 0) return E_OUTOFMEMORY;
       typed_shaders += NeedsTypedReads(code) ? 1 : 0;
+      if (!swap_from.empty() && std::ranges::equal(std::span(static_cast<const BYTE*>(code), bytes), swap_from)) {
+        ++swapped;
+        return reinterpret_cast<CreateShader>(original[CREATE_COMPUTE_SHADER])(self, swap_to.data(), swap_to.size(), linkage, made);
+      }
       return reinterpret_cast<CreateShader>(original[CREATE_COMPUTE_SHADER])(self, code, bytes, linkage, made);
     }));
     table[CHECK_FEATURE] = reinterpret_cast<void*>(static_cast<CheckFeature>([](ID3D11Device* self, D3D11_FEATURE feature, void* data, UINT bytes) -> HRESULT {
@@ -597,6 +615,70 @@ struct Refusing {
  private:
   ID3D11Device* device_;
 };
+
+void D4() {
+  auto card = MakeCard(false);
+  if (!card) return Judge("D4 setup", false, "no D3D11 device");
+  const Refusing refusing(card->device.Get());
+  constexpr std::array<std::span<const BYTE>, 3> LOADS = {__reblur_temporal_diffuse_sh, __reblur_temporal_specular, __reblur_temporal_specular_sh};
+  constexpr std::array<std::span<const BYTE>, 3> GATHERS = {__gathers_diffuse_sh, __gathers_specular, __gathers_specular_sh};
+  for (size_t index = 0; index < scene::DENOISERS.size(); ++index) {
+    nrd::Instance* instance = nullptr;
+    const nrd::DenoiserDesc denoiser_desc = {.identifier = 0, .denoiser = scene::DENOISERS[index]};
+    if (nrd::CreateInstance({.denoisers = &denoiser_desc, .denoisersNum = 1}, instance) != nrd::Result::SUCCESS) return Judge("D4 setup", false, "no instance");
+    const nrd::InstanceDesc& desc = *nrd::GetInstanceDesc(*instance);
+    std::span<const BYTE> hers;
+    for (const nrd::PipelineDesc& pipeline : std::span(desc.pipelines, desc.pipelinesNum)) {
+      if (std::string_view(pipeline.shaderIdentifier).starts_with("REBLUR_TemporalAccumulation.")) {
+        hers = {static_cast<const BYTE*>(pipeline.computeShaderDXBC.bytecode), pipeline.computeShaderDXBC.size};
+      }
+    }
+    for (const auto& [size, part] : {std::pair(SMALL, SMALL), std::pair(LARGE, LARGE), std::pair(LARGE, std::array<uint32_t, 2>{2227, 1253})}) {
+      constexpr uint32_t GROWS = 10;
+      const Play play = {.signal = static_cast<Signal>(index), .textures = size, .moves = true, .screen_motion = true, .frames = 20};
+      std::array<std::vector<std::vector<uint16_t>>, 3> pictures;  // the loads, the same file with gathers, NRD's own bytes
+      Refusing::swapped = 0;
+      std::string error;
+      for (size_t arm = 0; arm < pictures.size(); ++arm) {
+        Refusing::swap_from = (arm == 0) ? std::span<const BYTE>{} : LOADS[index];
+        Refusing::swap_to = (arm == 1) ? GATHERS[index] : hers;
+        Denoiser denoiser;
+        bool ran = denoiser.Create(card->device.Get(), play.signal, size, &error);
+        for (uint32_t frame = 0; ran && frame < play.frames; ++frame) {
+          const std::array<uint32_t, 2>& rect = (frame < GROWS) ? part : size;
+          DrawScene(*card, denoiser, play, frame, rect, 0.f);
+          ran = RunFrame(*card, &denoiser, play, frame, false, rect, (frame <= GROWS) ? part : size, &error);
+          if (frame != 3 && frame != 11 && frame != 19) continue;
+          for (uint32_t output = 0; ran && output < scene::Outputs(play.signal); ++output) pictures[arm].push_back(ReadBack(*card, denoiser.outputs[output]->read.Get()));
+        }
+      }
+      const std::string name = Text("%s, %ux%u of %ux%u", scene::SIGNAL_NAMES[index], part[0], part[1], size[0], size[1]);
+      const size_t kept = 3 * scene::Outputs(play.signal);
+      for (size_t arm = 1; arm < pictures.size(); ++arm) {
+        size_t other_bits = 0;
+        size_t beyond = 0;
+        double mean = 0.0;
+        double off = 0.0;
+        for (size_t at = 0; at < std::min(pictures[0].size(), pictures[arm].size()); ++at) {
+          const bool direction = scene::Outputs(play.signal) == 2 && (at % 2) == 1;  // SH1, judged against SH0's luminance
+          const Difference seen = Compare(pictures[0][at].data(), pictures[arm][at].data(), size[0], size, nullptr, direction ? mean : 0.0);
+          other_bits += seen.other_bits;
+          beyond += seen.beyond;
+          if (direction) continue;
+          mean = seen.mean_other;
+          off = std::max(off, std::abs((seen.mean / seen.mean_other) - 1.0));
+        }
+        const bool same_file = arm == 1;
+        Judge((same_file ? "D4 same file, gathers: " : "D4 NRD's own: ") + name,
+              Refusing::swapped == 2 && pictures[0].size() == kept && pictures[arm].size() == kept && mean > 0.01
+                  && ((same_file || play.signal == Signal::DIFFUSE_SH) ? (other_bits == 0) : (beyond == 0 && off <= 1e-4)),
+              Text("%zu values of %zu pictures have other bits, %zu pixels beyond 5 %%, the mean %.6f %% off; mean %.4f %s", other_bits, kept, beyond, 100.0 * off, mean, error.c_str()));
+      }
+    }
+    Refusing::swap_from = {};
+    nrd::DestroyInstance(*instance);
+  }
+}
 
 void D6() {
   auto card = MakeCard(true);
@@ -644,6 +726,13 @@ void D6() {
     for (size_t axis = 12; axis < 16; ++axis) cameras.view_projection[axis] *= 2.f;
     const bool taken = denoiser.nrd.Run(card->context.Get(), cameras, 1, false, SMALL, 1.f, true, scene::Settings(play.signal, 1), &error);
     Judge("D6 a refused camera", !taken && error.empty() && denoiser.nrd.FramesSinceReset(2, false) == 0 && run(&denoiser, 2, &error), "no reason, the next Run starts anew");
+  }
+  {
+    Nrd11 bare;  // no input, no output
+    error.clear();
+    const bool ran = bare.Create(card->device.Get(), scene::DENOISERS[0], SMALL[0], SMALL[1], &error)
+                     && bare.Run(card->context.Get(), CamerasAt(play, 0, SMALL, SMALL), 0, false, SMALL, 1.f, true, scene::Settings(play.signal, 0), &error);
+    Judge("D6 a missing texture", !ran && error.starts_with("NRD: no texture for "), error);
   }
   bool every_texture = true;
   int refusals = 0;
@@ -735,8 +824,8 @@ void D8() {
     for (size_t at = 0; at < JUDGED.size(); ++at) {
       const std::array<uint32_t, 2>& rect = (JUDGED[at] < GROWS) ? PART : LARGE;
       const Difference seen = Compare(pictures[1][at].data(), pictures[0][at].data(), LARGE[0], rect, view_z[at].data());
-      Judge(Text("D8 %s, frame %u, %ux%u", scene::SIGNAL_NAMES[index], JUDGED[at], rect[0], rect[1]), seen.beyond == 0 && seen.not_finite == 0 && seen.mean > 0.01 && seen.largest < 100.0,
-            Text("%zu pixels differ from black beside the rect, brightest %.2f, mean %.4f / %.4f", seen.beyond, seen.largest, seen.mean, seen.mean_other));
+      Judge(Text("D8 %s, frame %u, %ux%u", scene::SIGNAL_NAMES[index], JUDGED[at], rect[0], rect[1]), seen.other_bits == 0 && seen.not_finite == 0 && seen.mean > 0.01 && seen.largest < 100.0,
+            Text("%zu values differ from black beside the rect, brightest %.2f, mean %.4f / %.4f", seen.other_bits, seen.largest, seen.mean, seen.mean_other));
     }
     // Past the groups that reach over the rect's edge.
     size_t written = 0;
@@ -814,6 +903,7 @@ int main(int argc, char** argv) {
     if (!small_alone) D2(helper, LARGE);
   }
   if (has('3')) D3();
+  if (has('4')) D4();
   if (has('6')) D6();
   if (has('7')) D7();
   if (has('8')) D8();

@@ -11,6 +11,12 @@
 #include <d3d11_3.h>
 #include <wrl/client.h>
 
+// nrd/*.hlsl, made by CMakeLists.txt.
+#include <reblur_temporal_diffuse.h>
+#include <reblur_temporal_diffuse_sh.h>
+#include <reblur_temporal_specular.h>
+#include <reblur_temporal_specular_sh.h>
+
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -18,6 +24,8 @@
 #include <map>
 #include <span>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "./compute_bindings.hpp"
@@ -28,9 +36,12 @@
 
 namespace twattila {
 
+// The frame time of every denoiser's history in the add-on (NrdFrameClock: one a scene), ticked by each with the frame it runs in.
+static NrdFrameClock nrd11_clock;
+
 // One REBLUR denoiser of one signal on a D3D11 device of feature level 11_0 (at most 8 write views: REBLUR's diffuse + specular SH
 // needs more): the helper's Nrd12 (dlaa_helper/nrd_d3d12.hpp) in D3D11's terms, NRD's own cs_5_0 shaders [NV: NRD 8f54396
-// Integration/NRDIntegration.hpp:221]. Every call on the render thread (Attila's device is single-threaded). On a lost device each
+// Integration/NRDIntegration.hpp:221], one of them with loads for its gathers (TEMPORAL_BY_LOADS). Every call on the render thread (Attila's device is single-threaded). On a lost device each
 // call fails or does nothing: nothing is mapped or read back.
 class Nrd11 {
  public:
@@ -41,6 +52,7 @@ class Nrd11 {
   struct Texture {
     ComPtr<ID3D11ShaderResourceView> read;
     ComPtr<ID3D11UnorderedAccessView> write;
+    ComPtr<ID3D11RenderTargetView> target;  // a `drawn` one's
   };
 
   Nrd11() = default;
@@ -99,11 +111,28 @@ class Nrd11 {
       *error = "NRD: its constants failed";
       return false;
     }
-    shaders_.resize(desc.pipelinesNum);
+    for (const nrd::PipelineDesc& pipeline : std::span(desc.pipelines, desc.pipelinesNum)) {
+      const std::string_view name = pipeline.shaderIdentifier;
+      std::span<const BYTE> code(static_cast<const BYTE*>(pipeline.computeShaderDXBC.bytecode), pipeline.computeShaderDXBC.size);
+      if (name.starts_with("REBLUR_TemporalAccumulation.")) {
+        const auto loads = std::ranges::find(TEMPORAL_BY_LOADS, name, &std::pair<std::string_view, std::span<const BYTE>>::first);
+        if (loads == TEMPORAL_BY_LOADS.end()) {
+          *error = "NRD: no " + std::string(name) + " without a gather D3D11 does not have";
+          return false;
+        }
+        code = loads->second;
+      }
+      codes_.push_back(code);
+    }
+    shaders_.resize(codes_.size());
     const auto pool = [&](std::span<const nrd::TextureDesc> textures, std::vector<Texture>* made) {
       made->resize(textures.size());
       for (size_t index = 0; index < textures.size(); ++index) {
-        if (!Make(NRD_FORMATS[static_cast<size_t>(textures[index].format)], textures[index].downsampleFactor, &(*made)[index])) return false;
+        const uint32_t downsample = textures[index].downsampleFactor;
+        if (!Make(device, (width + downsample - 1) / downsample, (height + downsample - 1) / downsample,
+                  NRD_FORMATS[static_cast<size_t>(textures[index].format)], false, &(*made)[index])) {
+          return false;
+        }
       }
       return true;
     };
@@ -121,12 +150,41 @@ class Nrd11 {
     return true;
   }
 
-  // An input or output of the denoiser's; null: no memory. IN_MV is MOTION_FORMAT and nobody else's: NRD writes and clears it.
+  // An input or output of the denoiser's (`drawn`: a pixel shader writes it); null: no memory. IN_MV is MOTION_FORMAT and nobody else's: NRD writes and clears it.
   static constexpr DXGI_FORMAT MOTION_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
-  const Texture* Add(nrd::ResourceType type, DXGI_FORMAT format) {
+  const Texture* Add(nrd::ResourceType type, DXGI_FORMAT format, bool drawn = false) {
     assert(type != nrd::ResourceType::IN_MV || format == MOTION_FORMAT);
     Texture& texture = own_[type];
-    return Make(format, 1, &texture) ? &texture : nullptr;
+    return Make(device_.Get(), size_[0], size_[1], format, drawn, &texture) ? &texture : nullptr;
+  }
+
+  // Zeros at first, as D3D12's committed textures have (the helper's): D3D11 promises nothing, and REBLUR's specular history reads past
+  // the rect, where its own clear at a restart does not reach (NRD: InstanceImpl.cpp GetComputeDispatches).
+  static bool Make(ID3D11Device* device, uint32_t width, uint32_t height, DXGI_FORMAT format, bool drawn, Texture* texture) {
+    *texture = {};
+    const D3D11_TEXTURE2D_DESC desc = {
+        .Width = width,
+        .Height = height,
+        .MipLevels = 1,
+        .ArraySize = 1,
+        .Format = format,
+        .SampleDesc = {.Count = 1},
+        .Usage = D3D11_USAGE_DEFAULT,
+        .BindFlags = static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | (drawn ? D3D11_BIND_RENDER_TARGET : 0)),
+    };
+    ComPtr<ID3D11Texture2D> made;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, made.GetAddressOf()))
+        || FAILED(device->CreateShaderResourceView(made.Get(), nullptr, texture->read.GetAddressOf()))
+        || FAILED(device->CreateUnorderedAccessView(made.Get(), nullptr, texture->write.GetAddressOf()))
+        || (drawn && FAILED(device->CreateRenderTargetView(made.Get(), nullptr, texture->target.GetAddressOf())))) {
+      return false;
+    }
+    ComPtr<ID3D11DeviceContext> context;
+    device->GetImmediateContext(context.GetAddressOf());
+    const PredicateOff predicate_off(context.Get());
+    constexpr UINT ZEROS[4] = {};
+    context->ClearUnorderedAccessViewUint(texture->write.Get(), ZEROS);
+    return true;
   }
 
   // Without them REBLUR runs without its stabilization (NRDSettings.h maxStabilizedFrameNum 0).
@@ -157,7 +215,7 @@ class Nrd11 {
                .last_rect = last_rect,
                .units_per_metre = units_per_metre,
                .screen_motion = screen_motion,
-               .index = run_.frames,
+               .index = frame,  // one number for every denoiser of a frame [NV: main :3480; RTXPT Sample.cpp:3625] (R-2917)
                .since_reset = frames_since_reset,
                .fixed_ms = fixed_frame_ms},
               &common);
@@ -175,14 +233,19 @@ class Nrd11 {
     run_ = {.frames = run_.frames + 1, .since_reset = frames_since_reset, .last_frame = frame};
     last_rect_ = rect;
     // A shader at its first use: an instance has some that these settings never dispatch. All before the first dispatch, so that a
-    // refused one leaves no half frame.
+    // refused one, or a texture nobody `Add`ed, leaves no half frame.
     const std::span dispatches(first_dispatch, dispatch_count);
     const nrd::InstanceDesc& desc = *nrd::GetInstanceDesc(*instance_);
     for (const nrd::DispatchDesc& dispatch : dispatches) {
-      const nrd::PipelineDesc& pipeline = desc.pipelines[dispatch.pipelineIndex];
+      for (const nrd::ResourceDesc& item : std::span(dispatch.resources, dispatch.resourcesNum)) {
+        if (item.type != nrd::ResourceType::PERMANENT_POOL && item.type != nrd::ResourceType::TRANSIENT_POOL && !own_[item.type].read) {
+          *error = "NRD: no texture for " + std::string(nrd::GetResourceTypeString(item.type));
+          return false;
+        }
+      }
       ComPtr<ID3D11ComputeShader>& shader = shaders_[dispatch.pipelineIndex];
-      if (!shader && FAILED(device_->CreateComputeShader(pipeline.computeShaderDXBC.bytecode, pipeline.computeShaderDXBC.size, nullptr, shader.GetAddressOf()))) {
-        *error = "NRD: shader " + std::string(pipeline.shaderIdentifier) + " failed";
+      if (!shader && FAILED(device_->CreateComputeShader(codes_[dispatch.pipelineIndex].data(), codes_[dispatch.pipelineIndex].size(), nullptr, shader.GetAddressOf()))) {
+        *error = "NRD: shader " + std::string(desc.pipelines[dispatch.pipelineIndex].shaderIdentifier) + " failed";
         return false;
       }
     }
@@ -200,7 +263,6 @@ class Nrd11 {
         const Texture& texture = (item.type == nrd::ResourceType::PERMANENT_POOL)   ? permanent_[item.indexInPool]
                                  : (item.type == nrd::ResourceType::TRANSIENT_POOL) ? transient_[item.indexInPool]
                                                                                     : own_[item.type];
-        assert(texture.read);
         if (item.descriptorType == nrd::DescriptorType::TEXTURE) {
           views[view_count++] = texture.read.Get();
         } else {
@@ -236,37 +298,18 @@ class Nrd11 {
   static constexpr UINT VIEWS = 16;
   static constexpr UINT WRITES = D3D11_PS_CS_UAV_REGISTER_COUNT;  // feature level 11_0's
   static constexpr UINT SAMPLERS = 2;
-
-  // Zeros at first, as D3D12's committed textures have (the helper's): D3D11 promises nothing, and REBLUR's specular history reads past
-  // the rect, where its own clear at a restart does not reach (NRD: InstanceImpl.cpp GetComputeDispatches).
-  bool Make(DXGI_FORMAT format, uint32_t downsample, Texture* texture) const {
-    *texture = {};
-    const D3D11_TEXTURE2D_DESC desc = {
-        .Width = (size_[0] + downsample - 1) / downsample,
-        .Height = (size_[1] + downsample - 1) / downsample,
-        .MipLevels = 1,
-        .ArraySize = 1,
-        .Format = format,
-        .SampleDesc = {.Count = 1},
-        .Usage = D3D11_USAGE_DEFAULT,
-        .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
-    };
-    ComPtr<ID3D11Texture2D> made;
-    if (FAILED(device_->CreateTexture2D(&desc, nullptr, made.GetAddressOf()))
-        || FAILED(device_->CreateShaderResourceView(made.Get(), nullptr, texture->read.GetAddressOf()))
-        || FAILED(device_->CreateUnorderedAccessView(made.Get(), nullptr, texture->write.GetAddressOf()))) {
-      return false;
-    }
-    ComPtr<ID3D11DeviceContext> context;
-    device_->GetImmediateContext(context.GetAddressOf());
-    const PredicateOff predicate_off(context.Get());
-    constexpr UINT ZEROS[4] = {};
-    context->ClearUnorderedAccessViewUint(texture->write.Get(), ZEROS);
-    return true;
-  }
+  // REBLUR's temporal accumulation gathers from a R16_UINT texture, and D3D11 has gather4 for no UINT format: nrd/reblur_temporal.hlsli's, by
+  // NRD's name for the shader.
+  static constexpr std::array<std::pair<std::string_view, std::span<const BYTE>>, 4> TEMPORAL_BY_LOADS = {{
+      {"REBLUR_TemporalAccumulation.cs.hlsl|NRD_SIGNAL=NRD_SIGNAL_DIFF|NRD_MODE=NRD_MODE_RADIANCE", __reblur_temporal_diffuse},
+      {"REBLUR_TemporalAccumulation.cs.hlsl|NRD_SIGNAL=NRD_SIGNAL_DIFF|NRD_MODE=NRD_MODE_SH", __reblur_temporal_diffuse_sh},
+      {"REBLUR_TemporalAccumulation.cs.hlsl|NRD_SIGNAL=NRD_SIGNAL_SPEC|NRD_MODE=NRD_MODE_RADIANCE", __reblur_temporal_specular},
+      {"REBLUR_TemporalAccumulation.cs.hlsl|NRD_SIGNAL=NRD_SIGNAL_SPEC|NRD_MODE=NRD_MODE_SH", __reblur_temporal_specular_sh},
+  }};
 
   ComPtr<ID3D11Device> device_;
   nrd::Instance* instance_ = nullptr;
+  std::vector<std::span<const BYTE>> codes_;          // by pipelineIndex
   std::vector<ComPtr<ID3D11ComputeShader>> shaders_;  // null: not used yet
   std::array<ComPtr<ID3D11SamplerState>, SAMPLERS> samplers_;
   ComPtr<ID3D11Buffer> constants_;
