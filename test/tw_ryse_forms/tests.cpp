@@ -6,7 +6,11 @@
 //   contact   a card standing on a plane, the sun at 45 degrees from each side, a little before and behind the camera: the
 //             shadow on the ground ends where two of Bend's samples still meet the card (half of the four it takes the mean of),
 //             within 1 pixel, begins where the card's own pixels end, within 1 pixel, and has no gap; none on the sunny side; only
-//             the sun's channel written; without a sun in the light list no group of Bend's is started.
+//             the sun's channel written; without a sun in the light list no group of Bend's is started;
+//   softness  Sun Shadow Softness in a sun mask's built shader, a straight shadow edge under a sun 10 degrees across: without Ray
+//             Reconstruction the same bits in every frame; under it another picture each frame, whose mean over 64 frames is, at
+//             every column, within 0.02 of the disk's 4096 points worked out here; the add-on feeds the frame under Ray
+//             Reconstruction alone (its source).
 // Controls: planted faults in the shaders' text (the formula's and the wiring's), each over its bar.
 // Argument: the repository (the shaders' text for the faults; the forms themselves are the add-on's built bytes).
 #include <windows.h>
@@ -21,17 +25,23 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "../tw_device.hpp"
 
+#include <embed/0xE9264ADE.h>
+
 #include "src/games/rysesonofrome/contact_shadows.hpp"
+#include "src/games/rysesonofrome/shared.h"
 #include "src/games/rysesonofrome/specular_aa.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -349,6 +359,173 @@ float ShadowError(float side, float toward, std::string* line) {
   return std::max(std::abs(ends.first - ends.card), std::abs(ends.last - ends.expected));
 }
 
+std::string Text(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+// Includes relative to the file that asks, with a planted fault in the one that has its text.
+class PlantedIncludes final : public ID3DInclude {
+ public:
+  PlantedIncludes(std::filesystem::path folder, std::string_view from, std::string_view to) : from_(from), to_(to) { folders_[nullptr] = std::move(folder); }
+
+  HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) override {
+    const std::filesystem::path path = (folders_.contains(parent) ? folders_[parent] : folders_[nullptr]) / name;
+    auto& text = texts_.emplace_back(std::make_unique<std::string>(Text(path)));
+    if (const size_t place = text->find(from_); place != std::string::npos) {
+      text->replace(place, from_.size(), to_);
+      ++planted;
+    }
+    *data = text->data();
+    *bytes = static_cast<UINT>(text->size());
+    folders_[text->data()] = path.parent_path();
+    return text->empty() ? E_FAIL : S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE Close(LPCVOID) override { return S_OK; }
+
+  int planted = 0;
+
+ private:
+  std::string from_;
+  std::string to_;
+  std::map<LPCVOID, std::filesystem::path> folders_;
+  std::vector<std::unique_ptr<std::string>> texts_;
+};
+
+// Sun Shadow Softness: a sun mask's first pass (near cascades) over a flat receiver at depth 0.5, square to the sun. Its cascade's map holds
+// a caster at 0.3 left of the middle. The constants give a picture 256 x 256 whose columns are the map's, and a camera 70 degrees across.
+struct SoftEdge {
+  static constexpr UINT SIZE = 256;
+  static constexpr float SOFTNESS = 10.f;
+  static constexpr float HALF_WIDTH_TANGENT = 0.7f;  // of the camera's field of view
+  ComPtr<ID3D11VertexShader> triangle;
+  ComPtr<ID3D11ShaderResourceView> depth;
+  ComPtr<ID3D11ShaderResourceView> map;
+  ComPtr<ID3D11SamplerState> point;
+  ComPtr<ID3D11SamplerState> comparison;
+  ComPtr<ID3D11Buffer> pass;
+  ComPtr<ID3D11Buffer> injected;
+  ComPtr<ID3D11Texture2D> mask;
+  ComPtr<ID3D11RenderTargetView> target;
+
+  SoftEdge() {
+    constexpr std::string_view VERTEX = "void main(uint id : SV_VertexID, out float4 place : SV_Position, out float4 edge : TEXCOORD0, out float4 uv : TEXCOORD1) {"
+                                        " uv = float4((id << 1) & 2, id & 2, 0.f, 0.f); edge = 0.f; place = float4(uv.xy * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.f, 1.f); }";
+    ComPtr<ID3DBlob> code;
+    Need(D3DCompile(VERTEX.data(), VERTEX.size(), "triangle", nullptr, nullptr, "main", "vs_5_0", 0, 0, &code, nullptr), "triangle");
+    Need(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &triangle), "triangle");
+    depth = Input(SIZE, SIZE, DXGI_FORMAT_R32_FLOAT, std::vector<float>(size_t{SIZE} * SIZE, 0.5f));
+    std::vector<float> caster(size_t{SIZE} * SIZE, 1.f);
+    for (size_t index = 0; index < caster.size(); ++index) {
+      if (index % SIZE < SIZE / 2) caster[index] = 0.3f;
+    }
+    const D3D11_TEXTURE2D_DESC map_desc = {.Width = SIZE, .Height = SIZE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_TYPELESS,
+                                           .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_DEPTH_STENCIL};
+    const D3D11_SUBRESOURCE_DATA map_data = {.pSysMem = caster.data(), .SysMemPitch = SIZE * 4};
+    const D3D11_SHADER_RESOURCE_VIEW_DESC map_view = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+    ComPtr<ID3D11Texture2D> texture;
+    Need(device->CreateTexture2D(&map_desc, &map_data, &texture), "the cascade's map");
+    Need(device->CreateShaderResourceView(texture.Get(), &map_view, &map), "the cascade's map's view");
+    const D3D11_SAMPLER_DESC point_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                           .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+    D3D11_SAMPLER_DESC comparison_desc = point_desc;
+    comparison_desc.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+    comparison_desc.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+    Need(device->CreateSamplerState(&point_desc, &point), "sampler");
+    Need(device->CreateSamplerState(&comparison_desc, &comparison), "comparison sampler");
+    // The pass's constants (26 rows). The camera's right (1, 0, 0), up (0, -0.5, 0) and forward (0, lean, 1) in the map's space: u's and v's
+    // rows as long as each other with the tangent above, so the shader finds it.
+    const float lean = std::sqrt(0.75f) / HALF_WIDTH_TANGENT;
+    std::array<std::array<float, 4>, 26> rows = {};
+    rows[0] = {1.f / 128.f, 0.5f / 128.f, 1.f, 0.f};       // vBasisMagnitudes
+    rows[1] = {0.f, 1.f, 0.f, 0.f};                        // vWBasisY
+    rows[3] = {1.f, 0.f, 0.f, 0.f};                        // vWBasisX
+    rows[20] = {0.5f, 0.5f - (0.5f * lean), 0.f, 1.f};     // vCamPos
+    rows[22] = {-1.f, lean - 0.5f, 1.f, 0.f};              // vWBasisZ
+    const D3D11_BUFFER_DESC pass_desc = {.ByteWidth = sizeof(rows), .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA pass_data = {.pSysMem = rows.data()};
+    Need(device->CreateBuffer(&pass_desc, &pass_data, &pass), "the pass's constants");
+    const D3D11_BUFFER_DESC injected_desc = {.ByteWidth = static_cast<UINT>((sizeof(ShaderInjectData) + 15) / 16 * 16), .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    Need(device->CreateBuffer(&injected_desc, nullptr, &injected), "the add-on's constants");
+    const D3D11_TEXTURE2D_DESC mask_desc = {.Width = SIZE, .Height = SIZE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
+                                            .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_RENDER_TARGET};
+    Need(device->CreateTexture2D(&mask_desc, nullptr, &mask), "mask");
+    Need(device->CreateRenderTargetView(mask.Get(), nullptr, &target), "mask's view");
+  }
+
+  // The mask in frame `frame`; `reconstructed`: the add-on's feed under Ray Reconstruction.
+  std::vector<float> Draw(ID3D11PixelShader* shader, uint32_t frame, bool reconstructed) const {
+    std::vector<uint8_t> bytes((sizeof(ShaderInjectData) + 15) / 16 * 16);
+    ShaderInjectData values = {};
+    values.sun_shadow_softness = SOFTNESS;
+    values.ssao_frame = static_cast<float>(frame);
+    values.shadow_noise_frame = (reconstructed ? 1.f + values.ssao_frame : 0.f);
+    std::memcpy(bytes.data(), &values, sizeof(values));
+    context->ClearState();
+    context->UpdateSubresource(injected.Get(), 0, nullptr, bytes.data(), 0, 0);
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(SIZE), .Height = static_cast<float>(SIZE), .MaxDepth = 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(triangle.Get(), nullptr, 0);
+    context->PSSetShader(shader, nullptr, 0);
+    context->PSSetConstantBuffers(0, 1, pass.GetAddressOf());
+    context->PSSetConstantBuffers(13, 1, injected.GetAddressOf());
+    context->PSSetSamplers(0, 1, point.GetAddressOf());
+    context->PSSetSamplers(1, 1, comparison.GetAddressOf());
+    context->PSSetShaderResources(0, 1, depth.GetAddressOf());
+    context->PSSetShaderResources(2, 1, map.GetAddressOf());
+    context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
+    context->Draw(3, 0);
+    context->ClearState();
+    return Read<float>(mask.Get());
+  }
+
+  // The farthest any column's mean of the lit share over 64 frames under Ray Reconstruction is from the disk's own share at a sun
+  // `sun` times as wide. The mask holds 1 - lit^2.
+  double MeanError(ID3D11PixelShader* shader, double sun) const {
+    std::vector<double> columns(SIZE);
+    for (uint32_t frame = 0; frame < 64; ++frame) {
+      const std::vector<float> texels = Draw(shader, frame, true);
+      for (size_t index = 0; index < texels.size(); ++index) columns[index % SIZE] += std::sqrt(std::max(0.0, 1.0 - texels[index]));
+    }
+    // The disk's radius in texels: 0.2 of depth (one unit of depth is one of the world), the sun's half width, 256 texels over 1.4 world units.
+    const double radius = 0.2 * std::tan(0.5 * SOFTNESS * sun * 3.14159265358979 / 180.0) * SIZE / HALF_WIDTH_TANGENT;
+    double farthest = 0.0;
+    for (UINT column = 0; column < SIZE; ++column) {
+      double lit = 0.0;
+      for (int index = 0; index < 4096; ++index) {
+        const double across = radius * std::sqrt((index + 0.5) / 4096.0) * std::cos(index * 2.39996322972865);
+        lit += std::clamp(column + across - (SIZE / 2 - 1), 0.0, 1.0);  // the comparison's own bilinear filter
+      }
+      farthest = std::max(farthest, std::abs((columns[column] / (64.0 * SIZE)) - (lit / 4096.0)));
+    }
+    return farthest;
+  }
+};
+
+// The built sun mask with a fault planted in one of its includes.
+ComPtr<ID3D11PixelShader> PlantedMask(std::string_view from, std::string_view to) {
+  const std::filesystem::path path = shaders / "shaders" / "sunshadow00_0xE9264ADE.ps_5_0.hlsl";
+  const std::string text = Text(path);
+  PlantedIncludes includes(path.parent_path(), from, to);
+  ComPtr<ID3DBlob> code;
+  ComPtr<ID3DBlob> errors;
+  if (FAILED(D3DCompile(text.data(), text.size(), path.string().c_str(), nullptr, &includes, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))
+      || includes.planted != 1) {
+    std::printf("the planted mask (%d places): %s\n", includes.planted, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+    std::exit(2);
+  }
+  ComPtr<ID3D11PixelShader> shader;
+  Need(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "the planted mask");
+  return shader;
+}
+
+size_t Differing(const std::vector<float>& first, const std::vector<float>& second) {
+  size_t count = 0;
+  for (size_t index = 0; index < first.size(); ++index) count += (std::memcmp(&first[index], &second[index], 4) != 0) ? 1 : 0;
+  return count;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -399,6 +576,37 @@ int main(int argc, char** argv) {
   const float mirrored = ShadowError(1.f, 0.01f, &line);
   Judge(mirrored > 1.f, "fault, the sun's place mirrored: " + line);
   objects.bend_setup = setup;
+
+  {
+    const SoftEdge edge;
+    ComPtr<ID3D11PixelShader> built;
+    Need(device->CreatePixelShader(__0xE9264ADE.data(), __0xE9264ADE.size(), nullptr, &built), "the sun mask");
+    const auto apart = [&](ID3D11PixelShader* shader, bool reconstructed) {
+      const auto first = edge.Draw(shader, 1, reconstructed);
+      return std::min(Differing(first, edge.Draw(shader, 2, reconstructed)), Differing(first, edge.Draw(shader, 3, reconstructed)));
+    };
+    const size_t still = apart(built.Get(), false);
+    Judge(still == 0, std::format("softness: {} pixels move without Ray Reconstruction", still));
+    const size_t moving = apart(built.Get(), true);
+    Judge(moving > 1000, std::format("softness: {} pixels new in each frame under it", moving));
+    const double mean = edge.MeanError(built.Get(), 1.0);
+    Judge(mean <= 0.02, std::format("softness: its mean over 64 frames at most {:.4f} from the disk's", mean));
+    const double wider = edge.MeanError(built.Get(), 1.5);
+    Judge(wider > 0.02, std::format("control, a sun 1.5 times as wide: {:.4f}", wider));
+    const size_t turning = apart(PlantedMask("PcssRotation(pixel, 0.f)", "PcssRotation(pixel, SI.ssao_frame)").Get(), false);
+    Judge(turning > 1000, std::format("fault, the pattern turned every frame without it: {} pixels move", turning));
+    const size_t stuck = apart(PlantedMask("uint(SI.shadow_noise_frame)", "1u").Get(), true);
+    Judge(stuck <= 1000, std::format("fault, the frame left out under it: {} pixels new in each frame", stuck));
+    constexpr std::string_view FEED = "shadow_noise_frame = (twattila::dlaa_bridge::bridge.reconstructing ?";
+    const auto fed_once = [&](const std::string& text) {
+      const size_t place = text.find(FEED);
+      return place != std::string::npos && text.find("shadow_noise_frame", place + FEED.size()) == std::string::npos;
+    };
+    std::string source = Text(shaders / "addon.cpp");
+    Judge(fed_once(source), "softness: the add-on gives the frame under Ray Reconstruction alone");
+    if (const size_t place = source.find(FEED); place != std::string::npos) source.replace(place, FEED.size(), "shadow_noise_frame = (true ?");
+    Judge(!fed_once(source), "fault, the frame given always: seen");
+  }
 
   std::printf("ryse_forms: %s, peak %.2f GB\n", (failures == 0) ? "all passed" : std::format("{} FAILED", failures).c_str(), tw_test::PrivateGb(true));
   return (failures == 0) ? 0 : 1;

@@ -1832,8 +1832,8 @@ bool KeyWentDown(int key) {
 
 void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                       const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
-  // The noise of GT-VBAO, Contact Shadows and Sun Shadow Softness moves every frame its TAA / DLSS settles, and stands
-  // still without one (AA Off, SMAA 1X).
+  // GT-VBAO's and the Light Bounce's noise moves every frame its TAA / DLSS settles, and stands still without one (AA Off,
+  // SMAA 1X), as XeGTAO turns its own "when TAA is available" (XeGTAO.h:149).
   if (rysesonofrome::graphics::taa_frame.load(std::memory_order_relaxed)
       == rysesonofrome::graphics::present_frame.load(std::memory_order_relaxed)) {
     shader_injection.ssao_frame = static_cast<float>((static_cast<uint32_t>(shader_injection.ssao_frame) + 1u) % 4096u);
@@ -1848,6 +1848,8 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
   } else {
     shader_injection.ao_method = shader_injection.ssao_mode;
   }
+  // Sun Shadow Softness's samples turn under Ray Reconstruction alone (sun_shadow_pcss.hlsli).
+  shader_injection.shadow_noise_frame = (twattila::dlaa_bridge::bridge.reconstructing ? 1.f + shader_injection.ssao_frame : 0.f);
   // The game's motion blur keeps its range while the upscaler's motion goes farther (graphics.hpp's renderer_pins).
   shader_injection.motion_blur_range = rysesonofrome::graphics::motion_blur_range.load(std::memory_order_relaxed);
   // Natural Skin Light: random points only while Ray Reconstruction cleans their noise (what its last evaluation did, not the
