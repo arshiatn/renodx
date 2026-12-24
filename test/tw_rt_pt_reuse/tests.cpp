@@ -9,7 +9,7 @@
 // walk, horse (the views' truths and NVIDIA's shipped form on them), boost, lag, board (three readings of NVIDIA's shipped form);
 // pairs (P-1 to P-3, C-1, C-3), pair_even, pair_above (P-4 where a partner counts more often), pair_still, pair_alone, pair_edge, pair_fresh, pair_walk, pair_horse (the arms with neighbours in
 // pairs on the same views: their lists are read behind still, edge, walk and horse), pair_time (pairs with their own pass over time,
-// a still view of its own), restcv, restcv_light (ReSTCV's colour beside them: restcv.hpp); body_* (light that bounces off moving bodies:
+// a still view of its own), restcv, restcv_light, restcv_lag (ReSTCV's colour beside them: restcv.hpp); body_* (light that bounces off moving bodies:
 // body_views.hpp).
 
 #include <atomic>
@@ -165,6 +165,9 @@ class ReuseTest {
     }
     if (part_ == "restcv_light") {
       RestcvLight();
+    }
+    if (part_ == "restcv_lag") {
+      RestcvLag();
     }
     if (part_ == "pair_alone") {
       PairsAlone();
@@ -422,43 +425,48 @@ class ReuseTest {
     Check(pixels[1] > 0 && picked[1] > 0., std::format("R-2564 step 0a, raw, {}: with 8 neighbours lower in {} of 8 frames (the bar asks 2)", view.name, lower));
   }
 
+  // The room with one source, the sun or the first lamp, that is lit in the frames `from` to `until` - 1 alone.
+  static View LitRoom(bool sun, uint32_t from, uint32_t until) {
+    return {.name = "lag", .at = [sun, from, until](uint32_t number) {
+              const bool on = number >= from && number < until;
+              return Moment{.camera = FirstCamera(), .lamps = {(sun || on) ? 1.f : 0.f, 1.f, 1.f}, .sun = !sun || on};
+            }};
+  }
+  // The picture's mean light in each frame of a play, over 8 starts, kept as planes\<name>.bin.
+  bool LightByFrame(const std::string& name, const View& view, const Form& form, std::vector<double>* light) {
+    constexpr uint32_t STARTS = 8;
+    std::mutex adding;
+    return crew_.Kept(name, light, [&] {
+      return crew_.Each(STARTS, [&](Stage* stage, uint32_t start) {
+        return stage->Play(view, form, start, static_cast<uint32_t>(light->size()), [&](uint32_t number, Chain*) {
+          const std::vector<Row4> shown = stage->Shown()->Bounce();
+          const std::scoped_lock lock(adding);
+          for (const Row4& pixel : shown) (*light)[number] += Luminance(pixel) / PICTURE_PIXELS / STARTS;
+          return true;
+        });
+      });
+    });
+  }
+  static double MeanOf(const std::vector<double>& values, uint32_t first, uint32_t last) {
+    double sum = 0.;
+    for (uint32_t number = first; number <= last; ++number) sum += values[number];
+    return sum / (last - first + 1);
+  }
+
   // R-2565 step 0: the light of a source that goes off at frame 60, above what stays without it, by frame. NVIDIA's shipped form.
   void Lag() {
     constexpr uint32_t OFF = 60;
     constexpr uint32_t FRAMES = OFF + 91;
-    constexpr uint32_t STARTS = 8;
-    const auto room = [](const std::string& name, bool sun, uint32_t off) {
-      return View{.name = name, .at = [sun, off](uint32_t number) {
-                    const bool on = number < off;
-                    return Moment{.camera = FirstCamera(), .lamps = {(sun || on) ? 1.f : 0.f, 1.f, 1.f}, .sun = !sun || on};
-                  }};
-    };
     for (const bool sun : {true, false}) {
       const std::string source = sun ? "the sun" : "a lamp";
       // The light a frame: with the source to frame 60, and without it from the first.
       std::array<std::vector<double>, 2> light;
       for (size_t off = 0; off < 2; ++off) {
         light[off].resize(FRAMES);
-        std::mutex adding;
-        const auto play = [&] {
-          return crew_.Each(STARTS, [&](Stage* stage, uint32_t start) {
-            return stage->Play(room("lag", sun, off == 0 ? OFF : 0), SHIPPED, start, FRAMES, [&](uint32_t number, Chain*) {
-              const std::vector<Row4> shown = stage->Shown()->Bounce();
-              const std::scoped_lock lock(adding);
-              for (const Row4& pixel : shown) light[off][number] += Luminance(pixel) / PICTURE_PIXELS / STARTS;
-              return true;
-            });
-          });
-        };
-        if (!crew_.Kept(std::format("lag_{}_{}", sun ? "sun" : "lamp", off), &light[off], play)) return Ended(false, "lag: the plays");
+        if (!LightByFrame(std::format("lag_{}_{}", sun ? "sun" : "lamp", off), LitRoom(sun, 0, off == 0 ? OFF : 0), SHIPPED, &light[off])) return Ended(false, "lag: the plays");
       }
-      const auto mean = [](const std::vector<double>& values, uint32_t first, uint32_t last) {
-        double sum = 0.;
-        for (uint32_t number = first; number <= last; ++number) sum += values[number];
-        return sum / (last - first + 1);
-      };
-      const double lit = mean(light[0], 40, OFF - 1);
-      const double dark = mean(light[1], 40, FRAMES - 1);
+      const double lit = MeanOf(light[0], 40, OFF - 1);
+      const double dark = MeanOf(light[1], 40, FRAMES - 1);
       std::string left;
       double after_eight = 0.;
       for (const uint32_t after : {1u, 4u, 8u, 20u, 40u, 60u, 90u}) {
@@ -615,6 +623,56 @@ class ReuseTest {
     }
     Ended(ran, "V-1: the plays");
   }
+  // V-5: a lamp that goes out or comes on at frame 60: how much of its light ReSTCV's colour still shows, or still misses, beside the
+  // same reuse without it, and with the fault that takes away what the kept path is worth today. Without NVIDIA's swap, which would show the
+  // new path in most of a still view. Once with the paths joined as they are, most at their first hit, where they keep the light they
+  // found, and once with every path walked again, where the kept path's worth follows the lamp, as with the game's hits, whose cells are
+  // written anew each frame: only there must the fault be seen.
+  void RestcvLag() {
+    constexpr uint32_t CHANGE = 60;
+    constexpr uint32_t FRAMES = CHANGE + 20;
+    constexpr double BAR = 0.05;
+    for (const bool walked : {false, true}) {
+      std::vector<Form> forms = {RestcvTest::ColourForm(false, Setting::UNBIASED), RestcvTest::ColourForm(true, Setting::UNBIASED), Named(RestcvTest::ColourForm(true, Setting::UNBIASED), "pair3tv_takes_todays")};
+      forms[2].time_defines = {"MUTANT_RESTCV_TAKES_TODAYS"};
+      std::vector<std::vector<double>> late(forms.size());  // the lamp's light too much or too little, a share of it
+      std::vector<std::string> said(forms.size());
+      double lit = 0.;
+      double dark = 0.;
+      for (size_t index = 0; index < forms.size(); ++index) {
+        forms[index].never_joined = walked;
+        std::array<std::vector<double>, 2> light = {std::vector<double>(FRAMES), std::vector<double>(FRAMES)};  // it goes out; it comes on
+        for (size_t on = 0; on < 2; ++on) {
+          if (!LightByFrame(std::format("restcv_lag_{}_{}_{}", forms[index].name, walked ? "walked" : "joined", on), LitRoom(false, on == 0 ? 0 : CHANGE, on == 0 ? CHANGE : FRAMES), forms[index], &light[on])) return Ended(false, "V-5: the plays");
+        }
+        lit = MeanOf(light[0], 40, CHANGE - 1);
+        dark = MeanOf(light[1], 40, CHANGE - 1);
+        for (size_t on = 0; on < 2; ++on) {
+          said[index] += (on == 0) ? " left after 1, 4, 8, 20 frames" : "; missing";
+          for (const uint32_t after : {1u, 4u, 8u, 20u}) {
+            const double seen = light[on][CHANGE - 1 + after];
+            late[index].push_back(((on == 0) ? seen - dark : lit - seen) / (lit - dark));
+            said[index] += std::format(" {:.1f}", 100. * late[index].back());
+          }
+        }
+      }
+      const auto over = [&](size_t index) {
+        double worst = -1.;
+        for (size_t at = 0; at < late[0].size(); ++at) worst = std::max(worst, late[index][at] - late[0][at]);
+        return worst;
+      };
+      const std::string how = walked ? "every path walked again" : "paths joined as they are";
+      Check(lit > dark * 1.02, std::format("V-5 {}: the lamp is {:.1f} % of the light", how, 100. * (lit - dark) / lit));
+      std::printf("     V-5 %s, pair3tc, %%:%s\n", how.c_str(), said[0].c_str());
+      Check(over(1) <= BAR, std::format("V-5 {}, pair3tv: at most {:.1f} points later than pair3tc (the bar 5); %:{}", how, 100. * over(1), said[1]));
+      const std::string fault = std::format("V-5 {}, control MUTANT_RESTCV_TAKES_TODAYS: {:.1f} points later than pair3tc; %:{}", how, 100. * over(2), said[2]);
+      if (walked) {
+        Check(over(2) > BAR, fault);
+      } else {
+        std::printf("     %s\n", fault.c_str());
+      }
+    }
+  }
   // P-4 with the spatial pass alone: no frame hangs on another, so 64 frames in a row are 64 samples.
   void PairsAlone() {
     Plays plays(&crew_, part_);
@@ -725,7 +783,7 @@ class ReuseTest {
 int main(int argc, char** argv) {
   using namespace tw_rt_pt;
   if (argc < 5) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_even | pair_above | pair_still | pair_time | restcv | restcv_light | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_even | pair_above | pair_still | pair_time | restcv | restcv_light | restcv_lag | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady\n");
     return 2;
   }
   CreateDirectoryA("planes", nullptr);

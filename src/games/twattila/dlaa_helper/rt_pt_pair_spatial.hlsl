@@ -67,7 +67,9 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       // src: ReSTCV SpatialReuse.cs.slang:396-443, :476-479, :499-507; whether a move brought light: PathReservoir.slang:327-332.
       // A partner whose path the firefly test emptied (count 0; without Ray Reconstruction only) has no say, as in the pick: the light the
       // test took away would come back through its colour. The authors have no such test.
+#if !defined(MUTANT_RESTCV_EMPTIED_SPEAKS)  // tests only
       if (other.M == 0.f) continue;
+#endif
       const float own_asked = own_target * own.M / PT_PARTNERS;
       const float own_part = (own_there > 0.f) ? 1.f - own_there * other.M / (own_there * other.M + own_asked) : 1.f;
       const float own_part_there = (own_there > 0.f) ? own_part : 0.f;

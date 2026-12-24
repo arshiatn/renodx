@@ -55,7 +55,8 @@ class RestcvTest {
   struct Verdict {
     size_t judged = 0;
     size_t off = 0;
-    size_t used = 0;  // pixels with a history, or with a partner
+    size_t used = 0;     // pixels with a history, or with a partner
+    size_t emptied = 0;  // partners the firefly test left without a path
     double worst = 0.;
   };
 
@@ -157,20 +158,25 @@ class RestcvTest {
     }
   }
 
-  // V-1b on a play's frames 1, 2, 3 and 20 (counted from 0: with a history), and its three faults, which must miss 1 % of the pixels.
+  // V-1b on a play's frames 1, 2, 3 and 20 (counted from 0: with a history), and its faults, which must miss 1 % of the pixels.
   void Colours(const View& view) {
     struct Case {
       const char* fault;
       bool neighbours;      // which pass shows it
-      bool letter = false;  // the kept path's share from its stored value (the authors' letter), else asked again (RTXDI's way)
-      bool changing = false;  // seen only where a lamp's light changes from frame to frame
+      bool letter = false;        // the kept path's share from its stored value (the authors' letter), else asked again (RTXDI's way)
+      bool walked = false;        // Form::never_joined, where a lamp's light changes: what a kept path is asked to be worth is not what it was kept with
+      bool firefly_test = false;  // Form::firefly_test, on the same view
     };
-    for (const Case& one : std::initializer_list<Case>{{"", true, true}, {"", true}, {"MUTANT_RESTCV_RATIO_DOWN", true}, {"MUTANT_RESTCV_OWN_WEIGHT_1", true}, {"MUTANT_RESTCV_EARLY_LAST", true}, {"MUTANT_RESTCV_NO_WAY_BACK", false}, {"MUTANT_RESTCV_TAKES_TODAYS", false, false, true}}) {
-      if (one.changing && view.at(0).lamps == view.at(1).lamps) continue;
+    for (const Case& one : std::initializer_list<Case>{{"", true, true}, {"", true}, {"MUTANT_RESTCV_RATIO_DOWN", true}, {"MUTANT_RESTCV_OWN_WEIGHT_1", true}, {"MUTANT_RESTCV_EARLY_LAST", true}, {"MUTANT_RESTCV_NO_WAY_BACK", false}, {.fault = "", .neighbours = true, .walked = true},
+                                                             {.fault = "MUTANT_RESTCV_TAKES_TODAYS", .neighbours = false, .walked = true}, {.fault = "", .neighbours = true, .firefly_test = true},
+                                                             {.fault = "MUTANT_RESTCV_EMPTIED_SPEAKS", .neighbours = true, .firefly_test = true}}) {
+      if ((one.walked || one.firefly_test) && view.at(0).lamps == view.at(1).lamps) continue;
       const bool right = one.fault[0] == '\0';
-      const std::string said = view.name + (one.letter ? ", by the authors' letter" : "");
+      const std::string said = view.name + (one.letter ? ", by the authors' letter" : "") + (one.walked ? ", every path walked again" : "") + (one.firefly_test ? ", with the firefly test" : "");
       Form form = ColourForm(true, Setting::SHIPPED);
       form.time_defines = {"PT_RESTCV_TEST"};
+      form.never_joined = one.walked;
+      form.firefly_test = one.firefly_test;
       if (one.letter) {
         form.time_defines.emplace_back("CONTROL_TIME_STORED_VALUE");
       }
@@ -230,6 +236,9 @@ class RestcvTest {
         Check(time.judged > 10'000 && time.used > 10'000 && time.off == 0, std::format("V-1b {}, over time: {} of {} pixels are not the authors' colour within 1e-4 ({} with a history, {} of them from another pixel; worst {:.2g})", said, time.off, time.judged, time.used, elsewhere, time.worst));
         Check(from_last > 1000 && foreign == 0, std::format("V-1b {}: {} of {} paths kept from last frame are not the named place's", said, foreign, from_last));
         Check(neighbours.judged > 10'000 && neighbours.used > 1000 && neighbours.off == 0, std::format("V-1b {}, over the neighbours: {} of {} pixels are not the authors' colour within 1e-4 ({} with a partner; worst {:.2g})", said, neighbours.off, neighbours.judged, neighbours.used, neighbours.worst));
+        if (one.firefly_test) {
+          Check(neighbours.emptied > 1000, std::format("V-1b {}: {} partners were left without a path", said, neighbours.emptied));
+        }
         continue;
       }
       const Verdict& shown = one.neighbours ? neighbours : time;
@@ -315,7 +324,10 @@ class RestcvTest {
         const Stored& neighbour = paths[partner];
         const PairSlot& here = slots[(PairTest::PlaceOf(pixel) * 3) + index];
         const PairSlot& there = slots[(PairTest::PlaceOf(partner) * 3) + index];
-        if (!(neighbour.M() > 0.f)) continue;  // emptied by RTXDI's firefly test, which the authors do not have: no say, as in the pick
+        if (!(neighbour.M() > 0.f)) {  // emptied by RTXDI's firefly test, which the authors do not have: no say, as in the pick
+          ++verdict->emptied;
+          continue;
+        }
         ++valid;
         const double prefix = Scalar(there.target) * there.jacobian;
         double local_canonical = 1.;

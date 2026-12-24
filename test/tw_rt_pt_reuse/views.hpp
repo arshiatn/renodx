@@ -131,6 +131,8 @@ struct Form {
   bool temporal_in_last_scene = false;  // the temporal pass meets the bodies where they were
   bool no_history = false;
   bool always_joined = false;  // every point may be joined to any surface, however near (the library's thresholds at 0)
+  bool never_joined = false;   // no path is joined at a surface it hit: each is walked again and reads today's light there
+  bool firefly_test = false;   // RTXDI's, which Ray Reconstruction switches off, at its strictest: a path brighter than its group's mean goes
 
   // The moves of a path a pixel pays for.
   uint32_t Moves() const { return (partners != 0) ? partners : 2 * neighbours; }
@@ -194,10 +196,14 @@ class Stage {
         constants->restirPT.bufferIndices.pad2 = std::bit_cast<uint32_t>(own_weight);
       }
       constants->flags |= form.module_defines.empty() ? 0u : twattila::dlaa_helper::PT_BODIES;
-      if (form.always_joined) {
+      if (form.always_joined || form.never_joined) {
         constants->restirPT.reconnection.reconnectionMode = RTXDI_PTReconnectionMode::FixedThreshold;
         constants->restirPT.reconnection.roughnessThreshold = 0.f;
-        constants->restirPT.reconnection.distanceThreshold = 0.f;
+        constants->restirPT.reconnection.distanceThreshold = form.never_joined ? 1e9f : 0.f;
+      }
+      if (form.firefly_test) {
+        constants->restirPT.boilingFilter.enableBoilingFilter = 1;
+        constants->restirPT.boilingFilter.boilingFilterStrength = 1.f;
       }
       if (form.no_history) {
         constants->flags &= ~twattila::dlaa_helper::PT_HISTORY;
