@@ -21,15 +21,17 @@
 //    confidence both blurs byte for byte the game's shaders; half size: what the pass leaves out (the sky) as without the chain.
 // P5 20 switches on and off, a new size, the device's end: no reference of ours left on the device; a chain that can not be
 //    made: the game's march, one log line, no try again until the row is switched. The game's bindings as they were.
-// P6 Ray Reconstruction's distance: within 0.5 % of the true length on 99 % of the hits 20 to 60 m away; 0 where its
-//    roughness guide is 0.25 or more; 65504 on the sky and where the confidence is under 0.01. Full and half size. Water: the
-//    same with the bed's guide (1) under it, 0 nowhere.
+// P6 Ray Reconstruction's distance: within 0.5 % of the true length on 99 % of the hits 20 to 60 m away, whatever its roughness
+//    guide (over 10000 of them from 0.25 on); 65504 where the confidence is under 0.01. What the pass does not draw (here the
+//    sky, given a guide of either kind): 65504 under 0.25, 0 from there on. Full and half size. Water: the same with the bed's
+//    guide (1) under it.
 // P8 no false hit beside the start: flat water to 600 m with waves in its normal: at most 1 % of its rays end within 2 pixels.
 // P9 the shine at a hit, in closed form: the light with it less the light without = the cube's colour x the pass's factor x the
 //    specular colour within 1e-3 of its size on 99.9 %; the same bits without it where the stencil is 3.
 // Must fail, each printed as "arm": P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection, the
 // gloss as the G-buffer holds it for the stored one (roughness 1 - w);
-// P8 the start on the surface (over 20 %); P9 the specular colour left out.
+// P6 the march's lengths left out from 0.25 on, 65504 without a ray at every roughness; P8 the start on the surface (over 20 %);
+// P9 the specular colour left out.
 // tests.exe <repo root> <reference.py's out folder> <the game's .cso folder> [time]
 // time: no bar; the GPU time of the three passes and their shares (a report, beside whatever else runs).
 #define RENODX_TW_TRACED_GI_FORM  // as the 64-bit add-on
@@ -1145,68 +1147,84 @@ void TestDistance(bool water) {
   const auto ours = Compute(__ssr_nvidia.data(), __ssr_nvidia.size());
   const Matrix view = View(shot);
   for (const bool half_size : {false, true}) {
-    NewFrame();
-    DrawReflections(scene, MakePass(scene, half_size), half_size, distance.uav.Get(), guide_texture.srv.Get());
-    Unbind();
-    // Which pixel this frame's march hit: the same march into 32 bits.
-    March(scene, ours.Get(), half_size, nv::internal::runtime.frame, light, length);
-    const auto written = Read<uint16_t>(distance.srv.Get());
-    const auto hits = Read<std::array<float, 4>>(light.srv.Get());
-    // The world place under a pixel's centre: floor, wall or nothing.
-    const auto place = [&](double x, double y, std::array<double, 3>* found) {
-      const std::array<double, 3> along = {(x / W * 2. - 1.) / SCALE_X, (1. - y / H * 2.) / SCALE_Y, 1.};
-      std::array<double, 3> direction = {};
-      for (int k = 0; k < 3; ++k) direction[k] = along[0] * view[k][0] + along[1] * view[k][1] + along[2] * view[k][2];
-      const double wall = 60. / direction[2];
-      double way = wall;
-      bool floor_met = false;
-      if (direction[1] < 0. && -10. / direction[1] < wall) {
-        way = -10. / direction[1];
-        floor_met = true;
+    const auto judge = [&](bool must_fail, const char* name) {
+      NewFrame();
+      DrawReflections(scene, MakePass(scene, half_size), half_size, distance.uav.Get(), guide_texture.srv.Get());
+      Unbind();
+      // Which pixel this frame's march hit: the same march into 32 bits.
+      March(scene, ours.Get(), half_size, nv::internal::runtime.frame, light, length);
+      const auto written = Read<uint16_t>(distance.srv.Get());
+      const auto hits = Read<std::array<float, 4>>(light.srv.Get());
+      // The world place under a pixel's centre: floor, wall or nothing.
+      const auto place = [&](double x, double y, std::array<double, 3>* found) {
+        const std::array<double, 3> along = {(x / W * 2. - 1.) / SCALE_X, (1. - y / H * 2.) / SCALE_Y, 1.};
+        std::array<double, 3> direction = {};
+        for (int k = 0; k < 3; ++k) direction[k] = along[0] * view[k][0] + along[1] * view[k][1] + along[2] * view[k][2];
+        const double wall = 60. / direction[2];
+        double way = wall;
+        bool floor_met = false;
+        if (direction[1] < 0. && -10. / direction[1] < wall) {
+          way = -10. / direction[1];
+          floor_met = true;
+        }
+        *found = {way * direction[0], way * direction[1], way * direction[2]};
+        return floor_met ? 1 : 2;
+      };
+      size_t judged = 0;
+      size_t good = 0;
+      size_t judged_rough = 0;
+      size_t rough = 0;
+      size_t rough_zero = 0;
+      size_t nothing = 0;
+      size_t nothing_far = 0;
+      double worst = 0.;
+      const UINT by = half_size ? 2 : 1;
+      for (UINT y = 0; y < H; ++y) {
+        for (UINT x = 0; x < W; ++x) {
+          const size_t index = size_t{y} * W + x;
+          const float value = Half(written[index]);
+          const bool rough_guide = guide[index] >= 0.25f;
+          if (depth[index] >= 1.f && rough_guide) {
+            ++rough;
+            rough_zero += (value == 0.f) ? 1 : 0;
+            continue;
+          }
+          if (half_size && depth[index] < 1.f && (x % 2 != ((y / 2) & 1u) || y % 2 != ((x / 2) & 1u))) continue;  // a texel's own pixel alone
+          const auto& hit = hits[size_t{y / by} * W + x / by];
+          if (depth[index] >= 1.f || hit[3] < 0.01f) {
+            if (depth[index] < 1.f && std::abs(hit[3] - 0.01f) < 1e-4f) continue;
+            ++nothing;
+            nothing_far += (value == 65504.f) ? 1 : 0;
+            continue;
+          }
+          if (hit[2] <= 0.f) continue;
+          std::array<double, 3> from = {};
+          std::array<double, 3> to = {};
+          if (place(x + 0.5, y + 0.5, &from) != 1 || place(hit[0] / hit[2] - 0.5, hit[1] / hit[2] - 0.5, &to) != 2) continue;
+          const double truth = std::sqrt((to[0] - from[0]) * (to[0] - from[0]) + (to[1] - from[1]) * (to[1] - from[1]) + (to[2] - from[2]) * (to[2] - from[2]));
+          if (truth < 20. || truth > 60.) continue;
+          ++judged;
+          judged_rough += rough_guide ? 1 : 0;
+          const double apart = std::abs(value / truth - 1.);
+          good += (apart <= 0.005) ? 1 : 0;
+          worst = std::max(worst, apart);
+        }
       }
-      *found = {way * direction[0], way * direction[1], way * direction[2]};
-      return floor_met ? 1 : 2;
+      Bar(judged > 10000 && judged_rough > 10000 && good >= 0.99 * judged && (rough > 10000) != water && rough == rough_zero && nothing > 10000 && nothing == nothing_far, must_fail,
+          std::format("P6 {}distance, {} size{}: {:.3f} % of {} hits 20 to 60 m away within 0.5 % (the worst {:.2f} %), {} of them rough; 0 on {} of {} rough pixels without a ray; 65504 on {} of {} without a hit", water ? "water over a rough bed, " : "",
+                      half_size ? "half" : "full", name, 100. * good / std::max<size_t>(judged, 1), judged, 100. * worst, judged_rough, rough_zero, rough, nothing_far, nothing));
     };
-    size_t judged = 0;
-    size_t good = 0;
-    size_t rough = 0;
-    size_t rough_zero = 0;
-    size_t nothing = 0;
-    size_t nothing_far = 0;
-    double worst = 0.;
-    const UINT by = half_size ? 2 : 1;
-    for (UINT y = 0; y < H; ++y) {
-      for (UINT x = 0; x < W; ++x) {
-        const size_t index = size_t{y} * W + x;
-        const float value = Half(written[index]);
-        if (!water && x >= W / 2) {
-          ++rough;
-          rough_zero += (value == 0.f) ? 1 : 0;
-          continue;
-        }
-        if (half_size && depth[index] < 1.f && (x % 2 != ((y / 2) & 1u) || y % 2 != ((x / 2) & 1u))) continue;  // a texel's own pixel alone
-        const auto& hit = hits[size_t{y / by} * W + x / by];
-        if (depth[index] >= 1.f || hit[3] < 0.01f) {
-          if (depth[index] < 1.f && std::abs(hit[3] - 0.01f) < 1e-4f) continue;
-          ++nothing;
-          nothing_far += (value == 65504.f) ? 1 : 0;
-          continue;
-        }
-        if (hit[2] <= 0.f) continue;
-        std::array<double, 3> from = {};
-        std::array<double, 3> to = {};
-        if (place(x + 0.5, y + 0.5, &from) != 1 || place(hit[0] / hit[2] - 0.5, hit[1] / hit[2] - 0.5, &to) != 2) continue;
-        const double truth = std::sqrt((to[0] - from[0]) * (to[0] - from[0]) + (to[1] - from[1]) * (to[1] - from[1]) + (to[2] - from[2]) * (to[2] - from[2]));
-        if (truth < 20. || truth > 60.) continue;
-        ++judged;
-        const double apart = std::abs(value / truth - 1.);
-        good += (apart <= 0.005) ? 1 : 0;
-        worst = std::max(worst, apart);
-      }
-    }
-    Bar(judged > 10000 && good >= 0.99 * judged && rough == rough_zero && nothing > 10000 && nothing == nothing_far, false,
-        std::format("P6 {}distance, {} size: {:.3f} % of {} hits 20 to 60 m away within 0.5 % (the worst {:.2f} %); 0 on {} of {} rough pixels; 65504 on {} of {} without a hit", water ? "water over a rough bed, " : "", half_size ? "half" : "full",
-                    100. * good / std::max<size_t>(judged, 1), judged, 100. * worst, rough_zero, rough, nothing_far, nothing));
+    judge(false, "");
+    if (water) continue;
+    auto& shader = nv::internal::runtime.objects.hit_distance;
+    const auto shipped = shader;
+    const std::pair<std::string, std::string> nvidia = {"cbuffer camera_VS_PS : register(b0)", "#define SSR_NVIDIA\ncbuffer camera_VS_PS : register(b0)"};  // as ssr_rr_hits_nvidia.cs
+    const std::string length_text = "(hit.y >= 0.01f) ? min(hit.x, SKY_HIT_DISTANCE) : SKY_HIT_DISTANCE";
+    shader = Compute(Compile("src/games/twattila/ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", {nvidia, {length_text, "(t_roughness.Load(int3(pixel, 0)) >= 0.25f) ? 0.f : (" + length_text + ")"}}));
+    judge(true, ", the march's lengths left out from 0.25 on");
+    shader = Compute(Compile("src/games/twattila/ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", {nvidia, {"RrHitDistanceWithoutRay(t_roughness.Load(int3(pixel, 0)))", "SKY_HIT_DISTANCE"}}));
+    judge(true, ", 65504 without a ray at every roughness");
+    shader = shipped;
   }
 }
 
