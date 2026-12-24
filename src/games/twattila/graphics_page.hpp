@@ -209,6 +209,7 @@ struct Bindings {
   bool has_scale_rows = true;
   bool has_dlss_auto = false;       // With the scale rows: DLSS's Auto mode (feature_settings.hpp AUTO_MODE).
   bool has_dlss_input = false;      // DLSS Input: a game whose readers of the lit scene are installed (InstallSceneReaders).
+  renodx::utils::settings::Setting* dlss_place_row = nullptr;  // A game's own row on where the upscaler runs, beside DLSS Input.
   bool has_dlss_sharpness = false;  // DLSS Sharpness (anti_aliasing.hpp InstallSharpener).
   bool has_object_motion = false;  // Without the scale rows: Object Motion Vectors still has an effect.
   bool lod_bias_at_game_scale = false;  // Without the scale rows: Texture LOD Bias follows the game's own scale.
@@ -751,6 +752,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .labels = {"Before Tone Mapping", "After, Linear", "After, Square Root"},
           .is_visible = dlss,
       });
+    }
+    if (b.dlss_place_row != nullptr) {
+      b.dlss_place_row->section = section;
+      b.dlss_place_row->is_visible = upscaling;
+      page.Add(b.dlss_place_row);
     }
     page.Take({.match = "AntiAliasingRayReconstruction", .section = section, .shown = dlss, .label = "DLSS Ray Reconstruction",
                .tooltip = "NVIDIA's denoiser for ray tracing in place of DLSS's usual model: much less noise in everything\n"

@@ -1,5 +1,15 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### DLSS before the depth of field (2026-12-24; built only, not run in game)
+
+- New row **DLSS Before Depth of Field (Experimental)**, off by default: DLSS, FSR and XeSS get the sharp picture and the depth of field
+  blurs theirs, as NVIDIA asks. The blur is cleaner and its edges stand still; very thin things before a blurred background can look
+  weaker. About 200 MB of video memory at 4K. The log says where the upscaler runs whenever that changes. It stays behind the depth of
+  field below 100% with DLSS Input on After, and with the game's own DLSS or without its TAA.
+  `test/tw_wh3_before_tm` holds it against the same frame at 100% and against NVIDIA's own filter.
+- Credit: NVIDIA Donut's temporal antialiasing, Copyright (c) 2014-2021 NVIDIA CORPORATION, MIT License (`DONUT_LICENSE.md`; it goes into
+  every zip with this add-on).
+
 ### Depth of field without noise (2026-12-23; built only, not run in game)
 
 - Fixed: **the game's depth of field no longer flickers with grain.** The game blurs each pixel with 29 or 30 random taps in a disc,

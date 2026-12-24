@@ -13,6 +13,7 @@ Texture2D<float4> t_image : register(t0);
 Texture2D<float2> t_blur_size : register(t1);
 Texture2D<float2> t_override_blur_size : register(t2);
 Texture2D<float4> t_table : register(t3);  // disc_table.cs_5_0.hlsl, bound by the addon
+Texture2D<float4> t_kept : register(t4);   // dof_keep.cs_5_0.hlsl, bound by the addon behind the upscaler: a = the second blur's size
 
 // Rendered fraction of the targets (1 = native / unknown).
 float2 RenderScale() {
@@ -20,10 +21,20 @@ float2 RenderScale() {
   return (scale.x > 0.f && scale.y > 0.f) ? min(scale, 1.f) : 1.f;
 }
 
+// The second blur: x its size, y how much of it stands in the depth of field's place. In battles and on the campaign map it is the fog's
+// (34719E09 writes x from the pixel's own depth, y 0). Behind the upscaler that depth is jittered as the depth of field's is, so x comes from
+// the same filter; y still lies in the render size's corner.
+float2 SecondBlur(float2 uv, float2 output_size) {
+  const float2 share = float2(SI.dof_input_share_x, SI.dof_input_share_y);
+  float2 blur = t_override_blur_size.SampleLevel(s_blur_size_s, (share.x == 0.f) ? uv : min(uv * share, share - (0.5f / output_size)), 0.f).xy;
+  if (share.x != 0.f) blur.x = t_kept.Load(int3(uv * output_size, 0)).a;
+  return blur;
+}
+
 // Radius in pixels of the disc the game's taps fill; 0: too small to see, the game takes the pixel as it is.
 float DiscRadius(float2 uv, float2 output_size, float2 image_size) {
   float blur = t_blur_size.SampleLevel(s_blur_size_s, uv, 0.f).x * SI.dof;  // DOF slider: 0 = off, like in-game off; the UI's blur stays
-  const float2 override_blur = t_override_blur_size.SampleLevel(s_blur_size_s, uv, 0.f).xy;
+  const float2 override_blur = SecondBlur(uv, output_size);
   blur = lerp(max(blur, override_blur.x), override_blur.x, override_blur.y);
   blur *= g_summed_area_table_blur_kernel_radius * 3.07692313f / output_size.x * RenderScale().y;  // scaled: as wide on screen as native
   if (!(blur >= 1.f / max(image_size.x, image_size.y))) return 0.f;

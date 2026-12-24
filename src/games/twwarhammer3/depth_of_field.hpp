@@ -36,7 +36,7 @@ namespace internal {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr UINT TABLE_SLOT = 3;   // dof_radius.hlsli's t_table
+constexpr UINT TABLE_SLOT = 3;   // dof_radius.hlsli's t_table and, one further, t_kept
 constexpr UINT DISC_BLOCK = 32;  // disc_blur.hlsli, disc_table.hlsli
 constexpr UINT DISC_COLUMNS = DISC_BLOCK + 1;
 constexpr UINT DISC_ROWS = 16;
@@ -54,7 +54,7 @@ struct Objects {
   std::array<UINT, 2> table_size = {};  // grows only: its readers don't need its size
   ComPtr<ID3D11ShaderResourceView> table_srv;
   ComPtr<ID3D11UnorderedAccessView> table_uav;
-  ComPtr<ID3D11ShaderResourceView> game_table_slot;  // what the game had at TABLE_SLOT, until the dispatch is done
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> game_slots;  // what the game had from TABLE_SLOT on, until the dispatch is done
   ComPtr<ID3D11Buffer> kernel_copy;                  // the game's constants for the log's line, from register kernel_first on
   UINT kernel_first = 0;
   bool failed = false;
@@ -74,7 +74,9 @@ static thread_local bool table_bound = false;
 }  // namespace internal
 
 // on_draw of both blurs. `injection`: shader_injection's bytes (it is pushed only after on_draw), `injection_slot` shared.h's register.
-inline bool OnDispatch(ID3D11DeviceContext* native, std::span<const std::byte> injection, UINT injection_slot, std::array<float, 2> render_scale) {
+// `kept`: dof_keep's texture of this frame while they stand behind the upscaler (dof_input_share_x above 0); else null, never read.
+inline bool OnDispatch(ID3D11DeviceContext* native, std::span<const std::byte> injection, UINT injection_slot, std::array<float, 2> render_scale,
+                       ID3D11ShaderResourceView* kept = nullptr) {
   using namespace internal;
   table_bound = false;
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
@@ -236,6 +238,7 @@ inline bool OnDispatch(ID3D11DeviceContext* native, std::span<const std::byte> i
     context1->CSSetShader(objects.any.Get(), nullptr, 0);
     const std::array<ID3D11ShaderResourceView*, 2> sizes = {views[1].Get(), views[2].Get()};
     context1->CSSetShaderResources(1, static_cast<UINT>(sizes.size()), sizes.data());
+    context1->CSSetShaderResources(TABLE_SLOT + 1, 1, &kept);
     context1->CSSetSamplers(0, 1, blur_size_sampler.GetAddressOf());
     context1->CSSetConstantBuffers1(0, 1, kernel.buffer.GetAddressOf(), &kernel.first, &kernel.count);
     context1->CSSetConstantBuffers(1, 1, objects.pass_constants.GetAddressOf());
@@ -254,8 +257,11 @@ inline bool OnDispatch(ID3D11DeviceContext* native, std::span<const std::byte> i
     context1->DispatchIndirect(objects.arguments.Get(), 0);
   }
 
-  native->CSGetShaderResources(TABLE_SLOT, 1, objects.game_table_slot.ReleaseAndGetAddressOf());
-  native->CSSetShaderResources(TABLE_SLOT, 1, objects.table_srv.GetAddressOf());
+  std::array<ID3D11ShaderResourceView*, 2> ours = {};
+  native->CSGetShaderResources(TABLE_SLOT, static_cast<UINT>(ours.size()), ours.data());
+  for (size_t slot = 0; slot < ours.size(); ++slot) objects.game_slots[slot].Attach(ours[slot]);
+  ours = {objects.table_srv.Get(), kept};
+  native->CSSetShaderResources(TABLE_SLOT, static_cast<UINT>(ours.size()), ours.data());
   table_bound = true;
   return true;
 }
@@ -263,15 +269,16 @@ inline bool OnDispatch(ID3D11DeviceContext* native, std::span<const std::byte> i
 // on_replace of both blurs: without its table our shader never runs.
 inline bool Replaces(reshade::api::command_list* /*cmd_list*/) { return internal::table_bound; }
 
-// on_drawn of both blurs: the game's own view back at the table's slot.
+// on_drawn of both blurs: the game's own views back at their slots.
 inline void OnDispatched(ID3D11DeviceContext* native) {
   using namespace internal;
   if (!table_bound) return;
   table_bound = false;
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   const std::unique_lock lock(state.mutex);
-  native->CSSetShaderResources(TABLE_SLOT, 1, state.objects.game_table_slot.GetAddressOf());
-  state.objects.game_table_slot.Reset();
+  const std::array<ID3D11ShaderResourceView*, 2> game = {state.objects.game_slots[0].Get(), state.objects.game_slots[1].Get()};
+  native->CSSetShaderResources(TABLE_SLOT, static_cast<UINT>(game.size()), game.data());
+  state.objects.game_slots = {};
 }
 
 inline void OnDestroyDevice(reshade::api::device* device) {

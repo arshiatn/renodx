@@ -151,6 +151,10 @@ struct ShaderInjectData {
   // 100% before the tone mapper); 0 else.
   float whole_picture_share_x;
   float whole_picture_share_y;
+  // dofcoc00, dofbg00, dof00, dof_any: the render size's share of the display while this frame's depth of field stands behind the upscaler (1 at
+  // 100%); 0: it stands before it, the game's place (taa_dlss.hpp).
+  float dof_input_share_x;
+  float dof_input_share_y;
 };
 
 #define SI shader_injection

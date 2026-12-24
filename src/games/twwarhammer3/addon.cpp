@@ -1639,6 +1639,29 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
       },                                           \
   }
 
+// Depth of field's first pass, its split by depth: DLSS Before Depth of Field runs the upscaler in front of it (taa_dlss.hpp). From there
+// on the picture has the display's size; the tone mapper sets the render scale again anyway.
+#define DepthOfFieldSplitShader(value)                                                                        \
+  {                                                                                                           \
+      value,                                                                                                  \
+      {                                                                                                       \
+          .crc32 = value,                                                                                     \
+          .code = __##value,                                                                                  \
+          .on_draw = [](auto* cmd_list) {                                                                     \
+            const auto share = twwarhammer3::taa_dlss::OnDepthOfFieldSplit(cmd_list);                         \
+            shader_injection.dof_input_share_x = share[0];                                                    \
+            shader_injection.dof_input_share_y = share[1];                                                    \
+            if (share[0] != 0.f) {                                                                            \
+              render_scale::Set(1.f, 1.f);                                                                    \
+            }                                                                                                 \
+            return true; },                                                                                   \
+          .on_drawn = [](auto* cmd_list) {                                                                    \
+            twwarhammer3::taa_dlss::OnDepthOfFieldSplitDrawn(                                                 \
+                reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()),                               \
+                shader_injection.dof_input_share_x != 0.f); },                                                \
+      },                                                                                                      \
+  }
+
 // Depth of field's two blurs: the disc's exact mean, with its table (depth_of_field.hpp).
 #define DepthOfFieldShader(value)                                                                             \
   {                                                                                                           \
@@ -1651,7 +1674,9 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
             return twwarhammer3::depth_of_field::OnDispatch(                                                  \
                 reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()),                               \
                 std::as_bytes(std::span(&shader_injection, 1)), SHADER_INJECTION_SLOT,                        \
-                {shader_injection.render_scale_x, shader_injection.render_scale_y}); },                       \
+                {shader_injection.render_scale_x, shader_injection.render_scale_y},                           \
+                (shader_injection.dof_input_share_x != 0.f ? twwarhammer3::taa_dlss::KeptDofLayers()          \
+                                                           : nullptr).Get()); },                              \
           .on_drawn = [](auto* cmd_list) {                                                                    \
             twwarhammer3::depth_of_field::OnDispatched(                                                       \
                 reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())); },                           \
@@ -1760,6 +1785,7 @@ void BuildRuntimeData() {
       RenderScaleShader(0x78E4CBF2), //battlefog01 (the half-resolution fog light's upsample)
 #endif
 #if FIX_DOF
+      DepthOfFieldSplitShader(0x2A0D335C), //dofcoc00
       DepthOfFieldShader(0xC7EBC4DD), //dofbg00
       DepthOfFieldShader(0x6307144B), //dof00
 #else
@@ -3865,6 +3891,7 @@ void ConfigureAddon() {
                                                      .tooltip = "Tells Ray Reconstruction where depth of field blurred the picture: less smearing there.\n"
                                                                 "Below 100% render scale only with DLSS Input on Before Tone Mapping.",
                                                      .labels = {"Off", "On"},
+                                                     .is_visible = [] { return !twwarhammer3::taa_dlss::RunsBeforeDof() && twattila::feature_settings::Reconstructing(aa_sliders); },
                                                  },
                                                  // FSR's (taa_dlss.hpp FsrReactive). Hidden: it does nothing until the helper's 2f-1 rows land
                                                  // (upscale_d3d12.hpp's 5th texture + GenerateReactiveMask, main.cpp's colour-before pass). Then
@@ -3892,6 +3919,16 @@ void ConfigureAddon() {
                                              .upscaler_status = twwarhammer3::taa_dlss::Status,
                                              .has_scale_rows = false,
                                              .has_dlss_input = true,
+                                             .dlss_place_row = new renodx::utils::settings::Setting{
+                                                 .key = "DlssBeforeDof",
+                                                 .binding = &twwarhammer3::taa_dlss::before_dof_row,
+                                                 .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                                                 .default_value = 0.f,
+                                                 .label = "DLSS Before Depth of Field (Experimental)",
+                                                 .tooltip = "Upscales the sharp picture and blurs it afterwards, as NVIDIA asks: calmer blur, steady edges.\n"
+                                                            "Very thin things before a blurred background can look weaker.",
+                                                 .labels = {"Off", "On"},
+                                             },
                                              .has_object_motion = true,
                                              .has_foliage_light = true,
                                              .lights_own_row = true});
