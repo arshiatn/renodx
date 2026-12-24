@@ -1173,7 +1173,7 @@ void BuildRuntimeData() {
           .label = "Peak",
           .section = "General",
           .tooltip = "Brightest output in nits.",
-          .min = 400.f,
+          .min = 100.f,
           .max = 10000.f,
           .is_visible = IsHdrOutput,
       },
@@ -2627,6 +2627,13 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .debug_view = static_cast<uint32_t>(std::clamp(aa_sliders.debug_view, 0.f, 1.f)),
       .dlss_square_root = aa_sliders.dlss_square_root != 0.f,
   });
+  // The game's own DLSS, no rays (they run with it too) and frame generation off, its window hidden: the shared textures and the
+  // helper's DLSS back, as Attila's (each present until the set is gone: Release waits for a warm-up's end); made again when one
+  // comes on.
+  if (const auto& bridge = twattila::dlaa_bridge::bridge; upscaler == 0 && frame_generation == 0 && !any_rays && bridge.width != 0
+      && bridge.shared != nullptr && bridge.shared->ready != 0 && twattila::frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
+    twattila::dlaa_bridge::Release(true);
+  }
   if (ray_tracing_installed) {
     // NRD reads the upscaler's motion and depth: only with the helper's.
     rays.nrd = rays.nrd && upscaler != 0;
