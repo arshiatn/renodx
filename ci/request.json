@@ -1,7 +1,7 @@
 {
- "commit": "0124c94c9eabd2fca426d5d43acc591522502407",
- "epoch": 1798151897,
- "asked": 1798151944,
+ "commit": "1ff8fa39ba3686db72c6c4884858241ce45f0a2f",
+ "epoch": 1798151298,
+ "asked": 1798152485,
  "jobs": [
   {
    "target": "tests",
@@ -9,7 +9,7 @@
   }
  ],
  "rows": [
-  "cluster_places"
+  "campaign_screen"
  ],
  "plants": []
 }
