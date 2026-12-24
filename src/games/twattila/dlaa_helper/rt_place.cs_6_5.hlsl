@@ -73,6 +73,7 @@ static const uint PLACE_HIDDEN = 2u;   // mask 0 while drawn
 static const uint PLACE_GRASS = 4u;    // GRASS_INSTANCE (most rays pass it), kept GRASS_KEPT_FRAMES off-screen
 static const uint PLACE_CUT_OUT = 8u;  // with PLACE_FOLIAGE: CUT_OUT_INSTANCE (a fence, a thatched wall: no light through it)
 static const uint PLACE_THIN = 16u;    // cloth: SOLID_INSTANCE, but the rays ask about it (rt_d3d12.hpp RECORDS_ASKED)
+static const uint PLACE_LISTED = 64u;  // dlaa_bridge.h RT_PLACE_LISTED: each once in its list, asked for no other at its place
 // In `sway_flags` beside rt_sway.hlsli's (dlaa_bridge.h RT_ONE_AT_A_PLACE): a kept instance goes where the frame placed another mesh.
 static const uint PLACE_ONE_AT_A_PLACE = 4u;
 // And dlaa_bridge.h RT_SCENE_OWN_MOTION: a kept instance judged by its own mesh's motion and its box.
@@ -445,7 +446,11 @@ void main(uint3 id : SV_DispatchThreadID) {
       uint job_flags;
       float3 position;
       if (DrawnInstance(item, row0, row1, row2, tail, key, job_flags, position)) {
-        slot_word = Claim(key, item);
+        if ((job_flags & PLACE_LISTED) != 0u) {
+          slot_word = ITEM_UNSLOTTED;
+        } else {
+          slot_word = Claim(key, item);
+        }
         // Every drawn instance's moves and places (its duplicates' too: the same cells, whichever owns the key).
         if (MovedByNeighbours() && (job_flags & (PLACE_GRASS | PLACE_FOLIAGE)) == 0u) {
           Insert(MovedKey(tail.x & FRAME_MASK, int2(floor(position.xz / MOVED_CELL_METRES))));
