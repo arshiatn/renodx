@@ -353,6 +353,16 @@ bool odd_sizes = false;
 bridge_ns::RenderSizes ultra_quality = {};
 
 void AnswerRequest(bridge_ns::Shared* shared) {
+  // As the real helper (main.cpp, set_handles): a new set's first request closes the last set's handles. Left open, they keep
+  // each set's shared 4K textures on the card to the program's end.
+  static uint32_t opened_generation = 0;
+  static std::vector<uint64_t> set_handles;
+  if (shared->generation != opened_generation) {
+    for (const uint64_t handle : set_handles) CloseHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)));
+    const auto& bridge = bridge_ns::bridge;
+    set_handles.assign(bridge.published_handles.begin(), bridge.published_handles.begin() + bridge.published_count);
+    opened_generation = shared->generation;
+  }
   shared->evaluated = 1;
   if (shared->render_sizes_request != 0) {
     ++size_requests;
@@ -918,10 +928,11 @@ int main(int count, char** arguments) {
     std::string rule = addon;
     std::erase(rule, '\r');
     const bool tone_told_before_alone = fault != "drawn"
-                                        && rule.contains("for (const uint32_t tone_mapper : {0xEE1DA45Cu, 0x32F67EF7u, 0x682B15EDu}) {\n"
-                                                         "    custom_shaders[tone_mapper].on_drawn = [](auto* cmd_list) {\n"
-                                                         "      if (twattila::anti_aliasing::internal::before_tone_map.load(std::memory_order_relaxed)) {\n"
-                                                         "        twattila::anti_aliasing::OnTonemapDrawn(cmd_list);\n");
+                                        && rule.find("for (const uint32_t tone_mapper : {0xEE1DA45Cu, 0x32F67EF7u, 0x682B15EDu}) {\n"
+                                                     "    custom_shaders[tone_mapper].on_drawn = [](auto* cmd_list) {\n"
+                                                     "      if (twattila::anti_aliasing::internal::before_tone_map.load(std::memory_order_relaxed)) {\n"
+                                                     "        twattila::anti_aliasing::OnTonemapDrawn(cmd_list);\n")
+                                               != std::string::npos;
     if (failures != 0) return finish();
     // A draw of shader `hash` into the lit scene, hooked where the table has it, as InstallSceneReaders registers it.
     const auto engine_draw = [&](const uint32_t& hash) {

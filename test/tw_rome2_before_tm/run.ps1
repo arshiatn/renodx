@@ -54,7 +54,8 @@ if ($Step -ne 'run') {
   New-Item -ItemType Directory -Force -Path $beforeRoot | Out-Null
   & git -C $root archive --format=tar -o (Join-Path $OutDir 'before.tar') $Before src/games/twrome2 src/games/twattila src/shaders
   if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
-  & tar.exe -xf (Join-Path $OutDir 'before.tar') -C $beforeRoot
+  # Windows' own: Git's tar, first in a bash's PATH, takes C: for a host.
+  & "$env:SystemRoot\System32\tar.exe" -xf (Join-Path $OutDir 'before.tar') -C $beforeRoot
   if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
   Remove-Item -LiteralPath (Join-Path $OutDir 'before.tar')
   & $exe compile $beforeRoot $root $csos
