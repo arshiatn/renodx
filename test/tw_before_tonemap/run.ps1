@@ -7,7 +7,10 @@
 # default the maintainer's excluded folder tools\tw\testbin\tw_before_tonemap\<worktree>). On the GPU at 3840 x 2160, each run
 # under its own shared ticket of tools\tw's GPU lock (2 GB VRAM, 2 GB RAM); -NoLock: the caller holds it.
 # Each build goes through tools\tw's build queue (lab\build_lock.py) and holds no ticket.
-param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @())
+# -Light <game folders, comma-separated>: bar G1 alone, for games that take the upscaler after their tone mapper, each with its own
+# built passes (build\<game>.include) and the lines of its Update() that say what the frame is. Each once more with a planted fault that
+# G1 must name: its linear_frame line gone; a game whose passes are compiled for light, with passes that are not (twwarhammer's).
+param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @(), [string]$Light = '')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -15,7 +18,7 @@ $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_before_tonemap') (Split-Path -Leaf $repairRoot) }
 $external = Join-Path $repairRoot 'external'
-if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h" }
+if (-not $Light -and -not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h" }
 
 # B1c: the last of the callbacks on the luma pass, so the particles' layer is in the scene first.
 $addon = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\addon.cpp'))
@@ -46,9 +49,9 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Set-Location -LiteralPath $OutDir
 
 # `$Root`: the src folders' root first (its src\games\twattila\anti_aliasing.hpp), then this tree (the test's headers).
-function Build-Test([string]$Root, [string]$Exe) {
+function Build-Test([string]$Root, [string]$Exe, [string[]]$Defines = @()) {
   & python -I -B $buildLock run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX `
-    /DWIN32=1 -Wno-deprecated-declarations /I $Root /I $repairRoot /I $Include /I "$external\reshade" `
+    /DWIN32=1 @Defines -Wno-deprecated-declarations /I $Root /I $repairRoot /I $Include /I "$external\reshade" `
     /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$Exe" `
     /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib `
     d3dcompiler.lib dxguid.lib | Out-Host
@@ -67,6 +70,42 @@ function Invoke-Test([string]$Exe, [string[]]$Arguments = @()) {
   }
   $lines | Out-Host
   return @{ Lines = $lines; Code = $code }
+}
+
+if ($Light) {
+  if (-not $NoLock) { Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force }
+  $failed = @()
+  foreach ($game in @($Light -split ',')) {
+    $source = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\$game\addon.cpp"))
+    $update = [regex]::Match($source, '(?s)auto aa_settings = twattila::feature_settings::AaSettings\(aa_sliders\);(.*?)twattila::anti_aliasing::Update\(swapchain, aa_settings\);')
+    if (-not $update.Success) { throw "$game`: its Update() has no anti-aliasing settings" }
+    $lines = @([regex]::Matches($update.Groups[1].Value, '(?m)^\s*aa_settings\.(frame_gamma|linear_frame) = [^;]*;') | ForEach-Object { $_.Value.Trim() })
+    $compiled = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\$game\aa_dlaa_prepare.cs_5_0.hlsl")).Contains('#define TW_AA_FRAME_LINEAR 1')
+    foreach ($planted in $false, $true) {
+      $name = "$game$(if ($planted) { '_planted' })"
+      $folder = Join-Path $OutDir $name
+      New-Item -ItemType Directory -Force -Path $folder | Out-Null
+      $Include = Join-Path $repairRoot "build\$(if ($planted -and $compiled) { 'twwarhammer' } else { $game }).include"
+      if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h" }
+      $used = $(if ($planted) { @($lines | Where-Object { $_ -notmatch 'linear_frame' }) } else { $lines })
+      if ($planted -and -not $compiled -and $used.Count -eq $lines.Count) { $failed += "$name`: no linear_frame line to take out"; continue }
+      [IO.File]::WriteAllLines((Join-Path $folder 'frame_light_lines.inc'), [string[]]$used)
+      "$name`: $($used -join ' ')$(if ($compiled) { ' (passes compiled for light)' })"
+      $lightExe = Join-Path $folder 'frame_light.exe'
+      if ((Build-Test $repairRoot $lightExe @('/DTW_FRAME_LIGHT', "/DTW_FRAME_LINEAR_PASSES=$([int]$compiled)", "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
+      $lightRun = Invoke-Test $lightExe
+      $red = @($lightRun.Lines | Where-Object { $_ -match '^FAIL G1 line' }).Count
+      if ($planted) {
+        if ($red -eq 0) { $failed += "$name`: NOT KILLED (by G1)" } else { "$name`: killed by G1" }
+      } elseif ($lightRun.Code -ne 0 -or -not ($lightRun.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "$name`: exit $($lightRun.Code)" }
+    }
+  }
+  if ($failed.Count) {
+    $failed | ForEach-Object { "FAIL $_" }
+    throw 'FRAME LIGHT: failed'
+  }
+  'FRAME LIGHT: ALL PASSED'
+  return
 }
 
 $exe = Join-Path $OutDir 'before_tonemap.exe'

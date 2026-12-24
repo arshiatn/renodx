@@ -85,6 +85,11 @@
 // W12 Ray Reconstruction refused by the helper: no copy, and the shared set is not made again.
 // W13 another display size and back, and another device: as W2.
 // `before_tonemap.exe W` runs these alone.
+// G1 (R-196; built with TW_FRAME_LIGHT for a game without Attila's table, run.ps1 -Light): what the upscalers get after the tone
+//     mapper with the frame's settings as that game's Update() states them (its own lines, cut from its addon.cpp) and its own built
+//     passes: in the HDR modes t00's light for DLSS K, FSR and XeSS, its root for L and M, SMAA and CMAA2 told that it is light;
+//     Rendering Mode SDR as before (a game whose passes are compiled for light: light there too). Greys 0.001 to 4, ratio 1 within
+//     1e-3, and the picture back within 3e-3.
 // F1-F6: FSR's masks for what is see-through (R-2671; bars set 12-23 before their data), the same battle under FSR:
 // F1  both masks = a C++ port of AMD's Unreal plugin (PostProcessFFX_FSR3CreateReactiveMask.usf :96-97, :168-170, :180-181, :206-210, its
 //     code's defaults 0.8, 1, 0.5) within 1/255 at every pixel, day and night light, 100 and 67 %; 0 where nothing see-through was
@@ -130,7 +135,12 @@
 
 #include "../tw_device.hpp"
 #include "src/games/twattila/anti_aliasing.hpp"
+#if defined(TW_FRAME_LIGHT)
+#define SI shader_injection
+#include "src/games/twattila/frame_gamma.hlsli"
+#else
 #include "src/games/twattila/particle_layer.hpp"
+#endif
 #include <embed/shaders.h>
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -437,7 +447,9 @@ int main(int count, char** arguments) {
   const bool masks_alone = count > 1 && std::string_view(arguments[1]) == "F";
   const bool before_alone = masks_alone || (count > 1 && std::string_view(arguments[1]) == "W");
   ComPtr<ID3DBlob> faulty_masks;
+#if !defined(TW_FRAME_LIGHT)
   aa::fsr_masks_shader = __aa_fsr_masks;
+#endif
   if (masks_alone && count > 3) {
     // A planted fault: the shipped text with one value changed.
     const std::string fault = arguments[2];
@@ -477,7 +489,9 @@ int main(int count, char** arguments) {
 
   auto& runtime = aa::internal::runtime;
   auto& bridge = bridge_ns::bridge;
+#if !defined(TW_FRAME_LIGHT)
   aa::internal::scene_readers = {.readers = READERS, .points_shaders = POINTS_SHADERS, .exposure_shader = __exposure};
+#endif
 
   // The fake helper: this process (its textures' handles duplicate into it), its answers given while the game waits.
   static bridge_ns::Shared shared = {};
@@ -648,6 +662,76 @@ int main(int count, char** arguments) {
   Clear(scene, SCENE);
   Clear(other, SCENE);
 
+#if defined(TW_FRAME_LIGHT)
+  // G1.
+  {
+    struct { float gamma_correction = 0.f; } shader_injection;
+    bool hdr = false;
+    [[maybe_unused]] const auto IsHDRMode = [&hdr] { return hdr; };
+    // The greys, each a value RGBA16F holds.
+    std::vector<HALF> texels(size_t{W} * H * 4);
+    for (size_t texel = 0; texel < size_t{W} * H; ++texel) {
+      std::fill_n(&texels[texel * 4], 3, XMConvertFloatToHalf(1e-3f * std::pow(4000.f, float(texel % 256) / 255.f)));
+      texels[(texel * 4) + 3] = XMConvertFloatToHalf(1.f);
+    }
+    constexpr float DENORMAL_STEP = 5.9604645e-8f;
+    struct Case { const char* name; aa::Method method; uint32_t preset; bool root; };
+    for (const Case& one : {Case{"DLSS K", aa::Method::DLAA, 11, false}, Case{"DLSS L", aa::Method::DLAA, 12, true}, Case{"DLSS M", aa::Method::DLAA, 13, true},
+                            Case{"FSR", aa::Method::FSR, 0, false}, Case{"XeSS", aa::Method::XESS, 0, false},
+                            Case{"SMAA", aa::Method::SMAA, 0, false}, Case{"CMAA2", aa::Method::CMAA2, 0, false}}) {
+      for (const bool hdr_mode : {true, false}) {
+        for (const float correction : {0.f, 1.f}) {
+          hdr = hdr_mode;
+          shader_injection.gamma_correction = correction;
+          aa::Settings aa_settings = {.method = one.method, .dlaa_preset = one.preset, .object_motion = false};
+#include "frame_light_lines.inc"
+          cold();
+          answer = Result::INPUT;
+          for (int index = 0; index < 4; ++index) {
+            present(aa_settings);
+            sun_draw();
+            context->UpdateSubresource(output.texture.Get(), 0, nullptr, texels.data(), W * 8, 0);
+            context->OMSetRenderTargets(1, output.rtv.GetAddressOf(), nullptr);
+            aa::OnTonemapDrawn(&commands);
+          }
+          const float encoding = TW_FRAME_GAMMA;
+          if (!aa::Upscales(one.method)) {
+            const float told = runtime.objects.uploaded.frame_gamma;
+            // A game's passes compiled for light read no gamma.
+            const bool right = TW_FRAME_LINEAR_PASSES || told == (hdr ? 1.f : encoding);
+            if (!right) std::printf("  G1 %s, %s, Gamma Correction %g: told gamma %g\n", one.name, hdr ? "HDR" : "SDR", correction, told);
+            CHECK("G1", right);
+            continue;
+          }
+          const bool ran = !evaluations.empty() && runtime.upscaled_frame == runtime.frame;
+          CHECK("G1", ran);
+          if (!ran) continue;
+          const bool light = hdr || TW_FRAME_LINEAR_PASSES;
+          const float power = (light ? 1.f : encoding) * (one.root ? 0.5f : 1.f);
+          const Picture input = {Read(bridge.color.texture.Get(), 8)};
+          const Picture result = {Read(output.texture.Get(), 8)};
+          float input_off = 0.f;
+          float result_off = 0.f;
+          for (UINT x = 0; x < 256; ++x) {
+            const float grey = XMConvertHalfToFloat(texels[size_t{x} * 4]);
+            const float expected = std::pow(grey, power);
+            for (UINT channel = 0; channel < 3; ++channel) {
+              const float off = std::abs(input.At(x, 0, channel) - expected);
+              if (expected >= 6.103515625e-5f || off > DENORMAL_STEP * 1.01f) input_off = std::max(input_off, off / expected);
+              result_off = std::max(result_off, std::abs(result.At(x, 0, channel) - grey) / grey);
+            }
+          }
+          const bool right = input_off <= 1e-3f && (!light || result_off <= 3e-3f);
+          std::printf("  G1 %s, %s, Gamma Correction %g: the input %.6f off t00's light ^ %.2f, the picture back %.6f off%s\n", one.name, hdr ? "HDR" : "SDR",
+                      correction, input_off, power, result_off, right ? "" : " RED");
+          CHECK("G1", right);
+        }
+      }
+    }
+  }
+  return finish();
+}
+#else
   // W1-W13: the picture before what is see-through, drawn as the game draws a battle's lit scene.
   {
     namespace layer = twattila::particle_layer;
@@ -2781,3 +2865,4 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
 
   return finish();
 }
+#endif  // TW_FRAME_LIGHT

@@ -236,6 +236,13 @@ int main(int argc, char** argv) {
       for (size_t pass = 0; pass < 4; ++pass) CHECK(SameBits(old_outputs[pass], new_outputs[pass]));
     }
     const auto corrected = Outputs(after, 2.2f, frame, depth, nvidia, nvidia);
+    // Troy and Pharaoh, all five passes compiled for light: 1 changes no bit either, so Settings::linear_frame says them nothing new (R-196).
+    if (compiled_linear(argv[pair + 1], 3)) {
+      const auto told_light = Outputs(after, 1.f, frame, depth, nvidia, nvidia);
+      for (size_t pass = 0; pass < 4; ++pass) CHECK(SameBits(old_outputs[pass], told_light[pass]));
+      CHECK(SameBits(old_edges, smaa_edges(after.smaa_edges.Get(), 1.f, frame)));
+      std::printf("1 %s: g_aa_frame_gamma 1: all five passes' bits as at 0\n", argv[pair + 1]);
+    }
     std::printf("1 %s: g_aa_frame_gamma 0 and 2: all five passes' bits the build before's (SMAA's edges at 2.2 too); CONTROL 2.2:", argv[pair + 1]);
     for (size_t pass = 0; pass < 4; ++pass) {
       CHECK(SameBits(old_outputs[pass], corrected[pass]) == compiled_linear(argv[pair + 1], pass));
