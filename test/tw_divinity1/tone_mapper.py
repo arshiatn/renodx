@@ -36,8 +36,7 @@ def sdr(shader, change=0.):
         for fade in (0., .3, 1.):
             ours = run(shader, scene, grade[:2] + (grade[2] + change,) + grade[3:], fade, rendering_mode=SDR)
             theirs = run(GAME_SHADER, scene, grade, fade)
-            # the 8-bit target's cut comes after the fade in the game, before it here: the same where the grade stays in 0 - 1
-            theirs[:, :3] = np.where((theirs[:, :3] < 0) | (theirs[:, :3] > 1 - fade), np.clip(run(GAME_SHADER, scene, grade)[:, :3], 0, 1) * (1 - fade), theirs[:, :3])
+            theirs[:, :3] = np.clip(theirs[:, :3], 0, 1)  # its 8-bit target's cut
             worst = max(worst, abs(ours - theirs).max())
     return 'largest difference %.7f' % worst, worst < 1e-5
 
@@ -150,7 +149,8 @@ MAIN = 'divinityoriginalsinenhanced/shaders/tonemap00_0x30A1D40D.ps_5_0.hlsl'
 HUE_LINE = 'HueTransfer(color, hable, SI.hue_clip)'
 # check -> its planted faults: a name and a source change (or, a callable, a wrong input); each must fail that check
 CHECKS = {
-    'sdr': (sdr, [('Hable D + .01', lambda: sdr(OURS, .01))]),
+    'sdr': (sdr, [('Hable D + .01', lambda: sdr(OURS, .01)),
+                  ('WIRING: the cut before the fade', [(MAIN, 'color = lerp(color, float4(0.f', 'color = lerp((SI.rendering_mode == RENDERING_MODE_SDR) ? saturate(color) : color, float4(0.f')])]),
     'extended': (extended, [('the grade\'s copy starts at white, not mid gray', [(TONE, 'color, 1.f, MID_GRAY, 1.5f', 'color, 1.f, 0.99f, 1.5f')])]),
     'psycho35': (psycho35, [('Shadow Contrast not fitted', [(TONE, '(SI.v35_shadow_contrast * level_shadow_contrast)', 'SI.v35_shadow_contrast')])]),
     'pair': (pair, [('Hue Clip Emulation 0', lambda: pair(OURS, hue_clip=0.)),
