@@ -58,7 +58,7 @@ $mutants = @(
   @('SUN_AMBIENT.ambient_normal', 'ambient_normal_roughness[id.xy] = packed_normal_roughness;', 'ambient_normal_roughness[id.xy] = NRD_FrontEnd_PackNormalAndRoughness(-normal, 1.f, 0.f);'),
   @('no flags AMBIENT.normal', "  view_z[id.xy] = depth;`n  const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;", "  view_z[id.xy] = depth;`n  const float4 guide_texel = guide_normals[pixel];"),
   @('BOUNCE.normal_id', '(normal, roughness, guide_texel.a)', '(normal, roughness, 0.f)'),  # no pixel says what it is
-  @('BOUNCE.normal', '  const float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide)', '  const float3 normal = (dot(guide, guide) > 0.5f) ? NrdNormal(guide, -guide, sun[uint2(1, 0)].xyz - position.xyz)'),  # turned to the camera
+  @('BOUNCE.normal', '    normal = normalize(guide);', '    normal = NrdNormal(guide, -guide, sun[uint2(1, 0)].xyz - position.xyz);'),  # turned to the camera
   @('REFLECT.roughness', 'const float roughness = sqrt(ReflectAlpha(', 'const float roughness = (ReflectAlpha('),
   @('BOUNCE_SH.direction', '  signal_direction[id.xy] = packed_direction;', ''),
   @('BOUNCE_SH.light', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, 1.f - bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)'),
