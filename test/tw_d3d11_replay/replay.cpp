@@ -32,6 +32,8 @@
 //   --chain 2 (--exact): ao.draw / bounce.sun_draw also run twice back to back, the second run reading the first's
 //     history (the frame one on, the host's inputs alone set again), the pair twice: run 2 byte equal both times, its
 //     outputs to --out's <event>~2, against --against's (3.5, S10)
+//   --settings-fault (--exact): a control, an older dump's longer ao.settings read one field off and its noise as it stands
+//     (old_settings.ps1)
 //   --log-shaders (--exact, never --time): each event's draws and dispatches with their bound shaders' CRCs, tagged by
 //     the open OwnPass (3.6, S6)
 //   --crumbs (--exact, never --time): each draw-hosted replay's passes one at a time, a "crumb" line as each finishes
@@ -1960,6 +1962,11 @@ static bool RunDraw(const auto& callback, const Data& data, const json& draw, bo
                                    .first_instance = draw["first_instance"]});
 }
 
+// Dumps outlive builds: OLD_REPLACEMENT is ssao00's replacement in the add-on of 12-04 (its CRC32), the first AO dumps' host.
+static constexpr uint32_t OLD_REPLACEMENT = 0x43FD228F;
+// --settings-fault: a control, one float too many before ShaderInjectData's nine gtvb_ fields, which nothing reads any more.
+static bool settings_fault = false;
+
 // Attila's AO pass as addon.cpp's AO_DRAWS has it (addon.cpp is the CPU builders' file: the table stays there); the self
 // test sets its synthetic pixel shader's CRC (N5, the pre-check's one exemption).
 static ao::AmbientOcclusionDraw ao_draw = {.shader_hash = 0xBD389EF1, .bitmask = __ao_bitmask, .upsample = __ao_upsample,
@@ -1977,17 +1984,34 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
   // and so the dump kept (pass_dump.hpp: a replacement's code). --older: another build's replacement, whose bytes are not known
   // here (the pass draws with its own shader; the event is only ever recorded in ssao00's draw).
   const auto& game_code = frame.copies[static_cast<size_t>(game_shader)].subresources[0].data;
-  if (renodx::utils::hash::ComputeCRC32(game_code.data(), game_code.size()) != ao_draw.shader_hash
+  const uint32_t game_crc = renodx::utils::hash::ComputeCRC32(game_code.data(), game_code.size());
+  if (game_crc != ao_draw.shader_hash && game_crc != OLD_REPLACEMENT
       && !std::ranges::equal(game_code, std::span<const uint8_t>(__0xBD389EF1)) && !accept_older) {
     return {.why = "the host's pixel shader is not ssao00 (nor the add-on's replacement of it)"};
   }
   auto settings = Bytes(frame, event, "ao.settings");
-  ShaderInjectData recorded = {};
-  if (!ReadSettings(settings, &recorded)) return {.why = std::format("ao.settings is {} bytes, ShaderInjectData {}", settings.size(), sizeof(ShaderInjectData))};
-  if (settings.size() != sizeof(recorded)) {
-    recorded.units_per_metre = 1.f;  // recorded before the field
-    settings.resize(sizeof(recorded));
-    std::memcpy(settings.data(), &recorded, sizeof(recorded));
+  // An older dump's settings stand at this build's places, by their size: 106 floats end before the one pass' nine, 115 and more
+  // hold them (118 was one branch's order: refused), --older reads any shorter one. Fields newer than the dump are off (0).
+  constexpr size_t KEPT_BYTES = offsetof(ShaderInjectData, gtvb_ratio);
+  constexpr size_t LONGER_BYTES = offsetof(ShaderInjectData, ssao_sky);
+  static_assert(KEPT_BYTES == 106 * sizeof(float) && LONGER_BYTES == 115 * sizeof(float), "a later field left its place");
+  const size_t dumped_bytes = settings.size();
+  const bool older = dumped_bytes == KEPT_BYTES || (dumped_bytes >= LONGER_BYTES && dumped_bytes < sizeof(ShaderInjectData))
+                     || (accept_older && dumped_bytes != 0 && dumped_bytes < sizeof(ShaderInjectData));
+  if ((dumped_bytes != sizeof(ShaderInjectData) && !older) || dumped_bytes == 118 * sizeof(float)) {
+    return {.why = std::format("ao.settings is {} bytes, ShaderInjectData {}", dumped_bytes, sizeof(ShaderInjectData))};
+  }
+  if (settings_fault) settings.insert(settings.begin() + KEPT_BYTES, sizeof(float), uint8_t{0});
+  settings.resize(sizeof(ShaderInjectData));
+  if (dumped_bytes <= offsetof(ShaderInjectData, units_per_metre)) {
+    constexpr float UNITS_PER_METRE = 1.f;  // recorded before the field
+    std::memcpy(settings.data() + offsetof(ShaderInjectData, units_per_metre), &UNITS_PER_METRE, sizeof(UNITS_PER_METRE));
+  }
+  // A dump without ao.noise (before 12-20) has its frame % 64 there, for another noise: this build's code of that frame
+  // (ao_pass.hpp Update).
+  if (!event["values"].contains("ao.noise") && !settings_fault) {
+    const float noise = (Value(event, "ao.temporal") != 0.0) ? static_cast<float>(1u + (Counter(event, "ao.frame") % TILE_TURNS)) : 0.f;
+    std::memcpy(settings.data() + offsetof(ShaderInjectData, ssao_frame), &noise, sizeof(noise));
   }
   // --case (3.5): ShaderInjectData's fields the levers and controls use, by name, into the injection's bytes.
   const json* values = CaseOf("ao.draw");
@@ -2101,8 +2125,9 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
     Restore(frame, twattila::depth_levels::internal::runtime.objects.texture.Get(), Find(frame, event, "before", "ao.levels"));
   }
 
-  // The callback reads these bytes: their check can't fail here (fed: not a check of the CPU state).
-  Expect(frame, event, {"ao.settings"});
+  // The settings are fed, an older dump's in this build's places: held to the dump's own bytes, the callback would leave the
+  // draw to the host's shader. No bytes to check.
+  Expect(frame, event, {});
   bool posted = false;
   const uint64_t drawn_before = runtime.drawn_frame;
   const size_t history_before = objects.history_index;
@@ -2200,7 +2225,13 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
     if (!ReadSettings(trace_constants, &traced)) return {.why = size_changed("bounce.constants_trace", trace_constants.size())};
     if (traced.texel_centre != 0.f) return {.why = "the rays traced it (constants_trace's texel_centre)"};
   }
-  if (Value(event, "bounce.directional") != 0.0 && Value(event, "bounce.ray_traced") != 0.0) return {.why = "Directional with rays set"};
+  // Directional Light Bounce after a frame the rays traced: the prepare took the top-left's normal, the replay takes the block's.
+  if (const auto prepare_constants = Bytes(frame, event, "bounce.constants_prepare");
+      Value(event, "bounce.directional") != 0.0 && prepare_constants.size() == sizeof(LightBounceConstants)) {
+    LightBounceConstants prepared = {};
+    std::memcpy(&prepared, prepare_constants.data(), sizeof(prepared));
+    if (prepared.directional == 0.f) return {.why = "Directional, the rays traced the frame before"};
+  }
   // A held frame's draw (rt_core TraceLightBounce `held`): it shows the last frame's bounce, from rays.
   const uint64_t held_frame = event["values"].value("bounce.held_frame", UINT64_MAX);
   if (held_frame == Counter(event, "bounce.frame")) return {.why = "a held frame's draw: the replay has no rays"};
@@ -4441,6 +4472,7 @@ int main(int argc, char** argv) {
     }
   }
   settle = std::ranges::find(arguments, "--settle") != arguments.end();
+  settings_fault = std::ranges::find(arguments, "--settings-fault") != arguments.end();
   log_shaders = std::ranges::find(arguments, "--log-shaders") != arguments.end();
   crumbs = std::ranges::find(arguments, "--crumbs") != arguments.end();
   const bool debug_layer = std::ranges::find(arguments, "--debug-layer") != arguments.end();

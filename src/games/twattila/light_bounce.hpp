@@ -1494,10 +1494,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       runtime.settings.region_width = trace_viewport.Width;
       runtime.settings.region_height = trace_viewport.Height;
       runtime.settings.level0_width = static_cast<float>(prepared_desc.Width);
-      // Directional Light Bounce's block normal only for the screen-space trace (the rays' predicted by their hook: they
-      // read the prepared normals too; should they fail, the screen-space trace takes the top-left's, w pinned there).
+      // Directional Light Bounce's block normal only for the screen-space trace: predicted by the last trace, as this one's
+      // is known only after the prepare. Not by the rays' hook: it stays installed with the rays off. The frame of a change
+      // has the other normal once.
       const internal::RayTracedTrace ray_traced = internal::ray_traced_trace.load(std::memory_order_relaxed);
-      runtime.settings.directional = ((objects.directional && ray_traced == nullptr) ? 1.f : 0.f);
+      runtime.settings.directional = ((objects.directional && !objects.traced_rays) ? 1.f : 0.f);
       upload("bounce.constants_prepare");
       native->OMSetBlendState(objects.replace_blend.Get(), nullptr, 0xFFFFFFFF);
       native->OMSetDepthStencilState(objects.no_depth.Get(), 0);

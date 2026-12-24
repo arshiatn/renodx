@@ -44,6 +44,8 @@
 // between: from call 17 each call's frame is one later) the same (r907fx2: the `smoothed` F+2 case, M37).
 // Part 3 (P3, Ryse's caller): tests_ryse.cpp.
 // Part 4 (P4, r907fx): the RENODX_TW_BOUNCE_STEP readout's mean against the light's own on an R11G11B10 checkerboard.
+// Part 6 (P6): Directional Light Bounce's block normal in the prepared geometry with the rays' hook installed, as in the
+// game: there while the screen-space trace runs, the top-left pixel's while the rays trace.
 // run.ps1 runs this exe twice: without the switch (parts 1-2 on the player's path, P4 skipped) and with it.
 // Every CHECK names its bar (run.ps1 kills a mutant only by a FAIL line naming one of its Kills bars).
 #include <windows.h>
@@ -1096,8 +1098,68 @@ int main() {
     }
   }
   twattila::dlaa_bridge::bridge.nrd_bounce = false;
-  bounce::SetRayTracedTrace(nullptr);
   settle("part 5");
+
+  // Part 6 (P6): part 5's stub stays installed, as rt_scene::Install leaves its hook. The G-buffer's normals lean 15 degrees
+  // to +x and -x in turn, column by column: a 2 x 2 block's mean faces the camera, its top-left pixel's does not.
+  {
+    std::vector<uint32_t> leaning(size_t{RENDER_WIDTH} * RENDER_HEIGHT);
+    for (size_t index = 0; index < leaning.size(); ++index) {
+      leaning[index] = ((index & 1u) == 0u) ? 0x80A080FBu : 0x805F80FBu;  // B8G8R8A8: x 160 or 95, y 128, z 251
+    }
+    const D3D11_TEXTURE2D_DESC normal_desc = {.Width = RENDER_WIDTH, .Height = RENDER_HEIGHT, .MipLevels = 1, .ArraySize = 1,
+                                              .Format = DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc = {.Count = 1},
+                                              .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA normal_data = {.pSysMem = leaning.data(), .SysMemPitch = RENDER_WIDTH * 4};
+    ComPtr<ID3D11Texture2D> normals;
+    ComPtr<ID3D11ShaderResourceView> normals_view;
+    CHECK("setup", SUCCEEDED(device->CreateTexture2D(&normal_desc, &normal_data, normals.GetAddressOf())));
+    CHECK("setup", normals && SUCCEEDED(device->CreateShaderResourceView(normals.Get(), nullptr, normals_view.GetAddressOf())));
+    const ComPtr<ID3D11Texture2D> light = Texture(device.Get(), RENDER_WIDTH, RENDER_HEIGHT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    const ComPtr<ID3D11RenderTargetView> light_rtv = make_rtv(light.Get());
+    auto& light_bounce = bounce::internal::runtime;
+    light_bounce.settings.strength = 1.f;
+    light_bounce.settings.scale = 2.f;
+    light_bounce.display_width = RENDER_WIDTH;
+    light_bounce.display_height = RENDER_HEIGHT;
+    light_bounce.directional = bounce::internal::DIRECTIONAL_BUILT;
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(RENDER_WIDTH), .Height = static_cast<float>(RENDER_HEIGHT), .MaxDepth = 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->PSSetShaderResources(0, 1, normals_view.GetAddressOf());
+    // The first frame of each stretch still has the other's normal: the second is read.
+    for (const bool rays : {false, true, false}) {
+      part5_rays = rays;
+      for (int draw = 0; draw < 2; ++draw) {
+        ++light_bounce.frame;
+        context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
+        sun_draw(&SUN);
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+      }
+      // The prepared geometry's middle texel: its normal's octahedral x (y's low 16 bits), 32767.5 facing the camera.
+      const D3D11_TEXTURE2D_DESC texel_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32_UINT,
+                                               .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+      const D3D11_BOX middle = {.left = RENDER_WIDTH / 4, .top = RENDER_HEIGHT / 4, .front = 0,
+                                .right = (RENDER_WIDTH / 4) + 1, .bottom = (RENDER_HEIGHT / 4) + 1, .back = 1};
+      ComPtr<ID3D11Texture2D> texel;
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      float lean = -1.f;
+      CHECK("setup", light_bounce.objects.prepared_geometry.texture && SUCCEEDED(device->CreateTexture2D(&texel_desc, nullptr, texel.GetAddressOf())));
+      if (texel && light_bounce.objects.prepared_geometry.texture) {
+        context->CopySubresourceRegion(texel.Get(), 0, 0, 0, 0, light_bounce.objects.prepared_geometry.texture.Get(), 0, &middle);
+        if (SUCCEEDED(context->Map(texel.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+          lean = static_cast<float>(static_cast<const uint32_t*>(mapped.pData)[1] & 0xFFFFu) - 32767.5f;
+          context->Unmap(texel.Get(), 0);
+        }
+      }
+      std::printf("Part 6: the rays %d: the prepared normal's x %.1f steps off the camera's direction\n", rays ? 1 : 0, lean);
+      CHECK("P6", light_bounce.objects.sh_traced == !rays);
+      CHECK("P6", rays ? (std::abs(lean - 6806.f) < 64.f) : (std::abs(lean) < 64.f));
+    }
+    light_bounce.directional = false;
+    context->PSSetShaderResources(0, 1, gbuffer[0].GetAddressOf());
+  }
+  bounce::SetRayTracedTrace(nullptr);
+  settle("part 6");
 
   if (failures != 0) {
     std::printf("BOUNCE KEPT FAIL (%d)\n", failures);
