@@ -940,7 +940,15 @@ class RtScene12 {
 #endif
     // Not for good: Windows refuses a process new devices for a while after GPU resets (ATN 2026-10-29: after four, "needs
     // DXR 1.1"); tried again at the next set.
-    if (const HRESULT made = device_ ? S_OK : D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf())); FAILED(made)) {
+    HRESULT made = device_ ? S_OK : D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf()));
+    // The process's own device can come back removed (fg_d3d12.hpp MakeOwnDevice): refused too, else its loss counts as a second
+    // GPU reset.
+    if (SUCCEEDED(made)) {
+      made = device_->GetDeviceRemovedReason();
+    }
+    if (FAILED(made)) {
+      device_.Reset();
+      info_queue_.Reset();
       status_ = std::format("Ray tracing: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
       return false;
     }
