@@ -1,15 +1,13 @@
 {
- "commit": "81172966825245ebdaa4abfb4dcb9073e42d3677",
- "epoch": 1798153888,
- "asked": 1798154572,
+ "commit": "efb901559ecf8205df2a26e820d8f2a0d3f5b657",
+ "epoch": 1798154006,
+ "asked": 1798154644,
  "jobs": [
   {
-   "target": "tests",
+   "target": "ruse",
    "arch": "x64"
   }
  ],
- "rows": [
-  "dlss_rows"
- ],
+ "rows": [],
  "plants": []
 }
