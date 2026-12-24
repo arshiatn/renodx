@@ -28,7 +28,7 @@ Buffer<uint4> records_last : register(t48);  // `records` as the last trace left
 #endif
 Texture2D<float4> positions : register(t1);  // world position, its distance from the camera (rt_positions; 0: sky)
 Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid), [1] the camera
-// The drawn triangles' own normals (the bridge's rt_geo_normal), and last frame's at previous_positions' slices; 0: none.
+// The drawn triangles' own normals (the bridge's rt_geo_normal), and last frame's: slices 0 and 1 as previous_positions', 2 as ambient_positions; 0: none.
 Texture2D<uint> geo_normals : register(t30);
 Texture2DArray<uint> previous_geo_normals : register(t31);
 // Per record: UV offset in uv_pool, normal offset in normal_pool, its mask's id | flags << 16 (RECORD_*), the alpha cut-off (asfloat).
@@ -253,14 +253,16 @@ static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse
 // rays begin (:24-25), so its ray is empty too; ours begin at 0. (Ended at the offset, they went past a near lamp's point into
 // the lit wall itself: a wall 3 to 5 m from the eye lost 9/10 of the light of a 0.25 m torch less than that before it.)
 float VisibilityReach(float reach, float offset) { return max(0.f, reach - 2.f * offset); }
-// Where the draw gave its place and its triangle's normal (FaceNormal) a pixel's rays start as RTXDI's do: from the place itself, the ray
-// begun SHADE_RAY_OFFSET or REUSE_RAY_OFFSET along it [NV: the same, :19-29, :84]; it ends no nearer than it begins (:25).
+// Where the draw gave its place and its triangle's normal (DrawnFace) a pixel's ray begins SHADE_RAY_OFFSET or REUSE_RAY_OFFSET along it [NV: the same,
+// :19-29, :84] and ends no nearer than it begins (:25).
 float PlaceReach(float reach, float offset) { return max(offset, reach - 2.f * offset); }
 // The bounce's and the reflections' first ray [NV: RTXDI FullSample LightingPasses/BrdfRayTracing.hlsl:66-69].
 float BounceRayTMin(float distance_to_camera) { return 0.001f * max(1.f, 0.1f * distance_to_camera); }
-// The ambient's, which RTXDI has not: off the place along its triangle's normal on the ray's side, by its distance [NV: vk_lod_clusters
-// shaders/render_shading.glsl:548-562; the ray's begin: render_pathtrace_raygen.glsl:343].
+// The ambient's [NV: vk_lod_clusters render_pathtrace_raygen.glsl:343].
 static const float AMBIENT_RAY_TMIN = 0.001f;
+// Off the drawn place along its triangle's normal on the ray's side, by its distance from the eye [NV: vk_lod_clusters shaders/render_shading.glsl:548-562,
+// for the sun, the ambient and the paths: render_pathtrace_raygen.glsl:314, :343, :898]. RTXDI's rays leave from the place itself, whose own error past
+// 3 km lets a third of them meet their own triangle.
 float3 OffsetRay(float3 place, float3 face, float3 direction) {
   return place + ((dot(direction, face) >= 0.f) ? face : -face) * (length(place) / 65536.f);
 }
@@ -1134,9 +1136,10 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
 
 // The drawn triangle's own normal out of its texel, an octahedron of 16 bits a part, 0 to 65534 [NV: Donut (MIT)
 // include/donut/shaders/utils.hlsli:80-119 octToNdirUnorm32; RTXDI FullSample RAB_Surface.hlsli:130]. False: the draw gave none (0), or
-// its plane is no surface of what it shows (from 0xFFFF0000 on, which no packed normal reaches: ../surface_targets.hpp FaceMark).
+// its plane is no surface of what it shows (from 0xFFFF0000 on, which no packed normal reaches: ../surface_targets.hpp FaceMark). Bit 16 is
+// no part of it: whether the draw is a plant's (../rt_positions.cs_5_0.hlsl).
 bool UnpackFace(uint texel, out float3 face) {
-  const float2 octahedron = saturate(float2(texel & 0xFFFFu, texel >> 16) / 65534.f) * 2.f - 1.f;
+  const float2 octahedron = saturate(float2(texel & 0xFFFFu, (texel >> 16) & 0xFFFEu) / 65534.f) * 2.f - 1.f;
   face = float3(octahedron, 1.f - abs(octahedron.x) - abs(octahedron.y));
   if (face.z < 0.f) face.xy = (1.f - abs(face.yx)) * select(face.xy >= 0.f, 1.f, -1.f);
   face = normalize(face);
@@ -1147,6 +1150,35 @@ bool UnpackFace(uint texel, out float3 face) {
 bool FaceNormal(int2 pixel, out float3 face) {
   return UnpackFace(geo_normals[pixel], face);
 }
+
+// What the draw gave a pixel's own rays: its triangle's normal, to the camera's side (0: none, then a start is a finished one and its ray begins at 0),
+// and whether it is a plant's, whose matt light comes from both sides.
+struct DrawnFace {
+  float3 normal;
+  bool plant;
+};
+static const DrawnFace NO_DRAWN_FACE = (DrawnFace)0;  // for a caller with a finished start
+DrawnFace DrawnFaceOf(uint texel) {
+  DrawnFace face;
+  if (!UnpackFace(texel, face.normal)) face.normal = 0.f;
+  face.plant = texel == 0xFFFFFFFFu || (texel < 0xFFFF0000u && (texel & 0x10000u) != 0u);  // a far tree's card is one without a normal
+  return face;
+}
+// Whether `direction` leaves under the drawn triangle.
+bool UnderTriangle(DrawnFace face, float3 direction) { return any(face.normal != 0.f) && dot(direction, face.normal) <= 0.f; }
+// A solid takes no light from under its triangle, whatever its shading normal says [NV: RTXDI FullSample RAB_Surface.hlsli:230, :316]. A plant's
+// matt light may come through it, its shine asks UnderTriangle
+// [NV: dx12_forest scene\light_sampling.h:141-187, a torch by the triangle's normal: a leaf's matt light alone; NRD-Sample_1222 RaytracingShared.hlsli:1037, :1229 the same by the vertex normal].
+bool UnderFace(DrawnFace face, float3 direction) { return !face.plant && UnderTriangle(face, direction); }
+// Where a pixel's ray leaves from and begins: `start` its kept start (at the drawn place: that place), `offset` one of the constants above.
+// A ray toward a point is aimed again from there, its length too [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:572-590], else it goes through
+// the point's own surface.
+float3 RayStart(float3 start, DrawnFace face, float3 direction) { return any(face.normal != 0.f) ? OffsetRay(start, face.normal, direction) : start; }
+float RayBegin(DrawnFace face, float offset) { return any(face.normal != 0.f) ? offset : 0.f; }
+// The same two toward a lamp or the sun at the surface on screen, `direction` of length 1, and nowhere else: the lift of round things (R-2638) changes
+// these alone.
+float3 LightRayStart(float3 start, DrawnFace face, float3 direction) { return RayStart(start, face, direction); }
+bool UnderLitFace(DrawnFace face, float3 direction) { return UnderFace(face, direction); }
 
 Neighbours LoadNeighbours(int2 pixel) {
   const int2 last = int2(width, height) - 1;
@@ -1320,11 +1352,13 @@ float3 DiskPoint(float3 axis, float radius, float2 u) {
 
 // A spot of the surface a planar pixel shows, `spot` (each -0.5 to 0.5) across it, from its centre: several rays a pixel
 // (Ray Tracing at Output Resolution) start from the output pixels it stands for. Half its neighbours' span each way.
-float3 PixelSpot(int2 pixel, float2 spot) {
+// [OURS OP-061: several spots a pixel.] On the drawn triangle's own plane where there is one, else a spot between two triangles starts under its own.
+float3 PixelSpot(int2 pixel, float2 spot, DrawnFace face) {
   const int2 last = int2(width, height) - 1;
   const float3 across = positions[clamp(pixel + int2(1, 0), 0, last)].xyz - positions[clamp(pixel - int2(1, 0), 0, last)].xyz;
   const float3 down = positions[clamp(pixel + int2(0, 1), 0, last)].xyz - positions[clamp(pixel - int2(0, 1), 0, last)].xyz;
-  return (across * spot.x + down * spot.y) * 0.5f;
+  const float3 off = (across * spot.x + down * spot.y) * 0.5f;
+  return off - face.normal * dot(off, face.normal);
 }
 
 // The `ray`th of a pixel's spots (R2 sequence turned by `turn`), each axis -0.5 to 0.5.

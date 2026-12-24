@@ -27,8 +27,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(), DiReservoirParameters(), id.xy, DI_INITIAL_ARRAY);
     return;
   }
-  // The pixel's rays start where rt_lights' do: at the place itself where the draw gave it and its triangle's normal, as RTXDI's (kept in w);
-  // elsewhere off a planar surface along the normal from the depth, else toward the camera [OURS, by the game: a place from its 24-bit
+  // The pixel's rays start where rt_lights' do: where the draw gave its place and its triangle's normal that place is kept (w 1) and each ray takes its own
+  // step from it (rt_scene.hlsli RayStart), the sun's too; elsewhere off a planar surface along the normal from the depth, else toward the camera [OURS, by the game: a place from its 24-bit
   // depth lies before or behind its triangle] (past a hidden shape with Rays Start Past Hidden Shapes), stored for every DI pass that loads this surface,
   // as its own or as a neighbour, this trace or the next (B1). Ours: kept as a half-float offset (8 bytes a pixel; at
   // most ~0.7 mm off for StartPast's 1.5 m, under SurfaceOffset's 3 mm) and used rounded here too, so every pass's
@@ -36,9 +36,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float4 position = float4(surface.position, surface.depth);
   const float3 normal = SurfaceNormal(int2(id.xy), position);
   const float4 start_place = StartPlace(position);
-  surface.at_place = DrawnPlace(int2(id.xy), start_place);
+  surface.face = DrawnFaceAt(int2(id.xy), start_place);
+  const bool at_place = any(surface.face.normal != 0.f);
   float3 start;
-  if (surface.at_place) {
+  if (at_place) {
     start = PastHidden(start_place);
   } else {
     start = StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place);
@@ -46,11 +47,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   // On drawn ground the offset is metres (StartPlace) and its rounding past LeavingOrigin's step: that far off along the normal first.
   if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));
   const float3 offset = f16tof32(f32tof16(start - position.xyz));
-  di_origin[DiParity()][id.xy] = float4(offset, surface.at_place ? 1.f : 0.f);
+  di_origin[DiParity()][id.xy] = float4(offset, at_place ? 1.f : 0.f);
   surface.origin = position.xyz + offset;
   if ((di_flags & DI_SUN) != 0u) {
-    float sun_t_min;
-    float3 sun_start = PixelSunStart(int2(id.xy), start_place, normal, sun[uint2(0, 0)].xyz, sun_t_min);
+    float3 sun_start = start;
+    if (!at_place) sun_start = PixelSunStart(start_place, normal, sun[uint2(0, 0)].xyz);
     if (OnTracedGround(start_place)) sun_start += normal * (length(sun_start - position.xyz) * (1.f / 1024.f));
     const float3 sun_offset = f16tof32(f32tof16(sun_start - position.xyz));
     di_sun_origin[DiParity()][id.xy] = float4(sun_offset, 0.f);

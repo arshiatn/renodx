@@ -142,6 +142,11 @@ float4 LastTracePosition(uint2 pixel) {
                     trace_step);
 }
 
+// The drawn triangle's normal there.
+DrawnFace LastTraceFace(int2 pixel) {
+  return DrawnFaceOf(previous_geo_normals[int3(pixel, ((path_flags & PATH_AMBIENT_KEPT) != 0u) ? previous_positions_slice : 2u)]);
+}
+
 // Last frame's (the paths').
 float4 KeptPosition(uint2 pixel) {
   return MovedPlace(previous_positions[uint3(pixel, previous_positions_slice)], history_step);
@@ -295,10 +300,11 @@ float3 PastHidden(float4 position) {
   return any(past != before) ? past : position.xyz;
 }
 
-// Whether a pixel's rays start at its place itself: its draw gave the place and its triangle's normal.
-bool DrawnPlace(int2 pixel, float4 start_place) {
-  float3 face;
-  return !OnTracedGround(start_place) && FaceNormal(pixel, face);
+// What the draw gave this frame's pixel. With a normal its rays leave from the drawn place (RayStart).
+DrawnFace DrawnFaceAt(int2 pixel, float4 start_place) {
+  DrawnFace face = NO_DRAWN_FACE;
+  if (!OnTracedGround(start_place)) face = DrawnFaceOf(geo_normals[pixel]);
+  return face;
 }
 
 // Whether the surface the last trace showed at `place` (w its distance), its rays' start `start`, is gone from there in this
@@ -309,9 +315,9 @@ bool DrawnPlace(int2 pixel, float4 start_place) {
 // normal, not its length, for a start toward a low sun runs along the surface and a step under half that length already covers it.
 // No nearer than either place is known (DepthPlaceError, along the camera's way). A place off this picture says nothing: still, as
 // Remix's objects without a motion. Asked of the history's own surface: of a pixel's last place instead, every place just uncovered
-// counts as moved (0.8 % of the torches' light lost there under a moving camera). `at_place`: its rays start at the place itself (DrawnPlace);
-// a quarter of a pixel then stands for the start's part, the step the bounce's own start has.
-bool SurfaceGone(float4 place, float3 start, bool at_place = false) {
+// counts as moved (0.8 % of the torches' light lost there under a moving camera). `face`: its own (NO_DRAWN_FACE: `start` is a finished one); with a
+// normal its kept start is the place, and the step is the one its rays take (OffsetRay).
+bool SurfaceGone(float4 place, float3 start, DrawnFace face) {
   const float4 clip = ClipOf(place.xyz, view_projection);
   if (!(clip.w > 0.f)) return false;
   const float2 seen = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f + jitter_words.xy + jitter.zw / clip.w;
@@ -325,7 +331,7 @@ bool SurfaceGone(float4 place, float3 start, bool at_place = false) {
     const float4 now = positions[at];
     if (!(now.w > 0.f)) continue;
     const float3 normal = SurfaceNormal(at, now);  // the depth's, no normal map in it
-    const float stands_off = at_place ? QuarterPixel(place.xyz) : min(abs(dot(start - place.xyz, normal)), SurfaceOffset(place.w));
+    const float stands_off = any(face.normal != 0.f) ? length(place.xyz) / 65536.f : min(abs(dot(start - place.xyz, normal)), SurfaceOffset(place.w));
     if (abs(dot(now.xyz - place.xyz, normal)) <= max(0.5f * stands_off, abs(dot(error, normal)))) return false;
   }
   return true;
@@ -387,12 +393,15 @@ float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
   return start + ((dot(normal, toward) >= 0.f) ? normal : -normal) * QuarterPixel(position.xyz);
 }
 
-// The same with its ray's begin, `t_min`: where the draw gave its place and its triangle's normal the place itself (PlaceReach's comment),
-// elsewhere the start above and 0.
+// The same with its ray's begin, `t_min`: where the draw gave its place and its triangle's normal off that place, elsewhere the start above and 0.
+// No question whether the sun stands under the triangle: the ray decides, as in the sample the start comes from [NV: vk_lod_clusters
+// render_pathtrace_raygen.glsl:835, :849, render_raytrace_clusters_hit.glsl:203-212: the shading normal alone, then the ray from offsetRay's start]. The
+// game multiplies with its own normal, and that question would paint a sail's coarse triangles black where it still sees the sun.
 float3 PixelSunStart(int2 pixel, float4 position, float3 normal, float3 toward, out float t_min) {
-  if (DrawnPlace(pixel, position)) {
+  const DrawnFace face = DrawnFaceAt(pixel, position);
+  if (any(face.normal != 0.f)) {
     t_min = SHADE_RAY_OFFSET;
-    return PastHidden(position);
+    return LightRayStart(PastHidden(position), face, toward);
   }
   t_min = 0.f;
   return PixelSunStart(position, normal, toward);

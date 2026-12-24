@@ -39,21 +39,21 @@ SunPixel SunPixelAt(int2 pixel, float4 position, bool near_grass) {
 
 // The solid ray: "if unsure, assume the light is visible"; see-through and cut-out things are left out (cloth is built not
 // opaque). [NV: RTXDI RAB_VisibilityTest.hlsli GetConservativeVisibility]
-// `at_place`: `origin` is the drawn place itself (rt_camera.hlsli DrawnPlace), the ray begins REUSE_RAY_OFFSET from it.
+// `origin`: the kept start of the surface whose drawn triangle is `face` (rt_scene.hlsli RayStart).
 // `last` (LAST_SCENE_PASS alone): the same ray in the last trace's scene [NV: RTXDI FullSample the same file, :71-77].
 // CONTROL_SUN_SOLID_ALL (tests): cloth and leaves block too. Must fail A-8c.
 #if defined(LAST_SCENE_PASS)
-bool SunSeenConservative(float3 origin, float3 direction, bool at_place = false, bool last = false) {
+bool SunSeenConservative(float3 origin, float3 direction, DrawnFace face, bool last = false) {
 #else
-bool SunSeenConservative(float3 origin, float3 direction, bool at_place = false) {
+bool SunSeenConservative(float3 origin, float3 direction, DrawnFace face) {
 #endif
 #if defined(CONTROL_SUN_SOLID_ALL)
   return !Occluded(origin, direction, 1.0e4f, NO_GRASS_SMOKE);
 #else
   RayDesc ray;
-  ray.Origin = origin;
+  ray.Origin = LightRayStart(origin, face, direction);
   ray.Direction = direction;
-  ray.TMin = at_place ? REUSE_RAY_OFFSET : 0.f;
+  ray.TMin = RayBegin(face, REUSE_RAY_OFFSET);
   ray.TMax = 1.0e4f;
 #if defined(LAST_SCENE_PASS)
   if (last) ray.Origin -= trace_step.xyz;  // that scene stands from its own trace's eye (0: none)
@@ -86,7 +86,7 @@ float SunSeen(SunPixel pixel, float3 start, float3 direction, out float3 colour,
     RayDesc ray;
     ray.Origin = start;
     ray.Direction = direction;
-    ray.TMin = (t_min > 0.f) ? t_min : min(GRASS_SELF_SURFACE_OFFSETS * SurfaceOffset(StartDistance(pixel.position)), GRASS_SELF_REACH);
+    ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * SurfaceOffset(StartDistance(pixel.position)), GRASS_SELF_REACH);
     ray.TMax = min(GRASS_SHADOW_HEIGHT / max(direction.y, 1.0001413e-3f), GRASS_SHADOW_REACH);
     SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) grass;
     grass.TraceRayInline(scene, scene_ray_flags, GRASS, ray);

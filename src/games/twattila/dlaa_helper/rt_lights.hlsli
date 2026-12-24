@@ -40,8 +40,8 @@ float PickWeight(uint light, float3 origin, float3 normal, bool planar) {
 
 // Whether a ray from `from` reaches local light `light` (it ends at VisibilityReach); `soft`: to a point of
 // its sphere (light_size; LightPoint, as the DI passes), picked by `pixel` and `index` (rt_scene.hlsli DIM_LIGHT_DISK's). Kind A
-// (D-3 O-2, R-710): OCCLUDED_KIND_A. `at_place`: `from` is the drawn place itself (rt_camera.hlsli DrawnPlace).
-bool LightRayReaches(uint light, float3 from, bool soft, uint2 pixel, uint index, bool at_place) {
+// (D-3 O-2, R-710): OCCLUDED_KIND_A. `face`: the pixel's drawn triangle; with one `from` is its place (rt_scene.hlsli RayStart).
+bool LightRayReaches(uint light, float3 from, bool soft, uint2 pixel, uint index, DrawnFace face) {
   float3 light_point = lights[light].xyz;
   if (soft) {
     float chance;
@@ -51,6 +51,10 @@ bool LightRayReaches(uint light, float3 from, bool soft, uint2 pixel, uint index
   }
   const float3 to_light = light_point - from;
   const float light_distance = length(to_light);
-  return !OCCLUDED_KIND_A_FROM(from, to_light / light_distance, at_place ? SHADE_RAY_OFFSET : 0.f,
-                               at_place ? PlaceReach(light_distance, SHADE_RAY_OFFSET) : VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
+  if (UnderLitFace(face, to_light / light_distance)) return false;
+  const float3 start = LightRayStart(from, face, to_light / light_distance);
+  const float3 to_point = light_point - start;  // aimed again from where the ray leaves
+  const float reach = length(to_point);
+  return !OCCLUDED_KIND_A_FROM(start, to_point / max(reach, 1e-6f), RayBegin(face, SHADE_RAY_OFFSET),
+                               any(face.normal != 0.f) ? PlaceReach(reach, SHADE_RAY_OFFSET) : VisibilityReach(reach, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
 }
