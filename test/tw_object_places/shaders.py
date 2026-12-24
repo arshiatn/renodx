@@ -1,7 +1,8 @@
 # The helper's shaders of the test: rt_place and rt_kept_boxes as they are, rt_place with one planted fault and as it was before
-# RT_PLACE_LISTED (B16). rt_kept_boxes must be the same bytes as before.
+# RT_PLACE_LISTED (B16). rt_kept_boxes must be the same bytes as before. And rt_core.hpp as it was before, for streams.cpp's second program
+# (base.yaml, the compiler's file overlay).
 # shaders.py <repository> <out folder> <dxc.exe>
-import pathlib, shutil, subprocess, sys
+import json, pathlib, shutil, subprocess, sys
 
 repo, out, dxc = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 FOLDER = "src/games/twattila/dlaa_helper"
@@ -33,3 +34,8 @@ for name, kernel, change in BUILDS:
 if (out / "kept_boxes.cso").read_bytes() != (out / "kept_boxes_base.cso").read_bytes():
     sys.exit("B16 FAIL: rt_kept_boxes is not the bytes it was")
 print("B16 PASS rt_kept_boxes is the bytes it was")
+core = "src/games/twattila/rt_core.hpp"
+(out / "rt_core_base.hpp").write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{BASE}:{core}"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout)
+(out / "base.yaml").write_text(json.dumps({"version": 0, "case-sensitive": "false", "use-external-names": "false", "roots": [
+    {"name": (repo / core).parent.resolve().as_posix(), "type": "directory", "contents": [
+        {"name": "rt_core.hpp", "type": "file", "external-contents": (out / "rt_core_base.hpp").resolve().as_posix()}]}]}, indent=1), encoding="utf-8")

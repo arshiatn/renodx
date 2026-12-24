@@ -51,6 +51,8 @@ for name, old, new in (
     ("2 a frame late", "    if (build_texels != 0) {\n      runtime.placements.push_back(", "    if (build_texels != 0 && test_fault != 2) {\n      runtime.placements.push_back("),
     ("3 a cut from 25 m", "> KEPT_MOVE_LIMIT;", "> ((test_fault == 3) ? 25.f : KEPT_MOVE_LIMIT);"),
     ("4 a cut by a turn", "(kept_cut ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u)", "((kept_cut || test_fault == 4) ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u)"),
+    ("6 a group of one by its object's matrix", "host.object_engine != nullptr && shader.layout == nullptr && shader.key_family == 0u",
+     "host.object_engine != nullptr && (shader.layout == nullptr || test_fault == 6) && shader.key_family == 0u"),
     ("5 b12 and b13 without their ranges", "      Context1(native, shader.hash)->VSSetConstantBuffers1(UNREAL_CONSTANTS_SLOT, 2, game_row_constants.data(), game_row_firsts.data(), game_row_counts.data());",
      "      if (test_fault == 5) { native->VSSetConstantBuffers(UNREAL_CONSTANTS_SLOT, 2, game_row_constants.data()); } else { Context1(native, shader.hash)->VSSetConstantBuffers1(UNREAL_CONSTANTS_SLOT, 2, game_row_constants.data(), game_row_firsts.data(), game_row_counts.data()); }"),
 ):
