@@ -10353,7 +10353,6 @@ class RtScene12 {
   static_assert(TRACE_GRASS_BLOCKER_FIRST == dlaa_bridge::RT_ONE_AT_A_PLACE);
   static constexpr uint32_t RECORD_GRASS = 8;
   static constexpr uint32_t RECORD_LEAF = 16;
-  static constexpr uint32_t RECORD_SOLID_CUT_OUT = 8192;  // above the mask's bits (RECORD_MASK_BITS)
   static constexpr uint32_t RECORD_THIN_TWICE = 16384;
   // Records whose triangles the rays ask about: alpha-tested ones, and cloth, which lets light through [NV: Donut builds
   // every material but its opaque ones so, for RTXDI's ConsiderTransparentMaterial].
@@ -11026,7 +11025,6 @@ class RtScene12 {
   static constexpr uint32_t RECORD_MASK_BITS = 0x7F;
   static_assert((RECORD_MASK_BITS << 16) == dlaa_bridge::RT_MASK_REWRITTEN - (1u << dlaa_bridge::RT_MASK_CHANNEL_SHIFT), "the bits below the bakes' own");
   static_assert((RECORD_LEAF << 16) == 1u << (RECORD_MASK_SHIFT - 1), "the leaves' flag is the last one below the mask's bits");
-  static_assert((RECORD_SOLID_CUT_OUT << 16) > (RECORD_MASK_BITS << RECORD_MASK_SHIFT));
   static constexpr uint32_t RecordWord(uint32_t mask, uint32_t record_flags) {
     return (mask & dlaa_bridge::RT_MASK_ID) | (record_flags << 16) | (((mask >> 16) & RECORD_MASK_BITS) << RECORD_MASK_SHIFT);
   }
@@ -19781,8 +19779,7 @@ class RtScene12 {
            | ((capture.flags & (dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE)) == (dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE) ? RECORD_THIN_TWICE : 0u)
            | ((masked && (capture.flags & dlaa_bridge::RT_SMOKE) != 0) ? RECORD_SMOKE : 0u)
            | ((masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT)) != 0) ? RECORD_GRASS : 0u)
-           | ((masked && (capture.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SOLID_CUT_OUT)) == 0) ? RECORD_LEAF : 0u)
-           | ((masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SOLID_CUT_OUT)) == dlaa_bridge::RT_SOLID_CUT_OUT) ? RECORD_SOLID_CUT_OUT : 0u);
+           | ((masked && (capture.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SOLID_CUT_OUT)) == 0) ? RECORD_LEAF : 0u);
   }
 
   // A static mesh's instances' group: grass, leaves (alpha-tested), solid cut-outs (a fence, a thatched wall), or solid.

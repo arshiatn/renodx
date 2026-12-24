@@ -796,7 +796,8 @@ class PageWriter {
     for (const uint32_t id : waiting) {
       Texture& texture = textures_[id];
       if (texture.state == State::NEW) {
-        if (list_.defines.size() == MAX_DEFINES || list_.runs.size() == MAX_RUNS || (!texture.held && first_textures == MAX_FIRST_TEXTURES)) {
+        const bool counted = !texture.held && (texture.define.flags & DEFINE_KEEP_TOP) == 0;
+        if (list_.defines.size() == MAX_DEFINES || list_.runs.size() == MAX_RUNS || (counted && first_textures == MAX_FIRST_TEXTURES)) {
           changed_.push_back(id);
           continue;
         }
@@ -804,7 +805,7 @@ class PageWriter {
         texture.state = State::LIVE;
         // Its smallest mips, unless the helper has some already (Merge brought it back, or it has one role more).
         if (!std::exchange(texture.held, true)) {
-          ++first_textures;
+          first_textures += counted ? 1u : 0u;
           SendSmallest(&texture);
           changed_.pop_back();
           for (const uint32_t partner : texture.partners) {

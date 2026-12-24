@@ -183,7 +183,9 @@ struct Want {
 };
 
 // The first mips of new textures a list brings, the others with the next ones [RX rtx_texture_manager.cpp:426-429
-// MAX_TEXTURE_UPLOADS_PER_FRAME, "to avoid stutter"]; until then a hit takes its role's fallback.
+// MAX_TEXTURE_UPLOADS_PER_FRAME, "to avoid stutter": its background thread's, :561]; until then a hit takes its role's fallback.
+// The opacity sources (DEFINE_KEEP_TOP) all come with their first list: without them a surface has no holes [RX :1577-1579
+// preloadTextureAsset, :493-513 queueAdd: every new texture's smallest mip at once, no limit].
 constexpr uint32_t MAX_FIRST_TEXTURES = 32;
 constexpr uint32_t MAX_DEFINES = 2048;
 constexpr uint32_t MAX_RUNS = 8192;
