@@ -1915,6 +1915,9 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     rays.sharc_scene_scale = twattila::rt_scene::SharcSceneScale(rt_sliders.sharc_detail);
     rays.reuse_lean = path_tracing && rt_sliders.reuse_lean != 0.f;
     rays.reuse_near = path_tracing && rt_sliders.reuse_near != 0.f;
+    // Balanced ReSTIR Light: Ray Traced, as the games with its row (rt_scene.hpp) [NV: RTXDI_BIAS_CORRECTION_RAY_TRACED]. rt_core's own
+    // Basic counts a neighbour that does not see the light: dark right beside objects.
+    rays.reuse_balanced = 2;
     rays.bounce_history = static_cast<uint32_t>(std::clamp(rt_sliders.bounce_history, 0.f, 2.f));
     rays.nrd = rt_sliders.denoiser != 0.f && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
     rays.faster_ao = rt_sliders.faster_ao != 0.f;

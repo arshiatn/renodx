@@ -441,7 +441,7 @@ twattila::rt_scene::Settings RaySettings() {
   // the ray-traced Global Illumination's paths and the Global Illumination (its apply adds them).
   rays.path_ambient = rays.path_tracing && rays.light_bounce && on(rows.path_ambient);
   if (rays.path_ambient) rays.ambient_occlusion = false;
-  // Own Sky Rays (always: Balanced ReSTIR Light is Basic here, twattila/rt_core.hpp R-162 (c)) and Steady Bounce Light
+  // Steady Bounce Light
   // (rt_sun's texel 3 w 1 and 4 w 1: its cube is the sky, in the game's units).
   rays.path_kept_cube = on(rows.path_kept_cube);
   // 3 and 4 measured as 2 in Attila (twattila/rt_scene.hpp SettingsOf): the key's older values taken as 2.
@@ -453,6 +453,9 @@ twattila::rt_scene::Settings RaySettings() {
   rays.sharc_scene_scale = twattila::rt_scene::SharcSceneScale(rows.sharc_detail);
   rays.reuse_lean = rays.path_tracing && on(rows.reuse_lean);
   rays.reuse_near = rays.path_tracing && on(rows.reuse_near);
+  // Balanced ReSTIR Light: Ray Traced, as the games with its row (rt_scene.hpp) [NV: RTXDI_BIAS_CORRECTION_RAY_TRACED]. rt_core's own
+  // Basic counts a neighbour that does not see the light: dark right beside objects.
+  rays.reuse_balanced = 2;
   rays.bounce_history = count(rows.bounce_history, 0, 2);
   // Torch and Fire Light / Shadows from Path Tracing (Attila's keys; rt_core.hpp Settings::lights_in_bounce, light_ratio).
   rays.lights_in_bounce = on(rows.lights_in_bounce);
