@@ -130,7 +130,7 @@ Not to be fixed here: the campaign's crash on quitting (2026-11-14) is the game'
 
 ### Shared round 2 (2026-11-17; built only, not run in game)
 
-- New: **Exact Depth Samples (Experimental, off)**, under GT-VBAO's More Options: each sample takes the depth at its own
+- New: **Exact Depth Samples (Experimental, off)**, in the Ambient Occlusion section: each sample takes the depth at its own
   place between pixels (where the four pixels around it lie on one plane), so open ground seen at a low angle no longer
   shades itself. Off: the nearest pixel's depth, as before. `tw_gtvbao_exact` (WARP, a flat view-space plane): off the
   build before's bits; on 0.9865 -> 0.9994 mean (14251 values).
@@ -171,7 +171,7 @@ Not to be fixed here: the campaign's crash on quitting (2026-11-14) is the game'
   tracing.
 - New: **Time Each Pass (One Frame)** under the anti-aliasing's More Options, as Attila's.
 - Changed: **Lean ReSTIR Reuse on by default** (ATN): Attila's Nsight at 4K 2.72 -> 1.02 ms for the reuse, the same
-  picture in the quality scorer. Path tracing SER's tooltip says what the tests found: slower.
+  picture in the quality scorer. Path tracing SER's tooltip says what the tests found (since then: faster in forests, about the same elsewhere).
 - Changed: RT/PT writes the one list every game's RT/PT writes (128 torch and fire shadow lights now) plus Shogun 2's
   own rows.
 - Fixed: one AO method: GT-VBAO is off under Path-Traced AO too (it stayed on there), and comes back without the rays.
@@ -254,20 +254,18 @@ white), the proxy decodes and scales by UI.
 |---|---|
 | SDR | Stock, at Paper White. |
 | HDR (Extended) | Default (v3). marat569's UE Filmic Extended as in Expeditions: Rome / Tales of Arise, on the game's curve (no RRT or blue correction: the game has none): the curve below mid gray, its tangent at mid gray above, 37.5% back to the curve, the game's grading, then above Paper White a per-channel roll-off to Peak (AP1; until 2026-12-22 a shoulder from the curve's mid gray). Same as SDR up to about scene 0.5. v1-v2: the curve's shoulder asymptote raised to Peak (fire about 300 nits: too little). |
-| HDR (PsychoV31) | PsychoV31 on the white-balanced scene, anchored on the curve's mid gray (0.087), its contrast x the curve's log-log slope there (1.40: the game's darker shadows; v1-v2 used 1, gray), then the game's grading. Recommended (bloom 0.5). |
+| HDR (PsychoV31) | PsychoV31 on the white-balanced scene, anchored on the curve's mid gray (0.087), its contrast x the curve's log-log slope there (1.40: the game's darker shadows; v1-v2 used 1, gray), then the game's grading. |
 | HDR (PsychoV35) | Recommended (2026-11-12). Musa's custom PsychoV35 (`twattila/psycho_test35.hlsli`, shared with Attila and WH3) with its own sliders (`v35_*`) and **Hue Clip Emulation** (`twattila/psycho35.hlsli`, `psycho35_settings.hpp`), anchored as V31 on the curve's mid gray with each map's contrast; Hue Clip Emulation (default 70) toward the game's curve on each AP1 channel, clipped; the game's grading after it. Hue Clip default from test/tw_psychov35 part 5 (WARP): its kind of stock curve on the scene, PsychoV35 right after, the OkLab hue error against the per-channel SDR clip where it clips; not measured on this game's own chain (UE's film curve). Built only, not run in game. |
 
 Both HDR modes: the game's gamma (menu Gamma / 10 = g_gamma_output, 2.0 by default) shown as SDR shows it, x^(2.2 /
 gamma) below 1, its tangent above (v1-v2 left it out: HDR mid tones 25-35% brighter than SDR); the menu's Brightness
-/ 10 (g_brightness) at 10 (x 1) in every mode since v4 (ATN: the menu's 5-20, 12 by default, is an exposure;
-Exposure and Paper White replace it); limit to Peak in BT.2020.
+/ 10 (g_brightness) at 10 (x 1) in every mode on an HDR display since v4 (ATN: the menu's 5-20, 12 by default, is an exposure;
+Exposure and Paper White replace it), Rendering Mode SDR on an SDR display takes the menu's; limit to Peak in BT.2020.
 
 Extra (HDR, v4): Bloom (the tonemap's bloom target), Lens Flares (hdr_lenseflare's ghosts and lenseflare's sun flare
 sprites), Vignette (lenseflare ps30_vignette, game option Vignette), Heat Haze (the tonemap's distortion offsets, game
-option Distortion Effects), Radial Blur (its strength and brightening). The game has no film grain, sharpening, motion
-blur, god rays or chromatic aberration. Not yet: depth of field (depthoffield.hlsl cs_coc_bokeh_high / low 0xB25F26C7
-/ 0xB333A1B3: scale the circle of confusion), battle fog (battlefog.hlsl extinction 0xA61D2853 / inscattering
-0x4355E897, needs fog.hlsl), the sun (sun.hlsl 0x3E33E81A).
+option Distortion Effects), Depth of Field, Battle Fog, Sun. The game has no film grain, sharpening, motion
+blur, god rays or chromatic aberration.
 
 The game's constants (data.pack `*.lighting`, LZ4: `<TONE_MAPPING ... film_slope='0.88' film_toe='0.5'
 film_shoulder='0.13'/'0.14' film_black_clip='0' film_white_clip='0.04'>`): with the toe's comma operator mid gray 0.18 ->
@@ -1373,7 +1371,7 @@ projection). If the game's inverse matrices leave it out, every world position r
 lights, fog) sits at the unjittered pixel centre: no subpixel detail for DLSS and, at 33%, 3x the clip error (acne).
 v8 checked each scaled camera upload (inv_projection x projection == the jitter's translation -> fold it in). debug7
 log: "kept" (identity: the game's inverses already have the jitter). Removed in v9; the softer shadows / rock stripes at
-33% have another cause (open).
+33% have another cause (the game's pass reads the next pixel: sss02, HDR add-on v10).
 
 ### v10: texture LOD bias only in the main view
 
