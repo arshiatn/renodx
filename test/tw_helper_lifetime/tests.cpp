@@ -1515,7 +1515,7 @@ int main(int argc, char** argv) {
   Check(bridge_api::Prepare(device, 32, 32, true), "a set with the guides");
   Check(bridge.shared->generation == 3 && !bridge.reconstruction_answered && !bridge.reconstructing,
         "a new set has no answer on Ray Reconstruction yet");
-  const auto format_of = [](const bridge_api::SharedTexture& guide) {
+  const auto format_of = [](const bridge_api::Texture& guide) {
     D3D11_TEXTURE2D_DESC desc = {};
     guide.texture->GetDesc(&desc);
     return desc.Format;

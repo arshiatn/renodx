@@ -479,14 +479,14 @@ class Picture {
   std::vector<Row4> Positions() { return As<Row4>(gpu_->ReadTexture(positions_.Get(), 16)); }
   std::vector<Row4> Bounce() { return As<Row4>(gpu_->ReadTexture(bounce_.Get(), 16)); }
   std::vector<Row4> OwnSky() { return As<Row4>(gpu_->ReadTexture(own_sky_.Get(), 16)); }
-  // The base colour guide in the module's eight bits a channel.
+  // The base colour guide in the module's eight bits a channel, rounded as RAB_GetGBufferSurface does (XMStoreUByteN4 cuts).
   std::vector<std::array<uint8_t, 4>> Albedo() {
     const auto words = As<uint32_t>(gpu_->ReadTexture(guide_albedo_.Get(), 4));
     std::vector<std::array<uint8_t, 4>> texels(words.size());
     std::ranges::transform(words, texels.begin(), [](uint32_t word) {
       const DirectX::PackedVector::XMFLOAT3PK packed(word);
       DirectX::PackedVector::XMUBYTEN4 bytes;
-      DirectX::PackedVector::XMStoreUByteN4(&bytes, DirectX::PackedVector::XMLoadFloat3PK(&packed));
+      DirectX::PackedVector::XMStoreUByteN4(&bytes, DirectX::XMVectorAdd(DirectX::PackedVector::XMLoadFloat3PK(&packed), DirectX::XMVectorReplicate(0.5f / 255.f)));
       return std::array<uint8_t, 4>{bytes.x, bytes.y, bytes.z, 255};
     });
     return texels;

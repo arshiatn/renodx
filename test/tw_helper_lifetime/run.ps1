@@ -46,7 +46,7 @@ if (-not $RunOnly) {
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
   $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
   if ($Fault) {
-    foreach ($folder in 'src\games\twattila', 'src\utils') {
+    foreach ($folder in 'src\games\twattila', 'src\utils', 'src\mods') {
       & robocopy (Join-Path $repairRoot $folder) (Join-Path $sourceRoot $folder) *.hpp *.h /S /NFL /NDL /NJH /NJS /NP | Out-Null
       if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
     }
