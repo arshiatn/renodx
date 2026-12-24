@@ -1,11 +1,14 @@
 # old_settings.ps1's frames and verdict: replay.exe reads ao.settings of dumps from before ShaderInjectData lost its nine gtvb_ floats.
 #   old_settings.py make <an AO dump's frame> <folder> <embed\0xBD389EF1.cso of the build before>
 #       <folder>\longer and <folder>\longer2: the frame (its blobs linked, never written) with ao.settings in the 119 float layout, a
-#       value of its own in each removed field, units_per_metre 1 and 2, and today's ssao00 replacement as its host shader
-#       (the build before knows no older one).
+#       value of its own in each removed field, units_per_metre 1 and 2, its frame's noise code (the dump's is an older noise's:
+#       frame % 64) and today's ssao00 replacement as its host shader (the build before knows no older one).
 #   old_settings.py judge <folder of the runs' logs>
 import json, os, re, shutil, struct, sys
 from pathlib import Path
+
+SSAO_FRAME = 76  # its float in ShaderInjectData
+TILE_TURNS = 6  # noise.h
 
 
 def make(frame, folder, host):
@@ -15,6 +18,10 @@ def make(frame, folder, host):
     settings_copy, shader_copy = draws[0]['bytes']['ao.settings'], draws[0]['host']['ps']['shader']
     old = (frame / 'blobs' / manifest['copies'][settings_copy]['subresources'][0]['blob']).read_bytes()
     assert len(old) == 106 * 4, f'ao.settings is {len(old)} bytes, 424 wanted'
+    values = draws[0]['values']
+    assert values['ao.temporal'] and 'ao.noise' not in values, 'a dump from before 12-20 with Temporal Smoothing wanted'
+    assert struct.unpack_from('<f', old, SSAO_FRAME * 4)[0] == values['ao.frame'] % 64, 'ssao_frame is not at its place'
+    old = old[:SSAO_FRAME * 4] + struct.pack('<f', 1 + values['ao.frame'] % TILE_TURNS) + old[SSAO_FRAME * 4 + 4:]
     for name, units in (('longer', 1.0), ('longer2', 2.0)):
         out = folder / name
         if out.exists():
@@ -40,7 +47,7 @@ def make(frame, folder, host):
 
 def judge(folder):
     # Per run: its log, and whether its picture must equal the build before's (None: that build's own run).
-    runs = (('before', None), ('before2', None), ('longer', True), ('longer2', True), ('dump', True), ('units', False), ('fault', False))
+    runs = (('before', None), ('before2', None), ('longer', True), ('longer2', True), ('dump', True), ('units', False), ('fault', False), ('noise', False))
     good = True
     for name, equal in runs:
         path = folder / f'{name}.txt'

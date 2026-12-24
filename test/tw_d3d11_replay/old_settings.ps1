@@ -1,6 +1,7 @@
 # replay.exe against dumps whose ao.settings are longer or shorter than this build's ShaderInjectData (old_settings.py: the
 # frames and the verdict). The picture of each must be byte equal to the one the build before the nine gtvb_ floats went out
-# draws; with --settings-fault (the nine read as eight) it must differ. On the card, a shared ticket a run.
+# draws; with --settings-fault (the nine read as eight; the older noise's code left) it must differ. On the card, a shared
+# ticket a run.
 # -Frame: an AO dump's frame of 12-04 (106 floats; only read). -Before, -Replay: replay.exe of the build before (75e97ec2e or
 # 2d6f14299) and of this tree (run.ps1 -BuildOnly -Out). -BeforeHost: that build's embed\0xBD389EF1.cso. -OutDir: on the dump's
 # disk (its blobs are linked, not copied), outputs and logs.
@@ -24,9 +25,10 @@ $runs = @(
   @{ Name = 'longer'; Exe = $Replay; Arguments = @($longer, '--against', $picture) },
   @{ Name = 'longer2'; Exe = $Replay; Arguments = @($longer2, '--against', $picture2) },
   @{ Name = 'dump'; Exe = $Replay; Arguments = @($Frame, '--against', $picture) },
-  # The controls: units_per_metre shows in the picture; one field off.
+  # The controls: units_per_metre shows in the picture; one field off; the dump's own noise code.
   @{ Name = 'units'; Exe = $Replay; Arguments = @($longer, '--against', $picture2) },
-  @{ Name = 'fault'; Exe = $Replay; Arguments = @($longer2, '--against', $picture2, '--settings-fault') })
+  @{ Name = 'fault'; Exe = $Replay; Arguments = @($longer2, '--against', $picture2, '--settings-fault') },
+  @{ Name = 'noise'; Exe = $Replay; Arguments = @($Frame, '--against', $picture, '--settings-fault') })
 foreach ($run in $runs) {
   # Its exit code is no verdict: the dump's own afters are another build's pictures.
   Invoke-OnCard $run.Exe (@('--exact') + $run.Arguments + @('--only', 'ao.draw')) -Minutes 4 -VramGb 3 -RamGb 4 |

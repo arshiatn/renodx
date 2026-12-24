@@ -32,7 +32,8 @@
 //   --chain 2 (--exact): ao.draw / bounce.sun_draw also run twice back to back, the second run reading the first's
 //     history (the frame one on, the host's inputs alone set again), the pair twice: run 2 byte equal both times, its
 //     outputs to --out's <event>~2, against --against's (3.5, S10)
-//   --settings-fault (--exact): a control, an older dump's longer ao.settings read one field off (old_settings.ps1)
+//   --settings-fault (--exact): a control, an older dump's longer ao.settings read one field off and its noise as it stands
+//     (old_settings.ps1)
 //   --log-shaders (--exact, never --time): each event's draws and dispatches with their bound shaders' CRCs, tagged by
 //     the open OwnPass (3.6, S6)
 //   --crumbs (--exact, never --time): each draw-hosted replay's passes one at a time, a "crumb" line as each finishes
@@ -1990,6 +1991,12 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
     constexpr float UNITS_PER_METRE = 1.f;  // recorded before the field
     std::memcpy(settings.data() + offsetof(ShaderInjectData, units_per_metre), &UNITS_PER_METRE, sizeof(UNITS_PER_METRE));
   }
+  // A dump without ao.noise (before 12-20) has its frame % 64 there, for another noise: this build's code of that frame
+  // (ao_pass.hpp Update).
+  if (!event["values"].contains("ao.noise") && !settings_fault) {
+    const float noise = (Value(event, "ao.temporal") != 0.0) ? static_cast<float>(1u + (Counter(event, "ao.frame") % TILE_TURNS)) : 0.f;
+    std::memcpy(settings.data() + offsetof(ShaderInjectData, ssao_frame), &noise, sizeof(noise));
+  }
   // --case (3.5): ShaderInjectData's fields the levers and controls use, by name, into the injection's bytes.
   const json* values = CaseOf("ao.draw");
   const std::map<std::string, size_t> fields = {{"ssao_directions", offsetof(ShaderInjectData, ssao_directions)},
@@ -2102,8 +2109,9 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
     Restore(frame, twattila::depth_levels::internal::runtime.objects.texture.Get(), Find(frame, event, "before", "ao.levels"));
   }
 
-  // The callback reads these bytes: their check can't fail here (fed: not a check of the CPU state).
-  Expect(frame, event, {"ao.settings"});
+  // The settings are fed, an older dump's in this build's places: held to the dump's own bytes, the callback would leave the
+  // draw to the host's shader. No bytes to check.
+  Expect(frame, event, {});
   bool posted = false;
   const uint64_t drawn_before = runtime.drawn_frame;
   const size_t history_before = objects.history_index;
