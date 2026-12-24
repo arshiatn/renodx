@@ -3016,7 +3016,7 @@ int main(int argc, char** argv) {
       const char* text;
       size_t times;
     };
-    constexpr std::array<Pin, 22> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
+    constexpr std::array<Pin, 22> pins = {{{"addon.cpp", "host.ground_lifted = true;", 0},
                                            {"rt_core.hpp", "(host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)}", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(camera.xyz, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(0.f, 0.f, 0.f, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},

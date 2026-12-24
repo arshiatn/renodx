@@ -1943,14 +1943,14 @@ renodx::utils::settings::Setting* DrawRecordingGroupRow(const char* key, const c
 
 constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::hash>(
     std::array<twattila::rt_scene::SceneShader, 44>{{
-    {.hash = 0x51FCE4CC, .capture_shader = __rt_capture_terrain_sm3, .terrain = true},
-    {.hash = 0x2FF76986, .capture_shader = __rt_capture_terrain_sm41, .terrain = true},
-    {.hash = 0x6ECB6C09, .capture_shader = __rt_capture_terrain_old_sm41, .terrain = true},
-    {.hash = 0x28399869, .capture_shader = __rt_capture_terrain_old_sm3, .terrain = true},
-    {.hash = 0x6A0D0455, .capture_shader = __rt_capture_terrain_custom_material_sm3, .terrain = true, .drawn_in_passes = true},
-    {.hash = 0xD8DA0B13, .capture_shader = __rt_capture_terrain_custom_material_sm41, .terrain = true, .drawn_in_passes = true},
-    {.hash = 0x829CDC4F, .capture_shader = __rt_capture_terrain_custom_sm41, .terrain = true, .drawn_in_passes = true},
-    {.hash = 0xF1C6020E, .capture_shader = __rt_capture_terrain_custom_sm3, .terrain = true, .drawn_in_passes = true},
+    {.hash = 0x51FCE4CC, .capture_shader = __rt_capture_terrain_sm3, .terrain = true, .follows_camera = true},
+    {.hash = 0x2FF76986, .capture_shader = __rt_capture_terrain_sm41, .terrain = true, .follows_camera = true},
+    {.hash = 0x6ECB6C09, .capture_shader = __rt_capture_terrain_old_sm41, .terrain = true, .follows_camera = true},
+    {.hash = 0x28399869, .capture_shader = __rt_capture_terrain_old_sm3, .terrain = true, .follows_camera = true},
+    {.hash = 0x6A0D0455, .capture_shader = __rt_capture_terrain_custom_material_sm3, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
+    {.hash = 0xD8DA0B13, .capture_shader = __rt_capture_terrain_custom_material_sm41, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
+    {.hash = 0x829CDC4F, .capture_shader = __rt_capture_terrain_custom_sm41, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
+    {.hash = 0xF1C6020E, .capture_shader = __rt_capture_terrain_custom_sm3, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
     {.hash = 0x347F3DD9, .capture_shader = __rt_capture_rigid_sm3, .rows_shader = __motion_record_rigid_sm3, .cut_out_shader = __rt_capture_rigid_cut_out_sm3, .thin_sheets_row = &rays_banner_light_row,
      .thin_sheets_pixel_shaders = FLAG_PIXEL_SHADERS},
     {.hash = 0xD830AD9B, .capture_shader = __rt_capture_rigid_sm41, .rows_shader = __motion_record_rigid_sm41, .cut_out_shader = __rt_capture_rigid_cut_out_sm41, .thin_sheets_row = &rays_banner_light_row,
@@ -5368,7 +5368,6 @@ bool AttachAddon() {
   // own 25 m a unit (its sea's absorption against a battle's), and this map's trees stand at 0.04 to 0.055 units a metre (drawn
   // at 0.4 of their model). Its buildings and wonders stand at 0.012 to 0.017 (0.42 and 0.4 of their models).
   host.campaign_metre = 0.04f;
-  host.ground_lifted = true;
   host.sun_ao_whole_view = true;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, host);
   twattila::ao_readers::Install(AO_READERS);
