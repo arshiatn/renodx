@@ -25,7 +25,7 @@ FAULTS = {
     "keeps_record": ("W4", "x64 x86", WINDOWING, "if (msg == WM_NCDESTROY) {", "if (false) {"),
     "drops_device": (
         "S1 the main window's chain", "x64 x86", SWAPCHAIN,
-        "    data->upgraded_swapchains.erase(swapchain);\n    return;\n",
+        "    const std::unique_lock lock(data->mutex);\n    data->upgraded_swapchains.erase(swapchain);\n    return;\n",
         "    data->upgraded_swapchains.erase(swapchain);\n    renodx::utils::data::Delete(device, data);\n    return;\n"),
     "draws_excluded": ("S2", "x64 x86", SWAPCHAIN, "  if (!has_clone_target) return;\n", ""),
     "keeps_window": (
