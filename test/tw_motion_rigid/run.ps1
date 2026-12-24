@@ -118,7 +118,8 @@ $Controls = @(
   @{ Name = 'provoking_long_places_kept'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'state.pool.taken.erase(*range->second.index_place);'; To = '' },
   @{ Name = 'provoking_long_mirrored'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'std::array{c, a, b}'; To = 'std::array{a, c, b}' },
   @{ Name = 'provoking_kin_mirrored'; Part = 'provoking'; File = 'provoking_index.hpp'; From = '      range->second.indices = std::move(made);'; To = "      for (size_t at = 0; at < made.size(); at += 3) std::swap(made[at + 1], made[at + 2]);`n      range->second.indices = std::move(made);" },
-  @{ Name = 'provoking_unknown_lost_unseen'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'Refuse("the picture check could not be read");'; To = '' }
+  @{ Name = 'provoking_unknown_lost_unseen'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'Refuse("the picture check could not be read");'; To = '' },
+  @{ Name = 'provoking_unknown_indices_unseen'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'Refuse("the game''s indices could not be read");'; To = '' }
 )
 if ($Faults -notin 'all', 'none') {
   $unknown = @($Faults.Split(',') | Where-Object { $_ -notin $Controls.Name })

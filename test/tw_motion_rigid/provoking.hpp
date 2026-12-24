@@ -11,32 +11,35 @@
 //   draws    six ranges of two buffers (16 and 32 bits, bound at an offset, three that share indices): PICTURE in every frame, also where P turns to K; one
 //            form a range a frame; no draw by P once the ranges are ready; 100 frames of changing sets.
 //   picture  the game's own draw: depth and colours by PICTURE's bar.
-//   write    the game writes its indices: UpdateSubresource, CopySubresourceRegion, CopyResource, a part, a part of no range, all; told on another thread; on a
-//            deferred context that runs 6 frames later; while the range is being made: PICTURE in every frame, that buffer's draws P in the next frame (after a
+//   write    the game writes its indices: UpdateSubresource, CopySubresourceRegion, CopyResource, a part, a part of no range, all; before a frame's first draw; told on
+//            another thread; on a deferred context that runs 6 frames later; while the range is being made: PICTURE in every frame, that buffer's draws P in the next frame (after a
 //            deferred write for good), the other's K.
 //   back     behind a K draw with nothing bound between: a P draw, a second K draw, RestoreInputLayout, a draw of the game's own: PICTURE, the game's index
 //            buffer bound; every reader (vertex_fetch::GameIndexBuffer) sees the game's, also in the frame after the pool grew.
 //   long     2,000 presents of 320 random meshes that come and go: none refused, all ready within 100 presents, pool and table no longer than twice what is
 //            kept at once.
-//   late     at most 1 ms on the frame's thread for any step.
+//   late     at most 1 ms of the frame's thread's own time for any step; by the clock in the middle one of long's 20 groups.
 //   unknown  the check's shaders not there, a device that is lost in each phase of the check (D3D11On12 over a D3D12 device removed for good) and behind it, no
-//            ID3D11DeviceContext1: P for good, one line, no crash.
+//            ID3D11DeviceContext1, a Map that says the device is lost: P for good, one line, no crash.
 //   kin      (processor) the game's own soldier meshes (RENODX_TW_SOLDIER_MESHES, run.ps1): each triangle's first corner its number, its corners the game's
 //            in their turn, no table longer than vertices + triangles.
 //   part "provoking_same" (run.ps1 -Base <commit>) no key on NVIDIA's card, an unlisted card, SV_PrimitiveID, the vertex number: the calls on the context by
 //            method, the bindings at every draw and the pixels, written to RENODX_TW_CALLS_FILE. This tree's file and the one of the exe with that commit's
 //            object_motion.hpp and soldier_host.hpp are equal byte for byte; with K on every card they are not.
-//   layer    (RENODX_TW_TEST_LAYER=1) no error and no warning of the debug layer.
+//   layer    (RENODX_TW_TEST_LAYER=1) no error and no warning of the debug layer but for a pixel shader's target that is not bound.
 // CONTROLS (run.ps1, provoking_<row>_<what>): each must fail its row; where the picture check is what fails, the soldiers' pixels must still be right.
 #pragma once
 
 #include <d3d11on12.h>
 #include <d3d11sdklayers.h>
 #include <d3d12.h>
+#include <meshoptimizer.h>
 
 #include <chrono>
 #include <fstream>
 #include <thread>
+
+#include "src/games/twattila/provoking_index.hpp"  // -Base: that commit's files do not name it
 
 // ReShade.ini's [Attila] SoldierNumber, empty: not there. No other key is set.
 static std::string soldier_number;
@@ -256,20 +259,43 @@ static std::vector<uint64_t> Bindings() {
 }
 
 // The host's step, timed; while the check runs, the game's bindings before and after it.
-static double longest_step = 0.0;  // ms
+static double longest_step = 0.0;  // ms of its own
 static size_t steps_with_other_bindings = 0;
 static size_t steps_checked = 0;
 
-static double Milliseconds(const std::function<void()>& work) {
-  const auto start = std::chrono::steady_clock::now();
-  work();
-  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+struct Time {
+  double wall = 0.0;  // ms
+  double own = 0.0;   // the same without what other programs take of it: this thread's cycles
+};
+static Time Measure(const std::function<void()>& work) {
+  const auto measure = [](const auto& measured) {
+    const auto start = std::chrono::steady_clock::now();
+    ULONG64 before = 0;
+    ULONG64 after = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &before);
+    measured();
+    QueryThreadCycleTime(GetCurrentThread(), &after);
+    return Time{.wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), .own = static_cast<double>(after - before)};
+  };
+  static const double cycles = [&measure] {  // a millisecond's
+    double most = 0.0;
+    for (int part = 0; part < 20; ++part) {
+      const Time spin = measure([] {
+        for (const auto start = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - start < std::chrono::milliseconds(2);) {}
+      });
+      most = std::max(most, spin.own / spin.wall);
+    }
+    return most;
+  }();
+  Time time = measure(work);
+  time.own /= cycles;
+  return time;
 }
 
 static void TimedStep(ID3D11Device* of, ID3D11DeviceContext* native, bool drew) {
   const bool checking = pi::Wanted() && pi::internal::state.check.phase != pi::internal::Phase::RIGHT;
   const std::vector<uint64_t> before = (checking ? Bindings() : std::vector<uint64_t>());
-  const double time = Milliseconds([&] { twattila::soldier_host::internal::Step(of, native, drew); });
+  const double time = Measure([&] { twattila::soldier_host::internal::Step(of, native, drew); }).own;
   if (pi::internal::state.device != nullptr) longest_step = std::max(longest_step, time);
   if (!checking) return;
   ++steps_checked;
@@ -723,7 +749,7 @@ static void TestDraws() {
         Check(rig.two_forms == 0, "T-PROVOKING draws: one form a range a frame", std::format("{} times two", rig.two_forms));
         Check(rig.readers_wrong == 0, "T-PROVOKING draws: every reader sees the game's index buffer", std::format("{} times not", rig.readers_wrong));
         Check(steps_checked != 0 && steps_with_other_bindings == 0, "T-PROVOKING check: the game's bindings", std::format("{} of {} steps left others", steps_with_other_bindings, steps_checked));
-        Check(longest_step <= 1.0, "T-PROVOKING late: the frame's thread", std::format("{:.3f} ms the longest step", longest_step));
+        Check(longest_step <= 1.0, "T-PROVOKING late: the frame's thread", std::format("{:.3f} ms of its own the longest step", longest_step));
         // Where the check's word is what fails, the pixels must be right by the card's own numbers.
         refused_with_one_line = refused && refusal_lines == 1;
       });
@@ -749,9 +775,10 @@ static void TestPicture() {
   Check(settled && difference.Right(), "T-PROVOKING picture: the game's own", std::format("{}; {}", Forms(rig.forms), difference.Text()));
 }
 
-enum class Way : uint8_t { UPDATE, UPDATE_ALL, UPDATE_NO_RANGE, COPY_REGION, COPY_ALL, OTHER_THREAD, WHILE_MADE, DEFERRED_UPDATE, DEFERRED_COPY, WAYS };
+enum class Way : uint8_t { UPDATE, UPDATE_ALL, UPDATE_NO_RANGE, COPY_REGION, COPY_ALL, OTHER_THREAD, WHILE_MADE, DEFERRED_UPDATE, DEFERRED_COPY, BETWEEN_FRAMES, WAYS };
 constexpr std::array<const char*, static_cast<size_t>(Way::WAYS)> WAY_NAMES = {"UpdateSubresource of a part", "UpdateSubresource of all", "UpdateSubresource of a part no range has", "CopySubresourceRegion", "CopyResource",
-                                                                               "told on another thread", "while the ranges are made", "UpdateSubresource on a deferred context", "CopySubresourceRegion on a deferred context"};
+                                                                               "told on another thread", "while the ranges are made", "UpdateSubresource on a deferred context", "CopySubresourceRegion on a deferred context",
+                                                                               "UpdateSubresource between a present and the first draw"};
 
 static void TestWrite() {
   const std::vector<Spec> specs = Draws();
@@ -839,6 +866,7 @@ static void TestWrite() {
               context->ExecuteCommandList(commands.Get(), TRUE);
               break;
             }
+            case Way::BETWEEN_FRAMES: om::ClearMotionTargets(); [[fallthrough]];  // no draw waits for its passes now
             default:
               tell_update(bytes);
               context->UpdateSubresource(written.buffer.Get(), 0, &box, data, 0, 0);
@@ -942,6 +970,7 @@ static void TestLong() {
   }
   const auto& state = pi::internal::state;
   double longest = 0.0;
+  std::vector<double> groups_longest(PRESENTS / PRESENTS_A_GROUP);
   size_t not_ready = 0;
   size_t refused = 0;
   uint64_t most_kept = 0;
@@ -953,7 +982,10 @@ static void TestLong() {
     size_t missing = 0;
     for (const auto& draw : group.draws) missing += (pi::Find(draw) ? 0u : 1u);
     if (present % PRESENTS_A_GROUP == PRESENTS_A_GROUP - 1) not_ready += missing;
-    longest = std::max(longest, Milliseconds([] { pi::Step(device.Get(), context.Get(), false); }));
+    const Time time = Measure([] { pi::Step(device.Get(), context.Get(), false); });
+    longest = std::max(longest, time.own);
+    double& group_longest = groups_longest[present / PRESENTS_A_GROUP];
+    group_longest = std::max(group_longest, time.wall);
     context->Flush();
     Sleep(1);
     uint64_t kept = 0;
@@ -970,7 +1002,10 @@ static void TestLong() {
   }
   Check(pi::Wanted() && not_ready == 0 && refused == 0 && pool_end <= 2 * most_kept && table_end <= 2 * most_kept_order, "T-PROVOKING long",
         std::format("{} not ready at a group's end, {} refused; pool to {} for {} kept at once, table to {} for {}", not_ready, refused, pool_end, most_kept, table_end, most_kept_order));
-  Check(longest <= 1.0, "T-PROVOKING late: 40 new meshes at once", std::format("{:.3f} ms the longest step", longest));
+  // The clock's too, for a wait is no time of the thread's own: the middle one of the groups, as other programs run beside this one.
+  const double middle = tw_test::Times(groups_longest).median;
+  Check(longest <= 1.0 && middle <= 1.0, "T-PROVOKING late: 40 new meshes at once",
+        std::format("{:.3f} ms of its own the longest step; by the clock {:.3f} in the middle group, {:.3f} in the worst", longest, middle, std::ranges::max(groups_longest)));
 }
 
 static void TestUnknown() {
@@ -1013,6 +1048,8 @@ static HRESULT STDMETHODCALLTYPE QueryWithoutContext1(IUnknown* self, REFIID iid
   return E_NOINTERFACE;
 }
 
+static HRESULT STDMETHODCALLTYPE MapOfALostDevice(ID3D11DeviceContext*, ID3D11Resource*, UINT, D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE*) { return DXGI_ERROR_DEVICE_REMOVED; }
+
 static void TestLost() {
   using pi::internal::Phase;
   const auto own_sources = pi::sources;
@@ -1039,33 +1076,54 @@ static void TestLost() {
       under->RemoveDevice();
       const bool gone = FAILED(under->GetDeviceRemovedReason());
       for (UINT present = 0; present < 200 && pi::Wanted(); ++present) {
-        // New ranges, as a battle asks for them; none while the picture is on its way: its own answer must tell.
-        if (phase != Phase::WAITING) pi::Find({.buffer = indices.Get(), .format = DXGI_FORMAT_R16_UINT, .first_index = 3 * present, .index_count = 3});
+        // New ranges, as a battle asks for them; none while the picture is on its way: drawn before the loss, it may still be right.
+        if (pi::internal::state.check.phase != Phase::WAITING) pi::Find({.buffer = indices.Get(), .format = DXGI_FORMAT_R16_UINT, .first_index = 3 * present, .index_count = 3});
         pi::Step(lost.Get(), lost_context.Get(), true);
+        // As a present would. Not behind the refusal: on a removed device D3D11On12 frees what is released at once, also what its open command list
+        // still names, and a Flush then reads it (seen with none of our code).
+        if (pi::Wanted()) {
+          lost_context->Flush();
+        }
         Sleep(1);
       }
-      Check(there && gone && !pi::Wanted() && refusal_lines == 1 && !pi::Find({.buffer = indices.Get(), .format = DXGI_FORMAT_R16_UINT, .index_count = 3}), std::string("T-PROVOKING unknown: the device lost at ") + PHASES[at],
+      // The picture drawn before the loss may be right, and D3D11On12 then hands out small buffers on a removed device: no call fails, nothing to tell. What
+      // D3D11 says there is the Map rows' below.
+      const bool nothing_failed = phase == Phase::WAITING && pi::Wanted() && refusal_lines == 0;
+      const bool refused = !pi::Wanted() && refusal_lines == 1 && !pi::Find({.buffer = indices.Get(), .format = DXGI_FORMAT_R16_UINT, .index_count = 3});
+      Check(there && gone && (refused || nothing_failed), std::string("T-PROVOKING unknown: the device lost at ") + PHASES[at],
             std::format("reached {}, removed {}, still wanted {}, {} lines", there, gone, pi::Wanted(), refusal_lines));
       pi::End();
       lost_context->ClearState();
-      lost_context->Flush();
     }
   }
   refusal_lines = 0;
   const bool there = Reach(device.Get(), context.Get(), Phase::DRAWING);
   void** const table = *reinterpret_cast<void***>(context.Get());
-  const auto set = [table](void* function) {
+  const auto set = [table](size_t slot, void* function) {
     DWORD protection = 0;
-    Require(VirtualProtect(table, sizeof(void*), PAGE_READWRITE, &protection) != 0, "the context's table");
-    table[0] = function;
-    VirtualProtect(table, sizeof(void*), protection, &protection);
+    Require(VirtualProtect(&table[slot], sizeof(void*), PAGE_READWRITE, &protection) != 0, "the context's table");
+    table[slot] = function;
+    VirtualProtect(&table[slot], sizeof(void*), protection, &protection);
   };
   query_interface = reinterpret_cast<decltype(query_interface)>(table[0]);
-  set(reinterpret_cast<void*>(&QueryWithoutContext1));
+  set(0, reinterpret_cast<void*>(&QueryWithoutContext1));
   pi::Step(device.Get(), context.Get(), true);
-  set(reinterpret_cast<void*>(query_interface));
+  set(0, reinterpret_cast<void*>(query_interface));
   Check(there && !pi::Wanted() && refusal_lines == 1, "T-PROVOKING unknown: no ID3D11DeviceContext1", std::format("reached {}, still wanted {}, {} lines", there, pi::Wanted(), refusal_lines));
   pi::End();
+  // D3D11On12 hands out on a removed device what it had copied before; ID3D11DeviceContext::Map says DXGI_ERROR_DEVICE_REMOVED on a card that is gone.
+  constexpr size_t MAP = 14;
+  void* const own_map = table[MAP];
+  for (const Phase phase : {Phase::RANGES, Phase::WAITING}) {
+    refusal_lines = 0;
+    const bool reached = Reach(device.Get(), context.Get(), phase);
+    set(MAP, reinterpret_cast<void*>(&MapOfALostDevice));
+    for (UINT present = 0; present < 20 && pi::Wanted(); ++present) pi::Step(device.Get(), context.Get(), true);
+    set(MAP, own_map);
+    Check(reached && !pi::Wanted() && refusal_lines == 1, std::string("T-PROVOKING unknown: Map says the device is lost at ") + PHASES[static_cast<size_t>(phase)],
+          std::format("reached {}, still wanted {}, {} lines", reached, pi::Wanted(), refusal_lines));
+    pi::End();
+  }
   pi::Listen(false);
   pi::sources = own_sources;
 }
@@ -1190,16 +1248,21 @@ static void TestLayer() {
   ComPtr<ID3D11InfoQueue> queue;
   if (FAILED(device.As(&queue))) return;  // no layer asked for
   size_t bad = 0;
-  std::string first;
+  size_t unbound = 0;
   for (UINT64 at = 0; at < queue->GetNumStoredMessages(); ++at) {
     SIZE_T bytes = 0;
     queue->GetMessage(at, nullptr, &bytes);
     std::vector<uint8_t> room(bytes);
     auto* const message = reinterpret_cast<D3D11_MESSAGE*>(room.data());
     if (FAILED(queue->GetMessage(at, message, &bytes)) || message->Severity > D3D11_MESSAGE_SEVERITY_WARNING) continue;
+    // "This is OK, as writes of an unbound Render Target View are discarded": soldier_check.ps_4_0.hlsl's own target and its mark have none, on purpose.
+    if (message->ID == D3D11_MESSAGE_ID_DEVICE_DRAW_RENDERTARGETVIEW_NOT_SET) {
+      ++unbound;
+      continue;
+    }
     if (bad++ < 12) std::printf("layer: %s\n", message->pDescription);
   }
-  Check(bad == 0, "T-PROVOKING layer", std::format("{} errors and warnings of {} messages kept", bad, queue->GetNumStoredMessages()));
+  Check(bad == 0, "T-PROVOKING layer", std::format("{} errors and warnings of {} messages kept, {} more of a target that is not bound", bad, queue->GetNumStoredMessages(), unbound));
 }
 
 static void Test() {

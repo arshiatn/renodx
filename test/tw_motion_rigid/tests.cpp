@@ -114,6 +114,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "../part_names.hpp"
@@ -811,6 +812,7 @@ static void Report(bool good, const std::string& name, const Result& result) {
 }
 static void Check(bool good, const std::string& name, const std::string& what = "") {
   std::printf("%s %s%s%s\n", (good ? "PASS" : "FAIL"), name.c_str(), (what.empty() ? "" : ": "), what.c_str());
+  std::fflush(stdout);  // before a later row can end the process
   failures += (good ? 0 : 1);
 }
 
@@ -3210,29 +3212,47 @@ struct ContextCalls {
 };
 static ContextCalls context_calls;
 static std::array<size_t, 134> slot_calls = {};  // the same, each method by itself
+static std::array<void*, 134> slot_functions = {};  // the runtime's own, behind the counters
+static std::array<void*, 134> slot_counters = {};
+static void** counted_table = nullptr;
+// Inside a call the D3D11 runtime may put another function of its own into the table: it is the one to call from then on, and its slot is counted again.
+struct CountAgain {
+  ~CountAgain() {
+    static std::array<bool, 134> told = {};
+    for (size_t slot = 0; slot < slot_counters.size(); ++slot) {
+      if (slot_counters[slot] == nullptr || counted_table[slot] == slot_counters[slot]) continue;
+      slot_functions[slot] = std::exchange(counted_table[slot], slot_counters[slot]);
+      if (!std::exchange(told[slot], true)) {
+        std::printf("the runtime changes slot %zu of the context's table while its calls are counted\n", slot);
+      }
+    }
+  }
+};
 template <size_t SLOT, size_t ContextCalls::*KIND, typename Function>
 struct CountedCall;
 template <size_t SLOT, size_t ContextCalls::*KIND, typename Interface, typename Returned, typename... Arguments>
 struct CountedCall<SLOT, KIND, Returned (STDMETHODCALLTYPE Interface::*)(Arguments...)> {
   using Function = Returned(STDMETHODCALLTYPE*)(Interface*, Arguments...);
-  static inline Function original = nullptr;
   static Returned STDMETHODCALLTYPE Call(Interface* self, Arguments... arguments) {
     ++(context_calls.*KIND);
     ++slot_calls[SLOT];
-    return original(self, arguments...);
+    const CountAgain again;
+    return reinterpret_cast<Function>(slot_functions[SLOT])(self, arguments...);
   }
   static void Set(void** table, bool counted) {
+    slot_counters[SLOT] = reinterpret_cast<void*>(&Call);
     if (counted) {
-      original = reinterpret_cast<Function>(table[SLOT]);
+      slot_functions[SLOT] = std::exchange(table[SLOT], slot_counters[SLOT]);
+    } else if (table[SLOT] == slot_counters[SLOT]) {
+      table[SLOT] = slot_functions[SLOT];
     }
-    DWORD protection = 0;
-    Require(VirtualProtect(&table[SLOT], sizeof(void*), PAGE_READWRITE, &protection) != 0, "the context's table");
-    table[SLOT] = reinterpret_cast<void*>(counted ? &Call : original);
-    VirtualProtect(&table[SLOT], sizeof(void*), protection, &protection);
   }
 };
 static void CountContextCalls(ID3D11DeviceContext1* counted_context, bool counted) {
   void** const table = *reinterpret_cast<void***>(counted_context);
+  counted_table = table;
+  DWORD protection = 0;
+  Require(VirtualProtect(table, slot_counters.size() * sizeof(void*), PAGE_READWRITE, &protection) != 0, "the context's table");
 #define COUNTED(SLOT, KIND, METHOD) CountedCall<SLOT, &ContextCalls::KIND, decltype(&ID3D11DeviceContext1::METHOD)>::Set(table, counted)
   COUNTED(14, maps, Map);
   COUNTED(48, maps, UpdateSubresource);
@@ -3283,6 +3303,7 @@ static void CountContextCalls(ID3D11DeviceContext1* counted_context, bool counte
   COUNTED(94, asks, RSGetState);
   COUNTED(125, asks, VSGetConstantBuffers1);
 #undef COUNTED
+  VirtualProtect(table, slot_counters.size() * sizeof(void*), protection, &protection);
 }
 
 // Every slot of the compute stage.
