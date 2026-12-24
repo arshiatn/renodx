@@ -11,8 +11,10 @@
 //           The picture's texel at a leaf record's UV or one of its 8 neighbours passes the alpha test: 99 % of the records.
 //           The mean crown value over the records: within 0.02 of the processor's.
 //           Triangle 0 lies at 3/4 of the box's height, 1 and 2 stand through its middle, square to x and to z (NVIDIA's plant, turned y up).
+//           No ray meets a triangle twice: with a kernel that leaves a micro-triangle open only there, every one is closed.
 //           Told: light let through by the cards against the mesh over 26 directions, records, requests; and how far the processor's bake moves
-//           from itself when its light rays turn by 0.00001 (the leaves' holes make more of a ray's last bits than whole leaves do).
+//           from itself when its light rays turn by 0.00001 and by 0.0000001 (the leaves' holes make more of a ray's last bits than whole
+//           leaves do), and when a record has 512 rays instead of NVIDIA's 32.
 //   life    A list that never ran: the tree is baked all the same. A new scene: every state is NONE at once and the add-on's rule (a tree goes
 //           only at NONE) brings each back. A tree with an index past its corners: refused, not baked; and refused it stays when an older tree
 //           under its number is still being baked. A leafy tree whose picture's finest mip goes between the two passes: no cards and no state
@@ -55,6 +57,7 @@
 
 #include "embed/bake.h"
 #include "embed/bake_flag.h"
+#include "embed/bake_met_twice.h"
 #include "embed/bake_open.h"
 #include "embed/bake_shade.h"
 #include "embed/bake_solid.h"
@@ -320,6 +323,7 @@ struct Scene {
   std::vector<MicroOrder> orders;  // of each card
   const Baked* cover = nullptr;    // the cards' opacity; none: closed
   double turn = 0.0;               // of the light rays into the tree
+  uint32_t light_rays = 0;         // of a record; 0: NVIDIA's 32
 
   [[nodiscard]] bool Passes(uint32_t triangle, double b1, double b2) const {
     const trees::Tree& tree = subject->tree;
@@ -392,7 +396,7 @@ bool BakeOnProcessor(Scene* scene, ommlod_OmmResult* cards, Baked* baked) {
         }
         return self.cards.Walk(ToPoint(origin), ToPoint(dir), end, [&](uint32_t card, double, double b1, double b2) { return self.CardCloses(card, b1, b2); }) ? 1 : 0;
       }};
-  const ommlod_CpuOmmBakeParams params = {.frontAndBack = 1, .ommsPerPlane = 1, .parallelFor = [](void*, size_t count, ommlod_CpuOmmBakeBodyFn body, void* body_user) {
+  const ommlod_CpuOmmBakeParams params = {.frontAndBack = 1, .ommsPerPlane = 1, .numAoSamples = scene->light_rays, .parallelFor = [](void*, size_t count, ommlod_CpuOmmBakeBodyFn body, void* body_user) {
                                             std::vector<std::jthread> threads;
                                             for (size_t index = 0; index < count; ++index) threads.emplace_back([=] { body(body_user, index); });
                                           }};
@@ -730,6 +734,33 @@ std::string Text(const Shares& shares) {
   return text;
 }
 
+// What the eye gets of the light row: how much brighter or darker a record is, and the whole tree.
+std::string LightApart(const Baked& ours, const Baked& reference) {
+  std::array<double, 2> sum = {};
+  size_t records = 0;
+  size_t other = 0;
+  double apart = 0.0;
+  double most = 0.0;
+  for (size_t card = 0; card < 3; ++card) {
+    for (size_t fragment = 0; fragment < ours.records[card].size(); ++fragment) {
+      if (((ours.has[card][fragment / 32] & reference.has[card][fragment / 32]) >> (fragment % 32) & 1) == 0) continue;
+      for (size_t face = 0; face < 2; ++face) {
+        const uint32_t a = ours.records[card][fragment][face].uvAo >> 24;
+        const uint32_t b = reference.records[card][fragment][face].uvAo >> 24;
+        ++records;
+        sum[0] += a;
+        sum[1] += b;
+        const double share = std::abs(static_cast<double>(a) - b) / std::max(b, 1u);
+        other += (std::max(a, b) - std::min(a, b) > 1) ? 1 : 0;
+        apart += share;
+        most = std::max(most, share);
+      }
+    }
+  }
+  return std::format("{} of {} records, a record {:.3f} % on average and {:.0f} % at most, the whole tree {:+.3f} %", other, records, apart * 100.0 / static_cast<double>(std::max<size_t>(records, 1)), most * 100.0,
+                     ((sum[0] / std::max(sum[1], 1.0)) - 1.0) * 100.0);
+}
+
 struct Means {
   size_t records = 0;
   double light = 0.0;
@@ -868,11 +899,15 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
     Need(right, subjects[index].name + ": NVIDIA's bake on the processor");
     if (!right) return;
     scene.cover = &reference.alpha;
-    scene.turn = 1e-5;
-    if (Baked turned; BakeOnProcessor(&scene, &reference.cards, &turned)) {
-      std::printf("     told: its light rays turned by 0.00001: %s\n", Text(Compare(turned, reference.alpha)).c_str());
+    for (const auto& [turn, light_rays] : {std::pair{1e-5, 0u}, {1e-7, 0u}, {0.0, 512u}}) {
+      scene.turn = turn;
+      scene.light_rays = light_rays;
+      if (Baked again; fault.empty() && BakeOnProcessor(&scene, &reference.cards, &again)) {
+        std::printf("     told: its light rays turned by %.7f, %u a record: light ratio %.3f %%; %s\n", turn, (light_rays == 0 ? 32u : light_rays), Compare(again, reference.alpha)[4] * 100.0, LightApart(again, reference.alpha).c_str());
+      }
     }
     scene.turn = 0.0;
+    scene.light_rays = 0;
     scene.cover = nullptr;
   }
 
@@ -892,6 +927,19 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
       Need(std::ranges::max(shares) < 0.05, std::format("{}: without the alpha test like NVIDIA's processor bake: {}", subjects[index].name, Text(shares)));
       std::ranges::transform(shares, references[index].bar.begin(), [](double share) { return std::max(share * 1.25, 0.001); });
       std::printf("     its bar: %s\n", Text(references[index].bar).c_str());
+    }
+  }
+  {
+    Player once = {.card = card, .subjects = &subjects};
+    if (!once.Create({std::data(TREE_CARD_BAKE_MET_TWICE), std::size(TREE_CARD_BAKE_MET_TWICE)}) || !once.Settle(400)) {
+      Need(false, "the bake that looks for triangles met twice ran");
+      return;
+    }
+    for (uint32_t index = 0; index < subjects.size(); ++index) {
+      const auto& bits = once.opacity[index + 1];
+      size_t closed = 0;
+      for (const uint8_t byte : bits) closed += std::popcount(byte);
+      Check(!bits.empty() && closed == bits.size() * 8, std::format("{}: no ray meets a triangle twice: {} of {} did", subjects[index].name, (bits.size() * 8) - closed, bits.size() * 8));
     }
   }
   std::fflush(stdout);
@@ -923,7 +971,7 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
     bool within = true;
     for (size_t number = 0; number < shares.size(); ++number) within = within && (number == LIGHT || shares[number] <= reference.bar[number]);
     Check(within, std::format("{}: cards and records like NVIDIA's processor bake with the alpha test: {}", subject.name, Text(shares)));
-    Check(light_within, std::format("{}: light like NVIDIA's processor bake with the alpha test: {:.3f} %", subject.name, shares[LIGHT] * 100.0));
+    Check(light_within, std::format("{}: light like NVIDIA's processor bake with the alpha test: {:.3f} %; {}", subject.name, shares[LIGHT] * 100.0, LightApart(baked, reference.alpha)));
     within = within && light_within;
     const Means ours = Average(baked, subject);
     const Means theirs = Average(reference.alpha, subject);

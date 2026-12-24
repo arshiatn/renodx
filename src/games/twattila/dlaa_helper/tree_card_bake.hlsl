@@ -585,6 +585,11 @@ float3 transformPoint(float3x4 m, float3 p)
 
     float hitt     = len;
     float coverage = 0;
+#if defined(TEST_OPEN_WHERE_MET_TWICE)  // tw_tree_cards: every ray is closed but one that a triangle was reported to twice
+    uint32_t met[128]  = (uint32_t[128])0;
+    uint32_t metCount  = 0;
+    bool     metTwice  = false;
+#endif
 
     while(rayQuery.Proceed())
     {
@@ -593,6 +598,16 @@ float3 transformPoint(float3x4 m, float3 p)
         int32_t primitiveId   = rayQuery.CandidatePrimitiveIndex();
         int32_t geometryIndex = rayQuery.CandidateInstanceID();
         int32_t instanceIndex = rayQuery.CandidateInstanceIndex();
+
+#if defined(TEST_OPEN_WHERE_MET_TWICE)
+        for(uint32_t before = 0; before < metCount; ++before)
+          metTwice = metTwice || met[before] == uint32_t(primitiveId);
+        if(metCount == 128)
+          metTwice = true;
+        else
+          met[metCount++] = uint32_t(primitiveId);
+        continue;
+#endif
 
         instanceOffset = ommlodLoad<uint32_t>(ommParams.groupInstanceOffsetsAddress, uint32_t(instanceIndex) - ommParams.firstInstanceIndex);
 
@@ -766,6 +781,10 @@ float3 transformPoint(float3x4 m, float3 p)
         }
       }
     }
+
+#if defined(TEST_OPEN_WHERE_MET_TWICE)
+    coverage = metTwice ? 0.f : 1.f;
+#endif
 
     // Dithering to reduce area due to multiple projections of the same triangle.
     if(coverage >= 1.0f || stochastic1D(microTriangleIndex, 11) < coverage)

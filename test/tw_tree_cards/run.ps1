@@ -13,8 +13,8 @@ New-Item -ItemType Directory -Force -Path "$out\embed", "$out\D3D12", "$out\h" |
 if ($Step -in 'syntax', 'build', 'all') {
   $ErrorActionPreference = 'Continue'
   foreach ($kernel in @('bake', 'TREE_CARD_BAKE', ''), @('bake_solid', 'TREE_CARD_BAKE_SOLID', 'TEST_SOLID_LEAVES'), @('bake_flag', 'TREE_CARD_BAKE_FLAG', 'TEST_NO_MICROMAP_FLAG'), @('bake_shade', 'TREE_CARD_BAKE_SHADE', 'TEST_SOLID_OCCLUSION'),
-      @('bake_open', 'TREE_CARD_BAKE_OPEN', 'TEST_SOLID_LEAVES TEST_SOLID_OCCLUSION')) {
-    $define = @(-split $kernel[2] | ForEach-Object { '-D', $_ })
+      @('bake_open', 'TREE_CARD_BAKE_OPEN', 'TEST_SOLID_LEAVES TEST_SOLID_OCCLUSION'), @('bake_met_twice', 'TREE_CARD_BAKE_MET_TWICE', 'TEST_OPEN_WHERE_MET_TWICE')) {
+    $define = @(-split $kernel[2] | Where-Object { $_ } | ForEach-Object { '-D', $_ })  # -split '' is one empty word
     & "$root\bin\dxc.exe" -nologo -T cs_6_9 -E main -O3 -HV 2021 -enable-16bit-types @define -I "$sources\ommlod" -Fh "$out\embed\$($kernel[0]).h" -Vn $kernel[1] "$sources\tree_card_bake.hlsl"
     if ($LASTEXITCODE -ne 0) { throw "dxc failed: $($kernel[0])" }
   }
@@ -67,7 +67,7 @@ if ($Step -ne 'helper') {
     @('solid leaves', 'tree_cards', @('bake', '4', 'fault=solid'), 'fail', 'cards and records like'), @('another picture', 'tree_cards', @('bake', '2', 'fault=picture'), 'fail', 'cards and records like'),
     @('leaves shade whole', 'tree_cards', @('bake', '2', 'fault=shade'), 'fail', ': light like'), @('READ for NONE', 'gone_read', @('life', '1'), 'fail', 'a card let go of: NONE at once'),
     @('leaves asked for once', 'whole_once', @('life', '1'), 'fail', 'leaves that go between the two passes'), @('the box unturned', 'box_as_it_is', @('bake', '1'), 'fail', 'card 0 stands square to y'),
-    @('triangles met twice', 'met_twice', @('bake', '2'), 'fail', 'cards and records like'), @('upright places alone', 'upright_only', @('stump', '1'), 'fail', 'leaf triangles have an area'), @('no micromap flag', 'tree_cards', @('bake', '2', 'fault=flag'), 'tell'))
+    @('triangles met twice', 'met_twice', @('bake', '2'), 'fail', 'no ray meets a triangle twice'), @('triangles counted twice', 'met_twice', @('bake', '2'), 'fail', 'cards and records like'), @('upright places alone', 'upright_only', @('stump', '1'), 'fail', 'leaf triangles have an area'), @('no micromap flag', 'tree_cards', @('bake', '2', 'fault=flag'), 'tell'))
 }
 if ($Helper) {
   Copy-Item -Force "$Helper\renodx-tw-dlaa64.exe", "$Helper\*.dll" "$out\h"
