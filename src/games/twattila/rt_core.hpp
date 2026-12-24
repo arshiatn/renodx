@@ -2543,8 +2543,9 @@ inline bool BoundConstant(ID3D11DeviceContext* native, uint32_t hash, const Mask
 }
 
 // The address modes (a mask word's bits from RT_MASK_ADDRESS_U_SHIFT on) of the sampler this draw's pixel shader reads its mask with.
-// runtime.mutex held.
-inline uint32_t MaskAddressModes(ID3D11DeviceContext* native, const SceneShader& shader, UINT mask_slot) {
+// `game_pixel_shader`: the one the game bound; an add-on's own, bound for this draw, reads the same samplers (WH3's motion,
+// twwarhammer3/object_motion.hpp). runtime.mutex held.
+inline uint32_t MaskAddressModes(ID3D11DeviceContext* native, const SceneShader& shader, UINT mask_slot, uint64_t game_pixel_shader) {
   UINT sampler_slot = mask_slot;  // no code to look in (a replayed D3D9 draw): D3D9's rule, one number for both
   if (shader.mask_sampler) {
     sampler_slot = *shader.mask_sampler;
@@ -2552,7 +2553,9 @@ inline uint32_t MaskAddressModes(ID3D11DeviceContext* native, const SceneShader&
     ComPtr<ID3D11PixelShader> pixel_shader;
     native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
     const std::shared_lock lock(pixel_coverage_mutex);
-    if (const auto known = pixel_samplers.find(reinterpret_cast<uint64_t>(pixel_shader.Get())); known != pixel_samplers.end()) {
+    auto known = pixel_samplers.find(reinterpret_cast<uint64_t>(pixel_shader.Get()));
+    if (known == pixel_samplers.end() && pixel_shader) known = pixel_samplers.find(game_pixel_shader);
+    if (known != pixel_samplers.end()) {
       const auto read = std::ranges::find(known->second, mask_slot, [](const auto& pair) -> UINT { return pair[0]; });
       if (read != known->second.end()) sampler_slot = (*read)[1];
     } else if (pixel_shader && !std::exchange(runtime.unknown_sampler_logged, true)) {
@@ -3570,7 +3573,8 @@ void Capture(Context& command, const SceneShader& shader) {
     if (kept_mask != nullptr) {
       // The set carries the micromaps of the mask it was first drawn with: another texture, channel or cut-off is another set
       // (RTXPT: OmmBakeInputKey.h:22-45; dxvk-remix: OpacityMicromapHashSourceData).
-      mask_modes = MaskAddressModes(native, shader, mask_slot);
+      const auto game_pixel_shader = renodx::utils::state::GetBoundShaderPipeline(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache);
+      mask_modes = MaskAddressModes(native, shader, mask_slot, game_pixel_shader.handle);
       const uint64_t mask_key = MaskKey(read_mask_resource(), shader.mask_channel, mask_limit, mask_modes);
       set_key = (set_key ^ mask_key) * 1099511628211ull;
       // One the game wrote since: another set, without micromaps.
