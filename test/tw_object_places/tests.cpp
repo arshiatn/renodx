@@ -21,7 +21,8 @@
 //   B10 a buffer written again, freed and taken again;   B11 matrices that can't be read;   B12 lost read-backs, many rows, another level;
 //   B13 a shape that changes;   B14 one mesh to the view and the shadow maps;   B16 rt_place without a list writes what it wrote before;
 //   B17 a mesh is captured once;   B19 a sky is emptied;   B20 many shapes round one point;   B21 a full room;   B22 casters beside known
-//   still things alone;   L two materials whose masks are scaled otherwise;   I what is captured every frame: once, in every pass and map.
+//   still things alone;   B23 a scene that no frame draws any more;   B24 a frame that comes to no trace, then one that does;   L two materials
+//   whose masks are scaled otherwise;   I what is captured every frame: once, in every pass and map.
 // Planted faults (faults.py: one build with all of them, chosen by `fault <n>`; each must FAIL its bar).
 #include <windows.h>
 #include <d3d11.h>
@@ -72,9 +73,9 @@ using Matrix = std::array<float, 16>;  // rows
 
 static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
-// The planted fault (0: none): faults.py's in the add-on's files (tw_fault), and these in the helper's part.
+// The planted fault (0: none): faults.py's in the add-on's files (tw_fault), and these in the helper's part and the game's.
 static int planted = 0;
-enum HelperFault { FAULT_CLAIMED = 101, FAULT_NOT_LISTED, FAULT_WHILE_PLACED };
+enum HelperFault { FAULT_CLAIMED = 101, FAULT_NOT_LISTED, FAULT_WHILE_PLACED, FAULT_NO_PRESENT };
 namespace places = twattila::object_places;
 
 extern "C" __declspec(dllexport) const char* const NAME = "Object places test";
@@ -230,7 +231,8 @@ std::array<Vector, 3> Axes(const Object& object) {
 
 // NVIDIA's rule in doubles over what the game drew: dxvk-remix a437ee8, rtx_draw_call_tracker.cpp findOrCreateReplacementInstance
 // (:237-358) and garbageCollectReplacementInstances (:541-616), its box test exact (place_card::Meets). Ours in it, each with its record: a
-// mesh the rays don't have can't stand (a refused request, a mesh written again), a box comes back at the next trace.
+// mesh the rays don't have can't stand (a refused request, a mesh written again), a box comes back at the next trace, and 30 presents without a
+// draw of the scene are a loading screen (Update): nothing of it is known any more.
 class Judge {
  public:
   struct Mesh {
@@ -317,8 +319,14 @@ class Judge {
       for (auto& [key, mesh] : meshes) mesh.known = mesh.known || mesh.captured;
     }
   }
-  void EndFrame() {
+  void EndFrame(bool scene_drawn) {
     for (auto& [key, mesh] : meshes) mesh.captured = false;
+    sceneless_ = (scene_drawn ? 0 : sceneless_ + 1);
+    if (sceneless_ == 30) {
+      things.clear();
+      meshes.clear();
+      by_key_.clear();
+    }
   }
   void Erase(const auto& gone) {
     for (size_t index = 0; index < things.size();) {
@@ -374,6 +382,7 @@ class Judge {
  private:
   std::map<Key, size_t> by_key_;
   Vector traced_ = {};
+  uint32_t sceneless_ = 0;  // presents since the last that drew the scene
 };
 
 // The game: its device, its buffers with the events ReShade gives for them, a frame drawn in one of the styles.
@@ -671,7 +680,7 @@ class Game {
       }
       at += joined;
     }
-    if (!unreal_) DrawShadows(now);
+    const bool shadows_drawn = !unreal_ && DrawShadows(now);
     Counts counts;
     if (traced) {
       CHECK(core::Trace(context_, nullptr, camera_) == !test_scene.refuse);
@@ -680,13 +689,18 @@ class Game {
         counts = Compare(now);
       }
     }
-    judge.EndFrame();
+    judge.EndFrame(!draws.empty() || shadows_drawn);
     last = counts;
     for (Object& object : objects) object.moves = false;
     context_->ClearState();
     // Not by the clock: on a busy PC a new scene comes over a second after the last one, a missed load to kept_casters::SceneReturn.
     core::internal::runtime.scene_tick = GetTickCount64();
     core::Update(SETTINGS);
+    // The game's present submits the frame. Without it a frame that came to no trace and the next one are one submission, and of two stream outputs
+    // to one place in it the first one's corners stayed in half of B24's rounds (NVIDIA 595.79, RTX 5090): a mesh stood where the eye had been.
+    if (planted != FAULT_NO_PRESENT) {
+      context_->Flush();
+    }
     ++frame_;
     return counts;
   }
@@ -934,8 +948,9 @@ class Game {
     context_->PSSetShaderResources(0, 1, mask_.GetAddressOf());
   }
 
-  // The casters into each shadow map, from a light above the scene.
-  void DrawShadows(uint64_t now) {
+  // The casters into each shadow map, from a light above the scene. Whether there were any.
+  bool DrawShadows(uint64_t now) {
+    bool drawn = false;
     std::array<std::array<float, 4>, 14> light = {};
     const Matrix matrix = ViewProjection({4.f, -90.f, 40.f}, 0.3f);
     std::memcpy(light[0].data(), matrix.data(), sizeof(matrix));
@@ -959,6 +974,7 @@ class Game {
         if (object.cut_out) CutOut(&shader, &CUT_OFF);
         action::CommandContext<action::DrawIndexedArguments> command = {.cmd_list = &cmd_list_, .arguments = {.index_count = CORNERS, .instance_count = 1}};
         const uint32_t read = core::internal::runtime.object_report.read;
+        drawn = true;
         core::internal::Capture(command, shader);
         const bool thing = core::internal::runtime.object_report.read != read;
         CHECK(thing == !object.every_frame);  // whatever the picture shows: nothing, or known still things alone (B22)
@@ -966,6 +982,7 @@ class Game {
         if (strict) Expect(index);
       }
     }
+    return drawn;
   }
 
   void Bind(Object* object, size_t draw) {
@@ -1870,6 +1887,51 @@ void FullRoom(Game* game, bool masks) {
   failures += pass ? 0 : 1;
 }
 
+// B23: a view that shows nothing for a while, and one that shows nothing for as long as a loading screen.
+void Sceneless(Game* game, Style style) {
+  for (const uint32_t presents : {29u, 30u}) {
+    Begin(game, style);
+    const size_t wall = game->Add({.name = "a wall", .mesh = 1, .place = {4.f, 0.f, 0.f}});
+    game->Add({.name = "a crate", .mesh = 2, .place = {-4.f, 0.f, 0.f}});
+    const size_t behind = game->Add({.name = "a column behind", .mesh = 0, .place = {0.f, -60.f, 0.f}, .drawn = false});
+    Worst worst = Stand(game, 5);
+    worst.bad += Run(game, presents, [&](uint32_t) {
+      game->yaw = 3.1415927f;
+      game->objects[wall].drawn = game->objects[wall + 1].drawn = false;
+    }).bad;
+    game->objects[behind].drawn = true;
+    const Worst after = Stand(game, 3);
+    Tell(game, "B23", std::string(NAMES[style]) + ", nothing drawn for " + std::to_string(presents) + " presents: what stood out of view is " + (presents < 30 ? "there" : "gone"), after,
+         worst.bad == 0 && game->Holds(wall) == (presents < 30));
+  }
+}
+
+// B24: a new mesh is captured in a frame that comes to no trace and, from an eye that went on, in the next one, at the same place in the buffer.
+void NoTrace(Game* game, Style style) {
+  Begin(game, style);
+  game->Add({.name = "a cart", .mesh = 3, .place = {1.875f, 0.f, 0.f}, .turn = 0.117f});
+  Stand(game, 8);  // Unreal 4.23's numbers and rows are known by then
+  Worst worst;
+  for (uint32_t round = 0; round < 200; ++round) {
+    game->Forget();
+    game->traced = false;
+    Stand(game, 1);
+    game->traced = true;
+    const float step = ((round & 1) != 0 ? 0.08f : -0.08f);
+    const Worst traced = Run(game, 1, [&](uint32_t) {
+      game->eye[0] += step;
+      game->eye[1] += step;
+    });
+    worst.missing = std::max(worst.missing, traced.missing);
+    worst.extra = std::max(worst.extra, traced.extra);
+    worst.drawn_missing = std::max(worst.drawn_missing, traced.drawn_missing);
+    worst.bad += traced.bad;
+    worst.still += traced.still;
+    ++worst.frames;
+  }
+  Tell(game, "B24", std::string(NAMES[style]) + ", captured in a frame without a trace, then 11 cm on in one with it", worst, worst.still == worst.frames);
+}
+
 // L: one mesh with two materials whose masks are scaled otherwise: their UVs are captured with the mesh, so each has its own.
 void Materials(Game* game) {
   Begin(game, UE_421);
@@ -1994,6 +2056,12 @@ int main(int argc, char** argv) {
   if (asked("B19")) Skies(&game);
   if (asked("B21")) {
     for (const bool masks : {false, true}) FullRoom(&game, masks);
+  }
+  if (asked("B23")) {
+    for (const Style style : {CRY_ONE, UE_421}) Sceneless(&game, style);
+  }
+  if (asked("B24")) {
+    for (int style = 0; style < STYLES; ++style) NoTrace(&game, static_cast<Style>(style));
   }
   if (asked("L")) Materials(&game);
   std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);

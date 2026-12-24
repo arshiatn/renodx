@@ -58,10 +58,14 @@ FAULTS = [
     (44, "B10", "a mesh written and then gone counts as rewritten", CORE, "        known->second.reshaped = false;\n", "        if (tw_fault != 44) known->second.reshaped = false;\n"),
     (45, "B11", "the index buffer still bound in a mesh's key without indices", CORE, "(INDEXED ? uint64_t{reinterpret_cast<uintptr_t>(index_buffer)} : 0ull)", "((INDEXED || tw_fault == 45) ? uint64_t{reinterpret_cast<uintptr_t>(index_buffer)} : 0ull)"),
     (46, "B5", "the list has no limit in a frame without a trace", CORE, "runtime.traced_frame + 1 != runtime.frame && runtime.things.Count()", "tw_fault != 46 && runtime.traced_frame + 1 != runtime.frame && runtime.things.Count()"),
+    (47, "B24", "what a frame without a trace captured goes on into the next one", CORE, None, None),
+    (48, "B23", "a scene that nobody draws stays", CORE, "internal::Enabled() && sceneless == internal::SCENE_GONE_FRAMES;", "internal::Enabled() && sceneless == internal::SCENE_GONE_FRAMES && tw_fault != 48;"),
     # The helper's part: tests.cpp HelperFault.
     (101, "B6", "the claim asked for things of the list", None, None, None),
     (102, "B6", "RT_PLACE_LISTED not known to the helper", None, None, None),
     (103, "B7", "a mesh's mark only while it is placed", None, None, None),
+    # The game's part: seen as long as the driver mixes up two stream outputs to one place in one submission (tests.cpp Frame).
+    (104, "B24", "no present between two frames", None, None, None),
 ]
 SHARED = {  # two faults in one text
     (CORE, "        if (!own_shape) {\n          thing.without_frame = runtime.frame;"): "        if (tw_fault != 34 && (tw_fault == 43 || !own_shape)) {\n          thing.without_frame = runtime.frame;",
@@ -102,6 +106,12 @@ if texts[PLACES].count(mapped) == 1:
     swaps[PLACES, mapped] = "content->second.valid = tw_fault == 19;"
 else:
     sys.exit(f"fault 19: its text is {texts[PLACES].count(mapped)} times in {PLACES}")
+# 47: Update's clearing of the captures, its lines from the first to the last.
+first, last = "  internal::ForgetLostCaptures();\n", "  runtime.captured_vertices = 0;\n  runtime.world_vertices = internal::WORLD_BASE;\n"
+if texts[CORE].count(first) != 1 or texts[CORE].count(last) != 1:
+    sys.exit(f"fault 47: its lines are {texts[CORE].count(first)} and {texts[CORE].count(last)} times in {CORE}")
+cleared = texts[CORE][texts[CORE].index(first):texts[CORE].index(last) + len(last)]
+swaps[CORE, cleared] = f"  if (tw_fault != 47 || runtime.traced_frame + 1 == runtime.frame) {{\n{cleared}  }}\n"
 swaps[PLACES, "#pragma once\n"] = ADDED
 for (name, text), new in swaps.items():
     if texts[name].count(text) != 1:
