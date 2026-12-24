@@ -3,13 +3,15 @@
 // 1. ten triangles whose answer is known;
 // 2. 10,000 triangles (random, tiny, up to 4 texture widths, long and thin, far from 0, not finite) at the levels 8, 6 and 5 of
 //    512 x 512 texels: the same corners to the bit, the same count, unknown opaque exactly at the refused ones' indices;
-// 3. a mesh keeps its micromaps from 75 % kept triangles on.
+// 3. a mesh keeps its micromaps from 75 % kept triangles on;
+// 4. a triangle with a severed corner: no texels, unknown opaque, and the count says so; the one beside it as ever.
 // CONTROL, must fail: the shader told one level less.
 // omm_uvs.exe <rt_omm_uvs.cso>
 #include <windows.h>
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -22,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
 #include "../../src/games/twattila/dlaa_helper/rt_micromap_texels.hpp"
 #include "../tw_device.hpp"
 
@@ -220,6 +223,15 @@ int main(int argc, char** argv) {
 
   // 3.
   Say("75 of 100 kept is enough, 74 is not", EnoughTrianglesKept(75, 100) && !EnoughTrianglesKept(74, 100) && EnoughTrianglesKept(3, 4) && !EnoughTrianglesKept(0, 1));
+  // 4.
+  {
+    const std::vector<uint32_t> corners = {Pack(0.f, 0.f), Pack(1.f, 0.f), Pack(0.f, 1.f), Pack(0.f, 0.f), RT_SEVERED_UV, Pack(0.f, 1.f)};
+    const Result card = Run(corners, 8);
+    Say("a severed corner: the count says so, one triangle kept", card.kept == (KEPT_SEVERED | 1u));
+    Say("the triangle beside it: its own corners, its own index", std::equal(corners.begin(), corners.begin() + 3, card.corners.begin()) && card.indices[0] == OTHER * 0x01010101u);
+    Say("the severed one: no texels, unknown opaque",
+        card.corners[3] == 0xC201C201u && card.corners[4] == 0xC201C201u && card.corners[5] == 0xC201C201u && card.indices[1] == MICROMAP_UNKNOWN_OPAQUE);
+  }
   Say("the device stands", device->GetDeviceRemovedReason() == S_OK);
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
   return failures == 0 ? 0 : 1;

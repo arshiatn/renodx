@@ -16307,7 +16307,7 @@ class RtScene12 {
     const auto asked_draw = [&](uint32_t flags) { return masked_draw(flags) || (version >= 11 && (flags & dlaa_bridge::RT_THIN) != 0); };  // RECORDS_ASKED
 #if defined(RENODX_NVAPI_CLUSTERS)
     // Before the draws' loop below, which adds up the meshes' places: each set's own templates, the grass's last, then the twins, so that
-    // no twin takes the room of a set's own.
+    // no twin takes the room a set's own could have had in the same request.
     bool templates_dropped = false;
     for (const bool grass_run : {false, true}) {
       for (uint32_t index = 0; index < compact_count && !templates_off; ++index) {
