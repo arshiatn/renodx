@@ -42,6 +42,14 @@
 //      stream output's bit for bit, w 1;
 //   B2 the second draw marked stale, and the third drawn with a width of 256 at b2: their corners NaN, the first's still bit for bit;
 //   B3 CONTROL: the first draw's animation texture written again after the draws, before the flush: its corners differ.
+// V. What the game cuts off a soldier (rt_capture.hlsli RtSevered, R-2939), the dismember units' rows of B: a third of their men have a
+//   list (TEXCOORD5.x its place, .y the limit), a number a bone in the animation texture (0, 100, between and below), the rest none:
+//   V1 every corner's fourth number is the game's value less its limit, worked out here (each bone's number clamped to 0..1, mixed by
+//      the corner's weights), within 1e-6; a whole man's is 1; B1 holds the batch to the same bits;
+//   V2 the cut-out capture's mark (RT_SEVERED_UV) stands on exactly the cut corners, on no whole man's, whose UVs hold NaNs, one of them
+//      the mark's own halves, and infinities; its places are the capture's;
+//   V3 with RAYS_CAPTURES_PARENT=<a tree before RT_SEVERED>: the whole men's corners are its capture's bit for bit;
+//   F1 PLANTED, the clamp left out, and W1 PLANTED, the rows without their fourth number: V1 and B1 fail.
 // S. The 64-bit port's IA slot 15 under the 4-bone units' captures and batch (RT only; object_motion's redraws not
 //   here): Sol's backend feeds a shader input its game's vertex description lacks from slot 15 (an element
 //   R32G32B32A32_FLOAT at offset 0, as for a float input; a 64-byte zero buffer bound with stride 0 at device creation:
@@ -92,6 +100,7 @@
 #include "../part_names.hpp"
 #include "../tw_device.hpp"
 
+#include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
 #include "../../src/games/twattila/rt_capture_imposter_gs.h"
 
 static ID3D11Device* device = nullptr;
@@ -552,9 +561,34 @@ struct BatchedFamily {
   // shaders, the mesh's texels a vertex.
   bool four_bones = false;
   const char* cut_out = nullptr;  // S (the 4-bone units): the family's cut-out capture
+  const char* severed_cut_out = nullptr;  // V (the dismember units): the same
 };
 
-static bool CheckBatchedUnits(const BatchedFamily& family, const std::string& dump_root, const std::string& build32_root) {
+// A tree's shader compiled from its text, `right` in it once in place of `wrong` (V's faults; empty: as it stands).
+static std::vector<uint8_t> CompileTree(const std::string& tree, const std::string& name, const std::string& right, const std::string& wrong) {
+  const std::string path = tree + "\\src\\games\\twattila\\" + name + ".hlsl";
+  const std::vector<uint8_t> bytes = Load(path);
+  std::string text(bytes.begin(), bytes.end());
+  if (!right.empty()) {
+    const size_t at = text.find(right);
+    if (at == std::string::npos || text.find(right, at + 1) != std::string::npos) {
+      std::printf("  %s: the fault's line is not there once\n", name.c_str());
+      return {};
+    }
+    text.replace(at, right.size(), wrong);
+  }
+  Microsoft::WRL::ComPtr<ID3DBlob> code;
+  Microsoft::WRL::ComPtr<ID3DBlob> errors;
+  if (FAILED(D3DCompile(text.data(), text.size(), path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", name.substr(name.size() - 6).c_str(),
+                        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
+    std::printf("  %s: %s\n", path.c_str(), errors ? static_cast<const char*>(errors->GetBufferPointer()) : "does not compile");
+    return {};
+  }
+  const auto* first = static_cast<const uint8_t*>(code->GetBufferPointer());
+  return {first, first + code->GetBufferSize()};
+}
+
+static bool CheckBatchedUnits(const BatchedFamily& family, const std::string& dump_root, const std::string& build32_root, const std::string& tree_root) {
   using Microsoft::WRL::ComPtr;
   const auto game_vs = Load(dump_root + "\\dump_shader_twattila_pack\\cso\\" + family.game_vs + ".cso");
   const std::string built = build32_root + "\\twattila.include\\embed\\";
@@ -607,6 +641,8 @@ static bool CheckBatchedUnits(const BatchedFamily& family, const std::string& du
   constexpr UINT INSTANCES = 128;
   constexpr UINT ANIMATION_WIDTH = 512;
   constexpr UINT ANIMATION_HEIGHT = 32;
+  constexpr UINT LISTS = 8192;  // V: the first texel past every bone's
+  std::array<std::vector<float>, 2> animation_texels;
   std::vector<uint8_t> vertex_data(size_t{VERTICES} * vertex_stride);
   for (UINT v = 0; v < VERTICES; ++v) {
     uint8_t* vertex = &vertex_data[size_t{v} * vertex_stride];
@@ -616,6 +652,12 @@ static bool CheckBatchedUnits(const BatchedFamily& family, const std::string& du
     for (size_t byte = 8; byte < vertex_stride; ++byte) vertex[byte] = uint8_t(rng() & 0xFFu);
     const std::array<uint16_t, 2> uv = {uint16_t(HalfBits(Range(0.f, 1.f))), uint16_t(HalfBits(Range(0.f, 1.f)))};
     std::memcpy(vertex + 4 + (uv_position * 4), uv.data(), 4);
+    if (family.severed_cut_out != nullptr) {
+      // V: UVs that are no number (one the mark's own halves) or infinite, weights of three bones that leave some for the fourth.
+      constexpr std::array<uint32_t, 3> ODD_UVS = {0x7E007E00u, twattila::dlaa_helper::RT_SEVERED_UV, 0x7C007C00u};
+      if (v % 50 < ODD_UVS.size()) std::memcpy(vertex + 4 + (uv_position * 4), &ODD_UVS[v % 50], 4);
+      for (size_t weight = 12; weight < 16 && family.four_bones; ++weight) vertex[weight] %= 86;
+    }
   }
   std::vector<float> instance_data(size_t{INSTANCES} * 30);
   for (UINT i = 0; i < INSTANCES; ++i) {
@@ -624,15 +666,28 @@ static bool CheckBatchedUnits(const BatchedFamily& family, const std::string& du
     for (int row = 0; row < 3; ++row) instance[(row * 4) + 3] = Range(-500.f, 500.f);
     // TEXCOORD3.x: the instance's first bone texel (bones 0-255 a vertex, 3 texels each: within the texture).
     instance[12] = float((rng() % 2400u) * 3u);
+    if (family.severed_cut_out != nullptr) {
+      // V: every third man's list, behind the bones' texels (LISTS), three texels a step from his first bone's; the others none.
+      const bool listed = i % 3 == 0;
+      instance[20] = listed ? float(((LISTS + 2 - UINT(instance[12])) / 3) + (rng() % 2000u)) : 0.f;
+      instance[21] = listed ? ((i % 2 == 0) ? 0.5f : Range(0.05f, 0.95f)) : 0.f;
+    }
   }
   const auto make_buffer = [](const void* data, UINT bytes, UINT bind, UINT misc, ComPtr<ID3D11Buffer>* made) {
     const D3D11_BUFFER_DESC desc = {bytes, D3D11_USAGE_DEFAULT, bind, 0, misc, 0};
     const D3D11_SUBRESOURCE_DATA init = {data, 0, 0};
     return SUCCEEDED(device->CreateBuffer(&desc, (data != nullptr ? &init : nullptr), made->GetAddressOf()));
   };
-  const auto make_animation = [](ComPtr<ID3D11Texture2D>* texture, ComPtr<ID3D11ShaderResourceView>* view) {
-    std::vector<float> texels(size_t{ANIMATION_WIDTH} * ANIMATION_HEIGHT * 4);
+  const auto make_animation = [&](std::vector<float>* kept, ComPtr<ID3D11Texture2D>* texture, ComPtr<ID3D11ShaderResourceView>* view) {
+    std::vector<float>& texels = *kept;
+    texels.resize(size_t{ANIMATION_WIDTH} * ANIMATION_HEIGHT * 4);
     for (float& texel : texels) texel = Range(-1.f, 1.f);
+    if (family.severed_cut_out != nullptr) {
+      constexpr std::array<float, 6> NUMBERS = {0.f, 100.f, 0.f, 100.f, 1.f, -3.f};
+      for (size_t number = size_t{LISTS} * 4; number < texels.size(); ++number) {
+        if (const uint32_t pick = rng() % 8u; pick < NUMBERS.size()) texels[number] = NUMBERS[pick];
+      }
+    }
     const D3D11_TEXTURE2D_DESC desc = {ANIMATION_WIDTH, ANIMATION_HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
                                        D3D11_BIND_SHADER_RESOURCE, 0, 0};
     const D3D11_SUBRESOURCE_DATA init = {texels.data(), ANIMATION_WIDTH * 16, 0};
@@ -653,11 +708,14 @@ static bool CheckBatchedUnits(const BatchedFamily& family, const std::string& du
               && make_buffer(config_values.data(), sizeof(config_values), D3D11_BIND_CONSTANT_BUFFER, 0, &config)
               && make_buffer(size_values.data(), sizeof(size_values), D3D11_BIND_CONSTANT_BUFFER, 0, &animation_size)
               && make_buffer(narrow_values.data(), sizeof(narrow_values), D3D11_BIND_CONSTANT_BUFFER, 0, &narrow_size)
-              && make_animation(&animation_textures[0], &animation_maps[0]) && make_animation(&animation_textures[1], &animation_maps[1]);
+              && make_animation(&animation_texels[0], &animation_textures[0], &animation_maps[0])
+              && make_animation(&animation_texels[1], &animation_textures[1], &animation_maps[1]);
+  std::array<std::vector<uint32_t>, 3> remapped;
   for (size_t d = 0; d < DRAWS.size(); ++d) {
     std::vector<uint32_t> remap(250);
     for (uint32_t index = 0; index < remap.size(); ++index) remap[index] = index;
     std::shuffle(remap.begin(), remap.end(), rng);
+    remapped[d] = remap;
     made = made && make_buffer(remap.data(), DRAWS[d].vertices * 4, D3D11_BIND_INDEX_BUFFER, 0, &remaps[d]);
   }
   ComPtr<ID3D11VertexShader> capture_vs, mesh_vs, rows_vs;
@@ -851,17 +909,48 @@ static bool CheckBatchedUnits(const BatchedFamily& family, const std::string& du
                   : 0;
     }
   };
-  uint64_t w_not_1 = 0;
-  for (const DrawSpec& draw : DRAWS) {
-    for (UINT corner = 0; corner < draw.vertices * draw.instances; ++corner) {
-      w_not_1 += (std::bit_cast<float>(per_draw[(size_t{draw.captured_first + corner} * 4) + 3]) == 1.f) ? 0 : 1;
+  // V's truth, by corner of `captured`: the game's value less its limit; a man without a list (and every other unit): 1.
+  std::vector<double> truth(TEXELS, 1.0);
+  std::vector<bool> whole_man(TEXELS);
+  for (size_t d = 0; d < DRAWS.size() && family.severed_cut_out != nullptr; ++d) {
+    for (UINT corner = 0; corner < DRAWS[d].vertices * DRAWS[d].instances; ++corner) {
+      const uint8_t* vertex = &vertex_data[size_t{remapped[d][corner % DRAWS[d].vertices] + DRAWS[d].base_vertex} * vertex_stride];
+      const float* instance = &instance_data[size_t{DRAWS[d].first_instance + (corner / DRAWS[d].vertices)} * 30];
+      whole_man[DRAWS[d].captured_first + corner] = instance[20] <= 0.1f;
+      if (instance[20] <= 0.1f) continue;
+      const auto number = [&](uint8_t bone) {
+        const size_t texel = size_t{UINT(instance[20]) * 3} + UINT(instance[12]) + (bone / 4u);
+        return std::clamp(double(animation_texels[DRAWS[d].texture][(texel * 4) + (bone % 4u)]), 0.0, 1.0);
+      };
+      // The bones at POSITION1: two by its z and y with its x the first's weight, or four by z, y, x, w with POSITION2's z, y, x.
+      const uint8_t* bones = vertex + 8;
+      const uint8_t* weights = vertex + 12;
+      const double value = family.four_bones ? ((weights[2] * number(bones[2])) + (weights[1] * number(bones[1])) + (weights[0] * number(bones[0]))
+                                                + ((255.0 - weights[2] - weights[1] - weights[0]) * number(bones[3])))
+                                             : ((bones[0] * number(bones[2])) + ((255.0 - bones[0]) * number(bones[1])));
+      truth[DRAWS[d].captured_first + corner] = (value / 255.0) - instance[21];
     }
   }
+  // The corners drawn whose fourth number is not the truth's (`cut`: how many of them are cut).
+  const auto fourths_off = [&](const std::vector<uint32_t>& values, uint64_t* cut) {
+    uint64_t off = 0;
+    *cut = 0;
+    for (const DrawSpec& draw : DRAWS) {
+      for (size_t corner = draw.captured_first; corner < size_t{draw.captured_first} + (draw.vertices * draw.instances); ++corner) {
+        const float fourth = std::bit_cast<float>(values[(corner * 4) + 3]);
+        off += (truth[corner] == 1.0 ? fourth == 1.f : std::fabs(fourth - truth[corner]) <= 1e-6) ? 0 : 1;
+        *cut += (fourth < 0.f) ? 1 : 0;
+      }
+    }
+    return off;
+  };
+  uint64_t cut_corners = 0;
+  const uint64_t w_not_1 = fourths_off(per_draw, &cut_corners);
   const auto whole = batched(false, false, false);
   std::array<std::array<uint64_t, 2>, 3> b1 = {};
   for (size_t d = 0; d < DRAWS.size(); ++d) compare(whole, per_draw, d, &b1[d][0], &b1[d][1]);
   const bool b1_ok = !whole.empty() && w_not_1 == 0 && b1[0][0] == 0 && b1[1][0] == 0 && b1[2][0] == 0;
-  std::printf("  B1 batched vs per-draw: %llu / %llu / %llu of %u / %u / %u corners differ, w not 1 %llu (0)\n", (unsigned long long)b1[0][0],
+  std::printf("  B1 batched vs per-draw: %llu / %llu / %llu of %u / %u / %u corners differ, w not 1 (V1: not the game's value) %llu (0)\n", (unsigned long long)b1[0][0],
               (unsigned long long)b1[1][0], (unsigned long long)b1[2][0], DRAWS[0].vertices * DRAWS[0].instances, DRAWS[1].vertices * DRAWS[1].instances,
               DRAWS[2].vertices * DRAWS[2].instances, (unsigned long long)w_not_1);
   const auto left_out = batched(true, true, false);
@@ -877,6 +966,81 @@ static bool CheckBatchedUnits(const BatchedFamily& family, const std::string& du
   const bool b3_ok = !written.empty() && b3[0] > 0;
   std::printf("  B3 CONTROL the first draw's bones written before the flush: %llu of %u corners differ (> 0)\n", (unsigned long long)b3[0],
               DRAWS[0].vertices * DRAWS[0].instances);
+  bool v_ok = true;
+  if (family.severed_cut_out != nullptr) {
+    const std::string capture_name = std::string(family.capture) + (family.game_vs + 10);
+    const std::string rows_file = std::string(rows_name) + ".vs_4_0";
+    const auto marked = Load(built + family.severed_cut_out + ".cso");
+    const auto unclamped = CompileTree(tree_root, capture_name, family.four_bones ? "r0.xyzw = saturate(r15.xyzw);" : "r0.zw = saturate(r0.yx);",
+                                       family.four_bones ? "r0.xyzw = r15.xyzw;" : "r0.zw = r0.yx;");
+    const auto unlimited = CompileTree(tree_root, rows_file, family.four_bones ? "v12.xy);" : "v11.xy);", "0, 0);");
+    // The streams a shader's capture writes in the place of ours (none: its objects could not be made).
+    const auto streamed_by = [&](const std::vector<uint8_t>& shader) {
+      ComPtr<ID3D11VertexShader> vs;
+      ComPtr<ID3D11GeometryShader> gs;
+      if (shader.empty() || FAILED(device->CreateVertexShader(shader.data(), shader.size(), nullptr, vs.GetAddressOf()))
+          || FAILED(device->CreateGeometryShaderWithStreamOutput(shader.data(), shader.size(), &world_entry, 1, &WORLD_STRIDE, 1, D3D11_SO_NO_RASTERIZED_STREAM,
+                                                                 nullptr, gs.GetAddressOf()))) {
+        return std::vector<uint32_t>();
+      }
+      return per_draw_capture(vs.Get(), gs.Get());
+    };
+    uint64_t corners_whole = 0;
+    uint64_t near_the_cut = 0;
+    uint64_t marks = 0;
+    uint64_t marks_off = 0;
+    uint64_t places_off = 0;
+    const std::vector<uint32_t> cut_out_corners = streamed_by(marked);
+    const char* parent_root = std::getenv("RAYS_CAPTURES_PARENT");
+    const std::vector<uint32_t> parents = (parent_root != nullptr) ? streamed_by(CompileTree(parent_root, capture_name, "", "")) : std::vector<uint32_t>();
+    uint64_t parent_off = 0;
+    for (const DrawSpec& draw : DRAWS) {
+      for (size_t corner = draw.captured_first; corner < size_t{draw.captured_first} + (draw.vertices * draw.instances); ++corner) {
+        corners_whole += whole_man[corner] ? 1 : 0;
+        if (whole_man[corner] && !parents.empty()) parent_off += (std::memcmp(&parents[corner * 4], &per_draw[corner * 4], 16) == 0) ? 0 : 1;
+        if (cut_out_corners.empty()) continue;
+        const bool mark = cut_out_corners[(corner * 4) + 3] == twattila::dlaa_helper::RT_SEVERED_UV;
+        marks += mark ? 1 : 0;
+        places_off += (std::memcmp(&cut_out_corners[corner * 4], &per_draw[corner * 4], 12) == 0) ? 0 : 1;
+        if (std::fabs(truth[corner]) <= 1e-6) {
+          ++near_the_cut;
+        } else {
+          marks_off += (mark == (truth[corner] < 0.0)) ? 0 : 1;
+        }
+      }
+    }
+    uint64_t cut_unclamped = 0;
+    const std::vector<uint32_t> unclamped_corners = streamed_by(unclamped);
+    const uint64_t unclamped_off = unclamped_corners.empty() ? 0 : fourths_off(unclamped_corners, &cut_unclamped);
+    uint64_t unlimited_off = 0;
+    uint64_t cut_unlimited = 0;
+    ComPtr<ID3D11VertexShader> unlimited_vs;
+    ComPtr<ID3D11GeometryShader> unlimited_gs;
+    if (!unlimited.empty() && SUCCEEDED(device->CreateVertexShader(unlimited.data(), unlimited.size(), nullptr, unlimited_vs.GetAddressOf()))
+        && SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(unlimited.data(), unlimited.size(), rows_entries.data(), 4, &ROWS_STRIDE, 1,
+                                                                  D3D11_SO_NO_RASTERIZED_STREAM, nullptr, unlimited_gs.GetAddressOf()))) {
+      std::swap(rows_vs, unlimited_vs);
+      std::swap(rows_gs, unlimited_gs);
+      if (const auto uncut = batched(false, false, false); !uncut.empty()) unlimited_off = fourths_off(uncut, &cut_unlimited);
+      std::swap(rows_vs, unlimited_vs);
+      std::swap(rows_gs, unlimited_gs);
+    }
+    const bool v1 = w_not_1 == 0 && cut_corners > 0 && corners_whole > 0;
+    const bool v2 = marks > 0 && marks_off == 0 && places_off == 0 && near_the_cut * 100 < marks;
+    const bool v3 = parent_root == nullptr || (!parents.empty() && parent_off == 0);
+    const bool f1 = unclamped_off > 0;
+    const bool w1 = unlimited_off > 0 && cut_unlimited == 0;
+    std::printf("  V1 %llu corners cut, %llu of men without a list; not the game's value %llu (0): %s\n", (unsigned long long)cut_corners, (unsigned long long)corners_whole,
+                (unsigned long long)w_not_1, v1 ? "ok" : "FAIL");
+    std::printf("  V2 the cut-out capture: %llu marks (> 0), %llu wrong (0), %llu within 1e-6 of the cut, %llu places off (0): %s\n", (unsigned long long)marks,
+                (unsigned long long)marks_off, (unsigned long long)near_the_cut, (unsigned long long)places_off, v2 ? "ok" : "FAIL");
+    std::printf("  V3 the whole men's corners off the parent's: %s: %s\n",
+                parent_root == nullptr ? "no parent given" : (parents.empty() ? "no parent's shader" : std::format("{} (0)", parent_off)).c_str(), v3 ? "ok" : "FAIL");
+    std::printf("  F1 PLANTED, no clamp: %llu corners off (> 0): %s\n", (unsigned long long)unclamped_off, f1 ? "ok" : "FAIL");
+    std::printf("  W1 PLANTED, the rows without the list: %llu corners off (> 0), %llu cut (0): %s\n", (unsigned long long)unlimited_off,
+                (unsigned long long)cut_unlimited, w1 ? "ok" : "FAIL");
+    v_ok = v1 && v2 && v3 && f1 && w1;
+  }
   bool s_ok = true;
   if (family.cut_out != nullptr) {
     const auto cut_out_capture = Load(built + family.cut_out + ".cso");
@@ -1010,7 +1174,7 @@ static bool CheckBatchedUnits(const BatchedFamily& family, const std::string& du
       s_ok = s_ok && s1 && s2;
     }
   }
-  const bool passed = b1_ok && b2_ok && b3_ok && s_ok;
+  const bool passed = b1_ok && b2_ok && b3_ok && v_ok && s_ok;
   std::printf("  %s\n", passed ? "PASSED" : "FAILED");
   return passed;
 }
@@ -1423,20 +1587,22 @@ int main(int argc, char** argv) {
   for (const BatchedFamily& family : {
            BatchedFamily{"Attila main units sm3", "0x5F9CD405.vs_4_0", "rt_capture_unit_sm3", "rt_batch_unit_sm3"},
            BatchedFamily{"Attila main units sm4.1", "0xA691CFF4.vs_4_1", "rt_capture_unit_sm41", "rt_batch_unit_sm41"},
-           BatchedFamily{"Attila dismember units sm3", "0xDAC80ECC.vs_4_0", "rt_capture_unit_dismember_sm3", "rt_batch_unit_dismember_sm3"},
-           BatchedFamily{"Attila dismember units sm4.1", "0xEA1AEB0E.vs_4_1", "rt_capture_unit_dismember_sm41", "rt_batch_unit_dismember_sm41"},
+           BatchedFamily{"Attila dismember units sm3", "0xDAC80ECC.vs_4_0", "rt_capture_unit_dismember_sm3", "rt_batch_unit_dismember_sm3", false, nullptr,
+                         "rt_capture_unit_dismember_cut_out_sm3"},
+           BatchedFamily{"Attila dismember units sm4.1", "0xEA1AEB0E.vs_4_1", "rt_capture_unit_dismember_sm41", "rt_batch_unit_dismember_sm41", false, nullptr,
+                         "rt_capture_unit_dismember_cut_out_sm41"},
            BatchedFamily{"Attila 4-bone units sm3", "0x0ECFE74C.vs_4_0", "rt_capture_unit_4_bones_sm3",
                          "rt_batch_unit_4_bones_sm3", true, "rt_capture_unit_4_bones_cut_out_sm3"},
            BatchedFamily{"Attila 4-bone units sm4.1", "0x372628AB.vs_4_1", "rt_capture_unit_4_bones_sm41",
                          "rt_batch_unit_4_bones_sm41", true, "rt_capture_unit_4_bones_cut_out_sm41"},
            BatchedFamily{"Attila 4-bone dismember units sm3", "0xC2AA8FDA.vs_4_0", "rt_capture_unit_4_bones_dismember_sm3",
                          "rt_batch_unit_4_bones_dismember_sm3", true,
-                         "rt_capture_unit_4_bones_dismember_cut_out_sm3"},
+                         "rt_capture_unit_4_bones_dismember_cut_out_sm3", "rt_capture_unit_4_bones_dismember_cut_out_sm3"},
            BatchedFamily{"Attila 4-bone dismember units sm4.1", "0x31B66A15.vs_4_1", "rt_capture_unit_4_bones_dismember_sm41",
                          "rt_batch_unit_4_bones_dismember_sm41", true,
-                         "rt_capture_unit_4_bones_dismember_cut_out_sm41"}}) {
+                         "rt_capture_unit_4_bones_dismember_cut_out_sm41", "rt_capture_unit_4_bones_dismember_cut_out_sm41"}}) {
     if (!runs('B')) break;
-    all = CheckBatchedUnits(family, root, build32_root) && all;
+    all = CheckBatchedUnits(family, root, build32_root, tree_root) && all;
   }
   std::printf("%s\n", all ? "ALL PASSED" : "SOME FAILED");
   return all ? 0 : 1;

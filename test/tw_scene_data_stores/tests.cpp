@@ -24,6 +24,12 @@
 //    first vertex came as a NaN (its bones gone) stays out.
 // 9. A puff of smoke's square comes out as large as its opacity needs (rt_scene.hlsli SmokeReach) round its own middle, within PUFF_OFF.
 //    CONTROL: the middle of the wrong side of its two triangles.
+// 10. Soldiers who may be cut (RT_SEVERED, R-2939): a cluster with a cut corner takes its set's asking template (or the asking flag, built
+//    from its triangles) and its record says so; one with nothing left lies at its own first corner and is marked, but only with rt_sway
+//    behind the pass (SWAY_CUT): the mark is the high half of a 64-bit stride. A captured soldier loses whole triangles. Whole men, a draw
+//    without the flag and an alpha-tested part taken as solid with the same fourth numbers: as before. COUNT_CUTS' numbers are the model's.
+//    PLANTED, each must fail (by text, PLANTS): the mark without SWAY_CUT, the flag not asked, no asking template, every draw's arguments
+//    behind the barrier, men left out by the range counted as gone. No ray structure is ever made from these arguments.
 // Cases: captures of 1..200 triangles off the vertex texture's threes, slots adjacent and apart, unplaced and short ones, every
 // kind, far-off and stretched triangles, grass past its range; clusters of 1, 85, 127 and 128 triangles, from templates and
 // built, instances left out by their rows and by the units' range; over 65535 groups in both passes (a second row).
@@ -52,6 +58,7 @@
 
 #include "../../src/games/twattila/dlaa_bridge.h"
 #include "../../src/games/twattila/dlaa_helper/rt_camera.hpp"
+#include "../../src/games/twattila/dlaa_helper/rt_compact_draws.h"
 #include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
 #include "../tw_device.hpp"
 
@@ -62,6 +69,8 @@ namespace {
 namespace dlaa_bridge = twattila::dlaa_bridge;
 using twattila::dlaa_helper::CORNER_PLACES_OFFSET;
 using twattila::dlaa_helper::CORNERS_IN_ORDER;
+using twattila::dlaa_helper::RT_DRAW_ROWS;
+using twattila::dlaa_helper::RT_SEVERED_UV;
 
 using Uint4 = std::array<uint32_t, 4>;
 
@@ -74,6 +83,7 @@ constexpr double PUFF_OFF = 1e-3;             // metres, part 9: floats near 1 k
 constexpr double NORMAL_ANGLE = 1e-4;         // radians: two 16-bit octahedral halves
 constexpr uint32_t RECORD_MASKED = 1;         // rt_scene.hlsli
 constexpr uint32_t RECORD_SMOKE = 4;
+constexpr uint32_t RECORD_SEVERED = 0x80000000u;  // in a record's last word
 constexpr float OWN_CUTOFF = 0.25f;
 constexpr float LEAF_ALPHA_CUTOFF = 0.5f;
 constexpr float RANGE = 500.f;                // the grass's, the units' and the sway's, along z (the views below)
@@ -89,7 +99,7 @@ bool IsNaN(uint32_t bits) {
 struct Scene {
   bool compact = false;
   std::vector<Uint4> vertices;
-  std::vector<Uint4> table;             // the captures' (2 a capture) or the compact draws' (4 a draw)
+  std::vector<Uint4> table;             // the captures' (2 a capture) or the compact draws' (RT_DRAW_ROWS a draw)
   std::vector<uint32_t> sets;           // the clusters and their triangles' bytes
   std::array<uint32_t, 8> dispatch = {};   // b1
   std::array<uint32_t, 20> templates = {};  // b2
@@ -115,6 +125,8 @@ struct Scene {
   std::vector<std::array<double, 3>> puff_places;
   std::vector<std::array<double, 3>> puff_places_wrong;
   bool first_garbage = false;           // part 8: the same, on the units' first vertices
+  bool severed = false;                 // part 10
+  std::array<uint32_t, 2> cuts = {};    // its clusters with a cut corner, those with nothing left
 };
 
 struct Output {
@@ -145,6 +157,17 @@ uint32_t PackedUv() {
 
 Uint4 Vertex(float x, float y, float z) {
   return {std::bit_cast<uint32_t>(x), std::bit_cast<uint32_t>(y), std::bit_cast<uint32_t>(z), PackedUv()};
+}
+
+// A soldier's corner's fourth number (rt_capture.hlsli RtSevered): his solid part's value less the game's limit, his alpha-tested part's
+// UV or the mark. 0 is not cut.
+uint32_t Fourth(bool cut, bool masked) {
+  if (masked) return cut ? RT_SEVERED_UV : PackedUv();
+  return std::bit_cast<uint32_t>(cut ? -Between(0.01f, 1.f) : ((Pick(0, 3) == 0) ? 0.f : Between(0.f, 1.f)));
+}
+
+bool Cut(uint32_t fourth, bool masked) {
+  return masked ? fourth == RT_SEVERED_UV : std::bit_cast<float>(fourth) < 0.f;
 }
 
 enum class Garbage { NO, FAR_OFF, STRETCHED };
@@ -259,10 +282,24 @@ constexpr std::array KINDS = {
     Kind{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_SMOKE, .record_flags = RECORD_MASKED | RECORD_SMOKE},
 };
 
+// Soldiers captured as drawn, who may be cut: solid, alpha-tested, alpha-tested taken as solid (no atlas), and one without the flag.
+constexpr uint32_t SOLDIER = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_UNIT;
+constexpr std::array SEVERED_KINDS = {
+    Kind{.flags = SOLDIER | dlaa_bridge::RT_SEVERED},
+    Kind{.flags = SOLDIER | dlaa_bridge::RT_SEVERED | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_OWN_CUTOFF, .record_flags = RECORD_MASKED},
+    Kind{.flags = SOLDIER | dlaa_bridge::RT_SEVERED | dlaa_bridge::RT_FOLIAGE},
+    Kind{.flags = SOLDIER},
+};
+// Whether such a capture's or draw's fourth numbers are read as a cut.
+bool Severs(uint32_t flags, bool masked) {
+  return (flags & dlaa_bridge::RT_SEVERED) != 0 && ((flags & dlaa_bridge::RT_FOLIAGE) != 0) == masked;
+}
+
 // Captures of every kind over `triangles` triangles or more; `shared`: all of them over the same few vertices (no garbage,
 // none past the range), for a count past a row of groups; `updated`: those captured every frame marked but the sun-alone ones, some
-// triangles of every capture come empty (whole, or one coordinate) and some start far off, past the grass's range.
-Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = false) {
+// triangles of every capture come empty (whole, or one coordinate) and some start far off, past the grass's range; `severed`: SEVERED_KINDS
+// instead of every kind.
+Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = false, bool severed = false) {
   random_bits.seed(seed);
   struct Capture {
     uint32_t first_vertex = 0;
@@ -275,6 +312,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
     bool cut_short = false;
     Kind kind;
   };
+  const std::span<const Kind> kinds = severed ? std::span<const Kind>(SEVERED_KINDS) : std::span<const Kind>(KINDS);
   Scene scene;
   std::vector<Capture> captures;
   uint32_t uvs = 0;
@@ -285,7 +323,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
     }
   }
   while (count < triangles) {
-    Capture capture = {.triangles = Pick(1, 200), .first = count, .slice = Pick(0, 4095), .kind = KINDS[captures.size() % KINDS.size()]};
+    Capture capture = {.triangles = Pick(1, 200), .first = count, .slice = Pick(0, 4095), .kind = kinds[captures.size() % kinds.size()]};
     // Its vertices are written (part 9): never another capture's too.
     if (shared && (capture.kind.record_flags & RECORD_SMOKE) != 0) {
       capture.kind = KINDS[0];
@@ -304,6 +342,10 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
                                             (garbage == 0) ? Garbage::FAR_OFF : ((garbage == 1) ? Garbage::STRETCHED : Garbage::NO))) {
           scene.vertices.push_back(corner);
           if ((capture.kind.record_flags & RECORD_SMOKE) != 0) scene.vertices.back()[3] |= 0xBC00u;  // -(1 + opacity), 0 to 1
+          if (severed) {
+            const bool masked = Severs(capture.kind.flags, false) == Severs(capture.kind.flags, true) ? Pick(0, 1) == 0 : Severs(capture.kind.flags, true);
+            scene.vertices.back()[3] = Fourth(Pick(0, 3) == 0, masked);
+          }
         }
         if (updated) {
           const std::span corners = std::span(scene.vertices).last(3);
@@ -376,6 +418,9 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
         for (uint32_t corner = 0; corner < 3 && marked; ++corner) {
           left_out = left_out || std::ranges::any_of(std::span(scene.vertices[first + corner]).first(3), IsNaN);
         }
+        for (uint32_t corner = 0; corner < 3 && Severs(capture.kind.flags, masked); ++corner) {
+          left_out = left_out || Cut(scene.vertices[first + corner][3], masked);
+        }
       }
       if (left_out) {
         for (uint32_t corner = 0; corner < 3; ++corner) std::ranges::copy(at, scene.vertices_after[first + corner].begin());
@@ -405,13 +450,22 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
 
 // Compact draws: `draw_count` of every kind and cluster size, or one of a triangle's clusters past a row of groups
 // (`instances`); `shared_garbage`: left-out triangles on vertices good ones use (part 4); `first_garbage`: units' on their
-// blocks' first vertices, and units without a place (part 8).
-Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool shared_garbage, bool first_garbage = false) {
+// blocks' first vertices, and units without a place (part 8); `severed`: part 10's draws alone; `sway_cut`: rt_sway behind the pass.
+Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool shared_garbage, bool first_garbage = false, bool severed = false, bool sway_cut = true) {
   random_bits.seed(seed);
   struct Draw {
     uint32_t flags = 0;
     uint32_t record_flags = 0;
     bool rows = false;
+    bool twin = false;  // its set has asking templates too
+  };
+  constexpr std::array SEVERED_DRAWS = {
+      Draw{.flags = dlaa_bridge::RT_UNIT | dlaa_bridge::RT_SEVERED, .twin = true},
+      Draw{.flags = dlaa_bridge::RT_UNIT | dlaa_bridge::RT_SEVERED},
+      Draw{.flags = dlaa_bridge::RT_UNIT | dlaa_bridge::RT_SEVERED | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_OWN_CUTOFF, .record_flags = RECORD_MASKED, .twin = true},
+      Draw{.flags = dlaa_bridge::RT_UNIT | dlaa_bridge::RT_SEVERED | dlaa_bridge::RT_FOLIAGE, .twin = true},  // no atlas: taken as solid, its fourth numbers a UV
+      Draw{.flags = dlaa_bridge::RT_UNIT, .twin = true},  // the same numbers without the flag (a clip-space game's UVs)
+      Draw{.flags = dlaa_bridge::RT_FOLIAGE, .record_flags = RECORD_MASKED, .rows = true, .twin = true},
   };
   constexpr std::array DRAWS = {
       Draw{.flags = 0},
@@ -448,13 +502,14 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
     uint32_t template_first = 0;
     std::vector<bool> left_out;  // by instance
   };
-  Scene scene = {.compact = true, .shared_garbage = shared_garbage, .first_garbage = first_garbage};
+  const std::span<const Draw> kinds = severed ? std::span<const Draw>(SEVERED_DRAWS) : std::span<const Draw>(DRAWS);
+  Scene scene = {.compact = true, .shared_garbage = shared_garbage, .first_garbage = first_garbage, .severed = severed};
   std::vector<uint8_t> sets;
   std::vector<Made> draws;
   uint32_t slots = 3;
   uint32_t uvs = 0;
   for (uint32_t index = 0; index < draw_count; ++index) {
-    Made made = {.kind = DRAWS[index % DRAWS.size()], .instances = (instances != 0) ? instances : Pick(1, 4), .slice = Pick(0, 4095), .template_first = Pick(0, 900)};
+    Made made = {.kind = kinds[index % kinds.size()], .instances = (instances != 0) ? instances : Pick(1, 4), .slice = Pick(0, 4095), .template_first = Pick(0, 900)};
     const uint32_t cluster_count = (instances != 0) ? 1 : Pick(1, 4);
     for (uint32_t cluster = 0; cluster < cluster_count; ++cluster) {
       const uint32_t size = (instances != 0) ? 1 : SIZES[(index + cluster) % SIZES.size()];
@@ -483,14 +538,24 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
     for (uint32_t instance = 0; instance < made.instances; ++instance) {
       const size_t block = scene.vertices.size();
       const float depth = (instances != 0) ? 100.f : (((Pick(0, 2) == 0) ? 700.f : 100.f) * ((Pick(0, 1) == 0) ? 1.f : -1.f));
-      made.left_out.push_back(std::abs(depth) > RANGE && (made.kind.rows || (made.kind.flags & dlaa_bridge::RT_UNIT) != 0));
+      made.left_out.push_back(sway_cut && std::abs(depth) > RANGE && (made.kind.rows || (made.kind.flags & dlaa_bridge::RT_UNIT) != 0));
       for (size_t cluster = 0; cluster < made.clusters.size(); ++cluster) {
         const float x = Between(-900.f, 900.f);
+        // A cluster of a soldier who may be cut: whole, cut in part, wholly, or wholly but with a garbage triangle.
+        enum Cutting : uint32_t { WHOLE, PART, ALL, ALL_WITH_GARBAGE };
+        const uint32_t cutting = severed ? Pick(WHOLE, ALL_WITH_GARBAGE) : WHOLE;
         for (uint32_t corners = 0; corners < made.clusters[cluster].desc[1]; corners += 3) {
           const bool first = first_garbage && unit && cluster == 0 && corners == 0;
-          const bool garbage = (first ? Pick(0, 1) == 0 : (instances == 0 && corners != 0 && corners < 36 && Pick(0, 11) == 0));
+          const bool garbage = cutting != ALL && ((cutting == ALL_WITH_GARBAGE && corners == 3)
+                                                  || (first ? Pick(0, 1) == 0 : (instances == 0 && corners != 0 && corners < 36 && Pick(0, 11) == 0)));
           const std::array<Uint4, 3> triangle = Triangle(x + Between(-30.f, 30.f), depth, part, garbage ? ((Pick(0, 1) == 0) ? Garbage::FAR_OFF : Garbage::STRETCHED) : Garbage::NO);
-          for (uint32_t corner = 0; corner < std::min(3u, made.clusters[cluster].desc[1] - corners); ++corner) scene.vertices.push_back(triangle[corner]);
+          for (uint32_t corner = 0; corner < std::min(3u, made.clusters[cluster].desc[1] - corners); ++corner) {
+            scene.vertices.push_back(triangle[corner]);
+            if (severed) {
+              const bool masked = Severs(made.kind.flags, false) == Severs(made.kind.flags, true) ? Pick(0, 1) == 0 : Severs(made.kind.flags, true);
+              scene.vertices.back()[3] = Fourth(cutting >= ALL || (cutting == PART && Pick(0, 2) == 0), masked);
+            }
+          }
         }
       }
       // The first instance's triangles are written wherever it stands: only a later one is without a place.
@@ -541,7 +606,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
   scene.dispatch = {draw_count, clusters, FIRST_RECORD, std::bit_cast<uint32_t>(OWN_CUTOFF), static_cast<uint32_t>(VERTICES_ADDRESS),
                     static_cast<uint32_t>(VERTICES_ADDRESS >> 32), static_cast<uint32_t>(SETS_ADDRESS), static_cast<uint32_t>(SETS_ADDRESS >> 32)};
   scene.templates = {static_cast<uint32_t>(TEMPLATES_ADDRESS), static_cast<uint32_t>(TEMPLATES_ADDRESS >> 32), TEMPLATE_BYTES, templated, built_arguments,
-                     1u | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(RANGE)} << 16), std::bit_cast<uint32_t>(RANGE), std::bit_cast<uint32_t>(RANGE)};
+                     (sway_cut ? 1u : 0u) | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(RANGE)} << 16), std::bit_cast<uint32_t>(RANGE), std::bit_cast<uint32_t>(RANGE)};
   scene.templates[8 + 8 + 2] = std::bit_cast<uint32_t>(1.f);  // the view's row 3: z
 
   uint32_t cluster_index = 0;
@@ -553,6 +618,9 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
     scene.table.push_back({made.vertices, made.triangles, made.slot, made.uv});
     scene.table.push_back({atlas, 1000 + index, made.kind.flags, made.template_first});
     scene.table.push_back({made.rows, 0, 0, 0});
+    const uint32_t twin_first = made.template_first + 1000;
+    scene.table.push_back({0, 0, 0, made.kind.twin ? twin_first : NONE});
+    const bool severs = Severs(made.kind.flags, masked);
     for (uint32_t instance = 0; instance < made.instances; ++instance) {
       for (uint32_t local = 0; local < made.clusters.size(); ++local, ++cluster_index) {
         const Cluster& cluster = made.clusters[local];
@@ -560,30 +628,45 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
         const uint32_t first_triangle = (instance * made.triangles) + cluster.desc[2];
         const uint64_t vertices_at = VERTICES_ADDRESS + (uint64_t{first_vertex} * 16);
         const uint64_t corners_at = SETS_ADDRESS + made.set_bytes + (made.clusters.size() * 16) + (cluster.desc[2] * 3);
-        const uint32_t mark = made.left_out[instance] ? 1 : 0;
+        // Its triangles, and what they say of the man's cut.
+        bool cut = false;
+        bool stands = false;
+        for (uint32_t triangle = 0; triangle < cluster.triangles.size() && (!made.left_out[instance] || instance == 0); ++triangle) {
+          const auto& corners = cluster.triangles[triangle];
+          const size_t garbage = scene.left_out_triangles.size();
+          ModelTriangle(&scene, {first_vertex + corners[0], first_vertex + corners[1], first_vertex + corners[2]}, (made.kind.flags & dlaa_bridge::RT_TERRAIN) == 0,
+                        1000 + index, made.slot + first_triangle + triangle, masked ? made.uv + ((first_triangle + triangle) * 3) : NONE, false,
+                        (sway_cut && (made.kind.flags & dlaa_bridge::RT_UNIT) != 0 && !made.left_out[instance]) ? EMPTY_IN_RANGE : EMPTY);
+          if (!severs) continue;
+          const auto cut_corners = std::ranges::count_if(corners, [&](uint32_t corner) { return Cut(scene.vertices[first_vertex + corner][3], masked); });
+          cut = cut || cut_corners != 0;
+          stands = stands || scene.left_out_triangles.size() != garbage || cut_corners < (masked ? 1 : 3);
+        }
+        const bool gone = cut && !stands;
+        scene.cuts[0] += cut ? 1 : 0;
+        scene.cuts[1] += gone ? 1 : 0;
+        if (gone) {
+          for (const auto& corners : cluster.triangles) {
+            for (const uint32_t corner : corners) std::copy_n(scene.vertices[first_vertex].begin(), 3, scene.vertices_after[first_vertex + corner].begin());
+          }
+        }
+        const uint32_t mark = (made.left_out[instance] || (gone && sway_cut)) ? 1 : 0;
         if (cluster_index < templated) {
-          const uint64_t template_at = TEMPLATES_ADDRESS + (uint64_t{made.template_first + local} * TEMPLATE_BYTES);
+          const uint64_t template_at = TEMPLATES_ADDRESS + (uint64_t{((cut && made.kind.twin) ? twin_first : made.template_first) + local} * TEMPLATE_BYTES);
           const std::array<uint32_t, 8> arguments = {cluster_index, cluster_index, static_cast<uint32_t>(template_at), static_cast<uint32_t>(template_at >> 32),
                                                      static_cast<uint32_t>(vertices_at), static_cast<uint32_t>(vertices_at >> 32), 16, mark};
           std::ranges::copy(arguments, scene.arguments.begin() + (cluster_index * 8));
         } else {
-          const std::array<uint32_t, 16> arguments = {cluster_index, 0, cluster.desc[3] | (cluster.desc[1] << 9) | (1u << 24), cluster_index | (masked ? 1u << 30 : 1u << 31),
+          const std::array<uint32_t, 16> arguments = {cluster_index, 0, cluster.desc[3] | (cluster.desc[1] << 9) | (1u << 24), cluster_index | ((masked || cut) ? 1u << 30 : 1u << 31),
                                                       1u | (16u << 16), 0, static_cast<uint32_t>(corners_at), static_cast<uint32_t>(corners_at >> 32),
                                                       static_cast<uint32_t>(vertices_at), static_cast<uint32_t>(vertices_at >> 32), 0, 0, 0, 0, 0, mark};
           std::ranges::copy(arguments, scene.arguments.begin() + (built_arguments / 4) + ((cluster_index - templated) * 16));
         }
         scene.records[FIRST_RECORD + cluster_index] = {
             masked ? made.uv + (first_triangle * 3) : NONE, made.slot + first_triangle, atlas,
-            masked ? std::bit_cast<uint32_t>(((made.kind.flags & dlaa_bridge::RT_OWN_CUTOFF) != 0) ? OWN_CUTOFF : LEAF_ALPHA_CUTOFF) : 0};
+            (masked ? std::bit_cast<uint32_t>(((made.kind.flags & dlaa_bridge::RT_OWN_CUTOFF) != 0) ? OWN_CUTOFF : LEAF_ALPHA_CUTOFF) : 0) | (cut ? RECORD_SEVERED : 0u)};
         scene.places[FIRST_RECORD + cluster_index] = {first_vertex, static_cast<uint32_t>(corners_at - SETS_ADDRESS)};
         scene.later_clusters += (cluster.desc[2] != 0) ? 1 : 0;
-        if (made.left_out[instance] && instance != 0) continue;
-        for (uint32_t triangle = 0; triangle < cluster.triangles.size(); ++triangle) {
-          const auto& corners = cluster.triangles[triangle];
-          ModelTriangle(&scene, {first_vertex + corners[0], first_vertex + corners[1], first_vertex + corners[2]}, (made.kind.flags & dlaa_bridge::RT_TERRAIN) == 0,
-                        1000 + index, made.slot + first_triangle + triangle, masked ? made.uv + ((first_triangle + triangle) * 3) : NONE, false,
-                        ((made.kind.flags & dlaa_bridge::RT_UNIT) != 0 && !made.left_out[instance]) ? EMPTY_IN_RANGE : EMPTY);
-        }
       }
     }
   }
@@ -689,7 +772,10 @@ int main(int argc, char** argv) {
   }
 
   using Kernels = std::array<ComPtr<ID3D12PipelineState>, 2>;  // rt_scene_data, rt_compact
-  const auto compile = [&](const std::string& folder, const std::vector<LPCWSTR>& defines, Kernels* kernels) {
+  // `plants`: a fault each, a line of one of the two kernels in place of another.
+  using Plants = std::vector<std::array<std::string, 2>>;
+  const auto compile = [&](const std::string& folder, const std::vector<LPCWSTR>& defines, Kernels* kernels, const Plants& plants = {}) {
+    std::vector<size_t> planted(plants.size());
     for (size_t index = 0; index < kernels->size(); ++index) {
       const std::string file = folder + ((index == 0) ? "\\rt_scene_data.cs_6_5.hlsl" : "\\rt_compact.cs_6_5.hlsl");
       const std::wstring path(file.begin(), file.end());
@@ -700,7 +786,15 @@ int main(int argc, char** argv) {
       }
       std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3"};
       for (const LPCWSTR define : defines) arguments.insert(arguments.end(), {L"-D", define});
-      const DxcBuffer text = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
+      std::string code_text(static_cast<const char*>(source->GetBufferPointer()), source->GetBufferSize());
+      for (size_t plant = 0; plant < plants.size(); ++plant) {
+        const auto& [right, wrong] = plants[plant];
+        for (size_t at = code_text.find(right); at != std::string::npos; at = code_text.find(right, at + wrong.size())) {
+          code_text.replace(at, right.size(), wrong);
+          ++planted[plant];
+        }
+      }
+      const DxcBuffer text = {.Ptr = code_text.data(), .Size = code_text.size(), .Encoding = DXC_CP_ACP};
       ComPtr<IDxcResult> result;
       HRESULT status = E_FAIL;
       if (FAILED(compiler->Compile(&text, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result)))
@@ -718,6 +812,10 @@ int main(int argc, char** argv) {
         std::printf("%s: no pipeline\n", file.c_str());
         return false;
       }
+    }
+    if (std::ranges::any_of(planted, [](size_t times) { return times != 1; })) {
+      std::printf("a fault is not planted once: the kernels' text has changed\n");
+      return false;
     }
     return true;
   };
@@ -739,8 +837,8 @@ int main(int argc, char** argv) {
   const auto run = [&](const Kernels& kernels, const Scene& scene, Output* output, bool twice = false) {
     enum : size_t { POSITIONS, NORMALS, UVS, RECORDS, ARGUMENTS, VERTICES, LEFT_OUT, PLACES, OUTPUTS };  // PLACES: in POSITIONS' buffer
     const std::array<uint64_t, OUTPUTS> sizes = {scene.positions.size() * 4, scene.normals.size() * 4, scene.uvs.size() * 4, scene.records.size() * 16,
-                                                 scene.arguments.size() * 4, scene.vertices.size() * 16, 64, scene.places.size() * 8};
-    std::array<uint32_t, 16> left_out_start = {};
+                                                 scene.arguments.size() * 4, scene.vertices.size() * 16, 80, scene.places.size() * 8};
+    std::array<uint32_t, 20> left_out_start = {};
     left_out_start[3] = NONE;
     std::array<ComPtr<ID3D12Resource>, OUTPUTS> written;
     std::array<ComPtr<ID3D12Resource>, OUTPUTS> staging;
@@ -863,11 +961,37 @@ int main(int argc, char** argv) {
   CHECK(compile(helper, {L"CONTROL_LANE_POSITION_STORES"}, &lane_stores));
   Kernels other;
   if (!other_helper.empty()) CHECK(compile(other_helper, {}, &other));
+  // A tree before RT_SEVERED has four rows a draw.
+  const bool four_rows = !other_helper.empty() && GetFileAttributesA((other_helper + "\\rt_compact_draws.h").c_str()) == INVALID_FILE_ATTRIBUTES;
+  // Part 10's.
+  Kernels counted;
+  CHECK(compile(helper, {L"COUNT_CUTS"}, &counted));
+  struct Plant {
+    std::string name;
+    Plants lines;
+    bool counts = false;  // shown by COUNT_CUTS' numbers
+    Kernels kernels = {};
+  };
+  const std::string severs_line = "const bool severs = Severs(kind.z, masked);";
+  std::array<Plant, 6> planted = {{
+      {.name = "marked without SWAY_CUT (the 4 GB stride)", .lines = {{"left_out || (gone && (sway_flags & SWAY_CUT) != 0u));", "left_out || gone);"}}},
+      {.name = "the flag not asked", .lines = {{severs_line, "const bool severs = true;"}}},
+      {.name = "no asking template", .lines = {{"((cut && twin != NO_TWIN) ? twin : kind.w)", "kind.w"}}},
+      {.name = "the asking template of a set without", .lines = {{"((cut && twin != NO_TWIN) ? twin : kind.w)", "(cut ? twin : kind.w)"}}},
+      {.name = "every draw's arguments behind the barrier",
+       .lines = {{"if (thread.x == 0u && !severs) {", "if (false) {"},
+                 {"bool gone = false;", "bool gone = false; if (thread.x == 0u && !severs) WriteCluster(cluster, kind.w + set_cluster, desc, block, kind, first_vertex, first_triangle, corners, false, left_out);"}}},
+      {.name = "men left out by the range counted as gone", .lines = {{"gone = said == CORNER_CUT;", "gone = (said & STANDS) == 0u;"}}, .counts = true},
+  }};
+  for (Plant& plant : planted) {
+    CHECK(compile(helper, plant.counts ? std::vector<LPCWSTR>{L"COUNT_CUTS"} : std::vector<LPCWSTR>{}, &plant.kernels, plant.lines));
+  }
 
   struct Case {
     std::string name;
     Scene scene;
     uint32_t runs = 1;
+    bool severed_captures = false;
   };
   const auto judge = [&](const Case& test) {
     const Scene& scene = test.scene;
@@ -1010,21 +1134,53 @@ int main(int argc, char** argv) {
       for (size_t word = 0; word < arguments.size(); ++word) off += (arguments[word] != scene.arguments[word]) ? 1 : 0;
       return std::to_string(off) + " marks off the model";
     };
+    // Part 10.
+    if (scene.severed) {
+      const bool sway_cut = (scene.templates[5] & 1u) != 0;
+      Output counts;
+      if (!run(counted, scene, &counts)) return false;
+      expect(scene.cuts[0] > scene.cuts[1] && scene.cuts[1] != 0 && counts.left_out[16] == scene.cuts[0] && counts.left_out[17] == scene.cuts[1], "clusters cut, gone",
+             std::to_string(counts.left_out[16]) + ", " + std::to_string(counts.left_out[17]) + "; the model " + std::to_string(scene.cuts[0]) + ", " + std::to_string(scene.cuts[1]));
+      counts.left_out.resize(16);
+      Output uncounted = output;
+      uncounted.left_out.resize(16);
+      const std::string counting = differing(counts, uncounted, nullptr);
+      expect(counting.empty(), "counting changes nothing", counting.empty() ? "the same bytes" : "differ:" + counting);
+      for (const Plant& plant : planted) {
+        // With rt_sway behind the pass the mark may stand, without it no copy is left out.
+        const bool shows = (&plant == &planted[0]) ? !sway_cut : (((&plant == &planted[4]) || plant.counts) ? sway_cut : true);
+        if (!shows) continue;
+        Output wrong;
+        if (!run(plant.kernels, scene, &wrong)) return false;
+        const size_t words = plant.counts ? ((wrong.left_out[17] != scene.cuts[1]) ? 1 : 0) : std::stoul(marks_off(wrong.arguments));
+        expect(words != 0, "PLANTED " + plant.name, std::to_string(words) + (plant.counts ? " count off (" + std::to_string(wrong.left_out[17]) + " gone)" : " argument words off"));
+        if (&plant == &planted[0]) expect(words == scene.cuts[1], "a word for each cluster gone", std::to_string(scene.cuts[1]));
+      }
+    }
     if (scene.first_garbage) {
       Output second;
       if (!run(shipped, scene, &second, true)) return false;
       expect(second.arguments == scene.arguments, "marks after the first vertices were emptied", marks_off(second.arguments));
     }
-    if (!other_helper.empty() && scene.updated_vertices.empty()) {
+    if (!other_helper.empty() && scene.updated_vertices.empty() && !scene.severed && !test.severed_captures) {
+      Scene older;
+      if (four_rows && scene.compact) {
+        older = scene;
+        older.table.clear();
+        for (size_t row = 0; row < scene.table.size(); ++row) {
+          if (row % RT_DRAW_ROWS < 4) older.table.push_back(scene.table[row]);
+        }
+      }
+      const Scene& others_scene = older.table.empty() ? scene : older;
       Output others;
-      if (!run(other, scene, &others)) return false;
+      if (!run(other, others_scene, &others)) return false;
       // An older kernel's empty units have one NaN.
       std::ranges::replace(output.vertices, EMPTY_IN_RANGE, EMPTY);
       std::ranges::replace(others.vertices, EMPTY_IN_RANGE, EMPTY);
       const std::string others_off = differing(output, others, &scene.written);
       if (scene.first_garbage) {
         Output second;
-        if (!run(other, scene, &second, true)) return false;
+        if (!run(other, others_scene, &second, true)) return false;
         std::printf("  info the other tree's kernels: %s, %s in the second pass\n", others_off.empty() ? "the same bytes" : ("differ (its race):" + others_off).c_str(),
                     marks_off(second.arguments).c_str());
       } else if (scene.shared_garbage) {
@@ -1046,6 +1202,12 @@ int main(int argc, char** argv) {
   CHECK(judge({.name = "left-out triangles on shared vertices", .scene = Compact(7, 160, 0, true), .runs = 16}));
   CHECK(judge({.name = "left-out triangles on units' first vertices", .scene = Compact(8, 160, 0, false, true), .runs = 16}));
   CHECK(judge({.name = "captures updated in place", .scene = Captures(8, 20000, false, true)}));
+  for (const uint32_t seed : {9u, 10u}) {
+    CHECK(judge({.name = "soldiers who may be cut, seed " + std::to_string(seed), .scene = Compact(seed, 240, 0, false, false, true)}));
+    CHECK(judge({.name = "those without rt_sway behind the pass, seed " + std::to_string(seed), .scene = Compact(seed, 240, 0, false, false, true, false)}));
+  }
+  CHECK(judge({.name = "captured soldiers who may be cut", .scene = Captures(11, 20000, false, false, true), .severed_captures = true}));
+  CHECK(judge({.name = "those updated in place", .scene = Captures(12, 20000, false, true, true), .severed_captures = true}));
 
   // Part 6.
   {
