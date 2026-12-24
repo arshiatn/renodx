@@ -269,7 +269,7 @@ void main(uint3 id : SV_DispatchThreadID)
   const float3 f0 = colour.a * (skin ? (float3)1.f : material.rgb);
   specular_albedo[id.xy] = float4(sky ? (float3)0.f : (water ? water_specular : RrSpecularAlbedo(f0, linear_roughness, n_dot_v)), 1.f);
 #if defined(TW_RR_MODELS)
-  normals[id.xy] = float4(world_normal, MaterialId(game_stencil[id.xy].g));
+  normals[id.xy] = float4(world_normal, MaterialId(game_stencil[id.xy].g) + (skin ? GUIDE_SKIN : 0.f));
 #else
   normals[id.xy] = float4(world_normal, 0.f);
 #endif

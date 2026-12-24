@@ -31,8 +31,9 @@ static const float SKY_VIEW_Z = 1.0e7f;  // metres: past NRD's range (nrd_d3d12.
 #include "./rt_camera.hlsli"
 #endif
 #include "./rt_nrd_normal.hlsli"
+#include "../material_id.hlsli"
 
-Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none); a: NRD's material id (aa_rr_guides.cs MaterialId)
+Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none); a: NRD's material id, + GUIDE_SKIN (material_id.hlsli)
 #if defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
 static const uint PATH_GUIDES = 64u;  // rt_path.hlsli's bit, in the trace's path_flags: the rays took the guides' normals
 bool GuidesHeld() { return (path_flags & PATH_GUIDES) != 0u; }
@@ -197,7 +198,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   // Without guides 1: the slot reads 0 then.
   const float roughness = GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA)) : 1.f;
   view_z[pixel] = depth;
-  normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, guide_texel.a);
+  normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, NrdMaterialId(guide_texel.a));
   // The matte light's distance: the two mixed by the torch's share of the light, at most half [NV: NRD README.md:856-863
   // "COMBINED DENOISING OF DIRECT AND INDIRECT LIGHTING"]; one of them unknown: the other's [NV: ShadingHelpers.hlsli:148,
   // "lightDistance == 0"]. Both are compressed before they are mixed [NV: NRD .agents/skills/nrd-integration-review/SKILL.md:230;
@@ -317,7 +318,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
   const float roughness = 1.f;
 #endif
-  const float4 packed_normal_roughness = NRD_FrontEnd_PackNormalAndRoughness(normal, roughness, guide_texel.a);
+  const float4 packed_normal_roughness = NRD_FrontEnd_PackNormalAndRoughness(normal, roughness, NrdMaterialId(guide_texel.a));
   normal_roughness[id.xy] = packed_normal_roughness;
 #if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
   ambient_view_z[id.xy] = depth;

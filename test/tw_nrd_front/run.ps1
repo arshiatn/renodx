@@ -57,7 +57,9 @@ $mutants = @(
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'SurfaceNormal(pixel, position)'),
   @('SUN_AMBIENT.ambient_normal', 'ambient_normal_roughness[id.xy] = packed_normal_roughness;', 'ambient_normal_roughness[id.xy] = NRD_FrontEnd_PackNormalAndRoughness(-normal, 1.f, 0.f);'),
   @('no flags AMBIENT.normal', "#else`n  const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;`n#endif", "#else`n  const float4 guide_texel = guide_normals[pixel];`n#endif"),
-  @('BOUNCE.normal_id', '(normal, roughness, guide_texel.a)', '(normal, roughness, 0.f)'),  # no pixel says what it is
+  @('BOUNCE.normal_id', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, 0.f)'),  # no pixel says what it is
+  @('BOUNCE.normal_id', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, guide_texel.a)'),  # skin's bit left in
+  @('PAIR.both.normal_id', 'SurfaceNormal(pixel, position), roughness, NrdMaterialId(guide_texel.a))', 'SurfaceNormal(pixel, position), roughness, guide_texel.a)'),
   @('BOUNCE.normal', '    normal = normalize(guide);', '    normal = NrdNormal(guide, -guide, sun[uint2(1, 0)].xyz - position.xyz);'),  # turned to the camera
   # The drawn triangle's own normal (rt_scene.hlsli FaceNormal): each fault in what the pass makes of it, planted in the pass itself.
   @('BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else {'),  # not asked

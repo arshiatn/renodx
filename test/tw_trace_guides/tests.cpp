@@ -37,15 +37,16 @@
 //    channel 3's alpha 0xFF (its mask, the water flag's bit in it): at the trace point, that depth-stencil texture the target
 //    then, every skin pixel's diffuse albedo is channel 2's rgb byte for byte and its roughness not water's; the target and
 //    compute t11 are after it what they were; the stencil read from the game's texture, no copy of it made.
+//    Its normals' fourth channel is GUIDE_SKIN (material_id.hlsli), every other pixel's 0 (12-24, bar before its data).
 // L2 the same at the sun light draw's write; G-1 over the two: PASS.
 // L3 water drawn over the left half since (the stencil 1 there, as all of the game's water draws leave it; the flag): at the
 //    reflection pass (RewriteGuides) all of that half is water (no diffuse albedo), the other half's skin as before.
 // S1 the materials NRD reads (12-23, R-2809; bars before their data): real draws through material_id.hpp's own callback, a column
 //    each, over the ground's reference 129: every pixel's id in the guide's fourth channel is its last draw's (a leaf, grass and a
-//    ship's skinned sail 2, a soldier 3, a solid 0, also over a leaf), the game's bits 0 to 3, 6 and 7 of the stencil are what its own
+//    ship's skinned sail 2, a soldier 3, a solid 0, also over a leaf; GUIDE_SKIN more on skin, 12-24), the game's bits 0 to 3, 6 and 7 of the stencil are what its own
 //    draws leave without the marks, and after each draw the game's reference is bound again.
 // S2 never marked: a reference that takes decals (0x80), a stencil test that asks the reference, every draw while NRD is off
-//    (all ids 0 then, as before). Report: what one marked draw costs the processor.
+//    (all ids 0 then, as before, skin's bit alone there). Report: what one marked draw costs the processor.
 // R1 (R-1994 H1 read MUST-1): a TraceScene request leaves rt_guides as it was (0 and 1: Coloured Shadows read the last
 //    bounce / reflections request's value) and carries RT_SCENE_AO_HALF | RT_SCENE_AO_GUIDES in rt_scene_flags as sent
 //    (run.ps1's static bar: rt_core sets RT_SCENE_AO_GUIDES only with Half and this frame's guides).
@@ -93,6 +94,7 @@ int failures = 0;
 
 constexpr UINT W = 3840;
 constexpr UINT H = 2160;
+constexpr uint16_t HALF_GUIDE_SKIN = 0x4400;  // material_id.hlsli GUIDE_SKIN, 4, as a half
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 
@@ -599,15 +601,19 @@ int main(int argc, char** argv) {
     }
     const Depth with_water = MakeDepth(W, H, 1, stencil.data());
     CHECK("setup", modelled.depth.srv != nullptr && with_water.srv != nullptr);
-    // The pixels that miss: skin without channel 2's rgb or with water's roughness (0.03: 8), water with a diffuse albedo.
+    // The pixels that miss: skin without channel 2's rgb, water with a diffuse albedo or without its roughness (0.03: 8), the skin bit wrong.
     const auto missed = [&](bool water) {
       const std::vector<uint8_t> colour = Texels(gbuffer.colour[1].Get(), 4);
       const std::vector<uint8_t> diffuse = Texels(bridge.diffuse_albedo.texture.Get(), 4);
       const std::vector<uint8_t> roughness = Texels(bridge.roughness.texture.Get(), 1);
-      std::array<size_t, 2> misses = {};  // the skin's, the water's
+      const std::vector<uint8_t> normals = Texels(bridge.normals.texture.Get(), 8);
+      std::array<size_t, 3> misses = {};  // the skin's, the water's, the skin bit's
       for (size_t index = 0; index < roughness.size(); ++index) {
         const uint8_t* const wanted = &colour[index * 4];  // blue first
         const uint8_t* const got = &diffuse[index * 4];
+        uint16_t bit = 0;
+        std::memcpy(&bit, &normals[(index * 8) + 6], 2);
+        misses[2] += (bit == ((is_skin(index) && !(water && is_left(index))) ? HALF_GUIDE_SKIN : 0)) ? 0 : 1;
         if (water && is_left(index)) {
           misses[1] += (got[0] == 0 && got[1] == 0 && got[2] == 0 && roughness[index] == 8) ? 0 : 1;
         } else if (is_skin(index)) {
@@ -616,9 +622,9 @@ int main(int argc, char** argv) {
       }
       return misses;
     };
-    const auto report = [&](const char* bar, const std::array<size_t, 2>& misses) {
-      std::printf("  %s: %zu skin and %zu water pixels miss\n", bar, misses[0], misses[1]);
-      CHECK(bar, misses[0] == 0 && misses[1] == 0);
+    const auto report = [&](const char* bar, const std::array<size_t, 3>& misses) {
+      std::printf("  %s: %zu skin and %zu water pixels miss, %zu with a wrong skin bit\n", bar, misses[0], misses[1], misses[2]);
+      CHECK(bar, misses[0] == 0 && misses[1] == 0 && misses[2] == 0);
     };
     present(half_rr);
     sun_draw(modelled.depth.dsv.Get(), modelled.Bound());
@@ -690,12 +696,13 @@ int main(int argc, char** argv) {
       const char* bar = "";
       std::vector<Draw> draws;
       float id = 0.f;
+      bool skin = false;  // the game's own bits, marked or not
     };
     const std::vector<Column> columns = {
         {"a solid", "S1", {{129, {}, writes.Get()}}, 0.f},
         {"a leaf", "S1", {{1, {&STRAND}, writes.Get()}}, 2.f},
         {"grass", "S1", {{65, {&STRAND}, writes.Get()}}, 2.f},
-        {"a soldier's skin", "S1", {{3, {&UNIT}, writes.Get()}}, 3.f},
+        {"a soldier's skin", "S1", {{3, {&UNIT}, writes.Get()}}, 3.f, true},
         {"a soldier's cloth", "S1", {{1, {&UNIT}, writes.Get()}}, 3.f},
         {"a ship's skinned sail", "S1", {{1, {&UNIT, &STRAND}, writes.Get()}}, 2.f},
         {"a solid over a leaf", "S1", {{1, {&STRAND}, writes.Get()}, {1, {}, writes.Get()}}, 0.f},
@@ -770,7 +777,7 @@ int main(int argc, char** argv) {
       const std::vector<uint8_t> normals = Texels(bridge.normals.texture.Get(), 8);
       for (size_t index = 0; index < columns.size(); ++index) {
         const float expected = wanted ? columns[index].id : 0.f;
-        const uint16_t expected_half = (expected == 0.f) ? 0 : ((expected == 2.f) ? 0x4000 : 0x4200);
+        const uint16_t expected_half = columns[index].skin ? (wanted ? 0x4700 : HALF_GUIDE_SKIN) : ((expected == 0.f) ? 0 : ((expected == 2.f) ? 0x4000 : 0x4200));
         size_t misses = 0;
         size_t changed = 0;
         for (size_t y = 0; y < H; ++y) {
@@ -781,8 +788,8 @@ int main(int argc, char** argv) {
             changed += (((stencils[wanted ? 1 : 0][(((y * W) + x) * 4) + 3] ^ stencils[0][(((y * W) + x) * 4) + 3]) & 0xCF) != 0) ? 1 : 0;
           }
         }
-        std::printf("  %s %s, %s: id %.0f, %zu pixels miss, %zu with the game's bits changed\n", wanted ? columns[index].bar : "S2", columns[index].name,
-                    wanted ? "marks on" : "marks off", expected, misses, changed);
+        std::printf("  %s %s, %s: id %.0f%s, %zu pixels miss, %zu with the game's bits changed\n", wanted ? columns[index].bar : "S2", columns[index].name,
+                    wanted ? "marks on" : "marks off", expected, columns[index].skin ? " + skin" : "", misses, changed);
         CHECK(wanted ? columns[index].bar : "S2", misses == 0 && changed == 0);
       }
     }

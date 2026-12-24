@@ -121,7 +121,9 @@ static ComPtr<ID3D11Texture2D> first;
   # The mark left bound after its draw: the next solid is a plant.
   @{ Name = 'M13'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'marked_reference & ~drawn.template GetCallbackData<T>().mark'; New = 'marked_reference' },
   # A mark in the four bits the game's reflections ask for 1.
-  @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' }
+  @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' },
+  # The guides without the skin bit: the sun's rays then skip skin turned away. Shader: the build that is made anew of the changed text.
+  @{ Name = 'M15'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1 S1'; Shader = 'aa_rr_guides_models'; Old = ' + (skin ? GUIDE_SKIN : 0.f)'; New = '' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
@@ -164,6 +166,24 @@ if ($Mutants) {
     if (-not $text.Contains($old) -and $text.Contains($old.Replace("`n", "`r`n"))) { $old, $new = $old.Replace("`n", "`r`n"), $new.Replace("`n", "`r`n") }
     if (([regex]::Matches($text, [regex]::Escape($old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
     [IO.File]::WriteAllText($file, $text.Replace($old, $new))
+    # The add-on's embedded shaders with the changed one before them: its own header then sees its guard set.
+    $embed = Join-Path $mirror 'embed'
+    if (Test-Path -LiteralPath $embed) { Remove-Item -LiteralPath $embed -Recurse -Force -Confirm:$false }
+    if ($mutant.Shader) {
+      $shader = $mutant.Shader
+      New-Item -ItemType Directory -Force -Path $embed | Out-Null
+      & (Join-Path $repairRoot 'bin\fxc.exe') /nologo /T cs_5_0 /E main /O3 /Fo "$embed\$shader.cso" (Join-Path $mirror "src\games\twattila\$shader.cs_5_0.hlsl") | Out-Host
+      if ($LASTEXITCODE -ne 0) { $failed += "$($mutant.Name): its shader did not compile"; continue }
+      [IO.File]::WriteAllText((Join-Path $embed 'shaders.h'), @"
+#pragma once
+#include <cstdint>
+#include <span>
+#define __${shader}_EMBED_FILE
+inline constexpr std::uint8_t __${shader}_base[] = { $([IO.File]::ReadAllBytes("$embed\$shader.cso") -join ',') };
+inline constexpr std::span<const std::uint8_t> __${shader}{__${shader}_base};
+#include "$($Include.Replace('\', '/'))/embed/shaders.h"
+"@)
+    }
     $exe = Join-Path $OutDir "trace_guides_$($mutant.Name).exe"
     if ((Build-Test $mirror $exe $true) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
     $run = Invoke-Test $exe @()

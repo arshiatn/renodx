@@ -17,7 +17,16 @@
 // C2b FLAG and C3 BEHIND: the largest error no more than SIGMA's own at OPEN, by the light that changes there, x 1.25 + 0.01.
 // C4 the noise at FLAG (root mean square of a pixel's error in a frame, and of its change from frame to frame) no more than SIGMA's
 //    own at OPEN x 1.25 + 0.01 and + 0.002. `lit` must fail both.
-// tests.exe <folder of the .cso files and mask.bin> <dxcompiler.dll's folder> [folder for the pictures: raw, now, lit, truth]
+// `skin`, a part of its own (its bars from before its first run, 12-24): ground whose guides' normal is turned 96 degrees from
+// the sun, in five places: a soldier's skin, skin, a soldier's armour, a solid, and a soldier's skin across the edge of the board's shadow.
+// Skin is lit past the horizon, so it gets its sun ray [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:458, :491].
+// S1 skin on open ground: the ray's (1, 0) and the finished visibility 1 at every pixel; the guides without the skin bit
+//    (aa_rr_guides.cs before 12-24, a fault in the wiring) must fail it.
+// S2 the armour and the solid: no ray, (0, 0), and the finished visibility 0 at every pixel; the trace with 3 for GUIDE_SKIN must fail it.
+// S3 skin at the shadow's edge: the rays to the bit those of ground turned to the sun, blocked ones and free ones among them.
+// S4 SIGMA's normals and materials to the bit those without the skin bit; the front that leaves the bit in must fail it on plain skin.
+// S5 all other pixels: the rays to the bit as without the skin bit.
+// tests.exe <folder of the .cso files and mask.bin> <dxcompiler.dll's folder> [folder for the pictures: raw, now, lit, truth, or skin]
 #include <windows.h>
 
 #include <d3d12.h>
@@ -38,6 +47,7 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "nrd_d3d12.hpp"
@@ -69,6 +79,8 @@ constexpr std::array<float, 3> FLAG_LIGHT = {THIN_TRANSMITTANCE, THIN_TRANSMITTA
 // The trace's words (rt_scene.hlsli, rt_sun.hlsli, rt_camera.hlsli).
 constexpr uint32_t FLAGS = 1u | 16u | (1u << 25) | (1u << 30) | 2097152u;  // SUN_SHADOWS, CLOTH_LIGHT, SHEETS_MET, PART_SUN, NRD_SUN
 constexpr uint32_t PATH_FLAGS = 1048576u | 2097152u;                       // PATH_TINT, PATH_TINT_GUIDES
+constexpr uint32_t PATH_GUIDES = 64u;
+constexpr float GUIDE_SKIN = 4.f;  // material_id.hlsli
 constexpr uint32_t RECORD_THIN = 2u;
 constexpr float FP16_MAX = 65504.f;  // NRD_FP16_MAX
 constexpr uint32_t MASK = 128;       // the blue noise: 4 frames of 128 x 128
@@ -115,7 +127,8 @@ int main(int argc, char** argv) {
   if (argc < 3) return 2;
   const std::string folder = argv[1];
   const std::string dxc_folder = argv[2];
-  const std::string pictures = (argc > 3) ? argv[3] : "";
+  const bool skin_part = argc > 3 && std::strcmp(argv[3], "skin") == 0;
+  const std::string pictures = (argc > 3 && !skin_part) ? argv[3] : "";
   CHECK(LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) != nullptr);
   const HMODULE dxc_module = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
   CHECK(dxc_module != nullptr);
@@ -410,6 +423,180 @@ int main(int argc, char** argv) {
   constexpr std::array<std::array<uint32_t, 4>, 2> RECORDS = {{{0u, 0u, 0u, 0u}, {0u, 0u, RECORD_THIN << 16, 0u}}};
   const ComPtr<ID3D12Resource> records = upload(RECORDS.data(), sizeof(RECORDS));
 
+  const std::vector<uint8_t> finish = FileOf(folder + "\\finish.cso");
+  const ComPtr<ID3D12Resource> sun_rays = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
+  const ComPtr<ID3D12Resource> tint = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+  const ComPtr<ID3D12Resource> visibility = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
+  int failures = 0;
+  const auto say = [&](bool holds, const char* text) {
+    std::printf("%s %s\n", holds ? "PASS" : "FAIL", text);
+    failures += holds ? 0 : 1;
+  };
+  // The trace, the front and SIGMA with one another's textures.
+  struct Chain {
+    Pass trace;
+    Pass front;
+    Nrd12 sigma;
+    ID3D12Resource* view_z = nullptr;
+    ID3D12Resource* normals = nullptr;
+    ID3D12Resource* penumbra = nullptr;
+    ID3D12Resource* translucency = nullptr;
+  };
+  // `guide_normals` null: a frame without guides.
+  const auto make_chain = [&](Chain* chain, const char* trace_name, const char* front_name, ID3D12Resource* guide_normals) {
+    CHECK(make_pass(trace_name, &chain->trace) && make_pass(front_name, &chain->front));
+    std::string error;
+    if (!chain->sigma.Create(device.Get(), nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, 1, WIDTH, HEIGHT, finish.data(), finish.size(), &error)) {
+      std::printf("FAIL setup: %s\n", error.c_str());
+      return 2;
+    }
+    chain->view_z = chain->sigma.Add(nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT);
+    chain->normals = chain->sigma.Add(nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM);
+    chain->penumbra = chain->sigma.Add(nrd::ResourceType::IN_PENUMBRA, DXGI_FORMAT_R16_FLOAT);
+    chain->translucency = chain->sigma.Add(nrd::ResourceType::IN_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM);
+    CHECK(chain->view_z != nullptr && chain->normals != nullptr && chain->penumbra != nullptr && chain->translucency != nullptr
+          && chain->sigma.Add(nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM) != nullptr
+          && chain->sigma.Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) != nullptr);  // no motion, as rt_d3d12.hpp's without the add-on's
+    chain->sigma.fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
+    CHECK(bind_pass(&chain->trace, {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"records", records.Get()}, {"guide_albedo", albedo.Get()},
+                                    {"guide_normals", guide_normals}, {"sun_blue_noise", mask.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"visibility", visibility.Get()}}));
+    CHECK(bind_pass(&chain->front, {{"positions", positions.Get()}, {"sun", sun.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"guide_normals", guide_normals},
+                                    {"view_z", chain->view_z}, {"normal_roughness", chain->normals}, {"penumbra", chain->penumbra}, {"translucency", chain->translucency}}));
+    const uint32_t path_flags = PATH_FLAGS | ((guide_normals != nullptr) ? PATH_GUIDES : 0u);
+    for (Pass* pass : {&chain->trace, &chain->front}) {
+      set(pass, "Settings", "flags", &FLAGS, 4);
+      set(pass, "Settings", "width", &WIDTH, 4);
+      set(pass, "Settings", "height", &HEIGHT, 4);
+      set(pass, "Settings", "sun_cone", &SUN_CONE, 4);
+      set(pass, "Paths", "view_projection", VIEW.data(), 64);
+      set(pass, "Paths", "path_flags", &path_flags, 4);
+    }
+    constexpr uint32_t ONE = 1;
+    set(&chain->trace, "Settings", "shadow_rays", &ONE, 4);
+    return 0;
+  };
+  // A frame's rays and SIGMA's inputs, then its denoised picture.
+  const auto trace_frame = [&](Chain* chain, uint32_t frame) {
+    set(&chain->trace, "Settings", "frame", &frame, 4);
+    chain->sigma.ToWritten(list.Get());
+    return dispatch(&chain->trace, WIDTH, HEIGHT) && dispatch(&chain->front, WIDTH, HEIGHT);
+  };
+  const auto denoise_frame = [&](Chain* chain, uint32_t frame) {
+    const nrd::SigmaSettings settings = twattila::NrdShadowSettings(60.f, TOWARD_SUN);
+    if (!chain->sigma.Run(list.Get(), 0, VIEW, {}, {}, frame, false, WIDTH, HEIGHT, 1.f, &settings, nullptr)) return false;
+    chain->sigma.Finish(list.Get(), nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, {}, visibility.Get(), DXGI_FORMAT_R8_UNORM, tint.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+    return execute();
+  };
+
+  if (skin_part) {
+    struct Place {
+      const char* name;
+      Rect ground;
+      float guide;  // the guides' fourth channel (aa_rr_guides.cs): NRD's material, GUIDE_SKIN more on skin
+    };
+    constexpr std::array<Place, 5> PLACES = {{{"a soldier's skin", {-6.5f, -2.5f, 2.6f, 3.6f}, GUIDE_SKIN + 3.f},
+                                              {"skin", {-6.5f, -2.5f, 1.2f, 2.2f}, GUIDE_SKIN},
+                                              {"a soldier's armour", {-6.5f, -2.5f, -0.2f, 0.8f}, 3.f},
+                                              {"a solid", {-6.5f, -2.5f, -1.6f, -0.6f}, 0.f},
+                                              {"a soldier's skin at the shadow's edge", {-2.2f, 1.2f, 1.35f, 2.5f}, GUIDE_SKIN + 3.f}}};
+    constexpr size_t EDGE = 4;
+    std::vector<uint8_t> place_of(position_texels.size(), static_cast<uint8_t>(PLACES.size()));
+    for (size_t index = 0; index < PLACES.size(); ++index) {
+      const Region region = RegionOf(PLACES[index].name, PLACES[index].ground, true);
+      for (uint32_t y = region.y; y < region.y + region.height; ++y) std::fill_n(place_of.begin() + (size_t{y} * WIDTH) + region.x, region.width, static_cast<uint8_t>(index));
+    }
+    // The guides: each place's normal at N.L = -0.1 (`turned`), all else to the sun.
+    const auto guides = [&](bool turned, bool skin_bit) {
+      constexpr float N_L = -0.1f;
+      const float beside = std::sqrt(1.f - (N_L * N_L));
+      const std::array<float, 3> away = {(N_L * TOWARD_SUN[0]) - (beside * TOWARD_SUN[1]), (N_L * TOWARD_SUN[1]) + (beside * TOWARD_SUN[0]), 0.f};
+      std::vector<std::array<uint16_t, 4>> texels(place_of.size());
+      for (size_t texel = 0; texel < texels.size(); ++texel) {
+        const bool placed = place_of[texel] < PLACES.size();
+        const std::array<float, 3>& normal = (placed && turned) ? away : TOWARD_SUN;
+        const float guide = placed ? PLACES[place_of[texel]].guide : 0.f;
+        for (size_t channel = 0; channel < 3; ++channel) texels[texel][channel] = DirectX::PackedVector::XMConvertFloatToHalf(normal[channel]);
+        texels[texel][3] = DirectX::PackedVector::XMConvertFloatToHalf(skin_bit ? guide : std::fmod(guide, GUIDE_SKIN));
+      }
+      const ComPtr<ID3D12Resource> made = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      return std::pair{made, fill(made.Get(), texels.data(), 8)};
+    };
+    struct Arm {
+      const char* name;
+      const char* trace;
+      const char* front;
+      bool turned;
+      bool skin_bit;
+      std::vector<uint8_t> rays = {};
+      std::vector<uint8_t> normals = {};
+      std::vector<uint8_t> shown = {};
+    };
+    std::array<Arm, 5> arms = {{{"now", "trace", "front", true, true},
+                                {"no_bit", "trace", "front", true, false},
+                                {"to_the_sun", "trace", "front", false, true},
+                                {"trace_fault", "trace_skin_fault", "front", true, true},
+                                {"front_fault", "trace", "front_skin_fault", true, true}}};
+    for (Arm& arm : arms) {
+      const auto [guide_normals, filled] = guides(arm.turned, arm.skin_bit);
+      CHECK(filled);
+      Chain chain;
+      if (make_chain(&chain, arm.trace, arm.front, guide_normals.Get()) != 0) return 2;
+      for (uint32_t frame = 0; frame <= WARM_FRAMES; ++frame) CHECK(trace_frame(&chain, frame) && denoise_frame(&chain, frame));
+      arm.rays = read(sun_rays.Get(), 4);
+      arm.shown = read(visibility.Get(), 1);
+      // SIGMA's input after its frame: the state Run left it in.
+      CHECK(trace_frame(&chain, WARM_FRAMES + 1));
+      arm.normals = read(chain.normals, 4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      CHECK(!arm.rays.empty() && !arm.shown.empty() && !arm.normals.empty());
+    }
+    // The pixels of a place, and those of them that `is` holds for.
+    const auto count = [&](size_t place, const auto& is) {
+      std::array<size_t, 2> counts = {};
+      for (size_t texel = 0; texel < place_of.size(); ++texel) {
+        if (place_of[texel] != place) continue;
+        ++counts[0];
+        counts[1] += is(texel) ? 1 : 0;
+      }
+      return counts;
+    };
+    const auto ray_of = [](const Arm& arm, size_t texel) {
+      std::array<uint16_t, 2> ray;
+      std::memcpy(ray.data(), arm.rays.data() + (texel * 4), 4);
+      return ray;
+    };
+    constexpr std::array<uint16_t, 2> FREE = {0x3C00, 0};  // (1, 0), halves
+    constexpr std::array<uint16_t, 2> NO_RAY = {};
+    const auto is_lit = [&](const Arm& arm) { return [&](size_t texel) { return ray_of(arm, texel) == FREE && arm.shown[texel] == 255; }; };
+    const auto is_dark = [&](const Arm& arm) { return [&](size_t texel) { return ray_of(arm, texel) == NO_RAY && arm.shown[texel] == 0; }; };
+    const auto same = [&](const std::vector<uint8_t>& left, const std::vector<uint8_t>& right) {
+      return [&](size_t texel) { return std::memcmp(left.data() + (texel * 4), right.data() + (texel * 4), 4) == 0; };
+    };
+    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault] = arms;
+    for (const Arm& arm : arms) {
+      for (size_t place = 0; place < PLACES.size(); ++place) {
+        std::printf("%-11s %-38s %zu pixels, lit %zu, without light %zu, SIGMA's normal as without the bit %zu\n", arm.name, PLACES[place].name, count(place, is_lit(arm))[0],
+                    count(place, is_lit(arm))[1], count(place, is_dark(arm))[1], count(place, same(arm.normals, no_bit.normals))[1]);
+      }
+    }
+    const auto all = [&](size_t place, const auto& is) {
+      const std::array<size_t, 2> counts = count(place, is);
+      return counts[0] > 100000 && counts[1] == counts[0];
+    };
+    const auto none = [&](size_t place, const auto& is) { return count(place, is)[1] == 0; };
+    say(all(0, is_lit(now)) && all(1, is_lit(now)), "S1 skin turned from the sun gets its ray and is lit");
+    say(none(0, is_lit(no_bit)) && none(1, is_lit(no_bit)), "S1 PLANTED FAULT the guides without the skin bit: seen");
+    say(all(2, is_dark(now)) && all(3, is_dark(now)), "S2 armour and a solid turned from the sun get none");
+    say(none(2, is_dark(trace_fault)), "S2 PLANTED FAULT the trace takes a soldier's armour for skin: seen");
+    const std::array<size_t, 2> edge_free = count(EDGE, [&](size_t texel) { return ray_of(arms[0], texel) == FREE; });
+    std::printf("at the shadow's edge %zu of %zu rays free\n", edge_free[1], edge_free[0]);
+    say(all(EDGE, same(now.rays, to_the_sun.rays)) && edge_free[1] > 10000 && edge_free[0] - edge_free[1] > 10000, "S3 skin at the shadow's edge has the rays of ground that faces the sun");
+    say(now.normals == no_bit.normals, "S4 SIGMA's normals and materials do not know the skin bit");
+    say(none(1, same(front_fault.normals, no_bit.normals)), "S4 PLANTED FAULT the front leaves the bit in: seen");
+    say(all(2, same(now.rays, no_bit.rays)) && all(3, same(now.rays, no_bit.rays)) && all(PLACES.size(), same(now.rays, no_bit.rays)), "S5 all other pixels' rays are as before");
+    std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
+    return (failures == 0) ? 0 : 1;
+  }
+
   // The shadows' edges on the ground, by how far the sun's slope moves each.
   constexpr float SLOPE = TOWARD_SUN[0] / TOWARD_SUN[1];
   constexpr float FLAG_EDGE = FLAG.left - (FLAG_HEIGHT * SLOPE);
@@ -464,10 +651,6 @@ int main(int argc, char** argv) {
     std::array<Measured, 3> measured = {};
   };
   std::array<Arm, 3> arms = {{{"now", "trace", "front"}, {"lit", "trace_lit", "front"}, {"white", "trace_white", "front", 256}}};
-  const std::vector<uint8_t> finish = FileOf(folder + "\\finish.cso");
-  const ComPtr<ID3D12Resource> sun_rays = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
-  const ComPtr<ID3D12Resource> tint = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
-  const ComPtr<ID3D12Resource> visibility = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
   using Light = std::function<std::array<float, 3>(size_t)>;
   const auto picture = [&](const std::string& name, const Light& light) {
     if (pictures.empty()) return;
@@ -482,51 +665,20 @@ int main(int argc, char** argv) {
   };
   picture("truth", [&](size_t texel) { return std::array<float, 3>{regions[3].truth[texel][0], regions[3].truth[texel][1], regions[3].truth[texel][2]}; });
   for (Arm& arm : arms) {
-    Pass trace;
-    Pass front;
-    CHECK(make_pass(arm.trace, &trace) && make_pass(arm.front, &front));
-    Nrd12 sigma;
-    std::string error;
-    if (!sigma.Create(device.Get(), nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, 1, WIDTH, HEIGHT, finish.data(), finish.size(), &error)) {
-      std::printf("FAIL setup: %s\n", error.c_str());
-      return 2;
-    }
-    ID3D12Resource* const view_z = sigma.Add(nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT);
-    ID3D12Resource* const normals = sigma.Add(nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM);
-    ID3D12Resource* const penumbra = sigma.Add(nrd::ResourceType::IN_PENUMBRA, DXGI_FORMAT_R16_FLOAT);
-    ID3D12Resource* const translucency = sigma.Add(nrd::ResourceType::IN_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM);
-    CHECK(view_z != nullptr && normals != nullptr && penumbra != nullptr && translucency != nullptr
-          && sigma.Add(nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM) != nullptr
-          && sigma.Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) != nullptr);  // no motion, as rt_d3d12.hpp's without the add-on's
-    sigma.fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
-    CHECK(bind_pass(&trace, {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"records", records.Get()}, {"guide_albedo", albedo.Get()},
-                             {"sun_blue_noise", mask.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"visibility", visibility.Get()}}));
-    CHECK(bind_pass(&front, {{"positions", positions.Get()}, {"sun", sun.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"view_z", view_z},
-                             {"normal_roughness", normals}, {"penumbra", penumbra}, {"translucency", translucency}}));
-    for (Pass* pass : {&trace, &front}) {
-      set(pass, "Settings", "flags", &FLAGS, 4);
-      set(pass, "Settings", "width", &WIDTH, 4);
-      set(pass, "Settings", "height", &HEIGHT, 4);
-      set(pass, "Settings", "sun_cone", &SUN_CONE, 4);
-      set(pass, "Paths", "view_projection", VIEW.data(), 64);
-      set(pass, "Paths", "path_flags", &PATH_FLAGS, 4);
-    }
-    constexpr uint32_t ONE = 1;
-    set(&trace, "Settings", "shadow_rays", &ONE, 4);
+    Chain chain;
+    if (make_chain(&chain, arm.trace, arm.front, nullptr) != 0) return 2;
     // Sums by region: a column's three channels, denoised and raw; the squares.
     std::array<std::vector<std::array<double, 6>>, 3> profiles;
     for (size_t index = 0; index < 3; ++index) profiles[index].resize(regions[index].across_x ? regions[index].width : regions[index].height);
     std::array<std::array<double, 5>, 3> squares = {};  // error, raw error, their count, flicker, its count
     std::array<std::vector<std::array<float, 3>>, 3> last;
     for (uint32_t frame = 0; frame < WARM_FRAMES + arm.judged_frames; ++frame) {
-      set(&trace, "Settings", "frame", &frame, 4);
-      sigma.ToWritten(list.Get());
-      CHECK(dispatch(&trace, WIDTH, HEIGHT) && dispatch(&front, WIDTH, HEIGHT));
+      CHECK(trace_frame(&chain, frame));
       const bool judged = frame >= WARM_FRAMES;
       std::vector<uint8_t> given;
-      if (judged) given = read(translucency, 4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      if (judged) given = read(chain.translucency, 4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       if (frame == WARM_FRAMES) {
-        const std::vector<uint8_t> distances = read(penumbra, 2, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        const std::vector<uint8_t> distances = read(chain.penumbra, 2, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         const std::vector<uint8_t> rays = read(sun_rays.Get(), 4);
         CHECK(!distances.empty() && !rays.empty() && !given.empty());
         for (size_t texel = 0; texel < position_texels.size(); ++texel) {
@@ -549,10 +701,7 @@ int main(int argc, char** argv) {
           arm.wrong_sample += ((light > 0.f) ? as_lit : is_of(BOARD_HEIGHT)) ? 0 : 1;
         }
       }
-      const nrd::SigmaSettings settings = twattila::NrdShadowSettings(60.f, TOWARD_SUN);
-      CHECK(sigma.Run(list.Get(), 0, VIEW, {}, {}, frame, false, WIDTH, HEIGHT, 1.f, &settings, nullptr));
-      sigma.Finish(list.Get(), nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, {}, visibility.Get(), DXGI_FORMAT_R8_UNORM, tint.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
-      CHECK(execute());
+      CHECK(denoise_frame(&chain, frame));
       if (!judged) continue;
       const std::vector<uint8_t> shown = read(visibility.Get(), 1);
       const std::vector<uint8_t> filter = read(tint.Get(), 4);
@@ -615,11 +764,6 @@ int main(int argc, char** argv) {
     std::printf("%-6s SIGMA's input: %zu pixels not the first thing met, %zu not NRD-Sample's\n", arm.name, arm.wrong, arm.wrong_sample);
   }
 
-  int failures = 0;
-  const auto say = [&](bool holds, const char* text) {
-    std::printf("%s %s\n", holds ? "PASS" : "FAIL", text);
-    failures += holds ? 0 : 1;
-  };
   const std::array<Measured, 3>& now = arms[0].measured;
   const std::array<Measured, 3>& lit = arms[1].measured;
   say(arms[0].wrong == 0, "C1 SIGMA is given the distance of the first thing met");
