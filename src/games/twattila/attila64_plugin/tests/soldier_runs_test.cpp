@@ -129,9 +129,21 @@ void Record(std::initializer_list<uint64_t> words) { calls.insert(calls.end(), w
 std::function<void()> inside_page_change;
 uint32_t page_changes_before_it = 0;
 bool through_hooks = false;  // arm 2
+// The game's arm of RunSet, in a chunk the row plays: the rest of the chunk's parts, for RecordSubmit to put a draw's
+// ring offset behind the records of passed-over parts, as ExpandRuns does and the game does not. Else empty.
+bool counts_passed_over = false;
+std::span<const uint8_t* const> parts_to_draw = {};
 
 ATTILA64_GAME_CALL void RecordSubmit(void* mesh, void* context, void* view, void* technique, uint8_t* dirty, uint32_t count,
                                      void* buffer, uint32_t* start, uint32_t flags, void* draw_state, uint32_t skip_draw) {
+  if (count != 0 && !parts_to_draw.empty() && Word(start) == Word(scene.tracker.data() + 0x94)) {
+    const auto drawn = std::ranges::find_if(parts_to_draw, [mesh](const uint8_t* part) { return Get<const void*>(part, 0x0) == mesh; });
+    const auto passed_over = static_cast<uint32_t>(drawn - parts_to_draw.begin());
+    if (drawn != parts_to_draw.end()) {
+      *start += passed_over * Get<uint32_t>(scene.tracker.data(), 0x88);
+    }
+    parts_to_draw = parts_to_draw.subspan(std::min<size_t>(size_t{passed_over} + count, parts_to_draw.size()));
+  }
   Record({CALL_SUBMIT, Word(mesh), Word(context), Word(view), Word(technique), Word(dirty), *dirty, count, Word(buffer),
           Word(start), *start, flags, Word(draw_state), skip_draw});
   if (count == 0) return;
@@ -510,11 +522,6 @@ ArmResult RunArm(Workers* workers, const Start& start, bool colour, std::span<co
   for (const Chunk& chunk : chunks) {
     Put(scene.tracker.data(), 0x9c, chunk.capacity);
     Put(scene.tracker.data(), 0x90, uint32_t{0});
-    if (workers == nullptr) {
-      CallLoop(colour, scene.tracker.data(), part_list.data(), chunk.begin, chunk.end);
-      continue;
-    }
-    WriteChunk(workers, chunk.begin, chunk.borders, chunk.skipped);
     const uint32_t parts = chunk.end - chunk.begin;
     const uint8_t* const* list = part_pointers.data() + LIST_PADDING;
     uint32_t heads = 1;
@@ -526,6 +533,15 @@ ArmResult RunArm(Workers* workers, const Start& start, bool colour, std::span<co
                           // a mesh passed over at the end of the chunk before, and first in this one
                           && (Get<uint64_t>(scene.tracker.data(), 0xb8) != 0
                               || Get<uint64_t>(scene.tracker.data(), 0xb0) != Get<uint64_t>(list[chunk.begin], 0x0));
+    if (workers == nullptr) {
+      if (counts_passed_over && expected && state.live.load()) {
+        parts_to_draw = {list + chunk.begin, parts};
+      }
+      CallLoop(colour, scene.tracker.data(), part_list.data(), chunk.begin, chunk.end);
+      parts_to_draw = {};
+      continue;
+    }
+    WriteChunk(workers, chunk.begin, chunk.borders, chunk.skipped);
     state.head_count = 0;  // Begin finds one head at least in a chunk it takes, to play or to check
     CallLoop(colour, scene.tracker.data(), part_list.data(), chunk.begin, chunk.end);
     const bool was_played = state.head_count != 0;
@@ -795,7 +811,9 @@ void RunSet(Workers* workers, Random* random, bool colour, std::span<const Chunk
   const uint32_t inside_at = random->Below(4);
   inside_page_change = inside;
   page_changes_before_it = inside_at;
+  counts_passed_over = true;
   const ArmResult game = RunArm(nullptr, start, colour, chunks, merged, nullptr);
+  counts_passed_over = false;
   inside_page_change = inside;
   page_changes_before_it = inside_at;
   const uint64_t played_before = state.played;
@@ -1091,6 +1109,9 @@ void TestReal(Workers* workers, uint32_t chunk_goal) {
   {
     MakeParts(&random, 400, 5, 100);
     scene.has_technique.fill(true);
+    for (auto& techniques : scene.techniques) {
+      techniques[0].ready = true;
+    }
     const auto page = Get<uint32_t>(part_pointers[LIST_PADDING + 199], 0x6c);
     Put(const_cast<uint8_t*>(part_pointers[LIST_PADDING + 200]), 0x6c, page ^ 1);  // one page change at least
     const std::array<uint32_t, 2> borders = {0, 400};
@@ -1127,6 +1148,38 @@ void TestReal(Workers* workers, uint32_t chunk_goal) {
                && marks.heads[0].load() == 0,
            "T-REAL: a loop inside our own call of a loop is the game's, and the outer one goes on right");
   }
+  // 40 parts of a mesh, 30 of one without a technique, 30 of a third: the write task has written 100 records, so the
+  // third mesh's draw starts at record 70. The game's own loop starts it at record 40.
+  for (const bool checked : {false, true}) {
+    SetChecks(checked ? 1 : 0, 0, 0);
+    MakeParts(&random, 100, 0, 100);
+    for (uint32_t mesh = 0; mesh < 3; ++mesh) {
+      Put(&scene.meshes[mesh], 0x80, uint8_t{0});
+      scene.meshes[mesh].stride = 120;
+      scene.vertices[mesh].stride = 120;
+      scene.has_technique[mesh] = mesh != 1;
+      scene.techniques[mesh][0].ready = true;
+    }
+    for (uint32_t index = 0; index < 100; ++index) {
+      Put(const_cast<uint8_t*>(part_pointers[LIST_PADDING + index]), 0x0, &scene.meshes[(index < 40) ? 0 : ((index < 70) ? 1 : 2)]);
+    }
+    Start start = MakeStart(&random);
+    Put(start.tracker.data(), 0xb0, uint64_t{0});
+    const auto first = Get<uint32_t>(start.tracker.data(), 0x94);
+    const std::vector<Chunk> chunk = {{.begin = 0, .end = 100, .capacity = 100, .borders = {0, 100}}};
+    const auto starts = [](const ArmResult& arm) {
+      std::vector<uint32_t> offsets;
+      for (size_t word = 0; word < arm.calls.size(); ++word) {
+        if (arm.calls[word] == CALL_SUBMIT) offsets.push_back(static_cast<uint32_t>(arm.calls[word + 10]));
+      }
+      return offsets;
+    };
+    Played played;
+    Expect(starts(RunArm(nullptr, start, false, chunk, state.sets_merge, nullptr)) == std::vector<uint32_t>{first, first + (40 * 120)}
+               && starts(RunArm(workers, start, false, chunk, state.sets_merge, &played)) == std::vector<uint32_t>{first, first + (70 * 120)}
+               && played.wrong_count == 0,
+           "T-REAL: the draw behind passed-over parts starts at its own records, in a check too");
+  }
 }
 
 // One big chunk for each reason of Begin's to leave it to the game's loop: the calls are the game's, no mark is left, and
@@ -1138,6 +1191,9 @@ void TestLeave(Workers* workers) {
   SetChecks(0, 0, 2048);
   PrepareScene(&random);
   scene.has_technique.fill(true);
+  for (auto& techniques : scene.techniques) {
+    techniques[0].ready = true;
+  }
   LimitMeshes(&random, 0);
   MakeParts(&random, 6000, 1, 100);
   Start start = MakeStart(&random);
@@ -1296,7 +1352,8 @@ void TestLeave(Workers* workers) {
     Put(scene.tracker.data(), 0x9c, 3000u);
     WriteChunk(workers, 0, std::array<uint32_t, 2>{0, 3000}, 0xffffffff);
     const bool begun = soldier_runs::Begin(scene.tracker.data(), part_list.data(), 0, 3000, *loader);
-    const uint32_t parts = soldier_runs::ExpandRuns(Get<const void*>(part_pointers[LIST_PADDING], 0x0), 2);
+    const uint32_t parts = soldier_runs::ExpandRuns(Get<const void*>(part_pointers[LIST_PADDING], 0x0), 2,
+                                                    reinterpret_cast<uint32_t*>(scene.tracker.data() + 0x94));
     soldier_runs::End(*loader);
     Expect(begun && state.head_count == 1 && parts == 2 && !state.live.load()
                && LinesWith("soldier runs: a draw did not match its heads, the game's loops run") == 1,

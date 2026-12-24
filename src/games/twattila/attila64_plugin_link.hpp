@@ -87,6 +87,8 @@ enum class RestartSwitch : uint8_t {
   SPRITE_SHADOW_BUILD,
   PARALLEL_NODE_CLEARS,
   SOLDIER_PACK,
+  PACK_DRAWN_ONLY,
+  PICKING_LISTS,
   LIST_WARM,
   EARLY_SOLDIER_SORT,
   SOUND_GUARD,
@@ -187,6 +189,8 @@ inline constexpr auto ANIMATION_PAGES_KEY = Narrow(plugin::INI_ANIMATION_PAGES);
 inline constexpr auto SPRITE_SHADOW_BUILD_KEY = Narrow(plugin::INI_SPRITE_SHADOW_BUILD);
 inline constexpr auto PARALLEL_NODE_CLEARS_KEY = Narrow(plugin::INI_PARALLEL_NODE_CLEARS);
 inline constexpr auto PACK_ROWS_KEY = Narrow(plugin::INI_PACK_ROWS);
+inline constexpr auto PACK_DRAWN_ONLY_KEY = Narrow(plugin::INI_PACK_DRAWN_ONLY);
+inline constexpr auto PICKING_LISTS_KEY = Narrow(plugin::INI_PICKING_LISTS);
 inline constexpr auto LIST_WARM_KEY = Narrow(plugin::INI_LIST_WARM);
 inline constexpr auto EARLY_SOLDIER_SORT_KEY = Narrow(plugin::INI_EARLY_SOLDIER_SORT);
 inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);
@@ -280,6 +284,11 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
     // The soldier pack lives behind the bone flush row's hook. 2 is its check mode: on, for one start.
     {.restart_switch = RestartSwitch::SOLDIER_PACK,
      .name = PACK_ROWS_KEY.data(), .row = plugin::ROW_BONE_FLUSH, .absent = plugin::PACK_ROWS_DEFAULT},
+    // Behind the same hook, with or without the soldier pack.
+    {.restart_switch = RestartSwitch::PACK_DRAWN_ONLY,
+     .name = PACK_DRAWN_ONLY_KEY.data(), .row = plugin::ROW_BONE_FLUSH, .absent = plugin::PACK_DRAWN_ONLY_DEFAULT},
+    {.restart_switch = RestartSwitch::PICKING_LISTS,
+     .name = PICKING_LISTS_KEY.data(), .row = plugin::ROW_BONE_FLUSH, .absent = plugin::PICKING_LISTS_DEFAULT},
     {.restart_switch = RestartSwitch::LIST_WARM,
      .name = LIST_WARM_KEY.data(), .row = plugin::ROW_LIST_WARM, .absent = plugin::LIST_WARM_DEFAULT},
     // The early soldier sort needs the node clears row in. 2 is its check mode: on, for one start.
@@ -1185,7 +1194,8 @@ inline void MirrorAnimationPages(int pages) {
 }
 
 // Every present with Result() READY on a v2 block, beside MirrorRestartValues: a restart-only on / off row (Skip Sprite
-// Shadow Builds, Parallel Node Clears, Soldier Pack on Several Cores, List Warm, Soldier Runs, Sound Guard, Collision
+// Shadow Builds, Parallel Node Clears, Soldier Pack on Several Cores, Pack Only Drawn Soldiers, Skip Mouse Picking Lists,
+// List Warm, Soldier Runs, Sound Guard, Collision
 // Prefetch, Faster New Particles, Effects by Kind, Cached Particle Count, Faster Unit Data Copy, and the game code row's AVX2 Game Code, Faster Line Of Sight, AVX-512 Game Code, Faster Engine Fix
 // Conversions, Faster Fatigue Lookups, Faster Soldier Pool, Faster Scenery Pool, Faster Vegetation Pool, Faster
 // Detail Pool, Faster Scenery List Sort, Faster Square Roots, Fewer Draw List Writes and Faster Billboard Count) for the
@@ -1265,7 +1275,7 @@ inline void PublishScales(const std::array<float, internal::plugin::SCALE_COUNT>
       (notices & ~internal::notices_logged) != 0) {
     internal::notices_logged = notices;
     renodx::utils::log::i(std::format(
-        "[Total War] 64-bit Attila: engine plugin notices {:#x} (rest pack: {}, model table full: {}), Automatic shadow map 4096: {}", notices,
+        "[Total War] 64-bit Attila: engine plugin notices {:#x} (soldiers did not fit the animation textures: {}, model table full: {}), Automatic shadow map 4096: {}", notices,
         ((notices & plugin::NOTICE_REST_PACK) != 0 ? "yes" : "no"),
         ((notices & plugin::NOTICE_MODEL_TABLE_FULL) != 0 ? "yes" : "no"),
         ((notices & plugin::NOTICE_STEADY_MAP_SIZE) != 0 ? "yes" : "no")));

@@ -100,7 +100,7 @@ $table['plugin_scales'] = @{
             '[Total War] 64-bit Attila: engine plugin rows tried 0x3b',
             '[Total War] 64-bit Attila: engine scales active 0x2af0a',
             '[Total War] 64-bit Attila: engine value ShadowMapSize: 0x1 at the next start (this start: 0x0)',
-            '[Total War] 64-bit Attila: engine plugin notices 0x1 (rest pack: yes, model table full: no)') + $upgraded
+            '[Total War] 64-bit Attila: engine plugin notices 0x1 (soldiers did not fit the animation textures: yes, model table full: no)') + $upgraded
   forbid = @('engine plugin not installed', 'callbacks registered')
 }
 # Two Shadow Cascades Under Rays (S5e; a v2 block offering the shadow map row, rows 0x3b): its key in
@@ -364,15 +364,35 @@ $soldierRunsCases = [ordered]@{
   plugin_soldier_runs_default = @{ plugin = '1 33554435 0 2 33554435'; ini = @(); offered = '0x2000003'; tried = '0x2000003' }
   plugin_soldier_runs_refused = @{ plugin = '1 3 0 2 33554435'; ini = @('SoldierRuns=0'); offered = '0x3'; tried = '0x2000003' }
 }
-# Soldier Pack on Several Cores the same way, off when the key is absent, behind the bone flush row (bit 0, rows 0x3), into PackRows.
+# Soldier Pack on Several Cores the same way, on when the key is absent, behind the bone flush row (bit 0, rows 0x3), into PackRows.
+# plugin_soldier_pack_revision_2: the battle rows' revision 1: the saved Off is cleared once, the row at its default On: nothing
+# written; in the other cases with a saved value revision 2 has run already and it stays.
 $soldierPackValue = '[Total War] 64-bit Attila: engine value PackRows'
 $soldierPackCases = [ordered]@{
-  plugin_soldier_pack = @{ plugin = '1 3 0 2 3'; ini = @('PackRows=1'); offered = '0x3'; tried = '0x3'
-                           value = "${soldierPackValue}: 0x1 at the next start (this start: 0x0)" }
-  plugin_soldier_pack_key_on = @{ plugin = '1 3 0 2 3'; ini = @('[Attila64Plugin.Values]', 'PackRows=1'); offered = '0x3'; tried = '0x3'
-                                  value = "${soldierPackValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_soldier_pack = @{ plugin = '1 3 0 2 3'; ini = @('PackRows=0'); battle_revision = 2; offered = '0x3'; tried = '0x3'
+                           value = "${soldierPackValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_soldier_pack_revision_2 = @{ plugin = '1 3 0 2 3'; ini = @('PackRows=0'); battle_revision = 1; offered = '0x3'; tried = '0x3' }
+  plugin_soldier_pack_key_off = @{ plugin = '1 3 0 2 3'; ini = @('[Attila64Plugin.Values]', 'PackRows=0'); offered = '0x3'; tried = '0x3'
+                                   value = "${soldierPackValue}: 0x1 at the next start (this start: 0x0)" }
   plugin_soldier_pack_default = @{ plugin = '1 3 0 2 3'; ini = @(); offered = '0x3'; tried = '0x3' }
-  plugin_soldier_pack_refused = @{ plugin = '1 2 0 2 3'; ini = @('PackRows=1'); offered = '0x2'; tried = '0x3' }
+  plugin_soldier_pack_refused = @{ plugin = '1 2 0 2 3'; ini = @('PackRows=0'); battle_revision = 2; offered = '0x2'; tried = '0x3' }
+}
+# Pack Only Drawn Soldiers and Skip Mouse Picking Lists the same way, both on when the key is absent, behind the same row.
+$packDrawnValue = '[Total War] 64-bit Attila: engine value PackDrawnOnly'
+$packDrawnCases = [ordered]@{
+  plugin_pack_drawn = @{ plugin = '1 3 0 2 3'; ini = @('PackDrawnOnly=0'); offered = '0x3'; tried = '0x3'
+                         value = "${packDrawnValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_pack_drawn_key_off = @{ plugin = '1 3 0 2 3'; ini = @('[Attila64Plugin.Values]', 'PackDrawnOnly=0'); offered = '0x3'; tried = '0x3'
+                                 value = "${packDrawnValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_pack_drawn_default = @{ plugin = '1 3 0 2 3'; ini = @(); offered = '0x3'; tried = '0x3' }
+}
+$pickingListsValue = '[Total War] 64-bit Attila: engine value PickingLists'
+$pickingListsCases = [ordered]@{
+  plugin_picking_lists = @{ plugin = '1 3 0 2 3'; ini = @('PickingLists=0'); offered = '0x3'; tried = '0x3'
+                            value = "${pickingListsValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_picking_lists_key_off = @{ plugin = '1 3 0 2 3'; ini = @('[Attila64Plugin.Values]', 'PickingLists=0'); offered = '0x3'; tried = '0x3'
+                                    value = "${pickingListsValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_picking_lists_default = @{ plugin = '1 3 0 2 3'; ini = @(); offered = '0x3'; tried = '0x3' }
 }
 # The port's settings revision 6 (Faster Fatigue Lookups on by default, R-1590) the same way, through the game code
 # row's Faster Fatigue Lookups (rows 0x403): FatigueMemo=0 saved, as by a build whose row was Off by default, the key
@@ -388,14 +408,15 @@ $fatigueMemoCases = [ordered]@{
 }
 foreach ($group in @(@($gameCodeValue, $gameCodeCases), @($spriteShadowValue, $spriteShadowCases),
                      @($nodeClearsValue, $nodeClearsCases), @($listWarmValue, $listWarmCases), @($soldierRunsValue, $soldierRunsCases),
-                    @($soldierPackValue, $soldierPackCases),
+                    @($soldierPackValue, $soldierPackCases), @($packDrawnValue, $packDrawnCases),
+                    @($pickingListsValue, $pickingListsCases),
                      @($fatigueMemoValue, $fatigueMemoCases))) {
   $valueLine, $restartCases = $group
   foreach ($name in $restartCases.Keys) {
     $restartRow = $restartCases[$name]
     $table[$name] = @{
       addon = 'current'; args = 'd3d11 fixed upgraded plugin'; encoding = 0; plugin = $restartRow.plugin; ini = $restartRow.ini
-      revision = $restartRow.revision
+      revision = $restartRow.revision; battle_revision = $restartRow.battle_revision
       lines = @($identity, $mapped, "[Total War] 64-bit Attila: engine plugin ready, rows offered $($restartRow.offered)",
                 "[Total War] 64-bit Attila: engine plugin rows tried $($restartRow.tried)") + @($restartRow.value | Where-Object { $_ }) + $upgraded
       forbid = @('engine plugin not installed', 'callbacks registered', 'engine scales active', 'engine plugin notices') +
@@ -645,6 +666,8 @@ foreach ($name in $Cases) {
     '[ADDON]', 'DisabledAddons=', '[GENERAL]', 'EffectSearchPaths=', 'TextureSearchPaths=', 'PresetPath=.\ReShadePreset.ini',
     '[OVERLAY]', 'TutorialProgress=4', '[renodx]', "SwapChainEncoding=$($case.encoding)"
   ) + @(if (-not $case.no_revision) { "Attila64SettingsRevision=$(if ($case.revision) { $case.revision } else { 2 })" }) + @(
+    if ($case.battle_revision) { "BattleRowsRevision=$($case.battle_revision)" }
+  ) + @(
     '[renodx-preset1]', 'tonemapper=3', 'peak_white_nits=1000', 'diffuse_white_nits=203', 'graphics_white_nits=203', 'gamma_correction=1'
   ) + @($case.ini | Where-Object { $_ })) | Set-Content -LiteralPath (Join-Path $dir 'ReShade.ini') -Encoding ascii
   $env:RENODX_CAPTURE_EVERY = $(if ($case.switch) { 'app' } else { '1' })

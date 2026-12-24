@@ -136,6 +136,7 @@ int wmain(int argc, wchar_t** argv) {
                                std::span<const battle_step::CodeRange>(steady_shadows::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(soldiers_out_of_view::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(early_sort::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(pack_window::SCENE_VIEWS_CODE),
                                std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES),
                                std::span<const battle_step::CodeRange>(soldier_runs::CODE_RANGES)}) {
       for (const battle_step::CodeRange& range : ranges) {
@@ -1080,6 +1081,16 @@ int wmain(int argc, wchar_t** argv) {
       Expect(std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), site.length + (2 * SITE_MARGIN)) == 0,
              "early soldier sort: a site's window is the file's");
     }
+    const Site& scene_views = pack_window::SCENE_VIEWS_SITE;
+    Expect(std::memcmp(at(scene_views.address - SITE_MARGIN), scene_views.window.data(),
+                       scene_views.length + (2 * SITE_MARGIN)) == 0
+               && battle_step::Fnv1a<uint64_t>(at(pack_window::SCENE_VIEWS_CODE[0].address), pack_window::SCENE_VIEWS_CODE[0].length)
+                      == pack_window::SCENE_VIEWS_CODE[0].hash
+               && calls(0x30b169d, scene_views.address) && calls(0x30b0e1f, scene_views.address),
+           "picking lists: the site's window, the code behind it and its two callers are the file's");
+    // lea rax, [r14 + r9 + 0x7c8]: a pass kind's word, 32 bytes a kind.
+    Expect(word_at(0x30b2ae4 + 4) + (0x20 * 0x5f) == pack_window::SCENE_PICKING_MASK,
+           "picking lists: the word is pass kind 0x5f's");
     // cmp byte [rip + disp32], 0 at 0x32fba64, the sum's first test.
     Expect(*at(0x32fba64) == 0x80 && *at(0x32fba65) == 0x3d && *at(0x32fba6a) == 0
                && 0x32fba6b + static_cast<int32_t>(word_at(0x32fba66)) == PARTICLE_DEBUG_FLAG,
@@ -1403,8 +1414,9 @@ int wmain(int argc, wchar_t** argv) {
          "a real start leaves of it");
   // The same figure from the tables (a later hook needs no edit here): the loader's block for each hook, then the
   // soldier pool's hook, the scenery pool's, the vegetation pool's and the two detail pools' (each a step of its own
-  // behind the game code row, outside SITES), then the fatigue memo's two (on by default, the page's last taker). It
-  // holds only with every row in but the rows off by default.
+  // behind the game code row, outside SITES), the early soldier sort's two and the picking lists' one (pack_window.hpp),
+  // then the fatigue memo's two (on by default, the page's last taker). It holds only with every row in but the rows off
+  // by default.
   constexpr size_t HOOK_BLOCKS_BYTES = hook_blocks_bytes(false);
   // The plugin's own blocks in front of the game code row's stubs: each mid-function site's stub of a row on by default
   // (the soldier identity row's rigid part stubs are not written here), which cover the row's gap (with rows off the
@@ -1456,10 +1468,11 @@ int wmain(int argc, wchar_t** argv) {
   }();
   Expect(plugin.block != nullptr && plugin.block->rows_applied == EVERY_ROW
              && near_code_used - near_code_before
-                    == HOOK_BLOCKS_BYTES + ((5 + fatigue_memo::ENTRY_COUNT) * LOADER_HOOK_BYTES),
+                    == HOOK_BLOCKS_BYTES + ((5 + 2 + 1 + fatigue_memo::ENTRY_COUNT) * LOADER_HOOK_BYTES),
          "dll: with every row in but the rows off by default, one game run takes of the loader's page each hook's "
          "block, the soldier pool's hook, the scenery pool's hook, the vegetation pool's hook, the two detail pools' "
-         "hooks and the fatigue memo's two hooks, and nothing else");
+         "hooks, the early soldier sort's two hooks, the picking lists' hook and the fatigue memo's two hooks, and "
+         "nothing else");
   // The game code row's stubs, from where its first written site jumps to: in the plugin's region, right behind the
   // mid-function stubs (the region's first blocks) and its alignment, so a gap past the region's first byte.
   const Site& stub_site =

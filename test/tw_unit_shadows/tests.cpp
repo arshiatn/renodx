@@ -1419,10 +1419,10 @@ int main(int argc, char** argv) {
       scale_block.notices.fetch_or(plugin::NOTICE_REST_PACK);
       link::PublishScales(scales);
       link::PublishScales(scales);
-      CHECK(logged.size() == 1 && lines("engine plugin notices 0x1 (rest pack: yes, model table full: no)") == 1);
+      CHECK(logged.size() == 1 && lines("engine plugin notices 0x1 (soldiers did not fit the animation textures: yes, model table full: no)") == 1);
       scale_block.notices.fetch_or(plugin::NOTICE_MODEL_TABLE_FULL);
       link::PublishScales(scales);
-      CHECK(logged.size() == 2 && lines("engine plugin notices 0x3 (rest pack: yes, model table full: yes)") == 1);
+      CHECK(logged.size() == 2 && lines("engine plugin notices 0x3 (soldiers did not fit the animation textures: yes, model table full: yes)") == 1);
       // Shadow Map Size: this start read 1 (4096). The row at 1: nothing written, not pending; at 2: written, one line,
       // pending (the audio note's flag stays clear); a row value past 3 (a hand-edited ReShade.ini): clamped to 3, the
       // game's 2048; back at 1. The steady shadow maps row is not offered here, and its key says so already.

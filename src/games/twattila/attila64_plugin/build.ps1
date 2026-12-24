@@ -15,7 +15,7 @@
 # battle_step_test, node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test and step_pieces_test
 # (no DLL), effect_calls_test, formation_sort_test, steady_shadows_test and soldiers_out_of_view_test (with their forms' part
 # always), early_sort_test,
-# pack_rows_test, path_count_test and draw_walk_test
+# pack_rows_test, pack_window_test, path_count_test and draw_walk_test
 # with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with the game's address range
 # taken, those are SKIPPED and say so in the last line, one failure more when -Elf was given); the exit code is the number
 # of failures. -Bench has
@@ -188,7 +188,7 @@ Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'camera_cut_test', 'soldier_id_test',
-                        'particle_ahead_test', 'effect_calls_test', 'formation_sort_test', 'steady_shadows_test', 'soldiers_out_of_view_test', 'early_sort_test', 'pack_rows_test', 'path_count_test',
+                        'particle_ahead_test', 'effect_calls_test', 'formation_sort_test', 'steady_shadows_test', 'soldiers_out_of_view_test', 'early_sort_test', 'pack_rows_test', 'pack_window_test', 'path_count_test',
                         'draw_walk_test', 'step_pieces_test', 'battle_step_test',
                         'node_clears_test',
                         'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test', 'failed_check_test')) {
@@ -381,7 +381,7 @@ $elf_results += if ($soldiers_skipped) { 'soldiers_out_of_view_test game file SK
 # The early soldier sort on the game's own pass, node update, join, reset, free and sort, on made-up soldiers: the
 # hooks alone, then the DLL once per case of its key, its code checks and its hooks; the same 77.
 $early_skipped = $false
-foreach ($variant in @('', 'on', 'check', 'off', 'code', 'late', 'site', 'hook', 'row')) {
+foreach ($variant in @('', 'on', 'no-key', 'check', 'off', 'code', 'late', 'site', 'hook', 'row')) {
   $early_arguments = @(if ($Elf) { $Elf })
   if ($variant -and -not $Elf) { continue }
   if ($variant) { $early_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
@@ -390,9 +390,9 @@ foreach ($variant in @('', 'on', 'check', 'off', 'code', 'late', 'site', 'hook',
 }
 $elf_results += if ($early_skipped) { 'early_sort_test SKIPPED' } else { 'early_sort_test ran' }
 # The soldier pack against the game's own function on random soldiers (without the game file against a copy of its loop,
-# exit 77), then the DLL's start with the row's key, once per process: on without the node clears row and with it, the check mode,
-# without the game code row, a foreign byte in the game's record push, and the key at 0.
-foreach ($variant in @('', 'on', 'both', 'check', 'plain', 'foreign', 'key-0')) {
+# exit 77), then the DLL's start with the row's key, once per process: on without the node clears row and with it, without
+# a key, the check mode, without the game code row, a foreign byte in the game's record push, and the key at 0.
+foreach ($variant in @('', 'on', 'both', 'no-key', 'check', 'plain', 'foreign', 'key-0')) {
   $pack_arguments = @(if ($Elf) { $Elf })
   if ($variant) { $pack_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
   if ($variant -and -not $Elf) { continue }
@@ -400,6 +400,20 @@ foreach ($variant in @('', 'on', 'both', 'check', 'plain', 'foreign', 'key-0')) 
   if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
   if (-not $variant -or $LASTEXITCODE -eq 77) {
     $elf_results += if ($LASTEXITCODE -eq 77) { "$("pack_rows_test $variant".Trim()) game file SKIPPED" } else { 'pack_rows_test ran' }
+  }
+}
+# The drawn lists, the flagged pack, the refused texture and the picking lists on the game's own code, then the DLL's
+# start, once per process: without a key, each of the two keys at 0, the pack's hook refused, the view draw's hook out,
+# and the pack's code changed between init and the start; then every mix of the two keys with each part of the plugin out,
+# each in a process of its own with a time limit.
+foreach ($variant in @('', 'on', 'drawn-0', 'picking-0', 'row-out', 'pass-out', 'changed', 'mixes')) {
+  $window_arguments = @(if ($Elf) { $Elf })
+  if ($variant) { $window_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+  if ($variant -and -not $Elf) { continue }
+  & "$TestOut\pack_window_test.exe" @window_arguments
+  if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
+  if (-not $variant -or $LASTEXITCODE -eq 77) {
+    $elf_results += if ($LASTEXITCODE -eq 77) { "$("pack_window_test $variant".Trim()) SKIPPED" } else { 'pack_window_test ran' }
   }
 }
 # The path count against the game's own search on made-up maps (without the game file its counts alone, exit 77), then the

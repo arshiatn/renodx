@@ -38,8 +38,11 @@
 // variants (SortByKey50<k>) must fail the test named for it: these controls run in every run. Then its windows
 // through the DLL's init: the written bytes decoded and run in a bed with each window's own tail, the lists that go
 // to the game's sort on fakes at each window's own two game functions, the keys, and the refusals by group.
-// game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench | -mutant <name>]; SKIPPED (exit 77, reported by
-// build.ps1 as not run) without the ELF or when the game's range is taken. -bench times instead of the long runs (2^20
+// game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench | -part <k>/<n> | -mutant <name>]; SKIPPED (exit 77,
+// reported by build.ps1 as not run) without the ELF or when the game's range is taken. -part: the k-th of n runs that
+// may go side by side, each from a folder of its own (the ini and the DLL's copies lie beside the exe): every other
+// check, and of the long runs each n-th from the k-th on, counted in a line: the n parts together are the whole test,
+// their long runs' counts add up to the number of all. -bench times instead of the long runs (2^20
 // of their inputs only, no gate): the region against the sprite rows' stub a row. -mutant writes one wrong kernel of
 // maths_mutants.h or of SORT_MUTANTS (or of the other call-only forms' tables: PB_ENT_MUTANTS, STLF_KERNEL_MUTANTS,
 // SORT_ENTRY_MUTANTS, MULTIPLY_MUTANTS) over the placed block, or one of CELL_MUTANTS over the cell copy's written
@@ -1356,6 +1359,13 @@ int wmain(int argc, wchar_t** argv) {
                 "-sortfile <one-frame file>\n");
     return EXIT_SKIPPED;
   }
+  uint32_t part = 1;
+  uint32_t part_count = 1;
+  if (argc > 3 && std::wcscmp(argv[3], L"-part") == 0
+      && (argc < 5 || swscanf_s(argv[4], L"%u/%u", &part, &part_count) != 2 || part == 0 || part > part_count)) {
+    std::printf("FAIL: -part <k>/<n>, k from 1 to n\n");
+    return 1;
+  }
   GameImage image;
   if (const int mapped = MapGameElf(argv[2], &image); mapped != 0) return mapped;
   char exe_dir[MAX_PATH];
@@ -1947,10 +1957,11 @@ int wmain(int argc, wchar_t** argv) {
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FATIGUE_MEMO, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_SECTION, INI_POSE_MULTIPLY, L"0", ini_path.c_str());
     // The stubs with a key of their own (the soldier lists' has-items byte, the billboard count's prefetch, the soldier
-    // walk's prefetch): only checked here; their own cases set the keys.
+    // walk's prefetch, the part copy): only checked here; their own cases set the keys.
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_HAS_ITEMS, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FLAG_AHEAD, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIERS_AHEAD, L"0", ini_path.c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PART_COPY, L"0", ini_path.c_str());
     // The list sort's windows too (on without a key): only checked here; the sort's own cases set the key (sort_ini).
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, L"0", ini_path.c_str());
   };
@@ -7789,9 +7800,13 @@ int wmain(int argc, wchar_t** argv) {
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_HAS_ITEMS, L"0", ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FLAG_AHEAD, L"0", ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIERS_AHEAD, L"0", ini_path.c_str());
-      // The step pieces row asks for its relay behind the sound guard's (step_pieces_test.cpp has its cases): off here,
-      // so the code memory these cases count is the other rows'.
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PART_COPY, L"0", ini_path.c_str());
+      // The step pieces row asks for its relay behind the sound guard's (step_pieces_test.cpp has its cases), the early
+      // soldier sort for its two hooks (early_sort_test.cpp) and the picking lists for their one (pack_window_test.cpp):
+      // off here, so the code memory these cases count is the other rows'.
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_STEP_PIECES_FIRST, L"0", ini_path.c_str());
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_EARLY_SOLDIER_SORT, L"0", ini_path.c_str());
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PICKING_LISTS, L"0", ini_path.c_str());
       restore_sites();
       return init_case(folder, changed);
     };
@@ -9918,6 +9933,14 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
   };
+  uint32_t long_runs = 0;
+  uint32_t long_runs_here = 0;
+  // Whether the next long run is this part's.
+  const auto is_ours = [&] {
+    const bool ours = long_runs++ % part_count == part - 1;
+    long_runs_here += (ours ? 1 : 0);
+    return ours;
+  };
   // The sprite rows' long runs, every form in one pass: the first form's stub behind its site's jump, each other
   // form's entered where its own site's jump leads (that jump was each case's way in above).
   if (failures != 0) {
@@ -9936,12 +9959,14 @@ int wmain(int argc, wchar_t** argv) {
     char check[192];
     std::snprintf(check, sizeof(check), "the sprite rows' stubs (%s) give the game's words for %s values in every lane at once",
                   forms_words.c_str(), values);
-    Expect(inputs_equal(what, [&](uint64_t first, uint64_t last, size_t /*thread*/, uint64_t* bad) {
-             lanes_differ(ROW_WORDS, first, last, bad);
-           }),
-           check);
+    if (is_ours()) {
+      Expect(inputs_equal(what, [&](uint64_t first, uint64_t last, size_t /*thread*/, uint64_t* bad) {
+               lanes_differ(ROW_WORDS, first, last, bad);
+             }),
+             check);
+    }
     for (size_t lane = 0; lane < ROW_WORDS && failures == 0; ++lane) {
-      if (LANES[lane].base == BASE_ZERO) continue;
+      if (LANES[lane].base == BASE_ZERO || !is_ours()) continue;
       std::snprintf(what, sizeof(what), "the sprite rows (%s), lane %zu alone", forms_words.c_str(), lane);
       std::snprintf(check, sizeof(check), "the sprite rows' stubs (%s) give the game's words for %s values in lane %zu alone",
                     forms_words.c_str(), values, lane);
@@ -9950,6 +9975,7 @@ int wmain(int argc, wchar_t** argv) {
              }),
              check);
     }
+    std::printf("  part %u of %u: %u of %u long runs\n", part, part_count, long_runs_here, long_runs);
   }
 
   if (bench) {

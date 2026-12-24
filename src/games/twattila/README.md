@@ -268,12 +268,17 @@
 
 ## Dev, CPU page (2026-12-24; 64-bit; run in our test battles, not released)
 
+- In our biggest test battle (4K, DLAA, every soldier as a 3D model) the processor settings give 27 to 45 % more fps, and
+  the battle itself runs about 70 % faster (on our PC, against all of them off).
 - New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: built to save a little CPU time in
   battles, same results. No sure gain of their own in our test battles. Each needs Faster Game CPU Code and a restart.
 - New: **Soldier Runs**, on: soldier draws are prepared on several cores, same picture. The drawing thread has less
   to do in big battles. Needs a restart. **List Warm** does nothing while it is on.
-- New: **Soldier Pack on Several Cores (Experimental)**, off until more pictures are compared: soldier animations are
-  prepared on several cores. Needs a restart.
+- New: **Soldier Pack on Several Cores**, on: soldier animations are prepared on several cores, same picture. The main
+  thread has less to do in big battles. Needs a restart.
+- New, on, same picture: **Pack Only Drawn Soldiers** (the game no longer prepares soldiers for views it does not draw)
+  and **Skip Mouse Picking Lists** (a second list of all soldiers that nothing uses is not filled). Less for the main
+  thread to do in big battles, not measured in the game yet. Each needs a restart.
 - Changed: **Cached Particle Count**, on now: effect particles are counted on another CPU thread, so it no longer needs the
   game's Distortion option to help. The main thread has less to do in big battles. Needs a restart.
 - New: **Faster New Particles** and **Effects by Kind**, both on: together less effect work in fires with arrow volleys.
@@ -281,7 +286,8 @@
 - New, on: **Faster Formation Sorting** (same places) and **Faster Soldier Bones** (same picture; needs AVX2 Game Code).
 - New, on, same picture and battle results: **Load Soldiers Ahead** (less waiting for memory in big battles) and
   **Battle Step First** (a battle step ends sooner; a few frames a second can take slightly longer). Each needs a restart.
-- New, off for now: **Early Soldier Sort** and **Faster Soldier Part Copy**. Each needs a restart.
+- New, on, same picture: **Early Soldier Sort** (the main thread waits less in big battles) and **Faster Soldier Part
+  Copy** (a small gain; needs AVX2 Game Code). Each needs a restart.
 
 ## Dev, low graphics settings (2026-12-22; 64-bit; built only, not installed, not run in game)
 
@@ -2918,8 +2924,8 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
 
 
 
-- ATN: Animated Soldier Limit above 1x made soldiers invisible (taller animation pages; most likely the 32-bit game's
-  address space: dynamic textures are mapped into it). Removed; the page height is the game's again.
+- ATN: Animated Soldier Limit above 1x made soldiers invisible. Removed; the pages are the game's again. (12-24: 0x2a0 =
+  672, the value it raised, is the page texture's flags, not its height: the pages never got taller.)
 - Big Battle Shadow Fix (default on) instead: the bone packing (PackAnimations +0x1893cc0) is hooked. The main pass
   packs, draws and packs again until all soldiers are drawn (+0x17fbb80); the shadow pass packs once per frame
   (+0x186be70) and the soldiers that do not fit keep an older frame's offset: their shadows are drawn with other
@@ -2937,7 +2943,7 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
 
 - Shadows jumping / huge stretched shadows in big zoomed fights (ATN debug1 flickering_shadow (1) / (2): giant soldier
   shapes in the far field, gone the next frame): the soldiers' bone matrices go to animation textures (t_animation_map,
-  pages of 512 x 672 texels, 6 or 10 pages, made by +0x184d800; filled by +0x182e080, which stops at a page's height
+  pages of 768 x 512 texels, 16 bytes each (6.0 MiB; 672 = 0x2a0 is their flags, 12-24), 6 or 10 pages, made by +0x184d800; filled by +0x182e080, which stops at a page's height
   via its vtable +0x68). Soldiers that do not fit keep an old frame's offset and are drawn with other soldiers' bones.
   New Graphics slider Animated Soldier Limit 1x-8x: the page creation's push 0x2a0 (pattern ANIMATION_PAGE_SIZE)
   written x it (max 16384), from the next battle (pages made again). Presets: 4x / 8x unit sizes 8x, vanilla 4x.

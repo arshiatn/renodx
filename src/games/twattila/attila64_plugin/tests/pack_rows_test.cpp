@@ -88,13 +88,17 @@ struct Upload {
   uint64_t nested_at = ~uint64_t{0};
   void (*nested)() = nullptr;
   void (*inside)() = nullptr;
+  bool in_nested = false;
+  bool refused = false;  // a map of the call outside
 };
 Upload upload;
 ATTILA64_GAME_CALL uint32_t TextureRows(uint8_t* texture) noexcept { return At<uint32_t>(texture, 8); }
 ATTILA64_GAME_CALL bool Map(void* /*texture*/, void* /*context*/, uint32_t, uint32_t, void** data, uint32_t* pitch) noexcept {
   *data = dead_page;
   *pitch = 4096;
-  return upload.count++ != upload.fail_at;
+  const bool refused = upload.count++ == upload.fail_at;
+  upload.refused = upload.refused || (refused && !upload.in_nested);
+  return !refused;
 }
 ATTILA64_GAME_CALL void Unmap(void* /*texture*/, void* /*context*/, uint32_t) noexcept {}
 std::array<void*, 32> texture_table = {};
@@ -113,6 +117,11 @@ void UploadRecords(uint8_t* cache) noexcept {
 }
 ATTILA64_GAME_CALL void UploadBody(uint8_t* closure, void* /*range*/) noexcept { UploadRecords(At<uint8_t*>(closure, 8)); }
 
+// The bones an animation takes.
+uint32_t ReferenceNeed(const uint8_t* animation) noexcept {
+  const auto bones = *reinterpret_cast<const uint32_t*>(animation + 4);
+  return bones + ((*reinterpret_cast<const uint64_t*>(animation + 0x10) != 0) ? (bones / 12) + 1 : 0);
+}
 // The game's function, its push and its two loops in C++, for a run without the game's file.
 ATTILA64_GAME_CALL void ReferencePush(uint32_t* records, const uint8_t* record) noexcept {
   if (records[1] >= records[0]) {
@@ -139,8 +148,7 @@ ATTILA64_GAME_CALL bool ReferencePack(uint8_t* cache, void* /*context*/, bool fl
     uint32_t place = At<uint32_t>(animation, 0x20);
     if (At<uint32_t>(animation, 0x18) != At<uint32_t>(cache, 0x30) || At<uint32_t>(animation, 0x1c) == NONE
         || At<uint32_t>(animation, 0x1c) != texture || place == NONE) {
-      const uint32_t bones = At<uint32_t>(animation, 4);
-      const uint32_t need = bones + ((At<uint64_t>(animation, 0x10) != 0) ? (bones / 12) + 1 : 0);
+      const uint32_t need = ReferenceNeed(animation);
       if (need > At<uint32_t>(cache, 0x10) - used || flag) {
         if (++row == limit) break;
         used = 0;
@@ -203,6 +211,26 @@ ATTILA64_GAME_CALL void ReferencePrepare(uint8_t* node, void* context, bool flag
                       At<uint32_t>(node, NODE_LIST + 4));
   }
   At<uint8_t>(node, NODE_PREPARED) = 1;
+}
+
+// The referee's side of the hook's cure for a call's one part whose animation is wider than a row: the game leaves it
+// out, so the game's function gets a list with the part in it twice. It stands behind the hook, in front of the game's.
+bool cure_last_part = false;
+PackFn uncured_pack = nullptr;
+ATTILA64_GAME_CALL bool RefereePack(void* cache, void* context, bool flag, void* list, uint32_t texture, uint32_t* cursor,
+                                    uint32_t end, uint32_t* written) noexcept {
+  if (cure_last_part && end - *cursor == 1) {
+    uint8_t* const part = At<uint8_t**>(list, 8)[*cursor];
+    if (ReferenceNeed(At<uint8_t*>(part, 0x70)) > At<uint32_t>(cache, 0x10)) {
+      std::array<uint8_t*, 2> parts = {part, part};
+      std::array<uint64_t, 2> twice = {(uint64_t{2} << 32) | 2, reinterpret_cast<uint64_t>(parts.data())};
+      uint32_t taken = 0;
+      const bool result = uncured_pack(cache, context, flag, twice.data(), texture, &taken, 2, written);
+      *cursor += taken / 2;
+      return result;
+    }
+  }
+  return uncured_pack(cache, context, flag, list, texture, cursor, end, written);
 }
 
 struct View {
@@ -332,14 +360,18 @@ std::atomic<uint64_t> run_started = 0;  // GetTickCount64 while a run of ours is
 std::atomic<bool> hung = false;
 const World* running = nullptr;
 bool take_memory_away = false;
+bool with_game = false;  // the game's own loops run, not their copies
+uint32_t refused_window = NONE;  // the window's end the last refused prepare left
 
 void NestedPack() {
+  upload.in_nested = true;
   uint32_t cursor = running->nested_first;
   uint32_t written = 0;
   reinterpret_cast<PackFn>(GAME_PACK)(running->nested_node + NODE_CACHE, nullptr, false, running->nested_node + NODE_LIST,
                                       running->nested_texture, &cursor, running->list_count, &written);
   // The game's own loops raise it behind every pack.
   ++At<uint32_t>(running->nested_node, NODE_CACHE + 0x30);
+  upload.in_nested = false;
 }
 
 Result Run(const World& world, Who who) {
@@ -356,11 +388,27 @@ Result Run(const World& world, Who who) {
     run_started.store(GetTickCount64());
   }
   Result result;
+  refused_window = NONE;
   std::mt19937 change(world.change_seed);
   _mm_setcsr(world.mxcsr);
   for (uint32_t frame = 0; frame < world.frames; ++frame) {
     At<uint8_t>(world.node, NODE_PREPARED) = 0;
+    upload.refused = false;
+    // The hook's own cures (pack_window.hpp) are on for ours here and off in the views' loops below, where it would end
+    // a flagged pack that the game leaves one part short.
+    pack_window::state.on.store(who == WHO_OURS);
+    cure_last_part = who == WHO_GAME;
     reinterpret_cast<PrepareFn>(GAME_PREPARE)(world.node, nullptr, false);
+    cure_last_part = false;
+    pack_window::state.on.store(false);
+    // The one place where ours is not the game: after a refused map the hook empties the window, which the game leaves
+    // open. The referee gets the empty one.
+    if (upload.refused && with_game) {
+      refused_window = At<uint32_t>(world.node, NODE_CURSOR);
+      if (who == WHO_GAME) {
+        At<uint32_t>(world.node, NODE_CURSOR) = 0;
+      }
+    }
     result.answers.push_back(At<uint32_t>(world.node, NODE_CURSOR));
     for (const View& view : world.views) {
       uint32_t cursor = view.first;
@@ -534,7 +582,9 @@ void TestRandom(uint32_t rounds, uint32_t seed) {
     Set({.helpers = ((random() % 8 == 0) ? static_cast<uint32_t>(random() % 3) : 3),
          .keep = random() % 2 == 0,
          .check = random() % 8 == 0,
-         .wait_arm = ((random() % 2 == 0) ? pack_rows::WAIT_LEND : pack_rows::WAIT_ONLY)});
+         .wait_arm = ((random() % 2 == 0) ? pack_rows::WAIT_LEND : pack_rows::WAIT_ONLY),
+         // In every eighth scene the row takes whole lists only: the later calls, the views' too, are the game's.
+         .min_parts = ((round % 8 == 7) ? world.list_count : 1)});
     ResetCheck();
     if (random() % 2 == 0) {
       slow = {.point = static_cast<int>(random() % 5), .microseconds = 5u << (random() % 6)};
@@ -563,6 +613,45 @@ void TestRandom(uint32_t rounds, uint32_t seed) {
   Expect(raised == 0, "random scenes: no pool thread keeps a lent priority");
   Expect(pool_pieces[pack_rows::PAUSE_GATHER].load() > rounds / 8 && pool_pieces[pack_rows::PAUSE_WRITE].load() > rounds / 16,
          "random scenes: the pool's threads gathered and wrote back");
+}
+
+// The first and the second map of a frame's own loop refused: the game leaves the refused page's parts in the window its
+// views draw from, the hook an empty window, whoever packs; the frame after it is the game's again.
+void TestRefusedMap() {
+  std::mt19937 random(56);
+  constexpr Shape SHAPE = {.parts = 4000, .animations = 3000, .textures = 3, .rows = 60};
+  World world = MakeWorld(SHAPE, &random);
+  while (world.list_count < 6000) world = MakeWorld(SHAPE, &random);
+  world.views.clear();
+  world.uploads = true;
+  world.nested_at = ~uint64_t{0};
+  std::array<uint32_t, 2> game_windows = {};
+  uint32_t open = 0;
+  uint32_t wrong = 0;
+  for (const uint32_t map : {0u, 1u}) {
+    world.fail_at = map;
+    const Result game = Run(world, WHO_GAME);
+    game_windows[map] = refused_window;
+    // With the list's length as the least the row takes, the second call (map 1) has too few parts for it.
+    for (const Setup& setup : {Setup{}, Setup{.keep = true}, Setup{.min_parts = world.list_count}}) {
+      Set(setup);
+      const Result ours = Run(world, WHO_OURS);
+      open += ((refused_window == 0) ? 0 : 1);
+      if (!(game == ours)) {
+        ++wrong;
+        Report(game, ours);
+      }
+    }
+    Set({.check = true});
+    ResetCheck();
+    const Result checked = Run(world, WHO_OURS);
+    open += ((refused_window == 0) ? 0 : 1);
+    wrong += ((Same(game, checked, true) && !LineWith("differs")) ? 0 : 1);
+  }
+  Expect(game_windows[0] != 0 && game_windows[1] > game_windows[0] && game_windows[1] < world.list_count,
+         "refused map: the game's own loop leaves the refused page's parts to its views");
+  Expect(open == 0, "refused map: the views get an empty window, behind a checked call too");
+  Expect(wrong == 0, "refused map: every other byte is the game's, the next frame's too");
 }
 
 // More than the ring holds in one call, twice in a frame, with one slow write-back or gather.
@@ -663,65 +752,6 @@ Result RunCall(const World& world, const Call& call, Who who) {
   row_on = pack_rows::state.main_tid.load() != 0;
   pack_rows::state.main_tid.store(0);
   return {.bytes = std::vector<uint8_t>(arena, arena + heap_at), .heap = heap_events, .answers = {cursor, answer, written}};
-}
-
-// The views' line (PackRowsViews): what the scene node's ranges, the drawn views and the pack calls say.
-ATTILA64_GAME_CALL uint32_t FakeViewIndex(void* /*view*/) noexcept { return 5; }
-ATTILA64_GAME_CALL uint32_t FakeViewFirstIndex(void* /*view*/) noexcept { return 4; }
-void TestViewsLine() {
-  std::mt19937 random(29);
-  World world = MakeWorld({.parts = 3000, .animations = 100, .textures = 1}, &random);
-  while (world.list_count < 4000) world = MakeWorld({.parts = 3000, .animations = 100, .textures = 1}, &random);
-  world.views.clear();
-  world.uploads = false;
-  world.frames = 1;
-  const uint32_t count = world.list_count;
-  Edit(&world, [&] {
-    // Type 0: the first 1,000 parts, never drawn; type 2: the next 2,000; type 8: the rest.
-    for (const auto& [type, first, end] : {std::array{0u, 0u, 1000u}, std::array{2u, 1000u, 3000u}, std::array{8u, 3000u, count}}) {
-      At<uint32_t>(world.node, 0x150 + (4 * type)) = first;
-      At<uint32_t>(world.node, 0x1ac + (4 * type)) = end;
-    }
-  });
-  std::array<void*, 32> view_table = {};
-  view_table[0xb0 / 8] = reinterpret_cast<void*>(&FakeViewIndex);
-  view_table[0xb8 / 8] = reinterpret_cast<void*>(&FakeViewFirstIndex);
-  void* view = view_table.data();
-  Set({.check = true});
-  ResetCheck();
-  pack_rows::views = {.on = true};
-  Run(world, WHO_OURS);
-  Expect(log_lines.empty() && pack_rows::views.frames == 1, "views: no line before its time");
-  pack_rows::state.main_tid.store(main_thread);
-  pack_rows::NoteView(&view, 0);     // 5 + 1 - 4: type 2
-  pack_rows::NoteView(&view, 0);
-  pack_rows::NoteView(&view, 0x48);  // no type of its own: 8
-  pack_rows::NoteView(&view, 0x400);
-  pack_rows::NoteView(&view, 0x5f);  // 19, which has no rows
-  std::thread([&] { pack_rows::NoteView(&view, 0x48); }).join();
-  pack_rows::state.main_tid.store(0);
-  pack_rows::views.since -= pack_rows::VIEWS_MS;
-  Run(world, WHO_OURS);
-  char expected[200];
-  std::snprintf(expected, sizeof(expected), " | 0: 0, 0-1000, 2, 2000 | 2: 2, 1000-3000, 2, 4000 | 8: 2, 3000-%u, 2, %u | 19: 1, 0-0, 0, 0",
-                count, 2 * (count - 3000));
-  Expect(log_lines.size() == 1 && LineWith("ms, 2 frames (type: drawn, rows now, pack calls, parts) | 0:") && LineWith(expected),
-         "views: one line with each type's drawn views, rows and pack calls");
-  pack_rows::views = {};
-  // The table of pass kinds against the game's own code: its two jump tables, each target's `mov r14d, type`.
-  const auto type_at = [](uintptr_t code) -> uint32_t {
-    if (code == 0x33f6abd) return 0;  // r14d as it was: 0
-    return ((*reinterpret_cast<const uint16_t*>(code) == 0xbe41) ? *reinterpret_cast<const uint32_t*>(code + 2) : NONE);
-  };
-  bool same = pack_rows::VIEW_TYPE_OF_KIND[0x0d] == type_at(0x33f6a5c) && pack_rows::VIEW_TYPE_OF_KIND[0x10] == type_at(0x33f6a98)
-              && pack_rows::VIEW_TYPE_OF_KIND[0x3d] == type_at(0x33f6df2) && pack_rows::VIEW_TYPE_OTHER == type_at(0x33f6ab7);
-  for (uint32_t kind = 0x1a; kind < 0x22; ++kind) {
-    same = same && pack_rows::VIEW_TYPE_OF_KIND[kind] == type_at(reinterpret_cast<const uintptr_t*>(0x3c52870)[kind - 0x1a]);
-  }
-  for (uint32_t kind = 0x44; kind < 0x63; ++kind) {
-    same = same && pack_rows::VIEW_TYPE_OF_KIND[kind] == type_at(reinterpret_cast<const uintptr_t*>(0x3c52778)[kind - 0x44]);
-  }
-  Expect(same, "views: each pass kind's type is the game code's");
 }
 
 // The calls the row leaves to the game, each for its own reason and with the game's bytes.
@@ -1173,12 +1203,14 @@ void TestKeep() {
   Expect(same, "keep: a new frame's call gathers again, also when the last frame placed nothing");
 }
 
-// R11: a pack inside the upload over the parts of the open job, while a helper is still inside a write-back.
+// R11: a pack inside the upload over the parts of the open job, while a helper is still inside a write-back. In every
+// second round of one part alone, whose animation is wider than a row: the hook's cure packs it, the game would not.
 void TestNested() {
   std::mt19937 random(37);
   bool same = true;
+  bool cured = true;
   uint32_t nested = 0;
-  for (uint32_t round = 0; round < 20; ++round) {
+  for (uint32_t round = 0; round < 40; ++round) {
     World world = MakeWorld({.parts = 6000, .animations = 600, .textures = 2}, &random);
     if (world.list_count < 5000) continue;
     ++nested;
@@ -1189,12 +1221,20 @@ void TestNested() {
     world.nested_at = 0;
     world.nested_first = 0;
     world.nested_texture = 0;  // the frame's own call is in texture 1
+    const bool last_part = round % 2 == 1;
+    if (last_part) {
+      world.nested_first = world.list_count - 1;
+      Edit(&world, [&] { At<uint32_t>(At<uint8_t*>(ListOf(world)[world.nested_first], 0x70), ANIMATION_BONES_AT) = 400; });
+    }
     const Result game = Run(world, WHO_GAME);
-    Set({.keep = round % 2 == 0});
+    // An upload of its own: the part was packed.
+    cured = cured && (!last_part || game.uploads == 2);
+    Set({.keep = round % 4 < 2});
     slow = {.point = pack_rows::PAUSE_WRITE, .block = static_cast<uint32_t>(round % 4), .microseconds = 5000, .sleeps = true};
     same = same && game == Run(world, WHO_OURS);
   }
-  Expect(same && nested >= 5, "nested: a call inside the upload waits for the helpers before it writes the same parts");
+  Expect(same && nested >= 10, "nested: a call inside the upload waits for the helpers before it writes the same parts");
+  Expect(cured, "nested: one part whose animation is wider than a row is packed");
 }
 
 // Enter and leave: a helper that read `open` just before main shut the job. It has shown its flag by then, so main waits for it: the
@@ -1342,8 +1382,9 @@ void TestCode(const LoaderApi& api) {
 }
 
 // The built DLL on the game's image. on: PackRows=1 with ParallelNodeClears=0; both: with the node clears row on, as
-// shipped, on one pool; check: PackRows=2; plain: the game code row
-// off, so the push has the game's own bytes; foreign: a byte of the push changed between init and the start; key-0: no key.
+// shipped, on one pool; no-key: neither key, as at a player's first start; check: PackRows=2; plain: the game code row
+// off, so the push has the game's own bytes; foreign: a byte of the push changed between init and the start; key-0:
+// PackRows=0.
 int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view variant) {
   std::mt19937 random(23);
   World world = MakeWorld({.parts = 1200, .animations = 150, .textures = 2}, &random);
@@ -1361,11 +1402,12 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
     WritePrivateProfileStringW(section, name, value, ini_path.c_str());
   };
   const bool off = variant == L"key-0";
-  if (!off) {
-    key(INI_VALUES_SECTION, INI_PACK_ROWS, ((variant == L"check") ? L"2" : L"1"));
-    if (variant != L"both") key(INI_VALUES_SECTION, INI_PARALLEL_NODE_CLEARS, L"0");
-    key(INI_SECTION, pack_rows::INI_TIMES, L"1");
+  const bool pack_alone = !off && variant != L"both" && variant != L"no-key";
+  if (variant != L"no-key") {
+    key(INI_VALUES_SECTION, INI_PACK_ROWS, (off ? L"0" : ((variant == L"check") ? L"2" : L"1")));
   }
+  if (pack_alone) key(INI_VALUES_SECTION, INI_PARALLEL_NODE_CLEARS, L"0");
+  key(INI_SECTION, pack_rows::INI_TIMES, L"1");
   if (variant == L"plain") key(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, L"0");
   WriteTweakObjects();
   WriteLoaderGuards();
@@ -1374,7 +1416,7 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
   log_lines.clear();
   Expect(plugin.init(&api) == 0 && (plugin.block->rows_applied & RowBit(ROW_BONE_FLUSH)) != 0
              && LineWith("pack rows: PackRows 0 in [Attila64Plugin.Values], the game's own loop runs") == off
-             && LineWith("pack rows") == off && LineWith("ParallelNodeClears 0") == (!off && variant != L"both"),
+             && LineWith("pack rows") == off && LineWith("ParallelNodeClears 0") == pack_alone,
          "DLL: init puts the hook in; the row says something only when it is off");
   log_lines.clear();
   DeleteFileW(ini_path.c_str());
@@ -1439,10 +1481,11 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("SKIPPED: the game's address range is taken (error %lu)\n", GetLastError());
     return EXIT_SKIPPED;
   }
-  const bool with_game = argc > 1;
+  with_game = argc > 1;
   const LoaderApi api = MakeApi("", GAME_HI_MIN);
   loader = &api;
   main_thread = GetCurrentThreadId();
+  battle_core::state.drawing_tid = main_thread;
   ticks_a_second = [] {
     LARGE_INTEGER frequency = {};
     QueryPerformanceFrequency(&frequency);
@@ -1528,13 +1571,15 @@ int wmain(int argc, wchar_t** argv) {
   node_clears::state.help = &pack_rows::Help;
   node_clears::StartPool(api);
   pack_rows::state.check = true;
-  pack_rows::Start(reinterpret_cast<PackFn>(originals[LABEL_PACK_ENTRY]), api);
+  uncured_pack = reinterpret_cast<PackFn>(originals[LABEL_PACK_ENTRY]);
+  pack_rows::Start(uncured_pack, api);
+  originals[LABEL_PACK_ENTRY] = reinterpret_cast<void*>(&RefereePack);
   Expect(node_clears::state.pool_threads >= 2 && LineWith("pack rows: on, ") && LineWith(", wait arm 2, check"),
          "the pool is up, the row's line");
   if (node_clears::state.pool_threads == 0) return failures + 1;
   pack_rows::state.main_tid.store(0);
   pack_rows::state.pause = &Pause;
-  if (with_game) TestViewsLine();
+  if (with_game) TestRefusedMap();
   TestStaysOut();
   TestBadPart();
   TestCheckMode();

@@ -85,7 +85,7 @@ using RowsFn = uint32_t(ATTILA64_GAME_CALL*)(void* texture) noexcept;
 
 inline constexpr uint32_t PACK = 0x3416d50;
 inline constexpr uint32_t RECORD_PUSH = 0x34f37c0;
-// The frame's own loop over the whole list; its other callers pack single views' ranges.
+// The frame's first pack, over the whole list; its other callers pack single views' ranges.
 inline constexpr uintptr_t PREPARE_RETURN = 0x33f560c;
 // The game's bone cache (the function's first argument).
 inline constexpr size_t CACHE_TEXTURE_COUNT = 4;
@@ -257,6 +257,8 @@ struct State {
   PackFn game = nullptr;
   uint32_t helper_count = 0;
   bool in_call = false;
+  // Where the game made the call that runs (hooks.hpp PackEntry writes it on main in front of each).
+  uintptr_t return_address = 0;
   bool check = false;  // PackRows 2
   bool keep = false;
   bool times_on = false;
@@ -318,48 +320,6 @@ struct Check {
   std::array<std::atomic<uint64_t>, REASON_COUNT> game_calls = {};
 };
 static Check check;
-
-// The test key PackRowsViews, in the check mode only: which views' lists are drawn and which are packed, one line per
-// VIEWS_MS. The scene node keeps the list ordered by view type and each type's range in it; the pack's cache is a part
-// of the node. A type with rows and packed parts that nobody drew is work for nothing.
-inline constexpr wchar_t INI_VIEWS[] = L"PackRowsViews";
-inline constexpr uint64_t VIEWS_MS = 10000;
-inline constexpr uintptr_t VIEW_PACK_RETURN = 0x33f6d11;  // the scene node's pack of one view's range
-inline constexpr size_t NODE_CACHE = 0xe18;
-inline constexpr size_t NODE_RANGE_FIRST = 0x150;  // per view type
-inline constexpr size_t NODE_RANGE_END = 0x1ac;
-inline constexpr uint32_t VIEW_TYPES = 23;
-// The view type of a view's pass kind, as the scene node's code picks it (0x33f6a1a .. 0x33f6abd and its two tables at
-// 0x3c52870 and 0x3c52778). Kind 0's comes from two more virtuals of the view.
-inline constexpr size_t VIEW_INDEX_SLOT = 0xb0 / sizeof(void*);
-inline constexpr size_t VIEW_FIRST_INDEX_SLOT = 0xb8 / sizeof(void*);
-inline constexpr uint8_t VIEW_TYPE_OTHER = 8;
-inline constexpr std::array<uint8_t, 0x63> VIEW_TYPE_OF_KIND = [] {
-  std::array<uint8_t, 0x63> types = {};
-  types.fill(VIEW_TYPE_OTHER);
-  constexpr std::array<std::array<uint8_t, 2>, 21> OWN = {{
-      {0x0d, 0x11}, {0x0e, 0x11}, {0x10, 0x0f}, {0x1a, 0x09}, {0x1e, 0x0d}, {0x20, 0x0e}, {0x21, 0x0b},
-      {0x3d, 0x05}, {0x3e, 0x05}, {0x44, 0x05}, {0x45, 0x0a}, {0x49, 0x00}, {0x50, 0x10}, {0x53, 0x10},
-      {0x55, 0x07}, {0x56, 0x06}, {0x59, 0x12}, {0x5e, 0x0c}, {0x5f, 0x13}, {0x60, 0x14}, {0x61, 0x15},
-  }};
-  for (const auto& [kind, type] : OWN) {
-    types[kind] = type;
-  }
-  types[0x62] = 0x16;
-  return types;
-}();
-struct ViewRows {
-  uint32_t drawn = 0;  // views of the type the scene node was drawn for
-  uint32_t calls = 0;  // pack calls with a part of its range
-  uint64_t parts = 0;  // of its range, packed
-};
-struct Views {
-  bool on = false;
-  uint64_t since = 0;  // GetTickCount64 at the last line
-  uint32_t frames = 0;
-  std::array<ViewRows, VIEW_TYPES> types = {};
-};
-static Views views;
 
 static_assert(std::is_trivially_destructible_v<Ring> && std::is_trivially_destructible_v<Job>
               && std::is_trivially_destructible_v<State> && std::is_trivially_destructible_v<Check>);
@@ -556,62 +516,16 @@ static void Close() noexcept {
   }
 }
 
-// A scene node is about to be drawn for `view` (hooks.hpp ViewDrawEntry, while `views.on`).
-static void NoteView(void* view, uint32_t kind) noexcept {
-  if (GetCurrentThreadId() != state.main_tid.load(std::memory_order_relaxed)) return;
-  uint32_t type = ((kind < VIEW_TYPE_OF_KIND.size()) ? VIEW_TYPE_OF_KIND[kind] : VIEW_TYPE_OTHER);
-  if (kind == 0) {
-    using IndexFn = uint32_t(ATTILA64_GAME_CALL*)(void* view) noexcept;
-    type = battle_step::Slot<IndexFn>(view, VIEW_INDEX_SLOT)(view) + 1
-           - battle_step::Slot<IndexFn>(view, VIEW_FIRST_INDEX_SLOT)(view);
-  }
-  if (type < VIEW_TYPES) {
-    ++views.types[type].drawn;
-  }
+// The bones an animation takes in the texture.
+[[nodiscard]] static uint32_t BonesNeeded(uint8_t* animation) noexcept {
+  const uint32_t bones = At<uint32_t>(animation, ANIMATION_BONES);
+  return bones + ((At<uint64_t>(animation, ANIMATION_SECOND) != 0) ? (bones / 12) + 1 : 0);
 }
 
-// A pack call of a scene node over the list's parts [first, end), main's thread; the line when it is due.
-static void NotePack(const void* cache, uint32_t first, uint32_t end, uintptr_t return_address) noexcept {
-  if (return_address != PREPARE_RETURN && return_address != VIEW_PACK_RETURN) return;
-  const auto* node = static_cast<const uint8_t*>(cache) - NODE_CACHE;
-  const auto range_word = [node](size_t offset, uint32_t type) {
-    return *reinterpret_cast<const uint32_t*>(node + offset + (type * sizeof(uint32_t)));
-  };
-  views.frames += ((first == 0 && return_address == PREPARE_RETURN) ? 1 : 0);
-  for (uint32_t type = 0; type < VIEW_TYPES; ++type) {
-    const uint32_t type_first = std::max(first, range_word(NODE_RANGE_FIRST, type));
-    const uint32_t type_end = std::min(end, range_word(NODE_RANGE_END, type));
-    if (type_first >= type_end) continue;
-    ++views.types[type].calls;
-    views.types[type].parts += type_end - type_first;
-  }
-  const uint64_t now = GetTickCount64();
-  if (views.since == 0) {
-    views.since = now;
-  }
-  if (now - views.since < VIEWS_MS) return;
-  std::array<char, 1200> words = {};
-  size_t length = 0;
-  for (uint32_t type = 0; type < VIEW_TYPES; ++type) {
-    const ViewRows& rows = views.types[type];
-    const uint32_t range_first = range_word(NODE_RANGE_FIRST, type);
-    const uint32_t range_end = range_word(NODE_RANGE_END, type);
-    if (rows.drawn == 0 && rows.calls == 0 && range_first == range_end) continue;
-    length += static_cast<size_t>(std::snprintf(words.data() + length, words.size() - length, " | %u: %u, %u-%u, %u, %llu", type,
-                                                rows.drawn, range_first, range_end, rows.calls,
-                                                static_cast<unsigned long long>(rows.parts)));
-    if (length >= words.size()) break;
-  }
-  state.loader->log("renodx_attila64: pack rows: views in %llu ms, %u frames (type: drawn, rows now, pack calls, parts)%s",
-                    static_cast<unsigned long long>(now - views.since), views.frames, words.data());
-  views = {.on = true, .since = now};
-}
-
-// The hook's body, reached by a tail call (hooks.hpp PackEntry): its return address is the game's. A call the row does
-// not take leaves by a tail call too; else this frame stays while the game's upload runs.
+// The hook's body (hooks.hpp PackEntry). A call the row does not take leaves by a tail call; else this frame stays while
+// the game's upload runs.
 static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* list, uint32_t texture, uint32_t* cursor,
                                    uint32_t end, uint32_t* written) {
-  const auto return_address = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
   const uint32_t first = *cursor;
   uint32_t* const records = &At<uint32_t>(self, CACHE_RECORDS);
   uint32_t row_limit = 0;
@@ -646,12 +560,11 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
   if (reason != REASON_NONE) {
     if (state.check) {
       check.game_calls[reason].fetch_add(1, std::memory_order_relaxed);
-      if (views.on && reason != REASON_THREAD) {
-        NotePack(self, first, end, return_address);
-      }
     }
     [[clang::musttail]] return state.game(self, context, flag, list, texture, cursor, end, written);
   }
+  // Copied here: a call inside the upload writes the field again.
+  const uintptr_t return_address = state.return_address;
   state.in_call = true;
   state.nested = false;
   const int64_t entered = (state.times_on ? Now() : 0);
@@ -753,10 +666,7 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
       const uint32_t placed_texture = At<uint32_t>(animation, ANIMATION_TEXTURE);
       if (At<uint32_t>(animation, ANIMATION_GENERATION) != generation || placed_texture == NO_PLACE
           || placed_texture != texture || place == NO_PLACE) {
-        uint32_t need = At<uint32_t>(animation, ANIMATION_BONES);
-        if (At<uint64_t>(animation, ANIMATION_SECOND) != 0) {
-          need += (need / 12) + 1;
-        }
+        const uint32_t need = BonesNeeded(animation);
         // Unsigned, as the game compares: behind an animation wider than a row the room wraps and the next one fits.
         if (need > row_bones - used) {
           ++row;
@@ -830,9 +740,6 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
     std::memset(static_cast<void*>(buffer_ours), UNWRITTEN, size_t{records[0]} * sizeof(Record));
     *cursor = first;
     const bool game_result = state.game(self, context, flag, list, texture, cursor, end, written);
-    if (views.on) {
-      NotePack(self, first, *cursor, return_address);
-    }
     if (!state.nested) {
       const char* field = nullptr;
       uint32_t at = 0;

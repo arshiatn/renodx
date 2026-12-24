@@ -39,6 +39,7 @@
 #include "model_lods.hpp"
 #include "node_clears.hpp"
 #include "pack_rows.hpp"
+#include "pack_window.hpp"
 #include "particle_ahead.hpp"
 #include "plugin_block.h"
 #include "sites.h"
@@ -98,8 +99,8 @@ static NearCodeWatch near_code_watch;
 
 // The game functions' prototypes, typed noexcept: a C++ exception in game code is unwound by the game's own unwinder,
 // which cannot pass a frame of ours. The step, model LOD, grass, campaign tree, tick and list warm hooks leave no
-// frame of ours while their originals run (a tail call); the pack hook does on the calls the soldier pack takes
-// (pack_rows.hpp Run: the upload runs under it; gate 3416d50), the pass hook on measured calls only, the step hook only
+// frame of ours while their originals run (a tail call); the pack hook does once the game's code is checked (the upload
+// runs under it and under pack_rows.hpp Run; gate 3416d50), the pass hook on measured calls only, the step hook only
 // while the hand-over row measures (the HandOverMeasure test key), and the model update hook only while the hand-over
 // row's switch is on, and no frame above any of them catches (the generator's catch gate on each site; the model
 // update's: gate ce75f0); the unit LOD hook does while a scale of its own is active, and nothing its original calls
@@ -249,10 +250,10 @@ static_assert(SITES[LABEL_LIST_WARM_ENTRY].address == 0x354ca10 && SITES[LABEL_R
 inline constexpr size_t UNIT_COPY_CHECK_TASK_BYTES = size_t{1} << 20;
 
 inline constexpr size_t NODE_ENABLED_OFFSET = 0x28;             // a byte; the game returns at once when it is 0
-inline constexpr size_t VIEW_KIND_SLOT = 0x80 / sizeof(void*);  // the view's pass kind, a virtual
+using pack_window::VIEW_KIND_SLOT;
 // Where the game's pack returns to from its second call per pass, which runs only with items left over after the
-// frame's first pack (a big battle's rest).
-inline constexpr uintptr_t REST_PACK_RETURN = 0x33f6d11;
+// frame's first pack (a big battle's rest, or what lies outside its window: pack_window.hpp).
+inline constexpr uintptr_t REST_PACK_RETURN = pack_window::VIEW_PACK_RETURN;
 static_assert(SCALE_UNIT_LOD == 0, "the unit LOD scales start at bit 0 and at the table's entry 0");
 // The unit LOD table's entry 16 and its scale: the units' shadow distance, which the add-on scales to 0 while its
 // Shadows Only skips their casters.
@@ -586,16 +587,43 @@ static void LogFirstCall(SiteLabel label) noexcept {
 // The hooks call only noexcept functions, so nothing can leave them by an exception; they are not marked noexcept
 // themselves because clang cannot compile a guaranteed tail call out of a noexcept body (its terminate scope).
 
-// ROW_BONE_FLUSH: the add-on's before_pack, then the game's pack with its own frame (a tail call), or the soldier pack's
-// (pack_rows.hpp) while that row runs, by a tail call too: it reads the game's return address. A rest pack leaves
-// its sticky notice first (the 32-bit Big Battle Fix tells the two packs apart the same way, by the return address:
-// graphics_hooks.hpp OnPackAnimations).
-static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, void* list, uint32_t first,
+// ROW_BONE_FLUSH: the add-on's before_pack, then the game's pack, or the soldier pack's (pack_rows.hpp) while that row
+// runs. Without the code check by a tail call, with its own frame, as the game made it. Else:
+//
+// The window (pack_window.hpp), on the drawing thread alone, which the view draw's hook names: the frame's first pack of
+// a node starts and ends where the drawn types do. The game's loop goes on by the whole list's count, so it makes its
+// left-over turns with nothing to pack; they are free. A flagged pack keeps the whole list.
+//
+// `flag` packs one animation a row and clears the row first (the far soldiers' pictures). The game's loop then never
+// takes the last part when its animation is not in the texture yet: the row after the first is the end of a call with one
+// part left, and the view's own loop repeats that call for ever. The same without the flag for an animation wider than a
+// row (the largest of the game and the mods we know takes 241 bones of a row's 256; a new mod's could take more). Parts
+// of other lists behind it have hidden this so far. Such a call gets a list of its own with the part in it
+// twice, as the game's lists hold parts twice too: the animation has one row, both entries its place. On any thread and
+// with the view draw's hook out as well: the picking lists behind the part are empty then too. [OURS OP-350: a fault in
+// the game's own loop, no published cure.]
+//
+// A refused map in the first pack: the game leaves the refused texture's parts in the window its views draw from, with
+// whatever the texture held. Empty, as a view's own loop leaves the window then, each view packs its own range. On any
+// thread too.
+//
+// The sticky notice for the add-on's log says that a pack did not fit the textures: the first pack used all of them and
+// stands in front of its end, or a view made more calls of its own than there are. (Off the drawing thread and without
+// the code check any view's own pack, as before.)
+static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, void* list, uint32_t texture,
                                          uint32_t* cursor, uint32_t count, uint32_t* written) {
+  using battle_step::At;
   LogFirstCall(LABEL_PACK_ENTRY);
-  if (reinterpret_cast<uintptr_t>(__builtin_return_address(0)) == REST_PACK_RETURN
-      && (block.notices.load(std::memory_order_relaxed) & NOTICE_REST_PACK) == 0) {
-    block.notices.fetch_or(NOTICE_REST_PACK, std::memory_order_relaxed);
+  const auto return_address = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+  const bool checked = pack_window::state.on.load(std::memory_order_acquire);
+  const bool watched = checked && pack_window::OnDrawingThread();
+  const auto leave_notice = [] {
+    if ((block.notices.load(std::memory_order_relaxed) & NOTICE_REST_PACK) == 0) {
+      block.notices.fetch_or(NOTICE_REST_PACK, std::memory_order_relaxed);
+    }
+  };
+  if (!watched && return_address == REST_PACK_RETURN) {
+    leave_notice();
   }
   if ((block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_BONE_FLUSH)) != 0) {
     CallbackScope scope;
@@ -603,11 +631,136 @@ static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, v
       scope.callbacks->before_pack();
     }
   }
-  if (pack_rows::state.main_tid.load(std::memory_order_acquire) != 0) {
-    [[clang::musttail]] return pack_rows::Run(self, context, flag, list, first, cursor, count, written);
+  auto pack = reinterpret_cast<PackFn>(originals[LABEL_PACK_ENTRY]);
+  if (const DWORD main_tid = pack_rows::state.main_tid.load(std::memory_order_acquire); main_tid != 0) {
+    pack = reinterpret_cast<PackFn>(&pack_rows::Run);
+    if (GetCurrentThreadId() == main_tid) {
+      pack_rows::state.return_address = return_address;
+    }
   }
-  [[clang::musttail]] return reinterpret_cast<PackFn>(originals[LABEL_PACK_ENTRY])(self, context, flag, list, first,
-                                                                                   cursor, count, written);
+  if (!checked) {
+    [[clang::musttail]] return pack(self, context, flag, list, texture, cursor, count, written);
+  }
+
+  const bool first_pack = return_address == pack_rows::PREPARE_RETURN;
+  // A scene node for the two callers the window is for.
+  uint8_t* const node = static_cast<uint8_t*>(self) - pack_window::NODE_CACHE;
+  pack_window::Node* known = nullptr;
+  if (watched && (first_pack || return_address == REST_PACK_RETURN)) {
+    if (const auto place = std::ranges::find(pack_window::state.nodes, node, &pack_window::Node::node);
+        place != pack_window::state.nodes.end()) {
+      known = &*place;
+    }
+  }
+  if (first_pack && known != nullptr) {
+    if (std::exchange(known->armed, false)) {
+      known->cut = false;
+      const uint32_t view_type = known->view_type;
+      const uint32_t drawn =
+          std::exchange(known->drawn, ((view_type < pack_window::VIEW_TYPES) ? 1u << view_type : 0));
+      if (pack_window::views.on) {
+        pack_window::LogViews(node, drawn);
+      }
+      if (pack_window::state.drawn_only && !flag) {
+        // Read here, not in front of the view's draw: the game has waited for the list's sort in between.
+        const uint32_t* const range_first = &At<uint32_t>(node, pack_window::NODE_RANGE_FIRST);
+        const uint32_t* const range_end = &At<uint32_t>(node, pack_window::NODE_RANGE_END);
+        uint32_t listed = 0;
+        uint32_t left_out = 0;
+        bool rising = true;
+        for (uint32_t type = 0; type < pack_window::VIEW_TYPES; ++type) {
+          if (range_first[type] == range_end[type]) continue;
+          rising = rising && range_first[type] >= listed && range_end[type] > range_first[type];
+          listed = range_end[type];
+          left_out += (((drawn & (1u << type)) == 0) ? range_end[type] - range_first[type] : 0);
+        }
+        const char* refusal = nullptr;
+        if (view_type >= pack_window::VIEW_TYPES) {
+          refusal = "a view of no known type";
+        } else if (!rising || listed > count) {
+          refusal = "the list's ranges are not in order";
+        } else if (*cursor != 0 || At<uint32_t>(node, pack_window::NODE_WINDOW_FIRST) != 0) {
+          refusal = "the frame's first pack does not start at 0";
+        }
+        if (refusal == nullptr) {
+          uint32_t start = 0;
+          uint32_t end = 0;
+          for (uint32_t type = view_type; type < pack_window::VIEW_TYPES; ++type) {
+            if (range_first[type] == range_end[type]) continue;
+            if ((drawn & (1u << type)) == 0) break;
+            start = ((end == 0) ? range_first[type] : start);
+            end = range_end[type];
+          }
+          At<uint32_t>(node, pack_window::NODE_WINDOW_FIRST) = start;
+          *cursor = start;
+          known->end = end;
+          known->cut = true;
+          // Not in a node's first frame, whose set has not seen every view yet.
+          if (known->turned && count >= pack_window::BIG_LIST && !pack_window::state.left_out_logged) {
+            pack_window::state.left_out_logged = true;
+            loader->log("renodx_attila64: soldiers: %u of %u listed parts left out of the first big frame", left_out, count);
+          }
+        } else if (!pack_window::state.refusal_logged) {
+          pack_window::state.refusal_logged = true;
+          loader->log("renodx_attila64: soldiers: the game packs every list of a frame (%s)", refusal);
+        }
+      }
+      known->turned = true;
+    }
+    if (known->cut) {
+      count = std::min(count, known->end);
+    }
+  }
+
+  const uint32_t first = *cursor;
+  bool result = false;
+  void* const last_part = ((count - first == 1) ? At<void**>(list, pack_rows::LIST_PARTS)[first] : nullptr);
+  if (last_part != nullptr
+      && (flag || pack_rows::BonesNeeded(At<uint8_t*>(last_part, pack_rows::PART_ANIMATION))
+                      > At<uint32_t>(self, pack_rows::CACHE_ROW_BONES))) {
+    std::array<void*, 2> twice = {last_part, last_part};
+    struct {
+      uint32_t capacity = 2;
+      uint32_t count = 2;
+      void** parts = nullptr;
+    } own_list = {.parts = twice.data()};
+    static_assert(offsetof(decltype(own_list), count) == pack_rows::LIST_COUNT
+                  && offsetof(decltype(own_list), parts) == pack_rows::LIST_PARTS);
+    uint32_t own_cursor = 0;
+    result = pack(self, context, flag, &own_list, texture, &own_cursor, own_list.count, written);
+    if (own_cursor == own_list.count) {
+      ++*cursor;
+    }
+  } else {
+    result = pack(self, context, flag, list, texture, cursor, count, written);
+  }
+  const uint32_t end = *cursor;
+  if (known != nullptr) {
+    for (uint32_t type = 0; pack_window::views.on && type < pack_window::VIEW_TYPES; ++type) {
+      const uint32_t type_first =
+          std::max(first, At<uint32_t>(node, pack_window::NODE_RANGE_FIRST + (type * sizeof(uint32_t))));
+      const uint32_t type_end = std::min(end, At<uint32_t>(node, pack_window::NODE_RANGE_END + (type * sizeof(uint32_t))));
+      if (type_first >= type_end) continue;
+      ++pack_window::views.types[type].calls;
+      pack_window::views.types[type].parts += type_end - type_first;
+    }
+    const uint32_t textures = At<uint32_t>(self, pack_rows::CACHE_TEXTURE_COUNT);
+    bool too_big = false;
+    if (first_pack) {
+      too_big = ++known->first_calls >= textures && result && end < count;
+    } else {
+      too_big = ++known->view_calls > textures;
+    }
+    // One animation a row says nothing about the room.
+    if (too_big && !flag) {
+      leave_notice();
+    }
+  }
+  if (first_pack && !result) {
+    At<uint32_t>(node, pack_window::NODE_WINDOW_FIRST) = 0;
+    At<uint32_t>(node, pack_window::NODE_WINDOW_END) = 0;
+  }
+  return result;
 }
 
 // ROW_SOLDIER_ID: the newest frame's table and movements to the add-on, once, when its Callbacks have soldier_moves
@@ -648,11 +801,11 @@ static ATTILA64_GAME_CALL void ViewDrawEntry(void* node, void* context, void* vi
       != soldier_id::state.handed.load(std::memory_order_relaxed)) {
     HandOverSoldiers(view);
   }
-  if (pack_rows::views.on && *(static_cast<const uint8_t*>(node) + NODE_ENABLED_OFFSET) != 0) {
-    pack_rows::NoteView(view, reinterpret_cast<ViewKindFn>((*static_cast<void* const* const*>(view))[VIEW_KIND_SLOT])(view));
-  }
-  if ((block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_PASS_DRAW)) == 0
-      || *(static_cast<const uint8_t*>(node) + NODE_ENABLED_OFFSET) == 0) {
+  const bool enabled = *(static_cast<const uint8_t*>(node) + NODE_ENABLED_OFFSET) != 0;
+  if ((block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_PASS_DRAW)) == 0 || !enabled) {
+    if (enabled) {
+      pack_window::NoteView(static_cast<uint8_t*>(node), view, true);
+    }
     [[clang::musttail]] return original(node, context, view);
   }
   PassMeasure measure = {};
@@ -667,6 +820,7 @@ static ATTILA64_GAME_CALL void ViewDrawEntry(void* node, void* context, void* vi
       begin_callbacks = scope.callbacks;
     }
   }
+  pack_window::NoteView(static_cast<uint8_t*>(node), view, action != PASS_SKIP);
   switch (action) {
     case PASS_SKIP:
       return;
@@ -963,7 +1117,7 @@ static ATTILA64_GAME_CALL void CountedSubmit(void* mesh, void* context, void* vi
                                              uint32_t count, void* buffer, uint32_t* start, uint32_t flags, void* state,
                                              uint32_t skip_draw) {
   if (count != 0) {
-    count = soldier_runs::ExpandRuns(mesh, count);
+    count = soldier_runs::ExpandRuns(mesh, count, start);
   }
   [[clang::musttail]] return reinterpret_cast<MeshSubmitFn>(soldier_runs::MESH_SUBMIT)(
       mesh, context, view, technique, dirty, count, buffer, start, flags, state, skip_draw);
