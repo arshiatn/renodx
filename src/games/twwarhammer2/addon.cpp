@@ -192,20 +192,6 @@ void ApplyPsychoRecommended() {
   renodx::utils::settings::UpdateSettings({
       {"tonemapper", 4.f},
       {"video_autohdr", 0.2f},
-      {"exposure", 1.f},
-      {"highlights", 0.78f},
-      {"shadows", 1.f},
-      {"contrast", 1.f},
-      {"purity_scale", 1.f},
-      {"cone_response_exponent", 1.f},
-      {"hue_shift", 2.f},
-      // {"current_adaptive_state_bt709", 0.18f},
-      // {"current_background_state_bt709", 0.18f},
-
-      // Active extra controls
-      {"vignette", 1.f},
-      {"distortion", 1.f},
-      {"sharpening", 1.f},
   });
 }
 
@@ -1269,7 +1255,7 @@ void BuildRuntimeData() {
         .label = "Fog & Sky Smoothing",
         .section = "Extra",
         .tooltip = "Removes the vertical lines and blocks the game's low-resolution sky leaves in thick fog.\n"
-                   "Higher: smoother, a little heavier.",
+                   "Only where the game draws its older fog. Higher: smoother, a little heavier.",
         .labels = {"Off", "Low", "Medium", "High"},
     },
     new renodx::utils::settings::Setting{
@@ -2355,6 +2341,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .light_glow_tooltip = "Torches and fires light the fog around them, with their shafts and shadows in it. Needs Fog Shadows. 0: off.",
     .reflections_tooltip = "Reflections on water, armour and metal. Need in-game Screen Space Reflections on.\n"
                            "Game's SSR: the original. DXR: from rays, also what is off screen or hidden. Needs an upscaler.",
+    .untraced_casters_tooltip = "Units with liquid or animated surfaces, liquid or wind-blown props, ropes and objects the game\n"
+                                "tessellates (its Tessellation on) also cast ray-traced shadows. Off: they cast none.",
 };
 
 void ConfigureAddon() {
@@ -2926,17 +2914,6 @@ void ConfigureAddon() {
       .format = "%.2f",
   });
   settings.push_back(new renodx::utils::settings::Setting{
-      .key = "RayTracedUntracedCasters",
-      .binding = &rays_untraced_casters_row,
-      .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-      .default_value = 1.f,
-      .label = "Rarer Units and Props in the Rays",
-      .section = twattila::feature_settings::AA_SECTION,
-      .tooltip = "Units with liquid or animated surfaces, liquid or wind-blown props, ropes and objects the game\n"
-                 "tessellates (its Tessellation on) also cast ray-traced shadows. Off: they cast none.",
-      .is_visible = [] { return twattila::dlaa_bridge::bridge.ray_tracing; },
-  });
-  settings.push_back(new renodx::utils::settings::Setting{
       .key = "WaterCaustics",
       .binding = &twattila::water_effects::water_caustics,
       .default_value = 0.f,
@@ -2954,6 +2931,7 @@ void ConfigureAddon() {
                                              .rays_units_out_of_view = &rays_units_out_of_view_row,
                                              .units_out_of_view_tested = false,
                                              .rays_skip_cascades = &rays_skip_cascades_row,
+                                             .rays_untraced_casters = &rays_untraced_casters_row,
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .rays_hills_out_of_view = &rays_hills_out_of_view_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce, .light_ratio = &rt_sliders.light_ratio,
@@ -2964,6 +2942,9 @@ void ConfigureAddon() {
                                              .water_caustics_tested = false,
                                              .rays_preset_as_attila = true,
                                              .lights_own_row = true});
+  for (auto* setting : settings) {
+    if (setting->key == "RayTracedUntracedCasters") setting->label = "Rarer Units and Props in the Rays";
+  }
   twattila::feature_settings::AssignPages(&settings, &current_settings_mode, engine_sections, twattila::graphics_page::Sections());
 
   configured = true;

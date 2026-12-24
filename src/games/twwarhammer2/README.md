@@ -51,11 +51,6 @@
   less stay on the row) and goes up to NVIDIA's 200 m (was 10 m; older helpers stop at 100 m). Path-Traced AO looks
   as far for what blocks its sky (at most the Light Bounce's range).
 
-### Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)
-
-- Changed: Balanced ReSTIR Light (Experimental) is now Basic by default and in the RT/PT preset: Path Tracing's
-  ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier. A row saved at Off is cleared once; a saved Raytraced stays.
-
 ### Torch shadows under Ray Reconstruction (2026-11-28; built only, not run in game)
 
 - Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use
@@ -76,22 +71,6 @@
 - Fixed: **FXAA** (fxaa00 CE9EA4E8) is the game's again: the end-of-edge offset (an int-cast decompile bug cut it
   to 0) and its luma gathers (green, the decompile read red), as Troy's. WARP (scratch fxaa_check, 96 x 96 edges):
   0 apart from the game's bytes (before 517 texels apart, worst 0.125).
-- Changed: **PsychoV35 follows the game's own shadows and colour per map**: the game's Extended Reinhard depends on the
-  map's burn (each weather\battle and campaign lighting .environment's tone_mapping, read from the packs: 280 files,
-  burn 0 - 0.83; 0.05 in 78, 0.1 in 89, 0.5 in 16). The add-on copies t00's tone_mapping on the GPU to hdr_to_screen
-  (b4, PsychoV35 only, nothing read back), which interpolates shared.h's per-burn table (11 burns) and multiplies
-  Contrast / Shadows / Saturation / Highlight Contrast by it; the rows are back at 1 (= the game's response; Musa's own
-  where no copy is bound: the copy carries a tag, so a b4 of the game's, e.g. the battle fog's, is never read as one).
-  No map list, no trace. WARP fit per burn (the V35 recipe, its highlight guard ladder) against
-  Rendering Mode SDR through t00 2333E142 -> t01 187C9C6D, 1000 / 203 nits, worst error below white (Musa's own before):
-  - burn 0 - 0.15: 3.9 - 4.8 % (110 - 165 %); burn 0.3 - 0.6: 2.9 - 4.3 % (25 - 58 %); burn 0.5 is Musa's own (0.3 %);
-  - burn 0.16 - 0.25 (20 files, around the 0.2 knot: its best 5.7 %, no slider set nearer): 5.4 - 8.5 % (75 - 106 %);
-    burn 0.8 / 0.83 (2 files): 11.9 / 13.3 % (63 / 68 %), no slider set nearer at 0.83;
-  - the packs' 35 burns: 26 of them under 5 %, every one nearer the game than Musa's own;
-  - PsychoV35's highlights within 9.9 % of Musa's own at 1000 / 203, 13.0 % at 2500 / 275 (bound 20 %);
-  - burn 0.1 grey 0.05 - 1 nits x1.50..x2.27 -> x0.96..x1.04, 1 - 15 nits x1.05..x1.44 -> x0.96..x0.97.
-  Controls: Rendering Mode SDR is the game's bytes at every burn (0.00 %), HDR (Extended) the game's grey (0.00 %),
-  the copy bound with the table at 1 gives Musa's own exactly.
 - Fixed: **Bend Screen-Space Shadows and the rays' sun shadows now reach the software / hardware pcf shadow builds**
   (with the screen-space shadows' patch of them, f7fb7a901): under the rays' sun shadows those builds take the rays'
   shadow alone (their 12 sun shaders on Warhammer's far-plane route at the atlas's t1: the ALWAYS sampler at s1 does
@@ -490,11 +469,11 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer2.ad
 - **Skip the Shadow Maps** keeps the sun's shadow on every water (seas, lakes, rivers).
 - **Fog Shadows** also at low fog quality, with PCF or software shadows and with Shadows Off (0x4E9E0C40, 0x16B7CF38; part 40).
 - Smoke Shadows cover the lit particles of every Shadows setting.
-- One metre on the campaign map is one metre for the rays' lengths (its models are a tenth of the battle's size).
+- The rays' lengths on the campaign map follow its scale (one map unit counts as 25 m).
 - **Torch and Fire Shadows** reach the campaign's torches (0x9DD90B27).
 - Motion vectors for weapons, shields, props, placed ropes, the units' floating banners and the campaign's vortex.
 - **PsychoV35 follows the game's own curve below mid grey** at every map's burn, and is never darker than the game's or its own above
-  it, before PsychoV35's own highlight roll-off (white at 200 of 203 nits on a 1000-nit display) (Warhammer III's way; test/tw_psychov35 part 3b). The per-map table and its copy at b4 (2026-11-22, below) are gone.
+  it, before PsychoV35's own highlight roll-off (white at 200 of 203 nits on a 1000-nit display) (Warhammer III's way; test/tw_psychov35 part 3b). The per-map table and its copy at b4 (2026-11-22) are gone.
 - Three More Tests rows that changed the same engine values as Graphics sliders are gone (the values drifted every frame).
 - PsychoV31's Gamut Compression works between 0 and 1; Video Dithering does nothing at Output SDR.
 - The Depth of Field slider also works on the four tone mappers with the game's own blur in them.
