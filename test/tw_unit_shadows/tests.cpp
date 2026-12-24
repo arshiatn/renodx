@@ -375,6 +375,7 @@ int main(int argc, char** argv) {
       std::array<float, CAMERA_FLOATS> c = {};
       const auto reg = [&](size_t index, size_t component) -> float& { return c[index * 4 + component]; };
       for (size_t row = 0; row < 4; ++row) reg(layout::VIEW_PROJECTION + row, row) = 1.f;
+      for (size_t row = 0; row < 4; ++row) reg(layout::INVERSE_PROJECTION + row, row) = 1.f;  // the view's axes (part 5c)
       reg(layout::PROJECTION, 0) = HEIGHT / (tan_half * WIDTH);
       reg(layout::PROJECTION + 1, 1) = 1.f / tan_half;  // _m11 in both, so only the camera test can refuse one
       reg(layout::PROJECTION + 2, 2) = 1.0001f;
@@ -397,22 +398,26 @@ int main(int argc, char** argv) {
       UINT depth_divisor = 1;
       float render_scale = 1.f;
       float tan_half = TAN_HALF_FOV;
+      bool camera_cut = false;
+      float place = 0.f;     // the camera's x, world units
+      bool goes_on = false;  // the frame after the last run's: no present with nothing watched between them
     };
     std::array<float, CAMERA_FLOATS> uploaded = {};
     const auto run = [&](const Frame& frame) {
       // A present with nothing watched first: no focal kept from the frame before.
-      taa::Update(&swapchain, {.method = Method::OFF});
+      if (!frame.goes_on) taa::Update(&swapchain, {.method = Method::OFF});
       // DLSS below 100%: it answered last frame, so this frame scales (and jitters).
       if (frame.render_scale < 1.f) aa.upscaled_frame = aa.frame;
       // TAA / SMAA T2x ran last frame: this frame jitters under them (so a jitter outside them would show in the
       // bytes).
       aa.applied_frame = aa.frame;
       taa::Update(&swapchain,
-                  {.method = frame.method, .render_scale = frame.render_scale, .main_focal = frame.main_focal});
+                  {.method = frame.method, .render_scale = frame.render_scale, .main_focal = frame.main_focal, .camera_cut = frame.camera_cut});
       aa.upscaled_frame = UINT64_MAX;
       aa.applied_frame = UINT64_MAX;
       uploaded = camera_bytes(frame.perspective, static_cast<float>(WIDTH / frame.viewport_divisor),
                               static_cast<float>(HEIGHT / frame.viewport_divisor), frame.tan_half);
+      uploaded[0] = frame.place;
       void* data = uploaded.data();
       const reshade::api::resource resource = {reinterpret_cast<uint64_t>(camera.Get())};
       taa::internal::OnMapBufferRegion(&mock_device, resource, 0, UINT64_MAX, reshade::api::map_access::write_discard,
@@ -523,6 +528,35 @@ int main(int argc, char** argv) {
       taa::Update(&swapchain, {.method = method});
       EXPECT(taa::MainFocalPixels() == 0.f);
     }
+
+    // 5c. R-2941: Settings::camera_cut under Off / SMAA / CMAA2 by the same path, one sample and the game's MSAA: the frame
+    //     whose camera jumped is told at its first sun draw, in that frame alone; the limit is 25 m in the map's unit.
+    auto& metres_per_unit = twattila::dlaa_bridge::bridge.metres_per_unit;
+    const float unit_before = metres_per_unit;
+    const auto told = [&](Frame frame, float units, float metres) {
+      metres_per_unit = metres;
+      run(frame);
+      const bool first = twattila::camera_cut::frame_cut;
+      frame.goes_on = true;
+      frame.place = units;
+      run(frame);
+      const bool jumped = twattila::camera_cut::frame_cut;
+      run(frame);
+      EXPECT(!first);                              // no last camera to jump from
+      EXPECT(!twattila::camera_cut::frame_cut);  // one frame, not the ones after it
+      return jumped;
+    };
+    for (const Method method : SPATIAL) {
+      for (const UINT samples : {1u, 4u}) {
+        const Frame watched = {.method = method, .samples = samples, .camera_cut = true};
+        EXPECT(told(watched, 500.f, 1.f));
+        EXPECT(!told(watched, 0.5f, 1.f));
+        EXPECT(told(watched, 12.f, 25.f));    // the campaign map: 300 m
+        EXPECT(!told(watched, 0.5f, 25.f));   // 12.5 m
+        EXPECT(!told({.method = method, .samples = samples}, 500.f, 1.f));  // CONTROL: the four games before R-2941
+      }
+    }
+    metres_per_unit = unit_before;
     taa::Update(&swapchain, {.method = Method::OFF});
 #undef EXPECT
     std::printf("5b. main view's focal: %d failed (row on under Off / SMAA / CMAA2 and the game's MSAA: %.1f px at "

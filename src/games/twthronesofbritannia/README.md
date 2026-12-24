@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: when the camera jumps, Ambient Occlusion and Global Illumination, reflections and smoke no longer show
+  a trace of the old view for a moment, also with Anti-Aliasing off, SMAA or CMAA2. (Not run in game.)
 - Fixed: **Two Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more
   (the helper missing, or the in-game MSAA on), instead of leaving far shadows out at every start. (Not run in game.)
 - Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never

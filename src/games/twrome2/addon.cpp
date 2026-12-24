@@ -2172,6 +2172,8 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
   aa_settings.main_focal = small_soldiers_as_sprites != 0.f;
+  // The AO's and the Light Bounce's histories start again on a camera cut under every method (a fix), as Attila's.
+  aa_settings.camera_cut = true;
   // DLAA's and CMAA2's passes in the frame's own curve (the swap chain proxy's decode: 2.2 with Gamma Correction on).
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   aa_settings.encoded_frame = true;  // hdr_to_screen's output: the After places take the display's encoding

@@ -1840,6 +1840,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
     aa_settings.frame_generation = 0;
   }
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
+  aa_settings.camera_cut = true;  // the AO, reflection, Light Bounce and particle histories start again on a camera cut under every method
   aa_settings.main_focal = small_soldiers_as_sprites != 0.f;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   // As Attila's: t00 writes linear in every mode; SDR as before for the temporal methods (aaf_ 11-26), not for SMAA and CMAA2.
