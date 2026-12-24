@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <utility>
 
 #include "../twattila/dlaa_bridge.hpp"
 
@@ -45,6 +46,12 @@ static BridgeUse use;
 // Whether `use` asks for Ray Reconstruction (DLSS's, its row on).
 inline bool AsksRayReconstruction(const BridgeUse& use) {
   return use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1 && use.ray_reconstruction != 0;
+}
+
+// Whose render sizes `use` takes: Ray Reconstruction's own query's while it is asked for and not refused.
+inline twattila::dlaa_bridge::RenderSizesFeature SizesFeature(const BridgeUse& use) {
+  return (AsksRayReconstruction(use) && !twattila::dlaa_bridge::bridge.rr_refused) ? twattila::dlaa_bridge::RENDER_SIZES_RR
+                                                                                  : twattila::dlaa_bridge::RENDER_SIZES_DLSS;
 }
 }  // namespace internal
 
@@ -82,15 +89,45 @@ inline bool PrepareBridge(ID3D11Device* device) {
 }
 
 // NVIDIA's own render size for `mode` (dlaa_bridge::RENDER_SIZES_*; RENDER_SIZES_MODES: none) at the output's size; none: FSR,
-// XeSS, or the helper has not asked NGX yet. [NV: DLSS Programming Guide 3.2.1; Ray Reconstruction's: DLSS-RR Integration Guide 3.2]
+// XeSS, or NGX has not answered yet (AskOptimalSize). [NV: DLSS Programming Guide 3.2.1; Ray Reconstruction's: DLSS-RR Integration Guide 3.2]
 inline std::optional<std::array<uint32_t, 2>> OptimalSize(uint32_t mode) {
   const BridgeUse use = Use();
   if (mode >= twattila::dlaa_bridge::RENDER_SIZES_MODES || use.upscaler != twattila::dlaa_bridge::UPSCALER_DLSS + 1) return std::nullopt;
-  const auto sizes = twattila::dlaa_bridge::NgxRenderSizes((internal::AsksRayReconstruction(use) && !twattila::dlaa_bridge::bridge.rr_refused)
-                                                               ? twattila::dlaa_bridge::RENDER_SIZES_RR
-                                                               : twattila::dlaa_bridge::RENDER_SIZES_DLSS);
+  const auto sizes = twattila::dlaa_bridge::NgxRenderSizes(internal::SizesFeature(use));
   if (!sizes || (*sizes)[mode].width == 0) return std::nullopt;
   return std::array<uint32_t, 2>{(*sizes)[mode].width, (*sizes)[mode].height};
+}
+
+// Asks NGX for the render sizes `mode` needs, before each evaluation until they are known (nothing else asks in these
+// add-ons). True: this frame stays the game's, so no DLSS feature is made at a size the answer changes, as Attila's
+// (anti_aliasing.hpp EvaluateScene) [NV: DLSS Programming Guide 3.2, steps 3 to 5: the optimal settings, then the feature].
+// A helper without an answer after ASKS frames: the mode's share stays.
+inline bool AskOptimalSize(ID3D11DeviceContext* context, uint32_t mode) {
+  const BridgeUse use = Use();
+  if (mode >= twattila::dlaa_bridge::RENDER_SIZES_MODES || use.upscaler != twattila::dlaa_bridge::UPSCALER_DLSS + 1
+      || !twattila::dlaa_bridge::HelperAnswers()) {
+    return false;
+  }
+  const auto feature = internal::SizesFeature(use);
+  if (twattila::dlaa_bridge::NgxRenderSizes(feature)) return false;
+  constexpr uint32_t ASKS = 120;  // anti_aliasing.hpp NGX_SIZE_ASKS
+  static std::array<uint32_t, 2> asked_size = {};
+  static std::array<uint32_t, twattila::dlaa_bridge::RENDER_SIZES_FEATURES> asks = {};
+  const std::array<uint32_t, 2> size = {use.width, use.height};
+  if (std::exchange(asked_size, size) != size) {
+    asks = {};
+  }
+  if (asks[feature] >= ASKS) return false;
+  twattila::dlaa_bridge::AskRenderSizes(context, 1u << feature);
+  // Counted by the sizes, as Attila's: the helper also answers without them (Ray Reconstruction's device refused for now or
+  // lost). Not while it still opens (seconds to minutes after a driver update).
+  if (!twattila::dlaa_bridge::Opening() && !twattila::dlaa_bridge::NgxRenderSizes(feature) && ++asks[feature] == ASKS) {
+    renodx::utils::log::w("[Unreal] NGX gave no render sizes: the mode's share of the screen is drawn.");
+  }
+  if (const auto answer = OptimalSize(mode)) {
+    renodx::utils::log::i("[Unreal] NVIDIA's own render size at ", size[0], "x", size[1], ": ", (*answer)[0], "x", (*answer)[1], ".");
+  }
+  return true;
 }
 
 }  // namespace talesofarise::upscaling

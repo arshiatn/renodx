@@ -2604,13 +2604,7 @@ inline dlaa_bridge::RenderSizesFeature NgxSizesFeature(const Settings& settings)
 }
 constexpr uint32_t NGX_SIZE_ASKS = 120;
 
-// The helper is up and answers requests (dlaa_bridge Request's test; its first minute on a cold driver it does not).
-inline bool HelperAnswers() {
-  const auto& bridge = dlaa_bridge::bridge;
-  if (bridge.failed || bridge.watchdog.failed.load() || bridge.shared == nullptr) return false;
-  const uint32_t ready = std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire);
-  return ready != 0 && ready != dlaa_bridge::READY_WARMING;
-}
+using dlaa_bridge::HelperAnswers;
 
 // The upscaler's place before the tone mapper, at the frame's first reader of the lit scene (`scene`, its `view`): the 3D
 // part of the frame ends here, then the upscaler runs on the scene into `result` for its readers (scene_replaced).

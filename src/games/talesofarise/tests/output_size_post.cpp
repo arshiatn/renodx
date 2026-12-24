@@ -10,9 +10,13 @@
  *  - it reads the game's motion within half a render pixel of its place;
  *  - the game's viewport, targets, textures and constants are back after each draw;
  *  - a view that fills its buffer: copies of the output's size, as before;
- *  - a tonemapper target of another size than the scene's buffer: the game's own upscale runs.
+ *  - a tonemapper target of another size than the scene's buffer: the game's own upscale runs;
+ *  - the motion blur's last reads (half a render pixel inside the view) and the sharpening's next pixel stay in the picture:
+ *    never the padding;
+ *  - frame generation gets the picture, each pixel its own, at the screen's size: from the copies and at Native AA from the
+ *    game's padded target.
  * The controls (N, not here): copies of the output's size, a viewport of whole pixels, the upscale without its viewport, the
- * picture copied as a whole texture. Built and run by test/tw_tales_unit; -Tests output_size_post.
+ * picture copied as a whole texture, the HUD-less image cut wrongly or not at all, the padding left black. Built and run by test/tw_tales_unit; -Tests output_size_post.
  */
 
 #include <algorithm>
@@ -20,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -100,6 +105,18 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target {
   const float2 centre = floor(place) + 0.5;
   return colour.Sample(clamped, (centre + (place - centre)) * size.zw);
 })";
+// The game's motion blur at the picture's edge: its reads end half a render pixel inside the view.
+constexpr const char* EDGE = R"(
+Texture2D colour : register(t0); SamplerState clamped : register(s0); cbuffer Edge : register(b1) { float2 last; };
+float4 main(float2 uv : TEXCOORD0) : SV_Target { return colour.Sample(clamped, min(uv + 1, last)); })";
+// The tone mapper's sharpening: the next pixel.
+constexpr const char* NEXT = R"(
+Texture2D colour : register(t0); SamplerState clamped : register(s0);
+float4 main(float2 uv : TEXCOORD0) : SV_Target { return colour.SampleLevel(clamped, uv, 0, int2(1, 1)); })";
+// A plain copy by the pixel: the swap chain's shader (what frame generation gets), and Native AA's tone mapper.
+constexpr const char* COPY = R"(
+Texture2D picture : register(t0);
+float4 main(float4 position : SV_Position) : SV_Target { return picture.Load(int3(position.xy, 0)); })";
 
 }  // namespace
 
@@ -148,9 +165,53 @@ int main() {
         Case{.label = "1366x768 Quality", .output = {1366, 768}, .source = {912, 512}, .view = {911, 512}},
         Case{.label = "1280x720 Ultra Performance", .output = {1280, 720}, .source = {428, 240}, .view = {427, 240}},
         Case{.label = "1920x1080 Balanced, padded to 8", .output = {1920, 1080}, .source = {1120, 632}, .view = {1115, 627}},
-        Case{.label = "3840x2160 Balanced", .output = {3840, 2160}, .source = {2228, 1256}, .view = {2228, 1253}},
+        Case{.label = "3840x2160 Balanced", .output = {3840, 2160}, .source = {2228, 1256}, .view = {2227, 1253}},
         Case{.label = "1920x1080 Performance, filled", .output = {1920, 1080}, .source = {960, 540}, .view = {960, 540}},
         Case{.label = "another target size", .output = {2194, 1234}, .source = {1464, 824}, .view = {1463, 823}, .target_padding = 8},
+    };
+    const auto edge = pixel(EDGE);
+    const auto next = pixel(NEXT);
+    const auto copy = pixel(COPY);
+    // Frame generation on, its HUD-less texture ours: DrawHudless runs as in the game.
+    namespace fg = twattila::frame_generation::internal;
+    auto& bridge = twattila::dlaa_bridge::bridge;
+    const auto copy_code = warp::Compile(std::string(COPY), std::filesystem::path("output_size_post.hlsl"), "ps_5_0");
+    const std::span<const uint8_t> copy_bytes(static_cast<const uint8_t*>(copy_code->GetBufferPointer()), copy_code->GetBufferSize());
+    constexpr std::array<float, 4> INJECTION = {};
+    fg::state.vertex_code = __swap_chain_proxy_vertex_shader_dx11;
+    fg::state.pixel_code = copy_bytes;
+    fg::state.hdr10_pixel_code = copy_bytes;
+    fg::state.injection = INJECTION.data();
+    fg::state.injection_bytes = sizeof(INJECTION);
+    fg::state.settings.multiplier = 2;
+    // The largest distance `off` gives for a picture's places (the value, its x or y, the picture's side).
+    const auto worst = [&](ID3D11Texture2D* texture, const Size& size, auto&& off) {
+      D3D11_TEXTURE2D_DESC desc = {};
+      texture->GetDesc(&desc);
+      desc.Usage = D3D11_USAGE_STAGING;
+      desc.BindFlags = 0;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      ComPtr<ID3D11Texture2D> readback;
+      Check(device.native->CreateTexture2D(&desc, nullptr, readback.GetAddressOf()));
+      context->CopyResource(readback.Get(), texture);
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      Check(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+      float result = 0;
+      for (uint32_t y = 0; y < size[1]; ++y) {
+        const auto* row = reinterpret_cast<const std::array<float, 4>*>(static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(y) * mapped.RowPitch));
+        for (uint32_t x = 0; x < size[0]; ++x) {
+          result = std::max({result, off(row[x][0], x, size[0]), off(row[x][1], y, size[1])});
+        }
+      }
+      context->Unmap(readback.Get(), 0);
+      return result;
+    };
+    constexpr float BAR = 1.f / 128.f;
+    const auto own_place = [](float value, uint32_t place, uint32_t) { return std::abs(value - static_cast<float>(place)); };
+    const auto copy_of = [&](const Picture& game) {
+      const auto found = std::ranges::find_if(post.targets, [&](const PostTarget& target) { return target.game.Get() == game.texture.Get(); });
+      if (found == post.targets.end() || !found->resource) throw std::runtime_error("no output-size copy");
+      return found->resource;
     };
     requested_mode.store(AAMode::DLSS_QUALITY);
     for (const Case& test : CASES) {
@@ -163,6 +224,13 @@ int main() {
       const Picture blurred = Make(device.native.Get(), test.source, false);
       const Picture tonemapped = Make(device.native.Get(), {test.source[0] + test.target_padding, test.source[1]}, false);
       const Picture screen = Make(device.native.Get(), test.output, false);
+      const Picture hudless = Make(device.native.Get(), test.output, false);
+      bridge.width = test.output[0];
+      bridge.height = test.output[1];
+      bridge.fg_hudless = hudless.texture;
+      bridge.fg_hudless_rtv = hudless.rtv;
+      frame_generation_frame.frame = state.frame;
+      fg::state.hudless = false;
 
       Frame frame;
       frame.context = context;
@@ -233,6 +301,7 @@ int main() {
       draw(OnPostPass, TONEMAPPER_SHADERS[0], tonemapper.Get(), {blurred.srv.Get(), nullptr}, tonemapped, test.view);
       const bool replaced = draw(OnUpscale, UPSCALE_SHADER, upscale.Get(), {tonemapped.srv.Get(), nullptr}, screen, test.output);
       expect(replaced == (test.target_padding == 0), label + "whose upscale runs");
+      expect(fg::state.hudless == (test.target_padding == 0), label + "whether frame generation gets a HUD-less image");
       if (!replaced) {
         std::cout << "PASS: " << label << "the game's own upscale\n";
         continue;
@@ -265,8 +334,47 @@ int main() {
       const bool passed = worst_picture <= 1.f / 128.f && worst_motion <= 0.5f;
       std::cout << (passed ? "PASS: " : "FAIL: ") << label << "the picture is at most " << worst_picture << " pixels off, the motion " << worst_motion << " render pixels\n";
       expect(passed, label + "off its place");
+      const float hudless_off = worst(hudless.texture.Get(), test.output, own_place);
+      expect(hudless_off <= BAR, label + "frame generation's HUD-less image is off the picture");
+
+      // The edge: never past the picture's last two pixels, never darker.
+      const auto last = constants({(static_cast<float>(test.view[0]) - 0.5f) / static_cast<float>(test.source[0]), (static_cast<float>(test.view[1]) - 0.5f) / static_cast<float>(test.source[1])});
+      context->PSSetConstantBuffers(1, 1, last.GetAddressOf());
+      draw(OnPostPass, POST_SHADERS[0], edge.Get(), {temporal.srv.Get(), motion.srv.Get()}, blurred, test.view);
+      const float edge_off = worst(copy_of(blurred).Get(), test.output, [](float value, uint32_t, uint32_t side) {
+        return std::max(static_cast<float>(side - 2) - value, value - static_cast<float>(side - 1));
+      });
+      expect(edge_off <= BAR, label + "the blur's edge reads the padding");
+      draw(OnPostPass, POST_SHADERS[0], blur.Get(), {temporal.srv.Get(), motion.srv.Get()}, blurred, test.view);
+      draw(OnPostPass, TONEMAPPER_SHADERS[0], next.Get(), {blurred.srv.Get(), nullptr}, tonemapped, test.view);
+      const float next_off = worst(copy_of(tonemapped).Get(), test.output, [](float value, uint32_t place, uint32_t side) {
+        return std::abs(value - static_cast<float>(std::min(place + 1, side - 1)));
+      });
+      expect(next_off <= BAR, label + "the sharpening's next pixel at the edge");
+
+      // Native AA: the game's own tone mapper draw, its target padded as the copies are.
+      const Size padded = post.copy_size;
+      const Picture native_scene = Make(device.native.Get(), padded, true);
+      const Picture native_target = Make(device.native.Get(), padded, false);
+      state.width = test.output[0];
+      state.height = test.output[1];
+      fg::state.hudless = false;
+      requested_mode.store(AAMode::DLAA);
+      draw(OnPostPass, TONEMAPPER_SHADERS[0], copy.Get(), {native_scene.srv.Get(), nullptr}, native_target, test.output);
+      requested_mode.store(AAMode::DLSS_QUALITY);
+      expect(fg::state.hudless, label + "Native AA: no HUD-less image");
+      const float native_off = worst(hudless.texture.Get(), test.output, own_place);
+      expect(native_off <= BAR, label + "Native AA: the HUD-less image is off the picture");
+      std::cout << "PASS: " << label << "HUD-less " << hudless_off << ", the edge " << edge_off << ", the next pixel " << next_off << ", Native AA's HUD-less "
+                << native_off << " pixels off at most\n";
     }
     context->ClearState();
+    fg::state.settings.multiplier = 0;
+    fg::state.objects = {};
+    bridge.fg_hudless.Reset();
+    bridge.fg_hudless_rtv.Reset();
+    bridge.width = 0;
+    bridge.height = 0;
     Reset();
     requested_mode.store(AAMode::OFF);
     std::cout << "PASS output_size_post: " << CASES.size() << " cases\n";

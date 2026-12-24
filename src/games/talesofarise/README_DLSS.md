@@ -335,12 +335,15 @@ size; then:
   upscale: correct, softer.
 - Render sizes (2026-12-24; built only, not run in game): NVIDIA's own size for the mode and the screen, from NGX's
   optimal-settings query (DLSS Programming Guide 3.2.1; Ray Reconstruction's own query when it is on), at 4K 2560x1440,
-  2227x1253, 1920x1080 and 1280x720. FSR, XeSS, Ultra Quality, Custom and the first frames before NGX has answered: the
+  2227x1253, 1920x1080 and 1280x720. The add-on asks before the first evaluation (the frames until the answer keep the
+  game's TAA; the log names the size). FSR, XeSS, Ultra Quality, Custom and the first frames before NGX has answered: the
   mode's share of each side, rounded up. One r.ScreenPercentage serves both sides (UE renders ceil(size x percentage /
   100)), so at a few sizes one side is a pixel longer (1920x1080 Balanced: 1114x627 for 1114x626).
 - UE pads its buffers to multiples of 4, and the output-size draws read buffer UVs. A view that does not fill its buffer:
   the copies are made in the same share (1463x823 in 1464x824 to 2194x1234: copies of 2196x1236, drawn with a viewport of
-  2194.5x1234.5), so each pixel still reads its own pixel of the upscaler's picture (tests/output_size_post).
+  2194.5x1234.5), so each pixel still reads its own pixel of the upscaler's picture (tests/output_size_post). The copies'
+  next column and row repeat the picture's last ones. Frame generation's HUD-less image is cut to the screen's size, at
+  Native AA too (1366x768 in 1368x768).
 - TAA dispatches count only at the mode's input size (the screen size for DLAA): scene captures and the frames before
   a new render scale applies stay the game's.
 - Jitter (v51 only: r.TemporalAASamples 8 x (output / input)^2, at most 127; replaced in v52, below).

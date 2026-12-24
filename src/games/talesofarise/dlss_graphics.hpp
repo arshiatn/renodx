@@ -954,6 +954,21 @@ void FinishFrame(Context&, const void* data) {
   delete static_cast<const Frame*>(data);
 }
 
+// One pixel past the picture at the top left of `copy`, on the right and below: the last ones of `picture` (it may be `copy`:
+// D3D11.3 5.6.2.1), as the sampler's clamp gives them where the view fills its buffer. The game's motion blur ends its reads
+// half a render pixel inside the view (cb0[23]), up to half an output pixel past the picture here, and the tone mapper's
+// sharpening reads the next pixel: black there darkened the edge.
+void PadEdge(ID3D11DeviceContext* context, ID3D11Texture2D* copy, ID3D11Texture2D* picture) {
+  const auto pad = [&](bool right, bool below) {
+    if ((right && post.copy_size[0] <= post.width) || (below && post.copy_size[1] <= post.height)) return;
+    const D3D11_BOX last = {.left = (right ? post.width - 1 : 0), .top = (below ? post.height - 1 : 0), .front = 0, .right = post.width, .bottom = post.height, .back = 1};
+    context->CopySubresourceRegion(copy, 0, (right ? post.width : 0), (below ? post.height : 0), 0, picture, 0, &last);
+  };
+  pad(true, false);
+  pad(false, true);
+  pad(true, true);
+}
+
 // The upscaler's picture of this frame for the output-size draws (DrawAtOutputSize, OnUpscale). By Evaluate; tests/output_size_post.cpp.
 void KeepOutput(const Frame& frame, ID3D11Texture2D* output, ID3D11ShaderResourceView* output_view) {
   const std::unique_lock lock(post.mutex);
@@ -1009,6 +1024,7 @@ void KeepOutput(const Frame& frame, ID3D11Texture2D* output, ID3D11ShaderResourc
   }
   const D3D11_BOX picture = {.left = 0, .top = 0, .front = 0, .right = frame.width, .bottom = frame.height, .back = 1};
   frame.context->CopySubresourceRegion(post.padded_output.Get(), 0, 0, 0, 0, output, 0, &picture);
+  PadEdge(frame.context.Get(), post.padded_output.Get(), output);
   post.output = post.padded_output_srv;
 }
 
@@ -1214,6 +1230,10 @@ bool Evaluate(Frame* frame, bool replace) {
     // lets the stock dispatch run instead.
     const std::shared_lock lock(state.mutex);
     if (frame->generation != state.generation || frame->frame != state.frame || requested_mode.load() != frame->mode) return false;
+  }
+  if (talesofarise::upscaling::AskOptimalSize(context, AA_MODES[static_cast<size_t>(frame->mode)].nvidia_mode)) {
+    SetStatus("Game TAA: asking NVIDIA for its render size", frame->generation);
+    return false;
   }
   const auto use = talesofarise::upscaling::Use();
   const bool nvidia_model = use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1;
@@ -1708,7 +1728,7 @@ uint64_t CurrentFrame() {
 }
 
 // Frame generation's HUD-less image (twattila/frame_generation.hpp KeepFrame: the helper presents) from the tone mapper's
-// output-size target, with this frame's inputs.
+// output-size target (KeepPicture), with this frame's inputs.
 inline void KeepFrame(ID3D11DeviceContext* context, ID3D11Texture2D* target) {
   if (context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
   const uint64_t frame = CurrentFrame();
@@ -1719,6 +1739,38 @@ inline void KeepFrame(ID3D11DeviceContext* context, ID3D11Texture2D* target) {
     inputs = frame_generation_frame.inputs;
   }
   twattila::frame_generation::KeepFrame(context, target, inputs);
+}
+
+// The `width` x `height` picture at the top left of `target` as frame generation's HUD-less image, whose size is the back
+// buffer's exactly [NV: Streamline ProgrammingGuideDLSS_G.md 5.0]. Under post.mutex.
+void KeepPicture(ID3D11DeviceContext* context, ID3D11Texture2D* target, uint32_t width, uint32_t height) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  target->GetDesc(&desc);
+  if (desc.Width == width && desc.Height == height) {
+    KeepFrame(context, target);
+    return;
+  }
+  if (desc.Width < width || desc.Height < height || desc.SampleDesc.Count != 1) return;
+  D3D11_TEXTURE2D_DESC kept = {};
+  if (post.hudless) {
+    post.hudless->GetDesc(&kept);
+  }
+  if (kept.Width != width || kept.Height != height || kept.Format != desc.Format) {
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    desc.CPUAccessFlags = 0;
+    desc.MiscFlags = 0;
+    ComPtr<ID3D11Device> device;
+    context->GetDevice(device.GetAddressOf());
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, post.hudless.ReleaseAndGetAddressOf()))) return;
+  }
+  const D3D11_BOX picture = {.left = 0, .top = 0, .front = 0, .right = width, .bottom = height, .back = 1};
+  context->CopySubresourceRegion(post.hudless.Get(), 0, 0, 0, 0, target, 0, &picture);
+  KeepFrame(context, post.hudless.Get());
 }
 
 // After the game's own motion blur / tonemapper draw (post callback: the HDR addon's shader and constants are still
@@ -1837,32 +1889,18 @@ void DrawAtOutputSize(Command& command, const void*) {
   context->OMSetRenderTargets(static_cast<UINT>(targets.views.size()), targets.views.data(), nullptr);
   context->RSSetViewports(viewport_count, viewports.data());
   context->RSSetScissorRects(scissor_count, scissors.data());
+  PadEdge(context, copy->resource.Get(), copy->resource.Get());
   copy->frame = frame;
   if (DetailsShown(frame)) {
     ++post.passes;
   }
   if (twattila::frame_generation::Wanted() && std::ranges::find(TONEMAPPER_SHADERS, command.matched_shader_hash) != TONEMAPPER_SHADERS.end()) {
-    ID3D11Texture2D* picture = copy->resource.Get();
-    if (post.copy_size != std::array<uint32_t, 2>{post.width, post.height}) {
-      // Its image is the output's size exactly (frame_generation.hpp DrawHudless).
-      if (!post.hudless) {
-        D3D11_TEXTURE2D_DESC desc = {};
-        picture->GetDesc(&desc);
-        desc.Width = post.width;
-        desc.Height = post.height;
-        ComPtr<ID3D11Device> device;
-        context->GetDevice(device.GetAddressOf());
-        if (FAILED(device->CreateTexture2D(&desc, nullptr, post.hudless.GetAddressOf()))) return;
-      }
-      const D3D11_BOX region = {.left = 0, .top = 0, .front = 0, .right = post.width, .bottom = post.height, .back = 1};
-      context->CopySubresourceRegion(post.hudless.Get(), 0, 0, 0, 0, picture, 0, &region);
-      picture = post.hudless.Get();
-    }
-    KeepFrame(context, picture);
+    KeepPicture(context, copy->resource.Get(), post.width, post.height);
   }
 }
 
-// DLAA: after the tonemapper's draw (at the output size), frame generation's HUD-less image from its target.
+// DLAA: after the tonemapper's draw (at the output size), frame generation's HUD-less image from its target, which is wider
+// or higher than the screen where Unreal pads it (1366x768: 1368x768).
 template <DrawCommand Command>
 void DrawHudlessAfterTonemapper(Command& command, const void*) {
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
@@ -1873,7 +1911,15 @@ void DrawHudlessAfterTonemapper(Command& command, const void*) {
   if (!target_view) return;
   ComPtr<ID3D11Resource> resource;
   target_view->GetResource(resource.GetAddressOf());
-  if (ComPtr<ID3D11Texture2D> target; SUCCEEDED(resource.As(&target))) KeepFrame(context, target.Get());
+  if (ComPtr<ID3D11Texture2D> target; SUCCEEDED(resource.As(&target))) {
+    std::array<uint32_t, 2> size = {};
+    {
+      const std::shared_lock lock(state.mutex);
+      size = {state.width, state.height};
+    }
+    const std::unique_lock lock(post.mutex);
+    KeepPicture(context, target.Get(), size[0], size[1]);
+  }
 }
 
 constexpr auto OnPostPass = []<DrawCommand Command>(Command& command) -> renodx::utils::command_action::CallbackResult<Command> {

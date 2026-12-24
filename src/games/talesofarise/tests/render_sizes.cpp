@@ -4,7 +4,8 @@
  *
  * Tales of Arise's upscaling modes through the shared render size test (talesofarise/tests/render_sizes.hpp), and whose size a mode
  * gets from the helper's answers (talesofarise_dlss/upscaling.hpp OptimalSize, both games'). Nothing is drawn, no helper starts.
- * The controls (N, not here): FSR with NVIDIA's size, Ray Reconstruction with DLSS's.
+ * Both games' Evaluate ask for the answers before they evaluate (their text; the question itself: asked_sizes.cpp).
+ * The controls (N, not here): FSR with NVIDIA's size, Ray Reconstruction with DLSS's, a game that does not ask.
  * Built and run by test/tw_tales_unit; -Tests render_sizes.
  */
 
@@ -13,11 +14,13 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "../addon.cpp"
 
 #include "./render_sizes.hpp"
+#include "./warp.hpp"
 
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
 extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return false; }
@@ -72,7 +75,35 @@ int wmain(int argc, wchar_t** argv) {
   check("a mode NGX gives none for", DLSS, 0, bridge::RENDER_SIZES_BALANCED, std::nullopt);
   bridge::bridge.width = 1920;
   check("another output size: no size", DLSS, 0, QUALITY, std::nullopt);
+
+  // Whose frames wait for an answer: none without a helper that can give one, or a mode that needs one.
+  const auto runs = [&failures](const char* what, uint32_t upscaler, uint32_t mode) {
+    talesofarise::upscaling::SetUse({.upscaler = upscaler, .width = 2194, .height = 1234});
+    const bool passed = !talesofarise::upscaling::AskOptimalSize(nullptr, mode);
+    std::cout << (passed ? "PASS: " : "FAIL: ") << what << ": the frame is upscaled\n";
+    failures += (passed ? 0 : 1);
+  };
+  runs("a helper that does not answer yet", DLSS, QUALITY);
+  shared->ready = bridge::READY_WARMING;
+  runs("a helper that still warms", DLSS, QUALITY);
+  shared->ready = bridge::READY_WARMED;
+  runs("FSR", bridge::UPSCALER_FSR + 1, QUALITY);
+  runs("Custom", DLSS, bridge::RENDER_SIZES_MODES);
+  bridge::bridge.width = 2194;
+  runs("a known size", DLSS, QUALITY);
+  bridge::bridge.width = 0;
   bridge::bridge.shared = nullptr;
+
+  // Nothing but Evaluate asks NGX in these add-ons: without its question every mode draws the share for ever.
+  for (const char* game : {"talesofarise", "expeditionsrome"}) {
+    const std::string text = warp::Read(std::filesystem::path(argv[1]) / ".." / game / "dlss_graphics.hpp");
+    const size_t evaluate = text.find("bool Evaluate(Frame* frame, bool replace) {");
+    const size_t asks = text.find("if (talesofarise::upscaling::AskOptimalSize(context, AA_MODES[static_cast<size_t>(frame->mode)].nvidia_mode)) {");
+    const size_t evaluates = text.find("dlaa_bridge::Evaluate(context");
+    const bool passed = evaluate != std::string::npos && asks != std::string::npos && evaluates != std::string::npos && evaluate < asks && asks < evaluates;
+    std::cout << (passed ? "PASS: " : "FAIL: ") << game << ": Evaluate asks NGX for the mode's size before it evaluates\n";
+    failures += (passed ? 0 : 1);
+  }
   std::cout << (failures == 0 ? "PASS" : "FAIL") << " render sizes and their source\n";
   return failures == 0 ? 0 : 1;
 }
