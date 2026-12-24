@@ -44,6 +44,7 @@
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/frame_trace.hpp"
 #include "../twattila/graphics_page.hpp"
+#include "../twattila/old_addon_files.hpp"
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/psycho35_settings.hpp"
@@ -1712,11 +1713,13 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
     addon_registered = true;
   }
 
+  if (twattila::old_addon_files::StandAside(addon_module, L"renodx-twromeremastered", &settings)) return true;
   return AttachAddon();
 }
 
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE) {
   DetachAddon();
+  renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings);  // StandAside's page (DetachAddon takes the add-on's own)
   // After its users are unregistered (dlaa_bridge.hpp: never from DllMain).
   twattila::dlaa_bridge::Shutdown();
   if (addon_registered) {

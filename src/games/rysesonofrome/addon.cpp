@@ -61,6 +61,7 @@
 #include "../twattila/device_loss.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/draw_dispatch.hpp"
+#include "../twattila/old_addon_files.hpp"
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/rays_preset.hpp"
@@ -2709,6 +2710,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
     addon_registered = true;
   }
 
+  if (twattila::old_addon_files::StandAside(addon_module, L"renodx-rysesonofrome", &settings)) return true;
   if (!AttachAddon()) return false;
   // The anti-aliasing, frame generation and game settings (once the DLSS add-on) after the HDR part, as by name.
   rysesonofrome::graphics::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &shader_injection,
@@ -2719,6 +2721,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE) {
   rysesonofrome::graphics::Uninstall();
   DetachAddon();
+  renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings);  // StandAside's page (DetachAddon takes the add-on's own)
   twattila::dlaa_bridge::Shutdown();
   if (addon_registered) {
     reshade::unregister_addon(addon_module);

@@ -38,6 +38,7 @@
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/frame_trace.hpp"
 #include "../twattila/graphics_page.hpp"
+#include "../twattila/old_addon_files.hpp"
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/psycho35_settings.hpp"
@@ -1175,11 +1176,13 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
     if (!reshade::register_addon(addon_module)) return false;
     addon_registered = true;
   }
+  if (twattila::old_addon_files::StandAside(addon_module, L"renodx-divinityoriginalsinenhanced", &settings)) return true;
   return AttachAddon();
 }
 
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE) {
   DetachAddon();
+  renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings);  // StandAside's page (DetachAddon takes the add-on's own)
   // Last of the helper's users: the bridge ends with it.
   twattila::dlaa_bridge::Shutdown();
   if (addon_registered) {

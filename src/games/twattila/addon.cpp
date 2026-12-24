@@ -80,6 +80,7 @@
 #include "./credits.hpp"
 #include "./grass_fade.hpp"
 #include "./graphics_page.hpp"
+#include "./old_addon_files.hpp"
 #include "./psycho35_settings.hpp"
 #include "./late_light.hpp"
 #include "./light_bounce.hpp"
@@ -5734,6 +5735,7 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE)
     }
   }
   DetachAddon();
+  renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings);  // StandAside's page (DetachAddon takes the add-on's own)
   twattila::dlaa_bridge::Shutdown();
   if (addon_registered) {
     reshade::unregister_addon(addon_module);
@@ -5768,6 +5770,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
     addon_registered = true;
   }
 
+  if (twattila::old_addon_files::StandAside(addon_module, L"renodx-twattila", &settings)) return true;
   if (!AttachAddon()) return false;
   if constexpr (ATTILA64) {
     // Nothing runs ExitProcess while the game starts or plays (CALLER_GUARANTEES_QUIESCENCE).

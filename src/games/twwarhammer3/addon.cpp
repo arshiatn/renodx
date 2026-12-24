@@ -43,6 +43,7 @@
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/lighting_settings.hpp"
+#include "../twattila/old_addon_files.hpp"
 #include "../twattila/rt_scene.hpp"
 #include "../twattila/ao_skip.hpp"
 #include "../twattila/anti_aliasing.hpp"
@@ -4160,11 +4161,13 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
     addon_registered = true;
   }
 
+  if (twattila::old_addon_files::StandAside(addon_module, L"renodx-twwarhammer3", &settings)) return true;
   return AttachAddon();
 }
 
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE) {
   DetachAddon();
+  renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings);  // StandAside's page (DetachAddon takes the add-on's own)
   twattila::dlaa_bridge::Shutdown();
   if (addon_registered) {
     reshade::unregister_addon(addon_module);

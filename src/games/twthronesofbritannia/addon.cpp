@@ -41,6 +41,7 @@
 #include "../twattila/grass_fade.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/light_bounce.hpp"
+#include "../twattila/old_addon_files.hpp"
 #include "../twattila/particle_layer.hpp"
 // Fewer Driver Waits (the constant buffer ring): compiled here, its row Attila's only.
 #include "../twattila/buffer_pool.hpp"
@@ -2684,11 +2685,13 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
     addon_registered = true;
   }
 
+  if (twattila::old_addon_files::StandAside(addon_module, L"renodx-twthronesofbritannia", &settings)) return true;
   return AttachAddon();
 }
 
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE) {
   DetachAddon();
+  renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings);  // StandAside's page (DetachAddon takes the add-on's own)
   twattila::dlaa_bridge::Shutdown();
   if (addon_registered) {
     reshade::unregister_addon(addon_module);
