@@ -1,21 +1,22 @@
 {
- "commit": "caf4013704c1e5eec82c43293abc1d6b642d852e",
- "epoch": 1798117745,
- "asked": 1798148192,
+ "commit": "60af303f12107f10f1f1983974e30bc8f91a16cd",
+ "epoch": 1798140115,
+ "asked": 1798148604,
  "jobs": [
   {
    "target": "tests",
    "arch": "x64"
+  },
+  {
+   "target": "tests",
+   "arch": "x86"
   }
  ],
  "rows": [
-  "campaign_screen"
+  "fg_vsync",
+  "output_encoding",
+  "test_hooks",
+  "view_filter"
  ],
- "plants": [
-  {
-   "file": "test/tw_d3d11_replay/replay.cpp",
-   "old": "  injection.units_per_metre = 1.f;",
-   "new": "  // planted"
-  }
- ]
+ "plants": []
 }
