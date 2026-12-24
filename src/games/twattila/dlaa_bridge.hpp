@@ -488,7 +488,7 @@ struct Bridge {
   size_t published_count = 0;
   bool published_read = false;
   // Prepare's textures that could not be made (short of video memory, likely), tried again at another size or device, or
-  // once `texture_retry_ms` (GetTickCount64) passed: the session's failures so far and the size that failed.
+  // once `texture_retry_ms` (GetTickCount64) passed: the failures since the last set that was made and the size that failed.
   uint32_t texture_failures = 0;
   uint64_t texture_retry_ms = 0;
   std::array<UINT, 2> texture_failed_size = {};
@@ -1769,7 +1769,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   // A helper that ended meanwhile (a start that failed: nothing can be duplicated into it) is said as that, with its own
   // status and log, and what it was given went with it: nothing to close there. Otherwise its last set goes there too (it
   // would keep the set's textures for the session), and textures that could not be made are tried again at another size or
-  // in TEXTURE_RETRY_MS, TEXTURE_RETRIES times a session (Bridge::texture_failures).
+  // in TEXTURE_RETRY_MS, TEXTURE_RETRIES times in a row (Bridge::texture_failures).
   constexpr uint32_t TEXTURE_RETRIES = 3;
   constexpr uint64_t TEXTURE_RETRY_MS = 30000;
   const auto fail = [&](const char* status, bool retryable) {
@@ -1845,6 +1845,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.shared->fg_backend = fg_backend;
   internal::Publish(shared, std::span(transferred.data(), transferred_count));
   published = true;
+  bridge.texture_failures = 0;
   bridge.width = width;
   bridge.height = height;
   bridge.guides = guides;
