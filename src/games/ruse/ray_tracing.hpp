@@ -1546,8 +1546,8 @@ inline void OnPresent() {
       .light_bounce_range = BOUNCE_RANGE,
       .path_tracing = state.traced_bounce == 2,
       .path_ambient = state.traced_bounce == 2,
-      // The paths' sky: the game's ambient as it is (ShadeGround's cube). Without this the helper scales it by the light in shade
-      // it learned from the picture until then and keeps that for the battle: black after a dark start.
+      // The paths' sky: the game's ambient as it is, as NVIDIA's paths read their environment map [NV: RTXPT PathTracer.hlsli:268-309,
+      // EnvMap.hlsli:84-91]; without it the helper starts from the light in shade it learned from the picture (none learned: no sky).
       .path_kept_cube = state.traced_bounce == 2,
       .reflections = state.traced_reflections,
       .units_range = state.units_range,

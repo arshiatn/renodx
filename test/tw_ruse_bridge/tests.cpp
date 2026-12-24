@@ -109,15 +109,21 @@
 // 12d. The ground's traced bounce into s14 (ShadeGround with Ground Light Bounce at Ray-Traced, then Path-Traced; bounce_sum.cpp
 //    runs the texel pass alone), on 99% of the open ground, in the first frame with a bounce and at the end: Ray-Traced (the
 //    control, 200 frames) x 1 and the bounce's own light; Path-Traced x 0 and the bounce's light with the game's ambient as light
-//    beside it until rt_core takes that out (its PATH_AMBIENT_FRAMES of paths), the bounce's alone from then on.
-//    Fault (run.ps1 -Fault replaced): the add-on never tells its pass so; the last light alone fails.
+//    beside it until rt_core takes that out (its PATH_AMBIENT_FRAMES of paths), the bounce's alone from then on. Then the light
+//    itself, against the ambient x the sky seen (light_holds): on the open ground, and before a wall while the last picture is black.
+//    Faults (run.ps1 -Fault): replaced (the add-on never tells its pass so; the last light alone fails), sky (no ambient cube: no sky),
+//    twice (the helper not told that the picture holds the sky: the wall's foot alone fails).
 // 12e. A sprite under the paths with the real helper: the atlas's second layer and one card of it before the ground. Once the
 //    paths have the ambient's place, on 99% of the card's pixels: its s14 texel x 0, the helper's albedo and normal guides its own.
+//    Fault (run.ps1 -Fault bare): the atlas without its second layer; the guides alone fail.
 // 13. Time Each Pass (bridge.hpp, no helper): a requested frame stamped at its start, the camera pass, the bloom, the
 //    final post and its present, the bounds it didn't reach (the trace point, the anti-aliasing) -1, in order, answered
 //    a few presents on, nothing stamped after.
 #include "test/tw_ruse_bridge/scene.hpp"
 #include "test/tw_ruse_bridge/vbao_reference.hpp"
+
+#include <numbers>
+#include <optional>
 
 int main(int argc, char** argv) {
   // Unbuffered: a crash keeps every line printed before it (run.ps1 pipes the output: fully buffered otherwise).
@@ -2216,9 +2222,12 @@ int main(int argc, char** argv) {
         ruse::replay::OnMapBuffer(&game_device, {handle}, 0, UINT64_MAX, reshade::api::map_access::write_only, &pointer);
         ruse::replay::OnUnmapBuffer(&game_device, {handle});
       };
-      constexpr std::array<int16_t, 16> QUAD = {0, 0, 0, 1, 32767, 0, 0, 1, 0, 32767, 0, 1, 32767, 32767, 0, 1};
+      constexpr uint64_t WALL_CORNERS = 0xB0F6;  // 12d's wall
       constexpr std::array<uint16_t, 6> QUAD_INDICES = {0, 1, 2, 2, 1, 3};
-      mirror(CORNERS, {reinterpret_cast<const uint8_t*>(QUAD.data()), reinterpret_cast<const uint8_t*>(QUAD.data()) + sizeof(QUAD)});
+      for (const auto& [buffer, quad] : {std::pair{CORNERS, GROUND_QUAD}, std::pair{WALL_CORNERS, WALL_QUAD}}) {
+        const auto* quad_bytes = reinterpret_cast<const uint8_t*>(quad.data());
+        mirror(buffer, {quad_bytes, quad_bytes + sizeof(quad)});
+      }
       mirror(INDICES, {reinterpret_cast<const uint8_t*>(QUAD_INDICES.data()), reinterpret_cast<const uint8_t*>(QUAD_INDICES.data()) + sizeof(QUAD_INDICES)});
       // 12b's tiles: a 17 x 17 grid over the box (512 triangles).
       constexpr uint64_t GRID = 0xB0F3;
@@ -2328,6 +2337,7 @@ int main(int argc, char** argv) {
       // mask's copy (the game's shadow-map term: 0.5 everywhere), the trace point at the main pass's clear, the bloom's
       // anti-aliasing (the bridge ready, the rays' inputs then); true when the rays traced it.
       std::vector<Ground> tiles;
+      std::optional<Ground> wall;      // 12d's, in the plateau's place
       double depth_scale_error = 0;    // the traces' requests: | |clip w's row| - 1 |, their jitter against the drawn one
       double jitter_error = 0;         // (pixels), and the same without the request's words
       double jitter_error_without = 1;
@@ -2364,10 +2374,18 @@ int main(int argc, char** argv) {
         host->SetRenderState(D3DRS_ZENABLE, TRUE);
         host->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
         DrawGround(host, ground_draw, flat_ps.Get(), ground, &drawn, VIEW_PROJECTION);
-        DrawGround(host, ground_draw, flat_ps.Get(), plateau, &drawn, VIEW_PROJECTION);
+        if (wall.has_value()) {
+          DrawGround(host, ground_draw, flat_ps.Get(), *wall, &drawn, VIEW_PROJECTION, WALL_QUAD);
+        } else {
+          DrawGround(host, ground_draw, flat_ps.Get(), plateau, &drawn, VIEW_PROJECTION);
+        }
         if (replay.recording) {
           record(ground);
-          record(plateau);
+          if (wall.has_value()) {
+            record(*wall, WALL_CORNERS);
+          } else {
+            record(plateau);
+          }
           for (const Ground& tile : tiles) record(tile, GRID, GRID_INDICES, GRID_INDEX_COUNT);
         }
         host->ColorFill(mask_surface.Get(), nullptr, D3DCOLOR_ARGB(255, 128, 128, 128));
@@ -2559,12 +2577,16 @@ int main(int argc, char** argv) {
       CHECK(twattila::rt_scene::Status().find("NRD SIGMA") != std::string::npos);
       tiles.clear();
 
-      // 12d. The s14 texel of the ground's traced bounce, the add-on's own side of it (ShadeGround).
+      // 12d. The s14 texel of the ground's traced bounce, the add-on's own side of it (ShadeGround). The last picture is black: a
+      // surface on the screen sends nothing back. The guides as addon.cpp sets them with this row: without them the helper learns nothing.
+      state.guides = true;
+      main_pass = [&] { CHECK(SUCCEEDED(host->ColorFill(Level(scene.Get()).Get(), nullptr, D3DCOLOR_ARGB(255, 0, 0, 0)))); };
       for (const uint32_t mode : {1u, 2u}) {
         rays = ruse::ray_tracing::State{};
         rays.ground = true;
         rays.bounce = true;
         rays.traced_bounce = mode;
+        rays.guides = true;
         rays.proxy_queue = &proxy_queue;
         rays.toward_sun = {static_cast<float>(toward_sun[0]), static_cast<float>(toward_sun[1]), static_cast<float>(toward_sun[2])};
         rays.ambient_colour = {0.2f, 0.17f, 0.14f};  // the recorded battle's
@@ -2643,6 +2665,103 @@ int main(int argc, char** argv) {
         CHECK(last.answered * 100 >= last.ground * 99 && (mode == 1 || last.lit * 100 >= last.ground * 99));
         CHECK(last.light_right * 100 >= last.ground * 99);
       }
+
+      // 12d's light itself, Path-Traced, against the closed form: the game's ambient, linear, x the share of the sky the ground sees.
+      // `hidden` hides Lambert's form factor of its corners [Lambert 1760: 1 / (2 pi) x the sum over the edges of the angle each
+      // subtends x its plane's normal . the ground's]; what lies behind a surface the screen doesn't show (the plateau's underside)
+      // sends back between nothing and the whole ambient, so there the light has two ends. The bar, written before the run: 4 %, NRD's half
+      // floats cut over 40 frames of history (40 x 2^-10); the median over the pixels, after 200 frames (0.6 % of an older history).
+      const auto light_holds = [&](const char* name, const std::array<std::array<double, 3>, 4>& hidden, bool on_the_screen, const auto& judged) {
+        constexpr int SETTLED_FRAMES = 200;
+        constexpr double BAR = 0.04;
+        const ULONGLONG began = GetTickCount64();
+        int settled = 0;
+        while (settled < SETTLED_FRAMES && GetTickCount64() - began < 90000) {
+          if (play_frame() && rays.bounce_frame == state.frame && ruse::ray_tracing::PathsReplaceAmbient()) {
+            ++settled;
+          } else {
+            Sleep(1);
+          }
+        }
+        const std::vector<uint8_t> bounce = ReadProxy(devices, rays.traced_light.Get(), 8);
+        std::array<std::vector<double>, 3> least;
+        std::array<std::vector<double>, 3> most;
+        double hidden_sum = 0;
+        for (UINT y = 0; y < HEIGHT; ++y) {
+          for (UINT x = 0; x < WIDTH; ++x) {
+            const size_t index = (static_cast<size_t>(y) * WIDTH) + x;
+            const Vector point = HitGround(inverse, ground, x, y).point;
+            if (!judged(index, point)) continue;
+            double share = 0;
+            for (size_t corner = 0; corner < 4; ++corner) {
+              std::array<std::array<double, 3>, 2> ends = {hidden[corner], hidden[(corner + 1) % 4]};
+              for (std::array<double, 3>& end : ends) {
+                for (size_t axis = 0; axis < 3; ++axis) end[axis] -= point[axis];
+              }
+              const auto& [a, b] = ends;
+              const double along = (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
+              const double up = (a[0] * b[1]) - (a[1] * b[0]);
+              const double across = std::hypot((a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), up);
+              if (across > 0) share += std::atan2(across, along) * up / across;
+            }
+            share = std::abs(share) / (2 * std::numbers::pi);
+            hidden_sum += share;
+            for (size_t channel = 0; channel < 3; ++channel) {
+              const double arrived = Half(bounce, (index * 4) + channel) / std::pow(rays.ambient_colour[channel], 2.2f);
+              least[channel].push_back(arrived / (1 - share));
+              most[channel].push_back(on_the_screen ? arrived / (1 - share) : arrived);
+            }
+          }
+        }
+        const size_t pixels = least[0].size();
+        bool right = settled == SETTLED_FRAMES && pixels > SCENE_AREA;
+        std::printf("Path-Traced's light, %s: %zu pixels after %d frames, %.3f of the sky hidden on average; median arrived / wanted", name, pixels, settled,
+                    hidden_sum / static_cast<double>(std::max<size_t>(pixels, 1)));
+        for (size_t channel = 0; channel < 3 && pixels != 0; ++channel) {
+          const auto middle = [](std::vector<double>* values) {
+            std::ranges::nth_element(*values, values->begin() + static_cast<ptrdiff_t>(values->size() / 2));
+            return (*values)[values->size() / 2];
+          };
+          const double low = middle(&least[channel]);
+          const double high = middle(&most[channel]);
+          std::printf(" %.4f (at most %.4f)", high, low);
+          right = right && low >= 1 - BAR && high <= 1 + BAR;  // a NaN is wrong
+        }
+        std::printf("\n");
+        return right;
+      };
+      // The open ground beside the plateau.
+      const double plateau_z = plateau.height;
+      const bool open_ground_right = light_holds("open ground",
+                                                 {{{plateau.box_min[0], plateau.box_min[1], plateau_z},
+                                                   {plateau.box_max[0], plateau.box_min[1], plateau_z},
+                                                   {plateau.box_max[0], plateau.box_max[1], plateau_z},
+                                                   {plateau.box_min[0], plateau.box_max[1], plateau_z}}},
+                                                 false, [&](size_t index, const Vector&) { return expected[index] == 1; });
+      CHECK(open_ground_right);
+      // The ambient counted once: a wall 30 m high and 40 m wide in the plateau's place, its lit side on the screen; the ground 5 to
+      // 12 m before its middle (no part of the wall further than the paths' 50 m). The wall's albedo is rt_guides' UNKNOWN_ALBEDO, .35: with
+      // the ambient added at it once more (run.ps1 -Fault twice) 12 to 22 % brighter.
+      const double wall_x = 0.5 * (ground.box_min[0] + ground.box_max[0]);
+      const double wall_y = 0.5 * (ground.box_min[1] + ground.box_max[1]);
+      const double wall_top = ground.height + 3000.0;
+      wall = Ground{
+          .box_min = {static_cast<float>(wall_x), static_cast<float>(wall_y - 2000.0), ground.box_min[2], 1.f},
+          .box_max = {static_cast<float>(wall_x), static_cast<float>(wall_y + 2000.0), static_cast<float>(wall_top), 1.f},
+          .height = ground.height,
+      };
+      const bool wall_foot_right = light_holds("a wall's foot",
+                                               {{{wall_x, wall_y - 2000.0, ground.height},
+                                                 {wall_x, wall_y + 2000.0, ground.height},
+                                                 {wall_x, wall_y + 2000.0, wall_top},
+                                                 {wall_x, wall_y - 2000.0, wall_top}}},
+                                               true, [&](size_t, const Vector& point) {
+                                                 return point[0] > wall_x - 1200.0 && point[0] < wall_x - 500.0 && std::abs(point[1] - wall_y) < 800.0;
+                                               });
+      CHECK(wall_foot_right);
+      wall.reset();
+      main_pass = {};
+      state.guides = false;
 
       // 12e. A sprite under the paths (OnSpriteDraw with the real helper; sprites.cpp has its picture): the atlas's second
       // layer drawn as each frame starts (one copy over the whole of it, one colour, one normal), a card of it before any
