@@ -958,6 +958,8 @@ void AfterDraw(Context& command, const void*) {
     };
     const uint32_t pixel_hash = hash_of(reshade::api::pipeline_stage::pixel_shader);
     const uint32_t vertex_hash = hash_of(reshade::api::pipeline_stage::vertex_shader);
+    const auto game_pixel_shader =
+        renodx::utils::state::GetBoundShaderPipeline(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache);
     const auto shader = std::ranges::find(SHADERS, pixel_hash, &Shader::hash);
     if (shader == SHADERS.end()) return;
     std::optional<Places> vertex;
@@ -1065,8 +1067,20 @@ void AfterDraw(Context& command, const void*) {
           context->PSGetSamplers(0, SLOTS, bound_samplers.data());
           context->PSSetSamplers(0, SLOTS, samplers.data());
         }
+        // The game's own shader too where the add-on draws with one of its own (mods::shader's on_replace: the context has ours, the
+        // tracked state the game's) [NV: RTX Remix bakes with the game's shaders, rtx_terrain_baker.cpp:507-590].
+        ComPtr<ID3D11PixelShader> bound_pixel_shader;
+        context->PSGetShader(bound_pixel_shader.GetAddressOf(), nullptr, nullptr);
+        auto* game_shader = reinterpret_cast<ID3D11PixelShader*>(game_pixel_shader.handle);
+        const bool is_replaced = shader->pass == Pass::LAYER && game_shader != nullptr && game_shader != bound_pixel_shader.Get();
+        if (is_replaced) {
+          context->PSSetShader(game_shader, nullptr, 0);
+        }
         if (!DrawIntoLevels(device.Get(), context, shader->pass, *vertex, *pixel, &bake, [&]() { frame_history::DrawAgain(context, command.arguments); })) {
           internal::NoteFault(Fault::CONSTANTS, "a copy of the game's constants could not be made: no levels in that frame.");
+        }
+        if (is_replaced) {
+          context->PSSetShader(bound_pixel_shader.Get(), nullptr, 0);
         }
         if (is_biased) {
           context->PSSetSamplers(0, SLOTS, bound_samplers.data());

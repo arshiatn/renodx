@@ -12,6 +12,8 @@
 //   A predicate of the game's that skips its draws, and an output view beside its targets: the frame's levels pass (i), both stay bound.
 //   A shader is made while the bake's lock is held; a draw that waits for the pipelines' map holds none of the bake's locks.
 //   A layer drawn again reads through the game's samplers, not the upscaler's biased clones: the same numbers as without clones.
+//   Sharper Ground through its real switch (sharper_ground.hpp, mods::shader): off, every ground layer's draw has the game's shader, on, all have
+//   the add-on's, off again, the game's; the levels are the same bytes in all three.
 // `planted`: the same program with run.ps1's faults, each of which must fail its cell. `in_flight`: the levels let go while the card
 // may still read them (else the test waits for the card first).
 //
@@ -26,6 +28,10 @@
 #include <string_view>
 
 #include "test/tw_particle_history/mock_reshade.hpp"
+#ifndef SHARPER_GROUND_HEADER
+#define SHARPER_GROUND_HEADER "../../src/games/twattila/sharper_ground.hpp"
+#endif
+#include SHARPER_GROUND_HEADER
 #include "./tests.cpp"
 
 namespace action = renodx::utils::command_action;
@@ -67,8 +73,22 @@ struct WithPrivateData : Base {
   }
   void set_private_data(const uint8_t guid[16], const uint64_t value) override { data[Key(guid)] = value; }
 };
-using GameDevice = WithPrivateData<mock::Device>;
+struct GameDevice : WithPrivateData<mock::Device> {
+  std::vector<ComPtr<ID3D11PixelShader>> own_shaders;  // the add-on's, which mods::shader asks for when the game makes its own
+  bool create_pipeline(reshade::api::pipeline_layout, uint32_t, const reshade::api::pipeline_subobject* subobjects, reshade::api::pipeline* out_pipeline) override {
+    const auto& code = *static_cast<const reshade::api::shader_desc*>(subobjects->data);
+    auto& shader = own_shaders.emplace_back();
+    CHECK_HR(::device->CreatePixelShader(code.code, code.code_size, nullptr, shader.GetAddressOf()));
+    *out_pipeline = {reinterpret_cast<uint64_t>(shader.Get())};
+    return true;
+  }
+  void destroy_pipeline(reshade::api::pipeline) override {}
+};
 struct GameCommands : WithPrivateData<mock::CommandList> {
+  // Of the add-on's pixel shaders alone: no event of ReShade's follows.
+  void bind_pipeline(reshade::api::pipeline_stage, reshade::api::pipeline pipeline) override {
+    native->PSSetShader(reinterpret_cast<ID3D11PixelShader*>(pipeline.handle), nullptr, 0);
+  }
   void draw(uint32_t vertices, uint32_t instances, uint32_t first_vertex, uint32_t first_instance) override {
     native->DrawInstanced(vertices, instances, first_vertex, first_instance);
   }
@@ -133,6 +153,10 @@ static BOOL skipping_value = FALSE;
 static ComPtr<ID3D11Predicate> game_predicate;  // bound at every draw, with an output view beside the targets
 static bool predicate_seen = true;              // the snapshots tell both from none
 
+// The ground's layer draws (Sharper Ground's), and how many of them left another shader than the game's bound.
+static int layer_draws = 0;
+static int own_draws = 0;
+
 static bool ReportDraw(UINT count, bool indexed) {
   std::array<ID3D11SamplerState*, lod_bias::SLOTS> game_samplers = {};
   if (upscaler_biases) {
@@ -161,7 +185,17 @@ static bool ReportDraw(UINT count, bool indexed) {
       context->Draw(count, 0);
     }
   }
-  glue_state_changes += (TakeSnapshot() == before ? 0 : 1);
+  bool is_own = false;
+  if (renodx::utils::state::GetCurrentShaderHash(commands.get(), Stage::pixel_shader) == twattila::sharper_ground::SHADERS[0]) {
+    ComPtr<ID3D11PixelShader> bound;
+    context->PSGetShader(bound.GetAddressOf(), nullptr, nullptr);
+    is_own = reinterpret_cast<uint64_t>(bound.Get()) != renodx::utils::state::GetBoundShaderPipeline(commands.get(), Stage::pixel_shader).handle;
+    ++layer_draws;
+    own_draws += (is_own ? 1 : 0);
+  }
+  if (!is_own) {
+    glue_state_changes += (TakeSnapshot() == before ? 0 : 1);
+  }
   if (game_predicate) {
     context->SetPredication(nullptr, FALSE);
     bind_output(nullptr);
@@ -375,6 +409,7 @@ static void LetDeviceGo() {
   class_buffer.Reset();
   probe_buffer.Reset();
   no_number.Reset();
+  game_device->own_shaders.clear();
   game_device->native.Reset();
   commands->native.Reset();
   chain.Reset();
@@ -415,9 +450,19 @@ int main(int count, char** arguments) {
   for (const auto& shader : terrain::SHADERS) {
     action::Register(CountedOnDraw, {.shader_hash = shader.hash, .command_types = action::COMMAND_TYPE_DIRECT_DRAW});
   }
-  action::Use(DLL_PROCESS_ATTACH);
+  // Sharper Ground's entries, with a shader that writes 0 in the real one's place.
+  constexpr std::string_view SOURCE = "void main(out float4 a : SV_Target0, out float4 b : SV_Target1, out float4 c : SV_Target2) { a = b = c = 0.f; }";
+  ComPtr<ID3DBlob> own_code;
+  CHECK_HR(D3DCompile(SOURCE.data(), SOURCE.size(), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, own_code.GetAddressOf(), nullptr));
+  renodx::mods::shader::CustomShaders custom_shaders;
+  for (const uint32_t hash : twattila::sharper_ground::SHADERS) {
+    custom_shaders[hash] = renodx::mods::shader::CreateCustomShader(hash, {static_cast<const uint8_t*>(own_code->GetBufferPointer()), own_code->GetBufferSize()});
+  }
+  twattila::sharper_ground::SetUp(&custom_shaders);
+  renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders);
   hooks = {.made = ReportShader, .bound = ReportBind, .draw = ReportDraw};
   const auto set_up = [&]() {
+    Fire<Event::init_device>(static_cast<reshade::api::device*>(game_device.get()));
     Fire<Event::init_command_list>(static_cast<reshade::api::command_list*>(commands.get()));
     SetUp(count, arguments, false);
     game_device->native = device;
@@ -598,6 +643,34 @@ int main(int count, char** arguments) {
          biased.all_ground.colour_mean == unbiased.all_ground.colour_mean && biased.all_ground.colour_95 == unbiased.all_ground.colour_95
              && biased.all_ground.gloss_mean == unbiased.all_ground.gloss_mean);
     Present();
+  }
+
+  // 6b. Sharper Ground, behind the frames in which the ground's heights still moved the levels' depths.
+  {
+    const auto draw_with = [&](float row) {
+      twattila::sharper_ground::row = row;
+      layer_draws = 0;
+      own_draws = 0;
+      GameFrame(view_a);
+      output = HandOver();
+      Require(IsBaked(output), "a baked frame");
+      std::vector<std::vector<uint8_t>> bytes;
+      for (const auto& sum : runtime.bake.sums) bytes.push_back(ReadTexture(sum.Get()));
+      Present();
+      std::printf("  Sharper Ground at %.0f: %d of %d layer draws with the add-on's shader\n", row, own_draws, layer_draws);
+      return bytes;
+    };
+    const auto game_levels = draw_with(0.f);
+    bar("Sharper Ground off: the game's shader draws the ground", layer_draws != 0 && own_draws == 0);
+    draw_with(1.f);
+    cell("on: the add-on's shader draws it, and is bound still after the bake's own draws", layer_draws != 0 && own_draws == layer_draws);
+    // Not 1: the planted switch is off there, and this cell needs the add-on's shader.
+    const auto own_levels = draw_with(2.f);
+    Require(own_draws == layer_draws, "the add-on's shader at 2");
+    cell("with the add-on's shader in the layers' draws the levels are the game's, byte for byte", own_levels == game_levels);
+    const auto levels_after = draw_with(0.f);
+    bar("off again: the game's shader", layer_draws != 0 && own_draws == 0);
+    bar("two frames of the game's shader give the same levels", levels_after == game_levels);
   }
 
   // A predicate that skips the game's draws, and an output view beside its targets.

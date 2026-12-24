@@ -804,6 +804,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                           "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
                           "0: off."});
+    page.Take({.match = "SharperGround", .section = section, .shown = always, .only_some_games = true});
     const auto cmaa = [b] { return b.aa->method == 2.f; };
     page.Add(MoreOptions(section, &more_aa, [b] { return feature_settings::Upscaling(*b.aa) || b.aa->method == 2.f; }));
     const auto more_rays = more(&more_aa, extra_rays);
@@ -1865,6 +1866,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   if (b.lod_bias_trilinear != nullptr) {
     page_defaults.emplace_back("AntiAliasingTextureLodBiasTrilinear", 1.f);
   }
+  // A look of its own in that section: every preset puts it back too (a game without the row skips it).
+  page_defaults.emplace_back("SharperGround", 0.f);
   for (const std::string& section : Sections()) renodx::utils::settings::section_tints.emplace_back(section, TITLE_TINT);
 }
 

@@ -59,13 +59,14 @@ if ($Step -ne 'run') {
   & $clang @options "$PSScriptRoot\tests.cpp" /Fe:terrain_bake.exe /link /OPT:REF /OPT:ICF @libraries
   if ($LASTEXITCODE -ne 0) { throw 'The terrain bake test did not compile' }
   # The glue's faults: the hashes asked for under the lock, a shader's making waiting for that lock, the game's biased samplers left on,
-  # the levels kept past their device, the new size made in the frame that let the old one go, callbacks with the setting off, the redraws
-  # under the game's predicate, the handles sent only for new textures, and those not counted as new where the slices or the frame after the levels went made them. (The program itself keeps a view of the old levels.)
+  # the levels kept past their device, the new size made in the frame that let the old one go, callbacks with the setting off, the layers drawn with
+  # the add-on's shader left bound, Sharper Ground's switch not heard at 1, the redraws under the game's predicate, the handles sent only for new textures, and those not counted as new where the slices or the frame after the levels went made them. (The program itself keeps a view of the old levels.)
   Copy-Planted (Join-Path $game 'rt_terrain_bake.hpp') (Join-Path $planted 'rt_terrain_bake.hpp') @(
     @("    const auto hash_of = [&]", "    const std::unique_lock planted_lock(internal::runtime.mutex);`n    const auto hash_of = [&]"),
     @("    const std::unique_lock lock(runtime.mutex);`n    if (runtime.size == 0) return;", '    if (runtime.size == 0) return;'),
     @("    const std::unique_lock lock(shader_places.mutex);`n    (is_vertex", "    const std::unique_lock planted_lock(runtime.mutex);`n    const std::unique_lock lock(shader_places.mutex);`n    (is_vertex"),
     @('is_biased = slots->tracking;', 'is_biased = false;'),
+    @('const bool is_replaced = shader->pass', 'const bool is_replaced = false && shader->pass'),
     @('if (runtime.device == native) {', 'if (false) {'),
     @('if (runtime.freed_frame == runtime.frame) return;', ''),
     @('if (!internal::is_on.load(std::memory_order_relaxed)) return {};', ''),
@@ -73,12 +74,14 @@ if ($Step -ne 'run') {
     @('output.send_sums = !last_was_read || held_generation != runtime.generation;', 'static uint32_t sent = 0; output.send_sums = std::exchange(sent, runtime.generation) != runtime.generation;'),
     @('if (bake.slices != slices_before) {', 'if (false) {'),
     @("runtime.device = device.Get();`n            ++runtime.generation;", "runtime.device = device.Get();`n            runtime.generation = 1;"))
+  Copy-Planted (Join-Path $game 'sharper_ground.hpp') (Join-Path $planted 'sharper_ground.hpp') @(, @('return row != 0.f;', 'return row > 1.f;'))
   $external = Join-Path $repairRoot 'external'
   $options += '/bigobj', '-Wno-deprecated-declarations', '/I', $repairRoot, '/I', $Include, '/I', $game, '/I', "$external\reshade"
   foreach ($library in 'frozen', 'Detours', 'gtl') { $options += '/I', "$external\$library\include" }
   $libraries += "$external\Detours\lib.X64\detours.lib", 'advapi32.lib', 'd3d12.lib'
-  foreach ($glue in @('terrain_glue.exe', (Join-Path $game 'rt_terrain_bake.hpp')), @('terrain_glue_planted.exe', (Join-Path $planted 'rt_terrain_bake.hpp'))) {
-    & $clang @options "/DTERRAIN_BAKE_HEADER=<$($glue[1].Replace('\', '/'))>" "$PSScriptRoot\glue_tests.cpp" "/Fe:$($glue[0])" /link /OPT:REF /OPT:ICF @libraries
+  foreach ($glue in @('terrain_glue.exe', $game), @('terrain_glue_planted.exe', $planted)) {
+    $headers = $glue[1].Replace('\', '/')
+    & $clang @options "/DTERRAIN_BAKE_HEADER=<$headers/rt_terrain_bake.hpp>" "/DSHARPER_GROUND_HEADER=<$headers/sharper_ground.hpp>" "$PSScriptRoot\glue_tests.cpp" "/Fe:$($glue[0])" /link /OPT:REF /OPT:ICF @libraries
     if ($LASTEXITCODE -ne 0) { throw "$($glue[0]) did not compile" }
   }
   if ($Step -eq 'build') { exit 0 }

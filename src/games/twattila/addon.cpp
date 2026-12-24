@@ -95,6 +95,7 @@
 #include "./scene_exposure.hpp"
 #include "./screen_space_shadows.hpp"
 #include "./shadow_pass.hpp"
+#include "./sharper_ground.hpp"
 #include "./start_files.hpp"
 // RENODX_TW_SET's key "memory": the constant buffer ring's own reservations beside the address space.
 #define RENODX_TEST_HOOKS_MEMORY twattila::buffer_pool::Reserved
@@ -380,6 +381,7 @@ void BuildRuntimeData() {
       renodx::utils::log::i("[Total War] Sun disc jitter: off (RENODX_TW_TEST_SUN_JITTER): the game's shader");
     }
   }
+  twattila::sharper_ground::SetUp(&custom_shaders);
 
   // Settings ////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // PsychoV31 sliders: 0 - max, 1 = its own (PsychoV35's: twattila/psycho35_settings.hpp).
@@ -3770,6 +3772,18 @@ void ConfigureAddon() {
       .max = 2.f,
       .format = "%.2f",
   });
+  if constexpr (ATTILA64) {
+    settings.push_back(new renodx::utils::settings::Setting{
+        .key = "SharperGround",
+        .binding = &twattila::sharper_ground::row,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Sharper Ground (Experimental)",
+        .section = twattila::feature_settings::AA_SECTION,
+        .tooltip = "Keeps stones and grass blades crisp where ground textures blend, in battles and on the campaign map.\n"
+                   "Does nothing at the lowest Terrain setting.",
+    });
+  }
 
   // Appended Settings (Output)
   {
