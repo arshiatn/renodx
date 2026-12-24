@@ -114,6 +114,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -2429,21 +2430,21 @@ int main(int argc, char** argv) {
       CHECK(execute());
       constexpr float FOCAL = 2.f * 10.f / (DOWN * PIXEL);
       const std::array<std::array<float, 4>, 4> down = {{{FOCAL * DOWN / ACROSS, 0.f, 0.f, 0.f}, {0.f, 0.f, FOCAL, 0.f}, {0.f, -1.f, 0.f, 9.f}, {0.f, -1.f, 0.f, 10.f}}};
-      const auto soft_holds = [&](const Shadow& shadow, const std::vector<std::wstring>& defines) {
+      const auto soft_holds = [&](const Shadow& shadow, const std::vector<std::wstring>& defines) -> std::optional<bool> {
         for (size_t index = 0; index < rays.size(); ++index) {
           const size_t thing = index % ACROSS - LINE;  // before LINE: past every thing
           rays[index] = (thing < shadow.things.size()) ? shadow.things[thing] : std::array<float, 2>{1.f, 0.f};
         }
         fill(rays_texture.Get(), rays.data(), 8);
         Pass soft;
-        CHECK(make_pass(L"rt_soft.cs_6_5.hlsl", defines, &soft));
+        if (!make_pass(L"rt_soft.cs_6_5.hlsl", defines, &soft)) return std::nullopt;
         bind_pass(&soft, {{"positions", ground_texture.Get()}, {"sun", overhead_texture.Get()}, {"sun_rays", rays_texture.Get()}, {"visibility", light_texture.Get()}});
         set_uint(&soft, "Settings", "width", ACROSS);
         set_uint(&soft, "Settings", "height", DOWN);
         set_float(&soft, "Settings", "sun_cone", CONE);
         set_constant(&soft, "Paths", "view_projection", down.data(), sizeof(down));
-        CHECK(execute());
-        CHECK(dispatch(&soft, ACROSS, DOWN));
+        if (!execute()) return std::nullopt;
+        if (!dispatch(&soft, ACROSS, DOWN)) return std::nullopt;
         const std::vector<uint8_t> texels = read(light_texture.Get(), 2);
         double taken = 0.0;
         uint32_t columns = 0;
@@ -2459,9 +2460,9 @@ int main(int argc, char** argv) {
         return right;
       };
       const std::vector<std::wstring> none;
-      const bool both_things = soft_holds(shadows[0], none);
-      const bool right = soft_holds(shadows[1], none) && both_things;
-      const bool seen = !soft_holds(shadows[0], {L"CONTROL_SOFT_MOSTLY_BLOCKED"});
+      const bool both_things = soft_holds(shadows[0], none) == true;
+      const bool right = soft_holds(shadows[1], none) == true && both_things;
+      const bool seen = soft_holds(shadows[0], {L"CONTROL_SOFT_MOSTLY_BLOCKED"}) == false;
       std::printf("%s 5 SC3 the penumbra of a thing thinner than half a pixel %s; CONTROL the mostly dark pixels alone %s\n", (right && seen) ? "PASS" : "FAIL",
                   right ? "holds" : "FAILS", seen ? "fails" : "is NOT seen");
       if (!right || !seen) ++failures;
