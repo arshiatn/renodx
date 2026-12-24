@@ -1767,6 +1767,7 @@ static void TestKinds() {
     bool known = false;
     bool cut = false;
     bool other_texture = false;  // the ocean's second texture is another one from here on
+    bool no_unit_tables = false;  // as if only sails and cloths had drawn until now
   };
   constexpr UINT PAGE = 256;
   const auto run = [](const Row& row, const std::vector<Step>& steps) {
@@ -1844,6 +1845,17 @@ static void TestKinds() {
       BeginFrame(Camera(0.05f * static_cast<float>(index), 1.5f, -20.f), 0.1f);
       cut_told = step.cut;
       if (step.other_texture) make(3, PAGE / 2);
+      if (step.no_unit_tables) {
+        auto& objects = om::internal::state.objects;
+        objects.bone_srvs = {};
+        objects.bone_uavs = {};
+        objects.bone_key_srvs = {};
+        objects.bone_key_uavs = {};
+        objects.bone_entry_srvs = {};
+        objects.bone_entry_uavs = {};
+        objects.unit_records.Reset();
+        objects.unit_records_srv.Reset();
+      }
       // Where the game's shader has the vertex under last frame's camera, as it was then and as it is now.
       fill(index == 0 ? 0 : index - 1);
       const auto then = game_position(camera_before, time_before);
@@ -1879,21 +1891,34 @@ static void TestKinds() {
     if (!good) std::printf("     written / expected, x then y a frame:%s\n", errors.c_str());
     std::string named;
     for (const Step& step : steps) named += (named.empty() ? "" : ", ") + step.name;
-    Check(control_header.empty() ? good : !good, (control_header.empty() ? "T-WORD " : "CONTROL T-WORD " + control_header + " must fail: ") + row.name,
+    const bool must_hold = control_header.empty() || control_header == "unit_tables_always";
+    Check(must_hold ? good : !good, (must_hold ? "T-WORD " : "CONTROL T-WORD " + control_header + " must fail: ") + row.name,
           std::format("{} ({}), the value's largest error {:.2e} px (bar 1e-2), the camera's alone up to {:.2f} px off where known", words, named, largest, apart));
+    // (OLD21 S3, 12-24, before its first run) the units' bone pool and records, 148 MiB: made by a soldier's draw, not by a cloth's.
+    if (row.kind == om::MotionKind::UNIT || row.kind == om::MotionKind::DEFORMED) {
+      const auto& objects = om::internal::state.objects;
+      const bool units = objects.bone_uavs[0] && objects.bone_uavs[1] && objects.unit_records;
+      const bool none = !objects.bone_uavs[0] && !objects.bone_uavs[1] && !objects.unit_records;
+      const bool right = objects.placement_key_uavs[0] && (row.kind == om::MotionKind::UNIT ? units : none);
+      Check(control_header == "unit_tables_always" ? !right : right, (control_header == "unit_tables_always" ? "CONTROL T-WORD unit_tables_always must fail: " : "T-WORD the units' tables only with units: ") + row.name, (none ? "not made" : "made"));
+    }
   };
   const std::vector<Step> steps = {{"a first frame"}, {"a past", true}, {"a past", true}, {"a cut", false, true}, {"the frame after it", true}, {"a past", true}};
   // The wind moves a leaf that stands: last frame's time is its past, drawn then or not.
   std::vector<Step> wind = steps;
   wind[0].known = true;
+  // The units' tables made when the placements' stand already: that frame has no past, the next has it again.
+  std::vector<Step> soldier = steps;
+  soldier.push_back({"the units' tables only now", false, false, false, true});
+  soldier.push_back({"the frame after it", true});
   std::vector<Step> ocean = steps;
   ocean.push_back({"one texture without a past", false, false, true});
   ocean.push_back({"the frame after it", true});
-  const bool cloth_alone = control_header == "anchors_bound" || control_header == "views_kept";
+  const bool cloth_alone = control_header == "anchors_bound" || control_header == "views_kept" || control_header == "unit_tables_always";
   const bool ocean_alone = control_header == "mixed_textures";
   if (!cloth_alone && !ocean_alone) {
     run(LEAF, wind);
-    run(SOLDIER, steps);
+    run(SOLDIER, soldier);
   }
   if (!ocean_alone) run(CLOTH, steps);
   if (!cloth_alone) run(OCEAN, ocean);
