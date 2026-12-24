@@ -6,7 +6,7 @@
 // Warhammer III's frame below 100 % with the upscaler before the tone mapper (README.md), on the graphics card at a display of 3840x2160:
 // the whole add-on (addon.cpp) with its own table of hooks around the shaders the player runs (its own where it replaces one, else the
 // game's), a stand-in for the helper that answers a known picture. Arguments: the folder with the game's shaders, a folder for the
-// pictures, then the parts to run (numbers of cells, window, stop, inputs, rows, old; none: all but old). Bars, set before any run:
+// pictures, then the parts to run (numbers of cells, window, stop, inputs, rows, guide, old; none: all but old). Bars, set before any run:
 // H1 The frame at 99, 67 and 50 % is the add-on's frame at 100 % on that picture with the same nearest G-buffer: every value within
 //    1 / 1023; within 2 / 1023 where the distortion is not 0 (on a picture of slow waves: the card's filter rounds every place to 1 / 256
 //    of a texel, 1 / 256 of the step between two texels in the picture), there in the tone mapper's own picture: the game's edge smoothing
@@ -28,6 +28,10 @@
 // H7 The motion is the game's velocity x (-0.5, 0.5) x the render size, bit for bit as with the upscaler after the tone mapper; so is
 //    the sharpening's share. Ray Reconstruction's particle layer: layer.rgb + (1 - layer.a) x colour is the picture with its particles
 //    within 1 / 1024, its depth of field guide the brightness the blur added. The Motion Debug View colours a moving object in its place.
+// H8 The depth of field's guide through the game's three passes and the add-on's hook, at 50 and 100 %, over a picture that moves each
+//    frame, with heat haze of 3 pixels in its right half: 0 within 1 / 1024 everywhere where nothing is blurred; with blur on both
+//    sides the brightness of (the blurred picture - the picture as the first pass left it) within 1 / 1024. Shown: the haze moved
+//    at least 10,000 pixels by more than 0.05, and with blur the guide passes 0.05 at 10,000 pixels.
 
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -67,6 +71,9 @@ constexpr uint32_t UP_SHADER = 0xF632E451;
 constexpr uint32_t TONE_MAPPER = 0xE2EE82F8;
 constexpr uint32_t RESOLVE_SHADER = 0x55E539AD;
 constexpr uint32_t SHARPEN_SHADER = 0x9D3602F2;
+constexpr uint32_t SPLIT_SHADER = 0x2A0D335C;       // the depth of field's three passes
+constexpr uint32_t BACKGROUND_SHADER = 0xC7EBC4DD;
+constexpr uint32_t FOREGROUND_SHADER = 0x6307144B;
 constexpr UINT BLOOM_LEVELS = 5;
 constexpr UINT SCENE_BIND = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS;
 constexpr size_t CAMERA_FLOATS = 264;
@@ -397,6 +404,7 @@ struct Frame {
   bool second_luts = true;
   float bloom = .6f;
   float brightness = 1.1f;
+  std::function<void()> before_taa = nullptr;
 };
 
 struct Bound {
@@ -460,11 +468,13 @@ static void Run(const Command& command) {
   context->ClearState();
   const bool compute = command.groups[0] != 0;
   const bool marker = command.shader == MARKER_SHADER;
+  const bool blur = command.shader == BACKGROUND_SHADER || command.shader == FOREGROUND_SHADER;
   for (const auto& [slot, buffer] : command.buffers) {
     context->PSSetConstantBuffers(slot, 1, buffer.GetAddressOf());
     context->CSSetConstantBuffers(slot, 1, buffer.GetAddressOf());
   }
   context->PSSetConstantBuffers(SHADER_INJECTION_SLOT, 1, world.injection.GetAddressOf());
+  if (blur) context->CSSetConstantBuffers(SHADER_INJECTION_SLOT, 1, world.injection.GetAddressOf());
   std::array<ID3D11SamplerState*, 8> samplers;
   samplers.fill(world.sampler.Get());
   context->PSSetSamplers(0, 8, samplers.data());
@@ -495,6 +505,7 @@ static void Run(const Command& command) {
   actions::CallbackResult<decltype(draw)> followed;
   actions::CallbackResult<decltype(dispatch)> resolved;
   if (command.shader == TAA_SHADER || command.shader == TAA_HIGH_SHADER) resolved = place::OnTaa(dispatch);
+  if (command.shader == SPLIT_SHADER) resolved = place::OnDepthOfField(dispatch);
   if (!compute && place::whole_picture.load()) followed = place::OnWholePictureDraw(draw);
   const auto custom = custom_shaders.find(command.shader);
   const bool hooked = custom != custom_shaders.end();
@@ -503,6 +514,7 @@ static void Run(const Command& command) {
   std::array<float, (sizeof(ShaderInjectData) + 15) / 16 * 4> values = {};
   std::memcpy(values.data(), &shader_injection, sizeof(shader_injection));
   context->UpdateSubresource(world.injection.Get(), 0, nullptr, values.data(), 0, 0);
+  if (blur) CHECK("setup", hooked && custom->second.on_replace(&game_list));  // ours runs only with its table
   if (drawn && compute) context->Dispatch(command.groups[0], command.groups[1], 1);
   if (drawn && !compute) context->DrawInstanced(marker ? MARKER_CORNERS : 3, marker ? 2 : 1, 0, 0);
   if (command.after != nullptr) command.after();
@@ -566,6 +578,7 @@ static void Play(Chain& chain, const Frame& frame) {
   const ComPtr<ID3D11Buffer>& camera = frame.updated_camera ? chain.camera_updated : chain.camera;
   UploadCamera(chain, frame, true);
   if (frame.sky) render_scale::Set(share_x, share_y);
+  if (frame.before_taa != nullptr) frame.before_taa();
   Run({.shader = frame.taa,
        .inputs = {{0, chain.depth.srv.Get()}, {1, chain.moment.srv.Get()}, {2, chain.velocity.srv.Get()}, {3, chain.history.srv.Get()}, {4, chain.colour.srv.Get()},
                   {5, chain.resolved_known.srv.Get()}, {6, chain.last_moment.srv.Get()}, {7, chain.velocity.srv.Get()}},
@@ -1298,6 +1311,106 @@ int main(int argc, char** argv) {
       bridge.guides = false;
       bridge.rr_extra = 0;
     }
+  }
+
+  if (wanted("guide")) {
+    using namespace twattila::dlaa_bridge;
+    SetPicture(4.f);
+    for (const Size size : {SIZES[0], Size{WIDTH, HEIGHT}}) {
+      Chain chain = MakeChain(size.width, size.height, size.width, size.height);
+      Pick(Upscaler::L);
+      settings_now.ray_reconstruction = true;
+      settings_now.reflection_distance_hint = false;
+      bridge.guides = true;
+      bridge.rr_extra = 1u << RR_EXTRA_DOF_GUIDE;
+      dlss::rr_particle_layer_row = 0.f;
+      dlss::rr_dof_guide_row = 1.f;
+      shader_injection.dof = 1.f;
+      const Made guide = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+      bridge.rr_extra_textures[RR_EXTRA_DOF_GUIDE] = {.texture = guide.texture, .srv = guide.srv, .uav = guide.uav};
+      const Made foreground_size = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT, SCENE_BIND);
+      const Made background_size = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT, SCENE_BIND);
+      const Made interface_size = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT, SCENE_BIND);
+      constexpr std::array<float, 4> NONE = {};
+      context->ClearUnorderedAccessViewFloat(interface_size.uav.Get(), NONE.data());
+      const Made sharp = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND);
+      const Made layer = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND);
+      const Made sharp_copy = Make(WIDTH, HEIGHT, HALF_FORMAT, D3D11_BIND_SHADER_RESOURCE);
+      // The pass moves by offset x 0.02 x the rendered size: 3 whole pixels each way, a tenth over against the cut to whole ones.
+      std::vector<Texel> haze(size_t{WIDTH} * HEIGHT);
+      for (size_t index = 0; index < haze.size(); ++index) {
+        if (index % WIDTH >= size.width / 2) haze[index] = {ToHalf(3.1f / (.02f * static_cast<float>(size.width))), ToHalf(3.1f / (.02f * static_cast<float>(size.height))), 0, 0};
+      }
+      const Made distortion = Make(WIDTH, HEIGHT, HALF_FORMAT, D3D11_BIND_SHADER_RESOURCE, haze.data(), WIDTH * sizeof(Texel));
+      const auto depth_of_field = Constants(std::vector<float>(size_t{38} * 4, 0.f));
+      const auto kernel = Constants({13.f, 0.f, 0.f, 0.f});  // a size of 1: a radius of 11.25 pixels at the display's
+
+      struct Focus {
+        const char* name;
+        std::array<float, 6> info;  // its depth and width (not read), near, nearest, far, farthest
+        bool blurs;
+      };
+      // The scene's depth: 0.3 at the wall, else 0.6 to 0.93.
+      for (const Focus& focus : {Focus{"nothing blurred", {0.f, 0.f, -1.f, -2.f, 2.f, 3.f}, false}, Focus{"both sides blurred", {0.f, 0.f, .4f, .2f, .62f, .9f}, true}}) {
+        const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(focus.info), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+                                        .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = sizeof(focus.info)};
+        const D3D11_SUBRESOURCE_DATA data = {.pSysMem = focus.info.data()};
+        ComPtr<ID3D11Buffer> focus_buffer;
+        ComPtr<ID3D11UnorderedAccessView> focus_view;
+        REQUIRE(SUCCEEDED(device->CreateBuffer(&desc, &data, focus_buffer.GetAddressOf())));
+        REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(focus_buffer.Get(), nullptr, focus_view.GetAddressOf())));
+        Forget();
+        ClearHistory(chain);
+        std::vector<Texel> scene(size_t{WIDTH} * HEIGHT);
+        for (UINT index = 0; index < 3; ++index) {
+          // Bars and rows of light on dark ground, 7 pixels further each frame.
+          for (UINT y = 0; y < HEIGHT; ++y) {
+            for (UINT x = 0; x < WIDTH; ++x) {
+              const bool lit = ((x + (index * 7)) / 20) % 3 == 0 || (y / 15) % 5 == 0;
+              scene[(size_t{y} * WIDTH) + x] = {ToHalf(lit ? .8f : .05f), ToHalf(lit ? .6f : .04f), ToHalf(lit ? .3f : .08f), ToHalf(1.f)};
+            }
+          }
+          place::state.guides_frame = place::state.frame;
+          play(chain, {.before_taa = [&] {
+                 context->UpdateSubresource(chain.colour.texture.Get(), 0, nullptr, scene.data(), WIDTH * sizeof(Texel), 0);
+                 const std::array<UINT, 2> groups = {(size.width + 31) / 32, (size.height + 31) / 32};
+                 Run({.shader = SPLIT_SHADER,
+                      .inputs = {{0, chain.scene_depth.srv.Get()}, {1, distortion.srv.Get()}, {2, world.white.srv.Get()}, {3, chain.colour.srv.Get()}},
+                      .outputs = {{0, focus_view.Get()}, {1, foreground_size.uav.Get()}, {2, background_size.uav.Get()}, {3, sharp.uav.Get()}, {4, layer.uav.Get()}},
+                      .buffers = {{0, chain.camera}, {1, depth_of_field}},
+                      .groups = groups,
+                      .after = [&] { context->CopyResource(sharp_copy.texture.Get(), sharp.texture.Get()); }});
+                 Run({.shader = BACKGROUND_SHADER, .inputs = {{0, layer.srv.Get()}, {1, background_size.srv.Get()}, {2, interface_size.srv.Get()}}, .outputs = {{0, sharp.uav.Get()}}, .buffers = {{0, kernel}}, .groups = groups});
+                 Run({.shader = FOREGROUND_SHADER, .inputs = {{0, sharp.srv.Get()}, {1, foreground_size.srv.Get()}, {2, interface_size.srv.Get()}}, .outputs = {{0, chain.colour.uav.Get()}}, .buffers = {{0, kernel}}, .groups = groups});
+               }});
+        }
+        CHECK("setup", place::state.evaluated_frame + 1 == place::state.frame && shared.ray_reconstruction != 0);
+        const auto blurred = Halves(chain.colour.texture.Get());
+        const auto before = Halves(sharp_copy.texture.Get());
+        UINT width = 0;
+        UINT height = 0;
+        const auto guides = ReadBack(guide.texture.Get(), 2, &width, &height);
+        double worst = 0.;
+        size_t moved = 0;
+        size_t lit = 0;
+        for (UINT y = 0; y < size.height; ++y) {
+          for (UINT x = 0; x < size.width; ++x) {
+            const size_t index = (size_t{y} * WIDTH) + x;
+            uint16_t value = 0;
+            std::memcpy(&value, &guides[index * 2], 2);
+            const double written = FromHalf(value);
+            const auto added = [&](size_t channel) { return double{FromHalf(blurred[index][channel])} - FromHalf(before[index][channel]); };
+            worst = std::max(worst, std::abs(written - (focus.blurs ? (added(0) + (2. * added(1)) + added(2)) / 4. : 0.)));
+            lit += (std::abs(written) > .05) ? 1 : 0;
+            moved += (std::abs(FromHalf(before[index][1]) - FromHalf(scene[index][1])) > .05f) ? 1 : 0;
+          }
+        }
+        std::printf("H8 %ux%u, %s: the guide is off by %.6f at most (bar 0.000977), over 0.05 at %zu pixels, the haze moved %zu\n", size.width, size.height, focus.name, worst, lit, moved);
+        CHECK("H8", worst < 1. / 1024. && moved >= 10000 && (!focus.blurs || lit >= 10000));
+      }
+    }
+    bridge.guides = false;
+    bridge.rr_extra = 0;
   }
 
   if (asked("old")) {
