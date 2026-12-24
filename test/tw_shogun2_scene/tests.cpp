@@ -33,6 +33,8 @@
 //    interface's in a battle, where a naval battle draws 0xA406D4BE see-through), upgraded by a clone, drawn to by either's handle,
 //    on the back buffer, on a target nobody saw being made and without a target; not on the scene's own 16-bit target. The callback
 //    itself, from the draw's first bound view, for both of their shaders.
+// 5. The reflections' lobe (TestSquaredLobe, the add-on's text): RaySettings asks for Squared Lobe, as rt_guides tells linear roughness,
+//    and Softer Water has its value for that lobe. CONTROL: each line taken out is seen.
 // The D3D11 debug layer (where installed) stays silent.
 // tests.exe <the game's csos> [plain: no debug layer, as players run it]
 #include <windows.h>
@@ -961,6 +963,33 @@ void TestMenuFigures() {
   }
 }
 
+void TestSquaredLobe() {
+  struct Line {
+    const char* file;
+    const char* text;
+    const char* to;  // the line stands before this one
+  };
+  constexpr std::array<Line, 3> LINES = {{
+      {"addon.cpp", "\n  rays.reflection_squared_lobe = true;", "\n  return rays;"},
+      {"ray_tracing.hpp", "\nconstexpr float WATER_SOFT_ROUGHNESS_SQUARED = 22.f / 255.f;", "\ninline void WaterSurface("},
+      {"ray_tracing.hpp", "state.settings.reflection_squared_lobe ? internal::WATER_SOFT_ROUGHNESS_SQUARED : internal::WATER_SOFT_ROUGHNESS",
+       "state.settings.water_soft ? soft_roughness : 0.f"},
+  }};
+  const std::string source = std::string(__FILE__).substr(0, std::string(__FILE__).find_last_of("\\/")) + "/../../src/games/twshogun2completeedition/";
+  for (const Line& line : LINES) {
+    std::ifstream file(source + line.file, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::erase(text, '\r');
+    const auto stands = [&line](const std::string& code) {
+      const size_t at = code.find(line.text);
+      return at != std::string::npos && code.find(line.to, at) != std::string::npos;
+    };
+    Check(stands(text), "squared lobe: %s: '%s'", line.file, line.text + ((line.text[0] == '\n') ? 1 : 0));
+    if (const size_t at = text.find(line.text); at != std::string::npos) text.erase(at, std::strlen(line.text));
+    Check(!stands(text), "CONTROL squared lobe: %s: the line taken out is seen", line.file);
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -991,6 +1020,7 @@ int main(int argc, char** argv) {
   TestMaskSamplers();
   TestSunMask();
   TestMenuFigures();
+  TestSquaredLobe();
   if (ComPtr<ID3D11InfoQueue> messages; SUCCEEDED(device.As(&messages))) {
     size_t bad = 0;
     for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {

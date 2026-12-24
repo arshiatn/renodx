@@ -404,6 +404,8 @@ twattila::rt_scene::Settings RaySettings() {
   rays.ambient_quarter = on(rows.ambient_quarter);
   rays.faster_ao = on(rows.faster_ao);
   rays.reflections = on(rows.reflections);
+  // rt_guides tells 1 - the game's gloss as linear roughness: the rays as wide [NV: DLSS-RR guide 3.4.4 and appendix, alpha = roughness^2].
+  rays.reflection_squared_lobe = true;
   rays.specular_occlusion = on(rows.specular_occlusion);
   rays.water_reflections = on(rows.water_reflections);
   rays.reflection_samples = count(rows.reflection_samples, 1, 8);

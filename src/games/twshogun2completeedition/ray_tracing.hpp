@@ -235,8 +235,10 @@ constexpr UINT TINT_SLOT = 50;
 constexpr std::array<uint32_t, 8> SUN_OFFSETS = {0, 12, 0, 0, 4, 0, 0, 0};
 // Softer Water Reflections' least roughness on the water's guide (rt_water_plane): Attila's WATER_SOFT_ROUGHNESS
 // (twattila/rt_scene.hpp, which this host can't include), past the helper's mirrors (under 0.05: one ray, no history), so
-// Samples, the history and its filter take the water.
+// Samples, the history and its filter take the water. With Settings::reflection_squared_lobe the same width is told as it is traced:
+// 0.06 squared is under the lobes' floor (alpha 0.0064), too narrow for the 3 x 3 filter.
 constexpr float WATER_SOFT_ROUGHNESS = 0.06f;
+constexpr float WATER_SOFT_ROUGHNESS_SQUARED = 22.f / 255.f;
 
 // Ray-Traced Water Reflections' objects (WaterSurface): rt_water_plane, its constants, the water's depth (R32) and mask
 // (R8) at the depth's size, the replayed water meshes' depth (D32) and its states.
@@ -997,9 +999,10 @@ inline void WaterSurface(reshade::api::command_list* cmd_list) {
     }
     water = kept;
     const auto& plane = state.sea_plane;
+    const float soft_roughness = (state.settings.reflection_squared_lobe ? internal::WATER_SOFT_ROUGHNESS_SQUARED : internal::WATER_SOFT_ROUGHNESS);
     constants = {std::bit_cast<uint32_t>(plane[0]), std::bit_cast<uint32_t>(plane[1]), std::bit_cast<uint32_t>(plane[2]),
                  std::bit_cast<uint32_t>(plane[3]), size[0], size[1], sea ? 1u : 0u, draws.empty() ? 0u : 1u,
-                 std::bit_cast<uint32_t>(state.settings.water_soft ? internal::WATER_SOFT_ROUGHNESS : 0.f)};
+                 std::bit_cast<uint32_t>(state.settings.water_soft ? soft_roughness : 0.f)};
   }
   {
     const talesofarise::dlss::ContextStateScope scope(native1.Get(), state.private_state.Get());
