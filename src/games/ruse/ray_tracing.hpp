@@ -1512,9 +1512,10 @@ inline void OnSpriteDraw(reshade::api::command_list* cmd_list, const auto& redra
   if (!sprites.logged && sprites.good) {
     sprites.logged = true;
     reshade::log::message(reshade::log::level::info,
-                          std::format("[R.U.S.E.] Sprites: lit from the atlas's albedo and normal, {}x{}, {} levels; filters {} {} {}, anisotropy {} "
+                          std::format("[R.U.S.E.] Sprites: lit from the atlas's albedo and normal, {}x{}, {} levels, drawn with {} samples; filters {} {} {}, anisotropy {} "
                                       "({} of {} states seen set by the game)",
                                       sprites.size[0], sprites.size[1], reinterpret_cast<IDirect3DTexture9*>(bridge.pixel_texture_0)->GetLevelCount(),
+                                      std::max(static_cast<uint32_t>(sprites.surface.MultiSampleType), 1u),
                                       states[0], states[1], states[2], states[3], std::popcount(bridge.sampler_0_set), bridge::SAMPLER_0_STATES.size())
                               .c_str());
   }
