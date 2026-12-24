@@ -44,6 +44,8 @@
 
 using Microsoft::WRL::ComPtr;
 
+extern "C" __declspec(dllexport) const char* const NAME = "DirectX 12 mode test";
+
 #pragma section(".twsetup", read, write, execute)
 __declspec(allocate(".twsetup")) uint8_t shadow_setup[1024] = {1};
 
