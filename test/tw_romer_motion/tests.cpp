@@ -106,10 +106,9 @@ static std::string source_folder;
 static bool edited = false;
 struct Include : ID3DInclude {
   static std::string Text(std::string name) {
-    for (const char* prefix : {"./", "../twattila/"}) {
-      if (name.starts_with(prefix)) name = name.substr(std::strlen(prefix));
-    }
-    std::ifstream file(source_folder + "\\src\\games\\twromeremastered\\" + name);
+    const bool shared = name.starts_with("../twattila/");
+    name = name.substr(name.find_last_of('/') + 1);
+    std::ifstream file(source_folder + "\\src\\games\\" + (shared ? "twattila\\" : "twromeremastered\\") + name);
     if (!file) file.open(source_folder + "\\src\\games\\twattila\\" + name);
     REQUIRE(static_cast<bool>(file));
     std::string text((std::istreambuf_iterator<char>(file)), {});
@@ -357,73 +356,101 @@ static std::vector<std::array<float, 4>> StreamOut(const GameShader& game, size_
   return ReadBuffer<std::array<float, 4>>(buffer.Get(), vertices);
 }
 
+// A drawn triangle by its corners' clip positions now (with the jitter) and before (without).
+struct Triangle {
+  std::array<Double4, 3> now;
+  std::array<Double4, 3> before;
+  uint8_t kind = 0;
+};
+static std::vector<Triangle> triangles;
+static void KeepTriangles(const std::vector<std::array<float, 4>>& now, const std::vector<std::array<float, 4>>& before, const std::function<uint8_t(size_t)>& kind, bool viewport_jitter) {
+  for (size_t first = 0; first + 2 < now.size(); first += 3) {
+    Triangle triangle = {.kind = kind(first / 3)};
+    bool behind = false;
+    for (size_t corner = 0; corner < 3; ++corner) {
+      const auto& p = now[first + corner];
+      const auto& q = before[first + corner];
+      triangle.now[corner] = {p[0], p[1], p[2], p[3]};
+      triangle.before[corner] = {q[0], q[1], q[2], q[3]};
+      if (viewport_jitter) {
+        triangle.now[corner].x += 2. * jitter[0] / width * p[3];
+        triangle.now[corner].y += 2. * jitter[1] / height * p[3];
+      }
+      behind = behind || p[3] <= .5;
+    }
+    if (!behind) triangles.push_back(triangle);
+  }
+}
+
+// What the reference says of a pixel: of the triangles there the one at the card's depth; another one as near to that depth with
+// another motion: nobody can say which one the card drew (`clear` false).
 struct ReferencePixel {
-  double depth = 2;
+  double apart = 1;
   double x = 0;
   double y = 0;
   uint8_t kind = 0;
+  double next_apart = 1;  // of the nearest one with another motion
+  bool Clear() const { return next_apart > apart + 3e-7; }
 };
-static std::vector<ReferencePixel> reference;
-// Triangles by their clip positions now (with `now_jitter` in clip units in them) and before (with `last_jitter`).
-static void Rasterise(const std::vector<std::array<float, 4>>& now, const std::vector<std::array<float, 4>>& before, const std::function<uint8_t(size_t)>& kind, bool viewport_jitter) {
-  const double jx = 2. * jitter[0] / width;
-  const double jy = 2. * jitter[1] / height;
-  for (size_t triangle = 0; triangle + 2 < now.size(); triangle += 3) {
-    std::array<Double4, 3> a;
+static std::vector<ReferencePixel> Rasterise(const std::vector<float>& card_depth) {
+  std::vector<ReferencePixel> pixels(card_depth.size());
+  for (const auto& triangle : triangles) {
     std::array<std::array<double, 2>, 3> screen;
-    bool behind = false;
-    for (int corner = 0; corner < 3; ++corner) {
-      const auto& p = now[triangle + corner];
-      a[corner] = {p[0], p[1], p[2], p[3]};
-      if (viewport_jitter) {
-        a[corner].x += jx * p[3];
-        a[corner].y += jy * p[3];
-      }
-      behind = behind || p[3] <= .5;
-      screen[corner] = {(a[corner].x / a[corner].w * .5 + .5) * width, (.5 - a[corner].y / a[corner].w * .5) * height};
+    for (size_t corner = 0; corner < 3; ++corner) {
+      const auto& p = triangle.now[corner];
+      // The card puts every corner on 1/256 of a pixel [D3D11.3 functional spec 3.4.1].
+      screen[corner] = {std::round(((p.x / p.w * .5) + .5) * width * 256.) / 256., std::round((.5 - (p.y / p.w * .5)) * height * 256.) / 256.};
     }
-    if (behind) continue;
     const auto edge = [](const auto& p, const auto& q, double x, double y) { return ((q[0] - p[0]) * (y - p[1])) - ((q[1] - p[1]) * (x - p[0])); };
     const double area = edge(screen[0], screen[1], screen[2][0], screen[2][1]);
     if (area == 0) continue;
     const auto [left, right] = std::minmax({screen[0][0], screen[1][0], screen[2][0]});
     const auto [top, bottom] = std::minmax({screen[0][1], screen[1][1], screen[2][1]});
-    for (int y = std::max(0, static_cast<int>(top)); y <= std::min<int>(height - 1, static_cast<int>(bottom)); ++y) {
-      for (int x = std::max(0, static_cast<int>(left)); x <= std::min<int>(width - 1, static_cast<int>(right)); ++x) {
-        std::array<double, 3> share = {edge(screen[1], screen[2], x + .5, y + .5) / area, edge(screen[2], screen[0], x + .5, y + .5) / area, edge(screen[0], screen[1], x + .5, y + .5) / area};
+    for (int y = std::max(0, static_cast<int>(top) - 1); y <= std::min<int>(height - 1, static_cast<int>(bottom) + 1); ++y) {
+      for (int x = std::max(0, static_cast<int>(left) - 1); x <= std::min<int>(width - 1, static_cast<int>(right) + 1); ++x) {
+        const std::array<double, 3> share = {edge(screen[1], screen[2], x + .5, y + .5) / area, edge(screen[2], screen[0], x + .5, y + .5) / area, edge(screen[0], screen[1], x + .5, y + .5) / area};
         if (share[0] < 0 || share[1] < 0 || share[2] < 0) continue;
+        const size_t index = (size_t{static_cast<UINT>(y)} * width) + static_cast<UINT>(x);
         double depth = 0;
-        double over_w = 0;
-        for (int corner = 0; corner < 3; ++corner) {
-          depth += share[corner] * a[corner].z / a[corner].w;
-          share[corner] /= a[corner].w;
-          over_w += share[corner];
-        }
-        auto& pixel = reference[(size_t{static_cast<UINT>(y)} * width) + x];
-        if (depth >= pixel.depth || depth > 1) continue;
         Double4 last;
-        for (int corner = 0; corner < 3; ++corner) {
-          const auto& p = before[triangle + corner];
-          last.x += share[corner] / over_w * p[0];
-          last.y += share[corner] / over_w * p[1];
-          last.w += share[corner] / over_w * p[3];
+        double over_w = 0;
+        for (size_t corner = 0; corner < 3; ++corner) {
+          const auto& p = triangle.now[corner];
+          depth += share[corner] * p.z / p.w;
+          over_w += share[corner] / p.w;
+        }
+        const double apart = std::abs(depth - card_depth[index]);
+        if (card_depth[index] == 1.f || apart > 3e-6) continue;
+        for (size_t corner = 0; corner < 3; ++corner) {
+          const double part = share[corner] / triangle.now[corner].w / over_w;
+          last.x += part * triangle.before[corner].x;
+          last.y += part * triangle.before[corner].y;
+          last.w += part * triangle.before[corner].w;
         }
         // This place without the jitter is the pixel's middle less the jitter.
-        const double now_x = x + .5 - jitter[0];
-        const double now_y = y + .5 + jitter[1];
-        pixel = {.depth = depth, .kind = kind(triangle / 3)};
-        if (last.w > 0) {
-          pixel.x = ((last.x / last.w * .5) + .5) * width - now_x;
-          pixel.y = (.5 - (last.y / last.w * .5)) * height - now_y;
+        const double motion_x = (last.w > 0) ? (((last.x / last.w * .5) + .5) * width) - (x + .5 - jitter[0]) : 0;
+        const double motion_y = (last.w > 0) ? ((.5 - (last.y / last.w * .5)) * height) - (y + .5 + jitter[1]) : 0;
+        auto& pixel = pixels[index];
+        const bool other = std::hypot(motion_x - pixel.x, motion_y - pixel.y) > .01;
+        if (apart < pixel.apart) {
+          if (other) pixel.next_apart = pixel.apart;
+          pixel.apart = apart;
+          pixel.x = motion_x;
+          pixel.y = motion_y;
+          pixel.kind = triangle.kind;
+        } else if (other) {
+          pixel.next_apart = std::min(pixel.next_apart, apart);
         }
       }
     }
   }
+  return pixels;
 }
 
 // T1 and T2: the motion target against the depth and the reference. `kinds`: pixels compared of each kind.
-static std::array<size_t, 8> Compare(const std::string& name, double fixed, double relative) {
+static std::array<size_t, 8> Compare(const std::string& name, double fixed, double relative, bool motion = true) {
   const auto depth = ReadTexture<float>(depth_texture.Get());
+  const auto reference = Rasterise(depth);
   auto* target = unit::Target(dlaa::internal::state.frame);
   std::vector<std::array<uint32_t, 2>> texels(depth.size());
   if (target != nullptr) texels = ReadTexture<std::array<uint32_t, 2>>(unit::internal::state.target.Get());
@@ -431,6 +458,8 @@ static std::array<size_t, 8> Compare(const std::string& name, double fixed, doub
   size_t missing = 0;
   size_t foreign = 0;
   size_t compared = 0;
+  size_t unknown = 0;
+  size_t unclear = 0;
   size_t wrong = 0;
   double worst = 0;
   std::array<size_t, 8> kinds = {};
@@ -447,7 +476,14 @@ static std::array<size_t, 8> Compare(const std::string& name, double fixed, doub
       continue;
     }
     const auto& expected = reference[index];
-    if (std::abs(expected.depth - depth[index]) > 3e-6) continue;
+    if (expected.apart > 3e-6) {
+      ++unknown;
+      continue;
+    }
+    if (!expected.Clear()) {
+      ++unclear;
+      continue;
+    }
     ++compared;
     ++kinds[expected.kind];
     const double error = std::hypot(Half(texels[index][0] & 0xFFFFu) - expected.x, Half(texels[index][0] >> 16) - expected.y);
@@ -459,7 +495,8 @@ static std::array<size_t, 8> Compare(const std::string& name, double fixed, doub
     }
   }
   Check(drawn > 5000 && missing == 0 && foreign == 0, std::format("{} T1: {} pixels drawn, {} without our texel, {} foreign", name, drawn, missing, foreign));
-  Check(wrong == 0 && compared * 10 >= drawn * 9, std::format("{} T2: {} compared, {} past the bar (by kind {} {} {} {}), worst {:.3f} of it", name, compared, wrong, wrong_kinds[0], wrong_kinds[1],
+  if (!motion) return kinds;
+  Check(wrong == 0 && compared * 10 >= drawn * 9, std::format("{} T2: {} compared ({} without a triangle at that depth, {} between two), {} past the bar (by kind {} {} {} {}), worst {:.3f} of it", name, compared, unknown, unclear, wrong, wrong_kinds[0], wrong_kinds[1],
                                                               wrong_kinds[2], wrong_kinds[3], worst));
   return kinds;
 }
@@ -699,11 +736,10 @@ static void DrawArmy(const std::vector<Body>& bodies, bool compare, UINT largest
       const auto before = StreamOut(game, size_t{mesh.indices} * instances, draw);
       BindTables(tables);
       context->VSSetConstantBuffers(5, 1, camera_buffer.GetAddressOf());
-      Rasterise(now, before, [&](size_t triangle) { return order[first + (triangle * 3 / mesh.indices)]->kind; }, false);
+      KeepTriangles(now, before, [&](size_t triangle) { return order[first + (triangle * 3 / mesh.indices)]->kind; }, false);
     }
   }
 }
-static void ClearReference() { reference.assign(size_t{width} * height, {}); }
 
 // aa_dlaa_prepare over the frame: the motion the upscaler gets, with and without ours.
 static std::vector<std::array<float, 2>> Prepare(ID3D11ShaderResourceView* object_motion, bool with_fault) {
@@ -727,7 +763,10 @@ static std::vector<std::array<float, 2>> Prepare(ID3D11ShaderResourceView* objec
   const auto& state = dlaa::internal::state;
   const auto settings = dlaa::internal::MakeShaderSettings(width, height, {});
   const auto taa = dlaa::internal::MakeTaaConstants(state.camera, state.previous_view_projection, true);
-  const std::array<ComPtr<ID3D11Buffer>, 2> buffers = {MakeBuffer(&settings, sizeof(settings), D3D11_BIND_CONSTANT_BUFFER), MakeBuffer(&taa, sizeof(taa), D3D11_BIND_CONSTANT_BUFFER)};
+  // aa.hlsli's aa_taa has one row more, the census's: 0.
+  std::array<uint8_t, sizeof(taa) + 16> taa_rows = {};
+  std::memcpy(taa_rows.data(), &taa, sizeof(taa));
+  const std::array<ComPtr<ID3D11Buffer>, 2> buffers = {MakeBuffer(&settings, sizeof(settings), D3D11_BIND_CONSTANT_BUFFER), MakeBuffer(taa_rows.data(), sizeof(taa_rows), D3D11_BIND_CONSTANT_BUFFER)};
   const std::array<ID3D11Buffer*, 2> bound = {buffers[0].Get(), buffers[1].Get()};
   const std::array<ID3D11ShaderResourceView*, 3> inputs = {depth_view.Get(), depth_view.Get(), object_motion};
   const std::array<ID3D11UnorderedAccessView*, 3> uavs = {views[0].Get(), views[1].Get(), views[2].Get()};
@@ -788,7 +827,7 @@ static void TestSoldiers() {
     second.back().kind = 2;
   }
   std::ranges::shuffle(second, random_engine);
-  ClearReference();
+  triangles.clear();
   BeginFrame(Camera(.4, .004), {-.37f, .12f});
   DrawArmy(second, true);
   const auto kinds = Compare("soldiers", .02, 1. / 1024.);
@@ -864,7 +903,7 @@ static void TestTables() {
   frames.reserve(8);
   int64_t step = 0;
   for (const auto& [rows, twice] : {std::pair<size_t, bool>{8317, false}, {0, false}, {0, true}, {8317, true}, {8317, false}}) {
-    ClearReference();
+    triangles.clear();
     BeginFrame(Camera(.1 * static_cast<double>(step), 0), {.2f, .3f});
     const auto& last = frames.back();
     std::vector<Body> next = last;
@@ -890,7 +929,7 @@ static void TestTables() {
 }
 
 // ---- grass ---------------------------------------------------------------------------------------------------------------
-static void TestGrass(uint32_t hash) {
+static void TestGrass(uint32_t hash, uint32_t colour_hash) {
   auto& game = Game(hash, {{"TEXCOORD", 0, DXGI_FORMAT_R32_UINT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1}, {"TEXCOORD", 1, DXGI_FORMAT_R32_UINT, 0, 4, D3D11_INPUT_PER_INSTANCE_DATA, 1}});
   // Patches of 8 m at (900, 700) + : their byte pair times 8 less 1,024 and the blade's own place.
   std::vector<uint32_t> blades(8192);
@@ -931,8 +970,10 @@ static void TestGrass(uint32_t hash) {
   const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = 32.f};
   REQUIRE(SUCCEEDED(device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf())));
   using Wind = std::array<float, 20>;
-  const auto wind = [](float phase) {
-    return Wind{40.f, 0.f, 0.f, 400.f, .8f, .6f, phase * .31f, phase * .17f, 3.f, 1.f, 0.f, .1f, phase * .23f, 1.3f, .35f, .5f, .4f, 1.1f, 0.f, 0.f};
+  // The blade's place and its own sway hang on frac(sin(x) * 43758.5): one rounding more or less in x gives another blade, so the
+  // streamed-out copy of the game's shader is no reference for them. `hashed` false: neither moves anything.
+  const auto wind = [](float phase, bool hashed) {
+    return Wind{40.f, 0.f, 0.f, 400.f, .8f, .6f, phase * .31f, phase * .17f, 3.f, 1.f, 0.f, (hashed ? .1f : 0.f), phase * .23f, .4f, (hashed ? .35f : 0.f), .5f, .4f, 1.1f, 0.f, 0.f};
   };
   // The grass lies round (40, 24): its shader takes 1,024 off the patches.
   const auto view = [](double x) { return MakeView(36 + x, 5, 4, 0, .12); };
@@ -966,21 +1007,46 @@ static void TestGrass(uint32_t hash) {
     context->VSSetConstantBuffers(5, 1, last_camera.GetAddressOf());
     const auto last_clips = StreamOut(game, size_t{vertices} * instances, draw);
     context->VSSetConstantBuffers(5, 1, camera_buffer.GetAddressOf());
-    ClearReference();
-    Rasterise(clips, last_clips, [](size_t) { return uint8_t{0}; }, false);
+    triangles.clear();
+    KeepTriangles(clips, last_clips, [](size_t) { return uint8_t{0}; }, false);
   };
   const std::string name = std::format("grass {:08X}", hash);
-  const Wind first = wind(1.f);
   // Last frame's wind over this frame's blades: only rows 1, 3 (but y) and 4 are the wind.
-  const Wind second = wind(1.6f);
-  BeginFrame(view(0), {.3f, .1f});
-  draw_frame(first, nullptr);
-  BeginFrame(view(.05), {-.2f, .4f});
-  draw_frame(second, &first);
-  Compare(name + " T7", .02, 1. / 1024.);
-  BeginFrame(view(.05), {.1f, -.3f});
-  draw_frame(second, nullptr);
-  ExpectZero(name);
+  for (const bool hashed : {false, true}) {
+    const Wind first = wind(1.f, hashed);
+    const Wind second = wind(1.6f, hashed);
+    BeginFrame(view(0), {.3f, .1f});
+    draw_frame(first, nullptr);
+    BeginFrame(view(.05), {-.2f, .4f});
+    draw_frame(second, &first);
+    Compare(name + (hashed ? " T7 with its own sway" : " T7"), .02, 1. / 1024., !hashed);
+    // How many of its own pixels the game's colour pass meets with EQUAL on the same depth.
+    auto& colour = Game(colour_hash, {{"TEXCOORD", 0, DXGI_FORMAT_R32_UINT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1}, {"TEXCOORD", 1, DXGI_FORMAT_R32_UINT, 0, 4, D3D11_INPUT_PER_INSTANCE_DATA, 1}});
+    const auto count = [&](const GameShader& shader, D3D11_COMPARISON_FUNC compare) {
+      const D3D11_DEPTH_STENCIL_DESC test = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = compare};
+      ComPtr<ID3D11DepthStencilState> state;
+      ComPtr<ID3D11Query> query;
+      const D3D11_QUERY_DESC query_desc = {.Query = D3D11_QUERY_OCCLUSION};
+      REQUIRE(SUCCEEDED(device->CreateDepthStencilState(&test, state.GetAddressOf())) && SUCCEEDED(device->CreateQuery(&query_desc, query.GetAddressOf())));
+      const auto rows = MakeBuffer(second.data(), sizeof(second), D3D11_BIND_CONSTANT_BUFFER);
+      context->VSSetConstantBuffers(0, 1, rows.GetAddressOf());
+      context->VSSetShaderResources(4, 1, normals.GetAddressOf());
+      context->OMSetDepthStencilState(state.Get(), 0);
+      context->VSSetShader(shader.shader.Get(), nullptr, 0);
+      context->Begin(query.Get());
+      context->DrawInstanced(2048 * 3, static_cast<UINT>(patches.size()), 0, 0);
+      context->End(query.Get());
+      uint64_t passed = 0;
+      while (context->GetData(query.Get(), &passed, sizeof(passed), 0) != S_OK) Sleep(0);
+      return passed;
+    };
+    const uint64_t own = count(game, D3D11_COMPARISON_EQUAL);
+    const uint64_t twin = count(colour, D3D11_COMPARISON_EQUAL);
+    std::printf("REPORT %s%s: the game's own colour pass meets %llu of its %llu pixels with EQUAL\n", name.c_str(), (hashed ? " with its own sway" : ""), twin, own);
+    BeginFrame(view(.05), {.1f, -.3f});
+    draw_frame(second, nullptr);
+    ExpectZero(name + (hashed ? " with its own sway" : ""));
+  }
 }
 
 // ---- what is bound -------------------------------------------------------------------------------------------------------
@@ -1140,8 +1206,8 @@ static void TestBanners() {
     for (size_t banner = 0; banner < banners.size(); ++banner) {
       if (banners[banner].last == nullptr) std::copy_n(moved.begin() + static_cast<ptrdiff_t>(banner * 420), 420, before.begin() + static_cast<ptrdiff_t>(banner * 420));
     }
-    ClearReference();
-    Rasterise(now, before, [&](size_t triangle) { return static_cast<uint8_t>(banners[triangle / 140].last == nullptr ? 2 : 0); }, true);
+    triangles.clear();
+    KeepTriangles(now, before, [&](size_t triangle) { return static_cast<uint8_t>(banners[triangle / 140].last == nullptr ? 2 : 0); }, true);
   };
   std::vector<Banner> first;
   for (int index = 0; index < 20; ++index) {
@@ -1230,18 +1296,19 @@ static void TestCost() {
   for (size_t index = 0; index < 5500; ++index) bodies.push_back(MakeBody(index % 24));
   const D3D11_QUERY_DESC stamp = {.Query = D3D11_QUERY_TIMESTAMP};
   const D3D11_QUERY_DESC disjoint = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
-  std::array<std::vector<double>, 2> card;
-  std::array<std::vector<double>, 2> thread;
-  for (int frame = 0; frame < 24; ++frame) {
+  // Off, on, on with the same soldiers in 24 draws: what a draw costs beside what a soldier costs.
+  std::array<std::vector<double>, 3> card;
+  std::array<std::vector<double>, 3> thread;
+  for (int frame = 0; frame < 36; ++frame) {
     const int on = frame / 12;
-    dlaa::sliders.object_motion = static_cast<float>(on);
+    dlaa::sliders.object_motion = (on != 0 ? 1.f : 0.f);
     BeginFrame(Camera(.05 * frame, 0), {.1f, .2f});
     std::array<ComPtr<ID3D11Query>, 3> queries;
     for (size_t index = 0; index < 3; ++index) REQUIRE(SUCCEEDED(device->CreateQuery((index == 2 ? &disjoint : &stamp), queries[index].GetAddressOf())));
     context->Begin(queries[2].Get());
     context->End(queries[0].Get());
     render_thread_ms = 0;
-    DrawArmy(bodies, false, 22);
+    DrawArmy(bodies, false, (on == 2 ? 1000 : 22));
     const auto start = std::chrono::steady_clock::now();
     EndFrame();
     render_thread_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -1261,7 +1328,7 @@ static void TestCost() {
     std::ranges::sort(values);
     return values.empty() ? 0. : values[values.size() / 2];
   };
-  std::printf("REPORT T9 4K, 5,500 soldiers, 90 triangles each, about 250 draws: card %.3f -> %.3f ms, render thread %.3f -> %.3f ms (off -> on)\n", middle(card[0]), middle(card[1]), middle(thread[0]), middle(thread[1]));
+  std::printf("REPORT T9 4K, 5,500 soldiers, 90 triangles each, about 250 draws: card %.3f -> %.3f ms, render thread %.3f -> %.3f ms (off -> on, with the debug layer); in 24 draws: card %.3f, render thread %.3f\n", middle(card[0]), middle(card[1]), middle(thread[0]), middle(thread[1]), middle(card[2]), middle(thread[2]));
   Check(unit::internal::state.soldier_count == 5500, std::format("T9: {} soldiers in {} draws took part", unit::internal::state.soldier_count, unit::internal::state.drawn.size()));
 }
 
@@ -1320,7 +1387,8 @@ int main(int argc, char** argv) {
   TestBindings();
   MakeArmy(40);
   TestBanners();
-  for (const uint32_t hash : {0x1839A2B1u, 0x826801BFu}) TestGrass(hash);
+  TestGrass(0x1839A2B1u, 0x52F0A4C0u);
+  TestGrass(0x826801BFu, 0x4924C5B3u);
   TestTables();
   if (fault.empty()) TestCost();
   for (const auto& edit : EDITS) {
