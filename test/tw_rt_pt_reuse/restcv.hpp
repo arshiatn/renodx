@@ -5,7 +5,8 @@
 
 // ReSTCV's colour beside the neighbours in pairs (row P-1; rt_pt_restcv.hlsli) on the test picture: V-0 the new path's whole light,
 // V-1b the colour over time and over the neighbours against ReSTCV's own lines worked out here from what the passes read, V-2 that the
-// paths kept do not change with it. Each with faults that must be caught. V-1 (the light) is reuse_judge.py's, from tests.cpp.
+// paths kept do not change with it, V-6 that no history is an unlike surface's. Each with faults that must be caught. V-1 (the light) is
+// reuse_judge.py's, from tests.cpp.
 // OverTime, OverNeighbours and OwnWeight follow ReSTCV (Zhong Shi, Cunhao Wu, Lifan Wu, Kun Xu, SIGGRAPH Conference Papers 2026;
 // https://github.com/Hercier/ReSTCV, commit 2fa972eca; CC BY 4.0, changed: written for this test's read-backs; its base BSD-3, NVIDIA:
 // both notices in rt_pt_restcv.hlsli).
@@ -36,16 +37,18 @@ class RestcvTest {
     Form form = PairTest::PairForm(3, false, setting);
     form.name = restcv ? "pair3tv" : "pair3tc";
     form.over_time = true;
+    form.tenth_try = false;
     form.colour = true;
     form.restcv = restcv;
     return form;
   }
 
-  // `view`: something moves, so that last frame's place is another pixel; `steady`: many partners count.
-  void Run(const View& view, const View& steady) {
+  // `view`: something moves, so that last frame's place is another pixel; `steady`: many partners count; `fast`: ground is uncovered.
+  void Run(const View& view, const View& steady, const View& fast) {
     OwnWeights();
     WholeLight(view);
     for (const View& of : {view, steady}) Colours(of);
+    LikeSurfaces(fast);
     SamePaths(steady);
   }
 
@@ -247,6 +250,56 @@ class RestcvTest {
     }
   }
 
+  // V-6: whose colour the history is. ReSTCV turns a surface unlike the pixel's away, path and colour (TemporalReuse.cs.slang:51-57, :146), so
+  // no history may be of one: worked out here from both frames' surfaces by RTXDI's thresholds, not read from the pass. `view`: a body that
+  // leaves ground behind which no frame has seen; its own pixels are left out, their depth has moved with it. The control: RTXDI's tenth try, which asks neither normal nor depth.
+  void LikeSurfaces(const View& view) {
+    for (const bool control : {false, true}) {
+      Form form = ColourForm(true, Setting::SHIPPED);
+      form.time_defines = {"PT_RESTCV_TEST"};
+      form.tenth_try = control;
+      uint32_t number = 0;
+      size_t used = 0;
+      size_t unlike = 0;
+      size_t without = 0;
+      pairs_->before_neighbours = [&](Chain* chain) {
+        if (number == 0) return true;
+        const auto rows = PairTest::As<Row4>(gpu_->ReadBuffer(pairs_->restcv_rows_.Get(), uint64_t{PICTURE_PIXELS} * 64));
+        const Seen now = Surfaces(picture_, *chain, false);
+        const Seen last = Surfaces(picture_, *chain, true);
+        const std::array<float, 2> box = view.at(number).box;
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          if (!now.Valid(pixel) || Stage::OnBox(now.Position(pixel), box)) continue;
+          const Row4& place = rows[(pixel * 4) + 2];
+          if (place[3] != 1.f) {
+            ++without;
+            continue;
+          }
+          const size_t there = (static_cast<size_t>(place[1]) * PICTURE_WIDTH) + static_cast<size_t>(place[0]);
+          const Row4& at = now.Position(pixel);
+          bool edge = false;
+          const bool alike = AlikePlaces(now.Normal(pixel), PixelOf(chain->Before(), {at[0], at[1], at[2]})[2], last.Normal(there), last.Position(there)[3], &edge);
+          ++used;
+          unlike += (alike || edge) ? 0 : 1;
+        }
+        return true;
+      };
+      const bool ran = stage_->Play(view, form, 0, 4, [&](uint32_t, Chain*) { ++number; return true; });
+      pairs_->before_neighbours = nullptr;
+      if (!ran) return Check(false, "V-6: the passes");
+      Check(control ? (unlike > 0) : (unlike == 0 && used > 10'000 && without > 0),
+            std::format("V-6{}: {} of {} histories are an unlike surface's; {} pixels have none", control ? " control, with RTXDI's tenth try" : "", unlike, used, without));
+    }
+    // What the helper sends for the words: the tenth try is off for the two that show a colour, else RTXDI's.
+    size_t off = 0;
+    for (const twattila::dlaa_helper::PtReuse& reuse : twattila::dlaa_helper::PT_REUSES) {
+      const PtConstants constants = MakePtConstants({.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .reconstructed = true, .reuse = reuse});
+      const uint32_t expected = (reuse.word == "pair3tc" || reuse.word == "pair3tv") ? 0 : 1;
+      off += (constants.restirPT.temporalResampling.enableFallbackSampling == expected) ? 0 : 1;
+    }
+    Check(off == 0, std::format("V-6: {} words of path reuse have the wrong tenth try", off));
+  }
+
   // The colour after the pass over time. `here`: last frame's kept path in this pixel x its density change; `there`: the new path in
   // last frame's surface, likewise. The authors' loop over the two paths, its sums a path each.
   // src: ReSTCV TemporalReuse.cs.slang:158-203 (the weights), :243-275 (a path's part), :285-318 (the sum and the counts), with
@@ -438,7 +491,7 @@ class RestcvTest {
     for (const bool own : {false, true}) {
       const Kept other = keep(own ? restcv : ColourForm(false, Setting::SHIPPED), 1, Strict::ALL);
       const size_t bytes = differ(base, other);
-      Check(bytes == 0, std::format("V-2 {}: in strict order {} of {} bytes of the paths and their maps differ from pair3t's after 32 frames; {}", own ? "pair3tv" : "pair3tc", bytes, base.bytes.size(), first_paths(base, other)));
+      Check(bytes == 0, std::format("V-2 {}: in strict order {} of {} bytes of the paths and their maps differ from pair3t's without RTXDI's tenth try after 32 frames; {}", own ? "pair3tv" : "pair3tc", bytes, base.bytes.size(), first_paths(base, other)));
     }
     const size_t other = differ(base, keep(plain, 2, Strict::ALL));
     Check(other > 0 && other != ~size_t{0}, std::format("V-2 control: another start differs in {} bytes", other));

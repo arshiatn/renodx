@@ -161,7 +161,9 @@ class ReuseTest {
       PairsOverTime();
     }
     if (part_ == "restcv") {
-      RestcvTest(&pairs_).Run(Walk("horse", 0.1), Above());
+      View fast = Walk("horse_fast", 0.6);
+      fast.one_material = true;  // else RTXDI's material test leaves few of the unlike places
+      RestcvTest(&pairs_).Run(Walk("horse", 0.1), Above(), fast);
     }
     if (part_ == "restcv_light") {
       RestcvLight();

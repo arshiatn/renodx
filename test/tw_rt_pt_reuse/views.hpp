@@ -118,6 +118,7 @@ struct Form {
   bool near_reach = false;
   bool over_time = false;              // the pairs' own pass over time, with `time_defines`
   std::vector<std::string> time_defines;
+  bool tenth_try = true;               // RTXDI's last try over time, whatever stands there
   bool colour = false;                 // R-2562
   bool restcv = false;                 // ReSTCV's colour in its place (row P-1; restcv.hpp), with `initial_defines` for the new paths
   std::vector<std::string> initial_defines;
@@ -207,6 +208,9 @@ class Stage {
       }
       if (form.no_history) {
         constants->flags &= ~twattila::dlaa_helper::PT_HISTORY;
+      }
+      if (!form.tenth_try) {
+        constants->restirPT.temporalResampling.enableFallbackSampling = 0;
       }
       RTXDI_PTSpatialResamplingParameters& spatial = constants->restirPT.spatialResampling;
       spatial.numSpatialSamples = form.neighbours;

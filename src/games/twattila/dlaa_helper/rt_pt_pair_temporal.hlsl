@@ -72,11 +72,6 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
     if (found) {
 #if defined(PT_RESTCV)
       const uint2 last_place = uint2(pt_last_place);
-      // The library's last try takes the pixel's old place whatever stands there: fair for a path, which is weighed by its light, but a
-      // colour counts by its frames alone. ReSTCV turns an unlike surface away, and the new path's whole light stands.
-      // src: ReSTCV TemporalReuse.cs.slang:51-57, :146.
-      const bool alike = RTXDI_IsValidNeighbor(RAB_GetSurfaceNormal(surface), RAB_GetSurfaceNormal(last_surface), RAB_GetSurfaceLinearDepth(surface) + motion.z,
-                                               RAB_GetSurfaceLinearDepth(last_surface), settings.normalThreshold, settings.depthThreshold);
       // What last frame's colour counts: at most the history's length. RTXDI's cut by copies below is for the paths: many pixels with the
       // same path know little, but their colours still hold every path that came before; and a count that follows the copies follows the light.
       // src: ReSTCV TemporalReuse.cs.slang:151, :285-318.
@@ -171,12 +166,12 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
         const uint place = PtRestcvPlace(pixel, 0u);
         const float3 own_part = own.M * pt_restcv[place] + colour_count * own.weightSum * (own_share * own.targetFunction - own_share_there * own_target_there * own_jacobian);
         const float3 last_part = colour_count * (last_colour + last.weightSum * (last_share_here * last_target_here * last_jacobian - last_share_there * last_target_there));
-        if (alike) pt_restcv[place] = (PtRestcvFinite(own_part) + PtRestcvFinite(last_part)) / (own.M + colour_count);
+        pt_restcv[place] = (PtRestcvFinite(own_part) + PtRestcvFinite(last_part)) / (own.M + colour_count);
 #if defined(PT_RESTCV_TEST)
         const uint row = (pixel.y * bounce_width + pixel.x) * 4u;
         pt_restcv_rows[row] = float4(last_target_here * last_jacobian, last_share_here);
         pt_restcv_rows[row + 1u] = float4(own_target_there * own_jacobian, own_share);
-        pt_restcv_rows[row + 2u] = float4(last_place, last.M, alike ? 1.f : 0.f);
+        pt_restcv_rows[row + 2u] = float4(last_place, last.M, 1.f);
         pt_restcv_rows[row + 3u] = float4(last_asked, 0.f);
 #endif
 #endif

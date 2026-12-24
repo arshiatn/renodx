@@ -269,6 +269,12 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
     if (frame.reuse.partners != 0 && frame.arm != PtArm::NO_SHADOW_CHECK) {
       temporal.enableVisibilityBeforeCombine = 1;
     }
+    // ReSTCV's word and the one it is judged beside: no tenth try at the pixel's old place whatever stands there. ReSTCV turns an unlike
+    // surface away, path and colour, so its count starts at 1: with the path's 20 a colour one frame old would weigh 20 to 1.
+    // src: ReSTCV TemporalReuse.cs.slang:51-57, :146 (rt_pt_restcv.hlsli's notice).
+    if (frame.reuse.over_time && frame.reuse.colour) {
+      temporal.enableFallbackSampling = 0;
+    }
   }
 #endif
 
