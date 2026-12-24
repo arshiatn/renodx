@@ -7,8 +7,10 @@
 
 #include <d3d11.h>
 
+#include <array>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 
 #include "../twattila/dlaa_bridge.hpp"
 
@@ -47,8 +49,8 @@ inline bool AsksRayReconstruction(const BridgeUse& use) {
 }  // namespace internal
 
 // Each present. A use without Ray Reconstruction takes the bridge's flag down here: Off (the game's anti-aliasing)
-// reaches no evaluation to do it, and these add-ons keep the set there (no dlaa_bridge Release), so its readers
-// (GT-VBGI, the rays' resolve) would keep it until a restart.
+// reaches no evaluation to do it, and the set can outlive it by some frames (the add-ons' Release waits for a warm-up's
+// end), so its readers (GT-VBGI, the rays' resolve) would keep it.
 inline void SetUse(const BridgeUse& use) {
   if (!internal::AsksRayReconstruction(use)) {
     twattila::dlaa_bridge::DropReconstruction();
@@ -69,13 +71,26 @@ inline bool Guides() {
   return use.guides || internal::AsksRayReconstruction(use);
 }
 
-// The bridge for what it serves; false: not available (no helper next to the add-on: nothing started, no wait; no size yet).
+// The bridge for what it serves; false: not available (no helper next to the add-on: nothing started, no wait; no size
+// yet) or no upscaler (these games' rays need one too): the set given back then (the add-ons' present) isn't made again.
 inline bool PrepareBridge(ID3D11Device* device) {
   const BridgeUse use = Use();
-  if (use.width == 0 || use.height == 0 || !twattila::dlaa_bridge::HelperInstalled()) return false;
+  if (use.upscaler == 0 || use.width == 0 || use.height == 0 || !twattila::dlaa_bridge::HelperInstalled()) return false;
   return twattila::dlaa_bridge::Prepare(device, use.width, use.height, Guides(), use.ray_tracing, use.frame_format, use.reflections,
-                                        (use.upscaler != 0) ? use.upscaler - 1 : twattila::dlaa_bridge::UPSCALER_DLSS, use.frame_backend,
+                                        use.upscaler - 1, use.frame_backend,
                                         0u, use.ray_reconstruction != 0 && use.reflection_distance_hint);
+}
+
+// NVIDIA's own render size for `mode` (dlaa_bridge::RENDER_SIZES_*; RENDER_SIZES_MODES: none) at the output's size; none: FSR,
+// XeSS, or the helper has not asked NGX yet. [NV: DLSS Programming Guide 3.2.1; Ray Reconstruction's: DLSS-RR Integration Guide 3.2]
+inline std::optional<std::array<uint32_t, 2>> OptimalSize(uint32_t mode) {
+  const BridgeUse use = Use();
+  if (mode >= twattila::dlaa_bridge::RENDER_SIZES_MODES || use.upscaler != twattila::dlaa_bridge::UPSCALER_DLSS + 1) return std::nullopt;
+  const auto sizes = twattila::dlaa_bridge::NgxRenderSizes((internal::AsksRayReconstruction(use) && !twattila::dlaa_bridge::bridge.rr_refused)
+                                                               ? twattila::dlaa_bridge::RENDER_SIZES_RR
+                                                               : twattila::dlaa_bridge::RENDER_SIZES_DLSS);
+  if (!sizes || (*sizes)[mode].width == 0) return std::nullopt;
+  return std::array<uint32_t, 2>{(*sizes)[mode].width, (*sizes)[mode].height};
 }
 
 }  // namespace talesofarise::upscaling

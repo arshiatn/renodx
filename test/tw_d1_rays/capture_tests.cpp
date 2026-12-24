@@ -287,7 +287,10 @@ int main(int argc, char** argv) {
   bridge.ray_tracing = true;
   bridge.upscaler = twattila::dlaa_bridge::UPSCALER_DLSS;
   bridge.fg_backend = twattila::dlaa_bridge::FG_BACKEND_DLSS;
+  // No upscaler: a set given back is not made again. The planted fault: PrepareBridge without its test of the upscaler.
   talesofarise::upscaling::SetUse({.ray_tracing = true, .width = WIDTH, .height = HEIGHT});
+  REQUIRE(!talesofarise::upscaling::PrepareBridge(device.Get()));
+  talesofarise::upscaling::SetUse({.ray_tracing = true, .upscaler = twattila::dlaa_bridge::UPSCALER_DLSS + 1, .width = WIDTH, .height = HEIGHT});
   REQUIRE(talesofarise::upscaling::PrepareBridge(device.Get()));
   divinity::upscaling::internal::state.display = {WIDTH, HEIGHT};
   twattila::rt_scene::InstallReplayedScene(rays::HOST);
