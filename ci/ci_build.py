@@ -238,8 +238,9 @@ def tests(arch, vs):
         os.rename(llvm, llvm + '_image')
     subprocess.run(['cmd', '/c', 'mklink', '/J', llvm, os.path.join(TOOLS, 'llvm')], check=True, capture_output=True)
     versions = sorted(v for v in os.listdir(os.path.join(vs, 'VC', 'Tools', 'MSVC')) if v.startswith(TOOLSET))
-    with open(os.path.join(vs, 'VC', 'Auxiliary', 'Build', 'Microsoft.VCToolsVersion.default.txt'), 'w') as f:
-        f.write(versions[-1] + '\n')
+    for path in glob.glob(os.path.join(vs, 'VC', 'Auxiliary', 'Build', 'Microsoft.VCToolsVersion*default.txt')):  # the newest toolset's own file wins
+        with open(path, 'w') as f:
+            f.write(versions[-1] + '\n')
     env = os.environ | {'PATH': os.pathsep.join([os.path.dirname(VSWHERE), os.path.join(TOOLS, 'cmake', 'bin'), os.path.join(TOOLS, 'ninja'), os.environ['PATH']])}
     with open(os.path.join(HERE, 'tests.json'), encoding='utf-8') as f:
         rows = [r for r in json.load(f) if arch in r.get('arch', ['x64']) and os.path.exists(os.path.join(SRC, 'test', r['run']))]
