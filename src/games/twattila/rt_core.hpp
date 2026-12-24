@@ -1699,6 +1699,13 @@ inline bool TorchReal() {
   return torch_real_wanted.load(std::memory_order_relaxed) && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di;
 }
 
+// Whether smoke gets the store of torch light in space: the set makes its arrays (Configure) and each trace asks for it. Not
+// without the torches, nor with Torch Light at Real, whose light has no end and waits for the fog's light cells: the smoke keeps
+// the brightest torches. By the choice, not TorchReal(), which waits for the set.
+inline bool StoresSmokeLight(const Settings& settings) {
+  return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights && !settings.torch_real;
+}
+
 // b9 for a real torch's draw without lit bits. Under the lock.
 inline ID3D11Buffer* RealLightConstants(ID3D11DeviceContext* native) {
   auto& objects = runtime.objects;
@@ -5352,11 +5359,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.bounce_sh_asked = resolved_bounce_shown && dlaa_bridge::bridge.nrd_bounce && runtime.settings.path_tracing && runtime.bounce_scale > 1
                             && host.guides_written != nullptr && host.guides_written() && dlaa_bridge::bridge.shared != nullptr
                             && (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE_SH) == 0;
-  // Torch light for smoke into the set's arrays, made for this render size (Configure). Real torches' light has no end, so it waits
-  // for the fog's light cells: the smoke keeps the brightest torches.
+  // Torch light for smoke into the set's arrays, made for this render size (Configure).
   const std::array<uint32_t, 2> smoke_light_cells = dlaa_bridge::VolumeCells(std::max(runtime.settings.smoke_light, dlaa_bridge::RT_VOLUME_LOW),
                                                                              render_size[0], render_size[1]);
-  const bool smoke_light_ask = runtime.settings.smoke_light != 0 && lights && !torch_real && runtime.settings.light_glow > 0.f && runtime.eye[3] != 0.f
+  const bool smoke_light_ask = StoresSmokeLight(runtime.settings) && lights && runtime.eye[3] != 0.f
                                && objects.smoke_light_constants && dlaa_bridge::bridge.rt_volume_light[0].texture
                                && dlaa_bridge::bridge.options.volume_cells == smoke_light_cells;
   const uint32_t kept_frames = KeptFramesForSlices();

@@ -400,7 +400,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
                   && internal::fog_smoke != nullptr;
   // Torch light for smoke, in cells of the last trace's render size: another size makes the set again.
   aa->volume_cells = {};
-  if (settings.smoke_light != 0 && settings.light_glow > 0.f) {
+  if (internal::StoresSmokeLight(settings)) {
     const std::shared_lock lock(internal::runtime.mutex);
     if (const auto [across, down] = internal::runtime.traced_size; across != 0) {
       aa->volume_cells = dlaa_bridge::VolumeCells(settings.smoke_light, across, down);
@@ -3110,7 +3110,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .section = section,
           .tooltip = "How finely torches light smoke and dust, with their shadows.\n"
                      "Simple: only the 32 brightest torches, no shadows.\n"
-                     "Ultra needs up to 600 MB of graphics memory.",
+                     "Ultra needs up to 510 MB of graphics memory.",
           .labels = {"Simple", "Auto", "Low", "Medium", "High", "Ultra"},
           .is_enabled = [sliders, aa] {
             return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_glow > 0.f && !internal::TorchReal();
