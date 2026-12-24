@@ -1,15 +1,11 @@
 {
- "commit": "f3d7c0005b7bedf2fbbd0418ef2aaf3ee8f9ab9b",
- "epoch": 1798146026,
- "asked": 1798146124,
+ "commit": "f2fcb022288b1d1bc1b96faccb3e0316f791a08b",
+ "epoch": 1798146151,
+ "asked": 1798146167,
  "jobs": [
   {
-   "target": "twthronesofbritannia",
+   "target": "tests",
    "arch": "x64"
-  },
-  {
-   "target": "twthronesofbritannia",
-   "arch": "x86"
   }
  ],
  "rows": [],
