@@ -504,6 +504,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 // endpoint, its light worked out for each receiver.
 // src: NVlabs falcor2@897e642:docs/design/lighting-and-sampling.md:140 "Retained endpoints"; Falcor@759aad0:Source/Modules/
 // ReSTIRPathTracing/HybridShiftTraceRays.slang:302-307 (its option temporalUpdateForDynamicScene, off as shipped).
+static bool pt_sky_refused = false;  // the shift under way may not join its receiver to the sky (RAB_ReconnectionDenoiserCallback)
 float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_Surface surface) {
 #if defined(PT_BODY_POINTS)
   // Last frame's pixel had no way to a body that was not there: a path that can not be moved over is not in the other frame's
@@ -522,6 +523,7 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
   const float3 colour = PtLobeColour(surface);
 #endif
   if (PtShines(surface)) {
+    if (pt_sky_refused) return 0.f;
     const float3 direction = to_vertex / max(vertex_distance, 1e-6f);
     const PtShares shares = PtSharesOf(surface, PtLobesOf(surface), direction);
     float3 matte_light = radiance;
@@ -671,12 +673,31 @@ bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out fl
 #include "Rtxdi/PT/Reservoir.hlsli"
 #endif
 
-// No denoiser guides from the shift ([OURS] 28).
-void RAB_ReconnectionDenoiserCallback(RTXDI_PTReservoir neighbor_sample, RAB_Surface surface, inout RAB_PathTracerUserData user_data) {}
-
 #include "Rtxdi/Utils/SampledLightData.hlsli"
 #include "Rtxdi/PT/PathTracerContext.hlsli"
 #include "Rtxdi/PT/PathTracerRandomContext.hlsli"
+#include "Rtxdi/PT/PathReconnectibility.hlsli"
+
+// No denoiser guides from the shift ([OURS] 28). The library calls it between a shift's joint and that joint's light, so it is also where
+// a joint to the sky asks its receiver: a surface may be joined to the sky only where its own draw would have been, or the neighbour's
+// path comes on top of the pixel's own unjoined one. The library asks that for a joint in mid-path only (HybridShift.hlsli:205-212).
+// src: Lin et al. 2026, ReSTIR PT Enhanced, 4.2 ("The roughness threshold also handles reconnection to environment lights"), supplemental 4;
+// Falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:341-342, :373. The path's own threshold, drawn as the library draws it.
+void RAB_ReconnectionDenoiserCallback(RTXDI_PTReservoir neighbor_sample, RAB_Surface surface, inout RAB_PathTracerUserData user_data) {
+  pt_sky_refused = false;
+#if !defined(MUTANT_SHINE_SKY_APART)
+  const float3 to_vertex = EyePlace(neighbor_sample.translatedWorldPosition) - surface.position;
+  const float vertex_distance = length(to_vertex);
+  if (!PtShines(surface) || vertex_distance < 0.5f * RAB_DISTANT_LIGHT_DISTANCE) return;
+  RTXDI_PathTracerRandomContext random = (RTXDI_PathTracerRandomContext)0;
+  random.replayRandomSamplerState = RTXDI_CreateRandomSamplerFromDirectSeed(neighbor_sample.randomSeed, neighbor_sample.randomIndex);
+  float least_footprint = 0.f;
+  float most_density = 0.f;
+  RTXDI_CalculateFootprintParameters(g_Const.restirPT.reconnection, (RTXDI_PTReconnectionRuntimeParameters)0, surface, random, least_footprint, most_density);
+  // The density the receiver's own draw has (PtWeigh), which decides over its own joint.
+  pt_sky_refused = PtSharesOf(surface, PtLobesOf(surface), to_vertex / vertex_distance).density > most_density;
+#endif
+}
 
 // An NEE candidate of the path at `surface`: the light `index` at its point `uv` (PickTorchLight's packed word, taken as it is: a
 // shift reads the same word and so lands on the same point) picked with odds 1 / `factor`, after its shadow ray. The
@@ -875,12 +896,14 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         break;
       }
 #endif
-      // The primary's sky is a path's only where the frame's direct light does not bring it. A replay takes none at its first ray
-      // (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/HybridShiftPathTracerContext.hlsli RecordEnvironmentMapLightSample).
+      // The primary's sky is a path's only where the frame's direct light does not bring it. A replay takes it for a draw too sharp to be
+      // joined, whose path ends here (Falcor@759aad0:Source/Modules/ReSTIRPathTracing/PathTracer.slang:799-843); a draw that would be
+      // joined can not come from such a path.
       // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/
       // RAB_PathTracer.hlsli:425-439; UserInterface.cpp:360 (off there: its ReSTIR DI samples the sky).
       // The shine's sky comes with the paths wherever no direct light brings it, a mirror's always (:425-452).
-      if (primary && !(initial && (PT_FIRST_SKY || mirrored || (shiny && !PT_DIRECT_SKY)))) break;
+      if (primary && !(PT_FIRST_SKY || mirrored || (shiny && !PT_DIRECT_SKY))) break;
+      if (primary && !initial && (ctx.IsLastVertexRough() || ctx.GetMaxPathBounce() != ctx.GetBounceDepth())) break;
       float3 sky;
       bool open;
       if (shiny) {
@@ -889,7 +912,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         float3 matte_sky;
         PtSkies(from, ray.Direction, matte_sky, sky);
         if (mirrored) {
-          sky = EnvironmentLight(ray.Direction);
+          if (PT_DIRECT_SKY) sky = EnvironmentLight(ray.Direction);
         } else {
           const PtShares shares = PtSharesOf(from, PtLobesOf(from), ray.Direction);
           const float3 both = shares.matte + shares.shine;
@@ -907,6 +930,12 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #else
         ctx.RecordEnvironmentMapLightSample(sky, from, random.initialRandomSamplerState);
 #endif
+        // The library's own sky call leaves a replay's first ray out (its sample never has one: UserInterface.cpp:360), this one adds the
+        // light a replayed path ends at (HybridShiftPathTracerContext.hlsli:183-196).
+#if defined(MUTANT_SHINE_SKY_REPLAY_2)
+        if (!initial) sky *= 2.f;  // tests only
+#endif
+        if (primary && !initial) ctx.RecordEmissiveLightSample(sky, from, random.initialRandomSamplerState);
       }
       break;
     }
