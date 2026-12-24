@@ -39,13 +39,21 @@
 
 namespace tw_rt_pt {
 
-// PICTURE_ODD (a program of its own): no whole blocks of 8 or 16 either way, as DLSS's Balanced 2227 x 1253.
+// PICTURE_ODD (a program of its own): no whole blocks of 8 or 16 either way, as DLSS's Balanced 2227 x 1253. PICTURE_LARGE (another):
+// 25 times the paths a frame for about the same waits, for the light of the shine's faint tiles.
 #if defined(PICTURE_ODD)
 inline constexpr bool ODD_PICTURE = true;
+inline constexpr bool LARGE_PICTURE = false;
 inline constexpr uint32_t PICTURE_WIDTH = 251;
 inline constexpr uint32_t PICTURE_HEIGHT = 141;
+#elif defined(PICTURE_LARGE)
+inline constexpr bool ODD_PICTURE = false;
+inline constexpr bool LARGE_PICTURE = true;
+inline constexpr uint32_t PICTURE_WIDTH = 1280;
+inline constexpr uint32_t PICTURE_HEIGHT = 720;
 #else
 inline constexpr bool ODD_PICTURE = false;
+inline constexpr bool LARGE_PICTURE = false;
 inline constexpr uint32_t PICTURE_WIDTH = 256;
 inline constexpr uint32_t PICTURE_HEIGHT = 144;
 #endif
@@ -572,13 +580,13 @@ class Picture {
 
   std::vector<Row4> Rows(size_t count) { return As<Row4>(gpu_->ReadBuffer(rows_.Get(), count * 16)); }
   std::vector<Row4> Positions() { return As<Row4>(gpu_->ReadTexture(positions_.Get(), 16)); }
-  std::vector<Row4> Bounce() { return As<Row4>(gpu_->ReadTexture(bounce_.Get(), 16)); }
+  std::vector<Row4> Bounce() { return gpu_->ReadTexture<Row4>(bounce_.Get(), 16); }
   std::vector<Row4> OwnSky() { return As<Row4>(gpu_->ReadTexture(own_sky_.Get(), 16)); }
   std::vector<Row4> Normals() { return As<Row4>(gpu_->ReadTexture(guide_normals_.Get(), 16)); }
   std::vector<uint8_t> Roughness() { return gpu_->ReadTexture(guide_roughness_.Get(), 1); }
   std::vector<std::array<uint8_t, 4>> SpecularF0() { return As<std::array<uint8_t, 4>>(gpu_->ReadTexture(specular_f0_.Get(), 4)); }
-  std::vector<Row4> Reflection() { return As<Row4>(gpu_->ReadTexture(reflection_.Get(), 16)); }
-  std::vector<float> HitDistance() { return As<float>(gpu_->ReadTexture(hit_distance_.Get(), 4)); }
+  std::vector<Row4> Reflection() { return gpu_->ReadTexture<Row4>(reflection_.Get(), 16); }
+  std::vector<float> HitDistance() { return gpu_->ReadTexture<float>(hit_distance_.Get(), 4); }
   std::vector<std::array<uint8_t, 4>> Albedo() { return As<std::array<uint8_t, 4>>(gpu_->ReadTexture(guide_albedo_.Get(), 4)); }
 
  private:
