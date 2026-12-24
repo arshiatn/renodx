@@ -4318,7 +4318,9 @@ static void TestLitOutput(const std::string& before_folder) {
 //   B4 a campaign map (far 50.1 m, its backdrop at 37.7 m): the ground darkened by at most 0.1%: C and N;
 //   B5 a wall 1.2 m high 12 m away: N finds 95% of its shadow at Length 1920, and nowhere less than S;
 //   B6 the sun behind the camera: the four the same to the bit;
-//   B7 torches (32): the lit bits of the torch form with and without the cure the same.
+//   B7 torches (32): the lit bits of the torch form with and without the cure the same;
+//   B9 the campaign map at 50% render scale (the *_steps forms, DLSS): the cure leaves at most a quarter of the darkening the
+//      far-casting form gives there. CONTROL: that form over 0.5%.
 // Numbers only (B8): hills that hide a low sun, where 0 brings faint lines (Bend's own limit: too few samples meet the
 // caster; why 0.5 stays), and Softer's march. PLANTED FAULTS (must fail): the sky's compare asks the near plane's depth (B2;
 // without FarFade, as Shogun 2 marches: with it the border keeps the sky out too), sss_setup hands over the light's depth 1
@@ -4541,6 +4543,55 @@ static void TestNearLight(const std::string& before_folder) {
       std::printf("   Softer's march with the cure against without (numbers): %zu pixels apart nearer than 0.3 of the far plane, %zu in all\n",
                   apart(frame, softer[0], softer[1], 0.3f * scene.far_plane), apart(frame, softer[0], softer[1], 1e30f));
     }
+  }
+
+  // B9: below 100% the march is another form (*_steps: a grid pass reads what the read loop stored), so the cure is held there
+  // too. The campaign map at 1920 x 1080 in the picture's top-left, as DLSS renders it.
+  {
+    constexpr UINT RENDER_WIDTH = WIDTH / 2;
+    constexpr UINT RENDER_HEIGHT = HEIGHT / 2;
+    constexpr float UP = 8.f * 3.14159265f / 180.f;
+    const Vector sun = {0.f, -std::sin(UP), -std::cos(UP)};
+    const std::vector<Box> backdrop = slab(37.7f, 30.f);
+    const Frame render = MakeFrame(RENDER_WIDTH, RENDER_HEIGHT, backdrop, sun, 0.f, TILT, CAMPAIGN);
+    Frame display = MakeFrame(WIDTH, HEIGHT, {}, sun, 0.f, TILT, CAMPAIGN);
+    std::vector<float> depth(static_cast<size_t>(WIDTH) * HEIGHT, 1.f);
+    for (UINT y = 0; y < RENDER_HEIGHT; ++y) {
+      std::copy_n(render.picture.depth.begin() + (y * RENDER_WIDTH), RENDER_WIDTH, depth.begin() + (y * WIDTH));
+    }
+    display.depth = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, depth.data(), WIDTH * 4);
+    display.camera_constants = render.camera_constants;
+    const auto darkened = [&](const char* name) {
+      const Tiers form = load(name);
+      REQUIRE(sss::internal::Prepare(device.Get(), WIDTH, HEIGHT));
+      objects.bend_steps = form[0];
+      objects.bend_steps_short = form[1];
+      sss::Settings settings = Defaults();
+      settings.samples = 1920.f;
+      twattila::frame_history::render_width = RENDER_WIDTH;
+      twattila::frame_history::render_height = RENDER_HEIGHT;
+      RunFrame(display, settings);
+      twattila::frame_history::render_width = 0;
+      twattila::frame_history::render_height = 0;
+      const auto occlusion = ReadView<uint8_t>(objects.occlusion_srv.Get());
+      double sum = 0.0;
+      size_t ground = 0;
+      for (UINT y = 0; y < RENDER_HEIGHT; ++y) {
+        for (UINT x = 0; x < RENDER_WIDTH; ++x) {
+          if (render.picture.hit[(static_cast<size_t>(y) * RENDER_WIDTH) + x] != -1) continue;
+          ++ground;
+          sum += occlusion[(static_cast<size_t>(y) * WIDTH) + x] / 255.0;
+        }
+      }
+      REQUIRE(ground > 100000);
+      return 100.0 * sum / static_cast<double>(ground);
+    };
+    const double casting = darkened("casts_s5_sss_bend_steps");
+    const double cured = darkened("s5_sss_bend_steps");
+    std::printf("   B9 campaign at 50%% render scale, Length 1920: ground darkened %.3f%% (bar: a quarter of the next), CONTROL the far plane casting %.3f%%\n", cured,
+                casting);
+    CHECK(casting > 0.5);
+    CHECK(cured <= 0.25 * casting);
   }
 
   // B6 and B7: case 14's box scene, the sun behind the camera; its 32 torches.

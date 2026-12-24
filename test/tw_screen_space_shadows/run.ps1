@@ -387,6 +387,8 @@ if ($NearLight) {
       @{ Out = "s5_sss_bend$tier"; Tree = ''; Shader = "sss_bend$tier"; Defines = @() }, @{ Out = "s0_sss_bend$tier"; Tree = ''; Shader = "sss_bend$tier"; Defines = $share0 },
       @{ Out = "casts_s5_sss_bend$tier"; Tree = ''; Shader = "sss_bend$tier"; Defines = $farCasts },
       @{ Out = "casts_s0_sss_bend$tier"; Tree = ''; Shader = "sss_bend$tier"; Defines = $farCasts + $share0 },
+      @{ Out = "s5_sss_bend_steps$tier"; Tree = ''; Shader = "sss_bend_steps$tier"; Defines = @() },
+      @{ Out = "casts_s5_sss_bend_steps$tier"; Tree = ''; Shader = "sss_bend_steps$tier"; Defines = $farCasts },
       @{ Out = "nofade_casts_s5_sss_bend$tier"; Tree = 'nofade'; Shader = "sss_bend$tier"; Defines = $farCasts },
       @{ Out = "nofade_s0_sss_bend$tier"; Tree = 'nofade'; Shader = "sss_bend$tier"; Defines = $share0 },
       @{ Out = "near_plane_s0_sss_bend$tier"; Tree = 'near_plane'; Shader = "sss_bend$tier"; Defines = $share0 },
