@@ -123,6 +123,8 @@ $rows = for ($index = 0; $index -lt $phases.Count; ++$index) {
   $row
 }
 $rows | ForEach-Object { '{0,-26} whole GPU {1,7:N0} MiB, helper counter {2,7:N0} MiB' -f $_.Phase, $_.Adapter, $_.Helper }
+# How long each release's steps held up the game's next request (the helper's own lines, the last ones of its log).
+Get-Content -LiteralPath (Join-Path $realRoot 'renodx-tw-dlaa64.log') | Where-Object { $_ -match 'Frame generation off for 10 s: ' } | Select-Object -Last (2 * $Cycles)
 if ($invalid.Count) { $invalid | ForEach-Object { "INVALID: $_" }; exit 2 }
 $failed = $false
 foreach ($kind in @(@{ Letters = 'e'; Name = 'beside DLSS' }, @{ Letters = 'g'; Name = 'beside Ray Reconstruction' })) {
