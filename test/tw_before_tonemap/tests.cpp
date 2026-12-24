@@ -98,6 +98,14 @@
 // F6  they start without a new set and without a history reset; DLSS Input at After: 1 - the cover left, and half of it.
 // `before_tonemap.exe F` runs these alone (`F cost`: and reports what a frame costs); `F factor <shader folder>` and `F white <shader folder>`: the reactive mask at factor 1 and
 // the pictures not cut at white, both of which F1 must refuse.
+// B22 (R-2992, bars set before any run) the limit of Ray Reconstruction's picture, 4096 middle greys (anti_aliasing.hpp
+//     RECONSTRUCTION_BRIGHTEST_GREYS), at 100 % and 50 %: a pixel whose brightest channel is at or under it bit for bit as it was;
+//     over it, its light times limit / brightest channel within 1 half-float step; infinite: as 65504; not a number and below 0: 0.
+//     No pixel is cut while the grey is not known, with DLSS, with Ray Reconstruction refused, with FSR, XeSS, and after the tone mapper.
+//     `before_tonemap.exe L` runs it alone; `L luminance <shader folder>`, `L infinite <shader folder>`: cut by the luminance, and
+//     without the clamp to 65504, which leaves an infinite channel not a number: both of which B22 must refuse.
+// W14 the picture before what is see-through is cut as the colour is: the same bits beside the see-through layers under a limit that
+//     cuts the battle's own light.
 // R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
 // tests.exe: the exit code is the failures' count (0: all passed).
 #include <windows.h>
@@ -436,25 +444,41 @@ struct Draw {
 int main(int count, char** arguments) {
   const bool masks_alone = count > 1 && std::string_view(arguments[1]) == "F";
   const bool before_alone = masks_alone || (count > 1 && std::string_view(arguments[1]) == "W");
-  ComPtr<ID3DBlob> faulty_masks;
+  const bool limit_alone = count > 1 && std::string_view(arguments[1]) == "L";
+  ComPtr<ID3DBlob> faulty;
   aa::fsr_masks_shader = __aa_fsr_masks;
-  if (masks_alone && count > 3) {
+  if ((masks_alone || limit_alone) && count > 3) {
     // A planted fault: the shipped text with one value changed.
-    const std::string fault = arguments[2];
-    const std::string path = std::string(arguments[3]) + "\\aa_fsr_masks.cs_5_0.hlsl";
-    std::ifstream file(path, std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    const std::string old_text = (fault == "factor" ? "= 0.5f * (1.f - left);" : "abs(saturate(t_scene.Load(texel).rgb * exposure) - saturate(t_before.Load(texel).rgb * exposure))");
-    const std::string new_text = (fault == "factor" ? "= 1.f * (1.f - left);" : "abs(t_scene.Load(texel).rgb * exposure - t_before.Load(texel).rgb * exposure)");
-    const size_t at = text.find(old_text);
-    if (at != std::string::npos) text.replace(at, old_text.size(), new_text);
-    if (at == std::string::npos
-        || FAILED(D3DCompile(text.data(), text.size(), path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", 0, 0,
-                             faulty_masks.GetAddressOf(), nullptr))) {
-      std::printf("FAIL setup: the planted fault %s could not be made\n", fault.c_str());
+    struct Fault {
+      std::string_view name;
+      std::string_view file;
+      std::string_view old_text;
+      std::string_view new_text;
+    };
+    constexpr std::array<Fault, 4> FAULTS = {{
+        {"factor", "aa_fsr_masks", "= 0.5f * (1.f - left);", "= 1.f * (1.f - left);"},
+        {"white", "aa_fsr_masks", "abs(saturate(t_scene.Load(texel).rgb * exposure) - saturate(t_before.Load(texel).rgb * exposure))",
+         "abs(t_scene.Load(texel).rgb * exposure - t_before.Load(texel).rgb * exposure)"},
+        {"luminance", "aa_dlaa_prepare", "= max(light.r, max(light.g, light.b));", "= dot(light, float3(0.2126f, 0.7152f, 0.0722f));"},
+        {"infinite", "aa_dlaa_prepare", "light = min(light, 65504.f);", ";"},
+    }};
+    const auto fault = std::ranges::find(FAULTS, std::string_view(arguments[2]), &Fault::name);
+    bool made = false;
+    if (fault != FAULTS.end()) {
+      const std::string path = std::format("{}\\{}.cs_5_0.hlsl", arguments[3], fault->file);
+      std::ifstream file(path, std::ios::binary);
+      std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+      if (const size_t at = text.find(fault->old_text); at != std::string::npos) {
+        text.replace(at, fault->old_text.size(), fault->new_text);
+        made = SUCCEEDED(D3DCompile(text.data(), text.size(), path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", 0, 0,
+                                    faulty.GetAddressOf(), nullptr));
+      }
+    }
+    if (!made) {
+      std::printf("FAIL setup: the planted fault %s could not be made\n", arguments[2]);
       return 1;
     }
-    aa::fsr_masks_shader = {static_cast<const uint8_t*>(faulty_masks->GetBufferPointer()), faulty_masks->GetBufferSize()};
+    if (masks_alone) aa::fsr_masks_shader = {static_cast<const uint8_t*>(faulty->GetBufferPointer()), faulty->GetBufferSize()};
   }
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
@@ -648,7 +672,143 @@ int main(int count, char** arguments) {
   Clear(scene, SCENE);
   Clear(other, SCENE);
 
-  // W1-W13: the picture before what is see-through, drawn as the game draws a battle's lit scene.
+  // B22: alone (`L`), or after every other bar.
+  const auto limit_bars = [&] {
+    context->ClearState();
+    runtime.objects = {};
+    constexpr float INFINITE_LIGHT = std::numeric_limits<float>::infinity();
+    constexpr float NOT_A_NUMBER = std::numeric_limits<float>::quiet_NaN();
+    constexpr std::array<float, 2> POINTS = {0.25f, 2.25f};  // black, white
+    constexpr float LIMIT = 4096.f * 0.18f * (POINTS[1] - POINTS[0]);  // 1474.56
+    // The scene's light and what Ray Reconstruction gets of it; `cut`: in limits.
+    struct Texel {
+      std::array<float, 3> light;
+      std::array<float, 3> kept;
+      bool cut = false;
+    };
+    constexpr std::array<Texel, 18> TEXELS = {{
+        {{0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}},
+        {{1e-5f, 3e-4f, 0.02f}, {1e-5f, 3e-4f, 0.02f}},
+        {{1.f, 2.f, 3.f}, {1.f, 2.f, 3.f}},
+        {{1474.f, 1474.f, 1474.f}, {1474.f, 1474.f, 1474.f}},
+        {{1474.f, 1.f, 0.5f}, {1474.f, 1.f, 0.5f}},
+        {{1480.f, 1480.f, 1480.f}, {1.f, 1.f, 1.f}, true},
+        {{6000.f, 6000.f, 6000.f}, {1.f, 1.f, 1.f}, true},
+        {{5896.f, 1474.f, 737.f}, {1.f, 0.25f, 0.125f}, true},
+        {{100.f, 200.f, 6000.f}, {1.f / 60.f, 1.f / 30.f, 1.f}, true},
+        {{3.f, 6000.f, 1.5f}, {0.0005f, 1.f, 0.00025f}, true},
+        {{65504.f, 65504.f, 65504.f}, {1.f, 1.f, 1.f}, true},
+        {{INFINITE_LIGHT, 5.f, 7.f}, {1.f, 5.f / 65504.f, 7.f / 65504.f}, true},
+        {{INFINITE_LIGHT, INFINITE_LIGHT, 0.f}, {1.f, 1.f, 0.f}, true},
+        {{INFINITE_LIGHT, 60000.f, 50000.f}, {1.f, 60000.f / 65504.f, 50000.f / 65504.f}, true},
+        {{NOT_A_NUMBER, 5.f, 7.f}, {0.f, 5.f, 7.f}},
+        {{NOT_A_NUMBER, 6000.f, 3000.f}, {0.f, 1.f, 0.5f}, true},
+        {{-3.f, 5.f, 7.f}, {0.f, 5.f, 7.f}},
+        {{-INFINITE_LIGHT, 1.f, 1.f}, {0.f, 1.f, 1.f}},
+    }};
+    constexpr size_t GREY = 6;  // 6000 in every channel
+    std::vector<HALF> texels(size_t{W} * H * 4);
+    for (size_t texel = 0; texel < size_t{W} * H; ++texel) {
+      const auto& light = TEXELS[(texel % W) % TEXELS.size()].light;
+      for (size_t channel = 0; channel < 3; ++channel) texels[(texel * 4) + channel] = XMConvertFloatToHalf(light[channel]);
+      texels[(texel * 4) + 3] = XMConvertFloatToHalf(0.25f);
+    }
+    context->UpdateSubresource(wide_scene.texture.Get(), 0, nullptr, texels.data(), W * 8, 0);
+    const ComPtr<ID3D11Buffer> known = constant_buffer({POINTS[0], POINTS[1], 0.f, 0.f});
+    // Eight frames, as the grey comes three late; then the upscaler's colour.
+    const auto run = [&](const aa::Settings& settings, const ComPtr<ID3D11Buffer>& points_buffer) {
+      cold();
+      for (uint32_t index = 0; index < 8; ++index) {
+        present(settings);
+        if (limit_alone && faulty) {  // each frame: the first one makes the shipped one
+          runtime.objects.dlaa_prepare.Reset();
+          device->CreateComputeShader(faulty->GetBufferPointer(), faulty->GetBufferSize(), nullptr, runtime.objects.dlaa_prepare.GetAddressOf());
+        }
+        sun_draw();
+        if (settings.ray_reconstruction) runtime.objects.guides_frame = runtime.frame;  // its guides, of no matter here
+        game_viewport(FULL);
+        context->PSSetConstantBuffers(1, 1, points_buffer.GetAddressOf());
+        read(T10, wide_scene.srv.Get(), output.rtv.Get());
+        aa::OnTonemapDrawn(&commands);
+      }
+      CHECK("B22", !evaluations.empty() && runtime.upscaled_frame == runtime.frame && evaluations.back().ray_reconstruction == settings.ray_reconstruction);
+      return Picture{Read(bridge.color.texture.Get(), 8)};
+    };
+    // The drawn corner's texels, in its first and last row, that are not what they should be.
+    const auto wrong = [&](const Picture& picture, bool limited) {
+      size_t wrong_texels = 0;
+      for (const UINT y : {0u, runtime.render_height - 1}) {
+        for (UINT x = 0; x < runtime.render_width; ++x) {
+          const Texel& texel = TEXELS[x % TEXELS.size()];
+          bool right = picture.At(x, y, 3) == 0.25f;
+          for (UINT channel = 0; channel < 3; ++channel) {
+            const float value = picture.At(x, y, channel);
+            if (limited && texel.cut) {
+              const float kept = texel.kept[channel] * LIMIT;
+              right = right && std::abs(value - kept) <= HalfStep(kept);  // false for a value that is not a number
+            } else {
+              const float light = texel.light[channel];
+              right = right && value == (light > 0.f ? XMConvertHalfToFloat(XMConvertFloatToHalf(light)) : 0.f);
+            }
+          }
+          wrong_texels += (right ? 0 : 1);
+        }
+      }
+      return wrong_texels;
+    };
+    aa::Settings reconstructed = native;
+    reconstructed.ray_reconstruction = true;
+    aa::Settings reconstructed_half = half;
+    reconstructed_half.ray_reconstruction = true;
+    CHECK("B22", wrong(run(reconstructed, nullptr), false) == 0 && twattila::middle_grey::latest.load() == 0.f);
+    for (const auto& [name, settings] : {std::pair{"100 %", reconstructed}, std::pair{"50 %", reconstructed_half}}) {
+      const size_t limited = wrong(run(settings, known), true);
+      std::printf("  B22: %s, %u x %u: %zu texels off, the grey %.6f\n", name, runtime.render_width, runtime.render_height, limited, twattila::middle_grey::latest.load());
+      CHECK("B22", limited == 0 && runtime.render_width == (settings.render_scale < 1.f ? W / 2 : W)
+                       && std::abs(twattila::middle_grey::latest.load() - 0.36f) < 1e-6f);
+    }
+    // Uncut, the grey known (the torches' filter asks for it).
+    aa::Settings dlss = native;
+    dlss.torch_di = true;
+    aa::Settings fsr = dlss;
+    fsr.method = aa::Method::FSR;
+    aa::Settings xess = dlss;
+    xess.method = aa::Method::XESS;
+    aa::Settings refused = reconstructed;
+    refused.torch_di = true;
+    for (const auto& [name, settings] : {std::pair{"DLSS", dlss}, std::pair{"FSR", fsr}, std::pair{"XeSS", xess}, std::pair{"Ray Reconstruction refused", refused}}) {
+      refuses = settings.ray_reconstruction;
+      const size_t cut = wrong(run(settings, known), false);
+      std::printf("  B22: %s: %zu texels off\n", name, cut);
+      CHECK("B22", cut == 0 && twattila::middle_grey::latest.load() > 0.f && bridge.rr_refused == refuses);
+      refuses = false;
+    }
+    // After the tone mapper: its output is not in the scene's light, so no limit, whatever the grey.
+    aa::Settings after = reconstructed;
+    after.before_tone_map = false;
+    after.tone_mapped_root = false;
+    cold();
+    for (int index = 0; index < 4; ++index) {
+      present(after);
+      sun_draw();
+      runtime.objects.guides_frame = runtime.frame;
+      twattila::middle_grey::latest.store(0.36f);
+      context->UpdateSubresource(output.texture.Get(), 0, nullptr, texels.data(), W * 8, 0);
+      context->OMSetRenderTargets(1, output.rtv.GetAddressOf(), nullptr);
+      aa::OnTonemapDrawn(&commands);
+    }
+    CHECK("B22", !evaluations.empty() && evaluations.back().ray_reconstruction);
+    if (!evaluations.empty()) {
+      const float grey = Picture{Read(bridge.color.texture.Get(), 8)}.At(GREY, 0, 0);
+      CHECK("B22", std::abs(grey - 6000.f) <= 2.f * HalfStep(6000.f));  // BT.2020's matrix: its rows sum to 1
+    }
+  };
+  if (limit_alone) {
+    limit_bars();
+    return finish();
+  }
+
+  // W1-W14: the picture before what is see-through, drawn as the game draws a battle's lit scene.
   {
     namespace layer = twattila::particle_layer;
     using DrawContext = renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments>;
@@ -1458,6 +1618,31 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, second.GetAddressOf(), nullptr, nullptr);
       CHECK("W13", second && aa::internal::PrepareDevice(second.Get()) && !runtime.objects.color_before.texture);
       CHECK("W13", exact(scene));
+    }
+
+    // W14: points so close that the limit cuts the battle's light.
+    {
+      const uint64_t first_frame = runtime.frame;
+      constexpr std::array<float, 2> POINTS = {1.f, 1.005f};
+      constexpr float LIMIT = 4096.f * 0.18f * (POINTS[1] - POINTS[0]);  // 3.686
+      context->UpdateSubresource(points[1].texture.Get(), 0, nullptr, POINTS.data(), 8, 0);
+      settle(performance, scene, {.points = true});
+      draw_battle(performance, scene, {.seed = 7, .points = true});
+      const Picture colour = {colour_plane()};
+      const size_t rest = differing(colour.texels, before_plane(), SEE_THROUGH);
+      size_t over = 0;
+      size_t at_limit = 0;
+      for (UINT y = 0; y < runtime.render_height; ++y) {
+        for (UINT x = 0; x < runtime.render_width; ++x) {
+          const float brightest = std::max({colour.At(x, y, 0), colour.At(x, y, 1), colour.At(x, y, 2)});
+          over += (brightest > LIMIT * 1.001f) ? 1 : 0;
+          at_limit += (std::abs(brightest - LIMIT) <= HalfStep(LIMIT)) ? 1 : 0;
+        }
+      }
+      std::printf("  W14: %zu pixels cut to %.3f, %zu over it; beside the see-through layers %zu pixels differ\n", at_limit, LIMIT, over, rest);
+      CHECK("W14", written() && rest == 0 && over == 0 && at_limit > 1000);
+      // Whole turns of every jitter (8, 18 and 32 phases), so the bars below keep theirs (B18).
+      while ((runtime.frame - first_frame) % 288 != 0) present(native);
     }
 
     }  // !masks_alone
@@ -2778,6 +2963,9 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
     generation.objects = {};
     cold();
   }
+
+  // After B18 too, for the same reason.
+  limit_bars();
 
   return finish();
 }

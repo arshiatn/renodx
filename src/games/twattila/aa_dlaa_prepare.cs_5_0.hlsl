@@ -61,7 +61,17 @@ void main(uint2 pixel : SV_DispatchThreadID)
   if (any(int2(pixel) >= size)) return;
   const float4 current = t_current.Load(int3(pixel, 0));
   if (AaSceneLight()) {
-    t_rw_color[pixel] = float4(max(current.rgb, 0.f), current.a);
+    float3 light = max(current.rgb, 0.f);
+    // Ray Reconstruction's picture, its colour before what is see-through too: nothing over a half float's largest, an
+    // infinite channel with it [NV: RTXPT 303b408 DenoisingLayers.hlsli:138 StoreStableRadiance], then a pixel whose
+    // brightest channel is over the limit scaled down to it, its colour kept [NV: DenoisingGuidesBaker.hlsl:497-499, the last
+    // step before the call; IntroSample\PrepareGuideBuffers.hlsl:66-71].
+    if (g_aa_reconstruction.x != 0.f) {
+      light = min(light, 65504.f);
+      const float brightest = max(light.r, max(light.g, light.b));
+      if (brightest > g_aa_reconstruction.x) light *= g_aa_reconstruction.x / brightest;
+    }
+    t_rw_color[pixel] = float4(light, current.a);
   } else {
     // [OURS: the square root where g_dlaa_debug.w asks for it (upscaler_feed.hpp SquareRootFeed says when and why). It
     // departs from the guide's linear colour for HDR input (DLSS Programming Guide 310.9.16 3.1.2).]

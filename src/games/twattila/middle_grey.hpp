@@ -5,10 +5,11 @@
 
 #pragma once
 
-// The scene's middle grey, for the firefly filter of NEE-AT in the helper (rt_neeat_host.hpp NeeatView::middle_grey): the
-// light the game's tone mapper shows as 0.18, 0.18 x (white - black) of its two points [NV: RTXPT 303b408
-// ToneMappingPasses.cpp:459 GetPreExposedGray, 0.18 / the exposure]. They are on the card, so they are read a few frames late,
-// without waiting [NV: ToneMappingPasses.h:97-99 cReadbackLag, ToneMappingPasses.cpp:418-430].
+// The scene's middle grey, for the helper's firefly filter (rt_neeat_host.hpp NeeatView::middle_grey) and the limit of
+// Ray Reconstruction's picture (anti_aliasing.hpp RECONSTRUCTION_BRIGHTEST_GREYS): the light the game's tone mapper shows
+// as 0.18 without its black point, 0.18 x (white - black) of its two points [NV: RTXPT 303b408 ToneMappingPasses.cpp:459
+// GetPreExposedGray, 0.18 / the exposure]. They are on the card, so they are read a few frames late, without waiting
+// [NV: ToneMappingPasses.h:97-99 cReadbackLag, ToneMappingPasses.cpp:418-430].
 
 #include <d3d11.h>
 #include <wrl/client.h>

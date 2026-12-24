@@ -27,6 +27,8 @@ cbuffer aa_settings : register(b0)
                                     // frame without an upscaler's result stretched to the display), yz the input size;
                                     // w the colour the upscaler gets (upscaler_feed.hpp): 0 linear BT.2020, 1 its square
                                     // root, 2 the scene's own light before the tone mapper (linear BT.709)
+  float4 g_aa_reconstruction;       // x: the brightest channel Ray Reconstruction's picture keeps, in the scene's own light
+                                    // (aa_dlaa_prepare); 0: no limit, as past the end of hosts' shorter buffers
 }
 
 // TAA and SMAA T2x (aa_taa_*.cs): the cameras in the game's register layout (mul(float4(p, 1), m) as its shaders).
