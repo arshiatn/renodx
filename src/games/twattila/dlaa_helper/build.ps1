@@ -193,14 +193,18 @@ if ($rtxdi_found) {
 }
 # The unified mode's ReSTIR PT module (R-1865): its passes as rt_pt_host.hpp PtPassesOf names them, those that trace rays with
 # their OMM twin. PT_MATCHED: Matched ReSTIR Neighbours' choice and the spatial pass that reads it. The spatial pass's test arm
-# is PT_NEIGHBOURS_BY_HISTORY=0 (rt_pt_spatial.hlsl). uint16_t in the bridge's lobes: 16-bit types.
+# is PT_NEIGHBOURS_BY_HISTORY=0 (rt_pt_spatial.hlsl). uint16_t in the bridge's lobes: 16-bit types. PT_MATTE: the frames without the
+# shine (PT_LOBES), without its code; the path reuse tests' forms never have it.
 $module_passes = @(@('rt_pt_initial', '', 'rt_pt_initial', $true), @('rt_pt_temporal', '', 'rt_pt_temporal', $true), @('rt_pt_spatial', '', 'rt_pt_spatial', $true),
                    @('rt_pt_spatial', 'PT_MATCHED', 'rt_pt_spatial_matched', $true), @('rt_pt_select', 'PT_MATCHED', 'rt_pt_select', $false),
-                   @('rt_pt_dupmap', '', 'rt_pt_dupmap', $false), @('rt_pt_dupmap_smooth', '', 'rt_pt_dupmap_smooth', $false), @('rt_pt_final', '', 'rt_pt_final', $false))
+                   @('rt_pt_dupmap', '', 'rt_pt_dupmap', $false), @('rt_pt_dupmap_smooth', '', 'rt_pt_dupmap_smooth', $false), @('rt_pt_final', '', 'rt_pt_final', $false),
+                   @('rt_pt_initial', 'PT_MATTE', 'rt_pt_initial_matte', $true), @('rt_pt_temporal', 'PT_MATTE', 'rt_pt_temporal_matte', $true),
+                   @('rt_pt_spatial', 'PT_MATTE', 'rt_pt_spatial_matte', $true), @('rt_pt_spatial', 'PT_MATCHED PT_MATTE', 'rt_pt_spatial_matched_matte', $true),
+                   @('rt_pt_final', 'PT_MATTE', 'rt_pt_final_matte', $false))
 # RENODX_TW_RECORDER_BUILD set: the path reuse forms that tests play against NVIDIA's shipped one too (rt_pt_host.hpp PtReuse; a
 # player's helper has none).
-$module_tests = @(@('rt_pt_pair_shift', 'PT_PARTNERS=3', 'rt_pt_pair_shift', $true), @('rt_pt_pair_spatial', 'PT_PARTNERS=3', 'rt_pt_pair_spatial', $false),
-                  @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_COLOUR', 'rt_pt_pair_spatial_colour', $false), @('rt_pt_final', 'PT_COLOUR', 'rt_pt_final_colour', $false),
+$module_tests = @(@('rt_pt_pair_shift', 'PT_PARTNERS=3 PT_MATTE', 'rt_pt_pair_shift', $true), @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_MATTE', 'rt_pt_pair_spatial', $false),
+                  @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_COLOUR PT_MATTE', 'rt_pt_pair_spatial_colour', $false), @('rt_pt_final', 'PT_COLOUR PT_MATTE', 'rt_pt_final_colour', $false),
                   @('rt_pt_truth', '', 'rt_pt_truth', $false))
 foreach ($module in $module_tests) { Remove-Item "$out\$($module[2]).h", "$out\$($module[2])_omm.h" -ErrorAction SilentlyContinue }
 if ($env:RENODX_TW_RECORDER_BUILD) { $module_passes += $module_tests }

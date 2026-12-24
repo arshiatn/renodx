@@ -10,7 +10,8 @@
 // skies: 1 for the matte part, 2 for the shine. Expected, matte and shine apart: the test's own sums over the lobe in doubles. The
 // planted faults: the matte sky given to both lobes, a sharp draw into the sky left unjoined, a replayed sky counted twice, F0 read without
 // its gamma, the preset's cut on a dark tile, a shiny neighbour's sky taken by the matte ground, last frame's surface without its F0,
-// the hit distance of a pixel's own draw told for the path it took.
+// the hit distance of a pixel's own draw told for the path it took. The kernels without the shine's code (PT_MATTE) give every bit of
+// the whole ones' in a frame without it; planted fault: a frame with it runs them.
 
 #pragma once
 
@@ -21,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <format>
 #include <string>
 #include <utility>
@@ -62,6 +64,7 @@ class ShineTest {
     KeepsItsHistory();
     TellsItsDistance();
     OntoItself();
+    MatteKernels();
   }
 
  private:
@@ -529,6 +532,63 @@ class ShineTest {
         const float median = all[all.size() / 2];
         const std::string text = std::format("Shine, a path onto its own surface, {}: {} of {} more than 1 % off ({} of them without light or Jacobian), the median {:.1e}, 99 % within {:.1e}", KINDS[kind], over[kind], all.size(), lost[kind], median, all[all.size() * 99 / 100]);
         Check(mutant.empty() ? (over[kind] * 1000 <= all.size() && median < 1e-4f) : median > 5e-4f, mutant + (mutant.empty() ? "" : ": ") + text);
+      }
+    }
+  }
+
+  // A frame without the shine runs kernels without its code (rt_pt_common.hlsli PT_MATTE). The tiles keep their F0, the lamps, the sun and
+  // the sky are lit, all presets, the shipped decorrelation: all that a frame leaves must be the whole kernels', bit for bit.
+  void MatteKernels() const {
+    using twattila::dlaa_helper::PtQuality;
+    const Case at = {.name = "the kernels without its code"};
+    for (const bool shines : {false, true}) {  // true: the planted fault, a frame with the shine runs them too
+      for (const auto& [quality, preset] : {std::pair{PtQuality::MEDIUM, "Medium"}, std::pair{PtQuality::FAST, "Fast"}, std::pair{PtQuality::ULTRA, "Ultra"}}) {
+        struct Left {
+          std::vector<Row4> bounce;
+          std::vector<Row4> reflection;
+          std::vector<float> distances;
+          std::vector<Stored> stored;
+        };
+        std::array<Left, 2> left;
+        for (const bool matte : {false, true}) {
+          Picture picture(gpu_, repository_, include_);
+          if (!Fill(&picture, at)) return Check(false, "Shine, the kernels without its code: the scene");
+          picture.lamps_lit = true;
+          picture.sun_up = true;
+          if (matte) {
+            picture.module_defines.emplace_back("PT_MATTE");
+          }
+          Chain chain(&picture);
+          Set(at, &chain);
+          chain.frame.lobes = shines;
+          chain.frame.shine_whole = shines;
+          twattila::dlaa_helper::SetPtQuality(quality, 1, &chain.frame);
+          chain.frame.arm = PtArm::SHIPPED;
+          chain.Restart(500'000);
+          for (uint32_t number = 0; number < 2 * FRAMES; ++number) {
+            if (!chain.WholeFrame(CameraAt(number))) return Check(false, "Shine, the kernels without its code: the passes");
+          }
+          left[matte ? 1 : 0] = {.bounce = picture.Bounce(),
+                                 .reflection = picture.Reflection(),
+                                 .distances = picture.HitDistance(),
+                                 .stored = picture.Reservoirs(chain.Constants().restirPT.bufferIndices.finalShadingInputBufferIndex)};
+        }
+        const auto& [whole, without] = left;
+        size_t lit = 0;
+        size_t other = 0;
+        double most = 0.;  // of the light, the largest change
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          lit += (whole.bounce[pixel][1] > 0.f) ? 1 : 0;
+          const bool same = std::memcmp(&whole.bounce[pixel], &without.bounce[pixel], sizeof(Row4)) == 0
+                            && std::memcmp(&whole.reflection[pixel], &without.reflection[pixel], sizeof(Row4)) == 0
+                            && std::memcmp(&whole.distances[pixel], &without.distances[pixel], sizeof(float)) == 0
+                            && std::memcmp(&whole.stored[pixel], &without.stored[pixel], sizeof(Stored)) == 0;
+          if (same) continue;
+          ++other;
+          most = std::max(most, std::abs(double{whole.bounce[pixel][1]} - without.bounce[pixel][1]));
+        }
+        const std::string text = std::format("Shine, the kernels without its code, {}: {} of {} pixels differ from the whole kernels' ({} lit, the light by at most {:.2e})", preset, other, size_t{PICTURE_PIXELS}, lit, most);
+        Check(shines ? (other >= 10000) : (lit >= 10000 && other == 0), (shines ? "planted fault, they run with the shine on: " : "") + text);
       }
     }
   }

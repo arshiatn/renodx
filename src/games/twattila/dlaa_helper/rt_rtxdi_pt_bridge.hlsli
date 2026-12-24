@@ -213,7 +213,13 @@ RAB_Material RAB_GetMaterial(RAB_Surface surface) {
 float RAB_RayPayloadGetCommittedHitT(RAB_RayPayload payload) { return payload.hit_distance; }
 
 // A primary surface that shines.
-bool PtShines(RAB_Surface surface) { return any(surface.specular_f0 > 0.f); }
+bool PtShines(RAB_Surface surface) {
+#if defined(PT_MATTE)
+  return false;
+#else
+  return any(surface.specular_f0 > 0.f);
+#endif
+}
 
 // The base colour of the surface's matte lobe: a primary's PtBaseColour, which the final pass divides out again; a shiny one's as it
 // is, for the shine is light of its own and needs no floor.

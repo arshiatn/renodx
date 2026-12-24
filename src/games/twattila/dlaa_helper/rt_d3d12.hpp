@@ -449,14 +449,23 @@
 #include "rt_pt_dupmap.h"
 #include "rt_pt_dupmap_smooth.h"
 #include "rt_pt_final.h"
+#include "rt_pt_final_matte.h"
 #include "rt_pt_initial.h"
+#include "rt_pt_initial_matte.h"
+#include "rt_pt_initial_matte_omm.h"
 #include "rt_pt_initial_omm.h"
 #include "rt_pt_select.h"
 #include "rt_pt_spatial.h"
 #include "rt_pt_spatial_matched.h"
+#include "rt_pt_spatial_matched_matte.h"
+#include "rt_pt_spatial_matched_matte_omm.h"
 #include "rt_pt_spatial_matched_omm.h"
+#include "rt_pt_spatial_matte.h"
+#include "rt_pt_spatial_matte_omm.h"
 #include "rt_pt_spatial_omm.h"
 #include "rt_pt_temporal.h"
+#include "rt_pt_temporal_matte.h"
+#include "rt_pt_temporal_matte_omm.h"
 #include "rt_pt_temporal_omm.h"
 #define RENODX_UNIFIED_PT_MODULE 1
 #endif
@@ -6339,9 +6348,11 @@ class RtScene12 {
   // src: spec:rtxpt@303b408:Rtxpt/SampleCommon/PTPipelineBaker.cpp:571, :725-740.
 #if defined(RENODX_PT_REUSE_TESTS)
   enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL,
+                           PT_INITIAL_MATTE, PT_TEMPORAL_MATTE, PT_SPATIAL_MATTE, PT_SPATIAL_MATCHED_MATTE, PT_FINAL_MATTE,
                            PT_PAIR_SHIFT, PT_PAIR_SPATIAL, PT_PAIR_SPATIAL_COLOUR, PT_FINAL_COLOUR, PT_TRUTH_SUM, PT_KERNEL_COUNT };
 #else
-  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_KERNEL_COUNT };
+  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL,
+                           PT_INITIAL_MATTE, PT_TEMPORAL_MATTE, PT_SPATIAL_MATTE, PT_SPATIAL_MATCHED_MATTE, PT_FINAL_MATTE, PT_KERNEL_COUNT };
 #endif
   static inline const std::array<UnifiedKernel, PT_KERNEL_COUNT> PT_KERNELS = {{
       {.stem = "rt_pt_initial", .code = RT_PT_INITIAL, .code_omm = RT_PT_INITIAL_OMM},
@@ -6352,6 +6363,11 @@ class RtScene12 {
       {.stem = "rt_pt_dupmap", .code = RT_PT_DUPMAP},
       {.stem = "rt_pt_dupmap_smooth", .code = RT_PT_DUPMAP_SMOOTH},
       {.stem = "rt_pt_final", .code = RT_PT_FINAL},
+      {.stem = "rt_pt_initial_matte", .code = RT_PT_INITIAL_MATTE, .code_omm = RT_PT_INITIAL_MATTE_OMM},
+      {.stem = "rt_pt_temporal_matte", .code = RT_PT_TEMPORAL_MATTE, .code_omm = RT_PT_TEMPORAL_MATTE_OMM},
+      {.stem = "rt_pt_spatial_matte", .code = RT_PT_SPATIAL_MATTE, .code_omm = RT_PT_SPATIAL_MATTE_OMM},
+      {.stem = "rt_pt_spatial_matched_matte", .code = RT_PT_SPATIAL_MATCHED_MATTE, .code_omm = RT_PT_SPATIAL_MATCHED_MATTE_OMM},
+      {.stem = "rt_pt_final_matte", .code = RT_PT_FINAL_MATTE},
 #if defined(RENODX_PT_REUSE_TESTS)
       {.stem = "rt_pt_pair_shift", .code = RT_PT_PAIR_SHIFT, .code_omm = RT_PT_PAIR_SHIFT_OMM},
       {.stem = "rt_pt_pair_spatial", .code = RT_PT_PAIR_SPATIAL},
@@ -7864,6 +7880,9 @@ class RtScene12 {
 #if defined(RENODX_PT_REUSE_TESTS)
             if (!pt_frame.reuse.word.empty()) {
               words += std::format(" reuse={} swap={}", pt_frame.reuse.word, pt_frame.reuse.none ? 0.f : pt_frame.decorrelation_factor);
+              if (pt_frame.reuse.partners != 0 && lobes_sent) {
+                words += " (the pairs have no shine: this run is INVALID)";
+              }
             }
 #endif
           } else {
@@ -9151,27 +9170,37 @@ class RtScene12 {
             uint32_t group;  // its thread group's width and height
           };
           list->ResourceBarrier(1, &uav_barrier);
+          // A frame without the shine runs the kernels without its code (rt_pt_common.hlsli PT_MATTE).
+#if defined(CONTROL_PT_MATTE_TURNED)
+          const bool lobes = !pt_frame.lobes;  // tests only
+#else
+          const bool lobes = pt_frame.lobes;
+#endif
+          const PtKernel initial = (lobes ? PT_INITIAL : PT_INITIAL_MATTE);
+          const PtKernel temporal = (lobes ? PT_TEMPORAL : PT_TEMPORAL_MATTE);
+          const PtKernel spatial = (pt_passes.select ? (lobes ? PT_SPATIAL_MATCHED : PT_SPATIAL_MATCHED_MATTE) : (lobes ? PT_SPATIAL : PT_SPATIAL_MATTE));
+          const PtKernel final_shading = (lobes ? PT_FINAL : PT_FINAL_MATTE);
 #if defined(RENODX_PT_REUSE_TESTS)
           const bool paired = pt_passes.spatial && pt_frame.reuse.partners != 0;
-          for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", PT_INITIAL, 8},
+          for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", initial, 8},
                                                               {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
-                                                              {pt_passes.temporal, L"ReSTIR PT temporal", PT_TEMPORAL, 8},
-                                                              {pt_passes.spatial && !paired, L"ReSTIR PT spatial", (pt_passes.select ? PT_SPATIAL_MATCHED : PT_SPATIAL), 8},
+                                                              {pt_passes.temporal, L"ReSTIR PT temporal", temporal, 8},
+                                                              {pt_passes.spatial && !paired, L"ReSTIR PT spatial", spatial, 8},
                                                               {paired, L"ReSTIR PT pairs moved", PT_PAIR_SHIFT, 8},
                                                               {paired, L"ReSTIR PT pairs weighed", (pt_frame.reuse.colour ? PT_PAIR_SPATIAL_COLOUR : PT_PAIR_SPATIAL), 8},
                                                               {pt_passes.duplication_map, L"ReSTIR PT duplicates", PT_DUP_COUNT, 16},
                                                               {pt_passes.smoothed_map, L"ReSTIR PT duplicates smoothed", PT_DUP_SMOOTH, 16},
-                                                              {true, L"ReSTIR PT final", ((paired && pt_frame.reuse.colour) ? PT_FINAL_COLOUR : PT_FINAL), 8},
+                                                              {true, L"ReSTIR PT final", ((paired && pt_frame.reuse.colour) ? PT_FINAL_COLOUR : final_shading), 8},
                                                               // The held frames alone: one request, so one sub-pixel offset.
                                                               {pt_truth_ && playback_.held_frames != 0, L"ReSTIR PT truth", PT_TRUTH_SUM, 8}}) {
 #else
-          for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", PT_INITIAL, 8},
+          for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", initial, 8},
                                                               {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
-                                                              {pt_passes.temporal, L"ReSTIR PT temporal", PT_TEMPORAL, 8},
-                                                              {pt_passes.spatial, L"ReSTIR PT spatial", (pt_passes.select ? PT_SPATIAL_MATCHED : PT_SPATIAL), 8},
+                                                              {pt_passes.temporal, L"ReSTIR PT temporal", temporal, 8},
+                                                              {pt_passes.spatial, L"ReSTIR PT spatial", spatial, 8},
                                                               {pt_passes.duplication_map, L"ReSTIR PT duplicates", PT_DUP_COUNT, 16},
                                                               {pt_passes.smoothed_map, L"ReSTIR PT duplicates smoothed", PT_DUP_SMOOTH, 16},
-                                                              {true, L"ReSTIR PT final", PT_FINAL, 8}}) {
+                                                              {true, L"ReSTIR PT final", final_shading, 8}}) {
 #endif
             if (!pass.runs) continue;
             Mark(list, pass.name);

@@ -99,9 +99,10 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 
   const uint2 material = PtPackMaterial(RAB_GetMaterial(surface));
   pt_previous_normals[pixel] = OctahedralEncode(surface.normal);
-  // By the normal as it was drawn, as RAB_GetGBufferSurface asks it, not the bent one.
+  // By the normal as it was drawn, as RAB_GetGBufferSurface asks it, not the bent one of a surface that shines.
   const Neighbours neighbours = LoadNeighbours(int2(pixel));
-  const float3 drawn_normal = PixelNormalOf(pixel, positions[pixel], GuideNormal(pixel), neighbours);
+  float3 drawn_normal = surface.normal;
+  if (PtShines(surface)) drawn_normal = PixelNormalOf(pixel, positions[pixel], GuideNormal(pixel), neighbours);
   pt_previous_base_colour[pixel] = material.x | (PlanarOf(positions[pixel], drawn_normal, neighbours) ? PT_PLANAR : 0u);
   pt_previous_specular_rough[pixel] = material.y;
 }

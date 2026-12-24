@@ -57,7 +57,13 @@ RWByteAddressBuffer pt_selection : register(u112);
 #define PT_MINIMUM_THROUGHPUT g_Const.minimum_throughput
 #define PT_ROULETTE_CONTINUE g_Const.roulette_continue
 #define PT_FIRST_SKY ((g_Const.flags & PT_SKY_FIRST) != 0u)
+#if defined(PT_MATTE)
+// The kernels of the frames without PT_LOBES: none of the shine's code, whose room every pixel would pay for (5.6 ms at 4K).
+// src: spec:rtxpt@303b408:Rtxpt/AdvancedSample.cpp:54, Rtxpt/Materials/MaterialsBaker.cpp:1315 (a feature is a build of its own).
+#define PT_SHINE_ON false
+#else
 #define PT_SHINE_ON ((g_Const.flags & PT_LOBES) != 0u)
+#endif
 #define PT_GUIDE_F0(pixel) specular_f0[pixel].rgb
 #define PT_MIRROR_BOUNCES g_Const.extra_mirror_bounces
 #endif
