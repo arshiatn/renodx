@@ -1,7 +1,7 @@
 // 0x181545DF (pointlightsmoothfalloffshadow slm highdef, gather 4.1: the game's point light shadows on, Cutscene Point
 // Light Shadows): deferred point lights, instanced (the light's position and reach per instance: POSITION2, v3). The
 // game's bytes draw unless Rays Replace Point Light Shadows binds the traced lights (twattila/rt_scene.hpp
-// InstallPointShadowLights; the game's shadow map read lit there): then x the light's traced visibility.
+// InstallPointShadowLights): then the light's traced visibility where the rays trace it, else the game's shadow map.
 // 3Dmigoto decompile, its gather offsets from the disassembly, its temporaries precise and each x * y + z a mad (the
 // game's instructions: bit for bit on WARP, also below 100% against view_share's patch; tools/tw/testbin/g4_point_shadows).
 #include "../render_scale.hlsli"
@@ -220,6 +220,8 @@ void main(
     r0.x = cmp(r0.y < r0.x);
     r0.z = r0.x ? 1.000000 : 0;
   }
+  float traced_visibility;
+  if (RtLocalLightTraced(int2(v0.xy), v3, traced_visibility)) r0.z = traced_visibility;
   r0.x = dot(r5.xyz, r5.xyz);
   r0.y = rsqrt(r0.x);
   r5.xyz = r5.xyz * r0.yyy;
@@ -342,6 +344,5 @@ void main(
     o0.xyz = RtRealLight(real_matte, real_shine, false, real_distance, v3.w, v2.xyz * (0 < g_hdr_on ? 0.00400000019 : 1)) * real_shadow * RtLocalLightOcclusion(r0.w);
   }
 #endif
-  o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3);
   return;
 }

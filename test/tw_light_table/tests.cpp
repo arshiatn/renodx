@@ -218,7 +218,7 @@ constexpr std::array FAULTS = std::to_array<Fault>({
     {"never_found", "        visibility = 0.f;\n        return true;", "        return true;"},
     {"first_entry_only", "entry < (bucket >> RT_LIGHT_TABLE_COUNT_SHIFT); ++entry", "entry < min(bucket >> RT_LIGHT_TABLE_COUNT_SHIFT, 1u); ++entry"},
     {"cut_toward_zero", "int3(floor(light.xyz))", "int3(light.xyz)"},
-    {"word_not_looked_at", "    if (t_rt_light_mask.Load(int3(render_pixel, 0)) != 0u) return true;\n", ""},
+    {"word_not_looked_at", "    if (t_rt_light_mask.Load(int3(render_pixel, 0)) != 0u) return false;\n", ""},
 });
 // The faults are built into two: an SM 4.0 one and an SM 5.0 one with the game's shadow map.
 bool TakesFaults(int number) { return number == 0 || number == 38; }

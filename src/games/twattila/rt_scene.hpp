@@ -1793,28 +1793,17 @@ inline bool OnUpdateLightConstants(reshade::api::device*, const void* data, resh
 
 // The game's device is going away: its readback buffers with it, and the light buffers watched.
 // Rays Replace Point Light Shadows (InstallPointShadowLights): our builds of the game's point-shadowed light shaders (made at
-// their first draw), the lit stand-in for its point shadow map (a 1 x 1 array, FLT_MAX: farther than any reference depth) and
-// its samplers (point clamp: the 1 x 1 map's texel at any offset; ALWAYS for gather 5.0's comparisons).
+// their first draw).
 constexpr size_t POINT_SHADOW_LIGHT_COUNT = 32;
 static bool point_shadow_lights_installed = false;
 static std::array<std::span<const uint8_t>, POINT_SHADOW_LIGHT_COUNT> point_shadow_codes = {};
 struct PointShadowObjects {
   ComPtr<ID3D11Device> device;
   std::array<ComPtr<ID3D11PixelShader>, POINT_SHADOW_LIGHT_COUNT> shaders = {};
-  ComPtr<ID3D11ShaderResourceView> lit_map;
-  ComPtr<ID3D11SamplerState> point_clamp;
-  ComPtr<ID3D11SamplerState> always;
 };
 static PointShadowObjects point_shadow_objects;
-// The game's bindings a replaced draw changed, put back after it (the draw's thread's).
-struct PointShadowKept {
-  ComPtr<ID3D11PixelShader> shader;
-  ComPtr<ID3D11ShaderResourceView> map;
-  ComPtr<ID3D11SamplerState> sampler;
-  ComPtr<ID3D11SamplerState> comparison;
-  bool map_replaced = false;
-};
-static thread_local PointShadowKept point_shadow_kept;
+// The game's shader of a replaced draw, put back after it (the draw's thread's).
+static thread_local ComPtr<ID3D11PixelShader> point_shadow_kept;
 static std::atomic_bool point_shadows_applied = false;
 
 inline void OnDestroyPointLightDevice(reshade::api::device* device) {
@@ -1902,6 +1891,8 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
                                : dlaa_bridge::RT_LIGHT_SMOOTH);
   const uint64_t light_frame = internal::light_frame.load(std::memory_order_relaxed);
   const bool traced = (light_frame & 1u) != 0u;
+  // A family with a row is the rays' alone: the screen-space shadows never stand in for the game's own ones.
+  if (light_instances.enabled != nullptr && !traced) return {};
   const uint64_t frame = light_frame >> 1;
   // The draw's one light in a pixel shader constant buffer (InstallPointLights' light_constants): its last upload (this
   // draw's) for the next trace, the buffer watched from now (its first light missed). Not traced: nothing watched, what
@@ -2201,34 +2192,18 @@ inline void InstallLinearFalloff(std::span<const uint32_t> shader_hashes) {
 // The game's point light builds with its point light shadows on (dx11_enable_point_shadows_*: Cutscene Point Light Shadows;
 // gather 4.1 at shader model 4.1, gather 5.0 at 5; the MSAA ones left out: DLAA has none), Attila's and Thrones' (the same
 // bytes; names.tsv, drawn in no trace: level B). The shadowed ones read the game's point shadow map (a 2D array, its cube's
-// faces) at `map_slot`: gather 4.1 gathers it and compares in code (`sampler_slot`), gather 5.0 searches its blockers at
-// `sampler_slot` and compares at `comparison_slot`. Their replacements: twattila/shaders/pointlight08-39, in this order.
-struct PointShadowLight {
-  uint32_t hash = 0;
-  UINT map_slot = UINT_MAX;  // UINT_MAX: the build's unshadowed lights
-  UINT sampler_slot = UINT_MAX;
-  UINT comparison_slot = UINT_MAX;
-};
-inline constexpr std::array<PointShadowLight, internal::POINT_SHADOW_LIGHT_COUNT> POINT_SHADOW_LIGHT_SHADERS = {{
+// faces). Their replacements: twattila/shaders/pointlight08-39, in this order.
+inline constexpr std::array<uint32_t, internal::POINT_SHADOW_LIGHT_COUNT> POINT_SHADOW_LIGHT_SHADERS = {
     // Gather 4.1: linear falloff (skinlm, slm; high, low definition), then shadowed, then smooth falloff the same.
-    {.hash = 0xF59F5A63}, {.hash = 0x80A99678}, {.hash = 0xC15B836C}, {.hash = 0xC499C463},
-    {.hash = 0x448E583F, .map_slot = 4, .sampler_slot = 4}, {.hash = 0x3DD3CC25, .map_slot = 4, .sampler_slot = 4},
-    {.hash = 0x2F02F050, .map_slot = 5, .sampler_slot = 5}, {.hash = 0xEA5A7C4F, .map_slot = 5, .sampler_slot = 5},
-    {.hash = 0xE521F992}, {.hash = 0x27D78FB0}, {.hash = 0xD0F7E8B9}, {.hash = 0xA932AFD8},
-    {.hash = 0x42375E7D, .map_slot = 4, .sampler_slot = 4}, {.hash = 0x0CF2D4D9, .map_slot = 4, .sampler_slot = 4},
-    {.hash = 0x181545DF, .map_slot = 5, .sampler_slot = 5}, {.hash = 0xA7D5B0B1, .map_slot = 5, .sampler_slot = 5},
+    0xF59F5A63, 0x80A99678, 0xC15B836C, 0xC499C463,
+    0x448E583F, 0x3DD3CC25, 0x2F02F050, 0xEA5A7C4F,
+    0xE521F992, 0x27D78FB0, 0xD0F7E8B9, 0xA932AFD8,
+    0x42375E7D, 0x0CF2D4D9, 0x181545DF, 0xA7D5B0B1,
     // Gather 5.0, the same order.
-    {.hash = 0x43CA2116}, {.hash = 0xBB678513}, {.hash = 0x463D51CA}, {.hash = 0x194C988B},
-    {.hash = 0x507F23D6, .map_slot = 4, .sampler_slot = 5, .comparison_slot = 4},
-    {.hash = 0x819D9051, .map_slot = 4, .sampler_slot = 5, .comparison_slot = 4},
-    {.hash = 0xD18997A5, .map_slot = 5, .sampler_slot = 6, .comparison_slot = 5},
-    {.hash = 0xB5C224DF, .map_slot = 5, .sampler_slot = 6, .comparison_slot = 5},
-    {.hash = 0x2CDF370B}, {.hash = 0xA2EDBD29}, {.hash = 0xD17728DD}, {.hash = 0x490DFC4B},
-    {.hash = 0xC1FE2079, .map_slot = 4, .sampler_slot = 5, .comparison_slot = 4},
-    {.hash = 0x134C5AA8, .map_slot = 4, .sampler_slot = 5, .comparison_slot = 4},
-    {.hash = 0xE48A600D, .map_slot = 5, .sampler_slot = 6, .comparison_slot = 5},
-    {.hash = 0x5C3798EA, .map_slot = 5, .sampler_slot = 6, .comparison_slot = 5},
-}};
+    0x43CA2116, 0xBB678513, 0x463D51CA, 0x194C988B,
+    0x507F23D6, 0x819D9051, 0xD18997A5, 0xB5C224DF,
+    0x2CDF370B, 0xA2EDBD29, 0xD17728DD, 0x490DFC4B,
+    0xC1FE2079, 0x134C5AA8, 0xE48A600D, 0x5C3798EA};
 
 // Attila's and Thrones' linear-falloff point lights (InstallLinearFalloff; names.tsv pointlightlinearfalloff*, their code
 // 1 - saturate(d / r) used once where the smooth ones square it: shaders/pointlight04-15, 24-31; WARP
@@ -2238,11 +2213,10 @@ constexpr std::array<uint32_t, 20> LINEAR_FALLOFF_LIGHT_SHADERS = {
     0x2F02F050, 0xEA5A7C4F, 0x43CA2116, 0xBB678513, 0x463D51CA, 0x194C988B, 0x507F23D6, 0x819D9051, 0xD18997A5, 0xB5C224DF};
 
 // A point-shadowed light draw with the traced lights bound at t42 (OnPointLightDraw, registered before, bound them: the row on
-// and something traced or screen-space shadowed): our build of its shader in place of the game's, its point shadow map lit
-// (the 1 x 1 stand-in, its samplers), so the traced visibility alone shadows it; the game's put back after. Real torches without
-// a mask: our build, which knows their light, with the game's own shadow map. Otherwise the game's bytes draw.
+// and the rays tracing torches): our build of its shader in place of the game's, put back after. A light the rays trace at the pixel
+// has the traced visibility alone, another keeps the game's shadow map. Real torches without a mask: our build, which knows their
+// light. Otherwise the game's bytes draw.
 constexpr auto OnPointShadowLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  const auto& light = command.template GetCallbackData<PointShadowLight>();
   const bool torch_real = internal::TorchReal();
   if (*internal::point_shadow_instances.enabled == 0.f && !torch_real) return {};
   auto* native = internal::NativeContext(command.cmd_list);
@@ -2255,63 +2229,24 @@ constexpr auto OnPointShadowLightDraw = []<typename Context>(Context& command) -
   auto& objects = internal::point_shadow_objects;
   if (objects.device != device) {
     objects = {.device = device};
-    const float lit_depth = FLT_MAX;
-    const D3D11_TEXTURE2D_DESC map_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
-                                           .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    const D3D11_SUBRESOURCE_DATA map_data = {.pSysMem = &lit_depth, .SysMemPitch = sizeof(lit_depth)};
-    D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY};
-    view_desc.Texture2DArray = {.MostDetailedMip = 0, .MipLevels = 1, .FirstArraySlice = 0, .ArraySize = 1};
-    const D3D11_SAMPLER_DESC point_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
-                                           .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
-                                           .MaxLOD = D3D11_FLOAT32_MAX};
-    D3D11_SAMPLER_DESC always_desc = point_desc;
-    always_desc.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
-    always_desc.ComparisonFunc = D3D11_COMPARISON_ALWAYS;
-    ComPtr<ID3D11Texture2D> map;
-    if (FAILED(device->CreateTexture2D(&map_desc, &map_data, map.GetAddressOf()))
-        || FAILED(device->CreateShaderResourceView(map.Get(), &view_desc, objects.lit_map.GetAddressOf()))
-        || FAILED(device->CreateSamplerState(&point_desc, objects.point_clamp.GetAddressOf()))
-        || FAILED(device->CreateSamplerState(&always_desc, objects.always.GetAddressOf()))) {
-      objects.lit_map.Reset();
-      return {};
-    }
   }
+  const auto& light = command.template GetCallbackData<uint32_t>();
   const size_t index = &light - POINT_SHADOW_LIGHT_SHADERS.data();
   auto& shader = objects.shaders[index];
   const auto code = internal::point_shadow_codes[index];
-  if (!objects.lit_map || (!shader && FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf())))) return {};
-  auto& kept = internal::point_shadow_kept;
-  native->PSGetShader(kept.shader.ReleaseAndGetAddressOf(), nullptr, nullptr);
-  kept.map_replaced = mask != nullptr && light.map_slot != UINT_MAX;
-  if (kept.map_replaced) {
-    native->PSGetShaderResources(light.map_slot, 1, kept.map.ReleaseAndGetAddressOf());
-    native->PSGetSamplers(light.sampler_slot, 1, kept.sampler.ReleaseAndGetAddressOf());
-    native->PSSetShaderResources(light.map_slot, 1, objects.lit_map.GetAddressOf());
-    native->PSSetSamplers(light.sampler_slot, 1, objects.point_clamp.GetAddressOf());
-    if (light.comparison_slot != UINT_MAX) {
-      native->PSGetSamplers(light.comparison_slot, 1, kept.comparison.ReleaseAndGetAddressOf());
-      native->PSSetSamplers(light.comparison_slot, 1, objects.always.GetAddressOf());
-    }
-  }
+  if (!shader && FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))) return {};
+  native->PSGetShader(internal::point_shadow_kept.ReleaseAndGetAddressOf(), nullptr, nullptr);
   native->PSSetShader(shader.Get(), nullptr, 0);
   if (!internal::point_shadows_applied.exchange(true, std::memory_order_relaxed)) {
-    renodx::utils::log::i(std::format("[Total War] Rays Replace Point Light Shadows applied: ps {:08X}.", light.hash));
+    renodx::utils::log::i(std::format("[Total War] Rays Replace Point Light Shadows applied: ps {:08X}.", light));
   }
   // In finalize: a later callback's bypass skips post callbacks.
-  return {.post_data = &light, .finalize_callback = [](Context& post, const void* data) {
-            const auto& drawn = *static_cast<const PointShadowLight*>(data);
-            auto& game = internal::point_shadow_kept;
-            auto* post_native = internal::NativeContext(post.cmd_list);
-            if (post_native != nullptr) {
-              post_native->PSSetShader(game.shader.Get(), nullptr, 0);
-              if (game.map_replaced) {
-                post_native->PSSetShaderResources(drawn.map_slot, 1, game.map.GetAddressOf());
-                post_native->PSSetSamplers(drawn.sampler_slot, 1, game.sampler.GetAddressOf());
-                if (drawn.comparison_slot != UINT_MAX) post_native->PSSetSamplers(drawn.comparison_slot, 1, game.comparison.GetAddressOf());
-              }
-            }
-            game = {};
-          }};
+  return {.finalize_callback = [](Context& post, const void*) {
+    if (auto* post_native = internal::NativeContext(post.cmd_list); post_native != nullptr) {
+      post_native->PSSetShader(internal::point_shadow_kept.Get(), nullptr, 0);
+    }
+    internal::point_shadow_kept.Reset();
+  }};
 };
 
 // Our builds of POINT_SHADOW_LIGHT_SHADERS out of the game's custom shaders (renodx::mods::shader::CustomShaders, before its
@@ -2319,7 +2254,7 @@ constexpr auto OnPointShadowLightDraw = []<typename Context>(Context& command) -
 // puts them in at a traced draw.
 inline void TakePointShadowLightCodes(auto* custom_shaders) {
   for (size_t index = 0; index < POINT_SHADOW_LIGHT_SHADERS.size(); ++index) {
-    if (const auto entry = custom_shaders->find(POINT_SHADOW_LIGHT_SHADERS[index].hash); entry != custom_shaders->end()) {
+    if (const auto entry = custom_shaders->find(POINT_SHADOW_LIGHT_SHADERS[index]); entry != custom_shaders->end()) {
       internal::point_shadow_codes[index] = entry->second.code;
       custom_shaders->erase(entry);
     }
@@ -2336,12 +2271,10 @@ inline void InstallPointShadowLights(const float* row) {
   }
   internal::point_shadow_lights_installed = true;
   internal::point_shadow_instances = {.enabled = row};
-  std::array<uint32_t, internal::POINT_SHADOW_LIGHT_COUNT> hashes = {};
-  std::ranges::transform(POINT_SHADOW_LIGHT_SHADERS, hashes.begin(), &PointShadowLight::hash);
-  InstallPointLights(hashes, internal::NO_LIGHT_CONSTANTS, &internal::point_shadow_instances);
-  for (const PointShadowLight& light : POINT_SHADOW_LIGHT_SHADERS) {
+  InstallPointLights(POINT_SHADOW_LIGHT_SHADERS, internal::NO_LIGHT_CONSTANTS, &internal::point_shadow_instances);
+  for (const uint32_t& shader_hash : POINT_SHADOW_LIGHT_SHADERS) {
     renodx::utils::command_action::Register(
-        OnPointShadowLightDraw, {.shader_hash = light.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &light);
+        OnPointShadowLightDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &shader_hash);
   }
 }
 
