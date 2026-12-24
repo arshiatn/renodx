@@ -2231,6 +2231,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   // The rays' AO in place of the game's in the sun draws' t_ssao, never on top of it (ATN 2026-11-16): every sun draw with an AO
   // slot reads its red alone (the dump), which the combine replaces by the traced visibility, its other channels kept.
   rt_settings.ambient_alone = true;
+  // The guides hold the G-buffer's linear roughness (aa_rr_guides): alpha its square [NV: DLSS-RR Integration Guide 310.9.16 3.4.4 and
+  // its appendix, EnvBRDFApprox2: alpha = roughness x roughness].
+  rt_settings.reflection_squared_lobe = true;
   bitmask_ao = shader_injection.ssao_mode >= 1.f && !rt_settings.ambient_occlusion && !rt_settings.path_ambient;
   bitmask_collect_last_frame = std::exchange(bitmask_collect_drawn, false);
   reflection_passes_skipped = false;

@@ -2445,6 +2445,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       auto helper_rays = all_rays;
       helper_rays.ambient_occlusion = all_rays.ambient_occlusion || (all_rays.path_tracing && rt_sliders.path_ambient != 0.f);
       helper_rays.path_ambient = false;
+      // The guides hold Unreal's roughness (0x7A1E0D31): alpha its square, as the game's own lights and NVIDIA's [NV:
+      // DLSS-RR Integration Guide 310.9.16's appendix, EnvBRDFApprox2: alpha = roughness x roughness].
+      helper_rays.reflection_squared_lobe = true;
       helper_rays.keep_seen_casters = true;
       talesofarise::dlss::ray_tracing::Update(helper_rays);
     }

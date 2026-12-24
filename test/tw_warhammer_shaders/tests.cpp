@@ -220,6 +220,11 @@
 //    the guides with the bare specular colour. The sky (channels 1 and 3 zero, a colour in channel 2): diffuse 0.5, the rest 0;
 //    a gloss of 0.97 roughness 0 / 0.03. CONTROLS: the Fresnel's specular differs from the bare colour; the other game's
 //    roughness is over 0.05 off without Squared Lobe.
+//    The traced lobe (R-2709, R-2977): at 15 glosses from 0.25 to 0.95 the guide squared (at least 0.0064) is ReflectAlphaOf's alpha
+//    with Squared Lobe, within 1 / 255; Softer Water's roughness keeps the helper's filter radius of 1 with it (rt_reflect_filter:
+//    round(saturate(sqrt(alpha) x 3) x 2)). Source: Warhammer, Warhammer II, Divinity 2, Expeditions and Tales set Squared Lobe
+//    between their last SettingsOf and their Update. CONTROLS: the default lobe over 0.05 off in linear roughness from 0.3 to 0.8;
+//    alpha = roughness; a guide of alpha; 0.06 on the water; the line taken out of each game alone.
 // 34. The SSR resolves the add-ons ship (the build's embed/0x6B80E35B.cso, twwarhammer2.include's 0x7E1CDD0A.cso)
 //    against the game's bytes on the GPU (tw_test::Adapter) at 3840 x 2160, the add-on's features off (t45-t47
 //    unbound, cb13 0): parts 2's and 27's inputs, WH1 5 runs (radiance, the march's distance and confidence, water),
@@ -1877,7 +1882,7 @@ static std::array<Float4, 4> RunGuides(ID3D11ComputeShader* shader, const SunSce
   return texel;
 }
 
-// CONTROL: the traced lobe's linear roughness for a gloss (rr_specular.hlsli ReflectAlphaOf's square root), the guides' in Warhammer before.
+// CONTROL: the default lobe's linear roughness for a gloss (rr_specular.hlsli ReflectAlphaOf's square root), traced here before.
 static float LobeRoughness(float gloss) {
   return std::sqrt(0.0064f / std::max(gloss * gloss, 0.0625f));
 }
@@ -5023,7 +5028,7 @@ static void TestGuideFresnel(const std::string& games, bool warhammer) {
   const auto sky = RunGuides(guides.Get(), {.albedo = 0.8f, .normal = {0.f, 0.f}, .gloss = 0.f, .specular = 0.f});
   const bool sky_right = std::fabs(sky[0][0] - 0.5f) < 2e-5f && sky[1][0] == 0.f && sky[2][0] == 0.f && sky[2][1] == 0.f && sky[2][2] == 0.f && sky[3][0] == 0.f;
   const float mirror = RunGuides(guides.Get(), {.albedo = 0.5f, .normal = normals[0], .gloss = 0.97f, .specular = 0.3f})[3][0];
-  CHECK(lobes_differ == cases, "RR guides: CONTROL the traced lobe's roughness off in %d of %d", lobes_differ, cases);
+  CHECK(lobes_differ == cases, "RR guides: CONTROL the default lobe, no longer traced here, off in %d of %d", lobes_differ, cases);
   CHECK(fresnel_misses == 0 && roughness_misses == 0 && water_misses == 0 && others_same == cases && differs > cases / 2,
         "RR specular Fresnel: %d misses of %d (largest %.3g), roughness %d, water %d, others the same %d, CONTROL %d differ", fresnel_misses, cases, largest,
         roughness_misses, water_misses, others_same, differs);
@@ -5031,8 +5036,113 @@ static void TestGuideFresnel(const std::string& games, bool warhammer) {
   CHECK(sky_right && mirror_right, "RR guides: the sky's %g %g %g %g, a mirror's roughness %g", sky[0][0], sky[1][0], sky[2][0], sky[3][0], mirror);
   std::printf("RR guides (%s): specular albedo %d of %d cases within 1e-4 of RrSpecularAlbedo at the worked-out NdotV and its roughness (largest "
               "%.3g), roughness %d misses; water F0 0.02 at 0.03 and 0.06 %d misses; diffuse albedo, normals, roughness as with the bare colour %d; the sky "
-              "0.5 / 0 / 0 / 0 %s, gloss 0.97 %s; CONTROLS differs from the bare colour %d, the traced lobe's roughness off %d of %d\n",
+              "0.5 / 0 / 0 / 0 %s, gloss 0.97 %s; CONTROLS differs from the bare colour %d, the default lobe, no longer traced here, off %d of %d\n",
               warhammer ? "Warhammer" : "Warhammer II", cases - fresnel_misses, cases, largest, roughness_misses, water_misses, others_same, sky_right ? "yes" : "NO", mirror_right ? "yes" : "NO", differs, lobes_differ, cases);
+}
+
+// Part 33, the traced lobe against the guide.
+static void TestSquaredLobe(const std::string& games, bool warhammer) {
+  const std::string lobe_path = games + "/twattila/rr_specular.hlsli";
+  const std::string lobe_text = ReadText(lobe_path);
+  const auto lobe_shader = [&](const std::string& text) {
+    return ComputeShader(text + "\ncbuffer inputs : register(b0) { float4 g_inputs; };\n"
+                                "RWTexture2D<float4> result : register(u0);\n"
+                                "[numthreads(1, 1, 1)] void main() { result[uint2(0, 0)] = float4(ReflectAlphaOf(g_inputs.x, true), "
+                                "ReflectAlphaOf(g_inputs.x, false), 0.f, 0.f); }\n",
+                         lobe_path);
+  };
+  // ReflectAlphaOf with Squared Lobe and without.
+  const auto alphas = [&](ID3D11ComputeShader* shader, float roughness) {
+    const std::array<float, 4> inputs = {roughness, 0.f, 0.f, 0.f};
+    const auto buffer = Constants(inputs.data(), sizeof(inputs));
+    const auto output = Texture(1, 1, nullptr, D3D11_BIND_UNORDERED_ACCESS);
+    ComPtr<ID3D11UnorderedAccessView> uav;
+    device->CreateUnorderedAccessView(output.Get(), nullptr, uav.GetAddressOf());
+    context->CSSetShader(shader, nullptr, 0);
+    context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
+    context->Dispatch(1, 1, 1);
+    context->ClearState();
+    const Float4 texel = Read(output.Get())[0];
+    return std::array<float, 2>{texel[0], texel[1]};
+  };
+  const auto lobe = lobe_shader(lobe_text);
+  const auto linear_alpha = lobe_shader(Without(lobe_text, "return max(roughness * roughness, LEAST_REFLECT_ALPHA);", "return max(roughness, LEAST_REFLECT_ALPHA);"));
+  const std::string path = games + (warhammer ? "/twwarhammer" : "/twwarhammer2") + "/aa_rr_guides.cs_5_0.hlsl";
+  const std::string shared_path = games + "/twwarhammer2/aa_rr_guides.cs_5_0.hlsl";
+  const auto guides = ComputeShader(ReadText(path), path);
+  const auto alpha_guides = ComputeShader(Without(ReadText(shared_path), "linear_roughness = saturate(1.f - normal.z);",
+                                                  "linear_roughness = saturate(1.f - normal.z) * saturate(1.f - normal.z);"),
+                                          shared_path + " (alpha in the guide)");
+  int misses = 0;
+  int formula_misses = 0;
+  int guide_misses = 0;
+  int default_near = 0;
+  float largest = 0.f;
+  for (int step = 5; step <= 19; ++step) {
+    const float gloss = static_cast<float>(step) * 0.05f;
+    const SunScene scene = {.albedo = 0.5f, .normal = {0.62f, 0.55f}, .gloss = gloss, .specular = 0.3f};
+    const float guide = RunGuides(guides.Get(), scene)[3][0];
+    const float alpha_guide = RunGuides(alpha_guides.Get(), scene)[3][0];
+    const std::array<float, 2> traced = alphas(lobe.Get(), 1.f - gloss);
+    const auto off = [&](float told, float alpha) { return std::fabs(std::max(told * told, 0.0064f) - alpha); };
+    largest = std::max(largest, off(guide, traced[0]));
+    misses += (off(guide, traced[0]) > 1.f / 255.f) ? 1 : 0;
+    formula_misses += (off(guide, alphas(linear_alpha.Get(), 1.f - gloss)[0]) > 1.f / 255.f) ? 1 : 0;
+    guide_misses += (off(alpha_guide, traced[0]) > 1.f / 255.f) ? 1 : 0;
+    if (step >= 6 && step <= 16) default_near += (std::fabs(std::sqrt(traced[1]) - guide) > 0.05f) ? 0 : 1;
+  }
+  CHECK(misses == 0, "%d of 15 glosses: the traced alpha is not the guide's square (largest %.3g)", misses, largest);
+  CHECK(default_near == 0, "CONTROL the default lobe is within 0.05 at %d of 11 glosses", default_near);
+  CHECK(formula_misses >= 10 && guide_misses >= 10, "CONTROL alpha = roughness missed %d times, a guide of alpha %d", formula_misses, guide_misses);
+  // Softer Water Reflections under each lobe.
+  const auto radius = [](float alpha) { return static_cast<int>(std::lround(std::clamp(std::sqrt(alpha) * 3.f, 0.f, 1.f) * 2.f)); };
+  const std::string core = ReadText(games + "/twattila/rt_core.hpp");
+  CHECK(core.find("WATER_SOFT_ROUGHNESS = 0.06f;") != std::string::npos && core.find("WATER_SOFT_ROUGHNESS_SQUARED = 22.f / 255.f;") != std::string::npos,
+        "Softer Water's two values changed");
+  const std::array<float, 2> soft = alphas(lobe.Get(), 0.06f);
+  const float soft_squared = alphas(lobe.Get(), 22.f / 255.f)[0];
+  CHECK(radius(soft[1]) == 1 && radius(soft_squared) == 1, "Softer Water's filter radius %d, with Squared Lobe %d", radius(soft[1]), radius(soft_squared));
+  CHECK(radius(soft[0]) == 0, "CONTROL 0.06 with Squared Lobe keeps radius %d", radius(soft[0]));
+  std::printf("RR guides (%s): the guide's square is the traced alpha at %d of 15 glosses (largest %.3g); Softer Water's alpha %.5f, with Squared Lobe %.5f; "
+              "CONTROLS alpha = roughness missed %d times, a guide of alpha %d\n",
+              warhammer ? "Warhammer" : "Warhammer II", 15 - misses, largest, soft[1], soft_squared, formula_misses, guide_misses);
+}
+
+// Part 33: the games whose guides hold their own linear roughness set Squared Lobe on what they hand to rt_scene.
+static void TestSquaredLobeSet(const std::string& games) {
+  struct Place {
+    const char* file;
+    const char* from;
+    const char* line;
+    const char* to;
+  };
+  constexpr std::array<Place, 5> PLACES = {{
+      {"/twwarhammer/addon.cpp", "rt_scene::SettingsOf(rt_sliders", "rt_settings.reflection_squared_lobe = true;", "rt_scene::Update(rt_settings);"},
+      {"/twwarhammer2/addon.cpp", "rt_scene::SettingsOf(rt_sliders", "rt_settings.reflection_squared_lobe = true;", "rt_scene::Update(rt_settings);"},
+      {"/divinity2originalsindefinitive/ray_tracing.hpp", "rt_scene::SettingsOf(sliders", "settings.reflection_squared_lobe = true;", "rt_scene::Update(settings);"},
+      {"/expeditionsrome/dlss_graphics.hpp", "rt_scene::SettingsOf(rt_sliders", "ray_tracing_settings.reflection_squared_lobe = true;",
+       "ray_tracing::Update(ray_tracing_settings"},
+      {"/talesofarise/dlss_graphics.hpp", "auto helper_rays = all_rays;", "helper_rays.reflection_squared_lobe = true;", "ray_tracing::Update(helper_rays);"},
+  }};
+  for (const Place& place : PLACES) {
+    const std::string text = ReadText(games + place.file);
+    const auto set = [&](const std::string& source) {
+      const size_t from = source.rfind(place.from);
+      if (from == std::string::npos) return false;
+      const size_t to = source.find(place.to, from);
+      // The line itself, not one in a comment: only spaces before it.
+      for (size_t found = source.find(place.line, from); found != std::string::npos && to != std::string::npos && found < to;
+           found = source.find(place.line, found + 1)) {
+        const size_t start = source.rfind('\n', found) + 1;
+        if (source.find_first_not_of(' ', start) == found) return true;
+      }
+      return false;
+    };
+    CHECK(set(text), "%s: no '%s' before its Update", place.file, place.line);
+    CHECK(!set(Without(text, place.line, "")), "CONTROL %s: the line taken out is not seen", place.file);
+  }
+  std::printf("Squared Lobe set in %zu games between SettingsOf and Update; CONTROL each line taken out is seen\n", PLACES.size());
 }
 
 // Part 34 (R-640).
@@ -6046,7 +6156,11 @@ int main(int argc, char** argv) {
       {30, [&] { TestResolveOneOcclusion(games); }},
       {31, [&] { TestWh2AmbientReaders(games, argv[3]); }},
       {32, [&] { TestReflectionOcclusionStrength(games); }},
-      {33, [&] { TestGuideFresnel(games, true), TestGuideFresnel(games, false); }},
+      {33, [&] {
+         TestGuideFresnel(games, true), TestGuideFresnel(games, false);
+         TestSquaredLobe(games, true), TestSquaredLobe(games, false);
+         TestSquaredLobeSet(games);
+       }},
       {34, [&] { TestResolvesOnGameBits(argv[1], argv[2], argv[3]); }},
       {35, [&] { TestFogDofOnGameBits(argv[1], argv[3]); }},
       {36, [&] { TestLightRenderShare(argv[1], argv[2], argv[3]); }},

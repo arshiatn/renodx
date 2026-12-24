@@ -356,6 +356,9 @@ constexpr float WATER_SOFT_ROUGHNESS = 0.06f;
 // The helper keeps a lobe guide's values below the lobes' least linear roughness, sqrt(0.0064), as written
 // (rr_specular.hlsli ReflectRoughnessOf): water's raw roughness must stay below it, or the helper decodes it as a lobe's.
 static_assert(WATER_SOFT_ROUGHNESS < 0.08f);
+// With Settings::reflection_squared_lobe: as wide as WATER_SOFT_ROUGHNESS traces with the default lobe (alpha 0.0072), told as it is
+// traced. 0.06 squared is under the lobes' floor (0.0064), too narrow for the 3 x 3 filter.
+constexpr float WATER_SOFT_ROUGHNESS_SQUARED = 22.f / 255.f;
 
 // Radiance Cache Detail's choice (0, 1, 2) as SHaRC's scene scale: 35 (RTXPT's), 40, 50 (RTX Remix's and the guide's). The order is
 // every game's saved choices'.

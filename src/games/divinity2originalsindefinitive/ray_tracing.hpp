@@ -354,6 +354,9 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain*, co
   // The rows as Attila's (they need an upscaler), at 100%. Path-Traced Ambient for a host without rt_core's ambient cube
   // (tpa_'s route, Expeditions' 170aa2058): the host's own sky (rt_sky) and the rays' AO off under it (one AO method).
   twattila::rt_scene::Settings settings = twattila::rt_scene::SettingsOf(sliders, dlaa::sliders, lighting_rows.light_bounce_strength, 1.f);
+  // The guides hold the game's linear roughness (rt_guides.cs_5_0.hlsl): alpha its square, as the game's own lights and NVIDIA's [NV:
+  // DLSS-RR Integration Guide 310.9.16's appendix, EnvBRDFApprox2: alpha = roughness x roughness].
+  settings.reflection_squared_lobe = true;
   settings.path_ambient = sliders.path_ambient != 0.f && settings.path_tracing;
   settings.ambient_occlusion = settings.ambient_occlusion && !settings.path_ambient;
   dlaa::reflections = settings.reflections || settings.specular_occlusion;
