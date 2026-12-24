@@ -2393,21 +2393,23 @@ int main(int argc, char** argv) {
                   smoke_seen ? "fails its row alone" : "is NOT seen as it must");
       if (!holds || !blade_seen || !share_seen || !smoke_seen) ++failures;
     }
-    // SC3: flat ground, two columns where 40 % of the rays met something 2 m up, the sun's radius 4 pixels there: the light taken stays the
-    // same (0.8 of a pixel a row) and reaches 4 pixels to each side, 10 columns.
+    // SC3: flat ground, two columns where 40 % of the rays met something 1.35 m up, then two where 10 % met something 3 m up, the sun's radius
+    // 2 pixels a metre. By the light taken the blockers' mean is 1.68 m, 3.4 pixels: the light taken stays the same (1 pixel's a row) and
+    // reaches 4 pixels to each side, 12 columns. Each pixel once would be 4.4 pixels, by the light left 4.7: 14 columns.
     {
       constexpr uint32_t ACROSS = 64;
       constexpr uint32_t DOWN = 32;
-      constexpr uint32_t LINE = 32;    // and the column after it: rt_soft looks at every second one
-      constexpr float PIXEL = 0.02f;   // metres
-      constexpr float RADIUS = 4.f;    // pixels
-      constexpr float BLOCKER = 2.f;   // metres
+      constexpr uint32_t LINE = 32;
+      constexpr float PIXEL = 0.02f;  // metres
+      constexpr float CONE = 0.04f;
+      // The light left and the blocker's metres in the columns from LINE on, each twice: rt_soft looks at every second one.
+      constexpr std::array<std::array<float, 2>, 4> THINGS = {{{0.6f, 1.35f}, {0.6f, 1.35f}, {0.9f, 3.f}, {0.9f, 3.f}}};
       std::vector<std::array<float, 4>> ground(size_t{ACROSS} * DOWN);
       std::vector<std::array<float, 2>> rays(ground.size());
       for (uint32_t y = 0; y < DOWN; ++y) {
         for (uint32_t x = 0; x < ACROSS; ++x) {
           ground[size_t{y} * ACROSS + x] = {(x - (ACROSS - 1) * 0.5f) * PIXEL, 0.f, (y - (DOWN - 1) * 0.5f) * PIXEL, 10.f};
-          rays[size_t{y} * ACROSS + x] = (x == LINE || x == LINE + 1) ? std::array<float, 2>{0.6f, BLOCKER} : std::array<float, 2>{1.f, 0.f};
+          rays[size_t{y} * ACROSS + x] = (x >= LINE && x < LINE + THINGS.size()) ? THINGS[x - LINE] : std::array<float, 2>{1.f, 0.f};
         }
       }
       std::vector<std::array<float, 4>> overhead(16, {0.f, 0.f, 0.f, 0.f});
@@ -2429,7 +2431,7 @@ int main(int argc, char** argv) {
         bind_pass(&soft, {{"positions", ground_texture.Get()}, {"sun", overhead_texture.Get()}, {"sun_rays", rays_texture.Get()}, {"visibility", light_texture.Get()}});
         set_uint(&soft, "Settings", "width", ACROSS);
         set_uint(&soft, "Settings", "height", DOWN);
-        set_float(&soft, "Settings", "sun_cone", RADIUS * PIXEL / BLOCKER);
+        set_float(&soft, "Settings", "sun_cone", CONE);
         set_constant(&soft, "Paths", "view_projection", down.data(), sizeof(down));
         CHECK(dispatch(&soft, ACROSS, DOWN));
         const std::vector<uint8_t> texels = read(light_texture.Get(), 2);
@@ -2441,8 +2443,8 @@ int main(int argc, char** argv) {
           taken += 1.0 - stored / 65535.0;
           columns += (stored < 65535 - 16) ? 1 : 0;
         }
-        const bool right = std::abs(taken - 0.8) < 0.005 && columns == 10;
-        std::printf("SC3 a thin thing's shadow%s: %.4f of a pixel's light taken (0.8), over %u columns (10)\n", defines.empty() ? "" : ", CONTROL", taken, columns);
+        const bool right = std::abs(taken - 1.0) < 0.005 && columns == 12;
+        std::printf("SC3 two thin things' shadow%s: %.4f of a pixel's light taken (1.0), over %u columns (12)\n", defines.empty() ? "" : ", CONTROL", taken, columns);
         return right;
       };
       const bool right = soft_holds({});
