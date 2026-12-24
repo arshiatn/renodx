@@ -5395,6 +5395,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                                                              render_size[0], render_size[1]);
   const bool smoke_light_ask = StoresSmokeLight(runtime.settings) && runtime.eye[3] != 0.f
                                && objects.smoke_light_constants && dlaa_bridge::bridge.rt_volume_light[0].texture
+                               && dlaa_bridge::bridge.light_data != nullptr  // no room for the list: the store would lack torches b9 has
                                && dlaa_bridge::bridge.options.volume_cells == smoke_light_cells;
   const uint32_t kept_frames = KeptFramesForSlices();
   const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),

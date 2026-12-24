@@ -197,6 +197,7 @@ struct FrameIn {
   bool none_drawn = false;        // `lights` all stand outside the view: the whole list's alone
   bool traced = true;             // a frame without a trace: false
   bool store = false;             // Smoke Light: its list is taken in where the rows want it, as the game's light draws do
+  int answered = -1;              // the helper's last answer on Smoke Light's store, so many frames before this one (-1: none)
   uint32_t sun_draws = 0;         // the main view's, before the light draws; 2: the game's unlit model's between them
   ID3D11Predicate* predicate = nullptr;  // the game's over the light draws, skipping them where its result is FALSE
 };
@@ -213,6 +214,8 @@ struct FrameOut {
   float smoke_glow = 0.f;
   std::array<std::array<float, 4>, bridge_api::RT_ALL_LIGHTS> smoke_list = {};
   std::array<std::array<float, 4>, 2> smoke_colours = {};  // its first two
+  std::array<const void*, 4> store_bound = {};  // the smoke's draw: the store's light and age (t43, t45), its camera (b10), s11
+  std::array<const void*, 4> store_after = {};  // the same after the draw
   bool composited = false;
   std::vector<uint8_t> kinds;                 // the request's lights'
   std::vector<bridge_api::RtLight> all;       // the whole list as sent
@@ -362,6 +365,23 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
         context->Unmap(scene->constants_read.Get(), 0);
       }
     }
+    // Then the store's own callback, another sampler of the game's at s11.
+    std::atomic_ref(bridge.shared->rt_volume_frame).store((in.answered < 0) ? 0u : static_cast<uint32_t>(runtime.frame) - static_cast<uint32_t>(in.answered));
+    context->PSSetSamplers(11, 1, runtime.objects.linear_wrap.GetAddressOf());
+    const auto bound = [&] {
+      std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
+      ComPtr<ID3D11Buffer> camera;
+      ComPtr<ID3D11SamplerState> sampler;
+      context->PSGetShaderResources(43, 1, &views[0]);
+      context->PSGetShaderResources(45, 1, &views[1]);
+      context->PSGetConstantBuffers(10, 1, &camera);
+      context->PSGetSamplers(11, 1, &sampler);
+      return std::array<const void*, 4>{views[0].Get(), views[1].Get(), camera.Get(), sampler.Get()};
+    };
+    const auto drawn = core::OnSmokeLightDraw(smoke);
+    out.store_bound = bound();
+    if (drawn.post_callback != nullptr) drawn.post_callback(smoke, drawn.post_data);
+    out.store_after = bound();
   }
   context->ClearState();
   refused_kind.store(0);
@@ -473,6 +493,13 @@ static bool RangeKeepsSmoke(Scene* scene) {
       ok = ok && whole.lights == lights.size() && whole.smoke_count == whole.lights && whole.smoke_list == whole.list;
     }
   }
+  // No room for the whole list (its mapping): the store would lack the torches past the row, so it is not asked and b9 has the brightest.
+  scene->settings.light_range = 10.f;
+  RunFrame(scene, {.lights = past, .all_mapped = false, .store = true});
+  const FrameOut unmapped = RunFrame(scene, {.lights = past, .all_mapped = false, .store = true});
+  ok = ok && Asked(unmapped, 1) != nullptr && (Asked(unmapped, 1)->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) == 0u;
+  ok = ok && unmapped.smoke_lights && unmapped.smoke_count == past.size() && unmapped.smoke_glow == 1.7f;
+  scene->settings.light_range = 0.f;
   // No torch drawn, the list still holds two: the store goes on, b9 brings its strength alone.
   RunFrame(scene, {.lights = past, .none_drawn = true, .store = true});
   const FrameOut away = RunFrame(scene, {.lights = past, .none_drawn = true, .store = true});
@@ -487,6 +514,64 @@ static bool RangeKeepsSmoke(Scene* scene) {
   ok = ok && (asked->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) != 0u && gone.all.empty() && gone.smoke_lights && gone.smoke_count == 0u && gone.smoke_glow == 1.7f;
   bridge.rt_volume_light[0] = {};
   bridge.options.volume_cells = {};
+  return ok;
+}
+
+// The smoke's own draw (OnSmokeLightDraw) around a switch and a lost helper device. It has this frame's set of the store, the camera it
+// was made with and our sampler only where this frame's trace asked for the store and one of the helper's last RT_VOLUME_ANSWER_FRAMES
+// answers stands, and gives all of it back. Else b9's torches alone light it: before the first answer, after a lost device (the new
+// scene has answered nothing), at Simple, at Real with the set's arrays still there, and at Game's Look before the set has them.
+static bool SmokeDraw(Scene* scene) {
+  auto& bridge = bridge_api::bridge;
+  const auto& objects = core::internal::runtime.objects;
+  constexpr uint32_t QUALITY = bridge_api::RT_VOLUME_HIGH;
+  constexpr int LAST = bridge_api::RT_VOLUME_ANSWER_FRAMES;
+  struct Step {
+    bool row;       // Smoke Light at High, else Simple
+    bool real;      // Torch Light
+    bool arrays;    // the set has them
+    int answered;   // the helper's last answer, frames ago
+    bool store;     // the draw has the store
+  };
+  static constexpr std::array<Step, 13> STEPS = {{
+      {true, false, true, -1, false},
+      {true, false, true, 3, true},
+      {true, false, true, 3, true},  // the other set
+      {true, false, true, LAST, true},
+      {true, false, true, LAST + 1, false},
+      {true, false, true, -1, false},  // the device lost: a new scene
+      {true, false, true, 1, true},
+      {false, false, true, 1, false},
+      {true, false, true, 1, true},
+      {true, true, true, 1, false},    // to Real, the set not made again yet
+      {true, false, false, 1, false},  // back to Game's Look, the arrays not made yet
+      {true, false, true, -1, false},
+      {true, false, true, 0, true},
+  }};
+  const std::array<const void*, 4> none = {nullptr, nullptr, nullptr, objects.linear_wrap.Get()};
+  const auto make = [&](bool made) {
+    bridge.options.volume_cells = made ? bridge_api::VolumeCells(QUALITY, WIDTH, HEIGHT) : std::array<uint32_t, 2>{};
+    for (size_t set = 0; set < 2; ++set) {
+      bridge.rt_volume_light[set] = made ? MakeTexture(scene->device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT) : bridge_api::Texture{};
+      bridge.rt_volume_age[set] = made ? MakeTexture(scene->device.Get(), DXGI_FORMAT_R8_UNORM) : bridge_api::Texture{};
+    }
+  };
+  scene->settings.torch_di = false;
+  RunFrame(scene, {.store = true});  // its torches are the next frame's
+  bool ok = true;
+  for (const Step& step : STEPS) {
+    make(step.arrays);
+    scene->settings.smoke_light = step.row ? QUALITY : 0u;
+    const FrameOut frame = RunFrame(scene, {.real = step.real, .store = true, .answered = step.answered});
+    const Request* asked = Asked(frame, 1);
+    const size_t set = core::internal::runtime.frame & 1u;
+    const std::array<const void*, 4> store = {bridge.rt_volume_light[set].srv.Get(), bridge.rt_volume_age[set].srv.Get(), objects.smoke_light_constants.Get(),
+                                              objects.linear_clamp.Get()};
+    ok = ok && asked != nullptr && ((asked->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) != 0u) == (step.row && !step.real && step.arrays);
+    ok = ok && frame.store_bound == (step.store ? store : none) && frame.store_after == none;
+    ok = ok && frame.smoke_lights && frame.smoke_count == LIGHTS;
+  }
+  make(false);
   return ok;
 }
 
@@ -940,7 +1025,7 @@ static bool UnderPredicate(Scene* scene) {
          && first_word(bridge.rt_light_surface.texture.Get()) != OLD_SURFACE[0];
 }
 
-static constexpr std::array<Gate, 22> GATES = {{
+static constexpr std::array<Gate, 23> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -963,6 +1048,7 @@ static constexpr std::array<Gate, 22> GATES = {{
     {"real torches: one form a frame, lit without a torch in the view", RealTorches},
     {"light draws the game's predicate skips: our passes run", UnderPredicate},
     {"torches past the range row: their light stays in smoke", RangeKeepsSmoke},
+    {"the smoke's draw around a switch and a lost helper device", SmokeDraw},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.

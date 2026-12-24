@@ -128,7 +128,15 @@ $mutants = @(
      Edit = '((internal::runtime.air_apart && tw_host_mutant != 51) ? objects.air_light_constants' },
   @{ N = 52; Gate = 21; File = 'rt_core.hpp'; What = 'smoke''s own torches without their colours'; Anchor = 'air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0]'
      Edit = 'if (tw_host_mutant != 52) air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0]' },
-  @{ N = 53; Gate = 21; What = 'the smoke''s store not asked after the last torch' }
+  @{ N = 53; Gate = 21; What = 'the smoke''s store not asked after the last torch' },
+  @{ N = 54; Gate = 22; File = 'rt_scene.hpp'; What = 'the store without an answer that stands'; Anchor = 'if (written == 0 || frame - written > dlaa_bridge::RT_VOLUME_ANSWER_FRAMES) return {};'
+     Edit = 'if (tw_host_mutant != 54 && (written == 0 || frame - written > dlaa_bridge::RT_VOLUME_ANSWER_FRAMES)) return {};' },
+  @{ N = 55; Gate = 22; File = 'rt_scene.hpp'; What = 'the store''s other set'; Anchor = 'const uint32_t set = frame & 1u;'
+     Edit = 'const uint32_t set = (tw_host_mutant == 55 ? ~frame : frame) & 1u;' },
+  @{ N = 56; Gate = 22; File = 'rt_scene.hpp'; What = 'the store in a frame that did not ask for it'; Anchor = 'if (runtime.smoke_light_frame != runtime.frame || '
+     Edit = 'if ((tw_host_mutant != 56 && runtime.smoke_light_frame != runtime.frame) || ' },
+  @{ N = 57; Gate = 22; File = 'rt_scene.hpp'; What = 'the game''s sampler not put back'; Anchor = 'post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());'
+     Edit = 'if (tw_host_mutant != 57) post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

@@ -23029,7 +23029,9 @@ class RtScene12 {
   bool listed_whole_ = false;
   // The list's torches with an end, for the grid of the smoke's light; the grid (its starts, then its entries), what it was made of.
   std::vector<GridTorch> grid_torches_;
-  bool torches_gridded_ = false;  // they are all that the frame's smoke may take, none too (false: not asked, or no memory for their list)
+  // They are all that the frame's smoke may take, none too. False: not asked, or no memory for their list: the store is then not
+  // written and the smoke keeps the brightest torches [OURS OP-261: a store without a whole table is none].
+  bool torches_gridded_ = false;
   std::vector<GridTorch> torch_grid_made_;
   ComPtr<ID3D12Resource> torch_grid_;
   bool torch_grid_refused_ = false;  // said once

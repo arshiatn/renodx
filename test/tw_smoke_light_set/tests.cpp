@@ -6,7 +6,7 @@
 // Smoke Light's four arrays (dlaa_bridge.h rt_volume_light, rt_volume_age) and when the add-on makes them, by its own code: the page's
 // values -> rt_scene::SettingsOf -> Configure -> dlaa_bridge::Prepare.
 // 1. the rule, on the processor: made at Game's Look, also with Path-Traced Torch Light; none at Real, without the torches, without
-//    their light in smoke, at Simple, and at Auto until the helper has said what Auto is;
+//    their light in smoke, at Simple, and at Auto until the helper has said what Auto is; the row is open exactly where Ultra makes them;
 // 2. on the graphics card, frame by frame at 4K Ultra, the player switching: made, kept, given back at Real (Windows' count of this
 //    process's video memory falls by the arrays), made again; the same for the torches; a graphics card reset (the fence at all ones)
 //    and another device make them anew, or none if it is Real then. Windows counts a texture from its first use by the card on: new
@@ -26,6 +26,7 @@
 #include <cstring>
 #include <format>
 #include <string>
+#include <vector>
 
 #define RT_LIGHT_LIST 1  // Attila 64's: Torch Light's Real
 #include "src/games/twattila/rt_scene.hpp"
@@ -108,6 +109,36 @@ void Rules() {
   row("Simple", page, NONE);
   page.rays.smoke_light = AUTO;
   row("Auto before the helper's word", page, NONE);
+  // The row's own greying: by the choice of Torch Light, as the arrays, not by Ray Reconstruction's last answer.
+  std::vector<renodx::utils::settings::Setting*> rows;
+  float strength = 1.f;
+  scene::AppendSettings(&rows, &page.rays, &page.upscaler, true, true, twattila::feature_settings::AA_SECTION, &strength);
+  const auto smoke_light = std::ranges::find_if(rows, [](const auto* setting) { return setting->key == "RayTracedSmokeLight"; });
+  Check(smoke_light != rows.end(), "1 the row is on the page");
+  const auto greyed = [&](const char* what, const Page& values) {
+    if (smoke_light == rows.end()) return;
+    page = values;
+    const auto settings = scene::SettingsOf(page.rays, page.upscaler, 0.f);
+    scene::internal::torch_real_wanted.store(settings.torch_real && settings.local_lights);  // as Update
+    const bool open = (*smoke_light)->is_enabled();
+    Check(open == (CellsOf(page) != NONE), std::format("1 the row, {}: {}", what, open ? "open" : "greyed"));
+  };
+  greyed("the game's torches", {});
+  greyed("Torch Light at Game's Look", Page::Paths(1.f));
+  greyed("Torch Light at Real", Page::Paths(REAL));
+  Page other = Page::Paths(REAL);
+  other.upscaler.ray_reconstruction = 0.f;
+  greyed("Real chosen, but no Ray Reconstruction for it", other);
+  other = {};
+  other.rays.light_glow = 0.f;
+  greyed("without torch light in fog and smoke", other);
+  other = {};
+  other.rays.sun_shadows = 0.f;
+  greyed("without Ray-Traced Shadows", other);
+  other = {};
+  other.upscaler.method = 0.f;
+  greyed("without an upscaler", other);
+  scene::internal::torch_real_wanted.store(false);
   scene::internal::runtime.traced_size = {};
   row("before the first trace", {}, NONE);
   scene::internal::runtime.traced_size = RENDER_SIZE;
