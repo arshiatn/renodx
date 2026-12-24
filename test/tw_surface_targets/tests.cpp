@@ -724,6 +724,7 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
     ComPtr<ID3D11Texture2D> scene;
     std::optional<Bound> game_bound;  // the game's last bind
     Bound left;                       // and all that stood there after the draw
+    ComPtr<ID3D11Buffer> left_rows;   // the normals' rows too
     size_t scene_draws = 0;
     const auto take = [&](size_t point, draws::Outcome* outcome) {
       std::set<std::string> done;
@@ -756,6 +757,11 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
             return;
           }
           if (event["name"] != "draw") return;
+          // The replay sets each draw's state from nothing (BindHost); in the game the rows stay where the add-on left them: its own calls never
+          // set this slot while it draws the scene.
+          ComPtr<ID3D11Buffer> game_rows;
+          context->PSGetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, game_rows.GetAddressOf());
+          if (!game_rows) context->PSSetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, left_rows.GetAddressOf());
           const Bound bound = Now();
           if (game_bound && *game_bound == bound) {
             Bind(left);  // no bind of the game's between the two
@@ -771,11 +777,11 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
             }
             if (words_of != nullptr) context->CopyResource(writers.before.Get(), words_of);
           }
-          const uint32_t pixel_shader = ShaderHash(*frame, event["host"]["ps"]["shader"]);
-          if (om::internal::standing_due.load() && surface::Listed(pixel_shader)) om::internal::BindStandingTargets(context.Get());
           const auto* row = (of_scene ? facts->second.row : nullptr);
+          const bool due = om::internal::standing_due.load() && surface::Listed(ShaderHash(*frame, event["host"]["ps"]["shader"]));
+          if (due || row != nullptr) ReadDrawRows(*frame, event);  // this draw's camera, what stands too
+          if (due) om::internal::BindStandingTargets(context.Get());
           if (row == nullptr) return;
-          ReadDrawRows(*frame, event);
           const json& draw = event["host"]["draw"];
           if (draw["kind"] == "draw") {
             action::CommandContext<action::DrawArguments> command = {
@@ -802,6 +808,7 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
             // The next draw's state is set from nothing: the game's bindings back at once.
             if (om::internal::targets_kept.load() || om::internal::bindings_kept.load()) om::internal::RestoreBindings(context.Get());
             left = Now();
+            context->PSGetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, left_rows.ReleaseAndGetAddressOf());
             if (of_scene && ++scene_draws % 300 == 0) {
               const auto pair = pass_of();
               om::Target(context.Get(), frame_number);
