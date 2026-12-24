@@ -14799,10 +14799,22 @@ class RtScene12 {
       // Nothing new to make (a lower quality only lets memory go): no room asked for.
       return needed == 0 || room >= needed + KEPT_FREE;
     };
-    bool made = fits() && make();
-    if (!made && (reuse_samples_[0] || gi_surfaces_[0])) {
-      DropGi();
-      made = fits() && make();
+    const bool fitted = fits();
+    bool made = fitted && make();
+    if (!fitted) {
+      // ReSTIR GI's memory goes for it only where that makes the room: refused all the same, its light would start again for nothing.
+      uint64_t gi_bytes = 0;
+      for (ID3D12Resource* resource : {reuse_samples_[0].Get(), reuse_samples_[1].Get(), reuse_data_[0].Get(), reuse_data_[1].Get(), reuse_surface_[0].Get(),
+                                       reuse_surface_[1].Get(), reuse_surface_[2].Get(), gi_surfaces_[0].Get(), gi_surfaces_[1].Get(), gi_reservoirs_.Get(),
+                                       gi_offsets_.Get()}) {
+        if (resource == nullptr) continue;
+        const D3D12_RESOURCE_DESC desc = resource->GetDesc();
+        gi_bytes += device_->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+      }
+      if (room + gi_bytes >= needed + KEPT_FREE) {
+        DropGi();
+        made = fits() && make();
+      }
     }
 #if defined(RENODX_PT_REUSE_TESTS)
     ComPtr<ID3D12Resource> steps_upload;
