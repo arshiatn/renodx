@@ -1753,8 +1753,8 @@ int main(int argc, char** argv) {
   // The same scene without Banners Without Self-Shadows: the roof counts (blocker ~1 m, 0.35), under a met band 0.35 x 0.35.
   // Each fails the other's values: the sheet pick is shown to run.
   // SC1: the table of what stands between the ground and the sun: cloth lets its share through (every hit, in any order), a
-  // leaf and a solid block. CONTROL: cloth built opaque. Under SIGMA (NRD_SUN, R-2916) the distance is NVIDIA's: none where the
-  // light came through, the solid's behind a sheet; CONTROL CONTROL_CLOTH_DISTANCE (the lowest sheet's, as before).
+  // leaf and a solid block. CONTROL: cloth built opaque. Under SIGMA (NRD_SUN, R-2916) the distance is the lowest thing's too;
+  // CONTROL CONTROL_CLOTH_LIT, NRD-Sample's: none where the light came through, the solid's behind a sheet.
   {
     constexpr float STEP = 0.05f;
     constexpr uint32_t REUSE_FRAMES = 16;
@@ -2077,7 +2077,7 @@ int main(int argc, char** argv) {
         std::vector<Hung> hung;
         double light;          // what arrives
         double blocker = 0.0;  // the height of the lowest thing met; 0: none
-        double stop = 0.0;     // under SIGMA: the height of what stopped the ray; 0: none
+        double stop = 0.0;     // CONTROL_CLOTH_LIT under SIGMA: the height of what stopped the ray; 0: none
         double stop_below = 0.1;  // how far below it may read (sheets alone: any of those that together let nothing through)
       };
       const std::vector<Strip> strips = {
@@ -2134,17 +2134,18 @@ int main(int argc, char** argv) {
       CHECK(execute());
       Pass trace;
       CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &trace));
-      Pass cloth_distance;
-      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {L"CONTROL_CLOTH_DISTANCE"}, &cloth_distance));
+      Pass cloth_lit;
+      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {L"CONTROL_CLOTH_LIT"}, &cloth_lit));
       constexpr float FOCAL = 2.f * 10.f / (ROWS * STEP);
       const std::array<std::array<float, 4>, 4> down = {{{FOCAL * ROWS / across, 0.f, 0.f, 0.f}, {0.f, 0.f, FOCAL, 0.f}, {0.f, -1.f, 0.f, 9.f}, {0.f, -1.f, 0.f, 10.f}}};
       // The strips whose ground does not show the table's row, and the largest error where it does. `through`: Coloured Shadows on
-      // (off, cloth blocks too); `soft`: sun_rays, the blocker's distance with it, else the light alone; `sigma`: for SIGMA.
+      // (off, cloth blocks too); `soft`: sun_rays, the blocker's distance with it, else the light alone; `sigma`: for SIGMA; `stops`:
+      // the distance asked for is `stop`, else the lowest thing's.
       struct Table {
         size_t wrong = 0;
         double error = 0.0;
       };
-      const auto table = [&](Pass* pass, const Scene& scene, bool through, bool soft, bool sigma, bool print) {
+      const auto table = [&](Pass* pass, const Scene& scene, bool through, bool soft, bool sigma, bool stops, bool print) {
         bind_pass(pass, {{"scene", scene.tlas.Get()},
                            {"positions", strip_positions_texture.Get()},
                            {"sun", overhead_sun_texture.Get()},
@@ -2164,7 +2165,7 @@ int main(int argc, char** argv) {
         result.wrong = 0;
         for (size_t strip = 0; strip < strips.size(); ++strip) {
           const auto& [name, hung, light, lowest_met, stop, stop_below] = strips[strip];
-          const double blocker = sigma ? stop : lowest_met;
+          const double blocker = stops ? stop : lowest_met;
           const double expected = (through || hung.empty()) ? light : 0.0;
           std::array<double, 2> lowest = {1.0e9, 1.0e9};
           std::array<double, 2> highest = {-1.0, -1.0};
@@ -2186,7 +2187,7 @@ int main(int argc, char** argv) {
             }
           }
           const double error = std::max(std::abs(lowest[0] - expected), std::abs(highest[0] - expected));
-          const bool distance_right = !soft || ((blocker == 0.0) ? highest[1] == 0.0 : (lowest[1] > blocker - (sigma ? stop_below : 0.1) && highest[1] <= blocker));
+          const bool distance_right = !soft || ((blocker == 0.0) ? highest[1] == 0.0 : (lowest[1] > blocker - (stops ? stop_below : 0.1) && highest[1] <= blocker));
           const bool right = error <= (soft ? 1.0e-6 : 1.0 / 65535.0) && distance_right;
           if (right) {
             result.error = std::max(result.error, error);
@@ -2195,21 +2196,23 @@ int main(int argc, char** argv) {
           }
           if (print) {
             std::printf("SC1 %-40s light %.6f to %.6f (%.6f), %s at %.4f to %.4f m (%.2f) %s\n", name, lowest[0], highest[0], expected,
-                        sigma ? "SIGMA: stopped" : "lowest thing met", lowest[1],
+                        stops ? "SIGMA: stopped" : "lowest thing met", lowest[1],
                         highest[1], blocker, right ? "ok" : "WRONG");
           }
         }
         return result;
       };
-      const Table soft = table(&trace, strip_scene, true, true, false, true);
-      const Table hard = table(&trace, strip_scene, true, false, false, false);
-      const Table blocked = table(&trace, strip_scene, false, true, false, false);
-      const Table control = table(&trace, opaque_scene, true, true, false, false);
-      const Table sigma = table(&trace, strip_scene, true, true, true, true);
-      const Table before = table(&cloth_distance, strip_scene, true, true, true, false);
-      std::printf("%s 5 SC1 SIGMA's distance: %zu of %zu rows wrong; CONTROL the lowest sheet's: %zu rows wrong (must be 7: the five with light, the five sheets, the solid behind)\n",
-                  (sigma.wrong == 0 && before.wrong == 7) ? "PASS" : "FAIL", sigma.wrong, strips.size(), before.wrong);
-      if (sigma.wrong != 0 || before.wrong != 7) ++failures;
+      const Table soft = table(&trace, strip_scene, true, true, false, false, true);
+      const Table hard = table(&trace, strip_scene, true, false, false, false, false);
+      const Table blocked = table(&trace, strip_scene, false, true, false, false, false);
+      const Table control = table(&trace, opaque_scene, true, true, false, false, false);
+      const Table sigma = table(&trace, strip_scene, true, true, true, false, false);
+      const Table lit = table(&cloth_lit, strip_scene, true, true, true, true, true);
+      const Table lit_as_lowest = table(&cloth_lit, strip_scene, true, true, true, false, false);
+      const bool distances = sigma.wrong == 0 && lit.wrong == 0 && lit_as_lowest.wrong == 7;
+      std::printf("%s 5 SC1 SIGMA's distance: %zu of %zu rows wrong; NRD-Sample's form by its own rule %zu; CONTROL it by ours: %zu rows wrong (must be 7: the five with light, the five sheets, the solid behind)\n",
+                  distances ? "PASS" : "FAIL", sigma.wrong, strips.size(), lit.wrong, lit_as_lowest.wrong);
+      if (!distances) ++failures;
       const bool holds = soft.wrong == 0 && hard.wrong == 0 && blocked.wrong == 0;
       std::printf("%s 5 SC1 cloth and leaves on the way to the sun: %zu soft, %zu hard, %zu with Coloured Shadows off of %zu rows wrong (largest error %.1e, %.1e); "
                   "CONTROL cloth built opaque: %zu rows wrong (must be some)\n",

@@ -285,9 +285,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
 #if defined(NRD_FRONT_SUN)
   const float2 ray = sun_rays[id.xy];
-  // A share without a distance came through smoke or cloth: lit, the share its translucency [NV: NRD-Sample TraceOpaque.cs.hlsl:
+  // A share without a distance came through smoke alone: lit, the share its translucency [NV: NRD-Sample TraceOpaque.cs.hlsl:
   // 491-514, the miss is added to the distance]. 0 without one stays a side turned away, which SIGMA leaves out of its
-  // neighbours' blur.
+  // neighbours' blur. Leaves and cloth keep their distance: their edges need a width (rt_sun.hlsli SunRay, OP-285; R-2749).
 #if defined(CONTROL_SMOKE_DISTANCE_0)  // tests only
   const bool open = ray.x >= LIT_FROM;
 #else

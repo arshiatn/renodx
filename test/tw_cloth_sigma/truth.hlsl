@@ -4,7 +4,8 @@
  */
 
 // tests.cpp's truth: 4,096 rays a pixel over the sun's disk, in 64 x 64 equal parts of it, against the solids (mask 1) and
-// the flag (mask 2) apart: no light behind a solid, the flag's colour behind it alone, else all of it.
+// the flag (mask 2) apart: no light behind a solid, the flag's colour behind it alone, else all of it. They start where the
+// helper's do, a quarter of a pixel up (rt_camera.hlsli PixelSunStart): from the ground itself this sun's shadows lie 0.19 pixel aside.
 RaytracingAccelerationStructure scene : register(t0);
 RWTexture2D<float4> expected : register(u0);
 cbuffer Truth : register(b0) {
@@ -42,7 +43,7 @@ bool Meets(float3 origin, float3 direction, uint mask) {
 void main(uint3 id : SV_DispatchThreadID) {
   if (any(id.xy >= size)) return;
   const float2 at = ((float2(corner + id.xy) + 0.5f) / picture * 2.f - 1.f) * half_view;
-  const float3 ground = float3(at.x, 0.f, -at.y);
+  const float3 ground = float3(at.x, 0.25f * 2.f * half_view.y / picture.y, -at.y);
   const float3 across = normalize(cross(float3(0.f, 0.f, 1.f), toward_sun));
   const float3 beside = cross(toward_sun, across);
   float3 light = 0.f;

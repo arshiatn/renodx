@@ -2,22 +2,22 @@
 // and finish (rt_nrd_front.hlsl, rt_nrd_finish.hlsl) with NRD's SIGMA_SHADOW_TRANSLUCENCY through dlaa_helper/nrd_d3d12.hpp, over
 // a 3840 x 2160 view straight down on flat ground: a red flag 3 m over it and a board 9 m over it, outside the view, whose shadow
 // lies partly inside the flag's.
-// Arms: `now`; `before` (CONTROL_CLOTH_DISTANCE: SIGMA gets the cloth's distance, as until R-2916); `fault`, the planted one in the
-// wiring (the front with CONTROL_SMOKE_DISTANCE_0: a share without a distance is not taken as lit); `white`: `now` with rays drawn by
-// chance (CONTROL_SIGMA_WHITE) over 256 frames, for C2 alone.
+// Arms: `now` (SIGMA gets the distance of the first thing met, cloth too); `lit`, the planted fault in the wiring (CONTROL_CLOTH_LIT:
+// NRD-Sample's own form, a ray that got through cloth counts as lit); `white`: `now` with rays drawn by chance (CONTROL_SIGMA_WHITE)
+// over 256 frames, for C2 alone.
 // Edges, each a profile across it, the mean over its rows and 64 frames: FLAG the flag's coloured shadow against the open ground,
 // BEHIND the board's shadow inside the flag's, OPEN the board's shadow on open ground.
-// Bars, set before the first run (12-23):
-// C1 what SIGMA is given, every pixel of the picture: light came through = no distance and "lit" [NV: NRD-Sample
-//    TraceOpaque.cs.hlsl:478-518, NRD.hlsli SIGMA_FrontEnd_PackPenumbra / PackTranslucency]; none came through = the board's
-//    distance within 1.5 % (the sun's disk alone changes it by 0.7 %). `before` and `fault` must fail it.
-// C2 FLAG: each column's mean within 0.01 of the truth (4,096 rays a pixel, truth.hlsl), each channel, by `white`'s rays.
-//    CHANGED AFTER THE DATA: it was `now`'s own rays, whose blue noise repeats after 4 frames and 128 pixels: 512 different rays a
-//    column, a standard error of 0.014. The first run read 0.0259, the rays alone 0.0262 (OPEN's 0.034). The bar is the first one.
-// C3 BEHIND: the largest error no more than SIGMA's own at OPEN, by the flag's share of the light, x 1.25 + 0.01.
-// Said, no bar: C2's and C3's numbers of the other arms, and the noise at FLAG (root mean square of a pixel's error in a frame, and
-// of its change from frame to frame), of the raw rays too.
-// tests.exe <folder of the .cso files and mask.bin> <dxcompiler.dll's folder> [folder for the pictures: raw, now, before, truth]
+// Bars (C2's and C3's first bars from before the first run, 12-23; C1's form, C2b and C4 after it):
+// C1 what SIGMA is given, every pixel of the picture, distances within 1.5 % (the sun's disk alone changes them by 0.7 %): all the
+//    light = "lit"; the flag's share = the flag's distance; none = the first thing met, the flag's where the flag stands between the
+//    pixel and the whole sun, the board's where it stands beside it. `lit` must fail it, and pass NRD-Sample's own rule: light came
+//    through = no distance and "lit", none = the board's [NV: NRD-Sample TraceOpaque.cs.hlsl:478-518].
+// C2 the rays alone at FLAG: each column's mean within 0.01 of the truth (4,096 rays a pixel, truth.hlsl), each channel, by `white`'s
+//    rays: the blue noise of `now` repeats after 4 frames and 128 pixels, 512 different rays a column, a standard error of 0.014.
+// C2b FLAG and C3 BEHIND: the largest error no more than SIGMA's own at OPEN, by the light that changes there, x 1.25 + 0.01.
+// C4 the noise at FLAG (root mean square of a pixel's error in a frame, and of its change from frame to frame) no more than SIGMA's
+//    own at OPEN x 1.25 + 0.01 and + 0.002. `lit` must fail both.
+// tests.exe <folder of the .cso files and mask.bin> <dxcompiler.dll's folder> [folder for the pictures: raw, now, lit, truth]
 #include <windows.h>
 
 #include <d3d12.h>
@@ -459,11 +459,11 @@ int main(int argc, char** argv) {
     const char* trace;
     const char* front;
     uint32_t judged_frames = JUDGED_FRAMES;
-    size_t wrong_lit = 0;
-    size_t wrong_dark = 0;
+    size_t wrong = 0;         // pixels, by C1's rule
+    size_t wrong_sample = 0;  // by NRD-Sample's
     std::array<Measured, 3> measured = {};
   };
-  std::array<Arm, 4> arms = {{{"now", "trace", "front"}, {"before", "trace_before", "front"}, {"fault", "trace", "front_fault"}, {"white", "trace_white", "front", 256}}};
+  std::array<Arm, 3> arms = {{{"now", "trace", "front"}, {"lit", "trace_lit", "front"}, {"white", "trace_white", "front", 256}}};
   const std::vector<uint8_t> finish = FileOf(folder + "\\finish.cso");
   const ComPtr<ID3D12Resource> sun_rays = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
   const ComPtr<ID3D12Resource> tint = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
@@ -535,12 +535,18 @@ int main(int argc, char** argv) {
           std::memcpy(ray.data(), rays.data() + (texel * 4), 4);
           std::memcpy(&half, distances.data() + (texel * 2), 2);
           const float packed = DirectX::PackedVector::XMConvertHalfToFloat(half);
-          if (DirectX::PackedVector::XMConvertHalfToFloat(ray[0]) > 0.f) {
-            arm.wrong_lit += (packed >= FP16_MAX && given[texel * 4] == 255) ? 0 : 1;
-          } else {
-            const float to_board = (BOARD_HEIGHT - position_texels[texel][1]) / TOWARD_SUN[1] * SUN_CONE * 0.5f;
-            arm.wrong_dark += (std::abs(packed / to_board - 1.f) <= 0.015f && given[texel * 4] == 0) ? 0 : 1;
-          }
+          const float light = DirectX::PackedVector::XMConvertHalfToFloat(ray[0]);
+          const std::array<float, 4>& place = position_texels[texel];
+          const bool as_lit = packed >= FP16_MAX && given[texel * 4] == 255;
+          const auto is_of = [&](float height) {
+            return std::abs(packed / ((height - place[1]) / TOWARD_SUN[1] * SUN_CONE * 0.5f) - 1.f) <= 0.015f && given[texel * 4] == 0;
+          };
+          // How far inside the flag's shadow the pixel lies (metres, below 0 outside); the penumbra reaches 0.041 to each side.
+          constexpr float PENUMBRA = 0.05f;
+          const float inside = (place[1] > 0.f) ? -1.f : std::min({place[0] - FLAG_EDGE, FLAG_EDGE + (FLAG.right - FLAG.left) - place[0], place[2] - FLAG.low, FLAG.high - place[2]});
+          const bool first_met = (inside > PENUMBRA) ? is_of(FLAG_HEIGHT) : ((inside < -PENUMBRA) ? is_of(BOARD_HEIGHT) : (is_of(FLAG_HEIGHT) || is_of(BOARD_HEIGHT)));
+          arm.wrong += ((light > 0.999f) ? as_lit : ((light > 0.f) ? is_of(FLAG_HEIGHT) : first_met)) ? 0 : 1;
+          arm.wrong_sample += ((light > 0.f) ? as_lit : is_of(BOARD_HEIGHT)) ? 0 : 1;
         }
       }
       const nrd::SigmaSettings settings = twattila::NrdShadowSettings(60.f, TOWARD_SUN);
@@ -606,7 +612,7 @@ int main(int argc, char** argv) {
       std::printf("%-6s %-6s largest error of a column's mean %.4f (the rays' own %.4f); a pixel in a frame: error %.4f (rays %.4f), change %.4f\n", arm.name, regions[index].name,
                   measured.largest, measured.raw_largest, measured.error, measured.raw_error, measured.flicker);
     }
-    std::printf("%-6s SIGMA's input: %zu pixels with light wrong, %zu without\n", arm.name, arm.wrong_lit, arm.wrong_dark);
+    std::printf("%-6s SIGMA's input: %zu pixels not the first thing met, %zu not NRD-Sample's\n", arm.name, arm.wrong, arm.wrong_sample);
   }
 
   int failures = 0;
@@ -614,12 +620,16 @@ int main(int argc, char** argv) {
     std::printf("%s %s\n", holds ? "PASS" : "FAIL", text);
     failures += holds ? 0 : 1;
   };
-  const auto wrong = [](const Arm& arm) { return arm.wrong_lit + arm.wrong_dark; };
-  say(wrong(arms[0]) == 0, "C1 SIGMA is given NVIDIA's distances");
-  say(wrong(arms[1]) > 1000, "C1 CONTROL before: seen");
-  say(wrong(arms[2]) > 1000, "C1 PLANTED FAULT a share without a distance not lit: seen");
-  say(arms[3].measured[0].largest <= 0.01, "C2 the flag's coloured edge is the truth's");
-  say(arms[0].measured[1].largest <= (arms[0].measured[2].largest * FLAG_LIGHT[0] * 1.25) + 0.01, "C3 the board's edge behind the flag");
+  const std::array<Measured, 3>& now = arms[0].measured;
+  const std::array<Measured, 3>& lit = arms[1].measured;
+  say(arms[0].wrong == 0, "C1 SIGMA is given the distance of the first thing met");
+  say(arms[1].wrong > 1000, "C1 PLANTED FAULT cloth without a distance: seen");
+  say(arms[1].wrong_sample == 0, "C1 the arm lit is NRD-Sample's form");
+  say(arms[2].measured[0].raw_largest <= 0.01, "C2 the rays at the flag's coloured edge are the truth's");
+  say(now[0].largest <= (now[2].largest * (1.f - FLAG_LIGHT[2]) * 1.25) + 0.01, "C2b the flag's coloured edge");
+  say(now[1].largest <= (now[2].largest * FLAG_LIGHT[0] * 1.25) + 0.01, "C3 the board's edge behind the flag");
+  say(now[0].error <= (now[2].error * 1.25) + 0.01 && now[0].flicker <= (now[2].flicker * 1.25) + 0.002, "C4 the flag's coloured edge is filtered");
+  say(lit[0].error > (now[2].error * 1.25) + 0.01 && lit[0].flicker > (now[2].flicker * 1.25) + 0.002, "C4 PLANTED FAULT cloth without a distance: seen");
   std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
   return (failures == 0) ? 0 : 1;
 }

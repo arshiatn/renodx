@@ -1,5 +1,5 @@
 # The sun through cloth under NRD's SIGMA (tests.cpp, R-2916): the helper's trace, front and finish on the graphics card at 4K, with
-# NRD (build\downloads\nrd\NRD_8f54396, as build.ps1's). Its planted fault and the form before are arms of the one run. amd64.
+# NRD (build\downloads\nrd\NRD_8f54396, as build.ps1's). Its planted fault, NRD-Sample's own form, is an arm of the one run. amd64.
 # The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 # -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the run. -Pictures: a folder for the pictures.
 # -Out: the folder of the programs, one a worktree by default.
@@ -16,10 +16,9 @@ if (-not $NoCompile) {
   $shaders = @(
     @('truth', "$PSScriptRoot\truth.hlsl", @()),
     @('trace', "$helper\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE')),
-    @('trace_before', "$helper\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-D', 'CONTROL_CLOTH_DISTANCE')),
+    @('trace_lit', "$helper\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-D', 'CONTROL_CLOTH_LIT')),
     @('trace_white', "$helper\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-D', 'CONTROL_SIGMA_WHITE')),
     @('front', "$helper\rt_nrd_front.hlsl", @('-D', 'NRD_FRONT_SUN')),
-    @('front_fault', "$helper\rt_nrd_front.hlsl", @('-D', 'NRD_FRONT_SUN', '-D', 'CONTROL_SMOKE_DISTANCE_0')),
     @('finish', "$helper\rt_nrd_finish.hlsl", @('-D', 'NRD_FINISH_SUN', '-D', 'NRD_FINISH_VIEW_Z')))
   foreach ($shader in $shaders) {
     $defines = $shader[2]

@@ -120,17 +120,18 @@ float NearestBlocker(float3 origin, float3 direction, uint instances, float t_mi
 }
 
 // The ray toward the sun against `instances`: the share of its light that arrives (x, its brightest channel; the colour in
-// sun_tint) and the distance of what stopped it (y, for soft shadows; 0 none). Cloth, sails and banners are see-through
+// sun_tint) and the distance of the first thing met (y, for soft shadows; 0 none). Cloth, sails and banners are see-through
 // where Coloured Shadows is on: one ray, each of their hits times its filter in whatever order they come, until something
 // solid; leaves block it [NV: RTXDI FullSample RAB_VisibilityTest.hlsli GetFinalVisibility, RAB_RTShaders.hlsli
 // ConsiderTransparentMaterial; leaves: dx12_forest raytrace_beauty_gi.rgen.hlsl shadowRayVisible, RTXPT
 // AlphaTestVisibilityRay; vk_gltf_renderer pathtrace_functions.h.slang: a scattering sheet's light is one "which a
 // straight-through shadow ray must not pass"]. A leaf's own light through it: where a ray hits it (R-2749).
-// Under SIGMA cloth has no distance: a ray that reached the sun has none, one that a solid stopped behind cloth the solid's
-// [NV: NRD-Sample TraceOpaque.cs.hlsl:478-518 a4f1be9, the ray's stretches added up to the last hit or the miss; OMM-Samples
-// TraceOpaque.cs.hlsl the same] (R-2916). The two other readers keep the first thing met: rt_soft.cs_6_5.hlsl (the Built-in
-// denoiser) knows a penumbra by it alone, and rt_rrg_pack.hlsl (AMD's one distance a pixel) draws whether the ray stopped at
-// the cloth. CONTROL_CLOTH_DISTANCE (tests): SIGMA too, as before.
+// Cloth has a distance for SIGMA too, though light came through: a pixel with a distance and light left is SIGMA's third kind
+// of input, whose tile is blurred [NV: NRD 8f54396 SIGMA_ClassifyTiles.cs.hlsl:58-67; README.md:954-995, a penumbra radius
+// beside the light that is left]. [OURS OP-285, R-2916: the first thing met where cloth and a solid both stand in the way.
+// NRD-Sample TraceOpaque.cs.hlsl:491-514 counts a ray that got through its glass as lit: a tile of lit pixels alone is neither
+// blurred nor kept over frames (:86-91), so the edge of a cloth's coloured shadow stays one ray a pixel, 0.35 off in a frame;
+// 0.05 in her sample, whose glass lets 0.88 through, ours 0.35 at most.] CONTROL_CLOTH_LIT (tests): NRD-Sample's.
 // From cloth or a sail (`sheet`: the record it shows) with Banners Without Self-Shadows: its own triangles within
 // SHEET_SELF_REACH are passed. The game lights a banner from both sides by its smooth normal; its coarse triangles, each
 // turned to the sun or away, shaded it triangle by triangle (ATN's debug8: blocky, rectangly shadows on a unit banner).
@@ -159,10 +160,10 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
   query.TraceRayInline(scene, scene_ray_flags | (nearest ? RAY_FLAG_NONE : RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH), instances, ray);
   float3 light = 1.f;
-#if defined(WHITE_NOISE_SITES) || defined(CONTROL_CLOTH_DISTANCE)
-  const bool cloth_distance = true;
-#else
+#if defined(CONTROL_CLOTH_LIT)
   const bool cloth_distance = (flags & NRD_SUN) == 0u;
+#else
+  const bool cloth_distance = true;
 #endif
   float first = ray.TMax;
   while (query.Proceed()) {
