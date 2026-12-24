@@ -20,7 +20,8 @@ if ($Step -ne 'run') {
     if ($LASTEXITCODE -ne 0) { throw "$To did not compile" }
   }
   Invoke-Fxc 'vs.cso' "$PSScriptRoot\passes.hlsl" 'vs_5_0' 'vs_main' @()
-  Invoke-Fxc 'read.cso' "$PSScriptRoot\passes.hlsl" 'ps_5_0' 'read_main' @()
+  Invoke-Fxc 'read_color.cso' "$PSScriptRoot\passes.hlsl" 'ps_5_0' 'read_color_main' @()
+  Invoke-Fxc 'read_normal.cso' "$PSScriptRoot\passes.hlsl" 'ps_5_0' 'read_normal_main' @()
   $sources = 'ground_blend00_0x60A41D54.ps_5_0.hlsl', 'ground_blend01_0x9AE10D4F.ps_5_0.hlsl'
   foreach ($source in $sources) {
     $hash = $source.Substring($source.IndexOf('0x') + 2, 8)
@@ -28,7 +29,7 @@ if ($Step -ne 'run') {
     Invoke-Fxc "off_$hash.cso" "$game\shaders\$source" 'ps_5_0' 'main' @('/DGROUND_BLEND_GAME=1')
   }
   Invoke-Fxc 'levels.cso' "$game\shaders\$($sources[0])" 'ps_5_0' 'main' @('/DGROUND_BLEND_TEST_LEVELS=1')
-  # The planted faults, in the blend's file or in the shader's (Main): each text must be there once.
+  # The planted faults, in the blend's file or in the shader's (Main): each text must be there once. Game: with the new mix left out.
   $faults = @(
     @{ Name = 'each_weight_alone'; Blend = @(, @('(powers[band - 1u][picture][layer] / power_sums[band - 1u])', 'saturate((weights[picture][layer] / weight_sum - 0.5f) * exp2(max(5.f - band - ground_level, 0.f)) + 0.5f)')) },
     @{ Name = 'no_finest_mip'; Blend = @(, @('max(levels + read_bias, 0.f)', '(levels + read_bias)')) },
@@ -39,7 +40,10 @@ if ($Step -ne 'run') {
     @{ Name = 'query_3_off'; Levels = $true; Blend = @(, @('layers.uv[layer]), GROUND_LEAST_LEVEL);', 'layers.uv[layer]), GROUND_LEAST_LEVEL) + 3.f;')) },
     @{ Name = 'own_power'; Blend = @(@('if (band == last_sharp) {', 'if (true) {'), @('const float exponent = exp2(GROUND_BANDS - ground_level - band);', 'const float4 exponent = exp2(max(GROUND_BANDS - finest - size_step - band, 0.f));')) },
     @{ Name = 'late_places'; Levels = $true; Main = @(, @('layers.uv[i] = world.xz / layers.size[i];', 'layers.uv[i] = has_weight[i] * (world.xz / layers.size[i]);')) },
-    @{ Name = 'no_hole_loop'; Main = @(, @('level < 9.f', 'level < 0.f')) })
+    @{ Name = 'no_size_step'; Blend = @(, @('const float4 size_step = GroundSizeSteps(layers.size);', 'const float4 size_step = 0.f;')) },
+    @{ Name = 'no_climate'; Game = $true; Main = @(, @('g_climate_change_index * g_array_section_sizes.x', '0.f')) },
+    @{ Name = 'short_hole_loop'; Main = @(, @('level < 11.f', 'level < 9.f')) },
+    @{ Name = 'no_hole_loop'; Main = @(, @('level < 11.f', 'level < 0.f')) })
   foreach ($fault in $faults) {
     $folder = Join-Path $OutDir "planted\$($fault.Name)"
     New-Item -ItemType Directory -Force -Path "$folder\shaders" | Out-Null
@@ -51,7 +55,7 @@ if ($Step -ne 'run') {
       }
       [IO.File]::WriteAllText((Join-Path $folder $file.Path), $text)
     }
-    Invoke-Fxc "fault_$($fault.Name).cso" "$folder\shaders\$($sources[0])" 'ps_5_0' 'main' @()
+    Invoke-Fxc "fault_$($fault.Name).cso" "$folder\shaders\$($sources[0])" 'ps_5_0' 'main' @(if ($fault.Game) { '/DGROUND_BLEND_GAME=1' })
     if ($fault.Levels) { Invoke-Fxc "fault_$($fault.Name)_levels.cso" "$folder\shaders\$($sources[0])" 'ps_5_0' 'main' @('/DGROUND_BLEND_TEST_LEVELS=1') }
   }
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$PSScriptRoot\tests.cpp" /Fe:ground_blend.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib dxguid.lib

@@ -95,12 +95,12 @@ void main(float4 position : SV_Position0, float2 unused : TEXCOORD0, nointerpola
   weight *= rsqrt(dot(weight, weight));
 #else
   // A hole in the map's paint (all four weights 0; the game divides 0 by 0 there): the first coarser mip that has any [the pull-push of
-  // Gortler et al., "The Lumigraph", SIGGRAPH 1996].
+  // Gortler et al., "The Lumigraph", SIGGRAPH 1996]. Nine mips, and two more: this read adds the sampler's bias (-2 with an upscaler) too.
   const float finest_weights = floor(max(s_blend_map.CalculateLevelOfDetail(s_blend_map_s, map_uv), 0.f));
   [branch]
   if (!(dot(weight, weight) > 0.f)) {
     [loop]
-    for (float level = finest_weights + 1.f; level < 9.f && !(dot(weight, weight) > 0.f); ++level) {
+    for (float level = finest_weights + 1.f; level < 11.f && !(dot(weight, weight) > 0.f); ++level) {
       weight = s_blend_map.SampleLevel(s_blend_map_s, map_uv, level);
     }
   }

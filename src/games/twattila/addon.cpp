@@ -94,6 +94,7 @@
 #include "./rt_scene.hpp"
 #include "./screen_space_shadows.hpp"
 #include "./shadow_pass.hpp"
+#include "./sharper_ground.hpp"
 #include "./start_files.hpp"
 // RENODX_TW_SET's key "memory": the constant buffer ring's own reservations beside the address space.
 #define RENODX_TEST_HOOKS_MEMORY twattila::buffer_pool::Reserved
@@ -118,8 +119,6 @@ namespace {
 // game's code is not empire.retail.dll, and every engine-code path stays off. Every port-only line sits inside
 // `if constexpr (ATTILA64)`, so the 32-bit add-on compiles none of it.
 constexpr bool ATTILA64 = sizeof(void*) == 8;
-
-float sharper_ground_row = 0.f;  // Sharper Ground (ground_blend.hlsli)
 
 // The port: a tone mapper target without an upgrade (a renderer asking for another 8-bit format) keeps the HDR output
 // 8-bit. A game target that is already RGBA16F (as on 32-bit) needs no clone. Said once; reset at detach.
@@ -391,15 +390,7 @@ void BuildRuntimeData() {
       renodx::utils::log::i("[Total War] Sun disc jitter: off (RENODX_TW_TEST_SUN_JITTER): the game's shader");
     }
   }
-  // Sharper Ground (ground_blend00, ground_blend01), 64-bit: off, the game's own shader draws. Ours reads no b13.
-  for (const uint32_t hash : {0x60A41D54u, 0x9AE10D4Fu}) {
-    if constexpr (ATTILA64) {
-      custom_shaders[hash].on_replace = [](reshade::api::command_list*) { return sharper_ground_row != 0.f; };
-      custom_shaders[hash].on_inject = [](reshade::api::command_list*) { return false; };
-    } else {
-      custom_shaders.erase(hash);
-    }
-  }
+  twattila::sharper_ground::SetUp(&custom_shaders);
 
   // Settings ////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // PsychoV31 sliders: 0 - max, 1 = its own (PsychoV35's: twattila/psycho35_settings.hpp).
@@ -3763,7 +3754,7 @@ void ConfigureAddon() {
   if constexpr (ATTILA64) {
     settings.push_back(new renodx::utils::settings::Setting{
         .key = "SharperGround",
-        .binding = &sharper_ground_row,
+        .binding = &twattila::sharper_ground::row,
         .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
         .default_value = 0.f,
         .label = "Sharper Ground (Experimental)",

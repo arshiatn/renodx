@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: MIT
  *
  * Sharper Ground (src/games/twattila/ground_blend.hlsli) on the graphics card: with the new mix left out the shader is the game's;
- * with it, the paper's formula (Wronski, JCGT 14-1 2025, Listing 1) in double precision with the mips read here is the reference.
+ * with it, the paper's formula (Wronski, JCGT 14-1 2025, Listing 1) in double precision is the reference, over the mips read here
+ * (row 3) or over each picture's levels as the card itself reads them (rows 6, 7, 11).
  * run.ps1 builds the shaders and the planted ones: each of those must turn its rows red.
  *
  * tests.exe <the game's 0x60A41D54.cso> <the game's 0x9AE10D4F.cso> <folder of run.ps1's .cso>
@@ -173,6 +174,7 @@ struct Scene {
   double bias = 0.;                                        // of both samplers of the pictures
   const PictureSet* pictures = nullptr;
   Map weights = Constant({1.f, 1.f, 1.f, 1.f});
+  double weights_bias = 0.;                                // of the weights' sampler: an upscaler's -2
   Map index = Constant({0.001f, 0.001f, 0.001f, 0.001f});  // the first picture alone
   float alpha = 1.f;                                       // the alpha map's value
   float far_distance = 1e6f;
@@ -190,7 +192,7 @@ struct Pass {
 };
 
 static ComPtr<ID3D11VertexShader> vertex_shader;
-static ComPtr<ID3D11PixelShader> read_shader;
+static std::array<ComPtr<ID3D11PixelShader>, 2> read_shaders;  // a picture's level by the colour's sampler, by the normal's
 
 static ComPtr<ID3D11Buffer> Constants(const std::vector<float>& values) {
   const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(values.size() * sizeof(float)), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
@@ -230,7 +232,8 @@ static void Bind(const Scene& scene) {
   for (size_t layer = 0; layer < 4; ++layer) at(&arrays, 1 + layer, {static_cast<float>(scene.sizes[layer]), 0.f, 0.2f + 0.2f * static_cast<float>(layer), 0.f});
   at(&arrays, 403, {100.f, 100.f, 100.f, 100.f});
   std::vector<float> mapping(2048 * 4);  // an array's floats take a register each
-  for (size_t entry = 0; entry < 16; ++entry) mapping[entry * 4] = static_cast<float>(entry % 4);
+  // The first four are the layers themselves; further on every four have an order that no wrong season, climate or section meets.
+  for (size_t entry = 0; entry < 128; ++entry) mapping[entry * 4] = static_cast<float>((entry % 4 * (1 + 2 * (entry / 16 % 2)) + entry / 4) % 4);
   std::vector<float> box = {static_cast<float>(scene.middle[0]) - extent_x, static_cast<float>(scene.middle[1]) - extent_y,
                             static_cast<float>(scene.middle[0]) + extent_x, static_cast<float>(scene.middle[1]) + extent_y,
                             scene.turn, 0.f, 0.f, 0.f, 0.f, 1.f, 2.f, 3.f};
@@ -253,8 +256,8 @@ static void Bind(const Scene& scene) {
     camera[28 * 4] = 0.25f;
     at(&normals, 4, {0.8f, 0.6f, 0.5f, 0.f});
     at(&normals, 5, {30.f, 0.f, 0.f, 0.f});
-    at(&arrays, 401, {4.f, 1.f, 1.f, 0.f});
-    at(&arrays, 402, {1.f, 1.f, 0.f, 0.f});
+    at(&arrays, 401, {3.f, 2.f, 4.f, 0.f});
+    at(&arrays, 402, {2.f, 1.f, 0.f, 0.f});
     at(&arrays, 403, {1.f, 100.f, 2.4f, 100.f});
     box[5] = 1.f;
     depth = MapOf(scene.side, [&](int x, int y) { return Texel{0.5f + 0.2f * std::sin(static_cast<float>(x) * 0.03f) * std::cos(static_cast<float>(y) * 0.05f)}; });
@@ -273,6 +276,7 @@ static void Bind(const Scene& scene) {
     context->PSSetShaderResources(slot, 1, views[slot].GetAddressOf());
     context->PSSetSamplers(slot, 1, linear.GetAddressOf());
   }
+  context->PSSetSamplers(1, 1, Sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_CLAMP, scene.weights_bias).GetAddressOf());
   context->PSSetSamplers(4, 1, Sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, 0.).GetAddressOf());
   context->PSSetSamplers(6, 1, Sampler(D3D11_FILTER_ANISOTROPIC, D3D11_TEXTURE_ADDRESS_WRAP, scene.bias).GetAddressOf());
   context->PSSetSamplers(7, 1, Sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_WRAP, scene.bias).GetAddressOf());
@@ -422,18 +426,46 @@ static Value Blend(const Mix& mix, const std::array<Bands, 4>& bands, bool is_no
   return blended;
 }
 
-// The colour's target and the normal's, for a flat tile and large normal and no far fade.
-static std::array<std::vector<Value>, 2> Reference(const Scene& scene) {
+// A picture of a layer at one of the blend's levels by the card alone, bound as `scene` is: at the level that the sampler's by the spec's
+// formula and its bias ask for, never by the query.
+static std::vector<Texel> CardRead(const Scene& scene, const Bands& bands, int layer, int second, int band, bool is_normal) {
+  // The first is the game's own read.
+  const double scale = (band == 0 ? 0. : std::exp2(bands.level[band] - bands.size_step - bands.sampler_level));
+  context->PSSetConstantBuffers(6, 1, Constants({static_cast<float>(scale), static_cast<float>(scene.sizes[layer]), static_cast<float>(layer * 4 + second), 0.f}).GetAddressOf());
+  return DrawBound(scene, read_shaders[is_normal ? 1 : 0].Get(), true).targets[0];
+}
+
+// The colour's target and the normal's, for a flat tile and large normal and no far fade. by_card: the levels as the card reads them.
+// The mips read here in double precision are up to .0024 from what a card gives that keeps to the spec (place and level in steps of
+// 1 / 256, D3D11.3 7.18.16.1; most where the pictures are magnified), and the colour's 16x sampler is the maker's own.
+static std::array<std::vector<Value>, 2> Reference(const Scene& scene, bool by_card) {
   std::array<std::vector<Value>, 2> result;
   for (const bool is_normal : {false, true}) {
     std::array<Bands, 4> bands;
     for (int layer = 0; layer < 4; ++layer) bands[layer] = BandsOf(scene, layer, is_normal);
+    std::array<std::array<std::array<std::vector<Texel>, 5>, 2>, 4> reads;
+    if (by_card) {
+      Bind(scene);
+      for (int layer = 0; layer < 4; ++layer) {
+        for (int second = 0; second < 2; ++second) {
+          for (int band = 0; band < 5; ++band) {
+            // Not read twice: the shader keeps the finer one there.
+            const bool is_new = band == 0 || bands[layer].level[band] > bands[layer].level[band - 1];
+            reads[layer][second][band] = (is_new ? CardRead(scene, bands[layer], layer, second, band, is_normal) : reads[layer][second][band - 1]);
+          }
+        }
+      }
+    }
     for (int y = 0; y < scene.side; ++y) {
       for (int x = 0; x < scene.side; ++x) {
         const Mix mix = MixAt(scene, x, y);
         const double world_x = scene.middle[0] + (x + 0.5 - scene.side / 2) * scene.step[0];
         const double world_z = scene.middle[1] + (y + 0.5 - scene.side / 2) * scene.step[1];
         Value value = Blend(mix, bands, is_normal, [&](int layer, int second, int band) {
+          if (by_card) {
+            const Texel& texel = reads[layer][second][band][static_cast<size_t>(y) * scene.side + x];
+            return Value{texel[0], texel[1], texel[2], texel[3]};
+          }
           return ReadPicture(*scene.pictures, mix.slice[layer] + second, world_x / scene.sizes[layer], world_z / scene.sizes[layer],
                              bands[layer].level[band] - bands[layer].size_step);
         });
@@ -489,9 +521,9 @@ static PictureSet far_rock; // the first layer one value, the others noise
 static ComPtr<ID3D11PixelShader> game;
 static std::map<std::string, std::array<std::vector<Value>, 2>> references;
 
-static const std::array<std::vector<Value>, 2>& ReferenceOf(const std::string& name, const Scene& scene) {
+static const std::array<std::vector<Value>, 2>& ReferenceOf(const std::string& name, const Scene& scene, bool by_card) {
   const auto found = references.find(name);
-  return (found != references.end() ? found : references.emplace(name, Reference(scene)).first)->second;
+  return (found != references.end() ? found : references.emplace(name, Reference(scene, by_card)).first)->second;
 }
 
 static Map AllMixes(int side) {
@@ -523,9 +555,9 @@ static std::string Text(const char* format, auto... values) {
   return text.data();
 }
 
-static bool AgainstReference(const char* row, const std::string& name, const Scene& scene, const Shaders& shaders) {
+static bool AgainstReference(const char* row, const std::string& name, const Scene& scene, const Shaders& shaders, bool by_card) {
   const Pass pass = Draw(scene, shaders.blend.Get());
-  const auto& reference = ReferenceOf(std::string(row) + name, scene);
+  const auto& reference = ReferenceOf(std::string(row) + name, scene, by_card);
   const bool color = Row(row, name + ", colour against the reference", Largest(pass, 0, reference[0]), 2e-3);
   return Row(row, name + ", normal against the reference", Largest(pass, 1, reference[1]), 2e-3) && color;
 }
@@ -543,7 +575,7 @@ static bool Row2(const Shaders& shaders) {
 }
 
 static bool Row3(const Shaders& shaders) {
-  return AgainstReference("3", "every mix of four, one texel a pixel", {.side = 512, .pictures = &soft, .weights = AllMixes(512), .index = AllFractions(512)}, shaders);
+  return AgainstReference("3", "every mix of four, one texel a pixel", {.side = 512, .pictures = &soft, .weights = AllMixes(512), .index = AllFractions(512)}, shaders, false);
 }
 
 static Scene WholePicture() { return {.side = TILE, .pictures = &soft, .weights = Ramps(TILE)}; }
@@ -562,6 +594,32 @@ static bool Row4(const Shaders& shaders) {
     most = (std::max)(most, std::abs(sums[0] / sums[1] - 1.) * 100.);
   }
   return Row("4", "average colour of a whole picture against the game's, per cent", most, 0.5);
+}
+
+// The card's reads that rows 6, 7 and 11 are judged by, against the mips by their numbers: the first layer's first picture, every level.
+// The bar for the trilinear sampler: steps of 1 / 256 in x, in y and between mips, each of the noise's .2 (.0024), and the .005 of a
+// level that the card's own level is off (row 7b) of the .1 between two mips. The 16x sampler's is told: its line along a slant is the
+// maker's own.
+static bool ReadsAreTheMips(const std::string& name, const Scene& scene) {
+  std::array<double, 2> most = {};
+  Bind(scene);
+  for (const int is_normal : {0, 1}) {
+    const Bands bands = BandsOf(scene, 0, is_normal != 0);
+    for (int band = 0; band < 5; ++band) {
+      const auto read = CardRead(scene, bands, 0, 0, band, is_normal != 0);
+      for (int y = 0; y < scene.side; ++y) {
+        for (int x = 0; x < scene.side; ++x) {
+          const Value mip = ReadPicture(*scene.pictures, 0, (scene.middle[0] + (x + 0.5 - scene.side / 2) * scene.step[0]) / scene.sizes[0],
+                                        (scene.middle[1] + (y + 0.5 - scene.side / 2) * scene.step[1]) / scene.sizes[0], bands.level[band] - bands.size_step);
+          for (int channel = 0; channel < 4; ++channel) {
+            most[is_normal] = (std::max)(most[is_normal], std::abs(read[static_cast<size_t>(y) * scene.side + x][channel] - mip[channel]));
+          }
+        }
+      }
+    }
+  }
+  std::printf("  %s: the 16x sampler's reads against the mips: %.3g\n", name.c_str(), most[0]);
+  return Row("6", name + ", the trilinear sampler's reads against the mips", most[1], 3e-3);
 }
 
 // What is left of a picture's finest band: the pixels less their means of 2 x 2, enlarged between the means.
@@ -626,7 +684,9 @@ static bool Row6(const Shaders& shaders) {
     for (const double lod : {0.5, 1.3, 3.5, 5., -2., -5.}) {
       const double step = 9. / TILE * std::exp2(lod - READ_BIAS - bias);
       const Scene scene = {.step = {step, step}, .bias = bias, .pictures = &soft, .weights = AllMixes(256), .index = AllFractions(256)};
-      passes = AgainstReference("6", Text("colour at lod %.1f, sampler bias %.0f", lod, bias), scene, shaders) && passes;
+      const std::string name = Text("colour at lod %.1f, sampler bias %.0f", lod, bias);
+      passes = AgainstReference("6", name, scene, shaders, true) && passes;
+      if (!quiet) passes = ReadsAreTheMips(name, scene) && passes;  // nothing of the shader's in it
       if (lod == 5.) {
         const Pass theirs = Draw(scene, game.Get());
         passes = Row("6", Text("lod 5, sampler bias %.0f, colour against the game's", bias), Largest(Draw(scene, shaders.blend.Get()), 0, theirs.targets[0]), 2e-3) && passes;
@@ -647,31 +707,8 @@ static bool Row7(const Shaders& shaders) {
     for (const double lod : {-5., -2., 0., 1.3}) {
       const Scene scene = FlatView(lod, bias);
       const std::string name = Text("seen flat 1 : 8, colour at lod %.1f, sampler bias %.0f", lod, bias);
-      auto& reference = references["7" + name];
-      if (reference[0].empty()) {
-        std::array<Bands, 4> bands;
-        std::array<std::array<Pass, 5>, 4> reads;
-        Bind(scene);
-        for (int layer = 0; layer < 4; ++layer) {
-          bands[layer] = BandsOf(scene, layer, false);
-          for (int band = 0; band < 5; ++band) {
-            // The game's own read has -0.66 as it is, seen closer than the finest mip too.
-            const double scale = (band == 0 ? std::exp2(READ_BIAS) : std::exp2(bands[layer].level[band] - bands[layer].sampler_level)) / scene.sizes[layer];
-            context->PSSetConstantBuffers(6, 1, Constants({static_cast<float>(scene.step[0] * scale), 0.f, 0.f, static_cast<float>(scene.step[1] * scale),
-                                                           static_cast<float>(scene.sizes[layer]), static_cast<float>(layer * 4), 0.f, 0.f}).GetAddressOf());
-            reads[layer][band] = DrawBound(scene, read_shader.Get(), true);
-          }
-        }
-        for (int y = 0; y < scene.side; ++y) {
-          for (int x = 0; x < scene.side; ++x) {
-            const size_t pixel = static_cast<size_t>(y) * scene.side + x;
-            reference[0].push_back(Blend(MixAt(scene, x, y), bands, false, [&](int layer, int, int band) {
-              const Texel& texel = reads[layer][band].targets[0][pixel];
-              return Value{texel[0], texel[1], texel[2], texel[3]};
-            }));
-          }
-        }
-      }
+      // The game's own read has its line of reads as long as the pixel, whatever its bias: a bias moves the mip alone (spec 7.18.11).
+      const auto& reference = ReferenceOf("7" + name, scene, true);
       passes = Row("7", name + ", against the reference", Largest(Draw(scene, shaders.blend.Get()), 0, reference[0]), 1e-2) && passes;
     }
   }
@@ -734,6 +771,12 @@ static bool Row8(const Shaders& shaders) {
     for (int channel = 0; channel < 3; ++channel) most = (std::max)(most, std::abs(static_cast<double>(pass.targets[target][100 * 256 + 100][channel]) - filled.targets[target][100 * 256 + 100][channel]));
   }
   passes = Row("8", "a hole of one texel: against the picture that the next mip's weights give", most, 2e-3) && passes;
+  // As wide as the map: its last mip alone has weights, which a sampler biased by -2 gives at level 10.
+  scene = {.pictures = &soft, .weights = {.side = 256, .mips = {}}, .weights_bias = -2.};
+  for (int side = 256; side != 0; side /= 2) scene.weights.mips.emplace_back(static_cast<size_t>(side) * side, Texel{0.f, 0.f, (side == 1 ? 0.6f : 0.f), 0.f});
+  pass = Draw(scene, shaders.blend.Get());
+  finite("a hole as wide as the map", pass);
+  passes = Row("8", "a hole as wide as the map, its sampler biased by -2: colour against the picture that the last mip's weights give", Largest(pass, 0, filled.targets[0]), 2e-3) && passes;
   for (const auto& [name, weights, sum] : {std::tuple{"one weight", Texel{0.f, 0.f, 0.3f, 0.f}, 1.}, std::tuple{"two equal", Texel{0.3f, 0.f, 0.3f, 0.f}, std::sqrt(2.)},
                                            std::tuple{"four equal", Texel{0.3f, 0.3f, 0.3f, 0.3f}, 2.}}) {
     pass = Draw({.pictures = &even, .weights = Constant(weights), .index = AllFractions(256)}, shaders.blend.Get());
@@ -765,7 +808,7 @@ static bool Row11(const Shaders& shaders) {
     for (const double lod : {0., 1.3, 2., 3.5, 4.5}) {
       const double step = 9. / TILE * std::exp2(lod - READ_BIAS);
       passes = AgainstReference("11", Text("9 m beside 40.1 m, %.1f of it 9 m at lod %.1f", share, lod),
-                                {.sizes = {9., 40.1, 40.1, 40.1}, .step = {step, step}, .pictures = &soft, .weights = Constant({share, 1.f - share, 0.f, 0.f})}, shaders) && passes;
+                                {.sizes = {9., 40.1, 40.1, 40.1}, .step = {step, step}, .pictures = &soft, .weights = Constant({share, 1.f - share, 0.f, 0.f})}, shaders, true) && passes;
     }
   }
   return passes;
@@ -863,7 +906,7 @@ int main(int count, char** arguments) {
   Check(device.As(&messages), "the debug layer's messages");
   const auto vertex_code = ReadFile(folder + "vs.cso");
   Check(device->CreateVertexShader(vertex_code.data(), vertex_code.size(), nullptr, vertex_shader.GetAddressOf()), "the vertex shader");
-  read_shader = PixelShader(folder + "read.cso");
+  read_shaders = {PixelShader(folder + "read_color.cso"), PixelShader(folder + "read_normal.cso")};
   game = PixelShader(arguments[1]);
 
   std::uniform_real_distribution<float> noise(0.f, 1.f);
@@ -887,10 +930,10 @@ int main(int count, char** arguments) {
   const std::map<std::string, bool (*)(const Shaders&)> rows = {{"2", Row2}, {"3", Row3}, {"4", Row4}, {"5", Row5}, {"6", Row6}, {"7", Row7}, {"7b", Row7b}, {"8", Row8}, {"10", Row10}, {"11", Row11}, {"12", Row12}, {"13", Row13}};
   for (const auto& [name, row] : rows) judge(name.c_str(), row(ours));
 
-  // run.ps1's planted faults and the rows that must see them.
+  // run.ps1's planted faults and the rows that must see them. own_power: row 11 alone, a picture of 1200 m has no detail left to sharpen.
   const std::vector<std::pair<std::string, std::vector<std::string>>> faults = {
       {"each_weight_alone", {"5"}}, {"no_finest_mip", {"6"}}, {"lod_for_level", {"3", "6"}}, {"normal_as_color", {"6"}}, {"no_sum", {"4"}}, {"level_by_number", {"7"}},
-      {"query_3_off", {"7", "7b"}}, {"own_power", {"10"}}, {"late_places", {"13"}}, {"no_hole_loop", {"8"}}};
+      {"query_3_off", {"7", "7b"}}, {"own_power", {"11"}}, {"no_size_step", {"10", "11"}}, {"late_places", {"13"}}, {"no_hole_loop", {"8"}}, {"short_hole_loop", {"8"}}};
   for (const auto& [fault, seen_by] : faults) {
     const Shaders planted = {.blend = PixelShader(folder + "fault_" + fault + ".cso"), .levels = (std::ranges::any_of(seen_by, [](const auto& row) { return row == "7b" || row == "13"; }) ? PixelShader(folder + "fault_" + fault + "_levels.cso") : nullptr)};
     std::printf("planted %s\n", fault.c_str());
@@ -898,6 +941,10 @@ int main(int count, char** arguments) {
     for (const auto& row : seen_by) judge(("planted " + fault + " is red in row " + row).c_str(), !rows.at(row)(planted));
     quiet = false;
   }
+  std::printf("planted no_climate\n");
+  quiet = true;
+  judge("planted no_climate is red in row 1", !Row1("60A41D54", game.Get(), PixelShader(folder + "fault_no_climate.cso").Get(), ours.blend.Get()));
+  quiet = false;
 
   context->ClearState();
   context->Flush();
