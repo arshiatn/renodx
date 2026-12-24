@@ -2394,8 +2394,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       loader->log("renodx_attila64: node clears: ParallelNodeClears 0, the game's own clears run");
     }
   }
-  // The soldier pack (pack_rows.hpp) behind the bone flush row's hook, on the same pool and by the same rule: the game's
-  // code here, and again at the game's start. With its value key 0 nothing is read.
+  // What the bone flush row's hook does to the game's pack beside the soldier pack (pack_window.hpp), by the same rule:
+  // the game's code here, and again at the game's start.
+  const bool pack_code_read = (block.rows_applied & RowBit(ROW_BONE_FLUSH)) != 0 && PackCodeRead(*api);
+  pack_window::state.start_pending.store(pack_code_read, std::memory_order_relaxed);
+  // The soldier pack (pack_rows.hpp) behind the same hook, on the node clears' pool and by the same rule.
   if (const int pack_key = values_int(INI_PACK_ROWS, PACK_ROWS_DEFAULT); pack_key == 0) {
     loader->log("renodx_attila64: pack rows: PackRows 0 in [Attila64Plugin.Values], the game's own loop runs");
   } else if ((block.rows_applied & RowBit(ROW_BONE_FLUSH)) == 0) {
@@ -2409,7 +2412,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     pack_rows::state.keep = ini_int(pack_rows::INI_KEEP, 0) == 1;
     pack_rows::state.times_on = ini_int(pack_rows::INI_TIMES, 0) == 1;
     pack_rows::views.on = pack_rows::state.check && ini_int(pack_rows::INI_VIEWS, 0) == 1;
-    pack_rows::state.start_pending.store(PackCodeRead(*api), std::memory_order_relaxed);
+    pack_rows::state.start_pending.store(pack_code_read, std::memory_order_relaxed);
   }
   // The formation sort row (formation_sort.hpp) runs only on the game's code as read: here once its hook is in, and
   // again at the game's start. With its value key 0 nothing is read and its hook stays the game's function.
@@ -3154,9 +3157,15 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
   const bool clears_start = node_clears::state.start_pending.exchange(false, std::memory_order_relaxed)
                             && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_NODE_CLEARS)) == 0
                             && node_clears::CheckGameCode(*loader);
-  const bool pack_start = pack_rows::state.start_pending.exchange(false, std::memory_order_relaxed)
-                          && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_BONE_FLUSH)) == 0
-                          && PackCodeRead(*loader);
+  const bool pack_wanted = pack_rows::state.start_pending.exchange(false, std::memory_order_relaxed);
+  const bool window_wanted = pack_window::state.start_pending.exchange(false, std::memory_order_relaxed);
+  const bool pack_code_read = (pack_wanted || window_wanted)
+                              && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_BONE_FLUSH)) == 0
+                              && PackCodeRead(*loader);
+  const bool pack_start = pack_wanted && pack_code_read;
+  if (window_wanted && pack_code_read) {
+    pack_window::state.on.store(true, std::memory_order_release);
+  }
   if (clears_start || pack_start) {
     if (pack_start) {
       node_clears::state.help = &pack_rows::Help;

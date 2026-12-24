@@ -39,6 +39,7 @@
 #include "model_lods.hpp"
 #include "node_clears.hpp"
 #include "pack_rows.hpp"
+#include "pack_window.hpp"
 #include "particle_ahead.hpp"
 #include "plugin_block.h"
 #include "sites.h"
@@ -97,7 +98,8 @@ static NearCodeWatch near_code_watch;
 // The game functions' prototypes, typed noexcept: a C++ exception in game code is unwound by the game's own unwinder,
 // which cannot pass a frame of ours. The step, model LOD, grass, campaign tree, tick and list warm hooks leave no
 // frame of ours while their originals run (a tail call); the pack hook does on the calls the soldier pack takes
-// (pack_rows.hpp Run: the upload runs under it; gate 3416d50), the pass hook on measured calls only, the step hook only
+// (pack_rows.hpp Run: the upload runs under it; gate 3416d50) and on a flagged pack's last part, the pass hook on
+// measured calls only, the step hook only
 // while the hand-over row measures (the HandOverMeasure test key), and the model update hook only while the hand-over
 // row's switch is on, and no frame above any of them catches (the generator's catch gate on each site; the model
 // update's: gate ce75f0); the unit LOD hook does while a scale of its own is active, and nothing its original calls
@@ -586,7 +588,13 @@ static void LogFirstCall(SiteLabel label) noexcept {
 // (pack_rows.hpp) while that row runs, by a tail call too: it reads the game's return address. A rest pack leaves
 // its sticky notice first (the 32-bit Big Battle Fix tells the two packs apart the same way, by the return address:
 // graphics_hooks.hpp OnPackAnimations).
-static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, void* list, uint32_t first,
+//
+// `flag` packs one animation a row and clears the row first (the far soldiers' pictures). The game's loop then never
+// takes the last part when its animation is not in the texture yet: the row after the first is the end of a call with one
+// part left, and the view's own loop repeats that call for ever. Parts of other lists behind it have hidden this so far.
+// Such a call gets a list of its own with the part in it twice, as the game's lists hold parts twice too: the animation
+// has one cleared row, both entries its place. [OURS OP-350: a fault in the game's own loop, no published cure.]
+static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, void* list, uint32_t texture,
                                          uint32_t* cursor, uint32_t count, uint32_t* written) {
   LogFirstCall(LABEL_PACK_ENTRY);
   if (reinterpret_cast<uintptr_t>(__builtin_return_address(0)) == REST_PACK_RETURN
@@ -599,11 +607,27 @@ static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, v
       scope.callbacks->before_pack();
     }
   }
-  if (pack_rows::state.main_tid.load(std::memory_order_acquire) != 0) {
-    [[clang::musttail]] return pack_rows::Run(self, context, flag, list, first, cursor, count, written);
+  const PackFn pack = ((pack_rows::state.main_tid.load(std::memory_order_acquire) != 0)
+                           ? reinterpret_cast<PackFn>(&pack_rows::Run)
+                           : reinterpret_cast<PackFn>(originals[LABEL_PACK_ENTRY]));
+  if (flag && count - *cursor == 1 && pack_window::state.on.load(std::memory_order_acquire)) {
+    void* const last_part = battle_step::At<void**>(list, pack_rows::LIST_PARTS)[*cursor];
+    std::array<void*, 2> twice = {last_part, last_part};
+    struct {
+      uint32_t capacity = 2;
+      uint32_t count = 2;
+      void** parts = nullptr;
+    } own_list = {.parts = twice.data()};
+    static_assert(offsetof(decltype(own_list), count) == pack_rows::LIST_COUNT
+                  && offsetof(decltype(own_list), parts) == pack_rows::LIST_PARTS);
+    uint32_t own_cursor = 0;
+    const bool result = pack(self, context, flag, &own_list, texture, &own_cursor, own_list.count, written);
+    if (own_cursor == own_list.count) {
+      ++*cursor;
+    }
+    return result;
   }
-  [[clang::musttail]] return reinterpret_cast<PackFn>(originals[LABEL_PACK_ENTRY])(self, context, flag, list, first,
-                                                                                   cursor, count, written);
+  [[clang::musttail]] return pack(self, context, flag, list, texture, cursor, count, written);
 }
 
 // ROW_SOLDIER_ID: the newest frame's table and movements to the add-on, once, when its Callbacks have soldier_moves
