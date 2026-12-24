@@ -671,9 +671,10 @@ enum RenderSizesMode : uint32_t {
 constexpr uint32_t RENDER_SIZES_V36_MODES = RENDER_SIZES_ULTRA_QUALITY;  // Shared::render_sizes' modes
 
 // Shared::ready, the helper's: 0 starting; READY_UP its device is up (helpers before 12-04: requests from then on);
-// READY_WARMING up, its warm-ahead running (its devices and pipelines: 20.1-20.7 s on a cold driver, hs2_1204 T2, past
-// the answers' 20 s: the game goes on without the helper, a harness waits in its answer); READY_WARMED after it. Older
-// addons take any value but 0 as ready.
+// READY_WARMING up, its warm-ahead running (Streamline, DLSS, Ray Reconstruction: the game goes on without the helper);
+// READY_WARMED after it, ray tracing's programs may still be made then (its requests pass and rt_status says how far; up to
+// 20.7 s on a cold driver, hs2_1204 T2). A harness waits for all of it in its first answer ("warm_whole", dlaa_bridge.hpp
+// Start). Older addons take any value but 0 as ready.
 constexpr uint32_t READY_UP = 1;
 constexpr uint32_t READY_WARMING = 2;
 constexpr uint32_t READY_WARMED = 3;

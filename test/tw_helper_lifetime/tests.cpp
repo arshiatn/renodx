@@ -99,6 +99,8 @@ std::string last_exit_line;
 std::string last_rescue_line;
 std::string last_no_answer_line;
 std::atomic<unsigned> still_waits_lines = 0;
+std::atomic<unsigned> slow_start_lines = 0;  // WarmAhead's "still starts"
+std::string last_slow_start_line;
 std::atomic<unsigned> stuck_lines = 0;  // the watcher ended the helper for GPU work that did not move for 30 s
 std::atomic<unsigned> outside_job_lines = 0;
 std::atomic<unsigned> still_ending_lines = 0;  // StopSession's "the helper is still ending": its 5 s wait ran out (R-2322 Y29)
@@ -114,6 +116,10 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int level, const 
   }
   if (std::strstr(message, "the helper did not answer") != nullptr) {
     last_no_answer_line = message;
+  }
+  if (std::strstr(message, "the helper still starts after") != nullptr) {
+    last_slow_start_line = message;
+    ++slow_start_lines;
   }
   if (std::strstr(message, "its rescue still waits for the game's GPU") != nullptr) {
     ++still_waits_lines;
@@ -791,8 +797,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       } else if (start.warm_delay_ms != 0 && start.first_answer_ms != 0) {
         Check(block_ms > 20000, "a harness's first answer waits for the late warm-ahead, past the answers' 20 s");
       }
-      if (start.upgrade) {
-        // A request waits at most 3 s for the rays' making (R-748): a trace opens them once they are made.
+      if (start.upgrade || (start.first_answer_ms == 0 && start.ray_tracing)) {
+        // A harness's request waits at most 3 s for the rays' making it started (R-748), the game's not at all (R-2611,
+        // R-2918): a trace opens them once they are made.
         const bridge_api::TraceRequest trace = {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height};
         Check(Reached([&] {
                 bridge_api::TraceScene(game.context.Get(), trace);
@@ -1007,7 +1014,8 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       std::printf("  %s: %s\n", start.name, log.substr(memory, log.find('\n', memory) - memory).c_str());
     }
     const long reconstruction_ms = number_after(log, "start): Ray Reconstruction ");  // 0: not asked
-    const long scene_ms = number_after(log, ", ray tracing ");  // 0: not asked
+    // 0: not asked. The game's warm-ahead only starts the rays: their time comes on a later line.
+    const long scene_ms = number_after(log, (start.first_answer_ms == 0 && start.ray_tracing) ? "made on their own thread in " : ", ray tracing ");
     const bool warmed_both = reconstruction_wanted && start.ray_tracing && !start.replayable && !start.upgrade;
     if (start.request && start.lead_ms == 0 && !start.second_set && !start.idle_trace && warmed_both && start.quiet_ms == 0
         && start.first_answer_ms != 0 && start.warm_delay_ms == 0) {

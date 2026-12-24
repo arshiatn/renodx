@@ -426,7 +426,7 @@ struct Bridge {
   uint64_t value = 0;
   bool answered = false;  // the helper's first answer came (NVIDIA's set-up: up to seconds)
   uint64_t warming_since = 0;  // QueryUnbiasedInterruptTime when WarmAhead first saw the helper start or warm (0: it does not)
-  bool warming_rays = false;   // ray tracing asked for since then (turned off meanwhile, its making goes on)
+  uint64_t warming_said_ms = 0;  // since then: when the log last said that it still starts (0: not yet)
   // R-863 (grs_first_frame v6): a request that may open the helper's devices (a set's first, a kind's first or one idle
   // past STEADY_GAP_MS) unanswered in OPEN_FIRST_MS, as on a cold shader cache (NVIDIA's DXCache empty after an update, a
   // new driver or a cleared cache). Frames go on without the helper until its late answer (PollOpening), OPEN_BUDGET_MS
@@ -713,8 +713,9 @@ inline bool Start(ID3D11Device* device) {
 
   const std::wstring path = internal::HelperPath();
   // "restarts <n>": the fresh helpers so far, which decide whether this one ends for another after a GPU reset.
+  // "warm_whole": a harness's (first_answer_ms) also waits for ray tracing's programs before its first answer.
   std::wstring command = L"\"" + path + L"\" " + std::to_wstring(GetCurrentProcessId()) + L" restarts "
-                        + std::to_wstring(bridge.restarts);
+                        + std::to_wstring(bridge.restarts) + (first_answer_ms != 0 ? L" warm_whole" : L"");
   STARTUPINFOW startup = {.cb = sizeof(STARTUPINFOW)};
   if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
                       nullptr, &startup, &information)) {
@@ -1146,10 +1147,15 @@ inline void PublishEmptySet() {
 // grs_first_frame v6 section 5 (ffr_'s tuning): the first block never above 5 s; the budget 180 s until a logged cold
 // open passes 60 s (then 3 x the slowest, never below 120 s).
 constexpr DWORD OPEN_FIRST_MS = 5000;
+// A slow start of the helper is said after SLOW_START_MS, then every SLOW_START_AGAIN_MS (WarmAhead).
 #if defined(RENODX_TW_TEST_OPEN_BUDGET)
-inline uint64_t OPEN_BUDGET_MS = 180000;  // tw_battle_start sets it
+inline uint64_t OPEN_BUDGET_MS = 180000;  // tw_battle_start sets them
+inline uint64_t SLOW_START_MS = 180000;
+inline uint64_t SLOW_START_AGAIN_MS = 60000;
 #else
 constexpr uint64_t OPEN_BUDGET_MS = 180000;
+constexpr uint64_t SLOW_START_MS = 180000;
+constexpr uint64_t SLOW_START_AGAIN_MS = 60000;
 #endif
 
 // The helper is still opening what a request asked for (Bridge::opening): DLAA, Ray Reconstruction, ray tracing and
@@ -1304,6 +1310,7 @@ inline void Shutdown() {
   bridge.value = 0;
   bridge.answered = false;
   bridge.warming_since = 0;
+  bridge.warming_said_ms = 0;
   bridge.opening = {};
   bridge.reset_next = {};
   bridge.last_open_ms = 0;
@@ -1813,26 +1820,33 @@ inline void WarmAhead(ID3D11Device* device, uint32_t features, uint32_t upscaler
     return;
   }
   auto& shared = *bridge.shared;
-  // A start or a warm-up that never ends is given up after an opening's time, as inside a request (PollOpening), also when
-  // nothing is left to make meanwhile (another anti-aliasing picked): until its end was seen.
+  // A slow start or warm-up is waited for without a limit, the game going on without the helper meanwhile; never ended, never
+  // started a second time [NV: RTX Remix's own helper program, bridge-remix 7dbbd37 global_options.h:400 disableTimeouts true,
+  // d3d9_lss.cpp:166 InitServer]. The log says it, also when nothing is left to make meanwhile (another anti-aliasing picked):
+  // the helper's processor time growing, the driver compiles; none, it hangs.
   if (const uint32_t ready = std::atomic_ref(shared.ready).load(std::memory_order_acquire); ready != 0 && ready != READY_WARMING) {
     bridge.warming_since = 0;
+    if (std::exchange(bridge.warming_said_ms, 0) != 0) {
+      bridge.status = shared.status;
+    }
   } else {
     ULONGLONG now = 0;
     QueryUnbiasedInterruptTime(&now);
     if (bridge.warming_since == 0) {
       bridge.warming_since = now;
-      bridge.warming_rays = false;
     }
-    bridge.warming_rays = bridge.warming_rays || (features & WARM_RAY_TRACING) != 0;
-    // Ray tracing's pipelines after a new driver come from threads of the lowest priority (R-2595: over 40 s on 32 processors,
-    // minutes on 4 cores beside a loading game): five times the time [OURS: not measured on a slow processor; Remix waits without
-    // a limit, which hides a hanging start].
-    if ((now - bridge.warming_since) / 10000 >= OPEN_BUDGET_MS * (bridge.warming_rays ? 5 : 1)) {
-      // The watcher ends the helper.
-      bridge.watchdog.failed.store(true);
-      internal::Fail(std::format("DLAA: the helper did not start in {} s (off).", (now - bridge.warming_since) / 10000000));
-      return;
+    const uint64_t warming_ms = (now - bridge.warming_since) / 10000;
+    if (warming_ms >= (bridge.warming_said_ms == 0 ? SLOW_START_MS : bridge.warming_said_ms + SLOW_START_AGAIN_MS)) {
+      bridge.warming_said_ms = warming_ms;
+      FILETIME created = {};
+      FILETIME exited = {};
+      FILETIME kernel = {};
+      FILETIME user = {};
+      GetProcessTimes(bridge.process, &created, &exited, &kernel, &user);
+      const auto seconds = [](FILETIME time) { return ((uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime) / 10'000'000; };
+      renodx::utils::log::i(std::format("[Total War] DLAA: the helper still starts after {} s ({} s of processor time).", warming_ms / 1000,
+                                        seconds(kernel) + seconds(user)));
+      bridge.status = std::format("DLAA: still starting ({} min). It switches on by itself when it is ready.", warming_ms / 60000);
     }
   }
   // The helper reads the block inside the request that opens: told at a later present.
@@ -2291,6 +2305,11 @@ inline bool TraceLate(ID3D11DeviceContext* context, const LateRequest& request) 
 // The helper's last ray tracing status (one line).
 inline std::string TraceStatus() {
   return (bridge.shared != nullptr) ? std::string(bridge.shared->rt_status) : std::string();
+}
+
+// The helper still makes ray tracing's device or programs (its main.cpp scene_status): no trace runs yet, their count grows.
+inline bool TraceStarting() {
+  return bridge.shared != nullptr && std::string_view(bridge.shared->rt_status).starts_with("Ray tracing starts");
 }
 
 // False: only the HDR addon is installed (no renodx-tw-dlaa64.exe next to it): no DLSS, frame generation or ray tracing.
