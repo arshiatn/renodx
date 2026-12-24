@@ -847,6 +847,10 @@ inline bool Evaluate(Frame* frame, bool replace) {
     const std::shared_lock lock(state.mutex);
     if (frame->generation != state.generation || frame->frame != state.frame || requested_mode.load() != frame->mode) return false;
   }
+  if (talesofarise::upscaling::AskOptimalSize(context, AA_MODES[static_cast<size_t>(frame->mode)].nvidia_mode)) {
+    SetStatus("Stock TAA: asking NVIDIA for its render size", frame->generation);
+    return false;
+  }
   const auto use = talesofarise::upscaling::Use();
   const bool nvidia_model = use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1;
   // UE's camera (row vectors, around the camera: the translated world) in metres, as everything the helper gets (the rays'

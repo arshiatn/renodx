@@ -158,8 +158,9 @@ stays at least 1.
   mode's scale; r.ScreenPercentage is written a quarter pixel below the exact size (UE renders ceil(size x %)). Before,
   58% gave 2228x1253 (x and y scaled differently: the custom-scale shimmer of Shogun 2); now 2240x1260.
   Since 2026-12-24 (built only, not run in game): NVIDIA's own size for the mode and the screen instead, from NGX's
-  optimal-settings query (Programming Guide 3.2.1; Balanced at 4K: 2227x1253). FSR, XeSS, Ultra Quality and Custom: the
-  mode's share of each side, rounded up. The game's temporal pass writes the whole output itself, so the view need not
+  optimal-settings query (Programming Guide 3.2.1; Balanced at 4K: 2227x1253), asked before the first evaluation (the
+  frames until the answer keep the game's TAA; the log names the size). FSR, XeSS, Ultra Quality, Custom and the first
+  frames before NGX has answered: the mode's share of each side, rounded up. The game's temporal pass writes the whole output itself, so the view need not
   fill its buffer; a still camera's motion comes from the camera matrices alone, so Shogun 2's shimmer has no way in here.
 - **NVIDIA's Halton (2, 3) jitter for DLAA and every DLSS scale**, 8 x (output / input)^2 positions, any length: UE's
   own is Halton only while it upscales and stops at 255 positions (below 18% it repeated early), and at 100% (DLAA) a
