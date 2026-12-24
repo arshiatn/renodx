@@ -91,6 +91,13 @@ struct FgWindow {
     if (window != nullptr) PostMessageW(window, WM_CLOSE, 0, 0);
     if (thread.joinable()) thread.join();
     window = nullptr;
+    // The next one starts at the bottom of the game's child windows [Microsoft: CreateWindowEx, Remarks], under another
+    // backend's hidden one: Fit raises it, also at the same size.
+    // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_SWITCH_FORGETS keeps the size, and FreeFeature's Reflex on.
+#if !defined(CONTROL_FG_SWITCH_FORGETS)
+    width = 0;
+    height = 0;
+#endif
   }
 
   bool Make(HWND game_window) {
@@ -457,7 +464,7 @@ class FrameGeneration12 {
       SignalOnly(value);
       return false;
     }
-    if (shared->fg_reflex_boost != reflex_boost_ || shared->fg_frame_limit != frame_limit_) {
+    if (std::exchange(reflex_off_, false) || shared->fg_reflex_boost != reflex_boost_ || shared->fg_frame_limit != frame_limit_) {
       reflex_boost_ = shared->fg_reflex_boost;
       frame_limit_ = shared->fg_frame_limit;
       sl::ReflexOptions reflex = {};
@@ -816,12 +823,21 @@ class FrameGeneration12 {
     return chain_->Present(interval, (interval == 0 && tearing_ != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0));
   }
 
-  // Generation stopped, DLSS-G's resources freed and the motion's copies with them.
+  // Generation stopped, DLSS-G's resources freed and the motion's copies with them. Reflex off behind it: its boost and its
+  // frame rate limit stay on Streamline's device, without its sleep the limit paces presents (ReleaseIdle's) [NV:
+  // ProgrammingGuideReflex.md 4.0 :171; nvapi.h:18331-18340], and XeLL takes no other latency reduction beside it [Intel:
+  // xell_developer_guide_english.md :135]. The next present with it on sets it again.
   void FreeFeature() {
     StopGenerating();
     motion_xy_.Release();
     own_motion_xy_.Release();
     if (free_resources_ != nullptr) free_resources_(sl::kFeatureDLSS_G, VIEWPORT);
+#if !defined(CONTROL_FG_SWITCH_FORGETS)
+    if (set_reflex_ != nullptr && !Lost()) {
+      set_reflex_(sl::ReflexOptions{});
+      reflex_off_ = true;
+    }
+#endif
   }
 
   // The swap chain and its window gone (the GPU done with them).
@@ -1316,6 +1332,7 @@ class FrameGeneration12 {
   bool chain_sdr_ = false;
   bool color_space_refused_ = false;  // logged
   UINT tearing_ = 0;
+  bool reflex_off_ = false;  // by FreeFeature: the next present sets the player's again
   uint32_t reflex_boost_ = 0;
   uint32_t frame_limit_ = 0;  // Reflex's frame rate limit as last set (rendered frames per second; 0: none)
   uint32_t last_index_ = 0;   // Streamline's number of the last frame presented

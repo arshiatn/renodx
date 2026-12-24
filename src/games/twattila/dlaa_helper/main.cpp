@@ -1601,7 +1601,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // Another backend's window and swap chain gone first; its memory with them (FSR's or XeSS's chain still being made:
       // parked, FreeResources would wait for it here). DLSS's window is hidden here, its memory goes in ReleaseIdle's two
       // steps, the second ten seconds later beside the other's frames (release_idle).
-      // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_SWITCH_FREES_AT_ONCE all at once, without Streamline's presents.
+      // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_SWITCH_FREES_AT_ONCE all at once, without Streamline's presents;
+      // CONTROL_FG_SWITCH_FORGETS drops a release that still waits at any later set (and fg_d3d12.hpp's two).
+#if defined(CONTROL_FG_SWITCH_FORGETS)
+      streamline_release_ms.reset();
+#endif
       if (generation_resources && generation_backend != backend) {
         if (generation_backend == FG_BACKEND_DLSS) {
 #if defined(CONTROL_FG_SWITCH_FREES_AT_ONCE)
@@ -1609,7 +1613,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 #else
           const auto release_started = std::chrono::steady_clock::now();
           if (!generation->ReleaseIdle()) {
-            streamline_release_ms = ms_since(release_started);
+            // The idle release's first step was done before: that one's time.
+            streamline_release_ms = (generation_memory_before ? generation_release_ms : ms_since(release_started));
           }
 #endif
         } else if (proxy_generation->Making()) {
@@ -1622,7 +1627,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (backend == FG_BACKEND_DLSS) {
         streamline_used = true;
         // DLSS again before its second step: that release ends here, else it would stop the frame generation that is on after
-        // each present. What is still held goes with this backend's own release, or with the next switch.
+        // each present. What is still held goes with this backend's own release, or with the next switch, also when DLSS then
+        // does not open (generation_resources is false once the other one's memory went).
         // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_SWITCH_KEEPS_RELEASE goes on with it.
 #if !defined(CONTROL_FG_SWITCH_KEEPS_RELEASE)
         if (streamline_release_ms) {
@@ -1824,13 +1830,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler_open = false;
       upscaler_live = false;
     }
-    // DLSS's second step while another backend runs, whatever that one does (open_generation began it).
-    if (streamline_release_ms) {
+    // DLSS's second step while another backend runs, whatever that one does (open_generation began it). A removed device's
+    // is open_generation's: a fresh helper, or stop_streamline.
+    if (streamline_release_ms && !generation->Lost()) {
       const auto started = std::chrono::steady_clock::now();
       if (generation->ReleaseIdle()) {
         ReShadeLogMessage(nullptr, 0,
-                          std::format("[TW DLAA helper] Frame generation (DLSS) let its memory go, another one runs (steps {} and {} ms; this "
-                                      "process's video memory now {} MB).",
+                          std::format("[TW DLAA helper] Frame generation (DLSS) let its memory go after the switch to another one (steps {} and {} ms; "
+                                      "this process's video memory now {} MB).",
                                       *streamline_release_ms, ms_since(started), video_memory_mb())
                               .c_str());
         log_memory("DLSS's frame generation let go", false);
