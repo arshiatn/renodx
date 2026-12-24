@@ -59,12 +59,12 @@ class PairTest {
     colour_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 16);
     counts_ = gpu_->Writable(256);
     restcv_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 24);
-    restcv_rows_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 48);
+    restcv_rows_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 64);
     picture_->added["pt_pair_slots"] = {.resource = slots_.Get(), .elements = slice_ * 3, .stride = sizeof(PairSlot)};
     picture_->added["pt_pair_words"] = {.resource = words_.Get(), .elements = slice_, .stride = 8};
     picture_->added["pt_pair_colour"] = {.resource = colour_.Get(), .elements = PICTURE_PIXELS, .stride = 16};
     picture_->added["pt_restcv"] = {.resource = restcv_.Get(), .elements = PICTURE_PIXELS * 2, .stride = 12};
-    picture_->added["pt_restcv_rows"] = {.resource = restcv_rows_.Get(), .elements = PICTURE_PIXELS * 3, .stride = 16};
+    picture_->added["pt_restcv_rows"] = {.resource = restcv_rows_.Get(), .elements = PICTURE_PIXELS * 4, .stride = 16};
     picture_->added["pair_rows"] = {.resource = rows_.Get(), .elements = PICTURE_PIXELS * 3, .stride = 16};
     stage_->pairs = [this](Chain* chain, const Form& form, const std::function<bool(bool)>& box_as_before) { return Passes(chain, form, box_as_before); };
   }

@@ -6,7 +6,7 @@
 // The ReSTIR PT module's neighbours in pairs, their own pass over time in rt_pt_temporal.hlsl's place (R-2560, a test arm): each
 // pixel's new path and the one its surface kept last frame, each weighed by how well the other frame could have found it (weights
 // inside the pick, where RTXDI's temporal pass corrects the picked path afterwards). So both paths are moved every frame, the kept
-// one here and the new one to last frame's surface, each with the shadow ray of its joint. After NVIDIA Falcor's
+// one here and back again and the new one to last frame's surface, each with the shadow ray of its joint. After NVIDIA Falcor's
 // ReSTIRPathTracing (BSD-3, rt_pt_pair.hlsli's notice): TemporalResampling.cs.slang:170-287 (without splatting and lens),
 // Shift.slang:59-76, PathReservoir.slang:454-524, commit 759aad03. The search for last frame's surface, the count's cut, the moves,
 // the firefly test and the store are rt_pt_temporal.hlsl's, by RTXDI-Library 3.2 (NVIDIA RTX SDKs License; build\downloads). This
@@ -24,8 +24,8 @@
 #include "Rtxdi/Utils/RandomSamplerPerPassSeeds.hlsli"
 
 #if defined(PT_RESTCV_TEST)
-// Tests only, three a pixel: the kept path here x its density change and its share; the new one there and its; where the kept one
-// was (x, y), its count after the cut, and 1.
+// Tests only, four a pixel: the kept path here x its density change and its share; the new one there and its; where the kept one
+// was (x, y), its count after the cut, and 1; what the kept one is asked to be worth there x its density change here.
 RWStructuredBuffer<float4> pt_restcv_rows : register(u162);
 #endif
 
@@ -67,14 +67,14 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
                                       RAB_GetSurfaceLinearDepth(surface) + motion.z, last_surface, last);
     float own_share = 1.f;
 #if defined(PT_RESTCV_TEST)
-    pt_restcv_rows[(pixel.y * bounce_width + pixel.x) * 3u + 2u] = 0.f;
+    pt_restcv_rows[(pixel.y * bounce_width + pixel.x) * 4u + 2u] = 0.f;
 #endif
     if (found) {
 #if defined(PT_RESTCV)
       const uint2 last_place = uint2(pt_last_place);
 #endif
       // RTXDI's shorter history where many pixels hold the same path. Falcor's form has the same, off as released.
-      // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/TemporalResampling.hlsli:457-466.
+      // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/TemporalResampling.hlsli:407-415.
       int history = settings.maxHistoryLength;
       if (settings.duplicationBasedHistoryReduction && settings.historyReductionStrength > 0.f) {
         const float copies = saturate(float(RAB_GetDuplicationMapCount(last_pixel)) / 288.f);
@@ -99,37 +99,73 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
 #if !defined(MUTANT_TIME_OWN_WHOLE)  // tests only: the new path counts whole beside the kept one
         if (own_there > 0.f) own_share = 1.f - own_there * last_count / (own_there * last_count + RTXDI_Luminance(own.targetFunction) * own.M);
 #endif
-        const float last_density = RTXDI_Luminance(last.targetFunction) * last.M;
+#if defined(CONTROL_TIME_STORED_VALUE)
+        const float last_there = RTXDI_Luminance(last.targetFunction);  // tests only: Falcor's letter, the value from when it was last kept
+#endif
 #if defined(PT_RESTCV)
-        const float3 last_target_there = last.targetFunction;
+        // What last frame's colour holds of the kept path: its value from THEN, whatever its share asks below. Taken away with today's value,
+        // the light of a torch that went out would stay in the colour and fade over the history's 20 frames.
+        // src: ReSTCV TemporalReuse.cs.slang:264 (neighborReservoir, :231).
+        float3 last_target_there = last.targetFunction;
 #endif
         float last_jacobian;
         const float3 last_target_here = PtMoveOverTime(surface, BuildHSRShiftParams(parameters), RTXDI_PTPathTraceInvocationType_Temporal, last, last_jacobian);
-        const float last_share = last_density / (last_density + last_jacobian * RTXDI_Luminance(last_target_here) * own.M);
+        const float last_here = RTXDI_Luminance(last_target_here);
+        float last_share = 0.f;
+#if defined(PT_RESTCV_TEST)
+        float3 last_asked = 0.f;
+#endif
+        if (last_jacobian * last_here > 0.f) {
+#if defined(CONTROL_TIME_STORED_VALUE)
+          last_share = last_there * last.M / (last_there * last.M + last_jacobian * last_here * own.M);
+#else
+          // What the kept path is worth at last frame's surface, asked again as the new path's above: the shares of one path add up to 1
+          // only where both ask the same scene. RTXDI's way (its `pi`); Falcor's stored value is right while a hit keeps its colour, and
+          // here that comes from cells written anew each frame.
+          // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/TemporalResampling.hlsli:346-359.
+          RTXDI_PTReservoir last_back = last;
+          float back_jacobian;
+          const float3 last_target_back = PtMoveOverTime(last_surface, BuildHSRInverseShiftParams(parameters), RTXDI_PTPathTraceInvocationType_TemporalInverse, last_back, back_jacobian);
+          const float last_there = RTXDI_Luminance(last_target_back) * back_jacobian;
+          last_share = last_there * last.M / (last_there * last.M + last_here * own.M);
+#if defined(PT_RESTCV_TEST)
+          last_asked = last_target_back * (back_jacobian * last_jacobian);
+#endif
+#endif
+        }
+#if defined(MUTANT_RESTCV_TAKES_TODAYS)
+        // Tests only, the fault said above: today's value also where the path's light is out and its share asks nothing.
+        if (last_jacobian > 0.f) {
+          RTXDI_PTReservoir last_today = last;
+          float today_jacobian;
+          last_target_there = PtMoveOverTime(last_surface, BuildHSRInverseShiftParams(parameters), RTXDI_PTPathTraceInvocationType_TemporalInverse, last_today, today_jacobian);
+          last_target_there *= today_jacobian * last_jacobian;
+        }
+#endif
         RTXDI_InternalSimplePTResample(kept, last, RTXDI_GetNextRandom(random), last_target_here, last.weightSum * last_jacobian * last_share, last.M);
 #if defined(PT_RESTCV)
         // Last frame's colour with its kept path's light there taken away and brought here, and the new path the other way round,
         // each by its share; the counts weigh old and new. Without a history the new path's whole light stands.
-        // src: ReSTCV TemporalReuse.cs.slang:243-275, :318; whether a move brought light: PathReservoir.slang:327-332.
+        // src: ReSTCV TemporalReuse.cs.slang:243-275, :318; whether a move brought light: PathReservoir.slang:327-332. A kept path without a
+        // share (no light here, or none there today) is taken away whole: the new path stands for no part of it then.
 #if defined(MUTANT_RESTCV_NO_WAY_BACK)
         const float own_share_there = 0.f;  // tests only
 #else
         const float own_share_there = (own_there > 0.f) ? own_share : 0.f;
 #endif
-        const float last_light = RTXDI_Luminance(last_target_here) * last_jacobian * last.weightSum;
-        const bool last_moved = !isnan(last_light) && last_light != 0.f;
-        const float last_share_here = (last_moved && isfinite(last_share)) ? last_share : 0.f;
-        const float last_share_there = last_moved ? last_share_here : 1.f;
+        const float last_share_here = isfinite(last_share) ? last_share : 0.f;
+        const float last_share_there = (last_share_here > 0.f) ? last_share_here : 1.f;
         const float3 last_colour = pt_restcv[PtRestcvPlace(last_place, 1u)];
         const uint place = PtRestcvPlace(pixel, 0u);
         const float3 own_part = own.M * pt_restcv[place] + last.M * own.weightSum * (own_share * own.targetFunction - own_share_there * own_target_there * own_jacobian);
         const float3 last_part = last.M * (last_colour + last.weightSum * (last_share_here * last_target_here * last_jacobian - last_share_there * last_target_there));
         pt_restcv[place] = (PtRestcvFinite(own_part) + PtRestcvFinite(last_part)) / (own.M + last.M);
 #if defined(PT_RESTCV_TEST)
-        const uint row = (pixel.y * bounce_width + pixel.x) * 3u;
+        const uint row = (pixel.y * bounce_width + pixel.x) * 4u;
         pt_restcv_rows[row] = float4(last_target_here * last_jacobian, last_share_here);
         pt_restcv_rows[row + 1u] = float4(own_target_there * own_jacobian, own_share);
         pt_restcv_rows[row + 2u] = float4(last_place, last.M, 1.f);
+        pt_restcv_rows[row + 3u] = float4(last_asked, 0.f);
 #endif
 #endif
       }
