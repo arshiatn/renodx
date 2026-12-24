@@ -13,6 +13,17 @@
 - Fixed: another display size with the same render size takes the right texture sharpness; Ray Reconstruction's colour copies (66 MB
   at 4K) go when the upscaler is turned off.
 
+### Motion of spell waves, capture flags and campaign banners (2026-12-25; built only, not run in game)
+
+- Fixed: **the waves of water spells (Tidecall, the Lore of Mists), capture flags and the banners on the campaign map no longer smear
+  with DLSS, FSR and XeSS.** They had the camera's motion only (a capture flag its waving, not its travel): the game keeps nothing of
+  where they were. Now Attila's object motion remembers each one's place, and a wave's own clock, for a frame, and draws the moving
+  ones once more for their motion (NVIDIA's rule, Donut's G-buffer pass). Ray Reconstruction and Frame Generation get the same motion.
+  Part of Object Motion Vectors (on by default). To see it: such a wave or flag past a still camera, with Upscaling Debug View.
+- Cost: one more draw of each moving one, about 140 MB of video memory at 4K (reckoned, not measured); nothing with the row off.
+- `test/tw_wh3_placed_motion` holds it against the game's own shaders with last frame's places, at 100 %, below 100 % and at the
+  campaign map's scale.
+
 ### Motion of unit banners and three monsters (2026-12-24; built only, not run in game)
 
 - Fixed: **unit banners no longer smear with DLSS, FSR and XeSS.** The game gives a marching unit's banner the camera's motion only;

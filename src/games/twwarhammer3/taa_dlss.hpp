@@ -45,12 +45,13 @@
 #include "../twattila/reflex.hpp"
 #include "../twattila/texture_lod_bias.hpp"
 #include "../twattila/upscaler_feed.hpp"
+#include "./placed_motion.hpp"
 
 // DLSS, FSR or XeSS in place of the game's TAA (it has no working DLSS of its own: preferences gfx_dlss never creates one):
 // after its TAA resolve (cs 0x1ADBFF18 TAA / 0x6A8FC282 TAA High: t0 the G-buffer depth in x, t2 the velocity, t4 this
 // frame's colour, jittered; u1 its result), the colour, depth and motion go through the upscaler in the TW helper
 // (twattila/dlaa_bridge.hpp, renodx-tw-dlaa64.exe) and its result replaces the TAA's. The game's jitter (camera
-// g_camera_jitter) and velocity (most of what it draws; object_motion.hpp adds what it leaves out) are its own. In the addon's own context state (the game's put back after).
+// g_camera_jitter) and velocity (most of what it draws; object_motion.hpp and placed_motion.hpp add what it leaves out) are its own. In the addon's own context state (the game's put back after).
 // Frame generation: the helper's too (twattila/frame_generation.hpp).
 //
 // Below 100% too (DLSS Input: Before Tone Mapping, the default, and always FSR and XeSS), NVIDIA's place: the start of post
@@ -825,6 +826,7 @@ inline bool Resolve(ID3D11DeviceContext* native) {
                                       depth_desc.Width, depth_desc.Height, c[SCREEN_SIZE], c[SCREEN_SIZE + 1], c[VIEWPORT],
                                       c[VIEWPORT + 1], c[CAMERA_JITTER], c[CAMERA_JITTER + 1], c[PROJECTION + 2], c[PROJECTION + 6]));
   }
+  const auto redrawn_motion = twwarhammer3::placed_motion::BeforeUpscaler(native, inputs[0]);
   bool evaluated = false;
   twattila::dlaa_bridge::BeforeSharedWrites(native);
   {
@@ -837,8 +839,8 @@ inline bool Resolve(ID3D11DeviceContext* native) {
     const bool new_encoding = !after && twattila::dlaa_bridge::bridge.color_square_root != square_root;
     if (!after) twattila::dlaa_bridge::bridge.color_square_root = square_root;
     // t1 and t6: the particles' zeroth moment, this frame's and last (the game's TAA reads them too).
-    const std::array<ID3D11ShaderResourceView*, 5> sources = {inputs[0], inputs[2], inputs[4], (particle_smear_row != 0.f ? inputs[1] : nullptr),
-                                                              (particle_smear_row != 0.f ? inputs[6] : nullptr)};
+    const std::array<ID3D11ShaderResourceView*, 6> sources = {inputs[0], inputs[2], inputs[4], (particle_smear_row != 0.f ? inputs[1] : nullptr),
+                                                              (particle_smear_row != 0.f ? inputs[6] : nullptr), redrawn_motion.Get()};
     const std::array<ID3D11UnorderedAccessView*, 3> destinations = {(after ? target.Get() : bridge.color.uav.Get()), bridge.depth.uav.Get(), bridge.motion.uav.Get()};
     context1->CSSetShader((after ? state.objects.scaled_inputs.Get() : state.objects.inputs.Get()), nullptr, 0);
     context1->CSSetShaderResources(0, static_cast<UINT>(sources.size()), sources.data());

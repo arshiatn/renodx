@@ -5,7 +5,7 @@
 
 // Object motion the game leaves out. Every G-buffer draw can write its own motion into rt3 (R16G16_FLOAT) and set bit 4 of the flag byte
 // in rt2.a, and then the fullscreen fill (ps D409F9B5) keeps it; a draw that doesn't gets the camera's motion only. These families move
-// but take that path: capture flags, wind planes, tentacles, baked animation (their vertex shaders read time_in_sec and write a zero
+// but take that path: wind planes, tentacles, baked animation (their vertex shaders read time_in_sec and write a zero
 // previous position), glowing, dissolving and iridescent weapons on moving rows (their vertex shader has the rows, their pixel shader
 // doesn't use them), and unit banners (vs C0ED2883 with ps 1405BFB4, 2E4FECBA while marked, BFCCBB2A while fading: placed by
 // rows and bones, no output for last frame's place; their instance record holds last frame's rows and pose, as every skinned unit's does).
@@ -21,11 +21,10 @@
 //
 // Not here: 63D8D532, DB3589E3, 033108E7, 3689A926, 22B5CCC7 (pushes too, but no model of the game's data uses them), A46C0E71
 // (scrolling props), 310E6079, 8C6AE72B (sea elemental effects, pushed too: their pixel shaders write no velocity, no material names them),
-// 51FAA6CA (waves by time, no last rows in its stream), all drawn in no trace; particles. Open, drawn and moving with nothing in
-// their bytes for where they were: the capture flags' own rows (vs 444F1190: its rows in v6-8, no last rows; only its wave gets a last
-// position above) and vs 03298FD5, which shares the unit banners' pixel shader 1405BFB4 (rows in its vertex stream, no last ones): it
-// stays the game's.
-// Log Details reads the flags' instance data for a few draws (OnInstanceLog), so a run can say what a fix may rest on.
+// 51FAA6CA (waves by time, no last rows in its stream), all drawn in no trace; particles. Placed by rows in their vertex stream with
+// nothing in their bytes for where they were, so placed_motion.hpp's: the capture flags (vs 444F1190), vs 03298FD5, which shares the unit
+// banners' pixel shader 1405BFB4, and the waves of spells (vs 37734907).
+// Log Details reads the flags' instance data for a few draws (OnInstanceLog).
 #ifndef SRC_GAMES_TWWARHAMMER3_OBJECT_MOTION_HPP_
 #define SRC_GAMES_TWWARHAMMER3_OBJECT_MOTION_HPP_
 
@@ -57,13 +56,13 @@ namespace twwarhammer3::object_motion {
 
 // Lists: tools b5_lists.py, from the dump's bytes and shader families: read time_in_sec, not prev_time_in_sec, o1.xyz = 0, one ret.
 // Vertex shaders that move by time, previous position zero.
-constexpr std::array<uint32_t, 51> TIME_VS = {
+constexpr std::array<uint32_t, 50> TIME_VS = {
     0x01B68DA4, 0x081589C0, 0x0A953B85, 0x108C5B42, 0x11B89E41, 0x1C2B44CB, 0x1C3500F0, 0x219075F3, 0x233A0281,
-    0x287289CA, 0x28E3B705, 0x2F5EF5F6, 0x31FBADEA, 0x32BABBF9, 0x345D2032, 0x3544E0AB, 0x4245BDA2, 0x444F1190,
-    0x4686D715, 0x48919A45, 0x49B47E14, 0x4C3AE8E5, 0x5454018D, 0x5BD30610, 0x606279B7, 0x7128C228, 0x715EB9B6,
-    0x72CDA7A1, 0x7D09C93F, 0x912E2CC2, 0x931CB000, 0xAA3A246F, 0xB374DBE3, 0xB3C3528D, 0xB436F5A9, 0xBE5B1745,
-    0xC0708722, 0xC0F92487, 0xC6627B3B, 0xC880AAFD, 0xD29F3ED5, 0xD6F8031E, 0xD7D6FF73, 0xE2D5FAE0, 0xE32F524D,
-    0xE3C30D87, 0xE8144D38, 0xE97BFE5D, 0xEF76ABCC, 0xF8A50513, 0xFBD91940,
+    0x287289CA, 0x28E3B705, 0x2F5EF5F6, 0x31FBADEA, 0x32BABBF9, 0x345D2032, 0x3544E0AB, 0x4245BDA2, 0x4686D715,
+    0x48919A45, 0x49B47E14, 0x4C3AE8E5, 0x5454018D, 0x5BD30610, 0x606279B7, 0x7128C228, 0x715EB9B6, 0x72CDA7A1,
+    0x7D09C93F, 0x912E2CC2, 0x931CB000, 0xAA3A246F, 0xB374DBE3, 0xB3C3528D, 0xB436F5A9, 0xBE5B1745, 0xC0708722,
+    0xC0F92487, 0xC6627B3B, 0xC880AAFD, 0xD29F3ED5, 0xD6F8031E, 0xD7D6FF73, 0xE2D5FAE0, 0xE32F524D, 0xE3C30D87,
+    0xE8144D38, 0xE97BFE5D, 0xEF76ABCC, 0xF8A50513, 0xFBD91940,
 };
 
 // Vertex shaders whose rows give a real previous position, in families with the game's own velocity PS.

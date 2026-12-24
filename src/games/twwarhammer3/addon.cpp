@@ -68,6 +68,7 @@
 #include "./game_gi.hpp"
 #include "./shadow_map_size.hpp"
 #include "./object_motion.hpp"
+#include "./placed_motion.hpp"
 #include "./vfx_particles.hpp"
 #include "./resolution_scale.hpp"
 #include "./sun_shadows.hpp"
@@ -3173,6 +3174,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                            || twwarhammer3::vfx_particles::smoothing_row != 0.f;
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twwarhammer3::taa_dlss::Update(swapchain, aa_settings, !third_party_upscale, rt_sliders.debug_log != 0.f);
+  twwarhammer3::placed_motion::OnPresent(twattila::feature_settings::Upscaling(aa_sliders) && aa_sliders.object_motion != 0.f);
   // The game's LOD and culling count the render's pixels (one battle's index counts: 50% with the sliders at x8 equal 100% at x2). Through
   // the upscaler the display is what they are for: its detail at any scale, from the next load. At 50% with the sliders at x8: 25.85 to 31.95 ms in RT/PT, 11.84 to 13.55 without rays.
   const float scene_share = (below_100_detail_row != 0.f && !third_party_upscale && twattila::anti_aliasing::Upscales(aa_settings.method)) ? twwarhammer3::taa_dlss::SceneShare(twwarhammer3::resolution_scale::Current()) : 1.f;
@@ -3934,6 +3936,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(reflections::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(traced_lights::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twwarhammer3::object_motion::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twwarhammer3::placed_motion::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twwarhammer3::depth_of_field::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twwarhammer3::vfx_particles::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
@@ -3997,6 +4000,7 @@ bool AttachAddon() {
   twwarhammer3::object_motion::Install([] { return twattila::feature_settings::Upscaling(aa_sliders) && aa_sliders.object_motion != 0.f; },
                                        [] { return twattila::feature_settings::Upscaling(aa_sliders) && water_motion_row != 0.f; },
                                        [] { return rt_sliders.debug_log != 0.f; });
+  twwarhammer3::placed_motion::Install();
   // After those two: they bind what decides here (none of these is a sun draw).
   for (const uint32_t& hash : traced_lights::SHADERS) {
     renodx::utils::command_action::Register(
@@ -4097,6 +4101,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(reflections::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(traced_lights::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twwarhammer3::object_motion::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twwarhammer3::placed_motion::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twwarhammer3::depth_of_field::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twwarhammer3::vfx_particles::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
@@ -4130,6 +4135,7 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(OnCascadeCaster);
   renodx::utils::command_action::Unregister(OnShadowSizeDraw);
   twwarhammer3::object_motion::Uninstall();
+  twwarhammer3::placed_motion::Uninstall();
   twwarhammer3::vfx_particles::Uninstall();
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   renodx::utils::pipeline::UnregisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
