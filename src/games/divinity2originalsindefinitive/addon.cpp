@@ -33,6 +33,7 @@
 #include "../talesofarise_dlss/frame_trace.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/device_loss.hpp"
+#include "../twattila/display_peak.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/feature_settings.hpp"
@@ -181,8 +182,10 @@ renodx::utils::settings::Settings settings = {
         .can_reset = false,
         .label = "Peak",
         .section = "General",
+        .tooltip = "Maximum brightness output in nits. Starts at your display's own peak.",
         .min = 100.f,
         .max = 10000.f,
+        .on_change_value = &twattila::display_peak::OnChange,
         .is_enabled = IsModded,
     },
     // Paper White //////////////////////////////////////////////////////////////////////////////////////
@@ -703,8 +706,6 @@ renodx::utils::settings::Settings settings = {
 
 
 bool initialized = false;
-// No Peak saved at the add-on's start (the game's first preset): a first start.
-bool peak_never_saved = false;
 
 constexpr uint32_t LUT_BUILDER_HASH = 0x7016F292;  // t00, PPComputeLUT (HDR and SDR LUTs)
 constexpr uint32_t APPLY_LUT_HASH = 0xC5E7DE4B;    // t01, PPApplyLUT: DLAA on its input (dlaa.hpp)
@@ -837,19 +838,8 @@ inline void StartProfile() {
 
 // DllMain //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-// Peak's Reset value: the display's. A player's first start with HDR on takes it too.
 void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
-  const auto peak = renodx::utils::swapchain::GetPeakNits(swapchain);
-  for (auto* setting : settings) {
-    if (setting->binding != &shader_injection.peak_white_nits) continue;
-    setting->default_value = peak.value_or(1000.f);
-    setting->max = std::max(setting->default_value, setting->max);
-    setting->can_reset = true;
-    break;
-  }
-  if (peak.has_value() && std::exchange(peak_never_saved, false)) {
-    renodx::utils::settings::UpdateSetting("peak_white_nits", peak.value());
-  }
+  twattila::display_peak::Follow(renodx::utils::swapchain::GetPeakNits(swapchain));
 }
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX";
@@ -1355,8 +1345,7 @@ bool AttachAddon() {
 
   // GT-VBGI joins Global Illumination: presets that had it off keep it off (SettingsRevision 2).
   talesofarise::ue_light_bounce::KeepSavedGiOff(2);
-  float saved_peak = 0.f;
-  peak_never_saved = !reshade::get_config_value(nullptr, (renodx::utils::settings::global_name + "-preset1").c_str(), "peak_white_nits", saved_peak);
+  twattila::display_peak::LoadOwner();
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
   twattila::test_hooks::Install(&settings, true, "[Divinity 2]");
   // A ray tracing row on at launch: its scene's shaders kept from the start (Specular Occlusion alone is none:

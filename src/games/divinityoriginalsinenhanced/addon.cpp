@@ -34,6 +34,7 @@
 #include "../talesofarise_dlss/upscaling.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/device_loss.hpp"
+#include "../twattila/display_peak.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/feature_settings.hpp"
@@ -74,10 +75,6 @@ float no_gtvbao = 0.f;
 float game_ssr = 0.f;
 // Installed when an effect is on at launch (the scene's shaders are kept from the game's start) and the helper is there.
 bool ray_tracing_installed = false;
-// Whose Peak it is, kept over starts: "display" (the row follows the display's peak, OnInitSwapchain) until the player
-// moves it, then "player" until the row's Reset. A saved Peak alone does not tell: every save writes every row, Auto's first SDR preset too.
-constexpr const char* PEAK_OWNER_KEY = "PeakOwner";
-bool peak_follows_display = false;
 // DLSS Square Root (Experimental): the scene's square root into presets L and M (OnPresent).
 float dlss_square_root = 0.f;
 
@@ -356,11 +353,7 @@ renodx::utils::settings::Settings settings = {
         // Displays report less than 400 too (the generic add-on's least, src/games/generic).
         .min = 48.f,
         .max = 10000.f,
-        .on_change_value = [](float, float value) {
-          // Its Reset gives the row back to the display.
-          peak_follows_display = (value == renodx::utils::settings::FindSetting("peak_white_nits")->default_value);
-          renodx::utils::settings::WriteGlobalString(PEAK_OWNER_KEY, (peak_follows_display ? "display" : "player"));
-        },
+        .on_change_value = &twattila::display_peak::OnChange,
         .is_visible = ShowPeak,
     },
     new renodx::utils::settings::Setting{
@@ -619,17 +612,8 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
       }
     }
   }
-  // The display's peak: Peak's Reset value, and Peak itself until the player moves it (400 until Windows names one). The
-  // game makes 2-4 chains a start.
-  const auto peak = renodx::utils::swapchain::GetPeakNits(swapchain);
-  auto* setting = renodx::utils::settings::FindSetting("peak_white_nits");
-  setting->can_reset = true;
-  if (!peak.has_value() || *peak < setting->min) return;
-  setting->default_value = *peak;
-  setting->max = std::max(*peak, setting->max);
-  if (peak_follows_display) {
-    renodx::utils::settings::UpdateSetting("peak_white_nits", *peak);
-  }
+  // The game makes 2-4 chains a start.
+  twattila::display_peak::Follow(renodx::utils::swapchain::GetPeakNits(swapchain));
 }
 
 void ConfigureAddon() {
@@ -915,15 +899,7 @@ bool AttachAddon() {
   twattila::device_loss::Install();
   reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);  // peak nits
   reshade::register_event<reshade::addon_event::present>(OnPresent);
-  std::string peak_owner = renodx::utils::settings::ReadGlobalString(PEAK_OWNER_KEY);
-  if (peak_owner.empty()) {
-    // The first start with this key: a Peak an earlier version saved stays as the player's.
-    const std::string preset = renodx::utils::settings::global_name + "-preset1";
-    float saved_peak = 0.f;
-    peak_owner = (reshade::get_config_value(nullptr, preset.c_str(), "peak_white_nits", saved_peak) ? "player" : "display");
-    renodx::utils::settings::WriteGlobalString(PEAK_OWNER_KEY, peak_owner);
-  }
-  peak_follows_display = (peak_owner == "display");
+  twattila::display_peak::LoadOwner();
   // The earlier HDR part saved these rows at its own fit's values.
   twattila::graphics_page::ClearSavedRows(1, {"v35_exposure", "v35_highlights", "v35_shadows", "v35_contrast", "v35_highlight_contrast",
                                               "v35_shadow_contrast", "v35_flare", "v35_saturation", "v35_dechroma", "v35_roll_off",

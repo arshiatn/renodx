@@ -26,9 +26,10 @@ its colour space and sets the swap chain's): HDR10 with Windows HDR on, its own 
 picture with it off. The add-on leaves that alone, so the page has no Output choice.
 Before, it set HDR10 again after every resize, over the SDR picture too.
 
-**Peak:** a first start with HDR on takes the display's own peak. Where Windows names
-none (HDR off, or a display that does not say) Peak starts at 400, and the row's
-own reset gives 1000 (the Reset preset keeps Peak). The row goes down to 100.
+**Peak:** follows the display's own peak until you move it; the row's own reset gives it
+back to the display (the Reset preset keeps Peak). Where Windows names none (HDR off,
+or a display that does not say) it stands at 400 until one is known. A Peak saved by
+an older version stays. The row goes down to 100.
 
 **Bloom:** multiplies the glow once, where it goes onto the scene. Before, each of
 the chain's five passes took it, so 0.44 left almost nothing of the widest glow:
