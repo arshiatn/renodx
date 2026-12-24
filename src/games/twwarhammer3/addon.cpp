@@ -1671,9 +1671,9 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
           .code = __##value,                                                                                  \
           .on_replace = &twwarhammer3::depth_of_field::Replaces,                                              \
           .on_draw = [](auto* cmd_list) {                                                                     \
-            const auto kept = twwarhammer3::taa_dlss::KeptDofLayers();                                        \
+            const auto kept = twwarhammer3::taa_dlss::KeptDofLayers(value);                                   \
             if (kept == nullptr) {                                                                            \
-              /* a blur without its split in this frame: the share would be an older one's */                 \
+              /* no split of its own in this frame: the share would be another blur's */                      \
               shader_injection.dof_input_share_x = 0.f;                                                       \
               shader_injection.dof_input_share_y = 0.f;                                                       \
             }                                                                                                 \
@@ -1685,6 +1685,7 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
           .on_drawn = [](auto* cmd_list) {                                                                    \
             twwarhammer3::depth_of_field::OnDispatched(                                                       \
                 reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())); },                           \
+          .get_replacement_pipeline = (value == 0xC7EBC4DDu ? &twwarhammer3::taa_dlss::KeptDofBackground : nullptr),\
       },                                                                                                      \
   }
 

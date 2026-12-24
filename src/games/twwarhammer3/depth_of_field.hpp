@@ -260,7 +260,7 @@ inline bool OnDispatch(ID3D11DeviceContext* native, std::span<const std::byte> i
   std::array<ID3D11ShaderResourceView*, 2> ours = {};
   native->CSGetShaderResources(TABLE_SLOT, static_cast<UINT>(ours.size()), ours.data());
   for (size_t slot = 0; slot < ours.size(); ++slot) objects.game_slots[slot].Attach(ours[slot]);
-  ours = {objects.table_srv.Get(), kept};
+  ours = {objects.table_srv.Get(), (kept != nullptr ? kept : objects.game_slots[1].Get())};
   native->CSSetShaderResources(TABLE_SLOT, static_cast<UINT>(ours.size()), ours.data());
   table_bound = true;
   return true;

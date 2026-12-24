@@ -26,7 +26,7 @@ if ($env:RENODX_TW_TEST_STEP -eq 'build') { return }
 $record = Enter-CardTicket 'tw_wh3_before_tm' 6 5 -NoLock:$NoLock
 $bad = @()
 $list = if ($Base) { @('0:s0') } elseif ($Planted.Count -ne 0) { $Planted } elseif ($Runs.Count -ne 0) { @($Runs | ForEach-Object { "0:$_" }) } else {
-  @('0:0 1 2 3', '0:4 5 6 7', '0:window stop inputs rows', '0:s0 place end', '0:blur flags', '0:edge') + @(if ($Donut) { '0:donut' }) + @(if ($Old) { '0:old' })
+  @('0:0 1 2 3', '0:4 5 6 7', '0:window stop inputs rows', '0:s0 place handed end', '0:blur flags', '0:edge') + @(if ($Donut) { '0:donut' }) + @(if ($Old) { '0:old' })
 }
 $env:RENODX_TW_TEST_DONUT = $Donut
 try {

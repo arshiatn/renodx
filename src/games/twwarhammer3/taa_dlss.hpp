@@ -25,6 +25,7 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -45,6 +46,7 @@
 #include "../twattila/reflex.hpp"
 #include "../twattila/texture_lod_bias.hpp"
 #include "../twattila/upscaler_feed.hpp"
+#include "./depth_of_field.hpp"
 
 // DLSS, FSR or XeSS in place of the game's TAA (it has no working DLSS of its own: preferences gfx_dlss never creates one):
 // after its TAA resolve (cs 0x1ADBFF18 TAA / 0x6A8FC282 TAA High: t0 the G-buffer depth in x, t2 the velocity, t4 this
@@ -123,6 +125,7 @@ constexpr std::array<uint32_t, static_cast<size_t>(DofPass::COUNT)> DOF_PASSES =
 constexpr uint32_t PARTICLE_COMPOSITE = 0x43606BB8u;
 constexpr UINT KEPT_SLOT = 4;       // dofcoc00's t_kept
 constexpr UINT DOF_GROUP = 32;      // the three passes' groups
+constexpr uint32_t DOF_WAIT_FRAMES = 300;  // in a row without the place, for the log
 constexpr float DOF_NEW_FRAME = .1f;  // [NV: Donut TemporalAntiAliasingPass.h:51]
 
 // What one frame's passes had bound: addresses, compared and never followed.
@@ -154,6 +157,7 @@ struct BeforeDof {
   };
   ComPtr<ID3D11ComputeShader> layers_shader;
   ComPtr<ID3D11ComputeShader> keep_shader;
+  ComPtr<ID3D11ComputeShader> background_shader;
   ComPtr<ID3D11SamplerState> border_sampler;
   ComPtr<ID3D11Buffer> keep_constants;
   Source velocity;
@@ -351,6 +355,7 @@ struct State {
   bool evaluated_before_dof = false;         // where the last evaluation ran
   bool dof_failed = false;                   // something could not be made: the TAA's place until the row is set again
   bool dof_moments_differ = false;           // the TAA reads other moments than the composite's
+  uint32_t dof_waits = 0;                    // NoteDofWait's frames since the upscaler last ran in front
   std::array<ComPtr<ID3D11RenderTargetView>, 2> composite_targets;
   ComPtr<ID3D11DepthStencilView> composite_depth;
   ComPtr<ID3D11BlendState> composite_blend;
@@ -565,6 +570,7 @@ inline bool MakeBeforeDof(const ComPtr<ID3D11Texture2D>& scene, ID3D11ShaderReso
     const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     if (FAILED(device->CreateComputeShader(__dof_layers.data(), __dof_layers.size(), nullptr, own.layers_shader.ReleaseAndGetAddressOf()))
         || FAILED(device->CreateComputeShader(__dof_keep.data(), __dof_keep.size(), nullptr, own.keep_shader.ReleaseAndGetAddressOf()))
+        || FAILED(device->CreateComputeShader(__dof_background.data(), __dof_background.size(), nullptr, own.background_shader.ReleaseAndGetAddressOf()))
         || FAILED(device->CreateSamplerState(&sampler_desc, own.border_sampler.ReleaseAndGetAddressOf()))
         || FAILED(device->CreateBuffer(&constants_desc, nullptr, own.keep_constants.GetAddressOf()))) {
       return false;
@@ -926,8 +932,9 @@ inline bool Resolve(ID3D11DeviceContext* native, bool before_dof) {
     using namespace twattila::dlaa_bridge;
     if (rr_particle_layer_row != 0.f) rr_extra |= 1u << RR_EXTRA_PARTICLE_LAYER;
     if (rr_color_before_row != 0.f && rr_particle_layer_row == 0.f) rr_extra |= 1u << RR_EXTRA_COLOR_BEFORE;
-    // In front of the depth of field nothing is blurred yet: no guide [NV: DLSS-RR Integration Guide 310.9.16 3.4.13].
-    if (rr_dof_guide_row != 0.f && !after && !before_dof) {
+    // In front of the depth of field nothing is blurred yet and the guide is not written [NV: DLSS-RR Integration Guide 310.9.16 3.4.13]; it stays
+    // asked for: without its bit Prepare would make everything shared with the helper again at each change of the place.
+    if (rr_dof_guide_row != 0.f && !after) {
       rr_extra |= 1u << RR_EXTRA_DOF_GUIDE;
     }
   }
@@ -940,7 +947,7 @@ inline bool Resolve(ID3D11DeviceContext* native, bool before_dof) {
   const bool both_copies = after && (rr_extra & PARTICLE_ROWS) != 0u;
   if ((rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_PARTICLE_LAYER)) == 0u && !both_copies) state.objects.rr_particles = {};
   if ((rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_COLOR_BEFORE)) == 0u && !both_copies) state.objects.rr_before_particles = {};
-  if ((rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_DOF_GUIDE)) == 0u) state.objects.rr_before_dof = {};
+  if (before_dof || (rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_DOF_GUIDE)) == 0u) state.objects.rr_before_dof = {};
   if (before_dof) state.dof_tried_frame = state.frame;
   const bool scene_exposure = !after && ReadsSceneExposure(scaled ? state.learned_share : 1.f);
   if (!Create(device.Get()) || FAILED(native->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))
@@ -1154,6 +1161,7 @@ inline bool Resolve(ID3D11DeviceContext* native, bool before_dof) {
   state.evaluated_before_dof = before_dof;
   if (before_dof) {
     state.dof_frame = state.frame;
+    state.dof_waits = 0;
   } else if (scaled) {
     state.whole_picture_frame = state.frame;
     state.evaluated_output = {output_desc.Width, output_desc.Height};
@@ -1214,26 +1222,45 @@ inline void FinishBeforeDof(ID3D11DeviceContext* native) {
   whole_picture.store(true, std::memory_order_relaxed);
 }
 
+// A frame whose upscaler stays behind the depth of field with the row on (state.mutex held): why, once such frames came DOF_WAIT_FRAMES
+// times in a row. A start, a menu or a single odd frame says nothing.
+inline void NoteDofWait(std::string_view missing) {
+  if (++state.dof_waits != DOF_WAIT_FRAMES) return;
+  const auto runs = (state.dof_links.frame == state.frame) ? state.dof_links.runs : decltype(state.dof_links.runs){};
+  renodx::utils::log::i(std::format("[Warhammer III] DLSS Before Depth of Field: the upscaler stays behind the depth of field: {} frames without {} (this frame's motion fill, fog, split, background and foreground ran "
+                                    "{} {} {} {} {} times, each has to once). The game's depth of field off, or a changed game?",
+                                    DOF_WAIT_FRAMES, missing, runs[0], runs[1], runs[2], runs[3], runs[4]));
+}
+
 // At the frame's first TAA pass (state.mutex held): whether every pass came once, in order and on the same textures, so that the next
 // frame's upscaler may run in front of the depth of field. By itself this leaves out the game's own DLSS (no TAA), its other depth of
 // field and anti-aliasing off.
 inline void CheckDofLinks(ID3D11DeviceContext* native) {
   const auto& links = state.dof_links;
-  if (links.frame != state.frame) return;
+  if (links.frame != state.frame) {
+    NoteDofWait("any of the depth of field's passes");
+    return;
+  }
   std::array<ComPtr<ID3D11ShaderResourceView>, 7> inputs;
   for (UINT slot = 0; slot < inputs.size(); ++slot) native->CSGetShaderResources(slot, 1, inputs[slot].GetAddressOf());
   ComPtr<ID3D11Buffer> camera;
   native->CSGetConstantBuffers(0, 1, camera.GetAddressOf());
   const auto order = [&](DofPass pass) { return links.order[static_cast<size_t>(pass)]; };
-  if (std::ranges::all_of(links.runs, [](uint32_t runs) { return runs == 1u; })
-      && order(DofPass::VELOCITY) < order(DofPass::SPLIT) && order(DofPass::FOG) < order(DofPass::SPLIT)
-      && order(DofPass::SPLIT) < order(DofPass::BACKGROUND) && order(DofPass::BACKGROUND) < order(DofPass::FOREGROUND)
-      && links.split_color != nullptr && links.split_color == links.blurred && links.split_color == TextureOf(inputs[4].Get()).Get()
-      && links.split_depth != nullptr && links.split_depth == TextureOf(inputs[0].Get()).Get()
-      && links.split_camera != nullptr && links.split_camera == camera.Get()
-      && links.velocity != nullptr && links.velocity == TextureOf(inputs[2].Get()).Get()
-      && links.fog_blur != nullptr && links.fog_blur == links.second_blurs[0] && links.fog_blur == links.second_blurs[1]) {
+  const std::array<std::pair<std::string_view, bool>, 6> asked = {{
+      {"each of its passes once and in order", std::ranges::all_of(links.runs, [](uint32_t runs) { return runs == 1u; })
+                                                    && order(DofPass::VELOCITY) < order(DofPass::SPLIT) && order(DofPass::FOG) < order(DofPass::SPLIT)
+                                                    && order(DofPass::SPLIT) < order(DofPass::BACKGROUND) && order(DofPass::BACKGROUND) < order(DofPass::FOREGROUND)},
+      {"one scene target for the split, the blur and the TAA", links.split_color != nullptr && links.split_color == links.blurred && links.split_color == TextureOf(inputs[4].Get()).Get()},
+      {"the TAA's depth at the split", links.split_depth != nullptr && links.split_depth == TextureOf(inputs[0].Get()).Get()},
+      {"the TAA's camera at the split", links.split_camera != nullptr && links.split_camera == camera.Get()},
+      {"the motion fill's target at the TAA", links.velocity != nullptr && links.velocity == TextureOf(inputs[2].Get()).Get()},
+      {"our own two blurs with the fog's blur size", links.fog_blur != nullptr && links.fog_blur == links.second_blurs[0] && links.fog_blur == links.second_blurs[1]},
+  }};
+  const auto missing = std::ranges::find(asked, false, &std::pair<std::string_view, bool>::second);
+  if (missing == asked.end()) {
     state.dof_linked_frame = state.frame;
+  } else {
+    NoteDofWait(missing->first);
   }
   auto& own = state.objects.before_dof;
   if (own.moment_frame != state.frame || !own.last_moment || state.dof_moments_differ) return;
@@ -1515,9 +1542,13 @@ inline std::array<float, 2> OnDepthOfFieldSplit(reshade::api::command_list* cmd_
     native->CSGetConstantBuffers(0, 1, camera.GetAddressOf());
     if (!twattila::anti_aliasing::Upscales(state.settings.method) || state.dof_failed || state.dof_tried_frame == state.frame
         || state.taa_frame == state.frame || state.dof_linked_frame == UINT64_MAX || state.dof_linked_frame + 1 != state.frame || !state.camera_seen
-        || reinterpret_cast<uint64_t>(camera.Get()) != state.camera_buffer || links.frame != state.frame
+        || links.frame != state.frame
         || links.runs[static_cast<size_t>(internal::DofPass::VELOCITY)] != 1u || links.runs[static_cast<size_t>(internal::DofPass::FOG)] != 1u
         || !own.velocity.srv || !own.fog_blur.srv) {
+      return {};
+    }
+    if (reinterpret_cast<uint64_t>(camera.Get()) != state.camera_buffer) {
+      internal::NoteDofWait("the main view's camera at the split");
       return {};
     }
     const std::array<float, 2> screen = {state.camera[internal::SCREEN_SIZE], state.camera[internal::SCREEN_SIZE + 1]};
@@ -1531,6 +1562,7 @@ inline std::array<float, 2> OnDepthOfFieldSplit(reshade::api::command_list* cmd_
     color->GetDesc(&desc);
     if (static_cast<float>(desc.Width) != screen[0] || static_cast<float>(desc.Height) != screen[1] || (desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) == 0u
         || (desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT && desc.Format != DXGI_FORMAT_R16G16B16A16_TYPELESS)) {
+      internal::NoteDofWait("a scene target of the display's size that takes the upscaler's picture");
       return {};
     }
     if (!internal::Resolve(native, true)) {
@@ -1556,11 +1588,20 @@ inline void OnDepthOfFieldSplitDrawn(ID3D11DeviceContext* native, bool upscaled)
   slot.Reset();
 }
 
-// This frame's blur sizes and coverage behind the upscaler (dof_keep.cs_5_0.hlsl), for the two blurs; null: they stand in front of it.
-inline ComPtr<ID3D11ShaderResourceView> KeptDofLayers() {
+// This frame's blur sizes and coverage behind the upscaler (dof_keep.cs_5_0.hlsl), for the first run of the blur `shader_hash` (OnDofPass
+// counts it after this); null: it stands in front of the upscaler, or it is a later one with a second blur of its own.
+inline ComPtr<ID3D11ShaderResourceView> KeptDofLayers(uint32_t shader_hash) {
   const std::unique_lock lock(internal::state.mutex);
   const auto& own = internal::state.objects.before_dof;
-  return (internal::state.dof_frame == internal::state.frame) ? own.kept[own.kept_now].srv : nullptr;
+  const size_t index = static_cast<size_t>(std::ranges::find(internal::DOF_PASSES, shader_hash) - internal::DOF_PASSES.begin());
+  return (internal::state.dof_frame == internal::state.frame && internal::state.dof_links.runs[index] == 0u) ? own.kept[own.kept_now].srv : nullptr;
+}
+
+// The background's blur behind the upscaler (dof_background.cs_5_0.hlsl), as mods::shader's get_replacement_pipeline; none: shaders/dofbg00.
+inline reshade::api::pipeline KeptDofBackground(reshade::api::command_list* /*cmd_list*/) {
+  if (KeptDofLayers(internal::DOF_PASSES[static_cast<size_t>(internal::DofPass::BACKGROUND)]) == nullptr) return {};
+  const std::unique_lock lock(internal::state.mutex);
+  return {reinterpret_cast<uint64_t>(internal::state.objects.before_dof.background_shader.Get())};
 }
 
 // Whether the last evaluation ran in front of the depth of field.
@@ -1843,7 +1884,9 @@ constexpr auto OnDofPass = []<typename Context>(Context& command) -> renodx::uti
       ComPtr<ID3D11UnorderedAccessView> output;
       native->CSGetUnorderedAccessViews(0, 1, output.GetAddressOf());
       written = TextureOf(output.Get());
-      links.second_blurs[index - static_cast<size_t>(DofPass::BACKGROUND)] = compute_input(2).Get();
+      // None when the game's own blur runs (depth_of_field.hpp refused): it reads the fog's blur over the whole texture and no kept layer,
+      // so the next frame's upscaler is back at the TAA.
+      links.second_blurs[index - static_cast<size_t>(DofPass::BACKGROUND)] = depth_of_field::Replaces(nullptr) ? compute_input(2).Get() : nullptr;
       if (static_cast<DofPass>(index) == DofPass::FOREGROUND) links.blurred = written.Get();
       break;
     }
@@ -1897,7 +1940,7 @@ constexpr auto OnTaa = []<typename Context>(Context& command) -> renodx::utils::
   }
   {
     const std::unique_lock lock(state.mutex);
-    if (before_dof_row != 0.f && state.taa_frame != state.frame) {
+    if (before_dof_row != 0.f && twattila::anti_aliasing::Upscales(state.settings.method) && state.taa_frame != state.frame) {
       auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
       renodx::utils::directx::TryNativeFromReShadeProxy(&native);
       if (native != nullptr && native->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
@@ -2244,6 +2287,7 @@ inline void Update(reshade::api::swapchain* swapchain, const twattila::anti_alia
   if (before_dof_row == 0.f) {
     internal::state.dof_failed = false;
     internal::state.dof_moments_differ = false;
+    internal::state.dof_waits = 0;
   }
   if (internal::state.whole_picture_frame == UINT64_MAX || internal::state.whole_picture_frame + 2 < internal::state.frame) internal::state.objects.whole = {};
   if ((settings.debug_view != 1u && (internal::state.scale_proof != internal::ScaleProof::GOOD || settings.before_tone_map))
