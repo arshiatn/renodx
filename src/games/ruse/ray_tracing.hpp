@@ -1623,8 +1623,9 @@ inline void OnPresent() {
       // as Ryse's and Shogun 2's defaults, reuse -46 %).
       .reuse_lean = state.traced_bounce == 2,
       .reuse_near = state.traced_bounce == 2,
-      // Balanced ReSTIR Light: Ray Traced, as the games with its row (rt_scene.hpp) [NV: RTXDI_BIAS_CORRECTION_RAY_TRACED]. rt_core's
-      // own Basic counts a neighbour that does not see the light: dark right beside objects.
+      // Balanced ReSTIR Light: Ray Traced, as the games with its row (rt_scene.hpp) [NV: RTXDI_BIAS_CORRECTION_RAY_TRACED; RTX
+      // Remix's default checks with rays too, rtx_restir_gi_rayquery.h:113]. rt_core's own Basic counts a neighbour that does not
+      // see the light: dark right beside objects.
       .reuse_balanced = 2,
       .nrd = state.denoiser != 0.f,
   });
