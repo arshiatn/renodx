@@ -22,6 +22,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <shared_mutex>
@@ -3359,6 +3360,14 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   const float render_scale = std::clamp(settings.render_scale, 0.010000945f, 1.f);
   const bool below_display = Upscales(settings.method) && render_scale < 0.9989469f && display.texture.width != 0;
   auto wanted = (below_display ? frame_history::AspectSize(display.texture.width, display.texture.height, render_scale) : display_size);
+  // XeSS's Ultra Performance: a third in whole aspect units, rounded up [Intel: xess.h:265 "Required minimal input resolution"; guide
+  // :947-954, at most 3.0x]. Custom below a third stays the player's: it runs (the harness's upscaler_xess_below_min).
+  if (below_display && settings.method == Method::XESS && render_scale * 3.f > 0.999f
+      && (wanted[0] * 3 < display_size[0] || wanted[1] * 3 < display_size[1])) {
+    const uint32_t units = std::gcd(display_size[0], display_size[1]);
+    wanted = (units < 40 ? std::array<uint32_t, 2>{(display_size[0] + 2) / 3, (display_size[1] + 2) / 3}
+                         : std::array<uint32_t, 2>{display_size[0] / units * ((units + 2) / 3), display_size[1] / units * ((units + 2) / 3)});
+  }
   bool sizes_known = true;
   if (below_display && before_tone_map && settings.method == Method::DLAA && settings.dlss_mode) {
     const auto sizes = dlaa_bridge::NgxRenderSizes(internal::NgxSizesFeature(settings));
