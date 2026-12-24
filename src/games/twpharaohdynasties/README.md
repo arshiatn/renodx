@@ -62,7 +62,7 @@
 - Changed: **the RT/PT preset** turns on what Attila's does, Smoke Shadows and Sprite Soldier Shadows with it.
 - More failures are said in ReShade's log (a shader or buffer that could not be made; the game's own draw is used then).
 
-To check in game: Exposure Meter Fix off and on in the same view (day battle, night, campaign: the picture's overall
+To check in game: Exposure Meter Fix off and on in the same view (day battle, night battle: the picture's overall
 brightness changes); god rays and glow against a bright sky in HDR (Extended) and PsychoV35 (log: "the tone mapper's
 constants kept"); HDR (Extended) against Rendering Mode SDR below white; Smoke Shadows with Shadows off and with MSAA; a
 large city with ray-traced shadows: every wall casts one; feather-helmeted units and feathered horses close: their shadow shows
@@ -262,10 +262,9 @@ Send `ReShade.log`, `renodx-tw-dlaa64.log` and `ReShade.ini` after each.
 7. GT-VBAO at DLSS Ultra Performance, campaign and battle: AO over the whole view, no rectangle in the top left; blurred as
    at 100%.
 8. Clouds in the campaign at Ultra Performance against Quality: they stay put and as sharp as the scene.
-9. Campaign with Rays Replace Shadow Maps (or Skip the Shadow Maps): palms cast ray-traced shadows with holes between the leaves;
+9. Campaign with Shadows on DXR: palms cast ray-traced shadows with holes between the leaves;
    settlements and cliffs cast.
-10. Steady Torch Shadows on against off (helper106 installed with this build), a night siege, still camera: the torch shadows
-    stop flickering; the cost from Record Ray Tracing Profile.
+10. (replaced by line 20)
 11. Water Clarity 4 against 1 and Water Caustics 1 against 0, a river battle and the campaign sea: clearer water, light
     ripples on battle river beds, none on the campaign.
 12. Below 100% in the campaign and a battle: the sun's lighting, the fog, the shroud and the water's reflections stay in place
@@ -282,7 +281,7 @@ Send `ReShade.log`, `renodx-tw-dlaa64.log` and `ReShade.ini` after each.
     torch and fire shadows (grey lit, red blocked); Screen-Space AO the game's AO or GT-VBAO's; All the eight tiled.
 19. v64, Ray Reconstruction selected, Pharaoh's folder as now (no nvngx_dlssd.dll): ReShade.log "Ray Reconstruction didn't
     start"; campaign torches at night, still camera: their shadows sharp and still, no crawling noise.
-20. v64: Steady Torch Shadows on, the same place: no black dots around the torches (replaces line 10).
+20. v64: Steady Torch Shadows on, a night siege, still camera: the torch shadows are calm, no black dots around the torches.
 21. v64: campaign at Ultra Performance against Quality: the shroud's clouds over unexplored land sit in the same place.
 22. v64: nvngx_dlssd.dll 310.9.16 copied next to nvngx_dlss.dll: renodx-tw-dlaa64.log "Ray Reconstruction ready", the torch
     shadows soft and calm.
@@ -1211,13 +1210,13 @@ slider applied.
   - photo01-04: photo mode (ps40_main_photo / ps50_main_photo_ms, distortion on / off).
   - dof00 / dof01: the DOF composite (god rays and glow into the frame, view depth into alpha; MSAA): the decompiler's
     UAV gaps filled as in Troy's dof00, God Rays / Bloom sliders, finite depth (no NaN in the DOF blur).
-  - sharpening00: the game's sharpening (Troy's sharpening00, the same code): it clipped HDR to SDR white whenever the
-    in-game sharpening was on. Its Sharpening slider is back (it was commented out; without it the field would be 0).
+  - sharpening00: the game's sharpening pass (Troy's sharpening00, the same code; Pharaoh has no in-game sharpening setting):
+    it clipped HDR to SDR white. Its Sharpening slider is back (it was commented out; without it the field would be 0).
 - Not ported: lenseflare ps40_blood (blood on the lens), the particle shader's other shadow permutations.
 - About: credits, ATN's Ko-fi.
 
 Verify: SDR / Extended / V30 / V31; in-game depth of field on (t05-t08 + dof00, with MSAA dof01); photo mode;
-in-game sharpening on (sharpening00, Sharpening slider).
+the Sharpening slider with in-game Chromatic Aberration on and off (6F09FC39, 19045C91).
 
 
 ### F1 helper lifetime repair (2026-11-09, GPT-6 Astra)

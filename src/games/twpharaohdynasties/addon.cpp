@@ -1282,7 +1282,8 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Exposure Meter Fix",
         .section = "Extra",
-        .tooltip = "Fixes the game's light meter on NVIDIA GPUs: the same view gets the same exposure every time.",
+        .tooltip = "Fixes the game's light meter on NVIDIA GPUs: the same view gets the same exposure every time.\n"
+                   "Battles only: the campaign map doesn't use the meter.",
         .labels = {"Off", "On"},
     },
     // EXTRA EXPERIMENTAL//////////
@@ -1294,7 +1295,8 @@ void BuildRuntimeData() {
         .default_value = 0.0f,
         .label = "Modded Auto Exposure",
         .section = "Extra (Experimental)",
-        .tooltip = "Reduces the exposure influence of isolated highlights such as the sun, fire, and sparks without reducing their rendered brightness. Off is stock.",
+        .tooltip = "The sun, fires and sparks darken the rest of the picture less; they stay as bright themselves.\n"
+                   "Battles only: the campaign map doesn't use the meter.",
         .labels = {"Off (Stock)", "On (Protected)"},
         .is_enabled = IsHDRMode,
     },
@@ -1345,7 +1347,7 @@ void BuildRuntimeData() {
         .default_value = 0.f,
         .label = "Sky Debanding",
         .section = "Extra (Experimental)",
-        .tooltip = "Dithering to reduce sky's bandings.\n"
+        .tooltip = "Dithering to reduce banding in the battle sky (not the campaign map's).\n"
                    "Higher levels destroy more sky details while fixing banding.",
         .labels = {"Off", "Low", "Medium", "High"},
         .is_enabled = IsHDRMode,
@@ -3076,9 +3078,9 @@ void ConfigureAddon() {
           .default_value = 0.f,
           .label = "Shadow Map Size",
           .section = "Graphics (Experimental)",
-          .tooltip = "Sharper sun shadows that flicker less, at the highest Shadows settings. More video memory\n"
-                     "(16384: 1 GB or more). Applies after a restart or after changing the game's Shadows option.",
-          .labels = {"6144 (Game's)", "8192", "12288", "16384"},
+          .tooltip = "Sharper sun shadows that flicker less, at the two highest Shadows settings (game: 6144 and 8192).\n"
+                     "More video memory (16384: 1 GB or more). Applies after a restart or after changing the game's Shadows option.",
+          .labels = {"Game's", "8192", "12288", "16384"},
       },
       // Taken into the rays' Shadows rows by graphics_page (as Attila's Two Shadow Cascades; Pharaoh's Medium has three).
       new renodx::utils::settings::Setting{
