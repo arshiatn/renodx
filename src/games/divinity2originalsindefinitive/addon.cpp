@@ -1358,7 +1358,7 @@ bool AttachAddon() {
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, [] {
     ApplyResetPreset();
     renodx::utils::settings::UpdateSettings({{"tonemap_type", 0.f}});
-  });
+  }, &twattila::display_peak::OnPresetChanged);
   twattila::test_hooks::Install(&settings, true, "[Divinity 2]");
   // A ray tracing row on at launch: its scene's shaders kept from the start (Specular Occlusion alone is none:
   // rt_scene::SettingsOf drops it).

@@ -904,7 +904,7 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(1, {"v35_exposure", "v35_highlights", "v35_shadows", "v35_contrast", "v35_highlight_contrast",
                                               "v35_shadow_contrast", "v35_flare", "v35_saturation", "v35_dechroma", "v35_roll_off",
                                               "v35_gamut_compression", "v35_highlight_saturation", "bloom", "vignette"});
-  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr, &twattila::display_peak::OnPresetChanged);
   // A start without the game's menu would look broken.
   renodx::utils::settings::UpdateSetting("ui_off", 0.f);
   // Scripted runs (RENODX_TW_SET / SHOT, renodx_test_hooks.txt next to the exe): nothing without them.
