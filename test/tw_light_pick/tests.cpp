@@ -9,7 +9,8 @@
 // 1. A light whose three colours are NaN is never listed, wherever it stands: the list is the finite lights' own.
 // 2. A NaN distance keeps the march's lane: a light whose list position is NaN gets the bits it gets without the cull. The
 //    CONTROL is the plain form's: in the precise ones fxc keeps !(a > b) as it is written, so they kept the lane before.
-// 3. Up to 4096 lights (all the pick before saw): every output is the one before, to the bit.
+// 3. Up to 4096 lights (all the pick before saw): every output is the one before, to the bit (this tree's with Bend's own
+//    dispatch list, BEND_SSS_TEST_LIST=1: the add-on's has a pixel of room more, tw_screen_space_shadows case 19).
 // 4. Longer lists, a night battle's 9,580 lights among them, the brightest light drawn last: the pick is the CPU's of the whole list, and does not change
 //    with the draws' order. CONTROL: the shader before picks from the first 4096.
 // 5. Each of 9,580 places in turn holds the brightest light: it is listed first, 9,580 of 9,580. CONTROL: 4096 before.
@@ -346,7 +347,7 @@ void TestShortLists(const Scene& scene, const std::string& folder) {
   std::printf("3. Lists of up to 4096 lights\n");
   std::mt19937 random(7);
   for (const auto& [now, before] : {std::pair<std::string, std::string>{"sss_lights_reach", "sss_lights_reach"}, {"sss_lights_whole", "sss_lights"}}) {
-    const auto tree = Load(folder + "\\tree_" + now + ".cso");
+    const auto tree = Load(folder + "\\list1_" + now + ".cso");
     const auto base = Load(folder + "\\base_" + before + ".cso");
     int apart = 0;
     size_t listed = 0;

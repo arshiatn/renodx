@@ -9,6 +9,7 @@
 //    default, only where asked for; DLSS Input (12-22: it could only be seen behind a hidden test switch) shown whenever DLSS is
 //    picked, its values DLSS's place and colour: before the tone mapper, after it linear, after it the root; FSR's place its own.
 // D5 a game without the DLSS Input row keeps the square root after the tone mapper.
+// D6 (12-24) Sharper Ground, which Attila 64 alone has: under Anti-Aliasing and Upscaling, always shown, above More Options.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -50,10 +51,12 @@ static std::vector<Setting*> Rows(feature::AaSliders* sliders, page::Bindings bi
   static float ssao_mode = 1.f;
   static float strength = 1.f;
   static float hierarchical = 0.f;
+  static float sharper_ground = 0.f;
   std::vector<Setting*> settings;
   feature::AppendSss(&settings, &shadows);
   feature::AppendAa(&settings, sliders, true, true);
   twattila::rt_scene::AppendSettings(&settings, &rays, sliders, true, true, feature::AA_SECTION, &strength);
+  settings.push_back(new Setting{.key = "SharperGround", .binding = &sharper_ground, .value_type = renodx::utils::settings::SettingValueType::BOOLEAN, .section = feature::AA_SECTION});
   bindings.aa = sliders;
   bindings.sss = &shadows;
   bindings.rt = &rays;
@@ -166,6 +169,15 @@ int main() {
   // D5.
   const aa::Settings unasked = feature::AaSettings(feature::AaSliders{});
   Check(unasked.tone_mapped_root && unasked.dlss_sharpness == 0.f, "D5 without the row: the square root, no sharpening");
+  // D6.
+  const auto ground = std::ranges::find_if(attila, [](const Setting* setting) { return setting->key == "SharperGround"; });
+  const auto more = std::ranges::find_if(attila, [](const Setting* setting) { return setting->label.starts_with("More Options"); });
+  bool is_shown = ground != attila.end();
+  for (const float method : {0.f, 5.f, 6.f}) {
+    sliders.method = method;
+    is_shown = is_shown && (*ground)->is_visible();
+  }
+  Check(is_shown && (*ground)->section == page::AA_SECTION && more != attila.end() && ground < more, "D6 Sharper Ground: under Anti-Aliasing and Upscaling, always shown, above More Options");
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;
 }

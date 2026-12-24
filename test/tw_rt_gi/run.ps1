@@ -3,7 +3,7 @@
 # -All: each wrong term against every part instead (which part sees it), about 5 minutes on the card, information alone.
 # -Part <number>: that part and its wrong terms alone, seconds on the card.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
-# -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Out: the test program's folder (testbin\tw_rt_gi).
+# -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Out: the test program's folder (testbin\tw_rt_gi\<worktree>).
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself). -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
@@ -15,8 +15,8 @@ if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 if ($Rtxdi -eq '') { $Rtxdi = Join-Path $repairRoot 'build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-# Test programs only in the maintainer's excluded folder.
-if ($Out -eq '') { $Out = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_gi' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+if ($Out -eq '') { $Out = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_gi') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 Set-Location -LiteralPath $Out
 if (-not $NoCompile) {

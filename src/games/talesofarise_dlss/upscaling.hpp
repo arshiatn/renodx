@@ -14,7 +14,7 @@
 
 // The helper's bridge (twattila/dlaa_bridge.hpp: renodx-tw-dlaa64.exe next to the add-on, one a process) as the Unreal
 // add-ons use it (Expeditions: Rome's and Tales of Arise's dlss_graphics.hpp): the upscaler at the temporal pass (DLSS,
-// Ray Reconstruction, FSR or XeSS in place of the game's TAA), frame generation and the ray tracing (Expeditions'
+// Ray Reconstruction, FSR or XeSS in place of the game's TAA), frame generation and the ray tracing (their
 // ray_tracing.hpp). Every Prepare asks the same (PrepareBridge): another set would make all of its textures again. The
 // bridge is the swap chain's size, the output's.
 namespace talesofarise::upscaling {
@@ -62,8 +62,8 @@ inline BridgeUse Use() {
   return internal::use;
 }
 
-// Whether the G-buffer guides are written this frame (Expeditions' sun draw, Tales' input preparation): reflections,
-// paths, Ray Reconstruction.
+// Whether the G-buffer guides are written this frame (Expeditions' sun draw; Tales' first lighting draw for the helper's
+// rays, its input preparation for Ray Reconstruction): reflections, paths (not Tales' yet), Ray Reconstruction.
 inline bool Guides() {
   const BridgeUse use = Use();
   return use.guides || internal::AsksRayReconstruction(use);

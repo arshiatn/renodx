@@ -1,15 +1,17 @@
 # Every place from this frame's eye (step P; tests.cpp: the bars), on the card at 3840 x 2160.
 # Needs a twattila build's include folder (-Include, by default build\twattila.include). The program in -OutDir (by default
-# the maintainer's excluded folder tools\tw\testbin\tw_eye_places). -Step build: compiled alone, through the build queue; run:
+# the maintainer's excluded folder tools\tw\testbin\tw_eye_places\<worktree>). -Step build: compiled alone, through the build queue; run:
 # what is built, under a shared ticket of the GPU lock (-NoLock: the caller holds it). -Require: the tree must have step P and its places
-# from the draws' own view depth stand beside NVIDIA's (V1; -Rtxdi: the SDK's samples, whose own functions it compiles).
+# from the draws' own view depth stand beside NVIDIA's (V1; -Rtxdi: the SDK's samples, whose own functions it compiles)
+# and their own normals beside the triangles' planes (FN; -Donut: NVIDIA's packing).
 param([string]$Rtxdi = "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\nvsdk\RTXDI\Samples\FullSample\Shaders\GBufferHelpers.hlsli",
+      [string]$Donut = "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\nvsdk\newest_1221\donut\include\donut\shaders\utils.hlsli",
       [string]$Include = '', [string]$OutDir = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$Require, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
-if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_eye_places' }
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_eye_places') (Split-Path -Leaf $repairRoot) }
 $external = Join-Path $repairRoot 'external'
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'eye_places.exe'
@@ -33,7 +35,7 @@ if (-not $NoLock) {
 }
 try {
   $arguments = @($PSScriptRoot, (Join-Path $repairRoot 'src\games\twattila'))
-  if ($Require) { $arguments += @('require', $Rtxdi) }
+  if ($Require) { $arguments += @('require', $Rtxdi, $Donut) }
   & $exe @arguments
   $code = $LASTEXITCODE
 } finally {

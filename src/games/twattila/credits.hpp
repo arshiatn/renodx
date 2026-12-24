@@ -27,6 +27,7 @@ struct Shipped {
   bool sssr = false;       // the reflections' FidelityFX SSSR ray march
   bool detours = false;    // hooks through Microsoft Detours
   bool core_math = false;  // the 64-bit Attila plugin's atan2 rational (CORE-MATH)
+  bool donut = false;      // Modded Auto Exposure's metering (scene_exposure.hpp)
 };
 
 // About's line of those methods, with their authors and licences (Attila's texts; a game's own lines follow it).
@@ -52,6 +53,7 @@ inline std::string Methods(const Shipped& shipped) {
            std::pair{shipped.sssr, "Reflections' ray march: AMD FidelityFX SSSR, Copyright (c) 2021 Advanced Micro Devices, MIT License."},
            std::pair{shipped.detours, "Hooks: Microsoft Detours, Copyright (c) Microsoft Corporation, MIT License."},
            std::pair{shipped.core_math, "Game-code atan2: CORE-MATH, Copyright (c) 2022-2026 Alexei Sibidanov and Paul Zimmermann, MIT License."},
+           std::pair{shipped.donut, "Modded Auto Exposure: NVIDIA Donut, Copyright (c) 2014-2021 NVIDIA CORPORATION, MIT License."},
        }) {
     if (on) libraries += (libraries.empty() ? "" : " ") + std::string(line);
   }

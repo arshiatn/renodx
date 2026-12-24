@@ -1,6 +1,6 @@
 # Rigid objects' motion by place and the word "known / not known" (tests.cpp: the bars), through object_motion.hpp and this
 # tree's shader files, 3840 x 2160. Needs the game's shader dump (bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso,
-# not in the repository; $Rope: 0xDF98CBDF.ps_5_0's .cso and decompiled .hlsl, a shader the dump has not). The exes in tools\tw\testbin\tw_motion_rigid (the maintainer's excluded folder): this tree's
+# not in the repository; $Rope: 0xDF98CBDF.ps_5_0's .cso and decompiled .hlsl, a shader the dump has not). The exes in tools\tw\testbin\tw_motion_rigid\<worktree> (the maintainer's excluded folder): this tree's
 # header, and a copy of it (or of the control's File) for each of $Controls with that one line changed, which runs its one part as a CONTROL.
 # The GPU run holds a shared ticket of tools/tw's GPU lock (-Cost an exclusive one: timed draws, ruling V37); -NoLock:
 # the caller holds the lock already. -Parts: only these (tests.cpp main, "word,old").
@@ -14,11 +14,12 @@
 # Part "provoking" (provoking.hpp) with RENODX_TW_TEST_LAYER=1 in the environment: on a debug device, its row "layer" too.
 # -Base <commit>: only part "provoking_same" (provoking.hpp): what this tree calls and draws without the provoking index buffer against the same with that
 # commit's object_motion.hpp and soldier_host.hpp, byte for byte; with it on every card the two must differ.
-# -Faults: only these of $Controls (names, 'none': the test alone). A ticket is given back after 3 minutes and asked for again between two exes.
-param([switch]$NoLock, [switch]$Cost, [string]$SeaTake = '', [string]$SeaMotion = '', [string]$CardsTake = '', [string]$OutDir = '', [string]$Parts = 'all', [string]$Faults = 'all', [string]$Base = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
+# -Faults: only these of $Controls (names, 'none': the test alone). The exes run side by side, at most -AtOnce, each with a ticket and a folder of its own.
+param([switch]$NoLock, [switch]$Cost, [string]$SeaTake = '', [string]$SeaMotion = '', [string]$CardsTake = '', [string]$OutDir = '', [string]$Parts = 'all', [string]$Faults = 'all', [string]$Base = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [int]$AtOnce = 6)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_rigid'
+$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 if ($OutDir) { $testBuild = $OutDir }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $Rope = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\rope_net_shader'
@@ -130,6 +131,7 @@ if ($Faults -notin 'all', 'none') {
 $Controls = @($Controls | Where-Object { ($Parts -eq 'all' -or $Parts.Split(',') -contains $_.Part) -and ($Faults -eq 'all' -or $Faults.Split(',') -contains $_.Name) })
 if ($Base) { $Controls = @($Controls | Where-Object { $_.Name -eq 'provoking_cards_every_card' }) }
 $env:RENODX_TW_SOLDIER_MESHES = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\night_1221\r2397\scene.bin'
+. (Join-Path $PSScriptRoot '..\tw_side_by_side.ps1')
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
@@ -161,71 +163,83 @@ if ($Step -ne 'run') {
     & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags (New-Overlay -Name 'base' -Files $files) @includes @sources /Fe:motion_rigid_base.exe @libraries
     if ($LASTEXITCODE -ne 0) { throw "motion rigid compile with $Base failed" }
   }
-  foreach ($control in $Controls) {
+  $programs = @(foreach ($control in $Controls) {
     $file = $(if ($control.File) { $control.File } else { 'object_motion.hpp' })
     $header = [IO.File]::ReadAllText((Join-Path $twattila $file)).Replace("`r`n", "`n")
     if (([regex]::Matches($header, [regex]::Escape($control.From))).Count -ne 1) { throw "$file has no single '$($control.From)'" }
     $changed = Join-Path $testBuild "$($control.Name)\src\games\twattila"
     New-Item -ItemType Directory -Force -Path $changed | Out-Null
     [IO.File]::WriteAllText((Join-Path $changed $file), $header.Replace($control.From, $control.To))
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags (New-Overlay -Name $control.Name -Files @{ $file = (Join-Path $changed $file) }) @includes @sources "/Fe:motion_rigid_$($control.Name).exe" @libraries
-    if ($LASTEXITCODE -ne 0) { throw "motion rigid control compile failed ($($control.Name))" }
+    # An object folder of its own: two are compiled at once.
+    @{ Exe = 'C:\Program Files\LLVM\bin\clang-cl.exe'; Note = $control.Name; Folder = $testBuild
+      Arguments = $flags + (New-Overlay -Name $control.Name -Files @{ $file = (Join-Path $changed $file) }) + $includes + $sources + @("/Fo$((Join-Path $testBuild $control.Name).Replace('\', '/'))/", "/Fe:motion_rigid_$($control.Name).exe") + $libraries }
+  })
+  $index = 0
+  Invoke-SideBySide -Runs $programs -AtOnce 2 -Minutes 15 -NoTicket | ForEach-Object {
+    if ($_.Code -ne 0) { $_.Lines; throw "motion rigid control compile failed ($($programs[$index].Note))" }
+    ++$index
   }
 }
 if ($Step -eq 'build') { return }
 $free = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue
 if ($free -lt 3072) { throw "only $free MB free RAM (3072 needed)" }
-$record = $null
-$ticket = @{ Script = $PSCommandPath; Note = 'tw_motion_rigid (GPU)'; Kind = $(if ($Cost) { 'exclusive' } else { 'shared' }); SettleS = 0; NeedVramGb = 3; NeedRamGb = 3 }
-if (-not $NoLock) {
-  Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock @ticket
-}
-$held = [Diagnostics.Stopwatch]::StartNew()
-try {
-  $dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso'
-  if ($Base) {
-    $exits = @()
-    $calls = @{}
-    foreach ($name in 'motion_rigid_base', 'motion_rigid', 'motion_rigid_provoking_cards_every_card') {
-      $env:RENODX_TW_CALLS_FILE = Join-Path $testBuild "$name.calls.txt"
-      & (Join-Path $testBuild "$name.exe") $twattila $dump provoking_same
-      $exits += $LASTEXITCODE
-      $calls[$name] = [IO.File]::ReadAllText($env:RENODX_TW_CALLS_FILE)
-    }
-    $env:RENODX_TW_CALLS_FILE = $null
-    $same = $calls['motion_rigid'] -ceq $calls['motion_rigid_base']
-    $caught = $calls['motion_rigid_provoking_cards_every_card'] -cne $calls['motion_rigid_base']
-    "$(if ($same) { 'PASS' } else { 'FAIL' })  T-PROVOKING same: calls, bindings and pixels of $Base ($($calls['motion_rigid'].Length) characters)"
-    "$(if ($caught) { 'PASS' } else { 'FAIL' })  CONTROL T-PROVOKING same: on every card must differ"
-    if (-not $same -or -not $caught) { $exits += 1 }
-  } elseif ($Cost) {
-    & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump cost
-    $exits = @($LASTEXITCODE)
-    & (Join-Path $testBuild 'motion_rigid_half_motion.exe') $twattila $dump cost $Rope half_motion
-    $exits += $LASTEXITCODE
-  } elseif ($SeaTake) {
-    & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump sea_p7 $SeaTake $SeaMotion
-    $exits = @($LASTEXITCODE)
-  } elseif ($CardsTake) {
-    & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump cards_take $CardsTake
-    $exits = @($LASTEXITCODE)
-  } else {
-    & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump $Parts $Rope
-    $exits = @($LASTEXITCODE)
-    foreach ($control in $Controls) {
-      if ($record -and $held.Elapsed.TotalMinutes -ge 3) {
-        Exit-GpuLock -Record $record
-        $record = $null
-        $record = Enter-GpuLock @ticket
-        $held.Restart()
-      }
-      & (Join-Path $testBuild "motion_rigid_$($control.Name).exe") $twattila $dump $control.Part $Rope $control.Name
-      $exits += $LASTEXITCODE
-    }
+$dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso'
+if ($Cost -or $SeaTake -or $CardsTake -or $Base) {
+  $record = $null
+  if (-not $NoLock) {
+    Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+    $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_motion_rigid (GPU)' -Kind $(if ($Cost) { 'exclusive' } else { 'shared' }) -SettleS 0 -NeedVramGb 3 -NeedRamGb 3
   }
-} finally {
-  if ($record) { Exit-GpuLock -Record $record }
+  try {
+    if ($Base) {
+      $exits = @()
+      $calls = @{}
+      foreach ($name in 'motion_rigid_base', 'motion_rigid', 'motion_rigid_provoking_cards_every_card') {
+        $env:RENODX_TW_CALLS_FILE = Join-Path $testBuild "$name.calls.txt"
+        & (Join-Path $testBuild "$name.exe") $twattila $dump provoking_same
+        $exits += $LASTEXITCODE
+        $calls[$name] = [IO.File]::ReadAllText($env:RENODX_TW_CALLS_FILE)
+      }
+      $env:RENODX_TW_CALLS_FILE = $null
+      $same = $calls['motion_rigid'] -ceq $calls['motion_rigid_base']
+      $caught = $calls['motion_rigid_provoking_cards_every_card'] -cne $calls['motion_rigid_base']
+      "$(if ($same) { 'PASS' } else { 'FAIL' })  T-PROVOKING same: calls, bindings and pixels of $Base ($($calls['motion_rigid'].Length) characters)"
+      "$(if ($caught) { 'PASS' } else { 'FAIL' })  CONTROL T-PROVOKING same: on every card must differ"
+      if (-not $same -or -not $caught) { $exits += 1 }
+    } elseif ($Cost) {
+      & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump cost
+      $exits = @($LASTEXITCODE)
+      & (Join-Path $testBuild 'motion_rigid_half_motion.exe') $twattila $dump cost $Rope half_motion
+      $exits += $LASTEXITCODE
+    } elseif ($SeaTake) {
+      & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump sea_p7 $SeaTake $SeaMotion
+      $exits = @($LASTEXITCODE)
+    } else {
+      & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump cards_take $CardsTake
+      $exits = @($LASTEXITCODE)
+    }
+  } finally {
+    if ($record) { Exit-GpuLock -Record $record }
+  }
+} else {
+  # The whole in three runs: the two longest parts, and all but these.
+  $shares = @(if ($Parts -eq 'all') { 'sea', 'numbers', '-sea,numbers' } else { $Parts })
+  $runs = @($shares | ForEach-Object { @{ Exe = Join-Path $testBuild 'motion_rigid.exe'; Arguments = $twattila, $dump, $_, $Rope; Note = "tw_motion_rigid $_ (GPU)" } }) +
+    @($Controls | ForEach-Object { @{ Exe = Join-Path $testBuild "motion_rigid_$($_.Name).exe"; Arguments = $twattila, $dump, $_.Part, $Rope, $_.Name; Note = "tw_motion_rigid $($_.Name) (GPU)" } })
+  # Each run's program in a folder of its own: what one writes beside itself (renodx-soldier-numbers.txt, dumped) is not another's.
+  foreach ($at in 0..($runs.Count - 1)) {
+    $program = $runs[$at].Exe
+    $own = Join-Path $testBuild "run\$at"
+    New-Item -ItemType Directory -Force -Path $own | Out-Null
+    $runs[$at].Exe = Join-Path $own (Split-Path -Leaf $program)
+    if (Test-Path -LiteralPath $runs[$at].Exe) { Remove-Item -LiteralPath $runs[$at].Exe }
+    New-Item -ItemType HardLink -Path $runs[$at].Exe -Target $program | Out-Null
+  }
+  $exits = @()
+  Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 3 -RamGb 3 -Minutes 30 -Script $PSCommandPath -NoLock:$NoLock | ForEach-Object {
+    $_.Lines
+    $exits += $_.Code
+  }
 }
 if (($exits | Where-Object { $_ -ne 0 }).Count -ne 0) { throw "motion rigid test failed (exits $($exits -join ', '))" }
 "MOTION RIGID: every row of parts '$Parts' PASS"

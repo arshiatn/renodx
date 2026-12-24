@@ -65,6 +65,8 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_resource_pool.hpp"
+#include "../tw_shader_cache.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -346,7 +348,7 @@ int main(int argc, char** argv) {
   ComPtr<IDxcUtils> utils;
   ComPtr<IDxcCompiler3> compiler;
   CHECK(SUCCEEDED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&utils))));
-  CHECK(SUCCEEDED(dxc_create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler))));
+  CHECK(SUCCEEDED(tw_test::CreateCompiler(dxc_create, dxc_folder, &compiler)));
 
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   CHECK(adapter != nullptr);
@@ -385,7 +387,9 @@ int main(int argc, char** argv) {
     next_table = 0;
     return device->GetDeviceRemovedReason() == S_OK;
   };
+  tw_test::ResourcePool pool;
   const auto buffer = [&](uint64_t size, D3D12_HEAP_TYPE heap_type, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags) {
+    if (heap_type != D3D12_HEAP_TYPE_DEFAULT) return pool.Buffer(device.Get(), size, heap_type);
     const D3D12_HEAP_PROPERTIES properties = {.Type = heap_type};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = std::max<uint64_t>(size, 256), .Height = 1,
                                       .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = {.Count = 1},

@@ -14,7 +14,7 @@ if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 if ($Rtxdi -eq '') { $Rtxdi = Join-Path $repairRoot 'build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd' }
 if ($Rtxpt -eq '') { $Rtxpt = Join-Path $tools 'nvsdk\RTXPT' }
 if ($Donut -eq '') { $Donut = Join-Path $tools 'nvsdk\newest_1221\Donut_rtxpt_pin' }
-if ($Out -eq '') { $Out = Join-Path $tools 'tw\testbin\tw_rt_neeat' }
+if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'tw\testbin\tw_rt_neeat') (Split-Path -Leaf $repairRoot) }
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation

@@ -461,13 +461,15 @@ void BuildRuntimeData() {
       }
     }
     // The rays' AO in place of the game's SSDO amount while ssdo00 left it out (the AO method 2), else the darker; their
-    // sun shadow in place of the game's cascades' with Rays Replace Shadow Maps.
+    // sun shadow in place of the game's cascades' with Rays Replace Shadow Maps, but where the sun only shines through skin
+    // (there too when the maps are empty: Skip the Game's Sun Shadow Maps).
     const auto applied = rysesonofrome::contact_shadows::Apply(cmd_list,
                                                                {
                                                                    .samples = std::ldexp(60.f, static_cast<int>(shader_injection.contact_shadow_length)),
                                                                    .thickness = shader_injection.contact_shadow_thickness,
                                                                    .strength = shader_injection.contact_shadows,
                                                                    .output_width = rysesonofrome::graphics::DisplayWidth(),
+                                                                   .keeps_maps = (rysesonofrome::shadow_skip::Skips() ? 0.f : 1.f),
                                                                },
                                                                sun_visibility, ambient_visibility,
                                                                std::exchange(ssdo_drawn, false) && shader_injection.ao_method == 2.f,

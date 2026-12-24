@@ -137,19 +137,20 @@ int main() {
   units();
   units();
   draw_scrub();
+  auto* const chain = reinterpret_cast<reshade::api::swapchain*>(&models);  // only compared
   std::thread([&] {
     units();
     internal::OnScrubCell(scrub.data(), nullptr, nullptr, nullptr, {}, 1.f, 0);
     draw_scrub();
-    loss::presenting = true;
+    loss::presenting = chain;
     units();
     units();
     draw_scrub();
-    loss::presenting = false;
+    loss::presenting = nullptr;
   }).join();
-  loss::presenting = true;
+  loss::presenting = chain;
   units();  // the presenting thread's own call is no overlap
-  loss::presenting = false;
+  loss::presenting = nullptr;
   update();
   units();
   update();

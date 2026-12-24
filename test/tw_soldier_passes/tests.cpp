@@ -29,6 +29,8 @@
 #include <string_view>
 #include <vector>
 
+#include "../tw_fxc_cache.hpp"
+
 #include "src/games/twattila/soldier_passes.hpp"
 
 namespace sm = twattila::soldier_motion;
@@ -104,7 +106,7 @@ std::vector<uint8_t> Compile(std::string source, const std::string& name, const 
   }
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
-  if (FAILED(D3DCompile(source.data(), source.size(), name.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+  if (FAILED(tw_test::CompileKept(source.data(), source.size(), name.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
                         &code, &errors))) {
     throw std::runtime_error(name + ": " + static_cast<const char*>(errors->GetBufferPointer()));
   }

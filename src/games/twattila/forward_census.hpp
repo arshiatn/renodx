@@ -607,20 +607,22 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
   native->RSGetViewports(&viewports, &viewport);
   draw.targets = std::format("vp {}x{} at {},{}", viewport.Width, viewport.Height, viewport.TopLeftX, viewport.TopLeftY);
   UINT colour_count = 0;
-  // The in-draw motion's own targets, left bound by the last moving draw: the game leaves these slots free.
-  const auto motion_slot = [&](size_t slot) {
-    return slot >= dxbc::MOTION_TARGET && colours[slot] != nullptr
-           && object_motion::internal::DrawnTargetView(reinterpret_cast<uint64_t>(colours[slot]), slot - dxbc::MOTION_TARGET);
+  // The add-on's own targets (object_motion.hpp DRAWN_SLOTS), left bound by the last draw that wrote them: the game leaves these slots free.
+  const auto drawn_name = [&](size_t slot) -> std::string_view {
+    if (slot < object_motion::internal::DRAWN_SLOTS.front()
+        || !object_motion::internal::DrawnTargetView(reinterpret_cast<uint64_t>(colours[slot]), static_cast<uint32_t>(slot))) {
+      return {};
+    }
+    return slot == dxbc::FACE_TARGET ? " (normal)" : " (motion)";
   };
   for (size_t slot = 0; slot < colours.size(); ++slot) {
-    if (motion_slot(slot) || (colours[slot] == nullptr && uavs[slot] == nullptr)) {
-      draw.free_targets += std::format("{}{}{}", draw.free_targets.empty() ? "" : ",", slot, motion_slot(slot) ? " (motion)" : "");
+    if (!drawn_name(slot).empty() || (colours[slot] == nullptr && uavs[slot] == nullptr)) {
+      draw.free_targets += std::format("{}{}{}", draw.free_targets.empty() ? "" : ",", slot, drawn_name(slot));
     }
     if (colours[slot] == nullptr) continue;
     D3D11_RENDER_TARGET_VIEW_DESC desc = {};
     colours[slot]->GetDesc(&desc);
-    draw.targets += std::format(" rt{} {} v{}{}", slot, Describe(ResourceOf(colours[slot]).Get()), static_cast<int>(desc.Format),
-                                motion_slot(slot) ? " (motion)" : "");
+    draw.targets += std::format(" rt{} {} v{}{}", slot, Describe(ResourceOf(colours[slot]).Get()), static_cast<int>(desc.Format), drawn_name(slot));
     colour_count = static_cast<UINT>(slot) + 1;
   }
   draw.targets += std::format(" ds {}", Describe(depth_resource.Get()));
@@ -664,7 +666,7 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
   // The first target's own blend, then every other bound target's (independent blending alone gives them their own).
   const auto first_colour = static_cast<size_t>(std::ranges::find_if(colours, [](const auto* view) { return view != nullptr; }) - colours.begin());
   for (size_t slot = first_colour; slot < colour_count; ++slot) {
-    if (colours[slot] == nullptr || motion_slot(slot)) continue;
+    if (colours[slot] == nullptr || !drawn_name(slot).empty()) continue;
     const auto& target = blend_desc.RenderTarget[blend_desc.IndependentBlendEnable != FALSE ? slot : 0];
     draw.blends = draw.blends || target.BlendEnable != FALSE;
     const std::string_view blend_class = BlendClass(target);

@@ -1209,6 +1209,9 @@ int main(int argc, char** argv) {
       link::Uninstall();
       CHECK(!link::TweaksFound() && !link::ValuesPending() && !link::SolFrameCapPending()
             && !link::internal::tweaks_refused.load() && !link::internal::sol_frame_cap_mirrored.has_value());
+      // The add-on's detach asks after it which values are this image's cells (left out of the values kept for the next one).
+      CHECK(link::IsRestartCell(memory.tweaks[0].value) && link::IsRestartCell(ratio.tweaks[0].value)
+            && live.tweaks[0].value == &live_value && !link::IsRestartCell(live.tweaks[0].value) && !link::IsRestartCell(nullptr));
       link::internal::block = nullptr;
       link::Install();
       CHECK(link::Result() == link::Found::PENDING && !link::FindTweaks(options));

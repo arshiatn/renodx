@@ -15,8 +15,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SHADERS = (
-    "twattila/ao_bitmask.ps_5_0.hlsl", "twattila/ao_bitmask_sky.ps_5_0.hlsl", "twattila/ao_bitmask_gtvb.ps_5_0.hlsl",
-    "twattila/ao_bitmask_gtvb_sky.ps_5_0.hlsl", "twthronesofbritannia/ao_bitmask.ps_5_0.hlsl", "twrome2/ao_bitmask01.ps_5_0.hlsl",
+    "twattila/ao_bitmask.ps_5_0.hlsl", "twattila/ao_bitmask_sky.ps_5_0.hlsl",
+    "twthronesofbritannia/ao_bitmask.ps_5_0.hlsl", "twrome2/ao_bitmask01.ps_5_0.hlsl",
     "twtroy/ao_bitmask.ps_5_0.hlsl", "twtroy/ao_bitmask_blur.cs_5_0.hlsl", "twpharaohdynasties/ao_bitmask.ps_5_0.hlsl",
     "twpharaohdynasties/ao_bitmask_blur.cs_5_0.hlsl", "twwarhammer/ao_bitmask_blur.cs_5_0.hlsl",
     "twwarhammer2/ao_bitmask_collect.cs_5_0.hlsl", "twwarhammer3/ao_bitmask_collect01.cs_5_0.hlsl",

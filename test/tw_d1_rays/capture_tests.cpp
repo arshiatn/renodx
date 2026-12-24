@@ -3,7 +3,7 @@
 // R32F at rt1, R1's camera at b12, the object's matrix at b0). No helper: a bridge of the test's own that stands ready.
 // Each captured draw's corners are read back from the stream-output buffer and compared with camera x matrix x vertex.
 // 1. Every WHOLE_PIXEL_SHADERS and TREE_PIXEL_SHADERS hash is a shipped pixel shader's CRC32, and its draw is in the scene:
-//    the first whole (no alpha test), the second cut out by t1's alpha (the atlas slice holds t1's, not t0's).
+//    the first whole (no alpha test), the second cut out by t1's alpha (its mask names t1, not t0).
 //    CONTROLS: a shader with its cut-out at t0 (0x12019871) is still cut out by t0; the blood surface (0x30A9FAA1) still
 //    stays out; a shader let go by destroy_pipeline is no longer known.
 // 2. One mesh drawn twice in a frame with two matrices in the same b0 (two barrels; two people with one body mesh): both in
@@ -180,7 +180,7 @@ struct Mesh {
 struct Captured {
   uint32_t vertices = 0;
   uint32_t flags = 0;
-  uint32_t slice = 0;
+  const ID3D11Resource* mask = nullptr;
   uint32_t unit_vertices = 0;
   double gap = 0.0;  // the largest, as a share of the corner's largest component
   double uv_gap = 0.0;  // a cut-out's largest gap to its corners' TEXCOORD0
@@ -206,7 +206,7 @@ Captured Draw(const Mesh& mesh, ID3D11PixelShader* pixel_shader, const Matrix& m
   Captured captured = {.vertices = runtime.captured_vertices - first};
   if (captured.vertices == 0) return captured;
   captured.flags = runtime.captures.back().flags;
-  captured.slice = runtime.slices.back();
+  captured.mask = runtime.masks.back().texture;
   captured.unit_vertices = runtime.unit_vertices - units;
   if (captured.vertices != INDICES) return captured;
   const D3D11_BUFFER_DESC read_desc = {.ByteWidth = INDICES * 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
@@ -256,7 +256,7 @@ void NextFrame() {
   core::runtime.captured_vertices = 0;
   core::runtime.unit_vertices = 0;
   core::runtime.captures.clear();
-  core::runtime.slices.clear();
+  core::runtime.masks.clear();
   core::runtime.captured_keys.clear();
 }
 
@@ -287,10 +287,6 @@ int main(int argc, char** argv) {
   bridge.ray_tracing = true;
   bridge.upscaler = twattila::dlaa_bridge::UPSCALER_DLSS;
   bridge.fg_backend = twattila::dlaa_bridge::FG_BACKEND_DLSS;
-  bridge.rt_atlas.texture = Texture(DXGI_FORMAT_R8_UNORM, twattila::dlaa_bridge::RT_ATLAS_SIZE, twattila::dlaa_bridge::RT_ATLAS_SIZE,
-                                    D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE, 8);
-  REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_atlas.texture.Get(), nullptr, bridge.rt_atlas.uav.GetAddressOf())));
-  bridge.rt_atlas_generation = 1;
   talesofarise::upscaling::SetUse({.ray_tracing = true, .width = WIDTH, .height = HEIGHT});
   REQUIRE(talesofarise::upscaling::PrepareBridge(device.Get()));
   divinity::upscaling::internal::state.display = {WIDTH, HEIGHT};
@@ -363,31 +359,24 @@ int main(int argc, char** argv) {
     Tell(reshade::api::pipeline_subobject_type::pixel_shader, code, shader.Get());
     return shader;
   };
-  // t0 and t1 with alphas apart, new textures for every shader (a texture has one slice).
+  // t0 and t1, new textures for every shader; `bound_masks`: which is which.
   constexpr uint8_t T0_ALPHA = 51;
   constexpr uint8_t T1_ALPHA = 204;
+  std::array<ID3D11Resource*, 2> bound_masks = {};
   const auto bind_masks = [&] {
     std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
     for (size_t slot = 0; slot < views.size(); ++slot) {
       const std::vector<uint32_t> texels(size_t{64} * 64, uint32_t{(slot == 0) ? T0_ALPHA : T1_ALPHA} << 24);
       const auto texture = Texture(DXGI_FORMAT_R8G8B8A8_UNORM, 64, 64, D3D11_BIND_SHADER_RESOURCE, 1, texels.data(), 64 * 4);
       REQUIRE(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &views[slot])));
+      bound_masks[slot] = texture.Get();
     }
     const std::array<ID3D11ShaderResourceView*, 2> bound = {views[0].Get(), views[1].Get()};
     context->PSSetShaderResources(0, 2, bound.data());
   };
-  const auto slice_alpha = [&](uint32_t slice) -> int {
-    const D3D11_TEXTURE2D_DESC desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8_UNORM,
-                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-    ComPtr<ID3D11Texture2D> read;
-    REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &read)));
-    const D3D11_BOX texel = {.left = 100, .top = 200, .front = 0, .right = 101, .bottom = 201, .back = 1};
-    context->CopySubresourceRegion(read.Get(), 0, 0, 0, 0, bridge.rt_atlas.texture.Get(), slice, &texel);
-    D3D11_MAPPED_SUBRESOURCE mapped = {};
-    REQUIRE(SUCCEEDED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
-    const int alpha = *static_cast<const uint8_t*>(mapped.pData);
-    context->Unmap(read.Get(), 0);
-    return alpha;
+  const auto mask_alpha = [&](const ID3D11Resource* mask) -> int {
+    if (mask == nullptr) return -1;
+    return mask == bound_masks[0] ? T0_ALPHA : (mask == bound_masks[1] ? T1_ALPHA : -1);
   };
 
   const GBuffer gbuffer(WIDTH, HEIGHT);
@@ -414,7 +403,7 @@ int main(int argc, char** argv) {
       bind_masks();
       const auto shader = pixel_shader_of(hash);
       const Captured captured = Draw(barrel, shader.Get(), here);
-      const int alpha = (captured.vertices != 0) ? slice_alpha(captured.slice) : -1;
+      const int alpha = (captured.vertices != 0) ? mask_alpha(captured.mask) : -1;
       const bool good = captured.vertices == INDICES && (captured.flags & twattila::dlaa_bridge::RT_FOLIAGE) != 0u && alpha == T1_ALPHA
                         && captured.gap <= POSITION_BAR && captured.uv_gap <= POSITION_BAR;
       if (!good) {
@@ -427,7 +416,7 @@ int main(int argc, char** argv) {
     bind_masks();
     const auto cut_out = pixel_shader_of(CUT_OUT_AT_T0);
     const Captured cut = Draw(barrel, cut_out.Get(), here);
-    const int cut_alpha = (cut.vertices != 0) ? slice_alpha(cut.slice) : -1;
+    const int cut_alpha = (cut.vertices != 0) ? mask_alpha(cut.mask) : -1;
     const auto blood = pixel_shader_of(BLOOD);
     const Captured surface = Draw(barrel, blood.Get(), here);
     const size_t overlays_in = static_cast<size_t>(std::ranges::count_if(rays::OVERLAY_PIXEL_SHADERS, [&](uint32_t hash) {

@@ -871,11 +871,12 @@ foreach(FILE ${ADDON_FILES})
   # NVIDIA's NRD (NVIDIA RTX SDKs License) for Attila 64's built-in denoisers: built by hand into build/downloads, nothing of it in
   # the tree. Its x64 release library alone: without it, in a debug build and in 32-bit the add-on has no NRD (nrd_d3d11.hpp).
   set(NRD_D3D11 "${CMAKE_CURRENT_SOURCE_DIR}/build/downloads/nrd/NRD_d3d11")
-  if(ADDON STREQUAL "twattila" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND EXISTS "${NRD_D3D11}/_Bin/NRD.lib")
+  set(NRD_MATHLIB "${CMAKE_CURRENT_SOURCE_DIR}/build/downloads/nrd/NRD/_Build/_deps/mathlib-src")
+  if(ADDON STREQUAL "twattila" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND EXISTS "${NRD_D3D11}/_Bin/NRD.lib" AND EXISTS "${NRD_MATHLIB}/ml.hlsli")
     set(NRD_SHADER_HEADERS ${CMAKE_CURRENT_BINARY_DIR}/${ADDON}.nrd)
     file(MAKE_DIRECTORY ${NRD_SHADER_HEADERS})
     file(GLOB NRD_SHADER_INPUTS CONFIGURE_DEPENDS ${ADDON_PATH}/*.hlsl ${ADDON_PATH}/*.hlsli ${ADDON_PATH}/*.h ${ADDON_PATH}/nrd/*.hlsl ${ADDON_PATH}/nrd/*.hlsli
-      ${NRD_D3D11}/Shaders/*.hlsli)
+      ${NRD_D3D11}/Shaders/*.hlsl ${NRD_D3D11}/Shaders/*.hlsli ${NRD_MATHLIB}/ml.hlsli)
     file(GLOB NRD_SHADER_SOURCES CONFIGURE_DEPENDS ${ADDON_PATH}/nrd/*.hlsl)
     set(NRD_SHADERS "")
     foreach(NRD_SHADER ${NRD_SHADER_SOURCES})
@@ -886,7 +887,7 @@ foreach(FILE ${ADDON_FILES})
       endif()
       add_custom_command(
         OUTPUT ${NRD_SHADER_HEADERS}/${NRD_NAME}.h
-        COMMAND ${FXC_BIN} /nologo /O3 /WX /Qstrip_reflect /Qstrip_debug /T ${NRD_PROFILE} /E main /I ${NRD_D3D11}/Shaders /Vn __${NRD_NAME} /Fh ${NRD_SHADER_HEADERS}/${NRD_NAME}.h ${NRD_SHADER}
+        COMMAND ${FXC_BIN} /nologo /O3 /WX /Qstrip_reflect /Qstrip_debug /T ${NRD_PROFILE} /E main /I ${NRD_D3D11}/Shaders /I ${NRD_MATHLIB} /Vn __${NRD_NAME} /Fh ${NRD_SHADER_HEADERS}/${NRD_NAME}.h ${NRD_SHADER}
         DEPENDS ${NRD_SHADER} ${NRD_SHADER_INPUTS}
       )
       list(APPEND NRD_SHADERS ${NRD_SHADER_HEADERS}/${NRD_NAME}.h)
@@ -900,7 +901,7 @@ foreach(FILE ${ADDON_FILES})
     target_compile_definitions(${ADDON} PRIVATE $<$<NOT:$<CONFIG:Debug>>:RENODX_NRD_D3D11=1>)
     message(STATUS "NRD in ${ADDON}: ${NRD_D3D11}")
   elseif(ADDON STREQUAL "twattila" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(STATUS "NRD in ${ADDON}: none, no library in ${NRD_D3D11}")
+    message(STATUS "NRD in ${ADDON}: none, no library in ${NRD_D3D11} or no ml.hlsli in ${NRD_MATHLIB}")
   endif()
   # meshoptimizer (MIT, Arseny Kapoulkine): the one file of it Attila 64's provoking_index.hpp calls.
   if(ADDON STREQUAL "twattila" AND CMAKE_SIZEOF_VOID_P EQUAL 8)

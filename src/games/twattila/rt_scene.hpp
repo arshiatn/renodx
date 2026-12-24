@@ -96,12 +96,16 @@ constexpr float AMBIENT_RANGE_DEFAULT = 50.f;
 #if defined(RENODX_TW_TRACED_GI_FORM)
 // SHaRC with Path Tracing [NV: RTXPT 1.9.0 SampleUI.h:359 RadianceCacheMode; dxvk-remix rtx_options.h:498 IntegrateIndirectMode::SHaRC].
 constexpr float SHARC_DEFAULT = 1.f;
+// Torch Light in Path-Traced GI: the lights asked at every surface a path meets, the cache's update too [NV: RTXPT 1.9.0
+// PathTracerHandleHit.hlsli:443 HandleNEE, PathTracerSHaRC.hlsli:360; RTXDI FullSample LightingPasses.cpp:58-59].
+constexpr float PATH_TORCH_LIGHT_DEFAULT = 1.f;
 // Ray-Traced AO as NVIDIA's: one ray [NV: RTXPT 1.9.0 IntroSample/RTAOTrace.hlsl:88] for every 2 x 2 pixels [NV: AORenderer.cpp:189-190].
 constexpr float AMBIENT_RAYS_DEFAULT = 1.f;
 constexpr float AMBIENT_RATE_DEFAULT = 2.f;
 #else
 // The other add-ons keep theirs: several send no G-buffer normal at the trace, and their own ambient filter runs over NVIDIA's.
 constexpr float SHARC_DEFAULT = 0.f;
+constexpr float PATH_TORCH_LIGHT_DEFAULT = 0.f;
 constexpr float AMBIENT_RAYS_DEFAULT = 2.f;
 constexpr float AMBIENT_RATE_DEFAULT = 0.f;
 #endif
@@ -147,7 +151,7 @@ struct Sliders {
   float lights_in_bounce = 0.f;
   float light_ratio = 0.f;
   float light_ratio_follow = 0.f;  // with light_ratio: its row in graphics_page.hpp, next to light_ratio's
-  float path_torch_light = 0.f;    // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
+  float path_torch_light = PATH_TORCH_LIGHT_DEFAULT;  // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
   float path_short_range = 0.f;    // Short Ray Light Fix: its row in graphics_page.hpp (Global Illumination's)
   float torch_di = 0.f;            // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
   float torch_light = 1.f;         // Torch Light (the same hosts' row after it): 0 Real, 1 Game's Look; a host without the row: the game's
@@ -2362,10 +2366,13 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
 constexpr std::array<uint32_t, 2> PARTICLE_VERTEX_SHADER_HASHES = {0xA7F257B5, 0xA3966664};
 constexpr std::array<SmokeVertexShader, 2> PARTICLE_VERTEX_SHADERS = {{{.hash = PARTICLE_VERTEX_SHADER_HASHES[0], .behaviours_at_cb3 = true},
                                                                        {.hash = PARTICLE_VERTEX_SHADER_HASHES[1], .behaviours_at_cb3 = true}}};
+// Without the game's shadow map their pictures and constants stand one slot lower (t4 is the normal map there).
 constexpr std::array<SmokePixelShader, 13> LIT_PARTICLE_PIXEL_SHADERS = {
-    {{.hash = 0xACE33D5D}, {.hash = 0xDF0F041A}, {.hash = 0x905429B6}, {.hash = 0x79A71E7B}, {.hash = 0xF9D9D3FB}, {.hash = 0xF5379F78},
-     {.hash = 0xF5F73B79}, {.hash = 0x1F60E59D}, {.hash = 0x2F66954B}, {.hash = 0x3A12A66D}, {.hash = 0xEA5AB372}, {.hash = 0x2CA01137},
-     {.hash = 0x6DCB7DA0}}};
+    {{.hash = 0xACE33D5D}, {.hash = 0xDF0F041A}, {.hash = 0x905429B6}, {.hash = 0x79A71E7B},
+     {.hash = 0xF9D9D3FB, .diffuse = 3, .constants = 5}, {.hash = 0xF5379F78, .diffuse = 3, .constants = 5},
+     {.hash = 0xF5F73B79}, {.hash = 0x1F60E59D}, {.hash = 0x2F66954B}, {.hash = 0x3A12A66D},
+     {.hash = 0xEA5AB372, .diffuse = 3, .constants = 5}, {.hash = 0x2CA01137, .diffuse = 3, .constants = 5},
+     {.hash = 0x6DCB7DA0, .diffuse = 3, .constants = 5}}};
 constexpr auto LIT_PARTICLE_PIXEL_SHADER_HASHES = [] {
   std::array<uint32_t, LIT_PARTICLE_PIXEL_SHADERS.size()> hashes = {};
   std::ranges::transform(LIT_PARTICLE_PIXEL_SHADERS, hashes.begin(), &SmokePixelShader::hash);
@@ -2535,7 +2542,7 @@ inline void InstallCutOutMasks(std::span<const PixelMask> masks) {
 inline bool CastersSkipped() {
   if (!internal::shadows_only_installed || internal::shadow_map.load(std::memory_order_relaxed) == 0) return false;
   const std::shared_lock lock(internal::runtime.mutex);
-  return internal::runtime.settings.shadows_only && internal::runtime.occlusion_frame + 1 >= internal::runtime.frame;
+  return internal::runtime.settings.shadows_only && !internal::runtime.masks_wait && internal::runtime.occlusion_frame + 1 >= internal::runtime.frame;
 }
 
 // Whether the rays shadow this game's sun, for what the game prepares ahead (Attila's Two Shadow Cascades Under Rays): yes
@@ -2839,7 +2846,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     });
   }
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
-  // Ray-Traced AO NVIDIA Reach is read by NRD's own ambient occlusion alone (the helper's `ao_nrd_parameters`): with Ray
+  // Ray-Traced AO NVIDIA Reach is read by NRD's own ambient occlusion alone (the helper's `ao_nrd_range`): with Ray
   // Reconstruction, Half Resolution (NVIDIA) or Faster AO the rays take the Range.
   const auto nvidia_reach_read = [sliders, aa] {
     return sliders->denoiser != 0.f && sliders->ambient_quarter != 2.f && sliders->faster_ao == 0.f

@@ -1036,7 +1036,6 @@ int main(int argc, char** argv) {
     const bool kept_clip = core::clip_captures;
     const bool kept_world = core::world_captures;
     const auto kept_scene = core::scene_shaders;
-    const float kept_cutoff = core::leaf_cutoff;
     auto& scene_size = dlaa::internal::state.depth_size;
     const auto kept_size = scene_size;
     twattila::rt_scene::InstallReplayedScene(rays::HOST);
@@ -1095,7 +1094,6 @@ int main(int argc, char** argv) {
     core::clip_captures = kept_clip;
     core::world_captures = kept_world;
     core::scene_shaders = kept_scene;
-    core::leaf_cutoff = kept_cutoff;
     scene_size = kept_size;
   }
 

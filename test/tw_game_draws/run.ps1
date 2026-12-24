@@ -19,7 +19,7 @@ if ($Frames.Count -eq 0 -and "$Motion$Allow$Truth$Speed" -ne '') { Write-Host 'N
 if ($NeedGb -eq 0) { $NeedGb = $(if ($Frames.Count -eq 2) { 14 } else { 3 }) }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
-if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_game_draws' }
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_game_draws') (Split-Path -Leaf $repairRoot) }
 if ($Recorder -eq '') { $Recorder = $repairRoot }
 if ($Include -eq '') { $Include = Join-Path $Recorder 'build\twattila.include' }
 if (-not (Test-Path -LiteralPath $Include)) { $Include = Join-Path $repairRoot 'build\twattila.include' }

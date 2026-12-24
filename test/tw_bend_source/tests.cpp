@@ -11,9 +11,9 @@
 // Bars (warp_caps_result_1217.md, written before data): S1 every pixel both write, but those CA's build writes
 // differently over its runs (Bend's double-written pixels), within 1 code of 255 (sss_bend rounds a tie to the nearest
 // code, R-620); S2 the same pixels written; A/A sss_bend twice bit-equal. sss_bend at NearLightShare 0 (Bend's own,
-// BEND_SSS_NEAR_LIGHT_SHARE 0), the short build (SAMPLE_COUNT 512, the add-on's at 240) with the block skip and its
-// _noskip twin. CONTROLS (must FAIL S1): sss_bend at its shipped NearLightShare 0.5 with the sun in view; CA's at
-// contrast 2 against sss_bend at 4.
+// BEND_SSS_NEAR_LIGHT_SHARE 0) with the far plane casting (Bend's own too, BEND_SSS_TEST_FAR_CASTS), the short build
+// (SAMPLE_COUNT 512, the add-on's at 240) with the block skip and its _noskip twin. CONTROLS (must FAIL S1): sss_bend at its
+// shipped NearLightShare 0.5 with the sun in view; CA's at contrast 2 against sss_bend at 4.
 // tests.exe <repository> <CA's bend_sss_gpu.h>
 #include <windows.h>
 #include <d3d11.h>
@@ -547,11 +547,13 @@ int main(int argc, char** argv) {
     return 3;
   }
   const auto setup = CompileAttila("sss_setup.cs_5_0.hlsl", {});
-  const auto bend_skip = CompileAttila("sss_bend_short.cs_5_0.hlsl", {{"BEND_SSS_NEAR_LIGHT_SHARE", "0"}});
-  const auto bend_noskip = CompileAttila("sss_bend_short_noskip.cs_5_0.hlsl", {{"BEND_SSS_NEAR_LIGHT_SHARE", "0"}});
-  const auto bend_shipped = CompileAttila("sss_bend_short.cs_5_0.hlsl", {});
+  const Defines bend_own = {{"BEND_SSS_NEAR_LIGHT_SHARE", "0"}, {"BEND_SSS_TEST_FAR_CASTS", "1"}};
+  const auto bend_skip = CompileAttila("sss_bend_short.cs_5_0.hlsl", bend_own);
+  const auto bend_noskip = CompileAttila("sss_bend_short_noskip.cs_5_0.hlsl", bend_own);
+  const auto bend_shipped = CompileAttila("sss_bend_short.cs_5_0.hlsl", {{"BEND_SSS_TEST_FAR_CASTS", "1"}});
   const auto bend_writes = CompileAttila("sss_bend_short_noskip.cs_5_0.hlsl",
-                                         {{"BEND_SSS_NEAR_LIGHT_SHARE", "0"}, {"BEND_SSS_ALL_WRITES", "1"}, {"BEND_SSS_TEST_DISPATCH_WRITES", "1"}});
+                                         {{"BEND_SSS_NEAR_LIGHT_SHARE", "0"}, {"BEND_SSS_TEST_FAR_CASTS", "1"}, {"BEND_SSS_ALL_WRITES", "1"},
+                                          {"BEND_SSS_TEST_DISPATCH_WRITES", "1"}});
   const std::string folder = ca_header.substr(0, ca_header.find_last_of("\\/"));
   const auto ca = Compile(CA_WRAPPER, "ca_wrapper", folder, "cs", {}, ca_header);
   if (!setup || !bend_skip || !bend_noskip || !bend_shipped || !bend_writes || !ca) return 3;

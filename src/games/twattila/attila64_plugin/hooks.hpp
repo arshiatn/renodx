@@ -30,6 +30,7 @@
 #include "battle_core.hpp"
 #include "battle_step.hpp"
 #include "early_sort.hpp"
+#include "effect_calls.hpp"
 #include "effect_times.hpp"
 #include "formation_sort.hpp"
 #include "game_code.hpp"
@@ -45,6 +46,7 @@
 #include "soldier_pool.hpp"
 #include "soldier_runs.hpp"
 #include "trampoline.hpp"
+#include "wait_count.hpp"
 
 // The plugin's hooks on game code: the shared block, the callback guard and the hook bodies. The game calls them with
 // its own (Linux) calling convention; they call the add-on's callbacks and the plugin's own code with the Windows one.
@@ -124,8 +126,10 @@ static NearCodeWatch near_code_watch;
 // 3320190 and 3321de0). The soldier identity row's submit hook keeps a frame around the game's submit while the row
 // works, and no frame above its site or above its one caller, the parallel loop's body, catches (gates a56ad0 and
 // a5a9b0); its instance hook leaves none (gate 34185f0). The effect walk hook leaves none but with the test key
-// EffectsTimes, whose clock stands around the game's walk (gate 32fbf60). The soldier runs row's two loop hooks keep one around their copy of
-// the game's loop while the row plays a chunk, and no frame above either site catches (gates 354ba30 and 354b670).
+// EffectsTimes, whose clock stands around the game's walk (gate 32fbf60); the type call inside that walk the same, and
+// the particle add (effect_calls.hpp) calls no game code but by a tail call. The soldier runs row's two loop hooks keep
+// one around their copy of the game's loop while the row plays a chunk, and no frame above either site catches (gates
+// 354ba30 and 354b670).
 // The early soldier sort's two entries (early_sort.hpp SceneUpdateEntry, NodeFreeEntry; sites and a step of their own)
 // pass on by a tail call; before it they call the game's task start and task wait under a frame of ours, and no frame
 // above either site catches (gates 30b5e20 and 33f9840).
@@ -158,6 +162,8 @@ using CampaignTreeFn = void*(ATTILA64_GAME_CALL*)(const uint8_t* node, const uin
                                                   uintptr_t fourth, uintptr_t fifth, uintptr_t sixth, float first_float,
                                                   float second_float) noexcept;
 using EffectWalkFn = void(ATTILA64_GAME_CALL*)(uint8_t* node, float first_float, float second_float) noexcept;
+// The walk's update of one effect type: the type, then the time, the wind and the camera it hands to every effect.
+using EffectTypeFn = void(ATTILA64_GAME_CALL*)(uint8_t* type, void* time, void* wind, void* camera) noexcept;
 // The game's compare of two counted strings (lengths, then bytes): it only reads, and the order does not matter.
 // The view pass (the render's context, viewport and cube face; `face` a whole register so that it reaches the game as it
 // came), an effects node's update and its visible particle sum.
@@ -397,7 +403,7 @@ static std::atomic_bool grass_draw_code_read = false;
 // The soldier draw's per-soldier record (r13 at the sprite site), and the display tables it points at: four sprite
 // distances by the soldier's size (0-3; a size past 3 takes 0's), their fade widths 0x10 after them.
 inline constexpr size_t SOLDIER_DISPLAY = 0xc8;
-inline constexpr size_t SOLDIER_FLAGS = 0x11c;  // a byte
+inline constexpr size_t SOLDIER_FLAGS = soldier_id::RECORD_FLAGS;  // a byte
 // Bit 0 clear = dead, from one reader in the game's code: the function at 0xa56720 takes this record (rdx, kept in
 // rbx) and, only with the bit clear (0xa56786), divides the record's float at +0x118 by a game constant (0x4e8861c)
 // (elf_sites_test holds the test, the read and the divide). The 32-bit game's flags bit 0 is the same rule. Nothing
@@ -440,9 +446,10 @@ struct CallbackScope {
 //
 // The mode is two bits of core_wanted (plugin_block.h): Off = no CORE_EFFECTS, Automatic = both, On = CORE_EFFECTS
 // alone. Each walk sets the game's flag for the update the walk then runs: Off = the loader's value, On = 1,
-// Automatic = this node's state by the rule below. The flag is stored only when the target is not the plugin's last
-// store, or at the first deciding walk in a new mode that is not Off (the loader's own switches may have changed the
-// byte meanwhile; they are not supported in Automatic and On). In Off the plugin stores only to undo its own store.
+// Automatic = per effect type, or this node's state, by the rule below. The flag is stored only when the target is not
+// the plugin's last store, or at the first deciding walk in a new mode that is not Off (the loader's own switches may
+// have changed the byte meanwhile; they are not supported in Automatic and On). In Off the plugin stores only to undo
+// its own store.
 enum EffectsMode : uint8_t {
   EFFECTS_OFF,
   EFFECTS_AUTOMATIC,
@@ -453,8 +460,9 @@ inline constexpr std::array<const char*, 3> EFFECTS_MODE_WORDS = {"Off", "Automa
   if ((wanted & CORE_EFFECTS) == 0) return EFFECTS_OFF;
   return ((wanted & CORE_EFFECTS_AUTO) != 0) ? EFFECTS_AUTOMATIC : EFFECTS_ON;
 }
-// The Automatic rule, the 32-bit add-on's (src/games/twattila/effect_update.hpp, its UnitRule and Automatic L1 note):
-// each walk sums the node's effect instances with the game's own slot test; the node runs parallel from AUTO_ON
+// In Automatic each effect type decides (EffectTypeEntry); with INI_EFFECT_TYPE_LIMIT 0, or without that hook, the node
+// does. The node's rule is the 32-bit add-on's (src/games/twattila/effect_update.hpp, its UnitRule and Automatic L1
+// note): each walk sums the node's effect instances with the game's own slot test; the node runs parallel from AUTO_ON
 // instances on and serial again below AUTO_OFF, never below AUTO_FLOOR; a table with more slots than TABLE_SLOT_LIMIT
 // (particle_ahead.hpp) is not summed. The four numbers are that file's, measured on the 32-bit game's own parallel
 // walk: no 64-bit number exists yet. Deviations from it, ours: the state is per node (that file has one walk state: its walk has one node),
@@ -482,6 +490,13 @@ struct EffectWalk {
   bool change_logged = false;      // the first state change's line carries the table's capacity and the sum's time
   bool node_limit_logged = false;
   bool slot_limit_logged = false;
+  bool type_logged = false;
+  // This walk's types decide where they run (EffectTypeEntry): set at the walk's start, so a mode that changes while it
+  // runs changes the next one. Then `stored` is the last type's.
+  bool by_type = false;
+  // From how many effects on a type runs on all cores in Automatic; 0: the rule per node. Written at the game's start,
+  // before effects_offered, with the type call's hook in.
+  uint32_t type_limit = 0;
   // The rule's two numbers: written at init (ApplyEffectsLimitKey), before effects_offered.
   uint32_t auto_on = AUTO_ON;
   uint32_t auto_off = AUTO_OFF;
@@ -944,7 +959,7 @@ static ATTILA64_GAME_CALL void CountedSubmit(void* mesh, void* context, void* vi
                                              uint32_t count, void* buffer, uint32_t* start, uint32_t flags, void* state,
                                              uint32_t skip_draw) {
   if (count != 0) {
-    count = soldier_runs::ExpandRuns(mesh, count);
+    count = soldier_runs::ExpandRuns(mesh, count, start);
   }
   [[clang::musttail]] return reinterpret_cast<MeshSubmitFn>(soldier_runs::MESH_SUBMIT)(
       mesh, context, view, technique, dirty, count, buffer, start, flags, state, skip_draw);
@@ -1645,6 +1660,7 @@ static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
     [[clang::musttail]] return original(node);
   }
 
+  wait_count::Frame(&wait_count::node_join, *loader);
   using battle_step::At;
   // A list's count and its parts' used fields, as the game zeroes them: the 11 lists and the node's own.
   const auto zero_parts = [](void* list) {
@@ -1730,15 +1746,19 @@ static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
       WakeByAddressAll(&state->phase);
       node_clears::RunChunks(false);
       // The join: every chunk is claimed by now; the wait is for chunks in flight on the pool's threads.
+      wait_count::Wait join(&wait_count::node_join, &wait_count::node_join);
       for (uint32_t spins = 0; state->done.load(std::memory_order_acquire) != chunks; ++spins) {
         if (spins < node_clears::JOIN_SPINS) {
           _mm_pause();
         } else if (spins < node_clears::JOIN_YIELDS) {
+          join.Yields();
           SwitchToThread();
         } else {
+          join.Sleeps();
           Sleep(0);
         }
       }
+      join.End();
       // The meshes with a dirty list, in list order: their merges work, with the game's heap calls in its order.
       if (state->any_deferred.load(std::memory_order_relaxed)) {
         for (uint32_t index = 0; index < count; ++index) {
@@ -1843,7 +1863,8 @@ static void ApplyEffectsLimitKey(int key) noexcept {
   }
   effect_walk.auto_on = static_cast<uint32_t>(key);
   effect_walk.auto_off = std::max(effect_walk.auto_on * 4 / 5, AUTO_FLOOR);
-  loader->log("renodx_attila64: parallel effects: Automatic on from %u, off below %u (test key EffectsLimit)",
+  loader->log("renodx_attila64: parallel effects: Automatic on from %u, off below %u (test key EffectsLimit, only with "
+              "EffectKindLimit 0)",
               effect_walk.auto_on, effect_walk.auto_off);
 }
 
@@ -1881,7 +1902,11 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
     // A walk that cannot decide (a node beyond the entries, a table above the limit) leaves the flag and the last mode
     // as they are, so the first store of a new mode waits for a walk that can.
     bool decided = true;
-    if (mode == EFFECTS_AUTOMATIC) {
+    walk->by_type = (mode == EFFECTS_AUTOMATIC && walk->type_limit != 0);
+    if (walk->by_type) {
+      // One effect after the other until a type says otherwise; between two such walks the flag stays the last type's.
+      target = ((walk->mode == mode) ? walk->stored : 0);
+    } else if (mode == EFFECTS_AUTOMATIC) {
       ++walk->walks;
       auto state = std::ranges::find(walk->nodes, node, &EffectNode::node);
       if (state == walk->nodes.end()) {
@@ -1952,7 +1977,7 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
   if (on_walk_thread && effect_times::state.on) {
     // The test key's frame around the game's walk: no frame above the site catches (gate 32fbf60).
     effect_times::TimeWalk(node, EFFECTS_MODE_WORDS[EffectsModeOf(block.core_wanted.load(std::memory_order_relaxed))],
-                           *loader, [node, first_float, second_float]() noexcept {
+                           effect_walk.by_type, *loader, [node, first_float, second_float]() noexcept {
                              reinterpret_cast<EffectWalkFn>(originals[LABEL_EFFECT_WALK_ENTRY])(node, first_float,
                                                                                                second_float);
                            });
@@ -1960,6 +1985,35 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
   }
   [[clang::musttail]] return reinterpret_cast<EffectWalkFn>(originals[LABEL_EFFECT_WALK_ENTRY])(node, first_float,
                                                                                              second_float);
+}
+
+// The walk's call of the per-type update (effect_calls.hpp TYPE_CALL), once per effect type of the node: in Automatic by
+// type the game's flag for this type, which its update reads once on this thread before it hands anything out. Then the
+// game's update with its own frame. A walk on another thread leaves all of it alone, as EffectWalkEntry does.
+static ATTILA64_GAME_CALL void EffectTypeEntry(uint8_t* type, void* time, void* wind, void* camera) {
+  const auto update = reinterpret_cast<EffectTypeFn>(effect_calls::GAME_TYPE_UPDATE);
+  if (GetCurrentThreadId() == effect_walk_thread.load(std::memory_order_relaxed)) {
+    const uint32_t effects = *reinterpret_cast<const uint32_t*>(type + EFFECT_TYPE_COUNT);
+    if (EffectWalk* walk = &effect_walk; walk->by_type) {
+      const uint8_t target = ((effects >= walk->type_limit && !effect_calls::RunsAlone(type, effects)) ? 1 : 0);
+      if (target != walk->stored) {
+        *reinterpret_cast<uint8_t*>(EFFECT_FLAG) = target;
+        walk->stored = target;
+      }
+      if (target != 0 && !walk->type_logged) {
+        walk->type_logged = true;
+        loader->log("renodx_attila64: parallel effects: first effect type on all cores (%u effects, from %u)", effects,
+                    walk->type_limit);
+      }
+    }
+    if (effect_times::state.on) {
+      // The test key's frame, inside the one around the walk.
+      update(type, time, wind, camera);
+      effect_times::CountType(effects);
+      return;
+    }
+  }
+  [[clang::musttail]] return update(type, time, wind, camera);
 }
 
 // The add-on's value key CachedParticleCount and the check mode at init, with the particle sum row's hooks in, and
@@ -1988,6 +2042,7 @@ static ATTILA64_GAME_CALL void ParticlePassEntry(void* render, void* context, co
       frame_thread = thread;
     }
     if (frame_thread == thread) {
+      wait_count::Frame(&wait_count::particle_fence, *loader);
       ParticleSum* sum = &particle_sum;
       ++sum->frames;
       if (sum->check ? (sum->frames % CHECK_LINE_FRAMES == 0)
@@ -2326,11 +2381,11 @@ static ATTILA64_GAME_CALL uintptr_t LightDefinitionEntry(uint8_t* node, uintptr_
 
 // ROW_SOLDIER_ID: the submit of one soldier's drawing, on one of the game's worker threads. The row works with its
 // memory, while the add-on wants it or the log still takes rows. Then the instances the game adds inside the call are
-// this soldier's (SkinnedAddEntry, RigidPartHandler), and after it the soldier's movement and its sprite's key are kept.
-// The thread's outer submit is put back, not cleared [OURS: a submit run inside another leaves the outer one's later
-// adds its own]. An instance of another task the thread ran inside a submit would be keyed as the soldier's: no
-// direct call from the submit or from the model, instance and mesh adds reaches the game's task-group wait (where a
-// waiting worker runs other tasks); their virtual calls are not followed, and the log does not hold the keys.
+// this soldier's (SkinnedAddEntry, RigidPartHandler), and after it the soldier's movement and, where it was drawn as a
+// card, its card's key are kept. The thread's outer submit is put back, not cleared: a submit run inside another leaves
+// the outer one's later adds its own. An instance of another task the thread ran inside a submit would be keyed as the
+// soldier's: no direct call from the submit or from the model, instance and mesh adds reaches the game's task-group wait
+// (where a waiting worker runs other tasks); their virtual calls are not followed, and the log does not hold the keys.
 static ATTILA64_GAME_CALL void SoldierSubmitEntry(const uint8_t* display, const void* soldier, const uint8_t* record,
                                                   uintptr_t handle, const float* first, const float* second, float third,
                                                   float fourth, uintptr_t flag) {
@@ -2373,7 +2428,8 @@ inline constexpr auto RIGID_PART_ADDS = std::to_array<uint64_t>(
 // Where the final rows stand in the rigid model add's frame, from the game's rsp at both sites.
 inline constexpr uintptr_t RIGID_PART_ROWS = 0x250;
 
-// ROW_SOLDIER_ID: a rigid part of a model is added. The rigid model add hands each of its meshes the rows it computed
+// ROW_SOLDIER_ID with its test arm INI_SOLDIER_ID_RIGID (without it both sites keep the game's bytes: nobody reads the
+// rigid parts' keys): a rigid part of a model is added. The rigid model add hands each of its meshes the rows it computed
 // for that mesh (the model's, by the part's override or the mesh's pivot); both sites stand right before those two
 // calls: the mesh in rdi, its class's add in rax, the 12 final row floats at the game's rsp + RIGID_PART_ROWS (the call
 // hands them over in rdx). Called only inside a soldier's submit on this thread (its gate, MID_SITE_GATES), so they are

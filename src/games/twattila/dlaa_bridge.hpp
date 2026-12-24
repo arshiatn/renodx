@@ -44,6 +44,7 @@
 #include "../../utils/log.hpp"
 #include "./dlaa_bridge.h"
 #include "./frame_trace.hpp"
+#include "./module_version.hpp"
 
 // The addon's side of the DLAA bridge (dlaa_bridge.h): on first use the 64-bit helper (renodx-tw-dlaa64.exe next to
 // the addon) is started in a job that ends it with the game; the inputs (this frame linear, its depth and motion), the
@@ -81,7 +82,8 @@ struct TraceRequest {
   uint32_t width = 0;  // the render size (the textures' top-left)
   uint32_t height = 0;
   std::span<const RtCapture> captures;
-  std::span<const uint32_t> slices;  // as the captures
+  std::span<const uint32_t> slices;  // as the captures: each one's mask (RT_MASK_*)
+  std::span<const float> cutoffs;    // and its alpha cut-off
   std::span<const uint64_t> drawn;
   // v9, with RT_LOCAL_LIGHTS: the local lights (world position, reach in metres; RT_MAX_LIGHTS at most).
   std::span<const std::array<float, 4>> lights;
@@ -95,6 +97,7 @@ struct TraceRequest {
   // v16: the compact draws and the cluster sets new to the helper, each one's data as `new_set_data` (copied into the
   // second mapping, the offsets packed there; once the helper answered the last request it no longer reads it).
   std::span<const RtCompactDraw> compact;
+  std::span<const float> compact_cutoffs;  // as `compact`
   std::span<const RtClusterSet> new_sets;
   std::span<const std::span<const uint8_t>> new_set_data;
   float light_size = 0.f;     // v18: the local lights' radius (metres) for soft shadows under Ray Reconstruction
@@ -104,7 +107,6 @@ struct TraceRequest {
   float grass_range = 0.f;  // Shared::rt_grass_range: grass (placed or drawn) farther (metres) out of the scene (0: all of it in)
   float units_range = 0.f;  // Shared::rt_units_range: RT_UNIT draws' instances farther (metres) out of the scene (0: all in)
   uint32_t scene_flags = 0;  // Shared::rt_scene_flags: RT_SCENE_*
-  float leaf_cutoff = 0.f;   // Shared::rt_leaf_cutoff: RT_OWN_CUTOFF's alpha cut-off (0: the helper's 0.5)
   uint32_t di_flags = 0;     // Shared::rt_di_flags: RT_DI_LIGHTS when this frame asks Path-Traced Torch Light
   std::span<const RtLight> all_lights;  // v46, Torch and Fire Lights "All": RT_LISTED_LIGHTS at most; empty: only `lights`
   float middle_grey = 0.f;              // Shared::rt_middle_grey
@@ -226,6 +228,7 @@ struct PrepareOptions {
   // `bridge.rt_di_light`. RENODX_TW_DI_NO_SURFACE=1 (test switch) leaves the light surface out (handle 0: the helper runs
   // no DI, rt_di_ok reads 0).
   bool torch_di = false;
+  bool geo_normal = false;  // `bridge.rt_geo_normal` (Shared::rt_geo_normal), with ray tracing
   bool fog_smoke = false;  // `bridge.rt_smoke_map` and `bridge.rt_smoke_views` (Fog Shadows with Smoke Shadows), with ray tracing
   bool fsr_masks = false;  // `bridge.fsr_masks` (Shared::fsr_masks), with FSR
   // Late light's (Shared::rt_late_depth and the three after it), with ray tracing: `bridge.rt_late_*`.
@@ -361,6 +364,7 @@ struct Bridge {
   // Ray tracing's (made when it is on): the vertex texture, world positions, the sun in; the visibilities out.
   Texture rt_vertices;
   Texture rt_positions;
+  Texture rt_geo_normal;  // PrepareOptions::geo_normal's (none: refused, the rest of the set stays)
   Texture rt_sun;
   Texture rt_visibility;
   Texture rt_ambient;
@@ -410,10 +414,6 @@ struct Bridge {
   Texture fg_haze;
   PrepareOptions options;
   bool reflections = false;
-  // The leaves' opacity masks (an RT_ATLAS_SLICES texture array, made with the first ray tracing textures and kept
-  // across sizes: shared with the helper again with every set; `rt_atlas_generation` counts the arrays made).
-  Texture rt_atlas;
-  uint32_t rt_atlas_generation = 0;
   bool ray_tracing = false;
   bool details = false;  // Log Details (RT_DETAILS)
   // Frame generation's (made when it is on): the presented frame and the HUD-less frame, in fg_format (the swap chain's;
@@ -427,7 +427,7 @@ struct Bridge {
   uint64_t value = 0;
   bool answered = false;  // the helper's first answer came (NVIDIA's set-up: up to seconds)
   uint64_t warming_since = 0;  // QueryUnbiasedInterruptTime when WarmAhead first saw the helper start or warm (0: it does not)
-  bool warming_rays = false;   // ray tracing asked for since then (turned off meanwhile, its making goes on)
+  uint64_t warming_said_ms = 0;  // since then: when the log last said that it still starts (0: not yet)
   // R-863 (grs_first_frame v6): a request that may open the helper's devices (a set's first, a kind's first or one idle
   // past STEADY_GAP_MS) unanswered in OPEN_FIRST_MS, as on a cold shader cache (NVIDIA's DXCache empty after an update, a
   // new driver or a cleared cache). Frames go on without the helper until its late answer (PollOpening), OPEN_BUDGET_MS
@@ -510,6 +510,9 @@ inline bool AmbientDenoisedElsewhere() {
 // (RT_SCENE_TRACE_MOTION). None: nothing written, no flag.
 using BeforeTrace = bool (*)(ID3D11DeviceContext* context);
 static std::atomic<BeforeTrace> before_trace = nullptr;
+// Inside a trace request's fill (the helper's last answer is in, its next read not yet asked for): the masks' and hit materials'
+// list and the helper's answer to it (hit_texture_pages.hpp Fill).
+static std::atomic<void (*)()> fill_trace = nullptr;
 
 // The game's GPU's PCI vendor (ReadGpuVendor at the add-on's first present; 0: not known, no DXGI adapter found yet).
 inline std::atomic<uint32_t> gpu_vendor = 0;
@@ -729,12 +732,49 @@ inline bool Start(ID3D11Device* device) {
 
   const std::wstring path = internal::HelperPath();
   // "restarts <n>": the fresh helpers so far, which decide whether this one ends for another after a GPU reset.
+  // "warm_whole": a harness's (first_answer_ms) also waits for ray tracing's programs before its first answer.
   std::wstring command = L"\"" + path + L"\" " + std::to_wstring(GetCurrentProcessId()) + L" restarts "
-                        + std::to_wstring(bridge.restarts);
-  STARTUPINFOW startup = {.cb = sizeof(STARTUPINFOW)};
-  if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
-                      nullptr, &startup, &information)) {
-    return fail_start("DLAA: renodx-tw-dlaa64.exe not found next to the addon.");
+                        + std::to_wstring(bridge.restarts) + (first_answer_ms != 0 ? L" warm_whole" : L"");
+  // Windows' own libraries come from Windows' folder, whatever their names (Microsoft's PreferSystem32Images; it counts only
+  // from a process's creation on), and with them the Visual C++ runtime of the vendors' DLLs: only when Windows' is at least
+  // as new as one in the game's folder (Firefox's launcher compares the two likewise). Else, and on a Windows that refuses the
+  // policy, the helper's own list at its start (dlaa_helper/main.cpp) answers alone.
+  const auto runtime_version = [](const std::wstring& folder) {
+    std::optional<std::array<uint16_t, 4>> version;
+    if (const HMODULE file = LoadLibraryExW((folder + L"msvcp140.dll").c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE); file != nullptr) {
+      version = ModuleFileVersion(file);
+      FreeLibrary(file);
+    }
+    return version;
+  };
+  std::wstring windows(MAX_PATH, L'\0');
+  windows.resize(GetSystemWindowsDirectoryW(windows.data(), MAX_PATH));
+  // The 64-bit helper's System32, which a 32-bit game sees as Sysnative.
+  const auto windows_runtime = runtime_version(windows + ((sizeof(void*) == 4) ? L"\\Sysnative\\" : L"\\System32\\"));
+  bool started = false;
+  if (!windows_runtime.has_value() || runtime_version(path.substr(0, path.find_last_of(L"\\/") + 1)) <= windows_runtime) {
+    alignas(std::max_align_t) std::array<std::byte, 128> attribute_storage = {};
+    auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attribute_storage.data());
+    SIZE_T attribute_size = attribute_storage.size();
+    if (InitializeProcThreadAttributeList(attributes, 1, 0, &attribute_size)) {
+      DWORD64 policy = PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON;
+      STARTUPINFOEXW startup = {.StartupInfo = {.cb = sizeof(STARTUPINFOEXW)}, .lpAttributeList = attributes};
+      started = UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &policy, sizeof(policy), nullptr, nullptr)
+                && CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE,
+                                  CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+                                  &startup.StartupInfo, &information);
+      if (!started) {
+        renodx::utils::log::i("[Total War] DLAA: the helper starts without Windows' PreferSystem32Images policy (error ", GetLastError(), ").");
+      }
+      DeleteProcThreadAttributeList(attributes);
+    }
+  }
+  if (!started) {
+    STARTUPINFOW startup = {.cb = sizeof(STARTUPINFOW)};
+    if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
+                        nullptr, &startup, &information)) {
+      return fail_start("DLAA: renodx-tw-dlaa64.exe not found next to the addon.");
+    }
   }
   bridge.process = information.hProcess;
   // Ended with the game (the job's last handle closes with it). Without a job it still ends: it waits on the game's
@@ -1031,10 +1071,10 @@ struct SharedSet {
   std::array<uint64_t, RR_EXTRA_INPUTS> rr_extra = {};
   uint64_t rt_vertices = 0;
   uint64_t rt_positions = 0;
+  uint64_t rt_geo_normal = 0;
   uint64_t rt_sun = 0;
   uint64_t rt_visibility = 0;
   uint64_t rt_ambient = 0;
-  uint64_t rt_atlas = 0;
   uint64_t rt_light = 0;
   uint64_t rt_bounce = 0;
   uint64_t rt_light_mask = 0;
@@ -1100,10 +1140,10 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   std::ranges::copy(set.rr_extra, shared.rr_extra);
   shared.rt_vertices = set.rt_vertices;
   shared.rt_positions = set.rt_positions;
+  shared.rt_geo_normal = set.rt_geo_normal;
   shared.rt_sun = set.rt_sun;
   shared.rt_visibility = set.rt_visibility;
   shared.rt_ambient = set.rt_ambient;
-  shared.rt_atlas = set.rt_atlas;
   shared.rt_light = set.rt_light;
   shared.rt_bounce = set.rt_bounce;
   shared.rt_light_mask = set.rt_light_mask;
@@ -1162,10 +1202,15 @@ inline void PublishEmptySet() {
 // grs_first_frame v6 section 5 (ffr_'s tuning): the first block never above 5 s; the budget 180 s until a logged cold
 // open passes 60 s (then 3 x the slowest, never below 120 s).
 constexpr DWORD OPEN_FIRST_MS = 5000;
+// A slow start of the helper is said after SLOW_START_MS, then every SLOW_START_AGAIN_MS (WarmAhead).
 #if defined(RENODX_TW_TEST_OPEN_BUDGET)
-inline uint64_t OPEN_BUDGET_MS = 180000;  // tw_battle_start sets it
+inline uint64_t OPEN_BUDGET_MS = 180000;  // tw_battle_start sets them
+inline uint64_t SLOW_START_MS = 180000;
+inline uint64_t SLOW_START_AGAIN_MS = 60000;
 #else
 constexpr uint64_t OPEN_BUDGET_MS = 180000;
+constexpr uint64_t SLOW_START_MS = 180000;
+constexpr uint64_t SLOW_START_AGAIN_MS = 60000;
 #endif
 
 // The helper is still opening what a request asked for (Bridge::opening): DLAA, Ray Reconstruction, ray tracing and
@@ -1249,6 +1294,7 @@ inline void Release(bool tell_helper = false) {
   bridge.roughness = {};
   bridge.rt_vertices = {};
   bridge.rt_positions = {};
+  bridge.rt_geo_normal = {};
   bridge.rt_sun = {};
   bridge.rt_visibility = {};
   bridge.rt_ambient = {};
@@ -1304,7 +1350,6 @@ inline void Release(bool tell_helper = false) {
   }
   if (!tell_helper) {
     bridge.shot = {};
-    bridge.rt_atlas = {};
     bridge.device.Reset();
   }
 }
@@ -1320,6 +1365,7 @@ inline void Shutdown() {
   bridge.value = 0;
   bridge.answered = false;
   bridge.warming_since = 0;
+  bridge.warming_said_ms = 0;
   bridge.opening = {};
   bridge.reset_next = {};
   bridge.last_open_ms = 0;
@@ -1378,6 +1424,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.fg_haze = options.fg_haze && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS;
   options.environment = options.environment && reflections;
   options.torch_di = (options.torch_di || RecorderAsked()) && ray_tracing;
+  options.geo_normal = options.geo_normal && ray_tracing;
   options.fog_smoke = options.fog_smoke && ray_tracing;
   options.fsr_masks = options.fsr_masks && upscaler == UPSCALER_FSR;
   options.late_light = options.late_light && ray_tracing;
@@ -1450,6 +1497,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.roughness = {};
     bridge.rt_vertices = {};
     bridge.rt_positions = {};
+    bridge.rt_geo_normal = {};
     bridge.rt_sun = {};
     bridge.rt_visibility = {};
     bridge.rt_ambient = {};
@@ -1490,7 +1538,6 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.reconstruction_answered = false;
   };
   release_prepared();
-  if (bridge.device != device) bridge.rt_atlas = {};
   bridge.device = device;
   bridge.width = 0;
   // Staged until all are made: the helper never sees part of a set, and what it got of a failed one is closed there.
@@ -1569,36 +1616,6 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     *shared_handle = transfer(handle);
     return *shared_handle != 0;
   };
-  // The leaves' opacity masks: made once, shared again with every set.
-  const auto share_atlas = [&]() {
-    if (!bridge.rt_atlas.texture) {
-      const D3D11_TEXTURE2D_DESC desc = {
-          .Width = RT_ATLAS_SIZE,
-          .Height = RT_ATLAS_SIZE,
-          .MipLevels = 1,
-          .ArraySize = RT_ATLAS_SLICES,
-          .Format = DXGI_FORMAT_R8_UNORM,
-          .SampleDesc = {.Count = 1},
-          .Usage = D3D11_USAGE_DEFAULT,
-          .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
-          .MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED,
-      };
-      if (FAILED(device->CreateTexture2D(&desc, nullptr, bridge.rt_atlas.texture.GetAddressOf()))
-          || FAILED(device->CreateUnorderedAccessView(bridge.rt_atlas.texture.Get(), nullptr, bridge.rt_atlas.uav.GetAddressOf()))) {
-        bridge.rt_atlas = {};
-        return false;
-      }
-      ++bridge.rt_atlas_generation;
-    }
-    ComPtr<IDXGIResource1> resource;
-    HANDLE handle = nullptr;
-    if (FAILED(bridge.rt_atlas.texture.As(&resource))
-        || FAILED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &handle))) {
-      return false;
-    }
-    shared.rt_atlas = transfer(handle);
-    return shared.rt_atlas != 0;
-  };
   const auto make_extra = [&] {
     static constexpr std::array<DXGI_FORMAT, RR_EXTRA_INPUTS> FORMATS = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
                                                                          DXGI_FORMAT_R16_FLOAT};
@@ -1655,8 +1672,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                             && make(DXGI_FORMAT_R32_UINT, &bridge.rt_light_mask, &shared.rt_light_mask, width, height + LightTileRows(height))
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_fog, &shared.rt_fog, (width + 3) / 4, (height + 3) / 4)
                             && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_fog_lights, &shared.rt_fog_lights, (width + 3) / 4, (height + 3) / 4)
-                            && make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.rt_tint, &shared.rt_tint)
-                            && share_atlas()))
+                            && make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.rt_tint, &shared.rt_tint)))
                     && (!reflections
                         || (make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_reflection, &shared.rt_reflection)
                             && make(options.environment ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R8_UNORM, &bridge.rt_specular, &shared.rt_specular)
@@ -1738,6 +1754,11 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     return false;
   };
   if (!made) return fail("DLAA: the shared textures could not be made.", true);
+  if (options.geo_normal && !make(DXGI_FORMAT_R32_UINT, &bridge.rt_geo_normal, &shared.rt_geo_normal)) {
+    renodx::utils::log::w("[Total War] DLAA: the drawn normals' texture could not be shared: the rays' normals come from the neighbouring pixels.");
+    bridge.rt_geo_normal = {};
+    shared.rt_geo_normal = 0;
+  }
   // Late light's, after all a set needs: without them the water keeps the game's light.
   if (options.late_light) {
     const size_t transferred_before = transferred_count;
@@ -1829,26 +1850,33 @@ inline void WarmAhead(ID3D11Device* device, uint32_t features, uint32_t upscaler
     return;
   }
   auto& shared = *bridge.shared;
-  // A start or a warm-up that never ends is given up after an opening's time, as inside a request (PollOpening), also when
-  // nothing is left to make meanwhile (another anti-aliasing picked): until its end was seen.
+  // A slow start or warm-up is waited for without a limit, the game going on without the helper meanwhile; never ended, never
+  // started a second time [NV: RTX Remix's own helper program, bridge-remix 7dbbd37 global_options.h:400 disableTimeouts true,
+  // d3d9_lss.cpp:166 InitServer]. The log says it, also when nothing is left to make meanwhile (another anti-aliasing picked):
+  // the helper's processor time growing, the driver compiles; none, it hangs.
   if (const uint32_t ready = std::atomic_ref(shared.ready).load(std::memory_order_acquire); ready != 0 && ready != READY_WARMING) {
     bridge.warming_since = 0;
+    if (std::exchange(bridge.warming_said_ms, 0) != 0) {
+      bridge.status = shared.status;
+    }
   } else {
     ULONGLONG now = 0;
     QueryUnbiasedInterruptTime(&now);
     if (bridge.warming_since == 0) {
       bridge.warming_since = now;
-      bridge.warming_rays = false;
     }
-    bridge.warming_rays = bridge.warming_rays || (features & WARM_RAY_TRACING) != 0;
-    // Ray tracing's pipelines after a new driver come from threads of the lowest priority (R-2595: over 40 s on 32 processors,
-    // minutes on 4 cores beside a loading game): five times the time [OURS: not measured on a slow processor; Remix waits without
-    // a limit, which hides a hanging start].
-    if ((now - bridge.warming_since) / 10000 >= OPEN_BUDGET_MS * (bridge.warming_rays ? 5 : 1)) {
-      // The watcher ends the helper.
-      bridge.watchdog.failed.store(true);
-      internal::Fail(std::format("DLAA: the helper did not start in {} s (off).", (now - bridge.warming_since) / 10000000));
-      return;
+    const uint64_t warming_ms = (now - bridge.warming_since) / 10000;
+    if (warming_ms >= (bridge.warming_said_ms == 0 ? SLOW_START_MS : bridge.warming_said_ms + SLOW_START_AGAIN_MS)) {
+      bridge.warming_said_ms = warming_ms;
+      FILETIME created = {};
+      FILETIME exited = {};
+      FILETIME kernel = {};
+      FILETIME user = {};
+      GetProcessTimes(bridge.process, &created, &exited, &kernel, &user);
+      const auto seconds = [](FILETIME time) { return ((uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime) / 10'000'000; };
+      renodx::utils::log::i(std::format("[Total War] DLAA: the helper still starts after {} s ({} s of processor time).", warming_ms / 1000,
+                                        seconds(kernel) + seconds(user)));
+      bridge.status = std::format("DLAA: still starting ({} min). It switches on by itself when it is ready.", warming_ms / 60000);
     }
   }
   // The helper reads the block inside the request that opens: told at a later present.
@@ -1915,6 +1943,9 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   shared.render_sizes_request = 0;
   fill(&shared);
   if (traces) {
+    if (const auto fill_pages = fill_trace.load(); fill_pages != nullptr) {
+      fill_pages();
+    }
     // Of this request, whichever trace it is: the scene flags stay from the last scene request, which may be a frame's ago.
     shared.rt_scene_flags = (shared.rt_scene_flags & ~RT_SCENE_TRACE_MOTION) | (trace_motion ? RT_SCENE_TRACE_MOTION : 0u);
   }
@@ -2006,7 +2037,6 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_grass_range = request.grass_range;
     shared->rt_units_range = request.units_range;
     shared->rt_scene_flags = request.scene_flags | RT_SCENE_JITTER;
-    shared->rt_leaf_cutoff = request.leaf_cutoff;
     shared->rt_di_flags = request.di_flags;
     shared->rt_frame = request.frame;
     shared->rt_width = request.width;
@@ -2015,6 +2045,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     std::copy_n(request.captures.begin(), shared->rt_capture_count, shared->rt_captures);
     std::fill_n(shared->rt_capture_slices, shared->rt_capture_count, 0u);
     std::copy_n(request.slices.begin(), std::min<size_t>(request.slices.size(), shared->rt_capture_count), shared->rt_capture_slices);
+    std::fill_n(shared->rt_capture_cutoffs, shared->rt_capture_count, 0.f);
+    std::copy_n(request.cutoffs.begin(), std::min<size_t>(request.cutoffs.size(), shared->rt_capture_count), shared->rt_capture_cutoffs);
     shared->rt_drawn_count = static_cast<uint32_t>(std::min<size_t>(request.drawn.size(), RT_DRAWN));
     std::copy_n(request.drawn.begin(), shared->rt_drawn_count, shared->rt_drawn);
     shared->rt_light_count = static_cast<uint32_t>(std::min<size_t>(request.lights.size(), RT_ALL_LIGHTS));
@@ -2042,6 +2074,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     std::copy_n(request.placements.begin(), shared->rt_placement_count, shared->rt_placements);
     shared->rt_compact_count = static_cast<uint32_t>(std::min<size_t>(request.compact.size(), RT_COMPACT_DRAWS));
     std::copy_n(request.compact.begin(), shared->rt_compact_count, shared->rt_compact);
+    std::fill_n(shared->rt_compact_cutoffs, shared->rt_compact_count, 0.f);
+    std::copy_n(request.compact_cutoffs.begin(), std::min<size_t>(request.compact_cutoffs.size(), shared->rt_compact_count), shared->rt_compact_cutoffs);
     shared->rt_new_set_count = 0;
     uint32_t offset = 0;
     for (size_t index = 0; index < std::min({request.new_sets.size(), request.new_set_data.size(), size_t{RT_NEW_SETS}}); ++index) {
@@ -2307,6 +2341,11 @@ inline bool TraceLate(ID3D11DeviceContext* context, const LateRequest& request) 
 // The helper's last ray tracing status (one line).
 inline std::string TraceStatus() {
   return (bridge.shared != nullptr) ? std::string(bridge.shared->rt_status) : std::string();
+}
+
+// The helper still makes ray tracing's device or programs (its main.cpp scene_status): no trace runs yet, their count grows.
+inline bool TraceStarting() {
+  return bridge.shared != nullptr && std::string_view(bridge.shared->rt_status).starts_with("Ray tracing starts");
 }
 
 // False: only the HDR addon is installed (no renodx-tw-dlaa64.exe next to it): no DLSS, frame generation or ray tracing.

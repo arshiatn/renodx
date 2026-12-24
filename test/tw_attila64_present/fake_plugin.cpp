@@ -22,8 +22,10 @@
 #include <windows.h>
 
 #include <atomic>
+#include <bit>
 #include <cstdio>
 #include <cstdlib>
+#include <new>
 #include <string_view>
 
 #include "src/games/twattila/attila64_plugin/plugin_block.h"
@@ -34,12 +36,12 @@ namespace plugin = twattila::attila64_plugin;
 
 plugin::Block block;
 std::atomic<unsigned> callback_calls = 0;
-// Campaign Tree Detail's engine value (tree_value 1): the game's 100 m, and whether anything wrote another value.
+// Campaign Tree Detail's engine value (tree_value 1): the game's 100 m, in memory of its own as the loader maps the game's (not in a
+// loaded image: engine_tweaks::Uninstall's image_only), and whether anything wrote another value.
 constexpr uint32_t TREE_LOD_GAME_BITS = 0x42c80000;
-std::atomic<uint32_t> tree_lod_bits = TREE_LOD_GAME_BITS;
+std::atomic<uint32_t>* tree_lod_bits = nullptr;  // made in DllMain, before the hooks' thread
 std::atomic_bool tree_lod_written = false;
 plugin::TweakSlot tree_lod_slot = {.name = "rigid_campaign_tree_lod",
-                                   .value_address = reinterpret_cast<uintptr_t>(&tree_lod_bits),
                                    .default_bits = TREE_LOD_GAME_BITS,
                                    .written_bits = TREE_LOD_GAME_BITS,
                                    .type = plugin::TWEAK_FLOAT,
@@ -53,7 +55,7 @@ bool pack_on_present = false;
 // only while callbacks holds the pointer of its pass_begin.
 DWORD WINAPI Hooks(void*) {
   for (;;) {
-    if (tree_lod_bits.load(std::memory_order_relaxed) != TREE_LOD_GAME_BITS) {
+    if (tree_lod_bits->load(std::memory_order_relaxed) != TREE_LOD_GAME_BITS) {
       tree_lod_written.store(true, std::memory_order_relaxed);
     }
     if (block.hooks_wanted.load(std::memory_order_relaxed) != 0) {
@@ -95,11 +97,18 @@ extern "C" __declspec(dllexport) void renodx_f7_pack_on_present() {
 
 // F7's own: whether Campaign Tree Detail's engine value was ever written (tree_value 1).
 extern "C" __declspec(dllexport) bool renodx_f7_tree_lod_written() {
-  return tree_lod_written.load() || tree_lod_bits.load() != TREE_LOD_GAME_BITS;
+  return tree_lod_written.load() || tree_lod_bits->load() != TREE_LOD_GAME_BITS;
 }
+
+// F7's own: Campaign Tree Detail's engine value now (tree_value 1), in metres.
+extern "C" __declspec(dllexport) float renodx_f7_tree_lod_metres() { return std::bit_cast<float>(tree_lod_bits->load()); }
 
 BOOL APIENTRY DllMain(HMODULE, DWORD reason, LPVOID) {
   if (reason != DLL_PROCESS_ATTACH) return TRUE;
+  void* const mapped = VirtualAlloc(nullptr, sizeof(*tree_lod_bits), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  if (mapped == nullptr) return FALSE;
+  tree_lod_bits = new (mapped) std::atomic<uint32_t>(TREE_LOD_GAME_BITS);
+  tree_lod_slot.value_address = reinterpret_cast<uintptr_t>(tree_lod_bits);
   char value[64] = {};
   unsigned status = plugin::STATUS_READY;
   unsigned rows = 3;

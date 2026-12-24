@@ -2,9 +2,10 @@
 // for the processor's bakes (rt_micromap_texels.hpp), RTX Remix's [NV: rtx_opacity_micromap_manager.cpp:820-863, :957-986, MIT]:
 // 1. ten triangles whose answer is known;
 // 2. 10,000 triangles (random, tiny, up to 4 texture widths, long and thin, far from 0, not finite) at the levels 8, 6 and 5 of
-//    512 x 512 texels: the same corners to the bit, the same count, unknown opaque exactly at the refused ones' indices;
+//    512 x 512 texels, and at level 8 of 2048 x 256 with at most 100,000 texels in a triangle's box: the same corners to the bit, the same
+//    count, unknown opaque exactly at the refused ones' indices;
 // 3. a mesh keeps its micromaps from 75 % kept triangles on.
-// CONTROL, must fail: the shader told one level less.
+// CONTROLS, must fail: the shader told one level less; without the limit.
 // omm_uvs.exe <rt_omm_uvs.cso>
 #include <windows.h>
 #include <d3d12.h>
@@ -30,7 +31,11 @@ using namespace twattila::dlaa_helper;
 
 namespace {
 
-constexpr uint32_t TEXELS = 512;
+struct Rule {
+  uint32_t level = 8;
+  std::array<uint32_t, 2> texels = {512, 512};
+  uint32_t texel_limit = UINT32_MAX;
+};
 constexpr uint32_t OTHER = 0x5Au;  // what the index buffer holds before: a kept triangle's stays
 
 ComPtr<ID3D12Device> device;
@@ -66,7 +71,7 @@ struct Result {
 };
 
 // The helper's two dispatches (BakeMicromapsOnGpu) over `corners` (three a triangle).
-Result Run(const std::vector<uint32_t>& corners, uint32_t level) {
+Result Run(const std::vector<uint32_t>& corners, const Rule& rule) {
   const uint32_t triangles = static_cast<uint32_t>(corners.size() / 3);
   const uint64_t corner_bytes = corners.size() * 4;
   const uint64_t index_bytes = uint64_t{triangles} * 4;
@@ -93,7 +98,7 @@ Result Run(const std::vector<uint32_t>& corners, uint32_t level) {
   list->SetPipelineState(pipeline.Get());
   list->SetComputeRootUnorderedAccessView(2, rest->GetGPUVirtualAddress() + index_bytes);
   for (const uint32_t indices : {0u, 1u}) {
-    const std::array<uint32_t, 8> constants = {triangles, indices, level, TEXELS};
+    const std::array<uint32_t, 8> constants = {triangles, indices, rule.level, rule.texels[0] | (rule.texels[1] << 16), rule.texel_limit};
     list->SetComputeRootShaderResourceView(0, (indices == 0) ? upload->GetGPUVirtualAddress() : written->GetGPUVirtualAddress());
     list->SetComputeRootUnorderedAccessView(1, (indices == 0) ? written->GetGPUVirtualAddress() : rest->GetGPUVirtualAddress());
     list->SetComputeRoot32BitConstants(3, 8, constants.data(), 0);
@@ -163,8 +168,9 @@ int main(int argc, char** argv) {
     std::array<float, 6> uv;
     uint32_t level;
     bool kept;
+    uint32_t texel_limit = UINT32_MAX;
   };
-  constexpr std::array<Known, 10> KNOWN = {{{"one texture width", {0.f, 0.f, 1.f, 0.f, 0.f, 1.f}, 8, true},
+  constexpr std::array<Known, 12> KNOWN = {{{"one texture width", {0.f, 0.f, 1.f, 0.f, 0.f, 1.f}, 8, true},
                                             {"two widths, tiled leaves", {0.f, 0.f, 2.f, 0.f, 0.f, 2.f}, 8, true},
                                             {"four widths", {0.f, 0.f, 4.f, 0.f, 0.f, 4.f}, 8, false},
                                             {"one width at level 5", {0.f, 0.f, 1.f, 0.f, 0.f, 1.f}, 5, false},
@@ -173,12 +179,14 @@ int main(int argc, char** argv) {
                                             {"no area", {0.3f, 0.3f, 0.3f, 0.3f, 0.3f, 0.3f}, 8, true},
                                             {"no number", {0.f, 0.f, NAN_VALUE, 0.f, 0.f, 1.f}, 8, false},
                                             {"infinite", {0.f, 0.f, 1.f, INFINITE_VALUE, 0.f, 1.f}, 8, false},
-                                            {"the largest halves", {-65504.f, 0.f, 65504.f, 0.f, 0.f, 1.f}, 8, false}}};
+                                            {"the largest halves", {-65504.f, 0.f, 65504.f, 0.f, 0.f, 1.f}, 8, false},
+                                            {"one width, 513 x 513 allowed", {0.f, 0.f, 1.f, 0.f, 0.f, 1.f}, 8, true, 513 * 513},
+                                            {"one width, a texel less allowed", {0.f, 0.f, 1.f, 0.f, 0.f, 1.f}, 8, false, (513 * 513) - 1}}};
   for (const Known& known : KNOWN) {
     const std::vector<uint32_t> corners = {Pack(known.uv[0], known.uv[1]), Pack(known.uv[2], known.uv[3]), Pack(known.uv[4], known.uv[5])};
     std::vector<uint32_t> processor = corners;
-    const uint32_t kept = CollapseTriangles(processor, known.level, TEXELS);
-    const Result card = Run(corners, known.level);
+    const uint32_t kept = CollapseTriangles(processor, known.level, {512, 512}, known.texel_limit);
+    const Result card = Run(corners, {.level = known.level, .texel_limit = known.texel_limit});
     Say(std::string(known.name) + ": " + (known.kept ? "kept" : "refused"),
         kept == (known.kept ? 1u : 0u) && card.kept == kept && card.corners == processor && processor[0] == (known.kept ? corners[0] : COLLAPSED_CORNER));
   }
@@ -199,9 +207,9 @@ int main(int argc, char** argv) {
       corners.push_back(Pack(u, v));
     }
   }
-  for (const uint32_t level : {8u, 6u, 5u}) {
+  for (const Rule& rule : {Rule{}, Rule{.level = 6}, Rule{.level = 5}, Rule{.texels = {2048, 256}, .texel_limit = 100000}}) {
     std::vector<uint32_t> processor = corners;
-    const uint32_t kept = CollapseTriangles(processor, level, TEXELS);
+    const uint32_t kept = CollapseTriangles(processor, rule.level, rule.texels, rule.texel_limit);
     const auto unlike = [&](const Result& card) {
       uint32_t count = 0;
       for (size_t triangle = 0; triangle < card.indices.size(); ++triangle) {
@@ -211,11 +219,20 @@ int main(int argc, char** argv) {
       }
       return count;
     };
-    const Result card = Run(corners, level);
-    Say("level " + std::to_string(level) + ": " + std::to_string(kept) + " of 10000 kept, the card counts " + std::to_string(card.kept) + ", " + std::to_string(unlike(card)) + " unlike",
+    const Result card = Run(corners, rule);
+    const std::string name = "level " + std::to_string(rule.level) + ", " + std::to_string(rule.texels[0]) + " x " + std::to_string(rule.texels[1]);
+    Say(name + ": " + std::to_string(kept) + " of 10000 kept, the card counts " + std::to_string(card.kept) + ", " + std::to_string(unlike(card)) + " unlike",
         card.kept == kept && unlike(card) == 0 && kept > 1000 && kept < 9500);
-    const uint32_t planted = unlike(Run(corners, level - 1));
-    Say("CONTROL level " + std::to_string(level - 1) + " told: " + std::to_string(planted) + " unlike", planted > 100);
+    Rule other = rule;
+    --other.level;
+    const uint32_t planted = unlike(Run(corners, other));
+    Say("CONTROL one level less told: " + std::to_string(planted) + " unlike", planted > 100);
+    if (rule.texel_limit != UINT32_MAX) {
+      other = rule;
+      other.texel_limit = UINT32_MAX;
+      const uint32_t unlimited = unlike(Run(corners, other));
+      Say("CONTROL no limit told: " + std::to_string(unlimited) + " unlike", unlimited > 100);
+    }
   }
 
   // 3.

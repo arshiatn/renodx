@@ -46,6 +46,17 @@ int main(int argc, char** argv) {
   stream << "#include <cstdint>\n";
   stream << "#include <span>\n";
   stream << "inline constexpr std::uint8_t __" << output_basename << "_base[] = {\n";
+  // C23 6.10.4 #embed, which clang takes in C++ too: the same array, without a token and an expression for every byte.
+  // A compiler without it (MSVC) reads the numbers.
+  const bool embeds = !binary_data.empty() && input_path.parent_path() == output_path.parent_path();
+  if (embeds) {
+    stream << "#if defined(__has_embed)\n";
+    stream << "#pragma clang diagnostic push\n";
+    stream << "#pragma clang diagnostic ignored \"-Wc23-extensions\"\n";
+    stream << "#embed \"" << input_path.filename().string() << "\"\n";
+    stream << "#pragma clang diagnostic pop\n";
+    stream << "#else\n";
+  }
   size_t current_line_bytes = 0;
   for (uint8_t byte : binary_data) {
     if (current_line_bytes == 0) {
@@ -60,6 +71,7 @@ int main(int argc, char** argv) {
   if (current_line_bytes != 0) {
     stream << "\n";
   }
+  if (embeds) stream << "#endif\n";
   stream << "};\n";
   stream << "inline constexpr std::span<const std::uint8_t> __" << output_basename << "{\n";
   stream << "__" << output_basename << "_base\n";

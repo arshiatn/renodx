@@ -17,7 +17,7 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $twattila = Join-Path $repairRoot 'src\games\twattila'
 $external = Join-Path $repairRoot 'external'
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
-if ($OutDir -eq '') { $OutDir = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_late_light' }
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_late_light') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path (Join-Path $OutDir 'embed') | Out-Null
 $programs = @(if ($Which -ne 'faults') { 'bars' }) + @(if ($Which -in 'both', 'faults') { 'faults' })
 

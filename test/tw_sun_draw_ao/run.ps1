@@ -4,7 +4,7 @@
 # -Fault flag, slot, row or install: that line of the add-ons changed (it must fail).
 # -CompileOnly, then -NoCompile: never the card's queue in a build slot.
 param([string]$Revision = '', [ValidateSet('', 'flag', 'slot', 'row', 'install')][string]$Fault = '', [string]$Include = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
-  [string]$BuildDir = "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_sun_draw_ao", [switch]$CompileOnly, [switch]$NoCompile)
+  [string]$BuildDir = (Join-Path "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_sun_draw_ao" (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))), [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
 $tree = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $tree 'build\twthronesofbritannia.include' }

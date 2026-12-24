@@ -132,6 +132,12 @@ float NearestBlocker(float3 origin, float3 direction, uint instances, float t_mi
 // ConsiderTransparentMaterial; leaves: dx12_forest raytrace_beauty_gi.rgen.hlsl shadowRayVisible, RTXPT
 // AlphaTestVisibilityRay; vk_gltf_renderer pathtrace_functions.h.slang: a scattering sheet's light is one "which a
 // straight-through shadow ray must not pass"]. A leaf's own light through it: where a ray hits it (R-2749).
+// Cloth has a distance for SIGMA too, though light came through: a pixel with a distance and light left is SIGMA's third kind
+// of input, whose tile is blurred [NV: NRD 8f54396 SIGMA_ClassifyTiles.cs.hlsl:58-67; README.md:954-995, a penumbra radius
+// beside the light that is left]. [OURS OP-285, R-2916: the first thing met where cloth and a solid both stand in the way.
+// NRD-Sample TraceOpaque.cs.hlsl:491-514 counts a ray that got through its glass as lit: a tile of lit pixels alone is neither
+// blurred nor kept over frames (:86-91), so the edge of a cloth's coloured shadow stays one ray a pixel, 0.35 off in a frame;
+// 0.05 in her sample, whose glass lets 0.88 through, ours 0.35 at most.] CONTROL_CLOTH_LIT (tests): NRD-Sample's.
 // From cloth or a sail (`sheet`: the record it shows) with Banners Without Self-Shadows: its own triangles within
 // SHEET_SELF_REACH are passed. The game lights a banner from both sides by its smooth normal; its coarse triangles, each
 // turned to the sun or away, shaded it triangle by triangle (ATN's debug8: blocky, rectangly shadows on a unit banner).
@@ -160,6 +166,11 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
   query.TraceRayInline(scene, scene_ray_flags | (nearest ? RAY_FLAG_NONE : RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH), instances, ray);
   float3 light = 1.f;
+#if defined(CONTROL_CLOTH_LIT)
+  const bool cloth_distance = (flags & NRD_SUN) == 0u;
+#else
+  const bool cloth_distance = true;
+#endif
   float first = ray.TMax;
   while (query.Proceed()) {
     const uint record = query.CandidateInstanceID() + query.CandidateGeometryIndex();
@@ -170,7 +181,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
     if ((flags & CLOTH_LIGHT) != 0u && (record_flags & RECORD_THIN) != 0u) {
       if (sheet == NO_SHEET && met < SHEET_SELF_REACH) sun_sheet_near = true;
       light *= ThinFilter(record_flags, ThinColour(origin + direction * met));
-      first = min(first, met);
+      if (cloth_distance) first = min(first, met);
       if (any(light > LEAST_LIGHT)) continue;
     }
     query.CommitNonOpaqueTriangleHit();
@@ -178,7 +189,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return float2(0.f, min(first, query.CommittedRayT()));
   const float lit = max(light.r, max(light.g, light.b));
   sun_tint = light / lit;
-  return float2(lit, (lit < 1.f) ? first : 0.f);
+  return float2(lit, (cloth_distance && lit < 1.f) ? first : 0.f);
 }
 
 // Whether a pixel shows grass: one of its cards (shown, swaying, or the still copy of a swaying one) crosses the

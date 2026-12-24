@@ -22,7 +22,7 @@ Texture2D<float4> hit_texture_views[] : register(t0, space11);
 // by its area (RTXPT, ReadHitTexture): the difference, half the sides' ratio, is taken off here, so that a long texture holds
 // the mip its reads ask for [OURS: each rule is NVIDIA's, neither has the other's beside it; without it a 4 : 1 texture stays a
 // mip coarser than its reads].
-void CountHitTexture(uint id, float unit_level) {
+static void CountHitTexture(uint id, float unit_level) {
   const uint size = hit_texture_table[id].size;  // 0: nothing there yet
   const float2 sides = max(float2(size & 0xFFFFu, size >> 16u), 1.f);
   const float reference_level = unit_level - (0.5f * abs(log2(sides.x / sides.y))) + float(HIT_TEXTURE_REFERENCE_SIZE_LOG2);
@@ -33,7 +33,7 @@ void CountHitTexture(uint id, float unit_level) {
 
 // False: nothing of it is on the card yet (or `id` is HIT_TEXTURE_NONE): `value` stays, the caller's own for that role. Coarser
 // than asked while the finer mips are on their way: the level clamps to the finest one held.
-bool ReadHitTexture(uint id, SamplerState texture_sampler, float2 uv, float unit_level, inout float4 value) {
+static bool ReadHitTexture(uint id, SamplerState texture_sampler, float2 uv, float unit_level, inout float4 value) {
   const HitTextureEntry entry = hit_texture_table[id];
   if (entry.mips == 0u) {
     // Row 0: how many reads found nothing (its first level).

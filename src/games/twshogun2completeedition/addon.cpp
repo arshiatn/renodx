@@ -49,6 +49,7 @@
 #include "../twattila/rays_preset.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../twattila/settings_pages.hpp"
+#include "../twattila/scene_exposure.hpp"
 #include "../twattila/texture_lod_bias.hpp"
 #include "../twwarhammer2/line_sweep_ao.hpp"
 #include "./foliage_light.hpp"
@@ -163,7 +164,6 @@ void ApplyResetPreset() {
       {"video_autohdr", 0.f},
       {"video_dithering", 1.f},
       {"auto_exposure_highlight_protection", 0.f},
-      {"auto_exposure_highlight_headroom_stops", 4.f},
       {"some_indicators", 1.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
@@ -556,6 +556,41 @@ bool OnDrawCapture(reshade::api::command_list* cmd_list) {
 }
 
 }  // namespace render_scale
+
+// Modded Auto Exposure (twattila/scene_exposure.hpp): the light the game's exposure pass (autoexposure00) meters, in the part
+// the 3D drew, measured just before it; the number at its t1, bound with the row off too (null).
+constexpr uint32_t EXPOSURE_SHADER = 0x8233E11F;
+constexpr UINT SHOWN_WHITE_SLOT = 1;
+constexpr auto OnExposureDispatch = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  if (native == nullptr) return {};
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> game_view;
+  native->CSGetShaderResources(SHOWN_WHITE_SLOT, 1, game_view.GetAddressOf());
+  if (shader_injection.auto_exposure_highlight_protection != 0.f) {
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene;
+    native->CSGetShaderResources(0, 1, scene.GetAddressOf());
+    // render_scale.hlsli's: xy unused, zw the rendered share (0 before the first capture: all of it).
+    const std::array<float, 4> values = {1.f, 1.f, shader_injection.render_scale_x, shader_injection.render_scale_y};
+    constexpr D3D11_BUFFER_DESC SHARE = {.ByteWidth = sizeof(values), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = values.data()};
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    native->GetDevice(device.GetAddressOf());
+    Microsoft::WRL::ComPtr<ID3D11Buffer> share;
+    if (SUCCEEDED(device->CreateBuffer(&SHARE, &data, share.GetAddressOf()))) {
+      twattila::scene_exposure::Measure(native, scene.Get(), share.Get(), {.histogram = __exposure_histogram, .shown_white = __exposure_shown_white});
+    }
+  }
+  const auto shown_white = twattila::scene_exposure::Take();
+  native->CSSetShaderResources(SHOWN_WHITE_SLOT, 1, shown_white.GetAddressOf());
+  return {.post_data = game_view.Detach(), .finalize_callback = [](Context& dispatched, const void* data) {
+            Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> kept;
+            kept.Attach(static_cast<ID3D11ShaderResourceView*>(const_cast<void*>(data)));
+            auto* context = reinterpret_cast<ID3D11DeviceContext*>(dispatched.cmd_list->get_native());
+            renodx::utils::directx::TryNativeFromReShadeProxy(&context);
+            context->CSSetShaderResources(SHOWN_WHITE_SLOT, 1, kept.GetAddressOf());
+          }};
+};
 
 // The AO filter's 3D size (twattila::frame_history::RenderSize; below 100% render_scale.hpp draws the 3D image into the top-left
 // of the display-size targets): the sun light draw's viewport, 0 at the display's size. Before the filter's callback.
@@ -1377,7 +1412,7 @@ void BuildRuntimeData() {
           "Lit smoke and dust. Black smoke stays black (see VFX Opacity).", 10.f),
       vfx("vfx_smoke_opacity", &shader_injection.vfx_smoke_opacity, "VFX Opacity: Smoke & Dust",
           "Thickness of smoke and dust, black smoke too.", 3.f),
-      // Attila's two rows and keys (autoexposure00).
+      // Attila's row and key (autoexposure00).
       new renodx::utils::settings::Setting{
           .key = "auto_exposure_highlight_protection",
           .binding = &shader_injection.auto_exposure_highlight_protection,
@@ -1388,19 +1423,6 @@ void BuildRuntimeData() {
           .tooltip = "The sun, fires and sparks darken the whole picture less when the camera looks at them. Their own "
                      "brightness stays. Off is the game's.",
           .labels = {"Off (Game's)", "On"},
-      },
-      new renodx::utils::settings::Setting{
-          .key = "auto_exposure_highlight_headroom_stops",
-          .binding = &shader_injection.auto_exposure_highlight_headroom_stops,
-          .default_value = 4.f,
-          .label = "Modded Auto Exposure: Sensitivity",
-          .section = "Extra (Experimental)",
-          .tooltip = "How much brighter than the picture a highlight may count, in stops. Lower: steadier exposure; higher: "
-                     "closer to the game's.",
-          .min = 1.f,
-          .max = 8.f,
-          .format = "%.0f",
-          .is_enabled = [] { return shader_injection.auto_exposure_highlight_protection != 0.f; },
       },
       // Attila's row and key (indicator00-02).
       new renodx::utils::settings::Setting{
@@ -2801,7 +2823,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.psycho_v30 = false, .gtvbao = true, .gtvbgi = true, .auto_thickness = true,
-                                               .ue_extended = true, .bend = true, .detours = true}),
+                                               .ue_extended = true, .bend = true, .detours = true, .donut = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -2938,6 +2960,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::present>(OnPresent);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::depth_levels::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::scene_exposure::OnDestroyDevice);
   twshogun2::vfx_effects::LoadKinds();
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
@@ -2985,6 +3008,8 @@ bool AttachAddon() {
   }
   twattila::ao_filter::Install(AO_FILTER_DRAWS);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_filter::OnDestroyDevice);
+  renodx::utils::command_action::Register(
+      OnExposureDispatch, {.shader_hash = EXPOSURE_SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DISPATCH});
   // Light Bounce (twattila/light_bounce.hpp): the sun light draws (ray_tracing.hpp's, replaced here).
   twattila::light_bounce::Install(twshogun2::ray_tracing::SUN_DRAWS);
 
@@ -3115,6 +3140,9 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::depth_levels::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::scene_exposure::OnDestroyDevice);
+  renodx::utils::command_action::Unregister(OnExposureDispatch);
+  twattila::scene_exposure::Release();
   twattila::light_bounce::Uninstall();
   renodx::utils::command_action::Unregister(OnAoFilterSunDraw);
   twattila::ao_filter::Uninstall();

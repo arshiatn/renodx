@@ -91,6 +91,13 @@ struct FgWindow {
     if (window != nullptr) PostMessageW(window, WM_CLOSE, 0, 0);
     if (thread.joinable()) thread.join();
     window = nullptr;
+    // The next one starts at the bottom of the game's child windows [Microsoft: CreateWindowEx, Remarks], under another
+    // backend's hidden one: Fit raises it, also at the same size.
+    // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_SWITCH_FORGETS keeps the size, and FreeFeature's Reflex on.
+#if !defined(CONTROL_FG_SWITCH_FORGETS)
+    width = 0;
+    height = 0;
+#endif
   }
 
   bool Make(HWND game_window) {
@@ -173,6 +180,10 @@ struct FgWindow {
 
 class FrameGeneration12 {
  public:
+  // No Streamline is started in this process any more (Initialize): one had a device here, or this is a game session's
+  // last fresh helper (main.cpp). Process-wide: the helper makes a new object for each Streamline start.
+  inline static bool streamline_spent = false;
+
   // Streamline from `folder` and a D3D12 device on the game's GPU; false: unavailable (Status() says why).
   bool Initialize(IDXGIAdapter1* adapter, const std::wstring& folder) {
     if (failed_) return false;
@@ -180,11 +191,12 @@ class FrameGeneration12 {
     // Streamline once; a device that could not be made is tried again each second and at the next set (no new device is
     // made in this process while anything holds a removed one: MakeOwnDevice).
     if (!initialized_) {
-      // Streamline stopped after a GPU reset (Shutdown) and DLSS-G's runtime can stay loaded: it keeps the first
-      // sl.common's log callback (Streamline 2.14.16 commonEntry.cpp:1476) and calls it from slSetD3DDevice's NGX start, a
-      // call into freed memory once a new sl.common loads elsewhere. Then no second slInit here (one process's restart is
-      // outside Streamline's contract, ProgrammingGuide 2.15): a fresh helper takes it (main.cpp end_for_fresh_helper).
-      if (streamline_had_device_) {
+      // Streamline stopped after a GPU reset (Shutdown), and NVIDIA's runtimes stay loaded: each keeps the first sl.common's
+      // log callback (Streamline 2.14.16 commonEntry.cpp:1476) and calls it from the next NGX start in the process,
+      // slSetD3DDevice's or Ray Reconstruction's own (nvngx_dlss's, 12-24), but slShutdown freed sl.common and its log. So no
+      // second slInit here (one process's restart is outside Streamline's contract, ProgrammingGuide 2.15), and no
+      // Streamline in a helper that could not end for a fresh one after a loss (main.cpp end_for_fresh_helper).
+      if (streamline_spent) {
         return Fail("after a GPU reset, DLSS Frame Generation returns when the game restarts");
       }
       const std::wstring interposer = folder + L"\\sl.interposer.dll";
@@ -266,7 +278,7 @@ class FrameGeneration12 {
                             static_cast<uint32_t>(removed));
       return false;
     }
-    streamline_had_device_ = true;
+    streamline_spent = true;
     if (const sl::Result set = set_device_(device_.Get()); set != sl::Result::eOk) {
       return Fail(std::format("Streamline refused the D3D12 device ({})", sl::getResultAsStr(set)));
     }
@@ -457,7 +469,11 @@ class FrameGeneration12 {
       SignalOnly(value);
       return false;
     }
-    if (shared->fg_reflex_boost != reflex_boost_ || shared->fg_frame_limit != frame_limit_) {
+    // Tests only (RENODX_TW_CONTROL_DEFINES): the release's Reflex off is forgotten, the player's is not set again.
+#if defined(CONTROL_FG_REFLEX_STAYS_OFF)
+    reflex_off_ = false;
+#endif
+    if (std::exchange(reflex_off_, false) || shared->fg_reflex_boost != reflex_boost_ || shared->fg_frame_limit != frame_limit_) {
       reflex_boost_ = shared->fg_reflex_boost;
       frame_limit_ = shared->fg_frame_limit;
       sl::ReflexOptions reflex = {};
@@ -681,9 +697,10 @@ class FrameGeneration12 {
     return SUCCEEDED(presented);
   }
 
-  // Off for long (main.cpp's IDLE_RELEASE): as NVIDIA's guide asks of a feature turned off in the settings, its resources
-  // freed [NV: ProgrammingGuideDLSS_G.md 6.4 :596-601] (eRetainResourcesWhenOff keeps them through menus: MFG's video memory
-  // did not come back, ATN 2026-11-01), the window and swap chain gone too. The next present with it on makes them again.
+  // Off for long (main.cpp's IDLE_RELEASE), or another backend takes over (main.cpp's open_generation): as NVIDIA's guide
+  // asks of a feature turned off in the settings, its resources freed [NV: ProgrammingGuideDLSS_G.md 6.4 :596-601]
+  // (eRetainResourcesWhenOff keeps them through menus: MFG's video memory did not come back, ATN 2026-11-01), the window and
+  // swap chain gone too. The next present with it on makes them again.
   // Streamline stays: stopping it here (v126) left the helper silent at the first Ray Reconstruction + ray tracing start
   // after it (ATN's log, 2026-11-01). True: all let go; false: to be called again (step 2 ten seconds later).
   // Streamline frees only inside a present [NV: ProgrammingGuide.md 2.2.2.3 :375-379], what it copied of the inputs only once
@@ -717,8 +734,8 @@ class FrameGeneration12 {
     return true;
   }
 
-  // The same at once, without the presents that let Streamline free its copies: Streamline stops, another backend takes
-  // over, or its device or window is gone.
+  // The same at once, without the presents that let Streamline free its copies: Streamline stops, or its device or window
+  // is gone.
   void FreeResources() {
     FreeFeature();
     CloseChain();
@@ -743,6 +760,8 @@ class FrameGeneration12 {
   }
   // It gave up on this device or driver (its chain could not be made, ...).
   [[nodiscard]] bool Failed() const { return failed_; }
+  // Initialize starts nothing any more: Streamline and its device made (it can be lost since: Lost), or refused for good.
+  [[nodiscard]] bool Settled() const { return device_ != nullptr || failed_; }
   // A GPU reset removed its device (the helper starts Streamline again on a new one).
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
   [[nodiscard]] bool Lost() const { return FAILED(RemovedReason()); }
@@ -815,12 +834,21 @@ class FrameGeneration12 {
     return chain_->Present(interval, (interval == 0 && tearing_ != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0));
   }
 
-  // Generation stopped, DLSS-G's resources freed and the motion's copies with them.
+  // Generation stopped, DLSS-G's resources freed and the motion's copies with them. Reflex off behind it: its boost and its
+  // frame rate limit stay on Streamline's device, without its sleep the limit paces presents (ReleaseIdle's) [NV:
+  // ProgrammingGuideReflex.md 4.0 :171; nvapi.h:18331-18340], and XeLL takes no other latency reduction beside it [Intel:
+  // xell_developer_guide_english.md :135]. The next present with it on sets it again.
   void FreeFeature() {
     StopGenerating();
     motion_xy_.Release();
     own_motion_xy_.Release();
     if (free_resources_ != nullptr) free_resources_(sl::kFeatureDLSS_G, VIEWPORT);
+#if !defined(CONTROL_FG_SWITCH_FORGETS)
+    if (set_reflex_ != nullptr && !Lost()) {
+      set_reflex_(sl::ReflexOptions{});
+      reflex_off_ = true;
+    }
+#endif
   }
 
   // The swap chain and its window gone (the GPU done with them).
@@ -837,7 +865,9 @@ class FrameGeneration12 {
   // `count` presents of the hidden window, each a frame of its own, for what Streamline does in a present (ReleaseIdle): the
   // inputs' copies are let go two frames behind the PRESENT_START marker's, up to the first missing number (sl.common
   // resourceTaggingForFrame.cpp:343-378), so the numbers follow the last present's and the add-on's go on behind them
-  // (index_shift_). The first empties the inputs' tags [NV: ProgrammingGuideDLSS_G.md 5.2 :351].
+  // (index_shift_). The first says its own frame has no inputs [NV: ProgrammingGuideDLSS_G.md 5.2 :351]. Four in step 1: what
+  // Streamline destroys waits three frames [NV: sl.chi compute.h:660, generic.cpp:906-960]. Five in step 2: one lets the
+  // inputs' copies go, four for what it destroys in turn.
   // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_RELEASE_NO_PRESENTS none of them, CONTROL_FG_RELEASE_NO_MARKERS none
   // of their markers.
   void CollectPresents(uint32_t count) {
@@ -1236,10 +1266,6 @@ class FrameGeneration12 {
   }
 
   HMODULE module_ = nullptr;
-  // A Streamline of this process was given a device, so DLSS-G's runtime can have stayed loaded past its stop (Initialize).
-  // Not asked by the DLL's name: one NVIDIA downloaded loads under another. Process-wide: the helper makes a new object for
-  // each Streamline start.
-  inline static bool streamline_had_device_ = false;
   PFun_slInit* init_ = nullptr;
   PFun_slShutdown* shutdown_ = nullptr;
   PFun_slIsFeatureSupported* is_supported_ = nullptr;
@@ -1313,6 +1339,7 @@ class FrameGeneration12 {
   bool chain_sdr_ = false;
   bool color_space_refused_ = false;  // logged
   UINT tearing_ = 0;
+  bool reflex_off_ = false;  // by FreeFeature: the next present sets the player's again
   uint32_t reflex_boost_ = 0;
   uint32_t frame_limit_ = 0;  // Reflex's frame rate limit as last set (rendered frames per second; 0: none)
   uint32_t last_index_ = 0;   // Streamline's number of the last frame presented

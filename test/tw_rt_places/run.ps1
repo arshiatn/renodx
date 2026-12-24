@@ -10,7 +10,7 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 $external = Join-Path $repairRoot 'external'
 $twattila = Join-Path $repairRoot 'src\games\twattila'
-$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_places' }
+$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_places') (Split-Path -Leaf $repairRoot) }
 $exe = Join-Path $testBuild 'rt_places.exe'
 
 # N: the mutant's number; Gates: the gates of tests.cpp it has to fail, all of them; Jittered: it shows only with a jitter; Edit: the

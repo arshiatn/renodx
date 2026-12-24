@@ -46,7 +46,11 @@ cbuffer Paths : register(b3) {
   float neeat_firefly_training;
   uint paths_free_60;  // a free word of the shared layout
   uint probe_mode;  // RENODX_TW_PATH_PROBE (tests): rt_path.hlsli ProbeTexel's mode, its rays a texel << 8
-  uint2 paths_free_62;
+  // The Light Bounce's paths at every second pixel under NVIDIA's denoiser: RTXDI's checkerboard field, Black's (1 in odd frames, 2 in
+  // even ones of the number NRD gets), 0: every pixel [NV: RTXDI-Library ReSTIRDI.cpp:257-271, Checkerboard.hlsli:16-26].
+  // A reflections request's: the field of the bounce's reservoirs it reuses (REFLECT_REUSE).
+  uint bounce_field;
+  uint paths_free_63;
   // At 256 (rt_d3d12.hpp PathConstants). Every place this frame's shaders read is `place - eye` [NV: NRD-Sample's
   // camera-relative scene, NRDSample.cpp:3925-3926].
   float4 eye;           // the camera's place this frame (xyz, w 1); 0: the places are from the map's origin
@@ -81,6 +85,11 @@ static const uint LIGHTS_IN_PATHS = 128u;
 // A paths request's too (PATH_REGIR builds, rt_scene.hlsli): its ReGIR cells built (u76), and torch_irradiance (u75)
 // this frame's (rt_lights' twins write it).
 static const uint LIGHTS_REGIR = 512u;
+// With LIGHTS_REGIR, and no cells built then: NEE-AT picks the torches at the paths' hits (rt_neeat.hlsli; the PATH_NEEAT builds, every
+// one a request with it can run), from the lists this frame's trace made. The torches looked at for a ray, 3 bits, and the rays a surface, 2.
+static const uint LIGHTS_NEEAT = 1u << 21;
+static const uint LIGHTS_NEEAT_CANDIDATES_SHIFT = 16u;
+static const uint LIGHTS_NEEAT_RAYS_SHIFT = 19u;
 static const uint LIGHTS_TORCH_IRRADIANCE = 1024u;
 // A paths or reflections request's (every build; path_flags has no free bit): Sky Light at Path End (dlaa_bridge.h
 // RT_PATH_TAIL_SKY; rt_path.hlsli PathRadiance's tail).
@@ -153,12 +162,16 @@ Neighbours KeptNeighbours(int2 pixel) {
   return neighbours;
 }
 
-// This frame's surface normal at a pixel (rt_surface_normal.hlsli).
+// This frame's surface normal at a pixel: the drawn triangle's own, without one from the neighbours' places (rt_surface_normal.hlsli).
 float3 SurfaceNormalOf(int2 pixel, float4 position, Neighbours neighbours) {
+  float3 face;
+  if (FaceNormal(pixel, face)) return face;
   return SurfaceNormalBy(pixel, int2(width, height), position, neighbours, view_projection, sun[uint2(1, 0)].xyz);
 }
 
 float3 SurfaceNormal(int2 pixel, float4 position) {
+  float3 face;
+  if (FaceNormal(pixel, face)) return face;  // the neighbours are not loaded then
   return SurfaceNormalOf(pixel, position, LoadNeighbours(pixel));
 }
 

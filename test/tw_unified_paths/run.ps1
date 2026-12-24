@@ -12,8 +12,8 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 $external = Join-Path $repairRoot 'external'
 $twattila = Join-Path $repairRoot 'src\games\twattila'
-# Test programs only in the maintainer's excluded folder.
-$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_unified_paths' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_unified_paths') (Split-Path -Leaf $repairRoot) }
 $copies = Join-Path $testBuild 'copies\src\games\twattila'
 New-Item -ItemType Directory -Force -Path $copies | Out-Null
 
@@ -57,8 +57,8 @@ $mutants = @(
      Edit = 'if (tw_unified_mutant != 17 && frame_history::MainViewport(native)) { anti_aliasing::NoteMainCamera(camera.Get());' },
   @{ N = 18; Gate = 4; File = 'rt_scene.hpp'; What = 'the cut not told at the sun draw'; Anchor = "draw.camera_slot, 1, camera.GetAddressOf());`n    anti_aliasing::NoteMainCamera(camera.Get());"
      Edit = 'draw.camera_slot, 1, camera.GetAddressOf()); if (tw_unified_mutant != 18) anti_aliasing::NoteMainCamera(camera.Get());' },
-  @{ N = 19; Gate = 3; File = 'rt_core.hpp'; What = 'a told cut told again'; Anchor = 'camera_cut::untold_cut.store(false, std::memory_order_relaxed);'
-     Edit = 'if (tw_unified_mutant != 19) camera_cut::untold_cut.store(false, std::memory_order_relaxed);' },
+  @{ N = 19; Gate = 3; File = 'rt_core.hpp'; What = 'a told cut told again'; Anchor = 'camera_cut::untold_cut.store(!counts, std::memory_order_relaxed);'
+     Edit = 'if (tw_unified_mutant != 19) camera_cut::untold_cut.store(!counts && tw_unified_mutant != 43, std::memory_order_relaxed);' },
   @{ N = 20; Gate = 3; File = 'rt_core.hpp'; What = 'the cut told in every frame'; Anchor = 'camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET'
      Edit = '(camera_cut::untold_cut.load(std::memory_order_relaxed) || tw_unified_mutant == 20) ? dlaa_bridge::RT_DI_RESET' },
   @{ N = 43; Gate = 3; File = 'rt_core.hpp'; What = 'a refused trace takes the cut'; Anchor = "if (traced) {`n    if (tw_unified_mutant != 19)"
@@ -158,7 +158,14 @@ $mutants = @(
   @{ N = 63; Gate = 14; File = 'addon.cpp'; What = 'this block''s number below its neighbour''s'; Anchor = 'saved) || saved < 13) {'
      Edit = 'saved) || saved < (tw_unified_mutant == 63 ? 10 : 13)) {' },
   @{ N = 64; Gate = 14; File = 'addon.cpp'; What = 'a saved 4 of Light Bounce Rays left'; Anchor = 'std::pair{"RayTracedLightBounceRays", 4.f}'
-     Edit = 'std::pair{"RayTracedLightBounceRays", (tw_unified_mutant == 64 ? -1.f : 4.f)}' }
+     Edit = 'std::pair{"RayTracedLightBounceRays", (tw_unified_mutant == 64 ? -1.f : 4.f)}' },
+  # 65 and 66: another branch's.
+  @{ N = 67; Gate = 13; File = 'rt_scene.hpp'; What = 'a first start without the torches on what a path meets'; Anchor = 'float path_torch_light = PATH_TORCH_LIGHT_DEFAULT;'
+     Edit = 'float path_torch_light = (tw_unified_mutant == 67 ? 0.f : PATH_TORCH_LIGHT_DEFAULT);' },
+  @{ N = 68; Gate = 13; File = 'rt_core.hpp'; What = 'the torches'' row not sent with the bounce'; Anchor = '((runtime.settings.path_torch_light || internal::TorchReal()) ?'
+     Edit = '(((runtime.settings.path_torch_light && tw_unified_mutant != 68) || internal::TorchReal()) ?' },
+  @{ N = 69; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Off left'; Anchor = '"RayTracedPathTorchLight", saved) && saved != 0.f;'
+     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

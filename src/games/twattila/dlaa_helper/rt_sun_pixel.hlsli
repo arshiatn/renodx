@@ -166,6 +166,7 @@
                                                        : InterleavedGradientNoise(float2(id.xy) + 37.f);
 #endif
     float2 sum = 0.f;
+    float blocked = 0.f;  // rays with a blocker's distance
     float3 tint_sum = 0.f;
 #if !defined(CONTROL_SUN_START_TWO_STEPS)
     bool sheet_asked = false;  // once a pixel
@@ -297,7 +298,12 @@
             const uint candidates = ((flags & TEST_GRASS_BLOCKER_CAP) != 0u) ? GRASS_BLOCKER_CANDIDATES : TRACE_NEAREST_CANDIDATES;
             blocker = NearestBlocker(start, toward, GRASS, grass_ray.TMin, blocker, candidates);
           }
+          // The first thing met, as SunRay's: cloth that hangs nearer than the blade keeps its distance (OP-285).
+#if defined(CONTROL_BLADE_OVER_CLOTH)  // tests only: the blade's distance, whatever hangs nearer
           result = float2(0.f, blocker);
+#else
+          result = float2(0.f, (result.y > 0.f) ? min(result.y, blocker) : blocker);
+#endif
         }
       }
       // The smoke apart where the sun still comes through; a far tree's or sprite soldier's card there is a blocker with its
@@ -310,11 +316,21 @@
         if (stopped_at > 0.f) result.y = (result.y > 0.f) ? min(result.y, stopped_at) : stopped_at;
       }
       sum += result;
+#if defined(CONTROL_SMOKE_IS_A_BLOCKER)  // tests only: every dimmed ray counted, smoke's without a distance too
+      blocked += (result.x < 1.f) ? 1.f : 0.f;
+#else
+      blocked += (result.y > 0.f) ? 1.f : 0.f;
+#endif
       tint_sum += result.x * sun_tint;
     }
     sun_visibility = sum.x / rays;
     if (sum.x > 0.f) tint_out = 1.f - tint_sum / sum.x;
+    // The blockers' mean [Fernando 2005, Percentage-Closer Soft Shadows: the average depth of the blockers alone]; a lit ray has none.
+#if defined(CONTROL_BLOCKERS_OF_ALL_RAYS)  // tests only: the lit rays counted as blockers at 0
     blocker_distance = sum.y / rays;
+#else
+    blocker_distance = sum.y / max(blocked, 1.f);
+#endif
   }
   if ((flags & PART_AMBIENT) == 0u) {
 #if defined(LATE_SURFACE)

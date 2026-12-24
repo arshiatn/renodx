@@ -38,7 +38,12 @@ namespace twattila::dlaa_bridge {
 // would read a set's end short.
 // v71: the finished picture's distortion field for frame generation, at the block's end (fg_haze).
 // v72 (R-2409): the late request's four textures and rows (rt_late_depth), at the block's end.
-constexpr uint32_t VERSION = 72;
+// v73 (R-2735): which of last frame's bodies each soldier and each moving thing is, at the block's end (rt_bodies_texture).
+// v74 (R-2786): an alpha-tested draw names its mask (RT_MASK_*) where it had an atlas slice, with its own
+// cut-off at the block's end (rt_capture_cutoffs). A slice read as a mask would be another texture's: a helper of this version traces
+// nothing for an older add-on, and says so.
+constexpr uint32_t VERSION = 74;
+constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -53,7 +58,7 @@ constexpr uint32_t RT_TRANSFER_WIDTH = 4096;
 constexpr uint32_t RT_TRANSFER_HEIGHT = 8192;
 constexpr uint32_t RT_CAPTURES = 1024;
 constexpr uint32_t RT_DRAWN = 16384;
-// The leaves' opacity masks (v6): an R8 texture array of RT_ATLAS_SLICES slices RT_ATLAS_SIZE square.
+// The leaves' opacity masks (v6 to v73): an R8 texture array of RT_ATLAS_SLICES slices RT_ATLAS_SIZE square.
 constexpr uint32_t RT_ATLAS_SIZE = 512;
 constexpr uint32_t RT_ATLAS_SLICES = 256;
 // Shared::rt_smoke_map (v68): texels across a map and layers, 1 + 4 maps x 128 slices / 2 (smoke_map_read.hlsli SmokeLayer:
@@ -119,7 +124,8 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 // route's pipelines are ready (rt_di_ok RT_DI_OK_UNIFIED); until then, and with no route, the hybrid runs.
 // - RT_DI_UNIFIED: the mode, this frame (the trace request).
 // - RT_DI_RESET: the camera cut (or a replay jumped) since the last trace, whatever else is asked (A10.1's first row, and
-//   SHaRC's cache starts again [NV: dxvk-remix rtx_context.cpp:423, :444]; the upscale request's `reset` is the last
+//   SHaRC's cache, every denoiser's history, the AO's and the lights' kept bits start again [NV: dxvk-remix
+//   rtx_context.cpp:423, :444, :1965]; the upscale request's `reset` is the last
 //   upscale's when a trace request is read, so the trace request carries its own; a load is the helper's own gap event).
 //   [DLSS Programming Guide 3.13
 //   "Scene Transitions" (the DLSS-RR Integration Guide 3.8 sends there): the reset on the first frame after a major
@@ -215,9 +221,18 @@ struct RtCapture {
   uint32_t flags = 0;      // RT_TERRAIN, RT_DYNAMIC, RT_FOLIAGE, RT_INSTANCED
   uint32_t instances = 0;  // v10, with RT_INSTANCED
 };
+// An alpha-tested draw's mask (v74): the game's own texture by its id (hit_textures.h; 0: none), the channel its shader tests,
+// whether it keeps what is at or below the cut-off (else at or above) and its sampler's address modes (rt_material_forms.h
+// MaterialAddress). Before v74 the same words held an atlas slice.
+constexpr uint32_t RT_MASK_ID = 0xFFFF;
+constexpr uint32_t RT_MASK_CHANNEL_SHIFT = 16;  // two bits
+constexpr uint32_t RT_MASK_KEPT_BELOW = 1u << 18;
+constexpr uint32_t RT_MASK_ADDRESS_U_SHIFT = 19;  // two bits each
+constexpr uint32_t RT_MASK_ADDRESS_V_SHIFT = 21;
+constexpr uint32_t RT_MASK_REWRITTEN = 1u << 23;  // the game wrote it after its first capture: alpha-tested alone, no micromap (as RTX Remix)
 // Terrain: only in frames that draw it (its older levels of detail would shadow this one). Dynamic (units): captured
-// every frame, in that frame's scene only. Foliage (leaves): alpha-tested against its opacity mask (v6: the vertex
-// texture's w its UV as two halves, rt_capture_slices its atlas slice; older addons: opaque).
+// every frame, in that frame's scene only. Foliage (leaves): alpha-tested against its opacity mask (the vertex
+// texture's w its UV as two halves, rt_capture_slices its mask).
 constexpr uint32_t RT_TERRAIN = 1;
 constexpr uint32_t RT_DYNAMIC = 2;
 constexpr uint32_t RT_FOLIAGE = 4;
@@ -275,7 +290,7 @@ struct RtCompactDraw {
   // RT_TERRAIN, RT_FOLIAGE (alpha-tested), RT_THIN, RT_GRASS; RT_INSTANCED (v18): a placed draw's swaying copy, its
   // instances' rows right after its blocks.
   uint32_t flags = 0;
-  uint32_t slice = 0;  // a foliage draw's atlas slice
+  uint32_t slice = 0;  // a foliage draw's mask (RT_MASK_*; before v74 its atlas slice)
 };
 // A new cluster set's data at `offset` in the second mapping: its clusters (four uint32 each: its first vertex in the
 // block, its vertices, its first triangle in the set, its triangles), then its triangles (three bytes each: vertices of
@@ -284,6 +299,9 @@ struct RtCompactDraw {
 // (a vertex not captured is NaN) or past 200 km is no pose: the helper builds the templates without it.
 constexpr uint32_t RT_SET_POSES_VERSION = 70;  // its own landing's number; a later one moves VERSION alone
 static_assert(VERSION >= RT_SET_POSES_VERSION);
+// From this one on the block holds the moving bodies' answers (rt_bodies_texture and what follows it).
+constexpr uint32_t RT_BODIES_VERSION = 73;  // its own landing's number; a later one moves VERSION alone
+static_assert(VERSION >= RT_BODIES_VERSION);
 struct RtClusterSet {
   uint64_t key = 0;
   uint32_t vertices = 0;  // a block's
@@ -316,8 +334,8 @@ constexpr uint32_t RT_SCATTERED = 256;
 // A unit's or a rigid mesh's alpha-tested draw (with RT_FOLIAGE): where its test passes it blocks as a solid does (RECORD_GRASS), no
 // light through it; a static one's instances are a group of their own (helper100: among the leaves before, counted as leaves).
 constexpr uint32_t RT_SOLID_CUT_OUT = 512;
-// An alpha-tested draw (with RT_FOLIAGE) whose game cuts it at `rt_leaf_cutoff`, not at the helper's 0.5 (Troy's campaign
-// trees at 0.01): its records and opacity micromaps at that (helpers before 114: 0.5).
+// Before v74: an alpha-tested draw (with RT_FOLIAGE) whose game cuts it at `rt_leaf_cutoff`, not at the helper's 0.5. Read of old
+// recordings alone.
 constexpr uint32_t RT_OWN_CUTOFF = 1024;
 // A unit's compact draw (skinned soldiers and horses: a dynamic draw that is no grass, cloth or terrain): past
 // `rt_units_range` its instances leave the scene (older helpers ignore it).
@@ -563,7 +581,7 @@ constexpr uint32_t RT_SCENE_AO_HALF = 128;
 constexpr uint32_t RT_SCENE_AO_GUIDES = 256;
 // NRD's AO reaches as far as NVIDIA's: its hit distance parameters, 3 m + 0.1 of the view depth [NV: NRD-Sample
 // NRDSample.cpp:3758-3759], for the rays and for REBLUR (R-2378). Without it (the older add-ons, and the player's own
-// Ray-Traced AO Range) both take `rt_ambient_range`.
+// Ray-Traced AO Range) `rt_ambient_range` takes the place of the 3 m.
 constexpr uint32_t RT_SCENE_AO_NRD_RANGE = 512;
 // With RT_NRD's Light Bounce: REBLUR's SH mode, its light resolved at every render pixel's own normal, so the shared bounce
 // holds a value each render pixel whatever rt_bounce_scale is (rt_nrd_finish_sh.hlsl), and the add-on draws it one to one.
@@ -671,9 +689,10 @@ enum RenderSizesMode : uint32_t {
 constexpr uint32_t RENDER_SIZES_V36_MODES = RENDER_SIZES_ULTRA_QUALITY;  // Shared::render_sizes' modes
 
 // Shared::ready, the helper's: 0 starting; READY_UP its device is up (helpers before 12-04: requests from then on);
-// READY_WARMING up, its warm-ahead running (its devices and pipelines: 20.1-20.7 s on a cold driver, hs2_1204 T2, past
-// the answers' 20 s: the game goes on without the helper, a harness waits in its answer); READY_WARMED after it. Older
-// addons take any value but 0 as ready.
+// READY_WARMING up, its warm-ahead running (Streamline, DLSS, Ray Reconstruction: the game goes on without the helper);
+// READY_WARMED after it, ray tracing's programs may still be made then (its requests pass and rt_status says how far; up to
+// 20.7 s on a cold driver, hs2_1204 T2). A harness waits for all of it in its first answer ("warm_whole", dlaa_bridge.hpp
+// Start). Older addons take any value but 0 as ready.
 constexpr uint32_t READY_UP = 1;
 constexpr uint32_t READY_WARMING = 2;
 constexpr uint32_t READY_WARMED = 3;
@@ -775,8 +794,9 @@ struct Shared {
   // The addon's (v21, in v5's padding): 1 the frames are SDR (gamma 2.2), in HDR10's format all the same.
   uint32_t fg_sdr = 0;
   char fg_status[256] = {};
-  // The addon's (v6): soft shadows (the sun's disk, degrees; 0 hard) and the leaves' opacity masks (rt_atlas: the R8
-  // texture array, shared again with every set of textures; 0: none) with each capture's slice in it.
+  // The addon's (v6): soft shadows (the sun's disk, degrees; 0 hard); before v74 the leaves' opacity masks (rt_atlas: the R8
+  // texture array, shared again with every set of textures; 0: none) with each capture's slice in it, since then its mask
+  // (RT_MASK_*).
   float rt_sun_softness = 0.f;
   // The addon's (v18, in v6's padding): Grass Shadow Range: pixels farther (view depth, metres) trace without grass (0:
   // every pixel with it).
@@ -816,7 +836,7 @@ struct Shared {
   uint32_t rt_path_samples = 0;
   float rt_reflection_range = 0.f;
   uint32_t rt_guides = 0;
-  // The addon's (in v8's padding; an older addon leaves it 0): RT_OWN_CUTOFF's alpha cut-off (0: the helper's 0.5).
+  // The addon's (in v8's padding), before v74: RT_OWN_CUTOFF's alpha cut-off (0: 0.5).
   float rt_leaf_cutoff = 0.f;
   // The addon's (v9): the local lights' shadows with RT_LOCAL_LIGHTS in a trace request's flags: `rt_light_count` lights
   // (world position, reach in metres), a ray from each render pixel within a light's reach toward it; out in
@@ -1057,7 +1077,25 @@ struct Shared {
   // Which surfaces: each layer has a denoiser of its own [NV: RTXPT Sample.cpp:3598-3633]. RT_LATE_*.
   uint32_t rt_late_layer = 0;
   uint32_t rt_late_fill = 0;
+  // v73, the light that bounces off a moving body. The addon's: its answers which of last frame's bodies is which of this one's (a
+  // shared R32_UINT texture, dlaa_helper/rt_body_map.h BODY_ANSWERS_*; 0: none); its own number of the frame they are for, one higher
+  // each frame (0: none); the records its soldiers and its rigid things took in that frame and in the one before; and by placement,
+  // capture and compact draw above, its first instance's record (RT_NO_BODY: none).
+  uint64_t rt_bodies_texture = 0;
+  uint32_t rt_bodies_frame = 0;
+  uint32_t rt_soldier_records_now = 0;
+  uint32_t rt_soldier_records_last = 0;
+  uint32_t rt_rigid_records_now = 0;
+  uint32_t rt_rigid_records_last = 0;
+  uint32_t rt_placement_bodies[RT_PLACEMENTS] = {};
+  uint32_t rt_capture_bodies[RT_CAPTURES] = {};
+  uint32_t rt_compact_bodies[RT_COMPACT_DRAWS] = {};
+  uint32_t rt_bodies_end = 0;  // the block ends on 8 bytes
+  // v74: the alpha cut-off of each capture's and each compact draw's mask, as rt_capture_slices and rt_compact.
+  float rt_capture_cutoffs[RT_CAPTURES] = {};
+  float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};
 };
+constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
 constexpr uint32_t RT_LATE_SOLID = 1;  // ropes, nets, sail edges (R-2321)
 constexpr uint32_t RT_LATE_LAYERS = 2;
@@ -1067,7 +1105,9 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 72) return sizeof(Shared);
+  if (version >= 74) return sizeof(Shared);
+  if (version >= 73) return offsetof(Shared, rt_capture_cutoffs);
+  if (version >= 72) return offsetof(Shared, rt_bodies_texture);
   if (version >= 71) return offsetof(Shared, rt_late_depth);
   if (version >= 69) return offsetof(Shared, fg_haze);  // v70: no bytes
   if (version >= 68) return offsetof(Shared, fsr_masks);
@@ -1138,7 +1178,11 @@ static_assert(SharedBytes(69) == offsetof(Shared, fsr_inputs) + sizeof(uint32_t)
               "v71 starts right after v69's block in both builds");
 static_assert(SharedBytes(71) == offsetof(Shared, fg_haze_end) + sizeof(uint32_t),
               "v72 starts right after v71's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_late_fill) + sizeof(uint32_t),
+static_assert(SharedBytes(72) == offsetof(Shared, rt_late_fill) + sizeof(uint32_t),
+              "v73 starts right after v72's block in both builds");
+static_assert(SharedBytes(73) == offsetof(Shared, rt_bodies_end) + sizeof(uint32_t),
+              "v74 starts right after v73's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_compact_cutoffs) + sizeof(Shared::rt_compact_cutoffs),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.
@@ -1155,8 +1199,8 @@ constexpr uint32_t HELPER_EXIT_NO_D3D11 = 4;      // no D3D11.4 device on the ga
 constexpr uint32_t HELPER_EXIT_D3D11_LOST = 5;    // its D3D11 device removed, no new one
 constexpr uint32_t HELPER_EXIT_REQUEST_WAIT = 6;  // its wait for requests failed
 constexpr uint32_t HELPER_EXIT_RESTART = 7;       // a GPU reset removed Streamline's devices: the addon starts a fresh one
-// A game session's fresh helpers after GPU resets (the addon's "restarts <n>" argument, n so far): past them a helper
-// stops Streamline in its own process, and DLSS Frame Generation stays off once it had a device (fg_d3d12.hpp).
+// A game session's fresh helpers after GPU resets (the addon's "restarts <n>" argument, n so far): the last one runs
+// without Streamline, so DLSS Frame Generation stays off until the game restarts (dlaa_helper/main.cpp).
 constexpr uint32_t HELPER_RESTARTS = 3;
 // The rescue's first failed step (its line in the helper's log has the value).
 constexpr uint32_t HELPER_EXIT_RESCUE_GAME = 10;        // OpenProcess

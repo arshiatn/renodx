@@ -1,5 +1,5 @@
 # NVIDIA's fast geometry shader on the player's PC (tests.cpp: the bars), through twattila\fast_geometry_shader.hpp on the graphics card. Needs the
-# game's shader dump (bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso, not in the repository). The exes in tools\tw\testbin\tw_fast_geometry_shader
+# game's shader dump (bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso, not in the repository). The exes in tools\tw\testbin\tw_fast_geometry_shader\<worktree>
 # (the maintainer's excluded folder; the mark's file lies beside them): this tree's header, and a copy of it with every fault of $Faults planted, one of them on at a
 # run (Fault("name")): its part has to fail.
 # The run holds a shared ticket of tools/tw's GPU lock (expected: about 60 s; stopped at 60 s an exe); -NoLock: the caller holds it. No software drawing: there is no -Warp.
@@ -9,6 +9,7 @@ param([switch]$NoLock, [string]$Parts = 'all', [ValidateSet('all', 'build', 'run
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_fast_geometry_shader'
+$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $twattila = Join-Path $repairRoot 'src\games\twattila'
 # A fault is one or more changed places; each place is found once.

@@ -110,6 +110,16 @@ static_assert(std::ranges::is_sorted(SHADERS) && std::ranges::is_sorted(PLANTS) 
 inline bool Listed(uint32_t hash) { return std::ranges::binary_search(SHADERS, hash); }
 inline bool Plant(uint32_t hash) { return std::ranges::binary_search(PLANTS, hash); }
 
+// What a shader writes in place of its triangle's normal (dxbc.hpp FACE_MARKS), 0: the normal. Both are cards turned to the camera or the sun, whose
+// plane is no surface of what they show: the six far trees', the three flat soldiers'.
+constexpr uint32_t FaceMark(uint32_t hash) {
+  constexpr std::array<uint32_t, 6> FAR_TREES = {0x14CB6E11u, 0x3A7472C5u, 0xBD3C1E56u, 0xC4457EC4u, 0xCECDA82Au, 0xE0D24DBBu};
+  constexpr std::array<uint32_t, 3> FLAT_SOLDIERS = {0x85C25FF9u, 0xACAE1C55u, 0xF0A6A81Fu};
+  if (std::ranges::binary_search(FAR_TREES, hash)) return dxbc::FACE_FAR_TREE;
+  if (std::ranges::binary_search(FLAT_SOLDIERS, hash)) return dxbc::FACE_FLAT_SOLDIER;
+  return 0u;
+}
+
 namespace internal {
 
 // A patched shader and its code as it came (another patch's on the game's), kept: the game may create it again.
@@ -137,9 +147,11 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       auto* blend = static_cast<reshade::api::blend_desc*>(subobject.data);
       if (blend == nullptr) continue;
       if (std::ranges::none_of(blend->blend_enable, std::identity{})) {
-        uint8_t& written = blend->render_target_write_mask[dxbc::MOTION_DEPTH_TARGET];
-        modified = modified || written != 0xF;
-        written = 0xF;
+        for (const uint32_t target : {dxbc::FACE_TARGET, dxbc::MOTION_DEPTH_TARGET}) {
+          uint8_t& written = blend->render_target_write_mask[target];
+          modified = modified || written != 0xF;
+          written = 0xF;
+        }
         continue;
       }
       for (const uint32_t target : {dxbc::FACE_TARGET, dxbc::MOTION_TARGET, dxbc::MOTION_DEPTH_TARGET}) {
@@ -159,7 +171,7 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
     const std::unique_lock lock(runtime.mutex);
     auto known = std::ranges::find_if(runtime.patched, [&](const Patched& patched) { return patched.hash == hash && std::ranges::equal(patched.before, code); });
     if (known == runtime.patched.end()) {
-      known = runtime.patched.insert(known, {.hash = hash, .before = {code.begin(), code.end()}, .after = dxbc::AddSurfaceTargets(code, Plant(hash))});
+      known = runtime.patched.insert(known, {.hash = hash, .before = {code.begin(), code.end()}, .after = dxbc::AddSurfaceTargets(code, Plant(hash), FaceMark(hash))});
       if (known->after.empty()) {
         renodx::utils::log::w(std::format("[Total War] Exact places: shader 0x{:08X} could not be patched, its places come from the scene's depth.", hash));
       }

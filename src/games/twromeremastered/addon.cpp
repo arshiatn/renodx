@@ -113,6 +113,7 @@ void ApplyResetPreset() {
       {"tonemapper", 1.f},
       {"gamma_correction", 1.f},
       {"video_autohdr", 0.f},
+      {"video_bt709", 1.f},
 
       // PsychoV30
       {"exposure", 1.f},
@@ -1242,6 +1243,17 @@ void BuildRuntimeData() {
         .format = "%.2f",
         .is_enabled = IsHDRMode,
         .is_visible = IsHDRMode,
+    },
+    new renodx::utils::settings::Setting{
+        .key = "video_bt709",
+        .binding = &shader_injection.video_bt709,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "Correct Video Colors",
+        .section = "Extra",
+        .tooltip = "Shows the videos and the main menu's background in the colors they were made in:\n"
+                   "reds and oranges are a little brighter, the wonders' films keep their dark and bright detail.\n"
+                   "Off: the game's own, slightly wrong colors.",
     },
     new renodx::utils::settings::Setting{
         .key = "video_autohdr",

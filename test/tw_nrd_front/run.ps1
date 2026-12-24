@@ -1,16 +1,16 @@
 # The helper's NRD inputs (tests.cpp): dlaa_helper/rt_nrd_front.hlsl's passes on the GPU, every output against NRD's own
 # packing (and its CONTROL build, -D NRD_FRONT_DISTANCE_Z, must fail); then each of $mutants, a changed copy of the shader,
-# must fail in the row it names. amd64.
+# must fail in the row it names. The shaders are translated first, without a ticket; then each run has its own. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Nrd: NRD's Shaders folder (build\downloads\nrd\NRD_8f54396\Shaders, as build.ps1's).
-# The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
-# ticket, not no lock). -NoLock: the caller already holds the
-# GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-# -Out: the test program's folder (default: testbin\tw_nrd_front).
+# Each run of the exe holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
+# ticket, not no lock), at most -AtOnce of them at a time. -NoLock: the caller already holds the
+# GPU lock (gpu_lock.py has no re-entry: it would wait on itself), and they run one after the other.
+# -Out: the test program's folder (default: testbin\tw_nrd_front\<worktree>).
 # -NoMutants: the shader as it is only. -From <n>: the mutants from the n-th on (0 first), to go on after a run that was ended. -Only <row>:
 # one row's mutants.
 # -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
-param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '', [int]$From = 0, [string]$Only = '')
+param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '', [int]$From = 0, [string]$Only = '', [int]$AtOnce = 6)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_nrd_front'
@@ -18,8 +18,8 @@ if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_8f54396\Shaders' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-# Test programs only in the maintainer's excluded folder.
-$testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_front' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+$testBuild = if ($Out -ne '') { $Out } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_front') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 if (-not $NoCompile) {
@@ -47,18 +47,25 @@ $mutants = @(
   @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, ReblurHitDistanceParameters(), 1.f)'),
   @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness)'),
   @('REFLECT.radiance', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(traced.rgb, reflect_hit, true)', 'float4(traced.rgb, reflect_hit)'),
-  @('BOUNCE.hit_distance', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, ReblurHitDistanceParameters(), 1.f)', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, REBLUR_HIT_DISTANCE_PARAMETERS, 1.f)'),
-  @('no flags BOUNCE.hit_distance', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, ReblurHitDistanceParameters(), 1.f)', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, float3(1.f, 0.1f, 20.f), 1.f)'),
-  @('BOUNCE.compressed.hit_distance', '((bounce_guides & 2u) != 0u) ? hit_distance[id.xy]', '(false) ? hit_distance[id.xy]'),  # compressed twice
+  @('BOUNCE.hit_distance', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[packed_id], depth, ReblurHitDistanceParameters(), 1.f)', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[packed_id], depth, REBLUR_HIT_DISTANCE_PARAMETERS, 1.f)'),
+  @('no flags BOUNCE.hit_distance', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[packed_id], depth, ReblurHitDistanceParameters(), 1.f)', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[packed_id], depth, float3(1.f, 0.1f, 20.f), 1.f)'),
+  @('BOUNCE.compressed.hit_distance', '((bounce_guides & 2u) != 0u) ? hit_distance[packed_id]', '(false) ? hit_distance[packed_id]'),  # compressed twice
   @('no flags BOUNCE.compressed.normal', '(bounce_guides & 1u) != 0u', 'bounce_guides != 0u'),
-  @('BOUNCE.radiance', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[id.xy].rgb, bounce_hit, true)', 'float4(bounce[id.xy].rgb, bounce_hit)'),
+  @('BOUNCE.radiance', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[packed_id].rgb, bounce_hit, true)', 'float4(bounce[packed_id].rgb, bounce_hit)'),
   @('AMBIENT.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', '((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position))'),
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'NrdNormal(guide, SurfaceNormal(pixel, position), -SurfaceNormal(pixel, position))'),  # turned by the depth's normal alone
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'SurfaceNormal(pixel, position)'),
   @('SUN_AMBIENT.ambient_normal', 'ambient_normal_roughness[id.xy] = packed_normal_roughness;', 'ambient_normal_roughness[id.xy] = NRD_FrontEnd_PackNormalAndRoughness(-normal, 1.f, 0.f);'),
   @('no flags AMBIENT.normal', "#else`n  const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;`n#endif", "#else`n  const float4 guide_texel = guide_normals[pixel];`n#endif"),
   @('BOUNCE.normal_id', '(normal, roughness, guide_texel.a)', '(normal, roughness, 0.f)'),  # no pixel says what it is
-  @('BOUNCE.normal', '  const float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide)', '  const float3 normal = (dot(guide, guide) > 0.5f) ? NrdNormal(guide, -guide, sun[uint2(1, 0)].xyz - position.xyz)'),  # turned to the camera
+  @('BOUNCE.normal', '    normal = normalize(guide);', '    normal = NrdNormal(guide, -guide, sun[uint2(1, 0)].xyz - position.xyz);'),  # turned to the camera
+  # The drawn triangle's own normal (rt_scene.hlsli FaceNormal): each fault in what the pass makes of it, planted in the pass itself.
+  @('BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else {'),  # not asked
+  @('no flags BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else if (!FaceNormal(pixel + int2(1, 0), normal)) {'),  # the next pixel's
+  @('no flags BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else if (!(UnpackFace(geo_normals[pixel], normal) || geo_normals[pixel] != 0u)) {'),  # a card's mark taken for one
+  @('no flags BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else if (!(FaceNormal(pixel, normal) && geo_normals[pixel] < 0xFFFE0000u)) {'),  # the sea's taken for a mark
+  @('no flags BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else if (!(UnpackFace(geo_normals[pixel], normal) || geo_normals[pixel] == 0u)) {'),  # none taken for one
+  @('no flags SUN.tinted.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'NrdNormal(guide, SurfaceNormalBy(pixel, int2(width, height), position, LoadNeighbours(pixel), view_projection, sun[uint2(1, 0)].xyz), sun[uint2(1, 0)].xyz - position.xyz)'),  # the neighbours' alone
   @('REFLECT.roughness', 'const float roughness = sqrt(ReflectAlpha(', 'const float roughness = (ReflectAlpha('),
   @('BOUNCE_SH.direction', '  signal_direction[id.xy] = packed_direction;', ''),
   @('BOUNCE_SH.light', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, 1.f - bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)'),
@@ -105,58 +112,59 @@ $mutants = @(
   @('PAIR_FINISH.both.torch_light', 'if ((pair_flags & PAIR_PATHS) == 0u) light +=', 'light +=', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.torches_r11g11b10.torch_light', '    if (torch_light_written) torch_light[id.xy] = 0.f;', '', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.paths_shine_alone.torch_light', '(pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u', '(pair_flags & PAIR_TORCHES) != 0u', 'rt_nrd_finish.hlsl'),
+  @('BOUNCE_FINISH.full', 'float4(REBLUR_BackEnd_UnpackRadiance(denoised[uint2(', 'float4((denoised[uint2(', 'rt_nrd_finish.hlsl'),
+  # The half wide paths' own distances taken for the pixels': no light right of the middle.
+  @('BOUNCE_FINISH.field1.lit', '(light_packed != 0u) ? positions[id.xy].w : written[id.xy].w', 'written[id.xy].w', 'rt_nrd_finish.hlsl'),
+  @('BOUNCE_FINISH.field2.picture', '    if (light_packed != 0u) written[id.xy] = 0.f;', '    if (false) written[id.xy] = 0.f;', 'rt_nrd_finish.hlsl'),
+  @('BOUNCE_FINISH.field1.refused', '(light_packed == 2u) ? (id.x >> 1u) : id.x', 'id.x', 'rt_nrd_finish.hlsl'),
+  @('BOUNCE_FINISH.layout', 'cbuffer Finish : register(b0, space1)', 'cbuffer Finish : register(b0)', 'rt_nrd_finish.hlsl'),
+  @('BOUNCE_FINISH.field2.refused', 'signal[packed_id] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[packed_id].rgb', 'signal[packed_id] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[id.xy].rgb'),
   @('PAIR_FINISH.layout', "cbuffer Pair : register(b0, space1)", "cbuffer Pair : register(b0)", 'rt_nrd_finish.hlsl')
 )
 if ($Only) { $mutants = @($mutants | Where-Object { $_[0] -eq $Only }) }  # one row's mutants
-$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-$record = $null
-if ($NoLock) {
-  'The GPU run under the caller''s lock (-NoLock).'
-} elseif (Test-Path -LiteralPath $lockModule) {
-  Import-Module $lockModule -Force
-  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_nrd_front (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 1 -Lock $Lock
-} else {
-  "No $lockModule`: the GPU run without the lock."
-}
-try {
-  & (Join-Path $testBuild 'nrd_front.exe') $repairRoot $Bin $Nrd | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
-  if ($LASTEXITCODE -ne 0) { throw 'NRD front test failed' }
-  if (-not $NoMutants) {
-    # The shaders' tree, the front changed in it.
-    $source = Join-Path $repairRoot 'src\games\twattila'
-    $tree = Join-Path $testBuild 'mutant'
-    $copy = Join-Path $tree 'src\games\twattila'
-    foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Include '*.hlsl', '*.hlsli', '*.h') {
-      $target = Join-Path $copy $file.FullName.Substring($source.Length + 1)
-      New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
-      Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+. (Join-Path $PSScriptRoot '..\tw_side_by_side.ps1')
+$exe = Join-Path $testBuild 'nrd_front.exe'
+$given = @($repairRoot, $Bin, $Nrd)
+$tested = @(if (-not $NoMutants) { for ($i = $From; $i -lt $mutants.Count; ++$i) { , $mutants[$i] } })
+# Each mutant's changed shader in a folder of its own, which the exe reads it from.
+$planted = Join-Path $testBuild 'mutants'
+$number = $From
+$faults = @(foreach ($mutant in $tested) {
+    $row = $mutant[0]
+    $shader = if ($mutant.Count -gt 3) { $mutant[3] } else { 'rt_nrd_front.hlsl' }
+    $text = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\twattila\dlaa_helper\$shader")).Replace("`r`n", "`n")
+    $before = $mutant[1].Replace("`r`n", "`n")
+    if ($text.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne 2) { throw "$row`: the shader must say once: $before" }
+    $changed = $text.Replace($before, $mutant[2].Replace("`r`n", "`n"))
+    if ($mutant.Count -gt 5) { $changed = $changed.Replace($mutant[4], $mutant[5]) }  # a second place of the same mutant
+    $folder = Join-Path $planted $number
+    if (Test-Path -LiteralPath $folder) { Remove-Item -Path (Join-Path $folder '*.hlsl') }  # another mutant's, of an older list
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    [IO.File]::WriteAllText((Join-Path $folder $shader), $changed)
+    @{ Row = $row; Before = $before; After = $mutant[2]; Arguments = @($(if ($row -like 'PAIR*') { 'pair' } else { 'values' }), $folder); Note = "tw_nrd_front mutant $number (GPU)" }
+    ++$number
+  })
+& $exe @given translate
+if ($LASTEXITCODE -ne 0) { throw 'NRD front: the shaders'' translation failed' }
+foreach ($fault in $faults) { $null = & $exe @given translate @($fault.Arguments) }  # one that doesn't compile says so in its run
+$runs = @(@{ Exe = $exe; Arguments = $given; Note = 'tw_nrd_front (GPU)' }) + @($faults | ForEach-Object { @{ Exe = $exe; Arguments = $given + $_.Arguments; Note = $_.Note } })
+$missed = 0
+$index = -1
+Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 3 -RamGb 3 -Script $PSCommandPath -Lock $Lock -NoLock:$NoLock | ForEach-Object {
+  if ($index -lt 0) {
+    $_.Lines | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
+    if ($_.Code -ne 0) { throw 'NRD front test failed' }
+  } else {
+    $fault = $faults[$index]
+    if ($_.Code -ne 1 -or @($_.Lines | Where-Object { $_.StartsWith("FAIL $($fault.Row):") }).Count -ne 1) {
+      ++$missed
+      "MUTANT NOT CAUGHT by $($fault.Row)`: $($fault.Before) -> $($fault.After)"
+      $_.Lines
     }
-    $missed = 0
-    for ($i = $From; $i -lt $mutants.Count; ++$i) {
-      $mutant = $mutants[$i]
-      $row = $mutant[0]
-      $shader = if ($mutant.Count -gt 3) { $mutant[3] } else { 'rt_nrd_front.hlsl' }
-      $text = [IO.File]::ReadAllText((Join-Path $source "dlaa_helper\$shader")).Replace("`r`n", "`n")
-      $before = $mutant[1].Replace("`r`n", "`n")
-      if ($text.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne 2) { throw "$row`: the shader must say once: $before" }
-      $changed = $text.Replace($before, $mutant[2].Replace("`r`n", "`n"))
-      if ($mutant.Count -gt 5) { $changed = $changed.Replace($mutant[4], $mutant[5]) }  # a second place of the same mutant
-      [IO.File]::WriteAllText((Join-Path $copy "dlaa_helper\$shader"), $changed)
-      $said = @(& (Join-Path $testBuild 'nrd_front.exe') $tree $Bin $Nrd $(if ($row -like 'PAIR*') { 'pair' } else { 'values' }))
-      $code = $LASTEXITCODE
-      [IO.File]::WriteAllText((Join-Path $copy "dlaa_helper\$shader"), $text)
-      if ($code -ne 1 -or @($said | Where-Object { $_.StartsWith("FAIL ${row}:") }).Count -ne 1) {
-        ++$missed
-        "MUTANT NOT CAUGHT by $row`: $before -> $($mutant[2])"
-        $said
-      }
-    }
-    "$($mutants.Count - $From) mutants, $missed not caught by their row"
-    if ($missed -ne 0) { throw 'NRD front: a mutant passed' }
   }
-} finally {
-  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  ++$index
 }
-# The last mutant ended the exe with 1.
-$global:LASTEXITCODE = 0
+if (-not $NoMutants) {
+  "$($faults.Count) mutants, $missed not caught by their row"
+  if ($missed -ne 0) { throw 'NRD front: a mutant passed' }
+}

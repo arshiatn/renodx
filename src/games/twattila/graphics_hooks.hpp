@@ -385,7 +385,7 @@ static GrassTrace grass_trace;
 // One call of a hooked function in the traced frame.
 static void TraceHookThread(TracedHook hook) {
   const bool presenting_thread = GetCurrentThreadId() == device_loss::present_thread.load(std::memory_order_relaxed);
-  const bool beside_present = !presenting_thread && device_loss::presenting.load(std::memory_order_relaxed);
+  const bool beside_present = !presenting_thread && device_loss::presenting.load(std::memory_order_relaxed) != nullptr;
   const std::unique_lock lock(grass_trace.mutex);
   HookThreads& threads = grass_trace.hook_threads[static_cast<size_t>(hook)];
   threads.presenting += (presenting_thread ? 1 : 0);

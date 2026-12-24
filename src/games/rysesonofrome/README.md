@@ -552,6 +552,8 @@ bounce light and reflections (it was missing), and leaves no copy of itself wher
 Fixed: the ray-traced shadows of flags, tents, cloth and trees move with them (they stood still).
 Fixed: of flags, soldiers or carts that look the same, every one is in the rays (only one of them was).
 Fixed: Rays Replace Shadow Maps keeps the clouds' shadow (it was gone).
+Fixed: with ray-traced sun shadows, light through ears and noses keeps the game's shadow: they glow again with the sun behind
+them (not with Skip the Game's Sun Shadow Maps: there is no shadow of the game's to keep).
 Fixed: walls and ground with parallax and holes (grates, broken walls) are in the rays; objects that fade between two detail
 levels no longer get holes in their ray-traced shadows.
 New: Specular Anti-Aliasing (Experimental) (specular_anti_aliasing; default Off): calms small sparkles on armour and wet
@@ -603,7 +605,9 @@ Two looks in published forms (2026-12-23; tested on made pictures, not run in ga
 Changed: Contact Shadows are Bend Studio's screen-space shadows (Apache 2.0), as in the Total War games, instead of 16 steps
 along the ray: finer, without noise. Length is in screen pixels now (60 to 1920, default 240) and Thickness a share of the
 depth (default 0.005); the old values in metres are not taken over, the strength is.
+Fixed: with Contact Shadows, light through ears, noses and leaves keeps the game's shadow (it was dark).
 Changed: Specular Anti-Aliasing follows NVIDIA's method (its paper of 2016, the neighbours as in RTX Remix): stronger on small
 folds, unchanged at edges in depth.
-Test: `test/tw_ryse_forms`.
-To check in game: Contact Shadows on feet, armour folds and stones; Specular Anti-Aliasing on armour in motion.
+Tests: `test/tw_ryse_forms`, `test/tw_ryse_sun_replace` (the light through ears and leaves).
+To check in game: an ear with the sun behind it, the same with ray-traced sun shadows and Contact Shadows on and off;
+Contact Shadows on feet, armour folds and stones; Specular Anti-Aliasing on armour in motion.
