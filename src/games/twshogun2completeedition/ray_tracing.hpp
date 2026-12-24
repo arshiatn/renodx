@@ -93,6 +93,10 @@ constexpr uint32_t IMPOSTER_VERTEX_SHADER = 0x03FB2979;
 constexpr uint32_t TREE_BILLBOARD_VERTEX_SHADER = 0xFAAE535B;
 constexpr uint32_t TREE_BILLBOARD_3K_VERTEX_SHADER = 0x4B0E8CE6;
 constexpr uint32_t ROPE_VERTEX_SHADER = 0xAAEF741B;
+// Ships' sails and the symbols on them (sail, its mesh by the draw's world_matrix at b1), models the wind bends (rigidvertexwind).
+constexpr uint32_t SAIL_VERTEX_SHADER = 0xD5EA871E;
+constexpr uint32_t SAIL_SYMBOL_VERTEX_SHADER = 0xB6498207;
+constexpr uint32_t WIND_MODEL_VERTEX_SHADER = 0x0798A33F;
 constexpr uint32_t LEAF_VERTEX_SHADER = 0xF04F45BE;
 constexpr uint32_t CAMPAIGN_TREE_VERTEX_SHADER = 0xBBB96766;
 // The campaign map's waving flags (rigidtextureblendwind): one vertex shader for the G-buffer and the shadow maps (SceneDraw tells the
@@ -156,22 +160,22 @@ inline const std::array<twattila::rt_scene::SceneShader, 18> SCENE_SHADERS = {{
     {.hash = 0xE3DA20D4, .capture_shader = __rt_capture_cascade_imposter, .dynamic = true, .foliage = true, .sun_facing = true,
      .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
     {.hash = 0x5851CA62, .capture_shader = __rt_capture_cascade_tree_leaves, .dynamic = true, .foliage = true, .alpha_cutoff = LEAF_CUTOFF, .mask_slot = 1,
-     .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
+     .cascade_keep = __rt_outside_view_leaf, .cascade_world = true, .rigid = true},
     {.hash = 0x6F20485E, .capture_shader = __rt_capture_cascade_tree, .dynamic = true, .cascade_keep = __rt_outside_view_leaf,
-     .cascade_world = true},
+     .cascade_world = true, .rigid = true},
     {.hash = 0x30C453EE, .capture_shader = __rt_capture_cascade_far_tree, .dynamic = true, .foliage = true, .sun_facing = true,
      .far_tree = true, .mask_slot = 1, .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
     {.hash = 0xA22FA941, .capture_shader = __rt_capture_cascade_unit, .dynamic = true, .cascade_keep = __rt_outside_view_world,
      .cascade_world = true},
     {.hash = 0xA42F9EDE, .capture_shader = __rt_capture_cascade_sail, .dynamic = true, .foliage = true,
-     .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
+     .cascade_keep = __rt_outside_view_leaf, .cascade_world = true, .rigid = true},
     {.hash = 0xF7EDF855, .capture_shader = __rt_capture_cascade_sail, .dynamic = true, .foliage = true,
-     .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
+     .cascade_keep = __rt_outside_view_leaf, .cascade_world = true, .rigid = true},
     {.hash = 0x4E3EE717, .capture_shader = __rt_capture_cascade_rope, .dynamic = true, .cascade_keep = __rt_outside_view_world,
-     .cascade_world = true},
+     .cascade_world = true, .rigid = true},
     {.hash = 0x124C85A5, .capture_shader = __rt_capture_cascade_rigid, .rows_shader = __rt_rows_cascade_rigid, .cascade_keep = __rt_outside_view},
     {.hash = 0xEDCD8445, .capture_shader = __rt_capture_cascade_wind, .dynamic = true, .cascade_keep = __rt_outside_view_world,
-     .cascade_world = true},
+     .cascade_world = true, .rigid = true},
     {.hash = 0x1E0425DE, .capture_shader = __rt_capture_cascade_weighted, .dynamic = true, .cascade_keep = __rt_outside_view_world,
      .cascade_world = true},
     {.hash = 0xF6CBD06E, .capture_shader = __rt_capture_cascade_grass, .dynamic = true, .foliage = true, .grass = true,
@@ -379,6 +383,7 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->foliage = true;
     shader->cascade_keep = __rt_outside_view_leaf;
     shader->cascade_world = true;
+    shader->rigid = true;
     return true;
   }
   ComPtr<ID3D11DepthStencilState> depth_state;
@@ -433,9 +438,14 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->capture_shader = __rt_capture_imposter;
   }
   shader->sun_facing = !shader->capture_shader.empty();
-  // The campaign's flags wave (their time and wind are the vertex shader's), out of view too: at most 0.2 M corners a frame in the traces.
-  shader->dynamic = shader->sun_facing || shader->hash == ROPE_VERTEX_SHADER || shader->hash == BANNER_VERTEX_SHADER
-                    || twattila::rt_scene::SkinnedVertexShader(shader->hash);
+  // What waves is captured every frame [NV: RTX Remix useVertexCapture, d3d9_rtx.h:43; dx12_forest_ray_tracing
+  // terrain_tessellation_table_dx12.cpp:526-549]: cloth, sails, ropes, models the wind bends, the campaign's flags (their time and wind
+  // are the vertex shader's; at most 0.2 M corners a frame in the traces). Not leaves and branches (7 M corners). None is a soldier
+  // (`rigid`): neither left out past Units Ray Tracing Range nor within the soldiers' share.
+  const bool sail = shader->hash == SAIL_VERTEX_SHADER || shader->hash == SAIL_SYMBOL_VERTEX_SHADER;
+  shader->rigid = sail || shader->hash == ROPE_VERTEX_SHADER || shader->hash == BANNER_VERTEX_SHADER || shader->hash == WIND_MODEL_VERTEX_SHADER;
+  shader->dynamic = shader->sun_facing || shader->rigid || shader->thin || twattila::rt_scene::SkinnedVertexShader(shader->hash);
+  shader->every_draw = sail;  // their world matrix is not in the key: two ships' sails of one mesh
   if (untraced_casters.load(std::memory_order_relaxed)) {
     if (shader->hash == DISPLACEMENT_VERTEX_SHADER) {
       shader->capture_shader = __rt_capture_displacement;

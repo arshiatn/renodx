@@ -8,7 +8,8 @@
 // 2. The rays' scene (TestScene): Install's own init_pipeline handlers classify the shaders, then SceneDraw takes each draw as listed:
 //    soldiers and horses every frame, ropes whole and every frame, models in the shroud whole, leaves and campaign trees with their
 //    own cut-off, the others (dithered grass too) with the helper's; both far tree card sets facing the sun; the campaign's flags in a shadow map
-//    through their out-of-view capture, in the main view's own depth-only draws not at all.
+//    through their out-of-view capture, in the main view's own depth-only draws not at all. What waves (cloth, sails, their symbols, models
+//    the wind bends, ropes, flags) every frame and never as a soldier, in the shadow passes' list too (TestSoldiers).
 //    The campaign's trees out of view (TestCampaignTree): SCENE_SHADERS has their shadow pass's draws (0xBBB96766 with 0xC50046F7, its t0)
 //    placed; the capture puts every corner where the game's TEXCOORD0 does (1e-5 of the terms' sum) with the game's UV (as halves), an
 //    instance's rows put its corner there too (1e-5), and the rows left out are those whose origin is in the view by the CPU, some and not
@@ -287,6 +288,8 @@ struct SceneCase {
   int targets = 3;          // G-buffer targets bound (0: a depth alone)
   UINT depth_size = WIDTH;  // its depth's width
   bool out_of_view = false;
+  bool rigid = false;       // moves, but is no soldier
+  bool every_draw = false;  // each of its draws, though one with its key was captured this frame
 };
 
 constexpr auto SCENE_CASES = std::to_array<SceneCase>({
@@ -294,21 +297,24 @@ constexpr auto SCENE_CASES = std::to_array<SceneCase>({
     {.name = "soldiers with blood", .vertex_shader = "50B8726E", .pixel_shader = "2DC21B04", .foliage = true, .dynamic = true},
     {.name = "soldiers without the animation map", .vertex_shader = "EBF55FDB", .pixel_shader = "E4F92A92", .foliage = true, .dynamic = true},
     {.name = "the same with blood", .vertex_shader = "AD51E3F1", .pixel_shader = "740DD2DF", .foliage = true, .dynamic = true},
-    {.name = "ropes", .vertex_shader = "AAEF741B", .pixel_shader = "B1EA6CC7", .dynamic = true},
+    {.name = "ropes", .vertex_shader = "AAEF741B", .pixel_shader = "B1EA6CC7", .dynamic = true, .rigid = true},
     {.name = "models in the shroud", .vertex_shader = "41913E64", .pixel_shader = "DA00B8BA"},
     {.name = "models with symbols", .vertex_shader = "FDDE447A", .pixel_shader = "71813898"},
     {.name = "ships", .vertex_shader = "3E7B4490", .pixel_shader = "6312754C"},
     {.name = "leaves", .vertex_shader = "F04F45BE", .pixel_shader = "09117812", .foliage = true, .own_cutoff = true},
     {.name = "grass", .vertex_shader = "B7A0270E", .pixel_shader = "8A716BD4", .foliage = true},
     {.name = "campaign trees", .vertex_shader = "BBB96766", .pixel_shader = "7E28C38F", .foliage = true, .own_cutoff = true},
-    {.name = "cloth", .vertex_shader = "BDFF60D4", .pixel_shader = "0FBCC65A", .foliage = true},
+    {.name = "cloth", .vertex_shader = "BDFF60D4", .pixel_shader = "0FBCC65A", .foliage = true, .dynamic = true},
+    {.name = "sails", .vertex_shader = "D5EA871E", .pixel_shader = "BD5BC56A", .foliage = true, .dynamic = true, .rigid = true, .every_draw = true},
+    {.name = "sail symbols", .vertex_shader = "B6498207", .pixel_shader = "23FE98A1", .foliage = true, .dynamic = true, .rigid = true, .every_draw = true},
+    {.name = "models the wind bends", .vertex_shader = "0798A33F", .pixel_shader = "557A56D5", .foliage = true, .dynamic = true, .rigid = true},
     {.name = "sprite soldiers", .vertex_shader = "03FB2979", .pixel_shader = "F2EA92DF", .foliage = true, .dynamic = true, .card = true},
     {.name = "models with a cut-out", .vertex_shader = "41913E64", .pixel_shader = "AECABA3F", .foliage = true},
     {.name = "far trees", .vertex_shader = "FAAE535B", .pixel_shader = "7D0C2424", .foliage = true, .dynamic = true, .card = true},
     {.name = "far trees, the other cards", .vertex_shader = "4B0E8CE6", .pixel_shader = "7D0C2424", .foliage = true, .dynamic = true, .card = true},
-    {.name = "campaign flags", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .foliage = true, .dynamic = true},
+    {.name = "campaign flags", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .foliage = true, .dynamic = true, .rigid = true},
     {.name = "campaign flags in a shadow map", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .foliage = true, .dynamic = true, .targets = 0,
-     .depth_size = 4096, .out_of_view = true},
+     .depth_size = 4096, .out_of_view = true, .rigid = true},
     {.name = "campaign flags in the view's depth alone", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .taken = false, .targets = 0},
     {.name = "ropes in a shadow map", .vertex_shader = "AAEF741B", .pixel_shader = "B1EA6CC7", .taken = false, .targets = 0, .depth_size = 4096},
     {.name = "a G-buffer of another size", .vertex_shader = "41913E64", .pixel_shader = "DA00B8BA", .taken = false, .depth_size = 4096},
@@ -363,12 +369,23 @@ void TestScene() {
       continue;
     }
     Check(taken && shader.foliage == scene_case.foliage && shader.dynamic == scene_case.dynamic
+              && shader.rigid == scene_case.rigid && shader.every_draw == scene_case.every_draw
               && std::fabs(shader.alpha_cutoff - (scene_case.own_cutoff ? OWN_CUTOFF : 0.f)) < 1e-6f && shader.sun_facing == scene_case.card
               && shader.capture_shader.empty() == !(scene_case.card || scene_case.out_of_view)
               && shader.cascade_keep.empty() == !scene_case.out_of_view && shader.cascade_world == scene_case.out_of_view,
-          "scene: %s: %s, %s, %s, cut-off %.4f, %s, %s", scene_case.name, taken ? "in" : "LEFT OUT", shader.foliage ? "masked" : "whole",
-          shader.dynamic ? "every frame" : "once", shader.alpha_cutoff, shader.sun_facing ? "facing the sun" : "as drawn",
+          "scene: %s: %s, %s, %s%s%s, cut-off %.4f, %s, %s", scene_case.name, taken ? "in" : "LEFT OUT", shader.foliage ? "masked" : "whole",
+          shader.dynamic ? "every frame" : "once", shader.every_draw ? " each draw" : "", shader.rigid ? " no soldier" : "", shader.alpha_cutoff, shader.sun_facing ? "facing the sun" : "as drawn",
           shader.cascade_keep.empty() ? "in view" : "out of view");
+  }
+}
+
+// The shadow passes' moving draws: only the two soldiers' count as soldiers (rt_core's `unit`).
+void TestSoldiers() {
+  for (const auto& shader : rays::SCENE_SHADERS) {
+    if (!shader.dynamic) continue;
+    const bool soldier = !shader.rigid && !shader.thin && !shader.grass && !shader.sun_facing;
+    Check(soldier == (shader.hash == 0xA22FA941u || shader.hash == 0x1E0425DEu), "scene: shadow draws of 0x%08X: %s", shader.hash,
+          soldier ? "soldiers" : "no soldiers");
   }
 }
 
@@ -555,6 +572,7 @@ int main(int argc, char** argv) {
   rays::Install(true, false);
   TestMotion();
   TestScene();
+  TestSoldiers();
   TestCampaignTree();
   TestSunMask();
   if (ComPtr<ID3D11InfoQueue> messages; SUCCEEDED(device.As(&messages))) {
