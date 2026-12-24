@@ -1540,6 +1540,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     for (const auto* key : {"ssao_quality", "ssao_directions", "ssao_auto_thickness"}) {
       page.Take({.match = key, .section = section, .shown = more_gtvbao});
     }
+    page.Take({.match = "ssao_sky", .section = section, .shown = more_gtvbao, .only_some_games = true});
     page.Take({.match = "ssao_exact_depth", .section = section, .shown = more_gtvbao, .only_some_games = true});
     // Temporal Edge Fix: the games whose AO history is ao_filter.hpp's alone (lighting_settings.hpp).
     page.Take({.match = "ssao_temporal", .section = section, .shown = more_gtvbao});
