@@ -127,13 +127,13 @@ ReShade addon (DX11, x64), separate from the HDR addon (`talesofarise`):
 
 ## Install
 
-1. Put `renodx-talesofarise_dlss.addon64` and NVIDIA's latest `nvngx_dlss.dll` (310.5 or newer) in
-   `Arise\Binaries\Win64`, next to ReShade.
+1. Put `renodx-talesofarise.addon64`, `renodx-tw-dlaa64.exe` and the DLLs beside it (the full download) in
+   `Arise\Binaries\Win64`, next to ReShade. Remove an old `renodx-talesofarise_dlss.addon64`.
 2. In the game: Anti-Aliasing on **TAA** (the addon sets the render scale itself).
-3. ReShade overlay -> Add-ons -> **Tales of Arise DLSS + Graphics**: AA mode **DLAA** or a **DLSS** mode. The status
+3. ReShade overlay -> RenoDX -> Settings Mode **Graphics 1 of 2**: Anti-Aliasing **DLSS**, FSR or XeSS and an Upscaling Mode. The status
    reads "DLAA active — native resolution, replacing the game's TAA" or e.g. "DLSS Balanced active — 2240x1260 to
    3840x2160, replacing the game's TAA".
-4. **Graphics**: Game's own / High / Ultra / Extreme / Maximum / Beyond Maximum (also outline distance 750000,
+4. **Graphics 2 of 2**: Game's own / High / Ultra / Extreme / Maximum / Beyond Maximum (also outline distance 750000,
    NPC distance 750000, monster distance 10000, NPC / monster detail distance 1000, terrain detail distances 50,
    terrain detail bias -2, grass draw distance 20), then any setting on its own.
    Every preset keeps the game's volumetric lighting and fog (finer and cheaper values in their lists). Skit

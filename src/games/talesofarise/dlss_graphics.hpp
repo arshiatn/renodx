@@ -2972,7 +2972,7 @@ inline std::string UpscalerStatus() {
                  ? "\nLive render scale paused: " + live.problem + ". The game's own value is back for now; retrying in a few seconds."
                  : "\nLive render scale stopped: " + live.problem + ". The game's own value was put back; turn Live Render Scale off and on to retry.");
   } else if (live.finder.phase() == Phase::FAILED) {
-    text += "\nRender scale: not found in this version of the game (details in ReShade.log): DLAA only, with the game's render scale at 100%.";
+    text += "\nRender scale: not found in this version of the game (details in ReShade.log): Native AA only, with the game's render scale at 100%.";
   }
   if (completed != 0 && status.find("active") != std::string::npos) {
     text += std::format("\nInput {}x{} -> output {}x{}", extents[0], extents[1], extents[2], extents[3]);
@@ -2982,7 +2982,7 @@ inline std::string UpscalerStatus() {
   }
   const auto& jitter_patch = camera_jitter.patch;
   if (camera_jitter.enabled && !jitter_patch.applied && jitter_patch.address == nullptr && camera_jitter.searched) {
-    text += "\nCamera jitter unavailable: this version of the game is not recognized (details in ReShade.log). DLAA still works, with more smearing on small details.";
+    text += "\nCamera jitter unavailable: this version of the game is not recognized (details in ReShade.log). The upscaler still works, with more smearing on small details.";
   }
   if (const auto& shared = twattila::dlaa_bridge::bridge.shared; shared != nullptr && shared->status[0] != '\0') {
     text += std::string("\nHelper: ") + shared->status;
@@ -3080,8 +3080,8 @@ inline void Migrate() {
   renodx::utils::log::i("[Tales] Settings: ", values.size(), " values of [Tales AA] taken over by the page (SettingsRevision 1).");
 }
 
-// This game's page texts (graphics_page.hpp Texts): the game's TAA stays on for DLSS; the rays' sun shadows and AO with the
-// game's (the darker of both, multiplied).
+// This game's page texts (graphics_page.hpp Texts): the game's TAA stays on for DLSS; the rays' sun shadows with the
+// game's (the darker of both), their AO in place of the game's (the lighting shaders take it).
 constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .aa_labels = {"Game's TAA", "", "", "", "", "DLSS", "FSR", "XeSS"},
     .aa_tooltip = "Game's TAA: the game's own temporal anti-aliasing.\n"
@@ -3354,9 +3354,9 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
           .default_value = 1.f,
           .label = "Camera Jitter",
           .section = TOOLS_SECTION,
-          .tooltip = "The game turns off the camera's sub-pixel jitter, which DLAA / DLSS need for fine detail and to keep small\n"
-                     "particles from smearing. On: turned on while DLAA / DLSS is on (NVIDIA's Halton pattern, 8 x (output /\n"
-                     "input)^2 positions: 8 for DLAA), the game's own while Anti-Aliasing is the game's TAA.",
+          .tooltip = "The game turns off the camera's sub-pixel jitter, which the upscaler needs for fine detail and to keep small\n"
+                     "particles from smearing. On: turned on while an upscaler is on (NVIDIA's Halton pattern, 8 x (output /\n"
+                     "input)^2 positions: 8 at 100%), the game's own while Anti-Aliasing is the game's TAA.",
           .is_visible = upscaling,
       },
       new Setting{
@@ -3366,7 +3366,8 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
           .default_value = 1.f,
           .label = "Replace the Game's TAA Pass (Faster)",
           .section = TOOLS_SECTION,
-          .tooltip = "DLSS skips the game's TAA pass entirely. Off: the game's TAA runs first and DLAA / DLSS is written over it.",
+          .tooltip = "The upscaler skips the game's TAA pass entirely. Off: the game's TAA runs first and the upscaler's picture is\n"
+                     "written over it.",
           .is_visible = upscaling,
       },
       new Setting{
@@ -3376,8 +3377,8 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
           .default_value = 1.f,
           .label = "Spark Trails Fix",
           .section = TOOLS_SECTION,
-          .tooltip = "The game's sparks and embers have no motion, so DLSS can leave trails behind them (most of all preset L).\n"
-                     "On: sparks get their own motion (DLSS keeps them sharp); where one was and for other effects, DLSS shows\n"
+          .tooltip = "The game's sparks and embers have no motion, so the upscaler can leave trails behind them (most of all DLSS preset L).\n"
+                     "On: sparks get their own motion (they stay sharp); where one was and for other effects, the upscaler shows\n"
                      "the current frame.",
           .is_visible = upscaling,
       },
@@ -3399,7 +3400,7 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
           .default_value = 0.f,
           .label = "Game's Sharpening (Not Recommended)",
           .section = TOOLS_SECTION,
-          .tooltip = "Bandai's sharpening before DLAA / DLSS. Off (default): DLSS alone, without dark and bright edges around\n"
+          .tooltip = "Bandai's sharpening before the upscaler. Off (default): the upscaler alone, without dark and bright edges around\n"
                      "characters.",
           .is_visible = upscaling,
       },
