@@ -30,7 +30,6 @@
 
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
-#include "../../utils/hash.hpp"
 #include "../../utils/log.hpp"
 #include "../talesofarise_dlss/constant_mirror.hpp"
 #include "../talesofarise_dlss/matrix.hpp"
@@ -41,6 +40,7 @@
 #include "../twpharaohdynasties/rt_outside_view_world_gs.h"
 #include "./rt_particle_quads_gs.h"
 #include "../twwarhammer3/rt_outside_view_gs.h"
+#include "./front_motion.hpp"
 #include "./upscaling.hpp"
 
 // Ray tracing (Experimental): Shogun 2's scene through the Total War helper (twattila/rt_core.hpp; renodx-tw-dlaa64.exe
@@ -213,10 +213,7 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     if (subobject.type != reshade::api::pipeline_subobject_type::pixel_shader) continue;
     const auto* desc = static_cast<const reshade::api::shader_desc*>(subobject.data);
     if (desc == nullptr || desc->code == nullptr || desc->code_size == 0) continue;
-    if (std::ranges::find(SOLID_PIXEL_SHADERS, renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(desc->code), desc->code_size))
-        == SOLID_PIXEL_SHADERS.end()) {
-      continue;
-    }
+    if (std::ranges::find(SOLID_PIXEL_SHADERS, front_motion::GameHash(*desc)) == SOLID_PIXEL_SHADERS.end()) continue;
     const std::unique_lock lock(twattila::rt_scene::internal::pixel_coverage_mutex);
     twattila::rt_scene::internal::pixel_coverage[pipeline.handle] = {};
   }

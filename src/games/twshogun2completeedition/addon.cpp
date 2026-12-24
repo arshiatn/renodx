@@ -53,6 +53,7 @@
 #include "../twwarhammer2/line_sweep_ao.hpp"
 #include "./foliage_light.hpp"
 #include "./frame_trace.hpp"
+#include "./front_motion.hpp"
 #include "./game_dlss.hpp"
 #include "./game_velocity.hpp"
 #include "./grass_distance.hpp"
@@ -2973,6 +2974,7 @@ bool AttachAddon() {
   renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH, &shader_injection);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   twattila::draw_dispatch::Use(DLL_PROCESS_ATTACH);
+  twshogun2::front_motion::Install();
   // Before the Light Bounce's callbacks on the same sun draws: this frame's trace first. Only with the helper (its D3D12
   // device traces).
   const auto rays = RaySettings();
@@ -3168,6 +3170,7 @@ void DetachAddon() {
   twattila::reflex::Uninstall();
   twattila::frame_generation::Uninstall();
 
+  twshogun2::front_motion::Uninstall();
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);
   // After its draws' callbacks are gone: until then one may still use them.

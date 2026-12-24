@@ -31,6 +31,10 @@
 //    interface's in a battle, where a naval battle draws 0xA406D4BE see-through), upgraded by a clone, drawn to by either's handle,
 //    on the back buffer, on a target nobody saw being made and without a target; not on the scene's own 16-bit target. The callback
 //    itself, from the draw's first bound view, for both of their shaders.
+// 5. Motion behind the camera (TestFrontMotion, front_motion.hpp): each patched shader drawn full screen beside the game's: with last
+//    frame's w 1 every target the game's, bit for bit; with -1 no motion and the other targets the game's. CONTROL: the game's own
+//    moves in both. The add-on's own leaves and branches too. 0x71813898, patched, stays whole in the rays' scene. Fault: the and left
+//    out of Patch (the motion stays), or GameHash replaced by the code's own.
 // The D3D11 debug layer (where installed) stays silent.
 // tests.exe <the game's csos> [plain: no debug layer, as players run it]
 #include <windows.h>
@@ -62,6 +66,7 @@
 #include "test/tw_device.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
+#include "src/games/twshogun2completeedition/front_motion.hpp"
 #include "src/games/twshogun2completeedition/menu_figures.hpp"
 #include "src/games/twshogun2completeedition/object_velocity.hpp"
 #include "src/games/twshogun2completeedition/ray_tracing.hpp"
@@ -932,6 +937,199 @@ void TestMenuFigures() {
   }
 }
 
+// ---- 5. Motion behind the camera.
+
+// A full-screen triangle with every input of the pixel shader `code` at 0.25, in the registers its signature has them in.
+ComPtr<ID3D11VertexShader> FullScreen(std::span<const uint8_t> code) {
+  ComPtr<ID3D11ShaderReflection> reflection;
+  D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf()));
+  D3D11_SHADER_DESC shader_desc = {};
+  reflection->GetDesc(&shader_desc);
+  std::string members;
+  std::string writes;
+  for (UINT index = 0; index < shader_desc.InputParameters; ++index) {
+    D3D11_SIGNATURE_PARAMETER_DESC input = {};
+    reflection->GetInputParameterDesc(index, &input);
+    const bool position = input.SystemValueType == D3D_NAME_POSITION;
+    if (!position && input.SystemValueType != D3D_NAME_UNDEFINED) continue;  // SV_IsFrontFace: not the vertex shader's
+    const std::string name = "v" + std::to_string(index);
+    members += "  float" + std::to_string(std::popcount(static_cast<unsigned>(input.Mask))) + " " + name + " : " + input.SemanticName
+               + (position ? "" : std::to_string(input.SemanticIndex)) + ";\n";
+    writes += "  output." + name + (position ? " = float4((id == 2) ? 3 : -1, (id == 1) ? 3 : -1, 0.5, 1);\n" : " = 0.25;\n");
+  }
+  const std::string source = "struct Output {\n" + members + "};\nOutput main(uint id : SV_VertexID) {\n  Output output;\n" + writes + "  return output;\n}\n";
+  ComPtr<ID3DBlob> built;
+  ComPtr<ID3DBlob> messages;
+  ComPtr<ID3D11VertexShader> shader;
+  if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, built.GetAddressOf(), messages.GetAddressOf()))) {
+    std::printf("%s\n", static_cast<const char*>(messages->GetBufferPointer()));
+    return shader;
+  }
+  device->CreateVertexShader(built->GetBufferPointer(), built->GetBufferSize(), nullptr, shader.GetAddressOf());
+  return shader;
+}
+
+constexpr UINT FRONT_SIZE = 64;
+constexpr float FRONT_CLEAR = -77.f;
+
+// The five targets of `code`, one behind the other, drawn full screen with last frame's w `previous_w` for every place.
+Values DrawFront(std::span<const uint8_t> code, ID3D11VertexShader* vertex_shader, float previous_w, bool flags_black) {
+  std::array<std::array<float, 4>, 44> camera;
+  camera.fill({1.f, 1.f, 1.f, 1.f});
+  for (const int row : {18, 30}) {  // inv_view, inv_view_projection
+    for (int axis = 0; axis < 4; ++axis) {
+      camera[row + axis] = {};
+      camera[row + axis][axis] = 1.f;
+    }
+  }
+  camera[14] = {1.f, 0.f, 0.f, 0.f};  // prev_view_projection
+  camera[15] = {0.f, 1.f, 0.f, 0.f};
+  camera[16] = {0.f, 0.f, 1.f, 0.f};
+  camera[17] = {0.f, 0.f, 0.f, previous_w};
+  camera[38] = {FRONT_SIZE, FRONT_SIZE, 1.f / FRONT_SIZE, 1.f / FRONT_SIZE};  // g_viewport_dimensions
+  camera[39] = {};                                                            // g_viewport_origin
+  camera[42] = {1.f, 1.f, 0.003f, -0.002f};                                   // zw: g_camera_jitter
+  camera[43] = {-0.001f, 0.004f, 0.f, 0.f};                                   // g_prev_camera_jitter
+  std::array<float, 32 * 4> material;
+  material.fill(0.25f);
+  const auto camera_buffer = Buffer(camera.data(), sizeof(camera), D3D11_BIND_CONSTANT_BUFFER);
+  const auto material_buffer = Buffer(material.data(), sizeof(material), D3D11_BIND_CONSTANT_BUFFER);
+  const std::array<ID3D11Buffer*, 5> constants = {camera_buffer.Get(), material_buffer.Get(), material_buffer.Get(), material_buffer.Get(),
+                                                  material_buffer.Get()};
+  constexpr std::array<float, 4> WHITE = {1.f, 1.f, 1.f, 1.f};
+  constexpr std::array<float, 4> BLACK = {};
+  const auto white = View(Texture(1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, WHITE.data(), 16).Get());
+  const auto black = View(Texture(1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, BLACK.data(), 16).Get());
+  std::array<ID3D11ShaderResourceView*, 10> textures;
+  textures.fill(white.Get());
+  // motion_vectors' t0: the G-buffer's flags (1x1: read at pixel (0, 0) alone, 0 past it), its t1 the depth.
+  if (flags_black) textures[0] = black.Get();
+  ComPtr<ID3D11SamplerState> sampler;
+  const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+                                           .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .ComparisonFunc = D3D11_COMPARISON_NEVER};
+  device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf());
+  std::array<ID3D11SamplerState*, 10> samplers;
+  samplers.fill(sampler.Get());
+  std::array<ComPtr<ID3D11Texture2D>, 5> targets;
+  std::array<ComPtr<ID3D11RenderTargetView>, 5> views;
+  std::array<ID3D11RenderTargetView*, 5> bound = {};
+  for (size_t index = 0; index < targets.size(); ++index) {
+    targets[index] = Texture(FRONT_SIZE, FRONT_SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
+    device->CreateRenderTargetView(targets[index].Get(), nullptr, views[index].GetAddressOf());
+    bound[index] = views[index].Get();
+    const std::array<float, 4> clear = {FRONT_CLEAR, FRONT_CLEAR, FRONT_CLEAR, FRONT_CLEAR};
+    context->ClearRenderTargetView(bound[index], clear.data());
+  }
+  Values result;
+  ComPtr<ID3D11PixelShader> pixel_shader;
+  if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, pixel_shader.GetAddressOf()))) return result;
+  const D3D11_VIEWPORT viewport = {.Width = FRONT_SIZE, .Height = FRONT_SIZE, .MaxDepth = 1.f};
+  context->RSSetViewports(1, &viewport);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(vertex_shader, nullptr, 0);
+  context->PSSetShader(pixel_shader.Get(), nullptr, 0);
+  context->PSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
+  context->PSSetShaderResources(0, static_cast<UINT>(textures.size()), textures.data());
+  context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
+  context->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), nullptr);
+  context->Draw(3, 0);
+  context->ClearState();
+  for (const auto& target : targets) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = FRONT_SIZE, .Height = FRONT_SIZE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Texture2D> staging;
+    device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf());
+    context->CopyResource(staging.Get(), target.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    for (UINT y = 0; y < FRONT_SIZE; ++y) {
+      const auto* row = reinterpret_cast<const std::array<float, 4>*>(static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch));
+      result.insert(result.end(), row, row + FRONT_SIZE);
+    }
+    context->Unmap(staging.Get(), 0);
+  }
+  return result;
+}
+
+void TestFrontMotion() {
+  namespace front_motion = twshogun2::front_motion;
+  constexpr size_t PIXELS = size_t{FRONT_SIZE} * FRONT_SIZE;
+  struct Drawn {
+    size_t covered = 0;
+    size_t moving = 0;
+  };
+  const auto count = [](const Values& values, size_t target) {
+    Drawn drawn;
+    for (size_t index = target * PIXELS; index < (target + 1) * PIXELS; ++index) {
+      if (values[index][0] == FRONT_CLEAR) continue;
+      ++drawn.covered;
+      drawn.moving += (values[index][0] == 0.f && values[index][1] == 0.f) ? 0 : 1;
+    }
+    return drawn;
+  };
+  for (const uint32_t hash : front_motion::HASHES) {
+    std::array<char, 9> name = {};
+    std::snprintf(name.data(), name.size(), "%08X", hash);
+    const auto game = GameCode(name.data(), "ps");
+    const auto ours = front_motion::Patch(game);
+    const auto vertex_shader = FullScreen(game);
+    if (ours.empty() || !vertex_shader) {
+      Check(false, "behind the camera: 0x%s: not patched", name.data());
+      continue;
+    }
+    const bool motion_vectors = hash == 0x9B9297EB;
+    const size_t target = motion_vectors ? 0 : 3;
+    const auto front = DrawFront(game, vertex_shader.Get(), 1.f, motion_vectors);
+    const auto front_ours = DrawFront(ours, vertex_shader.Get(), 1.f, motion_vectors);
+    const auto behind = DrawFront(game, vertex_shader.Get(), -1.f, motion_vectors);
+    auto behind_ours = DrawFront(ours, vertex_shader.Get(), -1.f, motion_vectors);
+    if (front.empty() || front_ours.empty() || behind.empty() || behind_ours.empty()) {
+      Check(false, "behind the camera: 0x%s: D3D11 refuses it", name.data());
+      continue;
+    }
+    const Drawn game_front = count(front, target);
+    const Drawn game_behind = count(behind, target);
+    const Drawn ours_behind = count(behind_ours, target);
+    // Its other targets behind the camera: the game's too.
+    std::copy_n(behind.begin() + static_cast<ptrdiff_t>(target * PIXELS), PIXELS, behind_ours.begin() + static_cast<ptrdiff_t>(target * PIXELS));
+    Check(Apart(front, front_ours) == 0 && Apart(behind, behind_ours) == 0 && game_front.covered > PIXELS / 4 && ours_behind.covered == game_behind.covered
+              && ours_behind.moving == 0,
+          "behind the camera: 0x%s: in front %zu of %zu texels not the game's, behind %zu of %zu pixels move", name.data(), Apart(front, front_ours),
+          front.size(), ours_behind.moving, ours_behind.covered);
+    Check(game_front.moving > game_front.covered / 2 && game_behind.moving > game_behind.covered / 2,
+          "CONTROL behind the camera: 0x%s: the game's own moves %zu pixels in front, %zu behind", name.data(), game_front.moving, game_behind.moving);
+  }
+  // The leaves' and branches' (the add-on's own code).
+  for (const auto& [name, code] : {std::pair{"09117812", std::span<const uint8_t>(__0x09117812)}, std::pair{"B670BCA1", std::span<const uint8_t>(__0xB670BCA1)},
+                                   std::pair{"29EB778A", std::span<const uint8_t>(__0x29EB778A)}, std::pair{"3A9E203D", std::span<const uint8_t>(__0x3A9E203D)}}) {
+    const auto vertex_shader = FullScreen(code);
+    const auto front = vertex_shader ? DrawFront(code, vertex_shader.Get(), 1.f, false) : Values{};
+    const auto behind = vertex_shader ? DrawFront(code, vertex_shader.Get(), -1.f, false) : Values{};
+    if (front.empty() || behind.empty()) {
+      Check(false, "behind the camera: 0x%s: not drawn", name);
+      continue;
+    }
+    const Drawn in_front = count(front, 3);
+    const Drawn past = count(behind, 3);
+    Check(past.moving == 0 && past.covered > PIXELS / 4 && in_front.moving > in_front.covered / 2,
+          "behind the camera: 0x%s (ours): %zu of %zu pixels move, in front %zu", name, past.moving, past.covered, in_front.moving);
+  }
+  // As ReShade hands it over: the patched code for the game's, known by the game's hash after it, and whole in the rays' scene still.
+  const auto solid = GameCode("71813898", "ps");
+  reshade::api::shader_desc desc = {.code = solid.data(), .code_size = solid.size()};
+  const reshade::api::pipeline_subobject subobject = {reshade::api::pipeline_subobject_type::pixel_shader, 1, &desc};
+  const bool patched = front_motion::internal::OnCreatePipeline(&mock_device, {}, 1, &subobject);
+  constexpr uint64_t HANDLE = 0x5EED0;
+  for (void* handler : std::vector<void*>(event_lists[static_cast<size_t>(api_event::init_pipeline)])) {
+    reinterpret_cast<reshade::addon_event_traits<api_event::init_pipeline>::decl>(handler)(&mock_device, {}, 1, &subobject, {HANDLE});
+  }
+  const auto coverage = core::pixel_coverage.find(HANDLE);
+  Check(patched && desc.code != solid.data() && front_motion::GameHash(desc) == 0x71813898 && coverage != core::pixel_coverage.end()
+            && coverage->second.coverage == twattila::rt_scene::internal::Coverage::SOLID,
+        "behind the camera: 0x71813898 patched as it is created, still whole in the rays' scene");
+  if (coverage != core::pixel_coverage.end()) core::pixel_coverage.erase(coverage);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -961,6 +1159,7 @@ int main(int argc, char** argv) {
   TestCampaignTree();
   TestSunMask();
   TestMenuFigures();
+  TestFrontMotion();
   if (ComPtr<ID3D11InfoQueue> messages; SUCCEEDED(device.As(&messages))) {
     size_t bad = 0;
     for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {

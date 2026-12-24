@@ -180,6 +180,7 @@ void main(
   r1.x = dot(r0.xyzw, prev_view_projection._m00_m10_m20_m30);
   r1.y = dot(r0.xyzw, prev_view_projection._m01_m11_m21_m31);
   r0.x = dot(r0.xyzw, prev_view_projection._m03_m13_m23_m33);
+  const bool in_front = r0.x > 0.f;  // RenoDX: behind the camera last frame: no motion (front_motion.hpp)
   r0.xy = r1.xy / r0.xx;
   r0.xy = g_camera_jitter.xy + r0.xy;
   r0.zw = -g_viewport_origin.xy + v0.xy;
@@ -189,6 +190,6 @@ void main(
   r0.xy = r1.xz + -r0.xy;
   r0.xy = g_prev_camera_jitter.xy + r0.xy;
   r0.xy = g_viewport_dimensions.xy * r0.xy;
-  o3.xy = float2(0.5,0.5) * r0.xy;
+  o3.xy = in_front ? (float2(0.5,0.5) * r0.xy) : 0.f;
   return;
 }
