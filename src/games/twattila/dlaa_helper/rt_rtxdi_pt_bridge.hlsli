@@ -532,6 +532,11 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
     precise const float3 shiny_target = max(shares.matte * matte_light + shares.shine * shine_light, 0.f);
     return shiny_target;
   }
+  // A matte surface's sky comes with its first ray (PT_SKY_FIRST), with the direct light's memory (PT_SKY_DIRECT) or with the game's
+  // ambient. A shiny neighbour's kept sky is the neighbour's shine: here it would come on top of that.
+#if !defined(MUTANT_MATTE_TAKES_SKY)
+  if (!PT_FIRST_SKY && RAB_IsSurfaceValid(surface) && vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) return 0.f;
+#endif
   float lobe = PtClearOfFace(surface, to_vertex) ? RAB_SurfaceEvaluateBrdfPdf(surface, to_vertex / max(vertex_distance, 1e-6f)) : 0.f;
 #if defined(CONTROL_CONTACT_SHADE)
   if (RAB_IsSurfaceValid(surface)) lobe *= ContactShade(distance(position, surface.origin));
