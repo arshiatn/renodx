@@ -2489,7 +2489,7 @@ inline void InstallCutOutMasks(std::span<const PixelMask> masks) {
 inline bool CastersSkipped() {
   if (!internal::shadows_only_installed || internal::shadow_map.load(std::memory_order_relaxed) == 0) return false;
   const std::shared_lock lock(internal::runtime.mutex);
-  return internal::runtime.settings.shadows_only && internal::runtime.occlusion_frame + 1 >= internal::runtime.frame;
+  return internal::runtime.settings.shadows_only && !internal::runtime.masks_wait && internal::runtime.occlusion_frame + 1 >= internal::runtime.frame;
 }
 
 // Whether the rays shadow this game's sun, for what the game prepares ahead (Attila's Two Shadow Cascades Under Rays): yes

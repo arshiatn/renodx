@@ -1566,6 +1566,7 @@ struct Runtime {
   std::unordered_set<uint64_t> shadow_readers;  // pixel shader << 32 | its draw's vertex shader
   uint64_t traced_frame = UINT64_MAX;     // the frame the visibilities are from
   uint64_t refused_frame = UINT64_MAX;    // the frame whose request the helper refused, or `uncounted_frame`
+  bool masks_wait = false;                // hit_textures' MasksOnTheirWay at the present: this frame's draws keep the game's light
   uint64_t uncounted_frame = UINT64_MAX;  // the frame the helper traced without the cut-outs' masks: it knows its scene, its picture is not used
   uint64_t occlusion_frame = UINT64_MAX;  // the frame `occlusion` was made in
   uint64_t sun_frame = UINT64_MAX;        // the frame the sun was written in
@@ -1785,9 +1786,10 @@ inline bool PathsReplaceAmbientNow() {
   return runtime.paths_replace;
 }
 
-// The rays traced this frame or the last. Under the lock.
+// The rays traced this frame or the last; the last alone not while this frame's picture will wait for masks. Under the lock.
 inline bool TracedLately() {
-  return runtime.traced_frame != UINT64_MAX && runtime.traced_frame + 1 >= runtime.frame;
+  return runtime.traced_frame == runtime.frame
+         || (!runtime.masks_wait && runtime.traced_frame != UINT64_MAX && runtime.traced_frame + 1 >= runtime.frame);
 }
 
 // The rays' ambient visibility for this frame's draws: this frame's trace's, or the last's where this frame's failed
@@ -5407,8 +5409,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   hit_textures::pages.Write(native);
   const bool traced = dlaa_bridge::TraceScene(native, request);
   // The first requests of the helper's scene bring the masks: they are traced (the pages and the scene go with them), the game's own
-  // light stays on screen, and every history starts at the first frame that counts [NV: PageWriter::MasksOnTheirWay].
-  const bool counts = traced && !hit_textures::pages.MasksOnTheirWay();
+  // light stays on screen, and every history starts at the first frame that counts [NV: PageWriter::MasksOnTheirWay]. A wait that
+  // begins inside a frame starts with the next one: this one's AO and sun shadow maps were left out already (TracedLately).
+  const bool counts = traced && (!hit_textures::pages.MasksOnTheirWay() || TracedLately());
   if (traced) {
     camera_cut::untold_cut.store(!counts, std::memory_order_relaxed);
   }
@@ -6481,6 +6484,7 @@ inline void Update(const Settings& settings) {
       }
     }
   }
+  runtime.masks_wait = hit_textures::pages.MasksOnTheirWay();
   // Path-Traced Ambient's answer for this frame (PathsReplaceAmbientNow), after a new helper scene's reset; then the
   // published one.
   runtime.paths_replace = runtime.settings.path_ambient && runtime.path_ambient_on && internal::RaysBounceLately();
