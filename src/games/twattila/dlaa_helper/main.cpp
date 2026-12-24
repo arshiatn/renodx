@@ -984,9 +984,26 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // device would refuse the new ones: MakeOwnDevice).
   std::vector<std::unique_ptr<twattila::dlaa_helper::Upscaler12>> parked_upscalers;
   std::vector<std::unique_ptr<twattila::dlaa_helper::ProxyFrameGeneration12>> parked_generations;
+  // Their end (their queue's wait, AMD's or Intel's own threads, the window's) on a thread of its own, so that no request the game
+  // waits for holds it. The object is that thread's alone from here on [AMD: FidelityFX 2.4.0 frame-interpolation-api.md, Thread
+  // safety: a context's calls "must be externally synchronized"]. The process's end does not wait for it.
+  const auto end_beside = [](auto owner) { std::thread([owner = std::move(owner)]() mutable { owner.reset(); }).detach(); };
   const auto free_parked = [&] {
-    std::erase_if(parked_upscalers, [](const auto& parked) { return !parked->Making() || parked->Lost(); });
-    std::erase_if(parked_generations, [](const auto& parked) { return !parked->Making() || parked->Lost(); });
+    const auto free = [&](auto* parked) {
+      for (auto object = parked->begin(); object != parked->end();) {
+        const bool lost = (*object)->Lost();
+        if (!lost && (*object)->Making()) {
+          ++object;
+          continue;
+        }
+        if (!lost) {
+          end_beside(std::move(*object));
+        }
+        object = parked->erase(object);
+      }
+    };
+    free(&parked_upscalers);
+    free(&parked_generations);
   };
   const auto new_upscaler = [&] {
     if (upscaler->Making() && !upscaler->Lost()) {
@@ -1704,10 +1721,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             streamline_release_ms = (generation_memory_before ? generation_release_ms : ms_since(release_started));
           }
 #endif
-        } else if (proxy_generation->Making()) {
+        } else if (proxy_generation->Making() || proxy_generation->Lost()) {
           new_proxy_generation();
         } else {
-          proxy_generation->FreeResources();
+          end_beside(std::exchange(proxy_generation, std::make_unique<twattila::dlaa_helper::ProxyFrameGeneration12>()));
         }
       }
       generation_backend = backend;
