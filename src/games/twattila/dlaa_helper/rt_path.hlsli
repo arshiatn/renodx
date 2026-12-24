@@ -1938,7 +1938,7 @@ static float2 PathDirectionPair(uint2 seed, uint path, uint vertex) {
 #endif
 
 // Fewer paths than pixels and the even first direction under Ray Reconstruction: in the builds a request of theirs can reach
-// (rt_d3d12.hpp SubSampling): one path a pixel, nothing shared, NVIDIA's torch picks compiled in.
+// (rt_d3d12.hpp, PathConstants::sub_sampling): one path a pixel, nothing shared, NVIDIA's torch picks compiled in.
 #if defined(PATH_ROULETTE) && defined(PATH_NEEAT) && defined(PATH_ONE_SAMPLE) && !defined(GI_RTXDI) && !defined(NRD_HIT_CLAMP) && !defined(PATH_TEST_ROWS)
 #define PATH_SUB_SAMPLING
 #include "./rt_sub_sampling.hlsli"
@@ -2775,7 +2775,7 @@ void PathTraceTexel(uint2 id) {
       const float4 hole_position = positions[hole];  // the bounce is at the render size (rt_d3d12.hpp)
       const bool hole_seen = hole_position.w > 0.f;
       bounce[hole] = hole_seen ? float4(0.f, 0.f, 0.f, distance(hole_position.xyz, Camera())) : 0.f;
-      // [OURS OP-329: last frame's kept sky and the lit picture are read with their holes, unbiased beside the others' scale.]
+      // [OURS OP-329: last frame's kept sky and the lit picture are read with their holes: right in the mean from 4 pixels away (2 at a half); a path that reads the pixel beside its start gets 1.02 / .98 of it, at a half 1.25.]
       if (SkyKept()) own_sky[SkySet()][hole] = hole_seen ? float4(0.f, 0.f, 0.f, 1.f) : 0.f;  // w 0: ScreenSky's open-sky fallback
     }
     uint2 traced_pixel;
