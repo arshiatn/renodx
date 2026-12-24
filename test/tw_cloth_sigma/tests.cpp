@@ -30,9 +30,11 @@
 //    for the dark skin (aa_rr_guides.cs gives it no skin bit), and every pixel around it keeps the ray's (1, 0) and the finished visibility 1:
 //    SIGMA leaves pixels without a ray out of its blur [NV: NRD README.md:531]. The guides with the bit on all skin (12-24's first form) must
 //    fail it: at least as many as half of the shadow's edge is long lose over 1 %. The lit pixels nearest to it are two from a blocked one,
-//    5 of their 25 are blocked, and SIGMA's 12 more taps (weights 8.77 in all) fall on the pixel itself at so small a penumbra: 1.5 to 2.5 % lost,
-//    251 or 249 of 255 (the 8 bits hold the root: nothing between the two) [NV: SIGMA_Blur.cs.hlsl:163-206, :252-326]. Where the edge lies on the
-//    border of a 16-pixel tile SIGMA skips it: nothing lost.
+//    5 of their 25 are blocked, and SIGMA's 12 more taps fall on the pixel itself at so small a penumbra, with their Gaussians 8.77 in all: 2 %
+//    lost, 249 of 255 [NV: SIGMA_Blur.cs.hlsl:163-206, :252-326]. Where the edge lies on the border of a 16-pixel tile SIGMA skips it: nothing lost.
+//    That holds right of and below the picture's middle alone, where the fault's value is asked (249 +- 1). Elsewhere MirrorUv's 1 - |1 - ..|
+//    rounds the tap's place, `uv != mirrorUv` is true though nothing was mirrored, and most taps weigh 1 [NV: Common.hlsli:314-320,
+//    SIGMA_Blur.cs.hlsl:269]: 1.6 % lost, one step of the 8 bits less, 251 (printed).
 // tests.exe <folder of the .cso files and mask.bin> <dxcompiler.dll's folder> [folder for the pictures: raw, now, lit, truth, or skin]
 #include <windows.h>
 
@@ -81,6 +83,7 @@ struct Rect {
 constexpr Rect FLAG = {1.f, 5.f, -3.f, 1.f};
 constexpr Rect BOARD = {5.25f, 7.25f, -1.f, 2.f};
 constexpr Rect BODY = {-5.425f, -3.425f, -3.2f, -2.4f};  // the part skin's
+constexpr Rect BODY_RIGHT = {0.400926f, 0.934259f, -3.733333f, -3.437037f};  // a second one: in its shadow columns 2008 to 2152, rows 2008 to 2088
 constexpr float BODY_HEIGHT = 0.1f;
 constexpr std::array<uint8_t, 4> FLAG_COLOUR = {204, 51, 26, 255};
 constexpr float THIN_TRANSMITTANCE = 0.35f;  // rt_scene.hlsli's
@@ -244,7 +247,10 @@ int main(int argc, char** argv) {
   };
   quad({-30.f, 30.f, -30.f, 30.f}, 0.f);
   quad(BOARD, BOARD_HEIGHT);
-  if (skin_part) quad(BODY, BODY_HEIGHT);
+  if (skin_part) {
+    quad(BODY, BODY_HEIGHT);
+    quad(BODY_RIGHT, BODY_HEIGHT);
+  }
   const UINT solids = static_cast<UINT>(vertices.size());
   quad(FLAG, FLAG_HEIGHT);
   const ComPtr<ID3D12Resource> vertex_buffer = upload(vertices.data(), vertices.size() * 12);
@@ -506,20 +512,25 @@ int main(int argc, char** argv) {
       float guide;  // the guides' fourth channel (aa_rr_guides.cs): NRD's material, GUIDE_SKIN more on skin the sun lights
       bool faces_sun = false;
     };
-    // The body's shadow on the ground, a pixel wider: its edge is 0.4 pixels soft.
+    // The bodies' shadows on the ground, a pixel wider: their edges are 0.4 pixels soft.
     constexpr float SHIFT = BODY_HEIGHT * TOWARD_SUN[0] / TOWARD_SUN[1];
     constexpr float PIXEL = 2.f * HALF_VIEW[1] / HEIGHT;
     constexpr Rect IN_SHADOW = {BODY.left - SHIFT - PIXEL, BODY.right - SHIFT + PIXEL, BODY.low - PIXEL, BODY.high + PIXEL};
-    constexpr std::array<Place, 7> PLACES = {{{"a soldier's skin", {-6.5f, -2.5f, 2.6f, 3.6f}, GUIDE_SKIN + 3.f},
+    constexpr Rect IN_SHADOW_RIGHT = {BODY_RIGHT.left - SHIFT - PIXEL, BODY_RIGHT.right - SHIFT + PIXEL, BODY_RIGHT.low - PIXEL, BODY_RIGHT.high + PIXEL};
+    constexpr std::array<Place, 9> PLACES = {{{"a soldier's skin", {-6.5f, -2.5f, 2.6f, 3.6f}, GUIDE_SKIN + 3.f},
                                               {"skin", {-6.5f, -2.5f, 1.2f, 2.2f}, GUIDE_SKIN},
                                               {"a soldier's armour", {-6.5f, -2.5f, -0.2f, 0.8f}, 3.f},
                                               {"a solid", {-6.5f, -2.5f, -1.6f, -0.6f}, 0.f},
                                               {"a soldier's skin at the shadow's edge", {-2.2f, 1.2f, 1.35f, 2.5f}, GUIDE_SKIN + 3.f},
                                               {"a soldier's skin that faces the sun", {-6.5f, -2.5f, -3.6f, -2.f}, GUIDE_SKIN + 3.f, true},
-                                              {"a soldier's skin without light in it", IN_SHADOW, 3.f}}};
+                                              {"a soldier's skin without light in it", IN_SHADOW, 3.f},
+                                              {"facing the sun, right and below", {-1.1f, 1.3f, -3.95f, -3.1f}, GUIDE_SKIN + 3.f, true},
+                                              {"without light in that", IN_SHADOW_RIGHT, 3.f}}};
     constexpr size_t EDGE = 4;
     constexpr size_t AROUND = 5;
     constexpr size_t UNLIT = 6;
+    constexpr size_t AROUND_RIGHT = 7;
+    constexpr size_t UNLIT_RIGHT = 8;
     std::vector<uint8_t> place_of(position_texels.size(), static_cast<uint8_t>(PLACES.size()));
     for (size_t index = 0; index < PLACES.size(); ++index) {
       const Region region = RegionOf(PLACES[index].name, PLACES[index].ground, true);
@@ -534,7 +545,7 @@ int main(int argc, char** argv) {
       for (size_t texel = 0; texel < texels.size(); ++texel) {
         const bool placed = place_of[texel] < PLACES.size();
         const std::array<float, 3>& normal = (placed && turned && !PLACES[place_of[texel]].faces_sun) ? away : TOWARD_SUN;
-        const float guide = (placed ? PLACES[place_of[texel]].guide : 0.f) + ((all_skin && place_of[texel] == UNLIT) ? GUIDE_SKIN : 0.f);
+        const float guide = (placed ? PLACES[place_of[texel]].guide : 0.f) + ((all_skin && (place_of[texel] == UNLIT || place_of[texel] == UNLIT_RIGHT)) ? GUIDE_SKIN : 0.f);
         for (size_t channel = 0; channel < 3; ++channel) texels[texel][channel] = DirectX::PackedVector::XMConvertFloatToHalf(normal[channel]);
         texels[texel][3] = DirectX::PackedVector::XMConvertFloatToHalf(skin_bit ? guide : std::fmod(guide, GUIDE_SKIN));
       }
@@ -618,15 +629,27 @@ int main(int argc, char** argv) {
     const Region shadow = RegionOf("shadow", IN_SHADOW, true);
     const size_t edge_length = 2 * (size_t{shadow.width} + shadow.height);
     const std::array<size_t, 2> darker = count(AROUND, [&](size_t texel) { return arms.back().shown[texel] < 252; });  // over 1 % lost
-    std::printf("around %zu pixels of the shadow's edge: with the bit on all skin %zu lit ones lose over 1 %%, by what is left of 255:", edge_length, darker[1]);
-    std::map<uint8_t, size_t> left;
-    for (size_t texel = 0; texel < place_of.size(); ++texel) {
-      if (place_of[texel] == AROUND) ++left[arms.back().shown[texel]];
-    }
-    for (const auto& [value, pixels] : left) std::printf(" %u: %zu", value, pixels);
-    std::printf("\n");
-    say(all(AROUND, is_lit(now)) && all(UNLIT, is_dark(now)), "S6 skin without light gets no ray and takes none from the skin around it");
+    std::printf("around %zu pixels of the shadow's edge: with the bit on all skin %zu lit ones lose over 1 %%\n", edge_length, darker[1]);
+    // What is left of 255 around a shadow in the fault's picture, printed; the value below 255 that most have.
+    const auto most_left = [&](size_t place, const char* name) {
+      std::array<size_t, 256> pixels = {};
+      for (size_t texel = 0; texel < place_of.size(); ++texel) {
+        if (place_of[texel] == place) ++pixels[arms.back().shown[texel]];
+      }
+      std::printf("%s, by what is left of 255:", name);
+      for (size_t value = 0; value < pixels.size(); ++value) {
+        if (pixels[value] != 0) std::printf(" %zu: %zu", value, pixels[value]);
+      }
+      std::printf("\n");
+      return static_cast<int>(std::max_element(pixels.begin(), pixels.end() - 1) - pixels.begin());
+    };
+    most_left(AROUND, "left of the middle");
+    const int right = most_left(AROUND_RIGHT, "right of and below the middle");
+    const std::array<size_t, 2> dark_right = count(UNLIT_RIGHT, is_dark(now));
+    say(all(AROUND, is_lit(now)) && all(UNLIT, is_dark(now)) && all(AROUND_RIGHT, is_lit(now)) && dark_right[0] > 10000 && dark_right[1] == dark_right[0],
+        "S6 skin without light gets no ray and takes none from the skin around it");
     say(darker[1] >= edge_length / 2, "S6 PLANTED FAULT the bit on all skin: seen");
+    say(std::abs(right - 249) <= 1, "S6 the fault takes what SIGMA's lines say where MirrorUv gives a place back as it was: 249 +- 1 of 255");
     std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
     return (failures == 0) ? 0 : 1;
   }
