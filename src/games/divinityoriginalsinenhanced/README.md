@@ -193,4 +193,4 @@ The Steam exe, 21,605,888 bytes, SHA-256 f7c759e7...33d88, ASLR on (addresses at
 ## Credits
 
 RenoDX, PsychoV, Hue Clip Emulation and Highlight Saturation Shift by ShortFuse. PsychoV35 is Musa's custom one. UC2 Extended by
-Musa, Jon and DabVeed. Divinity: Original Sin Enhanced Edition by ATN.
+Musa and Jon. Divinity: Original Sin Enhanced Edition by ATN.

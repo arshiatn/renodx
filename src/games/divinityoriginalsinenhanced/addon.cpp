@@ -701,7 +701,7 @@ void ConfigureAddon() {
       },
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
-          .label = "UC2 Extended by Musa, Jon and DabVeed, Hue Clip Emulation and Highlight Saturation Shift by ShortFuse.\n"
+          .label = "UC2 Extended by Musa and Jon, Hue Clip Emulation and Highlight Saturation Shift by ShortFuse.\n"
                    "Divinity: Original Sin Enhanced Edition by ATN.",
           .section = "About",
       },
