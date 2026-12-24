@@ -1099,7 +1099,8 @@ inline void DrawObjectMotion(ID3D11DeviceContext* context) {
       const size_t past = group->second[position];
       if (pasts[past].taken) continue;
       const std::array<double, 3>& before = places[position];
-      const double distance = std::hypot(place[0] - before[0], place[1] - before[1], place[2] - before[2]);
+      const std::array<double, 3> way = {place[0] - before[0], place[1] - before[1], place[2] - before[2]};
+      const double distance = std::sqrt((way[0] * way[0]) + (way[1] * way[1]) + (way[2] * way[2]));
       nearest = std::min(nearest, distance);
       if (distance <= MATCH_REACH) {
         pairs.push_back({.distance = distance, .unit = index, .past = past});

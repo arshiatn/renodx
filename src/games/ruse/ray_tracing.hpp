@@ -704,7 +704,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   // all blocked, tw_ruse_bridge 12). The captures' rows keep the game's clip (CaptureScene's, unjittered).
   const float* inverse = bridge.camera.data() + 16;
   const std::array<float, 2> drawn_jitter = bridge::DrawnJitter();
-  const std::array<double, 2> shift = {((2.0 * drawn_jitter[0]) + 1.0) / bridge.width, -((2.0 * drawn_jitter[1]) + 1.0) / bridge.height};
+  const std::array<double, 2> shift = {(2.0 * drawn_jitter[0] + 1.0) / bridge.width, -(2.0 * drawn_jitter[1] + 1.0) / bridge.height};
   twattila::rt_scene::Camera camera = {};
   for (size_t row = 0; row < 4; ++row) {
     for (size_t column = 0; column < 4; ++column) {

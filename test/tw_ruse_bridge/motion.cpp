@@ -720,7 +720,7 @@ int main(int argc, char** argv) {
     }
     finish();
     // Its objects can't be made, then no second try, then the proxy's device is another one.
-    const auto warned = [] { return std::ranges::any_of(logged, [](const std::string& line) { return line.contains("weren't made"); }); };
+    const auto warned = [] { return std::ranges::any_of(logged, [](const std::string& line) { return line.find("weren't made") != std::string::npos; }); };
     move_pair();
     CHECK(own_motion(next(nullptr, true)) == (Own{0.0, 0}));
     CHECK(warned() && kept.motion && kept.motion_objects.failed);
