@@ -16,6 +16,11 @@
 // - R14 a known one's place taken twice in one frame: the last is captured at the next frame's draw, R15 then known.
 // - R16 captured over a gone one in a frame without a trace: captured again, then known. R17 its end in a frame without a draw or
 //   a trace. R18 a new mesh captured and gone in a frame without a trace.
+// - M1 to M8 a cut-out's mask on its way to the helper (hit_texture_pages.hpp MasksOnTheirWay; the helper's half of the block played here):
+//   M1 frames without a used picture before a helper that never opens the block, M2 a mesh drawn after such a trace stays out, M3 one drawn
+//   before it is known, M4 every request until the first used one tells the reset, that one too, the next does not; after the helper's scene
+//   went: M5 the picture is used at the request after the list that brought the mask, M6 the ambient of a frame before is not used
+//   with it, M7 the reset told as in M4, M8 the pages were open (the route's probes answered) before.
 // - R19 two objects of one mesh, their constants at b3 (the short key they share stands for neither): the end of one's
 //   constants captures that one alone. R20 a tree's answers go with its buffer.
 #include <windows.h>
@@ -212,6 +217,101 @@ int main() {
       reinterpret_cast<reshade::addon_event_traits<api_event::destroy_resource>::decl>(listener)(&device_proxy, {reinterpret_cast<uintptr_t>(address.Get())});
     }
   };
+
+  namespace hit = twattila::hit_textures;
+  {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = 64, .Height = 64, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8_UNORM,
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> mask;
+    REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture)) && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &mask)));
+    REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &bridge.rt_ambient.texture))
+            && SUCCEEDED(device->CreateShaderResourceView(bridge.rt_ambient.texture.Get(), nullptr, &bridge.rt_ambient.srv)));
+    const auto leaf = buffer_of(D3D11_BIND_VERTEX_BUFFER);
+    const auto leaf_indices = buffer_of(D3D11_BIND_INDEX_BUFFER);
+    const auto reset_told = [] { return (shared.rt_di_flags & twattila::dlaa_bridge::RT_DI_RESET) != 0; };
+    const auto ambient_stands = [&] {
+      const std::unique_lock lock(runtime.mutex);
+      return core::internal::TracedAmbient() != nullptr;
+    };
+    const auto ambient_present = [&] { core::Update({.sun_shadows = true, .ambient_occlusion = true}); };
+    uint32_t id = HIT_TEXTURE_NONE;
+    size_t unused = 0;
+    size_t untold = 0;
+    size_t late_captures = 0;
+    size_t known_captures = 0;
+    for (bool used = false; !used && unused < 200;) {
+      ambient_present();
+      id = hit::pages.Use(mask.Get(), hit::DEFINE_KEEP_TOP);
+      known_captures += draw(leaf, leaf_indices);
+      used = trace();
+      untold += reset_told() ? 0u : 1u;
+      if (used) continue;
+      ++unused;
+      REQUIRE(core::MasksOnTheirWay());
+      late_captures += draw(buffer_of(D3D11_BIND_VERTEX_BUFFER), leaf_indices);
+    }
+    Judge("M1", unused, hit::PROBE_LISTS - 1, "(frames) no picture used before a helper that never opens the block");
+    Judge("M2", late_captures, 0, "a new mesh after such a trace");
+    Judge("M3", known_captures, 1, "a mesh in front of such traces: once");
+    Judge("M4", untold, 0, "(requests) without the reset up to the first used one");
+    ambient_present();
+    hit::pages.Use(mask.Get(), hit::DEFINE_KEEP_TOP);
+    REQUIRE(trace());
+    Judge("M4", reset_told() ? 1 : 0, 0, "(resets) told by the next one");
+    REQUIRE(ambient_stands());
+
+    // The helper's half: a new device, and a texture manager that takes every list of its session. It answers after the request, so the
+    // add-on reads it with the next one.
+    HANDLE mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, hit::BlockName(GetCurrentProcessId()).c_str());
+    REQUIRE(mapping != nullptr);
+    auto* block = static_cast<hit::Block*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0));
+    REQUIRE(block != nullptr);
+    shared.rt_device = shared.rt_device + 1;
+    size_t brought_at = 0;
+    size_t used_at = 0;
+    size_t stood = 0;
+    size_t probed_at = 0;
+    untold = 0;
+    for (size_t request = 1; used_at == 0 && request < 100; ++request) {
+      ambient_present();
+      id = hit::pages.Use(mask.Get(), hit::DEFINE_KEEP_TOP);
+      draw(leaf, leaf_indices);
+      const bool used = trace();
+      untold += reset_told() ? 0u : 1u;
+      if (used) {
+        used_at = request;
+      } else {
+        stood += ambient_stands() ? 1u : 0u;
+      }
+      const hit::ToHelper& list = block->to_helper;
+      hit::ToAddon& answer = block->to_addon;
+      if (list.session == 9) {
+        for (uint32_t run = 0; run < list.run_count; ++run) {
+          if (list.runs[run].id == id && brought_at == 0) {
+            brought_at = request;
+          }
+          if (list.runs[run].id < hit::FIRST_ID) {
+            answer.probe_done |= 1u << (list.runs[run].id - 1);
+            answer.probe_passed = answer.probe_done;
+            probed_at = request;
+          }
+        }
+        answer.serial = list.serial;
+      }
+      answer.session = 9;
+      answer.looked = list.serial;
+    }
+    std::printf("the pages' probes with request %zu, the mask with request %zu, the first used picture with request %zu\n", probed_at, brought_at, used_at);
+    Judge("M5", used_at - brought_at, 1, "(requests) from the mask's list to the first used picture");
+    Judge("M6", stood, 0, "(frames) with the ambient of a picture that is not used");
+    Judge("M7", untold, 0, "(requests) without the reset up to the first used one");
+    Judge("M8", (probed_at != 0 && brought_at > probed_at) ? 1 : 0, 1, "(answers) of the probes before the mask's list");
+    UnmapViewOfFile(block);
+    CloseHandle(mapping);
+    hit::pages.ReleaseAll();
+    bridge.rt_ambient = {};
+  }
 
   auto vertices = buffer_of(D3D11_BIND_VERTEX_BUFFER);
   auto indices = buffer_of(D3D11_BIND_INDEX_BUFFER);

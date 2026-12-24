@@ -27,7 +27,9 @@
 // once, behind COLOURS new textures that are no masks: the helper has the smallest mips of all of them from one list [NV: RTX Remix
 // rtx_texture_manager.cpp:1577-1579], the others 32 a list; the frames until they are whole are printed, no bar; fault: DEFINE_KEEP_TOP left out), late (gpu; the textures come LATE_AT frames after the captures: until then every
 // card is solid [NV: RTXPT MaterialsBaker.cpp:1012-1013], the walls and the leaves among them; its fault is a helper whose AlphaPasses leaves the
-// leaves out, no second argument). A second argument `fault`: the cell's planted fault, which must fail.
+// leaves out, no second argument), start (gpu; only the pictures rt_core.hpp's Trace would use, those without MasksOnTheirWay: the first one
+// is the last one [NV: donut ApplicationBase.cpp:54-68], and IDLE_AT frames in the helper lets its scene go: the same again; fault: every picture
+// is used), idle (the same; fault: NewScene is not told). A second argument `fault`: the cell's planted fault, which must fail.
 #include "../no_dialogs.hpp"
 
 #include <d3d11_4.h>
@@ -86,6 +88,8 @@ constexpr uint32_t WAITING_FROM = 4000;  // cell waiting: micromaps from then on
 constexpr uint32_t WAITING_FRAMES = WAITING_FROM + 180;
 constexpr uint32_t UNDRAWN_AT = 100;
 constexpr uint32_t PASSING_TEXTURES = 600;
+constexpr uint32_t IDLE_AT = 40;  // cells start and idle: a pause of IDLE_MS before it, over the helper's 10 s without rays
+constexpr DWORD IDLE_MS = 13000;
 constexpr uint32_t COLOURS = 40;  // cell hundred: more than a list's 32 first textures, seen before the masks
 constexpr uint32_t GRASS_PERIOD = 32;  // cell grass: texels a tooth
 constexpr float GRASS_LEAN = 7.f;      // and how many the UVs lean over the card's height: each corner at another part of a texel
@@ -383,12 +387,13 @@ int main(int argc, char** arguments) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string_view cell = (argc > 1 ? arguments[1] : "");
   const bool fault = argc > 2 && std::string_view(arguments[2]) == "fault";
-  constexpr std::array<std::string_view, 10> CELLS = {"gpu", "cpu", "moving", "still", "ramp", "rewrite", "waiting", "grass", "hundred", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end()) End("mask_rays.exe gpu | cpu | moving | still | ramp | rewrite | waiting | grass | hundred | late [fault]");
+  constexpr std::array<std::string_view, 12> CELLS = {"gpu", "cpu", "moving", "still", "ramp", "rewrite", "waiting", "grass", "hundred", "late", "start", "idle"};
+  if (std::ranges::find(CELLS, cell) == CELLS.end()) End("mask_rays.exe gpu | cpu | moving | still | ramp | rewrite | waiting | grass | hundred | late | start | idle [fault]");
   const bool moving = cell == "moving";
   const bool ramp = cell == "ramp";
   const bool rewrite = cell == "rewrite";
   const bool late = cell == "late";
+  const bool start = cell == "start" || cell == "idle";
   if (late && fault) End("cell late has no planted fault here: an older helper is its fault");
   const auto wall = [](uint32_t card) { return card % 2 == 0; };  // cell late
   const bool waiting = cell == "waiting";
@@ -551,7 +556,19 @@ int main(int argc, char** arguments) {
   std::vector<ComPtr<ID3D11ShaderResourceView>> passing;  // cell waiting: the last few of PASSING_TEXTURES
   uint32_t passed = 0;
   std::array<uint32_t, CARDS> sent_masks = {};
+  uint32_t helper_device = bridge_api::RayTracingDevice();
+  std::array<uint32_t, 2> uncounted = {};  // cells start and idle: before the first picture that is used, from the start and from the pause on
+  std::array<uint32_t, 2> counted = {};
   for (uint32_t frame = 0; frame < frames; ++frame) {
+    if (start && frame == IDLE_AT) {
+      Sleep(IDLE_MS);
+      if (bridge_api::RayTracingDevice() == helper_device) End("the helper kept its scene through the pause");
+      helper_device = bridge_api::RayTracingDevice();
+      if (!fault || cell == "start") {
+        writer.NewScene();  // rt_core.hpp Update
+      }
+      sent = false;
+    }
     if (rewrite && frame == WRITTEN_AT) {
       one_id = writer.Use(views[REWRITTEN].Get()) == writer.Use(views[TWIN].Get());
       cards[REWRITTEN].pattern = 2.f;
@@ -658,6 +675,16 @@ int main(int argc, char** arguments) {
       for (uint32_t card = (again ? REWRITTEN : 0u); card < (again ? REWRITTEN + 1 : CARDS); ++card) captured_ids[card] = masks[card] & bridge_api::RT_MASK_ID;
     }
     sent = true;
+    if (start) {
+      const size_t part = (frame < IDLE_AT ? 0 : 1);
+      if (writer.MasksOnTheirWay() && !(fault && cell == "start")) {
+        ++uncounted[part];
+        writer.Present();
+        Sleep(FRAME_MS);
+        continue;
+      }
+      ++counted[part];
+    }
     if (cell == "hundred") {
       if (HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, hit::BlockName(GetCurrentProcessId()).c_str()); mapping != nullptr) {
         if (const auto* block = static_cast<const hit::Block*>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0)); block != nullptr) {
@@ -702,6 +729,11 @@ int main(int argc, char** arguments) {
   } else {
     std::printf("  micromaps from frame %u on\n", bakes_from);
     bar("the picture the same from frame 30 on, through the bakes", since.back() <= BAKES_FROM / 2);
+  }
+  if (start) {
+    std::printf("  frames before the first picture that is used: %u from the start, %u after the pause; used %u and %u\n", uncounted[0], uncounted[1], counted[0], counted[1]);
+    bar("the first picture that is used is the last one, before and after the pause", pictures.size() == 1 && counted[0] != 0 && counted[1] != 0);
+    bar("the rays' pictures are used after at most 25 frames", uncounted[0] <= 25 && uncounted[1] <= 25);
   }
   if (waiting) {
     std::printf("  %u other textures came, %zu of them there at the end\n", passed, passing.size());
