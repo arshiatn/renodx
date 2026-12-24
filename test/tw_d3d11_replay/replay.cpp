@@ -54,6 +54,10 @@
 // second replay makes none) and the modules' own objects are kept across runs.
 // Every DIFFERS line has its decoded differences: pixels apart, the largest (and its steps: unorm / uint steps, a
 // float's ulps) and per channel a |delta| histogram (0 / <= 1 step / <= 4 / <= 16 / <= 2^-10 relative / more).
+//   --older (--exact, --time): a recording from before fields were added at the end of the modules' settings (sss::Settings,
+//     ShaderInjectData, LightBounceConstants, ssr_hiz's ResolveSettings) is read too, those fields at their defaults, and an
+//     ao.draw whose host shader is another build's replacement of ssao00; no
+//     constant bytes are checked then and the dump compare is another build's: for --time and for --against, never H0
 // Listed, not replayed: smoke.map (its list's order differs run to run: an input).
 // Before each pass the constant bytes it builds must be the dumped ones (pass_dump::Bytes against the expected): else
 // that event's case is void and the field is named. Bend's race pixels (two waves of one dispatch writing different
@@ -71,7 +75,7 @@
 // An event this build can replay that is not replayed (an input not made, a module not prepared) fails the frame, unless
 // --skip <name>[,<name>] names it; the events listed above as not replayed are listed, not failed. A blob whose size is
 // not the one its name and its rows give refuses the frame. A recording whose bounce constants are not this build's
-// LightBounceConstants size fails its event with "constant buffer size changed" (re-capture it).
+// LightBounceConstants size fails its event with "constant buffer size changed" (re-capture it, or --older).
 // Downstream of Bend (sss_blur / sss_soft) runs again from the dump's occlusion and penumbra (injection): byte equal. A
 // penumbra made in the event (no dump of it) is the replay's own: sss.soft is then byte equal outside the pixels whose
 // taps read a penumbra race pixel (SoftReach: R-621's double-written pixels, empty once one writer a pixel lands).
@@ -277,6 +281,18 @@ static std::vector<uint8_t> Bytes(const Frame& frame, const json& event, const s
   if (!event["bytes"].contains(name)) return {};
   const int index = event["bytes"][name];
   return frame.copies[static_cast<size_t>(index)].subresources[0].data;
+}
+
+// --older: recordings shorter than this build's settings are read.
+static bool accept_older = false;
+
+// `bytes` over `settings` (its defaults, or zeros): all of it, or with --older its first part, as the modules' settings only
+// ever grew at their end. False: another size.
+template <typename T>
+static bool ReadSettings(std::span<const uint8_t> bytes, T* settings) {
+  if (bytes.size() != sizeof(T) && !(accept_older && !bytes.empty() && bytes.size() < sizeof(T))) return false;
+  std::memcpy(settings, bytes.data(), bytes.size());
+  return true;
 }
 
 // ---- GPU waits, stops and crumbs ------------------------------------------------------------------------------------
@@ -1140,13 +1156,13 @@ static const json* CaseOf(const std::string& event_name) {
   return (key != nullptr && settings_override.contains(key)) ? &settings_override[key] : nullptr;
 }
 
-// Its constant buffers' expected bytes (pass_dump::Bytes checks them before the upload); none for an event with --case
-// values or a chain's second run (its bytes are not the dump's), so no mismatch either.
+// Its constant buffers' expected bytes (pass_dump::Bytes checks them before the upload); none with --older, for an event with
+// --case values or a chain's second run (its bytes are not the dump's), so no mismatch either.
 static void Expect(const Frame& frame, const json& event, std::initializer_list<const char*> names) {
   auto& state = dump::internal::state;
   state.expected.clear();
   state.mismatches.clear();
-  if (chain_run != 0 || CaseOf(event["name"]) != nullptr) {
+  if (chain_run != 0 || accept_older || CaseOf(event["name"]) != nullptr) {
     dump::internal::checking.store(false);
     return;
   }
@@ -1275,8 +1291,8 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
   auto& runtime = sss::internal::runtime;
   auto& objects = runtime.objects;
   const auto settings_bytes = Bytes(frame, event, "sss.settings_cpu");
-  if (settings_bytes.size() != sizeof(sss::Settings)) return {.why = "sss.settings_cpu missing or of another build's size"};
-  std::memcpy(&runtime.settings, settings_bytes.data(), sizeof(sss::Settings));
+  runtime.settings = {};
+  if (!ReadSettings(settings_bytes, &runtime.settings)) return {.why = "sss.settings_cpu missing or of another build's size"};
   if (const auto unknown = ApplySettings(CaseOf("sss.compute"), &runtime.settings); !unknown.empty()) return {.why = "case sss." + unknown + ": not a key"};
   runtime.frame = static_cast<uint64_t>(Value(event, "sss.frame"));
   runtime.thin_frame = static_cast<uint64_t>(Value(event, "sss.thin_frame", -1.0));
@@ -1856,10 +1872,12 @@ static std::string BindHost(const Frame& frame, const json& event, HostResources
     }
     const auto& code = frame.copies[host["vs"]["shader"].get<size_t>()].subresources[0].data;
     ComPtr<ID3D11InputLayout> layout;
-    if (!keep("layout", std::format("{} {}", code_of(code), ia["layout"].dump()), std::addressof(layout),
-              [&](ID3D11InputLayout** made) {
-                return device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), code.data(), code.size(), made);
-              })) {
+    // A vertex shader without inputs (the smoke's, which reads its puffs from buffers) has an empty layout: none is bound.
+    if (!elements.empty()
+        && !keep("layout", std::format("{} {}", code_of(code), ia["layout"].dump()), std::addressof(layout),
+                 [&](ID3D11InputLayout** made) {
+                   return device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), code.data(), code.size(), made);
+                 })) {
       refuse("its input layout could not be made");
     }
     context->IASetInputLayout(layout.Get());
@@ -1956,14 +1974,21 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
   const int game_shader = host["ps"]["shader"];
   if (game_shader < 0) return {.why = "no host pixel shader"};
   // ssao00: the game's code (its CRC32, as ReShade hashes it) or the add-on's replacement of it, which the device made
-  // and so the dump kept (pass_dump.hpp: a replacement's code).
+  // and so the dump kept (pass_dump.hpp: a replacement's code). --older: another build's replacement, whose bytes are not known
+  // here (the pass draws with its own shader; the event is only ever recorded in ssao00's draw).
   const auto& game_code = frame.copies[static_cast<size_t>(game_shader)].subresources[0].data;
   if (renodx::utils::hash::ComputeCRC32(game_code.data(), game_code.size()) != ao_draw.shader_hash
-      && !std::ranges::equal(game_code, std::span<const uint8_t>(__0xBD389EF1))) {
+      && !std::ranges::equal(game_code, std::span<const uint8_t>(__0xBD389EF1)) && !accept_older) {
     return {.why = "the host's pixel shader is not ssao00 (nor the add-on's replacement of it)"};
   }
   auto settings = Bytes(frame, event, "ao.settings");
-  if (settings.size() != sizeof(ShaderInjectData)) return {.why = std::format("ao.settings is {} bytes, ShaderInjectData {}", settings.size(), sizeof(ShaderInjectData))};
+  ShaderInjectData recorded = {};
+  if (!ReadSettings(settings, &recorded)) return {.why = std::format("ao.settings is {} bytes, ShaderInjectData {}", settings.size(), sizeof(ShaderInjectData))};
+  if (settings.size() != sizeof(recorded)) {
+    recorded.units_per_metre = 1.f;  // recorded before the field
+    settings.resize(sizeof(recorded));
+    std::memcpy(settings.data(), &recorded, sizeof(recorded));
+  }
   // --case (3.5): ShaderInjectData's fields the levers and controls use, by name, into the injection's bytes.
   const json* values = CaseOf("ao.draw");
   const std::map<std::string, size_t> fields = {{"ssao_directions", offsetof(ShaderInjectData, ssao_directions)},
@@ -2140,9 +2165,8 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
     return std::format("constant buffer size changed: {} recorded {} bytes, this build's LightBounceConstants {} (re-capture)",
                        field, size, sizeof(LightBounceConstants));
   };
-  if (constants.size() != sizeof(LightBounceConstants)) return {.why = size_changed("bounce.constants", constants.size())};
   LightBounceConstants settings = {};
-  std::memcpy(&settings, constants.data(), sizeof(settings));
+  if (!ReadSettings(constants, &settings)) return {.why = size_changed("bounce.constants", constants.size())};
   if (settings.units_per_metre == 0.f) settings.units_per_metre = 1.f;  // recorded before the field
   const float dumped_scale = settings.scale;
   // --case (3.5): LightBounceConstants' fields by name, and the runtime's branch keys denoise / apply_per_pixel (M4).
@@ -2172,11 +2196,8 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
   // Rays traced it where its texel_centre is scale / 2: the replay has none (2.2, N8). A sun draw that traced nothing
   // (not the frame's first standard one) has no trace constants.
   if (const auto trace_constants = Bytes(frame, event, "bounce.constants_trace"); !trace_constants.empty()) {
-    if (trace_constants.size() != sizeof(LightBounceConstants)) {
-      return {.why = size_changed("bounce.constants_trace", trace_constants.size())};
-    }
     LightBounceConstants traced = {};
-    std::memcpy(&traced, trace_constants.data(), sizeof(traced));
+    if (!ReadSettings(trace_constants, &traced)) return {.why = size_changed("bounce.constants_trace", trace_constants.size())};
     if (traced.texel_centre != 0.f) return {.why = "the rays traced it (constants_trace's texel_centre)"};
   }
   if (Value(event, "bounce.directional") != 0.0 && Value(event, "bounce.ray_traced") != 0.0) return {.why = "Directional with rays set"};
@@ -2329,7 +2350,8 @@ static Replayed ReplayLights(const Frame& frame, const json& event, Kept* kept) 
   const auto draws_bytes = Bytes(frame, event, "sss.lights_draws");
   const Copy* uploaded = Find(frame, event, "before", "sss.settings");
   const Copy* depth = Find(frame, event, "before", "sss.depth");
-  if (settings_bytes.size() != sizeof(sss::Settings) || extended_bytes.size() != sizeof(sss::internal::ExtendedSettings)
+  sss::Settings settings = {};
+  if (!ReadSettings(settings_bytes, &settings) || extended_bytes.size() != sizeof(sss::internal::ExtendedSettings)
       || light_settings_bytes.size() != sizeof(sss::internal::ExtendedSettings) || uploaded == nullptr || depth == nullptr
       || uploaded->subresources[0].data.size() != sizeof(sss::internal::ShaderSettings)) {
     return {.why = "its settings' sizes are not this build's (or no depth)"};
@@ -2337,7 +2359,7 @@ static Replayed ReplayLights(const Frame& frame, const json& event, Kept* kept) 
   sss::internal::ExtendedSettings light_settings = {};
   std::memcpy(&light_settings, light_settings_bytes.data(), sizeof(light_settings));
   if (draws_bytes.size() < size_t{light_settings.light_draws} * 16) return {.why = "sss.lights_draws holds fewer records than light_draws"};
-  std::memcpy(&runtime.settings, settings_bytes.data(), sizeof(sss::Settings));
+  runtime.settings = settings;
   if (const auto unknown = ApplySettings(CaseOf("sss.lights"), &runtime.settings); !unknown.empty()) return {.why = "case lights." + unknown + ": not a key"};
   if (!sss::internal::Prepare(device.Get(), depth->desc["Width"], depth->desc["Height"])) return {.why = "Prepare failed"};
   runtime.frame = Counter(event, "sss.frame");
@@ -3917,8 +3939,33 @@ static bool SelfTest(const fs::path& folder) {
       std::printf("  CONTROL ao.raw on a host binding's id: %s\n", refused.replayed ? "replayed" : refused.why.c_str());
     }
     {
+      // The host's s0 reaches the pass. It reads the depth at pixel centres, where a filter changes nothing: both runs have the
+      // camera's g_vpos_texel_offset (c28.x) a quarter of a pixel on, so between them only the filter differs.
       Frame changed = frame;
       json& ao_event = changed.manifest["events"][index_of("ao.draw")];
+      bool offset = false;
+      for (auto& item : ao_event["host"]["ps"]["cb"]) {
+        if (item[0] != 0) continue;
+        changed.copies.push_back(changed.copies[item[1].get<size_t>()]);
+        changed.copies.back().id = "0xcafe";
+        constexpr float QUARTER = 0.25f;
+        std::memcpy(changed.copies.back().subresources[0].data.data() + (size_t{28} * 16), &QUARTER, sizeof(QUARTER));
+        item[1] = changed.copies.size() - 1;
+        offset = true;
+      }
+      CHECK(offset);
+      Copy raw = *Find(changed, ao_event, "after", "ao.raw");
+      const auto read_raw = [&] {
+        Kept kept;
+        const auto replayed = Replay(changed, ao_event, &kept, false);
+        CHECK(replayed.replayed);
+        const auto found = std::ranges::find(replayed.outputs, "ao.raw", &Outputs::value_type::first);
+        return (found != replayed.outputs.end()) ? Read(found->second, raw) : std::vector<std::vector<uint8_t>>{};
+      };
+      const auto with_point = read_raw();
+      CHECK(with_point.size() == raw.subresources.size());
+      for (size_t sub = 0; sub < with_point.size(); ++sub) raw.subresources[sub].data = with_point[sub];
+      const auto again = Compare(read_raw(), raw).bytes;
       bool point = false;
       for (auto& item : ao_event["host"]["ps"]["sampler"]) {
         if (item[0] != 0 || item[1][0] != D3D11_FILTER_MIN_MAG_MIP_POINT) continue;
@@ -3926,13 +3973,9 @@ static bool SelfTest(const fs::path& folder) {
         point = true;
       }
       CHECK(point);
-      Kept kept;
-      const auto linear = Replay(changed, ao_event, &kept, false);
-      CHECK(linear.replayed);
-      const bool control = Check("CONTROL host s0 linear", changed, ao_event, linear, [&](const std::string& name) {
-        return (name == "ao.raw") ? Find(changed, ao_event, "after", name) : nullptr;
-      }, nullptr);
-      CHECK(!control);
+      const auto linear = Compare(read_raw(), raw).bytes;
+      std::printf("  CONTROL host s0 between pixels: point again %zu bytes apart (must be 0), linear %zu (must differ)\n", again, linear);
+      CHECK(again == 0 && linear != 0);
     }
     {
       // R-090's key parts on a changed copy (the frame's objects kept from the runs above): another host VS's bytes make
@@ -3987,6 +4030,12 @@ static bool SelfTest(const fs::path& folder) {
       const auto refused = Replay(changed, bounce_event, &kept, false);
       CHECK(!refused.replayed && refused.why.starts_with("constant buffer size changed"));
       std::printf("  CONTROL bounce.constants 16 bytes short: %s\n", refused.why.c_str());
+      // --older reads it, the fields it lacks at their defaults.
+      accept_older = true;
+      Kept older_kept;
+      const auto older = Replay(changed, bounce_event, &older_kept, false);
+      accept_older = false;
+      CHECK(older.replayed && older.mismatches.empty());
     }
 
     // --case (3.5, 5.3): the AO one direction step (ao.raw DIFFERS from the dump), a branch key reached (Temporal off: no
@@ -4373,6 +4422,7 @@ int main(int argc, char** argv) {
     }
   }
   resident_compute = std::ranges::find(arguments, "--resident") != arguments.end();
+  accept_older = std::ranges::find(arguments, "--older") != arguments.end();
   if (const auto chain = option("--chain"); !chain.empty()) {
     if (chain != "2") {
       std::printf("--chain %s: only 2 (refused)\n", chain.c_str());

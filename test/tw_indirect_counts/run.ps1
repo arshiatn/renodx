@@ -6,7 +6,7 @@
 # -OutDir: where the test program is built and run (test programs only in the maintainer's excluded folder: testbin by
 # default).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Lock = '', [switch]$NoLock,
-      [string]$OutDir = (Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_indirect_counts_$Architecture"))
+      [string]$OutDir = (Join-Path (Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_indirect_counts_$Architecture") (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))))
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_indirect_counts'

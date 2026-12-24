@@ -1,13 +1,13 @@
 # Saved rows moved once to a list's new places (tests.cpp: settings_pages.hpp MoveSavedRayReconstruction), and Rarer Objects in the Rays on once
 # (rarer_rows.cpp; its control without the clear must fail). CPU only.
 # -Include: the embedded shaders of a twattila build (build\twattila.include).
-# The compile goes through tools\tw's build queue (lab\build_lock.py). The exe in tools\tw\testbin\tw_saved_rows.
+# The compile goes through tools\tw's build queue (lab\build_lock.py). The exe in tools\tw\testbin\tw_saved_rows\<worktree>.
 param([string]$Include = '', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 $external = Join-Path $repairRoot 'external'
-$testBuild = $(if ($OutDir) { $OutDir } else { Join-Path $tools 'testbin\tw_saved_rows' })
+$testBuild = $(if ($OutDir) { $OutDir } else { Join-Path (Join-Path $tools 'testbin\tw_saved_rows') (Split-Path -Leaf $repairRoot) })
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed'))) { throw "no embedded shaders in $Include (build twattila first, or -Include)" }
 $env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"

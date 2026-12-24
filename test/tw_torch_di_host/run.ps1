@@ -11,8 +11,9 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($External -eq '') { $External = Join-Path $repairRoot 'external' }
 $twattila = Join-Path $repairRoot 'src\games\twattila'
-# Test programs only in the maintainer's excluded folder; -Out: another folder there, so that two trees' runs do not meet.
+# Test programs only in the maintainer's excluded folder, one a worktree; -Out: another folder there, so that two runs of one tree do not meet.
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_torch_di_host'
+$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 if ($Out -ne '') { $testBuild = $Out }
 $copies = Join-Path $testBuild 'copies\src\games\twattila'
 New-Item -ItemType Directory -Force -Path $copies | Out-Null

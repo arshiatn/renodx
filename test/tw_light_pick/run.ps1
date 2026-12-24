@@ -1,13 +1,13 @@
 # Torch and Fire Shadows' pick and its march's cull on the graphics card (tests.cpp: the cases): Attila's shaders compiled
 # from this tree and from $Base (the commit before the fixes) with the build's fxc flags, and the test exe, in
-# tools\tw\testbin\tw_light_pick (the maintainer's excluded folder) or -OutDir. The run under a shared ticket of tools\tw's
+# tools\tw\testbin\tw_light_pick\<worktree> (the maintainer's excluded folder) or -OutDir. The run under a shared ticket of tools\tw's
 # GPU lock (-NoLock: the caller holds it); it takes a few seconds and less than 1 GB.
 # RENODX_TW_TEST_STEP=build: built, not run (through tools\tw\lab\build_lock.py). -NoBuild: run what is built.
 param([string]$Base = '68a04d634', [string]$OutDir = '', [switch]$NoLock, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-$testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_light_pick' }
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_light_pick') (Split-Path -Leaf $repairRoot) }
 if (-not $NoBuild) {
   $fxc = Join-Path $repairRoot 'bin\fxc.exe'
   $forms = @('sss_lights_reach', 'sss_lights', 'sss_bend_lights', 'sss_bend_lights_short_precise')

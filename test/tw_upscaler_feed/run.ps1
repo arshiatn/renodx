@@ -1,10 +1,11 @@
 # The upscalers' shared rules (tests.cpp: the jitter phases, Halton, the colour feed, NVIDIA's preset per mode). CPU only.
-# The compile goes through tools\tw's build queue (lab\build_lock.py). The exe in tools\tw\testbin\tw_upscaler_feed.
+# The compile goes through tools\tw's build queue (lab\build_lock.py). The exe in tools\tw\testbin\tw_upscaler_feed\<worktree>.
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 $external = Join-Path $repairRoot 'external'
 $testBuild = Join-Path $tools 'testbin\tw_upscaler_feed'
+$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 $env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null

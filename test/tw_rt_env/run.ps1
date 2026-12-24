@@ -1,7 +1,7 @@
 # The paths' environment map (tests.cpp, R-2383): the helper's own rt_env_bake.hlsl, rt_env.hlsli and
 # bc6u_compress.hlsl on the GPU, their bars and mutants. amd64.
 # -BuildOnly: compile, no run; -NoBuild: run the -Out folder's exe. Two calls, so that no build slot waits for the GPU.
-# -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin). -Out: the test program's folder (testbin\tw_rt_env).
+# -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin). -Out: the test program's folder (testbin\tw_rt_env\<worktree>).
 # The run is the graphics card's: about one minute alone, two beside other jobs. -Lock: a shared ticket of tools/tw's GPU lock while
 # the exe runs (another lock file; '' = the default gpu_job.lock ticket). -NoLock: the caller already holds the GPU lock.
 param([string]$Bin = '', [string]$Out = '', [string]$Lock = '', [switch]$NoLock, [switch]$BuildOnly, [switch]$NoBuild)
@@ -9,8 +9,8 @@ $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_env'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
-# Test programs only in the maintainer's excluded folder.
-if ($Out -eq '') { $Out = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_env' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+if ($Out -eq '') { $Out = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_env') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 if (-not $NoBuild) {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath

@@ -8,7 +8,7 @@
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
 # not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those alone.
 # Needs a twattila build's include folder (-Include, by default build\twattila.include). The programs in -OutDir (by
-# default the maintainer's excluded folder tools\tw\testbin\tw_trace_guides). On the GPU at 3840 x 2160, each run
+# default the maintainer's excluded folder tools\tw\testbin\tw_trace_guides\<worktree>). On the GPU at 3840 x 2160, each run
 # under its own shared ticket of tools\tw's GPU lock (3 GB VRAM, 3 GB RAM); -NoLock: the caller holds it.
 # Each build goes through tools\tw's build queue (lab\build_lock.py: one build on the PC at a time; at once inside a
 # queue hold) and holds no ticket.
@@ -20,7 +20,7 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Base -eq '') { $Base = Join-Path $tools 'testbin\scratch\coord_1218\r1994_a1\base_src' }
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
-if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_trace_guides' }
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_trace_guides') (Split-Path -Leaf $repairRoot) }
 $external = Join-Path $repairRoot 'external'
 foreach ($path in @((Join-Path $Base 'src\games\twattila\anti_aliasing.hpp'), (Join-Path $Include 'embed\shaders.h'))) {
   if (-not (Test-Path -LiteralPath $path)) { throw "missing $path" }

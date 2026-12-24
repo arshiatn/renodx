@@ -7,7 +7,7 @@ param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Bef
       [switch]$NoBuild, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-if (-not $OutDir) { $OutDir = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin' }
+if (-not $OutDir) { $OutDir = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_mid_tones') (Split-Path -Leaf $repairRoot) }
 $testBuild = Join-Path $OutDir "tw_mid_tones_$Architecture"
 $beforeTree = Join-Path $testBuild 'before'
 if (-not $NoBuild) {

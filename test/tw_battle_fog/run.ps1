@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Weathers -eq '') { $Weathers = Join-Path $tools 'testdata\attila_env_fog.tsv' }
-if ($Out -eq '') { $Out = Join-Path $tools 'testbin\tw_battle_fog' }
+if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_battle_fog') (Split-Path -Leaf $repairRoot) }
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null

@@ -1,7 +1,7 @@
 // A "draws" frame of the pass dump (pass_dump.hpp), every game draw and dispatch made again in its order: included by
 // replay.cpp right before its main, so its statics (device, context, Frame, BindHost, Make, Read) are in scope.
 //   replay.exe --draws <frame>              the frame against the dump's own copies of what it drew; each difference named
-//   replay.exe --draws-self-test <folder>   small frames of its own (two in a row, 20 draws each), replayed against the
+//   replay.exe --draws-self-test <folder>   small frames of its own (two in a row, 21 draws each), replayed against the
 //                                           pictures read right at the frame's end, with planted faults that must differ;
 //                                           then what the dump does when a copy, a file, the disk or the memory fails
 // One replay resource a native resource for the whole frame, its bytes set at each of its copies where the frame made it.
@@ -188,7 +188,7 @@ static bool Judge(Frame& frame) {
   return outcome.drawn != 0 && outcome.refused == 0 && outcome.compared != 0 && outcome.different == 0 && outcome.count_apart == 0;
 }
 
-// The self test's frame: 20 draws and dispatches into two pictures and a depth, with what a game does between them (new
+// The self test's frame: 21 draws and dispatches into two pictures and a depth, with what a game does between them (new
 // constants, a texture written in between, a clear, a picture read after it was drawn) and an own pass on the native
 // context; about half the draws have one state that is not D3D11's default (SelfTest's `states`: each put back to its
 // default must change the pictures). Reports each write as ReShade's events would, except the one `silent` leaves out.
@@ -199,6 +199,9 @@ struct Scene {
   ComPtr<ID3D11PixelShader> pixel_two;
   ComPtr<ID3D11ComputeShader> compute;
   ComPtr<ID3D11InputLayout> layout;
+  ComPtr<ID3D11VertexShader> vertex_pulled;  // no inputs: the corners from a buffer, as the game's smoke
+  ComPtr<ID3D11InputLayout> no_layout;
+  ComPtr<ID3D11ShaderResourceView> corners_view;
   ComPtr<ID3D11Buffer> shifts;
   ComPtr<ID3D11Buffer> wide_constants;
   ComPtr<ID3D11DepthStencilState> stencil_write;
@@ -229,6 +232,10 @@ static Scene MakeScene() {
                           "struct Out { float4 position : SV_Position; float2 uv : UV; };"
                           "Out main(float2 corner : POSITION, float2 shift : SHIFT) { Out o; o.uv = corner * 0.5f + 0.5f;"
                           " o.position = float4(corner * place.z + place.xy + shift, place.w, 1.f); return o; }", "vs_5_0");
+  const auto vs_pulled = Compile("cbuffer C : register(b0) { float4 place; float4 colour; }; Buffer<float2> corners : register(t102);"
+                                 "struct Out { float4 position : SV_Position; float2 uv : UV; };"
+                                 "Out main(uint vertex : SV_VertexID) { Out o; const float2 corner = corners[vertex]; o.uv = corner * 0.5f + 0.5f;"
+                                 " o.position = float4(corner * place.z + place.xy, place.w, 1.f); return o; }", "vs_5_0");
   const auto ps = Compile("cbuffer C : register(b0) { float4 place; float4 colour; }; Texture2D pattern : register(t0); Texture2D drawn : register(t1);"
                           "SamplerState s : register(s0);"
                           "struct In { float4 position : SV_Position; float2 uv : UV; };"
@@ -242,6 +249,7 @@ static Scene MakeScene() {
                           "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {"
                           " picture[id.xy + uint2(16, 16)] = pattern[id.xy % 64] + colour; }", "cs_5_0");
   device->CreateVertexShader(vs.data(), vs.size(), nullptr, s.vertex.GetAddressOf());
+  device->CreateVertexShader(vs_pulled.data(), vs_pulled.size(), nullptr, s.vertex_pulled.GetAddressOf());
   device->CreatePixelShader(ps.data(), ps.size(), nullptr, s.pixel.GetAddressOf());
   device->CreatePixelShader(ps_two.data(), ps_two.size(), nullptr, s.pixel_two.GetAddressOf());
   device->CreateComputeShader(cs.data(), cs.size(), nullptr, s.compute.GetAddressOf());
@@ -250,10 +258,14 @@ static Scene MakeScene() {
       {.SemanticName = "SHIFT", .Format = DXGI_FORMAT_R32G32_FLOAT, .InputSlot = 1, .InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA, .InstanceDataStepRate = 1},
   }};
   device->CreateInputLayout(ELEMENTS.data(), static_cast<UINT>(ELEMENTS.size()), vs.data(), vs.size(), s.layout.GetAddressOf());
+  device->CreateInputLayout(ELEMENTS.data(), 0, vs_pulled.data(), vs_pulled.size(), s.no_layout.GetAddressOf());
+  CHECK(s.no_layout);
   {
     auto& dump_state = dump::internal::state;
     const std::unique_lock lock(dump_state.mutex);
     dump_state.shaders[reinterpret_cast<uintptr_t>(s.vertex.Get())] = vs;
+    dump_state.shaders[reinterpret_cast<uintptr_t>(s.vertex_pulled.Get())] = vs_pulled;
+    dump_state.layouts[reinterpret_cast<uintptr_t>(s.no_layout.Get())] = "[]";
     dump_state.shaders[reinterpret_cast<uintptr_t>(s.pixel.Get())] = ps;
     dump_state.shaders[reinterpret_cast<uintptr_t>(s.pixel_two.Get())] = ps_two;
     dump_state.shaders[reinterpret_cast<uintptr_t>(s.compute.Get())] = cs;
@@ -276,7 +288,10 @@ static Scene MakeScene() {
   for (size_t at = 0; at < wide.size(); ++at) wide[at] = (at < 64 ? 0.1f : 0.4f);
   constexpr std::array<uint32_t, 5> ARGUMENTS = {6, 1, 0, 0, 0};
   constexpr std::array<float, 8> NO_CONSTANTS = {};
-  buffer(CORNERS.data(), sizeof(CORNERS), D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_IMMUTABLE, 0, &s.corners);
+  buffer(CORNERS.data(), sizeof(CORNERS), D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_IMMUTABLE, 0, &s.corners);
+  const D3D11_SHADER_RESOURCE_VIEW_DESC corners_desc = {.Format = DXGI_FORMAT_R32G32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER,
+                                                        .Buffer = {.FirstElement = 0, .NumElements = static_cast<UINT>(CORNERS.size() / 2)}};
+  device->CreateShaderResourceView(s.corners.Get(), &corners_desc, s.corners_view.GetAddressOf());
   buffer(INDICES.data(), sizeof(INDICES), D3D11_BIND_INDEX_BUFFER, D3D11_USAGE_DEFAULT, 0, &s.indices);
   buffer(NO_CONSTANTS.data(), sizeof(NO_CONSTANTS), D3D11_BIND_CONSTANT_BUFFER, D3D11_USAGE_DYNAMIC, 0, &s.constants);
   buffer(SHIFTS.data(), sizeof(SHIFTS), D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_IMMUTABLE, 0, &s.shifts);
@@ -368,7 +383,7 @@ static void DrawScene(const Scene& s, int frame, bool silent) {
   const D3D11_VIEWPORT viewport = {.Width = Scene::SIZE, .Height = Scene::SIZE, .MaxDepth = 1.f};
   constexpr UINT STRIDE = 8;
   constexpr UINT OFFSET = 0;
-  for (int draw = 0; draw < 20; ++draw) {
+  for (int draw = 0; draw < 21; ++draw) {
     if (draw == 7) {
       pattern(frame + 40, true);
     }
@@ -458,6 +473,15 @@ static void DrawScene(const Scene& s, int frame, bool silent) {
         const std::array<ID3D11RenderTargetView*, 2> both = {s.targets[0].Get(), s.targets[1].Get()};
         context->OMSetRenderTargets(static_cast<UINT>(both.size()), both.data(), s.depth_view.Get());
         context->PSSetShader(s.pixel_two.Get(), nullptr, 0);
+        break;
+      }
+      case 20: {
+        const std::array<ID3D11Buffer*, 2> no_buffers = {};
+        const std::array<UINT, 2> zeros = {};
+        context->IASetVertexBuffers(0, static_cast<UINT>(no_buffers.size()), no_buffers.data(), zeros.data(), zeros.data());
+        context->IASetInputLayout(s.no_layout.Get());
+        context->VSSetShader(s.vertex_pulled.Get(), nullptr, 0);
+        context->VSSetShaderResources(102, 1, s.corners_view.GetAddressOf());
         break;
       }
       default:
@@ -699,8 +723,8 @@ static bool SelfTest(const fs::path& folder) {
     CHECK(frame.manifest["finals"].size() == 3 && frame.copies.size() == copies + 3);
     const Outcome whole = Replay(&frame);
     print("pair", whole);
-    CHECK(whole.drawn == 19 && whole.not_drawn == 1 && whole.refused == 0);
-    CHECK(whole.compared >= 4 && whole.different == 0 && whole.counted == 19 && whole.count_apart == 0);
+    CHECK(whole.drawn == 20 && whole.not_drawn == 1 && whole.refused == 0);
+    CHECK(whole.compared >= 4 && whole.different == 0 && whole.counted == 20 && whole.count_apart == 0);
     Frame shorter;
     CHECK(LoadFrame(frames["pair"][index], &shorter, true));
     shorter.copies.resize(copies);
@@ -713,7 +737,7 @@ static bool SelfTest(const fs::path& folder) {
     for (size_t copy = 0; copy < late.copies.size(); ++copy) {
       if (late.copies[copy].id == id) constants.push_back(copy);
     }
-    CHECK(constants.size() == 21);  // each draw's and the own pass's, after draw 12
+    CHECK(constants.size() == 22);  // each draw's and the own pass's, after draw 12
     late.copies[constants[8]].subresources = late.copies[constants[7]].subresources;
     const Outcome late_outcome = Replay(&late);
     print("CONTROL constants of draw 7 in draw 8", late_outcome);
@@ -752,6 +776,7 @@ static bool SelfTest(const fs::path& folder) {
       {"the vertex constants' range", 19, "/host/vs/cb/0/2", 0},
       {"the pixel constants' range", 19, "/host/ps/cb/0/2", 0},
       {"the second target", 20, "/host/om/rtv/1/0", 5},
+      {"the vertex shader's view at t102", 21, "/host/vs/srv", json::array()},
   };
   for (const auto& lost : states) {
     Frame frame;

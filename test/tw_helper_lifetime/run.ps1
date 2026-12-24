@@ -30,8 +30,9 @@ if ($RealHelper -ne '') {
 }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_helper_lifetime'
-# Test programs only in the maintainer's excluded folder.
+# Test programs only in the maintainer's excluded folder, one a worktree.
 $testBuild = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_helper_lifetime_$Architecture"
+$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 if (-not $RunOnly) {

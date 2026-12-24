@@ -1,6 +1,6 @@
 # mods::shader's native D3D11 injection buffers (tests.cpp: PushNativeD3D11Injection on the GPU, ReShade's command list
 # mocked). No game build needed. Run as x86 (Attila's) and amd64. -Timing: case 8 alone, in its own process (amd64
-# only, its default). -OutDir: where the test exe goes (default testbin\tw_injection_buffers_<arch>, the maintainer's
+# only, its default). -OutDir: where the test exe goes (default testbin\tw_injection_buffers_<arch>\<worktree>, the maintainer's
 # excluded folder). The run holds a shared ticket of tools/tw's GPU lock (-Timing: the whole lock; -Lock: another lock
 # file; '' = the default gpu_job.lock ticket). -NoLock: the
 # caller already holds the GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
@@ -16,8 +16,8 @@ $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_injection_buffers'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
-# Test programs only in the maintainer's excluded folder.
-$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_injection_buffers_$Architecture" }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_injection_buffers_$Architecture") (Split-Path -Leaf $repoRoot) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }

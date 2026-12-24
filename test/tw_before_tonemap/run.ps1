@@ -4,7 +4,7 @@
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
 # not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those alone.
 # Needs a twattila build's include folder (-Include, by default build\twattila.include). The programs in -OutDir (by
-# default the maintainer's excluded folder tools\tw\testbin\tw_before_tonemap). On the GPU at 3840 x 2160, each run
+# default the maintainer's excluded folder tools\tw\testbin\tw_before_tonemap\<worktree>). On the GPU at 3840 x 2160, each run
 # under its own shared ticket of tools\tw's GPU lock (2 GB VRAM, 2 GB RAM); -NoLock: the caller holds it.
 # Each build goes through tools\tw's build queue (lab\build_lock.py) and holds no ticket.
 param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @())
@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
-if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_before_tonemap' }
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_before_tonemap') (Split-Path -Leaf $repairRoot) }
 $external = Join-Path $repairRoot 'external'
 if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h" }
 

@@ -4,7 +4,7 @@
 # both marches, no Ray Reconstruction) must be equal.
 # Needs a twattila build's include folder (-Include, by default build\twattila.include) and the game's own shaders
 # (-GameShaders, the pack's .cso dump: B9 draws four of them; never in the repository). Programs and the base's two
-# shaders in -OutDir (by default the maintainer's excluded folder tools\tw\testbin\tw_water_guides). 3840 x 2160; on the
+# shaders in -OutDir (by default the maintainer's excluded folder tools\tw\testbin\tw_water_guides\<worktree>). 3840 x 2160; on the
 # card under a shared ticket of tools\tw's GPU lock (about 2 min; never WARP); -NoLock: the caller holds it.
 # -Time <rounds>: no bars, the added passes' GPU time, alone (an exclusive ticket). Builds go through tools\tw's build queue. Peak memory: the program's last line.
 param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [int]$Time = 0, [switch]$NoLock, [switch]$NoBuild)
@@ -13,7 +13,7 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Base -eq '') { $Base = Join-Path $tools 'testbin\scratch\coord_1218\night_1221\water_guides\base_src_253518fd9' }
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
-if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_water_guides' }
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_water_guides') (Split-Path -Leaf $repairRoot) }
 $external = Join-Path $repairRoot 'external'
 $buildLock = Join-Path $tools 'lab\build_lock.py'
 foreach ($path in @((Join-Path $Base 'src\games\twattila\ssr_hiz.hpp'), (Join-Path $Include 'embed\ssr_rr_hits.h'), $buildLock)) {

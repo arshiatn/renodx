@@ -4,7 +4,7 @@
 # $IntendedShaders (the AO passes of Attila, Thrones of Britannia and Rome II: NVIDIA's form, ruling_nr11.md) or by -Change;
 # its controls compare the tree with itself. The arms are built here by arms.py with the add-on build's flags from their own commit's
 # sources (arms_tree, made once by git archive), the shipped files from this tree, with the tests' own controls beside them.
-# Everything in tools\tw\testbin\tw_ao_denoise (the maintainer's excluded folder) or -OutDir. About 2 GB of RAM.
+# Everything in tools\tw\testbin\tw_ao_denoise\<worktree> (the maintainer's excluded folder) or -OutDir. About 2 GB of RAM.
 # -Only <test>: one of tile steps white place window filter view intel signal settle line motion still moving body raw bias,
 # nothing after it. -Base <commit>: default the branch's merge base (bytes.py); on a main branch, and where other lanes'
 # shader changes came after it, name the commit before this change. -Change: shaders that differ on purpose since -Base.
@@ -17,7 +17,7 @@ $IntendedShaders = @('twattila/ao_bitmask.ps_5_0.hlsl', 'twattila/ao_bitmask_sky
   'twthronesofbritannia/ao_upsample.ps_5_0.hlsl', 'twrome2/ao_bitmask01.ps_5_0.hlsl', 'twrome2/ao_denoise01.ps_5_0.hlsl',
   'twrome2/ao_resolve01.ps_5_0.hlsl', 'twrome2/ao_upsample01.ps_5_0.hlsl') + $Change
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-$testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ao_denoise' }
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ao_denoise') (Split-Path -Leaf $repairRoot) }
 $arms = Join-Path $testBuild 'arms'
 $armsTree = Join-Path $testBuild 'arms_tree'
 $fxc = Join-Path $repairRoot 'bin\fxc.exe'

@@ -25,7 +25,7 @@ if ($Logs.Count -eq 0) {
 }
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if (-not (Test-Path -LiteralPath "$Include\embed\shaders.h")) { throw "no embed\shaders.h in $Include (build renodx-twattila first, or -Include)" }
-if ($Out -eq '') { $Out = Join-Path $testbin 'tw_light_records' }
+if ($Out -eq '') { $Out = Join-Path (Join-Path $testbin 'tw_light_records') (Split-Path -Leaf $repairRoot) }
 $build = Join-Path $Out "${Limits}_$Architecture"
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 $sources = @()

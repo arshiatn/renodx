@@ -9,8 +9,8 @@ $Include = @($Include | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 if ($Include.Count -eq 0) { $Include = @(Join-Path $repairRoot 'build\twattila.include') }
 $external = Join-Path $repairRoot 'external'
 if (-not (Get-ChildItem -LiteralPath (Join-Path $external 'reshade') -Force -ErrorAction SilentlyContinue)) { $external = 'D:\Dev\renodx\external' }
-# Test programs only in the maintainer's excluded folder.
-if ($OutDir -eq '') { $OutDir = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_multi_bounce_ao' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_multi_bounce_ao') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath

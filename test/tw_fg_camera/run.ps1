@@ -1,7 +1,7 @@
 # Frame generation's camera (tests.cpp, R-2381 F, gate E10): MotionBetweenClips on what the add-on's SetCamera wrote, against
 # doubles, with three controls that must miss; and that SetConstants (private, needs a Streamline session) takes both matrices
 # from it. CPU only (no GPU, no lock). -Out: the build folder.
-param([string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_fg_camera'))
+param([string]$Out = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_fg_camera') (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))))
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
