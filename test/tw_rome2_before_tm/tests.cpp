@@ -46,10 +46,12 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -100,6 +102,32 @@ std::vector<char> ReadFile(const std::filesystem::path& path) {
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
+// An include beside the file that asks for it: D3D_COMPILE_STANDARD_FILE_INCLUDE loses the folder at the second one
+// (tone_mapper.hlsli's "./shared.h").
+class Includes final : public ID3DInclude {
+ public:
+  explicit Includes(std::filesystem::path folder) : folder_(std::move(folder)) {}
+  HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) override {
+    const auto from = opened_.find(parent);
+    const std::filesystem::path path = (from == opened_.end() ? folder_ : from->second.folder) / name;
+    auto text = std::make_unique<std::vector<char>>(ReadFile(path));
+    if (text->empty()) return E_FAIL;
+    *data = text->data();
+    *bytes = static_cast<UINT>(text->size());
+    opened_[*data] = {.text = std::move(text), .folder = path.parent_path()};
+    return S_OK;
+  }
+  HRESULT __stdcall Close(LPCVOID) override { return S_OK; }
+
+ private:
+  struct Opened {
+    std::unique_ptr<std::vector<char>> text;
+    std::filesystem::path folder;
+  };
+  std::filesystem::path folder_;
+  std::map<LPCVOID, Opened> opened_;
+};
+
 int Compile(const std::filesystem::path& before, const std::filesystem::path& after, const std::filesystem::path& folder) {
   struct Job { std::string name; std::filesystem::path source; std::string old_text; std::string new_text; };
   const std::filesystem::path shaders = std::filesystem::path("src") / "games" / "twrome2" / "shaders";
@@ -130,10 +158,11 @@ int Compile(const std::filesystem::path& before, const std::filesystem::path& af
       }
       // As the build's fxc (CMakeLists.txt).
       constexpr std::array<D3D_SHADER_MACRO, 3> MACROS = {{{"__SHADER_TARGET_MAJOR", "4"}, {"__SHADER_TARGET_MINOR", "0"}, {}}};
+      Includes includes(job.source.parent_path());
       ComPtr<ID3DBlob> code;
       ComPtr<ID3DBlob> errors;
       if (text.empty() || (replaced == 0) != job.old_text.empty()
-          || FAILED(D3DCompile(text.data(), text.size(), job.source.string().c_str(), MACROS.data(), D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "ps_4_0",
+          || FAILED(D3DCompile(text.data(), text.size(), job.source.string().c_str(), MACROS.data(), &includes, "main", "ps_4_0",
                                D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
         std::printf("RED %s: %zu bytes of text, %zu replaced; %s\n", job.name.c_str(), text.size(), replaced,
                     errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
