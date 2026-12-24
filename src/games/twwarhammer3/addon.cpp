@@ -4062,7 +4062,8 @@ bool AttachAddon() {
 #endif
   reshade::register_event<reshade::addon_event::present>(OnPresent);
   twwarhammer3::game_gi::Install();
-  twwarhammer3::shadow_map_size::Install();
+  twwarhammer3::shadow_map_size::Install(rt_sliders.sun_shadows != 0.f && twattila::feature_settings::Upscaling(aa_sliders)
+                                         && twattila::dlaa_bridge::HelperInstalled());
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_filter::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::depth_levels::OnDestroyDevice);
