@@ -223,6 +223,11 @@ static bool unified_installed = false;  // the host has ReSTIR PT's place and it
 inline bool ThinInScene() {
   return std::ranges::any_of(scene_shaders, [](const SceneShader& shader) { return shader.thin || shader.thin_row != nullptr || shader.thin_sheets_row != nullptr; });
 }
+
+// Grass among the captures. Without it the grass rows have nothing to do.
+inline bool GrassInScene() {
+  return std::ranges::any_of(scene_shaders, [](const SceneShader& shader) { return shader.grass; });
+}
 }  // namespace internal
 
 // Path-Traced Torch Light on with Ray Reconstruction (its gate): it lights the torches then, so Torch and Fire Light from
@@ -3000,9 +3005,6 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
   const auto grass_placed = [] {
     return std::ranges::any_of(internal::scene_shaders, [](const SceneShader& shader) { return shader.grass && !shader.rows_shader.empty(); });
   };
-  const auto grass_in_scene = [] {
-    return std::ranges::any_of(internal::scene_shaders, [](const SceneShader& shader) { return shader.grass; });
-  };
   settings->insert(settings->end(), {
       new renodx::utils::settings::Setting{
           .key = "RayTracedSunShadows",
@@ -3314,7 +3316,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .max = 200.f,
           .format = "%.0f m",
           .is_enabled = dlaa_on,
-          .is_visible = grass_in_scene,
+          .is_visible = internal::GrassInScene,
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedGrassRange",
@@ -3330,7 +3332,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = dlaa_on,
           // The helper leaves out grass past the range: placed grass's instances, compact grass's clusters (WH3), grass
           // captured as drawn its triangles (Rome II, WH1, WH2).
-          .is_visible = grass_in_scene,
+          .is_visible = internal::GrassInScene,
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedUnitsRange",

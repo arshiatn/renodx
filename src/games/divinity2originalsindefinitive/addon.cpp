@@ -1358,7 +1358,12 @@ bool AttachAddon() {
   talesofarise::ue_light_bounce::KeepSavedGiOff(2);
   float saved_peak = 0.f;
   peak_never_saved = !reshade::get_config_value(nullptr, (renodx::utils::settings::global_name + "-preset1").c_str(), "peak_white_nits", saved_peak);
-  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  // Preset Off: the game's own HDR picture (Rendering Mode Off).
+  renodx::utils::settings::preset_off_tooltip = "Off: the game's own HDR picture. The graphics rows stay as you set them.";
+  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, [] {
+    ApplyResetPreset();
+    renodx::utils::settings::UpdateSettings({{"tonemap_type", 0.f}});
+  });
   twattila::test_hooks::Install(&settings, true, "[Divinity 2]");
   // A ray tracing row on at launch: its scene's shaders kept from the start (Specular Occlusion alone is none:
   // rt_scene::SettingsOf drops it).

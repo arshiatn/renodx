@@ -133,7 +133,7 @@ void ApplySdrPreset() {
   renodx::utils::settings::UpdateSettings({{"tonemapper", 0.f}});
 }
 
-// The Recommended button; Output Auto takes it once when Windows HDR comes on after a first start without HDR.
+// The Recommended button.
 void ApplyRecommendedPreset() {
   ApplyResetPreset();
   renodx::utils::settings::UpdateSettings({{"tonemapper", 3.f}, {"video_highlights", 0.2f}, {"motion_blur", 0.f}, {"film_grain", 0.f}});
@@ -886,8 +886,9 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = static_cast<int>(setting->GetValue()),
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = &ApplyRecommendedPreset,
+        .recommended_preset = &ApplyResetPreset,
         .log_name = "[Tales]",
+        .preset_off_rows = {{"volumetric_light_smoothing", 0.f}, {"sun_shadow_smoothing", 0.f}, {"shadow_edge_color", 1.f}, {"sun_shadow_edge", 0.f}},
     });
     settings.push_back(setting);
   }

@@ -12,6 +12,10 @@
 // D6 (12-24) Sharper Ground, which Attila 64 alone has: under Anti-Aliasing and Upscaling, always shown, above More Options.
 // D7 (12-24) whatever DLSS Input says, FSR, XeSS and FSR in a refused DLSS's place ask for the place before the tone mapper (they
 //    take it in a game whose readers of the lit scene are installed); DLSS only at Before.
+// D8 (12-24) Texture LOD Bias in the games that own their Resolution Scale (Rome Remastered, both Divinity games: AppendAa without
+//    render_scale, with motion_view): made once, default 2 (Sharper), on the page under More Options while an upscaler runs; the
+//    rows of a game with render_scale stay the same with and without motion_view.
+// D9 (12-24) Grass Shadow Fix: hidden where no capture of the game is grass (Rome Remastered), as the grass rows beside it.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -47,16 +51,17 @@ static void Check(bool passed, const std::string& what) {
   failures += (passed ? 0 : 1);
 }
 
-static std::vector<Setting*> Rows(feature::AaSliders* sliders, page::Bindings bindings) {
+static twattila::rt_scene::Sliders rays = {};
+
+static std::vector<Setting*> Rows(feature::AaSliders* sliders, page::Bindings bindings, bool render_scale = true) {
   static feature::SssSliders shadows = {};
-  static twattila::rt_scene::Sliders rays = {};
   static float ssao_mode = 1.f;
   static float strength = 1.f;
   static float hierarchical = 0.f;
   static float sharper_ground = 0.f;
   std::vector<Setting*> settings;
   feature::AppendSss(&settings, &shadows);
-  feature::AppendAa(&settings, sliders, true, true);
+  feature::AppendAa(&settings, sliders, render_scale, render_scale, !render_scale);
   twattila::rt_scene::AppendSettings(&settings, &rays, sliders, true, true, feature::AA_SECTION, &strength);
   settings.push_back(new Setting{.key = "SharperGround", .binding = &sharper_ground, .value_type = renodx::utils::settings::SettingValueType::BOOLEAN, .section = feature::AA_SECTION});
   bindings.aa = sliders;
@@ -192,6 +197,62 @@ int main() {
     is_placed = is_placed && refused.method == aa::Method::FSR && refused.before_tone_map;
   }
   Check(is_placed, "D7 FSR, XeSS and a refused DLSS: before the tone mapper at every DLSS Input; DLSS only at Before");
+  // D8.
+  const auto keys = [](bool render_scale, bool motion_view) {
+    static feature::AaSliders own;
+    std::vector<Setting*> settings;
+    feature::AppendAa(&settings, &own, render_scale, true, motion_view);
+    std::vector<std::string> names;
+    for (const Setting* setting : settings) names.push_back(setting->key);
+    return names;
+  };
+  const std::vector<std::string> own_scale = keys(false, true);
+  Check(std::ranges::count(own_scale, "AntiAliasingTextureLodBias") == 1 && std::ranges::count(own_scale, "AntiAliasingDlssMode") == 0,
+        "D8 a game with its own Resolution Scale: Texture LOD Bias once, no DLSS Mode");
+  Check(std::ranges::count(keys(true, true), "AntiAliasingTextureLodBias") == 1 && keys(true, true) == keys(true, false),
+        "D8 a game with render_scale: the same rows in the same order");
+  // The page of such a game, its More Options opened.
+  static bool open = false;
+  static const imgui_function_table drawn = [] {
+    imgui_function_table table = {};
+    table.PushStyleColor2 = [](ImGuiCol, const ImVec4&) {};
+    table.PopStyleColor = [](int) {};
+    table.TreeNodeEx = [](const char*, ImGuiTreeNodeFlags) { return open; };
+    return table;
+  }();
+  imgui_function_table_instance() = &drawn;
+  const auto draw_more_options = [](const std::vector<Setting*>& settings, bool opened) {
+    open = opened;
+    for (const Setting* setting : settings) {
+      if (setting->label.starts_with("More Options")) setting->on_draw();
+    }
+  };
+  const auto owned = Rows(&sliders, {.has_scale_rows = false, .lod_bias_at_game_scale = true}, false);
+  const Setting* bias = find(owned, "AntiAliasingTextureLodBias");
+  sliders.method = 5.f;
+  const bool bias_closed = bias != nullptr && bias->is_visible();
+  draw_more_options(owned, true);
+  const bool bias_shown = bias != nullptr && bias->is_visible() && bias->is_enabled();
+  sliders.method = 0.f;
+  const bool bias_without = bias != nullptr && bias->is_visible();
+  Check(bias != nullptr && bias->default_value == 2.f && !bias_closed && bias_shown && !bias_without,
+        "D8 Texture LOD Bias: Sharper by default, under More Options while an upscaler runs");
+  // D9.
+  sliders.method = 5.f;
+  rays.sun_shadows = 1.f;
+  const auto fix_shown = [&](bool grass) {
+    static std::array<twattila::rt_scene::SceneShader, 2> scene = {};
+    scene[1].grass = grass;
+    twattila::rt_scene::internal::scene_shaders = scene;
+    const Setting* fix = find(owned, "RayTracedGrassShadowFix");
+    const Setting* range = find(owned, "RayTracedGrassRange");
+    return fix != nullptr && range != nullptr && fix->is_visible() == range->is_visible() ? int{fix->is_visible()} : -1;
+  };
+  const int without_grass = fix_shown(false);
+  const int with_grass = fix_shown(true);
+  twattila::rt_scene::internal::scene_shaders = {};
+  draw_more_options(owned, false);
+  Check(without_grass == 0 && with_grass == 1, "D9 Grass Shadow Fix, as the grass rows beside it: hidden without a grass capture, shown with one");
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;
 }

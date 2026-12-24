@@ -3148,7 +3148,8 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = value,
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = [] { ApplyRecommended(1.f, 1.f); },
+        .recommended_preset = &ApplyResetPreset,
+        .preset_off_rows = {{"auto_exposure_meter_fix", 0.f}},
     });
     settings.push_back(setting);
   }

@@ -2841,7 +2841,7 @@ void ConfigureAddon() {
           return (output == twattila::output_encoding::SCRGB && !frame_generation) ? twattila::output_encoding::SCRGB : twattila::output_encoding::HDR10;
         },
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = &ApplyRecommendedPreset,
+        .recommended_preset = &ApplyResetPreset,
     });
     settings.push_back(setting);
   }

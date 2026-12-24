@@ -1336,7 +1336,7 @@ void ConfigureAddon() {
         .setting = static_cast<int>(setting->GetValue()),
         .first_start_without_hdr = []() { ApplyDefaultLook(0.f); },
         .first_start_key = "rendering_mode",
-        .recommended_preset = &ApplyPsychoRecommended,
+        .recommended_preset = []() { ApplyDefaultLook(4.f); },
         .log_name = "[R.U.S.E.]",
     });
     settings.push_back(setting);
