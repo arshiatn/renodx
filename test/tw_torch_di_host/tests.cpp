@@ -73,6 +73,8 @@ static constexpr std::array<twattila::light_bounce::SunDraw, 1> SUN_DRAWS = {{{.
 struct Request {
   uint32_t kind = 0;
   uint32_t di_flags = 0;
+  uint32_t rt_flags = 0;
+  uint32_t list_flags = 0;
   uint32_t frame = 0;
   uint32_t width = 0;
   uint32_t height = 0;
@@ -194,6 +196,7 @@ struct FrameIn {
   bool reconstructing = true;     // Ray Reconstruction this frame
   bool none_drawn = false;        // `lights` all stand outside the view: the whole list's alone
   bool traced = true;             // a frame without a trace: false
+  bool store = false;             // Smoke Light: its list is taken in where the rows want it, as the game's light draws do
   uint32_t sun_draws = 0;         // the main view's, before the light draws; 2: the game's unlit model's between them
   ID3D11Predicate* predicate = nullptr;  // the game's over the light draws, skipping them where its result is FALSE
 };
@@ -206,6 +209,10 @@ struct FrameOut {
   std::vector<uint32_t> table;  // the place table's words, where one was made
   bool fog_lights = false;
   bool smoke_lights = false;
+  uint32_t smoke_count = 0;                                               // the count, the glow and the places of the b9 smoke has
+  float smoke_glow = 0.f;
+  std::array<std::array<float, 4>, bridge_api::RT_ALL_LIGHTS> smoke_list = {};
+  std::array<std::array<float, 4>, 2> smoke_colours = {};  // its first two
   bool composited = false;
   std::vector<uint8_t> kinds;                 // the request's lights'
   std::vector<bridge_api::RtLight> all;       // the whole list as sent
@@ -231,7 +238,7 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   scene->settings.torch_brightness = in.brightness;
   if (!in.reconstructing) bridge.reconstructing = false;
   static std::vector<bridge_api::RtLight> mapping(bridge_api::RT_LISTED_LIGHTS);
-  bridge.light_data = (in.all && in.all_mapped) ? mapping.data() : nullptr;
+  bridge.light_data = ((in.all || in.store) && in.all_mapped) ? mapping.data() : nullptr;
   for (uint32_t light = 0; light < LIGHTS && in.lights.empty() && !in.none_drawn; ++light) {
     core::AddLocalLight({.light = {static_cast<float>(light), 0.f, 0.f, 4.f}, .colour = {1.f, 1.f, 1.f, 0.f}});
   }
@@ -249,7 +256,7 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   {
     const std::unique_lock lock(runtime.mutex);
     if (in.ratio) runtime.applied_bounce_frame = runtime.frame;
-    if (in.all) runtime.light_history.TakeIn(in.none_drawn ? in.lights : runtime.lights_last, runtime.light_history.BeginFrame(runtime.frame, true));
+    if (in.all || (in.store && core::internal::all_lights_wanted.load())) runtime.light_history.TakeIn(in.none_drawn ? in.lights : runtime.lights_last, runtime.light_history.BeginFrame(runtime.frame, true));
     if (in.traced) {
       core::internal::Trace(context, (in.copies_depth ? scene->depth_copy_srv : scene->depth_srv).Get(), scene->camera.Get());
       out.kinds.assign(bridge.shared->rt_light_kinds, bridge.shared->rt_light_kinds + bridge.shared->rt_light_count);
@@ -344,6 +351,17 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     ComPtr<ID3D11Buffer> lights;
     context->PSGetConstantBuffers(9, 1, &lights);
     out.smoke_lights = lights != nullptr;
+    if (out.smoke_lights) {
+      context->CopyResource(scene->constants_read.Get(), lights.Get());
+      if (D3D11_MAPPED_SUBRESOURCE mapped = {}; SUCCEEDED(context->Map(scene->constants_read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+        const auto* bytes = static_cast<const std::byte*>(mapped.pData);
+        std::memcpy(out.smoke_list.data(), bytes, sizeof(out.smoke_list));
+        std::memcpy(&out.smoke_count, bytes + sizeof(out.smoke_list), sizeof(uint32_t));
+        std::memcpy(&out.smoke_glow, bytes + sizeof(out.smoke_list) + 4, sizeof(float));
+        std::memcpy(out.smoke_colours.data(), bytes + sizeof(out.smoke_list) + 16, sizeof(out.smoke_colours));
+        context->Unmap(scene->constants_read.Get(), 0);
+      }
+    }
   }
   context->ClearState();
   refused_kind.store(0);
@@ -415,6 +433,61 @@ static bool Lit(const FrameOut& frame) {
 // A frame that did not ask: the lights traced as without the row.
 static bool Plain(const FrameOut& frame, uint32_t words = 0) {
   return frame.words == words && Asked(frame, 1) != nullptr && Asked(frame, 1)->di_flags == 0u && Kinds(frame, 4) == 0 && !frame.composited && AllBound(frame);
+}
+
+// Torch and Fire Shadow Range chooses the surfaces' shadows, not the smoke's light: with torches past it, one of them or none within,
+// smoke has b9 with the frame's brightest at any distance and Smoke Light's store is asked with the whole list, while the surfaces keep
+// the row's torches alone. Every torch within the row, or no row: smoke has the surfaces' own b9. No torch left at all: the store is
+// asked all the same, its light fades.
+static bool RangeKeepsSmoke(Scene* scene) {
+  auto& bridge = bridge_api::bridge;
+  constexpr uint32_t QUALITY = bridge_api::RT_VOLUME_HIGH;
+  const auto torch = [](float x, float red) { return core::LocalLight{.light = {x, 0.f, 0.f, 4.f}, .colour = {red, 1.f, 1.f, 0.f}}; };
+  const std::vector<core::LocalLight> past = {torch(40.f, 2.f), torch(50.f, 90.f)};
+  const std::vector<core::LocalLight> mixed = {torch(40.f, 2.f), torch(50.f, 90.f), torch(3.f, 1.f)};
+  scene->settings.torch_di = false;
+  scene->settings.light_glow = 1.7f;
+  bridge.options.volume_cells = bridge_api::VolumeCells(QUALITY, WIDTH, HEIGHT);
+  bridge.rt_volume_light[0] = MakeTexture(scene->device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
+  bool ok = bridge.rt_volume_light[0].texture != nullptr;
+  for (const bool store : {false, true}) {
+    scene->settings.smoke_light = store ? QUALITY : 0u;
+    for (const auto& lights : {past, mixed}) {
+      const uint32_t within = static_cast<uint32_t>(lights.size() - past.size());
+      scene->settings.light_range = 10.f;
+      RunFrame(scene, {.lights = lights, .store = store});
+      const FrameOut cut = RunFrame(scene, {.lights = lights, .store = store});
+      const Request* asked = Asked(cut, 1);
+      if (asked == nullptr) return false;
+      ok = ok && cut.kinds.size() == within && ((asked->rt_flags & bridge_api::RT_LOCAL_LIGHTS) != 0u) == (within != 0u);
+      ok = ok && cut.smoke_lights && cut.smoke_count == lights.size() && cut.smoke_glow == 1.7f;
+      // By brightness over distance squared: 1 at 3 m, 90 at 50 m, 2 at 40 m.
+      ok = ok && cut.smoke_list[0][0] == ((within != 0u) ? 3.f : 50.f) && cut.smoke_list[1][0] == ((within != 0u) ? 50.f : 40.f);
+      ok = ok && cut.smoke_colours[0] == std::array<float, 4>{(within != 0u) ? 1.f : 90.f, 1.f, 1.f, 0.f}
+           && cut.smoke_colours[1] == std::array<float, 4>{(within != 0u) ? 90.f : 2.f, 1.f, 1.f, 0.f};
+      ok = ok && ((asked->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) != 0u) == store;
+      if (store) ok = ok && asked->list_flags == bridge_api::RT_LIST_SMOKE && cut.all.size() == lights.size();
+      scene->settings.light_range = 0.f;
+      RunFrame(scene, {.lights = lights, .store = store});
+      const FrameOut whole = RunFrame(scene, {.lights = lights, .store = store});
+      ok = ok && whole.lights == lights.size() && whole.smoke_count == whole.lights && whole.smoke_list == whole.list;
+    }
+  }
+  // No torch drawn, the list still holds two: the store goes on, b9 brings its strength alone.
+  RunFrame(scene, {.lights = past, .none_drawn = true, .store = true});
+  const FrameOut away = RunFrame(scene, {.lights = past, .none_drawn = true, .store = true});
+  const Request* asked = Asked(away, 1);
+  if (asked == nullptr) return false;
+  ok = ok && (asked->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) != 0u && (asked->rt_flags & bridge_api::RT_LOCAL_LIGHTS) == 0u;
+  ok = ok && away.all.size() == past.size() && away.smoke_lights && away.smoke_count == 0u && away.smoke_glow == 1.7f;
+  // The last one gone from the list too.
+  const FrameOut gone = RunFrame(scene, {.none_drawn = true, .store = true});
+  asked = Asked(gone, 1);
+  if (asked == nullptr) return false;
+  ok = ok && (asked->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) != 0u && gone.all.empty() && gone.smoke_lights && gone.smoke_count == 0u && gone.smoke_glow == 1.7f;
+  bridge.rt_volume_light[0] = {};
+  bridge.options.volume_cells = {};
+  return ok;
 }
 
 struct Gate {
@@ -867,7 +940,7 @@ static bool UnderPredicate(Scene* scene) {
          && first_word(bridge.rt_light_surface.texture.Get()) != OLD_SURFACE[0];
 }
 
-static constexpr std::array<Gate, 21> GATES = {{
+static constexpr std::array<Gate, 22> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -889,6 +962,7 @@ static constexpr std::array<Gate, 21> GATES = {{
     {"the light buffer's twin asked for", AsksForTwin},
     {"real torches: one form a frame, lit without a torch in the view", RealTorches},
     {"light draws the game's predicate skips: our passes run", UnderPredicate},
+    {"torches past the range row: their light stays in smoke", RangeKeepsSmoke},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.
@@ -991,7 +1065,7 @@ int main() {
     while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0 && !helper_stop.load()) {
       {
         const std::unique_lock lock(requests_mutex);
-        requests.push_back({.kind = shared->rt_request, .di_flags = shared->rt_di_flags, .frame = shared->rt_frame, .width = shared->rt_width, .height = shared->rt_height});
+        requests.push_back({.kind = shared->rt_request, .di_flags = shared->rt_di_flags, .rt_flags = shared->rt_flags, .list_flags = shared->rt_light_flags, .frame = shared->rt_frame, .width = shared->rt_width, .height = shared->rt_height});
       }
       shared->evaluated = (refused_kind.load() == shared->rt_request) ? 0 : 1;
       shared->done_value = shared->value;

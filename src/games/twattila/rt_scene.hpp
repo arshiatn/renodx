@@ -2496,8 +2496,10 @@ constexpr auto OnShadowReaderDraw = []<typename Context>(Context& command) -> re
       if (auto* smoked = (internal::smoke_dimmed != nullptr) ? internal::smoke_dimmed() : nullptr; smoked != nullptr) occlusion = smoked;
       if (internal::runtime.settings.coloured_shadows) tint = dlaa_bridge::bridge.rt_tint.srv.Get();
     }
-    if (internal::runtime.lights_traced && internal::runtime.traced_frame == internal::runtime.frame) {
-      lights = internal::runtime.objects.light_constants.Get();
+    if (internal::runtime.air_lights && internal::runtime.traced_frame == internal::runtime.frame) {
+      const auto& objects = internal::runtime.objects;
+      const auto& constants = (internal::runtime.air_apart ? objects.air_light_constants : objects.light_constants);
+      lights = constants.Get();
     }
   }
   native->PSSetShaderResources(49, 1, &occlusion);

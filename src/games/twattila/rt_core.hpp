@@ -945,6 +945,8 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> combine_shader;
   // The traced local lights' positions (RT_MAX_LIGHTS, then their count: rt_local_lights.hlsli's b12).
   ComPtr<ID3D11Buffer> light_constants;
+  // b9 for smoke and dust in a frame whose Torch and Fire Shadow Range leaves torches out of light_constants.
+  ComPtr<ID3D11Buffer> air_light_constants;
   // The camera and the cells of the frame's store of torch light for smoke (rt_smoke_light.hlsli rt_fog_view, b10).
   ComPtr<ID3D11Buffer> smoke_light_constants;
   // The same for the lights in a kept bounce (Runtime::bounced_lights) of the frame `kept_lights_frame`, and a texel of 0 as
@@ -1540,6 +1542,10 @@ struct Runtime {
   light_stacks::Workspace stack_workspace;
   std::vector<LocalLight> lights_ranked;
   bool lights_traced = false;
+  // The traced frame has torches for the smoke's light, whatever Torch and Fire Shadow Range leaves of them, or Smoke Light's store;
+  // `air_apart`: the row left some out, so smoke and dust read objects.air_light_constants.
+  bool air_lights = false;
+  bool air_apart = false;
   // This frame's trace's Torch and Fire Light in the Light Bounce: 0 none, 1 the lights' light in the bounce, 3 the
   // bounce's shadow ratio (the Light Bounce request asks the same).
   uint32_t lights_in_bounce = 0;
@@ -2268,6 +2274,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
          && compute(__rt_ambient_combine, &objects.combine_shader, "rt_ambient_combine")
          && created(device->CreateSamplerState(&wrap_desc, objects.linear_wrap.GetAddressOf()), "the wrapping sampler")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.light_constants.GetAddressOf()), "the lights' constants")
+         && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.air_light_constants.GetAddressOf()), "the smoke's lights' constants")
          && created(device->CreateBuffer(&constants_desc, nullptr, objects.smoke_light_constants.GetAddressOf()), "the smoke light's constants")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.kept_light_constants.GetAddressOf()), "the kept lights' constants")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.real_light_constants.GetAddressOf()), "the real lights' constants")
@@ -5216,16 +5223,40 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.lights.clear();
   runtime.light_colours.clear();
   runtime.light_kinds.clear();
-  if (runtime.settings.local_lights && (!runtime.lights_last.empty() || (torch_real && listed))) {
+  runtime.air_apart = false;
+  // Smoke Light's store lights the smoke in a frame without one torch drawn too: b9 brings its strength.
+  if (runtime.settings.local_lights && (!runtime.lights_last.empty() || (torch_real && listed) || StoresSmokeLight(runtime.settings))) {
     const auto distance_squared = [&](const LocalLight& light) {
       const float x = light.light[0] - camera.position[0];
       const float y = light.light[1] - camera.position[1];
       const float z = light.light[2] - camera.position[2];
       return (x * x) + (y * y) + (z * z);
     };
+    const auto score_of = [&](const LocalLight& light) {
+      return std::max({light.colour[0], light.colour[1], light.colour[2]}) * light.light[3] * light.light[3] / std::max(distance_squared(light), 1.f);
+    };
     auto& candidates = runtime.lights_last;
     if (const float range = runtime.settings.light_range * RangeScale(); range > 0.f) {
-      std::erase_if(candidates, [&](const LocalLight& light) { return distance_squared(light) > range * range; });
+      const auto past = [&](const LocalLight& light) { return distance_squared(light) > range * range; };
+      runtime.air_apart = std::ranges::any_of(candidates, past);
+      if (runtime.air_apart) {
+        // The row chooses whose shadows the surfaces get; smoke and dust keep every torch's light [NV: RTX Remix's volume picks among all
+        // active lights, dxvk-remix a437ee8 rtx_light_manager.cpp:853-874; dx12_forest_ray_tracing 86e32b7 has every light in the grid
+        // its fog reads, scene_update_light_grid.comp.hlsl:89, :187]: without the store the frame's brightest (rt_local_lights.hlsli RtLocalLightAt).
+        std::array<LocalLight, dlaa_bridge::RT_MAX_LIGHTS> brightest;
+        const auto end = std::ranges::partial_sort_copy(candidates, brightest, std::ranges::greater{}, score_of, score_of).out;
+        LightConstants air = {};
+        for (size_t index = 0; index < static_cast<size_t>(end - brightest.begin()); ++index) {
+          const LocalLight& light = brightest[index];
+          air[index] = light.light;
+          if (!light.shadows_only) {
+            air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0], light.colour[1], light.colour[2], static_cast<float>(light.falloff)};
+          }
+        }
+        air[dlaa_bridge::RT_ALL_LIGHTS] = {std::bit_cast<float>(static_cast<uint32_t>(end - brightest.begin())), runtime.settings.light_glow};
+        native->UpdateSubresource(objects.air_light_constants.Get(), 0, nullptr, air.data(), 0, 0);
+        std::erase_if(candidates, past);
+      }
     }
     // The paths light the first 32 and darken them for the game's light shaders (or give them their one ratio): a light
     // whose colour stays out of the paths (shadows_only: Warhammer II's spot lights, a cone they don't know) would go dark
@@ -5240,10 +5271,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     auto& ranks = runtime.light_ranks;
     ranks.resize(candidates.size());
     for (uint32_t index = 0; index < ranks.size(); ++index) {
-      const LocalLight& light = candidates[index];
-      ranks[index] = {.score = std::max({light.colour[0], light.colour[1], light.colour[2]}) * light.light[3]
-                               * light.light[3] / std::max(distance_squared(light), 1.f),
-                      .index = index};
+      ranks[index] = {.score = score_of(candidates[index]), .index = index};
     }
     di_ask = (count != 0 || (torch_real && listed)) && runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di
              && host.torch_di_ask != nullptr && host.torch_di_ask(runtime.frame, torch_real);
@@ -5319,6 +5347,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   }
   const bool lights = !runtime.lights.empty();
   const bool lights_asked = lights || di_ask;  // real torches out of the view light the picture with no light of the 128
+  const bool air_lights = lights_asked || runtime.air_apart || StoresSmokeLight(runtime.settings);
   // v16: the cluster sets this frame's compact draws need that the helper lacks.
   std::vector<dlaa_bridge::RtClusterSet> new_sets;
   std::vector<std::span<const uint8_t>> new_set_data;
@@ -5360,10 +5389,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.bounce_sh_asked = resolved_bounce_shown && dlaa_bridge::bridge.nrd_bounce && runtime.settings.path_tracing && runtime.bounce_scale > 1
                             && host.guides_written != nullptr && host.guides_written() && dlaa_bridge::bridge.shared != nullptr
                             && (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE_SH) == 0;
-  // Torch light for smoke into the set's arrays, made for this render size (Configure).
+  // Torch light for smoke into the set's arrays, made for this render size (Configure). In every frame: after the last torch the
+  // store's light fades [NV: RTX Remix's volume pass always runs, dxvk-remix a437ee8 rtx_global_volumetrics.cpp:869-871].
   const std::array<uint32_t, 2> smoke_light_cells = dlaa_bridge::VolumeCells(std::max(runtime.settings.smoke_light, dlaa_bridge::RT_VOLUME_LOW),
                                                                              render_size[0], render_size[1]);
-  const bool smoke_light_ask = StoresSmokeLight(runtime.settings) && lights && runtime.eye[3] != 0.f
+  const bool smoke_light_ask = StoresSmokeLight(runtime.settings) && runtime.eye[3] != 0.f
                                && objects.smoke_light_constants && dlaa_bridge::bridge.rt_volume_light[0].texture
                                && dlaa_bridge::bridge.options.volume_cells == smoke_light_cells;
   const uint32_t kept_frames = KeptFramesForSlices();
@@ -5567,6 +5597,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     std::swap(runtime.lights_last, runtime.lights_ranked);
   }
   runtime.lights_traced = traced && lights_asked;
+  runtime.air_lights = traced && air_lights;
   runtime.lights_in_bounce = (runtime.lights_traced && lights_in_bounce) ? (light_ratio ? 3u : 1u) : 0u;
   if (traced) {
     runtime.scene_gone = false;
