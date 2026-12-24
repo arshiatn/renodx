@@ -1149,8 +1149,8 @@ void PartOdd(const Tools& tools) {
          "T9 too many triangles, none, none that may grow: no mesh; front and back: the first that may grow");
 }
 
-// T10. A head's hair (a cap with a lock down the neck) and beard, each drawn front and back as Attila's are: the strands stand on the
-// outside. A beard's middle is not the head's: the harder one.
+// T10. A head's hair (a cap, and a lock down the neck that curls away from it) and beard, each drawn front and back as Attila's are: the
+// strands stand on the outside. A beard's middle is not the head's, and the lock's own middle lies on its outside.
 void PartHead(const Tools& tools) {
   const auto patch = [](std::array<double, 2> around, const std::function<std::array<double, 2>(double)>& down, std::vector<HairCorner>* corners) {
     constexpr uint32_t SQUARES = 24;
@@ -1173,8 +1173,9 @@ void PartHead(const Tools& tools) {
   patch({-180., 180.}, [](double turn) { return std::array{6., 85. - (30. * std::cos(turn))}; }, &hair);
   std::vector<HairCorner> lock = Sheet(8, 16, 0.08, 0.15, 0.);
   for (HairCorner& corner : lock) {
-    corner.place = {corner.place[0] - 0.04f, -corner.place[1], -0.11f};
-    corner.normal = {0.f, 0.f, -1.f};
+    const double down = corner.place[1];
+    corner.place = Narrow({corner.place[0] - 0.04, -down, -0.11 - (1.3 * down * down)});
+    corner.normal = Narrow(Unit({0., 2.6 * down, -1.}));
   }
   std::ranges::copy(lock, std::back_inserter(hair));
   std::vector<HairCorner> beard;
@@ -1194,7 +1195,7 @@ void PartHead(const Tools& tools) {
           }
         }
       }
-      const auto run = [&](const auto& mesh, bool fault) {
+      const auto run = [&](const auto& mesh, const char* fault) {
         size_t right = 0;
         for (size_t number = 0; number < mesh.triangles.size(); ++number) {
           const bool stands = mesh.triangles[number].area_end != (number == 0 ? 0u : mesh.triangles[number - 1].area_end);
@@ -1216,11 +1217,12 @@ void PartHead(const Tools& tools) {
           under += Dot(Wide(read[middle].data()) - PlaceOf(walk.stored[middle], both), Wide(on.normal.data())) < 0. ? 1 : 0;
         }
         const double share = static_cast<double>(under) / static_cast<double>(std::max<size_t>(judged, 1));
-        Report((right == mesh.triangles.size() && judged > STRANDS / 2 && share <= 0.10) != fault, std::format("T10 {}{}, {} first: {} of {} triangles as they should stand, {:.1f} % of {} strands under the sheet", fault ? "fault the first side stands: " : "", name, inside_first ? "the inside" : "the outside", right, mesh.triangles.size(), 100. * share, judged));
+        Report((right == mesh.triangles.size() && judged > STRANDS / 2 && share <= 0.10) == (fault == nullptr), std::format("T10 {}{}{}, {} first: {} of {} triangles as they should stand, {:.1f} % of {} strands under the sheet", fault != nullptr ? "fault " : "", fault != nullptr ? fault : "", name, inside_first ? "the inside" : "the outside", right, mesh.triangles.size(), 100. * share, judged));
       };
       const std::vector<uint8_t> grows(both.size() / 3, 1);
-      run(MakeHairMesh(both, grows), false);
-      if (inside_first) run(fault_first_side::MakeHairMesh(both, grows), true);
+      run(MakeHairMesh(both, grows), nullptr);
+      if (inside_first) run(fault_first_side::MakeHairMesh(both, grows), "the first side stands: ");
+      if (inside_first && outside == &hair) run(fault_own_middle::MakeHairMesh(both, grows), "each piece's own centre: ");
     }
   }
 }

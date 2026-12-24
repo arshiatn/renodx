@@ -26,6 +26,21 @@ if ($Step -ne 'run') {
       @('places.push_back(place);', 'places.push_back(place); texture_places.push_back(own[corner].texture_place);'))
     fault_first_side = @(
       , @('std::swap(stands[number], stands[behind[number]]);', '{}'))
+    fault_own_middle = @(
+      @('std::vector<double> outwards(places.size());', @'
+std::vector<double> outwards(places.size());
+  const auto own_middle = [&](uint32_t number) {
+    Vector sum = {};
+    double area = 0.;
+    for (uint32_t other = 0; other < count; ++other) {
+      if (areas[other] == 0. || piece_of(joined[other][0]) != piece_of(joined[number][0])) continue;
+      sum = mix(sum, 1., middle_of(other), areas[other]);
+      area += areas[other];
+    }
+    return mix(sum, 1. / area, sum, 0.);
+  };
+'@),
+      @('mix(middle_of(number), 1., middle, -1. / all_areas)', 'mix(middle_of(number), 1., own_middle(number), -1.)'))
   }
   $text = "#pragma once`n"
   foreach ($fault in $faults.Keys) {

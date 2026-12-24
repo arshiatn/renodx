@@ -126,8 +126,9 @@ inline HairMesh MakeHairMesh(std::span<const HairCorner> corners, std::span<cons
     if (!is_first && behind[first->second] == HAIR_NO_NEIGHBOUR && dot(up(first->second), up(number)) < 0.) behind[first->second] = number;
   }
 
-  // Front and back drawn as two triangles: one stands for both, in a joined piece of such pairs always the same side: the one that looks
-  // away from the mesh's middle, for the strands are lifted along its normals [OURS OP-nnn: the game's hair caps begin with the inside].
+  // Front and back drawn as two triangles: one stands for both, in a joined piece of such pairs always the same side: the outside, for the
+  // strands are lifted along its normals. It is the one that looks away from a centre, summed by area [PUB: libigl, orient_outward].
+  // [OURS OP-363: the centre is the whole mesh's: a lock is an open sheet, its own centre lies in it]
   if (all_areas <= 0.) return {};
   std::vector<uint32_t> piece(places.size());
   std::iota(piece.begin(), piece.end(), 0u);
