@@ -8,7 +8,8 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v75's block read as v74's", "  if (version >= 75) return sizeof(Shared);\n", ""),
+  ("v79's block read as v75's", "  if (version >= 79) return sizeof(Shared);\n", ""),
+  ("v75's block read as v74's", "  if (version >= 75) return offsetof(Shared, rt_water_lobe);  // v76 to v78: no bytes\n", ""),
   ("v74's block read as v73's", "  if (version >= 74) return offsetof(Shared, rt_volume_light);\n", ""),
   ("v73's block read as v72's", "  if (version >= 73) return offsetof(Shared, rt_capture_cutoffs);\n", ""),
   ("v72's block read as v71's", "  if (version >= 72) return offsetof(Shared, rt_bodies_texture);\n", ""),
@@ -30,6 +31,7 @@ FAULTS = [
   ("a field after v73's without a version", "  uint32_t rt_bodies_end = 0;  // the block ends on 8 bytes\n", "  uint32_t rt_bodies_end = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v74's without a version", "  float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};\n", "  float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};\n  uint64_t rt_new = 0;\n"),
   ("a field after v75's without a version", "  uint32_t rt_volume_fill = 0;\n", "  uint32_t rt_volume_fill = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v79's without a version", "  uint64_t rt_water_lobe = 0;\n", "  uint64_t rt_water_lobe = 0;\n  uint64_t rt_new = 0;\n"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 

@@ -740,7 +740,7 @@ void RequestTests() {
     runtime.settings.far_water = far_water;
     runtime.settings.reflection_samples = SAMPLES;
     shared.rt_path_flags = shared.rt_reflection_flags = shared.rt_path_samples = 0;
-    rt::internal::Reflections(context.Get(), scene.bed_depth.Get());
+    rt::Reflections(context.Get(), scene.bed_depth.Get());
     frame.lobe_target = lobe_target.Get();
     const bool positions = (shared.rt_path_flags & bridge_ns::RT_REFLECTIONS_WATER_POSITIONS) != 0;
     const bool lobe = (shared.rt_reflection_flags & bridge_ns::RT_REFLECTION_WATER_LOBE) != 0;
