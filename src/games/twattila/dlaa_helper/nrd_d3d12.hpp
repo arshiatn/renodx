@@ -18,10 +18,29 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "../nrd_settings.hpp"
 #include "rt_nrd_pair.h"
+
+namespace twattila::dlaa_helper {
+
+#if __has_include("rt_recorder_build.h")
+// Tests: a planted fault of SIGMA's wiring (RENODX_TW_TEST_SIGMA_FAULT=<name>), one build for them all.
+inline bool SigmaFault(std::wstring_view name) {
+  static const std::wstring planted = [] {
+    std::array<wchar_t, 64> value = {};
+    GetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", value.data(), static_cast<DWORD>(value.size()));
+    return std::wstring(value.data());
+  }();
+  return planted == name;
+}
+#else
+constexpr bool SigmaFault(std::wstring_view) { return false; }
+#endif
+
+}  // namespace twattila::dlaa_helper
 
 #if defined(RENODX_NRD)
 // One NRD denoiser on the helper's D3D12 device, through NRD's own API (its compute dispatches on the caller's list, no
@@ -175,7 +194,7 @@ class Nrd12 {
     return (found != own_.end() ? found->second.resource.Get() : nullptr);
   }
 
-  // This frame's dispatches on `list`, once a frame (they take its descriptor heap and root signature: the caller sets
+  // This frame's dispatches on `list`, once a frame with a history (they take its descriptor heap and root signature: the caller sets
   // its own again). `view_projection`: the camera's registers (clip = dot(position, row)) for places from `eye` (0: from the
   // map's origin); `drawn_jitter`: how far the picture
   // was drawn beside it, over the rect, x right, y down (0: not at all, or its rows hold it); `settings`: the denoiser's.
@@ -194,7 +213,8 @@ class Nrd12 {
     nrd::CommonSettings common = {};
     NrdView view = {};
     if (!NrdCamera(view_projection, eye, drawn_jitter, width, height, first ? nullptr : &last_view_, &view, &common)) return false;
-    const uint32_t frames_since_reset = FramesSinceReset(frame, restart);
+    // The one that brings the history back restarts: the output holds another light's shadow by then, which SIGMA's copy takes as last frame's.
+    const uint32_t frames_since_reset = (keeps_history ? FramesSinceReset(frame, restart || (!kept_history_ && !SigmaFault(L"no_restart"))) : 0u);
     const bool screen_space = screen_motion != nullptr;
     NrdCommon({.textures = {width_, height_},
                .rect = {width, height},
@@ -206,6 +226,9 @@ class Nrd12 {
                .denoising_range = denoising_range,
                .fixed_ms = fixed_frame_ms},
               &common);
+    if (!keeps_history) {
+      common.accumulationMode = nrd::AccumulationMode::CONTINUE;  // NRD's own first use clears all the same [NV: InstanceImpl.cpp:258-259]
+    }
     if (nrd::SetCommonSettings(*instance_, common) != nrd::Result::SUCCESS || nrd::SetDenoiserSettings(*instance_, IDENTIFIER, settings) != nrd::Result::SUCCESS) return false;
     const nrd::DispatchDesc* dispatches = nullptr;
     uint32_t dispatch_count = 0;
@@ -221,6 +244,7 @@ class Nrd12 {
     }
     ++runs_;
     frames_since_reset_ = frames_since_reset;
+    kept_history_ = keeps_history;
     last_frame_ = frame;
     last_width_ = width;
     last_height_ = height;
@@ -444,6 +468,9 @@ class Nrd12 {
   float fixed_frame_ms = 0.f;
   // NrdFrame's.
   float denoising_range = NRD_DENOISING_RANGE;
+  // Off: its settings keep no history (SigmaSettings::maxStabilizedFrameNum 0), so nothing is cleared, and it may Run once for each light of
+  // a frame, each in slots of its own [NV: NRD README.md:950-952].
+  bool keeps_history = true;
 
 #if __has_include("rt_recorder_build.h")
   // The recorder's (rt_d3d12.hpp): the history (the permanent pool's textures, resting in their states), the last frame's
@@ -574,6 +601,7 @@ class Nrd12 {
   uint32_t height_ = 0;
   uint32_t runs_ = 0;  // 0: none yet
   uint32_t frames_since_reset_ = 0;
+  bool kept_history_ = true;  // keeps_history at the last Run
   uint32_t last_frame_ = 0;
   uint32_t last_width_ = 0;
   uint32_t last_height_ = 0;

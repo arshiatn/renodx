@@ -756,20 +756,6 @@ inline AoDenoising AoDenoisingOf(const dlaa_bridge::Shared& shared, bool ray_reg
 }
 
 // Nrd12::Run's `drawn_jitter` for a ray tracing request (0 from an add-on or recording that does not say it).
-#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-// Tests: a planted fault of SIGMA's wiring (RENODX_TW_TEST_SIGMA_FAULT=<name>), one build for them all.
-inline bool SigmaFault(std::wstring_view name) {
-  static const std::wstring planted = [] {
-    std::array<wchar_t, 64> value = {};
-    GetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", value.data(), static_cast<DWORD>(value.size()));
-    return std::wstring(value.data());
-  }();
-  return planted == name;
-}
-#else
-constexpr bool SigmaFault(std::wstring_view) { return false; }
-#endif
-
 inline std::array<float, 2> DrawnJitterOf(const dlaa_bridge::Shared& shared) {
   if ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_JITTER) == 0) return {};
   return {shared.jitter_x / static_cast<float>(std::max(shared.rt_width, 1u)), shared.jitter_y / static_cast<float>(std::max(shared.rt_height, 1u))};
@@ -2848,6 +2834,7 @@ class RtScene12 {
       signal->denoiser.reset();
       signal->failed = false;
     }
+    late_views_ = {};
     nrd_bounce_hit_distance_.Reset();
     nrd_bounce_motion_.Reset();
     nrd_bounce_motion_failed_ = false;
@@ -10401,8 +10388,9 @@ class RtScene12 {
       }
       bool denoised = false;
 #if defined(RENODX_NRD)
+      NrdSignal& signal = (traced.one_sigma ? nrd_sun_ : nrd_late_[layer]);
       if (filtered) {
-        // A layer's own SIGMA [NV: RTXPT Sample.cpp:3598-3633], as the ground's (nrd_sun_).
+        // A layer's own SIGMA while it keeps a history [NV: RTXPT Sample.cpp:3598-3633], as the ground's; else the ground's own.
         static constexpr auto TEXTURES = [] {
           std::array<std::array<NrdTexture, 5>, dlaa_bridge::RT_LATE_LAYERS> textures = {};
           for (UINT index = 0; index < textures.size(); ++index) {
@@ -10419,9 +10407,18 @@ class RtScene12 {
         const std::array<D3D12_SHADER_BYTECODE, dlaa_bridge::RT_LATE_LAYERS> fronts = {{{std::data(RT_NRD_FRONT_LATE_SUN), std::size(RT_NRD_FRONT_LATE_SUN)},
                                                                                       {std::data(RT_NRD_FRONT_LATE_SUN_SOLID), std::size(RT_NRD_FRONT_LATE_SUN_SOLID)}}};
         const D3D12_RESOURCE_DESC size = late_visibility_->GetDesc();
-        denoised = EnsureNrd(&nrd_late_[layer], nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, NAMES[layer], fronts[layer],
+        denoised = (traced.one_sigma ? (signal.denoiser && nrd_late_[layer].front)
+                                     : EnsureNrd(&signal, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, NAMES[layer], fronts[layer],
                              {std::data(RT_NRD_FINISH_SUN_VIEW_Z), std::size(RT_NRD_FINISH_SUN_VIEW_Z)}, static_cast<uint32_t>(size.Width), size.Height, TEXTURES[layer],
-                             traced.frame);
+                             traced.frame));
+        // The layer's views follow whichever denoiser runs.
+        if (denoised && late_views_[layer] != signal.denoiser.get() && !(SigmaFault(L"late_views_stale") && late_views_[layer] != nullptr)) {
+          denoised = WaitFor(own_value_);
+          for (const NrdTexture& texture : TEXTURES[layer]) {
+            if (denoised && texture.descriptor != 0) Written(signal.denoiser->Added(texture.type), texture.format, texture.descriptor);
+          }
+          late_views_[layer] = (denoised ? signal.denoiser.get() : nullptr);
+        }
       }
 #endif
       if (!denoised) {
@@ -10456,14 +10453,14 @@ class RtScene12 {
       list->ResourceBarrier(1, &uav_barrier);
 #if defined(RENODX_NRD)
       if (denoised) {
-        NrdSignal& signal = nrd_late_[layer];
         Mark(list, L"late light NRD SIGMA");
         signal.denoiser->ToWritten(list);
-        list->SetPipelineState(signal.front.Get());
+        list->SetPipelineState(nrd_late_[layer].front.Get());
         list->Dispatch(groups[0], groups[1], 1);
         list->ResourceBarrier(1, &uav_barrier);
+        signal.denoiser->keeps_history = traced.history;
         const nrd::SigmaSettings sigma = NrdShadowSettings(signal.denoiser->Fps(nrd_clock_), {traced.sun_toward[0], traced.sun_toward[1], traced.sun_toward[2]}, traced.history);
-        denoised = !SigmaFault(L"run_refused") && signal.denoiser->Run(list, static_cast<UINT>(traced.slot), traced.constants.view_projection, eye_, traced.drawn_jitter, traced.frame,
+        denoised = !SigmaFault(L"run_refused") && signal.denoiser->Run(list, static_cast<UINT>(traced.slot + (traced.one_sigma ? SLOTS * (1 + layer) : 0)), traced.constants.view_projection, eye_, traced.drawn_jitter, traced.frame,
                                         traced.frame == denoisers_reset_frame_, traced.size[0], traced.size[1], traced.units_per_metre, &sigma, motion);
         if (denoised) {
           signal.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, POSITIONS_VIEW, late_visibility_.Get(), DXGI_FORMAT_R8_UNORM);
@@ -15025,13 +15022,14 @@ class RtScene12 {
 
 #if defined(RENODX_NRD)
   // A signal NRD denoises: made at `width` x `height` when first asked for (and again at a new size), kept while asked
-  // for (its memory back NRD_RELEASE_FRAMES after: Record); false (once said in the log): the built-in ways instead.
+  // for (its memory back NRD_RELEASE_FRAMES after: Record); false (once said in the log): the built-in ways instead. `runs`: its Runs a frame.
   bool EnsureNrd(NrdSignal* signal, nrd::Denoiser denoiser, const char* name, D3D12_SHADER_BYTECODE front, D3D12_SHADER_BYTECODE finish, uint32_t width, uint32_t height,
-                 std::span<const NrdTexture> textures, uint32_t frame) {
+                 std::span<const NrdTexture> textures, uint32_t frame, UINT runs = 1) {
     signal->used_frame = frame;
     nrd_clock_.Tick(frame, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count());
     if (signal->denoiser && signal->size == std::array<uint32_t, 2>{width, height}) return true;
     if (signal->failed) return false;
+    late_views_ = {};  // they name one that goes, or a new one can come to lie at its address
     if (signal->denoiser) {
       if (!WaitFor(own_value_)) return false;
       signal->denoiser.reset();
@@ -15061,7 +15059,7 @@ class RtScene12 {
     std::string error;
     Nrd12::Programs& programs = nrd_programs_[{denoiser, finish.pShaderBytecode}];
     const bool programs_kept = programs.finish != nullptr;
-    if (!made->Create(device_.Get(), denoiser, SLOTS, width, height, finish.pShaderBytecode, finish.BytecodeLength, &error, &programs)) return fail(error);
+    if (!made->Create(device_.Get(), denoiser, SLOTS * runs, width, height, finish.pShaderBytecode, finish.BytecodeLength, &error, &programs)) return fail(error);
     // Motion without NrdMotion's: none but the camera's (a texel: NRD scales what it reads by 0).
     if (made->Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) == nullptr) return fail("no memory");
     for (const NrdTexture& texture : textures) {
@@ -19228,6 +19226,7 @@ class RtScene12 {
       if (signal->denoiser && signal->used_frame + unused_frames < frame) {
         if (!WaitFor(own_value_)) break;
         signal->denoiser.reset();
+        late_views_ = {};
         if (signal == &nrd_bounce_sh_) Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
         if (signal == &nrd_bounce_ || signal == &nrd_bounce_sh_) {
           // The two textures the Light Bounce's REBLUR alone reads go with it.
@@ -19275,7 +19274,7 @@ class RtScene12 {
       nrd_sun = !reconstructed && soft
                 && EnsureNrd(&nrd_sun_, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, "NRD SIGMA",
                              {std::data(RT_NRD_FRONT_SUN), std::size(RT_NRD_FRONT_SUN)}, sun_finish, nrd_width, nrd_height, SUN_TEXTURES,
-                             frame);
+                             frame, 1 + dlaa_bridge::RT_LATE_LAYERS);
       nrd_ambient = ambient_by_nrd && (rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !ao_half && !nrd_ao_off
                     && EnsureNrd(&nrd_ambient_, nrd::Denoiser::REBLUR_DIFFUSE_OCCLUSION, "NRD REBLUR (AO)", {std::data(RT_NRD_FRONT_AMBIENT), std::size(RT_NRD_FRONT_AMBIENT)},
                                  ambient_finish, nrd_width, nrd_height, AMBIENT_TEXTURES, frame);
@@ -20149,6 +20148,9 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
       CopyNrdInput(list, "sun", sun_rays_.Get(), shared.rt_width, shared.rt_height, frame);
 #endif
+      nrd_sun_.denoiser->keeps_history = ambient_by_nrd;
+      // Without a history it serves the late lists too, but not where a test's finish reads the ground's positions.
+      late_trace_.one_sigma = !ambient_by_nrd && nrd_finish_view_z;
       nrd_denoised = !SigmaFault(L"run_refused") && nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
                                             shared.rt_width, shared.rt_height, units_per_metre, &sigma, nrd_motion);
       if (nrd_denoised) {
@@ -24379,6 +24381,7 @@ class RtScene12 {
   std::map<std::pair<nrd::Denoiser, const void*>, Nrd12::Programs> nrd_programs_;
   NrdSignal nrd_sun_;
   std::array<NrdSignal, dlaa_bridge::RT_LATE_LAYERS> nrd_late_;
+  std::array<const Nrd12*, dlaa_bridge::RT_LATE_LAYERS> late_views_ = {};  // whose inputs LATE_VIEW_Z's views name (null: none known)
   NrdSignal nrd_ambient_;
   NrdSignal nrd_bounce_;
   NrdSignal nrd_reflections_;
@@ -24937,6 +24940,9 @@ class RtScene12 {
     std::array<float, 3> sun_toward = {};
     bool filtered = false;  // soft shadows with a denoiser after them
     bool history = false;   // SIGMA's (Ray Tracing Denoiser NRD)
+    // Without one the ground's SIGMA does the late layers too, one after the other [NV: NRD README.md:950-952, "light count independent
+    // memory usage"].
+    bool one_sigma = false;
     bool nearest = false;   // by rt_trace_ao_hit's build
     float units_per_metre = 1.f;
   };
