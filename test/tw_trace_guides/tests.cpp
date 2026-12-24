@@ -592,8 +592,8 @@ int main(int argc, char** argv) {
 
   // The sun the rays take (rt_sun.cs), for the skin of L1 - L3 and S1.
   const ComPtr<ID3D11Texture2D> sun = Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE);
-  constexpr std::array<std::array<float, 4>, 16> SUN = {{{0.f, 0.f, -1.f, 1.f}}};
-  context->UpdateSubresource(sun.Get(), 0, nullptr, SUN.data(), sizeof(SUN), 0);
+  constexpr std::array<std::array<float, 4>, 16> SUN_TEXELS = {{{0.f, 0.f, -1.f, 1.f}}};
+  context->UpdateSubresource(sun.Get(), 0, nullptr, SUN_TEXELS.data(), sizeof(SUN_TEXELS), 0);
   bridge.rt_sun = {.texture = sun, .srv = View(sun.Get())};
   CHECK("setup", bridge.rt_sun.srv != nullptr);
 

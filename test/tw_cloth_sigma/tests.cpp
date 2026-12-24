@@ -29,7 +29,9 @@
 // S6 skin that faces the sun around skin the sun does not light, which stands in the hard shadow of a body 10 cm over it (this part's own): no ray
 //    for the dark skin (aa_rr_guides.cs gives it no skin bit), and every pixel around it keeps the ray's (1, 0) and the finished visibility 1:
 //    SIGMA leaves pixels without a ray out of its blur [NV: NRD README.md:531]. The guides with the bit on all skin (12-24's first form) must
-//    fail it: SIGMA's first pass alone takes over 10 % from the next pixel, so at least as many as half of the shadow's edge is long.
+//    fail it: at least as many as half of the shadow's edge is long lose over 1 %. The lit pixels nearest to it are two from a blocked one,
+//    5 of their 25 are blocked, and SIGMA's 12 more taps (weights 8.77 in all) fall on the pixel itself at so small a penumbra: 2 % lost, 249 of
+//    255 [NV: SIGMA_Blur.cs.hlsl:163-206, :252-326]. Where the edge lies on the border of a 16-pixel tile SIGMA skips it: nothing lost.
 // tests.exe <folder of the .cso files and mask.bin> <dxcompiler.dll's folder> [folder for the pictures: raw, now, lit, truth, or skin]
 #include <windows.h>
 
@@ -614,8 +616,14 @@ int main(int argc, char** argv) {
     say(all(2, same(now.rays, no_bit.rays)) && all(3, same(now.rays, no_bit.rays)) && all(PLACES.size(), same(now.rays, no_bit.rays)), "S5 all other pixels' rays are as before");
     const Region shadow = RegionOf("shadow", IN_SHADOW, true);
     const size_t edge_length = 2 * (size_t{shadow.width} + shadow.height);
-    const std::array<size_t, 2> darker = count(AROUND, [&](size_t texel) { return arms.back().shown[texel] < 230; });  // under 90 %
-    std::printf("around %zu pixels of the shadow's edge: with the bit on all skin %zu lit ones lose over 10 %%\n", edge_length, darker[1]);
+    const std::array<size_t, 2> darker = count(AROUND, [&](size_t texel) { return arms.back().shown[texel] < 252; });  // over 1 % lost
+    std::printf("around %zu pixels of the shadow's edge: with the bit on all skin %zu lit ones lose over 1 %%, by what is left of 255:", edge_length, darker[1]);
+    std::map<uint8_t, size_t> left;
+    for (size_t texel = 0; texel < place_of.size(); ++texel) {
+      if (place_of[texel] == AROUND) ++left[arms.back().shown[texel]];
+    }
+    for (const auto& [value, pixels] : left) std::printf(" %u: %zu", value, pixels);
+    std::printf("\n");
     say(all(AROUND, is_lit(now)) && all(UNLIT, is_dark(now)), "S6 skin without light gets no ray and takes none from the skin around it");
     say(darker[1] >= edge_length / 2, "S6 PLANTED FAULT the bit on all skin: seen");
     std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
