@@ -8171,7 +8171,8 @@ inline void Update(const Settings& settings) {
       }
     }
   }
-  if ((runtime.frame % 64) == 0) {
+  // Not in the frame that walks the known meshes above.
+  if ((runtime.frame % 64) == 32) {
     internal::KeepMasks();
   }
 }
