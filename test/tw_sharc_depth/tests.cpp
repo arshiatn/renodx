@@ -53,7 +53,7 @@ constexpr std::string_view TWIN_GUARD = "if (made && sharc_update_regir_pipeline
 constexpr std::string_view TWIN_SAID = "if (!sharc_depth_twin_said_ && sharc_depth_3 && regir && regir_update) {";
 constexpr std::string_view START_UPDATE = "{RT_SHARC_UPDATE, RT_SHARC_UPDATE_OMM, &sharc_update_pipeline_, \"update\"},";
 constexpr std::string_view BUILD_UPDATE = "@('rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=2', 'rt_sharc_update', 'RT_SHARC_UPDATE'),";
-constexpr std::string_view BUILD_UPDATE_REGIR = "DxcSharc rt_sharc_update rt_sharc_update_regir RT_SHARC_UPDATE_REGIR -D SHARC_UPDATE=1 -D SHARC_PROPAGATION_DEPTH=2 @hits";
+constexpr std::string_view BUILD_UPDATE_REGIR = "DxcSharc rt_sharc_update rt_sharc_update_regir RT_SHARC_UPDATE_REGIR -D SHARC_UPDATE=1 -D SHARC_PROPAGATION_DEPTH=2 @regir";
 
 // rt_d3d12.hpp's rules: the depth-3 builds taken once each, both after the asked-and-untried block's start (Initialize only makes
 // them ahead, on its compiler threads: add_query_ahead's pairs, tw_pipeline_list); the start's

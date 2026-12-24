@@ -57,9 +57,10 @@ if ($rtxdi_found) { "RTXDI b67f61cd: found ($rtxdi)" } else { $sdk_missing += "R
 # build (rt_light_pdf, rt_regir_presample) and its C++ (RTXDI's ReGIR.cpp, RISBufferSegmentAllocator.cpp beside main.cpp; RtxdiUtils.cpp
 # for Path-Traced Torch Light's reservoir layout and neighbour offsets).
 $regir = if ($rtxdi_found) { @('-D', 'PATH_REGIR', '-I', "$rtxdi\Include") } else { @() }
-# NVIDIA's adaptive light sampling (NEE-AT; its passes and its licences: below, rt_neeat_first) picks the torches at the paths' hits too, in
-# every build of the hybrid's that lights a hit (PATH_NEEAT: rt_path.hlsli NeeatTorchLight, by the request's bit LIGHTS_NEEAT). ReSTIR PT
-# and the unified mode keep the light grid.
+# NVIDIA's adaptive light sampling (NEE-AT; its passes and its licences: below, rt_neeat_first) picks the torches at the paths' hits too:
+# DxcHits compiles every build of the hybrid's that lights a hit twice, with the light grid alone and, _neeat, with NEE-AT alone
+# (PATH_NEEAT: rt_path.hlsli NeeatTorchLight; rt_d3d12.hpp neeat_twins_ runs the one a request needs). ReSTIR PT and the unified mode
+# keep the light grid.
 $rtxpt = Join-Path $root "build\downloads\rtxpt\extracted\RTXPT-303b408a"
 $donut = Join-Path $root "build\downloads\donut\extracted\Donut-e50042f4"
 $neeat_files = @{
@@ -80,7 +81,15 @@ foreach ($file in $neeat_files.Keys) {
   }
 }
 $neeat_paths = if ($neeat_found) { @('-D', 'PATH_NEEAT', '-D', 'TARGET_D3D12', '-I', "$rtxpt\Rtxpt\Shaders") } else { @() }
-$hits = $regir + $neeat_paths
+function DxcHits {
+  Dxc @args
+  if (-not $neeat_paths) { return }
+  $twin = @($args)
+  $header = [Array]::IndexOf($twin, '-Fh') + 1
+  $twin[$header] = $twin[$header] -replace '\.h$', '_neeat.h'
+  $twin[[Array]::IndexOf($twin, '-Vn') + 1] += '_NEEAT'
+  Dxc @neeat_paths @twin
+}
 # The .cpp files relative to the tree, as main.cpp below (the exe's anonymous namespaces).
 $rtxdi_source = "$($rtxdi.Substring("$root".Length + 1))\Source"
 $regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi_source\ReGIR.cpp", "$rtxdi_source\RISBufferSegmentAllocator.cpp", "$rtxdi_source\RtxdiUtils.cpp", "$rtxdi_source\ReSTIRGI.cpp", "$rtxdi_source\ReSTIRPT.cpp") } else { @() }
@@ -118,14 +127,14 @@ Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_bounce.h" -Vn RT_BOUNCE "$PSScrip
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_omm.h" -Vn RT_BOUNCE_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -D HIT_DISTANCE_WORLD -Fh "$out\rt_bounce_far.h" -Vn RT_BOUNCE_FAR "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D HIT_DISTANCE_WORLD -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_far_omm.h" -Vn RT_BOUNCE_FAR_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_5 -E main -O3 @hits -Fh "$out\rt_path.h" -Vn RT_PATH "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_9 -E main -O3 @hits -D OPACITY_MICROMAPS -Fh "$out\rt_path_omm.h" -Vn RT_PATH_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_5 -E main -O3 @hits -D REFLECT -Fh "$out\rt_reflect.h" -Vn RT_REFLECT "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_9 -E main -O3 @hits -D REFLECT -D OPACITY_MICROMAPS -Fh "$out\rt_reflect_omm.h" -Vn RT_REFLECT_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_5 -E main -O3 @hits -D REUSE -Fh "$out\rt_reuse.h" -Vn RT_REUSE "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_9 -E main -O3 @hits -D REUSE -D OPACITY_MICROMAPS -Fh "$out\rt_reuse_omm.h" -Vn RT_REUSE_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_5 -E main -O3 @hits -D REFLECT_RESERVOIR -Fh "$out\rt_reflect_reservoir.h" -Vn RT_REFLECT_RESERVOIR "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_9 -E main -O3 @hits -D REFLECT_RESERVOIR -D OPACITY_MICROMAPS -Fh "$out\rt_reflect_reservoir_omm.h" -Vn RT_REFLECT_RESERVOIR_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+DxcHits -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_path.h" -Vn RT_PATH "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D OPACITY_MICROMAPS -Fh "$out\rt_path_omm.h" -Vn RT_PATH_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+DxcHits -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT -Fh "$out\rt_reflect.h" -Vn RT_REFLECT "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT -D OPACITY_MICROMAPS -Fh "$out\rt_reflect_omm.h" -Vn RT_REFLECT_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE -Fh "$out\rt_reuse.h" -Vn RT_REUSE "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_9 -E main -O3 @regir -D REUSE -D OPACITY_MICROMAPS -Fh "$out\rt_reuse_omm.h" -Vn RT_REUSE_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+DxcHits -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_RESERVOIR -Fh "$out\rt_reflect_reservoir.h" -Vn RT_REFLECT_RESERVOIR "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MICROMAPS -Fh "$out\rt_reflect_reservoir_omm.h" -Vn RT_REFLECT_RESERVOIR_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 # Builds used only with their switches (the builds above stay as without them): Torch and Fire Light in the Light Bounce
 # (TORCHES_IN_BOUNCE: the reuse with a local light's sample a bounce texel, the local lights' trace that leaves them to it)
 # Lean Reuse (REUSE_LEAN: the reuse's neighbours with fewer fetches), Near Reuse (REUSE_NEAR: fewer, nearer neighbours),
@@ -165,23 +174,24 @@ foreach ($reflect in @(@('REFLECT', 'rt_reflect'), @('REFLECT_ONE_SAMPLE REFLECT
     $variants += , @('rt_path', "$($reflect[0]) REFLECT_WHOLE_FORM$($rows[0])", "$($reflect[1])_whole$($rows[1])", "$($reflect[1])_whole$($rows[1])".ToUpper())
   }
 }
-Remove-Item "$out\rt_path_tests.h", "$out\rt_path_tests_omm.h", "$out\rt_reuse_tests.h", "$out\rt_reuse_tests_omm.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_path_tests.h", "$out\rt_path_tests_omm.h", "$out\rt_path_tests_neeat.h", "$out\rt_path_tests_omm_neeat.h", "$out\rt_reuse_tests.h", "$out\rt_reuse_tests_omm.h" -ErrorAction SilentlyContinue
 if ($env:RENODX_TW_REFERENCE_BUILD) {
   $variants += @(@('rt_path', 'REUSE_TESTS', 'rt_path_tests', 'RT_PATH_TESTS'), @('rt_path', 'REUSE_TESTS REUSE', 'rt_reuse_tests', 'RT_REUSE_TESTS'))
 }
 foreach ($variant in $variants) {
   $defines = $variant[1].Split(' ') | ForEach-Object { '-D', $_ }
-  $path_regir = if ($variant[0] -eq 'rt_path') { $hits } else { @() }  # rt_lights_bounce today's (its twin below)
-  Dxc -nologo -T cs_6_5 -E main -O3 @defines @path_regir -Fh "$out\$($variant[2]).h" -Vn $variant[3] "$PSScriptRoot\$($variant[0]).cs_6_5.hlsl"
-  Dxc -nologo -T cs_6_9 -E main -O3 @defines @path_regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[2])_omm.h" -Vn "$($variant[3])_OMM" "$PSScriptRoot\$($variant[0]).cs_6_5.hlsl"
+  $path_regir = if ($variant[0] -eq 'rt_path') { $regir } else { @() }  # rt_lights_bounce today's (its twin below)
+  $compile = if ($variant[0] -eq 'rt_path' -and $defines -notcontains 'REUSE') { 'DxcHits' } else { 'Dxc' }  # the reuse lights no hit
+  & $compile -nologo -T cs_6_5 -E main -O3 @defines @path_regir -Fh "$out\$($variant[2]).h" -Vn $variant[3] "$PSScriptRoot\$($variant[0]).cs_6_5.hlsl"
+  & $compile -nologo -T cs_6_9 -E main -O3 @defines @path_regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[2])_omm.h" -Vn "$($variant[3])_OMM" "$PSScriptRoot\$($variant[0]).cs_6_5.hlsl"
 }
 # RENODX_TW_PATH_PROBE_BUILD set: the paths' probe build too (rt_path.hlsli ProbeTexel, tests only; a player's helper has none).
 # With RTXDI (the unified mode's builds), its UNIFIED_PT twin rt_path_probe_unified: the probe frame in the mode's GI
 # (K-U3's helper streams, ku3_1211: k1h / k1h7 / k1h_ctl run probe frames).
-Remove-Item "$out\rt_path_probe.h", "$out\rt_path_probe_omm.h", "$out\rt_path_probe_unified.h", "$out\rt_path_probe_unified_omm.h", "$out\rt_pt_bridge_lab.h", "$out\rt_pt_bridge_lab_omm.h", "$out\rt_pt_bridge_lab_identity.h", "$out\rt_pt_bridge_lab_identity_omm.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_path_probe.h", "$out\rt_path_probe_omm.h", "$out\rt_path_probe_neeat.h", "$out\rt_path_probe_omm_neeat.h", "$out\rt_path_probe_unified.h", "$out\rt_path_probe_unified_omm.h", "$out\rt_pt_bridge_lab.h", "$out\rt_pt_bridge_lab_omm.h", "$out\rt_pt_bridge_lab_identity.h", "$out\rt_pt_bridge_lab_identity_omm.h" -ErrorAction SilentlyContinue
 if ($env:RENODX_TW_PATH_PROBE_BUILD) {
-  Dxc -nologo -T cs_6_5 -E main -O3 @hits -D PATH_PROBE -Fh "$out\rt_path_probe.h" -Vn RT_PATH_PROBE "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-  Dxc -nologo -T cs_6_9 -E main -O3 @hits -D PATH_PROBE -D OPACITY_MICROMAPS -Fh "$out\rt_path_probe_omm.h" -Vn RT_PATH_PROBE_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+  DxcHits -nologo -T cs_6_5 -E main -O3 @regir -D PATH_PROBE -Fh "$out\rt_path_probe.h" -Vn RT_PATH_PROBE "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+  DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D PATH_PROBE -D OPACITY_MICROMAPS -Fh "$out\rt_path_probe_omm.h" -Vn RT_PATH_PROBE_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   if ($rtxdi_found) {
     Dxc -nologo -T cs_6_5 -E main -O3 @regir -D PATH_PROBE -D UNIFIED_PT -Fh "$out\rt_path_probe_unified.h" -Vn RT_PATH_PROBE_UNIFIED "$PSScriptRoot\rt_path.cs_6_5.hlsl"
     Dxc -nologo -T cs_6_9 -E main -O3 @regir -D PATH_PROBE -D UNIFIED_PT -D OPACITY_MICROMAPS -Fh "$out\rt_path_probe_unified_omm.h" -Vn RT_PATH_PROBE_UNIFIED_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
@@ -272,9 +282,9 @@ if ($env:RENODX_TW_RECORDER_BUILD) {
 }
 Dxc -nologo -T cs_6_0 -E main -O3 -Fh "$out\fg_ui.h" -Vn FG_UI "$PSScriptRoot\fg_ui.cs_6_0.hlsl"
 # Path Tracing SER's paths built as the compute ones: the general build, the one of one ray a texel and its ReSTIR GI one (GI_RTXDI).
-Dxc -nologo -T lib_6_9 -O3 @hits -D OPACITY_MICROMAPS -D PATH_REORDER -Fh "$out\rt_path_ser.h" -Vn RT_PATH_SER "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
-Dxc -nologo -T lib_6_9 -O3 @hits -D OPACITY_MICROMAPS -D PATH_REORDER -D PATH_ONE_SAMPLE -Fh "$out\rt_path_ser_one.h" -Vn RT_PATH_SER_ONE "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
-Dxc -nologo -T lib_6_9 -O3 @hits -D OPACITY_MICROMAPS -D PATH_REORDER -D PATH_ONE_SAMPLE -D GI_RTXDI -Fh "$out\rt_path_ser_gi.h" -Vn RT_PATH_SER_GI "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
+DxcHits -nologo -T lib_6_9 -O3 @regir -D OPACITY_MICROMAPS -D PATH_REORDER -Fh "$out\rt_path_ser.h" -Vn RT_PATH_SER "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
+DxcHits -nologo -T lib_6_9 -O3 @regir -D OPACITY_MICROMAPS -D PATH_REORDER -D PATH_ONE_SAMPLE -Fh "$out\rt_path_ser_one.h" -Vn RT_PATH_SER_ONE "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
+DxcHits -nologo -T lib_6_9 -O3 @regir -D OPACITY_MICROMAPS -D PATH_REORDER -D PATH_ONE_SAMPLE -D GI_RTXDI -Fh "$out\rt_path_ser_gi.h" -Vn RT_PATH_SER_GI "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
 # NVIDIA's SHaRC 1.8.3 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/SHARC: its untagged main commit 4e21b585 "v1.8.3";
 # 1.6.5 was a release) for SHaRC Radiance Cache: fetched into build\downloads\sharc\extracted\NVIDIA-RTX-SHARC-4e21b585 when
 # missing, unmodified with NVIDIA's licence (never committed here), its headers compiled into the paths' SHaRC variants
@@ -301,8 +311,9 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
   # Shader model 6.6 at least (SHaRC's 64-bit atomics); each shader twice, with micromaps (_omm, 6.9) and without.
   $sharc_flags = @('-nologo', '-E', 'main', '-O3', '-D', 'SHARC', '-enable-16bit-types', '-I', "$sharc\include")
   function DxcSharc($file, $name, $variable) {
-    Dxc -T cs_6_6 @sharc_flags @args -Fh "$out\$name.h" -Vn $variable "$PSScriptRoot\$file.hlsl"
-    Dxc -T cs_6_9 -D OPACITY_MICROMAPS @sharc_flags @args -Fh "$out\${name}_omm.h" -Vn "${variable}_OMM" "$PSScriptRoot\$file.hlsl"
+    $compile = if ($args -contains 'PATH_REGIR' -and $file -ne 'rt_sharc_resolve') { 'DxcHits' } else { 'Dxc' }  # the resolve lights no hit
+    & $compile -T cs_6_6 @sharc_flags @args -Fh "$out\$name.h" -Vn $variable "$PSScriptRoot\$file.hlsl"
+    & $compile -T cs_6_9 -D OPACITY_MICROMAPS @sharc_flags @args -Fh "$out\${name}_omm.h" -Vn "${variable}_OMM" "$PSScriptRoot\$file.hlsl"
   }
   # Radiance Cache Depth 3 (rt_d3d12.hpp RT_RESTIR_SHARC_DEPTH_3, made on the first request that asks): the update at
   # propagation depth 3 with cache resampling from depth 2, RTXPT 1.9.0's pair [NV: RTXPT Rtxpt\Shaders\Bindings\SharcBindings.hlsli
@@ -327,7 +338,7 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
                               @('rt_sharc_update', "SHARC_UPDATE=1 $sharc_depth_3", 'rt_sharc_update_d3r2', 'RT_SHARC_UPDATE_D3R2'),
                               @('rt_sharc_resolve', '', 'rt_sharc_resolve', 'RT_SHARC_RESOLVE'))) {
     $defines = $sharc_shader[1].Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
-    $sharc_regir = if ($sharc_shader[0] -eq 'rt_sharc_update') { @() } else { $hits }  # the updates without T2 (their twins below)
+    $sharc_regir = if ($sharc_shader[0] -eq 'rt_sharc_update') { @() } else { $regir }  # the updates without T2 (their twins below)
     DxcSharc $sharc_shader[0] $sharc_shader[2] $sharc_shader[3] @defines @sharc_regir
   }
 } else {
@@ -360,9 +371,9 @@ if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D TORCH_IRRADIANCE -D TORCHES_IN_BOUNCE -Fh "$out\rt_lights_bounce_torch.h" -Vn RT_LIGHTS_BOUNCE_TORCH "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 @regir -D TORCH_IRRADIANCE -D TORCHES_IN_BOUNCE -D OPACITY_MICROMAPS -Fh "$out\rt_lights_bounce_torch_omm.h" -Vn RT_LIGHTS_BOUNCE_TORCH_OMM "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
   if ($sharc_flags) {
-    DxcSharc rt_sharc_update rt_sharc_update_regir RT_SHARC_UPDATE_REGIR -D SHARC_UPDATE=1 -D SHARC_PROPAGATION_DEPTH=2 @hits -D RTXPT_SKIP_NEEAT_FEEDBACK=1 -D RTXPT_NEE_FULL_SAMPLE_COUNT=1
+    DxcSharc rt_sharc_update rt_sharc_update_regir RT_SHARC_UPDATE_REGIR -D SHARC_UPDATE=1 -D SHARC_PROPAGATION_DEPTH=2 @regir -D RTXPT_SKIP_NEEAT_FEEDBACK=1 -D RTXPT_NEE_FULL_SAMPLE_COUNT=1
     $depth_3_defines = $sharc_depth_3.Split(' ') | ForEach-Object { '-D', $_ }
-    DxcSharc rt_sharc_update rt_sharc_update_d3r2_regir RT_SHARC_UPDATE_D3R2_REGIR -D SHARC_UPDATE=1 @depth_3_defines @hits -D RTXPT_SKIP_NEEAT_FEEDBACK=1 -D RTXPT_NEE_FULL_SAMPLE_COUNT=1
+    DxcSharc rt_sharc_update rt_sharc_update_d3r2_regir RT_SHARC_UPDATE_D3R2_REGIR -D SHARC_UPDATE=1 @depth_3_defines @regir -D RTXPT_SKIP_NEEAT_FEEDBACK=1 -D RTXPT_NEE_FULL_SAMPLE_COUNT=1
   }
 }
 # Matched ReSTIR Neighbours' reuse (REUSE_COMPATIBLE, PT DI step 5's G5: RTXDI's compatibility score; its PT header's
@@ -373,8 +384,8 @@ foreach ($variant in $compatible) {
   Remove-Item "$out\$($variant[1]).h", "$out\$($variant[1])_omm.h" -ErrorAction SilentlyContinue
   if (-not $rtxdi_found) { continue }
   $defines = $variant[0].Split(' ') | ForEach-Object { '-D', $_ }
-  Dxc -nologo -T cs_6_5 -E main -O3 @defines @hits -Fh "$out\$($variant[1]).h" -Vn $variant[2] "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-  Dxc -nologo -T cs_6_9 -E main -O3 @defines @hits -D OPACITY_MICROMAPS -Fh "$out\$($variant[1])_omm.h" -Vn "$($variant[2])_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 @defines @regir -Fh "$out\$($variant[1]).h" -Vn $variant[2] "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+  Dxc -nologo -T cs_6_9 -E main -O3 @defines @regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[1])_omm.h" -Vn "$($variant[2])_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
 # The unified mode's GI stream (unified_pt.md U3, A8.2; rt_d3d12.hpp UNIFIED_KERNELS after the primary's): -D UNIFIED_PT
 # twins of the GI kernels the mode can pick (the paths, their one ray a texel, the reuse and its Lean / Near /
@@ -478,8 +489,8 @@ foreach ($shader in @(@('rt_soft', 'RT_SOFT'), @('rt_scene_data', 'RT_SCENE_DATA
 # A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_tlas_instances.h" -Vn RT_TLAS_INSTANCES "$PSScriptRoot\rt_tlas_instances.hlsl"
 foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve', 'RT_CACHE_RESOLVE'), @('rt_reflect_filter', 'RT_REFLECT_FILTER'))) {
-  $own = if ($shader[0] -eq 'rt_cache_fill') { $hits } else { $regir }
-  Dxc -nologo -T cs_6_5 -E main -O3 @own -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
+  $compile = if ($shader[0] -eq 'rt_cache_fill') { 'DxcHits' } else { 'Dxc' }
+  & $compile -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
 }
 # The filter's whole-form twin (REFLECT_WHOLE_FORM: its specular occlusion into the R16_FLOAT one too, StoreOpen), for an
 # add-on whose occlusion is that format (the environment's); the build above keeps the R8_UNORM store alone (R-2322 Y13).
@@ -487,7 +498,7 @@ Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_WHOLE_FORM -Fh "$out\rt_refl
 # rt_cache_fill's ray queries (SeenDiffuseLight's rays) meet the micromapped TLAS: its DXR 1.2 twin (without
 # RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS a query that meets an OMM is undefined, D3D12 Raytracing spec "Opacity micromaps and
 # TraceRayInline"). rt_cache_resolve and rt_reflect_filter trace nothing (no ray query in their DXIL): no twin.
-Dxc -nologo -T cs_6_9 -E main -O3 @hits -D OPACITY_MICROMAPS -Fh "$out\rt_cache_fill_omm.h" -Vn RT_CACHE_FILL_OMM "$PSScriptRoot\rt_cache_fill.cs_6_5.hlsl"
+DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D OPACITY_MICROMAPS -Fh "$out\rt_cache_fill_omm.h" -Vn RT_CACHE_FILL_OMM "$PSScriptRoot\rt_cache_fill.cs_6_5.hlsl"
 # So does the first-hit probe (RENODX_TW_PROBE, tests).
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_probe_omm.h" -Vn RT_PROBE_OMM "$PSScriptRoot\rt_probe.cs_6_5.hlsl"
 # NVIDIA's NVAPI R620 (MIT, github.com/NVIDIA/nvapi main commit 51e5aae4, "R620-Developer SDK") for RTX Mega Geometry
@@ -604,11 +615,11 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
   # Reconstruction's, carry none of its code.
   foreach ($rays in @(@('', @()), @('_one', @('-D', 'PATH_ONE_SAMPLE')), @('_gi', @('-D', 'PATH_ONE_SAMPLE', '-D', 'GI_RTXDI')))) {
     $own = $rays[1]
-    Dxc -nologo -T cs_6_5 -E main -O3 @hits -D NRD_HIT_CLAMP @own -Fh "$out\rt_path$($rays[0])_nrd.h" -Vn "RT_PATH$($rays[0].ToUpper())_NRD" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-    Dxc -nologo -T cs_6_9 -E main -O3 @hits -D NRD_HIT_CLAMP @own -D OPACITY_MICROMAPS -Fh "$out\rt_path$($rays[0])_nrd_omm.h" -Vn "RT_PATH$($rays[0].ToUpper())_NRD_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-    Dxc -nologo -T lib_6_9 -O3 @hits -D NRD_HIT_CLAMP @own -D OPACITY_MICROMAPS -D PATH_REORDER -Fh "$out\rt_path_ser$($rays[0])_nrd.h" -Vn "RT_PATH_SER$($rays[0].ToUpper())_NRD" "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
+    DxcHits -nologo -T cs_6_5 -E main -O3 @regir -D NRD_HIT_CLAMP @own -Fh "$out\rt_path$($rays[0])_nrd.h" -Vn "RT_PATH$($rays[0].ToUpper())_NRD" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+    DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D NRD_HIT_CLAMP @own -D OPACITY_MICROMAPS -Fh "$out\rt_path$($rays[0])_nrd_omm.h" -Vn "RT_PATH$($rays[0].ToUpper())_NRD_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+    DxcHits -nologo -T lib_6_9 -O3 @regir -D NRD_HIT_CLAMP @own -D OPACITY_MICROMAPS -D PATH_REORDER -Fh "$out\rt_path_ser$($rays[0])_nrd.h" -Vn "RT_PATH_SER$($rays[0].ToUpper())_NRD" "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
     if (Test-Path "$sharc\include\SharcCommon.h") {
-      DxcSharc rt_path.cs_6_5 "rt_path_sharc$($rays[0])_nrd" "RT_PATH_SHARC$($rays[0].ToUpper())_NRD" -D SHARC_QUERY=1 -D NRD_HIT_CLAMP @own @hits
+      DxcSharc rt_path.cs_6_5 "rt_path_sharc$($rays[0])_nrd" "RT_PATH_SHARC$($rays[0].ToUpper())_NRD" -D SHARC_QUERY=1 -D NRD_HIT_CLAMP @own @regir
     }
   }
   # R-876 (rt_d3d12.hpp): the front for SIGMA and the AO REBLUR at once, and their finishes with the sky from the front's
@@ -771,6 +782,11 @@ public static class ShaderHeaders {
     }
   }
   [IO.File]::WriteAllText("$out\kernels.cpp", -join $source)
+  # DxcHits' pairs for rt_d3d12.hpp neeat_twins_, by the light grid's build (beside the headers it includes: the ones that only declare).
+  $twins = @($kernels.Keys | Where-Object { $_ -match '_neeat\.h$' })
+  [IO.File]::WriteAllText("$out\kernels\rt_neeat_twins.h", "// Made by build.ps1: each build that lights a hit, and its twin whose hits pick the torches by NEE-AT.`n#include <span>`n#include <utility>`n" +
+    -join ($twins | ForEach-Object { "#include `"$($_ -replace '_neeat\.h$', '.h')`"`n#include `"$_`"`n" }) + "namespace twattila::dlaa_helper {`ninline const std::pair<std::span<const unsigned char>, std::span<const unsigned char>> NEEAT_TWINS[] = {`n" +
+    -join ($twins | ForEach-Object { $name = $kernels[$_]; "    {$($name -replace '_NEEAT$', ''), $name},`n" }) + "};`n}  // namespace twattila::dlaa_helper`n")
   & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /c /O2 /MT /EHsc /Gw /Brepro -D_ITERATOR_DEBUG_LEVEL=0 -Wno-c23-extensions "/clang:-ffile-prefix-map=$out=out" "$out\kernels.cpp" "/Fo$out/"
   if ($LASTEXITCODE -ne 0) { throw "kernels.cpp failed to build (clang-cl exit $LASTEXITCODE)" }
   & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx /c @($regir_cpp -notlike '*.cpp') "/I$out\kernels" "/I$out" "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" "/Fo$out/"

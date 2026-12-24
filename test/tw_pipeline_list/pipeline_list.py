@@ -51,6 +51,8 @@ def faults(text):
         bad.append('BalancedTwins(): in one of the two only')
     if 'OnCompilerThreads(made_ahead_.size()' not in listing:
         bad.append('the list is not made on the compiler threads')
+    if 'made_ahead_.push_back({.code = twin});' not in listing:
+        bad.append("the builds' NEE-AT twins are not on the list")
     if not re.search(r'if \(dxr12_reported\) \{\s*make_ahead\(\);', rest):
         bad.append('a card that refuses a DXR 1.2 kernel makes the DXR 1.1 ones one after another')
     whole = plain(text)
@@ -83,6 +85,7 @@ def main():
         'a kernel off the list': ('add_query_ahead(RT_FOG, RT_FOG_OMM);', ''),
         "a row's kernel nobody takes": ('MakePso(RT_SHARC_UPDATE_D3R2, ', 'MakePso(RT_SHARC_UPDATE, '),
         'a pair turned round': ('add_query_ahead(RT_PATH, RT_PATH_OMM)', 'add_query_ahead(RT_PATH_OMM, RT_PATH)'),
+        'the NEE-AT twins not ahead': ('made_ahead_.push_back({.code = twin});', ''),
         'one thread': ('OnCompilerThreads(made_ahead_.size(), ', 'OneAfterAnother(made_ahead_.size(), '),
         'made and not taken': ('*state = std::move(ahead->state);', ''),
         'emptied before its use': ('\n    make_ahead();', '\n    make_ahead();\n    made_ahead_.clear();'),
