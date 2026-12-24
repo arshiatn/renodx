@@ -23,8 +23,12 @@
 //   S4  no moving draw's pixel loses its motion: word, view depth and motion are those with the moving draws alone, but where what stands was
 //       drawn over it later at the same depth.
 //   S5  nothing of ours is bound after the frame's present.
+//   S6  the drawn triangle's normal (dxbc.hpp FACE_TARGET) is there on 99.99 % of the pixels with a view depth of their own, looks to the
+//       camera, a card's mark stands on cards alone, and where a pixel and its four neighbours lie on one plane it is that plane's: at most
+//       5 % more than half a degree off.
 //   Planted: the moving draws alone must fail S2; a pair from before a reader's pass bound again must fail S2 or S4 (told where the
-//   frame has such a pass: --rounds 2 with a sea).
+//   frame has such a pass: --rounds 2 with a sea); the rows of a camera that has turned one degree must be more than half a degree off on
+//   more than half of S6's planes.
 #define main replay_main
 #include "test/tw_d3d11_replay/replay.cpp"
 #undef main
@@ -186,7 +190,8 @@ static bool MakeView(ID3D11Buffer*, om::View* view) {
 }
 
 // The rows the draws' places come from, as the add-on's host gives them (anti_aliasing.hpp DrawnRowsFromEye), turned by `rows_turned` about the
-// height (the planted fault: last frame's rows while the camera turns).
+// world's x (the planted fault: last frame's rows while the camera turns). Not about the height: level ground keeps its normal then, 1 to 2 %
+// of two recorded frames' flat pixels turn by more than half a degree; about x 86 % and more of each of the five.
 static double rows_turned = 0.0;
 
 static std::optional<std::array<double, 16>> DrawnRows(ID3D11Buffer*) {
@@ -194,10 +199,10 @@ static std::optional<std::array<double, 16>> DrawnRows(ID3D11Buffer*) {
   const auto eye = Eye(main_rows);
   auto rows = twattila::frame_history::RowsFromEye(main_rows, std::array<float, 3>{static_cast<float>(eye[0]), static_cast<float>(eye[1]), static_cast<float>(eye[2])});
   for (size_t row = 0; row < 4; ++row) {
-    const double x = rows[4 * row];
+    const double y = rows[(4 * row) + 1];
     const double z = rows[(4 * row) + 2];
-    rows[4 * row] = (x * std::cos(rows_turned)) - (z * std::sin(rows_turned));
-    rows[(4 * row) + 2] = (x * std::sin(rows_turned)) + (z * std::cos(rows_turned));
+    rows[(4 * row) + 1] = (y * std::cos(rows_turned)) - (z * std::sin(rows_turned));
+    rows[(4 * row) + 2] = (y * std::sin(rows_turned)) + (z * std::cos(rows_turned));
   }
   return rows;
 }
@@ -1181,7 +1186,7 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
   rows_turned = 1.0 / 57.29577951;
   const Faces turned = JudgeFaces(plan, plain, Run(&frame, plan, Arm::OURS, rounds, false));
   rows_turned = 0.0;
-  Check(turned.flat != 0 && Percent(turned.off, turned.flat) > 5.0, "PLANTED rows of a camera that has turned one degree must be found",
+  Check(turned.flat != 0 && Percent(turned.off, turned.flat) > 50.0, "PLANTED rows of a camera that has turned one degree must be found",
         std::format("{:.3f} % of {} off, {:.5f} rad in the mean", Percent(turned.off, turned.flat), turned.flat, turned.sum / std::max<size_t>(turned.flat, 1)));
   Check(judged.lost == 0 && judged.moving != 0, "S4 no moving pixel loses its motion", std::format("{} of {}; {} more lie under what stands at the same depth, drawn later", judged.lost, judged.moving, judged.covered));
   // A few edge pixels (at most 0.0016 % of the first five frames'): more is a draw or a pass over what moves.
