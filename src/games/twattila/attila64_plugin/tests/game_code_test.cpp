@@ -7761,10 +7761,14 @@ int wmain(int argc, wchar_t** argv) {
     const Site& lod_site = SITES[LOD_HOOK];
     const Site& sprite_site = SITES[SPRITE_MID];
     // The sound guard row's written fields and the effect update's two calls (no sites of the table) too: a case before
-    // this one may have pointed them at its relay and jumps, and a call that differs asks for no jump.
+    // this one may have pointed them at its relay and jumps, and a call that differs asks for no jump; and
+    // the shadow length's no-op.
     const auto restore_sites = [&] {
       for (const Site& site : SITES) {
-        if (site.kind != SITE_HOOK && site.kind != SITE_MID && site.row != ROW_SOUND_GUARD) continue;
+        if (site.kind != SITE_HOOK && site.kind != SITE_MID && site.row != ROW_SOUND_GUARD
+            && site.label != LABEL_SHADOW_LENGTH_UNDER) {
+          continue;
+        }
         std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
       }
       for (const effect_calls::Call* call : {&effect_calls::ADD_CALL, &effect_calls::TYPE_CALL}) {
@@ -7797,11 +7801,12 @@ int wmain(int argc, wchar_t** argv) {
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FLAG_AHEAD, L"0", ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIERS_AHEAD, L"0", ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PART_COPY, L"0", ini_path.c_str());
-      // The step pieces row asks for its relay behind the sound guard's (step_pieces_test.cpp has its cases) and the early
-      // soldier sort for its two hooks (early_sort_test.cpp): off here, so the code memory these cases count is the other
-      // rows'.
+      // The step pieces row asks for its relay behind the sound guard's (step_pieces_test.cpp has its cases), the early
+      // soldier sort for its two hooks (early_sort_test.cpp) and the picking lists for their one (pack_window_test.cpp):
+      // off here, so the code memory these cases count is the other rows'.
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_STEP_PIECES_FIRST, L"0", ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_EARLY_SOLDIER_SORT, L"0", ini_path.c_str());
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PICKING_LISTS, L"0", ini_path.c_str());
       restore_sites();
       return init_case(folder, changed);
     };

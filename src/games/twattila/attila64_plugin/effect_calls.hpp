@@ -26,7 +26,9 @@
 // With the update on all cores its threads queue at two locks of the loader's: one around every new particle, and one
 // that an effect which touches more than itself holds for its whole update [measured: a volley's 28,000 new particles
 // and 10,000 such effects a frame, 77 and 23 ms of the threads' time]. Both locks stay as they are, and so does the
-// loader's code; ours are the two calls in front of them. No official form exists for either [OURS].
+// loader's code; ours are the two calls in front of them. No NVIDIA form for either; a common published one: the add is a
+// bounded counter by compare and swap (a ticket by fetch-add is its sister), the limit a split by the size of the work, as
+// oneTBB's grain size (about 100,000 cycles a chunk). The numbers here are measured.
 // - The add (AddParticle): a new particle is a row of 48 bytes in a buffer that is counted up. The game's own function
 //   reads the count, compares it with the buffer's size, stores it plus one and copies the row, which two threads at once
 //   may not do; the loader's lock around it is what the threads queue at. Here the count goes up by a compare and swap

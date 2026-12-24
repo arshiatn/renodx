@@ -102,7 +102,7 @@ int wmain() {
   // As the game reaches it, through a pointer.
   volatile CameraChangeFn hook = reinterpret_cast<CameraChangeFn>(&CameraChangeEntry);
 
-  Expect(ROW_CAMERA_CUT == 28 && ROW_COUNT == 29 && std::wstring_view(ROW_INI_KEYS[ROW_CAMERA_CUT]) == L"CameraCut"
+  Expect(ROW_CAMERA_CUT == 28 && ROW_CAMERA_CUT < ROW_COUNT && std::wstring_view(ROW_INI_KEYS[ROW_CAMERA_CUT]) == L"CameraCut"
              && (ROWS_OFF_BY_DEFAULT & RowBit(ROW_CAMERA_CUT)) != 0 && SITES[LABEL_CAMERA_CHANGE_ENTRY].row == ROW_CAMERA_CUT
              && SITES[LABEL_CAMERA_CHANGE_ENTRY].kind == SITE_HOOK && SITES[LABEL_CAMERA_CHANGE_ENTRY].length == 5,
          "the camera cut row's number, key and site; off by default");

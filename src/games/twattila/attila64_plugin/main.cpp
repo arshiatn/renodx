@@ -17,8 +17,9 @@
 // (vegetation_pool.hpp) and of its two detail pools (detail_pool.hpp; all on block_pool.hpp's kernel), sorts the
 // game's scenery draw lists with a sort of its own (list_sort.hpp), sorts a unit's men to their places
 // (formation_sort.hpp), writes its own forms over the float-to-integer blocks PerfFix 7.7.1 placed (game_code.hpp,
-// perffix_module.hpp), starts the soldier lists' sort before the scene's update (early_sort.hpp), and puts the battle
-// step's last pieces of work first in the game's task queue (step_pieces.hpp). A failed check of its own ends the game
+// perffix_module.hpp), starts the soldier lists' sort before the scene's update (early_sort.hpp), puts the battle
+// step's last pieces of work first in the game's task queue (step_pieces.hpp), and keeps the sun shadow maps' texels
+// where they are in the world while the camera moves (steady_shadows.hpp). A failed check of its own ends the game
 // with a line in the loader's log and a small dump, never with a window (failed_check.hpp). The loader loads it from its
 // plugins folder, after its own patches and before any game code runs; the add-on finds its block once ReShade loads
 // it. Built by build.ps1.
@@ -74,7 +75,9 @@
 #include "soldier_id.hpp"
 #include "soldier_pool.hpp"
 #include "soldier_runs.hpp"
+#include "soldiers_out_of_view.hpp"
 #include "sound_guard.hpp"
+#include "steady_shadows.hpp"
 #include "step_pieces.hpp"
 #include "trampoline.hpp"
 #include "tweaks.h"
@@ -131,7 +134,8 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
     {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"},
     {"particle sum"}, {"unit copy"}, {"light id"}, {"soldier id"}, {"soldier runs"},
-    {"formation sort"}, {"step pieces"}, {"camera cut"}}};
+    {"formation sort"}, {"step pieces"}, {"camera cut"}, {"steady shadows"},
+    {"menu open"}, {"soldiers out of view"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -142,7 +146,7 @@ inline constexpr uint32_t ROWS_WITH_SITES = [] {
   }
   return rows;
 }();
-inline constexpr size_t ROWS_LINE_CAPACITY = 512;
+inline constexpr size_t ROWS_LINE_CAPACITY = 640;
 static_assert([] {
   size_t length = 1;  // the terminating zero
   for (const auto& word : ROW_WORDS) {
@@ -341,6 +345,8 @@ DetailPoolStart billboard_pool_start;
 // The early soldier sort's two sites as its hooks left them (early_sort.hpp), for the game-start compare.
 AppliedSite scene_update_site;
 AppliedSite node_free_site;
+// The picking lists' site the same way (pack_window.hpp).
+AppliedSite scene_views_site;
 
 // The engine rows (battle_step.hpp, hand_over.hpp): each with its switch in core_wanted, its lane of engine_status,
 // and the check of the game code its reasoning stands on, at init and again at the game's start.
@@ -676,8 +682,33 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       loader->log("renodx_attila64: step pieces first: off (StepPiecesFirst in [Attila64Plugin.Values])");
     }
   }
-  // Shadow Map Size, restart-only like the engine values: the add-on's key, written only where the add-on runs.
-  const int shadow_map_size = values_int(INI_SHADOW_MAP_SIZE, 0);
+  // The steady shadow maps row (steady_shadows.hpp) runs only on the game's code as read: here, with the row tried and its
+  // sites the game's, and again at the game's start.
+  const bool steady_shadows_read = (block.rows_tried & ~block.rows_refused & RowBit(ROW_STEADY_SHADOWS)) != 0
+                                   && steady_shadows::CheckGameCode(*api);
+  // Without its code the row is refused before its sites are written: neither hook goes in, and the add-on hides the row.
+  if ((block.rows_tried & ~block.rows_refused & RowBit(ROW_STEADY_SHADOWS)) != 0 && !steady_shadows_read) {
+    block.rows_refused |= RowBit(ROW_STEADY_SHADOWS);
+  }
+  // Soldiers Out of View (soldiers_out_of_view.hpp) by the same rule.
+  const bool soldier_view_read = (block.rows_tried & ~block.rows_refused & RowBit(ROW_SOLDIERS_OUT_OF_VIEW)) != 0
+                                 && soldiers_out_of_view::CheckGameCode(*api);
+  if ((block.rows_tried & ~block.rows_refused & RowBit(ROW_SOLDIERS_OUT_OF_VIEW)) != 0 && !soldier_view_read) {
+    block.rows_refused |= RowBit(ROW_SOLDIERS_OUT_OF_VIEW);
+  }
+  steady_shadows::state.game_widths = (values_int(INI_STEADY_SHADOW_SPLITS, 0) == 1);
+  // Shadow Map Size, restart-only like the engine values: the add-on's key. The sizes are written before the add-on is
+  // loaded, so what Automatic stands for is settled here (plugin_block.h INI_STEADY_SHADOW_MAPS).
+  int shadow_map_size = values_int(INI_SHADOW_MAP_SIZE, SHADOW_MAP_SIZE_AUTOMATIC);
+  const bool shadow_size_automatic = (shadow_map_size == SHADOW_MAP_SIZE_AUTOMATIC);
+  if (shadow_size_automatic && steady_shadows_read) {
+    wchar_t addon[PATH_CAPACITY];
+    const bool first_start = beside_exe(ADDON_FILE, addon) && GetFileAttributesW(addon) != INVALID_FILE_ATTRIBUTES && has_ini
+                             && GetPrivateProfileIntW(INI_ADDON_SECTION, INI_ADDON_RAYS_SHADOW_THE_SUN, 0, ini) == 0;
+    shadow_map_size = ((values_int(INI_STEADY_SHADOW_MAPS, (first_start ? 1 : 0)) == 1) ? 1 : 0);
+  } else if (shadow_map_size == SHADOW_MAP_SIZE_GAME) {
+    shadow_map_size = 0;
+  }
   const bool shadow_size_in_range = (shadow_map_size >= 1 && shadow_map_size <= SHADOW_MAP_SIZE_STEPS);
   const bool shadow_sizes_written = (shadow_size_in_range && dx11_route);
   // Two Shadow Cascades Under Rays, the same way: the add-on's key is 1 while its row and the rays' shadows are on.
@@ -782,18 +813,22 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     if (check.refusal == REFUSAL_NONE && group_out(site)) {
       check.refusal = (((block.rows_refused & RowBit(row)) != 0) ? REFUSAL_ROW : REFUSAL_GROUP);
     }
-    // A size site's two floats become the game's x 2^ShadowMapSize, a cascade site's number Medium's (2 cascades, 0),
-    // as the 32-bit add-on writes them (graphics_hooks.hpp shadow_map::Set). A site whose key asks for nothing is only
-    // checked: the row is in once all of its sites are the game's, so a later key applies at the next start.
+    // A size site's two floats become the key's size at every level, a cascade site's number Medium's (2 cascades, 0), as
+    // the 32-bit add-on writes them (graphics_hooks.hpp shadow_map::Set; its sizes keep Medium at half), the shadow
+    // length's a no-op (steady_shadows.hpp). A site whose key asks for nothing is only checked: the row is in once all of
+    // its sites are the game's, so a later key applies at the next start.
     const bool size_rewritten = (shadow_sizes_written && IsShadowSizeSite(site));
     // The four cascade sites by name: another patch site of the row would not get a cascade number.
-    const uint8_t* cascade_number = nullptr;
+    const uint8_t* own_bytes = nullptr;
+    if (site.label == LABEL_SHADOW_LENGTH_UNDER) {
+      own_bytes = steady_shadows::POINT_SKIPPED.data();
+    }
     if (shadow_cascades_written) {
       switch (site.label) {
         case LABEL_SHADOW_COUNT_HIGH:
-        case LABEL_SHADOW_COUNT_MAX:  cascade_number = MEDIUM_CASCADES.data() + MEDIUM_COUNT_OFFSET; break;
+        case LABEL_SHADOW_COUNT_MAX:  own_bytes = MEDIUM_CASCADES.data() + MEDIUM_COUNT_OFFSET; break;
         case LABEL_SHADOW_EXTRA_HIGH:
-        case LABEL_SHADOW_EXTRA_MAX:  cascade_number = MEDIUM_CASCADES.data() + MEDIUM_EXTRA_OFFSET; break;
+        case LABEL_SHADOW_EXTRA_MAX:  own_bytes = MEDIUM_CASCADES.data() + MEDIUM_EXTRA_OFFSET; break;
         default:                      break;
       }
     }
@@ -823,13 +858,15 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       if (size_rewritten) {
         std::array<float, 2> size = {};
         std::memcpy(size.data(), site.window.data() + SITE_MARGIN, sizeof(size));
-        size[0] *= static_cast<float>(1 << shadow_map_size);
-        size[1] *= static_cast<float>(1 << shadow_map_size);
+        // The size the menu names, at every level: Medium's game size is half of the others'.
+        const int step = shadow_map_size + ((site.label == LABEL_SHADOW_SIZE_MEDIUM) ? 1 : 0);
+        size[0] *= static_cast<float>(1 << step);
+        size[1] *= static_cast<float>(1 << step);
         std::memcpy(written.data(), size.data(), sizeof(size));
-      } else if (cascade_number != nullptr) {
-        std::memcpy(written.data(), cascade_number, site.length);
+      } else if (own_bytes != nullptr) {
+        std::memcpy(written.data(), own_bytes, site.length);
       }
-      check.refusal = ApplyPatch(*api, site, ((size_rewritten || cascade_number != nullptr) ? written.data() : nullptr),
+      check.refusal = ApplyPatch(*api, site, ((size_rewritten || own_bytes != nullptr) ? written.data() : nullptr),
                                  &applied_sites[index]);
     }
     if (check.refusal == REFUSAL_NONE) {
@@ -837,7 +874,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       block.rows_applied |= RowBit(row);
       // A patch site that was only checked is in too (the game-start count is the sites in), with its own words; a
       // check site is only ever checked. A data site with nothing to store the same.
-      if (((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr)
+      if (((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && own_bytes == nullptr)
           || (site.kind == SITE_DATA && !animation_pages_written) || checked_only) {
         // Two whole lines, each as one string in the file (the tests read them there).
         loader->log((other_guard_sites[index] ? "renodx_attila64: site %s %#x: applied (another guard's bytes kept)"
@@ -2075,6 +2112,29 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           std::memory_order_relaxed);
     }
   }
+  // The picking lists (pack_window.hpp), a piece of its own behind the bone flush row, whose hook takes a flagged pack's
+  // last part: with an empty picking list behind it the game would never end such a pack. Its hook leaves the word alone
+  // until the game's start has checked that row's code.
+  if (const int picking_key = values_int(INI_PICKING_LISTS, PICKING_LISTS_DEFAULT); picking_key == 0) {
+    loader->log("renodx_attila64: picking lists: the game's (PickingLists 0 in [Attila64Plugin.Values])");
+  } else if ((block.rows_applied & RowBit(ROW_BONE_FLUSH)) == 0) {
+    loader->log("renodx_attila64: picking lists: the game's (the bone flush row is out)");
+  } else {
+    Refusal refusal = CheckSite(pack_window::SCENE_VIEWS_SITE, FOREIGN).refusal;
+    if (refusal == REFUSAL_NONE
+        && !battle_step::CheckCodeRanges(pack_window::SCENE_VIEWS_CODE, {},
+                                         "renodx_attila64: picking lists: game code differs (%#x+%#x)", *loader)) {
+      refusal = REFUSAL_DIFFERS;
+    }
+    if (refusal == REFUSAL_NONE) {
+      refusal = apply_hook(pack_window::SCENE_VIEWS_SITE, reinterpret_cast<void*>(&pack_window::SceneViewsEntry),
+                           &scene_views_site);
+      pack_window::state.scene_views = reinterpret_cast<pack_window::SceneViewsFn>(scene_views_site.original);
+    }
+    if (refusal != REFUSAL_NONE) {
+      loader->log("renodx_attila64: picking lists: the game's (%s)", REFUSAL_WORDS[refusal]);
+    }
+  }
   // The soldier runs row: the block for its copies of the game's two loops, which the game's first start fills
   // (soldier_runs.hpp PlaceCopies). Its code is checked there alone: both other parties that write into the two loops do
   // so after this init. Here, before the memo's step, because nothing may take code memory behind that one.
@@ -2307,10 +2367,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   if ((block.rows_applied & RowBit(ROW_SHADOW_MAP)) != 0) {
     if (shadow_sizes_written) {
-      // The size at Max and High (Medium's is half), from the site's own float.
+      // The size at Max and High (Medium's is the same), from the site's own float.
       float game_size = 0.f;
       std::memcpy(&game_size, SITES[LABEL_SHADOW_SIZE_MAX].window.data() + SITE_MARGIN, sizeof(game_size));
       loader->log("renodx_attila64: shadow map %u: patched", static_cast<uint32_t>(game_size) << shadow_map_size);
+      if (shadow_size_automatic) {
+        block.notices.fetch_or(NOTICE_STEADY_MAP_SIZE, std::memory_order_relaxed);
+      }
     } else if (shadow_map_size == 0) {
       loader->log("renodx_attila64: shadow map: game's size");
     } else if (shadow_size_in_range) {
@@ -2400,8 +2463,19 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       loader->log("renodx_attila64: node clears: ParallelNodeClears 0, the game's own clears run");
     }
   }
-  // The soldier pack (pack_rows.hpp) behind the bone flush row's hook, on the same pool and by the same rule: the game's
-  // code here, and again at the game's start. With its value key 0 nothing is read.
+  // What the bone flush row's hook does to the game's pack beside the soldier pack (pack_window.hpp), by the same rule:
+  // the game's code here, and again at the game's start.
+  const bool pack_code_read = (block.rows_applied & RowBit(ROW_BONE_FLUSH)) != 0 && PackCodeRead(*api);
+  pack_window::state.start_pending.store(pack_code_read, std::memory_order_relaxed);
+  pack_window::state.loader = loader;
+  pack_window::state.drawn_only = values_int(INI_PACK_DRAWN_ONLY, PACK_DRAWN_ONLY_DEFAULT) != 0;
+  pack_window::views.on = ini_int(pack_window::INI_VIEWS, 0) == 1;
+  if (!pack_window::state.drawn_only) {
+    loader->log("renodx_attila64: soldiers: PackDrawnOnly 0 in [Attila64Plugin.Values], the game packs every list of a frame");
+  } else if ((block.rows_applied & RowBit(ROW_PASS_DRAW)) == 0) {
+    loader->log("renodx_attila64: soldiers: the game packs every list of a frame (the pass draw row is out)");
+  }
+  // The soldier pack (pack_rows.hpp) behind the same hook, on the node clears' pool and by the same rule.
   if (const int pack_key = values_int(INI_PACK_ROWS, PACK_ROWS_DEFAULT); pack_key == 0) {
     loader->log("renodx_attila64: pack rows: PackRows 0 in [Attila64Plugin.Values], the game's own loop runs");
   } else if ((block.rows_applied & RowBit(ROW_BONE_FLUSH)) == 0) {
@@ -2414,8 +2488,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                         pack_rows::WAIT_RAISED));
     pack_rows::state.keep = ini_int(pack_rows::INI_KEEP, 0) == 1;
     pack_rows::state.times_on = ini_int(pack_rows::INI_TIMES, 0) == 1;
-    pack_rows::views.on = pack_rows::state.check && ini_int(pack_rows::INI_VIEWS, 0) == 1;
-    pack_rows::state.start_pending.store(PackCodeRead(*api), std::memory_order_relaxed);
+    pack_rows::state.start_pending.store(pack_code_read, std::memory_order_relaxed);
   }
   // The formation sort row (formation_sort.hpp) runs only on the game's code as read: here once its hook is in, and
   // again at the game's start. With its value key 0 nothing is read and its hook stays the game's function.
@@ -2427,6 +2500,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       formation_sort::state.start_pending.store(formation_sort::CheckGameCode(*api), std::memory_order_relaxed);
     }
   }
+  steady_shadows::state.start_pending.store(
+      steady_shadows_read && (block.rows_applied & RowBit(ROW_STEADY_SHADOWS)) != 0, std::memory_order_relaxed);
+  soldiers_out_of_view::state.start_pending.store(
+      soldier_view_read && (block.rows_applied & RowBit(ROW_SOLDIERS_OUT_OF_VIEW)) != 0, std::memory_order_relaxed);
   // The list warm row the same way: with its value key 0 its hook stays in and prefetches nothing.
   if ((block.rows_applied & RowBit(ROW_LIST_WARM)) != 0 && values_int(INI_LIST_WARM, LIST_WARM_DEFAULT) == 0) {
     list_warm_prefetches = false;
@@ -3160,9 +3237,22 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
   const bool clears_start = node_clears::state.start_pending.exchange(false, std::memory_order_relaxed)
                             && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_NODE_CLEARS)) == 0
                             && node_clears::CheckGameCode(*loader);
-  const bool pack_start = pack_rows::state.start_pending.exchange(false, std::memory_order_relaxed)
-                          && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_BONE_FLUSH)) == 0
-                          && PackCodeRead(*loader);
+  const bool pack_wanted = pack_rows::state.start_pending.exchange(false, std::memory_order_relaxed);
+  const bool window_wanted = pack_window::state.start_pending.exchange(false, std::memory_order_relaxed);
+  const bool pack_code_read = (pack_wanted || window_wanted)
+                              && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_BONE_FLUSH)) == 0
+                              && PackCodeRead(*loader);
+  const bool pack_start = pack_wanted && pack_code_read;
+  if (window_wanted) {
+    pack_window::state.on.store(pack_code_read, std::memory_order_release);
+    if (!pack_code_read) {
+      loader->log("renodx_attila64: soldiers: the game packs every list of a frame (its code changed since init)");
+    }
+    if (scene_views_site.applied) {
+      const bool off = pack_code_read && SiteUnchanged(pack_window::SCENE_VIEWS_SITE, scene_views_site);
+      loader->log("renodx_attila64: picking lists: %s", (off ? "off" : "the game's (code changed since init)"));
+    }
+  }
   if (clears_start || pack_start) {
     if (pack_start) {
       node_clears::state.help = &pack_rows::Help;
@@ -3187,6 +3277,27 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
       && formation_sort::CheckGameCode(*loader)) {
     formation_sort::state.on = true;
     loader->log("renodx_attila64: formation sort: on%s", (formation_sort::state.check ? ", each sort checked" : ""));
+  }
+  // The steady shadow maps row by the same rule; whether its hooks do anything is the add-on's live switch.
+  if (steady_shadows::state.start_pending.exchange(false, std::memory_order_relaxed)
+      && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_STEADY_SHADOWS)) == 0) {
+    if (steady_shadows::CheckGameCode(*loader)) {
+      steady_shadows::state.on = true;
+      loader->log(steady_shadows::state.game_widths ? "renodx_attila64: steady shadow maps: ready, the game's split widths (test)"
+                                                    : "renodx_attila64: steady shadow maps: ready");
+    } else {
+      block.rows_changed.fetch_or(RowBit(ROW_STEADY_SHADOWS));  // the add-on then hides the row
+    }
+  }
+  // Soldiers Out of View by the same rule; its hook asks further only with the add-on's reach.
+  if (soldiers_out_of_view::state.start_pending.exchange(false, std::memory_order_relaxed)
+      && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_SOLDIERS_OUT_OF_VIEW)) == 0) {
+    if (soldiers_out_of_view::CheckGameCode(*loader)) {
+      soldiers_out_of_view::state.on = true;
+      loader->log("renodx_attila64: soldiers out of view: ready");
+    } else {
+      block.rows_changed.fetch_or(RowBit(ROW_SOLDIERS_OUT_OF_VIEW));
+    }
   }
   // The early soldier sort by the same rule, at the first start only: its own two sites, the list reset's (the node
   // clears row's), and the game's code after the loader's late writes.
