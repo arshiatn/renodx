@@ -223,7 +223,7 @@ struct ClusterBudget {
 
   // The bytes of the clusters built from triangles, placed before the template instances: all this request's need, or when both runs
   // together need more than is mapped behind `front`, the same share of its need as the other run gets. `templated_need`: of the
-  // draws without a still copy (a plant stands still before a soldier is left out). [OURS: RTXMG lowers the detail of everything by
+  // draws without a still copy (a plant stands still before a soldier is left out). [OURS OP-371: RTXMG lowers the detail of everything by
   // one scale from the last build's load (update_tess_rate.hlsl); we have no detail to lower, so both runs leave clusters out by
   // that load.]
   [[nodiscard]] constexpr uint64_t KeptForBuilt(uint64_t templated_need, uint64_t built_need, uint64_t front = 0) const {
