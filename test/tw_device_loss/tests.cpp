@@ -1012,6 +1012,18 @@ static int Parent(const wchar_t* self) {
     loss::BeforeSwapchainMod(reshade::api::device_api::d3d11, desc, window);
     loss::OnFinishPresent(nullptr, &chain);
     CHECK(loss::awaiting_frame && !loss::presented && loss::last_present_tick == 0);
+    // Nor does one on the lost chain after the new chain's request; the new chain's own present is a frame.
+    mock::Device new_device;
+    ComPtr<ID3D11DeviceContext> new_context;
+    CHECK(MakeDevice(&new_device, &new_context));
+    mock::Swapchain new_chain;
+    new_chain.owner = &new_device;
+    loss::OnPresent(nullptr, &chain, nullptr, nullptr, 0, nullptr);
+    loss::OnFinishPresent(nullptr, &new_chain);
+    CHECK(loss::awaiting_frame && !loss::presented && loss::last_present_tick == 0);
+    loss::OnPresent(nullptr, &new_chain, nullptr, nullptr, 0, nullptr);
+    loss::OnFinishPresent(nullptr, &new_chain);
+    CHECK(loss::presented && loss::last_present_tick != 0);
     DestroyWindow(window);
     Reset();
   }
