@@ -1,7 +1,7 @@
 {
  "commit": "dba810ddf0dd91b7e7a34a9b6e3ba2ac59ca047b",
  "epoch": 1798153888,
- "asked": 1798154017,
+ "asked": 1798154033,
  "jobs": [
   {
    "target": "tests",
@@ -14,8 +14,8 @@
  "plants": [
   {
    "file": "src/games/twattila/graphics_page.hpp",
-   "old": "feature_settings::Upscaling(*b.aa) && !dlaa_bridge::RaysRefused(); };",
-   "new": "feature_settings::Upscaling(*b.aa); };"
+   "old": "add_rays_notes(section, [b] { return ReflectionMethodOf(b) == REFLECTION_RAYS; });",
+   "new": ""
   }
  ]
 }
