@@ -6835,10 +6835,21 @@ class RtScene12 {
     // OmmBaker.cpp:85-88 SceneUnloading, OmmBuildQueue.cpp:840-847 CancelPendingBuilds]: their masks may be
     // other textures by now, and the new scene's meshes come as new captures (here, not in Record: not every marked request
     // reaches it).
+    // The helper's own light cache and what it learned go too: a cell nobody sees again keeps the old scene's light for
+    // CACHE_LIFETIME (1800) frames, and a load under main.cpp's IDLE_RELEASE keeps this object. The state of a helper just
+    // started: EnsureCache makes them again, zeroed.
     if (version >= 24 && shared.rt_kept_frames == 1) {
       pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now
       for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
         if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
+      }
+      if (cache_keys_ && WaitFor(own_value_)) {  // its places in the heap serve every slot's lists
+        ReleaseCache();
+        cache_filled_ = false;
+        cache_frame_ = UINT32_MAX;
+        kept_copy_wanted_ = false;
+        kept_copy_frame_ = UINT32_MAX;  // its read-back is gone (Paths maps it)
+        path_ambient_frame_ = UINT32_MAX;
       }
 #if defined(RENODX_RECORDER)
       const bool cancel = (BakeMutants() & BAKE_MUTANT_KEEP_STALE) == 0;
@@ -15221,12 +15232,17 @@ class RtScene12 {
       if (cache_owners_) return true;
     }
     // All of them: what was made before the one that failed would hold its memory for nothing.
+    ReleaseCache();
+    return false;
+  }
+
+  // The radiance cache's and the learned light's buffers let go, their places null (no list on the GPU may still read them).
+  void ReleaseCache() {
     for (ComPtr<ID3D12Resource>* buffer : {std::addressof(cache_keys_), std::addressof(cache_radiance_), std::addressof(cache_sums_), std::addressof(cache_albedo_),
                                            std::addressof(cache_owners_), std::addressof(light_fit_), std::addressof(light_kept_), std::addressof(kept_readback_)}) {
       buffer->Reset();
     }
     WriteNullCacheDescriptors();
-    return false;
   }
 
   // A texture of the helper's own at the shared textures' size, or at `size` (over `divisor`, rounded up; `extra_rows` more), and a
