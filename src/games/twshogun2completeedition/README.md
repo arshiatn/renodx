@@ -33,7 +33,8 @@ What a player notices:
   second set of far trees faces the sun.
 - **AMD and Intel**: render scale, the RenoDX helper's upscalers and frame generation work with the in-game Anti-Aliasing on FSR as
   on DLSS (the game offers DLSS on NVIDIA only). A red line in Anti-Aliasing and Upscaling says so while neither runs. Not tried in game yet.
-- DLSS, FSR and XeSS: ships' hulls, banner plates and burning wrecks no longer smear when they move (they told no motion).
+- DLSS, FSR and XeSS: ships' hulls, banner plates and burning wrecks no longer smear when they move (they told no motion),
+  nor do cloth and flags in the wind where what they hang on stands still (not run in game).
 - One missed ray-traced frame no longer flashes: the last frame's ambient occlusion is kept instead of none.
 - **DLSS preset** L by default, as in the other games; NVIDIA's own choice by render scale is in the list, the outdated E is gone.
   A saved K or E is cleared once; the ray rows above too. A saved L or M stays.

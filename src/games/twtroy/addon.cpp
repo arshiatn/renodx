@@ -1260,7 +1260,7 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 24> MOTION_SHADERS =
     {.hash = 0x459A414F, .motion_shader = __motion_ocean_coast_ocean2_459a, .kind = MotionKind::HISTORY, .history_textures = 0b10101},
     {.hash = 0x4EA73F65, .motion_shader = __motion_leaf_leaf_v3_4ea7},
     // The pushed rigid objects (rigid_vertexpush; in no trace): their rows and time last frame.
-    {.hash = 0x86534458, .motion_shader = __motion_rigid_vertexpush_8653, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vertexpush_8653},
+    {.hash = 0x86534458, .motion_shader = __motion_rigid_vertexpush_8653, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vertexpush_8653, .waves = true},
     // The campaign's trees (rigidstandard vs40_main_campaign_trees): their sway at last frame's time.
     {.hash = 0x54D2CFBD, .motion_shader = __motion_tree_rigidstandard_campaign_trees_54d2},
     {.hash = 0x592E666F, .motion_shader = __motion_sail_sailsymbol_592e, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sailsymbol_592e},
@@ -1272,7 +1272,7 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 24> MOTION_SHADERS =
     {.hash = 0xB057851F, .motion_shader = __motion_rigid_rigidambientmapground_b057, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidambientmapground_b057},
     {.hash = 0xB9B62F83, .motion_shader = __motion_unit_weighted2_default_alpha_b9b6, .kind = MotionKind::UNIT},
     {.hash = 0xD1CF69DC, .motion_shader = __motion_ocean_deep_ocean2_d1cf, .kind = MotionKind::HISTORY, .history_textures = 0b1},
-    {.hash = 0xDD82D47A, .motion_shader = __motion_rigid_rigidtextureblendwind_dd82, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblendwind_dd82},
+    {.hash = 0xDD82D47A, .motion_shader = __motion_rigid_rigidtextureblendwind_dd82, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblendwind_dd82, .waves = true},
     {.hash = 0xEE95696C, .motion_shader = __motion_unit_weighted4_fur_alpha_ee95, .kind = MotionKind::UNIT},
     {.hash = 0xEF212374, .motion_shader = __motion_tree_troy_prefab_sky_cylinder_ef21},
 }};

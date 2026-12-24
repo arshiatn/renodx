@@ -1396,7 +1396,7 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 32> MOTION_SHADERS =
     {.hash = 0x347F3DD9, .motion_shader = __motion_rigid_sm3, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_sm3, .draw_shader = __motion_draw_rigid_sm3},
     {.hash = 0xD830AD9B, .motion_shader = __motion_rigid_sm41, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_sm41, .draw_shader = __motion_draw_rigid_sm41},
     {.hash = 0xB06CB969, .motion_shader = __motion_rigid_blend_sm3, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_blend_sm3, .draw_shader = __motion_draw_rigid_blend_sm3},
-    {.hash = 0x10FE7EBC, .motion_shader = __motion_rigid_blend_wind_sm3, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_blend_wind_sm3, .draw_shader = __motion_draw_rigid_blend_wind_sm3},
+    {.hash = 0x10FE7EBC, .motion_shader = __motion_rigid_blend_wind_sm3, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_blend_wind_sm3, .draw_shader = __motion_draw_rigid_blend_wind_sm3, .waves = true},
     {.hash = 0xF80C6EEE, .motion_shader = __motion_oldocean, .draw_shader = __motion_draw_oldocean},
     {.hash = 0x772B26FF, .motion_shader = __motion_cloth_sm3, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_cloth_sm3, .draw_shader = __motion_draw_cloth_sm3},
     {.hash = 0x902253FD, .motion_shader = __motion_cloth_sm41, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_cloth_sm41, .draw_shader = __motion_draw_cloth_sm41},

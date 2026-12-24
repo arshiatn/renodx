@@ -52,7 +52,7 @@ constexpr std::array<twattila::object_motion::MotionShader, 10> MOTION_SHADERS =
     {.hash = 0x3E7B4490, .motion_shader = __motion_rigid_standard, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_standard},
     {.hash = 0xE093C89F, .motion_shader = __motion_banner_plate},
     {.hash = 0xE872F033, .motion_shader = __motion_rigid_burning, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_standard},
-    {.hash = 0x0798A33F, .motion_shader = __motion_rigid_vertex_wind, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vertex_wind},
+    {.hash = 0x0798A33F, .motion_shader = __motion_rigid_vertex_wind, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vertex_wind, .waves = true},
     {.hash = 0xD5EA871E, .motion_shader = __motion_sail, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail},
     {.hash = 0xB6498207, .motion_shader = __motion_sail_symbol, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_symbol},
     {.hash = 0xAAEF741B, .motion_shader = __motion_rope, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_rope},

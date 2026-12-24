@@ -2073,7 +2073,7 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 38> MOTION_SHADERS =
     // The campaign's palms and trees (rigidstandard vs40_main_campaign_trees): their sway at last frame's time.
     {.hash = 0x1C4B8681, .motion_shader = __motion_tree_rigidstandard_campaign_trees_1c4b},
     // Moved by the time and in no trace (12-22, the shader map): the pushed rigid objects, the four oceans (as Troy's), two flames.
-    {.hash = 0x513D52B1, .motion_shader = __motion_rigid_vertexpush_513d, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vertexpush_513d},
+    {.hash = 0x513D52B1, .motion_shader = __motion_rigid_vertexpush_513d, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vertexpush_513d, .waves = true},
     {.hash = 0x1FEF98F9, .motion_shader = __motion_oldocean_ocean_1fef},
     {.hash = 0x5C5A5D8A, .motion_shader = __motion_ocean_deep_ocean2_5c5a, .kind = MotionKind::HISTORY, .history_textures = 0b1},
     {.hash = 0xE383E0D4, .motion_shader = __motion_ocean_shallow_ocean2_e383, .kind = MotionKind::HISTORY, .history_textures = 0b101},
@@ -2082,12 +2082,12 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 38> MOTION_SHADERS =
     {.hash = 0x80AFAC64, .motion_shader = __motion_grass_vfx_phar_house_flame_80af},
     // The standards on poles (phar_standard_dynamic, phar_banners_ and phar_cinematic_banners_standard_dynamic; in no trace):
     // their rows, time and wind last frame, as the flags.
-    {.hash = 0x281A331A, .motion_shader = __motion_rigid_phar_standard_dynamic_281a, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_phar_standard_dynamic_281a},
-    {.hash = 0x2C00FCA9, .motion_shader = __motion_rigid_phar_banners_standard_dynamic_2c00, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_phar_banners_standard_dynamic_2c00},
-    {.hash = 0xAF88E0A3, .motion_shader = __motion_rigid_phar_cinematic_banners_af88, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_phar_cinematic_banners_af88},
+    {.hash = 0x281A331A, .motion_shader = __motion_rigid_phar_standard_dynamic_281a, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_phar_standard_dynamic_281a, .waves = true},
+    {.hash = 0x2C00FCA9, .motion_shader = __motion_rigid_phar_banners_standard_dynamic_2c00, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_phar_banners_standard_dynamic_2c00, .waves = true},
+    {.hash = 0xAF88E0A3, .motion_shader = __motion_rigid_phar_cinematic_banners_af88, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_phar_cinematic_banners_af88, .waves = true},
     {.hash = 0x2C5A6427, .motion_shader = __motion_unit_weighted_standard_2_feat_2c5a, .kind = MotionKind::UNIT},
     // Cloth (phar_rigid_battle_cloth_wind) and flags (rigid_default_flag): their rows, time and wind last frame.
-    {.hash = 0x2F2A0E7E, .motion_shader = __motion_rigid_cloth_wind_2f2a, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_cloth_wind_2f2a},
+    {.hash = 0x2F2A0E7E, .motion_shader = __motion_rigid_cloth_wind_2f2a, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_cloth_wind_2f2a, .waves = true},
     {.hash = 0x3EF23291, .motion_shader = __motion_tree_troy_prefab_sky_cylinder_3ef2},
     {.hash = 0x475A8CDF, .motion_shader = __motion_unit_weighted_475a, .kind = MotionKind::UNIT},
     {.hash = 0x4A716936, .motion_shader = __motion_unit_weighted_4a71, .kind = MotionKind::UNIT},
@@ -2099,9 +2099,9 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 38> MOTION_SHADERS =
     // Banners (rigidtextureblend 2_bones): FF969484's skinning to the byte, only their UVs differ.
     {.hash = 0x76225B91, .motion_shader = __motion_unit_weighted_ff96, .kind = MotionKind::UNIT},
     {.hash = 0x88A29130, .motion_shader = __motion_sail_sailsymbol_88a2, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sailsymbol_88a2},
-    {.hash = 0x8DE94E2F, .motion_shader = __motion_rigid_default_flag_8de9, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_default_flag_8de9},
+    {.hash = 0x8DE94E2F, .motion_shader = __motion_rigid_default_flag_8de9, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_default_flag_8de9, .waves = true},
     {.hash = 0x9BD142BD, .motion_shader = __motion_grass_vfx_phar_grass_flame_ti_9bd1},
-    {.hash = 0xCB04CFA7, .motion_shader = __motion_rigid_rigidtextureblendwind_cb04, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblendwind_cb04},
+    {.hash = 0xCB04CFA7, .motion_shader = __motion_rigid_rigidtextureblendwind_cb04, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblendwind_cb04, .waves = true},
     {.hash = 0xDB1EC9BA, .motion_shader = __motion_unit_weighted_standard_2_feat_db1e, .kind = MotionKind::UNIT},
     {.hash = 0xDD5D5694, .motion_shader = __motion_rope_rope_dd5d, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_rope_rope_dd5d},
     {.hash = 0xE7792B60, .motion_shader = __motion_tree_campaignvegetation_e779},
