@@ -45,7 +45,8 @@ def faults(text):
         made |= set(re.findall(NAME, table.group(1)))
     bad += ['made one after another, not on the list: ' + name for name in sorted(made - set(listed) - PROBE)]
     rows = set(re.findall(r'MakePso\(\s*(RT_[A-Z0-9_]+)', later))
-    rows |= set(re.findall(r'\.code(?:_omm)? = (RT_[A-Z0-9_]+)', later[later.index('nrd_path_twins_ = {'):].split('};')[0]))
+    for twins in 'nrd_path_twins_ = {', 'reflect_sharc_twins_ = {':
+        rows |= set(re.findall(r'\.code(?:_omm)? = (RT_[A-Z0-9_]+)', later[later.index(twins):].split('  };')[0]))
     bad += ['on the list, never made: ' + name for name in sorted(set(listed) - made - rows)]
     if ('BalancedTwins()' in rest) != ('BalancedTwins()' in listing):
         bad.append('BalancedTwins(): in one of the two only')
@@ -82,6 +83,7 @@ def main():
     planted = {
         'a kernel off the list': ('add_query_ahead(RT_FOG, RT_FOG_OMM);', ''),
         "a row's kernel nobody takes": ('MakePso(RT_SHARC_UPDATE_D3R2, ', 'MakePso(RT_SHARC_UPDATE, '),
+        "a table's kernel nobody takes": ('.code = RT_REFLECT_ONE_SHARC,', '.code = RT_REFLECT_SHARC,'),
         'a pair turned round': ('add_query_ahead(RT_PATH, RT_PATH_OMM)', 'add_query_ahead(RT_PATH_OMM, RT_PATH)'),
         'one thread': ('OnCompilerThreads(made_ahead_.size(), ', 'OneAfterAnother(made_ahead_.size(), '),
         'made and not taken': ('*state = std::move(ahead->state);', ''),
