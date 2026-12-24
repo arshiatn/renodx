@@ -282,6 +282,135 @@ inline std::vector<uint8_t> PatchWaterLight(std::span<const uint8_t> code, const
   return dxbc::Write(code, program);
 }
 
+// The sampler of what the add-on lays over the game's wave normals (PatchWaterWaves): RTX Remix's for its water, linear, wrapping, 8 x
+// anisotropic (rtx_options.h:1023), its mips biased by log2(drawn / shown) (rtx_scene_manager.cpp:336-360).
+constexpr UINT WATER_SAMPLER_SLOT = 13;
+inline D3D11_SAMPLER_DESC WaterSampler(float mip_bias) {
+  return {.Filter = D3D11_FILTER_ANISOTROPIC, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP, .AddressW = D3D11_TEXTURE_ADDRESS_WRAP,
+          .MipLODBias = mip_bias, .MaxAnisotropy = 8, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+}
+// Waves Around Wading Units (wading_waves.hpp): their picture, slope x, slope z, weight, height, laid over the world every WADING_WINDOW metres.
+constexpr UINT WADING_WAVES_SLOT = 53;
+constexpr float WADING_WINDOW = 307.2f;
+
+// A river's or a plane's shader with the wading units' waves (empty: not as expected). Behind the four instructions that make its waves' sum
+// a normal, there once and outside every branch:
+//   add rN.m, rN, l(0, 1, 0, 0) / dp3 r, rN, rN / rsq r, r / mul rN.m, r, rN
+// the wave normal W is mixed in as RTX Remix does it (translucent_surface_material_interaction.slangh:184): normalize(n + weight x (W - up)).
+// Where the picture has no slope or no weight, or none is bound, a movc keeps the game's n, its bits.
+inline std::vector<uint8_t> PatchWaterWaves(std::span<const uint8_t> code, const WaterShader& water) {
+  constexpr uint32_t UP = std::bit_cast<uint32_t>(1.f);
+  dxbc::Program program = dxbc::Read(code);
+  auto& tokens = program.tokens;
+  if (tokens.empty()) return {};
+  size_t temps_at = 0;
+  size_t behind = 0;                // the mul's end
+  uint32_t normal = 0;              // rN
+  uint32_t normal_mask = 0;         // m
+  std::vector<uint32_t> extended;   // the normal map's own sample's extended tokens, none below shader model 5
+  int nesting = 0;
+  int anchors = 0;
+  for (size_t at = 2; at < tokens.size();) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    const size_t length = dxbc::Length(tokens, at);
+    if (length == 0) return {};
+    if (opcode == dxbc::OP_DCL_TEMPS) temps_at = at;
+    if (opcode == dxbc::OP_DCL_SAMPLER && tokens[at + 2] == WATER_SAMPLER_SLOT) return {};
+    if (opcode == dxbc::OP_DCL_RESOURCE && tokens[at + 2] == WADING_WAVES_SLOT) return {};
+    if (opcode == dxbc::OP_SAMPLE && extended.empty()) {
+      const size_t operands = dxbc::internal::FirstOperand(tokens, at);
+      if (operands + 8 <= at + length && (tokens[operands + 4] & 0x001FF000) == 0x00107000 && tokens[operands + 5] == water.normal_slot) {
+        extended.assign(tokens.begin() + static_cast<ptrdiff_t>(at + 1), tokens.begin() + static_cast<ptrdiff_t>(operands));
+      }
+    }
+    if (opcode == dxbc::OP_ENDIF || opcode == dxbc::OP_ENDLOOP || opcode == dxbc::OP_ENDSWITCH) --nesting;
+    if (opcode == dxbc::OP_IF || opcode == dxbc::OP_LOOP || opcode == dxbc::OP_SWITCH) ++nesting;
+    if (opcode == dxbc::OP_ADD) {
+      constexpr std::array<uint32_t, 4> CHAIN = {dxbc::OP_ADD, dxbc::OP_DP3, dxbc::OP_RSQ, dxbc::OP_MUL};
+      std::array<std::array<dxbc::Operand, 3>, 4> parts;
+      size_t next = at;
+      bool whole = true;
+      for (size_t step = 0; step < CHAIN.size() && whole; ++step) {
+        const size_t end = (next < tokens.size() ? next + dxbc::Length(tokens, next) : next);
+        whole = next < end && end <= tokens.size() && (tokens[next] & 0x7FF) == CHAIN[step];
+        if (!whole) break;
+        size_t operand_at = dxbc::internal::FirstOperand(tokens, next);
+        for (size_t index = 0; index < (step == 2 ? 2u : 3u) && whole; ++index) {
+          const size_t taken = dxbc::ParseOperand(tokens, operand_at, end, &parts[step][index]);
+          whole = taken != 0;
+          operand_at += taken;
+        }
+        next = end;
+      }
+      if (whole) {
+        const auto& [add, dot, root, scaled] = parts;
+        const auto is_normal = [&](const dxbc::Operand& operand) { return operand.type == 0 && !operand.modified && operand.index[0] == add[0].index[0]; };
+        const auto is_length = [&](const dxbc::Operand& operand) { return operand.type == 0 && operand.index[0] == dot[0].index[0]; };
+        if (add[0].type == 0 && add[0].mode == 0 && std::popcount(add[0].select) == 3 && is_normal(add[1]) && add[2].type == dxbc::OPERAND_IMMEDIATE
+            && add[2].values == std::array<uint32_t, 4>{0u, UP, 0u, 0u} && is_normal(dot[1]) && is_normal(dot[2]) && is_length(root[0]) && is_length(root[1])
+            && is_normal(scaled[0]) && scaled[0].select == add[0].select && is_length(scaled[1]) && is_normal(scaled[2])) {
+          ++anchors;
+          if (nesting == 0) behind = next;
+          normal = add[0].index[0];
+          normal_mask = add[0].select;
+        }
+      }
+    }
+    at += length;
+  }
+  if (temps_at == 0 || anchors != 1 || behind == 0) return {};
+  // The normal's x, y and z in its register, and the wave's x, y and z in the lanes the normal has them.
+  std::array<uint32_t, 3> lanes = {};
+  uint32_t from_wave = 0;
+  for (uint32_t lane = 0, axis = 0; lane < 4; ++lane) {
+    if ((normal_mask & (1u << lane)) == 0) continue;
+    lanes[axis] = lane;
+    from_wave |= axis << (2 * lane);
+    ++axis;
+  }
+  const uint32_t from_normal = lanes[0] | (lanes[1] << 2) | (lanes[2] << 4) | (lanes[0] << 6);
+  const auto swizzled = [](uint32_t swizzle) { return 0x00100006 | (swizzle << 4); };
+  const uint32_t waves = tokens[temps_at + 1];  // rT
+  const uint32_t wave_normal = waves + 1;       // rU
+  const uint32_t scale = std::bit_cast<uint32_t>(1.f / WADING_WINDOW);
+  constexpr uint32_t NEGATED = 0x80000000;
+  constexpr uint32_t NEGATE = 0x00000041;
+  std::vector<uint32_t> added = {
+      // mul rT.xy, vW.xzxx, l(1 / 307.2, 1 / 307.2, 0, 0)
+      dxbc::OP_MUL | (10u << 24), 0x00100032, waves, 0x00101086, water.world_input, 0x00004002, scale, scale, 0u, 0u,
+      // sample rT.xyzw, rT.xyxx, t53.xyzw, s13
+      dxbc::OP_SAMPLE | (extended.empty() ? 0u : (1u << 31)) | (static_cast<uint32_t>(9 + extended.size()) << 24),
+  };
+  added.insert(added.end(), extended.begin(), extended.end());
+  added.insert(added.end(), {
+      0x001000F2, waves, 0x00100046, waves, 0x00107E46, WADING_WAVES_SLOT, 0x00106000, WATER_SAMPLER_SLOT,
+      // rU = W - up, W = normalize(-slope x, 1, -slope z): dp2 rU.w, rT, rT / add rU.w, rU.w, l(1) / rsq rU.w, rU.w / mul rU.xz, -rT.xxyx, rU.wwww / add rU.y, rU.w, l(-1)
+      dxbc::OP_DP2 | (7u << 24), 0x00100082, wave_normal, 0x00100046, waves, 0x00100046, waves,
+      dxbc::OP_ADD | (7u << 24), 0x00100082, wave_normal, 0x0010003A, wave_normal, 0x00004001, UP,
+      dxbc::OP_RSQ | (5u << 24), 0x00100082, wave_normal, 0x0010003A, wave_normal,
+      dxbc::OP_MUL | (8u << 24), 0x00100052, wave_normal, NEGATED | 0x00100106, NEGATE, waves, 0x00100FF6, wave_normal,
+      dxbc::OP_ADD | (7u << 24), 0x00100022, wave_normal, 0x0010003A, wave_normal, 0x00004001, std::bit_cast<uint32_t>(-1.f),
+      // rU = normalize(n + weight x rU): mad rU.xyz, rT.zzzz, rU.xyzx, rN / dp3 rU.w, rU, rU / rsq rU.w, rU.w / mul rU.xyz, rU.wwww, rU.xyzx
+      dxbc::OP_MAD | (9u << 24), 0x00100072, wave_normal, 0x00100AA6, waves, 0x00100246, wave_normal, swizzled(from_normal), normal,
+      dxbc::OP_DP3 | (7u << 24), 0x00100082, wave_normal, 0x00100246, wave_normal, 0x00100246, wave_normal,
+      dxbc::OP_RSQ | (5u << 24), 0x00100082, wave_normal, 0x0010003A, wave_normal,
+      dxbc::OP_MUL | (7u << 24), 0x00100072, wave_normal, 0x00100FF6, wave_normal, 0x00100246, wave_normal,
+      // Any wave here: mul rT.xy, rT.xyxx, rT.zzzz / ne rT.xy, rT.xyxx, l(0, 0, 0, 0) / or rT.x, rT.x, rT.y / movc rN.m, rT.xxxx, rU, rN
+      dxbc::OP_MUL | (7u << 24), 0x00100032, waves, 0x00100046, waves, 0x00100AA6, waves,
+      dxbc::OP_NE | (10u << 24), 0x00100032, waves, 0x00100046, waves, 0x00004002, 0u, 0u, 0u, 0u,
+      dxbc::OP_OR | (7u << 24), 0x00100012, waves, 0x0010000A, waves, 0x0010001A, waves,
+      dxbc::OP_MOVC | (9u << 24), 0x00100002 | (normal_mask << 4), normal, 0x00100006, waves, swizzled(from_wave), wave_normal, 0x00100E46, normal,
+  });
+  tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(behind), added.begin(), added.end());
+  // dcl_sampler s13, mode_default / dcl_resource_texture2d (float,float,float,float) t53
+  constexpr std::array<uint32_t, 7> DECLARATIONS = {dxbc::OP_DCL_SAMPLER | (3u << 24), 0x00106000, WATER_SAMPLER_SLOT,
+                                                    dxbc::OP_DCL_RESOURCE | (3u << 11) | (4u << 24), 0x00107000, WADING_WAVES_SLOT, 0x5555};
+  tokens[temps_at + 1] += 2;
+  tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(temps_at), DECLARATIONS.begin(), DECLARATIONS.end());
+  tokens[1] = static_cast<uint32_t>(tokens.size());
+  return dxbc::Write(code, program);
+}
+
 // Where a water shader (`bend`: RIVER or SEA) begins to bend the picture of the bed by its wave's normal, that normal there (a plain
 // temporary: two tokens; its xz in the first two of its swizzle) and its one write of o1, the water's albedo.
 struct WaveBend {
