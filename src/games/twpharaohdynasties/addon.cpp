@@ -1666,6 +1666,10 @@ tw::engine_tweaks::Option contact_shadow_quality;
 float shadow_map_size = 0.f;
 constexpr std::array<uint32_t, 4> SHADOW_MAP_SIZES = {0, 8192, 12288, 16384};  // 0: the game's (6144)
 float shadow_cascades_row = 0.f;  // Three Shadow Cascades Under Rays (shadow_map.hpp), with the rays' sun shadows
+// Whether the rays shadowed the sun (rt_scene::RaysShadowTheSun): this session's answer, until there is one the last
+// session's. Where they can't run (no helper, no ray tracing, the game's MSAA), these cascades would be all the sun
+// shadows there are.
+bool rays_shadow_the_sun = false;
 // Every engine option above, then the tests' (Graphics 2 of 2: more_tests.h, twattila/engine_tests.hpp).
 std::vector<tw::engine_tweaks::Option*> graphics_options;
 std::vector<twattila::engine_tests::EngineTest> engine_tests;
@@ -2556,7 +2560,7 @@ void OnInitDevice(reshade::api::device* device) {
   // No rays in the game's DirectX 12 mode: its own cascades.
   twpharaohdynasties::shadow_map::Install(
       SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
-      shadow_cascades_row != 0.f && device->get_api() == reshade::api::device_api::d3d11
+      shadow_cascades_row != 0.f && rays_shadow_the_sun && device->get_api() == reshade::api::device_api::d3d11
           && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows);
 }
 
@@ -2622,6 +2626,10 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
                                           .edge_fix = shader_injection.ssao_edge_fix != 0.f,
                                           .denoise = bitmask_ao && shader_injection.ssao_denoise != 0.f});
   twattila::rt_scene::Update(rt_settings);
+  if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
+    rays_shadow_the_sun = *answer;
+    reshade::set_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
+  }
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
   aa_settings.camera_cut = true;  // the AO, reflection and Light Bounce histories start again on a camera cut under every method
@@ -2629,7 +2637,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   twattila::anti_aliasing::Update(swapchain, aa_settings);
   const bool rays_can_run = swapchain->get_device()->get_api() == reshade::api::device_api::d3d11;
   twpharaohdynasties::shadow_map::Set(SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
-                                      shadow_cascades_row != 0.f && rays_can_run && rt_settings.sun_shadows);
+                                      shadow_cascades_row != 0.f && rays_shadow_the_sun && rays_can_run && rt_settings.sun_shadows);
   twattila::light_count::OnPresent(rt_sliders.debug_log != 0.f);
   // After the at-start tests' thread (one writer at a time).
   if (!at_start_done.load()) return;
@@ -3371,6 +3379,7 @@ bool AttachAddon() {
   // Rarer Objects in the Rays again: the page's three presets still wrote 0 (its default came after the page took them).
   twattila::graphics_page::ClearSavedRows(7, {"RayTracedUntracedCasters"});
 
+  reshade::get_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).

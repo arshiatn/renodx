@@ -10,11 +10,13 @@
 //    writes over the game's output every call; nothing kept).
 // 3b. RaysShadowTheSun (Two Shadow Cascades Under Rays follows it, not the rows alone): unknown without sun draws, yes after
 //    a frame whose sun draws took the rays' shadows, no after 600 frames of sun draws without them, yes at once after.
-//    CONTROLs: 599 such frames, 2000 without sun draws, one frame with the rays in between.
+//    CONTROLs: 599 such frames, 2000 without sun draws, one frame with the rays in between. The same with the map's casters still
+//    drawn (Pharaoh's, Skip the Shadow Maps off).
 // 3c. The same through the add-on's own sun light draw (OnSunDraw) on the card, over the shadow setup's code (6): the rays shadowed
 //    the sun, then the helper is gone (dlaa_bridge has no ray tracing): two cascades for 599 frames, the game's four from the
-//    600th on. The game's MSAA: the no in its first frame, none before it. Planted (run.ps1 -Fault): the sun's
-//    draw not noted without the helper, as before; the MSAA not asked.
+//    600th on. The game's MSAA: the no in its first frame, none before it; the rays' sun shadows and frame generation off with it (the
+//    rows' settings), so Screen-Space Shadows stay on. Planted (run.ps1 -Fault): the sun's draw not noted without the helper, as
+//    before; the MSAA not asked, by the answer or by the settings; the casters that are still drawn not asked.
 // 4. CONTROL: Unit Detail 2x on foot soldiers doubles index 0 alone (the hook runs, it is no pass-through).
 // 5. Small Soldiers as Sprites (Scales::sprite_pixels, anti_aliasing::MainFocalPixels) through the ImposterDistance hook over
 //    a stand-in for the game's (the size's distance + (random - 0.5) x its fade width, from the 18 the display holds):
@@ -167,11 +169,13 @@ int main(int argc, char** argv) {
   bool installed = true;  // Update only takes the scales (no module to hook)
   renodx::utils::settings::Setting status;
   // One present of Attila's: the rays' Update first, then the hooks' scales from CastersSkipped, then the game's next call.
+  bool casters_drawn = false;  // the rays' sun shadows with the map's casters still drawn
   const auto present = [&](bool shadows_only, bool occlusion_this_frame, const std::array<float, 4>& unit_detail) {
     auto& runtime = scene::internal::runtime;
     if (occlusion_this_frame) runtime.occlusion_frame = runtime.frame;
     scene::Settings settings = runtime.settings;
     settings.shadows_only = shadows_only;
+    settings.sun_shadows = shadows_only || casters_drawn;
     {
       const std::unique_lock lock(runtime.mutex);
       runtime.settings = settings;
@@ -270,6 +274,22 @@ int main(int argc, char** argv) {
   CHECK(!answer_after(false, false).has_value());
   CHECK(answer_after(true, true) == true);
   std::printf("the rays shadow the sun: yes after one frame with them, no after 600 without\n");
+  // The same with the map's casters still drawn (Pharaoh's Three Shadow Cascades Under Rays, Skip the Shadow Maps off).
+  const auto answer_drawn = [&](bool occlusion) {
+    scene::internal::runtime.sun_drawn_frame = scene::internal::runtime.frame;
+    present(false, occlusion, GAME_DETAIL);
+    return scene::RaysShadowTheSun();
+  };
+  CHECK(!scene::CastersSkipped());
+  CHECK(!answer_drawn(false).has_value());  // CONTROL: no sun shadows of the rays asked for: unknown
+  casters_drawn = true;
+  CHECK(answer_drawn(true) == true && !scene::CastersSkipped() && scene::RaysShadowTheSun() == true);
+  for (int frame = 0; frame < 599; ++frame) {
+    CHECK(!answer_drawn(false).has_value());
+  }
+  CHECK(answer_drawn(false) == false && scene::RaysShadowTheSun() == false);
+  casters_drawn = false;
+  std::printf("the same with the shadow map's casters drawn\n");
   std::printf("rays off again: 16 = %.0f\n", out[UNIT_SHADOWS]);
 
   // CONTROL: Unit Detail 2x on foot soldiers: index 0 alone doubled.
@@ -507,12 +527,19 @@ int main(int argc, char** argv) {
     // A temporal method watches without the row too: TAA at 4 samples, the row off, keeps the focal.
     EXPECT(focal_is(run({.method = Method::TAA, .samples = 4, .tan_half = 0.5f}), HEIGHT / (2.f * 0.5f)));
     // 3c. The rays' answer under the game's MSAA at once; with one sample unknown again (a yes or a no of before stays).
+    const twattila::feature_settings::AaSliders dlss_rows = {.method = 5.f, .frame_generation = 1.f};
+    const auto rays_wanted = [&] { return scene::SettingsOf({.sun_shadows = 1.f}, dlss_rows, 0.f).sun_shadows; };
+    const auto generated_wanted = [&] { return twattila::feature_settings::AaSettings(dlss_rows).frame_generation; };
+    EXPECT(!rays_wanted() && generated_wanted() == 0);
+    scene::internal::runtime.settings.sun_shadows = true;
     scene::internal::runtime.settings.shadows_only = true;
     scene::internal::runtime.occlusion_frame = UINT64_MAX;
     scene::internal::runtime.sun_drawn_frame = UINT64_MAX;
     EXPECT(scene::RaysShadowTheSun() == false);
     EXPECT(focal_is(run({.method = Method::TAA}), EXPECTED));
     EXPECT(!scene::RaysShadowTheSun().has_value());
+    EXPECT(rays_wanted() && generated_wanted() == 2);
+    scene::internal::runtime.settings.sun_shadows = false;
     scene::internal::runtime.settings.shadows_only = false;
     EXPECT(msaa_warnings() == warnings_before + 1);
     // CONTROL: no main view, no focal: an orthographic camera, a half-size viewport, a half-size depth target.

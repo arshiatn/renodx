@@ -246,7 +246,12 @@ inline bool UnifiedOn(const Sliders& sliders, bool path_ambient, bool ray_recons
 // `light_bounce_strength`: the game's Light Bounce (its rays and paths replace the Light Bounce's trace; off, nothing to
 // trace for them, so they keep ray tracing off).
 // `game_render_scale` above 0: the render's scale where the game owns it (else the rows').
-inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSliders& aa, float light_bounce_strength, float game_render_scale = 0.f) {
+// Under the game's MSAA the upscalers can't run, so neither can the rays: all off, and Screen-Space Shadows (they read its depth) stay.
+inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSliders& aa_rows, float light_bounce_strength, float game_render_scale = 0.f) {
+  feature_settings::AaSliders aa = aa_rows;
+  if (anti_aliasing::GameMsaa()) {
+    aa.method = 0.f;
+  }
   const bool dlaa = feature_settings::Upscaling(aa);
   const bool bounce = light_bounce_strength > 0.f && dlaa;
   const bool path_ambient = sliders.path_ambient != 0.f && sliders.light_bounce == 2.f && bounce && internal::ambient_cube != 0
@@ -2665,21 +2670,26 @@ inline bool CastersSkipped() {
 }
 
 // Whether the rays shadow this game's sun, for what the game prepares ahead (Attila's Two Shadow Cascades Under Rays): yes
-// after a frame whose sun draws took their shadows; no at once under the game's MSAA (no upscaler, so no rays), and once
+// after a frame whose sun draws took their shadows, whether its map's casters are skipped then or still drawn (Pharaoh's
+// Skip the Shadow Maps off); no at once under the game's MSAA (no upscaler, so no rays), and once
 // SUN_FRAMES_WITHOUT_RAYS frames had sun draws without them, none with them in between (no helper, a GPU without ray
 // tracing); else unknown (the menus, a battle's first frames). Every present after Update.
 inline std::optional<bool> RaysShadowTheSun() {
   constexpr uint32_t SUN_FRAMES_WITHOUT_RAYS = 600;  // [OURS: ten seconds at 60 fps, longer than the helper takes to start]
   static uint32_t without = 0;
-  if (CastersSkipped()) {
+  const bool casters_skipped = CastersSkipped();
+  const bool game_msaa = anti_aliasing::GameMsaa();
+  const auto& runtime = internal::runtime;
+  const std::shared_lock lock(internal::runtime.mutex);
+  const bool casters_drawn = runtime.settings.sun_shadows && !runtime.settings.shadows_only;
+  if (casters_skipped || (casters_drawn && !runtime.masks_wait && runtime.occlusion_frame + 1 >= runtime.frame)) {
     without = 0;
     return true;
   }
-  if (anti_aliasing::GameMsaa()) return false;
-  const std::shared_lock lock(internal::runtime.mutex);
+  if (game_msaa) return false;
   // Not sun_frame: without the helper no sun is ever written, and the last session's yes would stay for good.
-  const uint64_t sun_frame = internal::runtime.sun_drawn_frame;
-  if (!internal::runtime.settings.shadows_only || sun_frame == UINT64_MAX || sun_frame + 1 != internal::runtime.frame) return std::nullopt;
+  const uint64_t sun_frame = runtime.sun_drawn_frame;
+  if (!runtime.settings.sun_shadows || sun_frame == UINT64_MAX || sun_frame + 1 != runtime.frame) return std::nullopt;
   if (++without < SUN_FRAMES_WITHOUT_RAYS) return std::nullopt;
   without = SUN_FRAMES_WITHOUT_RAYS;
   return false;

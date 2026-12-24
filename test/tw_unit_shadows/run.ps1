@@ -5,9 +5,11 @@
 # twattila.include). Run as x86 (the game's) and amd64. Part 8: Rome II's shadow cascades over its DLL where installed.
 # -OutDir: where the test exe is built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\.
 # -Include: the embedded shaders of another Attila build. -Fault: part 3c's planted faults, in a mirror of src in the test folder, each
-# must fail at a line of 3c or 5b: `sun` (the sun's draw not noted without the helper, as before), `msaa` (the game's MSAA not asked).
+# must fail at a line of 3b, 3c or 5b: `sun` (the sun's draw not noted without the helper, as before), `msaa` (the game's MSAA not
+# asked), `drawn` (the rays' sun shadows count only while the map's casters are skipped), `rows`, `frames` (under the game's MSAA the
+# rows still ask for rays, for generated frames).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$OutDir = '', [string]$Include = '',
-      [ValidateSet('', 'sun', 'msaa')][string]$Fault = '')
+      [ValidateSet('', 'sun', 'msaa', 'drawn', 'rows', 'frames')][string]$Fault = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_unit_shadows'
@@ -27,11 +29,17 @@ if ($Fault) {
     & robocopy (Join-Path $repairRoot $folder) (Join-Path $sourceRoot $folder) /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
   }
-  $planted = @{ sun = @('  runtime.sun_drawn_frame = runtime.frame;', ''); msaa = @('  if (anti_aliasing::GameMsaa()) return false;', '') }[$Fault]
-  $file = Join-Path $sourceRoot 'src\games\twattila\rt_scene.hpp'
+  $name, $before, $after, $killedBy = @{
+    sun = @('rt_scene.hpp', '  runtime.sun_drawn_frame = runtime.frame;', '', 'rays_shadow_the_sun|RaysShadowTheSun')
+    msaa = @('rt_scene.hpp', '  if (game_msaa) return false;', '', 'rays_shadow_the_sun|RaysShadowTheSun')
+    drawn = @('rt_scene.hpp', 'const bool casters_drawn = runtime.settings.sun_shadows && !runtime.settings.shadows_only;', 'const bool casters_drawn = false;', 'answer_drawn')
+    rows = @('rt_scene.hpp', '  const bool dlaa = feature_settings::Upscaling(aa);', '  const bool dlaa = aa_rows.method >= 5.f;', 'rays_wanted')
+    frames = @('feature_settings.hpp', '.frame_generation = (anti_aliasing::GameMsaa()        ? 0u', '.frame_generation = (false                             ? 0u', 'generated_wanted')
+  }[$Fault]
+  $file = Join-Path $sourceRoot "src\games\twattila\$name"
   $text = [IO.File]::ReadAllText($file)
-  if (([regex]::Matches($text, [regex]::Escape($planted[0]))).Count -ne 1) { throw "fault $Fault`: its text is not there exactly once" }
-  [IO.File]::WriteAllText($file, $text.Replace($planted[0], $planted[1]))
+  if (([regex]::Matches($text, [regex]::Escape($before))).Count -ne 1) { throw "fault $Fault`: its text is not there exactly once" }
+  [IO.File]::WriteAllText($file, $text.Replace($before, $after))
 }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $sourceRoot /I $repairRoot /I $Include /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:unit_shadows.exe /link /OPT:REF /OPT:ICF "$repairRoot\external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Unit shadows test compile failed' }
@@ -40,8 +48,8 @@ if ($Fault) {
   $lines = @(Invoke-OnCard (Join-Path $testBuild 'unit_shadows.exe'))
   if ($env:RENODX_TW_TEST_STEP -eq 'build') { return $lines }
   $lines | Where-Object { $_ -match '^FAIL|^3c' }
-  # Its own CHECK alone: a line of 3c's block, whose text names the add-ons' answer.
-  if (@($lines | Where-Object { $_ -match '^FAIL.*(rays_shadow_the_sun|RaysShadowTheSun)' }).Count -eq 0) { throw "fault $Fault`: NOT KILLED" }
+  # Its own CHECK alone: the line that names what it breaks.
+  if (@($lines | Where-Object { $_ -match "^FAIL.*($killedBy)" }).Count -eq 0) { throw "fault $Fault`: NOT KILLED" }
   "fault $Fault`: killed"
   return
 }

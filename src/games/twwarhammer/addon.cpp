@@ -1638,6 +1638,10 @@ tw::engine_tweaks::Option unit_shadows;
 tw::engine_tweaks::Option shadow_map = {.scale = 0.f};
 // Two Shadow Cascades Under Rays (Experimental): the highest Shadows setting's cascades as the lowest's (shadow_cascades.hpp).
 float shadow_cascades_row = 0.f;
+// Whether the rays shadowed the sun (rt_scene::RaysShadowTheSun): this session's answer, until there is one the last
+// session's. Where they can't run (no helper, no ray tracing, the game's MSAA), these cascades would be all the sun
+// shadows there are.
+bool rays_shadow_the_sun = false;
 twwarhammer2::shadow_cascades::Options shadow_cascades;
 // Every engine option above, then the tests' (Graphics 2 of 2: more_tests.h, twattila/engine_tests.hpp).
 std::vector<tw::engine_tweaks::Option*> graphics_options;
@@ -1698,7 +1702,7 @@ void OnInitDevice(reshade::api::device* device) {
   const bool sun_shadows = device->get_api() == reshade::api::device_api::d3d11
                            && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows;
   twwarhammer2::shadow_cascades::Set(&shadow_cascades,
-                                     shadow_cascades_row != 0.f && sun_shadows && rays_skip_cascades_row != 0.f,
+                                     shadow_cascades_row != 0.f && rays_shadow_the_sun && sun_shadows && rays_skip_cascades_row != 0.f,
                                      1.f);
   // The at-start tests are their thread's until it is done (one writer at a time): the others alone, found again by OnPresent.
   auto options = graphics_options;
@@ -2004,6 +2008,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   rt_settings.specular_occlusion = rt_settings.specular_occlusion || reflections_occluded;
   shader_injection.reflection_game_ao = reflections_occluded ? (1.f - path_reflection_occlusion) : 0.f;
   twattila::rt_scene::Update(rt_settings);
+  if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
+    rays_shadow_the_sun = *answer;
+    reshade::set_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
+  }
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = !IsHdrOutput();
   // DLAA's and CMAA2's passes in the frame's own curve (2.2 with Gamma Correction on: the swap chain proxy's decode).
@@ -2017,7 +2025,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   // After the at-start tests' thread (one writer at a time).
   if (!at_start_done.load()) return;
   const bool rays_can_run = swapchain->get_device()->get_api() == reshade::api::device_api::d3d11;
-  twwarhammer2::shadow_cascades::Set(&shadow_cascades, shadow_cascades_row != 0.f && rays_can_run && rt_settings.shadows_only, 1.f);
+  twwarhammer2::shadow_cascades::Set(&shadow_cascades, shadow_cascades_row != 0.f && rays_shadow_the_sun && rays_can_run && rt_settings.shadows_only, 1.f);
   tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
   twwarhammer2::dead_units::Update(twwarhammer2::dead_units::WARHAMMER, dead_units.scale, graphics_status);
 }
@@ -2701,6 +2709,7 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(5, {"auto_exposure_meter_fix"});
   // Rarer Objects in the Rays again: the page's three presets still wrote 0 (its default came after the page took them).
   twattila::graphics_page::ClearSavedRows(6, {"RayTracedUntracedCasters"});
+  reshade::get_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).

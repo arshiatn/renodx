@@ -1199,6 +1199,10 @@ constexpr std::array<uint32_t, 4> SHADOW_MAP_SIZES = {0, 8192, 12288, 16384};  /
 // Two Shadow Cascades Under Rays (shadow_map.hpp, Experimental): the highest Shadows setting's cascades as the lowest's while
 // the rays' sun shadows skip the shadow map's casters (Ray-Traced Shadows Only).
 float shadow_cascades_row = 0.f;
+// Whether the rays shadowed the sun (rt_scene::RaysShadowTheSun): this session's answer, until there is one the last
+// session's. Where they can't run (no helper, no ray tracing, the game's MSAA), these cascades would be all the sun
+// shadows there are.
+bool rays_shadow_the_sun = false;
 // Particle Resolution (twattila/particle_layer.hpp): Troy's lit particles are one instanced draw a frame (VS F5CE48CC with
 // 563BA3E8 in all 26 of ATN's traced frames with particles; its other lit permutations by name, vfx_brightness::HASHES),
 // blended over (one / inverse source alpha) into the display-size light buffer at the render size against the read-only
@@ -1615,7 +1619,7 @@ void OnInitDevice(reshade::api::device* device) {
                            && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows;
   // Under the rays the game's size: the row is hidden there, and only the water and the smoke still read the maps.
   twtroy::shadow_map::Install(sun_shadows ? 0u : SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
-                              shadow_cascades_row != 0.f && sun_shadows && rays_skip_cascades_row != 0.f);
+                              shadow_cascades_row != 0.f && rays_shadow_the_sun && sun_shadows && rays_skip_cascades_row != 0.f);
 }
 
 // What only the campaign map draws: the shroud's plane (both in all 10 of ATN's campaign traces, in no battle's)
@@ -1679,6 +1683,10 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   twattila::smoke_map::Update(smoke_map_settings);
   twtroy::vfx_brightness::Update(vfx_brightness_row);
   twattila::rt_scene::Update(rt_settings);
+  if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
+    rays_shadow_the_sun = *answer;
+    reshade::set_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
+  }
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.camera_cut = true;  // the AO and Light Bounce histories start again on a camera cut under every method
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
@@ -1686,7 +1694,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   twattila::anti_aliasing::Update(swapchain, aa_settings);
   const bool rays_can_run = swapchain->get_device()->get_api() == reshade::api::device_api::d3d11;
   twtroy::shadow_map::Set((rays_can_run && rt_settings.sun_shadows) ? 0u : SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
-                          shadow_cascades_row != 0.f && rays_can_run && rt_settings.shadows_only);
+                          shadow_cascades_row != 0.f && rays_shadow_the_sun && rays_can_run && rt_settings.shadows_only);
   twattila::light_count::OnPresent(rt_sliders.debug_log != 0.f);
   // After the at-start tests' thread (one writer at a time).
   if (!at_start_done.load()) return;
@@ -2151,6 +2159,7 @@ bool AttachAddon() {
       setting->label = "Rarer Objects in the Rays";
     }
   }
+  reshade::get_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).

@@ -2154,14 +2154,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   }
   shader_injection.units_per_metre = twattila::rt_scene::RangeScale();
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
-  // The game's MSAA keeps DLAA / DLSS from running (A2_185833: its 2-sample sun draws 006F587A / FCD6C263 keep no camera):
-  // the rays and frame generation, which need them, off with it (the rays' scene captures nothing multisampled).
-  const bool game_msaa = twattila::anti_aliasing::GameMsaa();
-  auto rays_aa = aa_sliders;
-  if (game_msaa) {
-    rays_aa.method = 0.f;
-  }
-  auto rt_settings = twattila::rt_scene::SettingsOf(rt_sliders, rays_aa, shader_injection.light_bounce_strength);
+  auto rt_settings = twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength);
   // The banners from the shadow pass (SCENE_SHADERS' cascade_keep): the rays' sun shadow replaces their maps.
   rt_settings.casters_out_of_view = rt_settings.sun_shadows;
   // Ray-traced sun shadows replace Bend's too (one shadow method, as Attila's): the sun draws' mask from the rays alone.
@@ -2188,9 +2181,6 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   // DLAA's and CMAA2's passes in the frame's own curve (the swap chain proxy's decode: 2.2 with Gamma Correction on).
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   aa_settings.encoded_frame = true;  // hdr_to_screen's output: the After places take the display's encoding
-  if (game_msaa) {
-    aa_settings.frame_generation = 0;
-  }
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
   twattila::feature_settings::UpdateSsr(&shader_injection);

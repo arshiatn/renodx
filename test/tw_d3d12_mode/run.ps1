@@ -63,7 +63,7 @@ foreach ($name in $arms.Keys) {
   Copy-Item -LiteralPath $reshade -Destination (Join-Path $dir 'dxgi.dll')
   if ($library -ne '') { Copy-Item -LiteralPath $library -Destination (Join-Path $dir "renodx-$Game.addon64") }
   @('[ADDON]', 'DisabledAddons=', '[GENERAL]', 'EffectSearchPaths=', 'TextureSearchPaths=', 'PresetPath=.\ReShadePreset.ini', '[OVERLAY]', 'TutorialProgress=4',
-    '[renodx]', 'SwapChainEncoding=0', '[renodx-preset1]', 'tonemapper=3', 'peak_white_nits=1000', 'diffuse_white_nits=203', 'graphics_white_nits=203',
+    '[renodx]', 'SwapChainEncoding=0', 'RaysShadowTheSun=1', '[renodx-preset1]', 'tonemapper=3', 'peak_white_nits=1000', 'diffuse_white_nits=203', 'graphics_white_nits=203',
     'RayTracedShadowCascades=1', 'RayTracedSunShadows=1', 'RayTracedSkipCascades=1', 'AntiAliasing=5', 'auto_exposure_meter_fix=1') |
     Set-Content -LiteralPath (Join-Path $dir 'ReShade.ini') -Encoding ascii
   $lines = @(try { Invoke-OnCard (Join-Path $dir 'd3d12_mode.exe') (@($api, $dispatched) + $drawn) -Minutes 2 -VramGb 1 -RamGb 1.5 -NoLock:$NoLock } catch { "$_" })

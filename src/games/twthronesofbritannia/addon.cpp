@@ -1807,13 +1807,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   if (aa_sliders.method == 5.f && !twattila::dlaa_bridge::OnNvidia()) {
     renodx::utils::settings::UpdateSettings({{"AntiAliasing", (twattila::dlaa_bridge::gpu_vendor == 0x8086 ? 7.f : 6.f)}});
   }
-  // The game's MSAA keeps the upscalers from running: the rays and frame generation, which need them, off with it (as Rome II's).
-  const bool game_msaa = twattila::anti_aliasing::GameMsaa();
-  auto rays_aa = aa_sliders;
-  if (game_msaa) {
-    rays_aa.method = 0.f;
-  }
-  twattila::rt_scene::Settings rt_settings = twattila::rt_scene::SettingsOf(rt_sliders, rays_aa, shader_injection.light_bounce_strength);
+  twattila::rt_scene::Settings rt_settings = twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength);
   twattila::texture_lod_bias::SetWrappingTrilinear(lod_bias_trilinear_row != 0.f);
   // Ray-traced shadows replace the screen-space ones too.
   auto sss_settings = twattila::feature_settings::SssSettings(sss_sliders);
@@ -1837,9 +1831,6 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
     reshade::set_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
   }
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
-  if (game_msaa) {
-    aa_settings.frame_generation = 0;
-  }
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
   aa_settings.camera_cut = true;  // the AO, reflection, Light Bounce and particle histories start again on a camera cut under every method
   aa_settings.main_focal = small_soldiers_as_sprites != 0.f;
