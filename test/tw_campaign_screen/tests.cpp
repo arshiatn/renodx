@@ -1,4 +1,4 @@
-// The numbers of screen.py: the shaders' own expressions for GT-VBAO's radius and thickness (and the one pass's bounce radius),
+// The numbers of screen.py: the shaders' own expressions for GT-VBAO's radius and thickness,
 // the screen-space bounce's and the reflections' hit thickness at a world's units a metre. A failure a line; the last line is the summary.
 #include <array>
 #include <atomic>

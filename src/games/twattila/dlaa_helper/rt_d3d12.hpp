@@ -11984,7 +11984,7 @@ class RtScene12 {
   // R-2379 (tests: RENODX_TW_TEST_REGIR_CELL=2).
   static constexpr float REGIR_CELL_SIZE = 0.5f;
   // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:78 lightsPerCell 512 (swd_1211 C5, host 31; 16 before, the
-  // lab cost gate's pick [G-1125-123]). The cells: 2253 x 512 x 8 B = 8.8 MiB, the power tiles before them 1 MiB.
+  // lab cost gate's pick [G-1125-123]). The cells: 2229 x 512 x 8 B = 8.7 MiB, the power tiles before them 1 MiB.
   static constexpr uint32_t REGIR_LIGHTS_PER_CELL = 512;
   // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:141 regirNumBuildSamples 8.
   static constexpr uint32_t REGIR_BUILD_SAMPLES = 8;

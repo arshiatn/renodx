@@ -1,7 +1,8 @@
-# old_settings.ps1's frames and verdict: replay.exe reads ao.settings of dumps from before ShaderInjectData lost its nine gtvb_ floats.
+# old_settings.ps1's frames and verdict: replay.exe reads ao.settings of dumps shorter than today's ShaderInjectData or as long: its nine gtvb_
+# floats are read no more, their places are kept.
 #   old_settings.py make <an AO dump's frame> <folder> <embed\0xBD389EF1.cso of the build before>
 #       <folder>\longer and <folder>\longer2: the frame (its blobs linked, never written) with ao.settings in the 119 float layout, a
-#       value of its own in each removed field, units_per_metre 1 and 2, its frame's noise code (the dump's is an older noise's:
+#       value of its own in each of the nine, units_per_metre 1 and 2, its frame's noise code (the dump's is an older noise's:
 #       frame % 64) and today's ssao00 replacement as its host shader (the build before knows no older one).
 #   old_settings.py judge <folder of the runs' logs>
 import json, os, re, shutil, struct, sys
@@ -32,7 +33,7 @@ def make(frame, folder, host):
                 os.link(blob, out / 'blobs' / blob.name)
             except OSError:  # another disk
                 shutil.copyfile(blob, out / 'blobs' / blob.name)
-        # The nine removed, then ssao_sky, sdr_linear_output, game_mid_tones (3: read as units_per_metre one field off) and it.
+        # The nine read no more, then ssao_sky, sdr_linear_output, game_mid_tones (3: read as units_per_metre one field off) and it.
         longer = old + struct.pack('<13f', *range(11, 20), 0.0, 0.0, 3.0, units)
         for index, data, tag in ((settings_copy, longer, 'settings'), (shader_copy, host, 'host')):
             blob = f'old{tag}_{len(data)}.bin'

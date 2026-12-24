@@ -1,6 +1,6 @@
-# replay.exe against dumps whose ao.settings are longer or shorter than this build's ShaderInjectData (old_settings.py: the
-# frames and the verdict). The picture of each must be byte equal to the one the build before the nine gtvb_ floats went out
-# draws; with --settings-fault (the nine read as eight; the older noise's code left) it must differ. On the card, a shared
+# replay.exe against dumps whose ao.settings are shorter than this build's ShaderInjectData or as long (old_settings.py: the
+# frames and the verdict). The picture of each must be byte equal to the one the build that still read the nine gtvb_ floats
+# draws; with --settings-fault (one float too many before the nine; the older noise's code left) it must differ. On the card, a shared
 # ticket a run.
 # -Frame: an AO dump's frame of 12-04 (106 floats; only read). -Before, -Replay: replay.exe of the build before (75e97ec2e or
 # 2d6f14299) and of this tree (run.ps1 -BuildOnly -Out). -BeforeHost: that build's embed\0xBD389EF1.cso. -OutDir: on the dump's
