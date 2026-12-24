@@ -5070,9 +5070,10 @@ void ReflectPixel(uint2 id) {
     previous = specular_history[previous_pixel];
     previous_meta = specular_meta_history[previous_pixel];
   }
-  // Every draw below the horizon (Squared Lobe's widest lobes, few samples): nothing known this frame, last frame's shares
-  // stay (else none met and none open: an open plane blocked that frame).
+  // Every draw below the horizon (Squared Lobe's widest lobes, few samples): nothing known this frame, last frame's light
+  // and shares stay (else none met and none open: an open plane blocked that frame).
   if (lobe <= 0.f && !mirror && previous_meta.y > 0.f) {
+    if (weights <= 0.f) current.rgb = previous.rgb;
     current.a = previous.a;
     if (occlusion) current_open = previous_meta.x;
   }
