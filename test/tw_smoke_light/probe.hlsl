@@ -17,6 +17,8 @@ static const struct {
 StructuredBuffer<float4> puffs : register(t0, space9);
 RWStructuredBuffer<float4> results : register(u0, space9);
 RWStructuredBuffer<uint> bytes : register(u1, space9);
+RWStructuredBuffer<uint> ages : register(u2, space9);
+Texture2DArray<float> stored_ages : register(t1, space9);
 
 static const uint SIDE = 16u;  // pixels a puff, each way
 
@@ -39,4 +41,12 @@ void Bytes(uint3 id : SV_DispatchThreadID) {
   uint before;
   InterlockedAdd(bytes[0], mixed.x, before);
   InterlockedAdd(bytes[1], mixed.y ^ mixed.z, before);
+}
+
+// Each slice's sum of the ages as stored, in 1 / 32640: whole numbers for 8 bits, and 480 x 270 cells stay below 2^32.
+[numthreads(8, 8, 1)]
+void Ages(uint3 id : SV_DispatchThreadID) {
+  if (any(id >= rt_fog_cells.xyz)) return;
+  uint before;
+  InterlockedAdd(ages[id.z], (uint)round(stored_ages.Load(uint4(id, 0u)) * 32640.f), before);
 }

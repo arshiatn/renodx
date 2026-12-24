@@ -21,8 +21,9 @@
 //    store too] takes the few in and rounds the many small steps back away (a step is 1 / 133 of what is missing): the half store's
 //    distance is reported, not judged.
 // The bars know no count of slices: the processor's sum goes over the store's own cells (RT_VOLUME_SLICES).
-// Planted faults: the age stored / 255 in the shipped formats (a read between the cells rounds it down in every frame of the turn),
-// the same in the store alone, a grid of the first 32 torches, a reader whose slices are even, a reader that counts 64 slices, the ray's torch without its share, last frame's camera
+// Planted faults: the age stored / 255 in the shipped formats: a read between the cells rounds it in every frame of the turn, so it runs
+// slow against an age in 16 bits; twice as coarse a step, 2.2 times as slow around one puff in a processor's model of the pass. Bar: 1.25 times. Judged by
+// the ages, for how far the light shows them hangs on the torches; the same in the store alone, a grid of the first 32 torches, a reader whose slices are even, a reader that counts 64 slices, the ray's torch without its share, last frame's camera
 // left out while it turns, a cell new to the picture that takes the history at the picture's edge, the reset left out, the limit on
 // each colour by itself.
 #include <algorithm>
@@ -423,6 +424,7 @@ struct Asked {
   uint32_t first_frame = FIRST_FRAME;  // other random numbers
   std::string reader_fault;          // a changed reader, read beside the real one
   uint32_t reader_slices = bridge::RT_VOLUME_SLICES;  // the count that one gets
+  bool ages = false;                                  // read the ages too
   uint32_t reset_step = UINT32_MAX;  // the frame with RT_DI_RESET, as rt_d3d12.hpp takes it: the other set is not last frame's
   float diffuse_scale = DIFFUSE_SCALE;  // the sun texture's
 };
@@ -431,6 +433,7 @@ struct Got {
   std::vector<std::vector<Vector>> real;   // each batch's mean a puff
   std::vector<std::vector<Vector>> faulty;
   std::array<uint32_t, 2> bytes = {};
+  double age = 0.;  // the last frame's mean over the cells, as stored
 };
 
 class Store {
@@ -473,6 +476,7 @@ class Store {
                scene_);
     Reader real = MakeReader("Puffs", {});
     Reader bytes = MakeReader("Bytes", {});
+    Reader ages = asked.ages ? MakeReader("Ages", {}) : Reader{};
     const bool second_reader = !asked.reader_fault.empty() || asked.reader_slices != bridge::RT_VOLUME_SLICES;
     std::vector<std::string> reader_flags;
     if (!asked.reader_fault.empty()) reader_flags = {"-D", "READER_FILE=\"" + asked.reader_fault + "\""};
@@ -532,6 +536,12 @@ class Store {
         gpu_->Execute();
         const auto sums = gpu_->Read<uint32_t>(bytes.results.Get(), 2);
         got.bytes = {sums[0], sums[1]};
+        if (asked.ages) {
+          SetView(&ages.pass[set], frame, world, near_plane);
+          gpu_->Dispatch(&ages.pass[set], (cells_[0] + 7) / 8, (cells_[1] + 7) / 8, bridge::RT_VOLUME_SLICES);
+          gpu_->Execute();
+          for (const uint32_t sum : gpu_->Read<uint32_t>(ages.results.Get(), bridge::RT_VOLUME_SLICES)) got.age += sum / (32640. * cells_[0] * cells_[1] * bridge::RT_VOLUME_SLICES);
+        }
       }
     }
     return got;
@@ -600,7 +610,9 @@ class Store {
       reader.pass[set] = gpu_->Compile(paths_.repository + "\\test\\tw_smoke_light\\probe.hlsl", entry, flags);
       gpu::Views views = {{"puffs", {puffs_.Get(), DXGI_FORMAT_UNKNOWN, PUFFS, 16}},
                           {"results", {reader.results.Get(), DXGI_FORMAT_UNKNOWN, PUFFS, 16}},
-                          {"bytes", {reader.results.Get(), DXGI_FORMAT_UNKNOWN, 2, 4}}};
+                          {"bytes", {reader.results.Get(), DXGI_FORMAT_UNKNOWN, 2, 4}},
+                          {"ages", {reader.results.Get(), DXGI_FORMAT_UNKNOWN, bridge::RT_VOLUME_SLICES, 4}},
+                          {"stored_ages", {age_[set].Get(), age_format_}}};
       if (store) views["t_rt_volume_light"] = {light_[set].Get(), format_};
       gpu_->Bind(&reader.pass[set], views);
     }
@@ -811,25 +823,33 @@ int main(int argc, char** argv) {
   Report(!share.Right(), "fault, the ray's torch without its share: " + share.Words());
 
   const std::vector<Vector> along = Expected(town, TURN_FRAMES);
+  double age = 0.;  // the last turn's mean, as stored
   const auto turned = [&](Store* of, const std::string& pass_file, bool last_camera) {
     std::vector<std::vector<Vector>> pictures;
+    age = 0.;
     for (uint32_t run = 0; run < 8; ++run) {
-      pictures.push_back(of->Run({.pass_file = pass_file, .moving = TURN_FRAMES, .last_camera = last_camera, .first_frame = FIRST_FRAME * (run + 1)}).real[0]);
+      const Got got = of->Run({.pass_file = pass_file, .moving = TURN_FRAMES, .last_camera = last_camera, .first_frame = FIRST_FRAME * (run + 1), .ages = true});
+      pictures.push_back(got.real[0]);
+      age += got.age / 8.;
     }
     return pictures;
   };
   const std::vector<std::vector<Vector>> pictures = turned(&whole, "", true);
+  const double whole_frames = age * HISTORY_FRAMES;
   const Judged moved = Judge(pictures, along);
   Report(moved.Right(), "3 after a turn, a store without its roundings: " + moved.Words());
   say_outside("3", moved);
   const Judged shipped_moved = Judge(turned(&store, "", true), along);
+  const double shipped_slow = whole_frames - (age * HISTORY_FRAMES);
   std::printf("INFO 3 the shipped formats (report only): %s\n", shipped_moved.Words().c_str());
   say_outside("3 shipped formats", shipped_moved);
   const std::pair<std::string, std::string> stored_255 = {"age / (float)SMOKE_HISTORY_FRAMES;", "age / 255.f;"};
   const std::string read_255 = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsli", "read_255", {{"age = (float)SMOKE_HISTORY_FRAMES * lerp(", "age = 255.f * lerp("}});
   const std::string age_255 = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "age_255", {stored_255, {"\"./rt_smoke_light.hlsli\"", "\"" + read_255 + "\""}});
   const Judged coarse = Judge(turned(&store, age_255, true), along);
-  Report(!coarse.Right(), "fault, the age / 255 in the shipped formats: " + coarse.Words());
+  const double coarse_slow = whole_frames - (age * 255.);
+  Report(shipped_slow > 0. && coarse_slow > 1.25 * shipped_slow,
+         std::format("fault, the age / 255 in the shipped formats: {:.3f} frames slow, the shipped {:.3f}, of {:.3f} in 16 bits (a cell's mean); its light: ", coarse_slow, shipped_slow, whole_frames) + coarse.Words());
   say_outside("3 age / 255", coarse);
   const Judged half_wired = Judge(turned(&whole, paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "stored_255", {stored_255}), true), along);
   Report(!half_wired.Right(), "fault, the age stored / 255 and read as a share of 128: " + half_wired.Words());
