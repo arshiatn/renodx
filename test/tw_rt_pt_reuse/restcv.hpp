@@ -94,26 +94,29 @@ class RestcvTest {
 
   // The weight's first eight values by hand from ReSTIRPTPass.cpp:765-801, its loop as it stands there.
   void OwnWeights() {
-    double var_f = 0.;
-    float variance = 0.f;
-    double worst = 0.;
-    std::string said;
-    for (int frame = 0; frame < 40; ++frame) {
-      if (frame > 0) {
-        var_f += 1.;
-      } else {
-        var_f = 20 * 1.5;
+    // The history's length with Ray Reconstruction and without.
+    for (const uint32_t length : {20u, 8u}) {
+      double var_f = 0.;
+      float variance = 0.f;
+      double worst = 0.;
+      std::string said;
+      for (int frame = 0; frame < 40; ++frame) {
+        if (frame > 0) {
+          var_f += 1.;
+        } else {
+          var_f = length * 1.5;
+        }
+        const double k = (var_f + 1.) / var_f;
+        const double nn = 3 * 0.8;
+        var_f = var_f * ((k / (k + nn)) * (k / (k + nn))) + nn * (var_f + 1.) / ((k + nn) * (k + nn));
+        const double ours = twattila::dlaa_helper::NextPtRestcvWeight(frame > 0, length, &variance);
+        worst = std::max(worst, std::abs(ours - k));
+        if (frame < 8) {
+          said += std::format(" {:.4f}", ours);
+        }
       }
-      const double k = (var_f + 1.) / var_f;
-      const double nn = 3 * 0.8;
-      var_f = var_f * ((k / (k + nn)) * (k / (k + nn))) + nn * (var_f + 1.) / ((k + nn) * (k + nn));
-      const double ours = twattila::dlaa_helper::NextPtRestcvWeight(frame > 0, 20, &variance);
-      worst = std::max(worst, std::abs(ours - k));
-      if (frame < 8) {
-        said += std::format(" {:.3f}", ours);
-      }
+      Check(worst < 1e-5, std::format("V-1b: the own colour's weight with a history of {} is the authors' over 40 frames:{}", length, said));
     }
-    Check(worst < 1e-5, std::format("V-1b: the own colour's weight is the authors' over 40 frames:{}", said));
   }
 
   // V-0, at the pixels with a surface: like NVIDIA's and ReSTCV's (TracePass.cs.slang:53) the pass over new paths leaves the others as

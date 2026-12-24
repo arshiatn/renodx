@@ -227,7 +227,7 @@ class Stage {
     Moment last;
     for (uint32_t number = 0; number < frames; ++number) {
       const Moment now = view.at(number);
-      own_weight = twattila::dlaa_helper::NextPtRestcvWeight(number > 0, 20, &variance);
+      own_weight = twattila::dlaa_helper::NextPtRestcvWeight(number > 0, chain.Constants().restirPT.temporalResampling.maxHistoryLength, &variance);
       if (!Place(now, view)) return false;
       if (!form.module_defines.empty()) {
         TellBodies(form.table, number, now, last);
