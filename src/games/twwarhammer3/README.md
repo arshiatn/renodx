@@ -136,7 +136,7 @@
 - Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use
   white noise, as NVIDIA's Ray Reconstruction guide asks, instead of a screen-space pattern. At 1 ray a pixel and
   without Ray Reconstruction nothing changes.
-- New: **Torch Shadow Sampling**, with the torch rows: NVIDIA (default) or Gradient (the older pattern).
+- New: Torch Shadow Sampling: NVIDIA (default) or Gradient (the older pattern). The row is gone since 2026-12-18: NVIDIA's alone.
 
 ### Specular Occlusion with other rays (2026-11-18; built only, not run in game)
 
