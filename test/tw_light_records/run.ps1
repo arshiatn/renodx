@@ -39,7 +39,7 @@ if ($Limits -ne 'new' -and $Step -ne 'run') {
     @{ File = 'screen_space_lights.hpp'; New = 'POINT_LIGHT_BYTES = 1024 * 1024;'; Old = 'POINT_LIGHT_BYTES = 512 * 1024;'; In = 'ring', 'old', 'screen' },
     @{ File = 'rt_scene.hpp'; New = 'using screen_space_lights::POINT_LIGHT_BYTES;'; Old = 'constexpr UINT POINT_LIGHT_BYTES = 1024 * 1024;'; In = @('screen') },
     @{ File = 'rt_scene.hpp'; New = 'std::min(instance_count, (internal::POINT_LIGHT_BYTES - used) / stride)'; Old = 'std::min(instance_count, internal::POINT_LIGHT_BYTES / stride)'; In = @('room') },
-    @{ File = 'rt_scene.hpp'; New = '  TurnLightRing(native, traced_light_frame >> 1);'; Old = ''; In = @('turn') },
+    @{ File = 'rt_scene.hpp'; New = '  TurnLightRing(native, traced_light_frame >> 2);'; Old = ''; In = @('turn') },
     @{ File = 'rt_scene.hpp'; New = 'history.BeginFrame(frame, camera_cut::frame_cut.load(std::memory_order_relaxed))'; Old = 'history.BeginFrame(frame, false)'; In = @('cut') },
     @{ File = 'rt_scene.hpp'; New = ' || std::ranges::binary_search(main_places, light.light)'; Old = ''; In = @('views') },
     @{ File = 'rt_core.hpp'; New = '    runtime.light_history.Clear();'; Old = ''; In = @('off') },

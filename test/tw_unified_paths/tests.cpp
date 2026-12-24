@@ -339,6 +339,7 @@ static bool Rows(Scene* /*scene*/) {
     want.path_bounces = 1u + ((set >> 2) % 3u);
     want.torch_di = true;
     want.local_lights = true;  // also where Shadows is not Ray-Traced
+    want.lights_collected = true;
     want.lights_in_bounce = false;
     want.light_ratio = false;
     want.light_ratio_follow = false;

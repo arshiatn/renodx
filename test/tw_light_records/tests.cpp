@@ -272,7 +272,7 @@ int main(int argc, char** argv) {
     finish();
     ++runtime.frame;
     runtime.lights_drawn.clear();
-    core::internal::light_frame.store((runtime.frame << 1) | 1u);
+    core::internal::light_frame.store((runtime.frame << 2) | 3u);
     command.arguments.instance_count = 0;
     const auto start = std::chrono::steady_clock::now();
     core::OnPointLightDraw(command);
@@ -544,7 +544,7 @@ int main(int argc, char** argv) {
     }
     ++screen.frame;
     const uint64_t traced_frame = core::internal::light_frame.load();
-    core::internal::light_frame.store(traced_frame & ~1ull);
+    core::internal::light_frame.store(traced_frame & ~3ull);
     const auto& draw = largest[0];
     const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(draw.size() * sizeof(Instance)), .Usage = D3D11_USAGE_DEFAULT,
                                     .BindFlags = D3D11_BIND_VERTEX_BUFFER};
@@ -612,7 +612,7 @@ int main(int argc, char** argv) {
       ++runtime.frame;
       runtime.lights_drawn.clear();
       runtime.lights_last.clear();
-      core::internal::light_frame.store((runtime.frame << 1) | 1u);
+      core::internal::light_frame.store((runtime.frame << 2) | 3u);
       twattila::camera_cut::frame_cut.store(cut && !late);
       immediate->RSSetViewports(1, &MAIN);
       core::internal::TurnLightRingBeforeTrace(immediate.Get(), 0);

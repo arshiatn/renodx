@@ -1100,6 +1100,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     if (b.lights_in_bounce != nullptr && b.light_ratio != nullptr) {
       // The two rows show greyed under the other GI methods, so their "Needs" line can be read.
       const auto more_path_lights = [more_lights, path_gi] { return more_lights() && path_gi(); };
+      const auto more_path_torches = [more_path_lights, more_paths = more(&more_shadows, path_gi)] {
+        return more_path_lights() || (rt_scene::PATH_TORCHES_ALONE && more_paths());
+      };
       page.Add(new Setting{
           .key = "RayTracedLightsInBounce",
           .binding = b.lights_in_bounce,
@@ -1156,7 +1159,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                      + part_of_unified,
           .labels = {"Off", "On"},
           .is_enabled = not_unified,
-          .is_visible = more_path_lights,
+          .is_visible = more_path_torches,
       });
       if (b.torch_di) {
         page.Add(new Setting{

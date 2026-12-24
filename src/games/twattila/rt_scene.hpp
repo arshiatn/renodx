@@ -110,6 +110,13 @@ constexpr float AMBIENT_RAYS_DEFAULT = 2.f;
 constexpr float AMBIENT_RATE_DEFAULT = 0.f;
 #endif
 
+// Torch Light in Path-Traced GI needs no Ray-Traced Shadows: the paths ask the torches' list themselves.
+#if defined(RT_LIGHT_LIST)
+constexpr bool PATH_TORCHES_ALONE = true;
+#else
+constexpr bool PATH_TORCHES_ALONE = false;
+#endif
+
 // The settings as the addon's sliders hold them (in the anti-aliasing section: with DLAA / DLSS).
 struct Sliders {
   float sun_shadows = 0.f;
@@ -370,6 +377,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   };
   // Alone it would start the whole ray tracing for itself: off then, the game's look (RaysBesideSpecularOcclusion).
   settings.specular_occlusion = settings.specular_occlusion && RaysBesideSpecularOcclusion(settings);
+  settings.lights_collected = settings.local_lights || (PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light);
   return settings;
 }
 
@@ -1079,11 +1087,11 @@ inline void TurnLightRingBeforeTrace(ID3D11DeviceContext* native, UINT camera_sl
   ComPtr<ID3D11Buffer> main_camera;
   native->PSGetConstantBuffers(camera_slot, 1, main_camera.GetAddressOf());
   anti_aliasing::NoteMainCamera(main_camera.Get());
-  TurnLightRing(native, traced_light_frame >> 1);
+  TurnLightRing(native, traced_light_frame >> 2);
   // A cut seen only after the ring's turn (the pass before found no main camera): told late. Told twice is one cut.
   if (camera_cut::frame_cut.load(std::memory_order_relaxed)) {
     const std::unique_lock lock(runtime.mutex);
-    point_light_readback.fills[point_light_readback.current] = runtime.light_history.BeginFrame(traced_light_frame >> 1, true);
+    point_light_readback.fills[point_light_readback.current] = runtime.light_history.BeginFrame(traced_light_frame >> 2, true);
     light_id_log.fills[point_light_readback.current].cut = 1;
   }
 }
@@ -1890,10 +1898,11 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
                                ? dlaa_bridge::RT_LIGHT_LINEAR
                                : dlaa_bridge::RT_LIGHT_SMOOTH);
   const uint64_t light_frame = internal::light_frame.load(std::memory_order_relaxed);
-  const bool traced = (light_frame & 1u) != 0u;
+  const bool collected = (light_frame & 1u) != 0u;
+  const bool traced = (light_frame & 2u) != 0u;
   // A family with a row is the rays' alone: the screen-space shadows never stand in for the game's own ones.
-  if (light_instances.enabled != nullptr && !traced) return {};
-  const uint64_t frame = light_frame >> 1;
+  const bool screen_shadows = !traced && light_instances.enabled == nullptr && screen_space_lights::Wanted();
+  const uint64_t frame = light_frame >> 2;
   // The draw's one light in a pixel shader constant buffer (InstallPointLights' light_constants): its last upload (this
   // draw's) for the next trace, the buffer watched from now (its first light missed). Not traced: nothing watched, what
   // was kept stale.
@@ -1939,10 +1948,10 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
       if (post_native != nullptr) UnbindLocalLights(post_native);
     }};
   }
-  if (!traced && !screen_space_lights::Wanted()) return {};
+  if (!collected && !screen_shadows) return {};
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr) return {};
-  if (traced) {
+  if (collected) {
     internal::TurnLightRing(native, frame);
   }
   auto& readback = internal::point_light_readback;
@@ -1992,7 +2001,7 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
   // vertex shader's outputs streamed out as light records into the ring, read as instances are; the game's geometry and pixel
   // stages, stream targets and topology put back.
   if (!light_instances.stream_shader.empty()) {
-    if (!traced) return {};
+    if (!collected) return {};
     if constexpr (requires { command.arguments.first_index; }) {
       constexpr UINT RECORD = internal::STREAMED_LIGHT_BYTES;
       if (!readback.stream_output && !readback.stream_failed) {
@@ -2044,7 +2053,7 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
         used += count * RECORD;
       }
     }
-    if (!BindLocalLights(native)) return {};
+    if (!traced || !BindLocalLights(native)) return {};
     return {.post_callback = [](Context& post, const void*) {
       auto* post_native = internal::NativeContext(post.cmd_list);
       if (post_native != nullptr) UnbindLocalLights(post_native);
@@ -2085,7 +2094,7 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
   }
   const bool readable = instances && std::max(layout.colour, layout.position) + 16 <= stride;
   const UINT first = offset + (first_instance * stride);
-  if (traced) {
+  if (collected) {
     auto& buffer = readback.staging[readback.current];
     UINT& used = readback.used[readback.current];
     const UINT count = (stride == 0) ? 0 : std::min(instance_count, (internal::POINT_LIGHT_BYTES - used) / stride);
@@ -2098,7 +2107,11 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
       log_light_copy(readback.copies[readback.current].back());
       used += count * stride;
     }
+  }
+  if (traced) {
     if (!BindLocalLights(native)) return {};
+  } else if (!screen_shadows) {
+    return {};
   } else if (!screen_space_lights::OnLightDraw(native, {.buffer = (readable ? instances.Get() : nullptr),
                                                          .first = first,
                                                          .count = instance_count,
