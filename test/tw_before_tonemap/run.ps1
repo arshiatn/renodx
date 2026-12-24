@@ -12,8 +12,8 @@
 # G1: a game's linear_frame line gone; that line for the HDR modes alone; a game whose passes are compiled for light, with
 # passes that are not (twwarhammer's). G2, in the first game: the header's hook for the frame's first draw taken at every draw.
 # -Thrones: bars T1-T4 alone, Thrones of Britannia's tables and its two Install lines cut from its addon.cpp, with planted faults in
-# that text: the upscaler's hooks registered before the particles' layer (T2), t00's points looked for at slot 1 (T3), no render
-# share row for the sun's rays (T4). -Dumps: the folder with the shipped shaders (only read).
+# that text: the upscaler's hooks registered before the particles' layer (T2), t00's points looked for at slot 1 (T3); and in the sun's
+# rays' shader: no render share, the share without the hold at the picture's edge (T4). -Dumps: the folder with the shipped shaders (only read).
 # -Step build: every program of the other switches, nothing run (under one hold of the build queue: build_lock.py run -- this);
 # -Step run: those programs.
 param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @(), [string]$Light = '', [switch]$Thrones,
@@ -101,6 +101,7 @@ if ($Thrones) {
   if (-not $NoLock) { Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force }
   $shipped = Join-Path $Dumps 'dump_shader_twthronesofbritannia_pack\cso\0x6DF94874.ps_4_0.cso'
   if (-not (Test-Path -LiteralPath $shipped)) { throw "missing $shipped" }
+  $sunRays = Join-Path $repairRoot 'src\games\twthronesofbritannia\shaders\godrays00_0x6DF94874.ps_4_0.hlsl'
   $source = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twthronesofbritannia\addon.cpp')).Replace("`r`n", "`n")
   $tables = @(foreach ($name in 'PARTICLE_LAYER_READERS', 'RENDER_SCALE_READS', 'SCENE_READERS', 'SCENE_POINTS_SHADERS', 'SCENE_LATE_DRAWS') {
     $table = [regex]::Match($source, "(?s)constexpr std::array<[^>]*> $name = \{.*?\};\n")
@@ -111,10 +112,8 @@ if ($Thrones) {
   if ($install.Count -ne 2 -or -not $source.Contains('AaSliders aa_sliders = {.dlss_input = 0.f};') -or -not $source.Contains('.has_dlss_input = true,')) {
     throw 'T1 static bar: Thrones does not install its layer and its scene readers once each, with DLSS Input at Before and its row'
   }
-  $row = '    {.shader_hash = 0x6DF94874, .slots = 0b1},'
   $failed = @()
-  foreach ($planted in @{ Name = '' }, @{ Name = 'order'; Kills = 'T2' }, @{ Name = 'points'; Kills = 'T3'; Old = '.points_slot = 0}'; New = '.points_slot = 1}' },
-                       @{ Name = 'rays'; Kills = 'T4'; Old = $row; New = '    {.shader_hash = 0x00000001, .slots = 0b1},' }) {
+  foreach ($planted in @{ Name = '' }, @{ Name = 'order'; Kills = 'T2' }, @{ Name = 'points'; Kills = 'T3'; Old = '.points_slot = 0}'; New = '.points_slot = 1}' }) {
     $name = "thrones$(if ($planted.Name) { "_$($planted.Name)" })"
     $folder = Join-Path $OutDir $name
     New-Item -ItemType Directory -Force -Path $folder | Out-Null
@@ -128,10 +127,17 @@ if ($Thrones) {
     $thronesExe = Join-Path $folder 'thrones.exe'
     if ((Build-Test $repairRoot $thronesExe @('/DTW_THRONES', "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
     if ($Step -eq 'build') { continue }
-    $thronesRun = Invoke-Test $thronesExe @('W', $shipped)
+    $thronesRun = Invoke-Test $thronesExe @('W', $shipped, $sunRays)
     if ($planted.Name) {
       if (@($thronesRun.Lines | Where-Object { $_ -match "^FAIL $($planted.Kills) line" }).Count -eq 0) { $failed += "$name`: NOT KILLED (by $($planted.Kills))" } else { "$name`: killed by $($planted.Kills)" }
     } elseif ($thronesRun.Code -ne 0 -or -not ($thronesRun.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "$name`: exit $($thronesRun.Code)" }
+  }
+  $place = 'RenderShareUv(to_pixel + sun_position.xy, depth_size)'
+  foreach ($fault in @{ Name = 'rays'; New = 'to_pixel + sun_position.xy' }, @{ Name = 'edge'; New = '(to_pixel + sun_position.xy) * FrameRenderShare()' }) {
+    if ($Step -eq 'build') { continue }
+    $faultRun = Invoke-Test (Join-Path $OutDir 'thrones\thrones.exe') @('W', $shipped, $sunRays, $place, $fault.New)
+    $lines = @($faultRun.Lines | Where-Object { $_ -match '^FAIL ' })
+    if ($lines.Count -eq 0 -or @($lines | Where-Object { $_ -notmatch '^FAIL T4 line' }).Count) { $failed += "thrones_$($fault.Name): NOT KILLED (by T4 alone)" } else { "thrones_$($fault.Name): killed by T4" }
   }
   if ($failed.Count) {
     $failed | ForEach-Object { "FAIL $_" }
