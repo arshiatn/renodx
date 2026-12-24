@@ -1092,7 +1092,8 @@ which 13 done, NEEDS A TRACE 6, WON'T GET 14). Experimental rows off, in Reset, 
 - **Unit/Building Indicator Brightness** (Extra (Experimental), some_indicators): indicator00-02 replaced, x the row in HDR
   [64bf817f].
 - **Torch and fire light in fog** (DLSS addon, under Ray-traced fog shadows, RayTracedLightGlow): fog01 adds the lights'
-  light along each ray at its sun colour's scale [1bab10a5].
+  light along each ray at its sun colour's scale [1bab10a5]. Wrong until 2026-12-25: the game's point lights light by
+  their colour as it is, only the sun has that scale, so the glow was 52,525 times too weak to see.
 - The campaign map's terrain overlay below 100%: its map positions used an NDC over the whole target (33% trace), now over
   the render part; at 100% the game's bits [54af5340]. The scale census's other 12 rows are settled by their bytes (OK or
   already render-scaled; TAA never runs below 100%).

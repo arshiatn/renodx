@@ -4,7 +4,7 @@
 # -GameShaders: the folder of the game's dumped csos (0xFAAE535B, 0x03FB2979, 0xAC25DAB8, 0x8A00A1D4, 0xE3DA20D4 .vs_5_0.cso,
 # 0x16ADFD60, 0x6B8954A6, 0x5487502A, 0xE73D4A5E, 0x9B9EC116, 0x892D56F9 .ps_5_0.cso: parts 5, 6, 8, 9, 10, 11; part 18: 0x5074655A,
 # 0xC24D8705 .vs_5_0.cso with 0x91442562, 0x54F0069F .hs_5_0.cso and 0x94CEC8A9, 0x4FE62BBA .ds_5_0.cso; part 20: 0xBDFF60D4
-# .vs_5_0.cso, 0x0FBCC65A .ps_5_0.cso), only read. -OutDir: where the test exe is built and run (ATN's antivirus-excluded
+# .vs_5_0.cso, 0x0FBCC65A .ps_5_0.cso; part 25: 0x4355E897, 0x5CBF4FB6 .ps_5_0.cso), only read. -OutDir: where the test exe is built and run (ATN's antivirus-excluded
 # test folder, tools\tw\testbin); else build\.
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -NoLock: the caller already holds the

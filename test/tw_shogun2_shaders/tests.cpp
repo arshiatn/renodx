@@ -18,6 +18,7 @@
 //     0xF7EDF855 / 0x4E3EE717, wind / weighted / grass / far_tree_3k / banner against 0xEDCD8445 / 0x1E0425DE / 0xF6CBD06E /
 //     0x63E273F4 / 0x40E181C2 (TestCascadeLeaves), under an input layout made against the game's shader, as in the game.
 // 12. rt_capture_cascade_tree_leaves' fade against the game's leaf shadow pass 0x5851CA62 + 0xA97EF2E0 (TestLeafFade).
+// 25. Torch and Fire Light in Fog in shaders/fog01 (TestFogTorches; 0x4355E897, 0x5CBF4FB6 .ps_5_0.cso).
 // 13. Coloured Shadows, the rays' AO and (Rays Replace Shadow Maps) sun visibility in place of the game's in
 //     shaders/sunlight00-03 (TestSunTint).
 // 14. autoexposure00's Modded Auto Exposure against the game's 0x8233E11F (TestAutoExposure).
@@ -2492,6 +2493,211 @@ static void TestSunTint(const std::string& games) {
   }
 }
 
+// 25. shaders/fog01 (the battle fog's light, 0x4355E897): Torch and Fire Light in Fog. The fog scatters the torches' light (t44, as the
+//     helper traces it from the colours of the game's point light draws) by what the game's own shaders make of the two colours:
+//     a white wall 0x5CBF4FB6 (its cso) lights by a point light's colour as it is, 1.90384671e-005 is the sun's alone (part 1).
+//     On a 3840 x 2160 target, bars set before the first run:
+//     a) nothing bound: the game's cso's light, every value within 1 / 1024;
+//     b) the point light's colour C at no distance on a white matte wall that faces it gives .8 C to 1.1 C (.96 x its rough diffuse
+//        term, and a little shine);
+//     c) a torch light L at t44 adds the light that a sun of L / 1.90384671e-005 adds, every value within 1 / 1024. CONTROL: the text
+//        until 2026-12-25 (L at the sun's scale) must fail it.
+class FogRoom {
+ public:
+  static constexpr UINT WIDTH = 3840;
+  static constexpr UINT HEIGHT = 2160;
+  static constexpr float SUN_SCALE = 1.90384671e-005f;
+  using Bound = std::vector<std::pair<UINT, ID3D11ShaderResourceView*>>;
+
+  // `folder`: the game's csos.
+  FogRoom(const std::string& games, const std::string& folder) {
+    constexpr char VERTEX[] = "void main(uint id : SV_VertexID, out float4 position : SV_Position, out float4 place : TEXCOORD0) {"
+                              "  const float2 uv = float2((id << 1) & 2, id & 2);"
+                              "  position = float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1); place = position; }";
+    ComPtr<ID3DBlob> code;
+    D3DCompile(VERTEX, std::strlen(VERTEX), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, code.GetAddressOf(), nullptr);
+    device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, vertex_.GetAddressOf());
+    const std::filesystem::path shaders = std::filesystem::path(games) / "twshogun2completeedition/shaders";
+    std::ifstream file(shaders / "fog01_0x4355E897.ps_5_0.hlsl", std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const std::string line = "r1.xyz += RtFogLights(v0.xy);";
+    const size_t at = text.find(line);
+    CHECK(at != std::string::npos, "fog01 without the torches' line");
+    ours = Pixel(text, shaders);
+    old = Pixel((at != std::string::npos) ? std::string(text).replace(at, line.size(), "r1.xyz += RtFogLights(v0.xy) * 1.90384671e-005f;") : text, shaders);
+    const auto game = [&](const char* name) {
+      std::ifstream cso(folder + "/" + name, std::ios::binary);
+      const std::vector<char> bytes((std::istreambuf_iterator<char>(cso)), std::istreambuf_iterator<char>());
+      ComPtr<ID3D11PixelShader> shader;
+      if (FAILED(device->CreatePixelShader(bytes.data(), bytes.size(), nullptr, shader.GetAddressOf()))) {
+        std::printf("missing %s/%s\n", folder.c_str(), name);
+        std::exit(2);
+      }
+      return shader;
+    };
+    game_fog = game("0x4355E897.ps_5_0.cso");
+    game_point_light = game("0x5CBF4FB6.ps_5_0.cso");
+  }
+
+  // One full-screen draw: the light it adds, RGBA.
+  std::vector<float> Draw(ID3D11PixelShader* pixel, const std::vector<ID3D11Buffer*>& buffers, const Bound& views, ID3D11Buffer* lights = nullptr) const {
+    const auto output = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    device->CreateRenderTargetView(output.Get(), nullptr, target.GetAddressOf());
+    constexpr std::array<float, 4> NONE = {};
+    context->ClearRenderTargetView(target.Get(), NONE.data());
+    const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(vertex_.Get(), nullptr, 0);
+    context->PSSetShader(pixel, nullptr, 0);
+    for (const auto& [slot, view] : views) context->PSSetShaderResources(slot, 1, &view);
+    context->PSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+    context->PSSetConstantBuffers(9, 1, &lights);
+    context->RSSetViewports(1, &viewport);
+    context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
+    context->Draw(3, 0);
+    context->ClearState();
+    const auto bytes = Read(output.Get(), 16);
+    std::vector<float> light(bytes.size() / 4);
+    std::memcpy(light.data(), bytes.data(), bytes.size());
+    return light;
+  }
+
+  static ComPtr<ID3D11ShaderResourceView> Plane(UINT width, UINT height, const std::vector<float>& texels) {
+    return Srv(Texture(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT, texels.data(), width * 16, D3D11_BIND_SHADER_RESOURCE).Get());
+  }
+
+  // camera_VS_PS with the inverse view-projection's four columns, the render size the target's.
+  static std::array<float, 44 * 4> Camera(const std::array<float, 16>& inverse_columns) {
+    std::array<float, 44 * 4> camera = {};
+    std::ranges::copy(inverse_columns, camera.begin() + (30 * 4));
+    for (const int at : {37, 38, 40}) {
+      camera[(at * 4) + 0] = WIDTH;
+      camera[(at * 4) + 1] = HEIGHT;
+      camera[(at * 4) + 2] = 1.f / WIDTH;
+      camera[(at * 4) + 3] = 1.f / HEIGHT;
+    }
+    return camera;
+  }
+
+  // lighting_VS_PS: a sun toward (.3, .8, -.5) of `sun` and the sky's `ambient` from every side.
+  static std::array<float, 18 * 4> Lighting(const std::array<float, 3>& sun, const std::array<float, 3>& ambient) {
+    std::array<float, 18 * 4> lighting = {-0.30304575f, -0.808122f, 0.50507627f};
+    std::ranges::copy(sun, lighting.begin() + 4);
+    for (size_t side = 3; side < 9; ++side) std::ranges::copy(ambient, lighting.begin() + (side * 4));
+    lighting[(14 * 4) + 1] = 1.f;  // g_ambient_fudge_factor
+    return lighting;
+  }
+
+  // The fog: thin over the whole way, thicker up to 30 m of height, no noise, clear for the first metre.
+  static std::array<float, 6 * 4> Fog(float constant, float height) {
+    return {constant, height, -10.f, 30.f, 1.f, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 0.f, 1.f, 1.f, 1.f, 1.f, 1.f, 10.f, 0.f, 0.f, 0.f, 1e5f, 2e5f, 0.f};
+  }
+
+  ComPtr<ID3D11PixelShader> ours;
+  ComPtr<ID3D11PixelShader> old;
+  ComPtr<ID3D11PixelShader> game_fog;
+  ComPtr<ID3D11PixelShader> game_point_light;
+
+ private:
+  static ComPtr<ID3D11PixelShader> Pixel(const std::string& text, const std::filesystem::path& folder) {
+    FolderInclude include(folder);
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> errors;
+    if (FAILED(D3DCompile(text.data(), text.size(), "fog01", nullptr, &include, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(),
+                          errors.GetAddressOf()))) {
+      std::printf("fog01: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+      std::exit(2);
+    }
+    ComPtr<ID3D11PixelShader> shader;
+    device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf());
+    return shader;
+  }
+
+  ComPtr<ID3D11VertexShader> vertex_;
+};
+
+static void TestFogTorches(const std::string& games, const std::string& folder) {
+  const FogRoom room(games, folder);
+  constexpr size_t PIXELS = static_cast<size_t>(FogRoom::WIDTH) * FogRoom::HEIGHT;
+  constexpr float BAR = 1.f / 1024.f;
+  // A wall 150 m away, 400 m wide, 40 m high.
+  const auto camera = FogRoom::Camera({200.f, 0.f, 0.f, 0.f, 0.f, 20.f, 0.f, 0.f, 0.f, 0.f, 300.f, 0.f, 0.f, 0.f, 0.f, 1.f});
+  const auto camera_buffer = Constants(camera.data(), sizeof(camera));
+  const std::array<float, 7 * 4> no_environment = {};
+  const auto environment = Constants(no_environment.data(), sizeof(no_environment));
+  const auto fog_values = FogRoom::Fog(0.1f, 0.25f);
+  const auto fog = Constants(fog_values.data(), sizeof(fog_values));
+  const auto lighting = [](const std::array<float, 3>& sun, const std::array<float, 3>& ambient) {
+    const auto values = FogRoom::Lighting(sun, ambient);
+    return Constants(values.data(), sizeof(values));
+  };
+  const auto whole = [](const std::array<float, 4>& texel) {
+    std::vector<float> texels(PIXELS * 4);
+    for (size_t value = 0; value < texels.size(); ++value) texels[value] = texel[value % 4];
+    return FogRoom::Plane(FogRoom::WIDTH, FogRoom::HEIGHT, texels);
+  };
+  const auto depth = whole({0.5f, 0.5f, 0.5f, 0.5f});
+  const auto white = whole({1.f, 1.f, 1.f, 1.f});
+  const FogRoom::Bound surfaces = {{4, white.Get()}, {5, depth.Get()}};
+  const auto fog_draw = [&](ID3D11PixelShader* pixel, ID3D11Buffer* light, const FogRoom::Bound& views, ID3D11Buffer* lights = nullptr) {
+    return room.Draw(pixel, {camera_buffer.Get(), environment.Get(), light, fog.Get()}, views, lights);
+  };
+  // The most a value is apart, in parts of the larger; alpha left out.
+  const auto apart = [](const std::vector<float>& a, const std::vector<float>& b) {
+    float most = 0.f;
+    for (size_t value = 0; value < a.size(); ++value) {
+      if (value % 4 == 3) continue;
+      const float larger = std::max(std::fabs(a[value]), std::fabs(b[value]));
+      if (!std::isfinite(larger)) return INFINITY;
+      if (larger > 0.f) most = std::max(most, std::fabs(a[value] - b[value]) / larger);
+    }
+    return most;
+  };
+
+  // a) The battle's sun and sky (part 1's data run).
+  const auto day = lighting({84112.55f, 71577.57f, 49356.4f}, {0.487f, 0.504f, 0.512f});
+  const auto ours = fog_draw(room.ours.Get(), day.Get(), surfaces);
+  const auto game = fog_draw(room.game_fog.Get(), day.Get(), surfaces);
+  const float unbound = apart(ours, game);
+  const float brightest = *std::ranges::max_element(ours);
+  CHECK(unbound <= BAR && brightest > 0.05f, "fog01 with nothing bound: %g apart from the game's, its brightest value %g", unbound, brightest);
+
+  // b) The wall faces the camera, the light at the camera: the middle pixel.
+  constexpr std::array<float, 3> TORCH = {6.f, 2.5f, 0.75f};
+  const std::array<float, 4 * 4> point_light = {0.f, 0.f, 0.f, 0.f, TORCH[0], TORCH[1], TORCH[2], 1e9f, 0.f, 0.f, 1.f, 1.f};
+  const auto point_light_buffer = Constants(point_light.data(), sizeof(point_light));
+  const auto faces_camera = whole({0.5f, 0.25f, 0.f, 0.f});  // the normal (0, 0, -1) as its two angles
+  const auto matte = whole({0.f, 0.f, 0.f, 0.f});
+  const auto night = lighting({0.f, 0.f, 0.f}, {0.f, 0.f, 0.f});
+  const auto wall = room.Draw(room.game_point_light.Get(), {camera_buffer.Get(), night.Get(), point_light_buffer.Get()},
+                              {{0, faces_camera.Get()}, {1, white.Get()}, {2, matte.Get()}, {3, depth.Get()}});
+  const size_t middle = ((static_cast<size_t>(FogRoom::HEIGHT / 2) * FogRoom::WIDTH) + (FogRoom::WIDTH / 2)) * 4;
+  for (size_t channel = 0; channel < 3; ++channel) {
+    const float share = wall[middle + channel] / TORCH[channel];
+    CHECK(share > 0.8f && share < 1.1f, "0x5CBF4FB6's white wall: %g of the light's colour, channel %zu", share, channel);
+  }
+
+  // c) That light in the fog, against a sun that lights as much.
+  const auto torch_light = whole({TORCH[0], TORCH[1], TORCH[2], 0.f});
+  std::vector<float> list((128 + 1 + 128 + 1) * 4);
+  list[(128 * 4) + 1] = 1.f;  // the glow row at 1
+  const auto lights = Constants(list.data(), static_cast<UINT>(list.size() * sizeof(float)));
+  FogRoom::Bound with_torch = surfaces;
+  with_torch.emplace_back(44, torch_light.Get());
+  const auto as_sun = lighting({TORCH[0] / FogRoom::SUN_SCALE, TORCH[1] / FogRoom::SUN_SCALE, TORCH[2] / FogRoom::SUN_SCALE}, {0.f, 0.f, 0.f});
+  const auto sun_fog = fog_draw(room.ours.Get(), as_sun.Get(), surfaces);
+  const auto torch_fog = fog_draw(room.ours.Get(), night.Get(), with_torch, lights.Get());
+  const auto old_fog = fog_draw(room.old.Get(), night.Get(), with_torch, lights.Get());
+  const float torch_apart = apart(torch_fog, sun_fog);
+  const float old_apart = apart(old_fog, sun_fog);
+  CHECK(torch_apart <= BAR && torch_fog[middle] > 0.f, "a torch in the fog: %g apart from a sun that lights as much, %g at the middle", torch_apart, torch_fog[middle]);
+  CHECK(old_apart > BAR, "CONTROL the torches at the sun's scale: only %g apart", old_apart);
+  std::printf("fog01: nothing bound %g apart from the game's; its white wall gets %.3f of a torch's colour; that torch in the fog %g apart from a sun that "
+              "lights as much; CONTROL at the sun's scale %.6f apart, %.0f times too weak\n",
+              unbound, wall[middle] / TORCH[0], torch_apart, old_apart, torch_fog[middle] / old_fog[middle]);
+}
+
 // 14. shaders/autoexposure00 (the game's auto exposure, cs_compute_tone_mapper_brightness 0x8233E11F: the mean luma along four
 //     focal points' crosses) on a 3840 x 2160 picture of luma 0.2 with a fire (400) on the first cross, the last frame's
 //     brightness 1 (a whole second's adaptation, so the result is the game's eased target): Modded Auto Exposure off (b13 all 0),
@@ -3920,6 +4126,8 @@ int main(int argc, char** argv) {
       TestCascadeLeaves(games, argv[3]);
     } else if (part == "13") {
       TestSunTint(games);
+    } else if (part == "25") {
+      TestFogTorches(games, argv[3]);
     } else if (part == "14") {
       TestAutoExposure(games, argv[3]);
     } else if (part == "17") {
@@ -3973,6 +4181,7 @@ int main(int argc, char** argv) {
     TestAutoExposure(games, argv[3]);
     TestIndicators(games, argv[3]);
     TestCampaignOverlay(games, argv[3]);
+    TestFogTorches(games, argv[3]);
     TestPatches(games, argv[3]);
     TestBannerReplay(games, argv[3]);
     TestResolve(games, argv[3]);

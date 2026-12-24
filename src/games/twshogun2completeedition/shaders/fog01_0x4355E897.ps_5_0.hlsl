@@ -2,8 +2,8 @@
 // Ray-traced fog shadows (ray_tracing.hpp OnFogDraw): the sun's part of the light x the sun's visibility along the
 // pixel's ray (rt_fog.hlsli; nothing bound: 1); the sky's part as it was (RT_FOG_SHADE 0: the two are apart here).
 // Torch and Fire Light in Fog (Experimental, RayTracedLightGlow): the local lights' light along the ray (t44, x the row at b9's
-// y; nothing bound: 0) scattered as the sun's colour is (the same 1.90384671e-005: point light colours and sun_colour are
-// both in the lit scene's units, sunlight00 and pointlight00 multiply them alike), as Attila's battlefog adds it.
+// y; nothing bound: 0) scattered as the sun's light is: pointlight00 / 01 light by g_light_colour as it is, sunlight00 by
+// sun_colour x 1.90384671e-005, so the torches' colours are in the lit scene's units already.
 #define RT_FOG_SHADE 0.f
 #include "../shared.h"
 #include "../../twattila/rt_fog.hlsli"
@@ -486,7 +486,7 @@ void main(
     r1.xyz = g_ambient_fudge_factor * ambient_cube_tb[0].xyz;
   }
   r1.xyz = sun_colour.xyz * float3(1.90384671e-005,1.90384671e-005,1.90384671e-005) * RtFogSun(v0.xy) + r1.xyz;
-  r1.xyz += RtFogLights(v0.xy) * 1.90384671e-005f;
+  r1.xyz += RtFogLights(v0.xy);
   r0.xyz = r1.xyz * r0.xyz;
   o0.xyz = g_fog_lerp * r0.xyz * ((HDR >= 1.f) ? SI.battle_fog : 1.f);
   o0.w = g_fog_lerp;
