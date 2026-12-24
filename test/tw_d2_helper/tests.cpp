@@ -2321,6 +2321,13 @@ int main(int argc, char** argv) {
     CHECK(position_worst < 2e-5 && normal_worst < 2e-3 && albedo_worst < 1e-6 && scale_worst < 1e-4);
     CHECK(previous_worst < 0.03 && distance_worst < 1e-3);
     CHECK(unjittered_worst > 5e-5 && world_normal_worst > .1 && own_camera_least > 1.);
+    // Strength at 0: the next present lets its textures go.
+    CHECK(talesofarise::ue_light_bounce::internal::objects.device != nullptr);
+    rows.light_bounce_strength = 0.f;
+    screen::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+    const bool bounce_gone = talesofarise::ue_light_bounce::internal::objects.device == nullptr;
+    std::printf("GT-VBGI off: its textures %s\n", (bounce_gone ? "gone" : "KEPT"));
+    CHECK(bounce_gone);
     rows = {};
     dlaa::screen_effects = false;
     talesofarise::ue_light_bounce::Release(device.Get());
@@ -2426,6 +2433,15 @@ int main(int argc, char** argv) {
                 (off_kept ? "kept" : "CHANGED"));
     CHECK(behind_shares[0] > .9 && half_worst <= 3);
     CHECK(front_shares[0] < .05 && front_shares[1] < .02 && off_kept);
+    // On, a present keeps its textures; off, the next one lets them go.
+    screen::shadow_rows.enabled = 1.f;
+    screen::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+    CHECK(talesofarise::ue_screen_space_shadows::internal::objects.device != nullptr);
+    screen::shadow_rows.enabled = 0.f;
+    screen::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+    const bool bend_gone = talesofarise::ue_screen_space_shadows::internal::objects.device == nullptr;
+    std::printf("Bend off: its textures %s\n", (bend_gone ? "gone" : "KEPT"));
+    CHECK(bend_gone);
     screen::shadow_rows = {};
     dlaa::screen_effects = false;
     state.depth.Reset();
@@ -2716,8 +2732,31 @@ int main(int argc, char** argv) {
     bridge.device.Reset();
     runtime.settings = {};
     ray_state.settings = {};
-    ray_state.bounce = {};
     rays::lighting_rows = {};
+    // c. All off (the bridge's own set above is gone already): the upscaled picture, the scene's depth and the rays' bounce are
+    //    let go at the next present; on, the picture stays.
+    {
+      state.depth = linear_depth;
+      CHECK(dlaa::internal::objects.result && ray_state.bounce.size[0] != 0);
+      next_frame();
+      CHECK(dlaa::internal::objects.result && state.depth);
+      dlaa::sliders.method = 0.f;
+      dlaa::rays = false;
+      dlaa::screen_effects = false;
+      next_frame();
+      rays::internal::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+      const bool result_gone = !dlaa::internal::objects.result;
+      const bool depth_gone = !state.depth;
+      const bool rays_bounce_gone = ray_state.bounce.size[0] == 0 && !ray_state.bounce.traced.texture;
+      std::printf("all off: the upscaled picture %s, the scene's depth %s, the rays' bounce %s\n", (result_gone ? "gone" : "KEPT"),
+                  (depth_gone ? "gone" : "KEPT"), (rays_bounce_gone ? "gone" : "KEPT"));
+      CHECK(result_gone);
+      CHECK(depth_gone);
+      CHECK(rays_bounce_gone);
+      runtime.settings = {};
+      ray_state.settings = {};
+      ray_state.bounce = {};
+    }
     state.depth.Reset();
     dlaa::rays = false;
   }

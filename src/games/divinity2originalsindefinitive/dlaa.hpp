@@ -383,6 +383,14 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   if (sliders.method == 0.f && !rays && twattila::dlaa_bridge::bridge.width != 0) {
     twattila::dlaa_bridge::Release(true);
   }
+  // The upscaled picture's texture (66 MB at 4K) with the upscaler, the scene's depth once nothing reads it.
+  if (sliders.method == 0.f && objects.result) {
+    objects = {};
+  }
+  if (!CameraWanted()) {
+    const std::unique_lock lock(state.mutex);
+    state.depth.Reset();
+  }
 }
 
 inline void OnDestroyDevice(reshade::api::device* device) {

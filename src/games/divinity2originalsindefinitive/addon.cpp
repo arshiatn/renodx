@@ -168,11 +168,10 @@ renodx::utils::settings::Settings settings = {
         .is_global = true,
     },
     // The modded modes' LUT ignores the game's Brightness / Contrast / HDR Max Nits / Paper White (frozen shaper domain,
-    // shared.h); its Gamma Correction is open past 1 (PPGammaCorrection not drawn at 1, divinity2.tsv).
+    // shared.h); its Gamma Correction does nothing in HDR (at 1.2 PPGammaCorrection is not drawn, the LUT's gamma stays 1).
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
-        .label = "The modded modes ignore the game's Brightness, Contrast and HDR sliders.\n"
-                 "Keep the game's Gamma Correction at 1.",
+        .label = "The modded modes ignore the game's Brightness, Contrast, Gamma and HDR sliders.",
         .section = "General",
     },
     new renodx::utils::settings::Setting{
