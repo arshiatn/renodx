@@ -125,6 +125,7 @@ void ApplyResetPreset() {
       {"tonemapper", 1.f},
       {"gamma_correction", 1.f},
       {"video_autohdr", 0.f},
+      {"video_dithering", 1.f},
 
       // PsychoV31
       {"v31_exposure", 1.f},
@@ -173,13 +174,16 @@ void ApplyResetPreset() {
       {"sky_deband", 0.f},
       {"fog_strength", 1.f},
       {"some_indicators", 1.f},
-      {"ssr_quality", 1.f},
       {"auto_exposure_highlight_protection", 0.f},
       {"auto_exposure_highlight_headroom_stops", 2.f},
       {"VfxFireAndGlow", 1.f},
       {"VfxSmokeAndDust", 1.f},
       {"VfxEffectMeshes", 1.f},
       {"VfxParticleFog", 1.f},
+      {"VfxHalfResolution", 0.f},
+      {"VfxFullResolutionEdges", 0.f},
+      {"VfxParticleSmoothing", 0.f},
+      {"VfxParticleSmear", 0.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
 }
@@ -4062,7 +4066,8 @@ bool AttachAddon() {
 #endif
   reshade::register_event<reshade::addon_event::present>(OnPresent);
   twwarhammer3::game_gi::Install();
-  twwarhammer3::shadow_map_size::Install();
+  twwarhammer3::shadow_map_size::Install(rt_sliders.sun_shadows != 0.f && twattila::feature_settings::Upscaling(aa_sliders)
+                                         && twattila::dlaa_bridge::HelperInstalled());
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_filter::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::depth_levels::OnDestroyDevice);

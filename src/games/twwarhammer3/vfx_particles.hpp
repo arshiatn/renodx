@@ -17,6 +17,7 @@
 #include <span>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -89,6 +90,7 @@ struct HeldDraw {
   ComPtr<ID3D11Buffer> arguments;
   UINT offset = 0u;
   UINT target_width = 0u;
+  bool half_seen = false;  // the half layer drew its sprites behind the last sharp draw
   ComPtr<ID3D11Buffer> draw_params;
   ComPtr<ID3D11Buffer> vertices;
   UINT vertex_stride = 0u;
@@ -254,7 +256,9 @@ inline bool HoldOrReplay(const renodx::utils::command_action::IndirectArguments&
   target_texture->GetDesc(&target_desc);
 
   // An odd sharp width's half is rounded either way.
-  if (held->arguments && std::abs(static_cast<int>(target_desc.Width * 2) - static_cast<int>(held->target_width)) <= 1) {
+  if (std::abs(static_cast<int>(target_desc.Width * 2) - static_cast<int>(held->target_width)) <= 1) {
+    held->half_seen = true;
+    if (!held->arguments) return false;
     ComPtr<ID3D11Buffer> half_params;
     ComPtr<ID3D11Buffer> half_vertices;
     ComPtr<ID3D11Buffer> half_indices;
@@ -276,6 +280,12 @@ inline bool HoldOrReplay(const renodx::utils::command_action::IndirectArguments&
     return false;
   }
 
+  // Without a half layer in the last frame nothing would replay this draw: it stays the game's.
+  held->target_width = target_desc.Width;
+  if (!std::exchange(held->half_seen, false)) {
+    held->arguments.Reset();
+    return false;
+  }
   ComPtr<ID3D11Buffer> game_params;
   native->VSGetConstantBuffers(DRAW_PARAMS_SLOT, 1, game_params.GetAddressOf());
   if (!game_params) return false;
@@ -296,7 +306,6 @@ inline bool HoldOrReplay(const renodx::utils::command_action::IndirectArguments&
   native->CopyResource(held->draw_params.Get(), game_params.Get());
   held->arguments = reinterpret_cast<ID3D11Buffer*>(arguments.buffer.handle);
   held->offset = static_cast<UINT>(arguments.offset);
-  held->target_width = target_desc.Width;
   held->vertices.Reset();
   held->indices.Reset();
   native->IAGetVertexBuffers(0, 1, held->vertices.GetAddressOf(), &held->vertex_stride, &held->vertex_offset);
