@@ -297,7 +297,10 @@ int main(int argc, char** argv) {
     const bool off_at_start = !frames_until(3.f, changed);
     const double before = usage();
     set_row("0:AntiAliasing=5;");
-    const bool picture = frames_until(180.f, changed);
+    if (!frames_until(180.f, changed)) {
+      std::printf("FAIL DLSS: a picture (none in 180 s; the memory is not judged)\n");
+      return 1;
+    }
     frames_until(2.f, [](bool) { return false; });
     const double with_upscaler = usage();
     set_row("0:AntiAliasing=0;");
@@ -310,7 +313,7 @@ int main(int argc, char** argv) {
     std::printf("this process's video memory: %.1f MB before, %.1f with the upscaler, %.1f with it off again (its set %.1f)\n", before / MB,
                 with_upscaler / MB, after / MB, SET_BYTES / MB);
     Check(off_at_start && off_again, "Anti-Aliasing off: the game's scene as it is");
-    Check(picture, "DLSS: a picture");
+    Check(true, "DLSS: a picture");
     Check(freed, "off again: the upscaler's textures are given back");
     Check(picture_again, "DLSS again: a picture again");
     std::printf("%s\n", (failures == 0 ? "PASS" : "FAIL"));

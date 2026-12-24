@@ -3,7 +3,9 @@
 # shaders (not in the repo). -ReShade: a ReShade64.dll with add-on support. -OutDir: the build and run folder. -Build: only the
 # compile. -NoBuild: an earlier compile's exe. A hidden window, about 10 seconds under a shared ticket of tools/tw's GPU lock.
 # -Helper: the upscaler's textures while Anti-Aliasing is off instead (tests.cpp's 4), the helper (renodx-tw-dlaa64.exe and its
-# DLLs) already in -OutDir; up to a few minutes where its shaders are compiled first.
+# DLLs) already in -OutDir, of the add-on's bridge version (dlaa_bridge.h) or a newer one: an older one refuses the add-on and
+# nothing is judged; up to a few minutes where its shaders are compiled first.
+# The time limit counts from the ticket on, not from the wait for it.
 param([Parameter(Mandatory = $true)][string]$Addon, [Parameter(Mandatory = $true)][string]$OutDir,
       [string]$Census = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity1\census\cso'),
       [string]$ReShade = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\reshade_suites\reshade680_amd64\ReShade64.dll'),
@@ -33,13 +35,17 @@ if (Test-Path -LiteralPath $lockModule) {
 }
 try {
   Set-Location -LiteralPath $OutDir
-  if ($Helper) { & $exe $Census helper } else { & $exe $Census }
-  $code = $LASTEXITCODE
+  $process = Start-Process -FilePath $exe -ArgumentList $(if ($Helper) { "`"$Census`"", 'helper' } else { "`"$Census`"" }) -NoNewWindow -PassThru -RedirectStandardOutput "$OutDir\tests.out" -RedirectStandardError "$OutDir\tests.err"
+  $null = $process.Handle  # without it ExitCode stays empty
+  if (-not $process.WaitForExit($(if ($Helper) { 600000 } else { 120000 }))) { $process.Kill(); $process.WaitForExit(); throw 'Divinity 1 add-on test: stopped at its time limit' }
+  $code = $process.ExitCode
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
 }
+Get-Content -LiteralPath "$OutDir\tests.out", "$OutDir\tests.err"
 $log = Get-Content -LiteralPath "$OutDir\ReShade.log"
 if (-not ($log -match '\[Divinity\]')) { throw 'the add-on did not load' }
 $log | Where-Object { $_ -match '\[Divinity\]|\| ERROR \|' } | Select-Object -First 30
+if ($log -match 'another bridge version') { throw "the helper in $OutDir has another bridge version than the add-on: nothing was judged" }
 if ($code -ne 0) { throw "Divinity 1 add-on test failed: $code" }
 'Divinity 1 add-on test: PASS'
