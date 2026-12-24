@@ -1155,8 +1155,8 @@ constexpr uint32_t HELPER_EXIT_NO_D3D11 = 4;      // no D3D11.4 device on the ga
 constexpr uint32_t HELPER_EXIT_D3D11_LOST = 5;    // its D3D11 device removed, no new one
 constexpr uint32_t HELPER_EXIT_REQUEST_WAIT = 6;  // its wait for requests failed
 constexpr uint32_t HELPER_EXIT_RESTART = 7;       // a GPU reset removed Streamline's devices: the addon starts a fresh one
-// A game session's fresh helpers after GPU resets (the addon's "restarts <n>" argument, n so far): past them a helper
-// stops Streamline in its own process, and DLSS Frame Generation stays off once it had a device (fg_d3d12.hpp).
+// A game session's fresh helpers after GPU resets (the addon's "restarts <n>" argument, n so far): the last one runs
+// without Streamline, so DLSS Frame Generation stays off until the game restarts (dlaa_helper/main.cpp).
 constexpr uint32_t HELPER_RESTARTS = 3;
 // The rescue's first failed step (its line in the helper's log has the value).
 constexpr uint32_t HELPER_EXIT_RESCUE_GAME = 10;        // OpenProcess

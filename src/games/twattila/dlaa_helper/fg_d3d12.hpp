@@ -173,6 +173,10 @@ struct FgWindow {
 
 class FrameGeneration12 {
  public:
+  // No Streamline is started in this process any more (Initialize): one had a device here, or this is a game session's
+  // last fresh helper (main.cpp). Process-wide: the helper makes a new object for each Streamline start.
+  inline static bool streamline_spent = false;
+
   // Streamline from `folder` and a D3D12 device on the game's GPU; false: unavailable (Status() says why).
   bool Initialize(IDXGIAdapter1* adapter, const std::wstring& folder) {
     if (failed_) return false;
@@ -180,11 +184,12 @@ class FrameGeneration12 {
     // Streamline once; a device that could not be made is tried again each second and at the next set (no new device is
     // made in this process while anything holds a removed one: MakeOwnDevice).
     if (!initialized_) {
-      // Streamline stopped after a GPU reset (Shutdown) and DLSS-G's runtime can stay loaded: it keeps the first
-      // sl.common's log callback (Streamline 2.14.16 commonEntry.cpp:1476) and calls it from slSetD3DDevice's NGX start, a
-      // call into freed memory once a new sl.common loads elsewhere. Then no second slInit here (one process's restart is
-      // outside Streamline's contract, ProgrammingGuide 2.15): a fresh helper takes it (main.cpp end_for_fresh_helper).
-      if (streamline_had_device_) {
+      // Streamline stopped after a GPU reset (Shutdown), and NVIDIA's runtimes stay loaded: each keeps the first sl.common's
+      // log callback (Streamline 2.14.16 commonEntry.cpp:1476) and calls it from the next NGX start in the process,
+      // slSetD3DDevice's or Ray Reconstruction's own (nvngx_dlss's, 12-24), but slShutdown freed sl.common and its log. So no
+      // second slInit here (one process's restart is outside Streamline's contract, ProgrammingGuide 2.15), and no
+      // Streamline in a helper that could not end for a fresh one after a loss (main.cpp end_for_fresh_helper).
+      if (streamline_spent) {
         return Fail("after a GPU reset, DLSS Frame Generation returns when the game restarts");
       }
       const std::wstring interposer = folder + L"\\sl.interposer.dll";
@@ -266,7 +271,7 @@ class FrameGeneration12 {
                             static_cast<uint32_t>(removed));
       return false;
     }
-    streamline_had_device_ = true;
+    streamline_spent = true;
     if (const sl::Result set = set_device_(device_.Get()); set != sl::Result::eOk) {
       return Fail(std::format("Streamline refused the D3D12 device ({})", sl::getResultAsStr(set)));
     }
@@ -1236,10 +1241,6 @@ class FrameGeneration12 {
   }
 
   HMODULE module_ = nullptr;
-  // A Streamline of this process was given a device, so DLSS-G's runtime can have stayed loaded past its stop (Initialize).
-  // Not asked by the DLL's name: one NVIDIA downloaded loads under another. Process-wide: the helper makes a new object for
-  // each Streamline start.
-  inline static bool streamline_had_device_ = false;
   PFun_slInit* init_ = nullptr;
   PFun_slShutdown* shutdown_ = nullptr;
   PFun_slIsFeatureSupported* is_supported_ = nullptr;
