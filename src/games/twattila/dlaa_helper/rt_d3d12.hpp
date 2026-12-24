@@ -7515,8 +7515,10 @@ class RtScene12 {
       const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 1000.f);  // [NV: RTXPT RTGI.hlsl:108]
       const float reflection_range = std::clamp(shared.rt_reflection_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 200.02019f);
       // The shine in ReSTIR PT's paths: asked, its textures there, the game's cube too, and in the Game's Look the lobes' mean weight. The
-      // cube may wait for the queue, so before anything of this list hangs on it.
-      const bool lobes_sent = pt_asked && !pt_hybrid && (reflection_flags & dlaa_bridge::RT_REFLECTION_UNIFIED) != 0 && specular_f0_ && reflection_
+      // cube may wait for the queue, so before anything of this list hangs on it. The guide in the traced lobe's unit too: the paths take
+      // its square as the lobe's width.
+      constexpr uint32_t SHINE_IN_PATHS = dlaa_bridge::RT_REFLECTION_UNIFIED | dlaa_bridge::RT_REFLECTION_LOBE_GUIDE;
+      const bool lobes_sent = pt_asked && !pt_hybrid && (reflection_flags & SHINE_IN_PATHS) == SHINE_IN_PATHS && specular_f0_ && reflection_
                               && ((reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0 || lobe_weight_) && environment_size_count[1] != 0
                               && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
       const bool environment = environment_sent && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);

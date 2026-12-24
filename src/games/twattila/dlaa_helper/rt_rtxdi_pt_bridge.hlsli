@@ -24,8 +24,9 @@
 //    with PT_BODY_POINTS=3 it runs from its rays' start, NVIDIA's (PT_LEAVING_PLACE);
 //  - [OURS OP-007] 35 the base colour of a primary without shine is at least 0.04 a channel (rt_pt_common.hlsli PtBaseColour);
 //  - [OURS OP-005] a path's surfaces are matte, until R-2386's materials; a primary shines where the add-on sends its F0 (PT_LOBES);
-//  - [OURS] a shiny primary has two skies: the game's ambient for the matte part, its reflection cube for the shine (PtSkies);
-//  - [OURS] what a sharp first ray meets has the screen's own colour where the screen shows that face (HitColour), until R-2386;
+//  - [OURS, TEMP until R-2383's environment map] a shiny primary has two skies: the game's ambient for the matte part, its
+//    reflection cube for the shine (PtSkies);
+//  - [OURS OP-003] what a sharp first ray meets has the screen's own colour where the screen shows that face (HitColour), until R-2386;
 //  - [OURS] 23 a path's surface has the base colour learned from the screen (HitAlbedo), until R-2386's textures;
 //  - [OURS] 41 the lights are points: the sun a direction without a disk, b4's local lights; NEE's weight is 1 (no ray
 //    meets one);
@@ -397,7 +398,9 @@ void PtWeigh(RAB_Surface surface, inout RTXDI_BrdfRaySample ray_sample) {
 
 // The sky a shiny primary's first ray brings along `direction`: `matte` the game's ambient, as every matte surface's (only where the
 // paths bring it, PT_FIRST_SKY), `shine` the cube the game's own reflections read, without fog, as theirs.
-// [OURS: NVIDIA's sample has one sky for both, RAB_PathTracer.hlsli:425-452; the game keeps two, an ambient and a reflection cube.]
+// [OURS, TEMP until R-2383's environment map: NVIDIA's path tracers have one sky for both, RTXDI FullSample RAB_PathTracer.hlsli:542-547;
+// the game keeps two, an ambient and a reflection cube. Nearest: NVIDIA's Godot fork 49a825d, raytracing_closest_hit_common_inc.glsl:
+// 575-610, where no path is traced.]
 void PtSkies(RAB_Surface surface, float3 direction, out float3 matte, out float3 shine) {
   matte = PT_FIRST_SKY ? SkyLight(PT_SKY_DIRECTION(direction), KeptShade()) * SkyCalibration(surface.normal) : 0.f;
   shine = PT_DIRECT_SKY ? 0.f : EnvironmentLight(direction);
@@ -627,7 +630,7 @@ float RAB_GetMISWeightForNEE(uint light, RAB_LightSample light_sample, float3 li
   return 1.f;
 }
 
-// No denoiser guides from the shift ([OURS] 28: no primary surface replacement).
+// No denoiser guides from the shift ([OURS OP-005] 28: no primary surface replacement).
 void RAB_LastBounceDenoiserCallback(float3 light_position, RAB_Surface surface, inout RAB_PathTracerUserData user_data) {}
 
 // This trace's light index as the last trace's or back (light_maps); -1: none. The sun is the sun.
@@ -754,7 +757,7 @@ bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out fl
 #include "Rtxdi/PT/PathTracerRandomContext.hlsli"
 #include "Rtxdi/PT/PathReconnectibility.hlsli"
 
-// No denoiser guides from the shift ([OURS] 28). The library calls it between a shift's joint and that joint's light, so it is also where
+// No denoiser guides from the shift ([OURS OP-005] 28). The library calls it between a shift's joint and that joint's light, so it is also where
 // a joint to the sky asks its receiver: a surface may be joined to the sky only where its own draw would have been, or the neighbour's
 // path comes on top of the pixel's own unjoined one. The library asks that for a joint in mid-path only (HybridShift.hlsli:205-212).
 // src: Lin et al. 2026, ReSTIR PT Enhanced, 4.2 ("The roughness threshold also handles reconnection to environment lights"), supplemental 4;
@@ -762,7 +765,7 @@ bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out fl
 void RAB_ReconnectionDenoiserCallback(RTXDI_PTReservoir neighbor_sample, RAB_Surface surface, inout RAB_PathTracerUserData user_data) {
   pt_sky_refused = false;
 #if !defined(MUTANT_SHINE_SKY_APART)
-  const float3 to_vertex = EyePlace(neighbor_sample.translatedWorldPosition) - surface.position;
+  const float3 to_vertex = EyePlace(neighbor_sample.translatedWorldPosition) - PT_LEAVING_PLACE(surface);
   const float vertex_distance = length(to_vertex);
   if (!PtShines(surface) || vertex_distance < 0.5f * RAB_DISTANT_LIGHT_DISTANCE) return;
   RTXDI_PathTracerRandomContext random = (RTXDI_PathTracerRandomContext)0;
@@ -923,6 +926,10 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       user_data.first_distance = hit ? query.CommittedRayT() : SKY_HIT_DISTANCE;
       user_data.first_matte = ray_sample.properties.IsDiffuse();
     }
+#if defined(PT_NRD)
+    // A sharp draw's too, whose segment stays the traced ray [NV: RTXDI FullSample PSRUtils.hlsli:167-170, :220-223: the first ray that is no mirror's].
+    if (primary && initial && sharp && !mirrored && hit && user_data.nrd_distance == PT_NRD_FAR) user_data.nrd_distance = query.CommittedRayT();
+#endif
     if (sky_only) break;
     SurfacePoint surface_point = (SurfacePoint)0;
     RAB_RayPayload payload = (RAB_RayPayload)0;
@@ -947,7 +954,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #if defined(PT_NRD)
         // The denoiser's distance: the pixel's own first ray's, of the first path whose first ray met something (spec:rtxdi@fdbd9b3:Samples/
         // FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:167-170, :220-223); the reuse rewrites it only behind a mirror (:88-91;
-        // TemporalResampling.hlsl:78), which these paths have none of.
+        // TemporalResampling.hlsl:78); behind one (PT_LOBES) it stays far here.
 #if defined(MUTANT_LAST_DISTANCE)
         if (initial) user_data.nrd_distance = payload.hit_distance;
 #else
@@ -1077,7 +1084,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     }
 #endif
     surface.transmittance = SurfaceTransmittance(SCENE_RECORD(query.CommittedInstanceID() + query.CommittedGeometryIndex()).z >> 16);
-    // What a sharp first ray meets is seen: the screen's colour where the screen shows that face [OURS, until R-2386 reads the hit's
+    // What a sharp first ray meets is seen: the screen's colour where the screen shows that face [OURS OP-003: until R-2386 reads the hit's
     // texture as NVIDIA does], else, as everywhere, a cell's.
     surface.albedo = sharp ? HitColour(surface.position, surface.normal) : HitAlbedo(surface.position, surface.normal);
 #if defined(PT_BODY_POINTS)
@@ -1166,7 +1173,7 @@ bool PtEndsInSky(RTXDI_PTReservoir reservoir) {
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:289-296, TemporalResampling.hlsl:75-79.
 float PtMovedDistance(RAB_Surface surface, RTXDI_PTReservoir reservoir, RAB_PathTracerUserData user_data) {
   if (reservoir.rcVertexLength != 2u) return user_data.first_distance;
-  return PtEndsInSky(reservoir) ? SKY_HIT_DISTANCE : distance(EyePlace(reservoir.translatedWorldPosition), surface.position);
+  return PtEndsInSky(reservoir) ? SKY_HIT_DISTANCE : distance(EyePlace(reservoir.translatedWorldPosition), PT_LEAVING_PLACE(surface));
 }
 
 #else

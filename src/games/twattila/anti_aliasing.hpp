@@ -3884,7 +3884,7 @@ inline void RewriteGuidesFrom(ID3D11DeviceContext* native, const std::array<ID3D
       // host that shares it. In the sun light draws' depth's format only (runtime.scene_depth), or CopyDepth would
       // make its copy again twice a frame (here and in Apply): Faded gives NVIDIA's then. No camera cut test here
       // (WriteMotion's): a cut's one frame takes the Constant end on the water while Ray Reconstruction resets.
-      if (target.texture && internal::WriteMotionOf(native, depth_view.Get(), target.uav.Get())) {
+      if (target.texture && internal::WriteMotionOf(native, depth_view, target.uav.Get())) {
         water_motion_view = target.srv.Get();
       }
     }
