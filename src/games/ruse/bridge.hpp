@@ -94,6 +94,9 @@ struct PassTiming {
 
 // The scene draws' samplers that take the texture bias (OnDraw): all but s13 to s15, the add-on's own texels.
 constexpr DWORD BIASED_SAMPLERS = 13;
+// What State::sampler_0 holds, in this order.
+constexpr std::array<D3DSAMPLERSTATETYPE, 6> SAMPLER_0_STATES = {D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER,
+                                                                 D3DSAMP_MAXANISOTROPY, D3DSAMP_MAXMIPLEVEL, D3DSAMP_ADDRESSV};
 
 struct State {
   bool enabled = false;  // the Anti-Aliasing row (restart)
@@ -119,6 +122,10 @@ struct State {
   // biased now and by how much. `sampler_hook`: SetSamplerState comes through SamplerBias (addon.cpp); without it no bias.
   std::array<DWORD, BIASED_SAMPLERS> game_sampler_bias = {};
   uint32_t game_samplers_set = 0;  // a bit each
+  // Sampler 0's other states as the game last set them (NoteSampler0; its device is a pure one, which answers no question about
+  // them), and whether it was seen setting each: the sprites' second texture is read as their first (ray_tracing.hpp).
+  std::array<DWORD, SAMPLER_0_STATES.size()> sampler_0 = {D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTEXF_LINEAR, 1, 0, D3DTADDRESS_WRAP};
+  uint32_t sampler_0_set = 0;  // a bit each
   float texture_bias = 0.f;
   bool texture_bias_logged = false;
   bool samplers_biased = false;
@@ -280,6 +287,9 @@ struct KeptState {
   std::array<ComPtr<IDirect3DSurface9>, 4> targets;
   ComPtr<IDirect3DSurface9> depth;
   D3DVIEWPORT9 viewport = {};
+  // The game's record of sampler 0: the pass's own SetSamplerState comes through NoteSampler0 too, the state block's doesn't.
+  decltype(State::sampler_0) sampler_0 = {};
+  uint32_t sampler_0_set = 0;
 };
 
 // A full-screen pass (W2) over all of `targets`, the first's size (`target_desc`): no depth, no blend. False: nothing changed.
@@ -294,6 +304,8 @@ inline bool BeginPass(IDirect3DDevice9* host, std::span<IDirect3DSurface9* const
   }
   host->GetDepthStencilSurface(kept->depth.GetAddressOf());
   host->GetViewport(&kept->viewport);
+  kept->sampler_0 = state.sampler_0;
+  kept->sampler_0_set = state.sampler_0_set;
 
   for (DWORD i = 0; i < kept->targets.size(); ++i) {
     host->SetRenderTarget(i, (i < targets.size()) ? targets[i] : nullptr);
@@ -313,6 +325,8 @@ inline bool BeginPass(IDirect3DDevice9* host, std::span<IDirect3DSurface9* const
 
 inline void EndPass(IDirect3DDevice9* host, const KeptState& kept) {
   kept.block->Apply();
+  state.sampler_0 = kept.sampler_0;
+  state.sampler_0_set = kept.sampler_0_set;
   for (DWORD i = 0; i < kept.targets.size(); ++i) {
     host->SetRenderTarget(i, kept.targets[i].Get());
   }
@@ -756,6 +770,15 @@ inline DWORD SamplerBias(DWORD sampler, DWORD game_bias) {
   state.game_samplers_set |= 1u << sampler;
   if (!state.samplers_biased) return game_bias;
   return std::bit_cast<DWORD>(std::bit_cast<float>(game_bias) + state.texture_bias);
+}
+
+// Sampler 0's filters and addressing as the game sets them (State::sampler_0), from the same hook.
+inline void NoteSampler0(D3DSAMPLERSTATETYPE type, DWORD value) {
+  const auto found = std::ranges::find(SAMPLER_0_STATES, type);
+  if (found == SAMPLER_0_STATES.end()) return;
+  const size_t index = found - SAMPLER_0_STATES.begin();
+  state.sampler_0[index] = value;
+  state.sampler_0_set |= 1u << index;
 }
 
 // The jitter coming or going: every sampler's bias with it.

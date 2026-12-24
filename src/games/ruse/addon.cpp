@@ -125,7 +125,11 @@ void OnLogResource(reshade::api::device* device, const reshade::api::resource_de
 void OnBridgeBindTargets(reshade::api::command_list* cmd_list, uint32_t count, const reshade::api::resource_view* targets,
                          reshade::api::resource_view depth_stencil) {
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d9) return;
-  ruse::bridge::NoteTargets((count > 0) ? targets[0].handle : 0u, depth_stencil.handle);
+  const uint64_t render_target = ((count > 0) ? targets[0].handle : 0u);
+  if (render_target != ruse::bridge::state.render_target) {
+    ruse::ray_tracing::CloseSpriteLayers(reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native()));
+  }
+  ruse::bridge::NoteTargets(render_target, depth_stencil.handle);
 }
 
 void OnBridgeBindViewports(reshade::api::command_list* cmd_list, uint32_t first, uint32_t count, const reshade::api::viewport* viewports) {
@@ -173,6 +177,7 @@ bool OnBridgeDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_co
     }
   }
   ruse::bridge::OnDraw(cmd_list, (shader != nullptr) ? shader->clip : 0);
+  ruse::ray_tracing::OnSpriteDraw(cmd_list);
   if (ruse::replay::state.enabled && scene_draw) {
     ruse::replay::Record(shader, index_count, first_index, vertex_offset);
   }
@@ -189,6 +194,7 @@ bool OnBridgeDraw(reshade::api::command_list* cmd_list, uint32_t, uint32_t, uint
   if (ruse::ray_tracing::state.guides) {
     ruse::ray_tracing::OnGuideDraw(cmd_list);
   }
+  ruse::ray_tracing::OnSpriteDraw(cmd_list);
   return false;
 }
 
@@ -449,8 +455,12 @@ HRESULT STDMETHODCALLTYPE DrawNativeIndexed(
 // Not inside a present: ReShade's own draws there (overlay, effects) set every sampler state too, and a state block puts
 // the game's back without a call through here, so the record would keep ReShade's 0 for the game's bias.
 HRESULT STDMETHODCALLTYPE SetNativeSamplerState(IDirect3DDevice9* native, DWORD sampler, D3DSAMPLERSTATETYPE type, DWORD value) {
-  if (type == D3DSAMP_MIPMAPLODBIAS && native == hooked_device && presenting_host == nullptr) {
-    value = ruse::bridge::SamplerBias(sampler, value);
+  if (native == hooked_device && presenting_host == nullptr) {
+    if (type == D3DSAMP_MIPMAPLODBIAS) {
+      value = ruse::bridge::SamplerBias(sampler, value);
+    } else if (sampler == 0) {
+      ruse::bridge::NoteSampler0(type, value);
+    }
   }
   return original_set_sampler_state(native, sampler, type, value);
 }
@@ -551,6 +561,8 @@ void OnDestroyGameSwapchain(reshade::api::swapchain* swapchain, bool) {
     // The Reset puts the samplers back to D3D9's defaults; the hooks' end has just given the game its own values.
     ruse::bridge::state.game_sampler_bias = {};
     ruse::bridge::state.game_samplers_set = 0;
+    ruse::bridge::state.sampler_0 = decltype(ruse::bridge::state){}.sampler_0;
+    ruse::bridge::state.sampler_0_set = 0;
   }
   frame_latched = false;
 }
@@ -699,6 +711,7 @@ void OnPresentFrame(
       ruse::replay::state.enabled = replay_before_stop;
     }
   }
+  ruse::ray_tracing::CloseSpriteLayers(presenting_host);
   ruse::bridge::OnPresent(presenting_host);
   const float multiplier = generation_sliders.frame_generation;
   twattila::frame_generation::Update({
@@ -1956,6 +1969,15 @@ void ConfigureAddon() {
       for (const auto& [hash, code] : ruse::ray_tracing::OBJECT_LIGHT_SHADERS) {
         custom_shaders[hash] = {.crc32 = hash, .code = code};
       }
+      // The sprites: their atlas's vertex shaders (and two models'), its second layer's pixel shaders and their own.
+      for (const std::span<const ruse::ray_tracing::PatchedShader> shaders :
+           {std::span<const ruse::ray_tracing::PatchedShader>(ruse::ray_tracing::UNIT_NORMAL_SHADERS),
+            std::span<const ruse::ray_tracing::PatchedShader>(ruse::ray_tracing::SPRITE_ATLAS_SHADERS),
+            std::span<const ruse::ray_tracing::PatchedShader>(ruse::ray_tracing::SPRITE_LIGHT_SHADERS)}) {
+        for (const auto& [hash, code] : shaders) {
+          custom_shaders[hash] = {.crc32 = hash, .code = code};
+        }
+      }
     } else if (ruse::ray_tracing::state.bounce) {
       for (const auto& [hash, code] : ruse::ray_tracing::GROUND_LIGHT_SHADERS) {
         custom_shaders[hash] = {.crc32 = hash, .code = code};
@@ -2198,6 +2220,9 @@ void ConfigureAddon() {
            {"ground light", ruse::ray_tracing::GROUND_LIGHT_SHADERS},
            {"ground light with guides", ruse::ray_tracing::GROUND_LIGHT_GUIDE_SHADERS},
            {"object light with guides", ruse::ray_tracing::OBJECT_LIGHT_SHADERS},
+           {"normals for the sprites", ruse::ray_tracing::UNIT_NORMAL_SHADERS},
+           {"sprite atlas", ruse::ray_tracing::SPRITE_ATLAS_SHADERS},
+           {"sprite light", ruse::ray_tracing::SPRITE_LIGHT_SHADERS},
            {"water reflections", ruse::ray_tracing::WATER_REFLECTION_SHADERS},
            {"water reflections with guides", ruse::ray_tracing::WATER_REFLECTION_GUIDE_SHADERS},
        }) {
