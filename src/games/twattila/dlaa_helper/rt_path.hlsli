@@ -442,8 +442,8 @@ static const float REUSE_RADIUS = 12.f;       // bounce texels
 #endif
 
 // The helper's own radiance cache [OURS: NVIDIA's form is SHaRC (NV: SHARC docs\Integration.md:1-3), which the SHaRC Radiance
-// Cache row runs for the Light Bounce and the reflections (rt_sharc_path.hlsli). That row is Experimental and off until its
-// pictures are judged in the game (R-2380), so this cache stays the default until then], and the learned lighting below (LIGHT_FIT_*) [OURS: it stands in for a hit surface's own material and light, which the addon
+// Cache row runs for the Light Bounce and the reflections (rt_sharc_path.hlsli), Attila 64's default. This cache then still gives
+// the hits off the screen their base colour (HitAlbedo), without that row their light too], and the learned lighting below (LIGHT_FIT_*) [OURS: it stands in for a hit surface's own material and light, which the addon
 // does not pass for surfaces nobody saw].
 static const uint CACHE_ENTRIES = 1u << 20;
 #if !defined(CACHE_PROBES)
@@ -460,6 +460,15 @@ static const float CACHE_LIFETIME = CACHE_LIFETIME_FRAMES;
 #else
 static const float CACHE_LIFETIME = 1800.f;
 #endif
+// The cache's room: when it fills, the cells unseen longest go first [NV: Binder, Fricke, Keller, Massively Parallel Path Space
+// Filtering 2019 (arXiv 1902.05942) 3.4.3: evicted by last access time; SHARC docs\Integration.md:196: a shorter life where the
+// table is too full]. Behind cache_owners' words stand the life in use (frames) and the cells by age: rt_cache_resolve counts one
+// entry in 64, the next frame's rt_cache_fill makes the life of it.
+// [OURS OP-398: the 40 %. At 40 % taken a window of 8 is full for 0.1 to 0.4 % of new cells, at 92 to 99 % for 65 to 94 %.]
+static const uint CACHE_ROOM = CACHE_ENTRIES * 4u;  // bytes
+static const uint CACHE_AGE_STEP = 64u;             // frames, and the shortest life [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:48]
+static const uint CACHE_AGES = 29u;                 // 29 x 64 frames: past CACHE_LIFETIME
+static const uint CACHE_COUNTED_MOST = CACHE_ENTRIES / 64u * 2u / 5u;
 #if defined(CONTROL_CACHE_NO_RELEARN)
 // R-963's control (lab only): no path leaves the cache out.
 static const float CACHE_RELEARN = 0.f;

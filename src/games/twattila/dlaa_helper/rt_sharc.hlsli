@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The helper's SHaRC radiance cache (SHaRC Radiance Cache, Experimental), compiled with NVIDIA's SHaRC 1.8.3 headers
+// The helper's SHaRC radiance cache (SHaRC Radiance Cache), compiled with NVIDIA's SHaRC 1.8.3 headers
 // (NVIDIA RTX SDKs License; build.ps1 fetches them into build\downloads\sharc at build time: not part of this file; the
 // helper's notices, credits.hpp, carry NVIDIA's sentence). A world hash grid of the light leaving surfaces (voxels
 // sharc_scene_scale's size, below), filled by sparse paths (rt_sharc_update.hlsl), merged with the frames before it
