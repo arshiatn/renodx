@@ -5,7 +5,7 @@
 #                                   game's root signatures resets the graphics card at its first draw, so d3d12 then does not run
 #   d3d11_before, d3d12_before      with -Control, the same add-on without d3d11_alone::Configure and its API checks. In d3d12 one
 #                                   tone mapper alone, nothing sent to the card
-# Without -Control, and for -Game twwarhammer2, twtroy, twpharaohdynasties (its shaders, waters and the readers of the particle layer):
+# Without -Control, and for -Game twwarhammer2, twwarhammer3, twtroy, twpharaohdynasties (its shaders, waters and the readers of the particle layer):
 # PASS: d3d12 = d3d12_plain in every picture, its chain left RGBA8, its root signatures the game's; CONTROL: in d3d11 the same add-on makes an HDR chain and other
 # pictures. Warhammer's cascades too (the test's setup bytes are its): 4 in d3d12 and, without the last session's answer that rays
 # shadow the sun, in d3d11_unanswered; 2 in d3d11.
@@ -13,14 +13,16 @@
 # an HDR one, some pictures not the game's, 2 cascades, the light meter's fix drawn. CONTROL: d3d12_before must fail that.
 # -Dump: the game's .cso folder (only read). -SkipBuild: the exe built before. RENODX_TW_TEST_STEP=build: the exe alone.
 param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Addon = '', [string]$Control = '',
-      [ValidateSet('twwarhammer', 'twwarhammer2', 'twtroy', 'twpharaohdynasties')][string]$Game = 'twwarhammer',
+      [ValidateSet('twwarhammer', 'twwarhammer2', 'twwarhammer3', 'twtroy', 'twpharaohdynasties')][string]$Game = 'twwarhammer',
       [string]$Dump = '', [switch]$SkipBuild, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 if ($Dump -eq '') { $Dump = "D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_${Game}_pack\cso" }
 # Hooked beside the replaced pixel shaders: a water, a sun, the particle layer's readers; then the light meter's compute shader.
+# Warhammer III's: object motion's five kinds, the particles' two, a sun, the campaign's; then the depth of field's compute shader.
 $hooked, $meterHash = @{
   twwarhammer = @('0x44B4A2F0', '0x230F2241'), '0x96BCFCBB'
   twwarhammer2 = @('0x8686041E', '0x060623DD'), '0xA50883CE'
+  twwarhammer3 = @('0x989BED69', '0xD409F9B5', '0x1B631922', '0x1405BFB4', '0x00203461', '0xA759AD5D', '0x43606BB8', '0x9EAD8951', '0x2F565F7A'), '0x2A0D335C'
   twtroy = @('0x50583F38', '0x0EFE48EB', '0x56D3757C', '0x0C12E608', '0xB18957BA', '0x36D6DB61', '0x510F88E4', '0x6A0A3F5D', '0x34E339A1'), '0xF9B80B32'
   twpharaohdynasties = @('0x4CA0D9CC', '0x24FD1318', '0x979C5DD9', '0x976C1C74', '0x3C41551E', '0x3348243E', '0xE6643826', '0x5237C183', '0xB2CE170B'), '0xBAF987B3'
 }[$Game]
@@ -76,9 +78,10 @@ foreach ($name in $arms.Keys) {
   Copy-Item -LiteralPath $exe -Destination $dir
   Copy-Item -LiteralPath $reshade -Destination (Join-Path $dir 'dxgi.dll')
   if ($library -ne '') { Copy-Item -LiteralPath $library -Destination (Join-Path $dir "renodx-$Game.addon64") }
+  $rows = if ($Game -eq 'twwarhammer3') { 'VfxParticleSmoothing=1', 'RayReconstructionParticleLayer=1' }  # its particle hooks' switches
   @('[ADDON]', 'DisabledAddons=', '[GENERAL]', 'EffectSearchPaths=', 'TextureSearchPaths=', 'PresetPath=.\ReShadePreset.ini', '[OVERLAY]', 'TutorialProgress=4',
     '[renodx]', 'SwapChainEncoding=0', "RaysShadowTheSun=$([int]($name -ne 'd3d11_unanswered'))", '[renodx-preset1]', 'tonemapper=3', 'peak_white_nits=1000', 'diffuse_white_nits=203', 'graphics_white_nits=203',
-    'RayTracedShadowCascades=1', 'RayTracedSunShadows=1', 'RayTracedSkipCascades=1', 'AntiAliasing=5', 'auto_exposure_meter_fix=1') |
+    'RayTracedShadowCascades=1', 'RayTracedSunShadows=1', 'RayTracedSkipCascades=1', 'AntiAliasing=5', 'auto_exposure_meter_fix=1') + $rows |
     Set-Content -LiteralPath (Join-Path $dir 'ReShade.ini') -Encoding ascii
   $lines = @(try { Invoke-OnCard (Join-Path $dir 'd3d12_mode.exe') (@($api, $dispatched) + $drawn) -Minutes 2 -VramGb 1 -RamGb 1.5 -NoLock:$NoLock } catch { "$_" })
   $exit = $LASTEXITCODE

@@ -1331,6 +1331,7 @@ namespace internal {
 // mask (FSR Reactive Particles).
 constexpr auto OnParticleComposite = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (rr_particle_layer_row == 0.f && rr_color_before_row == 0.f && fsr_reactive_row == 0.f) return {};
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
@@ -1411,6 +1412,7 @@ constexpr auto OnParticleComposite = []<typename Context>(Context& command) -> r
 // haze as the result has it; its input t3 has not [NV: DLSS-RR Integration Guide 310.9.16 3.4.13: both pictures aligned, 0 without blur].
 constexpr auto OnDepthOfField = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (rr_dof_guide_row == 0.f) return {};
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
@@ -1444,6 +1446,7 @@ constexpr auto OnDepthOfField = []<typename Context>(Context& command) -> renodx
 };
 
 constexpr auto OnTaa = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   if (twattila::frame_trace::Tracing()) {
     auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);

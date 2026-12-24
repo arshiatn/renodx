@@ -327,6 +327,7 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
     if (sprite && objects.device) objects.held[hash == SPRITE_COLOUR_PS ? 1 : 0].arguments.Reset();
     return {};
   }
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
@@ -396,6 +397,7 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
 // (its t0).
 constexpr auto OnMomentsCombine = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (smoothing_row == 0.f && edges_row == 0.f) return {};
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
@@ -411,6 +413,7 @@ constexpr auto OnMomentsCombine = []<typename Context>(Context& command) -> reno
 // Reconstruction's particle layer draws the same shader again). Without this frame's layers: the game's composite.
 constexpr auto OnComposite = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (smoothing_row == 0.f && edges_row == 0.f) return {};
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};

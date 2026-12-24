@@ -97,6 +97,8 @@
 ## Next release: notes draft
 
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Changed: the mod needs the game's DirectX 11 mode. In its DirectX 12 mode the picture now stays the game's own; before, the
+  game could freeze there. (Not run in game.)
 - Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
 - Changed: **Reset** also resets the four rows for half-size particles and particle trails. SDR, Recommended and preset Off leave
   them as you set them.

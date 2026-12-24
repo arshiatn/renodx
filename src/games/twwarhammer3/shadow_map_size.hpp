@@ -142,8 +142,9 @@ inline void AreaBound(ID3D11DeviceContext* native, float width, float height) {
   }
 }
 
-static bool OnCreateResource(reshade::api::device*, reshade::api::resource_desc& desc, reshade::api::subresource_data*, reshade::api::resource_usage) {
+static bool OnCreateResource(reshade::api::device* device, reshade::api::resource_desc& desc, reshade::api::subresource_data*, reshade::api::resource_usage) {
   if (made_size == GAME_SIZE || !IsMap(desc, GAME_SIZE)) return false;
+  if (device->get_api() != reshade::api::device_api::d3d11) return false;  // no rays there, and no hook sizes the viewports
   desc.texture.width = made_size;
   desc.texture.height = made_size;
   made_here = true;
