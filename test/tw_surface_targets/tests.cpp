@@ -25,14 +25,16 @@
 //   S5  nothing of ours is bound after the frame's present.
 //   S6  the drawn triangle's normal (dxbc.hpp FACE_TARGET) is there on 99.99 % of the pixels with a view depth of their own, looks to the
 //       camera, a card's mark stands on cards alone, and where a pixel and its four neighbours lie on one plane it is that plane's: at most
-//       5 % more than half a degree off. A kind of draw that is wrong throughout is a small part of the picture, so of each kind's shaders
-//       with 1000 or more such pixels alone: at most a tenth (as S2) off where the neighbours' normals are the pixel's own, a whole facet,
-//       and at most half off at all. Triangles smaller than a pixel have no plane among the pixels: they are off without a fault, but one by
-//       one, never as a facet. The shipped places' pass (rt_positions_eye) hands each on where the place is the draw's own, else 0 (99.99 %).
+//       5 % more than half a degree off. A kind of draw that is wrong throughout is a small part of the picture, so each kind's shaders are
+//       asked alone, in two ways. Where the four neighbours have the pixel's own normal within a quarter of a degree (a whole facet) that is
+//       the plane's: at most 1 % off. And where a tenth or more of a shader's pixels lie on such planes: at most a quarter of these off. Fewer
+//       than a tenth are the picture of triangles of 1 to 3 pixels, whose five pixels lie on one plane by chance: right normals are off there,
+//       half of them and more, but never as a facet. The shipped places' pass (rt_positions_eye) hands each on where the place is the draw's
+//       own, else 0 (99.99 %).
 //   Planted: the moving draws alone must fail S2; a pair from before a reader's pass bound again must fail S2 or S4 (told where the
 //   frame has such a pass: --rounds 2 with a sea); the rows of a camera that has turned one degree must be more than half a degree off on
-//   more than half of S6's planes; each kind's normals mirrored must fail its S6; places
-//   without the draws' words must hand on none.
+//   more than half of S6's planes; each kind's normals mirrored, all of them and every second pixel's, must fail its S6; places without the
+//   draws' words must hand on none.
 #define main replay_main
 #include "test/tw_d3d11_replay/replay.cpp"
 #undef main
@@ -984,20 +986,34 @@ struct Faces {
   size_t flat = 0;        // the neighbours to the left, right, above and below lie on one plane with it
   size_t off = 0;         // of them: more than half a degree from that plane's normal
   double sum = 0.0;       // the flat ones' angles, radians
-  std::map<std::string, std::map<uint32_t, std::array<size_t, 3>>> kinds;  // by the kind of draw and its pixel shader: flat pixels, those off, of these a whole facet
+  struct Shader {
+    size_t pixels = 0;  // with a normal
+    size_t flat = 0;
+    size_t off = 0;     // of the flat ones
+    size_t facets = 0;  // the flat ones whose four neighbours have the pixel's own normal within a quarter of a degree
+    size_t facets_off = 0;
 
-  // The shaders of `kind` whose form is wrong.
+    static constexpr size_t LEAST = 1000;  // fewer are not judged
+    [[nodiscard]] bool FacetsAsked() const { return facets >= LEAST; }
+    [[nodiscard]] bool FlatAsked() const { return flat >= LEAST && flat * 10 >= pixels; }
+    [[nodiscard]] bool Wrong() const { return (FacetsAsked() && facets_off * 100 > facets) || (FlatAsked() && off * 4 > flat); }
+  };
+  std::map<std::string, std::map<uint32_t, Shader>> kinds;  // by the kind of draw and its pixel shader
+
+  // The shaders of `kind` with wrong normals.
   [[nodiscard]] std::string Wrong(const std::string& kind) const {
     std::string wrong;
-    for (const auto& [shader, pixels] : kinds.at(kind)) {
-      if (pixels[0] >= 1000 && (pixels[2] * 10 > pixels[0] || pixels[1] * 2 > pixels[0])) wrong += std::format(" {:08X} ({} of {}, {} as a facet)", shader, pixels[1], pixels[0], pixels[2]);
+    for (const auto& [hash, shader] : kinds.at(kind)) {
+      if (shader.Wrong()) wrong += std::format(" {:08X}", hash);
     }
     return wrong;
   }
 };
 
-// `mirrored`: the kind of draw whose normals are read with x and y changed (the planted fault).
-static Faces JudgeFaces(const Plan& plan, const Pictures& plain, const Pictures& arm, const std::string& mirrored = {}) {
+enum class Mirrored : uint8_t { NONE, ALL, EVERY_SECOND };
+
+// `mirrored`: which normals of the draws of `mirrored_kind` are read with x and y changed (the planted faults).
+static Faces JudgeFaces(const Plan& plan, const Pictures& plain, const Pictures& arm, Mirrored mirrored = Mirrored::NONE, const std::string& mirrored_kind = {}) {
   // object_motion.hpp MotionKind's order.
   constexpr std::array<const char*, 9> KINDS = {"wind", "soldiers", "rigid", "deformed", "history", "sprites", "strips", "particles", "sea"};
   constexpr double HALF_A_DEGREE = 0.5 / 57.29577951;
@@ -1049,7 +1065,15 @@ static Faces JudgeFaces(const Plan& plan, const Pictures& plain, const Pictures&
       continue;
     }
     const std::string kind = (wrote != plan.draws.end() && wrote->second.row != nullptr ? KINDS.at(static_cast<size_t>(wrote->second.row->kind)) : "standing");
-    const Place normal = normal_of(kind == mirrored ? std::rotl(packed, 16) : packed);
+    auto& shader = faces.kinds[kind][pixel_shader];
+    ++shader.pixels;
+    // A neighbour is read as if it were of this kind too.
+    const bool planted = mirrored != Mirrored::NONE && kind == mirrored_kind;
+    const auto read = [&](size_t pixel) {
+      const bool here = planted && (mirrored == Mirrored::ALL || ((pixel % width) + (pixel / width)) % 2 == 0);
+      return normal_of(here ? std::rotl(arm.faces[pixel], 16) : arm.faces[pixel]);
+    };
+    const Place normal = read(at);
     faces.away += (dot(normal, *place) > 1e-3 * std::sqrt(dot(*place, *place)) ? 1u : 0u);
     std::array<std::optional<Place>, 4> beside = {place_of(at - 1), place_of(at + 1), place_of(at - width), place_of(at + width)};
     if (std::ranges::any_of(beside, [](const auto& one) { return !one.has_value(); })) continue;
@@ -1068,16 +1092,15 @@ static Faces JudgeFaces(const Plan& plan, const Pictures& plain, const Pictures&
     faces.sum += angle;
     const bool off = angle > HALF_A_DEGREE;
     faces.off += (off ? 1u : 0u);
-    auto& shader = faces.kinds[kind][pixel_shader];
-    ++shader[0];
-    if (!off) continue;
-    ++shader[1];
-    const Place own_normal = normal_of(packed);
-    const std::array<uint32_t, 4> packed_beside = {arm.faces[at - 1], arm.faces[at + 1], arm.faces[at - width], arm.faces[at + width]};
-    const bool facet = std::ranges::all_of(packed_beside, [&](uint32_t one) {
-      return one != 0 && one < dxbc::FACE_MARKS && dot(normal_of(one), own_normal) > std::cos(HALF_A_DEGREE);
-    });
-    shader[2] += (facet ? 1u : 0u);
+    ++shader.flat;
+    shader.off += (off ? 1u : 0u);
+    const std::array<size_t, 4> around = {at - 1, at + 1, at - width, at + width};
+    if (std::ranges::all_of(around, [&](size_t one) {
+          return arm.faces[one] != 0 && arm.faces[one] < dxbc::FACE_MARKS && dot(read(one), normal) > std::cos(HALF_A_DEGREE / 2.0);
+        })) {
+      ++shader.facets;
+      shader.facets_off += (off ? 1u : 0u);
+    }
   }
   return faces;
 }
@@ -1215,23 +1238,28 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
   Check(faces.flat != 0 && Percent(faces.off, faces.flat) <= 5.0, "S6 where five pixels lie on one plane it is that plane's",
         std::format("{:.3f} % of {} more than half a degree off, {:.5f} rad in the mean", Percent(faces.off, faces.flat), faces.flat, faces.sum / std::max<size_t>(faces.flat, 1)));
   for (const auto& [kind, shaders] : faces.kinds) {
-    std::array<size_t, 3> all = {};
-    size_t most = 0;  // flat pixels of one shader
-    for (const auto& [shader, pixels] : shaders) {
-      for (size_t index = 0; index < all.size(); ++index) all[index] += pixels[index];
-      most = std::max(most, pixels[0]);
-      if (pixels[1] != 0) std::printf("    %s, %08X: %zu of its %zu flat pixels off, %zu as a facet\n", kind.c_str(), shader, pixels[1], pixels[0], pixels[2]);
+    bool facets_asked = false;
+    bool flat_asked = false;
+    for (const auto& [hash, shader] : shaders) {
+      facets_asked = facets_asked || shader.FacetsAsked();
+      flat_asked = flat_asked || shader.FlatAsked();
+      if (shader.flat == 0) continue;
+      std::printf("    %s, %08X: %zu pixels, %zu flat (%.1f %%), %zu of them off (%.1f %%)%s; %zu as a facet, %zu of them off%s\n", kind.c_str(), hash, shader.pixels, shader.flat,
+                  Percent(shader.flat, shader.pixels), shader.off, Percent(shader.off, shader.flat), (shader.FlatAsked() ? "" : " NOT ASKED"), shader.facets, shader.facets_off,
+                  (shader.FacetsAsked() ? "" : " NOT ASKED"));
     }
-    std::printf("  %s: %zu of %zu flat pixels off, %zu as a facet (%.3f %% of all the flat ones are theirs)\n", kind.c_str(), all[1], all[0], all[2], Percent(all[0], faces.flat));
-    if (most < 1000) {
-      std::printf("  NOT JUDGED: S6 the normals of %s (no shader with 1000 flat pixels here)\n", kind.c_str());
+    if (!facets_asked && !flat_asked) {
+      std::printf("  NOT JUDGED: S6 the normals of %s (no shader with 1000 flat pixels it may be asked of)\n", kind.c_str());
       continue;
     }
     const std::string wrong = faces.Wrong(kind);
     Check(wrong.empty(), std::format("S6 no shader of {} has the wrong normals", kind), "wrong:" + wrong);
-    const Faces planted = JudgeFaces(plan, plain, ours, kind);
-    Check(!planted.Wrong(kind).empty(), std::format("PLANTED mirrored normals of {} must be found", kind),
-          std::format("{:.3f} % of the whole picture's off", Percent(planted.off, planted.flat)));
+    if (facets_asked) {
+      Check(!JudgeFaces(plan, plain, ours, Mirrored::ALL, kind).Wrong(kind).empty(), std::format("PLANTED mirrored normals of {} must be found", kind));
+    }
+    if (flat_asked) {
+      Check(!JudgeFaces(plan, plain, ours, Mirrored::EVERY_SECOND, kind).Wrong(kind).empty(), std::format("PLANTED every second normal of {} mirrored must be found", kind));
+    }
   }
   // What the rays get: the pass that makes their places hands each normal on where the place is of the draw's own view depth, else 0
   // (rt_positions.cs_5_0.hlsl `faces`). Not asked bit for bit: the shader compares the word in float32, OwnViewDepth in double, and the
