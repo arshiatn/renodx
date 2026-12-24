@@ -180,6 +180,10 @@ void ApplyResetPreset() {
       {"VfxSmokeAndDust", 1.f},
       {"VfxEffectMeshes", 1.f},
       {"VfxParticleFog", 1.f},
+      {"VfxHalfResolution", 0.f},
+      {"VfxFullResolutionEdges", 0.f},
+      {"VfxParticleSmoothing", 0.f},
+      {"VfxParticleSmear", 0.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
 }
