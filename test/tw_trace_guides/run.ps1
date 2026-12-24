@@ -96,12 +96,13 @@ $mutantList = @(
      New = 'const bool same_view = runtime.gbuffer_frame == runtime.frame && depth_texture == kept;' },
   @{ Name = 'M9'; File = 'anti_aliasing.hpp'; Kills = 'T3c'; Old = '  if (same_view && kept_this_frame) {'; New = '  if (same_view) {' },
   # The stencil read while the game has it as its target; the sun light draws' stencil at the reflection pass, before its water.
-  @{ Name = 'M10'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Old = "  const OutputsOff outputs_off(native);`n  ComPtr<ID3D11ShaderResourceView> game_stencil_slot;"
-     New = '  ComPtr<ID3D11ShaderResourceView> game_stencil_slot;' },
+  @{ Name = 'M10'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Old = "  const OutputsOff outputs_off(native);`n  std::array<ID3D11ShaderResourceView*, MODEL_VIEWS> game_model_views = {};"
+     New = '  std::array<ID3D11ShaderResourceView*, MODEL_VIEWS> game_model_views = {};' },
   @{ Name = 'M11'; File = 'anti_aliasing.hpp'; Kills = 'L3'
-     Old = 'ID3D11ShaderResourceView* const stencil = material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get());'
+     Old = '      material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get()),'
      New = @'
-static ComPtr<ID3D11Texture2D> first;
+[&]() -> ID3D11ShaderResourceView* {
+  static ComPtr<ID3D11Texture2D> first;
   static ComPtr<ID3D11ShaderResourceView> first_view;
   if (ID3D11ShaderResourceView* const now = material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get());
       runtime.objects.sun_guides_frame != runtime.frame) {
@@ -113,7 +114,8 @@ static ComPtr<ID3D11Texture2D> first;
     native->CopyResource(first.Get(), material_id::state.depth.Get());
     runtime.objects.device->CreateShaderResourceView(first.Get(), &view_desc, first_view.ReleaseAndGetAddressOf());
   }
-  ID3D11ShaderResourceView* const stencil = first_view.Get();
+  return first_view.Get();
+}(),
 '@ },
   # The lighting models at the sun draw with anti_aliasing's own device, which the first 3D frame has not got yet.
   @{ Name = 'M12'; File = 'anti_aliasing.hpp'; Kills = 'N1'; Old = 'material_id::Write(native, device.Get(), '
@@ -123,7 +125,10 @@ static ComPtr<ID3D11Texture2D> first;
   # A mark in the four bits the game's reflections ask for 1.
   @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' },
   # The guides without the skin bit: the sun's rays then skip skin turned away. Shader: the build that is made anew of the changed text.
-  @{ Name = 'M15'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1 S1'; Shader = 'aa_rr_guides_models'; Old = ' + (skin ? GUIDE_SKIN : 0.f)'; New = '' }
+  @{ Name = 'M15'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1 S1'; Shader = 'aa_rr_guides_models'; Old = ' + (sun_lit_skin ? GUIDE_SKIN : 0.f)'; New = '' },
+  # All skin marked, that without light too; and the guides without the sun.
+  @{ Name = 'M16'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = 'g_camera_position, 1.f) > 0.f;'; New = 'g_camera_position, 1.f) >= 0.f;' },
+  @{ Name = 'M17'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Old = ', dlaa_bridge::bridge.rt_sun.srv.Get()};'; New = ', nullptr};' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 

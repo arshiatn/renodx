@@ -15,8 +15,9 @@ float MaterialId(uint stencil) {
   return ((stencil & 0x20u) != 0u) ? 3.f : 0.f;
 }
 
-// The guides' normals carry this in their fourth channel beside NRD's id (aa_rr_guides.cs): skin, the pixels the game's skin model
-// lights (stencil & 3 = 3, tw_point_light.hlsli TW_POINT_LIGHT_SKIN) [NV: NRD-Sample Shared.hlsli:150 FLAG_SKIN].
+// The guides' normals carry this in their fourth channel beside NRD's id (aa_rr_guides.cs): skin the sun lights, turned from it too. Skin:
+// the pixels the game's skin model lights (stencil & 3 = 3) [NV: NRD-Sample Shared.hlsli:150 FLAG_SKIN]; lit: tw_sun_light.hlsli
+// SunLightWeight above 0 [NV: TraceOpaque.cs.hlsl:491].
 static const float GUIDE_SKIN = 4.f;
 
 // NRD's id out of that channel.

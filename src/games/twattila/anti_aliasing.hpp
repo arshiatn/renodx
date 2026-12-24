@@ -987,13 +987,16 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   });
   if (!single_sample) return false;
 #if defined(RENODX_TW_TRACED_GI_FORM)
-  // The game's stencil as it is now (the skin; the water drawn over it since): its texture may be the game's target here.
-  constexpr UINT STENCIL_SLOT = 11;  // aa_rr_guides.cs game_stencil
+  // The game's stencil as it is now (the skin; the water drawn over it since): its texture may be the game's target here. And the sun
+  // the rays take, for the skin it lights.
+  constexpr UINT MODEL_SLOT = 11;  // aa_rr_guides.cs game_stencil, rt_sun
+  constexpr UINT MODEL_VIEWS = 2;
   const OutputsOff outputs_off(native);
-  ComPtr<ID3D11ShaderResourceView> game_stencil_slot;
-  native->CSGetShaderResources(STENCIL_SLOT, 1, game_stencil_slot.GetAddressOf());
-  ID3D11ShaderResourceView* const stencil = material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get());
-  native->CSSetShaderResources(STENCIL_SLOT, 1, &stencil);
+  std::array<ID3D11ShaderResourceView*, MODEL_VIEWS> game_model_views = {};
+  native->CSGetShaderResources(MODEL_SLOT, MODEL_VIEWS, game_model_views.data());
+  const std::array<ID3D11ShaderResourceView*, MODEL_VIEWS> model_views = {
+      material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get()), dlaa_bridge::bridge.rt_sun.srv.Get()};
+  native->CSSetShaderResources(MODEL_SLOT, MODEL_VIEWS, model_views.data());
 #endif
   auto& bridge = dlaa_bridge::bridge;
   ComPtr<ID3D11ComputeShader> game_shader;
@@ -1092,7 +1095,10 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
     }
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
-  native->CSSetShaderResources(STENCIL_SLOT, 1, game_stencil_slot.GetAddressOf());
+  native->CSSetShaderResources(MODEL_SLOT, MODEL_VIEWS, game_model_views.data());
+  for (auto* view : game_model_views) {
+    if (view != nullptr) view->Release();
+  }
 #endif
   return true;
 }
@@ -1312,7 +1318,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       }
       // G-1 (d_r1994 9; ArmGuidesCheck) after an armed trace-point write this frame: the guides written again from the
       // kept channels into scratch textures, their digests against that write's (bar: normals, diffuse albedo and
-      // roughness equal; a difference names a G-buffer write between the trace point and the sun light draws). Its
+      // roughness equal; a difference names a G-buffer write between the trace point and the sun light draws, or, in the
+      // normals' skin bit, a sun or a camera that moved between them). Its
       // must-fail control, read first: the same from a scratch copy of channel 1 with one texel's bytes inverted (the
       // game's G-buffer untouched), whose normals digest must differ from the trace-point write's, else G-1 is VOID.
       // Printed, no bar: specular albedo (the trace point's had the frame before's camera) and the bridge's guides

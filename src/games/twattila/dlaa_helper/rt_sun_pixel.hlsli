@@ -112,7 +112,8 @@
   // the shading normal (the guides') faces away on a plain solid; cloth, leaves and near grass the game also lights from
   // behind trace. So does skin: its light reaches past the horizon (tw_sun_light.hlsli: the wrap light, the highlight, the lobe from
   // behind) [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:458, :491: the light tested is made with LIGHTING | SSS;
-  // RaytracingShared.hlsli:1263-1266: skin is not cut by its facing]; the guides carry the game's own skin bit. [OURS OP-277:
+  // RaytracingShared.hlsli:1263-1266: skin is not cut by its facing]; the guides carry a bit for the skin whose light, by the game's own
+  // formula, is not 0. [OURS OP-277:
   // what else the pixel shows is asked by one extra ray across its own surface, as `shown` above, its
   // record's kind and ShowsGrass; NVIDIA tests the unshadowed light's luminance, made of the material, and the G-buffer
   // here holds none.] R-2609: this ray meets leaves too, so the record tells them apart: what blocks the sun as a solid does
