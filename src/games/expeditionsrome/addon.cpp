@@ -193,6 +193,15 @@ renodx::utils::settings::Settings settings;
 void BuildRuntimeData() {
   custom_shaders = {
       UpgradeRTVShader(0x8533AF0C),         // fxaa00
+      UpgradeRTVShader(0xEB9439E9),         // fxaa, its qualities 4-6
+      UpgradeRTVShader(0x93D6EB9C),
+      UpgradeRTVShader(0xB8015D48),
+      UpgradeRTVShader(0x5B73FB8E),         // Unreal's spatial upscale below 100% without Temporal Upscaling, r.Upscale.Quality 0-5
+      UpgradeRTVShader(0xA4C19553),
+      UpgradeRTVShader(0x84DA2764),
+      UpgradeRTVShader(0x57192B01),         // the game's (3)
+      UpgradeRTVShader(0xD717153C),
+      UpgradeRTVShader(0xA9F442C3),
       UpgradeRTVShader(0x75751BBD),         // copy01 (viewport-clamped copy / upscale)
       UpgradeRTVShader(0xE6551133),         // copy00
       UpgradeRTVReplaceShader(0x4DF6E0CF),  // outline00 (post process material)
