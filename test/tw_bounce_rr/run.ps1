@@ -34,12 +34,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed (look key)' }
 # The mutants: the headers' copy (src\games and src\utils, src\mods: the C++ headers rt_scene.hpp reaches), one line
 # rewritten. Exactly one place must match, else the mutant tests nothing.
 $gate = 'RayTracedLightBouncePerPixel(aa->ray_reconstruction)'
-$smooths = 'return runtime.denoise && !(rays && dlaa_bridge::bridge.nrd_bounce);'
+$smooths = '!(rays && dlaa_bridge::bridge.nrd_bounce);'
 $mutants = [ordered]@{
   forced_on = 'rt_scene.hpp', $gate, 'RayTracedLightBouncePerPixel(true)'
   evaluated = 'rt_scene.hpp', $gate, 'RayTracedLightBouncePerPixel(dlaa_bridge::bridge.reconstructing)'
-  beside_nrd = 'light_bounce.hpp', $smooths, 'return runtime.denoise;'
-  screen_as_nrd = 'light_bounce.hpp', $smooths, 'return runtime.denoise && !dlaa_bridge::bridge.nrd_bounce;'
+  beside_nrd = 'light_bounce.hpp', $smooths, 'true;'
+  screen_as_nrd = 'light_bounce.hpp', $smooths, '!dlaa_bridge::bridge.nrd_bounce;'
 }
 $mutantRoot = Join-Path $testBuild 'mutant'
 foreach ($mutant in $mutants.GetEnumerator()) {
