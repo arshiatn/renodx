@@ -12,6 +12,10 @@
 // its gamma, the preset's cut on a dark tile, a shiny neighbour's sky taken by the matte ground, last frame's surface without its F0,
 // the hit distance of a pixel's own draw told for the path it took. The kernels without the shine's code (PT_MATTE) give every bit of
 // the whole ones' in a frame without it; planted fault: a frame with it runs them.
+//
+// Two programs. At 256 x 144 all of the above; two pixels side by side see their tile from ways far enough apart to show a fault of the
+// reuse between them (an unjoined draw: 1.05 there, 1.00 at 1280 x 720). At 1280 x 720 (PICTURE_LARGE) every tile's light, with 25 times
+// the paths a frame: the faint tiles' shine is 4 % of the light in a few of the draws, too noisy for LIMIT in 640 times at 256 x 144.
 
 #pragma once
 
@@ -24,6 +28,7 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,7 +44,8 @@ namespace tw_rt_pt {
 
 class ShineTest {
  public:
-  ShineTest(Gpu* gpu, std::string repository, std::string include) : gpu_(gpu), repository_(std::move(repository)), include_(std::move(include)) {}
+  // `set`: which seeds its light is judged with; another set asks the same code again.
+  ShineTest(Gpu* gpu, std::string repository, std::string include, uint32_t set) : gpu_(gpu), repository_(std::move(repository)), include_(std::move(include)), first_index_(500'000 + (set * 8 * 65'536)) {}
 
   void Run() {
     // The game's reflection cube, 2 from everywhere, and the lobes' mean weight.
@@ -50,10 +56,16 @@ class ShineTest {
     lobe_weight_ = gpu_->Texture(table::SIZE, table::SIZE, DXGI_FORMAT_R16_UNORM);
     gpu_->Fill(lobe_weight_.Get(), 0, table::TEXELS.data(), 2);
     if (!gpu_->Execute()) return Check(false, "Shine: the cube");
-    SumsAgree();
+    if (!LARGE_PICTURE) {
+      SumsAgree();
+    }
     Judge({.name = "a closed room", .room = true});
     Judge({.name = "a closed room, Game's Look", .room = true, .whole = false});
     Judge({.name = "open ground under two skies"});
+    if (LARGE_PICTURE) {
+      Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_F0_NO_GAMMA"});
+      return Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_REPLAY_2"});
+    }
     Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_MATTE"});
     Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_APART"});
     Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_REPLAY_2"});
@@ -71,6 +83,9 @@ class ShineTest {
   using Vector = std::array<double, 3>;
   static constexpr uint32_t FRAMES = 4;
   static constexpr double LIMIT = 0.01;
+  // The standard error a tile's light is judged with. At 1280 x 720 two sets of seeds then differ by less than a third of LIMIT: that is
+  // 2.4 times their difference's own error, 0.0014.
+  static constexpr double NOISE = LARGE_PICTURE ? 0.001 : LIMIT / 3.;
   // The regions: the ten tiles, the matte ground round them, and the first row's four where they are seen steeper than 45 degrees.
   static constexpr size_t TILES = 10;
   static constexpr size_t GROUND = TILES;
@@ -78,6 +93,8 @@ class ShineTest {
   static constexpr size_t REGIONS = STEEP + 4;
   static constexpr size_t DARK = 4;
   static constexpr size_t MIRROR = 5;  // F0 1, roughness 0
+  // The shine that LIMIT is asked of at 1280 x 720 alone: F0 0.04 at roughness 0 and 0.05, and the turned tile.
+  static constexpr bool Faint(size_t region) { return !LARGE_PICTURE && (region <= 1 || region == TILES - 1 || region == STEEP || region == STEEP + 1); }
 
   struct Case {
     std::string name;
@@ -180,7 +197,7 @@ class ShineTest {
     Check(worst < 1e-3, std::format("Shine, the test's own sums: 100 x 100 steps differ from 400 x 400 by at most {:.2e}", worst));
   }
 
-  static PictureCamera CameraAt(uint32_t frame) { return PictureCameraAt({0., 3., 0.}, 0.016 * (static_cast<double>(frame) - (FRAMES - 1)), -1.0); }
+  static PictureCamera CameraAt(uint32_t frame) { return PictureCameraAt({0., 3., 0.}, 4.096 / PICTURE_WIDTH * (static_cast<double>(frame) - (FRAMES - 1)), -1.0); }
 
   // The scene of a case with the module's inputs bound.
   bool Fill(Picture* picture, const Case& at) const {
@@ -238,33 +255,48 @@ class ShineTest {
     size_t none = 0;     // the distance 0, no light: every draw fell under the ground or the lobe's horizon, no ray left
     std::string first_wrong;
     double farthest = 0.;
-    const uint32_t most = at.mutant.empty() ? 640 : 16;
+    const uint32_t most = at.mutant.empty() ? (LARGE_PICTURE ? 2048 : 640) : 16;
     uint32_t seeds = 0;
+    std::vector<Row4> positions;  // the last camera's, the same for every seed
     while (seeds < most) {
       Chain chain(&picture);
       Set(at, &chain);
-      chain.Restart(500'000 + (seeds * 8));
+      chain.Restart(first_index_ + (seeds * 8));
       for (uint32_t number = 0; number < FRAMES; ++number) {
         if (!chain.WholeFrame(CameraAt(number))) return Check(false, "Shine, " + at.name + ": the passes");
       }
-      const std::vector<Row4> positions = picture.Positions();
       const std::vector<Row4> bounce = picture.Bounce();
       const std::vector<Row4> reflection = picture.Reflection();
       const std::vector<float> distances = picture.HitDistance();
       if (seeds == 0) {
+        positions = picture.Positions();
         const std::vector<Row4> normals = picture.Normals();
         const std::vector<uint8_t> roughness = picture.Roughness();
         const std::vector<std::array<uint8_t, 4>> strength = picture.SpecularF0();
-        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
-          const size_t region = RegionOf(positions[pixel]);
-          if (region == REGIONS) continue;
+        const auto view_from = [&](size_t pixel) {
           Vector view;
           for (size_t axis = 0; axis < 3; ++axis) view[axis] = double{last.eye[axis]} - positions[pixel][axis];
           const double length = std::sqrt(Dot(view, view));
           for (double& part : view) part /= length;
+          return view;
+        };
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          const size_t region = RegionOf(positions[pixel]);
+          if (region == REGIONS) continue;
+          const Vector view = view_from(pixel);
           Sent sent = {.matte = 1.};
           if (region != GROUND) {
-            sent = SentBy({normals[pixel][0], normals[pixel][1], normals[pixel][2]}, view, roughness[pixel] / 255., std::pow(strength[pixel][0] / 255., 2.2), 100);
+            // At 1280 x 720 a block of 5 x 5 pixels of one tile takes its middle one's sums: over it they are as good as straight.
+            constexpr size_t BLOCK = LARGE_PICTURE ? 5 : 1;
+            const size_t middle_x = (pixel % PICTURE_WIDTH / BLOCK * BLOCK) + (BLOCK / 2);
+            const size_t middle_y = (pixel / PICTURE_WIDTH / BLOCK * BLOCK) + (BLOCK / 2);
+            const size_t middle = (middle_y * PICTURE_WIDTH) + middle_x;
+            const size_t summed = (RegionOf(positions[middle]) == region) ? middle : pixel;
+            const auto [known, fresh] = sums_.try_emplace({summed, region});
+            if (fresh) {
+              known->second = SentBy({normals[summed][0], normals[summed][1], normals[summed][2]}, view_from(summed), roughness[summed] / 255., std::pow(strength[summed][0] / 255., 2.2), 100);
+            }
+            sent = known->second;
             // A mirror's path goes on for one bounce more: the wall's light, and what the wall sends of the next one's.
             const double light = at.room ? (roughness[pixel] == 0 ? 2. : 1.) : 2.;
             sent.shine = light * (at.whole ? sent.shine : sent.look);
@@ -314,8 +346,9 @@ class ShineTest {
       }
       ++seeds;
       if (at.mutant.empty() && seeds >= 16 && seeds % 16 == 0
-          && std::ranges::all_of(regions, [](const Region& region) {
-               return (!(region.matte[0] > 0.) || MeanOf(region.matte).error * 3. <= LIMIT * region.expected.matte) && (!(region.expected.shine > 0.) || MeanOf(region.shine).error * 3. <= LIMIT * region.expected.shine);
+          && std::ranges::all_of(regions, [&](const Region& region) {
+               const bool faint = Faint(static_cast<size_t>(&region - regions.data()));
+               return (!(region.matte[0] > 0.) || MeanOf(region.matte).error <= NOISE * region.expected.matte) && (faint || !(region.expected.shine > 0.) || MeanOf(region.shine).error <= NOISE * region.expected.shine);
              })) {
         break;
       }
@@ -337,7 +370,11 @@ class ShineTest {
         const double error = mean.error / expected;
         const std::string text = std::format("{}Shine, {}, {}: its {} is {:.4f} of the right light +- {:.4f} (limit {}; {} pixels, {} times)", at.mutant.empty() ? "" : at.mutant + ": ", at.name, NameOf(region), shine ? "shine" : "matte part", share, error, LIMIT, seen.pixels, seeds);
         if (at.mutant.empty()) {
-          Check(std::abs(share - 1.) <= LIMIT && error * 3. <= LIMIT, text);
+          if (shine && Faint(region)) {
+            Check(std::abs(share - 1.) <= LIMIT + (3. * error), text + ": within its noise, the limit is asked at 1280 x 720");
+          } else {
+            Check(std::abs(share - 1.) <= LIMIT && error * 3. <= LIMIT, text);
+          }
           continue;
         }
         std::printf("     %s\n", text.c_str());
@@ -596,6 +633,8 @@ class ShineTest {
   Gpu* gpu_;
   std::string repository_;
   std::string include_;
+  uint32_t first_index_;
+  mutable std::map<std::pair<size_t, size_t>, Sent> sums_;  // SentBy's by pixel and region, the same in every case
   ComPtr<ID3D12Resource> environment_, lobe_weight_;
 };
 

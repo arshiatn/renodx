@@ -1,6 +1,7 @@
 # The unified mode's ReSTIR PT module's settings and shared functions (tests.cpp: the gates): the settings on the CPU, the
-# rest on the graphics card, under the maintainer's shared GPU lock where there is one, a ticket a part, at most -AtOnce at a time. Three programs: the tests
-# (their shaders are kept: test\tw_shader_cache.hpp), CONTROL_PT_PARAMS_NONRR's and PICTURE_ODD's (part odd).
+# rest on the graphics card, under the maintainer's shared GPU lock where there is one, a ticket a part, at most -AtOnce at a time. Four programs: the tests
+# (their shaders are kept: test\tw_shader_cache.hpp), CONTROL_PT_PARAMS_NONRR's, PICTURE_ODD's (part odd) and PICTURE_LARGE's
+# (shine_large: its light at 1280 x 720, run with the part shine).
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Agility: the folder of the Agility SDK's D3D12Core.dll,
 # which the _omm form of the leaves with holes needs (without it Windows' own D3D12, and that form is not run). -Out: the
@@ -11,6 +12,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'nrd', 'shine', 'odd'
 $Parts = if ($Parts) { Get-PartNames $Parts $every } else { $every }
+$Parts = @($Parts | ForEach-Object { $_; if ($_ -eq 'shine') { 'shine_large' } })
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 if ($Rtxdi -eq '') { $Rtxdi = Join-Path $repairRoot 'build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd' }
@@ -26,7 +28,7 @@ if (-not $NoBuild) {
   }
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
-  foreach ($program in @(@('rt_pt', @()), @('rt_pt_control', @('/DCONTROL_PT_PARAMS_NONRR')), @('rt_pt_odd', @('/DPICTURE_ODD')))) {
+  foreach ($program in @(@('rt_pt', @()), @('rt_pt_control', @('/DCONTROL_PT_PARAMS_NONRR')), @('rt_pt_odd', @('/DPICTURE_ODD')), @('rt_pt_large', @('/DPICTURE_LARGE')))) {
     & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS @($program[1]) `
       -Wno-invalid-offsetof "-imsvc$Rtxdi\Include" "$PSScriptRoot\tests.cpp" "$Rtxdi\Source\ReSTIRPT.cpp" "$Rtxdi\Source\RtxdiUtils.cpp" `
       "/Fe:$($program[0]).exe" /link d3d12.lib dxgi.lib dxguid.lib
@@ -41,7 +43,7 @@ foreach ($program in 'rt_pt', 'rt_pt_control') {
 }
 '=== rt_pt on the graphics card'
 . (Join-Path $PSScriptRoot '..\tw_side_by_side.ps1')
-$runs = @($Parts | ForEach-Object { @{ Exe = Join-Path $Out $(if ($_ -eq 'odd') { 'rt_pt_odd.exe' } else { 'rt_pt.exe' }); Arguments = $repairRoot, $Bin, "$Rtxdi\Include", $_; Note = "tw_rt_pt $_ (GPU), limit $Hard s" } })
+$runs = @($Parts | ForEach-Object { @{ Exe = Join-Path $Out $(switch ($_) { 'odd' { 'rt_pt_odd.exe' } 'shine_large' { 'rt_pt_large.exe' } default { 'rt_pt.exe' } }); Arguments = $repairRoot, $Bin, "$Rtxdi\Include", $_; Note = "tw_rt_pt $_ (GPU), limit $Hard s" } })
 $index = 0
 Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 2 -RamGb 2 -Minutes ($Hard / 60) -Script $PSCommandPath | ForEach-Object {
   $part = $Parts[$index++]
