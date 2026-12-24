@@ -5237,6 +5237,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       Dispatch(native, objects.positions_shader.Get(), {depth, nullptr},
                {dlaa_bridge::bridge.rt_positions.uav.Get(), dlaa_bridge::bridge.rt_sun.uav.Get()}, &runtime.positions,
                sizeof(runtime.positions), (render_size[0] + 7) / 8, (render_size[1] + 7) / 8);
+      // It writes no normals: the last frame's off, the helper takes the neighbours' plane.
+      if (dlaa_bridge::bridge.rt_geo_normal.uav) {
+        native->ClearUnorderedAccessViewUint(dlaa_bridge::bridge.rt_geo_normal.uav.Get(), std::array<UINT, 4>{}.data());
+      }
     }
     // After rt_sun and the eye, which the maps are placed by.
     if (fog_smoke != nullptr && dlaa_bridge::bridge.rt_smoke_map.texture) {
