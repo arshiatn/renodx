@@ -4738,7 +4738,7 @@ static void TestRim(const std::string& before_folder) {
         UseTodayLightForms();
         if (pick) objects.lights.shader = pick;
       };
-      const auto written = totals([&] { REQUIRE(LightFrames(frame, std::span(&torch, 1), 4)); });
+      const auto written = totals([&] { REQUIRE(LightFrames(frame, std::span<const LightInstance>(&torch, 1), 4)); });
       use_light_forms = nullptr;
       size_t count = 0;
       for (UINT y = inside[1]; y < inside[3]; ++y) {
