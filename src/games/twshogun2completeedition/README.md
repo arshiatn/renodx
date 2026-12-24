@@ -819,7 +819,7 @@ glow meshes, point lights, distortion via Heat Haze) except rigidburning / rigid
   orthographic matrix), then a 24-sample comparison filter that wide (1-24 texels). Vogel disks turned per pixel (a
   still pattern since 2026-12-22; by the frame too only under Ray Reconstruction, shadow_noise_frame).
 - DLSS addon: Shadows > "Sun shadow softness (PCSS, experimental)", 0-5 degrees (the real sun 0.5), 0 the game's filter
-  (default; in no preset). ReShade.ini [Shogun 2 DLSS] SunShadowSoftness.
+  (default; Graphics 2 of 2's two buttons set it back to 0). ReShade.ini SunShadowSoftness.
 - GPU test (tools\shogun2\pcss_test.cpp, run on the src\games\twattila folder): fully shadowed and fully lit away
   from a caster's edge; penumbra 3 texels near the caster, 15 far from it; the same with reversed depth.
 
@@ -996,7 +996,7 @@ Checked against the game's own shaders (data\shaders.pack: bytecode and source):
 - Settings in the DLSS addon's overlay ("Ray Tracing"; ReShade.ini [Shogun 2 DLSS] RayTraced* / PathTracing*), read
   here; restart after turning on the first effect. Needs an RTX GPU and the Total War helper (renodx-tw-dlaa64.exe,
   D3D12\D3D12Core.dll) next to the addons (ray_tracing.hpp, twattila/rt_core.hpp).
-- The scene: every G-buffer draw of the main view (rt0-2 RGBA16F and the depth) streamed out through the game's own
+- The scene: every G-buffer draw of the main view (rt0-2, the add-on's RGBA16F copies of the game's 10- and 8-bit targets, and the depth) streamed out through the game's own
   vertex shaders (leaves alpha-tested against their diffuse alpha, units every frame), the camera from camera_VS_PS's
   uploads.
 - At the frame's first sun light draw: the sun and the trace. Ray-traced sun shadows and ambient occlusion reach
@@ -1301,7 +1301,7 @@ In-game Anti-aliasing: DLSS. The overlay tab "Shogun 2 DLSS" shows what the game
 ### v1 result (debug1), v2
 
 The hooks work (3840x2160 -> 3840x2160). The game passes jitter 0 to DLSS (camera +0x28 +0x394 / +0x398 x the
-size x 0.5 / -0.5, +0x1ad1745). Frame order: shadows (4096), G-buffer (rt0-2 RGBA16F + D24S8 at 3840x2160),
+size x 0.5 / -0.5, +0x1ad1745). Frame order: shadows (4096), G-buffer (rt0-2 RGBA16F, the HDR add-on's upgrade, + D24S8 at 3840x2160),
 lighting / screen-space compute (some at 1920x1080), fog, transparents, depth of field (compute), DLSS, bloom
 (1920 / 960), auto exposure, tonemap + flares + vignette, UI into its own target (and unit cards at 237x237), UI
 resolve: everything before DLSS is the 3D image, everything after it stays at the display size. The shaders already
