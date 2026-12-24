@@ -493,7 +493,7 @@ class Nrd12 {
     return history;
   }
   Kept Saved() const {
-    return {.frame_index = runs_, .last_frame = last_frame_, .last_width = last_width_, .last_height = last_height_,
+    return {.frame_index = (kept_history_ ? runs_ : 0u), .last_frame = last_frame_, .last_width = last_width_, .last_height = last_height_,
             .last_view_to_clip = last_view_.view_to_clip, .last_world_to_view = last_view_.world_to_view, .last_jitter = last_view_.jitter, .last_eye = last_view_.eye};
   }
   void Restore(const Kept& kept) {
@@ -501,6 +501,7 @@ class Nrd12 {
     // At most this many frames since its last reset: its frames after the first (a recording's fields hold no more; they
     // stay as they are so that the older recordings still fit).
     frames_since_reset_ = std::max(kept.frame_index, 1u) - 1;
+    kept_history_ = true;  // one without a history was saved as no run at all
     last_frame_ = kept.last_frame;
     last_width_ = kept.last_width;
     last_height_ = kept.last_height;
