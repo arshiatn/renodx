@@ -1095,9 +1095,13 @@ LightPick PickLocalLight(float3 surface, float3 normal, float u, out float total
 // reaches it.
 float3 LocalLight(float3 surface, float3 normal, float u) {
   float total;
-  const LightPick pick = PickLocalLight(surface, normal, u, total);
-  if (pick.weight <= 0.f || !LightReaches(surface, pick.direction, pick.light_distance)) return 0.f;
-  return pick.arriving * (total / pick.weight) * TorchFogLeft(LightReal(pick.index), surface + pick.direction * pick.light_distance, surface);
+  LightPick pick = PickLocalLight(surface, normal, u, total);
+  if (pick.weight <= 0.f) return 0.f;
+  // The fog on the light's way, worked out before the ray: nothing of it has to live across the ray [NV: dxvk-remix
+  // integrator_direct.slangh:134-135 does so with its lobes' weights; R-1952 here].
+  pick.arriving *= TorchFogLeft(LightReal(pick.index), surface + pick.direction * pick.light_distance, surface);
+  if (!LightReaches(surface, pick.direction, pick.light_distance)) return 0.f;
+  return pick.arriving * (total / pick.weight);
 }
 
 // Whether a shadow ray toward the sun leaves a surface facing `normal`: from its `surface` point, or from `behind` it where
@@ -1314,9 +1318,11 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
     const RTXDI_LocalLightSelectionContext cell =
         RTXDI_InitializeLocalLightSelectionContextReGIRRIS(rng, RegirLights(), RegirLightTiles(), regir, at);
     RTXDI_RandomSamplerState point_rng = RabSampler(seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT));
-    const LightPick pick = PickTorchLight(cell, surface, normal, rng, point_rng);
-    if (pick.weight <= 0.f || !LightReaches(surface, pick.direction, pick.light_distance)) return 0.f;
-    return pick.arriving * pick.weight * TorchFogLeft((ListedLightOf(pick.index, false).kind & TORCH_REAL) != 0u, surface + pick.direction * pick.light_distance, surface);
+    LightPick pick = PickTorchLight(cell, surface, normal, rng, point_rng);
+    if (pick.weight <= 0.f) return 0.f;
+    pick.arriving *= TorchFogLeft((ListedLightOf(pick.index, false).kind & TORCH_REAL) != 0u, surface + pick.direction * pick.light_distance, surface);
+    if (!LightReaches(surface, pick.direction, pick.light_distance)) return 0.f;
+    return pick.arriving * pick.weight;
   }
   return LocalLights(surface, normal, seed);
 }
@@ -1371,7 +1377,8 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
     }
     if (pick.weight <= 0.f) continue;
     if (real) {
-      if (LightReaches(surface, pick.direction, pick.light_distance)) sum += pick.arriving * weight * TorchFogLeft(true, surface + pick.direction * pick.light_distance, surface);
+      pick.arriving *= TorchFogLeft(true, surface + pick.direction * pick.light_distance, surface);
+      if (LightReaches(surface, pick.direction, pick.light_distance)) sum += pick.arriving * weight;
       continue;
     }
     float chance;
@@ -1419,11 +1426,10 @@ float3 NeeatTorchLight(float3 surface, float3 normal, float3 albedo, uint4 seed)
   for (uint ray = 0u; ray < NEEAT_RAYS; ++ray) {
     NeeatPick pick = NeeatPickLight(light_sampler, torches, rng);
     if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
+    pick.arriving *= TorchFogLeft((ListedLightOf(pick.light, false).kind & TORCH_REAL) != 0u, pick.light_point, surface);
     const float3 to_light = pick.light_point - surface;
     const float light_distance = length(to_light);
-    if (!LightReaches(surface, to_light / max(light_distance, 1e-6f), light_distance)) continue;
-    pick.arriving *= TorchFogLeft((ListedLightOf(pick.light, false).kind & TORCH_REAL) != 0u, pick.light_point, surface);
-    light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
+    if (LightReaches(surface, to_light / max(light_distance, 1e-6f), light_distance)) light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
   }
   return light;
 }
@@ -4251,6 +4257,7 @@ void ReuseTexel(uint2 id) {
         lamp_distance = length(to_point);
         toward_lamp = to_point / max(lamp_distance, 1e-6f);
       }
+      const float fog_left = TorchFogLeft(LightReal(picked), origin + toward_lamp * lamp_distance, origin);
       // A lamp point within LIGHT_RAY_FLOOR of the origin (or a NaN distance) gets no ray and is lit, the rule of
       // rt_lights' reach test (rt_lights.cs_6_5.hlsl:85) and DiVisible (rt_di_surface.hlsli); CONTROL_LAMP_FLOOR_UNLIT:
       // unlit there, as before (LAMP 1 MM RULE).
@@ -4261,9 +4268,7 @@ void ReuseTexel(uint2 id) {
 #endif
       // Its light over its odds (its luminance over the sum), and what the fog leaves of it; the ratio corrects the game's own
       // shadows, which know no fog.
-      if (lit && lights_mode != LIGHTS_RATIO_MODE) {
-        arriving += picked_light * (total / Luminance(picked_light) * TorchFogLeft(LightReal(picked), origin + toward_lamp * lamp_distance, origin));
-      }
+      if (lit && lights_mode != LIGHTS_RATIO_MODE) arriving += picked_light * (total / Luminance(picked_light) * fog_left);
     }
   }
   if (lights_mode == LIGHTS_RATIO_MODE) {

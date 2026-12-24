@@ -53,8 +53,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint ray = 0u; ray < NEEAT_RAYS; ++ray) {
       NeeatPick pick = NeeatPickLight(light_sampler, first, rng);
       if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
-      if (!DiVisible(origin, pick.light_point)) continue;
       pick.arriving *= TorchFogLeft(DiLightOf(pick.light, false).real, pick.light_point, first.surface.position);
+      if (!DiVisible(origin, pick.light_point)) continue;
       light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
     }
   }
