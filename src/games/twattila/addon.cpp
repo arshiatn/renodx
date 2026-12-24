@@ -3273,6 +3273,22 @@ void ConfigureAddon() {
     const auto reflections = twattila::feature_settings::SsrSettings(&shader_injection, &ssr_denoiser, ATTILA64);
     settings.insert(settings.end(), reflections.begin(), reflections.end());
   }
+  // Off until the maintainer has seen the picture pair (R-2522).
+  if constexpr (ATTILA64) {
+    settings.push_back(new renodx::utils::settings::Setting{
+        .key = "RayTracedSmokeTorchLevel",
+        .binding = &shader_injection.smoke_torch_level,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Stronger Torch Light on Smoke (Experimental)",
+        .section = twattila::feature_settings::AA_SECTION,
+        .tooltip = "Torches and fires light smoke and dust as strongly as in NVIDIA's RTX Remix: most smoke 11 times\n"
+                   "more, the smoke of some fires a tenth less.\n"
+                   "Needs Torch and Fire Light in Fog and Smoke above 0.",
+        .labels = {"Off", "On"},
+        .is_enabled = [] { return rt_sliders.light_glow > 0.f && rt_sliders.sun_shadows != 0.f && twattila::feature_settings::Upscaling(aa_sliders); },
+    });
+  }
   // Sharp Ray-Traced Reflections (Experimental, off: the game's look, also in Reset and every preset; ATN 2026-11-16):
   // ssr00 / ssr01 leave the reflections blur's roughness step at 0 where the rays reflect (test/tw_thrones_ssr part H).
   settings.push_back(new renodx::utils::settings::Setting{
@@ -5339,6 +5355,10 @@ bool AttachAddon() {
 #if defined(RENODX_TW_TRACED_GI_FORM)
   host.light_copy = __rt_light_copy;  // the light buffer's twin for the reflections' hits
 #endif
+  if constexpr (ATTILA64) {
+    host.fog_numbers = __rt_fog_numbers;  // the battle fog's numbers for the helper
+    host.fog_strength = &shader_injection.fog_strength;
+  }
   // aa_rr_guides' roughness: the traced lobe's linear roughness (R-2033).
   host.lobe_roughness_guide = true;
   if constexpr (ATTILA64) {
@@ -5424,6 +5444,11 @@ bool AttachAddon() {
   twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_BUILD_READERS);
+  if constexpr (ATTILA64) {
+    // After the readers' own hook, which also serves surface shaders.
+    twattila::rt_scene::InstallSmokeLight(twattila::rt_scene::PARTICLE_SHADOW_READERS);
+    twattila::rt_scene::InstallSmokeLight(twattila::rt_scene::PARTICLE_BUILD_READERS);
+  }
   for (const auto& water : WATER_SHADERS) {
     renodx::utils::command_action::Register(
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});

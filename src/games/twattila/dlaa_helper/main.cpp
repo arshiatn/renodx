@@ -1241,6 +1241,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       shared->rt_dynamic_uvs = scene->DynamicUvs();
     }
     if (version >= 23) shared->rt_nrd_off = scene->NrdOff();
+    if (version >= twattila::dlaa_bridge::RT_VOLUME_VERSION) {
+      shared->rt_volume_auto = scene->SmokeLightAuto();
+      std::atomic_ref(shared->rt_volume_frame).store(scene->SmokeLightFrame(), std::memory_order_release);
+    }
     if (version >= 32) {
       uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
 #if defined(RENODX_RRG)
@@ -2460,6 +2464,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 71) keep({shared->fg_haze});
       if (version >= 72) keep({shared->rt_late_depth, shared->rt_late_surface, shared->rt_late_visibility, shared->rt_late_tint});
       if (version >= twattila::dlaa_bridge::RT_BODIES_VERSION) keep({shared->rt_bodies_texture});
+      if (version >= twattila::dlaa_bridge::RT_VOLUME_VERSION) {
+        keep({shared->rt_volume_light[0], shared->rt_volume_light[1], shared->rt_volume_age[0], shared->rt_volume_age[1]});
+      }
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);
