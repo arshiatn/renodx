@@ -352,8 +352,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // stderr into the log (a /SUBSYSTEM:WINDOWS exe has none): a failed assert's expression, file and line (below). The
   // play and resident modes hold this log shut (kept_log, above), so their stderr stays unset; they reopen log_file into
   // their own logs (below).
-  if (log_file != nullptr) {
-    _dup2(_fileno(log_file), 2);
+  // stderr has no file number here (_NO_CONSOLE_FILENO, -2) until it is opened once: a _dup2 to 2 alone never reaches it.
+  if (FILE* reopened = nullptr; log_file != nullptr && _wfreopen_s(&reopened, L"NUL", L"w", stderr) == 0) {
+    _dup2(_fileno(log_file), _fileno(stderr));
   }
   LogWithTime(std::format("[TW DLAA helper] Started (game {}; fresh helpers before it {}).", game_id, restarts).c_str());
   wcsncpy_s(dump_path.data(), dump_path.size(), (folder + L"\\renodx-tw-dlaa64.dmp").c_str(), _TRUNCATE);
