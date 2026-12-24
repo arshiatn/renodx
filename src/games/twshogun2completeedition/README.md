@@ -327,6 +327,8 @@ patched by the DLSS addon), except:
 - 0x34ECD06E (sun shadow mask): the game builds Bend's light coordinate and dispatches for the full-size screen; its
   rays marched full-size pixels over the rendered depth (wrong direction / length = the extra shadows). Rays stay in
   full-size pixels, read the depth in the rendered part, each rendered pixel written once (integer middle pixel).
+  The game's own dispatch list rounds the light's pixel as Bend's does: with the sun just past the picture a line of
+  pixels at its edge can go without a ray for a frame. Left so (the other games' list is ours and cured, R-2922).
 - 0xA00FE3A3 (AO sweep): view positions from the screen UV (squeezed view). Now over the viewport; far depth outside.
 - Point lights, particle lights (fire light), ribbons: the CPU's g_viewport_offset_scale stays full screen; the
   camera's viewport instead.
