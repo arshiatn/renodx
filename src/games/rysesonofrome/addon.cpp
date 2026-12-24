@@ -2118,6 +2118,7 @@ bool BindTarget(reshade::api::device* device, ID3D11DeviceContext* context,
 }
 
 void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
+  if (swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   const std::scoped_lock lock(mutex);
   if (data.current.handle != 0u) data.old_buffers.push_back(data.current.handle);
   DestroyView();
