@@ -936,8 +936,15 @@ class RtScene12 {
     bakers_took += Clock::now() - bakers_started;
 #endif
     // Not for good: Windows refuses a process new devices for a while after GPU resets (ATN 2026-10-29: after four, "needs
-    // DXR 1.1"); tried again at the next set.
-    if (const HRESULT made = device_ ? S_OK : D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf())); FAILED(made)) {
+    // DXR 1.1"); made again (Refused).
+    // RENODX_TW_TEST_SCENE_REFUSED=<k> (tests): the process's first k are refused.
+    static std::atomic_long test_refusals = TestRemovalAt(L"RENODX_TW_TEST_SCENE_REFUSED");
+    const bool test_refused = test_refusals.fetch_sub(1, std::memory_order_relaxed) > 0;
+    if (test_refused) device_.Reset();
+    const HRESULT made = (test_refused ? DXGI_ERROR_DEVICE_REMOVED
+                                       : (device_ ? S_OK : D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf()))));
+    refused_ = FAILED(made);
+    if (refused_) {
       status_ = std::format("Ray tracing: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
       return false;
     }
@@ -3222,6 +3229,9 @@ class RtScene12 {
 
   // Its alpha-tested dynamic corners a request (rt_dynamic_uvs).
   [[nodiscard]] uint32_t DynamicUvs() const { return dynamic_uvs_; }
+
+  // Windows refused its device, which it may give a later object. Not a card without ray tracing: that one stays so.
+  [[nodiscard]] bool Refused() const { return refused_; }
 
   // The queue its requests go to (main.cpp's frame boundaries for Nsight Graphics).
   [[nodiscard]] ID3D12CommandQueue* Queue() const { return queue_.Get(); }
@@ -25184,6 +25194,7 @@ class RtScene12 {
   std::array<std::vector<BlasChunk>, 2> blas_pools_;
   size_t blas_chunks_logged_ = 0;  // their chunks at the last log line
   bool failed_ = false;
+  bool refused_ = false;
   std::atomic_bool request_failed_ = false;  // Lost (the worker sets it, main.cpp reads it)
   std::atomic_bool timed_out_ = false;       // TimedOut (likewise)
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)

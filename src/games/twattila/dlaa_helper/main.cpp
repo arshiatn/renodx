@@ -872,7 +872,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   std::chrono::steady_clock::time_point scene_making_said;  // when the log last had that it goes on (first: its start)
   bool scene_making_held = false;                           // a test holds it before its device
   SceneMaking scene_made;  // the last making taken
-  bool scene_tried = false;  // `scene` came from a making: a failed one is tried again inline when opened, as before
+  bool scene_tried = false;  // `scene` came from a making: none is started for it, but where Windows refused its device (refused_tried)
+  std::string scene_refusal;
   // Ray tracing's and Ray Reconstruction's devices let go after IDLE_RELEASE idle without a request of theirs
   // (gigabytes of the GPU's memory: 15 GB stayed after RT/PT was turned off, 7.5 GB with it never on, ATN 2026-11-01),
   // opened again with their next one (the addon then captures its scene again: rt_device). FSR's and XeSS's too. Frame
@@ -1447,7 +1448,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (scene_live && !stalled_scene && !replayable && !scene_tried && scene->Queue() == nullptr) {
       start_scene_making();
     }
-    if (!take_made_scene(false)) {
+    // One whose device Windows refused is made again on its own thread (refused_tried), never inside a request.
+    if (!take_made_scene(false) || (!replayable && scene->Refused())) {
       scene_open = false;
       rt_used = std::chrono::steady_clock::now();
       return;
@@ -1512,10 +1514,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       return;
     }
     take_made_scene(false);
-    LogWithTime(std::format("[TW DLAA helper] Ray tracing's device and pipelines made on their own thread in {} ms{}{}.", scene_made.ms,
-                            (warm_whole ? ", after its request stopped waiting" : ""),
-                            (scene_made.ready ? "" : " (" + scene->Status() + ")"))
-                    .c_str());
+    // A refused one is made again each second: its refusal is said once.
+    if (const std::string refusal = (scene->Refused() ? scene->Status() : std::string());
+        std::exchange(scene_refusal, refusal) != refusal || refusal.empty()) {
+      LogWithTime(std::format("[TW DLAA helper] Ray tracing's device and pipelines made on their own thread in {} ms{}{}.", scene_made.ms,
+                              (warm_whole ? ", after its request stopped waiting" : ""),
+                              (scene_made.ready ? "" : " (" + scene->Status() + ")"))
+                      .c_str());
+    }
     if (scene_wanted() && !scene_idle && shared->generation == opened_generation) {
       open_scene();
     }
@@ -2504,7 +2510,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const auto now = std::chrono::steady_clock::now();
     // A device refused while another's removed one is held (MakeOwnDevice): asked again each second, a next set may not
     // come (until then requests pass without them). Frame generation's unless its backend gave up on this GPU or
-    // driver.
+    // driver. Ray tracing's last: its making starts once the others have their devices.
     if (now - refused_tried > std::chrono::seconds(1)) {
       refused_tried = now;
       if (other_upscaler()) {
@@ -2516,6 +2522,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           && !(generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS ? generation->Failed()
                                                                              : proxy_generation->Failed())) {
         open_generation();
+      }
+      if (!replayable && scene->Refused() && scene_wanted() && !scene_idle && !scene_making.valid()) {
+        scene_tried = false;
+        open_scene();
       }
     }
     // Both let go after IDLE_RELEASE (a later battle, an alt-tab) and asked for again by this request (the Ray Reconstruction
