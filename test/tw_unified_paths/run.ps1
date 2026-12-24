@@ -165,8 +165,27 @@ $mutants = @(
   @{ N = 68; Gate = 13; File = 'rt_core.hpp'; What = 'the torches'' row not sent with the bounce'; Anchor = '((runtime.settings.path_torch_light || internal::TorchReal()) ?'
      Edit = '(((runtime.settings.path_torch_light && tw_unified_mutant != 68) || internal::TorchReal()) ?' },
   @{ N = 69; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Off left'; Anchor = '"RayTracedPathTorchLight", saved) && saved != 0.f;'
-     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' }
+     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' },
+  @{ N = 90; Gate = 11; File = 'graphics_page.hpp'; What = 'Faster AO there at Half Resolution'; Anchor = 'b.rt->ambient_quarter != 2.f && '
+     Edit = '(b.rt->ambient_quarter != 2.f || tw_unified_mutant == 90) && ' },
+  @{ N = 91; Gate = 7; File = 'graphics_page.hpp'; What = 'the torches'' look hidden in the mode without ray-traced shadows'
+     Anchor = 'return (rays() && b.rt->local_lights != 0.f) || unified_on();'
+     Edit = 'return (rays() && b.rt->local_lights != 0.f) || (unified_on() && tw_unified_mutant != 91);' },
+  @{ N = 92; Gate = 7; File = 'graphics_page.hpp'; What = 'their glow hidden there'; Anchor = 'return rays() || unified_on();'
+     Edit = 'return rays() || (unified_on() && tw_unified_mutant != 92);' },
+  @{ N = 93; Gate = 7; File = 'graphics_page.hpp'; What = 'the torches'' light from the bounce clickable beside their shadows from it'
+     Anchor = '!torch_di_on() && *b.light_ratio == 0.f;'; Edit = '!torch_di_on() && (*b.light_ratio == 0.f || tw_unified_mutant == 93);' },
+  @{ N = 94; Gate = 7; File = 'graphics_page.hpp'; What = 'the torches in the paths clickable at Real'
+     Anchor = 'return not_unified() && !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed);'
+     Edit = 'return not_unified() && (tw_unified_mutant == 94 || !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed));' },
+  @{ N = 95; Gate = 7; File = 'rt_scene.hpp'; What = 'the torches'' range clickable at Real'
+     Anchor = '!internal::torch_real_wanted.load(std::memory_order_relaxed);  // SettingsOf: real torches have no range'
+     Edit = '(tw_unified_mutant == 95 || !internal::torch_real_wanted.load(std::memory_order_relaxed));' },
+  @{ N = 96; Gate = 17; File = 'light_bounce.hpp'; What = 'noise that stands still under Ray Reconstruction'
+     Anchor = '(temporal || dlaa_bridge::bridge.reconstructing)'; Edit = '(temporal || (dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 96))' }
 )
+# More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
+$openedByTest = 'more_shadows', 'more_rt'
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {
   foreach ($mutant in $mutants) {
@@ -174,6 +193,13 @@ function Edit-Lines([string]$text, [string]$file) {
     $count = ([regex]::Matches($text, [regex]::Escape($mutant.Anchor))).Count
     if ($count -ne 1) { throw "mutant $($mutant.N): its line in $file found $count times (want 1): $($mutant.Anchor)" }
     $text = $text.Replace($mutant.Anchor, $mutant.Edit)
+  }
+  if ($file -eq 'graphics_page.hpp') {
+    foreach ($name in $openedByTest) {
+      $line = "static bool $name = false;"
+      if (([regex]::Matches($text, [regex]::Escape($line))).Count -ne 1) { throw "graphics_page.hpp: not found once: $line" }
+      $text = $text.Replace($line, "static bool& $name = tw_more_options_open;")
+    }
   }
   return $text
 }
@@ -194,7 +220,7 @@ $chain = $addon.Substring($first, $last - $first)
 $numbers = [regex]::Matches($chain, 'ClearSavedRows\((\d+), \{[^}]*\}, "Attila64SettingsRevision"|"Attila64SettingsRevision", (\d+)\);') | ForEach-Object { $_.Groups[1].Value + $_.Groups[2].Value }
 [IO.File]::WriteAllText((Join-Path $testBuild 'attila64_revisions.hpp'), (Edit-Lines $chain 'addon.cpp'), $utf8)
 $list = ($mutants | ForEach-Object { "X($($_.N), $($_.Gate), `"$($_.What)`")" }) -join ' '
-[IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_unified_mutant = 0;`n#define UNIFIED_MUTANTS(X) $list`ninline constexpr int ATTILA64_REVISIONS[] = {$($numbers -join ', ')};`n", $utf8)
+[IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_unified_mutant = 0;`ninline bool tw_more_options_open = false;`n#define UNIFIED_MUTANTS(X) $list`ninline constexpr int ATTILA64_REVISIONS[] = {$($numbers -join ', ')};`n", $utf8)
 
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
