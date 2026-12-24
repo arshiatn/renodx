@@ -967,7 +967,9 @@ int main(int argc, char** argv) {
     const auto river_roughness = [&](size_t index) { return (lane_river[index][0] != 0u) ? lane_rough[index] : lobe_roughness(lane_rough[index]); };
     expect_radiance(with + "REFLECT.river", river, guides ? 0.12f : 3.f, river_roughness);
     expect(with + "REFLECT.river.roughness", [&](size_t index) {
-      return positions[index][3] > 0.f && !(std::abs(decoded(river.normal_roughness[index])[3] - river_roughness(index)) <= 2e-3f);
+      // NRD keeps the normal's sign on the roughness, so hers is never below this [NV: NRD.hlsli _NRD_EncodeNormalRoughness101010].
+      constexpr float LEAST = 1.5f / 512.f;
+      return positions[index][3] > 0.f && !(std::abs(decoded(river.normal_roughness[index])[3] - std::max(river_roughness(index), LEAST)) <= 2e-3f);
     });
     staging.clear();
   }

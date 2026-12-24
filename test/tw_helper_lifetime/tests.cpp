@@ -891,8 +891,13 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     const std::string log = read_log();
     const auto has = [&](const char* text) { return log.find(text) != std::string::npos; };
     const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
+    // A block from before the masks' names gets no ray tracing (main.cpp scene_too_old): said, and nothing else goes wrong.
+    constexpr const char* TOO_OLD = "Ray tracing needs a newer version of this game's add-on";
+    const bool too_old = start.bridge_version != 0 && start.bridge_version < bridge_api::MASKS_VERSION;
+    if (too_old) Check(has(TOO_OLD), "an older addon's block: ray tracing needs a newer add-on, said");
     for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "could not be", "removed", "Fault ",
                                 "Stopped", "Ray tracing needs", "failed"}) {
+      if (too_old && std::strcmp(failure, "Ray tracing needs") == 0) continue;
       if (has(failure)) std::fprintf(stderr, "%s: the helper's log has \"%s\":\n%s\n", start.name, failure, log.c_str());
       Check(!has(failure), "no failed, refused or lost open");
     }

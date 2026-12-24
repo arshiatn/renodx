@@ -107,6 +107,7 @@ struct Remix {
 
   Remix(const wading::Size& of) : size(static_cast<int>(of.cells)), cell_size(static_cast<T>(of.metres)), state(size_t{of.cells} * of.cells), next(state.size()), slopes(state.size()) {}
 
+  // The places as Frame hands them to the card: 32-bit floats from the window's first cell.
   void Step(std::array<int, 2> origin, std::array<int, 2> old_origin, const std::vector<Disturbance>& disturbances) {
     const auto wrap = [&](int value) { return ((value % size) + size) % size; };
     const auto inside = [&](int x, int z, const std::array<int, 2>& window) { return x >= window[0] && z >= window[1] && x - window[0] < size && z - window[1] < size; };
@@ -133,8 +134,8 @@ struct Remix {
         velocity *= absorb;
         level *= absorb;
         for (const auto& [place, push] : disturbances) {
-          const double dx = x + 0.5 - place[0];
-          const double dz = z + 0.5 - place[1];
+          const double dx = x - origin[0] + 0.5 - static_cast<float>(place[0] - origin[0]);
+          const double dz = z - origin[1] + 0.5 - static_cast<float>(place[1] - origin[1]);
           if (std::abs(dx) > 5. || std::abs(dz) > 5.) continue;
           const T squared = static_cast<T>(((dx * dx) + (dz * dz)) / (1.5 * 1.5));
           if (squared < T(9)) velocity -= static_cast<T>(push) * (std::exp(T(-2) * squared) - (T(0.25) * std::exp(T(-0.5) * squared)));

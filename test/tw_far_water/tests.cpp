@@ -336,7 +336,7 @@ void FarTests() {
         light_sum += std::max(seen, 0.) * light_of;
         seen_sum += std::max(seen, 0.);
       }
-      if (seen_sum <= 0.) continue;
+      if (seen_sum > 0.) truth.push_back(light_sum / seen_sum);  // none: every facet of the pixel is seen from behind
 
       // The form in double, WaveWorks' lines with this filter.
       const auto layers = LayersAt((*place)[0] + scene.seen.position[0], (*place)[2] + scene.seen.position[2]);
@@ -366,7 +366,6 @@ void FarTests() {
       const Lobe read = Unpack(words[texel]);
       Lobe narrow = read;
       for (double& part : narrow.spread) part /= std::numbers::sqrt2;
-      truth.push_back(light_sum / seen_sum);
       form.push_back(LobeLight(view, exact, normal));
       card.push_back(LobeLight(view, read, normal));
       card_ggx.push_back(LobeLight(view, read, ggx));
@@ -379,7 +378,7 @@ void FarTests() {
     const auto text = std::format("B2 eye {:.0f} m, {:.0f} m away, {} pixels: light {:.3f} (spread {:.3f}), the form in double {:.3f} ({:.3f}), the facets {:.3f} ({:.3f})",
                                   each.eye, each.away, card.size(), card_mean, card_spread, form_mean, form_spread, truth_mean, truth_spread);
     const bool as_form = card.size() == 300 && std::abs(card_mean - form_mean) <= 0.02;
-    Bar(as_form && (!each.far_away || (std::abs(card_mean - truth_mean) <= 0.05 && card_spread - truth_spread <= 0.06)), text);
+    Bar(as_form && (!each.far_away || (truth.size() == 300 && std::abs(card_mean - truth_mean) <= 0.05 && card_spread - truth_spread <= 0.06)), text);
     if (!each.far_away) continue;
     size_t fault = 0;
     for (const auto* faulty : {&card_ggx, &card_narrow, &card_map}) {
@@ -396,7 +395,8 @@ void FarTests() {
 }
 
 void NearTests() {
-  LookFrom({EYE[0], SURFACE + 0.5, EYE[2]}, {0.5, -0.8, 0.2}, SURFACE - 1.5);
+  // High enough that the water of the whole picture is behind the near plane (1 m), at most 5.2 m away.
+  LookFrom({EYE[0], SURFACE + 1.5, EYE[2]}, {0.5, -0.8, 0.2}, SURFACE - 1.5);
   for (const uint32_t hash : builds::SHADERS) {
     NextFrame();
     ClearTargets();
