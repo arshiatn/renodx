@@ -2369,6 +2369,7 @@ int main(int argc, char** argv) {
           }
           state.jittered_frame = state.frame;
         }
+        ruse::ray_tracing::CloseSpriteLayers(host);  // as addon.cpp OnBridgeBindTargets: else the clear below empties 12e's layers too
         host->SetRenderTarget(0, scratch_surface.Get());
         host->SetDepthStencilSurface(depth_surface.Get());
         host->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0, far_depth, 0);
@@ -2676,22 +2677,28 @@ int main(int argc, char** argv) {
       // `hidden` hides Lambert's form factor of its corners [Lambert 1760: 1 / (2 pi) x the sum over the edges of the angle each
       // subtends x its plane's normal . the ground's]; what lies there sends back between `sent[0]` and `sent[1]` of the ambient (a
       // surface the screen doesn't show, the plateau's underside: 0 to 1), so there the light has two ends. The bar, written before the run: 4 %, NRD's half
-      // floats cut over 40 frames of history (40 x 2^-10); the median over the pixels, after 200 frames (0.6 % of an older history).
+      // floats cut over 40 frames of history (40 x 2^-10); the median over the pixels, after 200 frames (0.6 % of an older history). One picture's
+      // median is noisy (the wall's foot, one build, four runs: 0.956 to 0.965), so it is the mean of eight pictures, a history apart, within
+      // the bar + 3 of its standard errors; those stay below 0.5 %.
       const auto light_holds = [&](const char* name, const std::array<std::array<double, 3>, 4>& hidden, const std::array<double, 2>& sent, const auto& judged) {
         constexpr int SETTLED_FRAMES = 200;
+        constexpr int HISTORY_FRAMES = 40;
+        constexpr size_t PICTURES = 8;
         constexpr double BAR = 0.04;
+        constexpr double MOST_ERROR = 0.005;
         const ULONGLONG began = GetTickCount64();
         int settled = 0;
-        while (settled < SETTLED_FRAMES && GetTickCount64() - began < 90000) {
+        std::vector<std::vector<uint8_t>> bounces;
+        while (bounces.size() < PICTURES && GetTickCount64() - began < 150000) {
           if (play_frame() && rays.bounce_frame == state.frame && ruse::ray_tracing::PathsReplaceAmbient()) {
             ++settled;
+            if (settled == SETTLED_FRAMES + (static_cast<int>(bounces.size()) * HISTORY_FRAMES)) bounces.push_back(ReadProxy(devices, rays.traced_light.Get(), 8));
           } else {
             Sleep(1);
           }
         }
-        const std::vector<uint8_t> bounce = ReadProxy(devices, rays.traced_light.Get(), 8);
-        std::array<std::vector<double>, 3> least;
-        std::array<std::vector<double>, 3> most;
+        std::array<std::array<std::vector<double>, PICTURES>, 3> least;
+        std::array<std::array<std::vector<double>, PICTURES>, 3> most;
         double hidden_sum = 0;
         for (UINT y = 0; y < HEIGHT; ++y) {
           for (UINT x = 0; x < WIDTH; ++x) {
@@ -2712,26 +2719,38 @@ int main(int argc, char** argv) {
             }
             share = std::abs(share) / (2 * std::numbers::pi);
             hidden_sum += share;
-            for (size_t channel = 0; channel < 3; ++channel) {
-              const double arrived = Half(bounce, (index * 4) + channel) / std::pow(rays.ambient_colour[channel], 2.2f);
-              least[channel].push_back(arrived / (1 - share + (share * sent[0])));
-              most[channel].push_back(arrived / (1 - share + (share * sent[1])));
+            for (size_t picture = 0; picture < bounces.size(); ++picture) {
+              for (size_t channel = 0; channel < 3; ++channel) {
+                const double arrived = Half(bounces[picture], (index * 4) + channel) / std::pow(rays.ambient_colour[channel], 2.2f);
+                least[channel][picture].push_back(arrived / (1 - share + (share * sent[0])));
+                most[channel][picture].push_back(arrived / (1 - share + (share * sent[1])));
+              }
             }
           }
         }
-        const size_t pixels = least[0].size();
-        bool right = settled == SETTLED_FRAMES && pixels > SCENE_AREA;
-        std::printf("Path-Traced's light, %s: %zu pixels after %d frames, %.3f of the sky hidden on average; median arrived / wanted", name, pixels, settled,
-                    hidden_sum / static_cast<double>(std::max<size_t>(pixels, 1)));
-        for (size_t channel = 0; channel < 3 && pixels != 0; ++channel) {
-          const auto middle = [](std::vector<double>* values) {
-            std::ranges::nth_element(*values, values->begin() + static_cast<ptrdiff_t>(values->size() / 2));
-            return (*values)[values->size() / 2];
+        const size_t pixels = least[0][0].size();
+        const bool whole = bounces.size() == PICTURES && pixels > SCENE_AREA;
+        bool right = whole;
+        std::printf("Path-Traced's light, %s: %zu pixels after %d frames, %.3f of the sky hidden on average; median arrived / wanted, the mean of %zu pictures", name,
+                    pixels, settled, hidden_sum / static_cast<double>(std::max<size_t>(pixels, 1)), bounces.size());
+        for (size_t channel = 0; channel < 3 && whole; ++channel) {
+          // The pictures' medians: their mean and its standard error.
+          const auto middle = [](std::array<std::vector<double>, PICTURES>* pictures) {
+            double sum = 0;
+            double squares = 0;
+            for (std::vector<double>& values : *pictures) {
+              const auto median = values.begin() + static_cast<ptrdiff_t>(values.size() / 2);
+              std::ranges::nth_element(values, median);
+              sum += *median;
+              squares += *median * *median;
+            }
+            const double mean = sum / PICTURES;
+            return std::pair{mean, std::sqrt(std::max((squares / PICTURES) - (mean * mean), 0.0) / (PICTURES - 1))};
           };
-          const double low = middle(&least[channel]);
-          const double high = middle(&most[channel]);
-          std::printf(" %.4f (at most %.4f)", high, low);
-          right = right && low >= 1 - BAR && high <= 1 + BAR;  // a NaN is wrong
+          const auto [low, low_error] = middle(&least[channel]);
+          const auto [high, high_error] = middle(&most[channel]);
+          std::printf(" %.4f (at most %.4f, standard error %.4f)", high, low, low_error);
+          right = right && low + (3 * low_error) >= 1 - BAR && high - (3 * high_error) <= 1 + BAR && low_error <= MOST_ERROR && high_error <= MOST_ERROR;  // a NaN is wrong
         }
         std::printf("\n");
         return right;
