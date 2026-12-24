@@ -847,13 +847,12 @@ inline std::string HostState(ID3D11DeviceContext* native) {
     vertex_buffers[slot]->Release();
     first = false;
   }
-  ID3D11Buffer* index_buffer = nullptr;
+  ComPtr<ID3D11Buffer> index_buffer;
   DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
   UINT index_offset = 0;
-  native->IAGetIndexBuffer(&index_buffer, &index_format, &index_offset);
-  if (index_buffer != nullptr) {
-    text += std::format(R"(],"ib":[{},{},{}]}})", Index(Snapshot(native, index_buffer)), static_cast<int>(index_format), index_offset);
-    index_buffer->Release();
+  native->IAGetIndexBuffer(index_buffer.GetAddressOf(), &index_format, &index_offset);
+  if (const auto game = vertex_fetch::GameIndexBuffer({.buffer = index_buffer.Get(), .format = index_format, .offset = index_offset}); game.buffer != nullptr) {
+    text += std::format(R"(],"ib":[{},{},{}]}})", Index(Snapshot(native, game.buffer)), static_cast<int>(game.format), game.offset);
   } else {
     text += R"(],"ib":null})";
   }

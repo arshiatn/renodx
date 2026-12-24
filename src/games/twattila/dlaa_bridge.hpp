@@ -25,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <sstream>
 #include <thread>
@@ -519,20 +520,35 @@ inline bool OnNvidia() {
   return gpu_vendor.load(std::memory_order_relaxed) == 0x10DE;
 }
 
-// The game's GPU's vendor from its device (ReShade's proxy or not), once. RENODX_TW_FAKE_VENDOR (tests): another's.
-inline void ReadGpuVendor(ID3D11Device* device) {
-  if (gpu_vendor.load(std::memory_order_relaxed) != 0) return;
+// The PCI numbers of the GPU `device` (ReShade's proxy or not) was made on, asked anew at every call; none: 0, 0. RENODX_TW_FAKE_VENDOR and
+// RENODX_TW_FAKE_DEVICE (tests, hexadecimal): another's; a made-up vendor without a made-up device has the number 0, never the real card's.
+struct Gpu {
+  uint32_t vendor = 0;
+  uint32_t device = 0;
+};
+inline Gpu ReadGpu(ID3D11Device* device) {
   renodx::utils::directx::TryNativeFromReShadeProxy(&device);
   ComPtr<IDXGIDevice> dxgi_device;
   ComPtr<IDXGIAdapter> adapter;
   if (DXGI_ADAPTER_DESC description = {}; device != nullptr && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(dxgi_device.GetAddressOf())))
                                           && SUCCEEDED(dxgi_device->GetAdapter(adapter.GetAddressOf())) && SUCCEEDED(adapter->GetDesc(&description))) {
-    gpu_vendor.store(description.VendorId);
-    std::array<char, 16> fake = {};
-    if (GetEnvironmentVariableA("RENODX_TW_FAKE_VENDOR", fake.data(), static_cast<DWORD>(fake.size())) != 0) {
-      gpu_vendor.store(std::strtoul(fake.data(), nullptr, 16));
-    }
-    renodx::utils::log::i("[Total War] GPU vendor ", std::format("0x{:04X}", gpu_vendor.load()));
+    const auto fake = [](const char* name) -> std::optional<uint32_t> {
+      std::array<char, 16> text = {};
+      if (GetEnvironmentVariableA(name, text.data(), static_cast<DWORD>(text.size())) == 0) return std::nullopt;
+      return static_cast<uint32_t>(std::strtoul(text.data(), nullptr, 16));
+    };
+    const auto fake_vendor = fake("RENODX_TW_FAKE_VENDOR");
+    return {.vendor = fake_vendor.value_or(description.VendorId), .device = fake("RENODX_TW_FAKE_DEVICE").value_or(fake_vendor ? 0 : description.DeviceId)};
+  }
+  return {};
+}
+
+// The game's GPU's vendor from its device, once.
+inline void ReadGpuVendor(ID3D11Device* device) {
+  if (gpu_vendor.load(std::memory_order_relaxed) != 0) return;
+  if (const Gpu gpu = ReadGpu(device); gpu.vendor != 0) {
+    gpu_vendor.store(gpu.vendor);
+    renodx::utils::log::i("[Total War] GPU vendor ", std::format("0x{:04X}", gpu.vendor));
   }
 }
 

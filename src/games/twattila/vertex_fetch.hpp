@@ -46,6 +46,13 @@ constexpr std::array<D3D11_INPUT_ELEMENT_DESC, 2> NUMBER_LAYOUT = {{
     {.SemanticName = "FIRST", .SemanticIndex = 0, .Format = DXGI_FORMAT_R32_UINT, .InputSlot = FIRST_VERTEX_SLOT, .InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA, .InstanceDataStepRate = WHOLE_DRAW},
     {.SemanticName = "FIRST", .SemanticIndex = 1, .Format = DXGI_FORMAT_R32_UINT, .InputSlot = FIRST_ROW_SLOT, .InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA, .InstanceDataStepRate = WHOLE_DRAW},
 }};
+// With provoking_index.hpp's indices: a vertex' number is its triangle's, and this stream leads it to the game's vertex (meshoptimizer's `reorder`).
+constexpr UINT ORDER_SLOT = 18;
+constexpr std::array<D3D11_INPUT_ELEMENT_DESC, 3> ORDER_LAYOUT = {{
+    NUMBER_LAYOUT[0],
+    NUMBER_LAYOUT[1],
+    {.SemanticName = "ORDER", .SemanticIndex = 0, .Format = DXGI_FORMAT_R32_UINT, .InputSlot = ORDER_SLOT, .InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA},
+}};
 
 // Where a game draw's vertices (slot 0) and rows (slot 1) begin, as it binds and draws them. The row stride is the shader's (FetchInputs).
 struct Draw {
@@ -83,6 +90,29 @@ inline std::atomic<ID3D11InputLayout*> replaced_layout = nullptr;
 inline ID3D11InputLayout* GameLayout(ID3D11InputLayout* bound) {
   return (bound != nullptr && bound == number_layout.load(std::memory_order_relaxed) ? replaced_layout.load(std::memory_order_relaxed) : bound);
 }
+
+// The index buffer of the last soldier's draw with provoking_index.hpp's (object_motion.hpp; none: null), as it was bound, and the game's binding it
+// stands for: who reads the bound index buffer inside such a draw takes the game's, and leaves ours bound. Read and written on the immediate context's
+// thread; object_motion.hpp holds both buffers while they stand here.
+struct Bound {
+  ID3D11Buffer* buffer = nullptr;
+  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+  UINT offset = 0;
+};
+inline std::atomic<ID3D11Buffer*> order_indices = nullptr;
+inline std::atomic<ID3D11Buffer*> replaced_indices = nullptr;
+inline std::atomic<DXGI_FORMAT> replaced_index_format = DXGI_FORMAT_UNKNOWN;
+inline std::atomic<UINT> replaced_index_offset = 0;
+
+inline Bound GameIndexBuffer(const Bound& bound) {
+  if (bound.buffer == nullptr || bound.buffer != order_indices.load(std::memory_order_relaxed)) return bound;
+  return {.buffer = replaced_indices.load(std::memory_order_relaxed),
+          .format = replaced_index_format.load(std::memory_order_relaxed),
+          .offset = replaced_index_offset.load(std::memory_order_relaxed)};
+}
+
+// What numbers the soldiers' triangles on the game's card, for the settings page (graphics_page.hpp): the card (SV_PrimitiveID) or provoking_index.hpp.
+inline std::atomic_bool numbers_by_order = false;
 
 namespace internal {
 
@@ -160,15 +190,18 @@ inline size_t MoveInput(std::vector<uint32_t>* tokens, size_t at, size_t end, co
 // `vertex_stride` bytes in slot 0 and the rows of `row_stride` bytes in slot 1, each input by its element of the draw's input `layout`. Its own instructions stay as
 // they are, and its global flags too (whether the driver may merge a multiply and an add decides the last bit of a depth); its inputs become temporaries
 // loaded before them. Shader model 5.0 (raw loads, f16tof32); inputs left: NUMBER_LAYOUT's two, SV_InstanceID, SV_VertexID.
+// `ordered`: the vertex' place comes from ORDER_LAYOUT's third input instead of SV_VertexID, which `code` hands on as its triangle's number (AddDrawNumbers).
 // Empty: refused, the draw goes the game's way (malformed, not a vertex shader, no temporaries, SV_InstanceID not declared, an input by a computed index, the
-// views' slots in use, an input the layout lacks or has in a slot, step, format or place not listed here).
-inline std::vector<uint8_t> FetchInputs(std::span<const uint8_t> code, std::span<const D3D11_INPUT_ELEMENT_DESC> layout, UINT vertex_stride, UINT row_stride) {
+// views' slots in use, an input the layout lacks or has in a slot, step, format or place not listed here; `ordered` without SV_VertexID).
+inline std::vector<uint8_t> FetchInputs(std::span<const uint8_t> code, std::span<const D3D11_INPUT_ELEMENT_DESC> layout, UINT vertex_stride, UINT row_stride,
+                                        bool ordered = false) {
   using namespace internal;
   using dxbc::IMMEDIATE_SCALAR;
   using Kind = Format::Kind;
   constexpr uint32_t VERSION_5_0 = 0x00010050u;
   constexpr uint32_t FIRST_VERTEX = 0;  // the input registers
   constexpr uint32_t FIRST_ROW = 1;
+  constexpr uint32_t ORDER = 2;
   if (vertex_stride == 0 || vertex_stride % 4 != 0 || row_stride == 0 || row_stride % 4 != 0) return {};
   OpenShader shader;
   if (!Open(code, VERTEX_PROGRAM, &shader) || shader.temps_at == 0) return {};
@@ -179,6 +212,9 @@ inline std::vector<uint8_t> FetchInputs(std::span<const uint8_t> code, std::span
       {.name = "FIRST", .index = 0, .component_type = TYPE_UINT, .reg = FIRST_VERTEX, .mask = 0x1, .rw_mask = 0x1},
       {.name = "FIRST", .index = 1, .component_type = TYPE_UINT, .reg = FIRST_ROW, .mask = 0x1, .rw_mask = 0x1},
   };
+  if (ordered) {
+    inputs.push_back({.name = "ORDER", .index = 0, .component_type = TYPE_UINT, .reg = ORDER, .mask = 0x1, .rw_mask = 0x1});
+  }
   uint32_t temps = tokens[shader.temps_at];
   MovedInputs moved;
   std::vector<Element> loaded;
@@ -203,6 +239,7 @@ inline std::vector<uint8_t> FetchInputs(std::span<const uint8_t> code, std::span
     inputs.back().reg = reg;
   }
   const bool own_vertex_id = !vertex_id;
+  if (own_vertex_id && ordered) return {};
   if (own_vertex_id) {
     vertex_id = static_cast<uint32_t>(inputs.size());
     inputs.push_back({.name = "SV_VertexID", .system_value = VALUE_VERTEX_ID, .component_type = TYPE_UINT, .reg = *vertex_id, .mask = 0x1, .rw_mask = 0x1});
@@ -250,10 +287,11 @@ inline std::vector<uint8_t> FetchInputs(std::span<const uint8_t> code, std::span
   }
   if (!instance_id || ((declared >> *instance_id) & 1) == 0 || (!own_vertex_id && ((declared >> *vertex_id) & 1) == 0)) return {};
 
-  // imad places.x, v<vertex>.x, l(stride / 4), v<first vertex>.x; ishl places.y, places.x, l(2); the same for the instance's row in places.z
+  // imad places.x, v<vertex, or its place in the game's order>.x, l(stride / 4), v<first vertex>.x; ishl places.y, places.x, l(2); the same for the
+  // instance's row in places.z
   const uint32_t input_x = ComponentOperand(OPERAND_INPUT, 0);
   std::vector<uint32_t> loads = {
-      OP_IMAD | (9u << 24), MaskedOperand(OPERAND_TEMP, 0x1), places, input_x, *vertex_id, IMMEDIATE_SCALAR, vertex_stride / UNIT_BYTES, input_x, FIRST_VERTEX,
+      OP_IMAD | (9u << 24), MaskedOperand(OPERAND_TEMP, 0x1), places, input_x, (ordered ? ORDER : *vertex_id), IMMEDIATE_SCALAR, vertex_stride / UNIT_BYTES, input_x, FIRST_VERTEX,
       OP_ISHL | (7u << 24), MaskedOperand(OPERAND_TEMP, 0x2), places, ComponentOperand(OPERAND_TEMP, 0), places, IMMEDIATE_SCALAR, 2,
       OP_IMAD | (9u << 24), MaskedOperand(OPERAND_TEMP, 0x4), places, input_x, *instance_id, IMMEDIATE_SCALAR, row_stride / UNIT_BYTES, input_x, FIRST_ROW,
       OP_ISHL | (7u << 24), MaskedOperand(OPERAND_TEMP, 0x4), places, ComponentOperand(OPERAND_TEMP, 2), places, IMMEDIATE_SCALAR, 2};
@@ -312,6 +350,9 @@ inline std::vector<uint8_t> FetchInputs(std::span<const uint8_t> code, std::span
                    OP_DCL_RESOURCE_RAW | (3u << 24), 0x00107000u, RAW_ROWS,
                    dxbc::OP_DCL_INPUT | (3u << 24), MaskedOperand(OPERAND_INPUT, 0x1), FIRST_VERTEX,
                    dxbc::OP_DCL_INPUT | (3u << 24), MaskedOperand(OPERAND_INPUT, 0x1), FIRST_ROW});
+  if (ordered) {
+    AddDeclarations(&patched, dxbc::OP_DCL_INPUT, dxbc::OP_DCL_INPUT_SGV, {dxbc::OP_DCL_INPUT | (3u << 24), MaskedOperand(OPERAND_INPUT, 0x1), ORDER});
+  }
   if (own_vertex_id) {
     AddDeclarations(&patched, dxbc::OP_DCL_INPUT, dxbc::OP_DCL_INPUT_SGV, {dxbc::OP_DCL_INPUT_SGV | (4u << 24), MaskedOperand(OPERAND_INPUT, 0x1), *vertex_id, VALUE_VERTEX_ID});
   }

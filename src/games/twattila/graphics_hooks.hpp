@@ -44,6 +44,7 @@
 #include "./native_hook_lifetime.hpp"
 #include "./object_motion.hpp"
 #include "./rt_core.hpp"
+#include "./vertex_fetch.hpp"
 
 // Attila's Graphics (Experimental) in empire.retail.dll, found by byte patterns: the unit, tree, grass and animation
 // packing hooks, each scaled live by its slider. Rome II: the unit and dead unit hooks (its own patterns and offsets; trees and
@@ -1269,6 +1270,11 @@ inline void AddGrassDumpRows(ID3D11DeviceContext* context, const GrassDraw& draw
   DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
   UINT index_offset = 0;
   context->IAGetIndexBuffer(index_buffer.GetAddressOf(), &index_format, &index_offset);
+  if (const auto game = vertex_fetch::GameIndexBuffer({.buffer = index_buffer.Get(), .format = index_format, .offset = index_offset}); game.buffer != index_buffer.Get()) {
+    index_buffer = game.buffer;
+    index_format = game.format;
+    index_offset = game.offset;
+  }
   D3D11_BUFFER_DESC desc = {};
   if (instances != nullptr) instances->GetDesc(&desc);
   const uint32_t start = offsets[1] + (draw.first_instance * strides[1]);

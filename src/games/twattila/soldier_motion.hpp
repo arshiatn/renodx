@@ -64,7 +64,10 @@ struct PassShaders {
 // drew soldiers; `refuse`: that shader's numbers named other triangles than the drawn ones. `primitive_id`: where the pixel shader
 // reads SV_PrimitiveID itself instead, as NVIDIA's do (vk_lod_clusters render_raster.frag.glsl:198, gl_PrimitiveID).
 enum class PrimitiveId : uint8_t { NEVER, OTHER_CARDS, EVERY_CARD };
+// Where the triangle's number is its first corner's, from an index buffer of our own (provoking_index.hpp, for the cards where SV_PrimitiveID is slow).
+enum class ProvokingIndex : uint8_t { NEVER, LISTED_CARDS, EVERY_CARD };
 struct GeometryNumbers {
+  ProvokingIndex provoking = ProvokingIndex::NEVER;
   PrimitiveId primitive_id = PrimitiveId::NEVER;
   bool primitive_id_first = false;  // SV_PrimitiveID also while `find` has no answer yet (the add-on's default), not the vertex number
   uint32_t (*ask)(std::span<const uint8_t> vertex_shader) = nullptr;
@@ -297,8 +300,7 @@ inline HRESULT TakePage(ID3D11Device* device, ID3D11DeviceContext* native, uint6
 }
 
 // The triangle's number: its own as NVIDIA's, or its first vertex' [OURS: only behind a pixel shader that can not take SV_PrimitiveID
-// (none known) and with SoldierNumber=vertex, a test. Triangles may share that vertex; the published form without that, meshoptimizer
-// 1.3's meshopt_generateProvokingIndexBuffer (meshoptimizer.h:187-198), needs an index buffer of our own for each of the game's meshes].
+// (none known) and with SoldierNumber=vertex, a test. Triangles may share that vertex; the published form without that is provoking_index.hpp's].
 enum class NumberForm : uint8_t { VERTEX, PRIMITIVE };
 struct VertexLayout {
   UINT position = 0;  // four halves
@@ -324,7 +326,7 @@ struct Draw {
   VertexLayout layout;
   bool four_bones = false;
   NumberForm number = NumberForm::VERTEX;
-  bool by_geometry = false;  // `number` is a geometry shader's
+  bool by_geometry = false;  // `number` is not the raster's own: a geometry shader's or provoking_index.hpp's
   UINT page = NO_SLOT;
   UINT page_width = 0;
   D3D11_CULL_MODE cull = D3D11_CULL_BACK;  // as if clockwise were the front
@@ -367,6 +369,7 @@ struct NumberShaders {
     UINT row_stride = 0;
     ComPtr<ID3D11VertexShader> with_vertex_number;
     ComPtr<ID3D11VertexShader> with_record;
+    ComPtr<ID3D11VertexShader> with_order;  // NumberShaders::ordered: behind provoking_index.hpp's indices (none: refused, the draw numbered another way)
     std::atomic<State> state = State::WANTED;
   };
   struct Version {
@@ -391,6 +394,8 @@ struct NumberShaders {
   std::vector<Version*> wanted;  // under `mutex`
   std::vector<Version*> fetches_wanted;       // likewise, made after them
   ComPtr<ID3D11InputLayout> fetch_layout;     // likewise: vertex_fetch::NUMBER_LAYOUT, one for all; read once a Fetch is READY
+  ComPtr<ID3D11InputLayout> order_layout;     // likewise: vertex_fetch::ORDER_LAYOUT, for Fetch::with_order
+  bool ordered = false;                       // set before the first draw
   PTP_WORK worker = nullptr;     // none: made on the game's thread
 
   NumberShaders() = default;
@@ -453,15 +458,18 @@ inline bool MakeWanted(NumberShaders* shaders) {
                           .InstanceDataStepRate = element.step});
     }
     const auto [with_vertex_number, with_record] = WriteNumberedCodes(*version);
-    const auto make = [&](const std::vector<uint8_t>& numbered, ComPtr<ID3D11VertexShader>* shader) {
-      const std::vector<uint8_t> code = vertex_fetch::FetchInputs(numbered, elements, fetch.vertex_stride, fetch.row_stride);
+    const auto make = [&](const std::vector<uint8_t>& numbered, bool ordered, std::span<const D3D11_INPUT_ELEMENT_DESC> own_layout, ComPtr<ID3D11VertexShader>* shader,
+                          ComPtr<ID3D11InputLayout>* layout) {
+      const std::vector<uint8_t> code = vertex_fetch::FetchInputs(numbered, elements, fetch.vertex_stride, fetch.row_stride, ordered);
       if (code.empty() || FAILED(shaders->device->CreateVertexShader(code.data(), code.size(), nullptr, shader->GetAddressOf()))) return false;
       const std::unique_lock lock(shaders->mutex);
-      return shaders->fetch_layout
-             || SUCCEEDED(shaders->device->CreateInputLayout(vertex_fetch::NUMBER_LAYOUT.data(), static_cast<UINT>(vertex_fetch::NUMBER_LAYOUT.size()), code.data(), code.size(),
-                                                             shaders->fetch_layout.GetAddressOf()));
+      return *layout || SUCCEEDED(shaders->device->CreateInputLayout(own_layout.data(), static_cast<UINT>(own_layout.size()), code.data(), code.size(), layout->GetAddressOf()));
     };
-    const bool made = make(with_vertex_number, &fetch.with_vertex_number) && make(with_record, &fetch.with_record);
+    const bool made = make(with_vertex_number, false, vertex_fetch::NUMBER_LAYOUT, &fetch.with_vertex_number, &shaders->fetch_layout)
+                      && make(with_record, false, vertex_fetch::NUMBER_LAYOUT, &fetch.with_record, &shaders->fetch_layout);
+    if (made && shaders->ordered && !make(with_vertex_number, true, vertex_fetch::ORDER_LAYOUT, &fetch.with_order, &shaders->order_layout)) {
+      fetch.with_order.Reset();
+    }
     state.store((made ? NumberShaders::State::READY : NumberShaders::State::REFUSED), std::memory_order_release);
   } catch (...) {  // no memory; nothing thrown may leave a thread pool's callback
     state.store(NumberShaders::State::REFUSED, std::memory_order_release);
@@ -691,7 +699,7 @@ namespace internal {
 using CreateBufferFunction = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_BUFFER_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Buffer**);
 constexpr size_t CREATE_BUFFER_SLOT = 3;
 static std::atomic<ID3D11Device*> mesh_device = nullptr;  // the game's; null: nothing is changed
-// The vertex buffers as raw bytes too, the dynamic ones with them (vertex_fetch.hpp): NVIDIA's cards alone (HookMeshBuffers).
+// The vertex buffers as raw bytes too, the dynamic ones with them (vertex_fetch.hpp): NVIDIA's cards and those of provoking_index.hpp alone (HookMeshBuffers).
 static std::atomic_bool raw_vertices = false;
 static CreateBufferFunction original_create_buffer = nullptr;  // the slot's own
 // The same, there before the slot is changed and never taken away: other threads may be inside CreateMeshBuffer.

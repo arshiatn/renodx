@@ -2169,6 +2169,16 @@ class BoundInput {
   void ReadIndexBuffer() {
     if (!index_read_) {
       native_->IAGetIndexBuffer(&index_buffer, &index_format, &index_offset);
+      // The game's behind a soldier's draw: held as the bound one is.
+      if (const auto game = vertex_fetch::GameIndexBuffer({.buffer = index_buffer, .format = index_format, .offset = index_offset}); game.buffer != index_buffer) {
+        if (game.buffer != nullptr) {
+          game.buffer->AddRef();
+        }
+        index_buffer->Release();
+        index_buffer = game.buffer;
+        index_format = game.format;
+        index_offset = game.offset;
+      }
       index_read_ = true;
       return;
     }
@@ -2177,7 +2187,8 @@ class BoundInput {
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     UINT offset = 0;
     native_->IAGetIndexBuffer(buffer.GetAddressOf(), &format, &offset);
-    if (buffer.Get() != index_buffer || format != index_format || offset != index_offset) StateMismatch("the index buffer read once", shader_hash_);
+    const auto game = vertex_fetch::GameIndexBuffer({.buffer = buffer.Get(), .format = format, .offset = offset});
+    if (game.buffer != index_buffer || game.format != index_format || game.offset != index_offset) StateMismatch("the index buffer read once", shader_hash_);
   }
 
   BoundSlots<ID3D11Buffer, 4> vertex_buffers;

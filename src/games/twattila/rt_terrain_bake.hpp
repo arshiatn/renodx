@@ -44,6 +44,7 @@
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./texture_lod_bias.hpp"
+#include "./vertex_fetch.hpp"
 #endif
 
 // The terrain's material at ray hits (R-2386, W8). The game has no terrain draw that writes a material: layer boxes ADD
@@ -754,6 +755,11 @@ inline RockKey ReadRockKey(ID3D11DeviceContext* context, RockKey draw) {
   ComPtr<ID3D11Buffer> index_buffer;
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
   context->IAGetIndexBuffer(index_buffer.GetAddressOf(), &format, &draw.index_offset);
+  if (const auto game = vertex_fetch::GameIndexBuffer({.buffer = index_buffer.Get(), .format = format, .offset = draw.index_offset}); game.buffer != index_buffer.Get()) {
+    index_buffer = game.buffer;
+    format = game.format;
+    draw.index_offset = game.offset;
+  }
   // Compared within the frame only, never followed: the references go back.
   for (size_t slot = 0; slot < bound.size(); ++slot) {
     draw.vertex_buffers[slot] = bound[slot];
