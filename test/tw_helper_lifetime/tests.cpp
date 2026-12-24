@@ -14,6 +14,7 @@
 #include <cstring>
 #include <cwchar>
 #include <deque>
+#include <format>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -696,6 +697,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     Check(bridge_api::Prepare(game.device.Get(), 3840, 2160, first_guides, first_ray_tracing, DXGI_FORMAT_UNKNOWN, first_ray_tracing, start.upscaler,
                               bridge_api::FG_BACKEND_DLSS, 0, false, {.environment = start.cube || start.bridge_version != 0}),
           "the set published (the helper started)");
+    // An add-on older than the cut-outs' own masks (MASKS_VERSION) gets no rays: the helper says so, and answers the rest.
+    const bool too_old_for_rays = start.bridge_version != 0 && start.bridge_version < bridge_api::MASKS_VERSION;
+    const bool traced = start.ray_tracing && !too_old_for_rays;
     const auto read_log = [&] {
       std::string log;
       if (const HANDLE file = CreateFileW(log_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -877,7 +881,8 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after RT_REFLECTION_WHOLE on an R8_UNORM occlusion");
       }
     } else if (!start.idle_release) {
-      Sleep(4000);  // the warm done before the unload ends the helper
+      // The warm done before the unload ends the helper.
+      Reached([&] { return read_log().find("Warmed ahead (the helper's start): ") != std::string::npos; }, bridge.process);
     }
     bridge_api::Shutdown();
     CheckClosed();
@@ -894,10 +899,11 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     const auto has = [&](const char* text) { return log.find(text) != std::string::npos; };
     const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
     for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "could not be", "removed", "Fault ",
-                                "Stopped", "Ray tracing needs", "failed"}) {
+                                "Stopped", "failed"}) {
       if (has(failure)) std::fprintf(stderr, "%s: the helper's log has \"%s\":\n%s\n", start.name, failure, log.c_str());
       Check(!has(failure), "no failed, refused or lost open");
     }
+    Check(has("Ray tracing needs a newer version of this game's add-on") == too_old_for_rays, "ray tracing refused to an add-on without the masks, and to no other");
     if (start.bridge_version != 0) {
       // The view a page multiple: an older addon's own mapping ends there too. A block shorter than this helper's Shared:
       // read-only zeros after it up to the whole one's last 64 KiB granule; one whose last page holds it (v36): nothing.
@@ -976,7 +982,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       } else {
         Check(has(warm_line), "the warm at the helper's start");
         Check(has("start): Ray Reconstruction not asked") != reconstruction_wanted, "Ray Reconstruction warmed as asked");
-        Check(has(start.ray_tracing ? "on its own thread" : "ray tracing not asked"), "ray tracing warmed as asked, on its own thread");
+        Check(has(traced ? "on its own thread" : "ray tracing not asked"), "ray tracing warmed as asked, on its own thread");
       }
       Check(made_side_by_side("Opened side by side (a new set): ") == start.upgrade, "a new set made side by side only when the last one had neither");
       Check(made_side_by_side("Opened side by side (after 10 s idle): ") == start.idle_trace,
@@ -984,12 +990,12 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     }
     if (start.request && !start.replayable) {
       Check(has("Ray Reconstruction opened in") == reconstruction_wanted, "Ray Reconstruction opened by the first request");
-      Check(has("Ray tracing opened in") == start.ray_tracing, "ray tracing opened by the first request");
-      Check(!start.ray_tracing || number_after(log, "(device and pipelines ") <= 5, "the request's ray tracing open found its device made");
+      Check(has("Ray tracing opened in") == traced, "ray tracing opened by the first request");
+      Check(!traced || number_after(log, "(device and pipelines ") <= 5, "the request's ray tracing open found its device made");
       Check(has("first request answered in"), "the first request's line");
       // PKG-F F0: the memory lines at the opens and the first answer.
       Check(has("Memory at Ray Reconstruction opened: ") == reconstruction_wanted, "the memory line at Ray Reconstruction's open (F0)");
-      Check(has("Memory at ray tracing opened: ") == start.ray_tracing, "the memory line at ray tracing's open (F0)");
+      Check(has("Memory at ray tracing opened: ") == traced, "the memory line at ray tracing's open (F0)");
       Check(has("Memory at the set's first request answered: "), "the memory line at the first answer (F0)");
     }
     // PKG-F F0: a memory line at the helper's start, at each idle release, and only at events (never one a frame).
@@ -1077,9 +1083,14 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     run({.name = "an older addon's block (v42)", .bridge_version = 42});
     run({.name = "an older addon's block (v43)", .bridge_version = 43});
     run({.name = "an older addon's block (v46)", .bridge_version = 46});
+    // Those with the masks, the ones that still get rays.
+    for (uint32_t version = bridge_api::MASKS_VERSION; version < bridge_api::VERSION; ++version) {
+      const std::string name = std::format("an older addon's block (v{})", version);
+      run({.name = name.c_str(), .bridge_version = version});
+    }
     run({.name = "this addon's block with the game's environment", .cube = true});
     run({.name = "this addon's block without the environment, RT_REFLECTION_WHOLE asked", .r8_whole = true});
-    std::puts("PASS: real helper, older addons' blocks: their trace and paths requests answered, nothing past a view but zeros; the cube's "
+    std::puts("PASS: real helper, older addons' blocks: their requests answered (rays from v74 on), nothing past a view but zeros; the cube's "
               "size, count and refusal; RT_REFLECTION_WHOLE refused on R8_UNORM once, honoured on R16_FLOAT");
     return 0;
   }
