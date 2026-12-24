@@ -171,7 +171,7 @@ static void ForEachEffectType(const uint8_t* node, Visit&& visit) noexcept {
   for (uint32_t index = 0; index < capacity; ++index) {
     const uint8_t* slot = slots + (index * EFFECT_SLOT_BYTES);
     if (key_equal(slot, node + EFFECT_EMPTY_KEY) || key_equal(slot, node + EFFECT_DELETED_KEY)) continue;
-    const auto* type = *reinterpret_cast<const uint8_t* const*>(slot + EFFECT_SLOT_VALUE);
+    auto* type = *reinterpret_cast<uint8_t* const*>(slot + EFFECT_SLOT_VALUE);
     if (type != nullptr && !visit(type)) return;
   }
 }
