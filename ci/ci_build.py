@@ -1,4 +1,4 @@
-"""The steps of the ci_builds workflow: plan, tools, externals, build. Results are lines that start with "CI|".
+"""The steps of the ci_builds workflow: plan, wanted, tools, externals, build. Results are lines that start with "CI|".
 
 A step always exits 0, so that a red build is text and not a failed run: whoever asked reads the RESULT or BROKEN line."""
 import concurrent.futures
@@ -55,6 +55,16 @@ def plan():
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
         f.write(f"commit={r['commit']}\nmatrix={json.dumps([{'target': j['target'], 'arch': j['arch']} for j in r['jobs']])}\n")
     say('REQUEST', r['commit'], len(r['jobs']))
+
+
+def wanted():
+    """Is this request still wanted? The branch's newest dropped.txt names the ones that are not."""
+    git = ('git', '-C', os.path.join(ROOT, 'ci'))
+    subprocess.run([*git, 'fetch', '-q', '--depth', '1', 'origin', 'ci_builds'], check=True)
+    if os.environ['GITHUB_SHA'] in subprocess.run([*git, 'show', 'FETCH_HEAD:ci/dropped.txt'], check=True, capture_output=True, text=True).stdout:
+        raise SystemExit('dropped by the one who asked')
+    with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
+        f.write('go=yes\n')
 
 
 def tools():
@@ -266,7 +276,7 @@ def tests(arch, vs):
 
 
 try:
-    {'plan': plan, 'tools': tools, 'externals': externals, 'build': build}[sys.argv[1]]()
+    {'plan': plan, 'wanted': wanted, 'tools': tools, 'externals': externals, 'build': build}[sys.argv[1]]()
 except (Exception, SystemExit) as e:
     traceback.print_exc()
     say('BROKEN', sys.argv[1], type(e).__name__, str(e).replace('\n', ' ')[:400])
