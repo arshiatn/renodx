@@ -1317,7 +1317,8 @@ int ShotTest() {
 // The upscaler turned Off while the rays go on (OLD17 S1 + S2, 12-24), through the real helper with 2 s for its idle release: the traces of an
 // add-on that keeps its set (Ryse, Tales, Expeditions Rome, Shogun 2, Divinity 2) must not hold the upscaler's memory. Bars (before the
 // first run): with Ray Reconstruction still asked for, 5 s of traces let nothing of it go; after DropReconstruction it goes within 20 s.
-// DLSS alone goes within 20 s of traces too, but not in 5 s without any request, nor where the add-on says that it is still chosen.
+// DLSS alone goes within 20 s of traces too, but not in 5 s without any request, nor at the first trace after them (each frame asks for its
+// rays before DLSS), nor where the add-on says that it is still chosen.
 int IdleTest() {
   Game game;
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
@@ -1383,11 +1384,14 @@ int IdleTest() {
   bridge_api::DropReconstruction();
   Check(trace(20000, RECONSTRUCTION_GONE), "Ray Reconstruction let go although the rays go on");
   evaluate(&RECONSTRUCTION);
-  constexpr const char* DLSS_GONE = "DLSS let go: off for 10 s while others ask";
+  constexpr const char* DLSS_GONE = "DLSS let go: off for 10 s while the rays go on";
   evaluate(nullptr);
   Sleep(5000);
   Check(lines(DLSS_GONE) == 0, "DLSS stays while nothing at all is asked (a pause)");
+  bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = WIDTH, .height = HEIGHT});
+  get_past();
   evaluate(nullptr);
+  Check(lines("DLSS let go") == 0, "DLSS stays at the first frame after a pause, whose rays are asked for before it");
   Check(trace(20000, DLSS_GONE), "DLSS let go although the rays go on");
   evaluate(nullptr);
   bridge.shared->warm_features = bridge_api::WARM_DLSS;

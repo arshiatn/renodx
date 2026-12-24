@@ -914,8 +914,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   auto rr_used = rt_used;
   auto fg_used = rt_used;
   auto upscale_used = rt_used;
-  auto dlss_used = rt_used;
-  const std::array used_times = {&rt_used, &rr_used, &fg_used, &upscale_used, &dlss_used};
+  const std::array used_times = {&rt_used, &rr_used, &fg_used, &upscale_used};
+  // The first ray request since DLSS's last evaluation, or since a gap in them (a loading screen, a pause); none: DLSS ran since.
+  std::optional<std::chrono::steady_clock::time_point> rays_without_dlss;
   // What was made ahead for the addon's settings (WARM_*) and no request has come since: not idle while they still ask for it
   // (the first battle can come minutes after the menu).
   uint32_t warm_unused = 0;
@@ -1874,10 +1875,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const auto release_reason = [](std::chrono::steady_clock::time_point used) {
       return (used == std::chrono::steady_clock::time_point{}) ? "not asked by this set (another upscaler took over)" : "off for 10 s";
     };
-    // DLSS at another kind's request alone (never in a pause or an alt-tab, where nothing is asked): its game goes on without it.
-    if (super_resolution_ran && !woken && as_of - dlss_used > IDLE_RELEASE && (chosen_features() & twattila::dlaa_bridge::WARM_DLSS) == 0) {
-      release_super_resolution("off for 10 s while others ask", true);
-    }
     // Ray Reconstruction first: its NGX shutdown on this thread then runs before the scene's release starts beside it.
     // Chosen, its runtime and feature stay between battles (R-2431; made again: 1.5 s, the feature alone 0.13 to 0.22 s of the
     // game's thread) [NV: DLSS Programming Guide 310.9.16 5.5, a feature is released when it is no longer needed; RTX Remix
@@ -2586,7 +2583,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (shared->rt_request != 0 && scene_idle && shared->ray_reconstruction != 0 && reconstruction_idle) {
       make_side_by_side(true, true, "Opened side by side (after 10 s idle)", true);
     }
+    // DLSS turned Off by a game that keeps its set: only rays asked for all that time say so. A frame asks for its rays before DLSS, so the
+    // first request after a gap says nothing.
+    bool dlss_left = false;
     if (shared->rt_request != 0) {
+      if (!rays_without_dlss || now - rt_used > std::chrono::seconds(1)) {
+        rays_without_dlss = now;
+      }
+      dlss_left = super_resolution_ran && now - *rays_without_dlss > IDLE_RELEASE && (chosen_features() & twattila::dlaa_bridge::WARM_DLSS) == 0;
       rt_used = now;
       if (scene_idle) {
         scene_idle = false;
@@ -2862,7 +2866,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       set_status(reconstruction->Status().c_str());
       answer_reconstruction_refused(reconstruction->Refuses(reconstruction_key()));
     } else if (fence) {
-      dlss_used = now;
+      rays_without_dlss.reset();
       reconstruction->ReleaseFeature();
       const auto open = [&](uint64_t handle, ComPtr<ID3D11Texture2D>* texture) {
         return SUCCEEDED(device1->OpenSharedResource1(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(texture->GetAddressOf())));
@@ -2945,6 +2949,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // the made-again feature's flush held it ~91 ms).
     if (super_resolution_made_again) {
       release_super_resolution("its feature made again (the one before)", false);
+    }
+    if (dlss_left) {
+      release_super_resolution("off for 10 s while the rays go on", true);
     }
     take_shot();
     release_idle(last_request, false);
