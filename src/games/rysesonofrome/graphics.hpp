@@ -575,6 +575,7 @@ struct QualityCvar {
   float set_value = 0.f;  // as read back
   bool set = false;
   int reverts = 0;  // the game put its value back right after a set (VF_CHEAT cvars, every frame)
+  uint64_t set_frame = 0;  // present_frame at the last set
 };
 // Reverts after which a cvar is left alone (refused).
 constexpr int CVAR_REFUSED_REVERTS = 3;
@@ -3931,9 +3932,13 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
         // The game set its own (its spec, e.g. its menu): the new game's value. Its own value back right after a
         // set, again and again: refused (VF_CHEAT cvars are put back every frame, each time with a console error).
         if (entry.set && current != entry.set_value) {
-          if (!in_memory(entry) && current == entry.game_value
-              && ++entry.reverts >= CVAR_REFUSED_REVERTS) {
-            renodx::utils::log::w("[Ryse DLSS] ", entry.name, " refused: the game puts back ", current);
+          if (!in_memory(entry) && current == entry.game_value) {
+            // Later than right after the set: a level load or the game's menu, no refusal.
+            const bool at_once = present_frame.load(std::memory_order_relaxed) - entry.set_frame <= 2;
+            entry.reverts = (at_once ? entry.reverts + 1 : 0);
+            if (entry.reverts >= CVAR_REFUSED_REVERTS) {
+              renodx::utils::log::w("[Ryse DLSS] ", entry.name, " refused: the game puts back ", current);
+            }
           }
           entry.set = false;
         }
@@ -3967,6 +3972,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
           set(entry, desired);
           entry.requested = desired;
           entry.set_value = get(entry);
+          entry.set_frame = present_frame.load(std::memory_order_relaxed);
           entry.set = true;
         }
       }
@@ -4979,7 +4985,7 @@ inline void DrawGameSettings(bool experimental, bool advanced) {
     experimental_button("Reset##Experimental", "Every Experimental option back to the in-game setting (off), Light limit 512.",
                         false);
     ImGui::SameLine();
-    experimental_button("ATN's setting", "Every switch on (high quality shadows: extra cascades), Particle memory 16x, "
+    experimental_button("ATN's setting", "Every switch on but Enemies skip their taunt and Half-resolution particles, Particle memory 16x, "
                                          "particles: fire 2x, sparks 8x, smoke and dust 1.5x, blood 3x, other 1.5x, Light limit 512.",
                         true);
   } else {
@@ -5026,7 +5032,7 @@ inline void DrawGameSettings(bool experimental, bool advanced) {
     });
     OptionSlider(&option, locked, advanced);
   }
-  if (experimental && taa_frame.load(std::memory_order_relaxed) == UINT64_MAX) {
+  if (taa_frame.load(std::memory_order_relaxed) == UINT64_MAX) {
     ImGui::TextWrapped("They apply once the game draws its world with its Temporal Anti-Aliasing on.");
   }
 }

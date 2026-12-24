@@ -343,6 +343,15 @@ inline Applied Apply(ID3D11DeviceContext* context, const Settings& settings, ID3
                      ID3D11ShaderResourceView* ambient_visibility, bool replaces_ambient, bool replaces_sun) {
   using internal::objects;
   const bool clouds_drawn = std::exchange(objects.clouds_drawn, false);
+  if (settings.strength <= 0.f && objects.width != 0) {
+    // Off: their textures of the render size go.
+    objects.bend_depth_uav.Reset();
+    objects.bend_depth_srv.Reset();
+    objects.contact_uav.Reset();
+    objects.contact_srv.Reset();
+    objects.width = 0;
+    objects.height = 0;
+  }
   if (settings.strength <= 0.f && sun_visibility == nullptr && ambient_visibility == nullptr) {
     // Nothing to put in: the game's mask and occlusion are not held.
     objects.mask.Reset();
