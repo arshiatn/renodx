@@ -1656,7 +1656,7 @@ static float3 first_position;  // the first surface PathRadiance met: its exact 
 // 29 -> 36% occupancy), and since D-2 the paths' compute builds of one ray a texel too (at 128 registers they gained
 // nothing, gpu2_'s c3; at 96 they spill); the general build keeps registers. A thread's slot is its place in the group
 // (`group_slot`, rt_path.cs_6_5.hlsl's main), never its pixel's: a checkerboard's group covers 16 x 8 pixels, and pixels
-// 8 apart would share one. Its own slot, no barrier. [OURS: +3 KB
+// 8 apart would share one. Its own slot, no barrier. [OURS OP-348: +3 KB
 // a group (64 x 48 B) beside the driver's ~5 KB; NVIDIA's caution that group memory "can also set limits to the
 // occupancy" stands, D-2's Nsight gate D2-N decides.]
 struct UnseenSurface {
