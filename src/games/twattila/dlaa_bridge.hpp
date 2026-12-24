@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <format>
 #include <map>
 #include <memory>
@@ -43,6 +44,7 @@
 #include "../../utils/format.hpp"
 #include "../../utils/log.hpp"
 #include "./dlaa_bridge.h"
+#include "./dlaa_helper/rrg_marker.hpp"
 #include "./frame_trace.hpp"
 #include "./module_version.hpp"
 
@@ -107,6 +109,7 @@ struct TraceRequest {
   float grass_range = 0.f;  // Shared::rt_grass_range: grass (placed or drawn) farther (metres) out of the scene (0: all of it in)
   float units_range = 0.f;  // Shared::rt_units_range: RT_UNIT draws' instances farther (metres) out of the scene (0: all in)
   uint32_t scene_flags = 0;  // Shared::rt_scene_flags: RT_SCENE_*
+  bool lobe_guide = false;   // RT_SCENE_RAY_REGENERATION's trace and Light Bounce: the guides' roughness is RT_REFLECTION_LOBE_GUIDE's
   uint32_t di_flags = 0;     // Shared::rt_di_flags: RT_DI_LIGHTS when this frame asks Path-Traced Torch Light
   std::span<const RtLight> all_lights;  // v46, Torch and Fire Lights "All": RT_LISTED_LIGHTS at most; empty: only `lights`
   bool lights_for_smoke = false;        // v75: all_lights are for the smoke's store alone (RT_LIST_SMOKE)
@@ -573,6 +576,11 @@ inline std::wstring HelperPath() {
   return path.substr(0, path.find_last_of(L"\\/") + 1) + L"renodx-tw-dlaa64.exe";
 }
 
+// The file that says what the helper at `helper_path` was doing in AMD's Ray Regeneration (there on an AMD card alone).
+inline std::filesystem::path RayRegenerationMarker(const std::filesystem::path& helper_path) {
+  return helper_path.parent_path() / dlaa_helper::RrgMarker::FILE_NAME;
+}
+
 inline bool Fail(const std::string& status) {
   bridge.failed = true;
   bridge.status = status;
@@ -629,6 +637,7 @@ inline void StopSession() {
     WaitForSingleObject(bridge.watcher, INFINITE);
     CloseHandle(std::exchange(bridge.watcher, nullptr));
   }
+  const bool runs = bridge.process != nullptr && !bridge.watchdog.failed.load() && WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT;
   if (bridge.job != nullptr) {
     CloseHandle(std::exchange(bridge.job, nullptr));
   }
@@ -637,6 +646,9 @@ inline void StopSession() {
     // The names are the next start's: it refuses them while this helper holds them.
     if (WaitForSingleObject(bridge.process, 5000) != WAIT_OBJECT_0) {
       renodx::utils::log::w("[Total War] DLAA: the helper is still ending (the next start may be refused).");
+    } else if (runs) {
+      // This end stopped no call into AMD's Ray Regeneration: only a helper that ended by itself, or hung, did (R-2413).
+      dlaa_helper::RrgMarker::EndedOrdinarily(RayRegenerationMarker(HelperPath()));
     }
   }
   if (bridge.cluster_data != nullptr) {
@@ -852,6 +864,13 @@ inline bool Start(ID3D11Device* device) {
           }
         } catch (const std::exception&) {
           // No-op: out of memory costs this line, not the recovery below.
+        }
+        if ((std::atomic_ref(bridge.shared->rt_di_ok).load() & RT_DI_OK_RAY_REGENERATION_INSIDE) != 0u) {
+          try {
+            dlaa_helper::RrgMarker::EndedInside(RayRegenerationMarker(path));
+          } catch (const std::exception&) {
+            // No-op: out of memory costs this word (the helper's own handlers may have written it), not the recovery below.
+          }
         }
         bridge.watchdog.failed.store(true);
         // What the game's GPU may still wait for from the helper, freed once: its exe again in its rescue mode (its own
@@ -2072,6 +2091,9 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_grass_range = request.grass_range;
     shared->rt_units_range = request.units_range;
     shared->rt_scene_flags = request.scene_flags | RT_SCENE_JITTER;
+    if (request.lobe_guide) {
+      shared->rt_reflection_flags |= RT_REFLECTION_LOBE_GUIDE;  // the reflections' request says it alone, and may never come
+    }
     shared->rt_di_flags = request.di_flags;
     shared->rt_frame = request.frame;
     shared->rt_volume_quality = request.volume_quality;

@@ -2,6 +2,11 @@
 
 ## Next release: notes draft
 
+- New (64-bit, Experimental): **AMD FSR Ray Regeneration**, AMD's own denoiser for ray tracing, is the default **Ray Tracing Denoiser**
+  on Radeon RX 9000 and newer (Windows 11, a current driver, FSR or XeSS). The row shows it once ray tracing runs and the card can do it.
+  We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines
+  with "AMD FSR Ray Regeneration"). If anything looks wrong, set Ray Tracing Denoiser to NRD. If AMD's code stops the helper, the mod goes
+  back to NRD by itself. Nothing changes on other cards.
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
 - Changed: **Modded Auto Exposure** (Extra, off by default; a saved On stays On) meters the picture as NVIDIA's tone mapper does:
   fire, sparks and sun glints darken the whole picture less, and nothing gets darker than in the game. Nights with fire stay as
@@ -1421,6 +1426,9 @@ Download: https://github.com/arshiatn/renodx/releases?q=twattila&expanded=true (
 mods, not ReShade add-ons or the helper). Ray and path tracing: an upscaler (DLSS, FSR or XeSS) and NVIDIA RTX; fastest on
 RTX 40 and 50 with a current driver (DXR 1.2: their hardware speeds up Opacity Micromaps and Shader Execution Reordering).
 Experimental on AMD RX 6000 and newer and Intel Arc (DXR 1.1, the built-in denoisers, slower; never run on their drivers yet).
+
+AMD FSR Ray Regeneration (Radeon RX 9000 and newer, Windows 11): ray tracing as a whole and this denoiser have not been run by us on a real
+AMD card yet. Please report how it looks, with ReShade.log and renodx-tw-dlaa64.log. If anything looks wrong, set Ray Tracing Denoiser to NRD.
 
 ## v140 (2026-11-05, WH3's batch 5; built, not run in game; renodx-tw-dlaa64.exe helper89, bridge v29: ship them together; no players' zip)
 

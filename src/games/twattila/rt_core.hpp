@@ -70,6 +70,7 @@
 #include "./output_bindings.hpp"
 #include "./pass_dump.hpp"
 #include "./pixel_coverage.hpp"
+#include "./ray_regeneration.hpp"
 #include "./rays_preset.hpp"
 #include "./reflex.hpp"
 #include "./rt_light_table.hpp"
@@ -314,6 +315,7 @@ struct Settings {
   // times Ultra's particles too, and at Maximum the fog's smoke by rays. A ray counts every particle it meets (R-854).
   uint32_t smoke_quality = 1;
   bool nrd = false;            // Ray Tracing Denoiser: NRD without Ray Reconstruction (dlaa_bridge.h RT_NRD)
+  bool ray_regeneration = false;  // AMD FSR Ray Regeneration on an AMD card, whatever the helper answers (dlaa_bridge.h RT_SCENE_RAY_REGENERATION)
   // Faster AO (Experimental, R-1820): off (the default), NRD's AO reads each AO ray's hit distance (bridge
   // RT_SCENE_AO_HIT_DISTANCE) [NV: NRD.hlsli:55-58, README.md:333-373]; on, the share of rays that escape
   // [OURS: faster (up to 4 ms in forests), slightly darker; ATN 12-11 16:49].
@@ -2030,10 +2032,11 @@ inline bool SharesSamples(const Settings& settings, bool reconstructed, bool uni
 // Whether the trace request reads this frame's G-buffer guides, written before it (Host::trace_guides; anti_aliasing's
 // Settings::trace_guides makes and allows them): Half Resolution (NVIDIA)'s AO normal [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
 // and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5],
-// for the AO, the sun and the path-traced Light Bounce's SH mode.
+// for the AO, the sun and the path-traced Light Bounce's SH mode. AMD FSR Ray Regeneration reads them for every signal, the
+// rays' Light Bounce too [AMD: ffx_denoiser.h ffxDispatchDescDenoiser: normals, specularAlbedo, diffuseAlbedo].
 inline bool TraceTakesGuides(const Settings& settings, bool nrd) {
   return (settings.ambient_occlusion && settings.ambient_half)
-         || (nrd && (settings.ambient_occlusion || settings.sun_shadows || (settings.light_bounce && settings.path_tracing)));
+         || (nrd && (settings.ambient_occlusion || settings.sun_shadows || (settings.light_bounce && (settings.path_tracing || settings.ray_regeneration))));
 }
 
 // A mesh in the scene drawn this frame (its key), for the helper. Past RT_DRAWN the helper is not told: it takes those
@@ -5954,7 +5957,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
                      | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u)
                      | ((runtime.keep_seen && (host.moving_indexed != nullptr || host.unreal != nullptr)) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)
-                     | (kept_cut ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u),
+                     | (kept_cut ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u)
+                     | (runtime.settings.ray_regeneration ? dlaa_bridge::RT_SCENE_RAY_REGENERATION : 0u),
+      .lobe_guide = runtime.settings.ray_regeneration && host.lobe_roughness_guide,
       // At every camera cut the torch light's history, ReSTIR PT's, the denoisers' and SHaRC's cache start again [NV: DLSS Programming Guide
       // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
       .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
@@ -7008,6 +7013,7 @@ inline UnifiedState UnifiedStateNow() {
 
 // Every present: the settings and a new frame; scene keys unseen for RELEASE_FRAMES forgotten (the helper released them).
 inline void Update(const Settings& settings) {
+  ray_regeneration::Update();
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   internal::ForgetGoneBuffers();  // without the rays too: the list ends with its frame

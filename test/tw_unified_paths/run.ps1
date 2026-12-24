@@ -165,7 +165,16 @@ $mutants = @(
   @{ N = 68; Gate = 13; File = 'rt_core.hpp'; What = 'the torches'' row not sent with the bounce'; Anchor = '((runtime.settings.path_torch_light || internal::TorchReal()) ?'
      Edit = '(((runtime.settings.path_torch_light && tw_unified_mutant != 68) || internal::TorchReal()) ?' },
   @{ N = 69; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Off left'; Anchor = '"RayTracedPathTorchLight", saved) && saved != 0.f;'
-     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' }
+     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' },
+  @{ N = 70; Gate = 17; File = 'rt_core.hpp'; What = 'AMD''s denoiser not asked for'; Anchor = '(runtime.settings.ray_regeneration ? dlaa_bridge::RT_SCENE_RAY_REGENERATION : 0u)'
+     Edit = '((runtime.settings.ray_regeneration && tw_unified_mutant != 70) || tw_unified_mutant == 71 ? dlaa_bridge::RT_SCENE_RAY_REGENERATION : 0u)' },
+  # 71's edit is mutant 70's line.
+  @{ N = 71; Gate = 17; File = 'rt_core.hpp'; What = 'AMD''s denoiser asked for at NRD'; Anchor = '.lobe_guide = runtime.settings.ray_regeneration &&'
+     Edit = '.lobe_guide = runtime.settings.ray_regeneration && tw_unified_mutant != 72 &&' },
+  @{ N = 72; Gate = 17; File = 'dlaa_bridge.hpp'; What = 'the guides'' roughness not said without the reflections'; Anchor = 'if (request.lobe_guide) {'
+     Edit = 'if (request.lobe_guide) {' },
+  @{ N = 73; Gate = 17; File = 'rt_core.hpp'; What = 'the row''s frame left out of the present'; Anchor = '  ray_regeneration::Update();'
+     Edit = '  if (tw_unified_mutant != 73) ray_regeneration::Update();' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

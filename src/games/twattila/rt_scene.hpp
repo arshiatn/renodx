@@ -46,6 +46,7 @@
 #include "./frame_trace.hpp"
 #include "./feature_settings.hpp"
 #include "./object_motion.hpp"
+#include "./ray_regeneration.hpp"
 #include "./light_bounce.hpp"
 #include "./screen_space_lights.hpp"
 #include "./settings_pages.hpp"
@@ -185,6 +186,7 @@ struct Sliders {
   float smoke_fast_build = 0.f;  // SmokeFastBuildRow's (every game's graphics page)
   float tlas_fast_build = 0.f;   // TLAS Build (graphics_page.hpp's row): 0 Fast Trace, 1 Fast Build
   float denoiser = 1.f;  // Ray Tracing Denoiser (Attila's page): Built-in, NRD
+  float denoiser_fsr = 0.f;  // the same row where AMD FSR Ray Regeneration can run (ray_regeneration.hpp Denoiser)
   float faster_ao = 0.f;  // Faster AO (graphics_page's row): NRD's AO from the share of escaping rays
   float start_past = 0.f;  // Rays Start Past Hidden Shapes (Bindings::rays_start_past)
   float sheets_unselfed = 1.f;  // Smooth Banner Shadows (Bindings::rays_sheets_unselfed): on (DEBUG44's steps on sails)
@@ -370,7 +372,10 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .gpu_micromaps = sliders.gpu_micromaps != 0.f,
       .smoke_shadows = sliders.smoke_shadows != 0.f && sliders.sun_shadows != 0.f && dlaa && internal::smoke_shadows_installed,
       .smoke_quality = static_cast<uint32_t>(sliders.smoke_quality),
-      .nrd = sliders.denoiser != 0.f,
+      // NRD beside AMD's: it draws until AMD's picture may be shown, and where AMD's can not run.
+      .nrd = ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) != ray_regeneration::DENOISER_BUILT_IN,
+      .ray_regeneration = ray_regeneration::row != nullptr && dlaa_bridge::gpu_vendor.load(std::memory_order_relaxed) == ray_regeneration::AMD_VENDOR
+                          && static_cast<int>(sliders.denoiser_fsr) == ray_regeneration::DENOISER_RAY_REGENERATION,
       .faster_ao = sliders.faster_ao != 0.f,
       .ray_reconstruction = ray_reconstruction,
       .start_past = sliders.start_past != 0.f,
@@ -2960,10 +2965,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     });
   }
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
-  // Ray-Traced AO NVIDIA Reach is read by NRD's own ambient occlusion alone (the helper's `ao_nrd_range`): with Ray
+  // Ray-Traced AO NVIDIA Reach is read by NRD's and AMD's own ambient occlusion alone (the helper's `ao_nrd_range`): with Ray
   // Reconstruction, Half Resolution (NVIDIA) or Faster AO the rays take the Range.
   const auto nvidia_reach_read = [sliders, aa] {
-    return sliders->denoiser != 0.f && sliders->ambient_quarter != 2.f && sliders->faster_ao == 0.f
+    return ray_regeneration::Chosen(sliders->denoiser, sliders->denoiser_fsr) != ray_regeneration::DENOISER_BUILT_IN && sliders->ambient_quarter != 2.f && sliders->faster_ao == 0.f
            && !feature_settings::AaSettings(*aa).ray_reconstruction;
   };
   // The rows of ReSTIR GI's sharing: not read while Ray Reconstruction takes the bounce's own paths.

@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <format>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -20,7 +21,7 @@
 // file beside the helper, mapped, so a plain store outlives the process and a dispatch costs no file work. A crash in AMD's
 // code that takes the game along is known at the next start by it alone, and does not come back at every start [OURS: AMD
 // names nothing for it, and nobody can run its code before a release]. Without D3D or AMD's headers: the add-on includes it
-// too (RrgMarker::EndedOrdinarily).
+// too (RrgMarker::EndedOrdinarily, EndedInside).
 namespace twattila::dlaa_helper {
 
 // SCENE_LOST is a verdict alone: ray tracing's scene was lost with AMD's work in it.
@@ -156,23 +157,34 @@ class RrgMarker {
 
   // The add-on's, after the helper it ends itself is gone (alive until then): no call was stopped. Verdict and losses stay.
   // For its unload (dlaa_bridge.hpp StopSession) alone, never after its watcher's end of a stuck helper: that one may be stuck
-  // in AMD's code, and with the mark gone the stall is back at every start. With RT_DI_OK_RAY_REGENERATION_INSIDE set then, the
-  // watcher writes `faulted` instead (R-2413 block C).
+  // in AMD's code, and with the mark gone the stall is back at every start (EndedInside).
   static void EndedOrdinarily(const std::filesystem::path& path) {
+    constexpr decltype(RrgMarkerFile::running) NONE_RUNS = {};
+    Overwrite(path, offsetof(RrgMarkerFile, running), std::as_bytes(std::span(NONE_RUNS)));
+  }
+
+  // The add-on's watcher's, after a helper that is gone while the game runs on, with RT_DI_OK_RAY_REGENERATION_INSIDE set: no
+  // kill of the game, so it counts at once, also where the helper could not say so itself (it hung, or its handlers did not run).
+  static void EndedInside(const std::filesystem::path& path) {
+    constexpr std::array<decltype(RrgMarkerFile::faulted), 1> FAULTED = {1};
+    Overwrite(path, offsetof(RrgMarkerFile, faulted), std::as_bytes(std::span(FAULTED)));
+  }
+
+ private:
+  // From another process than the helper's: `bytes` at `offset` of a marker that is there.
+  static void Overwrite(const std::filesystem::path& path, size_t offset, std::span<const std::byte> bytes) {
     const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return;
     RrgMarkerFile marker = {};
-    DWORD bytes = 0;
-    if (ReadFile(file, &marker, sizeof(marker), &bytes, nullptr) && bytes == sizeof(marker) && marker.magic == MAGIC) {
-      marker.running = {};
-      OVERLAPPED at = {.Offset = offsetof(RrgMarkerFile, running)};
-      WriteFile(file, marker.running.data(), static_cast<DWORD>(marker.running.size()), &bytes, &at);
+    DWORD done = 0;
+    if (ReadFile(file, &marker, sizeof(marker), &done, nullptr) && done == sizeof(marker) && marker.magic == MAGIC) {
+      OVERLAPPED at = {.Offset = static_cast<DWORD>(offset)};
+      WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &done, &at);
     }
     CloseHandle(file);
   }
 
- private:
   HANDLE handle_ = INVALID_HANDLE_VALUE;
   RrgMarkerFile* file_ = nullptr;
   static inline std::atomic<RrgMarkerFile*> open_ = nullptr;  // this process's, for Faulted (null: no AMD card)
