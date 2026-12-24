@@ -19,6 +19,12 @@
 //   full     40,000 different lights: the ring's room and no more, in the list to the last.
 //   screen   no rays: the screen-space torch shadows' copy of the largest frame drawn twice holds every record, and is as
 //            large as the rays' ring.
+//   collected  no traced torches, the paths alone want them (R-2936, light_frame's lowest bit alone): the list = every torch drawn, once;
+//            nothing bound at t42, t60 and b9; with the screen-space torch shadows on their copy and their bindings are those of a
+//            frame that collects nothing.
+//   cutscene a point-shadowed light's draw (R-2933), Rays Replace Point Light Shadows on: without traced torches, the screen-space
+//            ones on, shader, map, samplers, t42 and b9 stay the game's; with them our shader over the game's map and samplers, the
+//            game's shader back after the draw.
 //   pick     the camera beside the light farthest east: Trace's 128 are the best 128 of all the frame's lights.
 //   all      Torch and Fire Lights "All" (R-2536): the whole list through the turn before the trace, the trace and the light
 //            draws: the last torch put out in view is gone with its frame's readback though nothing draws a light any more; one
@@ -29,6 +35,8 @@
 // POINT_LIGHT_BYTES 512 KB: `two`; 512 KB for the screen-space copy alone: `screen`; a draw's
 // count not limited by the room left in the ring: `full`, or `device` when the copy past the end loses the device. Of `all`: no turn
 // before the trace; the cut not told; a torch of two views taken by its first record; the list kept with the row off.
+// Of `collected`: the mask asked for where the torches are only read (the draw ends before the screen-space ones); of `cutscene`: the
+// screen-space shadows for a family with a row of its own.
 // Of `log`: the camera of the frame that reads the ring in place of the one that filled it: `log view`; none for a frame without a
 // light draw: `log unlit`.
 // tests.exe check|time <renodx_light_records_*.bin> ...   exit 0 when every row passes
@@ -238,6 +246,7 @@ int main(int argc, char** argv) {
   // its own draws copied. Returns the lights it read.
   double read_ms = 0.;
   std::function<void(size_t)> before_draw;  // the frame's state for its draw of that index
+  uint64_t light_bits = 3;                  // light_frame's: 2 the rays trace the torches, 1 their draws are read
   const auto finish = [&] {
     immediate->End(finished.Get());
     immediate->Flush();
@@ -272,7 +281,7 @@ int main(int argc, char** argv) {
     finish();
     ++runtime.frame;
     runtime.lights_drawn.clear();
-    core::internal::light_frame.store((runtime.frame << 2) | 3u);
+    core::internal::light_frame.store((runtime.frame << 2) | light_bits);
     command.arguments.instance_count = 0;
     const auto start = std::chrono::steady_clock::now();
     core::OnPointLightDraw(command);
@@ -566,6 +575,154 @@ int main(int argc, char** argv) {
     row(copies.complete[copies.current] && copies.bytes[copies.current] == desc.ByteWidth * 2 && copy_desc.ByteWidth == ring_desc.ByteWidth,
         "screen: " + std::to_string(copies.bytes[copies.current] / STRIDE) + " of " + std::to_string(draw.size() * 2)
             + " records copied, a copy of " + std::to_string(copy_desc.ByteWidth) + " bytes beside a ring of " + std::to_string(ring_desc.ByteWidth));
+
+    // The screen-space lights' march over no depth at all: their bindings are what these rows look at.
+    const D3D11_BUFFER_DESC camera_desc = {.ByteWidth = 576, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    if (FAILED(device->CreateBuffer(&camera_desc, nullptr, screen.objects.lights.camera.ReleaseAndGetAddressOf()))) return setup_failed("the march's camera");
+    screen.objects.width = 64;
+    screen.objects.height = 32;
+    struct Bound {
+      ComPtr<ID3D11ShaderResourceView> mask;
+      ComPtr<ID3D11ShaderResourceView> table;
+      ComPtr<ID3D11Buffer> constants;
+      UINT copied = 0;
+      bool operator==(const Bound&) const = default;
+    };
+    const auto bound_now = [&] {
+      Bound bound = {.copied = copies.bytes[copies.current]};
+      immediate->PSGetShaderResources(42, 1, &bound.mask);
+      immediate->PSGetShaderResources(60, 1, &bound.table);
+      immediate->PSGetConstantBuffers(9, 1, &bound.constants);
+      return bound;
+    };
+    // A screen-space frame's one light draw as `bits` have it, its callback after the draw.
+    const auto screen_frame = [&](uint64_t bits) {
+      ++screen.frame;
+      screen.computed_frame = screen.frame;
+      ++runtime.frame;
+      core::internal::light_frame.store((runtime.frame << 2) | bits);
+      immediate->IASetVertexBuffers(1, 1, buffer.GetAddressOf(), &STRIDE, &OFFSET);
+      command.arguments.instance_count = static_cast<UINT>(draw.size());
+      const auto result = core::OnPointLightDraw(command);
+      const Bound bound = bound_now();
+      if (result.post_callback != nullptr) result.post_callback(command, result.post_data);
+      return bound;
+    };
+    screen_frame(0);
+    const Bound alone_bound = screen_frame(0);
+    const Bound collected_bound = screen_frame(1);
+    row(alone_bound.mask && alone_bound.constants && alone_bound.copied == desc.ByteWidth && collected_bound == alone_bound && bound_now() == Bound{.copied = desc.ByteWidth},
+        std::string("collected, the screen-space ones on: ") + (alone_bound.mask ? "a mask" : "no mask") + " bound without the list, " + (collected_bound == alone_bound ? "the same" : "another state")
+            + " with it, " + std::to_string(collected_bound.copied) + " of " + std::to_string(desc.ByteWidth) + " bytes copied");
+
+    // A point-shadowed light's draw (gather 5.0: its map at t4, its samplers at s4 and s5), both of the add-on's hooks.
+    constexpr size_t SHADOWED = 20;
+    static_assert(core::POINT_SHADOW_LIGHT_SHADERS[SHADOWED] == 0x507F23D6);
+    constexpr char LIGHT_PS[] = "float4 main() : SV_Target { return SHADE; }";
+    std::array<ComPtr<ID3DBlob>, 2> pixel_codes;
+    for (size_t index = 0; index < pixel_codes.size(); ++index) {
+      const std::array<D3D_SHADER_MACRO, 2> shade = {{{"SHADE", (index == 0 ? "0" : "1")}, {}}};
+      if (FAILED(D3DCompile(LIGHT_PS, sizeof(LIGHT_PS) - 1, nullptr, shade.data(), nullptr, "main", "ps_5_0", 0, 0, &pixel_codes[index], nullptr))) return setup_failed("a light's pixel shader");
+    }
+    const auto& ours_code = pixel_codes[1];
+    core::internal::point_shadow_codes[SHADOWED] = {static_cast<const uint8_t*>(ours_code->GetBufferPointer()), ours_code->GetBufferSize()};
+    static constexpr float ROW_ON = 1.f;
+    core::internal::point_shadow_instances = {.enabled = &ROW_ON};
+    struct GameState {
+      ComPtr<ID3D11PixelShader> shader;
+      ComPtr<ID3D11ShaderResourceView> map;
+      std::array<ComPtr<ID3D11SamplerState>, 2> samplers;
+      bool operator==(const GameState&) const = default;
+    };
+    const auto state_now = [&] {
+      GameState state;
+      immediate->PSGetShader(&state.shader, nullptr, nullptr);
+      immediate->PSGetShaderResources(4, 1, &state.map);
+      immediate->PSGetSamplers(4, 1, &state.samplers[0]);
+      immediate->PSGetSamplers(5, 1, &state.samplers[1]);
+      return state;
+    };
+    GameState game;
+    const D3D11_TEXTURE2D_DESC map_desc = {.Width = 32, .Height = 32, .MipLevels = 1, .ArraySize = 6, .Format = DXGI_FORMAT_R32_FLOAT, .SampleDesc = {.Count = 1},
+                                           .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_TEXTURE2D_DESC mask_desc = {.Width = 64, .Height = 32, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT, .SampleDesc = {.Count = 1},
+                                            .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    ComPtr<ID3D11Texture2D> map;
+    ComPtr<ID3D11Texture2D> mask;
+    ComPtr<ID3D11ShaderResourceView> traced_mask;
+    D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                       .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL, .MaxLOD = D3D11_FLOAT32_MAX};
+    D3D11_SAMPLER_DESC gather_desc = sampler_desc;
+    gather_desc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    if (FAILED(device->CreateTexture2D(&map_desc, nullptr, &map)) || FAILED(device->CreateShaderResourceView(map.Get(), nullptr, &game.map))
+        || FAILED(device->CreateTexture2D(&mask_desc, nullptr, &mask)) || FAILED(device->CreateShaderResourceView(mask.Get(), nullptr, &traced_mask))
+        || FAILED(device->CreateSamplerState(&sampler_desc, &game.samplers[0])) || FAILED(device->CreateSamplerState(&gather_desc, &game.samplers[1]))
+        || FAILED(device->CreatePixelShader(pixel_codes[0]->GetBufferPointer(), pixel_codes[0]->GetBufferSize(), nullptr, &game.shader))) {
+      return setup_failed("the game's point shadow draw");
+    }
+    immediate->PSSetShader(game.shader.Get(), nullptr, 0);
+    immediate->PSSetShaderResources(4, 1, game.map.GetAddressOf());
+    immediate->PSSetSamplers(4, 1, game.samplers[0].GetAddressOf());
+    immediate->PSSetSamplers(5, 1, game.samplers[1].GetAddressOf());
+    action::CommandContext<action::DrawIndexedArguments> shadowed = {
+        .cmd_list = &cmd_list, .arguments = {.index_count = 792, .instance_count = static_cast<UINT>(draw.size())}, .callback_data = &core::internal::point_shadow_instances};
+    struct Drawn {
+      GameState state;
+      Bound bound;
+      GameState after;
+    };
+    const auto shadowed_draw = [&](uint64_t bits) {
+      ++screen.frame;
+      screen.computed_frame = screen.frame;
+      ++runtime.frame;
+      runtime.traced_frame = runtime.frame;
+      core::internal::light_frame.store((runtime.frame << 2) | bits);
+      immediate->IASetVertexBuffers(1, 1, buffer.GetAddressOf(), &STRIDE, &OFFSET);
+      shadowed.callback_data = &core::internal::point_shadow_instances;
+      const auto first = core::OnPointLightDraw(shadowed);
+      shadowed.callback_data = &core::POINT_SHADOW_LIGHT_SHADERS[SHADOWED];
+      const auto second = core::OnPointShadowLightDraw(shadowed);
+      Drawn drawn = {.state = state_now(), .bound = bound_now()};
+      drawn.bound.copied = 0;
+      if (first.post_callback != nullptr) first.post_callback(shadowed, first.post_data);
+      if (second.finalize_callback != nullptr) second.finalize_callback(shadowed, second.post_data);
+      drawn.after = state_now();
+      return drawn;
+    };
+    size_t untouched = 0;
+    for (const uint64_t bits : {0, 1}) {
+      screen_frame(bits);  // a frame before with lights: the screen-space ones have a mask to bind
+      const Drawn drawn = shadowed_draw(bits);
+      untouched += (drawn.state == game && drawn.bound == Bound{} && drawn.after == game) ? 1 : 0;
+    }
+    row(untouched == 2, "cutscene, the rays off, the screen-space ones on: " + std::to_string(untouched) + " of 2 draws as the game bound them (its lights read or not)");
+    rt_bridge::bridge.rt_light_mask.srv = traced_mask;
+    const bool lights_traced = std::exchange(runtime.lights_traced, true);
+    const Drawn drawn = shadowed_draw(3);
+    GameState replaced = game;
+    replaced.shader = drawn.state.shader;
+    row(drawn.state.shader && drawn.state.shader != game.shader && drawn.state == replaced && drawn.bound.mask == traced_mask
+            && drawn.bound.constants == runtime.objects.light_constants && drawn.after == game,
+        std::string("cutscene, traced torches: ") + (drawn.state.shader != game.shader ? "our shader" : "the game's shader") + (drawn.state == replaced ? " over the game's map and samplers, " : " over another map or sampler, ")
+            + (drawn.after == game ? "the game's state back after" : "another state after"));
+    runtime.lights_traced = lights_traced;
+    rt_bridge::bridge.rt_light_mask.srv.Reset();
+    core::internal::point_shadow_instances = {};
+    const ComPtr<ID3D11ShaderResourceView> no_map;
+    immediate->PSSetShaderResources(4, 1, no_map.GetAddressOf());
+
+    // Without the screen-space ones: read as with the rays, nothing bound.
+    screen.settings.enabled = false;
+    light_bits = 1;
+    size_t bindings = 0;
+    before_draw = nullptr;
+    const auto lights = DifferentLights(largest);
+    const Difference found = difference(alone(largest), lights);
+    const Bound nothing = bound_now();
+    bindings += (nothing.mask ? 1 : 0) + (nothing.table ? 1 : 0) + (nothing.constants ? 1 : 0);
+    light_bits = 3;
+    row(found.missing == 0 && found.wrong == 0 && bindings == 0, "collected: " + std::to_string(lights.size()) + " lights, " + std::to_string(found.missing) + " missing, " + std::to_string(found.wrong)
+                                                                     + " wrong, " + std::to_string(bindings) + " of t42, t60 and b9 bound");
   }
   {
     const auto lights = DifferentLights(largest);

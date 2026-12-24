@@ -21,6 +21,9 @@
 //   idle=1 (case=soft route=nrd): 735 traces without a late request in between. The bar: the helper's log has the water's denoiser made
 //              twice and given back once, the late rays given back once and no denoiser of the ropes, and its pipelines were never made again
 //              (the sun's first denoiser makes them; its second and both of the water take them); the shadow after it as above.
+//   colour=1 (case=soft bed=1 route=nrd; R-2935): the plate a red sheet of cloth at y 4.5, in the picture, for its colour is Ray
+//              Reconstruction's albedo guide there. The light a channel, visibility x (1 - tint), within 4/255 of the truth's on >= 99 % of the
+//              penumbra. A helper that finishes the late surfaces without their colour must fail.
 // route=rr | nrd | builtin   view=2560 (the render size in the textures' corner; else 3840)   far=1 (1.5 km from the map's origin)
 //              And the ground under the late surface keeps the sun that comes through it: >= 99.5 % of its own shadow and light right.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
@@ -99,6 +102,7 @@ int main(int argc, char** argv) {
   const bool idle = HasWord(argc, argv, "idle=1");
   const bool losing = HasWord(argc, argv, "fault=lost");
   const bool truth_first = bed || apart_start || idle;
+  const bool coloured = HasWord(argc, argv, "colour=1");
   const Vector eye = {(far_away ? 1500.0 : 0.0), EYE_Y, (far_away ? -1200.0 : 0.0)};  // the first frame's
   // The helper's lock step: NRD's frame time 16.66 ms, else the clock of this test's frames sets SIGMA's history.
   if (truth_first) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
@@ -170,13 +174,15 @@ int main(int argc, char** argv) {
 
   const double sun_length = std::sqrt((0.5 * 0.5) + (0.7 * 0.7) + (0.3 * 0.3));
   const Vector sun = {0.5 / sun_length, 0.7 / sun_length, -0.3 / sun_length};
-  // The solid plate, its shadow on the late surface 6 m wide and 7 m long, in the middle of the picture.
+  // The solid plate, its shadow on the late surface 6 m wide and 7 m long, in the middle of the picture. The cloth: its colour is taken
+  // where the picture shows it (rt_sun.hlsli ThinColour), so all of it is in view, and nothing of its shadow lies behind it.
+  const double caster_y = coloured ? 4.5 : CASTER_Y;
   const std::array<double, 2> slope = {sun[0] / sun[1], sun[2] / sun[1]};
-  const std::array<double, 4> caster = {eye[0] - 3.0 + (slope[0] * (CASTER_Y - PLATE_Y)), eye[2] + 4.0 + (slope[1] * (CASTER_Y - PLATE_Y)),
+  const std::array<double, 4> caster = coloured ? std::array{eye[0] - 2.0, eye[2] + 3.5, eye[0] + 2.0, eye[2] + 7.5} : std::array{eye[0] - 3.0 + (slope[0] * (CASTER_Y - PLATE_Y)), eye[2] + 4.0 + (slope[1] * (CASTER_Y - PLATE_Y)),
                                         eye[0] + 3.0 + (slope[0] * (CASTER_Y - PLATE_Y)), eye[2] + 11.0 + (slope[1] * (CASTER_Y - PLATE_Y))};
   const auto shadowed = [&](double x, double y, double z) {
-    const double at_x = x + (slope[0] * (CASTER_Y - y));
-    const double at_z = z + (slope[1] * (CASTER_Y - y));
+    const double at_x = x + (slope[0] * (caster_y - y));
+    const double at_z = z + (slope[1] * (caster_y - y));
     return at_x > caster[0] && at_x < caster[2] && at_z > caster[1] && at_z < caster[3];
   };
 
@@ -220,8 +226,12 @@ int main(int argc, char** argv) {
           return HalfMotion{DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(was_x - (x + 0.5))),
                             DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(was_y - (y + 0.5)))};
         };
-        const float plate_depth = depth_at(PLATE_Y);
-        const float ground_depth = depth_at(ground_y);
+        const double cloth_distance = (caster_y - EYE_Y) / way[1];
+        const double cloth_x = view.eye[0] + (way[0] * cloth_distance);
+        const double cloth_z = view.eye[2] + (way[2] * cloth_distance);
+        const bool cloth = coloured && way[1] < 0.0 && cloth_x > caster[0] && cloth_x < caster[2] && cloth_z > caster[1] && cloth_z < caster[3];
+        const float plate_depth = cloth ? 0.f : depth_at(PLATE_Y);
+        const float ground_depth = depth_at(cloth ? caster_y : ground_y);
         positions[pixel] = {};
         if (ground_depth > 0.f) {
           // rt_positions_eye.cs_5_0.hlsl's sums.
@@ -268,16 +278,25 @@ int main(int argc, char** argv) {
     }
   };
   quad(eye[0] - 500.0, eye[2] - 500.0, eye[0] + 500.0, eye[2] + 500.0, 0.0);
-  quad(caster[0], caster[1], caster[2], caster[3], CASTER_Y);
+  quad(caster[0], caster[1], caster[2], caster[3], caster_y);
   if (blocks) quad(eye[0] - 8.0, eye[2] - 2.0, eye[0] + 8.0, eye[2] + 20.0, PLATE_Y);
   const D3D11_BOX corner_box = {.right = static_cast<UINT>(corners.size()), .bottom = 1, .back = 1};
   game.context->UpdateSubresource(bridge.rt_vertices.texture.Get(), 0, &corner_box, corners.data(), RT_TRANSFER_WIDTH * 16, 0);
   std::vector<RtCapture> captures;
-  for (uint32_t first = 0; first < corners.size(); first += 6) captures.push_back({.key = 11 + first, .first_vertex = first, .vertex_count = 6, .flags = RT_DYNAMIC});
+  for (uint32_t first = 0; first < corners.size(); first += 6) captures.push_back({.key = 11 + first, .first_vertex = first, .vertex_count = 6, .flags = RT_DYNAMIC | ((coloured && first == 6) ? RT_THIN : 0u)});
   const auto clear = [&](ID3D11Texture2D* texture, UINT pixel_bytes) {
     const std::vector<uint8_t> zeros(PIXELS * pixel_bytes);
     fill(texture, zeros.data(), TEXTURE_WIDTH * pixel_bytes);
   };
+
+  if (coloured) {
+    Check(bridge.diffuse_albedo.texture != nullptr && bridge.rt_tint.texture != nullptr, "the guides' and the colour's textures");
+    ComPtr<ID3D11RenderTargetView> target;
+    Check(SUCCEEDED(game.device->CreateRenderTargetView(bridge.diffuse_albedo.texture.Get(), nullptr, target.GetAddressOf())), "the albedo guide's target");
+    constexpr std::array<float, 4> RED = {1.f, 0.25f, 0.1f, 1.f};
+    game.context->ClearRenderTargetView(target.Get(), RED.data());
+    bridge.shared->rt_guides = 1u;  // "written this frame": the last bounce or reflections request's word (dlaa_bridge.h)
+  }
 
   // The bridge asks for the motion before each request, as it asks the add-on (WriteTraceMotion).
   static std::function<void()> write_motion;
@@ -292,7 +311,7 @@ int main(int argc, char** argv) {
     Check(prepare(), "the set");
     ++frame;
     write_motion = [&] { fill(bridge.motion.texture.Get(), ground_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
-    return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (reconstructed ? RT_RECONSTRUCTED : 0u) | (by_nrd ? RT_NRD : 0u),
+    return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (coloured ? RT_LEAF_LIGHT | RT_COLOURED_SHADOWS : 0u) | (reconstructed ? RT_RECONSTRUCTED : 0u) | (by_nrd ? RT_NRD : 0u),
                                            .sun_softness = (soft ? 1.f : 0.f), .frame = frame, .width = width, .height = height, .captures = captures,
                                            .view_projection = view.view_projection,
                                            .eye = {static_cast<float>(view.eye[0]), static_cast<float>(view.eye[1]), static_cast<float>(view.eye[2]), 1.f}});
@@ -318,9 +337,11 @@ int main(int argc, char** argv) {
     }
   };
   std::vector<uint8_t> truth;
+  std::vector<uint8_t> truth_tint;
   if (truth_first) {
     settle(PLATE_Y, false, apart_start ? 1u : 0u);
     truth = ReadBack(game, bridge.rt_visibility.texture.Get(), 1);
+    if (coloured) truth_tint = ReadBack(game, bridge.rt_tint.texture.Get(), 4);
     // The late surface's first frame is 256 after the truth's: the same points of the sun again (rt_sun.hlsli SUN_NOISE_FRAMES), and
     // every history starts anew.
     frame += 255 - settling;
@@ -349,7 +370,39 @@ int main(int argc, char** argv) {
   size_t alpha_wrong = 0;
   for (size_t pixel = 0; pixel < PIXELS; ++pixel) alpha_wrong += static_cast<size_t>((tint[(pixel * 4) + 3] == 255) != (expected[pixel] != 2));
   Check(alpha_wrong == 0, "traced (alpha 1) on every late pixel of the view and on no other");
-  if (soft) {
+  if (coloured) {
+    size_t penumbra = 0;
+    size_t full = 0;  // the sheet's whole colour: a quarter of the red in the green
+    size_t red = 0;
+    std::array<size_t, 3> close = {};
+    std::array<double, 3> furthest = {};
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      if (expected[pixel] == 2) continue;
+      std::array<double, 3> right = {};
+      std::array<double, 3> shown = {};
+      for (size_t channel = 0; channel < 3; ++channel) {
+        right[channel] = truth[pixel] * (255.0 - truth_tint[(pixel * 4) + channel]) / 255.0;
+        shown[channel] = visibility[pixel] * (255.0 - tint[(pixel * 4) + channel]) / 255.0;
+      }
+      if (expected[pixel] == 0 && right[0] < 94.0) {
+        ++full;
+        red += static_cast<size_t>(right[0] > 60.0 && right[1] < right[0] * 0.35 && right[2] < right[0] * 0.2);
+      }
+      if (right[0] < 94.0 || right[0] > 250.0) continue;
+      ++penumbra;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double difference = std::abs(shown[channel] - right[channel]);
+        close[channel] += static_cast<size_t>(difference <= 4.0);
+        furthest[channel] = std::max(furthest[channel], difference);
+      }
+    }
+    const double share = 100.0 / static_cast<double>(std::max<size_t>(penumbra, 1));
+    std::printf("  coloured: %zu penumbra pixels, red %.3f %%, green %.3f %%, blue %.3f %% within 4/255 (at most %.1f, %.1f, %.1f apart); %zu of %zu in the shadow are red\n", penumbra,
+                static_cast<double>(close[0]) * share, static_cast<double>(close[1]) * share, static_cast<double>(close[2]) * share, furthest[0], furthest[1], furthest[2], red, full);
+    Check(full > 100000 && red * 100 >= full * 95, "the cloth's colour is in the light it lets through");
+    Check(penumbra > 10000 && std::ranges::all_of(close, [&](size_t count) { return count * 100 >= penumbra * 99; }),
+          "the late surface's coloured light is the ground's own at its place");
+  } else if (soft) {
     size_t penumbra = 0;
     size_t close = 0;
     size_t of_late = 0;

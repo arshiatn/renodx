@@ -2,7 +2,7 @@
 # Needs a twattila build's include folder (the add-on's embedded shaders): -Include, by default build\twattila.include.
 # The headers it tests are copied with each mutant's line edited in place (found exactly once, else the run stops): the line as
 # it ships unless tw_unified_mutant names that mutant, so one program holds them all.
-# Two programs: unified_paths.exe as the other games share the headers, unified_paths_attila64.exe with RENODX_TW_TRACED_GI_FORM; in
+# Two programs: unified_paths.exe as the other games share the headers, unified_paths_attila64.exe with RENODX_TW_TRACED_GI_FORM and RT_LIGHT_LIST; in
 # the second addon.cpp's own chain of 64-bit settings revisions runs, cut out of the file (attila64_revisions.hpp).
 # The run is on the GPU, under a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it), never on the
 # software device. -BuildOnly: compile, do not run. -OutDir: the program's folder (two runs beside each other).
@@ -165,7 +165,12 @@ $mutants = @(
   @{ N = 68; Gate = 13; File = 'rt_core.hpp'; What = 'the torches'' row not sent with the bounce'; Anchor = '((runtime.settings.path_torch_light || internal::TorchReal()) ?'
      Edit = '(((runtime.settings.path_torch_light && tw_unified_mutant != 68) || internal::TorchReal()) ?' },
   @{ N = 69; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Off left'; Anchor = '"RayTracedPathTorchLight", saved) && saved != 0.f;'
-     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' }
+     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' },
+  # 71 is also T15's way to the words before the cure.
+  @{ N = 71; Gate = 17; File = 'rt_scene.hpp'; What = 'the torches only with Ray-Traced Shadows'; Anchor = '(PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light)'
+     Edit = '(tw_unified_mutant != 71 && PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light)' },
+  @{ N = 72; Gate = 17; File = 'rt_core.hpp'; What = 'the torches read, their list thrown away'; Anchor = '(settings.local_lights ? settings.all_lights : settings.lights_collected);'
+     Edit = '(settings.local_lights ? settings.all_lights : (settings.lights_collected && tw_unified_mutant != 72));' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {
@@ -199,7 +204,7 @@ $list = ($mutants | ForEach-Object { "X($($_.N), $($_.Gate), `"$($_.What)`")" })
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 Set-Location -LiteralPath $testBuild
-foreach ($program in @{ Name = 'unified_paths'; Form = @() }, @{ Name = 'unified_paths_attila64'; Form = @('/DRENODX_TW_TRACED_GI_FORM') }) {
+foreach ($program in @{ Name = 'unified_paths'; Form = @() }, @{ Name = 'unified_paths_attila64'; Form = @('/DRENODX_TW_TRACED_GI_FORM', '/DRT_LIGHT_LIST=1') }) {
   $form = $program.Form
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' @form --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /FImutants.hpp /I $testBuild /I "$testBuild\copies" /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" /Fe:"$($program.Name).exe" /Fo:"$($program.Name).obj" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw "ReSTIR PT request test compile failed: $($program.Name)" }

@@ -482,6 +482,84 @@ int RunCase(std::string_view name) {
     Check(HeldByRays() >= 0 && HeldByRays() <= 500 && skipped == 0, "no request held up by the rays it asks for");
     return end();
   }
+  if (name == "refused_battle") {
+    // Windows refuses ray tracing's device while GPU resets are fresh (R-2938; RENODX_TW_TEST_SCENE_REFUSED=<k>: the first k), and a set of
+    // another size comes meanwhile: DLSS answers every frame, no request makes the rays, they come by themselves after the last refusal.
+    // The same battle first without a refusal: its longest request is the other's measure.
+    std::array<wchar_t, 16> value = {};
+    Check(GetEnvironmentVariableW(L"RENODX_TW_TEST_SCENE_REFUSED", value.data(), static_cast<DWORD>(value.size())) != 0, "RENODX_TW_TEST_SCENE_REFUSED=<k> for this case");
+    const long refusals = std::wcstol(value.data(), nullptr, 10);
+    constexpr std::string_view REFUSED = "no D3D12 device on the game's GPU";
+    constexpr std::string_view MADE_INSIDE = "(device and pipelines ";
+    std::array<double, 2> longest = {};
+    for (const bool refused : {false, true}) {
+      SetEnvironmentVariableW(L"RENODX_TW_TEST_SCENE_REFUSED", refused ? value.data() : nullptr);
+      menus.width = 1920;
+      menus.height = 1080;
+      menus.rays = false;
+      menus.evaluated = 0;
+      menus.Tell(WARM_DLSS, "DLSS's runtime made in the menus");
+      menus.EvaluateSoon(false, "the battle with DLSS alone");
+      for (unsigned frame = 0; frame < 20; ++frame) menus.Evaluate(false);
+      menus.features = WARM_DLSS | WARM_RAY_TRACING;
+      menus.rays = true;
+      unsigned skipped = 0;
+      const auto frame = [&] {
+        skipped += menus.Evaluate(false) ? 0u : 1u;
+        menus.Trace();
+      };
+      const auto asked = Clock::now();
+      do frame();
+      while (refused && Lines(REFUSED) == 0 && MsSince(asked) < END_LIMIT);
+      const auto first_refusal = Clock::now();
+      menus.longest_request = 0.0;
+      menus.width = 1600;
+      menus.height = 900;
+      while (Lines(RAYS_OPENED) == 0 && MsSince(first_refusal) < END_LIMIT) frame();
+      const double opened_ms = MsSince(first_refusal);
+      longest[refused ? 1 : 0] = menus.longest_request;
+      for (unsigned after = 0; after < 120; ++after) frame();
+      const std::string log = HelperLog();
+      long inside = 0;
+      for (size_t at = log.find(MADE_INSIDE); at != std::string::npos; at = log.find(MADE_INSIDE, at + 1)) {
+        inside = std::max(inside, std::strtol(log.c_str() + at + MADE_INSIDE.size(), nullptr, 10));
+      }
+      const size_t made = log.rfind(RAYS_MADE);
+      const long making_ms = (made == std::string::npos) ? 0 : std::strtol(log.c_str() + made + RAYS_MADE.size(), nullptr, 10);
+      std::printf("RESULT refused_battle, %ld refused: opened %.0f ms after %s, made in %ld ms on its own thread, at most %ld ms of it inside a request; the longest "
+                  "request %.1f ms; %u frames without DLSS; the refusal said %u times, opened %u times\n",
+                  refused ? refusals : 0L, opened_ms, refused ? "the first refusal" : "the rays were asked for", making_ms, inside, menus.longest_request, skipped, Lines(REFUSED),
+                  Lines(RAYS_OPENED));
+      if (refused) {
+        Check(inside <= 500, "no request makes the refused rays");
+        Check(longest[1] <= longest[0] + 500.0, "no request longer than without a refusal");
+        Check(skipped == 0, "DLSS answers every frame");
+        Check(Lines(REFUSED) == 1 && Lines(RAYS_OPENED) == 1, "the refusal said once, the rays opened once");
+        Check(opened_ms <= (1000.0 * static_cast<double>(refusals)) + 5000.0 + static_cast<double>(making_ms), "the rays back by themselves");
+      } else {
+        Check(Lines(RAYS_OPENED) != 0, "the rays opened without a refusal");
+        Shutdown();
+        CheckClosed();
+        ForgetEndedHelper();
+      }
+    }
+    return end();
+  }
+  if (name == "other_card") {
+    // A card without ray tracing is no refusal (RENODX_TW_FAKE_VENDOR=1002, RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1: each making says its
+    // start): one making, however long the battle.
+    menus.features = WARM_DLSS | WARM_RAY_TRACING;
+    menus.rays = true;
+    Check(menus.PresentUntil([] { return Lines("Test: ray tracing's making held") != 0; }), "the rays' making started");
+    unsigned answered = 0;
+    for (const auto started = Clock::now(); MsSince(started) < 5000.0;) {
+      answered += menus.Evaluate(false) ? 1u : 0u;
+      menus.Trace();
+    }
+    std::printf("RESULT other_card: %u makings in 5 s, DLSS answered %u frames\n", Lines("Test: ray tracing's making held"), answered);
+    Check(Lines("Test: ray tracing's making held") == 1 && Lines(RAYS_OPENED) == 0, "a card without ray tracing asked once");
+    return end();
+  }
   if (name == "all_in_battle") {
     // Ray tracing, Ray Reconstruction and frame generation all turned on in a battle with DLSS alone, in one new set: their
     // devices and runtimes made in one request beside the rays' programs. The longest request is reported (NVIDIA's runtimes

@@ -30,6 +30,10 @@
 //    stands at an old default goes, what was chosen stays, once.
 // T14 (the other games) Every ray tracing row's default and start value and the RT/PT preset's values: as before Attila 64's change
 //    (other_games_defaults.hpp).
+// T15 The torches for the paths alone (R-2936): Shadows on / off x the row x the Light Bounce off, off the screen, path-traced, the light
+//    draws' torches read back where the add-on reads them. In Attila 64 Shadows off + the row + path-traced: the helper gets the
+//    whole list and the row's bit, all other words as without the cure; every other cell, and the other games: every word as without
+//    it.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -124,6 +128,11 @@ struct Words {
   uint32_t paths = 0;
   uint32_t restir = 0;
   uint32_t scene = 0;
+  uint32_t flags = 0;
+  uint32_t light_count = 0;  // the nearest ones, with their shadows
+  uint32_t list = 0;         // the whole list's length
+  uint32_t list_flags = 0;
+  bool operator==(const Words&) const = default;
 };
 static std::mutex words_mutex;
 static std::vector<Words> asked;
@@ -1015,12 +1024,68 @@ static bool OtherGames(Scene* /*scene*/) {
   return true;
 }
 
+static bool PathTorches(Scene* scene) {
+  auto& runtime = core::internal::runtime;
+  std::vector<bridge_api::RtLight> mapping(bridge_api::RT_LISTED_LIGHTS);
+  bridge_api::bridge.light_data = mapping.data();
+  twattila::feature_settings::AaSliders aa_sliders = {.method = 5.f, .ray_reconstruction = 1.f};
+  const std::array<core::LocalLight, 3> TORCHES = {{{.light = {1.f, 0.f, 0.f, 4.f}, .colour = {1.f, 1.f, 1.f, 0.f}},
+                                                    {.light = {9.f, 0.f, 0.f, 4.f}, .colour = {2.f, 1.f, 1.f, 0.f}},
+                                                    {.light = {0.f, 0.f, 50.f, 8.f}, .colour = {1.f, 3.f, 1.f, 0.f}}}};
+  // A cell's trace and bounce in the 6th frame. `edit`: the mutant in force.
+  const auto cell = [&](const core::Sliders& sliders, int edit) {
+    const int before = std::exchange(tw_unified_mutant, edit);
+    Restart(scene);
+    scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    Bounced shown;
+    for (int frame = 0; frame < 6; ++frame) {
+      shown = BounceFrame(scene, {});
+      // The light draws after the trace, read back (OnPointLightDraw, AddLocalLights) where light_frame and the list's word ask it.
+      const std::unique_lock lock(runtime.mutex);
+      const bool read = (core::internal::light_frame.load() & 1u) != 0u;
+      if (read) runtime.lights_drawn.assign(TORCHES.begin(), TORCHES.end());
+      const auto fill = runtime.light_history.BeginFrame(runtime.frame, false);
+      if (read && core::internal::all_lights_wanted.load()) runtime.light_history.TakeIn(TORCHES, fill);
+    }
+    tw_unified_mutant = before;
+    return std::pair{shown.trace, shown.bounce};
+  };
+  bool right = true;
+  for (uint32_t input = 0; input < 24; ++input) {
+    core::Sliders sliders;
+    sliders.local_lights = 1.f;
+    sliders.sun_shadows = (input & 1) != 0 ? 1.f : 0.f;
+    sliders.path_torch_light = (input & 2) != 0 ? 1.f : 0.f;
+    sliders.light_count = (input & 4) != 0 ? 3.f : 0.f;
+    sliders.light_bounce = static_cast<float>(input >> 3);
+    const auto [trace, bounce] = cell(sliders, tw_unified_mutant);
+    auto [trace_before, bounce_before] = cell(sliders, 71);  // the cure's term out: the words before it
+    const bool alone = ATTILA64 && (input & 3) == 2 && sliders.light_bounce == 2.f;
+    if (alone) {
+      right &= trace && bounce && bounce->list == TORCHES.size() && (bounce->paths & bridge_api::RT_PATH_TORCH_LIGHT) != 0u
+               && trace_before && bounce_before && trace_before->list == 0u && trace->light_count == 0u;
+      if (trace && bounce && trace_before && bounce_before) {
+        trace_before->list = trace->list;
+        bounce_before->list = bounce->list;
+      }
+    }
+    const bool same = trace == trace_before && bounce == bounce_before;
+    if (tw_unified_mutant == 0 && (alone || !same)) {
+      std::printf("  Shadows %u, the row %u, All %u, Light Bounce %g: a list of %u, %u near ones, paths 0x%X; the other words %s\n", input & 1, (input >> 1) & 1, (input >> 2) & 1,
+                  sliders.light_bounce, bounce ? bounce->list : 0u, trace ? trace->light_count : 0u, bounce ? bounce->paths : 0u, same ? "as before" : "CHANGED");
+    }
+    right &= same;
+  }
+  bridge_api::bridge.light_data = nullptr;
+  return right;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
   bool built = true;  // in this one of the two programs
 };
-static constexpr std::array<Gate, 17> GATES = {{
+static constexpr std::array<Gate, 19> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -1038,6 +1103,8 @@ static constexpr std::array<Gate, 17> GATES = {{
     {"T13 a saved file of an older version", SavedFiles, ATTILA64},
     {"T14 the other games' defaults", OtherGames, !ATTILA64},
     {"T11 again, for the edits of Attila 64's own lines", Sharing, ATTILA64},
+    {"T15 the torches for the paths alone", PathTorches, ATTILA64},
+    {"T15 the other games' words of them", PathTorches, !ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {
@@ -1114,7 +1181,8 @@ int main(int count, char** /*arguments*/) {
       const uint32_t kind = shared->rt_request;
       {
         const std::unique_lock lock(words_mutex);
-        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags});
+        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags,
+                         .flags = shared->rt_flags, .light_count = shared->rt_light_count, .list = shared->rt_light_total, .list_flags = shared->rt_light_flags});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
                                             | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u);

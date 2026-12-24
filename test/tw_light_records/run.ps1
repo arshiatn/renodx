@@ -8,10 +8,12 @@
 # Of Torch and Fire Lights "All": turn (no turn before the trace), cut (told to the history by neither line: at
 # the ring's turn, right after it), views (a torch of two views by its first record), off (the list kept with the row off).
 # Of the light log: camera (from the frame that reads), unlit (none for a frame without a light draw).
+# Of the draws: mask (the traced mask asked for where the torches are only read), family (the screen-space shadows for a point-shadowed
+# light's draw).
 # -Time: a frame's cost in place of the check. -Logs: renodx_light_records_*.bin, night1's window 1 first.
 # -Step: build alone (inside build_lock.py's hold), run alone (what was built).
 # -Out: the build folder (test programs only in the maintainer's excluded folder).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('new', 'list', 'ring', 'old', 'screen', 'room', 'turn', 'cut', 'views', 'off', 'battle', 'note', 'late', 'dark', 'camera', 'unlit')][string]$Limits = 'new', [switch]$Time,
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('new', 'list', 'ring', 'old', 'screen', 'room', 'turn', 'cut', 'views', 'off', 'battle', 'note', 'late', 'dark', 'camera', 'unlit', 'mask', 'family')][string]$Limits = 'new', [switch]$Time,
       [string[]]$Logs = @(), [string]$Include = '', [string]$Out = '',
       [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
@@ -48,7 +50,9 @@ if ($Limits -ne 'new' -and $Step -ne 'run') {
     @{ File = 'rt_scene.hpp'; New = '  if (camera_cut::frame_cut.load(std::memory_order_relaxed)) {'; Old = '  if (false) {'; In = 'late', 'cut' },
     @{ File = 'rt_scene.hpp'; New = ' && red >= 0.f && green >= 0.f && blue >= 0.f && red + green + blue > 0.f'; Old = ''; In = @('dark') },
     @{ File = 'rt_scene.hpp'; New = '.view_projection = light_id_fill.view_projection,'; Old = '.view_projection = internal::runtime.traced_view_projection,'; In = @('camera') },
-    @{ File = 'rt_scene.hpp'; New = '      if (light_id_logged && light_id_fill.copies.empty()) {'; Old = '      if (false) {'; In = @('unlit') }
+    @{ File = 'rt_scene.hpp'; New = '      if (light_id_logged && light_id_fill.copies.empty()) {'; Old = '      if (false) {'; In = @('unlit') },
+    @{ File = 'rt_scene.hpp'; New = '  if (traced) {'; Old = '  if (collected) {'; In = @('mask') },
+    @{ File = 'rt_scene.hpp'; New = '!traced && light_instances.enabled == nullptr && screen_space'; Old = '!traced && screen_space'; In = @('family') }
   )
   foreach ($edit in $edits | Where-Object { $Limits -in $_.In }) {
     $file = Join-Path $copy $edit.File
@@ -96,7 +100,8 @@ if ($Time -or $Limits -eq 'new') {
 } else {
   $expected = @{ list = 'FAIL logs: .* window 1, .*: 1384 missing there'; ring = 'FAIL two battles'; old = 'FAIL limits|FAIL logs'; screen = 'FAIL screen: .*524288 bytes beside a ring of 1048576'; room = 'FAIL (device|full)'
                  turn = 'FAIL all: the last torch'; cut = 'FAIL all: after a camera cut \(three'; views = 'FAIL all: a torch of two views'; off = 'FAIL all: the row off'; battle = 'FAIL all: the next battle'; note = 'FAIL all: a camera 1 km away'; late = 'FAIL all: after a camera cut seen only'; dark = 'FAIL all: torches that are off'
-                 camera = 'FAIL log view: .* 0 hold their own'; unlit = 'FAIL log unlit: 0 of' }[$Limits]
+                 camera = 'FAIL log view: .* 0 hold their own'; unlit = 'FAIL log unlit: 0 of'
+                 mask = 'FAIL collected, the screen-space ones on'; family = 'FAIL cutscene, the rays off' }[$Limits]
   # room: or the read of the row `full` runs off the 1 MB readback's end: an access violation right after the row before it.
   $past = $Limits -eq 'room' -and $code -eq -1073741819 -and @($printed)[-1] -match '^PASS log unlit:'
   if (-not $past -and ($code -ne 1 -or -not ($printed -match $expected))) { throw "The old limit ($Limits) was not caught" }

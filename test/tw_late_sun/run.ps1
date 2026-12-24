@@ -29,7 +29,7 @@ if ($Rows.Count -eq 0) {
   # bed's motion, and one that loses its history.
   $Rows = @('case=hard route=rr', 'case=hard route=rr view=2560', 'case=hard route=rr far=1', 'case=hard route=builtin', 'case=hard route=nrd',
     'case=soft route=rr', 'case=soft route=builtin', 'case=soft route=nrd', 'case=soft route=builtin bed=1', 'case=soft route=nrd bed=1',
-    'case=soft route=nrd bed=1 move=1', 'case=soft route=nrd start=apart', 'case=soft route=nrd idle=1',
+    'case=soft route=nrd bed=1 move=1', 'case=soft route=nrd bed=1 colour=1', 'case=soft route=nrd start=apart', 'case=soft route=nrd idle=1',
     'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion',
     'case=soft route=nrd start=apart fault=lost')
 }
