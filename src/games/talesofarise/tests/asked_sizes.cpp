@@ -62,15 +62,19 @@ int wmain(int argc, wchar_t** argv) {
         const std::string feature = (ray_reconstruction != 0 ? "RR" : "SR");
         const std::string label = feature + " " + std::to_string(output[0]) + "x" + std::to_string(output[1]) + ": ";
         upscaling::SetUse({.upscaler = bridge::UPSCALER_DLSS + 1, .ray_reconstruction = ray_reconstruction, .width = output[0], .height = output[1]});
+        if (ray_reconstruction == 0) {
+          expect(!upscaling::OptimalSize(bridge::RENDER_SIZES_QUALITY), label + "a new screen before its bridge: no size of the last one's");
+          upscaling::internal::size_asks.fill(120);  // the last set's were used up: a new set asks again
+        }
         const ULONGLONG started = GetTickCount64();
         while (!upscaling::PrepareBridge(device.Get()) || !bridge::HelperAnswers()) {
           if (bridge::bridge.failed || GetTickCount64() - started > LIMIT_MS) throw std::runtime_error("the helper did not start: " + bridge::bridge.status);
           Sleep(20);
         }
         Sleep(3000);
-        expect(!upscaling::OptimalSize(bridge::RENDER_SIZES_BALANCED), label + "control: without the question no size");
+        expect(!bridge::NgxRenderSizes(ray_reconstruction != 0 ? bridge::RENDER_SIZES_RR : bridge::RENDER_SIZES_DLSS), label + "control: without the question no size");
         uint32_t asked = 0;
-        for (; upscaling::AskOptimalSize(context.Get(), bridge::RENDER_SIZES_BALANCED); ++asked) {
+        for (; upscaling::AskOptimalSize(context.Get(), bridge::RENDER_SIZES_BALANCED, nvidias(feature, output, bridge::RENDER_SIZES_BALANCED)); ++asked) {
           if (GetTickCount64() - started > LIMIT_MS) throw std::runtime_error(label + "no answer: " + bridge::bridge.status);
           context->Flush();
           Sleep(100);
