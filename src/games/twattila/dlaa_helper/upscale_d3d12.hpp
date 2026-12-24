@@ -111,7 +111,8 @@ class Upscaler12 {
       };
       if (!load(&xess_.create, "xessD3D12CreateContext") || !load(&xess_.build, "xessD3D12BuildPipelines") || !load(&xess_.init, "xessD3D12Init")
           || !load(&xess_.execute, "xessD3D12Execute") || !load(&xess_.destroy, "xessDestroyContext")
-          || !load(&xess_.optimal, "xessGetOptimalInputResolution") || !load(&xess_.version, "xessGetVersion")) {
+          || !load(&xess_.optimal, "xessGetOptimalInputResolution") || !load(&xess_.version, "xessGetVersion")
+          || !load(&xess_.is_optimal_driver, "xessIsOptimalDriver")) {
         return Fail("XeSS-SR: libxess.dll is not the expected one");
       }
 #else
@@ -224,6 +225,9 @@ class Upscaler12 {
               make_error_ = std::format("XeSS-SR could not start on this GPU or driver (code {})", static_cast<int>(made));
             } else if (const xess_result_t built = xess_.build(xess_context_, nullptr, true, xess_flags_); built < XESS_RESULT_SUCCESS) {
               make_error_ = std::format("XeSS-SR could not build its pipelines (code {})", static_cast<int>(built));
+            } else {
+              // A notice, no failure [Intel: xess_sr_developer_guide_english.md "Driver Verification"].
+              xess_old_driver_ = xess_.is_optimal_driver(xess_context_) == XESS_RESULT_WARNING_OLD_DRIVER;
             }
           }
 #endif
@@ -292,8 +296,9 @@ class Upscaler12 {
             first_frame_ = true;
             xess_version_t version = {};
             xess_.version(&version);
-            status_ = std::format("XeSS-SR {}.{}.{} active (quality setting {}, started in {:.1f} s)", version.major, version.minor, version.patch,
-                                  static_cast<int>(quality), make_seconds_);
+            status_ = std::format("XeSS-SR {}.{}.{} active (quality setting {}, started in {:.1f} s){}", version.major, version.minor, version.patch,
+                                  static_cast<int>(quality), make_seconds_,
+                                  (xess_old_driver_ ? "; a newer graphics driver is recommended for XeSS" : ""));
           }
         }
       }
@@ -499,12 +504,14 @@ class Upscaler12 {
     decltype(&xessDestroyContext) destroy = nullptr;
     decltype(&xessGetOptimalInputResolution) optimal = nullptr;
     decltype(&xessGetVersion) version = nullptr;
+    decltype(&xessIsOptimalDriver) is_optimal_driver = nullptr;
   } xess_;
   xess_context_handle_t xess_context_ = nullptr;
   xess_quality_settings_t quality_ = XESS_QUALITY_SETTING_AA;
   uint32_t inited_width_ = 0;
   uint32_t inited_height_ = 0;
   uint32_t xess_flags_ = 0;  // what its kernels and its init were made with
+  bool xess_old_driver_ = false;  // the maker writes it; read after the join
 #endif
   // The context's maker: it writes the context, make_error_ and make_seconds_; read after the join.
   std::thread maker_;
