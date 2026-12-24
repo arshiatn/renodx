@@ -80,6 +80,7 @@
 #include <vector>
 
 #include "../cpu_isa.hpp"
+#include "../effect_calls.hpp"
 #include "../game_code.hpp"
 #include "../list_sort.hpp"
 #include "../loader_api.h"
@@ -7700,12 +7701,13 @@ int wmain(int argc, wchar_t** argv) {
     const Site& tick_site = SITES[LABEL_TICK_ENTRY];
     constexpr uint32_t UNIT_LOD = RowBit(ROW_UNIT_LOD);
     constexpr uint32_t SPRITES = RowBit(ROW_SPRITES);
-    // Every row with a site but the sprite shadows row (which asks after the game code row). The sound guard row and
-    // the soldier runs row are among them: the relay, then the block for the loops' copies are the last two requests of
-    // an init, behind the stubs and the maths slots.
+    // Every row with a site but the sprite shadows row (which asks after the game code row). The sound guard row, the
+    // soldier runs row and the parallel effects row are among them: the relay, the block for the loops' copies, then the
+    // jumps of the effect update's two calls are the last requests of an init, behind the stubs and the maths slots.
     constexpr size_t SOUND_RELAY_BYTES = sound_guard::RELAY.size();
     constexpr size_t BEHIND_STUBS_BYTES =
-        MATHS_SLOTS_BYTES + SOUND_RELAY_BYTES + (soldier_runs::COPY_ALIGNMENT - 1) + soldier_runs::COPY_BYTES;
+        MATHS_SLOTS_BYTES + SOUND_RELAY_BYTES + (soldier_runs::COPY_ALIGNMENT - 1) + soldier_runs::COPY_BYTES
+        + (2 * effect_calls::JUMP_BLOCK_BYTES);
     constexpr uint32_t EVERY_ROW = [] {
       uint32_t rows = 0;
       for (const Site& site : SITES) {
@@ -7747,11 +7749,15 @@ int wmain(int argc, wchar_t** argv) {
     static_assert(LOD_HOOK < SITES.size() && SPRITE_MID < SITES.size());
     const Site& lod_site = SITES[LOD_HOOK];
     const Site& sprite_site = SITES[SPRITE_MID];
-    // The sound guard row's written fields too: a case before this one may have pointed them at its relay.
+    // The sound guard row's written fields and the effect update's two calls (no sites of the table) too: a case before
+    // this one may have pointed them at its relay and jumps, and a call that differs asks for no jump.
     const auto restore_sites = [&] {
       for (const Site& site : SITES) {
         if (site.kind != SITE_HOOK && site.kind != SITE_MID && site.row != ROW_SOUND_GUARD) continue;
         std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
+      }
+      for (const effect_calls::Call* call : {&effect_calls::ADD_CALL, &effect_calls::TYPE_CALL}) {
+        std::memcpy(at(call->site.address), call->site.window.data() + SITE_MARGIN, call->site.length);
       }
     };
     // `value_key`: a key of [Attila64Plugin.Values] set to `value_text` for this init (nullptr: none).
@@ -7897,7 +7903,7 @@ int wmain(int argc, wchar_t** argv) {
                  && near_code_used - used_before == EVERY_ROW_BYTES + stubs_bytes + BEHIND_STUBS_BYTES
                  && stubs - memory >= game_code::LEAD_GAP_BYTES,
              "near code: with more than the gap in front no lead is taken, the stubs right behind the other rows' "
-             "code, the sound guard's relay and the soldier loops' block last");
+             "code, the sound guard's relay, the soldier loops' block and the effect calls' jumps last");
       // The first battle tick compares the code in front of the stubs with what init left, once.
       Expect(watch_lines("unchanged since init") == 0 && tick_once() && watch_lines("unchanged since init") == 1
                  && tick_once() && watch_lines("unchanged since init") == 1 && watch_lines("CHANGED since init") == 0,
@@ -7917,7 +7923,8 @@ int wmain(int argc, wchar_t** argv) {
                  && holds_game_bytes(ROWS_SITE)
                  && near_code_used - used_before == EVERY_ROW_BYTES + BEHIND_STUBS_BYTES,
              "near code: no code memory for the stubs behind every row takes the sprite group out, with one request "
-             "(the maths slots, the sound guard's relay and the soldier loops' block still get their own)");
+             "(the maths slots, the sound guard's relay, the soldier loops' block and the effect calls' jumps still get "
+             "their own)");
       Expect(tick_once() && !Logged("near code before the game code row"),
              "near code: without the stubs the battle tick compares nothing");
     }
