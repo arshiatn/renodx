@@ -96,6 +96,7 @@ enum class RestartSwitch : uint8_t {
   SOLDIERS_AHEAD,
   PART_COPY,
   BARRICADE_SEARCH,
+  STEP_AHEAD,
   POSE_MULTIPLY,
   LOS_LANES,
   FATIGUE_MEMO,
@@ -199,6 +200,7 @@ inline constexpr auto GAME_CODE_AVX2_KEY = Narrow(plugin::INI_GAME_CODE_AVX2);
 inline constexpr auto SOLDIERS_AHEAD_KEY = Narrow(plugin::INI_SOLDIERS_AHEAD);
 inline constexpr auto PART_COPY_KEY = Narrow(plugin::INI_PART_COPY);
 inline constexpr auto BARRICADE_SEARCH_KEY = Narrow(plugin::INI_BARRICADE_SEARCH);
+inline constexpr auto STEP_AHEAD_KEY = Narrow(plugin::INI_STEP_AHEAD);
 inline constexpr auto POSE_MULTIPLY_KEY = Narrow(plugin::INI_POSE_MULTIPLY);
 inline constexpr auto LOS_LANES_KEY = Narrow(plugin::INI_LOS_LANES);
 inline constexpr auto FATIGUE_MEMO_KEY = Narrow(plugin::INI_FATIGUE_MEMO);
@@ -308,6 +310,8 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
      .name = PART_COPY_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::PART_COPY_DEFAULT},
     {.restart_switch = RestartSwitch::BARRICADE_SEARCH,
      .name = BARRICADE_SEARCH_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::BARRICADE_SEARCH_DEFAULT},
+    {.restart_switch = RestartSwitch::STEP_AHEAD,
+     .name = STEP_AHEAD_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::STEP_AHEAD_DEFAULT},
     {.restart_switch = RestartSwitch::POSE_MULTIPLY,
      .name = POSE_MULTIPLY_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::POSE_MULTIPLY_DEFAULT},
     {.restart_switch = RestartSwitch::LOS_LANES,

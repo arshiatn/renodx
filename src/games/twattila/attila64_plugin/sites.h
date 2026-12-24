@@ -184,6 +184,9 @@ enum SiteLabel : uint8_t {
   LABEL_SOLDIERS_AHEAD_A5AA70,
   LABEL_PART_COPY_33F2907,
   LABEL_BARRICADE_SEARCH_78D340,
+  LABEL_STEP_AHEAD_5DD5E0,
+  LABEL_STEP_AHEAD_5DF7C0,
+  LABEL_STEP_AHEAD_70FF60,
   LABEL_LIGHT_FRAME_ENTRY,
   LABEL_LIGHT_PLAIN_ENTRY,
   LABEL_LIGHT_ANIMATED_ENTRY,
@@ -243,11 +246,12 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "PB_ENTRY_6877B0", "RIGID_WRITE_ENTRY", "STLF_DCD0EB", "STLF_DCD785",
     "STLF_DCD83E", "HAS_ITEMS_3418C2C", "HAS_ITEMS_3418CF9", "HAS_ITEMS_3418DBB",
     "HAS_ITEMS_3418E62", "FLAG_AHEAD_32A9B90", "SOLDIERS_AHEAD_A5AA70", "PART_COPY_33F2907",
-    "BARRICADE_SEARCH_78D340", "LIGHT_FRAME_ENTRY", "LIGHT_PLAIN_ENTRY", "LIGHT_ANIMATED_ENTRY",
-    "LIGHT_DEFINITION_ENTRY", "CAMERA_CHANGE_ENTRY", "SOLDIER_SUBMIT_ENTRY", "SKINNED_ADD_ENTRY",
-    "RIGID_PART_ADD_1", "RIGID_PART_ADD_2", "SOLDIER_COLOUR_LOOP", "SOLDIER_DEPTH_LOOP",
-    "FORMATION_SORT_ENTRY", "STEP_PIECES_FETCH", "STEADY_SPLITS", "STEADY_LIGHT_CAMERA",
-    "SHADOW_LENGTH_UNDER", "SOLDIER_VIEW_ENTRY", "SOLDIER_FADE",
+    "BARRICADE_SEARCH_78D340", "STEP_AHEAD_5DD5E0", "STEP_AHEAD_5DF7C0", "STEP_AHEAD_70FF60",
+    "LIGHT_FRAME_ENTRY", "LIGHT_PLAIN_ENTRY", "LIGHT_ANIMATED_ENTRY", "LIGHT_DEFINITION_ENTRY",
+    "CAMERA_CHANGE_ENTRY", "SOLDIER_SUBMIT_ENTRY", "SKINNED_ADD_ENTRY", "RIGID_PART_ADD_1",
+    "RIGID_PART_ADD_2", "SOLDIER_COLOUR_LOOP", "SOLDIER_DEPTH_LOOP", "FORMATION_SORT_ENTRY",
+    "STEP_PIECES_FETCH", "STEADY_SPLITS", "STEADY_LIGHT_CAMERA", "SHADOW_LENGTH_UNDER",
+    "SOLDIER_VIEW_ENTRY", "SOLDIER_FADE",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -290,7 +294,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 171> SITES = {{
+inline constexpr std::array<Site, 174> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -2281,6 +2285,45 @@ inline constexpr std::array<Site, 171> SITES = {{
         },
     },
     {
+        .address = 0x5dd5e0,
+        .length = 7,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_STEP_AHEAD_5DD5E0,
+        .kind = SITE_RAW_STUB,
+        .group = LABEL_STEP_AHEAD_5DD5E0,
+        .window = {
+            0x89, 0xcb, 0x66, 0x66, 0x66, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x48, 0x8b, 0x3b, 0x80, 0x7f, 0x58, 0x00, 0x74, 0x14, 0x48, 0x8b, 0x07, 0xff, 0x50, 0x20, 0x49,
+            0x8b, 0x8f, 0xf8, 0x03, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x5df7c0,
+        .length = 7,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_STEP_AHEAD_5DF7C0,
+        .kind = SITE_RAW_STUB,
+        .group = LABEL_STEP_AHEAD_5DF7C0,
+        .window = {
+            0x87, 0xf8, 0x03, 0x00, 0x00, 0x89, 0xcd, 0x48, 0x89, 0xc3, 0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00,
+            0x48, 0x8b, 0x3b, 0x80, 0x7f, 0x58, 0x00, 0x74, 0x14, 0x48, 0x8b, 0x07, 0xff, 0x50, 0x28, 0x49,
+            0x8b, 0x87, 0xf8, 0x03, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x70ff60,
+        .length = 9,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_STEP_AHEAD_70FF60,
+        .kind = SITE_RAW_STUB,
+        .group = LABEL_STEP_AHEAD_70FF60,
+        .window = {
+            0x10, 0x4c, 0x8d, 0x74, 0x24, 0x08, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x48, 0x8b, 0x5d, 0x00, 0x48, 0x89, 0x5c, 0x24, 0x08, 0xf3, 0x0f, 0x10, 0x43, 0x78, 0xf3, 0x0f,
+            0x10, 0x8b, 0x80, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
         .address = 0x3321940,
         .length = 10,
         .row = ROW_LIGHT_ID,
@@ -2710,7 +2753,7 @@ struct HeldRange {
   uint64_t span_hash = 0;
   uint64_t whole_hash = 0;
 };
-inline constexpr std::array<HeldRange, 104> HELD_RANGES = {{
+inline constexpr std::array<HeldRange, 107> HELD_RANGES = {{
     {.lo = 0x3009b90, .hi = 0x3009c43, .row = ROW_GAME_CODE, .label = LABEL_HALF_ENTRY, .span_hash = 0x60bdddb446795942, .whole_hash = 0xeb2efd4ede0b8a3a},
     {.lo = 0x32d9d49, .hi = 0x32da032, .row = ROW_GAME_CODE, .label = LABEL_SPRITE_ROWS, .span_hash = 0x8d9bee2c05a30924, .whole_hash = 0x71aed05d902f839e},
     {.lo = 0x32d93a0, .hi = 0x32d9593, .row = ROW_SPRITE_SHADOWS, .label = LABEL_SPRITE_SHADOWS, .span_hash = 0xcaff5de53229ebd4, .whole_hash = 0x7e8cfae6157847ac},
@@ -2723,6 +2766,9 @@ inline constexpr std::array<HeldRange, 104> HELD_RANGES = {{
     {.lo = 0xa5aa70, .hi = 0xa5aac3, .row = ROW_GAME_CODE, .label = LABEL_SOLDIERS_AHEAD_A5AA70, .span_hash = 0xd09728dfd0e7388b, .whole_hash = 0x7ca0c381f61c83be},
     {.lo = 0x33f2907, .hi = 0x33f2ae5, .row = ROW_GAME_CODE, .label = LABEL_PART_COPY_33F2907, .span_hash = 0x683221e133c5aa2d, .whole_hash = 0xd5922a7d738a2d51},
     {.lo = 0x78d322, .hi = 0x78d357, .row = ROW_GAME_CODE, .label = LABEL_BARRICADE_SEARCH_78D340, .span_hash = 0xd0630bc0b0f6075f, .whole_hash = 0x58778ae644ab6493},
+    {.lo = 0x5dd5bd, .hi = 0x5dd60c, .row = ROW_GAME_CODE, .label = LABEL_STEP_AHEAD_5DD5E0, .span_hash = 0xdd9a24418e0d29ab, .whole_hash = 0x54409104c6262dfe},
+    {.lo = 0x5df7a1, .hi = 0x5df7ec, .row = ROW_GAME_CODE, .label = LABEL_STEP_AHEAD_5DF7C0, .span_hash = 0x45a6bf41822538c0, .whole_hash = 0x7a9432b8bfdfa7c3},
+    {.lo = 0x70ff3f, .hi = 0x70fff9, .row = ROW_GAME_CODE, .label = LABEL_STEP_AHEAD_70FF60, .span_hash = 0x4881937fa80db6e9, .whole_hash = 0x256f8ac9ebf07460},
     {.lo = 0x846f6f, .hi = 0x846f99, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_846F6F, .span_hash = 0xec66be9ccd114bc0, .whole_hash = 0xb061bca317a8ffe9},
     {.lo = 0x847073, .hi = 0x84709d, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_847073, .span_hash = 0xbf5dda0fd4200087, .whole_hash = 0xcf95a1f8ef686e42},
     {.lo = 0x84718f, .hi = 0x8471b9, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_84718F, .span_hash = 0x812c4784fe073676, .whole_hash = 0x668c5014efb20b33},
@@ -2877,10 +2923,15 @@ struct Foreign {
 // Ranges no run-time window shows: the loader's checks and writes after our init (game start, test mode, exit),
 // its init write with a shorter check, the hooks no row may take, and any foreign range or target near a site.
 // Not here: a hook the loader puts at a site's entry with one of its settings only (the site's own bytes show it).
-inline constexpr std::array<Foreign, 27> FOREIGN = {{
+inline constexpr std::array<Foreign, 32> FOREIGN = {{
     {.address = 0x573320, .length = 5, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x5cafa0, .length = 8, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x5cafa8, .length = 0, .owner = OWNER_LOADER, .kind = FOREIGN_TARGET},
+    {.address = 0x5dd5a0, .length = 5, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE},
+    {.address = 0x5dd5a8, .length = 5, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE},
+    {.address = 0x5dd5b0, .length = 5, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE},
+    {.address = 0x5dd5b8, .length = 5, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE},
+    {.address = 0x5dd623, .length = 5, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE},
     {.address = 0xb9989a, .length = 5, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE},
     {.address = 0xb9c700, .length = 8, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0xb9c708, .length = 0, .owner = OWNER_LOADER, .kind = FOREIGN_TARGET},

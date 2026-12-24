@@ -659,6 +659,10 @@ inline constexpr int PART_COPY_DEFAULT = 1;
 // BARRICADE_SEARCH) at its one site. The same battle; off until its bench has been run.
 inline constexpr wchar_t INI_BARRICADE_SEARCH[] = L"BarricadeSearch";
 inline constexpr int BARRICADE_SEARCH_DEFAULT = 0;
+// Fetch Soldiers Early In Battle for the next start, as SoldiersAhead: the three stubs of the battle step's loops over the
+// men (game_code.hpp STEP_AHEAD_UPDATE, _ADVANCE, _SQUADS). The same battle; off until their bench has been run.
+inline constexpr wchar_t INI_STEP_AHEAD[] = L"BattleStepAhead";
+inline constexpr int STEP_AHEAD_DEFAULT = 0;
 // Faster Line Of Sight for the next start, a whole number (ProfileInt): the line-of-sight lanes (los_lanes.hpp), a
 // piece of its own behind the game code row. 0, or no key, leaves its site unwritten; any other number writes it
 // when the game code row is in, Faster Game CPU Code is on and AVX2 Game Code is usable. Off until its timing bars

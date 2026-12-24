@@ -1847,6 +1847,8 @@ constexpr float PART_COPY_DEFAULT = (twattila::attila64_plugin::PART_COPY_DEFAUL
 float part_copy_row = PART_COPY_DEFAULT;
 constexpr float BARRICADE_SEARCH_ROW_DEFAULT = (twattila::attila64_plugin::BARRICADE_SEARCH_DEFAULT != 0 ? 1.f : 0.f);
 float barricade_search_row = BARRICADE_SEARCH_ROW_DEFAULT;
+constexpr float STEP_AHEAD_ROW_DEFAULT = (twattila::attila64_plugin::STEP_AHEAD_DEFAULT != 0 ? 1.f : 0.f);
+float step_ahead_row = STEP_AHEAD_ROW_DEFAULT;
 constexpr float FASTER_SOLDIER_BONES_DEFAULT = (twattila::attila64_plugin::POSE_MULTIPLY_DEFAULT != 0 ? 1.f : 0.f);
 float soldier_bones_row = FASTER_SOLDIER_BONES_DEFAULT;
 constexpr float FASTER_LINE_OF_SIGHT_DEFAULT = (twattila::attila64_plugin::LOS_LANES_DEFAULT != 0 ? 1.f : 0.f);
@@ -2807,6 +2809,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    part_copy_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::BARRICADE_SEARCH,
                                                    barricade_search_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::STEP_AHEAD,
+                                                   step_ahead_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::POSE_MULTIPLY,
                                                    soldier_bones_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LOS_LANES,
@@ -4579,6 +4583,17 @@ void ConfigureAddon() {
                    "+ Less CPU work in big battles, same battle. - No gain while barricades stand.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::BARRICADE_SEARCH,
+        .is_enabled = game_code_on,
+    });
+    add_switch_row({
+        .key = "BattleStepAhead",
+        .binding = &step_ahead_row,
+        .default_value = STEP_AHEAD_ROW_DEFAULT,
+        .label = "Fetch Soldiers Early In Battle (restart)",
+        .tooltip = "The battle asks for the next soldiers' data ahead of time. Needs Faster Game CPU Code.\n"
+                   "+ Less waiting in big battles, same battle. - No gain in small battles.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::STEP_AHEAD,
         .is_enabled = game_code_on,
     });
     add_switch_row({

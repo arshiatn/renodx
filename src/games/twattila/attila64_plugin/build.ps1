@@ -15,7 +15,7 @@
 # battle_step_test, node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test and step_pieces_test
 # (no DLL), effect_calls_test, formation_sort_test, steady_shadows_test and soldiers_out_of_view_test (with their forms' part
 # always), early_sort_test,
-# pack_rows_test, pack_window_test, path_count_test and draw_walk_test
+# pack_rows_test, pack_window_test, path_count_test, draw_walk_test and battle_wait_test
 # with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with the game's address range
 # taken, those are SKIPPED and say so in the last line, one failure more when -Elf was given); the exit code is the number
 # of failures. -Bench has
@@ -189,7 +189,7 @@ foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_cor
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'camera_cut_test', 'soldier_id_test',
                         'particle_ahead_test', 'effect_calls_test', 'formation_sort_test', 'steady_shadows_test', 'soldiers_out_of_view_test', 'early_sort_test', 'pack_rows_test', 'pack_window_test', 'path_count_test',
-                        'draw_walk_test', 'step_pieces_test', 'battle_step_test',
+                        'draw_walk_test', 'battle_wait_test', 'step_pieces_test', 'battle_step_test',
                         'node_clears_test',
                         'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test', 'failed_check_test')) {
   Remove-Item "$TestOut\$name.exe" -ErrorAction SilentlyContinue
@@ -439,6 +439,17 @@ foreach ($variant in @('', 'on', 'off', 'no-key', 'plain', 'no-avx', 'loop-chang
   if ($LASTEXITCODE -eq 77) { $walk_skipped = $true } else { $failures += $LASTEXITCODE }
 }
 $elf_results += if ($walk_skipped) { 'draw_walk_test SKIPPED' } else { 'draw_walk_test ran' }
+# The barricade search's stub and the three early fetches against the game's own code, then the DLL's placement of them, a
+# process per case; the same 77.
+$wait_skipped = $false
+foreach ($variant in @('', 'on', 'off', 'no-key', 'changed', 'site-taken')) {
+  if ($variant -and -not $Elf) { continue }
+  $wait_arguments = @(if ($Elf) { $Elf })
+  if ($variant) { $wait_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+  & "$TestOut\battle_wait_test.exe" @wait_arguments
+  if ($LASTEXITCODE -eq 77) { $wait_skipped = $true } else { $failures += $LASTEXITCODE }
+}
+$elf_results += if ($wait_skipped) { 'battle_wait_test SKIPPED' } else { 'battle_wait_test ran' }
 # The step pieces row on the game's own task queue, wait loop and task threads, then the DLL's start with the row's keys, a
 # process per case; the same 77 when a game-file part did not run.
 $pieces_skipped = $false

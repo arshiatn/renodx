@@ -951,7 +951,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     const std::array<bool, game_code::STUB_KEY_COUNT> stub_keys = {
         true, values_int(INI_HAS_ITEMS, HAS_ITEMS_DEFAULT) != 0, values_int(INI_FLAG_AHEAD, FLAG_AHEAD_DEFAULT) != 0,
         values_int(INI_SOLDIERS_AHEAD, SOLDIERS_AHEAD_DEFAULT) != 0, values_int(INI_PART_COPY, PART_COPY_DEFAULT) != 0,
-        values_int(INI_BARRICADE_SEARCH, BARRICADE_SEARCH_DEFAULT) != 0};
+        values_int(INI_BARRICADE_SEARCH, BARRICADE_SEARCH_DEFAULT) != 0,
+        values_int(INI_STEP_AHEAD, STEP_AHEAD_DEFAULT) != 0};
     const auto stub_wanted = [form, &stub_keys](const Site& site) {
       const game_code::Stub& stub = game_code::STUBS[form][site.label];
       return !stub.code.empty() && stub_keys[stub.key];
@@ -999,7 +1000,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         loader->log("renodx_attila64: game code stubs: their code near the game stays writable (error %lu)", close_error);
       }
     }
-    char stub_words[448] = {};
+    char stub_words[640] = {};
     size_t stub_words_length = 0;
     for (size_t index = 0; index < SITES.size(); ++index) {
       const Site& site = SITES[index];
@@ -1036,7 +1037,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     // The stubs with a switch of their own: on, or off and why.
     for (const auto& [key, name] : {std::pair{game_code::STUB_KEY_SOLDIERS_AHEAD, "soldiers ahead"},
                                     std::pair{game_code::STUB_KEY_PART_COPY, "part copy"},
-                                    std::pair{game_code::STUB_KEY_BARRICADE_SEARCH, "barricade search"}}) {
+                                    std::pair{game_code::STUB_KEY_BARRICADE_SEARCH, "barricade search"},
+                                    std::pair{game_code::STUB_KEY_STEP_AHEAD, "step ahead"}}) {
       size_t places = 0;
       size_t written = 0;
       bool built = false;
