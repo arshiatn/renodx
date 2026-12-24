@@ -19605,7 +19605,10 @@ class RtScene12 {
     // Torch Light in Path-Traced GI's T1 (PT DI step 3): rt_lights' torch light at the render pixels while the row's paths
     // asked within HISTORY_FRAMES (ExpireHistory gives it back after), for this frame's paths (torch_irradiance_frame_).
     // Not with the whole list: rt_lights knows b4's 128 alone, a torch past them would be missing in it.
-    const bool torch_written = local_lights && SentLights(shared, version).empty() && lights_torch_pipelines_[0] && torch_light_frame_ != UINT32_MAX
+    // Nor of real torches (a list that found no room): this light knows neither the fog on a torch's way nor the most one sample may bring,
+    // the paths' own ray does (rt_path.hlsli TorchLight).
+    const bool torch_written = local_lights && SentLights(shared, version).empty() && (version < 32 || (shared.rt_light_kinds[0] & dlaa_bridge::RT_LIGHT_REAL) == 0)
+                               && lights_torch_pipelines_[0] && torch_light_frame_ != UINT32_MAX
                                && torch_light_frame_ + HISTORY_FRAMES >= frame
                                && (torch_irradiance_ || Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &torch_irradiance_));
     if (torch_written) {
