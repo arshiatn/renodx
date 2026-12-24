@@ -24,8 +24,6 @@
 //    with PT_BODY_POINTS=3 it runs from its rays' start, NVIDIA's (PT_LEAVING_PLACE);
 //  - [OURS OP-007] 35 the base colour of a primary without shine is at least 0.04 a channel (rt_pt_common.hlsli PtBaseColour);
 //  - [OURS OP-005] a path's surfaces are matte, until R-2386's materials; a primary shines where the add-on sends its F0 (PT_LOBES);
-//  - [OURS, TEMP until R-2383's environment map] a shiny primary has two skies: the game's ambient for the matte part, its
-//    reflection cube for the shine (PtSkies);
 //  - [OURS OP-003] what a sharp first ray meets has the screen's own colour where the screen shows that face (HitColour), until R-2386;
 //  - [OURS] 23 a path's surface has the base colour learned from the screen (HitAlbedo), until R-2386's textures;
 //  - [OURS] 41 the lights are points: the sun a direction without a disk, b4's local lights; NEE's weight is 1 (no ray
@@ -398,9 +396,9 @@ void PtWeigh(RAB_Surface surface, inout RTXDI_BrdfRaySample ray_sample) {
 
 // The sky a shiny primary's first ray brings along `direction`: `matte` the game's ambient, as every matte surface's (only where the
 // paths bring it, PT_FIRST_SKY), `shine` the cube the game's own reflections read, without fog, as theirs.
-// [OURS, TEMP until R-2383's environment map: NVIDIA's path tracers have one sky for both, RTXDI FullSample RAB_PathTracer.hlsli:542-547;
-// the game keeps two, an ambient and a reflection cube. Nearest: NVIDIA's Godot fork 49a825d, raytracing_closest_hit_common_inc.glsl:
-// 575-610, where no path is traced.]
+// Until R-2383's environment map. [REF: OpenUSD UsdLux LightAPI inputs:diffuse, inputs:specular (schema.usda): a light has its own strength
+// for each lobe; NVIDIA Omniverse RTX, Lighting, "Common Light Properties": the same two]. The game's ambient is a dome with 1 and 0, its
+// cube one with 0 and 1. RTXDI FullSample has one sky for both (RAB_PathTracer.hlsli:542-547).
 void PtSkies(RAB_Surface surface, float3 direction, out float3 matte, out float3 shine) {
   matte = PT_FIRST_SKY ? SkyLight(PT_SKY_DIRECTION(direction), KeptShade()) * SkyCalibration(surface.normal) : 0.f;
   shine = PT_DIRECT_SKY ? 0.f : EnvironmentLight(direction);
