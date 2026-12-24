@@ -470,10 +470,10 @@ void OnSunLit(Context& command, const void*) {
   struct ApplyConstants {
     std::array<uint32_t, 4> sizes;
     std::array<float, 4> settings;
-    std::array<float, 32> padding;
+    std::array<float, 32> rows;
   };
   const std::array<uint32_t, 4> sizes = {bounce_size[0], bounce_size[1], state.render_size[0], state.render_size[1]};
-  const ApplyConstants prepare_constants = {.sizes = sizes, .settings = {0.f, static_cast<float>(scale)}, .padding = {}};
+  const ApplyConstants prepare_constants = {.sizes = sizes, .settings = {0.f, static_cast<float>(scale)}, .rows = {}};
   context->UpdateSubresource(state.bounce_constants.Get(), 0, nullptr, &prepare_constants, 0, 0);
   const std::array<ID3D11ShaderResourceView*, 1> scene_views = {scene_view};
   const std::array<ID3D11Buffer*, 1> constant_buffers = {state.bounce_constants.Get()};
@@ -529,7 +529,9 @@ void OnSunLit(Context& command, const void*) {
     for (size_t index = 0; index < pointers.size(); ++index) gbuffer[index].Attach(pointers[index]);
   }
   if (!gbuffer[0] || !gbuffer[1] || !gbuffer[2]) return;
-  const ApplyConstants apply_constants = {.sizes = sizes, .settings = {strength, static_cast<float>(scale), ((one_denoiser && scale == 1) ? 1.f : 0.f)}, .padding = {}};
+  const ApplyConstants apply_constants = {.sizes = sizes,
+                                          .settings = {strength, static_cast<float>(scale), ((one_denoiser && scale == 1) ? 1.f : 0.f)},
+                                          .rows = {state.view_projection[12], state.view_projection[13], state.view_projection[14]}};
   context->UpdateSubresource(state.bounce_constants.Get(), 0, nullptr, &apply_constants, 0, 0);
   const std::array<ID3D11ShaderResourceView*, 6> views = {state.resolved[current].srv.Get(), state.resolved_positions[current].srv.Get(),
                                                           bridge.rt_positions.srv.Get(), gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get()};

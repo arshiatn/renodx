@@ -45,6 +45,8 @@ float4 main(float4 sv_position : SV_Position) : SV_Target {
   const int2 base = int2(round(centre));
   float3 light = 0.f;
   float weights = 0.f;
+  int2 nearest = 0;
+  float nearest_difference = 1.e30f;
   [unroll]
   for (int y = -1; y <= 1; ++y) {
     [unroll]
@@ -53,6 +55,11 @@ float4 main(float4 sv_position : SV_Position) : SV_Target {
       if (any(at < 0) || any(at >= int2(sizes.xy))) continue;
       const float4 there = resolved_positions.Load(int3(at, 0));
       if (there.w <= 0.f) continue;
+      const float difference = abs(dot(view[2].xyz, there.xyz - position.xyz));
+      if (difference < nearest_difference) {
+        nearest = at;
+        nearest_difference = difference;
+      }
       const float2 offset = float2(at) - centre;
       const float plane = abs(dot(normal, there.xyz - position.xyz)) / max(.01f * position.w, .02f);
       const float3 there_normal = WorldNormal(min(at * scale + (scale >> 1), int2(sizes.zw) - 1));
@@ -61,6 +68,10 @@ float4 main(float4 sv_position : SV_Position) : SV_Target {
       weights += weight;
     }
   }
-  if (weights <= 1.0001435e-4f) return 0.f;
+  // None of them on this pixel's surface (thin things, sharp edges): the nearest in depth alone, never nothing [NV: NRD README.md:936
+  // (4.18.1), "Nearest Z" upsampling, as twattila/light_bounce_apply.hlsli]. Only the sky around it: none.
+  if (weights <= 1.0001435e-4f) {
+    return (nearest_difference < 1.e30f) ? float4(resolved.Load(int3(nearest, 0)).rgb * received, 0.f) : 0.f;
+  }
   return float4(light / weights * received, 0.f);
 }

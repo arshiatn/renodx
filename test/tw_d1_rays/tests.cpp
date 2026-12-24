@@ -1163,6 +1163,54 @@ int main(int argc, char** argv) {
     std::printf("   under a denoiser at half size: %zu pixels unlike the plain spread, %zu lit\n", coarse_unequal, coarse_lit);
     CHECK(coarse_unequal == 0);
     CHECK(coarse_lit > 1000);
+    // No texel on the pixel's surface: the texels' places moved off the wall's plane, each by its own depth (40 cm and more, where the
+    // weights end at some 10 cm x 3). Each pixel takes the light of the one nearest in depth in its 3 x 3, none beside the sky alone.
+    std::vector<Float4> apart = resolved_positions;
+    for (size_t i = 0; i < apart.size(); ++i) {
+      if (apart[i][3] <= 0.f) continue;
+      for (int c = 0; c < 3; ++c) apart[i][c] += static_cast<float>(normal[c] * (0.4 + 0.01 * static_cast<double>((i * 7919) % 97)));
+    }
+    const auto off_plane = apply_light(coarse_view.Get(), float4_view(apart, BOUNCE_WIDTH, BOUNCE_HEIGHT).Get(), SCALE, 0.f);
+    double nearest_worst = 0.0;
+    size_t nearest_judged = 0;
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      for (UINT x = 0; x < WIDTH; ++x) {
+        const size_t i = y * WIDTH + x;
+        if (wall.depth[i] >= 0.999f) continue;
+        double best = 1e30;
+        double second = 1e30;
+        const Float4* taken = nullptr;
+        for (int dy = -1; dy <= 1; ++dy) {
+          for (int dx = -1; dx <= 1; ++dx) {
+            // The shader's round() is to even; no centre lies at a half here (scale 2: .25 and .75).
+            const int tx = static_cast<int>(std::lround((x + 0.5) / SCALE - 0.5)) + dx;
+            const int ty = static_cast<int>(std::lround((y + 0.5) / SCALE - 0.5)) + dy;
+            if (tx < 0 || ty < 0 || tx >= static_cast<int>(BOUNCE_WIDTH) || ty >= static_cast<int>(BOUNCE_HEIGHT)) continue;
+            const size_t there = static_cast<size_t>(ty) * BOUNCE_WIDTH + tx;
+            if (apart[there][3] <= 0.f) continue;
+            double difference = 0.0;
+            for (int c = 0; c < 3; ++c) difference += normal[c] * (static_cast<double>(apart[there][c]) - positions[i][c]);
+            difference = std::abs(difference);
+            if (difference < best) {
+              second = best;
+              best = difference;
+              taken = &coarse[there];
+            } else {
+              second = std::min(second, difference);
+            }
+          }
+        }
+        if (taken != nullptr && second - best < 1e-3) continue;  // two as near: the floats choose
+        ++nearest_judged;
+        for (int c = 0; c < 3; ++c) {
+          const double wanted = (taken == nullptr) ? 0.0 : (*taken)[c] * 1.5 * (wall.diffuse[i * 4 + c] / 255.0);
+          nearest_worst = std::max(nearest_worst, std::abs(off_plane[i][c] - wanted));
+        }
+      }
+    }
+    std::printf("   no texel on the pixel's surface: the nearest in depth, largest difference %.3g over %zu pixels\n", nearest_worst, nearest_judged);
+    CHECK(nearest_worst <= 1e-5);
+    CHECK(nearest_judged > 1000);
   }
 
   // 10. Skip the Game's SSAO: d1_rt_ambient over SSAO's result (half size, RGBA16F as the game's) as ray_tracing.hpp draws
