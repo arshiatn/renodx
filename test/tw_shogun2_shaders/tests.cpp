@@ -2492,9 +2492,10 @@ static void TestSunTint(const std::string& games) {
 
 // 14. shaders/autoexposure00 (the game's auto exposure, cs_compute_tone_mapper_brightness 0x8233E11F: the mean luma along four
 //     focal points' crosses) on a 3840 x 2160 picture of luma 0.2 with a fire (400) on the first cross, the last frame's
-//     brightness 1 (a whole second's adaptation, so the result is the target): Modded Auto Exposure off (b13 all 0), and on
-//     without a number at t1, the game's cso's brightness; on with this picture's number (.8518: tw_scene_exposure's A10 measures
-//     it) 1.065 within 1% (each sample at most the number). CONTROL: on without the fire the same as off.
+//     brightness 1 (a whole second's adaptation, so the result is the game's eased target): Modded Auto Exposure off (b13 all 0),
+//     and on without a number at t1, the game's cso's brightness; on with this picture's number (.8518: tw_scene_exposure's A10
+//     measures it) the brightness of the game's formula with the fire's samples at the number. CONTROL: on without the fire the
+//     same as off.
 //     The 64 x 64's pixel sizes scaled by the height (2160 / 64): the cross radius 8 -> 270, the fire's five texels (the
 //     focal point +-2 on its row: +-radius / 4) -> +-67.
 static void TestAutoExposure(const std::string& games, const std::string& folder) {
@@ -2589,7 +2590,13 @@ static void TestAutoExposure(const std::string& games, const std::string& folder
   const float on_plain = run(ours.Get(), false, protections[1].Get(), number.Get());
   CHECK(Near(off_fire, game_fire, 1e-5f), "autoexposure00 off: brightness %f, the game's %f", off_fire, game_fire);
   CHECK(unmeasured_fire == off_fire, "autoexposure00 on without a number: brightness %f, off %f", unmeasured_fire, off_fire);
-  CHECK(Near(on_fire, 1.065f, 0.01f), "autoexposure00 on: brightness %f, expected 1.065", on_fire);
+  // The first of the four crosses: 4 x RADIUS + 1 samples, the fire's texels on its row and the focal point again on its column.
+  constexpr float FIRE_SHARE = static_cast<float>((2 * (RADIUS / 4)) + 2) / static_cast<float>((4 * RADIUS) + 1);
+  // sqrt(2^target exposure / mean luma), 1.0648; at sensitivity 0 the game goes only the share |target - last| / last (1) of the
+  // way to it: 1.0042.
+  const float target = std::sqrt(0.25f / (0.2f + ((SHOWN_WHITE - 0.2f) * FIRE_SHARE / 4.f)));
+  const float eased = 1.f + ((target - 1.f) * (target - 1.f));
+  CHECK(Near(on_fire, eased, 1e-5f), "autoexposure00 on: brightness %f, expected %f", on_fire, eased);
   CHECK(on_plain == off_plain, "CONTROL autoexposure00 without the fire: on %f, off %f", on_plain, off_plain);
   std::printf("autoexposure00: with a fire on a cross off %.4f (the game's %.4f), Modded Auto Exposure on %.4f; without it %.4f both\n",
               off_fire, game_fire, on_fire, on_plain);

@@ -3,9 +3,10 @@
 ## Next release: notes draft
 
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
-- Changed: **Modded Auto Exposure** (Extra, off by default) meters the picture as NVIDIA's tone mapper does: the sun, a fire or sparks
-  darken the whole picture less, and nothing gets darker. Many day battles get up to about twice as bright, a few more. Its
-  Sensitivity row is gone. (Not run in game.)
+- Changed: **Modded Auto Exposure** (Extra, off by default; a saved On stays On) meters the picture as NVIDIA's tone mapper does:
+  fire, sparks and sun glints darken the whole picture less, and nothing gets darker than in the game. Nights with fire stay as
+  bright as without it. By day, views without much sky get up to about twice as bright, also against the old form of this row.
+  Its Sensitivity row is gone. (Not run in game.)
 - Fixed: the flat far soldiers' ray-traced shadows were a little thin. They are cut where the game cuts them now.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light

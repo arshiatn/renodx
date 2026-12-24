@@ -820,8 +820,8 @@ void BuildRuntimeData() {
         .default_value = 0.0f,
         .label = "Modded Auto Exposure",
         .section = "Extra (Experimental)",
-        .tooltip = "Bright spots like the sun, fire and sparks darken the whole picture less. Nothing gets darker.\n"
-                   "Many day battles get up to about twice as bright, a few more.",
+        .tooltip = "Fire, sparks and sun glints darken the whole picture less. Nothing gets darker.\n"
+                   "Nights with fire stay as bright as without it. By day, views without much sky get up to about twice as bright.",
         .labels = {"Off (Game's)", "On"},
     },
     // VFX //////////////////////////////////////////////////////////////////////////////////////
@@ -2106,6 +2106,13 @@ constexpr auto OnExposurePointsDraw = []<typename Context>(Context& command) -> 
   native->PSGetShaderResources(SHOWN_WHITE_SLOT, 1, game_view.GetAddressOf());
   const auto shown_white = twattila::scene_exposure::Take();
   native->PSSetShaderResources(SHOWN_WHITE_SLOT, 1, shown_white.GetAddressOf());
+  // The trace's own line of this draw is written after `finalize`: only here are the views the shader reads bound.
+  if (twattila::frame_trace::Tracing()) {
+    const std::string inputs = twattila::frame_trace::internal::DescribeInputs(
+        [native](UINT count, ID3D11ShaderResourceView** views) { native->PSGetShaderResources(0, count, views); });
+    twattila::frame_trace::Mark(std::format("exposure points, Modded Auto Exposure {}:{}",
+                                            (shader_injection.auto_exposure_highlight_protection == 0.f ? "off" : "on"), inputs));
+  }
   return {.post_data = game_view.Detach(), .finalize_callback = [](Context& drawn, const void* data) {
             Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> kept;
             kept.Attach(static_cast<ID3D11ShaderResourceView*>(const_cast<void*>(data)));
