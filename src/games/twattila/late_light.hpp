@@ -12,7 +12,8 @@
 // NRDSample.cpp:4189 "Composition", then :4220-4221 "Trace transparent"; Remix lights water set to opaque as a solid surface of the frame).
 // Here, between the game's first such draw and the first reader of its light buffer:
 // 1. The game's draw runs with t49 / t50 null: the surface fully lit in the light buffer.
-// 2. Right after it the same draw with t49 = 1 in the shader's whole-light build: the surface in full shadow, into `dark`.
+// 2. Right after it (before it where the game's stencil test can refuse a pixel: the sea, kept out of the ships' insides) the same
+//    draw with t49 = 1 in the shader's whole-light build: the surface in full shadow, into `dark`.
 //    [NV: GPU Gems 1, chapter 9, 9.2.1 and Listing 9-1: the light in a pass of its own over the ambient] NVIDIA's newer samples
 //    shade such a surface in the ray pass; the game's water is its own D3D11 pixel shader, whose inputs stand at
 //    that draw alone and which can not trace. Its light is A + visibility x B, so the two draws hold all of it.
@@ -98,6 +99,9 @@ struct Host {
   // The late request of one group (dlaa_bridge.h RT_LATE_*) with what it needs first (under NRD the late surfaces' motion and
   // guides). False: no answer in this frame.
   bool (*trace)(ID3D11DeviceContext* native, uint32_t layer) = nullptr;
+  // Before the mix keeps what is bound: the game's bindings back where a moving draw (the sea, a rope) left ours. Under NRD the
+  // request takes them off in the middle of the mix, which would bind them again behind it.
+  void (*restore_bindings)(ID3D11DeviceContext* native) = nullptr;
   // 1 - what the smoke lets through to the late surface of `depth`, where its shadow map stands in for the rays (null: they bring it).
   ID3D11ShaderResourceView* (*smoke)(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth) = nullptr;
 };
@@ -152,7 +156,7 @@ struct LateVertexShader {
 constexpr std::array<LateVertexShader, 10> VERTEX_SHADERS = {{{.hash = 0x07E1944B}, {.hash = 0xBD34B0B5}, {.hash = 0xFDFED764}, {.hash = 0xBDB7090D}, {.hash = 0xAFFFF9EC, .head = Head::PLANE}, {.hash = 0x50CBD3EA, .head = Head::PLANE}, {.hash = 0xAB20418F, .head = Head::SEA}, {.hash = 0xF80C6EEE, .head = Head::SEA}, {.hash = 0x347F3DD9}, {.hash = 0xD830AD9B}}};
 // The battle's plane (Water Quality Ultra) and its river, then forward_shadows.hpp's LATE_WATER: the placed water meshes, also the plane
 // below Ultra and with the game's shadows off, the river with them off, and the sea at every Water Quality, with them and without.
-// One group: the game reads nothing between two waters of a frame (48 of 486 recorded frames have the sea or placed water).
+// One group: the game reads nothing between two waters of a frame (58 of 486 recorded frames have the sea or placed water).
 constexpr std::array<uint32_t, 10> WATER_PIXEL_SHADERS = {0xC9FBACCB, 0x2E9F5935, 0x2E69BF8E, 0x52228234, 0x5CB9A865,
                                                           0x2BD86A89, 0x108F6C71, 0x301DB1B5, 0x6583F5D8, 0x33758F15};
 
@@ -231,6 +235,10 @@ struct Drawn {
   uint32_t layer = 0;
   std::array<ID3D11RenderTargetView*, 2> surface_targets = {};   // the bridge's late depth and surface
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> shadow_views;  // t49 and t50 as they were bound
+  // The game's stencil test can refuse a pixel (the sea's: none inside a ship): both draws go before the game's, under that test
+  // and on the depth its own depth-only draw left. Null: after it, by its depth alone.
+  ComPtr<ID3D11DepthStencilState> tested_depth;
+  UINT stencil_reference = 0;
 };
 
 static Host host;
@@ -243,8 +251,74 @@ static std::array<uint64_t, GROUPS.size()> resolved_frames = {UINT64_MAX, UINT64
 static bool unresolved_logged = false;
 static std::atomic_bool waiting = false;
 
+// The taken draw in full shadow, then its surface, all that is bound for it standing before and after (t49 and t50: null).
+template <typename Arguments>
+inline void DrawDarkAndSurface(const Arguments& arguments) {
+  ID3D11DeviceContext* const native = drawn.native;
+  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
+  std::array<ID3D11UnorderedAccessView*, D3D11_PS_CS_UAV_REGISTER_COUNT> output_views = {};
+  ComPtr<ID3D11DepthStencilView> depth;
+  ComPtr<ID3D11BlendState> blend;
+  std::array<float, 4> blend_factor = {};
+  UINT sample_mask = 0;
+  ComPtr<ID3D11DepthStencilState> depth_state;
+  UINT stencil_reference = 0;
+  ComPtr<ID3D11GeometryShader> geometry_shader;
+  ComPtr<ID3D11PixelShader> pixel_shader;
+  ComPtr<ID3D11Buffer> constants;
+  native->OMGetRenderTargetsAndUnorderedAccessViews(static_cast<UINT>(targets.size()), targets.data(), depth.GetAddressOf(), 0,
+                                                    static_cast<UINT>(output_views.size()), output_views.data());
+  native->OMGetBlendState(blend.GetAddressOf(), blend_factor.data(), &sample_mask);
+  native->OMGetDepthStencilState(depth_state.GetAddressOf(), &stencil_reference);
+  native->GSGetShader(geometry_shader.GetAddressOf(), nullptr, nullptr);
+  native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
+  native->PSGetConstantBuffers(CONSTANTS_SLOT, 1, constants.GetAddressOf());
+
+  std::array<ID3D11RenderTargetView*, LIGHT_TARGETS> dark_targets = {};
+  dark_targets[GROUPS.at(drawn.layer).light_target] = objects.layers[drawn.layer].dark.rtv.Get();
+  native->OMSetRenderTargets(static_cast<UINT>(dark_targets.size()), dark_targets.data(), depth.Get());
+  const auto& depth_test = (drawn.tested_depth ? drawn.tested_depth : objects.same_depth);
+  native->OMSetDepthStencilState(depth_test.Get(), drawn.stencil_reference);
+  native->PSSetShader(objects.whole_light.at(drawn.pixel_shader).Get(), nullptr, 0);
+  native->PSSetShaderResources(OCCLUSION_SLOT, 1, objects.all_shadow.srv.GetAddressOf());
+  frame_history::DrawAgain(native, arguments);
+
+  native->OMSetRenderTargets(static_cast<UINT>(drawn.surface_targets.size()), drawn.surface_targets.data(), depth.Get());
+  native->OMSetBlendState(nullptr, nullptr, UINT_MAX);
+  native->GSSetShader(objects.surfaces.at(static_cast<size_t>(drawn.head)).Get(), nullptr, 0);
+  native->PSSetShader(objects.surface.Get(), nullptr, 0);
+  native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, objects.constants.GetAddressOf());
+  frame_history::DrawAgain(native, arguments);
+
+  native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, constants.GetAddressOf());
+  native->PSSetShader(pixel_shader.Get(), nullptr, 0);
+  native->GSSetShader(geometry_shader.Get(), nullptr, 0);
+  native->OMSetDepthStencilState(depth_state.Get(), stencil_reference);
+  native->OMSetBlendState(blend.Get(), blend_factor.data(), sample_mask);
+  const auto first_view = std::ranges::find_if(output_views, [](auto* view) { return view != nullptr; });
+  if (first_view == output_views.end()) {
+    native->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depth.Get());
+  } else {
+    // The views go above the targets, their counters as they were.
+    const auto first = static_cast<UINT>(first_view - output_views.begin());
+    std::array<UINT, D3D11_PS_CS_UAV_REGISTER_COUNT> keep_counts = {};
+    keep_counts.fill(UINT_MAX);
+    native->OMSetRenderTargetsAndUnorderedAccessViews(std::min<UINT>(first, static_cast<UINT>(targets.size())), targets.data(), depth.Get(), first,
+                                                      static_cast<UINT>(output_views.size()) - first, output_views.data() + first, keep_counts.data());
+  }
+  ID3D11ShaderResourceView* const lit = nullptr;
+  native->PSSetShaderResources(OCCLUSION_SLOT, 1, &lit);
+  for (auto* target : targets) {
+    if (target != nullptr) target->Release();
+  }
+  for (auto* view : output_views) {
+    if (view != nullptr) view->Release();
+  }
+}
+
 // Before a late draw: whether it is taken. All is asked before anything is bound; not taken, the draw is exactly today's.
-inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint32_t vertex_shader) {
+template <typename Arguments>
+inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint32_t vertex_shader, const Arguments& arguments) {
   if (!enabled) return false;
   if (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0) return false;
   if (!frame_history::MainViewport(native)) return false;
@@ -268,7 +342,8 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   }
   // The dark and surface draws find this draw by its own depth: without a depth write the lit water would stay as it is.
   ComPtr<ID3D11DepthStencilState> depth_state;
-  native->OMGetDepthStencilState(depth_state.GetAddressOf(), nullptr);
+  UINT stencil_reference = 0;
+  native->OMGetDepthStencilState(depth_state.GetAddressOf(), &stencil_reference);
   D3D11_DEPTH_STENCIL_DESC depth_state_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL};
   if (depth_state) depth_state->GetDesc(&depth_state_desc);
   if (depth_state_desc.DepthEnable == FALSE || depth_state_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ALL) return false;
@@ -322,7 +397,7 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
         || FAILED(device->CreateRasterizerState(&rasterizer, objects.rasterizer.GetAddressOf()));
     if (objects.refused) {
       renodx::utils::log::e("[Total War] Late light: its textures or shaders could not be made at ", light_desc.Width, " x ", light_desc.Height,
-                            ": the water keeps the shadow of the ground under it.");
+                            ": the water keeps the light it had.");
       return false;
     }
     constexpr std::array<float, 4> ALL_SHADOW = {1.f, 1.f, 1.f, 1.f};
@@ -366,6 +441,14 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     }
   }
   if (!objects.depth_view) return false;
+  ComPtr<ID3D11DepthStencilState> tested_depth;  // Drawn's
+  if (depth_state_desc.StencilEnable != FALSE && depth_state_desc.FrontFace.StencilFunc != D3D11_COMPARISON_ALWAYS) {
+    depth_state_desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    depth_state_desc.DepthFunc = D3D11_COMPARISON_EQUAL;
+    depth_state_desc.StencilWriteMask = 0;
+    // The runtime hands out one object for each kind of state.
+    if (FAILED(device->CreateDepthStencilState(&depth_state_desc, tested_depth.GetAddressOf()))) return false;
+  }
 
   // Without independent blending the first target's rules are all targets'.
   ComPtr<ID3D11BlendState> blend;
@@ -401,75 +484,24 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     return false;
   }
   ++report.draws;
-  drawn = {.native = native, .pixel_shader = pixel_shader, .head = known->head, .layer = layer, .surface_targets = {textures.depth_target, textures.surface_target}};
+  drawn = {.native = native, .pixel_shader = pixel_shader, .head = known->head, .layer = layer, .surface_targets = {textures.depth_target, textures.surface_target}, .tested_depth = tested_depth, .stencil_reference = stencil_reference};
   native->PSGetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(drawn.shadow_views.size()), drawn.shadow_views[0].GetAddressOf());
   constexpr std::array<ID3D11ShaderResourceView*, 2> LIT = {};
   native->PSSetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(LIT.size()), LIT.data());
+  if (drawn.tested_depth) {
+    DrawDarkAndSurface(arguments);
+  }
   return true;
 }
 
-// After a taken draw, all that was bound for it still standing: the same draw in full shadow, then its surface.
+// After a taken draw: its dark and surface draws where they did not go before it, t49 and t50 back.
 template <typename Arguments>
 inline void AfterDraw(const Arguments& arguments) {
-  ID3D11DeviceContext* const native = drawn.native;
-  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
-  std::array<ID3D11UnorderedAccessView*, D3D11_PS_CS_UAV_REGISTER_COUNT> output_views = {};
-  ComPtr<ID3D11DepthStencilView> depth;
-  ComPtr<ID3D11BlendState> blend;
-  std::array<float, 4> blend_factor = {};
-  UINT sample_mask = 0;
-  ComPtr<ID3D11DepthStencilState> depth_state;
-  UINT stencil_reference = 0;
-  ComPtr<ID3D11GeometryShader> geometry_shader;
-  ComPtr<ID3D11PixelShader> pixel_shader;
-  ComPtr<ID3D11Buffer> constants;
-  native->OMGetRenderTargetsAndUnorderedAccessViews(static_cast<UINT>(targets.size()), targets.data(), depth.GetAddressOf(), 0,
-                                                    static_cast<UINT>(output_views.size()), output_views.data());
-  native->OMGetBlendState(blend.GetAddressOf(), blend_factor.data(), &sample_mask);
-  native->OMGetDepthStencilState(depth_state.GetAddressOf(), &stencil_reference);
-  native->GSGetShader(geometry_shader.GetAddressOf(), nullptr, nullptr);
-  native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
-  native->PSGetConstantBuffers(CONSTANTS_SLOT, 1, constants.GetAddressOf());
-
-  std::array<ID3D11RenderTargetView*, LIGHT_TARGETS> dark_targets = {};
-  dark_targets[GROUPS.at(drawn.layer).light_target] = objects.layers[drawn.layer].dark.rtv.Get();
-  native->OMSetRenderTargets(static_cast<UINT>(dark_targets.size()), dark_targets.data(), depth.Get());
-  native->OMSetDepthStencilState(objects.same_depth.Get(), 0);
-  native->PSSetShader(objects.whole_light.at(drawn.pixel_shader).Get(), nullptr, 0);
-  native->PSSetShaderResources(OCCLUSION_SLOT, 1, objects.all_shadow.srv.GetAddressOf());
-  frame_history::DrawAgain(native, arguments);
-
-  native->OMSetRenderTargets(static_cast<UINT>(drawn.surface_targets.size()), drawn.surface_targets.data(), depth.Get());
-  native->OMSetBlendState(nullptr, nullptr, UINT_MAX);
-  native->GSSetShader(objects.surfaces.at(static_cast<size_t>(drawn.head)).Get(), nullptr, 0);
-  native->PSSetShader(objects.surface.Get(), nullptr, 0);
-  native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, objects.constants.GetAddressOf());
-  frame_history::DrawAgain(native, arguments);
-
-  native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, constants.GetAddressOf());
-  native->PSSetShader(pixel_shader.Get(), nullptr, 0);
-  native->GSSetShader(geometry_shader.Get(), nullptr, 0);
-  native->OMSetDepthStencilState(depth_state.Get(), stencil_reference);
-  native->OMSetBlendState(blend.Get(), blend_factor.data(), sample_mask);
-  const auto first_view = std::ranges::find_if(output_views, [](auto* view) { return view != nullptr; });
-  if (first_view == output_views.end()) {
-    native->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depth.Get());
-  } else {
-    // The views go above the targets, their counters as they were.
-    const auto first = static_cast<UINT>(first_view - output_views.begin());
-    std::array<UINT, D3D11_PS_CS_UAV_REGISTER_COUNT> keep_counts = {};
-    keep_counts.fill(UINT_MAX);
-    native->OMSetRenderTargetsAndUnorderedAccessViews(std::min<UINT>(first, static_cast<UINT>(targets.size())), targets.data(), depth.Get(), first,
-                                                      static_cast<UINT>(output_views.size()) - first, output_views.data() + first, keep_counts.data());
+  if (!drawn.tested_depth) {
+    DrawDarkAndSurface(arguments);
   }
-  native->PSSetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(drawn.shadow_views.size()), drawn.shadow_views[0].GetAddressOf());
+  drawn.native->PSSetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(drawn.shadow_views.size()), drawn.shadow_views[0].GetAddressOf());
   drawn = {};
-  for (auto* target : targets) {
-    if (target != nullptr) target->Release();
-  }
-  for (auto* view : output_views) {
-    if (view != nullptr) view->Release();
-  }
 }
 
 // The frame's late light: the request, then the mix into the light buffer, once, before its first reader.
@@ -483,6 +515,7 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   const Layer& own = objects.layers[late.layer];
   report.trigger = trigger;
   const Textures& textures = frame.textures;
+  host.restore_bindings(native);
   const particle_history::DrawState kept(native);
   // The late surfaces' targets are read from here on.
   native->OMSetRenderTargets(0, nullptr, nullptr);
@@ -537,7 +570,7 @@ constexpr auto OnLateDraw = []<typename Context>(Context& command) -> renodx::ut
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
     if (native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
     const uint32_t vertex_shader = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::vertex_shader);
-    if (!internal::BeforeDraw(native, command.matched_shader_hash, vertex_shader)) return {};
+    if (!internal::BeforeDraw(native, command.matched_shader_hash, vertex_shader, command.arguments)) return {};
     return {.post_callback = [](Context& post, const void*) { internal::AfterDraw(post.arguments); }};
   }
 };

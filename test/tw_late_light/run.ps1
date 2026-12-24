@@ -105,6 +105,9 @@ if ($Step -ne 'run') {
     @(35, 'internal::reports[layer].frame + internal::UNUSED_FRAMES < frame.number)', 'internal::reports[layer].frame + internal::UNUSED_FRAMES < frame.number && !Planted(35))'),
     @(32, '.camera = frame.camera,', '.camera = (Planted(32) ? std::array<float, 3>{} : frame.camera),'),
     @(33, 'objects.surfaces.at(static_cast<size_t>(drawn.head))', 'objects.surfaces.at(Planted(33) ? 0 : static_cast<size_t>(drawn.head))'),
+    @(36, 'if (depth_state_desc.StencilEnable != FALSE &&', 'if (!Planted(36) && depth_state_desc.StencilEnable != FALSE &&'),
+    @(37, 'host.restore_bindings(native);', 'if (!Planted(37)) host.restore_bindings(native);'),
+    @(38, 'depth_state_desc.StencilWriteMask = 0;', 'if (!Planted(38)) depth_state_desc.StencilWriteMask = 0;'),
     @(23, 'const particle_history::DrawState kept(native);',
       'particle_history::DrawState kept(native); if (Planted(23) && kept.views[6] != nullptr) std::exchange(kept.views[6], nullptr)->Release();'))
   foreach ($place in $places) {

@@ -5374,6 +5374,7 @@ bool AttachAddon() {
           if (denoised) twattila::anti_aliasing::WriteLateGuides(native, layer == twattila::dlaa_bridge::RT_LATE_WATER);
           return twattila::dlaa_bridge::TraceLate(native, request);
         },
+        .restore_bindings = twattila::object_motion::internal::RestoreBindings,
         .smoke = twattila::smoke_map::OnSurface,
     });
     reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnLateLightBind);

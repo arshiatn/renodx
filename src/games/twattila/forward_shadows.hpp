@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <mutex>
 #include <span>
 #include <string>
 #include <vector>
@@ -64,7 +65,8 @@ static_assert(
 // - `nvidia`, what ships: one visibility on the whole of the sun's light (RTXPT PathTracerNEE.hlsli, Remix
 //   integrator_direct.slangh). The battle sea reads the sun's colour once more as a mere brightness, for the picture of the
 //   orders on the water: no light, so it stays the game's own, without the shadow and without the sails' colour (t50)
-//   [OURS: NVIDIA's renderers have no such read].
+//   [OURS OP-347: NVIDIA shows an interface in the world unlit (dxvk-remix rtx_instance_manager.cpp:1275-1279); only its
+//   brightness by the sun's colour is the game's].
 // - `game`, the test arm (Install): the strengths of the game's shadowed build; a water that has none takes its family's. The
 //   open sea's three surfaces (2D1628C2, 3E246D7F, 878D129C): the floor .15 is the battle sea's (2BD86A89) [OURS: no shadowed
 //   build of them exists to read it from].
@@ -156,6 +158,11 @@ inline void Install() {
     screen_space_shadows::PatchForwardShadows(BATTLE_WATER, true, true);
     screen_space_shadows::KeepWholeLight(BATTLE_WATER);
     screen_space_shadows::KeepWholeLight(LATE_WATER);
+    {
+      // The sea takes late_light.hpp's shadow: none of the readers the log names as lit everywhere (rt_scene.hpp NoteShadowReader).
+      const std::unique_lock lock(rt_scene::internal::runtime.mutex);
+      rt_scene::internal::runtime.reader_shaders.insert(LATE_WATER.begin(), LATE_WATER.end());
+    }
     screen_space_shadows::PatchForwardShadows(CAMPAIGN_SEA, true, true, true);
     rt_scene::InstallShadowReaders(BATTLE_WATER, true);
     rt_scene::InstallShadowReaders(CAMPAIGN_SEA, true);
