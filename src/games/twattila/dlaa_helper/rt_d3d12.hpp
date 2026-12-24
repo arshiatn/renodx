@@ -3471,8 +3471,10 @@ class RtScene12 {
                     .index = {"set_generation"}},
         ResourceRow{.name = "sun_rays", .member = [](RtScene12* scene) { return std::addressof(scene->sun_rays_); }, .state = WRITTEN,
                     .made_by = MADE_BY_SUN_RAYS, .written_by = BY_TRACE, .index = {"sun_traced_frame"}},
-        history("ambient_history_0", [](RtScene12* scene) { return std::addressof(scene->ambient_history_[0]); }, HISTORY_AMBIENT, BY_TRACE, {"ambient_parity"}),
-        history("ambient_history_1", [](RtScene12* scene) { return std::addressof(scene->ambient_history_[1]); }, HISTORY_AMBIENT, BY_TRACE, {"ambient_parity"}),
+        ResourceRow{.name = "ambient_history_0", .member = [](RtScene12* scene) { return std::addressof(scene->ambient_history_[0]); }, .state = WRITTEN,
+                    .made_by = MADE_BY_AMBIENT_HISTORY, .written_by = BY_TRACE, .index = {"ambient_parity"}},
+        ResourceRow{.name = "ambient_history_1", .member = [](RtScene12* scene) { return std::addressof(scene->ambient_history_[1]); }, .state = WRITTEN,
+                    .made_by = MADE_BY_AMBIENT_HISTORY, .written_by = BY_TRACE, .index = {"ambient_parity"}},
         history("ambient_positions", [](RtScene12* scene) { return std::addressof(scene->ambient_positions_); }, HISTORY_AMBIENT, BY_TRACE | BY_REFLECTIONS,
                 {"ambient_frame"}, COMMON),
         history("light_history_0", [](RtScene12* scene) { return std::addressof(scene->light_history_[0]); }, HISTORY_LIGHTS, BY_TRACE, {"lights_frame"}),
@@ -4034,6 +4036,9 @@ class RtScene12 {
         case MADE_BY_SUN_RAYS:
           made = EnsureSunRays(header.frame);
           break;
+        case MADE_BY_AMBIENT_HISTORY:
+          made = EnsureAmbientHistory();
+          break;
         default:
           break;
       }
@@ -4064,6 +4069,7 @@ class RtScene12 {
       layout_report += "; recorded, not read by this helper: " + unread;
     }
     sharc_asked_frame_ = sharc_frame_;
+    ambient_history_frame_ = (ambient_history_[0] ? ambient_frame_ : UINT32_MAX);  // not recorded: as its positions
     // A dropped SHaRC table: its recorded frame would skip the cold table's update at that frame.
     if (sharc_dropped) {
       sharc_frame_ = UINT32_MAX;
@@ -15572,6 +15578,20 @@ class RtScene12 {
     return true;
   }
 
+  // The ambient visibility kept over frames, two sets in turn (33 MB at 4K): only while the trace blends it itself, not under a
+  // denoiser nor for the local lights' sake (no history kind: history_used_ is recorded).
+  bool EnsureAmbientHistory() {
+    if (ambient_history_[0]) return true;
+    if (!Texture(DXGI_FORMAT_R16_FLOAT, &ambient_history_[0]) || !Texture(DXGI_FORMAT_R16_FLOAT, &ambient_history_[1])) {
+      ambient_history_ = {};
+      return false;
+    }
+    Written(ambient_history_[0].Get(), DXGI_FORMAT_R16_FLOAT, AMBIENT_HISTORY);
+    Written(ambient_history_[1].Get(), DXGI_FORMAT_R16_FLOAT, AMBIENT_HISTORY + 1);
+    ambient_history_frame_ = UINT32_MAX;
+    return true;
+  }
+
   // An effect's history (textures of its own at the textures' size, ~1.3 GB at 4K for all four), made when it is first
   // used and kept marked by `frame`; false: it could not be made.
   bool EnsureHistory(History kind, uint32_t frame) {
@@ -15715,16 +15735,9 @@ class RtScene12 {
         specular_history_valid_ = false;
         return true;
       case HISTORY_AMBIENT:
-        // The ambient visibility's (v11): two sets in turn, the last trace's positions.
+        // The last trace's positions, the ambient visibility's (v11, its own values: EnsureAmbientHistory) and the local lights'.
         if (ambient_positions_) return true;
-        if (!Texture(DXGI_FORMAT_R16_FLOAT, &ambient_history_[0]) || !Texture(DXGI_FORMAT_R16_FLOAT, &ambient_history_[1])
-            || !Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &ambient_positions_, D3D12_RESOURCE_STATE_COMMON)) {
-          ambient_history_ = {};
-          ambient_positions_.Reset();
-          return false;
-        }
-        Written(ambient_history_[0].Get(), DXGI_FORMAT_R16_FLOAT, AMBIENT_HISTORY);
-        Written(ambient_history_[1].Get(), DXGI_FORMAT_R16_FLOAT, AMBIENT_HISTORY + 1);
+        if (!Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &ambient_positions_, D3D12_RESOURCE_STATE_COMMON)) return false;
         Written(ambient_positions_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, AMBIENT_POSITIONS);
         ambient_frame_ = UINT32_MAX;
         trace_positions_slice_ = NO_SLICE;
@@ -16269,9 +16282,11 @@ class RtScene12 {
                std::addressof(specular_meta_history_)},
               {SPECULAR_ACCUMULATED, SPECULAR_HISTORY, SPECULAR_META, SPECULAR_META_HISTORY});
     }
+    if (ambient_history_[0] && ambient_history_frame_ + HISTORY_FRAMES < frame) {
+      release("ambient occlusion's", {std::addressof(ambient_history_[0]), std::addressof(ambient_history_[1])}, {AMBIENT_HISTORY, AMBIENT_HISTORY + 1});
+    }
     if (ambient_positions_ && unused(HISTORY_AMBIENT)) {
-      release("ambient occlusion's", {std::addressof(ambient_history_[0]), std::addressof(ambient_history_[1]), std::addressof(ambient_positions_)},
-              {AMBIENT_HISTORY, AMBIENT_HISTORY + 1, AMBIENT_POSITIONS});
+      release("last trace's positions'", {std::addressof(ambient_positions_)}, {AMBIENT_POSITIONS});
     }
     // RT AO at Half Resolution (NVIDIA)'s by its last request (no history kind: history_used_ is recorded).
     if (ao_half_textures_[0] && ao_half_used_ + HISTORY_FRAMES < frame) {
@@ -19793,8 +19808,9 @@ class RtScene12 {
     // was the frame before (its positions and camera kept for the projection; the lights' bits also with the same Torch and
     // Fire Light in the Light Bounce: its lights' kept bits were never traced). Its constants bound every trace.
     const bool lights_kept = local_lights && version >= 11 && EnsureHistory(HISTORY_LIGHTS, frame);
-    const bool ambient_kept = version >= 11 && (((rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !denoised_ambient && !ao_half) || lights_kept)
-                              && EnsureHistory(HISTORY_AMBIENT, frame);
+    const bool own_ambient_history = version >= 11 && (rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !denoised_ambient && !ao_half;
+    const bool ambient_kept = (own_ambient_history || lights_kept) && EnsureHistory(HISTORY_AMBIENT, frame);
+    const bool ambient_blended = own_ambient_history && ambient_kept && EnsureAmbientHistory();
     // A change of the AO's denoiser or of Ray Reconstruction (AoDenoisingOf) resets every denoiser's history this frame,
     // NRD-Sample's global reset (R-1994 Q13, ATN 12-18): the AO's history (PATH_AMBIENT_HISTORY below, which the Light
     // Bounce's ratio reprojection reads too, rt_lights_pixel.hlsli:168) and RT AO at Half Resolution (NVIDIA)'s chain, and
@@ -20173,7 +20189,10 @@ class RtScene12 {
       // two apart turned off the paths' and the reflections' too): neither history is applied, both still written.
       static const bool no_trace_history = GetEnvironmentVariableW(L"RENODX_TW_NO_TRACE_HISTORY", nullptr, 0) != 0;
       const bool last_frame = !no_trace_history && ambient_kept && ambient_frame_ != UINT32_MAX && ambient_frame_ + 1 == frame;
-      PathConstants constants = {.flags = ((last_frame && !denoisers_restart) ? PATH_AMBIENT_HISTORY : 0u) | (((shared.rt_flags & dlaa_bridge::RT_START_PAST) != 0) ? PATH_START_PAST : 0u)
+      // The trace blends its own AO over last frame's values only where last frame's trace wrote them.
+      const bool ambient_ready = !own_ambient_history || unified_primary
+                                 || (ambient_blended && ambient_history_frame_ != UINT32_MAX && ambient_history_frame_ + 1 == frame);
+      PathConstants constants = {.flags = ((last_frame && !denoisers_restart && ambient_ready) ? PATH_AMBIENT_HISTORY : 0u) | (((shared.rt_flags & dlaa_bridge::RT_START_PAST) != 0) ? PATH_START_PAST : 0u)
                                           | (lights_kept && last_frame && !cut && lights_frame_ + 1 == frame && traced_mode == lights_mode_traced_ ? PATH_LIGHT_HISTORY : 0u)
                                           | (ambient_parity_ != 0 ? PATH_AMBIENT_PARITY : 0u) | (tint ? PATH_TINT : 0u)
                                           | (tint_guides ? PATH_TINT_GUIDES : 0u) | (history_kept ? PATH_AMBIENT_KEPT : 0u)
@@ -20378,6 +20397,9 @@ class RtScene12 {
       unified_primary_frame_ = frame;
     } else {
       Mark(list, L"trace");
+      if (ambient_blended) {
+        ambient_history_frame_ = frame;
+      }
 #if defined(RENODX_NRD)
       if (ao_hit_distance && nrd_ambient) {
         nrd_ambient_.denoiser->ToWritten(list);  // the trace writes REBLUR's input (PATH_AO_SIGNAL)
@@ -22435,7 +22457,7 @@ class RtScene12 {
   // A recorded GPU resource: its name in the files, its member, its resting state, its recorded part (a buffer's: 0 bytes
   // all of it), how a player's scene makes it when it has none yet, the requests that write it (bits 1 << request: a
   // shared output each of their recorded requests writes into its output file, a history only at the last recorded frame).
-  enum MadeBy : uint32_t { MADE_ALREADY, MADE_BY_HISTORY, MADE_BY_CACHE, MADE_BY_GROW, MADE_BY_SUN_RAYS };
+  enum MadeBy : uint32_t { MADE_ALREADY, MADE_BY_HISTORY, MADE_BY_CACHE, MADE_BY_GROW, MADE_BY_SUN_RAYS, MADE_BY_AMBIENT_HISTORY };
   struct RecordedResource {
     const char* name = "";
     ComPtr<ID3D12Resource>* member = nullptr;
@@ -25039,6 +25061,7 @@ class RtScene12 {
   std::array<float, 16> ambient_view_projection_ = {};
   uint32_t ambient_frame_ = UINT32_MAX;
   uint32_t ambient_parity_ = 0;
+  uint32_t ambient_history_frame_ = UINT32_MAX;  // the last trace that wrote ambient_history_ (not recorded)
   // RT AO at Half Resolution (NVIDIA) (R-1994): its passes (rt_ao_half, rt_ao_spatial, rt_ao_temporal); its textures at
   // half the shared textures' size (AO_HALF_RAW on, in the descriptors' order), made at its first request and given back
   // after HISTORY_FRAMES unused (ao_half_used_: its last request's frame); its own state (4.4, never the trace history's):
@@ -25883,6 +25906,7 @@ class RtScene12 {
     std::vector<std::tuple<uint64_t, uint32_t, bool>> meshes;
     std::array<uint32_t, DRAWN_GRASS_VERSIONS> drawn_grass_frames = {};  // each drawn grass version's used_frame
     uint32_t sun_rays_used = 0;
+    uint32_t ambient_history_frame = UINT32_MAX;
     uint32_t room_requests = 0;
 #if defined(RENODX_NRD)
     std::array<std::optional<std::pair<Nrd12::Kept, uint32_t>>, 6> nrd;
@@ -25924,6 +25948,7 @@ class RtScene12 {
     for (const auto& [key, mesh] : meshes_) objects.meshes.emplace_back(key, mesh.drawn_frame, mesh.moved);
     std::ranges::transform(drawn_grass_, objects.drawn_grass_frames.begin(), &DynamicBlas::used_frame);
     objects.sun_rays_used = sun_rays_used_;
+    objects.ambient_history_frame = ambient_history_frame_;
     objects.room_requests = room_requests_;
 #if defined(RENODX_RTXDI_DI)
     objects.di_frame = di_frame_;
@@ -25975,6 +26000,7 @@ class RtScene12 {
       drawn_grass_[index].used_frame = shifted(objects.drawn_grass_frames[index]);
     }
     sun_rays_used_ = shifted(objects.sun_rays_used);
+    ambient_history_frame_ = shifted(objects.ambient_history_frame);
     // RT AO at Half Resolution (NVIDIA): no history after a reset (each play starts it as its first frame; its state is not
     // recorded either). The AO's last denoiser is not known: the restored trace history stays as recorded.
     ao_half_frame_ = UINT32_MAX;
