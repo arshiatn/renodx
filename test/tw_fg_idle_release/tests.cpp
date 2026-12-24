@@ -7,7 +7,8 @@
 // M1 the first release ends at most 144 MB above the memory before frame generation's first start: 80 (R-2496's bar on the
 //    whole card) and 64 of Windows' counter alone (a texture opened by two devices counts until the program ends, R-609).
 // M2 each further on and off adds at most 69 MB (5, and the counter's 64).
-// B1 on again after a release, and in the middle of one: every present answered, no failure, no lost device.
+// B1 on again after a release, in the middle of one, and after requests that just stopped: every present answered, no
+//    failure, no lost device.
 // S1 no error of Streamline in the helper's log (its warnings are printed, one line a kind).
 // Must fail M1: helpers built with RENODX_TW_CONTROL_DEFINES CONTROL_FG_RELEASE_NO_PRESENTS (300 MB stay) and
 // CONTROL_FG_RELEASE_NO_MARKERS (150 MB more than the right one).
@@ -186,6 +187,19 @@ int Child() {
     const size_t released = Releases().size();
     on(std::format("again {} ms after off (releases so far {})", idle, released));
   }
+  // Its requests just stop while it is on (a loading screen, alt-tab): the set stays open and the window shown, both steps
+  // run at the helper's idle wakes.
+  const size_t released_before = Releases().size();
+  const ULONGLONG last_request = GetTickCount64();
+  while (Releases().size() == released_before && GetTickCount64() - last_request < 22000) {
+    MSG message;
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+    Sleep(FRAME_MS);
+  }
+  check(Releases().size() == released_before + 1, std::format("the release's line came {} ms after the last request, with it on", GetTickCount64() - last_request));
+  on("again after its requests just stopped");
+  // How long a step held up the game's next request (an answer later than 5 s turns DLSS off).
+  for (const long step : Numbers(ReadLog(), "Frame generation off for 10 s: its memory released", "longest step ")) std::printf("  a release's longest step: %ld ms\n", step);
   const std::string log = ReadLog();
   check(log.find("Present keeps failing") == std::string::npos && log.find("GPU reset") == std::string::npos && log.find("Fault ") == std::string::npos,
         "no failing present, no lost device, no fault in the helper's log");
@@ -237,8 +251,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   DWORD code = 1;
-  if (WaitForSingleObject(child.hProcess, 240000) != WAIT_OBJECT_0) {
-    std::puts("FAIL: the child still runs after 240 s: ended");
+  if (WaitForSingleObject(child.hProcess, 330000) != WAIT_OBJECT_0) {
+    std::puts("FAIL: the child still runs after 330 s: ended");
     TerminateProcess(child.hProcess, 1);
   }
   GetExitCodeProcess(child.hProcess, &code);

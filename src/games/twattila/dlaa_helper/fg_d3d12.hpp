@@ -837,7 +837,9 @@ class FrameGeneration12 {
   // `count` presents of the hidden window, each a frame of its own, for what Streamline does in a present (ReleaseIdle): the
   // inputs' copies are let go two frames behind the PRESENT_START marker's, up to the first missing number (sl.common
   // resourceTaggingForFrame.cpp:343-378), so the numbers follow the last present's and the add-on's go on behind them
-  // (index_shift_). The first empties the inputs' tags [NV: ProgrammingGuideDLSS_G.md 5.2 :351].
+  // (index_shift_). The first says its own frame has no inputs [NV: ProgrammingGuideDLSS_G.md 5.2 :351]. Four in step 1: what
+  // Streamline destroys waits three frames [NV: sl.chi compute.h:660, generic.cpp:906-960]. Five in step 2: one lets the
+  // inputs' copies go, four for what it destroys in turn.
   // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_RELEASE_NO_PRESENTS none of them, CONTROL_FG_RELEASE_NO_MARKERS none
   // of their markers.
   void CollectPresents(uint32_t count) {

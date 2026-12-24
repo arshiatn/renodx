@@ -16,5 +16,5 @@ if ($BuildOnly) { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $folder = (Resolve-Path -LiteralPath $Helper).Path
 Copy-Item -LiteralPath (Join-Path $Build 'fg_idle_release.exe') -Destination $folder -Force
-Invoke-OnCard (Join-Path $folder 'fg_idle_release.exe') -Minutes 5 -VramGb 5 -RamGb 3 -NoLock:$NoLock
+Invoke-OnCard (Join-Path $folder 'fg_idle_release.exe') -Minutes 6 -VramGb 5 -RamGb 3 -NoLock:$NoLock
 if ($LASTEXITCODE -ne 0) { throw "FG idle release test: exit $LASTEXITCODE (1 failed, 2 not run)" }
