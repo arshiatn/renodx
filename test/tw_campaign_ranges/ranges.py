@@ -38,7 +38,7 @@ def main():
   parts = {
       "sent": "\n".join(lines),
       "scale": cut(core, r"inline float RangeScale[(][)] [{]\n  return (.+?);\n[}]", "RangeScale"),
-      "reach": cut(core, r"return distance_squared[(]light[)] > (.+?); [}][)];", "the lights' cut-off"),
+      "reach": cut(core, r"return distance_squared[(]light[)] > ([^;]+); [}][)]?;", "the lights' cut-off"),
       "packed": cut(helper, r"const uint32_t units_range =\s*(.+?);\n", "the helper's units range"),
       "flags": cut(helper, r"[*] 32, (sway_flags [^,]+), std::bit_cast<uint32_t>[(]shared[.]rt_sway_range[)]", "the dispatch's flags"),
       "asked": cut(compact, r"else if [(]([^\n]+)[)] [{]\n(?:[^\n]+\n){1,3}?[^\n]*InViewRange[(][^\n]+, sway_view\[2\], f16", "the shader's test"),
