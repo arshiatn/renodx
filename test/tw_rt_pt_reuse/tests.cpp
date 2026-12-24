@@ -658,18 +658,18 @@ class ReuseTest {
           }
         }
       }
-      const auto over = [&](size_t index) {
-        double worst = -1.;
-        for (size_t at = 0; at < late[0].size(); ++at) worst = std::max(worst, late[index][at] - late[0][at]);
+      const auto apart = [&](size_t index) {  // later than pair3tc, or past the light it goes to
+        double worst = 0.;
+        for (size_t at = 0; at < late[0].size(); ++at) worst = std::max(worst, std::abs(late[index][at] - late[0][at]));
         return worst;
       };
       const std::string how = walked ? "every path walked again" : "paths joined as they are";
       Check(lit > dark * 1.02, std::format("V-5 {}: the lamp is {:.1f} % of the light", how, 100. * (lit - dark) / lit));
       std::printf("     V-5 %s, pair3tc, %%:%s\n", how.c_str(), said[0].c_str());
-      Check(over(1) <= BAR, std::format("V-5 {}, pair3tv: at most {:.1f} points later than pair3tc (the bar 5); %:{}", how, 100. * over(1), said[1]));
-      const std::string fault = std::format("V-5 {}, control MUTANT_RESTCV_TAKES_TODAYS: {:.1f} points later than pair3tc; %:{}", how, 100. * over(2), said[2]);
+      Check(apart(1) <= BAR, std::format("V-5 {}, pair3tv: at most {:.1f} points from pair3tc (the bar 5); %:{}", how, 100. * apart(1), said[1]));
+      const std::string fault = std::format("V-5 {}, control MUTANT_RESTCV_TAKES_TODAYS: {:.1f} points from pair3tc; %:{}", how, 100. * apart(2), said[2]);
       if (walked) {
-        Check(over(2) > BAR, fault);
+        Check(apart(2) > BAR, fault);
       } else {
         std::printf("     %s\n", fault.c_str());
       }
