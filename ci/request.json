@@ -1,10 +1,18 @@
 {
- "commit": "f46276e0d1e67cfdf888f1e553107b35194c86a1",
- "epoch": 1798153450,
- "asked": 1798153466,
+ "commit": "a6134828aceade4e1b4549c1591a9e5f0e30125f",
+ "epoch": 1798153476,
+ "asked": 1798153493,
  "jobs": [
   {
-   "target": "twattila",
+   "target": "divinityoriginalsinenhanced",
+   "arch": "x64"
+  },
+  {
+   "target": "divinity2originalsindefinitive",
+   "arch": "x64"
+  },
+  {
+   "target": "talesofarise",
    "arch": "x64"
   }
  ],
