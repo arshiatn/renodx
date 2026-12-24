@@ -56,7 +56,7 @@
 // without rays: GT-VBAO
 // (ground_vbao.cs_5_0) over the same depth into the same occlusion texture, without the helper too (the bridge's
 // shared textures alone: MakeObjects). The ground's bounced light: GT-VBGI (ground_bounce.cs_5_0, the same march) with
-// last frame's scene as the light, which the terrain shaders add to their ambient, with the occlusion in the same s14
+// last frame's scene as the light, which the terrain shaders add to their lit colour as light, with the occlusion in the same s14
 // texel (s12, the one other sampler the patches could take, is the game's uniDiversityMap in 23 shaders). Water
 // reflections: a screen-space march (water_reflections.cs_5_0) over the same depth with last frame's main depth in it,
 // its hits read in last frame's scene; the water shaders blend it over their cube map by its share at s13.
@@ -65,7 +65,8 @@
 // targets, one blend state, a write mask each); at the next trace they go where this frame's start depth was then, into
 // the helper's guides, and the water's surface into the start depth (the water writes no depth). The helper's Light
 // Bounce (its rays, or path tracing with the game's ambient replaced by the paths' sky) over last frame's scene as the
-// light becomes the s14 texel; its reflections (a mirror on the water) the s13 texel.
+// light becomes the s14 texel, added to the lit colour as light, before the haze; its reflections (a mirror on the water)
+// the s13 texel.
 namespace ruse::ray_tracing {
 
 // The rays' ambient range by default, metres: NVIDIA's [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius], as rt_scene.hpp's
@@ -111,6 +112,8 @@ struct State {
   bool bounce = false;  // the Ground Light Bounce row (restart; with the anti-aliasing's bridge)
   bool reflections = false;  // the Water Reflections row (restart; with the anti-aliasing's bridge)
   uint32_t traced_bounce = 0;  // the Ground Light Bounce row's rays (restart; with the ground's): 1 rays, 2 path tracing
+  // The Keep the Game's Flat Light row (live): 1 the paths' sky takes the ambient's place in the finished colour, as light.
+  float flat_light = 0.f;
   bool traced_reflections = false;  // the Water Reflections row's rays (restart; with the ground's)
   float units_range = 0.f;  // the Units Ray Tracing Range row (live), metres; 0: every unit
   float ambient_range = AMBIENT_RANGE_DEFAULT;  // the Ray-Traced AO Range row (live), metres
@@ -195,7 +198,7 @@ struct State {
   uint32_t occlusion_frame = UINT32_MAX;
   ComPtr<ID3D11ComputeShader> vbao_shader;
   ComPtr<ID3D11Buffer> vbao_settings;  // ground_vbao's and ground_bounce's: projection, size, range, to last frame
-  // The bounced light (s14 with the occlusion: x it, yzw the light) and the water reflections (s13): last frame's scene
+  // The bounced light (s14 with the occlusion: x it, yzw the light, linear) and the water reflections (s13): last frame's scene
   // (the bridge's colour, from its bloom) read by both, their textures for the D3D9 pass (RGBA16F), the frames they hold;
   // the rays' occlusion for the bounce's texel.
   ComPtr<ID3D11ShaderResourceView> light_view;
@@ -530,7 +533,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
       }
     }
     if (made && (state.vbao || state.bounce)) {
-      const D3D11_BUFFER_DESC desc = {.ByteWidth = 36 * sizeof(float), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = 32 * sizeof(float), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
       made = SUCCEEDED(proxy->CreateBuffer(&desc, nullptr, state.vbao_settings.ReleaseAndGetAddressOf()))
              && (!state.vbao || SUCCEEDED(proxy->CreateComputeShader(__ground_vbao.data(), __ground_vbao.size(), nullptr, state.vbao_shader.ReleaseAndGetAddressOf())));
     }
@@ -852,7 +855,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   // The rays' Light Bounce: the light leaving what each texel shows (last frame's scene there) to the helper, its bounce
   // into the s14 texel (below, with the occlusion). Path tracing: the paths' sky is the game's ambient (last frame's,
   // linear) in the helper's ambient cube, and once the helper replaces the ambient with it (its frames of history) the
-  // texel's x takes the game's away.
+  // texel takes the game's away: its x, or with Keep the Game's Flat Light its light.
   const UINT bounce_width = (bridge.width + BOUNCE_SCALE - 1) / BOUNCE_SCALE;
   const UINT bounce_height = (bridge.height + BOUNCE_SCALE - 1) / BOUNCE_SCALE;
   bool bounced = false;
@@ -902,14 +905,13 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   // (no frames to settle it). The bounce's light: this frame's clip to last frame's (c0-c3 x c4-c7, in doubles). Not
   // GT-VBAO under the paths' ambient.
   if (bouncing || (state.vbao && !rays_occlusion && !PathsReplaceAmbient())) {
-    std::array<float, 36> settings = {
+    std::array<float, 32> settings = {
         p00, p11, depth_scale, depth_offset, size[0], size[1], size[2], size[3], VBAO_RADIUS, VBAO_THICKNESS, static_cast<float>(bridge.enabled ? (bridge.frame % 64u) : 0u), BOUNCE_STRENGTH,
     };
     std::ranges::copy(to_previous, settings.begin() + 12);
     settings[28] = (rays_occlusion ? 2.f : (state.vbao ? 1.f : 0.f));
     // The bounce always: at the nearest pixel's depth flat ground takes its own light for a neighbour's and glows.
     settings[29] = (bouncing ? 1.f : state.vbao_exact);
-    std::ranges::copy(state.ambient_colour, settings.begin() + 32);
     context->UpdateSubresource(state.vbao_settings.Get(), 0, nullptr, settings.data(), 0, 0);
     context->CSSetConstantBuffers(0, 1, state.vbao_settings.GetAddressOf());
     if (bouncing) {
@@ -934,7 +936,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     }
     std::array<float, 16> texel_settings = {BOUNCE_STRENGTH};
     const std::array<UINT, 8> counts = {bounce_width, bounce_height, BOUNCE_SCALE, bridge.width, (replaced ? 1u : 0u),
-                                        (bounce_occlusion != nullptr ? 1u : 0u), bridge.height, 0u};
+                                        (bounce_occlusion != nullptr ? 1u : 0u), bridge.height, (state.flat_light != 0.f ? 1u : 0u)};
     std::memcpy(texel_settings.data() + 4, counts.data(), sizeof(counts));
     std::ranges::copy(state.ambient_colour, texel_settings.begin() + 12);
     context->UpdateSubresource(state.texel_settings.Get(), 0, nullptr, texel_settings.data(), 0, 0);
@@ -1046,7 +1048,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
 
 // The patched shaders' textures, read by VPOS (point, clamped: one texel a pixel): s15 the sun visibility (the object
 // shaders' shadow: the maps' factor x its alpha + x, rt_object_visibility's), s14 the ambient
-// occlusion (the terrain's; with the bounce x it, yzw the light), s13 the reflection (the water's); white or
+// occlusion (the terrain's; with the bounce x it, yzw the light, linear), s13 the reflection (the water's); white or
 // (1, 0, 0, 0) (the game's shading), s15 (0, 0, 0, 1) (its shadow maps) unless `traced` this frame.
 inline void BindTraced(IDirect3DDevice9* host, bool traced) {
   const auto bind = [host](DWORD stage, IDirect3DTexture9* texture) {
@@ -1132,8 +1134,9 @@ inline void OnBloom(reshade::api::command_list* cmd_list) {
   BindTraced(host, false);
   // The Ground Debug View (the bloom and the post still over it): the ground mask's red (the game's shadow term with the
   // rays' or Bend's, as the terrain and water read it), our sun visibility (the rays' or Bend's alone), the ground's
-  // occlusion (the rays' or GT-VBAO's; with the bounce its texel's x); black shadowed or occluded, magenta where this
-  // frame made none. ground_shadows' pass writes a texture's red into every channel.
+  // occlusion (the rays' or GT-VBAO's; with the bounce its texel's x: under Path-Traced black, what the ambient keeps,
+  // white with Keep the Game's Flat Light); black shadowed or occluded, magenta where this frame made none.
+  // ground_shadows' pass writes a texture's red into every channel.
   if (state.debug_view != 0.f && state.shadows != nullptr && bridge.pixel_texture_0 != 0) {
     const uint32_t frame = bridge.frame;
     IDirect3DBaseTexture9* shown = nullptr;
@@ -1273,8 +1276,8 @@ inline void OnSceneDraw(reshade::api::command_list* cmd_list) {
       }
     }
   }
-  // The game's ambient from the first terrain shader drawn (the next frame's trace point takes it): what the bounced light
-  // is added to (bounce_texel.hlsli), and Path-Traced Ambient's sky.
+  // The game's ambient from the first terrain shader drawn (the next frame's trace point takes it): Path-Traced Ambient's
+  // sky, and what Keep the Game's Flat Light takes out.
   if (state.bounce && state.ambient_frame != bridge.frame) {
     const uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
     const auto found = std::ranges::lower_bound(AMBIENT_COLOUR_SHADERS, pixel_shader, {}, &SunRegister::hash);

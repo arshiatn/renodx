@@ -1962,6 +1962,17 @@ void ConfigureAddon() {
       }
     }
   }
+  settings.push_back(new renodx::utils::settings::Setting{
+      .key = "RuseKeepFlatLight",
+      .binding = &ruse::ray_tracing::state.flat_light,
+      .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+      .default_value = 0.f,
+      .label = "Keep the Game's Flat Light (Experimental)",
+      .section = GI_SECTION,
+      .tooltip = "With the Path-Traced Ground Light Bounce: open ground stays as bright as the game shows it,\n"
+                 "shade gets less dark. Off: the paths' light alone, darker, NVIDIA's way.",
+      .is_enabled = [] { return ruse::ray_tracing::state.traced_bounce == 2; },
+  });
   {
     auto* setting = new renodx::utils::settings::Setting{
         .key = "RuseWaterReflections",

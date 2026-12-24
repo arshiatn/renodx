@@ -10,7 +10,8 @@
 # ground VS 0xF01502EA); -Upscaler dlss / fsr / xess for H2, -AntiAliasing H2 alone; -CompileOnly builds the exes alone,
 # -RunOnly runs them as built (no build slot held while a run waits for the GPU). -V35: the V35 fit (v35_fit.cpp) alone.
 # -Scale: the game's Render size reduction (scale.cpp) alone, on a plain device or, -Pure, on one with the game's flags;
-# -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
+# -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -Light: the ground light added as light (bounce_sum.cpp)
+# with its planted faults, no helper: seconds under a shared ticket. -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -26,6 +27,7 @@ param(
   [switch]$Scale,
   [switch]$Pure,
   [switch]$Options,
+  [switch]$Light,
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -96,6 +98,7 @@ if ($V35) {
 $tests = @(@('tests.cpp', 'ruse_bridge.exe'), @('replay.cpp', 'ruse_replay.exe'))
 if ($Scale) { $tests = @(, @('scale.cpp', 'ruse_scale.exe')) }
 if ($Options) { $tests = @(, @('option_ini.cpp', 'ruse_option_ini.exe')) }
+if ($Light) { $tests = @(, @('bounce_sum.cpp', 'ruse_bounce_sum.exe')) }
 if ($RunOnly) { $tests = @() }
 $renderSize = @()
 if ($RenderWidth -gt 0) { $renderSize = @("/DRUSE_TEST_RENDER_WIDTH=$RenderWidth") }
@@ -107,6 +110,21 @@ if ($CompileOnly) { return }
 if ($Options) {
   & (Join-Path $testBuild 'ruse_option_ini.exe') $testBuild
   if ($LASTEXITCODE -ne 0) { throw 'R.U.S.E. Option.ini test failed' }
+  return
+}
+
+if ($Light) {
+  # The planted faults' shaders from the generator, whose closed form must see each of them.
+  $made = Join-Path $testBuild 'light'
+  foreach ($fault in @('albedo', '0x02D5FDC4'), @('haze', '0x0653874F')) {
+    & py -I (Join-Path $scripts 'ru_scene_patches.py') (Split-Path $Census) (Join-Path $repairRoot 'src\games\ruse') $made `
+        '--only=GROUND_LIGHT_SHADERS,GROUND_LIGHT_GUIDE_SHADERS' "--hashes=$($fault[1])" "--fault=$($fault[0])"
+    if ($LASTEXITCODE -ne 0) { throw "The generator's proof passes the planted fault $($fault[0])" }
+  }
+  Invoke-GpuJob 'tw_ruse_bridge ground light as light (seconds)' shared {
+    & (Join-Path $testBuild 'ruse_bounce_sum.exe') $Census $made
+    if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. ground light test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  } -NeedVramGb 1.5 -NeedRamGb 1.5
   return
 }
 

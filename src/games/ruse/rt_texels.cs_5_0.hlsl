@@ -3,16 +3,14 @@
  * SPDX-License-Identifier: MIT
  */
 
-// R.U.S.E.'s ray-traced results as the patched shaders read them by screen position (ray_tracing.hpp), in the shaders'
-// own gamma 2.2 units:
+// R.U.S.E.'s ray-traced results as the patched shaders read them by screen position (ray_tracing.hpp):
 // - the Light Bounce (the helper's bounce texels: the light arriving, its distance from the camera) into the s14 texel
 //   of the terrain and object shaders: x what their ambient keeps (the occlusion; 0 with Path-Traced Ambient, whose
-//   paths bring the sky in its place), yzw the light over it (bounce_texel.hlsli); each pixel takes the texel near it at
-//   its own distance;
+//   paths bring the sky in its place), yzw the light, linear, which they add to their lit colour as light, times the
+//   albedo, before the haze [NV: KickstartRT_demo KickStart_Composite_cs.hlsl:89]; each pixel takes the texel near it
+//   at its own distance;
 // - with REFLECTION_TEXELS the helper's reflections (the light, the share of rays that met a surface) into the water
-//   shaders' s13 texel (its share blends it over their cube map).
-#include "./bounce_texel.hlsli"
-
+//   shaders' s13 texel, gamma 2.2 as their cube map (its share blends it over that).
 #ifdef REFLECTION_TEXELS
 Texture2D<float4> t_reflection : register(t0);
 #else
@@ -25,7 +23,7 @@ RWTexture2D<float4> u_texel : register(u0);
 cbuffer texel_settings : register(b0) {
   float4 strength;  // x: the light's
   uint4 texels;   // bounce width, height, scale; render width
-  uint4 flags;    // x 1: the ambient replaced; y 1: an occlusion in t2; z render height
+  uint4 flags;    // x 1: the ambient replaced; y 1: an occlusion in t2; z render height; w 1: Keep the Game's Flat Light
   float4 ambient;  // rgb: the game's ambient light, gamma 2.2
 };
 
@@ -42,6 +40,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float4 position = t_positions.Load(int3(id.xy, 0));
   const float occlusion = (flags.y != 0u) ? t_occlusion.Load(int3(id.xy, 0)) : 1.f;
   float3 light = 0.f;
+  bool found = false;
   if (position.w > 0.f) {
     // The four texels around the pixel's place in the bounce, the one whose distance is nearest its own [OURS: until the port
     // brings the shared weighted upsample (twattila/ao_upsample.hlsli)].
@@ -58,10 +57,21 @@ void main(uint3 id : SV_DispatchThreadID) {
         if (bounce.w > 0.f && apart < closest) {
           closest = apart;
           light = bounce.rgb;
+          found = true;
         }
       }
     }
   }
-  u_texel[id.xy] = BounceTexel((flags.x != 0u) ? 0.f : occlusion, light * strength.x, ambient.rgb);
+  light = max(light * strength.x, 0.f);  // [NV: KickStart_Composite_cs.hlsl:55]
+  float kept = occlusion;
+  if (flags.x != 0u) {
+    // Path-Traced Ambient: the paths' sky in, the game's ambient out of the shading [NV: RTXGI-DDGI docs/Integration.md:117,
+    // Volume Blending: ambient x (1 - the volume's weight, 1)]. With Keep the Game's Flat Light it leaves the finished
+    // colour, as light: final = shown + (new - old) [Debevec 1998, section 6]. No texel here (last frame showed the sky):
+    // nothing added, the ambient stays [NV: KickstartRT_Composite.cpp:127].
+    kept = (found && flags.w == 0u) ? 0.f : 1.f;
+    if (found && flags.w != 0u) light -= pow(max(ambient.rgb, 0.f), 2.2f);
+  }
+  u_texel[id.xy] = float4(kept, light);
 #endif
 }
