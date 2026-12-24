@@ -49,8 +49,8 @@ function Test-StaticBars([string]$Root) {
     $reset = & $count $lines '^\s*objects\.traced_rays = false;'
     $argument = & $count $lines 'objects\.traced_rays, &held\);'
     $assignment = & $count $lines '^\s*objects\.traced_rays = rays;'
-    # Attila's others: Shown()'s one-texel read of NRD's bounce, DenoiserSmooths, the held bounce's (held_rays).
-    $known = $(if ($file -like 'twattila*') { 7 } else { 4 })
+    # Attila's others: Shown()'s one-texel read of NRD's bounce, DenoiserSmooths, the held bounce's (held_rays), the block normal's.
+    $known = $(if ($file -like 'twattila*') { 8 } else { 4 })
     if (@($field, $reset, $argument, $assignment | Where-Object { $_ -ne 1 }).Count -ne 0 -or (& $count $lines 'traced_rays') -ne $known) {
       $failed += "B7 $file traced_rays: field $field, reset $reset, argument $argument, assignment $assignment (want 1 each, $known lines)"
     }
@@ -208,6 +208,11 @@ $mutantList = @(
      Old = '#define STEP_THREADS 16'; New = '#define STEP_THREADS 8'; Old2 = '#define STEP_TEXELS 4'; New2 = '#define STEP_TEXELS 8' },
   # 12-22: the bounce resolved at every pixel (NRD's SH mode) gone with the denoiser: `traced` is older than the last bounce.
   @{ Name = 'M41'; File = 'twattila\rt_core.hpp'; Kills = 'B11'; Old = "      runtime.bounce_size = {};`n"; New = '' },
+  # Directional Light Bounce's block normal: asked of the rays' hook, which the game never takes out; and given to the rays too.
+  @{ Name = 'M46'; File = 'twattila\light_bounce.hpp'; Kills = 'P6'
+     Old = '(objects.directional && !objects.traced_rays)'; New = '(objects.directional && ray_traced == nullptr)' },
+  @{ Name = 'M47'; File = 'twattila\light_bounce.hpp'; Kills = 'P6'
+     Old = '(objects.directional && !objects.traced_rays)'; New = 'objects.directional' },
   # The controls (only by -Only; each must fail the run): C1 does not build (BUILD FAILED), C2 dies on H1 alone (NOT KILLED).
   @{ Name = 'C1'; File = 'twattila\light_bounce.hpp'; Kills = 'P4'; Control = $true
      Old = 'constexpr uint32_t STEP_WINDOWS = 4;'; New = 'constexpr uint32_t STEP_WINDOWS = ;' },
