@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Attila's anti-aliasing shader aa_dlaa_prepare (twattila/anti_aliasing.hpp). Rome II's anti-aliasing takes hdr_to_screen's
-// output (the tone mapper EE1DA45C draws into R11G11B10, which it skips), gamma 2.2 encoded: squared as Attila's.
+// Attila's anti-aliasing shader aa_dlaa_prepare (twattila/anti_aliasing.hpp). Before the tone mapper it takes the lit scene, as
+// Attila's; after it Rome II's anti-aliasing takes hdr_to_screen's output (the tone mapper EE1DA45C draws into R11G11B10, which it
+// skips there), the display's encoding: decoded at the frame's gamma (Settings::encoded_frame).
 #include "../twattila/aa_dlaa_prepare.cs_5_0.hlsl"

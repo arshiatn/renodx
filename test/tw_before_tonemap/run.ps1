@@ -1,13 +1,23 @@
 # The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B21; W1-W13: the picture before particles, R-203; F1-F6: FSR's masks, R-2671).
+# R3, R4: Rome II's table of readers (its addon.cpp's own hashes) and exposure shader, `before_tonemap.exe R <the folder with src>`.
 # Static bars here: the addon registers the scene's readers after the particles' layer (B1c), its table is tests.cpp's.
 # -Mutants: each mutant applied to a mirror of this tree's src folders in the test folder (the worktree is never
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
 # not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those alone.
 # Needs a twattila build's include folder (-Include, by default build\twattila.include). The programs in -OutDir (by
 # default the maintainer's excluded folder tools\tw\testbin\tw_before_tonemap\<worktree>). On the GPU at 3840 x 2160, each run
-# under its own shared ticket of tools\tw's GPU lock (2 GB VRAM, 2 GB RAM); -NoLock: the caller holds it.
+# under its own shared ticket of tools\tw's GPU lock (3 GB VRAM, 2 GB RAM); -NoLock: the caller holds it.
 # Each build goes through tools\tw's build queue (lab\build_lock.py) and holds no ticket.
-param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @())
+# -Light <game folders, comma-separated>: bars G1 and G2 alone, the place after the tone mapper, each game with its own built
+# passes (build\<game>.include) and the lines of its Update() that say what the frame is. Planted faults, each its bar must name.
+# A game whose place after the tone mapper is the display's encoding (its encoded_frame line: Rome II) has bar R5 in their place;
+# planted: that line gone.
+# G1: a game's linear_frame line gone; that line for the HDR modes alone; a game whose passes are compiled for light, with
+# passes that are not (twwarhammer's). G2, in the first game: the header's hook for the frame's first draw taken at every draw.
+# -Step build: every program of the other switches, nothing run (under one hold of the build queue: build_lock.py run -- this);
+# -Step run: those programs.
+param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @(), [string]$Light = '',
+      [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -15,7 +25,7 @@ $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_before_tonemap') (Split-Path -Leaf $repairRoot) }
 $external = Join-Path $repairRoot 'external'
-if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h" }
+if (-not $Light -and -not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h" }
 
 # B1c: the last of the callbacks on the luma pass, so the particles' layer is in the scene first.
 $addon = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\addon.cpp'))
@@ -46,9 +56,11 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Set-Location -LiteralPath $OutDir
 
 # `$Root`: the src folders' root first (its src\games\twattila\anti_aliasing.hpp), then this tree (the test's headers).
-function Build-Test([string]$Root, [string]$Exe) {
+function Build-Test([string]$Root, [string]$Exe, [string[]]$Defines = @()) {
+  if ($Step -eq 'run') { return [int](-not (Test-Path -LiteralPath $Exe)) }
+  if (Test-Path -LiteralPath $Exe) { Remove-Item -LiteralPath $Exe -Force }
   & python -I -B $buildLock run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX `
-    /DWIN32=1 -Wno-deprecated-declarations /I $Root /I $repairRoot /I $Include /I "$external\reshade" `
+    /DWIN32=1 @Defines -Wno-deprecated-declarations /I $Root /I $repairRoot /I $Include /I "$external\reshade" `
     /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$Exe" `
     /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib `
     d3dcompiler.lib dxguid.lib | Out-Host
@@ -58,7 +70,7 @@ function Build-Test([string]$Root, [string]$Exe) {
 # A program's run (`W`: the picture before particles' bars alone): its output lines (also shown) and exit code.
 function Invoke-Test([string]$Exe, [string[]]$Arguments = @()) {
   $record = $null
-  if (-not $NoLock) { $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_before_tonemap (GPU)' -Kind shared -NeedVramGb 2 -NeedRamGb 2 -SettleS 0 -Lock $Lock }
+  if (-not $NoLock) { $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_before_tonemap (GPU)' -Kind shared -NeedVramGb 3 -NeedRamGb 2 -SettleS 0 -Lock $Lock }
   try {
     $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
     $code = $LASTEXITCODE
@@ -69,15 +81,79 @@ function Invoke-Test([string]$Exe, [string[]]$Arguments = @()) {
   return @{ Lines = $lines; Code = $code }
 }
 
+# This tree's src folders in -OutDir with one fault: `Old`, there exactly once, is `New` (`File`: beside anti_aliasing.hpp, or it).
+# The mirror's path; empty: the text is not there exactly once.
+function New-FaultyMirror([hashtable]$Fault) {
+  $mirror = Join-Path $OutDir 'mutant_src'
+  foreach ($folder in 'games\twattila', 'utils', 'shaders', 'mods') {
+    & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
+  }
+  $file = Join-Path $mirror "src\games\twattila\$(if ($Fault.File) { $Fault.File } else { 'anti_aliasing.hpp' })"
+  $text = [IO.File]::ReadAllText($file).Replace("`r`n", "`n")
+  if (([regex]::Matches($text, [regex]::Escape($Fault.Old))).Count -ne 1) { return '' }
+  [IO.File]::WriteAllText($file, $text.Replace($Fault.Old, $Fault.New))
+  return $mirror
+}
+
+if ($Light) {
+  if (-not $NoLock) { Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force }
+  $failed = @()
+  $games = @($Light -split ',')
+  $twiceAsked = $false  # G2's fault: once, in the first game that has the bar
+  foreach ($game in $games) {
+    $source = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\$game\addon.cpp"))
+    $update = [regex]::Match($source, '(?s)auto aa_settings = twattila::feature_settings::AaSettings\(aa_sliders\);(.*?)twattila::anti_aliasing::Update\(swapchain, aa_settings\);')
+    if (-not $update.Success) { throw "$game`: its Update() has no anti-aliasing settings" }
+    $lines = @([regex]::Matches($update.Groups[1].Value, '(?m)^\s*aa_settings\.(frame_gamma|linear_frame|encoded_frame) = [^;]*;') | ForEach-Object { $_.Value.Trim() })
+    $compiled = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\$game\aa_dlaa_prepare.cs_5_0.hlsl")).Contains('#define TW_AA_FRAME_LINEAR 1')
+    $encoded = [bool]($lines -match 'encoded_frame = true')
+    $twice = -not $encoded -and -not $twiceAsked
+    if ($twice) { $twiceAsked = $true }
+    foreach ($planted in @('', 'planted') + @(if (-not $compiled -and -not $encoded) { 'hdr_alone' }) + @(if ($twice) { 'twice' })) {
+      $name = "$game$(if ($planted) { "_$planted" })"
+      $kills = $(if ($planted -eq 'twice') { 'G2' } elseif ($encoded) { 'R5' } else { 'G1' })
+      $folder = Join-Path $OutDir $name
+      New-Item -ItemType Directory -Force -Path $folder | Out-Null
+      $Include = Join-Path $repairRoot "build\$(if ($planted -eq 'planted' -and $compiled) { 'twwarhammer' } else { $game }).include"
+      if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h" }
+      $used = $lines
+      if ($planted -eq 'planted') { $used = @($lines | Where-Object { $_ -notmatch $(if ($encoded) { 'encoded_frame' } else { 'linear_frame' }) }) }
+      if ($planted -eq 'hdr_alone') { $used = @($lines | ForEach-Object { $_ -replace 'linear_frame = .*', 'linear_frame = IsHDRMode();' }) }
+      if ($kills -eq 'G1' -and $planted -and -not $compiled -and -not (Compare-Object $lines $used)) { $failed += "$name`: its fault is the game's own text"; continue }
+      [IO.File]::WriteAllLines((Join-Path $folder 'frame_light_lines.inc'), [string[]]$used)
+      "$name`: $($used -join ' ')$(if ($compiled) { ' (passes compiled for light)' })"
+      $lightExe = Join-Path $folder 'frame_light.exe'
+      $root = $repairRoot
+      if ($planted -eq 'twice' -and $Step -ne 'run') {
+        $root = New-FaultyMirror @{ Old = '  } else if (first_draw) {'; New = '  } else {' }
+        if (-not $root) { $failed += "$name`: its text is not there exactly once"; continue }
+      }
+      if ((Build-Test $root $lightExe @('/DTW_FRAME_LIGHT', "/DTW_FRAME_LINEAR_PASSES=$([int]$compiled)", "/DTW_FRAME_ENCODED=$([int]$encoded)", "/DTW_FRAME_SDR_LIGHT=$([int]($game -match '^twwarhammer2?$'))", "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
+      if ($Step -eq 'build') { continue }
+      $lightRun = Invoke-Test $lightExe
+      if ($planted) {
+        if (@($lightRun.Lines | Where-Object { $_ -match "^FAIL $kills line" }).Count -eq 0) { $failed += "$name`: NOT KILLED (by $kills)" } else { "$name`: killed by $kills" }
+      } elseif ($lightRun.Code -ne 0 -or -not ($lightRun.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "$name`: exit $($lightRun.Code)" }
+    }
+  }
+  if ($failed.Count) {
+    $failed | ForEach-Object { "FAIL $_" }
+    throw 'FRAME LIGHT: failed'
+  }
+  $(if ($Step -eq 'build') { 'FRAME LIGHT: ALL BUILT' } else { 'FRAME LIGHT: ALL PASSED' })
+  return
+}
+
 $exe = Join-Path $OutDir 'before_tonemap.exe'
 if ((Build-Test $repairRoot $exe) -ne 0) { throw 'tests.cpp did not build' }
 
-# The mutants: the text of anti_aliasing.hpp replaced (exactly once), its replacement, the bars meant to kill it.
+# The mutants: the text of anti_aliasing.hpp (or of `File` beside it) replaced (exactly once), its replacement, the bars meant to kill it.
 $mutantList = @(
   @{ Name = 'M1'; Kills = 'B1'; Old = '          context->PSSetShaderResources(replaced.scene_slot, 1, runtime.reader_view.GetAddressOf());'; New = '          ;' },
   @{ Name = 'M2'; Kills = 'B1'; Old = '    view_share::internal::Bind(native, {1.f, 1.f, 1.f, 1.f},'; New = '    view_share::internal::Bind(native, {0.5f, 0.5f, 0.5f, 0.5f},' },
   @{ Name = 'M3'; Kills = 'B1d'; Old = '  if (!runtime.scene_replaced || runtime.scene.Get() != scene.Get()) return false;'; New = '  if (!runtime.scene_replaced) return false;' },
-  @{ Name = 'M4'; Kills = 'B1d'; Old = '    if (!MainViewTexture(target.Get(), &desc) || !IsRgba16(desc.Format)) return false;'; New = '    ;' },
+  @{ Name = 'M4'; Kills = 'B1d'; Old = '    if (!MainViewTexture(target.Get(), &desc) || !(IsRgba16(desc.Format) || desc.Format == scene_readers.tone_mapper_format)) return false;'; New = '    ;' },
   @{ Name = 'M5'; Kills = 'B4'; Old = '  if (runtime.scene_replaced || !runtime.scene_scaled) return;'; New = '  return;' },
   @{ Name = 'M6'; Kills = 'B4'; Old = '  const TaaConstants taa = {.jitter = {runtime.jitter[0], -runtime.jitter[1]}};'; New = '  const TaaConstants taa = {.jitter = {-runtime.jitter[0], runtime.jitter[1]}};' },
   @{ Name = 'M7'; Kills = 'B5 B1'; Old = '  if (runtime.scene_scaled) RestoreGameViewportsAndScissors(native);'; New = '  ;' },
@@ -97,7 +173,7 @@ $mutantList = @(
   # What the menus tell: DLSS and Ray Reconstruction swapped; object motion once the helper runs, before a set.
   @{ Name = 'M31'; Kills = 'B15e'; Old = '(settings.ray_reconstruction ? 0u : dlaa_bridge::WARM_DLSS)'; New = '(settings.ray_reconstruction ? dlaa_bridge::WARM_DLSS : 0u)' },
   @{ Name = 'M32'; Kills = 'B15f'; Old = '(Upscales(settings.method) && dlaa_bridge::bridge.width != 0));'; New = '(Upscales(settings.method) && dlaa_bridge::bridge.started));' },
-  @{ Name = 'M13'; Kills = 'B14'; Old = '        if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());'; New = '        ;' },
+  @{ Name = 'M13'; Kills = 'B14'; Old = '      if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());'; New = '      ;' },
   # The scene path through BT.2020 (prepare's matrix, finish's inverse: the round trip alone hides it).
   @{ Name = 'M14'; Kills = 'B6'; Old = '(scene_linear ? DLAA_FEED_SCENE_LIGHT : (input.square_root ? 1.f : 0.f))'; New = '(scene_linear ? 0.f : (input.square_root ? 1.f : 0.f))' },
   @{ Name = 'M15'; Kills = 'B2'; Old = '    if (runtime.objects.late_scene_draws && !reader.tone_mapper) return false;'; New = '    ;' },
@@ -105,13 +181,13 @@ $mutantList = @(
   @{ Name = 'M16'; Kills = 'B4b'; Old = '      if (!dlaa_bridge::Opening() && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))'; New = '      if (!dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))' },
   @{ Name = 'M17'; Kills = 'B4b'; Old = '  if (prepared && dlaa_bridge::bridge.value == 0) {'; New = '  if (false) {' },
   @{ Name = 'M18'; Kills = 'B8b'; Old = '    if (runtime.points[0].frame != runtime.frame && points_desc.Width == 1 && points_desc.Height == 1) {'; New = '    if (false) {' },
-  @{ Name = 'M19'; Kills = 'B16'; Old = '  const bool later = (runtime.applied_frame == runtime.frame && !own_draw);'; New = '  const bool later = (runtime.applied_frame == runtime.frame);' },
+  @{ Name = 'M19'; Kills = 'B16'; Old = '  const bool later = (runtime.applied_frame == runtime.frame && !own_draw && rgba16);'; New = '  const bool later = (runtime.applied_frame == runtime.frame && rgba16);' },
   # DLSS Sharpness on the tone mapper's own output (12-21's place), after the HUD-less image, twice; DLSS Input: the frame's
   # gamma taken off t00's light at Linear, the choice not read; the exposure by the asked preset, not the one that runs.
   @{ Name = 'M23'; Kills = 'B19'; Old = "  if (later) {`n    // DLSS's result"; New = "  if (!later) {`n    // DLSS's result" },
   @{ Name = 'M24'; Kills = 'B19'; Old = "  if (later) {`n    // DLSS's result"; New = "  if (later) {`n    frame_generation::KeepOutput(native, target.Get());`n    // DLSS's result" },
   @{ Name = 'M25'; Kills = 'B19'; Old = 'runtime.sharpened_frame != runtime.frame && '; New = '' },
-  @{ Name = 'M26'; Kills = 'B20'; Old = '(method == Method::DLAA && !runtime.settings.tone_mapped_root)'; New = '(false)' },
+  @{ Name = 'M26'; Kills = 'B20'; Old = '(method == Method::DLAA && !runtime.settings.tone_mapped_root && !runtime.settings.encoded_frame)'; New = '(false)' },
   @{ Name = 'M27'; Kills = 'B20'; Old = 'method == Method::DLAA, runtime.settings.tone_mapped_root),'; New = 'method == Method::DLAA, true),' },
   @{ Name = 'M28'; Kills = 'B8c'; Old = '&& upscaler_feed::NamedPreset(settings.dlaa_preset, settings.render_scale) == upscaler_feed::PRESET_K));'; New = '&& settings.dlaa_preset == upscaler_feed::PRESET_K));' },
   # The inverse without the jitter the depth was drawn with; last frame's rows from its own eye.
@@ -142,10 +218,23 @@ $mutantList = @(
   @{ Name = 'M50'; Arguments = 'F'; Kills = 'F2'; Old = '  if (cover.rtv && cover.frame != runtime.frame) {'; New = '  if (cover.rtv && cover.frame == UINT64_MAX) {' },
   @{ Name = 'M51'; Arguments = 'F'; Kills = 'F3'; Old = '  return internal::FrameCover(native);'; New = '  return nullptr;' },
   @{ Name = 'M52'; Arguments = 'F'; Kills = 'W8'; Old = '    context->OMSetBlendState(put_back.blend.Get(), put_back.blend_factor.data(), put_back.sample_mask);'; New = '    ;' },
+  # The other games' needs (S1-S8). Wiring: the tone mapper's format in RGBA16's place, or not asked at its draw; the texture not
+  # compared behind the tone mapper; its share 1; a compute reader's view not put back; b1 whatever the table says; the Debug View
+  # over the narrow target; the luma pass at the camera's share over the result. Formula: SceneReaderShare turned round.
+  @{ Name = 'M60'; Arguments = 'S'; Kills = 'S1'; Old = '  if (!rgba16 && !(before_tone_map && desc.Format == internal::scene_readers.tone_mapper_format)) {'; New = '  if (before_tone_map ? (desc.Format != internal::scene_readers.tone_mapper_format) : !rgba16) {' },
+  @{ Name = 'M61'; Arguments = 'S'; Kills = 'S1'; Old = '  if (!rgba16 && !(before_tone_map && desc.Format == internal::scene_readers.tone_mapper_format)) {'; New = '  if (!rgba16) {' },
+  @{ Name = 'M62'; Arguments = 'S'; Kills = 'S2'; Old = '  if (!runtime.scene_replaced || runtime.scene.Get() != scene.Get()) return false;'; New = '  if (!runtime.scene_replaced || (!reader.behind_tone_mapper && runtime.scene.Get() != scene.Get())) return false;' },
+  @{ Name = 'M63'; Arguments = 'S'; Kills = 'S3'; Old = '  if (runtime.scene_scaled && reader.behind_tone_mapper) {'; New = '  if (false) {' },
+  @{ Name = 'M64'; Arguments = 'S'; Kills = 'S4'; Old = '          context->CSSetShaderResources(replaced.scene_slot, 1, runtime.reader_view.GetAddressOf());'; New = '          ;' },
+  @{ Name = 'M65'; Arguments = 'S'; Kills = 'S5b'; Old = '    native->PSGetConstantBuffers(reader.constant_points_slot, 1, constants.GetAddressOf());'; New = '    native->PSGetConstantBuffers(1, 1, constants.GetAddressOf());' },
+  @{ Name = 'M66'; Arguments = 'S'; Kills = 'S6'; Old = '    if (rgba16 && runtime.upscaled_frame == runtime.frame && runtime.debug_view_frame != runtime.frame) {'; New = '    if (runtime.upscaled_frame == runtime.frame && runtime.debug_view_frame != runtime.frame) {' },
+  @{ Name = 'M67'; Arguments = 'S'; Kills = 'S7'; File = 'render_scale.hlsli'; Old = '  return all(g_render_scale == 1.f) ? float2(1.f, 1.f) : camera_share;'; New = '  return camera_share;' },
+  @{ Name = 'M68'; Arguments = 'S'; Kills = 'S7b'; File = 'render_scale.hlsli'; Old = '  return all(g_render_scale == 1.f) ? float2(1.f, 1.f) : camera_share;'; New = '  return all(g_render_scale == 1.f) ? camera_share : float2(1.f, 1.f);' },
+  @{ Name = 'M69'; Arguments = 'S'; Kills = 'S2'; Old = '    if (reader.behind_tone_mapper) return false;'; New = '    ;' },
   # Wiring: the tone mapper's scale not handed over.
   @{ Name = 'M53'; Arguments = 'F'; Kills = 'F1'; Old = '            (difference ? exposure.srv.Get() : nullptr)},'; New = '            nullptr},' }
 )
-if ($Only) { $Only = Get-PartNames $Only @(@($mutantList.Name) + 'factor' + 'white') }
+if ($Only) { $Only = Get-PartNames $Only @(@($mutantList.Name) + 'factor' + 'white' + 'ring' + 'points' + 'drawn') }
 
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
 if ($NoLock) {
@@ -154,30 +243,34 @@ if ($NoLock) {
   Import-Module $lockModule -Force
 }
 $failed = @()
-$run = Invoke-Test $exe
-if ($run.Code -ne 0 -or -not ($run.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "this tree's run: exit $($run.Code)" }
+foreach ($arguments in @(), @('S', $repairRoot), @('R', $repairRoot)) {
+  if ($Step -eq 'build') { continue }
+  $run = Invoke-Test $exe $arguments
+  if ($run.Code -ne 0 -or -not ($run.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "this tree's run $arguments`: exit $($run.Code)" }
+}
 
 if ($Mutants) {
   # FSR's masks: the shader's own faults (tests.cpp: the reactive mask at factor 1; the pictures not cut at white).
   foreach ($fault in 'factor', 'white') {
-    if ($Only -and $Only -notcontains $fault) { continue }
+    if ($Step -eq 'build' -or ($Only -and $Only -notcontains $fault)) { continue }
     $faultRun = Invoke-Test $exe @('F', $fault, (Join-Path $repairRoot 'src\games\twattila'))
     if (@($faultRun.Lines | Where-Object { $_ -match '^FAIL F1 line' }).Count -eq 0) { $failed += "${fault}: NOT KILLED (by F1)" } else { "${fault}: killed by F1" }
   }
-  $mirror = Join-Path $OutDir 'mutant_src'
+  # Rome II's: the selection ring missing among its late draws (R4); the exposure from Attila's half of the points (R3); the tone
+  # mapper's draw hooked as hdr_to_screen's (R4b).
+  foreach ($fault in @{ Name = 'ring'; Kills = 'R4' }, @{ Name = 'points'; Kills = 'R3' }, @{ Name = 'drawn'; Kills = 'R4b' }) {
+    if ($Step -eq 'build' -or ($Only -and $Only -notcontains $fault.Name)) { continue }
+    $faultRun = Invoke-Test $exe @('R', $repairRoot, $fault.Name)
+    if (@($faultRun.Lines | Where-Object { $_ -match "^FAIL $($fault.Kills) line" }).Count -eq 0) { $failed += "$($fault.Name): NOT KILLED (by $($fault.Kills))" } else { "$($fault.Name): killed by $($fault.Kills)" }
+  }
   foreach ($mutant in $mutantList) {
     if ($Only -and $Only -notcontains $mutant.Name) { continue }
-    foreach ($folder in 'games\twattila', 'utils', 'shaders', 'mods') {
-      & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
-      if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
-    }
-    $file = Join-Path $mirror 'src\games\twattila\anti_aliasing.hpp'
-    $text = [IO.File]::ReadAllText($file).Replace("`r`n", "`n")
-    if (([regex]::Matches($text, [regex]::Escape($mutant.Old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
-    [IO.File]::WriteAllText($file, $text.Replace($mutant.Old, $mutant.New))
+    $mirror = New-FaultyMirror $mutant
+    if (-not $mirror) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
     $mutantExe = Join-Path $OutDir "before_tonemap_$($mutant.Name).exe"
     if ((Build-Test $mirror $mutantExe) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
-    $mutantRun = Invoke-Test $mutantExe @($mutant.Arguments | Where-Object { $_ })
+    if ($Step -eq 'build') { continue }
+    $mutantRun = Invoke-Test $mutantExe @($(if ($mutant.Arguments -eq 'S') { 'S', $mirror } else { $mutant.Arguments }) | Where-Object { $_ })
     $kills = @($mutant.Kills -split ' ')
     $killed = @($mutantRun.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
     Remove-Item -LiteralPath $mutantExe -Force
@@ -188,4 +281,4 @@ if ($failed.Count) {
   $failed | ForEach-Object { "FAIL $_" }
   throw 'BEFORE TONE MAPPING: failed'
 }
-'BEFORE TONE MAPPING: ALL PASSED'
+$(if ($Step -eq 'build') { 'BEFORE TONE MAPPING: ALL BUILT' } else { 'BEFORE TONE MAPPING: ALL PASSED' })

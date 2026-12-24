@@ -4,21 +4,47 @@
 # Needs the Attila addon built in build32 (rt_scene.hpp includes its embedded shaders: build32\
 # twattila.include). Run as x86 (the game's) and amd64. Part 8: Rome II's shadow cascades over its DLL where installed.
 # -OutDir: where the test exe is built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\.
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$OutDir = '')
+# -Include: the embedded shaders of another Attila build. -Fault: part 3c's planted faults, in a mirror of src in the test folder, each
+# must fail at a line of 3c or 5b: `sun` (the sun's draw not noted without the helper, as before), `msaa` (the game's MSAA not asked).
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$OutDir = '', [string]$Include = '',
+      [ValidateSet('', 'sun', 'msaa')][string]$Fault = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_unit_shadows'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
-$testBuild = Join-Path $(if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build' }) "tw_unit_shadows_test_$Architecture"
+$testBuild = Join-Path $(if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build' }) "tw_unit_shadows_test_$Architecture$(if ($Fault) { "_$Fault" })"
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 $archBuild = Join-Path $repairRoot $(if ($Architecture -eq 'x86') { 'build32' } else { 'build' })  # this arch's build (R-910)
+if ($Include -eq '') { $Include = "$archBuild\twattila.include" }
 $detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I "$archBuild\twattila.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:unit_shadows.exe /link /OPT:REF /OPT:ICF "$repairRoot\external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+$sourceRoot = $repairRoot
+if ($Fault) {
+  $sourceRoot = Join-Path $testBuild 'fault_src'
+  foreach ($folder in 'src\games\twattila', 'src\games\twrome2', 'src\utils', 'src\shaders', 'src\mods', 'src\templates') {
+    & robocopy (Join-Path $repairRoot $folder) (Join-Path $sourceRoot $folder) /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
+  }
+  $planted = @{ sun = @('  runtime.sun_drawn_frame = runtime.frame;', ''); msaa = @('  if (anti_aliasing::GameMsaa()) return false;', '') }[$Fault]
+  $file = Join-Path $sourceRoot 'src\games\twattila\rt_scene.hpp'
+  $text = [IO.File]::ReadAllText($file)
+  if (([regex]::Matches($text, [regex]::Escape($planted[0]))).Count -ne 1) { throw "fault $Fault`: its text is not there exactly once" }
+  [IO.File]::WriteAllText($file, $text.Replace($planted[0], $planted[1]))
+}
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $sourceRoot /I $repairRoot /I $Include /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:unit_shadows.exe /link /OPT:REF /OPT:ICF "$repairRoot\external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Unit shadows test compile failed' }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+if ($Fault) {
+  $lines = @(Invoke-OnCard (Join-Path $testBuild 'unit_shadows.exe'))
+  if ($env:RENODX_TW_TEST_STEP -eq 'build') { return $lines }
+  $lines | Where-Object { $_ -match '^FAIL|^3c' }
+  # Its own CHECK alone: a line of 3c's block, whose text names the add-ons' answer.
+  if (@($lines | Where-Object { $_ -match '^FAIL.*(rays_shadow_the_sun|RaysShadowTheSun)' }).Count -eq 0) { throw "fault $Fault`: NOT KILLED" }
+  "fault $Fault`: killed"
+  return
+}
 Invoke-OnCard (Join-Path $testBuild 'unit_shadows.exe')
 if ($LASTEXITCODE -ne 0) { throw 'Unit shadows test failed' }
 # Thrones of Britannia (its shadow setup and Render the same code, its rows the same): parts 6 and 7 over its DLL too.

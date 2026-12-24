@@ -85,6 +85,46 @@
 // W12 Ray Reconstruction refused by the helper: no copy, and the shared set is not made again.
 // W13 another display size and back, and another device: as W2.
 // `before_tonemap.exe W` runs these alone.
+// S1-S8: what the other Total War games need of the same header (12-24, bars set before any run); no game has it switched on:
+// S1  a tone mapper that writes R11G11B10 (Rome II's), SceneReaders::tone_mapper_format set: it reads the result, the frame is tone
+//     mapped from that draw on, the sharpener and the HUD-less image take the RGBA16 pass after it, once a frame. After the tone
+//     mapper, SMAA, CMAA2, TAA, Off: that draw is skipped. S1b the format not set: it reads the game's scene and is skipped.
+// S2  a reader behind the tone mapper gets the result; a portrait's tone mapper, the other readers and another texture behind it do
+//     not; a frame without a result, or whose scene nobody read before, gives it the game's view, and it starts no evaluation.
+// S3  its cb12: 0, 0, the frame's share below 100 %, untouched at 100 %; its view back after it, the next bind its own values.
+// S4  a compute first reader: the result at its slot, cb12 1 in its stage; every view, UAV, constant and the shader back after it.
+// S5  points the game writes with the CPU into the 1x1 texture its tone mapper reads: the exposure is last frame's, no line about
+//     other points. S5b constants at `constant_points_slot` 2: b2's points, not b1's.
+// S6  a Debug View with the R11G11B10 target: that target untouched, the view over the pass after it, once; the warp error still
+//     against the frame before; no error of the D3D11 debug layer in all of S1-S8.
+// S7  render_scale.hlsli SceneReaderShare in a luma pass that scales its uv by the camera's viewport, at 50 %: over the result the
+//     same bytes as over a whole picture with the display's viewport. S7b at the place after the tone mapper the game's own bytes.
+// S8  FSR, XeSS and FSR in a refused DLSS's place: with readers installed at the first reader, without after the tone mapper.
+// `before_tonemap.exe S <the folder with src>` runs these alone, on the debug layer (run.ps1 always does).
+// G1 (R-196; built with TW_FRAME_LIGHT, without Attila's table of readers, run.ps1 -Light): what the upscalers get after the tone
+//     mapper with the frame's settings as that game's Update() states them (its own lines, cut from its addon.cpp) and its own built
+//     passes: in the HDR modes t00's light for DLSS K, FSR and XeSS, its root for L and M; SMAA and CMAA2 told that it is light, in
+//     Rendering Mode SDR too. The upscalers in SDR: light in the Warhammers (TW_FRAME_SDR_LIGHT), as before in Attila and Thrones (a
+//     game whose passes are compiled for light: light there too; its SMAA and CMAA2 read no gamma: tw_aa_frame_gamma has their
+//     bits). Greys 0.001 to 4, ratio 1 within 1e-3, the picture back within 3e-3.
+//     DLSS at "After, Linear" (K, L): the light in every mode. SMAA T2x: told light where the upscalers are.
+// R5 (the same build, a game whose Update() says encoded_frame: Rome II, bar set before any run): there the picture after the tone
+//     mapper is t00's light ^ (1 / the frame's gamma): the upscalers get the light, its root at "After, Square Root" for L and M, in
+//     every mode, Gamma Correction on and off, within G1's 1e-3; SMAA, CMAA2 and SMAA T2x are told the frame's gamma.
+// G2 (the same build): SMAA and CMAA2 run once a frame, at the tone mapper's draw: the hdr_to_screen draw after it, the same
+//     picture encoded at the frame's gamma, dispatches nothing (counted) and keeps its bits; the first one changes at its edge, every
+//     frame. The bar was set before any run.
+// R3, R4: Rome II (bars set 12-24 before any run): its add-on's own table (the hashes read from its addon.cpp) and exposure shader:
+// R3  points {log10 b, b, log10 w, w}, in the two 1x1 textures' turns and as the constants of 32F67EF7 and 682B15ED: preset K's
+//     exposure 1 / (w - b) within half a float16 step of the frame's own tone mapper; no line about other points.
+// R4  a frame in the order of trace_10_175333 (AD818F92, the selection ring, the points, EE1DA45C into R11G11B10, the depth of field,
+//     hdr_to_screen into RGBA16), at 50 and 100 %: one evaluation, at AD818F92, whose result AD818F92 and EE1DA45C read at the display's
+//     viewport; with 8466C20C, or any other late draw of the table, behind AD818F92: from the next frame on one evaluation, at
+//     EE1DA45C, and AD818F92 reads the game's scene. All of it with EE1DA45C's target as the game's and as the add-on's RGBA16F.
+// R4b (bar set 12-24 before any run) EE1DA45C into RGBA16F, its draw hooked as the add-on's text says: with DLSS at After (50 and
+//     100 %), SMAA and CMAA2 the method runs once a frame, at hdr_to_screen, and nothing at EE1DA45C (evaluations, compute threads).
+// `before_tonemap.exe R <the folder with src>` runs these alone; a third word plants a fault: `ring`, `points`, `drawn` (EE1DA45C's
+// draw hooked as hdr_to_screen's).
 // F1-F6: FSR's masks for what is see-through (R-2671; bars set 12-23 before their data), the same battle under FSR:
 // F1  both masks = a C++ port of AMD's Unreal plugin (PostProcessFFX_FSR3CreateReactiveMask.usf :96-97, :168-170, :180-181, :206-210, its
 //     code's defaults 0.8, 1, 0.5) within 1/255 at every pixel, day and night light, 100 and 67 %; 0 where nothing see-through was
@@ -130,7 +170,12 @@
 
 #include "../tw_device.hpp"
 #include "src/games/twattila/anti_aliasing.hpp"
+#if defined(TW_FRAME_LIGHT)
+#define SI shader_injection
+#include "src/games/twattila/frame_gamma.hlsli"
+#else
 #include "src/games/twattila/particle_layer.hpp"
+#endif
 #include <embed/shaders.h>
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -427,6 +472,7 @@ struct Draw {
   ComPtr<ID3D11Resource> seen;
   ComPtr<ID3D11ShaderResourceView> after;
   float share = 0.f;
+  std::array<float, 4> shares = {};  // all of cb12
   D3D11_VIEWPORT viewport = {};
   size_t evaluations = 0;
 };
@@ -436,8 +482,12 @@ struct Draw {
 int main(int count, char** arguments) {
   const bool masks_alone = count > 1 && std::string_view(arguments[1]) == "F";
   const bool before_alone = masks_alone || (count > 1 && std::string_view(arguments[1]) == "W");
+  [[maybe_unused]] const bool other_games_alone = count > 2 && std::string_view(arguments[1]) == "S";
+  [[maybe_unused]] const bool rome2_alone = count > 2 && std::string_view(arguments[1]) == "R";
   ComPtr<ID3DBlob> faulty_masks;
+#if !defined(TW_FRAME_LIGHT)
   aa::fsr_masks_shader = __aa_fsr_masks;
+#endif
   if (masks_alone && count > 3) {
     // A planted fault: the shipped text with one value changed.
     const std::string fault = arguments[2];
@@ -456,7 +506,8 @@ int main(int count, char** arguments) {
     }
     aa::fsr_masks_shader = {static_cast<const uint8_t*>(faulty_masks->GetBufferPointer()), faulty_masks->GetBufferSize()};
   }
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                               ((other_games_alone || rome2_alone) ? D3D11_CREATE_DEVICE_DEBUG : 0u), nullptr, 0, D3D11_SDK_VERSION,
                                device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
     std::printf("FAIL setup: no D3D11 device\n");
     return 1;
@@ -477,7 +528,9 @@ int main(int count, char** arguments) {
 
   auto& runtime = aa::internal::runtime;
   auto& bridge = bridge_ns::bridge;
+#if !defined(TW_FRAME_LIGHT)
   aa::internal::scene_readers = {.readers = READERS, .points_shaders = POINTS_SHADERS, .exposure_shader = __exposure};
+#endif
 
   // The fake helper: this process (its textures' handles duplicate into it), its answers given while the game waits.
   static bridge_ns::Shared shared = {};
@@ -555,6 +608,8 @@ int main(int count, char** arguments) {
   }
 
   const auto present = [&](const aa::Settings& settings) {
+    // As a real present: without it D3D11 keeps every released 4K texture to the program's end.
+    context->Flush();
     aa::Update(&swapchain, settings);
     const std::unique_lock lock(runtime.mutex);
     runtime.uploads.clear();
@@ -586,7 +641,8 @@ int main(int count, char** arguments) {
     if (bound) bound->GetResource(draw.seen.GetAddressOf());
     ComPtr<ID3D11Buffer> share;
     context->PSGetConstantBuffers(12, 1, share.GetAddressOf());
-    draw.share = BufferValue(share.Get());
+    draw.shares = BufferValue<std::array<float, 4>>(share.Get());
+    draw.share = draw.shares[0];
     if (result.finalize_callback != nullptr) result.finalize_callback(command, result.post_data);
     context->PSGetShaderResources(reader.scene_slot, 1, draw.after.GetAddressOf());
     return draw;
@@ -647,6 +703,735 @@ int main(int count, char** arguments) {
   native.dlss_mode = bridge_ns::RENDER_SIZES_DLAA;
   Clear(scene, SCENE);
   Clear(other, SCENE);
+
+#if defined(TW_FRAME_LIGHT)
+  // G1; a game whose frame is encoded there: R5.
+  {
+    constexpr const char* BAR = (TW_FRAME_ENCODED ? "R5" : "G1");
+    struct { float gamma_correction = 0.f; } shader_injection;
+    bool hdr = false;
+    [[maybe_unused]] const auto IsHDRMode = [&hdr] { return hdr; };
+    constexpr float DENORMAL_STEP = 5.9604645e-8f;
+    struct Case { const char* name; aa::Method method; uint32_t preset; bool root; bool after_linear = false; };
+    for (const Case& one : {Case{"DLSS K", aa::Method::DLAA, 11, false}, Case{"DLSS L", aa::Method::DLAA, 12, true}, Case{"DLSS M", aa::Method::DLAA, 13, true},
+                            Case{"FSR", aa::Method::FSR, 0, false}, Case{"XeSS", aa::Method::XESS, 0, false},
+                            Case{"DLSS K, After Linear", aa::Method::DLAA, 11, false, true}, Case{"DLSS L, After Linear", aa::Method::DLAA, 12, false, true},
+                            Case{"SMAA", aa::Method::SMAA, 0, false}, Case{"CMAA2", aa::Method::CMAA2, 0, false},
+                            Case{"SMAA T2x", aa::Method::SMAA_T2X, 0, false}}) {
+      for (const bool hdr_mode : {true, false}) {
+        for (const float correction : {0.f, 1.f}) {
+          hdr = hdr_mode;
+          shader_injection.gamma_correction = correction;
+          aa::Settings aa_settings = {.method = one.method, .dlaa_preset = one.preset, .tone_mapped_root = !one.after_linear, .object_motion = false};
+#include "frame_light_lines.inc"
+          const float encoding = TW_FRAME_GAMMA;
+          // The greys, 0.001 to 4 of t00's light, as the frame holds them, each a value RGBA16F holds.
+          const float written = (TW_FRAME_ENCODED ? encoding : 1.f);
+          std::vector<HALF> texels(size_t{W} * H * 4);
+          for (size_t texel = 0; texel < size_t{W} * H; ++texel) {
+            std::fill_n(&texels[texel * 4], 3, XMConvertFloatToHalf(std::pow(1e-3f * std::pow(4000.f, float(texel % 256) / 255.f), 1.f / written)));
+            texels[(texel * 4) + 3] = XMConvertFloatToHalf(1.f);
+          }
+          cold();
+          answer = Result::INPUT;
+          for (int index = 0; index < 4; ++index) {
+            present(aa_settings);
+            sun_draw();
+            context->UpdateSubresource(output.texture.Get(), 0, nullptr, texels.data(), W * 8, 0);
+            context->OMSetRenderTargets(1, output.rtv.GetAddressOf(), nullptr);
+            aa::OnTonemapDrawn(&commands);
+          }
+          if (!aa::Upscales(one.method)) {
+            const float told = runtime.objects.uploaded.frame_gamma;
+            // A game's passes compiled for light read no gamma; SMAA T2x in SDR: as the upscalers.
+            const bool told_light = !TW_FRAME_ENCODED && (hdr || !aa::Temporal(one.method) || TW_FRAME_SDR_LIGHT);
+            const bool ran = !aa::Temporal(one.method) || runtime.applied_frame == runtime.frame;
+            const bool right = ran && (TW_FRAME_LINEAR_PASSES || told == (told_light ? 1.f : encoding));
+            if (!right) std::printf("  %s %s, %s, Gamma Correction %g: told gamma %g%s\n", BAR, one.name, hdr ? "HDR" : "SDR", correction, told, ran ? "" : ", not run");
+            CHECK(BAR, right);
+            continue;
+          }
+          const bool ran = !evaluations.empty() && runtime.upscaled_frame == runtime.frame;
+          CHECK(BAR, ran);
+          if (!ran) continue;
+          const bool light = hdr || TW_FRAME_LINEAR_PASSES || TW_FRAME_SDR_LIGHT || TW_FRAME_ENCODED || one.after_linear;
+          const float power = (light ? 1.f : encoding) * (one.root ? 0.5f : 1.f);
+          const Picture input = {Read(bridge.color.texture.Get(), 8)};
+          const Picture result = {Read(output.texture.Get(), 8)};
+          float input_off = 0.f;
+          float result_off = 0.f;
+          for (UINT x = 0; x < 256; ++x) {
+            const float grey = XMConvertHalfToFloat(texels[size_t{x} * 4]);
+            const float expected = std::pow(std::pow(grey, written), power);
+            for (UINT channel = 0; channel < 3; ++channel) {
+              const float off = std::abs(input.At(x, 0, channel) - expected);
+              if (expected >= 6.103515625e-5f || off > DENORMAL_STEP * 1.01f) input_off = std::max(input_off, off / expected);
+              result_off = std::max(result_off, std::abs(result.At(x, 0, channel) - grey) / grey);
+            }
+          }
+          const bool right = input_off <= 1e-3f && (!light || result_off <= 3e-3f);
+          std::printf("  %s %s, %s, Gamma Correction %g: the input %.6f off t00's light ^ %.2f, the picture back %.6f off%s\n", BAR, one.name, hdr ? "HDR" : "SDR",
+                      correction, input_off, power, result_off, right ? "" : " RED");
+          CHECK(BAR, right);
+        }
+      }
+    }
+    // Rome II's hook marks one draw into RGBA16 a frame, the encoded one: no second run to look for.
+    if (TW_FRAME_ENCODED) return finish();
+    // G2: a slanted edge between two greys, t00's light and then the same picture as hdr_to_screen writes it.
+    const Target screen = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const D3D11_QUERY_DESC count_desc = {.Query = D3D11_QUERY_PIPELINE_STATISTICS};
+    ComPtr<ID3D11Query> counter;
+    device->CreateQuery(&count_desc, counter.GetAddressOf());
+    CHECK("G2", screen.rtv && counter);
+    if (!screen.rtv || !counter) return finish();
+    const auto edge_picture = [&](float power) {
+      std::vector<uint8_t> bytes(size_t{W} * H * 8);
+      for (UINT y = 0; y < H; ++y) {
+        for (UINT x = 0; x < W; ++x) {
+          const HALF grey = XMConvertFloatToHalf(std::pow((x < (W / 4) + (y / 3)) ? 0.02f : 0.5f, power));
+          const std::array<HALF, 4> texel = {grey, grey, grey, XMConvertFloatToHalf(1.f)};
+          std::memcpy(&bytes[(size_t{y} * W + x) * 8], texel.data(), 8);
+        }
+      }
+      return bytes;
+    };
+    // The hook's draw of `picture` into `target`: the compute shader threads it started.
+    const auto hooked_draw = [&](const Target& target, const std::vector<uint8_t>& picture) {
+      context->UpdateSubresource(target.texture.Get(), 0, nullptr, picture.data(), W * 8, 0);
+      context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), nullptr);
+      context->Begin(counter.Get());
+      aa::OnTonemapDrawn(&commands);
+      context->End(counter.Get());
+      D3D11_QUERY_DATA_PIPELINE_STATISTICS counted = {};
+      while (context->GetData(counter.Get(), &counted, sizeof(counted), 0) == S_FALSE) Sleep(1);
+      return counted.CSInvocations;
+    };
+    const std::vector<uint8_t> light = edge_picture(1.f);
+    for (const Case& one : {Case{"SMAA", aa::Method::SMAA, 0, false}, Case{"CMAA2", aa::Method::CMAA2, 0, false}}) {
+      for (const bool hdr_mode : {true, false}) {
+        hdr = hdr_mode;
+        shader_injection.gamma_correction = 1.f;
+        const std::vector<uint8_t> encoded = edge_picture(1.f / TW_FRAME_GAMMA);
+        aa::Settings aa_settings = {.method = one.method, .object_motion = false};
+#include "frame_light_lines.inc"
+        cold();
+        present(aa_settings);  // the first frames make the textures
+        hooked_draw(output, light);
+        for (int index = 0; index < 2; ++index) {
+          present(aa_settings);
+          const UINT64 first_threads = hooked_draw(output, light);
+          const UINT64 second_threads = hooked_draw(screen, encoded);
+          const std::vector<uint8_t> first = Read(output.texture.Get(), 8);
+          size_t changed = 0;
+          for (size_t texel = 0; texel < size_t{W} * H; ++texel) {
+            if (std::memcmp(&first[texel * 8], &light[texel * 8], 8) != 0) ++changed;
+          }
+          const bool kept = Read(screen.texture.Get(), 8) == encoded;
+          std::printf("  G2 %s, %s: %d run(s) in the frame; the tone mapper's picture: %zu pixels smoothed, hdr_to_screen's: %s\n", one.name,
+                      hdr ? "HDR" : "SDR", int(first_threads != 0) + int(second_threads != 0), changed, kept ? "kept" : "CHANGED");
+          CHECK("G2", first_threads != 0 && second_threads == 0);
+          CHECK("G2", changed > 1000 && kept);
+        }
+      }
+    }
+  }
+  return finish();
+}
+#else
+  ComPtr<ID3D11InfoQueue> messages;
+  if (other_games_alone || rome2_alone) {
+    device.As(&messages);
+    CHECK("S6", messages);
+    if (!messages) return finish();
+    messages->SetMessageCountLimit(~0ull);
+  }
+  const auto debug_errors = [&] {
+    uint32_t errors = 0;
+    for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {
+      SIZE_T bytes = 0;
+      messages->GetMessage(index, nullptr, &bytes);
+      std::vector<char> storage(bytes);
+      auto* message = reinterpret_cast<D3D11_MESSAGE*>(storage.data());
+      if (FAILED(messages->GetMessage(index, message, &bytes)) || message->Severity > D3D11_MESSAGE_SEVERITY_ERROR) continue;
+      if (++errors <= 5) std::printf("  debug layer: %s\n", message->pDescription);
+    }
+    return errors;
+  };
+
+  if (rome2_alone) {
+    const std::string game = std::string(arguments[2]) + "\\src\\games\\twrome2\\";
+    const std::string fault = (count > 3 ? arguments[3] : "");
+    const auto text_of = [&](const char* name) {
+      std::ifstream file(game + name, std::ios::binary);
+      return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    };
+    // The add-on's own tables: the hashes between `name` and the end of its initializer.
+    const std::string addon = text_of("addon.cpp");
+    const auto hashes_of = [&](const char* name) {
+      std::vector<uint32_t> hashes;
+      const size_t from = addon.find(name);
+      const size_t to = addon.find(";\n", from) == std::string::npos ? addon.find(";\r\n", from) : addon.find(";\n", from);
+      for (size_t at = addon.find("0x", from); at != std::string::npos && at < to; at = addon.find("0x", at + 2)) {
+        hashes.push_back(static_cast<uint32_t>(std::stoul(addon.substr(at + 2, 8), nullptr, 16)));
+      }
+      return hashes;
+    };
+    std::vector<uint32_t> late_draws = hashes_of("SCENE_LATE_DRAWS = ");
+    CHECK("R4", late_draws.size() == 10 && hashes_of("SCENE_READERS = ") == std::vector<uint32_t>({0xAD818F92, 0xEE1DA45C, 0x32F67EF7, 0x682B15ED}));
+    CHECK("R3", hashes_of("SCENE_POINTS_SHADERS = ") == std::vector<uint32_t>{0x60373D72});
+    constexpr uint32_t RING = 0x8466C20C;
+    if (fault == "ring") std::erase(late_draws, RING);
+    std::string exposure_text = text_of("exposure.cs_5_0.hlsl");
+    constexpr std::string_view SWIZZLE = ": g_constant_points).yw;";
+    const size_t swizzle = exposure_text.find(SWIZZLE);
+    CHECK("R3", swizzle != std::string::npos);
+    if (fault == "points" && swizzle != std::string::npos) exposure_text.replace(swizzle, SWIZZLE.size(), ": g_constant_points).xy;");
+    ComPtr<ID3DBlob> exposure;
+    CHECK("R3", SUCCEEDED(D3DCompile(exposure_text.data(), exposure_text.size(), "exposure", nullptr, nullptr, "main", "cs_5_0", 0, 0, exposure.GetAddressOf(), nullptr)));
+    if (!exposure || late_draws.empty()) return finish();
+
+    // As twrome2\addon.cpp's (run.ps1 of test\tw_rome2_before_tm holds its text to these).
+    static constexpr aa::SceneReader ROME_LUMA = {.shader_hash = 0xAD818F92, .scene_slot = 0};
+    static constexpr aa::SceneReader ROME_T00 = {.shader_hash = 0xEE1DA45C, .scene_slot = 1, .tone_mapper = true, .points_slot = 0};
+    static constexpr aa::SceneReader ROME_T09 = {.shader_hash = 0x32F67EF7, .scene_slot = 0, .tone_mapper = true, .constant_points = true};
+    static constexpr aa::SceneReader ROME_T10 = {.shader_hash = 0x682B15ED, .scene_slot = 0, .tone_mapper = true, .constant_points = true};
+    static constexpr std::array<aa::SceneReader, 4> ROME_READERS = {ROME_LUMA, ROME_T00, ROME_T09, ROME_T10};
+    static constexpr std::array<uint32_t, 1> ROME_POINTS = {0x60373D72};
+    aa::internal::scene_readers = {.readers = ROME_READERS,
+                                   .points_shaders = ROME_POINTS,
+                                   .exposure_shader = {static_cast<const uint8_t*>(exposure->GetBufferPointer()), exposure->GetBufferSize()},
+                                   .late_draws = late_draws,
+                                   .tone_mapper_format = DXGI_FORMAT_R11G11B10_FLOAT};
+    const Target bright = MakeTarget(128, 128, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const Target toned = MakeTarget(W, H, DXGI_FORMAT_R11G11B10_FLOAT);
+    const Target toned_fine = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const Target* tone_target = &toned;
+    const Target blurred = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const Target screen = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const std::array<Target, 2> rome_points = {MakeTarget(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT), MakeTarget(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT)};
+    const D3D11_QUERY_DESC count_desc = {.Query = D3D11_QUERY_PIPELINE_STATISTICS};
+    ComPtr<ID3D11Query> counter;
+    device->CreateQuery(&count_desc, counter.GetAddressOf());
+    CHECK("R4", bright.srv && toned.srv && toned_fine.srv && blurred.srv && screen.srv && rome_points[1].srv && counter);
+    // The add-on's own rule for its tone mappers' draws (BuildRuntimeData): told to the anti-aliasing at the place before them alone.
+    std::string rule = addon;
+    std::erase(rule, '\r');
+    const bool tone_told_before_alone = fault != "drawn"
+                                        && rule.contains("for (const uint32_t tone_mapper : {0xEE1DA45Cu, 0x32F67EF7u, 0x682B15EDu}) {\n"
+                                                         "    custom_shaders[tone_mapper].on_drawn = [](auto* cmd_list) {\n"
+                                                         "      if (twattila::anti_aliasing::internal::before_tone_map.load(std::memory_order_relaxed)) {\n"
+                                                         "        twattila::anti_aliasing::OnTonemapDrawn(cmd_list);\n");
+    if (failures != 0) return finish();
+    // A draw of shader `hash` into the lit scene, hooked where the table has it, as InstallSceneReaders registers it.
+    const auto engine_draw = [&](const uint32_t& hash) {
+      if (std::ranges::find(late_draws, hash) == late_draws.end()) return;
+      context->OMSetRenderTargets(1, scene.rtv.GetAddressOf(), nullptr);
+      renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
+          .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &hash};
+      aa::internal::OnLateSceneDraw.template operator()<uint32_t>(command);
+      context->OMSetRenderTargets(0, nullptr, nullptr);
+    };
+    // One frame; `late`: that shader's draw behind AD818F92 (0: none). `values`: what 60373D72 writes in it, black and white.
+    uint32_t turn = 0;
+    struct RomeFrame { Draw luma; Draw tone; size_t evaluations = 0; size_t evaluations_at_tone = 0; UINT64 threads_at_tone = 0; UINT64 threads_at_screen = 0; };
+    // The hook at a draw: the compute shader threads it started.
+    const auto told = [&] {
+      context->Begin(counter.Get());
+      aa::OnTonemapDrawn(&commands);
+      context->End(counter.Get());
+      D3D11_QUERY_DATA_PIPELINE_STATISTICS counted = {};
+      while (context->GetData(counter.Get(), &counted, sizeof(counted), 0) == S_FALSE) Sleep(1);
+      return counted.CSInvocations;
+    };
+    const auto rome_frame = [&](const aa::Settings& settings, uint32_t late, const std::array<float, 2>& values, const aa::SceneReader& tone_mapper) {
+      RomeFrame result = {.evaluations = evaluations.size()};
+      present(settings);
+      sun_draw();
+      game_viewport(FULL);
+      result.luma = read(ROME_LUMA, scene.srv.Get(), bright.rtv.Get());
+      if (late != 0) engine_draw(late);
+      ++turn;
+      const std::array<HALF, 4> written = {XMConvertFloatToHalf(std::log10(values[0])), XMConvertFloatToHalf(values[0]),
+                                           XMConvertFloatToHalf(std::log10(values[1])), XMConvertFloatToHalf(values[1])};
+      if (tone_mapper.points_slot) {
+        const Target& points_target = rome_points[turn % 2];
+        context->UpdateSubresource(points_target.texture.Get(), 0, nullptr, written.data(), 8, 0);
+        context->OMSetRenderTargets(1, points_target.rtv.GetAddressOf(), nullptr);
+        renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
+            .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}};
+        aa::internal::OnPointsDraw(command);
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        context->PSSetShaderResources(0, 1, rome_points[(turn + 1) % 2].srv.GetAddressOf());
+      } else {
+        const ComPtr<ID3D11Buffer> constants = constant_buffer({std::log10(values[0]), values[0], std::log10(values[1]), values[1]});
+        context->PSSetConstantBuffers(1, 1, constants.GetAddressOf());
+      }
+      result.tone = read(tone_mapper, scene.srv.Get(), tone_target->rtv.Get());
+      if (!tone_told_before_alone || aa::internal::before_tone_map) {
+        result.threads_at_tone = told();
+      }
+      result.evaluations_at_tone = evaluations.size() - result.tone.evaluations;
+      context->OMSetRenderTargets(1, blurred.rtv.GetAddressOf(), nullptr);  // the depth of field: no hook of the frame's marks
+      context->OMSetRenderTargets(1, screen.rtv.GetAddressOf(), nullptr);
+      result.threads_at_screen = told();
+      result.evaluations = evaluations.size() - result.evaluations;
+      return result;
+    };
+    constexpr std::array<float, 2> POINTS = {0.25f, 4.25f};
+
+    // R3.
+    aa::Settings k = half;
+    k.dlaa_preset = 11;
+    k.linear_frame = false;
+    k.encoded_frame = true;
+    for (const aa::SceneReader& tone_mapper : {ROME_T00, ROME_T09, ROME_T10}) {
+      cold();
+      const size_t logged = log_lines.size();
+      std::array<float, 2> last = POINTS;
+      for (uint32_t index = 0; index < 8; ++index) {
+        // The constants stay as they are: the upscaler takes the frame before's.
+        const std::array<float, 2> values = (tone_mapper.points_slot ? std::array<float, 2>{0.125f * float(index + 1), 2.f + (1.5f * float(index))} : POINTS);
+        const RomeFrame drawn = rome_frame(k, 0, values, tone_mapper);
+        if (index != 0 && drawn.evaluations != 0) {
+          const float expected = 1.f / (last[1] - last[0]);
+          CHECK("R3", evaluations.back().exposure_written && std::abs(evaluations.back().exposure - expected) <= HalfStep(expected));
+        }
+        last = values;
+      }
+      CHECK("R3", evaluations.size() >= 4 && features() == 1 && logged_since(logged, "other black and white points") == 0);
+      std::printf("  R3 0x%08X: %zu evaluations, the last exposure %.6f, 1 / (white - black) %.6f\n", tone_mapper.shader_hash, evaluations.size(),
+                  evaluations.empty() ? 0.f : evaluations.back().exposure, 1.f / (last[1] - last[0]));
+    }
+
+    // R4.
+    std::vector<uint32_t> drawn_late = {RING};
+    for (const uint32_t hash : late_draws) {
+      if (hash != RING) drawn_late.push_back(hash);
+    }
+    for (const auto& [scale, target] : {std::pair{0.5f, &toned}, std::pair{1.f, &toned}, std::pair{0.5f, &toned_fine}, std::pair{1.f, &toned_fine}}) {
+      aa::Settings settings = (scale < 1.f ? half : native);
+      settings.linear_frame = false;
+      settings.encoded_frame = true;
+      tone_target = target;
+      for (const uint32_t late : drawn_late) {
+        cold();
+        runtime.objects.late_scene_draws = false;
+        for (int index = 0; index < 5; ++index) rome_frame(settings, 0, POINTS, ROME_T00);
+        const auto at_luma = [&](const RomeFrame& drawn) {
+          return drawn.evaluations == 1 && drawn.luma.evaluations == evaluations.size() && is_result(drawn.luma) && is_result(drawn.tone)
+                 && Covers(drawn.luma.viewport, W, H) && Covers(drawn.tone.viewport, W, H) && (scale == 1.f || (drawn.luma.share == 1.f && drawn.tone.share == 1.f));
+        };
+        CHECK("R4", at_luma(rome_frame(settings, 0, POINTS, ROME_T00)));
+        CHECK("R4", at_luma(rome_frame(settings, late, POINTS, ROME_T00)));
+        for (int index = 0; index < 2; ++index) {
+          const size_t before = evaluations.size();
+          const RomeFrame drawn = rome_frame(settings, late, POINTS, ROME_T00);
+          const bool right = drawn.evaluations == 1 && drawn.luma.evaluations == before && is_game(drawn.luma, scene) && drawn.tone.evaluations == before + 1
+                             && is_result(drawn.tone) && Covers(drawn.tone.viewport, W, H) && (scale == 1.f || drawn.tone.share == 1.f);
+          if (!right) std::printf("  R4 0x%08X behind the first reader at %g: %zu evaluation(s), %zu of them at it\n", late, scale, drawn.evaluations, drawn.luma.evaluations - before);
+          CHECK("R4", right);
+        }
+      }
+    }
+    // R4b.
+    tone_target = &toned_fine;
+    struct After { const char* name; aa::Settings settings; };
+    std::array<After, 4> afters = {{{"DLSS at After, 50 %", half}, {"DLSS at After, 100 %", native},
+                                    {"SMAA", {.method = aa::Method::SMAA, .object_motion = false}}, {"CMAA2", {.method = aa::Method::CMAA2, .object_motion = false}}}};
+    for (auto& [name, settings] : afters) {
+      settings.before_tone_map = false;
+      settings.linear_frame = false;
+      settings.encoded_frame = true;
+      cold();
+      for (int index = 0; index < 5; ++index) rome_frame(settings, 0, POINTS, ROME_T00);
+      for (int index = 0; index < 2; ++index) {
+        const RomeFrame drawn = rome_frame(settings, 0, POINTS, ROME_T00);
+        std::printf("  R4b %s: at EE1DA45C %zu evaluation(s), %llu threads; in the frame %zu, at hdr_to_screen %llu threads\n", name, drawn.evaluations_at_tone,
+                    drawn.threads_at_tone, drawn.evaluations, drawn.threads_at_screen);
+        CHECK("R4b", drawn.evaluations_at_tone == 0 && drawn.threads_at_tone == 0 && drawn.threads_at_screen != 0);
+        CHECK("R4b", drawn.evaluations == (settings.method == aa::Method::DLAA ? 1u : 0u));
+      }
+    }
+    CHECK("R4", debug_errors() == 0);
+    std::printf("  R3, R4: done on the debug layer, %zu late draws\n", drawn_late.size());
+    return finish();
+  }
+
+  if (other_games_alone) {
+    namespace command_action = renodx::utils::command_action;
+    using Shares = std::array<float, 4>;
+    constexpr aa::SceneReader GLOW = {.shader_hash = 0x075C096D, .scene_slot = 0, .behind_tone_mapper = true};
+    constexpr aa::SceneReader COMPUTE_LUMA = {.shader_hash = 0x96BCFCBB, .scene_slot = 0, .compute = true};
+    constexpr aa::SceneReader CONSTANTS_B2 = {.shader_hash = 0x7759B956, .scene_slot = 0, .tone_mapper = true, .constant_points = true,
+                                              .constant_points_slot = 2};
+    constexpr float EMPTY = 7.f;  // what no pass here writes
+    const Target narrow = MakeTarget(W, H, DXGI_FORMAT_R11G11B10_FLOAT);
+    const Target screen = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const auto drawn_into = [&](const Target& target) {
+      context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), nullptr);
+      aa::OnTonemapDrawn(&commands);
+    };
+    const auto settled = [&](const aa::Settings& settings) {
+      cold();
+      for (int index = 0; index < 5; ++index) frame(settings, scene);
+    };
+
+    // S1, S1b: frame generation and the sharpener on, as in B16 and B19.
+    {
+      static std::vector<ID3D11Texture2D*> sharpened;
+      aa::InstallSharpener([](ID3D11DeviceContext*, ID3D11Texture2D* target, float) { sharpened.push_back(target); });
+      static std::array<float, 64> injection = {};
+      auto& generation = twattila::frame_generation::internal::state;
+      generation.vertex_code = __swap_chain_proxy_vertex_shader_dx11;
+      generation.pixel_code = __swap_chain_proxy_pixel_shader_dx11;
+      generation.hdr10_pixel_code = __fg_hdr10;
+      generation.injection = injection.data();
+      generation.injection_bytes = sizeof(injection);
+      generation.format = DXGI_FORMAT_R10G10B10A2_UNORM;
+      aa::Settings sharp = half;
+      sharp.dlss_sharpness = 0.5f;
+      sharp.frame_generation = 2;
+      const auto tone_mapped = [] { return twattila::frame_history::tonemapped.load(); };
+      for (const bool set : {true, false}) {
+        const char* bar = (set ? "S1" : "S1b");
+        aa::internal::scene_readers.tone_mapper_format = (set ? DXGI_FORMAT_R11G11B10_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT);
+        cold();
+        size_t ran = 0;
+        for (int index = 0; index < 6; ++index) {
+          const size_t before = evaluations.size();
+          sharpened.clear();
+          present(sharp);
+          sun_draw();
+          game_viewport(FULL);
+          const Draw luma = read(LUMA, scene.srv.Get(), downsample.rtv.Get());
+          const Draw tone = read(T00, scene.srv.Get(), narrow.rtv.Get());
+          drawn_into(narrow);
+          CHECK(bar, tone_mapped() == set && (runtime.tonemapped_frame == runtime.frame) == set);
+          if (evaluations.size() == before) continue;
+          ++ran;
+          CHECK(bar, sharpened.empty() && !generation.output_drawn && generation.objects.target.Get() != narrow.texture.Get());
+          CHECK(bar, is_result(luma) && (set ? is_result(tone) : is_game(tone, scene)));
+          drawn_into(narrow);  // the same pass once more: nothing of the later pass's
+          CHECK(bar, sharpened.empty() && !generation.output_drawn);
+          drawn_into(screen);
+          if (set) {
+            CHECK("S1", sharpened == std::vector{screen.texture.Get()} && generation.output_drawn && generation.objects.target.Get() == screen.texture.Get());
+            drawn_into(screen);
+            CHECK("S1", sharpened.size() == 1);
+          }
+          CHECK(bar, tone_mapped() && evaluations.size() == before + 1);
+        }
+        CHECK(bar, ran >= 2);
+      }
+      aa::InstallSharpener(nullptr);
+      generation.format = DXGI_FORMAT_UNKNOWN;
+      generation.vertex_code = {};
+      generation.objects = {};
+      // The other methods, and the upscaler after the tone mapper: the draw into the narrow target is none of theirs.
+      aa::internal::scene_readers.tone_mapper_format = DXGI_FORMAT_R11G11B10_FLOAT;
+      for (const aa::Method method : {aa::Method::DLAA, aa::Method::SMAA, aa::Method::CMAA2, aa::Method::TAA, aa::Method::OFF}) {
+        aa::Settings after = half;
+        after.method = method;
+        after.before_tone_map = false;
+        after.dlss_mode = std::nullopt;
+        after.camera_cut = true;  // under Off the display's size is read for a host that asks
+        cold();
+        for (int index = 0; index < 5; ++index) {
+          present(after);
+          sun_draw();
+          game_viewport(FULL);
+          const size_t before = evaluations.size();
+          CHECK("S1", is_game(read(T00, scene.srv.Get(), narrow.rtv.Get()), scene));
+          drawn_into(narrow);
+          CHECK("S1", !tone_mapped() && runtime.tonemapped_frame != runtime.frame && runtime.applied_frame != runtime.frame && evaluations.size() == before);
+          drawn_into(output);
+          CHECK("S1", tone_mapped() && (method == aa::Method::OFF || runtime.tonemapped_frame == runtime.frame));
+          if (index == 4) CHECK("S1", evaluations.size() == before + (method == aa::Method::DLAA ? 1 : 0));
+        }
+      }
+    }
+    CHECK("S1", debug_errors() == 0);
+
+    // S6.
+    {
+      messages->ClearStoredMessages();
+      aa::internal::scene_readers.tone_mapper_format = DXGI_FORMAT_R11G11B10_FLOAT;
+      const auto debug_frame = [&](uint32_t view) {
+        aa::Settings settings = half;
+        settings.debug_view = view;
+        present(settings);
+        sun_draw();
+        game_viewport(FULL);
+        read(LUMA, scene.srv.Get(), downsample.rtv.Get());
+        Clear(narrow, EMPTY);
+        Clear(screen, EMPTY);
+        read(T00, scene.srv.Get(), narrow.rtv.Get());
+        const std::vector<uint8_t> untouched = Read(narrow.texture.Get(), 4);
+        drawn_into(narrow);
+        CHECK("S6", Read(narrow.texture.Get(), 4) == untouched);
+        drawn_into(screen);
+        const Picture picture = {Read(screen.texture.Get(), 8)};
+        Clear(screen, EMPTY);
+        drawn_into(screen);
+        CHECK("S6", (Picture{Read(screen.texture.Get(), 8)}.At(W / 2, H / 2, 0) == EMPTY));
+        return picture;
+      };
+      for (const uint32_t view : {0u, 1u, 2u, 4u}) {
+        cold();
+        for (int index = 0; index < 5; ++index) debug_frame(view);
+        const Picture still = debug_frame(view);
+        for (const auto& [x, y] : std::to_array<std::pair<UINT, UINT>>({{0, 0}, {W - 1, 0}, {0, H - 1}, {W - 1, H - 1}, {W / 2, H / 2}})) {
+          CHECK("S6", (still.At(x, y, 0) == EMPTY) == (view == 0));
+        }
+        if (view != 4) continue;
+        // Another light than the frame before's is an error; the same light is none.
+        Clear(scene, SCENE * 2.f);
+        const Picture changed = debug_frame(view);
+        Clear(scene, SCENE);
+        std::printf("  S6: warp error at the centre %.4f %.4f %.4f, after a change of light %.4f %.4f %.4f\n", still.At(W / 2, H / 2, 0), still.At(W / 2, H / 2, 1),
+                    still.At(W / 2, H / 2, 2), changed.At(W / 2, H / 2, 0), changed.At(W / 2, H / 2, 1), changed.At(W / 2, H / 2, 2));
+        bool same = true;
+        for (UINT channel = 0; channel < 3; ++channel) same = same && still.At(W / 2, H / 2, channel) == changed.At(W / 2, H / 2, channel);
+        CHECK("S6", !same);
+      }
+      CHECK("S6", debug_errors() == 0);
+      aa::internal::scene_readers.tone_mapper_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    }
+
+    // S2, S3.
+    for (const aa::Settings& settings : {half, native}) {
+      settled(settings);
+      const size_t before = evaluations.size();
+      frame(settings, scene);
+      CHECK("S2", is_game(read(T00, scene.srv.Get(), portrait.rtv.Get()), scene));
+      CHECK("S2", is_game(read(LUMA, scene.srv.Get(), downsample.rtv.Get()), scene));
+      CHECK("S2", is_game(read(GLOW, other.srv.Get(), downsample.rtv.Get()), other));
+      const Draw glow = read(GLOW, scene.srv.Get(), downsample.rtv.Get());
+      CHECK("S2", is_result(glow) && evaluations.size() == before + 1);
+      const bool below = settings.render_scale < 1.f;
+      ComPtr<ID3D11Buffer> bound;
+      context->PSGetConstantBuffers(12, 1, bound.GetAddressOf());
+      CHECK("S3", (glow.shares == (below ? Shares{0.f, 0.f, 0.5f, 0.5f} : Shares{0.5f, 0.5f, 0.5f, 0.5f})) && (bound == half_share) == !below);
+      CHECK("S3", glow.after == scene.srv);
+      twattila::view_share::internal::Bind(context.Get(), {1.f, 1.f, 0.5f, 0.5f}, reshade::api::pipeline_stage::pixel_shader);
+      context->PSGetConstantBuffers(12, 1, bound.ReleaseAndGetAddressOf());
+      CHECK("S3", (BufferValue<Shares>(bound.Get()) == Shares{1.f, 1.f, 0.5f, 0.5f}));
+      // No reader before it in the frame: none of its own.
+      present(settings);
+      sun_draw();
+      CHECK("S2", is_game(read(GLOW, scene.srv.Get(), downsample.rtv.Get()), scene) && evaluations.size() == before + 1 && runtime.scene_end_frame != runtime.frame);
+    }
+    {
+      // At 100 % a frame without an answer has no result.
+      settled(native);
+      answer = Result::NONE;
+      const auto [luma, tone] = frame(native, scene);
+      CHECK("S2", is_game(luma, scene) && is_game(tone, scene) && is_game(read(GLOW, scene.srv.Get(), downsample.rtv.Get()), scene));
+      answer = Result::VALUE;
+    }
+
+    // A dispatch of a compute reader: `during` runs where the game's shader does.
+    ComPtr<ID3D11Texture2D> written;
+    ComPtr<ID3D11UnorderedAccessView> written_view;
+    constexpr D3D11_TEXTURE2D_DESC WRITTEN_DESC = {.Width = 512, .Height = 512, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                                   .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+    device->CreateTexture2D(&WRITTEN_DESC, nullptr, written.GetAddressOf());
+    device->CreateUnorderedAccessView(written.Get(), nullptr, written_view.GetAddressOf());
+    const auto dispatch = [&](const aa::SceneReader& reader, auto&& during) {
+      command_action::CommandContext<command_action::DispatchArguments> command = {
+          .cmd_list = &commands, .arguments = {.group_count_x = 64, .group_count_y = 64, .group_count_z = 1}, .callback_data = &reader};
+      const auto result = aa::internal::OnSceneRead.template operator()<aa::SceneReader>(command);
+      during();
+      if (result.finalize_callback != nullptr) result.finalize_callback(command, result.post_data);
+    };
+
+    // S4.
+    for (const aa::Settings& settings : {half, native}) {
+      settled(settings);
+      const size_t before = evaluations.size();
+      present(settings);
+      sun_draw();
+      game_viewport(FULL);
+      context->CSSetShader(runtime.objects.exposure.Get(), nullptr, 0);
+      context->CSSetConstantBuffers(0, 1, constant_points.GetAddressOf());
+      context->CSSetConstantBuffers(1, 1, constant_points.GetAddressOf());
+      context->CSSetConstantBuffers(12, 1, half_share.GetAddressOf());
+      context->CSSetShaderResources(COMPUTE_LUMA.scene_slot, 1, scene.srv.GetAddressOf());
+      for (UINT slot : {1u, 7u}) context->CSSetShaderResources(slot, 1, points[1].srv.GetAddressOf());
+      context->CSSetUnorderedAccessViews(0, 1, written_view.GetAddressOf(), nullptr);
+      const std::vector<uint64_t> state = State();
+      dispatch(COMPUTE_LUMA, [&] {
+        ComPtr<ID3D11ShaderResourceView> view;
+        context->CSGetShaderResources(COMPUTE_LUMA.scene_slot, 1, view.GetAddressOf());
+        CHECK("S4", view == runtime.objects.result_srv && evaluations.size() == before + 1);
+        ComPtr<ID3D11Buffer> bound;
+        context->CSGetConstantBuffers(12, 1, bound.GetAddressOf());
+        const float share = (settings.render_scale < 1.f ? 1.f : 0.5f);
+        CHECK("S4", (BufferValue<Shares>(bound.Get()) == Shares{share, share, share, share}));
+      });
+      CHECK("S4", State() == state);
+      twattila::view_share::internal::Bind(context.Get(), {0.5f, 0.5f, 0.5f, 0.5f}, reshade::api::pipeline_stage::compute_shader);
+      ComPtr<ID3D11Buffer> bound;
+      context->CSGetConstantBuffers(12, 1, bound.GetAddressOf());
+      CHECK("S4", (BufferValue<Shares>(bound.Get()) == Shares{0.5f, 0.5f, 0.5f, 0.5f}));
+      CHECK("S4", is_result(read(T00, scene.srv.Get(), output.rtv.Get())) && evaluations.size() == before + 1);
+      aa::OnTonemapDrawn(&commands);
+      context->ClearState();
+    }
+
+    // S5, S5b.
+    {
+      aa::Settings k = half;
+      k.dlaa_preset = 11;
+      cold();
+      const size_t logged = log_lines.size();
+      size_t exposed = 0;
+      for (uint32_t index = 0; index < 8; ++index) {
+        const auto white = [](uint32_t number) { return 2.f + (1.5f * float(number)); };
+        present(k);
+        sun_draw();
+        game_viewport(FULL);
+        const size_t before = evaluations.size();
+        read(LUMA, scene.srv.Get(), downsample.rtv.Get());
+        if (evaluations.size() != before && evaluations.back().exposure_written) {
+          ++exposed;
+          const float expected = 1.f / white(index - 1);
+          CHECK("S5", std::abs(evaluations.back().exposure - expected) <= HalfStep(expected));
+        }
+        const std::array<float, 2> values = {0.f, white(index)};
+        context->UpdateSubresource(points[0].texture.Get(), 0, nullptr, values.data(), 8, 0);
+        context->PSSetShaderResources(0, 1, points[0].srv.GetAddressOf());
+        read(T00, scene.srv.Get(), output.rtv.Get());
+        aa::OnTonemapDrawn(&commands);
+      }
+      CHECK("S5", exposed >= 3 && logged_since(logged, "other black and white points") == 0);
+      cold();
+      const ComPtr<ID3D11Buffer> bloom_constants = constant_buffer({8.f, 9.f, 0.f, 0.f});
+      for (int index = 0; index < 6; ++index) {
+        present(k);
+        sun_draw();
+        context->PSSetConstantBuffers(1, 1, bloom_constants.GetAddressOf());
+        context->PSSetConstantBuffers(2, 1, constant_points.GetAddressOf());
+        read(CONSTANTS_B2, scene.srv.Get(), output.rtv.Get());
+        aa::OnTonemapDrawn(&commands);
+      }
+      CHECK("S5b", !evaluations.empty() && evaluations.back().exposure_written && evaluations.back().exposure == 0.25f);
+    }
+
+    // S7, S7b: Warhammer's luma pass's read (nine taps, uv x c29.xy x c31.zw), with ours and with the game's share.
+    {
+      constexpr std::string_view LUMA_SHADER = R"(
+#include "render_scale.hlsli"
+cbuffer camera : register(b0) { float4 g_viewport_dimensions; float4 g_render_target_dimensions; }
+SamplerState s_bilinear : register(s0);
+Texture2D<float4> t_input : register(t0);
+RWTexture2D<float4> t_rw_output : register(u0);
+[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
+  const float2 uv = (float2(id.xy) + 0.5f) / 512.f * SHARE(g_viewport_dimensions.xy * g_render_target_dimensions.zw);
+  float3 sum = 0.f;
+  for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) sum += t_input.SampleLevel(s_bilinear, uv + (float2(x, y) / 1536.f), 0).rgb;
+  t_rw_output[id.xy] = float4(sum / 9.f, 1.f);
+})";
+      const std::string source = std::string(arguments[2]) + "\\src\\games\\twattila\\luma_test.hlsl";
+      const auto shader = [&](const char* share) {
+        const std::array<D3D_SHADER_MACRO, 2> macros = {{{"SHARE", share}, {}}};
+        ComPtr<ID3DBlob> code;
+        ComPtr<ID3DBlob> errors;
+        ComPtr<ID3D11ComputeShader> made;
+        if (FAILED(D3DCompile(LUMA_SHADER.data(), LUMA_SHADER.size(), source.c_str(), macros.data(), D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", 0, 0,
+                              code.GetAddressOf(), errors.GetAddressOf()))) {
+          std::printf("  S7: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "not compiled");
+          return made;
+        }
+        device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, made.GetAddressOf());
+        return made;
+      };
+      const ComPtr<ID3D11ComputeShader> ours = shader("SceneReaderShare");
+      const ComPtr<ID3D11ComputeShader> games = shader("");
+      const auto camera_constants = [&](float width, float height) {
+        const std::array<float, 8> values = {width, height, 1.f / width, 1.f / height, float(W), float(H), 1.f / float(W), 1.f / float(H)};
+        const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(values), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+        const D3D11_SUBRESOURCE_DATA data = {.pSysMem = values.data()};
+        ComPtr<ID3D11Buffer> buffer;
+        device->CreateBuffer(&desc, &data, buffer.GetAddressOf());
+        return buffer;
+      };
+      const ComPtr<ID3D11Buffer> drawn_camera = camera_constants(float(W) / 2.f, float(H) / 2.f);
+      const ComPtr<ID3D11Buffer> display_camera = camera_constants(float(W), float(H));
+      constexpr D3D11_SAMPLER_DESC BILINEAR = {.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                               .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP};
+      ComPtr<ID3D11SamplerState> bilinear;
+      device->CreateSamplerState(&BILINEAR, bilinear.GetAddressOf());
+      CHECK("S7", ours && games && bilinear);
+      std::vector<HALF> texels(size_t{W} * H * 4);
+      for (size_t index = 0; index < texels.size(); ++index) texels[index] = XMConvertFloatToHalf(float((index * 2654435761u) >> 8 & 0xFFFFu) / 16384.f);
+      context->UpdateSubresource(wide_scene.texture.Get(), 0, nullptr, texels.data(), W * 8, 0);
+      // `share`: cb12, null as at 100 %.
+      const auto bind = [&](ID3D11ComputeShader* luma, ID3D11ShaderResourceView* picture, ID3D11Buffer* camera_buffer, ID3D11Buffer* share) {
+        context->CSSetShader(luma, nullptr, 0);
+        context->CSSetSamplers(0, 1, bilinear.GetAddressOf());
+        context->CSSetConstantBuffers(0, 1, &camera_buffer);
+        context->CSSetConstantBuffers(12, 1, &share);
+        context->CSSetShaderResources(0, 1, &picture);
+        context->CSSetUnorderedAccessViews(0, 1, written_view.GetAddressOf(), nullptr);
+      };
+      const auto image = [&](ID3D11ComputeShader* luma, ID3D11ShaderResourceView* picture, ID3D11Buffer* camera_buffer, ID3D11Buffer* share) {
+        bind(luma, picture, camera_buffer, share);
+        context->Dispatch(64, 64, 1);
+        return Read(written.Get(), 8);
+      };
+      cold();
+      for (int index = 0; index < 5; ++index) frame(half, wide_scene);
+      answer = Result::INPUT;
+      const size_t before = evaluations.size();
+      present(half);
+      sun_draw();
+      game_viewport(FULL);
+      bind(ours.Get(), wide_scene.srv.Get(), drawn_camera.Get(), half_share.Get());
+      std::vector<uint8_t> replaced;
+      dispatch(COMPUTE_LUMA, [&] {
+        context->Dispatch(64, 64, 1);
+        replaced = Read(written.Get(), 8);
+      });
+      CHECK("S7", evaluations.size() == before + 1);
+      context->CSSetShaderResources(0, 1, points[1].srv.GetAddressOf());  // the result is read as a view of its own below
+      const std::vector<uint8_t> whole = image(games.Get(), runtime.objects.result_srv.Get(), display_camera.Get(), nullptr);
+      const std::vector<uint8_t> corner = image(games.Get(), runtime.objects.result_srv.Get(), drawn_camera.Get(), nullptr);
+      CHECK("S7", replaced == whole && replaced != corner);
+      for (ID3D11Buffer* share : {half_share.Get(), static_cast<ID3D11Buffer*>(nullptr)}) {
+        const std::vector<uint8_t> unchanged = image(games.Get(), wide_scene.srv.Get(), drawn_camera.Get(), share);
+        CHECK("S7b", image(ours.Get(), wide_scene.srv.Get(), drawn_camera.Get(), share) == unchanged && unchanged != whole);
+      }
+      answer = Result::VALUE;
+      context->ClearState();
+    }
+
+    // S8: the settings as feature_settings.hpp gives them for these three (tw_dlss_rows D7).
+    for (const aa::Method method : {aa::Method::FSR, aa::Method::XESS}) {
+      aa::Settings settings = half;
+      settings.method = method;
+      settings.dlss_mode = std::nullopt;
+      for (const bool installed : {true, false}) {
+        aa::internal::scene_readers.readers = (installed ? std::span<const aa::SceneReader>(READERS) : std::span<const aa::SceneReader>());
+        settled(settings);
+        const size_t before = evaluations.size();
+        present(settings);
+        sun_draw();
+        game_viewport(FULL);
+        const Draw luma = read(LUMA, scene.srv.Get(), downsample.rtv.Get());
+        const Draw tone = read(T00, scene.srv.Get(), output.rtv.Get());
+        CHECK("S8", luma.evaluations == before + (installed ? 1 : 0) && tone.evaluations == luma.evaluations);
+        CHECK("S8", installed ? (is_result(luma) && is_result(tone)) : (is_game(luma, scene) && is_game(tone, scene)));
+        aa::OnTonemapDrawn(&commands);
+        CHECK("S8", evaluations.size() == before + 1 && shared.upscaler == aa::UpscalerOf(method));
+      }
+      aa::internal::scene_readers.readers = READERS;
+    }
+    CHECK("S6", debug_errors() == 0);
+    std::printf("  S1-S8: done on the debug layer\n");
+    return finish();
+  }
 
   // W1-W13: the picture before what is see-through, drawn as the game draws a battle's lit scene.
   {
@@ -2781,3 +3566,4 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
 
   return finish();
 }
+#endif  // TW_FRAME_LIGHT
