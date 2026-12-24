@@ -1,17 +1,15 @@
 {
- "commit": "c9e9f50b76c5e0187c04dd2da8710ac48f317b6b",
- "epoch": 1798146482,
- "asked": 1798146568,
+ "commit": "37ec113e2e4430d76920650d86a6eae4886ea3f5",
+ "epoch": 1798117745,
+ "asked": 1798146566,
  "jobs": [
   {
-   "target": "talesofarise",
-   "arch": "x64"
-  },
-  {
-   "target": "expeditionsrome",
+   "target": "tests",
    "arch": "x64"
   }
  ],
- "rows": [],
+ "rows": [
+  "campaign_ranges"
+ ],
  "plants": []
 }
