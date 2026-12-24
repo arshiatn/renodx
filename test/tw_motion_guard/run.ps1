@@ -38,8 +38,9 @@ $DrawBase = 'fac8913cf'
 $PathBase = '86de0f28d'
 $TaaBase = 'd40a14e07'
 $GateBase = 'b747092ed'
-# The readers of the depth target that ask for more than MotionDepthMatches: the debug view and the battle sea's pass.
-$IntendedShaders = @('aa_dlaa_finish.cs_5_0.hlsl', 'motion_sea_pixels.cs_5_0.hlsl')
+# The readers of the depth target that ask for more than MotionDepthMatches: the debug view (Rome Remastered's aa_scene_finish, new since
+# $GateBase, is that file with its own defines) and the battle sea's pass.
+$IntendedShaders = @('aa_dlaa_finish.cs_5_0.hlsl', 'aa_scene_finish.cs_5_0.hlsl', 'motion_sea_pixels.cs_5_0.hlsl')
 # No comparable base: none.
 $NoBaseShaders = @()
 # What the change touches: the debug view, the sea's pass and the soldiers' pass with the view depth.
