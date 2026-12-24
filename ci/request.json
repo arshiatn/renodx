@@ -1,41 +1,19 @@
 {
- "commit": "4305e2a9b92144582e5c38a445c39eb80b1c4993",
- "epoch": 1798155224,
- "asked": 1798155249,
+ "commit": "31f53c95f2e6b985cd5916576b1df3698748f06a",
+ "epoch": 1798154706,
+ "asked": 1798155268,
  "jobs": [
   {
-   "target": "twrome2",
+   "target": "twattila",
    "arch": "x64"
   },
   {
-   "target": "twthronesofbritannia",
+   "target": "tests",
    "arch": "x64"
-  },
-  {
-   "target": "twwarhammer",
-   "arch": "x64"
-  },
-  {
-   "target": "twwarhammer2",
-   "arch": "x64"
-  },
-  {
-   "target": "twwarhammer3",
-   "arch": "x64"
-  },
-  {
-   "target": "twtroy",
-   "arch": "x64"
-  },
-  {
-   "target": "twrome2",
-   "arch": "x86"
-  },
-  {
-   "target": "twthronesofbritannia",
-   "arch": "x86"
   }
  ],
- "rows": [],
+ "rows": [
+  "mt_defaults"
+ ],
  "plants": []
 }
