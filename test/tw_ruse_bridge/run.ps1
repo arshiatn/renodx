@@ -12,7 +12,7 @@
 # -Scale: the game's Render size reduction (scale.cpp) alone, on a plain device or, -Pure, on one with the game's flags;
 # -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -Light: the ground light added as light (bounce_sum.cpp)
 # with its planted faults, no helper: seconds under a shared ticket. -Fault: the test built over ray_tracing.hpp with one line
-# broken, it must fail (replaced: with -AntiAliasing, tests.cpp 12d; binding, row, register: with -Light, h). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
+# broken, it must fail (replaced, sky: with -AntiAliasing, tests.cpp 12d; binding, row, register: with -Light, h). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -29,7 +29,7 @@ param(
   [switch]$Pure,
   [switch]$Options,
   [switch]$Light,
-  [ValidateSet('', 'replaced', 'binding', 'row', 'register')][string]$Fault = '',
+  [ValidateSet('', 'replaced', 'sky', 'binding', 'row', 'register')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -105,13 +105,14 @@ $suffix = ''
 $faultInclude = @()
 if ($Fault) {
   $suffix = "_$Fault"
-  $tests = @(, $(if ($Fault -eq 'replaced') { @('tests.cpp', 'ruse_bridge_replaced.exe') } else { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }))
+  $tests = @(, $(if ($Fault -in 'replaced', 'sky') { @('tests.cpp', "ruse_bridge_$Fault.exe") } else { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }))
 }
 if ($RunOnly) { $tests = @() }
 if ($Fault -and -not $RunOnly) {
   # The broken header before the tree's in the search order; what it includes beside itself, by the path from the root.
   $from, $to = switch ($Fault) {
     'replaced' { '(replaced ? 1u : 0u)', '0u' }
+    'sky' { '.path_kept_cube = state.traced_bounce == 2,', '.path_kept_cube = false,' }
     'binding' { "  if (LightTexel()) {`n    bind(14", "  if (state.bounce) {`n    bind(14" }
     'row' { 'if (state.flat_light != 0.f) {', 'if (state.flat_light != 0.f && state.traced_bounce != 2) {' }
     'register' { '(found->register_index * 4), 3, state.ambient_colour', '(found->register_index * 3), 3, state.ambient_colour' }
@@ -140,10 +141,11 @@ if ($Options) {
 if ($Light) {
   # The planted faults' shaders from the generator, whose closed form must see each of them.
   $made = Join-Path $testBuild 'light'
-  foreach ($fault in @('albedo', '0x02D5FDC4'), @('haze', '0x0653874F')) {
+  # Not $fault: that is the parameter $Fault, whose set holds none of these.
+  foreach ($planted in @('albedo', '0x02D5FDC4'), @('haze', '0x0653874F')) {
     & py -I (Join-Path $scripts 'ru_scene_patches.py') (Split-Path $Census) (Join-Path $repairRoot 'src\games\ruse') $made `
-        '--only=GROUND_LIGHT_SHADERS,GROUND_LIGHT_GUIDE_SHADERS' "--hashes=$($fault[1])" "--fault=$($fault[0])"
-    if ($LASTEXITCODE -ne 0) { throw "The generator's proof passes the planted fault $($fault[0])" }
+        '--only=GROUND_LIGHT_SHADERS,GROUND_LIGHT_GUIDE_SHADERS' "--hashes=$($planted[1])" "--fault=$($planted[0])"
+    if ($LASTEXITCODE -ne 0) { throw "The generator's proof passes the planted fault $($planted[0])" }
   }
   Invoke-GpuJob 'tw_ruse_bridge ground light as light (seconds)' shared {
     & (Join-Path $testBuild "ruse_bounce_sum$suffix.exe") $Census $made
