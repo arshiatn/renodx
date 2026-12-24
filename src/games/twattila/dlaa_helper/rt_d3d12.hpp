@@ -6842,6 +6842,8 @@ class RtScene12 {
     if (version >= 24 && shared.rt_kept_frames == 1) {
       pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now
       sharc_refused_ = false;
+      // A set sent again now replaces its last one also where its bytes are the same: its mask may be another texture.
+      for (auto& [key, set] : sets_) set.bytes_hash = 0;
       for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
         if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
       }
@@ -13015,7 +13017,7 @@ class RtScene12 {
     uint32_t triangles = 0;
     std::vector<std::array<uint32_t, 4>> descs;
     uint64_t positions = UINT64_MAX;  // its first pose in set_pool_ (bytes; 12 a vertex in the block's order), UINT64_MAX: none
-    uint64_t bytes_hash = 0;  // its sent data's HashBytes (0: loaded from a recording)
+    uint64_t bytes_hash = 0;  // its sent data's HashBytes (0: loaded from a recording, or the last scene's)
     uint32_t template_first = UINT32_MAX;
     bool template_masked = false;
     // Its templates' instances (NewTemplates): each cluster's place in one, at the driver's most until its size is back, and the
@@ -16713,6 +16715,12 @@ class RtScene12 {
       const uint64_t kept_bytes = (posed ? sent_bytes : bytes);
       const uint32_t units = static_cast<uint32_t>((kept_bytes + 15) / 16);
       const uint64_t bytes_hash = HashBytes(std::as_bytes(std::span(data, bytes)));
+      // The drop's re-send of every set (CompactState): the same data stays where it is, with its templates and micromaps.
+      if (const auto kept = sets_.find(sent.key);
+          kept != sets_.end() && kept->second.bytes_hash == bytes_hash && kept->second.vertices == sent.vertices && kept->second.clusters == sent.clusters
+          && kept->second.triangles == sent.triangles && (kept->second.positions != UINT64_MAX || !posed)) {
+        continue;
+      }
       uint32_t offset = 0;
       const bool placed = free_set_units_.Take(units, &offset);
       if (!placed && !sets_dropped) {
@@ -16726,8 +16734,8 @@ class RtScene12 {
         sets_dropped = true;
       }
       if (const auto last = sets_.find(sent.key); last != sets_.end()) {
-        // Not placed, a set sent again under its key keeps its last one only if that is the same data (the drop's re-send
-        // of every set): the addon counts it sent, and its last one may be another mesh's (a released index buffer's
+        // Not placed, a set sent again under its key keeps its last one only if that is the same data (without the first pose that
+        // came now): the addon counts it sent, and its last one may be another mesh's (a released index buffer's
         // address back after a load; rvm_ n2), whose draws then wait for the drop's re-send.
         const ClusterSet& kept = last->second;
         if (!placed && kept.bytes_hash == bytes_hash && kept.clusters == sent.clusters && kept.triangles == sent.triangles) continue;
