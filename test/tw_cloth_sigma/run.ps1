@@ -1,9 +1,11 @@
 # The sun through cloth under NRD's SIGMA (tests.cpp, R-2916): the helper's trace, front and finish on the graphics card at 4K, with
 # NRD (build\downloads\nrd\NRD_8f54396, as build.ps1's). Its planted fault, NRD-Sample's own form, is an arm of the one run. amd64.
+# Then -Part built_in: SIGMA without history, the sun at Built-in, its planted faults arms of that run too (both parts by default).
 # The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 # -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the run. -Pictures: a folder for the pictures.
 # -Out: the folder of the programs, one a worktree by default.
-param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [string]$Pictures = '', [string]$Out = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile)
+param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [string]$Pictures = '', [string]$Out = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile,
+      [ValidateSet('both', 'cloth', 'built_in')][string]$Part = 'both')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $helper = Join-Path $root 'src\games\twattila\dlaa_helper'
@@ -50,8 +52,14 @@ if ($NoLock) {
 }
 try {
   if ($Pictures -ne '') { New-Item -ItemType Directory -Force -Path $Pictures | Out-Null }
-  & (Join-Path $testBuild 'cloth_sigma.exe') $testBuild $Bin $Pictures
-  if ($LASTEXITCODE -ne 0) { throw 'Cloth under SIGMA: test failed' }
+  if ($Part -ne 'built_in') {
+    & (Join-Path $testBuild 'cloth_sigma.exe') $testBuild $Bin $Pictures
+    if ($LASTEXITCODE -ne 0) { throw 'Cloth under SIGMA: test failed' }
+  }
+  if ($Part -ne 'cloth') {
+    & (Join-Path $testBuild 'cloth_sigma.exe') $testBuild $Bin built_in
+    if ($LASTEXITCODE -ne 0) { throw 'SIGMA without history: test failed' }
+  }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
 }
