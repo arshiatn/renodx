@@ -1458,7 +1458,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedSwayRange", .section = section, .shown = more_rays, .label = "Swaying Shadows Range"});
     page.Take({.match = "RayTracedOffScreenSway", .section = section, .shown = more_rays, .label = "Off-Screen Sway"});
     page.Take({.match = "RayTracedGrassShadowRange", .section = section, .shown = more_rays, .label = "Grass Shadow Range"});
-    // R-876 fix 1b: only NRD's soft sun shadows search the grass for the nearest blade (greyed elsewhere: nothing to fix).
+    // R-876 fix 1b: only SIGMA's soft sun shadows (NRD's and Built-in's) search the grass for the nearest blade (greyed elsewhere: nothing to fix).
     page.Add(new Setting{
         .key = "RayTracedGrassShadowFix",
         .binding = &b.rt->grass_shadow_fix,

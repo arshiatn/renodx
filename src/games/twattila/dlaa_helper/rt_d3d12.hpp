@@ -6019,7 +6019,7 @@ class RtScene12 {
     }};
   }
   bool SwapStem(std::string_view stem, std::span<const uint8_t> code, std::string* why) {
-    static constexpr std::array<StemPipeline, 13> STEMS = SwapStems();
+    static constexpr std::array<StemPipeline, 12> STEMS = SwapStems();
     const auto found = std::ranges::find(STEMS, stem, &StemPipeline::first);
     if (found == STEMS.end()) {
       *why = std::format("unknown stem {}", stem);
@@ -6142,7 +6142,7 @@ class RtScene12 {
     std::string digest;
     for (size_t at = 4; at < 10; ++at) digest += std::format("{:02x}", code[at]);
     std::string name = "dxil." + digest;
-    static constexpr std::array<StemPipeline, 13> STEMS = SwapStems();
+    static constexpr std::array<StemPipeline, 12> STEMS = SwapStems();
     for (size_t index = 0; index < STEMS.size(); ++index) {
       const auto& [stem, member] = STEMS[index];
       if ((this->*member).Get() != pipeline) continue;
@@ -15030,10 +15030,10 @@ class RtScene12 {
     if (signal->denoiser && signal->size == std::array<uint32_t, 2>{width, height}) return true;
     if (signal->failed) return false;
     late_views_ = {};  // they name one that goes, or a new one can come to lie at its address
-    if (signal->denoiser) {
-      if (!WaitFor(own_value_)) return false;
-      signal->denoiser.reset();
-    }
+    // The card is done with every list before the views below are written: they read the denoiser that goes, or, a late layer's, the
+    // ground's SIGMA until the Denoiser row went from Built-in to NRD [NV: NRDIntegration.hpp:922, :983-985, autoWaitForIdle].
+    if (!WaitFor(own_value_)) return false;
+    signal->denoiser.reset();
     const auto fail = [&](const std::string& why) {
       signal->failed = true;
       // Its inputs' views null: they name what was let go above, or this try's textures, which go now, and passes that do not
@@ -19065,8 +19065,9 @@ class RtScene12 {
     const bool reconstructed = (shared.rt_flags & dlaa_bridge::RT_RECONSTRUCTED) != 0;
     // PKG-F F6 (ours; pkgf_census: 32 MiB at 4K made at every Open): the soft shadows' rays made at the first trace that
     // filters them (EnsureSunRays), so hard shadows never hold them. Ray Reconstruction (one ray toward the sun's disk, no
-    // filter) makes them only at its set's first traced frame, before its first answer, and ExpireHistory gives them back
-    // once unused. No memory for them: hard shadows (the trace without its soft rays) until the next set tries again.
+    // filter) never makes them: its set's first traced frame, before its first answer, asks for hard shadows (rt_core.hpp).
+    // ExpireHistory gives them back once unused. No memory for them: hard shadows (the trace without its soft rays) until the next
+    // set tries again.
     const bool soft_asked = (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0 && softness > 0.01f;
     if (soft_asked && !reconstructed && !sun_rays_refused_ && !EnsureSunRays(frame)) {
       sun_rays_refused_ = true;
@@ -19303,10 +19304,27 @@ class RtScene12 {
     if (!reconstructed && !denoised_sun) soft = false;
     // SIGMA without history. Where the frame is drawn with a jitter something averages the frames behind SIGMA (DLSS, FSR, XeSS, TAA): the
     // noise's 4 frames in turn [NV: NRD-Sample TraceOpaque.cs.hlsl:484, its TAA / DLSS after it]; else one for every frame [NV: NRD
-    // README.md:948 "or it is static on the screen"]. [OURS OP-362: which of NVIDIA's two forms, by the drawn jitter; own model
-    // N\sigr\check_sigma.txt: what is left after such an average at a half width of 1 / 2 / 4 pixels 11.6 / 6.1 / 3.6 % in turn, 24.6 /
-    // 9.0 / 4.8 % still; without one a pixel changes by 52 / 14 / 8 % a frame in turn, 0 / 3 / 3 % still.]
-    const bool still_noise = nrd_sun && !ambient_by_nrd && DrawnJitterOf(shared) == std::array<float, 2>{} && !SigmaFault(L"noise_turns");
+    // README.md:948 "or it is static on the screen"]. Which of the two, by whether the frames are averaged [REF: Unigine's material node
+    // Blue Noise TAA, developer.unigine.com: its pattern moves with TAA on and stands still with it off; OP-362]. A model of ours:
+    // what is left after such an average at a half width of 1 / 2 / 4 pixels 11.6 / 6.1 / 3.6 % in turn, 24.6 / 9.0 / 4.8 % still;
+    // without one a pixel changes by 52 / 14 / 8 % a frame in turn, 0 / 3 / 3 % still.
+    bool still_noise = false;
+#if defined(RENODX_NRD)
+    if (nrd_sun && !ambient_by_nrd && !SigmaFault(L"noise_turns")) {
+      if (SigmaFault(L"words_alone")) {
+        still_noise = DrawnJitterOf(shared) == std::array<float, 2>{};
+      } else {
+        // The jitter as NRD is told it: the rows' shear and the request's words together (rt_core.hpp Camera: the Total War games' shared
+        // anti-aliasing names it in the words, the other hosts' rows hold it, R.U.S.E.'s two make it up with D3D9's half pixel). Pixels:
+        // the rows' rounding stays under .005 of them (rysesonofrome\graphics.hpp is_jittered), Halton's (2, 3) first 247 places above .02.
+        constexpr float NO_JITTER = 0.01f;
+        NrdView view = {};
+        nrd::CommonSettings unread = {};
+        still_noise = NrdCamera(EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), shared.rt_width, shared.rt_height, nullptr, &view, &unread)
+                      && std::abs(view.jitter[0]) < NO_JITTER && std::abs(view.jitter[1]) < NO_JITTER;
+      }
+    }
+#endif
     // Torch and Fire Light in the Light Bounce (helper111): the paths take the first 32 lights; rt_lights leaves them dark
     // (only after a bounce that carried them), or with RT_LIGHT_RATIO (Torch and Fire Shadows from the Light Bounce) writes
     // the last bounce's shadow ratio (whenever asked: the game's light shaders read the words as ratios; 1 until one is kept).
@@ -19316,7 +19334,7 @@ class RtScene12 {
     const bool ratio_kept = light_ratio && light_ratio_[0] && EnsureHistory(HISTORY_RATIO, frame) && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame;
     // Its pixels the ratio can't serve traced, their own bits (the addon's light shaders read them: RT_SCENE_LIGHT_BITS).
     const bool ratio_bits = light_ratio && ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_BITS) != 0 || LightsInBounceTest() == 3u);
-    // Grass Shadow Fix (R-876 fix 1b; rt_trace.cs_6_5.hlsl, under NRD only): the grass ray's blocker distance from the first
+    // Grass Shadow Fix (R-876 fix 1b; rt_trace.cs_6_5.hlsl, SIGMA's rays only): the grass ray's blocker distance from the first
     // blade it met, unless the request has RT_SCENE_GRASS_NEAREST_BLOCKER (the addon's row off; recordings and harness runs
     // made without the row have the fix). Test switches (R-876's arms; each turns the fix off on every request):
     // RENODX_TW_TEST_GRASS_BLOCKER_NEAREST, NearestBlocker as before the fix (the control); RENODX_TW_TEST_GRASS_BLOCKER_CAP,

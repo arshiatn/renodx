@@ -2438,7 +2438,8 @@ void BuildRuntimeData() {
                  "The cost grows with the rays. Match Output: as many rays on screen as at 100% (up to 8 a pixel).",
                  {}, any_rays),
       ray_choice("RayTracingRaysShadows", &rt_sliders.rays_shadows, 1.f, "Rays a pixel: shadows", off_on,
-                 "The sun's and the torches' and fires' shadows take the extra rays.", {}, extra_rays),
+                 "The torches' and fires' shadows take the extra rays, the sun's too\n"
+                 "with Ray Reconstruction or at Softness 0.", {}, extra_rays),
       ray_choice("RayTracingRaysAmbient", &rt_sliders.rays_ambient, 1.f, "Rays a pixel: ray-traced AO", off_on, "Ray-traced AO takes the extra rays.",
                  {}, extra_rays),
       ray_choice("RayTracingRaysReflections", &rt_sliders.rays_reflections, 1.f, "Rays a pixel: reflections", off_on,

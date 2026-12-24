@@ -1643,7 +1643,7 @@ void BuildRuntimeData() {
                  "More rays for every rendered pixel, each from its own spot of it: less noise, finer shadow edges.\n"
                  "The cost grows with the rays. Match Output: as many rays on screen as at 100% (up to 8 a pixel)."),
       ray_choice("RayTracingRaysShadows", &rt_sliders.rays_shadows, "Rays a pixel: shadows", off_on,
-                 "The sun's shadows take the extra rays.", extra_rays),
+                 "The sun's shadows take the extra rays with Ray Reconstruction or at Softness 0.", extra_rays),
       ray_choice("RayTracingRaysAmbient", &rt_sliders.rays_ambient, "Rays a pixel: ray-traced AO", off_on,
                  "Ray-traced AO takes the extra rays.", extra_rays),
       ray_choice("RayTracingRaysReflections", &rt_sliders.rays_reflections, "Rays a pixel: reflections", off_on,

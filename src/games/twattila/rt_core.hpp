@@ -1978,7 +1978,7 @@ inline bool ReconstructionExpected(const Settings& settings) {
 }
 
 // The Denoiser at NRD is asked (RT_NRD) while Ray Reconstruction denoises nothing: a set's first traced frame under RR
-// asks no NRD, the addon's own filters take that frame.
+// asks no NRD: its sun is hard, its ambient keeps the built-in history.
 inline bool NrdAsked(const Settings& settings) { return settings.nrd && !ReconstructionExpected(settings); }
 
 // The sun's soft shadows at Built-in: SIGMA too, without history (the helper decides, rt_d3d12.hpp), so the trace reads the guides for it.
@@ -5865,7 +5865,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .ambient_range = runtime.settings.ambient_range * RangeScale(),
 #endif
       .ambient_rays = runtime.settings.ambient_rays,
-      .sun_softness = runtime.settings.sun_softness,
+      // A set's first traced frame under Ray Reconstruction carries neither its bit nor NRD's (NrdAsked): hard shadows there, or the helper
+      // would make SIGMA for that one frame (334 MiB at 2160 lines, kept for 120 frames, its pipelines made inside the request).
+      .sun_softness = ((reconstructed && !dlaa_bridge::bridge.reconstructing) ? 0.f : runtime.settings.sun_softness),
       .frame = static_cast<uint32_t>(runtime.frame),
       .width = render_size[0],
       .height = render_size[1],

@@ -391,7 +391,7 @@ constexpr uint32_t RT_DETAILS = 131072;
 // them and read the highest value, 3, alone: the fog's smoke by rays too, not from the map (v68).
 constexpr uint32_t RT_SMOKE_QUALITY_SHIFT = 19;
 // Denoiser NRD (without Ray Reconstruction; helpers without NRD or before 73 keep the built-in ones): soft sun shadows one
-// ray toward a point of the sun's disk, denoised by NVIDIA's NRD (SIGMA) instead of the rays' soft-shadow filter; the
+// ray toward a point of the sun's disk, denoised by NVIDIA's NRD (SIGMA) with its history (without this bit SIGMA too, without one); the
 // ambient visibility denoised by its REBLUR instead of the helper's history (the addon then leaves its AO filter out).
 constexpr uint32_t RT_NRD = 1u << 21;
 // AO under Ray Reconstruction at REBLUR (v26, with RT_RECONSTRUCTED): the ambient visibility denoised by REBLUR instead of the
@@ -559,7 +559,7 @@ constexpr uint32_t RT_SCENE_TLAS_FAST_BUILD = 8;
 // The shared `motion` holds this frame's motion, written before this request (anti_aliasing.hpp WriteTraceMotion; older
 // helpers ignore it): the helper's NRD denoisers over the render pixels reproject by it, not by the camera alone.
 constexpr uint32_t RT_SCENE_TRACE_MOTION = 16;
-// Grass Shadow Fix off (older helpers ignore it: always this way): under RT_NRD the grass's shadow takes its soft edge from the
+// Grass Shadow Fix off (older helpers ignore it: always this way): without Ray Reconstruction the grass's shadow takes its soft edge from the
 // nearest blade toward the sun (a second traversal of the grass), not from the first blade its ray met (R-876 fix 1b, the
 // helper's default: dlaa_helper/rt_trace.cs_6_5.hlsl).
 constexpr uint32_t RT_SCENE_GRASS_NEAREST_BLOCKER = 32;
@@ -576,7 +576,8 @@ constexpr uint32_t RT_SCENE_AO_HALF = 128;
 // With RT_SCENE_AO_HALF: this frame's G-buffer guides were written before this trace request (the trace point's, or the
 // sun light draws' where the trace runs there). Not `rt_guides`: on trace requests that keeps the last bounce or
 // reflections request's value, which Coloured Shadows read as "last frame's albedo guide" (R-1994 H1 read MUST-1).
-// Under RT_NRD without RT_RECONSTRUCTED too: NRD's normal and the AO rays' hemisphere are then the G-buffer's (R-2378),
+// Under RT_NRD without RT_RECONSTRUCTED too: NRD's normal and the AO rays' hemisphere are then the G-buffer's (R-2378); and with a soft
+// sun without either bit, for SIGMA's normal and its "no ray where the sun gives no light" (OP-066);
 // to be sent only to a helper that turns a card's normal to the seen side (rt_nrd_normal.hlsli).
 constexpr uint32_t RT_SCENE_AO_GUIDES = 256;
 // NRD's AO reaches as far as NVIDIA's: its hit distance parameters, 3 m + 0.1 of the view depth [NV: NRD-Sample

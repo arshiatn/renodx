@@ -114,7 +114,7 @@ struct State {
   bool traced_reflections = false;  // the Water Reflections row's rays (restart; with the ground's)
   float units_range = 0.f;  // the Units Ray Tracing Range row (live), metres; 0: every unit
   float ambient_range = AMBIENT_RANGE_DEFAULT;  // the Ray-Traced AO Range row (live), metres
-  float denoiser = 1.f;  // the Ray Tracing Denoiser row (live): 0 the helper's own filters, 1 NVIDIA's NRD
+  float denoiser = 1.f;  // the Ray Tracing Denoiser row (live): 0 the helper's own filters (soft sun shadows by NVIDIA's), 1 NVIDIA's NRD
   float vbao_exact = 0.f;  // the Exact Depth Samples row (live): 1 each GT-VBAO sample's depth at its own place (GT-VBGI's always)
   // The Ground Debug View row (live): 0 off, 1 the ground mask's red, 2 our sun visibility, 3 the ground's occlusion.
   float debug_view = 0.f;

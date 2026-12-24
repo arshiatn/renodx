@@ -3031,7 +3031,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Rays a Pixel: Shadows",
           .section = section,
-          .tooltip = "The sun's and the torches' and fires' shadows take the extra rays.",
+          .tooltip = "The torches' and fires' shadows take the extra rays, the sun's too\n"
+                     "with Ray Reconstruction or at Softness 0.",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->output_rays != 0.f; },
       },
