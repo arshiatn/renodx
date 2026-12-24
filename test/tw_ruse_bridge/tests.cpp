@@ -2908,8 +2908,9 @@ int main(int argc, char** argv) {
           host->BeginScene();
           ruse::ray_tracing::BindUntraced(host);
           ruse::ray_tracing::OnGuideDraw(&sprite_list);
-          ruse::ray_tracing::OnSpriteDraw(&sprite_list);
-          host->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, corners.data(), sizeof(SpriteVertex));
+          const auto draw = [&] { host->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, corners.data(), sizeof(SpriteVertex)); };
+          ruse::ray_tracing::OnSpriteDraw(&sprite_list, draw);
+          draw();
           host->EndScene();
         };
         frame_start = [&] {

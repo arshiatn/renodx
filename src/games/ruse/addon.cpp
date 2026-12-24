@@ -177,7 +177,7 @@ bool OnBridgeDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_co
     }
   }
   ruse::bridge::OnDraw(cmd_list, (shader != nullptr) ? shader->clip : 0);
-  ruse::ray_tracing::OnSpriteDraw(cmd_list);
+  ruse::ray_tracing::OnSpriteDraw(cmd_list, [&] { cmd_list->draw_indexed(index_count, 1, first_index, vertex_offset, 0); });
   if (ruse::replay::state.enabled && scene_draw) {
     ruse::replay::Record(shader, index_count, first_index, vertex_offset);
   }
@@ -185,7 +185,7 @@ bool OnBridgeDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_co
 }
 
 // Frame generation: the UI's first draw when it isn't indexed (the HUD-less image before it).
-bool OnBridgeDraw(reshade::api::command_list* cmd_list, uint32_t, uint32_t, uint32_t, uint32_t) {
+bool OnBridgeDraw(reshade::api::command_list* cmd_list, uint32_t vertex_count, uint32_t, uint32_t first_vertex, uint32_t) {
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d9) return false;
   if (ruse::ray_tracing::SkipsShadowMapDraw(cmd_list)) return true;
   if (ruse::bridge::state.post_surface) {
@@ -194,7 +194,7 @@ bool OnBridgeDraw(reshade::api::command_list* cmd_list, uint32_t, uint32_t, uint
   if (ruse::ray_tracing::state.guides) {
     ruse::ray_tracing::OnGuideDraw(cmd_list);
   }
-  ruse::ray_tracing::OnSpriteDraw(cmd_list);
+  ruse::ray_tracing::OnSpriteDraw(cmd_list, [&] { cmd_list->draw(vertex_count, 1, first_vertex, 0); });
   return false;
 }
 

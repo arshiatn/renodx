@@ -5,6 +5,7 @@
 // degrees (its view rows with it, so it stands the same), a batched one, leaves seen from behind, turned leaves, one that
 // touches the right border, one with alpha 1, 0.8 and 0.6 in stripes. Then the whole atlas on one card (0x3232ADF9 /
 // 0x160B4220) over a flat ground at 1, 1/3 and 1/11 of its size.
+// The copies are drawn with the game's depth states: nearer or nothing, the blended ones without a write.
 // The references are the GAME's shaders alone, same draws, same samplers: C0 the atlas without its ambient, A0 the atlas
 // with ambient 1 and no other light (the card shows the albedo).
 // A bar is an interval: the wanted value with every input at both ends of its rounding. Half an 8-bit step for each time a
@@ -21,7 +22,7 @@
 //     by the transposed turn, then toward the viewer (1 + coverage for the leaves: the card rounds the shader's colour before the
 //     blend too).
 // s5. Water before and after the cards reads the reflection's texel (the recorded order: water first).
-// s6. s2 and s4 at size 1 with the atlas's surface at 2 samples; the game's scissor stands after the layers' clear.
+// s6. s2 and s4 at size 1 with the atlas's surface at 2 samples (each layer then drawn alone); the game's scissor stands after them.
 // s7. The layers refused after a frame that had them: the game's bits, the guides under the card the ground's.
 // s8. Path-Traced in a frame without rays (ShadeGround, no helper): s2 with the texel it made.
 // Then a device reset and s2 again, and each planted fault, which must fail its own letters and none it can't reach.
@@ -309,13 +310,20 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
   };
   const ComPtr<IDirect3DSurface9> atlas_surface = surface_of(SURFACE_WIDTH, SURFACE_HEIGHT, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE);
   const ComPtr<IDirect3DSurface9> atlas_surface_2 = surface_of(SURFACE_WIDTH, SURFACE_HEIGHT, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_2_SAMPLES);
+  const auto depth_of = [&](D3DMULTISAMPLE_TYPE samples) {
+    ComPtr<IDirect3DSurface9> surface;
+    host->CreateDepthStencilSurface(SURFACE_WIDTH, SURFACE_HEIGHT, D3DFMT_D24S8, samples, 0, FALSE, surface.GetAddressOf(), nullptr);
+    return surface;
+  };
+  const ComPtr<IDirect3DSurface9> atlas_depth = depth_of(D3DMULTISAMPLE_NONE);
+  const ComPtr<IDirect3DSurface9> atlas_depth_2 = depth_of(D3DMULTISAMPLE_2_SAMPLES);
   const ComPtr<IDirect3DTexture9> resolved = MakeTarget(host, D3DFMT_A8R8G8B8, D3DUSAGE_RENDERTARGET, SURFACE_WIDTH, SURFACE_HEIGHT);
   const ComPtr<IDirect3DSurface9> finished = surface_of(SURFACE_WIDTH, SURFACE_HEIGHT, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE);
   const ComPtr<IDirect3DSurface9> scene = surface_of(ATLAS, ATLAS, D3DFMT_A32B32G32R32F, D3DMULTISAMPLE_NONE);
   // The guides without a rounding of their own (the add-on's are 8-bit and half).
   const std::array<ComPtr<IDirect3DSurface9>, 3> guides = {surface_of(ATLAS, ATLAS, D3DFMT_A32B32G32R32F, D3DMULTISAMPLE_NONE), surface_of(ATLAS, ATLAS, D3DFMT_A32B32G32R32F, D3DMULTISAMPLE_NONE),
                                                            surface_of(ATLAS, ATLAS, D3DFMT_A32B32G32R32F, D3DMULTISAMPLE_NONE)};
-  REQUIRE(atlas_surface != nullptr && resolved != nullptr && finished != nullptr && scene != nullptr && guides[0] != nullptr && guides[1] != nullptr && guides[2] != nullptr);
+  REQUIRE(atlas_surface != nullptr && atlas_depth != nullptr && (atlas_surface_2 == nullptr || atlas_depth_2 != nullptr) && resolved != nullptr && finished != nullptr && scene != nullptr && guides[0] != nullptr && guides[1] != nullptr && guides[2] != nullptr);
   const auto bind_target = [&](IDirect3DSurface9* target, UINT width, UINT height) {
     const auto handle = reinterpret_cast<uint64_t>(target);
     if (handle != bridge::state.render_target) rays::CloseSpriteLayers(host);
@@ -332,8 +340,9 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
   const auto draw = [&](const auto& corners) {
     rays::BindUntraced(host);
     if (rays::state.guides) rays::OnGuideDraw(&command_list);
-    rays::OnSpriteDraw(&command_list);
-    REQUIRE(SUCCEEDED(host->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, corners.data(), sizeof(corners[0]))));
+    const auto draw_again = [&] { REQUIRE(SUCCEEDED(host->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, corners.data(), sizeof(corners[0])))); };
+    rays::OnSpriteDraw(&command_list, draw_again);
+    draw_again();
   };
   const auto states = [&](std::initializer_list<std::pair<D3DRENDERSTATETYPE, DWORD>> values) {
     for (const auto& [state, value] : values) host->SetRenderState(state, value);
@@ -360,14 +369,15 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
   const auto draw_atlas = [&](const Shaders& shaders, const Lights& lights, IDirect3DSurface9* surface) {
     Atlas atlas;
     host->BeginScene();
-    states({{D3DRS_ZENABLE, FALSE}, {D3DRS_ZWRITEENABLE, FALSE}, {D3DRS_CULLMODE, D3DCULL_NONE}, {D3DRS_COLORWRITEENABLE, 0xF}, {D3DRS_SCISSORTESTENABLE, FALSE}});
+    states({{D3DRS_CULLMODE, D3DCULL_NONE}, {D3DRS_COLORWRITEENABLE, 0xF}, {D3DRS_SCISSORTESTENABLE, FALSE}});
     for (size_t layer = 0; layer < 2; ++layer) {
       bind_target(surface, ATLAS, ATLAS);
-      host->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_ARGB(255, 200, 70, 70), 1.f, 0);
+      host->SetDepthStencilSurface(surface == atlas_surface_2.Get() ? atlas_depth_2.Get() : atlas_depth.Get());
+      host->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, D3DCOLOR_ARGB(255, 200, 70, 70), 1.f, 0);
       // The game may cut its draws; the add-on's clear of its own targets must not end that.
       constexpr RECT CUT = {.left = 0, .top = 0, .right = ATLAS, .bottom = ATLAS - 8};
       host->SetScissorRect(&CUT);
-      states({{D3DRS_SCISSORTESTENABLE, TRUE}});
+      states({{D3DRS_SCISSORTESTENABLE, TRUE}, {D3DRS_ZENABLE, TRUE}, {D3DRS_ZFUNC, D3DCMP_LESS}});
       for (size_t copy = 0; copy < COPIES; ++copy) {
         const CopyShaders& drawn = COPY_SHADERS[copy];
         bind_shaders(shaders, layer == 0 ? drawn.first_vertex : drawn.vertex, layer == 0 ? drawn.first_pixel : drawn.pixel);
@@ -412,6 +422,7 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
         host->SetPixelShaderConstantF(0, Four{1.f, 1.f, 0.f, 0.f}.data(), 1);
         sampler(0, copy_textures[copy], D3DTEXF_LINEAR, D3DTEXF_NONE);
         sampler(1, white.Get(), D3DTEXF_POINT, D3DTEXF_NONE);
+        states({{D3DRS_ZWRITEENABLE, (drawn.leaves ? FALSE : TRUE)}});
         if (drawn.leaves) {
           blended(D3DBLEND_SRCALPHA);
           states({{D3DRS_ALPHATESTENABLE, FALSE}});
@@ -443,7 +454,9 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
         }
       }
       // The layer resolved, its clear colour taken out, copied into the sprites' texture.
-      states({{D3DRS_SCISSORTESTENABLE, FALSE}, {D3DRS_ALPHABLENDENABLE, FALSE}, {D3DRS_ALPHATESTENABLE, FALSE}, {D3DRS_SEPARATEALPHABLENDENABLE, FALSE}});
+      states({{D3DRS_SCISSORTESTENABLE, FALSE}, {D3DRS_ALPHABLENDENABLE, FALSE}, {D3DRS_ALPHATESTENABLE, FALSE}, {D3DRS_SEPARATEALPHABLENDENABLE, FALSE},
+              {D3DRS_ZENABLE, FALSE}, {D3DRS_ZWRITEENABLE, FALSE}});
+      host->SetDepthStencilSurface(nullptr);
       host->EndScene();
       REQUIRE(SUCCEEDED(host->StretchRect(surface, nullptr, Level(resolved.Get()).Get(), nullptr, D3DTEXF_NONE)));
       host->BeginScene();
@@ -531,7 +544,7 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
     rays::BindUntraced(host);
     if (texel != nullptr) rays::BindTexel(host, 14, texel);
     if (rays::state.guides) rays::OnGuideDraw(&command_list);
-    rays::OnSpriteDraw(&command_list);
+    rays::OnSpriteDraw(&command_list, [] {});
     if (ours && value_fault == ValueFault::AMBIENT_LEFT) {
       host->SetPixelShaderConstantF(213, Four{0.f, 0.f, 0.f, 0.5f / ATLAS}.data(), 1);
     } else if (ours && value_fault == ValueFault::NO_BIAS) {
@@ -956,7 +969,7 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
       rays::state.sprites.normal.Reset();
       const auto refuse = std::exchange(bridge::state.render_target_desc, D3DSURFACE_DESC{.Width = 1u << 20, .Height = 1u << 20});
       command_list.Bind(0xCFCD91F6, 0xA5F4F8C5);
-      rays::OnSpriteDraw(&command_list);  // the layer's first draw
+      rays::OnSpriteDraw(&command_list, [] {});  // the layer's first draw
       bridge::state.render_target_desc = refuse;
       CHECK(rays::state.sprites.failed && !rays::state.sprites.good && !rays::state.sprites.open);
       const Atlas without = draw_atlas(shaders, {}, atlas_surface.Get());
