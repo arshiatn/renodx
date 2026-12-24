@@ -1597,7 +1597,7 @@ constexpr uint32_t LAST_PLACE_TEXCOORD = 6;
 
 // WH3's velocity (twwarhammer3/object_motion.hpp), for a G-buffer pixel shader that writes none: as the game's own (ps 761079CC,
 // fx_rigid's end), SV_Target3.xy from its previous world position (`last_register`, v1.xyz) and world position (`now_register`, v2.xyz), with
-// `camera` at b0; first thing, in temporaries of its own; and the flag byte in o2.w, literals or a marked model's computed one, with bit 4 ("this
+// `camera` at b0, and 0 where it was behind last frame's camera, which the game's own leave out; first thing, in temporaries of its own; and the flag byte in o2.w, literals or a marked model's computed one, with bit 4 ("this
 // draw wrote its motion", ps D409F9B5) set and bit 16 ("no motion") clear. LAST_PLACE_REGISTER is added to its inputs. Empty: not patched (not
 // the G-buffer's layout, a flag from anything else, interpolation not its own).
 inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code, uint32_t last_register = 1, uint32_t now_register = 2) {
@@ -1775,11 +1775,15 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code, uin
   velocity.insert(velocity.end(), {OP_DIV | (7u << 24), masked(TEMP, 0x3), r0, swizzled(TEMP, 0, 1, 0, 0), r1, swizzled(TEMP, 0, 0, 0, 0), r0});
   velocity.insert(velocity.end(), {OP_ADD | (9u << 24), masked(TEMP, 0x3), r0, swizzled(TEMP, 0, 1, 0, 0), r0, camera(1, 2, 1, 1) | NEGATED, NEGATE, 0u, 64u});
   clip(last_register, r1, r2, 0x4, 14, 17);
+  // Behind or on last frame's camera plane (w <= 0): no motion, not a mirrored one [NV: Donut motion_vectors.hlsli:31, as AddMotionTargets].
+  // lt r2.z, l(0.0), r0.z
+  velocity.insert(velocity.end(), {OP_LT | (7u << 24), masked(TEMP, 0x4), r2, IMMEDIATE_SCALAR, 0u, swizzled(TEMP, 2, 2, 2, 2), r0});
   // div r0.zw, r2.xxxy, r0.zzzz; add r0.zw, r0.zzzw, -cb0[65].xxxy
   velocity.insert(velocity.end(), {OP_DIV | (7u << 24), masked(TEMP, 0xC), r0, swizzled(TEMP, 0, 0, 0, 1), r2, swizzled(TEMP, 2, 2, 2, 2), r0});
   velocity.insert(velocity.end(), {OP_ADD | (9u << 24), masked(TEMP, 0xC), r0, swizzled(TEMP, 2, 2, 2, 3), r0, camera(0, 0, 0, 1) | NEGATED, NEGATE, 0u, 65u});
-  // add o3.xy, -r0.zwzz, r0.xyxx
-  velocity.insert(velocity.end(), {OP_ADD | (8u << 24), masked(OUTPUT, 0x3), VELOCITY, swizzled(TEMP, 2, 3, 2, 2) | NEGATED, NEGATE, r0, swizzled(TEMP, 0, 1, 0, 0), r0});
+  // add r0.xy, -r0.zwzz, r0.xyxx; and o3.xy, r0.xyxx, r2.zzzz
+  velocity.insert(velocity.end(), {OP_ADD | (8u << 24), masked(TEMP, 0x3), r0, swizzled(TEMP, 2, 3, 2, 2) | NEGATED, NEGATE, r0, swizzled(TEMP, 0, 1, 0, 0), r0});
+  velocity.insert(velocity.end(), {OP_AND | (7u << 24), masked(OUTPUT, 0x3), VELOCITY, swizzled(TEMP, 0, 1, 0, 0), r0, swizzled(TEMP, 2, 2, 2, 2), r2});
   tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(first_instruction), velocity.begin(), velocity.end());
   tokens[1] = static_cast<uint32_t>(tokens.size());
   return internal::ReplaceChunks(code, program, input_chunk, output_chunk, inputs, outputs);

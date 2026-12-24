@@ -2145,6 +2145,8 @@ static void TestFarTrees(const std::string& pack, const std::string& built, cons
 //     of both places (as they reach the pixel, read by a shader of ours) within 1e-3 px, the game's flag byte with bit 4, every other target the game's
 //     bits. PLANTED: last and now the wrong way round; for the marked banner's also the other families' registers (v1 and v2, here the normal); for a
 //     computed flag byte also its bit 4 left out.
+//     D (each family's first): last frame's camera turned so far that part of the surface was behind it. Its motion there (w < -0.05) exactly 0, before it
+//     (w > 0.05) the closed form within 1e-3 of it. PLANTED: the test on w left out. Every GAP_PS of object_motion.hpp is patched and taken by the runtime.
 constexpr UINT PLACE_VERTICES = 3;
 constexpr UINT PLACE_INSTANCES = 6;
 constexpr UINT RECORD_BYTES = 184;
@@ -2461,7 +2463,7 @@ static std::optional<Drawn> DrawPlaces(const std::vector<uint8_t>& vs_code, cons
   return drawn;
 }
 
-static void TestLastPlaces(const std::string& pack) {
+static void TestLastPlaces(const std::string& pack, const std::string& repo) {
   namespace dxbc = twattila::dxbc;
   constexpr double PLACE_BAR = 1e-4;     // m
   constexpr double STANDING_BAR = 1e-5;  // m
@@ -2632,6 +2634,31 @@ static void TestLastPlaces(const std::string& pack) {
     CHECK(!elsewhere.empty() && dxbc::AddPreviousPosition(elsewhere, dxbc::PastPlacement::INSTANCE_RECORD).empty(), "vs %s: a record with its pose elsewhere is patched", shader.hash);
   }
 
+  // Every pixel shader the add-on patches, by its own list.
+  {
+    const std::vector<uint8_t> header = ReadFile(repo + "\\src\\games\\twwarhammer3\\object_motion.hpp");
+    const std::string text(header.begin(), header.end());
+    const size_t list = text.find("GAP_PS = {");
+    CHECK(list != std::string::npos, "object_motion.hpp has no GAP_PS");
+    if (list == std::string::npos) return;
+    const std::string hashes = text.substr(list, text.find("};", list) - list);
+    const std::regex hash_pattern("0x([0-9A-F]{8})");
+    size_t listed = 0;
+    size_t taken = 0;
+    for (std::sregex_iterator hash(hashes.begin(), hashes.end(), hash_pattern); hash != std::sregex_iterator(); ++hash) {
+      const std::string name = (*hash)[1].str();
+      const bool banner = name == "1405BFB4" || name == "2E4FECBA" || name == "BFCCBB2A";
+      const std::vector<uint8_t> code = dxbc::AddVelocityTarget(ReadFile(pack + "\\0x" + name + ".ps_5_0.cso"), (banner ? dxbc::LAST_PLACE_REGISTER : 1u), (banner ? 1u : 2u));
+      ComPtr<ID3D11PixelShader> shader;
+      const bool good = !code.empty() && SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, &shader));
+      CHECK(good, "ps %s of GAP_PS is not patched", name.c_str());
+      ++listed;
+      taken += (good ? 1 : 0);
+    }
+    std::printf("GAP_PS: %zu of %zu patched and taken by the runtime\n", taken, listed);
+    CHECK(listed == 94, "GAP_PS has %zu", listed);
+  }
+
   // C: one triangle over the whole screen, 10 m away, a banner nearly at rest in its pose.
   PlaceScene scene = {.records = std::vector<uint8_t>(size_t{PLACE_INSTANCES} * RECORD_BYTES), .camera = camera(12.7f, 11.9f), .poses = poses(0.01f, 0.05f),
                       .positions = {{-30.f, -20.f, 0.f, 1.f}, {30.f, -20.f, 0.f, 1.f}, {0.f, 40.f, 0.f, 1.f}}};
@@ -2660,6 +2687,36 @@ static void TestLastPlaces(const std::string& pack) {
       // Its vertex shader stays the game's.
       DrawnFamily{"marked weapon", MARKED_WEAPON, {"7612C28E", "A9F842D5", "AE052520", "C8C4A924", "CCB437C0", "FD3D7A89"}, 1, 2, "float3 last : TEXCOORD0; float4 now : TEXCOORD1;", true},
   };
+  // Both places through the camera buffer's rows, the jitter out: this frame's less last frame's, in clip units; and last frame's w.
+  struct ClosedForm {
+    std::array<double, 2> motion = {};
+    double last_w = 0.0;
+  };
+  const auto closed_form = [](const PlaceScene& seen, const Drawn& places, size_t pixel) {
+    ClosedForm form;
+    for (const auto& [target, row, sign, jitter] : {std::tuple{0, 10, 1.0, (64 * 4) + 1}, std::tuple{1, 14, -1.0, 65 * 4}}) {
+      const auto dot = [&](int at) {
+        double sum = seen.camera[static_cast<size_t>((at * 4) + 3)];
+        for (size_t part = 0; part < 3; ++part) sum += double(seen.camera[(static_cast<size_t>(at) * 4) + part]) * AsFloat(places.targets[static_cast<size_t>(target)][(pixel * 4) + part]);
+        return sum;
+      };
+      form.last_w = dot(row + 3);
+      for (size_t axis = 0; axis < 2; ++axis) form.motion[axis] += sign * ((dot(row + static_cast<int>(axis)) / form.last_w) - seen.camera[static_cast<size_t>(jitter) + axis]);
+    }
+    return form;
+  };
+  // The larger error of an axis, in pixels.
+  const auto pixels_off = [](const std::vector<uint32_t>& motion, size_t pixel, const std::array<double, 2>& expected) {
+    double error = 0.0;
+    for (size_t axis = 0; axis < 2; ++axis) {
+      const double apart = std::fabs(AsFloat(motion[(pixel * 2) + axis]) - expected[axis]) * (axis == 0 ? PASS_WIDTH : PASS_HEIGHT) / 2.0;
+      error = (std::isfinite(apart) ? std::max(error, apart) : std::numeric_limits<double>::infinity());
+    }
+    return error;
+  };
+  PlaceScene turned = scene;
+  const Matrix turned_last = Multiply(projection, View({0.03, -0.02, 0.05}, 1.3, 0.0));
+  for (size_t k = 0; k < 16; ++k) turned.camera[(14 * 4) + k] = static_cast<float>(turned_last[k]);
   for (const DrawnFamily& family : families) {
     const PlaceShader& shader = family.shader;
     const std::vector<uint8_t> game_vs = ReadFile(pack + "\\0x" + shader.hash + ".vs_5_0.cso");
@@ -2684,6 +2741,53 @@ static void TestLastPlaces(const std::string& pack) {
     const auto places = DrawPlaces(our_vs, game_vs, probe, shader, scene);
     CHECK(places, "%s: the vertex shader is refused", family.what);
     if (!places) continue;
+    {
+      const std::vector<uint8_t> our_ps = dxbc::AddVelocityTarget(ReadFile(pack + "\\0x" + family.pixel_shaders[0] + ".ps_5_0.cso"), family.last_register, family.now_register);
+      // lt r2.z, l(0), r0.z with the lowest number for the 0: every w passes.
+      const std::vector<uint8_t> untested = EditProgram(our_ps, [](std::vector<uint32_t>* tokens, size_t) {
+        size_t temps_at = 0;
+        const size_t first = dxbc::internal::FirstInstruction(*tokens, &temps_at);
+        const uint32_t temps = (*tokens)[temps_at];
+        size_t changed = 0;
+        for (size_t at = first; at < tokens->size(); at += dxbc::Length(*tokens, at)) {
+          if ((*tokens)[at] != (dxbc::OP_LT | (7u << 24)) || (*tokens)[at + 2] != temps - 1 || (*tokens)[at + 3] != dxbc::IMMEDIATE_SCALAR || (*tokens)[at + 4] != 0u) continue;
+          (*tokens)[at + 4] = 0xFF7FFFFFu;
+          ++changed;
+        }
+        return changed == 1;
+      });
+      const auto turned_drawn = DrawPlaces(our_vs, game_vs, our_ps, shader, turned);
+      const auto untested_drawn = DrawPlaces(our_vs, game_vs, untested, shader, turned);
+      CHECK(turned_drawn && untested_drawn, "%s behind last frame's camera: refused", family.what);
+      if (!turned_drawn || !untested_drawn) continue;
+      constexpr double BAND = 0.05;       // m of last frame's w around 0, not judged
+      constexpr double SEEN_BAR = 1e-3;   // of the motion's length
+      size_t behind = 0;
+      size_t behind_zero = 0;
+      size_t untested_zero = 0;
+      size_t seen = 0;
+      size_t seen_right = 0;
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        const ClosedForm form = closed_form(turned, *places, pixel);
+        const auto zero = [&](const Drawn& drawn) { return drawn.targets[3][pixel * 2] == 0u && drawn.targets[3][(pixel * 2) + 1] == 0u; };
+        if (form.last_w < -BAND) {
+          ++behind;
+          behind_zero += (zero(*turned_drawn) ? 1 : 0);
+          untested_zero += (zero(*untested_drawn) ? 1 : 0);
+        } else if (form.last_w > BAND) {
+          ++seen;
+          const double length = std::hypot(form.motion[0] * PASS_WIDTH / 2.0, form.motion[1] * PASS_HEIGHT / 2.0);
+          seen_right += (pixels_off(turned_drawn->targets[3], pixel, form.motion) <= std::max(MOTION_BAR, SEEN_BAR * length) ? 1 : 0);
+        }
+      }
+      std::printf("%s, ps %s, behind last frame's camera: %zu pixels, %zu of them exactly 0; before it: %zu pixels, %zu right\n", family.what, family.pixel_shaders[0], behind,
+                  behind_zero, seen, seen_right);
+      std::printf("  PLANTED the test on w left out: %zu of the pixels behind are 0\n", untested_zero);
+      CHECK(behind > PIXELS / 5 && seen > PIXELS / 5, "%s: %zu pixels behind, %zu before last frame's camera", family.what, behind, seen);
+      CHECK(behind_zero == behind, "%s: %zu of %zu pixels behind last frame's camera have a motion", family.what, behind - behind_zero, behind);
+      CHECK(seen_right == seen, "%s: %zu of %zu pixels before last frame's camera are off", family.what, seen - seen_right, seen);
+      CHECK(untested_zero < behind / 100, "%s: PLANTED the test on w left out passes on %zu pixels", family.what, untested_zero);
+    }
     for (const char* hash : family.pixel_shaders) {
       const bool marked = std::string_view(hash) == "2E4FECBA";
       const std::vector<uint8_t> game_ps = ReadFile(pack + "\\0x" + hash + ".ps_5_0.cso");
@@ -2731,25 +2835,8 @@ static void TestLastPlaces(const std::string& pack) {
       for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
         if (AsFloat(places->targets[0][(pixel * 4) + 3]) != 1.f) continue;  // not covered
         ++covered;
-        // Both places through the camera buffer's rows, the jitter out: this frame's less last frame's, in clip units.
-        std::array<double, 2> expected = {};
-        for (const auto& [target, row, sign, jitter] : {std::tuple{0, 10, 1.0, (64 * 4) + 1}, std::tuple{1, 14, -1.0, 65 * 4}}) {
-          const auto dot = [&](int at) {
-            double sum = scene.camera[static_cast<size_t>((at * 4) + 3)];
-            for (size_t part = 0; part < 3; ++part) sum += double(scene.camera[(static_cast<size_t>(at) * 4) + part]) * AsFloat(places->targets[static_cast<size_t>(target)][(pixel * 4) + part]);
-            return sum;
-          };
-          const double w = dot(row + 3);
-          for (size_t axis = 0; axis < 2; ++axis) expected[axis] += sign * ((dot(row + static_cast<int>(axis)) / w) - scene.camera[static_cast<size_t>(jitter) + axis]);
-        }
-        const auto off = [&](const std::vector<uint32_t>& motion) {
-          double error = 0.0;
-          for (size_t axis = 0; axis < 2; ++axis) {
-            const double apart = std::fabs(AsFloat(motion[(pixel * 2) + axis]) - expected[axis]) * (axis == 0 ? PASS_WIDTH : PASS_HEIGHT) / 2.0;
-            error = (std::isfinite(apart) ? std::max(error, apart) : std::numeric_limits<double>::infinity());
-          }
-          return error;
-        };
+        const std::array<double, 2> expected = closed_form(scene, *places, pixel).motion;
+        const auto off = [&](const std::vector<uint32_t>& motion) { return pixels_off(motion, pixel, expected); };
         worst = std::max(worst, off(ours_drawn->targets[3]));
         largest = std::max({largest, std::fabs(expected[0]) * PASS_WIDTH / 2.0, std::fabs(expected[1]) * PASS_HEIGHT / 2.0});
         swapped_right += (off(swapped_drawn->targets[3]) <= MOTION_BAR ? 1 : 0);
@@ -2809,12 +2896,12 @@ int main(int argc, char** argv) {
     return failures == 0 ? 0 : 1;
   }
   if (std::string_view(part.data()) == "motion") {
-    TestLastPlaces(argv[1]);
+    TestLastPlaces(argv[1], argv[3]);
     std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
   }
   if (std::string_view(part.data()) != "shadows") {
-    TestLastPlaces(argv[1]);
+    TestLastPlaces(argv[1], argv[3]);
     for (const char* spec : {"03298FD5", "1C3500F0:TEXCOORD:1", "70F4C9F9"}) TestCaster(argv[1], spec);
     TestMarch(argv[1], argv[2]);
     TestAutoExposure(argv[1], argv[2]);
