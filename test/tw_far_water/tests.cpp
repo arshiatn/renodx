@@ -758,6 +758,47 @@ void RequestTests() {
   bridge.shared = nullptr;
 }
 
+// What pictures.py makes its pictures of: a cut of two far views, the card's words and the shader's own normals.
+void Pictures() {
+  scene.SetWater(EYE[0], EYE[2], SURFACE, 3000., 3000.);
+  const Moments map(scene.waves.Get());
+  std::vector<std::array<float, 2>> slopes(map.levels[0].size());
+  std::ranges::transform(map.levels[0], slopes.begin(), [](const auto& texel) { return std::array{static_cast<float>(texel[0]), static_cast<float>(texel[1])}; });
+  Save("picture_map.bin", slopes);
+  ComPtr<ID3D11PixelShader> own;
+  const auto& code = water::wave_map_shaders[PLANE];
+  Must(device->CreatePixelShader(code.data(), code.size(), nullptr, own.GetAddressOf()), "the shader's own normal");
+  constexpr UINT LEFT = 1240, WIDE = 1360, TALL = 640;
+  std::string list;
+  for (const auto& [name, eye, away] : {std::tuple{"30m", 30., 300.}, std::tuple{"6m", 6., 120.}}) {
+    LookFrom({EYE[0], SURFACE + eye, EYE[2]}, {away * 0.8, -eye, away * 0.6}, SURFACE - 1.5);
+    NextFrame();
+    ClearTargets();
+    DrawRiver(PLANE);
+    const auto words = Read<Words>(lobe_view.Get());
+    Bind(PLANE);
+    context->PSSetShader(own.Get(), nullptr, 0);
+    context->Draw(6, 0);
+    const auto normals = Read<Half4>(scene.targets[0].Get());
+    UINT top = 0;
+    while (top + TALL < H && words[(size_t{top} * W) + (W / 2)][0] == 0) ++top;
+    std::vector<Words> cut_words;
+    std::vector<Half4> cut_normals;
+    for (UINT y = top; y < top + TALL; ++y) {
+      const size_t row = (size_t{y} * W) + LEFT;
+      cut_words.insert(cut_words.end(), words.begin() + static_cast<ptrdiff_t>(row), words.begin() + static_cast<ptrdiff_t>(row + WIDE));
+      cut_normals.insert(cut_normals.end(), normals.begin() + static_cast<ptrdiff_t>(row), normals.begin() + static_cast<ptrdiff_t>(row + WIDE));
+    }
+    Save(std::format("picture_{}_words.bin", name), cut_words);
+    Save(std::format("picture_{}_normals.bin", name), cut_normals);
+    std::string inverse;
+    for (const double value : WaterPlaces{}.inverse) inverse += std::format("{}{}", inverse.empty() ? "" : ", ", value);
+    list += std::format("{}\"{}\": {{\"size\": [{}, {}], \"at\": [{}, {}], \"eye\": [{}, {}, {}], \"surface\": {}, \"inverse\": [{}]}}", list.empty() ? "" : ", ", name, WIDE, TALL,
+                        LEFT, top, scene.seen.position[0], scene.seen.position[1], scene.seen.position[2], SURFACE, inverse);
+  }
+  std::ofstream(out / "pictures.json") << "{" << list << "}";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -788,6 +829,7 @@ int main(int argc, char** argv) {
   NotTakenTests();
   GuidesTests(argc > 5 ? fs::path(argv[5]) : fs::path{});
   RequestTests();
+  Pictures();
 
   ComPtr<ID3D11InfoQueue> messages;
   size_t errors = 0;
